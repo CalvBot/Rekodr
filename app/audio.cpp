@@ -1426,7 +1426,9 @@ static void audio_on_event(const Event &e)
         if (path[0]) str_set(app->path, path);
         if (moved || (path[0] && g_app.config.app_count != before)) // its name can differ where it runs from now
             exe_description(app->path, app->desc.s, sizeof app->desc.s);
-        bool named = (moved || g_app.config.app_count != before) && gamedb_name_app(app); // a known game: its name, and sorted
+        // A launcher or chat app: sorted by FIRST_APPS. Else a known game: its name, and sorted.
+        bool named = (g_app.config.app_count != before && first_app_sort(app)) ||
+                     ((moved || g_app.config.app_count != before) && gamedb_name_app(app));
         if (g_app.config.app_count != before) {
             log_line("new app heard: %s", exe.s);
             audio_config_changed();
@@ -1451,7 +1453,7 @@ static void audio_on_event(const Event &e)
             if (app) {
                 str_set(app->path, path);
                 exe_description(app->path, app->desc.s, sizeof app->desc.s);
-                gamedb_name_app(app);
+                if (!first_app_sort(app)) gamedb_name_app(app);
                 log_line("new app in front: %s", exe.s);
                 audio_config_changed();
                 config_save(g_app.config, g_app.paths);

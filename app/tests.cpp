@@ -1155,6 +1155,15 @@ static void test_first_apps()
     // An exe named like Discord's is New like any other
     T(app_category_in(c.apps, c.app_count, c.folders, c.folder_count, "discord-sam-1234.exe", "") == CAT_NONE);
 
+    // A launcher installed after the first run is sorted when it is first listed; any other app stays New
+    const char *late[] = {"eadesktop.exe", "upc.exe", "galaxyclient.exe", "epicgamesupdater.exe"};
+    for (i32 i = 0; i < COUNT(late); i++) {
+        AppInfo *a = config_app(&c, late[i]);
+        T(a && first_app_sort(a) && a->category == CAT_IGNORED && a->name.s[0]);
+    }
+    AppInfo *other = config_app(&c, "supertuxkart.exe");
+    T(other && !first_app_sort(other) && other->category == CAT_NONE && !other->name.s[0]);
+
     // The list is only Chat and Ignored: an app that isn't listed is sorted by the player
     for (i32 i = 0; i < COUNT(FIRST_APPS); i++)
         T(FIRST_APPS[i].category == CAT_COMMUNICATION || FIRST_APPS[i].category == CAT_IGNORED);
