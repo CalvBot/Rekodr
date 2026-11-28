@@ -110,6 +110,10 @@ static f32 g_dpi_scale = 1;
 #define ICON_TIMELINE "\xEE\xA0\x9C" // E81C history
 #define ICON_SETTINGS "\xEE\x9C\x93" // E713
 #define ICON_HELP     "\xEE\xA2\x97" // E897
+// Brand marks from Rekodr's own marks.ttf (fonts\marks.py), merged into the icon fonts
+#define ICON_MARK_DISCORD "\xEE\x80\x80" // E000
+#define ICON_MARK_GITHUB  "\xEE\x80\x81" // E001
+#define ICON_MARK_KOFI    "\xEE\x80\x82" // E002
 #define ICON_PLAY     "\xEE\x9D\xA8" // E768
 #define ICON_PAUSE    "\xEE\x9D\xA9" // E769
 #define ICON_RECORD   "\xEE\x9F\x88" // E7C8
@@ -261,7 +265,7 @@ static void ui_center_icons(ImFont *font, f32 mid)
 {
     if (!font) return;
     for (ImFontGlyph &g : font->Glyphs) {
-        if (g.Codepoint < 0xE700 || g.Codepoint > 0xF8FF) continue;
+        if (g.Codepoint < 0xE000 || g.Codepoint > 0xF8FF) continue;
         f32 w = g.X1 - g.X0, h = g.Y1 - g.Y0;
         g.X0 = floorf((g.AdvanceX - w) / 2 + 0.5f);
         g.X1 = g.X0 + w;
@@ -270,7 +274,7 @@ static void ui_center_icons(ImFont *font, f32 mid)
     }
 }
 
-// An Onest weight built into the exe (an RCDATA resource, rekodr.rc). The atlas reads it in place.
+// A font built into the exe (an RCDATA resource, rekodr.rc): an Onest weight or the marks. The atlas reads it in place.
 static void *ui_font_resource(i32 id, i32 *size)
 {
     HRSRC res = FindResourceW(0, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)); // RT_RCDATA
@@ -294,6 +298,8 @@ static void ui_load_fonts(f32 scale)
     void *regular = ui_font_resource(30, &regular_n);
     void *semibold = ui_font_resource(31, &semibold_n);
     void *bold = ui_font_resource(32, &bold_n);
+    i32 marks_n;
+    void *marks = ui_font_resource(33, &marks_n);
 
     char icons[MAX_PATH * 3];
     snprintf(icons, sizeof icons, "%s\\Fonts\\SegoeIcons.ttf", dir);
@@ -324,6 +330,11 @@ static void ui_load_fonts(f32 scale)
     alone.OversampleH = 2;
     alone.PixelSnapH = true;
     g_font_icon = io.Fonts->AddFontFromFileTTF(icons, 17 * scale, &alone, icon_ranges);
+    // The brand marks fill their em square, so a size under the icons' gives them the same weight
+    static const ImWchar mark_ranges[] = {0xE000, 0xE002, 0};
+    ImFontConfig mark = merge;
+    mark.FontDataOwnedByAtlas = false;
+    if (g_font_icon && marks) io.Fonts->AddFontFromMemoryTTF(marks, marks_n, 16 * scale, &mark, mark_ranges);
     static const ImWchar ascii[] = {0x0020, 0x007E, 0};
     g_font_number = bold ? io.Fonts->AddFontFromMemoryTTF(bold, bold_n, 40 * scale, &cfg, ascii) : 0;
     g_font_hero = bold ? io.Fonts->AddFontFromMemoryTTF(bold, bold_n, 30 * scale, &cfg, ascii) : 0;
@@ -878,25 +889,6 @@ static bool kit_icon_button(const char *icon, const char *id, KitKind kind = KIT
     if (fill_a > 0) dl->AddRectFilled(a, z, col32(fill, fill_a), size / 2);
     kit_icon_at(dl, ImVec2(a.x + size / 2, a.y + size / 2), col32(ink, enabled ? 1 : 0.35f), icon);
     return clicked && enabled;
-}
-
-// A round ghost button showing a picture as it is (a brand's mark), `pic` px square in the middle. Takes
-// kit_next_tip's tooltip like kit_icon_button.
-static bool kit_image_button(ImTextureID tex, const char *id, f32 pic, f32 size = 0)
-{
-    const char *tip = g_next_tip, *tip_keys = g_next_tip_keys;
-    g_next_tip = g_next_tip_keys = 0;
-    if (size <= 0) size = ImGui::GetFrameHeight();
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    bool clicked = ImGui::InvisibleButton(id, ImVec2(size, size)) && !kit_closed_here(ImGui::GetItemID());
-    if (tip) kit_tip(tip, tip_keys);
-    if (clicked) dev_click("button", id);
-    bool hot = ImGui::IsItemHovered(), held = hot && ImGui::IsItemActive();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    if (hot) dl->AddRectFilled(a, ImVec2(a.x + size, a.y + size), col32(COL_WHITE, held ? 0.064f : 0.08f), size / 2);
-    ImVec2 p(floorf(a.x + (size - pic) / 2), floorf(a.y + (size - pic) / 2));
-    dl->AddImage(tex, p, ImVec2(p.x + pic, p.y + pic));
-    return clicked;
 }
 
 // A button with an arrow on its right edge, in one piece `size` wide: the main part does the usual thing, the arrow
@@ -1902,7 +1894,13 @@ static bool top_tab(const char *icon, const char *label, bool active, f32 h)
 }
 
 // The bar across the top: the three screens as tabs, and on the right the recording switch with what the
-// recorder is doing, then Help.
+// recorder is doing, Help, then Rekodr's links.
+static void open_url(const char *url); // setup.cpp
+static const char UI_REPO_URL[] = "https://github.com/CalvBot/rekodr";
+// Rekodr's Discord server (the invite made for the app). Its button is hidden while it's empty.
+static const char UI_DISCORD_URL[] = "https://discord.gg/Z2DsddRTGb";
+// Where Support goes (a donation page). Its button is hidden while it's empty.
+static const char UI_SUPPORT_URL[] = "https://ko-fi.com/calvbot";
 static bool update_status(char *ver, i32 cap); // update.cpp
 static bool update_apply(bool start_new);       // update.cpp
 static const char *update_error();              // update.cpp
@@ -1927,6 +1925,23 @@ static bool update_busy()
     return game;
 }
 
+// Discord, GitHub and Ko-fi as round buttons with their marks, from x to the right, each in its own slot whether it
+// shows or not.
+static void top_links(f32 x, f32 y, f32 gap)
+{
+    static const char *const link_url[3] = {UI_DISCORD_URL, UI_REPO_URL, UI_SUPPORT_URL};
+    static const char *const link_icon[3] = {ICON_MARK_DISCORD, ICON_MARK_GITHUB, ICON_MARK_KOFI};
+    static const char *const link_id[3] = {"##discord", "##github", "##kofi"};
+    static const char *const link_tip[3] = {"Join the Discord", "Rekodr on GitHub", "Support on Ko-fi"};
+    f32 fh = ImGui::GetFrameHeight();
+    for (i32 i = 0; i < 3; i++) {
+        if (!link_url[i][0]) continue;
+        ImGui::SetCursorScreenPos(ImVec2(x + i * (fh + gap), y));
+        kit_next_tip(link_tip[i]);
+        if (kit_icon_button(link_icon[i], link_id[i], KIT_QUIET)) open_url(link_url[i]);
+    }
+}
+
 static void top_bar(f32 h)
 {
     Recorder &rec = g_app.recorder;
@@ -1943,17 +1958,20 @@ static void top_bar(f32 h)
     ImGui::SameLine(0, kit_px(4));
     if (top_tab(ICON_SETTINGS, "Options", s == SCREEN_OPTIONS, h)) g_app.ui.screen = SCREEN_OPTIONS;
 
-    // Right: recording on or off as one switch, what it's doing just before it, then Help. The switch and Help stay
-    // put; the words end where the switch starts.
-    f32 fh = ImGui::GetFrameHeight(), y = o.y + (h - fh) / 2;
-    f32 help_x = o.x + w - kit_px(UI_GUTTER) - fh, sw_w = kit_px(36), sw_x = help_x - kit_px(14) - sw_w;
+    // Right: recording on or off as one switch, what it's doing just before it, then Help, then Discord, GitHub and
+    // Ko-fi as their marks, all in the same dim ink. Each link has its own slot whether it shows or not, so the
+    // switch and Help stay put; the words end where the switch starts.
+    f32 fh = ImGui::GetFrameHeight(), y = o.y + (h - fh) / 2, lgap = kit_px(4);
+    f32 links_x = o.x + w - kit_px(UI_GUTTER) - 3 * fh - 2 * lgap, help_x = links_x - lgap - fh;
+    f32 sw_w = kit_px(36), sw_x = help_x - kit_px(14) - sw_w;
     ImGui::SetCursorScreenPos(ImVec2(sw_x, y));
     bool on = !rec.paused;
     if (kit_toggle("##recording", &on)) event_post_text(EV_COMMAND, "toggle");
     kit_tip(rec.paused ? "Start recording" : "Stop recording (nothing is kept while off)");
+    top_links(links_x, y, lgap);
     ImGui::SetCursorScreenPos(ImVec2(help_x, y));
     kit_next_tip("Keyboard and mouse", "F1");
-    if (kit_icon_button(ICON_HELP, "##help", KIT_GHOST)) g_app.ui.help_open = true;
+    if (kit_icon_button(ICON_HELP, "##help", KIT_QUIET)) g_app.ui.help_open = true;
 
     const char *status = rec.paused ? "Off" : rec.recording ? "Recording" : rec.last_error.s[0] ? "Not recording - see Options"
                                                                                                : "Starting";

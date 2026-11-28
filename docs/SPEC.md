@@ -305,7 +305,7 @@ was moved), and a range that can't be saved still gets a failed `saved` line.
   copy records again within a few seconds, and the buffer on disk is kept. A self-update leaves the same short gap.
 
 ## Screens
-One window with a header (status, pause, Help, Options):
+One window with a header (status, pause, Help, links to Discord, GitHub and Ko-fi, Options):
 
 - **Library:** Clips and Sessions, with date, game and order dropdowns, search, a scrolling grid and a player.
   Each card marks a share file and a link it has ready; its Share menu shares, and copies, pauses or deletes its link.
