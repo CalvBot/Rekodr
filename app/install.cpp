@@ -43,8 +43,9 @@ static InstallPlace install_place()
     return p;
 }
 
-// A message box, brought to the front so it isn't hidden behind the browser the setup was run from. A test install
-// with REKODR_INSTALL_ANSWER set (yes, no or cancel) shows none and gives that answer, so tests open no windows.
+// A message box, brought to the front when Windows allows it. After SmartScreen's Run anyway it doesn't: the box
+// opens behind the browser, with its taskbar button flashing. A test install with REKODR_INSTALL_ANSWER set (yes,
+// no or cancel) shows none and gives that answer, so tests open no windows.
 static i32 install_ask(const InstallPlace &p, const wchar_t *text, const wchar_t *title, UINT flags)
 {
     wchar_t answer[16] = {};
@@ -56,7 +57,7 @@ static i32 install_ask(const InstallPlace &p, const wchar_t *text, const wchar_t
         log_line("install: asked \"%s\", answered %ls", t, answer);
         return !_wcsicmp(answer, L"yes") ? IDYES : !_wcsicmp(answer, L"no") ? IDNO : !_wcsicmp(answer, L"cancel") ? IDCANCEL : IDOK;
     }
-    return MessageBoxW(0, text, title, flags | MB_SETFOREGROUND | MB_TOPMOST);
+    return MessageBoxW(0, text, title, flags | MB_SETFOREGROUND);
 }
 
 // A string value under HKCU\<key>, or in registry.ini's [<key>] section for a test install. 0 deletes it.
@@ -298,7 +299,8 @@ static void install_ps_quote(wchar_t *out, i32 cap, const wchar_t *path)
 }
 
 // The installed exe can't delete itself while it runs: a hidden PowerShell waits for this process to exit, then
-// deletes the exe, the copy moved aside by an update and the folder (if nothing else is in it).
+// deletes the exe, the copy moved aside by an update and the folder (if nothing else is in it). Something else
+// (a virus scan, Settings reading the icon) can hold the exe for a moment, so it tries again for up to a minute.
 static void install_delete_self(const InstallPlace &p)
 {
     wchar_t ps[MAX_PATH], exe[MAX_PATH * 2], old_exe[MAX_PATH * 2], dir[MAX_PATH * 2], cmd[MAX_PATH * 8];
@@ -309,7 +311,9 @@ static void install_delete_self(const InstallPlace &p)
     install_ps_quote(dir, COUNT(dir), p.dir.s);
     swprintf(cmd, COUNT(cmd),
              L"\"%s\" -NoProfile -NonInteractive -WindowStyle Hidden -Command \"$ErrorActionPreference='SilentlyContinue'; "
-             L"Wait-Process -Id %lu -Timeout 120; Remove-Item -LiteralPath %s,%s -Force; Remove-Item -LiteralPath %s\"",
+             L"Wait-Process -Id %lu -Timeout 120; $f = %s,%s; for ($i = 0; $i -lt 60; $i++) { "
+             L"Remove-Item -LiteralPath $f -Force; if (!($f | ? { Test-Path -LiteralPath $_ })) { break }; Start-Sleep 1 }; "
+             L"Remove-Item -LiteralPath %s\"",
              ps, GetCurrentProcessId(), exe, old_exe, dir);
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi = {};
