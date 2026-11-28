@@ -362,7 +362,8 @@ static void buffer_for_free(f64 free_gb, f32 *buffer_gb, f32 *min_free_gb)
 }
 
 // The apps sorted on first start: the chat apps and launchers most players have, each only when it is installed for
-// this user (first_app_installed). Any other app is New until the player sorts it. `where`
+// this user (first_app_installed), and each one installed later when it is first heard (first_app_sort). Any other
+// app is New until the player sorts it. `where`
 // lists the places that show it is, separated by ';':
 //   %VAR%\path       a file that exists, environment variables expanded
 //   pkg:<family>     a Store package family registered for this user
@@ -392,8 +393,15 @@ static const FirstApp FIRST_APPS[] = {
     {"epicgameslauncher.exe", "Epic Games Launcher", CAT_IGNORED,
      "%ProgramFiles(x86)%\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe;"
      "%ProgramFiles%\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe"},
+    {"epicgamesupdater.exe", "Epic Games Launcher", CAT_IGNORED,
+     "%ProgramFiles(x86)%\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesUpdater.exe;"
+     "%ProgramFiles%\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesUpdater.exe"},
     {"battle.net.exe", "Battle.net", CAT_IGNORED,
      "%ProgramFiles(x86)%\\Battle.net\\Battle.net.exe;%ProgramFiles%\\Battle.net\\Battle.net.exe"},
+    {"eadesktop.exe", "EA app", CAT_IGNORED, "%ProgramFiles%\\Electronic Arts\\EA Desktop\\EA Desktop\\EADesktop.exe"},
+    {"upc.exe", "Ubisoft Connect", CAT_IGNORED, "%ProgramFiles(x86)%\\Ubisoft\\Ubisoft Game Launcher\\upc.exe"},
+    {"galaxyclient.exe", "GOG Galaxy", CAT_IGNORED,
+     "%ProgramFiles%\\GOG Galaxy\\GalaxyClient.exe;%ProgramFiles(x86)%\\GOG Galaxy\\GalaxyClient.exe"},
     {"riot client.exe", "Riot Client", CAT_IGNORED, "%SystemDrive%\\Riot Games\\Riot Client\\RiotClientServices.exe"},
     {"nvidia overlay.exe", "NVIDIA Overlay", CAT_IGNORED,
      "%ProgramFiles%\\NVIDIA Corporation\\NVIDIA app\\CEF\\NVIDIA Overlay.exe;"
@@ -473,6 +481,19 @@ static void config_first_apps(Config *c, bool (*installed)(const FirstApp &))
         a->category = f.category;
         str_set(a->name.s, f.name);
     }
+}
+
+// A just-listed app that is one of FIRST_APPS gets its category and name, however late it was installed. True if it
+// was one.
+static bool first_app_sort(AppInfo *a)
+{
+    for (i32 i = 0; i < COUNT(FIRST_APPS); i++) {
+        if (strcmp(FIRST_APPS[i].exe, a->exe.s)) continue;
+        a->category = FIRST_APPS[i].category;
+        str_set(a->name.s, FIRST_APPS[i].name);
+        return true;
+    }
+    return false;
 }
 
 // The first settings, when there's no settings.txt yet: the defaults, the buffer sized to the free space on its
