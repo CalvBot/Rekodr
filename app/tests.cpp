@@ -8164,6 +8164,25 @@ static void test_uninstall_parts()
     T(GetFileAttributesW(root.s) == INVALID_FILE_ATTRIBUTES);
 }
 
+// Before the first-run setup is answered nothing is counted or sent, even with every switch on and a service set.
+// The service is a closed local port, so a failure here sends nothing anywhere.
+static void test_telemetry_waits_for_setup()
+{
+    Config saved = g_app.config;
+    char service[sizeof g_gamedb.service];
+    str_set(service, g_gamedb.service);
+    g_app.config.setup_done = false;
+    g_app.config.send_stats = g_app.config.send_crashes = g_app.config.game_lookup = true;
+    str_set(g_gamedb.service, "127.0.0.1:9");
+    bool loaded = g_tel.loaded;
+    telemetry_tick();
+    T(g_tel.loaded == loaded);
+    T(g_tel.settings_busy == 0 && g_tel.stats_busy == 0);
+    T(!g_tel.settings_thread && !g_tel.stats_thread);
+    g_app.config = saved;
+    str_set(g_gamedb.service, service);
+}
+
 // The setup's clips folder on a drive, and which drives its page shows
 static void test_setup_folder()
 {
@@ -8343,6 +8362,7 @@ int main()
     test_setup_name();
     test_uninstall_parts();
     test_setup_folder();
+    test_telemetry_waits_for_setup();
     printf("%d checks, %d failed\n", g_checked, g_failed);
     return g_failed;
 }
