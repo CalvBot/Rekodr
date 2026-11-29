@@ -7951,12 +7951,8 @@ static void test_setup_name()
     T(!install_is_setup_name(L"C:\\Users\\me\\AppData\\Local\\Rekodr\\update\\rekodr-0.3.0.exe"));
 }
 
-static Path g_removed[64], g_now[64];
-static i32 g_removed_n, g_now_n;
-static void record_removed(const wchar_t *p)
-{
-    if (g_removed_n < COUNT(g_removed)) wcscpy_s(g_removed[g_removed_n++].s, p);
-}
+static Path g_now[64];
+static i32 g_now_n;
 static void record_now(const wchar_t *p)
 {
     if (g_now_n < COUNT(g_now)) wcscpy_s(g_now[g_now_n++].s, p);
@@ -7967,7 +7963,6 @@ static bool was_in(const Path *list, i32 n, const Path &p)
         if (!_wcsicmp(list[i].s, p.s)) return true;
     return false;
 }
-static bool was_removed(const Path &p) { return was_in(g_removed, g_removed_n, p); }
 static bool was_now(const Path &p) { return was_in(g_now, g_now_n, p); }
 static i32 item_part(const InstallItem *items, i32 n, const Path &p)
 {
@@ -7996,11 +7991,11 @@ static void test_uninstall_parts()
     install_keep_text(no_settings, t, sizeof t);
     T(!strcmp(t, "Your replay buffer and footage are kept; your settings are deleted."));
     install_done_text(all, t, sizeof t);
-    T(!strstr(t, "Recycle Bin") && strstr(t, "picks up what was kept"));
+    T(!strcmp(t, "Your settings, replay buffer and footage are kept. Installing " APP_NAME " again picks up what was kept."));
     install_done_text(none, t, sizeof t);
-    T(strstr(t, "The deleted settings and footage are in the Recycle Bin.") && !strstr(t, "picks up"));
+    T(!strcmp(t, "Your settings, replay buffer and footage are deleted."));
     install_done_text(no_settings, t, sizeof t);
-    T(strstr(t, "The deleted settings are in the Recycle Bin.") && strstr(t, "picks up"));
+    T(strstr(t, "your settings are deleted.") && strstr(t, "picks up"));
     static InstallView v;
     v = {};
     v.bytes[PART_BUFFER] = 4200000000LL;
@@ -8081,22 +8076,22 @@ static void test_uninstall_parts()
     T(bytes[PART_SETTINGS] == 3 && bytes[PART_BUFFER] == 12 && bytes[PART_FOOTAGE] == 2 + 4 + 1 + 7 + 3);
     T(bytes[PART_CACHE] == 5 + 6);
 
-    g_removed_n = g_now_n = 0;
-    install_delete_parts(items, n, all, c.buffer_dir, record_removed, record_now); // keep all: the caches go
-    T(g_removed_n == 0 && g_now_n == 2 && was_now(thumbs) && was_now(log));
-    g_removed_n = g_now_n = 0;
-    install_delete_parts(items, n, none, c.buffer_dir, record_removed, record_now);
-    T(was_now(c.buffer_dir) && was_now(layers) && was_now(thumbs) && !was_removed(c.buffer_dir));
-    T(was_removed(settings) && was_removed(comments) && was_removed(year) && was_removed(data) && was_removed(sessions));
-    T(!was_removed(other) && !was_now(other));
-    g_removed_n = g_now_n = 0;
-    install_delete_parts(items, n, buffer_only, c.buffer_dir, record_removed, record_now);
-    T(!was_now(c.buffer_dir) && !was_now(layers) && was_removed(year) && was_removed(settings));
+    g_now_n = 0;
+    install_delete_parts(items, n, all, c.buffer_dir, record_now); // keep all: the caches go
+    T(g_now_n == 2 && was_now(thumbs) && was_now(log));
+    g_now_n = 0;
+    install_delete_parts(items, n, none, c.buffer_dir, record_now);
+    T(was_now(c.buffer_dir) && was_now(layers) && was_now(thumbs));
+    T(was_now(settings) && was_now(comments) && was_now(year) && was_now(data) && was_now(sessions));
+    T(!was_now(other));
+    g_now_n = 0;
+    install_delete_parts(items, n, buffer_only, c.buffer_dir, record_now);
+    T(!was_now(c.buffer_dir) && !was_now(layers) && was_now(year) && was_now(settings));
 
     // A buffer kept inside a cache folder stays; all beside it goes
     Path inner = path_join(thumbs, L"buffer");
     CreateDirectoryW(inner.s, 0);
-    g_removed_n = g_now_n = 0;
+    g_now_n = 0;
     install_remove_but(thumbs, inner, record_now);
     T(g_now_n == 1 && was_now(thumb) && !was_now(inner) && !was_now(thumbs));
     g_now_n = 0;
