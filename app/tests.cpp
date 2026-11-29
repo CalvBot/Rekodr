@@ -4493,6 +4493,8 @@ static void test_mcpack()
     T(!strcmp(m, "fabric-api"));
     mc_mod_name("Xaeros_Minimap_23.9.7_Forge_1.20.jar", m, sizeof m);
     T(!strcmp(m, "xaeros_minimap"));
+    mc_mod_name("+unimixins-all-1.7.10-0.1.17.jar", m, sizeof m);
+    T(!strcmp(m, "unimixins-all"));
 
     T(ini_get("a=1\r\nManagedPackID=abc\r\nb=2", "ManagedPackID", v, sizeof v) && !strcmp(v, "abc"));
     T(!ini_get("XManagedPackID=abc\n", "ManagedPackID", v, sizeof v));
@@ -4536,7 +4538,7 @@ static void test_mcpack()
     CreateDirectoryW(ftb.s, 0);
     put_file(path_join(ftb, L"instance.json"), "{\"id\":79,\"versionId\":12345,\"name\":\"x\"}");
     wide_to_utf8(ftb.s, dir, sizeof dir);
-    T(mc_read_record(dir, &c) && !strcmp(c.launcher, "ftb") && !strcmp(c.project, "79") && !strcmp(c.version, "12345"));
+    T(mc_read_record(dir, &c) && !strcmp(c.launcher, "ftb") && !c.platform[0] && !c.project[0] && !c.man_name[0]);
     T(!mc_read_record("Z:/no/such/folder", &c));
 
     // The clues: launcher, versions, loader and mods; never the path or the instance's name
@@ -4546,11 +4548,67 @@ static void test_mcpack()
                               "--gameDir \"%s\" --version 1.20.1-forge-47.2.0", dir);
     T(mc_clues(cmd, "", body, sizeof body));
     T(!strcmp(body, "{\"mc\":{\"launcher\":\"prism\",\"mc\":\"1.20.1\",\"loader\":\"forge\",\"pack\":{\"platform\":\"modrinth\","
-                    "\"project\":\"1KVo5zza\",\"version\":\"vXyZ\"},\"mods\":[\"create\",\"jei\"]}}") ||
+                    "\"project\":\"1KVo5zza\",\"version\":\"vXyZ\"},\"mod_count\":2,\"mods\":[\"create\",\"jei\"]}}") ||
       !strcmp(body, "{\"mc\":{\"launcher\":\"prism\",\"mc\":\"1.20.1\",\"loader\":\"forge\",\"pack\":{\"platform\":\"modrinth\","
-                    "\"project\":\"1KVo5zza\",\"version\":\"vXyZ\"},\"mods\":[\"jei\",\"create\"]}}"));
+                    "\"project\":\"1KVo5zza\",\"version\":\"vXyZ\"},\"mod_count\":2,\"mods\":[\"jei\",\"create\"]}}"));
     T(!strstr(body, "My Own") && !strstr(body, "rekodr-mcpack"));
     T(!mc_clues("javaw -jar notagame.jar --gameDir C:/x", "", body, sizeof body));
+
+    // A pack Prism installed by its ID: Prism's name for it is the pack's
+    put_file(path_join(prism, L"instance.cfg"), "name=My Own Pack Name\r\nManagedPack=true\r\nManagedPackType=modrinth\r\n"
+                                                "ManagedPackID=1KVo5zza\r\nManagedPackName=Fabulously Optimized\r\n"
+                                                "ManagedPackVersionName=15.0.0\r\n");
+    T(mc_clues(cmd, "", body, sizeof body) && strstr(body, ",\"manifest\":{\"name\":\"Fabulously Optimized\",\"version\":\"15.0.0\"},"));
+    T(!strstr(body, "My Own"));
+
+    // A Modrinth pack imported from a file: no ID, and Prism's name for it is the file's. The manifest names the
+    // pack, and the mods it lists go by their Modrinth projects, first
+    Path mi = path_join(root, L"mrimport"), mig = path_join(mi, L"minecraft"), mim = path_join(mig, L"mods");
+    CreateDirectoryW(mi.s, 0);
+    CreateDirectoryW(mig.s, 0);
+    CreateDirectoryW(mim.s, 0);
+    CreateDirectoryW(path_join(mi, L"mrpack").s, 0);
+    put_file(path_join(mi, L"instance.cfg"), "ManagedPack=true\r\nManagedPackType=modrinth\r\nManagedPackName=my-download\r\n");
+    put_file(path_join(path_join(mi, L"mrpack"), L"modrinth.index.json"),
+             "{\"game\":\"minecraft\",\"versionId\":\"1.8.4\",\"name\":\"Cobblemon Official Modpack [Fabric]\",\"files\":["
+             "{\"path\":\"mods/krypton-0.2.8.jar\",\"hashes\":{\"sha1\":\"73e7\"},\"env\":{\"client\":\"required\"},"
+             "\"downloads\":[\"https://cdn.modrinth.com/data/fQEb0iXm/versions/Acz3ttTp/krypton-0.2.8.jar\"],\"fileSize\":161045},"
+             "{\"path\":\"mods/other-1.0.jar\",\"downloads\":[\"https://example.com/data/zzzz/other.jar\"]},"
+             "{\"path\":\"config/x.txt\",\"downloads\":[\"https://cdn.modrinth.com/data/AAAA/versions/b/x.txt\"]}]}");
+    put_file(path_join(mim, L"krypton-0.2.8.jar"), "");
+    put_file(path_join(mim, L"other-1.0.jar"), "");
+    put_file(path_join(mim, L"zeta-mod-2.1.jar"), "");
+    wide_to_utf8(mig.s, dir, sizeof dir);
+    T(mc_read_record(dir, &c) && !c.platform[0] && !strcmp(c.man_name, "Cobblemon Official Modpack [Fabric]") &&
+      !strcmp(c.man_version, "1.8.4") && c.mod_count == 3 && c.mods_listed == 3 && !strcmp(c.mods[0], "mr:fQEb0iXm"));
+    snprintf(cmd, sizeof cmd, "javaw -cp x net.fabricmc.loader.impl.launch.knot.KnotClient --gameDir \"%s\" --version 1.21.1", dir);
+    T(mc_clues(cmd, "", body, sizeof body) && !strstr(body, "\"pack\"") && !strstr(body, "my-download") &&
+      strstr(body, "\"manifest\":{\"name\":\"Cobblemon Official Modpack [Fabric]\",\"version\":\"1.8.4\"},\"mod_count\":3,"
+                   "\"mods\":[\"mr:fQEb0iXm\","));
+    T(strstr(body, "\"other\"") && strstr(body, "\"zeta-mod\"") && !strstr(body, "AAAA") && !strstr(body, "zzzz"));
+
+    // A CurseForge pack imported from a file: its manifest names no files, so its projects stand for the mods
+    Path fi = path_join(root, L"cfimport"), fig = path_join(fi, L"minecraft"), fim = path_join(fig, L"mods");
+    CreateDirectoryW(fi.s, 0);
+    CreateDirectoryW(fig.s, 0);
+    CreateDirectoryW(fim.s, 0);
+    CreateDirectoryW(path_join(fi, L"flame").s, 0);
+    put_file(path_join(fi, L"instance.cfg"), "ManagedPack=true\r\nManagedPackType=flame\r\nManagedPackName=cf-zip\r\n");
+    put_file(path_join(path_join(fi, L"flame"), L"manifest.json"),
+             "{\"minecraft\":{\"version\":\"1.7.10\",\"modLoaders\":[{\"id\":\"forge-10.13.4.1614\",\"primary\":true}]},"
+             "\"manifestType\":\"minecraftModpack\",\"name\":\"GT New Horizons\",\"version\":\"2.7.0\",\"author\":\"DreamMasterXXL\","
+             "\"files\":[{\"projectID\":238222,\"fileID\":1,\"required\":true},{\"projectID\":225643,\"fileID\":2,\"required\":true}]}");
+    put_file(path_join(fim, L"a-1.0.jar"), "");
+    put_file(path_join(fim, L"b-1.0.jar"), "");
+    put_file(path_join(fim, L"c-1.0.jar"), "");
+    wide_to_utf8(fig.s, dir, sizeof dir);
+    T(mc_read_record(dir, &c) && !strcmp(c.man_name, "GT New Horizons") && !strcmp(c.man_author, "DreamMasterXXL") &&
+      c.mod_count == 3 && c.mods_listed == 2 && !strcmp(c.mods[0], "cf:238222") && !strcmp(c.mods[1], "cf:225643"));
+    snprintf(cmd, sizeof cmd, "javaw -cp x net.minecraft.launchwrapper.Launch --gameDir \"%s\" --version 1.7.10 --tweakClass cpw.mods.fml", dir);
+    T(mc_clues(cmd, "", body, sizeof body) && strstr(body, "\"manifest\":{\"name\":\"GT New Horizons\",\"version\":\"2.7.0\","
+                                                         "\"author\":\"DreamMasterXXL\"},\"mod_count\":3,\"mods\":[\"cf:238222\",\"cf:225643\"]}}"));
+    T(!strstr(body, "cf-zip") && !strstr(body, "\"a\""));
+    wide_to_utf8(pgame.s, dir, sizeof dir);
 
     // Prism hands the game its arguments on stdin: the folder from the instance beside the natives, the version
     // and the loader from mmc-pack.json
