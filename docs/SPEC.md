@@ -223,7 +223,8 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   disk-space floor (setting, default 50 GB free) deletes the oldest footage early rather than fill the drive. 24 h
   at 20 Mbps is about 216 GB.
 - **Buffer folder:** `%LOCALAPPDATA%\Rekodr\buffer`. When the first-run setup puts the save folder on another
-  drive, the buffer moves with it, to a hidden `buffer` folder in the save folder. The Buffer folder setting in
+  drive, the buffer moves with it, to a hidden `buffer` folder in the save folder, and is sized for that drive's
+  free space as on a first start, unless the player set its size in Options. The Buffer folder setting in
   Options sets it anywhere. While its drive is missing (an unplugged USB drive), the buffer records to
   `%LOCALAPPDATA%\Rekodr\buffer` and goes back when the drive returns.
 - **Track layout in every saved file:**

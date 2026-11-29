@@ -2052,9 +2052,10 @@ static void test_settings_round_trip()
     wcscpy_s(a.editors_added[2].s, L"C:\\Tools\\two (x).exe");
     wcscpy_s(a.buffer_dir.s, L"C:\\buf");
     wcscpy_s(a.buffer_want.s, L"G:\\usb buffer"); // its drive missing: the setting is what's saved
+    a.buffer_size_own = true;
     T(config_save(a, paths));
     T(config_load(&b, paths));
-    T(!wcscmp(b.buffer_dir.s, L"G:\\usb buffer") && !b.buffer_want.s[0]);
+    T(!wcscmp(b.buffer_dir.s, L"G:\\usb buffer") && !b.buffer_want.s[0] && b.buffer_size_own);
     a.buffer_dir = b.buffer_dir, a.buffer_want = {};
     T(b.rust_binds == a.rust_binds);
     // Open with: a picked editor, and the added exes packed together in their order
@@ -7821,6 +7822,20 @@ static void test_setup_folder()
       !wcscmp(fc.buffer_want.s, L"D:\\Rekodr\\buffer"));
     T(!config_buffer_follow(&fc, buf, no_d)); // still missing: nothing changes
     T(config_buffer_follow(&fc, buf, all) && !wcscmp(fc.buffer_dir.s, L"D:\\Rekodr\\buffer") && !fc.buffer_want.s[0]);
+
+    // The buffer sized for its drive's free space, as on a first start; a share's free space isn't asked
+    fc = {};
+    fc.buffer_dir = share, fc.buffer_gb = 7, fc.min_free_gb = 3;
+    T(!config_buffer_size_for_drive(&fc) && fc.buffer_gb == 7 && fc.min_free_gb == 3 && !fc.buffer_by_size);
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH); // a drive that is there
+    swprintf(fc.buffer_dir.s, MAX_PATH, L"%c:\\Rekodr\\buffer", sys[0]);
+    f32 want_gb, want_free;
+    ULARGE_INTEGER sys_free;
+    wchar_t sys_root[4] = {sys[0], L':', L'\\', 0};
+    GetDiskFreeSpaceExW(sys_root, &sys_free, 0, 0);
+    buffer_for_free((f64)sys_free.QuadPart / 1e9, &want_gb, &want_free);
+    T(config_buffer_size_for_drive(&fc) && fc.buffer_by_size && fc.buffer_gb == want_gb);
 
     SetupDrive d[5] = {};
     const u64 free[] = {50, 10, 900, 10, 300};

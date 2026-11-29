@@ -242,6 +242,7 @@ struct Config {
     f32  buffer_hours; // keep this much footage (24)
     f32  buffer_gb;    // or this much (100)
     f32  min_free_gb;  // delete the oldest footage early rather than go below this much free space (50)
+    bool buffer_size_own; // the player set the limits above in Options; else they follow the buffer's drive
     Path ffmpeg;       // empty = find it
     Path watch_dirs[WATCH_MAX]; // other apps' folders (OBS, ShadowPlay...) whose videos show in the library too;
     i32  watch_count;           // by default the ones found on the PC (watch_found)
