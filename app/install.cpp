@@ -823,8 +823,9 @@ static void install_ps_quote(wchar_t *out, i32 cap, const wchar_t *path)
 // to a minute, until both files and the empty folder are gone. A folder with other files in it stays.
 static void install_delete_self(const InstallPlace &p)
 {
-    wchar_t ps[MAX_PATH], exe[MAX_PATH * 2], old_exe[MAX_PATH * 2], dir[MAX_PATH * 2], cmd[MAX_PATH * 8];
-    GetSystemDirectoryW(ps, MAX_PATH);
+    wchar_t sys[MAX_PATH], ps[MAX_PATH], exe[MAX_PATH * 2], old_exe[MAX_PATH * 2], dir[MAX_PATH * 2], cmd[MAX_PATH * 8];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    wcscpy_s(ps, sys);
     wcscat_s(ps, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
     install_ps_quote(exe, COUNT(exe), p.exe.s);
     install_ps_quote(old_exe, COUNT(old_exe), p.old_exe.s);
@@ -838,7 +839,9 @@ static void install_delete_self(const InstallPlace &p)
              ps, GetCurrentProcessId(), exe, old_exe, dir, dir, dir);
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(ps, cmd, 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &si, &pi)) {
+    // Started in the system folder: started from the Run box or a shortcut, this process works in the folder it
+    // deletes, and PowerShell would inherit that and hold the folder.
+    if (!CreateProcessW(ps, cmd, 0, 0, FALSE, CREATE_NO_WINDOW, 0, sys, &si, &pi)) {
         log_line("install: couldn't start PowerShell to delete %ls (%lu)", p.exe.s, GetLastError());
         return;
     }
