@@ -1,5 +1,5 @@
 // The first-run setup: a few short pages on a first start, over the library, while recording already runs on the
-// defaults. They show the clip key and ask about tooltips, the clips folder, game detection, usage stats and
+// defaults. They show the clip key and ask about tooltips, the save folder, game detection, usage stats and
 // sharing. Each answer changes the setting at once; Done on the last page marks it finished. Options > General runs
 // it again.
 
@@ -273,6 +273,19 @@ static Path setup_folder_on(const Path &def, wchar_t letter)
     return p;
 }
 
+// Where the buffer goes when the save folder moves from `from` to `to`: on to's drive, as a hidden "buffer" folder
+// in it beside Clips and Sessions, or the default folder (def) when to is on def's drive or on no drive. A buffer
+// the player put somewhere else in Options (neither def nor the one for `from`) stays where it is.
+static Path setup_buffer_for(const Path &from, const Path &to, const Path &buffer, const Path &def)
+{
+    auto own = [&](const Path &save) {
+        bool on_def = save.s[1] == L':' && def.s[1] == L':' && towupper(save.s[0]) == towupper(def.s[0]);
+        return save.s[1] != L':' || on_def ? def : path_join(save, L"buffer");
+    };
+    if (_wcsicmp(buffer.s, def.s) && _wcsicmp(buffer.s, own(from).s)) return buffer;
+    return own(to);
+}
+
 // Keeps the `keep` drives with the most free space, in letter order. Returns how many are left.
 static i32 setup_drives_keep(SetupDrive *d, i32 n, i32 keep)
 {
@@ -310,7 +323,7 @@ static i32 setup_drives(SetupDrive *out)
     return n;
 }
 
-// One drive: its letter and name, a bar of how full it is, and its free space. The one the clips folder is on is
+// One drive: its letter and name, a bar of how full it is, and its free space. The one the save folder is on is
 // raised and edged in the accent, as a picked answer is; all keep their size and place.
 static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
 {
@@ -342,12 +355,13 @@ static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
     return clicked;
 }
 
-// The clips folder: the PC's drives side by side with their free space, and under them the folder and a button for
+// The save folder: the PC's drives side by side with their free space, and under them the folder and a button for
 // any other one. A drive's card puts the folder on it (setup_folder_on).
 static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
-    y = setup_page_head(dl, x0, x1, y, "Where should clips go?", "Clips and sessions are saved here. Pick a drive with room.");
+    y = setup_page_head(dl, x0, x1, y, "Where should footage go?",
+                         "Clips and sessions are saved here, in a folder per year. Pick a drive with room.");
     // The drives, read when the page comes into view and after the folder changes
     static SetupDrive drives[SETUP_DRIVES];
     static i32 drive_count, read_frame;
@@ -360,6 +374,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     read_frame = frame;
 
     bool changed = false;
+    Path from = c.save_dir;
     wchar_t on = c.save_dir.s[1] == L':' ? (wchar_t)towupper(c.save_dir.s[0]) : 0;
     f32 gap = dp(12), card_h = dp(104);
     i32 cols = drive_count < 2 ? 2 : drive_count;
@@ -397,7 +412,20 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     if (changed) {
         wide_to_utf8(c.save_dir.s, path, sizeof path);
         log_line("setup: save folder %s", path);
-        options_apply(0);
+        Path def = config_default_buffer_dir(g_app.paths);
+        Path buffer = setup_buffer_for(from, c.save_dir, c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir, def);
+        if (_wcsicmp(buffer.s, c.buffer_dir.s) || c.buffer_want.s[0]) {
+            c.buffer_dir = buffer;
+            c.buffer_want = {};
+            if (_wcsicmp(buffer.s, def.s)) {
+                SHCreateDirectoryExW(0, buffer.s, 0);
+                SetFileAttributesW(buffer.s, GetFileAttributesW(buffer.s) | FILE_ATTRIBUTE_HIDDEN);
+            }
+            config_buffer_follow(&c, def, buffer_drive_present);
+            wide_to_utf8(c.buffer_dir.s, path, sizeof path);
+            log_line("setup: buffer folder %s", path);
+        }
+        options_apply(APPLY_RECORDER | APPLY_AUDIO);
         read_frame = 0; // read the free space again
     }
     opt_text_at(dl, g_font_small, ImVec2(x0, y + rh + dp(12)), COL_DIM, "Or later, in Options > General.", x1);

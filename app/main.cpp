@@ -308,11 +308,21 @@ static void handle_event(const Event &e)
     ui_wake();
 }
 
+// The buffer's drive, checked once a second: recording moves to the default folder while it is missing and back
+// when it returns (config_buffer_follow).
+static void buffer_follow_tick()
+{
+    if (!config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present)) return;
+    recorder_settings_changed();
+    audio_config_changed();
+}
+
 static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_TIMER:
         if (wp == TIMER_TICK) {
+            buffer_follow_tick();
             sessions_tick();
             timeline_tick();
             ffget_tick();
@@ -543,6 +553,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         config_save(g_app.config, g_app.paths);
     }
     if (store_folders_update(&g_app.config)) config_save(g_app.config, g_app.paths);
+    config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     // The top bar offers What's new for versions after seen_version. A first start, or going back to an older
     // version, has nothing new to show.
     if (!g_app.config.seen_version[0]) startup_set(true); // a first start: on with Windows, until turned off
