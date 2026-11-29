@@ -1293,7 +1293,8 @@ static void test_first_apps()
     T(app_category_in(c.apps, c.app_count, c.folders, c.folder_count, "discord-sam-1234.exe", "") == CAT_NONE);
 
     // A launcher installed after the first run is sorted when it is first listed; any other app stays New
-    const char *late[] = {"eadesktop.exe", "upc.exe", "galaxyclient.exe", "epicgamesupdater.exe"};
+    const char *late[] = {"eadesktop.exe",     "upc.exe",          "galaxyclient.exe", "epicgamesupdater.exe",
+                          "uplaywebcore.exe",  "prismlauncher.exe", "modrinth app.exe"};
     for (i32 i = 0; i < COUNT(late); i++) {
         AppInfo *a = config_app(&c, late[i]);
         T(a && first_app_sort(a) && a->category == CAT_IGNORED && a->name.s[0]);
@@ -1301,17 +1302,33 @@ static void test_first_apps()
     AppInfo *other = config_app(&c, "supertuxkart.exe");
     T(other && !first_app_sort(other) && other->category == CAT_NONE && !other->name.s[0]);
 
+    // Qt's helper is GOG Galaxy's only from GOG Galaxy's folder, not a game's in its Games folder or another app's
+    const char *gog = "C:\\Program Files (x86)\\GOG Galaxy\\QtWebEngineProcess.exe";
+    T(app_category_in(c.apps, c.app_count, 0, 0, "qtwebengineprocess.exe", gog) == CAT_IGNORED);
+    T(app_category_in(c.apps, c.app_count, 0, 0, "qtwebengineprocess.exe",
+                      "C:\\Program Files (x86)\\GOG Galaxy\\Games\\Some Game\\QtWebEngineProcess.exe") == CAT_NONE);
+    T(app_category_in(c.apps, c.app_count, 0, 0, "qtwebengineprocess.exe",
+                      "C:\\Program Files\\Other\\QtWebEngineProcess.exe") == CAT_NONE);
+    // A launcher not listed yet is already ignored when its first sound is heard, before the main thread lists it
+    T(app_category_in(c.apps, c.app_count, 0, 0, "epicgameslauncher.exe", "D:\\Stand-in\\EpicGamesLauncher.exe") ==
+      CAT_IGNORED);
+    i32 count = c.app_count;
+    AppInfo *qt = config_app(&c, "qtwebengineprocess.exe");
+    T(qt && c.app_count == count + 1);
+    str_set(qt->path, gog);
+    T(first_app_sort(qt) && qt->category == CAT_IGNORED && !strcmp(qt->name.s, "GOG Galaxy"));
+
     // The list is only Chat and Ignored: an app that isn't listed is sorted by the player
     for (i32 i = 0; i < COUNT(FIRST_APPS); i++)
         T(FIRST_APPS[i].category == CAT_COMMUNICATION || FIRST_APPS[i].category == CAT_IGNORED);
 
-    // Every entry: a lower-case exe, listed once, with at least one place to look
+    // Every entry: a lower-case exe, listed once, with at least one place to look or the folder it runs from
     for (i32 i = 0; i < COUNT(FIRST_APPS); i++) {
         const FirstApp &f = FIRST_APPS[i];
         bool lower = true;
         for (const char *p = f.exe; *p; p++) lower &= !(*p >= 'A' && *p <= 'Z');
         size_t n = strlen(f.exe);
-        T(lower && n > 4 && !strcmp(f.exe + n - 4, ".exe") && f.name[0] && f.where[0]);
+        T(lower && n > 4 && !strcmp(f.exe + n - 4, ".exe") && f.name[0] && (f.where[0] || (f.in && f.in[0])));
         for (i32 k = 0; k < i; k++) T(strcmp(FIRST_APPS[k].exe, f.exe) != 0);
     }
 
