@@ -424,6 +424,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
             config_buffer_follow(&c, def, buffer_drive_present);
             wide_to_utf8(c.buffer_dir.s, path, sizeof path);
             log_line("setup: buffer folder %s", path);
+            if (!c.buffer_size_own && !c.buffer_want.s[0]) config_buffer_size_for_drive(&c); // sized for its new drive
         }
         options_apply(APPLY_RECORDER | APPLY_AUDIO);
         read_frame = 0; // read the free space again

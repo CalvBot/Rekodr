@@ -2840,6 +2840,7 @@ static void opt_rows_buffer()
     opt_row_begin("Limit the buffer by", 0, 2 * dp(98) + kit_px(6));
     if (kit_segmented("##by", limits, 2, &by, dp(98))) {
         c.buffer_by_size = by == 1;
+        c.buffer_size_own = true;
         log_line("options: buffer limited by %s", c.buffer_by_size ? "size" : "length");
         options_apply(APPLY_RECORDER);
     }
@@ -2855,6 +2856,7 @@ static void opt_rows_buffer()
         else snprintf(line, sizeof line, "Up to about %s at %g Mbps", est, rate);
         if (opt_row_f32("Keep the last", line, "##hours", &c.buffer_hours, 0.1, 24 * 14, "hours")) {
             log_line("options: buffer keeps %g h", c.buffer_hours);
+            c.buffer_size_own = true;
             options_apply(APPLY_RECORDER);
         }
     } else {
@@ -2863,6 +2865,7 @@ static void opt_rows_buffer()
                  rate > c.bitrate_mbps ? "a game's own " : "", rate);
         if (opt_row_f32("Keep up to", line, "##gb", &c.buffer_gb, 1, 100000, "GB")) {
             log_line("options: buffer keeps %g GB", c.buffer_gb);
+            c.buffer_size_own = true;
             options_apply(APPLY_RECORDER);
         }
     }
@@ -3159,6 +3162,7 @@ static void options_recording()
     if (opt_row_f32("Keep free on its drive", "The oldest footage goes early rather than fill the drive", "##free",
                     &c.min_free_gb, 0, 100000, "GB")) {
         log_line("options: keep %g GB free", c.min_free_gb);
+        c.buffer_size_own = true;
         options_apply(APPLY_RECORDER);
     }
     char used[32], free_text[32], holds[96];

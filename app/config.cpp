@@ -531,20 +531,27 @@ static bool first_app_sort(AppInfo *a)
     return false;
 }
 
+// Sizes the buffer to the free space on buffer_dir's drive (buffer_for_free), limited by size. Returns whether the
+// drive's free space was known.
+static bool config_buffer_size_for_drive(Config *c)
+{
+    wchar_t root[4] = {c->buffer_dir.s[0], L':', L'\\', 0};
+    ULARGE_INTEGER free_bytes;
+    if (c->buffer_dir.s[1] != L':' || !GetDiskFreeSpaceExW(root, &free_bytes, 0, 0)) return false;
+    f64 free_gb = (f64)free_bytes.QuadPart / 1e9;
+    c->buffer_by_size = true;
+    buffer_for_free(free_gb, &c->buffer_gb, &c->min_free_gb);
+    log_line("buffer: %.0f GB free on %ls, buffer %.0f GB, keeping %.0f GB free", free_gb, root, c->buffer_gb,
+             c->min_free_gb);
+    return true;
+}
+
 // The first settings, when there's no settings.txt yet: the defaults, the buffer sized to the free space on its
 // drive, and the installed FIRST_APPS sorted. The caller saves them.
 static void config_first_run(Config *c, const Paths &paths)
 {
     config_defaults(c, paths);
-    wchar_t root[4] = {c->buffer_dir.s[0], L':', L'\\', 0};
-    ULARGE_INTEGER free_bytes;
-    if (c->buffer_dir.s[1] == L':' && GetDiskFreeSpaceExW(root, &free_bytes, 0, 0)) {
-        f64 free_gb = (f64)free_bytes.QuadPart / 1e9;
-        c->buffer_by_size = true;
-        buffer_for_free(free_gb, &c->buffer_gb, &c->min_free_gb);
-        log_line("first start: %.0f GB free on %ls, buffer %.0f GB, keeping %.0f GB free", free_gb, root, c->buffer_gb,
-                 c->min_free_gb);
-    }
+    config_buffer_size_for_drive(c);
     config_first_apps(c, first_app_installed);
 }
 
@@ -806,6 +813,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "buffer_hours")) real(&c->buffer_hours);
     else if (!strcmp(key, "buffer_gb")) real(&c->buffer_gb);
     else if (!strcmp(key, "buffer_by_size")) boolean(&c->buffer_by_size);
+    else if (!strcmp(key, "buffer_size_own")) boolean(&c->buffer_size_own);
     else if (!strcmp(key, "desktop_bitrate_mbps")) real(&c->desktop_bitrate_mbps);
     else if (!strcmp(key, "accent")) { // six hex digits, "00897b", taken as its hue (accent_lock); anything else
                                          // keeps the default
@@ -1111,6 +1119,7 @@ static bool config_save(const Config &c, const Paths &paths)
     if (c.backup_cap_gb >= 0) fprintf(f, "backup_cap_gb = %g\n", c.backup_cap_gb);
     fprintf(f, "name_template = %s\n", c.name_template);
     boolean("buffer_by_size", c.buffer_by_size);
+    boolean("buffer_size_own", c.buffer_size_own);
     fprintf(f, "buffer_hours = %g\nbuffer_gb = %g\n", c.buffer_hours, c.buffer_gb);
     fprintf(f, "min_free_gb = %g\n", c.min_free_gb);
     path("ffmpeg", c.ffmpeg);
