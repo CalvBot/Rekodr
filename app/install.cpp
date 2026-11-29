@@ -227,7 +227,7 @@ struct InstallView {
     i32 answer;              // 1 go, -1 cancel or closed
 };
 static struct { HWND hwnd; bool closed; } g_install_win;
-static const i32 INSTALL_WIN_W = 600, INSTALL_WIN_H = 520, INSTALL_WIN_H_SHORT = 300;
+static const i32 INSTALL_WIN_W = 600, INSTALL_WIN_H = 460, INSTALL_WIN_H_SHORT = 300;
 
 // "a", "a and b", "a, b and c"
 static void install_join(const char *const *names, i32 n, char *out, i32 cap)
