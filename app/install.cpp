@@ -6,8 +6,7 @@
 //   rekodr.exe uninstall (the Apps entry's uninstall command)
 //       quits Rekodr, removes everything the install added and deletes Rekodr's caches, logs and FFmpeg. The
 //       player's settings and their footage and sessions are kept and the replay buffer is deleted, unless they
-//       choose otherwise, and a reinstall picks up what was kept. Settings, footage and sessions go to the Recycle
-//       Bin; the caches and the buffer are deleted outright.
+//       choose otherwise, and a reinstall picks up what was kept. What isn't kept is deleted outright.
 //
 // REKODR_INSTALL_DIR (for tests) puts the program folder and the Start menu under that folder, and writes the
 // registry values into <it>\registry.ini instead of the registry, so nothing outside it changes. It needs
@@ -223,7 +222,6 @@ struct InstallView {
     char title[96], text[512];
     const char *go;          // the ask page's button
     bool keep[PARTS];        // uninstall's boxes
-    bool choosing;           // the boxes are open
     volatile LONG sized;     // bytes[] is worked out (install_size_thread)
     i64 bytes[PARTS];
     i32 answer;              // 1 go, -1 cancel or closed
@@ -267,13 +265,6 @@ static void install_done_text(const bool keep[PARTS], char *out, i32 cap)
 {
     install_keep_text(keep, out, cap);
     i32 len = (i32)strlen(out);
-    const char *binned[2];
-    i32 nb = 0;
-    if (!keep[PART_SETTINGS]) binned[nb++] = "settings";
-    if (!keep[PART_FOOTAGE]) binned[nb++] = "footage";
-    char b[64];
-    install_join(binned, nb, b, sizeof b);
-    if (nb) len += snprintf(out + len, cap - len, " The deleted %s %s in the Recycle Bin.", b, nb > 1 || !keep[PART_SETTINGS] ? "are" : "is");
     if (keep[PART_SETTINGS] || keep[PART_BUFFER] || keep[PART_FOOTAGE])
         snprintf(out + len, cap - len, " Installing " APP_NAME " again picks up what was kept.");
 }
@@ -318,21 +309,6 @@ static bool install_keep_box(const char *id, const char *title, const char *kept
     return clicked;
 }
 
-// Text that acts as a link, in the accent colour.
-static bool install_link(const char *label)
-{
-    ImVec2 a = ImGui::GetCursorScreenPos(), size = ImGui::CalcTextSize(label, 0, true);
-    bool clicked = ImGui::InvisibleButton(label, size);
-    bool hot = ImGui::IsItemHovered();
-    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImU32 col = col32(hot ? COL_ACCENT_HOVER : COL_ACCENT);
-    dl->AddText(a, col, label, ImGui::FindRenderedTextEnd(label));
-    if (hot) dl->AddLine(ImVec2(a.x, a.y + size.y), ImVec2(a.x + size.x, a.y + size.y), col, dp(1));
-    if (clicked) dev_click("link", label);
-    return clicked;
-}
-
 // The page: its title and text, what it shows under them, and its buttons at the window's foot, where they stay
 // whatever the page shows.
 static void install_page(InstallView &v)
@@ -346,26 +322,20 @@ static void install_page(InstallView &v)
         char line[160];
         install_keep_text(v.keep, line, sizeof line);
         opt_text_at(dl, g_font_bold, ImVec2(x0, y), COL_TEXT, line, x1);
-        ImGui::SetCursorScreenPos(ImVec2(x0, y + g_font_bold->FontSize + dp(8)));
-        if (install_link(v.choosing ? "Hide the choices##choose" : "Choose what to delete##choose")) v.choosing = !v.choosing;
-        y += g_font_bold->FontSize + dp(8) + ImGui::GetTextLineHeight() + dp(20);
-        if (v.choosing) {
-            static const char *const TITLE[PARTS] = {0, "Keep my settings", "Keep the replay buffer", "Keep my footage and sessions"};
-            static const char *const KEPT[PARTS] = {0, "Options, games and share pages",
-                                                    "The last minutes ready to save, and sessions not saved yet",
-                                                    "Clips and sessions, with their Data files"};
-            static const char *const GONE[PARTS] = {0, "Goes to the Recycle Bin",
-                                                    "Deleted right away, sessions not saved yet too",
-                                                    "Goes to the Recycle Bin"};
-            f32 h = dp(68);
-            for (i32 i = PART_SETTINGS; i < PARTS; i++) {
-                char size[32], id[16];
-                install_size_text(v, i, size, sizeof size);
-                snprintf(id, sizeof id, "##keep%d", i);
-                ImGui::SetCursorScreenPos(ImVec2(x0, y));
-                install_keep_box(id, TITLE[i], KEPT[i], GONE[i], size, &v.keep[i], x1 - x0, h);
-                y += h + gap;
-            }
+        y += g_font_bold->FontSize + dp(20);
+        static const char *const TITLE[PARTS] = {0, "Keep my settings", "Keep the replay buffer", "Keep my footage and sessions"};
+        static const char *const KEPT[PARTS] = {0, "Options, games and share pages",
+                                                "The last minutes ready to save, and sessions not saved yet",
+                                                "Clips and sessions, with their Data files"};
+        static const char *const GONE[PARTS] = {0, "Deleted", "Deleted, sessions not saved yet too", "Deleted"};
+        f32 h = dp(68);
+        for (i32 i = PART_SETTINGS; i < PARTS; i++) {
+            char size[32], id[16];
+            install_size_text(v, i, size, sizeof size);
+            snprintf(id, sizeof id, "##keep%d", i);
+            ImGui::SetCursorScreenPos(ImVec2(x0, y));
+            install_keep_box(id, TITLE[i], KEPT[i], GONE[i], size, &v.keep[i], x1 - x0, h);
+            y += h + gap;
         }
     }
     if (v.page == IPAGE_BUSY) { // a bar with a stretch of the accent going across it
@@ -647,21 +617,7 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
     return 0;
 }
 
-// Moves a folder to the Recycle Bin, if it's there.
-static void install_recycle(const wchar_t *dir)
-{
-    if (!dir[0] || GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return;
-    wchar_t from[MAX_PATH + 2] = {};
-    wcscpy_s(from, MAX_PATH, dir); // double 0 at the end
-    SHFILEOPSTRUCTW op = {};
-    op.wFunc = FO_DELETE;
-    op.pFrom = from;
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-    i32 r = SHFileOperationW(&op);
-    log_line("install: %ls to the Recycle Bin%s", dir, r ? " failed" : "");
-}
-
-// Deletes a folder and everything in it outright, not to the Recycle Bin.
+// Deletes a folder and everything in it outright.
 static void install_delete_now(const wchar_t *dir)
 {
     if (!dir[0] || GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return;
@@ -816,17 +772,16 @@ static void install_sizes(const InstallItem *items, i32 n, const Path &buffer, i
     }
 }
 
-// Deletes each part not kept: the caches always and the buffer outright (`now`), the settings and footage to the
-// Recycle Bin (`recycle`). A kept buffer inside another part's folder stays where it is.
+// Deletes each part not kept, and the caches always, with `del`. A kept buffer inside another part's folder stays
+// where it is.
 static void install_delete_parts(const InstallItem *items, i32 n, const bool keep[PARTS], const Path &buffer,
-                                 void (*recycle)(const wchar_t *), void (*now)(const wchar_t *))
+                                 void (*del)(const wchar_t *))
 {
     Path spare = keep[PART_BUFFER] ? buffer : Path{};
     for (i32 i = 0; i < n; i++) {
         const InstallItem &it = items[i];
         if (keep[it.part] && it.part != PART_CACHE) continue;
-        bool outright = it.part == PART_CACHE || it.part == PART_BUFFER;
-        install_remove_but(it.path, spare, outright ? now : recycle);
+        install_remove_but(it.path, spare, del);
     }
 }
 
@@ -917,7 +872,7 @@ static void uninstall_do(void *ctx)
     log_line("install: uninstalled, deleting the caches%s%s%s", j.keep[PART_SETTINGS] ? "" : ", the settings",
              j.keep[PART_BUFFER] ? "" : ", the buffer", j.keep[PART_FOOTAGE] ? "" : ", the footage");
     install_log_stop(); // the log is a cache too
-    install_delete_parts(j.items, j.n, j.keep, j.c->buffer_dir, install_recycle, install_delete_now);
+    install_delete_parts(j.items, j.n, j.keep, j.c->buffer_dir, install_delete_now);
     install_tidy(*j.paths, *j.c);
     DeleteFileW(p.old_exe.s);
     if (!j.self_installed) {
