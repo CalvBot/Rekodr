@@ -278,8 +278,8 @@ static void install_delete_data()
         RemoveDirectoryW(dir.s); // only if nothing else is in it
     }
     install_recycle(save_data_dir(c.save_dir).s);
+    install_recycle(c.buffer_dir.s); // before the save folder, which may hold it
     RemoveDirectoryW(c.save_dir.s);
-    install_recycle(c.buffer_dir.s);
     install_recycle(paths.config_dir.s);
     log_line("install: deleting %ls last, it holds this log", paths.local_dir.s);
     install_recycle(paths.local_dir.s);

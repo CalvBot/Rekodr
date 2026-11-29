@@ -230,7 +230,8 @@ static const char *const EDITOR_IDS[EDITOR_KINDS] = {"blick", "vegas", "capcut"}
 
 struct Config {
     Path save_dir;     // <Videos>\Rekodr, holding Clips, Sessions and Data (save_clips_dir and the rest)
-    Path buffer_dir;   // the rolling buffer
+    Path buffer_dir;   // the rolling buffer, the folder in use (config_buffer_follow)
+    Path buffer_want;  // the Buffer folder setting while its drive is missing; empty while buffer_dir is it
     Path play_dir;     // the Timeline's Play files (preview-*.mp4); the local folder unless moved to a faster drive
     bool backup_on;       // keep a copy of clips in backup_dir (backup.cpp)
     Path backup_dir;      // another drive or a NAS folder; "" = none chosen

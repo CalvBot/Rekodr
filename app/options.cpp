@@ -5226,8 +5226,15 @@ static bool pick_folder(const Path &start, Path *out)
     DWORD opts = 0;
     d->GetOptions(&opts);
     d->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    // It opens at start, or at the nearest folder above it that exists (a save folder made at the first clip)
+    Path at = start;
+    while (at.s[0] && GetFileAttributesW(at.s) == INVALID_FILE_ATTRIBUTES) {
+        wchar_t *cut = wcsrchr(at.s, L'\\');
+        if (!cut || !cut[1]) at.s[0] = 0;            // nothing above it, or a drive that isn't there
+        else cut[cut > at.s && cut[-1] == L':'] = 0; // a folder up; from a drive's top folder, its root
+    }
     IShellItem *folder = 0;
-    if (SUCCEEDED(SHCreateItemFromParsingName(start.s, 0, IID_PPV_ARGS(&folder)))) {
+    if (SUCCEEDED(SHCreateItemFromParsingName(at.s, 0, IID_PPV_ARGS(&folder)))) {
         d->SetFolder(folder);
         folder->Release();
     }
@@ -5942,7 +5949,10 @@ static void options_general()
             library_rescan(); // names are read with the template
         }
     }
-    if (opt_row_folder("Buffer folder", 0, "buffer", &c.buffer_dir)) options_apply(APPLY_RECORDER);
+    if (opt_row_folder("Buffer folder", 0, "buffer", &c.buffer_dir)) {
+        c.buffer_want = {};
+        options_apply(APPLY_RECORDER | APPLY_AUDIO);
+    }
     if (opt_row_folder("Playback cache", "Where the Timeline builds what it plays; a fast drive starts sooner", "play",
                        &c.play_dir))
         options_apply(0);

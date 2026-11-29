@@ -2050,8 +2050,12 @@ static void test_settings_round_trip()
     wcscpy_s(a.editors[1].s, L"D:\\VEGAS\\vegas220.exe");
     wcscpy_s(a.editors_added[0].s, L"C:\\Tools\\one.exe");
     wcscpy_s(a.editors_added[2].s, L"C:\\Tools\\two (x).exe");
+    wcscpy_s(a.buffer_dir.s, L"C:\\buf");
+    wcscpy_s(a.buffer_want.s, L"G:\\usb buffer"); // its drive missing: the setting is what's saved
     T(config_save(a, paths));
     T(config_load(&b, paths));
+    T(!wcscmp(b.buffer_dir.s, L"G:\\usb buffer") && !b.buffer_want.s[0]);
+    a.buffer_dir = b.buffer_dir, a.buffer_want = {};
     T(b.rust_binds == a.rust_binds);
     // Open with: a picked editor, and the added exes packed together in their order
     T(!b.editors[0].s[0] && !wcscmp(b.editors[1].s, L"D:\\VEGAS\\vegas220.exe") && !b.editors[2].s[0]);
@@ -7793,6 +7797,30 @@ static void test_setup_folder()
     Path share = {};
     wcscpy_s(share.s, L"\\\\nas\\videos\\Rekodr"); // a default that is on no drive
     T(!wcscmp(setup_folder_on(share, L'C').s, L"C:\\Rekodr"));
+
+    // The buffer follows the save folder's drive, unless the player put it somewhere else
+    Path buf = {}, d_save = {}, e_save = {}, own = {};
+    wcscpy_s(buf.s, L"C:\\Users\\me\\AppData\\Local\\Rekodr\\buffer");
+    wcscpy_s(d_save.s, L"D:\\Rekodr");
+    wcscpy_s(e_save.s, L"E:\\Games\\Footage");
+    wcscpy_s(own.s, L"F:\\MyBuffer");
+    T(!wcscmp(setup_buffer_for(def, d_save, buf, buf).s, L"D:\\Rekodr\\buffer"));
+    T(!wcscmp(setup_buffer_for(d_save, e_save, path_join(d_save, L"buffer"), buf).s, L"E:\\Games\\Footage\\buffer"));
+    T(!wcscmp(setup_buffer_for(d_save, def, path_join(d_save, L"buffer"), buf).s, buf.s)); // back on C: the default
+    T(!wcscmp(setup_buffer_for(def, share, buf, buf).s, buf.s));                         // a share: the default
+    T(!wcscmp(setup_buffer_for(def, d_save, own, buf).s, own.s));                        // Options' own folder stays
+
+    // A missing drive records into the default folder and keeps the setting; the drive coming back restores it
+    static Config fc;
+    fc = {};
+    fc.buffer_dir = path_join(d_save, L"buffer");
+    auto no_d = [](const Path &p) { return towupper(p.s[0]) != L'D'; };
+    auto all = [](const Path &) { return true; };
+    T(!config_buffer_follow(&fc, buf, all) && !fc.buffer_want.s[0]);
+    T(config_buffer_follow(&fc, buf, no_d) && !wcscmp(fc.buffer_dir.s, buf.s) &&
+      !wcscmp(fc.buffer_want.s, L"D:\\Rekodr\\buffer"));
+    T(!config_buffer_follow(&fc, buf, no_d)); // still missing: nothing changes
+    T(config_buffer_follow(&fc, buf, all) && !wcscmp(fc.buffer_dir.s, L"D:\\Rekodr\\buffer") && !fc.buffer_want.s[0]);
 
     SetupDrive d[5] = {};
     const u64 free[] = {50, 10, 900, 10, 300};

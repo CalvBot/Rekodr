@@ -143,13 +143,48 @@ static Path config_default_save_dir()
     return p;
 }
 
+// The buffer's folder when the player picks none: <local>\buffer, or <REKODR_HOME>\buffer in a test copy.
+static Path config_default_buffer_dir(const Paths &paths)
+{
+    wchar_t home[MAX_PATH] = {};
+    if (!GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) || !home[0]) return path_join(paths.local_dir, L"buffer");
+    Path p = {};
+    swprintf(p.s, MAX_PATH, L"%s\\buffer", home);
+    return p;
+}
+
+// Whether a folder's drive is there. A path that isn't on a drive letter counts as there.
+static bool buffer_drive_present(const Path &dir)
+{
+    if (dir.s[1] != L':') return true;
+    wchar_t root[4] = {dir.s[0], L':', L'\\', 0};
+    return GetDriveTypeW(root) != DRIVE_NO_ROOT_DIR;
+}
+
+// The buffer records into the Buffer folder setting while its drive is there, and into def while it isn't (an
+// unplugged USB drive): buffer_dir is the folder in use, buffer_want holds the setting meanwhile, and the setting
+// takes over again when its drive is back. Returns whether buffer_dir changed.
+static bool config_buffer_follow(Config *c, const Path &def, bool (*present)(const Path &))
+{
+    Path want = c->buffer_want.s[0] ? c->buffer_want : c->buffer_dir;
+    bool there = present(want);
+    const Path &use = there ? want : def;
+    if (!_wcsicmp(use.s, c->buffer_dir.s)) return false;
+    char want8[MAX_PATH * 3], use8[MAX_PATH * 3];
+    wide_to_utf8(want.s, want8, sizeof want8);
+    wide_to_utf8(use.s, use8, sizeof use8);
+    if (there) log_line("buffer: %s is back, recording there", want8);
+    else log_line("buffer: the drive of %s is missing, recording to %s", want8, use8);
+    c->buffer_dir = use;
+    c->buffer_want = there ? Path{} : want;
+    return true;
+}
+
 static void config_defaults(Config *c, const Paths &paths)
 {
     *c = {};
     c->save_dir = config_default_save_dir();
-    wchar_t home[MAX_PATH] = {};
-    if (GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) && home[0]) swprintf(c->buffer_dir.s, MAX_PATH, L"%s\\buffer", home);
-    else c->buffer_dir = path_join(paths.local_dir, L"buffer");
+    c->buffer_dir = config_default_buffer_dir(paths);
     c->play_dir = paths.local_dir;
     c->watch_count = watch_found(c->watch_dirs, 0, WATCH_MAX);
     const KNOWNFOLDERID *discord_in[] = {&FOLDERID_Videos, &FOLDERID_Documents};
@@ -1068,7 +1103,7 @@ static bool config_save(const Config &c, const Paths &paths)
 
     fprintf(f, "# " APP_NAME " settings. Options writes this file; it's safe to edit while " APP_NAME " is closed.\n\n");
     path("save_dir", c.save_dir);
-    path("buffer_dir", c.buffer_dir);
+    path("buffer_dir", c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir);
     path("play_dir", c.play_dir);
     boolean("backup_on", c.backup_on);
     path("backup_dir", c.backup_dir);
