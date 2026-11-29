@@ -212,6 +212,7 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   are in `app/recorder.cpp`.
 - **Audio:** WASAPI process loopback per app (including its child processes), plus the mic. Each stream is encoded
   to Opus in 10 s segments in `buffer\audio\<stream>\`, timed to the wall clock from WASAPI packet timestamps.
+  - A save decodes a stream's segments as one, skipping nothing at the joins, and places its sound by sample count.
   - A stream starts when an app plays sound and ends 30 s after it goes quiet or exits.
   - Excluded apps and Rekodr's own playback are never recorded.
 - **Which game:** every 2 s, the game being played is the game whose window is in front. Failing that, it's the last
