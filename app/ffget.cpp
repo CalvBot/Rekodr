@@ -20,6 +20,7 @@ struct Ffget {
     HANDLE thread;          // the download, or the uninstall
     volatile LONG stop;
     volatile LONG removing; // uninstalling: its folder is being deleted
+    volatile LONG checking; // the startup check is looking for an ffmpeg
     bool use;               // Options points at it once it lands
     bool announced;         // ffget_tick has seen it land
     bool remove_failed;     // part of the folder was still in use
@@ -150,18 +151,41 @@ static DWORD WINAPI ffget_thread(void *)
     return 0;
 }
 
-// Starts the download if no ffmpeg is found and none is on its way (or always when forced, for the fetch-ffmpeg
-// command). Safe to call again (Retry).
+// The startup check, on its own thread: a slow disk can hold a file check for minutes. Looks for an ffmpeg (arg:
+// the configured path, freed here) and downloads the pinned build when none is found. A path set in Options that
+// isn't there is the player's to fix, so nothing is fetched for it.
+static DWORD WINAPI ffget_check_thread(void *arg)
+{
+    Path configured = *(Path *)arg, found;
+    free(arg);
+    if (!ffmpeg_find(configured, &found) && !configured.s[0] && !g_ffget.stop) {
+        g_ffget.error[0] = 0;
+        InterlockedExchange64(&g_ffget.got, 0);
+        InterlockedExchange(&g_ffget.state, FFGET_RUNNING);
+        InterlockedExchange(&g_ffget.checking, 0);
+        return ffget_thread(0);
+    }
+    InterlockedExchange(&g_ffget.checking, 0);
+    return 0;
+}
+
+// Without force: starts the startup check, which downloads only if no ffmpeg is found. Forced (the fetch-ffmpeg
+// command, Download, Retry): downloads unless a download is on its way or done.
 static void ffget_start(bool force = false)
 {
-    Path found;
-    if (!force && ffmpeg_find(g_app.config.ffmpeg, &found)) return;
-    if (!force && g_app.config.ffmpeg.s[0]) return; // a path set in Options that isn't there: the player's to fix
     LONG s = g_ffget.state;
-    if (s == FFGET_RUNNING || s == FFGET_DONE) return;
+    if (g_ffget.checking || s == FFGET_RUNNING || s == FFGET_DONE) return;
     if (g_ffget.thread) {
         WaitForSingleObject(g_ffget.thread, INFINITE);
         CloseHandle(g_ffget.thread);
+        g_ffget.thread = 0;
+    }
+    if (!force) {
+        Path *configured = (Path *)malloc(sizeof(Path));
+        *configured = g_app.config.ffmpeg;
+        InterlockedExchange(&g_ffget.checking, 1);
+        g_ffget.thread = thread_start(ffget_check_thread, configured);
+        return;
     }
     g_ffget.error[0] = 0;
     InterlockedExchange64(&g_ffget.got, 0);
@@ -217,7 +241,7 @@ static DWORD WINAPI ffget_remove_thread(void *)
 // to finding one by itself, and the recorder and the audio tracks move off it first.
 static void ffget_uninstall()
 {
-    if (g_ffget.state == FFGET_RUNNING || g_ffget.removing) return;
+    if (g_ffget.state == FFGET_RUNNING || g_ffget.removing || g_ffget.checking) return;
     if (g_ffget.thread) {
         WaitForSingleObject(g_ffget.thread, INFINITE);
         CloseHandle(g_ffget.thread);
