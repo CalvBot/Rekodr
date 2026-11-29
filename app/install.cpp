@@ -1,14 +1,18 @@
-// Installing and uninstalling, done by rekodr.exe itself. It installs per user, with no admin rights:
+// Installing and uninstalling, done by rekodr.exe itself in a small window of its own. It installs per user, with
+// no admin rights:
 //   rekodr-setup.exe (or rekodr.exe install)
 //       asks once, quits a Rekodr that's running, copies this exe to %LOCALAPPDATA%\Programs\Rekodr, adds the
 //       Start menu shortcut, the Run value (start with Windows) and the Apps entry, and starts the installed copy.
 //   rekodr.exe uninstall (the Apps entry's uninstall command)
-//       asks whether to delete the player's clips, sessions and settings too (they stay unless asked), quits
-//       Rekodr, and removes everything the install added. Deleted clips go to the Recycle Bin.
+//       quits Rekodr, removes everything the install added and deletes Rekodr's caches, logs and FFmpeg. The
+//       player's settings, the replay buffer and their footage and sessions are each kept unless they choose
+//       otherwise, and a reinstall picks up what was kept. Settings, footage and sessions go to the Recycle Bin;
+//       the caches and the buffer are deleted outright.
 //
 // REKODR_INSTALL_DIR (for tests) puts the program folder and the Start menu under that folder, and writes the
 // registry values into <it>\registry.ini instead of the registry, so nothing outside it changes. It needs
-// REKODR_HOME too, so that the data it would delete and the Rekodr it quits are a test copy's.
+// REKODR_HOME too, so that the data it would delete and the Rekodr it quits are a test copy's. Its window opens on
+// the rightmost monitor without taking the focus; with REKODR_INSTALL_ANSWER it opens none (install_box).
 
 static const wchar_t INSTALL_RUN_KEY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const wchar_t INSTALL_APPS_KEY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\rekodr";
@@ -43,21 +47,37 @@ static InstallPlace install_place()
     return p;
 }
 
-// A message box, brought to the front when Windows allows it. After SmartScreen's Run anyway it doesn't: the box
-// opens behind the browser, with its taskbar button flashing. A test install with REKODR_INSTALL_ANSWER set (yes,
-// no or cancel) shows none and gives that answer, so tests open no windows.
-static i32 install_ask(const InstallPlace &p, const wchar_t *text, const wchar_t *title, UINT flags)
+// Whether a test install takes its answers from REKODR_INSTALL_ANSWER instead of showing its window.
+static bool install_scripted(const InstallPlace &p)
 {
-    wchar_t answer[16] = {};
-    if (p.test && GetEnvironmentVariableW(L"REKODR_INSTALL_ANSWER", answer, COUNT(answer)) && answer[0]) {
+    wchar_t all[64] = {};
+    return p.test && GetEnvironmentVariableW(L"REKODR_INSTALL_ANSWER", all, COUNT(all)) && all[0];
+}
+
+// A question or a message without the window (a test's, or when the window can't open): a message box, brought to
+// the front when Windows allows it. With REKODR_INSTALL_ANSWER set (yes, no or cancel, or several with commas
+// between, one a question in turn, the last for any after) it shows none and gives that answer.
+static i32 install_box(const InstallPlace &p, const char *text, UINT flags)
+{
+    static i32 asked;
+    wchar_t all[64] = {}, answer[16] = {};
+    if (install_scripted(p)) {
+        GetEnvironmentVariableW(L"REKODR_INSTALL_ANSWER", all, COUNT(all));
+        const wchar_t *a = all;
+        for (i32 i = 0; i < asked && wcschr(a, L','); i++) a = wcschr(a, L',') + 1;
+        asked++;
+        i32 n = 0;
+        while (a[n] && a[n] != L',' && n < COUNT(answer) - 1) answer[n] = a[n], n++;
         char t[1024];
-        wide_to_utf8(text, t, sizeof t);
+        snprintf(t, sizeof t, "%s", text);
         for (char *c = t; *c; c++)
             if (*c == '\n') *c = ' ';
         log_line("install: asked \"%s\", answered %ls", t, answer);
         return !_wcsicmp(answer, L"yes") ? IDYES : !_wcsicmp(answer, L"no") ? IDNO : !_wcsicmp(answer, L"cancel") ? IDCANCEL : IDOK;
     }
-    return MessageBoxW(0, text, title, flags | MB_SETFOREGROUND);
+    wchar_t w[1024];
+    utf8_to_wide(text, w, COUNT(w));
+    return MessageBoxW(0, w, L"" APP_NAME, flags | MB_SETFOREGROUND);
 }
 
 // A string value under HKCU\<key>, or in registry.ini's [<key>] section for a test install. 0 deletes it.
@@ -191,32 +211,377 @@ static bool install_is_test_safe(const InstallPlace &p)
     return false;
 }
 
-static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
+// What uninstall deletes, in parts. The caches always go; each of the others is kept unless the player unticks it.
+enum InstallPart { PART_CACHE, PART_SETTINGS, PART_BUFFER, PART_FOOTAGE, PARTS };
+
+// The window: one page at a time, in Rekodr's look. Uninstall's ask page has a line saying what is kept, and a
+// link that opens a box for each part under it.
+enum InstallPage { IPAGE_ASK, IPAGE_BUSY, IPAGE_DONE };
+struct InstallView {
+    i32 page;
+    bool uninstall;          // the ask page is uninstall's, with the parts
+    char title[96], text[512];
+    const char *go;          // the ask page's button
+    bool keep[PARTS];        // uninstall's boxes
+    bool choosing;           // the boxes are open
+    volatile LONG sized;     // bytes[] is worked out (install_size_thread)
+    i64 bytes[PARTS];
+    i32 answer;              // 1 go, -1 cancel or closed
+};
+static struct { HWND hwnd; bool closed; } g_install_win;
+static const i32 INSTALL_WIN_W = 600, INSTALL_WIN_H = 520, INSTALL_WIN_H_SHORT = 300;
+
+// "a", "a and b", "a, b and c"
+static void install_join(const char *const *names, i32 n, char *out, i32 cap)
 {
-    InstallPlace p = install_place();
-    if (!install_is_test_safe(p)) return 1;
-    wchar_t self[MAX_PATH];
-    GetModuleFileNameW(0, self, MAX_PATH);
-    if (!_wcsicmp(self, p.exe.s)) {
-        install_ask(p, L"This is the installed " APP_NAME " already.", L"" APP_NAME, MB_ICONINFORMATION);
+    i32 len = 0;
+    out[0] = 0;
+    for (i32 i = 0; i < n && len < cap; i++)
+        len += snprintf(out + len, cap - len, "%s%s", i == 0 ? "" : i == n - 1 ? " and " : ", ", names[i]);
+}
+
+// What is kept and what goes, as a line: "Your settings, buffer and footage are kept."
+static void install_keep_text(const bool keep[PARTS], char *out, i32 cap)
+{
+    static const char *const NAME[PARTS] = {0, "settings", "buffer", "footage"};
+    const char *kept[PARTS], *gone[PARTS];
+    i32 nk = 0, ng = 0;
+    for (i32 i = PART_SETTINGS; i < PARTS; i++) (keep[i] ? kept[nk++] : gone[ng++]) = NAME[i];
+    auto verb = [](const char *const *l, i32 n) { return n > 1 || !strcmp(l[0], "settings") ? "are" : "is"; };
+    char k[96], g[96];
+    install_join(kept, nk, k, sizeof k);
+    install_join(gone, ng, g, sizeof g);
+    if (nk && ng) snprintf(out, cap, "Your %s %s kept. Your %s %s deleted.", k, verb(kept, nk), g, verb(gone, ng));
+    else if (nk) snprintf(out, cap, "Your %s %s kept.", k, verb(kept, nk));
+    else snprintf(out, cap, "Your %s %s deleted.", g, verb(gone, ng));
+}
+
+// The done page's text.
+static void install_done_text(const bool keep[PARTS], char *out, i32 cap)
+{
+    install_keep_text(keep, out, cap);
+    i32 len = (i32)strlen(out);
+    const char *binned[2];
+    i32 nb = 0;
+    if (!keep[PART_SETTINGS]) binned[nb++] = "settings";
+    if (!keep[PART_FOOTAGE]) binned[nb++] = "footage";
+    char b[64];
+    install_join(binned, nb, b, sizeof b);
+    if (nb) len += snprintf(out + len, cap - len, " The deleted %s %s in the Recycle Bin.", b, nb > 1 || !keep[PART_SETTINGS] ? "are" : "is");
+    if (keep[PART_SETTINGS] || keep[PART_BUFFER] || keep[PART_FOOTAGE])
+        snprintf(out + len, cap - len, " Installing " APP_NAME " again picks up what was kept.");
+}
+
+static void install_size_text(const InstallView &v, i32 part, char *out, i32 cap)
+{
+    if (!v.sized) snprintf(out, cap, "...");
+    else if (v.bytes[part] <= 0) snprintf(out, cap, "Empty");
+    else if (v.bytes[part] < 1000000) snprintf(out, cap, "Under 1 MB");
+    else bytes_text(v.bytes[part], out, cap);
+}
+
+// A part's box, w x h: a tick, the title over a line saying what it is (or, unticked, what happens to it), and its
+// size on the right. Click anywhere on it to tick or untick.
+static bool install_keep_box(const char *id, const char *title, const char *kept, const char *gone, const char *size,
+                             bool *on, f32 w, f32 h)
+{
+    ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
+    bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
+    if (clicked) {
+        *on = !*on;
+        dev_click("keep", title, *on ? "on" : "off");
+    }
+    bool hot = ImGui::IsItemHovered();
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 rr = dp(12), box = dp(20);
+    dl->AddRectFilled(a, b, col32(hot ? COL_HOVER : COL_PANEL), rr);
+    ImVec2 c0(a.x + dp(20), floorf(a.y + (h - box) / 2)), c1(c0.x + box, c0.y + box);
+    if (*on) {
+        dl->AddRectFilled(c0, c1, col32(COL_ACCENT), dp(5));
+        kit_icon_at(dl, ImVec2((c0.x + c1.x) / 2, (c0.y + c1.y) / 2), col32(COL_ACCENT_INK), ICON_CHECK, dp(13));
+    } else {
+        dl->AddRect(c0, c1, col32(hot ? COL_DIM : COL_FAINT), dp(5), 0, dp(1.5f));
+    }
+    f32 sw = text_w(g_font_bold, size), sx = b.x - dp(20) - sw;
+    f32 tx = c1.x + dp(16), max_x = sx - dp(16), th = g_font_bold->FontSize, sh = g_font_small->FontSize, gap = dp(5);
+    f32 ty = floorf(a.y + (h - th - gap - sh) / 2);
+    opt_text_at(dl, g_font_bold, ImVec2(tx, ty), COL_TEXT, title, max_x);
+    opt_text_at(dl, g_font_small, ImVec2(tx, ty + th + gap), *on ? COL_DIM : COL_WARN, *on ? kept : gone, max_x);
+    opt_text_at(dl, g_font_bold, ImVec2(sx, floorf(a.y + (h - th) / 2)), *on ? COL_DIM : COL_FAINT, size, b.x);
+    return clicked;
+}
+
+// Text that acts as a link, in the accent colour.
+static bool install_link(const char *label)
+{
+    ImVec2 a = ImGui::GetCursorScreenPos(), size = ImGui::CalcTextSize(label, 0, true);
+    bool clicked = ImGui::InvisibleButton(label, size);
+    bool hot = ImGui::IsItemHovered();
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImU32 col = col32(hot ? COL_ACCENT_HOVER : COL_ACCENT);
+    dl->AddText(a, col, label, ImGui::FindRenderedTextEnd(label));
+    if (hot) dl->AddLine(ImVec2(a.x, a.y + size.y), ImVec2(a.x + size.x, a.y + size.y), col, dp(1));
+    if (clicked) dev_click("link", label);
+    return clicked;
+}
+
+// The page: its title and text, what it shows under them, and its buttons at the window's foot, where they stay
+// whatever the page shows.
+static void install_page(InstallView &v)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 top = ImGui::GetCursorScreenPos(), avail = ImGui::GetContentRegionAvail();
+    f32 x0 = top.x, x1 = top.x + avail.x;
+    f32 y = setup_page_head(dl, x0, x1, top.y, v.title, v.text);
+    f32 fh = ImGui::GetFrameHeight(), bw = dp(120), gap = dp(10), by = floorf(top.y + avail.y - fh);
+    if (v.page == IPAGE_ASK && v.uninstall) {
+        char line[160];
+        install_keep_text(v.keep, line, sizeof line);
+        opt_text_at(dl, g_font_bold, ImVec2(x0, y), COL_TEXT, line, x1);
+        ImGui::SetCursorScreenPos(ImVec2(x0, y + g_font_bold->FontSize + dp(8)));
+        if (install_link(v.choosing ? "Hide the choices##choose" : "Choose what to delete##choose")) v.choosing = !v.choosing;
+        y += g_font_bold->FontSize + dp(8) + ImGui::GetTextLineHeight() + dp(20);
+        if (v.choosing) {
+            static const char *const TITLE[PARTS] = {0, "Keep my settings", "Keep the replay buffer", "Keep my footage and sessions"};
+            static const char *const KEPT[PARTS] = {0, "Options, games and share pages",
+                                                    "The last minutes ready to save, and sessions not saved yet",
+                                                    "Clips and sessions, with their Data files"};
+            static const char *const GONE[PARTS] = {0, "Goes to the Recycle Bin",
+                                                    "Deleted right away, sessions not saved yet too",
+                                                    "Goes to the Recycle Bin"};
+            f32 h = dp(68);
+            for (i32 i = PART_SETTINGS; i < PARTS; i++) {
+                char size[32], id[16];
+                install_size_text(v, i, size, sizeof size);
+                snprintf(id, sizeof id, "##keep%d", i);
+                ImGui::SetCursorScreenPos(ImVec2(x0, y));
+                install_keep_box(id, TITLE[i], KEPT[i], GONE[i], size, &v.keep[i], x1 - x0, h);
+                y += h + gap;
+            }
+        }
+    }
+    if (v.page == IPAGE_BUSY) { // a bar with a stretch of the accent going across it
+        f32 bh = dp(4), seg = (x1 - x0) * 0.3f;
+        f32 t = (f32)fmod(ImGui::GetTime(), 1.4) / 1.4f, sx = x0 - seg + (x1 - x0 + seg) * t;
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + bh), col32(COL_PANEL2), bh / 2);
+        dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + bh), true);
+        dl->AddRectFilled(ImVec2(sx, y), ImVec2(sx + seg, y + bh), col32(COL_ACCENT), bh / 2);
+        dl->PopClipRect();
+    }
+    bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+    bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (v.page == IPAGE_ASK) {
+        ImGui::SetCursorScreenPos(ImVec2(x1 - 2 * bw - gap, by));
+        if (kit_button("Cancel##installcancel", KIT_SECONDARY, ImVec2(bw, 0)) || escape) v.answer = -1;
+        ImGui::SetCursorScreenPos(ImVec2(x1 - bw, by));
+        if (kit_button(v.go, KIT_PRIMARY, ImVec2(bw, 0)) || enter) v.answer = 1;
+    } else if (v.page == IPAGE_DONE) {
+        ImGui::SetCursorScreenPos(ImVec2(x1 - bw, by));
+        if (kit_button("Close##installclose", KIT_PRIMARY, ImVec2(bw, 0)) || enter || escape) v.answer = 1;
+    }
+}
+
+static LRESULT install_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 1;
+    switch (msg) {
+    case WM_CLOSE: g_install_win.closed = true; return 0;
+    case WM_SIZE: gpu_resize(LOWORD(lp), HIWORD(lp)); return 0;
+    case WM_DPICHANGED: {
+        RECT *r = (RECT *)lp;
+        SetWindowPos(hwnd, 0, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        ui_set_scale(HIWORD(wp) / 96.f);
         return 0;
     }
-    wchar_t ask[MAX_PATH + 256];
-    swprintf(ask, COUNT(ask),
-             L"Install " APP_NAME " %hs for you?\n\nIt goes in %s, gets a Start menu entry and starts when you sign in "
-             L"(Options can turn that off).",
-             REKODR_VERSION, p.dir.s);
-    if (install_ask(p, ask, L"Install " APP_NAME, MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
-    log_line("install: Rekodr %s from %ls to %ls%s", REKODR_VERSION, self, p.dir.s, p.test ? " (test)" : "");
-    if (!install_quit_running(msg_class, copydata_command)) {
-        install_ask(p, L"" APP_NAME " is still running. Quit it from its tray icon and run the installer again.",
-                    L"Install " APP_NAME, MB_ICONWARNING);
-        return 1;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// Opens the window, h px tall at 100%: centred on the main monitor and brought to the front, or for a test install
+// on the rightmost monitor without the focus. False if it can't (no GPU): the questions are then message boxes.
+static bool install_ui_open(const InstallPlace &p, const wchar_t *title, u32 accent, i32 h_px)
+{
+    HINSTANCE inst = GetModuleHandleW(0);
+    WNDCLASSEXW wc = {sizeof wc};
+    wc.lpfnWndProc = install_wndproc;
+    wc.hInstance = inst;
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.hCursor = LoadCursorW(0, IDC_ARROW);
+    wc.hbrBackground = CreateSolidBrush(RGB((COL_BG >> 16) & 255, (COL_BG >> 8) & 255, COL_BG & 255));
+    wc.lpszClassName = L"rekodr.install";
+    RegisterClassExW(&wc);
+    RECT work = {};
+    HMONITOR mon = 0;
+    bool aside = p.test && rightmost_monitor(&work, &mon);
+    if (!aside) {
+        mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO mi = {sizeof mi};
+        GetMonitorInfoW(mon, &mi);
+        work = mi.rcWork;
+    }
+    UINT dpi = 96, dpi_y = 96;
+    GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpi, &dpi_y);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT r = {0, 0, MulDiv(INSTALL_WIN_W, dpi, 96), MulDiv(h_px, dpi, 96)};
+    AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
+    i32 w = r.right - r.left, h = r.bottom - r.top;
+    i32 x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title, style, x, y, w, h, 0, 0, inst, 0);
+    if (!hwnd) return false;
+    ui_caption_colors(hwnd);
+    if (!gpu_init(hwnd)) {
+        DestroyWindow(hwnd);
+        return false;
+    }
+    ImGui::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = 0;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    ImGui_ImplWin32_Init(hwnd);
+    ImGui_ImplDX11_Init(g_gpu.device, g_gpu.context);
+    ui_apply_accent(accent);
+    ui_set_scale(GetDpiForWindow(hwnd) / 96.f);
+    g_install_win.hwnd = hwnd;
+    ShowWindow(hwnd, aside ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+    // After SmartScreen's Run anyway, Windows doesn't let it take the focus: it still goes on top of the other
+    // windows, and its taskbar button flashes.
+    if (!aside && !SetForegroundWindow(hwnd)) {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        FLASHWINFO f = {sizeof f, hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+        FlashWindowEx(&f);
+    }
+    return true;
+}
+
+static void install_ui_close()
+{
+    if (!g_install_win.hwnd) return;
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    DestroyWindow(g_install_win.hwnd);
+    g_install_win.hwnd = 0;
+}
+
+static void install_ui_frame(InstallView &v)
+{
+    ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(32), dp(28)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
+    ImGui::Begin("install", 0, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(2);
+    install_page(v);
+    ImGui::End();
+    ImGui::Render();
+    const ImVec4 bg = rgb(COL_BG);
+    const f32 clear[4] = {bg.x, bg.y, bg.z, 1};
+    g_gpu.context->OMSetRenderTargets(1, &g_gpu.target, 0);
+    g_gpu.context->ClearRenderTargetView(g_gpu.target, clear);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    g_gpu.swapchain->Present(1, 0);
+}
+
+// Runs the window until the page is answered, or with `done` until that is set (a thread's work, which the window
+// can't be closed during).
+static void install_ui_until(InstallView &v, volatile LONG *done)
+{
+    v.answer = 0;
+    while (done ? !*done : !v.answer) {
+        MSG m;
+        while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        if (g_install_win.closed) {
+            g_install_win.closed = false;
+            if (!done) v.answer = -1;
+        }
+        install_ui_frame(v);
+        if (IsIconic(g_install_win.hwnd)) Sleep(50);
+    }
+}
+
+struct InstallWork { void (*fn)(void *); void *ctx; volatile LONG done; };
+static DWORD WINAPI install_work_thread(void *arg)
+{
+    InstallWork *w = (InstallWork *)arg;
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    w->fn(w->ctx);
+    CoUninitialize();
+    InterlockedExchange(&w->done, 1);
+    return 0;
+}
+
+// Does fn(ctx) on a thread while the window shows its busy page, or right here without a window.
+static void install_ui_work(InstallView *v, void (*fn)(void *), void *ctx)
+{
+    InstallWork w = {fn, ctx, 0};
+    HANDLE t = v ? CreateThread(0, 0, install_work_thread, &w, 0, 0) : 0;
+    if (!t) {
+        fn(ctx);
+        return;
+    }
+    install_ui_until(*v, &w.done);
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+}
+
+// The ask page, in the window or as a yes/no box: true to go ahead.
+static bool install_confirm(bool win, InstallView &v, const InstallPlace &p)
+{
+    v.page = IPAGE_ASK;
+    if (win) {
+        install_ui_until(v, 0);
+        return v.answer > 0;
+    }
+    char t[1024];
+    snprintf(t, sizeof t, "%s\n\n%s", v.title, v.text);
+    return install_box(p, t, MB_YESNO | MB_ICONQUESTION) == IDYES;
+}
+
+// The done page, in the window or as a box, and the window closes.
+static void install_say(bool win, InstallView &v, const InstallPlace &p, const char *title, const char *text)
+{
+    v.page = IPAGE_DONE;
+    snprintf(v.title, sizeof v.title, "%s", title);
+    snprintf(v.text, sizeof v.text, "%s", text);
+    if (win) {
+        install_ui_until(v, 0);
+        install_ui_close();
+        return;
+    }
+    char t[1024];
+    snprintf(t, sizeof t, "%s\n\n%s", title, text);
+    install_box(p, t, MB_ICONINFORMATION);
+}
+
+struct InstallJob {
+    const InstallPlace *p;
+    const wchar_t *self, *msg_class;
+    ULONG_PTR copydata_command;
+    const char *error; // why it isn't installed
+};
+
+static void install_do(void *ctx)
+{
+    InstallJob &j = *(InstallJob *)ctx;
+    const InstallPlace &p = *j.p;
+    if (!install_quit_running(j.msg_class, j.copydata_command)) {
+        j.error = APP_NAME " is still running. Quit it from its tray icon and run the installer again.";
+        return;
     }
     SHCreateDirectoryExW(0, p.dir.s, 0);
-    if (!install_swap(self, p.exe.s, p.old_exe.s, false)) {
-        install_ask(p, L"" APP_NAME " couldn't be copied to its folder. The log says why.", L"Install " APP_NAME, MB_ICONERROR);
-        return 1;
+    if (!install_swap(j.self, p.exe.s, p.old_exe.s, false)) {
+        j.error = APP_NAME " couldn't be copied to its folder. The log says why.";
+        return;
     }
     bool ok = install_shortcut(p);
     wchar_t run[MAX_PATH + 8], uninstall[MAX_PATH + 16];
@@ -236,6 +601,41 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
     if (GetFileAttributesExW(p.exe.s, GetFileExInfoStandard, &fa))
         ok &= install_reg_dword(p, INSTALL_APPS_KEY, L"EstimatedSize", (DWORD)(fa.nFileSizeLow / 1024 + 1));
     log_line("install: done%s", ok ? "" : ", but the shortcut or a registry value failed");
+}
+
+static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
+{
+    InstallPlace p = install_place();
+    if (!install_is_test_safe(p)) return 1;
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(0, self, MAX_PATH);
+    static InstallView v;
+    v = {};
+    bool win = !install_scripted(p) && install_ui_open(p, L"Install " APP_NAME, ACCENT_DEFAULT, INSTALL_WIN_H_SHORT);
+    if (!_wcsicmp(self, p.exe.s)) {
+        install_say(win, v, p, APP_NAME " is installed", "This is the installed " APP_NAME " already.");
+        return 0;
+    }
+    char dir[MAX_PATH * 3];
+    wide_to_utf8(p.dir.s, dir, sizeof dir);
+    snprintf(v.title, sizeof v.title, "Install " APP_NAME " %s", REKODR_VERSION);
+    snprintf(v.text, sizeof v.text,
+             "It goes in %s, gets a Start menu entry and starts when you sign in. Options can turn that off.", dir);
+    v.go = "Install##installgo";
+    if (!install_confirm(win, v, p)) {
+        install_ui_close();
+        return 0;
+    }
+    log_line("install: Rekodr %s from %ls to %ls%s", REKODR_VERSION, self, p.dir.s, p.test ? " (test)" : "");
+    v.page = IPAGE_BUSY;
+    snprintf(v.title, sizeof v.title, "Installing " APP_NAME);
+    InstallJob j = {&p, self, msg_class, copydata_command, 0};
+    install_ui_work(win ? &v : 0, install_do, &j);
+    if (j.error) {
+        install_say(win, v, p, APP_NAME " isn't installed", j.error);
+        return 1;
+    }
+    install_ui_close();
     if (p.test) log_line("install: a test install doesn't start %ls", p.exe.s); // it would open its window
     else install_start(p.exe.s, L"open");
     return 0;
@@ -255,34 +655,192 @@ static void install_recycle(const wchar_t *dir)
     log_line("install: %ls to the Recycle Bin%s", dir, r ? " failed" : "");
 }
 
-// The player's own files: clips and sessions (the year folders of Clips and Sessions, and Data, not anything else
-// they keep in the save folder), the buffer, the settings and the local folder.
-static void install_delete_data()
+// Deletes a folder and everything in it outright, not to the Recycle Bin.
+static void install_delete_now(const wchar_t *dir)
 {
-    static Paths paths;
-    paths_init(&paths);
+    if (!dir[0] || GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return;
+    wchar_t from[MAX_PATH + 2] = {};
+    wcscpy_s(from, MAX_PATH, dir); // double 0 at the end
+    SHFILEOPSTRUCTW op = {};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+    i32 r = SHFileOperationW(&op);
+    log_line("install: %ls deleted%s", dir, r ? " (failed)" : "");
+}
+
+// The size of a folder and everything in it, in bytes; 0 when there is none.
+static i64 install_dir_bytes(const Path &dir)
+{
+    i64 total = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW(path_join(dir, L"*").s, &fd);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue; // a link's target isn't the buffer's
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) total += install_dir_bytes(path_join(dir, fd.cFileName));
+        else total += (i64)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+    return total;
+}
+
+// Hands `dir` to `remove`, all but `keep` (a folder inside it): then each of the folders and files beside keep
+// and its parents goes, and keep and its parents stay.
+static void install_remove_but(const Path &dir, const Path &keep, void (*remove)(const wchar_t *))
+{
+    if (!dir.s[0] || GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) return;
+    if (!keep.s[0] || !path_within(keep.s, dir.s)) {
+        remove(dir.s);
+        return;
+    }
+    if (path_within(dir.s, keep.s)) return; // keep is dir itself
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW(path_join(dir, L"*").s, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        Path child = path_join(dir, fd.cFileName);
+        if (path_within(keep.s, child.s)) install_remove_but(child, keep, remove);
+        else remove(child.s);
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+}
+
+// The player's settings, for where their files are.
+static Config &install_player_config(Paths *paths)
+{
     static Config c;
-    if (!config_load(&c, paths)) config_defaults(&c, paths);
+    paths_init(paths);
+    if (!config_load(&c, *paths)) config_defaults(&c, *paths);
+    return c;
+}
+
+// Files in the settings and local folders that are the library's: lists of what clips and sessions there are, and
+// what was put on them (names, games, markers, comments, shares). They go with the footage, never without it.
+static bool install_footage_file(const wchar_t *name)
+{
+    static const wchar_t *const FILES[] = {L"sessions.txt", L"markers.tsv", L"saved.tsv",     L"made-shares.tsv",
+                                           L"shares.tsv",   L"comments.txt", L"favourites.txt", L"tags.txt",
+                                           L"names.txt",    L"games.txt"};
+    for (const wchar_t *f : FILES) {
+        size_t n = wcslen(f);
+        if (!_wcsnicmp(name, f, n) && (!name[n] || name[n] == L'.')) return true; // markers.tsv.bak1 too
+    }
+    return false;
+}
+
+struct InstallItem { Path path; i32 part; };
+static const i32 INSTALL_ITEMS = 256;
+
+static bool install_is_log(const wchar_t *name)
+{
+    size_t n = wcslen(name);
+    return n > 4 && !_wcsicmp(name + n - 4, L".log");
+}
+
+// Everything uninstall may delete, each with its part: the year folders of Clips and Sessions and the Data folder
+// (footage), the buffer and its layers (buffer), and each file and folder in the settings folder (settings) and the
+// local folder (caches), but for the library's files, which are footage. The logs come last, so the log of the
+// uninstall itself goes with the rest.
+static i32 install_items(const Paths &paths, const Config &c, InstallItem *out, i32 cap)
+{
+    i32 n = 0;
+    auto add = [&](const Path &path, i32 part) {
+        if (n < cap && path.s[0]) out[n++] = {path, part};
+    };
     for (i32 top = 0; top < 2; top++) {
         Path dir = path_join(c.save_dir, top ? L"Sessions" : L"Clips");
         WIN32_FIND_DATAW fd;
         HANDLE f = FindFirstFileW(path_join(dir, L"*").s, &fd);
         if (f == INVALID_HANDLE_VALUE) continue;
         do {
-            bool year = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcslen(fd.cFileName) == 4 &&
-                        iswdigit(fd.cFileName[0]) && iswdigit(fd.cFileName[1]) && iswdigit(fd.cFileName[2]) &&
-                        iswdigit(fd.cFileName[3]);
-            if (year) install_recycle(path_join(dir, fd.cFileName).s);
+            const wchar_t *y = fd.cFileName;
+            bool year = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcslen(y) == 4 && iswdigit(y[0]) &&
+                        iswdigit(y[1]) && iswdigit(y[2]) && iswdigit(y[3]);
+            if (year) add(path_join(dir, y), PART_FOOTAGE);
         } while (FindNextFileW(f, &fd));
         FindClose(f);
-        RemoveDirectoryW(dir.s); // only if nothing else is in it
     }
-    install_recycle(save_data_dir(c.save_dir).s);
-    install_recycle(c.buffer_dir.s); // before the save folder, which may hold it
+    add(save_data_dir(c.save_dir), PART_FOOTAGE);
+    Path layers = path_join(paths.local_dir, L"layers");
+    add(c.buffer_dir, PART_BUFFER);
+    add(layers, PART_BUFFER);
+    for (i32 pass = 0; pass < 2; pass++) { // the logs in the second
+        if (pass == 1) { // the temp copies before the logs too
+            add(paths.share_dir, PART_CACHE);
+            add(paths.link_dir, PART_CACHE);
+        }
+        for (i32 top = 0; top < 2; top++) {
+            const Path &dir = top ? paths.local_dir : paths.config_dir;
+            WIN32_FIND_DATAW fd;
+            HANDLE f = FindFirstFileW(path_join(dir, L"*").s, &fd);
+            if (f == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+                if (install_is_log(fd.cFileName) != (pass == 1)) continue;
+                Path child = path_join(dir, fd.cFileName);
+                if (!_wcsicmp(child.s, c.buffer_dir.s) || !_wcsicmp(child.s, layers.s)) continue;
+                add(child, install_footage_file(fd.cFileName) ? PART_FOOTAGE : top ? PART_CACHE : PART_SETTINGS);
+            } while (FindNextFileW(f, &fd));
+            FindClose(f);
+        }
+    }
+    return n;
+}
+
+static i64 install_path_bytes(const Path &path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (!GetFileAttributesExW(path.s, GetFileExInfoStandard, &fa)) return 0;
+    if (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return install_dir_bytes(path);
+    return (i64)fa.nFileSizeHigh << 32 | fa.nFileSizeLow;
+}
+
+// The size of each part. A buffer kept inside another part's folder counts only for the buffer.
+static void install_sizes(const InstallItem *items, i32 n, const Path &buffer, i64 out[PARTS])
+{
+    i64 buffer_bytes = install_path_bytes(buffer);
+    for (i32 i = 0; i < PARTS; i++) out[i] = 0;
+    for (i32 i = 0; i < n; i++) {
+        i64 b = install_path_bytes(items[i].path);
+        if (items[i].part != PART_BUFFER && buffer.s[0] && path_within(buffer.s, items[i].path.s)) b -= buffer_bytes;
+        out[items[i].part] += b > 0 ? b : 0;
+    }
+}
+
+// Deletes each part not kept: the caches always and the buffer outright (`now`), the settings and footage to the
+// Recycle Bin (`recycle`). A kept buffer inside another part's folder stays where it is.
+static void install_delete_parts(const InstallItem *items, i32 n, const bool keep[PARTS], const Path &buffer,
+                                 void (*recycle)(const wchar_t *), void (*now)(const wchar_t *))
+{
+    Path spare = keep[PART_BUFFER] ? buffer : Path{};
+    for (i32 i = 0; i < n; i++) {
+        const InstallItem &it = items[i];
+        if (keep[it.part] && it.part != PART_CACHE) continue;
+        bool outright = it.part == PART_CACHE || it.part == PART_BUFFER;
+        install_remove_but(it.path, spare, outright ? now : recycle);
+    }
+}
+
+// The folders left empty: Clips, Sessions, the save folder, the settings and local folders.
+static void install_tidy(const Paths &paths, const Config &c)
+{
+    RemoveDirectoryW(path_join(c.save_dir, L"Clips").s);
+    RemoveDirectoryW(path_join(c.save_dir, L"Sessions").s);
     RemoveDirectoryW(c.save_dir.s);
-    install_recycle(paths.config_dir.s);
-    log_line("install: deleting %ls last, it holds this log", paths.local_dir.s);
-    install_recycle(paths.local_dir.s);
+    RemoveDirectoryW(paths.config_dir.s);
+    RemoveDirectoryW(paths.local_dir.s);
+}
+
+// Writes what's queued and stops logging, so the log can be deleted.
+static void install_log_stop()
+{
+    log_flush();
+    AcquireSRWLockExclusive(&g_log_file_lock);
+    g_log_path[0] = 0;
+    ReleaseSRWLockExclusive(&g_log_file_lock);
 }
 
 // Copies a path into a PowerShell single-quoted string, ' doubled.
@@ -325,40 +883,107 @@ static void install_delete_self(const InstallPlace &p)
     CloseHandle(pi.hProcess);
 }
 
-static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_command)
+struct UninstallJob {
+    const InstallPlace *p;
+    const wchar_t *msg_class;
+    ULONG_PTR copydata_command;
+    const Paths *paths;
+    const Config *c;
+    const InstallItem *items;
+    i32 n;
+    bool keep[PARTS];
+    bool self_installed;
+    bool running; // Rekodr didn't quit: nothing was done
+};
+
+static void uninstall_do(void *ctx)
 {
-    InstallPlace p = install_place();
-    if (!install_is_test_safe(p)) return 1;
-    i32 answer = install_ask(p,
-                             L"Uninstall " APP_NAME ".\n\nAlso delete your clips, sessions, the replay buffer and your "
-                             L"settings? They go to the Recycle Bin.\n\nYes: delete them too\nNo: keep them\n"
-                             L"Cancel: don't uninstall",
-                             L"Uninstall " APP_NAME, MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
-    if (answer == IDCANCEL) return 0;
-    log_line("install: uninstalling from %ls%s%s", p.dir.s, p.test ? " (test)" : "",
-             answer == IDYES ? ", deleting the player's files" : "");
-    if (!install_quit_running(msg_class, copydata_command)) {
-        install_ask(p, L"" APP_NAME " is still running. Quit it from its tray icon and uninstall again.",
-                    L"Uninstall " APP_NAME, MB_ICONWARNING);
-        return 1;
+    UninstallJob &j = *(UninstallJob *)ctx;
+    const InstallPlace &p = *j.p;
+    if (!install_quit_running(j.msg_class, j.copydata_command)) {
+        j.running = true;
+        return;
     }
     DeleteFileW(p.shortcut.s);
     install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", 0);
     install_reg_drop_apps(p);
     automarks_uninstall(); // the file put in Counter-Strike 2's folder
-    if (answer == IDYES) install_delete_data();
-    wchar_t self[MAX_PATH];
-    GetModuleFileNameW(0, self, MAX_PATH);
-    bool self_installed = !_wcsicmp(self, p.exe.s);
+    log_line("install: uninstalled, deleting the caches%s%s%s", j.keep[PART_SETTINGS] ? "" : ", the settings",
+             j.keep[PART_BUFFER] ? "" : ", the buffer", j.keep[PART_FOOTAGE] ? "" : ", the footage");
+    install_log_stop(); // the log is a cache too
+    install_delete_parts(j.items, j.n, j.keep, j.c->buffer_dir, install_recycle, install_delete_now);
+    install_tidy(*j.paths, *j.c);
     DeleteFileW(p.old_exe.s);
-    if (!self_installed) {
+    if (!j.self_installed) {
         DeleteFileW(p.exe.s);
         RemoveDirectoryW(p.dir.s);
     }
-    install_ask(p, answer == IDYES ? L"" APP_NAME " and your files are gone (your files are in the Recycle Bin)."
-                                   : L"" APP_NAME " is uninstalled. Your clips, sessions and settings are still there.",
-                L"Uninstall " APP_NAME, MB_ICONINFORMATION);
-    if (self_installed) install_delete_self(p);
+}
+
+struct InstallSizing { const InstallItem *items; i32 n; Path buffer; InstallView *v; };
+static DWORD WINAPI install_size_thread(void *arg)
+{
+    InstallSizing *s = (InstallSizing *)arg;
+    install_sizes(s->items, s->n, s->buffer, s->v->bytes);
+    InterlockedExchange(&s->v->sized, 1);
+    return 0;
+}
+
+static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_command)
+{
+    InstallPlace p = install_place();
+    if (!install_is_test_safe(p)) return 1;
+    // Statics: the threads below may still be reading them when this returns.
+    static Paths paths;
+    static InstallItem items[INSTALL_ITEMS];
+    static InstallView v;
+    static InstallSizing sizing;
+    const Config &c = install_player_config(&paths);
+    i32 n = install_items(paths, c, items, INSTALL_ITEMS);
+    v = {};
+    v.uninstall = true;
+    for (bool &k : v.keep) k = true;
+    snprintf(v.title, sizeof v.title, "Uninstall " APP_NAME);
+    snprintf(v.text, sizeof v.text, APP_NAME ", its Start menu entry and its caches, logs and FFmpeg are deleted.");
+    v.go = "Uninstall##installgo";
+    bool win = !install_scripted(p) && install_ui_open(p, L"Uninstall " APP_NAME, c.accent, INSTALL_WIN_H);
+    if (win) {
+        sizing = {items, n, c.buffer_dir, &v};
+        if (HANDLE t = CreateThread(0, 0, install_size_thread, &sizing, 0, 0)) CloseHandle(t);
+        if (!install_confirm(win, v, p)) {
+            install_ui_close();
+            return 0;
+        }
+    } else {
+        if (!install_confirm(win, v, p)) return 0;
+        install_sizes(items, n, c.buffer_dir, v.bytes);
+        v.sized = 1;
+        static const char *const ASK[PARTS] = {0, "Keep your settings", "Keep the replay buffer", "Keep your footage and sessions"};
+        for (i32 i = PART_SETTINGS; i < PARTS; i++) {
+            char size[32], q[128];
+            install_size_text(v, i, size, sizeof size);
+            snprintf(q, sizeof q, "%s (%s)?", ASK[i], size);
+            v.keep[i] = install_box(p, q, MB_YESNO | MB_ICONQUESTION) != IDNO;
+        }
+    }
+    log_line("install: uninstalling from %ls%s", p.dir.s, p.test ? " (test)" : "");
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(0, self, MAX_PATH);
+    static UninstallJob j;
+    j = {&p, msg_class, copydata_command, &paths, &c, items, n, {}, !_wcsicmp(self, p.exe.s), false};
+    memcpy(j.keep, v.keep, sizeof j.keep);
+    v.page = IPAGE_BUSY;
+    snprintf(v.title, sizeof v.title, "Uninstalling " APP_NAME);
+    v.text[0] = 0;
+    install_ui_work(win ? &v : 0, uninstall_do, &j);
+    if (j.running) {
+        install_say(win, v, p, APP_NAME " is still running", "Quit it from its tray icon and uninstall again.");
+        return 1;
+    }
+    char done[512];
+    install_done_text(v.keep, done, sizeof done);
+    install_say(win, v, p, APP_NAME " is uninstalled", done);
+    if (j.self_installed) install_delete_self(p);
     return 0;
 }
 

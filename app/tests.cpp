@@ -7788,6 +7788,161 @@ static void test_setup_name()
     T(!install_is_setup_name(L"C:\\Users\\me\\AppData\\Local\\Rekodr\\update\\rekodr-0.3.0.exe"));
 }
 
+static Path g_removed[64], g_now[64];
+static i32 g_removed_n, g_now_n;
+static void record_removed(const wchar_t *p)
+{
+    if (g_removed_n < COUNT(g_removed)) wcscpy_s(g_removed[g_removed_n++].s, p);
+}
+static void record_now(const wchar_t *p)
+{
+    if (g_now_n < COUNT(g_now)) wcscpy_s(g_now[g_now_n++].s, p);
+}
+static bool was_in(const Path *list, i32 n, const Path &p)
+{
+    for (i32 i = 0; i < n; i++)
+        if (!_wcsicmp(list[i].s, p.s)) return true;
+    return false;
+}
+static bool was_removed(const Path &p) { return was_in(g_removed, g_removed_n, p); }
+static bool was_now(const Path &p) { return was_in(g_now, g_now_n, p); }
+static i32 item_part(const InstallItem *items, i32 n, const Path &p)
+{
+    for (i32 i = 0; i < n; i++)
+        if (!_wcsicmp(items[i].path.s, p.s)) return items[i].part;
+    return -1;
+}
+
+// Uninstall: the caches always go, and the settings, the buffer and the footage each stay unless unticked
+static void test_uninstall_parts()
+{
+    char t[512];
+    bool all[PARTS] = {true, true, true, true}, none[PARTS] = {}, buffer_only[PARTS] = {false, false, true, false},
+         no_settings[PARTS] = {true, false, true, true};
+    install_keep_text(all, t, sizeof t);
+    T(!strcmp(t, "Your settings, buffer and footage are kept."));
+    install_keep_text(none, t, sizeof t);
+    T(!strcmp(t, "Your settings, buffer and footage are deleted."));
+    install_keep_text(buffer_only, t, sizeof t);
+    T(!strcmp(t, "Your buffer is kept. Your settings and footage are deleted."));
+    install_keep_text(no_settings, t, sizeof t);
+    T(!strcmp(t, "Your buffer and footage are kept. Your settings are deleted."));
+    install_done_text(all, t, sizeof t);
+    T(!strstr(t, "Recycle Bin") && strstr(t, "picks up what was kept"));
+    install_done_text(none, t, sizeof t);
+    T(strstr(t, "The deleted settings and footage are in the Recycle Bin.") && !strstr(t, "picks up"));
+    install_done_text(no_settings, t, sizeof t);
+    T(strstr(t, "The deleted settings are in the Recycle Bin.") && strstr(t, "picks up"));
+    static InstallView v;
+    v = {};
+    v.bytes[PART_BUFFER] = 4200000000LL;
+    v.bytes[PART_SETTINGS] = 300;
+    install_size_text(v, PART_BUFFER, t, sizeof t);
+    T(!strcmp(t, "..."));
+    v.sized = 1;
+    install_size_text(v, PART_BUFFER, t, sizeof t);
+    T(!strcmp(t, "4.2 GB"));
+    install_size_text(v, PART_SETTINGS, t, sizeof t);
+    T(!strcmp(t, "Under 1 MB"));
+    install_size_text(v, PART_FOOTAGE, t, sizeof t);
+    T(!strcmp(t, "Empty"));
+
+    InstallPlace p = {};
+    p.test = true;
+    SetEnvironmentVariableW(L"REKODR_INSTALL_ANSWER", L"no,yes");
+    T(install_scripted(p));
+    T(install_box(p, "q1", MB_YESNO) == IDNO);
+    T(install_box(p, "q2", MB_YESNO) == IDYES);
+    T(install_box(p, "done", MB_OK) == IDYES); // the last answer repeats
+    SetEnvironmentVariableW(L"REKODR_INSTALL_ANSWER", 0);
+    T(!install_scripted(p));
+
+    T(install_footage_file(L"sessions.txt") && install_footage_file(L"markers.tsv.bak2") && install_footage_file(L"names.txt"));
+    T(!install_footage_file(L"settings.txt") && !install_footage_file(L"markers.tsvx") && !install_footage_file(L"stats.txt"));
+
+    // A Rekodr's folders in a temp folder: the buffer inside the local folder, as when REKODR_HOME isn't set
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-uninstall-%u", temp, GetCurrentProcessId());
+    static Paths paths;
+    static Config c;
+    paths = {};
+    paths.config_dir = path_join(root, L"config");
+    paths.local_dir = path_join(root, L"local");
+    paths.share_dir = path_join(root, L"share");
+    paths.link_dir = path_join(root, L"link");
+    c.save_dir = path_join(root, L"save");
+    c.buffer_dir = path_join(paths.local_dir, L"buffer");
+    Path clips = path_join(c.save_dir, L"Clips"), year = path_join(clips, L"2026"), data = save_data_dir(c.save_dir);
+    Path thumbs = path_join(paths.local_dir, L"thumbs"), layers = path_join(paths.local_dir, L"layers");
+    const Path *dirs[] = {&root, &paths.config_dir, &paths.local_dir, &c.save_dir, &clips, &year, &data, &thumbs, &layers, &c.buffer_dir};
+    for (const Path *d : dirs) CreateDirectoryW(d->s, 0);
+    Path settings = path_join(paths.config_dir, L"settings.txt"), comments = path_join(paths.config_dir, L"comments.txt");
+    Path sessions = path_join(paths.local_dir, L"sessions.txt"), markers = path_join(paths.local_dir, L"markers.tsv");
+    Path log = path_join(paths.local_dir, L"rekodr-native.log"), thumb = path_join(thumbs, L"a.jpg");
+    Path chunk = path_join(c.buffer_dir, L"0001.ts"), layer = path_join(layers, L"a.tsv");
+    Path clip = path_join(year, L"a.mp4"), other = path_join(clips, L"mine.txt"), datum = path_join(data, L"a.txt");
+    put_file(settings, "123");
+    put_file(comments, "12");
+    put_file(sessions, "1234");
+    put_file(markers, "1");
+    put_file(log, "12345");
+    put_file(thumb, "123456");
+    put_file(chunk, "1234567890");
+    put_file(layer, "12");
+    put_file(clip, "1234567");
+    put_file(other, "1");
+    put_file(datum, "123");
+
+    static InstallItem items[INSTALL_ITEMS];
+    i32 n = install_items(paths, c, items, INSTALL_ITEMS);
+    T(item_part(items, n, year) == PART_FOOTAGE && item_part(items, n, data) == PART_FOOTAGE);
+    T(item_part(items, n, sessions) == PART_FOOTAGE && item_part(items, n, markers) == PART_FOOTAGE);
+    T(item_part(items, n, comments) == PART_FOOTAGE && item_part(items, n, settings) == PART_SETTINGS);
+    T(item_part(items, n, c.buffer_dir) == PART_BUFFER && item_part(items, n, layers) == PART_BUFFER);
+    T(item_part(items, n, thumbs) == PART_CACHE && item_part(items, n, log) == PART_CACHE);
+    T(item_part(items, n, other) == -1 && item_part(items, n, clips) == -1); // only Rekodr's own folders
+    T(n > 0 && !_wcsicmp(items[n - 1].path.s, log.s)); // the log goes last
+    i32 buffers = 0;
+    for (i32 i = 0; i < n; i++) buffers += !_wcsicmp(items[i].path.s, c.buffer_dir.s);
+    T(buffers == 1); // not again as a child of the local folder
+
+    i64 bytes[PARTS];
+    install_sizes(items, n, c.buffer_dir, bytes);
+    T(bytes[PART_SETTINGS] == 3 && bytes[PART_BUFFER] == 12 && bytes[PART_FOOTAGE] == 2 + 4 + 1 + 7 + 3);
+    T(bytes[PART_CACHE] == 5 + 6);
+
+    g_removed_n = g_now_n = 0;
+    install_delete_parts(items, n, all, c.buffer_dir, record_removed, record_now); // keep all: the caches go
+    T(g_removed_n == 0 && g_now_n == 2 && was_now(thumbs) && was_now(log));
+    g_removed_n = g_now_n = 0;
+    install_delete_parts(items, n, none, c.buffer_dir, record_removed, record_now);
+    T(was_now(c.buffer_dir) && was_now(layers) && was_now(thumbs) && !was_removed(c.buffer_dir));
+    T(was_removed(settings) && was_removed(comments) && was_removed(year) && was_removed(data) && was_removed(sessions));
+    T(!was_removed(other) && !was_now(other));
+    g_removed_n = g_now_n = 0;
+    install_delete_parts(items, n, buffer_only, c.buffer_dir, record_removed, record_now);
+    T(!was_now(c.buffer_dir) && !was_now(layers) && was_removed(year) && was_removed(settings));
+
+    // A buffer kept inside a cache folder stays; all beside it goes
+    Path inner = path_join(thumbs, L"buffer");
+    CreateDirectoryW(inner.s, 0);
+    g_removed_n = g_now_n = 0;
+    install_remove_but(thumbs, inner, record_now);
+    T(g_now_n == 1 && was_now(thumb) && !was_now(inner) && !was_now(thumbs));
+    g_now_n = 0;
+    install_remove_but(thumbs, Path{}, record_now);
+    T(g_now_n == 1 && was_now(thumbs));
+    RemoveDirectoryW(inner.s);
+    T(install_dir_bytes(c.buffer_dir) == 10 && install_dir_bytes(path_join(root, L"none")) == 0);
+
+    install_delete_now(c.buffer_dir.s);
+    T(GetFileAttributesW(c.buffer_dir.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(log.s) != INVALID_FILE_ATTRIBUTES);
+    install_delete_now(root.s);
+    T(GetFileAttributesW(root.s) == INVALID_FILE_ATTRIBUTES);
+}
+
 // The setup's clips folder on a drive, and which drives its page shows
 static void test_setup_folder()
 {
@@ -7964,6 +8119,7 @@ int main()
     test_achievements();
     test_static_tier();
     test_setup_name();
+    test_uninstall_parts();
     test_setup_folder();
     printf("%d checks, %d failed\n", g_checked, g_failed);
     return g_failed;
