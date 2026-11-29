@@ -285,6 +285,20 @@ static bool writer_idle(AudioWriter *w)
     return true;
 }
 
+// How a stream's sound is stored: one libopus stream cut into 10 s Matroska files at its 20 ms packets. The encoder
+// starts with OPUS_LEAD samples of priming, and every file carries that as its codec delay, which a decoder skips
+// at the start of each file it opens. Saves decode with skip_manual so nothing is skipped (save.cpp).
+static const i64 OPUS_LEAD = 312;           // samples, at 48 kHz
+static const i64 OPUS_PACKET_US = 20000;
+static const char *const AUDIO_ENCODE_ARGS[] = {
+    "-c:a", "libopus", "-b:a", "128k", "-application", "audio", "-frame_duration", "20",
+    "-f", "segment", "-segment_time", "10", "-segment_format", "matroska",
+    // Small clusters, flushed, so a clip can read the segment still being written. flush_packets has to be
+    // given to the inner Matroska muxer too; on the segment muxer alone the open file stays empty.
+    "-segment_format_options", "cluster_time_limit=1000:flush_packets=1", "-flush_packets", "1",
+    "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list",
+};
+
 // `device`: a mic's endpoint id, the default one's too, so a save gives it that device's sound.
 static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const char *exe_path, const char *device, u32 pid,
                         const Path &buffer_dir, const Path &ffmpeg, i64 start_us)
@@ -326,18 +340,10 @@ static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const c
         return false;
     }
 
-    static const char *fixed[] = {
-        "-hide_banner", "-loglevel", "error",
-        "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
-        "-c:a", "libopus", "-b:a", "128k", "-application", "audio",
-        "-f", "segment", "-segment_time", "10", "-segment_format", "matroska",
-        // Small clusters, flushed, so a clip can read the segment still being written. flush_packets has to be
-        // given to the inner Matroska muxer too; on the segment muxer alone the open file stays empty.
-        "-segment_format_options", "cluster_time_limit=1000:flush_packets=1", "-flush_packets", "1",
-        "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list",
-    };
+    static const char *input[] = {"-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"};
     wchar_t args[4096] = {};
-    for (const char *a : fixed) cmd_arg8(args, COUNT(args), a);
+    for (const char *a : input) cmd_arg8(args, COUNT(args), a);
+    for (const char *a : AUDIO_ENCODE_ARGS) cmd_arg8(args, COUNT(args), a);
     cmd_arg(args, COUNT(args), path_join(dir, L"list.csv").s);
     cmd_arg(args, COUNT(args), path_join(dir, L"a_%05d.mka").s);
 

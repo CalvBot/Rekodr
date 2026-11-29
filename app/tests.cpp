@@ -584,6 +584,143 @@ static void test_erase()
     T(SHFileOperationW(&op) == 0);
 }
 
+// A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
+// where it was recorded to the end of the clip.
+static void test_save_seams()
+{
+    Path ffmpeg = {};
+    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+        printf("test_save_seams: no ffmpeg, skipped\n");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-seams-%u", temp, GetCurrentProcessId());
+    Path run = path_join(path_join(root, L"video"), L"run1"), stream = path_join(path_join(root, L"audio"), L"s1_game_0");
+    SHCreateDirectoryExW(0, run.s, 0);
+    SHCreateDirectoryExW(0, stream.s, 0);
+    auto put = [](const Path &p, const char *text) {
+        FILE *f = _wfopen(p.s, L"wb");
+        if (f) { fputs(text, f); fclose(f); }
+    };
+    const i64 t0 = 1700000000000000ll;
+    char text[256];
+    snprintf(text, sizeof text, "{\"kind\":\"app\",\"exe\":\"game.exe\",\"start_us\":%lld}", t0);
+    put(path_join(stream, L"meta.json"), text);
+    snprintf(text, sizeof text, "%lld", t0);
+    put(path_join(run, L"anchor.txt"), text);
+    // 36 s of noise, encoded and cut as the recorder does it, and 36 s of video in 2 s segments
+    static const char *const noise = "anoisesrc=d=36:c=pink:r=48000:a=0.3:seed=7";
+    wchar_t args[4096] = {};
+    static const char *const gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", noise, "-ac", "2"};
+    arg_list(args, COUNT(args), gen, COUNT(gen));
+    arg_list(args, COUNT(args), AUDIO_ENCODE_ARGS, COUNT(AUDIO_ENCODE_ARGS));
+    cmd_arg(args, COUNT(args), path_join(stream, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(stream, L"a_%05d.mka").s);
+    T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    args[0] = 0;
+    static const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                                      "testsrc=size=64x64:rate=30:duration=36", "-c:v", "libx264", "-g", "30",
+                                      "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2", "-segment_format",
+                                      "matroska", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
+    arg_list(args, COUNT(args), vid, COUNT(vid));
+    cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+    T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+
+    // Raw mono samples: the noise as made, and a file's first sound track
+    auto decode = [&](const char *input, bool lavfi, i32 *count) {
+        Path raw = path_join(root, L"raw.f32");
+        wchar_t c[2048] = {};
+        static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y"};
+        arg_list(c, COUNT(c), head, COUNT(head));
+        if (lavfi) arg_pair(c, COUNT(c), "-f", "lavfi");
+        cmd_arg8(c, COUNT(c), "-i");
+        cmd_arg8(c, COUNT(c), input);
+        static const char *const tail[] = {"-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le"};
+        arg_list(c, COUNT(c), tail, COUNT(tail));
+        cmd_arg(c, COUNT(c), raw.s);
+        *count = 0;
+        if (proc_run(ffmpeg.s, c, 60000, 0, 0) != 0) return (f32 *)0;
+        FILE *f = _wfopen(raw.s, L"rb");
+        if (!f) return (f32 *)0;
+        fseek(f, 0, SEEK_END);
+        long bytes = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        f32 *s = (f32 *)malloc(bytes + 4);
+        *count = (i32)(fread(s, 1, bytes, f) / 4);
+        fclose(f);
+        DeleteFileW(raw.s);
+        return s;
+    };
+    i32 src_n = 0;
+    f32 *src = decode(noise, true, &src_n);
+    T(src && src_n == 36 * 48000);
+
+    SaveWork *w = &g_save_work;
+    struct { i64 from, to; } saves[] = {
+        {3000000, 33000000},  // from the stream's first segment
+        {13000000, 35500000}, // from its second, to its end
+    };
+    for (auto &sv : saves) {
+        memset(w, 0, sizeof *w);
+        w->cfg.ffmpeg = ffmpeg;
+        w->cfg.buffer_dir = root;
+        w->cfg.work_dir = path_join(root, L"work");
+        w->cfg.play_dir = path_join(root, L"play");
+        str_set(w->cfg.codec, "h264");
+        CreateDirectoryW(w->cfg.work_dir.s, 0);
+        w->req.id = 77;
+        w->req.kind = SAVE_PREVIEW;
+        w->req.from_us = t0 + sv.from;
+        w->req.to_us = t0 + sv.to;
+        char out[1024];
+        T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        T(w->buf.audio_seg_count == 4);
+        // The clip is the video segments the stretch reaches into
+        i64 clip_start = -1, clip_end = 0;
+        for (i32 i = 0; i < w->buf.seg_count; i++) {
+            const VideoSeg &v = w->buf.segs[i];
+            if (v.end_us <= w->req.from_us || v.start_us >= w->req.to_us) continue;
+            if (clip_start < 0) clip_start = v.start_us - t0;
+            clip_end = v.end_us - t0;
+        }
+        i32 n = 0;
+        f32 *got = decode(out, false, &n);
+        i64 len = (clip_end - clip_start) * 48000 / 1000000;
+        T(got && n >= len - 2048 && n <= len + 2048);
+        // Every 0.5 s, across the joins too: the sound found where it was recorded, to the sample
+        i64 lead = clip_start * 48000 / 1000000;
+        i32 off_lags = 0, weak = 0;
+        const i32 W = 2400, R = 480;
+        for (i32 at = R; got && at + W + R < n && lead + at + W + R < src_n; at += 24000) {
+            f64 best = -1;
+            i32 lag = 0;
+            for (i32 d = -R; d <= R; d++) {
+                f64 xy = 0, xx = 0, yy = 0;
+                const f32 *x = got + at, *y = src + lead + at + d;
+                for (i32 k = 0; k < W; k++) xy += x[k] * y[k], xx += x[k] * x[k], yy += y[k] * y[k];
+                f64 r = xy / sqrt(xx * yy + 1e-12);
+                if (r > best) best = r, lag = d;
+            }
+            if (lag < -1 || lag > 1) off_lags++;
+            if (best < 0.6) weak++;
+        }
+        T(off_lags == 0 && weak == 0);
+        free(got);
+    }
+    free(src);
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    T(SHFileOperationW(&op) == 0);
+}
+
 // Other apps' folders: a watched folder's videos and those a folder down are listed, the game named by that folder,
 // and Rekodr's own save folder inside it isn't listed twice.
 static void test_watch_scan()
@@ -8079,6 +8216,7 @@ int main()
     test_webcam();
     test_buffer_many();
     test_erase();
+    test_save_seams();
     test_r2_thumb();
     test_save_names();
     test_settings_search();

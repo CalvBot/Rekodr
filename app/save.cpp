@@ -339,6 +339,13 @@ static i32 chapters_text(const Piece *pieces, i32 piece_count, i64 total_us, Cha
 }
 
 // The wall-clock span of a stream's remaining segments; the end is INT64_MAX while it's still recording.
+// Where the first sample of a stream's segment plays, from the stream's start, given where list.csv says the
+// segment starts (its first packet, to the ms): that packet's place, less the priming the encoder put first.
+static i64 opus_seg_first_us(i64 listed_us)
+{
+    return (listed_us + OPUS_PACKET_US / 2) / OPUS_PACKET_US * OPUS_PACKET_US - OPUS_LEAD * 1000000 / AUDIO_RATE;
+}
+
 static void stream_span(const BufferIdx &b, i32 s, i64 *start, i64 *end)
 {
     const AudioStreamInfo &st = b.streams[s];
@@ -460,7 +467,9 @@ static void make_tracks(SaveWork *w)
 }
 
 // The filter graph for the audio tracks. Input 0 is the video; stream i is input i + 1. A stream's concat input
-// starts at its first remaining segment, and each stretch of it is trimmed and delayed to its place in the file.
+// starts at its first remaining segment and is placed by its sample count from that segment's first sample (the
+// recorder keeps sample n at n / 48000 s from the stream's start). Each stretch of it is trimmed and delayed to its
+// place in the file.
 // Each mic track gets its sound (micfx.cpp) before anything takes it; its raw track is the mic before that.
 // `mix_only` (a preview): the Mix and nothing else, so no track is written on its own.
 static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
@@ -477,19 +486,20 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
             continue;
         }
         // Its input is only the segments that reach into the clip, so it starts at the first one's start
-        i64 base, avail_end;
-        stream_span(w->buf, w->streams[i], &base, &avail_end);
-        base = w->buf.audio_segs[w->buf.streams[w->streams[i]].first_seg + w->stream_segs[i][0]].start_us;
+        i64 start, avail_end;
+        stream_span(w->buf, w->streams[i], &start, &avail_end);
+        const AudioStreamInfo &st = w->buf.streams[w->streams[i]];
+        i64 base = st.start_us + opus_seg_first_us(w->buf.audio_segs[st.first_seg + w->stream_segs[i][0]].start_us - st.start_us);
         i32 n = 0;
         for (i32 k = 0; k < w->piece_count; k++) {
             const Piece &p = w->pieces[k];
-            i64 from = p.start_us > base ? p.start_us : base;
+            i64 from = p.start_us > start ? p.start_us : start;
             i64 to = p.end_us < avail_end ? p.end_us : avail_end;
             if (to - from > 1000) w->parts[n++] = {from - base, to - base, p.offset_us + (from - p.start_us)};
         }
         w->stream_parts[i] = n;
         if (n > 1) {
-            graph_add(w, "[%d:a]asplit=%d", i + 1, n);
+            graph_add(w, "[%d:a]asetpts=N/SR/TB,asplit=%d", i + 1, n);
             for (i32 j = 0; j < n; j++) graph_add(w, "[s%d_%d]", i, j);
             graph_add(w, ";\n");
         }
@@ -497,7 +507,7 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
             us_secs(w->parts[j].from, a);
             us_secs(w->parts[j].to, b);
             if (n > 1) graph_add(w, "[s%d_%d]", i, j);
-            else graph_add(w, "[%d:a]", i + 1);
+            else graph_add(w, "[%d:a]asetpts=N/SR/TB,", i + 1);
             graph_add(w,
                       "atrim=start=%s:end=%s,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:"
                       "channel_layouts=stereo,adelay=%lldS:all=1[p%d_%d];\n",
@@ -986,9 +996,10 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             utf8_to_wide(seg.name, name, COUNT(name));
             concat_line(f, path_join(stream_dir, name).s);
             // Each segment's timestamps carry on from the stream's start, and its Matroska duration is the absolute
-            // end, so concat left to itself opens a growing gap after every file. The listed length keeps them end
-            // to end. (The open last segment has none, and needs none.)
-            if (!seg.open) fprintf(f, "duration %.6f\n", (f64)(seg.end_us - seg.start_us) / 1e6);
+            // end, so concat left to itself opens a growing gap after every file. The length of its packets keeps
+            // them end to end. (The open last segment has none, and needs none.)
+            i64 from = seg.start_us - st.start_us, to = seg.end_us - st.start_us;
+            if (!seg.open) fprintf(f, "duration %.6f\n", (f64)(opus_seg_first_us(to) - opus_seg_first_us(from)) / 1e6);
         }
         fclose(f);
     }
@@ -1053,7 +1064,9 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     arg_list(a, cap, head, COUNT(head));
     arg_list(a, cap, concat, COUNT(concat));
     cmd_arg(a, cap, path_join(work, L"video.txt").s);
+    // Sound is decoded whole: each segment's codec delay is priming only in the stream's first file (audio.cpp).
     for (i32 i = 0; i < w->stream_count; i++) {
+        arg_pair(a, cap, "-flags2", "+skip_manual");
         arg_list(a, cap, concat, COUNT(concat));
         cmd_arg(a, cap, work_file(work, L"audio%d.txt", i).s);
     }
