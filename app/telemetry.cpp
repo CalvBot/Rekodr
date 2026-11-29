@@ -11,7 +11,7 @@
 //                 name shown and a short note.
 //   /v1/crash     after a crash or hang, the next start sends its report, while "Send crash reports" is on: see
 //                 crash_body for what's in it.
-// With "Look up games online" off, or no service (art_service empty, or another host with no key), none is sent. The version is REKODR_VERSION (version.h).
+// Nothing is sent until the first-run setup is finished or skipped. With "Look up games online" off, or no service (art_service empty, or another host with no key), none is sent. The version is REKODR_VERSION (version.h).
 
 struct StatCounts { i32 clips, saves, shares, links, strain; };
 
@@ -686,6 +686,7 @@ static void crash_tick(i64 now)
 static void telemetry_tick()
 {
     const Config &c = g_app.config;
+    if (!c.setup_done) return; // nothing is counted or sent before the player has answered the setup's questions
     if (!g_tel.loaded) tel_load();
     crash_tick(tel_unix_now());
 
