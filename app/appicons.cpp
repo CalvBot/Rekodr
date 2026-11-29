@@ -603,6 +603,8 @@ enum { GAMEDB_ART_TEXTURE = 4 }; // gamedb_on_event: a game's art texture has be
 
 static DWORD WINAPI art_worker(void *)
 {
+    gamedb_dirs_make();
+    CreateDirectoryW(g_art_worker.cache_dir.s, 0);
     CoInitializeEx(0, COINIT_MULTITHREADED);
     IWICImagingFactory *wic = 0;
     CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
@@ -660,7 +662,6 @@ static void art_worker_wake(bool sweep)
     if (!g_art_worker.thread) {
         g_art_worker.art_dir = path_join(gamedb_dir(), L"art");
         g_art_worker.cache_dir = path_join(g_app.paths.local_dir, L"arttex");
-        CreateDirectoryW(g_art_worker.cache_dir.s, 0);
         g_art_worker.wake = CreateEventW(0, FALSE, FALSE, 0);
         g_art_worker.thread = CreateThread(0, 0, art_worker, 0, 0, 0);
     }

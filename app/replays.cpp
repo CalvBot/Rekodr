@@ -681,7 +681,7 @@ static void r6_replay_dir(wchar_t (&out)[MAX_PATH])
     }
 }
 
-// Where the replays are, and each game's state for Options. From automarks_apply. Main thread.
+// Where the replays are, and each game's state for Options. From automarks_apply_now, on its thread.
 static void replays_apply()
 {
     wchar_t fn[MAX_PATH] = L"", r6[MAX_PATH] = L"";

@@ -112,13 +112,18 @@ static i32 gdb_letters(const char *in, char *out, i32 cap)
     return n;
 }
 
-static Path gamedb_dir()
+static Path gamedb_dir() { return path_join(g_app.paths.local_dir, L"gamedb"); }
+
+// Makes gamedb's folders, once. Workers only: a new folder can wait seconds on a virus scan.
+static void gamedb_dirs_make()
 {
-    Path d = path_join(g_app.paths.local_dir, L"gamedb");
+    static volatile LONG made;
+    if (made) return;
+    Path d = gamedb_dir();
     SHCreateDirectoryExW(0, path_join(d, L"art").s, 0);
     SHCreateDirectoryExW(0, path_join(d, L"lookups").s, 0);
     SHCreateDirectoryExW(0, path_join(d, L"g").s, 0);
-    return d;
+    InterlockedExchange(&made, 1);
 }
 
 // A game's picture, or with `ext` the file beside it (".url").
@@ -2801,6 +2806,7 @@ static bool gamedb_emoji(const char *name, char *out, i32 cap)
 
 static DWORD WINAPI gamedb_thread(void *)
 {
+    gamedb_dirs_make();
     Path dir = gamedb_dir(), json = path_join(dir, L"detectable.json"), tsv = path_join(dir, L"games.tsv");
     lookups_load();
     gamedb_publish(gamedb_load(tsv));
@@ -2831,6 +2837,7 @@ static DWORD WINAPI gamedb_thread(void *)
 // The searches a player types, apart from the worker, so they never wait behind art.
 static DWORD WINAPI gamedb_find_thread(void *)
 {
+    gamedb_dirs_make();
     while (!g_gamedb.stop) {
         gamedb_fetch_find();
         WaitForSingleObject(g_gamedb.find_wake, INFINITE);

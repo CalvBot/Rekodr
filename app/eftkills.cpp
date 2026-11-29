@@ -956,7 +956,7 @@ static void ek_game_lang(char (&out)[16])
     free(text);
 }
 
-// The game's folder, where the buffer and ffmpeg are, and the game's language. From automarks_apply. Main thread.
+// The game's folder, where the buffer and ffmpeg are, and the game's language. From automarks_apply_now, on its thread.
 static void eftkills_apply(const wchar_t *eft_dir)
 {
     Path ffmpeg = {};

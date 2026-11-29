@@ -1702,7 +1702,7 @@ static struct {
     volatile bool gsi_on;            // a GSI game is on: the listener runs
     volatile u32 events[AMG_COUNT];  // AmEvent bits each game marks; 0 while off
     volatile LONG state[AMG_COUNT];  // AmState (app.h), for Options
-    bool gsi_applied[AMG_COUNT];     // whether automarks_apply last left the game's cfg file written
+    bool gsi_applied[AMG_COUNT];     // whether automarks_apply_now last left the game's cfg file written
     char token[40];                  // the cfg files' token
     volatile i64 gsi_dump_until;     // until then each state a game sends is kept in gsi-dump.txt ("gsi-dump")
     Cs2Seen cs2;
@@ -1715,25 +1715,25 @@ static struct {
     AccSeen acc;
     RlSeen rl;
     WtSeen wt;
-    char wt_me[64];                  // the War Thunder name typed in Options (main thread sets it)
+    char wt_me[64];                  // the War Thunder name typed in Options (the apply thread sets it)
     bool wt_running;
     i64 wt_next;
     HsSeen hs;
     AmTail hs_tail;
-    wchar_t hs_dir[MAX_PATH];        // Hearthstone's install; "" when it isn't installed (main thread sets it)
+    wchar_t hs_dir[MAX_PATH];        // Hearthstone's install; "" when it isn't installed (the apply thread sets it)
     wchar_t hs_log[MAX_PATH];        // the newest run's Power.log; "" until found
     i64 hs_next;                     // when to look for a newer one
     EftSeen eft;
     AmTail eft_tail[EFT_LOG_COUNT];
-    wchar_t eft_dir[MAX_PATH];       // Escape from Tarkov's folder; "" when it isn't installed (main thread sets it)
+    wchar_t eft_dir[MAX_PATH];       // Escape from Tarkov's folder; "" when it isn't installed (the apply thread sets it)
     wchar_t eft_log[EFT_LOG_COUNT][MAX_PATH]; // the newest run's logs; "" until found
     i64 eft_next;                    // when to look for newer ones
-    volatile LONG rl_port;           // the port Rocket League's Stats API sends on (main thread sets it)
+    volatile LONG rl_port;           // the port Rocket League's Stats API sends on (the apply thread sets it)
     AmTail mc_tail, poe_tail[2], tf2_tail;
     wchar_t mc_log[MAX_PATH];        // the running Minecraft's latest.log; "" until found
     i64 mc_next;                     // when to look for it again
-    wchar_t poe_log[2][MAX_PATH];    // each Client.txt; "" when the game isn't installed (main thread sets them)
-    wchar_t tf2_dir[MAX_PATH];       // the tf folder; "" when it isn't installed (main thread sets it)
+    wchar_t poe_log[2][MAX_PATH];    // each Client.txt; "" when the game isn't installed (the apply thread sets them)
+    wchar_t tf2_dir[MAX_PATH];       // the tf folder; "" when it isn't installed (the apply thread sets it)
     i64 last_kill[AMG_COUNT];        // the last kill marker of each (its time), for an amend
     i64 last_start[AMG_COUNT];       // the last marker of each that starts a band (span=), for an amend with a detail
     i64 last_end[AMG_COUNT];         // the last marker of each that ends one (span_end=)
@@ -2325,8 +2325,9 @@ static bool am_gsi_cfg(const AmGsi &g, bool on)
     return true;
 }
 
-// At startup and when a switch changes. Main thread.
-static void automarks_apply()
+// Reads the switches into the worker and writes or removes the games' cfg files. Apply thread: the cfg folders,
+// game folders and logs it touches can each wait seconds on a disk or a virus scan.
+static void automarks_apply_now()
 {
     const Config &c = g_app.config;
     for (i32 g = 0; g < AMG_COUNT; g++) g_am.events[g] = c.auto_marks && c.auto_marks_on[g] ? c.auto_marks_events[g] : 0;
@@ -2414,10 +2415,53 @@ static void automarks_apply()
     if (g_am.wake) SetEvent(g_am.wake);
 }
 
+static struct {
+    HANDLE thread, wake;
+    SRWLOCK lock;            // held while automarks_apply_now runs
+    volatile LONG again;     // a switch changed since the thread last looked
+    volatile bool stop;
+} g_am_apply;
+
+static DWORD WINAPI am_apply_thread(void *)
+{
+    while (!g_am_apply.stop) {
+        if (InterlockedExchange(&g_am_apply.again, 0)) {
+            AcquireSRWLockExclusive(&g_am_apply.lock);
+            automarks_apply_now();
+            ReleaseSRWLockExclusive(&g_am_apply.lock);
+            Event e = {};
+            e.kind = EV_AUTOMARKS;
+            event_post(e);
+            continue;
+        }
+        WaitForSingleObject(g_am_apply.wake, INFINITE);
+    }
+    return 0;
+}
+
+// At startup and when a switch changes: the apply thread looks at the switches again. Main thread.
+static void automarks_apply()
+{
+    InterlockedExchange(&g_am_apply.again, 1);
+    if (!g_am_apply.thread) {
+        g_am_apply.wake = CreateEventW(0, FALSE, FALSE, 0);
+        g_am_apply.thread = CreateThread(0, 0, am_apply_thread, 0, 0, 0);
+    }
+    SetEvent(g_am_apply.wake);
+}
+
 static AmState automarks_state(i32 game) { return (AmState)g_am.state[game]; }
 
 static void automarks_stop()
 {
+    if (g_am_apply.thread) {
+        g_am_apply.stop = true;
+        SetEvent(g_am_apply.wake);
+        // An apply still in a game's folder after 5 s keeps its event, like the worker's below
+        if (WaitForSingleObject(g_am_apply.thread, 5000) == WAIT_OBJECT_0) CloseHandle(g_am_apply.wake);
+        CloseHandle(g_am_apply.thread);
+        g_am_apply.thread = 0;
+    }
     if (!g_am.thread) return;
     g_am.stop = true;
     SetEvent(g_am.wake);
@@ -2431,6 +2475,7 @@ static void automarks_stop()
 // Power log are turned back off if Rekodr turned them on, whatever the switches say.
 static void automarks_uninstall()
 {
+    AcquireSRWLockExclusive(&g_am_apply.lock); // not while an apply writes them
     for (i32 i = 0; i < COUNT(AM_GSI); i++) am_gsi_cfg(AM_GSI[i], false);
     wchar_t tf[MAX_PATH];
     tf2_dir(tf);
@@ -2439,4 +2484,5 @@ static void automarks_uninstall()
     rl_dir(rd);
     am_rl_cfg(rd, false);
     am_hs_cfg(false);
+    ReleaseSRWLockExclusive(&g_am_apply.lock);
 }
