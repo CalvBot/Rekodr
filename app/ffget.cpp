@@ -21,6 +21,7 @@ struct Ffget {
     volatile LONG stop;
     volatile LONG removing; // uninstalling: its folder is being deleted
     volatile LONG checking; // the startup check is looking for an ffmpeg
+    bool queued;            // Download or Retry was clicked during the check: ffget_tick starts it after
     bool use;               // Options points at it once it lands
     bool announced;         // ffget_tick has seen it land
     bool remove_failed;     // part of the folder was still in use
@@ -173,8 +174,12 @@ static DWORD WINAPI ffget_check_thread(void *arg)
 // command, Download, Retry): downloads unless a download is on its way or done.
 static void ffget_start(bool force = false)
 {
+    if (g_ffget.checking) {
+        if (force) g_ffget.queued = true;
+        return;
+    }
     LONG s = g_ffget.state;
-    if (g_ffget.checking || s == FFGET_RUNNING || s == FFGET_DONE) return;
+    if (s == FFGET_RUNNING || s == FFGET_DONE) return;
     if (g_ffget.thread) {
         WaitForSingleObject(g_ffget.thread, INFINITE);
         CloseHandle(g_ffget.thread);
@@ -262,6 +267,10 @@ static void ffget_uninstall()
 // streams, the library scans again with ffmpeg, and Options switches to it if that's what it was fetched for.
 static void ffget_tick()
 {
+    if (g_ffget.queued && !g_ffget.checking) {
+        g_ffget.queued = false;
+        ffget_start(true); // nothing to do if the check already started the download
+    }
     if (g_ffget.state == FFGET_DONE && !g_ffget.announced) {
         g_ffget.announced = true;
         if (g_ffget.use) {
@@ -285,7 +294,7 @@ static void ffget_stop()
 }
 
 static bool ffget_failed() { return g_ffget.state == FFGET_FAILED; } // Retry is offered
-static bool ffget_running() { return g_ffget.state == FFGET_RUNNING; }
+static bool ffget_running() { return g_ffget.state == FFGET_RUNNING || g_ffget.queued; } // a queued click too
 static bool ffget_removing() { return g_ffget.removing != 0; }
 
 // Options' line for Rekodr's own copy while it downloads, is being uninstalled or failed; false otherwise.
