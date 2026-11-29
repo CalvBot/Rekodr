@@ -300,7 +300,10 @@ static void handle_event(const Event &e)
         ui_wake();
         break;
     }
-    case EV_GAMEDB: gamedb_on_event(e); break;
+    case EV_GAMEDB:
+        if (e.a == GAMEDB_EMOJI) r2_emoji_changed(e.text);
+        else gamedb_on_event(e);
+        break;
     case EV_R2: r2_on_event(e); library_r2_event(); break;
     default: break;
     }

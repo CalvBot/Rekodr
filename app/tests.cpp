@@ -3264,6 +3264,32 @@ static void test_r2()
     T(r[0].preview == 60 && !strcmp(r[0].marks, w[0].marks) && !r[1].marks[0]);
     T(r[1].social == -1 && !r[1].social_w);
     T(r[0].expires_us == w[0].expires_us && !r[1].expires_us);
+    // The pages written again when a game's emoji changes: those in the bucket, paused ones too; not a link with no
+    // page, one removed, one being paused, one of no game or an uploader's
+    R2Share e = w[0];
+    T(r2_emoji_page(e) && e.paused);
+    e.moving = true;
+    T(!r2_emoji_page(e));
+    e = w[0], e.page_w = 0;
+    T(!r2_emoji_page(e));
+    e = w[0], e.removed = true;
+    T(!r2_emoji_page(e));
+    e = w[0], e.game[0] = 0;
+    T(!r2_emoji_page(e));
+    e = w[0], e.host = HOST_CUSTOM;
+    T(!r2_emoji_page(e));
+    // A refreshed answer against the one kept: another emoji, a first one or one taken away is a change; the same
+    // one, other art with the same emoji and a game's first answer are not
+    auto differs = [](const char *old, const char *now) {
+        return art_emoji_differs(old, old ? (i64)strlen(old) : 0, now, (i64)strlen(now));
+    };
+    const char *e1 = "{\"v\":\"a\",\"art\":{\"icon\":\"x\"},\"emoji\":\"<:g_s5:11>\"}";
+    const char *e2 = "{\"v\":\"b\",\"art\":{\"icon\":\"y\"},\"emoji\":\"<:g_s5:22>\"}";
+    const char *e1b = "{\"v\":\"c\",\"art\":{\"icon\":\"z\"},\"emoji\":\"<:g_s5:11>\"}";
+    const char *e0 = "{\"v\":\"d\",\"art\":{\"icon\":\"x\"},\"emoji\":null}";
+    T(differs(e1, e2) && differs(e0, e1) && differs(e1, e0) && differs(e1, "{}"));
+    T(!differs(e1, e1) && !differs(e1, e1b) && !differs(e0, "{}") && !differs(0, e1) && !differs(0, e0));
+    T(!differs("{\"emoji\":\"not one\"}", e0) && differs("{\"emoji\":\"not one\"}", e2));
     DeleteFileW(file.s);
 
     // Preview pages: the page beside the clip's folder, the picture in it, at most 1280 wide and even
