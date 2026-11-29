@@ -404,11 +404,14 @@ static void buffer_for_free(f64 free_gb, f32 *buffer_gb, f32 *min_free_gb)
 //   pkg:<family>     a Store package family registered for this user
 //   reg:<key>|<val>  a value under HKEY_CURRENT_USER holding the path of a file that exists
 // An exe registered under App Paths (for this user or the PC) counts too. Exes are lower case, as heard.
+// `in`, when set, is a folder the exe must run from (a helper with a generic name, like Qt's): such an app is only
+// sorted once it is heard from there, never on first start.
 #include <appmodel.h> // GetPackagesByPackageFamily
 struct FirstApp {
     const char *exe, *name;
     AppCategory category;
     const char *where;
+    const char *in;
 };
 static const FirstApp FIRST_APPS[] = {
     // Chat
@@ -435,8 +438,14 @@ static const FirstApp FIRST_APPS[] = {
      "%ProgramFiles(x86)%\\Battle.net\\Battle.net.exe;%ProgramFiles%\\Battle.net\\Battle.net.exe"},
     {"eadesktop.exe", "EA app", CAT_IGNORED, "%ProgramFiles%\\Electronic Arts\\EA Desktop\\EA Desktop\\EADesktop.exe"},
     {"upc.exe", "Ubisoft Connect", CAT_IGNORED, "%ProgramFiles(x86)%\\Ubisoft\\Ubisoft Game Launcher\\upc.exe"},
+    {"uplaywebcore.exe", "Ubisoft Connect", CAT_IGNORED, "%ProgramFiles(x86)%\\Ubisoft\\Ubisoft Game Launcher\\upc.exe"},
     {"galaxyclient.exe", "GOG Galaxy", CAT_IGNORED,
      "%ProgramFiles%\\GOG Galaxy\\GalaxyClient.exe;%ProgramFiles(x86)%\\GOG Galaxy\\GalaxyClient.exe"},
+    {"qtwebengineprocess.exe", "GOG Galaxy", CAT_IGNORED, "", "\\GOG Galaxy\\"},
+    {"prismlauncher.exe", "Prism Launcher", CAT_IGNORED,
+     "%LOCALAPPDATA%\\Programs\\PrismLauncher\\prismlauncher.exe;%ProgramFiles%\\PrismLauncher\\prismlauncher.exe"},
+    {"modrinth app.exe", "Modrinth App", CAT_IGNORED,
+     "%LOCALAPPDATA%\\Modrinth App\\Modrinth App.exe;%ProgramFiles%\\Modrinth App\\Modrinth App.exe"},
     {"riot client.exe", "Riot Client", CAT_IGNORED, "%SystemDrive%\\Riot Games\\Riot Client\\RiotClientServices.exe"},
     {"nvidia overlay.exe", "NVIDIA Overlay", CAT_IGNORED,
      "%ProgramFiles%\\NVIDIA Corporation\\NVIDIA app\\CEF\\NVIDIA Overlay.exe;"
@@ -510,7 +519,7 @@ static void config_first_apps(Config *c, bool (*installed)(const FirstApp &))
 {
     for (i32 i = 0; i < COUNT(FIRST_APPS); i++) {
         const FirstApp &f = FIRST_APPS[i];
-        if (!installed(f)) continue;
+        if (f.in || !installed(f)) continue;
         AppInfo *a = config_app(c, f.exe);
         if (!a) continue;
         a->category = f.category;
@@ -518,17 +527,32 @@ static void config_first_apps(Config *c, bool (*installed)(const FirstApp &))
     }
 }
 
+// The FIRST_APPS entry for an exe heard from `path`, or 0. A game in the launcher's Games folder isn't its helper.
+static const FirstApp *first_app_for(const char *exe, const char *path)
+{
+    for (i32 i = 0; i < COUNT(FIRST_APPS); i++) {
+        const FirstApp &f = FIRST_APPS[i];
+        if (strcmp(f.exe, exe)) continue;
+        if (!f.in) return &f;
+        size_t n = strlen(f.in);
+        for (const char *s = path ? path : ""; *s; s++) {
+            if (_strnicmp(s, f.in, n)) continue;
+            if (_strnicmp(s + n, "Games\\", 6)) return &f;
+            break;
+        }
+    }
+    return 0;
+}
+
 // A just-listed app that is one of FIRST_APPS gets its category and name, however late it was installed. True if it
 // was one.
 static bool first_app_sort(AppInfo *a)
 {
-    for (i32 i = 0; i < COUNT(FIRST_APPS); i++) {
-        if (strcmp(FIRST_APPS[i].exe, a->exe.s)) continue;
-        a->category = FIRST_APPS[i].category;
-        str_set(a->name.s, FIRST_APPS[i].name);
-        return true;
-    }
-    return false;
+    const FirstApp *f = first_app_for(a->exe.s, a->path);
+    if (!f) return false;
+    a->category = f->category;
+    str_set(a->name.s, f->name);
+    return true;
 }
 
 // Sizes the buffer to the free space on buffer_dir's drive (buffer_for_free), limited by size. Returns whether the
@@ -627,6 +651,8 @@ static bool exe_is_ffmpeg_tool(const char *exe)
 }
 
 // An app's category: its own, else its folder's (by `path`, or where it was last heard when that's empty), else new.
+// One not listed yet that FIRST_APPS knows has that category from the start, so an ignored launcher never opens a
+// stream in the moment before the main thread lists it.
 static AppCategory app_category_in(const AppInfo *apps, i32 app_count, const FolderRule *rules, i32 rule_count,
                                    const char *exe, const char *path)
 {
@@ -635,6 +661,10 @@ static AppCategory app_category_in(const AppInfo *apps, i32 app_count, const Fol
     for (i32 i = 0; i < app_count && !a; i++)
         if (!strcmp(apps[i].exe.s, exe)) a = &apps[i];
     if (a && a->category != CAT_NONE) return a->category;
+    if (!a) {
+        const FirstApp *f = first_app_for(exe, path);
+        if (f) return f->category;
+    }
     if ((!path || !path[0]) && a) path = a->path;
     i32 r = folder_rule_for(rules, rule_count, path);
     return r >= 0 ? rules[r].category : CAT_NONE;
