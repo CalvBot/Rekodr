@@ -819,7 +819,8 @@ static void install_ps_quote(wchar_t *out, i32 cap, const wchar_t *path)
 
 // The installed exe can't delete itself while it runs: a hidden PowerShell waits for this process to exit, then
 // deletes the exe, the copy moved aside by an update and the folder (if nothing else is in it). Something else
-// (a virus scan, Settings reading the icon) can hold the exe for a moment, so it tries again for up to a minute.
+// (a virus scan, Settings reading the icon) can hold the exe or the folder for a moment, so it tries again for up
+// to a minute, until both files and the empty folder are gone. A folder with other files in it stays.
 static void install_delete_self(const InstallPlace &p)
 {
     wchar_t ps[MAX_PATH], exe[MAX_PATH * 2], old_exe[MAX_PATH * 2], dir[MAX_PATH * 2], cmd[MAX_PATH * 8];
@@ -831,9 +832,10 @@ static void install_delete_self(const InstallPlace &p)
     swprintf(cmd, COUNT(cmd),
              L"\"%s\" -NoProfile -NonInteractive -WindowStyle Hidden -Command \"$ErrorActionPreference='SilentlyContinue'; "
              L"Wait-Process -Id %lu -Timeout 120; $f = %s,%s; for ($i = 0; $i -lt 60; $i++) { "
-             L"Remove-Item -LiteralPath $f -Force; if (!($f | ? { Test-Path -LiteralPath $_ })) { break }; Start-Sleep 1 }; "
-             L"Remove-Item -LiteralPath %s\"",
-             ps, GetCurrentProcessId(), exe, old_exe, dir);
+             L"Remove-Item -LiteralPath $f -Force; if (!($f | ? { Test-Path -LiteralPath $_ })) { "
+             L"Remove-Item -LiteralPath %s; if (!(Test-Path -LiteralPath %s) -or (Get-ChildItem -LiteralPath %s -Force)) { break } }; "
+             L"Start-Sleep 1 }\"",
+             ps, GetCurrentProcessId(), exe, old_exe, dir, dir, dir);
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessW(ps, cmd, 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &si, &pi)) {
