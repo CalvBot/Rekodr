@@ -145,7 +145,7 @@ struct R2Conf {
 
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_DOMAINS, R2_T_CLEANUP, R2_T_REPAGE,
-                        R2_T_PLAYER, R2_T_REMARK, R2_T_RETITLE };
+                        R2_T_PLAYER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI };
 
 struct R2Task {
     R2TaskKind kind;
@@ -170,6 +170,7 @@ struct R2Task {
     f32        seconds; // upload: how long the clip plays
     f32        preview; // upload: the small copy is the clip's first this many seconds, 0 = all of it
     i32        days;    // upload: how long the link lasts (share_link_days), 0 = forever
+    char       game[128]; // emoji: the game whose emoji changed, by name
 };
 
 // One link job's own data (main thread, except `info`, which the probe fills under the lock).
@@ -4430,6 +4431,53 @@ static void r2_run_retitle(const R2Task &t)
     log_line("r2: %d page(s) written again with a new name, %d failed", done, failed);
 }
 
+// Whether a share has a page in the bucket that can be written again with its game's emoji.
+static bool r2_emoji_page(const R2Share &s) { return r2_in_bucket(s) && s.page_w && !s.moving && s.game[0]; }
+
+// A game has another emoji than it had (GAMEDB_EMOJI): when a link of that game has a page in the bucket, the
+// game's pages are queued to be written again. Main thread.
+static void r2_emoji_changed(const char *game)
+{
+    GameInfo want, g;
+    bool known = gamedb_for_art(game, &want), any = false;
+    AcquireSRWLockShared(&g_r2.lock);
+    for (i32 i = 0; i < g_r2.count && !any; i++) {
+        const R2Share &s = g_r2.shares[i];
+        any = r2_emoji_page(s) &&
+              (!_stricmp(s.game, game) || (known && gamedb_for_art(s.game, &g) && !strcmp(g.id, want.id)));
+    }
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (!any) return;
+    static R2Task t;
+    t = {};
+    t.kind = R2_T_REEMOJI;
+    str_set(t.game, game);
+    if (r2_conf(&t.conf)) r2_queue(t);
+    SecureZeroMemory(&t, sizeof t);
+}
+
+// The pages of the links of the game t.game, written again: a page and its card take the game's emoji as it is
+// when they are written (r2_put_page).
+static void r2_run_reemoji(const R2Task &t)
+{
+    GameInfo want, g;
+    bool known = gamedb_for_art(t.game, &want);
+    i32 done = 0, failed = 0;
+    for (i32 i = 0; !g_r2.stop; i++) {
+        static R2Share s;
+        AcquireSRWLockShared(&g_r2.lock);
+        bool more = i < g_r2.count, go = more && r2_emoji_page(g_r2.shares[i]);
+        if (go) s = g_r2.shares[i];
+        ReleaseSRWLockShared(&g_r2.lock);
+        if (!more) break;
+        if (!go) continue;
+        if (_stricmp(s.game, t.game) && !(known && gamedb_for_art(s.game, &g) && !strcmp(g.id, want.id))) continue;
+        if (r2_put_page(t.conf, s, s.paused != 0)) done++;
+        else failed++;
+    }
+    log_line("r2: %d page(s) of %s written again with its emoji, %d failed", done, t.game, failed);
+}
+
 // When a file was last written (0 = none), for telling when a clip's markers may have changed.
 static u64 r2_file_stamp(const wchar_t *file)
 {
@@ -4642,6 +4690,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_PLAYER: r2_run_player(t); break;
         case R2_T_REMARK: r2_run_remark(t); break;
         case R2_T_RETITLE: r2_run_retitle(t); break;
+        case R2_T_REEMOJI: r2_run_reemoji(t); break;
         }
         SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
         SecureZeroMemory(t.token, sizeof t.token);

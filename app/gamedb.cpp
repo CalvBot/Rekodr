@@ -50,7 +50,8 @@ struct GameIndex {
     i32      name_count;
 };
 
-enum { GAMEDB_LOADED = 1, GAMEDB_ART = 2, GAMEDB_RESOLVED = 3, GAMEDB_FOUND = 6 }; // FOUND: a search answered
+enum { GAMEDB_LOADED = 1, GAMEDB_ART = 2, GAMEDB_RESOLVED = 3, GAMEDB_FOUND = 6, // FOUND: a search answered
+       GAMEDB_EMOJI = 7 }; // EMOJI: the service gave the game called `text` another emoji than it had
 enum GameArt { ART_ICON, ART_HERO };
 
 // What the service said to a lookup. `failed`: it couldn't be asked and nothing it said before is kept, so Discord's
@@ -2198,10 +2199,34 @@ static bool gamedb_art(const GameInfo &g, GameArt kind, Path *out, bool *coming 
     return have;
 }
 
+static bool art_emoji(const char *text, i64 len, char *out, i32 cap);
+
+// Whether a new answer about a game has another emoji than the one kept from before: a new one, or none where there
+// was one. A game's first answer (no old one) changes nothing.
+static bool art_emoji_differs(const char *old, i64 old_len, const char *text, i64 len)
+{
+    if (!old) return false;
+    char was[64], now[64];
+    art_emoji(old, old_len, was, sizeof was);
+    art_emoji(text, len, now, sizeof now);
+    return strcmp(was, now) != 0;
+}
+
+// Says the game called `name` has another emoji now (GAMEDB_EMOJI): its links' pages are written again with it.
+static void art_emoji_post(const char *name)
+{
+    Event e = {};
+    e.kind = EV_GAMEDB;
+    e.a = GAMEDB_EMOJI;
+    str_set(e.text, name);
+    event_post(e);
+}
+
 // Asks where a game's pictures are, into art\<id>-art.json, unless that was done lately. With the service on: by
 // its key (/v1/art), or for one known only by its name, by a search; with it off, of SteamGridDB with the player's
 // own key, and with no key "{}" (Discord's own pictures are all there is). True if the file is there to read, old
-// or new. *paced: it needs the service, which has been asked enough for now, so nothing was asked.
+// or new. *paced: it needs the service, which has been asked enough for now, so nothing was asked. An answer with
+// another emoji than the file had is told on (art_emoji_post).
 static bool art_json_fetch(const char *id, const char *key, const char *name, u32 steam, bool *paced)
 {
     *paced = false;
@@ -2240,15 +2265,14 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
     }
     char path[128], etag[64] = "";
     snprintf(path, sizeof path, "/v1/art/%s", k);
-    if (there) {
-        i64 ol = 0;
-        char *old = read_file(file.s, &ol);
-        if (old && !j_get(old, ol, "v", etag, sizeof etag)) etag[0] = 0;
-        free(old);
-    }
+    i64 ol = 0;
+    char *old = there ? read_file(file.s, &ol) : 0;
+    if (old && !j_get(old, ol, "v", etag, sizeof etag)) etag[0] = 0;
     u32 status = art_service_get(path, &body, &len, 0, true, etag);
     bool ok = status == 304 || (status == 200 && body && write_whole(file, body, len));
     if (status == 304) touch_file(file);
+    else if (ok && art_emoji_differs(old, ol, body, len)) art_emoji_post(name);
+    free(old);
     if (!ok) DEV_LOG("gamedb: art for %s answered %u", k, status);
     free(body);
     return ok || there;
@@ -2454,7 +2478,7 @@ static bool answer_art(const char *text, i64 len, const char **art, i64 *art_len
 
 // A lookup's answer about a game: its key for the name, where its pictures are and its emoji, as
 // {"key","art","emoji"} (no "v": that is the lookup's, not /v1/art's). GAMEDB_ART (b = 1) when those changed, so
-// what shows them looks again.
+// what shows them looks again, and GAMEDB_EMOJI when the emoji did.
 static void lookup_keep_art(const char *text, i64 len, const LookAnswer &ans)
 {
     const char *art;
@@ -2473,6 +2497,7 @@ static void lookup_keep_art(const char *text, i64 len, const LookAnswer &ans)
     if (old) art_emoji(old, ol, was, sizeof was);
     bool had = old != 0, same = old && answer_art(old, ol, &oart, &oal) && oal == al && !memcmp(oart, art, (size_t)al) &&
                                !strcmp(was, emoji);
+    bool new_emoji = art_emoji_differs(old, ol, text, len);
     free(old);
     if (same) {
         touch_file(file);
@@ -2487,6 +2512,7 @@ static void lookup_keep_art(const char *text, i64 len, const LookAnswer &ans)
     else n += snprintf(keep + n, sizeof keep - n, "null}");
     write_whole(file, keep, n);
     if (!had) return;
+    if (new_emoji) art_emoji_post(ans.name);
     Event e = {};
     e.kind = EV_GAMEDB;
     e.a = GAMEDB_ART;
