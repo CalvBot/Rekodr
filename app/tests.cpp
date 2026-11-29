@@ -7976,20 +7976,25 @@ static i32 item_part(const InstallItem *items, i32 n, const Path &p)
     return -1;
 }
 
-// Uninstall: the caches always go, and the settings, the buffer and the footage each stay unless unticked
+// Uninstall: the caches always go; the settings and the footage stay and the buffer goes, unless the player chooses
 static void test_uninstall_parts()
 {
     char t[512];
+    bool def[PARTS];
+    install_keep_defaults(def);
+    T(def[PART_SETTINGS] && def[PART_FOOTAGE] && !def[PART_BUFFER]);
+    install_keep_text(def, t, sizeof t);
+    T(!strcmp(t, "Your settings and footage are kept; your replay buffer is deleted."));
     bool all[PARTS] = {true, true, true, true}, none[PARTS] = {}, buffer_only[PARTS] = {false, false, true, false},
          no_settings[PARTS] = {true, false, true, true};
     install_keep_text(all, t, sizeof t);
-    T(!strcmp(t, "Your settings, buffer and footage are kept."));
+    T(!strcmp(t, "Your settings, replay buffer and footage are kept."));
     install_keep_text(none, t, sizeof t);
-    T(!strcmp(t, "Your settings, buffer and footage are deleted."));
+    T(!strcmp(t, "Your settings, replay buffer and footage are deleted."));
     install_keep_text(buffer_only, t, sizeof t);
-    T(!strcmp(t, "Your buffer is kept. Your settings and footage are deleted."));
+    T(!strcmp(t, "Your replay buffer is kept; your settings and footage are deleted."));
     install_keep_text(no_settings, t, sizeof t);
-    T(!strcmp(t, "Your buffer and footage are kept. Your settings are deleted."));
+    T(!strcmp(t, "Your replay buffer and footage are kept; your settings are deleted."));
     install_done_text(all, t, sizeof t);
     T(!strstr(t, "Recycle Bin") && strstr(t, "picks up what was kept"));
     install_done_text(none, t, sizeof t);
