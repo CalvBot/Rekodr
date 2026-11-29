@@ -1,14 +1,18 @@
 // Minecraft's modpacks. javaw.exe is every Minecraft there is, so which modpack a running one is comes from the
-// record its launcher keeps by the game's folder (mc_game_dir). What is sent to the art
-// service to name the pack is only: the launcher, the pack's platform and its project and version ids, the
-// Minecraft version and loader, and the names of the mods (their file names with the versions cut off). Never a
-// path, and never an instance's name, which the player chose. Where each launcher keeps its record, from the game's
-// folder:
+// record its launcher keeps by the game's folder (mc_game_dir), else the pack's own manifest beside it, else its
+// mods. What is sent to the art service to name the pack is only: the launcher, the pack's platform (Modrinth or
+// CurseForge) and its project and version ids, the manifest's name, version and author, the Minecraft version and
+// loader, how many mods there are, and the mods: each one's Modrinth or CurseForge project from the manifest, else
+// its file name with the version cut off. Never a path, and never an instance's name, which the player chose.
+// Where each launcher keeps its record, from the game's folder:
 //   Prism, MultiMC   ..\instance.cfg: ManagedPack, ManagedPackType (flame = CurseForge, modrinth), ManagedPackID,
-//                    ManagedPackVersionID; ..\mmc-pack.json: the net.minecraft component's version, and the loader
-//                    by its component (Prism's command line names no main class)
+//                    ManagedPackVersionID, and with an ID ManagedPackName and ManagedPackVersionName (without one,
+//                    the name is the imported file's); ..\mmc-pack.json: the net.minecraft component's version, and
+//                    the loader by its component (Prism's command line names no main class). A pack imported from
+//                    a file keeps its manifest: ..\mrpack\modrinth.index.json or ..\flame\manifest.json
 //   CurseForge       minecraftinstance.json (in it, or one up): projectID, fileID (0 for a pack imported from a zip)
-//   FTB App          ..\instance.json (or in it): id, versionId
+//   FTB App          ..\instance.json (or in it): id and versionId are FTB's own and its name is the player's, so
+//                    its packs go by their mods
 //   GDLauncher       ..\instance.json: modpack {platform, project_id, version_id or file_id}
 //   ATLauncher       instance.json: launcher {modrinthProject {id}, curseForgeProject {id}} (from its source; not
 //                    tried on a real one)
@@ -17,9 +21,64 @@
 
 struct McClues {
     char launcher[16], platform[16], project[48], version[48], mc[24], loader[12];
-    char mods[300][48];
-    i32  mod_count;
+    char man_name[129], man_version[129], man_author[129]; // the pack's manifest
+    char mods[300][48];   // best first: mr:<Modrinth project>, cf:<CurseForge project>, then names
+    i32  mods_listed;
+    i32  mod_count;       // every jar in mods
 };
+
+// One of files[] in a pack's manifest: the mod's file name (modrinth.index.json only) and its project, "mr:<id>"
+// from a Modrinth download address or "cf:<projectID>"
+struct McFile {
+    char file[128], id[32];
+};
+
+// files[] of modrinth.index.json or CurseForge's manifest.json. Returns how many have a project.
+static i32 mc_manifest_files(const char *t, i64 len, McFile *out, i32 cap)
+{
+    Json j = {t, t + len};
+    if (!j_find(&j, "files") || !j_eat(&j, '[')) return 0;
+    i32 n = 0;
+    while (j.p < j.end && !j_eat(&j, ']')) {
+        McFile f = {};
+        if (!j_eat(&j, '{')) break;
+        while (j.p < j.end && !j_eat(&j, '}')) {
+            char k[32];
+            if (!j_string(&j, k, sizeof k)) { j.p = j.end; break; }
+            j_eat(&j, ':');
+            j_ws(&j);
+            if (!strcmp(k, "path") && j.p < j.end && *j.p == '"') {
+                char path[200];
+                j_string(&j, path, sizeof path);
+                if (!_strnicmp(path, "mods/", 5) && !strchr(path + 5, '/')) str_set(f.file, path + 5);
+            } else if (!strcmp(k, "downloads") && j_eat(&j, '[')) {
+                while (j.p < j.end && !j_eat(&j, ']')) {
+                    char url[512];
+                    static const char host[] = "https://cdn.modrinth.com/data/";
+                    if (!j_string(&j, url, sizeof url)) j_skip(&j);
+                    else if (!f.id[0] && !strncmp(url, host, sizeof host - 1)) {
+                        const char *d = url + sizeof host - 1;
+                        i32 m = 0;
+                        while (isalnum((u8)d[m]) && m < 20) m++;
+                        if (m && d[m] == '/') snprintf(f.id, sizeof f.id, "mr:%.*s", m, d);
+                    }
+                    j_eat(&j, ',');
+                }
+            } else if (!strcmp(k, "projectID") && j.p < j.end && isdigit((u8)*j.p)) {
+                i32 m = 0;
+                while (j.p + m < j.end && isdigit((u8)j.p[m]) && m < 12) m++;
+                snprintf(f.id, sizeof f.id, "cf:%.*s", m, j.p);
+                j_skip(&j);
+            } else {
+                j_skip(&j);
+            }
+            j_eat(&j, ',');
+        }
+        j_eat(&j, ',');
+        if (f.id[0] && n < cap) out[n++] = f;
+    }
+    return n;
+}
 
 // The value of one argument on a command line: --gameDir X, or --gameDir "X Y". False if it isn't there.
 static bool mc_arg(const char *cmd, const char *name, char *out, i32 cap)
@@ -94,7 +153,7 @@ static void mc_mod_name(const char *file, char *out, i32 cap)
         const char *close = strchr(s, ']');
         if (close) s = close + 1;
     }
-    while (*s == ' ' || *s == '-' || *s == '_') s++;
+    while (*s == ' ' || *s == '-' || *s == '_' || *s == '+') s++;
     i32 n = 0;
     for (; s[0] && n < cap - 1; s++) {
         char c = (char)tolower((u8)s[0]), d = (char)tolower((u8)s[1]);
@@ -154,6 +213,10 @@ static bool mc_read_record(const char *game_dir, McClues *c)
             str_set(c->platform, !_stricmp(v, "flame") ? "curseforge" : !_stricmp(v, "modrinth") ? "modrinth" : "");
             ini_get(t, "ManagedPackID", c->project, sizeof c->project);
             ini_get(t, "ManagedPackVersionID", c->version, sizeof c->version);
+            if (c->project[0]) { // without an ID the name is the file's the pack was imported from
+                ini_get(t, "ManagedPackName", c->man_name, sizeof c->man_name);
+                ini_get(t, "ManagedPackVersionName", c->man_version, sizeof c->man_version);
+            }
         }
         free(t);
         t = 0;
@@ -188,25 +251,64 @@ static bool mc_read_record(const char *game_dir, McClues *c)
         } else if (j_get(t, len, "launcher.curseForgeProject.id", c->project, sizeof c->project)) {
             str_set(c->launcher, "atlauncher");
             str_set(c->platform, "curseforge");
-        } else if (j_get(t, len, "versionId", c->version, sizeof c->version) && j_get(t, len, "id", c->project, sizeof c->project)) {
+        } else if (j_get(t, len, "versionId", v, sizeof v) && j_get(t, len, "id", v, sizeof v)) {
             str_set(c->launcher, "ftb");
-            str_set(c->platform, "ftb");
         }
     }
     free(t);
-    if (!c->platform[0]) c->project[0] = c->version[0] = 0;
+    t = 0;
+    if (!c->platform[0] || !c->project[0]) c->platform[0] = c->project[0] = c->version[0] = 0;
 
+    // The pack's own manifest, kept by an instance imported from a file: its name and its mods' projects
+    static McFile files[1024]; // the main thread is the only one asking
+    i32 nfiles = 0;
+    bool flame = false;
+    if ((t = mc_read(path_join(up, L"mrpack"), L"modrinth.index.json", &len)) != 0) {
+        c->man_name[0] = c->man_version[0] = 0;
+        j_get(t, len, "name", c->man_name, sizeof c->man_name);
+        j_get(t, len, "versionId", c->man_version, sizeof c->man_version);
+        nfiles = mc_manifest_files(t, len, files, COUNT(files));
+    } else if ((t = mc_read(path_join(up, L"flame"), L"manifest.json", &len)) != 0) {
+        c->man_name[0] = c->man_version[0] = 0;
+        j_get(t, len, "name", c->man_name, sizeof c->man_name);
+        j_get(t, len, "version", c->man_version, sizeof c->man_version);
+        j_get(t, len, "author", c->man_author, sizeof c->man_author);
+        nfiles = mc_manifest_files(t, len, files, COUNT(files));
+        flame = true;
+    }
+    free(t);
+    if (!c->man_name[0]) c->man_version[0] = c->man_author[0] = 0;
+    // CurseForge's manifest names no files: its projects stand for the mods
+    if (flame)
+        for (i32 i = 0; i < nfiles && c->mods_listed < COUNT(c->mods); i++) str_set(c->mods[c->mods_listed++], files[i].id);
+
+    // The mods folder: every jar counts. Each is listed by its Modrinth project when the manifest has its file,
+    // those first, else by its name
+    static char names[COUNT(c->mods)][48];
+    i32 nnames = 0;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(path_join(path_join(here, L"mods"), L"*.jar").s, &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             char file[160], name[48];
             wide_to_utf8(fd.cFileName, file, sizeof file);
+            c->mod_count++;
+            if (flame) continue;
+            const char *id = 0;
+            for (i32 i = 0; i < nfiles && !id; i++)
+                if (files[i].file[0] && !_stricmp(files[i].file, file)) id = files[i].id;
+            if (id) {
+                if (c->mods_listed < COUNT(c->mods)) str_set(c->mods[c->mods_listed++], id);
+                continue;
+            }
             mc_mod_name(file, name, sizeof name);
-            if (strlen(name) >= 2 && c->mod_count < COUNT(c->mods)) str_set(c->mods[c->mod_count++], name);
+            bool seen = false; // one name for a mod split over several jars
+            for (i32 i = 0; i < nnames && !seen; i++) seen = !strcmp(names[i], name);
+            if (strlen(name) >= 2 && !seen && nnames < COUNT(names)) str_set(names[nnames++], name);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+    for (i32 i = 0; i < nnames && c->mods_listed < COUNT(c->mods); i++) str_set(c->mods[c->mods_listed++], names[i]);
     return true;
 }
 
@@ -260,8 +362,21 @@ static bool mc_clues(const char *cmdline, const char *cwd, char *out, i32 cap)
         mc_put(out, cap, &n, c.version);
         n += snprintf(out + n, cap - n, "}");
     }
-    n += snprintf(out + n, cap - n, ",\"mods\":[");
-    for (i32 i = 0; i < c.mod_count && n < cap - 120; i++) {
+    if (c.man_name[0]) {
+        n += snprintf(out + n, cap - n, ",\"manifest\":{\"name\":");
+        mc_put(out, cap, &n, c.man_name);
+        if (c.man_version[0]) {
+            n += snprintf(out + n, cap - n, ",\"version\":");
+            mc_put(out, cap, &n, c.man_version);
+        }
+        if (c.man_author[0]) {
+            n += snprintf(out + n, cap - n, ",\"author\":");
+            mc_put(out, cap, &n, c.man_author);
+        }
+        n += snprintf(out + n, cap - n, "}");
+    }
+    n += snprintf(out + n, cap - n, ",\"mod_count\":%d,\"mods\":[", c.mod_count);
+    for (i32 i = 0; i < c.mods_listed && n < cap - 120; i++) {
         if (i) out[n++] = ',';
         mc_put(out, cap, &n, c.mods[i]);
     }
