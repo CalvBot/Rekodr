@@ -4390,7 +4390,7 @@ static void test_static_tier()
     GetTempPathW(MAX_PATH, temp);
     swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-static-%lu", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.local_dir.s, 0);
-    gamedb_dir();
+    gamedb_dirs_make();
     // Each name's file holds its entry; written here for the names the checks ask about
     static const char *const entries[][2] = {
         {"Endless Sky.exe", "{\"game\":{\"key\":\"s5\",\"name\":\"Endless Sky\"},\"matched_by\":\"exe\",\"confidence\":0.9,\"art\":{}}"},

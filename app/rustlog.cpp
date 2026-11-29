@@ -698,7 +698,7 @@ static void rust_poll()
 }
 
 // The game's folder, the binds asked for (none while Rust's markers are off) and the game's state for Options. From
-// automarks_apply. Main thread.
+// automarks_apply_now, on its thread.
 static void rust_apply()
 {
     if (!g_rust_ours_loaded) {
