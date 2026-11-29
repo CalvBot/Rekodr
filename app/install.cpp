@@ -5,9 +5,9 @@
 //       Start menu shortcut, the Run value (start with Windows) and the Apps entry, and starts the installed copy.
 //   rekodr.exe uninstall (the Apps entry's uninstall command)
 //       quits Rekodr, removes everything the install added and deletes Rekodr's caches, logs and FFmpeg. The
-//       player's settings, the replay buffer and their footage and sessions are each kept unless they choose
-//       otherwise, and a reinstall picks up what was kept. Settings, footage and sessions go to the Recycle Bin;
-//       the caches and the buffer are deleted outright.
+//       player's settings and their footage and sessions are kept and the replay buffer is deleted, unless they
+//       choose otherwise, and a reinstall picks up what was kept. Settings, footage and sessions go to the Recycle
+//       Bin; the caches and the buffer are deleted outright.
 //
 // REKODR_INSTALL_DIR (for tests) puts the program folder and the Start menu under that folder, and writes the
 // registry values into <it>\registry.ini instead of the registry, so nothing outside it changes. It needs
@@ -240,10 +240,16 @@ static void install_join(const char *const *names, i32 n, char *out, i32 cap)
         len += snprintf(out + len, cap - len, "%s%s", i == 0 ? "" : i == n - 1 ? " and " : ", ", names[i]);
 }
 
-// What is kept and what goes, as a line: "Your settings, buffer and footage are kept."
+// What uninstall keeps when the player doesn't choose: the settings and footage, not the buffer.
+static void install_keep_defaults(bool keep[PARTS])
+{
+    for (i32 i = 0; i < PARTS; i++) keep[i] = i != PART_BUFFER;
+}
+
+// What is kept and what goes, as a line: "Your settings and footage are kept; your replay buffer is deleted."
 static void install_keep_text(const bool keep[PARTS], char *out, i32 cap)
 {
-    static const char *const NAME[PARTS] = {0, "settings", "buffer", "footage"};
+    static const char *const NAME[PARTS] = {0, "settings", "replay buffer", "footage"};
     const char *kept[PARTS], *gone[PARTS];
     i32 nk = 0, ng = 0;
     for (i32 i = PART_SETTINGS; i < PARTS; i++) (keep[i] ? kept[nk++] : gone[ng++]) = NAME[i];
@@ -251,7 +257,7 @@ static void install_keep_text(const bool keep[PARTS], char *out, i32 cap)
     char k[96], g[96];
     install_join(kept, nk, k, sizeof k);
     install_join(gone, ng, g, sizeof g);
-    if (nk && ng) snprintf(out, cap, "Your %s %s kept. Your %s %s deleted.", k, verb(kept, nk), g, verb(gone, ng));
+    if (nk && ng) snprintf(out, cap, "Your %s %s kept; your %s %s deleted.", k, verb(kept, nk), g, verb(gone, ng));
     else if (nk) snprintf(out, cap, "Your %s %s kept.", k, verb(kept, nk));
     else snprintf(out, cap, "Your %s %s deleted.", g, verb(gone, ng));
 }
@@ -942,7 +948,7 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
     i32 n = install_items(paths, c, items, INSTALL_ITEMS);
     v = {};
     v.uninstall = true;
-    for (bool &k : v.keep) k = true;
+    install_keep_defaults(v.keep);
     snprintf(v.title, sizeof v.title, "Uninstall " APP_NAME);
     snprintf(v.text, sizeof v.text, APP_NAME ", its Start menu entry and its caches, logs and FFmpeg are deleted.");
     v.go = "Uninstall##installgo";
@@ -963,7 +969,8 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
             char size[32], q[128];
             install_size_text(v, i, size, sizeof size);
             snprintf(q, sizeof q, "%s (%s)?", ASK[i], size);
-            v.keep[i] = install_box(p, q, MB_YESNO | MB_ICONQUESTION) != IDNO;
+            UINT def = v.keep[i] ? MB_DEFBUTTON1 : MB_DEFBUTTON2;
+            v.keep[i] = install_box(p, q, MB_YESNO | MB_ICONQUESTION | def) == IDYES;
         }
     }
     log_line("install: uninstalling from %ls%s", p.dir.s, p.test ? " (test)" : "");
