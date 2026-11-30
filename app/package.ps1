@@ -1,9 +1,8 @@
 # Writes dist\rekodr-<version>.msix, the Store package: the built exe, the pinned ffmpeg build (the one ffget.cpp
 # fetches, checked against its sha256) in ffmpeg\, the logos drawn from assets\icons\rekodr.png, and
-# store\AppxManifest.xml with its $...$ values filled. -Name, -Publisher and -PublisherName are the package
-# identity Partner Center gives. The Store signs the package; -Cert signs it with a .pfx for sideloading in a test VM.
-param([Parameter(Mandatory)] [string]$Name, [Parameter(Mandatory)] [string]$Publisher,
-      [Parameter(Mandatory)] [string]$PublisherName, [string]$Build = "$PSScriptRoot\build",
+# store\AppxManifest.xml with its $...$ values filled. -Publisher is Partner Center's "CN=..." line, or a test
+# cert's subject. The Store signs the package; -Cert signs it with a .pfx for sideloading in a test VM.
+param([Parameter(Mandatory)] [string]$Publisher, [string]$Build = "$PSScriptRoot\build",
       [string]$Dist = "$PSScriptRoot\..\dist", [string]$Cert = "", [string]$CertPassword = "")
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
@@ -44,10 +43,8 @@ try {
         }
     } finally { $src.Dispose() }
 
-    $esc = { param($s) [Security.SecurityElement]::Escape($s) }
     $manifest = (Get-Content "$PSScriptRoot\store\AppxManifest.xml" -Raw).
-        Replace('$NAME$', (& $esc $Name)).Replace('$PUBLISHER_NAME$', (& $esc $PublisherName)).
-        Replace('$PUBLISHER$', (& $esc $Publisher)).Replace('$VERSION$', "$version.0")
+        Replace('$PUBLISHER$', [Security.SecurityElement]::Escape($Publisher)).Replace('$VERSION$', "$version.0")
     [IO.File]::WriteAllText("$layout\AppxManifest.xml", $manifest)
 
     New-Item -ItemType Directory -Force $Dist | Out-Null
