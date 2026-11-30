@@ -17,8 +17,8 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 - **Clips and sessions.** Alt+F6 (or a Stream Deck key) saves the last stretch as a clip, and whole game
   sessions are kept to look back through.
 - **Editor.** Quick cuts, or an advanced editor with tracks. Edits never change the original.
-- **Share.** One click gives a file sized to fit, or a link through your own Cloudflare R2 bucket or a ShareX
-  uploader.
+- **Share.** One click gives a file sized to fit, or a link to your own Cloudflare R2 bucket (played through
+  Rekodr's cache) or a ShareX uploader.
 - **Auto markers.** Kills and other moments in Counter-Strike 2 and League of Legends are marked as they happen.
 - **Free.** Every feature, for everyone.
 
