@@ -4249,8 +4249,61 @@ static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
            : st.state == R2_SETUP_FAILED || st.state == R2_SETUP_NO_TOKEN_SCOPE ? COL_WARN : COL_DIM;
 }
 
-// The account's one button, `w` wide at the cursor: signs in (`sign_in` its words), waits while the browser is out
-// (a click gives up), or signs out. `where` names the screen in the log.
+// Before Cloudflare's approval page: what the permissions it asks for are for, and the card it asks for. Continue
+// goes on to the sign-in. Opened by r2_account_button, in the same window.
+static void r2_why_popup(const char *where)
+{
+    ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    lib_popup_style_push(18);
+    bool open = ImGui::BeginPopupModal("r2 why", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
+    lib_popup_style_pop();
+    if (!open) return;
+    kit_heading("Your clips, your Cloudflare");
+    ImGui::Dummy(ImVec2(0, dp(6)));
+    static const struct { const char *icon, *what, *why; } ROWS[] = {
+        {ICON_FOLDER, "Storage", "Your clips go into a bucket in your own account."},
+        {ICON_LINK, "API tokens", "Rekodr makes one key that reaches only that bucket."},
+        {ICON_SLIDERS, "Analytics", "Rekodr reads your usage to stay in the free tier."},
+    };
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 w = ImGui::GetContentRegionAvail().x, isz = dp(22), rh = dp(46);
+    for (const auto &r : ROWS) {
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        dl->AddText(g_font_icon, isz, ImVec2(a.x, floorf(a.y + (rh - isz) / 2)), col32(COL_ACCENT), r.icon);
+        f32 tx = a.x + isz + dp(16), ty = floorf(a.y + (rh - g_font_bold->FontSize - dp(2) - g_font_small->FontSize) / 2);
+        opt_text_at(dl, g_font_bold, ImVec2(tx, ty), COL_TEXT, r.what, a.x + w);
+        opt_text_at(dl, g_font_small, ImVec2(tx, ty + g_font_bold->FontSize + dp(2)), COL_DIM, r.why, a.x + w);
+        ImGui::Dummy(ImVec2(w, rh));
+    }
+    ImGui::Dummy(ImVec2(0, dp(6)));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
+    ImGui::TextUnformatted("Rekodr changes nothing else on your account.");
+    ImGui::Dummy(ImVec2(0, dp(4)));
+    ImGui::TextUnformatted("Cloudflare asks for a card to turn on storage. Rekodr keeps its usage inside the free tier, so "
+                           "it won't cause a charge. Anything else you run on the same account counts toward the same "
+                           "free tier.");
+    ImGui::PopStyleColor();
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, dp(10)));
+    f32 bw = dp(120);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
+    if (kit_button("Cancel##r2why", KIT_SECONDARY, ImVec2(bw, 0))) {
+        dev_click(where, "r2 sign in not now");
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, dp(8));
+    if (kit_button("Continue##r2why", KIT_PRIMARY, ImVec2(bw, 0))) {
+        dev_click(where, "r2 sign in continue");
+        ImGui::CloseCurrentPopup();
+        r2_sign_in();
+    }
+    ImGui::EndPopup();
+}
+
+// The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, after r2_why_popup), waits while
+// the browser is out (a click gives up), or signs out. `where` names the screen in the log.
 static void r2_account_button(const char *where, const char *sign_in, f32 w)
 {
     R2Status st = r2_status();
@@ -4267,7 +4320,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w)
         snprintf(label, sizeof label, "%s##r2main", again ? "Sign in again" : sign_in);
         if (kit_button(label, KIT_PRIMARY, ImVec2(w, 0))) {
             dev_click(where, "r2 sign in");
-            r2_sign_in();
+            ImGui::OpenPopup("r2 why");
         }
     } else {
         kit_next_tip("Forgets the keys. The bucket and its links stay");
@@ -4276,6 +4329,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w)
             r2_sign_out();
         }
     }
+    r2_why_popup(where);
     if (st.state == R2_SETUP_BUSY || waiting) ui_wake();
 }
 
