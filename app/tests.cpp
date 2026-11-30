@@ -3356,12 +3356,76 @@ static void test_r2()
     live.paused = 1;
     T(!r2_share_live(live));
 
-    // The month's cap: reached at 90%, never before the reads are known; the analytics asked every 10 minutes past
-    // half of it
+    // The month's cap: reached at 90%, never before the reads are known; the analytics asked more often past half of
+    // it, and sooner while the reads climb fast
     T(!r2_capped(7199999, 8000000) && r2_capped(7200000, 8000000) && r2_capped(20000000, 8000000));
     T(!r2_capped(-1, 8000000));
-    T(r2_usage_every(-1, 8000000) == R2_USAGE_EVERY_US && r2_usage_every(3999999, 8000000) == R2_USAGE_EVERY_US);
-    T(r2_usage_every(4000000, 8000000) == R2_USAGE_NEAR_US && R2_USAGE_NEAR_US < R2_USAGE_EVERY_US);
+    T(r2_usage_every(-1, 8000000, 0) == R2_USAGE_EVERY_US && r2_usage_every(3999999, 8000000, 0) == R2_USAGE_EVERY_US);
+    T(r2_usage_every(4000000, 8000000, 0) == R2_USAGE_NEAR_US && R2_USAGE_NEAR_US < R2_USAGE_EVERY_US);
+    T(r2_usage_every(1000000, 8000000, 1) == R2_USAGE_EVERY_US);           // slow: the usual 15 minutes
+    T(r2_usage_every(1000000, 8000000, 4000) == 6200000ll * 1000000 / 4000 / 3); // 1550 s to the line: a third
+    T(r2_usage_every(7000000, 8000000, 5000) == R2_USAGE_MIN_US);          // never more than once a minute
+    T(r2_usage_every(-1, 8000000, 5000) == R2_USAGE_EVERY_US);             // no count: no hurry worked out
+
+    // Stress: a link goes viral. It is read `rate` times a second from t = 0 on top of the account's `start` reads,
+    // Cloudflare's analytics show it `lag` seconds late, and Rekodr reads them whenever r2_usage_every says, the first
+    // time `phase` seconds in. Returns the account's real reads when the cap pauses every link. Reads of a paused
+    // link (404s) aren't counted here: links served through Rekodr's cache stop reaching the bucket.
+    auto viral = [](i64 start, i64 rate, i64 lag, i64 phase, i64 cap) -> i64 {
+        i64 t = phase, prev_t = -1, prev_seen = 0;
+        for (i32 i = 0; i < 1000000; i++) {
+            i64 seen = start + rate * (t > lag ? t - lag : 0);
+            if (r2_capped(seen, cap)) return start + rate * t;
+            f64 r = prev_t >= 0 && t > prev_t ? (f64)(seen - prev_seen) / (f64)(t - prev_t) : 0;
+            prev_t = t;
+            prev_seen = seen;
+            t += r2_usage_every(seen, cap, r) / 1000000;
+        }
+        return -1;
+    };
+    {
+        // With the analytics 15 minutes late, from any count and any moment between reads: up to 2500 reads a second
+        // (216 million a day) at the default cap, 1500 at the largest, paused inside the free 10 million
+        i64 worst = 0;
+        const i64 caps[] = {8000000, 9000000}, rates[] = {10, 100, 500, 1000, 1500, 2000, 2500};
+        for (i64 cap : caps)
+            for (i64 rate : rates) {
+                const i64 starts[] = {0, 3000000, 3900000, 6000000, cap - cap / 10 - 1};
+                for (i64 start : starts)
+                    for (i64 phase = 0; phase < R2_USAGE_EVERY_US / 1000000; phase += 60) {
+                        if (cap > 8000000 && rate > 1500) continue;
+                        i64 got = viral(start, rate, 900, phase, cap);
+                        if (got > worst) worst = got;
+                        T(got > 0 && got < R2_FREE_B);
+                    }
+            }
+        T(worst > 9000000); // the fastest links come close: the test means something
+        // Past that, the lag alone outruns the room left: 4000 a second for 15 minutes is 3.6 million reads
+        T(viral(6000000, 4000, 900, 0, 8000000) > R2_FREE_B);
+        // With analytics 5 minutes late, 5000 a second is still paused in time at the default cap
+        T(viral(3900000, 5000, 300, 0, 8000000) < R2_FREE_B);
+    }
+
+    // Stress: an account already at the cap (its other buckets' reads count too). Every live link pauses for it,
+    // busiest or not; ones paused by hand or for their own reads stay as they are, and none comes back until the
+    // month's reads are under it again.
+    {
+        R2Share links[6] = {};
+        for (R2Share &s : links) s.host = HOST_R2;
+        links[1].plays_24h = 1000000;
+        links[2].paused = 1;
+        links[3].paused = 2;
+        links[3].pause_us = now_us();
+        links[4].paused = 3;
+        links[5].removed = true;
+        i64 today = r2_day(now_us());
+        bool capped = r2_capped(7200000, 8000000);
+        T(r2_auto_action(links[0], 50, capped, today) == 3 && r2_auto_action(links[1], 50, capped, today) == 3);
+        T(r2_auto_action(links[2], 50, capped, today) == 0 && r2_auto_action(links[3], 50, capped, today) == 0);
+        T(r2_auto_action(links[4], 50, capped, today) == 0 && r2_auto_action(links[5], 50, capped, today) == 0);
+        T(r2_auto_action(links[3], 50, capped, today + 1) == 0); // the next day, still under the cap's pause
+        T(r2_auto_action(links[4], 50, false, today) == -1);   // the 1st: the cap's pauses come back
+    }
 
     // A bucket that can't take a link says why; the link isn't passed to a free host
     T(!r2_refuses(true, false, true, true, false));
