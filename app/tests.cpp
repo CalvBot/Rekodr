@@ -8125,6 +8125,62 @@ static void test_telemetry_waits_for_setup()
     str_set(g_gamedb.service, service);
 }
 
+// The update check reads GitHub's release JSON: the rekodr-setup.exe asset among others, and the signature in an
+// HTML comment with release notes before and after it. Signed with a key made here.
+static void test_update_release()
+{
+    BCRYPT_ALG_HANDLE alg = 0;
+    BCRYPT_KEY_HANDLE k = 0;
+    struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } pub = {};
+    ULONG got = 0;
+    T(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)));
+    T(BCRYPT_SUCCESS(BCryptGenerateKeyPair(alg, &k, 256, 0)) && BCRYPT_SUCCESS(BCryptFinalizeKeyPair(k, 0)));
+    T(BCRYPT_SUCCESS(BCryptExportKey(k, 0, BCRYPT_ECCPUBLIC_BLOB, (PUCHAR)&pub, sizeof pub, &got, 0)));
+    const char *url = "https://github.com/CalvBot/rekodr/releases/download/v9.1.0/rekodr-setup.exe";
+    const char *sha = "e034a6181a5ca14e8b67a4fbfac79294a5abc30e24d45a029a7d1fd9389a34cf";
+    char text[400], sig[129] = {};
+    snprintf(text, sizeof text, "version 9.1.0\nurl %s\nsize 13859840\nsha256 %s\n", url, sha);
+    u8 digest[32], s[64];
+    T(update_sha256(text, strlen(text), digest));
+    T(BCRYPT_SUCCESS(BCryptSignHash(k, 0, digest, 32, s, 64, &got, 0)) && got == 64);
+    for (i32 i = 0; i < 64; i++) snprintf(sig + i * 2, 3, "%02x", s[i]);
+    BCryptDestroyKey(k);
+    BCryptCloseAlgorithmProvider(alg, 0);
+
+    // tag, size and digest as they are signed, or one of them changed
+    auto release = [&](char *out, i32 cap, const char *tag, const char *size, const char *sign) {
+        snprintf(out, cap,
+                 "{\"url\":\"https://api.github.com/repos/CalvBot/rekodr/releases/1\",\"tag_name\":\"%s\","
+                 "\"name\":\"Rekodr 9.1.0\",\"assets\":[{\"name\":\"rekodr-9.1.0.pdb\",\"size\":5,"
+                 "\"digest\":\"sha256:%s\",\"browser_download_url\":\"https://example.com/x.pdb\"},"
+                 "{\"url\":\"https://api.github.com/x\",\"name\":\"rekodr-setup.exe\",\"uploader\":{\"name\":null,"
+                 "\"login\":\"x\"},\"size\":%s,\"digest\":\"sha256:%s\",\"browser_download_url\":\"%s\"}],"
+                 "\"body\":\"A better installer\\r\\nFixed audio bugs\\r\\n\\r\\n%s\\r\\nMore below\"}",
+                 tag, sha, size, sha, url, sign);
+    };
+    char json[2048], comment[200];
+    snprintf(comment, sizeof comment, "<!-- rekodr-sig %s -->", sig);
+    UpdateManifest m;
+    release(json, sizeof json, "v9.1.0", "13859840", comment);
+    T(update_parse(json, (i64)strlen(json), pub.xy, &m));
+    T(!strcmp(m.version, "9.1.0") && !strcmp(m.url, url) && m.size == 13859840 && !strcmp(m.sha256, sha));
+    release(json, sizeof json, "v9.2.0", "13859840", comment);
+    T(!update_parse(json, (i64)strlen(json), pub.xy, &m));
+    release(json, sizeof json, "v9.1.0", "13859841", comment);
+    T(!update_parse(json, (i64)strlen(json), pub.xy, &m));
+    release(json, sizeof json, "v9.1.0", "13859840", "no signature");
+    T(!update_parse(json, (i64)strlen(json), pub.xy, &m));
+    u8 other[64];
+    memcpy(other, pub.xy, 64);
+    other[63] ^= 1;
+    release(json, sizeof json, "v9.1.0", "13859840", comment);
+    T(!update_parse(json, (i64)strlen(json), other, &m));
+    const char *bare = "{\"tag_name\":\"v9.1.0\",\"assets\":[]}";
+    T(!update_parse(bare, (i64)strlen(bare), pub.xy, &m));
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    g_update.error[0] = 0;
+}
+
 // The setup's clips folder on a drive, and which drives its page shows
 static void test_setup_folder()
 {
@@ -8305,6 +8361,7 @@ int main()
     test_uninstall_parts();
     test_setup_folder();
     test_telemetry_waits_for_setup();
+    test_update_release();
     printf("%d checks, %d failed\n", g_checked, g_failed);
     return g_failed;
 }
