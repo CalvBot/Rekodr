@@ -1586,6 +1586,13 @@ static void r2_set_progress(u32 job, f32 p)
 
 // One signed request to <account>.r2.cloudflarestorage.com/<bucket>/<key>?<query>. Returns the status (0 = no
 // answer); the answer's body (cut at resp_cap) goes to resp and its ETag to etag.
+// Whether a request writes a new object (PutObject, CopyObject, CreateMultipartUpload): those name the Standard
+// storage class, the only one with R2's free tier, whatever the bucket's default is.
+static bool r2_writes_object(const char *method, const char *query)
+{
+    return (!strcmp(method, "PUT") && !query[0]) || (!strcmp(method, "POST") && !strcmp(query, "uploads="));
+}
+
 static u32 r2_send(const R2Conf &c, const char *method, const char *key, const char *query, const R2Body &body,
                    const char *content_type, char *resp, i32 resp_cap, char *etag = 0, i32 etag_cap = 0,
                    R2Progress *prog = 0, const char *copy_from = 0)
@@ -1600,19 +1607,25 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
     GetSystemTime(&t);
     snprintf(date, sizeof date, "%04d%02d%02dT%02d%02d%02dZ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
              t.wSecond);
-    // CopyObject names its source in x-amz-copy-source, signed with the rest (in name order)
+    // CopyObject names its source in x-amz-copy-source, and a new object its storage class, signed with the rest
+    // (in name order)
     char source[160] = "";
     if (copy_from) snprintf(source, sizeof source, "/%s/%s", c.bucket, copy_from);
-    SigHeader h[] = {{"host", host},
-                     {"x-amz-content-sha256", "UNSIGNED-PAYLOAD"},
-                     {copy_from ? "x-amz-copy-source" : "x-amz-date", copy_from ? source : date},
-                     {"x-amz-date", date}};
-    sigv4_auth(method, uri, query, h, copy_from ? 4 : 3, "UNSIGNED-PAYLOAD", c.access, c.secret, date, "auto", "s3",
-               auth, sizeof auth);
+    bool standard = r2_writes_object(method, query);
+    SigHeader h[5];
+    i32 nh = 0;
+    h[nh++] = {"host", host};
+    h[nh++] = {"x-amz-content-sha256", "UNSIGNED-PAYLOAD"};
+    if (copy_from) h[nh++] = {"x-amz-copy-source", source};
+    h[nh++] = {"x-amz-date", date};
+    if (standard) h[nh++] = {"x-amz-storage-class", "STANDARD"};
+    sigv4_auth(method, uri, query, h, nh, "UNSIGNED-PAYLOAD", c.access, c.secret, date, "auto", "s3", auth,
+               sizeof auth);
     snprintf(hdrs, sizeof hdrs,
-             "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\nx-amz-date: %s\r\nAuthorization: %s%s%s%s%s", date, auth,
+             "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\nx-amz-date: %s\r\nAuthorization: %s%s%s%s%s%s", date, auth,
              content_type ? "\r\nContent-Type: " : "", content_type ? content_type : "",
-             copy_from ? "\r\nx-amz-copy-source: " : "", source);
+             copy_from ? "\r\nx-amz-copy-source: " : "", source,
+             standard ? "\r\nx-amz-storage-class: STANDARD" : "");
 
     wchar_t whost[128], wmethod[16], wpath[1024], whdrs[1024];
     char path[1024];
@@ -3999,6 +4012,11 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     // A pasted bucket token can write the bucket's files but not read its settings: the probe checks the files
     bool bucket_only = !t.oauth && (s == 401 || s == 403);
     if (bucket_only) log_line("r2: the token can't read the bucket's settings; checking its files instead");
+    else if (r2_ok(s) && strstr(resp, "\"InfrequentAccess\"")) {
+        r2_set_status(R2_SETUP_FAILED, "The bucket %s stores as Infrequent Access, which has no free tier: pick another",
+                      c->bucket);
+        return false;
+    }
     else if (!r2_ok(s)) {
         char msg[200];
         i32 code = r2_cf_error(resp, msg, sizeof msg);
@@ -4008,7 +4026,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         }
         r2_set_status(R2_SETUP_BUSY, "Making the bucket %s...", c->bucket);
         snprintf(path, sizeof path, "/accounts/%s/r2/buckets", c->account);
-        snprintf(body, sizeof body, "{\"name\":\"%s\"}", c->bucket);
+        snprintf(body, sizeof body, "{\"name\":\"%s\",\"storageClass\":\"Standard\"}", c->bucket);
         s = r2_cf("POST", path, bearer, body, resp, sizeof resp);
         if (!r2_ok(s) && r2_cf_error(resp, msg, sizeof msg) != CF_BUCKET_EXISTS) {
             r2_cf_fail(s, resp, "making the bucket");

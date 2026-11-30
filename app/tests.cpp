@@ -4474,6 +4474,11 @@ static void test_share_cancel()
     r2_run_cleanup(ct);
     T(net_count("DELETE rekodr/old/clip.mp4") == 1 && g_r2.shares[0].removed);
 
+    // New objects name the Standard storage class (the free tier's); parts, completes, lists and deletes don't
+    T(r2_writes_object("PUT", "") && r2_writes_object("POST", "uploads="));
+    T(!r2_writes_object("PUT", "partNumber=1&uploadId=u1") && !r2_writes_object("POST", "uploadId=u1"));
+    T(!r2_writes_object("GET", "") && !r2_writes_object("DELETE", ""));
+
     // The whole bucket is listed, not only Rekodr's folder: what else is in it counts against the space
     g_net = {};
     T(r2_bucket_bytes(conf) == 0 && net_count("GET ?list-type=2") == 1 && !strstr(g_net.log[0], "prefix"));
