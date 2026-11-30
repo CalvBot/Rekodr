@@ -1,7 +1,8 @@
 // Links: a clip shared as a plain https link to an MP4 that Discord plays in place. Where it goes:
 //   R2          the player's own Cloudflare R2 bucket, as rekodr/<random folder>/clip.mp4, so a link names no
 //               player, game or date and can't be guessed. With the bucket's r2.dev address, the link plays through
-//               Rekodr's cached clip links (R2_LINK_HOST, site/clips); with the player's own domain, from it.
+//               Rekodr's cached clip links (R2_LINK_HOST, site/clips), which build the page from the clip's data;
+//               with the player's own domain, from it, the page being one the app writes.
 //   uploaders   without a bucket, one of the player's own upload servers that's on (ShareX .sxcu files,
 //               link_uploaders), or one picked in Share's menu.
 //
@@ -457,8 +458,20 @@ static void r2_new_key(char out[R2_KEY_MAX])
 
 // Where links play from when the bucket's public address is its r2.dev one: Rekodr's clip links (site/clips), which
 // read rekodr/<path> from that address through Cloudflare's cache, so views barely touch the player's free reads.
-// "https://pub-<32 hex>.r2.dev" and "rekodr/<path>" -> R2_LINK_HOST "/<32 hex>/<path>".
+// "https://pub-<32 hex>.r2.dev" and "rekodr/<path>" -> R2_LINK_HOST "/<32 hex>/<path>". They build each clip's page
+// themselves from its data (r2_page_data) and never pass on a page or script from a bucket.
 #define R2_LINK_HOST "https://c.rekodr.app"
+
+// Whether `public_url` is a bucket's r2.dev address, "https://pub-<32 hex>.r2.dev", so its links are the clip links.
+static bool r2_cached_links(const char *public_url)
+{
+    i32 len = (i32)strlen(public_url);
+    while (len > 0 && public_url[len - 1] == '/') len--;
+    bool r2dev = len == 51 && starts_with(public_url, "https://pub-") && !strncmp(public_url + 44, ".r2.dev", 7);
+    for (i32 i = 12; r2dev && i < 44; i++)
+        r2dev = isdigit((u8)public_url[i]) || (public_url[i] >= 'a' && public_url[i] <= 'f');
+    return r2dev;
+}
 
 // A file's link: `public_url` and `key`, or the clip links' for an r2.dev address; ?v=<version> past the first.
 static void r2_make_url(const char *public_url, const char *key, i32 version, char *out, i32 cap)
@@ -466,11 +479,7 @@ static void r2_make_url(const char *public_url, const char *key, i32 version, ch
     i32 len = (i32)strlen(public_url);
     while (len > 0 && public_url[len - 1] == '/') len--;
     char base[200];
-    bool r2dev = len == 51 && starts_with(public_url, "https://pub-") && !strncmp(public_url + 44, ".r2.dev", 7) &&
-                 starts_with(key, "rekodr/");
-    for (i32 i = 12; r2dev && i < 44; i++)
-        r2dev = isdigit((u8)public_url[i]) || (public_url[i] >= 'a' && public_url[i] <= 'f');
-    if (r2dev) {
+    if (r2_cached_links(public_url) && starts_with(key, "rekodr/")) {
         snprintf(base, sizeof base, R2_LINK_HOST "/%.32s", public_url + 12);
         key += 7;
     } else snprintf(base, sizeof base, "%.*s", len, public_url);
@@ -515,6 +524,14 @@ static void r2_social_key(const char *key, char out[R2_KEY_MAX])
     char dir[R2_KEY_MAX];
     r2_page_key(key, dir);
     snprintf(out, R2_KEY_MAX, "%s/social.mp4", dir);
+}
+
+// A page's data for the clip links (r2_page_data): "rekodr/<id>/clip.mp4" -> "rekodr/<id>/page.json".
+static void r2_data_key(const char *key, char out[R2_KEY_MAX])
+{
+    char dir[R2_KEY_MAX];
+    r2_page_key(key, dir);
+    snprintf(out, R2_KEY_MAX, "%s/page.json", dir);
 }
 
 // What cards play for a link with a page, its copy `bytes` big, w x h at `fps`, `seconds` long: 0 the copy itself
@@ -1365,6 +1382,54 @@ static i32 r2_page_html(const R2PageParts &parts, bool paused, char *out, i32 ca
     r2_page_put("</h1>\n", p, out, cap, &len);
     if (paused) r2_page_put("<p>This clip isn't playing right now.</p>\n", p, out, cap, &len);
     r2_page_put("</main>\n</body></html>\n", p, out, cap, &len);
+    return len < cap - 1 ? len : 0;
+}
+
+// A page's data for the clip links, which build the page and Discord's card from it as r2_page_html and r2_card_json
+// do (site/clips/src/index.js reads each field and makes the links from the page's address): the clip's `version`,
+// `social` (R2Share.social: what cards play), whether it's `paused`, the page's parts and the card's. All ASCII.
+// Returns the length, 0 if it didn't fit.
+static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version, i32 social, bool paused, char *out,
+                        i32 cap)
+{
+    i32 len = 0;
+    out[0] = 0;
+    auto put = [&](const char *fmt, auto... a) {
+        if (len < cap) len += snprintf(out + len, cap - len, fmt, a...);
+    };
+    auto text = [&](const char *name, const char *s) {
+        put("\"%s\":\"", name);
+        if (len < cap) r2_json_text(s ? s : "", false, out, cap, &len);
+        put("\",");
+    };
+    put("{\"version\":%d,\"social\":%d,\"paused\":%s,\"buttons\":%s,", version, social, paused ? "true" : "false",
+        card.buttons ? "true" : "false");
+    text("title", p.title && p.title[0] ? p.title : "Clip");
+    text("name", card.title);
+    text("line", card.line);
+    text("tag", card.tag);
+    put("\"at\":%d,", card.tag_at);
+    text("emoji", card.icon && emoji_ok(p.emoji) ? p.emoji : "");
+    text("icon", p.icon);
+    text("art", p.art);
+    put("\"w\":%d,\"h\":%d,\"ew\":%d,\"eh\":%d,\"tw\":%d,\"th\":%d,\"accent\":%u,\"preview\":%.3f,\"marks\":[",
+        p.w, p.h, p.ew, p.eh, p.tw, p.th, p.accent & 0xffffff, p.preview);
+    bool first = true;
+    for (const char *m = p.marks ? p.marks : ""; *m && len + 32 < cap;) {
+        const char *end = strchr(m, R2_MARK_SEP);
+        size_t n = end ? (size_t)(end - m) : strlen(m);
+        f64 at;
+        char key[32], label[300];
+        if (r2_mark_split(m, n, &at, key, sizeof key, label, sizeof label)) {
+            put("%s[%.3f,\"", first ? "" : ",", at);
+            if (len < cap) r2_json_text(label, false, out, cap, &len);
+            put("\",\"%s\"]", key[0] ? key : "dot");
+            first = false;
+        }
+        m += n;
+        if (*m) m++;
+    }
+    put("]}");
     return len < cap - 1 ? len : 0;
 }
 
@@ -2283,6 +2348,8 @@ static i32 r2_find_object_locked(const char *name)
         if (!s.page_w) continue;
         r2_page_key(s.key, k);
         if (!strcmp(k, name)) return i;
+        r2_data_key(s.key, k);
+        if (!strcmp(k, name)) return i;
         r2_thumb_key(r2_object_key(s), k);
         if (!strcmp(k, name)) return i;
     }
@@ -2498,6 +2565,7 @@ static bool r2_file_holds(const Path &file, const char *want)
 // What the pages and the player are sent as: each kept by browsers and Cloudflare's cache a short while, so a change
 // to a page (its name, its markers) or to the player shows within minutes.
 #define R2_PAGE_TYPE "text/html; charset=utf-8\r\nCache-Control: public, max-age=60"
+#define R2_DATA_TYPE "application/json\r\nCache-Control: public, max-age=60"
 #define R2_PLAYER_TYPE "application/javascript; charset=utf-8\r\nCache-Control: public, max-age=300"
 
 // The shared player in the bucket: written when the one in the bucket isn't this copy's (by its SHA-256, kept in
@@ -2523,7 +2591,7 @@ static bool r2_player_ensure(const R2Conf &c)
     return true;
 }
 
-// Writes a share's preview page (under the lock's copy `s`): playing, or paused.
+// Writes a share's preview page (under the lock's copy `s`): playing, or paused. For the clip links, its data.
 static bool r2_put_page(const R2Conf &c, const R2Share &s, bool paused)
 {
     char page_key[R2_KEY_MAX], thumb_key[R2_KEY_MAX], social_key[R2_KEY_MAX], page[512], video[512], embed[512] = "",
@@ -2569,9 +2637,16 @@ static bool r2_put_page(const R2Conf &c, const R2Share &s, bool paused)
                      copy && s.preview > 0 && s.seconds > s.preview ? s.preview : 0, s.marks, icon,
                      g_app.config.accent, art};
     static thread_local char html[262144];
-    i32 n = r2_page_html(p, paused, html, sizeof html);
+    bool cached = r2_cached_links(c.public_url);
+    i32 n = cached ? r2_page_data(p, card, s.version, s.social, paused, html, sizeof html)
+                   : r2_page_html(p, paused, html, sizeof html);
     free(icon);
     free(art);
+    if (cached) {
+        char data_key[R2_KEY_MAX];
+        r2_data_key(s.key, data_key);
+        return n > 0 && r2_put_bytes(c, data_key, html, n, R2_DATA_TYPE);
+    }
     return n > 0 && r2_player_ensure(c) && r2_put_bytes(c, page_key, html, n, R2_PAGE_TYPE);
 }
 
@@ -2714,6 +2789,8 @@ static bool r2_delete_share(const R2Conf &c, const char *key, const char *at, bo
         r2_thumb_key(at, k);
         r2_delete_object(c, k);
         r2_page_key(key, k);
+        r2_delete_object(c, k);
+        r2_data_key(key, k);
         r2_delete_object(c, k);
     }
     return true;
@@ -4531,7 +4608,8 @@ static void r2_run_usage(const R2Task &t)
                 R2Share &sh = g_r2.shares[k];
                 (pass == 0 ? sh.plays_month : pass == 1 ? sh.plays_today : sh.plays_24h) += counts[i];
                 char page[R2_KEY_MAX];
-                if (pass == 0 && sh.views_month >= 0 && (r2_page_key(sh.key, page), !strcmp(page, keys[i])))
+                if (pass == 0 && sh.views_month >= 0 && ((r2_page_key(sh.key, page), !strcmp(page, keys[i])) ||
+                                                        (r2_data_key(sh.key, page), !strcmp(page, keys[i]))))
                     sh.views_month += counts[i];
             }
         }
@@ -4739,8 +4817,8 @@ static bool r2_marks_live(const R2Share &s)
     return r2_in_bucket(s) && s.page_w && !s.paused && !s.moving && s.path[0];
 }
 
-// How the pages are made, as a SHA-256: the player and a page for a made-up clip with a saved name, in the accent.
-// It changes with a new Rekodr whose pages differ, a new name template or a new accent.
+// How the pages are made, as a SHA-256: the player, and a page and its data for a made-up clip with a saved name, in
+// the accent. It changes with a new Rekodr whose pages differ, a new name template or a new accent.
 static bool r2_pages_stamp(char out[65])
 {
     char *html = (char *)malloc(262144 + R2_PLAYER_CAP);
@@ -4753,7 +4831,8 @@ static bool r2_pages_stamp(char out[65])
     embed_card(in, &card);
     R2PageParts p = {title, "https://x/p", "https://x/v", "", "https://x/t", 1920, 1080, 1920, 1080, 1280, 720, "",
                      card.title, card.line, "", 0, "", "", g_app.config.accent, ""};
-    i32 n = r2_page_html(p, false, html, 262144);
+    i32 n = r2_page_html(p, false, html, 131072);
+    if (n > 0) n += r2_page_data(p, card, 1, 1, false, html + n, 131072);
     i32 m = n > 0 ? r2_player_js(html + n, R2_PLAYER_CAP) : 0;
     u8 h[32];
     bool ok = m > 0 && r2_sha256(html, n + m, h);
@@ -4762,9 +4841,9 @@ static bool r2_pages_stamp(char out[65])
     return ok;
 }
 
-// At start: the player in the bucket made this copy's, when the bucket has pages, and when pages are made another
-// way than they were last written (r2_pages_stamp, kept in <config_dir>\pages.txt beside the bucket's name), every
-// page written again, once.
+// At start: the player in the bucket made this copy's, when the bucket has pages the app writes, and when pages are
+// made another way than they were last written (r2_pages_stamp, kept in <config_dir>\pages.txt beside the bucket's
+// name and whether its links are the clip links), every page written again, once.
 static void r2_run_player(const R2Task &t)
 {
     bool pages = false;
@@ -4772,8 +4851,9 @@ static void r2_run_player(const R2Task &t)
     for (i32 i = 0; i < g_r2.count && !pages; i++) pages = r2_in_bucket(g_r2.shares[i]) && g_r2.shares[i].page_w;
     ReleaseSRWLockShared(&g_r2.lock);
     char stamp[65], want[256];
-    if (!pages || !r2_player_ensure(t.conf) || !r2_pages_stamp(stamp)) return;
-    snprintf(want, sizeof want, "%s/%s\t%s\n", t.conf.account, t.conf.bucket, stamp);
+    bool cached = r2_cached_links(t.conf.public_url);
+    if (!pages || (!cached && !r2_player_ensure(t.conf)) || !r2_pages_stamp(stamp)) return;
+    snprintf(want, sizeof want, "%s/%s\t%s\t%d\n", t.conf.account, t.conf.bucket, stamp, cached);
     Path file = path_join(g_app.paths.config_dir, L"pages.txt");
     if (r2_file_holds(file, want)) return;
     i32 done = 0, failed = 0;
