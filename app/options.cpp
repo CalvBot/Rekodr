@@ -441,20 +441,33 @@ static void opt_open_dir(Path dir)
 }
 
 // A small caption over a card: "VIDEO", "BUFFER".
-static void opt_section(const char *text)
+static bool opt_link_at(const char *id, ImVec2 at, const char *text);
+
+// A section's heading. With `link`, that link sits at the heading's right end, over the card's right edge; returns
+// whether it was clicked. While searching, the heading is drawn over the first row shown and the link isn't.
+static bool opt_section(const char *text, const char *link = 0)
 {
     if (g_search.on) { // drawn over the first row shown under it
         g_search.section = text;
         g_search.section_shown = false;
-        return;
+        return false;
     }
+    f32 right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - dp(OPT_PAD);
     ImGui::PushFont(g_font_small);
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + dp(4));
+    ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::TextUnformatted(text);
     ImGui::PopStyleColor();
     ImGui::PopFont();
+    bool clicked = false;
+    if (link) {
+        ImVec2 after = ImGui::GetCursorScreenPos();
+        clicked = opt_link_at("##sectionlink", ImVec2(right - text_w(g_font_small, link), at.y), link);
+        ImGui::SetCursorScreenPos(after);
+    }
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - dp(4));
+    return clicked;
 }
 
 // Rows: begin draws the name (and the dim line) and puts the cursor where a control `control_w` wide ends at the
@@ -6018,7 +6031,7 @@ static void options_general()
     }
     opt_card_end();
 
-    opt_section("PRIVACY");
+    if (opt_section("PRIVACY", "Privacy policy")) g_app.ui.privacy_open = true;
     opt_card_begin();
     opt_wrap();
     if (opt_row_toggle("Look up games online", "Names, icons and art for your games. Sends each game's exe and folder names, store id and other install clues, such as which mods it uses, plus what you search for and pick; counted per game to name games better. Never a path. Applies from the next start",

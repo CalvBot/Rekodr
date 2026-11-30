@@ -2495,6 +2495,7 @@ static void ui_frame()
     ImGui::EndChild();
     help_window();
     news_window();
+    privacy_window();
     if (g_glass) ImGui::PopStyleColor(COUNT(glass_cols));
     g_glass = false;
     ImGui::End();
