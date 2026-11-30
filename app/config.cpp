@@ -1058,11 +1058,18 @@ static void config_set(Config *c, const char *key, char *value)
 
 #pragma comment(lib, "version.lib")
 
-// An exe's File description (what Task Manager and the volume mixer show), "" if it has none.
+static bool is_java_exe(const char *exe) { return !_stricmp(exe, "java.exe") || !_stricmp(exe, "javaw.exe"); }
+
+// An exe's File description (what Task Manager and the volume mixer show), "" if it has none. A java has none: its
+// description is the runtime's (OpenJDK Platform binary), never the name of the game it runs.
 static void exe_description(const char *path, char *out, i32 cap)
 {
     out[0] = 0;
     if (!path || !path[0]) return;
+    const char *file = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '\\' || *p == '/') file = p + 1;
+    if (is_java_exe(file)) return;
     wchar_t w[MAX_PATH];
     utf8_to_wide(path, w, MAX_PATH);
     DWORD size = GetFileVersionInfoSizeW(w, 0);
