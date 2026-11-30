@@ -3364,10 +3364,35 @@ static void test_r2()
     T(r2_usage_every(4000000, 8000000) == R2_USAGE_NEAR_US && R2_USAGE_NEAR_US < R2_USAGE_EVERY_US);
 
     // A bucket that can't take a link says why; the link isn't passed to a free host
-    T(!r2_refuses(true, false, true));
-    T(r2_refuses(false, false, true) && strstr(r2_refuses(false, false, true), "keys"));
-    T(r2_refuses(true, true, true) && strstr(r2_refuses(true, true, true), "until the 1st"));
-    T(r2_refuses(true, false, false) && strstr(r2_refuses(true, false, false), "read your Cloudflare usage"));
+    T(!r2_refuses(true, false, true, true, false));
+    T(r2_refuses(false, false, true, true, false) && strstr(r2_refuses(false, false, true, true, false), "keys"));
+    T(r2_refuses(true, true, true, true, false) && strstr(r2_refuses(true, true, true, true, false), "until the 1st"));
+    T(r2_refuses(true, false, false, true, false) &&
+      strstr(r2_refuses(true, false, false, true, false), "read your Cloudflare usage"));
+    T(r2_refuses(true, false, true, false, false) &&
+      strstr(r2_refuses(true, false, true, false, false), "read your Cloudflare billing"));
+    T(r2_refuses(true, false, true, true, true) && strstr(r2_refuses(true, false, true, true, true), "R2 charge"));
+    T(strstr(r2_refuses(true, true, false, false, true), "R2 charge")); // a charge says so over everything else
+    // Billing is known for 3 days after it's read, never before the first read
+    {
+        i64 now = 1795000000000000;
+        T(!r2_billing_fresh(0, now) && r2_billing_fresh(now - R2_BILLING_EVERY_US, now));
+        T(r2_billing_fresh(now - R2_BILLING_STALE_US, now) && !r2_billing_fresh(now - R2_BILLING_STALE_US - 1, now));
+    }
+    // Billable Usage: only an R2 row with a cost or a priced quantity is a charge (rows as Cloudflare sends them)
+    {
+        const char *free_rows =
+            "{\"result\":[{\"ServiceFamilyName\":\"R2\",\"ServiceName\":\"R2 Data Storage (First 10GB-Month included)\","
+            "\"ConsumedQuantity\":0.0771698724,\"PricingQuantity\":0,\"CumulatedPricingQuantity\":0,\"ListCost\":0,"
+            "\"EffectiveCost\":0,\"BilledCost\":0,\"ChargeClass\":null},{\"ServiceFamilyName\":\"Workers\","
+            "\"PricingQuantity\":3,\"BilledCost\":0.3}],\"success\":true,\"errors\":[]}";
+        T(!r2_parse_charged(free_rows));
+        T(!r2_parse_charged("{\"result\":[],\"success\":true}"));
+        T(r2_parse_charged("{\"result\":[{\"ServiceFamilyName\":\"R2\",\"PricingQuantity\":0,\"BilledCost\":0},"
+                           "{\"ServiceFamilyName\":\"R2\",\"PricingQuantity\":0.25,\"BilledCost\":0.00375}]}"));
+        T(r2_parse_charged("{\"result\":[{\"ServiceFamilyName\":\"R2\",\"PricingQuantity\":0,\"BilledCost\":0,"
+                           "\"CumulatedPricingQuantity\":0.1}]}"));
+    }
     // The month's reads are known for 3 hours after they're read, never before the first read
     {
         i64 now = 1795000000000000;
@@ -4683,7 +4708,8 @@ static void test_share_cancel()
     g_r2_lock_wait_ms = keep_wait;
 
     // Near the month's reads: a link the cap paused isn't brought back, by hand or by sharing it again
-    g_r2.usage_us = now_us();
+    i64 keep_billing = g_r2.billing_us;
+    g_r2.usage_us = g_r2.billing_us = now_us();
     g_r2.fetched = {};
     g_r2.fetched.account_reads = 9000000;
     old_link();
@@ -4691,8 +4717,15 @@ static void test_share_cancel()
     str_set(g_r2.shares[0].hidden, "rekodr/old/hidden.mp4");
     r2_resume("rekodr/old/clip.mp4");
     T(!g_r2.shares[0].moving && g_r2.shares[0].paused == 3 && g_net.n == 0);
+    // Nor while Cloudflare's billing shows an R2 charge, with the reads far from the cap
+    g_r2.fetched.account_reads = 0;
+    g_r2.charged = true;
+    r2_resume("rekodr/old/clip.mp4");
+    T(!g_r2.shares[0].moving && g_r2.shares[0].paused == 3 && g_net.n == 0);
+    g_r2.charged = false;
     g_r2.fetched = keep_fetched;
     g_r2.usage_us = keep_usage;
+    g_r2.billing_us = keep_billing;
     g_r2.count = 0;
 
     r2_net_fake = 0;
