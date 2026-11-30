@@ -4265,8 +4265,8 @@ static void r2_why_popup(const char *where)
     ImGui::Dummy(ImVec2(0, dp(6)));
     static const struct { const char *icon, *what, *why; } ROWS[] = {
         {ICON_FOLDER, "Storage", "Your clips go into a bucket in your own account."},
-        {ICON_LINK, "API tokens", "Rekodr makes one key that reaches only that bucket."},
-        {ICON_SLIDERS, "Analytics", "Rekodr reads your usage to stay in the free tier."},
+        {ICON_LINK, "API tokens", "One key: that bucket's files, and reading usage and billing."},
+        {ICON_SLIDERS, "Analytics", "Keeps Rekodr in the free tier, and stops it if a charge appears."},
     };
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 w = ImGui::GetContentRegionAvail().x, isz = dp(22), rh = dp(46);
@@ -4281,7 +4281,7 @@ static void r2_why_popup(const char *where)
     ImGui::Dummy(ImVec2(0, dp(6)));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
-    ImGui::TextUnformatted("Rekodr changes nothing else on your account.");
+    ImGui::TextUnformatted("Besides the budget alert below, Rekodr changes nothing else on your account.");
     ImGui::Dummy(ImVec2(0, dp(4)));
     ImGui::TextUnformatted("Cloudflare asks for a card to turn on storage. Rekodr keeps its usage inside the free tier, so "
                            "it won't cause a charge. Anything else you run on the same account counts toward the same "
