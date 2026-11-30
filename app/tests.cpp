@@ -3920,10 +3920,21 @@ static void test_r2()
     char group[40];
     T(r2_parse_perm_group("{\"result\":[{\"id\":\"6a01\",\"name\":\"Workers R2 Storage Bucket Item Read\"},"
                           "{\"id\":\"2efd\",\"name\":\"Workers R2 Storage Bucket Item Write\",\"scopes\":[\"a\"]}]}",
-                          CF_PERM_BUCKET_ITEMS_NAME, group, sizeof group));
+                          CF_PERM_BUCKET_ITEMS.name, group, sizeof group));
     T(!strcmp(group, "2efd"));
-    T(!r2_parse_perm_group("{\"result\":[{\"id\":\"6a01\",\"name\":\"Other\"}]}", CF_PERM_BUCKET_ITEMS_NAME, group,
+    T(!r2_parse_perm_group("{\"result\":[{\"id\":\"6a01\",\"name\":\"Other\"}]}", CF_PERM_BUCKET_ITEMS.name, group,
                            sizeof group));
+    // The bucket's token: its files on the bucket, analytics, billing and notifications on the account
+    {
+        char body[1024], acct[COUNT(CF_PERM_ACCOUNT)][40] = {"an", "bi", "no"};
+        r2_token_body(body, sizeof body, "acc1", "clips", "2efd", acct);
+        T(!strcmp(body, "{\"name\":\"" APP_NAME " (clips)\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
+                        "{\"com.cloudflare.edge.r2.bucket.acc1_default_clips\":\"*\"},\"permission_groups\":"
+                        "[{\"id\":\"2efd\"}]},{\"effect\":\"allow\",\"resources\":{\"com.cloudflare.api.account.acc1\":"
+                        "\"*\"},\"permission_groups\":[{\"id\":\"an\"},{\"id\":\"bi\"},{\"id\":\"no\"}]}]}"));
+        char v[8];
+        T(json_path(body, (i64)strlen(body), "policies[1].permission_groups[2].id", v, sizeof v) && !strcmp(v, "no"));
+    }
 
     // Usage: the latest storage count, and requests by class (DeleteObject is free)
     R2Fetched f;
@@ -4026,6 +4037,8 @@ static void test_r2()
     T(r2_bucket_name_ok("rekodr") && r2_bucket_name_ok("my-clips-2"));
     T(!r2_bucket_name_ok("ab") && !r2_bucket_name_ok("-clips") && !r2_bucket_name_ok("Clips") && !r2_bucket_name_ok("a_b"));
     T(strstr(r2_token_link(), "permissionGroupKeys=%5B%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22") != 0);
+    T(strstr(r2_token_link(), "7cf72faf220841aabcfdfab81c43c4f6%22%2C%22type%22%3A%22read") != 0);
+    T(strstr(r2_token_link(), "c3c847c5802d4ce3ba00e3e97b3c8555%22%2C%22type%22%3A%22edit") != 0);
 
     // Sign-in: PKCE (RFC 7636's example), the browser's callback, and the token answer
     char challenge[44];

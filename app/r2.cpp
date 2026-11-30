@@ -3511,11 +3511,16 @@ static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browse
 static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
 
 // Permission groups: what the token link asks for, and what the bucket's own token gets (looked up by name when
-// signed in, this id if that fails)
-static const char CF_PERM_R2_WRITE[] = "bf7481a1826f439697cb59a20b22293e";  // Workers R2 Storage Write
-static const char CF_PERM_ANALYTICS[] = "b89a480218d04ceb98b4fe57ca29dc1f"; // Account Analytics Read
-static const char CF_PERM_BUCKET_ITEMS_NAME[] = "Workers R2 Storage Bucket Item Write";
-static const char CF_PERM_BUCKET_ITEMS[] = "2efd5506f9c8494dacb1fa10a3e7d5b6";
+// signed in, the id if that fails). The bucket's token writes that one bucket's files and, on the account, reads its
+// analytics and billing (the read guard and the charge stop) and sets the budget alert.
+static const char CF_PERM_R2_WRITE[] = "bf7481a1826f439697cb59a20b22293e"; // Workers R2 Storage Write
+static const struct { const char *name, *id; } CF_PERM_BUCKET_ITEMS = {"Workers R2 Storage Bucket Item Write",
+                                                                       "2efd5506f9c8494dacb1fa10a3e7d5b6"};
+static const struct { const char *name, *id; bool write; } CF_PERM_ACCOUNT[] = {
+    {"Account Analytics Read", "b89a480218d04ceb98b4fe57ca29dc1f", false},
+    {"Billing Read", "7cf72faf220841aabcfdfab81c43c4f6", false},
+    {"Notifications Write", "c3c847c5802d4ce3ba00e3e97b3c8555", true},
+};
 
 // R2's error codes in Cloudflare's answers
 enum { CF_NO_SUCH_BUCKET = 10006, CF_BUCKET_EXISTS = 10073, CF_R2_OFF = 10042 };
@@ -3628,6 +3633,21 @@ static bool r2_parse_perm_group(const char *resp, const char *name, char *id, i3
         if (!strcmp(n, name)) return json_path(resp, len, path, id, cap);
     }
     return false;
+}
+
+// The body that makes the bucket's own token: `items` (the bucket's files) on that bucket, `acct` (CF_PERM_ACCOUNT's
+// ids, in order) on the account.
+static void r2_token_body(char *out, i32 cap, const char *account, const char *bucket, const char *items,
+                          const char (*acct)[40])
+{
+    i32 k = snprintf(out, cap,
+                     "{\"name\":\"" APP_NAME " (%s)\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
+                     "{\"com.cloudflare.edge.r2.bucket.%s_default_%s\":\"*\"},\"permission_groups\":[{\"id\":\"%s\"}]},"
+                     "{\"effect\":\"allow\",\"resources\":{\"com.cloudflare.api.account.%s\":\"*\"},\"permission_groups\":[",
+                     bucket, account, bucket, items, account);
+    for (i32 i = 0; i < (i32)COUNT(CF_PERM_ACCOUNT); i++)
+        k += snprintf(out + k, cap - k, "%s{\"id\":\"%s\"}", i ? "," : "", acct[i]);
+    snprintf(out + k, cap - k, "]}]}");
 }
 
 // A token just made: its id and value.
@@ -3781,11 +3801,13 @@ static i32 r2_parse_plays(const char *resp, const char *list, char (*keys)[R2_KE
 // The dashboard page that makes an API token with what Rekodr needs already picked.
 static const char *r2_token_link()
 {
-    static char url[600];
+    static char url[1000];
     if (!url[0]) {
-        char keys[256], enc[512];
-        snprintf(keys, sizeof keys, "[{\"key\":\"%s\",\"type\":\"edit\"},{\"key\":\"%s\",\"type\":\"read\"}]",
-                 CF_PERM_R2_WRITE, CF_PERM_ANALYTICS);
+        char keys[400], enc[800];
+        i32 k = snprintf(keys, sizeof keys, "[{\"key\":\"%s\",\"type\":\"edit\"}", CF_PERM_R2_WRITE);
+        for (const auto &g : CF_PERM_ACCOUNT)
+            k += snprintf(keys + k, sizeof keys - k, ",{\"key\":\"%s\",\"type\":\"%s\"}", g.id, g.write ? "edit" : "read");
+        snprintf(keys + k, sizeof keys - k, "]");
         char name[64];
         r2_uri_encode(keys, enc, sizeof enc);
         r2_uri_encode(APP_NAME, name, sizeof name);
@@ -4098,7 +4120,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
                            bool *refused)
 {
     static char resp[1 << 18];
-    char path[256], body[512];
+    char path[256], body[1024];
     *fresh = *refused = false;
     r2_set_status(R2_SETUP_BUSY, "Checking your account...");
     u32 s = r2_cf("GET", "/accounts?per_page=50", bearer, 0, resp, sizeof resp);
@@ -4199,11 +4221,13 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     }
 
     if (t.oauth) {
-        // The bucket's token made before, while it still works
+        // The bucket's token made before, while it still works and can read the account's billing
         if (t.token[0] && t.conf.access[0]) {
             char id[72];
             s = r2_cf("GET", "/user/tokens/verify", t.token, 0, resp, sizeof resp);
-            if (r2_ok(s) && r2_parse_verify(resp, id, sizeof id) && !strcmp(id, t.conf.access)) {
+            bool same = r2_ok(s) && r2_parse_verify(resp, id, sizeof id) && !strcmp(id, t.conf.access);
+            snprintf(path, sizeof path, "/accounts/%s/billable-usage/info", c->account);
+            if (same && r2_ok(r2_cf("GET", path, t.token, 0, resp, sizeof resp))) {
                 snprintf(token, token_cap, "%s", t.token);
                 str_set(token_id, id);
             }
@@ -4214,14 +4238,14 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
                 snprintf(path, sizeof path, "/user/tokens/%s", t.conf.access);
                 r2_cf("DELETE", path, bearer, 0, resp, sizeof resp);
             }
-            char group[40] = "";
+            char group[40] = "", acct[COUNT(CF_PERM_ACCOUNT)][40];
             s = r2_cf("GET", "/user/tokens/permission_groups", bearer, 0, resp, sizeof resp);
-            if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_BUCKET_ITEMS_NAME, group, sizeof group))
-                str_set(group, CF_PERM_BUCKET_ITEMS);
-            snprintf(body, sizeof body,
-                     "{\"name\":\"" APP_NAME " (%s)\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
-                     "{\"com.cloudflare.edge.r2.bucket.%s_default_%s\":\"*\"},\"permission_groups\":[{\"id\":\"%s\"}]}]}",
-                     c->bucket, c->account, c->bucket, group);
+            if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_BUCKET_ITEMS.name, group, sizeof group))
+                str_set(group, CF_PERM_BUCKET_ITEMS.id);
+            for (i32 i = 0; i < (i32)COUNT(CF_PERM_ACCOUNT); i++)
+                if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_ACCOUNT[i].name, acct[i], sizeof acct[i]))
+                    str_set(acct[i], CF_PERM_ACCOUNT[i].id);
+            r2_token_body(body, sizeof body, c->account, c->bucket, group, acct);
             s = r2_cf("POST", "/user/tokens", bearer, body, resp, sizeof resp);
             if (!r2_ok(s) || !r2_parse_new_token(resp, token_id, sizeof token_id, token, token_cap)) {
                 char msg[200];
