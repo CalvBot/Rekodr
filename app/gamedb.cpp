@@ -1516,7 +1516,6 @@ static void gamedb_new_run(AppInfo *a)
 //   GET /v1/search?q=<name>          -> {"games":[{"id":"s5367951","name":"...","year":2017,"icon":"<url>"|null},
 //                                       ...]}: up to 8, "id" any key; with no icon, /v1/art has it
 //   POST /v1/pick    a game the player picked: the clues + "to_key", "to", "from_key" -> 204
-//   POST /v1/broken  {"version","key","kind":"icon"|"hero"|"cover","url"}: a picture that is gone -> {"ok":true}
 //   GET /g/<nnn>.json  unsigned, the public files (static_lookup)
 // "v" is the answer's ETag: asked again with If-None-Match, an answer that hasn't changed is a 304. A picture's
 // address changes whenever the picture does.
@@ -1696,9 +1695,8 @@ static bool art_pick_search(const char *json, i64 len, const char *name, char *i
     return id[0] != 0;
 }
 
-// Whether a picture's address is https on one of the hosts game pictures come from, or one uploaded to the service
-// (https://<service>/g/art/<sha256 of its bytes>.png, .jpg or .webp). No other is fetched, so an answer can't send
-// every player to another address.
+// Whether a picture's address is https on one of the hosts game pictures come from. No other is fetched, so an
+// answer can't send every player to another address.
 static bool image_url_ok(const char *url)
 {
     static const char *const hosts[] = {"cdn2.steamgriddb.com", "cdn.steamgriddb.com", "cdn.discordapp.com",
@@ -1710,20 +1708,13 @@ static bool image_url_ok(const char *url)
     if (!host[hl] || host[hl] != '/') return false;
     for (const char *h : hosts)
         if (strlen(h) == hl && !_strnicmp(host, h, hl)) return true;
-    if (!g_gamedb.service[0] || strlen(g_gamedb.service) != hl || _strnicmp(host, g_gamedb.service, hl)) return false;
-    const char *name = host + hl;
-    if (strncmp(name, "/g/art/", 7)) return false;
-    name += 7;
-    for (i32 i = 0; i < 64; i++)
-        if (!((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'f'))) return false;
-    return !strcmp(name + 64, ".png") || !strcmp(name + 64, ".jpg") || !strcmp(name + 64, ".webp");
+    return false;
 }
 
 // From an answer's "art", the address of a game's icon, or of its hero (a wide picture with no title on it, else
-// the cover sent in its place), with `from` where the service had it and `which` which of the three it is. Only
-// an address image_url_ok allows. False if it has neither.
-static bool art_pick_url(const char *json, i64 len, GameArt kind, char *url, i32 cap, char *from = 0, i32 from_cap = 0,
-                         const char **which = 0)
+// the cover sent in its place), with `from` where the service had it. Only an address image_url_ok allows. False if
+// it has neither.
+static bool art_pick_url(const char *json, i64 len, GameArt kind, char *url, i32 cap, char *from = 0, i32 from_cap = 0)
 {
     url[0] = 0;
     if (from) from[0] = 0;
@@ -1738,7 +1729,6 @@ static bool art_pick_url(const char *json, i64 len, GameArt kind, char *url, i32
         }
         snprintf(path, sizeof path, "art.%s.from", k);
         if (from) j_get(json, len, path, from, from_cap);
-        if (which) *which = k;
         return true;
     }
     return false;
@@ -2322,29 +2312,6 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
     return ok || there;
 }
 
-// A picture from the service's answer that is gone or isn't one (POST /v1/broken): the game's key, which of its
-// pictures (icon, hero or cover) and the address. Once a day for each address. Worker.
-static void art_broken(const char *key, const char *which, const char *url)
-{
-    if (!g_gamedb.service[0] || !key[0] || !which) return;
-    static struct { u64 hash; u32 day; } sent[64];
-    static i32 next;
-    u32 day = (u32)(GetTickCount64() / (24 * 3600 * 1000ull)) + 1;
-    u64 h = fnv64(url, strlen(url));
-    for (auto &b : sent)
-        if (b.hash == h && b.day == day) return;
-    sent[next++ % COUNT(sent)] = {h, day};
-    static char body[1024];
-    i32 n = snprintf(body, sizeof body, "{\"version\":\"%s\",\"key\":", REKODR_VERSION);
-    mc_put(body, sizeof body, &n, key);
-    n += snprintf(body + n, sizeof body - n, ",\"kind\":\"%s\",\"url\":", which);
-    mc_put(body, sizeof body, &n, url);
-    if (n >= (i32)sizeof body - 2) return;
-    snprintf(body + n, sizeof body - n, "}");
-    u32 status = art_service_get("/v1/broken", 0, 0, body);
-    log_line("games: a picture of %s is broken; the service was told (%u)", key, status);
-}
-
 // Makes a game's icon or cover the one where its pictures are says (art_json_fetch first): fetched when its
 // address changed, removed when there is none. Discord's own picture with the service off and no other. An icon a
 // search gave (search_icon) is used while where the game's pictures are hasn't been asked.
@@ -2357,14 +2324,12 @@ static bool art_settle(const char *id, const char *key, const char *name, const 
     *paced = false;
     Path json = gamedb_art_json(id), pic = gamedb_art_file(id, kind), side = gamedb_art_file(id, kind, L".url");
     char url[512] = "", was[512] = "";
-    const char *which = 0;
     bool searched = kind == ART_ICON && g_gamedb.service[0] && GetFileAttributesW(json.s) == INVALID_FILE_ATTRIBUTES &&
                     search_icon(key, url, sizeof url);
-    if (searched) which = "icon";
-    else if (!art_json_fetch(id, key, name, steam, paced)) return false;
+    if (!searched && !art_json_fetch(id, key, name, steam, paced)) return false;
     i64 jl = 0, sl = 0;
     char *text = searched ? 0 : read_file(json.s, &jl);
-    if (!searched && !art_pick_url(text ? text : "", text ? jl : 0, kind, url, sizeof url, 0, 0, &which) && hash[0] &&
+    if (!searched && !art_pick_url(text ? text : "", text ? jl : 0, kind, url, sizeof url) && hash[0] &&
         !g_gamedb.service[0])
         snprintf(url, sizeof url, "https://cdn.discordapp.com/app-icons/%s/%s.png?size=%d", id, hash,
                  kind == ART_ICON ? 128 : 512);
@@ -2378,9 +2343,7 @@ static bool art_settle(const char *id, const char *key, const char *name, const 
     if (strcmp(was, now) || (url[0] && !have)) {
         u32 status = url[0] ? http_get_url(url, pic) : 200;
         if (status == 404 || status == 410 || status == 415) {
-            // Gone, or not a picture: the service is told, and the game has none until its pictures are asked
-            // about again
-            art_broken(key, which, url);
+            // Gone, or not a picture: the game has none until its pictures are asked about again
             DeleteFileW(pic.s);
             *replaced = have;
             return write_whole(side, now, (i64)strlen(now));
