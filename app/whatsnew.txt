@@ -4,12 +4,10 @@ Only new features and bug fixes, in short broad lines; small touches don't go in
 Lines above the first version line are not shown.
 
 # 0.3.0
-A new installer: installs for your Windows account only, and uninstall asks what to keep
-Choose where footage is saved during setup
-Games are recognised by the Rekodr service, and any app can be marked as a game
-Fixed a click in clip audio every 10 seconds
-Fixed launchers (EA, Ubisoft, GOG, Epic) being recorded as games
-Fixed a slow start on new PCs
+A better installer/uninstaller
+More games are recognised by the Rekodr service
+Fixed audio bugs
+Fixed default categories of apps
 # 0.2.0
 Clips from OBS, ShadowPlay, Game Bar and Discord show in the Library
 Kills, deaths and wins in Counter-Strike 2 and League of Legends become markers
