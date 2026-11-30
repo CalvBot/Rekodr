@@ -79,7 +79,7 @@ text.
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
 [SignPath Foundation](https://signpath.org).
 
-- Committers and reviewers: Calvin, and the people with write access to this repository
+- Committers and reviewers: Calvin
 - Approvers: Calvin
 
 Releases are built by GitHub Actions from this repository ([release.yml](.github/workflows/release.yml)), from a
