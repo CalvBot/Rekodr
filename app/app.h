@@ -413,6 +413,7 @@ struct Ui {
     bool   help_close; // a command asked for the help to close
     bool   news_open;  // open What's new: every version's notes, or only those after seen_version (news_since)
     bool   news_since;
+    bool   privacy_open; // open the privacy policy (PRIVACY.md, built in)
     bool   setup_open; // the first-run setup (setup.cpp) covers the window
     i32    frames_left; // frames still to draw after the last input or change (ImGui settles over a few)
     bool   animating;   // something moves on its own (playback, progress): keep drawing

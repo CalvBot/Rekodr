@@ -1,0 +1,61 @@
+# Privacy policy
+
+Rekodr records and keeps your clips on your own PC. Your videos, their names, your folders and your accounts never go to Rekodr's service. Nothing is sent before the first-run setup is finished or skipped.
+
+Three switches decide what Rekodr sends by itself. The setup asks about each of them, and all three are in Options > General > Privacy, where they can be turned off at any time.
+
+## Look up games online
+
+What it does: gives your games their names, icons and art.
+
+What is sent: each game's exe and folder names, store id and other install clues, such as which mods it uses, plus what you search for and pick. Never a path. Only programs that are games are asked about: one sorted as a Game, one Discord's game list knows, or one a store installed.
+
+When: when a game starts, and when you search for or pick a game. An answer is kept on your PC and asked for again after a day.
+
+Where it goes: Rekodr's own service, which runs on Cloudflare Workers. The service answers from Discord, SteamGridDB and IGDB; your PC talks only to the service. With the service off (No thanks on the setup's "Use our game detection?" page, or Options > General > Games > "Art from Rekodr's service"), names come from Discord's public game list instead, and art from Discord or from SteamGridDB with your own key.
+
+How long it is kept: the service doesn't log requests and never stores your IP address. Each lookup counts the network it came from (the first three parts of the address), kept only as part of a hash, so that games are named better when many people pick the same one. These counts are deleted after 30 days. The install clues are also added up per game with no network attached; those totals are kept.
+
+How to turn it off: Options > General > Privacy > "Look up games online". Off, Rekodr uses only what is already on your PC, and sends no usage stats or crash reports either.
+
+## Send usage stats
+
+What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time (to the nearest 15 minutes) and clips. Your settings when they change, at most weekly: values only, and for folders, keys and hotkeys only whether you changed them. No paths or files.
+
+Where it goes: Rekodr's service.
+
+How long it is kept: each report is added into totals per day (settings per week) and is not kept by itself, so no row is one person's. The totals are kept.
+
+How to turn it off: No thanks on the setup's "Help development?" page, or Options > General > Privacy > "Send usage stats".
+
+## Send crash reports
+
+What is sent: after a crash or freeze, the next start sends where it stopped, the error code, how long Rekodr had run, its version, your Windows build and the log's last lines, without your folder names, window titles or links. Account ids are taken out too. A small memory dump of the moment goes with it: the call stacks, without the folders programs run from. At most one report a day.
+
+Where it goes: Rekodr's service.
+
+How long it is kept: 30 days, then deleted.
+
+How to turn it off: Keep them here on the setup's "Help development?" page, or Options > General > Privacy > "Send crash reports". Reports are then kept only on your PC.
+
+## Only when you ask
+
+- Feedback goes to Rekodr's service when you press Send in Options > General > Feedback: what you write and Rekodr's version. A game art report sends the game, the name shown for it and your note.
+- Sharing a clip by link uploads it to the host you set up, such as your own Cloudflare R2 bucket.
+- Updates: with "Update by itself" on, Rekodr asks GitHub for the newest release, once in a while. Options > General > About turns it off.
+- FFmpeg, which Rekodr records with, is downloaded from GitHub when none is found on your PC.
+- Steam achievement markers ask Steam how rare an achievement is, by the game's id only. Options > Auto markers turns them off.
+
+## Other services
+
+These services see your IP address when Rekodr reaches them, under their own policies:
+
+- Cloudflare, which runs Rekodr's service: https://www.cloudflare.com/privacypolicy/
+- Discord, for its game list and images: https://discord.com/privacy
+- SteamGridDB, with your own key: https://www.steamgriddb.com/privacy
+- Steam: https://store.steampowered.com/privacy_agreement/
+- GitHub, for updates and FFmpeg: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+
+## Questions
+
+Ask in Rekodr's Discord or open an issue at https://github.com/CalvBot/Rekodr.

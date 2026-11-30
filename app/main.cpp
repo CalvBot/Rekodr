@@ -103,7 +103,8 @@ static void run_command(const char *text)
     } else if (!strcmp(cmd, "show")) { // show <page>: a page or tab by name, for screenshots and Stream Deck keys
         Library &lib = g_app.library;
         g_app.ui.help_close = true;
-        if (g_app.ui.setup_open && !starts_with(arg, "setup")) setup_finish("left for another page"); // it covers every page
+        // The setup covers every page; the privacy policy opens over it
+        if (g_app.ui.setup_open && !starts_with(arg, "setup") && strcmp(arg, "privacy")) setup_finish("left for another page");
         if (!strcmp(arg, "clips") || !strcmp(arg, "sessions")) {
             library_close_player();
             ui_show(SCREEN_LIBRARY);
@@ -193,6 +194,7 @@ static void run_command(const char *text)
         }
         else if (!strcmp(arg, "help")) { g_app.ui.help_open = true; g_app.ui.help_close = false; }
         else if (!strcmp(arg, "news")) g_app.ui.news_open = g_app.ui.news_since = true; // What's new since seen_version
+        else if (!strcmp(arg, "privacy")) g_app.ui.privacy_open = true; // the privacy policy
         else if (!strcmp(arg, "cloudflare")) { // Integrations, scrolled to Cloudflare's Advanced rows, open
             ui_show(SCREEN_OPTIONS);
             g_app.options.tab = OPT_INTEGRATIONS;
@@ -227,7 +229,7 @@ static void run_command(const char *text)
                 ui_show(SCREEN_OPTIONS);
                 g_app.options.tab = t;
                 g_app.options.find[0] = 0;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, folders, cloudflare, rust, audio, apps, recording, hotkeys, integrations, auto-markers, general, search <words>, game-settings, setup, setup-folder, setup-detection, setup-development)", arg);
+            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, rust, audio, apps, recording, hotkeys, integrations, auto-markers, general, search <words>, game-settings, setup, setup-folder, setup-detection, setup-development)", arg);
         }
         ui_wake();
     } else if (!strcmp(cmd, "gsi-dump")) {

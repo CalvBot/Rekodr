@@ -156,10 +156,18 @@ static i32 setup_pair(const char *id, const char *const titles[2], const char *c
     return hit;
 }
 
-// A page's title and the dim lines under it, wrapped to x1. Returns the y under them.
-static f32 setup_page_head(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *title, const char *text)
+// A page's title and the dim lines under it, wrapped to x1. Returns the y under them. With `privacy`, a Privacy
+// policy link sits at the title's right end and opens the policy (ui.cpp privacy_window).
+static f32 setup_page_head(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *title, const char *text,
+                           bool privacy = false)
 {
     setup_text_tracked(dl, g_font_title, ImVec2(x0, y), COL_TEXT, title, -dp(0.4f));
+    if (privacy) {
+        static const char link[] = "Privacy policy";
+        f32 lw = text_w(g_font_small, link);
+        ImVec2 at(x1 - lw, floorf(y + (g_font_title->FontSize - g_font_small->FontSize) / 2));
+        if (opt_link_at("##setupprivacy", at, link)) g_app.ui.privacy_open = true;
+    }
     y += g_font_title->FontSize + dp(10);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     ImGui::PushTextWrapPos(x1 - ImGui::GetWindowPos().x);
@@ -557,7 +565,7 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
     Config &c = g_app.config;
     y = setup_page_head(dl, x0, x1, y, "Use our game detection?",
                         APP_NAME " looks at a game's exe and checks it against our list, so your clips get the game's "
-                        "name and art.");
+                        "name and art.", true);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Sure", "No thanks"};
     static const char *const subs[] = {"Names, art and sorting, filled in for you", "Only Discord's game list; the rest by hand"};
@@ -596,7 +604,7 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     y = setup_page_head(dl, x0, x1, y, "Help development?",
                         "Once a day: version, Windows build, encoder, fps and height, counts of clips, saves, shares, links and slow-PC "
                         "warnings, and per game the play time and clips. Your settings when they change, at most weekly: "
-                        "values only, for folders, keys and hotkeys only whether you changed them. No paths or files");
+                        "values only, for folders, keys and hotkeys only whether you changed them. No paths or files", true);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Sure, send", "No thanks"};
     static const char *const subs[] = {"Counts, play time, settings", "Send nothing"};
