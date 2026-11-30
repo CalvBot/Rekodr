@@ -4358,13 +4358,11 @@ static void r2_run_signin(const R2Task &t)
     SecureZeroMemory(&o, sizeof o);
 }
 
-// The bucket's storage and requests this month, from Cloudflare's analytics; and the account's name when it isn't
-// known yet.
+// The bucket's storage and requests this month, from Cloudflare's analytics, read with the bucket's token (made at
+// sign-in or pasted), which lasts where the sign-in may not; and the account's name when it isn't known yet.
 static void r2_run_usage(const R2Task &t)
 {
-    char bearer[2048];
-    if (t.oauth ? !r2_oauth_access(bearer, sizeof bearer) : !t.token[0]) return;
-    if (!t.oauth) str_set(bearer, t.token);
+    if (!t.token[0]) return;
     SYSTEMTIME st;
     GetSystemTime(&st);
     char start[32], end[32], day[32], since[32], body[3200];
@@ -4388,7 +4386,7 @@ static void r2_run_usage(const R2Task &t)
              ago.wMinute, ago.wSecond);
     r2_usage_query(t.conf.account, t.conf.bucket, start, end, day, since, body, sizeof body);
     static char resp[1 << 20];
-    u32 s = r2_cf("POST", "/graphql", bearer, body, resp, sizeof resp);
+    u32 s = r2_cf("POST", "/graphql", t.token, body, resp, sizeof resp);
     R2Fetched f;
     if (r2_ok(s) && r2_parse_usage(resp, &f)) {
         static char keys[R2_MAX_SHARES][R2_KEY_MAX];
@@ -4427,7 +4425,10 @@ static void r2_run_usage(const R2Task &t)
         log_line("r2: couldn't read the bucket's usage (%u): %s", s, msg);
     }
 
-    // The account's name, asked once a run: a bucket's own token may not be allowed to read it
+    // The account's name, asked once a run, with the sign-in when there is one: a bucket's own token may not be
+    // allowed to read it
+    char bearer[2048];
+    if (!t.oauth || !r2_oauth_access(bearer, sizeof bearer)) str_set(bearer, t.token);
     static bool name_asked;
     AcquireSRWLockShared(&g_r2.lock);
     bool named = g_r2.status.who[0] != 0;
@@ -5794,7 +5795,7 @@ static R2Usage r2_usage()
         r2_conf(&t.conf);
         SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
         t.oauth = r2_signed_in();
-        if (!t.oauth) r2_token_get(t.token, sizeof t.token);
+        r2_token_get(t.token, sizeof t.token);
         r2_queue(t);
         SecureZeroMemory(&t, sizeof t);
     }
