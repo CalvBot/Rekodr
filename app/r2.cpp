@@ -133,6 +133,10 @@ struct R2Fetched {
 static const f64 R2_FREE_GB = 10, R2_PRICE_GB = 0.015;
 static const f64 R2_FREE_A = 1e6, R2_PRICE_A = 4.50, R2_FREE_B = 1e7, R2_PRICE_B = 0.36;
 static const i64 R2_USAGE_EVERY_US = 3600ll * 1000000; // how often the analytics are asked
+static const i64 R2_USAGE_STALE_US = 3 * R2_USAGE_EVERY_US; // analytics older than this are as good as none
+
+// Whether the analytics read at `usage_us` (0 = never) still say how the month's reads stand at `now`.
+static bool r2_usage_fresh(i64 usage_us, i64 now) { return usage_us && now - usage_us <= R2_USAGE_STALE_US; }
 static const i64 R2_GB = 1000000000;
 static const i64 R2_PART = 64ll << 20;       // multipart part size
 static const i64 R2_SINGLE_MAX = 100ll << 20; // larger files go up in parts
@@ -268,11 +272,13 @@ static f64 r2_cost_for(i64 bytes)
     return gb > 0 ? gb * R2_PRICE_GB : 0;
 }
 
-// Why the bucket can't take a link now: its keys can't be read, or its account is near the month's reads
-// (r2_read_cap). 0 when it can. Such a link fails with the reason; it never goes to an uploader instead.
-static const char *r2_refuses(bool keys, bool capped)
+// Why the bucket can't take a link now: its keys can't be read, the month's reads aren't known (`fresh`,
+// r2_usage_fresh), or its account is near them (r2_read_cap). 0 when it can. Such a link fails with the reason; it
+// never goes to an uploader instead.
+static const char *r2_refuses(bool keys, bool capped, bool fresh)
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
+    if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
     if (capped) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free reads";
     return 0;
 }
@@ -4895,8 +4901,9 @@ static const char *r2_bucket_refuses()
     SecureZeroMemory(&c, sizeof c);
     AcquireSRWLockShared(&g_r2.lock);
     bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
+    bool fresh = r2_usage_fresh(g_r2.usage_us, now_us());
     ReleaseSRWLockShared(&g_r2.lock);
-    return r2_refuses(keys, capped);
+    return r2_refuses(keys, capped, fresh);
 }
 
 // Share's host rule for a link with no host given (share.cpp): where it goes and the copy's sizes, else why not.
@@ -5297,7 +5304,7 @@ static void r2_on_event(const Event &e)
 }
 
 // Queues a pause (how: 1 by hand, 2 too many reads in a day, 3 the month's reads) or a resume (how: 1 by hand, 0
-// automatic). Nothing resumes while the account is near the month's reads (r2_capped).
+// automatic). Nothing resumes while the account is near the month's reads (r2_capped) or they aren't known.
 static void r2_move(const char *key, bool pause, u8 how)
 {
     static R2Task t;
@@ -5308,10 +5315,11 @@ static void r2_move(const char *key, bool pause, u8 how)
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
     i32 i = r2_find_locked(key);
-    bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
+    bool capped = !r2_usage_fresh(g_r2.usage_us, now_us()) ||
+                  r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
     bool go = i >= 0 && r2_in_bucket(g_r2.shares[i]) && !g_r2.shares[i].moving &&
               (g_r2.shares[i].paused != 0) != pause && (pause || !capped);
-    if (!pause && capped) log_line("r2: %s stays paused: the account is near the month's free reads", key);
+    if (!pause && capped) log_line("r2: %s stays paused: the month's reads are near the limit or not known", key);
     if (go) {
         g_r2.shares[i].moving = true;
         g_r2.gen++;
