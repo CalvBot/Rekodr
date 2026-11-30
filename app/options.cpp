@@ -33,7 +33,8 @@ static void options_apply(u32 what)
 
 // ---------------------------------------------------------------------------------------------------------------
 // Start with Windows: a "Rekodr" value under HKCU\...\Run, or the package's startup task when packaged (package.cpp).
-// It is on from the first start (main.cpp); the installer sets the Run value too. A test copy leaves both alone and
+// The installer sets the Run value when its Start with Windows box is ticked; a package turns its task on at the
+// first start (main.cpp). A test copy leaves both alone and
 // keeps the switch in g_startup_test_on.
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";

@@ -2,7 +2,8 @@
 // no admin rights:
 //   rekodr-setup.exe (or rekodr.exe install)
 //       asks once, quits a Rekodr that's running, copies this exe to %LOCALAPPDATA%\Programs\Rekodr, adds the
-//       Start menu shortcut, the Run value (start with Windows) and the Apps entry, and starts the installed copy.
+//       Start menu shortcut, the Apps entry and, with the question's Start with Windows box ticked (it is at first),
+//       the Run value, and starts the installed copy.
 //   rekodr.exe uninstall (the Apps entry's uninstall command)
 //       quits Rekodr, removes everything the install added and deletes Rekodr's caches, logs and FFmpeg. The
 //       player's settings and their footage and sessions are kept and the replay buffer is deleted, unless they
@@ -219,6 +220,8 @@ enum InstallPage { IPAGE_ASK, IPAGE_BUSY, IPAGE_DONE };
 struct InstallView {
     i32 page;
     bool uninstall;          // the ask page is uninstall's, with the parts
+    bool install;            // the ask page is install's, with its Start with Windows box
+    bool startup;            // that box
     char title[96], text[512];
     const char *go;          // the ask page's button
     bool keep[PARTS];        // uninstall's boxes
@@ -227,7 +230,7 @@ struct InstallView {
     i32 answer;              // 1 go, -1 cancel or closed
 };
 static struct { HWND hwnd; bool closed; } g_install_win;
-static const i32 INSTALL_WIN_W = 600, INSTALL_WIN_H = 460, INSTALL_WIN_H_SHORT = 300;
+static const i32 INSTALL_WIN_W = 600, INSTALL_WIN_H = 460, INSTALL_WIN_H_INSTALL = 380, INSTALL_WIN_H_SHORT = 300;
 
 // "a", "a and b", "a, b and c"
 static void install_join(const char *const *names, i32 n, char *out, i32 cap)
@@ -337,6 +340,11 @@ static void install_page(InstallView &v)
             install_keep_box(id, TITLE[i], KEPT[i], GONE[i], size, &v.keep[i], x1 - x0, h);
             y += h + gap;
         }
+    }
+    if (v.page == IPAGE_ASK && v.install) {
+        ImGui::SetCursorScreenPos(ImVec2(x0, y));
+        install_keep_box("##startup", "Start with Windows", "Starts in the tray when you sign in",
+                         "Starts when you open it", "", &v.startup, x1 - x0, dp(68));
     }
     if (v.page == IPAGE_BUSY) { // a bar with a stretch of the accent going across it
         f32 bh = dp(4), seg = (x1 - x0) * 0.3f;
@@ -544,6 +552,7 @@ struct InstallJob {
     const wchar_t *self, *msg_class;
     ULONG_PTR copydata_command;
     const char *error; // why it isn't installed
+    bool startup;      // the Run value is set, else removed
 };
 
 static void install_do(void *ctx)
@@ -563,7 +572,8 @@ static void install_do(void *ctx)
     wchar_t run[MAX_PATH + 8], uninstall[MAX_PATH + 16];
     swprintf(run, COUNT(run), L"\"%s\"", p.exe.s);
     swprintf(uninstall, COUNT(uninstall), L"\"%s\" uninstall", p.exe.s);
-    ok &= install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", run);
+    if (j.startup) ok &= install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", run);
+    else install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", 0); // a reinstall with the box cleared
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"DisplayName", L"" APP_NAME);
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"DisplayVersion", L"" REKODR_VERSION);
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"Publisher", L"CalvBot");
@@ -587,7 +597,7 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
     GetModuleFileNameW(0, self, MAX_PATH);
     static InstallView v;
     v = {};
-    bool win = !install_scripted(p) && install_ui_open(p, L"Install " APP_NAME, ACCENT_DEFAULT, INSTALL_WIN_H_SHORT);
+    bool win = !install_scripted(p) && install_ui_open(p, L"Install " APP_NAME, ACCENT_DEFAULT, INSTALL_WIN_H_INSTALL);
     if (!_wcsicmp(self, p.exe.s)) {
         install_say(win, v, p, APP_NAME " is installed", "This is the installed " APP_NAME " already.");
         return 0;
@@ -595,17 +605,18 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
     char dir[MAX_PATH * 3];
     wide_to_utf8(p.dir.s, dir, sizeof dir);
     snprintf(v.title, sizeof v.title, "Install " APP_NAME " %s", REKODR_VERSION);
-    snprintf(v.text, sizeof v.text,
-             "It goes in %s, gets a Start menu entry and starts when you sign in. Options can turn that off.", dir);
+    snprintf(v.text, sizeof v.text, "It goes in %s and gets a Start menu entry.", dir);
     v.go = "Install##installgo";
+    v.install = v.startup = true;
     if (!install_confirm(win, v, p)) {
         install_ui_close();
         return 0;
     }
-    log_line("install: Rekodr %s from %ls to %ls%s", REKODR_VERSION, self, p.dir.s, p.test ? " (test)" : "");
+    log_line("install: Rekodr %s from %ls to %ls%s, start with Windows %s", REKODR_VERSION, self, p.dir.s,
+             p.test ? " (test)" : "", v.startup ? "on" : "off");
     v.page = IPAGE_BUSY;
     snprintf(v.title, sizeof v.title, "Installing " APP_NAME);
-    InstallJob j = {&p, self, msg_class, copydata_command, 0};
+    InstallJob j = {&p, self, msg_class, copydata_command, 0, v.startup};
     install_ui_work(win ? &v : 0, install_do, &j);
     if (j.error) {
         install_say(win, v, p, APP_NAME " isn't installed", j.error);
