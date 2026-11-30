@@ -3542,7 +3542,7 @@ static void test_r2()
         T(strstr(js, "u+='#t='+t.toFixed(3)") && strstr(js, "history.replaceState(") && !strstr(js, "pushState"));
         T(strstr(js, ">Copy frame</button>") && strstr(js, ">Reset zoom</button>") && strstr(js, "1.25:1/1.25") &&
           !strstr(js, "id=\\\"zt\\\"") && !strstr(js, "class=\\\"tag\\\""));
-        T(strstr(js, "<a class=\\\"via\\\" href=\\\"https://github.com/CalvBot/rekodr\\\"><svg viewBox=\\\"0 0 607 607\\\"") &&
+        T(strstr(js, "<a class=\\\"via\\\" href=\\\"https://github.com/CalvBot/Rekodr\\\"><svg viewBox=\\\"0 0 607 607\\\"") &&
           strstr(js, "</svg>via <b>Rekodr</b></a>"));
         T(strstr(js, "<input id=\\\"vl\\\" type=\\\"range\\\" min=\\\"0\\\" max=\\\"1\\\"") && strstr(js, "aria-label=\\\"Copy link\\\""));
         const char *kill = strstr(js, "<symbol id=\\\"ei-kill\\\" viewBox=\\\"0 0 14 14\\\"><circle stroke=\\\"currentColor\\\" "
@@ -3669,7 +3669,7 @@ static void test_r2()
     T(strstr(cj, "{\"type\":10,\"content\":\"Valorant\"}") != 0);
     T(strstr(cj, "{\"type\":12,\"items\":[{\"media\":{\"url\":\"https://x.dev/rekodr/abc/social.mp4?v=2\"}}]}") != 0);
     T(strstr(cj, "\"-# \\u003c:rekodr:1575548227070201897\\u003e [via Rekodr](\\u003chttps://github.com/CalvBot/"
-                 "rekodr\\u003e)\"}]}}") != 0);
+                 "Rekodr\\u003e)\"}]}}") != 0);
     T(!strstr(cj, "thumb.jpg") && !strstr(cj, "\"type\":9"));
     card.player = false; // nothing small enough: the picture
     cn = r2_card_json(card, "https://x.dev/v.mp4", "https://x.dev/t.jpg", "", "", "", cj, sizeof cj);
@@ -8211,7 +8211,7 @@ static void test_update_release()
     T(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)));
     T(BCRYPT_SUCCESS(BCryptGenerateKeyPair(alg, &k, 256, 0)) && BCRYPT_SUCCESS(BCryptFinalizeKeyPair(k, 0)));
     T(BCRYPT_SUCCESS(BCryptExportKey(k, 0, BCRYPT_ECCPUBLIC_BLOB, (PUCHAR)&pub, sizeof pub, &got, 0)));
-    const char *url = "https://github.com/CalvBot/rekodr/releases/download/v9.1.0/rekodr-setup.exe";
+    const char *url = "https://github.com/CalvBot/Rekodr/releases/download/v9.1.0/rekodr-setup.exe";
     const char *sha = "e034a6181a5ca14e8b67a4fbfac79294a5abc30e24d45a029a7d1fd9389a34cf";
     char text[400], sig[129] = {};
     snprintf(text, sizeof text, "version 9.1.0\nurl %s\nsize 13859840\nsha256 %s\n", url, sha);
@@ -8225,7 +8225,7 @@ static void test_update_release()
     // tag, size and digest as they are signed, or one of them changed
     auto release = [&](char *out, i32 cap, const char *tag, const char *size, const char *sign) {
         snprintf(out, cap,
-                 "{\"url\":\"https://api.github.com/repos/CalvBot/rekodr/releases/1\",\"tag_name\":\"%s\","
+                 "{\"url\":\"https://api.github.com/repos/CalvBot/Rekodr/releases/1\",\"tag_name\":\"%s\","
                  "\"name\":\"Rekodr 9.1.0\",\"assets\":[{\"name\":\"rekodr-9.1.0.pdb\",\"size\":5,"
                  "\"digest\":\"sha256:%s\",\"browser_download_url\":\"https://example.com/x.pdb\"},"
                  "{\"url\":\"https://api.github.com/x\",\"name\":\"rekodr-setup.exe\",\"uploader\":{\"name\":null,"
