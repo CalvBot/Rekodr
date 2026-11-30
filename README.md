@@ -47,8 +47,8 @@ app\build.bat           # optimised build: app\build\rekodr.exe
 app\build.bat debug     # debug build, same place
 app\test.bat            # builds app\build\tests.exe and runs the tests
 ```
-`build.bat` finds Visual Studio by itself with vswhere. `build.bat release` also writes the signed installer and
-update manifest to `dist\`; it needs the maintainer's release key.
+`build.bat` finds Visual Studio by itself with vswhere. `build.bat release` also writes the installer and
+its update signature to `dist\`; it needs the maintainer's release key.
 
 The build has no ffmpeg in it. At runtime Rekodr uses the one picked in Options, or one on the PATH, and if it finds
 none it downloads a pinned build (FFmpeg 8.1.1, GPL) on first start.
