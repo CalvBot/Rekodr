@@ -169,6 +169,7 @@ struct R2Task {
     Path       ffprobe;
     R2Conf     conf;
     bool       oauth;   // setup, usage: signed in with Cloudflare rather than a pasted token
+    bool       alert;   // sign-in: set the account's budget alert (r2_budget_alert)
     char       token[1024]; // setup, sign-in: the API token (pasted, or the bucket's own); usage: the pasted token;
                             // sign-out: the sign-in's refresh token
     char       code[1024];  // sign-in: the code the browser brought back
@@ -3662,6 +3663,34 @@ static void r2_token_body(char *out, i32 cap, const char *account, const char *b
     snprintf(out + k, cap - k, "]}]}");
 }
 
+// The budget alert a sign-in offers, found again by its name
+static const char R2_ALERT_NAME[] = APP_NAME ": any charge";
+
+// Whether a list of the account's notification policies has the budget alert.
+static bool r2_has_alert(const char *resp)
+{
+    i64 len = (i64)strlen(resp);
+    char path[48], v[128];
+    for (i32 i = 0; i < 1000; i++) {
+        snprintf(path, sizeof path, "result[%d].name", i);
+        if (!json_path(resp, len, path, v, sizeof v)) break;
+        if (!strcmp(v, R2_ALERT_NAME)) return true;
+    }
+    return false;
+}
+
+// The budget alert: Cloudflare emails `email` once the account's spend reaches a cent.
+static void r2_alert_body(char *out, i32 cap, const char *email)
+{
+    char esc[512];
+    json_escape(email, esc, sizeof esc);
+    snprintf(out, cap,
+             "{\"name\":\"%s\",\"description\":\"Set by " APP_NAME " at sign-in. It only emails; it stops nothing.\","
+             "\"enabled\":true,\"alert_type\":\"billing_budget_alert\",\"filters\":{\"total_spend_dollars\":"
+             "[\"0.01\"]},\"mechanisms\":{\"email\":[{\"id\":\"%s\"}]}}",
+             R2_ALERT_NAME, esc);
+}
+
 // Whether Cloudflare's Billable Usage rows show an R2 charge: any R2 row with a cost or a quantity past the free
 // allowance.
 static bool r2_parse_charged(const char *resp)
@@ -4330,6 +4359,35 @@ static void r2_revoke(const char *refresh, const char *token_id)
     g_r2.access_until_us = 0;
 }
 
+// Sets the account's budget alert with the bucket's token (Notifications Write, Billing Read), unless it's there:
+// Cloudflare emails the account's billing address if any charge appears. It stops nothing.
+static void r2_budget_alert(const char *account, const char *token)
+{
+    static char resp[1 << 17];
+    char path[160], email[256] = "", body[1024];
+    snprintf(path, sizeof path, "/accounts/%s/alerting/v3/policies", account);
+    u32 s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+    if (r2_ok(s) && r2_has_alert(resp)) return;
+    if (!r2_ok(s)) {
+        log_line("r2: couldn't list the account's alerts (%u)", s);
+        return;
+    }
+    snprintf(path, sizeof path, "/accounts/%s/billing/profile", account);
+    s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+    if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.billing_email", email, sizeof email) || !email[0]) {
+        log_line("r2: no billing email for the budget alert (%u)", s);
+        return;
+    }
+    r2_alert_body(body, sizeof body, email);
+    SecureZeroMemory(email, sizeof email);
+    snprintf(path, sizeof path, "/accounts/%s/alerting/v3/policies", account);
+    s = r2_cf("POST", path, token, body, resp, sizeof resp);
+    SecureZeroMemory(body, sizeof body);
+    char msg[200] = "";
+    if (!r2_ok(s)) r2_cf_error(resp, msg, sizeof msg);
+    log_line(r2_ok(s) ? "r2: budget alert set" : "r2: couldn't set the budget alert (%u): %s", s, msg);
+}
+
 // Setup, then the probe. When Cloudflare won't make the bucket's token, the sign-in is no use and is revoked.
 static void r2_run_setup(const R2Task &t, const char *bearer)
 {
@@ -4343,6 +4401,7 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
         SecureZeroMemory(g_r2.found.secret, sizeof g_r2.found.secret);
         ReleaseSRWLockExclusive(&g_r2.lock);
         r2_post(R2_EV_SETUP, 0);
+        if (t.oauth && t.alert) r2_budget_alert(c.account, token);
         r2_set_status(R2_SETUP_BUSY, "Testing...");
         r2_run_probe(c, fresh);
     } else if (refused) {
@@ -5701,13 +5760,15 @@ static void r2_sign_in_cancel()
     if (r2_status().state == R2_SETUP_WAITING) r2_status_set_now(R2_SETUP_IDLE, "");
 }
 
-// Opens Cloudflare's sign-in page in the browser and waits for it to come back to CF_OAUTH_REDIRECT.
-static void r2_sign_in()
+// Opens Cloudflare's sign-in page in the browser and waits for it to come back to CF_OAUTH_REDIRECT. `alert` sets
+// the budget alert once signed in.
+static void r2_sign_in(bool alert)
 {
     r2_sign_in_cancel();
     u8 raw[32];
     BCryptGenRandom(0, raw, sizeof raw, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     r2_setup_task(&g_r2.signin.task, R2_T_SIGNIN);
+    g_r2.signin.task.alert = alert;
     r2_b64url(raw, 32, g_r2.signin.task.verifier);
     SecureZeroMemory(raw, sizeof raw);
     r2_random(g_r2.signin.state, 32);

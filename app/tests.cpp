@@ -3379,6 +3379,17 @@ static void test_r2()
         T(!r2_billing_fresh(0, now) && r2_billing_fresh(now - R2_BILLING_EVERY_US, now));
         T(r2_billing_fresh(now - R2_BILLING_STALE_US, now) && !r2_billing_fresh(now - R2_BILLING_STALE_US - 1, now));
     }
+    // The budget alert: found by its name; a cent, by email, and the address escaped
+    {
+        T(r2_has_alert("{\"result\":[{\"name\":\"Other\"},{\"name\":\"" APP_NAME ": any charge\"}]}"));
+        T(!r2_has_alert("{\"result\":[{\"name\":\"Other\"}]}") && !r2_has_alert("{\"result\":[]}"));
+        char body[1024], v[64];
+        r2_alert_body(body, sizeof body, "a\"b@example.com");
+        i64 n = (i64)strlen(body);
+        T(json_path(body, n, "alert_type", v, sizeof v) && !strcmp(v, "billing_budget_alert"));
+        T(json_path(body, n, "filters.total_spend_dollars[0]", v, sizeof v) && !strcmp(v, "0.01"));
+        T(json_path(body, n, "mechanisms.email[0].id", v, sizeof v) && !strcmp(v, "a\"b@example.com"));
+    }
     // Billable Usage: only an R2 row with a cost or a priced quantity is a charge (rows as Cloudflare sends them)
     {
         const char *free_rows =

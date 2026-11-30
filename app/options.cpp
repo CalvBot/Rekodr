@@ -4289,6 +4289,19 @@ static void r2_why_popup(const char *where)
     ImGui::PopStyleColor();
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, dp(10)));
+    // The budget alert: on unless turned off here
+    static bool alert = true;
+    {
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        f32 th = g_font_bold->FontSize + dp(2) + g_font_small->FontSize, tx = a.x + kit_px(36) + dp(16);
+        ImGui::SetCursorScreenPos(ImVec2(a.x, floorf(a.y + (th - ImGui::GetFrameHeight()) / 2)));
+        if (kit_toggle("##r2alert", &alert)) dev_click(where, alert ? "r2 budget alert on" : "r2 budget alert off");
+        opt_text_at(dl, g_font_bold, ImVec2(tx, a.y), COL_TEXT, "Budget alert", a.x + w);
+        opt_text_at(dl, g_font_small, ImVec2(tx, a.y + g_font_bold->FontSize + dp(2)), COL_DIM,
+                    "Cloudflare emails you if any charge appears. It doesn't stop anything.", a.x + w);
+        ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + th));
+        ImGui::Dummy(ImVec2(w, dp(14)));
+    }
     f32 bw = dp(120);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
     if (kit_button("Cancel##r2why", KIT_SECONDARY, ImVec2(bw, 0))) {
@@ -4299,7 +4312,7 @@ static void r2_why_popup(const char *where)
     if (kit_button("Continue##r2why", KIT_PRIMARY, ImVec2(bw, 0))) {
         dev_click(where, "r2 sign in continue");
         ImGui::CloseCurrentPopup();
-        r2_sign_in();
+        r2_sign_in(alert);
     }
     ImGui::EndPopup();
 }
