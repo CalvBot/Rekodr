@@ -3242,14 +3242,16 @@ static void test_r2()
     r2_make_url("https://clips.example.com", "k.mp4", 3, url, sizeof url);
     T(!strcmp(url, "https://clips.example.com/k.mp4?v=3"));
 
-    // Space: the free 10 GB less the other buckets less 5%, 2 GB when the account's total can't be read, nothing
-    // when the other buckets already hold it all; never past the free 10 GB
-    T(r2_space(3 * R2_GB) == 6500000000ll);
-    T(r2_space(0) == 9500000000ll);
+    // Space: 8 of the free 10 GB less the other buckets, 2 GB when the account's total can't be read, nothing when
+    // the other buckets already hold it all; 2 GB always spare under the free 10 GB
+    T(r2_space(3 * R2_GB) == 5 * R2_GB);
+    T(r2_space(0) == 8 * R2_GB);
     T(r2_space(-1) == 2 * R2_GB);
-    T(r2_space(12 * R2_GB) == 0 && r2_space(9600000000ll) == 0 && r2_space(9500000000ll) == 0);
-    T(r2_space(1) == 9499999999ll && r2_space(R2_GB / 2) == 9 * R2_GB);
-    for (i64 others = 0; others < 12 * R2_GB; others += R2_GB / 3) T(!r2_space(others) || r2_space(others) + others <= 10 * R2_GB);
+    T(r2_space(12 * R2_GB) == 0 && r2_space(8 * R2_GB) == 0 && r2_space(9 * R2_GB) == 0);
+    T(r2_space(1) == 8 * R2_GB - 1 && r2_space(R2_GB / 2) == 7500000000ll);
+    for (i64 others = 0; others < 12 * R2_GB; others += R2_GB / 3) T(!r2_space(others) || r2_space(others) + others <= 8 * R2_GB);
+    // What fits: the listing plus what's coming, at most the cap; an unread bucket fits nothing
+    T(r2_fits(R2_GB, R2_GB, 2 * R2_GB) && !r2_fits(R2_GB, R2_GB + 1, 2 * R2_GB) && !r2_fits(-1, 0, 8 * R2_GB));
     T(fabs(r2_cost_for(100 * R2_GB) - 1.35) < 1e-9 && r2_cost_for(5 * R2_GB) == 0);
 
     // Cleanup: oldest unpinned first, until it fits
@@ -4066,6 +4068,9 @@ static struct {
     i32         fail;      // this many requests from now answer fail_status
     u32         fail_status;
     const char *list;      // the bucket listing's answer, 0 = an empty bucket
+    const char *list_after_delete; // the listing's answer once a DELETE was sent, 0 = as before
+    const char *fail_on;   // the method whose every request answers fail_status, 0 = none
+    bool        deleted;   // a DELETE was sent
 } g_net;
 
 static u32 net_fake(const char *method, const char *where, const char *query, R2Progress *, char *resp, i32 cap,
@@ -4079,17 +4084,19 @@ static u32 net_fake(const char *method, const char *where, const char *query, R2
             if (g_r2.jobs[i].id == g_net.job) g_r2.cancel[i] = 1;
         ReleaseSRWLockExclusive(&g_r2.lock);
     }
-    if (g_net.fail > 0) {
-        g_net.fail--;
+    if (g_net.fail > 0 || (g_net.fail_on && !strcmp(method, g_net.fail_on))) {
+        if (g_net.fail > 0) g_net.fail--;
         if (cap) resp[0] = 0;
         return g_net.fail_status;
     }
+    if (!strcmp(method, "DELETE")) g_net.deleted = true;
     const char *body = "";
     if (!strcmp(method, "POST") && !strcmp(query, "uploads=")) body = "<UploadId>u1</UploadId>";
     else if (!strcmp(method, "POST") && strstr(where, "up.example"))
         body = "{\"url\":\"https://up.example/f/1.mp4\",\"del\":\"https://up.example/del/1\"}";
     else if (!strcmp(method, "GET") && strstr(query, "list-type"))
-        body = g_net.list ? g_net.list : "<ListBucketResult></ListBucketResult>";
+        body = g_net.deleted && g_net.list_after_delete ? g_net.list_after_delete
+               : g_net.list ? g_net.list : "<ListBucketResult></ListBucketResult>";
     if (cap) snprintf(resp, cap, "%s", body);
     if (etag_cap) snprintf(etag, etag_cap, "\"e\"");
     return 200;
@@ -4311,7 +4318,7 @@ static void test_share_cancel()
     g_r2.loaded = false;
     r2_net_fake = net_fake;
     R2Conf conf = {"acct", "key", "secret", "bucket", "https://clips.example"};
-    // The account read, with no other buckets: 9.5 GB, far above these files, so uploads here never clear room
+    // The account read, with no other buckets: 8 GB, far above these files, so uploads here never clear room
     R2Fetched keep_fetched = g_r2.fetched;
     i64 keep_usage = g_r2.usage_us;
     g_r2.fetched = {};
@@ -4449,16 +4456,70 @@ static void test_share_cancel()
     r2_run_cleanup(ct);
     T(g_net.n == 0 && !g_r2.shares[0].removed && g_r2.cleanup_waiting);
     old_link();
-    g_r2.usage_us = 1; // no other buckets: 9.5 GB holds the 3 GB link
+    g_r2.usage_us = 1; // no other buckets: 8 GB holds the 3 GB link
     r2_run_cleanup(ct);
     T(net_count("DELETE rekodr/old/clip.mp4") == 0 && !g_r2.shares[0].removed && !g_r2.cleanup_waiting);
     old_link();
     g_r2.usage_us = 1;
     g_r2.fetched = {};
     g_r2.fetched.bytes = 3 * R2_GB;
-    g_r2.fetched.account_bytes = 11 * R2_GB; // 8 GB in other buckets: 1.5 GB for Rekodr
+    g_r2.fetched.account_bytes = 11 * R2_GB; // 8 GB in other buckets: no room for Rekodr
     r2_run_cleanup(ct);
     T(net_count("DELETE rekodr/old/clip.mp4") == 1 && g_r2.shares[0].removed);
+
+    // Room before an upload, never after: a full bucket's oldest link is deleted, the bucket listed again, and only
+    // then does the clip go up. The 3 GB link and a 6 GB other bucket leave 2 GB for a 1000-byte clip: it must go.
+    auto upload = [&](i64 size) {
+        const char *after = g_net.list_after_delete;
+        const char *fail_on = g_net.fail_on;
+        u32 fail_status = g_net.fail_status;
+        id = job(&slot);
+        t = {};
+        t.kind = R2_T_UPLOAD;
+        t.conf = conf;
+        t.file = file;
+        t.slot = slot;
+        make(size);
+        old_link();
+        g_net.list_after_delete = after;
+        g_net.fail_on = fail_on;
+        g_net.fail_status = fail_status;
+        g_net.job = id;
+        r2_run_upload(t);
+        return r2_job(id);
+    };
+    g_r2.fetched = {};
+    g_r2.fetched.bytes = 3 * R2_GB;
+    g_r2.fetched.account_bytes = 9 * R2_GB; // others 6 GB: Rekodr may hold 2 GB
+    g_r2.usage_us = 1;
+    g_net.list_after_delete = "<ListBucketResult></ListBucketResult>";
+    r = upload(1000);
+    T(r.state == R2_DONE && g_r2.shares[0].removed);
+    T(g_net.n >= 4 && starts_with(g_net.log[0], "GET ?list-type") && starts_with(g_net.log[1], "DELETE rekodr/old/clip.mp4"));
+    T(net_count("GET ?list-type") >= 2 && starts_with(g_net.log[2], "GET ?list-type"));
+    T(net_count("PUT rekodr/") == 1 && !starts_with(g_net.log[1], "PUT") && !starts_with(g_net.log[2], "PUT"));
+    // The deletes answered, but the bucket still lists full: nothing goes up
+    g_net.list_after_delete = "<ListBucketResult><Contents><Key>x</Key><Size>3000000000</Size></Contents></ListBucketResult>";
+    r = upload(1000);
+    T(r.state == R2_FAILED && !strcmp(r.error, "The bucket is still too full: try again") && net_count("PUT ") == 0);
+    // A delete that fails: nothing goes up, and the link stays as it was
+    g_net.fail_on = "DELETE";
+    g_net.fail_status = 500;
+    r = upload(1000);
+    T(r.state == R2_FAILED && !strcmp(r.error, "Couldn't make room in the bucket: try again"));
+    T(net_count("PUT ") == 0 && !g_r2.shares[0].removed);
+    g_net.fail_on = 0;
+    g_net.fail_status = 0;
+    // An upload bigger than all the space there is: refused before anything is deleted or sent
+    g_r2.fetched.account_bytes = 9 * R2_GB + 1500000000ll; // others 7.5 GB: 0.5 GB for Rekodr
+    r = upload(R2_GB);
+    T(r.state == R2_FAILED && !strcmp(r.error, "The clip is bigger than the free space on your Cloudflare"));
+    T(net_count("DELETE ") == 0 && net_count("PUT ") == 0 && !g_r2.shares[0].removed);
+    // The account's space not known yet: nothing is deleted or sent
+    g_r2.usage_us = 0;
+    r = upload(1000);
+    T(r.state == R2_FAILED && !strcmp(r.error, "Couldn't read your Cloudflare account's space yet: try again soon"));
+    T(net_count("DELETE ") == 0 && net_count("PUT ") == 0);
     g_r2.fetched = keep_fetched;
     g_r2.usage_us = keep_usage;
     g_r2.count = 0;

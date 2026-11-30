@@ -230,17 +230,21 @@ static struct {
 // ---------------------------------------------------------------------------------------------------------------
 // Prices and limits
 
-// The free storage is the account's, shared with its other buckets. What Rekodr may store, in bytes: the free 10 GB
-// less what the other buckets hold (`others`, bytes) less 5% spare, never paid space; 2 GB when the account's total
-// couldn't be read (`others` < 0). Before each upload the bucket is listed for its real size and the oldest links
-// are cleared to fit (r2_run_upload), so it never holds more.
-static const f64 R2_SPARE = 0.05, R2_UNREAD_GB = 2;
+// The free storage is the account's, shared with its other buckets. What Rekodr may store, in bytes: 8 of the free
+// 10 GB less what the other buckets hold (`others`, bytes), so 2 GB stay spare for the analytics' lag and a page
+// that comes out bigger than its room; never paid space. While the account's total isn't known (`others` < 0) shares
+// are sized for 2 GB, but nothing uploads (r2_run_upload). Before each upload the whole bucket is listed for its real
+// size and the oldest links are deleted, and the deletes confirmed by listing again, until the upload fits.
+static const f64 R2_CAP_GB = 8, R2_UNREAD_GB = 2;
 static i64 r2_space(i64 others)
 {
     if (others < 0) return (i64)(R2_UNREAD_GB * (f64)R2_GB);
-    i64 room = (i64)(R2_FREE_GB * (1 - R2_SPARE) * (f64)R2_GB) - others;
+    i64 room = (i64)(R2_CAP_GB * (f64)R2_GB) - others;
     return room > 0 ? room : 0;
 }
+
+// Whether `incoming` more bytes fit `cap` in a bucket that lists `listed` bytes (-1: couldn't be listed).
+static bool r2_fits(i64 listed, i64 incoming, i64 cap) { return listed >= 0 && listed + incoming <= cap; }
 
 // What the account's other buckets hold, from the last usage answer; -1 when not known.
 static i64 r2_others_locked()
@@ -250,8 +254,8 @@ static i64 r2_others_locked()
     return n > 0 ? n : 0;
 }
 
-// Whether links may be removed to fit the space: only when the account's total is known, never for the 2 GB that
-// stands in while it isn't.
+// Whether the space is known: links may be removed to fit it, and uploads go. Never for the 2 GB that stands in
+// while it isn't.
 static bool r2_may_clear(i64 others) { return others >= 0; }
 
 // Room kept for a preview page and its picture while a link's room is made; the entry counts what they really take.
@@ -2540,27 +2544,27 @@ static void r2_run_upload(const R2Task &t)
     i32 plan[R2_MAX_SHARES];
 
     // Room first, from the bucket's real size: the oldest unpinned links go until this one, its small copy, page and
-    // picture fit. Uploads run one at a time on this thread, so two can't both count the same room.
+    // picture fit, and the bucket is listed again to see that they did. Nothing goes up while the space isn't known
+    // or a delete failed. Uploads run one at a time on this thread, so two can't both count the same room.
     i64 folder = r2_folder_bytes(t.conf);
     i64 incoming = bytes + social_bytes + (t.page ? R2_PAGE_ROOM : 0);
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
     i32 reuse = t.key[0] ? r2_find_locked(t.key) : -1;
     i64 cap = r2_cap_locked();
-    bool may_clear = r2_may_clear_locked();
     i32 clear = folder < 0 ? 0 : r2_plan_cleanup(g_r2.shares, g_r2.count, cap,
                                                 incoming + r2_untracked_locked(folder), reuse, plan, COUNT(plan));
-    if (folder < 0) str_set(err, "Couldn't read how full the bucket is: try again");
+    if (!r2_may_clear_locked()) str_set(err, "Couldn't read your Cloudflare account's space yet: try again soon");
+    else if (folder < 0) str_set(err, "Couldn't read how full the bucket is: try again");
     else if (clear < 0)
         str_set(err, incoming > cap ? "The clip is bigger than the free space on your Cloudflare"
                                     : "Pinned clips fill the free space: unpin some");
-    else if (clear > 0 && !may_clear) {
-        str_set(err, "Couldn't read the account's space yet: try again soon");
-        clear = 0;
-    }
     ReleaseSRWLockExclusive(&g_r2.lock);
-    if (!err[0] && clear > 0 && !r2_remove_planned(t.conf, plan, clear))
-        str_set(err, "Couldn't make room in the bucket: try again");
+    if (!err[0] && clear > 0) {
+        if (!r2_remove_planned(t.conf, plan, clear)) str_set(err, "Couldn't make room in the bucket: try again");
+        else if (!r2_fits(r2_folder_bytes(t.conf), incoming, cap))
+            str_set(err, "The bucket is still too full: try again");
+    }
     if (reuse >= 0) str_set(key, t.key);
     else r2_new_key(key);
 
