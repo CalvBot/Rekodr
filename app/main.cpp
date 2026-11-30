@@ -482,7 +482,6 @@ static bool send_to_running(const char *command)
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(0, COINIT_APARTMENTTHREADED);
     InitializeSRWLock(&g_log_lock);
     InitializeSRWLock(&g_events.lock);

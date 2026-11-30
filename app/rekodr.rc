@@ -47,20 +47,33 @@
 // The release notes What's new shows (ui.cpp news_window).
 70 RCDATA "whatsnew.txt"
 
+// The application manifest (type 24, id 1): runs as the user, per-monitor DPI aware, Windows 10 and 11.
+1 24 "rekodr.manifest"
+
 #include "version.h"
 
+// Flags: none set (0x3f mask); OS Windows NT 32-bit and up (0x40004); type application (1).
 1 VERSIONINFO
 FILEVERSION REKODR_VERSION_NUM
 PRODUCTVERSION REKODR_VERSION_NUM
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
     BLOCK "040904b0"
     BEGIN
+      VALUE "CompanyName", APP_NAME
       VALUE "ProductName", APP_NAME
       VALUE "FileDescription", APP_NAME " replay buffer"
       VALUE "FileVersion", REKODR_VERSION
       VALUE "ProductVersion", REKODR_VERSION
+      VALUE "InternalName", "rekodr"
+      VALUE "OriginalFilename", "rekodr.exe"
+      VALUE "LegalCopyright", "Copyright (C) " APP_NAME " contributors, GPL-3.0"
     END
   END
   BLOCK "VarFileInfo"
