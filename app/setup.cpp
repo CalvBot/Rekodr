@@ -500,24 +500,27 @@ static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
     return ph;
 }
 
-static void setup_detection_by_hand(ImDrawList *dl, f32 x0, f32 x1, f32 y)
+// The same clip with the service and without, side by side; returns the y under them.
+static f32 setup_detection_example(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
-    Config &c = g_app.config;
-    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
-
-    // The same clip with the service and without
-    f32 gap = dp(24), ew = floorf((x1 - x0 - gap) / 2), card_h = 0;
+    f32 sh = g_font_small->FontSize, gap = dp(24), ew = floorf((x1 - x0 - gap) / 2), card_h = 0;
     for (i32 i = 0; i < 2; i++) {
         f32 ex = x0 + i * (ew + gap);
         opt_text_at(dl, g_font_small, ImVec2(ex, y), COL_DIM, i == 0 ? "With our service" : "Without", ex + ew);
         card_h = setup_example_card(dl, ImVec2(ex, y + sh + dp(8)), ew, i == 0);
     }
+    return y + sh + dp(8) + card_h;
+}
 
-    // What is then done by hand, under them in two columns
+// What is done by hand without the service, in two columns, and the player's own SteamGridDB key.
+static void setup_detection_by_hand(ImDrawList *dl, f32 x0, f32 x1, f32 ly)
+{
+    Config &c = g_app.config;
+    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
+    f32 gap = dp(24), ew = floorf((x1 - x0 - gap) / 2);
     static const char *const icons[] = {ICON_EDIT, ICON_APPS, ICON_GAME, ICON_TAG};
     static const char *const lines[] = {"Name each game Discord doesn't know", "Sort it in Options > Apps",
                                         "Add your own key for its art", "Go without modpack names and emojis"};
-    f32 ly = y + sh + dp(8) + card_h + dp(20);
     opt_text_at(dl, g_font_bold, ImVec2(x0, ly), COL_TEXT, "Without it, you", x1);
     ly += bh + dp(10);
     for (i32 i = 0; i < 4; i++) {
@@ -569,24 +572,31 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
         log_line("setup: game detection %s", yes ? "on" : "off");
         options_apply(0);
     }
-    const char *note = !c.game_lookup ? "Look up games online is off in Options, so this is too."
-                       : on           ? "A game's exe, folder names, store id and the game you pick for it go to the service. Never a path."
-                                      : "Nothing about your games goes to " APP_NAME "'s service. Games Discord knows keep their art.";
-    opt_text_at(dl, g_font_small, ImVec2(x0, y + pair_h + dp(10)), COL_DIM, note, x1);
+    // The note wraps; the example under it sits below the tallest of the notes, so nothing moves on a click
+    static const char *const notes[] = {
+        "Look up games online is off in Options, so this is too.",
+        "A game's exe, folder names, store id and other install clues, such as which mods it uses, go to the service, "
+        "with the game you search for or pick. Never a path.",
+        "Nothing about your games goes to " APP_NAME "'s service. Games Discord knows keep their art."};
+    const char *note = notes[!c.game_lookup ? 0 : on ? 1 : 2];
+    f32 fs = g_font_small->FontSize, w = x1 - x0, note_h = 0;
+    for (const char *n : notes) note_h = fmaxf(note_h, g_font_small->CalcTextSizeA(fs, FLT_MAX, w, n).y);
+    f32 ny = y + pair_h + dp(10);
+    dl->AddText(g_font_small, fs, ImVec2(x0, ny), col32(COL_DIM), note, 0, w);
+    f32 ey = setup_detection_example(dl, x0, x1, ny + note_h + dp(20));
     if (!c.game_lookup || on) return;
-    setup_detection_by_hand(dl, x0, x1, y + pair_h + dp(40));
+    setup_detection_by_hand(dl, x0, x1, ey + dp(20));
 }
 
-// Help development: the daily usage counts, and under them crash reports. The begging picture shows only once the
-// answer to the counts is no.
+// Help development: the daily usage counts (the same words as Options' Send usage stats), and under them crash
+// reports. The begging picture shows only once the answer to the counts is no.
 static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
     y = setup_page_head(dl, x0, x1, y, "Help development?",
-                        "Once a day, " APP_NAME " sends its version, your Windows build and encoder, counts of clips, "
-                        "saves, shares and links, and per game the play time and clips. Your settings too, at most "
-                        "weekly: values only, for folders, keys and hotkeys only whether you changed them. No paths or "
-                        "files.");
+                        "Once a day: version, Windows build, encoder, fps and height, counts of clips, saves, shares, links and slow-PC "
+                        "warnings, and per game the play time and clips. Your settings when they change, at most weekly: "
+                        "values only, for folders, keys and hotkeys only whether you changed them. No paths or files");
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Sure, send", "No thanks"};
     static const char *const subs[] = {"Counts, play time, settings", "Send nothing"};
