@@ -114,6 +114,10 @@ static AudioTrack audio_track(const Config &c, AudioKind kind, const char *exe, 
     }
 }
 
+// The name given to an app in Options. A java has none that counts: one java runs many games (vanilla Minecraft and
+// every modpack), so each run is named by what was found out about it (its description), never by the exe's name.
+static const char *app_given_name(const AppInfo &a) { return is_java_exe(a.exe.s) ? "" : a.name.s; }
+
 // "Overwatch" for overwatch.exe, unless the app has a name in the settings.
 static void audio_display_name(const Config &c, const char *exe, char *out, i32 cap)
 {
@@ -121,8 +125,9 @@ static void audio_display_name(const Config &c, const char *exe, char *out, i32 
         // A name given in Options, else the exe's File description, else the exe name
         const AppInfo &a = c.apps[i];
         if (strcmp(a.exe.s, exe)) continue;
-        if (a.name.s[0] || a.desc.s[0]) {
-            snprintf(out, cap, "%s", a.name.s[0] ? a.name.s : a.desc.s);
+        const char *given = app_given_name(a);
+        if (given[0] || a.desc.s[0]) {
+            snprintf(out, cap, "%s", given[0] ? given : a.desc.s);
             return;
         }
     }

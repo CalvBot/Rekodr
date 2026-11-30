@@ -39,7 +39,7 @@ static bool sessions_game_ok(const char *exe)
 {
     const AppInfo *a = exe[0] ? sessions_app(exe) : 0;
     // A java that isn't one of the games (a launcher's Java check, a tool) has no game name: not a game's session
-    if (a && is_java_exe(exe) && !a->name.s[0] && !a->desc.s[0]) return false;
+    if (a && is_java_exe(exe) && !a->desc.s[0]) return false;
     return a && app_category(g_app.config, *a) == CAT_GAME && a->session_mode != SESSION_NEVER;
 }
 
@@ -658,7 +658,7 @@ static void sessions_game_renamed(const char *exe, bool other_game)
 {
     // No name and no description: only its file name is known (a java not yet told apart). Its sessions keep theirs.
     const AppInfo *a = sessions_app(exe);
-    if (a && !a->name.s[0] && !a->desc.s[0]) return;
+    if (a && !app_given_name(*a)[0] && !a->desc.s[0]) return;
     Sessions &ss = g_app.sessions;
     for (i32 i = 0; i < COUNT(ss.items); i++) {
         Session *s = &ss.items[i];
