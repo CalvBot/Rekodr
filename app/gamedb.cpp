@@ -1194,16 +1194,17 @@ static bool lookup_body(const AppInfo &a, bool game, const char *cmdline, const 
 }
 
 // The clues last sent in a lookup for each exe (its command line's among them), so a pick names the same exe the
-// lookup did. Main thread.
-static struct { char exe[64]; char *body; } g_last_looks[32];
+// lookup did, and the process they were read from (0 = none). Main thread.
+static struct { char exe[64]; u32 pid; char *body; } g_last_looks[32];
 static i32 g_last_look_next;
 
-static void last_look_put(const char *exe, const char *body)
+static void last_look_put(const char *exe, const char *body, u32 pid = 0)
 {
     i32 at = -1;
     for (i32 i = 0; i < COUNT(g_last_looks) && at < 0; i++)
         if (!strcmp(g_last_looks[i].exe, exe)) at = i;
     if (at < 0) at = g_last_look_next++ % COUNT(g_last_looks);
+    g_last_looks[at].pid = pid;
     if (g_last_looks[at].body && !strcmp(g_last_looks[at].body, body)) return;
     free(g_last_looks[at].body);
     str_set(g_last_looks[at].exe, exe);
@@ -1215,6 +1216,23 @@ static const char *last_look(const char *exe)
     for (auto &l : g_last_looks)
         if (l.body && !strcmp(l.exe, exe)) return l.body;
     return 0;
+}
+
+// The clues of one run of an exe: only when its last lookup was read from process `pid`.
+static const char *last_look_run(const char *exe, u32 pid)
+{
+    for (auto &l : g_last_looks)
+        if (l.body && pid && l.pid == pid && !strcmp(l.exe, exe)) return l.body;
+    return 0;
+}
+
+// An exe several games share (javaw.exe, a launcher's runner): each run of it is its own game.
+static bool exe_shared(const AppInfo &a)
+{
+    GameInfo g;
+    bool shared = false;
+    gamedb_by_exe(a.exe.s, a.path, "", "", &g, &shared);
+    return shared || is_java_exe(a.exe.s);
 }
 
 // Browsers: a game played in one can't be told by its exe, so the service only counts the game.
@@ -1231,8 +1249,10 @@ static bool is_browser(const char *exe)
 // The player picked a game for an exe, which was shown as `from` ("" = nothing): the service is told it is `to`
 // (POST /v1/pick), with the clues its lookup sent and the keys of both games ("" for `from` when it has none).
 // Only a game with a key is sent, so a name the player typed stays on this PC. When enough players pick the same
-// game for an exe, the service names it so for everyone. Only with the service on. Main thread.
-static void gamedb_pick(const AppInfo &a, const char *from, const char *to)
+// game for an exe, the service names it so for everyone. A shared exe (exe_shared) is told only with the clues of
+// run `pid`, never by its exe alone, so a pick for one modpack doesn't name every game run by that java. Only with
+// the service on. Main thread.
+static void gamedb_pick(const AppInfo &a, const char *from, const char *to, u32 pid = 0)
 {
     char to_key[48], from_key[48] = "";
     if (!gamedb_service_on() || !to[0] || !strcmp(from, to) || !gamedb_key_for(to, to_key, sizeof to_key)) return;
@@ -1245,7 +1265,12 @@ static void gamedb_pick(const AppInfo &a, const char *from, const char *to)
     n += snprintf(more + n, sizeof more - n, ",\"from_key\":");
     mc_put(more, sizeof more, &n, from_key);
     if (n >= (i32)sizeof more - 1) return;
-    const char *clues = is_browser(a.exe.s) ? 0 : last_look(a.exe.s);
+    bool shared = !is_browser(a.exe.s) && exe_shared(a);
+    const char *clues = is_browser(a.exe.s) ? 0 : shared ? last_look_run(a.exe.s, pid) : last_look(a.exe.s);
+    if (shared && !clues) {
+        log_line("games: not telling the service %s is %s: that run of a shared exe isn't known", a.exe.s, to);
+        return;
+    }
     if (is_browser(a.exe.s)) {
         i32 b = snprintf(body, sizeof body, "{\"exe\":");
         mc_put(body, sizeof body, &b, a.exe.s);
@@ -1310,10 +1335,11 @@ static bool focus_longest(char *text, i64 from_us, i64 to_us, char *exe, i32 cap
 
 static void saved_load();                      // save.cpp
 static Path lib_item_path(const LibItem &it);  // library.cpp
+static u32 sessions_run_pid(const char *exe, i64 from_us, i64 to_us); // sessions.cpp
 
 // A clip or session was moved from game `from` to `to` by hand: the service is told the program that was in front
-// during it is that game (gamedb_pick, so only when `to` has a key). Only for a file saved from this buffer while
-// the buffer still covers it. Main thread.
+// during it is that game (gamedb_pick, so only when `to` has a key; a shared exe only for a run this Rekodr saw).
+// Only for a file saved from this buffer while the buffer still covers it. Main thread.
 static void gamedb_clip_game(const LibItem &it, const char *from, const char *to)
 {
     Config &c = g_app.config;
@@ -1344,7 +1370,7 @@ static void gamedb_clip_game(const LibItem &it, const char *from, const char *to
     if (!a) return;
     AppCategory cat = app_category(c, *a);
     if (a != &browser && cat != CAT_GAME && cat != CAT_NONE) return; // a chat app or a tool in front says nothing
-    gamedb_pick(*a, from, to);
+    gamedb_pick(*a, from, to, sessions_run_pid(exe, r->from_us, r->to_us));
 }
 
 // Names an app: its description becomes the game's name, and one that hasn't been sorted yet (and that no folder
@@ -1404,7 +1430,7 @@ static bool gamedb_name_app(AppInfo *a)
             args_has_json(ans.ask_args, cmd, has, sizeof has);
             state = facts && lookup_body(*a, game, cmd, has, body, sizeof body) ? gamedb_lookup(body, &ans) : -1;
         }
-        if (state >= 0) last_look_put(a->exe.s, body);
+        if (state >= 0) last_look_put(a->exe.s, body, facts ? process_find(a->exe.s) : 0);
         // Being asked. A shared exe already named waits for the answer too: its window coming up can match a game
         // here ("Minecraft") that the service names more closely (its modpack), and that isn't another game.
         if (state == 0 && (!known || (shared && a->desc.s[0]))) return false;

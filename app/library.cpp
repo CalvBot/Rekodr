@@ -5951,6 +5951,20 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
         ImGui::PopID();
         return;
     }
+    // A right click: Change game, which files it, and what is saved from it, under another game
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !saved && !saving) ImGui::OpenPopup("unsaved_menu");
+    bool pick_game = false;
+    lib_popup_style_push(6);
+    if (ImGui::BeginPopup("unsaved_menu")) {
+        if (lib_menu_item(ICON_GAME, "Change game")) pick_game = true;
+        ImGui::EndPopup();
+    }
+    lib_popup_style_pop();
+    if (pick_game) ImGui::OpenPopup("unsaved_game");
+    if (const GamePickRow *r = lib_game_pick("unsaved_game", s->name)) {
+        game_pick_filed(*r);
+        if (sessions_set_game(s->id, r->name)) lib_message(false, "The session is filed under %s", s->name);
+    }
     char text[64], len_s[32];
     fmt_length(len, len_s, sizeof len_s);
     f32 in = kit_px(10);
