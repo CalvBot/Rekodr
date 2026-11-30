@@ -8,8 +8,8 @@
 # SIGNPATH_API_TOKEN (a SignPath CI user's API token, submitter on the project) and the variable
 # SIGNPATH_ORGANIZATION_ID. SignPath's project is "Rekodr" with the signing policy "release-signing", whose artifact
 # configuration takes a zip holding rekodr.exe. Each signing waits for an approver in SignPath, up to an hour.
-# Store package: with the repo variables STORE_IDENTITY_NAME, STORE_PUBLISHER and STORE_PUBLISHER_NAME set (the
-# package identity in Partner Center), app\package.ps1 also writes rekodr-<version>.msix, kept as a workflow artifact
+# Store package: with the repo variable STORE_PUBLISHER set (Partner Center's "CN=..." publisher line; the name
+# Rekodr.Rekodr is in the manifest), app\package.ps1 also writes rekodr-<version>.msix, kept as a workflow artifact
 # for uploading to Partner Center; otherwise it is skipped.
 name: Release
 
@@ -96,15 +96,12 @@ jobs:
           try { pwsh -NoProfile -File app\release.ps1 -Key $key } finally { Remove-Item $key -Force }
 
       - name: Store package
-        if: vars.STORE_IDENTITY_NAME != ''
+        if: vars.STORE_PUBLISHER != ''
         shell: pwsh
         env:
-          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
           STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
-          STORE_PUBLISHER_NAME: ${{ vars.STORE_PUBLISHER_NAME }}
         run: |
-          pwsh -NoProfile -File app\package.ps1 -Name $env:STORE_IDENTITY_NAME -Publisher $env:STORE_PUBLISHER `
-            -PublisherName $env:STORE_PUBLISHER_NAME
+          pwsh -NoProfile -File app\package.ps1 -Publisher $env:STORE_PUBLISHER
           if ($LASTEXITCODE) { throw "package.ps1 failed" }
 
       - name: No runner paths in the exe
@@ -128,7 +125,7 @@ jobs:
           gh release create $env:TAG dist\rekodr-setup.exe --title "Rekodr $v" --notes-file $notes --verify-tag
 
       - name: Keep the Store package
-        if: vars.STORE_IDENTITY_NAME != ''
+        if: vars.STORE_PUBLISHER != ''
         uses: actions/upload-artifact@v7
         with:
           name: rekodr-msix-${{ env.TAG }}
