@@ -1,0 +1,8 @@
+# The rekodr.app page: static files only, served by Workers static assets.
+# The account comes from CLOUDFLARE_ACCOUNT_ID when deploying.
+name = "rekodr-site"
+compatibility_date = "2026-11-01"
+routes = [{ pattern = "rekodr.app", custom_domain = true }]
+
+[assets]
+directory = "public"
