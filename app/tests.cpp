@@ -1661,6 +1661,40 @@ static void test_java_given_name()
     g_app.config = keep;
 }
 
+// Change game on an unsaved session files it under the game picked, detection doesn't rename it after, and a saved
+// one can't be changed this way
+static void test_session_change_game()
+{
+    static Config keep;
+    keep = g_app.config;
+    Config &c = g_app.config;
+    c.app_count = 1;
+    c.apps[0] = {};
+    str_set(c.apps[0].exe.s, "javaw.exe");
+    str_set(c.apps[0].desc.s, "GT New Horizons");
+    c.apps[0].category = CAT_GAME;
+    c.apps[0].session_mode = SESSION_ASK;
+    Sessions &ss = g_app.sessions;
+    ss = {};
+    ss.loaded = true;
+    i64 t = 1000000000000ll;
+    Session *s = session_new("javaw.exe", "GT New Horizons", t, t + 60000000ll);
+    T(s);
+    s->state = SES_NOT_SAVED;
+    T(sessions_set_game(s->id, "Minecraft") && !strcmp(s->name, "Minecraft") && s->picked);
+    T(!sessions_set_game(s->id, "Minecraft"));
+    s->state = SES_OPEN; // still being played: what detection names it doesn't replace the game picked
+    sessions_game_renamed("javaw.exe", false);
+    T(!strcmp(s->name, "Minecraft"));
+    s->state = SES_SAVED;
+    T(!sessions_set_game(s->id, "Terraria") && !strcmp(s->name, "Minecraft"));
+    s->pid = 4242;
+    T(sessions_run_pid("javaw.exe", t + 1000, t + 2000) == 4242 && !sessions_run_pid("javaw.exe", t - 2000, t - 1000) &&
+      !sessions_run_pid("game.exe", t + 1000, t + 2000));
+    ss = {};
+    g_app.config = keep;
+}
+
 // A java named as one game and then as another ends the first game's session instead of renaming it; a name found
 // out later for the same game (a modpack's) is taken by the open session.
 static void test_sessions_other_game()
@@ -6431,6 +6465,17 @@ static void test_storeids()
             gamedb_clip_game(it, "", "Chess");
             T(renames(&sent) == 3);
             g_app.saving = keep;
+            // a shared exe is told only with the clues of the run picked for, never by its exe alone
+            AppInfo java = {};
+            str_set(java.exe.s, "javaw.exe");
+            java.category = CAT_GAME;
+            gamedb_pick(java, "", "Thing");
+            T(renames(&sent) == 3);
+            last_look_put("javaw.exe", "{\"exe\":\"javaw.exe\",\"args_has\":[\"-y\"]}", 4242);
+            gamedb_pick(java, "", "Thing", 1111);
+            T(renames(&sent) == 3);
+            gamedb_pick(java, "", "Thing", 4242);
+            T(renames(&sent) == 4 && strstr(sent, "\"args_has\":[\"-y\"],\"to_key\":\"s77\""));
             g_app.config.buffer_dir = buffer;
             g_app.config.save_dir = save_dir;
         }
@@ -8462,6 +8507,7 @@ int main()
     test_mic_test();
     test_sessions_seen();
     test_java_given_name();
+    test_session_change_game();
     test_sessions_other_game();
     test_audio_fail_once();
     test_log_queue();

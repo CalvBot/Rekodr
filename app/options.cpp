@@ -1986,7 +1986,8 @@ static void options_apps()
         AppInfo *a = o.menu_app >= 0 && o.menu_app < c.app_count ? &c.apps[o.menu_app] : 0;
         if (a) {
             if (app_category(c, *a) == CAT_GAME && lib_menu_item(ICON_SETTINGS, "Recording settings")) open_popup = 2;
-            if (lib_menu_item(ICON_RENAME, "Name or game")) open_popup = 3;
+            // A java's given name names no game (app_given_name), so a java has none to give
+            if (!is_java_exe(a->exe.s) && lib_menu_item(ICON_RENAME, "Name or game")) open_popup = 3;
             if (o.menu_path.s[0]) {
                 ImGui::Separator();
                 if (lib_menu_item(ICON_FOLDER, "Show in folder")) reveal_file(o.menu_path);

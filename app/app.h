@@ -1178,6 +1178,7 @@ struct Session {
     char         display_name[128]; // typed by hand; shown as its title, the name and times kept under it
     bool         seen;             // its row was drawn on the Sessions page, or Review was pressed on its toast
                                    // (session_seen); until then it counts as new (sessions_unseen_count)
+    bool         picked;           // its game was changed by hand (Change game); detection doesn't rename it
 };
 
 // A row that slides sideways (kit_strip_* in ui.cpp): where it is and where it's gliding to (px), and where and

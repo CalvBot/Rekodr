@@ -361,15 +361,15 @@ static void sessions_write()
     len += snprintf(text + len, cap - len, "# Rekodr's open sessions and the ones still in the buffer. Rewritten by Rekodr.\n");
     len += snprintf(text + len, cap - len, "written_us\t%lld\nnext_id\t%u\n", (long long)now, ss.next_id);
     len += snprintf(text + len, cap - len,
-                    "# session  id  state  custom  start_us  end_us  exe  name  video  record  display_name  seen\n");
+                    "# session  id  state  custom  start_us  end_us  exe  name  video  record  display_name  seen  picked\n");
     for (i32 i = 0; i < COUNT(ss.items); i++) {
         const Session &s = ss.items[i];
         if (s.state == SES_FREE) continue;
         // A save in progress dies with rekodr: it comes back as not saved.
         SessionState st = s.state == SES_SAVING ? SES_NOT_SAVED : s.state;
-        len += snprintf(text + len, cap - len, "session\t%u\t%s\t%d\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%d\n", s.id,
+        len += snprintf(text + len, cap - len, "session\t%u\t%s\t%d\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%d\t%d\n", s.id,
                         STATE_NAMES[st], s.custom ? 1 : 0, (long long)s.start_us, (long long)s.end_us, s.exe, s.name,
-                        s.video, s.record, s.display_name, s.seen ? 1 : 0);
+                        s.video, s.record, s.display_name, s.seen ? 1 : 0, s.picked ? 1 : 0);
     }
     CHECK(len < cap, "sessions.txt fits its buffer; %d of %d", len, cap);
 
@@ -507,7 +507,7 @@ static void sessions_load()
         while (fgets(line, sizeof line, f)) {
             size_t len = strlen(line);
             while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
-            char *fl[12];
+            char *fl[13];
             i32 n = split_tabs(line, fl, COUNT(fl));
             if (n == 2 && !strcmp(fl[0], "written_us")) {
                 alive_until = strtoll(fl[1], 0, 10);
@@ -530,7 +530,8 @@ static void sessions_load()
                 str_set(s->video, fl[8]);
                 str_set(s->record, fl[9]);
                 str_set(s->display_name, fl[10]);
-                s->seen = n == 12 && atoi(fl[11]) != 0;
+                s->seen = n >= 12 && atoi(fl[11]) != 0;
+                s->picked = n == 13 && atoi(fl[12]) != 0;
                 if (s->id > ss.next_id) ss.next_id = s->id;
                 loaded++;
             }
@@ -662,7 +663,7 @@ static void sessions_game_renamed(const char *exe, bool other_game)
     Sessions &ss = g_app.sessions;
     for (i32 i = 0; i < COUNT(ss.items); i++) {
         Session *s = &ss.items[i];
-        if (s->state != SES_OPEN || s->custom || strcmp(s->exe, exe)) continue;
+        if (s->state != SES_OPEN || s->custom || s->picked || strcmp(s->exe, exe)) continue;
         char name[128];
         sessions_game_name(exe, name);
         if (s->carried_us) {
@@ -753,6 +754,41 @@ static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name)
     log_line("session %u (%s): made by hand, %s to %s", s->id, shown, a, b);
     ui_wake();
     return s->id;
+}
+
+// Change game on an unsaved session (one not saved or being saved): it is filed under `game`, and so is what is saved
+// from it; detection doesn't rename it again. The service is told, as for a clip, with the clues of the session's
+// own run when its exe is shared (gamedb_pick). True when the game changed.
+static bool sessions_set_game(u32 id, const char *game)
+{
+    Session *s = session_find(id);
+    if (!s || s->state == SES_SAVING || s->state == SES_SAVED || !game[0]) return false;
+    char name[128];
+    str_set(name, game);
+    clean_name(name);
+    if (!strcmp(name, s->name)) return false;
+    char was[128];
+    str_set(was, s->name);
+    str_set(s->name, name);
+    s->picked = true;
+    if (s->record[0]) session_write_record(s);
+    g_app.sessions.dirty = true;
+    log_line("session %u: changed by hand from %s to %s", s->id, was, name);
+    const AppInfo *a = s->exe[0] ? sessions_app(s->exe) : 0;
+    AppCategory cat = a ? app_category(g_app.config, *a) : CAT_NONE;
+    if (a && (cat == CAT_GAME || cat == CAT_NONE)) gamedb_pick(*a, was, game, s->pid);
+    ui_wake();
+    return true;
+}
+
+// The process of a shared exe's session covering from_us..to_us, while it is known (it isn't kept across a
+// restart), else 0.
+static u32 sessions_run_pid(const char *exe, i64 from_us, i64 to_us)
+{
+    for (const Session &s : g_app.sessions.items)
+        if (s.state != SES_FREE && s.pid && !strcmp(s.exe, exe) && s.start_us <= to_us && s.end_us >= from_us)
+            return s.pid;
+    return 0;
 }
 
 // Changes a session's start, end or name, including an automatic one (docs/SPEC.md: "can be changed later the same
