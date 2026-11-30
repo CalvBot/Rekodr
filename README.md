@@ -70,6 +70,22 @@ and off, and open the window. `node streamdeck\pack.mjs` builds it.
 Settings are kept in `%APPDATA%\Rekodr`. The log, crash dumps and the game art cache are in
 `%LOCALAPPDATA%\Rekodr`. Clips and sessions are saved in `<Videos>\Rekodr` unless Options says otherwise.
 
+## Privacy
+Rekodr sends only what its Privacy switches allow, and the setup asks about each of them.
+[PRIVACY.md](PRIVACY.md) says what is sent, where, how long it is kept and how to turn it off. The setup shows the same
+text.
+
+## Code signing policy
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: Calvin, and the people with write access to this repository
+- Approvers: Calvin
+
+Releases are built by GitHub Actions from this repository ([release.yml](.github/workflows/release.yml)), from a
+`v*` tag. Only those builds are signed, and each signing is approved by hand. The privacy policy is
+[PRIVACY.md](PRIVACY.md).
+
 ## Licence
 Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). Dear ImGui (MIT),
 zstd (BSD) and the Onest typeface (SIL OFL 1.1) are included under their own licences, which are kept beside them.

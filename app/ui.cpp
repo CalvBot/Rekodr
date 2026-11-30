@@ -1623,6 +1623,75 @@ static void news_window()
     ImGui::PopStyleVar(3);
 }
 
+// The privacy policy: PRIVACY.md, built in as RCDATA 71, in a window whose text scrolls. "# " is the title (the
+// window's heading), "## " a heading, "- " a point; any other line is a paragraph.
+static void privacy_window()
+{
+    if (g_app.ui.privacy_open) ImGui::OpenPopup("Privacy policy");
+    g_app.ui.privacy_open = false;
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    f32 pad = kit_px(28), margin = kit_px(24), head_h = kit_px(46), pad_y = kit_px(24);
+    f32 win_w = fminf(kit_px(620), vp->WorkSize.x - 2 * margin), win_h = fminf(vp->WorkSize.y - 2 * margin, kit_px(680));
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(win_w, win_h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad_y));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, kit_px(14));
+    bool open = true;
+    if (ImGui::BeginPopupModal("Privacy policy", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        ImVec2 top = ImGui::GetCursorScreenPos();
+        f32 inner_w = win_w - 2 * pad, fh = ImGui::GetFrameHeight();
+        kit_heading("Privacy policy");
+        ImGui::SetCursorScreenPos(ImVec2(top.x + inner_w - fh + kit_px(8), top.y - kit_px(6)));
+        kit_next_tip("Close", "Esc");
+        if (kit_icon_button(ICON_CLOSE, "##privacy_close")) open = false;
+        ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + head_h));
+
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::BeginChild("##privacy_text", ImVec2(inner_w + pad - kit_px(6), 0), ImGuiChildFlags_None);
+        ImGui::PopStyleVar();
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        i32 size;
+        const char *s = (const char *)ui_font_resource(71, &size);
+        f32 dot_w = kit_px(18);
+        for (const char *end = s ? s + size : s, *e; s && s < end; s = e + 1) {
+            e = s;
+            while (e < end && *e != '\n') e++;
+            const char *t = e;
+            while (t > s && (t[-1] == '\r' || t[-1] == ' ')) t--;
+            if (s == t || !strncmp(s, "# ", 2)) continue;
+            if (!strncmp(s, "## ", 3)) {
+                ImGui::Dummy(ImVec2(0, kit_px(10)));
+                ImGui::PushFont(g_font_bold);
+                ImGui::TextUnformatted(s + 3, t);
+                ImGui::PopFont();
+                ImGui::Dummy(ImVec2(0, kit_px(2)));
+                continue;
+            }
+            ImVec2 a = ImGui::GetCursorScreenPos();
+            bool point = !strncmp(s, "- ", 2);
+            if (point) {
+                f32 lh = ImGui::GetTextLineHeight();
+                dl->AddCircleFilled(ImVec2(a.x + kit_px(4), a.y + lh / 2), kit_px(2.5f), col32(COL_ACCENT));
+                ImGui::SetCursorScreenPos(ImVec2(a.x + dot_w, a.y));
+                s += 2;
+            }
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner_w - (point ? dot_w : 0));
+            ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
+            ImGui::TextUnformatted(s, t);
+            ImGui::PopStyleColor();
+            ImGui::PopTextWrapPos();
+            ImGui::SetCursorScreenPos(ImVec2(a.x, ImGui::GetCursorScreenPos().y + kit_px(8)));
+        }
+        kit_scroll_fade_window(COL_PANEL2);
+        ImGui::EndChild();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) open = false;
+        if (!open) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
+}
+
 static void help_window()
 {
     if (g_app.ui.help_open) ImGui::OpenPopup("Help");
@@ -2391,6 +2460,7 @@ static void ui_frame()
         setup_window();
         help_window();
         news_window();
+        privacy_window();
         ImGui::End();
         goto rendered;
     }
