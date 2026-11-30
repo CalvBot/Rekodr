@@ -242,7 +242,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->ach_marks = true;
     c->ach_rarer = 5;
     str_set(c->r2_bucket, "rekodr");
-    c->r2_read_cap = 10000000;  // R2's free Class B requests a month
+    c->r2_read_cap = 8000000;  // under R2's free 10 million Class B requests a month
     c->backup_cap_gb = -1;
     c->r2_read_rate = 1000000;
     c->wave_keep_days = 30;
@@ -934,7 +934,10 @@ static void config_set(Config *c, const char *key, char *value)
         if (value[0]) str_set(c->r2_bucket, value); // empty keeps the default
     }
     else if (!strcmp(key, "r2_public_url")) str_set(c->r2_public_url, value);
-    else if (!strcmp(key, "r2_read_cap")) c->r2_read_cap = atoi(value);
+    else if (!strcmp(key, "r2_read_cap")) {
+        i32 v = atoi(value);
+        c->r2_read_cap = v < 1000000 ? 1000000 : v > 9000000 ? 9000000 : v;
+    }
     else if (!strcmp(key, "r2_read_rate")) c->r2_read_rate = atoi(value);
     else if (!strcmp(key, "link_uploaders")) str_set(c->link_uploaders, value);
     else if (!strcmp(key, "share_max_mb")) real(&c->share_max_mb);

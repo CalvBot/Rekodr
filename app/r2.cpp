@@ -125,7 +125,7 @@ struct R2Domains {
 // What Cloudflare's analytics say about the bucket, and the account's reads and storage (account_bytes, every
 // bucket's; -1 when the answer didn't have it)
 struct R2Fetched {
-    i64 bytes, class_a, class_b, account_reads, account_bytes;
+    i64 bytes, class_a, class_b, account_reads, account_writes, account_bytes;
 };
 
 // Cloudflare's R2 prices: storage per GB-month, and per million Class A (writes, lists) and Class B (reads)
@@ -306,25 +306,27 @@ static i64 r2_day(i64 us)
     return (i64)((((u64)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 864000000000ull);
 }
 
-// Whether the account's reads this month are near `cap` (0 = no cap). R2's free reads are counted per account and
-// per UTC month. Links pause at 90% of the cap: Cloudflare's analytics trail by some minutes and are read once an
-// hour, and a busy link keeps being read in between.
-static bool r2_capped(i64 reads, i64 cap)
-{
-    return cap > 0 && reads >= 0 && reads >= cap - cap / 10;
-}
+// Whether the account's reads this month are near `cap` (r2_read_cap, at most 9 of R2's free 10 million). R2's
+// free reads are counted per account and per UTC month. Links pause at 90% of the cap: Cloudflare's analytics trail
+// by some minutes and are read every R2_USAGE_NEAR_US past half the cap, and a busy link keeps being read in between.
+static bool r2_capped(i64 reads, i64 cap) { return reads >= 0 && reads >= cap - cap / 10; }
+
+// How often the analytics are asked: every R2_USAGE_EVERY_US, every R2_USAGE_NEAR_US once the month's reads are past
+// half of `cap`, so a link going viral is paused before the free reads run out.
+static const i64 R2_USAGE_NEAR_US = 600ll * 1000000;
+static i64 r2_usage_every(i64 reads, i64 cap) { return reads >= 0 && reads >= cap / 2 ? R2_USAGE_NEAR_US : R2_USAGE_EVERY_US; }
 
 // What the automatic pause does to a share: 0 nothing, -1 resume, 2 pause for its reads in the last 24 hours past
 // `rate` (0 = no limit), 3 pause while the account is `capped`. A link paused for its rate comes back the next day,
 // one paused for the cap when the month's reads are under it again (the 1st). One resumed by hand keeps playing for
-// the rest of that day; a link paused by hand stays paused.
+// the rest of that day unless the account is capped; a link paused by hand stays paused.
 static i32 r2_auto_action(const R2Share &s, i32 rate, bool capped, i64 today)
 {
     if (s.host != HOST_R2 || s.removed || s.moving || s.paused == 1) return 0;
     if (s.paused == 3) return capped ? 0 : -1;
     if (s.paused == 2) return r2_day(s.pause_us) != today && !capped ? -1 : 0;
-    if (r2_day(s.pause_us) == today) return 0;
     if (capped) return 3;
+    if (r2_day(s.pause_us) == today) return 0;
     return rate > 0 && s.plays_24h >= rate ? 2 : 0;
 }
 
@@ -3560,7 +3562,10 @@ static bool r2_parse_usage(const char *resp, R2Fetched *out)
         snprintf(path, sizeof path, "%saccount[%d].dimensions.actionType", acc, i);
         if (!json_path(resp, len, path, action, sizeof action)) break;
         snprintf(path, sizeof path, "%saccount[%d].sum.requests", acc, i);
-        if (r2_op_class(action) == 'B' && json_path(resp, len, path, v, sizeof v)) out->account_reads += _atoi64(v);
+        if (!json_path(resp, len, path, v, sizeof v)) continue;
+        char cls = r2_op_class(action);
+        if (cls == 'B') out->account_reads += _atoi64(v);
+        else if (cls == 'A') out->account_writes += _atoi64(v);
     }
     out->account_bytes = strstr(resp, "\"total\":[") ? 0 : -1;
     static char seen[64][64];
@@ -4217,6 +4222,8 @@ static void r2_run_usage(const R2Task &t)
         static char keys[R2_MAX_SHARES][R2_KEY_MAX];
         static i64 counts[R2_MAX_SHARES];
         AcquireSRWLockExclusive(&g_r2.lock);
+        if (f.account_writes >= R2_FREE_A / 2 && g_r2.fetched.account_writes < R2_FREE_A / 2)
+            log_line("r2: the account has made %lld of its free 1M writes (Class A) this month", f.account_writes);
         g_r2.fetched = f;
         g_r2.usage_us = now_us();
         r2_load_locked();
@@ -5272,7 +5279,7 @@ static void r2_on_event(const Event &e)
 }
 
 // Queues a pause (how: 1 by hand, 2 too many reads in a day, 3 the month's reads) or a resume (how: 1 by hand, 0
-// automatic).
+// automatic). Nothing resumes while the account is near the month's reads (r2_capped).
 static void r2_move(const char *key, bool pause, u8 how)
 {
     static R2Task t;
@@ -5283,8 +5290,10 @@ static void r2_move(const char *key, bool pause, u8 how)
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
     i32 i = r2_find_locked(key);
+    bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
     bool go = i >= 0 && r2_in_bucket(g_r2.shares[i]) && !g_r2.shares[i].moving &&
-              (g_r2.shares[i].paused != 0) != pause;
+              (g_r2.shares[i].paused != 0) != pause && (pause || !capped);
+    if (!pause && capped) log_line("r2: %s stays paused: the account is near the month's free reads", key);
     if (go) {
         g_r2.shares[i].moving = true;
         g_r2.gen++;
@@ -5594,7 +5603,8 @@ static R2Usage r2_usage()
     u.capped = r2_capped(u.account_reads, g_app.config.r2_read_cap);
     u.limit_bytes = r2_cap_locked();
     u.other_bytes = r2_others_locked();
-    if (r2_ready() && (!g_r2.usage_asked_us || now - g_r2.usage_asked_us > R2_USAGE_EVERY_US)) {
+    i64 every = r2_usage_every(u.account_reads, g_app.config.r2_read_cap);
+    if (r2_ready() && (!g_r2.usage_asked_us || now - g_r2.usage_asked_us > every)) {
         g_r2.usage_asked_us = now;
         ask = true;
     }
