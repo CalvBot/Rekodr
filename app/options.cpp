@@ -3700,7 +3700,7 @@ static void opt_reads_row()
     ImVec2 a, z;
     opt_bar_frame(&a, &z);
     char got[24], cap[24], t[64];
-    if (known && c.r2_read_cap > 0) {
+    if (known) {
         f32 f = fminf(1.f, (f32)((f64)u.account_reads / c.r2_read_cap));
         u32 col = u.capped ? COL_RED : f > 0.8f ? COL_WARN : COL_BLUE;
         if (f > 0) ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(a.x + fmaxf(dp(3), (z.x - a.x) * f), z.y), col32(col), dp(3));
@@ -3710,8 +3710,7 @@ static void opt_reads_row()
     else {
         r2_fmt_reads(u.account_reads, got, sizeof got);
         r2_fmt_reads(c.r2_read_cap, cap, sizeof cap);
-        if (c.r2_read_cap > 0) snprintf(t, sizeof t, "%s of %s", got, cap);
-        else snprintf(t, sizeof t, "%s, no limit", got);
+        snprintf(t, sizeof t, "%s of %s", got, cap);
     }
     opt_bar_value(z, t, COL_DIM);
     opt_row_end();
@@ -3981,27 +3980,22 @@ static void opt_uploader_rows()
 // The reads limit last saved, so a drag saves once, when it ends
 static i32 g_read_cap_saved = -1;
 
-// The reads limit (r2_read_cap): bucket links pause near it until the month ends. A slider of 1 to 100 million in
-// steps of a million with a tick at R2's free 10 million that a drag snaps to, and a box for the number. Over the
-// free ones the line says what the month costs at the limit.
+// The reads limit (r2_read_cap): bucket links pause near it until the month ends. A slider of 1 to 9 million in
+// steps of a million, all under R2's free 10 million, and a box for the number.
 static void opt_read_cap_row()
 {
     Config &c = g_app.config;
-    static const i32 FREE_M = 10;
-    static const f64 USD_PER_M = 0.36;
+    static const i32 MAX_M = 9;
     i32 m = c.r2_read_cap / 1000000;
-    m = m < 1 ? 1 : m > 100 ? 100 : m;
-    char line[64];
-    if (m <= FREE_M) str_set(line, "Free");
-    else snprintf(line, sizeof line, "%s%.2f a month at the limit", opt_usd(), (m - FREE_M) * USD_PER_M);
+    m = m < 1 ? 1 : m > MAX_M ? MAX_M : m;
     f32 cw = opt_wide_w(), fh = ImGui::GetFrameHeight(), gap = dp(8), box_w = dp(92);
     f32 slider_w = cw - box_w - gap;
-    opt_row_begin("Reads limit", line, cw, dp(52));
+    opt_row_begin("Reads limit", "Free", cw, dp(52));
     f32 x = g_row.x1 - cw, y = opt_row_frame_y();
     i32 was = m;
     f32 v = (f32)m;
     ImGui::SetCursorScreenPos(ImVec2(x, floorf(y + (fh - dp(24)) / 2)));
-    if (lib_slider("##readcap", &v, 1, 100, slider_w, dp(24), (f32)FREE_M)) m = (i32)(v + 0.5f);
+    if (lib_slider("##readcap", &v, 1, MAX_M, slider_w, dp(24))) m = (i32)(v + 0.5f);
     bool slid = ImGui::IsItemDeactivated();
     // The number, in millions, with the M inside the box
     static char typed[16];
@@ -4020,7 +4014,7 @@ static void opt_read_cap_row()
                 COL_DIM, "M", box.x + box_w);
     if (typed_done) {
         i32 t = atoi(typed);
-        if (t >= 1) m = t > 100 ? 100 : t;
+        if (t >= 1) m = t > MAX_M ? MAX_M : t;
     }
     if (m != was) c.r2_read_cap = m * 1000000;
     if ((slid || typed_done) && c.r2_read_cap != g_read_cap_saved) {

@@ -3356,9 +3356,12 @@ static void test_r2()
     live.paused = 1;
     T(!r2_share_live(live));
 
-    // The month's cap: reached at 90%, off at 0, never before the reads are known
-    T(!r2_capped(8999999, 10000000) && r2_capped(9000000, 10000000) && r2_capped(20000000, 10000000));
-    T(!r2_capped(20000000, 0) && !r2_capped(-1, 10000000));
+    // The month's cap: reached at 90%, never before the reads are known; the analytics asked every 10 minutes past
+    // half of it
+    T(!r2_capped(7199999, 8000000) && r2_capped(7200000, 8000000) && r2_capped(20000000, 8000000));
+    T(!r2_capped(-1, 8000000));
+    T(r2_usage_every(-1, 8000000) == R2_USAGE_EVERY_US && r2_usage_every(3999999, 8000000) == R2_USAGE_EVERY_US);
+    T(r2_usage_every(4000000, 8000000) == R2_USAGE_NEAR_US && R2_USAGE_NEAR_US < R2_USAGE_EVERY_US);
 
     // A bucket that can't take a link says why; the link isn't passed to a free host
     T(!r2_refuses(true, false));
@@ -3387,8 +3390,9 @@ static void test_r2()
     T(r2_auto_action(ap, 50, false, day) == 2 && r2_auto_action(ap, 51, false, day) == 0);
     T(r2_auto_action(ap, 0, false, day) == 0);
     T(r2_auto_action(ap, 0, true, day) == 3 && r2_auto_action(ap, 50, true, day) == 3);
-    ap.pause_us = paused_at; // resumed by hand today
-    T(r2_auto_action(ap, 50, true, day) == 0 && r2_auto_action(ap, 50, false, next) == 2);
+    ap.pause_us = paused_at; // resumed by hand today: the rate waits until tomorrow, the cap doesn't
+    T(r2_auto_action(ap, 50, false, day) == 0 && r2_auto_action(ap, 50, true, day) == 3);
+    T(r2_auto_action(ap, 50, false, next) == 2);
     ap.paused = 2; // paused for its rate today: back tomorrow, unless the cap holds it
     T(r2_auto_action(ap, 50, false, day) == 0 && r2_auto_action(ap, 50, false, next) == -1);
     T(r2_auto_action(ap, 50, true, next) == 0);
@@ -4566,6 +4570,15 @@ static void test_share_cancel()
     r = upload(1000);
     T(r.state == R2_FAILED && !strcmp(r.error, "Couldn't read your Cloudflare account's space yet: try again soon"));
     T(net_count("DELETE ") == 0 && net_count("PUT ") == 0);
+    // Near the month's reads: a link the cap paused isn't brought back, by hand or by sharing it again
+    g_r2.usage_us = 1;
+    g_r2.fetched = {};
+    g_r2.fetched.account_reads = 9000000;
+    old_link();
+    g_r2.shares[0].paused = 3;
+    str_set(g_r2.shares[0].hidden, "rekodr/old/hidden.mp4");
+    r2_resume("rekodr/old/clip.mp4");
+    T(!g_r2.shares[0].moving && g_r2.shares[0].paused == 3 && g_net.n == 0);
     g_r2.fetched = keep_fetched;
     g_r2.usage_us = keep_usage;
     g_r2.count = 0;
