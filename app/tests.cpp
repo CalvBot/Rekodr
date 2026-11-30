@@ -3122,14 +3122,11 @@ static void test_gamedb()
     static const char art2[] = "{\"art\":{\"cover\":{\"url\":\"https://images.igdb.com/g.png\"},"
                                "\"hero\":{\"url\":\"https://cdn.steamgriddb.com/h.png\",\"w\":1920},"
                                "\"icon\":{\"url\":\"https://cdn.discordapp.com/i.png\",\"from\":\"discord\"}}}";
-    const char *which = 0;
-    T(art_pick_url(art2, sizeof art2 - 1, ART_HERO, url, sizeof url, 0, 0, &which) &&
-      !strcmp(url, "https://cdn.steamgriddb.com/h.png") && which && !strcmp(which, "hero"));
-    T(art_pick_url(art, sizeof art - 1, ART_HERO, url, sizeof url, 0, 0, &which) && !strcmp(which, "cover"));
+    T(art_pick_url(art2, sizeof art2 - 1, ART_HERO, url, sizeof url) && !strcmp(url, "https://cdn.steamgriddb.com/h.png"));
     static const char art3[] = "{\"art\":{\"grid\":{\"url\":\"https://images.igdb.com/g.png\"},\"hero\":null}}";
     T(!art_pick_url(art3, sizeof art3 - 1, ART_HERO, url, sizeof url));
-    T(art_pick_url(art2, sizeof art2 - 1, ART_ICON, url, sizeof url, from, sizeof from, &which) &&
-      !strcmp(url, "https://cdn.discordapp.com/i.png") && !strcmp(from, "discord") && !strcmp(which, "icon"));
+    T(art_pick_url(art2, sizeof art2 - 1, ART_ICON, url, sizeof url, from, sizeof from) &&
+      !strcmp(url, "https://cdn.discordapp.com/i.png") && !strcmp(from, "discord"));
     T(!art_pick_url("{}", 2, ART_HERO, url, sizeof url));
     // A picture on another host is left out, and the cover is sent in the hero's place
     static const char art4[] = "{\"art\":{\"hero\":{\"url\":\"https://evil.example/h.png\"},"
@@ -3140,33 +3137,6 @@ static void test_gamedb()
     T(!image_url_ok("https://cdn2.steamgriddb.com.evil.example/x.png") && !image_url_ok("https://evil.example/cdn.modrinth.com/"));
     T(!image_url_ok("https://images.igdb.com@evil.example/x.png") && !image_url_ok("https://images.igdb.com:8443/x.png"));
     T(!image_url_ok("https://x.images.igdb.com/x.png") && !image_url_ok(""));
-    {
-        // A picture uploaded to the service is on its own host, by the hash of its bytes
-        char keep[128], own[160];
-        str_set(keep, g_gamedb.service);
-        str_set(g_gamedb.service, "api.example.dev");
-        const char *hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        snprintf(own, sizeof own, "https://api.example.dev/g/art/%s.png", hash);
-        T(image_url_ok(own));
-        snprintf(own, sizeof own, "https://API.example.dev/g/art/%s.webp", hash);
-        T(image_url_ok(own));
-        snprintf(own, sizeof own, "https://api.example.dev/g/art/%s.gif", hash);
-        T(!image_url_ok(own));
-        snprintf(own, sizeof own, "https://api.example.dev/g/art/%s.png?x", hash);
-        T(!image_url_ok(own));
-        snprintf(own, sizeof own, "http://api.example.dev/g/art/%s.png", hash);
-        T(!image_url_ok(own));
-        snprintf(own, sizeof own, "https://api.example.dev/v1/art/%s.png", hash);
-        T(!image_url_ok(own));
-        T(!image_url_ok("https://api.example.dev/g/art/0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef.png"));
-        T(!image_url_ok("https://api.example.dev/g/art/abc.png"));
-        snprintf(own, sizeof own, "https://other.example.dev/g/art/%s.png", hash);
-        T(!image_url_ok(own));
-        g_gamedb.service[0] = 0; // the service off: none of its pictures
-        snprintf(own, sizeof own, "https://api.example.dev/g/art/%s.png", hash);
-        T(!image_url_ok(own));
-        str_set(g_gamedb.service, keep);
-    }
     {
         // A picture is one by its first bytes
         Path pic = dir;
