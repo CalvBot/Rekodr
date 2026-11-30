@@ -1645,8 +1645,24 @@ static void test_java_given_name()
     T(!strcmp(name, "GT New Horizons"));
     audio_display_name(c, "game.exe", name, sizeof name);
     T(!strcmp(name, "The Game"));
-    // a java not told apart yet isn't a game's session, whatever name it was given
+    str_set(c.apps[0].desc.s, "Minecraft (Modded)"); // a loader with many mods that no pack matches
+    audio_display_name(c, "javaw.exe", name, sizeof name);
+    T(!strcmp(name, "Minecraft (Modded)"));
+    // a java not named yet is never shown by its exe's name: Minecraft as a game, else Java
     str_set(c.apps[0].desc.s, "");
+    audio_display_name(c, "javaw.exe", name, sizeof name);
+    T(!strcmp(name, "Minecraft"));
+    c.apps[0].category = CAT_APP;
+    audio_display_name(c, "javaw.exe", name, sizeof name);
+    T(!strcmp(name, "Java"));
+    c.apps[0].category = CAT_GAME;
+    audio_display_name(c, "java.exe", name, sizeof name); // not listed at all
+    T(!strcmp(name, "Java"));
+    // a java's File description is the runtime's, never a game's name
+    char desc[128] = "x";
+    exe_description("C:\\Program Files\\Java\\bin\\javaw.exe", desc, sizeof desc);
+    T(!desc[0]);
+    // a java not told apart yet isn't a game's session, whatever name it was given
     T(!sessions_game_ok("javaw.exe"));
     // the open session of a vanilla run is Minecraft once the service says so
     Sessions &ss = g_app.sessions;

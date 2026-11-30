@@ -971,8 +971,6 @@ static const JavaGame g_java_games[] = {
     {"Wurm Online", 1179680, "/wurm online/", "wurmlauncher64.exe|wurmlauncher.exe", ""},
 };
 
-static bool is_java_exe(const char *exe) { return !_stricmp(exe, "java.exe") || !_stricmp(exe, "javaw.exe"); }
-
 // The game a shared exe (java) was named as, kept while its name is taken away: by a look that couldn't tell it
 // apart (seen before its window is up), or by the exe running from another folder (another game's Java). The next
 // name it gets is compared with this one, so another game ends the open session rather than renaming it.
@@ -1380,8 +1378,9 @@ static void gamedb_clip_game(const LibItem &it, const char *from, const char *to
 // looked up there; Discord's list names it while it is asked, and when the service can't be. An exe several games
 // share is told apart by its command line: by the strings the service asks about, or by Discord's entries (else its
 // window naming a game in the list). A java that is one of the Java games (java_game), or whose window is a game's
-// name (java_titled_game), is that game, without asking. One neither knows goes by its exe's name until it is named
-// by hand. Main thread. True if something about it changed.
+// name (java_titled_game), is that game, without asking. A java running a Minecraft client (mc_clues) that nothing
+// names more closely is Minecraft. One neither knows goes by its exe's name until it is named by hand. Main thread.
+// True if something about it changed.
 static bool gamedb_name_app(AppInfo *a)
 {
     GameInfo g;
@@ -1389,7 +1388,7 @@ static bool gamedb_name_app(AppInfo *a)
     static char cmd[32768];
     char title[256];
     cmd[0] = title[0] = 0;
-    bool java = false;
+    bool java = false, mc_run = false;
     if (!known && is_java_exe(a->exe.s)) {
         char image[MAX_PATH * 2], parent[MAX_PATH];
         facts = process_facts(a->exe.s, cmd, sizeof cmd, title, sizeof title, image, sizeof image, parent, sizeof parent);
@@ -1403,6 +1402,11 @@ static bool gamedb_name_app(AppInfo *a)
             known = java = true;
         } else if (facts && java_titled_game(cmd, title, &g)) {
             known = java = true;
+        } else if (facts) {
+            static char mc[12288];
+            char cwd[MAX_PATH * 2] = "";
+            process_cwd(a->exe.s, cwd, sizeof cwd);
+            mc_run = mc_clues(cmd, cwd, mc, sizeof mc);
         }
     }
     if (!known && shared) {
@@ -1454,6 +1458,11 @@ static bool gamedb_name_app(AppInfo *a)
             known = true;
             minecraft = !strcmp(ans.how, "mc") || !strcmp(ans.how, "mc_pack");
         }
+    }
+    if (!known && mc_run && !software) {
+        g = {};
+        str_set(g.name, "Minecraft");
+        known = minecraft = true;
     }
     // An exe several games share (java among them) that was named as one game and is now something else is
     // another program: its open session ends rather than taking the new name. It was a game when its description

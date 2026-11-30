@@ -118,9 +118,11 @@ static AudioTrack audio_track(const Config &c, AudioKind kind, const char *exe, 
 // every modpack), so each run is named by what was found out about it (its description), never by the exe's name.
 static const char *app_given_name(const AppInfo &a) { return is_java_exe(a.exe.s) ? "" : a.name.s; }
 
-// "Overwatch" for overwatch.exe, unless the app has a name in the settings.
+// "Overwatch" for overwatch.exe, unless the app has a name in the settings. A java is never shown by its exe's name:
+// one not named yet is Minecraft when it is sorted as a game (the Java game players run most), else Java.
 static void audio_display_name(const Config &c, const char *exe, char *out, i32 cap)
 {
+    bool java_game = false;
     for (i32 i = 0; i < c.app_count; i++) {
         // A name given in Options, else the exe's File description, else the exe name
         const AppInfo &a = c.apps[i];
@@ -130,6 +132,11 @@ static void audio_display_name(const Config &c, const char *exe, char *out, i32 
             snprintf(out, cap, "%s", given[0] ? given : a.desc.s);
             return;
         }
+        java_game = app_category(c, a) == CAT_GAME;
+    }
+    if (is_java_exe(exe)) {
+        snprintf(out, cap, "%s", java_game ? "Minecraft" : "Java");
+        return;
     }
     snprintf(out, cap, "%s", exe);
     size_t n = strlen(out);
