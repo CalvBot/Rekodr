@@ -1568,7 +1568,7 @@ struct R2Progress {
 
 // Tests stand in for the network here: while set, every request to the bucket and to the hosts goes to it instead.
 // `where` is the key (the bucket) or the address (a host).
-static u32 (*r2_net_fake)(const char *method, const char *where, const char *query, R2Progress *prog, char *resp,
+static u32 (*r2_net_fake)(const char *method, const char *where, const char *query, const char *cond, R2Progress *prog, char *resp,
                           i32 cap, char *etag, i32 etag_cap);
 
 // Whether job `job` was cancelled (r2_cancel). Any thread.
@@ -1601,11 +1601,11 @@ static bool r2_writes_object(const char *method, const char *query)
 
 static u32 r2_send(const R2Conf &c, const char *method, const char *key, const char *query, const R2Body &body,
                    const char *content_type, char *resp, i32 resp_cap, char *etag = 0, i32 etag_cap = 0,
-                   R2Progress *prog = 0, const char *copy_from = 0)
+                   R2Progress *prog = 0, const char *copy_from = 0, const char *cond = 0)
 {
     if (resp_cap) resp[0] = 0;
     if (etag_cap) etag[0] = 0;
-    if (r2_net_fake) return r2_net_fake(method, key, query, prog, resp, resp_cap, etag, etag_cap);
+    if (r2_net_fake) return r2_net_fake(method, key, query, cond, prog, resp, resp_cap, etag, etag_cap);
     char host[128], uri[256], date[20], auth[512], hdrs[1024];
     snprintf(host, sizeof host, "%s.r2.cloudflarestorage.com", c.account);
     snprintf(uri, sizeof uri, "/%s/%s", c.bucket, key);
@@ -1628,10 +1628,10 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
     sigv4_auth(method, uri, query, h, nh, "UNSIGNED-PAYLOAD", c.access, c.secret, date, "auto", "s3", auth,
                sizeof auth);
     snprintf(hdrs, sizeof hdrs,
-             "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\nx-amz-date: %s\r\nAuthorization: %s%s%s%s%s%s", date, auth,
+             "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\nx-amz-date: %s\r\nAuthorization: %s%s%s%s%s%s%s%s", date, auth,
              content_type ? "\r\nContent-Type: " : "", content_type ? content_type : "",
              copy_from ? "\r\nx-amz-copy-source: " : "", source,
-             standard ? "\r\nx-amz-storage-class: STANDARD" : "");
+             standard ? "\r\nx-amz-storage-class: STANDARD" : "", cond ? "\r\n" : "", cond ? cond : "");
 
     wchar_t whost[128], wmethod[16], wpath[1024], whdrs[1024];
     char path[1024];
@@ -1923,6 +1923,99 @@ static void r2_download_type(const char *name, char *out, i32 cap)
     else snprintf(out, cap, "video/mp4\r\nContent-Disposition: attachment; filename=\"%s.mp4\"", n ? safe : "clip");
 }
 
+// One uploader per bucket, across PCs: R2 has no storage quota, so two Rekodrs on one account each counting the
+// same room could together pass the cap. An uploader holds R2_LOCK_KEY, made with If-None-Match: * (only when it
+// isn't there) and holding "rekodr <owner> <until>" (unix seconds). The lease runs R2_LEASE_S and is renewed with
+// If-Match on its ETag before each request that sends a file (r2_lock_keep); one that can't be renewed stops the
+// upload, its parts aborted. A lock left by a Rekodr that stopped is taken over with If-Match on its ETag once
+// R2_LEASE_SKEW_S past its end (PC clocks differ a little), so two can't both take it.
+#define R2_LOCK_KEY ".rekodr-lock"
+static const i64 R2_LEASE_S = 15 * 60, R2_LEASE_SKEW_S = 120;
+static i64 g_r2_renew_s = 60;        // a lease renews when older than this
+static u32 g_r2_lock_wait_ms = 30000; // between tries while another uploader holds it
+static const i32 R2_LOCK_TRIES = 20;
+struct R2Lock {
+    char etag[128];
+    i64  renewed_s; // when the lease last began (this PC's unix seconds)
+    bool held;
+};
+static R2Lock *g_r2_held; // the worker thread's lock while it uploads, 0 otherwise
+
+// Writes the lock with `cond`; true when it's ours (its new ETag kept).
+static bool r2_lock_put(const R2Conf &c, R2Lock *l, const char *cond, i64 now_s)
+{
+    static char owner[24];
+    if (!owner[0]) snprintf(owner, sizeof owner, "%08lx%08llx", GetCurrentProcessId(), (u64)now_us() & 0xffffffff);
+    char body[96], resp[1024], tag[128];
+    i32 len = snprintf(body, sizeof body, "rekodr %s %lld\n", owner, now_s + R2_LEASE_S);
+    u32 s = r2_send(c, "PUT", R2_LOCK_KEY, "", R2Body{body, 0, 0, len}, "text/plain", resp, sizeof resp, tag,
+                    sizeof tag, 0, 0, cond);
+    if (!r2_ok(s) || !tag[0]) {
+        if (s != 412) log_line("r2: couldn't write the bucket's upload lock (%u)", s);
+        return false;
+    }
+    str_set(l->etag, tag);
+    l->renewed_s = now_s;
+    l->held = true;
+    return true;
+}
+
+// One try at the lock: free, or left past its lease. 1 taken, 0 held by another uploader, -1 the bucket didn't
+// answer.
+static i32 r2_lock_try(const R2Conf &c, R2Lock *l, i64 now_s)
+{
+    if (r2_lock_put(c, l, "If-None-Match: *", now_s)) return 1;
+    char other[256], tag[128], cond[160];
+    u32 s = r2_send(c, "GET", R2_LOCK_KEY, "", R2Body{}, 0, other, sizeof other, tag, sizeof tag);
+    if (s == 404) return 0; // let go in between: the next try takes it
+    if (!r2_ok(s) || !tag[0]) return -1;
+    long long until = 0;
+    if (sscanf(other, "rekodr %*s %lld", &until) == 1 && now_s <= until + R2_LEASE_SKEW_S) return 0;
+    snprintf(cond, sizeof cond, "If-Match: %s", tag);
+    if (!r2_lock_put(c, l, cond, now_s)) return 0;
+    log_line("r2: took over an upload lock left at %s", other);
+    return 1;
+}
+
+// Waits for the lock while another uploader holds it; 0 once taken, else why not.
+static const char *r2_lock_take(const R2Conf &c, R2Lock *l, u32 job)
+{
+    for (i32 n = 0; n < R2_LOCK_TRIES; n++) {
+        i32 got = r2_lock_try(c, l, now_us() / 1000000);
+        if (got > 0) return 0;
+        if (got < 0) return "Couldn't reach the bucket: try again";
+        for (u32 waited = 0; waited < g_r2_lock_wait_ms && !g_r2.stop && !r2_cancelled(job); waited += 250) Sleep(250);
+        if (g_r2.stop || r2_cancelled(job)) return "Cancelled";
+    }
+    return "Another Rekodr is sharing to this bucket: try again in a few minutes";
+}
+
+// Keeps the held lock's lease going before a file is sent; false once it's lost (taken over or unreachable).
+static bool r2_lock_keep(const R2Conf &c)
+{
+    R2Lock *l = g_r2_held;
+    if (!l) return true;
+    if (!l->held) return false;
+    i64 now_s = now_us() / 1000000;
+    if (now_s - l->renewed_s < g_r2_renew_s) return true;
+    char cond[160];
+    snprintf(cond, sizeof cond, "If-Match: %s", l->etag);
+    if (r2_lock_put(c, l, cond, now_s)) return true;
+    l->held = false;
+    log_line("r2: lost the bucket's upload lock: the upload stops");
+    return false;
+}
+
+// Lets the lock go, unless its lease already ran out (another uploader may hold it now).
+static void r2_lock_release(const R2Conf &c, R2Lock *l)
+{
+    if (!l->held || now_us() / 1000000 - l->renewed_s >= R2_LEASE_S) return;
+    char resp[512];
+    u32 s = r2_send(c, "DELETE", R2_LOCK_KEY, "", R2Body{}, 0, resp, sizeof resp);
+    if (!r2_ok(s) && s != 404) log_line("r2: couldn't let go of the bucket's upload lock (%u): it ends with its lease", s);
+    l->held = false;
+}
+
 // Uploads `file` as `key`; `download` ("" = none) makes it a download (r2_download_type).
 static bool r2_put_file(const R2Conf &c, const char *key, const Path &file, u32 job, char *err, i32 cap,
                         i64 sent = 0, i64 still = 0, const char *download = "")
@@ -1940,6 +2033,11 @@ static bool r2_put_file(const R2Conf &c, const char *key, const Path &file, u32 
     R2Progress prog = {job, sent, sent + size.QuadPart + still > 0 ? sent + size.QuadPart + still : 1};
     static thread_local char resp[8192];
     bool ok = false;
+    if (size.QuadPart <= R2_SINGLE_MAX && !r2_lock_keep(c)) {
+        snprintf(err, cap, "Another Rekodr took over the bucket: try again");
+        CloseHandle(f);
+        return false;
+    }
     if (size.QuadPart <= R2_SINGLE_MAX) {
         u32 status = 0;
         for (i32 attempt = 0;; attempt++) {
@@ -1969,6 +2067,11 @@ static bool r2_put_file(const R2Conf &c, const char *key, const Path &file, u32 
         ok = true;
         for (i32 p = 1; p <= parts && ok; p++) {
             if (r2_cancelled(job)) {
+                ok = false;
+                break;
+            }
+            if (!r2_lock_keep(c)) {
+                snprintf(err, cap, "Another Rekodr took over the bucket: try again");
                 ok = false;
                 break;
             }
@@ -2236,6 +2339,7 @@ static bool r2_put_bytes(const R2Conf &c, const char *key, const char *data, i64
 {
     char resp[2048];
     u32 status = 0;
+    if (!r2_lock_keep(c)) return false;
     for (i32 attempt = 0;; attempt++) {
         status = r2_send(c, "PUT", key, "", R2Body{data, 0, 0, len}, type, resp, sizeof resp);
         if (r2_ok(status) || !r2_retry_wait(0, attempt, key, status)) break;
@@ -2611,8 +2715,8 @@ static bool r2_remove_planned(const R2Conf &c, const i32 *plan, i32 n, const cha
     return all;
 }
 
-// The upload step of a job, then the cleanup.
-static void r2_run_upload(const R2Task &t)
+// The upload step of a job, then the cleanup, while holding the bucket's upload lock.
+static void r2_upload_held(const R2Task &t)
 {
     u32 job = 0;
     R2Work w = {};
@@ -2780,6 +2884,26 @@ static void r2_run_upload(const R2Task &t)
         return;
     }
     if (n > 0) r2_remove_planned(t.conf, plan, n);
+}
+
+// An upload: the bucket's lock first (R2_LOCK_KEY), so no other Rekodr counts the same room, then the upload.
+static void r2_run_upload(const R2Task &t)
+{
+    AcquireSRWLockShared(&g_r2.lock);
+    u32 job = g_r2.jobs[t.slot].id;
+    ReleaseSRWLockShared(&g_r2.lock);
+    static R2Lock l;
+    l = {};
+    if (const char *no = r2_lock_take(t.conf, &l, job)) {
+        DeleteFileW(t.file.s);
+        if (t.social.s[0]) DeleteFileW(t.social.s);
+        r2_job_end(job, false, "", no);
+        return;
+    }
+    g_r2_held = &l;
+    r2_upload_held(t);
+    g_r2_held = 0;
+    r2_lock_release(t.conf, &l);
 }
 
 // Expired links go from the bucket. Then the oldest unpinned links go until the bucket, at its real size, fits
@@ -3120,7 +3244,7 @@ struct UpRequest {
 static u32 up_send(const UpRequest &q, HANDLE f, i64 size, R2Progress *prog, char *resp, i32 cap)
 {
     resp[0] = 0;
-    if (r2_net_fake) return r2_net_fake(q.method, q.url, "", prog, resp, cap, 0, 0);
+    if (r2_net_fake) return r2_net_fake(q.method, q.url, "", 0, prog, resp, cap, 0, 0);
     wchar_t wurl[1024], host[256], path[1024];
     utf8_to_wide(q.url, wurl, COUNT(wurl));
     URL_COMPONENTS uc = {sizeof uc};
@@ -3203,7 +3327,7 @@ static u32 up_send(const UpRequest &q, HANDLE f, i64 size, R2Progress *prog, cha
 static bool up_get(const char *url)
 {
     char resp[1024];
-    if (r2_net_fake) return r2_ok(r2_net_fake("GET", url, "", 0, resp, sizeof resp, 0, 0));
+    if (r2_net_fake) return r2_ok(r2_net_fake("GET", url, "", 0, 0, resp, sizeof resp, 0, 0));
     wchar_t wurl[1024], host[256], path[1024], extra[1024] = L"";
     utf8_to_wide(url, wurl, COUNT(wurl));
     URL_COMPONENTS uc = {sizeof uc};
