@@ -972,9 +972,13 @@ static bool install_is_setup_exe()
 }
 
 // For main: runs "install" and "uninstall" (and the setup exe with no command). True if it was one of them, and
-// `*code` is then the exit code.
+// `*code` is then the exit code. Packaged, both are Windows' and are refused.
 static bool install_command(const char *command, const wchar_t *msg_class, ULONG_PTR copydata_command, i32 *code)
 {
+    if (app_packaged() && (!strcmp(command, "install") || !strcmp(command, "uninstall"))) {
+        *code = 1;
+        return true;
+    }
     bool setup = !command[0] && install_is_setup_exe();
     if (setup || !strcmp(command, "install") || !strcmp(command, "uninstall")) {
         static Paths log_paths; // for the log

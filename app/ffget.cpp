@@ -174,6 +174,7 @@ static DWORD WINAPI ffget_check_thread(void *arg)
 // command, Download, Retry): downloads unless a download is on its way or done.
 static void ffget_start(bool force = false)
 {
+    if (app_packaged()) return; // the package brings its own
     if (g_ffget.checking) {
         if (force) g_ffget.queued = true;
         return;

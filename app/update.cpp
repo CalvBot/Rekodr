@@ -322,9 +322,10 @@ static DWORD WINAPI update_thread(void *)
     return 0;
 }
 
-// From main at start, and when "Update by itself" is turned on
+// From main at start, and when "Update by itself" is turned on. Never packaged: Windows updates a package.
 static void update_start()
 {
+    if (app_packaged()) return;
     if (g_update.thread) {
         if (!g_update.stop || WaitForSingleObject(g_update.thread, 0) != WAIT_OBJECT_0) return; // running, or still stopping
         CloseHandle(g_update.thread);
@@ -454,6 +455,10 @@ static bool update_rollback()
 static bool update_command(const char *command, i32 *code)
 {
     if (!starts_with(command, "update-check")) return false;
+    if (app_packaged()) {
+        *code = 1; // Windows updates a package
+        return true;
+    }
     paths_init(&g_app.paths);
     bool ok = update_check_once();
     if (ok && strstr(command, "apply")) ok = update_apply(!is_test_copy());

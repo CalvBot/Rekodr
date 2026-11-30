@@ -1828,6 +1828,14 @@ static void test_news()
     T(news_parse(notes, (i32)strlen(notes), "", l, 2) == 2);
 }
 
+// Not packaged (tests.exe is a plain exe): the startup task can't be asked, and that is told without a wait
+static void test_package()
+{
+    T(!app_packaged());
+    u64 t0 = GetTickCount64();
+    T(pkg_startup() == PKG_STARTUP_UNKNOWN && GetTickCount64() - t0 < 9000);
+}
+
 // The quality warning: what's too much for the encoder, the monitor or the disk, and what keeps up
 // The frozen check's picture watch: a first sample is no change, a repeated one neither, a new one is
 static void test_screen_watch()
@@ -8419,6 +8427,7 @@ int main()
     test_settings_round_trip();
     test_watch_scan();
     test_news();
+    test_package();
     test_screen_watch();
     test_quality();
     test_pieces();
