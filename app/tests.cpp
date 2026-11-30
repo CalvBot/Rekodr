@@ -3364,9 +3364,16 @@ static void test_r2()
     T(r2_usage_every(4000000, 8000000) == R2_USAGE_NEAR_US && R2_USAGE_NEAR_US < R2_USAGE_EVERY_US);
 
     // A bucket that can't take a link says why; the link isn't passed to a free host
-    T(!r2_refuses(true, false));
-    T(r2_refuses(false, false) && strstr(r2_refuses(false, false), "keys"));
-    T(r2_refuses(true, true) && strstr(r2_refuses(true, true), "until the 1st"));
+    T(!r2_refuses(true, false, true));
+    T(r2_refuses(false, false, true) && strstr(r2_refuses(false, false, true), "keys"));
+    T(r2_refuses(true, true, true) && strstr(r2_refuses(true, true, true), "until the 1st"));
+    T(r2_refuses(true, false, false) && strstr(r2_refuses(true, false, false), "read your Cloudflare usage"));
+    // The month's reads are known for 3 hours after they're read, never before the first read
+    {
+        i64 now = 1795000000000000;
+        T(!r2_usage_fresh(0, now) && r2_usage_fresh(now - 3600000000ll, now));
+        T(r2_usage_fresh(now - R2_USAGE_STALE_US, now) && !r2_usage_fresh(now - R2_USAGE_STALE_US - 1, now));
+    }
 
     // The bucket's custom domains: only those enabled, owned and with a certificate
     {
@@ -4576,7 +4583,7 @@ static void test_share_cancel()
     T(r.state == R2_FAILED && !strcmp(r.error, "Couldn't read your Cloudflare account's space yet: try again soon"));
     T(net_count("DELETE ") == 0 && net_count("PUT ") == 0);
     // Near the month's reads: a link the cap paused isn't brought back, by hand or by sharing it again
-    g_r2.usage_us = 1;
+    g_r2.usage_us = now_us();
     g_r2.fetched = {};
     g_r2.fetched.account_reads = 9000000;
     old_link();
