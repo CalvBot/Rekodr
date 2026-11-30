@@ -1,8 +1,8 @@
 # Writes dist\rekodr-<version>.msix, the Store package: the built exe, the pinned ffmpeg build (the one ffget.cpp
 # fetches, checked against its sha256) in ffmpeg\, the logos drawn from assets\icons\rekodr.png, and
-# store\AppxManifest.xml with its $...$ values filled. -Publisher is Partner Center's "CN=..." line, or a test
-# cert's subject. The Store signs the package; -Cert signs it with a .pfx for sideloading in a test VM.
-param([Parameter(Mandatory)] [string]$Publisher, [string]$Build = "$PSScriptRoot\build",
+# store\AppxManifest.xml with its version filled. The Store signs the package; -Cert signs it with a .pfx for
+# sideloading in a test VM, which needs the manifest's Publisher as its subject.
+param([string]$Build = "$PSScriptRoot\build",
       [string]$Dist = "$PSScriptRoot\..\dist", [string]$Cert = "", [string]$CertPassword = "")
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
@@ -43,8 +43,7 @@ try {
         }
     } finally { $src.Dispose() }
 
-    $manifest = (Get-Content "$PSScriptRoot\store\AppxManifest.xml" -Raw).
-        Replace('$PUBLISHER$', [Security.SecurityElement]::Escape($Publisher)).Replace('$VERSION$', "$version.0")
+    $manifest = (Get-Content "$PSScriptRoot\store\AppxManifest.xml" -Raw).Replace('$VERSION$', "$version.0")
     [IO.File]::WriteAllText("$layout\AppxManifest.xml", $manifest)
 
     New-Item -ItemType Directory -Force $Dist | Out-Null

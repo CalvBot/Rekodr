@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Rekodr's Store package, reserved in Partner Center as Rekodr.Rekodr. package.ps1 fills $PUBLISHER$ (Partner
-     Center's CN=... line) and $VERSION$ (from version.h). runFullTrust: a desktop recorder. unvirtualizedResources
+<!-- Rekodr's Store package, with the identity Partner Center reserved. package.ps1 fills $VERSION$ (from
+     version.h). runFullTrust: a desktop recorder. unvirtualizedResources
      with write virtualization off: clips, settings and logs are real files other apps open. The startup task is
      Start with Windows (package.cpp); main.cpp turns it on at the first start. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -10,10 +10,11 @@
          xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap uap3 desktop desktop6 rescap">
-  <Identity Name="Rekodr.Rekodr" Publisher="$PUBLISHER$" Version="$VERSION$" ProcessorArchitecture="x64" />
+  <Identity Name="Rekodr.Rekodr" Publisher="CN=6087BD98-7789-49CA-82E4-A792FB9DC42A" Version="$VERSION$"
+            ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Rekodr</DisplayName>
-    <PublisherDisplayName>Rekodr</PublisherDisplayName>
+    <PublisherDisplayName>CalvBot</PublisherDisplayName>
     <Logo>images\StoreLogo.png</Logo>
     <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
   </Properties>
