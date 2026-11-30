@@ -1619,6 +1619,48 @@ static void test_audio_fail_once()
     T(audio_fail_new(&last, 0x80070490u));
 }
 
+// A name given to javaw.exe in Options names no game: each run is what was found out about it (vanilla is Minecraft,
+// a modpack is the modpack), while any other exe's given name stands.
+static void test_java_given_name()
+{
+    static Config keep;
+    keep = g_app.config;
+    Config &c = g_app.config;
+    c.app_count = 2;
+    c.apps[0] = {};
+    str_set(c.apps[0].exe.s, "javaw.exe");
+    str_set(c.apps[0].name.s, "GregTech New Horizons");
+    c.apps[0].category = CAT_GAME;
+    c.apps[0].session_mode = SESSION_ASK;
+    c.apps[1] = {};
+    str_set(c.apps[1].exe.s, "game.exe");
+    str_set(c.apps[1].name.s, "The Game");
+    str_set(c.apps[1].desc.s, "Game Launcher");
+    char name[128];
+    str_set(c.apps[0].desc.s, "Minecraft");
+    audio_display_name(c, "javaw.exe", name, sizeof name);
+    T(!strcmp(name, "Minecraft"));
+    str_set(c.apps[0].desc.s, "GT New Horizons");
+    audio_display_name(c, "javaw.exe", name, sizeof name);
+    T(!strcmp(name, "GT New Horizons"));
+    audio_display_name(c, "game.exe", name, sizeof name);
+    T(!strcmp(name, "The Game"));
+    // a java not told apart yet isn't a game's session, whatever name it was given
+    str_set(c.apps[0].desc.s, "");
+    T(!sessions_game_ok("javaw.exe"));
+    // the open session of a vanilla run is Minecraft once the service says so
+    Sessions &ss = g_app.sessions;
+    ss = {};
+    ss.loaded = true;
+    i64 t = 1000000000000ll;
+    Session *s = session_new("javaw.exe", "Javaw", t, t + 60000000ll);
+    str_set(c.apps[0].desc.s, "Minecraft");
+    sessions_game_renamed("javaw.exe", false);
+    T(s->state == SES_OPEN && !strcmp(s->name, "Minecraft"));
+    ss = {};
+    g_app.config = keep;
+}
+
 // A java named as one game and then as another ends the first game's session instead of renaming it; a name found
 // out later for the same game (a modpack's) is taken by the open session.
 static void test_sessions_other_game()
@@ -8419,6 +8461,7 @@ int main()
     test_mic_eq_ffmpeg();
     test_mic_test();
     test_sessions_seen();
+    test_java_given_name();
     test_sessions_other_game();
     test_audio_fail_once();
     test_log_queue();
