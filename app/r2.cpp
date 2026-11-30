@@ -133,8 +133,8 @@ struct R2Fetched {
 // requests, each with a free amount a month
 static const f64 R2_FREE_GB = 10, R2_PRICE_GB = 0.015;
 static const f64 R2_FREE_A = 1e6, R2_PRICE_A = 4.50, R2_FREE_B = 1e7, R2_PRICE_B = 0.36;
-static const i64 R2_USAGE_EVERY_US = 3600ll * 1000000; // how often the analytics are asked
-static const i64 R2_USAGE_STALE_US = 3 * R2_USAGE_EVERY_US; // analytics older than this are as good as none
+static const i64 R2_USAGE_EVERY_US = 900ll * 1000000;   // how often the analytics are asked
+static const i64 R2_USAGE_STALE_US = 3ll * 3600 * 1000000; // analytics older than this are as good as none
 
 // Whether the analytics read at `usage_us` (0 = never) still say how the month's reads stand at `now`.
 static bool r2_usage_fresh(i64 usage_us, i64 now) { return usage_us && now - usage_us <= R2_USAGE_STALE_US; }
@@ -220,6 +220,7 @@ static struct {
     R2Fetched fetched;
     i64      usage_us;   // when `fetched` came, 0 = never
     i64      usage_asked_us;
+    f64      read_rate;  // the account's reads a second between the last two analytics reads, 0 unknown
     i64      billing_us; // when Billable Usage was last read, 0 = never
     bool     charged;    // it showed an R2 charge
     R2Domains domains;
@@ -327,13 +328,24 @@ static i64 r2_day(i64 us)
 
 // Whether the account's reads this month are near `cap` (r2_read_cap, at most 9 of R2's free 10 million). R2's
 // free reads are counted per account and per UTC month. Links pause at 90% of the cap: Cloudflare's analytics trail
-// by some minutes and are read every R2_USAGE_NEAR_US past half the cap, and a busy link keeps being read in between.
+// by some minutes, and a busy link keeps being read until the next read of them (r2_usage_every).
 static bool r2_capped(i64 reads, i64 cap) { return reads >= 0 && reads >= cap - cap / 10; }
 
 // How often the analytics are asked: every R2_USAGE_EVERY_US, every R2_USAGE_NEAR_US once the month's reads are past
-// half of `cap`, so a link going viral is paused before the free reads run out.
-static const i64 R2_USAGE_NEAR_US = 600ll * 1000000;
-static i64 r2_usage_every(i64 reads, i64 cap) { return reads >= 0 && reads >= cap / 2 ? R2_USAGE_NEAR_US : R2_USAGE_EVERY_US; }
+// half of `cap`, and sooner while they climb fast: at a third of the time the last `rate` (reads a second) takes to
+// reach the pause line, never more often than R2_USAGE_MIN_US. With analytics 15 minutes behind, a link read 2500
+// times a second is paused before the account's free 10 million at the default cap (tests.cpp's viral link).
+static const i64 R2_USAGE_NEAR_US = 120ll * 1000000;
+static const i64 R2_USAGE_MIN_US = 60ll * 1000000;
+static i64 r2_usage_every(i64 reads, i64 cap, f64 rate)
+{
+    i64 every = reads >= 0 && reads >= cap / 2 ? R2_USAGE_NEAR_US : R2_USAGE_EVERY_US;
+    if (reads >= 0 && rate > 0) {
+        f64 soon = (f64)(cap - cap / 10 - reads) / rate * 1e6 / 3;
+        if (soon < (f64)every) every = soon < (f64)R2_USAGE_MIN_US ? R2_USAGE_MIN_US : (i64)soon;
+    }
+    return every;
+}
 
 // What the automatic pause does to a share: 0 nothing, -1 resume, 2 pause for its reads in the last 24 hours past
 // `rate` (0 = no limit), 3 pause while the account is `capped`. A link paused for its rate comes back the next day,
@@ -4484,8 +4496,11 @@ static void r2_run_usage(const R2Task &t)
         AcquireSRWLockExclusive(&g_r2.lock);
         if (f.account_writes >= R2_FREE_A / 2 && g_r2.fetched.account_writes < R2_FREE_A / 2)
             log_line("r2: the account has made %lld of its free 1M writes (Class A) this month", f.account_writes);
+        i64 was = g_r2.fetched.account_reads, then = g_r2.usage_us, now = now_us();
+        g_r2.read_rate = then && was >= 0 && f.account_reads >= was && now > then
+                             ? (f64)(f.account_reads - was) / ((f64)(now - then) / 1e6) : 0;
         g_r2.fetched = f;
-        g_r2.usage_us = now_us();
+        g_r2.usage_us = now;
         r2_load_locked();
         for (i32 i = 0; i < g_r2.count; i++) {
             R2Share &sh = g_r2.shares[i];
@@ -5908,7 +5923,7 @@ static R2Usage r2_usage()
     u.charged = g_r2.charged;
     u.limit_bytes = r2_cap_locked();
     u.other_bytes = r2_others_locked();
-    i64 every = r2_usage_every(u.account_reads, g_app.config.r2_read_cap);
+    i64 every = r2_usage_every(u.account_reads, g_app.config.r2_read_cap, g_r2.read_rate);
     if (r2_ready() && (!g_r2.usage_asked_us || now - g_r2.usage_asked_us > every)) {
         g_r2.usage_asked_us = now;
         ask = true;
