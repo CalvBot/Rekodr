@@ -1,7 +1,6 @@
-// Rekodr installed as an MSIX package (the Microsoft Store's copy). The package installs, updates and uninstalls it,
-// brings its own ffmpeg (<exe folder>\ffmpeg, as ffget.cpp unpacks it) and starts it at sign-in through its startup
-// task (PKG_STARTUP_TASK, declared in the package manifest), so a packaged run has no updater, installer, ffmpeg
-// download or Run key. A test copy (REKODR_HOME) with REKODR_PACKAGED=1 acts packaged, but leaves the startup task
+// Rekodr installed as an MSIX package (the Microsoft Store's copy). The package installs, updates and uninstalls it
+// and starts it at sign-in through its startup task (PKG_STARTUP_TASK, declared in the package manifest), so a
+// packaged run has no updater, installer or Run key. FFmpeg is the same in-app download as everywhere else. A test copy (REKODR_HOME) with REKODR_PACKAGED=1 acts packaged, but leaves the startup task
 // alone as it leaves the Run key.
 
 // Whether this run is packaged

@@ -242,17 +242,10 @@ static i32 proc_run(const wchar_t *exe, const wchar_t *args, u32 timeout_ms, cha
 // ffmpeg
 
 // Where Rekodr keeps the ffmpeg it fetches for itself (ffget.cpp): local_dir\ffmpeg. Worked out from the
-// environment, as paths_init does, so worker threads can call it without the app's paths. Packaged, it is the
-// package's own copy, <exe folder>\ffmpeg, laid out the same.
+// environment, as paths_init does, so worker threads can call it without the app's paths.
 static Path ffget_dir()
 {
     Path p = {};
-    if (app_packaged()) {
-        GetModuleFileNameW(0, p.s, MAX_PATH);
-        wchar_t *slash = wcsrchr(p.s, L'\\');
-        if (slash) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - p.s), L"ffmpeg");
-        return p;
-    }
     wchar_t home[MAX_PATH] = {};
     if (GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) && home[0]) {
         swprintf(p.s, MAX_PATH, L"%s\\local\\ffmpeg", home);
@@ -280,8 +273,8 @@ static Path ffmpeg_winget()
     return p;
 }
 
-// Finds ffmpeg.exe: the configured path, then PATH, then winget's links folder, then the one Rekodr fetched. Packaged,
-// the package's copy comes straight after the configured path. ffprobe is expected next to it.
+// Finds ffmpeg.exe: the configured path, then PATH, then winget's links folder, then the one Rekodr fetched.
+// ffprobe is expected next to it.
 static bool ffmpeg_find(const Path &configured, Path *out)
 {
     *out = {};
@@ -291,8 +284,6 @@ static bool ffmpeg_find(const Path &configured, Path *out)
         *out = configured;
         return true;
     }
-    *out = ffget_exe();
-    if (app_packaged() && GetFileAttributesW(out->s) != INVALID_FILE_ATTRIBUTES) return true;
     if (SearchPathW(0, L"ffmpeg.exe", 0, MAX_PATH, out->s, 0)) return true;
     *out = ffmpeg_winget();
     if (out->s[0] && GetFileAttributesW(out->s) != INVALID_FILE_ATTRIBUTES) return true;
