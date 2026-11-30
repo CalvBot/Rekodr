@@ -1,17 +1,15 @@
 What's new in each version, built into the exe and shown by ui.cpp news_window.
 Newest version first: a "# <version>" line, then one line per change. ASCII only.
+Only new features and bug fixes, in short broad lines; small touches don't go in.
 Lines above the first version line are not shown.
 
 # 0.3.0
-Installs in its own window, for your Windows account only
-Uninstall asks what to keep: settings, footage, the replay buffer
-Setup asks where footage goes, and the replay buffer follows that drive
-No click or drift in a clip's sound every 10 seconds
-Games are named by the Rekodr service, and any app can be picked as a game
-A game's new emoji shows on its clip links already shared
-EA, Ubisoft, GOG and Epic's windows count as launchers, not games
-Discord, GitHub and Ko-fi links beside Help
-Starts without a pause of several seconds on a new PC
+A new installer: installs for your Windows account only, and uninstall asks what to keep
+Choose where footage is saved during setup
+Games are recognised by the Rekodr service, and any app can be marked as a game
+Fixed a click in clip audio every 10 seconds
+Fixed launchers (EA, Ubisoft, GOG, Epic) being recorded as games
+Fixed a slow start on new PCs
 # 0.2.0
 Clips from OBS, ShadowPlay, Game Bar and Discord show in the Library
 Kills, deaths and wins in Counter-Strike 2 and League of Legends become markers
