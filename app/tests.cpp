@@ -4082,12 +4082,41 @@ static struct {
     const char *list_after_delete; // the listing's answer once a DELETE was sent, 0 = as before
     const char *fail_on;   // the method whose every request answers fail_status, 0 = none
     const char *uploads;   // the unfinished uploads' listing (ListMultipartUploads), 0 = none
+    const char *lock;      // another uploader's lock in the bucket (R2_LOCK_KEY), 0 = none
+    bool        lock_mine; // this PC holds it
+    bool        lock_lost; // another took it over: renewing ours fails
+    i32         lock_puts, lock_deletes;
     bool        deleted;   // a DELETE was sent
 } g_net;
 
-static u32 net_fake(const char *method, const char *where, const char *query, R2Progress *, char *resp, i32 cap,
-                    char *etag, i32 etag_cap)
+static u32 net_fake(const char *method, const char *where, const char *query, const char *cond, R2Progress *,
+                    char *resp, i32 cap, char *etag, i32 etag_cap)
 {
+    // The bucket's upload lock: kept apart from the log; conditional writes as R2 does them
+    if (!strcmp(where, R2_LOCK_KEY)) {
+        if (cap) resp[0] = 0;
+        if (!strcmp(method, "PUT")) {
+            g_net.lock_puts++;
+            bool ok = cond && strstr(cond, "If-None-Match")
+                          ? !g_net.lock && !g_net.lock_mine
+                          : cond && ((g_net.lock_mine && !g_net.lock_lost && strstr(cond, "\"m\"")) ||
+                                     (g_net.lock && strstr(cond, "\"o\"")));
+            if (!ok) return 412;
+            g_net.lock = 0;
+            g_net.lock_mine = true;
+            if (etag_cap) snprintf(etag, etag_cap, "\"m\"");
+            return 200;
+        }
+        if (!strcmp(method, "GET")) {
+            if (!g_net.lock) return 404;
+            if (cap) snprintf(resp, cap, "%s", g_net.lock);
+            if (etag_cap) snprintf(etag, etag_cap, "\"o\"");
+            return 200;
+        }
+        g_net.lock_deletes++;
+        g_net.lock_mine = false;
+        return 204;
+    }
     if (g_net.n < COUNT(g_net.log))
         snprintf(g_net.log[g_net.n++], sizeof g_net.log[0], "%s %s?%s", method, where, query);
     if (g_net.cancel_on && !strcmp(method, g_net.cancel_on)) {
@@ -4535,6 +4564,8 @@ static void test_share_cancel()
         const char *after = g_net.list_after_delete;
         const char *fail_on = g_net.fail_on;
         u32 fail_status = g_net.fail_status;
+        const char *lock = g_net.lock;
+        bool lost = g_net.lock_lost;
         id = job(&slot);
         t = {};
         t.kind = R2_T_UPLOAD;
@@ -4546,6 +4577,8 @@ static void test_share_cancel()
         g_net.list_after_delete = after;
         g_net.fail_on = fail_on;
         g_net.fail_status = fail_status;
+        g_net.lock = lock;
+        g_net.lock_lost = lost;
         g_net.job = id;
         r2_run_upload(t);
         return r2_job(id);
@@ -4560,6 +4593,7 @@ static void test_share_cancel()
     T(g_net.n >= 5 && starts_with(g_net.log[0], "GET ?uploads=") && starts_with(g_net.log[1], "GET ?list-type"));
     T(starts_with(g_net.log[2], "DELETE rekodr/old/clip.mp4") && starts_with(g_net.log[3], "GET ?list-type"));
     T(starts_with(g_net.log[4], "PUT rekodr/") && net_count("PUT rekodr/") == 1);
+    T(g_net.lock_puts == 1 && g_net.lock_deletes == 1 && !g_net.lock_mine); // taken once, let go
     // The deletes answered, but the bucket still lists full: nothing goes up
     g_net.list_after_delete = "<ListBucketResult><Contents><Key>x</Key><Size>3000000000</Size></Contents></ListBucketResult>";
     r = upload(1000);
@@ -4569,7 +4603,11 @@ static void test_share_cancel()
     g_net.fail_status = 500;
     r = upload(1000);
     T(r.state == R2_FAILED && !strcmp(r.error, "Couldn't make room in the bucket: try again"));
-    T(net_count("PUT ") == 0 && !g_r2.shares[0].removed);
+    T(net_count("PUT ") == 0 && !g_r2.shares[0].removed && !g_net.lock_mine);
+    // The network dropping mid-delete: the same, and the lock let go
+    g_net.fail_status = 0;
+    r = upload(1000);
+    T(r.state == R2_FAILED && net_count("PUT ") == 0 && !g_r2.shares[0].removed && !g_net.lock_mine);
     g_net.fail_on = 0;
     g_net.fail_status = 0;
     // An upload bigger than all the space there is: refused before anything is deleted or sent
@@ -4582,6 +4620,55 @@ static void test_share_cancel()
     r = upload(1000);
     T(r.state == R2_FAILED && !strcmp(r.error, "Couldn't read your Cloudflare account's space yet: try again soon"));
     T(net_count("DELETE ") == 0 && net_count("PUT ") == 0);
+    // The bucket's upload lock, with the account read and room for the clip
+    g_r2.usage_us = 1;
+    g_r2.fetched = {};
+    g_r2.fetched.bytes = 3 * R2_GB;
+    g_r2.fetched.account_bytes = 3 * R2_GB; // no other buckets
+    g_net = {};
+    u32 keep_wait = g_r2_lock_wait_ms;
+    g_r2_lock_wait_ms = 0;
+    static char lock_body[96];
+    i64 now_s = now_us() / 1000000;
+    // Held by another Rekodr, its lease going: after every try, nothing listed, deleted or sent, its lock left
+    snprintf(lock_body, sizeof lock_body, "rekodr other %lld\n", now_s + 300);
+    g_net.lock = lock_body;
+    r = upload(1000);
+    T(r.state == R2_FAILED && strstr(r.error, "Another Rekodr is sharing"));
+    T(g_net.n == 0 && g_net.lock_puts == R2_LOCK_TRIES && g_net.lock_deletes == 0 && g_net.lock == lock_body);
+    // Left by a Rekodr that stopped mid-upload, its lease over: taken over, the clip goes up, then let go
+    snprintf(lock_body, sizeof lock_body, "rekodr other %lld\n", now_s - R2_LEASE_S);
+    g_net.lock = lock_body;
+    r = upload(1000);
+    T(r.state == R2_DONE && net_count("PUT rekodr/") == 1 && g_net.lock_puts == 2 && g_net.lock_deletes == 1);
+    T(!g_net.lock && !g_net.lock_mine);
+    // Only just past its lease: PC clocks differ, so it still counts as held
+    snprintf(lock_body, sizeof lock_body, "rekodr other %lld\n", now_s - 10);
+    g_net.lock = lock_body;
+    r = upload(1000);
+    T(r.state == R2_FAILED && g_net.n == 0);
+    g_net.lock = 0;
+    // Taken over while uploading in parts: the upload stops, its parts aborted, never completed
+    g_r2_renew_s = 0;
+    g_net.lock_lost = true;
+    r = upload(R2_SINGLE_MAX + R2_PART);
+    T(r.state == R2_FAILED && strstr(r.error, "took over"));
+    T(net_count("POST rekodr/") == 1 && net_count("DELETE rekodr/") == 1 && net_count("PUT rekodr/") == 0);
+    T(g_net.lock_deletes == 0); // the lock is the other's now
+    g_net.lock_lost = false;
+    // Renewed before each part: three parts, three renewals past the take, and let go
+    r = upload(R2_SINGLE_MAX + R2_PART);
+    T(r.state == R2_DONE && g_net.lock_puts == 4 && g_net.lock_deletes == 1);
+    g_r2_renew_s = 60;
+    // The bucket at 1 MB under the cap, then a 500 MB clip: the oldest link goes first, and only then the clip
+    g_r2.fetched.account_bytes = 8 * R2_GB - (1 << 20); // others: 5 GB less 1 MB; the 3 GB link fills the rest
+    g_net.list_after_delete = "<ListBucketResult></ListBucketResult>";
+    r = upload(500 << 20);
+    T(r.state == R2_DONE && g_r2.shares[0].removed && r2_fits(500 << 20, 0, r2_cap_now()));
+    T(starts_with(g_net.log[2], "DELETE rekodr/old/") && net_count("POST rekodr/") == 2 && !g_net.lock_mine);
+    g_net = {};
+    g_r2_lock_wait_ms = keep_wait;
+
     // Near the month's reads: a link the cap paused isn't brought back, by hand or by sharing it again
     g_r2.usage_us = now_us();
     g_r2.fetched = {};
