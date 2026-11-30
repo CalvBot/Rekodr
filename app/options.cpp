@@ -3696,7 +3696,9 @@ static void opt_reads_row()
     Config &c = g_app.config;
     R2Usage u = r2_usage();
     bool known = r2_ready() && u.account_reads >= 0;
-    opt_row_begin("Reads this month", u.capped ? "Links are paused until the 1st" : 0, opt_wide_w(), dp(52));
+    opt_row_begin("Reads this month",
+                  u.charged ? "Links are stopped: Cloudflare shows an R2 charge" : u.capped ? "Links are paused until the 1st" : 0,
+                  opt_wide_w(), dp(52));
     ImVec2 a, z;
     opt_bar_frame(&a, &z);
     char got[24], cap[24], t[64];

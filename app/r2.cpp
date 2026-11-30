@@ -109,6 +109,7 @@ struct R2Usage {
     f64 month_cost;              // dollars this month at this rate, past the free allowances
     i64 account_reads;           // Class B requests to every bucket of the account this month, -1 until fetched
     bool capped;                 // those are near r2_read_cap: R2 links are paused until the month ends
+    bool charged;                // Cloudflare's Billable Usage shows an R2 charge: R2 links are stopped
 };
 
 // The addresses the bucket answers at, for Options' Public address
@@ -137,6 +138,12 @@ static const i64 R2_USAGE_STALE_US = 3 * R2_USAGE_EVERY_US; // analytics older t
 
 // Whether the analytics read at `usage_us` (0 = never) still say how the month's reads stand at `now`.
 static bool r2_usage_fresh(i64 usage_us, i64 now) { return usage_us && now - usage_us <= R2_USAGE_STALE_US; }
+
+// Cloudflare's Billable Usage is read once a day (it trails by a day or two); a read older than 3 days, or none, is
+// as good as none.
+static const i64 R2_BILLING_EVERY_US = 24ll * 3600 * 1000000;
+static const i64 R2_BILLING_STALE_US = 3 * R2_BILLING_EVERY_US;
+static bool r2_billing_fresh(i64 billing_us, i64 now) { return billing_us && now - billing_us <= R2_BILLING_STALE_US; }
 static const i64 R2_GB = 1000000000;
 static const i64 R2_PART = 64ll << 20;       // multipart part size
 static const i64 R2_SINGLE_MAX = 100ll << 20; // larger files go up in parts
@@ -212,6 +219,8 @@ static struct {
     R2Fetched fetched;
     i64      usage_us;   // when `fetched` came, 0 = never
     i64      usage_asked_us;
+    i64      billing_us; // when Billable Usage was last read, 0 = never
+    bool     charged;    // it showed an R2 charge
     R2Domains domains;
     i8       has_token; // 0 unknown, 1 yes, -1 no
     i8       signed_in; // the same for the sign-in's refresh token
@@ -272,12 +281,15 @@ static f64 r2_cost_for(i64 bytes)
     return gb > 0 ? gb * R2_PRICE_GB : 0;
 }
 
-// Why the bucket can't take a link now: its keys can't be read, the month's reads aren't known (`fresh`,
-// r2_usage_fresh), or its account is near them (r2_read_cap). 0 when it can. Such a link fails with the reason; it
-// never goes to an uploader instead.
-static const char *r2_refuses(bool keys, bool capped, bool fresh)
+// Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows an R2 charge (`charged`)
+// or hasn't been read (`billed`, r2_billing_fresh), the month's reads aren't known (`fresh`, r2_usage_fresh), or its
+// account is near them (r2_read_cap). 0 when it can. Such a link fails with the reason; it never goes to an uploader
+// instead.
+static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged)
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
+    if (charged) return "Links are stopped: Cloudflare shows an R2 charge on your account. See Billing in its dashboard";
+    if (!billed) return "Links wait until Rekodr has read your Cloudflare billing: if this stays, set up again in Options";
     if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
     if (capped) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free reads";
     return 0;
@@ -3650,6 +3662,25 @@ static void r2_token_body(char *out, i32 cap, const char *account, const char *b
     snprintf(out + k, cap - k, "]}]}");
 }
 
+// Whether Cloudflare's Billable Usage rows show an R2 charge: any R2 row with a cost or a quantity past the free
+// allowance.
+static bool r2_parse_charged(const char *resp)
+{
+    i64 len = (i64)strlen(resp);
+    char path[64], v[64];
+    static const char *paid[] = {"BilledCost", "EffectiveCost", "PricingQuantity", "CumulatedPricingQuantity"};
+    for (i32 i = 0; i < 100000; i++) {
+        snprintf(path, sizeof path, "result[%d].ServiceFamilyName", i);
+        if (!json_path(resp, len, path, v, sizeof v)) break;
+        if (strcmp(v, "R2")) continue;
+        for (const char *f : paid) {
+            snprintf(path, sizeof path, "result[%d].%s", i, f);
+            if (json_path(resp, len, path, v, sizeof v) && atof(v) > 0) return true;
+        }
+    }
+    return false;
+}
+
 // A token just made: its id and value.
 static bool r2_parse_new_token(const char *resp, char *id, i32 id_cap, char *value, i32 value_cap)
 {
@@ -4425,6 +4456,38 @@ static void r2_run_usage(const R2Task &t)
         log_line("r2: couldn't read the bucket's usage (%u): %s", s, msg);
     }
 
+    // Once a day, Billable Usage for the last 31 days (always back past the billing cycle's start). An R2 charge in it
+    // stops new links and pauses every link (r2_auto_pause). Until it's read, no new links; a failed read is tried
+    // again with the next usage.
+    AcquireSRWLockShared(&g_r2.lock);
+    bool bill = now_us() - g_r2.billing_us >= R2_BILLING_EVERY_US;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (bill) {
+        char from[16], to[16], path[200];
+        snprintf(to, sizeof to, "%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+        back.QuadPart -= 30ull * 24 * 3600 * 10000000;
+        ft = {back.LowPart, back.HighPart};
+        FileTimeToSystemTime(&ft, &ago);
+        snprintf(from, sizeof from, "%04d-%02d-%02d", ago.wYear, ago.wMonth, ago.wDay);
+        snprintf(path, sizeof path, "/accounts/%s/billable-usage?from=%s&to=%s", t.conf.account, from, to);
+        u32 bs = r2_cf("GET", path, t.token, 0, resp, sizeof resp);
+        if (r2_ok(bs)) {
+            bool charged = r2_parse_charged(resp);
+            AcquireSRWLockExclusive(&g_r2.lock);
+            if (charged != g_r2.charged)
+                log_line("r2: Cloudflare's billing %s", charged ? "shows an R2 charge: links stop" : "shows no R2 charge");
+            g_r2.charged = charged;
+            g_r2.billing_us = now_us();
+            g_r2.gen++;
+            ReleaseSRWLockExclusive(&g_r2.lock);
+            r2_post(R2_EV_USAGE, 0);
+        } else {
+            char msg[200] = "";
+            if (bs) r2_cf_error(resp, msg, sizeof msg);
+            log_line("r2: couldn't read the account's billing (%u): %s", bs, msg);
+        }
+    }
+
     // The account's name, asked once a run, with the sign-in when there is one: a bucket's own token may not be
     // allowed to read it
     char bearer[2048];
@@ -5049,10 +5112,12 @@ static const char *r2_bucket_refuses()
     bool keys = r2_conf(&c);
     SecureZeroMemory(&c, sizeof c);
     AcquireSRWLockShared(&g_r2.lock);
+    i64 now = now_us();
     bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
-    bool fresh = r2_usage_fresh(g_r2.usage_us, now_us());
+    bool fresh = r2_usage_fresh(g_r2.usage_us, now), billed = r2_billing_fresh(g_r2.billing_us, now);
+    bool charged = g_r2.charged;
     ReleaseSRWLockShared(&g_r2.lock);
-    return r2_refuses(keys, capped, fresh);
+    return r2_refuses(keys, capped, fresh, billed, charged);
 }
 
 // Share's host rule for a link with no host given (share.cpp): where it goes and the copy's sizes, else why not.
@@ -5453,7 +5518,8 @@ static void r2_on_event(const Event &e)
 }
 
 // Queues a pause (how: 1 by hand, 2 too many reads in a day, 3 the month's reads) or a resume (how: 1 by hand, 0
-// automatic). Nothing resumes while the account is near the month's reads (r2_capped) or they aren't known.
+// automatic). Nothing resumes while the account is near the month's reads (r2_capped), Cloudflare's billing shows
+// an R2 charge, or either isn't known.
 static void r2_move(const char *key, bool pause, u8 how)
 {
     static R2Task t;
@@ -5464,11 +5530,12 @@ static void r2_move(const char *key, bool pause, u8 how)
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
     i32 i = r2_find_locked(key);
-    bool capped = !r2_usage_fresh(g_r2.usage_us, now_us()) ||
+    i64 now = now_us();
+    bool capped = !r2_usage_fresh(g_r2.usage_us, now) || !r2_billing_fresh(g_r2.billing_us, now) || g_r2.charged ||
                   r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
     bool go = i >= 0 && r2_in_bucket(g_r2.shares[i]) && !g_r2.shares[i].moving &&
               (g_r2.shares[i].paused != 0) != pause && (pause || !capped);
-    if (!pause && capped) log_line("r2: %s stays paused: the month's reads are near the limit or not known", key);
+    if (!pause && capped) log_line("r2: %s stays paused: the month's reads or the billing say no, or aren't known", key);
     if (go) {
         g_r2.shares[i].moving = true;
         g_r2.gen++;
@@ -5490,8 +5557,9 @@ static void r2_pause(const char *key) { r2_move(key, true, 1); }
 
 static void r2_resume(const char *key) { r2_move(key, false, 1); }
 
-// After new reads came: pauses links read too often and, near the month's cap, every link, busiest first; brings
-// back the ones whose reason has passed. What doesn't fit the task queue is done at the next read.
+// After new reads came: pauses links read too often and, near the month's cap or with an R2 charge, every link,
+// busiest first; brings back the ones whose reason has passed. What doesn't fit the task queue is done at the next
+// read.
 static void r2_auto_pause()
 {
     struct Act { char key[R2_KEY_MAX]; i32 a; i64 month; };
@@ -5500,7 +5568,7 @@ static void r2_auto_pause()
     i32 n = 0;
     i64 today = r2_day(now_us());
     AcquireSRWLockShared(&g_r2.lock);
-    bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, c.r2_read_cap);
+    bool capped = (g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, c.r2_read_cap)) || g_r2.charged;
     for (i32 i = 0; i < g_r2.count; i++) {
         const R2Share &s = g_r2.shares[i];
         i32 a = r2_auto_action(s, c.r2_read_rate, capped, today);
@@ -5776,6 +5844,7 @@ static R2Usage r2_usage()
     u.class_b = u.usage_us ? g_r2.fetched.class_b : -1;
     u.account_reads = u.usage_us ? g_r2.fetched.account_reads : -1;
     u.capped = r2_capped(u.account_reads, g_app.config.r2_read_cap);
+    u.charged = g_r2.charged;
     u.limit_bytes = r2_cap_locked();
     u.other_bytes = r2_others_locked();
     i64 every = r2_usage_every(u.account_reads, g_app.config.r2_read_cap);
