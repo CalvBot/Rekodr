@@ -32,8 +32,9 @@ static void options_apply(u32 what)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Start with Windows: a "Rekodr" value under HKCU\...\Run. It is on from the first start (main.cpp); the installer
-// sets it too. A test copy leaves the Run key alone and keeps the switch in g_startup_test_on.
+// Start with Windows: a "Rekodr" value under HKCU\...\Run, or the package's startup task when packaged (package.cpp).
+// It is on from the first start (main.cpp); the installer sets the Run value too. A test copy leaves both alone and
+// keeps the switch in g_startup_test_on.
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -54,10 +55,14 @@ static bool startup_read(wchar_t *out, i32 cap)
 
 static bool g_startup_test_on = true;
 
-// Whether this exe is the Run value.
+// Whether this exe is the Run value, or the startup task is on.
 static bool startup_on()
 {
     if (is_test_copy()) return g_startup_test_on;
+    if (app_packaged()) {
+        i32 s = pkg_startup();
+        return s == PKG_STARTUP_ON || s == PKG_STARTUP_ON_BY_POLICY;
+    }
     wchar_t now[MAX_PATH + 8], cmd[MAX_PATH + 8];
     startup_command(cmd, COUNT(cmd));
     return startup_read(now, COUNT(now)) && !_wcsicmp(now, cmd);
@@ -71,6 +76,11 @@ static void startup_set(bool on)
         g_startup_test_on = on;
         log_line("start with Windows %s; a test copy leaves the Run key alone (it would %s HKCU\\%ls\\rekodr%s%ls)",
                  on ? "on" : "off", on ? "set" : "delete", RUN_KEY, on ? " = " : "", on ? cmd : L"");
+        return;
+    }
+    if (app_packaged()) {
+        i32 s = pkg_startup(true, on);
+        log_line("start with Windows %s: the startup task is %d", on ? "on" : "off", s);
         return;
     }
     HKEY key = 0;
@@ -3020,6 +3030,7 @@ static void opt_rows_ffmpeg(Config &c)
         snprintf(note, sizeof note, "FFmpeg 8.1.1, gyan.dev's GPL build, %s",
                  own_here ? (own_used ? "in use" : "not in use") : "a 96 MB download");
     }
+    if (app_packaged()) return; // the package's own copy comes and goes with the package
     opt_row_begin(APP_NAME "'s copy", note, 2 * bw + bgap);
     const char *get = own_here ? "Use##ffget" : ffget_failed() ? "Retry##ffget" : "Download##ffget";
     if (kit_button(get, KIT_SECONDARY, ImVec2(bw, 0), !busy && !removing && !own_used)) ffget_get_and_use();
@@ -5812,6 +5823,7 @@ static void opt_watch_rows(Config &c)
 }
 
 static bool g_opt_show_folders; // "show folders": General scrolled to its Folders
+static bool g_opt_show_startup; // "show startup": General scrolled to its Startup
 
 // Where the game with the key chosen is in the list of keys; -1 when none is chosen or it's gone from the list.
 static i32 art_pick_at(const char *const *keys, i32 count, const char *chosen)
@@ -6200,28 +6212,48 @@ static void options_general()
     }
     opt_card_end();
 
+    if (g_opt_show_startup) { // "show startup": scrolled to here, once
+        ImGui::SetScrollHereY(0);
+        g_opt_show_startup = false;
+    }
     opt_section("STARTUP");
-    // The Run value is read when this section comes into view and after the switch is turned, not every frame.
+    // The Run value, or the startup task's state when packaged, is read when this section comes into view and after
+    // the switch is turned, not every frame.
     static wchar_t now_value[MAX_PATH + 8];
     static bool set;
+    static i32 task;
     static i32 read_frame;
+    bool packaged = app_packaged() && !is_test_copy();
     wchar_t cmd[MAX_PATH + 8];
     i32 frame_now = ImGui::GetFrameCount();
-    if (!read_frame || frame_now - read_frame > 1) set = startup_read(now_value, COUNT(now_value));
+    if (!read_frame || frame_now - read_frame > 1) {
+        if (packaged) task = pkg_startup();
+        else set = startup_read(now_value, COUNT(now_value));
+    }
     read_frame = frame_now;
     startup_command(cmd, COUNT(cmd));
     if (!g_app.options.startup_logged) {
-        log_line("start with Windows: the Run value is %ls; on, it would be %ls", set ? now_value : L"not set", cmd);
+        if (packaged) log_line("start with Windows: the startup task is %d", task);
+        else log_line("start with Windows: the Run value is %ls; on, it would be %ls", set ? now_value : L"not set", cmd);
         g_app.options.startup_logged = true;
     }
     char u[MAX_PATH * 3];
     wide_to_utf8(now_value, u, sizeof u);
     const char *runs = !set ? "Nothing runs at sign-in now" : !_wcsicmp(now_value, cmd) ? "This " APP_NAME " runs at sign-in" : u;
+    // On is this exe in the Run list (the installer puts it there), or the startup task on; nothing else keeps it.
+    bool on = set && !_wcsicmp(now_value, cmd), locked = is_test_copy();
     if (is_test_copy()) runs = "Test copy: the Run list is left alone";
+    else if (packaged) {
+        on = task == PKG_STARTUP_ON || task == PKG_STARTUP_ON_BY_POLICY;
+        // turned off in Windows' Startup apps, or by policy: only Windows can turn it on again
+        locked = task == PKG_STARTUP_OFF_BY_USER || task >= PKG_STARTUP_OFF_BY_POLICY || task == PKG_STARTUP_UNKNOWN;
+        runs = task == PKG_STARTUP_OFF_BY_USER ? "Turned off in Windows' Startup apps. Turn it on there"
+               : task >= PKG_STARTUP_OFF_BY_POLICY ? "Set by your organisation"
+               : task == PKG_STARTUP_UNKNOWN ? "Windows didn't say"
+               : on ? APP_NAME " runs at sign-in" : "Nothing runs at sign-in now";
+    }
     opt_card_begin();
-    // On is this exe in the Run list (the installer puts it there); nothing else keeps the setting.
-    bool on = set && !_wcsicmp(now_value, cmd);
-    ImGui::BeginDisabled(is_test_copy());
+    ImGui::BeginDisabled(locked);
     if (opt_row_toggle("Start with Windows", runs, "##startup", &on)) {
         startup_set(on);
         read_frame = 0; // read it again
@@ -6350,8 +6382,9 @@ static void options_general()
     // Rekodr's links are in the top bar
     opt_row_begin(APP_NAME " " REKODR_VERSION, "Built " __DATE__, 0);
     opt_row_end();
-    if (opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
-                       "##autoupdate", &c.auto_update)) {
+    // a package is updated by Windows
+    if (!app_packaged() && opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
+                                          "##autoupdate", &c.auto_update)) {
         log_line("options: update by itself %s", c.auto_update ? "on" : "off");
         if (c.auto_update) update_start();
         else update_stop();

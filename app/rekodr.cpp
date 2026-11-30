@@ -26,6 +26,8 @@
 #include <windows.media.ocr.h>
 #include <windows.graphics.imaging.h>
 #include <windows.globalization.h>
+#include <windows.applicationmodel.h>
+#include <appmodel.h>
 #include <memorybuffer.h>
 
 #include <stdint.h>
@@ -86,6 +88,7 @@ static void imgui_debug_print(const char *fmt, ...)
 }
 #include "events.cpp"
 #include "config.cpp"
+#include "package.cpp"
 #include "micfx.cpp"
 #include "sounds.cpp"
 #include "proc.cpp"

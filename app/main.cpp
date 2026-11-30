@@ -210,6 +210,11 @@ static void run_command(const char *text)
             g_app.options.tab = OPT_GENERAL;
             g_opt_show_folders = true;
         }
+        else if (!strcmp(arg, "startup")) { // General, scrolled to its Startup
+            ui_show(SCREEN_OPTIONS);
+            g_app.options.tab = OPT_GENERAL;
+            g_opt_show_startup = true;
+        }
         else if (!strcmp(arg, "setup") || !strcmp(arg, "setup-folder") || !strcmp(arg, "setup-detection") ||
                  !strcmp(arg, "setup-development")) {
             ui_show(SCREEN_LIBRARY); // the first-run setup, at its first page, its folder, game detection or development page
