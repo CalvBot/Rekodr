@@ -17,7 +17,7 @@ $notes = if ($end -gt $start + 1) { $lines[($start + 1)..($end - 1)] } else { @(
 
 $pattern = '<!-- rekodr-sig [0-9a-f]{128} -->'
 if ($Edit) {
-    $body = (gh release view "v$Version" --repo CalvBot/rekodr --json body -q .body) -join "`n"
+    $body = (gh release view "v$Version" --repo CalvBot/Rekodr --json body -q .body) -join "`n"
     if ($LASTEXITCODE) { throw "gh couldn't read release v$Version" }
     $comment = [regex]::Match($body, $pattern).Value
     if (-not $comment) { throw "release v$Version's notes have no rekodr-sig line" }
@@ -30,7 +30,7 @@ $temp = -not $Out
 if ($temp) { $Out = Join-Path ([IO.Path]::GetTempPath()) "rekodr-notes-$Version.md" }
 [IO.File]::WriteAllText($Out, ((@($notes) + "" + $comment) -join "`n") + "`n")
 if ($Edit) {
-    gh release edit "v$Version" --repo CalvBot/rekodr --notes-file $Out
+    gh release edit "v$Version" --repo CalvBot/Rekodr --notes-file $Out
     if ($LASTEXITCODE) { throw "gh couldn't edit release v$Version" }
 }
 if ($temp) { Remove-Item $Out }
