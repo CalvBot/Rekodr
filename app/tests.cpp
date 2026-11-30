@@ -3768,6 +3768,14 @@ static void test_r2()
                                       "fill=\\\"none\\\" cx=\\\"7\\\" cy=\\\"7\\\" r=\\\"4\\\" stroke-width=\\\"2\\\"/>");
         T(kill && !strstr(kill + 20, "id=\\\"ei-kill\\\"") && strstr(js, "<symbol id=\\\"ei-dot\\\""));
         T(strstr(js, "$('ei-'+m[2])?m[2]:'dot'") && strstr(js, "done()})()\n"));
+        // The clip links' copy (site/clips/src/player.txt) is this one: written again when it isn't, and the run
+        // fails so the new copy goes in with the change
+        i64 have_n = 0;
+        char *have = read_file(L"..\\site\\clips\\src\\player.txt", &have_n);
+        bool same = have && have_n == jn && !memcmp(have, js, jn);
+        free(have);
+        if (!same) write_whole_file(L"..\\site\\clips\\src\\player.txt", js);
+        T(same);
         T(r2_player_js(js, 1024) == 0);
     }
     // A page marker: its icon from the detail (a kill by its weapon's class, a headshot), the weapon after the note
@@ -3856,6 +3864,31 @@ static void test_r2()
     hn = r2_page_html(pp, false, html, sizeof html);
     T(hn > 0 && strstr(html, "<h1>") > strstr(html, "<video") && strstr(html, "<video") > strstr(html, "id=\"rk-data\""));
     T(r2_page_html(pp, false, html, 64) == 0);
+
+    // The clip links' page data: every part of the page and the card, escaped as JSON, markers as on the page
+    {
+        EmbedCard dc = {};
+        str_set(dc.title, "ace <1>");
+        str_set(dc.line, "Valorant");
+        str_set(dc.tag, "Preview, first 0:10 of 0:42");
+        dc.tag_at = 10;
+        dc.icon = dc.buttons = true;
+        R2PageParts dp = {"ace - Valorant", 0, 0, 0, 0, 1920, 1080, 640, 360, 1280, 720, 0, dc.title, dc.line,
+                          "<:val:123>", 10, "12.4 kill First kill\x1f" "17 - x", "data:image/png;base64,AAAA",
+                          0x123456, ""};
+        char data[1024];
+        i32 dn = r2_page_data(dp, dc, 3, 1, false, data, sizeof data);
+        T(dn > 0 && !strcmp(data, "{\"version\":3,\"social\":1,\"paused\":false,\"buttons\":true,"
+                                  "\"title\":\"ace - Valorant\",\"name\":\"ace \\u003c1\\u003e\",\"line\":\"Valorant\","
+                                  "\"tag\":\"Preview, first 0:10 of 0:42\",\"at\":10,\"emoji\":\"\\u003c:val:123\\u003e\","
+                                  "\"icon\":\"data:image/png;base64,AAAA\",\"art\":\"\",\"w\":1920,\"h\":1080,"
+                                  "\"ew\":640,\"eh\":360,\"tw\":1280,\"th\":720,\"accent\":1193046,"
+                                  "\"preview\":10.000,\"marks\":[[12.400,\"First kill\",\"kill\"],[17.000,\"x\",\"dot\"]]}"));
+        dc.icon = false;
+        dn = r2_page_data(dp, dc, 1, -1, true, data, sizeof data);
+        T(dn > 0 && strstr(data, "\"emoji\":\"\",") && starts_with(data, "{\"version\":1,\"social\":-1,\"paused\":true,"));
+        T(r2_page_data(dp, dc, 3, 1, false, data, 64) == 0);
+    }
 
     // Discord's card: title, line, the video and the via line; names escaped for markdown, JSON and the script tag
     EmbedCard card;
@@ -4542,11 +4575,12 @@ static void test_share_cancel()
     T(g_net.n == 0 && !file_exists(file.s) && !file_exists(t.social.s) && r2_job(id).state == R2_FAILED);
     t.social = {};
 
-    // A share's set: the clip, its small copy, the picture and the page
+    // A share's set: the clip, its small copy, the picture, the page and its data
     g_net = {};
     T(r2_delete_share(conf, "rekodr/k/clip.mp4", "rekodr/k/clip.mp4", true, true));
     T(net_count("DELETE rekodr/k/clip.mp4") == 1 && net_count("DELETE rekodr/k/social.mp4") == 1);
-    T(net_count("DELETE rekodr/k/thumb.jpg") == 1 && net_count("DELETE rekodr/k") == 4);
+    T(net_count("DELETE rekodr/k/thumb.jpg") == 1 && net_count("DELETE rekodr/k/page.json") == 1);
+    T(net_count("DELETE rekodr/k") == 5);
 
     // A custom uploader with a DeletionURL, cancelled as it answered: what went up is deleted there
     Path dir = path_join(g_app.paths.config_dir, L"uploaders"), sxcu = path_join(dir, L"mine.sxcu");
