@@ -3,6 +3,11 @@
 # REKODR_RELEASE_KEY (the PEM text of the release key, which signs the update). The release has one file,
 # rekodr-setup.exe, and its notes end with the update signature (release-notes.ps1); the .pdb is kept as a workflow
 # artifact for 90 days.
+# Code signing: with the repo variable SIGNPATH_ENABLED set to "true", the built exe goes to SignPath Foundation
+# and the signed one is what gets packaged and released; otherwise the release is unsigned. It needs the secret
+# SIGNPATH_API_TOKEN (a SignPath CI user's API token, submitter on the project) and the variable
+# SIGNPATH_ORGANIZATION_ID. SignPath's project is "Rekodr" with the signing policy "release-signing", whose artifact
+# configuration takes a zip holding rekodr.exe. Each signing waits for an approver in SignPath, up to an hour.
 name: Release
 
 on:
@@ -24,7 +29,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
@@ -47,6 +52,36 @@ jobs:
       - name: Tests
         shell: cmd
         run: app\test.bat
+
+      - name: Upload the exe for signing
+        id: unsigned
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rekodr-unsigned-${{ env.TAG }}
+          path: app/build/rekodr.exe
+          retention-days: 1
+
+      - name: Code signing (SignPath Foundation)
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: Rekodr
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      - name: Use the signed exe
+        if: vars.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature signed\rekodr.exe
+          if ($sig.Status -ne "Valid") { throw "signed\rekodr.exe: $($sig.Status) $($sig.StatusMessage)" }
+          Copy-Item signed\rekodr.exe app\build\rekodr.exe -Force
 
       - name: Sign and package
         shell: pwsh
