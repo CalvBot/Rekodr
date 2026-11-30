@@ -2,7 +2,7 @@
 # installs, and an installed copy updates itself from it), rekodr-<version>.pdb (for reading crash dumps from that
 # version) and rekodr-sig.txt, the update signature for the release notes:
 #   <!-- rekodr-sig <hex> -->
-# Releases are GitHub Releases of CalvBot/rekodr, tagged v<version>, with rekodr-setup.exe their one file; the .pdb
+# Releases are GitHub Releases of CalvBot/Rekodr, tagged v<version>, with rekodr-setup.exe their one file; the .pdb
 # stays here. release-notes.ps1 puts the signature on the last line of the release's notes, where the update check
 # (update.cpp) finds it. It is an ECDSA P-256 signature with the release key (~\.secrets\rekodr-release-key.pem),
 # r then s as 128 hex digits, over the SHA-256 of these lines, each ending in a LF:
@@ -15,7 +15,7 @@ param([string]$Build = "$PSScriptRoot\build", [string]$Dist = "$PSScriptRoot\..\
       [string]$Key = "$HOME\.secrets\rekodr-release-key.pem", [string]$Url = "")
 $ErrorActionPreference = "Stop"
 
-$releases = "https://github.com/CalvBot/rekodr/releases"
+$releases = "https://github.com/CalvBot/Rekodr/releases"
 $version = [regex]::Match((Get-Content "$PSScriptRoot\version.h" -Raw), 'REKODR_VERSION "([^"]+)"').Groups[1].Value
 if (-not $version) { throw "version.h has no REKODR_VERSION" }
 $built = (Get-Item "$Build\rekodr.exe").VersionInfo.ProductVersion
