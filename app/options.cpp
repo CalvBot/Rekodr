@@ -468,11 +468,18 @@ static const char *g_row_warn; // opt_warn: the next row's dim line, in amber
 // with). Only for rows that have a dim line, so the row keeps its height. "" or 0 = none.
 static void opt_warn(const char *why) { g_row_warn = why && why[0] ? why : 0; }
 
+// The next row's dim line is shown whole, wrapped, and the row grows by its extra lines. For the few rows whose
+// words must all be read (what Privacy sends); every other row is one line cut short with "...".
+static bool g_row_wrap;
+static void opt_wrap() { g_row_wrap = true; }
+
 static void opt_row_begin(const char *name, const char *sub, f32 control_w, f32 h = 0, bool line = true)
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const char *warn = sub ? g_row_warn : 0;
+    bool wrap = sub && g_row_wrap && !warn;
     g_row_warn = 0;
+    g_row_wrap = false;
     char warn_line[128];
     if (warn) {
         snprintf(warn_line, sizeof warn_line, ICON_WARNING "  %s", warn);
@@ -491,13 +498,20 @@ static void opt_row_begin(const char *name, const char *sub, f32 control_w, f32 
     g_row.x1 = g_card.a.x + g_card.w - dp(OPT_PAD);
     g_row.y = ImGui::GetCursorScreenPos().y;
     g_row.h = h > 0 ? h : dp(sub ? 52.f : 44.f);
+    f32 wrap_w = fmaxf(g_row.x1 - control_w - dp(20) - g_row.x0, dp(80));
+    f32 sub_h = g_font_small->FontSize; // the dim line's height, all its lines when wrapped
+    if (wrap) {
+        sub_h = g_font_small->CalcTextSizeA(sub_h, FLT_MAX, wrap_w, sub).y;
+        if (h <= 0) g_row.h += floorf(sub_h - g_font_small->FontSize);
+    }
     if (counted && g_card.rows++ && line) dl->AddLine(ImVec2(g_row.x0, g_row.y), ImVec2(g_row.x1, g_row.y), col32(COL_LINE));
     if (name) {
         f32 max_x = g_row.x1 - control_w - dp(20), nx = g_row.x0;
         f32 nh = g_font->FontSize, sh = g_font_small->FontSize, gap = dp(3);
-        f32 ty = floorf(g_row.y + (g_row.h - nh - (sub ? gap + sh : 0)) / 2);
+        f32 ty = floorf(g_row.y + (g_row.h - nh - (sub ? gap + sub_h : 0)) / 2);
         opt_text_at(dl, g_font, ImVec2(nx, ty), COL_TEXT, name, max_x);
-        if (sub) opt_text_at(dl, g_font_small, ImVec2(nx, ty + nh + gap), warn ? COL_WARN : COL_DIM, sub, max_x);
+        if (wrap) dl->AddText(g_font_small, sh, ImVec2(nx, ty + nh + gap), col32(COL_DIM), sub, 0, wrap_w);
+        else if (sub) opt_text_at(dl, g_font_small, ImVec2(nx, ty + nh + gap), warn ? COL_WARN : COL_DIM, sub, max_x);
     }
     ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - control_w, g_row.y + floorf((g_row.h - ImGui::GetFrameHeight()) / 2)));
 }
@@ -6006,12 +6020,14 @@ static void options_general()
 
     opt_section("PRIVACY");
     opt_card_begin();
+    opt_wrap();
     if (opt_row_toggle("Look up games online", "Names, icons and art for your games. Sends each game's exe and folder names, store id and other install clues, such as which mods it uses, plus what you search for and pick; counted per game to name games better. Never a path. Applies from the next start",
                        "##lookup", &c.game_lookup)) {
         log_line("options: look up games %s", c.game_lookup ? "on" : "off");
         options_apply(0);
     }
     ImGui::BeginDisabled(!c.game_lookup);
+    opt_wrap();
     if (opt_row_toggle("Send usage stats", "Once a day: version, Windows build, encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time and clips. Your settings when they change, at most weekly: values only, for folders, keys and hotkeys only whether you changed them. No paths or files",
                        "##stats", &c.send_stats)) {
         log_line("options: usage stats %s", c.send_stats ? "on" : "off");
