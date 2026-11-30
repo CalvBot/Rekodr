@@ -3030,7 +3030,6 @@ static void opt_rows_ffmpeg(Config &c)
         snprintf(note, sizeof note, "FFmpeg 8.1.1, gyan.dev's GPL build, %s",
                  own_here ? (own_used ? "in use" : "not in use") : "a 96 MB download");
     }
-    if (app_packaged()) return; // the package's own copy comes and goes with the package
     opt_row_begin(APP_NAME "'s copy", note, 2 * bw + bgap);
     const char *get = own_here ? "Use##ffget" : ffget_failed() ? "Retry##ffget" : "Download##ffget";
     if (kit_button(get, KIT_SECONDARY, ImVec2(bw, 0), !busy && !removing && !own_used)) ffget_get_and_use();
