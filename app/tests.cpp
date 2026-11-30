@@ -6267,7 +6267,9 @@ static void test_storeids()
         T(lookup_parse(many, (i64)strlen(many), &ans) && strstr(ans.ask_args, "-a19") && !strstr(ans.ask_args, "-a20"));
     }
     static const char none[] = "{\"game\":null,\"matched_by\":\"none\",\"confidence\":0,\"art\":{}}";
-    T(lookup_parse(none, sizeof none - 1, &ans) && !ans.name[0] && !strcmp(ans.how, "none"));
+    T(lookup_parse(none, sizeof none - 1, &ans) && !ans.name[0] && !strcmp(ans.how, "none") && !ans.not_game);
+    static const char not_game[] = "{\"game\":null,\"matched_by\":\"not_game\",\"confidence\":1,\"art\":{}}";
+    T(lookup_parse(not_game, sizeof not_game - 1, &ans) && !ans.name[0] && ans.not_game && !ans.software);
     T(!lookup_parse("{\"error\":1}", 11, &ans));
 
     // A game picked by hand is told to the service, what it was shown as and what it is now, with both keys;

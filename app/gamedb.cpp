@@ -61,6 +61,7 @@ struct LookAnswer {
     f32  confidence;
     char ask_args[1344];              // a shared exe: what to look for in its command line, one a line; "" = none
     bool software;                    // a Steam app Steam's store calls software, not a game ("steam_type")
+    bool not_game;                    // a reviewer marked it as not a game (matched_by "not_game")
     bool launcher;                    // a launcher's exe gave it ("launcher": true), so it is less sure
     bool failed;
 };
@@ -1348,11 +1349,13 @@ static void gamedb_clip_game(const LibItem &it, const char *from, const char *to
 
 // Names an app: its description becomes the game's name, and one that hasn't been sorted yet (and that no folder
 // rule sorts) becomes a Game. A Steam app Steam's store calls software (Wallpaper Engine) is never made a Game, and
-// one only a Game folder rule sorts becomes an App (steam_type_check). With the service on, a game is looked up
-// there; Discord's list names it while it is asked, and when the service can't be. An exe several games share is
-// told apart by its command line: by the strings the service asks about, or by Discord's entries (else its window
-// naming a game in the list). A java that is one of the Java games (java_game), or whose window is a game's name
-// (java_titled_game), is that game, without asking. One neither knows goes by its exe's name until it is named by hand. Main thread. True if something about it changed.
+// one only a Game folder rule sorts becomes an App (steam_type_check). A program the service says a reviewer marked
+// as not a game is the same, and is never named either: it keeps its exe's name. With the service on, a game is
+// looked up there; Discord's list names it while it is asked, and when the service can't be. An exe several games
+// share is told apart by its command line: by the strings the service asks about, or by Discord's entries (else its
+// window naming a game in the list). A java that is one of the Java games (java_game), or whose window is a game's
+// name (java_titled_game), is that game, without asking. One neither knows goes by its exe's name until it is named
+// by hand. Main thread. True if something about it changed.
 static bool gamedb_name_app(AppInfo *a)
 {
     GameInfo g;
@@ -1405,12 +1408,15 @@ static bool gamedb_name_app(AppInfo *a)
         // Being asked. A shared exe already named waits for the answer too: its window coming up can match a game
         // here ("Minecraft") that the service names more closely (its modpack), and that isn't another game.
         if (state == 0 && (!known || (shared && a->desc.s[0]))) return false;
-        software = state == 1 && !ans.failed && ans.software && g_app.config.steam_type_check;
+        bool not_game = state == 1 && !ans.failed && ans.not_game;
+        software = (state == 1 && !ans.failed && ans.software && g_app.config.steam_type_check) || not_game;
         if (software && a->category == CAT_NONE && cat == CAT_GAME) {
             a->category = CAT_APP;
-            log_line("%s: Steam's store calls it software, sorted as an app", a->exe.s);
+            log_line(not_game ? "%s: marked as not a game, sorted as an app"
+                              : "%s: Steam's store calls it software, sorted as an app", a->exe.s);
             sorted = true;
         }
+        if (not_game) known = false;
         // What it found only by a name is only taken for one sorted as a Game, or when it is sure
         if (state == 1 && !ans.failed && ans.name[0] &&
             (strcmp(ans.how, "name") || ans.confidence >= 0.9f || cat == CAT_GAME)) {
@@ -2428,6 +2434,7 @@ static bool lookup_parse(const char *text, i64 len, LookAnswer *ans)
     ans->software = j_get(text, len, "steam_type", type, sizeof type) && !strcmp(type, "software");
     char flag[8];
     ans->launcher = j_get(text, len, "launcher", flag, sizeof flag) && !strcmp(flag, "true");
+    ans->not_game = !strcmp(ans->how, "not_game");
     Json j = {text, text + len};
     // At most 20 asks, each one ask_arg_ok allows; the rest go unanswered
     if (j_find(&j, "ask_args") && j_eat(&j, '[')) {
