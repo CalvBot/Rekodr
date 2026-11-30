@@ -14,7 +14,7 @@ When: when a game starts, and when you search for or pick a game. An answer is k
 
 Where it goes: Rekodr's own service, which runs on Cloudflare Workers. The service answers from Discord, SteamGridDB and IGDB; your PC talks only to the service. With the service off (No thanks on the setup's "Use our game detection?" page, or Options > General > Games > "Art from Rekodr's service"), names come from Discord's public game list instead, and art from Discord or from SteamGridDB with your own key.
 
-How long it is kept: the service doesn't log requests and never stores your IP address. Each lookup counts the network it came from (the first three parts of the address), kept only as part of a hash, so that games are named better when many people pick the same one. These counts are deleted after 30 days. The install clues are also added up per game with no network attached; those totals are kept.
+How long it is kept: the service doesn't log requests and never stores your IP address. Each lookup counts the network it came from (the first three parts of the address), kept only as part of a hash, so that games are named better when many people pick the same one. These counts are deleted after 30 days. The install clues are also added up per game with no network attached; those totals are kept. A program the service couldn't name is kept with its exe and folder names and install clues, and deleted 90 days after it was last asked about.
 
 How to turn it off: Options > General > Privacy > "Look up games online". Off, Rekodr uses only what is already on your PC, and sends no usage stats or crash reports either.
 
@@ -24,7 +24,7 @@ What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps
 
 Where it goes: Rekodr's service.
 
-How long it is kept: each report is added into totals per day (settings per week) and is not kept by itself, so no row is one person's. The totals are kept.
+How long it is kept: each report is added into totals per day (settings per week) and is not kept by itself, so no row is one person's. The day's totals are deleted after 90 days. The per-game totals of play time and clips for each day, and the weekly settings totals, are kept.
 
 How to turn it off: No thanks on the setup's "Help development?" page, or Options > General > Privacy > "Send usage stats".
 
@@ -40,7 +40,7 @@ How to turn it off: Keep them here on the setup's "Help development?" page, or O
 
 ## Only when you ask
 
-- Feedback goes to Rekodr's service when you press Send in Options > General > Feedback: what you write and Rekodr's version. A game art report sends the game, the name shown for it and your note.
+- Feedback goes to Rekodr's service when you press Send in Options > General > Feedback: what you write and Rekodr's version. A game art report sends the game, the name shown for it and your note. Both are deleted after 90 days.
 - Sharing a clip by link uploads it to the host you set up, such as your own Cloudflare R2 bucket.
 - Updates: with "Update by itself" on, Rekodr asks GitHub for the newest release, once in a while. Options > General > About turns it off.
 - FFmpeg, which Rekodr records with, is downloaded from GitHub when none is found on your PC.
