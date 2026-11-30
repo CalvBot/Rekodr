@@ -8,8 +8,8 @@
 # SIGNPATH_API_TOKEN (a SignPath CI user's API token, submitter on the project) and the variable
 # SIGNPATH_ORGANIZATION_ID. SignPath's project is "Rekodr" with the signing policy "release-signing", whose artifact
 # configuration takes a zip holding rekodr.exe. Each signing waits for an approver in SignPath, up to an hour.
-# Store package: with the repo variable STORE_PUBLISHER set (Partner Center's "CN=..." publisher line; the name
-# Rekodr.Rekodr is in the manifest), app\package.ps1 also writes rekodr-<version>.msix, kept as a workflow artifact
+# Store package: with the repo variable STORE_ENABLED set to "true", app\package.ps1 also writes
+# rekodr-<version>.msix (its identity is in app\store\AppxManifest.xml), kept as a workflow artifact
 # for uploading to Partner Center; otherwise it is skipped.
 name: Release
 
@@ -96,12 +96,10 @@ jobs:
           try { pwsh -NoProfile -File app\release.ps1 -Key $key } finally { Remove-Item $key -Force }
 
       - name: Store package
-        if: vars.STORE_PUBLISHER != ''
+        if: vars.STORE_ENABLED == 'true'
         shell: pwsh
-        env:
-          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
         run: |
-          pwsh -NoProfile -File app\package.ps1 -Publisher $env:STORE_PUBLISHER
+          pwsh -NoProfile -File app\package.ps1
           if ($LASTEXITCODE) { throw "package.ps1 failed" }
 
       - name: No runner paths in the exe
@@ -125,7 +123,7 @@ jobs:
           gh release create $env:TAG dist\rekodr-setup.exe --title "Rekodr $v" --notes-file $notes --verify-tag
 
       - name: Keep the Store package
-        if: vars.STORE_PUBLISHER != ''
+        if: vars.STORE_ENABLED == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: rekodr-msix-${{ env.TAG }}
