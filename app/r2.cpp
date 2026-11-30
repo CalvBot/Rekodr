@@ -3285,6 +3285,7 @@ static const char CF_OAUTH_SCOPES[] =
     "account-settings.read workers-r2.write account-analytics.read user-api-tokens.write";
 static const wchar_t CF_DASH_HOST[] = L"dash.cloudflare.com";
 static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browser has to come back
+static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
 
 // Permission groups: what the token link asks for, and what the bucket's own token gets (looked up by name when
 // signed in, this id if that fails)
@@ -3732,6 +3733,7 @@ static u32 r2_oauth_post(const char *what, const char *form, char *resp, i32 cap
 // Setup, sign-in and usage (worker thread)
 
 static bool r2_queue(const R2Task &t);
+static R2Status r2_status();
 
 static void r2_set_status(R2SetupState state, const char *fmt, ...)
 {
@@ -4588,11 +4590,18 @@ static DWORD WINAPI r2_signin_thread(void *)
         WSACleanup();
         return 0;
     }
-    i64 deadline = now_us() + CF_SIGNIN_WAIT_US;
+    i64 start = now_us(), deadline = start + CF_SIGNIN_WAIT_US;
+    bool hinted = false;
     while (!g_r2.signin.cancel && !g_r2.stop) {
         if (now_us() > deadline) {
             r2_set_status(R2_SETUP_FAILED, "The sign-in took too long: try again");
             break;
+        }
+        // Cloudflare shows its own error page for a sign-in it refuses before asking (a private client), and the
+        // browser never comes back
+        if (!hinted && now_us() - start > CF_SIGNIN_HINT_US && r2_status().state == R2_SETUP_WAITING) {
+            hinted = true;
+            r2_set_status(R2_SETUP_WAITING, "No answer yet: Cloudflare's page may show an error");
         }
         fd_set fds;
         FD_ZERO(&fds);
