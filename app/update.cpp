@@ -1,25 +1,28 @@
-// Updating itself. A background thread fetches the release manifest a minute after start and then once a day. When
-// it names a newer version, the thread downloads that exe into local_dir\update, checking its size and SHA-256, and
-// the update is then ready: update_status() gives its version, and update_apply() swaps it in and restarts.
+// Updating itself. A background thread asks GitHub for the newest release a minute after start and then once a day.
+// When it is a newer version, the thread downloads that exe into local_dir\update, checking its size and SHA-256,
+// and the update is then ready: update_status() gives its version, and update_apply() swaps it in and restarts.
 //
-// The manifest is text, one "key value" per line, with the signature last:
+// The check reads GitHub's release API (UPDATE_API_URL). The version is tag_name without its "v"; the url, size and
+// sha256 are the rekodr-setup.exe asset's browser_download_url, size and digest ("sha256:<hex>"). The release notes
+// carry the signature in an HTML comment, <!-- rekodr-sig <128 hex digits> -->: an ECDSA P-256 signature (r then s)
+// over the SHA-256 of these lines, each ending in a LF:
 //   version 0.3.0
 //   url https://github.com/CalvBot/rekodr/releases/download/v0.3.0/rekodr-setup.exe
 //   size 3502080
 //   sha256 <64 hex digits>
-//   sig <128 hex digits>
-// sig is an ECDSA P-256 signature (r then s) over the SHA-256 of every byte before the "sig" line. The public key is
-// built in (UPDATE_PUBLIC_KEY), so a manifest only counts if it was signed with the release key, and the exe only if
-// it matches the manifest's size and hash.
+// The public key is built in (UPDATE_PUBLIC_KEY), so a release only counts if release.ps1 signed it with the release
+// key, and the exe only if it matches the signed size and hash. A check that fails (GitHub's 403 or 429 once an
+// address has used its 60 requests an hour, no network, an unsigned release) is logged and waits for the next one.
 //
-// For tests, a test copy (REKODR_HOME) may set REKODR_UPDATE_MANIFEST (an http or https URL) and
+// For tests, a test copy (REKODR_HOME) may set REKODR_UPDATE_API (an http or https URL answering like the API) and
 // REKODR_UPDATE_KEY (the public key, 128 hex digits, X then Y). `rekodr.exe update-check` runs one check and
 // download in the foreground, logs what happened and exits 0 when an update was made ready; `update-check apply`
 // also swaps it in (a test copy doesn't start the new exe, which would open its window).
 
-// latest.txt of the newest GitHub Release (release.ps1). GitHub answers both addresses with redirects to its file
-// host, which WinHTTP follows (https to https only).
-static const wchar_t UPDATE_MANIFEST_URL[] = L"https://github.com/CalvBot/rekodr/releases/latest/download/latest.txt";
+// The newest release of CalvBot/rekodr. Its asset's browser_download_url redirects to GitHub's file host, which
+// WinHTTP follows (https to https only).
+static const wchar_t UPDATE_API_URL[] = L"https://api.github.com/repos/CalvBot/rekodr/releases/latest";
+static const char UPDATE_ASSET[] = "rekodr-setup.exe";
 // The release key's public half, X then Y (the private half signs in release.ps1)
 static const u8 UPDATE_PUBLIC_KEY[64] = {
     0xa7, 0x8f, 0xe3, 0x41, 0xe9, 0x06, 0xc5, 0xb1, 0x48, 0x1d, 0xac, 0x67, 0x02, 0xda, 0x3e, 0x4b,
@@ -91,9 +94,11 @@ static bool update_test_copy_override(const wchar_t *name, wchar_t *out, i32 cap
     return is_test_copy() && GetEnvironmentVariableW(name, out, cap) && out[0];
 }
 
-// GETs a URL. With `file` the body streams there (at most `max` bytes, hashed into `hash`); otherwise it goes into
-// `body` (at most max - 1 bytes, 0-terminated). Returns the body's length, or -1 after update_fail.
-static i64 update_get(const wchar_t *url, i64 max, char *body, FILE *file, BCRYPT_HASH_HANDLE hash)
+// GETs a URL, sending `headers` (CRLF-separated, or 0) as well. With `file` the body streams there (at most `max`
+// bytes, hashed into `hash`); otherwise it goes into `body` (at most max - 1 bytes, 0-terminated). Returns the body's
+// length, or -1 after update_fail.
+static i64 update_get(const wchar_t *url, const wchar_t *headers, i64 max, char *body, FILE *file,
+                      BCRYPT_HASH_HANDLE hash)
 {
     URL_COMPONENTS uc = {sizeof uc};
     wchar_t host[256], path[2048], query[1024];
@@ -107,13 +112,14 @@ static i64 update_get(const wchar_t *url, i64 max, char *body, FILE *file, BCRYP
     if (wcscat_s(path, query)) return update_fail("too long an address: %ls", url), -1; // with its ?query
     if (uc.nScheme != INTERNET_SCHEME_HTTPS && !is_test_copy()) return update_fail("not https: %ls", url), -1;
     i64 total = -1;
-    HINTERNET session = WinHttpOpen(L"rekodr", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
+    HINTERNET session = WinHttpOpen(L"Rekodr/" REKODR_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
     HINTERNET conn = session ? WinHttpConnect(session, host, uc.nPort, 0) : 0;
     HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", path, 0, 0, 0,
                                               uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : 0;
     DWORD status = 0, len = sizeof status;
     if (req) WinHttpSetTimeouts(req, 15000, 15000, 30000, 60000);
-    if (!req || !WinHttpSendRequest(req, 0, 0, 0, 0, 0, 0) || !WinHttpReceiveResponse(req, 0) ||
+    if (!req || !WinHttpSendRequest(req, headers, headers ? (DWORD)-1 : 0, 0, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req, 0) ||
         !WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &status, &len, 0)) {
         update_fail("couldn't reach %ls (error %d)", host, (int)GetLastError());
     } else if (status != 200) {
@@ -160,10 +166,9 @@ static bool update_sha256(const void *data, size_t n, u8 out[32])
     return ok;
 }
 
-// The signature over the text before the "sig" line, against the built-in key (or a test copy's)
-static bool update_signed(const char *text, size_t signed_len, const char *sig_hex)
+// The key releases are signed with: the built-in one, or a test copy's REKODR_UPDATE_KEY
+static bool update_key(u8 key[64])
 {
-    u8 key[64];
     memcpy(key, UPDATE_PUBLIC_KEY, 64);
     wchar_t test_key[160];
     if (update_test_copy_override(L"REKODR_UPDATE_KEY", test_key, COUNT(test_key))) {
@@ -171,10 +176,16 @@ static bool update_signed(const char *text, size_t signed_len, const char *sig_h
         wide_to_utf8(test_key, k, sizeof k);
         if (!update_unhex(k, key, 64)) return update_fail("REKODR_UPDATE_KEY isn't 128 hex digits");
     }
-    u8 zero[64] = {}, sig[64], digest[32];
-    if (!memcmp(key, zero, 64)) return update_fail("no release key is built in");
-    if (!update_unhex(sig_hex, sig, 64)) return update_fail("the manifest's sig isn't 128 hex digits");
-    if (!update_sha256(text, signed_len, digest)) return update_fail("SHA-256 isn't available");
+    u8 zero[64] = {};
+    return memcmp(key, zero, 64) ? true : update_fail("no release key is built in");
+}
+
+// The signature (128 hex digits) over `text`, against `key`
+static bool update_signed(const char *text, const char *sig_hex, const u8 key[64])
+{
+    u8 sig[64], digest[32];
+    if (!update_unhex(sig_hex, sig, 64)) return update_fail("the release's signature isn't 128 hex digits");
+    if (!update_sha256(text, strlen(text), digest)) return update_fail("SHA-256 isn't available");
     struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } blob = {{BCRYPT_ECDSA_PUBLIC_P256_MAGIC, 32}, {}};
     memcpy(blob.xy, key, 64);
     BCRYPT_ALG_HANDLE alg = 0;
@@ -184,44 +195,69 @@ static bool update_signed(const char *text, size_t signed_len, const char *sig_h
               BCRYPT_SUCCESS(BCryptVerifySignature(k, 0, digest, 32, sig, 64, 0));
     if (k) BCryptDestroyKey(k);
     if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-    return ok ? true : update_fail("the manifest's signature doesn't match the release key");
+    return ok ? true : update_fail("the release's signature doesn't match the release key");
 }
 
-static bool update_parse(char *text, UpdateManifest *m)
+// The newest release, from the API's JSON (`len` bytes), its signature checked against `key`. False after
+// update_fail.
+static bool update_parse(const char *json, i64 len, const u8 key[64], UpdateManifest *m)
 {
     *m = {};
-    char *sig_line = strstr(text, "\nsig ");
-    if (!sig_line) return update_fail("the manifest isn't signed");
-    char sig[160] = {};
-    sscanf_s(sig_line + 5, "%159s", sig, (unsigned)sizeof sig);
-    if (!update_signed(text, (size_t)(sig_line + 1 - text), sig)) return false;
-    *sig_line = 0;
-    for (char *line = strtok(text, "\r\n"); line; line = strtok(0, "\r\n")) {
-        char key[16] = {}, value[512] = {};
-        if (sscanf_s(line, "%15s %511s", key, (unsigned)sizeof key, value, (unsigned)sizeof value) != 2) continue;
-        if (!strcmp(key, "version")) str_set(m->version, value);
-        else if (!strcmp(key, "url")) str_set(m->url, value);
-        else if (!strcmp(key, "size")) m->size = _strtoi64(value, 0, 10);
-        else if (!strcmp(key, "sha256")) str_set(m->sha256, value);
+    char tag[40];
+    if (!j_get(json, len, "tag_name", tag, sizeof tag) || tag[0] != 'v' || !tag[1])
+        return update_fail("the release has no v<version> tag");
+    str_set(m->version, tag + 1);
+    Json j = {json, json + len};
+    if (!j_find(&j, "assets") || !j_eat(&j, '[')) return update_fail("the release has no assets");
+    while (!m->url[0] && j.p < j.end && !j_eat(&j, ']')) {
+        j_ws(&j);
+        const char *asset = j.p;
+        j_skip(&j);
+        if (j.p == asset) break;
+        char name[64], size[24], digest[80];
+        i64 n = j.p - asset;
+        j_eat(&j, ',');
+        if (!j_get(asset, n, "name", name, sizeof name) || strcmp(name, UPDATE_ASSET)) continue;
+        if (!j_get(asset, n, "browser_download_url", m->url, sizeof m->url) ||
+            !j_get(asset, n, "size", size, sizeof size) || !j_get(asset, n, "digest", digest, sizeof digest) ||
+            !starts_with(digest, "sha256:") || strlen(digest) != 71)
+            return update_fail("the release's %s has no url, size or sha256 digest", UPDATE_ASSET);
+        m->size = _strtoi64(size, 0, 10);
+        str_set(m->sha256, digest + 7);
     }
-    if (!m->version[0] || !m->url[0] || m->size <= 0 || m->size > UPDATE_MAX_EXE || strlen(m->sha256) != 64)
-        return update_fail("the manifest is missing its version, url, size or sha256");
-    return true;
+    if (!m->url[0]) return update_fail("the release has no %s", UPDATE_ASSET);
+    if (m->size <= 0 || m->size > UPDATE_MAX_EXE)
+        return update_fail("the release's %s is %lld bytes", UPDATE_ASSET, (long long)m->size);
+    static char notes[1 << 16];
+    const char *mark = "<!-- rekodr-sig ";
+    char *at = j_get(json, len, "body", notes, sizeof notes) ? strstr(notes, mark) : 0;
+    char sig[130] = {};
+    if (!at || sscanf_s(at + strlen(mark), "%129[0-9a-fA-F]", sig, (unsigned)sizeof sig) != 1)
+        return update_fail("the release isn't signed");
+    char text[700];
+    snprintf(text, sizeof text, "version %s\nurl %s\nsize %lld\nsha256 %s\n", m->version, m->url, (long long)m->size,
+             m->sha256);
+    return update_signed(text, sig, key);
 }
 
 // One check, and the download when there's a newer version. True when an update is ready.
 static bool update_check_once()
 {
     wchar_t url[600];
-    if (!update_test_copy_override(L"REKODR_UPDATE_MANIFEST", url, COUNT(url))) wcscpy_s(url, UPDATE_MANIFEST_URL);
+    if (!update_test_copy_override(L"REKODR_UPDATE_API", url, COUNT(url))) wcscpy_s(url, UPDATE_API_URL);
     if (!url[0]) return false;
+    g_update.error[0] = 0;
     InterlockedExchange(&g_update.state, UPDATE_CHECKING);
-    static char text[8192];
-    if (update_get(url, sizeof text, text, 0, 0) < 0) return false;
+    static char json[1 << 16];
+    u8 key[64];
     UpdateManifest m;
-    if (!update_parse(text, &m)) return false;
+    i64 n = update_get(url, L"Accept: application/vnd.github+json", sizeof json, json, 0, 0);
+    if (n < 0 || !update_key(key) || !update_parse(json, n, key, &m)) {
+        InterlockedExchange(&g_update.state, UPDATE_IDLE); // quiet: the next check tries again
+        return false;
+    }
     if (update_compare(m.version, REKODR_VERSION) <= 0) {
-        log_line("update: %s is the newest (the manifest says %s)", REKODR_VERSION, m.version);
+        log_line("update: %s is the newest (the release is %s)", REKODR_VERSION, m.version);
         InterlockedExchange(&g_update.state, UPDATE_IDLE);
         return false;
     }
@@ -252,7 +288,7 @@ static bool update_check_once()
     wchar_t wurl[512];
     utf8_to_wide(m.url, wurl, COUNT(wurl));
     FILE *f = _wfopen(part.s, L"wb");
-    i64 got = f ? update_get(wurl, m.size, 0, f, hash) : (update_fail("couldn't write %ls", part.s), -1);
+    i64 got = f ? update_get(wurl, 0, m.size, 0, f, hash) : (update_fail("couldn't write %ls", part.s), -1);
     if (f) fclose(f);
     u8 h[32];
     char hex[65] = {};
@@ -261,8 +297,8 @@ static bool update_check_once()
     BCryptCloseAlgorithmProvider(alg, 0);
     hex32(h, hex);
     bool ok = got >= 0;
-    if (ok && got != m.size) ok = update_fail("got %lld bytes, the manifest says %lld", (long long)got, (long long)m.size);
-    if (ok && _stricmp(hex, m.sha256)) ok = update_fail("the download's sha256 is %s, the manifest says %s", hex, m.sha256);
+    if (ok && got != m.size) ok = update_fail("got %lld bytes, the release says %lld", (long long)got, (long long)m.size);
+    if (ok && _stricmp(hex, m.sha256)) ok = update_fail("the download's sha256 is %s, the release says %s", hex, m.sha256);
     if (ok && !MoveFileExW(part.s, exe.s, MOVEFILE_REPLACE_EXISTING)) ok = update_fail("couldn't rename %ls", part.s);
     if (!ok) {
         DeleteFileW(part.s);
@@ -296,8 +332,8 @@ static void update_start()
         g_update.thread = g_update.wake = 0;
     }
     wchar_t test_url[600];
-    bool test = update_test_copy_override(L"REKODR_UPDATE_MANIFEST", test_url, COUNT(test_url));
-    if (is_test_copy() ? !test : !UPDATE_MANIFEST_URL[0]) return; // a test copy checks only its own manifest
+    bool test = update_test_copy_override(L"REKODR_UPDATE_API", test_url, COUNT(test_url));
+    if (is_test_copy() ? !test : !UPDATE_API_URL[0]) return; // a test copy checks only its own address
     InterlockedExchange(&g_update.stop, 0);
     g_update.wake = CreateEventW(0, FALSE, FALSE, 0);
     g_update.thread = CreateThread(0, 0, update_thread, 0, 0, 0);
