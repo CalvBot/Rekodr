@@ -7,7 +7,7 @@
 // carry the signature in an HTML comment, <!-- rekodr-sig <128 hex digits> -->: an ECDSA P-256 signature (r then s)
 // over the SHA-256 of these lines, each ending in a LF:
 //   version 0.3.0
-//   url https://github.com/CalvBot/rekodr/releases/download/v0.3.0/rekodr-setup.exe
+//   url https://github.com/CalvBot/Rekodr/releases/download/v0.3.0/rekodr-setup.exe
 //   size 3502080
 //   sha256 <64 hex digits>
 // The public key is built in (UPDATE_PUBLIC_KEY), so a release only counts if release.ps1 signed it with the release
@@ -19,9 +19,9 @@
 // download in the foreground, logs what happened and exits 0 when an update was made ready; `update-check apply`
 // also swaps it in (a test copy doesn't start the new exe, which would open its window).
 
-// The newest release of CalvBot/rekodr. Its asset's browser_download_url redirects to GitHub's file host, which
+// The newest release of CalvBot/Rekodr. Its asset's browser_download_url redirects to GitHub's file host, which
 // WinHTTP follows (https to https only).
-static const wchar_t UPDATE_API_URL[] = L"https://api.github.com/repos/CalvBot/rekodr/releases/latest";
+static const wchar_t UPDATE_API_URL[] = L"https://api.github.com/repos/CalvBot/Rekodr/releases/latest";
 static const char UPDATE_ASSET[] = "rekodr-setup.exe";
 // The release key's public half, X then Y (the private half signs in release.ps1)
 static const u8 UPDATE_PUBLIC_KEY[64] = {
