@@ -9,9 +9,10 @@
 //   preparing  save_link (save.cpp) makes an H.264 copy with the Mix only, played from the start while it loads
 //   uploading  the copy goes to the bucket over R2's S3 API (signed with AWS Signature V4), in parts when large,
 //              or to an uploader as its .sxcu says; the copy is deleted after
-//   cleanup    R2 only: while the bucket's rekodr/ folder holds more than the player's limit (its real total,
-//              listed after each upload), the oldest clips that aren't pinned are deleted from it; their history
-//              entries stay, marked removed, and can be shared again under the same name
+//   cleanup    R2 only: while the bucket holds more than the player's limit (its real total, everything in it,
+//              listed before and after each upload), the oldest clips that aren't pinned are deleted from it; their
+//              history entries stay, marked removed, and can be shared again under the same name. Unfinished
+//              uploads in parts are aborted (r2_abort_stale, and the bucket's lifecycle rule after a day).
 //
 // The account, the token's id (the S3 access key), the bucket and its public address are in settings.txt; the
 // tokens only in Windows' Credential Manager. Setup takes a sign-in with Cloudflare or a pasted API token.
@@ -213,7 +214,7 @@ static struct {
     char     access[2048]; // worker: the sign-in's access token, until access_until_us
     i64      access_until_us;
     bool     cleanup_waiting; // a cleanup found the space unknown (r2_may_clear_locked): it runs after the next usage
-    i64      folder_bytes; // the bucket's rekodr/ folder when last listed, 0 before
+    i64      bucket_bytes; // everything in the bucket when last listed, 0 before
     struct {
         HANDLE        thread; // listens on CF_OAUTH_PORT for the browser
         volatile LONG cancel;
@@ -337,8 +338,8 @@ static void r2_fmt_reads(i64 n, char *out, i32 cap)
 }
 
 // Which shares to delete so the bucket fits `limit` once `incoming` more bytes are in it: the oldest that aren't
-// pinned, removed or at index `keep`. `incoming` also carries what's in the bucket's rekodr/ folder that the
-// history doesn't know of. Writes their indexes to out and returns how many, or -1 when the pinned shares, `keep`
+// pinned, removed or at index `keep`. `incoming` also carries what's in the bucket that the history doesn't know
+// of. Writes their indexes to out and returns how many, or -1 when the pinned shares, `keep`
 // and `incoming` alone are over the limit.
 static i32 r2_plan_cleanup(const R2Share *s, i32 n, i64 limit, i64 incoming, i32 keep, i32 *out, i32 cap)
 {
@@ -1720,9 +1721,9 @@ static i32 r2_mark_missing(R2Share *shares, i32 count, const u64 *listed, i32 n,
     return marked;
 }
 
-// The total size of everything in the bucket's rekodr/ folder (ListObjectsV2), -1 if it couldn't be listed. A full
+// The total size of everything in the bucket (ListObjectsV2), Rekodr's or not, -1 if it couldn't be listed. A full
 // listing also marks removed the links whose file isn't there any more (r2_mark_missing).
-static i64 r2_folder_bytes(const R2Conf &c)
+static i64 r2_bucket_bytes(const R2Conf &c)
 {
     const i32 cap = 1 << 20;
     char *resp = (char *)malloc(cap);
@@ -1734,8 +1735,8 @@ static i64 r2_folder_bytes(const R2Conf &c)
     for (i32 page = 0; page < 1000 && total >= 0; page++) {
         char query[2200], enc[2048];
         r2_uri_encode(token, enc, sizeof enc);
-        if (token[0]) snprintf(query, sizeof query, "continuation-token=%s&list-type=2&prefix=rekodr%%2F", enc);
-        else snprintf(query, sizeof query, "list-type=2&prefix=rekodr%%2F");
+        if (token[0]) snprintf(query, sizeof query, "continuation-token=%s&list-type=2", enc);
+        else snprintf(query, sizeof query, "list-type=2");
         u32 status = r2_send(c, "GET", "", query, R2Body{}, 0, resp, cap);
         if (!r2_ok(status)) {
             log_line("r2: couldn't list the bucket (%u)", status);
@@ -1759,7 +1760,7 @@ static i64 r2_folder_bytes(const R2Conf &c)
     if (total >= 0) {
         if (full) qsort(keys, nkeys, sizeof(u64), r2_cmp_u64);
         AcquireSRWLockExclusive(&g_r2.lock);
-        g_r2.folder_bytes = total;
+        g_r2.bucket_bytes = total;
         i32 gone = 0;
         if (full) {
             r2_load_locked();
@@ -1776,14 +1777,14 @@ static i64 r2_folder_bytes(const R2Conf &c)
     return total;
 }
 
-// What's in the bucket's rekodr/ folder that the history doesn't count (under the lock): `folder` less the live
-// shares, 0 when the folder couldn't be listed.
-static i64 r2_untracked_locked(i64 folder)
+// What's in the bucket that the history doesn't count (under the lock): `listed` less the live shares, 0 when the
+// bucket couldn't be listed.
+static i64 r2_untracked_locked(i64 listed)
 {
-    if (folder < 0) return 0;
+    if (listed < 0) return 0;
     for (i32 i = 0; i < g_r2.count; i++)
-        if (r2_in_bucket(g_r2.shares[i])) folder -= g_r2.shares[i].bytes;
-    return folder > 0 ? folder : 0;
+        if (r2_in_bucket(g_r2.shares[i])) listed -= g_r2.shares[i].bytes;
+    return listed > 0 ? listed : 0;
 }
 
 static bool r2_delete_object(const R2Conf &c, const char *key)
@@ -1792,6 +1793,77 @@ static bool r2_delete_object(const R2Conf &c, const char *key)
     u32 status = r2_send(c, "DELETE", key, "", R2Body{}, 0, resp, sizeof resp);
     if (!r2_ok(status) && status != 404) log_line("r2: couldn't delete %s (%u)", key, status);
     return r2_ok(status) || status == 404;
+}
+
+// A time in UTC as S3 writes it ("2026-12-01T10:22:56.000Z"), in microseconds since 1970; 0 if it isn't one.
+static i64 r2_iso_us(const char *s)
+{
+    i32 y, mo, d, h, mi, se;
+    if (sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) != 6) return 0;
+    SYSTEMTIME t = {};
+    t.wYear = (WORD)y, t.wMonth = (WORD)mo, t.wDay = (WORD)d, t.wHour = (WORD)h, t.wMinute = (WORD)mi;
+    t.wSecond = (WORD)se;
+    FILETIME ft;
+    if (!SystemTimeToFileTime(&t, &ft)) return 0;
+    return ((((i64)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000ll) / 10;
+}
+
+// Unfinished uploads in parts take space that counts against the free storage, and no listing of the files shows
+// them. One begun more than R2_STALE_UPLOAD_US before `now` is left from a crash or a lost network (another PC's
+// may still be going in the hours before) and is aborted. The bucket's lifecycle rule (r2_setup_steps) aborts them
+// after a day too. Returns how many went, -1 when they couldn't be listed.
+static const i64 R2_STALE_UPLOAD_US = 6 * 3600ll * 1000000;
+static i32 r2_abort_stale(const R2Conf &c, i64 now)
+{
+    static char resp[1 << 18];
+    u32 status = r2_send(c, "GET", "", "uploads=", R2Body{}, 0, resp, sizeof resp);
+    if (!r2_ok(status)) {
+        log_line("r2: couldn't list the bucket's unfinished uploads (%u)", status);
+        return -1;
+    }
+    i32 n = 0;
+    for (const char *p = strstr(resp, "<Upload>"); p; p = strstr(p + 8, "<Upload>")) {
+        const char *e = strstr(p, "</Upload>");
+        if (!e) break;
+        char one[4096], key[1100], id[512], when[40];
+        snprintf(one, sizeof one, "%.*s", (int)(e - p), p);
+        if (!r2_xml(one, "Key", key, sizeof key) || !r2_xml(one, "UploadId", id, sizeof id) ||
+            !r2_xml(one, "Initiated", when, sizeof when))
+            continue;
+        i64 at = r2_iso_us(when);
+        if (!at || now - at < R2_STALE_UPLOAD_US) continue;
+        if (strchr(key, '&')) { // an XML-escaped name, not sent as it is; the lifecycle rule takes it
+            log_line("r2: an unfinished upload with an unusual name is left to the bucket's rule");
+            continue;
+        }
+        char enc[1024], query[1100], ans[1024];
+        r2_uri_encode(id, enc, sizeof enc);
+        snprintf(query, sizeof query, "uploadId=%s", enc);
+        u32 s = r2_send(c, "DELETE", key, query, R2Body{}, 0, ans, sizeof ans);
+        if (r2_ok(s) || s == 404) {
+            n++;
+            log_line("r2: aborted an unfinished upload of %s from %s", key, when);
+        } else log_line("r2: couldn't abort an unfinished upload of %s (%u)", key, s);
+    }
+    return n;
+}
+
+// The bucket's lifecycle rule: unfinished uploads in parts are aborted after a day (86400 s); Cloudflare's own
+// default rule waits a week.
+#define R2_RULE_ID "Rekodr unfinished uploads"
+static const char R2_LIFECYCLE[] =
+    "{\"rules\":[{\"id\":\"" R2_RULE_ID "\",\"enabled\":true,\"conditions\":{\"prefix\":\"\"},"
+    "\"abortMultipartUploadsTransition\":{\"condition\":{\"type\":\"Age\",\"maxAge\":86400}}}]}";
+
+// Whether to put R2_LIFECYCLE on the bucket, from its rules (Cloudflare's answer to GET .../lifecycle). A PUT
+// replaces them all, so only when there are none or just Cloudflare's default; never over the player's own rules,
+// and not again once Rekodr's is there.
+static bool r2_lifecycle_put(const char *rules)
+{
+    if (strstr(rules, R2_RULE_ID)) return false;
+    i32 ids = 0;
+    for (const char *p = strstr(rules, "\"id\""); p; p = strstr(p + 4, "\"id\"")) ids++;
+    return ids == 0 || (ids == 1 && strstr(rules, "Default Multipart Abort Rule"));
 }
 
 // Sends a file to `key`: in one request, or in parts when large. On failure, says why in err. The job's progress
@@ -2546,7 +2618,8 @@ static void r2_run_upload(const R2Task &t)
     // Room first, from the bucket's real size: the oldest unpinned links go until this one, its small copy, page and
     // picture fit, and the bucket is listed again to see that they did. Nothing goes up while the space isn't known
     // or a delete failed. Uploads run one at a time on this thread, so two can't both count the same room.
-    i64 folder = r2_folder_bytes(t.conf);
+    r2_abort_stale(t.conf, now_us());
+    i64 folder = r2_bucket_bytes(t.conf);
     i64 incoming = bytes + social_bytes + (t.page ? R2_PAGE_ROOM : 0);
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
@@ -2562,7 +2635,7 @@ static void r2_run_upload(const R2Task &t)
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (!err[0] && clear > 0) {
         if (!r2_remove_planned(t.conf, plan, clear)) str_set(err, "Couldn't make room in the bucket: try again");
-        else if (!r2_fits(r2_folder_bytes(t.conf), incoming, cap))
+        else if (!r2_fits(r2_bucket_bytes(t.conf), incoming, cap))
             str_set(err, "The bucket is still too full: try again");
     }
     if (reuse >= 0) str_set(key, t.key);
@@ -2666,7 +2739,7 @@ static void r2_run_upload(const R2Task &t)
         r2_job_end(job, false, "", "The link's page didn't upload: try again");
         return;
     }
-    folder = r2_folder_bytes(t.conf); // the real total, with this clip in it
+    folder = r2_bucket_bytes(t.conf); // the real total, with this clip in it
     AcquireSRWLockExclusive(&g_r2.lock);
     at = r2_find_locked(key);
     if (at < 0) { // gone while unlocked (deleted): nothing to hand out
@@ -2707,7 +2780,8 @@ static void r2_run_cleanup(const R2Task &t)
         log_line("r2: the account's space isn't known yet: cleanup waits for its usage");
         return;
     }
-    i64 folder = r2_folder_bytes(t.conf);
+    r2_abort_stale(t.conf, now_us());
+    i64 folder = r2_bucket_bytes(t.conf);
     if (folder < 0) {
         log_line("r2: couldn't read how full the bucket is to fit its space");
         return;
@@ -3937,6 +4011,14 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         }
     }
 
+    // Unfinished uploads aborted after a day (R2_LIFECYCLE), unless the player has rules of their own on it
+    if (!bucket_only) {
+        snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/lifecycle", c->account, c->bucket);
+        s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
+        if (r2_ok(s) && r2_lifecycle_put(resp)) s = r2_cf("PUT", path, bearer, R2_LIFECYCLE, resp, sizeof resp);
+        if (!r2_ok(s)) log_line("r2: couldn't set the bucket's rule for unfinished uploads (%u)", s);
+    }
+
     // The player's own domain stays; otherwise the bucket's r2.dev address, turned on
     if (t.conf.public_url[0] && (bucket_only || !strstr(t.conf.public_url, ".r2.dev")))
         str_set(c->public_url, t.conf.public_url);
@@ -4732,17 +4814,17 @@ static i32 r2_evict_preview(i64 limit, i64 incoming, u8 *goes, R2Share *out, i32
 {
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
-    i32 n = r2_evict_plan(g_r2.shares, g_r2.count, limit, incoming, r2_untracked_locked(g_r2.folder_bytes), goes,
+    i32 n = r2_evict_plan(g_r2.shares, g_r2.count, limit, incoming, r2_untracked_locked(g_r2.bucket_bytes), goes,
                           out, max);
     ReleaseSRWLockExclusive(&g_r2.lock);
     return n;
 }
 
-// What the bucket's rekodr/ folder holds that no link counts, from its last listing (0 before one).
+// What the bucket holds that no link counts, from its last listing (0 before one).
 static i64 r2_untracked_bytes()
 {
     AcquireSRWLockShared(&g_r2.lock);
-    i64 n = r2_untracked_locked(g_r2.folder_bytes);
+    i64 n = r2_untracked_locked(g_r2.bucket_bytes);
     ReleaseSRWLockShared(&g_r2.lock);
     return n;
 }
