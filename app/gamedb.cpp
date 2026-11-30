@@ -1670,8 +1670,9 @@ static bool art_pick_search(const char *json, i64 len, const char *name, char *i
     return id[0] != 0;
 }
 
-// Whether a picture's address is https on one of the hosts game pictures come from. No other is fetched, so an
-// answer can't send every player to another address.
+// Whether a picture's address is https on one of the hosts game pictures come from, or one uploaded to the service
+// (https://<service>/g/art/<sha256 of its bytes>.png, .jpg or .webp). No other is fetched, so an answer can't send
+// every player to another address.
 static bool image_url_ok(const char *url)
 {
     static const char *const hosts[] = {"cdn2.steamgriddb.com", "cdn.steamgriddb.com", "cdn.discordapp.com",
@@ -1683,7 +1684,13 @@ static bool image_url_ok(const char *url)
     if (!host[hl] || host[hl] != '/') return false;
     for (const char *h : hosts)
         if (strlen(h) == hl && !_strnicmp(host, h, hl)) return true;
-    return false;
+    if (!g_gamedb.service[0] || strlen(g_gamedb.service) != hl || _strnicmp(host, g_gamedb.service, hl)) return false;
+    const char *name = host + hl;
+    if (strncmp(name, "/g/art/", 7)) return false;
+    name += 7;
+    for (i32 i = 0; i < 64; i++)
+        if (!((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'f'))) return false;
+    return !strcmp(name + 64, ".png") || !strcmp(name + 64, ".jpg") || !strcmp(name + 64, ".webp");
 }
 
 // From an answer's "art", the address of a game's icon, or of its hero (a wide picture with no title on it, else

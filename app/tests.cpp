@@ -3057,6 +3057,33 @@ static void test_gamedb()
     T(!image_url_ok("https://images.igdb.com@evil.example/x.png") && !image_url_ok("https://images.igdb.com:8443/x.png"));
     T(!image_url_ok("https://x.images.igdb.com/x.png") && !image_url_ok(""));
     {
+        // A picture uploaded to the service is on its own host, by the hash of its bytes
+        char keep[128], own[160];
+        str_set(keep, g_gamedb.service);
+        str_set(g_gamedb.service, "api.example.dev");
+        const char *hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        snprintf(own, sizeof own, "https://api.example.dev/g/art/%s.png", hash);
+        T(image_url_ok(own));
+        snprintf(own, sizeof own, "https://API.example.dev/g/art/%s.webp", hash);
+        T(image_url_ok(own));
+        snprintf(own, sizeof own, "https://api.example.dev/g/art/%s.gif", hash);
+        T(!image_url_ok(own));
+        snprintf(own, sizeof own, "https://api.example.dev/g/art/%s.png?x", hash);
+        T(!image_url_ok(own));
+        snprintf(own, sizeof own, "http://api.example.dev/g/art/%s.png", hash);
+        T(!image_url_ok(own));
+        snprintf(own, sizeof own, "https://api.example.dev/v1/art/%s.png", hash);
+        T(!image_url_ok(own));
+        T(!image_url_ok("https://api.example.dev/g/art/0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef.png"));
+        T(!image_url_ok("https://api.example.dev/g/art/abc.png"));
+        snprintf(own, sizeof own, "https://other.example.dev/g/art/%s.png", hash);
+        T(!image_url_ok(own));
+        g_gamedb.service[0] = 0; // the service off: none of its pictures
+        snprintf(own, sizeof own, "https://api.example.dev/g/art/%s.png", hash);
+        T(!image_url_ok(own));
+        str_set(g_gamedb.service, keep);
+    }
+    {
         // A picture is one by its first bytes
         Path pic = dir;
         wcscat(pic.s, L"\\pic.bin");
