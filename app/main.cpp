@@ -566,7 +566,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     // The top bar offers What's new for versions after seen_version. A first start, or going back to an older
     // version, has nothing new to show.
-    if (!g_app.config.seen_version[0]) startup_set(true); // a first start: on with Windows, until turned off
+    // A package's first start turns its startup task on; an installed exe has the installer's answer.
+    if (!g_app.config.seen_version[0] && app_packaged()) startup_set(true);
     if (!g_app.config.seen_version[0] || version_cmp(REKODR_VERSION, g_app.config.seen_version) < 0) {
         str_set(g_app.config.seen_version, REKODR_VERSION);
         config_save(g_app.config, g_app.paths);
