@@ -1,0 +1,6 @@
+# Rekodr's clip links at c.rekodr.app (src/index.js). The account comes from CLOUDFLARE_ACCOUNT_ID when deploying.
+name = "rekodr-clips"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "c.rekodr.app", custom_domain = true }]

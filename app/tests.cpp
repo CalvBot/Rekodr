@@ -3237,10 +3237,19 @@ static void test_r2()
     for (i32 i = 7; i < 23; i++) plain &= isalnum((u8)a[i]) != 0;
     T(plain);
     char url[128];
-    r2_make_url("https://pub-x.r2.dev/", "k.mp4", 1, url, sizeof url);
-    T(!strcmp(url, "https://pub-x.r2.dev/k.mp4"));
-    r2_make_url("https://clips.example.com", "k.mp4", 3, url, sizeof url);
-    T(!strcmp(url, "https://clips.example.com/k.mp4?v=3"));
+    // An r2.dev address plays through the clip links; anything else, or a file outside rekodr/, as it is
+    r2_make_url("https://pub-0123456789abcdef0123456789abcdef.r2.dev/", "rekodr/ab/clip.mp4", 2, url, sizeof url);
+    T(!strcmp(url, "https://c.rekodr.app/0123456789abcdef0123456789abcdef/ab/clip.mp4?v=2"));
+    r2_make_url("https://pub-0123456789abcdef0123456789abcdef.r2.dev", "rekodr/ab", 1, url, sizeof url);
+    T(!strcmp(url, "https://c.rekodr.app/0123456789abcdef0123456789abcdef/ab"));
+    r2_make_url("https://pub-0123456789abcdef0123456789abcdef.r2.dev", "other/k.mp4", 1, url, sizeof url);
+    T(!strcmp(url, "https://pub-0123456789abcdef0123456789abcdef.r2.dev/other/k.mp4"));
+    r2_make_url("https://pub-0123456789ABCDEF0123456789abcdef.r2.dev", "rekodr/k.mp4", 1, url, sizeof url);
+    T(!strcmp(url, "https://pub-0123456789ABCDEF0123456789abcdef.r2.dev/rekodr/k.mp4"));
+    r2_make_url("https://pub-x.r2.dev/", "rekodr/k.mp4", 1, url, sizeof url);
+    T(!strcmp(url, "https://pub-x.r2.dev/rekodr/k.mp4"));
+    r2_make_url("https://clips.example.com", "rekodr/k.mp4", 3, url, sizeof url);
+    T(!strcmp(url, "https://clips.example.com/rekodr/k.mp4?v=3"));
 
     // Space: 8 of the free 10 GB less the other buckets, 2 GB when the account's total can't be read, nothing when
     // the other buckets already hold it all; 2 GB always spare under the free 10 GB

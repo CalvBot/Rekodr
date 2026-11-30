@@ -42,6 +42,9 @@ How to turn it off: Keep them here on the setup's "Help development?" page, or O
 
 - Feedback goes to Rekodr's service when you press Send in Options > General > Feedback: what you write and Rekodr's version. A game art report sends the game, the name shown for it and your note. Both are deleted after 90 days.
 - Sharing a clip by link uploads it to the host you set up, such as your own Cloudflare R2 bucket.
+- A link to your Cloudflare bucket (unless it has your own domain) plays through Rekodr's clip links at c.rekodr.app,
+  run on Cloudflare: Rekodr's service sees which clips are shared and watched, but keeps no record of them.
+  Cloudflare's cache holds a clip for up to 10 minutes, so a link you pause or remove can play that much longer.
 - Updates: with "Update by itself" on, Rekodr asks GitHub for the newest release, once in a while. Options > General > About turns it off.
 - FFmpeg, which Rekodr records with, is downloaded from GitHub when none is found on your PC.
 - Steam achievement markers ask Steam how rare an achievement is, by the game's id only. Options > Auto markers turns them off.

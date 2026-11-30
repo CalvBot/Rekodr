@@ -1,7 +1,7 @@
 // Links: a clip shared as a plain https link to an MP4 that Discord plays in place. Where it goes:
 //   R2          the player's own Cloudflare R2 bucket, as rekodr/<random folder>/clip.mp4, so a link names no
-//               player, game or date and can't be guessed. The link points at the bucket's public address (r2.dev
-//               or the player's own domain).
+//               player, game or date and can't be guessed. With the bucket's r2.dev address, the link plays through
+//               Rekodr's cached clip links (R2_LINK_HOST, site/clips); with the player's own domain, from it.
 //   uploaders   without a bucket, one of the player's own upload servers that's on (ShareX .sxcu files,
 //               link_uploaders), or one picked in Share's menu.
 //
@@ -455,12 +455,27 @@ static void r2_new_key(char out[R2_KEY_MAX])
     snprintf(out, R2_KEY_MAX, "rekodr/%s/clip.mp4", folder);
 }
 
+// Where links play from when the bucket's public address is its r2.dev one: Rekodr's clip links (site/clips), which
+// read rekodr/<path> from that address through Cloudflare's cache, so views barely touch the player's free reads.
+// "https://pub-<32 hex>.r2.dev" and "rekodr/<path>" -> R2_LINK_HOST "/<32 hex>/<path>".
+#define R2_LINK_HOST "https://c.rekodr.app"
+
+// A file's link: `public_url` and `key`, or the clip links' for an r2.dev address; ?v=<version> past the first.
 static void r2_make_url(const char *public_url, const char *key, i32 version, char *out, i32 cap)
 {
     i32 len = (i32)strlen(public_url);
     while (len > 0 && public_url[len - 1] == '/') len--;
-    if (version > 1) snprintf(out, cap, "%.*s/%s?v=%d", len, public_url, key, version);
-    else snprintf(out, cap, "%.*s/%s", len, public_url, key);
+    char base[200];
+    bool r2dev = len == 51 && starts_with(public_url, "https://pub-") && !strncmp(public_url + 44, ".r2.dev", 7) &&
+                 starts_with(key, "rekodr/");
+    for (i32 i = 12; r2dev && i < 44; i++)
+        r2dev = isdigit((u8)public_url[i]) || (public_url[i] >= 'a' && public_url[i] <= 'f');
+    if (r2dev) {
+        snprintf(base, sizeof base, R2_LINK_HOST "/%.32s", public_url + 12);
+        key += 7;
+    } else snprintf(base, sizeof base, "%.*s", len, public_url);
+    if (version > 1) snprintf(out, cap, "%s/%s?v=%d", base, key, version);
+    else snprintf(out, cap, "%s/%s", base, key);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4078,7 +4093,7 @@ static void r2_set_who(const char *who)
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
-// Uploads a small file, fetches it from the public address, deletes it. A token just made can take a few seconds
+// Uploads a small file, fetches it the way a link would (r2_make_url), deletes it. A token just made can take a few seconds
 // to reach the bucket, so with `fresh` a refusal is tried again for a while.
 static void r2_run_probe(const R2Conf &c, bool fresh)
 {

@@ -4505,7 +4505,7 @@ static void options_sharing()
             const char *items[10], *notes[10] = {};
             i32 n = 0, cur = -1;
             snprintf(names[n], sizeof names[n], "%s", d.r2dev[0] ? d.r2dev : "The bucket's r2.dev address");
-            notes[n] = "r2.dev";
+            notes[n] = "via Rekodr's cache";
             n++;
             for (i32 i = 0; i < d.count; i++) snprintf(names[n++], sizeof names[0], "%s", d.list[i]);
             for (i32 i = 0; i < n; i++) {
