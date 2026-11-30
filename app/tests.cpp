@@ -4070,6 +4070,7 @@ static struct {
     const char *list;      // the bucket listing's answer, 0 = an empty bucket
     const char *list_after_delete; // the listing's answer once a DELETE was sent, 0 = as before
     const char *fail_on;   // the method whose every request answers fail_status, 0 = none
+    const char *uploads;   // the unfinished uploads' listing (ListMultipartUploads), 0 = none
     bool        deleted;   // a DELETE was sent
 } g_net;
 
@@ -4094,6 +4095,8 @@ static u32 net_fake(const char *method, const char *where, const char *query, R2
     if (!strcmp(method, "POST") && !strcmp(query, "uploads=")) body = "<UploadId>u1</UploadId>";
     else if (!strcmp(method, "POST") && strstr(where, "up.example"))
         body = "{\"url\":\"https://up.example/f/1.mp4\",\"del\":\"https://up.example/del/1\"}";
+    else if (!strcmp(method, "GET") && !strcmp(query, "uploads="))
+        body = g_net.uploads ? g_net.uploads : "<ListMultipartUploadsResult></ListMultipartUploadsResult>";
     else if (!strcmp(method, "GET") && strstr(query, "list-type"))
         body = g_net.deleted && g_net.list_after_delete ? g_net.list_after_delete
                : g_net.list ? g_net.list : "<ListBucketResult></ListBucketResult>";
@@ -4467,6 +4470,49 @@ static void test_share_cancel()
     r2_run_cleanup(ct);
     T(net_count("DELETE rekodr/old/clip.mp4") == 1 && g_r2.shares[0].removed);
 
+    // The whole bucket is listed, not only Rekodr's folder: what else is in it counts against the space
+    g_net = {};
+    T(r2_bucket_bytes(conf) == 0 && net_count("GET ?list-type=2") == 1 && !strstr(g_net.log[0], "prefix"));
+
+    // Unfinished uploads: one begun 7 hours ago is aborted, one begun an hour ago (another PC's, maybe) is left
+    {
+        i64 now = r2_iso_us("2026-12-01T17:00:00.000Z");
+        T(r2_iso_us("2026-12-01T10:22:56.000Z") == 1796120576000000ll && !r2_iso_us("soon"));
+        g_net = {};
+        g_net.uploads = "<ListMultipartUploadsResult>"
+                        "<Upload><Key>rekodr/a/clip.mp4</Key><UploadId>old1</UploadId>"
+                        "<Initiated>2026-12-01T10:00:00.000Z</Initiated></Upload>"
+                        "<Upload><Key>rekodr/b/clip.mp4</Key><UploadId>new1</UploadId>"
+                        "<Initiated>2026-12-01T16:00:00.000Z</Initiated></Upload>"
+                        "</ListMultipartUploadsResult>";
+        T(r2_abort_stale(conf, now) == 1);
+        T(net_count("DELETE rekodr/a/clip.mp4?uploadId=old1") == 1 && net_count("DELETE rekodr/b/") == 0);
+        g_net.fail_on = "GET";
+        g_net.fail_status = 403;
+        T(r2_abort_stale(conf, now) == -1);
+        g_net = {};
+    }
+    // Interrupted in parts: a part that keeps failing aborts the upload, its parts dropped, and it's never completed
+    {
+        u32 jid = job(&slot);
+        make(R2_SINGLE_MAX + R2_PART);
+        g_net.job = jid;
+        g_net.fail_on = "PUT";
+        g_net.fail_status = 500;
+        T(!r2_put_file(conf, "rekodr/m/clip.mp4", file, jid, err, sizeof err));
+        T(net_count("DELETE rekodr/m/clip.mp4?uploadId=u1") == 1 && net_count("POST rekodr/m/clip.mp4?uploadId=") == 0);
+        g_net = {};
+    }
+    // The bucket's lifecycle rule: put over none or Cloudflare's default only, never over the player's own rules
+    T(strstr(R2_LIFECYCLE, "\"abortMultipartUploadsTransition\"") && strstr(R2_LIFECYCLE, "\"maxAge\":86400"));
+    T(r2_lifecycle_put("{\"result\":{\"rules\":[]}}"));
+    T(r2_lifecycle_put("{\"result\":{\"rules\":[{\"id\":\"Default Multipart Abort Rule\",\"enabled\":true,"
+                       "\"conditions\":{},\"abortMultipartUploadsTransition\":{\"condition\":{\"type\":\"Age\","
+                       "\"maxAge\":604800}}}]}}"));
+    T(!r2_lifecycle_put("{\"result\":{\"rules\":[{\"id\":\"Rekodr unfinished uploads\"}]}}"));
+    T(!r2_lifecycle_put("{\"result\":{\"rules\":[{\"id\":\"expire-logs\"}]}}"));
+    T(!r2_lifecycle_put("{\"result\":{\"rules\":[{\"id\":\"Default Multipart Abort Rule\"},{\"id\":\"mine\"}]}}"));
+
     // Room before an upload, never after: a full bucket's oldest link is deleted, the bucket listed again, and only
     // then does the clip go up. The 3 GB link and a 6 GB other bucket leave 2 GB for a 1000-byte clip: it must go.
     auto upload = [&](i64 size) {
@@ -4495,9 +4541,9 @@ static void test_share_cancel()
     g_net.list_after_delete = "<ListBucketResult></ListBucketResult>";
     r = upload(1000);
     T(r.state == R2_DONE && g_r2.shares[0].removed);
-    T(g_net.n >= 4 && starts_with(g_net.log[0], "GET ?list-type") && starts_with(g_net.log[1], "DELETE rekodr/old/clip.mp4"));
-    T(net_count("GET ?list-type") >= 2 && starts_with(g_net.log[2], "GET ?list-type"));
-    T(net_count("PUT rekodr/") == 1 && !starts_with(g_net.log[1], "PUT") && !starts_with(g_net.log[2], "PUT"));
+    T(g_net.n >= 5 && starts_with(g_net.log[0], "GET ?uploads=") && starts_with(g_net.log[1], "GET ?list-type"));
+    T(starts_with(g_net.log[2], "DELETE rekodr/old/clip.mp4") && starts_with(g_net.log[3], "GET ?list-type"));
+    T(starts_with(g_net.log[4], "PUT rekodr/") && net_count("PUT rekodr/") == 1);
     // The deletes answered, but the bucket still lists full: nothing goes up
     g_net.list_after_delete = "<ListBucketResult><Contents><Key>x</Key><Size>3000000000</Size></Contents></ListBucketResult>";
     r = upload(1000);
