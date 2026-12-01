@@ -662,7 +662,7 @@ static DWORD WINAPI stderr_thread(void *arg)
 // when the screen changes: on a still screen ffmpeg would wait forever. So while it stops, a 1x1 fully transparent
 // window that never takes focus or clicks hops between two pixels in a corner of the captured monitor (`nudge`, 0
 // when the capture isn't a monitor's), and each hop is a changed screen.
-static void capture_stop(Proc *p, HMONITOR nudge)
+static void capture_stop(Proc *p, HMONITOR nudge, bool quiet = false)
 {
     if (p->in) {
         DWORD written;
@@ -688,7 +688,7 @@ static void capture_stop(Proc *p, HMONITOR nudge)
     if (hop) DestroyWindow(hop);
     u64 spent = GetTickCount64() - asked;
     if (proc_wait(p, spent < 5000 ? (u32)(5000 - spent) : 0) < 0) {
-        log_line("video ffmpeg didn't stop when asked; killing it");
+        if (!quiet) log_line("video ffmpeg didn't stop when asked; killing it");
         proc_kill(p);
         proc_wait(p, 2000);
     }
@@ -846,10 +846,22 @@ static DWORD WINAPI recorder_thread(void *)
             WaitForMultipleObjects(2, h, FALSE, INFINITE);
             continue;
         }
-        const RecSettings s = without_bad_window(snap.s);
+        RecSettings s = without_bad_window(snap.s);
         if (rec_test_window() && !s.hwnd) {
             rec_sleep(1000, true);
             continue;
+        }
+        if (!s.hwnd) {
+            // The monitor as it is now: one switched off or unplugged is gone, and its handle with it, until it
+            // comes back (often with a new handle). Nothing is started for a monitor that isn't there.
+            i32 mw, mh, hz;
+            u64 hmon;
+            if (!monitor_mode(s.output_idx, &mw, &mh, &hz, &hmon)) {
+                fail("the monitor to record is off or unplugged: waiting for it");
+                rec_sleep(2000, true);
+                continue;
+            }
+            s.hmonitor = hmon;
         }
         if (!log_cleared) {
             // A fresh ffmpeg-video.log each start.
@@ -945,7 +957,8 @@ static DWORD WINAPI recorder_thread(void *)
                 generation = now.generation;
                 // A detection retry can find a GPU whose driver wasn't ready at start, which also lands here.
                 i32 v2 = pick_vendor(now.s, now.works);
-                const RecSettings ns = without_bad_window(now.s);
+                RecSettings ns = without_bad_window(now.s);
+                if (!ns.hwnd && ns.output_idx == s.output_idx) ns.hmonitor = s.hmonitor; // checked when it started
                 if (v2 >= 0) capture_args(&base_now, v2, ns, use_wgc(ns));
                 Path ffmpeg_now; // another ffmpeg picked, or this one being uninstalled
                 restart = v2 != vendor || wcscmp(base_now.s, base.s) || wcscmp(now.s.buffer_dir.s, s.buffer_dir.s) ||
@@ -986,8 +999,8 @@ static DWORD WINAPI recorder_thread(void *)
                 renewed = true;
                 break;
             } else if (quiet > 15000) {
-                log_line("video capture stalled: no new segment for 15 s (%s); restarting it", g_reader.last);
-                capture_stop(&p, nudge);
+                if (announced) log_line("video capture stalled: no new segment for 15 s (%s); restarting it", g_reader.last);
+                capture_stop(&p, nudge, !announced);
                 code = 2; // handled like ffmpeg stopping by itself: retry with backoff
                 break;
             }
@@ -1043,9 +1056,10 @@ static DWORD WINAPI recorder_thread(void *)
                     break;
                 }
             }
-            if (!announced && GetTickCount64() - started > 4000 && (wgc || g_reader.segment_tick)) {
-                // Alive for 4 s: the capture got the screen and the encoder took the frames. Desktop Duplication
-                // must also have written a segment: its ffmpeg can fail to open the desktop and hang on.
+            if (!announced && GetTickCount64() - started > 4000 && (wgc ? g_reader.frames > 0 : g_reader.segment_tick)) {
+                // Alive for 4 s: the capture got the screen and the encoder took the frames. Graphics Capture hands
+                // out the picture as it is when it starts, so even a still screen has a frame by then. Desktop
+                // Duplication must also have written a segment: its ffmpeg can fail to open the desktop and hang on.
                 log_line(healthy ? "recording video" : "recording video again");
                 char text[160], run8[64];
                 wide_to_utf8(run, run8, sizeof run8);
@@ -1092,7 +1106,7 @@ static DWORD WINAPI recorder_thread(void *)
         } else if (code >= 0) {
             // It stopped by itself. Retry soon (unlocking should record again within seconds), backing off while
             // it keeps failing straight away.
-            if (lived > 10000) backoff = 2000;
+            if (lived > 10000 && announced) backoff = 2000;
             char msg[700];
             snprintf(msg, sizeof msg, "video capture stopped (exit code %d): %s (retrying, normal while locked)", code,
                      g_reader.last);
