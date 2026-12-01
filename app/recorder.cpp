@@ -694,12 +694,14 @@ static void capture_stop(Proc *p, HMONITOR nudge)
     }
 }
 
-// The frozen check's own look at the picture. Windows Graphics Capture hands out a frame for every change, so a
+// The recorder's own look at the picture. Windows Graphics Capture hands out a frame for every change, so a
 // picture that keeps changing while no new frame comes is a stuck capture, and one that doesn't change is a still
-// picture (a paused game, a menu behind the Steam overlay) that the capture is right to send nothing for. In each
-// second the capture sent no new frame the picture is read and hashed, and a hash that differs from the one before
-// is a change: a monitor as a 64 x 36 copy of what DWM shows, through GDI (about 17 ms for a 1080p screen); a window
-// by PrintWindow, which draws it even behind other windows. Neither has the mouse pointer. A game in motion with a
+// picture (a paused game, a menu behind the Steam overlay, a desktop nobody uses) that the capture is right to send
+// nothing for. In each second the capture sent no new frame the picture is read and hashed, and a hash that differs
+// from the one before is a change: a monitor as a 64 x 36 copy of what DWM shows, through GDI (about 17 ms for a
+// 1080p screen); a window by PrintWindow, which draws it even behind other windows. Neither has the mouse pointer.
+// A second with new frames drops the last hash, so the first look after it starts the comparison afresh and the
+// picture's change since the last look is never taken for one the capture missed. A picture in motion with a
 // working capture is never looked at.
 struct ScreenWatch {
     u64 hash;
@@ -717,6 +719,11 @@ static void screen_watch_push(ScreenWatch *w, u64 hash, u64 tick)
     }
     w->hash = hash;
     w->have = true;
+}
+
+static void screen_watch_frames(ScreenWatch *w)
+{
+    w->have = false;
 }
 
 // A window that is closed, hidden or minimised, or a desktop that can't be read (locked), gives no sample.
@@ -953,25 +960,23 @@ static DWORD WINAPI recorder_thread(void *)
             // error in an external library"). No new segment for 15 s (they come every 2 s) means it's stuck.
             i64 last_seg = g_reader.segment_tick;
             u64 since = last_seg ? (u64)last_seg : started;
-            if (wgc && now.s.game && GetTickCount64() - watch.sample_tick >= 1000) {
+            if (wgc && GetTickCount64() - watch.sample_tick >= 1000) {
                 watch.sample_tick = GetTickCount64();
                 i64 f = g_reader.frames, d = g_reader.dups;
                 bool none_new = f - watch_frames <= d - watch_dups;
                 watch_frames = f;
                 watch_dups = d;
                 u64 h;
-                if (none_new && screen_sample((HMONITOR)(uintptr_t)s.hmonitor, (HWND)(intptr_t)s.hwnd, &h))
+                if (!none_new) screen_watch_frames(&watch);
+                else if (screen_sample((HMONITOR)(uintptr_t)s.hmonitor, (HWND)(intptr_t)s.hwnd, &h))
                     screen_watch_push(&watch, h, watch.sample_tick);
             }
             // Windows Graphics Capture on a screen that isn't changing writes nothing either. That's a still picture,
-            // not a stuck ffmpeg, when ffmpeg still reports progress and, while a game is played, the picture hasn't
-            // changed since the last segment (ScreenWatch), or, on the desktop, nobody has touched the mouse or
-            // keyboard since then: wait, and the repeats fill the gap once the picture changes. Up to a minute, so
-            // the encoder never has a long stretch of repeats to catch up on.
-            LASTINPUTINFO input = {sizeof input};
-            bool unchanged = now.s.game ? watch.change_tick < since
-                                        : GetLastInputInfo(&input) && (i32)(input.dwTime - (DWORD)since) <= 0;
-            bool still = wgc && GetTickCount64() - (u64)g_reader.progress_tick < 3000 && unchanged;
+            // not a stuck ffmpeg, when ffmpeg still reports progress and the recorded picture hasn't changed since the
+            // last segment (ScreenWatch): wait, and the repeats fill the gap once the picture changes. Mouse and
+            // keyboard use elsewhere (another monitor, another window) doesn't count. Up to a minute, so the encoder
+            // never has a long stretch of repeats to catch up on.
+            bool still = wgc && GetTickCount64() - (u64)g_reader.progress_tick < 3000 && watch.change_tick < since;
             u64 quiet = GetTickCount64() - since;
             if (still && quiet > 15000 && quiet <= 60000) {
                 if (!idle) log_line("screen unchanged: the capture waits for it to change");
