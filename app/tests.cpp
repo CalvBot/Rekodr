@@ -1840,7 +1840,7 @@ static void test_news()
 }
 
 // The quality warning: what's too much for the encoder, the monitor or the disk, and what keeps up
-// The frozen check's picture watch: a first sample is no change, a repeated one neither, a new one is
+// The picture watch: a first sample is no change, a repeated one neither, a new one is
 static void test_screen_watch()
 {
     ScreenWatch w = {};
@@ -1851,6 +1851,12 @@ static void test_screen_watch()
     screen_watch_push(&w, 7, 4000);
     screen_watch_push(&w, 5, 5000);
     T(w.changes == 2 && w.change_tick == 5000);
+    // A second with new frames: the next look is a first sample again, whatever the picture did meanwhile
+    screen_watch_frames(&w);
+    screen_watch_push(&w, 9, 6000);
+    T(w.changes == 2 && w.change_tick == 5000);
+    screen_watch_push(&w, 4, 7000);
+    T(w.changes == 3 && w.change_tick == 7000);
 }
 
 static void test_quality()
