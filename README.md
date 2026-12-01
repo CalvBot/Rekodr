@@ -50,8 +50,9 @@ app\test.bat            # builds app\build\tests.exe and runs the tests
 `build.bat` finds Visual Studio by itself with vswhere. `build.bat release` also writes the installer and
 its update signature to `dist\`; it needs the maintainer's release key.
 
-The build has no ffmpeg in it. At runtime Rekodr uses the one picked in Options, or one on the PATH, and if it finds
-none it downloads a pinned build (FFmpeg 8.1.1, GPL) on first start.
+The build has no ffmpeg in it. At runtime Rekodr uses the one picked in Options, else its own copy, else one on the
+PATH or from winget that passes its check (version 8 or later, with the filters and encoders it needs). With none of
+those it downloads a pinned build (FFmpeg 8.1.1, GPL) on first start.
 
 The whole program is one translation unit, `app\rekodr.cpp`, which includes every other file in `app\`. With
 `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps everything under that folder, which is

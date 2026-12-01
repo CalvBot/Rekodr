@@ -273,8 +273,60 @@ static Path ffmpeg_winget()
     return p;
 }
 
-// Finds ffmpeg.exe: the configured path, then PATH, then winget's links folder, then the one Rekodr fetched.
-// ffprobe is expected next to it.
+// Checks of an ffmpeg found on the PATH or in winget's links folder (ffmpeg_check_file), kept by path and the
+// file's write time. Another program's ffmpeg there can be too old or built without what Rekodr needs, so one is
+// used only once its check has passed it.
+struct FfVerdict {
+    Path exe;
+    u64 written;
+    bool ok;
+};
+static FfVerdict g_ff_verdicts[4];
+static i32 g_ff_verdict_count;
+static SRWLOCK g_ff_verdict_lock = SRWLOCK_INIT;
+
+static u64 file_written(const wchar_t *path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return 0;
+    return ((u64)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+}
+
+// 1 passed, 0 refused, -1 not checked or changed since.
+static i32 ffmpeg_verdict(const Path &exe)
+{
+    u64 written = file_written(exe.s);
+    i32 r = -1;
+    AcquireSRWLockShared(&g_ff_verdict_lock);
+    for (i32 i = 0; i < g_ff_verdict_count; i++)
+        if (!_wcsicmp(g_ff_verdicts[i].exe.s, exe.s) && g_ff_verdicts[i].written == written) r = g_ff_verdicts[i].ok;
+    ReleaseSRWLockShared(&g_ff_verdict_lock);
+    return r;
+}
+
+static void ffmpeg_verdict_set(const Path &exe, bool ok)
+{
+    AcquireSRWLockExclusive(&g_ff_verdict_lock);
+    i32 i = 0;
+    while (i < g_ff_verdict_count && _wcsicmp(g_ff_verdicts[i].exe.s, exe.s)) i++;
+    if (i == COUNT(g_ff_verdicts)) i = 0;
+    else if (i == g_ff_verdict_count) g_ff_verdict_count++;
+    g_ff_verdicts[i] = {exe, file_written(exe.s), ok};
+    ReleaseSRWLockExclusive(&g_ff_verdict_lock);
+}
+
+// The ffmpeg.exe on the PATH and the one winget linked, those that exist. Returns how many.
+static i32 ffmpeg_candidates(Path out[2])
+{
+    i32 n = 0;
+    if (SearchPathW(0, L"ffmpeg.exe", 0, MAX_PATH, out[n].s, 0)) n++;
+    out[n] = ffmpeg_winget();
+    if (out[n].s[0] && GetFileAttributesW(out[n].s) != INVALID_FILE_ATTRIBUTES && (n == 0 || _wcsicmp(out[0].s, out[n].s))) n++;
+    return n;
+}
+
+// Finds ffmpeg.exe: the configured path, then the one Rekodr fetched, then a passed one on the PATH or from
+// winget. ffprobe is expected next to it.
 static bool ffmpeg_find(const Path &configured, Path *out)
 {
     *out = {};
@@ -284,11 +336,16 @@ static bool ffmpeg_find(const Path &configured, Path *out)
         *out = configured;
         return true;
     }
-    if (SearchPathW(0, L"ffmpeg.exe", 0, MAX_PATH, out->s, 0)) return true;
-    *out = ffmpeg_winget();
-    if (out->s[0] && GetFileAttributesW(out->s) != INVALID_FILE_ATTRIBUTES) return true;
     *out = ffget_exe();
     if (!g_ffget_hidden && GetFileAttributesW(out->s) != INVALID_FILE_ATTRIBUTES) return true;
+    Path c[2];
+    i32 n = ffmpeg_candidates(c);
+    for (i32 i = 0; i < n; i++) {
+        if (ffmpeg_verdict(c[i]) == 1) {
+            *out = c[i];
+            return true;
+        }
+    }
     *out = {};
     return false;
 }
@@ -405,21 +462,29 @@ struct FfCheck {
     HANDLE thread;
 };
 
-static DWORD WINAPI ffcheck_thread(void *arg)
+// Checks `exe` (three short runs, so on a worker thread) and keeps the verdict for ffmpeg_find.
+static bool ffmpeg_check_file(const Path &exe, char *version, i32 version_cap, char *why, i32 why_cap)
 {
-    FfCheck *k = (FfCheck *)arg;
     const i32 cap = 1 << 18;
     char *v = (char *)calloc(1, cap), *f = (char *)calloc(1, cap), *e = (char *)calloc(1, cap);
-    if (proc_run(k->exe.s, L"-hide_banner -version", 10000, v, cap) != 0) v[0] = 0;
-    proc_run(k->exe.s, L"-hide_banner -filters", 10000, f, cap);
-    proc_run(k->exe.s, L"-hide_banner -encoders", 10000, e, cap);
-    Path probe = ffprobe_for(k->exe);
-    k->ok = ffmpeg_judge(v, f, e, GetFileAttributesW(probe.s) != INVALID_FILE_ATTRIBUTES, k->version,
-                         sizeof k->version, k->why, sizeof k->why);
-    log_line("ffmpeg %ls: %s%s%s", k->exe.s, k->version[0] ? k->version : "no version", k->ok ? "" : ", ", k->why);
+    if (proc_run(exe.s, L"-hide_banner -version", 10000, v, cap) != 0) v[0] = 0;
+    proc_run(exe.s, L"-hide_banner -filters", 10000, f, cap);
+    proc_run(exe.s, L"-hide_banner -encoders", 10000, e, cap);
+    Path probe = ffprobe_for(exe);
+    bool ok = ffmpeg_judge(v, f, e, GetFileAttributesW(probe.s) != INVALID_FILE_ATTRIBUTES, version, version_cap,
+                           why, why_cap);
+    log_line("ffmpeg %ls: %s%s%s", exe.s, version[0] ? version : "no version", ok ? "" : ", ", why);
     free(v);
     free(f);
     free(e);
+    ffmpeg_verdict_set(exe, ok);
+    return ok;
+}
+
+static DWORD WINAPI ffcheck_thread(void *arg)
+{
+    FfCheck *k = (FfCheck *)arg;
+    k->ok = ffmpeg_check_file(k->exe, k->version, sizeof k->version, k->why, sizeof k->why);
     k->done = true;
     InterlockedExchange(&k->busy, 0);
     return 0;
