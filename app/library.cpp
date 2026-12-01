@@ -48,6 +48,14 @@ struct LibShared {
     LibItem            items[LIB_MAX_ITEMS];        // the newest scan's published list
     i32                item_count;
     u32                items_gen;
+    u32                scans;                       // scans started; the running one's number
+    struct {
+        u64     key;
+        LibView kind;
+        u32     scan; // scans up to this one may have listed the folder before the rename
+        char    from[256], to[256];
+    } renamed[16];                                  // renames done in the app, put on lists from scans before them
+    i32                renamed_count;
     LibResult          results[64];
     i32                result_count;
     HANDLE             threads[2];
@@ -200,11 +208,33 @@ static int lib_item_newer(const void *a, const void *b)
     return x > y ? -1 : x < y ? 1 : 0;
 }
 
+// A file renamed in the app gets its new name in a list (under g_lib.lock): from[] to to[], matched by key and kind.
+static void lib_apply_renames(LibItem *items, i32 n)
+{
+    for (i32 r = 0; r < g_lib.renamed_count; r++) {
+        const auto &rn = g_lib.renamed[r];
+        for (i32 i = 0; i < n; i++)
+            if (items[i].key == rn.key && items[i].kind == rn.kind && !items[i].dir && !strcmp(items[i].name, rn.from))
+                str_set(items[i].name, rn.to);
+    }
+}
+
+// Scan number `scan` has ended (under g_lib.lock). It started after the renames recorded with a lower number, so it
+// listed their new names itself, and those records go.
+static void lib_renames_listed(u32 scan)
+{
+    i32 kept = 0;
+    for (i32 r = 0; r < g_lib.renamed_count; r++)
+        if (g_lib.renamed[r].scan >= scan) g_lib.renamed[kept++] = g_lib.renamed[r];
+    g_lib.renamed_count = kept;
+}
+
 static void lib_publish(const LibItem *items, i32 n)
 {
     AcquireSRWLockExclusive(&g_lib.lock);
     memcpy(g_lib.items, items, n * sizeof items[0]);
     g_lib.item_count = n;
+    lib_apply_renames(g_lib.items, n);
     u32 gen = ++g_lib.items_gen;
     ReleaseSRWLockExclusive(&g_lib.lock);
     Event e = {};
@@ -1005,9 +1035,11 @@ static DWORD WINAPI lib_thread(void *)
         memcpy(watch, g_lib.watch, sizeof watch);
         char tmpl[sizeof g_lib.name_template];
         str_set(tmpl, g_lib.name_template);
+        u32 scan = 0;
         if (t.kind == LT_SCAN) {
             g_lib.scan_queued = false;
             g_lib.scan_running = true;
+            scan = ++g_lib.scans;
         }
         ReleaseSRWLockExclusive(&g_lib.lock);
 
@@ -1016,6 +1048,7 @@ static DWORD WINAPI lib_thread(void *)
             lib_scan(save_dir, cache, ffmpeg, tmpl, buffer_dir, watch, watch_count);
             AcquireSRWLockExclusive(&g_lib.lock);
             g_lib.scan_running = false;
+            lib_renames_listed(scan);
             ReleaseSRWLockExclusive(&g_lib.lock);
             InterlockedExchange(&g_lib_watch.sync, 1);
             SetEvent(g_lib_watch.wake);
@@ -4311,6 +4344,29 @@ static bool lib_dialog_check(const char *label, bool *v, bool enabled)
     return hit;
 }
 
+// A card whose file was renamed takes its new name at once, on screen and in every list a scan publishes until one
+// started after the rename ends, so playing, previewing or filing it finds the file. A scan can take minutes while
+// pictures are made, and one already running listed the old name.
+static void lib_item_renamed(const LibItem &it, const char *name)
+{
+    Library &lib = g_app.library;
+    AcquireSRWLockExclusive(&g_lib.lock);
+    if (g_lib.renamed_count == COUNT(g_lib.renamed)) {
+        g_lib.renamed_count--; // the oldest goes
+        memmove(g_lib.renamed, g_lib.renamed + 1, g_lib.renamed_count * sizeof g_lib.renamed[0]);
+    }
+    auto &rn = g_lib.renamed[g_lib.renamed_count++];
+    rn.key = it.key;
+    rn.kind = it.kind;
+    rn.scan = g_lib.scans;
+    str_set(rn.from, it.name);
+    str_set(rn.to, name);
+    lib_apply_renames(g_lib.items, g_lib.item_count);
+    lib_apply_renames(lib.items, lib.item_count);
+    ReleaseSRWLockExclusive(&g_lib.lock);
+    lib_refilter();
+}
+
 // Renames lib.target to what's in lib.rename_buf, with its edit. True when done (renamed, or the name didn't
 // change); false with lib.rename_error set when it can't be.
 static bool lib_rename_apply()
@@ -4337,6 +4393,7 @@ static bool lib_rename_apply()
             str_set(lib.rename_error, "There's already a file with that name");
         else {
             if (lib.player.open && !wcscmp(lib.player.path.s, from.s)) library_close_player();
+            if (lib.hover.open && !wcscmp(lib.hover.path.s, from.s)) player_close(&lib.hover);
             if (MoveFileW(from.s, to.s)) {
                 // The rendered copy, the edit, the render note and the layers go with it.
                 Path copy = lib.target.rendered ? lib_playable_path(lib.target) : Path{};
@@ -4348,6 +4405,7 @@ static bool lib_rename_apply()
                     if (p[0].s[0] && file_exists(p[0].s)) MoveFileW(p[0].s, p[1].s);
                 r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
                 lib_message(false, "Renamed to %s", t);
+                lib_item_renamed(lib.target, t);
                 library_rescan();
                 return true;
             }
