@@ -54,7 +54,7 @@ static void run_command(const char *text)
         Editor &ed = g_app.editor;                                            // the video editor whose name starts so
         for (i32 i = 0; i < open_with_count(); i++) {
             if (_strnicmp(g_open_with[i].name, arg, strlen(arg))) continue;
-            if (g_open_with[i].xml) ed_open_in();
+            if (g_open_with[i].xml) ed_open_in(i);
             else {
                 ed_save_record();
                 ed.result_error = !open_with(i, ed.item, ed.result, sizeof ed.result);
