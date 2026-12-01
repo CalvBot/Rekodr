@@ -5182,7 +5182,7 @@ static void options_integrations()
         opt_row_end();
         for (i32 i = 0; i < g_open_with_count; i++) {
             OpenWith &o = g_open_with[i];
-            if (o.xml) continue;
+            if (o.xml && o.kind < 0) continue; // Resolve, on its own row above
             ImGui::PushID(i);
             wide_to_utf8(o.exe.s, shown, sizeof shown);
             opt_row_begin(o.name, shown, ib);

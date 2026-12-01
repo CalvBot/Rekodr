@@ -2081,7 +2081,10 @@ static void ed_caption(const char *label)
 
 #include "adv_editor.cpp"
 
-// Open in DaVinci Resolve: the edit as a Final Cut Pro 7 XML (xmeml) sequence, which it imports.
+// The edit as a Final Cut Pro 7 XML (xmeml) sequence, which DaVinci Resolve and Premiere Pro import: Export XML,
+// and Open in for those two.
+// The rate is the file's: a whole timebase, marked NTSC when the file runs at timebase * 1000/1001 (59.94 is 60),
+// frames counted at the file's real rate. The sequence starts at timecode 00:00:00:00 and mixes to stereo.
 // A Simple edit is its pieces one after another, each a clip on every track; an Advanced edit is its items, each a
 // clip on its own track where it was put. The video track has the zoom as Basic Motion keys, and each recorded
 // track (the Mix left out) its volume as Audio Levels keys (a Simple edit's times the whole mix's); muted tracks are
@@ -2127,7 +2130,10 @@ static i32 xml_samples(f64 from, f64 to, f64 *at, i32 cap)
     return n;
 }
 
-static void xml_rate(FILE *f, i32 fps) { fprintf(f, "<rate><timebase>%d</timebase><ntsc>FALSE</ntsc></rate>", fps); }
+static void xml_rate(FILE *f, i32 fps, bool ntsc)
+{
+    fprintf(f, "<rate><timebase>%d</timebase><ntsc>%s</ntsc></rate>", fps, ntsc ? "TRUE" : "FALSE");
+}
 
 // One clip on a track of the sequence: where it is (start, end) and what of the file it plays (in, out), in frames;
 // its fades and the half of the crossfade into it, in frames; the source seconds it plays; the piece or item it is.
@@ -2146,7 +2152,9 @@ static bool ed_export_xml(Path *out)
     const EditRecord &e = ed.edit;
     bool adv = e.mode == EDIT_ADVANCED;
     i32 fps = m.fps > 1 ? (i32)(m.fps + 0.5) : 60;
-    auto fr = [&](f64 t) { return (i64)(t * fps + 0.5); };
+    bool ntsc = m.fps > 1 && fabs(m.fps - fps * 1000.0 / 1001) < fabs(m.fps - fps);
+    f64 rate = ntsc ? fps * 1000.0 / 1001 : fps;
+    auto fr = [&](f64 t) { return (i64)(t * rate + 0.5); };
     auto clip = [&](i64 start, f64 from, f64 to, i32 src) {
         XmlClip c = {};
         c.start = start, c.in = fr(from), c.out = fr(to), c.end = start + c.out - c.in;
@@ -2225,7 +2233,7 @@ static bool ed_export_xml(Path *out)
     auto trans_item = [&](i64 s, i64 t, const char *align, bool audio) {
         if (t <= s) return;
         fputs("<transitionitem>", f);
-        xml_rate(f, fps);
+        xml_rate(f, fps, ntsc);
         fprintf(f, "<start>%lld</start><end>%lld</end><alignment>%s</alignment>", s, t, align);
         if (audio)
             fputs("<effect><name>Cross Fade (+3dB)</name><effectid>KGAudioTransCrossFade3dB</effectid>"
@@ -2247,9 +2255,12 @@ static bool ed_export_xml(Path *out)
     fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\">\n<sequence id=\"sequence-1\">\n<name>", f);
     xml_text(f, ed.item.name);
     fprintf(f, "</name>\n<duration>%lld</duration>", seq_len);
-    xml_rate(f, fps);
+    xml_rate(f, fps, ntsc);
+    fputs("<timecode>", f);
+    xml_rate(f, fps, ntsc);
+    fputs("<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>", f);
     fputs("\n<media>\n<video>\n<format><samplecharacteristics>", f);
-    xml_rate(f, fps);
+    xml_rate(f, fps, ntsc);
     fprintf(f, "<width>%d</width><height>%d</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format>\n",
             m.width, m.height);
     // The file is written in full in the first clip, then referred to by its id
@@ -2260,7 +2271,7 @@ static bool ed_export_xml(Path *out)
                 channel_type ? channel_type : "", channel_type ? "\"" : "");
         xml_text(f, file_name);
         fprintf(f, "</name><enabled>%s</enabled><duration>%lld</duration>", enabled ? "TRUE" : "FALSE", file_len);
-        xml_rate(f, fps);
+        xml_rate(f, fps, ntsc);
         fprintf(f, "<start>%lld</start><end>%lld</end><in>%lld</in><out>%lld</out>\n", c.start, c.end, c.in, c.out);
         if (file_done) {
             fputs("<file id=\"file-1\"/>\n", f);
@@ -2272,9 +2283,9 @@ static bool ed_export_xml(Path *out)
         fputs("</name><pathurl>", f);
         xml_pathurl(f, src);
         fputs("</pathurl>", f);
-        xml_rate(f, fps);
+        xml_rate(f, fps, ntsc);
         fprintf(f, "<duration>%lld</duration>\n<media><video><samplecharacteristics>", file_len);
-        xml_rate(f, fps);
+        xml_rate(f, fps, ntsc);
         fprintf(f, "<width>%d</width><height>%d</height></samplecharacteristics></video>", m.width, m.height);
         for (i32 t = 0; t < m.track_count; t++)
             fprintf(f, "<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>"
@@ -2320,6 +2331,10 @@ static bool ed_export_xml(Path *out)
     }
     trans_before(clips[0], nc[0], nc[0], false);
     fputs("</track>\n</video>\n<audio>\n", f);
+    fputs("<numOutputChannels>2</numOutputChannels><format><samplecharacteristics><depth>16</depth><samplerate>48000"
+          "</samplerate></samplecharacteristics></format>\n<outputs><group><index>1</index><numchannels>2</numchannels>"
+          "<downmix>0</downmix><channel><index>1</index></channel><channel><index>2</index></channel></group></outputs>\n",
+          f);
 
     // The audio: each recorded track's channels, from the same file, a track each. The clips are numbered on from
     // the video's, sequence track by sequence track (seq_base).
@@ -2360,6 +2375,7 @@ static bool ed_export_xml(Path *out)
                 fputs("</parameter></effect></filter>\n</clipitem>\n", f);
             }
             trans_before(cs, ncs, ncs, true);
+            if (n == 2) fprintf(f, "<outputchannelindex>%d</outputchannelindex>", ch + 1); // left, right
             fputs("</track>\n", f);
         }
         seq_track += n;
@@ -2370,36 +2386,54 @@ static bool ed_export_xml(Path *out)
     return ok;
 }
 
-// Writes the XML next to the video and starts DaVinci Resolve; it's brought in there with File > Import > Timeline.
-static void ed_open_in()
+// Export XML: writes the edit's XML (next to the video, or in Data for another app's clip) and shows it selected in
+// Explorer. False with the result saying so when it can't be written.
+static bool ed_xml_out(Path *xml, const char **name)
 {
     Editor &ed = g_app.editor;
-    const char *app = "DaVinci Resolve";
-    Path xml;
     ed_save_record();
-    if (!ed_export_xml(&xml)) {
-        snprintf(ed.result, sizeof ed.result, "Couldn't write the XML for %s", app);
+    if (!ed_export_xml(xml)) {
+        str_set(ed.result, "Couldn't write the XML");
+        ed.result_error = true;
+        return false;
+    }
+    static char x8[MAX_PATH * 3];
+    wide_to_utf8(xml->s, x8, sizeof x8);
+    *name = strrchr(x8, '\\') ? strrchr(x8, '\\') + 1 : x8;
+    ed.result_path[0] = ed.result_url[0] = 0;
+    log_line("editor: wrote %s", x8);
+    reveal_file(*xml);
+    return true;
+}
+
+static void ed_export_xml_show()
+{
+    Editor &ed = g_app.editor;
+    Path xml;
+    const char *name;
+    if (!ed_xml_out(&xml, &name)) return;
+    snprintf(ed.result, sizeof ed.result, "Saved %s. Import it in Premiere Pro or DaVinci Resolve.", name);
+    ed.result_error = false;
+}
+
+// Open in for an editor that takes the XML (OpenWith.xml): neither takes it on its command line, so the editor
+// starts bare and the XML is shown in Explorer, with where to import it.
+static void ed_open_in(i32 i)
+{
+    Editor &ed = g_app.editor;
+    const OpenWith &o = g_open_with[i];
+    Path xml;
+    const char *name;
+    if (!ed_xml_out(&xml, &name)) return;
+    if ((INT_PTR)ShellExecuteW(0, L"open", o.exe.s, 0, 0, SW_SHOWNORMAL) <= 32) {
+        snprintf(ed.result, sizeof ed.result, "Saved %s, but %s didn't start", name, o.name);
         ed.result_error = true;
         return;
     }
-    char x8[MAX_PATH * 3];
-    wide_to_utf8(xml.s, x8, sizeof x8);
-    const char *name = strrchr(x8, '\\');
-    name = name ? name + 1 : x8;
-    log_line("editor: wrote %s for %s", x8, app);
-    Path exe;
-    if (!editor_exe(&exe)) {
-        snprintf(ed.result, sizeof ed.result, "Saved %s next to the video. %s isn't found: pick its exe in Options.", name, app);
-        ed.result_error = true;
-        return;
-    }
-    // Resolve doesn't take the XML on its command line, so the XML is shown in its folder, ready to import.
-    ShellExecuteW(0, L"open", exe.s, 0, 0, SW_SHOWNORMAL);
-    wchar_t sel[MAX_PATH + 16];
-    swprintf_s(sel, L"/select,\"%s\"", xml.s);
-    ShellExecuteW(0, L"open", L"explorer.exe", sel, 0, SW_SHOWNORMAL);
-    snprintf(ed.result, sizeof ed.result, "Saved %s next to the video. In %s: File > Import > Timeline, then pick it.",
-             name, app);
+    log_line("editor: started %s for the XML", o.name);
+    bool resolve = o.kind < 0;
+    snprintf(ed.result, sizeof ed.result, "Saved %s. In %s: %s, then pick it.", name, o.name,
+             resolve ? "File > Import > Timeline" : "File > Import");
     ed.result_error = false;
 }
 
@@ -2558,6 +2592,30 @@ static void ed_simple_panel(f32 w)
 
 static bool g_ed_show_open_in; // "show open-in": the Edit tab scrolled to OPEN IN
 
+// Export XML's square, the size of an editor's: a page icon over "XML".
+static bool ed_xml_tile(f32 size)
+{
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    bool clicked = ImGui::InvisibleButton("##xml", ImVec2(size, size));
+    kit_tip("Export XML for Premiere Pro or DaVinci Resolve");
+    bool hot = ImGui::IsItemHovered(), held = hot && ImGui::IsItemActive();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, ImVec2(a.x + size, a.y + size), col32(hot ? COL_HOVER : COL_PANEL2, held ? 0.8f : 1), kit_px(6));
+    ImGui::PushFont(g_font_small);
+    f32 lh = ImGui::GetTextLineHeight();
+    ImVec2 ls = ImGui::CalcTextSize("XML");
+    ImGui::PopFont();
+    ImGui::PushFont(g_font_icon);
+    ImVec2 is = ImGui::CalcTextSize(ICON_FILE);
+    ImGui::PopFont();
+    f32 top = floorf(a.y + (size - is.y - lh) / 2);
+    dl->AddText(g_font_icon, g_font_icon->FontSize, ImVec2(floorf(a.x + (size - is.x) / 2), top), col32(COL_TEXT), ICON_FILE);
+    dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(floorf(a.x + (size - ls.x) / 2), top + is.y), col32(COL_DIM),
+                "XML");
+    if (clicked) dev_click("button", "Export XML");
+    return clicked;
+}
+
 static void ed_edit_tab(f32 w)
 {
     Editor &ed = g_app.editor;
@@ -2584,20 +2642,21 @@ static void ed_edit_tab(f32 w)
     if (kit_button(ICON_RIGHT "  Redo", KIT_GHOST, ImVec2(bw, 0), ed.redo_count > 0)) ed_undo(true);
     ImGui::Dummy(ImVec2(1, kit_px(8)));
 
-    // The video editors found, each as its icon: Resolve gets the edit as XML, the rest the clip (editors.cpp)
+    // Export XML first, then the video editors found, each as its icon: Resolve and Premiere get the edit as XML,
+    // the rest the clip (editors.cpp)
     ed_caption("OPEN IN");
     if (g_ed_show_open_in) { // `show open-in`
         ImGui::SetScrollHereY(0.3f);
         g_ed_show_open_in = false;
     }
     i32 nw = open_with_count();
-    if (!nw) kit_dim("No video editors found: add one in Options");
     f32 sq = kit_px(40);
     i32 per_row = ImMax(1, (i32)((w + sp) / (sq + sp)));
+    if (ed_xml_tile(sq)) ed_export_xml_show();
     for (i32 i = 0; i < nw; i++) {
-        if (i % per_row) ImGui::SameLine(0, sp);
+        if ((i + 1) % per_row) ImGui::SameLine(0, sp);
         if (!open_with_button(i, sq, ed.item.key)) continue;
-        if (g_open_with[i].xml) ed_open_in();
+        if (g_open_with[i].xml) ed_open_in(i);
         else {
             ed_save_record();
             ed.result_error = !open_with(i, ed.item, ed.result, sizeof ed.result);

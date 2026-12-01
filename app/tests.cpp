@@ -7078,7 +7078,8 @@ static bool xml_balanced(const char *s)
     return depth == 0;
 }
 
-// The editor's XML for DaVinci: well formed, the trim in frames, a track per recorded track
+// The editor's XML for Premiere Pro and DaVinci Resolve: well formed, the rate (NTSC or not), the file's URL, the
+// trim in frames, a track per recorded track with its output channel, a Simple and an Advanced edit
 // Advanced edits: Simple to Advanced and back, the record on disk, settling overlaps, and the render's graph.
 static void test_edit_advanced()
 {
@@ -8368,10 +8369,18 @@ static void test_edit_xml()
     T(n > 0 && wcsstr(xml.s, L".xml"));
     T(xml_balanced(text));
     T(strstr(text, "<name>rekodr test &amp; co</name>"));
-    T(strstr(text, "<timebase>60</timebase>"));
-    T(strstr(text, "<duration>480</duration>"));                      // 8 s at 60 fps
-    T(strstr(text, "<in>60</in><out>540</out>"));
+    T(strstr(text, "<timebase>60</timebase><ntsc>TRUE</ntsc>"));       // 59.94 is NTSC 60
+    T(strstr(text, "<duration>479</duration>"));                      // 8 s at 59.94 fps
+    T(strstr(text, "<in>60</in><out>539</out>"));
+    T(strstr(text, "<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>"));
     T(strstr(text, "%20%26%20co.mp4</pathurl>"));                     // the space and & escaped in the URL
+    {
+        const char *u = strstr(text, "<pathurl>file://localhost/");    // file://localhost/C:/... with forward slashes
+        T(u && isalpha((u8)u[26]) && u[27] == ':' && u[28] == '/');
+        const char *end = u ? strstr(u, "</pathurl>") : 0;
+        T(end && !memchr(u, '\\', end - u) && !memchr(u, ' ', end - u));
+    }
+    T(strstr(text, "<numOutputChannels>2</numOutputChannels>") && strstr(text, "<numchannels>2</numchannels>"));
     T(strstr(text, "<width>1920</width><height>1080</height>"));
     T(strstr(text, "<effectid>basic</effectid>") && strstr(text, "<value>200.00</value>")); // the zoom, in percent
     i32 tracks = 0, disabled = 0;
@@ -8389,6 +8398,7 @@ static void test_edit_xml()
     T(strstr(text, "premiereChannelType=\"mono\"") && strstr(text, "premiereChannelType=\"stereo\""));
     T(strstr(text, "<linkclipref>clipitem-4</linkclipref>"));
     T(strstr(text, "<channelcount>1</channelcount>"));
+    T(strstr(text, "<outputchannelindex>1</outputchannelindex>") && strstr(text, "<outputchannelindex>2</outputchannelindex>"));
 
     // Two pieces, the second first: each a clipitem one after the other on every track.
     e.pieces[0] = {6, 8};
@@ -8441,7 +8451,8 @@ static void test_edit_xml()
     DeleteFileW(xml.s);
     T(xml_balanced(text) && nv == 2 && nm == 2 && ng == 2);
     char want_s[96];
-    i64 ms = (i64)(mic.start * 60 + 0.5), mi = (i64)(mic.from * 60 + 0.5), mo = (i64)(mic.to * 60 + 0.5);
+    f64 rate = 60000.0 / 1001;
+    i64 ms = (i64)(mic.start * rate + 0.5), mi = (i64)(mic.from * rate + 0.5), mo = (i64)(mic.to * rate + 0.5);
     snprintf(want_s, sizeof want_s, "<start>%lld</start><end>%lld</end><in>%lld</in><out>%lld</out>", ms, ms + mo - mi, mi, mo);
     T(strstr(text, want_s));
     snprintf(want_s, sizeof want_s, "<duration>%lld</duration>", ms + mo - mi);
@@ -8450,7 +8461,24 @@ static void test_edit_xml()
     for (const char *p = text; (p = strstr(p, "<clipitem ")); p++) items++;
     T(items == nv + nm + 2 * ng);
     T(strstr(text, "<effectid>basic</effectid>") && strstr(text, "<value>200.00</value>")); // the item's zoom keys
+
+    // A file at 60 fps is plain 60
+    m.fps = 60;
+    T(ed_export_xml(&xml));
+    f = _wfopen(xml.s, L"rb");
+    n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+    if (f) fclose(f);
+    text[n] = 0;
+    DeleteFileW(xml.s);
+    T(xml_balanced(text) && strstr(text, "<timebase>60</timebase><ntsc>FALSE</ntsc>") && !strstr(text, "<ntsc>TRUE"));
     ed = blank;
+
+    // Premiere Pro is found like the other editors, and gets the XML
+    i32 pr = -1;
+    for (i32 k = 0; k < EDITOR_KINDS; k++)
+        if (!strcmp(EDITOR_KIND[k].name, "Premiere Pro")) pr = k;
+    T(pr >= 0 && EDITOR_KIND[pr].xml && !strcmp(EDITOR_IDS[pr], "premiere"));
+    T(name_fits(L"Adobe Premiere Pro.exe", EDITOR_KIND[pr].exe));
 }
 
 // The settings search: every word somewhere in a row's texts, in any case

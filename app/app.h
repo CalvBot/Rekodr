@@ -225,8 +225,8 @@ enum { AM_PLUGIN_TICKS = 16, AM_PLUGIN_FOLDER = 18 };
 struct AmPluginTicks { char folder[AM_PLUGIN_FOLDER]; u32 events; };
 
 // Open with's editors (editors.cpp), by their ids in settings.txt, and how many other exes the player may add
-enum { EDITOR_KINDS = 3, EDITORS_ADDED = 4 };
-static const char *const EDITOR_IDS[EDITOR_KINDS] = {"blick", "vegas", "capcut"};
+enum { EDITOR_KINDS = 4, EDITORS_ADDED = 4 };
+static const char *const EDITOR_IDS[EDITOR_KINDS] = {"blick", "vegas", "capcut", "premiere"};
 
 struct Config {
     Path save_dir;     // <Videos>\Rekodr, holding Clips, Sessions and Data (save_clips_dir and the rest)
