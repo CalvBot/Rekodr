@@ -108,6 +108,34 @@ static void test_tags()
     T(!lib_tag_set(small_list, sizeof small_list, "defgh", true) && !strcmp(small_list, "abc")); // no room
 }
 
+// A rename shows at once, and a scan that listed the folder before it can't bring the old name back; one started
+// after it ends that.
+static void test_rename_kept()
+{
+    Library &lib = g_app.library;
+    LibItem it = {};
+    it.key = 7;
+    it.kind = LIB_SESSIONS;
+    str_set(it.name, "Minecraft 18-28");
+    lib.items[0] = g_lib.items[0] = it;
+    lib.item_count = g_lib.item_count = 1;
+    g_lib.scans = 3; // scan 3 is running
+    g_lib.renamed_count = 0;
+    lib_item_renamed(it, "Herobrine event");
+    T(!strcmp(lib.items[0].name, "Herobrine event") && !strcmp(g_lib.items[0].name, "Herobrine event"));
+    LibItem clip = it; // a clip with the same key is another file
+    clip.kind = LIB_CLIPS;
+    LibItem listed[2] = {it, clip}; // what scan 3 found before the rename
+    lib_publish(listed, 2);
+    T(!strcmp(g_lib.items[0].name, "Herobrine event") && !strcmp(g_lib.items[1].name, "Minecraft 18-28"));
+    lib_renames_listed(3); // scan 3 ends: its rename is still needed
+    T(g_lib.renamed_count == 1);
+    lib_renames_listed(4); // scan 4 started after it
+    T(g_lib.renamed_count == 0);
+    lib.item_count = g_lib.item_count = 0;
+    g_lib.scans = 0;
+}
+
 // Clicks on cards: which select, which play, and where the anchor goes. Keys 1 to 10 in the grid's order.
 static void test_card_clicks()
 {
@@ -8273,6 +8301,7 @@ int main()
     test_select_range();
     test_tags();
     test_card_clicks();
+    test_rename_kept();
     test_sound_plan();
     test_unique_keys();
     test_game_pick();
