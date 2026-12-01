@@ -1287,6 +1287,65 @@ static void test_ffmpeg_check()
     T(!strcmp(why, "it has no gfxcapture, libx264, libopus"));
 }
 
+// An ffmpeg on the PATH is used only once its check passed, and again unchecked when the file changes; Rekodr's own
+// copy comes before it.
+static void test_ffmpeg_find_checked()
+{
+    wchar_t temp[MAX_PATH], dir[MAX_PATH], old_path[32768], old_home[MAX_PATH] = {}, old_local[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(dir, MAX_PATH, L"%lsrekodr-fffind-%u", temp, GetCurrentProcessId());
+    CreateDirectoryW(dir, 0);
+    Path exe = {};
+    swprintf(exe.s, MAX_PATH, L"%ls\\ffmpeg.exe", dir);
+    FILE *f = _wfopen(exe.s, L"wb");
+    fputs("x", f);
+    fclose(f);
+    GetEnvironmentVariableW(L"PATH", old_path, COUNT(old_path));
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    GetEnvironmentVariableW(L"LOCALAPPDATA", old_local, MAX_PATH);
+    SetEnvironmentVariableW(L"PATH", dir);
+    SetEnvironmentVariableW(L"REKODR_HOME", dir);  // no own copy under it
+    SetEnvironmentVariableW(L"LOCALAPPDATA", dir); // nor a winget link
+    Path found;
+    T(!ffmpeg_find(Path{}, &found) && !found.s[0]);
+    ffmpeg_verdict_set(exe, false);
+    T(!ffmpeg_find(Path{}, &found));
+    ffmpeg_verdict_set(exe, true);
+    T(ffmpeg_find(Path{}, &found) && !_wcsicmp(found.s, exe.s));
+    HANDLE h = CreateFileW(exe.s, FILE_WRITE_ATTRIBUTES, 0, 0, OPEN_EXISTING, 0, 0);
+    FILETIME later = {0x12345678, 0x01d00000};
+    SetFileTime(h, 0, 0, &later);
+    CloseHandle(h);
+    T(ffmpeg_verdict(exe) == -1 && !ffmpeg_find(Path{}, &found)); // replaced: checked again before use
+    ffmpeg_verdict_set(exe, true);
+    Path own = ffget_exe();
+    wchar_t own_dir[MAX_PATH];
+    swprintf(own_dir, MAX_PATH, L"%ls\\local", dir);
+    CreateDirectoryW(own_dir, 0);
+    wcscat_s(own_dir, L"\\ffmpeg");
+    CreateDirectoryW(own_dir, 0);
+    wcscat_s(own_dir, L"\\ffmpeg-8.1.1-full_build-shared");
+    CreateDirectoryW(own_dir, 0);
+    wcscat_s(own_dir, L"\\bin");
+    CreateDirectoryW(own_dir, 0);
+    f = _wfopen(own.s, L"wb");
+    fputs("x", f);
+    fclose(f);
+    T(ffmpeg_find(Path{}, &found) && !_wcsicmp(found.s, own.s));
+    T(ffmpeg_find(exe, &found) && !_wcsicmp(found.s, exe.s)); // one picked in Options comes first
+    SetEnvironmentVariableW(L"PATH", old_path);
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
+    SetEnvironmentVariableW(L"LOCALAPPDATA", old_local);
+    DeleteFileW(own.s);
+    for (i32 i = 0; i < 4; i++) {
+        wchar_t *slash = wcsrchr(own_dir, L'\\');
+        RemoveDirectoryW(own_dir);
+        if (slash) *slash = 0;
+    }
+    DeleteFileW(exe.s);
+    RemoveDirectoryW(dir);
+}
+
 static void test_ffmpeg_tools_ignored()
 {
     // ffplay sorted as a Game in Options is still never one, nor are ffmpeg and ffprobe; javaw keeps its category
@@ -8913,6 +8972,7 @@ int main()
     test_first_apps();
     test_ffmpeg_tools_ignored();
     test_ffmpeg_check();
+    test_ffmpeg_find_checked();
     test_telemetry();
     test_crash_reports();
     test_art_pick();

@@ -153,12 +153,20 @@ static DWORD WINAPI ffget_thread(void *)
 }
 
 // The startup check, on its own thread: a slow disk can hold a file check for minutes. Looks for an ffmpeg (arg:
-// the configured path, freed here) and downloads the pinned build when none is found. A path set in Options that
-// isn't there is the player's to fix, so nothing is fetched for it.
+// the configured path, freed here), checking one on the PATH or from winget, and downloads the pinned build when
+// none is found or passes. A path set in Options that isn't there is the player's to fix, so nothing is fetched
+// for it.
 static DWORD WINAPI ffget_check_thread(void *arg)
 {
     Path configured = *(Path *)arg, found;
     free(arg);
+    if (!configured.s[0] && GetFileAttributesW(ffget_exe().s) == INVALID_FILE_ATTRIBUTES) {
+        Path c[2];
+        i32 n = ffmpeg_candidates(c);
+        char version[32], why[192];
+        for (i32 i = 0; i < n && !g_ffget.stop; i++)
+            if (ffmpeg_verdict(c[i]) < 0) ffmpeg_check_file(c[i], version, sizeof version, why, sizeof why);
+    }
     if (!ffmpeg_find(configured, &found) && !configured.s[0] && !g_ffget.stop) {
         g_ffget.error[0] = 0;
         InterlockedExchange64(&g_ffget.got, 0);
