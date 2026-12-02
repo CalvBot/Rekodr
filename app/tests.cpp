@@ -3585,7 +3585,7 @@ static void test_r2()
         str_set(wc.access, "id1");
         str_set(wc.secret, "sec1");
         char meta[1024];
-        T(r2_worker_meta(wc, "worker.js", true, false, meta, sizeof meta) > 0);
+        T(r2_worker_meta(wc, "worker.js", true, true, false, meta, sizeof meta) > 0);
         T(!strcmp(meta, "{\"main_module\":\"worker.js\",\"compatibility_date\":\"2026-11-01\",\"bindings\":["
                         "{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":\"clips\"},"
                         "{\"type\":\"plain_text\",\"name\":\"ACCOUNT\",\"text\":\"acc1\"},"
@@ -3593,11 +3593,15 @@ static void test_r2()
                         "{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\",\"class_name\":\"DayCount\"},"
                         "{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"id1\"},"
                         "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"sec1\"}]}"));
-        T(r2_worker_meta(wc, "worker.js", false, false, meta, sizeof meta) > 0 && !strstr(meta, "sec1") &&
+        T(r2_worker_meta(wc, "worker.js", false, true, false, meta, sizeof meta) > 0 && !strstr(meta, "sec1") &&
           strstr(meta, "\"class_name\":\"DayCount\"}],\"keep_bindings\":[\"secret_text\"]}"));
-        T(r2_worker_meta(wc, "worker.js", true, false, meta, 64) == 0);
+        T(r2_worker_meta(wc, "worker.js", true, true, false, meta, 64) == 0);
+        // without the day count (not Workers' free plan): no Durable Object and no class made
+        T(r2_worker_meta(wc, "worker.js", false, false, true, meta, sizeof meta) > 0 && !strstr(meta, "durable") &&
+          !strstr(meta, "migrations") &&
+          strstr(meta, "\"BUCKET_NAME\",\"text\":\"clips\"}],\"keep_bindings\":[\"secret_text\"]}"));
         // the first upload makes the day count's class
-        T(r2_worker_meta(wc, "worker.js", false, true, meta, sizeof meta) > 0 &&
+        T(r2_worker_meta(wc, "worker.js", false, true, true, meta, sizeof meta) > 0 &&
           strstr(meta, "\"keep_bindings\":[\"secret_text\"],\"migrations\":{\"new_tag\":\"v1\","
                        "\"new_sqlite_classes\":[\"DayCount\"]}}"));
         // the Worker's migration tag in the account's list: v1 has the class, none or no Worker doesn't

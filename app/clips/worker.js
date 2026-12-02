@@ -8,9 +8,10 @@
 // a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. Nothing
 // else in the bucket is reachable. The links are signed with the bucket's S3 keys (S3_ID and S3_SECRET, secrets the
 // app sets, with ACCOUNT and BUCKET_NAME). /_check names this code: its version and the formats it reads.
-// Each request but /_check is counted for its UTC day in a Durable Object (DayCount, bound as COUNT); past DAY_CAP in
-// a day, the Worker answers them with a short "resting" reply until the next UTC day and doesn't read the bucket.
-// Nothing else is logged or stored here.
+// On Workers' free plan, each request but /_check is counted for its UTC day in a Durable Object (DayCount, bound as
+// COUNT; the app binds it only there, as each count is a request); past DAY_CAP in a day, the Worker answers them
+// with a short "resting" reply until the next UTC day and doesn't read the bucket. Nothing else is logged or stored
+// here.
 
 import PLAYER from './player.txt';
 

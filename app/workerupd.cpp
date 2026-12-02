@@ -660,3 +660,29 @@ static void workerupd_install_fix()
     InterlockedExchange(&g_wu.install, 1);
     SetEvent(g_wu.wake);
 }
+
+// Deploys the installed release (good.json's, the version installed.txt names) again, for r2.cpp when the Worker's
+// day count must follow a change of the account's plan (r2_worker_recount). False with `why` when it isn't kept or
+// didn't deploy.
+static bool worker_release_redeploy(const R2Conf &c, const char *token, char *why, i32 cap)
+{
+    why[0] = 0;
+    u8 keys[2][64];
+    wu_keys(keys);
+    char version[32];
+    i32 formats[8], n;
+    i64 len = 0;
+    char *json = read_file(path_join(wu_dir(), L"good.json").s, &len);
+    WorkerRelease r = {};
+    bool ok = json && wu_installed(version, formats, &n) && wu_parse(json, len, keys, &r, why, cap) &&
+              !strcmp(r.version, version);
+    free(json);
+    if (!ok && !why[0]) snprintf(why, cap, "the installed release isn't kept");
+    if (ok) {
+        R2WorkerPart parts[2];
+        wu_parts(r, parts);
+        ok = wu_deploy(c, token, parts, why, cap);
+    }
+    wu_release_free(&r);
+    return ok;
+}
