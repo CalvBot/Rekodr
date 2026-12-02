@@ -8,5 +8,6 @@ itself from the clip's data in that bucket (`rekodr/<id>/page.json`) with Rekodr
 written by the app's tests); it never passes on a page or script from a bucket. The clip, its picture and its small
 copy play from the bucket's r2.dev address through Cloudflare's cache.
 
-Deploy each from its folder (`site/clips/`, then `site/`) with `npx wrangler deploy`, with `CLOUDFLARE_ACCOUNT_ID`
-set to the account that has the rekodr.app zone. Deploy `clips/` again whenever `player.txt` changes.
+Both run on the Rekodr Cloudflare account, which has the rekodr.app zone; each `wrangler.toml` names it. Deploy each
+from its folder (`site/clips/`, then `site/`) with `npx wrangler deploy`. Deploy `clips/` again whenever `player.txt`
+changes.

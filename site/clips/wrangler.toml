@@ -1,5 +1,6 @@
-# Rekodr's clip links at c.rekodr.app (src/index.js). The account comes from CLOUDFLARE_ACCOUNT_ID when deploying.
+# Rekodr's clip links at c.rekodr.app (src/index.js), on the Rekodr Cloudflare account with the rekodr.app zone.
 name = "rekodr-clips"
+account_id = "ddbcfe0788b7bbfcf91d259dbbf6adf6"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
 workers_dev = false
