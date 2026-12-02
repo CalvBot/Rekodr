@@ -792,6 +792,27 @@ static ID3D11ShaderResourceView *game_icon(const char *name)
     return slot->srv;
 }
 
+// A game's icon in the `size` square at `a` (game_icon's), else a tile: with the monitor for Desktop, a controller
+// for a custom game or, for no game, `none_glyph` when given. The tile also holds the place of an icon still coming,
+// so a row never moves when it arrives. `ask` false gives only an icon already loaded, for rows drawn while typing.
+static void game_icon_tile(ImDrawList *dl, const char *name, ImVec2 a, f32 size, f32 round, bool ask = true,
+                           const char *none_glyph = 0)
+{
+    a = ImVec2(floorf(a.x), floorf(a.y));
+    ImVec2 z(a.x + size, a.y + size);
+    ID3D11ShaderResourceView *icon = !name[0] ? 0 : ask ? game_icon(name) : game_db_icon(name, false);
+    if (icon) {
+        dl->AddImageRounded((ImTextureID)icon, a, z, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, round);
+        return;
+    }
+    dl->AddRectFilled(a, z, col32(COL_HOVER), round);
+    const char *glyph = !name[0] ? none_glyph : !strcmp(name, GAME_DESKTOP) ? ICON_MONITOR : game_is_custom(name) ? ICON_GAME : 0;
+    if (!glyph) return;
+    f32 fs = floorf(size * 0.6f);
+    ImVec2 gs = g_font_icon->CalcTextSizeA(fs, FLT_MAX, 0, glyph);
+    dl->AddText(g_font_icon, fs, ImVec2(floorf(a.x + (size - gs.x) / 2), floorf(a.y + (size - gs.y) / 2)), col32(COL_DIM), glyph);
+}
+
 static void library_rescan(); // library.cpp
 
 // The games list has loaded, art has arrived, a modpack has been named or a search answered. Main thread.

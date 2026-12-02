@@ -2636,7 +2636,8 @@ static const GamePickRow *lib_game_pick(const char *id, const char *current)
         // The icon: the game's, else a glyph (a controller for a custom game, the monitor for Desktop) or a tile
         ImVec2 i0(r0.x + kit_px(6), floorf(r0.y + (rh - kit_px(2) - is) / 2));
         bool custom = r.kind == PICK_TYPED || (r.kind == PICK_LIBRARY && game_is_custom(r.name));
-        ID3D11ShaderResourceView *icon = custom ? 0 : game_db_icon(r.name, settled); // fetched once typing stops
+        // A library game's as on its card; the others' fetched once typing stops
+        ID3D11ShaderResourceView *icon = custom ? 0 : r.kind == PICK_LIBRARY ? game_icon(r.name) : game_db_icon(r.name, settled);
         const char *glyph = custom ? ICON_GAME : !strcmp(r.name, GAME_DESKTOP) ? ICON_MONITOR : 0;
         if (icon) dl->AddImageRounded((ImTextureID)icon, i0, ImVec2(i0.x + is, i0.y + is), ImVec2(0, 0), ImVec2(1, 1),
                                       IM_COL32_WHITE, kit_px(5));
@@ -2687,8 +2688,8 @@ static bool lib_game_picker(const char *id, LibItem &it)
     return true;
 }
 
-// A game field (the editor's): the game, or "None", on a button `w` wide that opens the picker under it. True when
-// the game changed.
+// A game field (the editor's): the game with its icon, or "None", on a button `w` wide that opens the picker under it.
+// True when the game changed.
 static bool lib_game_field(const char *id, LibItem &it, f32 w)
 {
     ImGui::PushID(id);
@@ -2703,7 +2704,9 @@ static bool lib_game_field(const char *id, LibItem &it, f32 w)
     ImVec2 cs = ImGui::CalcTextSize(ICON_DOWN);
     dl->AddText(ImVec2(a.x + w - pad - cs.x, floorf(a.y + (fh - cs.y) / 2)), col32(COL_DIM), ICON_DOWN);
     ImGui::PopFont();
-    text_clipped(dl, ImVec2(a.x + pad, ty), w - 3 * pad - cs.x, col32(it.info.game[0] ? COL_TEXT : COL_DIM),
+    f32 is = kit_px(20), tx = a.x + pad + is + kit_px(10);
+    game_icon_tile(dl, it.info.game, ImVec2(a.x + pad, a.y + (fh - is) / 2), is, kit_px(4));
+    text_clipped(dl, ImVec2(tx, ty), a.x + w - 2 * pad - cs.x - tx, col32(it.info.game[0] ? COL_TEXT : COL_DIM),
                  it.info.game[0] ? it.info.game : "None");
     if (hit || g_game_pick_show) ImGui::OpenPopup("game_pick");
     g_game_pick_show = false;

@@ -621,8 +621,12 @@ static void opt_row_value(const char *name, const char *sub, const char *value, 
 }
 
 // Drop-downs: a filled box of fixed width with its own chevron, and a popup that can be wider than the box so each
-// item fits its note (a dim word or two on the right).
-static bool opt_combo_begin(const char *id, const char *preview, f32 width, f32 popup_w = 0, u32 preview_col = COL_TEXT)
+// item fits its note (a dim word or two on the right). A list of games gives each item and the box its game's icon
+// (`game`: the one shown, "" for none, which keeps the icon's place; null for a list that isn't of games).
+static f32 opt_combo_icon() { return dp(20); }
+static const char *g_opt_open_combo; // "show art-games", "show hotkey-games": the drop-down with this id opens, once
+static bool opt_combo_begin(const char *id, const char *preview, f32 width, f32 popup_w = 0, u32 preview_col = COL_TEXT,
+                            const char *game = 0, const char *none_glyph = 0)
 {
     ImDrawList *dl = ImGui::GetWindowDrawList(); // the box's window: once open, the current window is the popup
     ImVec2 a = ImGui::GetCursorScreenPos();
@@ -632,6 +636,10 @@ static bool opt_combo_begin(const char *id, const char *preview, f32 width, f32 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(dp(6), dp(6)));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, rgb(COL_PANEL2));
     // Clicked while its list was open: the click closed the list (ui_popups_click_through) and must not open it again
+    if (g_opt_open_combo && !strcmp(id, g_opt_open_combo)) {
+        ImGui::OpenPopupEx(ImHashStr("##ComboPopup", 0, ImGui::GetID(id)));
+        g_opt_open_combo = 0;
+    }
     bool closed_here = kit_closed_here(ImGui::GetID(id));
     if (closed_here) {
         ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1);
@@ -647,7 +655,13 @@ static bool opt_combo_begin(const char *id, const char *preview, f32 width, f32 
     f32 chev = text_w(g_font_small, ICON_DOWN);
     opt_text_at(dl, g_font_small, ImVec2(a.x + width - pad - chev, floorf(a.y + (h - g_font_small->FontSize) / 2)),
                 COL_DIM, ICON_DOWN, a.x + width);
-    opt_text_at(dl, g_font, ImVec2(a.x + pad, floorf(a.y + (h - g_font->FontSize) / 2)), preview_col, preview,
+    f32 tx = a.x + pad;
+    if (game) {
+        f32 is = opt_combo_icon();
+        game_icon_tile(dl, game, ImVec2(tx, a.y + (h - is) / 2), is, dp(4), true, none_glyph);
+        tx += is + dp(10);
+    }
+    opt_text_at(dl, g_font, ImVec2(tx, floorf(a.y + (h - g_font->FontSize) / 2)), preview_col, preview,
                 a.x + width - pad - chev - dp(6));
     if (open) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(6), dp(2)));
@@ -658,7 +672,8 @@ static bool opt_combo_begin(const char *id, const char *preview, f32 width, f32 
     return open;
 }
 
-static bool opt_combo_item(const char *label, const char *note, bool selected, bool disabled = false)
+static bool opt_combo_item(const char *label, const char *note, bool selected, bool disabled = false,
+                           const char *game = 0, const char *none_glyph = 0)
 {
     ImGui::PushID(label);
     bool clicked = ImGui::Selectable("##item", selected, disabled ? ImGuiSelectableFlags_Disabled : 0, ImVec2(0, dp(30)));
@@ -667,7 +682,13 @@ static bool opt_combo_item(const char *label, const char *note, bool selected, b
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 ty = floorf(a.y + (z.y - a.y - g_font->FontSize) / 2);
     u32 ink = disabled ? COL_FAINT : COL_TEXT;
-    opt_text_at(dl, selected ? g_font_bold : g_font, ImVec2(a.x + dp(10), ty), ink, label, z.x - dp(10));
+    f32 tx = a.x + dp(10);
+    if (game) {
+        f32 is = opt_combo_icon();
+        game_icon_tile(dl, game, ImVec2(tx, a.y + (z.y - a.y - is) / 2), is, dp(4), true, none_glyph);
+        tx += is + dp(10);
+    }
+    opt_text_at(dl, selected ? g_font_bold : g_font, ImVec2(tx, ty), ink, label, z.x - dp(10));
     if (note && note[0]) opt_text_right(dl, g_font, z.x - dp(10), ty, disabled ? COL_FAINT : COL_DIM, note, a.x + dp(10));
     if (selected && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
     return clicked && !disabled;
@@ -698,19 +719,23 @@ static f32 opt_combo_popup_w(const char *const *items, const char *const *notes,
 // choice changes.
 static bool g_combo_wheel;
 
+// `games`: the items are games' names, each shown with its icon.
 static bool opt_combo(const char *id, const char *const *items, const char *const *notes, i32 count, i32 *index,
-                      f32 width, u32 disabled = 0, const char *preview = 0, u32 preview_col = COL_TEXT)
+                      f32 width, u32 disabled = 0, const char *preview = 0, u32 preview_col = COL_TEXT, bool games = false)
 {
     const char *shown = preview ? preview : (*index >= 0 && *index < count ? items[*index] : "");
     bool changed = false;
-    bool open = opt_combo_begin(id, shown, width, opt_combo_popup_w(items, notes, count), preview_col);
+    const char *game = !games ? 0 : *index >= 0 && *index < count ? items[*index] : "";
+    f32 popup_w = opt_combo_popup_w(items, notes, count) + (games ? opt_combo_icon() + dp(10) : 0);
+    bool open = opt_combo_begin(id, shown, width, popup_w, preview_col, game);
     if (!open && g_combo_wheel && kit_wheel_step(index, count, disabled)) {
         changed = true;
         dev_click(id, items[*index]);
     }
     if (open) {
         for (i32 i = 0; i < count; i++) {
-            if (opt_combo_item(items[i], notes ? notes[i] : 0, i == *index, (disabled >> i) & 1) && i != *index) {
+            if (opt_combo_item(items[i], notes ? notes[i] : 0, i == *index, (disabled >> i) & 1, games ? items[i] : 0) &&
+                i != *index) {
                 *index = i;
                 changed = true;
                 dev_click(id, items[i]);
@@ -2315,8 +2340,9 @@ static void options_hotkeys()
         ImGui::SetCursorScreenPos(ImVec2(game_x, cy));
         char game_name[64] = "All games";
         if (h->game.s[0]) audio_display_name(c, h->game.s, game_name, sizeof game_name);
-        if (opt_combo_begin("##game", game_name, game_w, dp(220), h->game.s[0] ? COL_TEXT : COL_DIM)) {
-            if (opt_combo_item("All games", 0, !h->game.s[0])) {
+        if (opt_combo_begin("##game", game_name, game_w, dp(250), h->game.s[0] ? COL_TEXT : COL_DIM,
+                            h->game.s[0] ? game_name : "", ICON_GAME)) {
+            if (opt_combo_item("All games", 0, !h->game.s[0], false, "", ICON_GAME)) {
                 h->game = {};
                 log_line("options: hotkey %s is for every game", h->keys.s);
                 options_apply(APPLY_HOTKEYS);
@@ -2327,7 +2353,7 @@ static void options_hotkeys()
                 char name[64];
                 audio_display_name(c, a.exe.s, name, sizeof name);
                 ImGui::PushID(k);
-                if (opt_combo_item(name, 0, !strcmp(h->game.s, a.exe.s))) {
+                if (opt_combo_item(name, 0, !strcmp(h->game.s, a.exe.s), false, name)) {
                     h->game = a.exe;
                     log_named("options: hotkey %s is for %s only", h->keys.s, a.exe.s);
                     options_apply(APPLY_HOTKEYS);
@@ -6374,12 +6400,15 @@ static void options_general()
 
     // Feedback: Bug, Idea or Game art, and Send. Bug and Idea take a text; Game art a game (none picked at first)
     // and a short note, in the same room. The answer shows under it, where room is kept for it.
+    bool art_games = g_opt_open_combo && !strcmp(g_opt_open_combo, "##artgame");
+    if (art_games) ImGui::SetScrollHereY(0); // "show art-games": scrolled to here
     opt_section("FEEDBACK");
     opt_card_begin();
     {
         static i32 tab = 0; // FEEDBACK_KINDS, then FB_TAB_ART
         static char text[FB_TEXT_MAX + 1], note[ART_NOTE_MAX + 1];
         enum { FB_TAB_ART = COUNT(FEEDBACK_KINDS) };
+        if (art_games) tab = FB_TAB_ART;
         ArtGames &l = g_art_games;
         u64 now = GetTickCount64();
         bool art = tab == FB_TAB_ART;
@@ -6432,7 +6461,7 @@ static void options_general()
         if (art) {
             ImGui::BeginDisabled(!c.game_lookup || busy || !l.count);
             if (opt_combo("##artgame", l.names, 0, l.count, &l.at, box_w, 0, !l.count ? "" : l.at < 0 ? "Pick a game" : 0,
-                          l.at < 0 ? COL_DIM : COL_TEXT))
+                          l.at < 0 ? COL_DIM : COL_TEXT, true))
                 str_set(l.chosen_key, l.games[l.at].key);
             ImGui::SetCursorScreenPos(ImVec2(x0, y0 + ImGui::GetFrameHeight() + dp(8)));
             ImGui::SetNextItemWidth(box_w);
