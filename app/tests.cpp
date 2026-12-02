@@ -4210,7 +4210,7 @@ static void test_r2()
                           0x123456, ""};
         char data[1024];
         i32 dn = r2_page_data(dp, dc, 3, 1, false, data, sizeof data);
-        T(dn > 0 && !strcmp(data, "{\"version\":3,\"social\":1,\"paused\":false,\"buttons\":true,"
+        T(dn > 0 && !strcmp(data, "{\"format\":1,\"version\":3,\"social\":1,\"paused\":false,\"buttons\":true,"
                                   "\"title\":\"ace - Valorant\",\"name\":\"ace \\u003c1\\u003e\",\"line\":\"Valorant\","
                                   "\"tag\":\"Preview, first 0:10 of 0:42\",\"at\":10,\"emoji\":\"\\u003c:val:123\\u003e\","
                                   "\"icon\":\"data:image/png;base64,AAAA\",\"art\":\"\",\"w\":1920,\"h\":1080,"
@@ -4218,8 +4218,14 @@ static void test_r2()
                                   "\"preview\":10.000,\"marks\":[[12.400,\"First kill\",\"kill\"],[17.000,\"x\",\"dot\"]]}"));
         dc.icon = false;
         dn = r2_page_data(dp, dc, 1, -1, true, data, sizeof data);
-        T(dn > 0 && strstr(data, "\"emoji\":\"\",") && starts_with(data, "{\"version\":1,\"social\":-1,\"paused\":true,"));
+        T(dn > 0 && strstr(data, "\"emoji\":\"\",") && starts_with(data, "{\"format\":1,\"version\":1,\"social\":-1,\"paused\":true,"));
         T(r2_page_data(dp, dc, 3, 1, false, data, 64) == 0);
+        // The Worker reads this format in full
+        char fw[64];
+        snprintf(fw, sizeof fw, "\nconst FORMAT = %d;", R2_PAGE_FORMAT);
+        char *worker = read_file(L"clips\\worker.js", 0);
+        T(worker && strstr(worker, fw));
+        free(worker);
     }
 
     // Discord's card: title, line, the video and the via line; names escaped for markdown, JSON and the script tag
