@@ -287,6 +287,7 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
     flag("input_busy", c.input_busy);
     flag("timeline_simple", c.timeline_simple);
     flag("clock_24h", c.clock_24h);
+    choice("record_mode", c.record_mode == RECORD_GAMES ? "games" : "all", "all|games");
     choice("codec", c.codec.s, "h264|hevc|av1");
     choice("encoder", c.encoder.s, "auto|nvenc|amf|qsv|cpu");
     choice("capture", c.capture.s, "auto|wgc|dxgi");

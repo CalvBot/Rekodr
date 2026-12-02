@@ -1131,7 +1131,7 @@ static void test_telemetry()
           strstr(out, "\"hotkey_changed\":false") && strstr(out, "\"save_dir_changed\":false") && strstr(out, "\"r2_set\":false,") && strstr(out, "\"uploaders_set\":false}"));
         i32 names = 0;
         for (const char *p = out; *p; p++) names += *p == ':';
-        T(names == 72);
+        T(names == 73);
         swprintf(s.save_dir.s, MAX_PATH, L"D:\\Secret Folder");
         str_set(s.hotkeys[0].keys.s, "Ctrl+F9");
         str_set(s.sgdb_key, "abcdef0123456789");
@@ -1697,7 +1697,8 @@ static void test_log_queue()
 }
 
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
-// apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch.
+// apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch. Games
+// only, with no game in front, records nothing.
 static void test_keep_off()
 {
     wchar_t temp[MAX_PATH], log_path[MAX_PATH];
@@ -1770,7 +1771,13 @@ static void test_keep_off()
     T(markers_add(from + 1, 1, "late") == 0 && markers_add(to + 1, 1, "kept") == to + 1 && g_markers.count == 1);
     log_named("playing %s", "kept.exe");
 
-    // Waiting (Games only, no game in front) is off too
+    // Games only: the desktop waits; a game in front or its window recorded doesn't
+    static Config cfg;
+    cfg = {};
+    cfg.record_mode = RECORD_GAMES;
+    T(audio_waiting(cfg, false, false) && !audio_waiting(cfg, true, false) && !audio_waiting(cfg, false, true));
+    cfg.record_mode = RECORD_ALL;
+    T(!audio_waiting(cfg, false, false));
     keep_set(KEEP_WAITING, true);
     rec_snapshot(&snap);
     T(snap.paused && keep_waiting() && !keep_paused() && !keep_on() && g_keep.count == 2);
@@ -2478,6 +2485,7 @@ static void test_settings_round_trip()
     a.editor_top = 0.6f;
     a.editor_lane = 60;
     a.editor_zoom_view = 1;
+    a.record_mode = RECORD_GAMES;
     str_set(a.codec.s, "hevc");
     a.hotkey_count = 1;
     str_set(a.hotkeys[0].keys.s, "Alt+F7");
@@ -2640,6 +2648,7 @@ static void test_settings_round_trip()
     T(b.editor_top == 0.6f);
     T(b.editor_lane == 60);
     T(b.editor_zoom_view == 1);
+    T(b.record_mode == RECORD_GAMES);
     T(b.input_count == 2 && !strcmp(b.inputs[0].id, "{0.0.1.00000000}.{a}") &&
       !strcmp(b.inputs[0].name, "Line (RODE AI-1)") && b.inputs[0].on && b.inputs[0].stereo);
     T(!strcmp(b.inputs[1].name, "Off one") && !b.inputs[1].on && !b.inputs[1].stereo);

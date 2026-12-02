@@ -604,6 +604,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     SetTimer(g_app.msg_hwnd, TIMER_TICK, 1000, 0);
     // Test copies (REKODR_HOME) leave the hotkeys to the real Rekodr.
     if (!test_home_hash()) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s);
+    // Games only starts waiting; the watcher finds the game in front within 2 s (keep.cpp)
+    keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES);
     recorder_start();
     audio_start();
     ffget_start(); // no ffmpeg found: fetch the pinned build

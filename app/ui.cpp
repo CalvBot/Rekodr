@@ -2042,16 +2042,20 @@ static void top_bar(f32 h)
     kit_next_tip("Keyboard and mouse", "F1");
     if (kit_icon_button(ICON_HELP, "##help", KIT_QUIET)) g_app.ui.help_open = true;
 
-    const char *status = rec.paused ? "Off" : rec.recording ? "Recording" : rec.last_error.s[0] ? "Not recording - see Options"
-                                                                                               : "Starting";
+    bool waiting = !rec.paused && keep_waiting(); // Games only, no game in front
+    const char *status = rec.paused                 ? "Off"
+                         : waiting                  ? "Waiting for a game"
+                         : rec.recording            ? "Recording"
+                         : rec.last_error.s[0]      ? "Not recording - see Options"
+                                                    : "Starting";
     ImGui::PushFont(g_font_bold);
     ImVec2 ss = ImGui::CalcTextSize(status);
     f32 tx = sw_x - kit_px(10) - ss.x;
-    u32 dot = rec.paused ? COL_FAINT : rec.recording ? COL_RED : rec.last_error.s[0] ? COL_WARN : COL_FAINT;
+    u32 dot = rec.paused || waiting ? COL_FAINT : rec.recording ? COL_RED : rec.last_error.s[0] ? COL_WARN : COL_FAINT;
     ImVec2 dc(tx - kit_px(12), o.y + h / 2);
     dl->AddCircleFilled(dc, kit_px(4.5f), col32(dot));
-    if (rec.recording && !rec.paused) dl->AddCircle(dc, kit_px(8), col32(COL_RED, 0.35f), 0, kit_px(1.5f));
-    dl->AddText(ImVec2(tx, floorf(o.y + (h - ss.y) / 2)), col32(rec.paused ? COL_DIM : COL_TEXT), status);
+    if (rec.recording && !rec.paused && !waiting) dl->AddCircle(dc, kit_px(8), col32(COL_RED, 0.35f), 0, kit_px(1.5f));
+    dl->AddText(ImVec2(tx, floorf(o.y + (h - ss.y) / 2)), col32(rec.paused || waiting ? COL_DIM : COL_TEXT), status);
     ImGui::PopFont();
 
     // Chips left of the status, right to left

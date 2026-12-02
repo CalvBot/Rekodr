@@ -232,6 +232,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->share_link_page = true;
     str_set(c->timeline_show, "Clips|Sessions");
     c->front_window = true;
+    c->record_mode = RECORD_ALL;
     c->share_link_days = 0;
     c->share_copy_on_close = false;
     c->auto_marks = true;
@@ -888,6 +889,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "draw_mouse")) boolean(&c->draw_mouse);
     else if (!strcmp(key, "capture")) str_set(c->capture.s, value);
     else if (!strcmp(key, "window_capture")) boolean(&c->window_capture);
+    else if (!strcmp(key, "record_mode")) c->record_mode = !strcmp(value, "games") ? RECORD_GAMES : RECORD_ALL;
     else if (!strcmp(key, "encoder_args")) str_set(c->encoder_args, value);
     else if (!strcmp(key, "resolve")) path(&c->resolve);
     else if (!strncmp(key, "open_with_", 10) && strcmp(key + 10, "added")) {
@@ -1166,7 +1168,8 @@ static bool config_save(const Config &c, const Paths &paths)
     if (!c.watch_count) fprintf(f, "watch = none\n");
     for (i32 i = 0; i < c.watch_count; i++) path("watch", c.watch_dirs[i]);
     path("discord_dir", c.discord_dir);
-    fprintf(f, "\noutput_idx = %d\nfps = %d\nheight = %d\ncodec = %s\nencoder = %s\nbitrate_mbps = %g\n"
+    fprintf(f, "\nrecord_mode = %s\n", c.record_mode == RECORD_GAMES ? "games" : "all");
+    fprintf(f, "output_idx = %d\nfps = %d\nheight = %d\ncodec = %s\nencoder = %s\nbitrate_mbps = %g\n"
                "desktop_bitrate_mbps = %g\n",
             c.output_idx, c.fps, c.height, c.codec.s, c.encoder.s, c.bitrate_mbps, c.desktop_bitrate_mbps);
     boolean("draw_mouse", c.draw_mouse);

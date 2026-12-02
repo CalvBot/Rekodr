@@ -13,6 +13,12 @@ enum AppCategory : u8 {
     CAT_IGNORED,       // never recorded
 };
 
+// What is recorded: everything, or only while a game is in front or its window is recorded (keep.cpp).
+enum RecordMode : u8 {
+    RECORD_ALL,   // games and the desktop (default)
+    RECORD_GAMES, // games only: a recognised game, or an app marked as one in Apps
+};
+
 enum SessionMode : u8 {
     SESSION_ASK,    // popup when the session ends (default)
     SESSION_ALWAYS, // saved without asking
@@ -258,6 +264,7 @@ struct Config {
     PopupCorner popup_corner_game; // unless popup_monitor_game is POPUP_AS_NORMAL
     ToastClip toast_clip; // Clip saved over a game, unless the game has its own (FULL, SMALL or OFF)
     SoundPick sounds[SOUND_EVENT_COUNT]; // what each event plays (sounds.cpp)
+    RecordMode record_mode;
     i32   fps;        // never above the monitor's refresh rate
     i32   height;     // output height (1080...); 0 = the monitor's own. Never above the monitor's
     Str64 codec;      // "h264" | "hevc" | "av1"
