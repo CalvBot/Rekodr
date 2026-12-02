@@ -4963,6 +4963,14 @@ static void test_share_cancel()
     T(!r2_lifecycle_put("{\"result\":{\"rules\":[{\"id\":\"Rekodr unfinished uploads\"}]}}"));
     T(!r2_lifecycle_put("{\"result\":{\"rules\":[{\"id\":\"expire-logs\"}]}}"));
     T(!r2_lifecycle_put("{\"result\":{\"rules\":[{\"id\":\"Default Multipart Abort Rule\"},{\"id\":\"mine\"}]}}"));
+    // Infrequent Access, which has no free tier, refused at sign-in: as the bucket's default class, or in a rule that
+    // moves files there. Rekodr's own rule never names it.
+    T(r2_names_ia("{\"result\":{\"name\":\"rekodr\",\"storage_class\":\"InfrequentAccess\"}}"));
+    T(!r2_names_ia("{\"result\":{\"name\":\"rekodr\",\"storage_class\":\"Standard\"}}"));
+    T(r2_names_ia("{\"result\":{\"rules\":[{\"id\":\"cold\",\"enabled\":true,\"conditions\":{\"prefix\":\"\"},"
+                  "\"storageClassTransitions\":[{\"condition\":{\"type\":\"Age\",\"maxAge\":2592000},"
+                  "\"storageClass\":\"InfrequentAccess\"}]}]}}"));
+    T(!r2_names_ia(R2_LIFECYCLE) && !r2_names_ia("{\"result\":{\"rules\":[]}}"));
 
     // Room before an upload, never after: a full bucket's oldest link is deleted, the bucket listed again, and only
     // then does the clip go up. The 3 GB link and a 6 GB other bucket leave 2 GB for a 1000-byte clip: it must go.
