@@ -1827,6 +1827,20 @@ static int r2_cmp_u64(const void *x, const void *y)
     return a < b ? -1 : a > b;
 }
 
+// A link whose file isn't in the bucket any more: removed, so it shows as gone and can be shared again.
+static void r2_mark_gone(R2Share &s)
+{
+    s.removed = true;
+    s.paused = 0;
+    s.hidden[0] = 0;
+}
+
+// Whether a copy inside the bucket failed because its source isn't there (S3's NoSuchKey).
+static bool r2_source_gone(u32 status, const char *resp)
+{
+    return status == 404 && strstr(resp, "<Code>NoSuchKey</Code>");
+}
+
 // Marks removed each share the bucket should hold but a full listing didn't have: deleted outside Rekodr (the
 // dashboard, a lifecycle rule, another bucket picked). `listed` is the fnv64 of every listed key, sorted. Shares put
 // up after the listing began (`listed_from`) are left alone. Returns how many were marked.
@@ -1839,9 +1853,7 @@ static i32 r2_mark_missing(R2Share *shares, i32 count, const u64 *listed, i32 n,
         const char *k = r2_object_key(s);
         u64 h = fnv64(k, strlen(k));
         if (bsearch(&h, listed, n, sizeof h, r2_cmp_u64)) continue;
-        s.removed = true;
-        s.paused = 0;
-        s.hidden[0] = 0;
+        r2_mark_gone(s);
         marked++;
     }
     return marked;
@@ -4715,7 +4727,8 @@ static void r2_run_domains(const R2Task &t)
 
 // Pauses or resumes a share by moving its file in the bucket: a server-side copy to the other name, then a delete
 // of the first. Paused, the file is under a new random name, so the link stops answering; a preview page's picture
-// moves with it, and the page is written again without the clip (paused) or with it.
+// moves with it, and the page is written again without the clip (paused) or with it. A file that isn't in the bucket
+// (deleted outside Rekodr, or a bucket set up again) marks the link removed, with no error.
 static void r2_run_move(const R2Task &t)
 {
     bool pause = t.kind == R2_T_PAUSE;
@@ -4741,6 +4754,7 @@ static void r2_run_move(const R2Task &t)
     char resp[2048], why[256] = "";
     u32 status = r2_send(t.conf, "PUT", to, "", R2Body{}, 0, resp, sizeof resp, 0, 0, 0, from);
     bool ok = r2_ok(status) && !strstr(resp, "<Error>"); // a copy can fail with a 200 and an error body
+    bool gone = !ok && r2_source_gone(status, resp);
     if (ok && !r2_delete_object(t.conf, from)) {
         r2_delete_object(t.conf, to); // the first is still there: as it was
         ok = false;
@@ -4768,6 +4782,7 @@ static void r2_run_move(const R2Task &t)
     if (i >= 0) {
         R2Share &sh = g_r2.shares[i];
         sh.moving = false;
+        if (gone) r2_mark_gone(sh);
         if (ok) {
             sh.paused = pause ? t.pause : 0;
             str_set(sh.hidden, pause ? to : "");
@@ -4776,7 +4791,8 @@ static void r2_run_move(const R2Task &t)
         r2_save_locked();
     }
     ReleaseSRWLockExclusive(&g_r2.lock);
-    if (ok)
+    if (gone) log_line("r2: %s isn't in the bucket, marked removed", t.key);
+    else if (ok)
         log_line("r2: %s %s%s", pause ? "paused" : "resumed", t.key,
                  !pause ? "" : t.pause == 2 ? " (too many reads in a day)" : t.pause == 3 ? " (the month's reads)" : "");
     else {
