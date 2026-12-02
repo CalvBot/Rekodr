@@ -3046,6 +3046,27 @@ static void options_recording()
     const Recorder &rec = g_app.recorder;
     f32 wide = dp(320);
 
+    opt_section("RECORD");
+    opt_card_begin();
+    {
+        static const char *modes[] = {"Games and desktop", "Games only"};
+        i32 mode = c.record_mode == RECORD_GAMES ? 1 : 0;
+        opt_wrap();
+        opt_row_begin("What is recorded",
+                      "Games only records nothing outside games. A game Rekodr doesn't recognise isn't recorded until you mark "
+                      "it as a game in Apps.",
+                      2 * dp(140) + kit_px(6));
+        if (kit_segmented("##recmode", modes, 2, &mode, dp(140))) {
+            c.record_mode = mode == 1 ? RECORD_GAMES : RECORD_ALL;
+            log_line("options: recording %s", mode == 1 ? "games only" : "games and the desktop");
+            // Off at once; the watcher turns it on when it finds a game in front (keep.cpp)
+            keep_set(KEEP_WAITING, c.record_mode == RECORD_GAMES);
+            options_apply(APPLY_RECORDER | APPLY_AUDIO);
+        }
+        opt_row_end();
+    }
+    opt_card_end();
+
     opt_section("VIDEO");
     opt_card_begin();
     opt_rows_video(wide);
@@ -3130,6 +3151,7 @@ static void options_recording()
     else snprintf(enc_preview, sizeof enc_preview, "%s", items[enc]);
     char status[160];
     if (rec.paused) snprintf(status, sizeof status, "Off");
+    else if (keep_waiting()) snprintf(status, sizeof status, "Waiting for a game");
     else if (rec.recording) snprintf(status, sizeof status, "Recording with %s", rec.encoder_used.s);
     else if (rec.last_error.s[0]) snprintf(status, sizeof status, "Not recording: %s", rec.last_error.s);
     else snprintf(status, sizeof status, "Starting");

@@ -1155,6 +1155,12 @@ static void buffer_log_append(const Path &file, const char *text)
     ReleaseSRWLockExclusive(&g_activity_lock);
 }
 
+// Games only, with no game in front and no game's window recorded: nothing is captured or kept.
+static bool audio_waiting(const Config &cfg, bool game_front, bool game_window)
+{
+    return cfg.record_mode == RECORD_GAMES && !game_front && !game_window;
+}
+
 // Every 2 s: the game whose window is in front, else the last one played if it's still running, else any running
 // game (the first by name), else the desktop. Changes are appended to activity.tsv. What is in front, whatever it
 // is, goes to focus.tsv the same way. And the window to record is kept up: the last game in front that has
@@ -1201,7 +1207,9 @@ static void audio_tick_activity()
         }
     }
 
-    // Recording on or off
+    // Recording on or off: Games only waits while no game is in front and no game's window is recorded
+    bool game_front = front && audio_category_at(cfg, front->exe.s, front_path) == CAT_GAME && proc_counts(g_aw.procs, *front);
+    keep_set(KEEP_WAITING, audio_waiting(cfg, game_front, g_aw.window != 0));
     bool kept = keep_on(), fresh = kept && !g_aw.kept, went_off = !kept && g_aw.kept;
     g_aw.kept = kept;
     if (window_changed && !g_aw.window) log_line("recording the monitor");
