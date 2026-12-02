@@ -3187,9 +3187,11 @@ static void options_recording()
     char enc_preview[96];
     if (enc == 0) snprintf(enc_preview, sizeof enc_preview, "Automatic - %s", notes[0]);
     else snprintf(enc_preview, sizeof enc_preview, "%s", items[enc]);
-    char status[160];
+    char status[320];
     if (rec.paused) snprintf(status, sizeof status, "Off");
     else if (keep_waiting()) snprintf(status, sizeof status, "Waiting for a game");
+    else if (rec.recording && rec.cpu_fallback.s[0])
+        snprintf(status, sizeof status, "GPU encoder failed: %s; recording on the CPU this run", rec.cpu_fallback.s);
     else if (rec.recording) snprintf(status, sizeof status, "Recording with %s", rec.encoder_used.s);
     else if (rec.last_error.s[0]) snprintf(status, sizeof status, "Not recording: %s", rec.last_error.s);
     else snprintf(status, sizeof status, "Starting");

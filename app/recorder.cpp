@@ -1663,6 +1663,10 @@ static void recorder_on_event(const Event &e)
     case REC_STARTED: {
         r.recording = true;
         r.vendor = (u8)e.b;
+        if (e.b != VENDOR_CPU) {
+            r.cpu_fallback.s[0] = 0;
+            r.cpu_chip = false;
+        }
         r.recording_since_us = now_us();
         char text[512];
         str_set(text, e.text);
@@ -1682,7 +1686,10 @@ static void recorder_on_event(const Event &e)
         break;
     case REC_ERROR: str_set(r.last_error.s, e.text); break;
     case REC_STRAIN: str_set(r.strain.s, e.text); break;
-    case REC_CPU_FALLBACK: str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given"); break;
+    case REC_CPU_FALLBACK:
+        str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given");
+        r.cpu_chip = true;
+        break;
     case REC_PACE: quality_pace(GetTickCount64(), e.text); break;
     case REC_BUFFER:
         r.oldest_us = e.b;
