@@ -293,7 +293,8 @@ static void read_video(const Path &video_dir, BufferIdx *b, BufferScratch *s)
         str_set(r->name, s->dirs[d].name);
         r->anchor_us = anchor;
     }
-    // Runs never overlap, so in anchor order their segments come out oldest first without a global sort.
+    // In anchor order, runs' segments come out oldest first without a global sort. A run can start a moment before
+    // the previous one ends (a recorder restart); saving trims that overlap.
     qsort(b->runs, b->run_count, sizeof b->runs[0], cmp_run);
     for (i32 i = 0; i < b->run_count; i++) read_run(video_dir, b, i, s);
     video_span(b);
