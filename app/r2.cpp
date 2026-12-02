@@ -1746,6 +1746,11 @@ static const char R2_LIFECYCLE[] =
     "{\"rules\":[{\"id\":\"" R2_RULE_ID "\",\"enabled\":true,\"conditions\":{\"prefix\":\"\"},"
     "\"abortMultipartUploadsTransition\":{\"condition\":{\"type\":\"Age\",\"maxAge\":86400}}}]}";
 
+// Whether Cloudflare's answer about a bucket (the bucket, or its lifecycle rules) names Infrequent Access: its
+// default storage class, or a rule that moves files there. Infrequent Access has no free tier, and R2 bills
+// operations by the million, so one write there costs dollars.
+static bool r2_names_ia(const char *resp) { return strstr(resp, "\"InfrequentAccess\"") != 0; }
+
 // Whether to put R2_LIFECYCLE on the bucket, from its rules (Cloudflare's answer to GET .../lifecycle). A PUT
 // replaces them all, so only when there are none or just Cloudflare's default; never over the player's own rules,
 // and not again once Rekodr's is there.
@@ -4309,7 +4314,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     r2_set_status(R2_SETUP_BUSY, "Finding the bucket %s...", c->bucket);
     snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s", c->account, c->bucket);
     s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
-    if (r2_ok(s) && strstr(resp, "\"InfrequentAccess\"")) {
+    if (r2_ok(s) && r2_names_ia(resp)) {
         r2_set_status(R2_SETUP_FAILED, "The bucket %s stores as Infrequent Access, which has no free tier: pick another",
                       c->bucket);
         return false;
@@ -4334,6 +4339,11 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     // Unfinished uploads aborted after a day (R2_LIFECYCLE), unless the player has rules of their own on it
     snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/lifecycle", c->account, c->bucket);
     s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
+    if (r2_ok(s) && r2_names_ia(resp)) {
+        r2_set_status(R2_SETUP_FAILED, "The bucket %s has a rule that moves files to Infrequent Access, which has no "
+                      "free tier: remove it or pick another", c->bucket);
+        return false;
+    }
     if (r2_ok(s) && r2_lifecycle_put(resp)) s = r2_cf("PUT", path, bearer, R2_LIFECYCLE, resp, sizeof resp);
     if (!r2_ok(s)) log_line("r2: couldn't set the bucket's rule for unfinished uploads (%u)", s);
 
