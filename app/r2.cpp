@@ -112,12 +112,16 @@ struct R2Usage {
     i64 account_reads;           // Class B requests to every bucket of the account this month, -1 until fetched
     bool capped;                 // those are near r2_read_cap: R2 links are paused until the month ends
     bool charged;                // Billable Usage shows R2 charges of R2_CHARGE_STOP or more: R2 links are stopped
+    i64 worker_requests;         // requests to every Worker of the account this UTC day, -1 until fetched
+    bool pages_off;              // the Worker's address is off for those (r2_pages_pause) until the UTC day ends
+    bool workers_paid;           // the account has Workers Paid: Workers' requests past its allowance are billed
 };
 
-// What Cloudflare's analytics say about the bucket, and the account's reads and storage (account_bytes, every
-// bucket's; -1 when the answer didn't have it)
+// What Cloudflare's analytics say about the bucket, the account's reads and storage (account_bytes, every bucket's),
+// and the requests this UTC day to every Worker of the account and to Rekodr's (-1 when the answer didn't have them)
 struct R2Fetched {
     i64 bytes, class_a, class_b, account_reads, account_writes, account_bytes;
+    i64 worker_requests, rekodr_requests;
 };
 
 // Cloudflare's R2 prices: storage per GB-month, and per million Class A (writes, lists) and Class B (reads)
@@ -214,6 +218,9 @@ static struct {
     f64      read_rate;  // the account's reads a second between the last two analytics reads, 0 unknown
     i64      billing_us; // when Billable Usage was last read, 0 = never
     bool     charged;    // it showed R2 charges of R2_CHARGE_STOP or more
+    bool     workers_paid; // the subscriptions read with it show Workers Paid (r2_parse_workers_paid)
+    i8       pages;      // the Worker's address: 1 on, -1 turned off for the day's requests (r2_pages_guard), 0 not
+                         // known since the start or the last setup
     i8       has_token; // 0 unknown, 1 yes, -1 no
     i8       signed_in; // the same for the sign-in's refresh token
     char     access[2048]; // worker: the sign-in's access token, until access_until_us
@@ -274,16 +281,19 @@ static f64 r2_cost_for(i64 bytes)
 }
 
 // Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows R2 charges of a cent or
-// more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the month's reads aren't known (`fresh`, r2_usage_fresh), or its
-// account is near them (r2_read_cap). 0 when it can. Such a link fails with the reason; it never goes to an uploader
-// instead.
-static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged)
+// more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the month's reads aren't known (`fresh`,
+// r2_usage_fresh), its account is near them (r2_read_cap), or the clip pages' address is off for the day's Worker
+// requests (`pages_off`, r2_pages_pause). 0 when it can. Such a link fails with the reason; it never goes to an
+// uploader instead.
+static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool pages_off = false)
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
     if (charged) return "Links are stopped: Cloudflare shows R2 charges of $0.01 or more in the last 31 days. See Billing";
     if (!billed) return "Links wait until Rekodr has read your Cloudflare billing: if this stays, set up again in Options";
     if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
     if (capped) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free reads";
+    if (pages_off)
+        return "Links wait until 00:00 UTC: your Cloudflare Workers have nearly used the day's free requests";
     return 0;
 }
 
@@ -336,6 +346,13 @@ static i64 r2_usage_every(i64 reads, i64 cap, f64 rate)
     }
     return every;
 }
+
+// Workers' free requests are 100,000 a UTC day for every Worker of the account together; past them, every Worker
+// fails until the day ends. The clip pages' address is turned off at R2_PAGES_PAUSE (analytics trail by minutes), so
+// the player's other Workers keep working; the Worker also rests on its own past its DAY_CAP (clips/worker.js).
+static constexpr i64 R2_PAGES_PAUSE = 80000;
+static const char R2_WORKER_NAME[] = "rekodr"; // the clip pages' Worker (r2_worker_deploy)
+static bool r2_pages_pause(i64 requests) { return requests >= R2_PAGES_PAUSE; }
 
 // What the automatic pause does to a share: 0 nothing, -1 resume, 2 pause for its reads in the last 24 hours past
 // `rate` (0 = no limit), 3 pause while the account is `capped`. A link paused for its rate comes back the next day,
@@ -3589,19 +3606,30 @@ static bool r2_parse_usage(const char *resp, R2Fetched *out)
         snprintf(path, sizeof path, "%stotal[%d].max.metadataSize", acc, i);
         if (json_path(resp, len, path, v, sizeof v)) out->account_bytes += _atoi64(v);
     }
+    // The Workers' requests this UTC day, by Worker
+    out->worker_requests = out->rekodr_requests = strstr(resp, "\"workers\":[") ? 0 : -1;
+    for (i32 i = 0; out->worker_requests >= 0 && i < 1000; i++) {
+        snprintf(path, sizeof path, "%sworkers[%d].sum.requests", acc, i);
+        if (!json_path(resp, len, path, v, sizeof v)) break;
+        i64 n = _atoi64(v);
+        out->worker_requests += n;
+        snprintf(path, sizeof path, "%sworkers[%d].dimensions.scriptName", acc, i);
+        if (json_path(resp, len, path, name, sizeof name) && !strcmp(name, R2_WORKER_NAME)) out->rekodr_requests += n;
+    }
     // An empty month has empty lists; an error has no data at all
     return any || has_ops || strstr(resp, "\"storage\":[]") != 0;
 }
 
 // The GraphQL request for a bucket from `start` to `end` (ISO 8601, UTC): its storage, its requests by type, the
 // GET requests for each file (plays) over that time, since `day` (local midnight, in UTC) and since `since` (24
-// hours ago), the requests by type to every bucket of the account, and every bucket's storage newest first.
+// hours ago), the requests by type to every bucket of the account, every bucket's storage newest first, and each
+// Worker's requests since `utc_day` (the UTC day's start).
 static void r2_usage_query(const char *account, const char *bucket, const char *start, const char *end,
-                           const char *day, const char *since, char *out, i32 cap)
+                           const char *day, const char *since, const char *utc_day, char *out, i32 cap)
 {
     snprintf(out, cap,
              "{\"query\":\"query($accountTag:string!,$bucketName:string,$startDate:Time,$endDate:Time,$dayStart:Time,"
-             "$since:Time,$get:string){viewer{accounts(filter:{accountTag:$accountTag}){"
+             "$since:Time,$utcDay:Time,$get:string){viewer{accounts(filter:{accountTag:$accountTag}){"
              "storage:r2StorageAdaptiveGroups(limit:1,filter:{datetime_geq:$startDate,datetime_leq:$endDate,"
              "bucketName:$bucketName},orderBy:[datetime_DESC]){max{payloadSize metadataSize} dimensions{datetime}} "
              "ops:r2OperationsAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate,"
@@ -3615,10 +3643,12 @@ static void r2_usage_query(const char *account, const char *bucket, const char *
              "account:r2OperationsAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate})"
              "{sum{requests} dimensions{actionType}} "
              "total:r2StorageAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate},"
-             "orderBy:[datetime_DESC]){max{payloadSize metadataSize} dimensions{datetime bucketName}}}}}\","
+             "orderBy:[datetime_DESC]){max{payloadSize metadataSize} dimensions{datetime bucketName}} "
+             "workers:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:$utcDay,datetime_leq:$endDate})"
+             "{sum{requests} dimensions{scriptName}}}}}\","
              "\"variables\":{\"accountTag\":\"%s\",\"bucketName\":\"%s\",\"startDate\":\"%s\",\"endDate\":\"%s\","
-             "\"dayStart\":\"%s\",\"since\":\"%s\",\"get\":\"GetObject\"}}",
-             account, bucket, start, end, day, since);
+             "\"dayStart\":\"%s\",\"since\":\"%s\",\"utcDay\":\"%s\",\"get\":\"GetObject\"}}",
+             account, bucket, start, end, day, since, utc_day);
 }
 
 // One list of per-file plays in the usage answer ("month", "today" or "day"): each file's name and count. Returns how
@@ -3803,8 +3833,8 @@ static u32 r2_oauth_post(const char *what, const char *form, char *resp, i32 cap
 // ---------------------------------------------------------------------------------------------------------------
 // The clip pages' Worker on the player's account, "rekodr" at https://rekodr.<their subdomain>.workers.dev
 
-static const char R2_WORKER_NAME[] = "rekodr";
 static const char R2_WORKER_DATE[] = "2026-11-01"; // its compatibility date
+static const char R2_WORKER_TAG[] = "v1";          // its migration tag once its Durable Object class is made
 enum { R2_WORKER_RES = 72 };                       // clips/worker.js in the exe (rekodr.rc)
 
 // One module of the Worker: its name, its type and its code.
@@ -3814,28 +3844,66 @@ struct R2WorkerPart {
 };
 
 // The Worker's settings for an upload: its main module, the bucket bound as BUCKET, the account and bucket names,
-// and with `keys` the bucket's S3 keys (c.access, c.secret) as secrets; without, the secrets on it stay. Returns the
-// length, 0 if it didn't fit.
-static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, char *out, i32 cap)
+// its day count (the Durable Object class DayCount) as COUNT, and with `keys` the bucket's S3 keys (c.access,
+// c.secret) as secrets; without, the secrets on it stay. With `migrate`, the upload makes DayCount's class
+// (R2_WORKER_TAG), which a Worker that has it mustn't get again. Returns the length, 0 if it didn't fit.
+static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool migrate, char *out, i32 cap)
 {
     i32 n = snprintf(out, cap,
                      "{\"main_module\":\"%s\",\"compatibility_date\":\"%s\",\"bindings\":["
                      "{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":\"%s\"},"
                      "{\"type\":\"plain_text\",\"name\":\"ACCOUNT\",\"text\":\"%s\"},"
-                     "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"%s\"}",
+                     "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"%s\"},"
+                     "{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\",\"class_name\":\"DayCount\"}",
                      main, R2_WORKER_DATE, c.bucket, c.account, c.bucket);
     if (n > 0 && n < cap) {
         if (keys)
             n += snprintf(out + n, cap - n, ",{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"%s\"},"
-                          "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"%s\"}]}", c.access, c.secret);
-        else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]}");
+                          "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"%s\"}]", c.access, c.secret);
+        else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]");
     }
+    if (n > 0 && n < cap && migrate)
+        n += snprintf(out + n, cap - n, ",\"migrations\":{\"new_tag\":\"%s\",\"new_sqlite_classes\":[\"DayCount\"]}",
+                      R2_WORKER_TAG);
+    if (n > 0 && n < cap) n += snprintf(out + n, cap - n, "}");
     return n > 0 && n < cap ? n : 0;
 }
 
+// The Worker's migration tag in the account's Worker list: true with `tag` ("" for none) when the list has it, false
+// when it doesn't.
+static bool r2_parse_worker_tag(const char *resp, char *tag, i32 cap)
+{
+    i64 len = (i64)strlen(resp);
+    char path[64], id[128];
+    tag[0] = 0;
+    for (i32 i = 0; i < 100000; i++) {
+        snprintf(path, sizeof path, "result[%d].id", i);
+        if (!json_path(resp, len, path, id, sizeof id)) return false;
+        if (strcmp(id, R2_WORKER_NAME)) continue;
+        snprintf(path, sizeof path, "result[%d].migration_tag", i);
+        if (!json_path(resp, len, path, tag, cap)) tag[0] = 0;
+        return true;
+    }
+    return false;
+}
+
+// Whether an upload must make DayCount's class: 1 yes (no Worker yet, or one without it), 0 no, -1 the list
+// couldn't be read.
+static i32 r2_worker_migrate(const R2Conf &c, const char *token)
+{
+    i32 cap = 1 << 20;
+    char *resp = (char *)malloc((size_t)cap), path[160], tag[64];
+    if (!resp) return -1;
+    snprintf(path, sizeof path, "/accounts/%s/workers/scripts", c.account);
+    u32 s = r2_cf("GET", path, token, 0, resp, cap);
+    i32 out = !r2_ok(s) ? -1 : r2_parse_worker_tag(resp, tag, sizeof tag) && !strcmp(tag, R2_WORKER_TAG) ? 0 : 1;
+    free(resp);
+    return out;
+}
+
 // Uploads `parts` (the first is the main module) as the Worker. Returns the HTTP status; `resp` holds the answer.
-static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *resp,
-                         i32 cap)
+static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys,
+                         bool migrate, char *resp, i32 cap)
 {
     resp[0] = 0;
     if (n < 1) return 0;
@@ -3845,7 +3913,7 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
     if (!body) return 0;
     char boundary[40] = "rekodr-", meta[1024], path[160], hdrs[2300];
     r2_random(boundary + 7, 24);
-    if (!r2_worker_meta(c, parts[0].name, keys, meta, sizeof meta)) {
+    if (!r2_worker_meta(c, parts[0].name, keys, migrate, meta, sizeof meta)) {
         free(body);
         return 0;
     }
@@ -3872,13 +3940,18 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
 
 // Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with the bucket's token
 // (r2_token_get) and the settings in `c` (r2_conf). With `keys`, the bucket's S3 keys go to it as secrets; without,
-// the ones it has stay. The code can be any build of clips/worker.js: the app's own (r2_worker_bundled) or another.
-// False with `why` when Cloudflare didn't take it. Blocking: any thread but the UI's; it takes no lock.
+// the ones it has stay. The code can be any build of clips/worker.js: the app's own (r2_worker_bundled) or another;
+// it must export DayCount. The upload makes DayCount's class when the Worker doesn't have it (r2_worker_migrate);
+// when the account's Worker list couldn't be read, the other guess is tried after a refusal. False with `why` when
+// Cloudflare didn't take it. Blocking: any thread but the UI's; it takes no lock.
 static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
                              i32 why_cap)
 {
     static thread_local char resp[16384];
-    u32 s = r2_worker_put(c, token, parts, n, keys, resp, sizeof resp);
+    i32 migrate = r2_worker_migrate(c, token);
+    u32 s = r2_worker_put(c, token, parts, n, keys, migrate != 0, resp, sizeof resp);
+    if (migrate < 0 && s >= 400 && s < 500 && s != 401 && s != 403)
+        s = r2_worker_put(c, token, parts, n, keys, false, resp, sizeof resp);
     why[0] = 0;
     if (r2_ok(s)) return true;
     char msg[200] = "";
@@ -4128,6 +4201,9 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
         r2_cf_fail(s, resp, "turning on the Worker's address");
         return false;
     }
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.pages = 0; // on now, whatever the day's requests: the next usage read decides
+    ReleaseSRWLockExclusive(&g_r2.lock);
     snprintf(c->public_url, sizeof c->public_url, "https://%s.%s.workers.dev", R2_WORKER_NAME, sub);
     return true;
 }
@@ -4374,15 +4450,61 @@ static void r2_run_signin(const R2Task &t)
 
 // The bucket's storage and requests this month, from Cloudflare's analytics, read with the bucket's token (made at
 // sign-in), which lasts where the sign-in may not; and the account's name when it isn't known yet.
+// Whether the account's subscriptions (/subscriptions) include a paid Workers plan: a rate plan named "workers..."
+// that isn't a free one.
+static bool r2_parse_workers_paid(const char *resp)
+{
+    i64 len = (i64)strlen(resp);
+    char path[64], id[96];
+    for (i32 i = 0; i < 1000; i++) {
+        snprintf(path, sizeof path, "result[%d].rate_plan.id", i);
+        if (!json_path(resp, len, path, id, sizeof id)) break;
+        if (!strncmp(id, "workers", 7) && !strstr(id, "free")) return true;
+    }
+    return false;
+}
+
+// Turns the Worker's address off while every Worker of the account together has made R2_PAGES_PAUSE requests this
+// UTC day (`requests`, -1 not known), and on again once a new day's count is below it. Cloudflare is asked only when
+// that differs from what was last set, and once after the start or a setup.
+static void r2_pages_guard(const R2Task &t, i64 requests, i64 ours)
+{
+    if (requests < 0) return;
+    bool off = r2_pages_pause(requests);
+    AcquireSRWLockShared(&g_r2.lock);
+    i8 was = g_r2.pages;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (was == (off ? -1 : 1)) return;
+    char path[160], resp[2048];
+    snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/subdomain", t.conf.account, R2_WORKER_NAME);
+    u32 s = r2_cf("POST", path, t.token, off ? "{\"enabled\":false,\"previews_enabled\":false}" :
+                  "{\"enabled\":true,\"previews_enabled\":false}", resp, sizeof resp);
+    if (!r2_ok(s)) {
+        char msg[200] = "";
+        if (s) r2_cf_error(resp, msg, sizeof msg);
+        log_line("r2: couldn't turn the clip pages' address %s (%u): %s", off ? "off" : "on", s, msg);
+        return;
+    }
+    if (off || was < 0)
+        log_line("r2: the account's Workers made %lld requests today (UTC), %lld of them Rekodr's: clip pages %s",
+                 requests, ours, off ? "are off until 00:00 UTC" : "are back on");
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.pages = off ? -1 : 1;
+    g_r2.gen++;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_post(R2_EV_USAGE, 0);
+}
+
 static void r2_run_usage(const R2Task &t)
 {
     if (!t.token[0]) return;
     SYSTEMTIME st;
     GetSystemTime(&st);
-    char start[32], end[32], day[32], since[32], body[3200];
+    char start[32], end[32], day[32], since[32], utc_day[32], body[4096];
     snprintf(start, sizeof start, "%04d-%02d-01T00:00:00Z", st.wYear, st.wMonth);
     snprintf(end, sizeof end, "%04d-%02d-%02dT%02d:%02d:%02dZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
              st.wSecond);
+    snprintf(utc_day, sizeof utc_day, "%04d-%02d-%02dT00:00:00Z", st.wYear, st.wMonth, st.wDay);
     SYSTEMTIME local, midnight;
     GetLocalTime(&local);
     local.wHour = local.wMinute = local.wSecond = local.wMilliseconds = 0;
@@ -4398,7 +4520,7 @@ static void r2_run_usage(const R2Task &t)
     FileTimeToSystemTime(&ft, &ago);
     snprintf(since, sizeof since, "%04d-%02d-%02dT%02d:%02d:%02dZ", ago.wYear, ago.wMonth, ago.wDay, ago.wHour,
              ago.wMinute, ago.wSecond);
-    r2_usage_query(t.conf.account, t.conf.bucket, start, end, day, since, body, sizeof body);
+    r2_usage_query(t.conf.account, t.conf.bucket, start, end, day, since, utc_day, body, sizeof body);
     static char resp[1 << 20];
     u32 s = r2_cf("POST", "/graphql", t.token, body, resp, sizeof resp);
     R2Fetched f;
@@ -4435,6 +4557,7 @@ static void r2_run_usage(const R2Task &t)
         g_r2.gen++;
         ReleaseSRWLockExclusive(&g_r2.lock);
         r2_post(R2_EV_USAGE, 0);
+        r2_pages_guard(t, f.worker_requests, f.rekodr_requests);
     } else {
         char msg[200] = "";
         if (s) r2_cf_error(resp, msg, sizeof msg);
@@ -4473,6 +4596,24 @@ static void r2_run_usage(const R2Task &t)
             char msg[200] = "";
             if (bs) r2_cf_error(resp, msg, sizeof msg);
             log_line("r2: couldn't read the account's billing (%u): %s", bs, msg);
+        }
+        // With it, whether the account has Workers Paid, for Options' warning
+        snprintf(path, sizeof path, "/accounts/%s/subscriptions", t.conf.account);
+        u32 ps = r2_cf("GET", path, t.token, 0, resp, sizeof resp);
+        if (r2_ok(ps)) {
+            bool paid = r2_parse_workers_paid(resp);
+            AcquireSRWLockExclusive(&g_r2.lock);
+            if (paid != g_r2.workers_paid)
+                log_line("r2: the account %s Workers Paid: Workers' requests past its allowance are %s", paid ? "has" :
+                         "doesn't have", paid ? "billed" : "refused");
+            g_r2.workers_paid = paid;
+            g_r2.gen++;
+            ReleaseSRWLockExclusive(&g_r2.lock);
+            r2_post(R2_EV_USAGE, 0);
+        } else {
+            char msg[200] = "";
+            if (ps) r2_cf_error(resp, msg, sizeof msg);
+            log_line("r2: couldn't read the account's subscriptions (%u): %s", ps, msg);
         }
     }
 
@@ -5079,9 +5220,9 @@ static const char *r2_bucket_refuses()
     i64 now = now_us();
     bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
     bool fresh = r2_usage_fresh(g_r2.usage_us, now), billed = r2_billing_fresh(g_r2.billing_us, now);
-    bool charged = g_r2.charged;
+    bool charged = g_r2.charged, pages_off = g_r2.pages < 0;
     ReleaseSRWLockShared(&g_r2.lock);
-    return r2_refuses(keys, capped, fresh, billed, charged);
+    return r2_refuses(keys, capped, fresh, billed, charged, pages_off);
 }
 
 // Share's host rule for a link with no host given (share.cpp): where it goes and the copy's sizes, else why not.
@@ -5774,6 +5915,9 @@ static R2Usage r2_usage()
     u.account_reads = u.usage_us ? g_r2.fetched.account_reads : -1;
     u.capped = r2_capped(u.account_reads, g_app.config.r2_read_cap);
     u.charged = g_r2.charged;
+    u.worker_requests = u.usage_us ? g_r2.fetched.worker_requests : -1;
+    u.pages_off = g_r2.pages < 0;
+    u.workers_paid = g_r2.workers_paid;
     u.limit_bytes = r2_cap_locked();
     u.other_bytes = r2_others_locked();
     i64 every = r2_usage_every(u.account_reads, g_app.config.r2_read_cap, g_r2.read_rate);
