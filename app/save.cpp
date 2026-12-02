@@ -263,6 +263,43 @@ static void graph_add(SaveWork *w, const char *fmt, ...)
 
 static void us_secs(i64 us, char (&out)[32]) { snprintf(out, sizeof out, "%.6f", (f64)us / 1e6); }
 
+// Concat plays the segments end to end, and the audio graph lays each piece at its own time, so no segment may
+// start before the one ahead of it ends. A run the recorder starts before the last one has stopped overlaps it by
+// a moment: the earlier run gives way, cut where the later one starts, and its segments past that point are left
+// out. A segment with no length is left out too. Keeps the segments in [first, end) in place; returns the new end.
+static i32 tidy_segs(SaveWork *w, i32 first, i32 end)
+{
+    BufferIdx &b = w->buf;
+    i32 n = first, dropped = 0, cut = 0;
+    i64 cut_us = 0;
+    for (i32 i = first; i < end; i++) {
+        VideoSeg s = b.segs[i];
+        if (s.end_us <= s.start_us) {
+            log_line("save %u: segment %s\\%s has no length; left out", w->req.id, b.runs[s.run].name, s.name);
+            continue;
+        }
+        while (n > first && b.segs[n - 1].end_us > s.start_us + 50000) {
+            VideoSeg &p = b.segs[n - 1];
+            if (p.start_us >= s.start_us - 50000) {
+                cut_us += p.end_us - p.start_us;
+                dropped++;
+                n--;
+                continue;
+            }
+            cut_us += p.end_us - s.start_us;
+            p.outpoint -= (f64)(p.end_us - s.start_us) / 1e6;
+            p.end_us = s.start_us;
+            cut++;
+            break;
+        }
+        b.segs[n++] = s;
+    }
+    if (dropped || cut)
+        log_line("save %u: runs overlap; %.3f s of the earlier footage left out (%d segments cut, %d left out)",
+                 w->req.id, (f64)cut_us / 1e6, cut, dropped);
+    return n;
+}
+
 // Segments that join up (within 50 ms) are one piece; a recording gap starts the next.
 static void make_pieces(SaveWork *w, i32 first, i32 end)
 {
@@ -537,7 +574,10 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
             for (i32 i = 0; i < w->stream_count; i++)
                 if (w->stream_track[i] == t)
                     for (i32 j = 0; j < w->stream_parts[i]; j++) graph_add(w, "[p%d_%d]", i, j);
-            if (inputs > 1) graph_add(w, "amix=inputs=%d:normalize=0:dropout_transition=0,", inputs);
+            // amix stamps its frames from its first input; once that one ends before the others (a stream's first
+            // piece), the rest can come out with no timestamps, and the Mix's amix fails on them ("Invalid argument").
+            // Its output is every sample of the clip in order, so they are counted afresh.
+            if (inputs > 1) graph_add(w, "amix=inputs=%d:normalize=0:dropout_transition=0,asetpts=N/SR/TB,", inputs);
             graph_add(w, "apad=whole_dur=%s,atrim=duration=%s[%s];\n", total, total, lab);
         }
         if (processed) {
@@ -881,6 +921,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     while (first < b.seg_count && b.segs[first].end_us <= req.from_us) first++;
     i32 end = first;
     while (end < b.seg_count && b.segs[end].start_us < req.to_us) end++;
+    end = tidy_segs(w, first, end);
     if (end == first) {
         snprintf(out, out_cap, "nothing recorded in that time; is recording paused?");
         return SAVE_EV_FAILED;

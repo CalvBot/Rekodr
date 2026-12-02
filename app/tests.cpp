@@ -749,6 +749,121 @@ static void test_save_seams()
     T(SHFileOperationW(&op) == 0);
 }
 
+// The recorder restarting can begin a run a second before the last one stopped. A save over both is one piece: the
+// earlier run is cut where the later one starts, and the sound of every stream carries on across the join. A run
+// after a gap is the next piece, and the sound goes on to the end of it.
+static void test_save_overlap()
+{
+    Path ffmpeg = {};
+    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+        printf("test_save_overlap: no ffmpeg, skipped\n");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-overlap-%u", temp, GetCurrentProcessId());
+    Path video = path_join(root, L"video");
+    auto put = [](const Path &p, const char *text) {
+        FILE *f = _wfopen(p.s, L"wb");
+        if (f) { fputs(text, f); fclose(f); }
+    };
+    const i64 t0 = 1700000000000000ll;
+    char text[256];
+    wchar_t args[4096];
+    // The mic and a game's sound, 50 s each, encoded and cut as the recorder does it
+    const char *const kinds[] = {"mic", "app"}, *const exes[] = {"mic", "game.exe"};
+    for (i32 s = 0; s < 2; s++) {
+        wchar_t name[32];
+        swprintf(name, COUNT(name), L"s%d_%hs_0", s + 1, kinds[s]);
+        Path stream = path_join(path_join(root, L"audio"), name);
+        SHCreateDirectoryExW(0, stream.s, 0);
+        snprintf(text, sizeof text, "{\"kind\":\"%s\",\"exe\":\"%s\",\"start_us\":%lld}", kinds[s], exes[s], t0);
+        put(path_join(stream, L"meta.json"), text);
+        args[0] = 0;
+        const char *const gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                                   s ? "sine=f=330:r=48000:d=50" : "anoisesrc=d=50:c=pink:r=48000:a=0.3:seed=7",
+                                   "-ac", "2"};
+        arg_list(args, COUNT(args), gen, COUNT(gen));
+        arg_list(args, COUNT(args), AUDIO_ENCODE_ARGS, COUNT(AUDIO_ENCODE_ARGS));
+        cmd_arg(args, COUNT(args), path_join(stream, L"list.csv").s);
+        cmd_arg(args, COUNT(args), path_join(stream, L"a_%05d.mka").s);
+        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    }
+    // Run 1 records 0-20 s; run 2 starts at 19 s and records 16 s; run 3 records 40-48 s
+    struct { const wchar_t *name; i64 anchor; const char *src; } runs[] = {
+        {L"run1", t0, "testsrc=size=64x64:rate=30:duration=20"},
+        {L"run2", t0 + 19000000, "testsrc=size=64x64:rate=30:duration=16"},
+        {L"run3", t0 + 40000000, "testsrc=size=64x64:rate=30:duration=8"},
+    };
+    for (auto &r : runs) {
+        Path run = path_join(video, r.name);
+        SHCreateDirectoryExW(0, run.s, 0);
+        snprintf(text, sizeof text, "%lld", r.anchor);
+        put(path_join(run, L"anchor.txt"), text);
+        args[0] = 0;
+        const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", r.src,
+                                   "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p", "-f", "segment",
+                                   "-segment_time", "2", "-segment_format", "matroska", "-reset_timestamps", "0",
+                                   "-segment_list_type", "csv", "-segment_list"};
+        arg_list(args, COUNT(args), vid, COUNT(vid));
+        cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+        cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    }
+
+    SaveWork *w = &g_save_work;
+    memset(w, 0, sizeof *w);
+    w->cfg.ffmpeg = ffmpeg;
+    w->cfg.buffer_dir = root;
+    w->cfg.work_dir = path_join(root, L"work");
+    w->cfg.play_dir = path_join(root, L"play");
+    str_set(w->cfg.codec, "h264");
+    CreateDirectoryW(w->cfg.work_dir.s, 0);
+    w->req.id = 78;
+    w->req.kind = SAVE_PREVIEW;
+    w->req.from_us = t0 + 1000000;
+    w->req.to_us = t0 + 47500000;
+    char out[1024];
+    T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+    T(w->stream_count == 2 && w->piece_count == 2);
+    // (A run's last segment ends with its last frame, a moment past the whole second.)
+    auto just_past = [](i64 us, i64 want) { return us >= want && us < want + 100000; };
+    T(w->pieces[0].start_us == t0 && just_past(w->pieces[0].end_us, t0 + 35000000));
+    T(w->pieces[1].start_us == t0 + 40000000 && just_past(w->pieces[1].end_us, t0 + 48000000));
+    // The mic's two parts are mixed into its track, and timed afresh for the Mix
+    T(strstr(w->graph, "[p0_0][p0_1]amix=inputs=2:normalize=0:dropout_transition=0,asetpts=N/SR/TB,apad") != 0);
+
+    // The file's sound is the whole of both pieces, and there is sound to its end
+    Path raw = path_join(root, L"raw.f32");
+    wchar_t c[2048] = {};
+    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"};
+    arg_list(c, COUNT(c), head, COUNT(head));
+    cmd_arg8(c, COUNT(c), out);
+    static const char *const tail[] = {"-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "f32le"};
+    arg_list(c, COUNT(c), tail, COUNT(tail));
+    cmd_arg(c, COUNT(c), raw.s);
+    T(proc_run(ffmpeg.s, c, 60000, 0, 0) == 0);
+    FILE *rf = _wfopen(raw.s, L"rb");
+    static f32 got[50 * 48000];
+    i32 n = rf ? (i32)fread(got, 4, COUNT(got), rf) : 0;
+    if (rf) fclose(rf);
+    i64 len = (w->pieces[0].end_us - w->pieces[0].start_us + w->pieces[1].end_us - w->pieces[1].start_us) * 48000 / 1000000;
+    T(n >= len - 2048 && n <= len + 2048);
+    f64 tail_sum = 0;
+    for (i32 i = 39 * 48000; i < 42 * 48000 && i < n; i++) tail_sum += got[i] * got[i];
+    T(n > 42 * 48000 && sqrt(tail_sum / (3 * 48000)) > 0.01);
+
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    T(SHFileOperationW(&op) == 0);
+}
+
 // Other apps' folders: a watched folder's videos and those a folder down are listed, the game named by that folder,
 // and Rekodr's own save folder inside it isn't listed twice.
 static void test_watch_scan()
@@ -9113,6 +9228,7 @@ int main()
     test_buffer_many();
     test_erase();
     test_save_seams();
+    test_save_overlap();
     test_r2_thumb();
     test_save_names();
     test_settings_search();
