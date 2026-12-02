@@ -4446,6 +4446,12 @@ static void test_share_ready()
     T(!sh[0].removed && sh[1].removed && !sh[2].removed && !sh[3].removed && !sh[4].removed);
     T(sh[5].removed && !sh[5].paused && !sh[5].hidden[0]); // its hidden name wasn't listed
 
+    // A pause or resume whose file isn't in the bucket: only S3's NoSuchKey counts, not a missing bucket or a refusal
+    T(r2_source_gone(404, "<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>"));
+    T(!r2_source_gone(404, "<Error><Code>NoSuchBucket</Code></Error>"));
+    T(!r2_source_gone(403, "<Error><Code>NoSuchKey</Code></Error>"));
+    T(!r2_source_gone(200, ""));
+
     // Through the made list and the history
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
