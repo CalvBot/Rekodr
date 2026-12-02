@@ -31,6 +31,7 @@ enum RecEvent : i64 {
     REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes>"
     REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
     REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops" (quality.cpp)
+    REC_CPU_FALLBACK, // text: ffmpeg's reason the GPU encoder kept failing; recording moved to the CPU
 };
 
 static void quality_pace(u64 tick, const char *text);
@@ -280,13 +281,30 @@ static RecSettings rec_settings_from(const Config &c, const Paths &paths, const 
 }
 
 // The vendor to record with: a forced one as is (it may fail, which is logged), "auto" the first that passed.
-static i32 pick_vendor(const RecSettings &s, u8 works)
+// `cpu` (the GPU encoder kept failing this run) records on the CPU instead, when its test encode passed.
+static i32 pick_vendor(const RecSettings &s, u8 works, bool cpu = false)
 {
+    if (cpu && (works & (1 << VENDOR_CPU))) return VENDOR_CPU;
     i32 forced = vendor_parse(s.encoder.s);
     if (forced >= 0) return forced;
     for (i32 v = 0; v < VENDOR_COUNT; v++)
         if (works & (1 << v)) return v;
     return -1;
+}
+
+// After each capture run on a GPU encoder: true when the encoder has now failed REC_GPU_FAILS times running, so
+// recording moves to the CPU. A failure is a run whose capture worked (it had frames or opened a segment) and whose
+// ffmpeg then stopped or stalled within a minute while the screen wasn't locked. A run that lasted a minute clears
+// the count; anything else (a capture that never got the screen, a settings restart) leaves it as it is.
+static const i32 REC_GPU_FAILS = 3;
+static bool rec_gpu_failed(i32 *fails, bool failed_run, bool captured, u64 lived_ms, bool locked)
+{
+    if (lived_ms >= 60000 && !failed_run) {
+        *fails = 0;
+        return false;
+    }
+    if (!failed_run || !captured || lived_ms >= 60000 || locked) return false;
+    return ++*fails == REC_GPU_FAILS;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -865,6 +883,11 @@ static DWORD WINAPI recorder_thread(void *)
     u64 logged_fail = 0; // the last failure whose ffmpeg lines were logged (rec_log_recent)
     i32 last_capture = -1;
     u64 last_frozen = 0;
+    // The GPU encoder failing again and again (rec_gpu_failed): this run records on the CPU until the encoder
+    // setting changes. The next start tries the GPU again.
+    i32 gpu_fails = 0;
+    bool on_cpu = false;
+    Str64 cpu_for = {}; // the encoder setting on_cpu was decided under
     auto use_wgc = [&](const RecSettings &rs) {
         if (rs.capture == CAPTURE_DXGI || !rs.hmonitor) return false;
         return rs.hwnd || rs.capture == CAPTURE_WGC || wgc_fails < 2; // only it can record a window
@@ -926,7 +949,11 @@ static DWORD WINAPI recorder_thread(void *)
             rec_sleep(5000, true);
             continue;
         }
-        i32 vendor = pick_vendor(s, snap.works);
+        if (on_cpu && strcmp(cpu_for.s, s.encoder.s)) {
+            on_cpu = false;
+            gpu_fails = 0;
+        }
+        i32 vendor = pick_vendor(s, snap.works, on_cpu);
         if (vendor < 0) {
             char msg[128];
             snprintf(msg, sizeof msg, "no working %s encoder found (see the encoders line in the log)", s.codec.s);
@@ -1006,7 +1033,7 @@ static DWORD WINAPI recorder_thread(void *)
             if (now.generation != generation) {
                 generation = now.generation;
                 // A detection retry can find a GPU whose driver wasn't ready at start, which also lands here.
-                i32 v2 = pick_vendor(now.s, now.works);
+                i32 v2 = pick_vendor(now.s, now.works, on_cpu && !strcmp(cpu_for.s, now.s.encoder.s));
                 RecSettings ns = without_bad_window(now.s);
                 if (!ns.hwnd && ns.output_idx == s.output_idx) ns.hmonitor = s.hmonitor; // checked when it started
                 if (v2 >= 0) capture_args(&base_now, v2, ns, use_wgc(ns));
@@ -1159,6 +1186,19 @@ static DWORD WINAPI recorder_thread(void *)
             dxgi_fails = 0;
         }
 
+        bool captured = g_reader.frames > 0 || g_reader.segment_tick;
+        if (vendor != VENDOR_CPU && !on_cpu &&
+            rec_gpu_failed(&gpu_fails, code >= 0 && !frozen && !renewed, captured, lived, screen_locked()) &&
+            (snap.works & (1 << VENDOR_CPU))) {
+            on_cpu = true;
+            str_set(cpu_for.s, s.encoder.s);
+            char why[400];
+            snprintf(why, sizeof why, "%s", rec_why(g_reader));
+            log_line("the GPU encoder %s failed %d times running (%s): recording on the CPU, which costs game frames",
+                     name, REC_GPU_FAILS, why);
+            rec_post(REC_CPU_FALLBACK, 0, why);
+            backoff = 2000;
+        }
         if (frozen || renewed) {
             backoff = 2000;
         } else if (code >= 0) {
@@ -1642,6 +1682,7 @@ static void recorder_on_event(const Event &e)
         break;
     case REC_ERROR: str_set(r.last_error.s, e.text); break;
     case REC_STRAIN: str_set(r.strain.s, e.text); break;
+    case REC_CPU_FALLBACK: str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given"); break;
     case REC_PACE: quality_pace(GetTickCount64(), e.text); break;
     case REC_BUFFER:
         r.oldest_us = e.b;

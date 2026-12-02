@@ -2098,6 +2098,33 @@ static void top_bar(f32 h)
         dl->AddText(ImVec2(cx + kit_px(10), floorf(cy + (ch - ls.y) / 2)), col32(COL_WARN), label);
     }
 
+    // The GPU encoder kept failing, so recording moved to the CPU: a chip until opened, which shows the encoder
+    // setting, or dismissed with a right click. It comes back whenever a later run falls back again.
+    if (rec.cpu_fallback.s[0]) {
+        static const char label[] = ICON_WARNING "  Recording on the CPU";
+        ImVec2 ls = ImGui::CalcTextSize(label);
+        f32 cw = ls.x + kit_px(20), cx = chip_r - cw;
+        chip_r = cx - kit_px(8);
+        ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+        bool open = ImGui::InvisibleButton("##cpufallback", ImVec2(cw, ch), ImGuiButtonFlags_MouseButtonLeft |
+                                                                         ImGuiButtonFlags_MouseButtonRight);
+        bool hot = ImGui::IsItemHovered();
+        char tip[400];
+        snprintf(tip, sizeof tip, "The GPU encoder kept failing (%s), so recording moved to the CPU, which costs "
+                 "game frames. Click for the encoder setting; right-click to dismiss.", rec.cpu_fallback.s);
+        kit_tip(tip);
+        if (open) {
+            if (!ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                dev_click("top bar", "cpu fallback chip");
+                g_app.ui.screen = SCREEN_OPTIONS;
+                g_app.options.tab = OPT_RECORDING;
+            }
+            g_app.recorder.cpu_fallback.s[0] = 0;
+        }
+        dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + cw, cy + ch), col32(COL_WARN, hot ? 0.32f : 0.2f), ch / 2);
+        dl->AddText(ImVec2(cx + kit_px(10), floorf(cy + (ch - ls.y) / 2)), col32(COL_WARN), label);
+    }
+
     // A verified update waiting: a quiet chip whose click restarts into it. Restarting stops recording for a few
     // seconds, so it isn't offered while a save or share runs or a game is in front.
     // After a failed restart (this copy carries on), the reason in its place until clicked away.
