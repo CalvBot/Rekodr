@@ -1727,6 +1727,18 @@ static bool cat_pills(AppInfo *a, f32 x, f32 y)
 
 static bool pick_folder(const Path &start, Path *out);
 
+// Where Rekodr's things go when the player picks `picked` for them: a Rekodr folder inside it (D:\ gives D:\Rekodr),
+// or the folder itself when it's already named Rekodr. Picks only; a path typed in is taken as it is.
+static Path app_folder_in(const Path &picked)
+{
+    Path p = picked;
+    size_t n = wcslen(p.s);
+    while (n > 3 && (p.s[n - 1] == L'\\' || p.s[n - 1] == L'/')) p.s[--n] = 0;
+    const wchar_t *slash = wcsrchr(p.s, L'\\');
+    if (!_wcsicmp(slash ? slash + 1 : p.s, L"" APP_NAME)) return p;
+    return path_join(p, L"" APP_NAME);
+}
+
 // Editing a folder rule's path, where a * can stand for one folder of any name (VoiceStreams\*\clips-off).
 static void folder_edit_popup()
 {
@@ -5362,7 +5374,7 @@ static bool pick_folder(const Path &start, Path *out)
 }
 
 // A folder row: the path in a box (edits count when finished) and a button that opens the folder picker.
-static bool opt_row_folder(const char *name, const char *sub, const char *id, Path *p)
+static bool opt_row_folder(const char *name, const char *sub, const char *id, Path *p, bool app_folder = false)
 {
     f32 fh = ImGui::GetFrameHeight();
     f32 field_w = fmaxf(dp(220), fminf(dp(420), (g_card.w - 2 * dp(OPT_PAD)) * 0.55f));
@@ -5382,7 +5394,8 @@ static bool opt_row_folder(const char *name, const char *sub, const char *id, Pa
     ImGui::SameLine(0, dp(8));
     Path picked = {};
     kit_next_tip("Choose a folder");
-    if (kit_icon_button(ICON_FOLDER, "##choose", KIT_SECONDARY) && pick_folder(*p, &picked) && wcscmp(picked.s, p->s)) {
+    if (kit_icon_button(ICON_FOLDER, "##choose", KIT_SECONDARY) && pick_folder(*p, &picked) &&
+        (!app_folder || (picked = app_folder_in(picked), true)) && wcscmp(picked.s, p->s)) {
         *p = picked;
         changed = true;
     }
@@ -6008,7 +6021,8 @@ static void options_general()
     }
     opt_section("FOLDERS");
     opt_card_begin();
-    if (opt_row_folder("Save folder", "Clips and sessions, in a folder per year", "save", &c.save_dir)) options_apply(0);
+    if (opt_row_folder("Save folder", "Clips and sessions, in a folder per year", "save", &c.save_dir, true))
+        options_apply(0);
     {
         // What saves are named: the template, with what a save of the game in front would be called now under the
         // name, and a line of chips under the field that add the game, the date or the time to its end (the last
@@ -6059,7 +6073,7 @@ static void options_general()
         options_apply(APPLY_RECORDER | APPLY_AUDIO);
     }
     if (opt_row_folder("Playback cache", "Where the Timeline builds what it plays; a fast drive starts sooner", "play",
-                       &c.play_dir))
+                       &c.play_dir, true))
         options_apply(0);
     opt_watch_rows(c);
     {
