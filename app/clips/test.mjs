@@ -8,9 +8,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, 'worker.js'), 'utf8');
 const dir = mkdtempSync(join(tmpdir(), 'rekodr-worker-'));
-writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';"));
+writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';") +
+              '\nexport { presign };\n');
 const FORMAT = +/const FORMAT = (\d+);/.exec(src)[1];
-const worker = (await import(pathToFileURL(join(dir, 'worker.mjs')).href)).default;
+const { default: worker, presign } = await import(pathToFileURL(join(dir, 'worker.mjs')).href);
 rmSync(dir, { recursive: true, force: true });
 
 let checks = 0, failed = 0;
@@ -22,28 +23,13 @@ function T(ok, what) {
   }
 }
 
-// R2's binding as the Worker uses it: get with a Range header, head, the object's size, range, body and text.
+// R2's binding as the Worker uses it: get, and the object's size, etag, body and text.
 function bucket(files) {
-  const obj = (key, bytes, range) => ({
-    key, size: bytes.length, httpEtag: `"${key.length}"`, range,
-    body: new Blob([range ? bytes.slice(range.start, range.end) : bytes]).stream(),
-    text: async () => new TextDecoder().decode(bytes),
-  });
   return {
-    async head(key) { return files[key] ? { size: files[key].length } : null; },
-    async get(key, opts = {}) {
+    async get(key) {
       const bytes = files[key];
-      if (!bytes) return null;
-      const h = opts.range && opts.range.get('Range');
-      if (!h) return obj(key, bytes);
-      let m = /^bytes=(\d+)-(\d*)$/.exec(h), s = /^bytes=-(\d+)$/.exec(h);
-      if (m) {
-        const start = +m[1], end = m[2] ? Math.min(+m[2] + 1, bytes.length) : bytes.length;
-        if (start >= bytes.length) throw new Error('range');
-        return obj(key, bytes, { start, end, ...(m[2] ? { offset: start, length: end - start } : { offset: start }) });
-      }
-      if (s) return obj(key, bytes, { start: bytes.length - +s[1], end: bytes.length, suffix: +s[1] });
-      throw new Error('range');
+      return bytes ? { key, size: bytes.length, httpEtag: `"${key.length}"`, body: new Blob([bytes]).stream(),
+                       text: async () => new TextDecoder().decode(bytes) } : null;
     },
   };
 }
@@ -55,7 +41,7 @@ const pageData = extra => enc(JSON.stringify({ format: FORMAT, version: 1, socia
   ew: 640, eh: 360, tw: 1280, th: 720, accent: 0, preview: 0, marks: [[1.5, 'Kill', 'kill']], ...extra }));
 const files = {
   [`rekodr/${id}/page.json`]: pageData({}),
-  [`rekodr/${id}/clip.mp4`]: enc('0123456789'),
+  [`rekodr/${id}/thumb.jpg`]: enc('jpeg'),
   'rekodr/OldFormat0000000/page.json': enc(JSON.stringify({ version: 2, title: 'Old', social: 0 })),
   'rekodr/NewFormat0000000/page.json': enc(JSON.stringify({ format: 9, version: 1, title: 'Future <b>' })),
   'rekodr/OlderFormat00000/page.json': enc(JSON.stringify({ format: Math.max(FORMAT - 2, 0), title: 'x' })),
@@ -63,7 +49,7 @@ const files = {
   'rekodr/test-abc.txt': enc('rekodr setup test'),
   'other/secret.txt': enc('not served'),
 };
-const env = { BUCKET: bucket(files) };
+const env = { BUCKET: bucket(files), ACCOUNT: 'acct', BUCKET_NAME: 'rekodr', S3_ID: 'key-id', S3_SECRET: 'secret' };
 const ctx = { waitUntil() {} };
 const host = 'https://rekodr.player.workers.dev';
 const get = (path, headers = {}, method = 'GET') => worker.fetch(new Request(host + path, { method, headers }), env, ctx);
@@ -73,7 +59,9 @@ let r = await get(`/${id}`);
 let body = await r.text();
 T(r.status === 200 && r.headers.get('Content-Type') === 'text/html; charset=utf-8', 'page answers');
 T(r.headers.get('Cache-Control') === 'no-store', 'no cache on workers.dev');
-T(r.headers.get('Content-Security-Policy').includes("script-src 'self' 'sha256-"), 'page policy');
+T(r.headers.get('Content-Security-Policy').includes("script-src 'self' 'sha256-") &&
+  r.headers.get('Content-Security-Policy').includes("media-src 'self' https://acct.r2.cloudflarestorage.com;"),
+  'page policy: its scripts, video from the bucket');
 T(body.includes('<title>Big &lt;win&gt;</title>') && !body.includes('<win>'), 'title escaped');
 T(body.includes(`<meta property="og:video" content="${host}/${id}/social.mp4">`), 'card plays the small copy');
 T(body.includes(`<video src="${host}/${id}/clip.mp4"`) && body.includes('<script src="/player.js" defer>'), 'video');
@@ -89,28 +77,48 @@ for (const old of FORMAT >= 2 ? ['NewFormat0000000', 'OlderFormat00000'] : ['New
   r = await get(`/${old}`);
   body = await r.text();
   T(r.status === 200 && !body.includes('<script') && body.includes(`<video src="${host}/${old}/clip.mp4"`) &&
-    !r.headers.get('Content-Security-Policy').includes('script-src'), `plain page for ${old}`);
+    !r.headers.get('Content-Security-Policy').includes('script-src') &&
+    r.headers.get('Content-Security-Policy').includes('media-src \'self\' https://acct.r2.cloudflarestorage.com'),
+    `plain page for ${old}`);
 }
 T((await (await get('/NewFormat0000000')).text()).includes('<h1>Future &lt;b&gt;</h1>'), 'plain title escaped');
 r = await get('/Paused0000000000');
 body = await r.text();
 T(r.status === 200 && !body.includes('<video') && body.includes("isn't playing"), 'paused page');
 
-// Files: whole, a part, the end, past the end; HEAD with no body
-r = await get(`/${id}/clip.mp4`);
-T(r.status === 200 && await r.text() === '0123456789' && r.headers.get('Content-Length') === '10' &&
-  r.headers.get('Content-Type') === 'video/mp4' && r.headers.get('Accept-Ranges') === 'bytes', 'whole file');
-r = await get(`/${id}/clip.mp4`, { Range: 'bytes=2-5' });
-T(r.status === 206 && await r.text() === '2345' && r.headers.get('Content-Range') === 'bytes 2-5/10' &&
-  r.headers.get('Content-Length') === '4', 'a part');
-r = await get(`/${id}/clip.mp4`, { Range: 'bytes=7-' });
-T(r.status === 206 && await r.text() === '789' && r.headers.get('Content-Range') === 'bytes 7-9/10', 'from a point');
-r = await get(`/${id}/clip.mp4`, { Range: 'bytes=-3' });
-T(r.status === 206 && await r.text() === '789' && r.headers.get('Content-Range') === 'bytes 7-9/10', 'the end');
-r = await get(`/${id}/clip.mp4`, { Range: 'bytes=50-' });
-T(r.status === 416, 'past the end');
-r = await get(`/${id}/clip.mp4`, {}, 'HEAD');
-T(r.status === 200 && r.body === null && r.headers.get('Content-Length') === '10', 'HEAD');
+// Signing as AWS's own example of a signed link does
+T(await presign({ host: 'examplebucket.s3.amazonaws.com', path: '/test.txt', region: 'us-east-1',
+                  id: 'AKIAIOSFODNN7EXAMPLE', secret: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+                  time: Date.UTC(2013, 4, 24), expires: 86400 }) ===
+  'https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=' +
+  'AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400' +
+  '&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404',
+  "AWS's signed link");
+
+// Video: a redirect to a signed link to the bucket, made on the hour; a download asks for one; HEAD too
+const hour = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString().replace(/[-:]|\.\d{3}/g, '');
+for (const [name, method] of [['clip.mp4', 'GET'], ['social.mp4', 'GET'], ['clip.mp4', 'HEAD']]) {
+  r = await get(`/${id}/${name}?v=2`, {}, method);
+  const to = new URL(r.headers.get('Location') || 'x:');
+  T(r.status === 302 && r.body === null && to.origin === 'https://acct.r2.cloudflarestorage.com' &&
+    to.pathname === `/rekodr/rekodr/${id}/${name}` && to.searchParams.get('X-Amz-Date') === hour &&
+    to.searchParams.get('X-Amz-Expires') === '21600' && to.searchParams.get('X-Amz-Credential').startsWith('key-id/') &&
+    /^[0-9a-f]{64}$/.test(to.searchParams.get('X-Amz-Signature')) &&
+    !to.searchParams.has('response-content-disposition') &&
+    r.headers.get('Cache-Control') === 'private, max-age=3000', `${method} ${name} redirects to a signed link`);
+}
+r = await get(`/${id}/clip.mp4?dl=1`);
+T(new URL(r.headers.get('Location')).searchParams.get('response-content-disposition') ===
+  'attachment; filename="clip.mp4"', 'a download');
+r = await worker.fetch(new Request(`${host}/${id}/clip.mp4`), { BUCKET: env.BUCKET }, ctx);
+T(r.status === 503 && !r.headers.get('Location'), 'no key, no link');
+
+// The picture, through the binding
+r = await get(`/${id}/thumb.jpg`);
+T(r.status === 200 && await r.text() === 'jpeg' && r.headers.get('Content-Type') === 'image/jpeg' &&
+  r.headers.get('Content-Length') === '4' && r.headers.get('Cache-Control') === 'no-store', 'the picture');
+r = await get(`/${id}/thumb.jpg`, {}, 'HEAD');
+T(r.status === 200 && r.body === null && r.headers.get('Content-Length') === '4', 'HEAD');
 
 // Only a clip's own files: not its data, nothing else in the bucket, nothing missing
 for (const p of [`/${id}/page.json`, '/other/secret.txt', '/rekodr/test-abc.txt', `/${id}/other.mp4`, '/short',
