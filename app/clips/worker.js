@@ -12,7 +12,7 @@
 
 import PLAYER from './player.txt';
 
-const WORKER_VERSION = '1';         // this code's version, for /_check
+const WORKER_VERSION = '1.0.0';     // this code's version (x.y.z, as the update feed's), for /_check
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
