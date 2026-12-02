@@ -1038,6 +1038,8 @@ static i64 tl_playhead();
 
 static const i64 TL_PLAY_FIRST = 10 * TL_SEC, TL_PLAY_CHUNK = 60 * TL_SEC;
 static const u64 TL_PLAY_REST_MS = 750;
+// How long Play waits for its piece before the status line says it's getting it ready
+static const u64 TL_PLAY_QUIET_MS = 600;
 
 // Deletes preview files, finished or half written, left in the playback cache, except the ones in use.
 static void tl_play_sweep()
@@ -1142,20 +1144,6 @@ static f64 tl_play_pos(i64 t)
     return -1;
 }
 
-// Plays the finished piece in tl.play from where it was asked, and starts building the one after it.
-static void tl_play_open()
-{
-    Timeline &tl = g_app.timeline;
-    const BufferIdx &b = *tl.idx;
-    tl.player.id = 2;
-    f64 pos = tl_play_pos(tl.play.at);
-    player_open(&tl.player, tl.play.path, pos > 0 ? pos : 0, true);
-    tl.playhead_us = tl.play_set_us = tl.play.at;
-    tl_piece_drop(tl.next);
-    if (tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC)
-        tl_piece_build(tl.next, tl.play.to, TL_PLAY_CHUNK, tl.play_end);
-}
-
 // A new preview takes the status line: the last save's or share's outcome (a cancelled share's "Cancelled", say)
 // goes, unless something still follows that save.
 static void tl_status_drop()
@@ -1167,6 +1155,21 @@ static void tl_status_drop()
     if (!v || v->state >= SAVE_DONE) tl.job = 0;
 }
 
+// Plays the finished piece in tl.play from where it was asked, and starts building the one after it.
+static void tl_play_open()
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    tl.player.id = 2;
+    tl_status_drop(); // a save finished while this was built: its "Saved" doesn't come back over the playing video
+    f64 pos = tl_play_pos(tl.play.at);
+    player_open(&tl.player, tl.play.path, pos > 0 ? pos : 0, true);
+    tl.playhead_us = tl.play_set_us = tl.play.at;
+    tl_piece_drop(tl.next);
+    if (tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC)
+        tl_piece_build(tl.next, tl.play.to, TL_PLAY_CHUNK, tl.play_end);
+}
+
 // Plays from `at`: builds its first piece.
 static void tl_play_render(i64 at)
 {
@@ -1175,6 +1178,7 @@ static void tl_play_render(i64 at)
     tl_play_stop();
     tl_status_drop();
     tl.play_error[0] = 0;
+    tl.play_asked = GetTickCount64();
     if (!b.seg_count) return;
     at = tl_play_from(at);
     tl.play_end = tl_play_end(at);
@@ -1216,6 +1220,8 @@ static void tl_play_toggle()
         tl_play_stop();
         tl.play = r;
         tl.play_error[0] = 0;
+        tl.play_asked = GetTickCount64();
+        tl_status_drop();
         tl.play_end = tl_play_end(r.at);
         tl.playhead_us = tl.play_set_us = r.at;
         if (!r.job) tl_play_open();
@@ -3688,7 +3694,9 @@ static void screen_timeline()
         f32 progress = -1;
         SaveJobView *v = save_view(tl.job);
         u32 building = tl.play.job ? tl.play.job : pl.open && pl.ended ? tl.next.job : 0; // waited for
-        if (building) {
+        if (building && GetTickCount64() - tl.play_asked < TL_PLAY_QUIET_MS) {
+            // nothing yet: most pieces are ready by then, and the line doesn't flash
+        } else if (building) {
             SaveJobView *pv = save_view(building);
             if (pv && pv->state == SAVE_RUNNING) snprintf(status, sizeof status, "Getting it ready  %d%%", (int)(pv->progress * 100));
             else str_set(status, "Waiting for a save to finish");
