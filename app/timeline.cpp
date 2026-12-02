@@ -1156,12 +1156,24 @@ static void tl_play_open()
         tl_piece_build(tl.next, tl.play.to, TL_PLAY_CHUNK, tl.play_end);
 }
 
+// A new preview takes the status line: the last save's or share's outcome (a cancelled share's "Cancelled", say)
+// goes, unless something still follows that save.
+static void tl_status_drop()
+{
+    Timeline &tl = g_app.timeline;
+    if (tl_sharing() || tl.job_edit) return;
+    if (tl.share_step >= TL_SHARE_DONE) tl.share_step = TL_SHARE_NONE;
+    SaveJobView *v = save_view(tl.job);
+    if (!v || v->state >= SAVE_DONE) tl.job = 0;
+}
+
 // Plays from `at`: builds its first piece.
 static void tl_play_render(i64 at)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
     tl_play_stop();
+    tl_status_drop();
     tl.play_error[0] = 0;
     if (!b.seg_count) return;
     at = tl_play_from(at);
@@ -1176,8 +1188,14 @@ static void tl_play_toggle()
 {
     Timeline &tl = g_app.timeline;
     Player &p = tl.player;
-    if (tl.play.job) { // still building: Pause gives up on it
+    if (tl.play.job) { // still building: Pause keeps it as the resting playhead's piece, so Play starts it at once
+        PlayPiece r = tl.play;
+        tl.play = {};
         tl_play_stop();
+        tl.rest = r;
+        tl.rest_us = tl.playhead_us;
+        tl.rest_since = GetTickCount64();
+        tl.rest_tried = true;
         return;
     }
     if (p.open && !p.paused) {
@@ -1253,6 +1271,7 @@ static void tl_play_update()
             const BufferIdx &b = *tl.idx;
             if (b.seg_count && tl.playhead_us && tl.playhead_us < b.newest_us - TL_SEC) {
                 i64 at = tl_play_from(tl.playhead_us);
+                tl_status_drop();
                 tl_piece_build(tl.rest, at, TL_PLAY_FIRST, tl_play_end(at));
             }
         }
