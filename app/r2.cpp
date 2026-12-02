@@ -111,7 +111,7 @@ struct R2Usage {
     f64 month_cost;              // dollars this month at this rate, past the free allowances
     i64 account_reads;           // Class B requests to every bucket of the account this month, -1 until fetched
     bool capped;                 // those are near r2_read_cap: R2 links are paused until the month ends
-    bool charged;                // Cloudflare's Billable Usage shows an R2 charge: R2 links are stopped
+    bool charged;                // Billable Usage shows R2 charges of R2_CHARGE_STOP or more: R2 links are stopped
 };
 
 // What Cloudflare's analytics say about the bucket, and the account's reads and storage (account_bytes, every
@@ -213,7 +213,7 @@ static struct {
     i64      usage_asked_us;
     f64      read_rate;  // the account's reads a second between the last two analytics reads, 0 unknown
     i64      billing_us; // when Billable Usage was last read, 0 = never
-    bool     charged;    // it showed an R2 charge
+    bool     charged;    // it showed R2 charges of R2_CHARGE_STOP or more
     i8       has_token; // 0 unknown, 1 yes, -1 no
     i8       signed_in; // the same for the sign-in's refresh token
     char     access[2048]; // worker: the sign-in's access token, until access_until_us
@@ -273,14 +273,14 @@ static f64 r2_cost_for(i64 bytes)
     return gb > 0 ? gb * R2_PRICE_GB : 0;
 }
 
-// Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows an R2 charge (`charged`)
-// or hasn't been read (`billed`, r2_billing_fresh), the month's reads aren't known (`fresh`, r2_usage_fresh), or its
+// Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows R2 charges of a cent or
+// more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the month's reads aren't known (`fresh`, r2_usage_fresh), or its
 // account is near them (r2_read_cap). 0 when it can. Such a link fails with the reason; it never goes to an uploader
 // instead.
 static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged)
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
-    if (charged) return "Links are stopped: Cloudflare shows an R2 charge on your account. See Billing in its dashboard";
+    if (charged) return "Links are stopped: Cloudflare shows R2 charges of $0.01 or more in the last 31 days. See Billing";
     if (!billed) return "Links wait until Rekodr has read your Cloudflare billing: if this stays, set up again in Options";
     if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
     if (capped) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free reads";
@@ -3467,24 +3467,30 @@ static void r2_alert_body(char *out, i32 cap, const char *email)
              R2_ALERT_NAME, esc);
 }
 
-// Whether Cloudflare's Billable Usage rows show an R2 charge: any R2 row with a cost or a quantity past the free
-// allowance.
-static bool r2_parse_charged(const char *resp)
+// R2 charges that stop links: a cent, summed over the window read (smaller charges don't stop them)
+static constexpr f64 R2_CHARGE_STOP = 0.01;
+
+// The R2 charges in Cloudflare's Billable Usage rows, in dollars: each R2 row's BilledCost (its EffectiveCost when
+// it has none), summed.
+static f64 r2_parse_charges(const char *resp)
 {
     i64 len = (i64)strlen(resp);
     char path[64], v[64];
-    static const char *paid[] = {"BilledCost", "EffectiveCost", "PricingQuantity", "CumulatedPricingQuantity"};
+    f64 sum = 0;
     for (i32 i = 0; i < 100000; i++) {
         snprintf(path, sizeof path, "result[%d].ServiceFamilyName", i);
         if (!json_path(resp, len, path, v, sizeof v)) break;
         if (strcmp(v, "R2")) continue;
-        for (const char *f : paid) {
-            snprintf(path, sizeof path, "result[%d].%s", i, f);
-            if (json_path(resp, len, path, v, sizeof v) && atof(v) > 0) return true;
-        }
+        snprintf(path, sizeof path, "result[%d].BilledCost", i);
+        bool billed = json_path(resp, len, path, v, sizeof v);
+        snprintf(path, sizeof path, "result[%d].EffectiveCost", i);
+        if (billed || json_path(resp, len, path, v, sizeof v)) sum += atof(v);
     }
-    return false;
+    return sum;
 }
+
+// Whether the charges stop links; a hair under a cent counts, for the sum's rounding.
+static bool r2_charges_stop(f64 dollars) { return dollars >= R2_CHARGE_STOP - 1e-9; }
 
 // A token just made: its id and value.
 static bool r2_parse_new_token(const char *resp, char *id, i32 id_cap, char *value, i32 value_cap)
@@ -4436,8 +4442,8 @@ static void r2_run_usage(const R2Task &t)
         log_line("r2: couldn't read the bucket's usage (%u): %s", s, msg);
     }
 
-    // Once a day, Billable Usage for the last 31 days (always back past the billing cycle's start). An R2 charge in it
-    // stops new links and pauses every link (r2_auto_pause). Until it's read, no new links; a failed read is tried
+    // Once a day, Billable Usage for the last 31 days (always back past the billing cycle's start). R2 charges of a
+    // cent or more in it, summed, stop new links and pauses every link (r2_auto_pause). Until it's read, no new links; a failed read is tried
     // again with the next usage.
     AcquireSRWLockShared(&g_r2.lock);
     bool bill = now_us() - g_r2.billing_us >= R2_BILLING_EVERY_US;
@@ -4452,10 +4458,12 @@ static void r2_run_usage(const R2Task &t)
         snprintf(path, sizeof path, "/accounts/%s/billable-usage?from=%s&to=%s", t.conf.account, from, to);
         u32 bs = r2_cf("GET", path, t.token, 0, resp, sizeof resp);
         if (r2_ok(bs)) {
-            bool charged = r2_parse_charged(resp);
+            f64 dollars = r2_parse_charges(resp);
+            bool charged = r2_charges_stop(dollars);
             AcquireSRWLockExclusive(&g_r2.lock);
             if (charged != g_r2.charged)
-                log_line("r2: Cloudflare's billing %s", charged ? "shows an R2 charge: links stop" : "shows no R2 charge");
+                log_line("r2: Cloudflare's billing shows $%.6f of R2 charges in 31 days: links %s", dollars,
+                         charged ? "stop" : "go");
             g_r2.charged = charged;
             g_r2.billing_us = now_us();
             g_r2.gen++;
@@ -5470,7 +5478,7 @@ static void r2_on_event(const Event &e)
 
 // Queues a pause (how: 1 by hand, 2 too many reads in a day, 3 the month's reads) or a resume (how: 1 by hand, 0
 // automatic). Nothing resumes while the account is near the month's reads (r2_capped), Cloudflare's billing shows
-// an R2 charge, or either isn't known.
+// R2 charges of a cent or more, or either isn't known.
 static void r2_move(const char *key, bool pause, u8 how)
 {
     static R2Task t;
@@ -5508,9 +5516,9 @@ static void r2_pause(const char *key) { r2_move(key, true, 1); }
 
 static void r2_resume(const char *key) { r2_move(key, false, 1); }
 
-// After new reads came: pauses links read too often and, near the month's cap or with an R2 charge, every link,
-// busiest first; brings back the ones whose reason has passed. What doesn't fit the task queue is done at the next
-// read.
+// After new reads came: pauses links read too often and, near the month's cap or with R2 charges that stop
+// links, every link, busiest first; brings back the ones whose reason has passed. What doesn't fit the task
+// queue is done at the next read.
 static void r2_auto_pause()
 {
     struct Act { char key[R2_KEY_MAX]; i32 a; i64 month; };
