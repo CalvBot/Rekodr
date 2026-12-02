@@ -222,8 +222,10 @@ static void ach_detail(char (&d)[256], u32 app, u32 account, const char *api, co
 }
 
 // What to do about one unlock: its names, its rarity, and a marker if it's rare enough, its detail from ach_detail.
+// Nothing while recording was off at the unlock (keep.cpp): no lookup, no line, no marker.
 static void ach_found(const Path &dir, u32 app, u32 account, const AchUnlock &u)
 {
+    if (!keep_at(u.time * 1000000)) return;
     static u8 schema[4 << 20];
     i64 len = 0;
     char api[128] = "", shown[128] = "", icon[128] = "";

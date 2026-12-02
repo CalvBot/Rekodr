@@ -359,7 +359,7 @@ static void webcam_tick()
     else
         for (i32 v = 0; v < VENDOR_COUNT; v++)
             if (ok & (1u << v)) { w.vendor = v; break; }
-    w.record = c.cam_on && !rec.paused && rec.encoders_known;
+    w.record = c.cam_on && keep_on() && rec.encoders_known; // not while recording is off (keep.cpp)
     str_set(w.device, c.cam_device.s);
     w.ffmpeg = c.ffmpeg;
     w.buffer_dir = c.buffer_dir;

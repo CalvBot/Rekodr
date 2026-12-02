@@ -685,7 +685,7 @@ static void rust_poll()
     i32 made = 0;
     for (i32 i = 0; i < n; i++) {
         const RustMark &m = marks[i];
-        if (!(ev & m.event) || rust_seen(m)) continue;
+        if (!(ev & m.event) || rust_seen(m) || !keep_at(m.t_us)) continue; // none from while recording was off
         rust_post(m);
         rust_seen_add(m);
         made++;

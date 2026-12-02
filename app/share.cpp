@@ -692,7 +692,7 @@ static void share_prep_tick()
         if (g_prep.game[0] && on) {
             if (!g_prep.from_us) g_prep.from_us = g_prep.since_us;
             g_prep.to_us = now;
-            log_line("share: %s closed; its clips get share copies", g_prep.game);
+            log_named("share: %s closed; its clips get share copies", g_prep.game);
         }
         str_set(g_prep.game, game);
         g_prep.since_us = now;

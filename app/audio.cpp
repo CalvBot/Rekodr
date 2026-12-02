@@ -18,6 +18,8 @@
 //                                                    ffmpeg.log      ffmpeg's errors
 //   <buffer>\activity.tsv   "<us>\t<exe>" each time the game being played changes (empty exe = the desktop)
 //   <buffer>\focus.tsv      "<us>\t<exe>" each time the program in front changes, whatever it is (empty = none)
+// Both only while recording is on (keep.cpp): turning it off writes an empty line to each, and nothing more until
+// it is on again.
 // start_us is the wall-clock time of the first sample, from WASAPI's QPC packet times; gaps are padded with silence
 // and late audio is trimmed, so sample n of a stream is at start_us + n / 48000 s and lines up with the video.
 // peaks.bin is the timeline's waveform, measured as the audio is written: byte n is the loudest sample from
@@ -793,11 +795,10 @@ struct AudioProcList {
 };
 
 struct AudioWatch {
-    // Handed over by the main thread (audio_config_changed, audio_set_paused).
+    // Handed over by the main thread (audio_config_changed).
     SRWLOCK       lock;
     Config        pending;
     volatile LONG pending_set;
-    volatile LONG paused;
     HANDLE        stop_event;
     HANDLE        thread;
 
@@ -809,6 +810,8 @@ struct AudioWatch {
     AudioWorker   workers[COUNT(((Audio *)0)->streams)]; // as many as the UI can list
     u32           next_id;
     bool          activity_started;
+    bool          kept;          // recording was on when last looked (keep.cpp)
+    bool          run_unkept;    // the game started in a new process while recording was off
     Str64         game;
     Path          activity_file;
     Str64         focus;         // the program in front, as last written to focus.tsv
@@ -880,7 +883,7 @@ static bool proc_counts(const AudioProcList &list, const AudioProc &p)
     process_title(p.pid, title, sizeof title);
     const AudioProc *parent = procs_find(list, p.parent);
     bool counts = java_counts(image, parent ? parent->exe.s : "", cmd, title);
-    if (!counts && slot < 0) log_line("%s %u is no game (a helper or a launcher); not counted as played", p.exe.s, p.pid);
+    if (!counts && slot < 0) log_named("%s %u is no game (a helper or a launcher); not counted as played", p.exe.s, p.pid);
     if (slot < 0) {
         slot = next;
         next = (next + 1) % COUNT(seen);
@@ -1155,7 +1158,9 @@ static void buffer_log_append(const Path &file, const char *text)
 // Every 2 s: the game whose window is in front, else the last one played if it's still running, else any running
 // game (the first by name), else the desktop. Changes are appended to activity.tsv. What is in front, whatever it
 // is, goes to focus.tsv the same way. And the window to record is kept up: the last game in front that has
-// "capture window" on, for as long as that window is there and not minimised.
+// "capture window" on, for as long as that window is there and not minimised. While recording is off (keep.cpp)
+// the game and the window are still worked out, for its settings and hotkeys, but nothing is written or logged;
+// when it comes on, both files get a fresh line and the main thread hears of the game afresh.
 static void audio_tick_activity()
 {
     const Config &cfg = g_aw.config;
@@ -1174,7 +1179,36 @@ static void audio_tick_activity()
     g_aw.looked_us = now;
     layers_seen(now);
 
-    // focus.tsv: a line when the program in front changes (and a fresh one on start, or when the buffer moves)
+    // The window to record
+    bool window_changed = false;
+    {
+        HWND want = g_aw.window;
+        if (front && fg && window_capture_for(cfg, front->exe.s, front_path)) {
+            want = fg;
+            g_aw.window_exe = front->exe;
+            str_set(g_aw.window_path, front_path);
+        } else if (want && (!IsWindow(want) || IsIconic(want) || !window_capture_for(cfg, g_aw.window_exe.s, g_aw.window_path))) {
+            want = 0; // gone, minimised, or its setting was turned off: the monitor again
+        }
+        if (want != g_aw.window) {
+            g_aw.window = want;
+            window_changed = true;
+            Event e = {};
+            e.kind = EV_AUDIO;
+            e.a = AE_WINDOW;
+            e.b = (i64)(intptr_t)want;
+            event_post(e);
+        }
+    }
+
+    // Recording on or off
+    bool kept = keep_on(), fresh = kept && !g_aw.kept, went_off = !kept && g_aw.kept;
+    g_aw.kept = kept;
+    if (window_changed && !g_aw.window) log_line("recording the monitor");
+    else if (window_changed) log_named("recording the window of %s", g_aw.window_exe.s);
+
+    // focus.tsv: a line when the program in front changes (and a fresh one on start, when recording comes on, or
+    // when the buffer moves)
     {
         Str64 focus = {};
         const char *name = strrchr(front_path, '\\');
@@ -1182,7 +1216,9 @@ static void audio_tick_activity()
         for (char *p = focus.s; *p; p++) *p = (char)tolower((u8)*p);
         Path file = path_join(cfg.buffer_dir, L"focus.tsv");
         bool closed = layers_closed() != g_aw.front_closed; // its line was ended: hold it afresh
-        if (!str_eq(focus.s, g_aw.focus.s) || wcscmp(file.s, g_aw.focus_file.s) || closed) {
+        if (went_off) {
+            buffer_log_append(file, ""); // what was in front ends here
+        } else if (kept && (fresh || !str_eq(focus.s, g_aw.focus.s) || wcscmp(file.s, g_aw.focus_file.s) || closed)) {
             SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
             buffer_log_append(file, focus.s);
             g_aw.focus = focus;
@@ -1196,28 +1232,6 @@ static void audio_tick_activity()
                 g_aw.front_closed = layers_closed();
                 layer_hold(g_aw.front_layer - 1, now, label);
             }
-        }
-    }
-
-    // The window to record
-    {
-        HWND want = g_aw.window;
-        if (front && fg && window_capture_for(cfg, front->exe.s, front_path)) {
-            want = fg;
-            g_aw.window_exe = front->exe;
-            str_set(g_aw.window_path, front_path);
-        } else if (want && (!IsWindow(want) || IsIconic(want) || !window_capture_for(cfg, g_aw.window_exe.s, g_aw.window_path))) {
-            want = 0; // gone, minimised, or its setting was turned off: the monitor again
-        }
-        if (want != g_aw.window) {
-            g_aw.window = want;
-            if (want) log_line("recording the window of %s", g_aw.window_exe.s);
-            else log_line("recording the monitor");
-            Event e = {};
-            e.kind = EV_AUDIO;
-            e.a = AE_WINDOW;
-            e.b = (i64)(intptr_t)want;
-            event_post(e);
         }
     }
 
@@ -1268,19 +1282,27 @@ static void audio_tick_activity()
         }
     }
 
-    Path file = path_join(cfg.buffer_dir, L"activity.tsv");
-    // A fresh line on start (and when the buffer moves) so the file always says what was on.
-    if (g_aw.activity_started && !new_run && str_eq(game.s, g_aw.game.s) && !wcscmp(file.s, g_aw.activity_file.s)) return;
+    // A new process while recording was off is told when it comes on, so a shared exe's name is found afresh
+    if (!kept && new_run) g_aw.run_unkept = true;
+    if (fresh && g_aw.run_unkept) new_run = true, g_aw.run_unkept = false;
 
-    SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
-    buffer_log_append(file, game.s);
-    if (g_aw.activity_started) {
-        if (game.s[0]) {
-            char name[128];
-            audio_display_name(cfg, game.s, name, sizeof name);
-            log_line("playing %s", name);
-        } else {
-            log_line("on the desktop");
+    Path file = path_join(cfg.buffer_dir, L"activity.tsv");
+    if (went_off) buffer_log_append(file, ""); // the game played ends here
+    // A fresh line on start, when recording comes on (and when the buffer moves) so the file always says what was on
+    if (g_aw.activity_started && !fresh && !new_run && str_eq(game.s, g_aw.game.s) && !wcscmp(file.s, g_aw.activity_file.s))
+        return;
+
+    if (kept) {
+        SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
+        buffer_log_append(file, game.s);
+        if (g_aw.activity_started) {
+            if (game.s[0]) {
+                char name[128];
+                audio_display_name(cfg, game.s, name, sizeof name);
+                log_line("playing %s", name);
+            } else {
+                log_line("on the desktop");
+            }
         }
     }
     g_aw.activity_started = true;
@@ -1290,7 +1312,8 @@ static void audio_tick_activity()
     Event e = {};
     e.kind = EV_AUDIO;
     e.a = AE_GAME;
-    e.b = (i64)pid | (new_run ? 1ll << 32 : 0); // its process, and whether that is a new one
+    // its process, whether that is a new one, and whether recording was on (what is known of it may be kept)
+    e.b = (i64)pid | (new_run ? 1ll << 32 : 0) | (kept ? 1ll << 33 : 0);
     if (game.s[0]) snprintf(e.text, sizeof e.text, "%s	%s", game.s, game_path);
     event_post(e);
 }
@@ -1313,7 +1336,7 @@ static DWORD WINAPI audio_watch_thread(void *)
         }
         procs_snapshot(&g_aw.procs);
         if (tick % 2 == 0) audio_tick_activity();
-        bool paused = g_aw.paused != 0;
+        bool paused = !keep_on(); // recording off: no app audio, no mic
         if (paused && !was_paused) workers_stop_all();
         // None after quitting, nor in a test copy without test_audio
         if (!paused && capture_allowed(g_aw.config) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
@@ -1358,12 +1381,6 @@ static void audio_stop()
     CloseHandle(g_aw.thread);
     CloseHandle(g_aw.stop_event);
     g_aw.thread = 0;
-}
-
-// Pausing stops every stream (what's recorded stays in the buffer); resuming starts them again as apps play.
-static void audio_set_paused(bool paused)
-{
-    InterlockedExchange(&g_aw.paused, paused ? 1 : 0);
 }
 
 static void hotkeys_apply(const Config &c, HWND hwnd, const char *game); // hotkeys.cpp
@@ -1423,6 +1440,7 @@ static void audio_on_event(const Event &e)
         }
         break;
     case AE_HEARD: {
+        if (!keep_on()) break; // nothing about apps is kept while recording is off
         Str64 exe;
         char path[MAX_PATH];
         split_exe_path(e.text, &exe, path, sizeof path);
@@ -1463,9 +1481,12 @@ static void audio_on_event(const Event &e)
         split_exe_path(e.text, &exe, path, sizeof path);
         a.game = exe;
         a.game_pid = (u32)(e.b & 0xffffffff);
+        // Recording on when the watcher looked and still: the game may be listed, named and get a session. Off,
+        // only its settings and hotkeys follow it.
+        bool kept = ((e.b >> 33) & 1) && keep_on();
         bool listed = false;
         for (i32 i = 0; exe.s[0] && i < g_app.config.app_count && !listed; i++) listed = str_eq(g_app.config.apps[i].exe.s, exe.s);
-        if (exe.s[0] && !listed && path[0] && !windows_own_exe(path)) {
+        if (kept && exe.s[0] && !listed && path[0] && !windows_own_exe(path)) {
             // A game by its folder that has made no sound yet: listed now, so it is named and gets a session
             AppInfo *app = config_app(&g_app.config, exe.s);
             if (app) {
@@ -1476,20 +1497,20 @@ static void audio_on_event(const Event &e)
                 audio_config_changed();
                 config_save(g_app.config, g_app.paths);
             }
-        } else {
+        } else if (kept) {
             // An exe several games share (javaw.exe) is whichever one is running now, so ask while it is. In a new
             // process its last game's name is put away first: it may be another game.
             for (i32 i = 0; exe.s[0] && i < g_app.config.app_count; i++) {
                 AppInfo *app = &g_app.config.apps[i];
                 if (!str_eq(app->exe.s, exe.s)) continue;
-                if (e.b >> 32) gamedb_new_run(app);
+                if ((e.b >> 32) & 1) gamedb_new_run(app);
                 if (gamedb_name_app(app)) config_save(g_app.config, g_app.paths);
             }
         }
         recorder_settings_changed(); // a game can have its own recording settings
         // And its own hotkeys, unless Options is taking a hotkey's keys (they're all off meanwhile)
         if (!is_test_copy() && !g_app.options.capture_slot) hotkeys_apply(g_app.config, g_app.msg_hwnd, a.game.s);
-        sessions_on_game(exe.s);
+        sessions_on_game(kept ? exe.s : "");
         break;
     }
     case AE_WINDOW:

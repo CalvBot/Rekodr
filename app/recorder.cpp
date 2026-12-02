@@ -793,7 +793,7 @@ static void rec_snapshot(RecSnapshot *out)
     AcquireSRWLockShared(&g_rec.lock);
     out->s = g_rec.settings;
     out->generation = g_rec.generation;
-    out->paused = g_rec.paused;
+    out->paused = g_rec.paused || !keep_on();
     out->detected = g_rec.detected;
     out->works = g_rec.works[codec_index(g_rec.settings.codec.s)];
     ReleaseSRWLockShared(&g_rec.lock);
@@ -1525,7 +1525,13 @@ static void recorder_stop()
     if (g_rec.prune_thread) WaitForSingleObject(g_rec.prune_thread, 5000);
 }
 
-// Pause stops the capture; resume starts a new run.
+static void recorder_wake()
+{
+    if (g_rec.wake) SetEvent(g_rec.wake);
+}
+
+// Pause stops the capture, the audio and everything kept about what the player does (keep.cpp); resume starts a
+// new run.
 static void recorder_set_paused(bool paused)
 {
     if (g_app.recorder.paused != paused) log_line(paused ? "paused" : "resumed");
@@ -1533,7 +1539,7 @@ static void recorder_set_paused(bool paused)
     AcquireSRWLockExclusive(&g_rec.lock);
     g_rec.paused = paused;
     ReleaseSRWLockExclusive(&g_rec.lock);
-    if (g_rec.wake) SetEvent(g_rec.wake);
+    keep_set(KEEP_PAUSED, paused);
 }
 
 // Call after changing Config, and when the game being played changes: the workers pick up the new settings, and

@@ -637,8 +637,10 @@ static void sessions_tick()
     Sessions &ss = g_app.sessions;
     if (!ss.loaded) sessions_load();
     i64 now = now_us();
+    // While recording is off nothing is played (keep.cpp): turned off by the player, the open sessions have ended
+    // (sessions_pause); in Games only they end once the gap has passed with no game.
     // Until the watcher has spoken (2 s after start) every game looks gone, and a carried-over session would end.
-    if (ss.game_known) sessions_observe(now, g_app.audio.game.s, g_app.audio.game_pid);
+    if (ss.game_known && !keep_paused()) sessions_observe(now, keep_on() ? g_app.audio.game.s : "", g_app.audio.game_pid);
     sessions_check_saves();
     sessions_expire();
     sessions_prompt();
@@ -691,12 +693,22 @@ static void sessions_game_renamed(const char *exe, bool other_game)
     }
 }
 
+// The player is turning recording off: the open sessions (not ones made by hand) end where they were, while
+// their lines may still be logged.
+static void sessions_pause()
+{
+    Sessions &ss = g_app.sessions;
+    if (!ss.loaded) sessions_load();
+    for (i32 i = 0; i < COUNT(ss.items); i++)
+        if (ss.items[i].state == SES_OPEN && !ss.items[i].custom) session_end(&ss.items[i]);
+}
+
 static void sessions_on_game(const char *exe)
 {
     Sessions &ss = g_app.sessions;
     if (!ss.loaded) sessions_load();
     ss.game_known = true;
-    sessions_observe(now_us(), exe, g_app.audio.game_pid);
+    if (keep_on()) sessions_observe(now_us(), exe, g_app.audio.game_pid);
 }
 
 // Saves a session from the list or the library.

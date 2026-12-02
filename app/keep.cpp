@@ -1,0 +1,81 @@
+// keep.cpp: whether what the player does is kept. Only while recording is on: not stopped by the player
+// (KEEP_PAUSED), and in Games only not waiting for a game (KEEP_WAITING). While it is off, nothing about which app
+// is in front or what runs is written anywhere that lasts or sent anywhere: no timeline lines (layers.cpp,
+// activity.tsv, focus.tsv), no sessions, no new apps in Options, no lookups, no play time, no markers and no log line
+// that names an app or a window. What switches modes (a game's own settings and hotkeys) still runs, in memory. When
+// recording comes on again, all of it starts afresh from that moment.
+
+enum KeepWhy : LONG {
+    KEEP_PAUSED = 1,  // the player turned recording off
+    KEEP_WAITING = 2, // Games only, and no game in front or recorded
+};
+
+struct KeepState {
+    SRWLOCK       lock;
+    volatile LONG off; // KeepWhy bits
+    // This run's stretches while off, oldest first, in memory only: a marker made late for a moment in one (a
+    // match's replay read afterwards) is dropped too. The last one's `to` is 0 while it lasts.
+    struct { i64 from, to; } stretches[64];
+    i32 count;
+};
+static KeepState g_keep;
+
+static void layers_close_held(i64 at); // layers.cpp
+static void recorder_wake();           // recorder.cpp
+
+static bool keep_on() { return InterlockedCompareExchange(&g_keep.off, 0, 0) == 0; }
+
+// The player turned recording off.
+static bool keep_paused() { return (InterlockedCompareExchange(&g_keep.off, 0, 0) & KEEP_PAUSED) != 0; }
+
+// Games only, waiting for a game (and not stopped by the player).
+static bool keep_waiting() { return InterlockedCompareExchange(&g_keep.off, 0, 0) == KEEP_WAITING; }
+
+// Whether what happened at t_us may be kept: recording was on then.
+static bool keep_at(i64 t_us)
+{
+    AcquireSRWLockShared(&g_keep.lock);
+    bool on = true;
+    for (i32 i = 0; i < g_keep.count && on; i++)
+        on = t_us < g_keep.stretches[i].from || (g_keep.stretches[i].to && t_us >= g_keep.stretches[i].to);
+    ReleaseSRWLockShared(&g_keep.lock);
+    return on;
+}
+
+// Sets or clears one reason for being off. Turning off ends the timeline's held lines at once; the recorder and
+// the audio watcher stop capturing when they next look (at once for the recorder). Any thread.
+static void keep_set(KeepWhy why, bool set)
+{
+    AcquireSRWLockExclusive(&g_keep.lock);
+    LONG before = g_keep.off, after = set ? before | why : before & ~why;
+    i64 now = now_us();
+    if (!before && after) {
+        if (g_keep.count == COUNT(g_keep.stretches)) {
+            memmove(g_keep.stretches, g_keep.stretches + 1, (g_keep.count - 1) * sizeof g_keep.stretches[0]);
+            g_keep.count--;
+        }
+        g_keep.stretches[g_keep.count].from = now;
+        g_keep.stretches[g_keep.count++].to = 0;
+    } else if (before && !after && g_keep.count) {
+        g_keep.stretches[g_keep.count - 1].to = now;
+    }
+    InterlockedExchange(&g_keep.off, after);
+    ReleaseSRWLockExclusive(&g_keep.lock);
+    if (before == after) return;
+    if ((before ^ after) & KEEP_WAITING)
+        log_line(after & KEEP_WAITING ? "games only: waiting for a game" : "games only: a game is in front");
+    if (!before && after) layers_close_held(now);
+    recorder_wake();
+}
+
+// A log line that names an app, a window or a game: only while recording is on.
+static void log_named(const char *fmt, ...)
+{
+    if (!keep_on()) return;
+    char msg[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(msg, sizeof msg, fmt, args);
+    va_end(args);
+    log_line("%s", msg);
+}

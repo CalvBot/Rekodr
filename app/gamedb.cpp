@@ -1083,7 +1083,7 @@ static bool gamedb_key_for(const char *name, char *key, i32 cap)
 
 // Sends `body` to the service: a lookup (POST /v1/lookup), or with `pick` a game the player picked (POST
 // /v1/pick). The same body is sent once a run. A lookup returns 1 with *ans once it is answered, 0 while it is
-// being asked. Main thread.
+// being asked, -1 when it isn't asked: a new lookup while recording is off (keep.cpp). Main thread.
 static i32 gamedb_lookup(const char *body, LookAnswer *ans, bool pick = false)
 {
     u64 hash = fnv64(body, strlen(body)) ^ (pick ? 1 : 0);
@@ -1096,7 +1096,7 @@ static i32 gamedb_lookup(const char *body, LookAnswer *ans, bool pick = false)
         state = q.answered ? 1 : 0;
         if (q.answered && ans) *ans = q.ans;
     }
-    if (state < 0) {
+    if (state < 0 && (pick || keep_on())) {
         state = 0;
         for (i32 tries = 0; tries < COUNT(g_gamedb.looks); tries++) { // one being asked keeps its place
             auto &q = g_gamedb.looks[g_gamedb.look_next++ % COUNT(g_gamedb.looks)];
@@ -1379,17 +1379,19 @@ static void gamedb_clip_game(const LibItem &it, const char *from, const char *to
 // share is told apart by its command line: by the strings the service asks about, or by Discord's entries (else its
 // window naming a game in the list). A java that is one of the Java games (java_game), or whose window is a game's
 // name (java_titled_game), is that game, without asking. A java running a Minecraft client (mc_clues) that nothing
-// names more closely is Minecraft. One neither knows goes by its exe's name until it is named by hand. Main thread.
-// True if something about it changed.
+// names more closely is Minecraft. One neither knows goes by its exe's name until it is named by hand. While
+// recording is off (keep.cpp) only Rekodr's own list names it: nothing is read from its process, nothing is asked
+// and a shared exe keeps its name. Main thread. True if something about it changed.
 static bool gamedb_name_app(AppInfo *a)
 {
+    bool live = keep_on();
     GameInfo g;
     bool shared = false, known = gamedb_by_exe(a->exe.s, a->path, "", "", &g, &shared), facts = false;
     static char cmd[32768];
     char title[256];
     cmd[0] = title[0] = 0;
     bool java = false, mc_run = false;
-    if (!known && is_java_exe(a->exe.s)) {
+    if (live && !known && is_java_exe(a->exe.s)) {
         char image[MAX_PATH * 2], parent[MAX_PATH];
         facts = process_facts(a->exe.s, cmd, sizeof cmd, title, sizeof title, image, sizeof image, parent, sizeof parent);
         const JavaGame *j = facts ? java_game(image, parent, cmd) : 0;
@@ -1409,7 +1411,7 @@ static bool gamedb_name_app(AppInfo *a)
             mc_run = mc_clues(cmd, cwd, mc, sizeof mc);
         }
     }
-    if (!known && shared) {
+    if (live && !known && shared) {
         if (!facts) facts = process_facts(a->exe.s, cmd, sizeof cmd, title, sizeof title);
         if (facts) {
             // Never the command line itself: launchers put sign-in tokens and the player's paths on it.
@@ -1419,7 +1421,7 @@ static bool gamedb_name_app(AppInfo *a)
     }
     AppCategory cat = app_category(g_app.config, *a);
     bool software = false, sorted = false, minecraft = false;
-    if (!java && gamedb_service_on() && a->path[0] && (cat == CAT_GAME || cat == CAT_NONE)) {
+    if (live && !java && gamedb_service_on() && a->path[0] && (cat == CAT_GAME || cat == CAT_NONE)) {
         static char body[16384], has[2048];
         LookAnswer ans = {};
         bool game = cat == CAT_GAME || known || shared;
@@ -1477,7 +1479,7 @@ static bool gamedb_name_app(AppInfo *a)
         if ((!old[0] || !strcmp(old, own)) && !strcmp(u.exe, a->exe.s)) old = u.name;
     bool was_game = shared_exe && old[0] && strcmp(old, own) && !(minecraft && !strcmp(old, "Minecraft"));
     if (!known && shared) {
-        if (!a->desc.s[0]) return sorted;
+        if (!a->desc.s[0] || !live) return sorted;
         if (was_game) gamedb_untold_put(a->exe.s, old);
         a->desc.s[0] = 0; // its File description is the runtime's, not a game's
         sessions_game_renamed(a->exe.s, was_game);
@@ -1495,7 +1497,7 @@ static bool gamedb_name_app(AppInfo *a)
     }
     if (a->category == CAT_NONE && !g.launcher && cat == CAT_NONE && !software) {
         a->category = CAT_GAME;
-        log_line("%s is %s: sorted as a game", a->exe.s, g.name);
+        log_named("%s is %s: sorted as a game", a->exe.s, g.name);
         changed = true;
     }
     return changed;

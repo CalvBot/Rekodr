@@ -709,8 +709,8 @@ static void telemetry_tick()
     for (i32 i = 0; i < links; i++) tel_count(&StatCounts::links);
 
     i64 now = tel_unix_now();
-    // A second of the game being played, on the service's key for it
-    const char *exe = g_app.audio.game.s;
+    // A second of the game being played, on the service's key for it; none while recording is off (keep.cpp)
+    const char *exe = keep_on() ? g_app.audio.game.s : "";
     if (!exe[0] || !tel_games_on()) g_tel.play_exe[0] = 0;
     else {
         if (strcmp(exe, g_tel.play_exe) || (!g_tel.play_key[0] && now >= g_tel.play_key_next)) {

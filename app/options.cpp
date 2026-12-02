@@ -933,7 +933,7 @@ static bool app_playing(const char *exe)
 static void app_set_category(AppInfo *a, AppCategory cat)
 {
     if (a->category == cat) return;
-    log_line("options: %s is now %s", a->exe.s, category_name(cat));
+    log_named("options: %s is now %s", a->exe.s, category_name(cat));
     a->category = cat;
     options_apply(APPLY_AUDIO | (cat == CAT_GAME || a->rec.bitrate_mbps ? APPLY_RECORDER : 0));
 }
@@ -943,7 +943,7 @@ static void app_dismiss(i32 idx)
 {
     Config &c = g_app.config;
     if (idx < 0 || idx >= c.app_count) return;
-    log_line("options: %s dismissed", c.apps[idx].exe.s);
+    log_named("options: %s dismissed", c.apps[idx].exe.s);
     memmove(&c.apps[idx], &c.apps[idx + 1], (c.app_count - idx - 1) * sizeof c.apps[0]);
     c.app_count--;
     OptionsUi &o = g_app.options;
@@ -1359,7 +1359,7 @@ static void game_settings_popup()
         i32 wsel = r.window > 0 ? 1 : r.window < 0 ? 2 : 0;
         if (opt_combo("##window", witems, wnotes, 3, &wsel, cw)) {
             r.window = wsel == 1 ? 1 : wsel == 2 ? -1 : 0;
-            log_line("options: %s capture window: %s", a.exe.s, wsel == 1 ? "on" : wsel == 2 ? "off" : "default");
+            log_named("options: %s capture window: %s", a.exe.s, wsel == 1 ? "on" : wsel == 2 ? "off" : "default");
             options_apply(APPLY_RECORDER | APPLY_AUDIO);
         }
     }
@@ -1372,7 +1372,7 @@ static void game_settings_popup()
         i32 msel = a.mic > 0 ? 1 : a.mic < 0 ? 2 : 0;
         if (opt_combo("##mic", mitems, mnotes, 3, &msel, cw)) {
             a.mic = (i8)(msel == 1 ? 1 : msel == 2 ? -1 : 0);
-            log_line("options: %s mic: %s", a.exe.s, msel == 1 ? "on" : msel == 2 ? "off" : "default");
+            log_named("options: %s mic: %s", a.exe.s, msel == 1 ? "on" : msel == 2 ? "off" : "default");
             options_apply(APPLY_AUDIO);
         }
     }
@@ -1381,7 +1381,7 @@ static void game_settings_popup()
     i32 m = a.session_mode;
     if (opt_combo("##mode", SESSION_LABELS, 0, COUNT(SESSION_LABELS), &m, cw)) {
         a.session_mode = (SessionMode)m;
-        log_line("options: %s sessions: %s", a.exe.s, session_mode_name(a.session_mode));
+        log_named("options: %s sessions: %s", a.exe.s, session_mode_name(a.session_mode));
         options_apply(0);
     }
 
@@ -1389,7 +1389,7 @@ static void game_settings_popup()
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Clip saved popup");
     if (toast_clip_chips("gameclip", TOAST_CLIP_DEFAULT, &a.toast_clip)) {
-        log_line("options: %s clip saved popup: %s", a.exe.s, a.toast_clip ? toast_clip_name(a.toast_clip) : "same as all");
+        log_named("options: %s clip saved popup: %s", a.exe.s, a.toast_clip ? toast_clip_name(a.toast_clip) : "same as all");
         options_apply(0);
     }
     ImGui::PopStyleColor();
@@ -1409,7 +1409,7 @@ static void game_settings_popup()
     ImGui::SetCursorPosX(x + cw - 2 * bw - dp(8));
     if (kit_button("Reset", KIT_GHOST, ImVec2(bw, 0), custom)) {
         r = {};
-        log_line("options: %s records with the default settings", a.exe.s);
+        log_named("options: %s records with the default settings", a.exe.s);
         options_apply(APPLY_RECORDER | APPLY_AUDIO);
     }
     ImGui::SameLine(0, dp(8));
@@ -1629,7 +1629,7 @@ static void apps_rename_popup()
         char was[64];
         str_set(was, a.name.s[0] ? a.name.s : hint);
         str_set(a.name.s, trim(name));
-        log_line("options: %s is shown as \"%s\"", a.exe.s, a.name.s[0] ? a.name.s : hint);
+        log_named("options: %s is shown as \"%s\"", a.exe.s, a.name.s[0] ? a.name.s : hint);
         if (picked) { // a game from the list, not a typed name: the app is that game
             if (app_category(g_app.config, a) != CAT_GAME) app_set_category(&a, CAT_GAME);
             gamedb_pick(a, was, a.name.s);
@@ -2329,7 +2329,7 @@ static void options_hotkeys()
                 ImGui::PushID(k);
                 if (opt_combo_item(name, 0, !strcmp(h->game.s, a.exe.s))) {
                     h->game = a.exe;
-                    log_line("options: hotkey %s is for %s only", h->keys.s, a.exe.s);
+                    log_named("options: hotkey %s is for %s only", h->keys.s, a.exe.s);
                     options_apply(APPLY_HOTKEYS);
                 }
                 ImGui::PopID();
