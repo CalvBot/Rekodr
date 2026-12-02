@@ -9071,6 +9071,125 @@ static void test_save_names()
     T(!strcmp(out, "X"));
 }
 
+// Clip page updates (workerupd.cpp): a release is read only when its fields are right and it is signed with the key
+// it names; what's installed and what failed are kept per PC.
+static void test_worker_releases()
+{
+    // A key pair of the tests' own, signing as the maintainer's PC does
+    BCRYPT_ALG_HANDLE alg = 0;
+    BCRYPT_KEY_HANDLE pair = 0;
+    struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } pub = {};
+    ULONG got = 0;
+    T(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)) &&
+      BCRYPT_SUCCESS(BCryptGenerateKeyPair(alg, &pair, 256, 0)) && BCRYPT_SUCCESS(BCryptFinalizeKeyPair(pair, 0)) &&
+      BCRYPT_SUCCESS(BCryptExportKey(pair, 0, BCRYPT_ECCPUBLIC_BLOB, (PUCHAR)&pub, sizeof pub, &got, 0)));
+    u8 keys[2][64] = {};
+    memcpy(keys[0], pub.xy, 64);
+    const char *js = "export default {}\nconst WORKER_VERSION = '1.4.0';\n\t// a tab, a \"quote\"\n";
+    const char *player = "player\r\n";
+    static char json[4096], text[512], b64js[512], b64pl[64];
+    crash_b64((const u8 *)js, (i64)strlen(js), b64js);
+    crash_b64((const u8 *)player, (i64)strlen(player), b64pl);
+    auto make = [&](const char *version, const char *formats, const char *key, const char *code_js, bool good_sig) {
+        WorkerRelease r = {};
+        str_set(r.version, version);
+        r.format_count = 0;
+        for (const char *f = formats; *f; f++)
+            if (isdigit((u8)*f) && (f == formats || !isdigit((u8)f[-1]))) r.formats[r.format_count++] = atoi(f);
+        r.fix = true;
+        r.stage = 5;
+        str_set(r.note, "Faster pages");
+        r.js = (char *)js;
+        r.js_len = (i32)strlen(js);
+        r.player = (char *)player;
+        r.player_len = (i32)strlen(player);
+        wu_signed_text(r, text, sizeof text);
+        u8 digest[32], sig[64] = {};
+        char sig_hex[129] = {};
+        update_sha256(text, strlen(text), digest);
+        BCryptSignHash(pair, 0, digest, 32, sig, 64, &got, 0);
+        if (!good_sig) sig[5] ^= 1;
+        for (i32 i = 0; i < 64; i++) snprintf(sig_hex + i * 2, 3, "%02x", sig[i]);
+        snprintf(json, sizeof json, "{\"version\":\"%s\",\"formats\":[%s],\"fix\":true,\"stage\":5,\"note\":\"Faster pages\","
+                 "\"key\":\"%s\",\"code\":{\"worker.js\":\"%s\",\"player.txt\":\"%s\"},\"sig\":\"%s\"}",
+                 version, formats, key, code_js, b64pl, sig_hex);
+    };
+    WorkerRelease r;
+    char why[300];
+    make("1.4.0", "1,2", "main", b64js, true);
+    T(!strncmp(text, "version 1.4.0\nformats 1,2\nfix 1\nstage 5\nnote Faster pages\nsha256 worker.js ", 75));
+    T(wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why));
+    T(r.js && !strcmp(r.js, js) && r.player_len == 8 && !strcmp(r.player, player) && r.fix && r.stage == 5);
+    T(r.format_count == 2 && wu_reads(r.formats, 2, 2) && !wu_reads(r.formats, 2, 3));
+    char v[32];
+    wu_code_version(r.js, r.js_len, v);
+    T(!strcmp(v, "1.4.0"));
+    wu_release_free(&r);
+    // The backup key's name with only the main key known, a bad signature, other code, formats not rising
+    make("1.4.0", "1,2", "backup", b64js, true);
+    T(!wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why) && strstr(why, "no key"));
+    memcpy(keys[1], keys[0], 64);
+    T(wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why));
+    wu_release_free(&r);
+    make("1.4.0", "1,2", "main", b64js, false);
+    T(!wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why) && strstr(why, "isn't signed"));
+    make("1.4.0", "1,2", "main", b64js, true);
+    char *at = strstr(json, b64js);
+    at[0] = at[0] == 'Z' ? 'Y' : 'Z';
+    T(!wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why));
+    make("1.4.0", "2,1", "main", b64js, true);
+    T(!wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why));
+    make("1.4", "1", "main", b64js, true);
+    T(!wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why));
+    make("1.4.0", "1", "main", "not base64!", true);
+    T(!wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why));
+    T(r.js == 0 && r.player == 0);
+    BCryptDestroyKey(pair);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    // base64 lengths and padding
+    char *b = 0;
+    i32 n = 0;
+    T(wu_unb64("aGk=", 4, 10, &b, &n) && n == 2 && !strcmp(b, "hi"));
+    free(b);
+    T(wu_unb64("aGk", 3, 10, &b, &n) == false && !wu_unb64("aG=k", 4, 10, &b, &n) && !wu_unb64("aGVsbG8h", 8, 5, &b, &n));
+    T(wu_version_ok("10.0.3") && !wu_version_ok("1.0") && !wu_version_ok("1.0.0b") && !wu_version_ok("v1.0.0"));
+    // Per PC: the stage place stays, failed versions are remembered, installed.txt reads back
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-worker-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    i32 place = wu_stage_place();
+    T(place >= 0 && place < 100 && wu_stage_place() == place);
+    T(!wu_failed("1.4.0"));
+    wu_mark_failed("1.4.0");
+    wu_mark_failed("1.5.0");
+    T(wu_failed("1.4.0") && wu_failed("1.5.0") && !wu_failed("1.4"));
+    WorkerRelease inst = {};
+    str_set(inst.version, "1.6.0");
+    inst.formats[0] = 1;
+    inst.formats[1] = 2;
+    inst.format_count = 2;
+    inst.js = (char *)js;
+    inst.js_len = (i32)strlen(js);
+    inst.player = (char *)player;
+    inst.player_len = (i32)strlen(player);
+    R2Conf conf = {};
+    str_set(conf.account, "acct");
+    str_set(conf.bucket, "rekodr");
+    wu_write_installed(conf, inst);
+    char ver[32], line[300];
+    i32 fm[8], fn = 0;
+    T(wu_installed(ver, fm, &fn, line, sizeof line) && !strcmp(ver, "1.6.0") && fn == 2 && fm[1] == 2 &&
+      starts_with(line, "acct/rekodr\t") && strlen(line) == 12 + 64 + 1);
+    DeleteFileW(path_join(wu_dir(), L"failed.txt").s);
+    DeleteFileW(path_join(wu_dir(), L"installed.txt").s);
+    RemoveDirectoryW(wu_dir().s);
+    DeleteFileW(path_join(g_app.paths.local_dir, L"install.txt").s);
+    RemoveDirectoryW(g_app.paths.local_dir.s);
+    g_app.paths = keep;
+}
+
 int main()
 {
     InitializeSRWLock(&g_log_lock);
@@ -9094,6 +9213,7 @@ int main()
     test_ffmpeg_find_checked();
     test_telemetry();
     test_crash_reports();
+    test_worker_releases();
     test_art_pick();
     test_backup_plan();
     test_backup();

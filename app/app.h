@@ -302,6 +302,8 @@ struct Config {
                            // folder (gamedb_name_app)
     bool send_stats;     // a daily usage report to the service (telemetry.cpp); on unless the player says no
     bool send_crashes;   // after a crash or hang, the next start sends its report (diag.cpp, telemetry.cpp)
+    bool worker_reports; // a clip pages' Worker update that fails its checks is reported (workerupd.cpp); off
+    i32  clip_updates;   // CLIP_UPDATES_AUTO or CLIP_UPDATES_WITH_APP: how the clip pages' Worker is updated
     bool test_audio;     // a test copy (REKODR_HOME) records sound and video only with this on (off)
     bool auto_update;    // fetch and verify new versions (update.cpp); the top bar then offers the restart
     char sgdb_key[72];   // the player's own SteamGridDB key, for art the art service doesn't hand out; settings.txt only
