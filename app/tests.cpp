@@ -1893,6 +1893,22 @@ static void test_play_gap()
     g_app.timeline.idx = before;
 }
 
+// The GPU encoder falls back to the CPU after three failed runs in a row whose capture worked. A locked screen,
+// a capture that never got the screen or a run past a minute doesn't count, and a run that lasted clears the count.
+static void test_gpu_fallback()
+{
+    i32 n = 0;
+    T(!rec_gpu_failed(&n, true, true, 5000, false) && n == 1);
+    T(!rec_gpu_failed(&n, true, true, 5000, true) && n == 1);   // locked
+    T(!rec_gpu_failed(&n, true, false, 5000, false) && n == 1); // no frames: the capture's problem
+    T(!rec_gpu_failed(&n, false, true, 3000, false) && n == 1); // a settings restart
+    T(!rec_gpu_failed(&n, true, true, 8000, false) && n == 2);
+    T(rec_gpu_failed(&n, true, true, 8000, false) && n == 3);
+    n = 2;
+    T(!rec_gpu_failed(&n, false, true, 90000, false) && n == 0); // ran fine for a minute and a half
+    T(!rec_gpu_failed(&n, true, true, 120000, false) && n == 0); // failed after two minutes: not the encoder start
+}
+
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
 // apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch. Games
 // only, with no game in front, records nothing.
@@ -9390,6 +9406,7 @@ int main()
     test_log_queue();
     test_capture_failure_lines();
     test_play_gap();
+    test_gpu_fallback();
     test_keep_off();
     test_toast_clip();
     test_popup_place();
