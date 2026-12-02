@@ -9177,6 +9177,22 @@ static void test_save_names()
 
 // Clip page updates (workerupd.cpp): a release is read only when its fields are right and it is signed with the key
 // it names; what's installed and what failed are kept per PC.
+// A folder picked for Rekodr's things gets a Rekodr folder inside it, unless it is one
+static void test_app_folder()
+{
+    auto in = [](const wchar_t *picked, const wchar_t *want) {
+        Path p = {};
+        wcscpy_s(p.s, picked);
+        return !wcscmp(app_folder_in(p).s, want);
+    };
+    T(in(L"D:\\", L"D:\\Rekodr"));
+    T(in(L"D:\\Videos", L"D:\\Videos\\Rekodr"));
+    T(in(L"D:\\Videos\\", L"D:\\Videos\\Rekodr"));
+    T(in(L"D:\\rekodr", L"D:\\rekodr"));
+    T(in(L"E:\\Games\\Rekodr\\", L"E:\\Games\\Rekodr"));
+    T(in(L"\\\\nas\\clips", L"\\\\nas\\clips\\Rekodr"));
+}
+
 static void test_worker_releases()
 {
     // A key pair of the tests' own, signing as the maintainer's PC does
@@ -9318,6 +9334,7 @@ int main()
     test_telemetry();
     test_crash_reports();
     test_worker_releases();
+    test_app_folder();
     test_art_pick();
     test_backup_plan();
     test_backup();

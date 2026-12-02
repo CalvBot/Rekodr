@@ -413,7 +413,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     Path picked = {};
     kit_next_tip("Choose a folder");
     if (kit_icon_button(ICON_FOLDER, "##setupfolder", KIT_SECONDARY) && pick_folder(c.save_dir, &picked) &&
-        wcscmp(picked.s, c.save_dir.s)) {
+        (picked = app_folder_in(picked), wcscmp(picked.s, c.save_dir.s))) {
         c.save_dir = picked;
         changed = true;
     }
