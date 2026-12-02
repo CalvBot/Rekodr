@@ -3844,25 +3844,27 @@ struct R2WorkerPart {
 };
 
 // The Worker's settings for an upload: its main module, the bucket bound as BUCKET, the account and bucket names,
-// its day count (the Durable Object class DayCount) as COUNT, and with `keys` the bucket's S3 keys (c.access,
-// c.secret) as secrets; without, the secrets on it stay. With `migrate`, the upload makes DayCount's class
-// (R2_WORKER_TAG), which a Worker that has it mustn't get again. Returns the length, 0 if it didn't fit.
-static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool migrate, char *out, i32 cap)
+// with `count` its day count (the Durable Object class DayCount) as COUNT, and with `keys` the bucket's S3 keys
+// (c.access, c.secret) as secrets; without, the secrets on it stay. With `count` and `migrate`, the upload makes
+// DayCount's class (R2_WORKER_TAG), which a Worker that has it mustn't get again. Returns the length, 0 if it didn't
+// fit.
+static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool count, bool migrate, char *out, i32 cap)
 {
     i32 n = snprintf(out, cap,
                      "{\"main_module\":\"%s\",\"compatibility_date\":\"%s\",\"bindings\":["
                      "{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":\"%s\"},"
                      "{\"type\":\"plain_text\",\"name\":\"ACCOUNT\",\"text\":\"%s\"},"
-                     "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"%s\"},"
-                     "{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\",\"class_name\":\"DayCount\"}",
-                     main, R2_WORKER_DATE, c.bucket, c.account, c.bucket);
+                     "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"%s\"}%s",
+                     main, R2_WORKER_DATE, c.bucket, c.account, c.bucket,
+                     count ? ",{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\","
+                             "\"class_name\":\"DayCount\"}" : "");
     if (n > 0 && n < cap) {
         if (keys)
             n += snprintf(out + n, cap - n, ",{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"%s\"},"
                           "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"%s\"}]", c.access, c.secret);
         else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]");
     }
-    if (n > 0 && n < cap && migrate)
+    if (n > 0 && n < cap && count && migrate)
         n += snprintf(out + n, cap - n, ",\"migrations\":{\"new_tag\":\"%s\",\"new_sqlite_classes\":[\"DayCount\"]}",
                       R2_WORKER_TAG);
     if (n > 0 && n < cap) n += snprintf(out + n, cap - n, "}");
@@ -3902,8 +3904,65 @@ static i32 r2_worker_migrate(const R2Conf &c, const char *token)
 }
 
 // Uploads `parts` (the first is the main module) as the Worker. Returns the HTTP status; `resp` holds the answer.
+// Whether the account's subscriptions (/subscriptions) include a paid Workers plan: a rate plan named "workers..."
+// that isn't a free one.
+static bool r2_parse_workers_paid(const char *resp)
+{
+    i64 len = (i64)strlen(resp);
+    char path[64], id[96];
+    for (i32 i = 0; i < 1000; i++) {
+        snprintf(path, sizeof path, "result[%d].rate_plan.id", i);
+        if (!json_path(resp, len, path, id, sizeof id)) break;
+        if (!strncmp(id, "workers", 7) && !strstr(id, "free")) return true;
+    }
+    return false;
+}
+
+// The account's Workers plan from its subscriptions: 1 Workers Paid (r2_parse_workers_paid), 0 the free plan, -1
+// they couldn't be read.
+static i32 r2_workers_plan(const R2Conf &c, const char *token)
+{
+    i32 cap = 1 << 18;
+    char *resp = (char *)malloc((size_t)cap), path[160], msg[200] = "";
+    if (!resp) return -1;
+    snprintf(path, sizeof path, "/accounts/%s/subscriptions", c.account);
+    u32 s = r2_cf("GET", path, token, 0, resp, cap);
+    i32 out = r2_ok(s) ? (r2_parse_workers_paid(resp) ? 1 : 0) : -1;
+    if (out < 0) {
+        if (s) r2_cf_error(resp, msg, sizeof msg);
+        log_line("r2: couldn't read the account's subscriptions (%u): %s", s, msg);
+    }
+    free(resp);
+    return out;
+}
+
+// <config_dir>\count.txt: "<account>/<bucket>\t1\n" when the Worker deployed there has its day count, "...\t0\n"
+// when it went up without.
+static void r2_count_line(const R2Conf &c, bool count, char *out, i32 cap)
+{
+    snprintf(out, cap, "%s/%s\t%d\n", c.account, c.bucket, count ? 1 : 0);
+}
+static void r2_count_mark(const R2Conf &c, bool count)
+{
+    char line[160];
+    r2_count_line(c, count, line, sizeof line);
+    if (!write_whole_file(path_join(g_app.paths.config_dir, L"count.txt").s, line))
+        log_line("r2: couldn't write count.txt");
+}
+
+// Whether the Worker deployed to `c`'s bucket has its day count: 1 yes, 0 no, -1 not noted.
+static i32 r2_count_deployed(const R2Conf &c)
+{
+    char line[160];
+    Path file = path_join(g_app.paths.config_dir, L"count.txt");
+    r2_count_line(c, true, line, sizeof line);
+    if (r2_file_holds(file, line)) return 1;
+    r2_count_line(c, false, line, sizeof line);
+    return r2_file_holds(file, line) ? 0 : -1;
+}
+
 static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys,
-                         bool migrate, char *resp, i32 cap)
+                         bool count, bool migrate, char *resp, i32 cap)
 {
     resp[0] = 0;
     if (n < 1) return 0;
@@ -3913,7 +3972,7 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
     if (!body) return 0;
     char boundary[40] = "rekodr-", meta[1024], path[160], hdrs[2300];
     r2_random(boundary + 7, 24);
-    if (!r2_worker_meta(c, parts[0].name, keys, migrate, meta, sizeof meta)) {
+    if (!r2_worker_meta(c, parts[0].name, keys, count, migrate, meta, sizeof meta)) {
         free(body);
         return 0;
     }
@@ -3941,19 +4000,27 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
 // Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with the bucket's token
 // (r2_token_get) and the settings in `c` (r2_conf). With `keys`, the bucket's S3 keys go to it as secrets; without,
 // the ones it has stay. The code can be any build of clips/worker.js: the app's own (r2_worker_bundled) or another;
-// it must export DayCount. The upload makes DayCount's class when the Worker doesn't have it (r2_worker_migrate);
-// when the account's Worker list couldn't be read, the other guess is tried after a refusal. False with `why` when
-// Cloudflare didn't take it. Blocking: any thread but the UI's; it takes no lock.
+// it must export DayCount. The day count is bound only on Workers' free plan (r2_workers_plan): there, going past its
+// free requests costs nothing, where on Workers Paid each count would be a billed request; a plan that can't be read
+// counts as paid. The upload makes DayCount's class when the Worker doesn't have it (r2_worker_migrate); when the
+// account's Worker list couldn't be read, the other guess is tried after a refusal. Which way it went is noted
+// (r2_count_deployed). False with `why` when Cloudflare didn't take it. Blocking: any thread but the UI's; it takes
+// no lock.
 static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
                              i32 why_cap)
 {
     static thread_local char resp[16384];
-    i32 migrate = r2_worker_migrate(c, token);
-    u32 s = r2_worker_put(c, token, parts, n, keys, migrate != 0, resp, sizeof resp);
+    bool count = r2_workers_plan(c, token) == 0;
+    i32 migrate = count ? r2_worker_migrate(c, token) : 0;
+    u32 s = r2_worker_put(c, token, parts, n, keys, count, migrate != 0, resp, sizeof resp);
     if (migrate < 0 && s >= 400 && s < 500 && s != 401 && s != 403)
-        s = r2_worker_put(c, token, parts, n, keys, false, resp, sizeof resp);
+        s = r2_worker_put(c, token, parts, n, keys, count, false, resp, sizeof resp);
     why[0] = 0;
-    if (r2_ok(s)) return true;
+    if (r2_ok(s)) {
+        r2_count_mark(c, count);
+        if (!count) log_line("r2: the Worker went up without its day count: the account isn't on Workers' free plan");
+        return true;
+    }
     char msg[200] = "";
     if (s) r2_cf_error(resp, msg, sizeof msg);
     if (!s) snprintf(why, why_cap, "Couldn't reach Cloudflare");
@@ -4448,22 +4515,6 @@ static void r2_run_signin(const R2Task &t)
     SecureZeroMemory(&o, sizeof o);
 }
 
-// The bucket's storage and requests this month, from Cloudflare's analytics, read with the bucket's token (made at
-// sign-in), which lasts where the sign-in may not; and the account's name when it isn't known yet.
-// Whether the account's subscriptions (/subscriptions) include a paid Workers plan: a rate plan named "workers..."
-// that isn't a free one.
-static bool r2_parse_workers_paid(const char *resp)
-{
-    i64 len = (i64)strlen(resp);
-    char path[64], id[96];
-    for (i32 i = 0; i < 1000; i++) {
-        snprintf(path, sizeof path, "result[%d].rate_plan.id", i);
-        if (!json_path(resp, len, path, id, sizeof id)) break;
-        if (!strncmp(id, "workers", 7) && !strstr(id, "free")) return true;
-    }
-    return false;
-}
-
 // Turns the Worker's address off while every Worker of the account together has made R2_PAGES_PAUSE requests this
 // UTC day (`requests`, -1 not known), and on again once a new day's count is below it. Cloudflare is asked only when
 // that differs from what was last set, and once after the start or a setup.
@@ -4495,6 +4546,28 @@ static void r2_pages_guard(const R2Task &t, i64 requests, i64 ours)
     r2_post(R2_EV_USAGE, 0);
 }
 
+static bool worker_release_installed();                                                    // workerupd.cpp
+static bool worker_release_redeploy(const R2Conf &c, const char *token, char *why, i32 cap); // workerupd.cpp
+
+// Deploys the code running on the Worker again, so its day count follows the account's plan (r2_worker_deploy
+// decides): the installed release (worker_release_installed) or the app's own.
+static void r2_worker_recount(const R2Conf &c)
+{
+    static char token[1024];
+    char why[300] = APP_NAME " has no key for the bucket";
+    R2WorkerPart parts[2];
+    bool ok = false;
+    if (r2_token_get(token, sizeof token)) {
+        if (worker_release_installed()) ok = worker_release_redeploy(c, token, why, sizeof why);
+        else if (r2_worker_bundled(parts)) ok = r2_worker_deploy(c, token, parts, 2, false, why, sizeof why);
+    }
+    SecureZeroMemory(token, sizeof token);
+    if (ok) log_line("r2: the clip pages' Worker deployed again for the account's plan");
+    else log_line("r2: couldn't deploy the clip pages' Worker again for the account's plan: %s", why);
+}
+
+// The bucket's storage and requests this month, from Cloudflare's analytics, read with the bucket's token (made at
+// sign-in), which lasts where the sign-in may not; and the account's name when it isn't known yet.
 static void r2_run_usage(const R2Task &t)
 {
     if (!t.token[0]) return;
@@ -4597,24 +4670,18 @@ static void r2_run_usage(const R2Task &t)
             if (bs) r2_cf_error(resp, msg, sizeof msg);
             log_line("r2: couldn't read the account's billing (%u): %s", bs, msg);
         }
-        // With it, whether the account has Workers Paid, for Options' warning
-        snprintf(path, sizeof path, "/accounts/%s/subscriptions", t.conf.account);
-        u32 ps = r2_cf("GET", path, t.token, 0, resp, sizeof resp);
-        if (r2_ok(ps)) {
-            bool paid = r2_parse_workers_paid(resp);
-            AcquireSRWLockExclusive(&g_r2.lock);
-            if (paid != g_r2.workers_paid)
-                log_line("r2: the account %s Workers Paid: Workers' requests past its allowance are %s", paid ? "has" :
-                         "doesn't have", paid ? "billed" : "refused");
-            g_r2.workers_paid = paid;
-            g_r2.gen++;
-            ReleaseSRWLockExclusive(&g_r2.lock);
-            r2_post(R2_EV_USAGE, 0);
-        } else {
-            char msg[200] = "";
-            if (ps) r2_cf_error(resp, msg, sizeof msg);
-            log_line("r2: couldn't read the account's subscriptions (%u): %s", ps, msg);
-        }
+        // With it, the account's Workers plan (r2_workers_plan), for Options' warning and the Worker's day count: a
+        // Worker deployed with a count that doesn't follow the plan is deployed again now
+        i32 plan = r2_workers_plan(t.conf, t.token);
+        AcquireSRWLockExclusive(&g_r2.lock);
+        if (plan >= 0 && (plan == 1) != g_r2.workers_paid)
+            log_line("r2: the account %s Workers Paid: Workers' requests past its allowance are %s", plan ? "has" :
+                     "doesn't have", plan ? "billed" : "refused");
+        if (plan >= 0) g_r2.workers_paid = plan == 1;
+        g_r2.gen++;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        r2_post(R2_EV_USAGE, 0);
+        if (r2_count_deployed(t.conf) != (plan == 0 ? 1 : 0)) r2_worker_recount(t.conf);
     }
 
     // The account's name, asked once a run, with the sign-in when there is one: a bucket's own token may not be
@@ -4763,8 +4830,6 @@ static bool r2_pages_stamp(char out[65])
     if (ok) r2_hex(h, 32, out);
     return ok;
 }
-
-static bool worker_release_installed(); // workerupd.cpp
 
 // At start: the Worker made this copy's when the code deployed there is another (r2_worker_mark) and no release
 // from the feed stands in its place (worker_release_installed), keeping its secrets; and when the pages' data is
