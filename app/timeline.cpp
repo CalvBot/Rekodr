@@ -1086,12 +1086,22 @@ static i32 tl_piece_build(PlayPiece &pc, i64 at, i64 len, i64 end)
     return 1;
 }
 
-// Where Play asked at `at` starts: at the live edge, 30 s back; never before the oldest footage.
+// True when there's video at `at` or within a short gap after it (a capture restart). Play never jumps across a
+// longer stretch without video, such as audio recorded while video capture failed.
+static const i64 TL_PLAY_GAP = 30 * TL_SEC;
+static bool tl_video_near(i64 at)
+{
+    const BufferIdx &b = *g_app.timeline.idx;
+    i32 first = tl_seg_after(b, at);
+    return first < b.seg_count && b.segs[first].start_us - at <= TL_PLAY_GAP;
+}
+
+// Where Play asked at `at` starts: at the live edge, 30 s back; just before the oldest footage, at it.
 static i64 tl_play_from(i64 at)
 {
     const BufferIdx &b = *g_app.timeline.idx;
     if (at >= b.newest_us - TL_SEC) at = b.newest_us - 30 * TL_SEC;
-    return at < b.oldest_us ? b.oldest_us : at;
+    return at < b.oldest_us && b.oldest_us - at <= TL_PLAY_GAP ? b.oldest_us : at;
 }
 
 // Where Play from `at` stops: the selection's end when `at` is in it, else wherever the footage ends.
@@ -1166,7 +1176,7 @@ static void tl_play_open()
     player_open(&tl.player, tl.play.path, pos > 0 ? pos : 0, true);
     tl.playhead_us = tl.play_set_us = tl.play.at;
     tl_piece_drop(tl.next);
-    if (tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC)
+    if (tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC && tl_video_near(tl.play.to))
         tl_piece_build(tl.next, tl.play.to, TL_PLAY_CHUNK, tl.play_end);
 }
 
@@ -1181,6 +1191,10 @@ static void tl_play_render(i64 at)
     tl.play_asked = GetTickCount64();
     if (!b.seg_count) return;
     at = tl_play_from(at);
+    if (!tl_video_near(at)) {
+        str_set(tl.play_error, "No video was recorded here");
+        return;
+    }
     tl.play_end = tl_play_end(at);
     i32 r = tl_piece_build(tl.play, at, TL_PLAY_FIRST, tl.play_end);
     if (r == 0) str_set(tl.play_error, "Couldn't start the preview");
@@ -1266,6 +1280,7 @@ static void tl_play_update()
         // Not at the live edge, which moves on.
         u64 ms = GetTickCount64();
         if (tl.playhead_us != tl.rest_us) {
+            tl.play_error[0] = 0; // it was about the spot the playhead left
             tl_piece_drop(tl.rest);
             tl.rest_us = tl.playhead_us;
             tl.rest_since = ms;
@@ -1277,8 +1292,10 @@ static void tl_play_update()
             const BufferIdx &b = *tl.idx;
             if (b.seg_count && tl.playhead_us && tl.playhead_us < b.newest_us - TL_SEC) {
                 i64 at = tl_play_from(tl.playhead_us);
-                tl_status_drop();
-                tl_piece_build(tl.rest, at, TL_PLAY_FIRST, tl_play_end(at));
+                if (tl_video_near(at)) {
+                    tl_status_drop();
+                    tl_piece_build(tl.rest, at, TL_PLAY_FIRST, tl_play_end(at));
+                }
             }
         }
         return;

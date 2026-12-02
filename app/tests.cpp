@@ -1869,6 +1869,30 @@ static void test_capture_failure_lines()
     DeleteFileW(ff);
 }
 
+// Play skips a short gap without video (a capture restart) but not a long one, such as audio recorded while the
+// video capture failed: there it says no video was recorded instead of jumping to footage hours later.
+static void test_play_gap()
+{
+    static BufferIdx b;
+    b = {};
+    VideoSeg segs[3] = {};
+    i64 t0 = 1000 * TL_SEC;
+    segs[0].start_us = t0, segs[0].end_us = t0 + 2 * TL_SEC;
+    segs[1].start_us = t0 + 12 * TL_SEC, segs[1].end_us = t0 + 14 * TL_SEC; // after a 10 s restart
+    segs[2].start_us = t0 + 3600 * TL_SEC, segs[2].end_us = t0 + 3602 * TL_SEC; // an hour later
+    b.segs = segs, b.seg_count = 3;
+    b.oldest_us = segs[0].start_us, b.newest_us = segs[2].end_us;
+    BufferIdx *before = g_app.timeline.idx;
+    g_app.timeline.idx = &b;
+    T(tl_video_near(t0 + TL_SEC));
+    T(tl_video_near(t0 + 5 * TL_SEC));
+    T(!tl_video_near(t0 + 100 * TL_SEC));
+    T(tl_video_near(t0 + 3590 * TL_SEC));
+    T(tl_play_from(t0 - 10 * TL_SEC) == t0);
+    T(tl_play_from(t0 - 7200 * TL_SEC) == t0 - 7200 * TL_SEC && !tl_video_near(t0 - 7200 * TL_SEC));
+    g_app.timeline.idx = before;
+}
+
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
 // apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch. Games
 // only, with no game in front, records nothing.
@@ -9365,6 +9389,7 @@ int main()
     test_audio_fail_once();
     test_log_queue();
     test_capture_failure_lines();
+    test_play_gap();
     test_keep_off();
     test_toast_clip();
     test_popup_place();
