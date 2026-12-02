@@ -4399,6 +4399,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w)
 static void options_sharing()
 {
     Config &c = g_app.config;
+    f32 fw = dp(360);
     {
         ImVec2 top = ImGui::GetCursorScreenPos();
         f32 full = ImGui::GetContentRegionAvail().x, sz = g_font_small->FontSize + dp(4);
@@ -4519,6 +4520,19 @@ static void options_sharing()
     }
     opt_row_end();
     if (advanced) opt_read_cap_row();
+    // How the clip pages' Worker is updated (workerupd.cpp); it needs the service
+    {
+        static const char *const items[] = {"Automatic", "Only with app updates"};
+        static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",
+                                            "Only fixes you pick in between"};
+        ImGui::BeginDisabled(!c.art_service.s[0]);
+        if (opt_row_combo("Clip page updates", "Your clip pages' code, signed by " APP_NAME, "##clipupdates", items, notes,
+                          COUNT(items), &c.clip_updates, fw)) {
+            log_line("options: clip page updates %s", c.clip_updates ? "with app updates" : "automatic");
+            options_apply(0);
+        }
+        ImGui::EndDisabled();
+    }
     opt_card_end();
 
     // A link's card in Discord: how it looks
@@ -6080,6 +6094,11 @@ static void options_general()
     if (opt_row_toggle("Send crash reports", "After a crash or freeze, the next start sends where it stopped and the log's last lines, without your folder names, window titles or links",
                        "##crashes", &c.send_crashes)) {
         log_line("options: crash reports %s", c.send_crashes ? "on" : "off");
+        options_apply(0);
+    }
+    if (opt_row_toggle("Report clip page update failures", "When an update to your clip pages fails its checks and is undone: its version, the version put back, " APP_NAME "'s version, which check failed and its HTTP status. No links or clips",
+                       "##workerreports", &c.worker_reports)) {
+        log_line("options: clip page update reports %s", c.worker_reports ? "on" : "off");
         options_apply(0);
     }
     ImGui::EndDisabled();

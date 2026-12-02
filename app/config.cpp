@@ -922,6 +922,8 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "steam_type_check")) boolean(&c->steam_type_check);
     else if (!strcmp(key, "send_stats")) boolean(&c->send_stats);
     else if (!strcmp(key, "send_crashes")) boolean(&c->send_crashes);
+    else if (!strcmp(key, "worker_reports")) boolean(&c->worker_reports);
+    else if (!strcmp(key, "clip_updates")) c->clip_updates = !strcmp(value, "app") ? 1 : 0;
     else if (!strcmp(key, "test_audio")) boolean(&c->test_audio);
     else if (!strcmp(key, "auto_update")) boolean(&c->auto_update);
     else if (!strcmp(key, "tooltips")) boolean(&c->tooltips);
@@ -1202,6 +1204,8 @@ static bool config_save(const Config &c, const Paths &paths)
     boolean("steam_type_check", c.steam_type_check);
     boolean("send_stats", c.send_stats);
     boolean("send_crashes", c.send_crashes);
+    boolean("worker_reports", c.worker_reports);
+    fprintf(f, "clip_updates = %s\n", c.clip_updates == 1 ? "app" : "auto");
     if (c.test_audio) boolean("test_audio", c.test_audio);
     boolean("auto_update", c.auto_update);
     boolean("tooltips", c.tooltips);

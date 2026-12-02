@@ -4623,15 +4623,19 @@ static bool r2_pages_stamp(char out[65])
     return ok;
 }
 
-// At start: the Worker made this copy's when the code deployed there is another (r2_worker_mark), keeping its
-// secrets; and when the pages' data is made another way than it was last written (r2_pages_stamp, kept in
+static bool worker_release_installed(); // workerupd.cpp
+
+// At start: the Worker made this copy's when the code deployed there is another (r2_worker_mark) and no release
+// from the feed stands in its place (worker_release_installed), keeping its secrets; and when the pages' data is
+// made another way than it was last written (r2_pages_stamp, kept in
 // <config_dir>\pages.txt beside the bucket's name), every page's data written again, once.
 static void r2_run_worker(const R2Task &t)
 {
     R2WorkerPart parts[2];
     char line[256];
     Path wfile = path_join(g_app.paths.config_dir, L"worker.txt");
-    if (r2_worker_bundled(parts) && r2_worker_line(t.conf, parts, 2, line, sizeof line) && !r2_file_holds(wfile, line)) {
+    if (!worker_release_installed() && r2_worker_bundled(parts) &&
+        r2_worker_line(t.conf, parts, 2, line, sizeof line) && !r2_file_holds(wfile, line)) {
         static char token[256];
         char why[300] = APP_NAME " has no key for the bucket";
         if (r2_token_get(token, sizeof token) && r2_worker_deploy(t.conf, token, parts, 2, false, why, sizeof why)) {

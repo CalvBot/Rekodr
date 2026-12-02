@@ -618,6 +618,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     ffget_start(); // no ffmpeg found: fetch the pinned build
     if (g_app.config.auto_update) update_start();
     gamedb_start(g_app.config.game_lookup);
+    workerupd_start();
     pipe_start();
     automarks_apply();
     achievements_apply();
@@ -670,6 +671,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     achievements_stop();
     webcam_stop();
     sessions_stop();
+    workerupd_stop();
     gamedb_stop();
     r2_stop();
     ffget_stop();

@@ -1973,6 +1973,10 @@ static const char UI_SUPPORT_URL[] = "https://ko-fi.com/calvbot";
 static bool update_status(char *ver, i32 cap); // update.cpp
 static bool update_apply(bool start_new);       // update.cpp
 static const char *update_error();              // update.cpp
+static bool workerupd_note(char *out, i32 cap);  // workerupd.cpp
+static void workerupd_note_seen();               // workerupd.cpp
+static bool workerupd_fix_waiting();             // workerupd.cpp
+static void workerupd_install_fix();             // workerupd.cpp
 
 // A save or share running, or a game in front: no time to offer a restart. The game check runs once a second.
 static bool update_busy()
@@ -2126,6 +2130,30 @@ static void top_bar(f32 h)
         bool hot = ImGui::IsItemHovered();
         dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + cw, cy + ch), col32(COL_WHITE, hot ? 0.14f : 0.08f), ch / 2);
         dl->AddText(ImVec2(cx + kit_px(12), floorf(cy + (ch - ls.y) / 2)), col32(hot ? COL_TEXT : COL_DIM), label);
+    }
+
+    // The clip pages (workerupd.cpp): a fix waiting for Update, whose click installs it, or after an install its
+    // note, until clicked away
+    {
+        char label[240], note[200];
+        bool fix = workerupd_fix_waiting();
+        if (fix) snprintf(label, sizeof label, ICON_WARNING "  A fix for your clip pages is available  |  Update");
+        else if (workerupd_note(note, sizeof note)) snprintf(label, sizeof label, "%s", note);
+        else label[0] = 0;
+        if (label[0]) {
+            ImVec2 ls = ImGui::CalcTextSize(label);
+            f32 cw = ls.x + kit_px(24), cx = chip_r - cw;
+            chip_r = cx - kit_px(8);
+            ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+            if (ImGui::InvisibleButton("##clippages", ImVec2(cw, ch))) {
+                dev_click("top bar", fix ? "clip page fix chip" : "clip page note chip");
+                if (fix) workerupd_install_fix();
+                else workerupd_note_seen();
+            }
+            bool hot = ImGui::IsItemHovered();
+            dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + cw, cy + ch), col32(COL_WHITE, hot ? 0.14f : 0.08f), ch / 2);
+            dl->AddText(ImVec2(cx + kit_px(12), floorf(cy + (ch - ls.y) / 2)), col32(hot ? COL_TEXT : COL_DIM), label);
+        }
     }
 
     // After an update, until opened: a quiet chip with what this version brought. Left of
