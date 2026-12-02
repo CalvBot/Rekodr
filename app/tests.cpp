@@ -1811,6 +1811,64 @@ static void test_log_queue()
     DeleteFileW(path);
 }
 
+// A capture ffmpeg that fails: the line that says why (before "Conversion failed!") is kept, the run is marked
+// failed, and its last lines reach the native log once per kind of failure, the addresses ffmpeg prints aside.
+static void test_capture_failure_lines()
+{
+    wchar_t temp[MAX_PATH], path[MAX_PATH], ff[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(path, MAX_PATH, L"%srekodr-tests-capfail-%lu.log", temp, GetCurrentProcessId());
+    swprintf(ff, MAX_PATH, L"%srekodr-tests-capfail-ff-%lu.log", temp, GetCurrentProcessId());
+    DeleteFileW(path);
+    DeleteFileW(ff);
+    auto run = [&](const char *addr, const char *err) {
+        HANDLE r, w;
+        CreatePipe(&r, &w, 0, 1 << 16);
+        char text[1024];
+        i32 n = snprintf(text, sizeof text,
+                         "Press [q] to stop, [?] for help\r\nframe=12\nprogress=continue\n"
+                         "[segment @ %s] Opening 'v_00000.mkv' for writing\n  Metadata:\n"
+                         "[h264_amf @ %s] %s\n[vost#0:0/h264_amf @ %s] Error submitting a frame\nConversion failed!\n",
+                         addr, addr, err, addr);
+        DWORD put;
+        WriteFile(w, text, (DWORD)n, &put, 0);
+        CloseHandle(w);
+        StderrReader *sr = new StderrReader();
+        sr->pipe = r;
+        wcscpy_s(sr->log.s, ff);
+        stderr_thread(sr);
+        CloseHandle(r);
+        return sr;
+    };
+    wcscpy_s(g_log_path, path);
+    u64 logged = 0;
+    StderrReader *a = run("000001a2b3c4d5e0", "Encode failed: AMF_INPUT_FULL");
+    T(a->failed && !strcmp(rec_why(*a), "[vost#0:0/h264_amf @ 000001a2b3c4d5e0] Error submitting a frame"));
+    T(a->frames == 12 && a->segment_tick && a->recent_n == 4); // no progress, Opening or indented lines kept
+    rec_log_recent(*a, &logged);
+    StderrReader *b = run("00000277ffee1230", "Encode failed: AMF_INPUT_FULL"); // the same failure, elsewhere in memory
+    rec_log_recent(*b, &logged);
+    StderrReader *c = run("000001a2b3c4d5e0", "Unsupported pixel format");
+    rec_log_recent(*c, &logged);
+    log_flush();
+    g_log_path[0] = 0;
+    i32 heads = 0, amf = 0, fmt = 0;
+    FILE *f = _wfopen(path, L"rb");
+    char line[512];
+    while (f && fgets(line, sizeof line, f)) {
+        heads += strstr(line, "] ffmpeg's last lines:") != 0;
+        amf += strstr(line, "]   [h264_amf @ ") && strstr(line, "AMF_INPUT_FULL");
+        fmt += strstr(line, "Unsupported pixel format") != 0;
+    }
+    if (f) fclose(f);
+    T(heads == 2 && amf == 1 && fmt == 1);
+    delete a;
+    delete b;
+    delete c;
+    DeleteFileW(path);
+    DeleteFileW(ff);
+}
+
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
 // apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch. Games
 // only, with no game in front, records nothing.
@@ -9289,6 +9347,7 @@ int main()
     test_sessions_other_game();
     test_audio_fail_once();
     test_log_queue();
+    test_capture_failure_lines();
     test_keep_off();
     test_toast_clip();
     test_popup_place();

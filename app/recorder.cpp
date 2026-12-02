@@ -587,12 +587,17 @@ static DWORD WINAPI detect_thread(void *)
 // The capture ffmpeg
 
 // Reads ffmpeg's stderr for one run: saves the anchor, writes the rest (minus per-segment chatter) to
-// ffmpeg-video.log and keeps the last line for the error message.
+// ffmpeg-video.log, and keeps the newest lines for the native log when the run fails.
+enum { REC_RECENT = 8 };
 struct StderrReader {
     HANDLE pipe;
     Path   run_dir;
     Path   log;
     char   last[512];
+    char   why[512];              // the line before "Conversion failed!": what actually went wrong
+    char   recent[REC_RECENT][320]; // the newest lines, a ring: recent[(recent_n - 1) % REC_RECENT] is the newest
+    i32    recent_n;
+    volatile LONG failed;         // ffmpeg said "Conversion failed!": it can hang on after that instead of exiting
     volatile i64 segment_tick; // GetTickCount64 when ffmpeg last opened a segment (the stall watchdog reads it)
     volatile i64 frames, dups; // -progress totals: frames written, and how many of them were repeats
     volatile i64 drops;        // -progress drop_frames: frames ffmpeg dropped
@@ -613,7 +618,9 @@ static StderrReader g_reader;
 static DWORD WINAPI stderr_thread(void *arg)
 {
     StderrReader *r = (StderrReader *)arg;
-    r->last[0] = 0;
+    r->last[0] = r->why[0] = 0;
+    r->recent_n = 0;
+    r->failed = 0;
     FILE *log = _wfopen(r->log.s, L"ab");
     char line[2048];
     while (pipe_read_line(r->pipe, line, sizeof line)) {
@@ -650,10 +657,52 @@ static DWORD WINAPI stderr_thread(void *arg)
         }
         if (starts_with(line, "  ")) continue;
         if (log) fprintf(log, "%s\n", line);
+        if (!strcmp(line, "Conversion failed!")) {
+            if (!r->why[0]) str_set(r->why, r->last);
+            InterlockedExchange(&r->failed, 1);
+        }
         str_set(r->last, line);
+        str_set(r->recent[r->recent_n % REC_RECENT], line);
+        r->recent_n++;
     }
     if (log) fclose(log);
     return 0;
+}
+
+// What made the run fail, in one line: the error ffmpeg gave before "Conversion failed!", else its last line.
+static const char *rec_why(const StderrReader &r) { return r.why[0] ? r.why : r.last; }
+
+// Writes the run's last lines from ffmpeg to the native log, so a failure can be read there without ffmpeg-video.log.
+// Once per kind of failure: a capture failing the same way every few seconds logs its lines once. Call it after the
+// reader thread ended.
+static void rec_log_recent(const StderrReader &r, u64 *logged)
+{
+    // The same failure, told apart from another: its lines without the addresses ffmpeg prints ("[h264_amf @ 0000...]")
+    u64 h = 1469598103934665603ull;
+    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
+    for (i32 i = from; i < r.recent_n; i++) {
+        bool addr = false;
+        for (const char *c = r.recent[i % REC_RECENT]; *c; c++) {
+            if (c[0] == '@' && c[1] == ' ') addr = true;
+            else if (*c == ']') addr = false;
+            if (!addr) h = (h ^ (u8)*c) * 1099511628211ull;
+        }
+    }
+    if (!r.recent_n || h == *logged) return;
+    *logged = h;
+    log_line("ffmpeg's last lines:");
+    for (i32 i = from; i < r.recent_n; i++) log_line("  %s", r.recent[i % REC_RECENT]);
+}
+
+// Whether the screen is locked (or another desktop, such as a UAC prompt's, has the input): no capture works then.
+static bool screen_locked()
+{
+    HDESK d = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!d) return true;
+    wchar_t name[64] = L"";
+    GetUserObjectInformationW(d, UOI_NAME, name, sizeof name, 0);
+    CloseDesktop(d);
+    return _wcsicmp(name, L"Default") != 0;
 }
 
 // Asks ffmpeg to finish the current segment and exit; kills it if it doesn't within 5 s.
@@ -813,6 +862,7 @@ static DWORD WINAPI recorder_thread(void *)
     // fails to start twice running too (some GPUs and VMs refuse it), which goes back to Graphics Capture.
     i32 wgc_fails = 0;
     i32 dxgi_fails = 0;
+    u64 logged_fail = 0; // the last failure whose ffmpeg lines were logged (rec_log_recent)
     i32 last_capture = -1;
     u64 last_frozen = 0;
     auto use_wgc = [&](const RecSettings &rs) {
@@ -969,6 +1019,13 @@ static DWORD WINAPI recorder_thread(void *)
                 capture_stop(&p, nudge);
                 break;
             }
+            // ffmpeg gave up ("Conversion failed!") but can hang on instead of exiting: stopped now, handled like
+            // ffmpeg stopping by itself
+            if (g_reader.failed) {
+                capture_stop(&p, nudge, true);
+                code = 2;
+                break;
+            }
             // ffmpeg can hit an encoder or capture error and stay running without writing anything ("Generic
             // error in an external library"). No new segment for 15 s (they come every 2 s) means it's stuck.
             i64 last_seg = g_reader.segment_tick;
@@ -999,7 +1056,7 @@ static DWORD WINAPI recorder_thread(void *)
                 renewed = true;
                 break;
             } else if (quiet > 15000) {
-                if (announced) log_line("video capture stalled: no new segment for 15 s (%s); restarting it", g_reader.last);
+                if (announced) log_line("video capture stalled: no new segment for 15 s (%s); restarting it", rec_why(g_reader));
                 capture_stop(&p, nudge, !announced);
                 code = 2; // handled like ffmpeg stopping by itself: retry with backoff
                 break;
@@ -1075,6 +1132,7 @@ static DWORD WINAPI recorder_thread(void *)
         WaitForSingleObject(reader, INFINITE); // the pipe ends with ffmpeg
         CloseHandle(reader);
         proc_close(&p);
+        if (code >= 0) rec_log_recent(g_reader, &logged_fail);
         AcquireSRWLockExclusive(&g_rec.lock);
         g_rec.run[0] = 0;
         ReleaseSRWLockExclusive(&g_rec.lock);
@@ -1082,12 +1140,12 @@ static DWORD WINAPI recorder_thread(void *)
         if (strained) rec_post(REC_STRAIN, 0, "");
         if (s.hwnd && code >= 0 && (!announced || frozen)) {
             bad_hwnd = s.hwnd;
-            log_line("that game's window couldn't be recorded (%s): recording the monitor", frozen ? "no new frames" : g_reader.last);
+            log_line("that game's window couldn't be recorded (%s): recording the monitor", frozen ? "no new frames" : rec_why(g_reader));
         } else if (wgc && s.capture == CAPTURE_AUTO && !announced && !frozen && code >= 0) {
             // Didn't get going: an ffmpeg without gfxcapture, or a Windows without Graphics Capture.
             if (++wgc_fails == 2) {
                 dxgi_fails = 0;
-                log_line("Windows Graphics Capture didn't start twice (%s): using Desktop Duplication", g_reader.last);
+                log_line("Windows Graphics Capture didn't start twice (%s): using Desktop Duplication", rec_why(g_reader));
             }
         } else if (wgc && announced && !frozen) {
             wgc_fails = 0;
@@ -1095,7 +1153,7 @@ static DWORD WINAPI recorder_thread(void *)
             if (++dxgi_fails == 2) {
                 wgc_fails = 0;
                 last_frozen = 0;
-                log_line("Desktop Duplication didn't start twice (%s): back to Windows Graphics Capture", g_reader.last);
+                log_line("Desktop Duplication didn't start twice (%s): back to Windows Graphics Capture", rec_why(g_reader));
             }
         } else if (!wgc && announced) {
             dxgi_fails = 0;
@@ -1108,8 +1166,8 @@ static DWORD WINAPI recorder_thread(void *)
             // it keeps failing straight away.
             if (lived > 10000 && announced) backoff = 2000;
             char msg[700];
-            snprintf(msg, sizeof msg, "video capture stopped (exit code %d): %s (retrying, normal while locked)", code,
-                     g_reader.last);
+            snprintf(msg, sizeof msg, "video capture stopped (exit code %d): %s; retrying%s", code, rec_why(g_reader),
+                     screen_locked() ? " (the screen is locked)" : "");
             fail(msg);
             rec_sleep(backoff, true);
             backoff = backoff * 2 > 8000 ? 8000 : backoff * 2;
