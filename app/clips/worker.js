@@ -7,8 +7,10 @@
 // (/<id>/clip.mp4, social.mp4, thumb.jpg) answer with a redirect to a signed link to rekodr/<id>/ in the bucket, so
 // a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. Nothing
 // else in the bucket is reachable. The links are signed with the bucket's S3 keys (S3_ID and S3_SECRET, secrets the
-// app sets, with ACCOUNT and BUCKET_NAME). /_check names this code: its version and the formats it reads. Nothing is
-// logged or stored here.
+// app sets, with ACCOUNT and BUCKET_NAME). /_check names this code: its version and the formats it reads.
+// Each request but /_check is counted for its UTC day in a Durable Object (DayCount, bound as COUNT); past DAY_CAP in
+// a day, the Worker answers them with a short "resting" reply until the next UTC day and doesn't read the bucket.
+// Nothing else is logged or stored here.
 
 import PLAYER from './player.txt';
 
@@ -23,6 +25,10 @@ const CARD_MAX = 3000;              // Discord's limit on a card's JSON
 const ACCENT_DEFAULT = 0x00897b;
 const LOGO_EMOJI = '<:rekodr:1575548227070201897>';
 const HOME_URL = 'https://github.com/CalvBot/Rekodr';
+const DAY_CAP = 90000;              // requests in a UTC day before the Worker rests: under Workers' free 100,000 a
+                                    // day, which every Worker on the account shares (the app turns the address off
+                                    // at 80,000 for the whole account, when it runs)
+const COUNT_SAVE = 25;              // the day's count is saved every this many requests
 
 const PAGE = /^\/([A-Za-z0-9]{16})(?:\/(clip\.mp4|social\.mp4|thumb\.jpg))?$/;
 const TEST = /^\/(test-[A-Za-z0-9]{1,64}\.txt)$/; // setup's check, never kept
@@ -46,6 +52,7 @@ export default {
       return reply(request, new Response(JSON.stringify({ rekodr: 'clips', version: WORKER_VERSION,
                                                           formats: [FORMAT - 1, FORMAT] }), { headers: {
         'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } }));
+    if (await resting(env)) return rest(request);
     if (url.pathname === '/player.js')
       return reply(request, new Response(PLAYER, { headers: {
         'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=300',
@@ -67,6 +74,55 @@ export default {
       Location: to, 'Cache-Control': `private, max-age=${REDIRECT_HOLD}`, 'Referrer-Policy': 'no-referrer' } });
   },
 };
+
+// Whether this request is past the day's cap: it counts it in DayCount. Once past, this copy of the Worker answers
+// the rest of the day without asking. Counting that fails lets the request through: Workers' own limit still holds.
+let rested = { count: null, day: '' };
+async function resting(env) {
+  if (!env.COUNT) return false;
+  const day = new Date().toISOString().slice(0, 10);
+  if (rested.count === env.COUNT && rested.day === day) return true;
+  let n = 0;
+  try {
+    const r = await env.COUNT.get(env.COUNT.idFromName('day')).fetch(`https://count/${day}`);
+    n = parseInt(await r.text(), 10) || 0;
+  } catch {
+    return false;
+  }
+  if (n <= DAY_CAP) return false;
+  rested = { count: env.COUNT, day };
+  return true;
+}
+
+// The reply past the cap: 503 until the next UTC day.
+function rest(request) {
+  const now = Date.now(), next = (Math.floor(now / 86400000) + 1) * 86400000;
+  return reply(request, new Response('Clip pages are resting until 00:00 UTC.\n', { status: 503, headers: {
+    'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': String(Math.ceil((next - now) / 1000)),
+    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } }));
+}
+
+// The day's request count, one object for the Worker: each request to https://count/<UTC day> adds one and answers
+// the day's count so far. It's kept in memory and saved every COUNT_SAVE, so a restart loses fewer than that.
+export class DayCount {
+  constructor(state) {
+    this.state = state;
+    this.day = '';
+    this.n = 0;
+  }
+
+  async fetch(request) {
+    const day = new URL(request.url).pathname.slice(1);
+    if (day !== this.day) {
+      const kept = await this.state.storage.get('day');
+      this.day = day;
+      this.n = kept && kept.day === day ? kept.n : 0;
+    }
+    this.n++;
+    if (this.n % COUNT_SAVE === 0) await this.state.storage.put('day', { day, n: this.n });
+    return new Response(String(this.n));
+  }
+}
 
 // A file from the bucket at `path`, whole, through the binding.
 async function file(env, path, type) {

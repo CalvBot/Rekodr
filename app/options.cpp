@@ -3766,6 +3766,37 @@ static void opt_reads_row()
     opt_row_end();
 }
 
+// The clip pages' Worker requests today (UTC, every Worker of the account) as a bar of R2_PAGES_PAUSE, where r2.cpp
+// turns the pages' address off until the day ends; with a warning when the account has Workers Paid
+static void opt_pages_row()
+{
+    R2Usage u = r2_usage();
+    bool known = r2_ready() && u.worker_requests >= 0;
+    opt_row_begin("Page requests today",
+                  u.pages_off ? "Clip pages are off until 00:00 UTC" :
+                  u.workers_paid ? "Your account has Workers Paid: requests past its allowance are billed" : 0,
+                  opt_wide_w(), dp(52));
+    ImVec2 a, z;
+    opt_bar_frame(&a, &z);
+    char got[24], cap[24], t[64];
+    if (known) {
+        f32 f = fminf(1.f, (f32)((f64)u.worker_requests / R2_PAGES_PAUSE));
+        u32 col = u.pages_off ? COL_RED : f > 0.8f ? COL_WARN : COL_BLUE;
+        if (f > 0)
+            ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(a.x + fmaxf(dp(3), (z.x - a.x) * f), z.y), col32(col),
+                                                      dp(3));
+    }
+    if (!r2_ready()) str_set(t, "Not set up");
+    else if (u.worker_requests < 0) str_set(t, "Not read yet");
+    else {
+        r2_fmt_reads(u.worker_requests, got, sizeof got);
+        r2_fmt_reads(R2_PAGES_PAUSE, cap, sizeof cap);
+        snprintf(t, sizeof t, "%s of %s", got, cap);
+    }
+    opt_bar_value(z, t, COL_DIM);
+    opt_row_end();
+}
+
 // The backup's cap being picked, -1 for none: a draft the backup's Space bar previews until Save writes it to
 // backup_cap_gb, or the undo button drops it.
 static f32 g_backup_cap_draft = -1;
@@ -4495,6 +4526,7 @@ static void options_sharing()
 
     opt_space_row();
     opt_reads_row();
+    opt_pages_row();
 
     // Last in the card, so opening it moves nothing above: the Advanced rows. The link has a slot as wide as its
     // longer wording, so it doesn't move when clicked.

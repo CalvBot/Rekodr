@@ -11,7 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), 'rekodr-worker-'));
 writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';") +
               '\nexport { presign };\n');
 const FORMAT = +/const FORMAT = (\d+);/.exec(src)[1];
-const { default: worker, presign } = await import(pathToFileURL(join(dir, 'worker.mjs')).href);
+const { default: worker, presign, DayCount } = await import(pathToFileURL(join(dir, 'worker.mjs')).href);
 rmSync(dir, { recursive: true, force: true });
 
 let checks = 0, failed = 0;
@@ -136,6 +136,34 @@ r = await worker.fetch(new Request(`${host}/_check`), {}, ctx);
 T(r.status === 200 && r.headers.get('Cache-Control') === 'no-store' &&
   JSON.stringify(await r.json()) === `{"rekodr":"clips","version":"${/const WORKER_VERSION = '([^']+)'/.exec(src)[1]}",` +
   `"formats":[${FORMAT - 1},${FORMAT}]}`, 'the check names the code, with no bucket');
+
+// The day's cap: DayCount counts per UTC day and keeps its count across a restart, to the last COUNT_SAVE
+const store = new Map();
+const state = { storage: { get: async k => store.get(k), put: async (k, v) => void store.set(k, v) } };
+let dc = new DayCount(state);
+for (let i = 0; i < 30; i++) await dc.fetch(new Request('https://count/2026-12-02'));
+T(await (await dc.fetch(new Request('https://count/2026-12-02'))).text() === '31', 'the count adds up');
+dc = new DayCount(state);
+T(await (await dc.fetch(new Request('https://count/2026-12-02'))).text() === '26', 'a restart keeps the saved count');
+T(await (await dc.fetch(new Request('https://count/2026-12-03'))).text() === '1', 'a new day starts at 1');
+// Past it, every request but the check rests without the bucket; a count that fails lets requests through
+const DAY_CAP = +/const DAY_CAP = (\d+);/.exec(src)[1];
+const counter = n => ({ idFromName: () => 'day', get: () => ({ fetch: async () => (n === null ? Promise.reject(
+  new Error('down')) : new Response(String(n))) }) });
+const at = (count, path) => worker.fetch(new Request(host + path), { ...env, COUNT: count }, ctx);
+r = await at(counter(DAY_CAP), `/${id}`);
+T(r.status === 200, 'at the cap still serves');
+r = await at(counter(null), `/${id}`);
+T(r.status === 200, 'a failed count serves');
+const over = counter(DAY_CAP + 1);
+for (const p of [`/${id}`, `/${id}/clip.mp4`, '/player.js', '/test-abc.txt']) {
+  r = await at(over, p);
+  T(r.status === 503 && +r.headers.get('Retry-After') > 0 && +r.headers.get('Retry-After') <= 86400 &&
+    (await r.text()).includes('resting'), `past the cap rests: ${p}`);
+}
+T((await at(over, '/_check')).status === 200, 'the check answers past the cap');
+T((await at({ idFromName() { throw new Error('asked again'); } }, `/${id}`)).status === 200 &&
+  (await at(over, `/${id}`)).status === 503, 'resting is kept for the day, per counter');
 
 console.log(`${checks} worker checks, ${failed} failed`);
 process.exit(failed ? 1 : 0);

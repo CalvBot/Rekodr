@@ -3585,16 +3585,28 @@ static void test_r2()
         str_set(wc.access, "id1");
         str_set(wc.secret, "sec1");
         char meta[1024];
-        T(r2_worker_meta(wc, "worker.js", true, meta, sizeof meta) > 0);
+        T(r2_worker_meta(wc, "worker.js", true, false, meta, sizeof meta) > 0);
         T(!strcmp(meta, "{\"main_module\":\"worker.js\",\"compatibility_date\":\"2026-11-01\",\"bindings\":["
                         "{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":\"clips\"},"
                         "{\"type\":\"plain_text\",\"name\":\"ACCOUNT\",\"text\":\"acc1\"},"
                         "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"clips\"},"
+                        "{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\",\"class_name\":\"DayCount\"},"
                         "{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"id1\"},"
                         "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"sec1\"}]}"));
-        T(r2_worker_meta(wc, "worker.js", false, meta, sizeof meta) > 0 && !strstr(meta, "sec1") &&
-          strstr(meta, "\"BUCKET_NAME\",\"text\":\"clips\"}],\"keep_bindings\":[\"secret_text\"]}"));
-        T(r2_worker_meta(wc, "worker.js", true, meta, 64) == 0);
+        T(r2_worker_meta(wc, "worker.js", false, false, meta, sizeof meta) > 0 && !strstr(meta, "sec1") &&
+          strstr(meta, "\"class_name\":\"DayCount\"}],\"keep_bindings\":[\"secret_text\"]}"));
+        T(r2_worker_meta(wc, "worker.js", true, false, meta, 64) == 0);
+        // the first upload makes the day count's class
+        T(r2_worker_meta(wc, "worker.js", false, true, meta, sizeof meta) > 0 &&
+          strstr(meta, "\"keep_bindings\":[\"secret_text\"],\"migrations\":{\"new_tag\":\"v1\","
+                       "\"new_sqlite_classes\":[\"DayCount\"]}}"));
+        // the Worker's migration tag in the account's list: v1 has the class, none or no Worker doesn't
+        char tag[64];
+        T(r2_parse_worker_tag("{\"result\":[{\"id\":\"site\",\"migration_tag\":\"x\"},{\"id\":\"rekodr\","
+                              "\"migration_tag\":\"v1\"}],\"success\":true}", tag, sizeof tag) && !strcmp(tag, "v1"));
+        T(r2_parse_worker_tag("{\"result\":[{\"id\":\"rekodr\"}]}", tag, sizeof tag) && !tag[0]);
+        T(!r2_parse_worker_tag("{\"result\":[{\"id\":\"site\"}]}", tag, sizeof tag));
+        T(!r2_parse_worker_tag("{\"result\":[]}", tag, sizeof tag));
         // the app's own Worker: the code from the exe and the player, the same every time
         R2WorkerPart wp[2];
         T(r2_worker_bundled(wp) && !strcmp(wp[0].name, "worker.js") && !strcmp(wp[1].name, "player.txt") &&
@@ -3802,6 +3814,9 @@ static void test_r2()
 
     // A bucket that can't take a link says why; the link isn't passed to a free host
     T(!r2_refuses(true, false, true, true, false));
+    T(r2_refuses(true, false, true, true, false, true) &&
+      strstr(r2_refuses(true, false, true, true, false, true), "until 00:00 UTC"));
+    T(strstr(r2_refuses(true, false, true, true, true, true), "R2 charges"));
     T(r2_refuses(false, false, true, true, false) && strstr(r2_refuses(false, false, true, true, false), "keys"));
     T(r2_refuses(true, true, true, true, false) && strstr(r2_refuses(true, true, true, true, false), "until the 1st"));
     T(r2_refuses(true, false, false, true, false) &&
@@ -4297,7 +4312,23 @@ static void test_r2()
                      &f));
     T(f.bytes == 1024 && f.class_a == 10 && f.class_b == 40);
     T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[]}]}},\"errors\":null}", &f));
-    T(f.bytes == 0 && f.class_a == 0 && f.class_b == 0);
+    T(f.bytes == 0 && f.class_a == 0 && f.class_b == 0 && f.worker_requests == -1 && f.rekodr_requests == -1);
+    // The Workers' requests today: every Worker's, and Rekodr's
+    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"workers\":["
+                     "{\"sum\":{\"requests\":500},\"dimensions\":{\"scriptName\":\"site\"}},"
+                     "{\"sum\":{\"requests\":79000},\"dimensions\":{\"scriptName\":\"rekodr\"}}]}]}}}", &f));
+    T(f.worker_requests == 79500 && f.rekodr_requests == 79000 && !r2_pages_pause(f.worker_requests));
+    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"workers\":[]}]}}}", &f));
+    T(f.worker_requests == 0 && f.rekodr_requests == 0);
+    T(r2_pages_pause(80000) && !r2_pages_pause(79999));
+    // Workers Paid in the subscriptions: a workers rate plan that isn't free; R2's own paid plan isn't it
+    T(!r2_parse_workers_paid("{\"result\":[{\"rate_plan\":{\"id\":\"teams_free\"}},"
+                             "{\"rate_plan\":{\"id\":\"r2_paid\"}},"
+                             "{\"rate_plan\":{\"id\":\"free\",\"scope\":\"zone\"}}],\"success\":true}"));
+    T(r2_parse_workers_paid("{\"result\":[{\"rate_plan\":{\"id\":\"r2_paid\"}},"
+                            "{\"rate_plan\":{\"id\":\"workers_paid\"}}]}"));
+    T(!r2_parse_workers_paid("{\"result\":[{\"rate_plan\":{\"id\":\"workers_free\"}}]}"));
+    T(!r2_parse_workers_paid("{\"result\":[],\"success\":true}"));
     T(!r2_parse_usage("{\"data\":null,\"errors\":[{\"message\":\"not authorized\"}]}", &f));
     // The account's reads: Class B requests to every bucket
     T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"account\":["
@@ -4357,9 +4388,12 @@ static void test_r2()
         g_r2.usage_us = keep_us;
     }
     T(r2_op_class("UploadPart") == 'A' && r2_op_class("HeadObject") == 'B' && r2_op_class("DeleteObject") == 0);
-    char q[3200];
+    char q[4096];
     r2_usage_query("acc1", "rekodr", "2026-11-01T00:00:00Z", "2026-11-21T10:00:00Z", "2026-11-20T23:00:00Z",
-                   "2026-11-20T10:00:00Z", q, sizeof q);
+                   "2026-11-20T10:00:00Z", "2026-11-21T00:00:00Z", q, sizeof q);
+    // every Worker's requests since the UTC day began, by Worker
+    T(strstr(q, "workers:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:$utcDay,datetime_leq:$endDate})"
+                "{sum{requests} dimensions{scriptName}}") && strstr(q, "\"utcDay\":\"2026-11-21T00:00:00Z\""));
     T(strstr(q, "objectName") && strstr(q, "\"get\":\"GetObject\"") && strstr(q, "\"dayStart\":\"2026-11-20T23:00:00Z\""));
     T(strstr(q, "\"since\":\"2026-11-20T10:00:00Z\"") && strstr(q, "day:r2Op") &&
       strstr(q, "account:r2OperationsAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate})"));
