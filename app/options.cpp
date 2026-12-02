@@ -4330,7 +4330,8 @@ static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
            : st.state == R2_SETUP_FAILED || st.state == R2_SETUP_NO_TOKEN_SCOPE ? COL_WARN : COL_DIM;
 }
 
-// Before Cloudflare's approval page: what the permissions it asks for are for, and the card it asks for. Continue
+// Before Cloudflare's approval page: what the permissions it asks for are for, the Worker Rekodr puts on the
+// account, and the card Cloudflare asks for. Continue
 // goes on to the sign-in. Opened by r2_account_button, in the same window.
 static void r2_why_popup(const char *where)
 {
@@ -4344,7 +4345,8 @@ static void r2_why_popup(const char *where)
     ImGui::Dummy(ImVec2(0, dp(6)));
     static const struct { const char *icon, *what, *why; } ROWS[] = {
         {ICON_FOLDER, "Storage", "Your clips go into a bucket in your own account."},
-        {ICON_LINK, "API tokens", "One key: that bucket's files, and reading usage and billing."},
+        {ICON_SERVER, "Workers", "Its own code: a Worker named rekodr that shows your clip pages."},
+        {ICON_LINK, "API tokens", "One key: that bucket's files, the Worker, and reading usage and billing."},
         {ICON_SLIDERS, "Analytics", "Keeps Rekodr in the free tier, and stops it if a charge appears."},
     };
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -4360,7 +4362,8 @@ static void r2_why_popup(const char *where)
     ImGui::Dummy(ImVec2(0, dp(6)));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
-    ImGui::TextUnformatted("Besides the budget alert below, Rekodr changes nothing else on your account.");
+    ImGui::TextUnformatted("Rekodr writes the Worker's code and keeps it up to date. Besides the Worker, the bucket and "
+                           "the budget alert below, it changes nothing on your account.");
     ImGui::Dummy(ImVec2(0, dp(4)));
     ImGui::TextUnformatted("Cloudflare asks for a card to turn on storage. Rekodr keeps its usage inside the free tier, so "
                            "it won't cause a charge. Anything else you run on the same account counts toward the same "
