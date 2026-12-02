@@ -1157,6 +1157,7 @@ struct Timeline {
     i64           rest_us;         // the playhead as last seen while not playing
     u64           rest_since;      // GetTickCount64 when it got there
     bool          rest_tried;      // its piece was built (or couldn't be): not again until it moves
+    u64           play_asked;      // GetTickCount64 when Play was pressed, so a short wait shows no "Getting it ready"
     char          play_error[160];
 };
 // sessions.cpp: detecting sessions, the save popup, unsaved sessions (docs/SPEC.md, "1. Whole sessions").
