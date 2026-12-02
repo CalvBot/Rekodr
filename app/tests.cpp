@@ -3808,8 +3808,8 @@ static void test_r2()
       strstr(r2_refuses(true, false, false, true, false), "read your Cloudflare usage"));
     T(r2_refuses(true, false, true, false, false) &&
       strstr(r2_refuses(true, false, true, false, false), "read your Cloudflare billing"));
-    T(r2_refuses(true, false, true, true, true) && strstr(r2_refuses(true, false, true, true, true), "R2 charge"));
-    T(strstr(r2_refuses(true, true, false, false, true), "R2 charge")); // a charge says so over everything else
+    T(r2_refuses(true, false, true, true, true) && strstr(r2_refuses(true, false, true, true, true), "$0.01 or more"));
+    T(strstr(r2_refuses(true, true, false, false, true), "R2 charges")); // charges say so over everything else
     // Billing is known for 3 days after it's read, never before the first read
     {
         i64 now = 1795000000000000;
@@ -3827,19 +3827,23 @@ static void test_r2()
         T(json_path(body, n, "filters.total_spend_dollars[0]", v, sizeof v) && !strcmp(v, "0.01"));
         T(json_path(body, n, "mechanisms.email[0].id", v, sizeof v) && !strcmp(v, "a\"b@example.com"));
     }
-    // Billable Usage: only an R2 row with a cost or a priced quantity is a charge (rows as Cloudflare sends them)
+    // Billable Usage: the R2 rows' costs summed (rows as Cloudflare sends them); a cent or more stops links
     {
         const char *free_rows =
             "{\"result\":[{\"ServiceFamilyName\":\"R2\",\"ServiceName\":\"R2 Data Storage (First 10GB-Month included)\","
             "\"ConsumedQuantity\":0.0771698724,\"PricingQuantity\":0,\"CumulatedPricingQuantity\":0,\"ListCost\":0,"
             "\"EffectiveCost\":0,\"BilledCost\":0,\"ChargeClass\":null},{\"ServiceFamilyName\":\"Workers\","
             "\"PricingQuantity\":3,\"BilledCost\":0.3}],\"success\":true,\"errors\":[]}";
-        T(!r2_parse_charged(free_rows));
-        T(!r2_parse_charged("{\"result\":[],\"success\":true}"));
-        T(r2_parse_charged("{\"result\":[{\"ServiceFamilyName\":\"R2\",\"PricingQuantity\":0,\"BilledCost\":0},"
-                           "{\"ServiceFamilyName\":\"R2\",\"PricingQuantity\":0.25,\"BilledCost\":0.00375}]}"));
-        T(r2_parse_charged("{\"result\":[{\"ServiceFamilyName\":\"R2\",\"PricingQuantity\":0,\"BilledCost\":0,"
-                           "\"CumulatedPricingQuantity\":0.1}]}"));
+        T(r2_parse_charges(free_rows) == 0 && r2_parse_charges("{\"result\":[],\"success\":true}") == 0);
+        // a fraction of a cent doesn't stop links; rows that reach a cent together do
+        f64 tiny = r2_parse_charges("{\"result\":[{\"ServiceFamilyName\":\"R2\",\"PricingQuantity\":0.002,"
+                                    "\"BilledCost\":0.000009}]}");
+        T(fabs(tiny - 0.000009) < 1e-12 && !r2_charges_stop(tiny));
+        f64 two = r2_parse_charges("{\"result\":[{\"ServiceFamilyName\":\"R2\",\"BilledCost\":0.00375},"
+                                   "{\"ServiceFamilyName\":\"Workers\",\"BilledCost\":5},"
+                                   "{\"ServiceFamilyName\":\"R2\",\"EffectiveCost\":0.00625}]}");
+        T(fabs(two - 0.01) < 1e-12 && r2_charges_stop(two) && !r2_charges_stop(0.00375));
+        T(r2_charges_stop(0.07) && !r2_charges_stop(0.0099));
     }
     // The month's reads are known for 3 hours after they're read, never before the first read
     {
@@ -5043,7 +5047,7 @@ static void test_share_cancel()
     str_set(g_r2.shares[0].hidden, "rekodr/old/hidden.mp4");
     r2_resume("rekodr/old/clip.mp4");
     T(!g_r2.shares[0].moving && g_r2.shares[0].paused == 3 && g_net.n == 0);
-    // Nor while Cloudflare's billing shows an R2 charge, with the reads far from the cap
+    // Nor while Cloudflare's billing shows R2 charges of a cent or more, with the reads far from the cap
     g_r2.fetched.account_reads = 0;
     g_r2.charged = true;
     r2_resume("rekodr/old/clip.mp4");
