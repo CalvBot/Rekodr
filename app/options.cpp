@@ -4386,7 +4386,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w)
             ImGui::OpenPopup("r2 why");
         }
     } else {
-        kit_next_tip("Forgets the keys. The bucket and its links stay");
+        kit_next_tip("Signs out and deletes Rekodr's key: links stop playing until you sign in again");
         if (kit_button("Sign out##r2main", KIT_SECONDARY, ImVec2(w, 0))) {
             log_line("%s: R2 sign out", where);
             r2_sign_out();
@@ -4399,7 +4399,6 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w)
 static void options_sharing()
 {
     Config &c = g_app.config;
-    f32 fw = dp(360), bw = dp(150);
     {
         ImVec2 top = ImGui::GetCursorScreenPos();
         f32 full = ImGui::GetContentRegionAvail().x, sz = g_font_small->FontSize + dp(4);
@@ -4496,9 +4495,9 @@ static void options_sharing()
     opt_space_row();
     opt_reads_row();
 
-    // Last in the card, so opening them moves nothing above: the Advanced rows, and the token rows for a token made
-    // by hand. Each link has a slot as wide as its longer wording, so neither moves when the other is clicked.
-    static bool advanced, token_rows;
+    // Last in the card, so opening it moves nothing above: the Advanced rows. The link has a slot as wide as its
+    // longer wording, so it doesn't move when clicked.
+    static bool advanced;
     if (g_opt_show_r2) { // "show cloudflare": scrolled to here with the Advanced rows open, once
         advanced = true;
         ImGui::SetScrollHereY(0);
@@ -4506,112 +4505,20 @@ static void options_sharing()
     }
     opt_row_begin(0, 0, 0, dp(36));
     {
-        struct Fold {
-            const char *open, *shut, *id;
-            bool *on;
-        } folds[] = {{"Advanced", "Hide advanced", "##r2advanced", &advanced},
-                     {"Use a token instead", "Hide the token rows", "##r2tokenrows", &token_rows}};
-        f32 x = g_row.x0;
-        for (Fold &f : folds) {
-            const char *link = *f.on ? f.shut : f.open;
-            f32 lw = text_w(g_font_small, link);
-            ImVec2 at(x, floorf(g_row.y + (g_row.h - g_font_small->FontSize) / 2));
-            ImGui::SetCursorScreenPos(at);
-            if (ImGui::InvisibleButton(f.id, ImVec2(lw, g_font_small->FontSize))) *f.on = !*f.on;
-            bool hot = ImGui::IsItemHovered();
-            if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            opt_text_at(dl, g_font_small, at, hot ? COL_TEXT : COL_DIM, link, g_row.x1);
-            dl->AddLine(ImVec2(at.x, at.y + g_font_small->FontSize), ImVec2(at.x + lw, at.y + g_font_small->FontSize),
-                        col32(hot ? COL_TEXT : COL_DIM, 0.5f));
-            x += fmaxf(text_w(g_font_small, f.open), text_w(g_font_small, f.shut)) + dp(24);
-        }
+        const char *link = advanced ? "Hide advanced" : "Advanced";
+        f32 lw = text_w(g_font_small, link);
+        ImVec2 at(g_row.x0, floorf(g_row.y + (g_row.h - g_font_small->FontSize) / 2));
+        ImGui::SetCursorScreenPos(at);
+        if (ImGui::InvisibleButton("##r2advanced", ImVec2(lw, g_font_small->FontSize))) advanced = !advanced;
+        bool hot = ImGui::IsItemHovered();
+        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        opt_text_at(dl, g_font_small, at, hot ? COL_TEXT : COL_DIM, link, g_row.x1);
+        dl->AddLine(ImVec2(at.x, at.y + g_font_small->FontSize), ImVec2(at.x + lw, at.y + g_font_small->FontSize),
+                    col32(hot ? COL_TEXT : COL_DIM, 0.5f));
     }
     opt_row_end();
-    // Public address: the bucket's r2.dev address or a custom domain connected to it in Cloudflare
-    if (advanced) {
-        R2Domains d = r2_domains(r2_ready());
-        if (d.state == -1 || !r2_set_up()) {
-            // Cloudflare wouldn't list the domains (or there's no bucket yet): the address is typed
-            char why[200];
-            if (r2_set_up()) snprintf(why, sizeof why, "Couldn't list the bucket's domains: %s", d.why);
-            opt_row_begin("Public address", r2_set_up() ? why : 0, fw, dp(52));
-            char t[MAX_PATH * 3];
-            if (opt_text("##r2public", c.r2_public_url, fw, 0, "https://", t, sizeof t)) {
-                char *v = trim(t);
-                if (strcmp(v, c.r2_public_url)) {
-                    str_set(c.r2_public_url, v);
-                    log_line("options: R2 public address %s", v[0] ? "set" : "cleared");
-                    options_apply(0);
-                    if (!v[0] && (signed_in || has)) r2_setup_again();
-                }
-            }
-            opt_row_end();
-        } else {
-            // r2.dev first, then the custom domains, then the address in use when it's neither
-            char names[10][136];
-            const char *items[10], *notes[10] = {};
-            i32 n = 0, cur = -1;
-            snprintf(names[n], sizeof names[n], "%s", d.r2dev[0] ? d.r2dev : "The bucket's r2.dev address");
-            notes[n] = "via Rekodr's cache";
-            n++;
-            for (i32 i = 0; i < d.count; i++) snprintf(names[n++], sizeof names[0], "%s", d.list[i]);
-            for (i32 i = 0; i < n; i++) {
-                items[i] = names[i];
-                char url[160];
-                snprintf(url, sizeof url, "https://%s", names[i]);
-                if (!strcmp(url, c.r2_public_url)) cur = i;
-            }
-            if (cur < 0 && strstr(c.r2_public_url, ".r2.dev")) cur = 0;
-            if (cur < 0 && c.r2_public_url[0]) {
-                const char *u = c.r2_public_url;
-                if (starts_with(u, "https://")) u += 8;
-                snprintf(names[n], sizeof names[n], "%s", u);
-                items[n] = names[n];
-                cur = n++;
-            }
-            opt_row_begin("Public address", d.state == 1 && !d.count && !d.r2dev[0] ? "Asking Cloudflare..." : 0, fw, dp(52));
-            if (opt_combo("##r2public", items, notes, n, &cur, fw)) {
-                if (cur == 0 && !(d.r2dev[0] && d.r2dev_on)) {
-                    c.r2_public_url[0] = 0; // setting up turns the r2.dev address on
-                    r2_setup_again();
-                } else snprintf(c.r2_public_url, sizeof c.r2_public_url, "https://%s", items[cur]);
-                log_line("options: R2 public address %s", c.r2_public_url[0] ? c.r2_public_url : "r2.dev");
-                options_apply(0);
-            }
-            opt_row_end();
-        }
-        opt_read_cap_row();
-    }
-    if (token_rows) {
-        opt_row_begin("Create token", 0, bw);
-        if (kit_button("Create token##r2token", KIT_SECONDARY, ImVec2(bw, 0))) {
-            dev_click("options", "r2 create token");
-            open_url(r2_token_link());
-        }
-        opt_row_end();
-
-        // The token: masked, kept by Windows; Rekodr makes the bucket and its keys from it
-        {
-            f32 field_w = fw - ImGui::GetFrameHeight() - dp(8);
-            opt_row_begin("API token", 0, fw);
-            char s[512];
-            if (opt_text("##r2tok", "", field_w, ImGuiInputTextFlags_Password, has ? "Saved" : "Paste the token", s, sizeof s) &&
-                trim(s)[0]) {
-                r2_set_token(trim(s));
-                log_line("options: R2 token saved, setting up");
-            }
-            if (ImGui::IsItemDeactivated()) SecureZeroMemory(g_app.options.edit, sizeof g_app.options.edit);
-            SecureZeroMemory(s, sizeof s);
-            ImGui::SameLine(0, dp(8));
-            kit_next_tip("Forget the token");
-            if (kit_icon_button(ICON_DELETE, "##r2forget", KIT_GHOST, has)) {
-                r2_set_token("");
-                log_line("options: R2 token removed");
-            }
-            opt_row_end();
-        }
-    }
+    if (advanced) opt_read_cap_row();
     opt_card_end();
 
     // A link's card in Discord: how it looks

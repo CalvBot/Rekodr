@@ -19,7 +19,9 @@ rem Tests never call the service, so they sign with a made-up key.
 set FLAGS=%FLAGS% /DREKODR_SERVICE_KEY=\"test-key\"
 set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib d3d11.lib dxgi.lib dwmapi.lib dbghelp.lib imm32.lib mmdevapi.lib mfplat.lib mfuuid.lib windowscodecs.lib oleaut32.lib winhttp.lib bcrypt.lib shcore.lib
 
-cl %FLAGS% tests.cpp /Fobuild\tests\ /Fdbuild\tests\ /Febuild\tests.exe /link /SUBSYSTEM:CONSOLE /INCREMENTAL:NO %LIBS% || exit /b 1
+rem With the app's resources: the tests read the clip pages' Worker from them
+rc /nologo /fo build\tests\rekodr.res rekodr.rc || exit /b 1
+cl %FLAGS% tests.cpp build\tests\rekodr.res /Fobuild\tests\ /Fdbuild\tests\ /Febuild\tests.exe /link /SUBSYSTEM:CONSOLE /INCREMENTAL:NO %LIBS% || exit /b 1
 build\tests.exe || exit /b 1
 rem The clip pages' Worker, when Node.js is here
 where node >nul 2>nul || exit /b 0

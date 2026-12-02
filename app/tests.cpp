@@ -3569,19 +3569,51 @@ static void test_r2()
     for (i32 i = 7; i < 23; i++) plain &= isalnum((u8)a[i]) != 0;
     T(plain);
     char url[128];
-    // An r2.dev address plays through the clip links; anything else, or a file outside rekodr/, as it is
-    r2_make_url("https://pub-0123456789abcdef0123456789abcdef.r2.dev/", "rekodr/ab/clip.mp4", 2, url, sizeof url);
-    T(!strcmp(url, "https://c.rekodr.app/0123456789abcdef0123456789abcdef/ab/clip.mp4?v=2"));
-    r2_make_url("https://pub-0123456789abcdef0123456789abcdef.r2.dev", "rekodr/ab", 1, url, sizeof url);
-    T(!strcmp(url, "https://c.rekodr.app/0123456789abcdef0123456789abcdef/ab"));
-    r2_make_url("https://pub-0123456789abcdef0123456789abcdef.r2.dev", "other/k.mp4", 1, url, sizeof url);
-    T(!strcmp(url, "https://pub-0123456789abcdef0123456789abcdef.r2.dev/other/k.mp4"));
-    r2_make_url("https://pub-0123456789ABCDEF0123456789abcdef.r2.dev", "rekodr/k.mp4", 1, url, sizeof url);
-    T(!strcmp(url, "https://pub-0123456789ABCDEF0123456789abcdef.r2.dev/rekodr/k.mp4"));
-    r2_make_url("https://pub-x.r2.dev/", "rekodr/k.mp4", 1, url, sizeof url);
-    T(!strcmp(url, "https://pub-x.r2.dev/rekodr/k.mp4"));
-    r2_make_url("https://clips.example.com", "rekodr/k.mp4", 3, url, sizeof url);
-    T(!strcmp(url, "https://clips.example.com/rekodr/k.mp4?v=3"));
+    // A link is on the Worker, the folder without its "rekodr/", ?v= past the first version
+    r2_make_url("https://rekodr.ab12.workers.dev/", "rekodr/ab/clip.mp4", 2, url, sizeof url);
+    T(!strcmp(url, "https://rekodr.ab12.workers.dev/ab/clip.mp4?v=2"));
+    r2_make_url("https://rekodr.ab12.workers.dev", "rekodr/ab", 1, url, sizeof url);
+    T(!strcmp(url, "https://rekodr.ab12.workers.dev/ab"));
+    r2_make_url("https://rekodr.ab12.workers.dev//", "rekodr/test-x.txt", 3, url, sizeof url);
+    T(!strcmp(url, "https://rekodr.ab12.workers.dev/test-x.txt?v=3"));
+
+    // The Worker's settings: the bucket bound, the account and bucket named, the keys as secrets or kept
+    {
+        R2Conf wc = {};
+        str_set(wc.account, "acc1");
+        str_set(wc.bucket, "clips");
+        str_set(wc.access, "id1");
+        str_set(wc.secret, "sec1");
+        char meta[1024];
+        T(r2_worker_meta(wc, "worker.js", true, meta, sizeof meta) > 0);
+        T(!strcmp(meta, "{\"main_module\":\"worker.js\",\"compatibility_date\":\"2026-11-01\",\"bindings\":["
+                        "{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":\"clips\"},"
+                        "{\"type\":\"plain_text\",\"name\":\"ACCOUNT\",\"text\":\"acc1\"},"
+                        "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"clips\"},"
+                        "{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"id1\"},"
+                        "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"sec1\"}]}"));
+        T(r2_worker_meta(wc, "worker.js", false, meta, sizeof meta) > 0 && !strstr(meta, "sec1") &&
+          strstr(meta, "\"BUCKET_NAME\",\"text\":\"clips\"}],\"keep_bindings\":[\"secret_text\"]}"));
+        T(r2_worker_meta(wc, "worker.js", true, meta, 64) == 0);
+        // the app's own Worker: the code from the exe and the player, the same every time
+        R2WorkerPart wp[2];
+        T(r2_worker_bundled(wp) && !strcmp(wp[0].name, "worker.js") && !strcmp(wp[1].name, "player.txt") &&
+          wp[1].len > 1000);
+        bool module = false;
+        for (i32 i = 0; i + 14 <= wp[0].len && !module; i++) module = !memcmp(wp[0].data + i, "export default", 14);
+        T(module);
+        char l1[256], l2[256];
+        T(r2_worker_line(wc, wp, 2, l1, sizeof l1) && r2_worker_line(wc, wp, 2, l2, sizeof l2) && !strcmp(l1, l2));
+        T(starts_with(l1, "acc1/clips\t") && strlen(l1) == 11 + 64 + 1);
+        // a new workers.dev name: lower-case letters and digits, a letter first
+        char sub[11];
+        for (i32 k = 0; k < 20; k++) {
+            r2_new_subdomain(sub);
+            bool ok = strlen(sub) == 10 && sub[0] >= 'a' && sub[0] <= 'z';
+            for (i32 i = 0; i < 10; i++) ok &= (sub[i] >= 'a' && sub[i] <= 'z') || (sub[i] >= '0' && sub[i] <= '9');
+            T(ok);
+        }
+    }
 
     // Space: 8 of the free 10 GB less the other buckets, 2 GB when the account's total can't be read, nothing when
     // the other buckets already hold it all; 2 GB always spare under the free 10 GB
@@ -3816,18 +3848,6 @@ static void test_r2()
         T(r2_usage_fresh(now - R2_USAGE_STALE_US, now) && !r2_usage_fresh(now - R2_USAGE_STALE_US - 1, now));
     }
 
-    // The bucket's custom domains: only those enabled, owned and with a certificate
-    {
-        const char *resp = "{\"success\":true,\"result\":{\"domains\":["
-                           "{\"domain\":\"clips.example.com\",\"enabled\":true,\"status\":{\"ownership\":\"active\",\"ssl\":\"active\"}},"
-                           "{\"domain\":\"off.example.com\",\"enabled\":false,\"status\":{\"ownership\":\"active\",\"ssl\":\"active\"}},"
-                           "{\"domain\":\"new.example.com\",\"enabled\":true,\"status\":{\"ownership\":\"pending\",\"ssl\":\"pending\"}},"
-                           "{\"domain\":\"v.example.net\",\"enabled\":true,\"status\":{\"ownership\":\"active\",\"ssl\":\"active\"}}]}}";
-        char got[8][128];
-        T(r2_parse_custom_domains(resp, got, 8) == 2 && !strcmp(got[0], "clips.example.com") && !strcmp(got[1], "v.example.net"));
-        T(r2_parse_custom_domains("{\"success\":true,\"result\":{\"domains\":[]}}", got, 8) == 0);
-    }
-
     // Automatic pause: a link read too often in 24 hours, every link near the cap; not one resumed by hand today
     i64 paused_at = 1795000000000000; // 2026-11-18
     i64 day = r2_day(paused_at), next = r2_day(paused_at + 86400000000LL);
@@ -4013,71 +4033,7 @@ static void test_r2()
     r2_thumb_size(0, 1080, &tw, &th);
     T(!tw && !th);
 
-    // The page: the tags for a card that plays, the name and the clip for the player to build on, and its data; the
-    // title made safe and ASCII; paused, no clip and nothing that plays it
-    static char html[65536];
     static const u8 past_ascii[] = {'c', 'a', 'f', 0xc3, 0xa9, ' ', 0xf0, 0x9f, 0x8e, 0xae, 0x01, 0}; // e-acute, a pad, a control
-    char title[96];
-    snprintf(title, sizeof title, "ace <b>\"round\"</b> & %s", (const char *)past_ascii);
-    R2PageParts pp = {title, "https://x.dev/rekodr/abc?v=2", "https://x.dev/rekodr/abc/clip.mp4?v=2",
-                      "https://x.dev/rekodr/abc/social.mp4?v=2", "https://x.dev/rekodr/abc/thumb.jpg?v=2", 2560,
-                      1440, 1280, 720, 1280, 720};
-    i32 hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && hn == (i32)strlen(html));
-    bool ascii = true;
-    for (i32 i = 0; i < hn; i++) ascii = ascii && (u8)html[i] < 0x80;
-    T(ascii);
-    T(strstr(html, "<title>ace &lt;b&gt;&quot;round&quot;&lt;/b&gt; &amp; caf&#233; &#127918;</title>") != 0);
-    T(strstr(html, "<h1>ace &lt;b&gt;&quot;round&quot;&lt;/b&gt; &amp; caf&#233; &#127918;</h1>") != 0);
-    T(strstr(html, "{\"t\":\"ace \\u003cb\\u003e\\\"round\\\"\\u003c/b\\u003e \\u0026 caf\\u00e9 \\ud83c\\udfae\""));
-    T(strstr(html, "<meta property=\"og:type\" content=\"video.other\">") != 0);
-    T(strstr(html, "<meta property=\"og:site_name\" content=\"Rekodr\">") != 0);
-    T(strstr(html, "<meta property=\"og:image\" content=\"https://x.dev/rekodr/abc/thumb.jpg?v=2\">") != 0);
-    T(strstr(html, "og:image:width\" content=\"1280\"") != 0 && strstr(html, "og:image:height\" content=\"720\"") != 0);
-    // cards play the small copy at its size; the page plays the clip
-    const char *copy = "https://x.dev/rekodr/abc/social.mp4?v=2";
-    char tag[160];
-    static const char *const og_video[] = {"og:video", "og:video:url", "og:video:secure_url"};
-    for (const char *name : og_video) {
-        snprintf(tag, sizeof tag, "<meta property=\"%s\" content=\"%s\">", name, copy);
-        T(strstr(html, tag) != 0);
-    }
-    T(strstr(html, "og:video:type\" content=\"video/mp4\"") != 0);
-    T(strstr(html, "og:video:width\" content=\"1280\"") != 0);
-    T(strstr(html, "<meta name=\"twitter:card\" content=\"player\">") != 0);
-    snprintf(tag, sizeof tag, "<meta name=\"twitter:player\" content=\"%s\">", copy);
-    T(strstr(html, tag) != 0);
-    snprintf(tag, sizeof tag, "<meta name=\"twitter:player:stream\" content=\"%s\">", copy);
-    T(strstr(html, tag) != 0 && strstr(html, "twitter:player:stream:content_type\" content=\"video/mp4\"") != 0);
-    T(strstr(html, "twitter:player:height\" content=\"720\"") != 0 && strstr(html, "twitter:image\"") != 0);
-    T(strstr(html, "noindex") != 0 && !strstr(html, "og:video:width\" content=\"2560\""));
-    T(strstr(html, "<video src=\"https://x.dev/rekodr/abc/clip.mp4?v=2\" poster=\"https://x.dev/rekodr/abc/thumb.jpg?v=2\"") != 0);
-    T(strstr(html, "width=\"2560\" height=\"1440\" controls playsinline") != 0);
-    T(strstr(html, "<main id=\"rk\" style=\"--w:2560;--h:1440\">") && strstr(html, "\"p\":\"https://x.dev/rekodr/abc/thumb.jpg?v=2\""));
-    // the shared player from beside the page; nothing from another site, and no game line without one
-    T(strstr(html, "<script src=\"player.js\" defer></script>") && !strstr(html, "fonts.g") && !strstr(html, "\"l\":"));
-    T(!strstr(html, "emojis/") && !strstr(html, "class=\"via\""));
-    // the accent, and as the theme colour: the default, or the one picked
-    T(strstr(html, "--accent:#00897b;--ink:#fff}") && strstr(html, "<meta name=\"theme-color\" content=\"#00897b\">"));
-    pp.accent = 0xffe066;
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && strstr(html, "--accent:#ffe066;") && strstr(html, "content=\"#ffe066\"") && !strstr(html, "#00897b"));
-    T(strstr(html, "--ink:#0a0a0a}") && !r2_accent_ink(0) && r2_accent_ink(0xffe066));
-    pp.accent = 0;
-    // no preview, no markers
-    T(strstr(html, ",\"pv\":0.000,\"m\":[]}</script>"));
-    // a preview and markers go in the data, the labels made safe for the script tag; the icon by its name, a dot for
-    // one with none or a name that isn't plain
-    pp.preview = 210;
-    char marks[128];
-    snprintf(marks, sizeof marks, "12.400 kill First kill%c17.000 - </script>%c25.5 Bad\"key x%c30 kill Kill: AK", R2_MARK_SEP,
-             R2_MARK_SEP, R2_MARK_SEP);
-    pp.marks = marks;
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && strstr(html, ",\"pv\":210.000,\"m\":[[12.400,\"First kill\",\"kill\"],[17.000,\"\\u003c/script\\u003e\",\"dot\"],"
-                             "[25.500,\"x\",\"dot\"],[30.000,\"Kill: AK\",\"kill\"]]}</script>"));
-    pp.preview = 0;
-    pp.marks = 0;
     // The shared player: Onest in it, the look, the controls, the via line, and every event icon once in its sheet
     {
         static char js[R2_PLAYER_CAP];
@@ -4134,27 +4090,6 @@ static void test_r2()
     char nosvg[64];
     T(!evi_svg("nope", nosvg, sizeof nosvg) && !evi_svg("", nosvg, sizeof nosvg) && !evi_svg("death", nosvg, 16));
     T(evi_key_at(1, nosvg, sizeof nosvg) && !evi_key_at(EVI_COUNT, nosvg, sizeof nosvg) && !evi_key_at(0, nosvg, 8));
-    // the heading and the game line with its emoji
-    pp.heading = "Ace";
-    pp.line = "Valorant";
-    pp.emoji = "<a:val:123>";
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && strstr(html, "{\"t\":\"Ace\",\"l\":\"Valorant\",\"em\":\"https://cdn.discordapp.com/emojis/123.gif\",")
-      && strstr(html, "<h1>Ace</h1>"));
-    // the game's icon goes before the line instead of the emoji
-    pp.icon = "data:image/png;base64,iVBORw0K";
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && strstr(html, "\"l\":\"Valorant\",\"ic\":\"data:image/png;base64,iVBORw0K\",") && !strstr(html, "emojis/123"));
-    pp.icon = "";
-    pp.emoji = "nope";
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && strstr(html, "\"l\":\"Valorant\",\"p\":") && !strstr(html, "\"em\":"));
-    pp.heading = pp.line = pp.emoji = pp.icon = 0;
-    // the game's art goes behind the page instead of the clip's picture
-    pp.art = "data:image/png;base64,iVBORw0K";
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && strstr(html, "\"bg\":\"data:image/png;base64,iVBORw0K\"") && !strstr(html, "\"p\":"));
-    pp.art = 0;
     // an icon for the page: a PNG scaled to R2_ICON_PX, in base64
     {
         static char data[32768];
@@ -4174,29 +4109,10 @@ static void test_r2()
     // The accent's ink: white on the default and darker picks, the page's near-black on light ones
     T(ink_on(ACCENT_DEFAULT) == 0xffffff && ink_on(0x4f8cff) == 0xffffff && ink_on(0xf0434f) == 0xffffff);
     T(ink_on(0xffe066) == COL_BG && ink_on(0xffffff) == COL_BG && ink_on(0x7fffd4) == COL_BG);
-    static const u32 picks[] = {ACCENT_DEFAULT, 0x4f8cff, 0xf0434f, 0xffe066, 0xffffff, 0x7fffd4, 0x3fbf74, 0xe8a33d};
-    for (u32 c : picks) T(r2_accent_ink(c) == (ink_on(c) == COL_BG)); // the page's ink is the app's
     ui_apply_accent(0xffe066);
     T(COL_ACCENT == 0xffe066 && COL_ACCENT_INK == COL_BG && COL_ACCENT_HOVER != COL_ACCENT);
     ui_apply_accent(ACCENT_DEFAULT);
     T(COL_ACCENT == 0x00897b && COL_ACCENT_DOWN == 0x00574b && COL_ACCENT_INK == 0xffffff);
-    // nothing small enough for cards: a picture card, the page still plays the clip
-    pp.embed = "";
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && !strstr(html, "og:video") && !strstr(html, "twitter:player") && !strstr(html, "social.mp4"));
-    T(strstr(html, "twitter:card\" content=\"summary_large_image\"") && strstr(html, "og:image\""));
-    T(strstr(html, "<video src=\"https://x.dev/rekodr/abc/clip.mp4?v=2\"") != 0);
-    pp = {"ace", "https://x.dev/rekodr/abc", "https://x.dev/rekodr/abc/clip.mp4",
-          "https://x.dev/rekodr/abc/clip.mp4", "https://x.dev/rekodr/abc/thumb.jpg", 1920, 1080, 1920, 1080, 1280,
-          720};
-    hn = r2_page_html(pp, true, html, sizeof html);
-    T(hn > 0 && strstr(html, "<title>ace</title>") && strstr(html, "This clip isn't playing right now."));
-    T(!strstr(html, "<video") && !strstr(html, "og:video") && !strstr(html, "clip.mp4") && !strstr(html, "twitter:player"));
-    T(!strstr(html, "thumb.jpg") && strstr(html, "{\"t\":\"ace\",\"x\":1}</script>") && strstr(html, "src=\"player.js\""));
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(hn > 0 && strstr(html, "<h1>") > strstr(html, "<video") && strstr(html, "<video") > strstr(html, "id=\"rk-data\""));
-    T(r2_page_html(pp, false, html, 64) == 0);
-
     // The clip links' page data: every part of the page and the card, escaped as JSON, markers as on the page
     {
         EmbedCard dc = {};
@@ -4205,9 +4121,8 @@ static void test_r2()
         str_set(dc.tag, "Preview, first 0:10 of 0:42");
         dc.tag_at = 10;
         dc.icon = dc.buttons = true;
-        R2PageParts dp = {"ace - Valorant", 0, 0, 0, 0, 1920, 1080, 640, 360, 1280, 720, 0, dc.title, dc.line,
-                          "<:val:123>", 10, "12.4 kill First kill\x1f" "17 - x", "data:image/png;base64,AAAA",
-                          0x123456, ""};
+        R2PageParts dp = {"ace - Valorant", 1920, 1080, 640, 360, 1280, 720, "<:val:123>", 10,
+                          "12.4 kill First kill\x1f" "17 - x", "data:image/png;base64,AAAA", 0x123456, ""};
         char data[1024];
         i32 dn = r2_page_data(dp, dc, 3, 1, false, data, sizeof data);
         T(dn > 0 && !strcmp(data, "{\"format\":1,\"version\":3,\"social\":1,\"paused\":false,\"buttons\":true,"
@@ -4228,7 +4143,7 @@ static void test_r2()
         free(worker);
     }
 
-    // Discord's card: title, line, the video and the via line; names escaped for markdown, JSON and the script tag
+    // Discord's card: its title and game line
     EmbedCard card;
     EmbedInput ein = {"ace <\"round\"> *1*", "Valorant", 42, 0, 0, true, 0};
     embed_card(ein, &card);
@@ -4250,31 +4165,6 @@ static void test_r2()
     snprintf(named, sizeof named, "ace <\"round\"> *1* %s", (const char *)past_ascii); // e-acute, a pad, a control
     ein = {named, "Valorant", 42, 0, 0, true, 0x112233}; // the accent is the card's edge
     embed_card(ein, &card);
-    static char cj[R2_CARD_MAX + 1];
-    i32 cn = r2_card_json(card, "https://x.dev/rekodr/abc/social.mp4?v=2", "https://x.dev/rekodr/abc/thumb.jpg",
-                          "", "", "", cj, sizeof cj);
-    T(cn > 0 && cn == (i32)strlen(cj) && !strchr(cj, '<') && !strchr(cj, '>') && !strchr(cj, '&'));
-    T(starts_with(cj, "{\"component\":{\"type\":17,\"accent_color\":1122867,\"components\":[{\"type\":10,"));
-    T(strstr(cj, "\"content\":\"**ace \\u003c\\\"round\\\"\\\\\\u003e \\\\*1\\\\* caf\\u00e9 \\ud83c\\udfae**\"}") != 0);
-    T(strstr(cj, "{\"type\":10,\"content\":\"Valorant\"}") != 0);
-    T(strstr(cj, "{\"type\":12,\"items\":[{\"media\":{\"url\":\"https://x.dev/rekodr/abc/social.mp4?v=2\"}}]}") != 0);
-    T(strstr(cj, "\"-# \\u003c:rekodr:1575548227070201897\\u003e [via Rekodr](\\u003chttps://github.com/CalvBot/"
-                 "Rekodr\\u003e)\"}]}}") != 0);
-    T(!strstr(cj, "thumb.jpg") && !strstr(cj, "\"type\":9"));
-    card.player = false; // nothing small enough: the picture
-    cn = r2_card_json(card, "https://x.dev/v.mp4", "https://x.dev/t.jpg", "", "", "", cj, sizeof cj);
-    T(cn > 0 && strstr(cj, "https://x.dev/t.jpg") && !strstr(cj, "v.mp4"));
-    T(r2_card_json(card, "a", "b", "", "", "", cj, 100) == 0);
-    // a game's emoji, when there is one, starts the line; one that isn't an emoji is left out, the line kept
-    T(card.icon);
-    cn = r2_card_json(card, "https://x.dev/v.mp4", "https://x.dev/t.jpg", "<:g_s5367951:1574532569876406393>", "", "",
-                      cj, sizeof cj);
-    T(cn > 0 && strstr(cj, "{\"type\":10,\"content\":\"\\u003c:g_s5367951:1574532569876406393\\u003e Valorant\"}"));
-    cn = r2_card_json(card, "https://x.dev/v.mp4", "https://x.dev/t.jpg", "<:g:1>", "", "", cj, sizeof cj);
-    T(cn > 0 && strstr(cj, "{\"type\":10,\"content\":\"Valorant\"}"));
-    card.icon = false;
-    cn = r2_card_json(card, "https://x.dev/v.mp4", "https://x.dev/t.jpg", "<:g_s5:1>", "", "", cj, sizeof cj);
-    T(cn > 0 && strstr(cj, "{\"type\":10,\"content\":\"Valorant\"}"));
     T(emoji_ok("<:rekodr:1575548227070201897>") && emoji_ok("<:a_1:9>") && emoji_ok("<a:spin:9>"));
     T(!emoji_ok("") && !emoji_ok(0) && !emoji_ok("<:a:1>") && !emoji_ok("<b:ab:1>") && !emoji_ok("<a:a:1>"));
     T(!emoji_ok("<:ab:>") && !emoji_ok("<:ab:1> ") && !emoji_ok("<:a b:1>") && !emoji_ok("<:ab:x1>"));
@@ -4293,34 +4183,17 @@ static void test_r2()
     ein = {"ace", "Valorant", 1500, 210, 0, true, 0};
     embed_card(ein, &card, 0);
     T(!strcmp(card.line, "Valorant") && !strcmp(card.tag, "Preview, first 3:30 of 25:00") && card.player);
-    cn = r2_card_json(card, "https://x.dev/s.mp4", "https://x.dev/t.jpg", "", "", "", cj, sizeof cj);
-    T(cn > 0 && strstr(cj, "{\"type\":10,\"content\":\"Valorant - Preview, first 3:30 of 25:00\"}"));
-    // with the page, the tag links to it where the preview stops
+    // the tag knows where the preview stops
     T(card.tag_at == 210);
-    cn = r2_card_json(card, "https://x.dev/s.mp4", "https://x.dev/t.jpg", "", "https://x.dev/p", "", cj, sizeof cj);
-    T(cn > 0 && strstr(cj, "\"Valorant - [Preview, first 3:30 of 25:00](\\u003chttps://x.dev/p#t=210"
-                           "\\u003e)\"}"));
-    // a session: Watch and Download after the video, before the via line; its page links the download; the file
-    // downloads by its name
+    // a session has the Watch and Download buttons; the file downloads by its name
     ein.session = true;
     embed_card(ein, &card, 0);
     T(card.buttons);
-    cn = r2_card_json(card, "https://x.dev/s.mp4", "https://x.dev/t.jpg", "", "https://x.dev/p", "https://x.dev/c.mp4",
-                      cj, sizeof cj);
-    T(cn > 0 && strstr(cj, "\"}}]},{\"type\":1,\"components\":[{\"type\":2,\"style\":5,\"label\":\"Watch\","
-                           "\"url\":\"https://x.dev/p\"},{\"type\":2,\"style\":5,\"label\":\"Download\","
-                           "\"url\":\"https://x.dev/c.mp4\"}]},{\"type\":10,\"content\":\"-# \\u003c:rekodr"));
     char dtype[256];
     r2_download_type("", dtype, sizeof dtype);
     T(!strcmp(dtype, "video/mp4"));
     r2_download_type("Overwatch \"late\" 2026-11-24 ", dtype, sizeof dtype);
     T(!strcmp(dtype, "video/mp4\r\nContent-Disposition: attachment; filename=\"Overwatch late 2026-11-24.mp4\""));
-    pp.card = "{\"component\":{}}";
-    hn = r2_page_html(pp, false, html, sizeof html);
-    T(strstr(html, "<script id=\"discord:component-embed\" type=\"application/json\">{\"component\":{}}</script>"));
-    T(strstr(html, "og:image\"") != 0); // the Open Graph tags stay for other apps
-    hn = r2_page_html(pp, true, html, sizeof html);
-    T(hn > 0 && !strstr(html, "component-embed"));
 
     // The page's title: the clip's name, the game and how long it plays; the game alone for a name it can't read
     char pt[128];
@@ -4386,12 +4259,6 @@ static void test_r2()
                         ids, names, 4) == 2);
     T(!strcmp(ids[0], "a1") && !strcmp(names[0], "Main") && !strcmp(ids[1], "b2") && !strcmp(names[1], "Other"));
     T(r2_parse_accounts("{\"result\":[],\"success\":true}", ids, names, 4) == 0);
-    char domain[128];
-    bool on = true;
-    T(r2_parse_domain("{\"result\":{\"bucketId\":\"x\",\"domain\":\"pub-0123abcd.r2.dev\",\"enabled\":false}}", domain,
-                      sizeof domain, &on));
-    T(!strcmp(domain, "pub-0123abcd.r2.dev") && !on);
-    T(r2_parse_domain("{\"result\":{\"domain\":\"pub-0123abcd.r2.dev\",\"enabled\":true}}", domain, sizeof domain, &on) && on);
     char value[128];
     T(r2_parse_new_token("{\"result\":{\"id\":\"0123456789abcdef0123456789abcd02\",\"name\":\"rekodr\","
                          "\"value\":\"test-token-value-00000000000000000000000\"},\"success\":true}",
@@ -4404,14 +4271,14 @@ static void test_r2()
     T(!strcmp(group, "2efd"));
     T(!r2_parse_perm_group("{\"result\":[{\"id\":\"6a01\",\"name\":\"Other\"}]}", CF_PERM_BUCKET_ITEMS.name, group,
                            sizeof group));
-    // The bucket's token: its files on the bucket, analytics, billing and notifications on the account
+    // The bucket's token: its files on the bucket, analytics, billing, notifications and Workers on the account
     {
-        char body[1024], acct[COUNT(CF_PERM_ACCOUNT)][40] = {"an", "bi", "no"};
+        char body[1024], acct[COUNT(CF_PERM_ACCOUNT)][40] = {"an", "bi", "no", "wo"};
         r2_token_body(body, sizeof body, "acc1", "clips", "2efd", acct);
         T(!strcmp(body, "{\"name\":\"" APP_NAME " (clips)\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
                         "{\"com.cloudflare.edge.r2.bucket.acc1_default_clips\":\"*\"},\"permission_groups\":"
                         "[{\"id\":\"2efd\"}]},{\"effect\":\"allow\",\"resources\":{\"com.cloudflare.api.account.acc1\":"
-                        "\"*\"},\"permission_groups\":[{\"id\":\"an\"},{\"id\":\"bi\"},{\"id\":\"no\"}]}]}"));
+                        "\"*\"},\"permission_groups\":[{\"id\":\"an\"},{\"id\":\"bi\"},{\"id\":\"no\"},{\"id\":\"wo\"}]}]}"));
         char v[8];
         T(json_path(body, (i64)strlen(body), "policies[1].permission_groups[2].id", v, sizeof v) && !strcmp(v, "no"));
     }
@@ -4516,9 +4383,6 @@ static void test_r2()
 
     T(r2_bucket_name_ok("rekodr") && r2_bucket_name_ok("my-clips-2"));
     T(!r2_bucket_name_ok("ab") && !r2_bucket_name_ok("-clips") && !r2_bucket_name_ok("Clips") && !r2_bucket_name_ok("a_b"));
-    T(strstr(r2_token_link(), "permissionGroupKeys=%5B%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22") != 0);
-    T(strstr(r2_token_link(), "7cf72faf220841aabcfdfab81c43c4f6%22%2C%22type%22%3A%22read") != 0);
-    T(strstr(r2_token_link(), "c3c847c5802d4ce3ba00e3e97b3c8555%22%2C%22type%22%3A%22edit") != 0);
 
     // Sign-in: PKCE (RFC 7636's example), the browser's callback, and the token answer
     char challenge[44];
@@ -4919,12 +4783,12 @@ static void test_share_cancel()
     T(g_net.n == 0 && !file_exists(file.s) && !file_exists(t.social.s) && r2_job(id).state == R2_FAILED);
     t.social = {};
 
-    // A share's set: the clip, its small copy, the picture, the page and its data
+    // A share's set: the clip, its small copy, the picture and the page's data
     g_net = {};
     T(r2_delete_share(conf, "rekodr/k/clip.mp4", "rekodr/k/clip.mp4", true, true));
     T(net_count("DELETE rekodr/k/clip.mp4") == 1 && net_count("DELETE rekodr/k/social.mp4") == 1);
     T(net_count("DELETE rekodr/k/thumb.jpg") == 1 && net_count("DELETE rekodr/k/page.json") == 1);
-    T(net_count("DELETE rekodr/k") == 5);
+    T(net_count("DELETE rekodr/k") == 4);
 
     // A custom uploader with a DeletionURL, cancelled as it answered: what went up is deleted there
     Path dir = path_join(g_app.paths.config_dir, L"uploaders"), sxcu = path_join(dir, L"mine.sxcu");

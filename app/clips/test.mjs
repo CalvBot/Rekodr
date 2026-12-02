@@ -41,7 +41,6 @@ const pageData = extra => enc(JSON.stringify({ format: FORMAT, version: 1, socia
   ew: 640, eh: 360, tw: 1280, th: 720, accent: 0, preview: 0, marks: [[1.5, 'Kill', 'kill']], ...extra }));
 const files = {
   [`rekodr/${id}/page.json`]: pageData({}),
-  [`rekodr/${id}/thumb.jpg`]: enc('jpeg'),
   'rekodr/OldFormat0000000/page.json': enc(JSON.stringify({ version: 2, title: 'Old', social: 0 })),
   'rekodr/NewFormat0000000/page.json': enc(JSON.stringify({ format: 9, version: 1, title: 'Future <b>' })),
   'rekodr/OlderFormat00000/page.json': enc(JSON.stringify({ format: Math.max(FORMAT - 2, 0), title: 'x' })),
@@ -60,8 +59,9 @@ let body = await r.text();
 T(r.status === 200 && r.headers.get('Content-Type') === 'text/html; charset=utf-8', 'page answers');
 T(r.headers.get('Cache-Control') === 'no-store', 'no cache on workers.dev');
 T(r.headers.get('Content-Security-Policy').includes("script-src 'self' 'sha256-") &&
-  r.headers.get('Content-Security-Policy').includes("media-src 'self' https://acct.r2.cloudflarestorage.com;"),
-  'page policy: its scripts, video from the bucket');
+  r.headers.get('Content-Security-Policy').includes("media-src 'self' https://acct.r2.cloudflarestorage.com;") &&
+  r.headers.get('Content-Security-Policy').includes("img-src 'self' https://acct.r2.cloudflarestorage.com data:"),
+  'page policy: its scripts, video and pictures from the bucket');
 T(body.includes('<title>Big &lt;win&gt;</title>') && !body.includes('<win>'), 'title escaped');
 T(body.includes(`<meta property="og:video" content="${host}/${id}/social.mp4">`), 'card plays the small copy');
 T(body.includes(`<video src="${host}/${id}/clip.mp4"`) && body.includes('<script src="/player.js" defer>'), 'video');
@@ -95,9 +95,9 @@ T(await presign({ host: 'examplebucket.s3.amazonaws.com', path: '/test.txt', reg
   '&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404',
   "AWS's signed link");
 
-// Video: a redirect to a signed link to the bucket, made on the hour; a download asks for one; HEAD too
+// Video and the picture: a redirect to a signed link to the bucket, made on the hour; a download asks for one
 const hour = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString().replace(/[-:]|\.\d{3}/g, '');
-for (const [name, method] of [['clip.mp4', 'GET'], ['social.mp4', 'GET'], ['clip.mp4', 'HEAD']]) {
+for (const [name, method] of [['clip.mp4', 'GET'], ['social.mp4', 'GET'], ['thumb.jpg', 'GET'], ['clip.mp4', 'HEAD']]) {
   r = await get(`/${id}/${name}?v=2`, {}, method);
   const to = new URL(r.headers.get('Location') || 'x:');
   T(r.status === 302 && r.body === null && to.origin === 'https://acct.r2.cloudflarestorage.com' &&
@@ -112,25 +112,30 @@ T(new URL(r.headers.get('Location')).searchParams.get('response-content-disposit
   'attachment; filename="clip.mp4"', 'a download');
 r = await worker.fetch(new Request(`${host}/${id}/clip.mp4`), { BUCKET: env.BUCKET }, ctx);
 T(r.status === 503 && !r.headers.get('Location'), 'no key, no link');
+r = await get(`/${id}/thumb.jpg?dl=1`);
+T(!new URL(r.headers.get('Location')).searchParams.has('response-content-disposition'), 'a picture is no download');
 
-// The picture, through the binding
-r = await get(`/${id}/thumb.jpg`);
-T(r.status === 200 && await r.text() === 'jpeg' && r.headers.get('Content-Type') === 'image/jpeg' &&
-  r.headers.get('Content-Length') === '4' && r.headers.get('Cache-Control') === 'no-store', 'the picture');
-r = await get(`/${id}/thumb.jpg`, {}, 'HEAD');
-T(r.status === 200 && r.body === null && r.headers.get('Content-Length') === '4', 'HEAD');
+// Setup's check, through the binding
+r = await get('/test-abc.txt');
+T(r.status === 200 && await r.text() === 'rekodr setup test' && r.headers.get('Cache-Control') === 'no-store',
+  "setup's check");
+r = await get('/test-abc.txt', {}, 'HEAD');
+T(r.status === 200 && r.body === null && r.headers.get('Content-Length') === '17', 'HEAD');
 
 // Only a clip's own files: not its data, nothing else in the bucket, nothing missing
 for (const p of [`/${id}/page.json`, '/other/secret.txt', '/rekodr/test-abc.txt', `/${id}/other.mp4`, '/short',
                  '/AbCdEfGh1234567!', `/${id}/clip.mp4/x`])
   T((await get(p)).status === 404, `404 for ${p}`);
-T((await get('/ZZZZZZZZZZZZZZZZ')).status === 404 && (await get('/ZZZZZZZZZZZZZZZZ/thumb.jpg')).status === 404,
-  'a missing clip');
-T((await get('/test-abc.txt')).status === 200, "setup's check");
+T((await get('/ZZZZZZZZZZZZZZZZ')).status === 404 && (await get('/test-zzz.txt')).status === 404, 'missing files');
 T((await get(`/${id}`, {}, 'POST')).status === 405, 'POST refused');
 r = await get('/player.js');
 T(r.status === 200 && await r.text() === 'player' && r.headers.get('Content-Type').startsWith('text/javascript'),
   'player');
+
+r = await worker.fetch(new Request(`${host}/_check`), {}, ctx);
+T(r.status === 200 && r.headers.get('Cache-Control') === 'no-store' &&
+  JSON.stringify(await r.json()) === `{"rekodr":"clips","version":"${/const WORKER_VERSION = '([^']+)'/.exec(src)[1]}",` +
+  `"formats":[${FORMAT - 1},${FORMAT}]}`, 'the check names the code, with no bucket');
 
 console.log(`${checks} worker checks, ${failed} failed`);
 process.exit(failed ? 1 : 0);
