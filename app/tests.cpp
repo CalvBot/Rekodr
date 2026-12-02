@@ -2691,6 +2691,7 @@ static void test_settings_round_trip()
     a.buffer_by_size = true;
     a.dev_log = true;
     a.clock_24h = !a.clock_24h; // the other way from Windows' format, so loading it can't pass by default
+    a.timeline_follow = false; // on by default
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
     a.timeline_top = 0.4f;
@@ -2855,6 +2856,7 @@ static void test_settings_round_trip()
         T(wcsstr(args.s, L"gfxcapture=hwnd=1234:") && wcsstr(args.s, L":width=2560:height=1440:resize_mode=scale_aspect"));
     }
     T(b.clock_24h == a.clock_24h);
+    T(!b.timeline_follow);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);
     T(b.timeline_names == 220);

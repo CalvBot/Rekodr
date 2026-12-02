@@ -1372,7 +1372,7 @@ static i64 tl_max_span(const BufferIdx &b, i64 now)
     return have > TL_DAY ? have : TL_DAY;
 }
 
-// Keeps the view within the buffer. A view following now keeps its right edge there; only Back to now starts
+// Keeps the view within the buffer. A view following now keeps its right edge there; only Follow live or Home starts
 // following, never a pan or zoom that reaches now.
 static void tl_clamp_view(i64 now)
 {
@@ -1387,6 +1387,19 @@ static void tl_clamp_view(i64 now)
     i64 earliest = (b.oldest_us ? b.oldest_us : now - TL_DAY) - margin + tl.view_span_us;
     if (tl.view_end_us < earliest) tl.view_end_us = earliest;
     if (tl.view_end_us > latest) tl.view_end_us = latest;
+}
+
+// Follow live on or off, by the player: kept as the Timeline's choice for next time. On jumps to the newest footage.
+static void tl_follow_set(bool on, i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    tl.follow = on;
+    tl_clamp_view(now);
+    if (g_app.config.timeline_follow != on) {
+        g_app.config.timeline_follow = on;
+        config_save(g_app.config, g_app.paths);
+    }
+    log_line("timeline: follow %s", on ? "on" : "off");
 }
 
 static void tl_zoom(f64 factor, i64 around, i64 now)
@@ -1469,7 +1482,7 @@ static void timeline_quick()
     ui_show(SCREEN_TIMELINE);
     i64 now = now_us();
     tl.quick = true;
-    tl.follow = false;
+    tl.follow = g_app.config.timeline_follow;
     tl.view_span_us = 120 * TL_SEC;
     tl.view_end_us = now + tl.view_span_us / 30;
     if (!(tl.sel_in && tl.sel_out > tl.sel_in && now - tl.sel_out < 60 * TL_SEC)) {
@@ -1515,10 +1528,7 @@ static void tl_keys(i64 now)
     i64 centre = tl.view_end_us - tl.view_span_us / 2;
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) tl_zoom(0.5, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) tl_zoom(2, centre, now);
-    if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) {
-        tl.follow = true;
-        tl_clamp_view(now);
-    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) tl_follow_set(true, now);
 }
 
 // The ruler's tick step: the smallest that leaves `min_px` between labels.
@@ -2270,6 +2280,7 @@ static void screen_timeline()
     if (!tl.view_span_us) {
         tl.view_span_us = TL_DEFAULT_SPAN;
         tl.view_end_us = now + tl.view_span_us / 30;
+        tl.follow = g_app.config.timeline_follow;
     }
     tl_check_job();
     const BufferIdx &b = *tl.idx;
@@ -3622,11 +3633,10 @@ static void screen_timeline()
             tl_clamp_view(now);
         }
         ImGui::SameLine(0, 2 * s);
-        kit_next_tip("Follow the recording", "Home");
-        if (kit_icon_button(ICON_NOW, "##now", KIT_GHOST, !tl.follow)) {
-            tl.follow = true;
-            tl_clamp_view(now);
-        }
+        // Follow live: lit while the view keeps the newest footage in sight; a pan turns it off
+        kit_next_tip(tl.follow ? "Following the recording: click to hold the view still" : "Follow the recording",
+                     "Home");
+        if (kit_icon_button(ICON_NOW, "##now", KIT_GHOST, true, tl.follow)) tl_follow_set(!tl.follow, now);
         x = ImGui::GetItemRectMax().x + 18 * s;
 
         // The saves, on the right, then Delete footage. Share's arrow (or a right-click) picks the link's host.
