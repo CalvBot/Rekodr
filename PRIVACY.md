@@ -71,9 +71,10 @@ Sharing by link with your own Cloudflare account (Options > Sharing) works insid
   that shows your clip pages. Rekodr deploys it with the key it makes at sign-in and keeps it up to date.
 - Rekodr reads the account's storage, request and charge counts and its Workers plan from Cloudflare, to keep your
   sharing inside the free tier and stop links if a charge appears.
-- With "Clip page updates" on Automatic, Rekodr asks its service for the newest clip page code 2 minutes after start
-  and every 4 hours, and installs it only when Rekodr's signature on it checks out. The request says nothing about
-  your account. With the service off, nothing is asked.
+- Rekodr asks its service for the newest clip page code 2 minutes after start and every 4 hours. With "Clip page
+  updates" on Automatic it installs it; on Only with app updates it shows a notice when there is a fix. Either way
+  it installs only code whose Rekodr signature checks out. The request says nothing about your account. With the
+  service off, nothing is asked.
 - Your bucket, its key and these counts go only between your PC and Cloudflare.
 
 ## Only when you ask
