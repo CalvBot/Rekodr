@@ -1385,10 +1385,14 @@ static i32 r2_page_html(const R2PageParts &parts, bool paused, char *out, i32 ca
     return len < cap - 1 ? len : 0;
 }
 
-// A page's data for the clip links, which build the page and Discord's card from it as r2_page_html and r2_card_json
-// do (site/clips/src/index.js reads each field and makes the links from the page's address): the clip's `version`,
-// `social` (R2Share.social: what cards play), whether it's `paused`, the page's parts and the card's. All ASCII.
-// Returns the length, 0 if it didn't fit.
+// page.json's format. The clip pages' Worker (clips/worker.js, whose FORMAT is this) reads its own format and the one
+// before in full, and any other as a plain page with the video and its title.
+static const i32 R2_PAGE_FORMAT = 1;
+
+// A page's data for the clip pages, which build the page and Discord's card from it as r2_page_html and r2_card_json
+// do (clips/worker.js reads each field and makes the links from the page's address): its `format`, the clip's
+// `version`, `social` (R2Share.social: what cards play), whether it's `paused`, the page's parts and the card's. All
+// ASCII. Returns the length, 0 if it didn't fit.
 static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version, i32 social, bool paused, char *out,
                         i32 cap)
 {
@@ -1402,8 +1406,8 @@ static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version
         if (len < cap) r2_json_text(s ? s : "", false, out, cap, &len);
         put("\",");
     };
-    put("{\"version\":%d,\"social\":%d,\"paused\":%s,\"buttons\":%s,", version, social, paused ? "true" : "false",
-        card.buttons ? "true" : "false");
+    put("{\"format\":%d,\"version\":%d,\"social\":%d,\"paused\":%s,\"buttons\":%s,", R2_PAGE_FORMAT, version, social,
+        paused ? "true" : "false", card.buttons ? "true" : "false");
     text("title", p.title && p.title[0] ? p.title : "Clip");
     text("name", card.title);
     text("line", card.line);

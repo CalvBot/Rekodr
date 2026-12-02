@@ -50,6 +50,9 @@
 // The privacy policy the setup's Privacy policy link shows (ui.cpp privacy_window).
 71 RCDATA "../PRIVACY.md"
 
+// The clip pages' Worker the app deploys to the player's Cloudflare account (r2.cpp).
+72 RCDATA "clips/worker.js"
+
 // The application manifest (type 24, id 1): runs as the user, per-monitor DPI aware, Windows 10 and 11.
 1 24 "rekodr.manifest"
 

@@ -20,4 +20,7 @@ set FLAGS=%FLAGS% /DREKODR_SERVICE_KEY=\"test-key\"
 set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib d3d11.lib dxgi.lib dwmapi.lib dbghelp.lib imm32.lib mmdevapi.lib mfplat.lib mfuuid.lib windowscodecs.lib oleaut32.lib winhttp.lib bcrypt.lib shcore.lib
 
 cl %FLAGS% tests.cpp /Fobuild\tests\ /Fdbuild\tests\ /Febuild\tests.exe /link /SUBSYSTEM:CONSOLE /INCREMENTAL:NO %LIBS% || exit /b 1
-build\tests.exe
+build\tests.exe || exit /b 1
+rem The clip pages' Worker, when Node.js is here
+where node >nul 2>nul || exit /b 0
+node clips\test.mjs
