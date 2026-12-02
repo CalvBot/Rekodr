@@ -1739,8 +1739,10 @@ static struct {
     i64 last_end[AMG_COUNT];         // the last marker of each that ends one (span_end=)
 } g_am;
 
+// Nothing while recording is off (keep.cpp).
 static void am_put(const AutoMark *marks, i32 n, i32 game)
 {
+    if (!keep_on()) return;
     for (i32 i = 0; i < n; i++) {
         const AutoMark &m = marks[i];
         i64 *last_kill = &g_am.last_kill[game];
@@ -1772,6 +1774,7 @@ static void am_put(const AutoMark *marks, i32 n, i32 game)
 // A state as it came, at the end of gsi-dump.txt in local_dir, after a line with the time.
 static void am_gsi_dump(const char *body, i32 len)
 {
+    if (!keep_on()) return;
     Path p = path_join(g_app.paths.local_dir, L"gsi-dump.txt");
     FILE *f = _wfopen(p.s, L"ab");
     if (!f) return;
@@ -1884,7 +1887,7 @@ static void am_lol_poll(HINTERNET session)
         }
         Json j = {buf, buf + len};
         if (!j_string(&j, g_am.lol.me, sizeof g_am.lol.me)) return;
-        log_line("markers: League match as %s", g_am.lol.me);
+        log_named("markers: League match as %s", g_am.lol.me);
     }
     if (!am_local_get(session, 2999, true, L"/liveclientdata/eventdata", buf, sizeof buf, &len)) {
         g_am.lol = {};
@@ -2132,7 +2135,7 @@ static void am_rl_socket(SOCKET *s, i64 *next)
     RlSeen &r = g_am.rl;
     r.part_n = r.depth = 0, r.in_str = r.esc = false;
     *s = c;
-    log_line("markers: reading Rocket League's Stats API on port %d", (int)g_am.rl_port);
+    log_named("markers: reading Rocket League's Stats API on port %d", (int)g_am.rl_port);
 }
 
 // Sets the state of each GSI game that is on.
@@ -2227,7 +2230,7 @@ static DWORD WINAPI am_thread(void *)
                     i32 got = recv(rl, buf, sizeof buf, 0);
                     if (got <= 0) {
                         closesocket(rl), rl = INVALID_SOCKET;
-                        log_line("markers: Rocket League's Stats API closed");
+                        log_named("markers: Rocket League's Stats API closed");
                     } else {
                         u32 ev = g_am.events[AMG_ROCKET_LEAGUE];
                         rl_feed(&g_am.rl, buf, got, [&](const char *msg, i64 len) {

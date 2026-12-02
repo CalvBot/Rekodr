@@ -87,6 +87,7 @@ static void imgui_debug_print(const char *fmt, ...)
     log_line("imgui: %s", msg);
 }
 #include "events.cpp"
+#include "keep.cpp"
 #include "config.cpp"
 #include "package.cpp"
 #include "micfx.cpp"

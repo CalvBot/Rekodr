@@ -1696,6 +1696,121 @@ static void test_log_queue()
     DeleteFileW(path);
 }
 
+// While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
+// apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch.
+static void test_keep_off()
+{
+    wchar_t temp[MAX_PATH], log_path[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths paths_before = g_app.paths;
+    Path buffer_before = g_app.config.buffer_dir;
+    i32 apps_before = g_app.config.app_count;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-keep-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    g_app.config.buffer_dir = g_app.paths.local_dir;
+    swprintf(log_path, MAX_PATH, L"%srekodr-tests-keep-%lu.log", temp, GetCurrentProcessId());
+    DeleteFileW(log_path);
+    wcscpy_s(g_log_path, log_path);
+    for (i32 k = 0; k < g_layers.set.count; k++) layer_free_samples(&g_layers.set.layers[k]);
+    g_layers = {};
+    g_layers.dir = path_join(g_app.paths.local_dir, L"layers");
+    g_markers.loaded = true, g_markers.count = 0;
+    g_keep = {};
+    Sessions &ss = g_app.sessions;
+    ss = {};
+    ss.loaded = true;
+
+    i32 front = layer_register("test front", LAYER_SPANS, 0, 0, 0, 0);
+    T(front >= 0 && keep_on() && keep_at(now_us()));
+
+    // Off: the player stopped recording
+    keep_set(KEEP_PAUSED, true);
+    const i64 from = g_keep.stretches[0].from;
+    T(!keep_on() && keep_paused() && !keep_waiting() && g_keep.count == 1 && !g_keep.stretches[0].to);
+    T(keep_at(from - 1) && !keep_at(from) && !keep_at(now_us() + 1000000));
+    RecSnapshot snap = {};
+    rec_snapshot(&snap);
+    T(snap.paused);
+
+    T(!layer_hold(front, now_us(), "secret.exe") && !layer_value(front, now_us(), 1));
+    T(markers_add(now_us(), 1, "a note") == 0 && g_markers.count == 0);
+    LookAnswer ans = {};
+    T(gamedb_lookup("{\"exe\":\"secret.exe\"}", &ans) == -1);
+
+    i32 n_apps = g_app.config.app_count;
+    g_app.options.capture_slot = 1; // no hotkeys taken by a test
+    Event e = {};
+    e.kind = EV_AUDIO;
+    e.a = AE_HEARD;
+    e.b = now_us();
+    snprintf(e.text, sizeof e.text, "secret.exe\tC:\\Games\\Secret\\secret.exe");
+    audio_on_event(e);
+    T(g_app.config.app_count == n_apps);
+    e.a = AE_GAME;
+    e.b = 1234 | (1ll << 33); // the watcher still thought recording was on
+    snprintf(e.text, sizeof e.text, "secret2.exe\tC:\\Games\\Secret\\secret2.exe");
+    audio_on_event(e);
+    T(g_app.config.app_count == n_apps);
+    sessions_on_game("secret.exe");
+    bool open = false;
+    for (const Session &s : ss.items) open |= s.state != SES_FREE;
+    T(!open);
+    g_app.options.capture_slot = 0;
+    g_app.audio.game = {};
+    g_app.audio.game_pid = 0;
+
+    log_named("playing %s", "secret.exe");
+    log_line("plain line");
+
+    // On again: from now on things are kept, but nothing for a moment while it was off
+    keep_set(KEEP_PAUSED, false);
+    const i64 to = g_keep.stretches[0].to;
+    T(keep_on() && to >= from && keep_at(to) && !keep_at(to - 1) && keep_at(from - 1));
+    T(!layer_hold(front, from + 1, "a.exe") && layer_hold(front, to + 1, "b.exe"));
+    T(markers_add(from + 1, 1, "late") == 0 && markers_add(to + 1, 1, "kept") == to + 1 && g_markers.count == 1);
+    log_named("playing %s", "kept.exe");
+
+    // Waiting (Games only, no game in front) is off too
+    keep_set(KEEP_WAITING, true);
+    rec_snapshot(&snap);
+    T(snap.paused && keep_waiting() && !keep_paused() && !keep_on() && g_keep.count == 2);
+    T(!layer_value(front, now_us(), 2) && markers_add(now_us(), 1, "x") == 0);
+    keep_set(KEEP_PAUSED, true); // stopped while waiting: still the one stretch
+    T(!keep_waiting() && g_keep.count == 2);
+    keep_set(KEEP_WAITING, false);
+    keep_set(KEEP_PAUSED, false);
+    rec_snapshot(&snap);
+    T(keep_on() && !snap.paused && g_keep.count == 2 && g_keep.stretches[1].to);
+
+    log_flush();
+    g_log_path[0] = 0;
+    FILE *f = _wfopen(log_path, L"rb");
+    bool plain = false, secret = false, kept = false;
+    char line[512];
+    while (f && fgets(line, sizeof line, f)) {
+        plain |= strstr(line, "plain line") != 0;
+        secret |= strstr(line, "secret") != 0;
+        kept |= strstr(line, "playing kept.exe") != 0;
+    }
+    if (f) fclose(f);
+    T(plain && !secret && kept);
+    DeleteFileW(log_path);
+
+    for (i32 k = 0; k < g_layers.set.count; k++) layer_free_samples(&g_layers.set.layers[k]);
+    g_layers = {};
+    g_markers.loaded = false, g_markers.count = 0;
+    g_keep = {};
+    ss = {};
+    g_app.config.app_count = apps_before;
+    SHFILEOPSTRUCTW op = {};
+    wchar_t dir[MAX_PATH + 1] = {};
+    wcscpy_s(dir, g_app.paths.local_dir.s);
+    op.wFunc = FO_DELETE, op.pFrom = dir, op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+    g_app.paths = paths_before;
+    g_app.config.buffer_dir = buffer_before;
+}
+
 // A mic that fails the same way on every retry is logged once; another failure, or one after it worked, is logged
 static void test_audio_fail_once()
 {
@@ -9009,6 +9124,7 @@ int main()
     test_sessions_other_game();
     test_audio_fail_once();
     test_log_queue();
+    test_keep_off();
     test_toast_clip();
     test_popup_place();
     test_settings_round_trip();

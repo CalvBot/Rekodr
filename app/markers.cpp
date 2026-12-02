@@ -198,9 +198,11 @@ static void markers_write_locked()
     if (!MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) log_line("markers: couldn't replace markers.tsv (%d)", (int)GetLastError());
 }
 
-// A new marker, with its detail if it has one. Returns its time, which is how it is named afterwards.
+// A new marker, with its detail if it has one. Returns its time, which is how it is named afterwards; 0 when
+// recording was off at t_us and nothing is kept (keep.cpp).
 static i64 markers_add(i64 t_us, u8 colour, const char *note, const char *detail = 0)
 {
+    if (!keep_at(t_us)) return 0;
     Marker m = {};
     m.t_us = t_us;
     m.colour = colour < COUNT(MARKER_COLOURS) ? colour : 0;
@@ -267,7 +269,7 @@ static void markers_colour_set(i64 t_us, u8 colour)
 // layers file of each clip or session saved over it, since the save's chapters are already written. Main thread.
 static void markers_add_late(i64 t_us, u8 colour, const char *note, const char *detail = 0)
 {
-    markers_add(t_us, colour, note, detail);
+    if (!markers_add(t_us, colour, note, detail)) return;
     Saving &sv = g_app.saving;
     saved_load();
     for (i32 i = 0; i < sv.saved_count; i++) {
@@ -296,6 +298,10 @@ static void toast_marker(i64 t_us); // toast.cpp
 static void marker_command(const char *arg)
 {
     i64 t = now_us();
+    if (!keep_on()) {
+        log_line("marker: not kept, recording is off");
+        return;
+    }
     sound_event(SOUND_MARKER);
     if (!strcmp(arg, "ask")) {
         toast_marker(markers_add(t, 0, ""));

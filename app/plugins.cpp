@@ -29,7 +29,7 @@ enum { PLUGIN_MAX = 8, PLUGIN_LAYERS = 4, PLUGIN_CODES = 32, PLUGIN_ID_MAX = 13,
        PLUGIN_LINE_MAX = 512, PLUGIN_RESTARTS = 3, PLUGIN_LATE_MS = 600000 };
 static const i64 PLUGIN_VALUE_US = 100000;
 
-// PDROP_FAST and PDROP_OFF (an event whose tick is off) aren't logged.
+// PDROP_FAST and PDROP_OFF (an event whose tick is off, or anything while recording is off) aren't logged.
 enum PluginDrop : u8 { PDROP_NONE, PDROP_BAD, PDROP_ID, PDROP_CODE, PDROP_LONG, PDROP_EVENT, PDROP_FAST, PDROP_OFF,
                        PDROP_KINDS };
 static const char *const PDROP_WHY[PDROP_KINDS] = {"", "a line that doesn't read", "an unknown id",
@@ -304,7 +304,7 @@ static PluginDrop plugin_event(Plugin *p, const char *s, i64 t_us)
     }
     size_t nl = strlen(n);
     while (nl && n[nl - 1] == ' ') n[--nl] = 0;
-    if (!(p->marking & (1u << bit))) return PDROP_OFF;
+    if (!(p->marking & (1u << bit)) || !keep_at(t_us)) return PDROP_OFF;
     Event e = {};
     e.kind = EV_MARKER;
     e.a = t_us;
@@ -321,6 +321,7 @@ static PluginDrop plugin_event(Plugin *p, const char *s, i64 t_us)
 static PluginDrop plugin_line(Plugin *p, const char *line, i32 len, i64 t_us)
 {
     if (len > PLUGIN_LINE_MAX) return PDROP_LONG;
+    if (!keep_on()) return PDROP_OFF; // nothing is kept while recording is off
     if (line[0] == 'e' && line[1] == ' ') return plugin_event(p, line + 2, t_us);
     char op = line[0];
     if ((op != 'v' && op != 't' && op != 'k') || line[1] != ' ') return PDROP_BAD;
@@ -490,7 +491,7 @@ static void plugins_tick()
 {
     if (!g_plugins.scanned) plugins_scan();
     Config &c = g_app.config;
-    const char *game = g_app.audio.game.s;
+    const char *game = keep_on() ? g_app.audio.game.s : ""; // a game's plugins run only while recording is on
     u64 now = GetTickCount64();
     for (i32 i = 0; i < g_plugins.count; i++) {
         Plugin *p = &g_plugins.p[i];

@@ -553,11 +553,11 @@ static void replay_close(ReplayFile *rf)
     *rf = {INVALID_HANDLE_VALUE, 0, 0, 0};
 }
 
-// Sends the marks the game's events ask for to the main thread.
+// Sends the marks the game's events ask for to the main thread; none from while recording was off (keep.cpp).
 static void replays_post(i32 game, const ReplayMark *m, i32 n, u32 events)
 {
     for (i32 i = 0; i < n; i++) {
-        if (!(events & (m[i].colour == 1 ? AM_DEATH : AM_KILL))) continue;
+        if (!(events & (m[i].colour == 1 ? AM_DEATH : AM_KILL)) || !keep_at(m[i].t_us)) continue;
         Event e = {};
         e.kind = EV_MARKER;
         e.a = m[i].t_us;

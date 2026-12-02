@@ -295,8 +295,10 @@ static i32 layer_register(const char *name, LayerKind kind, const char *label, c
 }
 
 // A sample for the layer: Value uses value; Text end_us and text; Input code, and value 1 for down, 0 for up.
+// Refused while recording is off, or when it was off at the sample's time (keep.cpp).
 static bool layer_push(i32 id, const LayerSample &in)
 {
+    if (!keep_on() || !keep_at(in.t_us)) return false;
     LayerStore *ls = &g_layers;
     AcquireSRWLockExclusive(&ls->lock);
     layers_load_locked(ls);
@@ -371,7 +373,8 @@ static void layers_close_held(i64 at)
 // How many times held lines have been ended; a source holds its line afresh when this changes.
 static LONG layers_closed() { return InterlockedCompareExchange(&g_layers_closed, 0, 0); }
 
-// Puts samples in place of the layer's own that start in [from, to). The new ones may lie anywhere.
+// Puts samples in place of the layer's own that start in [from, to). The new ones may lie anywhere, but not while
+// recording was off.
 static bool layer_replace(i32 id, i64 from, i64 to, const LayerSample *s, i32 n)
 {
     LayerStore *ls = &g_layers;
@@ -387,7 +390,7 @@ static bool layer_replace(i32 id, i64 from, i64 to, const LayerSample *s, i32 n)
         }
         l.count = kept;
         for (i32 i = 0; i < n; i++)
-            if (s[i].t_us > 0) layer_insert(&l, layer_sample_clean(l.kind, s[i]));
+            if (s[i].t_us > 0 && keep_at(s[i].t_us)) layer_insert(&l, layer_sample_clean(l.kind, s[i]));
         layer_write_locked(ls, l);
     }
     ReleaseSRWLockExclusive(&ls->lock);

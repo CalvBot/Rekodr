@@ -874,8 +874,10 @@ static DWORD WINAPI ek_thread(void *arg)
     for (i32 i = 0; i < nm; i++) {
         const EkLogMark &m = marks[i];
         if (m.t_us <= done.marks_us || m.t_us > now - EK_SETTLE) continue;
-        if (const Marker *have = ek_marked(m.t_us, EK_SAME, m.note, 0)) keyed += ek_fill(*have, m);
-        else ek_post(m.t_us, m.event, m.colour, m.note, m.detail), put++;
+        if (keep_at(m.t_us)) { // none from while recording was off (keep.cpp)
+            if (const Marker *have = ek_marked(m.t_us, EK_SAME, m.note, 0)) keyed += ek_fill(*have, m);
+            else ek_post(m.t_us, m.event, m.colour, m.note, m.detail), put++;
+        }
         done.marks_us = m.t_us;
         changed = true;
     }
@@ -902,7 +904,7 @@ static DWORD WINAPI ek_thread(void *arg)
             marker_detail_add(detail, "side", kills[k].side);
             marker_detail_add(detail, "weapon", kills[k].weapon);
             i64 t = r.spawn_us + kills[k].secs * 1000000ll + 500000;
-            if (!ek_marked(t, 1500000, note, detail)) ek_post(t, AM_KILL, 4, note, detail), put++;
+            if (keep_at(t) && !ek_marked(t, 1500000, note, detail)) ek_post(t, AM_KILL, 4, note, detail), put++;
         }
         log_line("markers: Escape from Tarkov: %d kills from the kill list of the raid that ended %lld", put, r.end_us);
         if (done.raid_count == COUNT(done.raids)) memmove(done.raids, done.raids + 1, sizeof done.raids[0] * --done.raid_count);
