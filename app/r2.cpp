@@ -4534,6 +4534,13 @@ static void r2_pages_guard(const R2Task &t, i64 requests, i64 ours)
         char msg[200] = "";
         if (s) r2_cf_error(resp, msg, sizeof msg);
         log_line("r2: couldn't turn the clip pages' address %s (%u): %s", off ? "off" : "on", s, msg);
+        // A failed turn-off, or turn-on after one, is tried again with the next usage read. A first turn-on that
+        // fails isn't: the address is on since the Worker went up, unless the Worker never did.
+        if (!off && was == 0) {
+            AcquireSRWLockExclusive(&g_r2.lock);
+            g_r2.pages = 1;
+            ReleaseSRWLockExclusive(&g_r2.lock);
+        }
         return;
     }
     if (off || was < 0)
