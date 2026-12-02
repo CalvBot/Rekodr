@@ -3762,12 +3762,19 @@ static void screen_timeline()
             ImVec2 bp = ImGui::GetCursorScreenPos();
             ImDrawList *pd = ImGui::GetWindowDrawList();
             pd->AddRectFilled(bp, ImVec2(bp.x + fw, bp.y + bh), col32(COL_PANEL), ImGui::GetStyle().FrameRounding);
+            // The icon of the game whose name is in the box; its tile holds the place for any other name
+            f32 gi = 20 * s, ix = 8 * s;
+            const char *named = "";
+            for (i32 i = 0; i < g_tl_game_count && !named[0]; i++)
+                if (!_stricmp(g_tl_games[i], tl.session_name)) named = g_tl_games[i];
+            game_icon_tile(pd, named, ImVec2(bp.x + ix, bp.y + (bh - gi) / 2), gi, 4 * s);
+            ImGui::SetCursorScreenPos(ImVec2(bp.x + ix + gi, bp.y));
             ImGui::PushStyleColor(ImGuiCol_FrameBg, 0);
             ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, 0);
             ImGui::PushStyleColor(ImGuiCol_FrameBgActive, 0);
             if (tl.suggest_refocus) ImGui::SetKeyboardFocusHere();
             tl.suggest_refocus = false;
-            ImGui::SetNextItemWidth(fw - aw);
+            ImGui::SetNextItemWidth(fw - aw - ix - gi);
             bool enter = ImGui::InputTextWithHint("##session_name", "Name", tl.session_name, sizeof tl.session_name,
                                                   ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
             bool typing = ImGui::IsItemActive();
@@ -3810,20 +3817,29 @@ static void screen_timeline()
                 } else save = true;
             }
 
-            // The suggestions, in a popup of their own under the box that leaves the cursor in it
-            f32 row_h = ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemSpacing.y;
+            // The suggestions, in a popup of their own under the box that leaves the cursor in it: a row each, the
+            // game's icon (fetched only for rows in view) and its name
+            f32 rh = 30 * s, row_h = rh + ImGui::GetStyle().ItemSpacing.y;
             ImGui::SetNextWindowPos(ImVec2(bp.x - ImGui::GetStyle().WindowPadding.x, bp.y + bh + 4 * s));
             ImGui::SetNextWindowSizeConstraints(ImVec2(fw + 2 * ImGui::GetStyle().WindowPadding.x, 0),
                                                 ImVec2(fw + 2 * ImGui::GetStyle().WindowPadding.x, 8 * row_h + 2 * ImGui::GetStyle().WindowPadding.y));
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * s, 8 * s));
             if (ImGui::BeginPopup("##suggest", ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
                 if (tl.suggest_close || !match_count) ImGui::CloseCurrentPopup();
+                ImDrawList *sd = ImGui::GetWindowDrawList();
                 for (i32 m = 0; m < match_count; m++) {
                     ImGui::PushID(m);
-                    if (ImGui::Selectable(g_tl_games[match[m]], m == tl.suggest_pick)) {
-                        str_set(tl.session_name, g_tl_games[match[m]]);
+                    const char *g = g_tl_games[match[m]];
+                    if (ImGui::Selectable("##game", m == tl.suggest_pick, 0, ImVec2(0, rh))) {
+                        str_set(tl.session_name, g);
                         tl.suggest_refocus = true;
                         ImGui::CloseCurrentPopup();
+                    }
+                    ImVec2 ra = ImGui::GetItemRectMin(), rz = ImGui::GetItemRectMax();
+                    if (ImGui::IsRectVisible(ra, rz)) {
+                        game_icon_tile(sd, g, ImVec2(ra.x + 4 * s, ra.y + (rh - gi) / 2), gi, 4 * s);
+                        text_clipped(sd, ImVec2(ra.x + 4 * s + gi + 10 * s, floorf(ra.y + (rh - ImGui::GetFontSize()) / 2)),
+                                     rz.x - (ra.x + 4 * s + gi + 10 * s), col32(COL_TEXT), g);
                     }
                     static i32 scrolled_to = -1; // only when the pick moves, so the wheel still scrolls
                     if (m == tl.suggest_pick && m != scrolled_to) ImGui::SetScrollHereY();

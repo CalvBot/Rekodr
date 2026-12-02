@@ -221,6 +221,13 @@ static void run_command(const char *text)
             g_app.ui.setup_open = true;
             g_setup_page = !arg[5] ? SETUP_WELCOME : arg[6] == 'f' ? SETUP_FOLDER : arg[8] == 'v' ? SETUP_DEVELOPMENT : SETUP_DETECTION;
         }
+        else if (!strcmp(arg, "art-games") || !strcmp(arg, "hotkey-games")) { // General's Game art report, or Hotkeys,
+            ui_show(SCREEN_OPTIONS);                                          // with its list of games open
+            bool art = arg[0] == 'a';
+            g_app.options.tab = art ? OPT_GENERAL : OPT_HOTKEYS;
+            g_app.options.find[0] = 0;
+            g_opt_open_combo = art ? "##artgame" : "##game";
+        }
         else if (starts_with(arg, "search ")) { // search <words>: Options with the settings search showing what matches
             ui_show(SCREEN_OPTIONS);
             str_set(g_app.options.find, arg + 7);
@@ -234,7 +241,7 @@ static void run_command(const char *text)
                 ui_show(SCREEN_OPTIONS);
                 g_app.options.tab = t;
                 g_app.options.find[0] = 0;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, rust, audio, apps, recording, hotkeys, integrations, auto-markers, general, search <words>, game-settings, setup, setup-folder, setup-detection, setup-development)", arg);
+            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-folder, setup-detection, setup-development)", arg);
         }
         ui_wake();
     } else if (!strcmp(cmd, "gsi-dump")) {
