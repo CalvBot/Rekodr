@@ -3,17 +3,18 @@
 // own domain). /<id> is a clip's page, which the Worker builds itself from the clip's data (rekodr/<id>/page.json,
 // the app's r2_page_data), with Rekodr's player (/player.js, the module player.txt the app uploads from
 // r2_player_js). No page or script from the bucket is ever passed on: every field of the data is checked and
-// escaped, and the page allows only this Worker's scripts. The clip and its small copy (/<id>/clip.mp4, social.mp4)
-// answer with a redirect to a signed link to rekodr/<id>/ in the bucket, so a view is one request here and the
-// video's pieces go straight to the bucket; ?dl=1 makes the link a download. The picture (/<id>/thumb.jpg) is read
-// through the binding. Nothing else in the bucket is reachable. The signed links use a key that can only read the
-// bucket: S3_ID and S3_SECRET, with ACCOUNT and BUCKET_NAME, all set by the app. Nothing is logged or stored here.
+// escaped, and the page allows only this Worker's scripts. The clip, its small copy and its picture
+// (/<id>/clip.mp4, social.mp4, thumb.jpg) answer with a redirect to a signed link to rekodr/<id>/ in the bucket, so
+// a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. Nothing
+// else in the bucket is reachable. The links are signed with the bucket's S3 keys (S3_ID and S3_SECRET, secrets the
+// app sets, with ACCOUNT and BUCKET_NAME). /_check names this code: its version and the formats it reads. Nothing is
+// logged or stored here.
 
 import PLAYER from './player.txt';
 
+const WORKER_VERSION = '1';         // this code's version, for /_check
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
-const HOLD = 600;                   // seconds a picture is kept in the cache, on a domain of the player's own
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
 const SIGNED_FOR = 6 * 3600;        // seconds a signed link works; signed on the hour, so it has 5 to 6 hours left
 const REDIRECT_HOLD = 3000;         // seconds a browser may keep a redirect, well inside the link's time
@@ -27,11 +28,11 @@ const PAGE = /^\/([A-Za-z0-9]{16})(?:\/(clip\.mp4|social\.mp4|thumb\.jpg))?$/;
 const TEST = /^\/(test-[A-Za-z0-9]{1,64}\.txt)$/; // setup's check, never kept
 
 // The page's one inline script shows the plain page if the player never loads; the policy allows it by its hash.
-// Video plays from the bucket's own address, where the redirects lead.
+// Video and pictures come from the bucket's own address, where the redirects lead.
 const SHOW = "setTimeout(function(){document.documentElement.classList.remove('rk')},3000)";
 const policy = (env, full) => "default-src 'none'; " +
   (full ? "script-src 'self' 'sha256-IyhiAUmWUnbRHtAm1/KCGIzW8HH0tqHqNfXns1k6nnQ='; font-src data:; " : '') +
-  `style-src 'unsafe-inline'; img-src 'self'${full ? ' data: https://cdn.discordapp.com' : ''}; ` +
+  `style-src 'unsafe-inline'; img-src 'self' https://${bucketHost(env)}${full ? ' data: https://cdn.discordapp.com' : ''}; ` +
   `media-src 'self' https://${bucketHost(env)}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const bucketHost = env => `${env.ACCOUNT}.r2.cloudflarestorage.com`;
 
@@ -41,24 +42,24 @@ export default {
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
     const url = new URL(request.url);
     const cache = url.hostname.endsWith('.workers.dev') ? null : caches.default;
+    if (url.pathname === '/_check')
+      return reply(request, new Response(JSON.stringify({ rekodr: 'clips', version: WORKER_VERSION,
+                                                          formats: [FORMAT - 1, FORMAT] }), { headers: {
+        'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } }));
     if (url.pathname === '/player.js')
       return reply(request, new Response(PLAYER, { headers: {
         'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=300',
         'X-Content-Type-Options': 'nosniff' } }));
     const test = TEST.exec(url.pathname);
-    if (test) return reply(request, await file(env, null, ctx, `rekodr/${test[1]}`, '', 'text/plain; charset=utf-8'));
+    if (test) return reply(request, await file(env, `rekodr/${test[1]}`, 'text/plain; charset=utf-8'));
     const m = PAGE.exec(url.pathname);
     if (!m) return new Response(null, { status: 404 });
     const [, id, name] = m;
     const base = `${url.origin}/${id}`;
     if (!name) return reply(request, await page(env, cache, ctx, `rekodr/${id}/page.json`, base));
-    const v = url.searchParams.get('v');
-    const key = `${base}/${name}` + (v && /^\d{1,6}$/.test(v) ? `?v=${v}` : '');
-    if (name === 'thumb.jpg')
-      return reply(request, await file(env, cache, ctx, `rekodr/${id}/${name}`, key, 'image/jpeg'));
     if (!env.S3_ID || !env.S3_SECRET || !env.ACCOUNT || !env.BUCKET_NAME) return new Response(null, { status: 503 });
     const dl = { 'response-content-disposition': 'attachment; filename="clip.mp4"' };
-    const extra = url.searchParams.has('dl') ? dl : {};
+    const extra = url.searchParams.has('dl') && name !== 'thumb.jpg' ? dl : {};
     const to = await presign({ host: bucketHost(env), path: `/${env.BUCKET_NAME}/rekodr/${id}/${name}`, region: 'auto',
                                id: env.S3_ID, secret: env.S3_SECRET, time: Math.floor(Date.now() / 3600000) * 3600000,
                                expires: SIGNED_FOR, query: extra });
@@ -67,17 +68,13 @@ export default {
   },
 };
 
-// A file from the bucket at `path`, whole; kept in `cache` under `key` when there is one.
-async function file(env, cache, ctx, path, key, type) {
-  const hit = cache && await cache.match(new Request(key));
-  if (hit) return hit;
+// A file from the bucket at `path`, whole, through the binding.
+async function file(env, path, type) {
   const obj = await env.BUCKET.get(path);
   if (!obj) return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
-  const res = new Response(obj.body, { headers: {
-    'Content-Type': type, 'Content-Length': String(obj.size), ETag: obj.httpEtag,
-    'Cache-Control': cache ? `public, max-age=${HOLD}` : 'no-store', 'X-Content-Type-Options': 'nosniff' } });
-  if (cache) ctx.waitUntil(cache.put(key, res.clone()));
-  return res;
+  return new Response(obj.body, { headers: {
+    'Content-Type': type, 'Content-Length': String(obj.size), ETag: obj.httpEtag, 'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff' } });
 }
 
 // S3's encoding of a URL part: everything but letters, digits and -._~ as %XX.

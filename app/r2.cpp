@@ -1,8 +1,9 @@
-// Links: a clip shared as a plain https link to an MP4 that Discord plays in place. Where it goes:
-//   R2          the player's own Cloudflare R2 bucket, as rekodr/<random folder>/clip.mp4, so a link names no
-//               player, game or date and can't be guessed. With the bucket's r2.dev address, the link plays through
-//               Rekodr's cached clip links (R2_LINK_HOST, site/clips), which build the page from the clip's data;
-//               with the player's own domain, from it, the page being one the app writes.
+// Links: a clip shared as a plain https link that Discord plays in place. Where it goes:
+//   R2          the player's own Cloudflare R2 bucket, kept private, as rekodr/<random folder>/clip.mp4, so a link
+//               names no player, game or date and can't be guessed. Links are on the player's own Worker
+//               (clips/worker.js, put on their account at sign-in as "rekodr" on their workers.dev address): it
+//               builds each clip's page from the clip's data (page.json) and sends its files to signed links to
+//               the bucket.
 //   uploaders   without a bucket, one of the player's own upload servers that's on (ShareX .sxcu files,
 //               link_uploaders), or one picked in Share's menu.
 //
@@ -15,8 +16,8 @@
 //              history entries stay, marked removed, and can be shared again under the same name. Unfinished
 //              uploads in parts are aborted (r2_abort_stale, and the bucket's lifecycle rule after a day).
 //
-// The account, the token's id (the S3 access key), the bucket and its public address are in settings.txt; the
-// tokens only in Windows' Credential Manager. Setup takes a sign-in with Cloudflare or a pasted API token.
+// The account, the token's id (the S3 access key), the bucket and the Worker's address are in settings.txt; the
+// tokens only in Windows' Credential Manager. Setup takes a sign-in with Cloudflare.
 // History is <config_dir>\shares.tsv. Network work runs on one worker thread; the main thread owns the jobs'
 // steps and is told by EV_R2. This file never touches the clipboard: the UI copies the link.
 
@@ -113,17 +114,6 @@ struct R2Usage {
     bool charged;                // Cloudflare's Billable Usage shows an R2 charge: R2 links are stopped
 };
 
-// The addresses the bucket answers at, for Options' Public address
-struct R2Domains {
-    i8   state;           // 0 not asked, 1 asking, 2 listed, -1 Cloudflare wouldn't list them (`why`)
-    char r2dev[128];      // the bucket's r2.dev domain, "" until known
-    bool r2dev_on;
-    char list[8][128];    // custom domains connected to the bucket, enabled and active
-    i32  count;
-    char why[160];
-    i64  asked_us;
-};
-
 // What Cloudflare's analytics say about the bucket, and the account's reads and storage (account_bytes, every
 // bucket's; -1 when the answer didn't have it)
 struct R2Fetched {
@@ -153,12 +143,12 @@ enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_E
 
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
-    char account[40], access[72], secret[96], bucket[64], public_url[256];
+    char account[40], access[72], secret[96], bucket[64], public_url[256]; // public_url: the Worker's address
 };
 
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
-                        R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_DOMAINS, R2_T_CLEANUP, R2_T_REPAGE,
-                        R2_T_PLAYER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI };
+                        R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
+                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI };
 
 struct R2Task {
     R2TaskKind kind;
@@ -169,9 +159,9 @@ struct R2Task {
     Path       file;    // probe: the file; upload: the copy to send (deleted after)
     Path       ffprobe;
     R2Conf     conf;
-    bool       oauth;   // setup, usage: signed in with Cloudflare rather than a pasted token
+    bool       oauth;   // setup, usage: signed in with Cloudflare
     bool       alert;   // sign-in: set the account's budget alert (r2_budget_alert)
-    char       token[1024]; // setup, sign-in: the API token (pasted, or the bucket's own); usage: the pasted token;
+    char       token[1024]; // setup, sign-in, usage: the bucket's own API token;
                             // sign-out: the sign-in's refresh token
     char       code[1024];  // sign-in: the code the browser brought back
     char       verifier[64]; // sign-in: PKCE's verifier
@@ -224,7 +214,6 @@ static struct {
     f64      read_rate;  // the account's reads a second between the last two analytics reads, 0 unknown
     i64      billing_us; // when Billable Usage was last read, 0 = never
     bool     charged;    // it showed an R2 charge
-    R2Domains domains;
     i8       has_token; // 0 unknown, 1 yes, -1 no
     i8       signed_in; // the same for the sign-in's refresh token
     char     access[2048]; // worker: the sign-in's access token, until access_until_us
@@ -456,43 +445,23 @@ static void r2_new_key(char out[R2_KEY_MAX])
     snprintf(out, R2_KEY_MAX, "rekodr/%s/clip.mp4", folder);
 }
 
-// Where links play from when the bucket's public address is its r2.dev one: Rekodr's clip links (site/clips), which
-// read rekodr/<path> from that address through Cloudflare's cache, so views barely touch the player's free reads.
-// "https://pub-<32 hex>.r2.dev" and "rekodr/<path>" -> R2_LINK_HOST "/<32 hex>/<path>". They build each clip's page
-// themselves from its data (r2_page_data) and never pass on a page or script from a bucket.
-#define R2_LINK_HOST "https://c.rekodr.app"
-
-// Whether `public_url` is a bucket's r2.dev address, "https://pub-<32 hex>.r2.dev", so its links are the clip links.
-static bool r2_cached_links(const char *public_url)
-{
-    i32 len = (i32)strlen(public_url);
-    while (len > 0 && public_url[len - 1] == '/') len--;
-    bool r2dev = len == 51 && starts_with(public_url, "https://pub-") && !strncmp(public_url + 44, ".r2.dev", 7);
-    for (i32 i = 12; r2dev && i < 44; i++)
-        r2dev = isdigit((u8)public_url[i]) || (public_url[i] >= 'a' && public_url[i] <= 'f');
-    return r2dev;
-}
-
-// A file's link: `public_url` and `key`, or the clip links' for an r2.dev address; ?v=<version> past the first.
+// A file's link on the player's Worker: `public_url` and `key` without its "rekodr/", the folder the Worker serves;
+// ?v=<version> past the first.
 static void r2_make_url(const char *public_url, const char *key, i32 version, char *out, i32 cap)
 {
     i32 len = (i32)strlen(public_url);
     while (len > 0 && public_url[len - 1] == '/') len--;
-    char base[200];
-    if (r2_cached_links(public_url) && starts_with(key, "rekodr/")) {
-        snprintf(base, sizeof base, R2_LINK_HOST "/%.32s", public_url + 12);
-        key += 7;
-    } else snprintf(base, sizeof base, "%.*s", len, public_url);
-    if (version > 1) snprintf(out, cap, "%s/%s?v=%d", base, key, version);
-    else snprintf(out, cap, "%s/%s", base, key);
+    if (starts_with(key, "rekodr/")) key += 7;
+    if (version > 1) snprintf(out, cap, "%.*s/%s?v=%d", len, public_url, key, version);
+    else snprintf(out, cap, "%.*s/%s", len, public_url, key);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Preview pages: a bucket link can be a small page that shows the clip, so chat apps show a card with its picture
-// and play it. The page is "rekodr/<id>" (text/html) beside the clip's folder, its picture
+// Preview pages: a link can be a small page that shows the clip, so chat apps show a card with its picture and play
+// it. The Worker builds the page at <address>/<id> from "rekodr/<id>/page.json"; its picture is
 // "<the file's folder>/thumb.jpg": a frame a third of the way in, at most 1280 wide.
 
-// The page's name for a share's key: "rekodr/<id>/clip.mp4" -> "rekodr/<id>".
+// The page's name for a share's key, its folder: "rekodr/<id>/clip.mp4" -> "rekodr/<id>".
 static void r2_page_key(const char *key, char out[R2_KEY_MAX])
 {
     const char *slash = strrchr(key, '/');
@@ -641,14 +610,11 @@ static void r2_html_text(const char *s, char *out, i32 cap, i32 *len)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Discord's card for a link (a component embed): one Container with the title in bold, a line with the game, the
-// video (or the picture when nothing small enough plays), and a small grey "via" link. Other apps read the page's Open Graph tags instead.
+// Discord's card for a link (a component embed), which the Worker writes from the page's data: one Container with
+// the title in bold, a line with the game, the video (or the picture when nothing small enough plays), and a small
+// grey "via" link. Other apps read the page's Open Graph tags instead.
 
 #define R2_HOME_URL "https://github.com/CalvBot/Rekodr"
-enum { R2_CARD_MAX = 3000 };          // Discord's limit on the card's JSON, in bytes
-// The logo as a Discord emoji, at the start of the card's "via" line; it is kept in a Discord server of Rekodr's.
-// TODO: a new id if it moves
-#define R2_LOGO_EMOJI "<:rekodr:1575548227070201897>"
 
 struct EmbedInput {
     const char *title, *game;           // the clip's name and its game
@@ -660,7 +626,7 @@ struct EmbedInput {
     bool session;                       // a session (path_is_session): Watch and Download buttons
 };
 
-// What a card shows, as the UI draws its preview and r2_card_json writes it.
+// What a card shows, as the UI draws its preview and the page's data carries it.
 struct EmbedCard {
     char title[200];
     char line[200]; // "game - name" and the like, "" = none
@@ -763,93 +729,15 @@ static void r2_json_text(const char *s, bool md, char *out, i32 cap, i32 *len)
     out[*len] = 0;
 }
 
-// The card's JSON for Discord (its <script> in the page): `video` plays in it when the card is a player, else
-// `image` shows; `emoji` is the game's emoji (emoji_ok, "" = none); the tag links to `page` at `card.tag_at`; with
-// `card.buttons`, link buttons to `page` and `download` (Discord takes only link buttons here, with only id, type,
-// url, style, label and emoji). Returns the length, 0 when it doesn't fit Discord's limit or `cap` (then the page
-// has only its Open Graph tags).
-static i32 r2_card_json(const EmbedCard &card, const char *video, const char *image, const char *emoji,
-                        const char *page, const char *download, char *out, i32 cap)
-{
-    i32 len = 0;
-    auto put = [&](const char *s) { len += snprintf(out + len, len < cap ? cap - len : 0, "%s", s); };
-    auto text = [&](const char *s, bool md) { if (len < cap) r2_json_text(s, md, out, cap, &len); };
-    if (cap < 64) return 0;
-    put("{\"component\":{\"type\":17,");
-    if (card.accent) len += snprintf(out + len, cap - len, "\"accent_color\":%u,", card.accent & 0xffffff);
-    put("\"components\":[{\"type\":10,\"content\":\"**");
-    text(card.title, true);
-    put("**\"}");
-    if (card.line[0] || card.tag[0]) {
-        put(",{\"type\":10,\"content\":\"");
-        if (card.icon && card.line[0] && emoji_ok(emoji)) {
-            text(emoji, false);
-            put(" ");
-        }
-        text(card.line, true);
-        if (card.line[0] && card.tag[0]) put(" - ");
-        bool link = card.tag[0] && page && page[0];
-        if (link) put("[");
-        text(card.tag, true);
-        if (link) {
-            put("](");
-            text("<", false);
-            text(page, false);
-            len += snprintf(out + len, len < cap ? cap - len : 0, "#t=%d", card.tag_at);
-            text(">", false);
-            put(")");
-        }
-        put("\"}");
-    }
-    const char *media = card.player ? video : image;
-    if (media && media[0]) {
-        put(",{\"type\":12,\"items\":[{\"media\":{\"url\":\"");
-        text(media, false);
-        put("\"}}]}");
-    }
-    if (card.buttons && page && page[0] && download && download[0]) {
-        put(",{\"type\":1,\"components\":[{\"type\":2,\"style\":5,\"label\":\"Watch\",\"url\":\"");
-        text(page, false);
-        put("\"},{\"type\":2,\"style\":5,\"label\":\"Download\",\"url\":\"");
-        text(download, false);
-        put("\"}]}");
-    }
-    if (card.via) {
-        put(",{\"type\":10,\"content\":\"-# ");
-        text(R2_LOGO_EMOJI " [via " APP_NAME "](", false);
-        text("<", false);
-        put(R2_HOME_URL);
-        text(">", false);
-        put(")\"}");
-    }
-    put("]}}");
-    return len < cap && len <= R2_CARD_MAX ? len : 0;
-}
-
 // Splits the markers in R2PageParts.marks and R2Share.marks.
 #define R2_MARK_SEP '\x1f'
 
-// A Discord emoji's picture on Discord's CDN, for the page: "<:name:id>" -> ".../emojis/<id>.webp", animated ones
-// ".gif". False (and "") when `e` isn't one.
-static bool r2_emoji_url(const char *e, char *out, i32 cap)
-{
-    out[0] = 0;
-    if (!emoji_ok(e)) return false;
-    const char *id = strrchr(e, ':') + 1;
-    snprintf(out, cap, "https://cdn.discordapp.com/emojis/%.*s.%s", (int)(strlen(id) - 1), id, e[1] == 'a' ? "gif" : "webp");
-    return true;
-}
-
-// A page's parts: its title, its address, the clip's (played on the page), the video cards play ("" for none: cards
-// show the picture), the picture's, and their sizes.
+// A page's parts for its data: its title, the clip's size, what cards play's ("" for none: cards show the picture)
+// and the picture's.
 struct R2PageParts {
-    const char *title, *page, *video, *embed, *image;
+    const char *title;
     i32 w, h, ew, eh, tw, th;
-    const char *card;    // the card's JSON (r2_card_json), put in as it is; "" or 0 = none
-    const char *heading; // the name over the clip (the card's title); 0 = the title
-    const char *line;    // the game under it (the card's line); "" or 0 = none
-    const char *emoji;   // the game's Discord emoji ("<:name:id>", emoji_ok), shown from Discord's CDN without an
-                         // icon; "" or 0 = none
+    const char *emoji;   // the game's Discord emoji ("<:name:id>", emoji_ok); "" or 0 = none
     f64 preview;         // cards play the clip's first this many seconds; 0 = all of it
     const char *marks;   // the clip's markers: r2_mark_entry each, split by R2_MARK_SEP; "" or 0 = none
     const char *icon;    // the game's icon before the game line, as a data: address (r2_icon_data); "" or 0 = none
@@ -857,40 +745,6 @@ struct R2PageParts {
     const char *art;     // the game's art for behind the page, as a data: address (r2_icon_data); "" or 0 = the
                          // clip's picture
 };
-
-// A run of the page: text with %T (the title), %P (the page's address), %V (the clip's), %E (what cards play), %I
-// (the picture's), %W %H (the clip's size), %X %Y (what cards play's) and %w %h (the picture's). Any other % is kept
-// as it is, as in the CSS's 100%.
-static void r2_page_put(const char *fmt, const R2PageParts &p, char *out, i32 cap, i32 *len)
-{
-    for (const char *f = fmt; *f && *len < cap - 1; f++) {
-        if (*f != '%' || !f[1] || !strchr("TPVEIWHXYwh", f[1])) {
-            out[(*len)++] = *f;
-            continue;
-        }
-        char c = *++f;
-        const char *s = c == 'T' ? p.title : c == 'P' ? p.page : c == 'V' ? p.video : c == 'E' ? p.embed
-                      : c == 'I' ? p.image : 0;
-        if (s) r2_html_text(s, out, cap, len);
-        else {
-            i32 n = c == 'W' ? p.w : c == 'H' ? p.h : c == 'X' ? p.ew : c == 'Y' ? p.eh : c == 'w' ? p.tw : p.th;
-            *len += snprintf(out + *len, cap - *len, "%d", n);
-        }
-    }
-    out[*len < cap ? *len : cap - 1] = 0;
-}
-
-// Whether text on the accent `c` (0xRRGGBB, 0 = the default) is near-black rather than white, as in the app (ink_on).
-static bool r2_accent_ink(u32 c)
-{
-    c = c ? c & 0xffffff : ACCENT_DEFAULT;
-    f32 l = 0, w[3] = {0.2126f, 0.7152f, 0.0722f};
-    for (i32 i = 0; i < 3; i++) {
-        f32 v = ((c >> (16 - 8 * i)) & 255) / 255.f;
-        l += w[i] * (v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f));
-    }
-    return 1.05f / (l + 0.05f) < 3; // as ink_on
-}
 
 // A page marker's parts (r2_mark_entry): its time, its icon (`key`, "" for none or one that isn't a plain name) and
 // its label. False when it isn't one.
@@ -911,14 +765,13 @@ static bool r2_mark_split(const char *m, size_t n, f64 *at, char *key, i32 key_c
     return true;
 }
 
-// The shared player every page loads (R2_PLAYER_KEY, beside the pages): the look, the controls and their script.
-// A page is a shell of tags for link cards, its data and a plain <video>; the player builds the page around that
-// video from the data. A page made before a player change gets the new player the next time it's opened.
-#define R2_PLAYER_KEY "rekodr/player.js"
+// The player every page loads (the Worker's /player.js, sent with the Worker): the look, the controls and their
+// script. A page is a shell of tags for link cards, its data and a plain <video>; the player builds the page around
+// that video from the data.
 enum { R2_PLAYER_CAP = 1 << 17 };
 
 // The app's surfaces, radii and type; Onest is in the player itself, so a page asks nothing of anyone else. The
-// page's accent and its ink are the page's own (r2_page_html).
+// page's accent and its ink are the page's own.
 static const char R2_PLAYER_FONT[] = "@font-face{font-family:Onest;font-weight:400 700;font-display:swap;"
                                      "src:url(data:font/woff2;base64,";
 // Room the page keeps above and below the picture: its padding, the controls, the title and game line, the via
@@ -1077,7 +930,7 @@ static const char R2_PLAYER_HTML[] =
     "c72.6 0 140.8-28.3 192.1-79.6 51.3-51.3 79.6-119.6 79.6-192.1V201.7c0-18.2-20.9-28.6-35.4-17.4l-86 66.2"
     "c-5.4 4.2-8.6 10.6-8.6 17.4z\"/></svg>via <b>" APP_NAME "</b></a>";
 
-// The player's script, after its strings (R2CSS, R2HTML, R2ICONS). It reads the page's data (r2_page_html), puts
+// The player's script, after its strings (R2CSS, R2HTML, R2ICONS). It reads the page's data (the Worker's page), puts
 // in the look, builds the page around the page's video and runs the controls: a click on the picture plays or
 // pauses it, a scroll zooms into it around the cursor (1x to 8x) and a drag moves it there, , and . step a frame,
 // [ and ] or Shift with , and . change the speed, a right-click offers Copy frame (the whole frame at its own size)
@@ -1264,134 +1117,12 @@ static i32 r2_player_js(char *out, i32 cap)
     return len < cap - 1 ? len : 0;
 }
 
-// A link's page: a shell the shared player (R2_PLAYER_KEY, loaded from beside it) builds the page in. It holds the
-// tags chat apps read for a card that plays `embed` (the clip, or a small copy of it), or with none a card with the
-// picture, and Discord's own card (`card`) before them; the accent; the page's data for the player (its name, the
-// game line with the game's icon or emoji, the art behind it, the cards' preview and the markers); and the clip in a
-// plain <video> with the browser's controls, which is the page while the player loads or without script. Paused,
-// the page names the clip and doesn't play it. Kept from search engines. All ASCII. Returns the length, 0 if it
-// didn't fit.
-static i32 r2_page_html(const R2PageParts &parts, bool paused, char *out, i32 cap)
-{
-    if (cap < 2) return 0;
-    R2PageParts p = parts;
-    if (!p.title || !p.title[0]) p.title = "Clip";
-    if (!p.embed) p.embed = "";
-    i32 len = 0;
-    out[0] = 0;
-    auto put = [&](const char *fmt, auto... a) {
-        if (len < cap) len += snprintf(out + len, cap - len, fmt, a...);
-    };
-    r2_page_put("<!doctype html>\n<html lang=\"en\" class=\"rk\"><head><meta charset=\"utf-8\">\n"
-                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
-                "<meta name=\"robots\" content=\"noindex\">\n<title>%T</title>\n"
-                "<meta property=\"og:type\" content=\"video.other\">\n<meta property=\"og:title\" content=\"%T\">\n"
-                "<meta property=\"og:site_name\" content=\"" APP_NAME "\">\n<meta property=\"og:url\" content=\"%P\">\n",
-                p, out, cap, &len);
-    // The accent as the theme colour: the edge of a link card that isn't Discord's own, and the browser's bar
-    u32 accent = p.accent ? p.accent & 0xffffff : ACCENT_DEFAULT;
-    put("<meta name=\"theme-color\" content=\"#%06x\">\n", accent);
-    if (!paused && p.card && p.card[0] && len + (i32)strlen(p.card) + 80 < cap)
-        put("<script id=\"discord:component-embed\" type=\"application/json\">%s</script>\n", p.card);
-    if (!paused)
-        r2_page_put("<meta property=\"og:image\" content=\"%I\">\n<meta property=\"og:image:width\" content=\"%w\">\n"
-                    "<meta property=\"og:image:height\" content=\"%h\">\n",
-                    p, out, cap, &len);
-    if (!paused && p.embed[0])
-        r2_page_put("<meta property=\"og:video\" content=\"%E\">\n<meta property=\"og:video:url\" content=\"%E\">\n"
-                    "<meta property=\"og:video:secure_url\" content=\"%E\">\n"
-                    "<meta property=\"og:video:type\" content=\"video/mp4\">\n"
-                    "<meta property=\"og:video:width\" content=\"%X\">\n"
-                    "<meta property=\"og:video:height\" content=\"%Y\">\n"
-                    "<meta name=\"twitter:card\" content=\"player\">\n<meta name=\"twitter:title\" content=\"%T\">\n"
-                    "<meta name=\"twitter:player\" content=\"%E\">\n"
-                    "<meta name=\"twitter:player:width\" content=\"%X\">\n"
-                    "<meta name=\"twitter:player:height\" content=\"%Y\">\n"
-                    "<meta name=\"twitter:player:stream\" content=\"%E\">\n"
-                    "<meta name=\"twitter:player:stream:content_type\" content=\"video/mp4\">\n"
-                    "<meta name=\"twitter:image\" content=\"%I\">\n",
-                    p, out, cap, &len);
-    else if (!paused)
-        r2_page_put("<meta name=\"twitter:card\" content=\"summary_large_image\">\n"
-                    "<meta name=\"twitter:title\" content=\"%T\">\n<meta name=\"twitter:image\" content=\"%I\">\n",
-                    p, out, cap, &len);
-    // The accent and its ink; the plain page until the player has built its own (hidden a few seconds at most)
-    put("<style>:root{--accent:#%06x;--ink:%s}"
-        "html{background:#0a0a0a;color:#f2f2f2;font:14px/1.5 system-ui,sans-serif}body{margin:0;padding:24px}"
-        "main video{display:block;max-width:100%%;height:auto}html.rk main{visibility:hidden}</style>\n"
-        "<script>setTimeout(function(){document.documentElement.classList.remove('rk')},3000)</script>\n"
-        "<script src=\"player.js\" defer></script>\n",
-        accent, r2_accent_ink(p.accent) ? "#0a0a0a" : "#fff");
-    // The page's data for the player
-    put("<script id=\"rk-data\" type=\"application/json\">{\"t\":\"");
-    r2_json_text(p.heading && p.heading[0] ? p.heading : p.title, false, out, cap, &len);
-    put("\"");
-    if (p.line && p.line[0]) {
-        put(",\"l\":\"");
-        r2_json_text(p.line, false, out, cap, &len);
-        put("\"");
-        char src[160];
-        if (p.icon && p.icon[0]) {
-            put(",\"ic\":\"");
-            r2_json_text(p.icon, false, out, cap, &len);
-            put("\"");
-        } else if (r2_emoji_url(p.emoji, src, sizeof src)) {
-            put(",\"em\":\"");
-            r2_json_text(src, false, out, cap, &len);
-            put("\"");
-        }
-    }
-    // behind it all: the game's art, else the clip's picture
-    if (p.art && p.art[0]) {
-        put(",\"bg\":\"");
-        r2_json_text(p.art, false, out, cap, &len);
-        put("\"");
-    } else if (!paused && p.image && p.image[0]) {
-        put(",\"p\":\"");
-        r2_json_text(p.image, false, out, cap, &len);
-        put("\"");
-    }
-    if (paused) put(",\"x\":1");
-    else {
-        put(",\"pv\":%.3f,\"m\":[", p.preview);
-        bool first = true;
-        for (const char *m = p.marks ? p.marks : ""; *m && len + 32 < cap;) {
-            const char *end = strchr(m, R2_MARK_SEP);
-            size_t n = end ? (size_t)(end - m) : strlen(m);
-            f64 at;
-            char key[32], label[300];
-            if (r2_mark_split(m, n, &at, key, sizeof key, label, sizeof label)) {
-                put("%s[%.3f,\"", first ? "" : ",", at);
-                r2_json_text(label, false, out, cap, &len);
-                put("\",\"%s\"]", key[0] ? key : "dot");
-                first = false;
-            }
-            m += n;
-            if (*m) m++;
-        }
-        put("]");
-    }
-    put("}</script>\n</head><body>\n");
-    if (len + 40 < cap)
-        put("<main id=\"rk\" style=\"--w:%d;--h:%d\">\n", p.w > 0 && p.h > 0 ? p.w : 16, p.w > 0 && p.h > 0 ? p.h : 9);
-    if (!paused)
-        r2_page_put("<video src=\"%V\" poster=\"%I\" width=\"%W\" height=\"%H\" controls playsinline "
-                    "preload=\"metadata\"></video>\n",
-                    p, out, cap, &len);
-    r2_page_put("<h1>", p, out, cap, &len);
-    r2_html_text(p.heading && p.heading[0] ? p.heading : p.title, out, cap, &len);
-    r2_page_put("</h1>\n", p, out, cap, &len);
-    if (paused) r2_page_put("<p>This clip isn't playing right now.</p>\n", p, out, cap, &len);
-    r2_page_put("</main>\n</body></html>\n", p, out, cap, &len);
-    return len < cap - 1 ? len : 0;
-}
-
 // page.json's format. The clip pages' Worker (clips/worker.js, whose FORMAT is this) reads its own format and the one
 // before in full, and any other as a plain page with the video and its title.
 static const i32 R2_PAGE_FORMAT = 1;
 
-// A page's data for the clip pages, which build the page and Discord's card from it as r2_page_html and r2_card_json
-// do (clips/worker.js reads each field and makes the links from the page's address): its `format`, the clip's
+// A page's data for the clip pages' Worker, which builds the page and Discord's card from it (clips/worker.js reads
+// each field and makes the links from the page's address): its `format`, the clip's
 // `version`, `social` (R2Share.social: what cards play), whether it's `paused`, the page's parts and the card's. All
 // ASCII. Returns the length, 0 if it didn't fit.
 static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version, i32 social, bool paused, char *out,
@@ -1440,7 +1171,7 @@ static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version
 
 // ---------------------------------------------------------------------------------------------------------------
 // The API token and the sign-in's refresh token, in Windows' Credential Manager. A test copy (REKODR_HOME) keeps
-// its own. The API token is the one pasted, or with a sign-in the one Rekodr made for the bucket. The bucket's S3
+// its own. The API token is the one Rekodr made for the bucket at sign-in. The bucket's S3
 // keys come from it: the access key is the token's id, the secret the SHA-256 of the token (r2_token_secret).
 
 static void r2_cred_target(wchar_t *out, i32 cap, bool signin)
@@ -1498,7 +1229,7 @@ static bool r2_has_token()
     return g_r2.has_token > 0;
 }
 
-// Signed in with Cloudflare (a refresh token is kept), rather than with a pasted token.
+// Signed in with Cloudflare (a refresh token is kept).
 static bool r2_signed_in()
 {
     if (!g_r2.signed_in) {
@@ -2363,8 +2094,6 @@ static i32 r2_find_object_locked(const char *name)
             if (!strcmp(k, name)) return i;
         }
         if (!s.page_w) continue;
-        r2_page_key(s.key, k);
-        if (!strcmp(k, name)) return i;
         r2_data_key(s.key, k);
         if (!strcmp(k, name)) return i;
         r2_thumb_key(r2_object_key(s), k);
@@ -2579,48 +2308,13 @@ static bool r2_file_holds(const Path &file, const char *want)
     return same;
 }
 
-// What the pages and the player are sent as: each kept by browsers and Cloudflare's cache a short while, so a change
-// to a page (its name, its markers) or to the player shows within minutes.
-#define R2_PAGE_TYPE "text/html; charset=utf-8\r\nCache-Control: public, max-age=60"
-#define R2_DATA_TYPE "application/json\r\nCache-Control: public, max-age=60"
-#define R2_PLAYER_TYPE "application/javascript; charset=utf-8\r\nCache-Control: public, max-age=300"
+// What a page's data is sent as
+#define R2_DATA_TYPE "application/json"
 
-// The shared player in the bucket: written when the one in the bucket isn't this copy's (by its SHA-256, kept in
-// <config_dir>\player.txt beside the bucket's name), so once a version and bucket. Worker thread only.
-static bool r2_player_ensure(const R2Conf &c)
-{
-    static char *js, hash[65];
-    static i32 n;
-    if (!js && (js = (char *)malloc(R2_PLAYER_CAP)) != 0) {
-        u8 h[32];
-        n = r2_player_js(js, R2_PLAYER_CAP);
-        if (n > 0 && r2_sha256(js, n, h)) r2_hex(h, 32, hash);
-        else n = 0;
-    }
-    if (!js || n <= 0) return false;
-    char want[256];
-    snprintf(want, sizeof want, "%s/%s\t%s\n", c.account, c.bucket, hash);
-    Path file = path_join(g_app.paths.config_dir, L"player.txt");
-    if (r2_file_holds(file, want)) return true;
-    if (!r2_put_bytes(c, R2_PLAYER_KEY, js, n, R2_PLAYER_TYPE)) return false;
-    if (!write_whole_file(file.s, want)) log_line("r2: couldn't write player.txt");
-    log_line("r2: the player written (%d bytes)", n);
-    return true;
-}
-
-// Writes a share's preview page (under the lock's copy `s`): playing, or paused. For the clip links, its data.
+// Writes a share's page data (under the lock's copy `s`), playing or paused: the Worker builds its page from it.
 static bool r2_put_page(const R2Conf &c, const R2Share &s, bool paused)
 {
-    char page_key[R2_KEY_MAX], thumb_key[R2_KEY_MAX], social_key[R2_KEY_MAX], page[512], video[512], embed[512] = "",
-         image[512], title[400];
-    r2_page_key(s.key, page_key);
-    r2_thumb_key(s.key, thumb_key);
-    r2_social_key(s.key, social_key);
-    r2_make_url(c.public_url, page_key, s.version, page, sizeof page);
-    r2_make_url(c.public_url, s.key, s.version, video, sizeof video);
-    r2_make_url(c.public_url, thumb_key, s.version, image, sizeof image);
-    if (s.social == 1) r2_make_url(c.public_url, social_key, s.version, embed, sizeof embed);
-    else if (s.social == 0) str_set(embed, video);
+    char title[400];
     i32 tw, th;
     r2_thumb_size(s.page_w, s.page_h, &tw, &th);
     r2_page_title(s.title, s.game, s.seconds, title, sizeof title);
@@ -2628,14 +2322,12 @@ static bool r2_put_page(const R2Conf &c, const R2Share &s, bool paused)
     wchar_t src[1040];
     utf8_to_wide(s.path, src, COUNT(src));
     bool session = path_is_session(src);
-    EmbedInput in = {s.title,       s.game,          s.seconds,           s.preview,
-                     s.uploaded_us, embed[0] != 0, g_app.config.accent, session};
+    EmbedInput in = {s.title,       s.game,                             s.seconds,           s.preview,
+                     s.uploaded_us, s.social == 0 || s.social == 1, g_app.config.accent, session};
     EmbedCard card;
     embed_card(in, &card);
-    static thread_local char json[R2_CARD_MAX + 1];
     char emoji[64];
     gamedb_emoji(s.game, emoji, sizeof emoji);
-    if (!r2_card_json(card, embed, image, emoji, page, video, json, sizeof json)) json[0] = 0;
     // The game line's icon: SteamGridDB's, in the page itself (the emoji when there is none)
     enum { ICON_CAP = 32768 };
     char *icon = (char *)malloc(ICON_CAP);
@@ -2649,22 +2341,16 @@ static bool r2_put_page(const R2Conf &c, const R2Share &s, bool paused)
     if (art && (!s.game[0] || !gamedb_for_art(s.game, &g) || !gamedb_art(g, ART_HERO, &art_file) ||
                 !r2_icon_data(art_file, art, ICON_CAP, R2_ART_PX, true)))
         art[0] = 0;
-    R2PageParts p = {title, page, video, embed, image, s.page_w, s.page_h, copy ? s.social_w : s.page_w,
-                     copy ? s.social_h : s.page_h, tw, th, json, card.title, card.line, emoji,
-                     copy && s.preview > 0 && s.seconds > s.preview ? s.preview : 0, s.marks, icon,
+    R2PageParts p = {title, s.page_w, s.page_h, copy ? s.social_w : s.page_w, copy ? s.social_h : s.page_h, tw, th,
+                     emoji, copy && s.preview > 0 && s.seconds > s.preview ? s.preview : 0, s.marks, icon,
                      g_app.config.accent, art};
-    static thread_local char html[262144];
-    bool cached = r2_cached_links(c.public_url);
-    i32 n = cached ? r2_page_data(p, card, s.version, s.social, paused, html, sizeof html)
-                   : r2_page_html(p, paused, html, sizeof html);
+    static thread_local char data[262144];
+    i32 n = r2_page_data(p, card, s.version, s.social, paused, data, sizeof data);
     free(icon);
     free(art);
-    if (cached) {
-        char data_key[R2_KEY_MAX];
-        r2_data_key(s.key, data_key);
-        return n > 0 && r2_put_bytes(c, data_key, html, n, R2_DATA_TYPE);
-    }
-    return n > 0 && r2_player_ensure(c) && r2_put_bytes(c, page_key, html, n, R2_PAGE_TYPE);
+    char data_key[R2_KEY_MAX];
+    r2_data_key(s.key, data_key);
+    return n > 0 && r2_put_bytes(c, data_key, data, n, R2_DATA_TYPE);
 }
 
 // One of a page's markers: "<seconds> <icon> <label>", the icon the marker's evi_key ("-" for none), the label its
@@ -2791,7 +2477,7 @@ static bool r2_make_thumb(const Path &file, const Path &ffmpeg, const Path &jpg,
 }
 
 // Deletes what a share has in the bucket: the file at `at` (where it is now), its small copy beside it with
-// `social`, and with a page the picture beside it and the page. Only the file's delete decides;
+// `social`, and with a page the picture beside it and the page's data. Only the file's delete decides;
 // the rest are tried once.
 static bool r2_delete_share(const R2Conf &c, const char *key, const char *at, bool page, bool social)
 {
@@ -2804,8 +2490,6 @@ static bool r2_delete_share(const R2Conf &c, const char *key, const char *at, bo
     if (page) {
         char k[R2_KEY_MAX];
         r2_thumb_key(at, k);
-        r2_delete_object(c, k);
-        r2_page_key(key, k);
         r2_delete_object(c, k);
         r2_data_key(key, k);
         r2_delete_object(c, k);
@@ -3634,7 +3318,7 @@ static void r2_run_delete(const R2Task &t)
 // Sign in with Cloudflare: an OAuth public client with PKCE (S256), answered on a fixed loopback port. The
 // redirect address and scopes are the ones the client is registered with (Account Settings Read, Workers R2 Storage
 // Write, Account Analytics Read, API Tokens Write). The bucket's own token is a user API token, made with
-// user-api-tokens.write.
+// user-api-tokens.write; it deploys the clip pages' Worker.
 static const char CF_OAUTH_CLIENT_ID[] = "0e0024986eb482790af86a04235cebbd";
 enum { CF_OAUTH_PORT = 8977 };
 static const char CF_OAUTH_REDIRECT[] = "http://127.0.0.1:8977/oauth/callback";
@@ -3644,16 +3328,16 @@ static const wchar_t CF_DASH_HOST[] = L"dash.cloudflare.com";
 static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browser has to come back
 static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
 
-// Permission groups: what the token link asks for, and what the bucket's own token gets (looked up by name when
-// signed in, the id if that fails). The bucket's token writes that one bucket's files and, on the account, reads its
-// analytics and billing (the read guard and the charge stop) and sets the budget alert.
-static const char CF_PERM_R2_WRITE[] = "bf7481a1826f439697cb59a20b22293e"; // Workers R2 Storage Write
+// Permission groups: what the bucket's own token gets (looked up by name, the id if that fails). It writes that one
+// bucket's files and, on the account, reads its analytics and billing (the read guard and the charge stop), sets the
+// budget alert and deploys the clip pages' Worker.
 static const struct { const char *name, *id; } CF_PERM_BUCKET_ITEMS = {"Workers R2 Storage Bucket Item Write",
                                                                        "2efd5506f9c8494dacb1fa10a3e7d5b6"};
-static const struct { const char *name, *id; bool write; } CF_PERM_ACCOUNT[] = {
-    {"Account Analytics Read", "b89a480218d04ceb98b4fe57ca29dc1f", false},
-    {"Billing Read", "7cf72faf220841aabcfdfab81c43c4f6", false},
-    {"Notifications Write", "c3c847c5802d4ce3ba00e3e97b3c8555", true},
+static const struct { const char *name, *id; } CF_PERM_ACCOUNT[] = {
+    {"Account Analytics Read", "b89a480218d04ceb98b4fe57ca29dc1f"},
+    {"Billing Read", "7cf72faf220841aabcfdfab81c43c4f6"},
+    {"Notifications Write", "c3c847c5802d4ce3ba00e3e97b3c8555"},
+    {"Workers Scripts Write", "e086da7e2179491d91ee5f35b3ca210a"},
 };
 
 // R2's error codes in Cloudflare's answers
@@ -3722,35 +3406,6 @@ static i32 r2_parse_accounts(const char *resp, char (*ids)[40], char (*names)[12
         if (!json_path(resp, len, path, ids[n], 40)) break;
         snprintf(path, sizeof path, "result[%d].name", n);
         json_path(resp, len, path, names[n], 128);
-    }
-    return n;
-}
-
-// The bucket's r2.dev address, and whether it's on.
-static bool r2_parse_domain(const char *resp, char *domain, i32 cap, bool *enabled)
-{
-    char on[8];
-    i64 len = (i64)strlen(resp);
-    *enabled = json_path(resp, len, "result.enabled", on, sizeof on) && !strcmp(on, "true");
-    return json_path(resp, len, "result.domain", domain, cap);
-}
-
-// The bucket's custom domains that answer: enabled, owned and with a certificate. Returns how many.
-static i32 r2_parse_custom_domains(const char *resp, char (*out)[128], i32 max)
-{
-    i64 len = (i64)strlen(resp);
-    char path[80], v[128];
-    i32 n = 0;
-    for (i32 i = 0; n < max && i < 100; i++) {
-        snprintf(path, sizeof path, "result.domains[%d].domain", i);
-        if (!json_path(resp, len, path, out[n], 128)) break;
-        bool ok = true;
-        static const char *const need[][2] = {{"enabled", "true"}, {"status.ownership", "active"}, {"status.ssl", "active"}};
-        for (auto &k : need) {
-            snprintf(path, sizeof path, "result.domains[%d].%s", i, k[0]);
-            ok = ok && json_path(resp, len, path, v, sizeof v) && !strcmp(v, k[1]);
-        }
-        if (ok) n++;
     }
     return n;
 }
@@ -3979,25 +3634,6 @@ static i32 r2_parse_plays(const char *resp, const char *list, char (*keys)[R2_KE
     return n;
 }
 
-// The dashboard page that makes an API token with what Rekodr needs already picked.
-static const char *r2_token_link()
-{
-    static char url[1000];
-    if (!url[0]) {
-        char keys[400], enc[800];
-        i32 k = snprintf(keys, sizeof keys, "[{\"key\":\"%s\",\"type\":\"edit\"}", CF_PERM_R2_WRITE);
-        for (const auto &g : CF_PERM_ACCOUNT)
-            k += snprintf(keys + k, sizeof keys - k, ",{\"key\":\"%s\",\"type\":\"%s\"}", g.id, g.write ? "edit" : "read");
-        snprintf(keys + k, sizeof keys - k, "]");
-        char name[64];
-        r2_uri_encode(keys, enc, sizeof enc);
-        r2_uri_encode(APP_NAME, name, sizeof name);
-        snprintf(url, sizeof url, "https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%s&name=%s",
-                 enc, name);
-    }
-    return url;
-}
-
 // base64url without padding, as PKCE uses.
 static void r2_b64url(const u8 *b, i32 n, char *out)
 {
@@ -4159,6 +3795,146 @@ static u32 r2_oauth_post(const char *what, const char *form, char *resp, i32 cap
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// The clip pages' Worker on the player's account, "rekodr" at https://rekodr.<their subdomain>.workers.dev
+
+static const char R2_WORKER_NAME[] = "rekodr";
+static const char R2_WORKER_DATE[] = "2026-11-01"; // its compatibility date
+enum { R2_WORKER_RES = 72 };                       // clips/worker.js in the exe (rekodr.rc)
+
+// One module of the Worker: its name, its type and its code.
+struct R2WorkerPart {
+    const char *name, *type, *data;
+    i32 len;
+};
+
+// The Worker's settings for an upload: its main module, the bucket bound as BUCKET, the account and bucket names,
+// and with `keys` the bucket's S3 keys (c.access, c.secret) as secrets; without, the secrets on it stay. Returns the
+// length, 0 if it didn't fit.
+static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, char *out, i32 cap)
+{
+    i32 n = snprintf(out, cap,
+                     "{\"main_module\":\"%s\",\"compatibility_date\":\"%s\",\"bindings\":["
+                     "{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":\"%s\"},"
+                     "{\"type\":\"plain_text\",\"name\":\"ACCOUNT\",\"text\":\"%s\"},"
+                     "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"%s\"}",
+                     main, R2_WORKER_DATE, c.bucket, c.account, c.bucket);
+    if (n > 0 && n < cap) {
+        if (keys)
+            n += snprintf(out + n, cap - n, ",{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"%s\"},"
+                          "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"%s\"}]}", c.access, c.secret);
+        else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]}");
+    }
+    return n > 0 && n < cap ? n : 0;
+}
+
+// Uploads `parts` (the first is the main module) as the Worker. Returns the HTTP status; `resp` holds the answer.
+static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *resp,
+                         i32 cap)
+{
+    resp[0] = 0;
+    if (n < 1) return 0;
+    i64 size = 2048;
+    for (i32 i = 0; i < n; i++) size += parts[i].len + 256;
+    char *body = (char *)malloc((size_t)size);
+    if (!body) return 0;
+    char boundary[40] = "rekodr-", meta[1024], path[160], hdrs[2300];
+    r2_random(boundary + 7, 24);
+    if (!r2_worker_meta(c, parts[0].name, keys, meta, sizeof meta)) {
+        free(body);
+        return 0;
+    }
+    i64 k = snprintf(body, (size_t)size, "--%s\r\nContent-Disposition: form-data; name=\"metadata\"\r\n"
+                     "Content-Type: application/json\r\n\r\n%s\r\n", boundary, meta);
+    SecureZeroMemory(meta, sizeof meta);
+    for (i32 i = 0; i < n; i++) {
+        k += snprintf(body + k, (size_t)(size - k), "--%s\r\nContent-Disposition: form-data; name=\"%s\"; "
+                      "filename=\"%s\"\r\nContent-Type: %s\r\n\r\n", boundary, parts[i].name, parts[i].name, parts[i].type);
+        memcpy(body + k, parts[i].data, parts[i].len);
+        k += parts[i].len;
+        k += snprintf(body + k, (size_t)(size - k), "\r\n");
+    }
+    snprintf(body + k, (size_t)(size - k), "--%s--\r\n", boundary);
+    snprintf(path, sizeof path, "/client/v4/accounts/%s/workers/scripts/%s", c.account, R2_WORKER_NAME);
+    snprintf(hdrs, sizeof hdrs, "Authorization: Bearer %s\r\nContent-Type: multipart/form-data; boundary=%s", token,
+             boundary);
+    u32 s = r2_https(L"api.cloudflare.com", "PUT", path, hdrs, body, resp, cap);
+    SecureZeroMemory(hdrs, sizeof hdrs);
+    SecureZeroMemory(body, (size_t)size);
+    free(body);
+    return s;
+}
+
+// Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with the bucket's token
+// (r2_token_get) and the settings in `c` (r2_conf). With `keys`, the bucket's S3 keys go to it as secrets; without,
+// the ones it has stay. The code can be any build of clips/worker.js: the app's own (r2_worker_bundled) or another.
+// False with `why` when Cloudflare didn't take it. Blocking: any thread but the UI's; it takes no lock.
+static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
+                             i32 why_cap)
+{
+    static thread_local char resp[16384];
+    u32 s = r2_worker_put(c, token, parts, n, keys, resp, sizeof resp);
+    why[0] = 0;
+    if (r2_ok(s)) return true;
+    char msg[200] = "";
+    if (s) r2_cf_error(resp, msg, sizeof msg);
+    if (!s) snprintf(why, why_cap, "Couldn't reach Cloudflare");
+    else snprintf(why, why_cap, "Cloudflare answered %u%s%s", s, msg[0] ? ": " : "", msg);
+    log_line("r2: the Worker didn't deploy: %s", why);
+    return false;
+}
+
+// The app's own Worker: clips/worker.js from the exe and the player (r2_player_js). False if either is missing.
+static bool r2_worker_bundled(R2WorkerPart out[2])
+{
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static const char *js;
+    static char *player;
+    static i32 jn, pn;
+    AcquireSRWLockExclusive(&lock);
+    if (!js) {
+        HRSRC res = FindResourceW(0, MAKEINTRESOURCEW(R2_WORKER_RES), MAKEINTRESOURCEW(10)); // RT_RCDATA
+        HGLOBAL mem = res ? LoadResource(0, res) : 0;
+        js = mem ? (const char *)LockResource(mem) : 0;
+        jn = js ? (i32)SizeofResource(0, res) : 0;
+    }
+    if (!player && (player = (char *)malloc(R2_PLAYER_CAP)) != 0 && (pn = r2_player_js(player, R2_PLAYER_CAP)) <= 0) {
+        free(player);
+        player = 0;
+    }
+    bool ok = js && jn > 0 && player;
+    ReleaseSRWLockExclusive(&lock);
+    if (!ok) return false;
+    out[0] = {"worker.js", "application/javascript+module", js, jn};
+    out[1] = {"player.txt", "text/plain", player, pn};
+    return true;
+}
+
+// The line <config_dir>\worker.txt keeps for the Worker deployed to `c`'s bucket: "<account>/<bucket>\t<SHA-256 of
+// the parts' SHA-256s>\n". False if hashing failed.
+static bool r2_worker_line(const R2Conf &c, const R2WorkerPart *parts, i32 n, char *out, i32 cap)
+{
+    u8 all[32 * 8], h[32];
+    if (n < 1 || n > 8) return false;
+    for (i32 i = 0; i < n; i++)
+        if (!r2_sha256(parts[i].data, parts[i].len, all + 32 * i)) return false;
+    if (!r2_sha256(all, 32 * n, h)) return false;
+    char hex[65];
+    r2_hex(h, 32, hex);
+    snprintf(out, cap, "%s/%s\t%s\n", c.account, c.bucket, hex);
+    return true;
+}
+
+// Notes `parts` as the code deployed to `c`'s Worker, so the app's own isn't put back over it at start
+// (r2_run_worker) while it's the same.
+static void r2_worker_mark(const R2Conf &c, const R2WorkerPart *parts, i32 n)
+{
+    char line[256];
+    Path file = path_join(g_app.paths.config_dir, L"worker.txt");
+    if (!r2_worker_line(c, parts, n, line, sizeof line) || !write_whole_file(file.s, line))
+        log_line("r2: couldn't write worker.txt");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Setup, sign-in and usage (worker thread)
 
 static bool r2_queue(const R2Task &t);
@@ -4187,8 +3963,8 @@ static void r2_set_who(const char *who)
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
-// Uploads a small file, fetches it the way a link would (r2_make_url), deletes it. A token just made can take a few seconds
-// to reach the bucket, so with `fresh` a refusal is tried again for a while.
+// Uploads a small file, fetches it through the Worker the way a link would (r2_make_url), deletes it. A Worker or
+// token just made can take a while to answer, so with `fresh` a refusal is tried again for a while.
 static void r2_run_probe(const R2Conf &c, bool fresh)
 {
     char key[17], body[64], resp[2048], why[256];
@@ -4207,7 +3983,7 @@ static void r2_run_probe(const R2Conf &c, bool fresh)
         r2_set_status(R2_SETUP_FAILED, "%s", why);
         return;
     }
-    // Fetched the way a viewer would
+    // Fetched through the Worker, the way a viewer would
     char url[512], fail[256] = "";
     r2_make_url(c.public_url, name, 1, url, sizeof url);
     wchar_t wurl[512], whost[256] = {}, wpath[512] = {};
@@ -4219,18 +3995,18 @@ static void r2_run_probe(const R2Conf &c, bool fresh)
     parts.lpszUrlPath = wpath;
     parts.dwUrlPathLength = COUNT(wpath);
     if (!starts_with(c.public_url, "https://") || !WinHttpCrackUrl(wurl, 0, 0, &parts)) {
-        snprintf(fail, sizeof fail, "The public address should start with https://");
+        snprintf(fail, sizeof fail, "The Worker's address should start with https://");
     } else {
-        // A new r2.dev address can take a moment to answer
-        for (i32 tries = fresh ? 10 : 1; tries > 0 && !g_r2.stop; tries--) {
+        // A new Worker or workers.dev address can take a while to answer
+        for (i32 tries = fresh ? 40 : 1; tries > 0 && !g_r2.stop; tries--) {
             char *got = 0;
             u32 answer = http_get(whost, wpath, L"", 0, &got, 0);
             bool same = answer == 200 && got && !strcmp(got, body);
             free(got);
             if (same) { fail[0] = 0; break; }
             snprintf(fail, sizeof fail,
-                     answer ? "Uploaded, but %ls answered %u: turn on public access for the bucket"
-                            : "Uploaded, but %ls didn't answer: check the public address",
+                     answer ? "Uploaded, but the Worker at %ls answered %u"
+                            : "Uploaded, but the Worker at %ls didn't answer",
                      whost, answer);
             if (tries > 1) Sleep(3000);
         }
@@ -4294,9 +4070,65 @@ static bool r2_oauth_access(char *out, i32 cap)
     return true;
 }
 
-// The steps before the probe: the account, the token's id, the bucket, its public address and, with a sign-in,
-// the bucket's own token. Fills `c` (with its secret) and `token`; false once the status says what went wrong,
-// with `refused` when Cloudflare wouldn't make the bucket's token.
+// A workers.dev subdomain for an account that has none: 10 lower-case letters and digits, a letter first.
+static void r2_new_subdomain(char out[11])
+{
+    r2_random(out, 10);
+    for (i32 i = 0; i < 10; i++) out[i] = (char)tolower((u8)out[i]);
+    if (out[0] >= '0' && out[0] <= '9') out[0] = (char)('a' + (out[0] - '0'));
+}
+
+// Puts the app's own Worker on the account with the bucket's keys and gives it its workers.dev address, making the
+// account's subdomain when it has none. Sets c->public_url; false once the status says what went wrong. A key made
+// a moment ago can take a few seconds before Cloudflare takes it (`fresh`).
+static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
+{
+    static char resp[16384];
+    char path[256], body[128], why[300] = "";
+    R2WorkerPart parts[2];
+    r2_set_status(R2_SETUP_BUSY, "Putting up the clip pages' Worker...");
+    if (!r2_worker_bundled(parts)) {
+        r2_set_status(R2_SETUP_FAILED, APP_NAME " is missing the clip pages' Worker: reinstall it");
+        return false;
+    }
+    bool ok = false;
+    for (i32 tries = fresh ? 10 : 1; tries > 0 && !g_r2.stop; tries--) {
+        ok = r2_worker_deploy(*c, token, parts, 2, true, why, sizeof why);
+        if (ok || (!strstr(why, " 401") && !strstr(why, " 403")) || tries == 1) break;
+        Sleep(3000);
+    }
+    if (!ok) {
+        r2_set_status(R2_SETUP_FAILED, "Couldn't put up the clip pages' Worker: %s", why);
+        return false;
+    }
+    r2_worker_mark(*c, parts, 2);
+
+    char sub[64] = "";
+    snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
+    u32 s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+    if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0]) {
+        char name[11];
+        r2_new_subdomain(name);
+        snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", name);
+        s = r2_cf("PUT", path, token, body, resp, sizeof resp);
+        if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0]) {
+            r2_cf_fail(s, resp, "making the account's workers.dev address");
+            return false;
+        }
+    }
+    snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/subdomain", c->account, R2_WORKER_NAME);
+    s = r2_cf("POST", path, token, "{\"enabled\":true,\"previews_enabled\":false}", resp, sizeof resp);
+    if (!r2_ok(s)) {
+        r2_cf_fail(s, resp, "turning on the Worker's address");
+        return false;
+    }
+    snprintf(c->public_url, sizeof c->public_url, "https://%s.%s.workers.dev", R2_WORKER_NAME, sub);
+    return true;
+}
+
+// The steps before the probe: the account, the bucket kept private, the bucket's own token and the clip pages'
+// Worker. Fills `c` (with its secret) and `token`; false once the status says what went wrong, with `refused` when
+// Cloudflare wouldn't make the bucket's token.
 static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char *token, i32 token_cap, bool *fresh,
                            bool *refused)
 {
@@ -4308,30 +4140,16 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     char ids[8][40], names[8][128];
     i32 n = r2_ok(s) ? r2_parse_accounts(resp, ids, names, 8) : 0;
     if (!n) {
-        if (r2_ok(s)) r2_set_status(R2_SETUP_FAILED, "The token can't see any Cloudflare account");
-        else r2_cf_fail(s, resp, t.oauth ? "the sign-in" : "the token");
+        if (r2_ok(s)) r2_set_status(R2_SETUP_FAILED, "The sign-in can't see any Cloudflare account");
+        else r2_cf_fail(s, resp, "the sign-in");
         return false;
     }
     i32 pick = 0; // the account set up before, else the first
     for (i32 i = 0; i < n; i++)
         if (!strcmp(ids[i], t.conf.account)) pick = i;
-    if (n > 1) log_line("r2: the token reaches %d accounts; using %s", n, names[pick]);
+    if (n > 1) log_line("r2: the sign-in reaches %d accounts; using %s", n, names[pick]);
     str_set(c->account, ids[pick]);
     r2_set_who(names[pick]);
-
-    char token_id[72] = "";
-    if (!t.oauth) {
-        snprintf(token, token_cap, "%s", t.token);
-        s = r2_cf("GET", "/user/tokens/verify", bearer, 0, resp, sizeof resp);
-        if (!r2_ok(s) || !r2_parse_verify(resp, token_id, sizeof token_id)) {
-            snprintf(path, sizeof path, "/accounts/%s/tokens/verify", c->account);
-            s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
-            if (!r2_ok(s) || !r2_parse_verify(resp, token_id, sizeof token_id)) {
-                r2_set_status(R2_SETUP_FAILED, "The token isn't active: make a new one");
-                return false;
-            }
-        }
-    }
 
     str_set(c->bucket, t.conf.bucket);
     if (!r2_bucket_name_ok(c->bucket)) {
@@ -4342,15 +4160,12 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     r2_set_status(R2_SETUP_BUSY, "Finding the bucket %s...", c->bucket);
     snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s", c->account, c->bucket);
     s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
-    // A pasted bucket token can write the bucket's files but not read its settings: the probe checks the files
-    bool bucket_only = !t.oauth && (s == 401 || s == 403);
-    if (bucket_only) log_line("r2: the token can't read the bucket's settings; checking its files instead");
-    else if (r2_ok(s) && strstr(resp, "\"InfrequentAccess\"")) {
+    if (r2_ok(s) && strstr(resp, "\"InfrequentAccess\"")) {
         r2_set_status(R2_SETUP_FAILED, "The bucket %s stores as Infrequent Access, which has no free tier: pick another",
                       c->bucket);
         return false;
     }
-    else if (!r2_ok(s)) {
+    if (!r2_ok(s)) {
         char msg[200];
         i32 code = r2_cf_error(resp, msg, sizeof msg);
         if (s != 404 && code != CF_NO_SUCH_BUCKET) {
@@ -4368,85 +4183,67 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     }
 
     // Unfinished uploads aborted after a day (R2_LIFECYCLE), unless the player has rules of their own on it
-    if (!bucket_only) {
-        snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/lifecycle", c->account, c->bucket);
-        s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
-        if (r2_ok(s) && r2_lifecycle_put(resp)) s = r2_cf("PUT", path, bearer, R2_LIFECYCLE, resp, sizeof resp);
-        if (!r2_ok(s)) log_line("r2: couldn't set the bucket's rule for unfinished uploads (%u)", s);
+    snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/lifecycle", c->account, c->bucket);
+    s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
+    if (r2_ok(s) && r2_lifecycle_put(resp)) s = r2_cf("PUT", path, bearer, R2_LIFECYCLE, resp, sizeof resp);
+    if (!r2_ok(s)) log_line("r2: couldn't set the bucket's rule for unfinished uploads (%u)", s);
+
+    // The bucket stays private: its files are only reached through the Worker's signed links
+    snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/domains/managed", c->account, c->bucket);
+    s = r2_cf("PUT", path, bearer, "{\"enabled\":false}", resp, sizeof resp);
+    if (!r2_ok(s)) {
+        r2_cf_fail(s, resp, "turning off the bucket's r2.dev address");
+        return false;
     }
 
-    // The player's own domain stays; otherwise the bucket's r2.dev address, turned on
-    if (t.conf.public_url[0] && (bucket_only || !strstr(t.conf.public_url, ".r2.dev")))
-        str_set(c->public_url, t.conf.public_url);
-    else {
-        r2_set_status(R2_SETUP_BUSY, "Turning on the bucket's public address...");
-        snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/domains/managed", c->account, c->bucket);
-        char domain[200] = "";
-        bool on = false;
-        s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
-        bool have = r2_ok(s) && r2_parse_domain(resp, domain, sizeof domain, &on);
-        if (have && !on) {
-            s = r2_cf("PUT", path, bearer, "{\"enabled\":true}", resp, sizeof resp);
-            have = r2_ok(s) && r2_parse_domain(resp, domain, sizeof domain, &on) && on;
+    // The bucket's token made before, while it still works and can read the account's billing and its Workers
+    char token_id[72] = "";
+    if (t.token[0] && t.conf.access[0]) {
+        char id[72];
+        s = r2_cf("GET", "/user/tokens/verify", t.token, 0, resp, sizeof resp);
+        bool same = r2_ok(s) && r2_parse_verify(resp, id, sizeof id) && !strcmp(id, t.conf.access);
+        snprintf(path, sizeof path, "/accounts/%s/billable-usage/info", c->account);
+        same = same && r2_ok(r2_cf("GET", path, t.token, 0, resp, sizeof resp));
+        snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
+        s = same ? r2_cf("GET", path, t.token, 0, resp, sizeof resp) : 0;
+        if (same && (r2_ok(s) || s == 404)) {
+            snprintf(token, token_cap, "%s", t.token);
+            str_set(token_id, id);
         }
-        if (!have) {
-            if (bucket_only) {
-                r2_set_status(R2_SETUP_FAILED, "The token can't turn on the bucket's public address: sign in with "
-                              "Cloudflare, or paste a token made with the link");
-                return false;
-            }
-            r2_cf_fail(s, resp, "turning on the public address");
+    }
+    if (!token[0]) {
+        r2_set_status(R2_SETUP_BUSY, "Making a key for the bucket...");
+        if (t.conf.access[0]) {
+            snprintf(path, sizeof path, "/user/tokens/%s", t.conf.access);
+            r2_cf("DELETE", path, bearer, 0, resp, sizeof resp);
+        }
+        char group[40] = "", acct[COUNT(CF_PERM_ACCOUNT)][40];
+        s = r2_cf("GET", "/user/tokens/permission_groups", bearer, 0, resp, sizeof resp);
+        if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_BUCKET_ITEMS.name, group, sizeof group))
+            str_set(group, CF_PERM_BUCKET_ITEMS.id);
+        for (i32 i = 0; i < (i32)COUNT(CF_PERM_ACCOUNT); i++)
+            if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_ACCOUNT[i].name, acct[i], sizeof acct[i]))
+                str_set(acct[i], CF_PERM_ACCOUNT[i].id);
+        r2_token_body(body, sizeof body, c->account, c->bucket, group, acct);
+        s = r2_cf("POST", "/user/tokens", bearer, body, resp, sizeof resp);
+        if (!r2_ok(s) || !r2_parse_new_token(resp, token_id, sizeof token_id, token, token_cap)) {
+            char msg[200];
+            r2_cf_error(resp, msg, sizeof msg);
+            SecureZeroMemory(resp, sizeof resp);
+            *refused = true;
+            if (s == 401 || s == 403) r2_set_status(R2_SETUP_NO_TOKEN_SCOPE, R2_NEED_TOKENS_WRITE);
+            else
+                r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't let " APP_NAME " make a key for the bucket%s%s",
+                              msg[0] ? ": " : "", msg);
             return false;
         }
-        snprintf(c->public_url, sizeof c->public_url, "https://%s", domain);
-    }
-
-    if (t.oauth) {
-        // The bucket's token made before, while it still works and can read the account's billing
-        if (t.token[0] && t.conf.access[0]) {
-            char id[72];
-            s = r2_cf("GET", "/user/tokens/verify", t.token, 0, resp, sizeof resp);
-            bool same = r2_ok(s) && r2_parse_verify(resp, id, sizeof id) && !strcmp(id, t.conf.access);
-            snprintf(path, sizeof path, "/accounts/%s/billable-usage/info", c->account);
-            if (same && r2_ok(r2_cf("GET", path, t.token, 0, resp, sizeof resp))) {
-                snprintf(token, token_cap, "%s", t.token);
-                str_set(token_id, id);
-            }
-        }
-        if (!token[0]) {
-            r2_set_status(R2_SETUP_BUSY, "Making a key for the bucket...");
-            if (t.conf.access[0]) {
-                snprintf(path, sizeof path, "/user/tokens/%s", t.conf.access);
-                r2_cf("DELETE", path, bearer, 0, resp, sizeof resp);
-            }
-            char group[40] = "", acct[COUNT(CF_PERM_ACCOUNT)][40];
-            s = r2_cf("GET", "/user/tokens/permission_groups", bearer, 0, resp, sizeof resp);
-            if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_BUCKET_ITEMS.name, group, sizeof group))
-                str_set(group, CF_PERM_BUCKET_ITEMS.id);
-            for (i32 i = 0; i < (i32)COUNT(CF_PERM_ACCOUNT); i++)
-                if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_ACCOUNT[i].name, acct[i], sizeof acct[i]))
-                    str_set(acct[i], CF_PERM_ACCOUNT[i].id);
-            r2_token_body(body, sizeof body, c->account, c->bucket, group, acct);
-            s = r2_cf("POST", "/user/tokens", bearer, body, resp, sizeof resp);
-            if (!r2_ok(s) || !r2_parse_new_token(resp, token_id, sizeof token_id, token, token_cap)) {
-                char msg[200];
-                r2_cf_error(resp, msg, sizeof msg);
-                SecureZeroMemory(resp, sizeof resp);
-                *refused = true;
-                if (s == 401 || s == 403) r2_set_status(R2_SETUP_NO_TOKEN_SCOPE, R2_NEED_TOKENS_WRITE);
-                else
-                    r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't let " APP_NAME " make a key for the bucket%s%s. "
-                                  "Use a token instead.", msg[0] ? ": " : "", msg);
-                return false;
-            }
-            SecureZeroMemory(resp, sizeof resp);
-            r2_token_store(token);
-            *fresh = true;
-        }
+        SecureZeroMemory(resp, sizeof resp);
+        r2_token_store(token);
+        *fresh = true;
     }
     str_set(c->access, token_id);
     r2_token_secret(token, c->secret);
-    return true;
+    return r2_worker_setup(c, token, *fresh);
 }
 
 // Revokes a sign-in: the bucket's token Rekodr made (`token_id`), then the refresh token.
@@ -4522,7 +4319,7 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
         SecureZeroMemory(g_r2.found.secret, sizeof g_r2.found.secret);
         ReleaseSRWLockExclusive(&g_r2.lock);
         r2_post(R2_EV_SETUP, 0);
-        if (t.oauth && t.alert) r2_budget_alert(c.account, token);
+        if (t.alert) r2_budget_alert(c.account, token);
         r2_set_status(R2_SETUP_BUSY, "Testing...");
         r2_run_probe(c, fresh);
     } else if (refused) {
@@ -4570,7 +4367,7 @@ static void r2_run_signin(const R2Task &t)
 }
 
 // The bucket's storage and requests this month, from Cloudflare's analytics, read with the bucket's token (made at
-// sign-in or pasted), which lasts where the sign-in may not; and the account's name when it isn't known yet.
+// sign-in), which lasts where the sign-in may not; and the account's name when it isn't known yet.
 static void r2_run_usage(const R2Task &t)
 {
     if (!t.token[0]) return;
@@ -4625,8 +4422,7 @@ static void r2_run_usage(const R2Task &t)
                 R2Share &sh = g_r2.shares[k];
                 (pass == 0 ? sh.plays_month : pass == 1 ? sh.plays_today : sh.plays_24h) += counts[i];
                 char page[R2_KEY_MAX];
-                if (pass == 0 && sh.views_month >= 0 && ((r2_page_key(sh.key, page), !strcmp(page, keys[i])) ||
-                                                        (r2_data_key(sh.key, page), !strcmp(page, keys[i]))))
+                if (pass == 0 && sh.views_month >= 0 && (r2_data_key(sh.key, page), !strcmp(page, keys[i])))
                     sh.views_month += counts[i];
             }
         }
@@ -4691,43 +4487,6 @@ static void r2_run_usage(const R2Task &t)
         }
     }
     SecureZeroMemory(bearer, sizeof bearer);
-}
-
-// Lists the addresses the bucket answers at: its r2.dev domain and the custom domains connected to it.
-static void r2_run_domains(const R2Task &t)
-{
-    char bearer[2048] = "";
-    bool have = t.oauth ? r2_oauth_access(bearer, sizeof bearer) : t.token[0] != 0;
-    if (!t.oauth && have) str_set(bearer, t.token);
-    static char resp[1 << 16];
-    static R2Domains d;
-    d = {};
-    d.state = -1;
-    if (!have) str_set(d.why, APP_NAME " isn't signed in");
-    else {
-        char path[200];
-        snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/domains/managed", t.conf.account, t.conf.bucket);
-        if (r2_ok(r2_cf("GET", path, bearer, 0, resp, sizeof resp)))
-            r2_parse_domain(resp, d.r2dev, sizeof d.r2dev, &d.r2dev_on);
-        snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/domains/custom", t.conf.account, t.conf.bucket);
-        u32 s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
-        if (r2_ok(s)) {
-            d.count = r2_parse_custom_domains(resp, d.list, COUNT(d.list));
-            d.state = 2;
-        } else {
-            char msg[200] = "";
-            if (s) r2_cf_error(resp, msg, sizeof msg);
-            if (s == 401 || s == 403) str_set(d.why, "the sign-in or token isn't allowed to");
-            else str_set(d.why, msg[0] ? msg : "Cloudflare didn't answer");
-            log_line("r2: couldn't list the bucket's domains (%u): %s", s, msg);
-        }
-    }
-    SecureZeroMemory(bearer, sizeof bearer);
-    AcquireSRWLockExclusive(&g_r2.lock);
-    d.asked_us = g_r2.domains.asked_us;
-    g_r2.domains = d;
-    ReleaseSRWLockExclusive(&g_r2.lock);
-    r2_post(R2_EV_STATUS, 0);
 }
 
 // Pauses or resumes a share by moving its file in the bucket: a server-side copy to the other name, then a delete
@@ -4838,43 +4597,48 @@ static bool r2_marks_live(const R2Share &s)
     return r2_in_bucket(s) && s.page_w && !s.paused && !s.moving && s.path[0];
 }
 
-// How the pages are made, as a SHA-256: the player, and a page and its data for a made-up clip with a saved name, in
-// the accent. It changes with a new Rekodr whose pages differ, a new name template or a new accent.
+// How the pages' data is made, as a SHA-256: the data for a made-up clip with a saved name, in the accent. It changes
+// with a new Rekodr whose data differs, a new name template or a new accent.
 static bool r2_pages_stamp(char out[65])
 {
-    char *html = (char *)malloc(262144 + R2_PLAYER_CAP);
-    if (!html) return false;
-    char name[256], title[400];
+    char name[256], title[400], data[4096];
     save_name_expand(g_app.config.name_template, "Game", 0, name, sizeof name);
     r2_page_title(name, "Game", 16, title, sizeof title);
     EmbedInput in = {name, "Game", 16, 0, 0, true, g_app.config.accent, false};
     EmbedCard card;
     embed_card(in, &card);
-    R2PageParts p = {title, "https://x/p", "https://x/v", "", "https://x/t", 1920, 1080, 1920, 1080, 1280, 720, "",
-                     card.title, card.line, "", 0, "", "", g_app.config.accent, ""};
-    i32 n = r2_page_html(p, false, html, 131072);
-    if (n > 0) n += r2_page_data(p, card, 1, 1, false, html + n, 131072);
-    i32 m = n > 0 ? r2_player_js(html + n, R2_PLAYER_CAP) : 0;
+    R2PageParts p = {title, 1920, 1080, 1920, 1080, 1280, 720, "", 0, "", "", g_app.config.accent, ""};
+    i32 n = r2_page_data(p, card, 1, 1, false, data, sizeof data);
     u8 h[32];
-    bool ok = m > 0 && r2_sha256(html, n + m, h);
+    bool ok = n > 0 && r2_sha256(data, n, h);
     if (ok) r2_hex(h, 32, out);
-    free(html);
     return ok;
 }
 
-// At start: the player in the bucket made this copy's, when the bucket has pages the app writes, and when pages are
-// made another way than they were last written (r2_pages_stamp, kept in <config_dir>\pages.txt beside the bucket's
-// name and whether its links are the clip links), every page written again, once.
-static void r2_run_player(const R2Task &t)
+// At start: the Worker made this copy's when the code deployed there is another (r2_worker_mark), keeping its
+// secrets; and when the pages' data is made another way than it was last written (r2_pages_stamp, kept in
+// <config_dir>\pages.txt beside the bucket's name), every page's data written again, once.
+static void r2_run_worker(const R2Task &t)
 {
+    R2WorkerPart parts[2];
+    char line[256];
+    Path wfile = path_join(g_app.paths.config_dir, L"worker.txt");
+    if (r2_worker_bundled(parts) && r2_worker_line(t.conf, parts, 2, line, sizeof line) && !r2_file_holds(wfile, line)) {
+        static char token[256];
+        char why[300] = APP_NAME " has no key for the bucket";
+        if (r2_token_get(token, sizeof token) && r2_worker_deploy(t.conf, token, parts, 2, false, why, sizeof why)) {
+            r2_worker_mark(t.conf, parts, 2);
+            log_line("r2: the clip pages' Worker updated");
+        } else log_line("r2: couldn't update the clip pages' Worker: %s", why);
+        SecureZeroMemory(token, sizeof token);
+    }
     bool pages = false;
     AcquireSRWLockShared(&g_r2.lock);
     for (i32 i = 0; i < g_r2.count && !pages; i++) pages = r2_in_bucket(g_r2.shares[i]) && g_r2.shares[i].page_w;
     ReleaseSRWLockShared(&g_r2.lock);
     char stamp[65], want[256];
-    bool cached = r2_cached_links(t.conf.public_url);
-    if (!pages || (!cached && !r2_player_ensure(t.conf)) || !r2_pages_stamp(stamp)) return;
-    snprintf(want, sizeof want, "%s/%s\t%s\t%d\n", t.conf.account, t.conf.bucket, stamp, cached);
+    if (!pages || !r2_pages_stamp(stamp)) return;
+    snprintf(want, sizeof want, "%s/%s\t%s\n", t.conf.account, t.conf.bucket, stamp);
     Path file = path_join(g_app.paths.config_dir, L"pages.txt");
     if (r2_file_holds(file, want)) return;
     i32 done = 0, failed = 0;
@@ -5078,7 +4842,7 @@ static i64 r2_idle_seconds()
     return GetLastInputInfo(&in) ? (i64)(DWORD)(GetTickCount() - in.dwTime) / 1000 : 0;
 }
 
-// One player or marker run on the worker (r2_run_player, r2_run_remark).
+// One Worker or marker run on the worker thread (r2_run_worker, r2_run_remark).
 static void r2_queue_kind(R2TaskKind kind)
 {
     static R2Task t;
@@ -5202,8 +4966,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_DELETE: r2_run_delete(t); break;
         case R2_T_SETUP: {
             static char bearer[2048];
-            if (!t.oauth) r2_run_setup(t, t.token);
-            else if (r2_oauth_access(bearer, sizeof bearer)) r2_run_setup(t, bearer);
+            if (r2_oauth_access(bearer, sizeof bearer)) r2_run_setup(t, bearer);
             else r2_set_status(R2_SETUP_FAILED, "Cloudflare ended the sign-in: sign in again");
             SecureZeroMemory(bearer, sizeof bearer);
         } break;
@@ -5212,10 +4975,9 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_SIGNOUT: r2_revoke(t.token, t.conf.access); break;
         case R2_T_PAUSE:
         case R2_T_RESUME: r2_run_move(t); break;
-        case R2_T_DOMAINS: r2_run_domains(t); break;
         case R2_T_CLEANUP: r2_run_cleanup(t); break;
         case R2_T_REPAGE: r2_run_repage(t); break;
-        case R2_T_PLAYER: r2_run_player(t); break;
+        case R2_T_WORKER: r2_run_worker(t); break;
         case R2_T_REMARK: r2_run_remark(t); break;
         case R2_T_RETITLE: r2_run_retitle(t); break;
         case R2_T_REEMOJI: r2_run_reemoji(t); break;
@@ -5683,7 +5445,6 @@ static void r2_on_event(const Event &e)
         R2Conf f = g_r2.found;
         g_r2.fetched = {};
         g_r2.usage_us = g_r2.usage_asked_us = 0;
-        g_r2.domains = {};
         ReleaseSRWLockExclusive(&g_r2.lock);
         Config &c = g_app.config;
         r2_connected(c, f);
@@ -5788,10 +5549,10 @@ static void r2_tick()
     next = now + 60ll * 1000000;
     if (!r2_ready()) return;
     r2_usage();
-    static bool player_asked;
-    if (!player_asked) {
-        player_asked = true;
-        r2_queue_kind(R2_T_PLAYER);
+    static bool worker_asked;
+    if (!worker_asked) {
+        worker_asked = true;
+        r2_queue_kind(R2_T_WORKER);
     }
     static i64 next_marks;
     if (now >= next_marks && r2_idle_seconds() >= 120 && !InterlockedCompareExchange(&g_r2_remark_queued, 1, 0)) {
@@ -5840,38 +5601,12 @@ static void r2_setup_task(R2Task *t, R2TaskKind kind)
     t->oauth = kind == R2_T_SIGNIN || r2_signed_in();
 }
 
-// The bucket's addresses as last listed. `ask` lists them again when that was over 5 minutes ago.
-static R2Domains r2_domains(bool ask)
-{
-    i64 now = now_us();
-    bool go = false;
-    AcquireSRWLockExclusive(&g_r2.lock);
-    if (ask && g_r2.domains.state != 1 && (!g_r2.domains.asked_us || now - g_r2.domains.asked_us > 300ll * 1000000)) {
-        g_r2.domains.asked_us = now;
-        g_r2.domains.state = 1; // the list so far stays shown
-        go = true;
-    }
-    R2Domains d = g_r2.domains;
-    ReleaseSRWLockExclusive(&g_r2.lock);
-    if (go) {
-        static R2Task t;
-        r2_setup_task(&t, R2_T_DOMAINS);
-        if (!r2_queue(t)) {
-            AcquireSRWLockExclusive(&g_r2.lock);
-            g_r2.domains.state = 0;
-            ReleaseSRWLockExclusive(&g_r2.lock);
-        }
-        SecureZeroMemory(&t, sizeof t);
-    }
-    return d;
-}
-
-// Sets up again with what's kept (the sign-in or the pasted token): after the bucket or address changes.
+// Sets up again with the sign-in: after the bucket changes.
 static void r2_setup_again()
 {
     static R2Task t;
     r2_setup_task(&t, R2_T_SETUP);
-    if (!t.oauth && !t.token[0]) r2_status_set_now(R2_SETUP_IDLE, "");
+    if (!t.oauth) r2_status_set_now(R2_SETUP_IDLE, "");
     else {
         r2_status_set_now(R2_SETUP_BUSY, "Starting...");
         if (!r2_queue(t)) r2_status_set_now(R2_SETUP_FAILED, "Busy: try again in a moment");
@@ -5918,8 +5653,8 @@ static void r2_sign_in(bool alert)
     open_url(url);
 }
 
-// Forgets the setup: the settings it made, the tokens, and the usage read. A sign-in is revoked at Cloudflare,
-// with the bucket's token Rekodr made; a pasted token stays the player's.
+// Forgets the setup: the settings it made, the tokens, and the usage read. A sign-in is revoked at Cloudflare, with
+// the bucket's token Rekodr made, so the Worker's links stop until the next sign-in gives it a new one.
 static void r2_forget(bool revoke)
 {
     r2_sign_in_cancel();
@@ -5936,30 +5671,20 @@ static void r2_forget(bool revoke)
     r2_token_store("", true);
     r2_token_store("");
     c.r2_account[0] = c.r2_access_key[0] = 0;
-    if (strstr(c.r2_public_url, ".r2.dev")) c.r2_public_url[0] = 0; // the player's own domain stays
+    c.r2_public_url[0] = 0;
     config_save(c, g_app.paths);
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.fetched = {};
     g_r2.usage_us = g_r2.usage_asked_us = 0;
     g_r2.status = {};
-    g_r2.domains = {};
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
-// Signs out of Cloudflare, or forgets a pasted token.
+// Signs out of Cloudflare.
 static void r2_sign_out()
 {
     log_line("r2: signed out");
     r2_forget(true);
-}
-
-// Keeps a pasted API token and sets up with it; "" forgets it. A sign-in gives way to it.
-static void r2_set_token(const char *token)
-{
-    if (r2_signed_in() || !token || !token[0]) r2_forget(true);
-    if (!token || !token[0]) return;
-    r2_token_store(token);
-    r2_setup_again();
 }
 
 static bool r2_link_for(u64 lib_key, char *url, i32 cap)
