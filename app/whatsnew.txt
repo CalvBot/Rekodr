@@ -3,6 +3,12 @@ Newest version first: a "# <version>" line, then one line per change. ASCII only
 Only new features and bug fixes, in short broad lines; small touches don't go in.
 Lines above the first version line are not shown.
 
+# 0.3.1
+Recording works when another ffmpeg is installed on the PC
+No recording gaps from mouse use on a still desktop
+Recording picks up again when a monitor turns back on
+Renamed clips play straight away
+No freeze at startup on a busy disk
 # 0.3.0
 A better installer/uninstaller
 More games are recognised by the Rekodr service
