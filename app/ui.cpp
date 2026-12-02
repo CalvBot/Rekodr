@@ -2100,7 +2100,7 @@ static void top_bar(f32 h)
 
     // The GPU encoder kept failing, so recording moved to the CPU: a chip until opened, which shows the encoder
     // setting, or dismissed with a right click. It comes back whenever a later run falls back again.
-    if (rec.cpu_fallback.s[0]) {
+    if (rec.cpu_chip) {
         static const char label[] = ICON_WARNING "  Recording on the CPU";
         ImVec2 ls = ImGui::CalcTextSize(label);
         f32 cw = ls.x + kit_px(20), cx = chip_r - cw;
@@ -2119,7 +2119,7 @@ static void top_bar(f32 h)
                 g_app.ui.screen = SCREEN_OPTIONS;
                 g_app.options.tab = OPT_RECORDING;
             }
-            g_app.recorder.cpu_fallback.s[0] = 0;
+            g_app.recorder.cpu_chip = false;
         }
         dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + cw, cy + ch), col32(COL_WARN, hot ? 0.32f : 0.2f), ch / 2);
         dl->AddText(ImVec2(cx + kit_px(10), floorf(cy + (ch - ls.y) / 2)), col32(COL_WARN), label);
