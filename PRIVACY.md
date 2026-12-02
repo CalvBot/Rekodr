@@ -2,6 +2,17 @@
 
 Rekodr records and keeps your clips on your own PC. Your videos, their names, your folders and your accounts never go to Rekodr's service. Nothing is sent before the first-run setup is finished or skipped.
 
+## While recording is off
+
+Recording is off when you turn it off (the switch at the top of the window, or the tray's Stop recording), and in
+Games only (Options > Recording > What is recorded) while no game is in front. While it is off, Rekodr keeps and
+sends nothing about what you do. It writes nothing about which app or window is in front or what is running: no
+timeline lines, sessions, new apps in Options, markers or play time, and no log line that names an app. No games
+are looked up. It still notices the game in front, in memory only, to use that game's own settings. When recording
+comes back on, it starts fresh from that moment.
+
+## What is sent
+
 Three switches decide what Rekodr sends by itself. The setup asks about each of them, and all three are in Options > General > Privacy, where they can be turned off at any time.
 
 ## Look up games online
@@ -10,7 +21,7 @@ What it does: gives your games their names, icons and art.
 
 What is sent: each game's exe and folder names, store id and other install clues, such as which mods it uses, plus what you search for and pick. Never a path. Only programs that are games are asked about: one sorted as a Game, one Discord's game list knows, or one a store installed.
 
-When: when a game starts, and when you search for or pick a game. An answer is kept on your PC and asked for again after a day.
+When: when a game starts while recording is on, and when you search for or pick a game. An answer is kept on your PC and asked for again after a day.
 
 Where it goes: Rekodr's own service, which runs on Cloudflare Workers. The service answers from Discord, SteamGridDB and IGDB; your PC talks only to the service. With the service off (No thanks on the setup's "Use our game detection?" page, or Options > General > Games > "Art from Rekodr's service"), names come from Discord's public game list instead, and art from Discord or from SteamGridDB with your own key.
 
@@ -20,7 +31,7 @@ How to turn it off: Options > General > Privacy > "Look up games online". Off, R
 
 ## Send usage stats
 
-What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time (to the nearest 15 minutes) and clips. Your settings when they change, at most weekly: values only, and for folders, keys and hotkeys only whether you changed them. No paths or files.
+What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time while recording (to the nearest 15 minutes) and clips. Your settings when they change, at most weekly: values only, and for folders, keys and hotkeys only whether you changed them. No paths or files.
 
 Where it goes: Rekodr's service.
 

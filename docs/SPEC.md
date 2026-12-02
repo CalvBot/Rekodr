@@ -203,6 +203,10 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 
 ## Recording (always on)
 
+- **What is recorded:** Games and desktop (default), or Games only: only while a recognised or player-marked game is
+  in front or its window is recorded; otherwise there is no video, audio or mic, and the status says *Waiting for
+  a game*. While recording is off, by the player or waiting in Games only, nothing about what runs or is in front
+  is kept, sent or logged (`app/keep.cpp`). When it comes on again, everything starts fresh.
 - **Video:** ffmpeg `ddagrab` (GPU capture) -> the GPU's encoder, no B-frames, a keyframe every 2 s -> 2 s `.mkv`
   segments in `buffer\video\<run>\`. A run is one ffmpeg process; recording restarts after the lock screen, UAC
   prompts and similar. Each run records the wall-clock time of its first frame in `anchor.txt`, and ffmpeg lists
@@ -217,7 +221,7 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   - Excluded apps and Rekodr's own playback are never recorded.
 - **Which game:** every 2 s, the game being played is the game whose window is in front. Failing that, it's the last
   one played if it's still running, then any running game, then the desktop. Changes are logged to
-  `buffer\activity.tsv`. This log drives file names, tags, sessions and per-game bitrate.
+  `buffer\activity.tsv` while recording is on. This log drives file names, tags, sessions and per-game bitrate.
 - **Buffer length:** the buffer keeps the last 24 hours (setting). Footage older than that is deleted, so a
   session longer than the buffer keeps only what is still in it; its real start and end can be set by hand (see
   Sessions). A
