@@ -13,7 +13,7 @@ comes back on, it starts fresh from that moment.
 
 ## What is sent
 
-Three switches decide what Rekodr sends by itself. The setup asks about each of them, and all three are in Options > General > Privacy, where they can be turned off at any time.
+Four switches decide what Rekodr sends by itself. The setup asks about the first three, and all four are in Options > General > Privacy, where they can be changed at any time.
 
 ## Look up games online
 
@@ -48,6 +48,33 @@ Where it goes: Rekodr's service.
 How long it is kept: 30 days, then deleted.
 
 How to turn it off: Keep them here on the setup's "Help development?" page, or Options > General > Privacy > "Send crash reports". Reports are then kept only on your PC.
+
+## Report clip page update failures
+
+What is sent: when an update to your clip pages fails its checks and is put back, the update's version, the version
+put back, Rekodr's version, which check failed and its HTTP status. No clips, links, bucket or account names.
+
+Where it goes: Rekodr's service.
+
+How long it is kept: your IP address isn't kept. A hash of your network (the first three parts of the address) is
+kept with the report, so that failures can be counted per network and a bad update stopped. Reports are deleted after
+30 days.
+
+How to turn it on or off: it is off until you turn it on, in Options > General > Privacy > "Report clip page update
+failures".
+
+## Your Cloudflare account
+
+Sharing by link with your own Cloudflare account (Options > Sharing) works inside that account:
+
+- Signing in puts a bucket for your clips and a Worker named rekodr on the account. The Worker is code from Rekodr
+  that shows your clip pages. Rekodr deploys it with the key it makes at sign-in and keeps it up to date.
+- Rekodr reads the account's storage, request and charge counts and its Workers plan from Cloudflare, to keep your
+  sharing inside the free tier and stop links if a charge appears.
+- With "Clip page updates" on Automatic, Rekodr asks its service for the newest clip page code 2 minutes after start
+  and every 4 hours, and installs it only when Rekodr's signature on it checks out. The request says nothing about
+  your account. With the service off, nothing is asked.
+- Your bucket, its key and these counts go only between your PC and Cloudflare.
 
 ## Only when you ask
 
