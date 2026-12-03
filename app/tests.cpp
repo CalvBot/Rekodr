@@ -364,7 +364,8 @@ static bool test_known(const char *name, char *out, i32 cap)
 }
 
 // A buffer with more stream folders and segments than any fixed size: the index holds all of them, the newest too,
-// and a read since the last one keeps them.
+// and a read since the last one keeps them. Pruned segments and a stream folder that's gone leave a read since the
+// last one partial.
 static void test_buffer_many()
 {
     wchar_t temp[MAX_PATH];
@@ -398,6 +399,12 @@ static void test_buffer_many()
         }
         put(path_join(dir, L"list.csv"), list);
     }
+    Path run = path_join(path_join(root, L"video"), L"run1");
+    SHCreateDirectoryExW(0, run.s, 0);
+    put(path_join(run, L"anchor.txt"), "5000000000");
+    put(path_join(run, L"list.csv"), "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,4.000000\nv_00002.mkv,4.000000,6.000000\n");
+    static const wchar_t *const vids[] = {L"v_00000.mkv", L"v_00001.mkv", L"v_00002.mkv"};
+    for (const wchar_t *v : vids) put(path_join(run, v), "x");
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx)), *again = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     bool full = false;
     T(buffer_read(root, b, 0, &full) && full);
@@ -405,12 +412,32 @@ static void test_buffer_many()
     T(!strcmp(b->streams[streams - 1].dir, "20261099_mic_0") && b->streams[streams - 1].seg_count == segs);
     T(b->audio_segs[b->streams[streams - 1].first_seg + segs - 1].end_us == 1000000000ll * streams + 700000000ll);
     T(buffer_read(root, again, b, &full) && !full); // nothing changed: taken from the last read
-    T(again->stream_count == streams && again->audio_seg_count == streams * segs);
+    T(again->stream_count == streams && again->audio_seg_count == streams * segs && again->seg_count == 3);
     BufferIdx *copy = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     buffer_idx_copy(copy, b);
     T(copy->audio_seg_count == streams * segs && copy->audio_segs != b->audio_segs &&
       !strcmp(copy->streams[streams - 1].dir, "20261099_mic_0"));
-    BufferIdx *all[] = {b, again, copy};
+    // The pruner takes the oldest video segment, stream 0's first two and all of stream 1
+    DeleteFileW(path_join(run, L"v_00000.mkv").s);
+    DeleteFileW(path_join(path_join(audio, L"20260000_mic_0"), L"a_00000.mka").s);
+    DeleteFileW(path_join(path_join(audio, L"20260000_mic_0"), L"a_00001.mka").s);
+    {
+        SHFILEOPSTRUCTW op = {};
+        static wchar_t from[MAX_PATH + 2];
+        memset(from, 0, sizeof from);
+        wcscpy(from, path_join(audio, L"20260001_mic_0").s);
+        op.wFunc = FO_DELETE;
+        op.pFrom = from;
+        op.fFlags = FOF_NO_UI;
+        T(SHFileOperationW(&op) == 0);
+    }
+    BufferIdx *pruned = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+    T(buffer_read(root, pruned, again, &full) && !full);
+    T(pruned->seg_count == 2 && !strcmp(pruned->segs[0].name, "v_00001.mkv") && pruned->oldest_us == 5002000000ll);
+    T(pruned->stream_count == streams - 1 && pruned->audio_seg_count == (streams - 1) * segs - 2);
+    T(pruned->streams[0].seg_count == segs - 2 && !strcmp(pruned->audio_segs[0].name, "a_00002.mka"));
+    T(!strcmp(pruned->streams[1].dir, "20260002_mic_0") && pruned->streams[1].first_seg == segs - 2);
+    BufferIdx *all[] = {b, again, copy, pruned};
     for (BufferIdx *x : all) {
         buffer_idx_free(x);
         free(x);

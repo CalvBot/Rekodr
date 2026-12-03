@@ -72,6 +72,11 @@ static TlShared g_tl;
 
 static i64 g_tl_mark_show; // `show timeline-at`: the marker whose note to open, by its time; 0 = none
 
+// Main thread: when the index was last used off the Timeline screen (timeline_keyframe, timeline_keyframes). The
+// tick keeps it for TL_KEEP_MS after that, so a caller that keeps asking never sees it freed and read whole again.
+static u64 g_tl_used_at;
+enum { TL_KEEP_MS = 60000 };
+
 // Main thread only: the batch's keys asked for and not taken back yet, and those that gave no frame (the last
 // TL_BATCH_MAX of them, not asked again until the screen is left).
 static i64 g_tl_batch_asked[TL_BATCH_MAX], g_tl_batch_failed[TL_BATCH_MAX];
@@ -777,6 +782,7 @@ static bool tl_wanted_by_library()
 static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask)
 {
     Timeline &tl = g_app.timeline;
+    g_tl_used_at = GetTickCount64();
     if (!tl.idx) {
         tl_ask_index();
         return 0;
@@ -804,6 +810,7 @@ static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask)
 static void timeline_keyframes(const i64 *ts, i32 n)
 {
     Timeline &tl = g_app.timeline;
+    g_tl_used_at = GetTickCount64();
     if (!tl.idx) {
         tl_ask_index();
         return;
@@ -890,6 +897,7 @@ static void timeline_tick()
             if (tl.ticks++ % 3 == 0) tl_ask_index();
             return;
         }
+        if (GetTickCount64() - g_tl_used_at < TL_KEEP_MS) return; // kept, not refreshed: its user asks as it needs
         tl.ticks = 0;
         tl_release();
         return;

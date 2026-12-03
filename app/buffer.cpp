@@ -43,8 +43,6 @@ struct BufferScratch {
     i32          line_count, line_cap;
     ScratchDir  *dirs;
     i32          dir_count, dir_cap;
-    bool        *seen; // read_video_since: prev's runs still there
-    i32          seen_cap;
 };
 
 // Makes room for `need` entries in a heap array, doubling it. False (logged once) when memory runs out; the
@@ -300,26 +298,25 @@ static void read_video(const Path &video_dir, BufferIdx *b, BufferScratch *s)
     video_span(b);
 }
 
-// Fills the index from `prev`, re-reading only the runs whose list.csv changed and the new ones. False when the
-// buffer changed in a way that needs a full read: a run folder gone, or the oldest segment pruned.
+// Fills the index from `prev`, re-reading only the runs whose list.csv changed and the new ones. Pruned segments and
+// run folders that are gone are left out. False when it couldn't (no memory, or more pruned than is worth checking
+// one by one), and a full read is needed.
 static bool read_video_since(const Path &video_dir, const BufferIdx &prev, BufferIdx *b, BufferScratch *s)
 {
-    // The pruner deletes the oldest footage first, so a prune always takes this one
-    if (prev.seg_count && !file_exists(sub_dir(video_dir, prev.runs[prev.segs[0].run].name), prev.segs[0].name))
-        return false;
+    // The pruner deletes the oldest footage first, and its lines stay in list.csv: prev's segments before the first
+    // whose file is still there are gone.
+    i32 gone = 0;
+    while (gone < prev.seg_count &&
+           !file_exists(sub_dir(video_dir, prev.runs[prev.segs[gone].run].name), prev.segs[gone].name))
+        if (++gone == 4096) return false;
     list_dirs(video_dir, s);
-    if (!buf_grow(s->seen, s->seen_cap, prev.run_count)) return false;
-    bool *seen = s->seen;
-    memset(seen, 0, prev.run_count * sizeof *seen);
     for (i32 d = 0; d < s->dir_count; d++) {
         if (!buf_grow(b->runs, b->run_cap, b->run_count + 1)) return false;
         i32 p = 0;
         while (p < prev.run_count && strcmp(prev.runs[p].name, s->dirs[d].name)) p++;
         VideoRun *r = &b->runs[b->run_count];
-        if (p < prev.run_count) {
-            *r = prev.runs[p];
-            seen[p] = true;
-        } else {
+        if (p < prev.run_count) *r = prev.runs[p];
+        else {
             char text[64];
             if (!read_small(path_join(sub_dir(video_dir, s->dirs[d].name), L"anchor.txt"), text, sizeof text)) continue;
             char *end = 0;
@@ -332,7 +329,6 @@ static bool read_video_since(const Path &video_dir, const BufferIdx &prev, Buffe
         }
         b->run_count++;
     }
-    for (i32 p = 0; p < prev.run_count; p++) if (!seen[p]) return false;
     qsort(b->runs, b->run_count, sizeof b->runs[0], cmp_run);
     for (i32 i = 0; i < b->run_count; i++) {
         VideoRun *r = &b->runs[i];
@@ -341,6 +337,11 @@ static bool read_video_since(const Path &video_dir, const BufferIdx &prev, Buffe
         if (r->first_seg < 0 || written != r->list_written_us || bytes != r->list_bytes) {
             read_run(video_dir, b, i, s);
             continue;
+        }
+        if (r->first_seg < gone) {
+            i32 cut = gone - r->first_seg < r->seg_count ? gone - r->first_seg : r->seg_count;
+            r->first_seg += cut;
+            r->seg_count -= cut;
         }
         if (!buf_grow(b->segs, b->seg_cap, b->seg_count + r->seg_count)) return false;
         memcpy(&b->segs[b->seg_count], &prev.segs[r->first_seg], r->seg_count * sizeof(VideoSeg));
@@ -428,14 +429,14 @@ static void read_audio(const Path &audio_dir, BufferIdx *b, BufferScratch *s)
 }
 
 // Fills the index from `prev`, re-reading only the streams whose list.csv changed or that were being written, and
-// the new ones. False when a stream folder is gone or a stream's oldest segment was pruned.
+// the new ones. Pruned segments and stream folders that are gone are left out. False only without memory.
 static bool read_audio_since(const Path &audio_dir, const BufferIdx &prev, BufferIdx *b, BufferScratch *s)
 {
     list_dirs(audio_dir, s);
     i32 j = 0; // prev's streams are in folder order too
     for (i32 d = 0; d < s->dir_count; d++) {
         const char *name = s->dirs[d].name;
-        if (j < prev.stream_count && strcmp(prev.streams[j].dir, name) < 0) return false;
+        while (j < prev.stream_count && strcmp(prev.streams[j].dir, name) < 0) j++; // its folder is gone
         if (j == prev.stream_count || strcmp(prev.streams[j].dir, name)) {
             if (!read_stream_new(audio_dir, name, b, s)) break;
             continue;
@@ -451,15 +452,19 @@ static bool read_audio_since(const Path &audio_dir, const BufferIdx &prev, Buffe
         if (open || written != ps.list_written_us || bytes != ps.list_bytes) {
             read_stream(dir, b, s);
         } else {
-            if (ps.seg_count && !file_exists(dir, prev.audio_segs[ps.first_seg].name)) return false;
-            if (!buf_grow(b->audio_segs, b->audio_seg_cap, b->audio_seg_count + ps.seg_count)) return false;
-            memcpy(&b->audio_segs[b->audio_seg_count], &prev.audio_segs[ps.first_seg], ps.seg_count * sizeof(AudioSeg));
+            // Pruned oldest first, its lines staying in list.csv
+            i32 gone = 0;
+            while (gone < ps.seg_count && !file_exists(dir, prev.audio_segs[ps.first_seg + gone].name)) gone++;
+            i32 n = ps.seg_count - gone;
+            if (!buf_grow(b->audio_segs, b->audio_seg_cap, b->audio_seg_count + n)) return false;
+            memcpy(&b->audio_segs[b->audio_seg_count], &prev.audio_segs[ps.first_seg + gone], n * sizeof(AudioSeg));
             st->first_seg = b->audio_seg_count;
-            b->audio_seg_count += ps.seg_count;
+            st->seg_count = n;
+            b->audio_seg_count += n;
         }
         b->stream_count++;
     }
-    return j == prev.stream_count;
+    return true;
 }
 
 static void read_activity(const Path &buffer_dir, BufferIdx *b)
@@ -512,7 +517,6 @@ static bool buffer_read(const Path &buffer_dir, BufferIdx *b, const BufferIdx *p
     free(s->files);
     free(s->lines);
     free(s->dirs);
-    free(s->seen);
     if (full) *full = whole;
     return true;
 }
@@ -526,7 +530,6 @@ static void buffer_read_cam(const Path &buffer_dir, BufferIdx *b)
     free(s->files);
     free(s->lines);
     free(s->dirs);
-    free(s->seen);
 }
 
 // Lets go of an index's arrays, leaving it empty.
