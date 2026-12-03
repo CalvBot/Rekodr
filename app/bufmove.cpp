@@ -5,7 +5,8 @@
 // the setting switches. Elsewhere the player is asked first (bm_draw_row in options.cpp): Move copies while
 // recording goes on into the old folder, file by file and checked by size, each folder's list.csv last; then a
 // brief hold copies what changed meanwhile, the setting switches, and only then are the old files with a checked
-// copy deleted. Start empty switches at once and leaves the old folder as it is, to be deleted by the player's click.
+// copy deleted. A file is copied under a .part name and renamed when whole, so a copy cut off by closing or a crash
+// is never taken for a finished one. Start empty switches at once and leaves the old folder as it is, to be deleted by the player's click.
 //
 // buffer-move.txt in the local folder names the move while it runs. A Rekodr closed mid-copy carries on at the next
 // start; one closed after the switch deletes the old copies then. The old files stay until the switch is saved.
@@ -223,10 +224,18 @@ static bool bm_copy_one(const wchar_t *rel, i64 size, void *ctx)
     wchar_t *slash = wcsrchr(parent.s, L'\\');
     if (slash) *slash = 0;
     SHCreateDirectoryExW(0, parent.s, 0);
+    // CopyFileEx sizes the file before writing it: a copy cut off midway would have the right size
+    Path part = dst;
+    wcscat_s(part.s, L".part");
     i64 last = 0;
-    BOOL ok = CopyFileExW(src.s, dst.s, bm_progress, &last, (BOOL *)&c->m->cancel, 0);
+    BOOL ok = CopyFileExW(src.s, part.s, bm_progress, &last, (BOOL *)&c->m->cancel, 0);
     DWORD err = ok ? 0 : GetLastError();
-    if (ok && bm_size_of(src.s) == bm_size_of(dst.s)) return true;
+    if (ok && bm_size_of(src.s) == bm_size_of(part.s)) {
+        if (MoveFileExW(part.s, dst.s, MOVEFILE_REPLACE_EXISTING)) return true;
+        err = GetLastError();
+        ok = false;
+    }
+    DeleteFileW(part.s);
     if (!ok && (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)) return true; // pruned meanwhile
     if (err == ERROR_DISK_FULL || err == ERROR_HANDLE_DISK_FULL) {
         c->failed_err = (i32)err;
@@ -239,11 +248,12 @@ static bool bm_copy_one(const wchar_t *rel, i64 size, void *ctx)
     return false;
 }
 
-// Deletes old files whose copy is there and the same size
+// Deletes old files whose copy is there and at least as big: activity.tsv and focus.tsv gain lines in the new folder
+// once it switched
 static bool bm_delete_one(const wchar_t *rel, i64 size, void *ctx)
 {
     BufMove *m = (BufMove *)ctx;
-    if (bm_size_of(bm_in(m->to, rel).s) == size && DeleteFileW(bm_in(m->from, rel).s)) InterlockedAdd64(&m->done, size);
+    if (bm_size_of(bm_in(m->to, rel).s) >= size && DeleteFileW(bm_in(m->from, rel).s)) InterlockedAdd64(&m->done, size);
     return true;
 }
 
@@ -251,7 +261,10 @@ static bool bm_delete_one(const wchar_t *rel, i64 size, void *ctx)
 static bool bm_uncopy_one(const wchar_t *rel, i64, void *ctx)
 {
     BufMove *m = (BufMove *)ctx;
-    DeleteFileW(bm_in(m->to, rel).s);
+    Path dst = bm_in(m->to, rel), part = dst;
+    wcscat_s(part.s, L".part");
+    DeleteFileW(dst.s);
+    DeleteFileW(part.s);
     return true;
 }
 
@@ -483,6 +496,9 @@ static void bm_start_empty()
     c.buffer_dir = g_bm.to;
     c.buffer_want = {};
     if (!_wcsicmp(c.buffer_old.s, c.buffer_dir.s)) c.buffer_old = {};
+    char a[MAX_PATH * 3];
+    wide_to_utf8(c.buffer_dir.s, a, sizeof a);
+    log_line("buffer: started empty in %s; the old buffer stays until deleted", a);
     config_save(c, g_app.paths);
     recorder_settings_changed();
     audio_config_changed();
@@ -528,6 +544,7 @@ static void bm_start()
 // Once a second and whenever the Buffer row is drawn: a thread that ended moves the move on.
 static void bm_tick()
 {
+    if (bm_busy()) ui_wake(2); // the bar follows the copy
     if (!g_bm.thread || WaitForSingleObject(g_bm.thread, 0) != WAIT_OBJECT_0) return;
     CloseHandle(g_bm.thread);
     g_bm.thread = 0;
@@ -560,6 +577,8 @@ static void bm_tick()
             if (r != BM_RES_CANCELLED) {
                 str_set(g_bm.note, g_bm.fail);
                 log_line("buffer: the move stopped: %s", g_bm.fail);
+            } else {
+                log_line("buffer: move cancelled; the buffer stays where it was");
             }
             g_bm.phase = BM_IDLE;
         }
