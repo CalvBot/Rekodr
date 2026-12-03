@@ -3957,6 +3957,17 @@ static void test_r2()
       strstr(r2_refuses(true, false, false, true, false), "read your Cloudflare usage"));
     T(r2_refuses(true, false, true, false, false) &&
       strstr(r2_refuses(true, false, true, false, false), "read your Cloudflare billing"));
+    // A key Cloudflare turned away or a gone bucket: one action, ahead of billing, charges and reads
+    T(r2_refuses(true, false, false, false, true, false, true) == R2_SIGN_IN_AGAIN);
+    T(strstr(R2_SIGN_IN_AGAIN, "Sign in to Cloudflare again"));
+    T(r2_api_rejected(401, "") &&
+      r2_api_rejected(403, "{\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}]}"));
+    T(!r2_api_rejected(403, "{\"errors\":[{\"code\":7003,\"message\":\"Could not route\"}]}"));
+    T(!r2_api_rejected(500, "") && !r2_api_rejected(200, ""));
+    T(r2_background(R2_T_USAGE) && r2_background(R2_T_WORKER) && r2_background(R2_T_REPAGE) &&
+      r2_background(R2_T_CLEANUP));
+    T(!r2_background(R2_T_UPLOAD) && !r2_background(R2_T_SETUP) && !r2_background(R2_T_SIGNIN) &&
+      !r2_background(R2_T_PAUSE) && !r2_background(R2_T_DELETE));
     T(r2_refuses(true, false, true, true, true) && strstr(r2_refuses(true, false, true, true, true), "$0.01 or more"));
     T(strstr(r2_refuses(true, true, false, false, true), "R2 charges")); // charges say so over everything else
     // Billing is known for 3 days after it's read, never before the first read

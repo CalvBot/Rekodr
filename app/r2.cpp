@@ -38,13 +38,15 @@ static R2Usage r2_usage();
 
 enum R2State : u8 { R2_QUEUED, R2_PREPARING, R2_UPLOADING, R2_DONE, R2_FAILED };
 // R2_SETUP_NO_TOKEN_SCOPE: signed in, but without API Tokens Write; the text says to turn it on and sign in again.
+// R2_SETUP_LOST: Cloudflare turned the bucket's key away, or the bucket is gone (r2_lose): sign in again.
 enum R2SetupState : u8 {
     R2_SETUP_IDLE,
     R2_SETUP_WAITING,
     R2_SETUP_BUSY,
     R2_SETUP_OK,
     R2_SETUP_FAILED,
-    R2_SETUP_NO_TOKEN_SCOPE
+    R2_SETUP_NO_TOKEN_SCOPE,
+    R2_SETUP_LOST
 };
 
 enum { R2_MAX_SHARES = 1024, R2_KEY_MAX = 48 };
@@ -223,6 +225,8 @@ static struct {
                          // known since the start or the last setup
     i8       has_token; // 0 unknown, 1 yes, -1 no
     i8       signed_in; // the same for the sign-in's refresh token
+    char     lost[120];  // "<account>/<bucket>\n" that needs a new sign-in (r2_lose), "" none
+    bool     lost_read;  // `lost` has been read from signin.txt
     char     access[2048]; // worker: the sign-in's access token, until access_until_us
     i64      access_until_us;
     bool     cleanup_waiting; // a cleanup found the space unknown (r2_may_clear_locked): it runs after the next usage
@@ -283,11 +287,14 @@ static f64 r2_cost_for(i64 bytes)
 // Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows R2 charges of a cent or
 // more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the month's reads aren't known (`fresh`,
 // r2_usage_fresh), its account is near them (r2_read_cap), or the clip pages' address is off for the day's Worker
-// requests (`pages_off`, r2_pages_pause). 0 when it can. Such a link fails with the reason; it never goes to an
-// uploader instead.
-static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool pages_off = false)
+// requests (`pages_off`, r2_pages_pause), or Cloudflare turned the key away or the bucket is gone (`lost`, r2_lose).
+// 0 when it can. Such a link fails with the reason; it never goes to an uploader instead.
+static const char R2_SIGN_IN_AGAIN[] = "Sign in to Cloudflare again in Options: Rekodr's key or bucket stopped working";
+static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool pages_off = false,
+                              bool lost = false)
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
+    if (lost) return R2_SIGN_IN_AGAIN;
     if (charged) return "Links are stopped: Cloudflare shows R2 charges of $0.01 or more in the last 31 days. See Billing";
     if (!billed) return "Links wait until Rekodr has read your Cloudflare billing: if this stays, set up again in Options";
     if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
@@ -1457,13 +1464,19 @@ static bool r2_writes_object(const char *method, const char *query)
     return (!strcmp(method, "PUT") && !query[0]) || (!strcmp(method, "POST") && !strcmp(query, "uploads="));
 }
 
+static void r2_s3_check(const R2Conf &c, u32 status, const char *resp);
+
 static u32 r2_send(const R2Conf &c, const char *method, const char *key, const char *query, const R2Body &body,
                    const char *content_type, char *resp, i32 resp_cap, char *etag = 0, i32 etag_cap = 0,
                    R2Progress *prog = 0, const char *copy_from = 0, const char *cond = 0)
 {
     if (resp_cap) resp[0] = 0;
     if (etag_cap) etag[0] = 0;
-    if (r2_net_fake) return r2_net_fake(method, key, query, cond, prog, resp, resp_cap, etag, etag_cap);
+    if (r2_net_fake) {
+        u32 s = r2_net_fake(method, key, query, cond, prog, resp, resp_cap, etag, etag_cap);
+        if (resp_cap) r2_s3_check(c, s, resp);
+        return s;
+    }
     char host[128], uri[256], date[20], auth[512], hdrs[1024];
     snprintf(host, sizeof host, "%s.r2.cloudflarestorage.com", c.account);
     snprintf(uri, sizeof uri, "/%s/%s", c.bucket, key);
@@ -1551,6 +1564,7 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
     if (req) WinHttpCloseHandle(req);
     if (conn) WinHttpCloseHandle(conn);
     if (session) WinHttpCloseHandle(session);
+    if (resp_cap) r2_s3_check(c, status, resp);
     return status;
 }
 
@@ -1573,6 +1587,66 @@ static bool r2_ok(u32 status) { return status >= 200 && status < 300; }
 static void r2_load_locked();
 static void r2_save_locked();
 static void r2_post(R2EventKind kind, i64 b);
+
+// Sign in again: Cloudflare turned the bucket's key away, or the bucket is gone. config_dir\signin.txt holds the
+// "<account>/<bucket>" it happened to, kept over restarts until a setup works (r2_set_status with R2_SETUP_OK).
+// Until then links are refused (R2_SIGN_IN_AGAIN), and the background reads, page rewrites, Worker deploys and
+// pauses wait (r2_background), so nothing is tried again and the log gets one line.
+static Path r2_lost_file() { return path_join(g_app.paths.config_dir, L"signin.txt"); }
+
+// Whether the bucket `bucket` in `account` needs a new sign-in. Takes the lock.
+static bool r2_lost(const char *account, const char *bucket)
+{
+    char line[120];
+    snprintf(line, sizeof line, "%s/%s\n", account, bucket);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    if (!g_r2.lost_read) {
+        g_r2.lost_read = true;
+        i64 n = 0;
+        char *text = read_file(r2_lost_file().s, &n);
+        snprintf(g_r2.lost, sizeof g_r2.lost, "%s", text ? text : "");
+        free(text);
+    }
+    bool lost = account[0] && !strcmp(g_r2.lost, line);
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return lost;
+}
+
+// Marks the bucket in `c` as needing a new sign-in; `why` goes in the log, once.
+static void r2_lose(const R2Conf &c, const char *why)
+{
+    if (!c.account[0] || r2_lost(c.account, c.bucket)) return;
+    char line[120];
+    snprintf(line, sizeof line, "%s/%s\n", c.account, c.bucket);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    str_set(g_r2.lost, line);
+    g_r2.gen++;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!write_whole_file(r2_lost_file().s, line)) log_line("r2: couldn't write signin.txt");
+    log_line("r2: %s: links and the bucket's background work wait for a new sign-in", why);
+    r2_post(R2_EV_USAGE, 0);
+}
+
+// A setup worked: whatever needed a new sign-in doesn't any more.
+static void r2_found_again()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    bool had = g_r2.lost[0] || !g_r2.lost_read;
+    g_r2.lost[0] = 0;
+    g_r2.lost_read = true;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (had) DeleteFileW(r2_lost_file().s);
+}
+
+// The bucket's answer to a request: one saying the bucket is gone or doesn't know the key marks it (r2_lose).
+static void r2_s3_check(const R2Conf &c, u32 status, const char *resp)
+{
+    if (status != 403 && status != 404) return;
+    char code[64];
+    r2_xml(resp, "Code", code, sizeof code);
+    if (!strcmp(code, "NoSuchBucket")) r2_lose(c, "the bucket is gone");
+    else if (!strcmp(code, "InvalidAccessKeyId")) r2_lose(c, "the bucket doesn't know Rekodr's key any more");
+}
 
 static int r2_cmp_u64(const void *x, const void *y)
 {
@@ -3408,6 +3482,16 @@ static i32 r2_cf_error(const char *resp, char *msg, i32 cap)
     return json_path(resp, len, "errors[0].code", code, sizeof code) ? atoi(code) : 0;
 }
 
+// Whether Cloudflare's API turned the bucket's key away: 401, or 403 with "Authentication error" (code 10000), which
+// a deleted or expired key, or one without the permission asked for, gets.
+static bool r2_api_rejected(u32 status, const char *resp)
+{
+    if (status == 401) return true;
+    if (status != 403) return false;
+    char msg[200];
+    return r2_cf_error(resp, msg, sizeof msg) == 10000 || !strcmp(msg, "Authentication error");
+}
+
 // /user/tokens/verify or /accounts/<id>/tokens/verify: the token's id, while it's active.
 static bool r2_parse_verify(const char *resp, char *id, i32 cap)
 {
@@ -4104,6 +4188,7 @@ static void r2_set_status(R2SetupState state, const char *fmt, ...)
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (state == R2_SETUP_FAILED || state == R2_SETUP_NO_TOKEN_SCOPE) log_line("r2: setup: %s", text);
     else DEV_LOG("r2: setup: %s", text);
+    if (state == R2_SETUP_OK) r2_found_again();
     r2_post(R2_EV_STATUS, state);
 }
 
@@ -4648,6 +4733,9 @@ static void r2_run_usage(const R2Task &t)
         ReleaseSRWLockExclusive(&g_r2.lock);
         r2_post(R2_EV_USAGE, 0);
         r2_pages_guard(t, f.worker_requests, f.rekodr_requests);
+    } else if (r2_api_rejected(s, resp)) {
+        r2_lose(t.conf, "Cloudflare turned the key away reading usage");
+        return;
     } else {
         char msg[200] = "";
         if (s) r2_cf_error(resp, msg, sizeof msg);
@@ -4682,6 +4770,9 @@ static void r2_run_usage(const R2Task &t)
             g_r2.gen++;
             ReleaseSRWLockExclusive(&g_r2.lock);
             r2_post(R2_EV_USAGE, 0);
+        } else if (r2_api_rejected(bs, resp)) {
+            r2_lose(t.conf, "Cloudflare turned the key away reading billing");
+            return;
         } else {
             char msg[200] = "";
             if (bs) r2_cf_error(resp, msg, sizeof msg);
@@ -5168,6 +5259,14 @@ static DWORD WINAPI r2_signin_thread(void *)
     return 0;
 }
 
+// The tasks Rekodr starts by itself on the bucket: they wait while it needs a new sign-in (r2_lost). What the
+// player starts (a link, a delete, a pause, a setup) runs and says why it fails.
+static bool r2_background(R2TaskKind kind)
+{
+    return kind == R2_T_USAGE || kind == R2_T_CLEANUP || kind == R2_T_REPAGE || kind == R2_T_WORKER ||
+           kind == R2_T_REMARK || kind == R2_T_RETITLE || kind == R2_T_REEMOJI;
+}
+
 static DWORD WINAPI r2_thread(void *)
 {
     while (!g_r2.stop) {
@@ -5185,7 +5284,8 @@ static DWORD WINAPI r2_thread(void *)
             WaitForSingleObject(g_r2.wake, INFINITE);
             continue;
         }
-        switch (t.kind) {
+        bool waits = r2_background(t.kind) && r2_lost(t.conf.account, t.conf.bucket);
+        if (!waits) switch (t.kind) {
         case R2_T_PROBE: {
             MediaInfo m;
             char tagged[256];
@@ -5304,7 +5404,8 @@ static const char *r2_bucket_refuses()
     bool fresh = r2_usage_fresh(g_r2.usage_us, now), billed = r2_billing_fresh(g_r2.billing_us, now);
     bool charged = g_r2.charged, pages_off = g_r2.pages < 0;
     ReleaseSRWLockShared(&g_r2.lock);
-    return r2_refuses(keys, capped, fresh, billed, charged, pages_off);
+    return r2_refuses(keys, capped, fresh, billed, charged, pages_off,
+                      r2_lost(g_app.config.r2_account, g_app.config.r2_bucket));
 }
 
 // Share's host rule for a link with no host given (share.cpp): where it goes and the copy's sizes, else why not.
@@ -5751,6 +5852,7 @@ static void r2_auto_pause()
     struct Act { char key[R2_KEY_MAX]; i32 a; i64 month; };
     static Act acts[R2_MAX_SHARES];
     const Config &c = g_app.config;
+    if (r2_lost(c.r2_account, c.r2_bucket)) return;
     i32 n = 0;
     i64 today = r2_day(now_us());
     AcquireSRWLockShared(&g_r2.lock);
@@ -5822,6 +5924,11 @@ static R2Status r2_status()
     AcquireSRWLockShared(&g_r2.lock);
     R2Status s = g_r2.status;
     ReleaseSRWLockShared(&g_r2.lock);
+    if ((s.state == R2_SETUP_IDLE || s.state == R2_SETUP_OK) &&
+        r2_lost(g_app.config.r2_account, g_app.config.r2_bucket)) {
+        s.state = R2_SETUP_LOST;
+        str_set(s.text, "Sign in to Cloudflare again: Rekodr's key or bucket stopped working");
+    }
     return s;
 }
 
