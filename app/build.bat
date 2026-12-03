@@ -24,6 +24,8 @@ rem The service's signing key: REKODR_SERVICE_KEY, or the file ~\.secrets\rekodr
 if "%REKODR_SERVICE_KEY%"=="" if exist "%USERPROFILE%\.secrets\rekodr-service-key" set /p REKODR_SERVICE_KEY=<"%USERPROFILE%\.secrets\rekodr-service-key"
 if "%REKODR_SERVICE_KEY%"=="" (echo error: no service key: set REKODR_SERVICE_KEY or write ~\.secrets\rekodr-service-key& exit /b 1)
 set FLAGS=%FLAGS% /DREKODR_SERVICE_KEY=\"%REKODR_SERVICE_KEY%\"
+rem release.yml sets REKODR_RELEASE=1: only that build updates itself. Every other build is a dev build.
+if "%REKODR_RELEASE%"=="1" set FLAGS=%FLAGS% /DREKODR_RELEASE
 set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib d3d11.lib dxgi.lib dwmapi.lib dbghelp.lib imm32.lib mmdevapi.lib mfplat.lib mfuuid.lib windowscodecs.lib oleaut32.lib winhttp.lib bcrypt.lib shcore.lib
 
 rem ASCII only: no byte above 127 in the sources, and no non-ASCII text written as hex escapes in strings either

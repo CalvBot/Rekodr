@@ -68,6 +68,13 @@ static void imgui_debug_print(const char *fmt, ...);
 #include "base.h"
 #include "app.h"
 #include "version.h"
+// Only a release build (release.yml builds with REKODR_RELEASE) updates itself (update.cpp). A dev build never
+// checks, offers or installs one: the release would replace newer code with an older build.
+#ifdef REKODR_RELEASE
+static const bool UPDATE_RELEASE_BUILD = true;
+#else
+static const bool UPDATE_RELEASE_BUILD = false;
+#endif
 
 static void imgui_assert_failed(const char *expr, const char *file, int line)
 {
