@@ -234,7 +234,7 @@ static u32 http_get(const wchar_t *host, const wchar_t *path, const wchar_t *hea
                 }
                 if (f) fclose(f);
             }
-        } else {
+        } else if (answer != 404) { // "there's no such thing" is an answer: the caller says what it means
             DEV_LOG("gamedb: %ls%ls answered %u (error %d)", host, path, answer, (int)GetLastError());
         }
     }
@@ -2432,6 +2432,13 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
     char *old = there ? read_file(file.s, &ol) : 0;
     if (old && !j_get(old, ol, "v", etag, sizeof etag)) etag[0] = 0;
     u32 status = art_service_get(path, &body, &len, 0, true, etag);
+    // A key the service doesn't know has no pictures: kept as "{}" like any answer, so it isn't asked again until
+    // art_json_days have gone by
+    if (status == 404) {
+        free(body);
+        free(old);
+        return write_whole(file, "{}", 2);
+    }
     bool ok = status == 304 || (status == 200 && body && write_whole(file, body, len));
     if (status == 304) touch_file(file);
     else if (ok && art_emoji_differs(old, ol, body, len)) art_emoji_post(name);
