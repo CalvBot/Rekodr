@@ -911,7 +911,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     }
 
     u64 t_waited = GetTickCount64();
-    if (!buffer_read(w->cfg.buffer_dir, &w->buf)) {
+    if (!buffer_read_cached(w->cfg.buffer_dir, &w->buf)) {
         snprintf(out, out_cap, "out of memory reading the buffer");
         return SAVE_EV_FAILED;
     }

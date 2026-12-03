@@ -51,11 +51,9 @@ struct TlShared {
     CONDITION_VARIABLE index_wake, preview_wake, batch_wake;
     HANDLE             index_thread, preview_thread; // started on first use; main thread only
     bool               index_want;
-    bool               index_full; // the next read is a whole one: footage was deleted mid-run (erase.cpp)
     Path               buffer_dir;
     BufferIdx         *spare; // the block the worker fills next; 0 while it's filling it
     BufferIdx         *ready; // filled, not taken by the main thread yet
-    BufferIdx         *last;  // the worker's copy of what it read last, of last_dir; 0 until the first read
     bool               preview_want;
     TlPreviewReq       req;
     bool               result_ready, result_ok;
@@ -92,30 +90,22 @@ static BufferIdx *tl_alloc_idx()
 
 static DWORD WINAPI tl_index_thread(void *)
 {
-    static Path dir, last_dir;
+    static Path dir;
     for (;;) {
         AcquireSRWLockExclusive(&g_tl.lock);
         while (!g_tl.index_want || !g_tl.spare) SleepConditionVariableSRW(&g_tl.index_wake, &g_tl.lock, INFINITE, 0);
-        BufferIdx *b = g_tl.spare, *last = g_tl.last;
+        BufferIdx *b = g_tl.spare;
         g_tl.spare = 0;
         g_tl.index_want = false;
-        bool whole = g_tl.index_full;
-        g_tl.index_full = false;
         dir = g_tl.buffer_dir;
         ReleaseSRWLockExclusive(&g_tl.lock);
 
         u64 started = GetTickCount64();
-        bool same = last && !whole && !_wcsicmp(dir.s, last_dir.s), full = true;
-        buffer_read(dir, b, same ? last : 0, &full);
+        bool full = true;
+        buffer_read_cached(dir, b, &full);
         u64 ms = GetTickCount64() - started;
-        if (!last) last = tl_alloc_idx();
-        if (last) {
-            buffer_idx_copy(last, b);
-            last_dir = dir;
-        }
         AcquireSRWLockExclusive(&g_tl.lock);
         g_tl.ready = b;
-        g_tl.last = last;
         ReleaseSRWLockExclusive(&g_tl.lock);
         DEV_LOG("timeline: %s buffer read in %llu ms", full ? "full" : "partial", ms);
         Event e = {};
@@ -383,15 +373,15 @@ static void tl_release()
     tl_frames_drop();
     if (!tl.idx) return;
     AcquireSRWLockExclusive(&g_tl.lock);
-    BufferIdx *spare = g_tl.spare, *ready = g_tl.ready, *last = g_tl.last;
+    BufferIdx *spare = g_tl.spare, *ready = g_tl.ready;
     bool idle = spare || ready; // otherwise the worker is reading into the second block
     if (idle) {
-        g_tl.spare = g_tl.ready = g_tl.last = 0;
+        g_tl.spare = g_tl.ready = 0;
         g_tl.index_want = false;
     }
     ReleaseSRWLockExclusive(&g_tl.lock);
     if (!idle) return; // next tick
-    BufferIdx *all[] = {tl.idx, spare, ready, last};
+    BufferIdx *all[] = {tl.idx, spare, ready};
     for (BufferIdx *b : all)
         if (b) {
             buffer_idx_free(b);
@@ -883,6 +873,7 @@ static void timeline_tick()
 {
     Timeline &tl = g_app.timeline;
     tl_check_job();
+    buffer_cache_trim();
     // Play's files left over (from a crash, or a build cut short) are deleted at the start and whenever it opens,
     // so names aren't taken when save ids start again from 1. At the start, so are saves' work folders, once no
     // save is running.
@@ -2104,13 +2095,11 @@ static void tl_peak_sums_take(const BufferIdx &b)
     g_tl_sum_count = b.stream_count;
 }
 
-// Footage was deleted (erase.cpp): the next read is a whole one, and the frames and waveforms are read again.
+// Footage was deleted (erase.cpp, which makes the next buffer read a whole one): the frames and waveforms are read
+// again.
 static void timeline_on_erase(const Event &e)
 {
     Timeline &tl = g_app.timeline;
-    AcquireSRWLockExclusive(&g_tl.lock);
-    g_tl.index_full = true;
-    ReleaseSRWLockExclusive(&g_tl.lock);
     g_tl_peak_io.gen++;
     tl_frames_drop();
     for (TlPeaks &q : g_tl_peaks) {

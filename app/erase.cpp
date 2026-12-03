@@ -189,6 +189,7 @@ static DWORD WINAPI erase_thread(void *)
                 bool open = false, live = now_us() < j.to_us + ERASE_LIVE_US;
                 bool changed = erase_pass(j, b, done, &done_n, &videos, &open);
                 if (changed) {
+                    buffer_read_forget(); // mid-run deletes and rewritten sound aren't seen by a read since the last
                     Event e = {};
                     e.kind = EV_ERASE;
                     event_post(e);
