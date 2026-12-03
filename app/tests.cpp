@@ -9407,12 +9407,15 @@ static void test_buffer_move()
     T(bm_size_of(bm_in(from, L"video\\run1\\v_00001.mkv").s) == 70000);
     T(!InterlockedCompareExchange(&g_buffer_hold, 0, 0));
 
-    // Moved: copies checked, recording held until the switch
+    // Moved: copies checked, recording held until the switch. A copy cut off by closing (full size, as CopyFileEx
+    // makes it) is copied again.
+    put(bm_in(to, L"video\\run1\\v_00001.mkv.part"), 70000);
     g_bm = {};
     g_bm.from = from;
     g_bm.to = to;
     bm_copy_thread(&g_bm);
     T(g_bm.result == BM_RES_OK);
+    T(bm_size_of(bm_in(to, L"video\\run1\\v_00001.mkv.part").s) == -1);
     T(g_bm.total == 70000 + 5000 + 40 + 3000 + 20 + 12 && g_bm.done == g_bm.total);
     T(InterlockedCompareExchange(&g_buffer_hold, 0, 0) == (LONG)g_bm.hold);
     T(bm_size_of(bm_in(to, L"video\\run1\\v_00001.mkv").s) == 70000);
@@ -9422,8 +9425,10 @@ static void test_buffer_move()
     bm_hold_end();
     T(!InterlockedCompareExchange(&g_buffer_hold, 0, 0));
 
-    // The old copy goes, except a file whose copy doesn't match and what isn't the buffer's
+    // The old copy goes, except a file whose copy doesn't match and what isn't the buffer's. A log that gained lines
+    // in the new folder goes too.
     put(bm_in(to, L"video\\run1\\v_00002.mkv"), 4999);
+    put(bm_in(to, L"activity.tsv"), 30);
     g_bm.result = BM_RES_NONE;
     bm_delete_thread(&g_bm);
     T(g_bm.result == BM_RES_OK);
@@ -9431,6 +9436,7 @@ static void test_buffer_move()
     T(bm_size_of(bm_in(from, L"video\\run1\\v_00002.mkv").s) == 5000);
     T(GetFileAttributesW(path_join(from, L"audio").s) == INVALID_FILE_ATTRIBUTES);
     T(bm_size_of(bm_in(from, L"notes.txt").s) == 5);
+    T(bm_size_of(bm_in(from, L"activity.tsv").s) == -1);
 
     // Deleting an old buffer left by Start empty removes every file of it
     g_bm = {};
