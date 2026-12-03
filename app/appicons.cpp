@@ -65,7 +65,8 @@ static void reveal_file(const Path &path)
 
 // ---------------------------------------------------------------------------------------------------------------
 // App icons: the exe's own icon, found where "Open file location" finds the exe (a running copy, or lifelog's
-// record). One is looked up per frame; an app with none found gets a letter tile until Options is entered again.
+// record). They are looked up on the icon worker; an app with none found gets a letter tile until Options is
+// entered again.
 
 struct AppIcon {
     char exe[64]; // or a game's name
@@ -74,10 +75,12 @@ struct AppIcon {
     bool waiting; // its art is being fetched: tried again when it arrives
     i32  w, h;    // a cover's size, to crop it to where it is drawn
     ID3D11ShaderResourceView *blur; // a cover, blurred: for behind text
+    volatile LONG job; // ICON_JOB_*: with the icon worker, or its pixels waiting for the main thread
+    u32 *px;           // what the icon worker made (HeapAlloc'd), pw x ph; 0 when it found none
+    i32  pw, ph;
 };
 static AppIcon g_app_icons[192];
 static i32 g_app_icon_count;
-static i32 g_app_icon_frame; // the frame that last looked one up
 
 // A program's icon, APP_ICON_PX square, as straight-alpha BGRA (HeapAlloc'd). Null if it has none.
 static const i32 APP_ICON_PX = 48;
@@ -123,28 +126,6 @@ static ID3D11ShaderResourceView *app_icon_load(const Path &path)
     ID3D11ShaderResourceView *srv = gpu_texture(px, APP_ICON_PX, APP_ICON_PX);
     HeapFree(GetProcessHeap(), 0, px);
     return srv;
-}
-
-static ID3D11ShaderResourceView *app_icon(const char *exe)
-{
-    AppIcon *slot = 0;
-    for (i32 i = 0; i < g_app_icon_count; i++)
-        if (str_eq(g_app_icons[i].exe, exe)) { slot = &g_app_icons[i]; break; }
-    if (!slot) {
-        if (g_app_icon_count >= COUNT(g_app_icons)) return 0;
-        slot = &g_app_icons[g_app_icon_count++];
-        *slot = {};
-        str_set(slot->exe, exe);
-    }
-    if (slot->srv || slot->tried) return slot->srv;
-    i32 frame = ImGui::GetFrameCount();
-    if (frame == g_app_icon_frame) { ui_wake(); return 0; } // one per frame: the next frame does the next
-    g_app_icon_frame = frame;
-    slot->tried = true;
-    Path p = {};
-    if (app_find_path(exe, &p)) slot->srv = app_icon_load(p);
-    ui_wake();
-    return slot->srv;
 }
 
 // A game known only by its name ("Rust", from a clip): the icon of the installed program with that name, from
@@ -201,7 +182,7 @@ static bool installed_icon_path(const char *game, Path *out)
     return out->s[0] != 0;
 }
 
-// A picture file (PNG or JPEG) as a texture. Main thread.
+// A picture file (PNG or JPEG) as BGRA pixels. Any thread, each with its own `wic`.
 static u32 *wic_load(IWICImagingFactory *wic, const wchar_t *path, i32 *w, i32 *h); // library.cpp
 
 // A picture blurred, as a texture: it is shrunk to 160 across, or 128 down (each pixel the average of the ones it covers) and
@@ -247,13 +228,11 @@ static ID3D11ShaderResourceView *blurred_texture(const u32 *pixels, i32 w, i32 h
     return gpu_texture(shrunk, bw, bh);
 }
 
-// `max_side` halves the picture (each pixel the average of four) until it is no bigger than that: an icon drawn
-// much smaller than it is stored would otherwise shimmer, since these textures have no smaller copies of themselves.
-static ID3D11ShaderResourceView *image_file_texture(const Path &file, i32 *out_w = 0, i32 *out_h = 0,
-                                                    ID3D11ShaderResourceView **blur = 0, i32 max_side = 0)
+// A picture file's pixels (HeapAlloc'd), w x h. `max_side` halves the picture (each pixel the average of four) until
+// it is no bigger than that: an icon drawn much smaller than it is stored would otherwise shimmer, since these
+// textures have no smaller copies of themselves. Any thread, each with its own `wic`.
+static u32 *image_file_pixels(IWICImagingFactory *wic, const Path &file, i32 max_side, i32 *out_w, i32 *out_h)
 {
-    static IWICImagingFactory *wic;
-    if (!wic && FAILED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return 0;
     i32 w = 0, h = 0;
     u32 *pixels = wic_load(wic, file.s, &w, &h);
     if (!pixels) return 0;
@@ -269,6 +248,19 @@ static ID3D11ShaderResourceView *image_file_texture(const Path &file, i32 *out_w
         w = hw;
         h = hh;
     }
+    *out_w = w;
+    *out_h = h;
+    return pixels;
+}
+
+static ID3D11ShaderResourceView *image_file_texture(const Path &file, i32 *out_w = 0, i32 *out_h = 0,
+                                                    ID3D11ShaderResourceView **blur = 0)
+{
+    static IWICImagingFactory *wic;
+    if (!wic && FAILED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return 0;
+    i32 w = 0, h = 0;
+    u32 *pixels = image_file_pixels(wic, file, 0, &w, &h);
+    if (!pixels) return 0;
     ID3D11ShaderResourceView *srv = gpu_texture(pixels, w, h);
     if (blur) *blur = blurred_texture(pixels, w, h);
     HeapFree(GetProcessHeap(), 0, pixels);
@@ -277,13 +269,121 @@ static ID3D11ShaderResourceView *image_file_texture(const Path &file, i32 *out_w
     return srv;
 }
 
-static i32 g_icon_lookups; // this frame's; one a frame, so a screen full of new icons doesn't stall it
-static bool icon_lookup_ok()
+// The icon worker: finding an exe takes a process snapshot, and an icon or a picture is read from disk, any of which
+// a busy PC can stall for seconds. The main thread asks (icon_ask), the worker leaves the pixels in the slot, and the
+// main thread makes the texture the next time the slot is drawn (icon_take). Slots never move or go away.
+enum { GAMEDB_ART_TEXTURE = 4 }; // gamedb_on_event: a game's art texture, or an icon's pixels, has been made
+enum IconJobKind : u8 {
+    ICON_JOB_APP = 1, // key: an exe
+    ICON_JOB_GAME,    // key: a game's name; exes: the apps Rekodr knows by it, else Windows' installed programs
+    ICON_JOB_FILE,    // file, halved down to max_side
+    ICON_JOB_DONE,    // AppIcon::job: the pixels are waiting
+};
+struct IconJob {
+    AppIcon    *slot;
+    IconJobKind kind;
+    char        key[128];
+    char        exes[8][64];
+    i32         exe_count;
+    Path        file;
+    i32         max_side;
+};
+static struct {
+    SRWLOCK            lock;
+    CONDITION_VARIABLE wake;
+    HANDLE             thread;
+    IconJob            jobs[256];
+    i32                count;
+} g_icon_jobs;
+
+static DWORD WINAPI icon_worker(void *)
 {
-    i32 frame = ImGui::GetFrameCount();
-    if (frame == g_app_icon_frame) { ui_wake(); return false; }
-    g_app_icon_frame = frame;
-    return true;
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    IWICImagingFactory *wic = 0;
+    CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+    static IconJob j;
+    for (;;) {
+        AcquireSRWLockExclusive(&g_icon_jobs.lock);
+        while (!g_icon_jobs.count) SleepConditionVariableSRW(&g_icon_jobs.wake, &g_icon_jobs.lock, INFINITE, 0);
+        j = g_icon_jobs.jobs[0];
+        memmove(&g_icon_jobs.jobs[0], &g_icon_jobs.jobs[1], --g_icon_jobs.count * sizeof j);
+        ReleaseSRWLockExclusive(&g_icon_jobs.lock);
+        u32 *px = 0;
+        i32 w = APP_ICON_PX, h = APP_ICON_PX;
+        Path p = {};
+        if (j.kind == ICON_JOB_APP) {
+            if (app_find_path(j.key, &p)) px = app_icon_pixels(p);
+        } else if (j.kind == ICON_JOB_GAME) {
+            for (i32 i = 0; i < j.exe_count && !p.s[0]; i++)
+                if (!app_find_path(j.exes[i], &p)) p.s[0] = 0;
+            if (p.s[0] || installed_icon_path(j.key, &p)) px = app_icon_pixels(p);
+        } else if (wic) {
+            px = image_file_pixels(wic, j.file, j.max_side, &w, &h);
+        }
+        j.slot->px = px;
+        j.slot->pw = w;
+        j.slot->ph = h;
+        InterlockedExchange(&j.slot->job, ICON_JOB_DONE);
+        Event e = {};
+        e.kind = EV_GAMEDB;
+        e.a = GAMEDB_ART_TEXTURE;
+        event_post(e);
+    }
+}
+
+// False when the worker has too much to do already: the slot asks again when next drawn.
+static bool icon_ask(const IconJob &j)
+{
+    if (!g_icon_jobs.thread) {
+        InitializeSRWLock(&g_icon_jobs.lock);
+        InitializeConditionVariable(&g_icon_jobs.wake);
+        g_icon_jobs.thread = thread_start(icon_worker, 0);
+        if (!g_icon_jobs.thread) return false;
+    }
+    bool asked = false;
+    AcquireSRWLockExclusive(&g_icon_jobs.lock);
+    if (g_icon_jobs.count < COUNT(g_icon_jobs.jobs)) {
+        g_icon_jobs.jobs[g_icon_jobs.count++] = j;
+        InterlockedExchange(&j.slot->job, j.kind);
+        WakeConditionVariable(&g_icon_jobs.wake);
+        asked = true;
+    }
+    ReleaseSRWLockExclusive(&g_icon_jobs.lock);
+    if (!asked) ui_wake(2);
+    return asked;
+}
+
+// The slot's texture from what the worker made. True while the worker still has it.
+static bool icon_take(AppIcon *slot)
+{
+    if (slot->job != ICON_JOB_DONE) return slot->job != 0;
+    if (slot->px) {
+        slot->srv = gpu_texture(slot->px, slot->pw, slot->ph);
+        HeapFree(GetProcessHeap(), 0, slot->px);
+        slot->px = 0;
+    }
+    InterlockedExchange(&slot->job, 0);
+    return false;
+}
+
+static ID3D11ShaderResourceView *app_icon(const char *exe)
+{
+    AppIcon *slot = 0;
+    for (i32 i = 0; i < g_app_icon_count; i++)
+        if (str_eq(g_app_icons[i].exe, exe)) { slot = &g_app_icons[i]; break; }
+    if (!slot) {
+        if (g_app_icon_count >= COUNT(g_app_icons)) return 0;
+        slot = &g_app_icons[g_app_icon_count++];
+        *slot = {};
+        str_set(slot->exe, exe);
+    }
+    if (icon_take(slot) || slot->srv || slot->tried) return slot->srv;
+    IconJob j = {};
+    j.slot = slot;
+    j.kind = ICON_JOB_APP;
+    str_set(j.key, exe);
+    slot->tried = icon_ask(j);
+    return slot->srv;
 }
 
 static AppIcon *icon_slot(AppIcon *slots, i32 *count, i32 cap, const char *key)
@@ -304,8 +404,9 @@ static i32 g_db_icon_count;
 // GAME_DESKTOP and GAME_NOT_OURS aren't games, so no lookup gives them an icon
 static bool game_is_none(const char *name) { return !strcmp(name, GAME_DESKTOP) || !strcmp(name, GAME_NOT_OURS); }
 
-// With `ask` false only an icon already loaded is given: nothing is fetched or asked for.
-static ID3D11ShaderResourceView *game_db_icon(const char *name, bool ask = true)
+// With `ask` false only an icon already loaded is given: nothing is fetched or asked for. *coming is set while the
+// icon worker is reading its file.
+static ID3D11ShaderResourceView *game_db_icon(const char *name, bool ask = true, bool *coming = 0)
 {
     if (game_is_none(name) || game_is_custom(name)) return 0;
     if (!ask) {
@@ -315,16 +416,22 @@ static ID3D11ShaderResourceView *game_db_icon(const char *name, bool ask = true)
     }
     AppIcon *slot = icon_slot(g_db_icons, &g_db_icon_count, COUNT(g_db_icons), name);
     if (!slot) return 0;
+    if (icon_take(slot)) {
+        if (coming) *coming = true;
+        return 0;
+    }
     if (slot->srv || slot->tried) return slot->srv;
-    if (!icon_lookup_ok()) return 0;
     slot->tried = true;
     slot->waiting = false;
     GameInfo g;
-    Path p = {};
-    if (!gamedb_for_art(name, &g)) return 0;
-    if (gamedb_art(g, ART_ICON, &p, &slot->waiting)) slot->srv = image_file_texture(p, 0, 0, 0, 64);
-    ui_wake();
-    return slot->srv;
+    IconJob j = {};
+    if (!gamedb_for_art(name, &g) || !gamedb_art(g, ART_ICON, &j.file, &slot->waiting)) return 0;
+    j.slot = slot;
+    j.kind = ICON_JOB_FILE;
+    j.max_side = 64;
+    slot->tried = icon_ask(j);
+    if (coming) *coming = slot->tried;
+    return 0;
 }
 
 // A game's cover from the games database, by the game's name, its size, and a blurred copy of it. Null if it has
@@ -337,7 +444,7 @@ static ID3D11ShaderResourceView *game_db_cover(const char *name, i32 *w, i32 *h,
     if (game_is_custom(name)) return 0;
     AppIcon *slot = icon_slot(g_db_covers, &g_db_cover_count, COUNT(g_db_covers), name);
     if (!slot) return 0;
-    if (!slot->srv && !slot->tried && icon_lookup_ok()) {
+    if (!slot->srv && !slot->tried) {
         slot->tried = true;
         slot->waiting = false;
         GameInfo g;
@@ -599,8 +706,6 @@ static bool art_grey_cached(IWICImagingFactory *wic, const Path &art, const Path
     return true;
 }
 
-enum { GAMEDB_ART_TEXTURE = 4 }; // gamedb_on_event: a game's art texture has been made
-
 static DWORD WINAPI art_worker(void *)
 {
     gamedb_dirs_make();
@@ -774,21 +879,23 @@ static i32 g_game_icon_count;
 static ID3D11ShaderResourceView *game_icon(const char *name)
 {
     if (game_is_none(name) || game_is_custom(name)) return 0;
-    if (ID3D11ShaderResourceView *art = game_db_icon(name)) return art;
+    bool coming = false;
+    if (ID3D11ShaderResourceView *art = game_db_icon(name, true, &coming)) return art;
+    if (coming) return 0; // the database's icon is being read: no other one shows meanwhile
     AppIcon *slot = icon_slot(g_game_icons, &g_game_icon_count, COUNT(g_game_icons), name);
     if (!slot) return 0;
-    if (slot->srv || slot->tried) return slot->srv;
-    if (!icon_lookup_ok()) return 0;
-    slot->tried = true;
+    if (icon_take(slot) || slot->srv || slot->tried) return slot->srv;
     const Config &c = g_app.config;
-    Path p = {};
-    for (i32 i = 0; i < c.app_count && !p.s[0]; i++) {
+    IconJob j = {};
+    j.slot = slot;
+    j.kind = ICON_JOB_GAME;
+    str_set(j.key, name);
+    for (i32 i = 0; i < c.app_count && j.exe_count < COUNT(j.exes); i++) {
         char shown[128];
         audio_display_name(c, c.apps[i].exe.s, shown, sizeof shown);
-        if (!_stricmp(shown, name) && !app_find_path(c.apps[i].exe.s, &p)) p.s[0] = 0;
+        if (!_stricmp(shown, name)) str_set(j.exes[j.exe_count++], c.apps[i].exe.s);
     }
-    if (p.s[0] || installed_icon_path(name, &p)) slot->srv = app_icon_load(p);
-    ui_wake();
+    slot->tried = icon_ask(j);
     return slot->srv;
 }
 

@@ -94,10 +94,13 @@ static void diag_log_stack(HANDLE thread, CONTEXT ctx, bool from_snapshot)
         sym->SizeOfStruct = sizeof(SYMBOL_INFO);
         sym->MaxNameLen = 255;
         DWORD64 off = 0;
+        IMAGEHLP_MODULE64 mod = {sizeof mod};
+        bool have_mod = SymGetModuleInfo64(proc, pc, &mod) != 0;
+        const char *mod_name = have_mod ? mod.ModuleName : "?";
+        // Without symbols, the offset in the module: the build's .pdb names it later
         char func[320] = "?";
         if (SymFromAddr(proc, pc, &off, sym)) snprintf(func, sizeof func, "%s+0x%llx", sym->Name, off);
-        IMAGEHLP_MODULE64 mod = {sizeof mod};
-        const char *mod_name = SymGetModuleInfo64(proc, pc, &mod) ? mod.ModuleName : "?";
+        else if (have_mod) snprintf(func, sizeof func, "+0x%llx", pc - mod.BaseOfImage);
         IMAGEHLP_LINE64 line = {sizeof line};
         DWORD disp = 0;
         if (SymGetLineFromAddr64(proc, pc, &disp, &line) && line.FileName) {
