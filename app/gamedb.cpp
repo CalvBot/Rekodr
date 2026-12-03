@@ -951,6 +951,117 @@ static bool process_cwd(const char *exe, char *out, i32 cap)
     return out[0] != 0;
 }
 
+// A running program's facts (process_facts, and process_cwd for a java) for gamedb_name_app on the main thread.
+// Reading them takes process snapshots, a walk of every window and the process's own memory, which a busy PC can
+// stall for seconds, so they are read on their own thread and kept PROC_FACTS_MS. Once a read lands, GAMEDB_RESOLVED
+// names the apps again.
+static const u64 PROC_FACTS_MS = 10000;
+struct ProcFacts {
+    char  exe[64];
+    u64   tick; // when read, 0 = not since it was asked for or dropped
+    u32   gen;  // bumped by proc_facts_drop: a read started before it doesn't land
+    bool  asked;
+    bool  running;
+    DWORD pid;
+    char  cmd[32768], title[256], image[MAX_PATH * 2], parent[MAX_PATH], cwd[MAX_PATH * 2];
+};
+static struct {
+    SRWLOCK            lock;
+    CONDITION_VARIABLE wake;
+    HANDLE             thread;
+    ProcFacts          slots[8];
+} g_pf;
+
+static DWORD WINAPI proc_facts_thread(void *)
+{
+    static ProcFacts got;
+    for (;;) {
+        AcquireSRWLockExclusive(&g_pf.lock);
+        i32 at = -1;
+        for (;;) {
+            for (i32 i = 0; i < COUNT(g_pf.slots) && at < 0; i++)
+                if (g_pf.slots[i].asked) at = i;
+            if (at >= 0) break;
+            SleepConditionVariableSRW(&g_pf.wake, &g_pf.lock, INFINITE, 0);
+        }
+        got = {};
+        str_set(got.exe, g_pf.slots[at].exe);
+        got.gen = g_pf.slots[at].gen;
+        g_pf.slots[at].asked = false;
+        ReleaseSRWLockExclusive(&g_pf.lock);
+        got.running = process_facts(got.exe, got.cmd, sizeof got.cmd, got.title, sizeof got.title, got.image,
+                                    sizeof got.image, got.parent, sizeof got.parent);
+        if (got.running) {
+            got.pid = process_find(got.exe);
+            if (is_java_exe(got.exe)) process_cwd(got.exe, got.cwd, sizeof got.cwd);
+        }
+        got.tick = GetTickCount64();
+        bool landed = false;
+        AcquireSRWLockExclusive(&g_pf.lock);
+        ProcFacts &slot = g_pf.slots[at];
+        if (!strcmp(slot.exe, got.exe) && slot.gen == got.gen) {
+            got.asked = slot.asked;
+            slot = got;
+            landed = true;
+        }
+        ReleaseSRWLockExclusive(&g_pf.lock);
+        if (landed) {
+            Event e = {};
+            e.kind = EV_GAMEDB;
+            e.a = GAMEDB_RESOLVED;
+            event_post(e);
+        }
+    }
+}
+
+// exe's facts as last read, into *out: 1 running, 0 not running, -1 not read lately (asked for now). Main thread.
+static i32 proc_facts(const char *exe, ProcFacts *out)
+{
+    if (!g_pf.thread) {
+        InitializeSRWLock(&g_pf.lock);
+        InitializeConditionVariable(&g_pf.wake);
+        g_pf.thread = thread_start(proc_facts_thread, 0);
+        if (!g_pf.thread) return -1;
+    }
+    u64 now = GetTickCount64();
+    i32 r = -1;
+    AcquireSRWLockExclusive(&g_pf.lock);
+    ProcFacts *slot = 0, *spare = 0;
+    for (ProcFacts &f : g_pf.slots) {
+        if (!strcmp(f.exe, exe)) slot = &f;
+        else if (!f.asked && (!spare || f.tick < spare->tick)) spare = &f;
+    }
+    if (!slot && spare) {
+        u32 gen = spare->gen + 1;
+        *spare = {};
+        str_set(spare->exe, exe);
+        spare->gen = gen;
+        slot = spare;
+    }
+    if (slot && slot->tick && now - slot->tick < PROC_FACTS_MS) {
+        *out = *slot;
+        r = out->running ? 1 : 0;
+    } else if (slot && !slot->asked) {
+        slot->asked = true;
+        WakeConditionVariable(&g_pf.wake);
+    }
+    ReleaseSRWLockExclusive(&g_pf.lock);
+    return r;
+}
+
+// exe runs in a new process: what was read about the last one is gone. Main thread.
+static void proc_facts_drop(const char *exe)
+{
+    if (!g_pf.thread) return;
+    AcquireSRWLockExclusive(&g_pf.lock);
+    for (ProcFacts &f : g_pf.slots)
+        if (!strcmp(f.exe, exe)) {
+            f.tick = 0;
+            f.gen++;
+        }
+    ReleaseSRWLockExclusive(&g_pf.lock);
+}
+
 // Games other than Minecraft that run as java.exe or javaw.exe. Which one a running java is goes by where it runs
 // from (the Java each ships in its own folder: java_vm/ from Steam, runtime/ from a game's own installer), then by
 // the program that started it, then by its command line; each test is tried on every game before the next. Lists
@@ -1174,13 +1285,12 @@ static bool ask_arg_ok(const char *s)
 // What a lookup sends about an app: its clues (exe_clues), with its File description, a running Minecraft's
 // (mc_clues, from `cmdline` and the folder it runs in) and, with `args_has`, which of the strings the service asked about its command line
 // holds. False if it isn't to be asked about.
-static bool lookup_body(const AppInfo &a, bool game, const char *cmdline, const char *args_has, char *out, i32 cap)
+static bool lookup_body(const AppInfo &a, bool game, const char *cmdline, const char *cwd, const char *args_has,
+                        char *out, i32 cap)
 {
     static char more[16384], mc[12288];
-    char cwd[MAX_PATH * 2] = "";
     i32 n = 0;
     more[0] = 0;
-    if (cmdline[0] && is_java_exe(a.exe.s)) process_cwd(a.exe.s, cwd, sizeof cwd);
     if (cmdline[0] && mc_clues(cmdline, cwd, mc, sizeof mc)) {
         size_t l = strlen(mc); // {"mc":{...}} -> ,"mc":{...}
         if (l > 2 && mc[0] == '{') n += snprintf(more + n, sizeof more - n, ",%.*s", (int)(l - 2), mc + 1);
@@ -1387,14 +1497,23 @@ static bool gamedb_name_app(AppInfo *a)
     bool live = keep_on();
     GameInfo g;
     bool shared = false, known = gamedb_by_exe(a->exe.s, a->path, "", "", &g, &shared), facts = false;
-    static char cmd[32768];
-    char title[256];
-    cmd[0] = title[0] = 0;
+    static ProcFacts pf;
+    const char *cmd = "", *title = "", *cwd = "";
+    bool read = false;
+    // Its process's facts (proc_facts): false while they are being read, and then the app waits for them
+    auto get_facts = [&]() -> bool {
+        if (read) return true;
+        i32 r = proc_facts(a->exe.s, &pf);
+        if (r < 0) return false;
+        read = true;
+        facts = r > 0;
+        if (facts) cmd = pf.cmd, title = pf.title, cwd = pf.cwd;
+        return true;
+    };
     bool java = false, mc_run = false;
     if (live && !known && is_java_exe(a->exe.s)) {
-        char image[MAX_PATH * 2], parent[MAX_PATH];
-        facts = process_facts(a->exe.s, cmd, sizeof cmd, title, sizeof title, image, sizeof image, parent, sizeof parent);
-        const JavaGame *j = facts ? java_game(image, parent, cmd) : 0;
+        if (!get_facts()) return false;
+        const JavaGame *j = facts ? java_game(pf.image, pf.parent, cmd) : 0;
         if (j) {
             if (!gamedb_by_name(j->name, &g)) {
                 g = {};
@@ -1406,13 +1525,11 @@ static bool gamedb_name_app(AppInfo *a)
             known = java = true;
         } else if (facts) {
             static char mc[12288];
-            char cwd[MAX_PATH * 2] = "";
-            process_cwd(a->exe.s, cwd, sizeof cwd);
             mc_run = mc_clues(cmd, cwd, mc, sizeof mc);
         }
     }
     if (live && !known && shared) {
-        if (!facts) facts = process_facts(a->exe.s, cmd, sizeof cmd, title, sizeof title);
+        if (!get_facts()) return false;
         if (facts) {
             // Never the command line itself: launchers put sign-in tokens and the player's paths on it.
             DEV_LOG("gamedb: %s is shared; its window is \"%s\"", a->exe.s, title);
@@ -1426,17 +1543,17 @@ static bool gamedb_name_app(AppInfo *a)
         LookAnswer ans = {};
         bool game = cat == CAT_GAME || known || shared;
         i32 state = -1;
-        if (lookup_body(*a, game, cmd, "", body, sizeof body)) {
+        if (lookup_body(*a, game, cmd, cwd, "", body, sizeof body)) {
             // The service's public files first; a lookup, with every clue, for the rest
             StaticKind k = static_lookup(a->exe.s, &ans);
             state = k == STATIC_WAIT ? 0 : k == STATIC_ANSWER ? 1 : gamedb_lookup(body, &ans);
         }
         if (state == 1 && !ans.failed && !ans.name[0] && ans.ask_args[0]) { // a shared exe: which one is it?
-            if (!facts) facts = process_facts(a->exe.s, cmd, sizeof cmd, title, sizeof title);
+            if (!get_facts()) return false;
             args_has_json(ans.ask_args, cmd, has, sizeof has);
-            state = facts && lookup_body(*a, game, cmd, has, body, sizeof body) ? gamedb_lookup(body, &ans) : -1;
+            state = facts && lookup_body(*a, game, cmd, cwd, has, body, sizeof body) ? gamedb_lookup(body, &ans) : -1;
         }
-        if (state >= 0) last_look_put(a->exe.s, body, facts ? process_find(a->exe.s) : 0);
+        if (state >= 0) last_look_put(a->exe.s, body, facts ? pf.pid : 0);
         // Being asked. A shared exe already named waits for the answer too: its window coming up can match a game
         // here ("Minecraft") that the service names more closely (its modpack), and that isn't another game.
         if (state == 0 && (!known || (shared && a->desc.s[0]))) return false;
@@ -1507,6 +1624,7 @@ static bool gamedb_name_app(AppInfo *a)
 // (gamedb_untold_put), as this one may be another game. It has no session until gamedb_name_app names it again.
 static void gamedb_new_run(AppInfo *a)
 {
+    proc_facts_drop(a->exe.s);
     GameInfo g;
     bool shared = false;
     gamedb_by_exe(a->exe.s, a->path, "", "", &g, &shared);

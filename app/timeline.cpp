@@ -17,6 +17,7 @@
 enum TimelineEventKind : i64 {
     TL_EV_INDEX,   // b = how long the read took, ms
     TL_EV_PREVIEW, // a frame (or a failure) is waiting in g_tl
+    TL_EV_PEAKS,   // peaks.bin reads are waiting in g_tl_peak_io
 };
 
 enum { TL_ERASE_NONE, TL_ERASE_RUNNING, TL_ERASE_DONE, TL_ERASE_FAILED }; // Timeline::erase_step
@@ -568,10 +569,13 @@ static i64 tl_want_frame(i64 t, bool exact)
 // ---------------------------------------------------------------------------------------------------------------
 // Main thread: events, the tick, saving
 
+static void tl_peaks_take();
+
 static void timeline_on_event(const Event &e)
 {
     if (e.a == TL_EV_INDEX) tl_take_index(e.b);
     else if (e.a == TL_EV_PREVIEW) tl_take_preview();
+    else if (e.a == TL_EV_PEAKS) tl_peaks_take();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1787,7 +1791,7 @@ struct TlPeaks {
     char dir[128];
     u8  *v;
     i32  count, cap;
-    u64  read_tick;  // GetTickCount64 when the file was last read
+    u64  read_tick;  // GetTickCount64 when the file was last asked for, 0 = not yet
     u32  used;       // the frame it was last drawn in
 };
 static TlPeaks g_tl_peaks[TL_PEAKS_MAX];
@@ -1798,33 +1802,124 @@ struct TlPeakSum {
     u8  *c1, *c2;   // the loudest of each TL_PEAK_COARSE peaks, of each TL_PEAK_COARSE2
     i32  count;     // peaks summed up
     i32  cap;       // room for, in peaks
-    u64  read_tick; // 0 = not read yet
+    u64  read_tick; // when last asked for, 0 = not yet
 };
 static TlPeakSum *g_tl_sums; // one per stream of the index drawn (tl.idx), in its order
 static i32 g_tl_sum_count;
 static i32 g_tl_sum_reads;   // first reads this frame: a wide view of a long buffer reads its streams over a few frames
 
-// Calls take(bytes, n, at) with what peaks.bin holds past its first `from` peaks. False when it can't be read.
-template <typename F> static bool tl_peaks_read(const char *dir, i32 from, F take)
+// What peaks.bin in bufferudio\<dir> holds past its first `from` peaks (malloc'd, *n bytes), 0 when there is
+// nothing more or it can't be read.
+static u8 *tl_peaks_read(const Path &buffer, const char *dir, i32 from, i32 *n)
 {
+    *n = 0;
     wchar_t wdir[128];
     utf8_to_wide(dir, wdir, COUNT(wdir));
-    Path path = path_join(path_join(path_join(g_tl.buffer_dir, L"audio"), wdir), L"peaks.bin");
+    Path path = path_join(path_join(path_join(buffer, L"audio"), wdir), L"peaks.bin");
     HANDLE h = CreateFileW(path.s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (h == INVALID_HANDLE_VALUE) return 0;
     LARGE_INTEGER size;
-    bool ok = GetFileSizeEx(h, &size) && size.QuadPart < (1 << 24);
-    if (ok && size.QuadPart > from) {
-        i32 n = (i32)size.QuadPart - from;
-        u8 *buf = (u8 *)malloc(n);
+    u8 *buf = 0;
+    if (GetFileSizeEx(h, &size) && size.QuadPart < (1 << 24) && size.QuadPart > from) {
+        i32 want = (i32)size.QuadPart - from;
+        buf = (u8 *)malloc(want);
         LARGE_INTEGER at;
         at.QuadPart = from;
         DWORD got = 0;
-        if (buf && SetFilePointerEx(h, at, 0, FILE_BEGIN) && ReadFile(h, buf, n, &got, 0)) take(buf, (i32)got, from);
-        free(buf);
+        if (buf && SetFilePointerEx(h, at, 0, FILE_BEGIN) && ReadFile(h, buf, want, &got, 0) && got) *n = (i32)got;
+        else free(buf), buf = 0;
     }
     CloseHandle(h);
-    return ok;
+    return buf;
+}
+
+// peaks.bin files are read on their own thread: a save or the recording can keep the disk so busy that opening a
+// file takes seconds. The waveform's caches ask (tl_peaks_ask) and take what came back (tl_peaks_take, on
+// TL_EV_PEAKS); a read lands only if its cache still holds `from` peaks, and none asked before footage was deleted.
+struct TlPeakAsk {
+    Path buffer;
+    char dir[128];
+    i32  from;
+    bool sum;  // for g_tl_sums, else g_tl_peaks
+    u32  gen;  // g_tl_peak_io.gen when asked
+    bool used; // the slot holds an ask
+    bool busy; // being read
+    bool done;
+    u8  *bytes; // what came back (malloc'd), 0 for nothing
+    i32  n;
+};
+static struct {
+    SRWLOCK            lock;
+    CONDITION_VARIABLE wake;
+    HANDLE             thread;
+    TlPeakAsk          asks[128]; // slots, which never move while a read is busy
+    u32                gen; // main thread: bumped when footage is deleted
+} g_tl_peak_io;
+
+static DWORD WINAPI tl_peaks_thread(void *)
+{
+    for (;;) {
+        AcquireSRWLockExclusive(&g_tl_peak_io.lock);
+        TlPeakAsk *a = 0;
+        for (;;) {
+            for (TlPeakAsk &q : g_tl_peak_io.asks)
+                if (q.used && !q.busy && !q.done) { a = &q; break; }
+            if (a) break;
+            SleepConditionVariableSRW(&g_tl_peak_io.wake, &g_tl_peak_io.lock, INFINITE, 0);
+        }
+        a->busy = true;
+        static Path buffer;
+        char dir[128];
+        buffer = a->buffer;
+        str_set(dir, a->dir);
+        i32 from = a->from;
+        ReleaseSRWLockExclusive(&g_tl_peak_io.lock);
+        i32 n = 0;
+        u8 *bytes = tl_peaks_read(buffer, dir, from, &n);
+        AcquireSRWLockExclusive(&g_tl_peak_io.lock);
+        a->bytes = bytes;
+        a->n = n;
+        a->busy = false;
+        a->done = true;
+        ReleaseSRWLockExclusive(&g_tl_peak_io.lock);
+        Event e = {};
+        e.kind = EV_TIMELINE;
+        e.a = TL_EV_PEAKS;
+        event_post(e);
+    }
+}
+
+// Asks for what `dir`'s peaks.bin has past `from`, unless that file is being asked for already. False when there is
+// no room to ask now.
+static bool tl_peaks_ask(const char *dir, i32 from, bool sum)
+{
+    if (!g_tl_peak_io.thread) {
+        InitializeSRWLock(&g_tl_peak_io.lock);
+        InitializeConditionVariable(&g_tl_peak_io.wake);
+        g_tl_peak_io.thread = thread_start(tl_peaks_thread, 0);
+        if (!g_tl_peak_io.thread) return false;
+    }
+    bool asked = false;
+    TlPeakAsk *free_slot = 0;
+    AcquireSRWLockExclusive(&g_tl_peak_io.lock);
+    for (TlPeakAsk &a : g_tl_peak_io.asks) {
+        if (!a.used && !free_slot) free_slot = &a;
+        if (a.used && a.sum == sum && !a.done && !strcmp(a.dir, dir)) asked = true;
+    }
+    if (!asked && free_slot) {
+        TlPeakAsk &a = *free_slot;
+        a = {};
+        a.used = true;
+        a.buffer = g_tl.buffer_dir;
+        str_set(a.dir, dir);
+        a.from = from;
+        a.sum = sum;
+        a.gen = g_tl_peak_io.gen;
+        asked = true;
+        WakeConditionVariable(&g_tl_peak_io.wake);
+    }
+    ReleaseSRWLockExclusive(&g_tl_peak_io.lock);
+    return asked;
 }
 
 static const TlPeaks *tl_peaks(const AudioStreamInfo &info, bool growing)
@@ -1840,23 +1935,27 @@ static const TlPeaks *tl_peaks(const AudioStreamInfo &info, bool growing)
         free(p->v);
         *p = {};
         str_set(p->dir, info.dir);
-    } else if (!growing || tick - p->read_tick < 1000) {
+    } else if (p->read_tick && (!growing || tick - p->read_tick < 1000)) {
         p->used = g_tl_peaks_frame;
         return p;
     }
     p->used = g_tl_peaks_frame;
-    p->read_tick = tick;
-    tl_peaks_read(info.dir, p->count, [&](const u8 *v, i32 n, i32 at) {
-        if (at + n > p->cap) {
-            i32 cap = at + n + 6000; // ten minutes to grow into
-            u8 *grown = (u8 *)realloc(p->v, cap);
-            if (!grown) return;
-            p->v = grown, p->cap = cap;
-        }
-        memcpy(p->v + at, v, n);
-        p->count = at + n;
-    });
+    if (tl_peaks_ask(info.dir, p->count, false)) p->read_tick = tick;
+    else ui_wake(2);
     return p;
+}
+
+// Adds peaks [at, at + n) to a stream's peaks
+static void tl_peaks_add(TlPeaks *p, const u8 *v, i32 n, i32 at)
+{
+    if (at + n > p->cap) {
+        i32 cap = at + n + 6000; // ten minutes to grow into
+        u8 *grown = (u8 *)realloc(p->v, cap);
+        if (!grown) return;
+        p->v = grown, p->cap = cap;
+    }
+    memcpy(p->v + at, v, n);
+    p->count = at + n;
 }
 
 // Adds peaks [at, at + n) to a summary
@@ -1881,8 +1980,8 @@ static void tl_peak_sum_add(TlPeakSum *p, const u8 *v, i32 n, i32 at)
     if (at + n > p->count) p->count = at + n;
 }
 
-// Stream `st`'s summary, read when it hasn't been yet (64 streams a frame at most) and again each second while it
-// grows. 0 when it hasn't been read yet.
+// Stream `st`'s summary, asked for when it hasn't been yet (64 streams a frame at most) and again each second while
+// it grows. 0 when it hasn't been asked for yet.
 static const TlPeakSum *tl_peak_sum(i32 st, bool growing)
 {
     if (st >= g_tl_sum_count) return 0;
@@ -1893,9 +1992,45 @@ static const TlPeakSum *tl_peak_sum(i32 st, bool growing)
         ui_wake(2);
         return 0;
     }
-    p->read_tick = tick;
-    tl_peaks_read(p->dir, p->count, [&](const u8 *v, i32 n, i32 at) { tl_peak_sum_add(p, v, n, at); });
+    if (tl_peaks_ask(p->dir, p->count, true)) p->read_tick = tick;
+    else ui_wake(2);
     return p;
+}
+
+// What the peaks thread has read, into the caches still waiting for it
+static void tl_peaks_take()
+{
+    struct Got { char dir[128]; i32 from, n; bool sum; u8 *bytes; };
+    static Got got[COUNT(g_tl_peak_io.asks)];
+    i32 count = 0;
+    AcquireSRWLockExclusive(&g_tl_peak_io.lock);
+    for (TlPeakAsk &a : g_tl_peak_io.asks) {
+        if (!a.used || !a.done) continue;
+        if (a.gen == g_tl_peak_io.gen && a.bytes) {
+            Got &g = got[count++];
+            str_set(g.dir, a.dir);
+            g.from = a.from;
+            g.n = a.n;
+            g.sum = a.sum;
+            g.bytes = a.bytes;
+        } else {
+            free(a.bytes);
+        }
+        a.used = false;
+    }
+    ReleaseSRWLockExclusive(&g_tl_peak_io.lock);
+    for (i32 k = 0; k < count; k++) {
+        const Got &g = got[k];
+        if (g.sum) {
+            for (i32 i = 0; i < g_tl_sum_count; i++)
+                if (g_tl_sums[i].count == g.from && !strcmp(g_tl_sums[i].dir, g.dir)) tl_peak_sum_add(&g_tl_sums[i], g.bytes, g.n, g.from);
+        } else {
+            for (TlPeaks &q : g_tl_peaks)
+                if (q.count == g.from && q.dir[0] && !strcmp(q.dir, g.dir)) tl_peaks_add(&q, g.bytes, g.n, g.from);
+        }
+        free(g.bytes);
+    }
+    if (count) ui_wake(2);
 }
 
 // The loudest of a summary's peaks from a to z (wall clock), 0..1 as drawn: from the coarser copy when that still
@@ -1968,6 +2103,7 @@ static void timeline_on_erase(const Event &e)
     AcquireSRWLockExclusive(&g_tl.lock);
     g_tl.index_full = true;
     ReleaseSRWLockExclusive(&g_tl.lock);
+    g_tl_peak_io.gen++;
     tl_frames_drop();
     for (TlPeaks &q : g_tl_peaks) {
         free(q.v);

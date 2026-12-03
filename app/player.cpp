@@ -29,9 +29,11 @@ struct MediaFoundation {
 static MediaFoundation g_mf;
 
 // Media Foundation wants a COM object to call back. This is the one place with a base class, because COM's vtable
-// needs it; the objects are static, so the reference count is a dummy.
+// needs it. Each engine has its own, freed when the engine lets go of it, so an engine shutting down on another
+// thread (engine_free) still posts events with its own tag, which the main thread drops as stale.
 struct PlayerNotify : IMFMediaEngineNotify {
-    volatile u32 tag; // player id, engine slot and the player's gen, so stale events can be told apart
+    volatile LONG refs = 1;
+    u32 tag = 0; // player id, engine slot and the player's gen, so stale events can be told apart
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **out) override
     {
@@ -42,8 +44,13 @@ struct PlayerNotify : IMFMediaEngineNotify {
         *out = 0;
         return E_NOINTERFACE;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
-    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        LONG n = InterlockedDecrement(&refs);
+        if (!n) delete this;
+        return (ULONG)n;
+    }
     HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR param1, DWORD param2) override
     {
         if (event == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE) { // the engine waits on this
@@ -70,9 +77,6 @@ struct PlayerNotify : IMFMediaEngineNotify {
         return S_OK;
     }
 };
-
-// [player id: 0 library, 1 editor, 2 timeline, 3 card preview][0 = video, 1.. = track engines]
-static PlayerNotify g_player_notify[5][1 + PLAYER_MAX_TRACK_ENGINES];
 
 static u32 player_tag(const Player &p, i32 slot) { return (p.id & 15) | ((u32)slot << 4) | ((p.gen & 0xffffff) << 8); }
 
@@ -101,7 +105,7 @@ static bool mf_init()
 
 static IMFMediaEngine *player_engine(Player *p, i32 slot, bool audio_only)
 {
-    PlayerNotify *n = &g_player_notify[p->id < 5 ? p->id : 0][slot];
+    PlayerNotify *n = new PlayerNotify;
     n->tag = player_tag(*p, slot);
     IMFAttributes *attr = 0;
     MFCreateAttributes(&attr, 3);
@@ -113,6 +117,7 @@ static IMFMediaEngine *player_engine(Player *p, i32 slot, bool audio_only)
     IMFMediaEngine *e = 0;
     HRESULT hr = g_mf.factory->CreateInstance(audio_only ? MF_MEDIA_ENGINE_AUDIOONLY : 0, attr, &e);
     attr->Release();
+    n->Release();
     if (FAILED(hr)) {
         log_line("player: couldn't create a media engine (0x%08x)", (u32)hr);
         return 0;
@@ -125,11 +130,22 @@ static IMFMediaEngine *player_engine(Player *p, i32 slot, bool audio_only)
     return e;
 }
 
+// Shutdown waits for a file still opening to give up, which can take seconds on a long recording, so it runs on a
+// pool thread.
+static DWORD WINAPI engine_free_work(void *arg)
+{
+    IMFMediaEngine *e = (IMFMediaEngine *)arg;
+    CoInitializeEx(0, COINIT_MULTITHREADED);
+    e->Shutdown();
+    e->Release();
+    CoUninitialize();
+    return 0;
+}
+
 static void engine_free(IMFMediaEngine **e)
 {
     if (!*e) return;
-    (*e)->Shutdown();
-    (*e)->Release();
+    if (!QueueUserWorkItem(engine_free_work, *e, WT_EXECUTEDEFAULT)) engine_free_work(*e);
     *e = 0;
 }
 
