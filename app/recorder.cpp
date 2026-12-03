@@ -1257,7 +1257,7 @@ static DWORD WINAPI recorder_thread(void *)
 // the oldest go first. A file is finished when it's in its folder's list.csv, or, for files ffmpeg never listed
 // (it died mid-segment), when it hasn't been written to for 5 minutes. The newest minute is never touched.
 
-enum { PRUNE_MAX_DIRS = 8192, PRUNE_MAX_FILES = 1 << 18, PRUNE_MAX_LIST = 1 << 18 };
+enum { PRUNE_MAX_LIST = 1 << 18 };
 
 struct PruneDir {
     wchar_t name[128];
@@ -1283,14 +1283,13 @@ struct ListEntry {
 };
 
 struct Pruner {
-    PruneDir  dirs[PRUNE_MAX_DIRS];
-    i32       dir_count;
-    PruneFile files[PRUNE_MAX_FILES];
-    i32       file_count;
-    ListEntry list[PRUNE_MAX_LIST];
-    i32       list_count;
-    bool      warned_full;
-    bool      freeing;      // the last pass deleted for free space (logged once per episode)
+    PruneDir  *dirs;      // every folder of the buffer, grown as needed
+    i32        dir_count, dir_cap;
+    PruneFile *files;     // every segment of the buffer, grown as needed
+    i32        file_count, file_cap;
+    ListEntry  list[PRUNE_MAX_LIST];
+    i32        list_count;
+    bool       freeing;      // the last pass deleted for free space (logged once per episode)
     u32       passes;
 };
 
@@ -1393,13 +1392,22 @@ static i64 dir_origin(const Path &dir, bool video)
     return us;
 }
 
+// Room for one more entry in a growing array: false when memory ran out
+template <typename T> static bool prune_grow(T **items, i32 count, i32 *cap)
+{
+    if (count < *cap) return true;
+    i32 want = *cap ? *cap * 2 : 4096;
+    T *grown = (T *)realloc(*items, (size_t)want * sizeof(T));
+    if (!grown) return false;
+    *items = grown;
+    *cap = want;
+    return true;
+}
+
 static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video, const wchar_t *current_run, bool cam)
 {
-    if (g_prune.dir_count == PRUNE_MAX_DIRS || wcslen(fd.cFileName) >= COUNT(g_prune.dirs[0].name)) {
-        if (!g_prune.warned_full) log_line("prune: too many buffer folders; some are left for the next pass");
-        g_prune.warned_full = true;
-        return;
-    }
+    if (wcslen(fd.cFileName) >= COUNT(g_prune.dirs[0].name)) return; // not a folder Rekodr made
+    if (!prune_grow(&g_prune.dirs, g_prune.dir_count, &g_prune.dir_cap)) return;
     i32 di = g_prune.dir_count++;
     PruneDir *d = &g_prune.dirs[di];
     *d = {};
@@ -1425,11 +1433,7 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
         i32 num = media_num_w(f.cFileName, video);
         if (num < 0) continue;
         d->media++;
-        if (g_prune.file_count == PRUNE_MAX_FILES) {
-            if (!g_prune.warned_full) log_line("prune: too many buffer files; some are left for the next pass");
-            g_prune.warned_full = true;
-            continue;
-        }
+        if (!prune_grow(&g_prune.files, g_prune.file_count, &g_prune.file_cap)) continue;
         PruneFile *pf = &g_prune.files[g_prune.file_count++];
         *pf = {};
         pf->dir = di;
