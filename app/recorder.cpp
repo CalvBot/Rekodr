@@ -904,6 +904,10 @@ static DWORD WINAPI recorder_thread(void *)
     char last_encoder[64] = "";
     u32 backoff = 2000;
     bool log_cleared = false;
+    // A capture that ended while the screen was locked: none starts again until it is unlocked, as none can work,
+    // or for 10 minutes, so a lock check that is wrong on some PC never stops video for good
+    bool lock_wait = false;
+    u64 lock_since = 0;
     // Automatic capture uses Windows Graphics Capture until it fails to start twice running, or freezes twice
     // within 2 minutes; then Desktop Duplication until the capture setting changes, or until Desktop Duplication
     // fails to start twice running too (some GPUs and VMs refuse it), which goes back to Graphics Capture.
@@ -943,6 +947,16 @@ static DWORD WINAPI recorder_thread(void *)
             if (snap.hold) InterlockedExchange(&g_rec_held, snap.hold);
             rec_sleep(1000, true);
             continue;
+        }
+        if (lock_wait) {
+            bool locked = screen_locked();
+            if (locked && GetTickCount64() - lock_since < 600000) {
+                rec_sleep(1000, true);
+                continue;
+            }
+            if (!locked) log_line("screen unlocked: recording video again");
+            lock_wait = false;
+            backoff = 2000;
         }
         if (!snap.detected) {
             HANDLE h[2] = {g_rec.stop, g_rec.detect_done};
@@ -1116,7 +1130,8 @@ static DWORD WINAPI recorder_thread(void *)
                 renewed = true;
                 break;
             } else if (quiet > 15000) {
-                if (announced) log_line("video capture stalled: no new segment for 15 s (%s); restarting it", rec_why(g_reader));
+                if (announced && !screen_locked())
+                    log_line("video capture stalled: no new segment for 15 s (%s); restarting it", rec_why(g_reader));
                 capture_stop(&p, nudge, !announced);
                 code = 2; // handled like ffmpeg stopping by itself: retry with backoff
                 break;
@@ -1235,16 +1250,21 @@ static DWORD WINAPI recorder_thread(void *)
         }
         if (frozen || renewed) {
             backoff = 2000;
+        } else if (code >= 0 && screen_locked()) {
+            // Locked: no error and no retries; the capture starts again once the screen is unlocked
+            log_line("screen locked: video waits for it to unlock");
+            lock_wait = true;
+            lock_since = GetTickCount64();
         } else if (code >= 0) {
-            // It stopped by itself. Retry soon (unlocking should record again within seconds), backing off while
-            // it keeps failing straight away.
-            if (lived > 10000 && announced) backoff = 2000;
+            // It stopped by itself. Retry soon, backing off while it keeps failing; a run that recorded for a
+            // minute starts the backoff over.
+            if (lived > 60000 && announced) backoff = 2000;
             char msg[700];
-            snprintf(msg, sizeof msg, "video capture stopped (exit code %d): %s; retrying%s", code, rec_why(g_reader),
-                     screen_locked() ? " (the screen is locked)" : "");
+            snprintf(msg, sizeof msg, "video capture stopped (exit code %d): %s; retrying in %u s", code,
+                     rec_why(g_reader), backoff / 1000);
             fail(msg);
             rec_sleep(backoff, true);
-            backoff = backoff * 2 > 8000 ? 8000 : backoff * 2;
+            backoff = backoff * 2 > 60000 ? 60000 : backoff * 2;
         } else {
             backoff = 2000;
         }
