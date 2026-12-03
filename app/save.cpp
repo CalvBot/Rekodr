@@ -3095,7 +3095,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         if (link) log_line("link %u: source %s / %s%s", req.id, vcodec[0] ? vcodec : "-", acodec[0] ? acodec : "-",
                            fit_w ? ", made smaller" : "");
         if (sized)
-            log_line("%s %u: aiming at %.2f MB under %.2f, attempt %d: video %d kbps%s, audio %d kbps",
+            log_line("%s %u: aiming at %.2f MB, the file at most %.2f MB, attempt %d: video %d kbps%s, audio %d kbps",
                      share ? "share" : "link", req.id, aim / SHARE_MIB, limit / SHARE_MIB, attempt + 1, video_kbps,
                      rate.capped ? " (source's rate)" : "", rate.audio_kbps);
         code = run_ffmpeg(w, (i64)(dur * 1e6), out, out_cap);

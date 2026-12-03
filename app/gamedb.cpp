@@ -1532,7 +1532,11 @@ static bool gamedb_name_app(AppInfo *a)
         if (!get_facts()) return false;
         if (facts) {
             // Never the command line itself: launchers put sign-in tokens and the player's paths on it.
-            DEV_LOG("gamedb: %s is shared; its window is \"%s\"", a->exe.s, title);
+            static char told[320]; // the exe and window logged last: a window is logged once, not on every look
+            char now[320];
+            snprintf(now, sizeof now, "%s%s", a->exe.s, title);
+            if (strcmp(now, told)) DEV_LOG("gamedb: %s is shared; its window is \"%s\"", a->exe.s, title);
+            str_set(told, now);
             known = gamedb_by_exe(a->exe.s, a->path, cmd, title, &g);
         }
     }
@@ -2884,8 +2888,8 @@ static bool gamedb_fetch_looks()
             }
             if (!text || !lookup_parse(text, len, &ans)) ans.failed = true;
             else lookup_keep_art(text, len, ans);
-            DEV_LOG("gamedb: lookup %016llx is %s (%s %.2f)", (unsigned long long)hash,
-                    ans.name[0] ? ans.name : ans.ask_args[0] ? "a shared exe" : "none", ans.how, ans.confidence);
+            if (ans.name[0]) DEV_LOG("gamedb: lookup %016llx is %s (%s %.2f)", (unsigned long long)hash, ans.name, ans.how, ans.confidence);
+            else DEV_LOG("gamedb: lookup %016llx is %s", (unsigned long long)hash, ans.ask_args[0] ? "a shared exe" : "none");
             free(text);
         }
         AcquireSRWLockExclusive(&g_gamedb.lock);

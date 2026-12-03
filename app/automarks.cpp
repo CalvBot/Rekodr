@@ -2396,8 +2396,7 @@ static void automarks_apply_now()
         if (on != g_am.gsi_applied[g.game] || on) {
             bool found = am_gsi_cfg(g, on);
             if (on && !found) {
-                if (InterlockedExchange(&g_am.state[g.game], AM_NOT_FOUND) != AM_NOT_FOUND)
-                    log_line("markers: %s isn't installed", AM_GAMES[g.game].name);
+                InterlockedExchange(&g_am.state[g.game], AM_NOT_FOUND);
             } else if (!on) InterlockedExchange(&g_am.state[g.game], AM_OFF);
             else if (g_am.state[g.game] == AM_OFF || g_am.state[g.game] == AM_NOT_FOUND)
                 InterlockedExchange(&g_am.state[g.game], AM_READY);

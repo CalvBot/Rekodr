@@ -107,7 +107,7 @@ static DWORD WINAPI tl_index_thread(void *)
         AcquireSRWLockExclusive(&g_tl.lock);
         g_tl.ready = b;
         ReleaseSRWLockExclusive(&g_tl.lock);
-        DEV_LOG("timeline: %s buffer read in %llu ms", full ? "full" : "partial", ms);
+        if (full || ms >= 500) DEV_LOG("timeline: %s buffer read in %llu ms", full ? "full" : "partial", ms);
         Event e = {};
         e.kind = EV_TIMELINE;
         e.a = TL_EV_INDEX;
