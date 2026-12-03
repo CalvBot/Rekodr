@@ -1941,7 +1941,7 @@ static void test_gpu_fallback()
     T(!rec_gpu_failed(&n, true, true, 8ull * 3600 * 1000, false) && n == 0);
     T(!rec_gpu_failed(&n, false, true, 1080, false) && n == 0);
 
-    // The reason is ffmpeg's error line, never its closing totals or its talk about stopping
+    // The reason is ffmpeg's error line, never its closing totals, its talk about stopping or other chatter
     StderrReader r = {};
     const char *eight_hours[] = {
         "[fc#0 @ 0000019a94d61680] Error requesting a frame from the filtergraph: Generic error in an external library",
@@ -1963,7 +1963,11 @@ static void test_gpu_fallback()
         "frame=   55 fps= 51 q=9.0 Lsize=N/A time=00:00:00.91 bitrate=N/A dup=10 drop=1 speed=0.845x elapsed=0:00:01.08",
     };
     for (const char *l : stopped) str_set(r.recent[r.recent_n++ % REC_RECENT], l);
-    T(!rec_error(r) && !strcmp(rec_why(r), stopped[1]));
+    T(!rec_error(r) && !strcmp(rec_why(r), "no error from ffmpeg"));
+    r = {};
+    const char *dups[] = {"Output #0, segment, to 'v_%05d.mkv':", "More than 1000 frames duplicated"};
+    for (const char *l : dups) str_set(r.recent[r.recent_n++ % REC_RECENT], l);
+    T(!strcmp(rec_why(r), "no error from ffmpeg"));
 }
 
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new

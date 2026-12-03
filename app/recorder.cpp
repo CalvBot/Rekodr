@@ -707,14 +707,12 @@ static const char *rec_error(const StderrReader &r)
     return 0;
 }
 
-// What made the run end, in one line: its error (rec_error), else ffmpeg's newest line that isn't closing totals.
+// What made the run end, in one line: its error (rec_error). ffmpeg's other lines say nothing about it; they are in
+// the log's "ffmpeg's last lines" (rec_log_recent).
 static const char *rec_why(const StderrReader &r)
 {
-    if (const char *e = rec_error(r)) return e;
-    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
-    for (i32 i = r.recent_n - 1; i >= from; i--)
-        if (!rec_chatter(r.recent[i % REC_RECENT])) return r.recent[i % REC_RECENT];
-    return "no reason given";
+    const char *e = rec_error(r);
+    return e ? e : "no error from ffmpeg";
 }
 
 // Writes the run's last lines from ffmpeg to the native log, so a failure can be read there without ffmpeg-video.log.
@@ -1065,6 +1063,8 @@ static DWORD WINAPI recorder_thread(void *)
         u64 started = GetTickCount64();
         bool announced = false;
         bool frozen = false, idle = false, renewed = false;
+        // Stopped here although ffmpeg was running: it stalled, or it gave up and hung on ("Conversion failed!")
+        bool stalled = false, gave_up = false;
         u64 window_tick = started;
         // The first change ScreenWatch saw since the last segment: a still screen that changes gets 10 s to write
         // the segment holding the change (and the repeats before it) before the capture counts as stalled
@@ -1102,6 +1102,7 @@ static DWORD WINAPI recorder_thread(void *)
             if (g_reader.failed) {
                 capture_stop(&p, nudge, true, 1000);
                 code = 2;
+                gave_up = true;
                 break;
             }
             // ffmpeg can hit an encoder or capture error and stay running without writing anything ("Generic
@@ -1144,6 +1145,7 @@ static DWORD WINAPI recorder_thread(void *)
                     log_line("video capture stalled: no new segment for 15 s (%s); restarting it", rec_why(g_reader));
                 capture_stop(&p, nudge, true, 1000);
                 code = 2; // handled like ffmpeg stopping by itself: retry with backoff
+                stalled = true;
                 break;
             }
             // Frozen: a game is being played, its picture changed in most seconds of the last 10 s, and yet every
@@ -1269,10 +1271,17 @@ static DWORD WINAPI recorder_thread(void *)
             // It stopped by itself. Retry soon, backing off while it keeps failing; a run that recorded for a
             // minute starts the backoff over.
             if (lived > 60000 && announced) backoff = 2000;
+            // A stall after the capture got going was logged when it was seen
             char msg[700];
-            snprintf(msg, sizeof msg, "video capture stopped (exit code %d): %s; retrying in %u s", code,
-                     rec_why(g_reader), backoff / 1000);
-            fail(msg);
+            if (stalled && !announced)
+                snprintf(msg, sizeof msg, "video capture didn't start: no segment in 15 s (%s); retrying in %u s",
+                         rec_why(g_reader), backoff / 1000);
+            else if (gave_up)
+                snprintf(msg, sizeof msg, "video capture failed: %s; retrying in %u s", rec_why(g_reader), backoff / 1000);
+            else
+                snprintf(msg, sizeof msg, "video capture stopped (exit code %d): %s; retrying in %u s", code,
+                         rec_why(g_reader), backoff / 1000);
+            if (!stalled || !announced) fail(msg);
             rec_sleep(backoff, true);
             backoff = backoff * 2 > 60000 ? 60000 : backoff * 2;
         } else {
