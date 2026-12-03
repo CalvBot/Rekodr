@@ -244,7 +244,10 @@ static bool update_parse(const char *json, i64 len, const u8 key[64], UpdateMani
 static bool update_check_once()
 {
     wchar_t url[600];
-    if (!update_test_copy_override(L"REKODR_UPDATE_API", url, COUNT(url))) wcscpy_s(url, UPDATE_API_URL);
+    if (!update_test_copy_override(L"REKODR_UPDATE_API", url, COUNT(url))) {
+        if (!UPDATE_RELEASE_BUILD) return update_fail("a dev build doesn't update");
+        wcscpy_s(url, UPDATE_API_URL);
+    }
     if (!url[0]) return false;
     g_update.error[0] = 0;
     InterlockedExchange(&g_update.state, UPDATE_CHECKING);
@@ -334,7 +337,7 @@ static void update_start()
     }
     wchar_t test_url[600];
     bool test = update_test_copy_override(L"REKODR_UPDATE_API", test_url, COUNT(test_url));
-    if (is_test_copy() ? !test : !UPDATE_API_URL[0]) return; // a test copy checks only its own address
+    if (is_test_copy() ? !test : !UPDATE_RELEASE_BUILD || !UPDATE_API_URL[0]) return; // a test copy: only its own address
     InterlockedExchange(&g_update.stop, 0);
     g_update.wake = CreateEventW(0, FALSE, FALSE, 0);
     g_update.thread = CreateThread(0, 0, update_thread, 0, 0, 0);

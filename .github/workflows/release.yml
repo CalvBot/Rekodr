@@ -50,6 +50,7 @@ jobs:
         shell: cmd
         env:
           REKODR_SERVICE_KEY: ${{ secrets.REKODR_SERVICE_KEY }}
+          REKODR_RELEASE: "1"
         run: app\build.bat
 
       - name: Tests

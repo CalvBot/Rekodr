@@ -6472,10 +6472,11 @@ static void options_general()
     opt_section("ABOUT");
     opt_card_begin();
     // Rekodr's links are in the top bar
-    opt_row_begin(APP_NAME " " REKODR_VERSION, "Built " __DATE__, 0);
+    opt_row_begin(APP_NAME " " REKODR_VERSION,
+                  UPDATE_RELEASE_BUILD ? "Built " __DATE__ : "Dev build, " __DATE__ ". It doesn't update itself", 0);
     opt_row_end();
-    // a package is updated by Windows
-    if (!app_packaged() && opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
+    // a package is updated by Windows, a dev build not at all
+    if (!app_packaged() && UPDATE_RELEASE_BUILD && opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
                                           "##autoupdate", &c.auto_update)) {
         log_line("options: update by itself %s", c.auto_update ? "on" : "off");
         if (c.auto_update) update_start();
