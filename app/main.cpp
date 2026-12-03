@@ -293,9 +293,6 @@ static void hotkey_hold_tick(HWND hwnd)
 
 static void handle_event(const Event &e)
 {
-    static const char *const kinds[] = {"none", "command", "log", "recorder", "audio", "save", "library", "timeline", "gamedb", "r2"};
-    if (e.kind != EV_LOG && e.kind != EV_COMMAND)
-        DEV_LOG("event %s %lld %lld", (u32)e.kind < (u32)COUNT(kinds) ? kinds[e.kind] : "?", e.a, e.b);
     switch (e.kind) {
     case EV_COMMAND: run_command(e.text); break;
     case EV_LOG: log_line("%s", e.text); break;

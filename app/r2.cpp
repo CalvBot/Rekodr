@@ -4763,8 +4763,8 @@ static void r2_run_usage(const R2Task &t)
             bool charged = r2_charges_stop(dollars);
             AcquireSRWLockExclusive(&g_r2.lock);
             if (charged != g_r2.charged)
-                log_line("r2: Cloudflare's billing shows $%.6f of R2 charges in 31 days: links %s", dollars,
-                         charged ? "stop" : "go");
+                log_line("r2: Cloudflare's billing shows %.0f cents of R2 charges in 31 days: links %s",
+                         dollars * 100, charged ? "stop" : "go");
             g_r2.charged = charged;
             g_r2.billing_us = now_us();
             g_r2.gen++;

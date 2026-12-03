@@ -242,6 +242,11 @@ static void hotkeys_apply(const Config &c, HWND hwnd, const char *game)
     g_hotkeys_registered = c.hotkey_count;
     InputBind binds[COUNT(c.hotkeys)];
     i32 n = 0;
+    // What's set is logged when it differs from the last time, not on every apply
+    static char told[4096];
+    char now[4096];
+    i32 nl = 0;
+    now[0] = 0;
     for (i32 i = 0; i < c.hotkey_count; i++) {
         HotkeyKeys k;
         if (!hotkey_active(c, i, game)) continue;
@@ -254,7 +259,13 @@ static void hotkeys_apply(const Config &c, HWND hwnd, const char *game)
             log_line("hotkey %s: taken by another program (%d)", c.hotkeys[i].keys.s, (int)GetLastError());
             continue;
         }
-        log_line("hotkey %s -> %s", c.hotkeys[i].keys.s, c.hotkeys[i].action.s);
+        if (nl < (i32)sizeof now)
+            nl += snprintf(now + nl, sizeof now - nl, "%s%s -> %s", nl ? ", " : "", c.hotkeys[i].keys.s,
+                           c.hotkeys[i].action.s);
+    }
+    if (strcmp(now, told)) {
+        log_line("hotkeys: %s", now[0] ? now : "none");
+        str_set(told, now);
     }
     hotkey_input_set(binds, n, hwnd);
 }

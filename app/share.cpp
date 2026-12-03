@@ -617,7 +617,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
             return j.v.id;
         }
     }
-    log_line("share %u: %s of %s, %s (recommended %.1f MB, max %.1f MB)", j.v.id, link ? "link" : "file", j.name,
+    log_line("share %u: %s of %s, %s (recommended %.1f MB, Max size setting %.1f MB)", j.v.id, link ? "link" : "file", j.name,
              link ? d.host_label : j.squeezed ? "squeezed" : "as is", d.reco_bytes / SHARE_MIB,
              d.max_bytes / SHARE_MIB);
     share_poll();
