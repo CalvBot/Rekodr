@@ -119,6 +119,7 @@ static void imgui_debug_print(const char *fmt, ...)
 #include "tray.cpp"
 #include "diag.cpp"
 #include "backup.cpp"
+#include "bufmove.cpp"
 #include "telemetry.cpp"
 #include "quality.cpp"
 #include "ui.cpp"

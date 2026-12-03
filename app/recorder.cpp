@@ -181,6 +181,10 @@ struct RecShared {
 
 static RecShared g_rec;
 
+// The buffer folder moving (bufmove.cpp): while g_buffer_hold is set (to the hold's number) nothing is captured, and
+// the recorder puts that number in g_rec_held once its ffmpeg has ended
+static volatile LONG g_buffer_hold, g_rec_held;
+
 static void rec_post(i64 sub, i64 b, const char *text)
 {
     Event e = {};
@@ -874,6 +878,7 @@ struct RecSnapshot {
     RecSettings s;
     u32         generation;
     bool        paused;
+    LONG        hold;       // g_buffer_hold
     bool        detected;
     u8          works;
 };
@@ -883,7 +888,8 @@ static void rec_snapshot(RecSnapshot *out)
     AcquireSRWLockShared(&g_rec.lock);
     out->s = g_rec.settings;
     out->generation = g_rec.generation;
-    out->paused = g_rec.paused || !keep_on();
+    out->hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
+    out->paused = g_rec.paused || !keep_on() || out->hold;
     out->detected = g_rec.detected;
     out->works = g_rec.works[codec_index(g_rec.settings.codec.s)];
     ReleaseSRWLockShared(&g_rec.lock);
@@ -934,6 +940,7 @@ static DWORD WINAPI recorder_thread(void *)
     while (!rec_stopping()) {
         rec_snapshot(&snap);
         if (snap.paused) {
+            if (snap.hold) InterlockedExchange(&g_rec_held, snap.hold);
             rec_sleep(1000, true);
             continue;
         }

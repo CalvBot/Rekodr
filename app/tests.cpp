@@ -9265,6 +9265,145 @@ static void test_app_folder()
     T(in(L"\\\\nas\\clips", L"\\\\nas\\clips\\Rekodr"));
 }
 
+// Picking the buffer's folder: a Rekodr\buffer folder inside it, unless it is a buffer folder already
+static void test_buffer_folder()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-bufpick-%u", temp, GetCurrentProcessId());
+    Path old = path_join(root, L"Old");
+    SHCreateDirectoryExW(0, path_join(old, L"video").s, 0);
+    auto in = [](const wchar_t *picked, const wchar_t *want) {
+        Path p = {};
+        wcscpy_s(p.s, picked);
+        return !wcscmp(buffer_folder_in(p).s, want);
+    };
+    T(in(L"D:\\", L"D:\\Rekodr\\buffer"));
+    T(in(L"D:\\Videos\\", L"D:\\Videos\\Rekodr\\buffer"));
+    T(in(L"D:\\Rekodr", L"D:\\Rekodr\\buffer"));
+    T(in(L"D:\\Stuff\\Buffer\\", L"D:\\Stuff\\Buffer"));
+    T(!wcscmp(buffer_folder_in(old).s, old.s));
+    T(bm_has_buffer(old) && !bm_has_buffer(root));
+    RemoveDirectoryW(path_join(old, L"video").s);
+    RemoveDirectoryW(old.s);
+    RemoveDirectoryW(root.s);
+}
+
+// Stands in for the audio watch thread: says it stopped for every hold
+static volatile LONG g_test_aw_stop;
+static DWORD WINAPI test_aw_stand_in(void *)
+{
+    while (!g_test_aw_stop) {
+        InterlockedExchange(&g_aw_held, InterlockedCompareExchange(&g_buffer_hold, 0, 0));
+        Sleep(10);
+    }
+    return 0;
+}
+
+// Moving the buffer to another drive: every file copied and checked, each list.csv after its folder's segments,
+// recording held for the switch, then only the checked old files deleted. A cancelled move leaves the old folder
+// as it was and no copies behind.
+static void test_buffer_move()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-bufmove-%u", temp, GetCurrentProcessId());
+    Path from = path_join(root, L"from"), to = path_join(root, L"to");
+    auto put = [](const Path &p, i32 bytes) {
+        Path dir = p;
+        *wcsrchr(dir.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, dir.s, 0);
+        FILE *f = _wfopen(p.s, L"wb");
+        if (!f) return;
+        for (i32 i = 0; i < bytes; i++) fputc('a' + i % 26, f);
+        fclose(f);
+    };
+    put(bm_in(from, L"video\\run1\\v_00001.mkv"), 70000);
+    put(bm_in(from, L"video\\run1\\v_00002.mkv"), 5000);
+    put(bm_in(from, L"video\\run1\\list.csv"), 40);
+    put(bm_in(from, L"audio\\s_mic_0\\a_00001.mka"), 3000);
+    put(bm_in(from, L"audio\\s_mic_0\\list.csv"), 20);
+    put(bm_in(from, L"activity.tsv"), 12);
+    put(bm_in(from, L"notes.txt"), 5); // not the buffer's
+
+    // Each folder's list.csv comes after its other files
+    struct Order { wchar_t seen[16][MAX_PATH]; i32 n; };
+    static Order order;
+    order = {};
+    bm_walk(from, [](const wchar_t *rel, i64, void *ctx) {
+        Order *o = (Order *)ctx;
+        if (o->n < 16) wcscpy_s(o->seen[o->n++], rel);
+        return true;
+    }, &order);
+    T(order.n == 6);
+    T(!wcscmp(order.seen[2], L"video\\run1\\list.csv") && !wcscmp(order.seen[4], L"audio\\s_mic_0\\list.csv"));
+
+    g_test_aw_stop = 0;
+    HANDLE aw = CreateThread(0, 0, test_aw_stand_in, 0, 0, 0);
+    HANDLE rec_thread = g_rec.recorder_thread;
+    g_rec.recorder_thread = 0;
+
+    // Cancelled: nothing copied stays, the old folder is untouched
+    g_bm = {};
+    g_bm.from = from;
+    g_bm.to = to;
+    g_bm.cancel = 1;
+    bm_copy_thread(&g_bm);
+    T(g_bm.result == BM_RES_CANCELLED);
+    T(GetFileAttributesW(to.s) == INVALID_FILE_ATTRIBUTES);
+    T(bm_size_of(bm_in(from, L"video\\run1\\v_00001.mkv").s) == 70000);
+    T(!InterlockedCompareExchange(&g_buffer_hold, 0, 0));
+
+    // Moved: copies checked, recording held until the switch
+    g_bm = {};
+    g_bm.from = from;
+    g_bm.to = to;
+    bm_copy_thread(&g_bm);
+    T(g_bm.result == BM_RES_OK);
+    T(g_bm.total == 70000 + 5000 + 40 + 3000 + 20 + 12 && g_bm.done == g_bm.total);
+    T(InterlockedCompareExchange(&g_buffer_hold, 0, 0) == (LONG)g_bm.hold);
+    T(bm_size_of(bm_in(to, L"video\\run1\\v_00001.mkv").s) == 70000);
+    T(bm_size_of(bm_in(to, L"audio\\s_mic_0\\list.csv").s) == 20);
+    T(bm_size_of(bm_in(to, L"activity.tsv").s) == 12);
+    T(bm_size_of(bm_in(to, L"notes.txt").s) == -1);
+    bm_hold_end();
+    T(!InterlockedCompareExchange(&g_buffer_hold, 0, 0));
+
+    // The old copy goes, except a file whose copy doesn't match and what isn't the buffer's
+    put(bm_in(to, L"video\\run1\\v_00002.mkv"), 4999);
+    g_bm.result = BM_RES_NONE;
+    bm_delete_thread(&g_bm);
+    T(g_bm.result == BM_RES_OK);
+    T(bm_size_of(bm_in(from, L"video\\run1\\v_00001.mkv").s) == -1);
+    T(bm_size_of(bm_in(from, L"video\\run1\\v_00002.mkv").s) == 5000);
+    T(GetFileAttributesW(path_join(from, L"audio").s) == INVALID_FILE_ATTRIBUTES);
+    T(bm_size_of(bm_in(from, L"notes.txt").s) == 5);
+
+    // Deleting an old buffer left by Start empty removes every file of it
+    g_bm = {};
+    g_bm.from = from;
+    bm_old_delete_thread(&g_bm);
+    T(GetFileAttributesW(path_join(from, L"video").s) == INVALID_FILE_ATTRIBUTES);
+    T(bm_size_of(bm_in(from, L"notes.txt").s) == 5);
+
+    g_test_aw_stop = 1;
+    WaitForSingleObject(aw, INFINITE);
+    CloseHandle(aw);
+    g_rec.recorder_thread = rec_thread;
+    g_bm = {};
+    g_bm.phase = BM_IDLE;
+    g_bm.free = g_bm.old_bytes = -1;
+    SHFILEOPSTRUCTW op = {};
+    wchar_t dbl[MAX_PATH + 1] = {};
+    wcscpy_s(dbl, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = dbl;
+    op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+}
+
 static void test_worker_releases()
 {
     // A key pair of the tests' own, signing as the maintainer's PC does
@@ -9407,6 +9546,8 @@ int main()
     test_crash_reports();
     test_worker_releases();
     test_app_folder();
+    test_buffer_folder();
+    test_buffer_move();
     test_art_pick();
     test_backup_plan();
     test_backup();
