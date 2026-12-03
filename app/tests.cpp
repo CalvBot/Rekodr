@@ -9415,6 +9415,27 @@ static void test_buffer_move()
     SHFileOperationW(&op);
 }
 
+// A taken markers port is logged with who holds it
+static void test_port_owner()
+{
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int len = sizeof a;
+    T(ls != INVALID_SOCKET && !bind(ls, (sockaddr *)&a, sizeof a) && !listen(ls, 1) &&
+      !getsockname(ls, (sockaddr *)&a, &len));
+    char owner[MAX_PATH * 3 + 64], want[32];
+    am_port_owner(ntohs(a.sin_port), false, owner, sizeof owner);
+    snprintf(want, sizeof want, ", pid %u, started ", (unsigned)GetCurrentProcessId());
+    T(!strncmp(owner, " by ", 4) && strstr(owner, ".exe") && strstr(owner, want));
+    closesocket(ls);
+    am_port_owner(ntohs(a.sin_port), false, owner, sizeof owner);
+    T(!owner[0]);
+}
+
 static void test_worker_releases()
 {
     // A key pair of the tests' own, signing as the maintainer's PC does
@@ -9559,6 +9580,7 @@ int main()
     test_app_folder();
     test_buffer_folder();
     test_buffer_move();
+    test_port_owner();
     test_art_pick();
     test_backup_plan();
     test_backup();
