@@ -861,7 +861,51 @@ static f32 am_f32(const u8 *p, i64 at)
 // 33. FTLP fastest lap {vehicleIdx}, OVTK overtake {overtakingVehicleIdx, beingOvertakenVehicleIdx}, COLL collision
 // {vehicle1Idx, vehicle2Idx}, PENA penalty {penaltyType, infringementType, vehicleIdx, ...}, RCWN race winner
 // {vehicleIdx}. Penalties marked: drive-through (0), stop-go (1), grid (2), time (4), disqualified (6).
+#include <iphlpapi.h>
+#pragma comment(lib, "iphlpapi.lib")
+
 static const u16 F1_PORT = 20777;
+
+// Who holds a local port, for the log: "rekodr.exe, pid 1234, started 13:03:56", or "" when it can't be told.
+// A Rekodr that was ended but hasn't finished exiting keeps its ports until it has.
+static void am_port_owner(u16 port, bool udp, char *out, i32 cap)
+{
+    out[0] = 0;
+    DWORD size = 0, pid = 0;
+    auto table = [&](void *buf, DWORD *n) {
+        return udp ? GetExtendedUdpTable(buf, n, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0)
+                   : GetExtendedTcpTable(buf, n, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    };
+    table(0, &size);
+    void *buf = size ? malloc(size) : 0;
+    if (!buf) return;
+    if (table(buf, &size) == NO_ERROR) {
+        if (udp) {
+            MIB_UDPTABLE_OWNER_PID *t = (MIB_UDPTABLE_OWNER_PID *)buf;
+            for (DWORD i = 0; i < t->dwNumEntries && !pid; i++)
+                if (ntohs((u16)t->table[i].dwLocalPort) == port) pid = t->table[i].dwOwningPid;
+        } else {
+            MIB_TCPTABLE_OWNER_PID *t = (MIB_TCPTABLE_OWNER_PID *)buf;
+            for (DWORD i = 0; i < t->dwNumEntries && !pid; i++)
+                if (ntohs((u16)t->table[i].dwLocalPort) == port) pid = t->table[i].dwOwningPid;
+        }
+    }
+    free(buf);
+    if (!pid) return;
+    char path[MAX_PATH * 3];
+    proc_image_path(pid, path, sizeof path);
+    const char *name = strrchr(path, '\\');
+    name = name ? name + 1 : path[0] ? path : "a process Rekodr can't open";
+    char started[32] = "";
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    FILETIME made, ended, kernel, user;
+    SYSTEMTIME utc, local;
+    if (h && GetProcessTimes(h, &made, &ended, &kernel, &user) && FileTimeToSystemTime(&made, &utc) &&
+        SystemTimeToTzSpecificLocalTime(0, &utc, &local))
+        snprintf(started, sizeof started, ", started %02d:%02d:%02d", local.wHour, local.wMinute, local.wSecond);
+    if (h) CloseHandle(h);
+    snprintf(out, cap, " by %s, pid %u%s", name, (unsigned)pid, started);
+}
 static i32 f1_packet(u32 events, const u8 *p, i32 len, AutoMark *out, i32 cap)
 {
     if (len < 37 || (p[0] | p[1] << 8) != 2025 || p[6] != 3) return 0;
@@ -2100,8 +2144,11 @@ static void am_f1_socket(SOCKET *s, i64 *next)
     if (u != INVALID_SOCKET) setsockopt(u, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&excl, sizeof excl);
     if (u == INVALID_SOCKET || bind(u, (sockaddr *)&a, sizeof a)) {
         if (u != INVALID_SOCKET) closesocket(u);
-        if (InterlockedExchange(&g_am.state[AMG_F1_25], AM_PORT_BUSY) != AM_PORT_BUSY)
-            log_line("markers: port %u is taken; F1 25 can't reach " APP_NAME, F1_PORT);
+        if (InterlockedExchange(&g_am.state[AMG_F1_25], AM_PORT_BUSY) != AM_PORT_BUSY) {
+            char owner[MAX_PATH * 3 + 64];
+            am_port_owner(F1_PORT, true, owner, sizeof owner);
+            log_line("markers: port %u is taken%s; F1 25 can't reach " APP_NAME, F1_PORT, owner);
+        }
         return;
     }
     *s = u;
@@ -2168,7 +2215,12 @@ static DWORD WINAPI am_thread(void *)
                 if (ls != INVALID_SOCKET) closesocket(ls);
                 ls = INVALID_SOCKET;
                 am_gsi_state(AM_PORT_BUSY);
-                if (!busy_said) log_line("markers: port %u is taken; games can't reach " APP_NAME, AM_GSI_PORT);
+                if (!busy_said) {
+                    char owner[MAX_PATH * 3 + 64];
+                    am_port_owner(AM_GSI_PORT, false, owner, sizeof owner);
+                    log_line("markers: port %u is taken%s; games can't reach " APP_NAME ", trying again every 10 s",
+                             AM_GSI_PORT, owner);
+                }
                 busy_said = true;
                 gsi_retry = now_us() + 10000000;
             } else {
