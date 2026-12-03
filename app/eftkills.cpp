@@ -642,7 +642,7 @@ static i32 ek_footage_kills(const Path &buffer_dir, const Path &ffmpeg, const Ek
 {
     static BufferIdx *b;
     if (!b) b = (BufferIdx *)VirtualAlloc(0, sizeof(BufferIdx), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!b || !buffer_read(buffer_dir, b)) return wait ? -1 : 0;
+    if (!b || !buffer_read_cached(buffer_dir, b)) return wait ? -1 : 0;
     if (wait && b->newest_us < to && b->video_written_us > now_us() - EK_SETTLE) return -1;
     static u8 *frame;
     if (!frame) frame = (u8 *)malloc((size_t)EK_W * EK_H);

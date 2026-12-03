@@ -437,6 +437,15 @@ static void test_buffer_many()
     T(pruned->stream_count == streams - 1 && pruned->audio_seg_count == (streams - 1) * segs - 2);
     T(pruned->streams[0].seg_count == segs - 2 && !strcmp(pruned->audio_segs[0].name, "a_00002.mka"));
     T(!strcmp(pruned->streams[1].dir, "20260002_mic_0") && pruned->streams[1].first_seg == segs - 2);
+    // The shared cache: a second read takes what changed since the first, and a forget makes the next one whole
+    T(buffer_read_cached(root, b, &full) && full);
+    T(buffer_read_cached(root, again, &full) && !full && again->seg_count == 2);
+    buffer_read_forget();
+    T(buffer_read_cached(root, again, &full) && full && again->audio_seg_count == pruned->audio_seg_count);
+    AcquireSRWLockExclusive(&g_buf_cache.lock);
+    buffer_idx_free(&g_buf_cache.idx);
+    g_buf_cache.have = false;
+    ReleaseSRWLockExclusive(&g_buf_cache.lock);
     BufferIdx *all[] = {b, again, copy, pruned};
     for (BufferIdx *x : all) {
         buffer_idx_free(x);

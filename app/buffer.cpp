@@ -571,6 +571,50 @@ static void buffer_idx_copy(BufferIdx *dst, const BufferIdx *src)
     dst->video_written_us = src->video_written_us;
 }
 
+// The last index buffer_read_cached read, shared by the Timeline, saves and kill lists so each read takes only what
+// changed since. `forget` makes the next read a whole one (footage deleted mid-run, erase.cpp); `used` is the tick of
+// the last read, for buffer_cache_trim.
+static struct {
+    SRWLOCK       lock;
+    BufferIdx     idx;
+    Path          dir;
+    bool          have;
+    volatile LONG forget;
+    u64           used;
+} g_buf_cache;
+
+enum { BUF_CACHE_KEEP_MS = 10 * 60 * 1000 };
+
+// buffer_read from the last read of the same folder, which `b` then replaces. One at a time: a second caller waits.
+static bool buffer_read_cached(const Path &buffer_dir, BufferIdx *b, bool *full = 0)
+{
+    AcquireSRWLockExclusive(&g_buf_cache.lock);
+    bool forget = InterlockedExchange(&g_buf_cache.forget, 0) != 0;
+    bool same = g_buf_cache.have && !forget && !_wcsicmp(buffer_dir.s, g_buf_cache.dir.s);
+    bool ok = buffer_read(buffer_dir, b, same ? &g_buf_cache.idx : 0, full);
+    if (ok) {
+        buffer_idx_copy(&g_buf_cache.idx, b);
+        g_buf_cache.dir = buffer_dir;
+        g_buf_cache.have = g_buf_cache.idx.seg_count == b->seg_count && g_buf_cache.idx.audio_seg_count == b->audio_seg_count;
+    }
+    g_buf_cache.used = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_buf_cache.lock);
+    return ok;
+}
+
+static void buffer_read_forget() { InterlockedExchange(&g_buf_cache.forget, 1); }
+
+// Lets go of the cached index once nothing has read the buffer for BUF_CACHE_KEEP_MS. Doesn't wait on a read.
+static void buffer_cache_trim()
+{
+    if (!TryAcquireSRWLockExclusive(&g_buf_cache.lock)) return;
+    if (g_buf_cache.have && GetTickCount64() - g_buf_cache.used > BUF_CACHE_KEEP_MS) {
+        buffer_idx_free(&g_buf_cache.idx);
+        g_buf_cache.have = false;
+    }
+    ReleaseSRWLockExclusive(&g_buf_cache.lock);
+}
+
 // The end of the newest finished video segment, read cheaply (only the newest run's list.csv tail), and when that
 // list was last written. For waiting on the segment being written without re-reading the whole index.
 static bool buffer_video_newest_end(const Path &buffer_dir, i64 *end_us, i64 *written_us)
