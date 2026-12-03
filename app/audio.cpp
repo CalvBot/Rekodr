@@ -1326,6 +1326,9 @@ static void audio_tick_activity()
     event_post(e);
 }
 
+// The buffer folder moving (bufmove.cpp): the hold's number once every writer has stopped for it
+static volatile LONG g_aw_held;
+
 static DWORD WINAPI audio_watch_thread(void *)
 {
     CoInitializeEx(0, COINIT_MULTITHREADED);
@@ -1343,14 +1346,17 @@ static DWORD WINAPI audio_watch_thread(void *)
             if (found.s[0]) g_aw.ffmpeg_missing_logged = false;
         }
         procs_snapshot(&g_aw.procs);
-        if (tick % 2 == 0) audio_tick_activity();
-        bool paused = !keep_on(); // recording off: no app audio, no mic
+        // The buffer moving holds every writer: no streams and no activity or focus lines until it switched
+        LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
+        if (tick % 2 == 0 && !hold) audio_tick_activity();
+        bool paused = !keep_on() || hold; // recording off: no app audio, no mic
         if (paused && !was_paused) workers_stop_all();
+        if (hold) InterlockedExchange(&g_aw_held, hold);
         // None after quitting, nor in a test copy without test_audio
         if (!paused && capture_allowed(g_aw.config) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
             audio_tick_streams();
         was_paused = paused;
-        if (WaitForSingleObject(g_aw.stop_event, 1000) != WAIT_TIMEOUT) break;
+        if (WaitForSingleObject(g_aw.stop_event, hold ? 100 : 1000) != WAIT_TIMEOUT) break;
     }
     workers_stop_all();
     CoUninitialize();

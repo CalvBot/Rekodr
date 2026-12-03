@@ -341,6 +341,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TIMER_TICK) {
             buffer_follow_tick();
+            bm_tick();
             sessions_tick();
             timeline_tick();
             ffget_tick();
@@ -615,6 +616,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES);
     recorder_start();
     audio_start();
+    bm_start(); // a buffer move Rekodr was closed in the middle of carries on
     ffget_start(); // no ffmpeg found: fetch the pinned build
     if (g_app.config.auto_update) update_start();
     gamedb_start(g_app.config.game_lookup);
