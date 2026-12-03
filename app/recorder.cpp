@@ -293,17 +293,19 @@ static i32 pick_vendor(const RecSettings &s, u8 works, bool cpu = false)
 }
 
 // After each capture run on a GPU encoder: true when the encoder has now failed REC_GPU_FAILS times running, so
-// recording moves to the CPU. A failure is a run whose capture worked (it had frames or opened a segment) and whose
-// ffmpeg then stopped or stalled within a minute while the screen wasn't locked. A run that lasted a minute clears
-// the count; anything else (a capture that never got the screen, a settings restart) leaves it as it is.
+// recording moves to the CPU. A failure is a quick run (under REC_GPU_QUICK) whose capture worked (it had frames or
+// opened a segment) and whose ffmpeg then ended or stalled with an error line, while the screen wasn't locked. Any
+// run that lasted longer clears the count, however it ended; anything else (Rekodr stopping ffmpeg itself, a
+// settings restart, a capture that never got the screen) leaves the count as it is.
 static const i32 REC_GPU_FAILS = 3;
+static const u64 REC_GPU_QUICK = 120000;
 static bool rec_gpu_failed(i32 *fails, bool failed_run, bool captured, u64 lived_ms, bool locked)
 {
-    if (lived_ms >= 60000 && !failed_run) {
+    if (lived_ms >= REC_GPU_QUICK) {
         *fails = 0;
         return false;
     }
-    if (!failed_run || !captured || lived_ms >= 60000 || locked) return false;
+    if (!failed_run || !captured || locked) return false;
     return ++*fails == REC_GPU_FAILS;
 }
 
@@ -611,8 +613,6 @@ struct StderrReader {
     HANDLE pipe;
     Path   run_dir;
     Path   log;
-    char   last[512];
-    char   why[512];              // the line before "Conversion failed!": what actually went wrong
     char   recent[REC_RECENT][320]; // the newest lines, a ring: recent[(recent_n - 1) % REC_RECENT] is the newest
     i32    recent_n;
     volatile LONG failed;         // ffmpeg said "Conversion failed!": it can hang on after that instead of exiting
@@ -636,9 +636,6 @@ static StderrReader g_reader;
 static DWORD WINAPI stderr_thread(void *arg)
 {
     StderrReader *r = (StderrReader *)arg;
-    r->last[0] = r->why[0] = 0;
-    r->recent_n = 0;
-    r->failed = 0;
     FILE *log = _wfopen(r->log.s, L"ab");
     char line[2048];
     while (pipe_read_line(r->pipe, line, sizeof line)) {
@@ -675,11 +672,7 @@ static DWORD WINAPI stderr_thread(void *arg)
         }
         if (starts_with(line, "  ")) continue;
         if (log) fprintf(log, "%s\n", line);
-        if (!strcmp(line, "Conversion failed!")) {
-            if (!r->why[0]) str_set(r->why, r->last);
-            InterlockedExchange(&r->failed, 1);
-        }
-        str_set(r->last, line);
+        if (!strcmp(line, "Conversion failed!")) InterlockedExchange(&r->failed, 1);
         str_set(r->recent[r->recent_n % REC_RECENT], line);
         r->recent_n++;
     }
@@ -687,8 +680,38 @@ static DWORD WINAPI stderr_thread(void *arg)
     return 0;
 }
 
-// What made the run fail, in one line: the error ffmpeg gave before "Conversion failed!", else its last line.
-static const char *rec_why(const StderrReader &r) { return r.why[0] ? r.why : r.last; }
+// A line of ffmpeg's that tells nothing about a failure: its closing totals ("frame=... speed=1x", "video:296KiB ...
+// muxing overhead"), "Conversion failed!" itself, and its own talk about stopping.
+static bool rec_chatter(const char *line)
+{
+    return starts_with(line, "frame=") || starts_with(line, "size=") || starts_with(line, "speed=") ||
+           strstr(line, "muxing overhead") || !strcmp(line, "Conversion failed!") || strstr(line, "[q]");
+}
+
+// The newest error ffmpeg gave in its last lines: a line whose message starts with "Error" first ("[vost#0:0 @ ...]
+// Error submitting a frame"), else one naming an error anywhere. 0 when there is none.
+static const char *rec_error(const StderrReader &r)
+{
+    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
+    for (i32 pass = 0; pass < 2; pass++)
+        for (i32 i = r.recent_n - 1; i >= from; i--) {
+            const char *line = r.recent[i % REC_RECENT], *msg = line;
+            if (rec_chatter(line)) continue;
+            if (line[0] == '[' && strstr(line, "] ")) msg = strstr(line, "] ") + 2;
+            if (pass == 0 ? starts_with(msg, "Error") : (strstr(line, "error") || strstr(line, "Error")) != 0) return line;
+        }
+    return 0;
+}
+
+// What made the run end, in one line: its error (rec_error), else ffmpeg's newest line that isn't closing totals.
+static const char *rec_why(const StderrReader &r)
+{
+    if (const char *e = rec_error(r)) return e;
+    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
+    for (i32 i = r.recent_n - 1; i >= from; i--)
+        if (!rec_chatter(r.recent[i % REC_RECENT])) return r.recent[i % REC_RECENT];
+    return "no reason given";
+}
 
 // Writes the run's last lines from ffmpeg to the native log, so a failure can be read there without ffmpeg-video.log.
 // Once per kind of failure: a capture failing the same way every few seconds logs its lines once. Call it after the
@@ -1007,6 +1030,9 @@ static DWORD WINAPI recorder_thread(void *)
         g_reader.pipe = p.err;
         g_reader.run_dir = run_dir;
         g_reader.log = path_join(s.local_dir, L"ffmpeg-video.log");
+        // Cleared here, before the run is watched: the last run's "Conversion failed!" would stop this one at once
+        g_reader.failed = 0;
+        g_reader.recent_n = 0;
         g_reader.segment_tick = 0;
         g_reader.frames = g_reader.dups = g_reader.drops = g_reader.progress_tick = g_reader.out_us = 0;
         HANDLE reader = thread_start(stderr_thread, &g_reader);
@@ -1188,7 +1214,8 @@ static DWORD WINAPI recorder_thread(void *)
 
         bool captured = g_reader.frames > 0 || g_reader.segment_tick;
         if (vendor != VENDOR_CPU && !on_cpu &&
-            rec_gpu_failed(&gpu_fails, code >= 0 && !frozen && !renewed, captured, lived, screen_locked()) &&
+            rec_gpu_failed(&gpu_fails, code > 0 && !frozen && !renewed && rec_error(g_reader), captured, lived,
+                           screen_locked()) &&
             (snap.works & (1 << VENDOR_CPU))) {
             on_cpu = true;
             str_set(cpu_for.s, s.encoder.s);

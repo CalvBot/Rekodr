@@ -1901,12 +1901,42 @@ static void test_gpu_fallback()
     T(!rec_gpu_failed(&n, true, true, 5000, false) && n == 1);
     T(!rec_gpu_failed(&n, true, true, 5000, true) && n == 1);   // locked
     T(!rec_gpu_failed(&n, true, false, 5000, false) && n == 1); // no frames: the capture's problem
-    T(!rec_gpu_failed(&n, false, true, 3000, false) && n == 1); // a settings restart
+    T(!rec_gpu_failed(&n, false, true, 3000, false) && n == 1); // a settings restart, or Rekodr stopping it
     T(!rec_gpu_failed(&n, true, true, 8000, false) && n == 2);
     T(rec_gpu_failed(&n, true, true, 8000, false) && n == 3);
     n = 2;
-    T(!rec_gpu_failed(&n, false, true, 90000, false) && n == 0); // ran fine for a minute and a half
-    T(!rec_gpu_failed(&n, true, true, 120000, false) && n == 0); // failed after two minutes: not the encoder start
+    T(!rec_gpu_failed(&n, false, true, 90000, false) && n == 2); // a minute and a half: still a quick run
+    T(!rec_gpu_failed(&n, false, true, 150000, false) && n == 0); // over two minutes: the count starts again
+
+    // Two quick failures earlier in the day, then an 8-hour run that ends with an encoder error, then the retry that
+    // Rekodr stops itself after a second: none of the last two counts, and recording stays on the GPU.
+    n = 2;
+    T(!rec_gpu_failed(&n, true, true, 8ull * 3600 * 1000, false) && n == 0);
+    T(!rec_gpu_failed(&n, false, true, 1080, false) && n == 0);
+
+    // The reason is ffmpeg's error line, never its closing totals or its talk about stopping
+    StderrReader r = {};
+    const char *eight_hours[] = {
+        "[fc#0 @ 0000019a94d61680] Error requesting a frame from the filtergraph: Generic error in an external library",
+        "[fc#0 @ 0000019a94d61680] Error sending frames to consumers: Generic error in an external library",
+        "[fc#0 @ 0000019a94d61680] Terminating thread with return code -542398533 (Generic error in an external library)",
+        "[out#0/segment @ 0000019a945dbd40] video:4464870KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown",
+        "frame=1731221 fps= 60 q=8.0 Lsize=N/A time=08:00:53.68 bitrate=N/A dup=2940 drop=0 speed=   1x elapsed=8:00:54.39",
+        "speed=   1x",
+        "Conversion failed!",
+    };
+    for (const char *l : eight_hours) str_set(r.recent[r.recent_n++ % REC_RECENT], l);
+    T(!strcmp(rec_why(r), eight_hours[1]) && rec_error(r) == rec_why(r));
+    r = {};
+    const char *stopped[] = {
+        "Press [q] to stop, [?] for help",
+        "Output #0, segment, to 'v_%05d.mkv':",
+        "[q] command received. Exiting.",
+        "[out#0/segment @ 0000020b83f42440] video:296KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown",
+        "frame=   55 fps= 51 q=9.0 Lsize=N/A time=00:00:00.91 bitrate=N/A dup=10 drop=1 speed=0.845x elapsed=0:00:01.08",
+    };
+    for (const char *l : stopped) str_set(r.recent[r.recent_n++ % REC_RECENT], l);
+    T(!rec_error(r) && !strcmp(rec_why(r), stopped[1]));
 }
 
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
