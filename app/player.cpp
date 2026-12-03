@@ -246,6 +246,8 @@ static void player_seek(Player *p, f64 t)
     if (t < 0) t = 0;
     p->pos = t;
     p->ended = false;
+    p->clock_from = t;
+    p->clock_moved = false;
     if (!p->loaded || p->engine->IsSeeking()) { // one at a time, the newest wins
         if (!p->loaded) p->start_at = t;
         else { p->has_seek = true; p->seek_to = t; }
@@ -301,6 +303,8 @@ static void player_play(Player *p)
     else if (p->ended || (p->duration > 0 && p->pos >= p->duration - 0.02)) player_seek(p, p->loop_from);
     p->engine->Play();
     p->paused = false;
+    p->clock_from = p->pos;
+    p->clock_moved = false;
     ui_wake();
 }
 
@@ -372,10 +376,7 @@ static void player_on_media(const Event &e)
             engine_pick_audio(te, *p, p->track_of_engine[i]);
             if (p->rate > 0) te->SetPlaybackRate(p->rate);
             if (p->tracks_free) p->track_synced[i] = -1; // for the editor to put in place
-            else {
-                te->SetCurrentTime(p->pos);
-                if (!p->paused) te->Play();
-            }
+            else te->SetCurrentTime(p->pos); // player_update starts it with the picture
         }
         return;
     }
@@ -450,20 +451,24 @@ static void player_update(Player *p)
                 player_pause(p);
                 player_seek(p, p->stop_at);
             }
-            // The track engines follow the video. One that's drifted is moved back only once it has settled: a
-            // seek in a long file takes a while, and judging the engine again straight after it only seeks it
-            // again, so on a big file it can keep seeking and never get to play.
+            if (!p->clock_moved && !p->paused && !p->engine->IsSeeking() && fabs(p->pos - p->clock_from) > 0.001)
+                p->clock_moved = true;
+            // The track engines follow the video, playing once its clock runs, from where it is. One that's drifted
+            // is moved back only once it has settled: a seek in a long file takes a while, and judging the engine
+            // again straight after it only seeks it again, so on a big file it can keep seeking and never get to play.
             f64 now = ImGui::GetTime();
+            bool run = !p->paused && p->clock_moved;
             for (i32 i = 0; i < p->track_engine_count && !p->tracks_free; i++) {
                 IMFMediaEngine *te = p->track_engine[i];
                 if (!te || te->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_METADATA) continue;
                 bool tp = te->IsPaused() != FALSE;
-                if (p->paused && !tp) te->Pause();
-                if (!p->paused && tp) {
+                if (!run && !tp) te->Pause();
+                if (run && tp) {
+                    if (!te->IsSeeking() && fabs(te->GetCurrentTime() - p->pos) > 0.15) te->SetCurrentTime(p->pos);
                     te->Play();
                     p->track_synced[i] = now;
                 }
-                if (p->paused || p->engine->IsSeeking() || te->IsSeeking() || now - p->track_synced[i] < 1.0 ||
+                if (!run || p->engine->IsSeeking() || te->IsSeeking() || now - p->track_synced[i] < 1.0 ||
                     te->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA)
                     continue;
                 f64 d = te->GetCurrentTime() - p->pos;

@@ -875,6 +875,11 @@ struct Player {
     i32               track_engine_count;
     f64               track_synced[PLAYER_MAX_TRACK_ENGINES]; // ImGui time each was last started or moved
     bool              tracks_free; // the track engines don't follow the video: the editor moves each (Advanced)
+    // The video's time when it was last started or moved. Track engines that follow it wait until its clock has left
+    // that time (clock_moved): the picture's engine takes a moment to preroll or seek, and sound started at once runs
+    // ahead of it.
+    f64               clock_from;
+    bool              clock_moved;
     ID3D11Texture2D          *tex;
     ID3D11ShaderResourceView *srv;
     u32               width, height; // the video's own size, 0 until it's loaded
