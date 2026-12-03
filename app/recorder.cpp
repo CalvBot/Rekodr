@@ -750,13 +750,14 @@ static bool screen_locked()
     return _wcsicmp(name, L"Default") != 0;
 }
 
-// Asks ffmpeg to finish the current segment and exit; kills it if it doesn't within 5 s.
+// Asks ffmpeg to finish the current segment and exit; kills it if it doesn't within `patience` ms (a stalled ffmpeg
+// never acts on the q, so a stall gives it only a second).
 //
 // ffmpeg finishes only once the capture hands it one more frame, and Windows Graphics Capture hands out a frame only
 // when the screen changes: on a still screen ffmpeg would wait forever. So while it stops, a 1x1 fully transparent
 // window that never takes focus or clicks hops between two pixels in a corner of the captured monitor (`nudge`, 0
 // when the capture isn't a monitor's), and each hop is a changed screen.
-static void capture_stop(Proc *p, HMONITOR nudge, bool quiet = false)
+static void capture_stop(Proc *p, HMONITOR nudge, bool quiet = false, u32 patience = 5000)
 {
     if (p->in) {
         DWORD written;
@@ -771,7 +772,7 @@ static void capture_stop(Proc *p, HMONITOR nudge, bool quiet = false)
         if (hop) SetLayeredWindowAttributes(hop, 0, 0, LWA_ALPHA);
     }
     u64 asked = GetTickCount64();
-    for (i32 n = 0; hop && proc_wait(p, 0) < 0 && GetTickCount64() - asked < 5000; n++) {
+    for (i32 n = 0; hop && proc_wait(p, 0) < 0 && GetTickCount64() - asked < patience; n++) {
         // ffmpeg reads the q between frames, up to a second after it was sent: keep making frames until it's gone
         SetWindowPos(hop, HWND_TOPMOST, mi.rcMonitor.right - 1 - (n & 1), mi.rcMonitor.bottom - 1, 0, 0,
                      SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -781,7 +782,7 @@ static void capture_stop(Proc *p, HMONITOR nudge, bool quiet = false)
     }
     if (hop) DestroyWindow(hop);
     u64 spent = GetTickCount64() - asked;
-    if (proc_wait(p, spent < 5000 ? (u32)(5000 - spent) : 0) < 0) {
+    if (proc_wait(p, spent < patience ? (u32)(patience - spent) : 0) < 0) {
         if (!quiet) log_line("video ffmpeg didn't stop when asked; killing it");
         proc_kill(p);
         proc_wait(p, 2000);
@@ -1065,6 +1066,9 @@ static DWORD WINAPI recorder_thread(void *)
         bool announced = false;
         bool frozen = false, idle = false, renewed = false;
         u64 window_tick = started;
+        // The first change ScreenWatch saw since the last segment: a still screen that changes gets 10 s to write
+        // the segment holding the change (and the repeats before it) before the capture counts as stalled
+        u64 change_since = 0, first_change = 0;
         i64 window_frames = 0, window_dups = 0, window_drops = 0, window_out = 0;
         // Strain: while a game is played, video should be written as fast as time passes. Three 10 s windows
         // in a row under 92% of real time means the encoder is behind; three good ones clear it.
@@ -1096,7 +1100,7 @@ static DWORD WINAPI recorder_thread(void *)
             // ffmpeg gave up ("Conversion failed!") but can hang on instead of exiting: stopped now, handled like
             // ffmpeg stopping by itself
             if (g_reader.failed) {
-                capture_stop(&p, nudge, true);
+                capture_stop(&p, nudge, true, 1000);
                 code = 2;
                 break;
             }
@@ -1120,7 +1124,13 @@ static DWORD WINAPI recorder_thread(void *)
             // last segment (ScreenWatch): wait, and the repeats fill the gap once the picture changes. Mouse and
             // keyboard use elsewhere (another monitor, another window) doesn't count. Up to a minute, so the encoder
             // never has a long stretch of repeats to catch up on.
-            bool still = wgc && GetTickCount64() - (u64)g_reader.progress_tick < 3000 && watch.change_tick < since;
+            if (change_since != since) {
+                change_since = since;
+                first_change = 0;
+            }
+            if (!first_change && watch.change_tick >= since) first_change = watch.change_tick;
+            bool still = wgc && GetTickCount64() - (u64)g_reader.progress_tick < 3000 &&
+                         (!first_change || GetTickCount64() - first_change < 10000);
             u64 quiet = GetTickCount64() - since;
             if (still && quiet > 15000 && quiet <= 60000) {
                 if (!idle) log_line("screen unchanged: the capture waits for it to change");
@@ -1132,7 +1142,7 @@ static DWORD WINAPI recorder_thread(void *)
             } else if (quiet > 15000) {
                 if (announced && !screen_locked())
                     log_line("video capture stalled: no new segment for 15 s (%s); restarting it", rec_why(g_reader));
-                capture_stop(&p, nudge, !announced);
+                capture_stop(&p, nudge, true, 1000);
                 code = 2; // handled like ffmpeg stopping by itself: retry with backoff
                 break;
             }
