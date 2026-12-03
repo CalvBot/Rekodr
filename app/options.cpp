@@ -4353,7 +4353,8 @@ static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
     else if (st.who[0] && st.state == R2_SETUP_OK) snprintf(text, cap, "%s  -  %s", st.who, st.text);
     else snprintf(text, cap, "%s", st.text);
     return st.state == R2_SETUP_OK ? COL_OK
-           : st.state == R2_SETUP_FAILED || st.state == R2_SETUP_NO_TOKEN_SCOPE ? COL_WARN : COL_DIM;
+           : st.state == R2_SETUP_FAILED || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST ? COL_WARN
+                                                                                                             : COL_DIM;
 }
 
 // Before Cloudflare's approval page: what the permissions it asks for are for, the Worker Rekodr puts on the
@@ -4438,8 +4439,8 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w)
             dev_click(where, "r2 sign-in cancel");
             r2_sign_in_cancel();
         }
-    } else if (st.state == R2_SETUP_NO_TOKEN_SCOPE || (!signed_in && !has)) {
-        bool again = signed_in || has || st.state == R2_SETUP_NO_TOKEN_SCOPE;
+    } else if (st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST || (!signed_in && !has)) {
+        bool again = signed_in || has || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST;
         snprintf(label, sizeof label, "%s##r2main", again ? "Sign in again" : sign_in);
         if (kit_button(label, KIT_PRIMARY, ImVec2(w, 0))) {
             dev_click(where, "r2 sign in");
