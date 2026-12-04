@@ -9554,6 +9554,15 @@ static void test_worker_releases()
     T(!wu_parse(json, (i64)strlen(json), keys, &r, why, sizeof why));
     T(r.js == 0 && r.player == 0);
     BCryptDestroyKey(pair);
+    // The built-in keys are two different points on P-256
+    T(memcmp(WORKER_KEYS[0], WORKER_KEYS[1], 64) != 0);
+    for (i32 i = 0; i < 2; i++) {
+        struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } blob = {{BCRYPT_ECDSA_PUBLIC_P256_MAGIC, 32}, {}};
+        memcpy(blob.xy, WORKER_KEYS[i], 64);
+        BCRYPT_KEY_HANDLE k = 0;
+        T(BCRYPT_SUCCESS(BCryptImportKeyPair(alg, 0, BCRYPT_ECCPUBLIC_BLOB, &k, (PUCHAR)&blob, sizeof blob, 0)));
+        if (k) BCryptDestroyKey(k);
+    }
     BCryptCloseAlgorithmProvider(alg, 0);
     // base64 lengths and padding
     char *b = 0;
