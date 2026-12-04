@@ -1224,6 +1224,9 @@ static bool steam_app_library(u32 app, Path *out)
     return false;
 }
 
+// Said after each line about a game's cfg file: a test copy's are in its own home
+static const char *am_where() { return is_test_copy() ? " (test copy: local\\gsicfg, not the game's folder)" : ""; }
+
 // Where a game's cfg file goes. False if the game isn't installed. Dota 2 reads its folder of GSI files only when
 // it is there, so it is made; Counter-Strike 2's is its cfg folder.
 static bool gsi_cfg_path(const AmGsi &g, Path *out)
@@ -1428,7 +1431,7 @@ static bool am_tf2_cfg(const wchar_t *tf, bool on)
         fwrite(out, 1, n, f);
         fclose(f);
     }
-    log_line("markers: Team Fortress 2's autoexec.cfg %s", on ? "has Rekodr's line" : "no longer has Rekodr's line");
+    log_line("markers: Team Fortress 2's autoexec.cfg %s%s", on ? "has Rekodr's line" : "no longer has Rekodr's line", am_where());
     return true;
 }
 
@@ -1535,10 +1538,10 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on)
     }
     if (on && changed && !ours) {
         if (FILE *f = _wfopen(flag.s, L"wb")) fclose(f);
-        log_line("markers: Rocket League's Stats API turned on; the game reads it when it starts");
+        log_line("markers: Rocket League's Stats API turned on; the game reads it when it starts%s", am_where());
     } else if (!on && ours) {
         DeleteFileW(flag.s);
-        log_line("markers: Rocket League's Stats API turned back off");
+        log_line("markers: Rocket League's Stats API turned back off%s", am_where());
     }
     return port;
 }
@@ -1614,10 +1617,10 @@ static void am_hs_cfg(bool on)
     }
     if (on && !same && !ours) {
         if (FILE *f = _wfopen(flag.s, L"wb")) fclose(f);
-        log_line("markers: Hearthstone's log.config has Rekodr's [Power] section; the game reads it when it starts");
+        log_line("markers: Hearthstone's log.config has Rekodr's [Power] section; the game reads it when it starts%s", am_where());
     } else if (!on) {
         DeleteFileW(flag.s);
-        log_line("markers: Hearthstone's log.config no longer has Rekodr's [Power] section");
+        log_line("markers: Hearthstone's log.config no longer has Rekodr's [Power] section%s", am_where());
     }
 }
 
@@ -2357,7 +2360,7 @@ static bool am_gsi_cfg(const AmGsi &g, bool on)
     Path cfg;
     if (!gsi_cfg_path(g, &cfg)) return false;
     if (!on) {
-        if (DeleteFileW(cfg.s)) log_line("markers: %s's cfg file removed", name);
+        if (DeleteFileW(cfg.s)) log_line("markers: %s's cfg file removed%s", name, am_where());
         return true;
     }
     char text[2048];
@@ -2376,7 +2379,7 @@ static bool am_gsi_cfg(const AmGsi &g, bool on)
     }
     fwrite(text, 1, (size_t)n, f);
     fclose(f);
-    log_line("markers: %s's cfg file written; the game reads it when it starts", name);
+    log_line("markers: %s's cfg file written; the game reads it when it starts%s", name, am_where());
     return true;
 }
 

@@ -3678,6 +3678,7 @@ static void test_gamedb()
     g_gamedb.index = 0;
     DeleteFileW(json.s);
     DeleteFileW(tsv.s);
+    DeleteFileW(path_join(dir, L"g2.tsv").s);
     RemoveDirectoryW(dir.s);
 }
 
@@ -5306,6 +5307,34 @@ static void remove_tree(const Path &dir)
     op.pFrom = dbl;
     op.fFlags = FOF_NO_UI;
     SHFileOperationW(&op);
+}
+
+// Deletes what earlier test runs left in %TEMP% when they were stopped midway: every rekodr-test-* whose name ends
+// in the id of a process that is gone
+static void remove_old_test_files()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path pattern = {};
+    swprintf(pattern.s, MAX_PATH, L"%srekodr-test-*", temp);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern.s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const wchar_t *dash = wcsrchr(fd.cFileName, L'-');
+        DWORD pid = (DWORD)wcstoul(dash + 1, 0, 10);
+        if (!pid || pid == GetCurrentProcessId()) continue;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (p) {
+            CloseHandle(p);
+            continue;
+        }
+        Path old = {};
+        swprintf(old.s, MAX_PATH, L"%s%s", temp, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(old);
+        else DeleteFileW(old.s);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
 }
 
 // The service's public files (static_lookup): an exe's name and file number, each kind of entry, and what a
@@ -9611,6 +9640,7 @@ static void test_worker_releases()
 int main()
 {
     InitializeSRWLock(&g_log_lock);
+    remove_old_test_files();
     test_lengths();
     test_command_starts_app();
     test_capture_allowed();
