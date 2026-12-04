@@ -2,13 +2,13 @@
 //
 // - Video: every segment that overlaps the stretch is deleted, so it goes in the segments' 2 s steps, rounded out.
 //   A segment missing from a run reads as a gap (buffer.cpp), and saves cut gaps out.
-// - Sound: saves join a stream's segments end to end, so none is deleted. Every segment that overlaps the stretch
-//   is written again by ffmpeg with the stretch silent, exactly at its edges, and the stream's peaks.bin is zeroed
-//   there.
+// - Sound: saves join a stream's segments end to end, so none is deleted. In every segment that overlaps the
+//   stretch, each frame over it, and the one on each side (a frame's sound spills into the next), is swapped for a
+//   silent one, and the stream's peaks.bin is zeroed there.
 // - The webcam's video (buffer\cam) goes as the screen's does.
 // - An unsaved session's poster made from a deleted segment is deleted too (thumbs\posters).
-// Footage still being written (the newest video segment, a stream's open sound segment) is done once ffmpeg has
-// finished it: the stretch is gone over every second until 15 s after its end. Each pass that changed something
+// Footage still being written (the newest video segment, a stream's open sound segment) is done once it is
+// finished: the stretch is gone over every second until 15 s after its end. Each pass that changed something
 // posts EV_ERASE (b = 0), and the end of the job posts it with b = 1.
 
 enum { ERASE_QUEUE = 8, ERASE_DONE_MAX = 4096 };
@@ -16,7 +16,7 @@ static const i64 ERASE_LIVE_US = 15 * 1000000LL; // after a stretch's end, every
 
 struct EraseJob {
     i64  from_us, to_us;
-    Path buffer_dir, ffmpeg, posters; // posters: thumbs\posters
+    Path buffer_dir, posters; // posters: thumbs\posters
 };
 
 struct EraseDone { // a sound segment already silenced in this job
@@ -40,28 +40,44 @@ static bool erase_was_done(const EraseDone *done, i32 n, const char *dir, const 
     return false;
 }
 
-// Writes `file` again with [a, b] (seconds of its stream) silent, through a temp file in the same folder.
-static bool erase_silence(const EraseJob &j, const Path &dir, const char *name, f64 a, f64 b)
+// Writes segment `g` again with the stretch silent, through a temp file in the same folder.
+static bool erase_silence(const EraseJob &j, const Path &dir, const AudioStreamInfo &st, const AudioSeg &g)
 {
+    const char *name = g.name;
     wchar_t wname[32], tname[48];
     utf8_to_wide(name, wname, COUNT(wname));
     swprintf(tname, COUNT(tname), L"erase-%s.tmp", wname);
     Path in = path_join(dir, wname), tmp = path_join(dir, tname);
-    wchar_t args[4096];
-    args[0] = 0;
-    i32 cap = COUNT(args);
-    // -copyts keeps the segment's timestamps, which carry on from the stream's start, so `t` is a stream time.
-    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-copyts", "-i"};
-    arg_list(args, cap, head, COUNT(head));
-    cmd_arg(args, cap, in.s);
-    arg_pair(args, cap, "-af", "volume=enable='between(t,%.6f,%.6f)':volume=0", a, b);
-    static const char *const tail[] = {"-c:a", "libopus", "-b:a", "128k", "-application", "audio", "-f", "matroska"};
-    arg_list(args, cap, tail, COUNT(tail));
-    cmd_arg(args, cap, tmp.s);
-    char out[512];
-    i32 code = proc_run(j.ffmpeg.s, args, 60000, out, sizeof out);
-    if (code != 0) {
-        log_line("erase: couldn't silence %s (%d): %s", name, code, trim(out));
+    HANDLE f = CreateFileW(in.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) {
+        log_line("erase: couldn't open %s (%d)", name, (int)GetLastError());
+        return false;
+    }
+    LARGE_INTEGER size = {};
+    GetFileSizeEx(f, &size);
+    u8 *data = size.QuadPart < (1 << 26) ? (u8 *)malloc((size_t)size.QuadPart + 1) : 0;
+    DWORD got = 0;
+    bool ok = data && ReadFile(f, data, (DWORD)size.QuadPart, &got, 0) && got == size.QuadPart;
+    CloseHandle(f);
+    FILE *o = ok ? _wfopen(tmp.s, L"wb") : 0;
+    ok = o != 0;
+    i64 at = 0;
+    for (i64 k = g.frame; ok && at < got; k++) {
+        i32 n = adts_frame_len(data + at, got - at);
+        if (!n) { // a torn end: kept as it is
+            ok = fwrite(data + at, 1, (size_t)(got - at), o) == (size_t)(got - at);
+            break;
+        }
+        bool quiet = aac_frame_us(st, k + 2) > j.from_us && aac_frame_us(st, k - 1) < j.to_us;
+        u8 silent[16];
+        i32 len = quiet ? aac_silent_frame(adts_channels(data + at), silent) : n;
+        ok = fwrite(quiet ? silent : data + at, 1, len, o) == (size_t)len;
+        at += n;
+    }
+    free(data);
+    if (o && fclose(o)) ok = false;
+    if (!ok) {
+        log_line("erase: couldn't silence %s", name);
         DeleteFileW(tmp.s);
         return false;
     }
@@ -152,11 +168,10 @@ static bool erase_pass(const EraseJob &j, BufferIdx *b, EraseDone *done, i32 *do
                 }
                 continue;
             }
-            if (g.end_us <= j.from_us || g.start_us >= j.to_us) continue;
+            if (g.end_us + 25000 <= j.from_us || g.start_us - 25000 >= j.to_us) continue; // a frame on each side too
             touched = true;
             if (erase_was_done(done, *done_n, st.dir, g.name)) continue;
-            f64 a = (f64)(j.from_us - st.start_us) / 1e6, z = (f64)(j.to_us - st.start_us) / 1e6;
-            if (erase_silence(j, dir, g.name, a, z)) changed = true;
+            if (erase_silence(j, dir, st, g)) changed = true;
             if (*done_n < ERASE_DONE_MAX) {
                 str_set(done[*done_n].dir, st.dir);
                 str_set(done[*done_n].name, g.name);
@@ -208,7 +223,7 @@ static DWORD WINAPI erase_thread(void *)
 }
 
 // Main thread: deletes [from_us, to_us) of the buffer for good. False when too many stretches are waiting.
-static bool erase_start(const Path &buffer_dir, const Path &ffmpeg, const Path &posters, i64 from_us, i64 to_us)
+static bool erase_start(const Path &buffer_dir, const Path &posters, i64 from_us, i64 to_us)
 {
     if (to_us <= from_us) return false;
     AcquireSRWLockExclusive(&g_erase.lock);
@@ -218,7 +233,6 @@ static bool erase_start(const Path &buffer_dir, const Path &ffmpeg, const Path &
         j.from_us = from_us;
         j.to_us = to_us;
         j.buffer_dir = buffer_dir;
-        j.ffmpeg = ffmpeg;
         j.posters = posters;
         WakeConditionVariable(&g_erase.wake);
     }

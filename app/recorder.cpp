@@ -13,7 +13,7 @@
 //   <buffer>\video\<run>\v_00000.mkv ...   one folder per ffmpeg run, named after its local start time
 //                        list.csv         "v_00000.mkv,0.000000,2.000000" per finished segment (ffmpeg writes it)
 //                        anchor.txt       wall-clock us of the run's first frame, no line ending
-//   <buffer>\audio\<stream>\a_00000.mka   audio.cpp's, with list.csv and meta.json ("start_us": us)
+//   <buffer>\audio\<stream>\a_00000.aac   audio.cpp's, with list.csv and meta.json ("start_us": us)
 //   <buffer>\cam\<run>\v_00000.mkv        webcam.cpp's, as the video's
 //   <buffer>\activity.tsv, focus.tsv     "us<TAB>exe" lines; the pruner drops the old ones
 
@@ -1312,7 +1312,7 @@ struct PruneFile {
     i64  start_us, end_us;
     i64  size;
     i32  dir;
-    i32  num;    // v_<num>.mkv / a_<num>.mka
+    i32  num;    // v_<num>.mkv / a_<num>.aac
     bool listed; // finished for certain
 };
 
@@ -1340,7 +1340,7 @@ static i32 media_num(const char *name, bool video)
     if (name[0] != (video ? 'v' : 'a') || name[1] != '_' || !isdigit((u8)name[2])) return -1;
     char *end = 0;
     long n = strtol(name + 2, &end, 10);
-    if (strcmp(end, video ? ".mkv" : ".mka")) return -1;
+    if (strcmp(end, video ? ".mkv" : ".aac")) return -1;
     return (i32)n;
 }
 
@@ -1463,7 +1463,7 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
     WIN32_FILE_ATTRIBUTE_DATA la;
     if (GetFileAttributesExW(list.s, GetFileExInfoStandard, &la)) d->idle_us = filetime_us(la.ftLastWriteTime);
 
-    Path pattern = path_join(dir, video ? L"*.mkv" : L"*.mka");
+    Path pattern = path_join(dir, video ? L"*.mkv" : L"*.aac");
     WIN32_FIND_DATAW f;
     HANDLE h = FindFirstFileW(pattern.s, &f);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -1601,7 +1601,7 @@ static void prune_pass()
         if (!f->listed && (d->current || f->end_us > settled)) continue; // may be the segment being written
         Path dir = prune_dir_path(s, *d);
         wchar_t name[32];
-        swprintf(name, COUNT(name), d->video ? L"v_%05d.mkv" : L"a_%05d.mka", f->num);
+        swprintf(name, COUNT(name), d->video ? L"v_%05d.mkv" : L"a_%05d.aac", f->num);
         Path p = path_join(dir, name);
         if (DeleteFileW(p.s)) {
             freed += f->size;

@@ -5,9 +5,9 @@
 //   buffer\video\<run>\v_00000.mkv ...  one folder per capture ffmpeg run (restarts after the lock screen etc.)
 //                      list.csv       "v_00000.mkv,0.000000,2.000000" per finished segment (ffmpeg writes it)
 //                      anchor.txt     wall-clock us of the run's first frame
-//   buffer\audio\<stream>\a_00000.mka one folder per app audio stream (or the mic), Opus, 10 s segments
-//                      list.csv       as above, seconds from the stream's start
-//                      meta.json      {"kind":"app","exe":"spotify.exe","pid":1,"start_us":...}
+//   buffer\audio\<stream>\a_00000.aac one folder per app audio stream, input and the Mix: AAC in ADTS, 10 s segments
+//                      list.csv       as above, seconds of frames from the stream's first (AAC_FRAME)
+//                      meta.json      {"kind":"app","exe":"spotify.exe","pid":1,"start_us":...,"channels":2}
 //   buffer\activity.tsv               "us<TAB>exe" per change of the game being played (empty exe = desktop)
 //   buffer\focus.tsv                  "us<TAB>exe" per change of the program in front, whatever it is
 //
@@ -354,15 +354,47 @@ static bool read_video_since(const Path &video_dir, const BufferIdx &prev, Buffe
     return true;
 }
 
+// Frame numbers from list.csv's seconds, which count frames from the stream's first.
+static i64 aac_secs_frames(f64 s) { return (i64)(s * AUDIO_RATE / (f64)AAC_FRAME + 0.5); }
+
+// The wall clock of the first sample of a stream's frame `k`.
+static i64 aac_frame_us(const AudioStreamInfo &st, i64 k)
+{
+    return st.start_us + (k * AAC_FRAME - AAC_LEAD) * 1000000 / AUDIO_RATE;
+}
+
+// ADTS: every frame has a 7-byte header (no CRC) giving its length. The length of the frame at `p`, 0 if there's
+// no whole one there.
+static i32 adts_frame_len(const u8 *p, i64 avail)
+{
+    if (avail < 7 || p[0] != 0xFF || (p[1] & 0xF6) != 0xF0) return 0;
+    i32 n = ((p[3] & 3) << 11) | (p[4] << 3) | (p[5] >> 5);
+    return n >= 7 && n <= avail ? n : 0;
+}
+
+static i32 adts_channels(const u8 *p) { return ((p[2] & 1) << 2) | (p[3] >> 6); }
+
+// One frame of silence as ffmpeg's encoder writes it, header first: 13 bytes in stereo, 11 in mono.
+static i32 aac_silent_frame(i32 channels, u8 out[16])
+{
+    static const u8 stereo[] = {0x21, 0x10, 0x04, 0x60, 0x8C, 0x1C}, mono[] = {0x01, 0x18, 0x20, 0x07};
+    const u8 *body = channels == 1 ? mono : stereo;
+    i32 n = 7 + (channels == 1 ? (i32)sizeof mono : (i32)sizeof stereo);
+    u8 head[7] = {0xFF, 0xF1, 0x4C, (u8)((channels << 6) | (n >> 11)), (u8)(n >> 3), (u8)(((n & 7) << 5) | 0x1F), 0xFC};
+    memcpy(out, head, 7);
+    memcpy(out + 7, body, n - 7);
+    return n;
+}
+
 // Reads the segments of the stream at b->streams[b->stream_count], in `dir`, onto the end of b->audio_segs.
 static void read_stream(const Path &dir, BufferIdx *b, BufferScratch *s)
 {
     AudioStreamInfo *st = &b->streams[b->stream_count];
     list_stamp(dir, &st->list_written_us, &st->list_bytes);
-    list_media(dir, L"*.mka", s);
+    list_media(dir, L"*.aac", s);
     read_list(dir, s);
     st->first_seg = b->audio_seg_count;
-    i64 next_start = 0; // offset from the stream start
+    i64 next_frame = 0;
     for (i32 f = 0; f < s->file_count; f++) {
         if (!buf_grow(b->audio_segs, b->audio_seg_cap, b->audio_seg_count + 1)) break;
         const ScratchFile *file = &s->files[f];
@@ -375,13 +407,16 @@ static void read_stream(const Path &dir, BufferIdx *b, BufferScratch *s)
         str_set(a->name, file->name);
         a->size = file->size;
         if (line) {
-            a->start_us = st->start_us + secs_to_us(line->start);
-            a->end_us = st->start_us + secs_to_us(line->end);
-            next_start = secs_to_us(line->end);
+            a->frame = aac_secs_frames(line->start);
+            a->frames = (i32)(aac_secs_frames(line->end) - a->frame);
+            a->end_us = aac_frame_us(*st, a->frame + a->frames);
+            next_frame = a->frame + a->frames;
         } else {
-            a->start_us = st->start_us + next_start; // not listed yet: the one being written
+            a->frame = next_frame; // not listed yet: the one being written
             a->open = true;
         }
+        a->start_us = aac_frame_us(*st, a->frame);
+        if (a->start_us < st->start_us) a->start_us = st->start_us;
     }
     // An unlisted file before the last one means ffmpeg died mid-segment: keep only the segments after it,
     // which run on contiguously to the end.
@@ -412,7 +447,10 @@ static bool read_stream_new(const Path &audio_dir, const char *name, BufferIdx *
     for (char *c = exe; *c; c++) *c = (char)tolower((u8)*c);
     str_set(st->exe, exe);
     st->mic = !strcmp(kind, "mic");
+    st->mix = !strcmp(kind, "mix");
     st->start_us = strtoll(num, 0, 10);
+    st->raw = json_field(json, "raw", num, sizeof num) && !strcmp(num, "true");
+    st->channels = json_field(json, "channels", num, sizeof num) && !strcmp(num, "1") ? 1 : 2;
     if (json_field(json, "pid", num, sizeof num)) st->pid = (u32)strtoul(num, 0, 10);
     json_field(json, "path", st->path, sizeof st->path);
     json_field(json, "device", st->device, sizeof st->device);
