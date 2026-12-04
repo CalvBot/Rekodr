@@ -97,7 +97,6 @@ struct SaveWork {
     i32          stream_count;
     Track        tracks[130];
     i32          track_count;
-    i64          track_lead[130];   // samples a player skips at the start of each built track
     GameTime     games[64];
     i32          game_count;
     char         graph[1 << 20];
@@ -579,10 +578,10 @@ struct TrackRun { i32 stream; i64 at, from, n; };
 static i64 floor_div(i64 a, i64 b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 
 // Track `t` as an ADTS file of the streams' own frames, placed where the clip has them (pieces), silence between.
-// Returns the samples of lead a player skips at its start (ffmpeg's -itsoffset), -1 on failure. The first stretch
-// lands to the sample; each later one to the nearest frame (within 512 samples) of where it belongs, from the frame
-// holding its first sample.
-static i64 build_track(SaveWork *w, i32 t, i64 total_us, const Path &audio_dir, const Path &file)
+// Every track starts with one frame of lead (AAC_LEAD), which the MP4's edit list skips; Media Foundation plays it,
+// so there every track is the same 21 ms late. Each stretch goes to the nearest frame (within 512 samples) of where
+// it belongs, from the frame holding its first sample; the first also with the frame before, for the decoder.
+static bool build_track(SaveWork *w, i32 t, i64 total_us, const Path &audio_dir, const Path &file)
 {
     const BufferIdx &b = w->buf;
     g_frames.stream = -1; // the buffer may have changed since it was read
@@ -613,21 +612,18 @@ static i64 build_track(SaveWork *w, i32 t, i64 total_us, const Path &audio_dir, 
         runs[j] = r;
     }
     FILE *f = _wfopen(file.s, L"wb");
-    if (!f) return -1;
+    if (!f) return false;
     u8 silent[16];
     i32 silent_len = aac_silent_frame(w->tracks[t].channels, silent);
-    i64 lead = AAC_LEAD, next = 0; // the next frame to write
-    if (run_count) {
-        i64 j0 = runs[0].at / AAC_FRAME, k0 = runs[0].from / AAC_FRAME;
-        lead = j0 * AAC_FRAME + runs[0].from - (k0 * AAC_FRAME - AAC_LEAD) - runs[0].at;
-    }
-    i64 total = (total_us * (AUDIO_RATE / 1000) / 1000 + lead + AAC_FRAME - 1) / AAC_FRAME;
+    i64 next = 0; // the next frame to write
+    i64 total = (total_us * (AUDIO_RATE / 1000) / 1000 + AAC_LEAD + AAC_FRAME - 1) / AAC_FRAME;
     bool ok = true;
     for (i32 i = 0; i < run_count && ok; i++) {
         const TrackRun &r = runs[i];
-        // Source frame k plays at output frame k + d: frame k holds samples from k * AAC_FRAME - AAC_LEAD.
-        i64 d = floor_div(r.at + lead - r.from - AAC_LEAD + AAC_FRAME / 2, AAC_FRAME);
-        i64 k_from = r.from / AAC_FRAME + (i ? 1 : 0); // the first stretch with the frame before, for the decoder
+        // Source frame k plays at output frame k + d: both hold samples from k * AAC_FRAME - AAC_LEAD.
+        i64 d = floor_div(r.at - r.from + AAC_FRAME / 2, AAC_FRAME);
+        i64 k_from = r.from / AAC_FRAME + (i ? 1 : -1);
+        if (k_from < 0) k_from = 0;
         i64 k_to = (r.from + r.n - 1) / AAC_FRAME + 1;
         for (i64 k = k_from; k <= k_to && ok; k++) {
             i64 j = k + d;
@@ -643,7 +639,7 @@ static i64 build_track(SaveWork *w, i32 t, i64 total_us, const Path &audio_dir, 
     }
     for (; next < total && ok; next++) ok = fwrite(silent, 1, silent_len, f) == (size_t)silent_len;
     if (fclose(f)) ok = false;
-    return ok ? lead : -1;
+    return ok;
 }
 
 // One concat-list line. A single quote in the path is closed, escaped and reopened, as the concat demuxer wants.
@@ -1072,8 +1068,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     // The tracks, a file each (a preview only plays here: the Mix is enough)
     i32 built = preview ? 1 : w->track_count;
     for (i32 k = 0; k < built; k++) {
-        w->track_lead[k] = build_track(w, k, total_us, audio_dir, work_file(work, L"a%d.aac", k));
-        if (w->track_lead[k] < 0) {
+        if (!build_track(w, k, total_us, audio_dir, work_file(work, L"a%d.aac", k))) {
             snprintf(out, out_cap, "couldn't write the save's work files");
             remove_work_files(work, k + 1);
             return SAVE_EV_FAILED;
@@ -1132,7 +1127,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     cmd_arg(a, cap, path_join(work, L"video.txt").s);
     // Each track starts with its lead, which the file's edit list skips.
     for (i32 k = 0; k < built; k++) {
-        arg_pair(a, cap, "-itsoffset", "-%.6f", (f64)w->track_lead[k] / AUDIO_RATE);
+        arg_pair(a, cap, "-itsoffset", "-%.6f", (f64)AAC_LEAD / AUDIO_RATE);
         arg_pair(a, cap, "-f", "aac");
         cmd_arg8(a, cap, "-i");
         cmd_arg(a, cap, work_file(work, L"a%d.aac", k).s);

@@ -794,10 +794,11 @@ static void test_save_seams()
         f32 *got = decode(out, false, &n);
         i64 len = (clip_end - clip_start) * 48000 / 1000000;
         T(got && n >= len - 2048 && n <= len + 2048);
-        // Every 0.5 s, across the joins too: the sound found where it was recorded, to the sample
+        // Every 0.5 s, across the joins too: the sound found where it was recorded, within half a frame, and off by
+        // the same everywhere
         i64 lead = clip_start * 48000 / 1000000;
-        i32 off_lags = 0, weak = 0;
-        const i32 W = 2400, R = 480;
+        i32 off_lags = 0, weak = 0, first_lag = INT32_MIN;
+        const i32 W = 2400, R = 600;
         for (i32 at = R; got && at + W + R < n && lead + at + W + R < src_n; at += 24000) {
             f64 best = -1;
             i32 lag = 0;
@@ -808,7 +809,8 @@ static void test_save_seams()
                 f64 r = xy / sqrt(xx * yy + 1e-12);
                 if (r > best) best = r, lag = d;
             }
-            if (lag < -1 || lag > 1) off_lags++;
+            if (first_lag == INT32_MIN) first_lag = lag;
+            if (lag < -512 || lag > 512 || lag < first_lag - 1 || lag > first_lag + 1) off_lags++;
             if (best < 0.6) weak++;
         }
         T(off_lags == 0 && weak == 0);
@@ -2615,8 +2617,8 @@ static void test_adts()
     T(adts_frame_len(f, 10) == 0 && adts_frame_len(f + 1, 10) == 0);
 }
 
-// A track is the stream's own frames: the first stretch to the sample (the lead), a later one to the nearest frame,
-// silence after the stream's end.
+// A track is the stream's own frames after one frame of lead, each stretch to the nearest frame, silence after the
+// stream's end.
 static void test_build_track()
 {
     wchar_t temp[MAX_PATH];
@@ -2654,8 +2656,7 @@ static void test_build_track()
     w->pieces[1] = {5000000, 7000000, 2000000};
     w->piece_count = 2;
     Path out = path_join(root, L"a0.aac");
-    i64 lead = build_track(w, 0, 4000000, audio, out);
-    T(lead == 1920);
+    T(build_track(w, 0, 4000000, audio, out));
     static u8 data[8192];
     f = _wfopen(out.s, L"rb");
     i32 size = f ? (i32)fread(data, 1, sizeof data, f) : 0;
@@ -2667,13 +2668,13 @@ static void test_build_track()
         got[n++] = len == 9 ? data[at + 7] << 8 | data[at + 8] : -1; // -1: silence
         at += len;
     }
-    // (4 s * 48000 + 1920) / 1024, rounded up
-    T(n == 190);
-    // Frame 0 holds samples from 45 * 1024 (it's frame 46), and the lead skips 1920 to land on 48000
-    T(got[0] == 46 && got[94] == 140 && got[95] == 141);
-    // 5 s goes to the nearest frame: the clip's frame 96 is the stream's 236
-    T(got[96] == 236 && got[97] == 237 && got[159] == 299);
-    T(got[160] == -1 && got[189] == -1);
+    // (4 s * 48000 + 1024) / 1024, rounded up
+    T(n == 189);
+    // 1 s is sample 48000, nearest the start of frame 48 (48128): that plays first, after frame 47 as the lead
+    T(got[0] == 47 && got[1] == 48 && got[93] == 140 && got[94] == 141);
+    // 5 s (sample 240000) the same way: the clip's frame 95 is the stream's 236
+    T(got[95] == 236 && got[96] == 237 && got[158] == 299);
+    T(got[159] == -1 && got[188] == -1);
     SHFILEOPSTRUCTW op = {};
     static wchar_t from[MAX_PATH + 2];
     memset(from, 0, sizeof from);
