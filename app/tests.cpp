@@ -363,6 +363,50 @@ static bool test_known(const char *name, char *out, i32 cap)
     return g != 0;
 }
 
+// Opus sound (a_<num>.mka) in a stream's folder ages out a segment at a time like the rest; the folder stays while
+// any is left.
+static void test_prune_mka()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-prune-%u", temp, GetCurrentProcessId());
+    Path stream = path_join(path_join(root, L"audio"), L"s1_mic_0");
+    SHCreateDirectoryExW(0, stream.s, 0);
+    auto put = [](const Path &p, const char *text) {
+        FILE *f = _wfopen(p.s, L"wb");
+        if (f) { fputs(text, f); fclose(f); }
+    };
+    // Started 2 h ago: its first segment is past the 1 h buffer, its second (at 5000 s) isn't
+    char text[128];
+    snprintf(text, sizeof text, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", now_us() - 7200 * 1000000LL);
+    put(path_join(stream, L"meta.json"), text);
+    put(path_join(stream, L"list.csv"), "a_00000.mka,0.000000,10.000000\na_00500.mka,5000.000000,5010.000000\n");
+    put(path_join(stream, L"a_00000.mka"), "x");
+    put(path_join(stream, L"a_00500.mka"), "x");
+    put(path_join(stream, L"a_00001.txt"), "x"); // not ours
+    RecSettings saved = g_rec.settings;
+    g_rec.settings = {};
+    g_rec.settings.buffer_dir = root;
+    g_rec.settings.buffer_hours = 1;
+    prune_pass();
+    g_rec.settings = saved;
+    T(!file_exists(path_join(stream, L"a_00000.mka").s) && file_exists(path_join(stream, L"a_00500.mka").s));
+    T(file_exists(path_join(stream, L"meta.json").s) && file_exists(path_join(stream, L"list.csv").s));
+    T(file_exists(path_join(stream, L"a_00001.txt").s));
+    bool mka = false;
+    T(media_num("a_00007.mka", false, &mka) == 7 && mka && media_num("a_00007.aac", false, &mka) == 7 && !mka);
+    T(media_num("v_00007.mka", true) == -1 && media_num("a_00007.mkv", false) == -1);
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    T(SHFileOperationW(&op) == 0);
+}
+
 // A buffer with more stream folders and segments than any fixed size: the index holds all of them, the newest too,
 // and a read since the last one keeps them. Pruned segments and a stream folder that's gone leave a read since the
 // last one partial.
@@ -9710,6 +9754,7 @@ int main()
     test_backup_places();
     test_webcam();
     test_buffer_many();
+    test_prune_mka();
     test_erase();
     test_save_seams();
     test_save_overlap();
