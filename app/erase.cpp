@@ -3,8 +3,8 @@
 // - Video: every segment that overlaps the stretch is deleted, so it goes in the segments' 2 s steps, rounded out.
 //   A segment missing from a run reads as a gap (buffer.cpp), and saves cut gaps out.
 // - Sound: saves join a stream's segments end to end, so none is deleted. Every segment that overlaps the stretch
-//   is written again by ffmpeg with the stretch silent, exactly at its edges, and the stream's peaks.bin is zeroed
-//   there.
+//   is written again by an export worker with the stretch silent, exactly at its edges, and the stream's peaks.bin
+//   is zeroed there.
 // - The webcam's video (buffer\cam) goes as the screen's does.
 // - An unsaved session's poster made from a deleted segment is deleted too (thumbs\posters).
 // Footage still being written (the newest video segment, a stream's open sound segment) is done once ffmpeg has
@@ -16,7 +16,7 @@ static const i64 ERASE_LIVE_US = 15 * 1000000LL; // after a stretch's end, every
 
 struct EraseJob {
     i64  from_us, to_us;
-    Path buffer_dir, ffmpeg, posters; // posters: thumbs\posters
+    Path buffer_dir, posters; // posters: thumbs\posters
 };
 
 struct EraseDone { // a sound segment already silenced in this job
@@ -47,22 +47,21 @@ static bool erase_silence(const EraseJob &j, const Path &dir, const char *name, 
     utf8_to_wide(name, wname, COUNT(wname));
     swprintf(tname, COUNT(tname), L"erase-%s.tmp", wname);
     Path in = path_join(dir, wname), tmp = path_join(dir, tname);
-    wchar_t args[4096];
-    args[0] = 0;
-    i32 cap = COUNT(args);
-    // -copyts keeps the segment's timestamps, which carry on from the stream's start, so `t` is a stream time.
-    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-copyts", "-i"};
-    arg_list(args, cap, head, COUNT(head));
-    cmd_arg(args, cap, in.s);
-    arg_pair(args, cap, "-af", "volume=enable='between(t,%.6f,%.6f)':volume=0", a, b);
-    static const char *const tail[] = {"-c:a", "libopus", "-b:a", "128k", "-application", "audio", "-f", "matroska"};
-    arg_list(args, cap, tail, COUNT(tail));
-    cmd_arg(args, cap, tmp.s);
-    char out[512];
-    i32 code = export_run(j.ffmpeg.s, args, 60000, out, sizeof out);
+    static MediaJob mj;
+    media_job_reset(&mj);
+    // The segment's timestamps carry on from the stream's start and are kept, so `t` is a stream time.
+    media_add_input(&mj, in, false)->keep_ts = true;
+    char graph[160];
+    snprintf(graph, sizeof graph, "[0:a]volume=enable='between(t,%.6f,%.6f)':volume=0[a]", a, b);
+    mj.graph = graph;
+    MediaOut *o = media_add_output(&mj, "a", false);
+    str_set(o->encoder, "libopus");
+    str_set(o->opts, "b=128k application=audio");
+    mj.out_path = tmp;
+    str_set(mj.out_format, "matroska");
+    i32 code = export_media(&mj, 0);
     if (code != 0) {
-        log_line("erase: couldn't silence %s (%d): %s", name, code, trim(out));
-        DeleteFileW(tmp.s);
+        log_line("erase: couldn't silence %s: %s", name, mj.error);
         return false;
     }
     if (!MoveFileExW(tmp.s, in.s, MOVEFILE_REPLACE_EXISTING)) {
@@ -208,7 +207,7 @@ static DWORD WINAPI erase_thread(void *)
 }
 
 // Main thread: deletes [from_us, to_us) of the buffer for good. False when too many stretches are waiting.
-static bool erase_start(const Path &buffer_dir, const Path &ffmpeg, const Path &posters, i64 from_us, i64 to_us)
+static bool erase_start(const Path &buffer_dir, const Path &posters, i64 from_us, i64 to_us)
 {
     if (to_us <= from_us) return false;
     AcquireSRWLockExclusive(&g_erase.lock);
@@ -218,7 +217,6 @@ static bool erase_start(const Path &buffer_dir, const Path &ffmpeg, const Path &
         j.from_us = from_us;
         j.to_us = to_us;
         j.buffer_dir = buffer_dir;
-        j.ffmpeg = ffmpeg;
         j.posters = posters;
         WakeConditionVariable(&g_erase.wake);
     }

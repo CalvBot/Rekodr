@@ -747,7 +747,6 @@ static void test_erase()
     j.from_us = t0 + 13000000;
     j.to_us = t0 + 15500000;
     j.buffer_dir = root;
-    j.ffmpeg = ffmpeg;
     j.posters = posters;
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     EraseDone *done = (EraseDone *)malloc(ERASE_DONE_MAX * sizeof(EraseDone));
@@ -3161,7 +3160,7 @@ static void test_mic_test()
     auto wait = [&] {
         for (i32 i = 0; i < 600 && (t.state == MT_RECORDING || t.state == MT_RENDERING); i++) Sleep(50);
     };
-    mic_test_start("", s, true, ffmpeg, dir);
+    mic_test_start("", s, true, dir);
     wait();
     T(t.state == MT_READY && t.autoplay == 1 && t.progress == 1);
     t.autoplay = 0;

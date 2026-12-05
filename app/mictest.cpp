@@ -1,6 +1,6 @@
 // Test, in a mic's Sound panel: MIC_TEST_S seconds from that mic, saved as a WAV, then played as recorded (Before)
-// and through its sound (After, made by ffmpeg with mic_chain). After is made again whenever the sound changes. A
-// test copy that may not capture (capture_allowed) hears a made-up voice instead of the mic.
+// and through its sound (After, made in an export worker with mic_chain). After is made again whenever the sound
+// changes. A test copy that may not capture (capture_allowed) hears a made-up voice instead of the mic.
 
 static const i32 MIC_TEST_S = 5;
 enum MicTestState : LONG { MT_IDLE, MT_RECORDING, MT_RENDERING, MT_READY, MT_FAILED };
@@ -14,7 +14,7 @@ struct MicTest { // the panel's thread starts and ends it; its own thread record
     volatile LONG autoplay;       // set when After is made: 1 = play Before then After, 2 = After; the UI starts it
     char id[128];                 // the device, "" = Windows' default
     bool fake, fast;              // fast: not paced to the clock (tests)
-    Path ffmpeg, before, after;
+    Path before, after;
     MicSound sound;               // what After is made with
     HANDLE thread, player;
 };
@@ -62,22 +62,22 @@ static bool mic_test_wav_write(const wchar_t *path, const f32 *frames, i32 n)
     return ok;
 }
 
-// After from Before: the sound's filters, through ffmpeg in an export worker.
-static bool mic_test_render(const Path &ffmpeg, const Path &before, const MicSound &s, const Path &after)
+// After from Before: the sound's filters, in an export worker.
+static bool mic_test_render(const Path &before, const MicSound &s, const Path &after)
 {
-    char chain[512];
+    char chain[512], graph[600];
     mic_chain(s, chain, sizeof chain);
-    const char *a[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"};
-    const char *b[] = {"-af", chain, "-c:a", "pcm_s16le"};
-    wchar_t args[2048] = {};
-    arg_list(args, COUNT(args), a, COUNT(a));
-    cmd_arg(args, COUNT(args), before.s);
-    wchar_t more[1024] = {};
-    arg_list(more, COUNT(more), b, COUNT(b));
-    wcscat_s(args, L" ");
-    wcscat_s(args, more);
-    cmd_arg(args, COUNT(args), after.s);
-    return export_run(ffmpeg.s, args, 30000, 0, 0) == 0;
+    snprintf(graph, sizeof graph, "[0:a]%s[a]", chain);
+    static MediaJob j;
+    media_job_reset(&j);
+    media_add_input(&j, before, false);
+    j.graph = graph;
+    str_set(media_add_output(&j, "a", false)->encoder, "pcm_s16le");
+    j.out_path = after;
+    str_set(j.out_format, "wav");
+    if (export_media(&j, 0) == 0) return true;
+    log_line("mic test: After couldn't be made: %s", j.error);
+    return false;
 }
 
 // The mic's frames for MIC_TEST_S seconds, 48 kHz stereo float as Windows gives them. False if it can't be opened.
@@ -207,8 +207,7 @@ static DWORD WINAPI mic_test_thread(void *arg)
         }
     }
     InterlockedExchange(&t.state, MT_RENDERING);
-    bool ok = t.ffmpeg.s[0] && mic_test_render(t.ffmpeg, t.before, t.sound, t.after);
-    if (!ok) log_line("mic test: ffmpeg couldn't make After");
+    bool ok = mic_test_render(t.before, t.sound, t.after);
     InterlockedExchange(&t.state, ok ? MT_READY : MT_FAILED);
     if (ok && !t.stop) t.autoplay = render_only ? 2 : 1;
     return 0;
@@ -237,14 +236,13 @@ static void mic_test_end()
     t.stop = 0;
 }
 
-static void mic_test_start(const char *id, const MicSound &s, bool fake, const Path &ffmpeg, const Path &dir)
+static void mic_test_start(const char *id, const MicSound &s, bool fake, const Path &dir)
 {
     MicTest &t = g_mic_test;
     mic_test_end();
     str_set(t.id, id ? id : "");
     t.fake = fake;
     t.sound = s;
-    t.ffmpeg = ffmpeg;
     CreateDirectoryW(dir.s, 0);
     t.before = path_join(dir, L"mic-test-before.wav");
     t.after = path_join(dir, L"mic-test-after.wav");

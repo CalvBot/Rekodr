@@ -966,11 +966,9 @@ static void tl_erase_dialog()
                         0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
     bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape) || !has_sel;
     if (b == 1 && has_sel) {
-        Path ffmpeg = {};
-        if (!ffmpeg_find(g_app.config.ffmpeg, &ffmpeg)) ffmpeg = {};
         Path posters = path_join(path_join(g_app.paths.local_dir, L"thumbs"), L"posters");
         tl_play_stop(); // its pieces are made from this footage
-        if (erase_start(g_app.config.buffer_dir, ffmpeg, posters, tl.sel_in, tl.sel_out)) {
+        if (erase_start(g_app.config.buffer_dir, posters, tl.sel_in, tl.sel_out)) {
             log_line("timeline: deleting %s", range);
             tl.erase_step = TL_ERASE_RUNNING;
             tl.sel_in = tl.sel_out = 0;
