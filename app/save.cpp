@@ -665,7 +665,7 @@ static i32 run_ffmpeg(SaveWork *w, i64 total_us, char *error, i32 error_cap)
     // a save of the buffer runs here.
     SaveKind kind = w->req.kind;
     bool exported = kind == SAVE_KEEP || kind == SAVE_SHARE || kind == SAVE_LINK || kind == SAVE_RENDER;
-    if (exported ? !export_start(w->cfg.ffmpeg.s, w->args, true, false, &p)
+    if (exported ? !export_start(w->cfg.ffmpeg.s, w->args, EXPORT_QUEUE, &p)
                  : !proc_start(w->cfg.ffmpeg.s, w->args, PROC_MERGE, &p)) {
         snprintf(error, error_cap, exported ? "couldn't start the export" : "couldn't start ffmpeg");
         return -1;
