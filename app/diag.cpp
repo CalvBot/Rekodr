@@ -15,7 +15,8 @@ struct Diag {
     u8             snap[256 * 1024];
 };
 static Diag g_diag;
-static const wchar_t *g_diag_role = L""; // "record-" in the recorder role: its dumps and reports are named so
+// "record-" in the recorder role, "export-" in an export worker: its dumps and reports are named so
+static const wchar_t *g_diag_role = L"";
 
 static bool dev_env()
 {
@@ -139,7 +140,7 @@ static Path diag_dump(EXCEPTION_POINTERS *info, const wchar_t *kind)
 
 // The crash reports waiting to be sent (Options > Privacy > Send crash reports) are in <local_dir>\reports, a pair
 // each: <kind>-<date>-<time>.dmp, a small dump with no memory but the stack pointers and no folder names, and .txt,
-// a few facts and the log's last lines as they were. telemetry.cpp scrubs the lines and sends the pair.
+// a few facts and the last lines of every role's log as they were. telemetry.cpp scrubs the lines and sends the pair.
 static const i32 REPORT_LOG_LINES = 200;
 
 static Path diag_reports_dir() { return path_join(g_app.paths.local_dir, L"reports"); }
@@ -170,6 +171,66 @@ static i32 diag_file_tail(const wchar_t *path, i32 lines, char *out, i32 cap)
     }
     memmove(out, out + start, n - start + 1);
     return (i32)n - start;
+}
+
+// The last REPORT_LOG_LINES lines of the three roles' logs (main's, the recorder's, the export workers') into out, in
+// time order: they share one clock (base.h), so their "[date time" stamps sort. A stamped line gets its role after the
+// stamp ("[...] record ..."); a line with no stamp stays after the one before it. No heap: it runs in a crash.
+static i32 diag_logs_tail(char *out, i32 cap)
+{
+    static const wchar_t *files[3] = {L"rekodr-native.log", L"record.log", L"export.log"};
+    static const char *roles[3] = {"main", "record", "export"};
+    static char tails[3][32 * 1024];
+    const char *at[3], *stamp[3];
+    for (i32 f = 0; f < 3; f++) {
+        diag_file_tail(path_join(g_app.paths.local_dir, files[f]).s, REPORT_LOG_LINES, tails[f], sizeof tails[f]);
+        at[f] = tails[f];
+        stamp[f] = "";
+    }
+    i32 n = 0, lines = 0;
+    out[0] = 0;
+    for (;;) {
+        // The file whose next line is the oldest
+        i32 pick = -1;
+        for (i32 f = 0; f < 3; f++) {
+            if (!*at[f]) continue;
+            if (at[f][0] == '[') stamp[f] = at[f];
+            if (pick < 0 || strncmp(stamp[f], stamp[pick], 24) < 0) pick = f;
+        }
+        if (pick < 0) break;
+        const char *line = at[pick], *end = strchr(line, '\n');
+        end = end ? end + 1 : line + strlen(line);
+        at[pick] = end;
+        const char *close = line[0] == '[' ? strchr(line, ']') : 0;
+        i32 head = close && close < end ? (i32)(close + 1 - line) : 0;
+        i32 need = (i32)(end - line) + 8;
+        if (n + need >= cap) { // full: drop the oldest line
+            char *nl = strchr(out, '\n');
+            if (!nl) break;
+            i32 cut = (i32)(nl + 1 - out);
+            memmove(out, out + cut, n - cut + 1);
+            n -= cut;
+            lines--;
+            if (n + need >= cap) continue;
+        }
+        if (head) {
+            memcpy(out + n, line, head);
+            n += head;
+            n += snprintf(out + n, cap - n, " %s", roles[pick]);
+            line += head;
+        }
+        memcpy(out + n, line, end - line);
+        n += (i32)(end - line);
+        out[n] = 0;
+        if (++lines > REPORT_LOG_LINES) {
+            char *nl = strchr(out, '\n');
+            i32 cut = nl ? (i32)(nl + 1 - out) : n;
+            memmove(out, out + cut, n - cut + 1);
+            n -= cut;
+            lines--;
+        }
+    }
+    return n;
 }
 
 // Writes a report pair for a crash (info) or a hang (info 0). The log is flushed first so its last lines are there.
@@ -216,7 +277,7 @@ static void diag_report(EXCEPTION_POINTERS *info, const wchar_t *kind)
     log_flush();
     i32 n = snprintf(text, sizeof text, "kind %ls\ncode 0x%08x\nwhere %s\nuptime %lld\nlog\n", kind,
                      info ? (u32)info->ExceptionRecord->ExceptionCode : 0, where, up);
-    n += diag_file_tail(g_log_path, REPORT_LOG_LINES, text + n, (i32)sizeof text - n);
+    n += diag_logs_tail(text + n, (i32)sizeof text - n);
     f = CreateFileW(txt.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (f == INVALID_HANDLE_VALUE) {
         DeleteFileW(dmp.s);

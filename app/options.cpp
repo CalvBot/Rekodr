@@ -6501,7 +6501,7 @@ static void options_general()
         options_apply(0);
     }
     f32 bw = text_w(g_font, "Show the log") + dp(32);
-    opt_row_begin("Log and crash dumps", "rekodr-native.log and record.log, and the dumps after a crash", bw);
+    opt_row_begin("Log and crash dumps", "rekodr-native.log, record.log and export.log, and the dumps after a crash", bw);
     if (kit_button("Show the log##showlog", KIT_SECONDARY, ImVec2(bw, 0))) {
         Path log = {};
         wcscpy_s(log.s, g_log_path);

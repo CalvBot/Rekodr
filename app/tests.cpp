@@ -1485,6 +1485,9 @@ static void test_crash_reports()
     const char *prof = "C:\\Users\\Someone";
     T(!crash_scrub_line("[2026-11-20 22:45:37.574 t34340] library: renamed \"my clip\"", prof, out, sizeof out));
     T(!crash_scrub_line("share: link for x", prof, out, sizeof out));
+    T(!crash_scrub_line("[2026-11-20 22:45:37.574] record library: x", prof, out, sizeof out));
+    T(crash_scrub_line("[2026-11-20 22:45:37.574] export 12: ffmpeg.exe ended with 0", prof, out, sizeof out) &&
+      !strcmp(out, "export 12: ffmpeg.exe ended with 0"));
     T(crash_scrub_line("[2026-11-20 22:45:37.574 t34340] game: C:\\Users\\Someone\\Games\\x.exe started", prof, out, sizeof out) &&
       !strcmp(out, "game: %USERPROFILE%\\Games\\x.exe started"));
     T(crash_scrub_line("open D:\\Clips\\My clip.mp4, failed (5)", prof, out, sizeof out) && !strcmp(out, "open <path>, failed (5)"));
@@ -1522,6 +1525,29 @@ static void test_crash_reports()
     T(diag_file_tail(path, 10, out, sizeof out) == 10);
     DeleteFileW(path);
     T(diag_file_tail(path, 2, out, sizeof out) == 0 && !out[0]);
+
+    // Every role's log, merged in time order, each stamped line with its role
+    Path saved = g_app.paths.local_dir;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%lsrekodr-logs-%u", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    const wchar_t *names[3] = {L"rekodr-native.log", L"record.log", L"export.log"};
+    const char *texts[3] = {"[2026-12-06 01:00:00.000] m1\r\n[2026-12-06 01:00:03.000] m2\r\n",
+                            "[2026-12-06 01:00:01.000] r1\r\n  at frame\r\n[2026-12-06 01:00:04.000] r2\r\n",
+                            "[2026-12-06 01:00:02.000] export 9: e1\r\n"};
+    for (i32 i = 0; i < 3; i++) {
+        f = _wfopen(path_join(g_app.paths.local_dir, names[i]).s, L"wb");
+        fputs(texts[i], f);
+        fclose(f);
+    }
+    static char merged[4096];
+    diag_logs_tail(merged, sizeof merged);
+    T(!strcmp(merged, "[2026-12-06 01:00:00.000] main m1\r\n[2026-12-06 01:00:01.000] record r1\r\n  at frame\r\n"
+                      "[2026-12-06 01:00:02.000] export export 9: e1\r\n[2026-12-06 01:00:03.000] main m2\r\n"
+                      "[2026-12-06 01:00:04.000] record r2\r\n"));
+    T(diag_logs_tail(merged, 80) < 80 && !strcmp(merged, "[2026-12-06 01:00:04.000] record r2\r\n")); // newest kept
+    for (i32 i = 0; i < 3; i++) DeleteFileW(path_join(g_app.paths.local_dir, names[i]).s);
+    RemoveDirectoryW(g_app.paths.local_dir.s);
+    g_app.paths.local_dir = saved;
 }
 
 // Odd art: no game is picked at first, and a pick stays on its game when the list is made again in a new order.
