@@ -532,6 +532,12 @@ static void test_export_worker()
         return;
     }
     proc_init();
+    // The workers log into a home of their own
+    wchar_t home[MAX_PATH], old_home[MAX_PATH] = {};
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    GetTempPathW(MAX_PATH, home);
+    swprintf(home + wcslen(home), MAX_PATH - wcslen(home), L"rekodr-test-export-%u", GetCurrentProcessId());
+    SetEnvironmentVariableW(L"REKODR_HOME", home);
     f64 load = gpu_encode_load();
     T(load >= 0 && load <= 100);
     static char out[65536];
@@ -603,6 +609,18 @@ static void test_export_worker()
     T(proc_wait(&b, 30000) == 0 && strstr(out, "progress=end") != 0);
     proc_close(&b);
     DeleteFileW(clip.s);
+
+    // Each worker logged its job, by its process id
+    Path local = local_dir_from_env(), log = path_join(local, L"export.log");
+    i64 len = 0;
+    char *text = read_file(log.s, &len);
+    T(text && strstr(text, ": ffmpeg.exe, flags 5, waited") != 0 && strstr(text, "couldn't start") != 0 &&
+      strstr(text, ": ffmpeg.exe ended with 0") != 0);
+    free(text);
+    DeleteFileW(log.s);
+    RemoveDirectoryW(local.s);
+    RemoveDirectoryW(home);
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
 }
 
 static void test_r2_thumb()
@@ -9766,10 +9784,17 @@ static void test_worker_releases()
 
 int main()
 {
-    // tests.exe is the export worker too, as rekodr.exe is (export.cpp)
+    // tests.exe is the export worker too, as rekodr.exe is (export.cpp). A worker started without a test home logs
+    // into %TEMP%\rekodr-tests, never the real local folder.
     char command[1024];
     command_from_args(command, sizeof command);
     i32 code = 0;
+    if (!strcmp(command, "export") && !GetEnvironmentVariableW(L"REKODR_HOME", 0, 0)) {
+        wchar_t home[MAX_PATH];
+        GetTempPathW(MAX_PATH, home);
+        wcscat_s(home, L"rekodr-tests");
+        SetEnvironmentVariableW(L"REKODR_HOME", home);
+    }
     if (export_command(command, &code)) return code;
     InitializeSRWLock(&g_log_lock);
     remove_old_test_files();
