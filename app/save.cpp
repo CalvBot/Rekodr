@@ -5,11 +5,11 @@
 // runs them in order, one ffmpeg at a time so a long save never fights a short one for the disk. The worker gets a
 // copy of the settings it needs with each job and reports back with EV_SAVE events; it never touches g_app.
 //
-// A save stream-copies the video segments covering the range (gaps such as the lock screen are cut out) and copies
-// the frames of every audio stream overlapping it onto the SPEC's tracks, cut to match (build_track):
+// A save stream-copies the video segments covering the range (gaps such as the lock screen are cut out) and lays
+// every audio stream overlapping it onto the SPEC's tracks, cut to match:
 //   1. Mix (everything)   2. Mic   3+. one per other input, then per chat app or person, per game, per other app
-// Tracks 1 and 2 are always there, silent if nothing played. The sound is never encoded here: the buffer holds it
-// as clips keep it (audio.cpp), the Mix too. A file has at most MEDIA_MAX_TRACKS tracks (what the editor reads).
+// Tracks 1 and 2 are always there, silent if nothing played. A file has at most MEDIA_MAX_TRACKS tracks (what the
+// editor reads); apps past that share a last "Other" track. The Mic and chat tracks are mono when Options says so.
 
 // EV_SAVE: `a` is one of these, `b` is the job id in the low 32 bits and a value in the high 32.
 enum SaveEventKind : i64 {
@@ -36,8 +36,11 @@ struct SaveSettings {
     char    codec[64];
     u8      vendor; // the H.264 encoder Keep and Share use when they re-encode (Vendor)
     bool    voice_mono;
+    bool    mic_raw;
     InputDevice inputs[16];
     i32     input_count;
+    MicSound mic_sounds[32];
+    i32     mic_sound_count;
     AppInfo apps[512];
     i32     app_count;
     FolderRule folders[32];
@@ -74,17 +77,19 @@ static SaveQueue g_save_q;
 
 struct Track {
     char title[128];
-    char exe[128]; // app tracks: the exe; input tracks: the device's endpoint id
-    bool mix;      // the Mix
-    bool input;    // an input other than Windows' default
-    bool mic;      // the Mic or another input
-    bool chat;     // a Chat app (each Discord person is an exe of their own)
+    char exe[64]; // app tracks: the exe; input tracks: the device's endpoint id
+    char device[128]; // a mic track's endpoint id, for its sound (MicSound); "" = not known (the default sound)
+    bool input;   // an input other than Windows' default
+    bool mic;     // the Mic or another input: its sound is applied
+    bool chat;    // a Chat app (each Discord person is an exe of their own)
+    bool mono;    // kept in mono (Options: voices in mono, or the input's own setting)
     bool game;
-    bool raw;      // a mic as it came in (Config.mic_raw)
-    i32  channels; // its streams'
-    i32  rank;     // position in time played (most first); INT32_MAX for apps
-    i64  end_us;   // where its last stream ends (INT64_MAX while recording), INT64_MIN before it has any
+    bool raw;     // a mic as recorded, beside the processed one (Config.mic_raw): no streams of its own, in no Mix
+    i32  raw_of;  // with raw: that processed track
+    i32  rank;    // position in time played (most first); INT32_MAX for apps
 };
+
+struct SavePart { i64 from, to, delay; }; // one stretch of a stream used in one piece: us into the stream, delay
 
 struct SaveWork {
     BufferIdx    buf;
@@ -93,12 +98,15 @@ struct SaveWork {
     Piece        pieces[512];
     i32          piece_count;
     i32          streams[128];      // indexes into buf.streams of those overlapping the clip
-    i32          stream_track[128]; // the track each goes on, -1 = none (ignored apps, past the last track)
+    i32          stream_track[128]; // the track each goes on, -1 = none (ignored apps)
+    i32          stream_parts[128]; // stretches of it used (0 = it only overlaps a gap)
+    i32          stream_segs[128][2]; // its segments that reach into the clip, [first, end) within the stream
     i32          stream_count;
     Track        tracks[130];
     i32          track_count;
     GameTime     games[64];
     i32          game_count;
+    SavePart     parts[512];
     char         graph[1 << 20];
     i32          graph_len;
     bool         graph_full;
@@ -368,6 +376,13 @@ static i32 chapters_text(const Piece *pieces, i32 piece_count, i64 total_us, Cha
 }
 
 // The wall-clock span of a stream's remaining segments; the end is INT64_MAX while it's still recording.
+// Where the first sample of a stream's segment plays, from the stream's start, given where list.csv says the
+// segment starts (its first packet, to the ms): that packet's place, less the priming the encoder put first.
+static i64 opus_seg_first_us(i64 listed_us)
+{
+    return (listed_us + OPUS_PACKET_US / 2) / OPUS_PACKET_US * OPUS_PACKET_US - OPUS_LEAD * 1000000 / AUDIO_RATE;
+}
+
 static void stream_span(const BufferIdx &b, i32 s, i64 *start, i64 *end)
 {
     const AudioStreamInfo &st = b.streams[s];
@@ -377,269 +392,213 @@ static void stream_span(const BufferIdx &b, i32 s, i64 *start, i64 *end)
     *end = last.open ? INT64_MAX : last.end_us;
 }
 
-// The Mix, the Mic and its raw track keep their places; then inputs, chat apps and people, games (the one played
-// most first), then the rest, each in order of first sound.
-static i32 track_group(const Track &t) { return t.mix ? 0 : t.mic && !t.input ? (t.raw ? 2 : 1) : 3; }
-
 static bool track_before(const Track &a, const Track &b)
 {
-    if (track_group(a) != track_group(b)) return track_group(a) < track_group(b);
     if (a.input != b.input) return a.input;
     if (a.chat != b.chat) return a.chat;
     if (a.game != b.game) return a.game;
     return a.rank < b.rank;
 }
 
-// Mix, Mic, then one track per other input and per app (track_before). Every stream of one device or exe goes on its
-// track, a raw mic's on "<title> (raw)"; one that overlaps the track's last or has the other channel count goes on
-// "<title> (2)". The Mix and the Mic are always there. Tracks past what the editor reads are left out (they are
-// still in the Mix).
+// A mic track's sound: its device's, else the default (cleaned only).
+static MicSound track_sound(const SaveWork *w, const Track &tr)
+{
+    return mic_sound_get(w->cfg.mic_sounds, w->cfg.mic_sound_count, tr.device);
+}
+
+// Mic (Windows' default input), then one track per other input, then per app: chat apps and people (in order of
+// first sound), games (the one played most first), then the rest in order of first sound. Every stream of one device
+// or exe goes on its track. With mic_raw, each mic track heard whose sound changes it has "<title> (raw)" after it.
 static void make_tracks(SaveWork *w)
 {
-    w->track_count = 2;
+    w->track_count = 1;
     w->tracks[0] = {};
-    str_set(w->tracks[0].title, "Mix");
-    w->tracks[0].mix = true;
-    w->tracks[0].channels = 2;
-    w->tracks[1] = {};
-    str_set(w->tracks[1].title, "Mic");
-    w->tracks[1].mic = true;
-    w->tracks[1].channels = w->cfg.voice_mono ? 1 : 2;
-    for (i32 t = 0; t < 2; t++) w->tracks[t].end_us = INT64_MIN;
-    // In order of start
-    i32 order[COUNT(w->streams)];
+    str_set(w->tracks[0].title, "Mic");
+    w->tracks[0].mono = w->cfg.voice_mono;
+    w->tracks[0].mic = true;
+    bool heard = false;
     for (i32 i = 0; i < w->stream_count; i++) {
-        i32 j = i;
-        for (; j > 0 && w->buf.streams[w->streams[order[j - 1]]].start_us > w->buf.streams[w->streams[i]].start_us; j--)
-            order[j] = order[j - 1];
-        order[j] = i;
+        const AudioStreamInfo &st = w->buf.streams[w->streams[i]];
+        if (!st.mic || st.path[0]) continue;
+        heard = true;
+        if (st.device[0]) str_set(w->tracks[0].device, st.device); // the newest stream's device, if it changed
     }
-    for (i32 o = 0; o < w->stream_count; o++) {
-        i32 i = order[o];
+    i32 first = w->track_count; // the first track an input or app may take
+    for (i32 i = 0; i < w->stream_count; i++) {
         const AudioStreamInfo &st = w->buf.streams[w->streams[i]];
         w->stream_track[i] = -1;
-        AppCategory cat = st.mic || st.mix ? CAT_NONE : save_category(w->cfg, st.exe, st.path);
+        if (st.mic && !st.path[0]) { w->stream_track[i] = 0; continue; }
+        AppCategory cat = st.mic ? CAT_NONE : save_category(w->cfg, st.exe, st.path);
         if (cat == CAT_IGNORED) continue;
-        bool input = st.mic && st.path[0];
-        const char *key = st.mix ? "" : st.mic ? st.path : st.exe;
-        i64 start, end;
-        stream_span(w->buf, w->streams[i], &start, &end);
-        // Its track: the first of its key it fits on
-        i32 t = 0, same = 0;
-        for (; t < w->track_count; t++) {
-            Track &tr = w->tracks[t];
-            if (tr.mix != st.mix || tr.raw != st.raw || tr.input != input || tr.mic != st.mic || strcmp(tr.exe, key))
-                continue;
-            same++;
-            bool fresh = tr.end_us == INT64_MIN;
-            if (fresh || (tr.channels == st.channels && tr.end_us <= start)) break;
-        }
+        const char *key = st.mic ? st.path : st.exe;
+        i32 t = first;
+        while (t < w->track_count && (w->tracks[t].input != st.mic || strcmp(w->tracks[t].exe, key))) t++;
         if (t == w->track_count) {
             if (t == COUNT(w->tracks)) continue;
             Track *tr = &w->tracks[w->track_count++];
             *tr = {};
             str_set(tr->exe, key);
-            tr->input = input;
-            tr->mic = st.mic;
-            tr->raw = st.raw;
+            tr->input = tr->mic = st.mic;
+            if (st.mic) str_set(tr->device, st.path);
             tr->chat = cat == CAT_COMMUNICATION;
             tr->game = cat == CAT_GAME;
             char name[96];
-            if (!st.mic) display_name(w->cfg, st.exe, name, sizeof name);
-            else if (input) {
+            if (tr->input) {
                 const InputDevice *d = config_input(w->cfg.inputs, w->cfg.input_count, st.path);
                 input_short_name(d ? d->name : st.exe, name, sizeof name);
-            } else str_set(name, "Mic");
-            char title[110];
-            snprintf(title, sizeof title, "%s%s", name, tr->raw ? MIC_RAW_SUFFIX : tr->game ? " (game)" : tr->chat ? " (chat)" : "");
-            if (same) snprintf(tr->title, sizeof tr->title, "%s (%d)", title, same + 1);
-            else str_set(tr->title, title);
+                tr->mono = !d || !d->stereo;
+            } else {
+                display_name(w->cfg, st.exe, name, sizeof name);
+                tr->mono = tr->chat && w->cfg.voice_mono;
+            }
+            snprintf(tr->title, sizeof tr->title, tr->game ? "%s (game)" : tr->chat ? "%s (chat)" : "%s", name);
             tr->rank = INT32_MAX;
             for (i32 g = 0; g < w->game_count; g++)
                 if (!strcmp(w->games[g].exe, st.exe)) { tr->rank = g; break; }
-            tr->end_us = INT64_MIN;
         }
-        Track &tr = w->tracks[t];
-        tr.channels = st.channels;
-        if (end > tr.end_us) tr.end_us = end;
         w->stream_track[i] = t;
     }
-    // Insertion sort (stable), remembering where each track went.
-    i32 from[COUNT(w->tracks)]; // from[new] = old
-    for (i32 t = 0; t < w->track_count; t++) from[t] = t;
-    for (i32 i = 1; i < w->track_count; i++) {
+    // Insertion sort (stable) of the app tracks, remembering where each one went.
+    i32 order[COUNT(w->tracks)]; // order[new] = old
+    for (i32 t = 0; t < w->track_count; t++) order[t] = t;
+    for (i32 i = first + 1; i < w->track_count; i++) {
         Track tr = w->tracks[i];
-        i32 old = from[i], j = i;
-        for (; j > 0 && track_before(tr, w->tracks[j - 1]); j--) {
+        i32 old = order[i];
+        i32 j = i;
+        for (; j > first && track_before(tr, w->tracks[j - 1]); j--) {
             w->tracks[j] = w->tracks[j - 1];
-            from[j] = from[j - 1];
+            order[j] = order[j - 1];
         }
         w->tracks[j] = tr;
-        from[j] = old;
+        order[j] = old;
     }
     i32 moved_to[COUNT(w->tracks)];
-    for (i32 t = 0; t < w->track_count; t++) moved_to[from[t]] = t;
+    for (i32 t = 0; t < w->track_count; t++) moved_to[order[t]] = t;
     for (i32 i = 0; i < w->stream_count; i++)
         if (w->stream_track[i] >= 0) w->stream_track[i] = moved_to[w->stream_track[i]];
-    if (w->track_count > MEDIA_MAX_TRACKS) {
-        log_line("save %u: %d sound tracks; the last %d are left out (they are in the Mix)", w->req.id, w->track_count,
-                 w->track_count - MEDIA_MAX_TRACKS);
+    // The raw tracks, each after its mic
+    for (i32 t = 0; w->cfg.mic_raw && t < w->track_count && w->track_count < (i32)COUNT(w->tracks); t++) {
+        if (!w->tracks[t].mic || (t == 0 && !heard) || mic_sound_plain(track_sound(w, w->tracks[t]))) continue;
+        for (i32 k = w->track_count; k > t + 1; k--) w->tracks[k] = w->tracks[k - 1];
+        w->track_count++;
         for (i32 i = 0; i < w->stream_count; i++)
-            if (w->stream_track[i] >= MEDIA_MAX_TRACKS) w->stream_track[i] = -1;
-        w->track_count = MEDIA_MAX_TRACKS;
+            if (w->stream_track[i] > t) w->stream_track[i]++;
+        Track *raw = &w->tracks[t + 1];
+        *raw = w->tracks[t];
+        snprintf(raw->title, sizeof raw->title, "%s%s", w->tracks[t].title, MIC_RAW_SUFFIX);
+        raw->raw = true;
+        raw->mic = false;
+        raw->raw_of = t;
+        t++;
+    }
+    // Past what the editor reads (the Mix is one of them), the last tracks share one: other apps go first.
+    const i32 max = MEDIA_MAX_TRACKS - 1;
+    if (w->track_count > max) {
+        for (i32 i = 0; i < w->stream_count; i++)
+            if (w->stream_track[i] > max - 1) w->stream_track[i] = max - 1;
+        Track *last = &w->tracks[max - 1];
+        *last = {};
+        str_set(last->title, "Other");
+        w->track_count = max;
     }
 }
 
-// A stream's frames, a segment at a time: the one last read is kept.
-struct FrameReader {
-    i32  stream; // index into buf.streams, -1 = none
-    i32  seg;    // within the stream
-    i64  first;  // its first frame's number
-    i32  count;
-    u8  *data;
-    i64  size, cap;
-    u32  offs[4096];
-};
-
-static FrameReader g_frames = {-1};
-
-// Reads segment `k` of stream `s` (all of it there is, for the one being written).
-static bool frames_load(const BufferIdx &b, i32 s, i32 k, const Path &audio_dir)
+// The filter graph for the audio tracks. Input 0 is the video; stream i is input i + 1. A stream's concat input
+// starts at its first remaining segment and is placed by its sample count from that segment's first sample (the
+// recorder keeps sample n at n / 48000 s from the stream's start). Each stretch of it is trimmed and delayed to its
+// place in the file.
+// Each mic track gets its sound (micfx.cpp) before anything takes it; its raw track is the mic before that.
+// `mix_only` (a preview): the Mix and nothing else, so no track is written on its own.
+static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
 {
-    FrameReader &r = g_frames;
-    if (r.stream == s && r.seg == k && !b.audio_segs[b.streams[s].first_seg + k].open) return true;
-    r.stream = -1;
-    r.count = 0;
-    const AudioStreamInfo &st = b.streams[s];
-    const AudioSeg &seg = b.audio_segs[st.first_seg + k];
-    wchar_t dir[128], name[32];
-    utf8_to_wide(st.dir, dir, COUNT(dir));
-    utf8_to_wide(seg.name, name, COUNT(name));
-    Path p = path_join(path_join(audio_dir, dir), name);
-    HANDLE f = CreateFileW(p.s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
-                           0, 0);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER size = {};
-    GetFileSizeEx(f, &size);
-    if (size.QuadPart > r.cap) {
-        free(r.data);
-        r.cap = size.QuadPart + (1 << 16);
-        r.data = (u8 *)malloc(r.cap);
-        if (!r.data) r.cap = 0;
-    }
-    DWORD got = 0;
-    bool ok = r.data && size.QuadPart <= r.cap && ReadFile(f, r.data, (DWORD)size.QuadPart, &got, 0);
-    CloseHandle(f);
-    if (!ok) return false;
-    r.size = got;
-    for (i64 at = 0; r.count < COUNT(r.offs);) {
-        i32 n = adts_frame_len(r.data + at, r.size - at);
-        if (!n) break;
-        r.offs[r.count++] = (u32)at;
-        at += n;
-    }
-    r.stream = s;
-    r.seg = k;
-    r.first = seg.frame;
-    return true;
-}
-
-// Frame `frame` of stream `s`: its bytes and length, 0 if it isn't there.
-static i32 frame_get(const BufferIdx &b, i32 s, i64 frame, const Path &audio_dir, const u8 **out)
-{
-    const AudioStreamInfo &st = b.streams[s];
-    FrameReader &r = g_frames;
-    if (r.stream != s || frame < r.first || frame >= r.first + r.count) {
-        i32 k = st.seg_count - 1;
-        while (k > 0 && b.audio_segs[st.first_seg + k].frame > frame) k--;
-        if (!frames_load(b, s, k, audio_dir)) return 0;
-        if (frame < r.first || frame >= r.first + r.count) return 0;
-    }
-    i64 i = frame - r.first;
-    i64 end = i + 1 < r.count ? r.offs[i + 1] : r.size;
-    *out = r.data + r.offs[i];
-    return adts_frame_len(*out, end - r.offs[i]);
-}
-
-// The frame after a stream's last whole one: the open segment is read for how far it got.
-static i64 stream_frames(const BufferIdx &b, i32 s, const Path &audio_dir)
-{
-    const AudioStreamInfo &st = b.streams[s];
-    const AudioSeg &last = b.audio_segs[st.first_seg + st.seg_count - 1];
-    if (!last.open) return last.frame + last.frames;
-    g_frames.stream = -1; // it grows
-    if (!frames_load(b, s, st.seg_count - 1, audio_dir)) return last.frame;
-    return last.frame + g_frames.count;
-}
-
-// One stretch of a stream on a track: `n` samples from its sample `from`, at sample `at` of the clip.
-struct TrackRun { i32 stream; i64 at, from, n; };
-
-static i64 floor_div(i64 a, i64 b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
-
-// Track `t` as an ADTS file of the streams' own frames, placed where the clip has them (pieces), silence between.
-// Every track starts with one frame of lead (AAC_LEAD), which the MP4's edit list skips; Media Foundation plays it,
-// so there every track is the same 21 ms late. Each stretch goes to the nearest frame (within 512 samples) of where
-// it belongs, from the frame holding its first sample; the first also with the frame before, for the decoder.
-static bool build_track(SaveWork *w, i32 t, i64 total_us, const Path &audio_dir, const Path &file)
-{
-    const BufferIdx &b = w->buf;
-    g_frames.stream = -1; // the buffer may have changed since it was read
-    static TrackRun runs[2048];
-    i32 run_count = 0;
+    w->graph_len = 0;
+    w->graph_full = false;
+    w->graph[0] = 0;
+    char a[32], b[32], total[32];
+    us_secs(total_us, total);
     for (i32 i = 0; i < w->stream_count; i++) {
-        if (w->stream_track[i] != t) continue;
-        const AudioStreamInfo &st = b.streams[w->streams[i]];
-        i64 start, end;
-        stream_span(b, w->streams[i], &start, &end);
-        i64 have = aac_frame_us(st, stream_frames(b, w->streams[i], audio_dir));
-        if (end > have) end = have;
-        for (i32 k = 0; k < w->piece_count && run_count < COUNT(runs); k++) {
+        // An ignored app's stream is on no track: no pieces, or ffmpeg fails on outputs that go nowhere.
+        if (w->stream_track[i] < 0) {
+            w->stream_parts[i] = 0;
+            continue;
+        }
+        // Its input is only the segments that reach into the clip, so it starts at the first one's start
+        i64 start, avail_end;
+        stream_span(w->buf, w->streams[i], &start, &avail_end);
+        const AudioStreamInfo &st = w->buf.streams[w->streams[i]];
+        i64 base = st.start_us + opus_seg_first_us(w->buf.audio_segs[st.first_seg + w->stream_segs[i][0]].start_us - st.start_us);
+        i32 n = 0;
+        for (i32 k = 0; k < w->piece_count; k++) {
             const Piece &p = w->pieces[k];
-            i64 from = p.start_us > start ? p.start_us : start, to = p.end_us < end ? p.end_us : end;
-            if (to - from < 1000) continue;
-            TrackRun &r = runs[run_count++];
-            r.stream = w->streams[i];
-            r.at = (p.offset_us + from - p.start_us) * (AUDIO_RATE / 1000) / 1000;
-            r.from = (from - st.start_us) * (AUDIO_RATE / 1000) / 1000;
-            r.n = (to - from) * (AUDIO_RATE / 1000) / 1000;
+            i64 from = p.start_us > start ? p.start_us : start;
+            i64 to = p.end_us < avail_end ? p.end_us : avail_end;
+            if (to - from > 1000) w->parts[n++] = {from - base, to - base, p.offset_us + (from - p.start_us)};
+        }
+        w->stream_parts[i] = n;
+        if (n > 1) {
+            graph_add(w, "[%d:a]asetpts=N/SR/TB,asplit=%d", i + 1, n);
+            for (i32 j = 0; j < n; j++) graph_add(w, "[s%d_%d]", i, j);
+            graph_add(w, ";\n");
+        }
+        for (i32 j = 0; j < n; j++) {
+            us_secs(w->parts[j].from, a);
+            us_secs(w->parts[j].to, b);
+            if (n > 1) graph_add(w, "[s%d_%d]", i, j);
+            else graph_add(w, "[%d:a]asetpts=N/SR/TB,", i + 1);
+            graph_add(w,
+                      "atrim=start=%s:end=%s,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:"
+                      "channel_layouts=stereo,adelay=%lldS:all=1[p%d_%d];\n",
+                      a, b, w->parts[j].delay * 48000 / 1000000, i, j);
         }
     }
-    for (i32 i = 1; i < run_count; i++) { // by place in the clip
-        TrackRun r = runs[i];
-        i32 j = i;
-        for (; j > 0 && runs[j - 1].at > r.at; j--) runs[j] = runs[j - 1];
-        runs[j] = r;
-    }
-    FILE *f = _wfopen(file.s, L"wb");
-    if (!f) return false;
-    u8 silent[16];
-    i32 silent_len = aac_silent_frame(w->tracks[t].channels, silent);
-    i64 next = 0; // the next frame to write
-    i64 total = (total_us * (AUDIO_RATE / 1000) / 1000 + AAC_LEAD + AAC_FRAME - 1) / AAC_FRAME;
-    bool ok = true;
-    for (i32 i = 0; i < run_count && ok; i++) {
-        const TrackRun &r = runs[i];
-        // Source frame k plays at output frame k + d: both hold samples from k * AAC_FRAME - AAC_LEAD.
-        i64 d = floor_div(r.at - r.from + AAC_FRAME / 2, AAC_FRAME);
-        i64 k_from = r.from / AAC_FRAME + (i ? 1 : -1);
-        if (k_from < 0) k_from = 0;
-        i64 k_to = (r.from + r.n - 1) / AAC_FRAME + 1;
-        for (i64 k = k_from; k <= k_to && ok; k++) {
-            i64 j = k + d;
-            if (j < next) continue;
-            if (j >= total) break;
-            for (; next < j && ok; next++) ok = fwrite(silent, 1, silent_len, f) == (size_t)silent_len;
-            const u8 *frame = 0;
-            i32 len = frame_get(b, r.stream, k, audio_dir, &frame);
-            if (!len || adts_channels(frame) != w->tracks[t].channels) frame = silent, len = silent_len;
-            ok = ok && fwrite(frame, 1, len, f) == (size_t)len;
-            next = j + 1;
+    for (i32 t = 0; t < w->track_count; t++) {
+        if (w->tracks[t].raw) { // a mic as it was, on its own: [r<its mic>] from below
+            if (mix_only) continue;
+            i32 of = w->tracks[t].raw_of;
+            if (w->tracks[t].mono) graph_add(w, "[r%d]pan=mono|c0=0.5*c0+0.5*c1[o%d];\n", of, t);
+            else graph_add(w, "[r%d]anull[o%d];\n", of, t);
+            continue;
         }
+        i32 inputs = 0;
+        for (i32 i = 0; i < w->stream_count; i++)
+            if (w->stream_track[i] == t) inputs += w->stream_parts[i];
+        MicSound sound = {};
+        if (w->tracks[t].mic) sound = track_sound(w, w->tracks[t]);
+        bool processed = w->tracks[t].mic && inputs && !mic_sound_plain(sound);
+        bool raw = !mix_only && t + 1 < w->track_count && w->tracks[t + 1].raw && w->tracks[t + 1].raw_of == t;
+        char lab[16];
+        snprintf(lab, sizeof lab, "%s%d", processed ? "u" : "t", t);
+        if (inputs == 0) {
+            graph_add(w, "anullsrc=r=48000:cl=stereo,atrim=duration=%s[%s];\n", total, lab);
+        } else {
+            for (i32 i = 0; i < w->stream_count; i++)
+                if (w->stream_track[i] == t)
+                    for (i32 j = 0; j < w->stream_parts[i]; j++) graph_add(w, "[p%d_%d]", i, j);
+            // amix stamps its frames from its first input; once that one ends before the others (a stream's first
+            // piece), the rest can come out with no timestamps, and the Mix's amix fails on them ("Invalid argument").
+            // Its output is every sample of the clip in order, so they are counted afresh.
+            if (inputs > 1) graph_add(w, "amix=inputs=%d:normalize=0:dropout_transition=0,asetpts=N/SR/TB,", inputs);
+            graph_add(w, "apad=whole_dur=%s,atrim=duration=%s[%s];\n", total, total, lab);
+        }
+        if (processed) {
+            char chain[1024];
+            mic_chain(sound, chain, sizeof chain);
+            if (raw) graph_add(w, "[u%d]asplit=2[v%d][r%d];\n[v%d]%s[t%d];\n", t, t, t, t, chain, t);
+            else graph_add(w, "[u%d]%s[t%d];\n", t, chain, t);
+        }
+        // The Mix takes the track as it is; a mono track is only its own copy, both channels averaged.
+        if (mix_only) graph_add(w, "[t%d]anull[m%d];\n", t, t);
+        else if (w->tracks[t].mono)
+            graph_add(w, "[t%d]asplit=2[c%d][m%d];\n[c%d]pan=mono|c0=0.5*c0+0.5*c1[o%d];\n", t, t, t, t, t);
+        else graph_add(w, "[t%d]asplit=2[o%d][m%d];\n", t, t, t);
     }
-    for (; next < total && ok; next++) ok = fwrite(silent, 1, silent_len, f) == (size_t)silent_len;
-    if (fclose(f)) ok = false;
-    return ok;
+    i32 mixed = 0;
+    for (i32 t = 0; t < w->track_count; t++)
+        if (!w->tracks[t].raw) graph_add(w, "[m%d]", t), mixed++;
+    graph_add(w,
+              "amix=inputs=%d:normalize=0:dropout_transition=0,alimiter=limit=0.98:level=0:latency=1,"
+              "atrim=duration=%s[mix]",
+              mixed, total);
 }
 
 // One concat-list line. A single quote in the path is closed, escaped and reopened, as the concat demuxer wants.
@@ -768,11 +727,12 @@ static bool save_sweep_work()
     return true;
 }
 
-static void remove_work_files(const Path &dir, i32 tracks)
+static void remove_work_files(const Path &dir, i32 streams)
 {
     DeleteFileW(path_join(dir, L"video.txt").s);
+    DeleteFileW(path_join(dir, L"graph.txt").s);
     DeleteFileW(path_join(dir, L"chapters.txt").s);
-    for (i32 i = 0; i < tracks; i++) DeleteFileW(work_file(dir, L"a%d.aac", i).s);
+    for (i32 i = 0; i < streams; i++) DeleteFileW(work_file(dir, L"audio%d.txt", i).s);
     DeleteFileW(path_join(dir, L"cam.mkv").s);
     DeleteFileW(path_join(dir, L"camgraph.txt").s);
     for (i32 i = 0; i < CAM_SAVE_GROUPS; i++) DeleteFileW(work_file(dir, L"cam%d.txt", i).s);
@@ -950,26 +910,12 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         Sleep(150);
     }
 
-    // The sound streams still recording get a moment more to reach `to` too (the Mix runs a second behind).
-    Path audio_dir = path_join(w->cfg.buffer_dir, L"audio");
-    for (u64 until = GetTickCount64() + 3000;;) {
-        if (!buffer_read_cached(w->cfg.buffer_dir, &w->buf)) {
-            snprintf(out, out_cap, "out of memory reading the buffer");
-            return SAVE_EV_FAILED;
-        }
-        bool behind = false;
-        for (i32 s = 0; s < w->buf.stream_count && req.kind != SAVE_PREVIEW && !behind; s++) {
-            const AudioStreamInfo &st = w->buf.streams[s];
-            if (!st.seg_count || !w->buf.audio_segs[st.first_seg + st.seg_count - 1].open || st.start_us >= req.to_us)
-                continue;
-            i64 end = aac_frame_us(st, stream_frames(w->buf, s, audio_dir));
-            behind = end < req.to_us - 50000 && end > now_us() - 5000000;
-        }
-        if (!behind || GetTickCount64() > until) break;
-        if (save_cancelled(req.id)) return SAVE_EV_CANCELLED;
-        Sleep(150);
-    }
     u64 t_waited = GetTickCount64();
+    if (!buffer_read_cached(w->cfg.buffer_dir, &w->buf)) {
+        snprintf(out, out_cap, "out of memory reading the buffer");
+        return SAVE_EV_FAILED;
+    }
+    u64 t_read = GetTickCount64();
     BufferIdx &b = w->buf;
     i32 first = 0;
     while (first < b.seg_count && b.segs[first].end_us <= req.from_us) first++;
@@ -995,6 +941,18 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             log_line("save %u: more than %d audio streams; the rest left out", req.id, COUNT(w->streams));
             break;
         }
+        // Only the segments that reach into the clip go to ffmpeg: atrim decodes everything before its start, which
+        // hours into a long stream (the mic) is most of the save's time.
+        const AudioStreamInfo &st = b.streams[s];
+        i32 k0 = 0, k1 = st.seg_count;
+        while (k0 < st.seg_count - 1) {
+            const AudioSeg &g = b.audio_segs[st.first_seg + k0];
+            if (g.open || g.end_us > clip_start) break;
+            k0++;
+        }
+        while (k1 > k0 + 1 && b.audio_segs[st.first_seg + k1 - 1].start_us >= clip_end) k1--;
+        w->stream_segs[w->stream_count][0] = k0;
+        w->stream_segs[w->stream_count][1] = k1;
         w->streams[w->stream_count++] = s;
     }
 
@@ -1065,14 +1023,26 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         fprintf(f, "inpoint %.6f\noutpoint %.6f\n", s.inpoint, s.outpoint);
     }
     fclose(f);
-    // The tracks, a file each (a preview only plays here: the Mix is enough)
-    i32 built = preview ? 1 : w->track_count;
-    for (i32 k = 0; k < built; k++) {
-        if (!build_track(w, k, total_us, audio_dir, work_file(work, L"a%d.aac", k))) {
-            snprintf(out, out_cap, "couldn't write the save's work files");
-            remove_work_files(work, k + 1);
-            return SAVE_EV_FAILED;
+    Path audio_dir = path_join(w->cfg.buffer_dir, L"audio");
+    for (i32 i = 0; i < w->stream_count; i++) {
+        const AudioStreamInfo &st = b.streams[w->streams[i]];
+        f = _wfopen(work_file(work, L"audio%d.txt", i).s, L"wb");
+        if (!f) { snprintf(out, out_cap, "couldn't write the save's work files"); remove_work_files(work, i); return SAVE_EV_FAILED; }
+        wchar_t sdir[128];
+        utf8_to_wide(st.dir, sdir, COUNT(sdir));
+        Path stream_dir = path_join(audio_dir, sdir);
+        for (i32 k = w->stream_segs[i][0]; k < w->stream_segs[i][1]; k++) {
+            const AudioSeg &seg = b.audio_segs[st.first_seg + k];
+            wchar_t name[32];
+            utf8_to_wide(seg.name, name, COUNT(name));
+            concat_line(f, path_join(stream_dir, name).s);
+            // Each segment's timestamps carry on from the stream's start, and its Matroska duration is the absolute
+            // end, so concat left to itself opens a growing gap after every file. The length of its packets keeps
+            // them end to end. (The open last segment has none, and needs none.)
+            i64 from = seg.start_us - st.start_us, to = seg.end_us - st.start_us;
+            if (!seg.open) fprintf(f, "duration %.6f\n", (f64)(opus_seg_first_us(to) - opus_seg_first_us(from)) / 1e6);
         }
+        fclose(f);
     }
     // Chapters: the markers in the clip, titled by their notes (not those kept on this PC), and in a session where
     // each game starts.
@@ -1109,10 +1079,20 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         else chapter_count = 0;
     }
 
+    make_graph(w, total_us, preview);
+    f = w->graph_full ? 0 : _wfopen(path_join(work, L"graph.txt").s, L"wb");
+    if (!f) {
+        snprintf(out, out_cap, w->graph_full ? "the audio graph is too big" : "couldn't write the save's work files");
+        remove_work_files(work, w->stream_count);
+        return SAVE_EV_FAILED;
+    }
+    fwrite(w->graph, 1, w->graph_len, f);
+    fclose(f);
+
     // The webcam goes beside the game as a second video stream, made first in a pass of its own.
     i32 cam = preview ? 0 : save_cam(w, work, total_us);
     if (cam == -2) {
-        remove_work_files(work, built);
+        remove_work_files(work, w->stream_count);
         return SAVE_EV_CANCELLED;
     }
 
@@ -1125,25 +1105,26 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     arg_list(a, cap, head, COUNT(head));
     arg_list(a, cap, concat, COUNT(concat));
     cmd_arg(a, cap, path_join(work, L"video.txt").s);
-    // Each track starts with its lead, which the file's edit list skips.
-    for (i32 k = 0; k < built; k++) {
-        arg_pair(a, cap, "-itsoffset", "-%.6f", (f64)AAC_LEAD / AUDIO_RATE);
-        arg_pair(a, cap, "-f", "aac");
-        cmd_arg8(a, cap, "-i");
-        cmd_arg(a, cap, work_file(work, L"a%d.aac", k).s);
+    // Sound is decoded whole: each segment's codec delay is priming only in the stream's first file (audio.cpp).
+    for (i32 i = 0; i < w->stream_count; i++) {
+        arg_pair(a, cap, "-flags2", "+skip_manual");
+        arg_list(a, cap, concat, COUNT(concat));
+        cmd_arg(a, cap, work_file(work, L"audio%d.txt", i).s);
     }
     if (chapter_count) {
         arg_pair(a, cap, "-f", "ffmetadata");
         cmd_arg8(a, cap, "-i");
         cmd_arg(a, cap, path_join(work, L"chapters.txt").s);
-        arg_pair(a, cap, "-map_chapters", "%d", built + 1);
+        arg_pair(a, cap, "-map_chapters", "%d", w->stream_count + 1);
     }
     if (cam) {
         cmd_arg8(a, cap, "-i");
         cmd_arg(a, cap, path_join(work, L"cam.mkv").s);
     }
+    cmd_arg8(a, cap, "-/filter_complex");
+    cmd_arg(a, cap, path_join(work, L"graph.txt").s);
     arg_pair(a, cap, "-map", "0:v");
-    if (cam) arg_pair(a, cap, "-map", "%d:v", built + 1 + (chapter_count ? 1 : 0));
+    if (cam) arg_pair(a, cap, "-map", "%d:v", w->stream_count + 1 + (chapter_count ? 1 : 0));
     arg_pair(a, cap, "-c:v", "copy");
     if (!strcmp(w->cfg.codec, "hevc")) arg_pair(a, cap, "-tag:v:0", "hvc1"); // so Apple and browser players take it
     if (cam) { // players show the game; the webcam is there for editors
@@ -1152,11 +1133,19 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         arg_pair(a, cap, "-metadata:s:v:1", "title=" CAM_STREAM_TITLE);
         arg_pair(a, cap, "-metadata:s:v:1", "handler_name=" CAM_STREAM_TITLE);
     }
-    for (i32 k = 0; k < built; k++) arg_pair(a, cap, "-map", "%d:a", k + 1);
-    arg_pair(a, cap, "-c:a", "copy");
-    for (i32 i = 0; i < built; i++) {
-        const char *title = w->tracks[i].title;
+    arg_pair(a, cap, "-map", "[mix]");
+    i32 own_tracks = preview ? 0 : w->track_count; // a preview is only played here: its Mix is enough
+    for (i32 tr = 0; tr < own_tracks; tr++) arg_pair(a, cap, "-map", "[o%d]", tr);
+    arg_pair(a, cap, "-c:a", "aac");
+    arg_pair(a, cap, "-b:a", "192k");
+    arg_pair(a, cap, "-ar", "48000");
+    for (i32 i = 0; i <= own_tracks; i++) {
+        const char *title = i == 0 ? "Mix" : w->tracks[i - 1].title;
         char key[48];
+        if (i > 0 && w->tracks[i - 1].mono) {
+            snprintf(key, sizeof key, "-b:a:%d", i);
+            arg_pair(a, cap, key, "96k");
+        }
         snprintf(key, sizeof key, "-metadata:s:a:%d", i);
         arg_pair(a, cap, key, "title=%s", title);
         arg_pair(a, cap, key, "handler_name=%s", title);
@@ -1176,13 +1165,13 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     // proc_start's command line holds 32767 characters with the exe; cut short, ffmpeg would get nonsense.
     if (wcslen(a) + MAX_PATH + 8 >= 32767) {
         snprintf(out, out_cap, "too many audio streams for one command line");
-        remove_work_files(work, built);
+        remove_work_files(work, w->stream_count);
         return SAVE_EV_FAILED;
     }
 
     log_line("save %u: %.1f s from %lld, %d video segments in %d pieces, %d audio streams on %d tracks, %d chapters%s -> %s",
              req.id, (f64)total_us / 1e6, clip_start, end - first, w->piece_count, w->stream_count,
-             built, chapter_count, cam ? ", webcam" : "", final8);
+             own_tracks + 1, chapter_count, cam ? ", webcam" : "", final8);
     u64 t_ready = GetTickCount64();
     i32 code = run_ffmpeg(w, total_us, out, out_cap);
     u64 t_ran = GetTickCount64();
@@ -1198,14 +1187,16 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         } else {
             if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)GetLastError());
             else if (!out[0]) snprintf(out, out_cap, "ffmpeg failed (exit code %d)", code);
+            // The graph is the usual suspect: keep it for a look.
+            CopyFileW(path_join(work, L"graph.txt").s, path_join(w->cfg.work_dir, L"last-failed-graph.txt").s, FALSE);
             result = SAVE_EV_FAILED;
         }
     }
-    remove_work_files(work, built);
+    remove_work_files(work, w->stream_count);
     u64 t_end = GetTickCount64();
-    log_line("save %u: times: queued %.2f s, waiting for footage and sound %.2f s, lists and tracks %.2f s, ffmpeg %.2f s "
+    log_line("save %u: times: queued %.2f s, waiting for footage %.2f s, buffer read %.2f s, lists and graph %.2f s, ffmpeg %.2f s "
              "(first progress after %.2f s, speed %s), finishing %.2f s",
-             req.id, (t_start - req.queued_ms) / 1000.0, (t_waited - t_start) / 1000.0, (t_ready - t_waited) / 1000.0,
+             req.id, (t_start - req.queued_ms) / 1000.0, (t_waited - t_start) / 1000.0, (t_read - t_waited) / 1000.0, (t_ready - t_read) / 1000.0,
              (t_ran - t_ready) / 1000.0, w->ff_first_ms / 1000.0, w->ff_speed, (t_end - t_ran) / 1000.0);
     return result;
 }
@@ -3272,8 +3263,11 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     str_set(s->name_template, c.name_template);
     str_set(s->codec, c.codec.s);
     s->voice_mono = c.voice_mono;
+    s->mic_raw = c.mic_raw;
     memcpy(s->inputs, c.inputs, sizeof s->inputs);
     s->input_count = c.input_count;
+    memcpy(s->mic_sounds, c.mic_sounds, sizeof s->mic_sounds);
+    s->mic_sound_count = c.mic_sound_count;
     // H.264 for edits: the encoder forced in Options if it's set, else the first whose test encode worked.
     i32 forced = vendor_parse(c.encoder.s);
     u8 ok = g_app.recorder.encoders_ok[0];

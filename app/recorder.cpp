@@ -13,7 +13,7 @@
 //   <buffer>\video\<run>\v_00000.mkv ...   one folder per ffmpeg run, named after its local start time
 //                        list.csv         "v_00000.mkv,0.000000,2.000000" per finished segment (ffmpeg writes it)
 //                        anchor.txt       wall-clock us of the run's first frame, no line ending
-//   <buffer>\audio\<stream>\a_00000.aac   audio.cpp's, with list.csv and meta.json ("start_us": us)
+//   <buffer>\audio\<stream>\a_00000.mka   audio.cpp's, with list.csv and meta.json ("start_us": us)
 //   <buffer>\cam\<run>\v_00000.mkv        webcam.cpp's, as the video's
 //   <buffer>\activity.tsv, focus.tsv     "us<TAB>exe" lines; the pruner drops the old ones
 
@@ -1312,8 +1312,7 @@ struct PruneFile {
     i64  start_us, end_us;
     i64  size;
     i32  dir;
-    i32  num;    // v_<num>.mkv / a_<num>.aac
-    bool mka;    // a_<num>.mka
+    i32  num;    // v_<num>.mkv / a_<num>.mka
     bool listed; // finished for certain
 };
 
@@ -1335,24 +1334,21 @@ struct Pruner {
 
 static Pruner g_prune;
 
-// "v_00012.mkv" -> 12, or -1 when it isn't one of ours. Only names that match are ever deleted. Sound is
-// a_<num>.aac, or a_<num>.mka (Opus, which the app doesn't read): those age out with the rest (*mka set).
-static i32 media_num(const char *name, bool video, bool *mka = 0)
+// "v_00012.mkv" -> 12, or -1 when it isn't one of ours. Only names that match are ever deleted.
+static i32 media_num(const char *name, bool video)
 {
     if (name[0] != (video ? 'v' : 'a') || name[1] != '_' || !isdigit((u8)name[2])) return -1;
     char *end = 0;
     long n = strtol(name + 2, &end, 10);
-    bool opus = !video && !strcmp(end, ".mka");
-    if (strcmp(end, video ? ".mkv" : ".aac") && !opus) return -1;
-    if (mka) *mka = opus;
+    if (strcmp(end, video ? ".mkv" : ".mka")) return -1;
     return (i32)n;
 }
 
-static i32 media_num_w(const wchar_t *name, bool video, bool *mka = 0)
+static i32 media_num_w(const wchar_t *name, bool video)
 {
     char n8[MAX_PATH];
     wide_to_utf8(name, n8, sizeof n8);
-    return media_num(n8, video, mka);
+    return media_num(n8, video);
 }
 
 static int list_cmp(const void *a, const void *b)
@@ -1467,14 +1463,13 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
     WIN32_FILE_ATTRIBUTE_DATA la;
     if (GetFileAttributesExW(list.s, GetFileExInfoStandard, &la)) d->idle_us = filetime_us(la.ftLastWriteTime);
 
-    Path pattern = path_join(dir, video ? L"*.mkv" : L"a_*");
+    Path pattern = path_join(dir, video ? L"*.mkv" : L"*.mka");
     WIN32_FIND_DATAW f;
     HANDLE h = FindFirstFileW(pattern.s, &f);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
         if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        bool mka = false;
-        i32 num = media_num_w(f.cFileName, video, &mka);
+        i32 num = media_num_w(f.cFileName, video);
         if (num < 0) continue;
         d->media++;
         if (!prune_grow(&g_prune.files, g_prune.file_count, &g_prune.file_cap)) continue;
@@ -1482,7 +1477,6 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
         *pf = {};
         pf->dir = di;
         pf->num = num;
-        pf->mka = mka;
         pf->size = ((i64)f.nFileSizeHigh << 32) | f.nFileSizeLow;
         const ListEntry *e = origin ? list_find(num) : 0;
         if (e) {
@@ -1607,7 +1601,7 @@ static void prune_pass()
         if (!f->listed && (d->current || f->end_us > settled)) continue; // may be the segment being written
         Path dir = prune_dir_path(s, *d);
         wchar_t name[32];
-        swprintf(name, COUNT(name), d->video ? L"v_%05d.mkv" : f->mka ? L"a_%05d.mka" : L"a_%05d.aac", f->num);
+        swprintf(name, COUNT(name), d->video ? L"v_%05d.mkv" : L"a_%05d.mka", f->num);
         Path p = path_join(dir, name);
         if (DeleteFileW(p.s)) {
             freed += f->size;

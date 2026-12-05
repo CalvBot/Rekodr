@@ -375,10 +375,10 @@ static HANDLE thread_start(DWORD (WINAPI *fn)(void *), void *arg)
 
 static const i32 FFMPEG_MIN_MAJOR = 8; // gfxcapture, the default capture and the only one for a window, is 8.0's
 // gfxcapture with ddagrab as the fallback, hwupload for the GPU encoders, the mix and the mic cleaning, the
-// editor's fades, captions and title cards; H.264 on the CPU (the encoder fallback and the webcam) and AAC.
+// editor's fades, captions and title cards; H.264 on the CPU (the encoder fallback and the webcam), AAC and Opus.
 static const char *const FFMPEG_FILTERS[] = {"gfxcapture", "ddagrab", "hwupload", "amix", "afftdn",
                                              "loudnorm", "xfade", "subtitles", "drawtext"};
-static const char *const FFMPEG_ENCODERS[] = {"libx264", "aac"};
+static const char *const FFMPEG_ENCODERS[] = {"libx264", "aac", "libopus"};
 
 // The version from -version's first line: "ffmpeg version 8.1.1-full_build-www.gyan.dev ..." -> "8.1.1" and 8,
 // "n7.1-..." -> "7.1" and 7. A git or dated build has no number: 0, and `shown` is its version word, cut short.

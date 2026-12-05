@@ -511,27 +511,17 @@ struct AudioStreamInfo {
     bool mic;      // an input; path is the device's endpoint id, empty for the default one
     char device[128]; // an input's endpoint id as recorded, the default one's too (meta.json)
     u32  pid;
-    char path[MAX_PATH]; // the exe's full path when it was recorded (meta.json)
+    char path[MAX_PATH]; // the exe's full path when it was recorded (meta.json; "" in older buffers)
     i64  start_us; // wall clock of the first sample (meta.json)
-    bool mix;      // the Mix: every other stream summed as it was recorded, mics with their sound
-    bool raw;      // a mic as it came in, beside its stream with the sound (Config.mic_raw)
-    u8   channels; // 1 or 2
     i32  first_seg, seg_count;
     i64  list_written_us, list_bytes; // list.csv as it was read
 };
 
-// Buffer sound is AAC-LC from ffmpeg's encoder, 48 kHz, in 1024-sample frames. The encoder puts AAC_LEAD samples of
-// priming first, so frame k of a stream holds its samples from k * AAC_FRAME - AAC_LEAD on.
-enum { AAC_FRAME = 1024, AAC_LEAD = 1024 };
-
 struct AudioSeg {
-    i64  start_us, end_us; // wall clock of its first frame's first sample (not before the stream's start), and of
-                           // the sample after its last frame; end_us is 0 while `open`
-    i64  frame;            // its first frame's number in the stream
-    i32  frames;           // how many it holds; 0 while `open`
+    i64  start_us, end_us; // wall clock; end_us is 0 while `open`
     u64  size;
     bool open;             // being written (not in list.csv yet); only ever a stream's last segment
-    char name[20];         // "a_00003.aac"
+    char name[20];         // "a_00003.mka"
 };
 
 struct ActivityEntry {
