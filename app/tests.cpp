@@ -652,6 +652,27 @@ static void test_r2_thumb()
     DeleteFileW(clip.s);
 }
 
+// A stream's sound as the recorder writes it: an ffmpeg lavfi source's samples through AudioEnc into `stream`.
+static bool test_audio_stream(const Path &ffmpeg, const char *src, const Path &stream)
+{
+    Path raw = path_join(stream, L"src.f32");
+    wchar_t args[2048] = {};
+    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i"};
+    static const char *const tail[] = {"-ac", "2", "-ar", "48000", "-f", "f32le"};
+    arg_list(args, COUNT(args), head, COUNT(head));
+    cmd_arg8(args, COUNT(args), src);
+    arg_list(args, COUNT(args), tail, COUNT(tail));
+    cmd_arg(args, COUNT(args), raw.s);
+    i64 len = 0;
+    char *pcm = proc_run(ffmpeg.s, args, 60000, 0, 0) == 0 ? read_file(raw.s, &len) : 0;
+    DeleteFileW(raw.s);
+    static AudioEnc e;
+    bool ok = pcm && audio_enc_open(&e, stream) && audio_enc_write(&e, (const f32 *)pcm, len / AUDIO_FRAME_BYTES);
+    ok = audio_enc_close(&e) && ok;
+    free(pcm);
+    return ok;
+}
+
 // Delete footage (erase.cpp): video segments over the stretch go, sound over it is silenced exactly, the rest stays.
 static void test_erase()
 {
@@ -678,15 +699,7 @@ static void test_erase()
     char text[256];
     snprintf(text, sizeof text, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", t0);
     put(path_join(stream, L"meta.json"), text);
-    wchar_t args[2048] = {};
-    static const char *const gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
-                                      "sine=frequency=440:duration=30:sample_rate=48000", "-ac", "2", "-c:a", "libopus",
-                                      "-b:a", "128k", "-f", "segment", "-segment_time", "10", "-segment_format",
-                                      "matroska", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
-    arg_list(args, COUNT(args), gen, COUNT(gen));
-    cmd_arg(args, COUNT(args), path_join(stream, L"list.csv").s);
-    cmd_arg(args, COUNT(args), path_join(stream, L"a_%05d.mka").s);
-    T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=30:sample_rate=48000", stream));
     u8 peaks[300];
     memset(peaks, 200, sizeof peaks);
     FILE *pf = _wfopen(path_join(stream, L"peaks.bin").s, L"wb");
@@ -800,14 +813,8 @@ static void test_save_seams()
     put(path_join(run, L"anchor.txt"), text);
     // 36 s of noise, encoded and cut as the recorder does it, and 36 s of video in 2 s segments
     static const char *const noise = "anoisesrc=d=36:c=pink:r=48000:a=0.3:seed=7";
+    T(test_audio_stream(ffmpeg, noise, stream));
     wchar_t args[4096] = {};
-    static const char *const gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", noise, "-ac", "2"};
-    arg_list(args, COUNT(args), gen, COUNT(gen));
-    arg_list(args, COUNT(args), AUDIO_ENCODE_ARGS, COUNT(AUDIO_ENCODE_ARGS));
-    cmd_arg(args, COUNT(args), path_join(stream, L"list.csv").s);
-    cmd_arg(args, COUNT(args), path_join(stream, L"a_%05d.mka").s);
-    T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
-    args[0] = 0;
     static const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
                                       "testsrc=size=64x64:rate=30:duration=36", "-c:v", "libx264", "-g", "30",
                                       "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2", "-segment_format",
@@ -1285,15 +1292,8 @@ static void test_save_overlap()
         SHCreateDirectoryExW(0, stream.s, 0);
         snprintf(text, sizeof text, "{\"kind\":\"%s\",\"exe\":\"%s\",\"start_us\":%lld}", kinds[s], exes[s], t0);
         put(path_join(stream, L"meta.json"), text);
-        args[0] = 0;
-        const char *const gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
-                                   s ? "sine=f=330:r=48000:d=50" : "anoisesrc=d=50:c=pink:r=48000:a=0.3:seed=7",
-                                   "-ac", "2"};
-        arg_list(args, COUNT(args), gen, COUNT(gen));
-        arg_list(args, COUNT(args), AUDIO_ENCODE_ARGS, COUNT(AUDIO_ENCODE_ARGS));
-        cmd_arg(args, COUNT(args), path_join(stream, L"list.csv").s);
-        cmd_arg(args, COUNT(args), path_join(stream, L"a_%05d.mka").s);
-        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+        T(test_audio_stream(ffmpeg, s ? "sine=f=330:r=48000:d=50" : "anoisesrc=d=50:c=pink:r=48000:a=0.3:seed=7",
+                            stream));
     }
     // Run 1 records 0-20 s; run 2 starts at 19 s and records 16 s; run 3 records 40-48 s
     struct { const wchar_t *name; i64 anchor; const char *src; } runs[] = {

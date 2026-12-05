@@ -286,7 +286,7 @@ struct App {
 - **Main:** the message loop (tray, hotkeys, commands from a second launch, worker events), plus the window, which
   is drawn only while shown.
 - **Recorder:** starts and restarts the capture ffmpeg, and watches `list.csv`.
-- **Audio:** one per stream, feeding its Opus ffmpeg.
+- **Audio:** one per stream, encoding its Opus in-process.
 - **Jobs:** one per running save or encode. A save's media work adds a thread per input it reads, one for its
   filter graph and one per track it encodes.
 - **Watcher:** every 2 s, the game being played and the apps playing sound.

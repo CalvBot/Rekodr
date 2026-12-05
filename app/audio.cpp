@@ -1,21 +1,20 @@
 // Audio: a WASAPI capture stream for each app playing sound (process loopback of its whole process tree), plus
-// Windows' default input and any other inputs turned on in Options, each piped as raw PCM into its own small ffmpeg that writes Opus in 10 s segments to the buffer. Also which
-// game is being played (activity.tsv).
+// Windows' default input and any other inputs turned on in Options, each encoded to Opus in 10 s segments in the
+// buffer. Also which game is being played (activity.tsv).
 //
 // Threads:
 // - The watcher (one): every second it lists processes and the PIDs with an active audio session, starts a stream
 //   for each app that isn't ignored and closes streams whose app went quiet for 30 s or exited. Every 2 s it works
 //   out the game being played. It owns g_aw's workers and its own copy of the settings.
-// - One worker per stream: WASAPI -> ffmpeg. It owns its client and ffmpeg pipe; it only shares its stop and
-//   finished flags with the watcher.
+// - One worker per stream: WASAPI -> Opus (AudioEnc, FFmpeg's libraries). It owns its client and encoder; it only
+//   shares its stop and finished flags with the watcher.
 // Neither touches g_app: they post EV_AUDIO events, applied by audio_on_event on the main thread.
 //
 // On disk:
 //   <buffer>\audio\<yyyymmdd_hhmmss_mmm>_<exe>_<pid>\a_00000.mka ...  Opus in Matroska, 10 s segments
-//                                                    list.csv        written by ffmpeg's segment muxer
+//                                                    list.csv        written by FFmpeg's segment muxer
 //                                                    meta.json       {"kind","exe","path","device","pid","start_us"}
 //                                                    peaks.bin       the loudest of each 100 ms, a byte each
-//                                                    ffmpeg.log      ffmpeg's errors
 //   <buffer>\activity.tsv   "<us>\t<exe>" each time the game being played changes (empty exe = the desktop)
 //   <buffer>\focus.tsv      "<us>\t<exe>" each time the program in front changes, whatever it is (empty = none)
 // Both only while recording is on (keep.cpp): turning it off writes an empty line to each, and nothing more until
@@ -188,16 +187,174 @@ static bool write_whole_file(const wchar_t *path, const char *text)
     return ok && written == strlen(text);
 }
 
+// How a stream's sound is stored: one libopus stream (128 kbit/s, 20 ms packets) cut into 10 s Matroska files by
+// FFmpeg's segment muxer, which lists them in list.csv. The encoder starts with OPUS_LEAD samples of priming, and
+// every file carries that as its codec delay, which a decoder skips at the start of each file it opens. Saves decode
+// with skip_manual so nothing is skipped (save.cpp). Small clusters, flushed, so a clip can read the segment still
+// being written.
+static const i64 OPUS_LEAD = 312;           // samples, at 48 kHz
+static const i64 OPUS_PACKET_US = 20000;
+
+struct AudioEnc {
+    AVFormatContext *oc;
+    AVCodecContext  *cc;
+    AVFrame         *frame;   // the packet being filled
+    AVPacket        *pkt;
+    i64              pts;     // samples sent to the encoder
+    i32              held;    // samples in `frame` so far
+    bool             started; // the header is written
+};
+
+static bool audio_enc_fail(const char *what, int err)
+{
+    char b[AV_ERROR_MAX_STRING_SIZE];
+    log_line("audio: %s: %s", what, media_err(err, b));
+    return false;
+}
+
+// Writes out what the encoder has made
+static bool audio_enc_drain(AudioEnc *e)
+{
+    for (;;) {
+        int r = avcodec_receive_packet(e->cc, e->pkt);
+        if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return true;
+        if (r < 0) return audio_enc_fail("encoding", r);
+        av_packet_rescale_ts(e->pkt, e->cc->time_base, e->oc->streams[0]->time_base);
+        e->pkt->stream_index = 0;
+        r = av_interleaved_write_frame(e->oc, e->pkt);
+        if (r < 0) return audio_enc_fail("writing", r);
+    }
+}
+
+// Encodes the samples held in `frame`: a whole packet, or the last one, shorter.
+static bool audio_enc_send(AudioEnc *e)
+{
+    e->frame->nb_samples = e->held;
+    e->frame->pts = e->pts;
+    int r = avcodec_send_frame(e->cc, e->frame);
+    if (r < 0) return audio_enc_fail("encoding", r);
+    e->pts += e->held;
+    e->held = 0;
+    return audio_enc_drain(e);
+}
+
+static bool audio_enc_close(AudioEnc *e);
+
+// Starts a stream's files in `dir`: list.csv and a_00000.mka on.
+static bool audio_enc_open(AudioEnc *e, const Path &dir)
+{
+    *e = {};
+    media_init();
+    char list[MAX_PATH * 3], pattern[MAX_PATH * 3];
+    wide_to_utf8(path_join(dir, L"list.csv").s, list, sizeof list);
+    wide_to_utf8(path_join(dir, L"a_%05d.mka").s, pattern, sizeof pattern);
+    const AVCodec *codec = avcodec_find_encoder_by_name("libopus");
+    if (!codec) {
+        log_line("audio: FFmpeg's libraries have no libopus");
+        return false;
+    }
+    e->cc = avcodec_alloc_context3(codec);
+    e->frame = av_frame_alloc();
+    e->pkt = av_packet_alloc();
+    int r = avformat_alloc_output_context2(&e->oc, 0, "segment", pattern);
+    if (!e->cc || !e->frame || !e->pkt || r < 0 || !e->oc) {
+        audio_enc_close(e);
+        return audio_enc_fail("starting the encoder", r < 0 ? r : AVERROR(ENOMEM));
+    }
+    e->cc->sample_rate = AUDIO_RATE;
+    e->cc->sample_fmt = AV_SAMPLE_FMT_FLT;
+    av_channel_layout_default(&e->cc->ch_layout, 2);
+    e->cc->bit_rate = 128000;
+    e->cc->time_base = {1, AUDIO_RATE};
+    if (e->oc->oformat->flags & AVFMT_GLOBALHEADER) e->cc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    AVDictionary *copts = 0;
+    av_dict_set(&copts, "application", "audio", 0);
+    av_dict_set(&copts, "frame_duration", "20", 0);
+    r = avcodec_open2(e->cc, codec, &copts);
+    av_dict_free(&copts);
+    AVStream *st = r < 0 ? 0 : avformat_new_stream(e->oc, 0);
+    if (st) {
+        r = avcodec_parameters_from_context(st->codecpar, e->cc);
+        st->time_base = e->cc->time_base;
+    }
+    e->frame->format = AV_SAMPLE_FMT_FLT;
+    e->frame->sample_rate = AUDIO_RATE;
+    e->frame->nb_samples = e->cc->frame_size;
+    if (r >= 0 && st) r = av_channel_layout_copy(&e->frame->ch_layout, &e->cc->ch_layout);
+    if (r >= 0 && st) r = av_frame_get_buffer(e->frame, 0);
+    if (r < 0 || !st) {
+        audio_enc_close(e);
+        return audio_enc_fail("starting the encoder", r < 0 ? r : AVERROR(ENOMEM));
+    }
+    AVDictionary *mopts = 0;
+    av_dict_set(&mopts, "segment_time", "10", 0);
+    av_dict_set(&mopts, "segment_format", "matroska", 0);
+    // flush_packets for the inner Matroska muxer too; on the segment muxer alone the open file stays empty
+    av_dict_set(&mopts, "segment_format_options", "cluster_time_limit=1000:flush_packets=1", 0);
+    av_dict_set(&mopts, "flush_packets", "1", 0);
+    av_dict_set(&mopts, "reset_timestamps", "0", 0);
+    av_dict_set(&mopts, "segment_list_type", "csv", 0);
+    av_dict_set(&mopts, "segment_list", list, 0);
+    r = avformat_write_header(e->oc, &mopts);
+    av_dict_free(&mopts);
+    if (r < 0) {
+        audio_enc_close(e);
+        return audio_enc_fail("starting the files", r);
+    }
+    e->started = true;
+    return true;
+}
+
+// Interleaved stereo f32 samples, at AUDIO_RATE.
+static bool audio_enc_write(AudioEnc *e, const f32 *s, i64 frames)
+{
+    i32 size = e->cc->frame_size;
+    while (frames > 0) {
+        if (!e->held) {
+            e->frame->nb_samples = size;
+            int r = av_frame_make_writable(e->frame); // the encoder may still hold the last packet's samples
+            if (r < 0) return audio_enc_fail("encoding", r);
+        }
+        i64 take = frames < size - e->held ? frames : size - e->held;
+        memcpy((f32 *)e->frame->data[0] + (i64)e->held * 2, s, (size_t)take * AUDIO_FRAME_BYTES);
+        e->held += (i32)take;
+        s += take * 2;
+        frames -= take;
+        if (e->held == size && !audio_enc_send(e)) return false;
+    }
+    return true;
+}
+
+// Encodes what's left and finishes the last file. False if any of that failed; everything is freed either way.
+static bool audio_enc_close(AudioEnc *e)
+{
+    bool ok = true;
+    if (e->started) {
+        if (e->held) ok = audio_enc_send(e);
+        if (ok) {
+            int r = avcodec_send_frame(e->cc, 0);
+            ok = r >= 0 ? audio_enc_drain(e) : audio_enc_fail("encoding", r);
+        }
+        int r = av_write_trailer(e->oc);
+        if (r < 0) ok = audio_enc_fail("finishing the files", r);
+    }
+    avcodec_free_context(&e->cc);
+    av_frame_free(&e->frame);
+    av_packet_free(&e->pkt);
+    avformat_free_context(e->oc);
+    *e = {};
+    return ok;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
-// Writer: one stream's PCM into its ffmpeg, kept on the wall clock
+// Writer: one stream's PCM into its encoder, kept on the wall clock
 
 enum { AUDIO_PEAK_FRAMES = AUDIO_RATE / 10 }; // a peaks.bin byte's worth of audio
 
 struct AudioWriter {
-    bool   open;
-    Proc   proc;
-    HANDLE log;      // ffmpeg.log
-    HANDLE peaks;    // peaks.bin
+    bool     open;
+    AudioEnc enc;
+    HANDLE   peaks;    // peaks.bin
     i64    start_us; // wall clock of sample 0
     i64    frames;   // written so far
     f32    peak;     // the loudest so far of the 100 ms being measured
@@ -226,32 +383,6 @@ static void writer_peaks(AudioWriter *w, const u8 *bytes, u32 n)
     }
 }
 
-static bool pipe_write_all(HANDLE pipe, const u8 *data, u32 n)
-{
-    while (n) {
-        DWORD written = 0;
-        if (!WriteFile(pipe, data, n, &written, 0) || !written) return false;
-        data += written;
-        n -= written;
-    }
-    return true;
-}
-
-// Copies whatever ffmpeg wrote to stderr into ffmpeg.log, without blocking.
-static void writer_drain_log(AudioWriter *w)
-{
-    if (!w->proc.err) return;
-    for (;;) {
-        DWORD avail = 0;
-        if (!PeekNamedPipe(w->proc.err, 0, 0, 0, &avail, 0) || !avail) return;
-        char buf[1024];
-        DWORD got = 0;
-        if (!ReadFile(w->proc.err, buf, avail < sizeof buf ? avail : sizeof buf, &got, 0) || !got) return;
-        DWORD written;
-        if (w->log != INVALID_HANDLE_VALUE) WriteFile(w->log, buf, got, &written, 0);
-    }
-}
-
 static i64 writer_expected_us(const AudioWriter *w)
 {
     return w->start_us + w->frames * 1000000 / AUDIO_RATE;
@@ -259,7 +390,7 @@ static i64 writer_expected_us(const AudioWriter *w)
 
 static bool writer_write(AudioWriter *w, const u8 *bytes, u32 n)
 {
-    if (!pipe_write_all(w->proc.in, bytes, n)) return false;
+    if (!audio_enc_write(&w->enc, (const f32 *)bytes, n / AUDIO_FRAME_BYTES)) return false;
     writer_peaks(w, bytes, n);
     w->frames += n / AUDIO_FRAME_BYTES;
     return true;
@@ -299,26 +430,12 @@ static bool writer_idle(AudioWriter *w)
     return true;
 }
 
-// How a stream's sound is stored: one libopus stream cut into 10 s Matroska files at its 20 ms packets. The encoder
-// starts with OPUS_LEAD samples of priming, and every file carries that as its codec delay, which a decoder skips
-// at the start of each file it opens. Saves decode with skip_manual so nothing is skipped (save.cpp).
-static const i64 OPUS_LEAD = 312;           // samples, at 48 kHz
-static const i64 OPUS_PACKET_US = 20000;
-static const char *const AUDIO_ENCODE_ARGS[] = {
-    "-c:a", "libopus", "-b:a", "128k", "-application", "audio", "-frame_duration", "20",
-    "-f", "segment", "-segment_time", "10", "-segment_format", "matroska",
-    // Small clusters, flushed, so a clip can read the segment still being written. flush_packets has to be
-    // given to the inner Matroska muxer too; on the segment muxer alone the open file stays empty.
-    "-segment_format_options", "cluster_time_limit=1000:flush_packets=1", "-flush_packets", "1",
-    "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list",
-};
-
 // `device`: a mic's endpoint id, the default one's too, so a save gives it that device's sound.
 static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const char *exe_path, const char *device, u32 pid,
-                        const Path &buffer_dir, const Path &ffmpeg, i64 start_us)
+                        const Path &buffer_dir, i64 start_us)
 {
     *w = {};
-    w->log = w->peaks = INVALID_HANDLE_VALUE;
+    w->peaks = INVALID_HANDLE_VALUE;
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t safe[48];
@@ -354,19 +471,9 @@ static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const c
         return false;
     }
 
-    static const char *input[] = {"-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"};
-    wchar_t args[4096] = {};
-    for (const char *a : input) cmd_arg8(args, COUNT(args), a);
-    for (const char *a : AUDIO_ENCODE_ARGS) cmd_arg8(args, COUNT(args), a);
-    cmd_arg(args, COUNT(args), path_join(dir, L"list.csv").s);
-    cmd_arg(args, COUNT(args), path_join(dir, L"a_%05d.mka").s);
-
-    w->log = CreateFileW(path_join(dir, L"ffmpeg.log").s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, 0);
-    if (!proc_start(ffmpeg.s, args, PROC_STDIN | PROC_STDERR, &w->proc)) {
-        if (w->log != INVALID_HANDLE_VALUE) CloseHandle(w->log);
+    if (!audio_enc_open(&w->enc, dir)) {
         *w = {};
-        w->log = w->peaks = INVALID_HANDLE_VALUE;
+        w->peaks = INVALID_HANDLE_VALUE;
         return false;
     }
     // Shared for writing too: Delete footage zeroes stretches of it (erase.cpp)
@@ -380,32 +487,18 @@ static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const c
     return true;
 }
 
-// Ends the input so ffmpeg finishes the last segment, then waits for it (up to 10 s).
+// Encodes what's left and finishes the last segment.
 static void writer_finish(AudioWriter *w, const char *exe)
 {
     if (!w->open) return;
-    proc_close_stdin(&w->proc);
-    i32 code = -1;
-    for (i32 i = 0; i < 100 && code < 0; i++) {
-        writer_drain_log(w);
-        code = proc_wait(&w->proc, 100);
-    }
-    writer_drain_log(w);
-    if (code < 0) {
-        log_line("%s: the audio encoder didn't finish; stopping it", exe);
-        proc_kill(&w->proc);
-    } else if (code != 0) {
-        log_line("%s: the audio encoder exited with %d (see its ffmpeg.log)", exe, code);
-    }
-    proc_close(&w->proc);
-    if (w->log != INVALID_HANDLE_VALUE) CloseHandle(w->log);
+    if (!audio_enc_close(&w->enc)) log_line("%s: the audio's last segment couldn't be finished", exe);
     if (w->peaks != INVALID_HANDLE_VALUE) {
         DWORD written;
         if (w->pending_count) WriteFile(w->peaks, w->pending, w->pending_count, &written, 0);
         CloseHandle(w->peaks);
     }
     *w = {};
-    w->log = w->peaks = INVALID_HANDLE_VALUE;
+    w->peaks = INVALID_HANDLE_VALUE;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -588,7 +681,6 @@ struct AudioWorker {
     char      path[MAX_PATH]; // its exe's full path (UTF-8): folder rules decide by it
     u32       pid; // the process tree's root (0 for an input)
     Path      buffer_dir;
-    Path      ffmpeg;
     // Shared between the watcher and the worker.
     volatile LONG stop;
     volatile LONG finished;
@@ -725,7 +817,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
                 hr = E_FAIL;
                 char device[128];
                 wide_to_utf8(mic_id, device, sizeof device);
-                if (!writer_open(&writer, w->kind, w->exe.s, w->path, device, w->pid, w->buffer_dir, w->ffmpeg, t_us))
+                if (!writer_open(&writer, w->kind, w->exe.s, w->path, device, w->pid, w->buffer_dir, t_us))
                     goto done;
                 what = "capturing";
                 hr = S_OK;
@@ -742,7 +834,6 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
             hr = E_FAIL;
             goto done;
         }
-        writer_drain_log(&writer);
     }
     end = CAPTURE_STOP;
 
@@ -804,8 +895,6 @@ struct AudioWatch {
 
     // The watcher thread's own.
     Config        config;
-    Path          ffmpeg;
-    bool          ffmpeg_missing_logged;
     AudioProcList procs;
     AudioWorker   workers[COUNT(((Audio *)0)->streams)]; // as many as the UI can list
     u32           next_id;
@@ -955,11 +1044,6 @@ static i32 audio_playing_pids(u32 *out, i32 cap)
 
 static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *path, u32 pid)
 {
-    if (!g_aw.ffmpeg.s[0]) {
-        if (!g_aw.ffmpeg_missing_logged) log_line("audio: ffmpeg wasn't found, so audio isn't recorded");
-        g_aw.ffmpeg_missing_logged = true;
-        return 0;
-    }
     AudioWorker *w = 0;
     for (i32 i = 0; i < COUNT(g_aw.workers) && !w; i++)
         if (!g_aw.workers[i].used) w = &g_aw.workers[i];
@@ -975,7 +1059,6 @@ static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *pa
     str_set(w->path, path);
     w->pid = pid;
     w->buffer_dir = g_aw.config.buffer_dir;
-    w->ffmpeg = g_aw.ffmpeg;
     w->last_playing_us = now_us();
     w->thread = thread_start(audio_worker_thread, w);
 
@@ -988,7 +1071,7 @@ static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *pa
     return w;
 }
 
-// Stopping is two steps so several streams can finish their ffmpeg at the same time.
+// Stopping is two steps so several streams can finish their last segment at the same time.
 static void worker_stop_begin(AudioWorker *w)
 {
     InterlockedExchange(&w->stop, 1);
@@ -1339,11 +1422,6 @@ static DWORD WINAPI audio_watch_thread(void *)
             memcpy(&g_aw.config, &g_aw.pending, sizeof g_aw.config);
             InterlockedExchange(&g_aw.pending_set, 0);
             ReleaseSRWLockExclusive(&g_aw.lock);
-            Path found;
-            if (!ffmpeg_find(g_aw.config.ffmpeg, &found)) found = {};
-            if (wcscmp(found.s, g_aw.ffmpeg.s) && g_aw.ffmpeg.s[0]) workers_stop_all(); // they start again with it
-            g_aw.ffmpeg = found;
-            if (found.s[0]) g_aw.ffmpeg_missing_logged = false;
         }
         procs_snapshot(&g_aw.procs);
         // The buffer moving holds every writer: no streams and no activity or focus lines until it switched
@@ -1386,7 +1464,7 @@ static void audio_start()
     g_aw.thread = thread_start(audio_watch_thread, 0);
 }
 
-// Stops every stream, letting each ffmpeg finish its last segment.
+// Stops every stream, letting each finish its last segment.
 static void audio_stop()
 {
     if (!g_aw.thread) return;
