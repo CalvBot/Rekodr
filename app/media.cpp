@@ -1520,7 +1520,7 @@ static i32 media_run(MediaJob *j)
 // ---------------------------------------------------------------------------------------------------------------
 // Probe: what a file holds.
 
-static const i32 MEDIA_PROBE_STREAMS = 64;
+static const i32 MEDIA_PROBE_STREAMS = 64, MEDIA_PROBE_CHAPTERS = 256;
 
 struct MediaStreamInfo {
     char type;        // 'v', 'a', 's' or 'd' (data, attachments)
@@ -1537,7 +1537,11 @@ struct MediaProbe {
     i64             bit_rate;
     MediaStreamInfo streams[MEDIA_PROBE_STREAMS];
     i32             stream_count;
-    i32             chapter_count;
+    struct {
+        f64  start; // seconds
+        char title[128];
+    } chapters[MEDIA_PROBE_CHAPTERS];
+    i32 chapter_count;
     char            title[256], genre[128], comment[1024], description[1024];
 };
 
@@ -1570,7 +1574,12 @@ static bool media_probe(const Path &path, MediaProbe *out, char *err, i32 err_ca
     }
     out->duration = f->duration != AV_NOPTS_VALUE ? f->duration / 1e6 : 0;
     out->bit_rate = f->bit_rate;
-    out->chapter_count = (i32)f->nb_chapters;
+    for (u32 i = 0; i < f->nb_chapters && out->chapter_count < MEDIA_PROBE_CHAPTERS; i++) {
+        const AVChapter *c = f->chapters[i];
+        auto &o = out->chapters[out->chapter_count++];
+        o.start = c->start * av_q2d(c->time_base);
+        media_tag_copy(c->metadata, "title", o.title, sizeof o.title);
+    }
     media_tag_copy(f->metadata, "title", out->title, sizeof out->title);
     media_tag_copy(f->metadata, "genre", out->genre, sizeof out->genre);
     media_tag_copy(f->metadata, "comment", out->comment, sizeof out->comment);

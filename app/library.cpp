@@ -1,6 +1,6 @@
 // Library: the saved clips and sessions, found under <save_dir>\{Clips,Sessions}\<year>, and the player.
 //
-// Two worker threads do the slow parts: the scan (listing the folders, ffprobe for files not seen before) and the
+// Two worker threads do the slow parts: the scan (listing the folders, probing files not seen before) and the
 // thumbnails (ffmpeg makes a strip of 24 frames per file, cached under local_dir\thumbs, decoded with WIC), and the
 // unsaved sessions' posters (one frame of the buffer each, cached under thumbs\posters). They
 // share only LibShared below, under its lock, and post EV_LIBRARY events; the main thread copies their results
@@ -121,85 +121,42 @@ static void lib_cache_write(const Path &cache, u64 key, const MediaInfo &m, cons
     MoveFileExW(tmp.s, final_path.s, MOVEFILE_REPLACE_EXISTING);
 }
 
-static f64 parse_rate(const char *s)
-{
-    f64 a = atof(s);
-    const char *slash = strchr(s, '/');
-    f64 b = slash ? atof(slash + 1) : 1;
-    return b > 0 ? a / b : 0;
-}
-
-static bool lib_probe_parse(char *out, MediaInfo *m, char *tagged, i32 tagged_cap);
-
-// ffprobe's view of a file: length, size, frame rate, the audio track titles, the webcam's size and our tags.
-static bool lib_probe(const Path &ffprobe, const Path &file, MediaInfo *m, char *tagged, i32 tagged_cap)
-{
-    static thread_local char out[65536];
-    static thread_local wchar_t args[2048];
-    args[0] = 0;
-    static const char *const head[] = {"-v", "error", "-show_entries",
-                                       "format=duration:format_tags=genre,comment:stream=codec_type,width,height,"
-                                       "avg_frame_rate,channels:stream_tags=title,handler_name",
-                                       "-of", "default"};
-    arg_list(args, COUNT(args), head, COUNT(head));
-    cmd_arg(args, COUNT(args), file.s);
-    i32 code = export_run(ffprobe.s, args, 20000, out, sizeof out);
-    *m = {};
-    tagged[0] = 0;
-    if (code != 0) return false;
-    return lib_probe_parse(out, m, tagged, tagged_cap);
-}
-
-// Reads ffprobe's output (lib_probe; `out` is cut up): the picture is the first video stream that isn't the webcam.
-static bool lib_probe_parse(char *out, MediaInfo *m, char *tagged, i32 tagged_cap)
+// A probe's view as the library keeps it: length, size, frame rate, the audio track titles, the webcam's size and
+// our tags. The picture is the first video stream that isn't the webcam or a cover.
+static bool lib_probe_info(const MediaProbe &p, MediaInfo *m, char *tagged, i32 tagged_cap)
 {
     *m = {};
     tagged[0] = 0;
-    char genre[64] = {}, comment[128] = {};
-    bool in_audio = false, in_video = false, have_video = false;
-    char title[64] = {}, handler[64] = {};
-    i32 channels = 2, vw = 0, vh = 0;
-    f64 rate = 0;
-    auto end_stream = [&]() {
-        if (in_audio && m->track_count < MEDIA_MAX_TRACKS) {
+    m->duration = p.duration;
+    bool have_video = false;
+    for (i32 i = 0; i < p.stream_count; i++) {
+        const MediaStreamInfo &s = p.streams[i];
+        if (s.type == 'a' && m->track_count < MEDIA_MAX_TRACKS) {
             char *t = m->tracks[m->track_count];
-            if (title[0]) snprintf(t, 32, "%s", title);
-            else if (handler[0] && _stricmp(handler, "SoundHandler")) snprintf(t, 32, "%s", handler);
+            if (s.title[0] && _stricmp(s.title, "SoundHandler")) snprintf(t, 32, "%s", s.title);
             else snprintf(t, 32, "Track %d", m->track_count + 1);
-            m->channels[m->track_count++] = (u8)channels;
-        }
-        if (in_video) {
-            if (!strcmp(title, CAM_STREAM_TITLE) || !strcmp(handler, CAM_STREAM_TITLE)) {
-                if (!m->cam_w) m->cam_w = vw, m->cam_h = vh;
+            m->channels[m->track_count++] = (u8)(s.channels >= 1 && s.channels <= 8 ? s.channels : 2);
+        } else if (s.type == 'v' && !s.cover) {
+            if (!strcmp(s.title, CAM_STREAM_TITLE)) {
+                if (!m->cam_w) m->cam_w = s.width, m->cam_h = s.height;
             } else if (!have_video) {
-                m->width = vw, m->height = vh, m->fps = rate;
+                m->width = s.width, m->height = s.height, m->fps = s.fps;
                 have_video = true;
             }
         }
-        in_audio = in_video = false;
-        title[0] = handler[0] = 0;
-        channels = 2, vw = vh = 0, rate = 0;
-    };
-    char *ctx = 0;
-    for (char *line = strtok_s(out, "\r\n", &ctx); line; line = strtok_s(0, "\r\n", &ctx)) {
-        if (!strcmp(line, "[/STREAM]")) { end_stream(); continue; }
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = 0;
-        const char *k = line, *v = eq + 1;
-        if (!strcmp(k, "codec_type")) { in_audio = !strcmp(v, "audio"); in_video = !strcmp(v, "video"); }
-        else if (!strcmp(k, "width")) vw = atoi(v);
-        else if (!strcmp(k, "height")) vh = atoi(v);
-        else if (!strcmp(k, "avg_frame_rate")) rate = parse_rate(v);
-        else if (!strcmp(k, "channels")) channels = atoi(v) >= 1 && atoi(v) <= 8 ? atoi(v) : 2;
-        else if (!strcmp(k, "TAG:title")) snprintf(title, sizeof title, "%s", v);
-        else if (!strcmp(k, "TAG:handler_name")) snprintf(handler, sizeof handler, "%s", v);
-        else if (!strcmp(k, "duration")) m->duration = atof(v);
-        else if (!strcmp(k, "TAG:genre")) snprintf(genre, sizeof genre, "%s", v);
-        else if (!strcmp(k, "TAG:comment")) snprintf(comment, sizeof comment, "%s", v);
     }
-    if (starts_with(comment, "rekodr") && genre[0]) snprintf(tagged, tagged_cap, "%s", genre);
+    if (starts_with(p.comment, "rekodr") && p.genre[0]) snprintf(tagged, tagged_cap, "%s", p.genre);
     return m->duration > 0;
+}
+
+// A file as the library keeps it (lib_probe_info), read by an export worker. False if it can't be read.
+static bool lib_probe(const Path &file, MediaInfo *m, char *tagged, i32 tagged_cap)
+{
+    static thread_local MediaProbe p;
+    char err[256];
+    *m = {};
+    tagged[0] = 0;
+    return export_probe(file, &p, err, sizeof err) && lib_probe_info(p, m, tagged, tagged_cap);
 }
 
 static int lib_item_newer(const void *a, const void *b)
@@ -597,7 +554,7 @@ static Path lib_playable_file(const Path &save_dir, const LibItem &it)
 }
 
 // The probing part of a scan, shared by its probers. Each takes the next unprobed item, probes a copy of it without
-// the lock (ffprobe is the slow part) and puts it back under the lock, which the scan holds while it publishes.
+// the lock (the probe is the slow part) and puts it back under the lock, which the scan holds while it publishes.
 enum { LIB_PROBERS = 4 };
 struct LibProbeRun {
     SRWLOCK       lock;
@@ -605,7 +562,7 @@ struct LibProbeRun {
     i32           n;
     volatile LONG next;
     i32           probed;
-    Path          save_dir, cache, ffprobe;
+    Path          save_dir, cache;
     const char   *tmpl; // the save template, for the game in a name
 };
 
@@ -618,7 +575,7 @@ static DWORD WINAPI lib_prober(void *param)
         LibItem it = run.items[i];
         if (it.probed) continue;
         char tagged[64];
-        if (lib_probe(run.ffprobe, lib_file_path(run.save_dir, it), &it.info, tagged, sizeof tagged)) {
+        if (lib_probe(lib_file_path(run.save_dir, it), &it.info, tagged, sizeof tagged)) {
             lib_cache_write(run.cache, it.key, it.info, tagged);
         } else {
             log_line("library: couldn't probe %s%s", it.name, it.ext);
@@ -803,14 +760,12 @@ static void lib_scan(const Path &save_dir, const Path &cache, const Path &ffmpeg
     lib_publish(items, n);
     if (g_game_override_count) DEV_LOG("library: games.txt names %d files, %d of them here", g_game_override_count, by_hand);
 
-    // Files not seen before: ffprobe them, LIB_PROBERS at once, newest first, showing them as they come.
-    if (!ffmpeg.s[0]) return;
+    // Files not seen before: probe them, LIB_PROBERS at once, newest first, showing them as they come.
     LibProbeRun run = {};
     run.items = items;
     run.n = n;
     run.save_dir = save_dir;
     run.cache = cache;
-    run.ffprobe = ffprobe_for(ffmpeg);
     run.tmpl = tmpl;
     i32 todo = 0;
     for (i32 i = 0; i < n; i++) todo += !items[i].probed;

@@ -574,13 +574,13 @@ static void timeline_on_event(const Event &e)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Share: the range is saved as a clip, read with ffprobe on a thread, then shared as the editor's Share would share
+// Share: the range is saved as a clip, probed on a thread, then shared as the editor's Share would share
 // the whole file (share_decide), or as a link to the host picked from the arrow.
 
 enum { TL_SHARE_NONE, TL_SHARE_SAVING, TL_SHARE_READING, TL_SHARE_RUNNING, TL_SHARE_DONE, TL_SHARE_FAILED };
 
 static struct {
-    Path          ffprobe, file;
+    Path          file;
     MediaInfo     m;
     char          game[64];
     volatile LONG state; // 0 idle, 1 running, 2 read, 3 failed
@@ -588,7 +588,7 @@ static struct {
 
 static DWORD WINAPI tl_probe_thread(void *)
 {
-    bool ok = lib_probe(g_tl_probe.ffprobe, g_tl_probe.file, &g_tl_probe.m, g_tl_probe.game, sizeof g_tl_probe.game);
+    bool ok = lib_probe(g_tl_probe.file, &g_tl_probe.m, g_tl_probe.game, sizeof g_tl_probe.game);
     InterlockedExchange(&g_tl_probe.state, ok ? 2 : 3);
     return 0;
 }
@@ -651,7 +651,6 @@ static void tl_share_poll()
         Path ffmpeg;
         if (g_tl_probe.state == 1) return tl_share_end(false, "Busy: try again in a moment");
         if (!ffmpeg_find(g_app.config.ffmpeg, &ffmpeg)) return tl_share_end(false, "Share needs ffmpeg");
-        g_tl_probe.ffprobe = ffprobe_for(ffmpeg);
         utf8_to_wide(v->path, g_tl_probe.file.s, MAX_PATH);
         g_tl_probe.state = 1;
         HANDLE th = CreateThread(0, 0, tl_probe_thread, 0, 0, 0);

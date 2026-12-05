@@ -163,7 +163,6 @@ struct R2Task {
     char       replace[R2_KEY_MAX]; // upload, uploader: the history entry this share takes the place of
     char       hosts[256]; // uploader: the uploader Share chose, by name
     Path       file;    // probe: the file; upload: the copy to send (deleted after)
-    Path       ffprobe;
     R2Conf     conf;
     bool       oauth;   // setup, usage: signed in with Cloudflare
     bool       alert;   // sign-in: set the account's budget alert (r2_budget_alert)
@@ -2282,7 +2281,7 @@ static void r2_undo(const R2Conf &c, const char *key, const char *undo)
     log_line("r2: %s deleted: its share was cancelled", key);
 }
 
-static bool lib_probe(const Path &ffprobe, const Path &file, MediaInfo *m, char *tagged, i32 tagged_cap);
+static bool lib_probe(const Path &file, MediaInfo *m, char *tagged, i32 tagged_cap);
 
 static bool r2_put_bytes(const R2Conf &c, const char *key, const char *data, i64 len, const char *type)
 {
@@ -2468,18 +2467,13 @@ static void r2_mark_entry(f64 at, const char *note, const char *detail, char *ou
 // marker, and in a session one where each game starts), then the markers that came after a Rekodr video was saved
 // (its layers file) that a render doesn't have already. A marker's icon and weapon come from its detail: the
 // markers in the clip's time, found through its layers file. A chapter at the very start is left out: it is only
-// the lead-in. "" when there are none or ffprobe can't.
-static void r2_probe_marks(const Path &file, const Path &ffmpeg, char *out, i32 cap)
+// the lead-in. "" when there are none or the file can't be read.
+static void r2_probe_marks(const Path &file, char *out, i32 cap)
 {
     out[0] = 0;
-    if (!ffmpeg.s[0]) return;
-    static thread_local char text[65536];
-    static thread_local wchar_t args[2048];
-    args[0] = 0;
-    static const char *const head[] = {"-v", "error", "-show_chapters", "-of", "default"};
-    arg_list(args, COUNT(args), head, COUNT(head));
-    cmd_arg(args, COUNT(args), file.s);
-    if (export_run(ffprobe_for(ffmpeg).s, args, 20000, text, sizeof text) != 0) return;
+    static thread_local MediaProbe p;
+    char err[256];
+    if (!export_probe(file, &p, err, sizeof err)) return;
     // The markers in the clip, in its time, with their details; and the late ones
     static thread_local Marker known[512], late[256], found[256];
     static thread_local Piece pieces[512];
@@ -2500,19 +2494,15 @@ static void r2_probe_marks(const Path &file, const Path &ffmpeg, char *out, i32 
     auto same = [](const Marker &m, f64 at, const char *note) {
         return fabs(m.t_us / 1e6 - at) < 0.1 && !strcmp(m.note[0] ? m.note : "Marker", note);
     };
-    f64 start = -1;
-    char *ctx = 0;
-    for (char *line = strtok_s(text, "\r\n", &ctx); line; line = strtok_s(0, "\r\n", &ctx)) {
-        if (!strncmp(line, "start_time=", 11)) start = atof(line + 11);
-        else if (!strncmp(line, "TAG:title=", 10) && start >= 0.05 && nf < COUNT(found)) {
-            Marker &m = found[nf++];
-            m = {};
-            m.t_us = (i64)llround(start * 1e6);
-            str_set(m.note, line + 10);
-            for (i32 i = 0; i < nk; i++)
-                if (same(known[i], start, m.note)) str_set(m.detail, known[i].detail);
-            start = -1;
-        } else if (!strcmp(line, "[/CHAPTER]")) start = -1;
+    for (i32 c = 0; c < p.chapter_count && nf < COUNT(found); c++) {
+        f64 start = p.chapters[c].start;
+        if (start < 0.05 || !p.chapters[c].title[0]) continue;
+        Marker &m = found[nf++];
+        m = {};
+        m.t_us = (i64)llround(start * 1e6);
+        str_set(m.note, p.chapters[c].title);
+        for (i32 i = 0; i < nk; i++)
+            if (same(known[i], start, m.note)) str_set(m.detail, known[i].detail);
     }
     for (i32 i = 0; i < nl && nf < COUNT(found); i++) {
         bool have = false;
@@ -2536,7 +2526,7 @@ static bool r2_make_thumb(const Path &file, const Path &ffmpeg, const Path &jpg,
     MediaInfo m = {};
     char tagged[256];
     i32 tw, th;
-    if (!ffmpeg.s[0] || !lib_probe(ffprobe_for(ffmpeg), file, &m, tagged, sizeof tagged)) return false;
+    if (!ffmpeg.s[0] || !lib_probe(file, &m, tagged, sizeof tagged)) return false;
     r2_thumb_size(m.width, m.height, &tw, &th);
     if (!tw) return false;
     static thread_local wchar_t args[2048];
@@ -2693,7 +2683,7 @@ static void r2_upload_held(const R2Task &t)
         char *pic = 0;
         i64 pic_len = 0;
         if (r2_make_thumb(t.file, t.ffmpeg, jpg, &page_w, &page_h)) pic = read_file(jpg.s, &pic_len);
-        r2_probe_marks(t.file, t.ffmpeg, marks, sizeof marks);
+        r2_probe_marks(t.file, marks, sizeof marks);
         DeleteFileW(jpg.s);
         char thumb_key[R2_KEY_MAX];
         r2_thumb_key(key, thumb_key);
@@ -5137,10 +5127,10 @@ static void r2_run_remark(const R2Task &t)
         if (k < nseen) seen[k].stamp = stamp;
         MediaInfo m = {};
         char tagged[256];
-        if (!lib_probe(ffprobe_for(ffmpeg), src, &m, tagged, sizeof tagged) || fabs(m.duration - s.seconds) > 0.25)
+        if (!lib_probe(src, &m, tagged, sizeof tagged) || fabs(m.duration - s.seconds) > 0.25)
             continue;
         static char marks[sizeof s.marks];
-        r2_probe_marks(src, ffmpeg, marks, sizeof marks);
+        r2_probe_marks(src, marks, sizeof marks);
         if (!strcmp(marks, s.marks)) continue;
         AcquireSRWLockExclusive(&g_r2.lock);
         i32 at = r2_find_locked(s.key);
@@ -5289,7 +5279,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_PROBE: {
             MediaInfo m;
             char tagged[256];
-            bool ok = lib_probe(t.ffprobe, t.file, &m, tagged, sizeof tagged);
+            bool ok = lib_probe(t.file, &m, tagged, sizeof tagged);
             AcquireSRWLockExclusive(&g_r2.lock);
             g_r2.work[t.slot].info = m;
             g_r2.work[t.slot].has_info = ok;
@@ -5570,9 +5560,6 @@ static u32 r2_share_file(const wchar_t *path, const char *title, const char *gam
         t.kind = R2_T_PROBE;
         t.slot = slot;
         t.file = w.src;
-        Path ffmpeg = {};
-        if (!ffmpeg_find(g_app.config.ffmpeg, &ffmpeg)) return r2_fail_now(slot, "ffmpeg wasn't found");
-        t.ffprobe = ffprobe_for(ffmpeg);
         if (!r2_queue(t)) return r2_fail_now(slot, "Too many links are waiting");
     }
     return g_r2.jobs[slot].id;
