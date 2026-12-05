@@ -523,11 +523,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         swprintf(dev_class, COUNT(dev_class), L"rekodr.msg.dev.%08x", h);
         MSG_CLASS = dev_class;
     }
-    // install and uninstall (install.cpp) run on their own, beside a Rekodr that's running
+    // install, uninstall (install.cpp) and the export worker (export.cpp) run on their own, beside a Rekodr that's
+    // running
     {
         i32 code = 0;
         if (install_command(command, MSG_CLASS, COPYDATA_COMMAND, &code)) return code;
         if (update_command(command, &code)) return code;
+        if (export_command(command, &code)) return code;
     }
     update_wait_for_old(); // started by an update: the old copy is quitting
     HANDLE single = CreateMutexW(0, TRUE, mutex_name);

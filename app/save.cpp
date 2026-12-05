@@ -661,14 +661,17 @@ static i32 run_ffmpeg(SaveWork *w, i64 total_us, char *error, i32 error_cap)
 {
     error[0] = 0;
     Proc p;
-    if (!proc_start(w->cfg.ffmpeg.s, w->args, PROC_MERGE, &p)) {
-        snprintf(error, error_cap, "couldn't start ffmpeg");
+    // Keep, Share, a link's copy and a render run in an export worker (export.cpp), which gives way to recording;
+    // a save of the buffer runs here.
+    SaveKind kind = w->req.kind;
+    bool exported = kind == SAVE_KEEP || kind == SAVE_SHARE || kind == SAVE_LINK || kind == SAVE_RENDER;
+    if (exported ? !export_start(w->cfg.ffmpeg.s, w->args, true, &p)
+                 : !proc_start(w->cfg.ffmpeg.s, w->args, PROC_MERGE, &p)) {
+        snprintf(error, error_cap, exported ? "couldn't start the export" : "couldn't start ffmpeg");
         return -1;
     }
-    // A preview may be built while the playhead rests and a render whenever an edit settles, so they give way to
-    // everything else on the PC
-    if (w->req.kind == SAVE_PREVIEW || w->req.kind == SAVE_RENDER)
-        SetPriorityClass(p.process, BELOW_NORMAL_PRIORITY_CLASS);
+    // A preview may be built while the playhead rests, so it gives way to everything else on the PC
+    if (kind == SAVE_PREVIEW) SetPriorityClass(p.process, BELOW_NORMAL_PRIORITY_CLASS);
     u64 started = GetTickCount64();
     w->ff_first_ms = w->ff_ms = 0;
     str_set(w->ff_speed, "?");

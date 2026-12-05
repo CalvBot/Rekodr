@@ -498,6 +498,97 @@ static void test_r2_retitle()
     g_app.config.accent = keep_accent;
 }
 
+// Reads an export worker's output to the end.
+static void export_drain(Proc *p, char *out, i32 cap)
+{
+    i32 n = 0;
+    char buf[4096];
+    for (DWORD got = 0; ReadFile(p->out, buf, sizeof buf, &got, 0) && got;) {
+        i32 keep = (i32)got < cap - 1 - n ? (i32)got : cap - 1 - n;
+        if (keep > 0) { memcpy(out + n, buf, keep); n += keep; }
+    }
+    out[n] = 0;
+}
+
+// The ffmpeg.exe children of a process.
+static i32 export_children(DWORD parent, DWORD *pids, i32 cap)
+{
+    i32 n = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W e = {sizeof e};
+    for (BOOL ok = Process32FirstW(snap, &e); ok && n < cap; ok = Process32NextW(snap, &e))
+        if (e.th32ParentProcessID == parent && !_wcsicmp(e.szExeFile, L"ffmpeg.exe")) pids[n++] = e.th32ProcessID;
+    CloseHandle(snap);
+    return n;
+}
+
+// The export worker runs a job and passes on its progress; a bad job or tool fails; a queued job waits for the one
+// running, and killing that one ends its ffmpeg and lets the next run.
+static void test_export_worker()
+{
+    Path ffmpeg = {};
+    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+        printf("test_export_worker: no ffmpeg, skipped\n");
+        return;
+    }
+    proc_init();
+    static char out[65536];
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path clip = {};
+    swprintf(clip.s, MAX_PATH, L"%srekodr-test-export-%u.mp4", temp, GetCurrentProcessId());
+    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y",
+                                       "-f", "lavfi", "-i"};
+
+    // A job runs, with progress
+    wchar_t args[2048] = {};
+    arg_list(args, COUNT(args), head, COUNT(head));
+    cmd_arg8(args, COUNT(args), "testsrc=size=320x180:rate=30:duration=2");
+    cmd_arg8(args, COUNT(args), "-pix_fmt");
+    cmd_arg8(args, COUNT(args), "yuv420p");
+    cmd_arg(args, COUNT(args), clip.s);
+    Proc p;
+    T(export_start(ffmpeg.s, args, true, &p));
+    export_drain(&p, out, sizeof out);
+    T(proc_wait(&p, 30000) == 0);
+    proc_close(&p);
+    T(strstr(out, "out_time_us=") != 0 && strstr(out, "progress=end") != 0);
+    T(GetFileAttributesW(clip.s) != INVALID_FILE_ATTRIBUTES);
+    DeleteFileW(clip.s);
+
+    // A tool that isn't there fails, saying so
+    T(export_start(L"C:\\nowhere\\ffmpeg.exe", args, false, &p));
+    export_drain(&p, out, sizeof out);
+    T(proc_wait(&p, 30000) != 0 && strstr(out, "couldn't start") != 0);
+    proc_close(&p);
+
+    // A long job at real-time speed, and a short one queued behind it
+    wchar_t slow[2048] = {};
+    static const char *const real[] = {"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-re",
+                                       "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30:duration=60", "-f", "null",
+                                       "-"};
+    arg_list(slow, COUNT(slow), real, COUNT(real));
+    Proc a, b;
+    T(export_start(ffmpeg.s, slow, true, &a));
+    char line[256];
+    T(pipe_read_line(a.out, line, sizeof line)); // running
+    T(export_start(ffmpeg.s, args, true, &b));
+    T(proc_wait(&b, 1500) == -1); // waiting for its turn
+    DWORD kids[4];
+    T(export_children(a.pid, kids, COUNT(kids)) == 1);
+    HANDLE kid = OpenProcess(SYNCHRONIZE, FALSE, kids[0]);
+    T(kid != 0);
+    proc_kill(&a);
+    T(proc_wait(&a, 5000) != 0);
+    T(kid && WaitForSingleObject(kid, 5000) == WAIT_OBJECT_0); // its ffmpeg went with it
+    if (kid) CloseHandle(kid);
+    proc_close(&a);
+    export_drain(&b, out, sizeof out);
+    T(proc_wait(&b, 30000) == 0 && strstr(out, "progress=end") != 0);
+    proc_close(&b);
+    DeleteFileW(clip.s);
+}
+
 static void test_r2_thumb()
 {
     Path ffmpeg = {};
@@ -9659,6 +9750,11 @@ static void test_worker_releases()
 
 int main()
 {
+    // tests.exe is the export worker too, as rekodr.exe is (export.cpp)
+    char command[1024];
+    command_from_args(command, sizeof command);
+    i32 code = 0;
+    if (export_command(command, &code)) return code;
     InitializeSRWLock(&g_log_lock);
     remove_old_test_files();
     test_lengths();
@@ -9679,6 +9775,7 @@ int main()
     test_ffmpeg_tools_ignored();
     test_ffmpeg_check();
     test_ffmpeg_find_checked();
+    test_export_worker();
     test_telemetry();
     test_crash_reports();
     test_worker_releases();
