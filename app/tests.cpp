@@ -532,6 +532,8 @@ static void test_export_worker()
         return;
     }
     proc_init();
+    f64 load = gpu_encode_load();
+    T(load >= 0 && load <= 100);
     static char out[65536];
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);

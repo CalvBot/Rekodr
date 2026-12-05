@@ -2876,6 +2876,15 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
                layers_ass(0, lays, j.edit.layer_on, j.edit.layer_on_count, lay_spans, n_lay_spans, dur, m.width, m.height) > 0;
     if (!lay) layer_set_free(&lays);
     bool reencode = lay || share || zoom || colored || seq || j.end_card > 0 || (link && (!link_video_ok || link_big || fit_w));
+    // Recording wins: with the GPUs' video encoders busy, a re-encode is made on the CPU
+    u8 vendor = w->cfg.vendor;
+    if (reencode && vendor != VENDOR_CPU) {
+        f64 load = gpu_encode_load();
+        if (load >= EXPORT_GPU_BUSY) {
+            log_line("save %u: the GPU's video encoder is %.0f%% busy, so it's made on the CPU", req.id, load);
+            vendor = VENDOR_CPU;
+        }
+    }
     bool sized = reencode && (share || link) && aim > 0;
     // The sound streams written: the mix alone, or (a link with `tracks`) the tracks, after a rebuilt mix when there
     // is one; a sized copy encodes every one at rate.audio_kbps
@@ -2920,7 +2929,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         // The audio streams written when the pieces are joined, in order: -1 for the rebuilt mix, else a track
         i32 streams[MEDIA_MAX_TRACKS + 1], ns = 0;
         if (adv) {
-            ns = adv_graph(w, j, from, "", w->cfg.vendor == VENDOR_QSV ? "nv12" : "yuv420p", !mixed, streams);
+            ns = adv_graph(w, j, from, "", vendor == VENDOR_QSV ? "nv12" : "yuv420p", !mixed, streams);
         } else if (reencode) {
             graph_add(w, "[0:v]");
             if (zoom) zoom_filter(w, j.edit.keys, j.edit.key_count, m.fps, from);
@@ -2928,7 +2937,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
                 const VolKey *ck[EDIT_COLORS] = {j.edit.color[0], j.edit.color[1], j.edit.color[2]};
                 color_filter(w, ck, j.edit.color_count, m.fps, from);
             }
-            graph_add(w, "format=%s", w->cfg.vendor == VENDOR_QSV ? "nv12" : "yuv420p");
+            graph_add(w, "format=%s", vendor == VENDOR_QSV ? "nv12" : "yuv420p");
             if (seq) {
                 graph_add(w, ",split=%d", np);
                 for (i32 i = 0; i < np; i++) graph_add(w, "[c%d]", i);
@@ -3000,7 +3009,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
             graph_add(w, "%scolor=c=black:s=%dx%d:r=%.3f:d=%.3f,format=%s,drawtext=fontfile='%s':text='%s'"
                          ":fontcolor=0xd6d9de:fontsize=%d:x=(w-text_w)/2:y=(h-text_h)/2,setsar=1[card];\n",
                       end > 0 && w->graph[end - 1] != ';' ? ";\n" : "", cw, ch, m.fps > 0 ? m.fps : 60.0, j.end_card,
-                      w->cfg.vendor == VENDOR_QSV ? "nv12" : "yuv420p", END_CARD_FONT, END_CARD_TEXT, ch / 18 > 8 ? ch / 18 : 8);
+                      vendor == VENDOR_QSV ? "nv12" : "yuv420p", END_CARD_FONT, END_CARD_TEXT, ch / 18 > 8 ? ch / 18 : 8);
             graph_add(w, "[%s]setsar=1[vcut];\n[vcut][card]concat=n=2:v=1:a=0[vend];\n", fit_w ? "vfit" : pic);
         }
         if (w->graph_full) {
@@ -3043,7 +3052,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         }
         if (reencode) {
             arg_pair(a, cap, "-map", "[%s]", j.end_card > 0 ? "vend" : fit_w ? "vfit" : pic);
-            edit_encoder_args(a, cap, w->cfg.vendor, sized ? video_kbps : 0);
+            edit_encoder_args(a, cap, vendor, sized ? video_kbps : 0);
         } else {
             arg_pair(a, cap, "-map", "0:v:0");
             if (!link) arg_pair(a, cap, "-map", "0:v:1?"); // the webcam stays with a kept copy, title and all
@@ -3132,6 +3141,13 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
                      share ? "share" : "link", req.id, aim / SHARE_MIB, limit / SHARE_MIB, attempt + 1, video_kbps,
                      rate.capped ? " (source's rate)" : "", rate.audio_kbps);
         code = run_ffmpeg(w, (i64)(dur * 1e6), out, out_cap);
+        // A GPU encoder that failed (every session taken, or the driver): once more on the CPU
+        if (code != 0 && code != -2 && reencode && vendor != VENDOR_CPU) {
+            log_line("save %u: the GPU encoder failed (%s), so it's made on the CPU", req.id, out[0] ? out : "?");
+            vendor = VENDOR_CPU;
+            attempt--;
+            continue;
+        }
         if (code != 0 || !sized || !rate.ceiling) break;
 
         // Over the size: again at a lower bitrate, by as much as it was over and a little more
@@ -3149,7 +3165,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         }
         f64 video_made = size - audio_bytes > 1 ? size - audio_bytes : 1;
         f64 room = rate.ceiling - audio_bytes > 1 ? rate.ceiling - audio_bytes : 1;
-        i32 next = (i32)floor(video_kbps * (room / video_made) * (w->cfg.vendor == VENDOR_NVENC ? 0.97 : 0.92));
+        i32 next = (i32)floor(video_kbps * (room / video_made) * (vendor == VENDOR_NVENC ? 0.97 : 0.92));
         if (next >= video_kbps) next = video_kbps * 9 / 10;
         if (next < SHARE_MIN_VIDEO_KBPS) {
             snprintf(out, out_cap, "couldn't get it under %.0f MB: trim it shorter", limit / SHARE_MIB);
