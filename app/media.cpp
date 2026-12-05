@@ -19,6 +19,7 @@ struct MediaIn {
     char        format[24];  // a demuxer to use ("ffmetadata", "lavfi"), or empty to guess
     bool        skip_manual; // decoders leave each packet's own skip-samples side data alone (+skip_manual)
     bool        keys_only;   // video decodes keyframes alone (skip_frame nokey)
+    bool        keep_ts;     // timestamps stay as the file has them, not from its start (-copyts)
     bool        hw;          // video decodes to D3D11 frames on the GPU
     i64         seek_us;     // starts here (the keyframe before for copies; decoded streams are cut to it), or MEDIA_NONE
     i64         offset_us;   // added to every timestamp
@@ -1188,7 +1189,7 @@ static bool media_open_input(MediaRun *r, i32 i)
         if (e < 0) log_line("media: %s: couldn't seek to %.3f s: %s", path, mi.seek_us / 1e6, media_err(e, b));
         if (f->start_time != AV_NOPTS_VALUE) start = at;
     }
-    r->in[i].offset_us = mi.offset_us - start;
+    r->in[i].offset_us = mi.offset_us - (mi.keep_ts ? 0 : start);
     r->in[i].end_us = mi.duration_us > 0 ? mi.offset_us + mi.duration_us : MEDIA_NONE;
     return true;
 }

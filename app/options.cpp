@@ -2700,9 +2700,7 @@ static void mic_sound_popup()
         f32 tw = dp(110), cw = dp(96), fh2 = ImGui::GetFrameHeight();
         bool busy = st == MT_RECORDING || st == MT_RENDERING;
         if (kit_button(ICON_MIC "  Test", KIT_SECONDARY, ImVec2(tw, 0), !busy)) {
-            Path ffmpeg = {};
-            if (!ffmpeg_find(c.ffmpeg, &ffmpeg)) ffmpeg = {};
-            mic_test_start(p.id, s, !capture_allowed(c), ffmpeg, g_app.paths.share_dir);
+            mic_test_start(p.id, s, !capture_allowed(c), g_app.paths.share_dir);
         }
         ImDrawList *dl = ImGui::GetWindowDrawList();
         f32 bx = a.x + tw + dp(12), bw = w - tw - dp(12) - 2 * cw - dp(20), bh = dp(8), by = floorf(a.y + (fh2 - bh) / 2);

@@ -443,7 +443,7 @@ static f64 adv_next_stop(f64 at, i32 dir)
 enum : LONG { CAM_COPYING, CAM_COPIED, CAM_COPY_FAILED, CAM_COPY_DROPPED };
 struct CamCopy {
     volatile LONG refs, state;
-    Path src, dst, ffmpeg;
+    Path src, dst;
 };
 
 static void cam_copy_release(CamCopy *c)
@@ -455,15 +455,18 @@ static void cam_copy_release(CamCopy *c)
 static DWORD WINAPI cam_copy_thread(void *arg)
 {
     CamCopy *c = (CamCopy *)arg;
-    wchar_t args[2048];
-    args[0] = 0;
-    static const char *const head[] = {"-v", "error", "-y", "-i"};
-    static const char *const mid[] = {"-map", "0:v:1", "-c", "copy", "-an", "-sn", "-dn"};
-    arg_list(args, COUNT(args), head, COUNT(head));
-    cmd_arg(args, COUNT(args), c->src.s);
-    arg_list(args, COUNT(args), mid, COUNT(mid));
-    cmd_arg(args, COUNT(args), c->dst.s);
-    bool ok = export_run(c->ffmpeg.s, args, 30 * 60 * 1000, 0, 0) == 0;
+    MediaJob *j = (MediaJob *)malloc(sizeof(MediaJob));
+    bool ok = false;
+    if (j) {
+        media_job_reset(j);
+        media_add_input(j, c->src, false);
+        media_add_output(j, "0:v:1", true);
+        j->out_path = c->dst;
+        str_set(j->out_format, "mp4");
+        ok = export_media(j, 0) == 0;
+        if (!ok) log_line("editor: the webcam couldn't be copied out: %s", j->error);
+        free(j);
+    }
     LONG was = InterlockedCompareExchange(&c->state, ok ? CAM_COPIED : CAM_COPY_FAILED, CAM_COPYING);
     if (!ok || was == CAM_COPY_DROPPED) DeleteFileW(c->dst.s);
     ui_wake();
@@ -480,10 +483,6 @@ static void adv_cam_start()
     if (!c) return;
     ed.cam_copy = c;
     c->refs = 1;
-    if (!ffmpeg_find(g_app.config.ffmpeg, &c->ffmpeg)) {
-        c->state = CAM_COPY_FAILED;
-        return;
-    }
     c->src = ed.path;
     SHCreateDirectoryExW(0, g_app.config.play_dir.s, 0);
     wchar_t name[64];
