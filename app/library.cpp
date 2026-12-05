@@ -143,7 +143,7 @@ static bool lib_probe(const Path &ffprobe, const Path &file, MediaInfo *m, char 
                                        "-of", "default"};
     arg_list(args, COUNT(args), head, COUNT(head));
     cmd_arg(args, COUNT(args), file.s);
-    i32 code = proc_run(ffprobe.s, args, 20000, out, sizeof out);
+    i32 code = export_run(ffprobe.s, args, 20000, out, sizeof out);
     *m = {};
     tagged[0] = 0;
     if (code != 0) return false;
@@ -896,7 +896,7 @@ static bool lib_make_strip(const Path &ffmpeg, const Path &src, f64 duration, co
         static const char *const tail[] = {"-frames:v", "1", "-q:v", "6"};
         arg_list(args, COUNT(args), tail, COUNT(tail));
         cmd_arg(args, COUNT(args), tmp.s);
-        i32 code = proc_run(ffmpeg.s, args, 120000, 0, 0);
+        i32 code = export_run(ffmpeg.s, args, 120000, 0, 0);
         if (code == 0 && file_exists(tmp.s) && MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING)) return true;
         DeleteFileW(tmp.s);
     }
@@ -996,7 +996,7 @@ static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Pat
         static const char *const tail[] = {"-an", "-frames:v", "1", "-vf", "scale=320:-2:flags=bilinear", "-q:v", "6"};
         arg_list(args, COUNT(args), tail, COUNT(tail));
         cmd_arg(args, COUNT(args), tmp.s);
-        i32 code = proc_run(ffmpeg.s, args, 30000, 0, 0);
+        i32 code = export_run(ffmpeg.s, args, 30000, 0, 0);
         if (!(code == 0 && file_exists(tmp.s) && MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING))) DeleteFileW(tmp.s);
     }
     i32 w = 0, h = 0;

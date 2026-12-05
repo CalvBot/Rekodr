@@ -2479,7 +2479,7 @@ static void r2_probe_marks(const Path &file, const Path &ffmpeg, char *out, i32 
     static const char *const head[] = {"-v", "error", "-show_chapters", "-of", "default"};
     arg_list(args, COUNT(args), head, COUNT(head));
     cmd_arg(args, COUNT(args), file.s);
-    if (proc_run(ffprobe_for(ffmpeg).s, args, 20000, text, sizeof text) != 0) return;
+    if (export_run(ffprobe_for(ffmpeg).s, args, 20000, text, sizeof text) != 0) return;
     // The markers in the clip, in its time, with their details; and the late ones
     static thread_local Marker known[512], late[256], found[256];
     static thread_local Piece pieces[512];
@@ -2556,7 +2556,7 @@ static bool r2_make_thumb(const Path &file, const Path &ffmpeg, const Path &jpg,
         arg_list(args, COUNT(args), tail, COUNT(tail));
         cmd_arg(args, COUNT(args), tried.s);
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
-        i64 size = proc_run(ffmpeg.s, args, 30000, 0, 0) == 0 &&
+        i64 size = export_run(ffmpeg.s, args, 30000, 0, 0) == 0 &&
                            GetFileAttributesExW(tried.s, GetFileExInfoStandard, &fa)
                        ? ((i64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow : -1;
         if (size > best && MoveFileExW(tried.s, jpg.s, MOVEFILE_REPLACE_EXISTING)) best = size;
