@@ -1055,6 +1055,114 @@ static void test_media()
 static i32 g_export_progress;
 static void export_test_progress(void *, i64 out_us, f64) { if (out_us > 0) g_export_progress++; }
 
+// Keep, Share and Link through edit_run, each made in an export worker: a copy, cuts, a sized share, a link with
+// its end card.
+static void test_edit_run()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-edit-run-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    Path src = path_join(root, L"clip.mp4"), meta = path_join(root, L"chapters.txt");
+    FILE *mf = _wfopen(meta.s, L"wb");
+    fputs(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=Start\n"
+          "[CHAPTER]\nTIMEBASE=1/1000\nSTART=2000\nEND=4000\ntitle=Kill\n", mf);
+    fclose(mf);
+    // A Rekodr clip: picture, webcam, Mix and two tracks, chapters and the clip's tags
+    static MediaJob j;
+    media_job_reset(&j);
+    str_set(media_add_input(&j, Path{L"testsrc2=size=320x180:rate=30:duration=4"}, false)->format, "lavfi");
+    str_set(media_add_input(&j, Path{L"sine=frequency=440:sample_rate=48000:duration=4"}, false)->format, "lavfi");
+    str_set(media_add_input(&j, meta, false)->format, "ffmetadata");
+    j.chapters_from = 2;
+    j.graph = "[0:v]format=yuv420p,split[v][c0];[c0]scale=64:36[cam];"
+              "[1:a]aformat=channel_layouts=stereo,asplit=3[a0][a1][a2]";
+    const char *outs[] = {"v", "cam", "a0", "a1", "a2"}, *titles[] = {"", CAM_STREAM_TITLE, "Mix", "Game", "Mic"};
+    for (i32 i = 0; i < 5; i++) {
+        MediaOut *o = media_add_output(&j, outs[i], false);
+        str_set(o->encoder, i < 2 ? "libx264" : "aac");
+        str_set(o->opts, i < 2 ? "preset=ultrafast g=30" : "b=96k");
+        str_set(o->title, titles[i]);
+        o->is_default = i == 0 || i == 2;
+    }
+    media_meta(&j, "genre", "Test Game");
+    media_meta(&j, "comment", "rekodr; games=test.exe");
+    j.out_path = src;
+    str_set(j.out_format, "mp4");
+    T(export_media(&j, 0) == 0);
+
+    SaveWork *w = &g_save_work;
+    w->cfg = {};
+    w->cfg.work_dir = root;
+    w->cfg.save_dir = path_join(root, L"none");
+    w->cfg.vendor = VENDOR_CPU;
+    static SaveRequest req;
+    req = {};
+    req.id = 900;
+    EditJob &e = req.edit;
+    e.src = src;
+    e.out_dir = path_join(root, L"out");
+    char tagged[256];
+    T(lib_probe(src, &e.info, tagged, sizeof tagged) && e.info.track_count == 3 && e.info.cam_w == 64);
+    static MediaProbe p;
+    char err[512], out[512];
+
+    // Keep as it is: copied, webcam, tracks, chapters and tags and all
+    req.kind = SAVE_KEEP;
+    str_set(e.stem, "keep");
+    w->req = req;
+    T(edit_run(w, out, sizeof out) == SAVE_EV_DONE);
+    Path made = path_join(e.out_dir, L"keep.mp4");
+    T(export_probe(made, &p, err, sizeof err) && p.stream_count >= 5 && p.duration > 3.9 && p.duration < 4.2);
+    T(!strcmp(p.streams[1].title, CAM_STREAM_TITLE) && !strcmp(p.streams[2].title, "Mix") &&
+      !strcmp(p.streams[4].title, "Mic") && !strcmp(p.genre, "Test Game") && p.chapter_count == 2);
+
+    // Keep with two pieces: re-encoded on the CPU, every track cut and joined, the Kill chapter moved up with its piece
+    e.edit.pieces[0] = {0.5, 1.5, 0, 0};
+    e.edit.pieces[1] = {1.8, 2.8, 0, 0};
+    e.edit.piece_count = 2;
+    str_set(e.stem, "cuts");
+    w->req = req;
+    T(edit_run(w, out, sizeof out) == SAVE_EV_DONE);
+    made = path_join(e.out_dir, L"cuts.mp4");
+    T(export_probe(made, &p, err, sizeof err) && p.streams[0].type == 'v' && p.duration > 1.9 && p.duration < 2.2);
+    T(p.stream_count >= 4 && !strcmp(p.streams[1].title, "Mix") && !strcmp(p.streams[3].title, "Mic") &&
+      p.chapter_count == 2 && fabs(p.chapters[1].start - 1.2) < 0.05);
+
+    // Share at a size: one sound stream, the mix made evenly loud
+    e.edit.piece_count = 0;
+    req.kind = SAVE_SHARE;
+    e.aim_bytes = 400000;
+    e.limit_bytes = 500000;
+    str_set(e.stem, "share");
+    w->req = req;
+    T(edit_run(w, out, sizeof out) == SAVE_EV_DONE);
+    made = path_join(e.out_dir, L"share.mp4");
+    i64 size = 0;
+    free(read_file(made.s, &size));
+    T(export_probe(made, &p, err, sizeof err) && p.streams[1].type == 'a' && size > 0 && size <= 500000);
+    T(p.stream_count == 2 || (p.stream_count == 3 && p.streams[2].type == 'd'));
+
+    // A link made smaller, with its end card
+    req.kind = SAVE_LINK;
+    e.aim_bytes = e.limit_bytes = 0;
+    e.max_h = 90;
+    e.end_card = 1;
+    str_set(e.stem, "link");
+    w->req = req;
+    T(edit_run(w, out, sizeof out) == SAVE_EV_DONE);
+    made = path_join(e.out_dir, L"link.mp4");
+    T(export_probe(made, &p, err, sizeof err) && p.streams[0].height == 90 && p.duration > 4.9 && p.duration < 5.3);
+
+    const wchar_t *names[] = {L"keep.mp4", L"cuts.mp4", L"share.mp4", L"link.mp4"};
+    for (const wchar_t *n : names) DeleteFileW(path_join(e.out_dir, n).s);
+    RemoveDirectoryW(e.out_dir.s);
+    DeleteFileW(src.s);
+    DeleteFileW(meta.s);
+    RemoveDirectoryW(root.s);
+}
+
 static void test_export_media()
 {
     wchar_t temp[MAX_PATH];
@@ -10286,6 +10394,7 @@ int main()
     test_clock();
     test_export_worker();
     test_export_media();
+    test_edit_run();
     test_telemetry();
     test_crash_reports();
     test_worker_releases();
