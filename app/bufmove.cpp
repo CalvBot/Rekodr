@@ -174,7 +174,7 @@ static bool bm_hold_begin(u32 *number)
     recorder_wake();
     u64 until = GetTickCount64() + 30000;
     while (GetTickCount64() < until) {
-        bool rec = !g_rec.recorder_thread || InterlockedCompareExchange(&g_rec_held, 0, 0) == (LONG)*number;
+        bool rec = !rec_captures() || InterlockedCompareExchange(&g_rec_held, 0, 0) == (LONG)*number;
         bool aw = InterlockedCompareExchange(&g_aw_held, 0, 0) == (LONG)*number;
         if (rec && aw) return true;
         Sleep(100);

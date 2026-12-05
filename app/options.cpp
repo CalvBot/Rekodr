@@ -25,7 +25,10 @@ static f32 dp(f32 v) { return v * g_dpi_scale; }
 static void options_apply(u32 what)
 {
     config_save(g_app.config, g_app.paths);
-    if (what & APPLY_RECORDER) recorder_settings_changed();
+    if (what & APPLY_RECORDER) {
+        recorder_stepdown_reset();
+        recorder_settings_changed();
+    }
     if (what & APPLY_AUDIO) audio_config_changed();
     if ((what & APPLY_HOTKEYS) && !is_test_copy()) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s);
     ui_wake();
@@ -6498,7 +6501,7 @@ static void options_general()
         options_apply(0);
     }
     f32 bw = text_w(g_font, "Show the log") + dp(32);
-    opt_row_begin("Log and crash dumps", "rekodr-native.log, and crash-*.dmp after a crash", bw);
+    opt_row_begin("Log and crash dumps", "rekodr-native.log and record.log, and the dumps after a crash", bw);
     if (kit_button("Show the log##showlog", KIT_SECONDARY, ImVec2(bw, 0))) {
         Path log = {};
         wcscpy_s(log.s, g_log_path);

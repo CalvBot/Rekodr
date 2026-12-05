@@ -6,6 +6,8 @@
 // plays the Failed sound first: there's no buffer to save from.
 //
 // Commands: open | timeline | options | save <length> | pause | resume | toggle | folder | quit | dev [off]
+//
+// `rekodr.exe record` is the recorder role (record.cpp), which this copy starts and keeps running.
 
 #define COPYDATA_COMMAND 0x4B424C43 // "CLBK"
 
@@ -500,6 +502,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     char command[1024];
     command_from_args(command, sizeof command);
+    if (!strncmp(command, "record", 6) && (!command[6] || command[6] == ' ')) return record_main(command + 6);
 
     // Started by a copy that crashed: wait until it has gone, so its mutex, hotkeys and tray icon are free.
     g_started_ms = GetTickCount64();

@@ -1160,12 +1160,9 @@ static void toast_saved(SaveKind kind, const char *path, const char *game)
     toast_saved_show(kind, path, style == TOAST_CLIP_SMALL, game);
 }
 
-// A save failed: Save failed with the first line of the reason, no buttons, unless Rekodr's own window is in front
-// (it shows the failure itself). Shares, previews and links say so where they were asked for.
-static void toast_save_failed(SaveKind kind, const char *why)
+// A notice of trouble: the title and the first line of `text`, no buttons.
+static void toast_notice(const char *title, const char *text)
 {
-    if (kind != SAVE_CLIP && kind != SAVE_SESSION && kind != SAVE_KEEP) return;
-    if (g_app.ui.shown && GetForegroundWindow() == g_app.ui.hwnd) return;
     Toast &t = g_toast_saved;
     RECT work;
     PopupCorner corner;
@@ -1176,15 +1173,24 @@ static void toast_save_failed(SaveKind kind, const char *why)
     toast_set_pill(t, false);
     toast_set_art(t, "");
     t.sharing = TSH_NONE;
-    utf8_to_wide("Save failed", t.title, COUNT(t.title));
+    utf8_to_wide(title, t.title, COUNT(t.title));
     char line[120];
-    str_set(line, why && why[0] ? why : "Something went wrong");
+    str_set(line, text);
     line[strcspn(line, "\r\n")] = 0;
     utf8_to_wide(line, t.line, COUNT(t.line));
     toast_place(t, work, corner);
     t.open = true;
     ShowWindow(t.hwnd, SW_SHOWNOACTIVATE);
     toast_countdown(t, TOAST_LIFE_FAILED);
+}
+
+// A save failed: Save failed with the first line of the reason, unless Rekodr's own window is in front (it shows
+// the failure itself). Shares, previews and links say so where they were asked for.
+static void toast_save_failed(SaveKind kind, const char *why)
+{
+    if (kind != SAVE_CLIP && kind != SAVE_SESSION && kind != SAVE_KEEP) return;
+    if (g_app.ui.shown && GetForegroundWindow() == g_app.ui.hwnd) return;
+    toast_notice("Save failed", why && why[0] ? why : "Something went wrong");
 }
 
 // Session ended was answered: Save (TP_MAIN), Review (TP_SECOND), or dismissed, closed or ignored (anything else). Every

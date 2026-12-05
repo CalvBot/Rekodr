@@ -15,6 +15,7 @@ struct Diag {
     u8             snap[256 * 1024];
 };
 static Diag g_diag;
+static const wchar_t *g_diag_role = L""; // "record-" in the recorder role: its dumps and reports are named so
 
 static bool dev_env()
 {
@@ -120,7 +121,7 @@ static Path diag_dump(EXCEPTION_POINTERS *info, const wchar_t *kind)
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t name[64];
-    swprintf(name, 64, L"%s-%04d%02d%02d-%02d%02d%02d.dmp", kind, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    swprintf(name, 64, L"%s%s-%04d%02d%02d-%02d%02d%02d.dmp", g_diag_role, kind, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     Path dump = path_join(g_app.paths.local_dir, name);
     HANDLE f = CreateFileW(dump.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (f == INVALID_HANDLE_VALUE) {
@@ -180,7 +181,7 @@ static void diag_report(EXCEPTION_POINTERS *info, const wchar_t *kind)
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t name[64];
-    swprintf(name, 64, L"%s-%04d%02d%02d-%02d%02d%02d", kind, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    swprintf(name, 64, L"%s%s-%04d%02d%02d-%02d%02d%02d", g_diag_role, kind, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     Path base = path_join(dir, name);
     Path dmp = base, txt = base;
     wcscat_s(dmp.s, L".dmp");
