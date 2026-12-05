@@ -2520,33 +2520,25 @@ static void r2_probe_marks(const Path &file, char *out, i32 cap)
 
 // The preview page's picture from the copy: of the frames a fifth, a third, half and two thirds of the way in, the
 // one that makes the biggest JPEG, which is the one with the most detail (a loading screen, a fade or a blurred frame
-// makes a small one). Fills the video's size; false (and nothing made) when ffmpeg can't.
-static bool r2_make_thumb(const Path &file, const Path &ffmpeg, const Path &jpg, i32 *w, i32 *h)
+// makes a small one). Fills the video's size; false (and nothing made) when it can't be read.
+static bool r2_make_thumb(const Path &file, const Path &jpg, i32 *w, i32 *h)
 {
     MediaInfo m = {};
     char tagged[256];
     i32 tw, th;
-    if (!ffmpeg.s[0] || !lib_probe(file, &m, tagged, sizeof tagged)) return false;
+    if (!lib_probe(file, &m, tagged, sizeof tagged)) return false;
     r2_thumb_size(m.width, m.height, &tw, &th);
     if (!tw) return false;
-    static thread_local wchar_t args[2048];
     static const f64 at_part[] = {0.2, 1.0 / 3, 0.5, 2.0 / 3};
     Path tried = jpg;
     wcscat_s(tried.s, MAX_PATH, L".try");
     i64 best = -1;
     for (f64 part : at_part) {
-        args[0] = 0;
-        char at[32], scale[64];
-        snprintf(at, sizeof at, "%.3f", m.duration > 0 ? m.duration * part : 0);
+        char scale[64];
         snprintf(scale, sizeof scale, "scale=%d:%d", tw, th);
-        const char *head[] = {"-hide_banner", "-loglevel", "error", "-y", "-ss", at, "-i"};
-        arg_list(args, COUNT(args), head, COUNT(head));
-        cmd_arg(args, COUNT(args), file.s);
-        const char *tail[] = {"-an", "-frames:v", "1", "-vf", scale, "-q:v", "3", "-f", "image2"};
-        arg_list(args, COUNT(args), tail, COUNT(tail));
-        cmd_arg(args, COUNT(args), tried.s);
+        i64 at = m.duration > 0 ? (i64)(m.duration * part * 1e6) : 0;
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
-        i64 size = export_run(ffmpeg.s, args, 30000, 0, 0) == 0 &&
+        i64 size = export_jpeg(file, at, 2000000, false, scale, 3, 30000, tried) &&
                            GetFileAttributesExW(tried.s, GetFileExInfoStandard, &fa)
                        ? ((i64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow : -1;
         if (size > best && MoveFileExW(tried.s, jpg.s, MOVEFILE_REPLACE_EXISTING)) best = size;
@@ -2682,7 +2674,7 @@ static void r2_upload_held(const R2Task &t)
         wcscat_s(jpg.s, MAX_PATH, L".jpg");
         char *pic = 0;
         i64 pic_len = 0;
-        if (r2_make_thumb(t.file, t.ffmpeg, jpg, &page_w, &page_h)) pic = read_file(jpg.s, &pic_len);
+        if (r2_make_thumb(t.file, jpg, &page_w, &page_h)) pic = read_file(jpg.s, &pic_len);
         r2_probe_marks(t.file, marks, sizeof marks);
         DeleteFileW(jpg.s);
         char thumb_key[R2_KEY_MAX];
