@@ -1,48 +1,50 @@
-// The export worker: `rekodr.exe export`, a short-lived process for one trim, edit or share.
+// The export worker: `rekodr.exe export`, a short-lived process for one trim, edit, share, probe or frame.
 //
-// Main starts it with the job on its stdin and reads its output on its stdout pipe: -progress lines
-// ("out_time_us=", "speed=") and any other line as an error message, or for a raw job, the tool's stdout byte for
-// byte (decoded frames or samples). Its exit code is the job's: 0 when done.
-// A crash or a kill ends only that export, which fails cleanly in main. The worker runs below normal priority (idle
-// for background scans), so recording wins, and a queued job waits its turn: one queued export runs at a time across
-// every Rekodr process (per REKODR_HOME). The worker's children are in its own job object, so killing the worker ends
-// them too.
+// Main starts it with the job on its stdin and reads its answer on its stdout pipe; its exit code is the job's, 0
+// when done. A crash or a kill ends only that export, which fails cleanly in main. The worker runs below normal
+// priority (idle for background scans), so recording wins, and a queued job waits its turn: one queued export runs
+// at a time across every Rekodr process (per REKODR_HOME).
 //
-// The job, UTF-8 lines:
-//   tool=<the program to run>
-//   flags=<ExportFlags>
-//   args=<its command line, without the program>
+// A job starts with an ExportHead, then by kind:
+//   EXPORT_MEDIA  the MediaJob, the graph's length (u32) and text. media.cpp runs it in the worker. The answer is
+//                 lines: "progress <out_us> <speed>" and, if it failed, "error <why>". A job whose output is
+//                 "pipe:1" (EXPORT_PIPE) writes the file itself to stdout instead, for main to read as it comes.
+//   EXPORT_PROBE  a Path. The answer: ok (u8), the MediaProbe, the error (EXPORT_ERR bytes).
+//   EXPORT_FRAME  a Path, at (f64), max_w and max_h (i32). The answer: ok (u8), w and h (i32), the error
+//                 (EXPORT_ERR bytes), then w * h BGRA pixels.
+//   EXPORT_TOOL   UTF-8 lines "tool=<program>" and "args=<its command line>": the program runs in the worker, and
+//                 its output (stdout and stderr merged, or with EXPORT_RAW its stdout alone) is the answer.
 
 #pragma comment(lib, "pdh.lib")
 
 // The GPUs' video encoders are busy (recording, mostly) from this much use, in percent: a re-encode is made on the
 // CPU then, so recording wins.
 static const f64 EXPORT_GPU_BUSY = 50;
+static const i32 EXPORT_ERR = 256;
+static const wchar_t EXPORT_PIPE[] = L"pipe:1";
+
+enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAME, EXPORT_TOOL };
 
 enum ExportFlags : u32 {
     EXPORT_QUEUE = 1, // wait for the export turn
-    EXPORT_RAW   = 2, // the tool's stdout alone, byte for byte, its stderr dropped; else both, merged
+    EXPORT_RAW   = 2, // a tool's stdout alone, byte for byte, its stderr dropped; else both, merged
     EXPORT_IDLE  = 4, // idle priority rather than below normal: a scan in the background
 };
 
-// Starts an export worker that runs `tool args`. The worker's output comes on p->out; wait for it with proc_wait.
-static bool export_start(const wchar_t *tool, const wchar_t *args, u32 flags, Proc *p)
+struct ExportHead {
+    u32 kind, flags;
+};
+
+// Starts an export worker and sends it the job: `head`, then `n` parts. The worker's answer comes on p->out.
+static bool export_send(ExportHead head, const void *const *parts, const i32 *sizes, i32 n, Proc *p)
 {
     wchar_t self[MAX_PATH];
     if (!GetModuleFileNameW(0, self, COUNT(self))) return false;
-    if (!proc_start(self, L"export", PROC_STDIN | PROC_MERGE, p)) return false;
-    // A command line holds at most 32767 characters, each up to 3 UTF-8 bytes
-    i32 cap = 32768 * 3 + 2 * MAX_PATH * 3 + 64;
-    char *job = (char *)malloc(cap);
-    char tool8[MAX_PATH * 3];
-    wide_to_utf8(tool, tool8, sizeof tool8);
-    i32 n = snprintf(job, cap, "tool=%s\nflags=%u\nargs=", tool8, flags);
-    wide_to_utf8(args, job + n, cap - n - 1);
-    n += (i32)strlen(job + n);
-    job[n++] = '\n';
+    if (!proc_start(self, L"export", PROC_STDIN | PROC_STDOUT, p)) return false;
     DWORD wrote = 0;
-    bool ok = WriteFile(p->in, job, (DWORD)n, &wrote, 0) && wrote == (DWORD)n;
-    free(job);
+    bool ok = WriteFile(p->in, &head, sizeof head, &wrote, 0) && wrote == sizeof head;
+    for (i32 i = 0; ok && i < n; i++)
+        ok = WriteFile(p->in, parts[i], (DWORD)sizes[i], &wrote, 0) && wrote == (DWORD)sizes[i];
     proc_close_stdin(p);
     if (!ok) {
         proc_kill(p);
@@ -50,6 +52,24 @@ static bool export_start(const wchar_t *tool, const wchar_t *args, u32 flags, Pr
         return false;
     }
     return true;
+}
+
+// Starts an export worker that runs `tool args`. Its output comes on p->out; wait for it with proc_wait.
+static bool export_start(const wchar_t *tool, const wchar_t *args, u32 flags, Proc *p)
+{
+    // A command line holds at most 32767 characters, each up to 3 UTF-8 bytes
+    i32 cap = 32768 * 3 + 2 * MAX_PATH * 3 + 64;
+    char *job = (char *)malloc(cap);
+    char tool8[MAX_PATH * 3];
+    wide_to_utf8(tool, tool8, sizeof tool8);
+    i32 n = snprintf(job, cap, "tool=%s\nargs=", tool8);
+    wide_to_utf8(args, job + n, cap - n - 1);
+    n += (i32)strlen(job + n);
+    job[n++] = '\n';
+    const void *parts[] = {job};
+    bool ok = export_send({EXPORT_TOOL, flags}, parts, &n, 1, p);
+    free(job);
+    return ok;
 }
 
 // proc_run in an export worker, without waiting for the export turn: a probe, a thumbnail or a stream copy. The
@@ -60,6 +80,188 @@ static i32 export_run(const wchar_t *tool, const wchar_t *args, u32 timeout_ms, 
     Proc p;
     if (!export_start(tool, args, 0, &p)) return -1;
     return proc_finish(p, timeout_ms, output, output_cap);
+}
+
+// Starts `j` in an export worker. With j->out_path EXPORT_PIPE, the file comes on p->out as it's written; read it
+// to the end, then proc_wait. j's callbacks aren't called: export_media does that.
+static bool export_media_start(const MediaJob *j, u32 flags, Proc *p)
+{
+    u32 graph_n = j->graph ? (u32)strlen(j->graph) : 0;
+    const void *parts[] = {j, &graph_n, j->graph ? j->graph : ""};
+    i32 sizes[] = {(i32)sizeof *j, (i32)sizeof graph_n, (i32)graph_n};
+    return export_send({EXPORT_MEDIA, flags}, parts, sizes, 3, p);
+}
+
+// media_run in an export worker: the same answer (0, -2 if j->cancelled said so, else -1 with j->error), the same
+// callbacks, and j->first_ms and j->ran_ms as main saw them. A crashed or killed worker fails the job, and an output
+// it left behind is removed.
+static i32 export_media(MediaJob *j, u32 flags)
+{
+    j->error[0] = 0;
+    j->first_ms = j->ran_ms = 0;
+    u64 started = GetTickCount64();
+    Proc p;
+    if (!export_media_start(j, flags, &p)) {
+        str_set(j->error, "couldn't start the export worker");
+        return -1;
+    }
+    char line[1200];
+    i32 n = 0;
+    bool cancelled = false;
+    // Polled rather than a blocking read, so a cancel is seen within 50 ms even while the worker is quiet
+    for (;;) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(p.out, 0, 0, 0, &avail, 0)) break; // the worker ended
+        if (avail == 0) {
+            if (j->cancelled && j->cancelled(j->ctx)) {
+                proc_kill(&p);
+                cancelled = true;
+                break;
+            }
+            if (proc_wait(&p, 50) >= 0 && (!PeekNamedPipe(p.out, 0, 0, 0, &avail, 0) || avail == 0)) break;
+            continue;
+        }
+        char buf[4096];
+        DWORD got = 0;
+        if (!ReadFile(p.out, buf, avail < sizeof buf ? avail : sizeof buf, &got, 0) || got == 0) break;
+        for (DWORD k = 0; k < got; k++) {
+            if (buf[k] != '\n') {
+                if (n + 1 < (i32)sizeof line) line[n++] = buf[k];
+                continue;
+            }
+            line[n] = 0;
+            n = 0;
+            if (starts_with(line, "progress ")) {
+                char *end;
+                i64 out_us = strtoll(line + 9, &end, 10);
+                f64 speed = strtod(end, 0);
+                if (!j->first_ms && out_us > 0) j->first_ms = GetTickCount64() - started;
+                if (j->progress) j->progress(j->ctx, out_us, speed);
+            } else if (starts_with(line, "error ")) {
+                str_set(j->error, line + 6);
+            }
+        }
+    }
+    i32 code = proc_wait(&p, INFINITE);
+    proc_close(&p);
+    j->ran_ms = GetTickCount64() - started;
+    // The worker exits 0 when done and 1 when media_run failed; anything else is a crash
+    if (cancelled) {
+        code = -2;
+    } else if (code == 1) {
+        if (!j->error[0]) str_set(j->error, "?");
+        code = -1;
+    } else if (code != 0) {
+        snprintf(j->error, sizeof j->error, "the export stopped (0x%08x)", (u32)code);
+        code = -1;
+    }
+    if (code != 0 && j->out_path.s[0] && wcscmp(j->out_path.s, EXPORT_PIPE)) DeleteFileW(j->out_path.s);
+    return code;
+}
+
+// Reads the worker's whole answer into memory from malloc (free() it), its length in *n. Past `timeout_ms` the
+// worker is killed. The worker's exit code, or -1.
+static i32 export_answer(Proc &p, u32 timeout_ms, u8 **out, i64 *n)
+{
+    *out = 0;
+    *n = 0;
+    i64 cap = 0;
+    u64 deadline = GetTickCount64() + timeout_ms;
+    for (;;) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(p.out, 0, 0, 0, &avail, 0)) break; // ended
+        if (avail == 0) {
+            if (GetTickCount64() > deadline) {
+                proc_kill(&p);
+                break;
+            }
+            if (proc_wait(&p, 5) >= 0 && (!PeekNamedPipe(p.out, 0, 0, 0, &avail, 0) || avail == 0)) break;
+            continue;
+        }
+        if (*n + avail > cap) {
+            cap = (*n + avail) * 2 + 4096;
+            u8 *grown = (u8 *)realloc(*out, cap);
+            if (!grown) {
+                proc_kill(&p);
+                break;
+            }
+            *out = grown;
+        }
+        DWORD got = 0;
+        if (!ReadFile(p.out, *out + *n, avail, &got, 0) || got == 0) break;
+        *n += got;
+    }
+    i32 code = proc_wait(&p, 1000);
+    if (code < 0) proc_kill(&p);
+    proc_close(&p);
+    return code;
+}
+
+// media_probe in an export worker, waiting at most 20 s.
+static bool export_probe(const Path &path, MediaProbe *out, char *err, i32 err_cap)
+{
+    memset(out, 0, sizeof *out);
+    err[0] = 0;
+    Proc p;
+    const void *parts[] = {&path};
+    i32 sizes[] = {(i32)sizeof path};
+    if (!export_send({EXPORT_PROBE, 0}, parts, sizes, 1, &p)) {
+        snprintf(err, err_cap, "couldn't start the export worker");
+        return false;
+    }
+    u8 *a;
+    i64 n;
+    export_answer(p, 20000, &a, &n);
+    bool ok = false;
+    if (n == 1 + (i64)sizeof *out + EXPORT_ERR) {
+        ok = a[0] != 0;
+        memcpy(out, a + 1, sizeof *out);
+        snprintf(err, err_cap, "%s", (const char *)a + 1 + sizeof *out);
+    } else {
+        snprintf(err, err_cap, "the probe stopped");
+    }
+    free(a);
+    return ok;
+}
+
+// media_frame in an export worker, waiting at most 30 s.
+static bool export_frame(const Path &path, f64 at_s, i32 max_w, i32 max_h, u8 **pixels, i32 *w, i32 *h, char *err,
+                         i32 err_cap)
+{
+    *pixels = 0;
+    *w = *h = 0;
+    err[0] = 0;
+    Proc p;
+    const void *parts[] = {&path, &at_s, &max_w, &max_h};
+    i32 sizes[] = {(i32)sizeof path, (i32)sizeof at_s, (i32)sizeof max_w, (i32)sizeof max_h};
+    if (!export_send({EXPORT_FRAME, 0}, parts, sizes, 4, &p)) {
+        snprintf(err, err_cap, "couldn't start the export worker");
+        return false;
+    }
+    u8 *a;
+    i64 n;
+    export_answer(p, 30000, &a, &n);
+    const i64 head = 1 + 2 * sizeof(i32) + EXPORT_ERR;
+    bool ok = false;
+    if (n >= head) {
+        i32 fw, fh;
+        memcpy(&fw, a + 1, sizeof fw);
+        memcpy(&fh, a + 1 + sizeof fw, sizeof fh);
+        snprintf(err, err_cap, "%s", (const char *)a + 1 + 2 * sizeof(i32));
+        if (a[0] && fw > 0 && fh > 0 && n == head + (i64)fw * fh * 4) {
+            *pixels = (u8 *)malloc((size_t)fw * fh * 4);
+            if (*pixels) {
+                memcpy(*pixels, a + head, (size_t)fw * fh * 4);
+                *w = fw;
+                *h = fh;
+                ok = true;
+            }
+        }
+    } else {
+        snprintf(err, err_cap, "the frame read stopped");
+    }
+    free(a);
+    return ok;
 }
 
 // How busy the GPUs' video encoders are, in percent: the busiest encoder engine's use by every process together,
@@ -106,20 +308,52 @@ static f64 gpu_encode_load()
     return busiest > 100 ? 100 : busiest;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The worker's side.
+
+static void export_put(const void *b, i64 n)
+{
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    const u8 *at = (const u8 *)b;
+    while (n > 0) {
+        DWORD wrote = 0, part = n > (1 << 20) ? 1 << 20 : (DWORD)n;
+        if (!WriteFile(out, at, part, &wrote, 0) || !wrote) return;
+        at += wrote;
+        n -= wrote;
+    }
+}
+
 // One line to main, on stdout.
 static void export_say(const char *fmt, ...)
 {
-    char line[1024];
+    char line[1200];
     va_list args;
     va_start(args, fmt);
     i32 n = vsnprintf(line, sizeof line - 1, fmt, args);
     va_end(args);
     if (n < 0) return;
     if (n > (i32)sizeof line - 2) n = (i32)sizeof line - 2;
+    for (i32 i = 0; i < n; i++)
+        if (line[i] == '\n' || line[i] == '\r') line[i] = ' ';
     line[n++] = '\n';
-    DWORD wrote;
-    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, (DWORD)n, &wrote, 0);
+    export_put(line, n);
 }
+
+// Reads exactly n bytes of the job from stdin.
+static bool export_get(void *b, i64 n)
+{
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    u8 *at = (u8 *)b;
+    while (n > 0) {
+        DWORD got = 0, part = n > (1 << 20) ? 1 << 20 : (DWORD)n;
+        if (!ReadFile(in, at, part, &got, 0) || !got) return false;
+        at += got;
+        n -= got;
+    }
+    return true;
+}
+
+static void export_progress(void *, i64 out_us, f64 speed) { export_say("progress %lld %.3f", out_us, speed); }
 
 // The workers' log: export.log in the local folder, beside main's, every worker appending. A line starts with
 // "export <worker's process id>", which is the job's id. Past 10 MB it starts again; the previous one is kept as
@@ -153,28 +387,20 @@ static LONG WINAPI export_on_crash(EXCEPTION_POINTERS *info)
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-// The worker: reads the job, waits for its turn if it's queued, runs it and passes its output on.
-static i32 export_work()
+// A tool job: runs the program and passes its output on.
+static i32 export_tool(DWORD id, u32 flags, u64 started)
 {
-    // A crash ends the worker quietly, with no Windows dialog; main fails the export. Its children inherit this.
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    g_diag_role = L"export-";
-    g_app.paths.local_dir = local_dir_from_env();
-    export_log_init();
-    SetUnhandledExceptionFilter(export_on_crash);
-    DWORD id = GetCurrentProcessId();
-    i32 cap = 32768 * 3 + 2 * MAX_PATH * 3 + 64, n = 0;
-    char *job = (char *)malloc(cap);
+    static char job[32768 * 3 + 2 * MAX_PATH * 3 + 64];
+    i32 n = 0;
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
-    for (DWORD got = 0; n < cap - 1 && ReadFile(in, job + n, cap - 1 - n, &got, 0) && got; n += got) {}
+    for (DWORD got = 0; n < (i32)sizeof job - 1 && ReadFile(in, job + n, sizeof job - 1 - n, &got, 0) && got;
+         n += got) {}
     job[n] = 0;
     char *tool = 0, *args = 0;
-    u32 flags = 0;
     for (char *line = job; *line;) {
         char *end = strchr(line, '\n');
         if (end) *end = 0;
         if (starts_with(line, "tool=")) tool = line + 5;
-        else if (starts_with(line, "flags=")) flags = strtoul(line + 6, 0, 10);
         else if (starts_with(line, "args=")) args = line + 5;
         if (!end) break;
         line = end + 1;
@@ -188,43 +414,132 @@ static i32 export_work()
     const char *slash = strrchr(tool, '\\');
     str_set(name, slash ? slash + 1 : tool);
     bool raw = flags & EXPORT_RAW;
-    // Its children start at its priority too
-    SetPriorityClass(GetCurrentProcess(), flags & EXPORT_IDLE ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS);
+    proc_init();
+    static wchar_t tool_w[MAX_PATH], args_w[32768];
+    utf8_to_wide(tool, tool_w, COUNT(tool_w));
+    utf8_to_wide(args, args_w, COUNT(args_w));
+    Proc p;
+    if (!proc_start(tool_w, args_w, raw ? PROC_STDOUT : PROC_MERGE, &p)) {
+        log_line("export %lu: couldn't start %s", id, tool);
+        if (!raw) export_say("couldn't start %s", tool);
+        return -1;
+    }
+    char buf[4096];
+    for (DWORD got = 0; ReadFile(p.out, buf, sizeof buf, &got, 0) && got;) export_put(buf, got);
+    i32 code = proc_wait(&p, INFINITE);
+    proc_close(&p);
+    log_line("export %lu: %s ended with %d after %llu ms", id, name, code, GetTickCount64() - started);
+    return code;
+}
+
+// A media job: media_run, its progress and error to main.
+static i32 export_media_job(DWORD id, u64 started)
+{
+    static MediaJob j;
+    u32 graph_n = 0;
+    if (!export_get(&j, sizeof j) || !export_get(&graph_n, sizeof graph_n) || graph_n > (64u << 20)) {
+        log_line("export %lu: the job is incomplete", id);
+        return -1;
+    }
+    char *graph = (char *)malloc(graph_n + 1);
+    if (!graph || !export_get(graph, graph_n)) {
+        log_line("export %lu: the job is incomplete", id);
+        free(graph);
+        return -1;
+    }
+    graph[graph_n] = 0;
+    j.graph = graph_n ? graph : 0;
+    bool piped = !wcscmp(j.out_path.s, EXPORT_PIPE);
+    j.cancelled = 0;
+    j.progress = piped ? 0 : export_progress; // a piped job's stdout is the file
+    j.ctx = 0;
+    const wchar_t *slash = wcsrchr(j.out_path.s, L'\\');
+    log_line("export %lu: media to %ls (%s), %d in, %d out", id, slash ? slash + 1 : j.out_path.s, j.out_format,
+             j.in_count, j.out_count);
+    i32 code = media_run(&j);
+    free(graph);
+    if (code != 0) {
+        log_line("export %lu: failed: %s", id, j.error);
+        if (!piped) export_say("error %s", j.error[0] ? j.error : "?");
+    }
+    log_line("export %lu: media ended with %d after %llu ms", id, code, GetTickCount64() - started);
+    return code == 0 ? 0 : 1;
+}
+
+static i32 export_probe_job(DWORD id)
+{
+    static Path path;
+    static MediaProbe pr;
+    char err[EXPORT_ERR] = {};
+    if (!export_get(&path, sizeof path)) return -1;
+    u8 ok = media_probe(path, &pr, err, sizeof err);
+    if (!ok) log_line("export %lu: probe of %ls failed: %s", id, path.s, err);
+    export_put(&ok, 1);
+    export_put(&pr, sizeof pr);
+    export_put(err, sizeof err);
+    return ok ? 0 : 1;
+}
+
+static i32 export_frame_job(DWORD id)
+{
+    static Path path;
+    f64 at = 0;
+    i32 max_w = 0, max_h = 0, w = 0, h = 0;
+    char err[EXPORT_ERR] = {};
+    if (!export_get(&path, sizeof path) || !export_get(&at, sizeof at) || !export_get(&max_w, sizeof max_w) ||
+        !export_get(&max_h, sizeof max_h))
+        return -1;
+    u8 *px = 0;
+    u8 ok = media_frame(path, at, max_w, max_h, &px, &w, &h, err, sizeof err);
+    if (!ok) {
+        log_line("export %lu: frame of %ls at %.3f failed: %s", id, path.s, at, err);
+        w = h = 0;
+    }
+    export_put(&ok, 1);
+    export_put(&w, sizeof w);
+    export_put(&h, sizeof h);
+    export_put(err, sizeof err);
+    if (ok) export_put(px, (i64)w * h * 4);
+    free(px);
+    return ok ? 0 : 1;
+}
+
+// The worker: reads the job, waits for its turn if it's queued, runs it and answers.
+static i32 export_work()
+{
+    // A crash ends the worker quietly, with no Windows dialog; main fails the export. Its children inherit this.
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    g_diag_role = L"export-";
+    g_app.paths.local_dir = local_dir_from_env();
+    export_log_init();
+    SetUnhandledExceptionFilter(export_on_crash);
+    DWORD id = GetCurrentProcessId();
+    ExportHead head = {};
+    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_TOOL) {
+        log_line("export %lu: the job is incomplete", id);
+        return -1;
+    }
+    // Its threads and children start at its priority too
+    SetPriorityClass(GetCurrentProcess(), head.flags & EXPORT_IDLE ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS);
 
     // The turn is a mutex; Windows releases it when the worker ends, a kill included
     u64 asked = GetTickCount64();
-    if (flags & EXPORT_QUEUE) {
+    if (head.flags & EXPORT_QUEUE) {
         wchar_t turn_name[64] = L"Local\\rekodr.export";
         if (u32 h = test_home_hash()) swprintf(turn_name, COUNT(turn_name), L"Local\\rekodr.export.%08x", h);
         HANDLE turn = CreateMutexW(0, FALSE, turn_name);
         if (turn) WaitForSingleObject(turn, INFINITE);
     }
     u64 started = GetTickCount64();
-    log_line("export %lu: %s, flags %u, waited %llu ms for the turn", id, name, flags, started - asked);
-
-    proc_init();
-    static wchar_t tool_w[MAX_PATH], args_w[32768];
-    utf8_to_wide(tool, tool_w, COUNT(tool_w));
-    utf8_to_wide(args, args_w, COUNT(args_w));
-    free(job);
-    Proc p;
-    if (!proc_start(tool_w, args_w, raw ? PROC_STDOUT : PROC_MERGE, &p)) {
-        char t8[MAX_PATH * 3];
-        wide_to_utf8(tool_w, t8, sizeof t8);
-        log_line("export %lu: couldn't start %s", id, t8);
-        if (!raw) export_say("couldn't start %s", t8);
-        return -1;
+    static const char *kinds[] = {"", "media", "probe", "frame", "tool"};
+    log_line("export %lu: %s, flags %u, waited %llu ms for the turn", id, kinds[head.kind], head.flags,
+             started - asked);
+    switch (head.kind) {
+    case EXPORT_MEDIA: return export_media_job(id, started);
+    case EXPORT_PROBE: return export_probe_job(id);
+    case EXPORT_FRAME: return export_frame_job(id);
+    default: return export_tool(id, head.flags, started);
     }
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    char buf[4096];
-    for (DWORD got = 0; ReadFile(p.out, buf, sizeof buf, &got, 0) && got;) {
-        DWORD wrote;
-        WriteFile(out, buf, got, &wrote, 0);
-    }
-    i32 code = proc_wait(&p, INFINITE);
-    proc_close(&p);
-    log_line("export %lu: %s ended with %d after %llu ms", id, name, code, GetTickCount64() - started);
-    return code;
 }
 
 // `rekodr.exe export`: true if `command` is it, with the worker's exit code in `code`.

@@ -647,7 +647,7 @@ static void test_export_worker()
     Path local = local_dir_from_env(), log = path_join(local, L"export.log");
     i64 len = 0;
     char *text = read_file(log.s, &len);
-    T(text && strstr(text, ": ffmpeg.exe, flags 5, waited") != 0 && strstr(text, "couldn't start") != 0 &&
+    T(text && strstr(text, ": tool, flags 5, waited") != 0 && strstr(text, "couldn't start") != 0 &&
       strstr(text, ": ffmpeg.exe ended with 0") != 0);
     free(text);
     DeleteFileW(log.s);
@@ -1047,6 +1047,89 @@ static void test_media()
     DeleteFileW(mka.s);
     DeleteFileW(aac.s);
 
+    DeleteFileW(clip.s);
+    T(RemoveDirectoryW(root.s));
+}
+
+// media.cpp in an export worker: a job makes a clip with its progress, a probe and a frame read it back, a piped job
+// gives its raw frames on the pipe, and a cancelled job and a broken graph both leave no file.
+static i32 g_export_progress;
+static void export_test_progress(void *, i64 out_us, f64) { if (out_us > 0) g_export_progress++; }
+
+static void test_export_media()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-export-media-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    Path clip = path_join(root, L"clip.mp4");
+    static MediaJob j;
+    media_job_reset(&j);
+    MediaIn *in = media_add_input(&j, Path{L"testsrc2=size=160x90:rate=30:duration=3"}, false);
+    str_set(in->format, "lavfi");
+    in = media_add_input(&j, Path{L"sine=frequency=440:sample_rate=44100:duration=3"}, false);
+    str_set(in->format, "lavfi");
+    j.graph = "[0:v]format=yuv420p[v];[1:a]aformat=channel_layouts=stereo[a]";
+    MediaOut *o = media_add_output(&j, "v", false);
+    str_set(o->encoder, "libx264");
+    str_set(o->opts, "preset=ultrafast g=30");
+    o = media_add_output(&j, "a", false);
+    str_set(o->encoder, "aac");
+    j.out_path = clip;
+    str_set(j.out_format, "mp4");
+    j.total_us = 3000000;
+    j.progress = export_test_progress;
+    g_export_progress = 0;
+    T(export_media(&j, EXPORT_QUEUE) == 0 && g_export_progress > 0 && j.ran_ms > 0);
+
+    static MediaProbe p;
+    char err[256];
+    T(export_probe(clip, &p, err, sizeof err) && p.stream_count == 2 && p.duration > 2.9 && p.duration < 3.2 &&
+      p.streams[0].width == 160);
+    T(!export_probe(path_join(root, L"none.mp4"), &p, err, sizeof err) && err[0]);
+    u8 *px = 0;
+    i32 w = 0, h = 0;
+    T(export_frame(clip, 1.5, 80, 80, &px, &w, &h, err, sizeof err) && w == 80 && h == 45 && px);
+    free(px);
+    T(!export_frame(path_join(root, L"none.mp4"), 0, 0, 0, &px, &w, &h, err, sizeof err) && !px && err[0]);
+
+    // Raw frames down the pipe: 1 s at 10 fps of 16 x 16 BGRA
+    media_job_reset(&j);
+    in = media_add_input(&j, Path{L"testsrc2=size=160x90:rate=10:duration=1"}, false);
+    str_set(in->format, "lavfi");
+    j.graph = "[0:v]scale=16:16,format=bgra[v]";
+    o = media_add_output(&j, "v", false);
+    str_set(o->encoder, "rawvideo");
+    j.out_path = Path{L"pipe:1"};
+    str_set(j.out_format, "rawvideo");
+    Proc pp;
+    T(export_media_start(&j, 0, &pp));
+    i64 got = 0;
+    char buf[4096];
+    for (DWORD r = 0; ReadFile(pp.out, buf, sizeof buf, &r, 0) && r;) got += r;
+    T(proc_wait(&pp, 10000) == 0 && got == 10 * 16 * 16 * 4);
+    proc_close(&pp);
+
+    // Stopped at once: no file. A graph that reads nothing there is: an error, and no file.
+    Path copy = path_join(root, L"copy.mp4");
+    media_job_reset(&j);
+    media_add_input(&j, clip, false);
+    j.graph = "[0:a]volume=0.5[a]";
+    media_add_output(&j, "0:v", true);
+    o = media_add_output(&j, "a", false);
+    str_set(o->encoder, "aac");
+    j.out_path = copy;
+    str_set(j.out_format, "mp4");
+    j.cancelled = media_test_stop;
+    T(export_media(&j, 0) == -2 && GetFileAttributesW(copy.s) == INVALID_FILE_ATTRIBUTES);
+    j.cancelled = 0;
+    j.graph = "[3:a]volume=0.5[a]";
+    T(export_media(&j, 0) == -1 && strstr(j.error, "[3:a]") && GetFileAttributesW(copy.s) == INVALID_FILE_ATTRIBUTES);
+    j.graph = "[0:a]volume=0.5[a]";
+    T(export_media(&j, 0) == 0 && export_probe(copy, &p, err, sizeof err) && p.stream_count == 2);
+
+    DeleteFileW(copy.s);
     DeleteFileW(clip.s);
     T(RemoveDirectoryW(root.s));
 }
@@ -10148,6 +10231,7 @@ int main()
     test_ffmpeg_find_checked();
     test_clock();
     test_export_worker();
+    test_export_media();
     test_telemetry();
     test_crash_reports();
     test_worker_releases();
