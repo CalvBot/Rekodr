@@ -1,26 +1,21 @@
 // Audio: a WASAPI capture stream for each app playing sound (process loopback of its whole process tree), plus
-// Windows' default input and any other inputs turned on in Options, each piped as raw PCM into its own small ffmpeg
-// that writes AAC in 10 s segments to the buffer, in the form a saved clip keeps it: mono where Options says, a mic
-// with its sound. The Mix is recorded the same way, from every stream summed as it comes in. Also which game is being
-// played (activity.tsv).
+// Windows' default input and any other inputs turned on in Options, each piped as raw PCM into its own small ffmpeg that writes Opus in 10 s segments to the buffer. Also which
+// game is being played (activity.tsv).
 //
 // Threads:
 // - The watcher (one): every second it lists processes and the PIDs with an active audio session, starts a stream
 //   for each app that isn't ignored and closes streams whose app went quiet for 30 s or exited. Every 2 s it works
-//   out the game being played. It owns g_aw's workers and its own copy of the settings, and feeds the Mix's stream.
-//   A stream whose settings change (AudioSpec) is started again.
+//   out the game being played. It owns g_aw's workers and its own copy of the settings.
 // - One worker per stream: WASAPI -> ffmpeg. It owns its client and ffmpeg pipe; it only shares its stop and
 //   finished flags with the watcher.
 // Neither touches g_app: they post EV_AUDIO events, applied by audio_on_event on the main thread.
 //
 // On disk:
-//   <buffer>\audio\<yyyymmdd_hhmmss_mmm>_<exe>_<pid>\a_00000.aac ...  AAC in ADTS, 10 s segments
+//   <buffer>\audio\<yyyymmdd_hhmmss_mmm>_<exe>_<pid>\a_00000.mka ...  Opus in Matroska, 10 s segments
 //                                                    list.csv        written by ffmpeg's segment muxer
-//                                                    meta.json       {"kind","exe","path","device","pid","start_us",
-//                                                                     "channels"}, and "raw":true for a raw mic
+//                                                    meta.json       {"kind","exe","path","device","pid","start_us"}
 //                                                    peaks.bin       the loudest of each 100 ms, a byte each
 //                                                    ffmpeg.log      ffmpeg's errors
-//   A raw mic's folder is its stream's name plus "_raw"; the Mix's is "<time>_mix_0", kind "mix".
 //   <buffer>\activity.tsv   "<us>\t<exe>" each time the game being played changes (empty exe = the desktop)
 //   <buffer>\focus.tsv      "<us>\t<exe>" each time the program in front changes, whatever it is (empty = none)
 // Both only while recording is on (keep.cpp): turning it off writes an empty line to each, and nothing more until
@@ -198,61 +193,12 @@ static bool write_whole_file(const wchar_t *path, const char *text)
 
 enum { AUDIO_PEAK_FRAMES = AUDIO_RATE / 10 }; // a peaks.bin byte's worth of audio
 
-// The absolute frame number of a wall-clock time: frame n of every stream and of the Mix is at n / 48000 s.
-static i64 audio_frame_at(i64 us) { return us * (AUDIO_RATE / 1000) / 1000; }
-static i64 audio_frame_us(i64 frame) { return frame * 1000 / (AUDIO_RATE / 1000); }
-
-// What a stream keeps and how. The watcher works it out from the settings; a change restarts the stream.
-struct AudioSpec {
-    bool mono;        // both channels averaged into one (voices: Options' voices in mono, or an input's own setting)
-    bool raw;         // a mic whose sound changes it: also kept as it came in, in a stream of its own
-    char chain[1024]; // a mic's sound (micfx.cpp), "" = as it came in
-    char device[128]; // Windows' default input: the device it was when the stream started
-};
-
-static bool audio_spec_same(const AudioSpec &a, const AudioSpec &b)
-{
-    return a.mono == b.mono && a.raw == b.raw && !strcmp(a.chain, b.chain) && !strcmp(a.device, b.device);
-}
-
-// The Mix: every stream summed as it is recorded (a mic with its sound) into a ring keyed by absolute frame, which
-// the watcher empties into the Mix's own stream MIX_DELAY behind the clock, so the streams' audio is in by then.
-enum { MIX_RING = AUDIO_RATE * 16, MIX_DELAY = AUDIO_RATE };
-struct AudioMix {
-    SRWLOCK lock;
-    f32    *ring; // MIX_RING stereo frames
-    i64     emit; // the next frame to go to the Mix's stream; 0 while there is none
-    i64     late; // frames that came after their place had gone, since last logged
-};
-static AudioMix g_mix = {SRWLOCK_INIT};
-
-static void mix_add(i64 at, const f32 *s, i64 frames)
-{
-    AcquireSRWLockExclusive(&g_mix.lock);
-    if (g_mix.emit && g_mix.ring) {
-        i64 from = at < g_mix.emit ? g_mix.emit : at, to = at + frames;
-        if (to > g_mix.emit + MIX_RING) to = g_mix.emit + MIX_RING;
-        if (to < from) to = from;
-        g_mix.late += frames - (to - from);
-        for (i64 i = from; i < to; i++) {
-            f32 *d = g_mix.ring + (i % MIX_RING) * 2;
-            const f32 *x = s + (i - at) * 2;
-            d[0] += x[0];
-            d[1] += x[1];
-        }
-    }
-    ReleaseSRWLockExclusive(&g_mix.lock);
-}
-
 struct AudioWriter {
     bool   open;
-    bool   to_mix;   // its PCM goes into the Mix as it is written (else as ffmpeg gives it back, or not at all)
     Proc   proc;
     HANDLE log;      // ffmpeg.log
     HANDLE peaks;    // peaks.bin
-    HANDLE reader;   // a mic with its sound: the thread taking it back from ffmpeg into the Mix
     i64    start_us; // wall clock of sample 0
-    i64    at;       // its absolute frame
     i64    frames;   // written so far
     f32    peak;     // the loudest so far of the 100 ms being measured
     u8     pending[10];
@@ -311,11 +257,10 @@ static i64 writer_expected_us(const AudioWriter *w)
     return w->start_us + w->frames * 1000000 / AUDIO_RATE;
 }
 
-static bool writer_write(AudioWriter *w, const u8 *bytes, u32 n, bool silent = false)
+static bool writer_write(AudioWriter *w, const u8 *bytes, u32 n)
 {
     if (!pipe_write_all(w->proc.in, bytes, n)) return false;
     writer_peaks(w, bytes, n);
-    if (w->to_mix && !silent) mix_add(w->at + w->frames, (const f32 *)bytes, n / AUDIO_FRAME_BYTES);
     w->frames += n / AUDIO_FRAME_BYTES;
     return true;
 }
@@ -325,7 +270,7 @@ static bool writer_silence(AudioWriter *w, i64 frames)
     static const u8 zeros[8192 * AUDIO_FRAME_BYTES] = {};
     while (frames > 0) {
         i64 chunk = frames < 8192 ? frames : 8192;
-        if (!writer_write(w, zeros, (u32)(chunk * AUDIO_FRAME_BYTES), true)) return false;
+        if (!writer_write(w, zeros, (u32)(chunk * AUDIO_FRAME_BYTES))) return false;
         frames -= chunk;
     }
     return true;
@@ -354,60 +299,39 @@ static bool writer_idle(AudioWriter *w)
     return true;
 }
 
-// A mic with its sound: ffmpeg gives the processed audio back on stdout, which this adds to the Mix until ffmpeg
-// ends. A thread of its own, so a full pipe can never hold ffmpeg (and with it the capture) up.
-static DWORD WINAPI writer_reader_thread(void *arg)
-{
-    AudioWriter *w = (AudioWriter *)arg;
-    static const i32 CAP = 4096 * AUDIO_FRAME_BYTES;
-    u8 *buf = (u8 *)malloc(CAP + AUDIO_FRAME_BYTES);
-    i64 at = w->at;
-    u32 have = 0;
-    for (DWORD got = 0; buf && ReadFile(w->proc.out, buf + have, CAP - have, &got, 0) && got;) {
-        have += got;
-        u32 frames = have / AUDIO_FRAME_BYTES;
-        mix_add(at, (const f32 *)buf, frames);
-        at += frames;
-        u32 used = frames * AUDIO_FRAME_BYTES;
-        memmove(buf, buf + used, have - used);
-        have -= used;
-    }
-    free(buf);
-    return 0;
-}
+// How a stream's sound is stored: one libopus stream cut into 10 s Matroska files at its 20 ms packets. The encoder
+// starts with OPUS_LEAD samples of priming, and every file carries that as its codec delay, which a decoder skips
+// at the start of each file it opens. Saves decode with skip_manual so nothing is skipped (save.cpp).
+static const i64 OPUS_LEAD = 312;           // samples, at 48 kHz
+static const i64 OPUS_PACKET_US = 20000;
+static const char *const AUDIO_ENCODE_ARGS[] = {
+    "-c:a", "libopus", "-b:a", "128k", "-application", "audio", "-frame_duration", "20",
+    "-f", "segment", "-segment_time", "10", "-segment_format", "matroska",
+    // Small clusters, flushed, so a clip can read the segment still being written. flush_packets has to be
+    // given to the inner Matroska muxer too; on the segment muxer alone the open file stays empty.
+    "-segment_format_options", "cluster_time_limit=1000:flush_packets=1", "-flush_packets", "1",
+    "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list",
+};
 
-// How a stream's sound is stored: AAC-LC (ffmpeg's encoder) cut into 10 s ADTS files at its frames. The format
-// clips keep, so a save copies the frames as they are (save.cpp). Flushed after every frame, so a save can read
-// the file still being written.
-static void audio_encode_args(wchar_t *args, i32 cap, bool mono, const Path &dir)
+// `device`: a mic's endpoint id, the default one's too, so a save gives it that device's sound.
+static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const char *exe_path, const char *device, u32 pid,
+                        const Path &buffer_dir, const Path &ffmpeg, i64 start_us)
 {
-    static const char *const ENCODE[] = {
-        "-f", "segment", "-segment_time", "10", "-segment_format", "adts",
-        "-segment_format_options", "flush_packets=1", "-flush_packets", "1",
-        "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list",
-    };
-    cmd_arg8(args, cap, "-c:a");
-    cmd_arg8(args, cap, "aac");
-    cmd_arg8(args, cap, "-b:a");
-    cmd_arg8(args, cap, mono ? "96k" : "192k");
-    for (const char *a : ENCODE) cmd_arg8(args, cap, a);
-    cmd_arg(args, cap, path_join(dir, L"list.csv").s);
-    cmd_arg(args, cap, path_join(dir, L"a_%05d.aac").s);
-}
-
-static const char AUDIO_MONO[] = "pan=mono|c0=0.5*c0+0.5*c1";
-// The Mix is kept from clipping, as it is played.
-static const char AUDIO_MIX_LIMIT[] = "alimiter=limit=0.98:level=0:latency=1";
-
-// A stream's folder with its meta.json.
-static bool writer_folder(const Path &dir, const char *kind, const char *exe, const char *exe_path, const char *device,
-                          u32 pid, i64 start_us, bool mono, bool raw)
-{
+    *w = {};
+    w->log = w->peaks = INVALID_HANDLE_VALUE;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t safe[48];
+    audio_file_safe(exe, safe, COUNT(safe));
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%s\\audio\\%04d%02d%02d_%02d%02d%02d_%03d_%s_%u", buffer_dir.s, t.wYear, t.wMonth,
+             t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, safe, pid);
     int made = SHCreateDirectoryExW(0, dir.s, 0);
     if (made != ERROR_SUCCESS && made != ERROR_ALREADY_EXISTS) {
         log_line("%s: couldn't create the audio folder %ls (%d)", exe, dir.s, made);
         return false;
     }
+
     auto escape = [](const char *in, char *out, i32 cap) {
         i32 e = 0;
         for (const char *c = in; *c && e < cap - 8; c++) {
@@ -421,92 +345,38 @@ static bool writer_folder(const Path &dir, const char *kind, const char *exe, co
     escape(exe, escaped, sizeof escaped);
     escape(exe_path, escaped_path, sizeof escaped_path);
     escape(device, escaped_device, sizeof escaped_device);
-    char meta[1500];
+    char meta[1400];
     snprintf(meta, sizeof meta,
-             "{\"kind\":\"%s\",\"exe\":\"%s\",\"path\":\"%s\",\"device\":\"%s\",\"pid\":%u,\"start_us\":%lld,"
-             "\"channels\":%d%s}",
-             kind, escaped, escaped_path, escaped_device, pid, (long long)start_us, mono ? 1 : 2,
-             raw ? ",\"raw\":true" : "");
+             "{\"kind\":\"%s\",\"exe\":\"%s\",\"path\":\"%s\",\"device\":\"%s\",\"pid\":%u,\"start_us\":%lld}",
+             kind == AUDIO_MIC ? "mic" : "app", escaped, escaped_path, escaped_device, pid, (long long)start_us);
     if (!write_whole_file(path_join(dir, L"meta.json").s, meta)) {
         log_line("%s: couldn't write meta.json (%d)", exe, (int)GetLastError());
         return false;
     }
-    return true;
-}
-
-// `device`: a mic's endpoint id, the default one's too. `mix`: the Mix's own stream, fed by mix_tick.
-static bool writer_open(AudioWriter *w, AudioKind kind, bool mix, const AudioSpec &spec, const char *exe,
-                        const char *exe_path, const char *device, u32 pid, const Path &buffer_dir, const Path &ffmpeg,
-                        i64 start_us)
-{
-    *w = {};
-    w->log = w->peaks = INVALID_HANDLE_VALUE;
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    wchar_t safe[48];
-    audio_file_safe(exe, safe, COUNT(safe));
-    Path dir = {}, raw_dir = {};
-    swprintf(dir.s, MAX_PATH, L"%s\\audio\\%04d%02d%02d_%02d%02d%02d_%03d_%s_%u", buffer_dir.s, t.wYear, t.wMonth,
-             t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, safe, pid);
-    swprintf(raw_dir.s, MAX_PATH, L"%s_raw", dir.s);
-    const char *kind_name = mix ? "mix" : kind == AUDIO_MIC ? "mic" : "app";
-    if (!writer_folder(dir, kind_name, exe, exe_path, device, pid, start_us, spec.mono, false)) return false;
-    if (spec.raw && !writer_folder(raw_dir, kind_name, exe, exe_path, device, pid, start_us, spec.mono, true))
-        return false;
 
     static const char *input[] = {"-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"};
-    wchar_t args[8192] = {};
+    wchar_t args[4096] = {};
     for (const char *a : input) cmd_arg8(args, COUNT(args), a);
-    bool back = spec.chain[0] != 0; // the processed sound comes back for the Mix
-    if (back) {
-        char graph[2048];
-        const char *pan = spec.mono ? AUDIO_MONO : "anull";
-        if (spec.raw)
-            snprintf(graph, sizeof graph, "[0:a]asplit=2[s][r];[s]%s,asplit=2[p][back];[p]%s[e];[r]%s[q]", spec.chain,
-                     pan, pan);
-        else snprintf(graph, sizeof graph, "[0:a]%s,asplit=2[p][back];[p]%s[e]", spec.chain, pan);
-        cmd_arg8(args, COUNT(args), "-filter_complex");
-        cmd_arg8(args, COUNT(args), graph);
-        cmd_arg8(args, COUNT(args), "-map");
-        cmd_arg8(args, COUNT(args), "[e]");
-        audio_encode_args(args, COUNT(args), spec.mono, dir);
-        if (spec.raw) {
-            cmd_arg8(args, COUNT(args), "-map");
-            cmd_arg8(args, COUNT(args), "[q]");
-            audio_encode_args(args, COUNT(args), spec.mono, raw_dir);
-        }
-        static const char *const out[] = {"-map", "[back]", "-f", "f32le", "-flush_packets", "1", "pipe:1"};
-        for (const char *a : out) cmd_arg8(args, COUNT(args), a);
-    } else {
-        if (mix || spec.mono) {
-            cmd_arg8(args, COUNT(args), "-af");
-            cmd_arg8(args, COUNT(args), mix ? AUDIO_MIX_LIMIT : AUDIO_MONO);
-        }
-        audio_encode_args(args, COUNT(args), spec.mono, dir);
-    }
+    for (const char *a : AUDIO_ENCODE_ARGS) cmd_arg8(args, COUNT(args), a);
+    cmd_arg(args, COUNT(args), path_join(dir, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(dir, L"a_%05d.mka").s);
 
     w->log = CreateFileW(path_join(dir, L"ffmpeg.log").s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS,
                          FILE_ATTRIBUTE_NORMAL, 0);
-    if (!proc_start(ffmpeg.s, args, PROC_STDIN | PROC_STDERR | (back ? PROC_STDOUT : 0), &w->proc)) {
+    if (!proc_start(ffmpeg.s, args, PROC_STDIN | PROC_STDERR, &w->proc)) {
         if (w->log != INVALID_HANDLE_VALUE) CloseHandle(w->log);
         *w = {};
         w->log = w->peaks = INVALID_HANDLE_VALUE;
         return false;
     }
-    // The timeline draws the streams it shows from it. Shared for writing too: Delete footage zeroes stretches of
-    // it (erase.cpp)
-    if (!mix)
-        w->peaks = CreateFileW(path_join(dir, L"peaks.bin").s, GENERIC_WRITE,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, CREATE_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, 0);
+    // Shared for writing too: Delete footage zeroes stretches of it (erase.cpp)
+    w->peaks = CreateFileW(path_join(dir, L"peaks.bin").s, GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     w->open = true;
     w->start_us = start_us;
-    w->at = audio_frame_at(start_us);
-    w->to_mix = !mix && !back;
-    if (back) w->reader = thread_start(writer_reader_thread, w);
     char name[MAX_PATH * 3];
     wide_to_utf8(wcsrchr(dir.s, L'\\') + 1, name, sizeof name);
-    log_line("audio stream %s started%s", name, spec.raw ? ", with a raw one" : "");
+    log_line("audio stream %s started", name);
     return true;
 }
 
@@ -526,10 +396,6 @@ static void writer_finish(AudioWriter *w, const char *exe)
         proc_kill(&w->proc);
     } else if (code != 0) {
         log_line("%s: the audio encoder exited with %d (see its ffmpeg.log)", exe, code);
-    }
-    if (w->reader) { // its pipe ends with ffmpeg
-        WaitForSingleObject(w->reader, INFINITE);
-        CloseHandle(w->reader);
     }
     proc_close(&w->proc);
     if (w->log != INVALID_HANDLE_VALUE) CloseHandle(w->log);
@@ -721,7 +587,6 @@ struct AudioWorker {
     Str64     exe;
     char      path[MAX_PATH]; // its exe's full path (UTF-8): folder rules decide by it
     u32       pid; // the process tree's root (0 for an input)
-    AudioSpec spec;
     Path      buffer_dir;
     Path      ffmpeg;
     // Shared between the watcher and the worker.
@@ -735,7 +600,7 @@ struct AudioWorker {
     u32 last_fail;
 };
 
-enum CaptureEnd { CAPTURE_STOP, CAPTURE_ERROR };
+enum CaptureEnd { CAPTURE_STOP, CAPTURE_RESTART, CAPTURE_ERROR };
 
 // Whether a capture failure is new: not the one logged last time (0 once a capture started).
 static bool audio_fail_new(u32 *last, u32 hr)
@@ -747,8 +612,8 @@ static bool audio_fail_new(u32 *last, u32 hr)
 
 #define AUDIO_PACKET_CAP (AUDIO_RATE * AUDIO_FRAME_BYTES) // one second, far more than one packet ever holds
 
-// Captures until told to stop or the source fails. Each call is one stream folder, opened on the first packet so
-// start_us is the first sample's time.
+// Captures until told to stop, the source fails, or (mic) the default device changes. Each call is one stream
+// folder, opened on the first packet so start_us is the first sample's time.
 static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
 {
     IMMDeviceEnumerator *en = 0;
@@ -761,6 +626,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
     CaptureEnd end = CAPTURE_ERROR;
     const char *what = "";
     HRESULT hr = S_OK;
+    u64 mic_checked = GetTickCount64();
     bool warned_big = false;
     WAVEFORMATEX fmt = {};
     DWORD flags = 0;
@@ -769,9 +635,9 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
         what = "opening the mic";
         en = device_enumerator();
         if (!en) { hr = E_FAIL; goto done; }
-        if (w->path[0] || w->spec.device[0]) { // another input, or the default one as the watcher found it
+        if (w->path[0]) { // another input, by its endpoint id
             wchar_t want[256];
-            utf8_to_wide(w->path[0] ? w->path : w->spec.device, want, COUNT(want));
+            utf8_to_wide(w->path, want, COUNT(want));
             hr = en->GetDevice(want, &dev);
         } else {
             hr = en->GetDefaultAudioEndpoint(eCapture, eConsole, &dev);
@@ -818,6 +684,16 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
     if (w->last_fail) log_line("%s: audio capture works again", w->exe.s);
     w->last_fail = 0;
     while (!w->stop) {
+        if (w->kind == AUDIO_MIC && !w->path[0] && GetTickCount64() - mic_checked >= 3000) {
+            mic_checked = GetTickCount64();
+            wchar_t now[256];
+            default_mic_id(now, COUNT(now));
+            if (now[0] && wcscmp(now, mic_id)) {
+                log_line("the default mic changed; switching");
+                end = CAPTURE_RESTART;
+                goto done;
+            }
+        }
         bool got_event = WaitForSingleObject(ready, 200) == WAIT_OBJECT_0;
         bool any = false;
         for (;;) {
@@ -849,8 +725,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
                 hr = E_FAIL;
                 char device[128];
                 wide_to_utf8(mic_id, device, sizeof device);
-                if (!writer_open(&writer, w->kind, false, w->spec, w->exe.s, w->path, device, w->pid, w->buffer_dir,
-                                 w->ffmpeg, t_us))
+                if (!writer_open(&writer, w->kind, w->exe.s, w->path, device, w->pid, w->buffer_dir, w->ffmpeg, t_us))
                     goto done;
                 what = "capturing";
                 hr = S_OK;
@@ -894,6 +769,7 @@ static DWORD WINAPI audio_worker_thread(void *arg)
     while (!w->stop) {
         CaptureEnd end = audio_capture(w, packet);
         if (end == CAPTURE_STOP) break;
+        if (end == CAPTURE_RESTART) continue;
         // An app's stream just ends; the watcher starts a new one if the app plays again. The mic retries every
         // 5 s (a headset unplugged with no other mic, say).
         if (w->kind == AUDIO_APP) break;
@@ -948,10 +824,6 @@ struct AudioWatch {
     char          window_path[MAX_PATH];
     struct { Str64 exe; u32 pid; } runs[8]; // the process each game was last played in
     i32           run_next;
-    AudioWriter   mix;           // the Mix's stream (mix_tick)
-    i64           mix_used_us;   // when a stream last ran
-    i64           mix_failed_us; // when the Mix's ffmpeg last failed to start
-    i64           mix_logged_us; // when late frames were last logged
 };
 
 static AudioWatch g_aw;
@@ -1081,31 +953,7 @@ static i32 audio_playing_pids(u32 *out, i32 cap)
     return n;
 }
 
-// What a stream keeps (AudioSpec). `path`: an input's endpoint id, "" for the default one, which is `default_id`.
-static AudioSpec audio_spec_for(const Config &cfg, AudioKind kind, const char *exe, const char *path,
-                                const char *default_id)
-{
-    AudioSpec s = {};
-    if (kind == AUDIO_APP) {
-        s.mono = cfg.voice_mono && audio_category_at(cfg, exe, path) == CAT_COMMUNICATION;
-        return s;
-    }
-    if (path[0]) {
-        const InputDevice *d = config_input(cfg.inputs, cfg.input_count, path);
-        s.mono = !d || !d->stereo;
-    } else {
-        s.mono = cfg.voice_mono;
-        str_set(s.device, default_id);
-    }
-    MicSound sound = mic_sound_get(cfg.mic_sounds, cfg.mic_sound_count, path[0] ? path : default_id);
-    if (!mic_sound_plain(sound)) {
-        mic_chain(sound, s.chain, sizeof s.chain);
-        s.raw = cfg.mic_raw;
-    }
-    return s;
-}
-
-static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *path, u32 pid, const AudioSpec &spec)
+static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *path, u32 pid)
 {
     if (!g_aw.ffmpeg.s[0]) {
         if (!g_aw.ffmpeg_missing_logged) log_line("audio: ffmpeg wasn't found, so audio isn't recorded");
@@ -1126,7 +974,6 @@ static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *pa
     str_set(w->exe.s, exe);
     str_set(w->path, path);
     w->pid = pid;
-    w->spec = spec;
     w->buffer_dir = g_aw.config.buffer_dir;
     w->ffmpeg = g_aw.ffmpeg;
     w->last_playing_us = now_us();
@@ -1188,18 +1035,12 @@ static void audio_tick_streams()
     for (i32 i = 0; i < COUNT(g_aw.workers); i++)
         if (g_aw.workers[i].used && g_aw.workers[i].kind == AUDIO_MIC && !g_aw.workers[i].path[0]) mic = &g_aw.workers[i];
     bool mic_on = mic_for(cfg, g_aw.game.s); // a game can have the Mic on or off over it
-    wchar_t default_w[256] = {};
-    if (mic_on) default_mic_id(default_w, COUNT(default_w));
-    char default_mic[128];
-    wide_to_utf8(default_w, default_mic, sizeof default_mic);
-    AudioSpec mic_spec = audio_spec_for(cfg, AUDIO_MIC, "mic", "", default_mic);
-    if (mic && (!mic_on || mic->finished || !audio_spec_same(mic->spec, mic_spec))) {
-        if (mic_on && !mic->finished) log_line("the mic's device or sound changed; starting it again");
+    if (mic && (!mic_on || mic->finished)) {
         worker_stop_begin(mic);
         worker_join(mic);
         mic = 0;
     }
-    if (mic_on && !mic) worker_start(AUDIO_MIC, "mic", "", 0, mic_spec);
+    if (mic_on && !mic) worker_start(AUDIO_MIC, "mic", "", 0);
 
     // Other inputs turned on, while plugged in. One that is Windows' default is already on the Mic track, so it
     // waits until it no longer is.
@@ -1215,10 +1056,7 @@ static void audio_tick_streams()
     };
     for (i32 i = 0; i < COUNT(g_aw.workers); i++) {
         AudioWorker *w = &g_aw.workers[i];
-        if (!w->used || w->kind != AUDIO_MIC || !w->path[0]) continue;
-        if (wanted(w->path) && !w->finished &&
-            audio_spec_same(w->spec, audio_spec_for(cfg, AUDIO_MIC, w->exe.s, w->path, default_mic)))
-            continue;
+        if (!w->used || w->kind != AUDIO_MIC || !w->path[0] || (wanted(w->path) && !w->finished)) continue;
         log_line("input %s closed", w->exe.s);
         worker_stop_begin(w);
         worker_join(w);
@@ -1229,7 +1067,7 @@ static void audio_tick_streams()
         bool running = false;
         for (i32 k = 0; k < COUNT(g_aw.workers) && !running; k++)
             running = g_aw.workers[k].used && g_aw.workers[k].kind == AUDIO_MIC && !_stricmp(g_aw.workers[k].path, d->id);
-        if (!running) worker_start(AUDIO_MIC, d->name, d->id, 0, audio_spec_for(cfg, AUDIO_MIC, d->name, d->id, default_mic));
+        if (!running) worker_start(AUDIO_MIC, d->name, d->id, 0);
     }
 
     // Close streams whose app exited, is now ignored, failed, or has been quiet too long.
@@ -1240,8 +1078,7 @@ static void audio_tick_streams()
         const AudioProc *p = procs_find(g_aw.procs, w->pid);
         bool alive = p && !strcmp(p->exe.s, w->exe.s);
         bool keep = alive && audio_category_at(cfg, w->exe.s, w->path) != CAT_IGNORED && !w->finished &&
-                    now - w->last_playing_us < AUDIO_LINGER_US &&
-                    audio_spec_same(w->spec, audio_spec_for(cfg, AUDIO_APP, w->exe.s, w->path, ""));
+                    now - w->last_playing_us < AUDIO_LINGER_US;
         if (!keep) {
             log_line("%s audio stream closed", w->exe.s);
             worker_stop_begin(w);
@@ -1279,8 +1116,7 @@ static void audio_tick_streams()
                 continue;
             }
             log_line("recording %s audio (pid %u)", p->exe.s, root);
-            running = worker_start(AUDIO_APP, p->exe.s, seen->path, root,
-                                   audio_spec_for(cfg, AUDIO_APP, p->exe.s, seen->path, ""));
+            running = worker_start(AUDIO_APP, p->exe.s, seen->path, root);
             if (!running) continue;
         }
         running->last_playing_us = now;
@@ -1493,76 +1329,6 @@ static void audio_tick_activity()
 // The buffer folder moving (bufmove.cpp): the hold's number once every writer has stopped for it
 static volatile LONG g_aw_held;
 
-// Moves the Mix's ring up to frame `to` into its stream.
-static bool mix_emit(i64 to)
-{
-    static f32 chunk[8192 * 2];
-    while (g_mix.emit < to) {
-        i64 at = g_mix.emit, n = to - at;
-        if (n > 8192) n = 8192;
-        if (n > MIX_RING - at % MIX_RING) n = MIX_RING - at % MIX_RING;
-        AcquireSRWLockExclusive(&g_mix.lock);
-        f32 *src = g_mix.ring + (at % MIX_RING) * 2;
-        memcpy(chunk, src, n * AUDIO_FRAME_BYTES);
-        memset(src, 0, n * AUDIO_FRAME_BYTES);
-        g_mix.emit = at + n;
-        ReleaseSRWLockExclusive(&g_mix.lock);
-        if (!writer_write(&g_aw.mix, (const u8 *)chunk, (u32)(n * AUDIO_FRAME_BYTES))) return false;
-    }
-    return true;
-}
-
-static void mix_close()
-{
-    if (!g_aw.mix.open) return;
-    mix_emit(audio_frame_at(now_us())); // the streams have stopped: all they gave is in
-    AcquireSRWLockExclusive(&g_mix.lock);
-    g_mix.emit = 0;
-    ReleaseSRWLockExclusive(&g_mix.lock);
-    writer_finish(&g_aw.mix, "the Mix");
-}
-
-// The Mix's stream runs while anything is recorded, and a minute after (so streams coming and going don't start a
-// new one each time). After a stall of more than a minute (the PC slept) it starts afresh.
-static void mix_tick(bool recording)
-{
-    i64 now = now_us();
-    bool any = false;
-    for (i32 i = 0; i < COUNT(g_aw.workers); i++) any |= g_aw.workers[i].used;
-    if (any) g_aw.mix_used_us = now;
-    i64 target = audio_frame_at(now) - MIX_DELAY;
-    bool want = recording && g_aw.ffmpeg.s[0] && now - g_aw.mix_used_us < 60000000;
-    if (g_aw.mix.open && (!want || target - g_mix.emit > AUDIO_RATE * 60)) mix_close();
-    if (want && !g_aw.mix.open && now - g_aw.mix_failed_us > 30000000) {
-        if (!g_mix.ring) g_mix.ring = (f32 *)VirtualAlloc(0, MIX_RING * AUDIO_FRAME_BYTES, MEM_COMMIT | MEM_RESERVE,
-                                                         PAGE_READWRITE);
-        AudioSpec spec = {};
-        if (!g_mix.ring || !writer_open(&g_aw.mix, AUDIO_APP, true, spec, "mix", "", "", 0, g_aw.config.buffer_dir,
-                                        g_aw.ffmpeg, audio_frame_us(target))) {
-            g_aw.mix_failed_us = now;
-            return;
-        }
-        AcquireSRWLockExclusive(&g_mix.lock);
-        memset(g_mix.ring, 0, MIX_RING * AUDIO_FRAME_BYTES);
-        g_mix.emit = g_aw.mix.at;
-        g_mix.late = 0;
-        ReleaseSRWLockExclusive(&g_mix.lock);
-    }
-    if (!g_aw.mix.open) return;
-    if (!mix_emit(target)) {
-        log_line("the Mix's encoder stopped");
-        mix_close();
-        g_aw.mix_failed_us = now;
-        return;
-    }
-    writer_drain_log(&g_aw.mix);
-    if (g_mix.late && now - g_aw.mix_logged_us > 60000000) {
-        log_line("the Mix: %lld ms of sound came too late for it", (long long)(g_mix.late * 1000 / AUDIO_RATE));
-        g_mix.late = 0;
-        g_aw.mix_logged_us = now;
-    }
-}
-
 static DWORD WINAPI audio_watch_thread(void *)
 {
     CoInitializeEx(0, COINIT_MULTITHREADED);
@@ -1585,16 +1351,14 @@ static DWORD WINAPI audio_watch_thread(void *)
         if (tick % 2 == 0 && !hold) audio_tick_activity();
         bool paused = !keep_on() || hold; // recording off: no app audio, no mic
         if (paused && !was_paused) workers_stop_all();
-        // None after quitting, nor in a test copy without test_audio
-        bool recording = !paused && capture_allowed(g_aw.config) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT;
-        if (recording) audio_tick_streams();
-        mix_tick(recording);
         if (hold) InterlockedExchange(&g_aw_held, hold);
+        // None after quitting, nor in a test copy without test_audio
+        if (!paused && capture_allowed(g_aw.config) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
+            audio_tick_streams();
         was_paused = paused;
         if (WaitForSingleObject(g_aw.stop_event, hold ? 100 : 1000) != WAIT_TIMEOUT) break;
     }
     workers_stop_all();
-    mix_close();
     CoUninitialize();
     return 0;
 }

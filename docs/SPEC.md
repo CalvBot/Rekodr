@@ -215,12 +215,8 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   QSV, CPU. The first that works is used, unless one is forced in settings. The ffmpeg argument sets per vendor
   are in `app/recorder.cpp`.
 - **Audio:** WASAPI process loopback per app (including its child processes), plus the mic. Each stream is encoded
-  once, to AAC in ADTS 10 s segments in `buffer\audio\<stream>\`, timed to the wall clock from WASAPI packet
-  timestamps. Mics are encoded with their sound applied (and as they came in, when the raw track is on). The Mix is
-  one more stream: every other one summed as it is recorded, a second behind, through a limiter.
-  - A save copies each stream's AAC frames onto its track without decoding them, each stretch to the nearest frame.
-    Every track starts with one frame of lead that the MP4's edit list skips; Media Foundation players play it, so
-    there all tracks are the same 21 ms late.
+  to Opus in 10 s segments in `buffer\audio\<stream>\`, timed to the wall clock from WASAPI packet timestamps.
+  - A save decodes a stream's segments as one, skipping nothing at the joins, and places its sound by sample count.
   - A stream starts when an app plays sound and ends 30 s after it goes quiet or exits.
   - Excluded apps and Rekodr's own playback are never recorded.
 - **Which game:** every 2 s, the game being played is the game whose window is in front. Failing that, it's the last
@@ -278,7 +274,7 @@ struct App {
 - **Main:** the message loop (tray, hotkeys, commands from a second launch, worker events), plus the window, which
   is drawn only while shown.
 - **Recorder:** starts and restarts the capture ffmpeg, and watches `list.csv`.
-- **Audio:** one per stream, feeding its AAC ffmpeg and the Mix; the watcher feeds the Mix's own ffmpeg.
+- **Audio:** one per stream, feeding its Opus ffmpeg.
 - **Jobs:** one per running save or encode, reading ffmpeg's progress.
 - **Watcher:** every 2 s, the game being played and the apps playing sound.
 

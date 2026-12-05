@@ -363,50 +363,6 @@ static bool test_known(const char *name, char *out, i32 cap)
     return g != 0;
 }
 
-// Opus sound (a_<num>.mka) in a stream's folder ages out a segment at a time like the rest; the folder stays while
-// any is left.
-static void test_prune_mka()
-{
-    wchar_t temp[MAX_PATH];
-    GetTempPathW(MAX_PATH, temp);
-    Path root = {};
-    swprintf(root.s, MAX_PATH, L"%srekodr-test-prune-%u", temp, GetCurrentProcessId());
-    Path stream = path_join(path_join(root, L"audio"), L"s1_mic_0");
-    SHCreateDirectoryExW(0, stream.s, 0);
-    auto put = [](const Path &p, const char *text) {
-        FILE *f = _wfopen(p.s, L"wb");
-        if (f) { fputs(text, f); fclose(f); }
-    };
-    // Started 2 h ago: its first segment is past the 1 h buffer, its second (at 5000 s) isn't
-    char text[128];
-    snprintf(text, sizeof text, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", now_us() - 7200 * 1000000LL);
-    put(path_join(stream, L"meta.json"), text);
-    put(path_join(stream, L"list.csv"), "a_00000.mka,0.000000,10.000000\na_00500.mka,5000.000000,5010.000000\n");
-    put(path_join(stream, L"a_00000.mka"), "x");
-    put(path_join(stream, L"a_00500.mka"), "x");
-    put(path_join(stream, L"a_00001.txt"), "x"); // not ours
-    RecSettings saved = g_rec.settings;
-    g_rec.settings = {};
-    g_rec.settings.buffer_dir = root;
-    g_rec.settings.buffer_hours = 1;
-    prune_pass();
-    g_rec.settings = saved;
-    T(!file_exists(path_join(stream, L"a_00000.mka").s) && file_exists(path_join(stream, L"a_00500.mka").s));
-    T(file_exists(path_join(stream, L"meta.json").s) && file_exists(path_join(stream, L"list.csv").s));
-    T(file_exists(path_join(stream, L"a_00001.txt").s));
-    bool mka = false;
-    T(media_num("a_00007.mka", false, &mka) == 7 && mka && media_num("a_00007.aac", false, &mka) == 7 && !mka);
-    T(media_num("v_00007.mka", true) == -1 && media_num("a_00007.mkv", false) == -1);
-    SHFILEOPSTRUCTW op = {};
-    static wchar_t from[MAX_PATH + 2];
-    memset(from, 0, sizeof from);
-    wcscpy(from, root.s);
-    op.wFunc = FO_DELETE;
-    op.pFrom = from;
-    op.fFlags = FOF_NO_UI;
-    T(SHFileOperationW(&op) == 0);
-}
-
 // A buffer with more stream folders and segments than any fixed size: the index holds all of them, the newest too,
 // and a read since the last one keeps them. Pruned segments and a stream folder that's gone leave a read since the
 // last one partial.
@@ -435,11 +391,10 @@ static void test_buffer_many()
         list[0] = 0;
         for (i32 k = 0; k < segs; k++) {
             wchar_t seg[32];
-            swprintf(seg, 32, L"a_%05d.aac", k);
+            swprintf(seg, 32, L"a_%05d.mka", k);
             put(path_join(dir, seg), "x");
-            char line[64]; // 469 frames a segment
-            snprintf(line, sizeof line, "a_%05d.aac,%.6f,%.6f\n", k, k * 469 * 1024 / 48000.0,
-                     (k + 1) * 469 * 1024 / 48000.0);
+            char line[64];
+            snprintf(line, sizeof line, "a_%05d.mka,%d,%d\n", k, k * 10, k * 10 + 10);
             strcat(list, line);
         }
         put(path_join(dir, L"list.csv"), list);
@@ -455,8 +410,7 @@ static void test_buffer_many()
     T(buffer_read(root, b, 0, &full) && full);
     T(b->stream_count == streams && b->audio_seg_count == streams * segs);
     T(!strcmp(b->streams[streams - 1].dir, "20261099_mic_0") && b->streams[streams - 1].seg_count == segs);
-    T(b->audio_segs[b->streams[streams - 1].first_seg + segs - 1].end_us ==
-      1000000000ll * streams + ((i64)segs * 469 * 1024 - 1024) * 1000000 / 48000);
+    T(b->audio_segs[b->streams[streams - 1].first_seg + segs - 1].end_us == 1000000000ll * streams + 700000000ll);
     T(buffer_read(root, again, b, &full) && !full); // nothing changed: taken from the last read
     T(again->stream_count == streams && again->audio_seg_count == streams * segs && again->seg_count == 3);
     BufferIdx *copy = (BufferIdx *)calloc(1, sizeof(BufferIdx));
@@ -465,8 +419,8 @@ static void test_buffer_many()
       !strcmp(copy->streams[streams - 1].dir, "20261099_mic_0"));
     // The pruner takes the oldest video segment, stream 0's first two and all of stream 1
     DeleteFileW(path_join(run, L"v_00000.mkv").s);
-    DeleteFileW(path_join(path_join(audio, L"20260000_mic_0"), L"a_00000.aac").s);
-    DeleteFileW(path_join(path_join(audio, L"20260000_mic_0"), L"a_00001.aac").s);
+    DeleteFileW(path_join(path_join(audio, L"20260000_mic_0"), L"a_00000.mka").s);
+    DeleteFileW(path_join(path_join(audio, L"20260000_mic_0"), L"a_00001.mka").s);
     {
         SHFILEOPSTRUCTW op = {};
         static wchar_t from[MAX_PATH + 2];
@@ -481,7 +435,7 @@ static void test_buffer_many()
     T(buffer_read(root, pruned, again, &full) && !full);
     T(pruned->seg_count == 2 && !strcmp(pruned->segs[0].name, "v_00001.mkv") && pruned->oldest_us == 5002000000ll);
     T(pruned->stream_count == streams - 1 && pruned->audio_seg_count == (streams - 1) * segs - 2);
-    T(pruned->streams[0].seg_count == segs - 2 && !strcmp(pruned->audio_segs[0].name, "a_00002.aac"));
+    T(pruned->streams[0].seg_count == segs - 2 && !strcmp(pruned->audio_segs[0].name, "a_00002.mka"));
     T(!strcmp(pruned->streams[1].dir, "20260002_mic_0") && pruned->streams[1].first_seg == segs - 2);
     // The shared cache: a second read takes what changed since the first, and a forget makes the next one whole
     T(buffer_read_cached(root, b, &full) && full);
@@ -594,16 +548,19 @@ static void test_erase()
         FILE *f = _wfopen(p.s, L"wb");
         if (f) { fputs(text, f); fclose(f); }
     };
-    // 30 s of a tone, as the recorder writes it: 10 s AAC segments
+    // 30 s of a tone, as the recorder writes it: 10 s Opus segments whose timestamps carry on from the start
     const i64 t0 = 1700000000000000ll;
     char text[256];
     snprintf(text, sizeof text, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", t0);
     put(path_join(stream, L"meta.json"), text);
     wchar_t args[2048] = {};
     static const char *const gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
-                                      "sine=frequency=440:duration=30:sample_rate=48000", "-ac", "2"};
+                                      "sine=frequency=440:duration=30:sample_rate=48000", "-ac", "2", "-c:a", "libopus",
+                                      "-b:a", "128k", "-f", "segment", "-segment_time", "10", "-segment_format",
+                                      "matroska", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
     arg_list(args, COUNT(args), gen, COUNT(gen));
-    audio_encode_args(args, COUNT(args), false, stream);
+    cmd_arg(args, COUNT(args), path_join(stream, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(stream, L"a_%05d.mka").s);
     T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
     u8 peaks[300];
     memset(peaks, 200, sizeof peaks);
@@ -632,6 +589,7 @@ static void test_erase()
     j.from_us = t0 + 13000000;
     j.to_us = t0 + 15500000;
     j.buffer_dir = root;
+    j.ffmpeg = ffmpeg;
     j.posters = posters;
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     EraseDone *done = (EraseDone *)malloc(ERASE_DONE_MAX * sizeof(EraseDone));
@@ -640,26 +598,26 @@ static void test_erase()
     u64 before0 = 0, before1 = 0;
     {
         WIN32_FILE_ATTRIBUTE_DATA a = {};
-        if (GetFileAttributesExW(path_join(stream, L"a_00000.aac").s, GetFileExInfoStandard, &a)) before0 = a.nFileSizeLow;
-        if (GetFileAttributesExW(path_join(stream, L"a_00001.aac").s, GetFileExInfoStandard, &a)) before1 = a.nFileSizeLow;
+        if (GetFileAttributesExW(path_join(stream, L"a_00000.mka").s, GetFileExInfoStandard, &a)) before0 = a.nFileSizeLow;
+        if (GetFileAttributesExW(path_join(stream, L"a_00001.mka").s, GetFileExInfoStandard, &a)) before1 = a.nFileSizeLow;
     }
     T(erase_pass(j, b, done, &done_n, &videos, &open));
-    T(!open && videos == 2 && done_n == 1 && !strcmp(done[0].name, "a_00001.aac"));
+    T(!open && videos == 2 && done_n == 1 && !strcmp(done[0].name, "a_00001.mka"));
     T(!file_exists(path_join(run, L"v_00006.mkv").s) && !file_exists(path_join(run, L"v_00007.mkv").s));
     T(file_exists(path_join(run, L"v_00005.mkv").s) && file_exists(path_join(run, L"v_00008.mkv").s));
     T(!file_exists(path_join(posters, pname).s));
     T(buffer_read(root, b) && b->seg_count == 13 && b->audio_seg_count >= 3);
     {
         WIN32_FILE_ATTRIBUTE_DATA a = {};
-        T(GetFileAttributesExW(path_join(stream, L"a_00000.aac").s, GetFileExInfoStandard, &a) && a.nFileSizeLow == before0);
-        T(GetFileAttributesExW(path_join(stream, L"a_00001.aac").s, GetFileExInfoStandard, &a) && a.nFileSizeLow < before1);
+        T(GetFileAttributesExW(path_join(stream, L"a_00000.mka").s, GetFileExInfoStandard, &a) && a.nFileSizeLow == before0);
+        T(GetFileAttributesExW(path_join(stream, L"a_00001.mka").s, GetFileExInfoStandard, &a) && a.nFileSizeLow != before1);
     }
-    // The loudest sound in the stretch, and either side of it (the segment's file starts at 10 s)
+    // The loudest sound in the stretch, and either side of it
     auto loudest = [&](f64 a, f64 z) {
         wchar_t c[2048] = {};
-        static const char *const head[] = {"-hide_banner", "-nostdin", "-i"};
+        static const char *const head[] = {"-hide_banner", "-nostdin", "-copyts", "-i"};
         arg_list(c, COUNT(c), head, COUNT(head));
-        cmd_arg(c, COUNT(c), path_join(stream, L"a_00001.aac").s);
+        cmd_arg(c, COUNT(c), path_join(stream, L"a_00001.mka").s);
         arg_pair(c, COUNT(c), "-af", "atrim=start=%.3f:end=%.3f,volumedetect", a, z);
         cmd_arg8(c, COUNT(c), "-f");
         cmd_arg8(c, COUNT(c), "null");
@@ -669,9 +627,9 @@ static void test_erase()
         const char *m = strstr(out, "max_volume:");
         return m ? atof(m + 11) : 0.0;
     };
-    T(loudest(3.1, 5.4) < -80);
-    T(loudest(1.0, 2.8) > -40);
-    T(loudest(5.7, 9.0) > -40);
+    T(loudest(13.1, 15.4) < -80);
+    T(loudest(11.0, 12.8) > -40);
+    T(loudest(15.7, 19.0) > -40);
     FILE *rf = _wfopen(path_join(stream, L"peaks.bin").s, L"rb");
     if (rf) { fread(peaks, 1, sizeof peaks, rf); fclose(rf); }
     T(peaks[129] == 200 && peaks[130] == 0 && peaks[154] == 0 && peaks[155] == 200);
@@ -690,8 +648,8 @@ static void test_erase()
     T(SHFileOperationW(&op) == 0);
 }
 
-// A save over the recorder's 10 s AAC segments: the Mix's frames are copied, and the sound runs on across each join,
-// sample for sample, and stays where it was recorded to the end of the clip.
+// A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
+// where it was recorded to the end of the clip.
 static void test_save_seams()
 {
     Path ffmpeg = {};
@@ -703,7 +661,7 @@ static void test_save_seams()
     GetTempPathW(MAX_PATH, temp);
     Path root = {};
     swprintf(root.s, MAX_PATH, L"%srekodr-test-seams-%u", temp, GetCurrentProcessId());
-    Path run = path_join(path_join(root, L"video"), L"run1"), stream = path_join(path_join(root, L"audio"), L"s1_mix_0");
+    Path run = path_join(path_join(root, L"video"), L"run1"), stream = path_join(path_join(root, L"audio"), L"s1_game_0");
     SHCreateDirectoryExW(0, run.s, 0);
     SHCreateDirectoryExW(0, stream.s, 0);
     auto put = [](const Path &p, const char *text) {
@@ -712,7 +670,7 @@ static void test_save_seams()
     };
     const i64 t0 = 1700000000000000ll;
     char text[256];
-    snprintf(text, sizeof text, "{\"kind\":\"mix\",\"exe\":\"mix\",\"start_us\":%lld}", t0);
+    snprintf(text, sizeof text, "{\"kind\":\"app\",\"exe\":\"game.exe\",\"start_us\":%lld}", t0);
     put(path_join(stream, L"meta.json"), text);
     snprintf(text, sizeof text, "%lld", t0);
     put(path_join(run, L"anchor.txt"), text);
@@ -721,7 +679,9 @@ static void test_save_seams()
     wchar_t args[4096] = {};
     static const char *const gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", noise, "-ac", "2"};
     arg_list(args, COUNT(args), gen, COUNT(gen));
-    audio_encode_args(args, COUNT(args), false, stream);
+    arg_list(args, COUNT(args), AUDIO_ENCODE_ARGS, COUNT(AUDIO_ENCODE_ARGS));
+    cmd_arg(args, COUNT(args), path_join(stream, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(stream, L"a_%05d.mka").s);
     T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
     args[0] = 0;
     static const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
@@ -794,11 +754,10 @@ static void test_save_seams()
         f32 *got = decode(out, false, &n);
         i64 len = (clip_end - clip_start) * 48000 / 1000000;
         T(got && n >= len - 2048 && n <= len + 2048);
-        // Every 0.5 s, across the joins too: the sound found where it was recorded, within half a frame, and off by
-        // the same everywhere
+        // Every 0.5 s, across the joins too: the sound found where it was recorded, to the sample
         i64 lead = clip_start * 48000 / 1000000;
-        i32 off_lags = 0, weak = 0, first_lag = INT32_MIN;
-        const i32 W = 2400, R = 600;
+        i32 off_lags = 0, weak = 0;
+        const i32 W = 2400, R = 480;
         for (i32 at = R; got && at + W + R < n && lead + at + W + R < src_n; at += 24000) {
             f64 best = -1;
             i32 lag = 0;
@@ -809,8 +768,7 @@ static void test_save_seams()
                 f64 r = xy / sqrt(xx * yy + 1e-12);
                 if (r > best) best = r, lag = d;
             }
-            if (first_lag == INT32_MIN) first_lag = lag;
-            if (lag < -512 || lag > 512 || lag < first_lag - 1 || lag > first_lag + 1) off_lags++;
+            if (lag < -1 || lag > 1) off_lags++;
             if (best < 0.6) weak++;
         }
         T(off_lags == 0 && weak == 0);
@@ -849,8 +807,8 @@ static void test_save_overlap()
     const i64 t0 = 1700000000000000ll;
     char text[256];
     wchar_t args[4096];
-    // The Mix and a game's sound, 50 s each, encoded and cut as the recorder does it
-    const char *const kinds[] = {"mix", "app"}, *const exes[] = {"mix", "game.exe"};
+    // The mic and a game's sound, 50 s each, encoded and cut as the recorder does it
+    const char *const kinds[] = {"mic", "app"}, *const exes[] = {"mic", "game.exe"};
     for (i32 s = 0; s < 2; s++) {
         wchar_t name[32];
         swprintf(name, COUNT(name), L"s%d_%hs_0", s + 1, kinds[s]);
@@ -863,7 +821,9 @@ static void test_save_overlap()
                                    s ? "sine=f=330:r=48000:d=50" : "anoisesrc=d=50:c=pink:r=48000:a=0.3:seed=7",
                                    "-ac", "2"};
         arg_list(args, COUNT(args), gen, COUNT(gen));
-        audio_encode_args(args, COUNT(args), false, stream);
+        arg_list(args, COUNT(args), AUDIO_ENCODE_ARGS, COUNT(AUDIO_ENCODE_ARGS));
+        cmd_arg(args, COUNT(args), path_join(stream, L"list.csv").s);
+        cmd_arg(args, COUNT(args), path_join(stream, L"a_%05d.mka").s);
         T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
     }
     // Run 1 records 0-20 s; run 2 starts at 19 s and records 16 s; run 3 records 40-48 s
@@ -907,9 +867,10 @@ static void test_save_overlap()
     auto just_past = [](i64 us, i64 want) { return us >= want && us < want + 100000; };
     T(w->pieces[0].start_us == t0 && just_past(w->pieces[0].end_us, t0 + 35000000));
     T(w->pieces[1].start_us == t0 + 40000000 && just_past(w->pieces[1].end_us, t0 + 48000000));
-    T(w->track_count == 3 && w->stream_track[0] == 0 && w->stream_track[1] == 2);
+    // The mic's two parts are mixed into its track, and timed afresh for the Mix
+    T(strstr(w->graph, "[p0_0][p0_1]amix=inputs=2:normalize=0:dropout_transition=0,asetpts=N/SR/TB,apad") != 0);
 
-    // The file's sound (the Mix) is the whole of both pieces, and there is sound to its end
+    // The file's sound is the whole of both pieces, and there is sound to its end
     Path raw = path_join(root, L"raw.f32");
     wchar_t c[2048] = {};
     static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"};
@@ -1462,7 +1423,7 @@ static void test_ffmpeg_check()
                              " .S xfade             VV->V      Cross fade.\n .. subtitles V->V x\n .. drawtext V->V x\n"
                              " .. hwupload V->V x\n .. ddagrab           |->V       Desktop Duplication\r\n"
                              " .. gfxcapture        |->V       Capture graphics\r\n";
-    const char *encoders = " V....D libx264              libx264 H.264\n A....D aac   AAC\n";
+    const char *encoders = " V....D libx264              libx264 H.264\n A....D aac   AAC\n A....D libopus  Opus\n";
     T(ffmpeg_lists(filters_ok, "gfxcapture") && ffmpeg_lists(filters_ok, "ddagrab"));
     T(!ffmpeg_lists(filters_ok, "mix") && !ffmpeg_lists(filters_ok, "Desktop") && !ffmpeg_lists(encoders, "libx26"));
     const char *ver = "ffmpeg version 8.1.1-full_build-www.gyan.dev Copyright";
@@ -1474,7 +1435,7 @@ static void test_ffmpeg_check()
     const char *no_wgc = " .. amix N->A x\n .. afftdn A->A x\n .. loudnorm A->A x\n .. xfade VV->V x\n"
                          " .. subtitles V->V x\n .. drawtext V->V x\n .. hwupload V->V x\n .. ddagrab |->V x\n";
     T(!ffmpeg_judge(ver, no_wgc, " A....D aac AAC\n", true, v, sizeof v, why, sizeof why));
-    T(!strcmp(why, "it has no gfxcapture, libx264"));
+    T(!strcmp(why, "it has no gfxcapture, libx264, libopus"));
 }
 
 // An ffmpeg on the PATH is used only once its check passed, and again unchecked when the file changes; Rekodr's own
@@ -2551,51 +2512,84 @@ static void test_quality()
     g_pace_count = g_pace_next = 0;
 }
 
-// A save's tracks: the Mix, the Mic and its raw track keep their places, then inputs, then apps; a stream that
-// overlaps its track's last goes on "<title> (2)". "(raw)" tracks are left out of the editor's tracks.
-static void test_tracks()
+// Each mic track gets its device's sound before the Mix takes it; "<track> (raw)" is that mic as recorded, on its
+// own, in no Mix, and left out of the editor's tracks.
+static void test_mic_tracks()
 {
-    static AudioStreamInfo st[5];
-    static AudioSeg segs[5];
-    for (i32 i = 0; i < 5; i++) {
-        st[i] = {}, segs[i] = {};
-        st[i].first_seg = i, st[i].seg_count = 1, st[i].channels = 2;
-        segs[i].end_us = 10000000;
-    }
-    str_set(st[0].exe, "game.exe");
-    st[1].mix = true, str_set(st[1].exe, "mix");
-    st[2].mic = true, st[2].raw = true, st[2].channels = 1, str_set(st[2].exe, "mic");
-    st[3].mic = true, st[3].channels = 1, str_set(st[3].exe, "mic");
-    st[4].mic = true, st[4].channels = 1, str_set(st[4].exe, "Line (RODE AI-1)"), str_set(st[4].path, "{dev}.{rode}");
+    static AudioStreamInfo st[3];
+    static AudioSeg segs[3];
+    st[0] = {}, st[1] = {}, st[2] = {};
+    st[0].mic = true, str_set(st[0].exe, "mic"), str_set(st[0].device, "{dev}.{default}");
+    str_set(st[1].exe, "game.exe");
+    for (i32 i = 0; i < 3; i++) st[i].first_seg = i, st[i].seg_count = 1, segs[i] = {}, segs[i].end_us = 10000000;
     SaveWork *w = &g_save_work;
     w->buf = {};
-    w->buf.streams = st, w->buf.stream_count = 5;
-    w->buf.audio_segs = segs, w->buf.audio_seg_count = 5;
+    w->buf.streams = st, w->buf.stream_count = 2; // the Mic and the game
+    w->buf.audio_segs = segs, w->buf.audio_seg_count = 3;
     w->cfg = {};
     w->cfg.voice_mono = true;
-    w->stream_count = 5;
-    for (i32 i = 0; i < 5; i++) w->streams[i] = i;
+    w->stream_count = 2;
+    for (i32 i = 0; i < 3; i++) w->streams[i] = i, w->stream_segs[i][0] = 0, w->stream_segs[i][1] = 1;
     w->pieces[0] = {0, 10000000, 0};
     w->piece_count = 1;
     w->game_count = 0;
-    make_tracks(w);
-    T(w->track_count == 5);
-    T(!strcmp(w->tracks[0].title, "Mix") && !strcmp(w->tracks[1].title, "Mic") && !strcmp(w->tracks[2].title, "Mic (raw)"));
-    T(!strcmp(w->tracks[3].title, "RODE AI-1") && w->tracks[3].input && w->tracks[1].channels == 1);
-    T(w->stream_track[1] == 0 && w->stream_track[3] == 1 && w->stream_track[2] == 2 && w->stream_track[4] == 3);
-    T(w->stream_track[0] == 4 && w->tracks[4].channels == 2);
 
-    // Two of a game's streams at once: the second on its own track
-    st[3] = st[0];
-    st[3].first_seg = 3;
+    // A mic nobody has set is cleaned
+    w->cfg.mic_raw = true;
     make_tracks(w);
-    T(w->track_count == 6 && w->stream_track[0] == 4 && w->stream_track[3] == 5);
-    T(strstr(w->tracks[5].title, " (2)") && !strncmp(w->tracks[5].title, w->tracks[4].title, strlen(w->tracks[4].title)));
-    // One after the other: the same track
-    segs[0].end_us = 4000000;
-    st[3].start_us = segs[3].start_us = 5000000;
+    T(w->track_count == 3 && !strcmp(w->tracks[1].title, "Mic (raw)") && w->tracks[1].raw && w->tracks[1].mono);
+    T(!strcmp(w->tracks[0].device, "{dev}.{default}"));
+    T(w->stream_track[0] == 0 && w->stream_track[1] == 2);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[u0]asplit=2[v0][r0];\n[v0]highpass=f=80,afftdn=") != 0);
+    T(strstr(w->graph, "[r0]pan=mono|c0=0.5*c0+0.5*c1[o1]") != 0);
+    T(strstr(w->graph, "[m0][m2]amix=inputs=2:") != 0 && strstr(w->graph, "[m1]") == 0);
+    make_graph(w, 10000000, true); // a preview: the Mix only, nothing left unused
+    T(strstr(w->graph, "[r0]") == 0 && strstr(w->graph, "[u0]highpass") != 0 && strstr(w->graph, "[m0][m2]amix") != 0);
+
+    w->cfg.mic_raw = false;
     make_tracks(w);
-    T(w->track_count == 5 && w->stream_track[0] == 4 && w->stream_track[3] == 4);
+    T(w->track_count == 2 && w->stream_track[1] == 1);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[u0]highpass=f=80,afftdn=") != 0 && strstr(w->graph, "[r0]") == 0);
+
+    // Its device's sound left plain: nothing done, no raw track
+    w->cfg.mic_raw = true;
+    w->cfg.mic_sound_count = 1;
+    w->cfg.mic_sounds[0] = {};
+    str_set(w->cfg.mic_sounds[0].id, "{DEV}.{DEFAULT}"); // ids match ignoring case
+    make_tracks(w);
+    T(w->track_count == 2);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "afftdn") == 0 && strstr(w->graph, "[u0]") == 0);
+
+    // Another input with an EQ: its own track, processed, with its raw track after it
+    st[2] = st[1];
+    st[2].first_seg = 2;
+    st[1] = {};
+    st[1].mic = true, str_set(st[1].exe, "Line (RODE AI-1)"), str_set(st[1].path, "{dev}.{rode}");
+    st[1].first_seg = 1, st[1].seg_count = 1;
+    w->buf.stream_count = 3, w->stream_count = 3;
+    w->cfg.mic_sound_count = 2;
+    w->cfg.mic_sounds[1] = mic_sound_default("{dev}.{rode}");
+    w->cfg.mic_sounds[1].clean = false;
+    w->cfg.mic_sounds[1].bands[2] = 4;
+    make_tracks(w);
+    T(w->track_count == 4 && w->stream_track[1] == 1 && w->stream_track[2] == 3);
+    T(!strcmp(w->tracks[1].title, "RODE AI-1") && !strcmp(w->tracks[2].title, "RODE AI-1 (raw)") &&
+      w->tracks[2].raw && w->tracks[2].raw_of == 1);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[u1]asplit=2[v1][r1];\n[v1]equalizer=f=1000:t=q:w=1:g=4.0[t1]") != 0);
+    T(strstr(w->graph, "[r1]pan=mono") != 0 && strstr(w->graph, "[m0][m1][m3]amix=inputs=3:") != 0);
+
+    // No Mic heard: no Mic raw track
+    w->cfg.mic_sound_count = 0;
+    st[0].mic = false, str_set(st[0].exe, "app.exe");
+    w->buf.stream_count = 1, w->stream_count = 1;
+    make_tracks(w);
+    T(w->track_count == 2 && !w->tracks[1].raw);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "afftdn") == 0);
     w->buf = {};
 
     static MediaInfo m;
@@ -2606,83 +2600,6 @@ static void test_tracks()
     i32 tracks[MEDIA_MAX_TRACKS];
     T(ed_tracks(m, tracks, MEDIA_MAX_TRACKS) == 2 && tracks[0] == 1 && tracks[1] == 3);
     T(track_is_spare(m, 2) && track_is_spare(m, 4) && !track_is_spare(m, 1));
-}
-
-// ADTS frames: a silent frame reads back with its length and channels.
-static void test_adts()
-{
-    u8 f[16];
-    T(aac_silent_frame(2, f) == 13 && adts_frame_len(f, 13) == 13 && adts_channels(f) == 2);
-    T(aac_silent_frame(1, f) == 11 && adts_frame_len(f, 11) == 11 && adts_channels(f) == 1);
-    T(adts_frame_len(f, 10) == 0 && adts_frame_len(f + 1, 10) == 0);
-}
-
-// A track is the stream's own frames after one frame of lead, each stretch to the nearest frame, silence after the
-// stream's end.
-static void test_build_track()
-{
-    wchar_t temp[MAX_PATH];
-    GetTempPathW(MAX_PATH, temp);
-    Path root = {};
-    swprintf(root.s, MAX_PATH, L"%srekodr-test-track-%u", temp, GetCurrentProcessId());
-    Path audio = path_join(root, L"audio"), dir = path_join(audio, L"s1_mix_0");
-    SHCreateDirectoryExW(0, dir.s, 0);
-    // 300 frames, each 9 bytes: a stereo header and its number
-    FILE *f = _wfopen(path_join(dir, L"a_00000.aac").s, L"wb");
-    for (i32 k = 0; f && k < 300; k++) {
-        u8 fr[9] = {0xFF, 0xF1, 0x4C, (u8)(2 << 6), (u8)(9 >> 3), (u8)(((9 & 7) << 5) | 0x1F), 0xFC, (u8)(k >> 8), (u8)k};
-        fwrite(fr, 1, 9, f);
-    }
-    if (f) fclose(f);
-    static AudioStreamInfo st;
-    static AudioSeg seg;
-    st = {}, seg = {};
-    str_set(st.dir, "s1_mix_0");
-    st.mix = true, st.channels = 2, st.seg_count = 1;
-    str_set(seg.name, "a_00000.aac");
-    seg.frames = 300;
-    seg.end_us = aac_frame_us(st, 300);
-    SaveWork *w = &g_save_work;
-    memset(w, 0, sizeof *w);
-    w->buf.streams = &st, w->buf.stream_count = 1;
-    w->buf.audio_segs = &seg, w->buf.audio_seg_count = 1;
-    w->stream_count = 1;
-    w->streams[0] = 0;
-    w->stream_track[0] = 0;
-    w->track_count = 1;
-    w->tracks[0].channels = 2;
-    // 1-3 s of the stream, then 5-6 s, then 6.5 s past its end at 6.38 s
-    w->pieces[0] = {1000000, 3000000, 0};
-    w->pieces[1] = {5000000, 7000000, 2000000};
-    w->piece_count = 2;
-    Path out = path_join(root, L"a0.aac");
-    T(build_track(w, 0, 4000000, audio, out));
-    static u8 data[8192];
-    f = _wfopen(out.s, L"rb");
-    i32 size = f ? (i32)fread(data, 1, sizeof data, f) : 0;
-    if (f) fclose(f);
-    i32 got[256], n = 0;
-    for (i32 at = 0; at < size && n < 256;) {
-        i32 len = adts_frame_len(data + at, size - at);
-        if (!len) break;
-        got[n++] = len == 9 ? data[at + 7] << 8 | data[at + 8] : -1; // -1: silence
-        at += len;
-    }
-    // (4 s * 48000 + 1024) / 1024, rounded up
-    T(n == 189);
-    // 1 s is sample 48000, nearest the start of frame 48 (48128): that plays first, after frame 47 as the lead
-    T(got[0] == 47 && got[1] == 48 && got[93] == 140 && got[94] == 141);
-    // 5 s (sample 240000) the same way: the clip's frame 95 is the stream's 236
-    T(got[95] == 236 && got[96] == 237 && got[158] == 299);
-    T(got[159] == -1 && got[188] == -1);
-    SHFILEOPSTRUCTW op = {};
-    static wchar_t from[MAX_PATH + 2];
-    memset(from, 0, sizeof from);
-    wcscpy(from, root.s);
-    op.wFunc = FO_DELETE;
-    op.pFrom = from;
-    op.fFlags = FOF_NO_UI;
-    T(SHFileOperationW(&op) == 0);
 }
 
 // A mic's sound as filters, its presets, and the curve the panel draws.
@@ -9486,7 +9403,7 @@ static void test_buffer_move()
     put(bm_in(from, L"video\\run1\\v_00001.mkv"), 70000);
     put(bm_in(from, L"video\\run1\\v_00002.mkv"), 5000);
     put(bm_in(from, L"video\\run1\\list.csv"), 40);
-    put(bm_in(from, L"audio\\s_mic_0\\a_00001.aac"), 3000);
+    put(bm_in(from, L"audio\\s_mic_0\\a_00001.mka"), 3000);
     put(bm_in(from, L"audio\\s_mic_0\\list.csv"), 20);
     put(bm_in(from, L"activity.tsv"), 12);
     put(bm_in(from, L"notes.txt"), 5); // not the buffer's
@@ -9755,7 +9672,6 @@ int main()
     test_backup_places();
     test_webcam();
     test_buffer_many();
-    test_prune_mka();
     test_erase();
     test_save_seams();
     test_save_overlap();
@@ -9769,9 +9685,7 @@ int main()
     test_folder_rules();
     test_fields();
     test_hotkeys();
-    test_tracks();
-    test_adts();
-    test_build_track();
+    test_mic_tracks();
     test_mic_chain();
     test_mic_eq_ffmpeg();
     test_mic_test();
