@@ -91,6 +91,8 @@ static BOOL CALLBACK log_start(INIT_ONCE *, void *, void **)
 static volatile bool g_dev;
 #define DEV_LOG(...) do { if (g_dev) log_line(__VA_ARGS__); } while (0)
 
+static i64 now_us();
+
 static void log_line(const char *fmt, ...)
 {
     char msg[2048];
@@ -99,8 +101,12 @@ static void log_line(const char *fmt, ...)
     vsnprintf(msg, sizeof msg, fmt, args);
     va_end(args);
 
-    SYSTEMTIME t;
-    GetLocalTime(&t);
+    // On the shared clock, in local time, so every role's log lines up
+    i64 t100 = now_us() * 10 + 116444736000000000LL;
+    FILETIME ft = {(DWORD)t100, (DWORD)(t100 >> 32)};
+    SYSTEMTIME utc, t;
+    FileTimeToSystemTime(&ft, &utc);
+    if (!SystemTimeToTzSpecificLocalTime(0, &utc, &t)) t = utc;
     char line[2200], thread[16] = "";
     if (g_dev) snprintf(thread, sizeof thread, " t%lu", GetCurrentThreadId()); // which thread, in dev mode
     int n = snprintf(line, sizeof line, "[%04d-%02d-%02d %02d:%02d:%02d.%03d%s] %s\r\n", t.wYear, t.wMonth, t.wDay,
@@ -176,17 +182,6 @@ static Path path_join(const Path &dir, const wchar_t *name)
     return p;
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Time. Everything recorded is placed on the wall clock in microseconds since 1970 (UTC), like the buffer's files.
-
-static i64 now_us()
-{
-    FILETIME ft;
-    GetSystemTimePreciseAsFileTime(&ft);
-    i64 t = ((i64)ft.dwHighDateTime << 32) | ft.dwLowDateTime; // 100 ns since 1601
-    return (t - 116444736000000000LL) / 10;
-}
-
 // FNV-1a, for cache keys and names made from a path.
 static u64 fnv64(const void *data, size_t n, u64 h = 14695981039346656037ull)
 {
@@ -203,6 +198,108 @@ static u32 test_home_hash()
     u32 h = 2166136261u;
     for (wchar_t *c = home; *c; c++) h = (h ^ (u32)towlower(*c)) * 16777619u;
     return h ? h : 1;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Time. Everything recorded is placed on the wall clock in microseconds since 1970 (UTC), like the buffer's files.
+//
+// The clock is QPC counted from one anchor: a moment read once from both QPC and the system clock. Every Rekodr
+// process of a home (main, recorder, export workers) shares the anchor through a named mapping, so their times agree
+// to the microsecond and never step when the system clock is set. The first process of a home sets it; the recorder
+// sets a new one at the start of each recording run (clock_anchor), which keeps QPC's drift from the system clock to
+// one run's length. A QPC timestamp from a device (an audio packet, a captured frame) maps onto it with
+// clock_from_qpc.
+
+struct ClockAnchor {
+    volatile LONG64 seq; // odd while the anchor is being written
+    i64 qpc, wall_us;
+};
+static ClockAnchor *g_clock;
+static ClockAnchor  g_clock_local; // when the mapping can't be made
+static i64          g_clock_freq;
+static INIT_ONCE    g_clock_once = INIT_ONCE_STATIC_INIT;
+
+// The system clock in microseconds since 1970 (UTC).
+static i64 system_us()
+{
+    FILETIME ft;
+    GetSystemTimePreciseAsFileTime(&ft);
+    i64 t = ((i64)ft.dwHighDateTime << 32) | ft.dwLowDateTime; // 100 ns since 1601
+    return (t - 116444736000000000LL) / 10;
+}
+
+static i64 clock_qpc()
+{
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    return q.QuadPart;
+}
+
+// Takes a new anchor: QPC on either side of the system clock read, so the pair is within a microsecond or two.
+static void clock_set(ClockAnchor *a)
+{
+    i64 before = clock_qpc(), wall = system_us(), after = clock_qpc();
+    InterlockedIncrement64(&a->seq);
+    MemoryBarrier();
+    a->qpc = before + (after - before) / 2;
+    a->wall_us = wall;
+    MemoryBarrier();
+    InterlockedIncrement64(&a->seq);
+}
+
+static BOOL CALLBACK clock_start(INIT_ONCE *, void *, void **)
+{
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    g_clock_freq = f.QuadPart;
+    wchar_t name[64] = L"Local\\rekodr.clock";
+    if (u32 h = test_home_hash()) swprintf(name, 64, L"Local\\rekodr.clock.%08x", h);
+    // Kept open for the process's life: the anchor lasts while any process of the home runs
+    HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(ClockAnchor), name);
+    bool made = m && GetLastError() != ERROR_ALREADY_EXISTS;
+    g_clock = m ? (ClockAnchor *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ClockAnchor)) : 0;
+    if (!g_clock) {
+        g_clock = &g_clock_local;
+        made = true;
+    }
+    if (made) {
+        clock_set(g_clock);
+    } else {
+        // Another process is making it: wait for its first anchor
+        for (i32 i = 0; i < 1000 && (g_clock->seq == 0 || (g_clock->seq & 1)); i++) Sleep(1);
+        if (g_clock->seq == 0) clock_set(g_clock);
+    }
+    return TRUE;
+}
+
+// The wall-clock time of a QPC reading, in microseconds since 1970 (UTC).
+static i64 clock_from_qpc(i64 qpc)
+{
+    InitOnceExecuteOnce(&g_clock_once, clock_start, 0, 0);
+    i64 seq, q0, wall;
+    do {
+        while ((seq = g_clock->seq) & 1) YieldProcessor();
+        MemoryBarrier();
+        q0 = g_clock->qpc;
+        wall = g_clock->wall_us;
+        MemoryBarrier();
+    } while (g_clock->seq != seq);
+    i64 d = qpc - q0, whole = d / g_clock_freq, rest = d % g_clock_freq;
+    return wall + whole * 1000000 + rest * 1000000 / g_clock_freq;
+}
+
+static i64 now_us()
+{
+    return clock_from_qpc(clock_qpc());
+}
+
+// Starts a new anchor for every process of the home, from the system clock now: the recorder, at a run's start.
+// Returns it, the run's anchor in microseconds since 1970 (UTC).
+static i64 clock_anchor()
+{
+    InitOnceExecuteOnce(&g_clock_once, clock_start, 0, 0);
+    clock_set(g_clock);
+    return g_clock->wall_us;
 }
 
 // Reads a whole file (up to 64 MB) into memory from malloc, zero-terminated; free() it. Other programs may be
