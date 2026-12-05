@@ -13,6 +13,12 @@
 //   flags=<ExportFlags>
 //   args=<its command line, without the program>
 
+#pragma comment(lib, "pdh.lib")
+
+// The GPUs' video encoders are busy (recording, mostly) from this much use, in percent: a re-encode is made on the
+// CPU then, so recording wins.
+static const f64 EXPORT_GPU_BUSY = 50;
+
 enum ExportFlags : u32 {
     EXPORT_QUEUE = 1, // wait for the export turn
     EXPORT_RAW   = 2, // the tool's stdout alone, byte for byte, its stderr dropped; else both, merged
@@ -54,6 +60,50 @@ static i32 export_run(const wchar_t *tool, const wchar_t *args, u32 timeout_ms, 
     Proc p;
     if (!export_start(tool, args, 0, &p)) return -1;
     return proc_finish(p, timeout_ms, output, output_cap);
+}
+
+// How busy the GPUs' video encoders are, in percent: the busiest encoder engine's use by every process together,
+// over a quarter second, from Windows' GPU Engine counters. 0 when the counters can't be read.
+static f64 gpu_encode_load()
+{
+    PDH_HQUERY q;
+    if (PdhOpenQueryW(0, 0, &q) != ERROR_SUCCESS) return 0;
+    PDH_HCOUNTER c;
+    f64 busiest = 0;
+    if (PdhAddEnglishCounterW(q, L"\\GPU Engine(*engtype_VideoEncode)\\Utilization Percentage", 0, &c) ==
+            ERROR_SUCCESS &&
+        PdhCollectQueryData(q) == ERROR_SUCCESS) {
+        Sleep(250);
+        DWORD size = 0, count = 0;
+        PdhCollectQueryData(q);
+        if (PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &size, &count, 0) == PDH_MORE_DATA && size) {
+            PDH_FMT_COUNTERVALUE_ITEM_W *items = (PDH_FMT_COUNTERVALUE_ITEM_W *)malloc(size);
+            if (PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &size, &count, items) == ERROR_SUCCESS) {
+                // An instance is one process on one engine, "pid_<n>_luid_<adapter>_phys_<n>_eng_<n>_engtype_...":
+                // an engine's use is the sum over the instances sharing the part from "luid_"
+                const wchar_t *engines[32];
+                f64 use[32];
+                i32 n = 0;
+                for (DWORD i = 0; i < count; i++) {
+                    if (items[i].FmtValue.CStatus != PDH_CSTATUS_VALID_DATA) continue;
+                    const wchar_t *key = wcsstr(items[i].szName, L"luid_");
+                    if (!key) continue;
+                    i32 e = 0;
+                    while (e < n && wcscmp(engines[e], key)) e++;
+                    if (e == n) {
+                        if (n == COUNT(engines)) continue;
+                        engines[n] = key, use[n++] = 0;
+                    }
+                    use[e] += items[i].FmtValue.doubleValue;
+                }
+                for (i32 e = 0; e < n; e++)
+                    if (use[e] > busiest) busiest = use[e];
+            }
+            free(items);
+        }
+    }
+    PdhCloseQuery(q);
+    return busiest > 100 ? 100 : busiest;
 }
 
 // One line to main, on stdout.

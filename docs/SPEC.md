@@ -252,7 +252,8 @@ they are tied to Rekodr with a job object so they die with it. Keep, Share, a li
 export worker, `rekodr.exe export`: a short-lived child that reads its job on stdin, runs it below normal priority,
 one at a time, and passes progress back on its stdout pipe. Probes, thumbnails, timeline frames, waveforms, the mic
 test's filters and short copies run in one too, without waiting for the turn. Killing a worker ends its ffmpeg and
-fails only that export. Everything else is `rekodr.exe`.
+fails only that export. An export's re-encode is made on the CPU when the GPUs' video encoders are half busy or more
+(recording wins), and again on the CPU when the GPU encoder fails. Everything else is `rekodr.exe`.
 
 **One state struct, one owner.** The main thread owns `App` and is the only thread that changes it. Worker threads
 keep their own private data (WASAPI clients, ffmpeg pipes). They report events to the main thread through a queue,

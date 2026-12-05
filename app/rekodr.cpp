@@ -29,6 +29,8 @@
 #include <windows.applicationmodel.h>
 #include <appmodel.h>
 #include <memorybuffer.h>
+#include <pdh.h>
+#include <pdhmsg.h>
 
 #include <stdint.h>
 #include <stdio.h>
