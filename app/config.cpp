@@ -11,22 +11,35 @@ static bool is_test_copy() { return test_home_hash() != 0; }
 // records the PC's apps, mic or screen. Game detection and the rest still run.
 static bool capture_allowed(const Config &c) { return !is_test_copy() || c.test_audio; }
 
+// The local folder (Paths.local_dir) from the environment alone, for a process that doesn't run paths_init.
+static Path local_dir_from_env()
+{
+    Path p = {};
+    wchar_t home[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) && home[0]) {
+        swprintf(p.s, MAX_PATH, L"%s\\local", home);
+    } else {
+        wchar_t *local = 0;
+        SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, 0, &local);
+        swprintf(p.s, MAX_PATH, L"%s\\" APP_NAME, local ? local : L".");
+        CoTaskMemFree(local);
+    }
+    return p;
+}
+
 static void paths_init(Paths *p)
 {
     wchar_t home[MAX_PATH] = {};
+    p->local_dir = local_dir_from_env();
     if (GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) && home[0]) {
         swprintf(p->config_dir.s, MAX_PATH, L"%s\\config", home);
-        swprintf(p->local_dir.s, MAX_PATH, L"%s\\local", home);
         swprintf(p->share_dir.s, MAX_PATH, L"%s\\share", home);
         swprintf(p->link_dir.s, MAX_PATH, L"%s\\link", home);
     } else {
-        wchar_t *roaming = 0, *local = 0;
+        wchar_t *roaming = 0;
         SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, 0, &roaming);
-        SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, 0, &local);
         swprintf(p->config_dir.s, MAX_PATH, L"%s\\" APP_NAME, roaming ? roaming : L".");
-        swprintf(p->local_dir.s, MAX_PATH, L"%s\\" APP_NAME, local ? local : L".");
         CoTaskMemFree(roaming);
-        CoTaskMemFree(local);
         wchar_t temp[MAX_PATH];
         GetTempPathW(MAX_PATH, temp); // ends in a backslash
         swprintf(p->share_dir.s, MAX_PATH, L"%s" APP_NAME L"\\share", temp);

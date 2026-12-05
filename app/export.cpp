@@ -121,9 +121,27 @@ static void export_say(const char *fmt, ...)
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, (DWORD)n, &wrote, 0);
 }
 
+// The workers' log: export.log in the local folder, beside main's, every worker appending. A line starts with
+// "export <worker's process id>", which is the job's id. Past 10 MB it starts again; the previous one is kept as
+// export.old.log.
+static void export_log_init()
+{
+    Path dir = local_dir_from_env();
+    SHCreateDirectoryExW(0, dir.s, 0);
+    Path log = path_join(dir, L"export.log");
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (GetFileAttributesExW(log.s, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 10u << 20))
+        MoveFileExW(log.s, path_join(dir, L"export.old.log").s, MOVEFILE_REPLACE_EXISTING);
+    wcscpy_s(g_log_path, log.s);
+}
+
 // The worker: reads the job, waits for its turn if it's queued, runs it and passes its output on.
 static i32 export_work()
 {
+    // A crash ends the worker quietly, with no Windows dialog; main fails the export. Its children inherit this.
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    export_log_init();
+    DWORD id = GetCurrentProcessId();
     i32 cap = 32768 * 3 + 2 * MAX_PATH * 3 + 64, n = 0;
     char *job = (char *)malloc(cap);
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
@@ -141,20 +159,27 @@ static i32 export_work()
         line = end + 1;
     }
     if (!tool || !args) {
+        log_line("export %lu: the job is incomplete", id);
         export_say("the export job is incomplete");
         return -1;
     }
+    char name[64];
+    const char *slash = strrchr(tool, '\\');
+    str_set(name, slash ? slash + 1 : tool);
     bool raw = flags & EXPORT_RAW;
     // Its children start at its priority too
     SetPriorityClass(GetCurrentProcess(), flags & EXPORT_IDLE ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS);
 
     // The turn is a mutex; Windows releases it when the worker ends, a kill included
+    u64 asked = GetTickCount64();
     if (flags & EXPORT_QUEUE) {
-        wchar_t name[64] = L"Local\\rekodr.export";
-        if (u32 h = test_home_hash()) swprintf(name, COUNT(name), L"Local\\rekodr.export.%08x", h);
-        HANDLE turn = CreateMutexW(0, FALSE, name);
+        wchar_t turn_name[64] = L"Local\\rekodr.export";
+        if (u32 h = test_home_hash()) swprintf(turn_name, COUNT(turn_name), L"Local\\rekodr.export.%08x", h);
+        HANDLE turn = CreateMutexW(0, FALSE, turn_name);
         if (turn) WaitForSingleObject(turn, INFINITE);
     }
+    u64 started = GetTickCount64();
+    log_line("export %lu: %s, flags %u, waited %llu ms for the turn", id, name, flags, started - asked);
 
     proc_init();
     static wchar_t tool_w[MAX_PATH], args_w[32768];
@@ -165,6 +190,7 @@ static i32 export_work()
     if (!proc_start(tool_w, args_w, raw ? PROC_STDOUT : PROC_MERGE, &p)) {
         char t8[MAX_PATH * 3];
         wide_to_utf8(tool_w, t8, sizeof t8);
+        log_line("export %lu: couldn't start %s", id, t8);
         if (!raw) export_say("couldn't start %s", t8);
         return -1;
     }
@@ -176,6 +202,7 @@ static i32 export_work()
     }
     i32 code = proc_wait(&p, INFINITE);
     proc_close(&p);
+    log_line("export %lu: %s ended with %d after %llu ms", id, name, code, GetTickCount64() - started);
     return code;
 }
 
