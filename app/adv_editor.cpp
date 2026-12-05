@@ -463,7 +463,7 @@ static DWORD WINAPI cam_copy_thread(void *arg)
     cmd_arg(args, COUNT(args), c->src.s);
     arg_list(args, COUNT(args), mid, COUNT(mid));
     cmd_arg(args, COUNT(args), c->dst.s);
-    bool ok = proc_run(c->ffmpeg.s, args, 30 * 60 * 1000, 0, 0) == 0;
+    bool ok = export_run(c->ffmpeg.s, args, 30 * 60 * 1000, 0, 0) == 0;
     LONG was = InterlockedCompareExchange(&c->state, ok ? CAM_COPIED : CAM_COPY_FAILED, CAM_COPYING);
     if (!ok || was == CAM_COPY_DROPPED) DeleteFileW(c->dst.s);
     ui_wake();

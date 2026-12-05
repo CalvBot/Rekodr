@@ -59,7 +59,7 @@ static bool erase_silence(const EraseJob &j, const Path &dir, const char *name, 
     arg_list(args, cap, tail, COUNT(tail));
     cmd_arg(args, cap, tmp.s);
     char out[512];
-    i32 code = proc_run(j.ffmpeg.s, args, 60000, out, sizeof out);
+    i32 code = export_run(j.ffmpeg.s, args, 60000, out, sizeof out);
     if (code != 0) {
         log_line("erase: couldn't silence %s (%d): %s", name, code, trim(out));
         DeleteFileW(tmp.s);

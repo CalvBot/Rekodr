@@ -38,6 +38,16 @@ static bool export_start(const wchar_t *tool, const wchar_t *args, bool queue, P
     return true;
 }
 
+// proc_run in an export worker, without waiting for the export turn: a probe, a thumbnail or a stream copy. The
+// worker's own errors come in `output` as the tool's would.
+static i32 export_run(const wchar_t *tool, const wchar_t *args, u32 timeout_ms, char *output, i32 output_cap)
+{
+    if (output && output_cap) output[0] = 0;
+    Proc p;
+    if (!export_start(tool, args, false, &p)) return -1;
+    return proc_finish(p, timeout_ms, output, output_cap);
+}
+
 // One line to main, on stdout.
 static void export_say(const char *fmt, ...)
 {

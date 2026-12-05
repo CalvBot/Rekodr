@@ -200,16 +200,15 @@ static bool pipe_read_line(HANDLE pipe, char *line, i32 cap)
     }
 }
 
-// Runs a child to the end and returns its exit code (-1 if it couldn't start or took longer than `timeout_ms`, in
-// which case it's killed). Its stdout and stderr together go into `output` (cut to fit) if that isn't null.
-static i32 proc_run(const wchar_t *exe, const wchar_t *args, u32 timeout_ms, char *output, i32 output_cap)
+// Waits for a started child to end, then closes it, and returns its exit code (-1 if it took longer than
+// `timeout_ms`, in which case it's killed). What comes on its stdout pipe, if it has one, goes into `output` (cut to
+// fit) if that isn't null.
+static i32 proc_finish(Proc &p, u32 timeout_ms, char *output, i32 output_cap)
 {
     if (output && output_cap) output[0] = 0;
-    Proc p;
-    if (!proc_start(exe, args, output ? PROC_MERGE : 0, &p)) return -1;
     i32 n = 0;
     u64 deadline = GetTickCount64() + timeout_ms;
-    if (output) {
+    if (p.out) {
         // Read until the pipe ends; a reader thread isn't needed because the timeout is checked between reads
         // and a stuck child is killed, which ends the pipe.
         for (;;) {
@@ -227,7 +226,7 @@ static i32 proc_run(const wchar_t *exe, const wchar_t *args, u32 timeout_ms, cha
             char buf[4096];
             DWORD got = 0;
             if (!ReadFile(p.out, buf, avail < sizeof buf ? avail : sizeof buf, &got, 0) || got == 0) break;
-            i32 keep = (i32)got < output_cap - 1 - n ? (i32)got : output_cap - 1 - n;
+            i32 keep = !output ? 0 : (i32)got < output_cap - 1 - n ? (i32)got : output_cap - 1 - n;
             if (keep > 0) { memcpy(output + n, buf, keep); n += keep; output[n] = 0; }
         }
     }
@@ -236,6 +235,16 @@ static i32 proc_run(const wchar_t *exe, const wchar_t *args, u32 timeout_ms, cha
     if (code < 0) proc_kill(&p);
     proc_close(&p);
     return code;
+}
+
+// Runs a child to the end and returns its exit code (-1 if it couldn't start or took longer than `timeout_ms`, in
+// which case it's killed). Its stdout and stderr together go into `output` (cut to fit) if that isn't null.
+static i32 proc_run(const wchar_t *exe, const wchar_t *args, u32 timeout_ms, char *output, i32 output_cap)
+{
+    if (output && output_cap) output[0] = 0;
+    Proc p;
+    if (!proc_start(exe, args, output ? PROC_MERGE : 0, &p)) return -1;
+    return proc_finish(p, timeout_ms, output, output_cap);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

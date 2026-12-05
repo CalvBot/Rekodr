@@ -2639,7 +2639,7 @@ static void file_codecs(const Path &ffmpeg, const Path &file, char (&video)[16],
     static const char *const head[] = {"-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "default"};
     arg_list(args, COUNT(args), head, COUNT(head));
     cmd_arg(args, COUNT(args), file.s);
-    if (proc_run(ffprobe_for(ffmpeg).s, args, 20000, out, sizeof out) != 0) return;
+    if (export_run(ffprobe_for(ffmpeg).s, args, 20000, out, sizeof out) != 0) return;
     char name[16] = {};
     char *ctx = 0;
     for (char *line = strtok_s(out, "\r\n", &ctx); line; line = strtok_s(0, "\r\n", &ctx)) {
@@ -2728,7 +2728,7 @@ static i32 edit_chapters(const SaveWork *w, const EditJob &j, const LayerSpan *s
     static const char *const head[] = {"-v", "error", "-show_chapters", "-of", "default"};
     arg_list(args, COUNT(args), head, COUNT(head));
     cmd_arg(args, COUNT(args), j.src.s);
-    if (w->cfg.ffmpeg.s[0] && proc_run(ffprobe_for(w->cfg.ffmpeg).s, args, 20000, text, sizeof text) == 0) {
+    if (w->cfg.ffmpeg.s[0] && export_run(ffprobe_for(w->cfg.ffmpeg).s, args, 20000, text, sizeof text) == 0) {
         f64 start = -1;
         char *ctx = 0;
         for (char *line = strtok_s(text, "\r\n", &ctx); line; line = strtok_s(0, "\r\n", &ctx)) {
