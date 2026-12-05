@@ -548,7 +548,7 @@ static void test_export_worker()
     cmd_arg8(args, COUNT(args), "yuv420p");
     cmd_arg(args, COUNT(args), clip.s);
     Proc p;
-    T(export_start(ffmpeg.s, args, true, &p));
+    T(export_start(ffmpeg.s, args, true, false, &p));
     export_drain(&p, out, sizeof out);
     T(proc_wait(&p, 30000) == 0);
     proc_close(&p);
@@ -556,8 +556,21 @@ static void test_export_worker()
     T(GetFileAttributesW(clip.s) != INVALID_FILE_ATTRIBUTES);
     DeleteFileW(clip.s);
 
+    // A raw job passes the tool's stdout on byte for byte: one 16x16 BGRA frame
+    wchar_t one[1024] = {};
+    static const char *const frame[] = {"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                        "testsrc=size=16x16:rate=1:duration=1", "-frames:v", "1", "-pix_fmt", "bgra",
+                                        "-f", "rawvideo", "pipe:1"};
+    arg_list(one, COUNT(one), frame, COUNT(frame));
+    T(export_start(ffmpeg.s, one, false, true, &p));
+    i32 bytes = 0;
+    char buf[4096];
+    for (DWORD got = 0; ReadFile(p.out, buf, sizeof buf, &got, 0) && got;) bytes += (i32)got;
+    T(proc_wait(&p, 30000) == 0 && bytes == 16 * 16 * 4);
+    proc_close(&p);
+
     // A tool that isn't there fails, saying so
-    T(export_start(L"C:\\nowhere\\ffmpeg.exe", args, false, &p));
+    T(export_start(L"C:\\nowhere\\ffmpeg.exe", args, false, false, &p));
     export_drain(&p, out, sizeof out);
     T(proc_wait(&p, 30000) != 0 && strstr(out, "couldn't start") != 0);
     proc_close(&p);
@@ -569,10 +582,10 @@ static void test_export_worker()
                                        "-"};
     arg_list(slow, COUNT(slow), real, COUNT(real));
     Proc a, b;
-    T(export_start(ffmpeg.s, slow, true, &a));
+    T(export_start(ffmpeg.s, slow, true, false, &a));
     char line[256];
     T(pipe_read_line(a.out, line, sizeof line)); // running
-    T(export_start(ffmpeg.s, args, true, &b));
+    T(export_start(ffmpeg.s, args, true, false, &b));
     T(proc_wait(&b, 1500) == -1); // waiting for its turn
     DWORD kids[4];
     T(export_children(a.pid, kids, COUNT(kids)) == 1);

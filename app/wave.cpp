@@ -202,7 +202,7 @@ static bool wave_measure(WaveData *w, i32 first, i32 end)
     HeapFree(GetProcessHeap(), 0, graph);
 
     Proc p = {};
-    bool started = proc_start(w->ffmpeg.s, args, PROC_STDOUT, &p);
+    bool started = export_start(w->ffmpeg.s, args, false, true, &p);
     HeapFree(GetProcessHeap(), 0, args);
     if (!started) return false;
 
