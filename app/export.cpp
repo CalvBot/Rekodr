@@ -264,6 +264,38 @@ static bool export_frame(const Path &path, f64 at_s, i32 max_w, i32 max_h, u8 **
     return ok;
 }
 
+static bool export_past(void *deadline) { return GetTickCount64() > *(u64 *)deadline; }
+
+// One JPEG at `jpg` from the video of `src`: the first picture the filter chain `vf` ("" for none) gives from what is
+// read from seek_us (MEDIA_NONE: the start) for duration_us (0: to the end), keyframes alone with keys_only. `q` is
+// the JPEG's quantizer, 2 (best) to 31. Stopped after timeout_ms. False, and no file, if it fails.
+static bool export_jpeg(const Path &src, i64 seek_us, i64 duration_us, bool keys_only, const char *vf, i32 q,
+                        u32 timeout_ms, const Path &jpg)
+{
+    MediaJob *j = (MediaJob *)malloc(sizeof *j);
+    if (!j) return false;
+    media_job_reset(j);
+    MediaIn *in = media_add_input(j, src, false);
+    in->seek_us = seek_us;
+    in->duration_us = duration_us;
+    in->keys_only = keys_only;
+    char graph[512];
+    snprintf(graph, sizeof graph, "[0:v]%s%sformat=yuvj420p,trim=end_frame=1[v]", vf, vf[0] ? "," : "");
+    j->graph = graph;
+    MediaOut *o = media_add_output(j, "v", false);
+    str_set(o->encoder, "mjpeg");
+    snprintf(o->opts, sizeof o->opts, "flags=+qscale global_quality=%d", q * FF_QP2LAMBDA);
+    j->out_path = jpg;
+    str_set(j->out_format, "mjpeg");
+    u64 deadline = GetTickCount64() + timeout_ms;
+    j->cancelled = export_past;
+    j->ctx = &deadline;
+    i32 code = export_media(j, 0);
+    if (code != 0) log_line("export: no JPEG from %ls: %s", src.s, code == -2 ? "it took too long" : j->error);
+    free(j);
+    return code == 0 && GetFileAttributesW(jpg.s) != INVALID_FILE_ATTRIBUTES;
+}
+
 // How busy the GPUs' video encoders are, in percent: the busiest encoder engine's use by every process together,
 // over a quarter second, from Windows' GPU Engine counters. 0 when the counters can't be read.
 static f64 gpu_encode_load()

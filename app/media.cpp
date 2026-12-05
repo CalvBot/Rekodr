@@ -18,6 +18,7 @@ struct MediaIn {
     bool        concat;      // a concat list (FFmpeg's concat demuxer, unsafe paths allowed)
     char        format[24];  // a demuxer to use ("ffmetadata", "lavfi"), or empty to guess
     bool        skip_manual; // decoders leave each packet's own skip-samples side data alone (+skip_manual)
+    bool        keys_only;   // video decodes keyframes alone (skip_frame nokey)
     bool        hw;          // video decodes to D3D11 frames on the GPU
     i64         seek_us;     // starts here (the keyframe before for copies; decoded streams are cut to it), or MEDIA_NONE
     i64         offset_us;   // added to every timestamp
@@ -475,6 +476,7 @@ static bool media_open_decoder(MediaGraph *g, MediaGIn *gi)
     }
     AVDictionary *opts = 0;
     if (mi.skip_manual) av_dict_set(&opts, "flags2", "+skip_manual", 0);
+    if (mi.keys_only) av_dict_set(&opts, "skip_frame", "nokey", 0);
     av_dict_set(&opts, "threads", "auto", 0);
     int e = avcodec_open2(gi->dec, codec, &opts);
     av_dict_free(&opts);

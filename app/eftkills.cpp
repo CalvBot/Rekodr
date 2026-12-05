@@ -5,7 +5,7 @@
 // counted from the player's spawn (the log's "PlayerSpawnEvent"), the name, level, faction and how ("Headshot (MPX,
 // 22m)"). It is on screen between the raid's end (eft_line's end lines) and the game unloading SessionEndUIScene,
 // often for a second or less, and only if the player opens it. Once that stretch is EK_SETTLE in the past, the
-// footage Rekodr recorded of it is read at EK_FPS frames a second with ffmpeg. A frame whose title names the kill list
+// footage Rekodr recorded of it is read at EK_FPS frames a second in a worker. A frame whose title names the kill list
 // is read with Windows' own OCR (Windows.Media.Ocr) in the language of the game's UI (Game.ini's "Language"); a
 // language with no title text here, or no OCR pack on the PC, reads nothing. Only the kill list's own layout is
 // trusted: its title, its column heads in their order, and rows that fit each column (ek_row_fits). Anything else on
@@ -637,7 +637,7 @@ static void ek_merge(EkKill *all, i32 cap, i32 *n, const EkKill *rows, i32 k)
 
 // Reads the kill list from the buffer's footage of [from, to), EK_FPS frames a second, into kills. How many; -1 if
 // the footage of it isn't all in the buffer yet and it's worth waiting for.
-static i32 ek_footage_kills(const Path &buffer_dir, const Path &ffmpeg, const EkLang &lang, i64 from, i64 to, bool wait,
+static i32 ek_footage_kills(const Path &buffer_dir, const EkLang &lang, i64 from, i64 to, bool wait,
                             EkKill *kills, i32 cap)
 {
     static BufferIdx *b;
@@ -656,21 +656,21 @@ static i32 ek_footage_kills(const Path &buffer_dir, const Path &ffmpeg, const Ek
         utf8_to_wide(b->runs[v.run].name, run, COUNT(run));
         utf8_to_wide(v.name, name, COUNT(name));
         swprintf(file, MAX_PATH, L"%s\\video\\%s\\%s", buffer_dir.s, run, name);
-        wchar_t args[4096];
-        args[0] = 0;
-        i32 ac = COUNT(args);
-        static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "2"};
-        arg_list(args, ac, head, COUNT(head));
-        arg_pair(args, ac, "-ss", "%.3f", (f64)(a - v.start_us) / 1e6);
-        arg_pair(args, ac, "-t", "%.3f", (f64)(z - a) / 1e6);
-        cmd_arg8(args, ac, "-i");
-        cmd_arg(args, ac, file);
-        arg_pair(args, ac, "-vf", "fps=%d,scale=-2:%d,crop='min(iw,%d)':%d,pad=%d:%d:-1:-1,format=gray", EK_FPS, EK_H, EK_W,
-                 EK_H, EK_W, EK_H);
-        static const char *const tail[] = {"-an", "-sn", "-f", "rawvideo", "pipe:1"};
-        arg_list(args, ac, tail, COUNT(tail));
+        static MediaJob j;
+        media_job_reset(&j);
+        MediaIn *in = media_add_input(&j, Path{}, false);
+        wcscpy_s(in->path.s, file);
+        in->seek_us = a - v.start_us;
+        in->duration_us = z - a;
+        char graph[256];
+        snprintf(graph, sizeof graph, "[0:v]fps=%d,scale=-2:%d,crop='min(iw,%d)':%d,pad=%d:%d:-1:-1,format=gray[v]",
+                 EK_FPS, EK_H, EK_W, EK_H, EK_W, EK_H);
+        j.graph = graph;
+        str_set(media_add_output(&j, "v", false)->encoder, "rawvideo");
+        j.out_path = Path{L"pipe:1"};
+        str_set(j.out_format, "rawvideo");
         Proc p;
-        if (!export_start(ffmpeg.s, args, EXPORT_RAW | EXPORT_IDLE, &p)) continue;
+        if (!export_media_start(&j, EXPORT_IDLE, &p)) continue;
         size_t got = 0;
         u64 deadline = GetTickCount64() + 30000; // moved on by each frame
         for (;;) {
@@ -713,13 +713,13 @@ static struct {
     i64 next;
     // Set by eftkills_apply on the main thread; the thread takes a copy as it starts.
     wchar_t eft_dir[MAX_PATH];
-    Path buffer_dir, ffmpeg, local_dir;
+    Path buffer_dir, local_dir;
     char lang[16];
 } g_ek;
 
 struct EkJob {
     wchar_t eft_dir[MAX_PATH];
-    Path buffer_dir, ffmpeg, local_dir;
+    Path buffer_dir, local_dir;
     char lang[16];
     u32 events;
 };
@@ -889,12 +889,12 @@ static DWORD WINAPI ek_thread(void *arg)
     if (lang)
         for (const wchar_t *tag : lang->ocr)
             if (!ocr && tag) ocr = ek_ocr_open(tag);
-    for (i32 i = 0; i < nr && (j->events & AM_KILL) && ocr && j->ffmpeg.s[0]; i++) {
+    for (i32 i = 0; i < nr && (j->events & AM_KILL) && ocr; i++) {
         const EkRaid &r = raids[i];
         i64 to = r.close_us && r.close_us - r.end_us <= EK_WINDOW_MAX ? r.close_us : r.end_us + EK_WINDOW_MAX;
         if (!r.spawn_us || ek_done_has(done, r.spawn_us) || to > now - EK_SETTLE || r.end_us < now - EK_KEEP) continue;
         static EkKill kills[128];
-        i32 n = ek_footage_kills(j->buffer_dir, j->ffmpeg, *lang, r.end_us, to, to > now - EK_GIVE_UP, kills, COUNT(kills));
+        i32 n = ek_footage_kills(j->buffer_dir, *lang, r.end_us, to, to > now - EK_GIVE_UP, kills, COUNT(kills));
         if (n < 0) continue;
         put = 0;
         for (i32 k = 0; k < n; k++) {
@@ -933,7 +933,7 @@ static void eftkills_poll()
     if (!j) return;
     AcquireSRWLockShared(&g_ek.lock);
     wcscpy_s(j->eft_dir, g_ek.eft_dir);
-    j->buffer_dir = g_ek.buffer_dir, j->ffmpeg = g_ek.ffmpeg, j->local_dir = g_ek.local_dir;
+    j->buffer_dir = g_ek.buffer_dir, j->local_dir = g_ek.local_dir;
     str_set(j->lang, g_ek.lang);
     ReleaseSRWLockShared(&g_ek.lock);
     j->events = ev;
@@ -957,17 +957,14 @@ static void ek_game_lang(char (&out)[16])
     free(text);
 }
 
-// The game's folder, where the buffer and ffmpeg are, and the game's language. From automarks_apply_now, on its thread.
+// The game's folder, where the buffer is, and the game's language. From automarks_apply_now, on its thread.
 static void eftkills_apply(const wchar_t *eft_dir)
 {
-    Path ffmpeg = {};
-    if (eft_dir[0]) ffmpeg_find(g_app.config.ffmpeg, &ffmpeg);
     char lang[16];
     ek_game_lang(lang);
     AcquireSRWLockExclusive(&g_ek.lock);
     wcscpy_s(g_ek.eft_dir, eft_dir);
     g_ek.buffer_dir = g_app.config.buffer_dir;
-    g_ek.ffmpeg = ffmpeg;
     g_ek.local_dir = g_app.paths.local_dir;
     str_set(g_ek.lang, lang);
     ReleaseSRWLockExclusive(&g_ek.lock);

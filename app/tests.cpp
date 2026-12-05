@@ -675,7 +675,7 @@ static void test_r2_thumb()
     cmd_arg(args, COUNT(args), clip.s);
     T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
     i32 w = 0, h = 0;
-    T(r2_make_thumb(clip, ffmpeg, jpg, &w, &h));
+    T(r2_make_thumb(clip, jpg, &w, &h));
     T(w == 320 && h == 180);
     i64 len = 0;
     char *pic = read_file(jpg.s, &len);
@@ -1103,6 +1103,43 @@ static void test_export_media()
     free(px);
     T(!export_frame(path_join(root, L"none.mp4"), 0, 0, 0, &px, &w, &h, err, sizeof err) && !px && err[0]);
 
+    // A strip from keyframes, as one JPEG; a timeline frame fitted and letterboxed on black
+    Path jpg = path_join(root, L"strip.jpg");
+    T(export_jpeg(clip, MEDIA_NONE, 0, true, "fps=4/3,scale=40:-2,tile=4x1", 6, 30000, jpg));
+    i64 len = 0;
+    char *pic = read_file(jpg.s, &len);
+    T(pic && len > 2 && (u8)pic[0] == 0xFF && (u8)pic[1] == 0xD8);
+    free(pic);
+    DeleteFileW(jpg.s);
+    T(!export_jpeg(path_join(root, L"none.mp4"), MEDIA_NONE, 0, false, "", 6, 30000, jpg) &&
+      GetFileAttributesW(jpg.s) == INVALID_FILE_ATTRIBUTES);
+    TlPreviewReq tr = {};
+    tr.file = clip;
+    tr.exact = true;
+    tr.offset = 1;
+    static u8 tpx[TL_FRAME_BYTES];
+    T(tl_extract(tr, tpx) && ((u32 *)tpx)[0] == 0xff000000 &&
+      ((u32 *)tpx)[TL_FRAME_H / 2 * TL_FRAME_W + TL_FRAME_W / 2] != 0xff000000);
+
+    // Sound down the pipe as the waveform reads it: 1 s from 1 s in, padded past the end, two tracks side by side
+    media_job_reset(&j);
+    in = media_add_input(&j, clip, false);
+    in->seek_us = 2500000;
+    in->duration_us = 1000000;
+    j.graph = "[0:a:0]aformat=channel_layouts=mono,aresample=8000,aformat=sample_fmts=s16:channel_layouts=mono:"
+              "sample_rates=8000,asplit[x][y];[x]apad=whole_len=8000,atrim=end_sample=8000[w0];"
+              "[y]apad=whole_len=8000,atrim=end_sample=8000[w1];[w0][w1]amerge=inputs=2[w]";
+    str_set(media_add_output(&j, "w", false)->encoder, "pcm_s16le");
+    j.out_path = Path{L"pipe:1"};
+    str_set(j.out_format, "s16le");
+    Proc ap;
+    T(export_media_start(&j, 0, &ap));
+    i64 got = 0;
+    char buf[4096];
+    for (DWORD r = 0; ReadFile(ap.out, buf, sizeof buf, &r, 0) && r;) got += r;
+    T(proc_wait(&ap, 10000) == 0 && got == 8000 * 2 * 2);
+    proc_close(&ap);
+
     // Raw frames down the pipe: 1 s at 10 fps of 16 x 16 BGRA
     media_job_reset(&j);
     in = media_add_input(&j, Path{L"testsrc2=size=160x90:rate=10:duration=1"}, false);
@@ -1114,8 +1151,7 @@ static void test_export_media()
     str_set(j.out_format, "rawvideo");
     Proc pp;
     T(export_media_start(&j, 0, &pp));
-    i64 got = 0;
-    char buf[4096];
+    got = 0;
     for (DWORD r = 0; ReadFile(pp.out, buf, sizeof buf, &r, 0) && r;) got += r;
     T(proc_wait(&pp, 10000) == 0 && got == 10 * 16 * 16 * 4);
     proc_close(&pp);

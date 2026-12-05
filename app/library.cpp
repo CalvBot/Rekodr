@@ -827,32 +827,20 @@ done:
 }
 
 // The strip for a file: 24 frames across its length, 320 wide each. Made once, then read from the cache.
-static bool lib_make_strip(const Path &ffmpeg, const Path &src, f64 duration, const Path &jpg)
+static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
 {
     if (file_exists(jpg.s)) return true;
-    if (!ffmpeg.s[0] || duration <= 0) return false;
+    if (duration <= 0) return false;
     Path tmp = {};
     swprintf(tmp.s, MAX_PATH, L"%s.tmp.jpg", jpg.s);
-    static thread_local wchar_t args[4096];
-    for (i32 attempt = 0; attempt < 2; attempt++) {
-        args[0] = 0;
-        static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-y"};
-        arg_list(args, COUNT(args), head, COUNT(head));
-        // Keyframes only is much faster on long files; some files have too few, so it's retried without.
-        if (attempt == 0 && duration > 12) { cmd_arg8(args, COUNT(args), "-skip_frame"); cmd_arg8(args, COUNT(args), "nokey"); }
-        cmd_arg8(args, COUNT(args), "-i");
-        cmd_arg(args, COUNT(args), src.s);
-        cmd_arg8(args, COUNT(args), "-an");
-        char vf[256];
-        snprintf(vf, sizeof vf, "tpad=stop_mode=clone:stop_duration=3,fps=%d/%.3f,scale=320:-2:flags=bilinear,tile=%dx1",
-                 (int)LIB_STRIP_FRAMES, duration, (int)LIB_STRIP_FRAMES);
-        cmd_arg8(args, COUNT(args), "-vf");
-        cmd_arg8(args, COUNT(args), vf);
-        static const char *const tail[] = {"-frames:v", "1", "-q:v", "6"};
-        arg_list(args, COUNT(args), tail, COUNT(tail));
-        cmd_arg(args, COUNT(args), tmp.s);
-        i32 code = export_run(ffmpeg.s, args, 120000, 0, 0);
-        if (code == 0 && file_exists(tmp.s) && MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING)) return true;
+    char vf[256];
+    snprintf(vf, sizeof vf, "tpad=stop_mode=clone:stop_duration=3,fps=%d/%.3f,scale=320:-2:flags=bilinear,tile=%dx1",
+             (int)LIB_STRIP_FRAMES, duration, (int)LIB_STRIP_FRAMES);
+    // Keyframes only is much faster on long files; some files have too few, so it's retried without.
+    for (i32 attempt = duration > 12 ? 0 : 1; attempt < 2; attempt++) {
+        if (export_jpeg(src, MEDIA_NONE, 0, attempt == 0, vf, 6, 120000, tmp) &&
+            MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING))
+            return true;
         DeleteFileW(tmp.s);
     }
     return false;
@@ -882,7 +870,7 @@ static void lib_add_result(const LibResult &r)
     event_post(e);
 }
 
-static void lib_picture(IWICImagingFactory *wic, const LibTask &t, const Path &cache, const Path &ffmpeg)
+static void lib_picture(IWICImagingFactory *wic, const LibTask &t, const Path &cache)
 {
     LibResult r = {};
     r.key = t.key;
@@ -891,7 +879,7 @@ static void lib_picture(IWICImagingFactory *wic, const LibTask &t, const Path &c
     Path jpg = lib_cache_file(cache, t.key, L".jpg");
     i32 w = 0, h = 0;
     u32 *px = 0;
-    if (lib_make_strip(ffmpeg, t.path, t.duration, jpg) && wic) px = wic_load(wic, jpg.s, &w, &h);
+    if (lib_make_strip(t.path, t.duration, jpg) && wic) px = wic_load(wic, jpg.s, &w, &h);
     if (!px) {
         r.failed = true;
         lib_add_result(r);
@@ -933,26 +921,19 @@ static void lib_picture(IWICImagingFactory *wic, const LibTask &t, const Path &c
     lib_add_result(r);
 }
 
-// A poster: the segment's first frame, read once by ffmpeg into its file, then from the file.
-static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Path &cache, const Path &ffmpeg)
+// A poster: the segment's first frame, read once into its file, then from the file.
+static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Path &cache)
 {
     LibResult r = {};
     r.key = t.key;
     r.poster = true;
     Path jpg = lib_poster_file(cache, t.key);
-    if (!file_exists(jpg.s) && t.path.s[0] && ffmpeg.s[0]) {
+    if (!file_exists(jpg.s) && t.path.s[0]) {
         Path tmp = {};
         swprintf(tmp.s, MAX_PATH, L"%s.tmp.jpg", jpg.s);
-        static thread_local wchar_t args[2048];
-        args[0] = 0;
-        static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-y", "-i"};
-        arg_list(args, COUNT(args), head, COUNT(head));
-        cmd_arg(args, COUNT(args), t.path.s);
-        static const char *const tail[] = {"-an", "-frames:v", "1", "-vf", "scale=320:-2:flags=bilinear", "-q:v", "6"};
-        arg_list(args, COUNT(args), tail, COUNT(tail));
-        cmd_arg(args, COUNT(args), tmp.s);
-        i32 code = export_run(ffmpeg.s, args, 30000, 0, 0);
-        if (!(code == 0 && file_exists(tmp.s) && MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING))) DeleteFileW(tmp.s);
+        if (!(export_jpeg(t.path, MEDIA_NONE, 2000000, false, "scale=320:-2:flags=bilinear", 6, 30000, tmp) &&
+              MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING)))
+            DeleteFileW(tmp.s);
     }
     i32 w = 0, h = 0;
     if (wic && file_exists(jpg.s)) r.pixels = wic_load(wic, jpg.s, &w, &h);
@@ -1013,9 +994,9 @@ static DWORD WINAPI lib_thread(void *)
             event_post(e);
             if (GetTickCount64() - started > 2000) log_line("library: scan took %.1f s", (GetTickCount64() - started) / 1000.0);
         } else if (t.kind == LT_POSTER) {
-            lib_poster_read(wic, t, cache, ffmpeg);
+            lib_poster_read(wic, t, cache);
         } else {
-            lib_picture(wic, t, cache, ffmpeg);
+            lib_picture(wic, t, cache);
         }
     }
 }
@@ -5713,7 +5694,7 @@ static i32 tl_seg_at(const BufferIdx &b, i64 t);    // timeline.cpp
 static i32 tl_seg_after(const BufferIdx &b, i64 t); // timeline.cpp
 
 // Each unsaved session's poster: the first frame of the buffer segment at its middle. The library's workers read it
-// with ffmpeg once into thumbs\posters (lib_poster_read), named by the segment's start, so after a relaunch it comes
+// once into thumbs\posters (lib_poster_read), named by the segment's start, so after a relaunch it comes
 // from the file without the buffer's index or ffmpeg. The textures of the ones shown lately are kept here. While
 // Clips is shown, the first ones are read ahead, so Sessions has them at once. A poster goes, its file too, once no
 // unsaved session shows it: its session saved, or its footage pruned from the buffer.

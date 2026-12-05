@@ -6,8 +6,8 @@
 //   read it reads only the folders that changed, and the whole buffer after a prune. There are two heap blocks of
 //   BufferIdx (about 8 MB each): the main thread draws from one while the worker fills the other, and they swap
 //   on EV_TIMELINE. A third holds the worker's copy. All are freed while the screen isn't shown.
-// - the preview worker runs ffmpeg for one small frame of the segment under the wanted time (the newest request
-//   wins) and hands back BGRA pixels. The main thread uploads them as D3D11 textures and keeps the last few.
+// - the preview worker has an export worker read one small frame of the segment under the wanted time (the newest
+//   request wins) and hands back BGRA pixels. The main thread uploads them as D3D11 textures and keeps the last few.
 //
 // Rows, top to bottom: the time ruler, what has been saved (saved.tsv; a click selects it, a double-click plays it,
 // a right click has Open, Edit and Show in folder), the game being played (from activity.tsv, a band per game in its
@@ -34,7 +34,6 @@ struct TlPreviewReq {
     bool exact;  // the frame at `offset`; otherwise the segment's first keyframe, which is much quicker
     f64  offset; // seconds into the segment file
     Path file;
-    Path ffmpeg;
 };
 
 // Keyframes asked for in a batch (timeline_keyframes): at most this many queued, being read or read and not taken.
@@ -42,7 +41,7 @@ enum { TL_BATCH_MAX = 20, TL_BATCH_THREADS = 4 };
 
 struct TlBatchDone {
     i64 key;
-    u8 *px; // TL_FRAME_BYTES from malloc, the main thread frees it; 0 when ffmpeg gave no frame
+    u8 *px; // TL_FRAME_BYTES from malloc, the main thread frees it; 0 when no frame was read
 };
 
 // The only data shared between the main thread and the workers, always under `lock`.
@@ -116,50 +115,23 @@ static DWORD WINAPI tl_index_thread(void *)
     }
 }
 
-// One frame, scaled and letterboxed to TL_FRAME_W x TL_FRAME_H, as raw BGRA on an export worker's stdout.
+// One frame, fitted and letterboxed on black to TL_FRAME_W x TL_FRAME_H BGRA, read by an export worker.
 static bool tl_extract(const TlPreviewReq &r, u8 *px)
 {
-    wchar_t args[4096];
-    args[0] = 0;
-    i32 cap = COUNT(args);
-    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin"};
-    arg_list(args, cap, head, COUNT(head));
-    if (r.exact) arg_pair(args, cap, "-ss", "%.3f", r.offset);
-    else arg_pair(args, cap, "-skip_frame", "nokey");
-    cmd_arg8(args, cap, "-i");
-    cmd_arg(args, cap, r.file.s);
-    arg_pair(args, cap, "-vf", "scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:-1:-1", TL_FRAME_W,
-             TL_FRAME_H, TL_FRAME_W, TL_FRAME_H);
-    static const char *const tail[] = {"-an", "-sn", "-frames:v", "1", "-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"};
-    arg_list(args, cap, tail, COUNT(tail));
-
-    Proc p;
-    if (!export_start(r.ffmpeg.s, args, EXPORT_RAW, &p)) return false;
-    i32 got_total = 0;
-    u64 deadline = GetTickCount64() + 8000;
-    // Polled so a stuck ffmpeg can't hang the worker: it's killed at the deadline, which ends the pipe.
-    while (got_total < TL_FRAME_BYTES) {
-        DWORD avail = 0;
-        if (!PeekNamedPipe(p.out, 0, 0, 0, &avail, 0)) break; // ffmpeg exited and the pipe ended
-        if (avail == 0) {
-            if (GetTickCount64() > deadline) { proc_kill(&p); break; }
-            Sleep(5);
-            continue;
-        }
-        DWORD want = (DWORD)(TL_FRAME_BYTES - got_total), got = 0;
-        if (want > avail) want = avail;
-        if (!ReadFile(p.out, px + got_total, want, &got, 0) || got == 0) break;
-        got_total += (i32)got;
-    }
-    i32 code = proc_wait(&p, 2000);
-    if (code < 0) proc_kill(&p);
-    proc_close(&p);
-    if (got_total < TL_FRAME_BYTES) {
+    u8 *f = 0;
+    i32 w = 0, h = 0;
+    char err[256];
+    if (!export_frame(r.file, r.exact ? r.offset : 0, TL_FRAME_W, TL_FRAME_H, &f, &w, &h, err, sizeof err)) {
         char f8[MAX_PATH * 3];
         wide_to_utf8(r.file.s, f8, sizeof f8);
-        log_line("timeline: no preview frame from %s at %.3f s (ffmpeg exit %d, %d bytes)", f8, r.offset, code, got_total);
+        log_line("timeline: no preview frame from %s at %.3f s: %s", f8, r.offset, err);
         return false;
     }
+    for (i32 i = 0; i < TL_FRAME_W * TL_FRAME_H; i++) ((u32 *)px)[i] = 0xff000000;
+    i32 x0 = (TL_FRAME_W - w) / 2, y0 = (TL_FRAME_H - h) / 2;
+    for (i32 y = 0; y < h; y++)
+        memcpy(px + ((size_t)(y0 + y) * TL_FRAME_W + x0) * 4, f + (size_t)y * w * 4, (size_t)w * 4);
+    free(f);
     return true;
 }
 
@@ -188,7 +160,7 @@ static DWORD WINAPI tl_preview_thread(void *)
     }
 }
 
-// TL_BATCH_THREADS of these read the batch's keyframes, each with its own ffmpeg.
+// TL_BATCH_THREADS of these read the batch's keyframes, each with its own export worker.
 static DWORD WINAPI tl_batch_thread(void *)
 {
     TlPreviewReq req;
@@ -527,7 +499,7 @@ static i64 tl_want_frame(i64 t, bool exact)
     i32 s = tl_seg_at(b, t);
     if (s < 0) return 0;
     const VideoSeg &seg = b.segs[s];
-    // Exact frames to a tenth of a second: closer than that isn't worth another ffmpeg.
+    // Exact frames to a tenth of a second: closer than that isn't worth another read.
     i64 shown_t = exact ? t / 100000 * 100000 : seg.start_us;
     if (shown_t < seg.start_us) shown_t = seg.start_us;
     i64 key = tl_frame_key(shown_t, exact);
@@ -538,12 +510,6 @@ static i64 tl_want_frame(i64 t, bool exact)
     }
     if (key == tl.pending_key || key == tl.failed_key) return key;
 
-    Path ffmpeg = {};
-    if (!ffmpeg_find(g_app.config.ffmpeg, &ffmpeg)) {
-        log_line("timeline: ffmpeg not found, so no preview frames");
-        tl.failed_key = key;
-        return key;
-    }
     wchar_t run[64], name[32];
     utf8_to_wide(b.runs[seg.run].name, run, COUNT(run));
     utf8_to_wide(seg.name, name, COUNT(name));
@@ -552,7 +518,6 @@ static i64 tl_want_frame(i64 t, bool exact)
     g_tl.req.exact = exact;
     g_tl.req.offset = (f64)(shown_t - seg.start_us) / 1e6;
     g_tl.req.file = path_join(path_join(path_join(g_app.config.buffer_dir, L"video"), run), name);
-    g_tl.req.ffmpeg = ffmpeg;
     g_tl.preview_want = true;
     WakeConditionVariable(&g_tl.preview_wake);
     ReleaseSRWLockExclusive(&g_tl.lock);
@@ -793,7 +758,7 @@ static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask)
 }
 
 // Asks for the keyframes timeline_keyframe would give for each of `ts` that aren't cached, read by up to
-// TL_BATCH_THREADS ffmpegs at once; timeline_keyframe(t, false) then gives each as it's read. Meant to be called
+// TL_BATCH_THREADS export workers at once; timeline_keyframe(t, false) then gives each as it's read. Meant to be called
 // every frame with what's on screen: a keyframe still queued that isn't in `ts` is dropped. The cache holds
 // COUNT(Timeline::frames) frames, shared with the Timeline, so `ts` should be a page of tiles, not a whole list.
 static void timeline_keyframes(const i64 *ts, i32 n)
@@ -820,8 +785,6 @@ static void timeline_keyframes(const i64 *ts, i32 n)
         segs[kn++] = s;
     }
 
-    Path ffmpeg = {};
-    bool have_ffmpeg = kn && ffmpeg_find(g_app.config.ffmpeg, &ffmpeg);
     AcquireSRWLockExclusive(&g_tl.lock);
     // Queued ones no longer on screen go
     i32 kept = 0;
@@ -840,7 +803,7 @@ static void timeline_keyframes(const i64 *ts, i32 n)
     }
     g_tl.batch_n = kept;
     i32 added = 0;
-    for (i32 i = 0; i < kn && have_ffmpeg && g_tl_batch_asked_n < TL_BATCH_MAX; i++) {
+    for (i32 i = 0; i < kn && g_tl_batch_asked_n < TL_BATCH_MAX; i++) {
         bool asked = false;
         for (i32 k = 0; k < g_tl_batch_asked_n && !asked; k++) asked = g_tl_batch_asked[k] == keys[i];
         if (asked) continue;
@@ -852,17 +815,11 @@ static void timeline_keyframes(const i64 *ts, i32 n)
         r = {};
         r.key = keys[i];
         r.file = path_join(path_join(path_join(g_app.config.buffer_dir, L"video"), run), name);
-        r.ffmpeg = ffmpeg;
         g_tl_batch_asked[g_tl_batch_asked_n++] = keys[i];
         added++;
     }
     if (added) WakeAllConditionVariable(&g_tl.batch_wake);
     ReleaseSRWLockExclusive(&g_tl.lock);
-    if (kn && !have_ffmpeg) {
-        static bool told;
-        if (!told) log_line("timeline: ffmpeg not found, so no preview frames");
-        told = true;
-    }
     if (added && !g_tl.batch_threads[0])
         for (i32 i = 0; i < TL_BATCH_THREADS; i++) g_tl.batch_threads[i] = thread_start(tl_batch_thread, 0);
 }

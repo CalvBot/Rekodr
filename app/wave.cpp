@@ -4,7 +4,7 @@
 // each level above holds the loudest of two below it, so drawing any zoom reads only a value or two per pixel.
 // Values are one byte, the square root of the level, which is the scale it's drawn at.
 //
-// It's measured in 10-second chunks: the part on screen first, then outwards from it, by a few ffmpegs at once,
+// It's measured in 10-second chunks: the part on screen first, then outwards from it, by a few export workers at once,
 // each reading a run of up to 30 chunks of every track (each to mono at 8 kHz, padded so a short one doesn't end
 // the others, merged one track per channel, raw 16-bit samples on its stdout). So a long session's waveform pops in
 // where you're looking rather than from the start. A finished measure is cached next to the thumbnails
@@ -20,7 +20,7 @@ enum {
     WAVE_PER_SLICE = WAVE_SAMPLE_RATE / WAVE_RATE,
     WAVE_CHUNK_S = 10,
     WAVE_CHUNK = WAVE_CHUNK_S * WAVE_RATE, // slices in a chunk
-    WAVE_RUN_CHUNKS = 30,                  // the most one ffmpeg measures: fewer means following the view sooner
+    WAVE_RUN_CHUNKS = 30,                  // the most one worker measures: fewer means following the view sooner
     WAVE_MAX_WORKERS = 4,
     WAVE_MAX_LEVELS = 32,
 };
@@ -41,7 +41,7 @@ struct WaveData {
     u8  *block;            // every level of every track, one allocation
     volatile u8 *known;    // each chunk's WAVE_UNKNOWN / CLAIMED / KNOWN
     u8   loudest[MEDIA_MAX_TRACKS];
-    Path src, ffmpeg, cache;
+    Path src, cache;
     f64  duration;
     u64  started;
 };
@@ -158,52 +158,42 @@ static bool wave_claim(WaveData *w, i32 *first, i32 *end)
     return k >= 0;
 }
 
-// Measures chunks first..end-1 with one ffmpeg. Returns false if it read no sound.
+// Measures chunks first..end-1 with one export worker. Returns false if it read no sound.
 static bool wave_measure(WaveData *w, i32 first, i32 end)
 {
     i32 n = w->count;
     i32 s0 = first * WAVE_CHUNK, s1 = end * WAVE_CHUNK < w->slices ? end * WAVE_CHUNK : w->slices;
-    // A long filter for many tracks: built in UTF-8, then put on the command line.
+    // Each track as 8 kHz mono s16, padded or cut to the stretch's length, the tracks side by side as channels.
+    i64 samples = (i64)(s1 - s0) * WAVE_PER_SLICE;
     char *graph = (char *)HeapAlloc(GetProcessHeap(), 0, 16384);
     i32 gl = 0;
     for (i32 c = 0; c < n; c++)
         gl += snprintf(graph + gl, 16384 - gl,
                        "%s[0:a:%d]aformat=channel_layouts=mono,aresample=%d,aformat=sample_fmts=s16:channel_layouts=mono:"
-                       "sample_rates=%d%s[w%d]",
-                       c ? ";" : "", w->track[c], (int)WAVE_SAMPLE_RATE, (int)WAVE_SAMPLE_RATE, n > 1 ? ",apad" : "", c);
+                       "sample_rates=%d,apad=whole_len=%lld,atrim=end_sample=%lld[w%d]",
+                       c ? ";" : "", w->track[c], (int)WAVE_SAMPLE_RATE, (int)WAVE_SAMPLE_RATE, samples, samples, c);
     if (n > 1) {
         gl += snprintf(graph + gl, 16384 - gl, ";");
         for (i32 c = 0; c < n; c++) gl += snprintf(graph + gl, 16384 - gl, "[w%d]", c);
         gl += snprintf(graph + gl, 16384 - gl, "amerge=inputs=%d[w]", n);
     }
-    i32 cap = 20000;
-    wchar_t *args = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, cap * sizeof(wchar_t));
-    args[0] = 0;
-    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin"};
-    arg_list(args, cap, head, COUNT(head));
-    char t[32];
-    if (s0 > 0) {
-        snprintf(t, sizeof t, "%.3f", s0 / (f64)WAVE_RATE);
-        cmd_arg8(args, cap, "-ss");
-        cmd_arg8(args, cap, t);
+    MediaJob *j = (MediaJob *)malloc(sizeof(MediaJob));
+    if (!j) {
+        HeapFree(GetProcessHeap(), 0, graph);
+        return false;
     }
-    cmd_arg8(args, cap, "-vn"); // the picture isn't decoded
-    cmd_arg8(args, cap, "-i");
-    cmd_arg(args, cap, w->src.s);
-    cmd_arg8(args, cap, "-filter_complex");
-    cmd_arg8(args, cap, graph);
-    cmd_arg8(args, cap, "-map");
-    cmd_arg8(args, cap, n > 1 ? "[w]" : "[w0]");
-    snprintf(t, sizeof t, "%.3f", (s1 - s0) / (f64)WAVE_RATE); // the padded tracks would go on for ever
-    cmd_arg8(args, cap, "-t");
-    cmd_arg8(args, cap, t);
-    static const char *const tail[] = {"-f", "s16le", "-"};
-    arg_list(args, cap, tail, COUNT(tail));
-    HeapFree(GetProcessHeap(), 0, graph);
-
+    media_job_reset(j);
+    MediaIn *in = media_add_input(j, w->src, false);
+    if (s0 > 0) in->seek_us = (i64)s0 * 1000000 / WAVE_RATE;
+    in->duration_us = (i64)(s1 - s0) * 1000000 / WAVE_RATE;
+    j->graph = graph;
+    str_set(media_add_output(j, n > 1 ? "w" : "w0", false)->encoder, "pcm_s16le");
+    j->out_path = Path{L"pipe:1"};
+    str_set(j->out_format, "s16le");
     Proc p = {};
-    bool started = export_start(w->ffmpeg.s, args, EXPORT_RAW, &p);
-    HeapFree(GetProcessHeap(), 0, args);
+    bool started = export_media_start(j, 0, &p);
+    free(j);
+    HeapFree(GetProcessHeap(), 0, graph);
     if (!started) return false;
 
     i32 frame = 2 * n; // one sample of every track
@@ -247,7 +237,7 @@ static bool wave_measure(WaveData *w, i32 first, i32 end)
     // What the sound didn't reach is silence.
     while (chunk < end) wave_chunk_done(w, chunk++);
     if (!got) {
-        log_line("waveform: ffmpeg read no sound from %.0f s (exit code %d)", s0 / (f64)WAVE_RATE, code);
+        log_line("waveform: no sound read from %.0f s (exit code %d)", s0 / (f64)WAVE_RATE, code);
         return false;
     }
     return true;
@@ -305,11 +295,10 @@ static DWORD WINAPI wave_thread(void *arg)
 }
 
 // Starts measuring the given audio streams of a file. Returns the waveform to read (the caller holds a reference
-// and lets go with wave_release), or 0 without ffmpeg or sound.
+// and lets go with wave_release), or 0 without sound.
 static WaveData *wave_open(const Path &src, u64 key, f64 duration, const i32 *tracks, i32 n)
 {
-    Path ffmpeg = {};
-    if (n <= 0 || duration <= 0 || !ffmpeg_find(g_app.config.ffmpeg, &ffmpeg)) return 0;
+    if (n <= 0 || duration <= 0) return 0;
     if (n > MEDIA_MAX_TRACKS) n = MEDIA_MAX_TRACKS;
     WaveData *w = (WaveData *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(WaveData));
     if (!w) return 0;
@@ -342,7 +331,6 @@ static WaveData *wave_open(const Path &src, u64 key, f64 duration, const i32 *tr
             at += w->size[l];
         }
     w->src = src;
-    w->ffmpeg = ffmpeg;
     // Keyed by the file and which tracks, so a different choice of tracks isn't read from the wrong cache.
     u64 h = key;
     for (i32 c = 0; c < n; c++) h = (h ^ (u64)(tracks[c] + 1)) * 1099511628211ull;
