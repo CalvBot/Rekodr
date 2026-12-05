@@ -62,7 +62,7 @@ static bool mic_test_wav_write(const wchar_t *path, const f32 *frames, i32 n)
     return ok;
 }
 
-// After from Before: the sound's filters, through ffmpeg.
+// After from Before: the sound's filters, through ffmpeg in an export worker.
 static bool mic_test_render(const Path &ffmpeg, const Path &before, const MicSound &s, const Path &after)
 {
     char chain[512];
@@ -77,7 +77,7 @@ static bool mic_test_render(const Path &ffmpeg, const Path &before, const MicSou
     wcscat_s(args, L" ");
     wcscat_s(args, more);
     cmd_arg(args, COUNT(args), after.s);
-    return proc_run(ffmpeg.s, args, 30000, 0, 0) == 0;
+    return export_run(ffmpeg.s, args, 30000, 0, 0) == 0;
 }
 
 // The mic's frames for MIC_TEST_S seconds, 48 kHz stereo float as Windows gives them. False if it can't be opened.
