@@ -498,6 +498,39 @@ static void test_r2_retitle()
     g_app.config.accent = keep_accent;
 }
 
+// The clock counts QPC from the home's shared anchor: on the system clock, never going back, and a new anchor reaches
+// every process through the mapping.
+static void test_clock()
+{
+    i64 t = now_us();
+    T(llabs(t - system_us()) < 20000);
+    i64 last = t;
+    bool forward = true;
+    for (i32 i = 0; i < 100000; i++) {
+        i64 n = now_us();
+        if (n < last) forward = false;
+        last = n;
+    }
+    T(forward);
+    i64 q = clock_qpc();
+    T(clock_from_qpc(q + g_clock_freq) - clock_from_qpc(q) == 1000000);
+    T(llabs(clock_from_qpc(q) - now_us()) < 5000);
+
+    wchar_t name[64] = L"Local\\rekodr.clock";
+    if (u32 h = test_home_hash()) swprintf(name, 64, L"Local\\rekodr.clock.%08x", h);
+    HANDLE m = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+    T(m != 0);
+    if (!m) return;
+    const ClockAnchor *shared = (const ClockAnchor *)MapViewOfFile(m, FILE_MAP_READ, 0, 0, sizeof(ClockAnchor));
+    T(shared && shared->seq > 0 && !(shared->seq & 1));
+    if (shared) {
+        i64 seq = shared->seq, at = clock_anchor();
+        T(shared->seq == seq + 2 && shared->wall_us == at && llabs(at - system_us()) < 20000);
+        UnmapViewOfFile(shared);
+    }
+    CloseHandle(m);
+}
+
 // Reads an export worker's output to the end.
 static void export_drain(Proc *p, char *out, i32 cap)
 {
@@ -9816,6 +9849,7 @@ int main()
     test_ffmpeg_tools_ignored();
     test_ffmpeg_check();
     test_ffmpeg_find_checked();
+    test_clock();
     test_export_worker();
     test_telemetry();
     test_crash_reports();
