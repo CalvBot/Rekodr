@@ -441,12 +441,20 @@ static bool crash_scrub_line(const char *in, const char *profile, char *out, i32
         const char *e = strchr(in, ']');
         if (e) in = e + 1 + (e[1] == ' ');
     }
+    // The role diag.cpp puts after the stamp stays; the drop list is for what follows it
+    const char *role = in;
+    i32 role_n = 0;
+    static const char *const roles[] = {"main ", "record ", "export "};
+    for (const char *r : roles)
+        if (!strncmp(in, r, strlen(r))) role_n = (i32)strlen(r);
+    in += role_n;
     for (const char *d : CRASH_DROP)
         if (!strncmp(in, d, strlen(d))) return false;
     i32 k = 0, pl = (i32)strlen(profile);
     auto put = [&](const char *s, i32 n) {
         for (i32 i = 0; i < n && k < cap - 1; i++) out[k++] = s[i];
     };
+    put(role, role_n);
     for (const char *s = in; *s && *s != '\r' && *s != '\n';) {
         if (pl > 2 && !_strnicmp(s, profile, pl)) {
             put("%USERPROFILE%", 13);
