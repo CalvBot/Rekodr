@@ -35,7 +35,7 @@ set "REKODR_FFMPEG=%CD%\deps\ffmpeg"
 :have_ffmpeg
 if not exist "%REKODR_FFMPEG%\include\libavcodec\avcodec.h" (echo error: no FFmpeg bundle in %REKODR_FFMPEG%& exit /b 1)
 set FLAGS=%FLAGS% /I"%REKODR_FFMPEG%\include"
-set LIBS=%LIBS% /LIBPATH:"%REKODR_FFMPEG%\lib"
+set LIBS=%LIBS% /LIBPATH:"%REKODR_FFMPEG%\lib" avcodec.lib avformat.lib avfilter.lib avutil.lib swscale.lib swresample.lib avdevice.lib
 
 rem ASCII only: no byte above 127 in the sources, and no non-ASCII text written as hex escapes in strings either
 rem (a middle dot as C2 B7, say). Icon font glyphs (private use area, escapes starting EE or EF) are pictures, not

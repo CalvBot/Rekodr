@@ -67,6 +67,23 @@ static void imgui_debug_print(const char *fmt, ...);
 #undef GB
 #pragma warning(pop)
 
+// FFmpeg's libraries (media.cpp), linked as DLLs beside the exe
+extern "C" {
+#pragma warning(push, 0)
+#include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersrc.h>
+#include <libavfilter/buffersink.h>
+#include <libavutil/avutil.h>
+#include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
+#include <libavutil/hwcontext.h>
+#include <libswscale/swscale.h>
+#include <libavdevice/avdevice.h>
+#pragma warning(pop)
+}
+
 #include "base.h"
 #include "app.h"
 #include "version.h"
@@ -103,6 +120,7 @@ static void imgui_debug_print(const char *fmt, ...)
 #include "sounds.cpp"
 #include "diag.cpp"
 #include "proc.cpp"
+#include "media.cpp"
 #include "export.cpp"
 #include "gamedb.cpp"
 #include "mcpack.cpp"

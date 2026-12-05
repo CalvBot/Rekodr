@@ -1,0 +1,1708 @@
+// FFmpeg's libraries, in this process: one runner for every job that reads, filters, encodes or writes media
+// (demux -> decode -> filter graph -> encode -> mux), plus a probe and a single-frame read.
+//
+// A job names its inputs (files or concat lists), one filter graph in FFmpeg's text form whose unlinked pads are
+// labelled like the command line's ("[1:a]" in, "[mix]" out), and its output streams: each either a copy of an
+// input stream or a graph output through an encoder. Work runs on threads of its own:
+//   - each input that only feeds copies is read on its own thread;
+//   - each input the graph reads is read and decoded on its own thread, the graph runs on one, and each of its
+//     outputs is encoded on its own;
+//   - the calling thread writes their packets to the file in time order.
+// So a save's video copy and its sound mix run side by side, and the save takes about as long as the slower one.
+
+static const i64 MEDIA_NONE = INT64_MIN;
+static const i32 MEDIA_MAX_IN = 160, MEDIA_MAX_OUT = 140;
+
+struct MediaIn {
+    Path        path;
+    bool        concat;      // a concat list (FFmpeg's concat demuxer, unsafe paths allowed)
+    char        format[24];  // a demuxer to use ("ffmetadata", "lavfi"), or empty to guess
+    bool        skip_manual; // decoders leave each packet's own skip-samples side data alone (+skip_manual)
+    bool        hw;          // video decodes to D3D11 frames on the GPU
+    i64         seek_us;     // starts here (the keyframe before for copies; decoded streams are cut to it), or MEDIA_NONE
+    i64         offset_us;   // added to every timestamp
+    i64         duration_us; // reads this long from the start (or the seek), 0 = to the end
+};
+
+struct MediaOut {
+    char src[32];       // the graph output's label ("mix"), or for a copy the input stream ("0:v", "1:a:2")
+    bool copy;
+    char encoder[32];   // for a graph output: "aac", "h264_nvenc" ...
+    char opts[256];     // the encoder's options, space-separated key=value ("b=192k profile=high")
+    i32  rate;          // sound: the sample rate to encode at, 0 = as the graph gives it
+    char title[96];     // the stream's title and handler name, or empty
+    bool is_default;    // its disposition: default, or none
+    char tag[8];        // a codec tag ("hvc1"), or empty
+};
+
+struct MediaJob {
+    MediaIn     in[MEDIA_MAX_IN];
+    i32         in_count;
+    const char *graph;          // filter graph text, or 0
+    MediaOut    out[MEDIA_MAX_OUT];
+    i32         out_count;
+    Path        out_path;
+    char        out_format[16]; // "mp4", "matroska", "null" ...
+    bool        faststart;      // mp4: the index goes in front, in a second pass at the end
+    i32         chapters_from;  // the input whose chapters are copied, -1 = none
+    char        meta[8][2][1024]; // the file's tags, key and value
+    i32         meta_count;
+    i64         total_us;       // the output's length, for progress
+    bool        below_normal;   // its threads give way to everything else on the PC
+    // Polled about every 50 ms from the calling thread: true stops the job
+    bool      (*cancelled)(void *ctx);
+    // About every 100 ms: how far the output has got and how fast (1 = real time)
+    void      (*progress)(void *ctx, i64 out_us, f64 speed);
+    void       *ctx;
+    char        error[1024];    // why it failed
+    u64         first_ms, ran_ms; // ms to the first packet written, and the whole run
+};
+
+static void media_job_reset(MediaJob *j)
+{
+    memset(j, 0, sizeof *j);
+    j->chapters_from = -1;
+    for (i32 i = 0; i < MEDIA_MAX_IN; i++) j->in[i].seek_us = MEDIA_NONE;
+}
+
+static MediaIn *media_add_input(MediaJob *j, const Path &p, bool concat)
+{
+    if (j->in_count >= MEDIA_MAX_IN) return 0;
+    MediaIn *in = &j->in[j->in_count++];
+    in->path = p;
+    in->concat = concat;
+    return in;
+}
+
+static MediaOut *media_add_output(MediaJob *j, const char *src, bool copy)
+{
+    if (j->out_count >= MEDIA_MAX_OUT) return 0;
+    MediaOut *o = &j->out[j->out_count++];
+    str_set(o->src, src);
+    o->copy = copy;
+    return o;
+}
+
+static void media_meta(MediaJob *j, const char *key, const char *fmt, ...)
+{
+    if (j->meta_count >= COUNT(j->meta)) return;
+    str_set(j->meta[j->meta_count][0], key);
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(j->meta[j->meta_count][1], sizeof j->meta[0][1], fmt, a);
+    va_end(a);
+    j->meta_count++;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Errors: FFmpeg's error messages go to the log, and to the error of the job whose thread printed them.
+
+struct MediaRun;
+static thread_local MediaRun *t_media_run;
+static void media_fail(MediaRun *r, const char *fmt, ...);
+static void media_note(MediaRun *r, const char *msg, bool fail);
+
+static void media_av_log(void *avcl, int level, const char *fmt, va_list vl)
+{
+    if (level > AV_LOG_ERROR) return;
+    char line[1024];
+    int prefix = 1;
+    av_log_format_line2(avcl, level, fmt, vl, line, sizeof line, &prefix);
+    size_t n = strlen(line);
+    while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+    if (!n) return;
+    // A message alone doesn't stop the job (a damaged packet is skipped); it explains a failure that follows
+    if (t_media_run) media_note(t_media_run, line, false);
+    else log_line("ffmpeg: %s", line);
+}
+
+static void media_init()
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, [](PINIT_ONCE, PVOID, PVOID *) -> BOOL {
+        avdevice_register_all(); // lavfi and dshow inputs
+        av_log_set_level(AV_LOG_ERROR);
+        av_log_set_callback(media_av_log);
+        return TRUE;
+    }, 0, 0);
+}
+
+static const char *media_err(int e, char (&buf)[AV_ERROR_MAX_STRING_SIZE])
+{
+    av_strerror(e, buf, sizeof buf);
+    return buf;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The run: inputs open, the output's streams with their packet queues, and the threads that fill them.
+
+static const i32 MEDIA_QUEUE = 256; // packets a stream holds before its producer waits
+
+struct MediaQueue {
+    AVPacket **pkt;
+    i32        head, count, cap;
+};
+
+struct MediaOStream {
+    AVStream     *st;
+    AVRational    src_tb;     // the time base its queued packets are in
+    MediaQueue    q;
+    i32           producer;   // the thread that fills it
+    bool          ready;      // its codec parameters are set
+    bool          finished;   // its producer will add nothing more
+    bool          started;    // a copy: its first keyframe has gone through
+    i64           last_dts;   // in the stream's own time base, for keeping it rising
+    i64           copy_offset; // a copy: added to its input packets, in the input stream's time base
+};
+
+struct MediaInput {
+    AVFormatContext *fmt;
+    i64              offset_us; // added to every timestamp
+    i64              end_us;    // with a duration: where it ends, after the offset; else MEDIA_NONE
+    i32              producer;
+    i32              copies[MEDIA_MAX_OUT]; // output streams copied from each of this input's streams: out index
+    i32              copy_src[MEDIA_MAX_OUT]; // ... and the input stream each copies
+    i32              copy_count;
+};
+
+struct MediaRun {
+    MediaJob          *job;
+    AVFormatContext   *oc;
+    MediaInput         in[MEDIA_MAX_IN];
+    MediaOStream       os[MEDIA_MAX_OUT];
+    SRWLOCK            lock;
+    // Threads are woken only when they can go on: the writer when a queue it waits on gets a packet, the producers
+    // when a full queue gets room
+    CONDITION_VARIABLE data, space;
+    bool               writer_waiting;
+    bool               abort;
+    bool               failed;
+    i32                producer_count;
+    HANDLE             threads[MEDIA_MAX_IN + 1];
+    i32                thread_count;
+};
+
+// Logs `msg` and adds it to the job's error; `fail` stops the job.
+static void media_note(MediaRun *r, const char *msg, bool fail)
+{
+    log_line("media: %s", msg);
+    AcquireSRWLockExclusive(&r->lock);
+    char *e = r->job->error;
+    size_t have = strlen(e), add = strlen(msg);
+    if (have + add + 3 >= sizeof r->job->error) have = 0; // keep the newest that fit
+    snprintf(e + have, sizeof r->job->error - have, "%s%s", have ? "; " : "", msg);
+    if (fail) {
+        r->failed = r->abort = true;
+        WakeAllConditionVariable(&r->data);
+        WakeAllConditionVariable(&r->space);
+    }
+    ReleaseSRWLockExclusive(&r->lock);
+}
+
+static void media_fail(MediaRun *r, const char *fmt, ...)
+{
+    char msg[512];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(msg, sizeof msg, fmt, a);
+    va_end(a);
+    media_note(r, msg, true);
+}
+
+// Whether producer `p` has a full packet in every stream it still fills: it waits until the writer takes one. A
+// producer never waits while any of its streams is empty, so the writer, waiting for that stream, can't hold it up.
+static bool media_producer_full(MediaRun *r, i32 p)
+{
+    bool any = false;
+    for (i32 i = 0; i < r->job->out_count; i++) {
+        const MediaOStream &o = r->os[i];
+        if (o.producer != p || o.finished) continue;
+        if (o.q.count < MEDIA_QUEUE) return false;
+        any = true;
+    }
+    return any;
+}
+
+// Queues `pkt` (in `tb`) on output stream `i`, taking its reference. False once the job is stopping.
+static bool media_push(MediaRun *r, i32 i, AVPacket *pkt)
+{
+    AVPacket *mine = av_packet_alloc();
+    if (!mine) { media_fail(r, "out of memory"); return false; }
+    av_packet_move_ref(mine, pkt);
+    MediaOStream &o = r->os[i];
+    AcquireSRWLockExclusive(&r->lock);
+    while (!r->abort && media_producer_full(r, o.producer)) SleepConditionVariableSRW(&r->space, &r->lock, 50, 0);
+    bool ok = !r->abort;
+    if (ok) {
+        MediaQueue &q = o.q;
+        if (q.count == q.cap) {
+            i32 cap = q.cap ? q.cap * 2 : 64;
+            AVPacket **p = (AVPacket **)malloc(sizeof *p * cap);
+            if (!p) ok = false;
+            else {
+                for (i32 k = 0; k < q.count; k++) p[k] = q.pkt[(q.head + k) % q.cap];
+                free(q.pkt);
+                q.pkt = p;
+                q.head = 0;
+                q.cap = cap;
+            }
+        }
+        if (ok) {
+            q.pkt[(q.head + q.count++) % q.cap] = mine;
+            mine = 0;
+            if (q.count == 1 && r->writer_waiting) WakeConditionVariable(&r->data);
+        }
+    }
+    ReleaseSRWLockExclusive(&r->lock);
+    if (mine) av_packet_free(&mine);
+    return ok;
+}
+
+static void media_finish_streams(MediaRun *r, i32 producer)
+{
+    AcquireSRWLockExclusive(&r->lock);
+    for (i32 i = 0; i < r->job->out_count; i++)
+        if (r->os[i].producer == producer) r->os[i].finished = true;
+    WakeAllConditionVariable(&r->data);
+    WakeAllConditionVariable(&r->space);
+    ReleaseSRWLockExclusive(&r->lock);
+}
+
+static void media_finish_stream(MediaRun *r, i32 i)
+{
+    AcquireSRWLockExclusive(&r->lock);
+    r->os[i].finished = true;
+    WakeAllConditionVariable(&r->data);
+    WakeAllConditionVariable(&r->space);
+    ReleaseSRWLockExclusive(&r->lock);
+}
+
+static void media_set_ready(MediaRun *r, i32 i)
+{
+    AcquireSRWLockExclusive(&r->lock);
+    r->os[i].ready = true;
+    WakeAllConditionVariable(&r->data);
+    ReleaseSRWLockExclusive(&r->lock);
+}
+
+// "2:a:1" -> input 2, the second sound stream. False if it names no stream.
+static bool media_stream_spec(const MediaRun *r, const char *spec, i32 *in, i32 *stream)
+{
+    char *end = 0;
+    long i = strtol(spec, &end, 10);
+    if (end == spec || i < 0 || i >= r->job->in_count || !r->in[i].fmt) return false;
+    AVMediaType type = AVMEDIA_TYPE_UNKNOWN;
+    long nth = 0;
+    if (*end == ':') {
+        end++;
+        if (*end == 'v') type = AVMEDIA_TYPE_VIDEO;
+        else if (*end == 'a') type = AVMEDIA_TYPE_AUDIO;
+        else if (*end == 's') type = AVMEDIA_TYPE_SUBTITLE;
+        else return false;
+        end++;
+        if (*end == ':') nth = strtol(end + 1, &end, 10);
+        else if (*end) return false;
+    } else if (*end) {
+        return false;
+    }
+    const AVFormatContext *f = r->in[i].fmt;
+    for (u32 s = 0; s < f->nb_streams; s++) {
+        AVMediaType t = f->streams[s]->codecpar->codec_type;
+        if (t == AVMEDIA_TYPE_ATTACHMENT || (f->streams[s]->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+        if (type != AVMEDIA_TYPE_UNKNOWN && t != type) continue;
+        if (nth-- == 0) {
+            *in = (i32)i;
+            *stream = (i32)s;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether `pkt` of input `in` is a second past its duration: nothing after it is wanted, and the input is done.
+static bool media_past_end(const MediaRun *r, i32 in, const AVPacket *pkt)
+{
+    const MediaInput &mi = r->in[in];
+    i64 ts = pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts;
+    if (mi.end_us == MEDIA_NONE || ts == AV_NOPTS_VALUE) return false;
+    i64 us = av_rescale_q(ts, mi.fmt->streams[pkt->stream_index]->time_base, AV_TIME_BASE_Q) + mi.offset_us;
+    return us > mi.end_us + 1000000;
+}
+
+// A copied packet from input `in`: its timestamps moved by the input's offset, queued on each stream copying it.
+static bool media_copy_packet(MediaRun *r, i32 in, AVPacket *pkt)
+{
+    MediaInput &mi = r->in[in];
+    bool ok = true;
+    for (i32 c = 0; c < mi.copy_count && ok; c++) {
+        if (mi.copy_src[c] != pkt->stream_index) continue;
+        MediaOStream &o = r->os[mi.copies[c]];
+        if (mi.end_us != MEDIA_NONE && pkt->pts != AV_NOPTS_VALUE &&
+            av_rescale_q(pkt->pts + o.copy_offset, o.src_tb, AV_TIME_BASE_Q) >= mi.end_us)
+            continue;
+        if (!o.started) {
+            if (o.st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && !(pkt->flags & AV_PKT_FLAG_KEY)) continue;
+            o.started = true;
+        }
+        AVPacket *p = av_packet_clone(pkt);
+        if (!p) { media_fail(r, "out of memory"); return false; }
+        if (p->pts != AV_NOPTS_VALUE) p->pts += o.copy_offset;
+        if (p->dts != AV_NOPTS_VALUE) p->dts += o.copy_offset;
+        ok = media_push(r, mi.copies[c], p);
+        av_packet_free(&p);
+    }
+    return ok;
+}
+
+static DWORD WINAPI media_copy_thread(void *arg)
+{
+    MediaRun *r = (MediaRun *)((void **)arg)[0];
+    i32 in = (i32)(intptr_t)((void **)arg)[1];
+    free(arg);
+    t_media_run = r;
+    MediaInput &mi = r->in[in];
+    AVPacket *pkt = av_packet_alloc();
+    while (pkt && !r->abort) {
+        int e = av_read_frame(mi.fmt, pkt);
+        if (e == AVERROR_EOF || (e >= 0 && media_past_end(r, in, pkt))) break;
+        if (e < 0) {
+            char b[AV_ERROR_MAX_STRING_SIZE];
+            media_fail(r, "reading input %d: %s", in, media_err(e, b));
+            break;
+        }
+        bool ok = media_copy_packet(r, in, pkt);
+        av_packet_unref(pkt);
+        if (!ok) break;
+    }
+    av_packet_free(&pkt);
+    media_finish_streams(r, mi.producer);
+    t_media_run = 0;
+    return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The graph: each of its inputs read and decoded on a thread of its own, the filter graph on one, and each encoder on
+// one.
+
+struct MediaGIn { // an input stream the graph reads
+    i32              in, stream;
+    AVCodecContext  *dec;
+    AVFilterContext *src[8]; // the sources fed from it, one per label naming it
+    i32              src_count;
+    AVFrame        **q;      // decoded frames waiting for the graph, a ring
+    i32              head, count, cap;
+    bool             eof;    // its reader has queued its last frame
+    bool             closed; // ... and the graph has been told
+    AVBufferRef     *hw_device;
+};
+
+// A graph output: its sink, and its encoder on a thread of its own, fed frames through a short queue, so several
+// tracks encode at once.
+static const i32 MEDIA_FRAMES = 32;
+
+struct MediaGraph;
+
+struct MediaGOut {
+    i32                out;   // the job's output
+    AVFilterContext   *sink;
+    AVCodecContext    *enc;
+    bool               done;  // the sink has ended
+    MediaGraph        *g;
+    HANDLE             thread;
+    SRWLOCK            lock;
+    CONDITION_VARIABLE cv;
+    AVFrame           *frames[MEDIA_FRAMES];
+    i32                head, count;
+    bool               ended; // no more frames: the encoder flushes and stops
+    AVPacket          *pkt;
+};
+
+static DWORD WINAPI media_encoder_thread(void *arg);
+
+struct MediaGraph {
+    MediaRun          *r;
+    i32                producer;
+    AVFilterGraph     *graph;
+    MediaGIn           gin[MEDIA_MAX_IN];
+    i32                gin_count;
+    MediaGOut          gout[MEDIA_MAX_OUT];
+    i32                gout_count;
+    AVFrame           *frame;
+    // The frame queues, between the readers and the graph
+    SRWLOCK            lock;
+    CONDITION_VARIABLE cv;
+    bool               built; // before, the queues have no limit: the graph waits for every input's first frame
+    bool               stop;  // the graph is done: the readers stop
+    HANDLE             readers[MEDIA_MAX_IN];
+    i32                reader_count;
+};
+
+static MediaGIn *media_gin(MediaGraph *g, i32 in, i32 stream)
+{
+    for (i32 i = 0; i < g->gin_count; i++)
+        if (g->gin[i].in == in && g->gin[i].stream == stream) return &g->gin[i];
+    return 0;
+}
+
+static enum AVPixelFormat media_hw_format(AVCodecContext *, const enum AVPixelFormat *fmts)
+{
+    for (const enum AVPixelFormat *f = fmts; *f != AV_PIX_FMT_NONE; f++)
+        if (*f == AV_PIX_FMT_D3D11) return *f;
+    return fmts[0];
+}
+
+static bool media_open_decoder(MediaGraph *g, MediaGIn *gi)
+{
+    MediaRun *r = g->r;
+    AVStream *st = r->in[gi->in].fmt->streams[gi->stream];
+    const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+    if (!codec) {
+        media_fail(r, "input %d stream %d: no decoder for %s", gi->in, gi->stream, avcodec_get_name(st->codecpar->codec_id));
+        return false;
+    }
+    gi->dec = avcodec_alloc_context3(codec);
+    if (!gi->dec || avcodec_parameters_to_context(gi->dec, st->codecpar) < 0) { media_fail(r, "out of memory"); return false; }
+    gi->dec->pkt_timebase = st->time_base;
+    gi->dec->framerate = av_guess_frame_rate(r->in[gi->in].fmt, st, 0);
+    const MediaIn &mi = r->job->in[gi->in];
+    if (mi.hw && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+        if (av_hwdevice_ctx_create(&gi->hw_device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) >= 0) {
+            gi->dec->hw_device_ctx = av_buffer_ref(gi->hw_device);
+            gi->dec->get_format = media_hw_format;
+        } else {
+            log_line("media: input %d: no D3D11 decoding here; decoding on the CPU", gi->in);
+        }
+    }
+    AVDictionary *opts = 0;
+    if (mi.skip_manual) av_dict_set(&opts, "flags2", "+skip_manual", 0);
+    av_dict_set(&opts, "threads", "auto", 0);
+    int e = avcodec_open2(gi->dec, codec, &opts);
+    av_dict_free(&opts);
+    if (e < 0) {
+        char b[AV_ERROR_MAX_STRING_SIZE];
+        media_fail(r, "input %d stream %d: opening its decoder: %s", gi->in, gi->stream, media_err(e, b));
+        return false;
+    }
+    return true;
+}
+
+// Whether input `in`'s reader has a full queue for every stream of it the graph reads and that hasn't ended: it
+// waits. It never waits while one is short, so the graph, waiting on that one, can't hold it up.
+static bool media_reader_full(MediaGraph *g, i32 in)
+{
+    bool any = false;
+    for (i32 i = 0; i < g->gin_count; i++) {
+        const MediaGIn &gi = g->gin[i];
+        if (gi.in != in || gi.eof) continue;
+        if (gi.count < MEDIA_FRAMES) return false;
+        any = true;
+    }
+    return any;
+}
+
+// Queues decoded frame `f` (its reference taken) for the graph; dropped once the graph is done. False once the job
+// stops.
+static bool media_queue_frame(MediaGraph *g, MediaGIn *gi, AVFrame *f)
+{
+    MediaRun *r = g->r;
+    if (g->stop) {
+        av_frame_unref(f);
+        return !r->abort;
+    }
+    // Channels in no stated order get the usual layout for their count, as the command line does
+    if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC && f->ch_layout.nb_channels) {
+        int n = f->ch_layout.nb_channels;
+        av_channel_layout_uninit(&f->ch_layout);
+        av_channel_layout_default(&f->ch_layout, n);
+    }
+    AVFrame *mine = av_frame_alloc();
+    if (!mine) { media_fail(r, "out of memory"); return false; }
+    av_frame_move_ref(mine, f);
+    AcquireSRWLockExclusive(&g->lock);
+    while (!r->abort && !g->stop && g->built && media_reader_full(g, gi->in))
+        SleepConditionVariableSRW(&g->cv, &g->lock, 50, 0);
+    bool ok = !r->abort;
+    if (g->stop) { // done while this waited
+        ReleaseSRWLockExclusive(&g->lock);
+        av_frame_free(&mine);
+        return ok;
+    }
+    if (ok && gi->count == gi->cap) {
+        i32 cap = gi->cap ? gi->cap * 2 : 64;
+        AVFrame **q = (AVFrame **)malloc(sizeof *q * cap);
+        if (!q) ok = false;
+        else {
+            for (i32 k = 0; k < gi->count; k++) q[k] = gi->q[(gi->head + k) % gi->cap];
+            free(gi->q);
+            gi->q = q;
+            gi->head = 0;
+            gi->cap = cap;
+        }
+    }
+    if (ok) {
+        gi->q[(gi->head + gi->count++) % gi->cap] = mine;
+        mine = 0;
+        if (gi->count == 1) WakeAllConditionVariable(&g->cv); // the graph may wait on it
+    }
+    ReleaseSRWLockExclusive(&g->lock);
+    av_frame_free(&mine);
+    return ok;
+}
+
+static void media_gin_eof(MediaGraph *g, MediaGIn *gi)
+{
+    AcquireSRWLockExclusive(&g->lock);
+    gi->eof = true;
+    WakeAllConditionVariable(&g->cv);
+    ReleaseSRWLockExclusive(&g->lock);
+}
+
+static bool media_send_frame(MediaGraph *g, MediaGIn *gi, AVFrame *f)
+{
+    for (i32 s = 0; s < gi->src_count; s++) {
+        int e = av_buffersrc_add_frame_flags(gi->src[s], f, AV_BUFFERSRC_FLAG_KEEP_REF);
+        if (e < 0 && e != AVERROR_EOF) {
+            char b[AV_ERROR_MAX_STRING_SIZE];
+            media_fail(g->r, "input %d stream %d: into the graph: %s", gi->in, gi->stream, media_err(e, b));
+            return false;
+        }
+    }
+    return true;
+}
+
+// Queues every frame the decoder has ready.
+static bool media_drain_decoder(MediaGraph *g, MediaGIn *gi, AVFrame *f)
+{
+    for (;;) {
+        int e = avcodec_receive_frame(gi->dec, f);
+        if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return true;
+        if (e < 0) {
+            char b[AV_ERROR_MAX_STRING_SIZE];
+            media_fail(g->r, "input %d stream %d: decoding: %s", gi->in, gi->stream, media_err(e, b));
+            return false;
+        }
+        f->pts = f->best_effort_timestamp;
+        if (!media_queue_frame(g, gi, f)) return false;
+    }
+}
+
+// A graph input's reader: its packets decoded into the graph's queues, or copied, or dropped.
+static DWORD WINAPI media_reader_thread(void *arg)
+{
+    MediaGraph *g = (MediaGraph *)((void **)arg)[0];
+    i32 in = (i32)(intptr_t)((void **)arg)[1];
+    free(arg);
+    MediaRun *r = g->r;
+    t_media_run = r;
+    MediaInput &mi = r->in[in];
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *f = av_frame_alloc();
+    bool ok = pkt && f;
+    if (!ok) media_fail(r, "out of memory");
+    // Once the graph is done, it reads on only for its copies
+    while (ok && !r->abort && !(g->stop && !mi.copy_count)) {
+        int e = av_read_frame(mi.fmt, pkt);
+        if (e >= 0 && media_past_end(r, in, pkt)) {
+            av_packet_unref(pkt);
+            e = AVERROR_EOF;
+        }
+        if (e == AVERROR_EOF) {
+            for (i32 i = 0; i < g->gin_count && ok; i++) {
+                MediaGIn *gi = &g->gin[i];
+                if (gi->in != in) continue;
+                avcodec_send_packet(gi->dec, 0);
+                ok = media_drain_decoder(g, gi, f);
+            }
+            break;
+        }
+        if (e < 0) {
+            char b[AV_ERROR_MAX_STRING_SIZE];
+            media_fail(r, "reading input %d: %s", in, media_err(e, b));
+            break;
+        }
+        ok = media_copy_packet(r, in, pkt);
+        MediaGIn *gi = ok && !g->stop ? media_gin(g, in, pkt->stream_index) : 0;
+        if (gi) {
+            AVRational tb = mi.fmt->streams[gi->stream]->time_base;
+            i64 off = av_rescale_q(mi.offset_us, AV_TIME_BASE_Q, tb);
+            if (pkt->pts != AV_NOPTS_VALUE) pkt->pts += off;
+            if (pkt->dts != AV_NOPTS_VALUE) pkt->dts += off;
+            e = avcodec_send_packet(gi->dec, pkt);
+            if (e < 0 && e != AVERROR(EAGAIN) && e != AVERROR_INVALIDDATA) {
+                char b[AV_ERROR_MAX_STRING_SIZE];
+                media_fail(r, "input %d stream %d: decoding: %s", in, gi->stream, media_err(e, b));
+                ok = false;
+            } else {
+                ok = media_drain_decoder(g, gi, f);
+            }
+        }
+        av_packet_unref(pkt);
+    }
+    // Ended, failed or stopped: the graph waits no longer for any of its streams
+    for (i32 i = 0; i < g->gin_count; i++)
+        if (g->gin[i].in == in) media_gin_eof(g, &g->gin[i]);
+    av_frame_free(&f);
+    av_packet_free(&pkt);
+    t_media_run = 0;
+    return 0;
+}
+
+// Feeds the graph `gi`'s next frame, waiting for its reader; at its end, closes its sources. False once the job stops.
+static bool media_feed(MediaGraph *g, MediaGIn *gi)
+{
+    MediaRun *r = g->r;
+    AcquireSRWLockExclusive(&g->lock);
+    while (!gi->count && !gi->eof && !r->abort) SleepConditionVariableSRW(&g->cv, &g->lock, 50, 0);
+    AVFrame *f = 0;
+    if (gi->count) {
+        f = gi->q[gi->head];
+        gi->head = (gi->head + 1) % gi->cap;
+        if (gi->count-- == MEDIA_FRAMES) WakeAllConditionVariable(&g->cv); // its reader may wait
+    }
+    ReleaseSRWLockExclusive(&g->lock);
+    if (r->abort) {
+        av_frame_free(&f);
+        return false;
+    }
+    if (!f) {
+        gi->closed = true;
+        for (i32 s = 0; s < gi->src_count; s++) av_buffersrc_close(gi->src[s], AV_NOPTS_VALUE, 0);
+        return true;
+    }
+    bool ok = media_send_frame(g, gi, f);
+    av_frame_free(&f);
+    return ok;
+}
+
+// A source for `gi`, shaped like its first frame (or its stream when it has none), linked to `pad` of `to`. With a
+// seek, a trim between cuts away what decodes before it.
+static bool media_link_source(MediaGraph *g, MediaGIn *gi, AVFilterContext *to, int pad, i32 n)
+{
+    MediaRun *r = g->r;
+    AVStream *st = r->in[gi->in].fmt->streams[gi->stream];
+    const AVFrame *f = gi->count ? gi->q[gi->head] : 0;
+    char args[512], name[32];
+    snprintf(name, sizeof name, "in%d_%d_%d", gi->in, gi->stream, n);
+    bool video = st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
+    AVFilterContext *src = 0;
+    if (video) {
+        i32 w = f ? f->width : gi->dec->width, h = f ? f->height : gi->dec->height;
+        i32 fmt = f ? f->format : gi->dec->pix_fmt;
+        AVRational sar = f ? f->sample_aspect_ratio : gi->dec->sample_aspect_ratio;
+        AVRational fr = gi->dec->framerate;
+        snprintf(args, sizeof args, "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d", w, h, fmt,
+                 st->time_base.num, st->time_base.den, sar.num ? sar.num : 1, sar.den ? sar.den : 1);
+        if (fr.num > 0 && fr.den > 0) {
+            size_t l = strlen(args);
+            snprintf(args + l, sizeof args - l, ":frame_rate=%d/%d", fr.num, fr.den);
+        }
+        if (avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), name, args, 0, g->graph) < 0) goto fail;
+        if (f && f->hw_frames_ctx) {
+            AVBufferSrcParameters *p = av_buffersrc_parameters_alloc();
+            if (!p) goto fail;
+            p->hw_frames_ctx = f->hw_frames_ctx;
+            int e = av_buffersrc_parameters_set(src, p);
+            av_free(p);
+            if (e < 0) goto fail;
+        }
+    } else {
+        i32 rate = f ? f->sample_rate : gi->dec->sample_rate;
+        i32 fmt = f ? f->format : gi->dec->sample_fmt;
+        char layout[64] = "stereo";
+        const AVChannelLayout *cl = f ? &f->ch_layout : &gi->dec->ch_layout;
+        if (cl->nb_channels) av_channel_layout_describe(cl, layout, sizeof layout);
+        snprintf(args, sizeof args, "time_base=%d/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s", st->time_base.num,
+                 st->time_base.den, rate, av_get_sample_fmt_name((AVSampleFormat)fmt), layout);
+        if (avfilter_graph_create_filter(&src, avfilter_get_by_name("abuffer"), name, args, 0, g->graph) < 0) goto fail;
+    }
+    {
+        AVFilterContext *last = src;
+        const MediaIn &in = r->job->in[gi->in];
+        if (in.seek_us != MEDIA_NONE || in.duration_us > 0) {
+            AVFilterContext *trim = 0;
+            char targs[96];
+            snprintf(targs, sizeof targs, "start=%.6f", in.offset_us / 1e6);
+            if (in.duration_us > 0) {
+                size_t l = strlen(targs);
+                snprintf(targs + l, sizeof targs - l, ":end=%.6f", (in.offset_us + in.duration_us) / 1e6);
+            }
+            snprintf(name, sizeof name, "cut%d_%d_%d", gi->in, gi->stream, n);
+            if (avfilter_graph_create_filter(&trim, avfilter_get_by_name(video ? "trim" : "atrim"), name, targs, 0,
+                                             g->graph) < 0 ||
+                avfilter_link(src, 0, trim, 0) < 0)
+                goto fail;
+            last = trim;
+        }
+        if (avfilter_link(last, 0, to, pad) < 0) goto fail;
+    }
+    gi->src[gi->src_count++] = src;
+    return true;
+fail:
+    media_fail(r, "input %d stream %d: couldn't make its graph source (%s)", gi->in, gi->stream, args);
+    return false;
+}
+
+// The encoder's formats as a format filter's list ("fltp|s16"), empty when it takes any.
+static void media_enc_formats(const AVCodec *c, bool video, char *out, i32 cap)
+{
+    out[0] = 0;
+    const void *list = 0;
+    int n = 0;
+    if (avcodec_get_supported_config(0, c, video ? AV_CODEC_CONFIG_PIX_FORMAT : AV_CODEC_CONFIG_SAMPLE_FORMAT, 0, &list,
+                                     &n) < 0 || !list)
+        return;
+    for (int i = 0; i < n; i++) {
+        const char *name = video ? av_get_pix_fmt_name(((const AVPixelFormat *)list)[i])
+                                 : av_get_sample_fmt_name(((const AVSampleFormat *)list)[i]);
+        if (!name) continue;
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%s", l ? "|" : "", name);
+    }
+}
+
+// A sink for graph output `go`, after a format filter that gives its encoder what it takes.
+static bool media_link_sink(MediaGraph *g, MediaGOut *go, AVFilterContext *from, int pad)
+{
+    MediaRun *r = g->r;
+    const MediaOut &o = r->job->out[go->out];
+    const AVCodec *c = avcodec_find_encoder_by_name(o.encoder);
+    if (!c) {
+        media_fail(r, "no encoder %s", o.encoder);
+        return false;
+    }
+    bool video = c->type == AVMEDIA_TYPE_VIDEO;
+    char name[32], fmts[512], args[640];
+    snprintf(name, sizeof name, "out%d", go->out);
+    if (avfilter_graph_create_filter(&go->sink, avfilter_get_by_name(video ? "buffersink" : "abuffersink"), name, 0, 0,
+                                     g->graph) < 0) {
+        media_fail(r, "couldn't make the sink for %s", o.src);
+        return false;
+    }
+    media_enc_formats(c, video, fmts, sizeof fmts);
+    args[0] = 0;
+    // A hardware encoder takes the graph's GPU frames as they are
+    bool hw = video && (c->capabilities & AV_CODEC_CAP_HARDWARE) && strstr(fmts, "d3d11");
+    if (video && fmts[0] && !hw) snprintf(args, sizeof args, "pix_fmts=%s", fmts);
+    if (!video) {
+        if (fmts[0]) snprintf(args, sizeof args, "sample_fmts=%s", fmts);
+        if (o.rate) {
+            size_t l = strlen(args);
+            snprintf(args + l, sizeof args - l, "%ssample_rates=%d", l ? ":" : "", o.rate);
+        }
+    }
+    AVFilterContext *last = from;
+    int last_pad = pad;
+    if (args[0]) {
+        AVFilterContext *f = 0;
+        snprintf(name, sizeof name, "outfmt%d", go->out);
+        if (avfilter_graph_create_filter(&f, avfilter_get_by_name(video ? "format" : "aformat"), name, args, 0, g->graph) < 0 ||
+            avfilter_link(from, pad, f, 0) < 0) {
+            media_fail(r, "couldn't fit %s to %s (%s)", o.src, o.encoder, args);
+            return false;
+        }
+        last = f;
+        last_pad = 0;
+    }
+    if (avfilter_link(last, last_pad, go->sink, 0) < 0) {
+        media_fail(r, "couldn't link %s", o.src);
+        return false;
+    }
+    return true;
+}
+
+// The encoder for `go`, shaped by its sink now the graph is built; its stream is then ready.
+static bool media_open_encoder(MediaGraph *g, MediaGOut *go)
+{
+    MediaRun *r = g->r;
+    const MediaOut &o = r->job->out[go->out];
+    const AVCodec *c = avcodec_find_encoder_by_name(o.encoder);
+    AVCodecContext *e = go->enc = avcodec_alloc_context3(c);
+    if (!e) { media_fail(r, "out of memory"); return false; }
+    AVFilterContext *s = go->sink;
+    e->time_base = av_buffersink_get_time_base(s);
+    if (c->type == AVMEDIA_TYPE_VIDEO) {
+        e->width = av_buffersink_get_w(s);
+        e->height = av_buffersink_get_h(s);
+        e->pix_fmt = (AVPixelFormat)av_buffersink_get_format(s);
+        e->sample_aspect_ratio = av_buffersink_get_sample_aspect_ratio(s);
+        e->framerate = av_buffersink_get_frame_rate(s);
+        e->color_range = av_buffersink_get_color_range(s);
+        e->colorspace = av_buffersink_get_colorspace(s);
+        if (AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(s)) e->hw_frames_ctx = av_buffer_ref(hw);
+    } else {
+        e->sample_rate = av_buffersink_get_sample_rate(s);
+        e->sample_fmt = (AVSampleFormat)av_buffersink_get_format(s);
+        av_buffersink_get_ch_layout(s, &e->ch_layout);
+        e->time_base = AVRational{1, e->sample_rate};
+    }
+    if (r->oc->oformat->flags & AVFMT_GLOBALHEADER) e->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    AVDictionary *opts = 0;
+    if (o.opts[0] && av_dict_parse_string(&opts, o.opts, "=", " ", 0) < 0) {
+        media_fail(r, "%s: bad options \"%s\"", o.encoder, o.opts);
+        av_dict_free(&opts);
+        return false;
+    }
+    int err = avcodec_open2(e, c, &opts);
+    const AVDictionaryEntry *left = av_dict_iterate(opts, 0);
+    if (err >= 0 && left) log_line("media: %s took no option %s", o.encoder, left->key);
+    av_dict_free(&opts);
+    if (err < 0) {
+        char b[AV_ERROR_MAX_STRING_SIZE];
+        media_fail(r, "opening %s for %s: %s", o.encoder, o.src, media_err(err, b));
+        return false;
+    }
+    if (c->type == AVMEDIA_TYPE_AUDIO && e->frame_size && !(c->capabilities & AV_CODEC_CAP_VARIABLE_FRAME_SIZE))
+        av_buffersink_set_frame_size(s, e->frame_size);
+    MediaOStream &os = r->os[go->out];
+    if (avcodec_parameters_from_context(os.st->codecpar, e) < 0) { media_fail(r, "out of memory"); return false; }
+    os.st->time_base = e->time_base;
+    os.src_tb = e->time_base;
+    media_set_ready(r, go->out);
+    return true;
+}
+
+// Builds the graph from its text: each unlinked input fed from the stream its label names, each unlinked output
+// to the encoder of the job's output with that label.
+static bool media_build_graph(MediaGraph *g)
+{
+    MediaRun *r = g->r;
+    g->graph = avfilter_graph_alloc();
+    if (!g->graph) { media_fail(r, "out of memory"); return false; }
+    AVFilterInOut *ins = 0, *outs = 0;
+    int e = avfilter_graph_parse_ptr(g->graph, r->job->graph, &ins, &outs, 0);
+    if (e < 0) {
+        char b[AV_ERROR_MAX_STRING_SIZE];
+        media_fail(r, "the filter graph: %s", media_err(e, b));
+        return false;
+    }
+    bool ok = true;
+    i32 n = 0;
+    for (AVFilterInOut *p = ins; p && ok; p = p->next, n++) {
+        i32 in = 0, stream = 0;
+        MediaGIn *gi = p->name && media_stream_spec(r, p->name, &in, &stream) ? media_gin(g, in, stream) : 0;
+        if (!gi) {
+            media_fail(r, "the graph reads [%s], which names no input", p->name ? p->name : "");
+            ok = false;
+        } else if (gi->src_count == COUNT(gi->src)) {
+            media_fail(r, "the graph reads [%s] too often", p->name);
+            ok = false;
+        } else {
+            ok = media_link_source(g, gi, p->filter_ctx, p->pad_idx, n);
+        }
+    }
+    for (AVFilterInOut *p = outs; p && ok; p = p->next) {
+        MediaGOut *go = 0;
+        for (i32 i = 0; i < g->gout_count; i++)
+            if (p->name && !strcmp(r->job->out[g->gout[i].out].src, p->name)) go = &g->gout[i];
+        if (!go || go->sink) {
+            media_fail(r, "the graph's output [%s] goes nowhere", p->name ? p->name : "");
+            ok = false;
+        } else {
+            ok = media_link_sink(g, go, p->filter_ctx, p->pad_idx);
+        }
+    }
+    avfilter_inout_free(&ins);
+    avfilter_inout_free(&outs);
+    for (i32 i = 0; i < g->gout_count && ok; i++)
+        if (!g->gout[i].sink) {
+            media_fail(r, "the graph has no output [%s]", r->job->out[g->gout[i].out].src);
+            ok = false;
+        }
+    if (!ok) return false;
+    e = avfilter_graph_config(g->graph, 0);
+    if (e < 0) {
+        char b[AV_ERROR_MAX_STRING_SIZE];
+        media_fail(r, "setting up the filter graph: %s", media_err(e, b));
+        return false;
+    }
+    for (i32 i = 0; i < g->gout_count; i++) {
+        MediaGOut *go = &g->gout[i];
+        if (!media_open_encoder(g, go)) return false;
+        go->g = g;
+        go->pkt = av_packet_alloc();
+        InitializeSRWLock(&go->lock);
+        InitializeConditionVariable(&go->cv);
+        go->thread = go->pkt ? CreateThread(0, 1 << 20, media_encoder_thread, go, 0, 0) : 0;
+        if (!go->thread) {
+            media_fail(r, "couldn't start an encoder thread");
+            return false;
+        }
+        if (r->job->below_normal) SetThreadPriority(go->thread, THREAD_PRIORITY_BELOW_NORMAL);
+    }
+    AcquireSRWLockExclusive(&g->lock);
+    g->built = true;
+    ReleaseSRWLockExclusive(&g->lock);
+    return true;
+}
+
+// Encodes `f` (0 = the end) for `go` on its encoder thread, queueing its packets.
+static bool media_encode_now(MediaRun *r, MediaGOut *go, AVFrame *f)
+{
+    if (f && f->pict_type != AV_PICTURE_TYPE_NONE) f->pict_type = AV_PICTURE_TYPE_NONE;
+    int e = avcodec_send_frame(go->enc, f);
+    if (e < 0 && e != AVERROR_EOF) {
+        char b[AV_ERROR_MAX_STRING_SIZE];
+        media_fail(r, "encoding %s: %s", r->job->out[go->out].src, media_err(e, b));
+        return false;
+    }
+    for (;;) {
+        e = avcodec_receive_packet(go->enc, go->pkt);
+        if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return true;
+        if (e < 0) {
+            char b[AV_ERROR_MAX_STRING_SIZE];
+            media_fail(r, "encoding %s: %s", r->job->out[go->out].src, media_err(e, b));
+            return false;
+        }
+        if (!media_push(r, go->out, go->pkt)) return false;
+    }
+}
+
+static DWORD WINAPI media_encoder_thread(void *arg)
+{
+    MediaGOut *go = (MediaGOut *)arg;
+    MediaRun *r = go->g->r;
+    t_media_run = r;
+    for (;;) {
+        AcquireSRWLockExclusive(&go->lock);
+        while (!go->count && !go->ended && !r->abort) SleepConditionVariableSRW(&go->cv, &go->lock, 50, 0);
+        AVFrame *f = 0;
+        bool end = false;
+        if (go->count) {
+            f = go->frames[go->head];
+            go->head = (go->head + 1) % MEDIA_FRAMES;
+            if (go->count-- == MEDIA_FRAMES) WakeAllConditionVariable(&go->cv); // the graph may wait
+        } else {
+            end = true;
+        }
+        ReleaseSRWLockExclusive(&go->lock);
+        if (r->abort) {
+            av_frame_free(&f);
+            break;
+        }
+        bool ok = media_encode_now(r, go, f);
+        av_frame_free(&f);
+        if (!ok || end) break;
+    }
+    // Its stream is done, so the writer doesn't wait on it while the graph's inputs are still being copied
+    media_finish_stream(r, go->out);
+    t_media_run = 0;
+    return 0;
+}
+
+// Hands `f` (0 = the end) to `go`'s encoder thread, waiting while its queue is full. False once the job stops.
+static bool media_encode(MediaGraph *g, MediaGOut *go, AVFrame *f)
+{
+    MediaRun *r = g->r;
+    AVFrame *mine = 0;
+    if (f) {
+        mine = av_frame_alloc();
+        if (!mine) { media_fail(r, "out of memory"); return false; }
+        av_frame_move_ref(mine, f);
+    }
+    AcquireSRWLockExclusive(&go->lock);
+    while (mine && go->count == MEDIA_FRAMES && !r->abort) SleepConditionVariableSRW(&go->cv, &go->lock, 50, 0);
+    bool ok = !r->abort;
+    if (ok && mine) {
+        go->frames[(go->head + go->count++) % MEDIA_FRAMES] = mine;
+        mine = 0;
+    } else if (ok) {
+        go->ended = true;
+    }
+    if (go->count <= 1) WakeAllConditionVariable(&go->cv); // the encoder may wait
+    ReleaseSRWLockExclusive(&go->lock);
+    av_frame_free(&mine);
+    return ok;
+}
+
+// Every frame the sinks hold, encoded. `request` pulls through the graph (at its end), else only what's there.
+static bool media_drain_sinks(MediaGraph *g, bool request)
+{
+    for (i32 i = 0; i < g->gout_count; i++) {
+        MediaGOut *go = &g->gout[i];
+        while (!go->done) {
+            int e = av_buffersink_get_frame_flags(go->sink, g->frame, request ? 0 : AV_BUFFERSINK_FLAG_NO_REQUEST);
+            if (e == AVERROR(EAGAIN)) break;
+            if (e == AVERROR_EOF) {
+                go->done = true;
+                if (!media_encode(g, go, 0)) return false;
+                break;
+            }
+            if (e < 0) {
+                char b[AV_ERROR_MAX_STRING_SIZE];
+                media_fail(g->r, "the graph's [%s]: %s", g->r->job->out[go->out].src, media_err(e, b));
+                return false;
+            }
+            // The sink's time base is the graph's; the encoder counts in its own
+            AVRational tb = av_buffersink_get_time_base(go->sink);
+            AVFrame *f = g->frame;
+            if (f->pts != AV_NOPTS_VALUE) f->pts = av_rescale_q(f->pts, tb, go->enc->time_base);
+            if (f->duration) f->duration = av_rescale_q(f->duration, tb, go->enc->time_base);
+            f->time_base = go->enc->time_base;
+            if (!media_encode(g, go, f)) return false;
+        }
+    }
+    return true;
+}
+
+static bool media_graph_run(MediaGraph *g)
+{
+    MediaRun *r = g->r;
+    for (i32 i = 0; i < g->gin_count; i++) {
+        if (!media_open_decoder(g, &g->gin[i])) return false;
+    }
+    // A reader for each input
+    for (i32 in = 0; in < r->job->in_count; in++) {
+        bool read = false;
+        for (i32 i = 0; i < g->gin_count; i++) read |= g->gin[i].in == in;
+        if (!read) continue;
+        void **arg = (void **)malloc(2 * sizeof(void *));
+        HANDLE t = arg ? CreateThread(0, 1 << 20, media_reader_thread, arg, CREATE_SUSPENDED, 0) : 0;
+        if (!t) {
+            free(arg);
+            media_fail(r, "couldn't start a thread");
+            return false;
+        }
+        arg[0] = g;
+        arg[1] = (void *)(intptr_t)in;
+        if (r->job->below_normal) SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
+        g->readers[g->reader_count++] = t;
+        ResumeThread(t);
+    }
+    // Each input stream's first frame shapes its source
+    AcquireSRWLockExclusive(&g->lock);
+    for (i32 i = 0; i < g->gin_count && !r->abort; i++)
+        while (!g->gin[i].count && !g->gin[i].eof && !r->abort) SleepConditionVariableSRW(&g->cv, &g->lock, 50, 0);
+    ReleaseSRWLockExclusive(&g->lock);
+    if (r->abort || !media_build_graph(g)) return false;
+    // Then the graph asks: the source that has gone hungry most often is fed next
+    i32 idle = 0;
+    while (!r->abort) {
+        if (!media_drain_sinks(g, false)) return false;
+        int e = avfilter_graph_request_oldest(g->graph);
+        if (e == AVERROR_EOF) break;
+        if (e >= 0) continue;
+        if (e != AVERROR(EAGAIN)) {
+            char b[AV_ERROR_MAX_STRING_SIZE];
+            media_fail(r, "running the filter graph: %s", media_err(e, b));
+            return false;
+        }
+        MediaGIn *feed = 0;
+        u32 most = 0;
+        for (i32 i = 0; i < g->gin_count; i++) {
+            MediaGIn *gi = &g->gin[i];
+            if (gi->closed) continue;
+            u32 n = 0;
+            for (i32 s = 0; s < gi->src_count; s++) n += av_buffersrc_get_nb_failed_requests(gi->src[s]);
+            if (!feed || n > most) feed = gi, most = n;
+        }
+        if (!feed) {
+            if (++idle > 3) break; // every input has ended: what the graph still holds comes out below
+            continue;
+        }
+        idle = 0;
+        if (!media_feed(g, feed)) return false;
+    }
+    return !r->abort && media_drain_sinks(g, true);
+}
+
+static DWORD WINAPI media_graph_thread(void *arg)
+{
+    MediaGraph *g = (MediaGraph *)arg;
+    MediaRun *r = g->r;
+    t_media_run = r;
+    InitializeSRWLock(&g->lock);
+    InitializeConditionVariable(&g->cv);
+    g->frame = av_frame_alloc();
+    if (!g->frame) media_fail(r, "out of memory");
+    else media_graph_run(g);
+    // The readers stop
+    AcquireSRWLockExclusive(&g->lock);
+    g->stop = true;
+    WakeAllConditionVariable(&g->cv);
+    ReleaseSRWLockExclusive(&g->lock);
+    if (g->reader_count) WaitForMultipleObjects(g->reader_count, g->readers, TRUE, INFINITE);
+    for (i32 i = 0; i < g->reader_count; i++) CloseHandle(g->readers[i]);
+    // The encoders finish what they hold (or stop, on a failure); then the graph's streams are done
+    for (i32 i = 0; i < g->gout_count; i++) {
+        MediaGOut *go = &g->gout[i];
+        if (!go->thread) continue;
+        if (!go->ended) media_encode(g, go, 0);
+        WaitForSingleObject(go->thread, INFINITE);
+        CloseHandle(go->thread);
+        for (i32 k = 0; k < go->count; k++) av_frame_free(&go->frames[(go->head + k) % MEDIA_FRAMES]);
+        av_packet_free(&go->pkt);
+    }
+    // Copies that read from the graph's inputs, and anything not reached
+    media_finish_streams(r, g->producer);
+    for (i32 i = 0; i < g->gin_count; i++) {
+        MediaGIn *gi = &g->gin[i];
+        for (i32 k = 0; k < gi->count; k++) av_frame_free(&gi->q[(gi->head + k) % gi->cap]);
+        free(gi->q);
+        avcodec_free_context(&gi->dec);
+        av_buffer_unref(&gi->hw_device);
+    }
+    for (i32 i = 0; i < g->gout_count; i++) avcodec_free_context(&g->gout[i].enc);
+    avfilter_graph_free(&g->graph);
+    av_frame_free(&g->frame);
+    t_media_run = 0;
+    return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The run itself, on the calling thread: open, start the producers, write in time order, finish.
+
+static bool media_open_input(MediaRun *r, i32 i)
+{
+    const MediaIn &mi = r->job->in[i];
+    char path[MAX_PATH * 3];
+    wide_to_utf8(mi.path.s, path, sizeof path);
+    const AVInputFormat *fmt = 0;
+    AVDictionary *opts = 0;
+    if (mi.concat) {
+        fmt = av_find_input_format("concat");
+        av_dict_set(&opts, "safe", "0", 0);
+    } else if (mi.format[0]) {
+        fmt = av_find_input_format(mi.format);
+    }
+    int e = avformat_open_input(&r->in[i].fmt, path, fmt, &opts);
+    av_dict_free(&opts);
+    char b[AV_ERROR_MAX_STRING_SIZE];
+    if (e < 0) {
+        media_fail(r, "opening %s: %s", path, media_err(e, b));
+        return false;
+    }
+    AVFormatContext *f = r->in[i].fmt;
+    e = avformat_find_stream_info(f, 0);
+    if (e < 0) {
+        media_fail(r, "reading %s: %s", path, media_err(e, b));
+        return false;
+    }
+    // As the command line does: timestamps start from the input's start (or the seek), then the offset
+    i64 start = mi.seek_us != MEDIA_NONE ? mi.seek_us : 0;
+    if (mi.seek_us == MEDIA_NONE && f->start_time != AV_NOPTS_VALUE) start += f->start_time;
+    if (mi.seek_us != MEDIA_NONE) {
+        i64 at = mi.seek_us + (f->start_time != AV_NOPTS_VALUE ? f->start_time : 0);
+        e = avformat_seek_file(f, -1, INT64_MIN, at, at, 0);
+        if (e < 0) log_line("media: %s: couldn't seek to %.3f s: %s", path, mi.seek_us / 1e6, media_err(e, b));
+        if (f->start_time != AV_NOPTS_VALUE) start = at;
+    }
+    r->in[i].offset_us = mi.offset_us - start;
+    r->in[i].end_us = mi.duration_us > 0 ? mi.offset_us + mi.duration_us : MEDIA_NONE;
+    return true;
+}
+
+// The stream's codec tag from four letters ("hvc1").
+static u32 media_tag(const char *t) { return t[0] | t[1] << 8 | t[2] << 16 | (u32)t[3] << 24; }
+
+static void media_copy_chapters(MediaRun *r)
+{
+    MediaJob *j = r->job;
+    if (j->chapters_from < 0 || j->chapters_from >= j->in_count) return;
+    const AVFormatContext *f = r->in[j->chapters_from].fmt;
+    i64 off_us = r->in[j->chapters_from].offset_us;
+    for (u32 i = 0; i < f->nb_chapters; i++) {
+        const AVChapter *c = f->chapters[i];
+        AVChapter **list = (AVChapter **)av_realloc_array(r->oc->chapters, r->oc->nb_chapters + 1, sizeof *list);
+        if (!list) return;
+        r->oc->chapters = list;
+        AVChapter *o = (AVChapter *)av_mallocz(sizeof *o);
+        if (!o) return;
+        i64 off = av_rescale_q(off_us, AV_TIME_BASE_Q, c->time_base);
+        o->id = c->id;
+        o->time_base = c->time_base;
+        o->start = c->start + off;
+        o->end = c->end + off;
+        av_dict_copy(&o->metadata, c->metadata, 0);
+        list[r->oc->nb_chapters++] = o;
+    }
+}
+
+static bool media_setup_outputs(MediaRun *r, char *graph_inputs)
+{
+    MediaJob *j = r->job;
+    char path[MAX_PATH * 3];
+    wide_to_utf8(j->out_path.s, path, sizeof path);
+    int e = avformat_alloc_output_context2(&r->oc, 0, j->out_format[0] ? j->out_format : 0, path);
+    if (e < 0 || !r->oc) {
+        media_fail(r, "no muxer for %s", path);
+        return false;
+    }
+    for (i32 k = 0; k < j->meta_count; k++) av_dict_set(&r->oc->metadata, j->meta[k][0], j->meta[k][1], 0);
+    for (i32 i = 0; i < j->out_count; i++) {
+        const MediaOut &o = j->out[i];
+        MediaOStream &os = r->os[i];
+        os.st = avformat_new_stream(r->oc, 0);
+        if (!os.st) { media_fail(r, "out of memory"); return false; }
+        os.last_dts = AV_NOPTS_VALUE;
+        if (o.title[0]) {
+            av_dict_set(&os.st->metadata, "title", o.title, 0);
+            av_dict_set(&os.st->metadata, "handler_name", o.title, 0);
+        }
+        os.st->disposition = o.is_default ? AV_DISPOSITION_DEFAULT : 0;
+        if (!o.copy) continue;
+        i32 in = 0, s = 0;
+        if (!media_stream_spec(r, o.src, &in, &s)) {
+            media_fail(r, "copy of %s: no such stream", o.src);
+            return false;
+        }
+        AVStream *ist = r->in[in].fmt->streams[s];
+        if (avcodec_parameters_copy(os.st->codecpar, ist->codecpar) < 0) { media_fail(r, "out of memory"); return false; }
+        os.st->codecpar->codec_tag = o.tag[0] ? media_tag(o.tag) : 0;
+        os.st->time_base = ist->time_base;
+        os.src_tb = ist->time_base;
+        os.copy_offset = av_rescale_q(r->in[in].offset_us, AV_TIME_BASE_Q, ist->time_base);
+        if (ist->avg_frame_rate.num) os.st->avg_frame_rate = ist->avg_frame_rate;
+        MediaInput &mi = r->in[in];
+        mi.copies[mi.copy_count] = i;
+        mi.copy_src[mi.copy_count++] = s;
+        os.ready = true;
+    }
+    media_copy_chapters(r);
+    // An input read only for its chapters needs no thread
+    if (j->chapters_from >= 0 && j->chapters_from < j->in_count) graph_inputs[j->chapters_from] |= 2;
+    return true;
+}
+
+// The input streams the graph's labels name ("[1:a]"), each made a graph input, and their inputs marked.
+static void media_graph_streams(MediaRun *r, MediaGraph *g, char *graph_inputs)
+{
+    for (const char *p = r->job->graph; p && *p; p++) {
+        if (*p != '[' || !isdigit((u8)p[1])) continue;
+        char label[32];
+        i32 n = 0;
+        for (const char *c = p + 1; *c && *c != ']' && n < (i32)sizeof label - 1; c++) label[n++] = *c;
+        label[n] = 0;
+        i32 in = 0, stream = 0;
+        if (!media_stream_spec(r, label, &in, &stream) || media_gin(g, in, stream)) continue;
+        MediaGIn *gi = &g->gin[g->gin_count++];
+        gi->in = in;
+        gi->stream = stream;
+        graph_inputs[in] |= 1;
+        if (g->gin_count == MEDIA_MAX_IN) break;
+    }
+}
+
+static void media_set_thread_priority(HANDLE t, bool low)
+{
+    if (low) SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
+}
+
+// The packet to write next: the earliest at the front of a queue, once every stream still being filled has one.
+// -1 = wait, -2 = all written.
+static i32 media_next(MediaRun *r)
+{
+    i32 best = -1;
+    i64 best_us = 0;
+    bool any_open = false;
+    for (i32 i = 0; i < r->job->out_count; i++) {
+        const MediaOStream &o = r->os[i];
+        if (!o.q.count) {
+            if (!o.finished) return -1;
+            continue;
+        }
+        any_open = true;
+        const AVPacket *p = o.q.pkt[o.q.head];
+        i64 ts = p->dts != AV_NOPTS_VALUE ? p->dts : p->pts;
+        i64 us = ts == AV_NOPTS_VALUE ? INT64_MIN : av_rescale_q(ts, o.src_tb, AV_TIME_BASE_Q);
+        if (best < 0 || us < best_us) best = i, best_us = us;
+    }
+    return any_open ? best : -2;
+}
+
+// Writes one packet of stream `i`, its timestamps in the file's terms and its decode times rising.
+static bool media_write(MediaRun *r, i32 i, AVPacket *p, i64 *out_us)
+{
+    MediaOStream &o = r->os[i];
+    if (p->dts == AV_NOPTS_VALUE) p->dts = p->pts;
+    av_packet_rescale_ts(p, o.src_tb, o.st->time_base);
+    p->stream_index = i;
+    if (p->dts != AV_NOPTS_VALUE) {
+        if (o.last_dts != AV_NOPTS_VALUE && p->dts <= o.last_dts) {
+            p->dts = o.last_dts + 1;
+            if (p->pts != AV_NOPTS_VALUE && p->pts < p->dts) p->pts = p->dts;
+        }
+        o.last_dts = p->dts;
+        i64 us = av_rescale_q(p->pts != AV_NOPTS_VALUE ? p->pts : p->dts, o.st->time_base, AV_TIME_BASE_Q);
+        if (us > *out_us) *out_us = us;
+    }
+    int e = av_interleaved_write_frame(r->oc, p);
+    if (e < 0) {
+        char b[AV_ERROR_MAX_STRING_SIZE];
+        media_fail(r, "writing: %s", media_err(e, b));
+        return false;
+    }
+    return true;
+}
+
+// Runs `j`. 0 = done, -2 = cancelled, -1 = failed (j->error says why). The output is removed unless done.
+static i32 media_run(MediaJob *j)
+{
+    media_init();
+    u64 started = GetTickCount64();
+    j->error[0] = 0;
+    j->first_ms = j->ran_ms = 0;
+    MediaRun *r = (MediaRun *)calloc(1, sizeof(MediaRun));
+    MediaGraph *g = (MediaGraph *)calloc(1, sizeof(MediaGraph));
+    if (!r || !g) {
+        free(r);
+        free(g);
+        snprintf(j->error, sizeof j->error, "out of memory");
+        return -1;
+    }
+    r->job = j;
+    InitializeSRWLock(&r->lock);
+    InitializeConditionVariable(&r->data);
+    InitializeConditionVariable(&r->space);
+    char graph_inputs[MEDIA_MAX_IN] = {};
+    bool opened = false, header = false, cancelled = false;
+    i64 out_us = 0;
+    t_media_run = r;
+    for (i32 i = 0; i < j->in_count && !r->failed; i++) media_open_input(r, i);
+    if (!r->failed && media_setup_outputs(r, graph_inputs)) {
+        // The producers: the graph thread with its inputs, a thread for each input only copied
+        g->r = r;
+        g->producer = r->producer_count++;
+        bool graph = j->graph && j->graph[0];
+        for (i32 i = 0; i < j->out_count; i++) {
+            if (j->out[i].copy) continue;
+            if (!graph) { media_fail(r, "output %s needs a filter graph", j->out[i].src); break; }
+            r->os[i].producer = g->producer;
+            g->gout[g->gout_count++].out = i;
+        }
+        if (graph) media_graph_streams(r, g, graph_inputs);
+        for (i32 i = 0; i < j->in_count && !r->failed; i++) {
+            MediaInput &mi = r->in[i];
+            if (graph_inputs[i] & 1) {
+                mi.producer = g->producer;
+                for (i32 c = 0; c < mi.copy_count; c++) r->os[mi.copies[c]].producer = g->producer;
+            } else {
+                mi.producer = r->producer_count++;
+                for (i32 c = 0; c < mi.copy_count; c++) r->os[mi.copies[c]].producer = mi.producer;
+            }
+        }
+        if (graph && !r->failed) {
+            HANDLE t = CreateThread(0, 1 << 20, media_graph_thread, g, 0, 0);
+            if (t) media_set_thread_priority(t, j->below_normal), r->threads[r->thread_count++] = t;
+            else media_fail(r, "couldn't start a thread");
+        } else {
+            media_finish_streams(r, g->producer);
+        }
+        for (i32 i = 0; i < j->in_count && !r->failed; i++) {
+            if (graph_inputs[i] || !r->in[i].copy_count) continue;
+            void **arg = (void **)malloc(2 * sizeof(void *));
+            arg[0] = r;
+            arg[1] = (void *)(intptr_t)i;
+            HANDLE t = CreateThread(0, 1 << 20, media_copy_thread, arg, 0, 0);
+            if (t) media_set_thread_priority(t, j->below_normal), r->threads[r->thread_count++] = t;
+            else free(arg), media_fail(r, "couldn't start a thread");
+        }
+        opened = true;
+    }
+
+    // The writer: the header once every stream knows its codec, then packets in time order
+    u64 last_report = 0, last_poll = 0;
+    if (j->below_normal) media_set_thread_priority(GetCurrentThread(), true);
+    AcquireSRWLockExclusive(&r->lock);
+    while (opened && !r->abort) {
+        u64 now = GetTickCount64();
+        if (now - last_poll >= 50) {
+            last_poll = now;
+            ReleaseSRWLockExclusive(&r->lock);
+            if (j->cancelled && j->cancelled(j->ctx)) cancelled = true;
+            if (j->progress && header && now - last_report >= 100) {
+                last_report = now;
+                f64 secs = (now - started) / 1000.0;
+                j->progress(j->ctx, out_us, secs > 0 ? out_us / 1e6 / secs : 0);
+            }
+            AcquireSRWLockExclusive(&r->lock);
+            if (cancelled) {
+                r->abort = true;
+                WakeAllConditionVariable(&r->space);
+                break;
+            }
+        }
+        if (!header) {
+            bool ready = true;
+            for (i32 i = 0; i < j->out_count; i++) ready &= r->os[i].ready || r->os[i].finished;
+            if (!ready) {
+                r->writer_waiting = true;
+                SleepConditionVariableSRW(&r->data, &r->lock, 50, 0);
+                r->writer_waiting = false;
+                continue;
+            }
+            for (i32 i = 0; i < j->out_count; i++)
+                if (!r->os[i].ready) { r->abort = true; break; } // a producer stopped before its stream began
+            if (r->abort) break;
+            ReleaseSRWLockExclusive(&r->lock);
+            bool ok = true;
+            char path[MAX_PATH * 3];
+            wide_to_utf8(j->out_path.s, path, sizeof path);
+            if (!(r->oc->oformat->flags & AVFMT_NOFILE)) {
+                int e = avio_open(&r->oc->pb, path, AVIO_FLAG_WRITE);
+                if (e < 0) {
+                    char b[AV_ERROR_MAX_STRING_SIZE];
+                    media_fail(r, "writing %s: %s", path, media_err(e, b));
+                    ok = false;
+                }
+            }
+            if (ok) {
+                AVDictionary *opts = 0;
+                if (j->faststart) av_dict_set(&opts, "movflags", "+faststart", 0);
+                int e = avformat_write_header(r->oc, &opts);
+                av_dict_free(&opts);
+                if (e < 0) {
+                    char b[AV_ERROR_MAX_STRING_SIZE];
+                    media_fail(r, "starting %s: %s", path, media_err(e, b));
+                    ok = false;
+                }
+            }
+            AcquireSRWLockExclusive(&r->lock);
+            if (!ok) break;
+            header = true;
+            continue;
+        }
+        i32 next = media_next(r);
+        if (next == -2) break;
+        if (next == -1) {
+            r->writer_waiting = true;
+            SleepConditionVariableSRW(&r->data, &r->lock, 50, 0);
+            r->writer_waiting = false;
+            continue;
+        }
+        MediaQueue &q = r->os[next].q;
+        AVPacket *p = q.pkt[q.head];
+        q.head = (q.head + 1) % q.cap;
+        if (q.count-- == MEDIA_QUEUE) WakeAllConditionVariable(&r->space); // its producer may wait
+        ReleaseSRWLockExclusive(&r->lock);
+        bool ok = media_write(r, next, p, &out_us);
+        if (!j->first_ms) j->first_ms = GetTickCount64() - started;
+        av_packet_free(&p);
+        AcquireSRWLockExclusive(&r->lock);
+        if (!ok) break;
+    }
+    r->abort = r->abort || r->failed || cancelled;
+    bool stop = r->abort;
+    r->abort = true; // the producers stop here either way
+    WakeAllConditionVariable(&r->space);
+    ReleaseSRWLockExclusive(&r->lock);
+    WaitForMultipleObjects(r->thread_count, r->threads, TRUE, INFINITE);
+    for (i32 i = 0; i < r->thread_count; i++) CloseHandle(r->threads[i]);
+    if (header && !stop) {
+        int e = av_write_trailer(r->oc); // with faststart, the second pass happens here
+        if (e < 0) {
+            char b[AV_ERROR_MAX_STRING_SIZE];
+            media_fail(r, "finishing the file: %s", media_err(e, b));
+        }
+    }
+    bool ok = header && !stop && !r->failed;
+    bool wrote = r->oc && r->oc->pb;
+    if (r->oc) {
+        if (r->oc->pb) avio_closep(&r->oc->pb);
+        avformat_free_context(r->oc);
+    }
+    if (!ok && wrote) DeleteFileW(j->out_path.s);
+    for (i32 i = 0; i < j->out_count; i++) {
+        MediaQueue &q = r->os[i].q;
+        for (i32 k = 0; k < q.count; k++) av_packet_free(&q.pkt[(q.head + k) % q.cap]);
+        free(q.pkt);
+    }
+    for (i32 i = 0; i < j->in_count; i++) avformat_close_input(&r->in[i].fmt);
+    if (j->below_normal) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    if (!ok && !cancelled && !j->error[0]) snprintf(j->error, sizeof j->error, "it stopped before writing anything");
+    if (j->progress && ok) j->progress(j->ctx, j->total_us > out_us ? j->total_us : out_us, 0);
+    t_media_run = 0;
+    free(r);
+    free(g);
+    j->ran_ms = GetTickCount64() - started;
+    return ok ? 0 : cancelled ? -2 : -1;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Probe: what a file holds.
+
+static const i32 MEDIA_PROBE_STREAMS = 64;
+
+struct MediaStreamInfo {
+    char type;        // 'v', 'a', 's' or 'd' (data, attachments)
+    char codec[24];
+    i32  width, height;
+    f64  fps;
+    i32  rate, channels;
+    char title[64];
+    bool cover;       // an attached picture
+};
+
+struct MediaProbe {
+    f64             duration; // seconds
+    i64             bit_rate;
+    MediaStreamInfo streams[MEDIA_PROBE_STREAMS];
+    i32             stream_count;
+    i32             chapter_count;
+    char            title[256], genre[128], comment[1024], description[1024];
+};
+
+static void media_tag_copy(const AVDictionary *d, const char *key, char *out, i32 cap)
+{
+    const AVDictionaryEntry *e = av_dict_get(d, key, 0, 0);
+    snprintf(out, cap, "%s", e ? e->value : "");
+}
+
+// False if the file isn't media FFmpeg can read; `err` says why.
+static bool media_probe(const Path &path, MediaProbe *out, char *err, i32 err_cap)
+{
+    media_init();
+    memset(out, 0, sizeof *out);
+    err[0] = 0;
+    char p[MAX_PATH * 3];
+    wide_to_utf8(path.s, p, sizeof p);
+    AVFormatContext *f = 0;
+    char b[AV_ERROR_MAX_STRING_SIZE];
+    int e = avformat_open_input(&f, p, 0, 0);
+    if (e < 0) {
+        snprintf(err, err_cap, "%s", media_err(e, b));
+        return false;
+    }
+    e = avformat_find_stream_info(f, 0);
+    if (e < 0) {
+        snprintf(err, err_cap, "%s", media_err(e, b));
+        avformat_close_input(&f);
+        return false;
+    }
+    out->duration = f->duration != AV_NOPTS_VALUE ? f->duration / 1e6 : 0;
+    out->bit_rate = f->bit_rate;
+    out->chapter_count = (i32)f->nb_chapters;
+    media_tag_copy(f->metadata, "title", out->title, sizeof out->title);
+    media_tag_copy(f->metadata, "genre", out->genre, sizeof out->genre);
+    media_tag_copy(f->metadata, "comment", out->comment, sizeof out->comment);
+    media_tag_copy(f->metadata, "description", out->description, sizeof out->description);
+    for (u32 i = 0; i < f->nb_streams && out->stream_count < MEDIA_PROBE_STREAMS; i++) {
+        const AVStream *st = f->streams[i];
+        const AVCodecParameters *c = st->codecpar;
+        MediaStreamInfo &s = out->streams[out->stream_count++];
+        s.type = c->codec_type == AVMEDIA_TYPE_VIDEO ? 'v' : c->codec_type == AVMEDIA_TYPE_AUDIO ? 'a'
+                 : c->codec_type == AVMEDIA_TYPE_SUBTITLE                                       ? 's'
+                                                                                                : 'd';
+        str_set(s.codec, avcodec_get_name(c->codec_id));
+        s.width = c->width;
+        s.height = c->height;
+        AVRational fr = av_guess_frame_rate(f, (AVStream *)st, 0);
+        s.fps = fr.num && fr.den ? av_q2d(fr) : 0;
+        s.rate = c->sample_rate;
+        s.channels = c->ch_layout.nb_channels;
+        s.cover = (st->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0;
+        media_tag_copy(st->metadata, "title", s.title, sizeof s.title);
+        if (!s.title[0]) media_tag_copy(st->metadata, "handler_name", s.title, sizeof s.title);
+    }
+    avformat_close_input(&f);
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One frame: the picture at `at_s` seconds (the first at or after it), fitted inside max_w x max_h (0 = as it is),
+// as top-down BGRA in `*pixels` (free() it). False with `err` if there's none.
+
+static bool media_frame(const Path &path, f64 at_s, i32 max_w, i32 max_h, u8 **pixels, i32 *w, i32 *h, char *err,
+                        i32 err_cap)
+{
+    media_init();
+    *pixels = 0;
+    *w = *h = 0;
+    err[0] = 0;
+    char p[MAX_PATH * 3], b[AV_ERROR_MAX_STRING_SIZE];
+    wide_to_utf8(path.s, p, sizeof p);
+    AVFormatContext *f = 0;
+    AVCodecContext *dec = 0;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *fr = av_frame_alloc();
+    SwsContext *sws = 0;
+    bool ok = false;
+    int vs = -1;
+    int e = avformat_open_input(&f, p, 0, 0);
+    if (e < 0 || avformat_find_stream_info(f, 0) < 0) {
+        snprintf(err, err_cap, "%s", e < 0 ? media_err(e, b) : "unreadable");
+        goto done;
+    }
+    vs = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+    if (vs < 0) {
+        snprintf(err, err_cap, "no picture");
+        goto done;
+    }
+    {
+        AVStream *st = f->streams[vs];
+        const AVCodec *c = avcodec_find_decoder(st->codecpar->codec_id);
+        dec = c ? avcodec_alloc_context3(c) : 0;
+        if (!dec || avcodec_parameters_to_context(dec, st->codecpar) < 0 || avcodec_open2(dec, c, 0) < 0) {
+            snprintf(err, err_cap, "no decoder for %s", avcodec_get_name(st->codecpar->codec_id));
+            goto done;
+        }
+        i64 start = f->start_time != AV_NOPTS_VALUE ? f->start_time : 0;
+        i64 at = start + (i64)(at_s * 1e6);
+        if (at_s > 0) avformat_seek_file(f, -1, INT64_MIN, at, at, 0);
+        i64 want = av_rescale_q(at, AV_TIME_BASE_Q, st->time_base);
+        // The last frame stands in when the time is past the end
+        bool got = false, flushed = false, any = false;
+        while (!got) {
+            if (!flushed) {
+                e = av_read_frame(f, pkt);
+                if (e < 0) {
+                    avcodec_send_packet(dec, 0);
+                    flushed = true;
+                } else {
+                    if (pkt->stream_index == vs) avcodec_send_packet(dec, pkt);
+                    av_packet_unref(pkt);
+                }
+            }
+            for (;;) {
+                AVFrame *next = av_frame_alloc();
+                e = next ? avcodec_receive_frame(dec, next) : AVERROR(ENOMEM);
+                if (e < 0) {
+                    av_frame_free(&next);
+                    break;
+                }
+                av_frame_unref(fr);
+                av_frame_move_ref(fr, next);
+                av_frame_free(&next);
+                any = true;
+                if (fr->best_effort_timestamp == AV_NOPTS_VALUE || fr->best_effort_timestamp >= want) {
+                    got = true;
+                    break;
+                }
+            }
+            if (flushed && !got) {
+                got = any;
+                break;
+            }
+        }
+        if (!got) {
+            snprintf(err, err_cap, "no frame at %.3f s", at_s);
+            goto done;
+        }
+        i32 sw = fr->width, sh = fr->height, dw = sw, dh = sh;
+        if (max_w > 0 && max_h > 0 && (sw > max_w || sh > max_h)) {
+            if ((i64)sw * max_h > (i64)sh * max_w) dw = max_w, dh = (i32)((i64)sh * max_w / sw);
+            else dh = max_h, dw = (i32)((i64)sw * max_h / sh);
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
+        }
+        sws = sws_getContext(sw, sh, (AVPixelFormat)fr->format, dw, dh, AV_PIX_FMT_BGRA, SWS_BICUBIC, 0, 0, 0);
+        u8 *px = sws ? (u8 *)malloc((size_t)dw * dh * 4) : 0;
+        if (!px) {
+            snprintf(err, err_cap, "couldn't convert the picture");
+            goto done;
+        }
+        u8 *dst[1] = {px};
+        int stride[1] = {dw * 4};
+        sws_scale(sws, fr->data, fr->linesize, 0, sh, dst, stride);
+        *pixels = px;
+        *w = dw;
+        *h = dh;
+        ok = true;
+    }
+done:
+    sws_freeContext(sws);
+    av_frame_free(&fr);
+    av_packet_free(&pkt);
+    avcodec_free_context(&dec);
+    avformat_close_input(&f);
+    return ok;
+}

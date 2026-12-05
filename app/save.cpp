@@ -113,12 +113,14 @@ struct SaveWork {
     i32          graph_len;
     bool         graph_full;
     wchar_t      args[32768];
+    MediaJob     job;               // a save's media work, run in this process (media.cpp)
     // How the last ffmpeg run went, for the save's timing line: ms from its start to its first progress, ms it ran,
     // and the last speed it reported ("1.23x")
     u64          ff_first_ms, ff_ms;
     char         ff_speed[24];
-    // Where run_ffmpeg's progress lands in the save's 1000: from ff_from over ff_span (0 = all of it)
+    // Where the progress of run_ffmpeg or save_media lands in the save's 1000: from ff_from over ff_span (0 = all)
     i32          ff_from, ff_span;
+    i64          ff_last_permille;
 };
 
 static SaveWork g_save_work;
@@ -728,6 +730,44 @@ static i32 run_ffmpeg(SaveWork *w, i64 total_us, char *error, i32 error_cap)
     return cancelled ? -2 : code;
 }
 
+static bool save_media_cancelled(void *ctx) { return save_cancelled(((SaveWork *)ctx)->req.id); }
+
+static void save_media_progress(void *ctx, i64 out_us, f64 speed)
+{
+    SaveWork *w = (SaveWork *)ctx;
+    if (speed > 0) snprintf(w->ff_speed, sizeof w->ff_speed, "%.3gx", speed);
+    i64 total = w->job.total_us;
+    if (total <= 0) return;
+    i64 permille = out_us <= 0 ? 0 : out_us >= total ? 1000 : out_us * 1000 / total;
+    if (permille == w->ff_last_permille) return;
+    w->ff_last_permille = permille;
+    save_post(SAVE_EV_PROGRESS, w->req.id, w->ff_span ? w->ff_from + permille * w->ff_span / 1000 : permille, 0);
+}
+
+// Runs w->job in this process, reporting progress as run_ffmpeg does. 0, -2 if cancelled, else -1 with `error`.
+static i32 save_media(SaveWork *w, char *error, i32 error_cap)
+{
+    MediaJob &j = w->job;
+    j.ctx = w;
+    j.cancelled = save_media_cancelled;
+    j.progress = save_media_progress;
+    // A preview may be built while the playhead rests and a render whenever an edit settles, so they give way to
+    // everything else on the PC
+    j.below_normal = w->req.kind == SAVE_PREVIEW || w->req.kind == SAVE_RENDER;
+    str_set(w->ff_speed, "?");
+    w->ff_last_permille = -1;
+    i32 code = media_run(&j);
+    w->ff_first_ms = j.first_ms;
+    w->ff_ms = j.ran_ms;
+    error[0] = 0;
+    if (code == -1) snprintf(error, error_cap, "%s", j.error);
+    return code;
+}
+
+// Encoder settings for H.264 on `vendor`: a target bitrate for Share, else a constant quality for Keep. `opts` gets
+// them as media.cpp's options ("preset=p5 rc=vbr").
+static const char *edit_encoder_opts(u8 vendor, i32 kbps, char *opts, i32 cap);
+
 // Deletes the work folders (save-<number>) left by saves cut short by a crash or a restart. Only while no save is
 // queued or running, as the folder could be its own; false when one is, to be tried again later.
 static bool save_sweep_work()
@@ -767,7 +807,6 @@ static void remove_work_files(const Path &dir, i32 streams)
     DeleteFileW(path_join(dir, L"chapters.txt").s);
     for (i32 i = 0; i < streams; i++) DeleteFileW(work_file(dir, L"audio%d.txt", i).s);
     DeleteFileW(path_join(dir, L"cam.mkv").s);
-    DeleteFileW(path_join(dir, L"camgraph.txt").s);
     for (i32 i = 0; i < CAM_SAVE_GROUPS; i++) DeleteFileW(work_file(dir, L"cam%d.txt", i).s);
     RemoveDirectoryW(dir.s);
 }
@@ -869,31 +908,21 @@ static i32 save_cam(SaveWork *w, const Path &work, i64 total_us)
     }
     for (i32 i = 0; i < parts; i++) graph_add(w, "[p%d]", i);
     graph_add(w, "concat=n=%d:v=1:a=0[cam]\n", parts);
-    f = w->graph_full ? 0 : _wfopen(path_join(work, L"camgraph.txt").s, L"wb");
-    if (!f) return 0;
-    fwrite(w->graph, 1, w->graph_len, f);
-    fclose(f);
+    if (w->graph_full) return 0;
 
-    wchar_t *a = w->args;
-    i32 cap = COUNT(w->args);
-    a[0] = 0;
-    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y"};
-    static const char *const concat[] = {"-f", "concat", "-safe", "0", "-i"};
-    arg_list(a, cap, head, COUNT(head));
-    for (i32 i = 0; i < n; i++) {
-        arg_list(a, cap, concat, COUNT(concat));
-        cmd_arg(a, cap, work_file(work, L"cam%d.txt", i).s);
-    }
-    cmd_arg8(a, cap, "-/filter_complex");
-    cmd_arg(a, cap, path_join(work, L"camgraph.txt").s);
-    arg_pair(a, cap, "-map", "[cam]");
-    edit_encoder_args(a, cap, w->cfg.vendor, 0);
-    arg_pair(a, cap, "-f", "matroska");
-    cmd_arg(a, cap, path_join(work, L"cam.mkv").s);
+    MediaJob &j = w->job;
+    media_job_reset(&j);
+    for (i32 i = 0; i < n; i++) media_add_input(&j, work_file(work, L"cam%d.txt", i), true);
+    j.graph = w->graph;
+    MediaOut *o = media_add_output(&j, "cam", false);
+    str_set(o->encoder, edit_encoder_opts(w->cfg.vendor, 0, o->opts, sizeof o->opts));
+    j.out_path = path_join(work, L"cam.mkv");
+    str_set(j.out_format, "matroska");
+    j.total_us = total_us;
     w->ff_from = 0;
     w->ff_span = 300;
     char err[512];
-    i32 code = run_ffmpeg(w, total_us, err, sizeof err);
+    i32 code = save_media(w, err, sizeof err);
     w->ff_from = 300;
     w->ff_span = 700;
     if (code == -2) return -2;
@@ -911,12 +940,13 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     const SaveRequest &req = w->req;
     out[0] = 0;
     w->ff_span = 0;
-    if (!w->cfg.ffmpeg.s[0]) {
-        snprintf(out, out_cap, "ffmpeg isn't ready yet (" APP_NAME " is getting it, or set its path in Options)");
-        return SAVE_EV_FAILED;
-    }
-    if (req.kind == SAVE_KEEP || req.kind == SAVE_SHARE || req.kind == SAVE_LINK || req.kind == SAVE_RENDER)
+    if (req.kind == SAVE_KEEP || req.kind == SAVE_SHARE || req.kind == SAVE_LINK || req.kind == SAVE_RENDER) {
+        if (!w->cfg.ffmpeg.s[0]) {
+            snprintf(out, out_cap, "ffmpeg isn't ready yet (" APP_NAME " is getting it, or set its path in Options)");
+            return SAVE_EV_FAILED;
+        }
         return edit_run(w, out, out_cap);
+    }
 
     // The segment covering `to` is still being written: wait for it to finish (a couple of seconds at most), so the
     // clip ends at the moment the save was asked for. "Being written" is the recorder saying it's capturing, or a
@@ -1112,101 +1142,66 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         else chapter_count = 0;
     }
 
-    make_graph(w, total_us, preview);
-    f = w->graph_full ? 0 : _wfopen(path_join(work, L"graph.txt").s, L"wb");
-    if (!f) {
-        snprintf(out, out_cap, w->graph_full ? "the audio graph is too big" : "couldn't write the save's work files");
-        remove_work_files(work, w->stream_count);
-        return SAVE_EV_FAILED;
-    }
-    fwrite(w->graph, 1, w->graph_len, f);
-    fclose(f);
-
     // The webcam goes beside the game as a second video stream, made first in a pass of its own.
     i32 cam = preview ? 0 : save_cam(w, work, total_us);
     if (cam == -2) {
         remove_work_files(work, w->stream_count);
         return SAVE_EV_CANCELLED;
     }
+    make_graph(w, total_us, preview);
+    if (w->graph_full) {
+        snprintf(out, out_cap, "the audio graph is too big");
+        remove_work_files(work, w->stream_count);
+        return SAVE_EV_FAILED;
+    }
 
-    // The command line.
-    wchar_t *a = w->args;
-    i32 cap = COUNT(w->args);
-    a[0] = 0;
-    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y"};
-    static const char *const concat[] = {"-f", "concat", "-safe", "0", "-i"};
-    arg_list(a, cap, head, COUNT(head));
-    arg_list(a, cap, concat, COUNT(concat));
-    cmd_arg(a, cap, path_join(work, L"video.txt").s);
+    // The job: the video copied, the sound mixed and encoded beside it (media.cpp runs the two side by side).
+    MediaJob &j = w->job;
+    media_job_reset(&j);
+    media_add_input(&j, path_join(work, L"video.txt"), true);
     // Sound is decoded whole: each segment's codec delay is priming only in the stream's first file (audio.cpp).
-    for (i32 i = 0; i < w->stream_count; i++) {
-        arg_pair(a, cap, "-flags2", "+skip_manual");
-        arg_list(a, cap, concat, COUNT(concat));
-        cmd_arg(a, cap, work_file(work, L"audio%d.txt", i).s);
-    }
+    for (i32 i = 0; i < w->stream_count; i++) media_add_input(&j, work_file(work, L"audio%d.txt", i), true)->skip_manual = true;
     if (chapter_count) {
-        arg_pair(a, cap, "-f", "ffmetadata");
-        cmd_arg8(a, cap, "-i");
-        cmd_arg(a, cap, path_join(work, L"chapters.txt").s);
-        arg_pair(a, cap, "-map_chapters", "%d", w->stream_count + 1);
+        str_set(media_add_input(&j, path_join(work, L"chapters.txt"), false)->format, "ffmetadata");
+        j.chapters_from = j.in_count - 1;
     }
+    char spec[32];
+    if (cam) media_add_input(&j, path_join(work, L"cam.mkv"), false);
+    j.graph = w->graph;
+    MediaOut *o = media_add_output(&j, "0:v", true);
+    o->is_default = true; // players show the game; the webcam is there for editors
+    if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
     if (cam) {
-        cmd_arg8(a, cap, "-i");
-        cmd_arg(a, cap, path_join(work, L"cam.mkv").s);
+        snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
+        str_set(media_add_output(&j, spec, true)->title, CAM_STREAM_TITLE);
     }
-    cmd_arg8(a, cap, "-/filter_complex");
-    cmd_arg(a, cap, path_join(work, L"graph.txt").s);
-    arg_pair(a, cap, "-map", "0:v");
-    if (cam) arg_pair(a, cap, "-map", "%d:v", w->stream_count + 1 + (chapter_count ? 1 : 0));
-    arg_pair(a, cap, "-c:v", "copy");
-    if (!strcmp(w->cfg.codec, "hevc")) arg_pair(a, cap, "-tag:v:0", "hvc1"); // so Apple and browser players take it
-    if (cam) { // players show the game; the webcam is there for editors
-        arg_pair(a, cap, "-disposition:v:0", "default");
-        arg_pair(a, cap, "-disposition:v:1", "0");
-        arg_pair(a, cap, "-metadata:s:v:1", "title=" CAM_STREAM_TITLE);
-        arg_pair(a, cap, "-metadata:s:v:1", "handler_name=" CAM_STREAM_TITLE);
-    }
-    arg_pair(a, cap, "-map", "[mix]");
     i32 own_tracks = preview ? 0 : w->track_count; // a preview is only played here: its Mix is enough
-    for (i32 tr = 0; tr < own_tracks; tr++) arg_pair(a, cap, "-map", "[o%d]", tr);
-    arg_pair(a, cap, "-c:a", "aac");
-    arg_pair(a, cap, "-b:a", "192k");
-    arg_pair(a, cap, "-ar", "48000");
     for (i32 i = 0; i <= own_tracks; i++) {
-        const char *title = i == 0 ? "Mix" : w->tracks[i - 1].title;
-        char key[48];
-        if (i > 0 && w->tracks[i - 1].mono) {
-            snprintf(key, sizeof key, "-b:a:%d", i);
-            arg_pair(a, cap, key, "96k");
-        }
-        snprintf(key, sizeof key, "-metadata:s:a:%d", i);
-        arg_pair(a, cap, key, "title=%s", title);
-        arg_pair(a, cap, key, "handler_name=%s", title);
-        snprintf(key, sizeof key, "-disposition:a:%d", i);
-        arg_pair(a, cap, key, i == 0 ? "default" : "0");
+        if (i) snprintf(spec, sizeof spec, "o%d", i - 1);
+        o = media_add_output(&j, i ? spec : "mix", false);
+        str_set(o->encoder, "aac");
+        str_set(o->opts, i > 0 && w->tracks[i - 1].mono ? "b=96k" : "b=192k");
+        o->rate = 48000;
+        str_set(o->title, i == 0 ? "Mix" : w->tracks[i - 1].title);
+        o->is_default = i == 0;
     }
     // Genre = the game (Explorer can show, sort and group by it); the exes go in the comment, for icons.
     char hm[16];
     fmt_hm(t, hm, sizeof hm);
-    arg_pair(a, cap, "-metadata", "title=%s - %d %.3s %d %s", label, t.wDay, month_name(t.wMonth), t.wYear, hm);
-    arg_pair(a, cap, "-metadata", "genre=%s", game);
-    arg_pair(a, cap, "-metadata", "description=%s", names[0] ? names : GAME_DESKTOP);
-    arg_pair(a, cap, "-metadata", "comment=rekodr; games=%s", exes);
-    arg_pair(a, cap, "-movflags", "+faststart");
-    arg_pair(a, cap, "-f", "mp4");
-    cmd_arg(a, cap, part_path.s);
-    // proc_start's command line holds 32767 characters with the exe; cut short, ffmpeg would get nonsense.
-    if (wcslen(a) + MAX_PATH + 8 >= 32767) {
-        snprintf(out, out_cap, "too many audio streams for one command line");
-        remove_work_files(work, w->stream_count);
-        return SAVE_EV_FAILED;
-    }
+    media_meta(&j, "title", "%s - %d %.3s %d %s", label, t.wDay, month_name(t.wMonth), t.wYear, hm);
+    media_meta(&j, "genre", "%s", game);
+    media_meta(&j, "description", "%s", names[0] ? names : GAME_DESKTOP);
+    media_meta(&j, "comment", "rekodr; games=%s", exes);
+    j.faststart = true;
+    str_set(j.out_format, "mp4");
+    j.out_path = part_path;
+    j.total_us = total_us;
 
     log_line("save %u: %.1f s from %lld, %d video segments in %d pieces, %d audio streams on %d tracks, %d chapters%s -> %s",
              req.id, (f64)total_us / 1e6, clip_start, end - first, w->piece_count, w->stream_count,
              own_tracks + 1, chapter_count, cam ? ", webcam" : "", final8);
     u64 t_ready = GetTickCount64();
-    i32 code = run_ffmpeg(w, total_us, out, out_cap);
+    i32 code = save_media(w, out, out_cap);
     u64 t_ran = GetTickCount64();
     i64 result;
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
@@ -1219,16 +1214,17 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             result = SAVE_EV_CANCELLED;
         } else {
             if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)GetLastError());
-            else if (!out[0]) snprintf(out, out_cap, "ffmpeg failed (exit code %d)", code);
+            else if (!out[0]) snprintf(out, out_cap, "the save failed");
             // The graph is the usual suspect: keep it for a look.
-            CopyFileW(path_join(work, L"graph.txt").s, path_join(w->cfg.work_dir, L"last-failed-graph.txt").s, FALSE);
+            FILE *g = _wfopen(path_join(w->cfg.work_dir, L"last-failed-graph.txt").s, L"wb");
+            if (g) fwrite(w->graph, 1, w->graph_len, g), fclose(g);
             result = SAVE_EV_FAILED;
         }
     }
     remove_work_files(work, w->stream_count);
     u64 t_end = GetTickCount64();
-    log_line("save %u: times: queued %.2f s, waiting for footage %.2f s, buffer read %.2f s, lists and graph %.2f s, ffmpeg %.2f s "
-             "(first progress after %.2f s, speed %s), finishing %.2f s",
+    log_line("save %u: times: queued %.2f s, waiting for footage %.2f s, buffer read %.2f s, lists and graph %.2f s, media %.2f s "
+             "(first packet after %.2f s, speed %s), finishing %.2f s",
              req.id, (t_start - req.queued_ms) / 1000.0, (t_waited - t_start) / 1000.0, (t_read - t_waited) / 1000.0, (t_ready - t_read) / 1000.0,
              (t_ran - t_ready) / 1000.0, w->ff_first_ms / 1000.0, w->ff_speed, (t_end - t_ran) / 1000.0);
     return result;
@@ -2591,47 +2587,38 @@ static bool share_rate(f64 seconds, i32 audio, i64 aim, i64 limit, f64 src_video
     return out->capped || out->video_kbps >= SHARE_MIN_VIDEO_KBPS;
 }
 
-// Encoder settings for H.264 on `vendor`: a target bitrate for Share, else a constant quality for Keep.
-static void edit_encoder_args(wchar_t *a, i32 cap, u8 vendor, i32 kbps)
+static const char *edit_encoder_opts(u8 vendor, i32 kbps, char *opts, i32 cap)
 {
-    arg_pair(a, cap, "-c:v", "%s", encoder_name(vendor, "h264"));
     switch (vendor) {
     case VENDOR_NVENC:
         // For a size, constant bitrate with a one-second buffer: Compress for Discord measured it landing 0-2% over
         // what's asked at 1440p60, where variable bitrate landed anywhere from 21% under to 58% over.
-        if (kbps) {
-            arg_pair(a, cap, "-preset", "p6");
-            arg_pair(a, cap, "-tune", "hq");
-            arg_pair(a, cap, "-multipass", "fullres");
-            arg_pair(a, cap, "-rc", "cbr");
-            arg_pair(a, cap, "-b:v", "%dk", kbps);
-            arg_pair(a, cap, "-maxrate", "%dk", kbps);
-            arg_pair(a, cap, "-bufsize", "%dk", kbps);
-            return;
-        }
-        arg_pair(a, cap, "-preset", "p5");
-        arg_pair(a, cap, "-rc", "vbr");
-        arg_pair(a, cap, "-cq", "19");
-        arg_pair(a, cap, "-b:v", "0");
-        break;
-    case VENDOR_AMF:
-        arg_pair(a, cap, "-quality", "quality");
-        if (kbps) arg_pair(a, cap, "-rc", "vbr_peak");
-        else { arg_pair(a, cap, "-rc", "cqp"); arg_pair(a, cap, "-qp_i", "19"); arg_pair(a, cap, "-qp_p", "19"); }
-        break;
-    case VENDOR_QSV:
-        arg_pair(a, cap, "-preset", "slower");
-        if (!kbps) arg_pair(a, cap, "-global_quality", "19");
-        break;
-    default:
-        arg_pair(a, cap, "-preset", "medium");
-        if (!kbps) arg_pair(a, cap, "-crf", "19");
-        break;
+        if (kbps) snprintf(opts, cap, "preset=p6 tune=hq multipass=fullres rc=cbr b=%dk maxrate=%dk bufsize=%dk", kbps, kbps, kbps);
+        else snprintf(opts, cap, "preset=p5 rc=vbr cq=19 b=0");
+        return encoder_name(vendor, "h264");
+    case VENDOR_AMF: snprintf(opts, cap, kbps ? "quality=quality rc=vbr_peak" : "quality=quality rc=cqp qp_i=19 qp_p=19"); break;
+    case VENDOR_QSV: snprintf(opts, cap, kbps ? "preset=slower" : "preset=slower global_quality=19"); break;
+    default: snprintf(opts, cap, kbps ? "preset=medium" : "preset=medium crf=19"); break;
     }
     if (kbps) {
-        arg_pair(a, cap, "-b:v", "%dk", kbps);
-        arg_pair(a, cap, "-maxrate", "%dk", kbps * 3 / 2);
-        arg_pair(a, cap, "-bufsize", "%dk", kbps * 2);
+        size_t l = strlen(opts);
+        snprintf(opts + l, cap - l, " b=%dk maxrate=%dk bufsize=%dk", kbps, kbps * 3 / 2, kbps * 2);
+    }
+    return encoder_name(vendor, "h264");
+}
+
+// The same settings as ffmpeg's command line: "b" is "-b:v", every other option keeps its name.
+static void edit_encoder_args(wchar_t *a, i32 cap, u8 vendor, i32 kbps)
+{
+    char opts[256];
+    arg_pair(a, cap, "-c:v", "%s", edit_encoder_opts(vendor, kbps, opts, sizeof opts));
+    for (char *k = strtok(opts, " "); k; k = strtok(0, " ")) {
+        char *v = strchr(k, '=');
+        if (!v) continue;
+        *v++ = 0;
+        char key[48];
+        snprintf(key, sizeof key, "-%s", strcmp(k, "b") ? k : "b:v");
+        arg_pair(a, cap, key, "%s", v);
     }
 }
 

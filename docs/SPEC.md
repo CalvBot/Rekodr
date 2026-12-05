@@ -251,9 +251,11 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 a process of its own (appecord.cpp). The recorder keeps recording when main crashes, and main reattaches to it
 when it starts again; main restarts a recorder that dies or stops responding, and notes the stretch without video
 in the buffer's gaps.tsv. They talk over a named pipe; footage stays in the buffer's files, which both read.
-ffmpeg does the capture and encoding in child processes: recording, audio encoding, saves, Keep, Share and
-thumbnails. Each role ties its children to itself with a job object, so they die with it. Keep, Share, a link's
-copy and a render run in an export worker, `rekodr.exe export`: a short-lived child that reads its job on stdin,
+Saves run FFmpeg's libraries inside main (`media.cpp`): one runner that demuxes, decodes, filters, encodes and
+muxes, with the video copy and the sound mix on threads of their own, so a save takes about as long as its video
+copy. ffmpeg does the rest in child processes: recording, audio encoding, Keep, Share and thumbnails. Each
+role ties its children to itself with a job object, so they die with it. Keep, Share, a link's copy and a render
+run in an export worker, `rekodr.exe export`: a short-lived child that reads its job on stdin,
 runs it below normal priority, one at a time, and passes progress back on its stdout pipe. Probes, thumbnails,
 timeline frames, waveforms, the mic test's filters and short copies run in one too, without waiting for the turn.
 Killing a worker ends its ffmpeg and fails only that export. An export's re-encode is made on the CPU when the GPUs'
@@ -285,7 +287,8 @@ struct App {
   is drawn only while shown.
 - **Recorder:** starts and restarts the capture ffmpeg, and watches `list.csv`.
 - **Audio:** one per stream, feeding its Opus ffmpeg.
-- **Jobs:** one per running save or encode, reading ffmpeg's progress.
+- **Jobs:** one per running save or encode. A save's media work adds a thread per input it reads, one for its
+  filter graph and one per track it encodes.
 - **Watcher:** every 2 s, the game being played and the apps playing sound.
 
 **The window** is created hidden at startup and shown on demand, so it appears in well under 100 ms.
@@ -353,9 +356,10 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
 - **Style:** plain structs that are valid when zeroed (ZII), and functions that operate on them. No class
   hierarchies or RAII wrappers. Data-oriented: fixed arrays where the maximum is known.
 - **Dependencies:** the Windows SDK (D3D11, DXGI, Media Foundation, WASAPI, Shell), Dear ImGui and the Zstandard
-  decoder (vendored source). ffmpeg and ffprobe are the ones set in settings, else Rekodr's own copy, else one on the
-  PATH or from winget that passes a check (8 or later, with the filters and encoders Rekodr uses); with none, Rekodr
-  downloads a pinned build (FFmpeg 8.1.1, GPL) from GitHub on first start.
+  decoder (vendored source), and FFmpeg's libraries as DLLs beside the exe (`app\deps\ffmpeg`, or the folder
+  `REKODR_FFMPEG` names, when building). ffmpeg and ffprobe are the ones set in settings, else Rekodr's own copy,
+  else one on the PATH or from winget that passes a check (8 or later, with the filters and encoders Rekodr
+  uses); with none, Rekodr downloads a pinned build (FFmpeg 8.1.1, GPL) from GitHub on first start.
 - **Games database** (`gamedb.cpp`): which exe is which game, its proper name, its icon and cover. Nothing is
   shipped; Rekodr fetches Discord's public list of detectable games (about 25,000, with each game's exe names,
   the folders they sit in, and the command line that tells apart an exe several games share, such as `javaw.exe`)
