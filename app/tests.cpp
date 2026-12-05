@@ -9369,6 +9369,166 @@ static void test_telemetry_waits_for_setup()
 
 // The update check reads GitHub's release JSON: the rekodr-setup.exe asset among others, and the signature in an
 // HTML comment with release notes before and after it. Signed with a key made here.
+// The recorder role crashing (the 0.4.0 release gate's crash kill), in a home of its own with `record --test-source`:
+// a test picture, nothing on screen captured. This process is main: it starts tests.exe as the recorder, kills it in
+// the middle of a segment, and checks that the next one records within 3 s, that gaps.tsv has the gap and that a
+// save across the kill decodes to its end. The sound's side waits for the audio to move into the recorder.
+// Three deaths of the recorder within 2 minutes step the recording down a level; a settings change ends it
+static void test_recorder_stepdown()
+{
+    g_sup = {};
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings = {};
+    str_set(g_rec.settings.codec.s, "h264");
+    g_rec.settings.capture = CAPTURE_AUTO;
+    g_rec.works[0] = (u8)(1 << VENDOR_NVENC | 1 << VENDOR_AMF | 1 << VENDOR_CPU);
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    u32 gen;
+    bool paused;
+    T(sup_died("ended", 0) == 1000 && sup_died("ended", 0) == 5000);
+    T(g_sup.stepdown == 0);
+    T(sup_died("ended", 0) == 30000 && g_sup.stepdown == SUP_STEP_DXGI);
+    T(sup_settings(&gen, &paused).capture == CAPTURE_DXGI);
+    T(sup_died("ended", 0) == 120000 && g_sup.stepdown == SUP_STEP_DXGI); // the count starts again after a step
+    sup_died("ended", 0);
+    sup_died("ended", 0);
+    RecSettings s = sup_settings(&gen, &paused);
+    T(g_sup.stepdown == SUP_STEP_ENCODER && !strcmp(s.encoder.s, "amf")); // the first GPU after the one in use
+    // A recorder that ran calmly starts the backoff over
+    T(sup_died("ended", SUP_CALM_MS) == 1000);
+    recorder_stepdown_reset();
+    T(g_sup.stepdown == 0 && sup_settings(&gen, &paused).capture == CAPTURE_AUTO);
+    Event e;
+    while (event_take(&e)) {}
+    g_sup = {};
+    g_rec.settings = {};
+    memset(g_rec.works, 0, sizeof g_rec.works);
+}
+
+static void test_recorder_crash()
+{
+    Path ffmpeg = {};
+    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+        printf("test_recorder_crash: no ffmpeg, skipped\n");
+        return;
+    }
+    wchar_t temp[MAX_PATH], home[MAX_PATH], old_home[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(home, MAX_PATH, L"%srekodr-test-record-%u", temp, GetCurrentProcessId());
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    SetEnvironmentVariableW(L"REKODR_HOME", home);
+    static Paths saved_paths;
+    static Config saved_config;
+    saved_paths = g_app.paths;
+    saved_config = g_app.config;
+    paths_init(&g_app.paths);
+    config_defaults(&g_app.config, g_app.paths);
+    g_app.config.ffmpeg = ffmpeg; // found in the real home's folders
+    g_app.config.fps = 30;
+    str_set(g_app.config.codec.s, "h264");
+    str_set(g_app.config.encoder.s, "cpu");
+    swprintf(g_app.config.save_dir.s, MAX_PATH, L"%s\\save", home);
+    SHCreateDirectoryExW(0, g_app.config.buffer_dir.s, 0);
+    // The encoders as found already: the recorder skips its test encodes
+    g_rec.detected = true;
+    for (i32 c = 0; c < CODEC_COUNT; c++) g_rec.works[c] = (u8)(1 << VENDOR_CPU);
+    g_sup.test_source = true;
+    recorder_start();
+
+    // Main's loop, for the recorder's events: until `done` says so or `ms` pass
+    auto pump = [](u32 ms, auto done) {
+        u64 until = GetTickCount64() + ms;
+        while (GetTickCount64() < until) {
+            Event e;
+            while (event_take(&e)) {
+                if (e.kind == EV_RECORDER) recorder_on_event(e);
+                else if (e.kind == EV_SAVE) save_on_event(e);
+            }
+            if (done()) return true;
+            Sleep(50);
+        }
+        return false;
+    };
+    bool recording = pump(30000, [] { return g_app.recorder.recording; });
+    T(recording);
+    if (!recording) { // what the recorder said, and stop here
+        char tail[4096];
+        i32 n = diag_file_tail(path_join(g_app.paths.local_dir, L"record.log").s, 30, tail, sizeof tail);
+        printf("test_recorder_crash: record.log ends:\n%.*s\n", n, tail);
+        log_flush();
+        n = diag_file_tail(g_log_path, 30, tail, sizeof tail);
+        printf("test_recorder_crash: main's log ends:\n%.*s\n", n, tail);
+    }
+    char first_run[64];
+    str_set(first_run, g_app.recorder.run.s);
+    pump(5000, [] { return false; }); // a few segments, then into the next one
+    Sleep(700);
+    i64 killed_us = now_us();
+    T(g_sup.process && TerminateProcess(g_sup.process, 9));
+    T(pump(15000, [&] { return g_app.recorder.recording && strcmp(g_app.recorder.run.s, first_run); }));
+    i64 again_us = sup_run_start_us(g_app.config.buffer_dir, g_app.recorder.run.s);
+    printf("test_recorder_crash: recording again %.2f s after the kill\n", (again_us - killed_us) / 1e6);
+    T(again_us > killed_us && again_us - killed_us <= 3000000);
+
+    // gaps.tsv: from where the old run's video ends to the new run's first frame
+    char *gaps = read_file(path_join(g_app.config.buffer_dir, L"gaps.tsv").s, 0);
+    long long from = 0, to = 0;
+    char why[64] = "";
+    T(gaps && sscanf(gaps, "%lld\t%lld\t%63[^\n]", &from, &to, why) == 3);
+    free(gaps);
+    T(from <= killed_us && killed_us - from < 3000000 && to == again_us && strstr(why, "ended"));
+
+    // A save across the kill: from before it to after the new run's first frames
+    pump(4000, [] { return false; });
+    u32 id = save_range(killed_us - 4000000, again_us + 3000000, SAVE_CLIP, "crash kill");
+    T(id != 0);
+    if (id) save_view(id)->quiet = true; // no sound or toast on the PC running the tests
+    T(pump(60000, [&] { SaveJobView *v = save_view(id); return v && v->state >= SAVE_DONE; }));
+    SaveJobView *v = save_view(id);
+    T(v && v->state == SAVE_DONE);
+    if (v && v->state != SAVE_DONE) printf("test_recorder_crash: the save failed: %s\n", v->error);
+    if (v && v->state == SAVE_DONE) {
+        wchar_t file[MAX_PATH], args[MAX_PATH + 64] = {};
+        utf8_to_wide(v->path, file, MAX_PATH);
+        static const char *const head[] = {"-hide_banner", "-v", "error", "-nostdin", "-xerror", "-i"};
+        arg_list(args, COUNT(args), head, COUNT(head));
+        cmd_arg(args, COUNT(args), file);
+        static const char *const tail[] = {"-f", "null", "-"};
+        arg_list(args, COUNT(args), tail, COUNT(tail));
+        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    }
+
+    // A recorder that hangs (suspended here) is ended after 5 s and a new one records
+    str_set(first_run, g_app.recorder.run.s);
+    typedef LONG(NTAPI * Suspend)(HANDLE);
+    Suspend suspend = (Suspend)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSuspendProcess");
+    T(suspend && suspend(g_sup.process) == 0);
+    i64 hung_us = now_us();
+    T(pump(30000, [&] { return g_app.recorder.recording && strcmp(g_app.recorder.run.s, first_run); }));
+    gaps = read_file(path_join(g_app.config.buffer_dir, L"gaps.tsv").s, 0);
+    const char *second = gaps ? strchr(gaps, '\n') : 0;
+    T(second && sscanf(second + 1, "%lld\t%lld\t%63[^\n]", &from, &to, why) == 3);
+    free(gaps);
+    // its ffmpeg runs on until the recorder is ended, so the video can reach past the moment it hung
+    T(from < to && to > hung_us + 5000000 && !strcmp(why, "stopped responding"));
+
+    recorder_stop();
+    T(WaitForSingleObject(g_sup.process, 0) == WAIT_OBJECT_0);
+    save_stop();
+    g_sup = {};
+    g_rec.detected = false;
+    g_app.paths = saved_paths;
+    g_app.config = saved_config;
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
+    SHFILEOPSTRUCTW op = {};
+    wchar_t dbl[MAX_PATH + 1] = {};
+    wcscpy_s(dbl, home);
+    op.wFunc = FO_DELETE;
+    op.pFrom = dbl;
+    op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+}
+
 static void test_update_release()
 {
     BCRYPT_ALG_HANDLE alg = 0;
@@ -9830,6 +9990,9 @@ int main()
     }
     if (export_command(command, &code)) return code;
     InitializeSRWLock(&g_log_lock);
+    InitializeSRWLock(&g_events.lock);
+    // and the recorder, for test_recorder_crash
+    if (!strncmp(command, "record", 6)) return record_main(command + 6);
     remove_old_test_files();
     test_lengths();
     test_command_starts_app();
@@ -9944,6 +10107,8 @@ int main()
     test_setup_folder();
     test_telemetry_waits_for_setup();
     test_update_release();
+    test_recorder_stepdown();
+    test_recorder_crash();
     printf("%d checks, %d failed\n", g_checked, g_failed);
     return g_failed;
 }

@@ -140,4 +140,5 @@ static void imgui_debug_print(const char *fmt, ...)
 #include "update.cpp"
 #include "workerupd.cpp"
 #include "render.cpp"
+#include "record.cpp"
 #include "main.cpp"

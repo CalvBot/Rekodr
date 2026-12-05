@@ -1,0 +1,1034 @@
+// The recorder role and main's side of it.
+//
+// One rekodr.exe runs in roles. Main (`rekodr.exe`: the window, tray, hotkeys and library) starts the recorder,
+// `rekodr.exe record`, which runs recorder.cpp's workers (the capture, the encoder detection and the pruner) in a
+// process of its own:
+// - It is outside main's job object and holds its own mutex, so it goes on recording when main crashes or is
+//   ended. At start main reattaches to a recorder that is already running, or ends one of another build and starts
+//   its own.
+// - Main talks to it over a named pipe, a line per message:
+//     main -> recorder   set <RecSettings as hex> | detect | detected <works> | pause 0|1 | hold <n> | quit
+//     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n>
+//   Footage never goes over it: both read the buffer's files.
+// - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
+//   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one.
+// - A recorder that died or hung is started again after 1 s, then 5 s, 30 s and 2 min while it keeps dying; one
+//   that ran for 2 minutes starts the count over. Three deaths within 2 minutes step the recording down a level
+//   (Windows Graphics Capture -> Desktop Duplication -> the other GPU encoder -> the CPU encoder at 720p at most),
+//   with one toast, until the recording settings change or Rekodr starts again.
+// - The stretch with no video between a recorder dying and the next one recording goes in <buffer>\gaps.tsv, a
+//   line each: "from_us<TAB>to_us<TAB>why".
+// - While main is down the recorder holds the hotkeys that save, and saves itself (save.cpp) with the sound and the
+//   toast. It lets them go when main connects again.
+// Its log is record.log and its dumps record-crash-*.dmp and record-hang-*.dmp, beside main's in the local folder.
+
+static const u32 SUP_SILENT_MS = 5000;  // a recorder that long without a beat is stuck
+static const u64 SUP_CALM_MS = 120000;  // a recorder that ran this long starts the backoff over
+static const u32 SUP_BACKOFF_MS[] = {1000, 5000, 30000, 120000};
+enum { SUP_STEP_DXGI = 1, SUP_STEP_ENCODER, SUP_STEP_CPU };
+
+// The build a recorder must be to be reattached to: the same exe.
+static void rec_build(char *out, i32 cap) { snprintf(out, cap, "%s %s %s", REKODR_VERSION, __DATE__, __TIME__); }
+
+static void rec_pipe_name(wchar_t *out, i32 cap)
+{
+    if (u32 h = test_home_hash()) swprintf(out, cap, L"\\\\.\\pipe\\rekodr-record-%08x", h);
+    else swprintf(out, cap, L"\\\\.\\pipe\\rekodr-record");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A line link over an overlapped pipe handle: one thread reads, any thread writes.
+
+struct RecLink {
+    HANDLE     h;
+    HANDLE     rd_ev, wr_ev;
+    SRWLOCK    wlock;
+    OVERLAPPED rov;
+    bool       reading; // rov is under way
+    char       chunk[8192];
+    char       buf[32768];
+    i32        n;
+};
+
+static void link_init(RecLink *l)
+{
+    l->rd_ev = CreateEventW(0, TRUE, FALSE, 0);
+    l->wr_ev = CreateEventW(0, TRUE, FALSE, 0);
+    CHECK(l->rd_ev && l->wr_ev, "CreateEvent failed (%d)", (int)GetLastError());
+}
+
+static void link_close(RecLink *l)
+{
+    if (!l->h) return;
+    CancelIoEx(l->h, 0);
+    if (l->reading) {
+        DWORD got;
+        GetOverlappedResult(l->h, &l->rov, &got, TRUE);
+        l->reading = false;
+    }
+    AcquireSRWLockExclusive(&l->wlock);
+    CloseHandle(l->h);
+    l->h = 0;
+    ReleaseSRWLockExclusive(&l->wlock);
+    l->n = 0;
+}
+
+// Sends a line (a newline is added). False when it couldn't within 2 s or the link is gone.
+static bool link_send(RecLink *l, const char *line)
+{
+    AcquireSRWLockExclusive(&l->wlock);
+    bool ok = false;
+    if (l->h) {
+        char text[16384];
+        i32 len = snprintf(text, sizeof text, "%s\n", line);
+        if (len >= (i32)sizeof text) len = (i32)sizeof text - 1;
+        OVERLAPPED ov = {};
+        ov.hEvent = l->wr_ev;
+        ResetEvent(ov.hEvent);
+        DWORD wrote = 0;
+        ok = WriteFile(l->h, text, (DWORD)len, 0, &ov) != 0;
+        if (!ok && GetLastError() == ERROR_IO_PENDING) {
+            if (WaitForSingleObject(ov.hEvent, 2000) != WAIT_OBJECT_0) CancelIoEx(l->h, &ov);
+            ok = GetOverlappedResult(l->h, &ov, &wrote, TRUE) != 0;
+        } else if (ok) {
+            ok = GetOverlappedResult(l->h, &ov, &wrote, TRUE) != 0;
+        }
+        ok = ok && wrote == (DWORD)len;
+    }
+    ReleaseSRWLockExclusive(&l->wlock);
+    return ok;
+}
+
+// The next line, without its newline. 1: a line; 0: none within `ms`; -1: the other end has gone.
+static i32 link_line(RecLink *l, char *out, i32 cap, u32 ms)
+{
+    for (;;) {
+        char *nl = (char *)memchr(l->buf, '\n', l->n);
+        if (nl) {
+            i32 len = (i32)(nl - l->buf), keep = len < cap - 1 ? len : cap - 1;
+            memcpy(out, l->buf, keep);
+            out[keep] = 0;
+            if (keep && out[keep - 1] == '\r') out[keep - 1] = 0;
+            l->n -= len + 1;
+            memmove(l->buf, nl + 1, l->n);
+            return 1;
+        }
+        if (l->n == (i32)sizeof l->buf) l->n = 0; // a line longer than the buffer: dropped
+        if (!l->h) return -1;
+        if (!l->reading) {
+            l->rov = {};
+            l->rov.hEvent = l->rd_ev;
+            ResetEvent(l->rd_ev);
+            DWORD want = (DWORD)sizeof l->chunk;
+            if (!ReadFile(l->h, l->chunk, want, 0, &l->rov) && GetLastError() != ERROR_IO_PENDING) return -1;
+            l->reading = true;
+        }
+        if (WaitForSingleObject(l->rd_ev, ms) != WAIT_OBJECT_0) return 0;
+        DWORD got = 0;
+        l->reading = false;
+        if (!GetOverlappedResult(l->h, &l->rov, &got, FALSE) && GetLastError() != ERROR_MORE_DATA) return -1;
+        i32 room = (i32)sizeof l->buf - l->n;
+        if ((i32)got > room) got = (DWORD)room;
+        memcpy(l->buf + l->n, l->chunk, got);
+        l->n += (i32)got;
+    }
+}
+
+// An event's text as one line: no line breaks.
+static void rec_flat(char *s)
+{
+    for (; *s; s++)
+        if (*s == '\r' || *s == '\n') *s = ' ';
+}
+
+static void hex_put(const void *src, i32 n, char *out)
+{
+    static const char digits[] = "0123456789abcdef";
+    const u8 *p = (const u8 *)src;
+    for (i32 i = 0; i < n; i++) {
+        out[2 * i] = digits[p[i] >> 4];
+        out[2 * i + 1] = digits[p[i] & 15];
+    }
+    out[2 * n] = 0;
+}
+
+static bool hex_get(const char *text, void *dst, i32 n)
+{
+    if ((i32)strlen(text) != 2 * n) return false;
+    u8 *p = (u8 *)dst;
+    for (i32 i = 0; i < 2 * n; i++) {
+        char c = text[i];
+        i32 v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (v < 0) return false;
+        p[i / 2] = (u8)(i & 1 ? (p[i / 2] | v) : v << 4);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The recorder role
+
+struct RecRole {
+    RecLink link;
+    HANDLE  stop;         // manual-reset: main said quit
+    bool    test_source;  // --test-source
+    bool    started;      // the workers run (after the first settings)
+    bool    detecting;    // detect_thread was started
+    bool    main_seen;    // main has connected at least once
+    bool    hotkeys;      // the recorder holds the save hotkeys (main is down)
+    SRWLOCK state_lock;
+    Event   state[REC_STEPDOWN + 1]; // the newest event of each kind that tells a state, for a main that connects
+    bool    has[REC_STEPDOWN + 1];
+};
+static RecRole g_rr;
+
+#define WM_APP_MAIN_GONE (WM_APP + 2)
+#define WM_APP_MAIN_BACK (WM_APP + 3)
+
+// A state event as main should hear it when it connects: the encoders found, recording (or not), what's wrong, the
+// strain, the CPU fallback and the buffer's size.
+static void rr_keep_state(const Event &e)
+{
+    AcquireSRWLockExclusive(&g_rr.state_lock);
+    switch (e.a) {
+    case REC_DETECTED: case REC_ERROR: case REC_STRAIN: case REC_CPU_FALLBACK: case REC_BUFFER: case REC_STARTED:
+        g_rr.state[e.a] = e;
+        g_rr.has[e.a] = true;
+        break;
+    case REC_STOPPED: g_rr.has[REC_STARTED] = false; break;
+    default: break;
+    }
+    ReleaseSRWLockExclusive(&g_rr.state_lock);
+}
+
+static void rr_send_event(const Event &e)
+{
+    static char line[700];
+    char text[512];
+    str_set(text, e.text);
+    rec_flat(text);
+    snprintf(line, sizeof line, "ev %lld %lld %s", (long long)e.a, (long long)e.b, text);
+    link_send(&g_rr.link, line);
+}
+
+// What the recorder's own saves check (save_last): recording, the error, the buffer's oldest footage, the encoders.
+static void rr_apply(const Event &e)
+{
+    Recorder &r = g_app.recorder;
+    switch (e.a) {
+    case REC_DETECTED:
+        r.encoders_known = true;
+        for (i32 c = 0; c < CODEC_COUNT; c++) r.encoders_ok[c] = (u8)(e.b >> (8 * c));
+        break;
+    case REC_STARTED: r.recording = true; break;
+    case REC_STOPPED: r.recording = false; break;
+    case REC_ERROR: str_set(r.last_error.s, e.text); break;
+    case REC_BUFFER: r.oldest_us = e.b; break;
+    default: break;
+    }
+}
+
+static void rr_start_workers()
+{
+    if (g_rr.started) return;
+    g_rr.started = true;
+    char dir8[MAX_PATH * 3];
+    AcquireSRWLockShared(&g_rec.lock);
+    RecSettings s = g_rec.settings;
+    ReleaseSRWLockShared(&g_rec.lock);
+    wide_to_utf8(s.buffer_dir.s, dir8, sizeof dir8);
+    if (s.buffer_by_size) log_line("buffer %s: keeping %g GB, at least %g GB free", dir8, s.buffer_gb, s.min_free_gb);
+    else log_line("buffer %s: keeping %g h, at least %g GB free", dir8, s.buffer_hours, s.min_free_gb);
+    if (g_rr.test_source) log_line("recording a test picture (--test-source)");
+    if (capture_allowed(g_app.config) || g_rr.test_source) g_rec.recorder_thread = thread_start(recorder_thread, 0);
+    else log_line("test copy: nothing is recorded (test_audio = true records)");
+    g_rec.prune_thread = thread_start(prune_thread, 0);
+}
+
+static void rr_command(char *line)
+{
+    char *arg = strchr(line, ' ');
+    if (arg) *arg++ = 0;
+    else arg = line + strlen(line);
+    if (!strcmp(line, "set")) {
+        static RecSettings s;
+        if (!hex_get(arg, &s, sizeof s)) {
+            log_line("recorder: settings from main that don't read");
+            return;
+        }
+        if (g_rr.test_source) s.test_source = true;
+        AcquireSRWLockExclusive(&g_rec.lock);
+        g_rec.settings = s;
+        g_rec.generation++;
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        SetEvent(g_rec.wake);
+        rr_start_workers();
+    } else if (!strcmp(line, "detect")) {
+        if (!g_rr.detecting) CloseHandle(thread_start(detect_thread, 0)); // not waited for: the job ends its ffmpegs
+        g_rr.detecting = true;
+    } else if (!strcmp(line, "detected")) {
+        if (g_rr.detecting) return;
+        i64 packed = _atoi64(arg);
+        AcquireSRWLockExclusive(&g_rec.lock);
+        for (i32 c = 0; c < CODEC_COUNT; c++) g_rec.works[c] = (u8)(packed >> (8 * c));
+        g_rec.detected = true;
+        g_rec.generation++;
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        SetEvent(g_rec.detect_done);
+        SetEvent(g_rec.wake);
+        Event e = {};
+        e.kind = EV_RECORDER;
+        e.a = REC_DETECTED;
+        e.b = packed;
+        rr_apply(e);
+        rr_keep_state(e);
+    } else if (!strcmp(line, "pause")) {
+        bool p = atoi(arg) != 0;
+        g_app.recorder.paused = p;
+        AcquireSRWLockExclusive(&g_rec.lock);
+        bool changed = g_rec.paused != p;
+        g_rec.paused = p;
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        if (changed) SetEvent(g_rec.wake);
+    } else if (!strcmp(line, "hold")) {
+        LONG n = atol(arg);
+        if (InterlockedExchange(&g_buffer_hold, n) != n) SetEvent(g_rec.wake);
+    } else if (!strcmp(line, "quit")) {
+        log_line("main says quit");
+        SetEvent(g_rr.stop);
+        PostMessageW(g_app.msg_hwnd, WM_NULL, 0, 0);
+    }
+}
+
+// Waits for main, reads its commands, and starts waiting again when it goes.
+static DWORD WINAPI rr_pipe_thread(void *)
+{
+    wchar_t name[64];
+    rec_pipe_name(name, COUNT(name));
+    HANDLE connected = CreateEventW(0, TRUE, FALSE, 0);
+    while (WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
+        HANDLE h = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                                    65536, 65536, 0, 0);
+        if (h == INVALID_HANDLE_VALUE) {
+            log_line("recorder: couldn't create %ls (%lu)", name, GetLastError());
+            if (WaitForSingleObject(g_rr.stop, 1000) == WAIT_OBJECT_0) break;
+            continue;
+        }
+        OVERLAPPED ov = {};
+        ov.hEvent = connected;
+        ResetEvent(connected);
+        bool ok = ConnectNamedPipe(h, &ov) != 0 || GetLastError() == ERROR_PIPE_CONNECTED;
+        if (!ok && GetLastError() == ERROR_IO_PENDING) {
+            HANDLE w[2] = {g_rr.stop, connected};
+            if (WaitForMultipleObjects(2, w, FALSE, INFINITE) == WAIT_OBJECT_0) {
+                CancelIoEx(h, &ov);
+                CloseHandle(h);
+                break;
+            }
+            DWORD got;
+            ok = GetOverlappedResult(h, &ov, &got, FALSE) != 0;
+        }
+        if (!ok) {
+            CloseHandle(h);
+            continue;
+        }
+        // Main is back: the save hotkeys are its again, before it tries to take them
+        DWORD_PTR done;
+        SendMessageTimeoutW(g_app.msg_hwnd, WM_APP_MAIN_BACK, 0, 0, SMTO_ABORTIFHUNG, 2000, &done);
+        g_rr.link.h = h;
+        g_rr.link.n = 0;
+        char hi[200], build[96];
+        rec_build(build, sizeof build);
+        snprintf(hi, sizeof hi, "hi %lu %d %s", GetCurrentProcessId(), g_rec.recorder_thread ? 1 : 0, build);
+        link_send(&g_rr.link, hi);
+        AcquireSRWLockShared(&g_rr.state_lock);
+        static Event state[COUNT(g_rr.state)];
+        bool has[COUNT(g_rr.has)];
+        memcpy(state, g_rr.state, sizeof state);
+        memcpy(has, g_rr.has, sizeof has);
+        ReleaseSRWLockShared(&g_rr.state_lock);
+        for (i32 i = 0; i < COUNT(state); i++)
+            if (has[i]) rr_send_event(state[i]);
+        g_rr.main_seen = true;
+        log_line("main connected");
+        static char line[40000];
+        while (WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
+            i32 r = link_line(&g_rr.link, line, sizeof line, 500);
+            if (r < 0) break;
+            if (r > 0) rr_command(line);
+        }
+        DisconnectNamedPipe(h);
+        link_close(&g_rr.link);
+        if (WaitForSingleObject(g_rr.stop, 0) == WAIT_OBJECT_0) break;
+        log_line("main has gone: the recorder goes on recording");
+        PostMessageW(g_app.msg_hwnd, WM_APP_MAIN_GONE, 0, 0);
+    }
+    CloseHandle(connected);
+    return 0;
+}
+
+// Every 100 ms: the hold the capture has reached; every second the beat, which this thread moves on itself while
+// nothing captures.
+static DWORD WINAPI rr_beat_thread(void *)
+{
+    LONG told_held = 0;
+    for (i32 tick = 0; WaitForSingleObject(g_rr.stop, 100) == WAIT_TIMEOUT; tick++) {
+        LONG held = InterlockedCompareExchange(&g_rec_held, 0, 0);
+        if (held != told_held && g_rr.link.h) {
+            char line[32];
+            snprintf(line, sizeof line, "held %ld", held);
+            if (link_send(&g_rr.link, line)) told_held = held;
+        }
+        if (tick % 10) continue;
+        if (!g_rec.recorder_thread) InterlockedIncrement(&g_rec_beat);
+        if (g_rr.link.h) {
+            char line[32];
+            snprintf(line, sizeof line, "hb %ld", InterlockedCompareExchange(&g_rec_beat, 0, 0));
+            link_send(&g_rr.link, line);
+        }
+    }
+    return 0;
+}
+
+// The save hotkeys, while main is down: a tap of one runs its save; any other action waits for main.
+static void rr_hotkey(i32 i)
+{
+    if (i < 0 || i >= g_app.config.hotkey_count) return;
+    char action[64];
+    str_set(action, g_app.config.hotkeys[i].action.s);
+    if (strncmp(action, "save", 4) || (action[4] && action[4] != ' ')) return;
+    const char *arg = trim(action + 4);
+    i64 secs = parse_length_secs(*arg ? arg : "30s");
+    log_line("hotkey %s while main is down: save %lld s", g_app.config.hotkeys[i].keys.s, secs);
+    if (secs > 0) save_last(secs);
+}
+
+static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_APP_EVENT: return 0; // drained by the loop
+    case WM_HOTKEY: rr_hotkey((i32)wp - 1); return 0;
+    case WM_APP_MAIN_GONE:
+        // The settings as main last wrote them: hotkeys, sounds, the save folder
+        config_load(&g_app.config, g_app.paths);
+        if (!is_test_copy()) {
+            hotkeys_apply(g_app.config, hwnd, "");
+            g_rr.hotkeys = true;
+            log_line("the recorder holds the save hotkeys until main is back");
+        }
+        return 0;
+    case WM_APP_MAIN_BACK:
+        if (g_rr.hotkeys) {
+            hotkeys_clear(hwnd);
+            g_rr.hotkeys = false;
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static LONG WINAPI rr_on_crash(EXCEPTION_POINTERS *info)
+{
+    u32 code = (u32)info->ExceptionRecord->ExceptionCode;
+    log_line("recorder crashed (0x%08x at %p) on thread %lu", code, info->ExceptionRecord->ExceptionAddress,
+             GetCurrentThreadId());
+    Path dump = diag_dump(info, L"crash");
+    log_line("dump: %ls", dump.s);
+    if (code != EXCEPTION_STACK_OVERFLOW) {
+        log_line("it was at:");
+        diag_log_stack(GetCurrentThread(), *info->ContextRecord, false);
+    }
+    log_flush();
+    diag_report(info, L"crash");
+    log_flush();
+    return EXCEPTION_EXECUTE_HANDLER; // main sees the exit and starts a new recorder
+}
+
+// `rekodr.exe record [--test-source]`. Returns the exit code.
+static int record_main(const char *args)
+{
+    g_diag_role = L"record-";
+    g_rr.test_source = strstr(args, "--test-source") != 0;
+    wchar_t mutex_name[64] = L"Local\\rekodr.record";
+    if (u32 h = test_home_hash()) swprintf(mutex_name, COUNT(mutex_name), L"Local\\rekodr.record.%08x", h);
+    HANDLE single = CreateMutexW(0, TRUE, mutex_name);
+    if (GetLastError() == ERROR_ALREADY_EXISTS) return 0; // one is running: main finds it
+
+    paths_init(&g_app.paths);
+    Path log = path_join(g_app.paths.local_dir, L"record.log");
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (GetFileAttributesExW(log.s, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 10u << 20))
+        MoveFileExW(log.s, path_join(g_app.paths.local_dir, L"record.old.log").s, MOVEFILE_REPLACE_EXISTING);
+    wcscpy_s(g_log_path, log.s);
+    proc_init(); // its own job: its ffmpegs end with it
+    diag_init();
+    SetUnhandledExceptionFilter(rr_on_crash);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    signal(SIGABRT, [](int) { log_line("abort() called"); __debugbreak(); });
+    _set_invalid_parameter_handler([](const wchar_t *, const wchar_t *, const wchar_t *, unsigned, uintptr_t) {
+        log_line("a C runtime function was given a bad argument");
+        __debugbreak();
+    });
+    _set_purecall_handler([] { log_line("pure virtual call"); __debugbreak(); });
+    if (!config_load(&g_app.config, g_app.paths)) config_defaults(&g_app.config, g_app.paths);
+    g_dev = g_app.config.dev_log || dev_env();
+    {
+        char build[96];
+        rec_build(build, sizeof build);
+        log_line("recorder starting: %s, pid %lu", build, GetCurrentProcessId());
+    }
+    diag_watchdog_start();
+
+    wchar_t cls[64] = L"rekodr.record";
+    if (u32 h = test_home_hash()) swprintf(cls, COUNT(cls), L"rekodr.record.%08x", h);
+    WNDCLASSEXW wc = {sizeof wc};
+    wc.lpfnWndProc = diag_wndproc<rr_wndproc_body>;
+    wc.hInstance = GetModuleHandleW(0);
+    wc.lpszClassName = cls;
+    RegisterClassExW(&wc);
+    g_app.msg_hwnd = CreateWindowExW(0, cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, 0, wc.hInstance, 0);
+    CHECK(g_app.msg_hwnd, "the recorder's message window couldn't be created (%d)", (int)GetLastError());
+
+    g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
+    g_rec.stop = CreateEventW(0, TRUE, FALSE, 0);
+    g_rec.detect_done = CreateEventW(0, TRUE, FALSE, 0);
+    g_rr.stop = CreateEventW(0, TRUE, FALSE, 0);
+    CHECK(g_rec.wake && g_rec.stop && g_rec.detect_done && g_rr.stop, "CreateEvent failed (%d)", (int)GetLastError());
+    link_init(&g_rr.link);
+    HANDLE pipe = thread_start(rr_pipe_thread, 0);
+    HANDLE beat = thread_start(rr_beat_thread, 0);
+
+    // Until main says quit: events from the workers go to main (and the ones that tell a state are kept for a main
+    // that connects later); the recorder's own saves are followed here.
+    MSG msg;
+    while (WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
+        diag_beat();
+        g_diag.waiting = 1;
+        DWORD r = MsgWaitForMultipleObjects(1, &g_rr.stop, FALSE, 1000, QS_ALLINPUT);
+        g_diag.waiting = 0;
+        diag_beat();
+        if (r == WAIT_OBJECT_0) break;
+        while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Event e;
+        while (event_take(&e)) {
+            if (e.kind == EV_RECORDER) {
+                rr_apply(e);
+                rr_keep_state(e);
+                if (g_rr.link.h) rr_send_event(e);
+            } else if (e.kind == EV_SAVE) {
+                save_on_event(e);
+            } else if (e.kind == EV_LOG) {
+                log_line("%s", e.text);
+            }
+        }
+    }
+
+    log_line("recorder quitting");
+    SetEvent(g_rec.stop);
+    if (g_rec.recorder_thread && WaitForSingleObject(g_rec.recorder_thread, 10000) != WAIT_OBJECT_0)
+        log_line("the recorder thread didn't stop in time");
+    if (g_rec.prune_thread) WaitForSingleObject(g_rec.prune_thread, 5000);
+    save_stop();
+    WaitForSingleObject(pipe, 2000);
+    WaitForSingleObject(beat, 2000);
+    if (g_rr.hotkeys) hotkeys_clear(g_app.msg_hwnd);
+    log_flush();
+    ReleaseMutex(single);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Main's side: the supervisor thread starts the recorder, or finds the one running, and keeps it going.
+
+struct Supervisor {
+    HANDLE   thread;
+    HANDLE   stop;          // manual-reset: Rekodr is quitting
+    RecLink  link;
+    HANDLE   process;       // the recorder connected to, or being started
+    DWORD    pid;
+    volatile LONG captures; // it runs a capture (bufmove waits for its hold)
+    bool     test_source;   // start it with --test-source (tests)
+    volatile LONG stepdown; // SUP_STEP_*, 0 = as set
+    bool     told_stepdown; // the toast was shown
+    u64      deaths[3];     // GetTickCount64 of the latest deaths, for the step-down
+    i32      in_a_row;      // deaths without a calm run between them, for the backoff
+    i64      gap_from_us;   // a recorder died while recording: video stops here, until the next one records
+    char     gap_why[64];
+    char     run[64];       // the run the connected recorder is writing
+    bool     recording;
+};
+static Supervisor g_sup;
+
+static bool rec_captures() { return g_rec.recorder_thread || InterlockedCompareExchange(&g_sup.captures, 0, 0); }
+
+// The settings as the recorder gets them: stepped down when it keeps dying.
+static RecSettings sup_settings(u32 *generation, bool *paused)
+{
+    AcquireSRWLockShared(&g_rec.lock);
+    RecSettings s = g_rec.settings;
+    *generation = g_rec.generation;
+    *paused = g_rec.paused;
+    u8 works = g_rec.works[codec_index(s.codec.s)];
+    ReleaseSRWLockShared(&g_rec.lock);
+    LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
+    if (step >= SUP_STEP_DXGI) {
+        s.capture = CAPTURE_DXGI;
+        s.hwnd = 0;
+    }
+    if (step >= SUP_STEP_ENCODER) {
+        // The first GPU vendor whose test encode worked other than the one that kept failing, else the CPU
+        i32 now = pick_vendor(s, works), other = VENDOR_CPU;
+        for (i32 v = 0; v < VENDOR_CPU; v++)
+            if (v != now && (works & (1 << v))) { other = v; break; }
+        str_set(s.encoder.s, VENDOR_KEYS[step >= SUP_STEP_CPU ? VENDOR_CPU : other]);
+    }
+    if (step >= SUP_STEP_CPU && (s.height > 720 || (!s.height && s.hmonitor))) {
+        i32 mw, mh, hz;
+        u64 hmon;
+        if (monitor_mode(s.output_idx, &mw, &mh, &hz, &hmon) && mh > 720) {
+            s.height = 720;
+            s.width = (i32)(((i64)mw * 720 / mh + 1) & ~1);
+        }
+    }
+    s.test_source = g_sup.test_source;
+    return s;
+}
+
+// Sends what changed since the last call (everything after `reset`).
+static void sup_push(bool reset)
+{
+    static u32 sent_generation;
+    static LONG sent_step, sent_hold;
+    static i32 sent_paused;
+    u32 generation;
+    bool paused;
+    RecSettings s = sup_settings(&generation, &paused);
+    i32 p = paused || !keep_on() ? 1 : 0;
+    LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
+    LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
+    char line[64];
+    if (reset || generation != sent_generation || step != sent_step) {
+        static char text[sizeof(RecSettings) * 2 + 8];
+        memcpy(text, "set ", 4);
+        hex_put(&s, sizeof s, text + 4);
+        if (link_send(&g_sup.link, text)) {
+            sent_generation = generation;
+            sent_step = step;
+        }
+    }
+    if (reset || p != sent_paused) {
+        snprintf(line, sizeof line, "pause %d", p);
+        if (link_send(&g_sup.link, line)) sent_paused = p;
+    }
+    if (reset || hold != sent_hold) {
+        snprintf(line, sizeof line, "hold %ld", hold);
+        if (link_send(&g_sup.link, line)) sent_hold = hold;
+    }
+}
+
+static void sup_post(i64 sub, i64 b, const char *text)
+{
+    Event e = {};
+    e.kind = EV_RECORDER;
+    e.a = sub;
+    e.b = b;
+    str_set(e.text, text);
+    event_post(e);
+}
+
+static bool sup_stopping() { return WaitForSingleObject(g_sup.stop, 0) == WAIT_OBJECT_0; }
+
+// Where the video of `run` (a folder under <buffer>\video) ends on the wall clock, as its list.csv has it; 0 when
+// it can't be told.
+static i64 sup_run_end_us(const Path &buffer, const char *run)
+{
+    wchar_t wrun[64];
+    utf8_to_wide(run, wrun, COUNT(wrun));
+    Path dir = path_join(path_join(buffer, L"video"), wrun);
+    char *anchor = read_file(path_join(dir, L"anchor.txt").s, 0);
+    char *list = read_file(path_join(dir, L"list.csv").s, 0);
+    i64 end = 0;
+    if (anchor && list) {
+        f64 last = 0;
+        for (char *l = list; l && *l;) {
+            char *next = strchr(l, '\n');
+            if (next) *next++ = 0;
+            const char *c = strrchr(l, ',');
+            if (c) last = atof(c + 1) > last ? atof(c + 1) : last;
+            l = next;
+        }
+        if (last > 0) end = _atoi64(anchor) + (i64)(last * 1e6);
+    }
+    free(anchor);
+    free(list);
+    return end;
+}
+
+// The run's first frame on the wall clock (its anchor.txt); 0 when it isn't there yet.
+static i64 sup_run_start_us(const Path &buffer, const char *run)
+{
+    wchar_t wrun[64];
+    utf8_to_wide(run, wrun, COUNT(wrun));
+    char *anchor = read_file(path_join(path_join(path_join(buffer, L"video"), wrun), L"anchor.txt").s, 0);
+    i64 t = anchor ? _atoi64(anchor) : 0;
+    free(anchor);
+    return t;
+}
+
+static void sup_gap_write(const Path &buffer, i64 from, i64 to, const char *why)
+{
+    FILE *f = _wfopen(path_join(buffer, L"gaps.tsv").s, L"ab");
+    if (!f) return;
+    fprintf(f, "%lld\t%lld\t%s\n", (long long)from, (long long)to, why);
+    fclose(f);
+    log_line("gap in the video: %.1f s (%s)", (to - from) / 1e6, why);
+}
+
+// A line from the recorder.
+static void sup_line(char *line, LONG *beat, u64 *beat_moved)
+{
+    if (!strncmp(line, "hb ", 3)) {
+        LONG b = atol(line + 3);
+        if (b != *beat) {
+            *beat = b;
+            *beat_moved = GetTickCount64();
+        }
+    } else if (!strncmp(line, "held ", 5)) {
+        InterlockedExchange(&g_rec_held, atol(line + 5));
+    } else if (!strncmp(line, "ev ", 3)) {
+        char *p = line + 3, *end;
+        i64 a = _strtoi64(p, &end, 10);
+        i64 b = _strtoi64(end, &end, 10);
+        if (*end == ' ') end++;
+        if (a == REC_STARTED) {
+            // "<encoder>|<run>|<capture>"
+            const char *bar = strchr(end, '|');
+            snprintf(g_sup.run, sizeof g_sup.run, "%.*s", bar ? (int)strcspn(bar + 1, "|") : 0, bar ? bar + 1 : "");
+            g_sup.recording = true;
+            if (g_sup.gap_from_us) {
+                AcquireSRWLockShared(&g_rec.lock);
+                Path buffer = g_rec.settings.buffer_dir;
+                ReleaseSRWLockShared(&g_rec.lock);
+                i64 to = sup_run_start_us(buffer, g_sup.run);
+                if (to > g_sup.gap_from_us) sup_gap_write(buffer, g_sup.gap_from_us, to, g_sup.gap_why);
+                g_sup.gap_from_us = 0;
+            }
+        } else if (a == REC_STOPPED) {
+            g_sup.recording = false;
+        }
+        sup_post(a, b, end);
+    }
+}
+
+// Starts `rekodr.exe record`, outside the job object main's children are in.
+static bool sup_spawn()
+{
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 48];
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    swprintf(cmd, COUNT(cmd), L"\"%s\" record%s", exe, g_sup.test_source ? L" --test-source" : L"");
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    // Main may itself be in a job (a launcher's, a terminal's): break away from it when that's allowed
+    bool ok = CreateProcessW(exe, cmd, 0, 0, FALSE, CREATE_BREAKAWAY_FROM_JOB, 0, 0, &si, &pi) ||
+              CreateProcessW(exe, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi);
+    if (!ok) {
+        log_line("the recorder couldn't be started (%lu)", GetLastError());
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    if (g_sup.process) CloseHandle(g_sup.process);
+    g_sup.process = pi.hProcess;
+    g_sup.pid = pi.dwProcessId;
+    return true;
+}
+
+static bool sup_connect()
+{
+    wchar_t name[64];
+    rec_pipe_name(name, COUNT(name));
+    HANDLE h = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    g_sup.link.h = h;
+    g_sup.link.n = 0;
+    return true;
+}
+
+// Ends the connected recorder: asked first when `ask`, else killed. Waits for it.
+static void sup_end(bool ask)
+{
+    if (ask) link_send(&g_sup.link, "quit");
+    if (g_sup.process) {
+        if (!ask || WaitForSingleObject(g_sup.process, 12000) != WAIT_OBJECT_0) {
+            if (ask) log_line("the recorder didn't quit when asked; ending it");
+            TerminateProcess(g_sup.process, 1);
+            WaitForSingleObject(g_sup.process, 5000);
+        }
+    }
+    link_close(&g_sup.link);
+}
+
+// A recorder died (`why`): when it was recording, the gap starts where its video ends. Returns the wait before the
+// next one starts, and steps the settings down after three deaths in 2 minutes.
+static u32 sup_died(const char *why, u64 lived)
+{
+    if (g_sup.recording) {
+        AcquireSRWLockShared(&g_rec.lock);
+        Path buffer = g_rec.settings.buffer_dir;
+        ReleaseSRWLockShared(&g_rec.lock);
+        i64 end = sup_run_end_us(buffer, g_sup.run);
+        g_sup.gap_from_us = end ? end : now_us();
+        str_set(g_sup.gap_why, why);
+        g_sup.recording = false;
+        sup_post(REC_STOPPED, 0, "");
+    }
+    char msg[160];
+    snprintf(msg, sizeof msg, "the recorder %s: starting it again", why);
+    sup_post(REC_ERROR, 0, msg);
+    u64 now = GetTickCount64();
+    if (lived >= SUP_CALM_MS) g_sup.in_a_row = 0;
+    u32 wait = SUP_BACKOFF_MS[g_sup.in_a_row < COUNT(SUP_BACKOFF_MS) ? g_sup.in_a_row : COUNT(SUP_BACKOFF_MS) - 1];
+    g_sup.in_a_row++;
+    memmove(g_sup.deaths, g_sup.deaths + 1, sizeof g_sup.deaths - sizeof g_sup.deaths[0]);
+    g_sup.deaths[COUNT(g_sup.deaths) - 1] = now;
+    LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
+    if (g_sup.deaths[0] && now - g_sup.deaths[0] < SUP_CALM_MS && step < SUP_STEP_CPU) {
+        static const char *steps[] = {"", "Desktop Duplication", "the other GPU encoder", "the CPU encoder"};
+        InterlockedExchange(&g_sup.stepdown, ++step);
+        memset(g_sup.deaths, 0, sizeof g_sup.deaths);
+        log_line("the recorder died 3 times in 2 minutes: recording with %s until the settings change", steps[step]);
+        sup_post(REC_STEPDOWN, step, steps[step]);
+    }
+    log_line("the recorder %s; starting it again in %u s", why, wait / 1000);
+    return wait;
+}
+
+static DWORD WINAPI sup_thread(void *)
+{
+    u32 wait = 0;
+    while (!sup_stopping()) {
+        if (wait && WaitForSingleObject(g_sup.stop, wait) == WAIT_OBJECT_0) break;
+        wait = 0;
+        // The recorder running already (left by a main that crashed), else a new one
+        bool started = false;
+        if (!sup_connect()) {
+            if (!sup_spawn()) {
+                wait = 5000;
+                continue;
+            }
+            started = true;
+            u64 until = GetTickCount64() + 10000;
+            while (!sup_connect() && !sup_stopping() && GetTickCount64() < until &&
+                   WaitForSingleObject(g_sup.process, 50) == WAIT_TIMEOUT) {}
+            if (!g_sup.link.h) {
+                if (sup_stopping()) break;
+                DWORD code = 0;
+                GetExitCodeProcess(g_sup.process, &code);
+                char why[64];
+                snprintf(why, sizeof why, code == STILL_ACTIVE ? "didn't answer" : "ended at start (0x%08lx)", code);
+                if (code == STILL_ACTIVE) TerminateProcess(g_sup.process, 1);
+                wait = sup_died(why, 0);
+                continue;
+            }
+        }
+        char line[1024];
+        if (link_line(&g_sup.link, line, sizeof line, 5000) != 1 || strncmp(line, "hi ", 3)) {
+            log_line("the recorder didn't say hello: ending it");
+            sup_end(false);
+            wait = 1000;
+            continue;
+        }
+        char *end;
+        DWORD pid = strtoul(line + 3, &end, 10);
+        LONG captures = strtol(end, &end, 10);
+        char build[96];
+        rec_build(build, sizeof build);
+        if (!started) {
+            if (g_sup.process) CloseHandle(g_sup.process);
+            g_sup.process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            g_sup.pid = pid;
+        }
+        if (strcmp(trim(end), build)) {
+            log_line("a recorder of another build is running (%s): ending it", trim(end));
+            sup_end(true);
+            continue;
+        }
+        InterlockedExchange(&g_sup.captures, captures);
+        log_line(started ? "recorder started (pid %lu)" : "reattached to the recorder (pid %lu)", pid);
+        g_sup.recording = false;
+        sup_post(REC_ATTACHED, 0, "");
+        AcquireSRWLockShared(&g_rec.lock);
+        bool detected = g_rec.detected;
+        i64 packed = 0;
+        for (i32 c = 0; c < CODEC_COUNT; c++) packed |= (i64)g_rec.works[c] << (8 * c);
+        ReleaseSRWLockShared(&g_rec.lock);
+        // Settings first, so the capture knows its folder before detection lets it start
+        sup_push(true);
+        if (detected) snprintf(line, sizeof line, "detected %lld", (long long)packed);
+        else str_set(line, "detect");
+        link_send(&g_sup.link, line);
+
+        u64 began = GetTickCount64(), beat_moved = began;
+        LONG beat = -1;
+        const char *why = 0;
+        char why_text[64];
+        for (;;) {
+            i32 r = link_line(&g_sup.link, line, sizeof line, 250);
+            if (r < 0) {
+                DWORD code = STILL_ACTIVE;
+                if (g_sup.process && WaitForSingleObject(g_sup.process, 2000) == WAIT_OBJECT_0)
+                    GetExitCodeProcess(g_sup.process, &code);
+                if (code == STILL_ACTIVE) str_set(why_text, "closed the pipe");
+                else snprintf(why_text, sizeof why_text, "ended (0x%08lx)", code);
+                why = why_text;
+                if (code == STILL_ACTIVE && g_sup.process) TerminateProcess(g_sup.process, 1);
+                break;
+            }
+            if (r > 0) sup_line(line, &beat, &beat_moved);
+            if (sup_stopping()) break;
+            sup_push(false);
+            if (GetTickCount64() - beat_moved > SUP_SILENT_MS) {
+                why = "stopped responding";
+                log_line("the recorder hasn't moved on for %u s: ending it", SUP_SILENT_MS / 1000);
+                if (g_sup.process) {
+                    TerminateProcess(g_sup.process, 1);
+                    WaitForSingleObject(g_sup.process, 5000);
+                }
+                break;
+            }
+        }
+        InterlockedExchange(&g_sup.captures, 0);
+        if (sup_stopping()) {
+            sup_end(true);
+            break;
+        }
+        link_close(&g_sup.link);
+        wait = sup_died(why, GetTickCount64() - began);
+    }
+    return 0;
+}
+
+// The settings to record with, from the config and the game being played (main thread).
+static void sup_settings_set(bool bump)
+{
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings = rec_settings_from(g_app.config, g_app.paths, g_app.audio.game.s, g_app.audio.window);
+    if (bump) g_rec.generation++;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+}
+
+static void recorder_start()
+{
+    if (!g_sup.test_source && is_test_copy()) {
+        wchar_t v[8] = {};
+        g_sup.test_source = GetEnvironmentVariableW(L"REKODR_TEST_SOURCE", v, COUNT(v)) && v[0] && wcscmp(v, L"0");
+    }
+    g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
+    g_sup.stop = CreateEventW(0, TRUE, FALSE, 0);
+    CHECK(g_rec.wake && g_sup.stop, "CreateEvent failed (%d)", (int)GetLastError());
+    g_rec.paused = g_app.recorder.paused;
+    sup_settings_set(false);
+    link_init(&g_sup.link);
+    g_sup.thread = thread_start(sup_thread, 0);
+}
+
+// Quitting: the recorder finishes its segment and ends.
+static void recorder_stop()
+{
+    if (!g_sup.thread) return;
+    SetEvent(g_sup.stop);
+    if (WaitForSingleObject(g_sup.thread, 20000) != WAIT_OBJECT_0) log_line("the recorder didn't stop in time");
+}
+
+// Something the recorder follows changed (the hold, keep.cpp's state): the supervisor sends it within 250 ms.
+static void recorder_wake() {}
+
+// Pause stops the capture, the audio and everything kept about what the player does (keep.cpp); resume starts a
+// new run.
+static void recorder_set_paused(bool paused)
+{
+    if (g_app.recorder.paused != paused) log_line(paused ? "paused" : "resumed");
+    g_app.recorder.paused = paused;
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.paused = paused;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    keep_set(KEEP_PAUSED, paused);
+}
+
+// Call after changing Config, and when the game being played changes: the recorder gets the new settings, and the
+// capture restarts if any change needs a new ffmpeg (monitor, fps, codec, encoder, bitrate and rate control, mouse,
+// buffer folder, ffmpeg path). A game with its own settings starts a new run when it's played.
+static void recorder_settings_changed() { sup_settings_set(true); }
+
+// Options changed the recording settings: a step-down for a recorder that kept dying ends.
+static void recorder_stepdown_reset()
+{
+    if (InterlockedExchange(&g_sup.stepdown, 0)) log_line("recording settings changed: the step-down ends");
+    memset(g_sup.deaths, 0, sizeof g_sup.deaths);
+}
+
+static void toast_notice(const char *title, const char *line); // toast.cpp
+
+static void recorder_on_event(const Event &e)
+{
+    Recorder &r = g_app.recorder;
+    switch (e.a) {
+    case REC_DETECTED:
+        r.encoders_known = true;
+        AcquireSRWLockExclusive(&g_rec.lock);
+        for (i32 c = 0; c < CODEC_COUNT; c++) r.encoders_ok[c] = g_rec.works[c] = (u8)(e.b >> (8 * c));
+        g_rec.detected = true;
+        ReleaseSRWLockExclusive(&g_rec.lock);
+        break;
+    case REC_STARTED: {
+        r.recording = true;
+        r.vendor = (u8)e.b;
+        if (e.b != VENDOR_CPU) {
+            r.cpu_fallback.s[0] = 0;
+            r.cpu_chip = false;
+        }
+        r.recording_since_us = now_us();
+        char text[512];
+        str_set(text, e.text);
+        char *bar = strchr(text, '|');
+        if (bar) *bar++ = 0;
+        char *bar2 = bar ? strchr(bar, '|') : 0;
+        if (bar2) *bar2++ = 0;
+        str_set(r.encoder_used.s, text);
+        str_set(r.run.s, bar ? bar : "");
+        r.wgc = bar2 && !strcmp(bar2, "wgc");
+        break;
+    }
+    case REC_STOPPED:
+        r.recording = false;
+        r.encoder_used.s[0] = 0;
+        r.run.s[0] = 0;
+        break;
+    case REC_ERROR: str_set(r.last_error.s, e.text); break;
+    case REC_STRAIN: str_set(r.strain.s, e.text); break;
+    case REC_CPU_FALLBACK:
+        str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given");
+        r.cpu_chip = true;
+        break;
+    case REC_PACE: quality_pace(GetTickCount64(), e.text); break;
+    case REC_BUFFER:
+        r.oldest_us = e.b;
+        layers_prune(e.b);
+        sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);
+        break;
+    case REC_ATTACHED:
+        // A recorder left running by a main that crashed held the save hotkeys until now
+        if (!is_test_copy()) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s);
+        break;
+    case REC_STEPDOWN:
+        if (!g_sup.told_stepdown) {
+            g_sup.told_stepdown = true;
+            toast_notice("Recording had trouble", "Using safer settings for now");
+        }
+        break;
+    default: break;
+    }
+}

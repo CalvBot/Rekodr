@@ -7,7 +7,8 @@
 // - the recorder thread: starts ffmpeg, and restarts it when it exits (lock screen, UAC, display change, driver
 //   reset), on pause and resume, and when settings that affect it change;
 // - the pruner: every 30 s deletes footage older than buffer_hours, or the oldest early when free space is low.
-// The main thread hands them settings through g_rec (under its lock); they report back with EV_RECORDER events.
+// They run in the recorder role (`rekodr.exe record`, record.cpp), which gets its settings from main over a pipe and
+// puts them in g_rec (under its lock); they report back with EV_RECORDER events, which the pipe carries to main.
 //
 // On-disk format:
 //   <buffer>\video\<run>\v_00000.mkv ...   one folder per ffmpeg run, named after its local start time
@@ -32,6 +33,8 @@ enum RecEvent : i64 {
     REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
     REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops" (quality.cpp)
     REC_CPU_FALLBACK, // text: ffmpeg's reason the GPU encoder kept failing; recording moved to the CPU
+    REC_ATTACHED,     // main's own (record.cpp): main is connected to a recorder, new or already running
+    REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
 };
 
 static void quality_pace(u64 tick, const char *text);
@@ -154,6 +157,7 @@ struct RecSettings {
     f32   peak_factor;
     bool  spatial_aq;
     char  encoder_args[256];
+    bool  test_source;   // `record --test-source`: a test picture (testsrc2) on the CPU encoder, nothing captured
 };
 
 enum { CAPTURE_AUTO, CAPTURE_WGC, CAPTURE_DXGI };
@@ -195,6 +199,15 @@ static void rec_post(i64 sub, i64 b, const char *text)
     event_post(e);
 }
 
+// The recorder thread's beat: moved on wherever it loops or waits, so main (record.cpp) can tell a stuck recorder
+// from a busy one. Only that thread moves it.
+static volatile LONG g_rec_beat;
+static thread_local bool t_rec_beats;
+static void rec_beat()
+{
+    if (t_rec_beats) InterlockedIncrement(&g_rec_beat);
+}
+
 static bool rec_stopping()
 {
     return WaitForSingleObject(g_rec.stop, 0) == WAIT_OBJECT_0;
@@ -205,7 +218,14 @@ static bool rec_stopping()
 static bool rec_sleep(u32 ms, bool wake)
 {
     HANDLE h[2] = {g_rec.stop, g_rec.wake};
-    return WaitForMultipleObjects(wake ? 2 : 1, h, FALSE, ms) == WAIT_OBJECT_0;
+    for (;;) {
+        rec_beat();
+        u32 part = ms < 1000 ? ms : 1000;
+        DWORD r = WaitForMultipleObjects(wake ? 2 : 1, h, FALSE, part);
+        if (r != WAIT_TIMEOUT) return r == WAIT_OBJECT_0;
+        ms -= part;
+        if (!ms) return false;
+    }
 }
 
 // A test copy given REKODR_CAPTURE_WINDOW (an HWND as a number) records that window and nothing else: never the
@@ -460,7 +480,9 @@ static void capture_args(Args *a, i32 vendor, const RecSettings &s, bool wgc)
     a->s[0] = 0;
     ADD("-hide_banner", "-nostats", "-loglevel", "info", "-progress", "pipe:2", "-stats_period", "1", "-init_hw_device",
         "d3d11va", "-filter_complex");
-    if (wgc) {
+    if (s.test_source) {
+        addf(a, "testsrc2=size=1280x720:rate=%d,realtime,setpts='PTS+0*if(eq(N\\,0)\\,print(RTCTIME)\\,0)',format=yuv420p", s.fps);
+    } else if (wgc) {
         char size[64] = "";
         if (s.width > 0 && s.height > 0)
             snprintf(size, sizeof size, ":width=%d:height=%d:resize_mode=scale_aspect", s.width, s.height);
@@ -780,7 +802,13 @@ static void capture_stop(Proc *p, HMONITOR nudge, bool quiet = false, u32 patien
     }
     if (hop) DestroyWindow(hop);
     u64 spent = GetTickCount64() - asked;
-    if (proc_wait(p, spent < patience ? (u32)(patience - spent) : 0) < 0) {
+    for (u64 left = spent < patience ? patience - spent : 0; proc_wait(p, 0) < 0 && left; ) {
+        u32 part = left < 500 ? (u32)left : 500;
+        rec_beat();
+        proc_wait(p, part);
+        left -= part;
+    }
+    if (proc_wait(p, 0) < 0) {
         if (!quiet) log_line("video ffmpeg didn't stop when asked; killing it");
         proc_kill(p);
         proc_wait(p, 2000);
@@ -920,8 +948,9 @@ static DWORD WINAPI recorder_thread(void *)
     i32 gpu_fails = 0;
     bool on_cpu = false;
     Str64 cpu_for = {}; // the encoder setting on_cpu was decided under
+    t_rec_beats = true;
     auto use_wgc = [&](const RecSettings &rs) {
-        if (rs.capture == CAPTURE_DXGI || !rs.hmonitor) return false;
+        if (rs.test_source || rs.capture == CAPTURE_DXGI || !rs.hmonitor) return false;
         return rs.hwnd || rs.capture == CAPTURE_WGC || wgc_fails < 2; // only it can record a window
     };
     // A window that couldn't be recorded (it didn't start, or froze) is left alone: the monitor is recorded until
@@ -941,6 +970,7 @@ static DWORD WINAPI recorder_thread(void *)
     };
 
     while (!rec_stopping()) {
+        rec_beat();
         rec_snapshot(&snap);
         if (snap.paused) {
             if (snap.hold) InterlockedExchange(&g_rec_held, snap.hold);
@@ -959,15 +989,15 @@ static DWORD WINAPI recorder_thread(void *)
         }
         if (!snap.detected) {
             HANDLE h[2] = {g_rec.stop, g_rec.detect_done};
-            WaitForMultipleObjects(2, h, FALSE, INFINITE);
+            WaitForMultipleObjects(2, h, FALSE, 1000);
             continue;
         }
         RecSettings s = without_bad_window(snap.s);
-        if (rec_test_window() && !s.hwnd) {
+        if (rec_test_window() && !s.hwnd && !s.test_source) {
             rec_sleep(1000, true);
             continue;
         }
-        if (!s.hwnd) {
+        if (!s.hwnd && !s.test_source) {
             // The monitor as it is now: one switched off or unplugged is gone, and its handle with it, until it
             // comes back (often with a new handle). Nothing is started for a monitor that isn't there.
             i32 mw, mh, hz;
@@ -996,7 +1026,7 @@ static DWORD WINAPI recorder_thread(void *)
             on_cpu = false;
             gpu_fails = 0;
         }
-        i32 vendor = pick_vendor(s, snap.works, on_cpu);
+        i32 vendor = s.test_source ? VENDOR_CPU : pick_vendor(s, snap.works, on_cpu);
         if (vendor < 0) {
             char msg[128];
             snprintf(msg, sizeof msg, "no working %s encoder found (see the encoders line in the log)", s.codec.s);
@@ -1084,7 +1114,7 @@ static DWORD WINAPI recorder_thread(void *)
             if (now.generation != generation) {
                 generation = now.generation;
                 // A detection retry can find a GPU whose driver wasn't ready at start, which also lands here.
-                i32 v2 = pick_vendor(now.s, now.works, on_cpu && !strcmp(cpu_for.s, now.s.encoder.s));
+                i32 v2 = now.s.test_source ? VENDOR_CPU : pick_vendor(now.s, now.works, on_cpu && !strcmp(cpu_for.s, now.s.encoder.s));
                 RecSettings ns = without_bad_window(now.s);
                 if (!ns.hwnd && ns.output_idx == s.output_idx) ns.hmonitor = s.hmonitor; // checked when it started
                 if (v2 >= 0) capture_args(&base_now, v2, ns, use_wgc(ns));
@@ -1664,115 +1694,13 @@ static DWORD WINAPI prune_thread(void *)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The main thread's side
+// Main's side is in record.cpp: main starts the recorder role and hands it settings over a pipe.
 
-static void recorder_start()
-{
-    g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
-    g_rec.stop = CreateEventW(0, TRUE, FALSE, 0);
-    g_rec.detect_done = CreateEventW(0, TRUE, FALSE, 0);
-    CHECK(g_rec.wake && g_rec.stop && g_rec.detect_done, "CreateEvent failed (%d)", (int)GetLastError());
-    AcquireSRWLockExclusive(&g_rec.lock);
-    g_rec.settings = rec_settings_from(g_app.config, g_app.paths, g_app.audio.game.s, g_app.audio.window);
-    g_rec.paused = g_app.recorder.paused;
-    ReleaseSRWLockExclusive(&g_rec.lock);
-
-    char dir8[MAX_PATH * 3];
-    wide_to_utf8(g_app.config.buffer_dir.s, dir8, sizeof dir8);
-    if (g_app.config.buffer_by_size)
-        log_line("buffer %s: keeping %g GB, at least %g GB free", dir8, g_app.config.buffer_gb, g_app.config.min_free_gb);
-    else
-        log_line("buffer %s: keeping %g h, at least %g GB free", dir8, g_app.config.buffer_hours, g_app.config.min_free_gb);
-
-    CloseHandle(thread_start(detect_thread, 0)); // not waited for at exit: the job object ends its ffmpegs
-    if (capture_allowed(g_app.config)) g_rec.recorder_thread = thread_start(recorder_thread, 0);
-    else log_line("test copy: nothing is recorded (test_audio = true records)");
-    g_rec.prune_thread = thread_start(prune_thread, 0);
-}
-
-// Stops the capture cleanly (ffmpeg finishes its segment) and the pruner.
-static void recorder_stop()
-{
-    if (!g_rec.stop) return;
-    SetEvent(g_rec.stop);
-    if (g_rec.recorder_thread && WaitForSingleObject(g_rec.recorder_thread, 10000) != WAIT_OBJECT_0)
-        log_line("the recorder thread didn't stop in time");
-    if (g_rec.prune_thread) WaitForSingleObject(g_rec.prune_thread, 5000);
-}
-
-static void recorder_wake()
-{
-    if (g_rec.wake) SetEvent(g_rec.wake);
-}
-
-// Pause stops the capture, the audio and everything kept about what the player does (keep.cpp); resume starts a
-// new run.
-static void recorder_set_paused(bool paused)
-{
-    if (g_app.recorder.paused != paused) log_line(paused ? "paused" : "resumed");
-    g_app.recorder.paused = paused;
-    AcquireSRWLockExclusive(&g_rec.lock);
-    g_rec.paused = paused;
-    ReleaseSRWLockExclusive(&g_rec.lock);
-    keep_set(KEEP_PAUSED, paused);
-}
-
-// Call after changing Config, and when the game being played changes: the workers pick up the new settings, and
-// the capture restarts if any change needs a new ffmpeg (monitor, fps, codec, encoder, bitrate and rate control,
-// mouse, buffer folder, ffmpeg path). A game with its own settings starts a new run when it's played.
-static void recorder_settings_changed()
-{
-    AcquireSRWLockExclusive(&g_rec.lock);
-    g_rec.settings = rec_settings_from(g_app.config, g_app.paths, g_app.audio.game.s, g_app.audio.window);
-    g_rec.generation++;
-    ReleaseSRWLockExclusive(&g_rec.lock);
-    if (g_rec.wake) SetEvent(g_rec.wake);
-}
-
-static void recorder_on_event(const Event &e)
-{
-    Recorder &r = g_app.recorder;
-    switch (e.a) {
-    case REC_DETECTED:
-        r.encoders_known = true;
-        for (i32 c = 0; c < CODEC_COUNT; c++) r.encoders_ok[c] = (u8)(e.b >> (8 * c));
-        break;
-    case REC_STARTED: {
-        r.recording = true;
-        r.vendor = (u8)e.b;
-        if (e.b != VENDOR_CPU) {
-            r.cpu_fallback.s[0] = 0;
-            r.cpu_chip = false;
-        }
-        r.recording_since_us = now_us();
-        char text[512];
-        str_set(text, e.text);
-        char *bar = strchr(text, '|');
-        if (bar) *bar++ = 0;
-        char *bar2 = bar ? strchr(bar, '|') : 0;
-        if (bar2) *bar2++ = 0;
-        str_set(r.encoder_used.s, text);
-        str_set(r.run.s, bar ? bar : "");
-        r.wgc = bar2 && !strcmp(bar2, "wgc");
-        break;
-    }
-    case REC_STOPPED:
-        r.recording = false;
-        r.encoder_used.s[0] = 0;
-        r.run.s[0] = 0;
-        break;
-    case REC_ERROR: str_set(r.last_error.s, e.text); break;
-    case REC_STRAIN: str_set(r.strain.s, e.text); break;
-    case REC_CPU_FALLBACK:
-        str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given");
-        r.cpu_chip = true;
-        break;
-    case REC_PACE: quality_pace(GetTickCount64(), e.text); break;
-    case REC_BUFFER:
-        r.oldest_us = e.b;
-        layers_prune(e.b);
-        sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);
-        break;
-    default: break;
-    }
-}
+static void recorder_start();
+static void recorder_stop();
+static void recorder_wake();
+static void recorder_set_paused(bool paused);
+static void recorder_settings_changed();
+static void recorder_stepdown_reset();
+static void recorder_on_event(const Event &e);
+static bool rec_captures();
