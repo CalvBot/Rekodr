@@ -27,6 +27,15 @@ set FLAGS=%FLAGS% /DREKODR_SERVICE_KEY=\"%REKODR_SERVICE_KEY%\"
 rem release.yml sets REKODR_RELEASE=1: only that build updates itself. Every other build is a dev build.
 if "%REKODR_RELEASE%"=="1" set FLAGS=%FLAGS% /DREKODR_RELEASE
 set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib d3d11.lib dxgi.lib dwmapi.lib dbghelp.lib imm32.lib mmdevapi.lib mfplat.lib mfuuid.lib windowscodecs.lib oleaut32.lib winhttp.lib bcrypt.lib shcore.lib
+rem FFmpeg's headers, import libraries and DLLs: the pinned bundle unpacked in deps\ffmpeg by ffmpeg-fetch.ps1, or
+rem the unpacked bundle REKODR_FFMPEG names. The DLLs go next to rekodr.exe.
+if not "%REKODR_FFMPEG%"=="" goto have_ffmpeg
+pwsh -NoProfile -ExecutionPolicy Bypass -File ffmpeg-fetch.ps1 || exit /b 1
+set "REKODR_FFMPEG=%CD%\deps\ffmpeg"
+:have_ffmpeg
+if not exist "%REKODR_FFMPEG%\include\libavcodec\avcodec.h" (echo error: no FFmpeg bundle in %REKODR_FFMPEG%& exit /b 1)
+set FLAGS=%FLAGS% /I"%REKODR_FFMPEG%\include"
+set LIBS=%LIBS% /LIBPATH:"%REKODR_FFMPEG%\lib"
 
 rem ASCII only: no byte above 127 in the sources, and no non-ASCII text written as hex escapes in strings either
 rem (a middle dot as C2 B7, say). Icon font glyphs (private use area, escapes starting EE or EF) are pictures, not
@@ -35,4 +44,5 @@ powershell -NoProfile -Command "$bad = 0; Get-ChildItem *.cpp,*.h,*.rc,*.bat | F
 
 rc /nologo /fo build\rekodr.res rekodr.rc || exit /b 1
 cl %FLAGS% rekodr.cpp build\rekodr.res /Fobuild\ /Fdbuild\ /Febuild\rekodr.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /INCREMENTAL:NO /PDBALTPATH:%%_PDB%% %LIBS% || exit /b 1
+xcopy /d /y /q "%REKODR_FFMPEG%\bin\*.dll" build\ >nul || (echo error: couldn't copy the FFmpeg DLLs into build& exit /b 1)
 if "%1"=="release" pwsh -NoProfile -ExecutionPolicy Bypass -File release.ps1 || exit /b 1
