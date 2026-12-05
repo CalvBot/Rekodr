@@ -253,13 +253,13 @@ when it starts again; main restarts a recorder that dies or stops responding, an
 in the buffer's gaps.tsv. They talk over a named pipe; footage stays in the buffer's files, which both read.
 Saves run FFmpeg's libraries inside main (`media.cpp`): one runner that demuxes, decodes, filters, encodes and
 muxes, with the video copy and the sound mix on threads of their own, so a save takes about as long as its video
-copy. ffmpeg does the rest in child processes: recording, audio encoding, Keep, Share and thumbnails. Each
-role ties its children to itself with a job object, so they die with it. Keep, Share, a link's copy and a render
-run in an export worker, `rekodr.exe export`: a short-lived child that reads its job on stdin,
-runs it below normal priority, one at a time, and passes progress back on its stdout pipe. Probes, thumbnails,
-timeline frames, waveforms, the mic test's filters and short copies run in one too, without waiting for the turn.
-Killing a worker ends its ffmpeg and fails only that export. An export's re-encode is made on the CPU when the GPUs'
-video encoders are half busy or more (recording wins), and again on the CPU when the GPU encoder fails.
+copy. ffmpeg.exe records and encodes the sound, in child processes; each role ties its children to itself with a
+job object, so they die with it. Keep, Share, a link's copy and a render run the same runner in an export worker,
+`rekodr.exe export`: a short-lived child that reads its job on stdin, runs it below normal priority, one at a time,
+and passes progress back on its stdout pipe. Probes, thumbnails, timeline frames, waveforms, the mic test's filters
+and short copies run in one too, without waiting for the turn. Killing a worker fails only that export. An
+export's re-encode is made on the CPU when the GPUs' video encoders are half busy or more (recording wins), and
+again on the CPU when the GPU encoder fails.
 
 **One state struct, one owner.** The main thread owns `App` and is the only thread that changes it. Worker threads
 keep their own private data (WASAPI clients, ffmpeg pipes). They report events to the main thread through a queue,
@@ -357,7 +357,7 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
   hierarchies or RAII wrappers. Data-oriented: fixed arrays where the maximum is known.
 - **Dependencies:** the Windows SDK (D3D11, DXGI, Media Foundation, WASAPI, Shell), Dear ImGui and the Zstandard
   decoder (vendored source), and FFmpeg's libraries as DLLs beside the exe (`app\deps\ffmpeg`, or the folder
-  `REKODR_FFMPEG` names, when building). ffmpeg and ffprobe are the ones set in settings, else Rekodr's own copy,
+  `REKODR_FFMPEG` names, when building). ffmpeg.exe is the one set in settings, else Rekodr's own copy,
   else one on the PATH or from winget that passes a check (8 or later, with the filters and encoders Rekodr
   uses); with none, Rekodr downloads a pinned build (FFmpeg 8.1.1, GPL) from GitHub on first start.
 - **Games database** (`gamedb.cpp`): which exe is which game, its proper name, its icon and cover. Nothing is

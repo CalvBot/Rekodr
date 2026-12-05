@@ -736,22 +736,6 @@ static void remove_work_files(const Path &dir, i32 streams)
     RemoveDirectoryW(dir.s);
 }
 
-static void arg_list(wchar_t *a, i32 cap, const char *const *args, i32 n)
-{
-    for (i32 i = 0; i < n; i++) cmd_arg8(a, cap, args[i]);
-}
-
-static void arg_pair(wchar_t *a, i32 cap, const char *key, const char *fmt, ...)
-{
-    char value[1200];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(value, sizeof value, fmt, args);
-    va_end(args);
-    cmd_arg8(a, cap, key);
-    cmd_arg8(a, cap, value);
-}
-
 // Runs one job. Returns the event to finish with; `out` gets the path saved or the error.
 static i64 edit_run(SaveWork *w, char *out, i32 out_cap); // Keep, Share and Link, below
 
