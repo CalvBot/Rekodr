@@ -2622,23 +2622,17 @@ static void edit_encoder_args(wchar_t *a, i32 cap, u8 vendor, i32 kbps)
     }
 }
 
-// The codecs of a file's video and first audio stream ("h264", "aac"), by ffprobe; empty where there's none.
-static void file_codecs(const Path &ffmpeg, const Path &file, char (&video)[16], char (&audio)[16])
+// The codecs of a file's video and first audio stream ("h264", "aac"); empty where there's none.
+static void file_codecs(const Path &file, char (&video)[16], char (&audio)[16])
 {
-    static char out[4096];
-    static wchar_t args[1024];
+    static MediaProbe p;
+    char err[256];
     video[0] = audio[0] = 0;
-    args[0] = 0;
-    static const char *const head[] = {"-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "default"};
-    arg_list(args, COUNT(args), head, COUNT(head));
-    cmd_arg(args, COUNT(args), file.s);
-    if (export_run(ffprobe_for(ffmpeg).s, args, 20000, out, sizeof out) != 0) return;
-    char name[16] = {};
-    char *ctx = 0;
-    for (char *line = strtok_s(out, "\r\n", &ctx); line; line = strtok_s(0, "\r\n", &ctx)) {
-        if (!strncmp(line, "codec_name=", 11)) snprintf(name, sizeof name, "%s", line + 11);
-        else if (!strcmp(line, "codec_type=video") && !video[0]) snprintf(video, sizeof video, "%s", name);
-        else if (!strcmp(line, "codec_type=audio") && !audio[0]) snprintf(audio, sizeof audio, "%s", name);
+    if (!export_probe(file, &p, err, sizeof err)) return;
+    for (i32 i = 0; i < p.stream_count; i++) {
+        const MediaStreamInfo &s = p.streams[i];
+        if (s.type == 'v' && !s.cover && !video[0]) str_set(video, s.codec);
+        else if (s.type == 'a' && !audio[0]) str_set(audio, s.codec);
     }
 }
 
@@ -2715,24 +2709,16 @@ static i32 edit_chapters(const SaveWork *w, const EditJob &j, const LayerSpan *s
     static Chapter ch[256];
     i32 n = 0;
     char lead[256] = "";
-    static char text[65536];
-    static wchar_t args[2048];
-    args[0] = 0;
-    static const char *const head[] = {"-v", "error", "-show_chapters", "-of", "default"};
-    arg_list(args, COUNT(args), head, COUNT(head));
-    cmd_arg(args, COUNT(args), j.src.s);
-    if (w->cfg.ffmpeg.s[0] && export_run(ffprobe_for(w->cfg.ffmpeg).s, args, 20000, text, sizeof text) == 0) {
-        f64 start = -1;
-        char *ctx = 0;
-        for (char *line = strtok_s(text, "\r\n", &ctx); line; line = strtok_s(0, "\r\n", &ctx)) {
-            if (!strncmp(line, "start_time=", 11)) start = atof(line + 11);
-            else if (!strncmp(line, "TAG:title=", 10) && start >= 0) {
-                if (start < 0.0005) str_set(lead, line + 10); // the lead-in before the first marker
-                else if (n < COUNT(ch)) ch[n].t_us = (i64)llround(start * 1e6), str_set(ch[n++].title, line + 10);
-                start = -1;
-            } else if (!strcmp(line, "[/CHAPTER]")) start = -1;
+    static MediaProbe p;
+    char err[256];
+    if (export_probe(j.src, &p, err, sizeof err))
+        for (i32 c = 0; c < p.chapter_count; c++) {
+            f64 start = p.chapters[c].start;
+            const char *title = p.chapters[c].title;
+            if (!title[0] || start < 0) continue;
+            if (start < 0.0005) str_set(lead, title); // the lead-in before the first marker
+            else if (n < COUNT(ch)) ch[n].t_us = (i64)llround(start * 1e6), str_set(ch[n++].title, title);
         }
-    }
     size_t root = wcslen(w->cfg.save_dir.s);
     if (root && !_wcsnicmp(j.src.s, w->cfg.save_dir.s, root) && j.src.s[root] == L'\\') {
         static Marker late[256];
@@ -2789,7 +2775,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     // evenly loud (loudnorm), as for Share (`mixed`); a link with `tracks` keeps every track as Keep does.
     bool link = req.kind == SAVE_LINK, mixed = share || (link && !j.tracks);
     char vcodec[16] = {}, acodec[16] = {};
-    if (link) file_codecs(w->cfg.ffmpeg, j.src, vcodec, acodec);
+    if (link) file_codecs(j.src, vcodec, acodec);
     bool link_video_ok = !strcmp(vcodec, "h264");
     // Each piece is read from sa to sb: its own span, and half a crossfade past each cut that has one. The input is
     // read from the earliest of those to the latest (`from`, `span`); `dur` is the joined length. With cuts or

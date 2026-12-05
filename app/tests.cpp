@@ -1063,13 +1063,20 @@ static void test_export_media()
     Path root = {};
     swprintf(root.s, MAX_PATH, L"%srekodr-test-export-media-%u", temp, GetCurrentProcessId());
     SHCreateDirectoryExW(0, root.s, 0);
-    Path clip = path_join(root, L"clip.mp4");
+    Path clip = path_join(root, L"clip.mp4"), meta = path_join(root, L"chapters.txt");
+    FILE *mf = _wfopen(meta.s, L"wb");
+    fputs(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=Start\n"
+          "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=3000\ntitle=Kill\n", mf);
+    fclose(mf);
     static MediaJob j;
     media_job_reset(&j);
     MediaIn *in = media_add_input(&j, Path{L"testsrc2=size=160x90:rate=30:duration=3"}, false);
     str_set(in->format, "lavfi");
     in = media_add_input(&j, Path{L"sine=frequency=440:sample_rate=44100:duration=3"}, false);
     str_set(in->format, "lavfi");
+    in = media_add_input(&j, meta, false);
+    str_set(in->format, "ffmetadata");
+    j.chapters_from = 2;
     j.graph = "[0:v]format=yuv420p[v];[1:a]aformat=channel_layouts=stereo[a]";
     MediaOut *o = media_add_output(&j, "v", false);
     str_set(o->encoder, "libx264");
@@ -1085,8 +1092,10 @@ static void test_export_media()
 
     static MediaProbe p;
     char err[256];
-    T(export_probe(clip, &p, err, sizeof err) && p.stream_count == 2 && p.duration > 2.9 && p.duration < 3.2 &&
+    T(export_probe(clip, &p, err, sizeof err) && p.streams[1].type == 'a' && p.duration > 2.9 && p.duration < 3.2 &&
       p.streams[0].width == 160);
+    T(p.chapter_count == 2 && p.chapters[0].start == 0 && !strcmp(p.chapters[0].title, "Start") &&
+      fabs(p.chapters[1].start - 1.5) < 0.01 && !strcmp(p.chapters[1].title, "Kill"));
     T(!export_probe(path_join(root, L"none.mp4"), &p, err, sizeof err) && err[0]);
     u8 *px = 0;
     i32 w = 0, h = 0;
@@ -1131,6 +1140,7 @@ static void test_export_media()
 
     DeleteFileW(copy.s);
     DeleteFileW(clip.s);
+    DeleteFileW(meta.s);
     T(RemoveDirectoryW(root.s));
 }
 
@@ -8208,23 +8218,32 @@ static void test_cam_layer()
     adv_graph(w, j, 0.5, "", "yuv420p", false, streams);
     T(strstr(w->graph, "[0:v:1]") == 0 && strstr(w->graph, "overlay") == 0);
 
-    // The library: the picture is the first video stream that isn't the webcam, and the webcam's size is kept
-    static char out[2048];
-    snprintf(out, sizeof out, "%s",
-             "[STREAM]\ncodec_type=audio\nchannels=2\nTAG:title=Mix\n[/STREAM]\n"
-             "[STREAM]\ncodec_type=video\nwidth=1920\nheight=1080\navg_frame_rate=60/1\nTAG:handler_name=VideoHandler\n[/STREAM]\n"
-             "[STREAM]\ncodec_type=video\nwidth=1280\nheight=720\navg_frame_rate=30/1\nTAG:title=Webcam\n"
-             "TAG:handler_name=Webcam\n[/STREAM]\n"
-             "[FORMAT]\nduration=12.500\nTAG:genre=Overwatch\nTAG:comment=rekodr 1.0\n[/FORMAT]\n");
+    // The library: the picture is the first video stream that isn't the webcam or a cover, and the webcam's size is
+    // kept
+    static MediaProbe pr;
+    pr = {};
+    pr.duration = 12.5;
+    str_set(pr.genre, "Overwatch");
+    str_set(pr.comment, "rekodr 1.0");
+    pr.stream_count = 4;
+    pr.streams[0].type = 'a', pr.streams[0].channels = 2, str_set(pr.streams[0].title, "Mix");
+    pr.streams[1].type = 'v', pr.streams[1].width = 640, pr.streams[1].height = 360, pr.streams[1].cover = true;
+    pr.streams[2].type = 'v', pr.streams[2].width = 1920, pr.streams[2].height = 1080, pr.streams[2].fps = 60;
+    str_set(pr.streams[2].title, "VideoHandler");
+    pr.streams[3].type = 'v', pr.streams[3].width = 1280, pr.streams[3].height = 720, pr.streams[3].fps = 30;
+    str_set(pr.streams[3].title, "Webcam");
     MediaInfo pm;
     char tagged[64];
-    T(lib_probe_parse(out, &pm, tagged, sizeof tagged));
+    T(lib_probe_info(pr, &pm, tagged, sizeof tagged));
     T(pm.width == 1920 && pm.height == 1080 && near(pm.fps, 60) && pm.cam_w == 1280 && pm.cam_h == 720);
-    T(pm.track_count == 1 && near(pm.duration, 12.5) && !strcmp(tagged, "Overwatch"));
-    snprintf(out, sizeof out, "%s",
-             "[STREAM]\ncodec_type=video\nwidth=2560\nheight=1440\navg_frame_rate=30/1\n[/STREAM]\n"
-             "[FORMAT]\nduration=5\n[/FORMAT]\n");
-    T(lib_probe_parse(out, &pm, tagged, sizeof tagged) && pm.width == 2560 && pm.cam_w == 0 && !tagged[0]);
+    T(pm.track_count == 1 && !strcmp(pm.tracks[0], "Mix") && near(pm.duration, 12.5) && !strcmp(tagged, "Overwatch"));
+    pr = {};
+    pr.duration = 5;
+    pr.stream_count = 2;
+    pr.streams[0].type = 'v', pr.streams[0].width = 2560, pr.streams[0].height = 1440;
+    pr.streams[1].type = 'a', pr.streams[1].channels = 6, str_set(pr.streams[1].title, "SoundHandler");
+    T(lib_probe_info(pr, &pm, tagged, sizeof tagged) && pm.width == 2560 && pm.cam_w == 0 && !tagged[0]);
+    T(!strcmp(pm.tracks[0], "Track 1") && pm.channels[0] == 6);
     // And the probe cache keeps it; a cache file without it is probed again
     Path cache = {};
     swprintf(cache.s, MAX_PATH, L"%srekodr-test-cam-cache-%u", dir, GetCurrentProcessId());

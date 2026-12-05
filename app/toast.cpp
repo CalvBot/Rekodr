@@ -643,10 +643,10 @@ static LRESULT CALLBACK toast_edit_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return CallWindowProcW(t.edit_proc, hwnd, msg, wp, lp);
 }
 
-// Clip saved's Share. The library's card is used when it has the file already; else ffprobe reads it on a thread
+// Clip saved's Share. The library's card is used when it has the file already; else it is probed on a thread
 // (g_toast_probe) while the toast says so.
 static struct {
-    Path          ffprobe, file;
+    Path          file;
     MediaInfo     m;
     char          game[64];
     volatile LONG state; // 0 idle, 1 running, 2 read, 3 failed
@@ -654,8 +654,7 @@ static struct {
 
 static DWORD WINAPI toast_probe_thread(void *)
 {
-    bool ok = lib_probe(g_toast_probe.ffprobe, g_toast_probe.file, &g_toast_probe.m, g_toast_probe.game,
-                        sizeof g_toast_probe.game);
+    bool ok = lib_probe(g_toast_probe.file, &g_toast_probe.m, g_toast_probe.game, sizeof g_toast_probe.game);
     InterlockedExchange(&g_toast_probe.state, ok ? 2 : 3);
     return 0;
 }
@@ -718,7 +717,6 @@ static void toast_share(Toast &t)
         toast_share_end(t, false, g_toast_probe.state == 1 ? "Busy: try again in a moment" : "Share needs ffmpeg");
         return;
     }
-    g_toast_probe.ffprobe = ffprobe_for(ffmpeg);
     wcsncpy(g_toast_probe.file.s, want, MAX_PATH - 1);
     g_toast_probe.state = 1;
     HANDLE th = CreateThread(0, 0, toast_probe_thread, 0, 0, 0);
