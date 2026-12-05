@@ -1,0 +1,60 @@
+# Builds the FFmpeg bundle (ffmpeg\build.ps1) and publishes it as a pre-release on its own tag, by hand only.
+# The release is never "latest", so neither the updater nor the Discord bot (both read /releases/latest) sees it,
+# and its ffmpeg-* tag doesn't start the Release workflow (v* tags only). It holds the bundle and the source
+# archives it was built from, which is the GPL source offer. After a run, pin the new tag and the bundle's sha256
+# in app\ffmpeg-fetch.ps1.
+name: FFmpeg bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "New tag, e.g. ffmpeg-n9.1-r1"
+        required: true
+
+permissions:
+  contents: write   # creating the release and uploading its files
+
+concurrency:
+  group: ffmpeg
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Refuse a tag that exists
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:TAG 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "release $env:TAG exists" }
+          exit 0
+
+      - name: Build
+        shell: pwsh
+        run: ffmpeg\build.ps1 -Tag $env:TAG -Work "$env:RUNNER_TEMP\ffmpeg" -Out dist | Tee-Object dist-sha256.txt
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sums = Get-Content dist-sha256.txt | Where-Object { $_ -match '^[0-9a-f]{64}  ' }
+          @(
+            "Rekodr's FFmpeg build: the FFmpeg DLLs, headers and import libraries Rekodr is built with. Not a Rekodr release."
+            ""
+            "$env:TAG-sources.zip holds the source of FFmpeg and of every library built into it (GPL). BUILD.txt in the bundle lists them; ffmpeg\build.ps1 in this repo builds it."
+            ""
+            '```'
+            $sums
+            '```'
+          ) | Set-Content -Encoding utf8 notes.md
+          gh release create $env:TAG "dist\$env:TAG.zip" "dist\$env:TAG-sources.zip" `
+            --target $env:GITHUB_SHA --title $env:TAG --notes-file notes.md --prerelease --latest=false
