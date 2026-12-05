@@ -1041,7 +1041,9 @@ static DWORD WINAPI recorder_thread(void *)
             str_set(last_encoder, name);
         }
 
-        // A new run folder
+        // A new run, and a new anchor for the shared clock, so its drift from the system clock that ffmpeg stamps
+        // anchor.txt from stays within one run
+        clock_anchor();
         wchar_t run[64];
         run_name(run, COUNT(run));
         Path video_dir = path_join(s.buffer_dir, L"video");

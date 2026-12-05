@@ -303,13 +303,6 @@ struct FramePartTotal { const char *name; i64 ticks; i32 calls; };
 static FramePartTotal g_frame_parts[24];
 static i32 g_frame_part_count;
 
-static i64 qpc_now()
-{
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return t.QuadPart;
-}
-
 static void frame_parts_reset() { g_frame_part_count = 0; }
 
 static void frame_part_add(const char *name, i64 ticks)
@@ -326,8 +319,8 @@ static void frame_part_add(const char *name, i64 ticks)
 struct FramePartTimer {
     const char *name;
     i64         t0;
-    FramePartTimer(const char *n) : name(n), t0(qpc_now()) {}
-    ~FramePartTimer() { frame_part_add(name, qpc_now() - t0); }
+    FramePartTimer(const char *n) : name(n), t0(clock_qpc()) {}
+    ~FramePartTimer() { frame_part_add(name, clock_qpc() - t0); }
 };
 #define FRAME_PART_CAT2(a, b) a##b
 #define FRAME_PART_CAT(a, b) FRAME_PART_CAT2(a, b)
