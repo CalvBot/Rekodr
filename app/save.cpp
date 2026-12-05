@@ -618,7 +618,13 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
     }
     i32 mixed = 0;
     for (i32 t = 0; t < w->track_count; t++)
-        if (!w->tracks[t].raw && !w->tracks[t].extra) graph_add(w, "[m%d]", t), mixed++;
+        if (!w->tracks[t].raw && !w->tracks[t].extra) mixed++;
+    if (!mixed) { // no sound in the clip: the Mix is silence
+        graph_add(w, "anullsrc=r=48000:cl=stereo,atrim=duration=%s[mix]", total);
+        return;
+    }
+    for (i32 t = 0; t < w->track_count; t++)
+        if (!w->tracks[t].raw && !w->tracks[t].extra) graph_add(w, "[m%d]", t);
     graph_add(w,
               "amix=inputs=%d:normalize=0:dropout_transition=0,alimiter=limit=0.98:level=0:latency=1,"
               "atrim=duration=%s[mix]",
