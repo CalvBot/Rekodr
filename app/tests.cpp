@@ -548,7 +548,7 @@ static void test_export_worker()
     cmd_arg8(args, COUNT(args), "yuv420p");
     cmd_arg(args, COUNT(args), clip.s);
     Proc p;
-    T(export_start(ffmpeg.s, args, true, false, &p));
+    T(export_start(ffmpeg.s, args, EXPORT_QUEUE, &p));
     export_drain(&p, out, sizeof out);
     T(proc_wait(&p, 30000) == 0);
     proc_close(&p);
@@ -562,7 +562,7 @@ static void test_export_worker()
                                         "testsrc=size=16x16:rate=1:duration=1", "-frames:v", "1", "-pix_fmt", "bgra",
                                         "-f", "rawvideo", "pipe:1"};
     arg_list(one, COUNT(one), frame, COUNT(frame));
-    T(export_start(ffmpeg.s, one, false, true, &p));
+    T(export_start(ffmpeg.s, one, EXPORT_RAW, &p));
     i32 bytes = 0;
     char buf[4096];
     for (DWORD got = 0; ReadFile(p.out, buf, sizeof buf, &got, 0) && got;) bytes += (i32)got;
@@ -570,7 +570,7 @@ static void test_export_worker()
     proc_close(&p);
 
     // A tool that isn't there fails, saying so
-    T(export_start(L"C:\\nowhere\\ffmpeg.exe", args, false, false, &p));
+    T(export_start(L"C:\\nowhere\\ffmpeg.exe", args, 0, &p));
     export_drain(&p, out, sizeof out);
     T(proc_wait(&p, 30000) != 0 && strstr(out, "couldn't start") != 0);
     proc_close(&p);
@@ -582,15 +582,16 @@ static void test_export_worker()
                                        "-"};
     arg_list(slow, COUNT(slow), real, COUNT(real));
     Proc a, b;
-    T(export_start(ffmpeg.s, slow, true, false, &a));
+    T(export_start(ffmpeg.s, slow, EXPORT_QUEUE | EXPORT_IDLE, &a));
     char line[256];
     T(pipe_read_line(a.out, line, sizeof line)); // running
-    T(export_start(ffmpeg.s, args, true, false, &b));
+    T(GetPriorityClass(a.process) == IDLE_PRIORITY_CLASS);
+    T(export_start(ffmpeg.s, args, EXPORT_QUEUE, &b));
     T(proc_wait(&b, 1500) == -1); // waiting for its turn
     DWORD kids[4];
     T(export_children(a.pid, kids, COUNT(kids)) == 1);
-    HANDLE kid = OpenProcess(SYNCHRONIZE, FALSE, kids[0]);
-    T(kid != 0);
+    HANDLE kid = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, kids[0]);
+    T(kid && GetPriorityClass(kid) == IDLE_PRIORITY_CLASS); // the worker's ffmpeg at its priority
     proc_kill(&a);
     T(proc_wait(&a, 5000) != 0);
     T(kid && WaitForSingleObject(kid, 5000) == WAIT_OBJECT_0); // its ffmpeg went with it

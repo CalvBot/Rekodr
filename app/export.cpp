@@ -3,18 +3,24 @@
 // Main starts it with the job on its stdin and reads its output on its stdout pipe: -progress lines
 // ("out_time_us=", "speed=") and any other line as an error message, or for a raw job, the tool's stdout byte for
 // byte (decoded frames or samples). Its exit code is the job's: 0 when done.
-// A crash or a kill ends only that export, which fails cleanly in main. The worker runs below normal priority, so
-// recording wins, and a queued job waits its turn: one queued export runs at a time across every Rekodr process
-// (per REKODR_HOME). The worker's children are in its own job object, so killing the worker ends them too.
+// A crash or a kill ends only that export, which fails cleanly in main. The worker runs below normal priority (idle
+// for background scans), so recording wins, and a queued job waits its turn: one queued export runs at a time across
+// every Rekodr process (per REKODR_HOME). The worker's children are in its own job object, so killing the worker ends
+// them too.
 //
 // The job, UTF-8 lines:
 //   tool=<the program to run>
-//   queue=<1: wait for the export turn, 0: run now>
-//   raw=<1: the tool's stdout alone, its stderr dropped; 0: both, merged>
+//   flags=<ExportFlags>
 //   args=<its command line, without the program>
 
+enum ExportFlags : u32 {
+    EXPORT_QUEUE = 1, // wait for the export turn
+    EXPORT_RAW   = 2, // the tool's stdout alone, byte for byte, its stderr dropped; else both, merged
+    EXPORT_IDLE  = 4, // idle priority rather than below normal: a scan in the background
+};
+
 // Starts an export worker that runs `tool args`. The worker's output comes on p->out; wait for it with proc_wait.
-static bool export_start(const wchar_t *tool, const wchar_t *args, bool queue, bool raw, Proc *p)
+static bool export_start(const wchar_t *tool, const wchar_t *args, u32 flags, Proc *p)
 {
     wchar_t self[MAX_PATH];
     if (!GetModuleFileNameW(0, self, COUNT(self))) return false;
@@ -24,7 +30,7 @@ static bool export_start(const wchar_t *tool, const wchar_t *args, bool queue, b
     char *job = (char *)malloc(cap);
     char tool8[MAX_PATH * 3];
     wide_to_utf8(tool, tool8, sizeof tool8);
-    i32 n = snprintf(job, cap, "tool=%s\nqueue=%d\nraw=%d\nargs=", tool8, queue ? 1 : 0, raw ? 1 : 0);
+    i32 n = snprintf(job, cap, "tool=%s\nflags=%u\nargs=", tool8, flags);
     wide_to_utf8(args, job + n, cap - n - 1);
     n += (i32)strlen(job + n);
     job[n++] = '\n';
@@ -46,7 +52,7 @@ static i32 export_run(const wchar_t *tool, const wchar_t *args, u32 timeout_ms, 
 {
     if (output && output_cap) output[0] = 0;
     Proc p;
-    if (!export_start(tool, args, false, false, &p)) return -1;
+    if (!export_start(tool, args, 0, &p)) return -1;
     return proc_finish(p, timeout_ms, output, output_cap);
 }
 
@@ -68,20 +74,18 @@ static void export_say(const char *fmt, ...)
 // The worker: reads the job, waits for its turn if it's queued, runs it and passes its output on.
 static i32 export_work()
 {
-    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS); // its children start below normal too
     i32 cap = 32768 * 3 + 2 * MAX_PATH * 3 + 64, n = 0;
     char *job = (char *)malloc(cap);
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
     for (DWORD got = 0; n < cap - 1 && ReadFile(in, job + n, cap - 1 - n, &got, 0) && got; n += got) {}
     job[n] = 0;
     char *tool = 0, *args = 0;
-    bool queue = false, raw = false;
+    u32 flags = 0;
     for (char *line = job; *line;) {
         char *end = strchr(line, '\n');
         if (end) *end = 0;
         if (starts_with(line, "tool=")) tool = line + 5;
-        else if (starts_with(line, "queue=")) queue = line[6] == '1';
-        else if (starts_with(line, "raw=")) raw = line[4] == '1';
+        else if (starts_with(line, "flags=")) flags = strtoul(line + 6, 0, 10);
         else if (starts_with(line, "args=")) args = line + 5;
         if (!end) break;
         line = end + 1;
@@ -90,9 +94,12 @@ static i32 export_work()
         export_say("the export job is incomplete");
         return -1;
     }
+    bool raw = flags & EXPORT_RAW;
+    // Its children start at its priority too
+    SetPriorityClass(GetCurrentProcess(), flags & EXPORT_IDLE ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS);
 
     // The turn is a mutex; Windows releases it when the worker ends, a kill included
-    if (queue) {
+    if (flags & EXPORT_QUEUE) {
         wchar_t name[64] = L"Local\\rekodr.export";
         if (u32 h = test_home_hash()) swprintf(name, COUNT(name), L"Local\\rekodr.export.%08x", h);
         HANDLE turn = CreateMutexW(0, FALSE, name);

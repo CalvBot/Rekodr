@@ -134,7 +134,7 @@ static bool tl_extract(const TlPreviewReq &r, u8 *px)
     arg_list(args, cap, tail, COUNT(tail));
 
     Proc p;
-    if (!export_start(r.ffmpeg.s, args, false, true, &p)) return false;
+    if (!export_start(r.ffmpeg.s, args, EXPORT_RAW, &p)) return false;
     i32 got_total = 0;
     u64 deadline = GetTickCount64() + 8000;
     // Polled so a stuck ffmpeg can't hang the worker: it's killed at the deadline, which ends the pipe.

@@ -670,8 +670,7 @@ static i32 ek_footage_kills(const Path &buffer_dir, const Path &ffmpeg, const Ek
         static const char *const tail[] = {"-an", "-sn", "-f", "rawvideo", "pipe:1"};
         arg_list(args, ac, tail, COUNT(tail));
         Proc p;
-        if (!proc_start(ffmpeg.s, args, PROC_STDOUT, &p)) continue;
-        SetPriorityClass(p.process, IDLE_PRIORITY_CLASS);
+        if (!export_start(ffmpeg.s, args, EXPORT_RAW | EXPORT_IDLE, &p)) continue;
         size_t got = 0;
         u64 deadline = GetTickCount64() + 30000; // moved on by each frame
         for (;;) {
