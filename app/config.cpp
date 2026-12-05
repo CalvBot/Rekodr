@@ -995,6 +995,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "cam_on")) boolean(&c->cam_on);
     else if (!strcmp(key, "cam_device")) str_set(c->cam_device.s, value);
     else if (!strcmp(key, "mic_raw")) boolean(&c->mic_raw);
+    else if (!strcmp(key, "primary_mic")) str_set(c->primary_mic, value);
     else if (!strcmp(key, "dev_log")) boolean(&c->dev_log);
     else if (!strcmp(key, "hotkey")) {
         // hotkey = Alt+F7 | save 30s | save 3m (held) | game.exe (only in it)
@@ -1271,6 +1272,7 @@ static bool config_save(const Config &c, const Paths &paths)
     boolean("cam_on", c.cam_on);
     fprintf(f, "cam_device = %s\n", c.cam_device.s);
     boolean("mic_raw", c.mic_raw);
+    fprintf(f, "primary_mic = %s\n", c.primary_mic);
     boolean("dev_log", c.dev_log);
     fprintf(f, "accent = %06x\ncard_width = %d\ngames_collapsed = %d\n", c.accent, c.card_width, c.games_collapsed ? 1 : 0);
     fprintf(f, "unsaved_collapsed = %d\nside_folders = %d\n", c.unsaved_collapsed ? 1 : 0, c.side_folders ? 1 : 0);

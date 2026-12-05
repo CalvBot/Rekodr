@@ -8,7 +8,7 @@
 // mutes and volumes are heard as they're set (up to 100%: the engine can't go louder).
 
 // The tracks that can be edited: in Rekodr's files the first track is a Mix of the others, so it's left out
-// (Keep and Share rebuild it), and so is Mic (raw), which Keep writes as it is.
+// (Keep and Share rebuild it), and so are a mic's raw track and the extra mics, which Keep writes as they are.
 static i32 ed_tracks(const MediaInfo &m, i32 *out, i32 cap)
 {
     i32 n = 0;

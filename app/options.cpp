@@ -2802,10 +2802,28 @@ static void opt_mics(Config &c)
             options_apply(APPLY_AUDIO);
         } else if (what == 2) {
             log_line("options: mic %s removed", d.name);
+            if (!_stricmp(d.id, c.primary_mic)) c.primary_mic[0] = 0;
             memmove(&c.inputs[i], &c.inputs[i + 1], (c.input_count - i - 1) * sizeof c.inputs[0]);
             c.input_count--;
             i--;
             options_apply(APPLY_AUDIO);
+        }
+    }
+
+    // The main mic, the only one in a save's Mix: the default input or an added one
+    {
+        const char *items[1 + COUNT(c.inputs)];
+        i32 n = 0, at = 0;
+        items[n++] = "Default input";
+        for (i32 i = 0; i < c.input_count; i++) {
+            if (!_stricmp(c.inputs[i].id, c.primary_mic)) at = n;
+            items[n++] = c.inputs[i].name;
+        }
+        if (opt_row_combo("Main mic", "The one in the Mix; the others get tracks of their own", "##mainmic", items, 0,
+                          n, &at, dp(220))) {
+            str_set(c.primary_mic, at > 0 ? c.inputs[at - 1].id : "");
+            log_line("options: main mic %s", items[at]);
+            options_apply(0);
         }
     }
 

@@ -37,6 +37,7 @@ struct SaveSettings {
     u8      vendor; // the H.264 encoder Keep and Share use when they re-encode (Vendor)
     bool    voice_mono;
     bool    mic_raw;
+    char    primary_mic[128]; // Config.primary_mic
     InputDevice inputs[16];
     i32     input_count;
     MicSound mic_sounds[32];
@@ -85,6 +86,7 @@ struct Track {
     bool mono;    // kept in mono (Options: voices in mono, or the input's own setting)
     bool game;
     bool raw;     // a mic as recorded, beside the processed one (Config.mic_raw): no streams of its own, in no Mix
+    bool extra;   // a mic other than the main one (Config.primary_mic): its own track, in no Mix
     i32  raw_of;  // with raw: that processed track
     i32  rank;    // position in time played (most first); INT32_MAX for apps
 };
@@ -408,7 +410,9 @@ static MicSound track_sound(const SaveWork *w, const Track &tr)
 
 // Mic (Windows' default input), then one track per other input, then per app: chat apps and people (in order of
 // first sound), games (the one played most first), then the rest in order of first sound. Every stream of one device
-// or exe goes on its track. With mic_raw, each mic track heard whose sound changes it has "<title> (raw)" after it.
+// or exe goes on its track. The main mic (primary_mic, else the first mic heard) is the one in the Mix; every other
+// mic track is "<title> (extra)". With mic_raw, each mic track heard whose sound changes it has "<title> (raw)" after
+// it.
 static void make_tracks(SaveWork *w)
 {
     w->track_count = 1;
@@ -476,6 +480,21 @@ static void make_tracks(SaveWork *w)
     for (i32 t = 0; t < w->track_count; t++) moved_to[order[t]] = t;
     for (i32 i = 0; i < w->stream_count; i++)
         if (w->stream_track[i] >= 0) w->stream_track[i] = moved_to[w->stream_track[i]];
+    // The main mic: the one set when it's in the clip, else the first heard
+    i32 main = -1;
+    const char *set = w->cfg.primary_mic;
+    for (i32 t = 0; t < w->track_count && main < 0; t++) {
+        const Track &tr = w->tracks[t];
+        if (tr.mic && (set[0] ? tr.input && !_stricmp(tr.exe, set) : t == 0 && heard)) main = t;
+    }
+    for (i32 t = 0; t < w->track_count && main < 0; t++)
+        if (w->tracks[t].mic && (t > 0 || heard)) main = t;
+    for (i32 t = 0; t < w->track_count; t++) {
+        if (!w->tracks[t].mic || t == main) continue;
+        w->tracks[t].extra = true;
+        size_t n = strlen(w->tracks[t].title);
+        snprintf(w->tracks[t].title + n, sizeof w->tracks[t].title - n, "%s", MIC_EXTRA_SUFFIX);
+    }
     // The raw tracks, each after its mic
     for (i32 t = 0; w->cfg.mic_raw && t < w->track_count && w->track_count < (i32)COUNT(w->tracks); t++) {
         if (!w->tracks[t].mic || (t == 0 && !heard) || mic_sound_plain(track_sound(w, w->tracks[t]))) continue;
@@ -586,15 +605,20 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
             if (raw) graph_add(w, "[u%d]asplit=2[v%d][r%d];\n[v%d]%s[t%d];\n", t, t, t, t, chain, t);
             else graph_add(w, "[u%d]%s[t%d];\n", t, chain, t);
         }
-        // The Mix takes the track as it is; a mono track is only its own copy, both channels averaged.
-        if (mix_only) graph_add(w, "[t%d]anull[m%d];\n", t, t);
+        // The Mix takes the track as it is; a mono track is only its own copy, both channels averaged. An extra mic
+        // is only its own copy.
+        if (w->tracks[t].extra) {
+            if (mix_only) graph_add(w, "[t%d]anullsink;\n", t);
+            else if (w->tracks[t].mono) graph_add(w, "[t%d]pan=mono|c0=0.5*c0+0.5*c1[o%d];\n", t, t);
+            else graph_add(w, "[t%d]anull[o%d];\n", t, t);
+        } else if (mix_only) graph_add(w, "[t%d]anull[m%d];\n", t, t);
         else if (w->tracks[t].mono)
             graph_add(w, "[t%d]asplit=2[c%d][m%d];\n[c%d]pan=mono|c0=0.5*c0+0.5*c1[o%d];\n", t, t, t, t, t);
         else graph_add(w, "[t%d]asplit=2[o%d][m%d];\n", t, t, t);
     }
     i32 mixed = 0;
     for (i32 t = 0; t < w->track_count; t++)
-        if (!w->tracks[t].raw) graph_add(w, "[m%d]", t), mixed++;
+        if (!w->tracks[t].raw && !w->tracks[t].extra) graph_add(w, "[m%d]", t), mixed++;
     graph_add(w,
               "amix=inputs=%d:normalize=0:dropout_transition=0,alimiter=limit=0.98:level=0:latency=1,"
               "atrim=duration=%s[mix]",
@@ -1470,10 +1494,16 @@ static bool edit_has_mix(const MediaInfo &m) { return m.track_count >= 2 && !str
 
 // Whether track t of a Rekodr file is a mic as recorded ("<mic> (raw)"): kept for other editors, never in a Mix or the
 // editor's tracks.
+static bool title_ends(const char *s, const char *end)
+{
+    size_t n = strlen(s), k = strlen(end);
+    return n > k && !strcmp(s + n - k, end);
+}
+
+// A track of a Rekodr file that's in no Mix: a mic as recorded, or a mic other than the main one.
 static bool track_is_spare(const MediaInfo &m, i32 t)
 {
-    size_t n = strlen(m.tracks[t]), k = strlen(MIC_RAW_SUFFIX);
-    return edit_has_mix(m) && n > k && !strcmp(m.tracks[t] + n - k, MIC_RAW_SUFFIX);
+    return edit_has_mix(m) && (title_ends(m.tracks[t], MIC_RAW_SUFFIX) || title_ends(m.tracks[t], MIC_EXTRA_SUFFIX));
 }
 
 // Eases (Ease in app.h): how far along (0..1) a value is, a fraction f of the way in time from one key to the next.
@@ -3264,6 +3294,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     str_set(s->codec, c.codec.s);
     s->voice_mono = c.voice_mono;
     s->mic_raw = c.mic_raw;
+    str_set(s->primary_mic, c.primary_mic);
     memcpy(s->inputs, c.inputs, sizeof s->inputs);
     s->input_count = c.input_count;
     memcpy(s->mic_sounds, c.mic_sounds, sizeof s->mic_sounds);
