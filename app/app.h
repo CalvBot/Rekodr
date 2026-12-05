@@ -570,7 +570,7 @@ enum SaveState : u8 { SAVE_QUEUED, SAVE_RUNNING, SAVE_DONE, SAVE_FAILED, SAVE_CA
 
 enum { MEDIA_MAX_TRACKS = 32, EDIT_MAX_KEYS = 64, EDIT_MAX_PIECES = 64 };
 
-// What ffprobe says about a saved file (cached next to its thumbnails).
+// What a probe of a saved file says (cached next to its thumbnails).
 struct MediaInfo {
     f64  duration; // seconds
     i32  width, height;

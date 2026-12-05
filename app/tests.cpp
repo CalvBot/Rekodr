@@ -531,6 +531,23 @@ static void test_clock()
     CloseHandle(m);
 }
 
+// ffmpeg.exe's arguments, for the fixtures that run it
+static void arg_list(wchar_t *a, i32 cap, const char *const *args, i32 n)
+{
+    for (i32 i = 0; i < n; i++) cmd_arg8(a, cap, args[i]);
+}
+
+static void arg_pair(wchar_t *a, i32 cap, const char *key, const char *fmt, ...)
+{
+    char value[1200];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(value, sizeof value, fmt, args);
+    va_end(args);
+    cmd_arg8(a, cap, key);
+    cmd_arg8(a, cap, value);
+}
+
 // Reads an export worker's output to the end.
 static void export_drain(Proc *p, char *out, i32 cap)
 {
@@ -543,27 +560,9 @@ static void export_drain(Proc *p, char *out, i32 cap)
     out[n] = 0;
 }
 
-// The ffmpeg.exe children of a process.
-static i32 export_children(DWORD parent, DWORD *pids, i32 cap)
-{
-    i32 n = 0;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32W e = {sizeof e};
-    for (BOOL ok = Process32FirstW(snap, &e); ok && n < cap; ok = Process32NextW(snap, &e))
-        if (e.th32ParentProcessID == parent && !_wcsicmp(e.szExeFile, L"ffmpeg.exe")) pids[n++] = e.th32ProcessID;
-    CloseHandle(snap);
-    return n;
-}
-
-// The export worker runs a job and passes on its progress; a bad job or tool fails; a queued job waits for the one
-// running, and killing that one ends its ffmpeg and lets the next run.
+// The export worker runs a job; a queued job waits for the one running, and killing that one lets the next run.
 static void test_export_worker()
 {
-    Path ffmpeg = {};
-    if (!ffmpeg_find(Path{}, &ffmpeg)) {
-        printf("test_export_worker: no ffmpeg, skipped\n");
-        return;
-    }
     proc_init();
     // The workers log into a home of their own
     wchar_t home[MAX_PATH], old_home[MAX_PATH] = {};
@@ -578,68 +577,37 @@ static void test_export_worker()
     GetTempPathW(MAX_PATH, temp);
     Path clip = {};
     swprintf(clip.s, MAX_PATH, L"%srekodr-test-export-%u.mp4", temp, GetCurrentProcessId());
-    static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y",
-                                       "-f", "lavfi", "-i"};
 
-    // A job runs, with progress
-    wchar_t args[2048] = {};
-    arg_list(args, COUNT(args), head, COUNT(head));
-    cmd_arg8(args, COUNT(args), "testsrc=size=320x180:rate=30:duration=2");
-    cmd_arg8(args, COUNT(args), "-pix_fmt");
-    cmd_arg8(args, COUNT(args), "yuv420p");
-    cmd_arg(args, COUNT(args), clip.s);
-    Proc p;
-    T(export_start(ffmpeg.s, args, EXPORT_QUEUE, &p));
-    export_drain(&p, out, sizeof out);
-    T(proc_wait(&p, 30000) == 0);
-    proc_close(&p);
-    T(strstr(out, "out_time_us=") != 0 && strstr(out, "progress=end") != 0);
-    T(GetFileAttributesW(clip.s) != INVALID_FILE_ATTRIBUTES);
-    DeleteFileW(clip.s);
-
-    // A raw job passes the tool's stdout on byte for byte: one 16x16 BGRA frame
-    wchar_t one[1024] = {};
-    static const char *const frame[] = {"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                                        "testsrc=size=16x16:rate=1:duration=1", "-frames:v", "1", "-pix_fmt", "bgra",
-                                        "-f", "rawvideo", "pipe:1"};
-    arg_list(one, COUNT(one), frame, COUNT(frame));
-    T(export_start(ffmpeg.s, one, EXPORT_RAW, &p));
-    i32 bytes = 0;
-    char buf[4096];
-    for (DWORD got = 0; ReadFile(p.out, buf, sizeof buf, &got, 0) && got;) bytes += (i32)got;
-    T(proc_wait(&p, 30000) == 0 && bytes == 16 * 16 * 4);
-    proc_close(&p);
-
-    // A tool that isn't there fails, saying so
-    T(export_start(L"C:\\nowhere\\ffmpeg.exe", args, 0, &p));
-    export_drain(&p, out, sizeof out);
-    T(proc_wait(&p, 30000) != 0 && strstr(out, "couldn't start") != 0);
-    proc_close(&p);
-
-    // A long job at real-time speed, and a short one queued behind it
-    wchar_t slow[2048] = {};
-    static const char *const real[] = {"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-re",
-                                       "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30:duration=60", "-f", "null",
-                                       "-"};
-    arg_list(slow, COUNT(slow), real, COUNT(real));
+    // A long job at idle priority, and a short one queued behind it
+    static MediaJob slow, quick;
+    media_job_reset(&slow);
+    str_set(media_add_input(&slow, Path{L"testsrc2=size=1920x1080:rate=60:duration=600"}, false)->format, "lavfi");
+    slow.graph = "[0:v]format=yuv420p[v]";
+    MediaOut *o = media_add_output(&slow, "v", false);
+    str_set(o->encoder, "libx264");
+    str_set(o->opts, "preset=medium");
+    slow.out_path = Path{L"-"};
+    str_set(slow.out_format, "null");
+    media_job_reset(&quick);
+    str_set(media_add_input(&quick, Path{L"testsrc2=size=160x90:rate=30:duration=1"}, false)->format, "lavfi");
+    quick.graph = "[0:v]format=yuv420p[v]";
+    o = media_add_output(&quick, "v", false);
+    str_set(o->encoder, "libx264");
+    str_set(o->opts, "preset=ultrafast");
+    quick.out_path = clip;
+    str_set(quick.out_format, "mp4");
     Proc a, b;
-    T(export_start(ffmpeg.s, slow, EXPORT_QUEUE | EXPORT_IDLE, &a));
+    T(export_media_start(&slow, EXPORT_QUEUE | EXPORT_IDLE, &a));
     char line[256];
-    T(pipe_read_line(a.out, line, sizeof line)); // running
+    T(pipe_read_line(a.out, line, sizeof line) && starts_with(line, "progress ")); // running
     T(GetPriorityClass(a.process) == IDLE_PRIORITY_CLASS);
-    T(export_start(ffmpeg.s, args, EXPORT_QUEUE, &b));
+    T(export_media_start(&quick, EXPORT_QUEUE, &b));
     T(proc_wait(&b, 1500) == -1); // waiting for its turn
-    DWORD kids[4];
-    T(export_children(a.pid, kids, COUNT(kids)) == 1);
-    HANDLE kid = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, kids[0]);
-    T(kid && GetPriorityClass(kid) == IDLE_PRIORITY_CLASS); // the worker's ffmpeg at its priority
     proc_kill(&a);
     T(proc_wait(&a, 5000) != 0);
-    T(kid && WaitForSingleObject(kid, 5000) == WAIT_OBJECT_0); // its ffmpeg went with it
-    if (kid) CloseHandle(kid);
     proc_close(&a);
     export_drain(&b, out, sizeof out);
-    T(proc_wait(&b, 30000) == 0 && strstr(out, "progress=end") != 0);
+    T(proc_wait(&b, 30000) == 0 && GetFileAttributesW(clip.s) != INVALID_FILE_ATTRIBUTES);
     proc_close(&b);
     DeleteFileW(clip.s);
 
@@ -647,8 +615,7 @@ static void test_export_worker()
     Path local = local_dir_from_env(), log = path_join(local, L"export.log");
     i64 len = 0;
     char *text = read_file(log.s, &len);
-    T(text && strstr(text, ": tool, flags 5, waited") != 0 && strstr(text, "couldn't start") != 0 &&
-      strstr(text, ": ffmpeg.exe ended with 0") != 0);
+    T(text && strstr(text, ": media, flags 3, waited") != 0 && strstr(text, ": media ended with 0") != 0);
     free(text);
     DeleteFileW(log.s);
     RemoveDirectoryW(local.s);
@@ -1955,14 +1922,13 @@ static void test_ffmpeg_check()
     T(ffmpeg_lists(filters_ok, "gfxcapture") && ffmpeg_lists(filters_ok, "ddagrab"));
     T(!ffmpeg_lists(filters_ok, "mix") && !ffmpeg_lists(filters_ok, "Desktop") && !ffmpeg_lists(encoders, "libx26"));
     const char *ver = "ffmpeg version 8.1.1-full_build-www.gyan.dev Copyright";
-    T(ffmpeg_judge(ver, filters_ok, encoders, true, v, sizeof v, why, sizeof why) && !why[0]);
-    T(!ffmpeg_judge(ver, filters_ok, encoders, false, v, sizeof v, why, sizeof why) && strstr(why, "ffprobe"));
-    T(!ffmpeg_judge("ffmpeg version 7.1 Copyright", filters_ok, encoders, true, v, sizeof v, why, sizeof why));
+    T(ffmpeg_judge(ver, filters_ok, encoders, v, sizeof v, why, sizeof why) && !why[0]);
+    T(!ffmpeg_judge("ffmpeg version 7.1 Copyright", filters_ok, encoders, v, sizeof v, why, sizeof why));
     T(strstr(why, "too old") && !strcmp(v, "7.1"));
-    T(!ffmpeg_judge("", filters_ok, encoders, true, v, sizeof v, why, sizeof why) && strstr(why, "didn't answer"));
+    T(!ffmpeg_judge("", filters_ok, encoders, v, sizeof v, why, sizeof why) && strstr(why, "didn't answer"));
     const char *no_wgc = " .. amix N->A x\n .. afftdn A->A x\n .. loudnorm A->A x\n .. xfade VV->V x\n"
                          " .. subtitles V->V x\n .. drawtext V->V x\n .. hwupload V->V x\n .. ddagrab |->V x\n";
-    T(!ffmpeg_judge(ver, no_wgc, " A....D aac AAC\n", true, v, sizeof v, why, sizeof why));
+    T(!ffmpeg_judge(ver, no_wgc, " A....D aac AAC\n", v, sizeof v, why, sizeof why));
     T(!strcmp(why, "it has no gfxcapture, libx264, libopus"));
 }
 

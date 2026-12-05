@@ -1,4 +1,4 @@
-// Child processes (ffmpeg, ffprobe) and worker threads.
+// Child processes (ffmpeg) and worker threads.
 //
 // Every child goes into one job object that kills it when Rekodr exits for any reason, so nothing keeps
 // recording unsupervised. Children start without a console window. Any of stdin, stdout and stderr can be a pipe;
@@ -335,7 +335,7 @@ static i32 ffmpeg_candidates(Path out[2])
 }
 
 // Finds ffmpeg.exe: the configured path, then the one Rekodr fetched, then a passed one on the PATH or from
-// winget. ffprobe is expected next to it.
+// winget.
 static bool ffmpeg_find(const Path &configured, Path *out)
 {
     *out = {};
@@ -359,14 +359,6 @@ static bool ffmpeg_find(const Path &configured, Path *out)
     return false;
 }
 
-static Path ffprobe_for(const Path &ffmpeg)
-{
-    Path p = ffmpeg;
-    wchar_t *slash = wcsrchr(p.s, L'\\');
-    wcscpy_s(slash ? slash + 1 : p.s, MAX_PATH - (slash ? (slash + 1 - p.s) : 0), L"ffprobe.exe");
-    return p;
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Worker threads
 
@@ -383,10 +375,9 @@ static HANDLE thread_start(DWORD (WINAPI *fn)(void *), void *arg)
 // (-version, -filters, -encoders) on a worker thread.
 
 static const i32 FFMPEG_MIN_MAJOR = 8; // gfxcapture, the default capture and the only one for a window, is 8.0's
-// gfxcapture with ddagrab as the fallback, hwupload for the GPU encoders, the mix and the mic cleaning, the
-// editor's fades, captions and title cards; H.264 on the CPU (the encoder fallback and the webcam), AAC and Opus.
-static const char *const FFMPEG_FILTERS[] = {"gfxcapture", "ddagrab", "hwupload", "amix", "afftdn",
-                                             "loudnorm", "xfade", "subtitles", "drawtext"};
+// gfxcapture with ddagrab as the fallback, hwupload for the GPU encoders, the mix and the mic cleaning; H.264 on the
+// CPU (the encoder fallback and the webcam), AAC and Opus.
+static const char *const FFMPEG_FILTERS[] = {"gfxcapture", "ddagrab", "hwupload", "amix", "afftdn"};
 static const char *const FFMPEG_ENCODERS[] = {"libx264", "aac", "libopus"};
 
 // The version from -version's first line: "ffmpeg version 8.1.1-full_build-www.gyan.dev ..." -> "8.1.1" and 8,
@@ -431,10 +422,10 @@ static bool ffmpeg_lists(const char *text, const char *name)
     return false;
 }
 
-// Whether an ffmpeg with this -version, -filters and -encoders output (and ffprobe.exe beside it or not) is good
-// enough. `shown` gets its version either way, `why` the first way it falls short.
-static bool ffmpeg_judge(const char *version, const char *filters, const char *encoders, bool probe, char *shown,
-                         i32 shown_cap, char *why, i32 why_cap)
+// Whether an ffmpeg with this -version, -filters and -encoders output is good enough. `shown` gets its version
+// either way, `why` the first way it falls short.
+static bool ffmpeg_judge(const char *version, const char *filters, const char *encoders, char *shown, i32 shown_cap,
+                         char *why, i32 why_cap)
 {
     why[0] = 0;
     i32 major = ffmpeg_version(version, shown, shown_cap);
@@ -453,10 +444,6 @@ static bool ffmpeg_judge(const char *version, const char *filters, const char *e
         if (!ffmpeg_lists(encoders, f)) snprintf(missing + strlen(missing), sizeof missing - strlen(missing), "%s%s", missing[0] ? ", " : "", f);
     if (missing[0]) {
         snprintf(why, why_cap, "it has no %s", missing);
-        return false;
-    }
-    if (!probe) {
-        snprintf(why, why_cap, "ffprobe.exe isn't next to it");
         return false;
     }
     return true;
@@ -479,9 +466,7 @@ static bool ffmpeg_check_file(const Path &exe, char *version, i32 version_cap, c
     if (proc_run(exe.s, L"-hide_banner -version", 10000, v, cap) != 0) v[0] = 0;
     proc_run(exe.s, L"-hide_banner -filters", 10000, f, cap);
     proc_run(exe.s, L"-hide_banner -encoders", 10000, e, cap);
-    Path probe = ffprobe_for(exe);
-    bool ok = ffmpeg_judge(v, f, e, GetFileAttributesW(probe.s) != INVALID_FILE_ATTRIBUTES, version, version_cap,
-                           why, why_cap);
+    bool ok = ffmpeg_judge(v, f, e, version, version_cap, why, why_cap);
     log_line("ffmpeg %ls: %s%s%s", exe.s, version[0] ? version : "no version", ok ? "" : ", ", why);
     free(v);
     free(f);

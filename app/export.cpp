@@ -1,4 +1,4 @@
-// The export worker: `rekodr.exe export`, a short-lived process for one trim, edit, share, probe or frame.
+// The export worker: `rekodr.exe export`, a short-lived process for one edit, share, probe, frame or picture.
 //
 // Main starts it with the job on its stdin and reads its answer on its stdout pipe; its exit code is the job's, 0
 // when done. A crash or a kill ends only that export, which fails cleanly in main. The worker runs below normal
@@ -12,8 +12,6 @@
 //   EXPORT_PROBE  a Path. The answer: ok (u8), the MediaProbe, the error (EXPORT_ERR bytes).
 //   EXPORT_FRAME  a Path, at (f64), max_w and max_h (i32). The answer: ok (u8), w and h (i32), the error
 //                 (EXPORT_ERR bytes), then w * h BGRA pixels.
-//   EXPORT_TOOL   UTF-8 lines "tool=<program>" and "args=<its command line>": the program runs in the worker, and
-//                 its output (stdout and stderr merged, or with EXPORT_RAW its stdout alone) is the answer.
 
 #pragma comment(lib, "pdh.lib")
 
@@ -23,12 +21,11 @@ static const f64 EXPORT_GPU_BUSY = 50;
 static const i32 EXPORT_ERR = 256;
 static const wchar_t EXPORT_PIPE[] = L"pipe:1";
 
-enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAME, EXPORT_TOOL };
+enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAME };
 
 enum ExportFlags : u32 {
     EXPORT_QUEUE = 1, // wait for the export turn
-    EXPORT_RAW   = 2, // a tool's stdout alone, byte for byte, its stderr dropped; else both, merged
-    EXPORT_IDLE  = 4, // idle priority rather than below normal: a scan in the background
+    EXPORT_IDLE  = 2, // idle priority rather than below normal: a scan in the background
 };
 
 struct ExportHead {
@@ -52,34 +49,6 @@ static bool export_send(ExportHead head, const void *const *parts, const i32 *si
         return false;
     }
     return true;
-}
-
-// Starts an export worker that runs `tool args`. Its output comes on p->out; wait for it with proc_wait.
-static bool export_start(const wchar_t *tool, const wchar_t *args, u32 flags, Proc *p)
-{
-    // A command line holds at most 32767 characters, each up to 3 UTF-8 bytes
-    i32 cap = 32768 * 3 + 2 * MAX_PATH * 3 + 64;
-    char *job = (char *)malloc(cap);
-    char tool8[MAX_PATH * 3];
-    wide_to_utf8(tool, tool8, sizeof tool8);
-    i32 n = snprintf(job, cap, "tool=%s\nargs=", tool8);
-    wide_to_utf8(args, job + n, cap - n - 1);
-    n += (i32)strlen(job + n);
-    job[n++] = '\n';
-    const void *parts[] = {job};
-    bool ok = export_send({EXPORT_TOOL, flags}, parts, &n, 1, p);
-    free(job);
-    return ok;
-}
-
-// proc_run in an export worker, without waiting for the export turn: a probe, a thumbnail or a stream copy. The
-// worker's own errors come in `output` as the tool's would.
-static i32 export_run(const wchar_t *tool, const wchar_t *args, u32 timeout_ms, char *output, i32 output_cap)
-{
-    if (output && output_cap) output[0] = 0;
-    Proc p;
-    if (!export_start(tool, args, 0, &p)) return -1;
-    return proc_finish(p, timeout_ms, output, output_cap);
 }
 
 // Starts `j` in an export worker. With j->out_path EXPORT_PIPE, the file comes on p->out as it's written; read it
@@ -419,51 +388,6 @@ static LONG WINAPI export_on_crash(EXCEPTION_POINTERS *info)
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-// A tool job: runs the program and passes its output on.
-static i32 export_tool(DWORD id, u32 flags, u64 started)
-{
-    static char job[32768 * 3 + 2 * MAX_PATH * 3 + 64];
-    i32 n = 0;
-    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
-    for (DWORD got = 0; n < (i32)sizeof job - 1 && ReadFile(in, job + n, sizeof job - 1 - n, &got, 0) && got;
-         n += got) {}
-    job[n] = 0;
-    char *tool = 0, *args = 0;
-    for (char *line = job; *line;) {
-        char *end = strchr(line, '\n');
-        if (end) *end = 0;
-        if (starts_with(line, "tool=")) tool = line + 5;
-        else if (starts_with(line, "args=")) args = line + 5;
-        if (!end) break;
-        line = end + 1;
-    }
-    if (!tool || !args) {
-        log_line("export %lu: the job is incomplete", id);
-        export_say("the export job is incomplete");
-        return -1;
-    }
-    char name[64];
-    const char *slash = strrchr(tool, '\\');
-    str_set(name, slash ? slash + 1 : tool);
-    bool raw = flags & EXPORT_RAW;
-    proc_init();
-    static wchar_t tool_w[MAX_PATH], args_w[32768];
-    utf8_to_wide(tool, tool_w, COUNT(tool_w));
-    utf8_to_wide(args, args_w, COUNT(args_w));
-    Proc p;
-    if (!proc_start(tool_w, args_w, raw ? PROC_STDOUT : PROC_MERGE, &p)) {
-        log_line("export %lu: couldn't start %s", id, tool);
-        if (!raw) export_say("couldn't start %s", tool);
-        return -1;
-    }
-    char buf[4096];
-    for (DWORD got = 0; ReadFile(p.out, buf, sizeof buf, &got, 0) && got;) export_put(buf, got);
-    i32 code = proc_wait(&p, INFINITE);
-    proc_close(&p);
-    log_line("export %lu: %s ended with %d after %llu ms", id, name, code, GetTickCount64() - started);
-    return code;
-}
-
 // A media job: media_run, its progress and error to main.
 static i32 export_media_job(DWORD id, u64 started)
 {
@@ -547,7 +471,7 @@ static i32 export_work()
     SetUnhandledExceptionFilter(export_on_crash);
     DWORD id = GetCurrentProcessId();
     ExportHead head = {};
-    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_TOOL) {
+    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_FRAME) {
         log_line("export %lu: the job is incomplete", id);
         return -1;
     }
@@ -563,14 +487,13 @@ static i32 export_work()
         if (turn) WaitForSingleObject(turn, INFINITE);
     }
     u64 started = GetTickCount64();
-    static const char *kinds[] = {"", "media", "probe", "frame", "tool"};
+    static const char *kinds[] = {"", "media", "probe", "frame"};
     log_line("export %lu: %s, flags %u, waited %llu ms for the turn", id, kinds[head.kind], head.flags,
              started - asked);
     switch (head.kind) {
     case EXPORT_MEDIA: return export_media_job(id, started);
     case EXPORT_PROBE: return export_probe_job(id);
-    case EXPORT_FRAME: return export_frame_job(id);
-    default: return export_tool(id, head.flags, started);
+    default: return export_frame_job(id);
     }
 }
 
