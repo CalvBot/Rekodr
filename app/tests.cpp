@@ -943,6 +943,114 @@ static void test_save_seams()
     T(SHFileOperationW(&op) == 0);
 }
 
+// media.cpp: a job makes a short clip from generated picture and sound (copy-free: both encoded through the graph),
+// a probe reads it back, a frame comes out of its middle, a second job copies its video beside a re-encoded sound
+// track, and a cancelled job and a broken graph both leave no file.
+static bool media_test_stop(void *) { return true; }
+
+static void test_media()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-media-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    Path clip = path_join(root, L"clip.mp4"), copy = path_join(root, L"copy.mp4");
+    static MediaJob j;
+    media_job_reset(&j);
+    MediaIn *in = media_add_input(&j, Path{L"testsrc2=size=160x90:rate=30:duration=3"}, false);
+    str_set(in->format, "lavfi");
+    in = media_add_input(&j, Path{L"sine=frequency=440:sample_rate=44100:duration=3"}, false);
+    str_set(in->format, "lavfi");
+    j.graph = "[0:v]format=yuv420p[v];[1:a]aformat=channel_layouts=stereo[a]";
+    MediaOut *o = media_add_output(&j, "v", false);
+    str_set(o->encoder, "libx264");
+    str_set(o->opts, "preset=ultrafast g=30");
+    o->is_default = true;
+    o = media_add_output(&j, "a", false);
+    str_set(o->encoder, "aac");
+    str_set(o->opts, "b=128k");
+    o->rate = 48000;
+    str_set(o->title, "Mix");
+    media_meta(&j, "genre", "Test Game");
+    j.out_path = clip;
+    str_set(j.out_format, "mp4");
+    j.faststart = true;
+    j.total_us = 3000000;
+    T(media_run(&j) == 0);
+
+    static MediaProbe p;
+    char err[256];
+    T(media_probe(clip, &p, err, sizeof err));
+    T(p.duration > 2.9 && p.duration < 3.2 && p.stream_count == 2 && !strcmp(p.genre, "Test Game"));
+    T(p.streams[0].type == 'v' && !strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 160 &&
+      p.streams[0].height == 90 && fabs(p.streams[0].fps - 30) < 0.01);
+    T(p.streams[1].type == 'a' && !strcmp(p.streams[1].codec, "aac") && p.streams[1].rate == 48000 &&
+      p.streams[1].channels == 2 && !strcmp(p.streams[1].title, "Mix"));
+    T(!media_probe(path_join(root, L"none.mp4"), &p, err, sizeof err) && err[0]);
+
+    // A frame from the middle, fitted to half size; past the end, the last one
+    u8 *px = 0;
+    i32 w = 0, h = 0;
+    T(media_frame(clip, 1.5, 80, 80, &px, &w, &h, err, sizeof err) && w == 80 && h == 45);
+    u32 sum = 0;
+    for (i32 k = 0; px && k < w * h * 4; k++) sum += px[k];
+    T(sum > 0);
+    free(px);
+    T(media_frame(clip, 60, 0, 0, &px, &w, &h, err, sizeof err) && w == 160 && h == 90);
+    free(px);
+
+    // The video copied, the sound re-encoded from the same file, side by side, 1.5 s from 1 s on
+    media_job_reset(&j);
+    in = media_add_input(&j, clip, false);
+    in->seek_us = 1000000;
+    in->duration_us = 1500000;
+    j.graph = "[0:a]volume=0.5[a]";
+    media_add_output(&j, "0:v", true);
+    o = media_add_output(&j, "a", false);
+    str_set(o->encoder, "aac");
+    j.out_path = copy;
+    str_set(j.out_format, "mp4");
+    T(media_run(&j) == 0);
+    T(media_probe(copy, &p, err, sizeof err) && p.stream_count == 2 && p.duration > 1.4 && p.duration < 1.7);
+
+    // Stopped at once: no file. A graph that reads nothing there is: an error, and no file.
+    DeleteFileW(copy.s);
+    j.cancelled = media_test_stop;
+    T(media_run(&j) == -2 && GetFileAttributesW(copy.s) == INVALID_FILE_ATTRIBUTES);
+    j.cancelled = 0;
+    j.graph = "[3:a]volume=0.5[a]";
+    T(media_run(&j) == -1 && strstr(j.error, "[3:a]") && GetFileAttributesW(copy.s) == INVALID_FILE_ATTRIBUTES);
+
+    // Sound from Matroska, which counts in milliseconds, re-encoded: it keeps its length
+    Path mka = path_join(root, L"sound.mka"), aac = path_join(root, L"sound.mp4");
+    media_job_reset(&j);
+    in = media_add_input(&j, Path{L"sine=frequency=440:sample_rate=48000:duration=3"}, false);
+    str_set(in->format, "lavfi");
+    j.graph = "[0:a]aformat=channel_layouts=stereo[a]";
+    o = media_add_output(&j, "a", false);
+    str_set(o->encoder, "aac");
+    o->rate = 48000;
+    j.out_path = mka;
+    str_set(j.out_format, "matroska");
+    T(media_run(&j) == 0);
+    media_job_reset(&j);
+    media_add_input(&j, mka, false);
+    j.graph = "[0:a]volume=0.5[a]";
+    o = media_add_output(&j, "a", false);
+    str_set(o->encoder, "aac");
+    o->rate = 48000;
+    j.out_path = aac;
+    str_set(j.out_format, "mp4");
+    T(media_run(&j) == 0);
+    T(media_probe(aac, &p, err, sizeof err) && p.stream_count == 1 && p.duration > 2.9 && p.duration < 3.2);
+    DeleteFileW(mka.s);
+    DeleteFileW(aac.s);
+
+    DeleteFileW(clip.s);
+    T(RemoveDirectoryW(root.s));
+}
+
 // The recorder restarting can begin a run a second before the last one stopped. A save over both is one piece: the
 // earlier run is cut where the later one starts, and the sound of every stream carries on across the join. A run
 // after a gap is the next piece, and the sound goes on to the end of it.
@@ -10054,6 +10162,7 @@ int main()
     test_webcam();
     test_buffer_many();
     test_erase();
+    test_media();
     test_save_seams();
     test_save_overlap();
     test_r2_thumb();
