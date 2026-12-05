@@ -100,6 +100,7 @@ static void imgui_debug_print(const char *fmt, ...)
 #include "micfx.cpp"
 #include "sounds.cpp"
 #include "proc.cpp"
+#include "export.cpp"
 #include "gamedb.cpp"
 #include "mcpack.cpp"
 #include "storeids.cpp"

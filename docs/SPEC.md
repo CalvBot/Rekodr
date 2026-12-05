@@ -246,9 +246,12 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 
 ## Architecture
 
-**One process, plus ffmpeg.** ffmpeg does all capture and encoding in child processes: recording, audio
-encoding, saves, Keep, Share and thumbnails. They talk through command-line arguments and files, and they are tied
-to Rekodr with a job object so they die with it. Everything else is `rekodr.exe`.
+**One process, plus ffmpeg and export workers.** ffmpeg does all capture and encoding in child processes:
+recording, audio encoding, saves, Keep, Share and thumbnails. They talk through command-line arguments and files, and
+they are tied to Rekodr with a job object so they die with it. Keep, Share, a link's copy and a render run in an
+export worker, `rekodr.exe export`: a short-lived child that reads its job on stdin, runs it below normal priority,
+one at a time, and passes progress back on its stdout pipe. Killing a worker ends its ffmpeg and fails only that
+export. Everything else is `rekodr.exe`.
 
 **One state struct, one owner.** The main thread owns `App` and is the only thread that changes it. Worker threads
 keep their own private data (WASAPI clients, ffmpeg pipes). They report events to the main thread through a queue,
