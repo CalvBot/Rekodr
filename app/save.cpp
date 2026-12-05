@@ -112,13 +112,12 @@ struct SaveWork {
     char         graph[1 << 20];
     i32          graph_len;
     bool         graph_full;
-    wchar_t      args[32768];
     MediaJob     job;               // a save's media work, run in this process (media.cpp)
     // How the last ffmpeg run went, for the save's timing line: ms from its start to its first progress, ms it ran,
     // and the last speed it reported ("1.23x")
     u64          ff_first_ms, ff_ms;
     char         ff_speed[24];
-    // Where the progress of run_ffmpeg or save_media lands in the save's 1000: from ff_from over ff_span (0 = all)
+    // Where the progress of save_media lands in the save's 1000: from ff_from over ff_span (0 = all)
     i32          ff_from, ff_span;
     i64          ff_last_permille;
 };
@@ -654,82 +653,6 @@ static Path work_file(const Path &dir, const wchar_t *fmt, i32 n)
     return path_join(dir, name);
 }
 
-// Whether a line of ffmpeg's output is a -progress "key=value" line rather than a message.
-static bool progress_line(const char *s)
-{
-    const char *eq = strchr(s, '=');
-    if (!eq || eq == s) return false;
-    for (const char *c = s; c < eq; c++)
-        if (!(islower((u8)*c) || isdigit((u8)*c) || *c == '_')) return false;
-    return true;
-}
-
-// Runs the export ffmpeg, reporting progress. Returns its exit code, or -2 if cancelled. Messages go to `error`.
-static i32 run_ffmpeg(SaveWork *w, i64 total_us, char *error, i32 error_cap)
-{
-    error[0] = 0;
-    Proc p;
-    // Keep, Share, a link's copy and a render run in an export worker (export.cpp), which gives way to recording;
-    // a save of the buffer runs here.
-    SaveKind kind = w->req.kind;
-    bool exported = kind == SAVE_KEEP || kind == SAVE_SHARE || kind == SAVE_LINK || kind == SAVE_RENDER;
-    if (exported ? !export_start(w->cfg.ffmpeg.s, w->args, EXPORT_QUEUE, &p)
-                 : !proc_start(w->cfg.ffmpeg.s, w->args, PROC_MERGE, &p)) {
-        snprintf(error, error_cap, exported ? "couldn't start the export" : "couldn't start ffmpeg");
-        return -1;
-    }
-    // A preview may be built while the playhead rests, so it gives way to everything else on the PC
-    if (kind == SAVE_PREVIEW) SetPriorityClass(p.process, BELOW_NORMAL_PRIORITY_CLASS);
-    u64 started = GetTickCount64();
-    w->ff_first_ms = w->ff_ms = 0;
-    str_set(w->ff_speed, "?");
-    char line[1024];
-    i32 n = 0;
-    i64 last_permille = -1;
-    bool cancelled = false;
-    // Polled rather than a blocking read, so a cancel is seen within 30 ms even while ffmpeg is quiet.
-    for (;;) {
-        DWORD avail = 0;
-        if (!PeekNamedPipe(p.out, 0, 0, 0, &avail, 0)) break; // ffmpeg exited and the pipe ended
-        if (avail == 0) {
-            if (save_cancelled(w->req.id)) { proc_kill(&p); cancelled = true; break; }
-            if (proc_wait(&p, 30) >= 0 && (!PeekNamedPipe(p.out, 0, 0, 0, &avail, 0) || avail == 0)) break;
-            continue;
-        }
-        char buf[4096];
-        DWORD got = 0;
-        if (!ReadFile(p.out, buf, avail < sizeof buf ? avail : sizeof buf, &got, 0) || got == 0) break;
-        for (DWORD k = 0; k < got; k++) {
-            char c = buf[k];
-            if (c != '\n' && c != '\r') { if (n + 1 < (i32)sizeof line) line[n++] = c; continue; }
-            if (!n) continue;
-            line[n] = 0;
-            n = 0;
-            if (!progress_line(line)) {
-                // A message (with -loglevel error, only errors): keep the newest that fit.
-                log_line("save %u: ffmpeg: %s", w->req.id, line);
-                size_t have = strlen(error), add = strlen(line);
-                if (have + add + 3 >= (size_t)error_cap) have = 0;
-                snprintf(error + have, error_cap - have, "%s%s", have ? "; " : "", line);
-            } else if (starts_with(line, "speed=")) {
-                str_set(w->ff_speed, trim(line + 6));
-            } else if (starts_with(line, "out_time_us=") && total_us > 0) {
-                i64 t = strtoll(line + 12, 0, 10);
-                if (!w->ff_first_ms && t > 0) w->ff_first_ms = GetTickCount64() - started;
-                i64 permille = t <= 0 ? 0 : t >= total_us ? 1000 : t * 1000 / total_us;
-                if (permille != last_permille) {
-                    save_post(SAVE_EV_PROGRESS, w->req.id, w->ff_span ? w->ff_from + permille * w->ff_span / 1000 : permille, 0);
-                    last_permille = permille;
-                }
-            }
-        }
-    }
-    i32 code = proc_wait(&p, INFINITE);
-    proc_close(&p);
-    w->ff_ms = GetTickCount64() - started;
-    return cancelled ? -2 : code;
-}
-
 static bool save_media_cancelled(void *ctx) { return save_cancelled(((SaveWork *)ctx)->req.id); }
 
 static void save_media_progress(void *ctx, i64 out_us, f64 speed)
@@ -744,7 +667,8 @@ static void save_media_progress(void *ctx, i64 out_us, f64 speed)
     save_post(SAVE_EV_PROGRESS, w->req.id, w->ff_span ? w->ff_from + permille * w->ff_span / 1000 : permille, 0);
 }
 
-// Runs w->job in this process, reporting progress as run_ffmpeg does. 0, -2 if cancelled, else -1 with `error`.
+// Runs w->job, reporting progress: Keep, Share, a link's copy and a render in an export worker (export.cpp), which
+// gives way to recording; a save of the buffer in this process. 0, -2 if cancelled, else -1 with `error`.
 static i32 save_media(SaveWork *w, char *error, i32 error_cap)
 {
     MediaJob &j = w->job;
@@ -756,7 +680,9 @@ static i32 save_media(SaveWork *w, char *error, i32 error_cap)
     j.below_normal = w->req.kind == SAVE_PREVIEW || w->req.kind == SAVE_RENDER;
     str_set(w->ff_speed, "?");
     w->ff_last_permille = -1;
-    i32 code = media_run(&j);
+    SaveKind kind = w->req.kind;
+    bool exported = kind == SAVE_KEEP || kind == SAVE_SHARE || kind == SAVE_LINK || kind == SAVE_RENDER;
+    i32 code = exported ? export_media(&j, EXPORT_QUEUE) : media_run(&j);
     w->ff_first_ms = j.first_ms;
     w->ff_ms = j.ran_ms;
     error[0] = 0;
@@ -803,7 +729,6 @@ static bool save_sweep_work()
 static void remove_work_files(const Path &dir, i32 streams)
 {
     DeleteFileW(path_join(dir, L"video.txt").s);
-    DeleteFileW(path_join(dir, L"graph.txt").s);
     DeleteFileW(path_join(dir, L"chapters.txt").s);
     for (i32 i = 0; i < streams; i++) DeleteFileW(work_file(dir, L"audio%d.txt", i).s);
     DeleteFileW(path_join(dir, L"cam.mkv").s);
@@ -829,8 +754,6 @@ static void arg_pair(wchar_t *a, i32 cap, const char *key, const char *fmt, ...)
 
 // Runs one job. Returns the event to finish with; `out` gets the path saved or the error.
 static i64 edit_run(SaveWork *w, char *out, i32 out_cap); // Keep, Share and Link, below
-
-static void edit_encoder_args(wchar_t *a, i32 cap, u8 vendor, i32 kbps);
 
 static BufferIdx g_save_cam; // the worker's index of the webcam's footage
 
@@ -2607,33 +2530,19 @@ static const char *edit_encoder_opts(u8 vendor, i32 kbps, char *opts, i32 cap)
     return encoder_name(vendor, "h264");
 }
 
-// The same settings as ffmpeg's command line: "b" is "-b:v", every other option keeps its name.
-static void edit_encoder_args(wchar_t *a, i32 cap, u8 vendor, i32 kbps)
+// A sound stream of an edit: `src` (a graph output, or an input stream) as AAC at `kbps` and 48 kHz, or copied
+// when kbps is 0.
+static void edit_audio_out(MediaJob *mj, const char *src, i32 kbps, const char *title, bool is_default)
 {
-    char opts[256];
-    arg_pair(a, cap, "-c:v", "%s", edit_encoder_opts(vendor, kbps, opts, sizeof opts));
-    for (char *k = strtok(opts, " "); k; k = strtok(0, " ")) {
-        char *v = strchr(k, '=');
-        if (!v) continue;
-        *v++ = 0;
-        char key[48];
-        snprintf(key, sizeof key, "-%s", strcmp(k, "b") ? k : "b:v");
-        arg_pair(a, cap, key, "%s", v);
+    MediaOut *o = media_add_output(mj, src, kbps == 0);
+    if (!o) return;
+    if (kbps) {
+        str_set(o->encoder, "aac");
+        snprintf(o->opts, sizeof o->opts, "b=%dk", kbps);
+        o->rate = 48000;
     }
-}
-
-// The codecs of a file's video and first audio stream ("h264", "aac"); empty where there's none.
-static void file_codecs(const Path &file, char (&video)[16], char (&audio)[16])
-{
-    static MediaProbe p;
-    char err[256];
-    video[0] = audio[0] = 0;
-    if (!export_probe(file, &p, err, sizeof err)) return;
-    for (i32 i = 0; i < p.stream_count; i++) {
-        const MediaStreamInfo &s = p.streams[i];
-        if (s.type == 'v' && !s.cover && !video[0]) str_set(video, s.codec);
-        else if (s.type == 'a' && !audio[0]) str_set(audio, s.codec);
-    }
+    if (title) str_set(o->title, title);
+    o->is_default = is_default;
 }
 
 // The picture size a w x h video is scaled down to so it's at most `max_h` tall and 1920 wide, both even; 0 x 0 when
@@ -2702,19 +2611,17 @@ static bool edit_layers(const SaveWork *w, const EditJob &j, const EditPiece *pc
 
 // The output's chapters as ffmetadata at `file`: the source's (the markers it was saved with, and in a session where
 // each game starts) and the markers that came after it was saved (its layers file), each where it lands in the
-// output; ones cut out go. How many were written; 0 = none.
-static i32 edit_chapters(const SaveWork *w, const EditJob &j, const LayerSpan *spans, i32 n_spans, f64 dur,
-                         const Path &file)
+// output; ones cut out go. `p`: the source's probe, or 0. How many were written; 0 = none.
+static i32 edit_chapters(const SaveWork *w, const EditJob &j, const MediaProbe *p, const LayerSpan *spans, i32 n_spans,
+                         f64 dur, const Path &file)
 {
     static Chapter ch[256];
     i32 n = 0;
     char lead[256] = "";
-    static MediaProbe p;
-    char err[256];
-    if (export_probe(j.src, &p, err, sizeof err))
-        for (i32 c = 0; c < p.chapter_count; c++) {
-            f64 start = p.chapters[c].start;
-            const char *title = p.chapters[c].title;
+    if (p)
+        for (i32 c = 0; c < p->chapter_count; c++) {
+            f64 start = p->chapters[c].start;
+            const char *title = p->chapters[c].title;
             if (!title[0] || start < 0) continue;
             if (start < 0.0005) str_set(lead, title); // the lead-in before the first marker
             else if (n < COUNT(ch)) ch[n].t_us = (i64)llround(start * 1e6), str_set(ch[n++].title, title);
@@ -2774,8 +2681,15 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     // H.264 already and the edit leaves it alone, else made at about the source's quality. The sound is the mix made
     // evenly loud (loudnorm), as for Share (`mixed`); a link with `tracks` keeps every track as Keep does.
     bool link = req.kind == SAVE_LINK, mixed = share || (link && !j.tracks);
+    static MediaProbe sp;
+    char perr[256];
+    bool probed = export_probe(j.src, &sp, perr, sizeof perr);
     char vcodec[16] = {}, acodec[16] = {};
-    if (link) file_codecs(j.src, vcodec, acodec);
+    for (i32 i = 0; probed && i < sp.stream_count; i++) {
+        const MediaStreamInfo &s = sp.streams[i];
+        if (s.type == 'v' && !s.cover && !vcodec[0]) str_set(vcodec, s.codec);
+        else if (s.type == 'a' && !acodec[0]) str_set(acodec, s.codec);
+    }
     bool link_video_ok = !strcmp(vcodec, "h264");
     // Each piece is read from sa to sb: its own span, and half a crossfade past each cut that has one. The input is
     // read from the earliest of those to the latest (`from`, `span`); `dur` is the joined length. With cuts or
@@ -2881,11 +2795,12 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     }
     Path work = work_file(w->cfg.work_dir, L"edit-%d", (i32)req.id);
     SHCreateDirectoryExW(0, work.s, 0);
-    Path graph = path_join(work, L"graph.txt"), ass = path_join(work, L"layers.ass");
+    Path ass = path_join(work, L"layers.ass");
     // Every marker goes into the output's chapters, from chapters.txt in the work folder
     Path chapters = path_join(work, L"chapters.txt");
     static LayerSpan chapter_spans[EDIT_MAX_ITEMS + EDIT_MAX_PIECES];
-    i32 chapter_count = edit_chapters(w, j, chapter_spans, edit_spans(j, pc, np, chapter_spans), dur, chapters);
+    i32 chapter_count = edit_chapters(w, j, probed ? &sp : 0, chapter_spans, edit_spans(j, pc, np, chapter_spans), dur,
+                                      chapters);
     char ass_arg[MAX_PATH * 3] = {};
     if (lay) {
         FILE *f = filter_path(ass, ass_arg, sizeof ass_arg) ? _wfopen(ass.s, L"wb") : 0;
@@ -2998,115 +2913,62 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
             RemoveDirectoryW(work.s);
             return SAVE_EV_FAILED;
         }
-        if (w->graph_len) {
-            FILE *f = _wfopen(graph.s, L"wb");
-            if (!f) {
-                snprintf(out, out_cap, "couldn't write the edit's work files");
-                DeleteFileW(ass.s);
-                DeleteFileW(chapters.s);
-                RemoveDirectoryW(work.s);
-                return SAVE_EV_FAILED;
-            }
-            fwrite(w->graph, 1, w->graph_len, f);
-            fclose(f);
-        }
-
-        wchar_t *a = w->args;
-        i32 cap = COUNT(w->args);
-        a[0] = 0;
-        static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y"};
-        arg_list(a, cap, head, COUNT(head));
-        arg_pair(a, cap, "-ss", "%.3f", from);
-        if (seq) arg_pair(a, cap, "-t", "%.3f", span); // the input's end; the output is the joined pieces
-        cmd_arg8(a, cap, "-i");
-        cmd_arg(a, cap, j.src.s);
+        // The source read from `from` for `span`; the output is the picture, then the sound streams
+        MediaJob &mj = w->job;
+        media_job_reset(&mj);
+        MediaIn *src = media_add_input(&mj, j.src, false);
+        src->seek_us = (i64)llround(from * 1e6);
+        src->duration_us = (i64)llround(span * 1e6);
         if (chapter_count) {
-            cmd_arg8(a, cap, "-i");
-            cmd_arg(a, cap, chapters.s);
+            str_set(media_add_input(&mj, chapters, false)->format, "ffmetadata");
+            mj.chapters_from = 1;
         }
-        if (!seq) arg_pair(a, cap, "-t", "%.3f", span);
-        if (w->graph_len) {
-            cmd_arg8(a, cap, "-/filter_complex");
-            cmd_arg(a, cap, graph.s);
-        }
+        mj.graph = w->graph_len ? w->graph : 0;
+        MediaOut *vo;
         if (reencode) {
-            arg_pair(a, cap, "-map", "[%s]", j.end_card > 0 ? "vend" : fit_w ? "vfit" : pic);
-            edit_encoder_args(a, cap, vendor, sized ? video_kbps : 0);
+            vo = media_add_output(&mj, j.end_card > 0 ? "vend" : fit_w ? "vfit" : pic, false);
+            str_set(vo->encoder, edit_encoder_opts(vendor, sized ? video_kbps : 0, vo->opts, sizeof vo->opts));
         } else {
-            arg_pair(a, cap, "-map", "0:v:0");
-            if (!link) arg_pair(a, cap, "-map", "0:v:1?"); // the webcam stays with a kept copy, title and all
-            arg_pair(a, cap, "-c:v", "copy");
+            vo = media_add_output(&mj, "0:v:0", true);
         }
-        i32 outs = 0; // audio streams written
+        vo->is_default = true;
+        if (!reencode && !link && m.cam_w) // the webcam stays with a kept copy
+            str_set(media_add_output(&mj, "0:v:1", true)->title, CAM_STREAM_TITLE);
+        i32 akbps = sized && rate.audio_kbps ? rate.audio_kbps : 0;
+        char label[16];
         if (seq) {
             for (i32 s = 0; s < ns; s++) {
-                char key[32];
-                if (s == 0 && loud_from) arg_pair(a, cap, "-map", "[loud]");
-                else arg_pair(a, cap, "-map", "[o%d]", s);
-                snprintf(key, sizeof key, "-c:a:%d", s);
-                arg_pair(a, cap, key, "aac");
-                snprintf(key, sizeof key, "-b:a:%d", s);
-                arg_pair(a, cap, key, "%dk", sized && rate.audio_kbps ? rate.audio_kbps : 192);
-                snprintf(key, sizeof key, "-ar:a:%d", s);
-                arg_pair(a, cap, key, "48000");
-                const char *title = streams[s] < 0 ? "Mix" : m.tracks[streams[s]];
-                snprintf(key, sizeof key, "-metadata:s:a:%d", s);
-                arg_pair(a, cap, key, "title=%s", title);
-                arg_pair(a, cap, key, "handler_name=%s", title);
-                snprintf(key, sizeof key, "-disposition:a:%d", s);
-                arg_pair(a, cap, key, s ? "0" : "default");
+                snprintf(label, sizeof label, "o%d", s);
+                edit_audio_out(&mj, s == 0 && loud_from ? "loud" : label, akbps ? akbps : 192,
+                               streams[s] < 0 ? "Mix" : m.tracks[streams[s]], s == 0);
             }
         } else if (mixed) {
-            if (mix) {
-                arg_pair(a, cap, "-map", loud_from ? "[loud]" : "[a]");
-                arg_pair(a, cap, "-c:a", "aac");
-                arg_pair(a, cap, "-b:a", "%dk", sized && rate.audio_kbps ? rate.audio_kbps : 192);
-                arg_pair(a, cap, "-ar", "48000");
-            }
+            if (mix) edit_audio_out(&mj, loud_from ? "loud" : "a", akbps ? akbps : 192, 0, true);
         } else if (!touched) {
-            if (m.track_count > 0) { // as recorded; a sized link's at its rate
-                arg_pair(a, cap, "-map", "0:a");
-                if (sized && rate.audio_kbps) {
-                    arg_pair(a, cap, "-c:a", "aac");
-                    arg_pair(a, cap, "-b:a", "%dk", rate.audio_kbps);
-                    arg_pair(a, cap, "-ar", "48000");
-                } else arg_pair(a, cap, "-c:a", "copy");
+            for (i32 t = 0; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) { // as recorded; a sized link's at its rate
+                snprintf(label, sizeof label, "0:a:%d", t);
+                edit_audio_out(&mj, label, akbps, m.tracks[t], t == 0);
             }
         } else {
             // The rebuilt Mix first, then the original tracks as recorded (a Rekodr file's old Mix is dropped); a
             // sized link's all at its rate.
-            i32 akbps = sized && rate.audio_kbps ? rate.audio_kbps : 0;
-            arg_pair(a, cap, "-map", "[a]");
-            arg_pair(a, cap, "-c:a:0", "aac");
-            arg_pair(a, cap, "-b:a:0", "%dk", akbps ? akbps : 192);
-            arg_pair(a, cap, "-ar:a:0", "48000");
-            outs = 1;
+            edit_audio_out(&mj, "a", akbps ? akbps : 192, "Mix", true);
             for (i32 t = edit_has_mix(m) ? 1 : 0; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) {
-                arg_pair(a, cap, "-map", "0:a:%d", t);
-                char key[32];
-                snprintf(key, sizeof key, "-c:a:%d", outs);
-                arg_pair(a, cap, key, akbps ? "aac" : "copy");
-                if (akbps) {
-                    snprintf(key, sizeof key, "-b:a:%d", outs);
-                    arg_pair(a, cap, key, "%dk", akbps);
-                    snprintf(key, sizeof key, "-ar:a:%d", outs);
-                    arg_pair(a, cap, key, "48000");
-                }
-                snprintf(key, sizeof key, "-metadata:s:a:%d", outs);
-                arg_pair(a, cap, key, "title=%s", m.tracks[t]);
-                arg_pair(a, cap, key, "handler_name=%s", m.tracks[t]);
-                snprintf(key, sizeof key, "-disposition:a:%d", outs);
-                arg_pair(a, cap, key, "0");
-                outs++;
+                snprintf(label, sizeof label, "0:a:%d", t);
+                edit_audio_out(&mj, label, akbps, m.tracks[t], false);
             }
-            arg_pair(a, cap, "-metadata:s:a:0", "title=Mix");
-            arg_pair(a, cap, "-metadata:s:a:0", "handler_name=Mix");
-            arg_pair(a, cap, "-disposition:a:0", "default");
         }
-        arg_pair(a, cap, "-map_chapters", chapter_count ? "1" : "-1");
-        arg_pair(a, cap, "-movflags", "+faststart");
-        arg_pair(a, cap, "-f", "mp4");
-        cmd_arg(a, cap, part_path.s);
+        // The source's tags (a Rekodr clip's game and title) carry over
+        if (probed) {
+            if (sp.title[0]) media_meta(&mj, "title", "%s", sp.title);
+            if (sp.genre[0]) media_meta(&mj, "genre", "%s", sp.genre);
+            if (sp.description[0]) media_meta(&mj, "description", "%s", sp.description);
+            if (sp.comment[0]) media_meta(&mj, "comment", "%s", sp.comment);
+        }
+        mj.faststart = true;
+        str_set(mj.out_format, "mp4");
+        mj.out_path = part_path;
+        mj.total_us = (i64)(dur * 1e6);
 
         log_line("%s %u: %.1f s in %d piece%s from %.2f s, transitions %s, zoom %d, colour %s, audio %s, %s -> %s",
                  share ? "share" : link ? "link" : "keep", req.id, dur, np, np == 1 ? "" : "s", from,
@@ -3119,7 +2981,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
             log_line("%s %u: aiming at %.2f MB, the file at most %.2f MB, attempt %d: video %d kbps%s, audio %d kbps",
                      share ? "share" : "link", req.id, aim / SHARE_MIB, limit / SHARE_MIB, attempt + 1, video_kbps,
                      rate.capped ? " (source's rate)" : "", rate.audio_kbps);
-        code = run_ffmpeg(w, (i64)(dur * 1e6), out, out_cap);
+        code = save_media(w, out, out_cap);
         // A GPU encoder that failed (every session taken, or the driver): once more on the CPU
         if (code != 0 && code != -2 && reencode && vendor != VENDOR_CPU) {
             log_line("save %u: the GPU encoder failed (%s), so it's made on the CPU", req.id, out[0] ? out : "?");
@@ -3163,12 +3025,14 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
             result = SAVE_EV_CANCELLED;
         } else {
             if (code == 0) snprintf(out, out_cap, "couldn't rename the finished file (%d)", (int)GetLastError());
-            else if (!out[0]) snprintf(out, out_cap, "ffmpeg failed (exit code %d)", code);
-            if (w->graph_len) CopyFileW(graph.s, path_join(w->cfg.work_dir, L"last-failed-graph.txt").s, FALSE);
+            else if (!out[0]) snprintf(out, out_cap, "the export failed");
+            if (w->graph_len) { // the graph is the usual suspect: keep it for a look
+                FILE *g = _wfopen(path_join(w->cfg.work_dir, L"last-failed-graph.txt").s, L"wb");
+                if (g) fwrite(w->graph, 1, w->graph_len, g), fclose(g);
+            }
             result = SAVE_EV_FAILED;
         }
     }
-    DeleteFileW(graph.s);
     DeleteFileW(ass.s);
     DeleteFileW(chapters.s);
     RemoveDirectoryW(work.s);
