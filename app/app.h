@@ -144,6 +144,9 @@ struct MicSound {
 
 // The end of the title of a save's mic track as recorded, beside the processed one (Config.mic_raw): "Mic (raw)".
 static const char MIC_RAW_SUFFIX[] = " (raw)";
+// The end of the title of a save's track for a mic other than the main one (Config.primary_mic), which is on its own
+// track and in no Mix: "RODE AI-1 (extra)".
+static const char MIC_EXTRA_SUFFIX[] = " (extra)";
 
 struct Hotkey {
     Str64 keys;   // "Alt+F7"
@@ -290,6 +293,8 @@ struct Config {
     bool        mic;        // Windows' default input, on the Mic track
     InputDevice inputs[16]; // the mics the player added, each on its own track
     i32         input_count;
+    char        primary_mic[128]; // the main mic, the only one in a save's Mix: an added input's endpoint id, "" =
+                                  // Windows' default input
     MicSound    mic_sounds[32]; // each mic's sound, by device; the default input's is its device's
     i32         mic_sound_count;
 

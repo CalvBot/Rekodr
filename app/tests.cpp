@@ -2513,7 +2513,8 @@ static void test_quality()
 }
 
 // Each mic track gets its device's sound before the Mix takes it; "<track> (raw)" is that mic as recorded, on its
-// own, in no Mix, and left out of the editor's tracks.
+// own, in no Mix, and left out of the editor's tracks. Only the main mic is in the Mix; the others are
+// "<track> (extra)", on their own like the raw ones.
 static void test_mic_tracks()
 {
     static AudioStreamInfo st[3];
@@ -2563,7 +2564,8 @@ static void test_mic_tracks()
     make_graph(w, 10000000, false);
     T(strstr(w->graph, "afftdn") == 0 && strstr(w->graph, "[u0]") == 0);
 
-    // Another input with an EQ: its own track, processed, with its raw track after it
+    // Another input with an EQ: its own track, processed, with its raw track after it, in no Mix while the default
+    // input is the main mic
     st[2] = st[1];
     st[2].first_seg = 2;
     st[1] = {};
@@ -2576,11 +2578,27 @@ static void test_mic_tracks()
     w->cfg.mic_sounds[1].bands[2] = 4;
     make_tracks(w);
     T(w->track_count == 4 && w->stream_track[1] == 1 && w->stream_track[2] == 3);
-    T(!strcmp(w->tracks[1].title, "RODE AI-1") && !strcmp(w->tracks[2].title, "RODE AI-1 (raw)") &&
-      w->tracks[2].raw && w->tracks[2].raw_of == 1);
+    T(!strcmp(w->tracks[1].title, "RODE AI-1 (extra)") && !strcmp(w->tracks[2].title, "RODE AI-1 (extra) (raw)") &&
+      w->tracks[2].raw && w->tracks[2].raw_of == 1 && w->tracks[1].extra && !w->tracks[0].extra);
     make_graph(w, 10000000, false);
     T(strstr(w->graph, "[u1]asplit=2[v1][r1];\n[v1]equalizer=f=1000:t=q:w=1:g=4.0[t1]") != 0);
-    T(strstr(w->graph, "[r1]pan=mono") != 0 && strstr(w->graph, "[m0][m1][m3]amix=inputs=3:") != 0);
+    T(strstr(w->graph, "[r1]pan=mono") != 0 && strstr(w->graph, "[t1]pan=mono|c0=0.5*c0+0.5*c1[o1]") != 0);
+    T(strstr(w->graph, "[m0][m3]amix=inputs=2:") != 0 && strstr(w->graph, "[m1]") == 0);
+    make_graph(w, 10000000, true);
+    T(strstr(w->graph, "[t1]anullsink") != 0 && strstr(w->graph, "[m0][m3]amix=inputs=2:") != 0);
+
+    // The RODE as the main mic: the Mic is the extra one
+    str_set(w->cfg.primary_mic, "{DEV}.{RODE}");
+    make_tracks(w);
+    T(!strcmp(w->tracks[0].title, "Mic (extra)") && w->tracks[0].extra && !strcmp(w->tracks[1].title, "RODE AI-1"));
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[m1][m3]amix=inputs=2:") != 0 && strstr(w->graph, "[m0]") == 0);
+
+    // The main mic set isn't in the clip: the first mic heard is
+    str_set(w->cfg.primary_mic, "{dev}.{gone}");
+    make_tracks(w);
+    T(!w->tracks[0].extra && w->tracks[1].extra);
+    w->cfg.primary_mic[0] = 0;
 
     // No Mic heard: no Mic raw track
     w->cfg.mic_sound_count = 0;
@@ -2600,6 +2618,8 @@ static void test_mic_tracks()
     i32 tracks[MEDIA_MAX_TRACKS];
     T(ed_tracks(m, tracks, MEDIA_MAX_TRACKS) == 2 && tracks[0] == 1 && tracks[1] == 3);
     T(track_is_spare(m, 2) && track_is_spare(m, 4) && !track_is_spare(m, 1));
+    str_set(m.tracks[4], "RODE AI-1 (extra)");
+    T(track_is_spare(m, 4) && ed_tracks(m, tracks, MEDIA_MAX_TRACKS) == 2);
 }
 
 // A mic's sound as filters, its presets, and the curve the panel draws.

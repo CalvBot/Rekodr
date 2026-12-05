@@ -233,13 +233,14 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   Options sets it anywhere. While its drive is missing (an unplugged USB drive), the buffer records to
   `%LOCALAPPDATA%\Rekodr\buffer` and goes back when the drive returns.
 - **Track layout in every saved file:**
-  1. Mix
+  1. Mix: every track below except the mics other than the main one (Options: Main mic) and the raw mic tracks
   2. Mic (Windows' default input), mono unless set otherwise
   3. One track per other input turned on in Options (mono or stereo, set for each)
   4. One track per chat app or person (Discord, each Discord person, Teams and the like), mono unless set otherwise
   5. One track per game
   6. One track per other app
 
+  A mic that isn't the main one is titled "<name> (extra)": on its own track, in no Mix, written as it is by Keep.
   Tracks 1 and 2 are always present, silent if unused. A file has at most 32 tracks (what the editor reads); other
   apps past that share one last track, "Other".
 
