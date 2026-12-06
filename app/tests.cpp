@@ -2515,8 +2515,8 @@ static void test_capture_run()
     }
 }
 
-// A one-frame last segment (the same start and end in list.csv) is unlisted and deleted; a run's only segment and a
-// last segment of more than one frame stay.
+// A one-frame last segment (the same start and end in list.csv) is unlisted and deleted; a last segment of more than
+// one frame stays. A run whose only segment is one frame is told apart, for the capture to delete the run.
 static void test_capture_one_frame_tail()
 {
     wchar_t temp[MAX_PATH];
@@ -2539,19 +2539,75 @@ static void test_capture_one_frame_tail()
     put(L"v_00000.mkv", "x");
     put(L"v_00001.mkv", "x");
     put(L"list.csv", "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,2.000000\n");
-    cap_drop_one_frame_tail(dir);
+    T(!cap_drop_one_frame_tail(dir));
     T(!strcmp(list(), "v_00000.mkv,0.000000,2.000000\n") && there(L"v_00000.mkv") && !there(L"v_00001.mkv"));
     put(L"v_00001.mkv", "x");
     put(L"list.csv", "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,2.033000\n");
-    cap_drop_one_frame_tail(dir);
+    T(!cap_drop_one_frame_tail(dir));
     T(strstr(list(), "v_00001.mkv") && there(L"v_00001.mkv"));
     put(L"list.csv", "v_00000.mkv,0.000000,0.000000\n");
-    cap_drop_one_frame_tail(dir);
-    T(strstr(list(), "v_00000.mkv") && there(L"v_00000.mkv") && !there(L"list.csv.tmp"));
-    DeleteFileW(path_join(dir, L"v_00000.mkv").s);
-    DeleteFileW(path_join(dir, L"v_00001.mkv").s);
-    DeleteFileW(path_join(dir, L"list.csv").s);
-    T(RemoveDirectoryW(dir.s));
+    T(cap_drop_one_frame_tail(dir) && !there(L"list.csv.tmp"));
+    put(L"anchor.txt", "1");
+    cap_remove_run(dir);
+    T(GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES);
+}
+
+// A capture stopped before its first frame writes nothing, and its run folder goes: the picture here starts 1 s in,
+// and the stop is asked for at once.
+static void test_capture_stop_first()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path run_dir = {};
+    swprintf(run_dir.s, MAX_PATH, L"%srekodr-test-stopfirst-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, run_dir.s, 0);
+    RecSettings rs = {};
+    rs.test_source = true;
+    rs.fps = 30;
+    rs.bitrate_mbps = 4;
+    rs.peak_factor = 2;
+    str_set(rs.codec.s, "h264");
+    str_set(rs.preset.s, "p1");
+    str_set(rs.rate_control.s, "vbr");
+    static CapSpec spec;
+    capture_spec(&spec, VENDOR_CPU, rs, false);
+    snprintf(spec.graph, sizeof spec.graph, "testsrc2=size=320x240:rate=30,realtime,trim=start=1,format=yuv420p");
+    Capture *c = capture_start(spec, run_dir);
+    T(c != 0);
+    if (!c) return;
+    capture_stop(c, 0, true, 5000);
+    u64 t0 = GetTickCount64();
+    while (GetFileAttributesW(run_dir.s) != INVALID_FILE_ATTRIBUTES && GetTickCount64() - t0 < 5000) Sleep(20);
+    T(capture_code(c) == 0 && c->frames == 0);
+    T(GetFileAttributesW(run_dir.s) == INVALID_FILE_ATTRIBUTES);
+    capture_release(c);
+    if (GetFileAttributesW(run_dir.s) != INVALID_FILE_ATTRIBUTES) remove_tree(run_dir);
+}
+
+// The window main asks for is recorded, or nothing is: one that closed records nothing, and one that couldn't be
+// recorded stands in as its monitor only while it's in front (these windows never are: they're never shown).
+static void test_rec_window_plan()
+{
+    T(rec_window_plan(0, 0) == WIN_RECORD);
+    HWND w = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+    T(w != 0);
+    u64 h = (u64)(intptr_t)w;
+    T(rec_window_plan(h, 0) == WIN_RECORD);
+    T(rec_window_plan(h, h) == WIN_NONE); // couldn't be recorded, and not in front
+    DestroyWindow(w);
+    T(rec_window_plan(h, 0) == WIN_NONE); // closed: never the monitor in its place
+    T(rec_window_plan(h, h) == WIN_NONE);
+}
+
+// A push to the recorder sends a pause before new settings, and new settings before an unpause
+static void test_sup_lines()
+{
+    const char *out[3];
+    T(sup_lines("set", "pause 1", "hold 0", true, out) == 3 && !strcmp(out[0], "pause 1") && !strcmp(out[1], "set") &&
+      !strcmp(out[2], "hold 0"));
+    T(sup_lines("set", "pause 0", 0, false, out) == 2 && !strcmp(out[0], "set") && !strcmp(out[1], "pause 0"));
+    T(sup_lines(0, "pause 1", 0, true, out) == 1 && !strcmp(out[0], "pause 1"));
+    T(sup_lines("set", 0, 0, true, out) == 1 && !strcmp(out[0], "set"));
 }
 
 // The encoder's options: each vendor's names for the rate control, and the player's own, written as for the command
@@ -10654,6 +10710,9 @@ int main()
     test_capture_opts();
     test_capture_run();
     test_capture_one_frame_tail();
+    test_capture_stop_first();
+    test_rec_window_plan();
+    test_sup_lines();
     test_quality();
     test_pieces();
     test_edit_volumes();
