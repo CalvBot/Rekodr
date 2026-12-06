@@ -2668,6 +2668,37 @@ static void test_play_gap()
     g_app.timeline.idx = before;
 }
 
+// Zooming a view that follows now: in around the mouse, the time under it stays put and the view stops following;
+// out around the now edge, it keeps following.
+static void test_tl_zoom_live()
+{
+    static BufferIdx b;
+    b = {};
+    i64 now = 100000 * TL_SEC;
+    b.oldest_us = now - 3600 * TL_SEC, b.newest_us = now;
+    Timeline &tl = g_app.timeline;
+    BufferIdx *before = tl.idx;
+    bool follow = tl.follow;
+    i64 end = tl.view_end_us, span = tl.view_span_us;
+    tl.idx = &b;
+    tl.follow = true;
+    tl.view_span_us = 600 * TL_SEC;
+    tl_clamp_view(now);
+    i64 mouse = tl.view_end_us - 300 * TL_SEC;
+    f64 frac = (f64)(mouse - (tl.view_end_us - tl.view_span_us)) / (f64)tl.view_span_us;
+    tl_zoom(0.5, mouse, now);
+    T(!tl.follow && tl.view_span_us == 300 * TL_SEC);
+    i64 at = tl.view_end_us - tl.view_span_us + (i64)(frac * (f64)tl.view_span_us);
+    T(_abs64(at - mouse) < TL_SEC);
+    tl.follow = true;
+    tl_clamp_view(now);
+    tl_zoom(2, now, now);
+    T(tl.follow && tl.view_span_us == 600 * TL_SEC && tl.view_end_us == now + tl.view_span_us / 30);
+    tl.idx = before;
+    tl.follow = follow;
+    tl.view_end_us = end, tl.view_span_us = span;
+}
+
 // The GPU encoder falls back to the CPU after three failed runs in a row whose capture worked. A locked screen,
 // a capture that never got the screen or a run past a minute doesn't count, and a run that lasted clears the count.
 static void test_gpu_fallback()
@@ -10735,6 +10766,7 @@ int main()
     test_log_queue();
     test_capture_failure_lines();
     test_play_gap();
+    test_tl_zoom_live();
     test_gpu_fallback();
     test_keep_off();
     test_toast_clip();
