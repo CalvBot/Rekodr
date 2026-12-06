@@ -9,8 +9,10 @@
 // On-disk format, as recorder.cpp's video (the pruner and buffer_read_cam read it the same way):
 //   <buffer>\cam\<run>\v_00000.mkv ...   list.csv, anchor.txt (now_us() as frame 0 leaves the graph), size.txt
 //
-// The worker owns the capture, on a thread of its own per opening. The main thread hands it what's wanted every
-// frame (webcam_tick) and reads back what it's doing, both through g_cam under its lock.
+// The camera is recorded by the recorder role (`rekodr.exe record`, record.cpp), so it goes on when main ends: its
+// worker owns the capture, on a thread of its own per opening. Main and the worker share g_cam, a named mapping of
+// the home under a named mutex: main writes what's wanted every frame (webcam_tick) and reads back what the worker
+// is doing and the Options picture.
 
 enum { CAM_PW = 256, CAM_PH = 144, CAM_FPS = 30, CAM_MAX_DEVICES = 16, CAM_NAME = 128 };
 
@@ -22,12 +24,10 @@ struct CamWant {
 };
 
 struct CamShared {
-    SRWLOCK lock;
     CamWant want;
     volatile LONG64 preview_tick; // GetTickCount64 when Options last drew the picture
     volatile LONG   list_now;     // Options wants the camera list read again
-    HANDLE wake, stop, thread;
-    // The worker's, read by the main thread
+    // The worker's, read by main
     char devices[CAM_MAX_DEVICES][CAM_NAME];
     i32  device_count;
     bool devices_known;
@@ -38,7 +38,39 @@ struct CamShared {
     u32  pic[CAM_PW * CAM_PH];
     u64  pic_seq;         // counts pictures; 0 = none since the camera opened
 };
-static CamShared g_cam;
+static CamShared *g_cam;
+static struct {
+    HANDLE map, mutex;
+    HANDLE wake;         // auto-reset, named: main wakes the worker
+    HANDLE stop, thread; // the worker's, in the recorder
+} g_camh;
+
+static void cam_lock() { WaitForSingleObject(g_camh.mutex, INFINITE); }
+static void cam_unlock() { ReleaseMutex(g_camh.mutex); }
+
+// Maps g_cam: the home's (`shared`), or one of this process's own (the tests).
+static bool cam_attach(bool shared)
+{
+    if (g_cam) return true;
+    wchar_t map[64] = L"", mutex[64] = L"", wake[64] = L"";
+    if (shared) {
+        wchar_t home[16] = L"";
+        if (u32 h = test_home_hash()) swprintf(home, COUNT(home), L".%08x", h);
+        swprintf(map, COUNT(map), L"Local\\rekodr.cam%s", home);
+        swprintf(mutex, COUNT(mutex), L"Local\\rekodr.cam.lock%s", home);
+        swprintf(wake, COUNT(wake), L"Local\\rekodr.cam.wake%s", home);
+    }
+    g_camh.map = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(CamShared), shared ? map : 0);
+    g_camh.mutex = CreateMutexW(0, FALSE, shared ? mutex : 0);
+    g_camh.wake = CreateEventW(0, FALSE, FALSE, shared ? wake : 0);
+    void *view = g_camh.map ? MapViewOfFile(g_camh.map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(CamShared)) : 0;
+    if (!view || !g_camh.mutex || !g_camh.wake) {
+        log_line("webcam: couldn't share its state (%lu)", GetLastError());
+        return false;
+    }
+    g_cam = (CamShared *)view; // a new mapping is all zeros
+    return true;
+}
 
 // The H.264 encoder and its settings for the camera: small, steady quality, a keyframe every segment.
 static const char *cam_encoder(i32 vendor, char *opts, i32 cap)
@@ -222,12 +254,12 @@ static bool cam_drain_graph(CamRun *r, CamCapture *c)
     for (;;) {
         int e = av_buffersink_get_frame(c->pic, c->frame);
         if (e < 0) break;
-        AcquireSRWLockExclusive(&g_cam.lock);
+        cam_lock();
         for (i32 y = 0; y < CAM_PH && y < c->frame->height; y++)
-            memcpy(g_cam.pic + y * CAM_PW, c->frame->data[0] + (i64)y * c->frame->linesize[0], CAM_PW * 4);
-        g_cam.pic_seq++;
-        g_cam.error[0] = 0;
-        ReleaseSRWLockExclusive(&g_cam.lock);
+            memcpy(g_cam->pic + y * CAM_PW, c->frame->data[0] + (i64)y * c->frame->linesize[0], CAM_PW * 4);
+        g_cam->pic_seq++;
+        g_cam->error[0] = 0;
+        cam_unlock();
         av_frame_unref(c->frame);
     }
     while (c->rec) {
@@ -357,11 +389,11 @@ static void cam_list()
         }
     }
     avdevice_free_list_devices(&l);
-    AcquireSRWLockExclusive(&g_cam.lock);
-    memcpy(g_cam.devices, found, sizeof found);
-    g_cam.device_count = n;
-    g_cam.devices_known = true;
-    ReleaseSRWLockExclusive(&g_cam.lock);
+    cam_lock();
+    memcpy(g_cam->devices, found, sizeof found);
+    g_cam->device_count = n;
+    g_cam->devices_known = true;
+    cam_unlock();
     log_line("webcam: %d camera%s found", n, n == 1 ? "" : "s");
 }
 
@@ -411,17 +443,17 @@ static DWORD WINAPI cam_thread(void *)
     u64 retry_at = 0;
     for (;;) {
         CamWant w;
-        AcquireSRWLockShared(&g_cam.lock);
-        w = g_cam.want;
-        bool known = g_cam.devices_known;
-        ReleaseSRWLockShared(&g_cam.lock);
+        cam_lock();
+        w = g_cam->want;
+        bool known = g_cam->devices_known;
+        cam_unlock();
         u64 now = GetTickCount64();
-        bool preview = now - (u64)g_cam.preview_tick < 1500;
-        if (InterlockedExchange(&g_cam.list_now, 0) || ((w.record || preview) && !w.device[0] && !known)) cam_list();
+        bool preview = now - (u64)g_cam->preview_tick < 1500;
+        if (InterlockedExchange(&g_cam->list_now, 0) || ((w.record || preview) && !w.device[0] && !known)) cam_list();
         char dev[CAM_NAME];
-        AcquireSRWLockShared(&g_cam.lock);
-        str_set(dev, w.device[0] ? w.device : g_cam.device_count ? g_cam.devices[0] : "");
-        ReleaseSRWLockShared(&g_cam.lock);
+        cam_lock();
+        str_set(dev, w.device[0] ? w.device : g_cam->device_count ? g_cam->devices[0] : "");
+        cam_unlock();
         bool want_open = dev[0] && (w.record || preview);
         bool want_record = want_open && w.record && w.buffer_dir.s[0];
 
@@ -435,9 +467,10 @@ static DWORD WINAPI cam_thread(void *)
                 running = false;
                 if (exited) {
                     log_line("webcam: stopped: %s", last[0] ? last : "(nothing said)");
-                    AcquireSRWLockExclusive(&g_cam.lock);
-                    snprintf(g_cam.error, sizeof g_cam.error, "The camera stopped: %s", last[0] ? last : "it may be in use");
-                    ReleaseSRWLockExclusive(&g_cam.lock);
+                    cam_lock();
+                    snprintf(g_cam->error, sizeof g_cam->error, "The camera stopped: %s",
+                             last[0] ? last : "it may be in use");
+                    cam_unlock();
                     retry_at = now + 10000;
                 } else {
                     log_line("webcam: closed");
@@ -456,44 +489,56 @@ static DWORD WINAPI cam_thread(void *)
                 retry_at = now + 10000;
             }
         }
-        AcquireSRWLockExclusive(&g_cam.lock);
-        g_cam.open = running;
-        g_cam.recording = running && running_record;
-        wcscpy_s(g_cam.run, running && running_record ? run : L"");
-        if (!running) g_cam.pic_seq = 0;
-        if (w.record && known && !dev[0]) str_set(g_cam.error, "No camera found");
-        else if (!want_open && !w.record) g_cam.error[0] = 0;
-        ReleaseSRWLockExclusive(&g_cam.lock);
+        cam_lock();
+        g_cam->open = running;
+        g_cam->recording = running && running_record;
+        wcscpy_s(g_cam->run, running && running_record ? run : L"");
+        if (!running) g_cam->pic_seq = 0;
+        if (w.record && known && !dev[0]) str_set(g_cam->error, "No camera found");
+        else if (!want_open && !w.record) g_cam->error[0] = 0;
+        cam_unlock();
 
-        HANDLE waits[2] = {g_cam.stop, g_cam.wake};
+        HANDLE waits[2] = {g_camh.stop, g_camh.wake};
         if (WaitForMultipleObjects(2, waits, FALSE, 250) == WAIT_OBJECT_0) break;
     }
     if (running) cam_close(&r);
     return 0;
 }
 
+// The recorder role starts the worker with its capture, and stops it when it quits.
+static void cam_worker_start()
+{
+    if (!cam_attach(true) || g_camh.thread) return;
+    g_camh.stop = CreateEventW(0, TRUE, FALSE, 0);
+    g_camh.thread = thread_start(cam_thread, 0);
+}
+
+static void cam_worker_stop()
+{
+    if (!g_camh.thread) return;
+    SetEvent(g_camh.stop);
+    WaitForSingleObject(g_camh.thread, 12000);
+    CloseHandle(g_camh.thread);
+    g_camh.thread = 0;
+    cam_lock();
+    g_cam->open = g_cam->recording = false;
+    g_cam->run[0] = 0;
+    g_cam->pic_seq = 0;
+    cam_unlock();
+}
+
 // ---------------------------------------------------------------------------------------------------------------
-// The main thread's side
+// Main's side
 
 static struct {
     ID3D11ShaderResourceView *srv; // the Options picture
     u64 seq;
 } g_cam_ui;
 
-static void webcam_start()
-{
-    g_cam.wake = CreateEventW(0, FALSE, FALSE, 0);
-    g_cam.stop = CreateEventW(0, TRUE, FALSE, 0);
-    g_cam.thread = thread_start(cam_thread, 0);
-}
+static void webcam_start() { cam_attach(true); }
 
 static void webcam_stop()
 {
-    if (!g_cam.thread) return;
-    SetEvent(g_cam.stop);
-    WaitForSingleObject(g_cam.thread, 10000);
-    CloseHandle(g_cam.thread);
-    g_cam.thread = 0;
     if (g_cam_ui.srv) g_cam_ui.srv->Release();
     g_cam_ui = {};
 }
@@ -501,7 +546,7 @@ static void webcam_stop()
 // What the worker should be doing, from the settings and the recording switch; it's woken when that changes.
 static void webcam_tick()
 {
-    if (!g_cam.thread) return;
+    if (!g_cam) return;
     const Config &c = g_app.config;
     const Recorder &rec = g_app.recorder;
     CamWant w = {};
@@ -516,69 +561,78 @@ static void webcam_tick()
     str_set(w.device, c.cam_device.s);
     w.buffer_dir = c.buffer_dir;
     bool changed;
-    AcquireSRWLockExclusive(&g_cam.lock);
-    changed = memcmp(&w, &g_cam.want, sizeof w) != 0;
-    if (changed) g_cam.want = w;
-    ReleaseSRWLockExclusive(&g_cam.lock);
-    if (changed) SetEvent(g_cam.wake);
+    cam_lock();
+    changed = memcmp(&w, &g_cam->want, sizeof w) != 0;
+    if (changed) g_cam->want = w;
+    cam_unlock();
+    if (changed) SetEvent(g_camh.wake);
 }
 
 // The cameras found; false until they've been looked for.
 static bool webcam_devices(char (*out)[128], i32 cap, i32 *n)
 {
-    AcquireSRWLockShared(&g_cam.lock);
-    *n = g_cam.device_count < cap ? g_cam.device_count : cap;
-    memcpy(out, g_cam.devices, (size_t)*n * CAM_NAME);
-    bool known = g_cam.devices_known;
-    ReleaseSRWLockShared(&g_cam.lock);
+    *n = 0;
+    if (!g_cam) return false;
+    cam_lock();
+    *n = g_cam->device_count < cap ? g_cam->device_count : cap;
+    memcpy(out, g_cam->devices, (size_t)*n * CAM_NAME);
+    bool known = g_cam->devices_known;
+    cam_unlock();
     return known;
 }
 
 static void webcam_list_again()
 {
-    InterlockedExchange(&g_cam.list_now, 1);
-    SetEvent(g_cam.wake);
+    if (!g_cam) return;
+    InterlockedExchange(&g_cam->list_now, 1);
+    SetEvent(g_camh.wake);
 }
 
 static bool webcam_recording()
 {
-    AcquireSRWLockShared(&g_cam.lock);
-    bool r = g_cam.recording;
-    ReleaseSRWLockShared(&g_cam.lock);
+    if (!g_cam) return false;
+    cam_lock();
+    bool r = g_cam->recording;
+    cam_unlock();
     return r;
 }
 
 static void webcam_error(char *out, i32 cap)
 {
-    AcquireSRWLockShared(&g_cam.lock);
-    snprintf(out, cap, "%s", g_cam.error);
-    ReleaseSRWLockShared(&g_cam.lock);
+    out[0] = 0;
+    if (!g_cam) return;
+    cam_lock();
+    snprintf(out, cap, "%s", g_cam->error);
+    cam_unlock();
 }
 
+// The run being written; the pruner, in the recorder, leaves it alone.
 static void webcam_run(wchar_t *out, i32 cap)
 {
-    AcquireSRWLockShared(&g_cam.lock);
-    swprintf(out, cap, L"%s", g_cam.run);
-    ReleaseSRWLockShared(&g_cam.lock);
+    out[0] = 0;
+    if (!g_cam) return;
+    cam_lock();
+    swprintf(out, cap, L"%s", g_cam->run);
+    cam_unlock();
 }
 
 // The live picture for Options, CAM_PW x CAM_PH; 0 until the camera sends one. Calling it is what keeps the camera
 // open for the picture, so Options calls it only while the row is on screen.
 static ID3D11ShaderResourceView *webcam_picture()
 {
-    if (!g_cam.thread) return 0;
+    if (!g_cam) return 0;
     u64 now = GetTickCount64();
-    if (now - (u64)InterlockedExchange64(&g_cam.preview_tick, (LONG64)now) > 1500) SetEvent(g_cam.wake); // just shown
+    if (now - (u64)InterlockedExchange64(&g_cam->preview_tick, (LONG64)now) > 1500) SetEvent(g_camh.wake); // just shown
     ui_wake(100);
     static u32 px[CAM_PW * CAM_PH];
     bool fresh = false;
-    AcquireSRWLockShared(&g_cam.lock);
-    u64 seq = g_cam.pic_seq;
+    cam_lock();
+    u64 seq = g_cam->pic_seq;
     if (seq && seq != g_cam_ui.seq) {
-        memcpy(px, g_cam.pic, sizeof px);
+        memcpy(px, g_cam->pic, sizeof px);
         fresh = true;
     }
-    ReleaseSRWLockShared(&g_cam.lock);
+    cam_unlock();
     if (!seq && g_cam_ui.srv) {
         g_cam_ui.srv->Release();
         g_cam_ui.srv = 0;

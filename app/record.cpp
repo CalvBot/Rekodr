@@ -1,8 +1,8 @@
 // The recorder role and main's side of it.
 //
 // One rekodr.exe runs in roles. Main (`rekodr.exe`: the window, tray, hotkeys and library) starts the recorder,
-// `rekodr.exe record`, which runs recorder.cpp's workers (the capture, the encoder detection and the pruner) in a
-// process of its own:
+// `rekodr.exe record`, which runs recorder.cpp's workers (the capture, the encoder detection and the pruner) and
+// the webcam's (webcam.cpp) in a process of its own:
 // - It is outside main's job object and holds its own mutex, so it goes on recording when main crashes or is
 //   ended. At start main reattaches to a recorder that is already running, or ends one of another build and starts
 //   its own.
@@ -242,6 +242,7 @@ static void rr_start_workers()
     if (g_rr.test_source) log_line("recording a test picture (--test-source)");
     if (capture_allowed(g_app.config) || g_rr.test_source) g_rec.recorder_thread = thread_start(recorder_thread, 0);
     else log_line("test copy: nothing is recorded (test_audio = true records)");
+    if (capture_allowed(g_app.config) && !g_rr.test_source) cam_worker_start(); // a test picture: no camera
     g_rec.prune_thread = thread_start(prune_thread, 0);
 }
 
@@ -531,6 +532,7 @@ static int record_main(const char *args)
     if (g_rec.recorder_thread && WaitForSingleObject(g_rec.recorder_thread, 10000) != WAIT_OBJECT_0)
         log_line("the recorder thread didn't stop in time");
     if (g_rec.prune_thread) WaitForSingleObject(g_rec.prune_thread, 5000);
+    cam_worker_stop();
     save_stop();
     WaitForSingleObject(pipe, 2000);
     WaitForSingleObject(beat, 2000);

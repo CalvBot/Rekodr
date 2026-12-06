@@ -249,10 +249,11 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 ## Architecture
 
 **Roles of one exe, plus ffmpeg.** `rekodr.exe` is main: the window, tray, hotkeys and library. It starts
-`rekodr.exe record`, the recorder, which runs the screen capture, the encoder detection and the buffer's pruning in
-a process of its own (appecord.cpp). The recorder keeps recording when main crashes, and main reattaches to it
-when it starts again; main restarts a recorder that dies or stops responding, and notes the stretch without video
-in the buffer's gaps.tsv. They talk over a named pipe; footage stays in the buffer's files, which both read.
+`rekodr.exe record`, the recorder, which runs the screen capture, the webcam, the encoder detection and the buffer's
+pruning in a process of its own (`app/record.cpp`). The recorder keeps recording when main crashes, and main
+reattaches to it when it starts again; main restarts a recorder that dies or stops responding, and notes the
+stretch without video in the buffer's gaps.tsv. They talk over a named pipe and share the webcam's state and
+picture in a named mapping; footage stays in the buffer's files, which both read.
 Saves run FFmpeg's libraries inside main (`media.cpp`): one runner that demuxes, decodes, filters, encodes and
 muxes, with the video copy and the sound mix on threads of their own, so a save takes about as long as its video
 copy. The recorder captures the screen and encodes the sound with the same libraries; each role ties its children

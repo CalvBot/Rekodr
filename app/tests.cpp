@@ -1499,11 +1499,12 @@ static void test_webcam()
     const char *src = "testsrc2=size=640x480:rate=30,realtime";
     static CamRun r;
     wchar_t run[64];
-    u64 seq0 = g_cam.pic_seq;
+    T(cam_attach(false));
+    u64 seq0 = g_cam->pic_seq;
     T(cam_open(&r, "lavfi", src, false, VENDOR_CPU, buffer, run) && !run[0]);
-    for (i32 i = 0; i < 100 && g_cam.pic_seq < seq0 + 3; i++) Sleep(20);
-    T(g_cam.pic_seq >= seq0 + 3 && !r.ended);
-    T(g_cam.pic[CAM_PW * CAM_PH / 2] != 0); // a picture, not black
+    for (i32 i = 0; i < 100 && g_cam->pic_seq < seq0 + 3; i++) Sleep(20);
+    T(g_cam->pic_seq >= seq0 + 3 && !r.ended);
+    T(g_cam->pic[CAM_PW * CAM_PH / 2] != 0); // a picture, not black
     cam_close(&r);
     T(GetFileAttributesW(path_join(buffer, L"cam").s) == INVALID_FILE_ATTRIBUTES);
 
