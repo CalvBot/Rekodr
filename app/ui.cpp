@@ -17,6 +17,42 @@ struct Gpu {
 
 static Gpu g_gpu;
 
+// A texture or view the UI may have drawn: released after the frame is presented. ImGui keeps only the view's pointer
+// and binds it when the frame renders, so a view released between AddImage and Present (a player closed by a click
+// drawn after its picture) would be bound freed, and the driver would read freed memory.
+static struct {
+    SRWLOCK    lock;
+    IUnknown **items;
+    i32        count, cap;
+} g_gpu_drop;
+
+static void gpu_release(IUnknown *o)
+{
+    if (!o) return;
+    AcquireSRWLockExclusive(&g_gpu_drop.lock);
+    if (g_gpu_drop.count == g_gpu_drop.cap) {
+        i32 cap = g_gpu_drop.cap ? g_gpu_drop.cap * 2 : 64;
+        IUnknown **items = (IUnknown **)realloc(g_gpu_drop.items, sizeof(IUnknown *) * cap);
+        if (!items) {
+            ReleaseSRWLockExclusive(&g_gpu_drop.lock);
+            o->Release(); // no memory to wait with
+            return;
+        }
+        g_gpu_drop.items = items, g_gpu_drop.cap = cap;
+    }
+    g_gpu_drop.items[g_gpu_drop.count++] = o;
+    ReleaseSRWLockExclusive(&g_gpu_drop.lock);
+}
+
+// After Present: what gpu_release was given is no longer named by a frame.
+static void gpu_release_done()
+{
+    AcquireSRWLockExclusive(&g_gpu_drop.lock);
+    for (i32 i = 0; i < g_gpu_drop.count; i++) g_gpu_drop.items[i]->Release();
+    g_gpu_drop.count = 0;
+    ReleaseSRWLockExclusive(&g_gpu_drop.lock);
+}
+
 // Colours. One dark theme, flat: a near-black ground (the top bar is the same colour), raised surfaces for cards and
 // fields, white for what is selected (a chip, the primary button), and the player's accent (teal unless Options
 // picks another colour) only for the selected clip, the current screen's tab line, progress, slider fills, switches
@@ -2574,6 +2610,7 @@ rendered:
     {
         FRAME_PART("present");
         g_gpu.swapchain->Present(1, 0);
+        gpu_release_done();
     }
     g.DebugLogBuf.clear(); // already in our log (imgui_debug_print); don't let it grow
     g.DebugLogIndex.clear();

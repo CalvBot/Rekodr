@@ -161,8 +161,8 @@ static void player_close(Player *p)
     player_clear_tracks(p);
     if (p->engine_ex) p->engine_ex->Release();
     engine_free(&p->engine);
-    if (p->srv) p->srv->Release();
-    if (p->tex) p->tex->Release();
+    gpu_release(p->srv);
+    gpu_release(p->tex);
     if (p->set_animating) g_app.ui.animating = false;
     u8 id = p->id;
     u32 gen = p->gen;

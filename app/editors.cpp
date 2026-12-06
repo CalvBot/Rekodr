@@ -200,7 +200,7 @@ static bool editor_kind_exe(i32 kind, Path *out)
 static void open_with_find()
 {
     for (i32 i = 0; i < g_open_with_count; i++)
-        if (g_open_with[i].icon) g_open_with[i].icon->Release();
+        gpu_release(g_open_with[i].icon);
     g_open_with_count = 0;
     g_open_with_found = true;
     OpenWith r = {};
