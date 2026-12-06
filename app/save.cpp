@@ -266,40 +266,65 @@ static void graph_add(SaveWork *w, const char *fmt, ...)
 
 static void us_secs(i64 us, char (&out)[32]) { snprintf(out, sizeof out, "%.6f", (f64)us / 1e6); }
 
+// The segments a save from `from` to `to` takes: [*first, the return value), from the first one that ends after
+// `from` up to the last one that starts before `to`. The Timeline's Play maps its pieces with the same pick.
+static i32 segs_pick(const BufferIdx &b, i64 from, i64 to, i32 *first)
+{
+    i32 i = 0;
+    while (i < b.seg_count && b.segs[i].end_us <= from) i++;
+    *first = i;
+    while (i < b.seg_count && b.segs[i].start_us < to) i++;
+    return i;
+}
+
+struct SegsTidy {
+    i32 cut, dropped; // earlier segments cut short, and left out, where runs overlap
+    i64 cut_us;       // the footage that took
+};
+
 // Concat plays the segments end to end, and the audio graph lays each piece at its own time, so no segment may
 // start before the one ahead of it ends. A run the recorder starts before the last one has stopped overlaps it by
 // a moment: the earlier run gives way, cut where the later one starts, and its segments past that point are left
 // out. A segment with no length is left out too. Keeps the segments in [first, end) in place; returns the new end.
-static i32 tidy_segs(SaveWork *w, i32 first, i32 end)
+static i32 segs_tidy(VideoSeg *segs, i32 first, i32 end, SegsTidy *t)
 {
-    BufferIdx &b = w->buf;
-    i32 n = first, dropped = 0, cut = 0;
-    i64 cut_us = 0;
+    i32 n = first;
     for (i32 i = first; i < end; i++) {
-        VideoSeg s = b.segs[i];
-        if (s.end_us <= s.start_us) {
-            log_line("save %u: segment %s\\%s has no length; left out", w->req.id, b.runs[s.run].name, s.name);
-            continue;
-        }
-        while (n > first && b.segs[n - 1].end_us > s.start_us + 50000) {
-            VideoSeg &p = b.segs[n - 1];
+        VideoSeg s = segs[i];
+        if (s.end_us <= s.start_us) continue;
+        while (n > first && segs[n - 1].end_us > s.start_us + 50000) {
+            VideoSeg &p = segs[n - 1];
             if (p.start_us >= s.start_us - 50000) {
-                cut_us += p.end_us - p.start_us;
-                dropped++;
+                t->cut_us += p.end_us - p.start_us;
+                t->dropped++;
                 n--;
                 continue;
             }
-            cut_us += p.end_us - s.start_us;
+            t->cut_us += p.end_us - s.start_us;
             p.outpoint -= (f64)(p.end_us - s.start_us) / 1e6;
             p.end_us = s.start_us;
-            cut++;
+            t->cut++;
             break;
         }
-        b.segs[n++] = s;
+        segs[n++] = s;
     }
-    if (dropped || cut)
+    return n;
+}
+
+// segs_tidy on a save's segments, logging what it left out.
+static i32 tidy_segs(SaveWork *w, i32 first, i32 end)
+{
+    BufferIdx &b = w->buf;
+    for (i32 i = first; i < end; i++) {
+        const VideoSeg &s = b.segs[i];
+        if (s.end_us <= s.start_us)
+            log_line("save %u: segment %s\\%s has no length; left out", w->req.id, b.runs[s.run].name, s.name);
+    }
+    SegsTidy t = {};
+    i32 n = segs_tidy(b.segs, first, end, &t);
+    if (t.dropped || t.cut)
         log_line("save %u: runs overlap; %.3f s of the earlier footage left out (%d segments cut, %d left out)",
-                 w->req.id, (f64)cut_us / 1e6, cut, dropped);
+                 w->req.id, (f64)t.cut_us / 1e6, t.cut, t.dropped);
     return n;
 }
 
@@ -887,10 +912,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     }
     u64 t_read = GetTickCount64();
     BufferIdx &b = w->buf;
-    i32 first = 0;
-    while (first < b.seg_count && b.segs[first].end_us <= req.from_us) first++;
-    i32 end = first;
-    while (end < b.seg_count && b.segs[end].start_us < req.to_us) end++;
+    i32 first, end = segs_pick(b, req.from_us, req.to_us, &first);
     end = tidy_segs(w, first, end);
     if (end == first) {
         snprintf(out, out_cap, "nothing recorded in that time; is recording paused?");

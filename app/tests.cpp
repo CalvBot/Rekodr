@@ -2668,6 +2668,42 @@ static void test_play_gap()
     g_app.timeline.idx = before;
 }
 
+// Older footage where runs overlap: a Play piece maps its file as the save makes it. The earlier run is cut where
+// the next starts, segments the next run covers and ones with no length are left out, so the file's times and the
+// wall clock agree both ways and the map is as long as the file. A stretch with more segments than a piece holds
+// ends sooner.
+static void test_piece_map()
+{
+    static BufferIdx b;
+    static VideoSeg segs[160];
+    b = {};
+    memset(segs, 0, sizeof segs);
+    i64 t0 = 5000 * TL_SEC, ms = TL_SEC / 1000;
+    auto seg = [&](i32 i, i64 from, i64 to) { segs[i].start_us = t0 + from, segs[i].end_us = t0 + to; };
+    seg(0, 0, 2000 * ms), seg(1, 2000 * ms, 4000 * ms), seg(2, 4000 * ms, 6000 * ms); // run 1
+    seg(3, 6000 * ms, 6000 * ms);                                                    // no length
+    seg(4, 5000 * ms, 7000 * ms), seg(5, 7000 * ms, 9000 * ms);                      // run 2, a second early
+    seg(6, 9000 * ms, 9000 * ms + 16667);                                            // one frame
+    seg(7, 6980 * ms, 11000 * ms);                                                   // run 3, over run 2's end
+    b.segs = segs, b.seg_count = 8;
+    b.oldest_us = t0, b.newest_us = t0 + 11000 * ms;
+    PlayPiece pc = {};
+    T(tl_piece_map(pc, b, t0 + 1000 * ms, t0 + 11000 * ms));
+    T(pc.seg_count == 5 && pc.segs[2].end_us == t0 + 5000 * ms && pc.segs[4].start_us == t0 + 6980 * ms);
+    i64 total = 0;
+    for (i32 i = 0; i < pc.seg_count; i++) total += pc.segs[i].end_us - pc.segs[i].start_us;
+    T(total == 11020 * ms);
+    T(fabs(tl_piece_pos(pc, t0 + 5500 * ms) - 5.5) < 1e-6 && fabs(tl_piece_pos(pc, t0 + 8000 * ms) - 8.02) < 1e-6);
+    i64 at[] = {1000 * ms, 4500 * ms, 5500 * ms, 8000 * ms, 10900 * ms};
+    for (i64 a : at) T(_abs64(tl_piece_wall(pc, tl_piece_pos(pc, t0 + a)) - (t0 + a)) <= 1);
+    T(tl_piece_pos(pc, t0 + 12000 * ms) < 0 && tl_piece_pos(pc, t0 - 1) < 0);
+    for (i32 i = 0; i < 150; i++) seg(i, i * 500 * ms, (i + 1) * 500 * ms);
+    b.seg_count = 150, b.newest_us = t0 + 75000 * ms;
+    pc = {};
+    T(tl_piece_map(pc, b, t0, t0 + 75000 * ms));
+    T(pc.seg_count == TL_PIECE_SEGS - 1 && pc.to == segs[TL_PIECE_SEGS - 1].start_us);
+}
+
 // A save that Play took the status line from shows while it runs and when it fails, never its "Saved" again
 static void test_tl_job_shown()
 {
@@ -10785,6 +10821,7 @@ int main()
     test_play_gap();
     test_tl_zoom_live();
     test_tl_job_shown();
+    test_piece_map();
     test_gpu_fallback();
     test_keep_off();
     test_toast_clip();

@@ -1095,13 +1095,16 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     f64        cam_drag_x, cam_drag_y, cam_drag_w; // the webcam's place then
 };
 // timeline.cpp: the buffer and a range to save. Times are wall-clock us; 0 = not set.
-// A stretch of the buffer built for the Timeline's Play. Its file is the video segments end to end from file_start, so
-// gaps in recording are skipped.
+// A stretch of the buffer built for the Timeline's Play. Its file is its segments end to end, so gaps in recording
+// are skipped; `segs` holds them as the save tidies them (segs_tidy), so the file's times map to the wall clock even
+// where runs overlap.
+static const i32 TL_PIECE_SEGS = 96;
 struct PlayPiece {
     u32  job;        // its build; 0 once done, or none
     Path path;       // the finished file, deleted when done with
-    i64  file_start; // wall clock of the file's first frame (its first segment's start)
     i64  at, to;     // built from here (where it starts playing) to here
+    i32  seg_count;
+    struct { i64 start_us, end_us; } segs[TL_PIECE_SEGS]; // wall clock
 };
 
 struct TimelineRow {   // one audio row: every stream of one exe (or the mic)
