@@ -126,6 +126,7 @@ static void imgui_debug_print(const char *fmt, ...)
 #include "gamedb.cpp"
 #include "mcpack.cpp"
 #include "storeids.cpp"
+#include "livepic.cpp"
 #include "recorder.cpp"
 #include "audio.cpp"
 #include "pipe.cpp"

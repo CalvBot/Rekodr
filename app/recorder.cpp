@@ -1048,6 +1048,7 @@ static bool cap_run(Capture *c, CapRun *r)
         if (r->frame->hw_frames_ctx && r->enc->hw_frames_ctx && r->frame->hw_frames_ctx->data != r->enc->hw_frames_ctx->data &&
             !cap_own(c, r))
             return false;
+        livepic_put(r->frame); // the Timeline's live picture, while it asks
         i64 slot = base + av_rescale_q_rnd(r->frame->pts - first, tb, rate, AV_ROUND_NEAR_INF);
         if (slot <= last_slot) {
             c->drops++;
