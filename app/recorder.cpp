@@ -629,6 +629,7 @@ struct Capture {
     i32           code;    // 0 = ended when asked, 1 = failed
     volatile LONG in_pull; // waiting on the capture for a frame (a still screen keeps it there)
     volatile i64  segment_tick; // GetTickCount64 when a segment began (a keyframe was written)
+    volatile i64  frame_tick;   // GetTickCount64 when the last frame was encoded
     volatile i64  frames, dups; // frames encoded, and how many of them repeated the one before
     volatile i64  drops;        // frames the capture gave that the frame rate had no room for
     volatile i64  out_us;       // how much video has been written
@@ -792,6 +793,7 @@ static bool cap_encode(Capture *c, CapRun *r, AVFrame *f)
 {
     int e = avcodec_send_frame(r->enc, f);
     if (e < 0) return cap_fail(c, "encoding", e);
+    c->frame_tick = (i64)GetTickCount64();
     return cap_write(c, r);
 }
 
@@ -1372,15 +1374,16 @@ static DWORD WINAPI recorder_thread(void *)
             }
             // Windows Graphics Capture on a screen that isn't changing writes nothing either. That's a still picture,
             // not a stuck capture, when the capture thread is waiting for a frame and the recorded picture hasn't
-            // changed since the last segment (ScreenWatch): wait, and the repeats fill the gap once the picture changes. Mouse and
-            // keyboard use elsewhere (another monitor, another window) doesn't count. Up to a minute, so the encoder
-            // never has a long stretch of repeats to catch up on.
+            // changed since the last segment (ScreenWatch): wait, and the repeats fill the gap once the picture
+            // changes. Encoding those repeats takes a few seconds with no new segment yet, and that counts as still
+            // too. Mouse and keyboard use elsewhere (another monitor, another window) doesn't count. Up to a minute,
+            // so the encoder never has a long stretch of repeats to catch up on.
             if (change_since != since) {
                 change_since = since;
                 first_change = 0;
             }
             if (!first_change && watch.change_tick >= since) first_change = watch.change_tick;
-            bool still = wgc && cap->in_pull &&
+            bool still = wgc && (cap->in_pull || GetTickCount64() - (u64)cap->frame_tick < 3000) &&
                          (!first_change || GetTickCount64() - first_change < 10000);
             u64 quiet = GetTickCount64() - since;
             if (still && quiet > 15000 && quiet <= 60000) {
