@@ -147,7 +147,6 @@ static f32 g_dpi_scale = 1;
 #define ICON_VIDEO    "\xEE\x9C\x94" // E714
 #define ICON_WEBCAM   "\xEE\xA2\xB8" // E8B8
 #define ICON_WARNING  "\xEE\x9E\xBA" // E7BA
-#define ICON_NOW      "\xEE\xA2\x93" // E893 skip to end
 #define ICON_APPS     "\xEE\x9C\x9D" // E71D all apps
 #define ICON_SLIDERS  "\xEE\xA7\xA9" // E9E9 equalizer
 #define ICON_STAR      "\xEE\x9C\xB4" // E734
@@ -1814,7 +1813,7 @@ static void help_window()
             {"[Enter]", "Save the selection as a clip"},
             {"[Delete]", "Delete the selected footage for good (asks first)"},
             {"[+] / [-]", "Zoom in / out"},
-            {"[Home]", "Follow the recording"},
+            {"[Home]", "Live on / off"},
         };
         static const HelpRow sharing[] = {
             {"Share", "A file when the clip fits the max size, at lower quality if it must; else a link"},

@@ -268,7 +268,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->steam_type_check = true;
     str_set(c->art_service.s, ART_SERVICE_HOST);
     c->voice_mono = true;
-    c->timeline_follow = true;
+    c->timeline_live = true;
     wchar_t time_format[80] = L"";
     c->clock_24h = !GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_STIMEFORMAT, time_format, 80) ||
                    wcschr(time_format, L'H') != 0; // "HH:mm:ss" is 24-hour, "h:mm:ss tt" 12-hour
@@ -1002,7 +1002,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "share_link_days")) { i32 d = atoi(value); c->share_link_days = d >= 1 && d <= LINK_DAYS_MAX ? d : 0; }
     else if (!strcmp(key, "embed_style")) { i32 i = embed_style_find(value); c->embed_style = (u8)(i < 0 ? 0 : i); }
     else if (!strcmp(key, "clock_24h")) boolean(&c->clock_24h);
-    else if (!strcmp(key, "timeline_follow")) boolean(&c->timeline_follow);
+    else if (!strcmp(key, "timeline_live")) boolean(&c->timeline_live);
     else if (!strcmp(key, "voice_mono")) boolean(&c->voice_mono);
     else if (!strcmp(key, "cam_on")) boolean(&c->cam_on);
     else if (!strcmp(key, "cam_device")) str_set(c->cam_device.s, value);
@@ -1265,7 +1265,7 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "embed_style = %s\n", embed_style_id(c.embed_style));
     boolean("render_edits", c.render_edits);
     boolean("clock_24h", c.clock_24h);
-    boolean("timeline_follow", c.timeline_follow);
+    boolean("timeline_live", c.timeline_live);
     fprintf(f, "popup_monitor = %d\npopup_corner = %s\n", c.popup_monitor, corner_name(c.popup_corner));
     fprintf(f, "popup_monitor_game = %d\npopup_corner_game = %s\n", c.popup_monitor_game,
             corner_name(c.popup_corner_game));

@@ -2755,6 +2755,42 @@ static void test_piece_map()
     T(pc.seg_count == TL_PIECE_SEGS - 1 && pc.to == segs[TL_PIECE_SEGS - 1].start_us);
 }
 
+// Live: off holds the playhead on the newest footage and the view still; on puts the playhead back to live and the
+// view on now. While live, a view panned back to the now edge follows again; otherwise it stays where it was put.
+static void test_tl_live()
+{
+    static BufferIdx b;
+    static VideoSeg segs[2];
+    b = {};
+    memset(segs, 0, sizeof segs);
+    i64 now = 200000 * TL_SEC;
+    segs[0].start_us = now - 3600 * TL_SEC, segs[0].end_us = now - 2 * TL_SEC;
+    segs[1].start_us = now - 2 * TL_SEC, segs[1].end_us = now;
+    b.segs = segs, b.seg_count = 2;
+    b.oldest_us = segs[0].start_us, b.newest_us = now;
+    Timeline &tl = g_app.timeline;
+    Timeline before = tl;
+    tl.idx = &b;
+    tl.playhead_us = 0;
+    tl.follow = true;
+    tl.view_span_us = 600 * TL_SEC;
+    tl_live_to(false, now);
+    T(tl.playhead_us == segs[1].start_us && !tl.follow);
+    tl.view_end_us = now + 3600 * TL_SEC;
+    tl_clamp_view(now);
+    T(!tl.follow); // not live: reaching now doesn't follow
+    tl_live_to(true, now);
+    T(!tl.playhead_us && tl.follow && tl.view_end_us == now + tl.view_span_us / 30);
+    tl.follow = false;
+    tl.view_end_us -= 60 * TL_SEC;
+    tl_clamp_view(now);
+    T(!tl.follow && !tl.playhead_us); // a pan while live keeps the playhead live
+    tl.view_end_us += 3600 * TL_SEC;
+    tl_clamp_view(now);
+    T(tl.follow);
+    tl = before;
+}
+
 // A save that Play took the status line from shows while it runs and when it fails, never its "Saved" again
 static void test_tl_job_shown()
 {
@@ -3641,7 +3677,7 @@ static void test_settings_round_trip()
     a.buffer_by_size = true;
     a.dev_log = true;
     a.clock_24h = !a.clock_24h; // the other way from Windows' format, so loading it can't pass by default
-    a.timeline_follow = false; // on by default
+    a.timeline_live = false; // on by default
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
     a.timeline_top = 0.4f;
@@ -3806,7 +3842,7 @@ static void test_settings_round_trip()
         T(strstr(spec.graph, "gfxcapture=hwnd=1234:") && strstr(spec.graph, ":width=2560:height=1440:resize_mode=scale_aspect"));
     }
     T(b.clock_24h == a.clock_24h);
-    T(!b.timeline_follow);
+    T(!b.timeline_live);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);
     T(b.timeline_names == 220);
@@ -10872,6 +10908,7 @@ int main()
     test_play_gap();
     test_tl_zoom_live();
     test_tl_job_shown();
+    test_tl_live();
     test_piece_map();
     test_gpu_fallback();
     test_keep_off();
