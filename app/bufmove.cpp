@@ -1,26 +1,27 @@
-// bufmove.cpp: moving the buffer to another folder (the Buffer folder setting).
+// bufmove.cpp: moving the buffer to another folder (the Buffer folder setting, and the first-run setup).
 //
-// Only the buffer's own things move: video, audio, cam, activity.tsv and focus.tsv (BM_ITEMS). On the same drive
-// the recording and the audio writers stop for a moment (the hold), the items are renamed into the new folder and
-// the setting switches. Elsewhere the player is asked first (bm_draw_row in options.cpp): Move copies while
-// recording goes on into the old folder, file by file and checked by size, each folder's list.csv last; then a
-// brief hold copies what changed meanwhile, the setting switches, and only then are the old files with a checked
-// copy deleted. A file is copied under a .part name and renamed when whole, so a copy cut off by closing or a crash
-// is never taken for a finished one. Start empty switches at once and leaves the old folder as it is, to be deleted by the player's click.
+// A new folder always gets the footage, with its progress on the Buffer row (opt_buffer_row in options.cpp). Only
+// the buffer's own things move (BM_ITEMS). On the same drive the recording, the webcam and the audio writers stop
+// for a moment (the hold), the items are renamed into the new folder and the setting switches. Elsewhere, or when
+// a rename fails, the footage is copied while recording goes on into the old folder, file by file and checked by
+// size, each folder's list.csv last; then a brief hold copies what changed meanwhile, the setting switches, and
+// only then are the old files with a checked copy deleted. A file is copied under a .part name and renamed when
+// whole, so a copy cut off by closing or a crash is never taken for a finished one. A drive without room for the
+// footage and 2 GB more keeps the buffer where it is. The timeline reads the folder in the setting, so it shows the
+// footage in the old folder until the switch and in the new one after it.
 //
 // buffer-move.txt in the local folder names the move while it runs. A Rekodr closed mid-copy carries on at the next
 // start; one closed after the switch deletes the old copies then. The old files stay until the switch is saved.
 
-static const wchar_t *const BM_ITEMS[] = {L"video", L"audio", L"cam", L"activity.tsv", L"focus.tsv"};
+static const wchar_t *const BM_ITEMS[] = {L"video",     L"audio",    L"cam",         L"activity.tsv",
+                                          L"focus.tsv", L"gaps.tsv", L"gaps.pending"};
 
 enum BmPhase : LONG {
     BM_IDLE,
-    BM_SIZING, // counting the footage before asking
-    BM_ASK,    // Move / Start empty / Cancel
+    BM_SIZING, // counting the footage, and the new drive's free space
     BM_RENAME, // same drive: hold, rename, switch
     BM_COPY,   // copying while recording goes on, then the hold
     BM_DELETE, // the switch is done: deleting the old files that have a checked copy
-    BM_OLD,    // deleting the old buffer that Start empty left
 };
 
 enum BmResult : LONG { BM_RES_NONE, BM_RES_OK, BM_RES_FULL, BM_RES_FAILED, BM_RES_CANCELLED };
@@ -36,10 +37,12 @@ struct BufMove {
     char          fail[200];   // what went wrong, for the thread's result
     char          note[200];   // shown on the Buffer row until the next pick
     HANDLE        thread;
-    volatile i64  old_bytes;   // the old buffer Start empty left (Config.buffer_old), -1 while counting
     u32           hold;        // the hold's number while this move holds the writers
 };
-static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, -1, 0};
+static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, 0};
+
+static void bytes_text(i64 bytes, char *out, i32 cap); // options.cpp
+static void webcam_tick();                              // webcam.cpp
 
 static Path bm_state_file() { return path_join(g_app.paths.local_dir, L"buffer-move.txt"); }
 
@@ -163,7 +166,8 @@ static void bm_prune_root(const Path &root)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The hold: the capture and the audio writers stop and stay stopped, with every file closed (recorder.cpp, audio.cpp)
+// The hold: the capture, the webcam and the audio writers stop and stay stopped, with every file closed
+// (recorder.cpp, webcam.cpp, audio.cpp)
 
 static u32 g_bm_hold_number;
 
@@ -268,18 +272,6 @@ static bool bm_uncopy_one(const wchar_t *rel, i64, void *ctx)
     return true;
 }
 
-static bool bm_sum_one(const wchar_t *, i64 size, void *ctx)
-{
-    InterlockedAdd64((volatile i64 *)ctx, size);
-    return true;
-}
-
-static bool bm_remove_one(const wchar_t *rel, i64, void *ctx)
-{
-    DeleteFileW(bm_in(*(Path *)ctx, rel).s);
-    return true;
-}
-
 static void bm_fail(BufMove *m, BmResult r, const char *fmt, ...)
 {
     va_list args;
@@ -317,7 +309,7 @@ static DWORD WINAPI bm_sizing_thread(void *arg)
 }
 
 // Same drive: the items renamed into the new folder in the hold. One that can't move (a file still open, or the new
-// folder already has one of that name) puts back what moved, and the player is asked as for another drive.
+// folder already has one of that name) puts back what moved, and the footage is copied as for another drive.
 static DWORD WINAPI bm_rename_thread(void *arg)
 {
     BufMove *m = (BufMove *)arg;
@@ -396,29 +388,18 @@ static DWORD WINAPI bm_delete_thread(void *arg)
     return 0;
 }
 
-static DWORD WINAPI bm_old_size_thread(void *arg)
-{
-    Path *dir = (Path *)arg;
-    volatile i64 sum = 0;
-    bm_walk(*dir, bm_sum_one, (void *)&sum);
-    InterlockedExchange64(&g_bm.old_bytes, sum);
-    delete dir;
-    return 0;
-}
-
-static DWORD WINAPI bm_old_delete_thread(void *arg)
-{
-    BufMove *m = (BufMove *)arg;
-    bm_walk(m->from, bm_remove_one, &m->from);
-    bm_prune_root(m->from);
-    InterlockedExchange(&m->result, BM_RES_OK);
-    return 0;
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The main thread's side
 
-static bool bm_busy() { return g_bm.phase != BM_IDLE && g_bm.phase != BM_ASK; }
+static bool bm_busy() { return g_bm.phase != BM_IDLE; }
+
+// What follows the count: a rename on the same drive, else a copy when the new drive has room for the footage and
+// 2 GB more (or its free space isn't known), else nothing (BM_IDLE): the buffer stays where it is.
+static BmPhase bm_after_sizing(bool same_drive, i64 free, i64 total)
+{
+    if (same_drive) return BM_RENAME;
+    return free < 0 || free >= total + ((i64)2 << 30) ? BM_COPY : BM_IDLE;
+}
 
 static void bm_run(BmPhase phase, LPTHREAD_START_ROUTINE fn)
 {
@@ -438,20 +419,14 @@ static void bm_switch(const Path &to)
     config_save(c, g_app.paths);
     recorder_settings_changed();
     audio_config_changed();
+    webcam_tick(); // the webcam has the new folder before the hold ends
     bm_hold_end();
     char to8[MAX_PATH * 3];
     wide_to_utf8(to.s, to8, sizeof to8);
     log_line("buffer: moved to %s", to8);
 }
 
-static void bm_count_old()
-{
-    if (!g_app.config.buffer_old.s[0]) return;
-    g_bm.old_bytes = -1;
-    CloseHandle(thread_start(bm_old_size_thread, new Path(g_app.config.buffer_old)));
-}
-
-// The player picked (or typed) a new Buffer folder.
+// A new Buffer folder: picked or typed in Options, or the first-run setup's.
 static void bm_pick(const Path &to)
 {
     Config &c = g_app.config;
@@ -462,7 +437,6 @@ static void bm_pick(const Path &to)
         g_bm.phase = BM_IDLE;
         c.buffer_dir = to;
         c.buffer_want = {};
-        if (!_wcsicmp(to.s, c.buffer_old.s)) c.buffer_old = {};
         config_save(c, g_app.paths);
         recorder_settings_changed();
         audio_config_changed();
@@ -475,9 +449,8 @@ static void bm_pick(const Path &to)
     bm_run(BM_SIZING, bm_sizing_thread);
 }
 
-static void bm_move()
+static void bm_copy_begin()
 {
-    if (g_bm.phase != BM_ASK) return;
     bm_state_write(g_bm.from, g_bm.to);
     char a[MAX_PATH * 3], b[MAX_PATH * 3];
     wide_to_utf8(g_bm.from.s, a, sizeof a);
@@ -486,43 +459,12 @@ static void bm_move()
     bm_run(BM_COPY, bm_copy_thread);
 }
 
-static void bm_start_empty()
-{
-    if (g_bm.phase != BM_ASK) return;
-    Config &c = g_app.config;
-    Path from = g_bm.from;
-    g_bm.phase = BM_IDLE;
-    c.buffer_old = from;
-    c.buffer_dir = g_bm.to;
-    c.buffer_want = {};
-    if (!_wcsicmp(c.buffer_old.s, c.buffer_dir.s)) c.buffer_old = {};
-    char a[MAX_PATH * 3];
-    wide_to_utf8(c.buffer_dir.s, a, sizeof a);
-    log_line("buffer: started empty in %s; the old buffer stays until deleted", a);
-    config_save(c, g_app.paths);
-    recorder_settings_changed();
-    audio_config_changed();
-    bm_count_old();
-}
-
 static void bm_cancel()
 {
-    if (g_bm.phase == BM_ASK) g_bm.phase = BM_IDLE;
-    else if (g_bm.phase == BM_COPY) InterlockedExchange(&g_bm.cancel, 1);
+    if (g_bm.phase == BM_COPY) InterlockedExchange(&g_bm.cancel, 1);
 }
 
-static void bm_delete_old()
-{
-    if (bm_busy() || !g_app.config.buffer_old.s[0]) return;
-    g_bm.from = g_app.config.buffer_old;
-    char a[MAX_PATH * 3];
-    wide_to_utf8(g_bm.from.s, a, sizeof a);
-    log_line("buffer: deleting the old buffer in %s", a);
-    bm_run(BM_OLD, bm_old_delete_thread);
-}
-
-// At the start: a move that Rekodr closed in the middle of carries on, and the old buffer left by Start empty is
-// counted.
+// At the start: a move that Rekodr closed in the middle of carries on.
 static void bm_start()
 {
     Path from = {}, to = {};
@@ -538,7 +480,6 @@ static void bm_start()
             DeleteFileW(bm_state_file().s);
         }
     }
-    bm_count_old();
 }
 
 // Once a second and whenever the Buffer row is drawn: a thread that ended moves the move on.
@@ -551,8 +492,20 @@ static void bm_tick()
     BmResult r = (BmResult)g_bm.result;
     switch ((BmPhase)g_bm.phase) {
     case BM_SIZING:
-        if (g_bm.same_drive) bm_run(BM_RENAME, bm_rename_thread);
-        else g_bm.phase = BM_ASK;
+        switch (bm_after_sizing(g_bm.same_drive, g_bm.free, g_bm.total)) {
+        case BM_RENAME: bm_run(BM_RENAME, bm_rename_thread); break;
+        case BM_COPY: bm_copy_begin(); break;
+        default: {
+            char drive[32], free_text[32], gb[32];
+            bm_drive(g_bm.to, drive, sizeof drive);
+            bytes_text(g_bm.free, free_text, sizeof free_text);
+            bytes_text(g_bm.total, gb, sizeof gb);
+            snprintf(g_bm.note, sizeof g_bm.note, "%s has %s free, too little for %s of footage: the buffer stays",
+                     drive, free_text, gb);
+            log_line("buffer: %s", g_bm.note);
+            g_bm.phase = BM_IDLE;
+        } break;
+        }
         break;
     case BM_RENAME:
         if (r == BM_RES_OK) {
@@ -564,7 +517,7 @@ static void bm_tick()
                 str_set(g_bm.note, g_bm.fail);
                 g_bm.phase = BM_IDLE;
             } else {
-                g_bm.phase = BM_ASK; // something in it was open: copied instead, as for another drive
+                bm_copy_begin(); // something in it was open: copied instead, as for another drive
             }
         }
         break;
@@ -585,11 +538,6 @@ static void bm_tick()
         break;
     case BM_DELETE:
         DeleteFileW(bm_state_file().s);
-        g_bm.phase = BM_IDLE;
-        break;
-    case BM_OLD:
-        g_app.config.buffer_old = {};
-        config_save(g_app.config, g_app.paths);
         g_bm.phase = BM_IDLE;
         break;
     default: g_bm.phase = BM_IDLE; break;

@@ -1730,8 +1730,8 @@ static bool cat_pills(AppInfo *a, f32 x, f32 y)
 
 static bool pick_folder(const Path &start, Path *out);
 
-// Where Rekodr's things go when the player picks `picked` for them: a Rekodr folder inside it (D:\ gives D:\Rekodr),
-// or the folder itself when it's already named Rekodr. Picks only; a path typed in is taken as it is.
+// Where Rekodr's things go when the player picks or types `picked` for them: a Rekodr folder inside it (D:\ gives
+// D:\Rekodr), or the folder itself when it's already named Rekodr.
 static Path app_folder_in(const Path &picked)
 {
     Path p = picked;
@@ -1742,7 +1742,7 @@ static Path app_folder_in(const Path &picked)
     return path_join(p, L"" APP_NAME);
 }
 
-// Where the buffer goes when the player picks `picked` for it: a buffer folder in Rekodr's folder there (D:\ gives
+// Where the buffer goes when the player picks or types `picked`: a buffer folder in Rekodr's folder there (D:\ gives
 // D:\Rekodr\buffer), or the folder itself when it's named buffer or already holds one.
 static Path buffer_folder_in(const Path &picked)
 {
@@ -5410,7 +5410,7 @@ static bool pick_folder(const Path &start, Path *out)
 static f32 opt_folder_field_w() { return fmaxf(dp(220), fminf(dp(420), (g_card.w - 2 * dp(OPT_PAD)) * 0.55f)); }
 
 // A folder row's controls: the path in a box (edits count when finished) and a button that opens the folder picker.
-// A picked folder goes through `fit` (app_folder_in, buffer_folder_in) when there is one.
+// A folder typed or picked goes through `fit` (app_folder_in, buffer_folder_in) when there is one.
 static bool opt_folder_controls(const char *name, const char *id, Path *p, Path (*fit)(const Path &))
 {
     f32 field_w = opt_folder_field_w();
@@ -5419,10 +5419,11 @@ static bool opt_folder_controls(const char *name, const char *id, Path *p, Path 
     bool changed = false;
     ImGui::PushID(id);
     if (opt_text("##path", cur, field_w, 0, 0, text, sizeof text) && trim(text)[0]) {
-        wchar_t wide[MAX_PATH];
-        utf8_to_wide(trim(text), wide, MAX_PATH);
-        if (wcscmp(wide, p->s)) {
-            wcscpy_s(p->s, wide);
+        Path typed = {};
+        utf8_to_wide(trim(text), typed.s, MAX_PATH);
+        if (fit) typed = fit(typed);
+        if (wcscmp(typed.s, p->s)) {
+            *p = typed;
             changed = true;
         }
     }
@@ -5451,80 +5452,27 @@ static bool opt_row_folder(const char *name, const char *sub, const char *id, Pa
 }
 
 // The Buffer folder row (bufmove.cpp). Its height never changes: the dim line says what's going on and the controls
-// swap in place. A new folder with footage to move asks Move / Start empty / Cancel there; a move shows its progress
-// there; and an old buffer left by Start empty is offered for deleting on the dim line.
+// swap in place. A new folder's move shows its progress there, with a button that stops a copy.
 static void opt_buffer_row(Config &c)
 {
     bm_tick();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 fh = ImGui::GetFrameHeight(), field_w = opt_folder_field_w(), control_w = field_w + dp(8) + fh;
     BmPhase ph = (BmPhase)g_bm.phase;
-    char sub[320] = "", gb[32], free_text[32], drive[32], to8[MAX_PATH * 3], link[64] = "";
+    char sub[320] = "", gb[32], to8[MAX_PATH * 3];
     bytes_text(g_bm.total, gb, sizeof gb);
     wide_to_utf8(g_bm.to.s, to8, sizeof to8);
-    bm_drive(g_bm.to, drive, sizeof drive);
-    bool fits = g_bm.free < 0 || g_bm.free >= g_bm.total + ((i64)2 << 30);
     const char *warn = 0;
-    if (ph == BM_ASK && fits) snprintf(sub, sizeof sub, "Move %s of footage to %s?", gb, to8);
-    else if (ph == BM_ASK) {
-        bytes_text(g_bm.free, free_text, sizeof free_text);
-        snprintf(sub, sizeof sub, "%s has %s free, too little for %s of footage", drive, free_text, gb);
-        warn = sub;
-    } else if (ph == BM_SIZING) snprintf(sub, sizeof sub, "Counting the footage");
+    if (ph == BM_SIZING) snprintf(sub, sizeof sub, "Counting the footage");
     else if (ph == BM_RENAME || ph == BM_COPY) snprintf(sub, sizeof sub, "Moving to %s", to8);
     else if (ph == BM_DELETE) snprintf(sub, sizeof sub, "Moved. Removing the old copy");
-    else if (ph == BM_OLD) snprintf(sub, sizeof sub, "Deleting the old buffer");
     else if (g_bm.note[0]) warn = g_bm.note;
-    else if (c.buffer_old.s[0]) {
-        char old8[MAX_PATH * 3];
-        wide_to_utf8(c.buffer_old.s, old8, sizeof old8);
-        snprintf(sub, sizeof sub, "Old buffer in %s", old8);
-        if (g_bm.old_bytes >= 0) {
-            bytes_text(g_bm.old_bytes, free_text, sizeof free_text);
-            snprintf(link, sizeof link, "Delete (%s)", free_text);
-        }
-    } else snprintf(sub, sizeof sub, "The last hours of video and audio");
+    else snprintf(sub, sizeof sub, "The last hours of video and audio");
     if (warn) opt_warn(warn);
-    opt_row_begin("Buffer folder", warn ? warn : " ", control_w);
-
-    // The dim line, drawn here so a Delete link can follow it
-    if (!warn) {
-        f32 nh = g_font->FontSize, sh = g_font_small->FontSize, gap = dp(3);
-        f32 ty = floorf(g_row.y + (g_row.h - nh - gap - sh) / 2) + nh + gap, max_x = g_row.x1 - control_w - dp(20);
-        f32 lw = link[0] ? g_font_small->CalcTextSizeA(sh, FLT_MAX, 0, link).x : 0;
-        f32 tw = g_font_small->CalcTextSizeA(sh, FLT_MAX, 0, sub).x;
-        f32 lx = fminf(g_row.x0 + tw + dp(10), max_x - lw);
-        opt_text_at(dl, g_font_small, ImVec2(g_row.x0, ty), COL_DIM, sub, link[0] ? lx - dp(10) : max_x);
-        if (link[0]) {
-            ImVec2 keep = ImGui::GetCursorScreenPos();
-            ImGui::SetCursorScreenPos(ImVec2(lx, ty));
-            if (ImGui::InvisibleButton("##deleteold", ImVec2(lw, sh))) {
-                dev_click("options", "delete old buffer");
-                bm_delete_old();
-            }
-            bool hot = ImGui::IsItemHovered();
-            dl->AddText(g_font_small, sh, ImVec2(lx, ty), col32(COL_ACCENT), link);
-            if (hot) dl->AddLine(ImVec2(lx, ty + sh), ImVec2(lx + lw, ty + sh), col32(COL_ACCENT));
-            ImGui::SetCursorScreenPos(keep);
-        }
-    }
+    opt_row_begin("Buffer folder", warn ? warn : sub, control_w);
 
     ImVec2 at = ImGui::GetCursorScreenPos();
-    if (ph == BM_ASK) {
-        // Move, Start empty, Cancel: right-aligned in the control column
-        const char *labels[] = {"Cancel##bm", "Start empty##bm", "Move##bm"};
-        f32 pad = kit_px(14), gap = dp(6), w[3], sum = 0;
-        for (i32 i = 0; i < 3; i++) {
-            w[i] = ImGui::CalcTextSize(labels[i], 0, true).x + 2 * pad;
-            sum += w[i] + (i ? gap : 0);
-        }
-        ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - sum, at.y));
-        if (kit_button(labels[0], KIT_GHOST, ImVec2(w[0], 0))) bm_cancel();
-        ImGui::SameLine(0, gap);
-        if (kit_button(labels[1], KIT_SECONDARY, ImVec2(w[1], 0))) bm_start_empty();
-        ImGui::SameLine(0, gap);
-        if (kit_button(labels[2], KIT_PRIMARY, ImVec2(w[2], 0), fits)) bm_move();
-    } else if (ph == BM_SIZING || ph == BM_RENAME || ph == BM_COPY) {
+    if (ph == BM_SIZING || ph == BM_RENAME || ph == BM_COPY) {
         // The bar where the path box is, and Cancel where the folder button is
         f32 r = fh / 2, frac = ph == BM_COPY && g_bm.total > 0 ? fminf(1.f, (f32)g_bm.done / (f32)g_bm.total) : 0;
         dl->AddRectFilled(at, ImVec2(at.x + field_w, at.y + fh), col32(COL_PANEL2), r);

@@ -369,13 +369,17 @@ static DWORD WINAPI rr_pipe_thread(void *)
     return 0;
 }
 
-// Every 100 ms: the hold the capture has reached; every second the beat, which this thread moves on itself while
-// nothing captures.
+// The hold this recorder has reached: the capture's (rec), once the webcam's worker, when it runs, has reached it too
+static LONG rr_held(LONG rec, bool cam_worker, LONG cam) { return !cam_worker || cam == rec ? rec : 0; }
+
+// Every 100 ms: the hold the capture and the webcam have reached; every second the beat, which this thread moves on
+// itself while nothing captures.
 static DWORD WINAPI rr_beat_thread(void *)
 {
     LONG told_held = 0;
     for (i32 tick = 0; WaitForSingleObject(g_rr.stop, 100) == WAIT_TIMEOUT; tick++) {
-        LONG held = InterlockedCompareExchange(&g_rec_held, 0, 0);
+        LONG held = rr_held(InterlockedCompareExchange(&g_rec_held, 0, 0), g_camh.thread != 0,
+                            InterlockedCompareExchange(&g_cam_held, 0, 0));
         if (held != told_held && g_rr.link.h) {
             char line[32];
             snprintf(line, sizeof line, "held %ld", held);

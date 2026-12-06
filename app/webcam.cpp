@@ -433,6 +433,16 @@ static void cam_close(CamRun *r)
     *r = {};
 }
 
+// The buffer folder moving (bufmove.cpp): while g_buffer_hold is set the webcam writes nothing, and once its file is
+// closed the worker puts the hold's number in g_cam_held, which the recorder's "held" waits for (rr_held).
+static volatile LONG g_cam_held;
+
+// Whether the webcam records into the buffer: it's open, recording is wanted, there's a folder, and no hold.
+static bool cam_records(bool open, const CamWant &w, LONG hold)
+{
+    return open && w.record && w.buffer_dir.s[0] && !hold;
+}
+
 static DWORD WINAPI cam_thread(void *)
 {
     static CamRun r;
@@ -455,7 +465,8 @@ static DWORD WINAPI cam_thread(void *)
         str_set(dev, w.device[0] ? w.device : g_cam->device_count ? g_cam->devices[0] : "");
         cam_unlock();
         bool want_open = dev[0] && (w.record || preview);
-        bool want_record = want_open && w.record && w.buffer_dir.s[0];
+        LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
+        bool want_record = cam_records(want_open, w, hold);
 
         if (running) {
             bool exited = r.ended != 0;
@@ -489,6 +500,7 @@ static DWORD WINAPI cam_thread(void *)
                 retry_at = now + 10000;
             }
         }
+        InterlockedExchange(&g_cam_held, running && running_record ? 0 : hold);
         cam_lock();
         g_cam->open = running;
         g_cam->recording = running && running_record;
