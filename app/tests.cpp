@@ -2412,8 +2412,9 @@ static void test_capture_failure_lines()
 }
 
 // A capture of the test picture, in this process: 2 s segments listed in list.csv, the anchor from the shared clock,
-// and a steady frame rate. Stopped when asked, it closes and lists its last segment. On the CPU encoder, and on each
-// GPU encoder this PC has, its frames uploaded to the GPU as a screen capture's are.
+// and a steady frame rate. Built again in place halfway, it goes on in the same run with no gap. Stopped when asked,
+// it closes and lists its last segment. On the CPU encoder, and on each GPU encoder this PC has, its frames uploaded
+// to the GPU as a screen capture's are (so the renewed capture's frames are copied into the encoder's own).
 static void test_capture_run()
 {
     wchar_t temp[MAX_PATH];
@@ -2447,9 +2448,16 @@ static void test_capture_run()
         u64 t0 = GetTickCount64();
         while (c && capture_code(c) < 0 && c->out_us < 4500000 && GetTickCount64() - t0 < 20000) Sleep(50);
         T(c && capture_code(c) < 0 && c->out_us >= 4500000 && c->segment_tick);
+        if (c) InterlockedExchange(&c->renew, 1);
+        t0 = GetTickCount64();
+        while (c && capture_code(c) < 0 && c->renew == 1 && GetTickCount64() - t0 < 5000) Sleep(20);
+        T(c && c->renew == 0 && c->renewals == 1);
+        t0 = GetTickCount64();
+        while (c && capture_code(c) < 0 && c->out_us < 8500000 && GetTickCount64() - t0 < 20000) Sleep(50);
+        T(c && capture_code(c) < 0 && c->out_us >= 8500000);
         if (c) capture_stop(c, 0, true, 5000);
         T(c && capture_code(c) == 0 && !rec_error(*c));
-        T(c && c->frames >= 135);
+        T(c && c->frames >= 255);
         char *anchor = read_file(path_join(run_dir, L"anchor.txt").s, 0);
         i64 at = anchor ? _strtoi64(anchor, 0, 10) : 0;
         T(at >= before && at < before + 5000000);
@@ -2472,7 +2480,7 @@ static void test_capture_run()
             l = next ? next : l + strlen(l);
         }
         free(list);
-        T(listed >= 2 && joined && last_end >= 4.4);
+        T(listed >= 4 && joined && last_end >= 8.4);
         static MediaProbe p;
         char err[256];
         T(media_probe(path_join(run_dir, L"v_00000.mkv"), &p, err, sizeof err) && p.stream_count == 1 &&

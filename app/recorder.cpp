@@ -628,6 +628,8 @@ struct Capture {
     volatile LONG ended;   // the thread is done, and `code` says how
     i32           code;    // 0 = ended when asked, 1 = failed
     volatile LONG in_pull; // waiting on the capture for a frame (a still screen keeps it there)
+    volatile LONG renew;   // 1: build the capture again in place after its next frame, 0 once done, 2 if it couldn't
+    volatile i64  renewals;     // captures built again in place
     volatile i64  segment_tick; // GetTickCount64 when a segment began (a keyframe was written)
     volatile i64  frame_tick;   // GetTickCount64 when the last frame was encoded
     volatile i64  frames, dups; // frames encoded, and how many of them repeated the one before
@@ -680,6 +682,7 @@ struct CapRun {
     bool             header;
     AVFrame         *frame, *last;
     AVPacket        *pkt;
+    i64              anchor_us; // the shared clock's time of frame 0
 };
 
 static void cap_run_free(CapRun *r)
@@ -699,7 +702,7 @@ static void cap_run_free(CapRun *r)
 static bool cap_graph(Capture *c, CapRun *r, const char *text, bool gpu)
 {
     int e = 0;
-    if (gpu && (e = av_hwdevice_ctx_create(&r->device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0)) < 0)
+    if (gpu && !r->device && (e = av_hwdevice_ctx_create(&r->device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0)) < 0)
         return cap_fail(c, "the GPU device", e);
     r->graph = avfilter_graph_alloc();
     if (!r->graph) return cap_fail(c, "the capture", AVERROR(ENOMEM));
@@ -721,9 +724,9 @@ static bool cap_graph(Capture *c, CapRun *r, const char *text, bool gpu)
     if (e < 0) return cap_fail(c, "the capture's filters", e);
     e = avfilter_graph_config(r->graph, 0);
     if (e < 0) return cap_fail(c, "starting the capture", e);
-    r->frame = av_frame_alloc();
-    r->last = av_frame_alloc();
-    r->pkt = av_packet_alloc();
+    if (!r->frame) r->frame = av_frame_alloc();
+    if (!r->last) r->last = av_frame_alloc();
+    if (!r->pkt) r->pkt = av_packet_alloc();
     if (!r->frame || !r->last || !r->pkt) return cap_fail(c, "the capture", AVERROR(ENOMEM));
     return true;
 }
@@ -798,19 +801,21 @@ static bool cap_encode(Capture *c, CapRun *r, AVFrame *f)
 }
 
 // The run's anchor: the shared clock's time of frame 0, which lines the video up with the audio.
-static void cap_anchor(const Path &run_dir)
+static i64 cap_anchor(const Path &run_dir)
 {
     char text[32];
-    i32 n = snprintf(text, sizeof text, "%lld", now_us());
+    i64 at = now_us();
+    i32 n = snprintf(text, sizeof text, "%lld", at);
     Path anchor = path_join(run_dir, L"anchor.txt");
     HANDLE f = CreateFileW(anchor.s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (f == INVALID_HANDLE_VALUE) {
         log_line("couldn't write the video anchor (%d)", (int)GetLastError());
-        return;
+        return at;
     }
     DWORD written;
     WriteFile(f, text, (DWORD)n, &written, 0);
     CloseHandle(f);
+    return at;
 }
 
 static bool cap_open_file(Capture *c, CapRun *r)
@@ -839,19 +844,67 @@ static bool cap_open_file(Capture *c, CapRun *r)
     return true;
 }
 
+// A GPU frame from a capture built again in place, copied into the encoder's own frames: the encoders take only
+// textures from the pool they were opened with.
+static bool cap_own(Capture *c, CapRun *r)
+{
+    AVFrame *f = r->frame;
+    AVHWFramesContext *src = (AVHWFramesContext *)f->hw_frames_ctx->data;
+    if (src->format != AV_PIX_FMT_D3D11) return cap_fail(c, "the renewed capture's frames", AVERROR(ENOSYS));
+    AVFrame *own = av_frame_alloc();
+    int e = own ? av_hwframe_get_buffer(r->enc->hw_frames_ctx, own, 0) : AVERROR(ENOMEM);
+    if (e >= 0) {
+        AVD3D11VADeviceContext *hw = (AVD3D11VADeviceContext *)src->device_ctx->hwctx;
+        D3D11_BOX box = {0, 0, 0, (UINT)f->width, (UINT)f->height, 1};
+        hw->lock(hw->lock_ctx);
+        hw->device_context->CopySubresourceRegion((ID3D11Resource *)own->data[0], (UINT)(intptr_t)own->data[1], 0, 0, 0,
+                                                  (ID3D11Resource *)f->data[0], (UINT)(intptr_t)f->data[1], &box);
+        hw->unlock(hw->lock_ctx);
+        e = av_frame_copy_props(own, f);
+    }
+    if (e < 0) {
+        av_frame_free(&own);
+        return cap_fail(c, "copying the frame", e);
+    }
+    av_frame_unref(f);
+    av_frame_move_ref(f, own);
+    av_frame_free(&own);
+    return true;
+}
+
+// The capture built again on the same device, its first frame in r->frame. The encoder and the segments go on, so
+// the new frames must be the same size and kind.
+static bool cap_renew(Capture *c, CapRun *r)
+{
+    avfilter_graph_free(&r->graph);
+    r->sink = 0;
+    if (!cap_graph(c, r, c->spec.graph, !c->spec.test) || !cap_pull(c, r)) return false;
+    AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(r->sink);
+    AVPixelFormat sw = hw ? ((AVHWFramesContext *)hw->data)->sw_format : AV_PIX_FMT_NONE;
+    AVPixelFormat enc_sw = r->enc->hw_frames_ctx ? ((AVHWFramesContext *)r->enc->hw_frames_ctx->data)->sw_format : AV_PIX_FMT_NONE;
+    if (av_buffersink_get_w(r->sink) != r->enc->width || av_buffersink_get_h(r->sink) != r->enc->height ||
+        av_buffersink_get_format(r->sink) != r->enc->pix_fmt || sw != enc_sw)
+        return cap_fail(c, "the renewed capture", AVERROR(EINVAL));
+    return true;
+}
+
 // Captures until asked to stop or something fails. Frames go out at a steady frame rate: a gap since the last frame
-// is filled with repeats of it, and a frame that comes before its slot is dropped.
+// is filled with repeats of it, and a frame that comes before its slot is dropped. Asked to (renew), it builds the
+// capture again in place: the run goes on, and the new capture's frames are placed by the shared clock.
 static bool cap_run(Capture *c, CapRun *r)
 {
     const CapSpec &s = c->spec;
     if (!cap_graph(c, r, s.graph, !s.test)) return false;
     if (!cap_pull(c, r)) return false;
-    cap_anchor(c->run_dir);
+    r->anchor_us = cap_anchor(c->run_dir);
     if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true) || !cap_open_file(c, r)) return false;
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
-    i64 first = r->frame->pts, last_slot = -1;
+    i64 first = r->frame->pts, base = 0, last_slot = -1;
     for (;;) {
-        i64 slot = av_rescale_q_rnd(r->frame->pts - first, tb, rate, AV_ROUND_NEAR_INF);
+        if (r->frame->hw_frames_ctx && r->enc->hw_frames_ctx && r->frame->hw_frames_ctx->data != r->enc->hw_frames_ctx->data &&
+            !cap_own(c, r))
+            return false;
+        i64 slot = base + av_rescale_q_rnd(r->frame->pts - first, tb, rate, AV_ROUND_NEAR_INF);
         if (slot <= last_slot) {
             c->drops++;
         } else {
@@ -871,6 +924,19 @@ static bool cap_run(Capture *c, CapRun *r)
         }
         av_frame_unref(r->frame);
         if (c->stop) return true;
+        if (c->renew) {
+            if (!cap_renew(c, r)) {
+                InterlockedExchange(&c->renew, 2); // the run ends here, and the recorder starts a new one
+                return true;
+            }
+            tb = av_buffersink_get_time_base(r->sink);
+            first = r->frame->pts;
+            base = av_rescale(now_us() - r->anchor_us, s.fps, 1000000);
+            if (base <= last_slot) base = last_slot + 1;
+            InterlockedIncrement64(&c->renewals);
+            InterlockedExchange(&c->renew, 0);
+            continue;
+        }
         if (!cap_pull(c, r)) return false;
     }
 }
@@ -963,36 +1029,56 @@ static bool screen_locked()
     return _wcsicmp(name, L"Default") != 0;
 }
 
+// The capture thread sees a request (stop, renew) after its next frame, and Windows Graphics Capture hands out a
+// frame only when the screen changes: on a still screen it would wait forever. So while a request waits, a 1x1 fully
+// transparent window that never takes focus or clicks hops between two pixels in a corner of the captured monitor
+// (0 when the capture isn't a monitor's), and each hop is a changed screen.
+struct Nudge {
+    HWND        hop;
+    MONITORINFO mi;
+    i32         n;
+};
+
+static void nudge_open(Nudge *g, HMONITOR monitor)
+{
+    *g = {};
+    g->mi.cbSize = sizeof g->mi;
+    if (!monitor || !GetMonitorInfoW(monitor, &g->mi)) return;
+    g->hop = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                             L"STATIC", L"", WS_POPUP, g->mi.rcMonitor.right - 1, g->mi.rcMonitor.bottom - 1, 1, 1, 0, 0, 0, 0);
+    if (g->hop) SetLayeredWindowAttributes(g->hop, 0, 0, LWA_ALPHA);
+}
+
+static void nudge_hop(Nudge *g)
+{
+    if (!g->hop) return;
+    SetWindowPos(g->hop, HWND_TOPMOST, g->mi.rcMonitor.right - 1 - (g->n++ & 1), g->mi.rcMonitor.bottom - 1, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    MSG msg;
+    while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+}
+
+static void nudge_close(Nudge *g)
+{
+    if (g->hop) DestroyWindow(g->hop);
+    g->hop = 0;
+}
+
 // Asks the capture to finish its segment and end, waiting up to `patience` ms (a stalled capture gets only a
-// second). One that doesn't end is left to end by itself once a frame comes; while three are left like that, the
-// recorder ends, and main starts a new one.
-//
-// The capture thread sees the request after its next frame, and Windows Graphics Capture hands out a frame only when
-// the screen changes: on a still screen it would wait forever. So while it stops, a 1x1 fully transparent window
-// that never takes focus or clicks hops between two pixels in a corner of the captured monitor (`nudge`, 0 when the
-// capture isn't a monitor's), and each hop is a changed screen.
+// second), nudging the screen of monitor `nudge`. One that doesn't end is left to end by itself once a frame comes;
+// while three are left like that, the recorder ends, and main starts a new one.
 static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 patience = 5000)
 {
     InterlockedExchange(&c->stop, 1);
-    MONITORINFO mi = {sizeof mi};
-    HWND hop = 0;
-    if (nudge && GetMonitorInfoW(nudge, &mi)) {
-        hop = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-                              L"STATIC", L"", WS_POPUP, mi.rcMonitor.right - 1, mi.rcMonitor.bottom - 1, 1, 1, 0, 0, 0, 0);
-        if (hop) SetLayeredWindowAttributes(hop, 0, 0, LWA_ALPHA);
-    }
+    Nudge g;
+    nudge_open(&g, nudge);
     u64 asked = GetTickCount64();
-    for (i32 n = 0; capture_code(c) < 0 && GetTickCount64() - asked < patience; n++) {
-        if (hop) {
-            SetWindowPos(hop, HWND_TOPMOST, mi.rcMonitor.right - 1 - (n & 1), mi.rcMonitor.bottom - 1, 0, 0,
-                         SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            MSG msg;
-            while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
-        }
+    while (capture_code(c) < 0 && GetTickCount64() - asked < patience) {
+        nudge_hop(&g);
         rec_beat();
         WaitForSingleObject(c->thread, 100);
     }
-    if (hop) DestroyWindow(hop);
+    nudge_close(&g);
     if (capture_code(c) >= 0) return;
     // Not ended: marked as left to itself (ended goes 0 -> 2), unless it ended just now
     if (InterlockedCompareExchange(&c->ended, 2, 0) != 0) return;
@@ -1325,6 +1411,9 @@ static DWORD WINAPI recorder_thread(void *)
         u64 started = GetTickCount64();
         bool announced = false;
         bool frozen = false, idle = false, renewed = false;
+        // A renewal asked of the capture (cap->renew), and when; the nudge window runs until it's done
+        u64 renew_asked = 0, renew_done = 0;
+        Nudge renew_nudge = {};
         // Stopped here although the capture was running: it stalled
         bool stalled = false;
         u64 window_tick = started;
@@ -1361,6 +1450,7 @@ static DWORD WINAPI recorder_thread(void *)
             // it's stuck.
             i64 last_seg = cap->segment_tick;
             u64 since = last_seg ? (u64)last_seg : started;
+            if (renew_done > since) since = renew_done;
             if (wgc && GetTickCount64() - watch.sample_tick >= 1000) {
                 watch.sample_tick = GetTickCount64();
                 i64 f = cap->frames, d = cap->dups;
@@ -1383,10 +1473,36 @@ static DWORD WINAPI recorder_thread(void *)
                 first_change = 0;
             }
             if (!first_change && watch.change_tick >= since) first_change = watch.change_tick;
-            bool still = wgc && (cap->in_pull || GetTickCount64() - (u64)cap->frame_tick < 3000) &&
-                         (!first_change || GetTickCount64() - first_change < 10000);
+            bool waiting = wgc && (cap->in_pull || GetTickCount64() - (u64)cap->frame_tick < 3000);
+            bool still = waiting && (!first_change || GetTickCount64() - first_change < 10000);
             u64 quiet = GetTickCount64() - since;
-            if (still && quiet > 15000 && quiet <= 60000) {
+            // The screen changed 10 s ago and Graphics Capture still sent nothing: it lost the screen. It's built
+            // again in place, and the run goes on; if that can't be done within 5 s, a new run starts at once.
+            if (renew_asked) {
+                LONG r = cap->renew;
+                if (r == 0) {
+                    nudge_close(&renew_nudge);
+                    renew_asked = 0;
+                    renew_done = GetTickCount64(); // quiet, and changes, count from here
+                    quiet = 0;
+                } else if (r == 2 || GetTickCount64() - renew_asked > 5000) {
+                    nudge_close(&renew_nudge);
+                    capture_stop(cap, nudge, true, 1000);
+                    renewed = true;
+                    break;
+                } else {
+                    nudge_hop(&renew_nudge);
+                }
+            } else if (waiting && !still && quiet > 15000) {
+                log_line("no new frame although the screen changed; capture restarted");
+                InterlockedExchange(&cap->renew, 1);
+                renew_asked = GetTickCount64();
+                nudge_open(&renew_nudge, nudge);
+                nudge_hop(&renew_nudge);
+            }
+            if (renew_asked) {
+                // waiting for the renewal
+            } else if (still && quiet > 15000 && quiet <= 60000) {
                 if (!idle) log_line("screen unchanged: the capture waits for it to change");
                 idle = true;
             } else if (still && quiet > 60000) {
@@ -1468,7 +1584,9 @@ static DWORD WINAPI recorder_thread(void *)
             }
             rec_sleep(200, true);
         }
+        nudge_close(&renew_nudge);
         u64 lived = GetTickCount64() - started;
+        if (code >= 0 && cap->renew == 2) renewed = true; // the renewal ended the run: a new one starts at once
         if (code >= 0) rec_log_recent(*cap, &logged_fail);
         AcquireSRWLockExclusive(&g_rec.lock);
         g_rec.run[0] = 0;

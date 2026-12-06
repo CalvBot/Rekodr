@@ -211,7 +211,8 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   fails -> the GPU's encoder, no B-frames, a keyframe every 2 s -> 2 s `.mkv` segments in `buffer\video\<run>\`, with
   clusters of up to 1 s written out as they're made. All of it runs through FFmpeg's libraries on a thread of the
   recorder. A run is one capture; a new one starts after the lock screen, UAC prompts, a display change or a GPU
-  driver reset, each on a new D3D11 device. Each run records the shared clock's time of its first frame in
+  driver reset, each on a new D3D11 device. When the screen changes and Graphics Capture sends no frame for
+  10 s, the capture is built again in place and the run goes on. Each run records the shared clock's time of its first frame in
   `anchor.txt`, and the segment muxer lists finished segments in `list.csv`.
 - **Encoder:** at start each encoder gets a one-frame test encode on the capture GPU, in the order NVENC, AMF,
   QSV, CPU. The first that works is used, unless one is forced in settings. The options per vendor are in
