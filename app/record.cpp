@@ -264,7 +264,7 @@ static void rr_command(char *line)
         SetEvent(g_rec.wake);
         rr_start_workers();
     } else if (!strcmp(line, "detect")) {
-        if (!g_rr.detecting) CloseHandle(thread_start(detect_thread, 0)); // not waited for: the job ends its ffmpegs
+        if (!g_rr.detecting) CloseHandle(thread_start(detect_thread, 0)); // not waited for
         g_rr.detecting = true;
     } else if (!strcmp(line, "detected")) {
         if (g_rr.detecting) return;
@@ -461,7 +461,6 @@ static int record_main(const char *args)
     if (GetFileAttributesExW(log.s, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 10u << 20))
         MoveFileExW(log.s, path_join(g_app.paths.local_dir, L"record.old.log").s, MOVEFILE_REPLACE_EXISTING);
     wcscpy_s(g_log_path, log.s);
-    proc_init(); // its own job: its ffmpegs end with it
     diag_init();
     SetUnhandledExceptionFilter(rr_on_crash);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
@@ -915,7 +914,7 @@ static DWORD WINAPI sup_thread(void *)
 static void sup_settings_set(bool bump)
 {
     AcquireSRWLockExclusive(&g_rec.lock);
-    g_rec.settings = rec_settings_from(g_app.config, g_app.paths, g_app.audio.game.s, g_app.audio.window);
+    g_rec.settings = rec_settings_from(g_app.config, g_app.audio.game.s, g_app.audio.window);
     if (bump) g_rec.generation++;
     ReleaseSRWLockExclusive(&g_rec.lock);
 }
@@ -959,8 +958,8 @@ static void recorder_set_paused(bool paused)
 }
 
 // Call after changing Config, and when the game being played changes: the recorder gets the new settings, and the
-// capture restarts if any change needs a new ffmpeg (monitor, fps, codec, encoder, bitrate and rate control, mouse,
-// buffer folder, ffmpeg path). A game with its own settings starts a new run when it's played.
+// capture restarts if any change needs a new capture (monitor, fps, codec, encoder, bitrate and rate control,
+// mouse, buffer folder). A game with its own settings starts a new run when it's played.
 static void recorder_settings_changed() { sup_settings_set(true); }
 
 // Options changed the recording settings: a step-down for a recorder that kept dying ends.

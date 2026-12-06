@@ -2,8 +2,8 @@
 //
 // The format:
 //
-//   buffer\video\<run>\v_00000.mkv ...  one folder per capture ffmpeg run (restarts after the lock screen etc.)
-//                      list.csv       "v_00000.mkv,0.000000,2.000000" per finished segment (ffmpeg writes it)
+//   buffer\video\<run>\v_00000.mkv ...  one folder per capture (a new one after the lock screen etc.)
+//                      list.csv       "v_00000.mkv,0.000000,2.000000" per finished segment (the segment muxer's)
 //                      anchor.txt     wall-clock us of the run's first frame
 //   buffer\audio\<stream>\a_00000.mka one folder per app audio stream (or the mic), Opus, 10 s segments
 //                      list.csv       as above, seconds from the stream's start
@@ -11,7 +11,7 @@
 //   buffer\activity.tsv               "us<TAB>exe" per change of the game being played (empty exe = desktop)
 //   buffer\focus.tsv                  "us<TAB>exe" per change of the program in front, whatever it is
 //
-// Every time is wall-clock us, so video and every audio stream line up. Files are only read here: ffmpeg may be
+// Every time is wall-clock us, so video and every audio stream line up. Files are only read here: the recorder may be
 // writing them right now. The pruner (recorder.cpp) and Delete footage (erase.cpp) change them.
 
 static i64 filetime_to_us(FILETIME ft)

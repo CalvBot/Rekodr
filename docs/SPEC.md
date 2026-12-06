@@ -207,13 +207,15 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   in front or its window is recorded; otherwise there is no video, audio or mic, and the status says *Waiting for
   a game*. While recording is off, by the player or waiting in Games only, nothing about what runs or is in front
   is kept, sent or logged (`app/keep.cpp`). When it comes on again, everything starts fresh.
-- **Video:** ffmpeg `ddagrab` (GPU capture) -> the GPU's encoder, no B-frames, a keyframe every 2 s -> 2 s `.mkv`
-  segments in `buffer\video\<run>\`. A run is one ffmpeg process; recording restarts after the lock screen, UAC
-  prompts and similar. Each run records the wall-clock time of its first frame in `anchor.txt`, and ffmpeg lists
-  finished segments in `list.csv`.
+- **Video:** Windows Graphics Capture (FFmpeg's `gfxcapture`), or Desktop Duplication (`ddagrab`) when that
+  fails -> the GPU's encoder, no B-frames, a keyframe every 2 s -> 2 s `.mkv` segments in `buffer\video\<run>\`, with
+  clusters of up to 1 s written out as they're made. All of it runs through FFmpeg's libraries on a thread of the
+  recorder. A run is one capture; a new one starts after the lock screen, UAC prompts, a display change or a GPU
+  driver reset, each on a new D3D11 device. Each run records the shared clock's time of its first frame in
+  `anchor.txt`, and the segment muxer lists finished segments in `list.csv`.
 - **Encoder:** at start each encoder gets a one-frame test encode on the capture GPU, in the order NVENC, AMF,
-  QSV, CPU. The first that works is used, unless one is forced in settings. The ffmpeg argument sets per vendor
-  are in `app/recorder.cpp`.
+  QSV, CPU. The first that works is used, unless one is forced in settings. The options per vendor are in
+  `app/recorder.cpp`.
 - **Audio:** WASAPI process loopback per app (including its child processes), plus the mic. Each stream is encoded
   to Opus in 10 s segments in `buffer\audio\<stream>\`, timed to the wall clock from WASAPI packet timestamps.
   - A save decodes a stream's segments as one, skipping nothing at the joins, and places its sound by sample count.
@@ -253,8 +255,8 @@ when it starts again; main restarts a recorder that dies or stops responding, an
 in the buffer's gaps.tsv. They talk over a named pipe; footage stays in the buffer's files, which both read.
 Saves run FFmpeg's libraries inside main (`media.cpp`): one runner that demuxes, decodes, filters, encodes and
 muxes, with the video copy and the sound mix on threads of their own, so a save takes about as long as its video
-copy. ffmpeg.exe records and encodes the sound, in child processes; each role ties its children to itself with a
-job object, so they die with it. Keep, Share, a link's copy and a render run the same runner in an export worker,
+copy. The recorder captures the screen and encodes the sound with the same libraries; each role ties its children
+to itself with a job object, so they die with it. Keep, Share, a link's copy and a render run the same runner in an export worker,
 `rekodr.exe export`: a short-lived child that reads its job on stdin, runs it below normal priority, one at a time,
 and passes progress back on its stdout pipe. Probes, thumbnails, timeline frames, waveforms, the mic test's filters
 and short copies run in one too, without waiting for the turn. Killing a worker fails only that export. An
@@ -269,7 +271,7 @@ state, no polling and no optimistic updates.
 ```cpp
 struct App {
     Config     config;        // live settings; Options edits these fields and they're saved on change
-    Recorder   recorder;      // ffmpeg capture child, current run, encoder in use, paused, last error
+    Recorder   recorder;      // the recorder role, current run, encoder in use, paused, last error
     AudioState audio;         // live streams: app, kind, start time, last sound
     BufferIdx  buffer;        // video runs/segments and audio streams on disk, total size, oldest time
     Activity   activity;      // game-over-time (from activity.tsv) and the game being played now
@@ -285,7 +287,8 @@ struct App {
 **Threads:**
 - **Main:** the message loop (tray, hotkeys, commands from a second launch, worker events), plus the window, which
   is drawn only while shown.
-- **Recorder:** starts and restarts the capture ffmpeg, and watches `list.csv`.
+- **Recorder:** in the recorder role, starts a capture on a thread of its own and a new one when it ends, and
+  watches its counters for a stall, a frozen picture or an encoder that can't keep up.
 - **Audio:** one per stream, encoding its Opus in-process.
 - **Jobs:** one per running save or encode. A save's media work adds a thread per input it reads, one for its
   filter graph and one per track it encodes.
@@ -318,7 +321,7 @@ was moved), and a range that can't be saved still gets a failed `saved` line.
 - Asserts state what was expected and what was found, and go to the log.
 - A crash writes a minidump and the log line.
 - After a crash the app starts itself again (once, if the new copy also crashes within a minute).
-- ffmpeg stops with Rekodr, because it runs in a job that closes with it, so no orphan is left. The restarted
+- The recorder and export workers stop with Rekodr's job when it closes, so no orphan is left. The restarted
   copy records again within a few seconds, and the buffer on disk is kept. A self-update leaves the same short gap.
 
 ## Screens
