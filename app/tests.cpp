@@ -2361,6 +2361,9 @@ static void test_toast_clip()
     T(toast_clip_for(c, "unknown.exe") == TOAST_CLIP_SMALL);
     c.toast_clip = TOAST_CLIP_OFF;
     T(toast_clip_for(c, "same.exe") == TOAST_CLIP_OFF && toast_clip_for(c, "full.exe") == TOAST_CLIP_FULL);
+    // A saved clip goes by its own game, whatever is in front; with no game in front, the whole popup
+    T(toast_clip_style(c, true, "full.exe") == TOAST_CLIP_FULL && toast_clip_style(c, true, "off.exe") == TOAST_CLIP_OFF);
+    T(toast_clip_style(c, false, "off.exe") == TOAST_CLIP_FULL);
 }
 
 // An unsaved session is new until session_seen, and stays seen through sessions.txt.

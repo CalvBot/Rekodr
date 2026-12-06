@@ -1135,20 +1135,21 @@ static ToastClip toast_clip_on(ToastClip style, u64 popup_mon, u64 game_mon)
     return style == TOAST_CLIP_SMALL && popup_mon != game_mon ? TOAST_CLIP_FULL : style;
 }
 
-// How Clip saved shows now: over a game, the game being played's choice (toast_clip_for); else the whole popup.
-static ToastClip toast_clip_now()
+// How Clip saved shows for a clip whose game played most is `game_exe`: over a game, that game's choice
+// (toast_clip_for), whichever game is in front by the time it's saved; else the whole popup.
+static ToastClip toast_clip_style(const Config &c, bool game_in_front, const char *game_exe)
 {
-    if (!sessions_game_in_front()) return TOAST_CLIP_FULL;
-    return toast_clip_for(g_app.config, g_app.audio.game.s);
+    return game_in_front ? toast_clip_for(c, game_exe) : TOAST_CLIP_FULL;
 }
 
-// A save finished: Clip saved as toast_clip_now says (Session saved always whole), unless Rekodr's own window is
+// A save finished: Clip saved as toast_clip_style says (Session saved always whole), unless Rekodr's own window is
 // in front (it shows the save itself).
-static void toast_saved(SaveKind kind, const char *path, const char *game)
+static void toast_saved(SaveKind kind, const char *path, const char *game, const char *game_exe)
 {
     if (kind == SAVE_PREVIEW || kind == SAVE_LINK) return;
     if (g_app.ui.shown && GetForegroundWindow() == g_app.ui.hwnd) return;
-    ToastClip style = kind == SAVE_SESSION ? TOAST_CLIP_FULL : toast_clip_now();
+    ToastClip style =
+        kind == SAVE_SESSION ? TOAST_CLIP_FULL : toast_clip_style(g_app.config, sessions_game_in_front(), game_exe);
     if (style == TOAST_CLIP_OFF) return;
     RECT work;
     PopupCorner corner;
