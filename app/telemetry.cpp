@@ -184,15 +184,6 @@ static u32 tel_post(const char *path, const char *json)
     return status;
 }
 
-static void tel_windows_build(char *out, i32 cap)
-{
-    wchar_t w[32] = L"";
-    DWORD size = sizeof w;
-    RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"CurrentBuildNumber",
-                 RRF_RT_REG_SZ, 0, w, &size);
-    wide_to_utf8(w, out, cap);
-}
-
 // Minutes played to the nearest 15.
 static i32 tel_minutes(i32 secs) { return (secs + 450) / 900 * 15; }
 
@@ -218,7 +209,7 @@ static void tel_stats_json(const StatCounts &c, const TelGame *games, i32 game_c
 {
     const Config &cfg = g_app.config;
     char win[32], enc[80];
-    tel_windows_build(win, sizeof win);
+    windows_build(win, sizeof win);
     json_escape(g_app.recorder.encoder_used.s[0] ? g_app.recorder.encoder_used.s : cfg.encoder.s, enc, sizeof enc);
     i32 k = snprintf(out, cap,
                      "{\"version\":\"%s\",\"windows\":\"%s\",\"encoder\":\"%s\",\"fps\":%d,\"height\":%d,\"clips\":%d,"
@@ -635,7 +626,7 @@ static DWORD WINAPI crash_thread(void *)
         char profile[MAX_PATH * 3] = "", win[32];
         wchar_t wp[MAX_PATH];
         if (GetEnvironmentVariableW(L"USERPROFILE", wp, MAX_PATH)) wide_to_utf8(wp, profile, sizeof profile);
-        tel_windows_build(win, sizeof win);
+        windows_build(win, sizeof win);
         body = crash_body(text, dump, dn, profile, win);
     }
     u32 status = body ? tel_post("/v1/crash", body) : 0;

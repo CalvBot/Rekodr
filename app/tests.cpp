@@ -2599,6 +2599,57 @@ static void test_rec_window_plan()
     T(rec_window_plan(h, h) == WIN_NONE);
 }
 
+// Capture memory: a game whose window couldn't be recorded starts on its monitor, its window is tried again after a
+// week or on another Windows build (once, counting as that week's try), and a recorded window takes it off the list
+static void test_capmem()
+{
+    static CapMem m;
+    m = {};
+    i32 plan;
+    T(!capmem_plan(&m, "game.exe", "26100", 1000, &plan) && plan == CAPMEM_WINDOW);
+    capmem_bad(&m, "game.exe", "26100", 1000);
+    T(m.n == 1);
+    T(!capmem_plan(&m, "game.exe", "26100", 1000 + 3600, &plan) && plan == CAPMEM_MONITOR);
+    T(!capmem_plan(&m, "other.exe", "26100", 1000, &plan) && plan == CAPMEM_WINDOW);
+    // a week on: the window once more, then the monitor for another week
+    i64 week = 1000 + CAPMEM_RETRY_S;
+    T(capmem_plan(&m, "game.exe", "26100", week, &plan) && plan == CAPMEM_RETRY);
+    T(!capmem_plan(&m, "game.exe", "26100", week + 60, &plan) && plan == CAPMEM_MONITOR);
+    // another Windows build: tried again at once
+    T(capmem_plan(&m, "game.exe", "26200", week + 120, &plan) && plan == CAPMEM_RETRY);
+    // a clock set back doesn't keep it on the monitor for good
+    T(capmem_plan(&m, "game.exe", "26200", 10, &plan) && plan == CAPMEM_RETRY);
+
+    // saved and loaded as it was
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path file = {};
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-capture-%u.tsv", temp, GetCurrentProcessId());
+    capmem_bad(&m, "b.exe", "26100", 5000);
+    capmem_save(m, file);
+    static CapMem l;
+    l = {};
+    capmem_load(&l, file);
+    T(l.n == 2 && !strcmp(l.e[0].exe.s, "game.exe") && !strcmp(l.e[0].build, "26200") && l.e[0].tried == 10 &&
+      !strcmp(l.e[1].exe.s, "b.exe") && l.e[1].tried == 5000);
+    DeleteFileW(file.s);
+    capmem_load(&l, file);
+    T(l.n == 0); // no file: nothing listed
+
+    // recorded: off the list
+    T(capmem_ok(&m, "game.exe") && m.n == 1 && !strcmp(m.e[0].exe.s, "b.exe"));
+    T(!capmem_ok(&m, "game.exe"));
+    // a full list drops its oldest try
+    m = {};
+    for (i32 i = 0; i < CAPMEM_MAX; i++) {
+        char exe[32];
+        snprintf(exe, sizeof exe, "g%d.exe", i);
+        capmem_bad(&m, exe, "26100", 100 + i);
+    }
+    capmem_bad(&m, "new.exe", "26100", 9999);
+    T(m.n == CAPMEM_MAX && capmem_find(m, "g0.exe") < 0 && capmem_find(m, "new.exe") >= 0 && capmem_find(m, "g1.exe") >= 0);
+}
+
 // A push to the recorder sends a pause before new settings, and new settings before an unpause
 static void test_sup_lines()
 {
@@ -10836,6 +10887,7 @@ int main()
     test_capture_one_frame_tail();
     test_capture_stop_first();
     test_rec_window_plan();
+    test_capmem();
     test_sup_lines();
     test_quality();
     test_pieces();

@@ -144,6 +144,7 @@ struct RecSettings {
     u64   hwnd;          // a game's window to record instead of the monitor (Windows Graphics Capture only); 0 = none
     i32   capture;       // CAPTURE_*
     bool  game;          // a game is being played: its screen should keep changing (the frozen-frame check)
+    Str64 game_exe;      // that game's exe, lower case (capture memory)
     i32   width, height; // scaled to this; 0 = the monitor's own size (never scaled up)
     Str64 codec;
     Str64 encoder;
@@ -250,6 +251,132 @@ static i32 rec_window_plan(u64 hwnd, u64 bad)
     return GetForegroundWindow() == w && !IsIconic(w) ? WIN_FRONT : WIN_NONE;
 }
 
+// The Windows build number ("26100"), as the registry has it.
+static void windows_build(char *out, i32 cap)
+{
+    wchar_t w[32] = L"";
+    DWORD size = sizeof w;
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"CurrentBuildNumber",
+                 RRF_RT_REG_SZ, 0, w, &size);
+    wide_to_utf8(w, out, cap);
+}
+
+// Capture memory: <local_dir>\capture.tsv, a line per game whose window Windows Graphics Capture couldn't record (it
+// didn't start, or froze), "exe<TAB>Windows build<TAB>last window try (unix seconds)". With capture on auto, such a
+// game starts on its monitor while it's in front (rec_window_plan's `bad`) instead of losing its first seconds to
+// the window again. Its window is tried again once a week, and on another Windows build; a window recorded for 10
+// minutes takes the game off the list. Only the recorder process reads and writes it.
+struct CapBad {
+    Str64 exe;
+    char  build[16];
+    i64   tried;
+};
+static const i32 CAPMEM_MAX = 256;
+static const i64 CAPMEM_RETRY_S = 7 * 24 * 3600;
+static const u64 CAPMEM_OK_MS = 10 * 60 * 1000;
+struct CapMem {
+    CapBad e[CAPMEM_MAX];
+    i32    n;
+};
+
+static i64 capmem_now()
+{
+    FILETIME t;
+    GetSystemTimeAsFileTime(&t);
+    return (((i64)t.dwHighDateTime << 32 | t.dwLowDateTime) - 116444736000000000ll) / 10000000;
+}
+
+static Path capmem_file() { return path_join(g_app.paths.local_dir, L"capture.tsv"); }
+
+static void capmem_load(CapMem *m, const Path &file)
+{
+    m->n = 0;
+    i64 size = 0;
+    char *text = read_file(file.s, &size);
+    if (!text) return;
+    for (char *line = text; line && *line && m->n < CAPMEM_MAX;) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char *build = strchr(line, '\t');
+        char *tried = build ? strchr(build + 1, '\t') : 0;
+        if (tried) {
+            *build++ = 0;
+            *tried++ = 0;
+            CapBad &b = m->e[m->n++];
+            b = {};
+            str_set(b.exe.s, line);
+            snprintf(b.build, sizeof b.build, "%s", build);
+            b.tried = _strtoi64(tried, 0, 10);
+        }
+        line = next;
+    }
+    free(text);
+}
+
+static void capmem_save(const CapMem &m, const Path &file)
+{
+    FILE *f = _wfopen(file.s, L"wb");
+    if (!f) return;
+    for (i32 i = 0; i < m.n; i++) fprintf(f, "%s\t%s\t%lld\n", m.e[i].exe.s, m.e[i].build, m.e[i].tried);
+    fclose(f);
+}
+
+static i32 capmem_find(const CapMem &m, const char *exe)
+{
+    for (i32 i = 0; i < m.n; i++)
+        if (!strcmp(m.e[i].exe.s, exe)) return i;
+    return -1;
+}
+
+// What a game's window gets at its start: CAPMEM_WINDOW (not listed: record the window), CAPMEM_MONITOR (listed:
+// its monitor while it's in front) or CAPMEM_RETRY (listed, but tried a week ago or on another build: the window
+// once more, which counts as this week's try). Returns whether m changed.
+enum { CAPMEM_WINDOW, CAPMEM_MONITOR, CAPMEM_RETRY };
+
+static bool capmem_plan(CapMem *m, const char *exe, const char *build, i64 now, i32 *plan)
+{
+    i32 i = capmem_find(*m, exe);
+    *plan = CAPMEM_WINDOW;
+    if (i < 0) return false;
+    CapBad &b = m->e[i];
+    if (!strcmp(b.build, build) && now - b.tried < CAPMEM_RETRY_S && now >= b.tried) {
+        *plan = CAPMEM_MONITOR;
+        return false;
+    }
+    *plan = CAPMEM_RETRY;
+    snprintf(b.build, sizeof b.build, "%s", build);
+    b.tried = now;
+    return true;
+}
+
+// The game's window couldn't be recorded: listed, tried now. The oldest try goes when the list is full.
+static void capmem_bad(CapMem *m, const char *exe, const char *build, i64 now)
+{
+    i32 i = capmem_find(*m, exe);
+    if (i < 0) {
+        if (m->n == CAPMEM_MAX) {
+            i32 old = 0;
+            for (i32 k = 1; k < m->n; k++)
+                if (m->e[k].tried < m->e[old].tried) old = k;
+            m->e[old] = m->e[--m->n];
+        }
+        i = m->n++;
+        m->e[i] = {};
+        str_set(m->e[i].exe.s, exe);
+    }
+    snprintf(m->e[i].build, sizeof m->e[i].build, "%s", build);
+    m->e[i].tried = now;
+}
+
+// The game's window was recorded: off the list. Returns whether it was on it.
+static bool capmem_ok(CapMem *m, const char *exe)
+{
+    i32 i = capmem_find(*m, exe);
+    if (i < 0) return false;
+    m->e[i] = m->e[--m->n];
+    return true;
+}
+
 // The settings to record with while `game` (lower-case exe, empty = the desktop) is the game being played: the
 // desktop bitrate with no game, else the game bitrate, then whatever that game sets for itself. `window` is the
 // game window to record instead of the monitor (audio.cpp keeps it), 0 for the monitor.
@@ -269,6 +396,7 @@ static RecSettings rec_settings_from(const Config &c, const char *game, u64 wind
     s.draw_mouse = c.draw_mouse;
     s.capture = capture_parse(c.capture.s);
     s.game = game && game[0];
+    if (s.game) str_set(s.game_exe.s, game);
     s.preset = c.preset;
     s.rate_control = c.rate_control;
     s.cq = c.cq;
@@ -1337,6 +1465,13 @@ static DWORD WINAPI recorder_thread(void *)
     };
     // A window that couldn't be recorded (it didn't start, or froze): rec_window_plan
     u64 bad_hwnd = 0;
+    // Capture memory (capmem_plan): the window already looked up, and the window being recorded and
+    // since when, across renewals and restarts, until it counts as recorded
+    static CapMem capmem;
+    capmem_load(&capmem, capmem_file());
+    char build[16];
+    windows_build(build, sizeof build);
+    u64 looked_up = 0, ok_hwnd = 0, ok_since = 0;
     bool window_waiting = false;
 
     auto fail = [&](const char *msg) {
@@ -1371,6 +1506,18 @@ static DWORD WINAPI recorder_thread(void *)
         }
         RecSettings s = snap.s;
         if (!s.hwnd) bad_hwnd = 0;
+        if (s.hwnd && s.hwnd != looked_up && s.capture == CAPTURE_AUTO && s.game_exe.s[0] && !rec_test_window()) {
+            looked_up = s.hwnd;
+            i32 cp;
+            if (capmem_plan(&capmem, s.game_exe.s, build, capmem_now(), &cp)) capmem_save(capmem, capmem_file());
+            if (cp == CAPMEM_MONITOR) {
+                bad_hwnd = s.hwnd;
+                log_line("%s's window couldn't be recorded before: recording its monitor while it's in front",
+                         s.game_exe.s);
+            } else if (cp == CAPMEM_RETRY) {
+                log_line("%s's window couldn't be recorded before: trying it again", s.game_exe.s);
+            }
+        }
         i32 plan = rec_window_plan(s.hwnd, bad_hwnd);
         if (plan == WIN_NONE) {
             if (!window_waiting) log_line("the game's window can't be recorded now: nothing is recorded until it can");
@@ -1631,6 +1778,19 @@ static DWORD WINAPI recorder_thread(void *)
                 announced = true;
                 healthy = true;
             }
+            if (announced && s.hwnd && s.game_exe.s[0]) {
+                u64 t = GetTickCount64();
+                if (ok_hwnd != s.hwnd) {
+                    ok_hwnd = s.hwnd;
+                    ok_since = t;
+                } else if (ok_since && t - ok_since > CAPMEM_OK_MS) {
+                    ok_since = 0;
+                    if (capmem_ok(&capmem, s.game_exe.s)) {
+                        capmem_save(capmem, capmem_file());
+                        log_line("%s's window is recorded again: it starts on its window from now on", s.game_exe.s);
+                    }
+                }
+            }
             rec_sleep(200, true);
         }
         nudge_close(&renew_nudge);
@@ -1644,6 +1804,11 @@ static DWORD WINAPI recorder_thread(void *)
         if (strained) rec_post(REC_STRAIN, 0, "");
         if (s.hwnd && code >= 0 && (!announced || frozen)) {
             bad_hwnd = s.hwnd;
+            ok_hwnd = 0;
+            if (s.capture == CAPTURE_AUTO && s.game_exe.s[0] && !rec_test_window()) {
+                capmem_bad(&capmem, s.game_exe.s, build, capmem_now());
+                capmem_save(capmem, capmem_file());
+            }
             log_line("that game's window couldn't be recorded (%s): recording its monitor while it's in front",
                      frozen ? "no new frames" : rec_why(*cap));
         } else if (wgc && s.capture == CAPTURE_AUTO && !announced && !frozen && code >= 0) {
