@@ -32,8 +32,8 @@ template <LRESULT (*proc)(HWND, UINT, WPARAM, LPARAM)>
 static LRESULT CALLBACK diag_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     LONG waiting = g_diag.waiting;
-    g_diag.waiting = 0;
     diag_beat();
+    g_diag.waiting = 0;
     LRESULT r = proc(hwnd, msg, wp, lp);
     diag_beat();
     g_diag.waiting = waiting;
