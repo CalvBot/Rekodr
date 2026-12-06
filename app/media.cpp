@@ -101,6 +101,9 @@ static void media_meta(MediaJob *j, const char *key, const char *fmt, ...)
 
 struct MediaRun;
 static thread_local MediaRun *t_media_run;
+// A thread that keeps FFmpeg's messages for itself (the screen capture) sets this; they go to it, not the log
+static thread_local void (*t_media_lines)(void *ctx, const char *line);
+static thread_local void *t_media_lines_ctx;
 static void media_fail(MediaRun *r, const char *fmt, ...);
 static void media_note(MediaRun *r, const char *msg, bool fail);
 
@@ -114,7 +117,8 @@ static void media_av_log(void *avcl, int level, const char *fmt, va_list vl)
     while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
     if (!n) return;
     // A message alone doesn't stop the job (a damaged packet is skipped); it explains a failure that follows
-    if (t_media_run) media_note(t_media_run, line, false);
+    if (t_media_lines) t_media_lines(t_media_lines_ctx, line);
+    else if (t_media_run) media_note(t_media_run, line, false);
     else log_line("ffmpeg: %s", line);
 }
 

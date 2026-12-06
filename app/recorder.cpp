@@ -1,19 +1,20 @@
-// Video: the capture ffmpeg (ddagrab -> GPU encoder -> 2 s segments in the buffer), finding a working encoder, and
-// pruning the buffer to buffer_hours and the free-space floor.
+// Video: the screen capture (Windows Graphics Capture or Desktop Duplication -> GPU encoder -> 2 s segments in the
+// buffer, all through FFmpeg's libraries in this process), finding a working encoder, and pruning the buffer to
+// buffer_hours and the free-space floor.
 //
 // Workers, none of which touch g_app:
 // - detection: a one-frame test encode per vendor and codec at start, retried while no GPU encoder works (the
 //   driver can still be loading when Windows starts Rekodr);
-// - the recorder thread: starts ffmpeg, and restarts it when it exits (lock screen, UAC, display change, driver
-//   reset), on pause and resume, and when settings that affect it change;
+// - the recorder thread: starts the capture on a thread of its own, and starts a new one when it ends (lock screen,
+//   UAC, display change, driver reset), on pause and resume, and when settings that affect it change;
 // - the pruner: every 30 s deletes footage older than buffer_hours, or the oldest early when free space is low.
 // They run in the recorder role (`rekodr.exe record`, record.cpp), which gets its settings from main over a pipe and
 // puts them in g_rec (under its lock); they report back with EV_RECORDER events, which the pipe carries to main.
 //
 // On-disk format:
-//   <buffer>\video\<run>\v_00000.mkv ...   one folder per ffmpeg run, named after its local start time
-//                        list.csv         "v_00000.mkv,0.000000,2.000000" per finished segment (ffmpeg writes it)
-//                        anchor.txt       wall-clock us of the run's first frame, no line ending
+//   <buffer>\video\<run>\v_00000.mkv ...   one folder per capture, named after its local start time
+//                        list.csv         "v_00000.mkv,0.000000,2.000000" per finished segment (the segment muxer's)
+//                        anchor.txt       the shared clock's us at the run's first frame, no line ending
 //   <buffer>\audio\<stream>\a_00000.mka   audio.cpp's, with list.csv and meta.json ("start_us": us)
 //   <buffer>\cam\<run>\v_00000.mkv        webcam.cpp's, as the video's
 //   <buffer>\activity.tsv, focus.tsv     "us<TAB>exe" lines; the pruner drops the old ones
@@ -27,12 +28,12 @@ static const char *CODECS[CODEC_COUNT] = {"h264", "hevc", "av1"};
 enum RecEvent : i64 {
     REC_DETECTED = 1, // b: vendor bits per codec, codec i in byte i
     REC_STARTED,      // b: vendor; text: "<encoder>|<run>"
-    REC_STOPPED,      // ffmpeg isn't capturing any more
+    REC_STOPPED,      // the capture ended
     REC_ERROR,        // text: what's wrong; empty when healthy again
     REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes>"
     REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
     REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops" (quality.cpp)
-    REC_CPU_FALLBACK, // text: ffmpeg's reason the GPU encoder kept failing; recording moved to the CPU
+    REC_CPU_FALLBACK, // text: why the GPU encoder kept failing; recording moved to the CPU
     REC_ATTACHED,     // main's own (record.cpp): main is connected to a recorder, new or already running
     REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
 };
@@ -53,7 +54,7 @@ static i32 vendor_parse(const char *s)
     return -1; // "auto"
 }
 
-// ffmpeg's name for a vendor's encoder of `codec`.
+// FFmpeg's name for a vendor's encoder of `codec`.
 static const char *encoder_name(i32 vendor, const char *codec)
 {
     static const char *names[VENDOR_COUNT][CODEC_COUNT] = {
@@ -77,7 +78,7 @@ static const char *capture_filter(i32 vendor)
 }
 
 // The same, scaled down to w x h on the way. QSV scales on its own surfaces; the rest scale on the CPU, because
-// this ffmpeg's scale_d3d11 and the D3D11 to CUDA mapping both fail on ddagrab's frames. Bilinear 1440p to 1080p
+// FFmpeg's scale_d3d11 and the D3D11 to CUDA mapping both fail on ddagrab's frames. Bilinear 1440p to 1080p
 // keeps up at 60 fps, and NVENC takes the BGRA frames from memory as they are.
 static void capture_filter_scaled(i32 vendor, i32 w, i32 h, char *out, i32 cap)
 {
@@ -132,9 +133,7 @@ static i64 filetime_us(FILETIME ft)
 
 // What the workers need from Config, copied by the main thread.
 struct RecSettings {
-    Path  ffmpeg;    // as configured; empty = find it
     Path  buffer_dir;
-    Path  local_dir; // for ffmpeg-video.log
     bool  buffer_by_size;
     f32   buffer_hours;
     f32   buffer_gb;
@@ -186,7 +185,7 @@ struct RecShared {
 static RecShared g_rec;
 
 // The buffer folder moving (bufmove.cpp): while g_buffer_hold is set (to the hold's number) nothing is captured, and
-// the recorder puts that number in g_rec_held once its ffmpeg has ended
+// the recorder puts that number in g_rec_held once its capture has ended
 static volatile LONG g_buffer_hold, g_rec_held;
 
 static void rec_post(i64 sub, i64 b, const char *text)
@@ -239,13 +238,11 @@ static u64 rec_test_window()
 // The settings to record with while `game` (lower-case exe, empty = the desktop) is the game being played: the
 // desktop bitrate with no game, else the game bitrate, then whatever that game sets for itself. `window` is the
 // game window to record instead of the monitor (audio.cpp keeps it), 0 for the monitor.
-static RecSettings rec_settings_from(const Config &c, const Paths &paths, const char *game, u64 window)
+static RecSettings rec_settings_from(const Config &c, const char *game, u64 window)
 {
     RecSettings s = {};
     if (rec_test_window()) window = rec_test_window();
-    s.ffmpeg = c.ffmpeg;
     s.buffer_dir = c.buffer_dir;
-    s.local_dir = paths.local_dir;
     s.buffer_by_size = c.buffer_by_size;
     s.buffer_hours = c.buffer_hours;
     s.buffer_gb = c.buffer_gb;
@@ -318,8 +315,8 @@ static i32 pick_vendor(const RecSettings &s, u8 works, bool cpu = false)
 
 // After each capture run on a GPU encoder: true when the encoder has now failed REC_GPU_FAILS times running, so
 // recording moves to the CPU. A failure is a quick run (under REC_GPU_QUICK) whose capture worked (it had frames or
-// opened a segment) and whose ffmpeg then ended or stalled with an error line, while the screen wasn't locked. Any
-// run that lasted longer clears the count, however it ended; anything else (Rekodr stopping ffmpeg itself, a
+// opened a segment) and which then failed or stalled with an error, while the screen wasn't locked. Any
+// run that lasted longer clears the count, however it ended; anything else (Rekodr stopping the capture itself, a
 // settings restart, a capture that never got the screen) leaves the count as it is.
 static const i32 REC_GPU_FAILS = 3;
 static const u64 REC_GPU_QUICK = 120000;
@@ -334,46 +331,38 @@ static bool rec_gpu_failed(i32 *fails, bool failed_run, bool captured, u64 lived
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// ffmpeg arguments, built straight into a command line. These match encoders.rs and recorder.rs argument for
-// argument, so the files come out the same.
+// What to capture and how to encode it: the capture filters in FFmpeg's text form, the encoder and its options.
 
-struct Args {
-    wchar_t s[8192];
+// An encoder's options by FFmpeg's names; setting one again replaces it.
+struct EncOpts {
+    struct {
+        char k[32];
+        char v[160];
+    } o[48];
+    i32 n;
 };
 
-static void add(Args *a, const char *arg)
+static void opt_set(EncOpts *e, const char *k, const char *v)
 {
-    cmd_arg8(a->s, COUNT(a->s), arg);
+    for (i32 i = 0; i < e->n; i++)
+        if (!strcmp(e->o[i].k, k)) {
+            str_set(e->o[i].v, v);
+            return;
+        }
+    if (e->n == COUNT(e->o)) return;
+    str_set(e->o[e->n].k, k);
+    str_set(e->o[e->n].v, v);
+    e->n++;
 }
 
-static void addf(Args *a, const char *fmt, ...)
+static void opt_setf(EncOpts *e, const char *k, const char *fmt, ...)
 {
-    char buf[1024];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(buf, sizeof buf, fmt, args);
-    va_end(args);
-    add(a, buf);
-}
-
-#define ADD(...)                                                                                                  \
-    do {                                                                                                          \
-        const char *args_[] = {__VA_ARGS__};                                                                      \
-        for (const char *x_ : args_) add(a, x_);                                                                  \
-    } while (0)
-
-// One small frame through the path a recording takes: uploaded to the capture D3D11 device (ddagrab's frames are
-// BGRA textures there), then mapped like capture_filter does. So a second GPU that can't take the captured frames
-// (an AMD iGPU next to an NVIDIA card) counts as missing.
-static void probe_args(Args *a, i32 vendor, const char *codec)
-{
-    a->s[0] = 0;
-    ADD("-hide_banner", "-loglevel", "error");
-    if (vendor != VENDOR_CPU) ADD("-init_hw_device", "d3d11va");
-    ADD("-f", "lavfi", "-i", "color=s=256x256:d=0.1", "-vf");
-    if (vendor == VENDOR_CPU) add(a, "format=yuv420p");
-    else addf(a, "format=bgra,hwupload%s", capture_filter(vendor));
-    ADD("-frames:v", "1", "-c:v", encoder_name(vendor, codec), "-f", "null", "-");
+    char v[160];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(v, sizeof v, fmt, a);
+    va_end(a);
+    opt_set(e, k, v);
 }
 
 // 0 (p1, fastest) ... 6 (p7, best).
@@ -386,9 +375,9 @@ static i32 preset_step(const char *preset)
     return (i32)(n < 1 ? 1 : n > 7 ? 7 : n) - 1;
 }
 
-// The encoder and its rate control. The keyframe interval, B-frames and the muxer are capture_args', the same for
-// every vendor.
-static void record_args(Args *a, i32 v, const RecSettings &s)
+// The encoder's rate control and speed. The keyframe interval and B-frames are capture_spec's, the same for every
+// vendor.
+static void record_opts(EncOpts *e, i32 v, const RecSettings &s)
 {
     const char *codec = s.codec.s;
     const char *rc = s.rate_control.s;
@@ -399,114 +388,82 @@ static void record_args(Args *a, i32 v, const RecSettings &s)
     snprintf(peak, sizeof peak, "%lldk", (i64)llround((f64)s.bitrate_mbps * (cbr ? 1.0 : (f64)s.peak_factor) * 1000.0));
     snprintf(cq, sizeof cq, "%d", s.cq);
     i32 step = preset_step(s.preset.s);
+    auto rate = [&](const char *b, const char *max) {
+        opt_set(e, "b", b);
+        opt_set(e, "maxrate", max);
+        opt_set(e, "bufsize", max);
+    };
 
-    ADD("-c:v", encoder_name(v, codec));
     switch (v) {
     case VENDOR_NVENC:
-        ADD("-preset", s.preset.s);
+        opt_set(e, "preset", s.preset.s);
         // Constant quality: the bitrate is only a cap, so quiet scenes take far less space.
-        if (cqm) ADD("-rc", "vbr", "-cq", cq, "-b:v", "0", "-maxrate", peak, "-bufsize", peak);
-        else if (cbr) ADD("-rc", "cbr", "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate);
-        else ADD("-rc", "vbr", "-b:v", bitrate, "-maxrate", peak, "-bufsize", peak);
-        if (s.spatial_aq) ADD("-spatial-aq", "1");
+        if (cqm) opt_set(e, "rc", "vbr"), opt_set(e, "cq", cq), rate("0", peak);
+        else if (cbr) opt_set(e, "rc", "cbr"), rate(bitrate, bitrate);
+        else opt_set(e, "rc", "vbr"), rate(bitrate, peak);
+        if (s.spatial_aq) opt_set(e, "spatial-aq", "1");
         break;
     case VENDOR_AMF: {
         // AMF has three speed levels (AV1 a fourth); p1-p7 spread over them.
-        const char *quality = step <= 1 ? "speed" : step <= 4 ? "balanced" : (av1 && step == 6) ? "high_quality" : "quality";
-        ADD("-quality", quality);
+        opt_set(e, "quality", step <= 1 ? "speed" : step <= 4 ? "balanced" : (av1 && step == 6) ? "high_quality" : "quality");
         if (cqm) {
             // No capped constant quality in AMF: fixed QP, on AV1's 0-255 scale there.
             char qp[16];
             snprintf(qp, sizeof qp, "%d", av1 ? (s.cq * 5 < 255 ? s.cq * 5 : 255) : s.cq);
-            ADD("-rc", "cqp", "-qp_i", qp, "-qp_p", qp);
+            opt_set(e, "rc", "cqp");
+            opt_set(e, "qp_i", qp);
+            opt_set(e, "qp_p", qp);
         } else if (cbr) {
-            ADD("-rc", "cbr", "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate);
+            opt_set(e, "rc", "cbr");
+            rate(bitrate, bitrate);
         } else {
-            ADD("-rc", "vbr_peak", "-b:v", bitrate, "-maxrate", peak, "-bufsize", peak);
+            opt_set(e, "rc", "vbr_peak");
+            rate(bitrate, peak);
         }
-        if (s.spatial_aq) {
-            if (av1) ADD("-aq_mode", "caq");
-            else ADD("-vbaq", "1");
-        }
+        if (s.spatial_aq) opt_set(e, av1 ? "aq_mode" : "vbaq", av1 ? "caq" : "1");
         break;
     }
     case VENDOR_QSV: {
         static const char *presets[7] = {"veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"};
-        ADD("-preset", presets[step]);
+        opt_set(e, "preset", presets[step]);
         // QSV picks its mode from what's set: maxrate = bitrate is CBR, a quality level with a bitrate is QVBR
         // (the closest it has to a capped constant quality), else VBR.
-        if (cqm) ADD("-global_quality", cq, "-b:v", bitrate, "-maxrate", peak, "-bufsize", peak);
-        else if (cbr) ADD("-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate);
-        else ADD("-b:v", bitrate, "-maxrate", peak, "-bufsize", peak);
+        if (cqm) opt_set(e, "global_quality", cq);
+        rate(bitrate, cbr ? bitrate : peak);
         break;
     }
     default: { // the CPU. Fast presets only: this runs on the cores the game wants.
         static const char *av1_presets[7] = {"12", "11", "10", "10", "9", "8", "7"};
         static const char *x26x_presets[7] = {"ultrafast", "superfast", "veryfast", "veryfast", "faster", "fast", "medium"};
-        ADD("-preset", av1 ? av1_presets[step] : x26x_presets[step]);
+        opt_set(e, "preset", av1 ? av1_presets[step] : x26x_presets[step]);
         if (cqm) {
             // CRF capped by the peak bitrate. SVT-AV1's scale goes to 63.
-            char crf[16];
-            snprintf(crf, sizeof crf, "%d", av1 ? s.cq * 63 / 51 : s.cq);
-            ADD("-crf", crf, "-maxrate", peak, "-bufsize", peak);
+            opt_setf(e, "crf", "%d", av1 ? s.cq * 63 / 51 : s.cq);
+            opt_set(e, "maxrate", peak);
+            opt_set(e, "bufsize", peak);
         } else if (av1) {
             // SVT-AV1 takes a peak only with CRF, and its CBR needs a low-delay mode too slow to keep up.
-            ADD("-b:v", bitrate);
-        } else if (cbr) {
-            ADD("-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate);
+            opt_set(e, "b", bitrate);
         } else {
-            ADD("-b:v", bitrate, "-maxrate", peak, "-bufsize", peak);
+            rate(bitrate, cbr ? bitrate : peak);
         }
         // No extra keyframes on scene cuts, which would make segments longer than 2 s.
-        if (!strcmp(codec, "hevc")) ADD("-x265-params", "log-level=error:scenecut=0");
-        else if (!av1) ADD("-sc_threshold", "0");
+        if (!strcmp(codec, "hevc")) opt_set(e, "x265-params", "log-level=error:scenecut=0");
+        else if (!av1) opt_set(e, "sc_threshold", "0");
         break;
     }
     }
 }
 
-// Everything before the two output paths: the capture -> the encoder -> 2 s segments. Frame 0's wall-clock time is
-// printed once (the `print` in setpts) and saved as the run's anchor, which lines the video up with the audio.
-// Two of these compare equal exactly when a settings change doesn't need a new ffmpeg.
-//
-// Windows Graphics Capture (gfxcapture, `wgc`) is the default: Desktop Duplication (ddagrab) can keep running while
-// handing out the same frame forever. gfxcapture scales on the GPU, and it only delivers a frame when the screen
-// changed. The output side repeats frames to hold the frame rate and counts them (dup_frames in -progress), but
-// only once the next frame comes: while the screen stays the same no segment is written, and the gap is filled in
-// when it changes. The dup count, beside the recorder's own look at the picture (ScreenWatch), is how a frozen
-// capture is spotted.
-static void capture_args(Args *a, i32 vendor, const RecSettings &s, bool wgc)
+// The player's own encoder options, written as for the command line ("-rc-lookahead 20 -tune hq"): each "-name
+// value" sets option `name` (a trailing ":v" dropped). Quotes hold a value with spaces.
+static void custom_opts(EncOpts *e, const char *text)
 {
-    a->s[0] = 0;
-    ADD("-hide_banner", "-nostats", "-loglevel", "info", "-progress", "pipe:2", "-stats_period", "1", "-init_hw_device",
-        "d3d11va", "-filter_complex");
-    if (s.test_source) {
-        addf(a, "testsrc2=size=1280x720:rate=%d,realtime,setpts='PTS+0*if(eq(N\\,0)\\,print(RTCTIME)\\,0)',format=yuv420p", s.fps);
-    } else if (wgc) {
-        char size[64] = "";
-        if (s.width > 0 && s.height > 0)
-            snprintf(size, sizeof size, ":width=%d:height=%d:resize_mode=scale_aspect", s.width, s.height);
-        addf(a,
-             "gfxcapture=%s=%llu:max_framerate=%d:capture_cursor=%d:display_border=0%s,"
-             "setpts='PTS+0*if(eq(N\\,0)\\,print(RTCTIME)\\,0)'%s",
-             s.hwnd ? "hwnd" : "hmonitor", (unsigned long long)(s.hwnd ? s.hwnd : s.hmonitor), s.fps, s.draw_mouse ? 1 : 0,
-             size, capture_filter(vendor));
-        ADD("-fps_mode", "cfr", "-r");
-        addf(a, "%d", s.fps);
-    } else {
-        char filter[160];
-        capture_filter_scaled(vendor, s.width, s.height, filter, sizeof filter);
-        addf(a, "ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d,setpts='PTS+0*if(eq(N\\,0)\\,print(RTCTIME)\\,0)'%s",
-             s.output_idx, s.fps, s.draw_mouse ? 1 : 0, filter);
-    }
-    record_args(a, vendor, s);
-    // No B-frames and a keyframe every segment: easy to cut, quick to scrub in an editor.
-    ADD("-bf", "0", "-g");
-    addf(a, "%d", s.fps * SEGMENT_SECS);
-    // The player's own options last, so they win (ffmpeg takes the last of a repeated option)
-    char custom[256];
-    str_set(custom, s.encoder_args);
-    for (char *p = custom; *p;) {
+    char buf[256];
+    str_set(buf, text);
+    char *words[64];
+    i32 n = 0;
+    for (char *p = buf; *p && n < COUNT(words);) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p) break;
         char *start = p;
@@ -517,20 +474,71 @@ static void capture_args(Args *a, i32 vendor, const RecSettings &s, bool wgc)
             while (*p && *p != ' ' && *p != '\t') p++;
         }
         if (*p) *p++ = 0;
-        add(a, start);
+        words[n++] = start;
     }
-    ADD("-f", "segment", "-segment_time");
-    addf(a, "%d", SEGMENT_SECS);
-    ADD("-segment_format", "matroska", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list");
+    for (i32 i = 0; i + 1 < n; i++) {
+        if (words[i][0] != '-' || !words[i][1]) continue;
+        char key[32];
+        str_set(key, words[i] + 1);
+        size_t len = strlen(key);
+        if (len > 2 && !strcmp(key + len - 2, ":v")) key[len - 2] = 0;
+        else if (len > 4 && !strcmp(key + len - 4, ":v:0")) key[len - 4] = 0;
+        opt_set(e, key, words[++i]);
+    }
+}
+
+// A capture: its filters end where the encoder takes the frames. Two compare equal (memcmp) exactly when a settings
+// change doesn't need a new capture.
+struct CapSpec {
+    char    graph[512];
+    char    encoder[32];
+    EncOpts opts;
+    i32     fps;
+    bool    test; // a test picture, nothing captured: no GPU device
+};
+
+// Windows Graphics Capture (gfxcapture, `wgc`) is the default: Desktop Duplication (ddagrab) can keep running while
+// handing out the same frame forever. gfxcapture scales on the GPU, and it only delivers a frame when the screen
+// changed. The capture thread repeats frames to hold the frame rate and counts them, but only once the next frame
+// comes: while the screen stays the same nothing is written, and the gap is filled in when it changes. The repeat
+// count, beside the recorder's own look at the picture (ScreenWatch), is how a frozen capture is spotted.
+static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
+{
+    memset(c, 0, sizeof *c);
+    c->fps = s.fps;
+    c->test = s.test_source;
+    if (s.test_source) {
+        snprintf(c->graph, sizeof c->graph, "testsrc2=size=1280x720:rate=%d,realtime,format=yuv420p", s.fps);
+    } else if (wgc) {
+        char size[64] = "";
+        if (s.width > 0 && s.height > 0)
+            snprintf(size, sizeof size, ":width=%d:height=%d:resize_mode=scale_aspect", s.width, s.height);
+        snprintf(c->graph, sizeof c->graph, "gfxcapture=%s=%llu:max_framerate=%d:capture_cursor=%d:display_border=0%s%s",
+                 s.hwnd ? "hwnd" : "hmonitor", (unsigned long long)(s.hwnd ? s.hwnd : s.hmonitor), s.fps,
+                 s.draw_mouse ? 1 : 0, size, capture_filter(vendor));
+    } else {
+        char filter[160];
+        capture_filter_scaled(vendor, s.width, s.height, filter, sizeof filter);
+        snprintf(c->graph, sizeof c->graph, "ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d%s", s.output_idx, s.fps,
+                 s.draw_mouse ? 1 : 0, filter);
+    }
+    str_set(c->encoder, encoder_name(vendor, s.codec.s));
+    record_opts(&c->opts, vendor, s);
+    // No B-frames and a keyframe every segment: easy to cut, quick to scrub in an editor.
+    opt_set(&c->opts, "bf", "0");
+    opt_setf(&c->opts, "g", "%d", s.fps * SEGMENT_SECS);
+    // The player's own options last, so they win
+    custom_opts(&c->opts, s.encoder_args);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Encoder detection
 
+static bool capture_probe(i32 vendor, const char *codec);
+
 struct DetectJob {
-    Path ffmpeg;
-    i32  codec;
-    u8   works;
+    i32 codec;
+    u8  works;
 };
 
 static DetectJob g_detect_jobs[CODEC_COUNT];
@@ -539,11 +547,8 @@ static DWORD WINAPI detect_codec_thread(void *arg)
 {
     DetectJob *j = (DetectJob *)arg;
     j->works = 0;
-    for (i32 v = 0; v < VENDOR_COUNT; v++) {
-        Args a;
-        probe_args(&a, v, CODECS[j->codec]);
-        if (proc_run(j->ffmpeg.s, a.s, 15000, 0, 0) == 0) j->works |= (u8)(1 << v);
-    }
+    for (i32 v = 0; v < VENDOR_COUNT; v++)
+        if (capture_probe(v, CODECS[j->codec])) j->works |= (u8)(1 << v);
     return 0;
 }
 
@@ -565,39 +570,23 @@ static void detect_summary(const u8 *works, char *out, i32 cap)
     }
 }
 
-// Until ffmpeg is found (being downloaded by ffget, or a path still to be set in Options) it is looked for every
-// 5 s, and the encoders are tested as soon as it is there. A GPU driver can still be loading when Windows starts
-// Rekodr, so finding no GPU encoder is then retried 4 times, 30 s apart. The recorder thread switches over when
-// a retry finds one.
+// The encoders are tested at start. A GPU driver can still be loading when Windows starts Rekodr, so finding no GPU
+// encoder is retried 4 times, 30 s apart. The recorder thread switches over when a retry finds one.
 static DWORD WINAPI detect_thread(void *)
 {
     char last[256] = "";
-    bool posted = false;
     for (i32 attempt = 0;;) {
-        AcquireSRWLockShared(&g_rec.lock);
-        Path configured = g_rec.settings.ffmpeg;
-        ReleaseSRWLockShared(&g_rec.lock);
-
         u8 works[CODEC_COUNT] = {};
-        Path ffmpeg;
         u64 took = GetTickCount64();
-        bool have = ffmpeg_find(configured, &ffmpeg);
-        if (!have && posted) { // nothing new to say: wait for it
-            if (rec_sleep(5000, false)) break;
-            continue;
+        HANDLE threads[CODEC_COUNT];
+        for (i32 c = 0; c < CODEC_COUNT; c++) {
+            g_detect_jobs[c].codec = c;
+            threads[c] = thread_start(detect_codec_thread, &g_detect_jobs[c]);
         }
-        if (have) {
-            HANDLE threads[CODEC_COUNT];
-            for (i32 c = 0; c < CODEC_COUNT; c++) {
-                g_detect_jobs[c].ffmpeg = ffmpeg;
-                g_detect_jobs[c].codec = c;
-                threads[c] = thread_start(detect_codec_thread, &g_detect_jobs[c]);
-            }
-            WaitForMultipleObjects(CODEC_COUNT, threads, TRUE, INFINITE);
-            for (i32 c = 0; c < CODEC_COUNT; c++) {
-                CloseHandle(threads[c]);
-                works[c] = g_detect_jobs[c].works;
-            }
+        WaitForMultipleObjects(CODEC_COUNT, threads, TRUE, INFINITE);
+        for (i32 c = 0; c < CODEC_COUNT; c++) {
+            CloseHandle(threads[c]);
+            works[c] = g_detect_jobs[c].works;
         }
         char summary[256];
         detect_summary(works, summary, sizeof summary);
@@ -616,11 +605,6 @@ static DWORD WINAPI detect_thread(void *)
         i64 packed = 0;
         for (i32 c = 0; c < CODEC_COUNT; c++) packed |= (i64)works[c] << (8 * c);
         rec_post(REC_DETECTED, packed, summary);
-        posted = true;
-        if (!have) {
-            if (rec_sleep(5000, false)) break;
-            continue;
-        }
 
         bool gpu = false;
         for (i32 c = 0; c < CODEC_COUNT; c++) gpu |= (works[c] & ~(1 << VENDOR_CPU)) != 0;
@@ -630,133 +614,307 @@ static DWORD WINAPI detect_thread(void *)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The capture ffmpeg
+// The capture: FFmpeg's libraries on a thread of its own, from the capture filters through the encoder to 2 s
+// Matroska segments (FFmpeg's segment muxer, which lists each finished one in list.csv). Clusters of up to 1 s are
+// flushed as they're made, so the segment being written can be read up to its last second.
 
-// Reads ffmpeg's stderr for one run: saves the anchor, writes the rest (minus per-segment chatter) to
-// ffmpeg-video.log, and keeps the newest lines for the native log when the run fails.
 enum { REC_RECENT = 8 };
-struct StderrReader {
-    HANDLE pipe;
-    Path   run_dir;
-    Path   log;
-    char   recent[REC_RECENT][320]; // the newest lines, a ring: recent[(recent_n - 1) % REC_RECENT] is the newest
-    i32    recent_n;
-    volatile LONG failed;         // ffmpeg said "Conversion failed!": it can hang on after that instead of exiting
-    volatile i64 segment_tick; // GetTickCount64 when ffmpeg last opened a segment (the stall watchdog reads it)
-    volatile i64 frames, dups; // -progress totals: frames written, and how many of them were repeats
-    volatile i64 drops;        // -progress drop_frames: frames ffmpeg dropped
-    volatile i64 out_us;       // -progress out_time_us: how much video has been written
-    volatile i64 progress_tick; // GetTickCount64 of the last -progress line: ffmpeg is still running its loop
+struct Capture {
+    CapSpec       spec;
+    Path          run_dir;
+    HANDLE        thread;
+    volatile LONG refs;    // the capture thread and the recorder thread: the last to let go frees it
+    volatile LONG stop;    // finish the segment and end
+    volatile LONG ended;   // the thread is done, and `code` says how
+    i32           code;    // 0 = ended when asked, 1 = failed
+    volatile LONG in_pull; // waiting on the capture for a frame (a still screen keeps it there)
+    volatile i64  segment_tick; // GetTickCount64 when a segment began (a keyframe was written)
+    volatile i64  frames, dups; // frames encoded, and how many of them repeated the one before
+    volatile i64  drops;        // frames the capture gave that the frame rate had no room for
+    volatile i64  out_us;       // how much video has been written
+    SRWLOCK       lock;         // the lines and the error
+    char          recent[REC_RECENT][320]; // FFmpeg's newest error lines, a ring: the newest is (recent_n - 1)
+    i32           recent_n;
+    char          error[400];   // what ended it, when it failed
 };
 
-// A -progress line ("frame=123", "dup_frames=4", "progress=continue"): a lower-case key, '=', no spaces.
-static bool rec_progress_line(const char *line)
+// Capture threads asked to stop that are still waiting on a frame (a capture that stopped handing them out). Each
+// ends by itself once a frame comes.
+static volatile LONG g_cap_abandoned;
+
+static void capture_release(Capture *c)
 {
-    if (line[0] < 'a' || line[0] > 'z' || strchr(line, ' ')) return false;
-    const char *eq = strchr(line, '=');
-    return eq != 0;
+    if (InterlockedDecrement(&c->refs)) return;
+    if (c->thread) CloseHandle(c->thread);
+    delete c;
 }
 
-static StderrReader g_reader;
-
-static DWORD WINAPI stderr_thread(void *arg)
+static void cap_line(void *ctx, const char *line)
 {
-    StderrReader *r = (StderrReader *)arg;
-    FILE *log = _wfopen(r->log.s, L"ab");
-    char line[2048];
-    while (pipe_read_line(r->pipe, line, sizeof line)) {
-        if (starts_with(line, "[Eval @")) {
-            // "[Eval @ 0000...] 1794748014750753.000000": RTCTIME of frame 0, us since 1970
-            const char *v = strrchr(line, ' ');
-            f64 us = v ? strtod(v + 1, 0) : 0;
-            if (us > 0) {
-                char text[32];
-                i32 n = snprintf(text, sizeof text, "%lld", (i64)llround(us));
-                Path anchor = path_join(r->run_dir, L"anchor.txt");
-                HANDLE f = CreateFileW(anchor.s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-                if (f != INVALID_HANDLE_VALUE) {
-                    DWORD written;
-                    WriteFile(f, text, (DWORD)n, &written, 0);
-                    CloseHandle(f);
-                } else {
-                    log_line("couldn't write the video anchor (%d)", (int)GetLastError());
-                }
+    Capture *c = (Capture *)ctx;
+    AcquireSRWLockExclusive(&c->lock);
+    str_set(c->recent[c->recent_n % REC_RECENT], line);
+    c->recent_n++;
+    ReleaseSRWLockExclusive(&c->lock);
+}
+
+static bool cap_fail(Capture *c, const char *what, int e)
+{
+    char b[AV_ERROR_MAX_STRING_SIZE];
+    av_strerror(e, b, sizeof b);
+    AcquireSRWLockExclusive(&c->lock);
+    if (!c->error[0]) snprintf(c->error, sizeof c->error, "%s: %s", what, b);
+    ReleaseSRWLockExclusive(&c->lock);
+    return false;
+}
+
+// The capture thread's own FFmpeg objects.
+struct CapRun {
+    AVBufferRef     *device; // D3D11, for every filter of the graph
+    AVFilterGraph   *graph;
+    AVFilterContext *sink;
+    AVCodecContext  *enc;
+    AVFormatContext *oc;
+    AVStream        *st;
+    bool             header;
+    AVFrame         *frame, *last;
+    AVPacket        *pkt;
+};
+
+static void cap_run_free(CapRun *r)
+{
+    avfilter_graph_free(&r->graph);
+    avcodec_free_context(&r->enc);
+    if (r->oc) avformat_free_context(r->oc);
+    r->oc = 0;
+    av_frame_free(&r->frame);
+    av_frame_free(&r->last);
+    av_packet_free(&r->pkt);
+    av_buffer_unref(&r->device);
+}
+
+// The graph from its text, ending in a sink. Every filter gets the D3D11 device before it starts (hwupload wants it
+// then).
+static bool cap_graph(Capture *c, CapRun *r, const char *text, bool gpu)
+{
+    int e = 0;
+    if (gpu && (e = av_hwdevice_ctx_create(&r->device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0)) < 0)
+        return cap_fail(c, "the GPU device", e);
+    r->graph = avfilter_graph_alloc();
+    if (!r->graph) return cap_fail(c, "the capture", AVERROR(ENOMEM));
+    AVFilterGraphSegment *seg = 0;
+    AVFilterInOut *in = 0, *out = 0;
+    e = avfilter_graph_segment_parse(r->graph, text, 0, &seg);
+    if (e >= 0) e = avfilter_graph_segment_create_filters(seg, 0);
+    for (unsigned i = 0; e >= 0 && r->device && i < r->graph->nb_filters; i++)
+        if (!r->graph->filters[i]->hw_device_ctx) r->graph->filters[i]->hw_device_ctx = av_buffer_ref(r->device);
+    if (e >= 0) e = avfilter_graph_segment_apply_opts(seg, 0);
+    if (e >= 0) e = avfilter_graph_segment_init(seg, 0);
+    if (e >= 0) e = avfilter_graph_segment_link(seg, 0, &in, &out);
+    avfilter_graph_segment_free(&seg);
+    if (e >= 0 && (in || !out || out->next)) e = AVERROR(EINVAL); // a source and its filters: one end, no inputs
+    if (e >= 0) e = avfilter_graph_create_filter(&r->sink, avfilter_get_by_name("buffersink"), "out", 0, 0, r->graph);
+    if (e >= 0) e = avfilter_link(out->filter_ctx, out->pad_idx, r->sink, 0);
+    avfilter_inout_free(&in);
+    avfilter_inout_free(&out);
+    if (e < 0) return cap_fail(c, "the capture's filters", e);
+    e = avfilter_graph_config(r->graph, 0);
+    if (e < 0) return cap_fail(c, "starting the capture", e);
+    r->frame = av_frame_alloc();
+    r->last = av_frame_alloc();
+    r->pkt = av_packet_alloc();
+    if (!r->frame || !r->last || !r->pkt) return cap_fail(c, "the capture", AVERROR(ENOMEM));
+    return true;
+}
+
+// The next frame from the capture into r->frame. False on an error, or when the capture ended (a window closed).
+static bool cap_pull(Capture *c, CapRun *r)
+{
+    InterlockedExchange(&c->in_pull, 1);
+    int e = av_buffersink_get_frame(r->sink, r->frame);
+    InterlockedExchange(&c->in_pull, 0);
+    if (e == AVERROR_EOF) {
+        AcquireSRWLockExclusive(&c->lock);
+        if (!c->error[0]) snprintf(c->error, sizeof c->error, "the captured window closed");
+        ReleaseSRWLockExclusive(&c->lock);
+        return false;
+    }
+    return e < 0 ? cap_fail(c, "capturing", e) : true;
+}
+
+// The encoder, shaped by the sink and the first frame (its colours, as the command line takes them).
+static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *opts, i32 fps, bool global_header)
+{
+    const AVCodec *codec = avcodec_find_encoder_by_name(name);
+    if (!codec) return cap_fail(c, name, AVERROR_ENCODER_NOT_FOUND);
+    AVCodecContext *e = r->enc = avcodec_alloc_context3(codec);
+    if (!e) return cap_fail(c, name, AVERROR(ENOMEM));
+    e->width = av_buffersink_get_w(r->sink);
+    e->height = av_buffersink_get_h(r->sink);
+    e->pix_fmt = (AVPixelFormat)av_buffersink_get_format(r->sink);
+    if (AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(r->sink)) e->hw_frames_ctx = av_buffer_ref(hw);
+    e->sample_aspect_ratio = AVRational{1, 1};
+    e->time_base = AVRational{1, fps};
+    e->framerate = AVRational{fps, 1};
+    e->color_range = r->frame->color_range;
+    e->color_primaries = r->frame->color_primaries;
+    e->color_trc = r->frame->color_trc;
+    e->colorspace = r->frame->colorspace;
+    if (global_header) e->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    AVDictionary *d = 0;
+    for (i32 i = 0; opts && i < opts->n; i++) av_dict_set(&d, opts->o[i].k, opts->o[i].v, 0);
+    int err = avcodec_open2(e, codec, &d);
+    for (const AVDictionaryEntry *left = 0; err >= 0 && (left = av_dict_iterate(d, left));)
+        log_line("%s took no option %s", name, left->key);
+    av_dict_free(&d);
+    return err < 0 ? cap_fail(c, name, err) : true;
+}
+
+// The encoder's packets so far, into the segments.
+static bool cap_write(Capture *c, CapRun *r)
+{
+    for (;;) {
+        int e = avcodec_receive_packet(r->enc, r->pkt);
+        if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return true;
+        if (e < 0) return cap_fail(c, "encoding", e);
+        bool key = (r->pkt->flags & AV_PKT_FLAG_KEY) != 0;
+        i64 us = av_rescale_q(r->pkt->pts + (r->pkt->duration > 0 ? r->pkt->duration : 1), r->enc->time_base, AV_TIME_BASE_Q);
+        av_packet_rescale_ts(r->pkt, r->enc->time_base, r->st->time_base);
+        r->pkt->stream_index = 0;
+        e = av_interleaved_write_frame(r->oc, r->pkt);
+        if (e < 0) return cap_fail(c, "writing", e);
+        if (key) c->segment_tick = (i64)GetTickCount64();
+        c->out_us = us;
+    }
+}
+
+static bool cap_encode(Capture *c, CapRun *r, AVFrame *f)
+{
+    int e = avcodec_send_frame(r->enc, f);
+    if (e < 0) return cap_fail(c, "encoding", e);
+    return cap_write(c, r);
+}
+
+// The run's anchor: the shared clock's time of frame 0, which lines the video up with the audio.
+static void cap_anchor(const Path &run_dir)
+{
+    char text[32];
+    i32 n = snprintf(text, sizeof text, "%lld", now_us());
+    Path anchor = path_join(run_dir, L"anchor.txt");
+    HANDLE f = CreateFileW(anchor.s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (f == INVALID_HANDLE_VALUE) {
+        log_line("couldn't write the video anchor (%d)", (int)GetLastError());
+        return;
+    }
+    DWORD written;
+    WriteFile(f, text, (DWORD)n, &written, 0);
+    CloseHandle(f);
+}
+
+static bool cap_open_file(Capture *c, CapRun *r)
+{
+    char pattern[MAX_PATH * 3], list[MAX_PATH * 3];
+    wide_to_utf8(path_join(c->run_dir, L"v_%05d.mkv").s, pattern, sizeof pattern);
+    wide_to_utf8(path_join(c->run_dir, L"list.csv").s, list, sizeof list);
+    int e = avformat_alloc_output_context2(&r->oc, 0, "segment", pattern);
+    if (e < 0) return cap_fail(c, "the segments", e);
+    r->st = avformat_new_stream(r->oc, 0);
+    if (!r->st) return cap_fail(c, "the segments", AVERROR(ENOMEM));
+    e = avcodec_parameters_from_context(r->st->codecpar, r->enc);
+    if (e < 0) return cap_fail(c, "the segments", e);
+    r->st->time_base = r->enc->time_base;
+    AVDictionary *o = 0;
+    av_dict_set_int(&o, "segment_time", SEGMENT_SECS, 0);
+    av_dict_set(&o, "segment_format", "matroska", 0);
+    av_dict_set(&o, "segment_format_options", "cluster_time_limit=1000:flush_packets=1", 0);
+    av_dict_set(&o, "reset_timestamps", "0", 0);
+    av_dict_set(&o, "segment_list_type", "csv", 0);
+    av_dict_set(&o, "segment_list", list, 0);
+    e = avformat_write_header(r->oc, &o);
+    av_dict_free(&o);
+    if (e < 0) return cap_fail(c, "the segments", e);
+    r->header = true;
+    return true;
+}
+
+// Captures until asked to stop or something fails. Frames go out at a steady frame rate: a gap since the last frame
+// is filled with repeats of it, and a frame that comes before its slot is dropped.
+static bool cap_run(Capture *c, CapRun *r)
+{
+    const CapSpec &s = c->spec;
+    if (!cap_graph(c, r, s.graph, !s.test)) return false;
+    if (!cap_pull(c, r)) return false;
+    cap_anchor(c->run_dir);
+    if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true) || !cap_open_file(c, r)) return false;
+    AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
+    i64 first = r->frame->pts, last_slot = -1;
+    for (;;) {
+        i64 slot = av_rescale_q_rnd(r->frame->pts - first, tb, rate, AV_ROUND_NEAR_INF);
+        if (slot <= last_slot) {
+            c->drops++;
+        } else {
+            for (i64 at = last_slot + 1; at < slot && r->last->buf[0]; at++) {
+                r->last->pts = at;
+                if (!cap_encode(c, r, r->last)) return false;
+                c->frames++;
+                c->dups++;
             }
-            continue;
+            r->frame->pts = slot;
+            r->frame->duration = 1;
+            av_frame_unref(r->last);
+            if (av_frame_ref(r->last, r->frame) < 0) return cap_fail(c, "the capture", AVERROR(ENOMEM));
+            if (!cap_encode(c, r, r->frame)) return false;
+            c->frames++;
+            last_slot = slot;
         }
-        if (strstr(line, "Opening '")) {
-            r->segment_tick = (i64)GetTickCount64();
-            continue;
-        }
-        if (rec_progress_line(line)) {
-            r->progress_tick = (i64)GetTickCount64();
-            if (starts_with(line, "frame=")) r->frames = _atoi64(line + 6);
-            else if (starts_with(line, "dup_frames=")) r->dups = _atoi64(line + 11);
-            else if (starts_with(line, "drop_frames=")) r->drops = _atoi64(line + 12);
-            else if (starts_with(line, "out_time_us=")) r->out_us = _atoi64(line + 12);
-            continue;
-        }
-        if (starts_with(line, "  ")) continue;
-        if (log) fprintf(log, "%s\n", line);
-        if (!strcmp(line, "Conversion failed!")) InterlockedExchange(&r->failed, 1);
-        str_set(r->recent[r->recent_n % REC_RECENT], line);
-        r->recent_n++;
+        av_frame_unref(r->frame);
+        if (c->stop) return true;
+        if (!cap_pull(c, r)) return false;
     }
-    if (log) fclose(log);
+}
+
+static DWORD WINAPI capture_thread(void *arg)
+{
+    Capture *c = (Capture *)arg;
+    media_init();
+    t_media_lines = cap_line;
+    t_media_lines_ctx = c;
+    CapRun r = {};
+    bool ok = cap_run(c, &r);
+    if (r.header) {
+        // What the encoder still holds, then the last segment closed and listed
+        if (ok) ok = cap_encode(c, &r, 0);
+        int e = av_write_trailer(r.oc);
+        if (ok && e < 0) ok = cap_fail(c, "closing the segment", e);
+    }
+    cap_run_free(&r);
+    t_media_lines = 0;
+    c->code = ok ? 0 : 1;
+    if (InterlockedExchange(&c->ended, 1) == 2) InterlockedDecrement(&g_cap_abandoned);
+    capture_release(c);
     return 0;
 }
 
-// A line of ffmpeg's that tells nothing about a failure: its closing totals ("frame=... speed=1x", "video:296KiB ...
-// muxing overhead"), "Conversion failed!" itself, and its own talk about stopping.
-static bool rec_chatter(const char *line)
+// A capture of `spec` into `run_dir`, on a thread of its own. 0 if it couldn't start.
+static Capture *capture_start(const CapSpec &spec, const Path &run_dir)
 {
-    return starts_with(line, "frame=") || starts_with(line, "size=") || starts_with(line, "speed=") ||
-           strstr(line, "muxing overhead") || !strcmp(line, "Conversion failed!") || strstr(line, "[q]");
-}
-
-// The newest error ffmpeg gave in its last lines: a line whose message starts with "Error" first ("[vost#0:0 @ ...]
-// Error submitting a frame"), else one naming an error anywhere. 0 when there is none.
-static const char *rec_error(const StderrReader &r)
-{
-    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
-    for (i32 pass = 0; pass < 2; pass++)
-        for (i32 i = r.recent_n - 1; i >= from; i--) {
-            const char *line = r.recent[i % REC_RECENT], *msg = line;
-            if (rec_chatter(line)) continue;
-            if (line[0] == '[' && strstr(line, "] ")) msg = strstr(line, "] ") + 2;
-            if (pass == 0 ? starts_with(msg, "Error") : (strstr(line, "error") || strstr(line, "Error")) != 0) return line;
-        }
-    return 0;
-}
-
-// What made the run end, in one line: its error (rec_error). ffmpeg's other lines say nothing about it; they are in
-// the log's "ffmpeg's last lines" (rec_log_recent).
-static const char *rec_why(const StderrReader &r)
-{
-    const char *e = rec_error(r);
-    return e ? e : "no error from ffmpeg";
-}
-
-// Writes the run's last lines from ffmpeg to the native log, so a failure can be read there without ffmpeg-video.log.
-// Once per kind of failure: a capture failing the same way every few seconds logs its lines once. Call it after the
-// reader thread ended.
-static void rec_log_recent(const StderrReader &r, u64 *logged)
-{
-    // The same failure, told apart from another: its lines without the addresses ffmpeg prints ("[h264_amf @ 0000...]")
-    u64 h = 1469598103934665603ull;
-    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
-    for (i32 i = from; i < r.recent_n; i++) {
-        bool addr = false;
-        for (const char *c = r.recent[i % REC_RECENT]; *c; c++) {
-            if (c[0] == '@' && c[1] == ' ') addr = true;
-            else if (*c == ']') addr = false;
-            if (!addr) h = (h ^ (u8)*c) * 1099511628211ull;
-        }
+    Capture *c = new Capture();
+    c->spec = spec;
+    c->run_dir = run_dir;
+    c->refs = 2;
+    c->thread = CreateThread(0, 1 << 20, capture_thread, c, CREATE_SUSPENDED, 0);
+    if (!c->thread) {
+        delete c;
+        return 0;
     }
-    if (!r.recent_n || h == *logged) return;
-    *logged = h;
-    log_line("ffmpeg's last lines:");
-    for (i32 i = from; i < r.recent_n; i++) log_line("  %s", r.recent[i % REC_RECENT]);
+    ResumeThread(c->thread);
+    return c;
+}
+
+// -1 while it runs, else 0 (ended when asked) or 1 (failed).
+static i32 capture_code(const Capture *c)
+{
+    return InterlockedCompareExchange((volatile LONG *)&c->ended, 0, 0) ? c->code : -1;
 }
 
 // Whether the screen is locked (or another desktop, such as a UAC prompt's, has the input): no capture works then.
@@ -770,20 +928,17 @@ static bool screen_locked()
     return _wcsicmp(name, L"Default") != 0;
 }
 
-// Asks ffmpeg to finish the current segment and exit; kills it if it doesn't within `patience` ms (a stalled ffmpeg
-// never acts on the q, so a stall gives it only a second).
+// Asks the capture to finish its segment and end, waiting up to `patience` ms (a stalled capture gets only a
+// second). One that doesn't end is left to end by itself once a frame comes; while three are left like that, the
+// recorder ends, and main starts a new one.
 //
-// ffmpeg finishes only once the capture hands it one more frame, and Windows Graphics Capture hands out a frame only
-// when the screen changes: on a still screen ffmpeg would wait forever. So while it stops, a 1x1 fully transparent
-// window that never takes focus or clicks hops between two pixels in a corner of the captured monitor (`nudge`, 0
-// when the capture isn't a monitor's), and each hop is a changed screen.
-static void capture_stop(Proc *p, HMONITOR nudge, bool quiet = false, u32 patience = 5000)
+// The capture thread sees the request after its next frame, and Windows Graphics Capture hands out a frame only when
+// the screen changes: on a still screen it would wait forever. So while it stops, a 1x1 fully transparent window
+// that never takes focus or clicks hops between two pixels in a corner of the captured monitor (`nudge`, 0 when the
+// capture isn't a monitor's), and each hop is a changed screen.
+static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 patience = 5000)
 {
-    if (p->in) {
-        DWORD written;
-        WriteFile(p->in, "q", 1, &written, 0);
-        proc_close_stdin(p);
-    }
+    InterlockedExchange(&c->stop, 1);
     MONITORINFO mi = {sizeof mi};
     HWND hop = 0;
     if (nudge && GetMonitorInfoW(nudge, &mi)) {
@@ -792,27 +947,96 @@ static void capture_stop(Proc *p, HMONITOR nudge, bool quiet = false, u32 patien
         if (hop) SetLayeredWindowAttributes(hop, 0, 0, LWA_ALPHA);
     }
     u64 asked = GetTickCount64();
-    for (i32 n = 0; hop && proc_wait(p, 0) < 0 && GetTickCount64() - asked < patience; n++) {
-        // ffmpeg reads the q between frames, up to a second after it was sent: keep making frames until it's gone
-        SetWindowPos(hop, HWND_TOPMOST, mi.rcMonitor.right - 1 - (n & 1), mi.rcMonitor.bottom - 1, 0, 0,
-                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        MSG msg;
-        while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
-        proc_wait(p, 100);
+    for (i32 n = 0; capture_code(c) < 0 && GetTickCount64() - asked < patience; n++) {
+        if (hop) {
+            SetWindowPos(hop, HWND_TOPMOST, mi.rcMonitor.right - 1 - (n & 1), mi.rcMonitor.bottom - 1, 0, 0,
+                         SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            MSG msg;
+            while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+        }
+        rec_beat();
+        WaitForSingleObject(c->thread, 100);
     }
     if (hop) DestroyWindow(hop);
-    u64 spent = GetTickCount64() - asked;
-    for (u64 left = spent < patience ? patience - spent : 0; proc_wait(p, 0) < 0 && left; ) {
-        u32 part = left < 500 ? (u32)left : 500;
-        rec_beat();
-        proc_wait(p, part);
-        left -= part;
+    if (capture_code(c) >= 0) return;
+    // Not ended: marked as left to itself (ended goes 0 -> 2), unless it ended just now
+    if (InterlockedCompareExchange(&c->ended, 2, 0) != 0) return;
+    LONG left = InterlockedIncrement(&g_cap_abandoned);
+    if (!quiet) log_line("the video capture didn't stop when asked; it ends once a frame comes");
+    c->code = 1;
+    if (left >= 3) {
+        log_line("three video captures are stuck: restarting the recorder");
+        log_flush();
+        TerminateProcess(GetCurrentProcess(), 3);
     }
-    if (proc_wait(p, 0) < 0) {
-        if (!quiet) log_line("video ffmpeg didn't stop when asked; killing it");
-        proc_kill(p);
-        proc_wait(p, 2000);
+}
+
+// One small frame through the path a recording takes: uploaded to a D3D11 device (the captures' frames are BGRA
+// textures there), mapped like capture_filter does, then encoded. So a second GPU that can't take the captured
+// frames (an AMD iGPU next to an NVIDIA card) counts as missing.
+static bool capture_probe(i32 vendor, const char *codec)
+{
+    Capture c = {};
+    media_init();
+    t_media_lines = cap_line; // its errors say nothing while looking: they're not logged
+    t_media_lines_ctx = &c;
+    char graph[256];
+    if (vendor == VENDOR_CPU) snprintf(graph, sizeof graph, "color=s=256x256:r=30:d=0.1,format=yuv420p");
+    else snprintf(graph, sizeof graph, "color=s=256x256:r=30:d=0.1,format=bgra,hwupload%s", capture_filter(vendor));
+    CapRun r = {};
+    bool ok = cap_graph(&c, &r, graph, vendor != VENDOR_CPU) && cap_pull(&c, &r) &&
+              cap_encoder(&c, &r, encoder_name(vendor, codec), 0, 30, false);
+    if (ok) {
+        r.frame->pts = 0;
+        ok = avcodec_send_frame(r.enc, r.frame) >= 0 && avcodec_send_frame(r.enc, 0) >= 0 &&
+             avcodec_receive_packet(r.enc, r.pkt) >= 0;
     }
+    cap_run_free(&r);
+    t_media_lines = 0;
+    return ok;
+}
+
+// What ended the capture, in one line: the step that failed and why ("encoding: Generic error in an external
+// library"), else the newest of FFmpeg's error lines, one whose message starts with "Error" first, else one naming an
+// error anywhere. 0 when there is none.
+static const char *rec_error(const Capture &r)
+{
+    if (r.error[0]) return r.error;
+    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
+    for (i32 pass = 0; pass < 2; pass++)
+        for (i32 i = r.recent_n - 1; i >= from; i--) {
+            const char *line = r.recent[i % REC_RECENT], *msg = line;
+            if (line[0] == '[' && strstr(line, "] ")) msg = strstr(line, "] ") + 2;
+            if (pass == 0 ? starts_with(msg, "Error") : (strstr(line, "error") || strstr(line, "Error")) != 0) return line;
+        }
+    return 0;
+}
+
+static const char *rec_why(const Capture &r)
+{
+    const char *e = rec_error(r);
+    return e ? e : "no error from FFmpeg";
+}
+
+// Writes the capture's last error lines from FFmpeg to the log. Once per kind of failure: a capture failing the same
+// way every few seconds logs its lines once. Call it after the capture ended.
+static void rec_log_recent(const Capture &r, u64 *logged)
+{
+    // The same failure, told apart from another: its lines without the addresses FFmpeg prints ("[h264_amf @ 0000...]")
+    u64 h = 1469598103934665603ull;
+    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
+    for (i32 i = from; i < r.recent_n; i++) {
+        bool addr = false;
+        for (const char *c = r.recent[i % REC_RECENT]; *c; c++) {
+            if (c[0] == '@' && c[1] == ' ') addr = true;
+            else if (*c == ']') addr = false;
+            if (!addr) h = (h ^ (u8)*c) * 1099511628211ull;
+        }
+    }
+    if (!r.recent_n || h == *logged) return;
+    *logged = h;
+    log_line("FFmpeg's last lines:");
+    for (i32 i = from; i < r.recent_n; i++) log_line("  %s", r.recent[i % REC_RECENT]);
 }
 
 // The recorder's own look at the picture. Windows Graphics Capture hands out a frame for every change, so a
@@ -926,11 +1150,10 @@ static void rec_snapshot(RecSnapshot *out)
 static DWORD WINAPI recorder_thread(void *)
 {
     static RecSnapshot snap, now; // big (paths); static keeps them off the thread's stack
-    static Args base, cmd, base_now;
+    static CapSpec spec, spec_now;
     bool healthy = true;
     char last_encoder[64] = "";
     u32 backoff = 2000;
-    bool log_cleared = false;
     // A capture that ended while the screen was locked: none starts again until it is unlocked, as none can work,
     // or for 10 minutes, so a lock check that is wrong on some PC never stops video for good
     bool lock_wait = false;
@@ -940,7 +1163,7 @@ static DWORD WINAPI recorder_thread(void *)
     // fails to start twice running too (some GPUs and VMs refuse it), which goes back to Graphics Capture.
     i32 wgc_fails = 0;
     i32 dxgi_fails = 0;
-    u64 logged_fail = 0; // the last failure whose ffmpeg lines were logged (rec_log_recent)
+    u64 logged_fail = 0; // the last failure whose FFmpeg lines were logged (rec_log_recent)
     i32 last_capture = -1;
     u64 last_frozen = 0;
     // The GPU encoder failing again and again (rec_gpu_failed): this run records on the CPU until the encoder
@@ -1009,19 +1232,6 @@ static DWORD WINAPI recorder_thread(void *)
             }
             s.hmonitor = hmon;
         }
-        if (!log_cleared) {
-            // A fresh ffmpeg-video.log each start.
-            Path log = path_join(s.local_dir, L"ffmpeg-video.log");
-            FILE *f = _wfopen(log.s, L"wb");
-            if (f) fclose(f);
-            log_cleared = true;
-        }
-        Path ffmpeg;
-        if (!ffmpeg_find(s.ffmpeg, &ffmpeg)) {
-            fail("waiting for ffmpeg (" APP_NAME " is getting it, or set its path in Options)");
-            rec_sleep(5000, true);
-            continue;
-        }
         if (on_cpu && strcmp(cpu_for.s, s.encoder.s)) {
             on_cpu = false;
             gpu_fails = 0;
@@ -1041,8 +1251,7 @@ static DWORD WINAPI recorder_thread(void *)
             str_set(last_encoder, name);
         }
 
-        // A new run, and a new anchor for the shared clock, so its drift from the system clock that ffmpeg stamps
-        // anchor.txt from stays within one run
+        // A new run, and a new anchor for the shared clock, which stamps the run's anchor.txt
         clock_anchor();
         wchar_t run[64];
         run_name(run, COUNT(run));
@@ -1064,30 +1273,16 @@ static DWORD WINAPI recorder_thread(void *)
             dxgi_fails = 0;
         }
         bool wgc = use_wgc(s);
-        capture_args(&base, vendor, s, wgc);
-        cmd = base;
-        Path list = path_join(run_dir, L"list.csv");
-        Path pattern = path_join(run_dir, L"v_%05d.mkv");
-        cmd_arg(cmd.s, COUNT(cmd.s), list.s);
-        cmd_arg(cmd.s, COUNT(cmd.s), pattern.s);
-        Proc p;
-        if (!proc_start(ffmpeg.s, cmd.s, PROC_STDIN | PROC_STDERR, &p)) {
-            fail("the video ffmpeg couldn't start");
+        capture_spec(&spec, vendor, s, wgc);
+        Capture *cap = capture_start(spec, run_dir);
+        if (!cap) {
+            fail("the video capture couldn't start");
             rec_sleep(backoff, true);
             continue;
         }
         AcquireSRWLockExclusive(&g_rec.lock);
         wcscpy_s(g_rec.run, run);
         ReleaseSRWLockExclusive(&g_rec.lock);
-        g_reader.pipe = p.err;
-        g_reader.run_dir = run_dir;
-        g_reader.log = path_join(s.local_dir, L"ffmpeg-video.log");
-        // Cleared here, before the run is watched: the last run's "Conversion failed!" would stop this one at once
-        g_reader.failed = 0;
-        g_reader.recent_n = 0;
-        g_reader.segment_tick = 0;
-        g_reader.frames = g_reader.dups = g_reader.drops = g_reader.progress_tick = g_reader.out_us = 0;
-        HANDLE reader = thread_start(stderr_thread, &g_reader);
         HMONITOR nudge = wgc && !s.hwnd ? (HMONITOR)(uintptr_t)s.hmonitor : 0;
         ScreenWatch watch = {};
         i64 window_changes = 0, watch_frames = 0, watch_dups = 0;
@@ -1095,8 +1290,8 @@ static DWORD WINAPI recorder_thread(void *)
         u64 started = GetTickCount64();
         bool announced = false;
         bool frozen = false, idle = false, renewed = false;
-        // Stopped here although ffmpeg was running: it stalled, or it gave up and hung on ("Conversion failed!")
-        bool stalled = false, gave_up = false;
+        // Stopped here although the capture was running: it stalled
+        bool stalled = false;
         u64 window_tick = started;
         // The first change ScreenWatch saw since the last segment: a still screen that changes gets 10 s to write
         // the segment holding the change (and the repeats before it) before the capture counts as stalled
@@ -1109,7 +1304,7 @@ static DWORD WINAPI recorder_thread(void *)
         i32 code = -1;
         u32 generation = snap.generation;
         for (;;) {
-            code = proc_wait(&p, 0);
+            code = capture_code(cap);
             if (code >= 0) break;
             rec_snapshot(&now);
             bool restart = false;
@@ -1119,31 +1314,21 @@ static DWORD WINAPI recorder_thread(void *)
                 i32 v2 = now.s.test_source ? VENDOR_CPU : pick_vendor(now.s, now.works, on_cpu && !strcmp(cpu_for.s, now.s.encoder.s));
                 RecSettings ns = without_bad_window(now.s);
                 if (!ns.hwnd && ns.output_idx == s.output_idx) ns.hmonitor = s.hmonitor; // checked when it started
-                if (v2 >= 0) capture_args(&base_now, v2, ns, use_wgc(ns));
-                Path ffmpeg_now; // another ffmpeg picked, or this one being uninstalled
-                restart = v2 != vendor || wcscmp(base_now.s, base.s) || wcscmp(now.s.buffer_dir.s, s.buffer_dir.s) ||
-                          !ffmpeg_find(now.s.ffmpeg, &ffmpeg_now) || wcscmp(ffmpeg_now.s, ffmpeg.s);
+                if (v2 >= 0) capture_spec(&spec_now, v2, ns, use_wgc(ns));
+                restart = v2 != vendor || memcmp(&spec_now, &spec, sizeof spec) || wcscmp(now.s.buffer_dir.s, s.buffer_dir.s);
                 if (restart) log_line("video settings changed: restarting the capture");
             }
             if (rec_stopping() || now.paused || restart) {
-                capture_stop(&p, nudge);
+                capture_stop(cap, nudge);
                 break;
             }
-            // ffmpeg gave up ("Conversion failed!") but can hang on instead of exiting: stopped now, handled like
-            // ffmpeg stopping by itself
-            if (g_reader.failed) {
-                capture_stop(&p, nudge, true, 1000);
-                code = 2;
-                gave_up = true;
-                break;
-            }
-            // ffmpeg can hit an encoder or capture error and stay running without writing anything ("Generic
-            // error in an external library"). No new segment for 15 s (they come every 2 s) means it's stuck.
-            i64 last_seg = g_reader.segment_tick;
+            // A capture or encoder can hang without an error. No new segment for 15 s (they come every 2 s) means
+            // it's stuck.
+            i64 last_seg = cap->segment_tick;
             u64 since = last_seg ? (u64)last_seg : started;
             if (wgc && GetTickCount64() - watch.sample_tick >= 1000) {
                 watch.sample_tick = GetTickCount64();
-                i64 f = g_reader.frames, d = g_reader.dups;
+                i64 f = cap->frames, d = cap->dups;
                 bool none_new = f - watch_frames <= d - watch_dups;
                 watch_frames = f;
                 watch_dups = d;
@@ -1153,8 +1338,8 @@ static DWORD WINAPI recorder_thread(void *)
                     screen_watch_push(&watch, h, watch.sample_tick);
             }
             // Windows Graphics Capture on a screen that isn't changing writes nothing either. That's a still picture,
-            // not a stuck ffmpeg, when ffmpeg still reports progress and the recorded picture hasn't changed since the
-            // last segment (ScreenWatch): wait, and the repeats fill the gap once the picture changes. Mouse and
+            // not a stuck capture, when the capture thread is waiting for a frame and the recorded picture hasn't
+            // changed since the last segment (ScreenWatch): wait, and the repeats fill the gap once the picture changes. Mouse and
             // keyboard use elsewhere (another monitor, another window) doesn't count. Up to a minute, so the encoder
             // never has a long stretch of repeats to catch up on.
             if (change_since != since) {
@@ -1162,21 +1347,21 @@ static DWORD WINAPI recorder_thread(void *)
                 first_change = 0;
             }
             if (!first_change && watch.change_tick >= since) first_change = watch.change_tick;
-            bool still = wgc && GetTickCount64() - (u64)g_reader.progress_tick < 3000 &&
+            bool still = wgc && cap->in_pull &&
                          (!first_change || GetTickCount64() - first_change < 10000);
             u64 quiet = GetTickCount64() - since;
             if (still && quiet > 15000 && quiet <= 60000) {
                 if (!idle) log_line("screen unchanged: the capture waits for it to change");
                 idle = true;
             } else if (still && quiet > 60000) {
-                capture_stop(&p, nudge); // a fresh capture starts the next stretch with the screen as it is
+                capture_stop(cap, nudge); // a fresh capture starts the next stretch with the screen as it is
                 renewed = true;
                 break;
             } else if (quiet > 15000) {
                 if (announced && !screen_locked())
-                    log_line("video capture stalled: no new segment for 15 s (%s); restarting it", rec_why(g_reader));
-                capture_stop(&p, nudge, true, 1000);
-                code = 2; // handled like ffmpeg stopping by itself: retry with backoff
+                    log_line("video capture stalled: no new segment for 15 s (%s); restarting it", rec_why(*cap));
+                capture_stop(cap, nudge, true, 1000);
+                code = 2; // handled like the capture failing by itself: retry with backoff
                 stalled = true;
                 break;
             }
@@ -1185,7 +1370,7 @@ static DWORD WINAPI recorder_thread(void *)
             // that stays the same gets no new frames either, and that is a still picture, so it keeps being recorded.
             u64 tick = GetTickCount64();
             if (tick - window_tick >= 10000) {
-                i64 f = g_reader.frames, d = g_reader.dups, dr = g_reader.drops, o = g_reader.out_us;
+                i64 f = cap->frames, d = cap->dups, dr = cap->drops, o = cap->out_us;
                 bool lost = f - window_frames <= d - window_dups && watch.changes - window_changes >= 6;
                 window_changes = watch.changes;
                 f64 pace = window_out && o > window_out ? (f64)(o - window_out) / ((f64)(tick - window_tick) * 1000) : 0;
@@ -1227,15 +1412,15 @@ static DWORD WINAPI recorder_thread(void *)
                     } else {
                         log_line("video frozen: the game's picture kept changing but no new frame came for 10 s; restarting the capture");
                     }
-                    capture_stop(&p, nudge);
+                    capture_stop(cap, nudge);
                     frozen = true;
                     break;
                 }
             }
-            if (!announced && GetTickCount64() - started > 4000 && (wgc ? g_reader.frames > 0 : g_reader.segment_tick)) {
+            if (!announced && GetTickCount64() - started > 4000 && (wgc ? cap->frames > 0 : cap->segment_tick)) {
                 // Alive for 4 s: the capture got the screen and the encoder took the frames. Graphics Capture hands
                 // out the picture as it is when it starts, so even a still screen has a frame by then. Desktop
-                // Duplication must also have written a segment: its ffmpeg can fail to open the desktop and hang on.
+                // Duplication must also have written a segment.
                 log_line(healthy ? "recording video" : "recording video again");
                 char text[160], run8[64];
                 wide_to_utf8(run, run8, sizeof run8);
@@ -1248,10 +1433,7 @@ static DWORD WINAPI recorder_thread(void *)
             rec_sleep(200, true);
         }
         u64 lived = GetTickCount64() - started;
-        WaitForSingleObject(reader, INFINITE); // the pipe ends with ffmpeg
-        CloseHandle(reader);
-        proc_close(&p);
-        if (code >= 0) rec_log_recent(g_reader, &logged_fail);
+        if (code >= 0) rec_log_recent(*cap, &logged_fail);
         AcquireSRWLockExclusive(&g_rec.lock);
         g_rec.run[0] = 0;
         ReleaseSRWLockExclusive(&g_rec.lock);
@@ -1259,12 +1441,12 @@ static DWORD WINAPI recorder_thread(void *)
         if (strained) rec_post(REC_STRAIN, 0, "");
         if (s.hwnd && code >= 0 && (!announced || frozen)) {
             bad_hwnd = s.hwnd;
-            log_line("that game's window couldn't be recorded (%s): recording the monitor", frozen ? "no new frames" : rec_why(g_reader));
+            log_line("that game's window couldn't be recorded (%s): recording the monitor", frozen ? "no new frames" : rec_why(*cap));
         } else if (wgc && s.capture == CAPTURE_AUTO && !announced && !frozen && code >= 0) {
-            // Didn't get going: an ffmpeg without gfxcapture, or a Windows without Graphics Capture.
+            // Didn't get going: a Windows without Graphics Capture.
             if (++wgc_fails == 2) {
                 dxgi_fails = 0;
-                log_line("Windows Graphics Capture didn't start twice (%s): using Desktop Duplication", rec_why(g_reader));
+                log_line("Windows Graphics Capture didn't start twice (%s): using Desktop Duplication", rec_why(*cap));
             }
         } else if (wgc && announced && !frozen) {
             wgc_fails = 0;
@@ -1272,21 +1454,21 @@ static DWORD WINAPI recorder_thread(void *)
             if (++dxgi_fails == 2) {
                 wgc_fails = 0;
                 last_frozen = 0;
-                log_line("Desktop Duplication didn't start twice (%s): back to Windows Graphics Capture", rec_why(g_reader));
+                log_line("Desktop Duplication didn't start twice (%s): back to Windows Graphics Capture", rec_why(*cap));
             }
         } else if (!wgc && announced) {
             dxgi_fails = 0;
         }
 
-        bool captured = g_reader.frames > 0 || g_reader.segment_tick;
+        bool captured = cap->frames > 0 || cap->segment_tick;
         if (vendor != VENDOR_CPU && !on_cpu &&
-            rec_gpu_failed(&gpu_fails, code > 0 && !frozen && !renewed && rec_error(g_reader), captured, lived,
+            rec_gpu_failed(&gpu_fails, code > 0 && !frozen && !renewed && rec_error(*cap), captured, lived,
                            screen_locked()) &&
             (snap.works & (1 << VENDOR_CPU))) {
             on_cpu = true;
             str_set(cpu_for.s, s.encoder.s);
             char why[400];
-            snprintf(why, sizeof why, "%s", rec_why(g_reader));
+            snprintf(why, sizeof why, "%s", rec_why(*cap));
             log_line("the GPU encoder %s failed %d times running (%s): recording on the CPU, which costs game frames",
                      name, REC_GPU_FAILS, why);
             rec_post(REC_CPU_FALLBACK, 0, why);
@@ -1307,25 +1489,23 @@ static DWORD WINAPI recorder_thread(void *)
             char msg[700];
             if (stalled && !announced)
                 snprintf(msg, sizeof msg, "video capture didn't start: no segment in 15 s (%s); retrying in %u s",
-                         rec_why(g_reader), backoff / 1000);
-            else if (gave_up)
-                snprintf(msg, sizeof msg, "video capture failed: %s; retrying in %u s", rec_why(g_reader), backoff / 1000);
+                         rec_why(*cap), backoff / 1000);
             else
-                snprintf(msg, sizeof msg, "video capture stopped (exit code %d): %s; retrying in %u s", code,
-                         rec_why(g_reader), backoff / 1000);
+                snprintf(msg, sizeof msg, "video capture failed: %s; retrying in %u s", rec_why(*cap), backoff / 1000);
             if (!stalled || !announced) fail(msg);
             rec_sleep(backoff, true);
             backoff = backoff * 2 > 60000 ? 60000 : backoff * 2;
         } else {
             backoff = 2000;
         }
+        capture_release(cap);
     }
     return 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Pruning. Every finished file in the buffer, video and audio alike, is placed on the wall clock by its end time;
-// the oldest go first. A file is finished when it's in its folder's list.csv, or, for files ffmpeg never listed
+// the oldest go first. A file is finished when it's in its folder's list.csv, or, for files never listed
 // (it died mid-segment), when it hasn't been written to for 5 minutes. The newest minute is never touched.
 
 enum { PRUNE_MAX_LIST = 1 << 18 };

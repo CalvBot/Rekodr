@@ -2365,44 +2365,32 @@ static void test_log_queue()
     DeleteFileW(path);
 }
 
-// A capture ffmpeg that fails: the line that says why (before "Conversion failed!") is kept, the run is marked
-// failed, and its last lines reach the native log once per kind of failure, the addresses ffmpeg prints aside.
+// A capture that fails: what ended it is the reason given, and FFmpeg's last error lines reach the log once per kind
+// of failure, the addresses FFmpeg prints aside.
 static void test_capture_failure_lines()
 {
-    wchar_t temp[MAX_PATH], path[MAX_PATH], ff[MAX_PATH];
+    wchar_t temp[MAX_PATH], path[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
     swprintf(path, MAX_PATH, L"%srekodr-tests-capfail-%lu.log", temp, GetCurrentProcessId());
-    swprintf(ff, MAX_PATH, L"%srekodr-tests-capfail-ff-%lu.log", temp, GetCurrentProcessId());
     DeleteFileW(path);
-    DeleteFileW(ff);
     auto run = [&](const char *addr, const char *err) {
-        HANDLE r, w;
-        CreatePipe(&r, &w, 0, 1 << 16);
-        char text[1024];
-        i32 n = snprintf(text, sizeof text,
-                         "Press [q] to stop, [?] for help\r\nframe=12\nprogress=continue\n"
-                         "[segment @ %s] Opening 'v_00000.mkv' for writing\n  Metadata:\n"
-                         "[h264_amf @ %s] %s\n[vost#0:0/h264_amf @ %s] Error submitting a frame\nConversion failed!\n",
-                         addr, addr, err, addr);
-        DWORD put;
-        WriteFile(w, text, (DWORD)n, &put, 0);
-        CloseHandle(w);
-        StderrReader *sr = new StderrReader();
-        sr->pipe = r;
-        wcscpy_s(sr->log.s, ff);
-        stderr_thread(sr);
-        CloseHandle(r);
-        return sr;
+        Capture *c = new Capture();
+        char line[256];
+        snprintf(line, sizeof line, "[h264_amf @ %s] %s", addr, err);
+        cap_line(c, line);
+        snprintf(line, sizeof line, "[h264_amf @ %s] Error submitting a frame", addr);
+        cap_line(c, line);
+        cap_fail(c, "encoding", AVERROR_EXTERNAL);
+        return c;
     };
     wcscpy_s(g_log_path, path);
     u64 logged = 0;
-    StderrReader *a = run("000001a2b3c4d5e0", "Encode failed: AMF_INPUT_FULL");
-    T(a->failed && !strcmp(rec_why(*a), "[vost#0:0/h264_amf @ 000001a2b3c4d5e0] Error submitting a frame"));
-    T(a->frames == 12 && a->segment_tick && a->recent_n == 4); // no progress, Opening or indented lines kept
+    Capture *a = run("000001a2b3c4d5e0", "Encode failed: AMF_INPUT_FULL");
+    T(!strcmp(rec_why(*a), "encoding: Generic error in an external library") && a->recent_n == 2);
     rec_log_recent(*a, &logged);
-    StderrReader *b = run("00000277ffee1230", "Encode failed: AMF_INPUT_FULL"); // the same failure, elsewhere in memory
+    Capture *b = run("00000277ffee1230", "Encode failed: AMF_INPUT_FULL"); // the same failure, elsewhere in memory
     rec_log_recent(*b, &logged);
-    StderrReader *c = run("000001a2b3c4d5e0", "Unsupported pixel format");
+    Capture *c = run("000001a2b3c4d5e0", "Unsupported pixel format");
     rec_log_recent(*c, &logged);
     log_flush();
     g_log_path[0] = 0;
@@ -2410,7 +2398,7 @@ static void test_capture_failure_lines()
     FILE *f = _wfopen(path, L"rb");
     char line[512];
     while (f && fgets(line, sizeof line, f)) {
-        heads += strstr(line, "] ffmpeg's last lines:") != 0;
+        heads += strstr(line, "] FFmpeg's last lines:") != 0;
         amf += strstr(line, "]   [h264_amf @ ") && strstr(line, "AMF_INPUT_FULL");
         fmt += strstr(line, "Unsupported pixel format") != 0;
     }
@@ -2420,7 +2408,120 @@ static void test_capture_failure_lines()
     delete b;
     delete c;
     DeleteFileW(path);
-    DeleteFileW(ff);
+}
+
+// A capture of the test picture, in this process: 2 s segments listed in list.csv, the anchor from the shared clock,
+// and a steady frame rate. Stopped when asked, it closes and lists its last segment. On the CPU encoder, and on each
+// GPU encoder this PC has, its frames uploaded to the GPU as a screen capture's are.
+static void test_capture_run()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path run_dir = {};
+    swprintf(run_dir.s, MAX_PATH, L"%srekodr-test-capture-%u", temp, GetCurrentProcessId());
+    RecSettings rs = {};
+    rs.test_source = true;
+    rs.fps = 30;
+    rs.bitrate_mbps = 4;
+    rs.peak_factor = 2;
+    str_set(rs.codec.s, "h264");
+    str_set(rs.preset.s, "p1");
+    str_set(rs.rate_control.s, "vbr");
+    for (i32 v = 0; v < VENDOR_COUNT; v++) {
+        if (v != VENDOR_CPU && !capture_probe(v, "h264")) continue;
+        printf("test_capture_run: %s\n", VENDOR_KEYS[v]);
+        SHCreateDirectoryExW(0, run_dir.s, 0);
+        static CapSpec spec;
+        capture_spec(&spec, VENDOR_CPU, rs, false);
+        T(!strcmp(spec.encoder, "libx264") && spec.test && strstr(spec.graph, "testsrc2="));
+        if (v != VENDOR_CPU) {
+            capture_spec(&spec, v, rs, false);
+            snprintf(spec.graph, sizeof spec.graph, "testsrc2=size=1280x720:rate=30,realtime,format=bgra,hwupload%s",
+                     capture_filter(v));
+            spec.test = false;
+        }
+        i64 before = now_us();
+        Capture *c = capture_start(spec, run_dir);
+        T(c != 0);
+        u64 t0 = GetTickCount64();
+        while (c && capture_code(c) < 0 && c->out_us < 4500000 && GetTickCount64() - t0 < 20000) Sleep(50);
+        T(c && capture_code(c) < 0 && c->out_us >= 4500000 && c->segment_tick);
+        if (c) capture_stop(c, 0, true, 5000);
+        T(c && capture_code(c) == 0 && !rec_error(*c));
+        T(c && c->frames >= 135);
+        char *anchor = read_file(path_join(run_dir, L"anchor.txt").s, 0);
+        i64 at = anchor ? _strtoi64(anchor, 0, 10) : 0;
+        T(at >= before && at < before + 5000000);
+        free(anchor);
+        // Every segment listed, end to end, each 2 s of H.264 but the last
+        char *list = read_file(path_join(run_dir, L"list.csv").s, 0);
+        i32 listed = 0;
+        f64 last_end = 0;
+        bool joined = true;
+        for (char *l = list; l && *l;) {
+            char *next = strchr(l, '\n');
+            if (next) *next++ = 0;
+            char name[64];
+            f64 start = 0, end = 0;
+            if (sscanf(l, "%63[^,],%lf,%lf", name, &start, &end) == 3) {
+                joined &= fabs(start - last_end) < 0.05;
+                last_end = end;
+                listed++;
+            }
+            l = next ? next : l + strlen(l);
+        }
+        free(list);
+        T(listed >= 2 && joined && last_end >= 4.4);
+        static MediaProbe p;
+        char err[256];
+        T(media_probe(path_join(run_dir, L"v_00000.mkv"), &p, err, sizeof err) && p.stream_count == 1 &&
+          !strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 1280 && fabs(p.duration - 2) < 0.1);
+        if (c) capture_release(c);
+        Path pattern = path_join(run_dir, L"*");
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(pattern.s, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(path_join(run_dir, fd.cFileName).s);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        T(RemoveDirectoryW(run_dir.s));
+    }
+}
+
+// The encoder's options: each vendor's names for the rate control, and the player's own, written as for the command
+// line, last.
+static void test_capture_opts()
+{
+    RecSettings rs = {};
+    rs.fps = 60;
+    rs.bitrate_mbps = 20;
+    rs.peak_factor = 1.5f;
+    rs.cq = 23;
+    rs.spatial_aq = true;
+    str_set(rs.codec.s, "h264");
+    str_set(rs.preset.s, "p4");
+    str_set(rs.rate_control.s, "vbr");
+    str_set(rs.encoder_args, "-rc-lookahead 20 -b:v 25M -tune:v \"hq ll\" stray");
+    static CapSpec c;
+    capture_spec(&c, VENDOR_NVENC, rs, true);
+    auto get = [&](const char *k) -> const char * {
+        for (i32 i = 0; i < c.opts.n; i++)
+            if (!strcmp(c.opts.o[i].k, k)) return c.opts.o[i].v;
+        return "";
+    };
+    T(!strcmp(c.encoder, "h264_nvenc") && !strcmp(get("preset"), "p4") && !strcmp(get("rc"), "vbr"));
+    T(!strcmp(get("maxrate"), "30000k") && !strcmp(get("spatial-aq"), "1") && !strcmp(get("g"), "120") && !strcmp(get("bf"), "0"));
+    T(!strcmp(get("rc-lookahead"), "20") && !strcmp(get("b"), "25M") && !strcmp(get("tune"), "hq ll"));
+    str_set(rs.rate_control.s, "cq");
+    rs.encoder_args[0] = 0;
+    capture_spec(&c, VENDOR_CPU, rs, true);
+    T(!strcmp(c.encoder, "libx264") && !strcmp(get("crf"), "23") && !strcmp(get("sc_threshold"), "0") && !get("b")[0]);
+    str_set(rs.codec.s, "av1");
+    capture_spec(&c, VENDOR_AMF, rs, false);
+    T(!strcmp(c.encoder, "av1_amf") && !strcmp(get("rc"), "cqp") && !strcmp(get("qp_i"), "115") && !strcmp(get("aq_mode"), "caq"));
+    T(strstr(c.graph, "ddagrab=output_idx=0:framerate=60:") != 0);
 }
 
 // Play skips a short gap without video (a capture restart) but not a long one, such as audio recorded while the
@@ -2468,33 +2569,19 @@ static void test_gpu_fallback()
     T(!rec_gpu_failed(&n, true, true, 8ull * 3600 * 1000, false) && n == 0);
     T(!rec_gpu_failed(&n, false, true, 1080, false) && n == 0);
 
-    // The reason is ffmpeg's error line, never its closing totals, its talk about stopping or other chatter
-    StderrReader r = {};
-    const char *eight_hours[] = {
-        "[fc#0 @ 0000019a94d61680] Error requesting a frame from the filtergraph: Generic error in an external library",
-        "[fc#0 @ 0000019a94d61680] Error sending frames to consumers: Generic error in an external library",
-        "[fc#0 @ 0000019a94d61680] Terminating thread with return code -542398533 (Generic error in an external library)",
-        "[out#0/segment @ 0000019a945dbd40] video:4464870KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown",
-        "frame=1731221 fps= 60 q=8.0 Lsize=N/A time=08:00:53.68 bitrate=N/A dup=2940 drop=0 speed=   1x elapsed=8:00:54.39",
-        "speed=   1x",
-        "Conversion failed!",
-    };
-    for (const char *l : eight_hours) str_set(r.recent[r.recent_n++ % REC_RECENT], l);
-    T(!strcmp(rec_why(r), eight_hours[1]) && rec_error(r) == rec_why(r));
-    r = {};
-    const char *stopped[] = {
-        "Press [q] to stop, [?] for help",
-        "Output #0, segment, to 'v_%05d.mkv':",
-        "[q] command received. Exiting.",
-        "[out#0/segment @ 0000020b83f42440] video:296KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown",
-        "frame=   55 fps= 51 q=9.0 Lsize=N/A time=00:00:00.91 bitrate=N/A dup=10 drop=1 speed=0.845x elapsed=0:00:01.08",
-    };
-    for (const char *l : stopped) str_set(r.recent[r.recent_n++ % REC_RECENT], l);
-    T(!rec_error(r) && !strcmp(rec_why(r), "no error from ffmpeg"));
-    r = {};
-    const char *dups[] = {"Output #0, segment, to 'v_%05d.mkv':", "More than 1000 frames duplicated"};
-    for (const char *l : dups) str_set(r.recent[r.recent_n++ % REC_RECENT], l);
-    T(!strcmp(rec_why(r), "no error from ffmpeg"));
+    // The reason: the step that failed, else FFmpeg's newest error line, one that starts with "Error" first
+    Capture *r = new Capture();
+    cap_line(r, "[h264_nvenc @ 0000019a94d61680] OpenEncodeSessionEx failed: out of memory (10): (no details)");
+    cap_line(r, "[h264_nvenc @ 0000019a94d61680] Error sending a frame for encoding");
+    cap_line(r, "[h264_nvenc @ 0000019a94d61680] Frame dropped");
+    T(!strcmp(rec_why(*r), "[h264_nvenc @ 0000019a94d61680] Error sending a frame for encoding") && rec_error(*r) == rec_why(*r));
+    cap_fail(r, "encoding", AVERROR_EXTERNAL);
+    T(!strcmp(rec_why(*r), "encoding: Generic error in an external library"));
+    delete r;
+    r = new Capture();
+    cap_line(r, "[segment @ 0000020b83f42440] More than 1000 frames duplicated");
+    T(!rec_error(*r) && !strcmp(rec_why(*r), "no error from FFmpeg"));
+    delete r;
 }
 
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
@@ -3450,18 +3537,18 @@ static void test_settings_round_trip()
         b.apps[0].rec.window = 1;
         T(window_capture_for(b, "game.exe", g.path) && !window_capture_for(b, "notepad.exe", "C:\\Windows\\notepad.exe"));
         // a window is recorded through Windows Graphics Capture by its handle, fitted into a fixed size
-        static Args args;
+        static CapSpec spec;
         RecSettings rs = {};
         rs.fps = 60;
         rs.hmonitor = 7;
         str_set(rs.codec.s, "h264");
-        capture_args(&args, VENDOR_CPU, rs, true);
-        T(wcsstr(args.s, L"gfxcapture=hmonitor=7:") && !wcsstr(args.s, L"hwnd="));
+        capture_spec(&spec, VENDOR_CPU, rs, true);
+        T(strstr(spec.graph, "gfxcapture=hmonitor=7:") && !strstr(spec.graph, "hwnd="));
         rs.hwnd = 1234;
         rs.width = 2560;
         rs.height = 1440;
-        capture_args(&args, VENDOR_CPU, rs, true);
-        T(wcsstr(args.s, L"gfxcapture=hwnd=1234:") && wcsstr(args.s, L":width=2560:height=1440:resize_mode=scale_aspect"));
+        capture_spec(&spec, VENDOR_CPU, rs, true);
+        T(strstr(spec.graph, "gfxcapture=hwnd=1234:") && strstr(spec.graph, ":width=2560:height=1440:resize_mode=scale_aspect"));
     }
     T(b.clock_24h == a.clock_24h);
     T(!b.timeline_follow);
@@ -10433,6 +10520,8 @@ int main()
     test_news();
     test_package();
     test_screen_watch();
+    test_capture_opts();
+    test_capture_run();
     test_quality();
     test_pieces();
     test_edit_volumes();
