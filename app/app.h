@@ -828,6 +828,7 @@ struct SaveJobView {
     char      name[256]; // the name asked for; empty = named after the game played most
     char      path[512]; // the output file once known (UTF-8)
     char      game[96];  // the game played most in it, once known; empty for none or when it isn't known
+    char      game_exe[64]; // that game's exe (lower case), for its own choices (how Clip saved shows)
     char      error[512];
 };
 
