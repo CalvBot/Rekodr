@@ -839,6 +839,7 @@ struct CapRun {
     AVPacket        *pkt;
     i64              anchor_us; // the shared clock's time of frame 0
     bool             swap;      // the change's encoder waits for the next segment (cap_put)
+    bool             closed;    // the capture ended: its window closed, or its monitor's capture item did
 };
 
 static void cap_run_free(CapRun *r)
@@ -887,15 +888,18 @@ static bool cap_graph(Capture *c, CapRun *r, const char *text, bool gpu)
     return true;
 }
 
-// The next frame from the capture into r->frame. False on an error, or when the capture ended (a window closed).
+// The next frame from the capture into r->frame. False on an error, or when the capture ended (r->closed).
 static bool cap_pull(Capture *c, CapRun *r)
 {
     InterlockedExchange(&c->in_pull, 1);
     int e = av_buffersink_get_frame(r->sink, r->frame);
     InterlockedExchange(&c->in_pull, 0);
     if (e == AVERROR_EOF) {
+        r->closed = true;
         AcquireSRWLockExclusive(&c->lock);
-        if (!c->error[0]) snprintf(c->error, sizeof c->error, "the captured window closed");
+        bool window = !strncmp(c->spec.graph, "gfxcapture=hwnd=", 16);
+        if (!c->error[0])
+            snprintf(c->error, sizeof c->error, window ? "the captured window closed" : "the monitor's capture closed");
         ReleaseSRWLockExclusive(&c->lock);
         return false;
     }
@@ -1108,6 +1112,13 @@ static bool cap_run(Capture *c, CapRun *r)
             if (strcmp(c->next.graph, s.graph)) graph = c->next.graph;
             taken = !r->swap;
         }
+        // A capture built again: its frames are placed by the shared clock from here
+        auto rebuilt = [&]() {
+            tb = av_buffersink_get_time_base(r->sink);
+            first = r->frame->pts;
+            base = av_rescale(now_us() - r->anchor_us, s.fps, 1000000);
+            if (base <= last_slot) base = last_slot + 1;
+        };
         if (graph) {
             if (!cap_renew(c, r, graph)) {
                 // The run ends here, and the recorder starts a new one
@@ -1116,10 +1127,7 @@ static bool cap_run(Capture *c, CapRun *r)
                 return true;
             }
             if (graph != s.graph) memcpy(s.graph, graph, sizeof s.graph);
-            tb = av_buffersink_get_time_base(r->sink);
-            first = r->frame->pts;
-            base = av_rescale(now_us() - r->anchor_us, s.fps, 1000000);
-            if (base <= last_slot) base = last_slot + 1;
+            rebuilt();
             if (c->renew) {
                 InterlockedIncrement64(&c->renewals);
                 InterlockedExchange(&c->renew, 0);
@@ -1130,8 +1138,26 @@ static bool cap_run(Capture *c, CapRun *r)
             InterlockedExchange(&c->change, 0);
         }
         if (graph) continue;
-        if (!cap_pull(c, r)) return false;
-        if (c->stop) return true; // (as above): a stop's nudge, or the screen after a pause
+        if (cap_pull(c, r)) {
+            if (c->stop) return true; // (as above): a stop's nudge, or the screen after a pause
+            continue;
+        }
+        // A capture that isn't a window's ends only when Windows closes its monitor's capture item, which it does
+        // when it resets that monitor's output. It's built again in place, as a renewal is, and the run goes on; one
+        // that can't be (the monitor is gone, or its picture is another size now) ends the run, and the recorder
+        // starts a new one at once.
+        if (!r->closed || !strncmp(s.graph, "gfxcapture=hwnd=", 16) || c->stop) return false;
+        r->closed = false;
+        AcquireSRWLockExclusive(&c->lock);
+        c->error[0] = 0;
+        ReleaseSRWLockExclusive(&c->lock);
+        log_line("the monitor's capture closed: building it again in place");
+        if (!cap_renew(c, r, s.graph)) {
+            InterlockedExchange(&c->renew, 2);
+            return true;
+        }
+        rebuilt();
+        InterlockedIncrement64(&c->renewals);
     }
 }
 
