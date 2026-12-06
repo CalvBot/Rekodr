@@ -1361,8 +1361,8 @@ static i64 tl_max_span(const BufferIdx &b, i64 now)
     return have > TL_DAY ? have : TL_DAY;
 }
 
-// Keeps the view within the buffer. A view following now keeps its right edge there; only Follow live or Home starts
-// following, never a pan or zoom that reaches now.
+// Keeps the view within the buffer. A view following now keeps its right edge there. Going live starts following,
+// and while live, so does a pan or zoom that reaches the now edge; never when not live.
 static void tl_clamp_view(i64 now)
 {
     Timeline &tl = g_app.timeline;
@@ -1376,19 +1376,34 @@ static void tl_clamp_view(i64 now)
     i64 earliest = (b.oldest_us ? b.oldest_us : now - TL_DAY) - margin + tl.view_span_us;
     if (tl.view_end_us < earliest) tl.view_end_us = earliest;
     if (tl.view_end_us > latest) tl.view_end_us = latest;
+    if (!tl.playhead_us && tl.view_end_us == latest) tl.follow = true;
 }
 
-// Follow live on or off, by the player: kept as the Timeline's choice for next time. On jumps to the newest footage.
-static void tl_follow_set(bool on, i64 now)
+// Live on: the playhead on the newest footage (Play stops) and the view following it. Off: the playhead stays on the
+// newest footage and the view holds still.
+static void tl_live_to(bool on, i64 now)
 {
     Timeline &tl = g_app.timeline;
+    if (on) {
+        tl_play_stop();
+        tl.playhead_us = 0;
+    } else if (!tl.playhead_us) {
+        i64 t = tl_playhead();
+        tl.playhead_us = t ? t : now;
+    }
     tl.follow = on;
     tl_clamp_view(now);
-    if (g_app.config.timeline_follow != on) {
-        g_app.config.timeline_follow = on;
+}
+
+// Live on or off, by the player (the Live switch, Home): kept as the Timeline's choice for next time.
+static void tl_live_set(bool on, i64 now)
+{
+    tl_live_to(on, now);
+    if (g_app.config.timeline_live != on) {
+        g_app.config.timeline_live = on;
         config_save(g_app.config, g_app.paths);
     }
-    log_line("timeline: follow %s", on ? "on" : "off");
+    log_line("timeline: live %s", on ? "on" : "off");
 }
 
 static void tl_zoom(f64 factor, i64 around, i64 now)
@@ -1476,7 +1491,7 @@ static void timeline_quick()
     ui_show(SCREEN_TIMELINE);
     i64 now = now_us();
     tl.quick = true;
-    tl.follow = g_app.config.timeline_follow;
+    tl.follow = g_app.config.timeline_live;
     tl.view_span_us = 120 * TL_SEC;
     tl.view_end_us = now + tl.view_span_us / 30;
     if (!(tl.sel_in && tl.sel_out > tl.sel_in && now - tl.sel_out < 60 * TL_SEC)) {
@@ -1522,7 +1537,7 @@ static void tl_keys(i64 now)
     i64 centre = tl.view_end_us - tl.view_span_us / 2;
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) tl_zoom(0.5, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) tl_zoom(2, centre, now);
-    if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) tl_follow_set(true, now);
+    if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) tl_live_set(tl.playhead_us != 0, now);
 }
 
 // The ruler's tick step: the smallest that leaves `min_px` between labels.
@@ -2404,7 +2419,8 @@ static void screen_timeline()
     if (!tl.view_span_us) {
         tl.view_span_us = TL_DEFAULT_SPAN;
         tl.view_end_us = now + tl.view_span_us / 30;
-        tl.follow = g_app.config.timeline_follow;
+        tl.follow = g_app.config.timeline_live;
+        if (!tl.follow && !tl.playhead_us) tl_live_to(false, now);
     }
     tl_check_job();
     const BufferIdx &b = *tl.idx;
@@ -3382,7 +3398,7 @@ static void screen_timeline()
 
     // The playhead (where the preview comes from)
     i64 play = tl_playhead();
-    if (play) wa_draw_playhead(dl, tl_x(c, play), y_tracks, y_bottom);
+    if (play) wa_draw_playhead(dl, tl_x(c, play), y_tracks, y_bottom, tl.playhead_us ? COL_TEXT : COL_RED);
     // The time under the mouse, or at the edge being dragged, on the ruler
     {
         i64 t = pill_t;
@@ -3756,11 +3772,16 @@ static void screen_timeline()
             tl.view_end_us += tl.view_span_us / 2;
             tl_clamp_view(now);
         }
-        ImGui::SameLine(0, 2 * s);
-        // Follow live: lit while the view keeps the newest footage in sight; a pan turns it off
-        kit_next_tip(tl.follow ? "Following the recording: click to hold the view still" : "Follow the recording",
-                     "Home");
-        if (kit_icon_button(ICON_NOW, "##now", KIT_GHOST, true, tl.follow)) tl_follow_set(!tl.follow, now);
+        ImGui::SameLine(0, 10 * s);
+        // Live: the playhead on the newest footage, in red. Clicking or dragging the playhead leaves it.
+        bool live = !tl.playhead_us;
+        if (kit_toggle("##live", &live)) tl_live_set(live, now);
+        kit_tip(live ? "Live: click to hold the playhead here" : "Go live", "Home");
+        ImGui::SameLine(0, 6 * s);
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, col32(live ? COL_TEXT : COL_DIM));
+        ImGui::TextUnformatted("Live");
+        ImGui::PopStyleColor();
         x = ImGui::GetItemRectMax().x + 18 * s;
 
         // The saves, on the right, then Delete footage. Share's arrow (or a right-click) picks the link's host.

@@ -328,7 +328,7 @@ struct Config {
     bool mic_raw;         // saves keep each mic whose sound is changed as recorded too, on a "<track> (raw)" track
                           // that no Mix takes (off)
     bool clock_24h;      // times of day as 21:04 rather than 9:04 pm (Windows' own format until changed)
-    bool timeline_follow; // the Timeline opens following the recording, its newest moment kept in sight (on)
+    bool timeline_live; // the Timeline opens live: the playhead on the newest footage, the view following it (on)
     bool render_edits;   // an edited clip's file in Clips is its edit rendered, the original in Source (on)
     f32 share_max_mb;    // the biggest file Share makes, in MiB as Discord counts (20)
     f32 social_copy_mb;  // the biggest video chat cards play from a link (MB), made about 5% under it, 8 to 1024 (200)
@@ -1128,9 +1128,9 @@ struct Timeline {
     bool          loaded;       // idx holds a read, not just zeroes
     u32           ticks;        // 1 s ticks while shown, for the 3 s refresh
     i64           view_end_us, view_span_us;
-    bool          follow;       // the right edge stays at now; a pan turns it off, Follow live or Home back on
+    bool          follow;       // the right edge stays at now; a pan turns it off, going live or panning back on
     i64           sel_in, sel_out;
-    i64           playhead_us;  // 0 = the newest footage
+    i64           playhead_us;  // 0 = live: the newest footage (the Live switch, Home)
     i64           marker_pick;  // the marker clicked on (its time), its note shown; 0 = none
     f32           lane_scroll;  // the main timeline's sound lanes, scrolled down this many pixels
     TimelineDrag  drag;

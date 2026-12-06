@@ -66,11 +66,11 @@ static void wa_draw_inout(ImDrawList *dl, f32 xa, f32 xb, f32 y_ruler, f32 y_tra
     }
 }
 
-// The playhead: a white line down from y_tracks, with a triangle over it
-static void wa_draw_playhead(ImDrawList *dl, f32 x, f32 y_tracks, f32 y_bottom)
+// The playhead: a line down from y_tracks, with a triangle over it; white, or red while the Timeline is live
+static void wa_draw_playhead(ImDrawList *dl, f32 x, f32 y_tracks, f32 y_bottom, u32 rgb = COL_TEXT)
 {
     f32 s = kit_px(1), hy = y_tracks - 4 * s;
-    ImU32 col = col32(COL_TEXT);
+    ImU32 col = col32(rgb);
     dl->AddLine(ImVec2(x, hy), ImVec2(x, y_bottom), col, 1.5f * s);
     dl->AddTriangleFilled(ImVec2(x - 5 * s, hy - 7 * s), ImVec2(x + 5 * s, hy - 7 * s), ImVec2(x, hy), col);
 }
