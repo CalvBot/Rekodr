@@ -570,13 +570,13 @@ static bool first_app_sort(AppInfo *a)
     return true;
 }
 
-// Sizes the buffer to the free space on buffer_dir's drive (buffer_for_free), limited by size. Returns whether the
-// drive's free space was known.
-static bool config_buffer_size_for_drive(Config *c)
+// Sizes the buffer to the free space on the drive of `dir`, the buffer's folder (buffer_for_free), limited by size.
+// Returns whether the drive's free space was known.
+static bool config_buffer_size_for_drive(Config *c, const Path &dir)
 {
-    wchar_t root[4] = {c->buffer_dir.s[0], L':', L'\\', 0};
+    wchar_t root[4] = {dir.s[0], L':', L'\\', 0};
     ULARGE_INTEGER free_bytes;
-    if (c->buffer_dir.s[1] != L':' || !GetDiskFreeSpaceExW(root, &free_bytes, 0, 0)) return false;
+    if (dir.s[1] != L':' || !GetDiskFreeSpaceExW(root, &free_bytes, 0, 0)) return false;
     f64 free_gb = (f64)free_bytes.QuadPart / 1e9;
     c->buffer_by_size = true;
     buffer_for_free(free_gb, &c->buffer_gb, &c->min_free_gb);
@@ -590,7 +590,7 @@ static bool config_buffer_size_for_drive(Config *c)
 static void config_first_run(Config *c, const Paths &paths)
 {
     config_defaults(c, paths);
-    config_buffer_size_for_drive(c);
+    config_buffer_size_for_drive(c, c->buffer_dir);
     config_first_apps(c, first_app_installed);
 }
 
@@ -838,7 +838,6 @@ static void config_set(Config *c, const char *key, char *value)
 
     if (!strcmp(key, "save_dir")) path(&c->save_dir);
     else if (!strcmp(key, "buffer_dir")) path(&c->buffer_dir);
-    else if (!strcmp(key, "buffer_old")) path(&c->buffer_old);
     else if (!strcmp(key, "play_dir")) path(&c->play_dir);
     else if (!strcmp(key, "discord_dir")) {
         path(&c->discord_dir);
@@ -1173,7 +1172,6 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "# " APP_NAME " settings. Options writes this file; it's safe to edit while " APP_NAME " is closed.\n\n");
     path("save_dir", c.save_dir);
     path("buffer_dir", c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir);
-    if (c.buffer_old.s[0]) path("buffer_old", c.buffer_old);
     path("play_dir", c.play_dir);
     boolean("backup_on", c.backup_on);
     path("backup_dir", c.backup_dir);

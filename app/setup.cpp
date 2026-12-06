@@ -423,16 +423,14 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         Path def = config_default_buffer_dir(g_app.paths);
         Path buffer = setup_buffer_for(from, c.save_dir, c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir, def);
         if (_wcsicmp(buffer.s, c.buffer_dir.s) || c.buffer_want.s[0]) {
-            c.buffer_dir = buffer;
-            c.buffer_want = {};
             if (_wcsicmp(buffer.s, def.s)) {
                 SHCreateDirectoryExW(0, buffer.s, 0);
                 SetFileAttributesW(buffer.s, GetFileAttributesW(buffer.s) | FILE_ATTRIBUTE_HIDDEN);
             }
-            config_buffer_follow(&c, def, buffer_drive_present);
-            wide_to_utf8(c.buffer_dir.s, path, sizeof path);
+            wide_to_utf8(buffer.s, path, sizeof path);
             log_line("setup: buffer folder %s", path);
-            if (!c.buffer_size_own && !c.buffer_want.s[0]) config_buffer_size_for_drive(&c); // sized for its new drive
+            if (!c.buffer_size_own) config_buffer_size_for_drive(&c, buffer); // sized for its new drive
+            bm_pick(buffer); // the footage moves there, as from Options
         }
         options_apply(APPLY_RECORDER | APPLY_AUDIO);
         read_frame = 0; // read the free space again

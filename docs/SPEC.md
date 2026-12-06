@@ -236,7 +236,12 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 - **Buffer folder:** `%LOCALAPPDATA%\Rekodr\buffer`. When the first-run setup puts the save folder on another
   drive, the buffer moves with it, to a hidden `buffer` folder in the save folder, and is sized for that drive's
   free space as on a first start, unless the player set its size in Options. The Buffer folder setting in
-  Options sets it anywhere. While its drive is missing (an unplugged USB drive), the buffer records to
+  Options sets it anywhere: a folder picked or typed there gets a `Rekodr\buffer` folder inside it, unless it is
+  named `buffer` or already holds a buffer. Whenever the folder changes, the footage moves with it, with its
+  progress on the Buffer folder row: renamed at once on the same drive; on another drive copied while recording
+  goes on, then switched in a pause of a moment, and only then deleted from the old folder. A drive without room
+  for the footage and 2 GB more keeps the buffer where it was. The timeline shows the footage all along. While its
+  drive is missing (an unplugged USB drive), the buffer records to
   `%LOCALAPPDATA%\Rekodr\buffer` and goes back when the drive returns.
 - **Track layout in every saved file:**
   1. Mix: every track below except the mics other than the main one (Options: Main mic) and the raw mic tracks

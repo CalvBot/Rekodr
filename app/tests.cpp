@@ -10261,7 +10261,8 @@ static void test_setup_folder()
     // The buffer sized for its drive's free space, as on a first start; a share's free space isn't asked
     fc = {};
     fc.buffer_dir = share, fc.buffer_gb = 7, fc.min_free_gb = 3;
-    T(!config_buffer_size_for_drive(&fc) && fc.buffer_gb == 7 && fc.min_free_gb == 3 && !fc.buffer_by_size);
+    T(!config_buffer_size_for_drive(&fc, fc.buffer_dir) && fc.buffer_gb == 7 && fc.min_free_gb == 3 &&
+      !fc.buffer_by_size);
     wchar_t sys[MAX_PATH];
     GetSystemDirectoryW(sys, MAX_PATH); // a drive that is there
     swprintf(fc.buffer_dir.s, MAX_PATH, L"%c:\\Rekodr\\buffer", sys[0]);
@@ -10270,7 +10271,7 @@ static void test_setup_folder()
     wchar_t sys_root[4] = {sys[0], L':', L'\\', 0};
     GetDiskFreeSpaceExW(sys_root, &sys_free, 0, 0);
     buffer_for_free((f64)sys_free.QuadPart / 1e9, &want_gb, &want_free);
-    T(config_buffer_size_for_drive(&fc) && fc.buffer_by_size && fc.buffer_gb == want_gb);
+    T(config_buffer_size_for_drive(&fc, fc.buffer_dir) && fc.buffer_by_size && fc.buffer_gb == want_gb);
 
     SetupDrive d[5] = {};
     const u64 free[] = {50, 10, 900, 10, 300};
@@ -10361,7 +10362,7 @@ static DWORD WINAPI test_aw_stand_in(void *)
 
 // Moving the buffer to another drive: every file copied and checked, each list.csv after its folder's segments,
 // recording held for the switch, then only the checked old files deleted. A cancelled move leaves the old folder
-// as it was and no copies behind.
+// as it was and no copies behind. Then a move on the same drive, and which of the two a move is.
 static void test_buffer_move()
 {
     wchar_t temp[MAX_PATH];
@@ -10384,6 +10385,8 @@ static void test_buffer_move()
     put(bm_in(from, L"audio\\s_mic_0\\a_00001.mka"), 3000);
     put(bm_in(from, L"audio\\s_mic_0\\list.csv"), 20);
     put(bm_in(from, L"activity.tsv"), 12);
+    put(bm_in(from, L"gaps.tsv"), 7);
+    put(bm_in(from, L"gaps.pending"), 9);
     put(bm_in(from, L"notes.txt"), 5); // not the buffer's
 
     // Each folder's list.csv comes after its other files
@@ -10395,7 +10398,7 @@ static void test_buffer_move()
         if (o->n < 16) wcscpy_s(o->seen[o->n++], rel);
         return true;
     }, &order);
-    T(order.n == 6);
+    T(order.n == 8);
     T(!wcscmp(order.seen[2], L"video\\run1\\list.csv") && !wcscmp(order.seen[4], L"audio\\s_mic_0\\list.csv"));
 
     g_test_aw_stop = 0;
@@ -10423,11 +10426,12 @@ static void test_buffer_move()
     bm_copy_thread(&g_bm);
     T(g_bm.result == BM_RES_OK);
     T(bm_size_of(bm_in(to, L"video\\run1\\v_00001.mkv.part").s) == -1);
-    T(g_bm.total == 70000 + 5000 + 40 + 3000 + 20 + 12 && g_bm.done == g_bm.total);
+    T(g_bm.total == 70000 + 5000 + 40 + 3000 + 20 + 12 + 7 + 9 && g_bm.done == g_bm.total);
     T(InterlockedCompareExchange(&g_buffer_hold, 0, 0) == (LONG)g_bm.hold);
     T(bm_size_of(bm_in(to, L"video\\run1\\v_00001.mkv").s) == 70000);
     T(bm_size_of(bm_in(to, L"audio\\s_mic_0\\list.csv").s) == 20);
     T(bm_size_of(bm_in(to, L"activity.tsv").s) == 12);
+    T(bm_size_of(bm_in(to, L"gaps.tsv").s) == 7 && bm_size_of(bm_in(to, L"gaps.pending").s) == 9);
     T(bm_size_of(bm_in(to, L"notes.txt").s) == -1);
     bm_hold_end();
     T(!InterlockedCompareExchange(&g_buffer_hold, 0, 0));
@@ -10444,13 +10448,46 @@ static void test_buffer_move()
     T(GetFileAttributesW(path_join(from, L"audio").s) == INVALID_FILE_ATTRIBUTES);
     T(bm_size_of(bm_in(from, L"notes.txt").s) == 5);
     T(bm_size_of(bm_in(from, L"activity.tsv").s) == -1);
+    T(bm_size_of(bm_in(from, L"gaps.tsv").s) == -1 && bm_size_of(bm_in(from, L"gaps.pending").s) == -1);
 
-    // Deleting an old buffer left by Start empty removes every file of it
+    // The same drive: every item renamed into the new folder in the hold, what isn't the buffer's left. A file held
+    // open fails the rename with nothing moved and nothing said, for a copy to take over.
+    Path again = path_join(root, L"again");
+    put(bm_in(again, L"video\\run2\\v_00001.mkv"), 100);
+    put(bm_in(again, L"gaps.pending"), 3);
+    HANDLE open_file = CreateFileW(bm_in(again, L"video\\run2\\v_00001.mkv").s, GENERIC_READ, FILE_SHARE_READ, 0,
+                                   OPEN_EXISTING, 0, 0);
+    Path moved = path_join(root, L"moved");
     g_bm = {};
-    g_bm.from = from;
-    bm_old_delete_thread(&g_bm);
-    T(GetFileAttributesW(path_join(from, L"video").s) == INVALID_FILE_ATTRIBUTES);
-    T(bm_size_of(bm_in(from, L"notes.txt").s) == 5);
+    g_bm.from = again;
+    g_bm.to = moved;
+    bm_rename_thread(&g_bm);
+    bm_hold_end();
+    T(g_bm.result == BM_RES_FAILED && !g_bm.fail[0]);
+    T(bm_size_of(bm_in(again, L"gaps.pending").s) == 3 && GetFileAttributesW(moved.s) == INVALID_FILE_ATTRIBUTES);
+    CloseHandle(open_file);
+    g_bm = {};
+    g_bm.from = again;
+    g_bm.to = moved;
+    bm_rename_thread(&g_bm);
+    T(g_bm.result == BM_RES_OK && InterlockedCompareExchange(&g_buffer_hold, 0, 0) == (LONG)g_bm.hold);
+    bm_hold_end();
+    T(bm_size_of(bm_in(moved, L"video\\run2\\v_00001.mkv").s) == 100 &&
+      bm_size_of(bm_in(moved, L"gaps.pending").s) == 3);
+    T(GetFileAttributesW(again.s) == INVALID_FILE_ATTRIBUTES);
+
+    // After the count: renamed on the same drive, copied where the footage fits with 2 GB to spare, else left
+    i64 gb = (i64)1 << 30;
+    T(bm_after_sizing(true, 0, 100 * gb) == BM_RENAME);
+    T(bm_after_sizing(false, 12 * gb, 10 * gb) == BM_COPY && bm_after_sizing(false, -1, 10 * gb) == BM_COPY);
+    T(bm_after_sizing(false, 11 * gb, 10 * gb) == BM_IDLE);
+
+    // The webcam writes nothing in a hold, and the recorder's hold waits for its worker
+    CamWant w = {};
+    w.record = true;
+    wcscpy_s(w.buffer_dir.s, L"C:\\b");
+    T(cam_records(true, w, 0) && !cam_records(true, w, 4) && !cam_records(false, w, 0));
+    T(rr_held(4, false, 0) == 4 && rr_held(4, true, 4) == 4 && rr_held(4, true, 0) == 0);
 
     g_test_aw_stop = 1;
     WaitForSingleObject(aw, INFINITE);
@@ -10458,7 +10495,7 @@ static void test_buffer_move()
     g_rec.recorder_thread = rec_thread;
     g_bm = {};
     g_bm.phase = BM_IDLE;
-    g_bm.free = g_bm.old_bytes = -1;
+    g_bm.free = -1;
     SHFILEOPSTRUCTW op = {};
     wchar_t dbl[MAX_PATH + 1] = {};
     wcscpy_s(dbl, root.s);
