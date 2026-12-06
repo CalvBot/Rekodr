@@ -1025,6 +1025,27 @@ static void tl_piece_drop(PlayPiece &pc)
     pc = {};
 }
 
+// Maps the file a save from `at` to `to` makes: the segments the save picks (segs_pick), tidied as it tidies them.
+// A stretch with more segments than a piece holds ends sooner. False when that leaves under a second or none.
+static bool tl_piece_map(PlayPiece &pc, const BufferIdx &b, i64 at, i64 to)
+{
+    i32 first, end = segs_pick(b, at, to, &first);
+    if (end - first > TL_PIECE_SEGS) {
+        to = b.segs[first + TL_PIECE_SEGS - 1].start_us;
+        end = segs_pick(b, at, to, &first);
+        if (end - first > TL_PIECE_SEGS || to - at < TL_SEC) return false;
+    }
+    VideoSeg segs[TL_PIECE_SEGS];
+    memcpy(segs, b.segs + first, (size_t)(end - first) * sizeof *segs);
+    SegsTidy t = {};
+    i32 n = segs_tidy(segs, 0, end - first, &t);
+    if (!n) return false;
+    for (i32 i = 0; i < n; i++) pc.segs[i].start_us = segs[i].start_us, pc.segs[i].end_us = segs[i].end_us;
+    pc.seg_count = n;
+    pc.at = at, pc.to = to;
+    return true;
+}
+
 // Starts building a piece from `at` (the footage after it when it's in a gap), at most `len` long and not past `end`
 // or the newest footage. 1 when started, 0 when it couldn't be queued, -1 when there's under a second of footage.
 static i32 tl_piece_build(PlayPiece &pc, i64 at, i64 len, i64 end)
@@ -1035,12 +1056,15 @@ static i32 tl_piece_build(PlayPiece &pc, i64 at, i64 len, i64 end)
     if (first >= b.seg_count) return -1;
     if (at < b.segs[first].start_us) at = b.segs[first].start_us;
     i64 to = ImMin(at + len, ImMin(end, b.newest_us));
-    if (to - at < TL_SEC) return -1;
-    pc.job = save_range(at, to, SAVE_PREVIEW, "");
-    if (!pc.job) return 0;
-    pc.file_start = b.segs[first].start_us;
-    pc.at = at;
-    pc.to = to;
+    if (to - at < TL_SEC || !tl_piece_map(pc, b, at, to)) {
+        pc = {};
+        return -1;
+    }
+    pc.job = save_range(pc.at, pc.to, SAVE_PREVIEW, "");
+    if (!pc.job) {
+        pc = {};
+        return 0;
+    }
     return 1;
 }
 
@@ -1082,32 +1106,27 @@ static void tl_play_stop()
     if (had) tl_play_sweep();
 }
 
-// Where the playing file's `pos` seconds are on the wall clock: its segments end to end from its file_start.
-static i64 tl_play_wall(f64 pos)
+// Where `pc`'s file at `pos` seconds is on the wall clock: its segments end to end.
+static i64 tl_piece_wall(const PlayPiece &pc, f64 pos)
 {
-    Timeline &tl = g_app.timeline;
-    const BufferIdx &b = *tl.idx;
     i64 left = (i64)(pos * 1e6);
-    for (i32 i = tl_seg_after(b, tl.play.file_start); i < b.seg_count && b.segs[i].start_us < tl.play.to; i++) {
-        i64 len = b.segs[i].end_us - b.segs[i].start_us;
-        if (left < len) return b.segs[i].start_us + left;
+    for (i32 i = 0; i < pc.seg_count; i++) {
+        i64 len = pc.segs[i].end_us - pc.segs[i].start_us;
+        if (left < len) return pc.segs[i].start_us + left;
         left -= len;
     }
-    return tl.play.to;
+    return pc.to;
 }
 
 // The other way: the file's time at `t`, the next footage when `t` is in a gap; -1 when the file doesn't reach it.
-static f64 tl_play_pos(i64 t)
+static f64 tl_piece_pos(const PlayPiece &pc, i64 t)
 {
-    Timeline &tl = g_app.timeline;
-    const BufferIdx &b = *tl.idx;
-    if (t < tl.play.file_start) return -1;
+    if (!pc.seg_count || t < pc.segs[0].start_us) return -1;
     i64 acc = 0;
-    for (i32 i = tl_seg_after(b, tl.play.file_start); i < b.seg_count && b.segs[i].start_us < tl.play.to; i++) {
-        const VideoSeg &g = b.segs[i];
-        if (t < g.start_us) return (f64)acc / 1e6;
-        if (t < g.end_us) return (f64)(acc + t - g.start_us) / 1e6;
-        acc += g.end_us - g.start_us;
+    for (i32 i = 0; i < pc.seg_count; i++) {
+        if (t < pc.segs[i].start_us) return (f64)acc / 1e6;
+        if (t < pc.segs[i].end_us) return (f64)(acc + t - pc.segs[i].start_us) / 1e6;
+        acc += pc.segs[i].end_us - pc.segs[i].start_us;
     }
     return -1;
 }
@@ -1140,7 +1159,7 @@ static void tl_play_open()
     const BufferIdx &b = *tl.idx;
     tl.player.id = 2;
     tl_status_drop(true); // a save finished while this was built: its "Saved" doesn't come back over the playing video
-    f64 pos = tl_play_pos(tl.play.at);
+    f64 pos = tl_piece_pos(tl.play, tl.play.at);
     player_open(&tl.player, tl.play.path, pos > 0 ? pos : 0, true);
     tl.playhead_us = tl.play_set_us = tl.play.at;
     tl_piece_drop(tl.next);
@@ -1189,7 +1208,7 @@ static void tl_play_toggle()
         return;
     }
     i64 at = tl_playhead();
-    f64 pos = p.open && p.loaded ? tl_play_pos(at) : -1;
+    f64 pos = p.open && p.loaded ? tl_piece_pos(tl.play, at) : -1;
     if (pos >= 0 && pos < p.duration - 0.2) { // the file has it: carry on from there
         if (fabs(pos - p.pos) > 0.3) player_seek(&p, pos);
         player_play(&p);
@@ -1271,9 +1290,11 @@ static void tl_play_update()
     player_update(&p);
     if (!p.loaded) return;
     if (tl.playhead_us != tl.play_set_us) { // moved by hand
-        f64 pos = tl_play_pos(tl.playhead_us);
-        if (pos >= 0 && pos < p.duration) {
-            player_seek(&p, pos);
+        // Within the piece, the file plays it: a file a moment shorter than its map seeks to its end, not rebuilt.
+        f64 pos = tl_piece_pos(tl.play, tl.playhead_us);
+        bool in = tl.playhead_us >= tl.play.at && tl.playhead_us < tl.play.to;
+        if (pos >= 0 && (pos < p.duration || in)) {
+            player_seek(&p, ImMin(pos, ImMax(p.duration - 0.1, 0.0)));
             tl.play_set_us = tl.playhead_us;
         } else {
             bool was_playing = !p.paused;
@@ -1284,7 +1305,7 @@ static void tl_play_update()
         }
         return;
     }
-    tl.playhead_us = tl.play_set_us = tl_play_wall(p.pos);
+    tl.playhead_us = tl.play_set_us = tl_piece_wall(tl.play, p.pos);
     // At the end of a piece, the next one once it's built; none means the end (of the selection, the footage, or a
     // build that failed).
     if (p.ended && p.autoplay) {
