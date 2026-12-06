@@ -1161,7 +1161,8 @@ static bool kit_chip(const char *id_label, bool active, const char *count = 0, f
 }
 
 // An on/off switch. Returns true when flipped.
-static bool kit_toggle(const char *id, bool *v)
+// A switch. Its knob is white, or `knob` (the recording switch's red while recording).
+static bool kit_toggle(const char *id, bool *v, u32 knob = COL_WHITE)
 {
     f32 h = kit_px(20), w = kit_px(36);
     ImVec2 a = ImGui::GetCursorScreenPos();
@@ -1177,7 +1178,7 @@ static bool kit_toggle(const char *id, bool *v)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), col32(*v ? (hot ? COL_ACCENT_HOVER : COL_ACCENT) : (hot ? 0x404040 : COL_OFF)), h / 2);
     f32 r = h / 2 - kit_px(3);
-    dl->AddCircleFilled(ImVec2(*v ? a.x + w - h / 2 : a.x + h / 2, a.y + h / 2), r, col32(COL_WHITE));
+    dl->AddCircleFilled(ImVec2(*v ? a.x + w - h / 2 : a.x + h / 2, a.y + h / 2), r, col32(knob));
     return clicked;
 }
 
@@ -2030,22 +2031,23 @@ static void top_bar(f32 h)
     ImGui::SameLine(0, kit_px(4));
     if (top_tab(ICON_SETTINGS, "Options", s == SCREEN_OPTIONS, h)) g_app.ui.screen = SCREEN_OPTIONS;
 
-    // Right: recording on or off as one switch, what it's doing just before it, then Help, then Discord, GitHub and
-    // Ko-fi as their marks, all in the same dim ink. Each link has its own slot whether it shows or not, so the
-    // switch and Help stay put; the words end where the switch starts.
+    // Right: recording on or off as one switch, its knob red while recording, what it's doing just before it, then
+    // Help, then Discord, GitHub and Ko-fi as their marks, all in the same dim ink. Each link has its own slot whether
+    // it shows or not, so the switch and Help stay put; the words end where the switch starts.
     f32 fh = ImGui::GetFrameHeight(), y = o.y + (h - fh) / 2, lgap = kit_px(4);
     f32 links_x = o.x + w - kit_px(UI_GUTTER) - 3 * fh - 2 * lgap, help_x = links_x - lgap - fh;
     f32 sw_w = kit_px(36), sw_x = help_x - kit_px(14) - sw_w;
     ImGui::SetCursorScreenPos(ImVec2(sw_x, y));
     bool on = !rec.paused;
-    if (kit_toggle("##recording", &on)) event_post_text(EV_COMMAND, "toggle");
+    bool waiting = !rec.paused && keep_waiting(); // Games only, no game in front
+    bool recording = rec.recording && !rec.paused && !waiting;
+    if (kit_toggle("##recording", &on, recording ? COL_RED : COL_WHITE)) event_post_text(EV_COMMAND, "toggle");
     kit_tip(rec.paused ? "Start recording" : "Stop recording (nothing is kept while off)");
     top_links(links_x, y, lgap);
     ImGui::SetCursorScreenPos(ImVec2(help_x, y));
     kit_next_tip("Keyboard and mouse", "F1");
     if (kit_icon_button(ICON_HELP, "##help", KIT_QUIET)) g_app.ui.help_open = true;
 
-    bool waiting = !rec.paused && keep_waiting(); // Games only, no game in front
     const char *status = rec.paused                 ? "Off"
                          : waiting                  ? "Waiting for a game"
                          : rec.recording            ? "Recording"
@@ -2054,15 +2056,15 @@ static void top_bar(f32 h)
     ImGui::PushFont(g_font_bold);
     ImVec2 ss = ImGui::CalcTextSize(status);
     f32 tx = sw_x - kit_px(10) - ss.x;
-    u32 dot = rec.paused || waiting ? COL_FAINT : rec.recording ? COL_RED : rec.last_error.s[0] ? COL_WARN : COL_FAINT;
-    ImVec2 dc(tx - kit_px(12), o.y + h / 2);
-    dl->AddCircleFilled(dc, kit_px(4.5f), col32(dot));
-    if (rec.recording && !rec.paused && !waiting) dl->AddCircle(dc, kit_px(8), col32(COL_RED, 0.35f), 0, kit_px(1.5f));
-    dl->AddText(ImVec2(tx, floorf(o.y + (h - ss.y) / 2)), col32(rec.paused || waiting ? COL_DIM : COL_TEXT), status);
+    bool failed = !rec.paused && !waiting && !rec.recording && rec.last_error.s[0];
+    u32 ink = rec.paused || waiting ? COL_DIM : failed ? COL_WARN : COL_TEXT;
+    dl->AddText(ImVec2(tx, floorf(o.y + (h - ss.y) / 2)), col32(ink), status);
+    // The chips start left of the longest status, so they stay put when it changes
+    f32 widest = ImGui::CalcTextSize("Not recording - see Options").x;
     ImGui::PopFont();
 
     // Chips left of the status, right to left
-    f32 chip_r = dc.x - kit_px(16), ch = kit_px(26), cy = floorf(o.y + (h - ch) / 2);
+    f32 chip_r = sw_x - kit_px(10) - widest - kit_px(16), ch = kit_px(26), cy = floorf(o.y + (h - ch) / 2);
 
     // While the webcam is recorded: its icon by the status, so it's never a surprise. A click opens its setting.
     if (!rec.paused && webcam_recording()) {
