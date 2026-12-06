@@ -2791,6 +2791,26 @@ static void test_tl_live()
     tl = before;
 }
 
+// A view given to gpu_release is released only after Present (gpu_release_done), never at once.
+static void test_gpu_release()
+{
+    struct Counted : IUnknown {
+        LONG refs = 1;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **) override { return E_NOINTERFACE; }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+        ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    };
+    Counted a, b;
+    gpu_release(&a);
+    gpu_release(&b);
+    gpu_release(0);
+    T(a.refs == 1 && b.refs == 1);
+    gpu_release_done();
+    T(a.refs == 0 && b.refs == 0);
+    gpu_release_done();
+    T(a.refs == 0);
+}
+
 // The live picture: a frame from memory is copied only while the Timeline asks, fitted into 960x540, and not
 // again within LP_EVERY_MS.
 static void test_live_picture()
@@ -10937,6 +10957,7 @@ int main()
     test_tl_job_shown();
     test_tl_live();
     test_live_picture();
+    test_gpu_release();
     test_piece_map();
     test_gpu_fallback();
     test_keep_off();

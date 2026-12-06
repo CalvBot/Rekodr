@@ -551,7 +551,7 @@ static void webcam_start() { cam_attach(true); }
 
 static void webcam_stop()
 {
-    if (g_cam_ui.srv) g_cam_ui.srv->Release();
+    gpu_release(g_cam_ui.srv);
     g_cam_ui = {};
 }
 
@@ -646,14 +646,14 @@ static ID3D11ShaderResourceView *webcam_picture()
     }
     cam_unlock();
     if (!seq && g_cam_ui.srv) {
-        g_cam_ui.srv->Release();
+        gpu_release(g_cam_ui.srv);
         g_cam_ui.srv = 0;
     }
     if (fresh) {
         for (u32 &p : px) p |= 0xff000000u; // opaque, whatever the camera's alpha says
         ID3D11ShaderResourceView *srv = gpu_texture(px, CAM_PW, CAM_PH);
         if (srv) {
-            if (g_cam_ui.srv) g_cam_ui.srv->Release();
+            gpu_release(g_cam_ui.srv);
             g_cam_ui.srv = srv;
         }
         g_cam_ui.seq = seq;

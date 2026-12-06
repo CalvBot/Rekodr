@@ -1538,10 +1538,10 @@ static void lib_free_textures()
 {
     Library &lib = g_app.library;
     for (i32 i = 0; i < LIB_THUMBS; i++) {
-        if (lib.thumbs[i].srv) lib.thumbs[i].srv->Release();
+        gpu_release(lib.thumbs[i].srv);
         lib.thumbs[i] = {};
     }
-    if (lib.strip) lib.strip->Release();
+    gpu_release(lib.strip);
     lib.strip = 0;
     lib.strip_key = lib.strip_want = 0;
 }
@@ -1559,7 +1559,7 @@ static LibThumb *lib_thumb_slot(u64 key, bool make)
         if (!pick || (pick->key && t->used < pick->used)) pick = t;
     }
     if (!pick) return 0;
-    if (pick->srv) pick->srv->Release();
+    gpu_release(pick->srv);
     *pick = {};
     pick->key = key;
     return pick;
@@ -5802,7 +5802,7 @@ static ID3D11ShaderResourceView *lib_poster(const Session &s, bool soon)
         utf8_to_wide(seg.name, name, COUNT(name));
         t.path = path_join(path_join(path_join(g_app.config.buffer_dir, L"video"), run), name);
     }
-    if (slot->srv) slot->srv->Release();
+    gpu_release(slot->srv);
     *slot = {};
     slot->key = key;
     slot->pending = true;
@@ -5846,7 +5846,7 @@ static void lib_posters_sweep()
     qsort(shown, sn, sizeof shown[0], lib_u64_cmp);
     for (UnsavedPoster &p : g_posters) {
         if (!p.key || p.pending || bsearch(&p.key, shown, sn, sizeof p.key, lib_u64_cmp)) continue;
-        if (p.srv) p.srv->Release();
+        gpu_release(p.srv);
         p = {};
     }
     lib_poster_disk_list();

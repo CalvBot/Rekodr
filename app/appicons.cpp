@@ -949,7 +949,7 @@ static void gamedb_on_event(const Event &e)
     }
     if (e.a == GAMEDB_ART && e.b) { // the game called e.text has new art: its old pictures go
         auto drop = [](ID3D11ShaderResourceView *&srv) {
-            if (srv) srv->Release();
+            gpu_release(srv);
             srv = 0;
         };
         for (i32 i = 0; i < g_db_icon_count; i++)

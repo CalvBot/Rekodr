@@ -338,8 +338,8 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
         if (g_live->seq - seq < 2) { // else the recorder came round to this buffer while it was read
             for (i32 i = 0; i < pw * ph; i++) px[i] |= 0xff000000u; // opaque, whatever the capture's alpha says
             if (!tex || pw != tw || ph != th) {
-                if (srv) srv->Release();
-                if (tex) tex->Release();
+                gpu_release(srv);
+                gpu_release(tex);
                 srv = 0, tex = 0;
                 D3D11_TEXTURE2D_DESC d = {};
                 d.Width = (UINT)pw, d.Height = (UINT)ph;
@@ -366,7 +366,7 @@ static void tl_frames_drop()
 {
     Timeline &tl = g_app.timeline;
     for (i32 i = 0; i < COUNT(tl.frames); i++) {
-        if (tl.frames[i].srv) tl.frames[i].srv->Release();
+        gpu_release(tl.frames[i].srv);
         tl.frames[i] = {};
     }
     tl.pending_key = tl.shown_key = tl.failed_key = 0;
@@ -455,7 +455,7 @@ static void tl_frame_store(i64 key, ID3D11ShaderResourceView *srv)
     TimelineFrame *slot = &tl.frames[0];
     for (i32 i = 1; i < COUNT(tl.frames); i++)
         if (tl.frames[i].used < slot->used) slot = &tl.frames[i];
-    if (slot->srv) slot->srv->Release();
+    gpu_release(slot->srv);
     slot->key = key;
     slot->srv = srv;
     slot->used = ++tl.frame_clock;
@@ -3746,16 +3746,16 @@ static void screen_timeline()
     bool playing_view = pl.open && pl.frame_ready && !pl.error[0];
     // Live: the recorder's picture of now, about 30 a second
     i32 lw = 0, lh = 0;
-    ID3D11ShaderResourceView *live =
+    ID3D11ShaderResourceView *live_pic =
         !playing_view && !tl.playhead_us && !tl.play.job && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
     if (playing_view) {
         ImVec2 v0, v1;
         player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
         dl->AddImage((ImTextureID)(intptr_t)pl.srv, v0, v1, uv0, uv1);
-    } else if (live && lw > 0 && lh > 0) {
+    } else if (live_pic && lw > 0 && lh > 0) {
         f32 k = ImMin(pw / (f32)lw, ph / (f32)lh), fw = floorf(lw * k), fh2 = floorf(lh * k);
         ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
-        dl->AddImage((ImTextureID)(intptr_t)live, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
+        dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
     } else {
         // The exact frame at the playhead, wherever the mouse is. While Play gets ready the last frame stays.
         bool busy_play = tl.play.job || pl.open;
