@@ -9861,6 +9861,70 @@ static void test_recorder_stepdown()
     memset(g_rec.works, 0, sizeof g_rec.works);
 }
 
+// A recorder that dies leaves a gap from where the newest run's video ends to the first frame of a newer run. The
+// gap waits in gaps.pending, so a main started after the one that saw the death writes it.
+static void test_recorder_gap()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-gap-%u", temp, GetCurrentProcessId());
+    Path run1 = path_join(path_join(root, L"video"), L"20261206_090000_000");
+    Path run2 = path_join(path_join(root, L"video"), L"20261206_090100_000");
+    SHCreateDirectoryExW(0, run1.s, 0);
+    put_file(path_join(run1, L"anchor.txt"), "1000000");
+    put_file(path_join(run1, L"list.csv"), "v_00000.mkv,0.000000,2.000000\n");
+    g_sup = {};
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings = {};
+    g_rec.settings.buffer_dir = root;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    // A run written long ago: no gap
+    FILETIME old = {};
+    SYSTEMTIME st = {2026, 1, 0, 1, 0, 0, 0, 0};
+    SystemTimeToFileTime(&st, &old);
+    auto age = [&](const Path &p, bool dir) {
+        HANDLE h = CreateFileW(p.s, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING,
+                               dir ? FILE_FLAG_BACKUP_SEMANTICS : 0, 0);
+        SetFileTime(h, 0, 0, &old);
+        CloseHandle(h);
+    };
+    age(path_join(run1, L"list.csv"), false);
+    age(run1, true);
+    sup_died("ended (0x00000009)", 0);
+    T(g_sup.gap_from_us == 0);
+    put_file(path_join(run1, L"list.csv"), "v_00000.mkv,0.000000,2.000000\n");
+    sup_died("ended (0x00000009)", 0);
+    T(g_sup.gap_from_us == 3000000 && !strcmp(g_sup.gap_after, "20261206_090000_000"));
+    // A main started now picks the gap up
+    g_sup = {};
+    sup_gap_load();
+    T(g_sup.gap_from_us == 3000000 && !strcmp(g_sup.gap_after, "20261206_090000_000") &&
+      !strcmp(g_sup.gap_why, "ended (0x00000009)"));
+    sup_gap_try(); // no newer run yet
+    SHCreateDirectoryExW(0, run2.s, 0);
+    sup_gap_try(); // the newer run has no frame yet
+    T(g_sup.gap_from_us == 3000000);
+    put_file(path_join(run2, L"anchor.txt"), "9000000");
+    sup_gap_try();
+    char *gaps = read_file(path_join(root, L"gaps.tsv").s, 0);
+    T(gaps && !strcmp(gaps, "3000000\t9000000\tended (0x00000009)\n"));
+    free(gaps);
+    T(g_sup.gap_from_us == 0 && GetFileAttributesW(path_join(root, L"gaps.pending").s) == INVALID_FILE_ATTRIBUTES);
+    Event e;
+    while (event_take(&e)) {}
+    g_sup = {};
+    g_rec.settings = {};
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    T(SHFileOperationW(&op) == 0);
+}
+
 static void test_recorder_crash()
 {
     Path ffmpeg = {};
@@ -10569,6 +10633,7 @@ int main()
     test_telemetry_waits_for_setup();
     test_update_release();
     test_recorder_stepdown();
+    test_recorder_gap();
     test_recorder_crash();
     printf("%d checks, %d failed\n", g_checked, g_failed);
     return g_failed;
