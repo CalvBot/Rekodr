@@ -1,24 +1,23 @@
 // Webcam: the camera the player picks, recorded into the buffer beside the screen (Options > Recording; off by
 // default), and a small live picture in Options while that row is on screen.
 //
-// One ffmpeg reads the camera through DirectShow. While recording it writes 2 s H.264 segments in the video's
-// format and, down its stdout, a small picture; for the Options picture alone it writes only the picture. The camera
-// is open only while one of the two is wanted, and recording follows the screen's recording switch.
+// FFmpeg's libraries read the camera through DirectShow (libavdevice's dshow) in this process. One filter graph
+// splits the camera's frames: while recording, one branch goes through an H.264 encoder into 2 s segments in the
+// video's format; the other is the small picture. For the Options picture alone only the picture branch runs. The
+// camera is open only while one of the two is wanted, and recording follows the screen's recording switch.
 //
 // On-disk format, as recorder.cpp's video (the pruner and buffer_read_cam read it the same way):
-//   <buffer>\cam\<run>\v_00000.mkv ...   list.csv, anchor.txt
+//   <buffer>\cam\<run>\v_00000.mkv ...   list.csv, anchor.txt (now_us() as frame 0 leaves the graph), size.txt
 //
-// The worker owns the ffmpeg. The main thread hands it what's wanted every frame (webcam_tick) and reads back what
-// it's doing, both through g_cam under its lock.
+// The worker owns the capture, on a thread of its own per opening. The main thread hands it what's wanted every
+// frame (webcam_tick) and reads back what it's doing, both through g_cam under its lock.
 
 enum { CAM_PW = 256, CAM_PH = 144, CAM_FPS = 30, CAM_MAX_DEVICES = 16, CAM_NAME = 128 };
 
 struct CamWant {
     bool record;
     char device[CAM_NAME]; // "" = the first camera
-    Path ffmpeg;           // as configured; empty = find it
     Path buffer_dir;
-    Path local_dir;        // for ffmpeg-cam.log
     i32  vendor;           // the H.264 encoder's Vendor
 };
 
@@ -41,162 +40,323 @@ struct CamShared {
 };
 static CamShared g_cam;
 
-// The cameras in ffmpeg's DirectShow list: '[in#0 @ 0000...] "Name" (video)' lines.
-static i32 cam_parse_devices(const char *text, char (*out)[CAM_NAME], i32 cap)
+// The H.264 encoder and its settings for the camera: small, steady quality, a keyframe every segment.
+static const char *cam_encoder(i32 vendor, char *opts, i32 cap)
 {
-    i32 n = 0;
-    for (const char *line = text; *line && n < cap;) {
-        const char *eol = strchr(line, '\n');
-        size_t len = eol ? (size_t)(eol - line) : strlen(line);
-        const char *q1 = (const char *)memchr(line, '"', len);
-        const char *q2 = q1 ? (const char *)memchr(q1 + 1, '"', len - (size_t)(q1 + 1 - line)) : 0;
-        if (q2 && q2 - q1 > 1 && q2 - q1 - 1 < CAM_NAME && len - (size_t)(q2 + 1 - line) >= 8 && !strncmp(q2 + 1, " (video)", 8)) {
-            memcpy(out[n], q1 + 1, (size_t)(q2 - q1 - 1));
-            out[n][q2 - q1 - 1] = 0;
-            n++;
-        }
-        line += len + (eol ? 1 : 0);
-    }
-    return n;
-}
-
-// The H.264 encoder settings for the camera: small, steady quality, a keyframe every segment.
-static void cam_encoder_args(Args *a, i32 vendor)
-{
+    const char *name, *o;
     switch (vendor) {
-    case VENDOR_NVENC: ADD("-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "26", "-b:v", "0", "-maxrate", "4M", "-bufsize", "8M"); break;
-    case VENDOR_AMF: ADD("-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak", "-b:v", "3M", "-maxrate", "4M", "-bufsize", "8M"); break;
-    case VENDOR_QSV: ADD("-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "26", "-b:v", "3M", "-maxrate", "4M", "-bufsize", "8M"); break;
-    default: ADD("-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-maxrate", "4M", "-bufsize", "8M", "-sc_threshold", "0"); break;
+    case VENDOR_NVENC: name = "h264_nvenc"; o = "preset=p4 rc=vbr cq=26 b=0 maxrate=4M bufsize=8M"; break;
+    case VENDOR_AMF: name = "h264_amf"; o = "quality=balanced rc=vbr_peak b=3M maxrate=4M bufsize=8M"; break;
+    case VENDOR_QSV: name = "h264_qsv"; o = "preset=faster global_quality=26 b=3M maxrate=4M bufsize=8M"; break;
+    default: name = "libx264"; o = "preset=veryfast crf=24 maxrate=4M bufsize=8M sc_threshold=0"; break;
     }
-    ADD("-bf", "0", "-g");
-    addf(a, "%d", CAM_FPS * SEGMENT_SECS);
+    snprintf(opts, cap, "%s bf=0 g=%d", o, CAM_FPS * SEGMENT_SECS);
+    return name;
 }
 
-// The camera's ffmpeg up to the segment list's and the pattern's paths (recording), or whole (the picture alone).
-// Recording, frame 0's wall-clock time is printed (as the screen's is) and saved as the run's anchor. The picture
-// goes down stdout as raw BGRA, CAM_PW x CAM_PH, 10 a second.
-static void cam_args(Args *a, const char *device, bool record, i32 vendor)
+// The graph from the camera's frames ([in]) to the recording ([rec], when recording) and the picture ([pic], raw
+// BGRA, CAM_PW x CAM_PH, 10 a second).
+static void cam_graph(bool record, char *out, i32 cap)
 {
-    a->s[0] = 0;
-    ADD("-hide_banner", "-nostats", "-loglevel", "info", "-f", "dshow", "-rtbufsize", "64M", "-i");
-    addf(a, "video=%s", device);
     char pic[160];
-    snprintf(pic, sizeof pic, "fps=10,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:-1:-1,format=bgra", CAM_PW,
-             CAM_PH, CAM_PW, CAM_PH);
-    ADD("-filter_complex");
-    if (record) {
-        addf(a,
-             "[0:v]setpts=PTS-STARTPTS,setpts='PTS+0*if(eq(N\\,0)\\,print(RTCTIME)\\,0)',scale=w=-2:h='min(720\\,ih)',"
-             "fps=%d,format=nv12,split=2[rec][p];[p]%s[pic]",
-             CAM_FPS, pic);
-        ADD("-map", "[pic]", "-f", "rawvideo", "pipe:1", "-map", "[rec]");
-        cam_encoder_args(a, vendor);
-        ADD("-f", "segment", "-segment_time");
-        addf(a, "%d", SEGMENT_SECS);
-        ADD("-segment_format", "matroska", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list");
-    } else {
-        addf(a, "[0:v]%s[pic]", pic);
-        ADD("-map", "[pic]", "-f", "rawvideo", "pipe:1");
-    }
+    snprintf(pic, sizeof pic, "fps=10,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:-1:-1,format=bgra",
+             CAM_PW, CAM_PH, CAM_PW, CAM_PH);
+    if (record)
+        snprintf(out, cap,
+                 "[in]setpts=PTS-STARTPTS,scale=w=-2:h='min(720,ih)',fps=%d,format=nv12,split=2[rec][p];[p]%s[pic]",
+                 CAM_FPS, pic);
+    else snprintf(out, cap, "[in]%s[pic]", pic);
 }
 
 struct CamRun {
-    Proc   p;
-    HANDLE pic_thread, err_thread;
-    Path   run_dir; // recording: where the anchor goes; else empty
-    Path   log;
-    char   last[256]; // ffmpeg's last line, for the error
+    HANDLE thread;
+    volatile LONG stop;   // set by the worker: finish and end
+    volatile LONG ended;  // set by the thread when it has ended, on its own or asked
+    char   format[16];    // the input: "dshow", or "lavfi" in the tests
+    char   url[CAM_NAME + 8];
+    bool   record;
+    i32    vendor;
+    Path   run_dir;       // recording: where the segments go; else empty
+    char   error[256];    // why it ended on its own
+    i64    frames;        // frames encoded
 };
-
-static DWORD WINAPI cam_pic_thread(void *arg)
-{
-    CamRun *r = (CamRun *)arg;
-    static u32 frame[CAM_PW * CAM_PH]; // one run at a time
-    for (;;) {
-        u8 *at = (u8 *)frame;
-        DWORD left = sizeof frame;
-        while (left) {
-            DWORD got = 0;
-            if (!ReadFile(r->p.out, at, left, &got, 0) || !got) return 0;
-            at += got;
-            left -= got;
-        }
-        AcquireSRWLockExclusive(&g_cam.lock);
-        memcpy(g_cam.pic, frame, sizeof frame);
-        g_cam.pic_seq++;
-        g_cam.error[0] = 0;
-        ReleaseSRWLockExclusive(&g_cam.lock);
-    }
-}
-
-// The recorded size from ffmpeg's line for the H.264 output stream ("Stream #1:0: Video: h264 (Main), nv12(...),
-// 1280x720 [SAR 1:1 DAR 16:9], ..."). False for any other line.
-static bool cam_parse_size(const char *line, i32 *w, i32 *h)
-{
-    const char *v = strstr(line, "Video: h264");
-    if (!v) return false;
-    for (const char *c = v; *c; c++) {
-        if (c[0] != ' ' || c[1] < '1' || c[1] > '9') continue;
-        i32 x = 0, y = 0;
-        if (sscanf(c + 1, "%dx%d", &x, &y) == 2 && x >= 16 && y >= 16) {
-            *w = x;
-            *h = y;
-            return true;
-        }
-    }
-    return false;
-}
 
 static void cam_write_small(const Path &dir, const wchar_t *name, const char *text)
 {
-    HANDLE f = CreateFileW(path_join(dir, name).s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    HANDLE f =
+        CreateFileW(path_join(dir, name).s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD written;
     WriteFile(f, text, (DWORD)strlen(text), &written, 0);
     CloseHandle(f);
 }
 
-static DWORD WINAPI cam_err_thread(void *arg)
+struct CamCapture {
+    AVFormatContext *ic, *oc;
+    AVCodecContext  *dec, *enc;
+    AVFilterGraph   *graph;
+    AVFilterContext *src, *rec, *pic;
+    AVPacket        *pkt;
+    AVFrame         *frame;
+    i32              stream;
+    bool             header;
+};
+
+static bool cam_fail(CamRun *r, const char *what, int e)
 {
-    CamRun *r = (CamRun *)arg;
-    FILE *log = _wfopen(r->log.s, L"ab");
-    char line[2048];
-    while (pipe_read_line(r->p.err, line, sizeof line)) {
-        if (starts_with(line, "[Eval @")) { // RTCTIME of frame 0, us since 1970
-            const char *v = strrchr(line, ' ');
-            f64 us = v ? strtod(v + 1, 0) : 0;
-            if (us > 0 && r->run_dir.s[0]) {
-                char text[32];
-                snprintf(text, sizeof text, "%lld", (i64)llround(us));
-                cam_write_small(r->run_dir, L"anchor.txt", text);
-            }
+    char b[AV_ERROR_MAX_STRING_SIZE];
+    snprintf(r->error, sizeof r->error, "%s: %s", what, media_err(e, b));
+    return false;
+}
+
+// The graph, from the camera's first frame.
+static bool cam_build_graph(CamRun *r, CamCapture *c, const AVFrame *f)
+{
+    AVStream *st = c->ic->streams[c->stream];
+    c->graph = avfilter_graph_alloc();
+    if (!c->graph) return cam_fail(r, "the camera's graph", AVERROR(ENOMEM));
+    char args[256], text[512];
+    AVRational sar = f->sample_aspect_ratio;
+    snprintf(args, sizeof args, "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d", f->width, f->height,
+             f->format, st->time_base.num, st->time_base.den, sar.num ? sar.num : 1, sar.den ? sar.den : 1);
+    int e = avfilter_graph_create_filter(&c->src, avfilter_get_by_name("buffer"), "in", args, 0, c->graph);
+    if (e >= 0) e = avfilter_graph_create_filter(&c->pic, avfilter_get_by_name("buffersink"), "pic", 0, 0, c->graph);
+    if (e >= 0 && r->record)
+        e = avfilter_graph_create_filter(&c->rec, avfilter_get_by_name("buffersink"), "rec", 0, 0, c->graph);
+    if (e < 0) return cam_fail(r, "the camera's graph", e);
+    cam_graph(r->record, text, sizeof text);
+    AVFilterInOut *ins = 0, *outs = 0;
+    e = avfilter_graph_parse_ptr(c->graph, text, &ins, &outs, 0);
+    for (AVFilterInOut *p = ins; p && e >= 0; p = p->next) e = avfilter_link(c->src, 0, p->filter_ctx, p->pad_idx);
+    for (AVFilterInOut *p = outs; p && e >= 0; p = p->next)
+        e = avfilter_link(p->filter_ctx, p->pad_idx, !strcmp(p->name, "rec") ? c->rec : c->pic, 0);
+    avfilter_inout_free(&ins);
+    avfilter_inout_free(&outs);
+    if (e >= 0) e = avfilter_graph_config(c->graph, 0);
+    return e >= 0 || cam_fail(r, "the camera's graph", e);
+}
+
+static bool cam_open_encoder(CamRun *r, CamCapture *c, i32 vendor)
+{
+    char opts[256];
+    const char *name = cam_encoder(vendor, opts, sizeof opts);
+    const AVCodec *codec = avcodec_find_encoder_by_name(name);
+    if (!codec) return cam_fail(r, name, AVERROR_ENCODER_NOT_FOUND);
+    c->enc = avcodec_alloc_context3(codec);
+    if (!c->enc) return cam_fail(r, name, AVERROR(ENOMEM));
+    c->enc->width = av_buffersink_get_w(c->rec);
+    c->enc->height = av_buffersink_get_h(c->rec);
+    c->enc->pix_fmt = (AVPixelFormat)av_buffersink_get_format(c->rec);
+    c->enc->sample_aspect_ratio = av_buffersink_get_sample_aspect_ratio(c->rec);
+    c->enc->time_base = av_buffersink_get_time_base(c->rec);
+    c->enc->framerate = {CAM_FPS, 1};
+    if (c->oc->oformat->flags & AVFMT_GLOBALHEADER) c->enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    AVDictionary *d = 0;
+    av_dict_parse_string(&d, opts, "=", " ", 0);
+    int e = avcodec_open2(c->enc, codec, &d);
+    av_dict_free(&d);
+    if (e < 0) {
+        avcodec_free_context(&c->enc);
+        return cam_fail(r, name, e);
+    }
+    return true;
+}
+
+// The encoder, the stream and the segment muxer's header, from the graph's [rec]. A GPU encoder that won't open
+// (a busy NVENC, say) gives way to the CPU's.
+static bool cam_start_output(CamRun *r, CamCapture *c)
+{
+    char list[MAX_PATH * 3], pattern[MAX_PATH * 3];
+    wide_to_utf8(path_join(r->run_dir, L"list.csv").s, list, sizeof list);
+    wide_to_utf8(path_join(r->run_dir, L"v_%05d.mkv").s, pattern, sizeof pattern);
+    int e = avformat_alloc_output_context2(&c->oc, 0, "segment", pattern);
+    if (e < 0) return cam_fail(r, "the camera's files", e);
+    if (!cam_open_encoder(r, c, r->vendor)) {
+        if (r->vendor == VENDOR_CPU) return false;
+        log_line("webcam: %s; recording on the CPU", r->error);
+        if (!cam_open_encoder(r, c, VENDOR_CPU)) return false;
+    }
+    AVStream *st = avformat_new_stream(c->oc, 0);
+    if (!st) return cam_fail(r, "the camera's files", AVERROR(ENOMEM));
+    e = avcodec_parameters_from_context(st->codecpar, c->enc);
+    st->time_base = c->enc->time_base;
+    st->avg_frame_rate = c->enc->framerate;
+    AVDictionary *d = 0;
+    char secs[8];
+    snprintf(secs, sizeof secs, "%d", SEGMENT_SECS);
+    av_dict_set(&d, "segment_time", secs, 0);
+    av_dict_set(&d, "segment_format", "matroska", 0);
+    // flush_packets for the inner Matroska muxer too; on the segment muxer alone the open file stays empty
+    av_dict_set(&d, "segment_format_options", "cluster_time_limit=1000:flush_packets=1", 0);
+    av_dict_set(&d, "flush_packets", "1", 0);
+    av_dict_set(&d, "reset_timestamps", "0", 0);
+    av_dict_set(&d, "segment_list_type", "csv", 0);
+    av_dict_set(&d, "segment_list", list, 0);
+    if (e >= 0) e = avformat_write_header(c->oc, &d);
+    av_dict_free(&d);
+    if (e < 0) return cam_fail(r, "the camera's files", e);
+    c->header = true;
+    char text[32];
+    snprintf(text, sizeof text, "%d %d", c->enc->width, c->enc->height); // saves fit a later run of another size in
+    cam_write_small(r->run_dir, L"size.txt", text);
+    return true;
+}
+
+// Writes out what the encoder has made.
+static bool cam_drain_encoder(CamRun *r, CamCapture *c)
+{
+    for (;;) {
+        int e = avcodec_receive_packet(c->enc, c->pkt);
+        if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return true;
+        if (e < 0) return cam_fail(r, "encoding the camera", e);
+        av_packet_rescale_ts(c->pkt, c->enc->time_base, c->oc->streams[0]->time_base);
+        c->pkt->stream_index = 0;
+        e = av_interleaved_write_frame(c->oc, c->pkt);
+        if (e < 0) return cam_fail(r, "writing the camera", e);
+    }
+}
+
+// Takes what the graph has ready: pictures to g_cam, frames to the encoder (0 frames at the end).
+static bool cam_drain_graph(CamRun *r, CamCapture *c)
+{
+    for (;;) {
+        int e = av_buffersink_get_frame(c->pic, c->frame);
+        if (e < 0) break;
+        AcquireSRWLockExclusive(&g_cam.lock);
+        for (i32 y = 0; y < CAM_PH && y < c->frame->height; y++)
+            memcpy(g_cam.pic + y * CAM_PW, c->frame->data[0] + (i64)y * c->frame->linesize[0], CAM_PW * 4);
+        g_cam.pic_seq++;
+        g_cam.error[0] = 0;
+        ReleaseSRWLockExclusive(&g_cam.lock);
+        av_frame_unref(c->frame);
+    }
+    while (c->rec) {
+        int e = av_buffersink_get_frame(c->rec, c->frame);
+        if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) break;
+        if (e < 0) return cam_fail(r, "the camera's graph", e);
+        if (!c->header) {
+            char text[32];
+            snprintf(text, sizeof text, "%lld", (long long)now_us()); // frame 0 leaving the graph
+            if (!cam_start_output(r, c)) return false;
+            cam_write_small(r->run_dir, L"anchor.txt", text);
+        }
+        c->frame->pict_type = AV_PICTURE_TYPE_NONE;
+        e = avcodec_send_frame(c->enc, c->frame);
+        av_frame_unref(c->frame);
+        if (e < 0) return cam_fail(r, "encoding the camera", e);
+        r->frames++;
+        if (!cam_drain_encoder(r, c)) return false;
+    }
+    return true;
+}
+
+// Decodes a packet (0 = the end) into the graph.
+static bool cam_decode(CamRun *r, CamCapture *c, AVPacket *p)
+{
+    int e = avcodec_send_packet(c->dec, p);
+    if (e < 0 && e != AVERROR_EOF) return true; // a damaged frame from the camera is skipped
+    for (;;) {
+        e = avcodec_receive_frame(c->dec, c->frame);
+        if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) break;
+        if (e < 0) return cam_fail(r, "decoding the camera", e);
+        if (!c->graph && !cam_build_graph(r, c, c->frame)) return false;
+        e = av_buffersrc_add_frame(c->src, c->frame);
+        if (e < 0) return cam_fail(r, "the camera's graph", e);
+        if (!cam_drain_graph(r, c)) return false;
+    }
+    if (!p && c->graph) {
+        av_buffersrc_add_frame(c->src, 0);
+        if (!cam_drain_graph(r, c)) return false;
+    }
+    return true;
+}
+
+static bool cam_capture(CamRun *r, CamCapture *c)
+{
+    c->pkt = av_packet_alloc();
+    c->frame = av_frame_alloc();
+    c->ic = avformat_alloc_context();
+    if (!c->pkt || !c->frame || !c->ic) return cam_fail(r, "the camera", AVERROR(ENOMEM));
+    c->ic->flags |= AVFMT_FLAG_NONBLOCK; // so a stop is seen while the camera sends nothing
+    AVDictionary *d = 0;
+    if (!strcmp(r->format, "dshow")) av_dict_set(&d, "rtbufsize", "64M", 0);
+    int e = avformat_open_input(&c->ic, r->url, av_find_input_format(r->format), &d);
+    av_dict_free(&d);
+    if (e < 0) return cam_fail(r, "opening the camera", e);
+    e = avformat_find_stream_info(c->ic, 0);
+    if (e >= 0) e = c->stream = av_find_best_stream(c->ic, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+    if (e < 0) return cam_fail(r, "reading the camera", e);
+    const AVCodecParameters *cp = c->ic->streams[c->stream]->codecpar;
+    const AVCodec *codec = avcodec_find_decoder(cp->codec_id);
+    c->dec = codec ? avcodec_alloc_context3(codec) : 0;
+    if (!c->dec) return cam_fail(r, "the camera's format", AVERROR_DECODER_NOT_FOUND);
+    e = avcodec_parameters_to_context(c->dec, cp);
+    c->dec->pkt_timebase = c->ic->streams[c->stream]->time_base;
+    if (e >= 0) e = avcodec_open2(c->dec, codec, 0);
+    if (e < 0) return cam_fail(r, "the camera's format", e);
+    while (!r->stop) {
+        e = av_read_frame(c->ic, c->pkt);
+        if (e == AVERROR(EAGAIN)) {
+            Sleep(5);
             continue;
         }
-        i32 sw, sh; // saves fit a later run of another size into this one's
-        if (r->run_dir.s[0] && cam_parse_size(line, &sw, &sh)) {
-            char text[32];
-            snprintf(text, sizeof text, "%d %d", sw, sh);
-            cam_write_small(r->run_dir, L"size.txt", text);
-        }
-        if (starts_with(line, "  ") || strstr(line, "Opening '")) continue;
-        if (log) fprintf(log, "%s\n", line);
-        str_set(r->last, line);
+        if (e < 0) return cam_fail(r, "the camera stopped", e);
+        bool ok = c->pkt->stream_index != c->stream || cam_decode(r, c, c->pkt);
+        av_packet_unref(c->pkt);
+        if (!ok) return false;
     }
-    if (log) fclose(log);
+    if (!cam_decode(r, c, 0)) return false;
+    if (c->header) {
+        e = avcodec_send_frame(c->enc, 0);
+        if (e < 0) return cam_fail(r, "encoding the camera", e);
+        if (!cam_drain_encoder(r, c)) return false;
+    }
+    return true;
+}
+
+static DWORD WINAPI cam_thread_capture(void *arg)
+{
+    CamRun *r = (CamRun *)arg;
+    static CamCapture c; // one run at a time
+    c = {};
+    bool ok = cam_capture(r, &c);
+    if (c.header) {
+        int e = av_write_trailer(c.oc);
+        if (e < 0 && ok) ok = cam_fail(r, "finishing the camera's files", e);
+    }
+    if (!ok && !r->error[0]) str_set(r->error, "it may be in use");
+    avfilter_graph_free(&c.graph);
+    avcodec_free_context(&c.enc);
+    avcodec_free_context(&c.dec);
+    avformat_close_input(&c.ic);
+    avformat_free_context(c.oc);
+    av_packet_free(&c.pkt);
+    av_frame_free(&c.frame);
+    if (r->stop && ok) r->error[0] = 0;
+    InterlockedExchange(&r->ended, 1);
     return 0;
 }
 
-// Reads the camera list (no camera is opened for it).
-static void cam_list(const Path &ffmpeg)
+// Reads the camera list (no camera is opened for it): DirectShow's video inputs, by the name they show.
+static void cam_list()
 {
-    wchar_t args[256] = L"";
-    static const char *const list[] = {"-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"};
-    for (const char *x : list) cmd_arg8(args, COUNT(args), x);
-    static char out[1 << 15];
-    proc_run(ffmpeg.s, args, 15000, out, sizeof out);
+    media_init();
     static char found[CAM_MAX_DEVICES][CAM_NAME];
-    i32 n = cam_parse_devices(out, found, CAM_MAX_DEVICES);
+    i32 n = 0;
+    AVDeviceInfoList *l = 0;
+    const AVInputFormat *f = av_find_input_format("dshow");
+    if (f && avdevice_list_input_sources(f, 0, 0, &l) >= 0) {
+        for (i32 i = 0; i < l->nb_devices && n < CAM_MAX_DEVICES; i++) {
+            const AVDeviceInfo *d = l->devices[i];
+            bool video = false;
+            for (i32 t = 0; t < d->nb_media_types; t++) video |= d->media_types[t] == AVMEDIA_TYPE_VIDEO;
+            const char *name =
+                d->device_description && d->device_description[0] ? d->device_description : d->device_name;
+            if (!video || !name || strlen(name) >= CAM_NAME) continue;
+            str_set(found[n++], name);
+        }
+    }
+    avdevice_free_list_devices(&l);
     AcquireSRWLockExclusive(&g_cam.lock);
     memcpy(g_cam.devices, found, sizeof found);
     g_cam.device_count = n;
@@ -205,45 +365,39 @@ static void cam_list(const Path &ffmpeg)
     log_line("webcam: %d camera%s found", n, n == 1 ? "" : "s");
 }
 
-static bool cam_open(CamRun *r, const Path &ffmpeg, const CamWant &w, const char *device, bool record, wchar_t *run)
+// Opens the camera: `format` and `url` name the input ("dshow", "video=<name>").
+static bool cam_open(CamRun *r, const char *format, const char *url, bool record, i32 vendor, const Path &buffer_dir,
+                     wchar_t *run)
 {
     *r = {};
-    r->log = path_join(w.local_dir, L"ffmpeg-cam.log");
-    static Args cmd;
-    cam_args(&cmd, device, record, w.vendor);
+    media_init();
+    str_set(r->format, format);
+    str_set(r->url, url);
+    r->record = record;
+    r->vendor = vendor;
     run[0] = 0;
     if (record) {
         run_name(run, 64);
-        r->run_dir = path_join(path_join(w.buffer_dir, L"cam"), run);
+        r->run_dir = path_join(path_join(buffer_dir, L"cam"), run);
         i32 made = SHCreateDirectoryExW(0, r->run_dir.s, 0);
         if (made != ERROR_SUCCESS && made != ERROR_ALREADY_EXISTS) {
             log_line("webcam: couldn't create its buffer folder (%d)", made);
             return false;
         }
-        cmd_arg(cmd.s, COUNT(cmd.s), path_join(r->run_dir, L"list.csv").s);
-        cmd_arg(cmd.s, COUNT(cmd.s), path_join(r->run_dir, L"v_%05d.mkv").s);
     }
-    if (!proc_start(ffmpeg.s, cmd.s, PROC_STDIN | PROC_STDOUT | PROC_STDERR, &r->p)) return false;
-    r->pic_thread = thread_start(cam_pic_thread, r);
-    r->err_thread = thread_start(cam_err_thread, r);
-    log_line("webcam: %s opened%s", device, record ? ", recording" : " for the Options picture");
+    r->thread = thread_start(cam_thread_capture, r);
+    if (!r->thread) return false;
+    log_line("webcam: %s opened%s", url, record ? ", recording" : " for the Options picture");
     return true;
 }
 
 static void cam_close(CamRun *r)
 {
-    if (r->p.in) {
-        DWORD written;
-        WriteFile(r->p.in, "q", 1, &written, 0);
-        proc_close_stdin(&r->p);
+    InterlockedExchange(&r->stop, 1);
+    if (r->thread) {
+        if (WaitForSingleObject(r->thread, 10000) != WAIT_OBJECT_0) log_line("webcam: the capture didn't stop");
+        CloseHandle(r->thread);
     }
-    if (proc_wait(&r->p, 5000) < 0) {
-        proc_kill(&r->p);
-        proc_wait(&r->p, 2000);
-    }
-    if (r->pic_thread) { WaitForSingleObject(r->pic_thread, 3000); CloseHandle(r->pic_thread); }
-    if (r->err_thread) { WaitForSingleObject(r->err_thread, 3000); CloseHandle(r->err_thread); }
-    proc_close(&r->p);
     *r = {};
 }
 
@@ -263,27 +417,24 @@ static DWORD WINAPI cam_thread(void *)
         ReleaseSRWLockShared(&g_cam.lock);
         u64 now = GetTickCount64();
         bool preview = now - (u64)g_cam.preview_tick < 1500;
-        Path ffmpeg = {};
-        bool have_ffmpeg = ffmpeg_find(w.ffmpeg, &ffmpeg);
-        if (have_ffmpeg && (InterlockedExchange(&g_cam.list_now, 0) || ((w.record || preview) && !w.device[0] && !known)))
-            cam_list(ffmpeg);
+        if (InterlockedExchange(&g_cam.list_now, 0) || ((w.record || preview) && !w.device[0] && !known)) cam_list();
         char dev[CAM_NAME];
         AcquireSRWLockShared(&g_cam.lock);
         str_set(dev, w.device[0] ? w.device : g_cam.device_count ? g_cam.devices[0] : "");
         ReleaseSRWLockShared(&g_cam.lock);
-        bool want_open = have_ffmpeg && dev[0] && (w.record || preview);
+        bool want_open = dev[0] && (w.record || preview);
         bool want_record = want_open && w.record && w.buffer_dir.s[0];
 
         if (running) {
-            bool exited = proc_wait(&r.p, 0) >= 0;
+            bool exited = r.ended != 0;
             if (exited || !want_open || want_record != running_record || strcmp(dev, running_dev) ||
                 (want_record && wcscmp(w.buffer_dir.s, running_buffer.s))) {
                 char last[256];
-                str_set(last, r.last);
+                str_set(last, r.error);
                 cam_close(&r);
                 running = false;
                 if (exited) {
-                    log_line("webcam: ffmpeg stopped: %s", last[0] ? last : "(nothing said)");
+                    log_line("webcam: stopped: %s", last[0] ? last : "(nothing said)");
                     AcquireSRWLockExclusive(&g_cam.lock);
                     snprintf(g_cam.error, sizeof g_cam.error, "The camera stopped: %s", last[0] ? last : "it may be in use");
                     ReleaseSRWLockExclusive(&g_cam.lock);
@@ -294,7 +445,9 @@ static DWORD WINAPI cam_thread(void *)
             }
         }
         if (!running && want_open && now >= retry_at) {
-            if (cam_open(&r, ffmpeg, w, dev, want_record, run)) {
+            char url[CAM_NAME + 8];
+            snprintf(url, sizeof url, "video=%s", dev);
+            if (cam_open(&r, "dshow", url, want_record, w.vendor, w.buffer_dir, run)) {
                 running = true;
                 running_record = want_record;
                 str_set(running_dev, dev);
@@ -361,9 +514,7 @@ static void webcam_tick()
             if (ok & (1u << v)) { w.vendor = v; break; }
     w.record = c.cam_on && keep_on() && rec.encoders_known; // not while recording is off (keep.cpp)
     str_set(w.device, c.cam_device.s);
-    w.ffmpeg = c.ffmpeg;
     w.buffer_dir = c.buffer_dir;
-    w.local_dir = g_app.paths.local_dir;
     bool changed;
     AcquireSRWLockExclusive(&g_cam.lock);
     changed = memcmp(&w, &g_cam.want, sizeof w) != 0;
@@ -433,7 +584,7 @@ static ID3D11ShaderResourceView *webcam_picture()
         g_cam_ui.srv = 0;
     }
     if (fresh) {
-        for (u32 &p : px) p |= 0xff000000u; // opaque, whatever ffmpeg's alpha says
+        for (u32 &p : px) p |= 0xff000000u; // opaque, whatever the camera's alpha says
         ID3D11ShaderResourceView *srv = gpu_texture(px, CAM_PW, CAM_PH);
         if (srv) {
             if (g_cam_ui.srv) g_cam_ui.srv->Release();

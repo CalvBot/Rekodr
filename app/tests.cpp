@@ -1479,38 +1479,62 @@ static void test_watch_scan()
     SHFileOperationW(&op);
 }
 
+static void remove_tree(const Path &dir);
+
+// The webcam's capture, from a test picture in place of a camera: the Options picture alone, then a recording.
 static void test_webcam()
 {
-    i32 sw = 0, sh = 0;
-    T(cam_parse_size("  Stream #1:0: Video: h264 (Main), nv12(tv, progressive), 1280x720 [SAR 1:1 DAR 16:9], q=2-31, 30 fps", &sw,
-                     &sh) && sw == 1280 && sh == 720);
-    T(cam_parse_size("  Stream #1:0: Video: h264 (avc1 / 0x31637661), yuv420p, 640x480, 30 fps", &sw, &sh) && sw == 640 && sh == 480);
-    T(!cam_parse_size("  Stream #0:0: Video: rawvideo, bgra, 256x144, 10 fps", &sw, &sh));
-    const char *list =
-        "[in#0 @ 0000026dd2097140] \"Pixel 10 Pro XL (Windows Virtual Camera)\" (video)\r\n"
-        "[in#0 @ 0000026dd2097140]   Alternative name \"@device_pnp_\\\\?\\swd#vcamdevapi#92de\"\r\n"
-        "I2026-11-26 03:30:47.009207 (20168) [INFO] [VCAMDS] ffmpeg.exe\r\n"
-        "[in#0 @ 0000026dd2097140] \"Iriun Webcam\" (video)\n"
-        "[in#0 @ 0000026dd2097140] \"Line (RODE AI-1)\" (audio)\n"
-        "[in#0 @ 0000026dd2097140] \"OBS Virtual Camera\" (video)";
-    static char devs[CAM_MAX_DEVICES][CAM_NAME];
-    T(cam_parse_devices(list, devs, CAM_MAX_DEVICES) == 3 && !strcmp(devs[0], "Pixel 10 Pro XL (Windows Virtual Camera)") &&
-      !strcmp(devs[1], "Iriun Webcam") && !strcmp(devs[2], "OBS Virtual Camera"));
-    T(cam_parse_devices(list, devs, 1) == 1);
-    T(cam_parse_devices("Error opening input file dummy.", devs, CAM_MAX_DEVICES) == 0);
+    char opts[256];
+    T(!strcmp(cam_encoder(VENDOR_NVENC, opts, sizeof opts), "h264_nvenc") && strstr(opts, "cq=26") &&
+      strstr(opts, "bf=0 g=60"));
+    T(!strcmp(cam_encoder(VENDOR_CPU, opts, sizeof opts), "libx264") && strstr(opts, "sc_threshold=0"));
+    char graph[512];
+    cam_graph(false, graph, sizeof graph);
+    T(strstr(graph, "scale=256:144") && !strstr(graph, "[rec]"));
 
-    static Args a;
-    char s[8192];
-    cam_args(&a, "Iriun Webcam", true, VENDOR_NVENC);
-    wide_to_utf8(a.s, s, sizeof s);
-    T(strstr(s, "-f dshow") && strstr(s, "\"video=Iriun Webcam\"") && strstr(s, "print(RTCTIME)") && strstr(s, "h264_nvenc") &&
-      strstr(s, "-g 60") && strstr(s, "-segment_time 2") && strstr(s, "-f rawvideo pipe:1") && !strcmp(s + strlen(s) - 13, "-segment_list"));
-    cam_args(&a, "Iriun Webcam", false, VENDOR_CPU);
-    wide_to_utf8(a.s, s, sizeof s);
-    T(strstr(s, "scale=256:144") && strstr(s, "pipe:1") && !strstr(s, "segment") && !strstr(s, "libx264") && !strstr(s, "RTCTIME"));
-    cam_args(&a, "Cam", true, VENDOR_CPU);
-    wide_to_utf8(a.s, s, sizeof s);
-    T(strstr(s, "libx264") && strstr(s, "-sc_threshold 0"));
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path buffer = {};
+    swprintf(buffer.s, MAX_PATH, L"%srekodr-test-cam-%u", temp, GetCurrentProcessId());
+    const char *src = "testsrc2=size=640x480:rate=30,realtime";
+    static CamRun r;
+    wchar_t run[64];
+    u64 seq0 = g_cam.pic_seq;
+    T(cam_open(&r, "lavfi", src, false, VENDOR_CPU, buffer, run) && !run[0]);
+    for (i32 i = 0; i < 100 && g_cam.pic_seq < seq0 + 3; i++) Sleep(20);
+    T(g_cam.pic_seq >= seq0 + 3 && !r.ended);
+    T(g_cam.pic[CAM_PW * CAM_PH / 2] != 0); // a picture, not black
+    cam_close(&r);
+    T(GetFileAttributesW(path_join(buffer, L"cam").s) == INVALID_FILE_ATTRIBUTES);
+
+    i64 before = now_us();
+    T(cam_open(&r, "lavfi", src, true, VENDOR_CPU, buffer, run) && run[0]);
+    Path dir = path_join(path_join(buffer, L"cam"), run);
+    Sleep(4500);
+    T(!r.ended && !r.error[0]);
+    cam_close(&r);
+    char *list = read_file(path_join(dir, L"list.csv").s, 0);
+    T(list && strstr(list, "v_00000.mkv,") && strstr(list, "v_00001.mkv,"));
+    free(list);
+    char *anchor = read_file(path_join(dir, L"anchor.txt").s, 0);
+    i64 at = anchor ? _atoi64(anchor) : 0;
+    T(at >= before && at < before + 2000000);
+    free(anchor);
+    char *size = read_file(path_join(dir, L"size.txt").s, 0);
+    T(size && !strcmp(size, "640 480"));
+    free(size);
+    static MediaProbe p;
+    char err[256];
+    T(media_probe(path_join(dir, L"v_00000.mkv"), &p, err, sizeof err) && p.stream_count == 1 &&
+      !strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 640 && p.streams[0].height == 480 &&
+      fabs(p.duration - SEGMENT_SECS) < 0.1);
+
+    // A camera that can't be opened ends with why
+    T(cam_open(&r, "lavfi", "nosuchfilter", false, VENDOR_CPU, buffer, run));
+    for (i32 i = 0; i < 100 && !r.ended; i++) Sleep(20);
+    T(r.ended && strstr(r.error, "opening the camera"));
+    cam_close(&r);
+    remove_tree(buffer);
 }
 
 static void test_backup_places()
