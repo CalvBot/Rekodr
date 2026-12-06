@@ -498,13 +498,39 @@ static void test_r2_retitle()
     g_app.config.accent = keep_accent;
 }
 
+// tests.exe runs with no home, so its clock would share the anchor of the Rekodr running on this PC, set any time
+// before: it takes one of its own, under a home named for the process, before anything reads the clock.
+static wchar_t g_test_clock_home[64];
+
+static void test_clock_home(bool on)
+{
+    static wchar_t keep[MAX_PATH];
+    static bool had;
+    if (on) {
+        if (!g_test_clock_home[0])
+            swprintf(g_test_clock_home, COUNT(g_test_clock_home), L"rekodr-tests-clock-%lu", GetCurrentProcessId());
+        had = GetEnvironmentVariableW(L"REKODR_HOME", keep, MAX_PATH) != 0;
+        SetEnvironmentVariableW(L"REKODR_HOME", g_test_clock_home);
+    } else {
+        SetEnvironmentVariableW(L"REKODR_HOME", had ? keep : 0);
+    }
+}
+
+static void test_clock_own()
+{
+    test_clock_home(true);
+    now_us();
+    test_clock_home(false);
+}
+
 // The clock counts QPC from the home's shared anchor: on the system clock, never going back, and a new anchor reaches
-// every process through the mapping.
+// every process through the mapping. Readings a thread switch apart get three tries.
 static void test_clock()
 {
-    i64 t = now_us();
-    T(llabs(t - system_us()) < 20000);
-    i64 last = t;
+    bool agree = false;
+    for (i32 i = 0; i < 3 && !agree; i++) agree = llabs(now_us() - system_us()) < 20000;
+    T(agree);
+    i64 last = now_us();
     bool forward = true;
     for (i32 i = 0; i < 100000; i++) {
         i64 n = now_us();
@@ -514,10 +540,17 @@ static void test_clock()
     T(forward);
     i64 q = clock_qpc();
     T(clock_from_qpc(q + g_clock_freq) - clock_from_qpc(q) == 1000000);
-    T(llabs(clock_from_qpc(q) - now_us()) < 5000);
+    agree = false;
+    for (i32 i = 0; i < 3 && !agree; i++) {
+        q = clock_qpc();
+        agree = llabs(clock_from_qpc(q) - now_us()) < 5000;
+    }
+    T(agree);
 
-    wchar_t name[64] = L"Local\\rekodr.clock";
-    if (u32 h = test_home_hash()) swprintf(name, 64, L"Local\\rekodr.clock.%08x", h);
+    test_clock_home(true);
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\rekodr.clock.%08x", test_home_hash());
+    test_clock_home(false);
     HANDLE m = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
     T(m != 0);
     if (!m) return;
@@ -10561,6 +10594,7 @@ int main()
     InitializeSRWLock(&g_events.lock);
     // and the recorder, for test_recorder_crash
     if (!strncmp(command, "record", 6)) return record_main(command + 6);
+    test_clock_own();
     remove_old_test_files();
     test_lengths();
     test_command_starts_app();
