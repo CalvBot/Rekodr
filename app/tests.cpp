@@ -2668,6 +2668,23 @@ static void test_play_gap()
     g_app.timeline.idx = before;
 }
 
+// A save that Play took the status line from shows while it runs and when it fails, never its "Saved" again
+static void test_tl_job_shown()
+{
+    SaveJobView v = {};
+    T(!tl_job_shown(0, false));
+    v.state = SAVE_DONE;
+    T(tl_job_shown(&v, false) && !tl_job_shown(&v, true));
+    v.state = SAVE_CANCELLED;
+    T(!tl_job_shown(&v, true));
+    v.state = SAVE_FAILED;
+    T(tl_job_shown(&v, true));
+    v.state = SAVE_RUNNING;
+    T(tl_job_shown(&v, true));
+    v.state = SAVE_QUEUED;
+    T(tl_job_shown(&v, true));
+}
+
 // Zooming a view that follows now: in around the mouse, the time under it stays put and the view stops following;
 // out around the now edge, it keeps following.
 static void test_tl_zoom_live()
@@ -10767,6 +10784,7 @@ int main()
     test_capture_failure_lines();
     test_play_gap();
     test_tl_zoom_live();
+    test_tl_job_shown();
     test_gpu_fallback();
     test_keep_off();
     test_toast_clip();

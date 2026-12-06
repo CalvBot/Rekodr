@@ -1150,6 +1150,7 @@ struct Timeline {
     bool          erase_open;   // the confirm is showing: the selection is drawn red
     u8            erase_step;   // TL_ERASE_*
     bool          job_edit;     // open the editor when it's done
+    bool          job_played;   // Play took the status line while the save ran: its line goes once it's saved
     // Share (timeline.cpp): the range saved as a clip (job), read, then shared (share, a share_start job)
     u8            share_step;       // TL_SHARE_*
     char          share_host[64];   // the host picked from the arrow; empty = Share's rule

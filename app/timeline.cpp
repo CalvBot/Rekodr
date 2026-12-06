@@ -936,6 +936,7 @@ static bool tl_save(SaveKind kind, bool edit)
     if (!id) return false;
     tl.job = id;
     tl.job_edit = edit;
+    tl.job_played = false;
     if (tl.share_step >= TL_SHARE_DONE) tl.share_step = TL_SHARE_NONE; // the status shows this save now
     tl.erase_step = TL_ERASE_NONE;
     log_line("timeline: save %u queued (%s%s, %.1f s)", id, kind == SAVE_SESSION ? "session" : "clip",
@@ -1111,15 +1112,25 @@ static f64 tl_play_pos(i64 t)
     return -1;
 }
 
+// Whether the status line still shows the timeline's save: a save that Play took the line from shows while it runs,
+// and a failure stays, but its "Saved" or "Save cancelled" doesn't come back over the preview.
+static bool tl_job_shown(const SaveJobView *v, bool played)
+{
+    if (!v) return false;
+    return !played || v->state < SAVE_DONE || v->state == SAVE_FAILED;
+}
+
 // A new preview takes the status line: the last save's or share's outcome (a cancelled share's "Cancelled", say)
-// goes, unless something still follows that save.
-static void tl_status_drop()
+// goes, and when it's Play (`played`), a save still running goes when it ends (tl_job_shown), unless something still
+// follows that save. A piece built ahead at a resting playhead isn't Play.
+static void tl_status_drop(bool played)
 {
     Timeline &tl = g_app.timeline;
     if (tl_sharing() || tl.job_edit) return;
     if (tl.share_step >= TL_SHARE_DONE) tl.share_step = TL_SHARE_NONE;
     SaveJobView *v = save_view(tl.job);
     if (!v || v->state >= SAVE_DONE) tl.job = 0;
+    else if (played) tl.job_played = true;
 }
 
 // Plays the finished piece in tl.play from where it was asked, and starts building the one after it.
@@ -1128,7 +1139,7 @@ static void tl_play_open()
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
     tl.player.id = 2;
-    tl_status_drop(); // a save finished while this was built: its "Saved" doesn't come back over the playing video
+    tl_status_drop(true); // a save finished while this was built: its "Saved" doesn't come back over the playing video
     f64 pos = tl_play_pos(tl.play.at);
     player_open(&tl.player, tl.play.path, pos > 0 ? pos : 0, true);
     tl.playhead_us = tl.play_set_us = tl.play.at;
@@ -1143,7 +1154,7 @@ static void tl_play_render(i64 at)
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
     tl_play_stop();
-    tl_status_drop();
+    tl_status_drop(true);
     tl.play_error[0] = 0;
     tl.play_asked = GetTickCount64();
     if (!b.seg_count) return;
@@ -1192,7 +1203,7 @@ static void tl_play_toggle()
         tl.play = r;
         tl.play_error[0] = 0;
         tl.play_asked = GetTickCount64();
-        tl_status_drop();
+        tl_status_drop(true);
         tl.play_end = tl_play_end(r.at);
         tl.playhead_us = tl.play_set_us = r.at;
         if (!r.job) tl_play_open();
@@ -1250,7 +1261,7 @@ static void tl_play_update()
             if (b.seg_count && tl.playhead_us && tl.playhead_us < b.newest_us - TL_SEC) {
                 i64 at = tl_play_from(tl.playhead_us);
                 if (tl_video_near(at)) {
-                    tl_status_drop();
+                    tl_status_drop(false);
                     tl_piece_build(tl.rest, at, TL_PLAY_FIRST, tl_play_end(at));
                 }
             }
@@ -3812,6 +3823,7 @@ static void screen_timeline()
         const char *icon = 0;
         f32 progress = -1;
         SaveJobView *v = save_view(tl.job);
+        if (!tl_sharing() && !tl.job_edit && !tl_job_shown(v, tl.job_played)) v = 0, tl.job = 0;
         u32 building = tl.play.job ? tl.play.job : pl.open && pl.ended ? tl.next.job : 0; // waited for
         if (building && GetTickCount64() - tl.play_asked < TL_PLAY_QUIET_MS) {
             // nothing yet: most pieces are ready by then, and the line doesn't flash
