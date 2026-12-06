@@ -2491,6 +2491,45 @@ static void test_capture_run()
     }
 }
 
+// A one-frame last segment (the same start and end in list.csv) is unlisted and deleted; a run's only segment and a
+// last segment of more than one frame stay.
+static void test_capture_one_frame_tail()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-tail-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, dir.s, 0);
+    auto put = [&](const wchar_t *name, const char *text) {
+        FILE *f = _wfopen(path_join(dir, name).s, L"wb");
+        if (f) fputs(text, f), fclose(f);
+    };
+    auto list = [&]() {
+        char *t = read_file(path_join(dir, L"list.csv").s, 0);
+        static char out[256];
+        snprintf(out, sizeof out, "%s", t ? t : "");
+        free(t);
+        return (const char *)out;
+    };
+    auto there = [&](const wchar_t *name) { return GetFileAttributesW(path_join(dir, name).s) != INVALID_FILE_ATTRIBUTES; };
+    put(L"v_00000.mkv", "x");
+    put(L"v_00001.mkv", "x");
+    put(L"list.csv", "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,2.000000\n");
+    cap_drop_one_frame_tail(dir);
+    T(!strcmp(list(), "v_00000.mkv,0.000000,2.000000\n") && there(L"v_00000.mkv") && !there(L"v_00001.mkv"));
+    put(L"v_00001.mkv", "x");
+    put(L"list.csv", "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,2.033000\n");
+    cap_drop_one_frame_tail(dir);
+    T(strstr(list(), "v_00001.mkv") && there(L"v_00001.mkv"));
+    put(L"list.csv", "v_00000.mkv,0.000000,0.000000\n");
+    cap_drop_one_frame_tail(dir);
+    T(strstr(list(), "v_00000.mkv") && there(L"v_00000.mkv") && !there(L"list.csv.tmp"));
+    DeleteFileW(path_join(dir, L"v_00000.mkv").s);
+    DeleteFileW(path_join(dir, L"v_00001.mkv").s);
+    DeleteFileW(path_join(dir, L"list.csv").s);
+    T(RemoveDirectoryW(dir.s));
+}
+
 // The encoder's options: each vendor's names for the rate control, and the player's own, written as for the command
 // line, last.
 static void test_capture_opts()
@@ -10587,6 +10626,7 @@ int main()
     test_screen_watch();
     test_capture_opts();
     test_capture_run();
+    test_capture_one_frame_tail();
     test_quality();
     test_pieces();
     test_edit_volumes();

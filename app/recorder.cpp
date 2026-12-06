@@ -873,6 +873,38 @@ static bool cap_run(Capture *c, CapRun *r)
     }
 }
 
+// A stop just after a keyframe leaves a last segment of one frame, listed with the same start and end. It's
+// unlisted and deleted: the segment before it ends the run.
+static void cap_drop_one_frame_tail(const Path &run_dir)
+{
+    Path list = path_join(run_dir, L"list.csv");
+    char *text = read_file(list.s, 0);
+    if (!text) return;
+    size_t n = strlen(text);
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
+    size_t at = n;
+    while (at && text[at - 1] != '\n') at--;
+    char name[64];
+    f64 start = 0, end = 0;
+    text[n] = 0;
+    if (at && sscanf(text + at, "%63[^,],%lf,%lf", name, &start, &end) == 3 && end - start < 0.001) {
+        text[at] = 0;
+        Path tmp = path_join(run_dir, L"list.csv.tmp");
+        HANDLE f = CreateFileW(tmp.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+        DWORD written = 0;
+        bool ok = f != INVALID_HANDLE_VALUE && WriteFile(f, text, (DWORD)at, &written, 0) && written == at;
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        if (ok && MoveFileExW(tmp.s, list.s, MOVEFILE_REPLACE_EXISTING)) {
+            wchar_t wname[64];
+            utf8_to_wide(name, wname, COUNT(wname));
+            DeleteFileW(path_join(run_dir, wname).s);
+        } else {
+            DeleteFileW(tmp.s);
+        }
+    }
+    free(text);
+}
+
 static DWORD WINAPI capture_thread(void *arg)
 {
     Capture *c = (Capture *)arg;
@@ -886,6 +918,7 @@ static DWORD WINAPI capture_thread(void *arg)
         if (ok) ok = cap_encode(c, &r, 0);
         int e = av_write_trailer(r.oc);
         if (ok && e < 0) ok = cap_fail(c, "closing the segment", e);
+        if (e >= 0) cap_drop_one_frame_tail(c->run_dir);
     }
     cap_run_free(&r);
     t_media_lines = 0;
