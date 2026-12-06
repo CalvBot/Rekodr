@@ -214,6 +214,9 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   driver reset, each on a new D3D11 device. When the screen changes and Graphics Capture sends no frame for
   10 s, the capture is built again in place and the run goes on. Each run records the shared clock's time of its first frame in
   `anchor.txt`, and the segment muxer lists finished segments in `list.csv`.
+  A game's window is recorded or nothing is: one that closes records nothing until another is asked for, and one
+  Graphics Capture can't record is recorded through its monitor only while it's in front. Nothing after a stop is
+  written, and a run stopped before its second frame is deleted.
 - **Encoder:** at start each encoder gets a one-frame test encode on the capture GPU, in the order NVENC, AMF,
   QSV, CPU. The first that works is used, unless one is forced in settings. The options per vendor are in
   `app/recorder.cpp`.

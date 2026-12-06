@@ -235,6 +235,21 @@ static u64 rec_test_window()
     return is_test_copy() && GetEnvironmentVariableW(L"REKODR_CAPTURE_WINDOW", v, COUNT(v)) ? (u64)_wtoi64(v) : 0;
 }
 
+// What the recorder does with the window main asks for (`hwnd`, 0 for the monitor): records it, records nothing (it
+// closed, or it's a window that couldn't be recorded and isn't in front), or records its monitor while it's in front
+// and not minimised (a window that couldn't be recorded, `bad`). A window is never swapped for the monitor otherwise,
+// so the desktop isn't recorded while a game is wanted.
+enum { WIN_RECORD, WIN_NONE, WIN_FRONT };
+
+static i32 rec_window_plan(u64 hwnd, u64 bad)
+{
+    if (!hwnd) return WIN_RECORD;
+    HWND w = (HWND)(intptr_t)hwnd;
+    if (!IsWindow(w)) return WIN_NONE;
+    if (hwnd != bad) return WIN_RECORD;
+    return GetForegroundWindow() == w && !IsIconic(w) ? WIN_FRONT : WIN_NONE;
+}
+
 // The settings to record with while `game` (lower-case exe, empty = the desktop) is the game being played: the
 // desktop bitrate with no game, else the game bitrate, then whatever that game sets for itself. `window` is the
 // game window to record instead of the monitor (audio.cpp keeps it), 0 for the monitor.
@@ -896,6 +911,7 @@ static bool cap_run(Capture *c, CapRun *r)
     const CapSpec &s = c->spec;
     if (!cap_graph(c, r, s.graph, !s.test)) return false;
     if (!cap_pull(c, r)) return false;
+    if (c->stop) return true; // a frame that came after the stop was asked for isn't written: nor is the run
     r->anchor_us = cap_anchor(c->run_dir);
     if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true) || !cap_open_file(c, r)) return false;
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
@@ -938,16 +954,18 @@ static bool cap_run(Capture *c, CapRun *r)
             continue;
         }
         if (!cap_pull(c, r)) return false;
+        if (c->stop) return true; // (as above): a stop's nudge, or the screen after a pause
     }
 }
 
 // A stop just after a keyframe leaves a last segment of one frame, listed with the same start and end. It's
-// unlisted and deleted: the segment before it ends the run.
-static void cap_drop_one_frame_tail(const Path &run_dir)
+// unlisted and deleted: the segment before it ends the run. True when it was the run's only segment: the run is
+// nothing but that frame.
+static bool cap_drop_one_frame_tail(const Path &run_dir)
 {
     Path list = path_join(run_dir, L"list.csv");
     char *text = read_file(list.s, 0);
-    if (!text) return;
+    if (!text) return false;
     size_t n = strlen(text);
     while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
     size_t at = n;
@@ -955,7 +973,10 @@ static void cap_drop_one_frame_tail(const Path &run_dir)
     char name[64];
     f64 start = 0, end = 0;
     text[n] = 0;
-    if (at && sscanf(text + at, "%63[^,],%lf,%lf", name, &start, &end) == 3 && end - start < 0.001) {
+    bool only = false;
+    if (!at && sscanf(text, "%63[^,],%lf,%lf", name, &start, &end) == 3 && end - start < 0.001) {
+        only = true;
+    } else if (at && sscanf(text + at, "%63[^,],%lf,%lf", name, &start, &end) == 3 && end - start < 0.001) {
         text[at] = 0;
         Path tmp = path_join(run_dir, L"list.csv.tmp");
         HANDLE f = CreateFileW(tmp.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
@@ -971,6 +992,21 @@ static void cap_drop_one_frame_tail(const Path &run_dir)
         }
     }
     free(text);
+    return only;
+}
+
+// Deletes a run that holds no footage: its files, then its folder.
+static void cap_remove_run(const Path &run_dir)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(run_dir, L"*").s, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(path_join(run_dir, fd.cFileName).s);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(run_dir.s);
 }
 
 static DWORD WINAPI capture_thread(void *arg)
@@ -986,7 +1022,9 @@ static DWORD WINAPI capture_thread(void *arg)
         if (ok) ok = cap_encode(c, &r, 0);
         int e = av_write_trailer(r.oc);
         if (ok && e < 0) ok = cap_fail(c, "closing the segment", e);
-        if (e >= 0) cap_drop_one_frame_tail(c->run_dir);
+        if (e >= 0 && cap_drop_one_frame_tail(c->run_dir)) cap_remove_run(c->run_dir);
+    } else {
+        cap_remove_run(c->run_dir); // stopped or failed before its first frame was written
     }
     cap_run_free(&r);
     t_media_lines = 0;
@@ -1297,14 +1335,9 @@ static DWORD WINAPI recorder_thread(void *)
         if (rs.test_source || rs.capture == CAPTURE_DXGI || !rs.hmonitor) return false;
         return rs.hwnd || rs.capture == CAPTURE_WGC || wgc_fails < 2; // only it can record a window
     };
-    // A window that couldn't be recorded (it didn't start, or froze) is left alone: the monitor is recorded until
-    // another window is asked for.
+    // A window that couldn't be recorded (it didn't start, or froze): rec_window_plan
     u64 bad_hwnd = 0;
-    auto without_bad_window = [&](RecSettings rs) {
-        if (!rs.hwnd) bad_hwnd = 0;
-        else if (rs.hwnd == bad_hwnd || !IsWindow((HWND)(intptr_t)rs.hwnd)) rs.hwnd = 0;
-        return rs;
-    };
+    bool window_waiting = false;
 
     auto fail = [&](const char *msg) {
         if (!healthy) return;
@@ -1336,7 +1369,18 @@ static DWORD WINAPI recorder_thread(void *)
             WaitForMultipleObjects(2, h, FALSE, 1000);
             continue;
         }
-        RecSettings s = without_bad_window(snap.s);
+        RecSettings s = snap.s;
+        if (!s.hwnd) bad_hwnd = 0;
+        i32 plan = rec_window_plan(s.hwnd, bad_hwnd);
+        if (plan == WIN_NONE) {
+            if (!window_waiting) log_line("the game's window can't be recorded now: nothing is recorded until it can");
+            window_waiting = true;
+            rec_sleep(1000, true);
+            continue;
+        }
+        window_waiting = false;
+        u64 front_only = plan == WIN_FRONT ? s.hwnd : 0; // recording its monitor while it's in front
+        if (front_only) s.hwnd = 0;
         if (rec_test_window() && !s.hwnd && !s.test_source) {
             rec_sleep(1000, true);
             continue;
@@ -1436,12 +1480,17 @@ static DWORD WINAPI recorder_thread(void *)
                 generation = now.generation;
                 // A detection retry can find a GPU whose driver wasn't ready at start, which also lands here.
                 i32 v2 = now.s.test_source ? VENDOR_CPU : pick_vendor(now.s, now.works, on_cpu && !strcmp(cpu_for.s, now.s.encoder.s));
-                RecSettings ns = without_bad_window(now.s);
+                RecSettings ns = now.s;
+                i32 np = rec_window_plan(ns.hwnd, bad_hwnd);
+                if (np == WIN_FRONT) ns.hwnd = 0;
                 if (!ns.hwnd && ns.output_idx == s.output_idx) ns.hmonitor = s.hmonitor; // checked when it started
                 if (v2 >= 0) capture_spec(&spec_now, v2, ns, use_wgc(ns));
-                restart = v2 != vendor || memcmp(&spec_now, &spec, sizeof spec) || wcscmp(now.s.buffer_dir.s, s.buffer_dir.s);
+                restart = np == WIN_NONE || v2 != vendor || memcmp(&spec_now, &spec, sizeof spec) ||
+                          wcscmp(now.s.buffer_dir.s, s.buffer_dir.s);
                 if (restart) log_line("video settings changed: restarting the capture");
             }
+            // The monitor stands in for a game's window only while that window is in front
+            if (front_only && rec_window_plan(front_only, bad_hwnd) != WIN_FRONT) restart = true;
             if (rec_stopping() || now.paused || restart) {
                 capture_stop(cap, nudge);
                 break;
@@ -1595,7 +1644,8 @@ static DWORD WINAPI recorder_thread(void *)
         if (strained) rec_post(REC_STRAIN, 0, "");
         if (s.hwnd && code >= 0 && (!announced || frozen)) {
             bad_hwnd = s.hwnd;
-            log_line("that game's window couldn't be recorded (%s): recording the monitor", frozen ? "no new frames" : rec_why(*cap));
+            log_line("that game's window couldn't be recorded (%s): recording its monitor while it's in front",
+                     frozen ? "no new frames" : rec_why(*cap));
         } else if (wgc && s.capture == CAPTURE_AUTO && !announced && !frozen && code >= 0) {
             // Didn't get going: a Windows without Graphics Capture.
             if (++wgc_fails == 2) {
@@ -1629,6 +1679,10 @@ static DWORD WINAPI recorder_thread(void *)
             backoff = 2000;
         }
         if (frozen || renewed) {
+            backoff = 2000;
+        } else if (code >= 0 && s.hwnd && !IsWindow((HWND)(intptr_t)s.hwnd)) {
+            // The game's window closed: nothing is recorded until main asks for another (rec_window_plan)
+            log_line("the recorded window closed");
             backoff = 2000;
         } else if (code >= 0 && screen_locked()) {
             // Locked: no error and no retries; the capture starts again once the screen is unlocked

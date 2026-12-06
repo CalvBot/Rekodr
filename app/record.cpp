@@ -600,6 +600,18 @@ static RecSettings sup_settings(u32 *generation, bool *paused)
 }
 
 // Sends what changed since the last call (everything after `reset`).
+// The order of a push's lines, those not 0: a pause goes before new settings, so the recorder never starts a
+// capture on settings meant for a pause, and new settings go before an unpause, so it starts on them.
+static i32 sup_lines(const char *set, const char *pause, const char *hold, bool pausing, const char *out[3])
+{
+    i32 n = 0;
+    if (pausing && pause) out[n++] = pause;
+    if (set) out[n++] = set;
+    if (!pausing && pause) out[n++] = pause;
+    if (hold) out[n++] = hold;
+    return n;
+}
+
 static void sup_push(bool reset)
 {
     static u32 sent_generation;
@@ -611,23 +623,34 @@ static void sup_push(bool reset)
     i32 p = paused || !keep_on() ? 1 : 0;
     LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
     LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
-    char line[64];
+    static char text[sizeof(RecSettings) * 2 + 8];
+    char pause_line[32], hold_line[32];
+    const char *set = 0, *pause = 0, *hold_send = 0;
     if (reset || generation != sent_generation || step != sent_step) {
-        static char text[sizeof(RecSettings) * 2 + 8];
         memcpy(text, "set ", 4);
         hex_put(&s, sizeof s, text + 4);
-        if (link_send(&g_sup.link, text)) {
-            sent_generation = generation;
-            sent_step = step;
-        }
+        set = text;
     }
     if (reset || p != sent_paused) {
-        snprintf(line, sizeof line, "pause %d", p);
-        if (link_send(&g_sup.link, line)) sent_paused = p;
+        snprintf(pause_line, sizeof pause_line, "pause %d", p);
+        pause = pause_line;
     }
     if (reset || hold != sent_hold) {
-        snprintf(line, sizeof line, "hold %ld", hold);
-        if (link_send(&g_sup.link, line)) sent_hold = hold;
+        snprintf(hold_line, sizeof hold_line, "hold %ld", hold);
+        hold_send = hold_line;
+    }
+    const char *lines[3];
+    i32 n = sup_lines(set, pause, hold_send, p != 0, lines);
+    for (i32 i = 0; i < n; i++) {
+        if (!link_send(&g_sup.link, lines[i])) break;
+        if (lines[i] == set) {
+            sent_generation = generation;
+            sent_step = step;
+        } else if (lines[i] == pause) {
+            sent_paused = p;
+        } else {
+            sent_hold = hold;
+        }
     }
 }
 
