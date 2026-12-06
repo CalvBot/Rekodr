@@ -498,29 +498,13 @@ static void test_r2_retitle()
     g_app.config.accent = keep_accent;
 }
 
-// tests.exe runs with no home, so its clock would share the anchor of the Rekodr running on this PC, set any time
-// before: it takes one of its own, under a home named for the process, before anything reads the clock.
-static wchar_t g_test_clock_home[64];
+// The ffmpeg.exe the fixtures run, found before tests.exe takes its own home (main)
+static Path g_test_ffmpeg;
 
-static void test_clock_home(bool on)
+static bool test_ffmpeg(Path *out)
 {
-    static wchar_t keep[MAX_PATH];
-    static bool had;
-    if (on) {
-        if (!g_test_clock_home[0])
-            swprintf(g_test_clock_home, COUNT(g_test_clock_home), L"rekodr-tests-clock-%lu", GetCurrentProcessId());
-        had = GetEnvironmentVariableW(L"REKODR_HOME", keep, MAX_PATH) != 0;
-        SetEnvironmentVariableW(L"REKODR_HOME", g_test_clock_home);
-    } else {
-        SetEnvironmentVariableW(L"REKODR_HOME", had ? keep : 0);
-    }
-}
-
-static void test_clock_own()
-{
-    test_clock_home(true);
-    now_us();
-    test_clock_home(false);
+    *out = g_test_ffmpeg;
+    return out->s[0] != 0;
 }
 
 // The clock counts QPC from the home's shared anchor: on the system clock, never going back, and a new anchor reaches
@@ -547,10 +531,9 @@ static void test_clock()
     }
     T(agree);
 
-    test_clock_home(true);
+    T(test_home_hash() != 0); // never the running Rekodr's anchor
     wchar_t name[64];
     swprintf(name, 64, L"Local\\rekodr.clock.%08x", test_home_hash());
-    test_clock_home(false);
     HANDLE m = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
     T(m != 0);
     if (!m) return;
@@ -659,7 +642,7 @@ static void test_export_worker()
 static void test_r2_thumb()
 {
     Path ffmpeg = {};
-    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+    if (!test_ffmpeg(&ffmpeg)) {
         printf("test_r2_thumb: no ffmpeg, skipped\n");
         return;
     }
@@ -710,7 +693,7 @@ static bool test_audio_stream(const Path &ffmpeg, const char *src, const Path &s
 static void test_erase()
 {
     Path ffmpeg = {};
-    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+    if (!test_ffmpeg(&ffmpeg)) {
         printf("test_erase: no ffmpeg, skipped\n");
         return;
     }
@@ -823,7 +806,7 @@ static void test_erase()
 static void test_save_seams()
 {
     Path ffmpeg = {};
-    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+    if (!test_ffmpeg(&ffmpeg)) {
         printf("test_save_seams: no ffmpeg, skipped\n");
         return;
     }
@@ -1300,7 +1283,7 @@ static void test_export_media()
 static void test_save_overlap()
 {
     Path ffmpeg = {};
-    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+    if (!test_ffmpeg(&ffmpeg)) {
         printf("test_save_overlap: no ffmpeg, skipped\n");
         return;
     }
@@ -3348,7 +3331,7 @@ static void test_mic_chain()
 static void test_mic_eq_ffmpeg()
 {
     Path ffmpeg = {};
-    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+    if (!test_ffmpeg(&ffmpeg)) {
         printf("test_mic_eq_ffmpeg: no ffmpeg, skipped\n");
         return;
     }
@@ -3411,7 +3394,7 @@ static f64 test_wav_rms(const Path &p)
 static void test_mic_test()
 {
     Path ffmpeg = {};
-    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+    if (!test_ffmpeg(&ffmpeg)) {
         printf("test_mic_test: no ffmpeg, skipped\n");
         return;
     }
@@ -10009,7 +9992,7 @@ static void test_recorder_gap()
 static void test_recorder_crash()
 {
     Path ffmpeg = {};
-    if (!ffmpeg_find(Path{}, &ffmpeg)) {
+    if (!test_ffmpeg(&ffmpeg)) {
         printf("test_recorder_crash: no ffmpeg, skipped\n");
         return;
     }
@@ -10578,23 +10561,25 @@ static void test_worker_releases()
 
 int main()
 {
-    // tests.exe is the export worker too, as rekodr.exe is (export.cpp). A worker started without a test home logs
-    // into %TEMP%\rekodr-tests, never the real local folder.
+    // tests.exe always runs in a home: one of its own, %TEMP%\rekodr-test-home-<pid>, when started without one. So it
+    // never opens the clock, mappings, mutexes, pipes, credentials or folders of the Rekodr running on this PC, and the
+    // workers and recorders it starts (it is both, as rekodr.exe is) share its home.
+    wchar_t own_home[MAX_PATH] = {};
+    ffmpeg_find(Path{}, &g_test_ffmpeg);
+    if (!GetEnvironmentVariableW(L"REKODR_HOME", 0, 0)) {
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        swprintf(own_home, MAX_PATH, L"%srekodr-test-home-%lu", temp, GetCurrentProcessId());
+        SetEnvironmentVariableW(L"REKODR_HOME", own_home);
+    }
     char command[1024];
     command_from_args(command, sizeof command);
     i32 code = 0;
-    if (!strcmp(command, "export") && !GetEnvironmentVariableW(L"REKODR_HOME", 0, 0)) {
-        wchar_t home[MAX_PATH];
-        GetTempPathW(MAX_PATH, home);
-        wcscat_s(home, L"rekodr-tests");
-        SetEnvironmentVariableW(L"REKODR_HOME", home);
-    }
     if (export_command(command, &code)) return code;
     InitializeSRWLock(&g_log_lock);
     InitializeSRWLock(&g_events.lock);
     // and the recorder, for test_recorder_crash
     if (!strncmp(command, "record", 6)) return record_main(command + 6);
-    test_clock_own();
     remove_old_test_files();
     test_lengths();
     test_command_starts_app();
@@ -10718,6 +10703,11 @@ int main()
     test_recorder_stepdown();
     test_recorder_gap();
     test_recorder_crash();
+    if (own_home[0]) {
+        Path own = {};
+        wcscpy_s(own.s, own_home);
+        remove_tree(own);
+    }
     printf("%d checks, %d failed\n", g_checked, g_failed);
     return g_failed;
 }
