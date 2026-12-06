@@ -1370,8 +1370,13 @@ static void tl_zoom(f64 factor, i64 around, i64 now)
     if (span < TL_MIN_SPAN) span = TL_MIN_SPAN;
     if (span > max_span) span = max_span;
     tl.view_span_us = span;
-    // A view following now keeps following; otherwise the time zoomed around stays put.
-    if (!tl.follow) tl.view_end_us = around + (i64)((1 - frac) * (f64)span);
+    // The time zoomed around stays put. A view following now keeps following while its right edge still reaches
+    // now; one that zoomed in away from the now edge stops following, as a pan does.
+    i64 end = around + (i64)((1 - frac) * (f64)span);
+    if (!tl.follow || end < now) {
+        tl.follow = false;
+        tl.view_end_us = end;
+    }
     tl_clamp_view(now);
 }
 
