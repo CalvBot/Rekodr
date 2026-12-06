@@ -2791,6 +2791,33 @@ static void test_tl_live()
     tl = before;
 }
 
+// The live picture: a frame from memory is copied only while the Timeline asks, fitted into 960x540, and not
+// again within LP_EVERY_MS.
+static void test_live_picture()
+{
+    T(live_attach(false));
+    AVFrame *f = av_frame_alloc();
+    f->format = AV_PIX_FMT_YUV420P, f->width = 1280, f->height = 720;
+    T(av_frame_get_buffer(f, 0) >= 0);
+    memset(f->data[0], 235, (size_t)f->linesize[0] * 720); // white
+    memset(f->data[1], 128, (size_t)f->linesize[1] * 360);
+    memset(f->data[2], 128, (size_t)f->linesize[2] * 360);
+    i64 seq = g_live->seq;
+    g_live->want_tick = 0;
+    g_lp.last = 0;
+    livepic_put(f);
+    T(g_live->seq == seq); // not asked for
+    g_live->want_tick = (LONG64)GetTickCount64();
+    livepic_put(f);
+    LONG cur = g_live->cur;
+    T(g_live->seq == seq + 1 && g_live->w[cur] == 960 && g_live->h[cur] == 540);
+    T((g_live->px[cur][0] & 0xff) >= 0xf0 && (g_live->px[cur][960 * 540 - 1] & 0xff00) >= 0xf000);
+    livepic_put(f);
+    T(g_live->seq == seq + 1); // too soon
+    g_live->want_tick = 0;
+    av_frame_free(&f);
+}
+
 // A save that Play took the status line from shows while it runs and when it fails, never its "Saved" again
 static void test_tl_job_shown()
 {
@@ -10909,6 +10936,7 @@ int main()
     test_tl_zoom_live();
     test_tl_job_shown();
     test_tl_live();
+    test_live_picture();
     test_piece_map();
     test_gpu_fallback();
     test_keep_off();

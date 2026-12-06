@@ -314,6 +314,53 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name)
     ui_wake(4);
 }
 
+// The recorder's live picture (livepic.cpp), w x h; asking for it is what makes the recorder copy frames, so the
+// Timeline asks only while it's live and on screen. 0 when none came in the last second.
+static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
+{
+    static ID3D11Texture2D *tex;
+    static ID3D11ShaderResourceView *srv;
+    static i32 tw, th;
+    static i64 shown;
+    static u32 px[LP_W * LP_H];
+    if (!g_live && !live_attach(true)) return 0;
+    u64 now = GetTickCount64();
+    InterlockedExchange64(&g_live->want_tick, (LONG64)now);
+    ui_wake(2);
+    if (now - (u64)g_live->put_tick > 1000) return 0;
+    i64 seq = g_live->seq;
+    LONG cur = g_live->cur;
+    MemoryBarrier();
+    i32 pw = g_live->w[cur], ph = g_live->h[cur];
+    if (seq != shown && pw > 0 && ph > 0 && pw <= LP_W && ph <= LP_H) {
+        memcpy(px, g_live->px[cur], (size_t)pw * ph * 4);
+        MemoryBarrier();
+        if (g_live->seq - seq < 2) { // else the recorder came round to this buffer while it was read
+            for (i32 i = 0; i < pw * ph; i++) px[i] |= 0xff000000u; // opaque, whatever the capture's alpha says
+            if (!tex || pw != tw || ph != th) {
+                if (srv) srv->Release();
+                if (tex) tex->Release();
+                srv = 0, tex = 0;
+                D3D11_TEXTURE2D_DESC d = {};
+                d.Width = (UINT)pw, d.Height = (UINT)ph;
+                d.MipLevels = 1, d.ArraySize = 1;
+                d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                d.SampleDesc.Count = 1;
+                d.Usage = D3D11_USAGE_DEFAULT;
+                d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                if (SUCCEEDED(g_gpu.device->CreateTexture2D(&d, 0, &tex)) &&
+                    FAILED(g_gpu.device->CreateShaderResourceView(tex, 0, &srv)))
+                    tex->Release(), tex = 0;
+                tw = pw, th = ph;
+            }
+            if (tex) g_gpu.context->UpdateSubresource(tex, 0, 0, px, (UINT)pw * 4, 0);
+            shown = seq;
+        }
+    }
+    *w = tw, *h = th;
+    return srv;
+}
+
 // Lets go of the preview textures, and of the frames asked for and not read yet.
 static void tl_frames_drop()
 {
@@ -3697,10 +3744,18 @@ static void screen_timeline()
     dl->AddRectFilled(p0, p1, col32(0x000000), pr);
     Player &pl = tl.player;
     bool playing_view = pl.open && pl.frame_ready && !pl.error[0];
+    // Live: the recorder's picture of now, about 30 a second
+    i32 lw = 0, lh = 0;
+    ID3D11ShaderResourceView *live =
+        !playing_view && !tl.playhead_us && !tl.play.job && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
     if (playing_view) {
         ImVec2 v0, v1;
         player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
         dl->AddImage((ImTextureID)(intptr_t)pl.srv, v0, v1, uv0, uv1);
+    } else if (live && lw > 0 && lh > 0) {
+        f32 k = ImMin(pw / (f32)lw, ph / (f32)lh), fw = floorf(lw * k), fh2 = floorf(lh * k);
+        ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
+        dl->AddImage((ImTextureID)(intptr_t)live, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
     } else {
         // The exact frame at the playhead, wherever the mouse is. While Play gets ready the last frame stays.
         bool busy_play = tl.play.job || pl.open;

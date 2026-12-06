@@ -45,6 +45,7 @@ Keep a whole session from start to finish.
     type a name).
   - **Live:** the Live switch or Home puts the playhead, drawn red, on the newest footage, the view following it.
     Home again, or clicking or dragging the playhead, leaves it there.
+    While live, the preview shows what's being recorded, about 30 times a second.
 - Thumbnails come from each 2 s segment's first keyframe. They are made only when the timeline needs them, at the
   zoom level shown, and cached in the buffer so they are deleted with their footage.
 
