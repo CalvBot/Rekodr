@@ -1430,7 +1430,7 @@ static void game_settings_popup()
 
     ImGui::Dummy(ImVec2(0, dp(2)));
     ImGui::PushFont(g_font_small);
-    kit_dim("Empty uses Recording's. The recording restarts when this game starts.");
+    kit_dim("Empty uses Recording's.");
     ImGui::PopFont();
     f32 bw = dp(84);
     bool custom = r.bitrate_mbps || r.fps || r.height || r.preset.s[0] || r.rate_control.s[0] || r.cq || r.window;

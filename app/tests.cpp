@@ -363,6 +363,58 @@ static bool test_known(const char *name, char *out, i32 cap)
     return g != 0;
 }
 
+// One run that goes on from one game to another (the capture switched windows in place): a save's games come from
+// activity.tsv by time, not from the run, so a stretch across the switch has both games, the one played longer
+// first (it names the save), and a stretch after the switch has only the second.
+static void test_run_two_games()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-two-games-%u", temp, GetCurrentProcessId());
+    Path run = path_join(path_join(root, L"video"), L"run1");
+    SHCreateDirectoryExW(0, run.s, 0);
+    auto put = [](const Path &p, const char *text) {
+        FILE *f = _wfopen(p.s, L"wb");
+        if (f) { fputs(text, f); fclose(f); }
+    };
+    put(path_join(run, L"anchor.txt"), "5000000000");
+    char list[1024] = "";
+    for (i32 k = 0; k < 10; k++) {
+        char line[64];
+        snprintf(line, sizeof line, "v_%05d.mkv,%d.000000,%d.000000\n", k, k * 2, k * 2 + 2);
+        strcat(list, line);
+        wchar_t seg[32];
+        swprintf(seg, 32, L"v_%05d.mkv", k);
+        put(path_join(run, seg), "x");
+    }
+    put(path_join(run, L"list.csv"), list);
+    put(path_join(root, L"activity.tsv"), "5000000000\toverwatch.exe\n5012000000\tjavaw.exe\n");
+    BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+    T(buffer_read(root, b) && b->run_count == 1 && b->seg_count == 10);
+    GameTime g[4];
+    i32 n = games_in(*b, 5004000000ll, 5016000000ll, g, COUNT(g)); // 8 s of one, 4 s of the other
+    T(n == 2 && !strcmp(g[0].exe, "overwatch.exe") && g[0].us == 8000000 && !strcmp(g[1].exe, "javaw.exe") &&
+      g[1].us == 4000000);
+    n = games_in(*b, 5010000000ll, 5020000000ll, g, COUNT(g)); // 2 s, then 8 s: the second names it
+    T(n == 2 && !strcmp(g[0].exe, "javaw.exe") && g[0].us == 8000000);
+    n = games_in(*b, 5013000000ll, 5019000000ll, g, COUNT(g));
+    T(n == 1 && !strcmp(g[0].exe, "javaw.exe") && g[0].us == 6000000);
+    buffer_idx_free(b);
+    free(b);
+    for (i32 k = 0; k < 10; k++) {
+        wchar_t seg[32];
+        swprintf(seg, 32, L"v_%05d.mkv", k);
+        DeleteFileW(path_join(run, seg).s);
+    }
+    DeleteFileW(path_join(run, L"list.csv").s);
+    DeleteFileW(path_join(run, L"anchor.txt").s);
+    DeleteFileW(path_join(root, L"activity.tsv").s);
+    RemoveDirectoryW(run.s);
+    RemoveDirectoryW(path_join(root, L"video").s);
+    T(RemoveDirectoryW(root.s));
+}
+
 // A buffer with more stream folders and segments than any fixed size: the index holds all of them, the newest too,
 // and a read since the last one keeps them. Pruned segments and a stream folder that's gone leave a read since the
 // last one partial.
@@ -2428,9 +2480,11 @@ static void test_capture_failure_lines()
 }
 
 // A capture of the test picture, in this process: 2 s segments listed in list.csv, the anchor from the shared clock,
-// and a steady frame rate. Built again in place halfway, it goes on in the same run with no gap. Stopped when asked,
-// it closes and lists its last segment. On the CPU encoder, and on each GPU encoder this PC has, its frames uploaded
-// to the GPU as a screen capture's are (so the renewed capture's frames are copied into the encoder's own).
+// and a steady frame rate. Built again in place, and then changed in place (another picture, another bitrate), it
+// goes on in the same run with no gap, every segment 2 s: the new encoder takes over at a segment's start. Stopped
+// when asked, it closes and lists its last segment. On the CPU encoder, and on each GPU encoder this PC has, its
+// frames uploaded to the GPU as a screen capture's are (so the renewed capture's frames are copied into the
+// encoder's own).
 static void test_capture_run()
 {
     wchar_t temp[MAX_PATH];
@@ -2469,34 +2523,64 @@ static void test_capture_run()
         while (c && capture_code(c) < 0 && c->renew == 1 && GetTickCount64() - t0 < 5000) Sleep(20);
         T(c && c->renew == 0 && c->renewals == 1);
         t0 = GetTickCount64();
-        while (c && capture_code(c) < 0 && c->out_us < 8500000 && GetTickCount64() - t0 < 20000) Sleep(50);
-        T(c && capture_code(c) < 0 && c->out_us >= 8500000);
+        while (c && capture_code(c) < 0 && c->out_us < 6500000 && GetTickCount64() - t0 < 20000) Sleep(50);
+        static CapSpec next;
+        RecSettings rs2 = rs;
+        rs2.bitrate_mbps = 1;
+        capture_spec(&next, v, rs2, false);
+        T(memcmp(&next.opts, &spec.opts, sizeof spec.opts) != 0);
+        str_set(next.graph, spec.graph);
+        char *src = strstr(next.graph, "testsrc2=");
+        if (src) memmove(src + 7, src + 8, strlen(src + 8) + 1); // testsrc: another picture, the same size
+        next.test = spec.test;
+        if (c) {
+            c->next = next;
+            InterlockedExchange(&c->change, 1);
+        }
+        t0 = GetTickCount64();
+        while (c && capture_code(c) < 0 && c->change == 1 && GetTickCount64() - t0 < 6000) Sleep(20);
+        T(c && c->change == 0 && !memcmp(&c->spec, &next, sizeof next));
+        t0 = GetTickCount64();
+        while (c && capture_code(c) < 0 && c->out_us < 12500000 && GetTickCount64() - t0 < 20000) Sleep(50);
+        T(c && capture_code(c) < 0 && c->out_us >= 12500000);
         if (c) capture_stop(c, 0, true, 5000);
         T(c && capture_code(c) == 0 && !rec_error(*c));
-        T(c && c->frames >= 255);
+        T(c && c->frames >= 375);
         char *anchor = read_file(path_join(run_dir, L"anchor.txt").s, 0);
         i64 at = anchor ? _strtoi64(anchor, 0, 10) : 0;
         T(at >= before && at < before + 5000000);
         free(anchor);
         // Every segment listed, end to end, each 2 s of H.264 but the last
         char *list = read_file(path_join(run_dir, L"list.csv").s, 0);
-        i32 listed = 0;
-        f64 last_end = 0;
+        i32 listed = 0, short_ones = 0;
+        f64 last_end = 0, last_len = 0;
         bool joined = true;
         for (char *l = list; l && *l;) {
-            char *next = strchr(l, '\n');
-            if (next) *next++ = 0;
+            char *line_end = strchr(l, '\n');
+            if (line_end) *line_end++ = 0;
             char name[64];
             f64 start = 0, end = 0;
             if (sscanf(l, "%63[^,],%lf,%lf", name, &start, &end) == 3) {
                 joined &= fabs(start - last_end) < 0.05;
+                if (listed && fabs(last_len - 2) > 0.05) short_ones++; // the one before, now known not to be the last
                 last_end = end;
+                last_len = end - start;
                 listed++;
             }
-            l = next ? next : l + strlen(l);
+            l = line_end ? line_end : l + strlen(l);
         }
         free(list);
-        T(listed >= 4 && joined && last_end >= 8.4);
+        T(listed >= 6 && joined && !short_ones && last_end >= 12.4);
+        // A segment after the change is H.264 of the same size, from the new encoder (its times go on from the run's)
+        char seg[32];
+        snprintf(seg, sizeof seg, "v_%05d.mkv", listed - 2);
+        wchar_t wseg[32];
+        utf8_to_wide(seg, wseg, COUNT(wseg));
+        static MediaProbe after;
+        char err2[256];
+        T(media_probe(path_join(run_dir, wseg), &after, err2, sizeof err2) && after.stream_count == 1 &&
+          !strcmp(after.streams[0].codec, "h264") && after.streams[0].width == 1280 &&
+          fabs(after.duration - 2.0 * (listed - 1)) < 0.1);
         static MediaProbe p;
         char err[256];
         T(media_probe(path_join(run_dir, L"v_00000.mkv"), &p, err, sizeof err) && p.stream_count == 1 &&
@@ -10927,6 +11011,7 @@ int main()
     test_backup_places();
     test_webcam();
     test_buffer_many();
+    test_run_two_games();
     test_erase();
     test_media();
     test_save_seams();

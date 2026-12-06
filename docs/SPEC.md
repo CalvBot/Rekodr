@@ -215,7 +215,11 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   clusters of up to 1 s written out as they're made. All of it runs through FFmpeg's libraries on a thread of the
   recorder. A run is one capture; a new one starts after the lock screen, UAC prompts, a display change or a GPU
   driver reset, each on a new D3D11 device. When the screen changes and Graphics Capture sends no frame for
-  10 s, the capture is built again in place and the run goes on. Each run records the shared clock's time of its first frame in
+  10 s, the capture is built again in place and the run goes on. Switching between games, the mouse setting and
+  the encoder's options (a game's own bitrate too) are taken in place as well, once they've held for 1.5 s: the new
+  capture after its first frame, the new encoder at the next segment. Another codec, encoder, frame rate, picture
+  size, capture method or buffer folder starts a new run. A run can hold several games: which game footage belongs
+  to comes from `activity.tsv` by time. Each run records the shared clock's time of its first frame in
   `anchor.txt`, and the segment muxer lists finished segments in `list.csv`.
   A game's window is recorded or nothing is: one that closes records nothing until another is asked for, and one
   Graphics Capture can't record is recorded through its monitor only while it's in front. With capture on auto, such
