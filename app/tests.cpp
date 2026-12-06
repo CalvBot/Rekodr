@@ -2602,6 +2602,63 @@ static void test_capture_run()
     }
 }
 
+// A capture that isn't a window's and ends by itself (a monitor's capture item closing) is built again in place: the
+// run goes on with no gap, every segment 2 s. The test picture ends every 3 s here, as a closing item would.
+static void test_capture_closed()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path run_dir = {};
+    swprintf(run_dir.s, MAX_PATH, L"%srekodr-test-closed-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, run_dir.s, 0);
+    RecSettings rs = {};
+    rs.test_source = true;
+    rs.fps = 30;
+    rs.bitrate_mbps = 4;
+    rs.peak_factor = 2;
+    str_set(rs.codec.s, "h264");
+    static CapSpec spec;
+    capture_spec(&spec, VENDOR_CPU, rs, false);
+    str_set(spec.graph, "testsrc2=size=640x360:rate=30:duration=3,realtime,format=yuv420p");
+    Capture *c = capture_start(spec, run_dir);
+    T(c != 0);
+    u64 t0 = GetTickCount64();
+    while (c && capture_code(c) < 0 && c->out_us < 8500000 && GetTickCount64() - t0 < 20000) Sleep(50);
+    T(c && capture_code(c) < 0 && c->out_us >= 8500000 && c->renewals >= 2);
+    if (c) capture_stop(c, 0, true, 5000);
+    T(c && capture_code(c) == 0 && !rec_error(*c));
+    char *list = read_file(path_join(run_dir, L"list.csv").s, 0);
+    i32 listed = 0, short_ones = 0;
+    f64 last_end = 0, last_len = 0;
+    bool joined = true;
+    for (char *l = list; l && *l;) {
+        char *line_end = strchr(l, '\n');
+        if (line_end) *line_end++ = 0;
+        char name[64];
+        f64 start = 0, end = 0;
+        if (sscanf(l, "%63[^,],%lf,%lf", name, &start, &end) == 3) {
+            joined &= fabs(start - last_end) < 0.05;
+            if (listed && fabs(last_len - 2) > 0.05) short_ones++;
+            last_end = end;
+            last_len = end - start;
+            listed++;
+        }
+        l = line_end ? line_end : l + strlen(l);
+    }
+    free(list);
+    T(listed >= 4 && joined && !short_ones && last_end >= 8.4);
+    if (c) capture_release(c);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(run_dir, L"*").s, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(path_join(run_dir, fd.cFileName).s);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    T(RemoveDirectoryW(run_dir.s));
+}
+
 // A one-frame last segment (the same start and end in list.csv) is unlisted and deleted; a last segment of more than
 // one frame stays. A run whose only segment is one frame is told apart, for the capture to delete the run.
 static void test_capture_one_frame_tail()
@@ -11058,6 +11115,7 @@ int main()
     test_screen_watch();
     test_capture_opts();
     test_capture_run();
+    test_capture_closed();
     test_capture_one_frame_tail();
     test_capture_stop_first();
     test_rec_window_plan();
