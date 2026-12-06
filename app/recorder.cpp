@@ -772,6 +772,12 @@ struct Capture {
     i32           code;    // 0 = ended when asked, 1 = failed
     volatile LONG in_pull; // waiting on the capture for a frame (a still screen keeps it there)
     volatile LONG renew;   // 1: build the capture again in place after its next frame, 0 once done, 2 if it couldn't
+    // A settings change taken in place, the run going on: `next` is set, then change = 1. Its capture is built after
+    // the next frame and its encoder opened at the next segment; then change = 0, or 2 if it couldn't be done (the
+    // run ends there). Only a change of capture (the graph) or of the encoder's options: the encoder, frame rate and
+    // picture size stay.
+    CapSpec       next;
+    volatile LONG change;
     volatile i64  renewals;     // captures built again in place
     volatile i64  segment_tick; // GetTickCount64 when a segment began (a keyframe was written)
     volatile i64  frame_tick;   // GetTickCount64 when the last frame was encoded
@@ -826,6 +832,7 @@ struct CapRun {
     AVFrame         *frame, *last;
     AVPacket        *pkt;
     i64              anchor_us; // the shared clock's time of frame 0
+    bool             swap;      // the change's encoder waits for the next segment (cap_put)
 };
 
 static void cap_run_free(CapRun *r)
@@ -889,8 +896,9 @@ static bool cap_pull(Capture *c, CapRun *r)
     return e < 0 ? cap_fail(c, "capturing", e) : true;
 }
 
-// The encoder, shaped by the sink and the first frame (its colours, as the command line takes them).
-static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *opts, i32 fps, bool global_header)
+// The encoder, shaped by the sink and a frame (its colours, as the command line takes them).
+static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *opts, i32 fps, bool global_header,
+                        const AVFrame *like)
 {
     const AVCodec *codec = avcodec_find_encoder_by_name(name);
     if (!codec) return cap_fail(c, name, AVERROR_ENCODER_NOT_FOUND);
@@ -903,10 +911,10 @@ static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *
     e->sample_aspect_ratio = AVRational{1, 1};
     e->time_base = AVRational{1, fps};
     e->framerate = AVRational{fps, 1};
-    e->color_range = r->frame->color_range;
-    e->color_primaries = r->frame->color_primaries;
-    e->color_trc = r->frame->color_trc;
-    e->colorspace = r->frame->colorspace;
+    e->color_range = like->color_range;
+    e->color_primaries = like->color_primaries;
+    e->color_trc = like->color_trc;
+    e->colorspace = like->colorspace;
     if (global_header) e->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     AVDictionary *d = 0;
     for (i32 i = 0; opts && i < opts->n; i++) av_dict_set(&d, opts->o[i].k, opts->o[i].v, 0);
@@ -987,11 +995,10 @@ static bool cap_open_file(Capture *c, CapRun *r)
     return true;
 }
 
-// A GPU frame from a capture built again in place, copied into the encoder's own frames: the encoders take only
-// textures from the pool they were opened with.
-static bool cap_own(Capture *c, CapRun *r)
+// A GPU frame from another pool than the encoder's (a capture built again in place, or an encoder opened again),
+// copied into the encoder's own frames: the encoders take only textures from the pool they were opened with.
+static bool cap_own(Capture *c, CapRun *r, AVFrame *f)
 {
-    AVFrame *f = r->frame;
     AVHWFramesContext *src = (AVHWFramesContext *)f->hw_frames_ctx->data;
     if (src->format != AV_PIX_FMT_D3D11) return cap_fail(c, "the renewed capture's frames", AVERROR(ENOSYS));
     AVFrame *own = av_frame_alloc();
@@ -1015,13 +1022,13 @@ static bool cap_own(Capture *c, CapRun *r)
     return true;
 }
 
-// The capture built again on the same device, its first frame in r->frame. The encoder and the segments go on, so
-// the new frames must be the same size and kind.
-static bool cap_renew(Capture *c, CapRun *r)
+// The capture built again from `graph` on the same device, its first frame in r->frame. The encoder and the segments
+// go on, so the new frames must be the same size and kind.
+static bool cap_renew(Capture *c, CapRun *r, const char *graph)
 {
     avfilter_graph_free(&r->graph);
     r->sink = 0;
-    if (!cap_graph(c, r, c->spec.graph, !c->spec.test) || !cap_pull(c, r)) return false;
+    if (!cap_graph(c, r, graph, !c->spec.test) || !cap_pull(c, r)) return false;
     AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(r->sink);
     AVPixelFormat sw = hw ? ((AVHWFramesContext *)hw->data)->sw_format : AV_PIX_FMT_NONE;
     AVPixelFormat enc_sw = r->enc->hw_frames_ctx ? ((AVHWFramesContext *)r->enc->hw_frames_ctx->data)->sw_format : AV_PIX_FMT_NONE;
@@ -1031,57 +1038,92 @@ static bool cap_renew(Capture *c, CapRun *r)
     return true;
 }
 
+// Frame `f` into slot `slot`. A change's encoder (r->swap) takes over at the first slot of a segment, a keyframe
+// either way: what the old encoder holds goes into the segment ending there, and the segment muxer makes the next
+// segment's file with the new encoder's header (it copies the stream's parameters into each file it starts). A frame
+// from another pool than the encoder's is copied into the encoder's own first.
+static bool cap_put(Capture *c, CapRun *r, AVFrame *f, i64 slot)
+{
+    if (r->swap && slot % ((i64)c->spec.fps * SEGMENT_SECS) == 0) {
+        if (!cap_encode(c, r, 0)) return false;
+        avcodec_free_context(&r->enc);
+        if (!cap_encoder(c, r, c->next.encoder, &c->next.opts, c->next.fps, true, f)) return false;
+        int e = avcodec_parameters_from_context(r->st->codecpar, r->enc);
+        if (e < 0) return cap_fail(c, "the segments", e);
+        c->spec = c->next;
+        r->swap = false;
+        InterlockedExchange(&c->change, 0);
+    }
+    if (f->hw_frames_ctx && r->enc->hw_frames_ctx && f->hw_frames_ctx->data != r->enc->hw_frames_ctx->data &&
+        !cap_own(c, r, f))
+        return false;
+    f->pts = slot;
+    return cap_encode(c, r, f);
+}
+
 // Captures until asked to stop or something fails. Frames go out at a steady frame rate: a gap since the last frame
-// is filled with repeats of it, and a frame that comes before its slot is dropped. Asked to (renew), it builds the
-// capture again in place: the run goes on, and the new capture's frames are placed by the shared clock.
+// is filled with repeats of it, and a frame that comes before its slot is dropped. Asked to (renew, or a change of
+// capture), it builds the capture again in place: the run goes on, and the new capture's frames are placed by the
+// shared clock.
 static bool cap_run(Capture *c, CapRun *r)
 {
-    const CapSpec &s = c->spec;
+    CapSpec &s = c->spec;
     if (!cap_graph(c, r, s.graph, !s.test)) return false;
     if (!cap_pull(c, r)) return false;
     if (c->stop) return true; // a frame that came after the stop was asked for isn't written: nor is the run
     r->anchor_us = cap_anchor(c->run_dir);
-    if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true) || !cap_open_file(c, r)) return false;
+    if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true, r->frame) || !cap_open_file(c, r)) return false;
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
     i64 first = r->frame->pts, base = 0, last_slot = -1;
     for (;;) {
-        if (r->frame->hw_frames_ctx && r->enc->hw_frames_ctx && r->frame->hw_frames_ctx->data != r->enc->hw_frames_ctx->data &&
-            !cap_own(c, r))
-            return false;
         livepic_put(r->frame); // the Timeline's live picture, while it asks
         i64 slot = base + av_rescale_q_rnd(r->frame->pts - first, tb, rate, AV_ROUND_NEAR_INF);
         if (slot <= last_slot) {
             c->drops++;
         } else {
             for (i64 at = last_slot + 1; at < slot && r->last->buf[0]; at++) {
-                r->last->pts = at;
-                if (!cap_encode(c, r, r->last)) return false;
+                if (!cap_put(c, r, r->last, at)) return false;
                 c->frames++;
                 c->dups++;
             }
-            r->frame->pts = slot;
             r->frame->duration = 1;
+            if (!cap_put(c, r, r->frame, slot)) return false;
             av_frame_unref(r->last);
             if (av_frame_ref(r->last, r->frame) < 0) return cap_fail(c, "the capture", AVERROR(ENOMEM));
-            if (!cap_encode(c, r, r->frame)) return false;
             c->frames++;
             last_slot = slot;
         }
         av_frame_unref(r->frame);
         if (c->stop) return true;
-        if (c->renew) {
-            if (!cap_renew(c, r)) {
-                InterlockedExchange(&c->renew, 2); // the run ends here, and the recorder starts a new one
+        const char *graph = c->renew ? s.graph : 0;
+        bool taken = false; // a change with nothing left for the next segment
+        if (c->change == 1 && !r->swap) {
+            r->swap = memcmp(&c->next.opts, &s.opts, sizeof s.opts) != 0;
+            if (strcmp(c->next.graph, s.graph)) graph = c->next.graph;
+            taken = !r->swap;
+        }
+        if (graph) {
+            if (!cap_renew(c, r, graph)) {
+                // The run ends here, and the recorder starts a new one
+                if (c->renew) InterlockedExchange(&c->renew, 2);
+                if (c->change) InterlockedExchange(&c->change, 2);
                 return true;
             }
+            if (graph != s.graph) memcpy(s.graph, graph, sizeof s.graph);
             tb = av_buffersink_get_time_base(r->sink);
             first = r->frame->pts;
             base = av_rescale(now_us() - r->anchor_us, s.fps, 1000000);
             if (base <= last_slot) base = last_slot + 1;
-            InterlockedIncrement64(&c->renewals);
-            InterlockedExchange(&c->renew, 0);
-            continue;
+            if (c->renew) {
+                InterlockedIncrement64(&c->renewals);
+                InterlockedExchange(&c->renew, 0);
+            }
         }
+        if (taken) {
+            s = c->next;
+            InterlockedExchange(&c->change, 0);
+        }
+        if (graph) continue;
         if (!cap_pull(c, r)) return false;
         if (c->stop) return true; // (as above): a stop's nudge, or the screen after a pause
     }
@@ -1273,7 +1315,7 @@ static bool capture_probe(i32 vendor, const char *codec)
     else snprintf(graph, sizeof graph, "color=s=256x256:r=30:d=0.1,format=bgra,hwupload%s", capture_filter(vendor));
     CapRun r = {};
     bool ok = cap_graph(&c, &r, graph, vendor != VENDOR_CPU) && cap_pull(&c, &r) &&
-              cap_encoder(&c, &r, encoder_name(vendor, codec), 0, 30, false);
+              cap_encoder(&c, &r, encoder_name(vendor, codec), 0, 30, false, r.frame);
     if (ok) {
         r.frame->pts = 0;
         ok = avcodec_send_frame(r.enc, r.frame) >= 0 && avcodec_send_frame(r.enc, 0) >= 0 &&
@@ -1474,6 +1516,27 @@ static DWORD WINAPI recorder_thread(void *)
     windows_build(build, sizeof build);
     u64 looked_up = 0, ok_hwnd = 0, ok_since = 0;
     bool window_waiting = false;
+    // The game window of `rs` as it can be recorded now (rec_window_plan), its capture memory looked up the first time
+    // it's seen. One recorded only while it's in front comes back in `front`, and `rs` records its monitor instead.
+    auto window_plan = [&](RecSettings &rs, u64 *front) {
+        if (!rs.hwnd) bad_hwnd = 0;
+        if (rs.hwnd && rs.hwnd != looked_up && rs.capture == CAPTURE_AUTO && rs.game_exe.s[0] && !rec_test_window()) {
+            looked_up = rs.hwnd;
+            i32 cp;
+            if (capmem_plan(&capmem, rs.game_exe.s, build, capmem_now(), &cp)) capmem_save(capmem, capmem_file());
+            if (cp == CAPMEM_MONITOR) {
+                bad_hwnd = rs.hwnd;
+                log_line("%s's window couldn't be recorded before: recording its monitor while it's in front",
+                         rs.game_exe.s);
+            } else if (cp == CAPMEM_RETRY) {
+                log_line("%s's window couldn't be recorded before: trying it again", rs.game_exe.s);
+            }
+        }
+        i32 p = rec_window_plan(rs.hwnd, bad_hwnd);
+        *front = p == WIN_FRONT ? rs.hwnd : 0;
+        if (*front) rs.hwnd = 0;
+        return p;
+    };
 
     auto fail = [&](const char *msg) {
         if (!healthy) return;
@@ -1506,20 +1569,8 @@ static DWORD WINAPI recorder_thread(void *)
             continue;
         }
         RecSettings s = snap.s;
-        if (!s.hwnd) bad_hwnd = 0;
-        if (s.hwnd && s.hwnd != looked_up && s.capture == CAPTURE_AUTO && s.game_exe.s[0] && !rec_test_window()) {
-            looked_up = s.hwnd;
-            i32 cp;
-            if (capmem_plan(&capmem, s.game_exe.s, build, capmem_now(), &cp)) capmem_save(capmem, capmem_file());
-            if (cp == CAPMEM_MONITOR) {
-                bad_hwnd = s.hwnd;
-                log_line("%s's window couldn't be recorded before: recording its monitor while it's in front",
-                         s.game_exe.s);
-            } else if (cp == CAPMEM_RETRY) {
-                log_line("%s's window couldn't be recorded before: trying it again", s.game_exe.s);
-            }
-        }
-        i32 plan = rec_window_plan(s.hwnd, bad_hwnd);
+        u64 front_only; // recording its monitor while it's in front
+        i32 plan = window_plan(s, &front_only);
         if (plan == WIN_NONE) {
             if (!window_waiting) log_line("the game's window can't be recorded now: nothing is recorded until it can");
             window_waiting = true;
@@ -1527,8 +1578,6 @@ static DWORD WINAPI recorder_thread(void *)
             continue;
         }
         window_waiting = false;
-        u64 front_only = plan == WIN_FRONT ? s.hwnd : 0; // recording its monitor while it's in front
-        if (front_only) s.hwnd = 0;
         if (rec_test_window() && !s.hwnd && !s.test_source) {
             rec_sleep(1000, true);
             continue;
@@ -1606,6 +1655,13 @@ static DWORD WINAPI recorder_thread(void *)
         // A renewal asked of the capture (cap->renew), and when; the nudge window runs until it's done
         u64 renew_asked = 0, renew_done = 0;
         Nudge renew_nudge = {};
+        // A settings change taken in place (cap->change) whose capture is built again, and when it was asked: a
+        // monitor's capture is nudged meanwhile
+        u64 change_asked = 0;
+        Nudge change_nudge = {};
+        // Settings count once they've held for 1.5 s, so a run of edits or quick switches between games is one change
+        u32 seen_gen = snap.generation;
+        u64 seen_at = 0;
         // Stopped here although the capture was running: it stalled
         bool stalled = false;
         u64 window_tick = started;
@@ -1624,18 +1680,69 @@ static DWORD WINAPI recorder_thread(void *)
             if (code >= 0) break;
             rec_snapshot(&now);
             bool restart = false;
-            if (now.generation != generation) {
+            if (now.generation != seen_gen) {
+                seen_gen = now.generation;
+                seen_at = GetTickCount64();
+            }
+            if (now.generation != generation && GetTickCount64() - seen_at >= 1500 && cap->change != 1) {
                 generation = now.generation;
                 // A detection retry can find a GPU whose driver wasn't ready at start, which also lands here.
                 i32 v2 = now.s.test_source ? VENDOR_CPU : pick_vendor(now.s, now.works, on_cpu && !strcmp(cpu_for.s, now.s.encoder.s));
                 RecSettings ns = now.s;
-                i32 np = rec_window_plan(ns.hwnd, bad_hwnd);
-                if (np == WIN_FRONT) ns.hwnd = 0;
+                u64 nfront;
+                i32 np = window_plan(ns, &nfront);
                 if (!ns.hwnd && ns.output_idx == s.output_idx) ns.hmonitor = s.hmonitor; // checked when it started
-                if (v2 >= 0) capture_spec(&spec_now, v2, ns, use_wgc(ns));
-                restart = np == WIN_NONE || v2 != vendor || memcmp(&spec_now, &spec, sizeof spec) ||
-                          wcscmp(now.s.buffer_dir.s, s.buffer_dir.s);
-                if (restart) log_line("video settings changed: restarting the capture");
+                bool nwgc = use_wgc(ns);
+                if (v2 >= 0) capture_spec(&spec_now, v2, ns, nwgc);
+                // What the run can't go on through. Anything else (another window, the mouse, the encoder's options)
+                // is taken in place; a new window of another size can't be, and ends the run there.
+                const char *why = np == WIN_NONE ? "the game's window can't be recorded now"
+                                  : v2 != vendor ? "another encoder"
+                                  : wcscmp(ns.buffer_dir.s, s.buffer_dir.s) ? "another buffer folder"
+                                  : nwgc != wgc ? "another capture method"
+                                  : strcmp(spec_now.encoder, spec.encoder) ? "another codec"
+                                  : spec_now.fps != spec.fps ? "another frame rate"
+                                  : spec_now.test != spec.test ? "another source" : 0;
+                if (why) {
+                    log_line("video settings changed (%s): restarting the capture", why);
+                    restart = true;
+                } else {
+                    if (memcmp(&spec_now, &spec, sizeof spec)) {
+                        bool graph = strcmp(spec_now.graph, spec.graph) != 0;
+                        if (ns.hwnd && ns.hwnd != s.hwnd) log_line("recording %s's window: switched in place", ns.game_exe.s);
+                        else if (!ns.hwnd && s.hwnd) log_line("recording the monitor: switched in place");
+                        else log_line("video settings changed: taken in place");
+                        cap->next = spec_now;
+                        InterlockedExchange(&cap->change, 1);
+                        spec = spec_now;
+                        if (graph) {
+                            change_asked = GetTickCount64();
+                            nudge_open(&change_nudge, nudge);
+                            nudge_hop(&change_nudge);
+                        }
+                    }
+                    // The run goes on with these settings: its window, its game, what it's checked against
+                    if (ns.hwnd != s.hwnd || ns.hmonitor != s.hmonitor) {
+                        watch = {};
+                        window_changes = 0;
+                    }
+                    s = ns;
+                    front_only = nfront;
+                    nudge = wgc && !s.hwnd ? (HMONITOR)(uintptr_t)s.hmonitor : 0;
+                }
+            }
+            // A change whose capture is built again waits for the old capture's next frame; one that doesn't come
+            // within 5 s ends the run, and the next starts with the new settings
+            if (change_asked) {
+                if (cap->change != 1) {
+                    nudge_close(&change_nudge);
+                    change_asked = 0;
+                } else if (GetTickCount64() - change_asked > 5000) {
+                    log_line("the capture couldn't take the change in place: restarting it");
+                    restart = true;
+                } else {
+                    nudge_hop(&change_nudge);
+                }
             }
             // The monitor stands in for a game's window only while that window is in front
             if (front_only && rec_window_plan(front_only, bad_hwnd) != WIN_FRONT) restart = true;
@@ -1795,8 +1902,10 @@ static DWORD WINAPI recorder_thread(void *)
             rec_sleep(200, true);
         }
         nudge_close(&renew_nudge);
+        nudge_close(&change_nudge);
         u64 lived = GetTickCount64() - started;
-        if (code >= 0 && cap->renew == 2) renewed = true; // the renewal ended the run: a new one starts at once
+        // A renewal or a change in place ended the run: a new one starts at once
+        if (code >= 0 && (cap->renew == 2 || cap->change == 2)) renewed = true;
         if (code >= 0) rec_log_recent(*cap, &logged_fail);
         AcquireSRWLockExclusive(&g_rec.lock);
         g_rec.run[0] = 0;

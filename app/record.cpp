@@ -1069,9 +1069,9 @@ static void recorder_set_paused(bool paused)
     keep_set(KEEP_PAUSED, paused);
 }
 
-// Call after changing Config, and when the game being played changes: the recorder gets the new settings, and the
-// capture restarts if any change needs a new capture (monitor, fps, codec, encoder, bitrate and rate control,
-// mouse, buffer folder). A game with its own settings starts a new run when it's played.
+// Call after changing Config, and when the game being played changes: the recorder gets the new settings once they've
+// held for 1.5 s. Another window, the mouse or the encoder's options (a game's own too) are taken in place and the
+// run goes on; another codec, encoder, frame rate, picture size, capture method or buffer folder starts a new run.
 static void recorder_settings_changed() { sup_settings_set(true); }
 
 // Options changed the recording settings: a step-down for a recorder that kept dying ends.
