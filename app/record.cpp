@@ -555,9 +555,9 @@ struct Supervisor {
     bool     told_stepdown; // the toast was shown
     u64      deaths[3];     // GetTickCount64 of the latest deaths, for the step-down
     i32      in_a_row;      // deaths without a calm run between them, for the backoff
-    i64      gap_from_us;   // a recorder died while recording: video stops here, until the next one records
+    i64      gap_from_us;   // a recorder died while recording: video stops here, until a newer run records
+    char     gap_after[64]; // the newest run when it died; the gap ends at the first frame of a run after it
     char     gap_why[64];
-    char     run[64];       // the run the connected recorder is writing
     bool     recording;
 };
 static Supervisor g_sup;
@@ -703,24 +703,84 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
         i64 a = _strtoi64(p, &end, 10);
         i64 b = _strtoi64(end, &end, 10);
         if (*end == ' ') end++;
-        if (a == REC_STARTED) {
-            // "<encoder>|<run>|<capture>"
-            const char *bar = strchr(end, '|');
-            snprintf(g_sup.run, sizeof g_sup.run, "%.*s", bar ? (int)strcspn(bar + 1, "|") : 0, bar ? bar + 1 : "");
-            g_sup.recording = true;
-            if (g_sup.gap_from_us) {
-                AcquireSRWLockShared(&g_rec.lock);
-                Path buffer = g_rec.settings.buffer_dir;
-                ReleaseSRWLockShared(&g_rec.lock);
-                i64 to = sup_run_start_us(buffer, g_sup.run);
-                if (to > g_sup.gap_from_us) sup_gap_write(buffer, g_sup.gap_from_us, to, g_sup.gap_why);
-                g_sup.gap_from_us = 0;
-            }
-        } else if (a == REC_STOPPED) {
-            g_sup.recording = false;
-        }
+        if (a == REC_STARTED) g_sup.recording = true;
+        else if (a == REC_STOPPED) g_sup.recording = false;
         sup_post(a, b, end);
     }
+}
+
+// The newest run folder under <buffer>ideo (runs are named by their start time); "" when there's none.
+static void sup_newest_run(const Path &buffer, char *out, i32 cap)
+{
+    out[0] = 0;
+    if (!buffer.s[0]) return;
+    wchar_t newest[64] = {};
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(path_join(path_join(buffer, L"video"), L"*").s, FindExInfoBasic, &fd,
+                                FindExSearchNameMatch, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.' &&
+            wcslen(fd.cFileName) < COUNT(newest) && wcscmp(fd.cFileName, newest) > 0)
+            wcscpy_s(newest, fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    wide_to_utf8(newest, out, cap);
+}
+
+static Path sup_buffer()
+{
+    AcquireSRWLockShared(&g_rec.lock);
+    Path buffer = g_rec.settings.buffer_dir;
+    ReleaseSRWLockShared(&g_rec.lock);
+    return buffer;
+}
+
+// The gap waiting for its end is kept in <buffer>\gaps.pending (from, after and why, tab-separated), so a main
+// started after this one ends it.
+static void sup_gap_keep(const Path &buffer)
+{
+    Path p = path_join(buffer, L"gaps.pending");
+    if (!g_sup.gap_from_us) {
+        DeleteFileW(p.s);
+        return;
+    }
+    FILE *f = _wfopen(p.s, L"wb");
+    if (!f) return;
+    fprintf(f, "%lld\t%s\t%s\n", (long long)g_sup.gap_from_us, g_sup.gap_after, g_sup.gap_why);
+    fclose(f);
+}
+
+static void sup_gap_load()
+{
+    char *text = read_file(path_join(sup_buffer(), L"gaps.pending").s, 0);
+    if (!text) return;
+    char *after = strchr(text, '\t'), *why = after ? strchr(after + 1, '\t') : 0;
+    if (why) {
+        *after++ = 0;
+        *why++ = 0;
+        why[strcspn(why, "\r\n")] = 0;
+        g_sup.gap_from_us = _atoi64(text);
+        str_set(g_sup.gap_after, after);
+        str_set(g_sup.gap_why, why);
+    }
+    free(text);
+}
+
+// A gap waiting for its end: the first frame of a run newer than the one that died, once its anchor.txt is there
+// (a second or more after the run starts, while the capture opens).
+static void sup_gap_try()
+{
+    if (!g_sup.gap_from_us) return;
+    Path buffer = sup_buffer();
+    char run[64];
+    sup_newest_run(buffer, run, sizeof run);
+    if (!run[0] || strcmp(run, g_sup.gap_after) <= 0) return;
+    i64 to = sup_run_start_us(buffer, run);
+    if (!to) return;
+    if (to > g_sup.gap_from_us) sup_gap_write(buffer, g_sup.gap_from_us, to, g_sup.gap_why);
+    g_sup.gap_from_us = 0;
+    sup_gap_keep(buffer);
 }
 
 // Starts `rekodr.exe record`, outside the job object main's children are in.
@@ -770,17 +830,38 @@ static void sup_end(bool ask)
     link_close(&g_sup.link);
 }
 
-// A recorder died (`why`): when it was recording, the gap starts where its video ends. Returns the wait before the
-// next one starts, and steps the settings down after three deaths in 2 minutes.
+// Whether `run` was being written lately: its folder or its list.csv changed in the last 30 s.
+static bool sup_run_lively(const Path &buffer, const char *run)
+{
+    wchar_t wrun[64];
+    utf8_to_wide(run, wrun, COUNT(wrun));
+    Path dir = path_join(path_join(buffer, L"video"), wrun);
+    i64 newest = 0;
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (GetFileAttributesExW(dir.s, GetFileExInfoStandard, &a)) newest = filetime_us(a.ftLastWriteTime);
+    if (GetFileAttributesExW(path_join(dir, L"list.csv").s, GetFileExInfoStandard, &a))
+        newest = filetime_us(a.ftLastWriteTime) > newest ? filetime_us(a.ftLastWriteTime) : newest;
+    return newest > now_us() - 30000000;
+}
+
+// A recorder died (`why`): when footage was being written, the gap starts where the newest run's video ends. Returns
+// the wait before the next one starts, and steps the settings down after three deaths in 2 minutes.
 static u32 sup_died(const char *why, u64 lived)
 {
+    // One that dies before a newer run has a frame leaves the gap where it began
+    if (!g_sup.gap_from_us) {
+        Path buffer = sup_buffer();
+        char run[64];
+        sup_newest_run(buffer, run, sizeof run);
+        if (run[0] && sup_run_lively(buffer, run)) {
+            str_set(g_sup.gap_after, run);
+            i64 end = sup_run_end_us(buffer, run);
+            g_sup.gap_from_us = end ? end : now_us();
+            str_set(g_sup.gap_why, why);
+            sup_gap_keep(buffer);
+        }
+    }
     if (g_sup.recording) {
-        AcquireSRWLockShared(&g_rec.lock);
-        Path buffer = g_rec.settings.buffer_dir;
-        ReleaseSRWLockShared(&g_rec.lock);
-        i64 end = sup_run_end_us(buffer, g_sup.run);
-        g_sup.gap_from_us = end ? end : now_us();
-        str_set(g_sup.gap_why, why);
         g_sup.recording = false;
         sup_post(REC_STOPPED, 0, "");
     }
@@ -807,6 +888,7 @@ static u32 sup_died(const char *why, u64 lived)
 
 static DWORD WINAPI sup_thread(void *)
 {
+    sup_gap_load();
     u32 wait = 0;
     while (!sup_stopping()) {
         if (wait && WaitForSingleObject(g_sup.stop, wait) == WAIT_OBJECT_0) break;
@@ -887,6 +969,7 @@ static DWORD WINAPI sup_thread(void *)
                 break;
             }
             if (r > 0) sup_line(line, &beat, &beat_moved);
+            sup_gap_try();
             if (sup_stopping()) break;
             sup_push(false);
             if (GetTickCount64() - beat_moved > SUP_SILENT_MS) {
