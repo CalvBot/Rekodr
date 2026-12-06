@@ -294,6 +294,9 @@ static void rr_command(char *line)
     } else if (!strcmp(line, "hold")) {
         LONG n = atol(arg);
         if (InterlockedExchange(&g_buffer_hold, n) != n) SetEvent(g_rec.wake);
+    } else if (!strcmp(line, "flush")) {
+        InterlockedExchange64(&g_rec_flush_us, _atoi64(arg));
+        SetEvent(g_rec.wake);
     } else if (!strcmp(line, "quit")) {
         log_line("main says quit");
         SetEvent(g_rr.stop);
@@ -565,6 +568,7 @@ struct Supervisor {
     char     gap_after[64]; // the newest run when it died; the gap ends at the first frame of a run after it
     char     gap_why[64];
     bool     recording;
+    volatile i64 flush_us;  // a save waits for the video up to this time: the recorder is asked to write it now
 };
 static Supervisor g_sup;
 
@@ -642,6 +646,13 @@ static void sup_push(bool reset)
     if (reset || hold != sent_hold) {
         snprintf(hold_line, sizeof hold_line, "hold %ld", hold);
         hold_send = hold_line;
+    }
+    static i64 sent_flush;
+    i64 flush = InterlockedCompareExchange64(&g_sup.flush_us, 0, 0);
+    if (flush != sent_flush) {
+        char flush_line[40];
+        snprintf(flush_line, sizeof flush_line, "flush %lld", (long long)flush);
+        if (link_send(&g_sup.link, flush_line)) sent_flush = flush;
     }
     const char *lines[3];
     i32 n = sup_lines(set, pause, hold_send, p != 0, lines);
@@ -1056,6 +1067,9 @@ static void recorder_stop()
 
 // Something the recorder follows changed (the hold, keep.cpp's state): the supervisor sends it within 250 ms.
 static void recorder_wake() {}
+
+// A save waits for the video up to `to_us`: the recorder makes a still capture write it now (sent within 250 ms).
+static void recorder_flush(i64 to_us) { InterlockedExchange64(&g_sup.flush_us, to_us); }
 
 // Pause stops the capture, the audio and everything kept about what the player does (keep.cpp); resume starts a
 // new run.

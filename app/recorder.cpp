@@ -189,6 +189,11 @@ static RecShared g_rec;
 // the recorder puts that number in g_rec_held once its capture has ended
 static volatile LONG g_buffer_hold, g_rec_held;
 
+// A save waits for the video up to this time (the shared clock's, 0 for none). A still monitor gives the capture no
+// frames, so nothing is written until it changes: the recorder nudges it until the segment holding that time is
+// written.
+static volatile i64 g_rec_flush_us;
+
 static void rec_post(i64 sub, i64 b, const char *text)
 {
     Event e = {};
@@ -784,6 +789,7 @@ struct Capture {
     volatile i64  frames, dups; // frames encoded, and how many of them repeated the one before
     volatile i64  drops;        // frames the capture gave that the frame rate had no room for
     volatile i64  out_us;       // how much video has been written
+    volatile i64  anchor_us;    // the shared clock's time of frame 0, once the first frame came
     SRWLOCK       lock;         // the lines and the error
     char          recent[REC_RECENT][320]; // FFmpeg's newest error lines, a ring: the newest is (recent_n - 1)
     i32           recent_n;
@@ -1071,7 +1077,7 @@ static bool cap_run(Capture *c, CapRun *r)
     if (!cap_graph(c, r, s.graph, !s.test)) return false;
     if (!cap_pull(c, r)) return false;
     if (c->stop) return true; // a frame that came after the stop was asked for isn't written: nor is the run
-    r->anchor_us = cap_anchor(c->run_dir);
+    r->anchor_us = c->anchor_us = cap_anchor(c->run_dir);
     if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true, r->frame) || !cap_open_file(c, r)) return false;
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
     i64 first = r->frame->pts, base = 0, last_slot = -1;
@@ -1241,7 +1247,8 @@ static bool screen_locked()
 // The capture thread sees a request (stop, renew) after its next frame, and Windows Graphics Capture hands out a
 // frame only when the screen changes: on a still screen it would wait forever. So while a request waits, a 1x1 fully
 // transparent window that never takes focus or clicks hops between two pixels in a corner of the captured monitor
-// (0 when the capture isn't a monitor's), and each hop is a changed screen.
+// (0 when the capture isn't a monitor's). It's shown and hidden in turn: a fully transparent window that only moves
+// changes nothing Graphics Capture sees, and each showing gives it a frame.
 struct Nudge {
     HWND        hop;
     MONITORINFO mi;
@@ -1261,8 +1268,9 @@ static void nudge_open(Nudge *g, HMONITOR monitor)
 static void nudge_hop(Nudge *g)
 {
     if (!g->hop) return;
-    SetWindowPos(g->hop, HWND_TOPMOST, g->mi.rcMonitor.right - 1 - (g->n++ & 1), g->mi.rcMonitor.bottom - 1, 0, 0,
-                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    bool show = (g->n++ & 1) == 0;
+    SetWindowPos(g->hop, HWND_TOPMOST, g->mi.rcMonitor.right - 1 - (show ? 0 : 1), g->mi.rcMonitor.bottom - 1, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     MSG msg;
     while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
 }
@@ -1659,6 +1667,9 @@ static DWORD WINAPI recorder_thread(void *)
         // monitor's capture is nudged meanwhile
         u64 change_asked = 0;
         Nudge change_nudge = {};
+        // A save waiting for the video up to g_rec_flush_us, since when; a still monitor is nudged meanwhile
+        u64 flush_asked = 0;
+        Nudge flush_nudge = {};
         // Settings count once they've held for 1.5 s, so a run of edits or quick switches between games is one change
         u32 seen_gen = snap.generation;
         u64 seen_at = 0;
@@ -1743,6 +1754,25 @@ static DWORD WINAPI recorder_thread(void *)
                 } else {
                     nudge_hop(&change_nudge);
                 }
+            }
+            // A save waits for the video up to its time: a still monitor is nudged until the segment holding it is
+            // written (it ends at the next segment start at most), for 10 s at most. A window's capture gets a frame
+            // each second anyway (ScreenWatch's look at a window that sent none makes it paint), and Desktop
+            // Duplication writes as time passes: neither needs it.
+            i64 flush_to = g_rec_flush_us;
+            if (flush_to && nudge) {
+                if (!flush_asked) flush_asked = GetTickCount64();
+                if (cap->anchor_us + cap->out_us >= flush_to + (i64)SEGMENT_SECS * 1000000 ||
+                    GetTickCount64() - flush_asked > 10000) {
+                    InterlockedCompareExchange64(&g_rec_flush_us, 0, flush_to);
+                    nudge_close(&flush_nudge);
+                    flush_asked = 0;
+                } else {
+                    if (!flush_nudge.hop) nudge_open(&flush_nudge, nudge);
+                    nudge_hop(&flush_nudge);
+                }
+            } else if (flush_to) {
+                InterlockedCompareExchange64(&g_rec_flush_us, 0, flush_to);
             }
             // The monitor stands in for a game's window only while that window is in front
             if (front_only && rec_window_plan(front_only, bad_hwnd) != WIN_FRONT) restart = true;
@@ -1903,6 +1933,7 @@ static DWORD WINAPI recorder_thread(void *)
         }
         nudge_close(&renew_nudge);
         nudge_close(&change_nudge);
+        nudge_close(&flush_nudge);
         u64 lived = GetTickCount64() - started;
         // A renewal or a change in place ended the run: a new one starts at once
         if (code >= 0 && (cap->renew == 2 || cap->change == 2)) renewed = true;
