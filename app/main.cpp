@@ -641,8 +641,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (!draw) {
             g_diag.waiting = 1; // idle, not stuck
             BOOL got = GetMessageW(&msg, 0, 0, 0);
-            g_diag.waiting = 0;
             diag_beat();
+            g_diag.waiting = 0;
             if (got <= 0) break;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

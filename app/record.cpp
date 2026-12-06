@@ -510,8 +510,8 @@ static int record_main(const char *args)
         diag_beat();
         g_diag.waiting = 1;
         DWORD r = MsgWaitForMultipleObjects(1, &g_rr.stop, FALSE, 1000, QS_ALLINPUT);
-        g_diag.waiting = 0;
         diag_beat();
+        g_diag.waiting = 0;
         if (r == WAIT_OBJECT_0) break;
         while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
