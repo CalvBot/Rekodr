@@ -24,6 +24,7 @@ enum SaveEventKind : i64 {
 };
 
 static const i64 SEGMENT_US = 2000000; // video segment length
+static void recorder_flush(i64 to_us); // record.cpp
 static const i32 CAM_SAVE_GROUPS = 32;  // stretches of webcam footage one save takes; any after them stay black
 
 // What the worker needs from Config and Paths, copied on the main thread with every job.
@@ -881,16 +882,21 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         return edit_run(w, out, out_cap);
     }
 
-    // The segment covering `to` is still being written: wait for it to finish (a couple of seconds at most), so the
+    // The segment covering `to` is still being written: wait for it to finish (a couple of seconds, as a rule), so the
     // clip ends at the moment the save was asked for. "Being written" is the recorder saying it's capturing, or a
-    // list.csv written moments ago (a recorder outside this process).
+    // list.csv written moments ago (a recorder outside this process). A still monitor gives the capture nothing to
+    // write until it changes, so the recorder is asked to write up to `to` now (recorder_flush): the repeats of up to
+    // a minute, then the segment holding `to`, which ends at the next segment start. An encoder that holds frames back
+    // (the CPU's) takes a few seconds more, so the wait is 12.5 s at most.
     u64 t_start = GetTickCount64(); // each stage is timed, logged when the save ends
-    u64 deadline = t_start + SEGMENT_US / 1000 + 2500;
-    for (bool wait = req.kind != SAVE_PREVIEW; wait;) { // a preview takes what's there
+    u64 deadline = t_start + 12500;
+    for (bool wait = req.kind != SAVE_PREVIEW, asked = false; wait;) { // a preview takes what's there
         i64 end = 0, written = 0;
         bool known = buffer_video_newest_end(w->cfg.buffer_dir, &end, &written);
         bool live = req.recording || (known && now_us() - written < SEGMENT_US + 3000000);
         if (!live || end >= req.to_us - 100000 || GetTickCount64() > deadline) break;
+        if (!asked) recorder_flush(req.to_us);
+        asked = true;
         if (save_cancelled(req.id)) return SAVE_EV_CANCELLED;
         Sleep(150);
     }
@@ -900,7 +906,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         buffer_read_cam(w->cfg.buffer_dir, &g_save_cam);
         const BufferIdx &c = g_save_cam;
         i64 end = c.seg_count ? c.segs[c.seg_count - 1].end_us : 0;
-        if (!end || end >= req.to_us - 100000 || now_us() - end > SEGMENT_US + 3000000 || GetTickCount64() > deadline + 2500)
+        if (!end || end >= req.to_us - 100000 || now_us() - end > SEGMENT_US + 3000000 ||
+            GetTickCount64() > t_start + SEGMENT_US / 1000 + 5000)
             break;
         if (save_cancelled(req.id)) return SAVE_EV_CANCELLED;
         Sleep(150);
