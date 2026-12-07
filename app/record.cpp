@@ -241,7 +241,7 @@ static void rr_start_workers()
     else log_line("buffer %s: keeping %g h, at least %g GB free", dir8, s.buffer_hours, s.min_free_gb);
     if (g_rr.test_source) log_line("recording a test picture (--test-source)");
     if (capture_allowed(g_app.config) || g_rr.test_source) g_rec.recorder_thread = thread_start(recorder_thread, 0);
-    else log_line("test copy: nothing is recorded (test_audio = true records)");
+    else log_line("test copy: nothing is recorded (test_record = true records video)");
     if (capture_allowed(g_app.config) && !g_rr.test_source) cam_worker_start(); // a test picture: no camera
     g_rec.prune_thread = thread_start(prune_thread, 0);
 }

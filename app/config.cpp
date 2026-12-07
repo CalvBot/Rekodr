@@ -7,9 +7,10 @@
 // A test copy (REKODR_HOME) leaves the hotkeys and Windows' Run list to the real Rekodr.
 static bool is_test_copy() { return test_home_hash() != 0; }
 
-// Whether Rekodr records sound and video at all: a test copy only with `test_audio = true`, so trying a copy never
-// records the PC's apps, mic or screen. Game detection and the rest still run.
-static bool capture_allowed(const Config &c) { return !is_test_copy() || c.test_audio; }
+// Whether Rekodr records video at all: a test copy only with `test_record = true`, so trying a copy never records the
+// screen. A test copy never records sound, whatever its settings (audio_client_open). Game detection and the rest
+// still run.
+static bool capture_allowed(const Config &c) { return !is_test_copy() || c.test_record; }
 
 // The local folder (Paths.local_dir) from the environment alone, for a process that doesn't run paths_init.
 static Path local_dir_from_env()
@@ -938,7 +939,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "send_crashes")) boolean(&c->send_crashes);
     else if (!strcmp(key, "worker_reports")) boolean(&c->worker_reports);
     else if (!strcmp(key, "clip_updates")) c->clip_updates = !strcmp(value, "app") ? 1 : 0;
-    else if (!strcmp(key, "test_audio")) boolean(&c->test_audio);
+    else if (!strcmp(key, "test_record")) boolean(&c->test_record);
     else if (!strcmp(key, "auto_update")) boolean(&c->auto_update);
     else if (!strcmp(key, "tooltips")) boolean(&c->tooltips);
     else if (!strcmp(key, "seen_version")) str_set(c->seen_version, value);
@@ -1222,7 +1223,7 @@ static bool config_save(const Config &c, const Paths &paths)
     boolean("send_crashes", c.send_crashes);
     boolean("worker_reports", c.worker_reports);
     fprintf(f, "clip_updates = %s\n", c.clip_updates == 1 ? "app" : "auto");
-    if (c.test_audio) boolean("test_audio", c.test_audio);
+    if (c.test_record) boolean("test_record", c.test_record);
     boolean("auto_update", c.auto_update);
     boolean("tooltips", c.tooltips);
     fprintf(f, "seen_version = %s\n", c.seen_version);

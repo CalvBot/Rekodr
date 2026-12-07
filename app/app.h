@@ -309,7 +309,7 @@ struct Config {
     bool send_crashes;   // after a crash or hang, the next start sends its report (diag.cpp, telemetry.cpp)
     bool worker_reports; // a clip pages' Worker update that fails its checks is reported (workerupd.cpp); off
     i32  clip_updates;   // CLIP_UPDATES_AUTO or CLIP_UPDATES_WITH_APP: how the clip pages' Worker is updated
-    bool test_audio;     // a test copy (REKODR_HOME) records sound and video only with this on (off)
+    bool test_record;    // a test copy (REKODR_HOME) records video only with this on (off); sound never
     bool auto_update;    // fetch and verify new versions (update.cpp); the top bar then offers the restart
     char sgdb_key[72];   // the player's own SteamGridDB key, for art the art service doesn't hand out; settings.txt only
     Str64 art_service;   // host of the art service gamedb.cpp asks for the art Discord and Steam don't have; "" = none

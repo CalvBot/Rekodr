@@ -554,7 +554,7 @@ static HRESULT STDMETHODCALLTYPE ah_completed(ActivateHandler *h, IActivateAudio
 static const ActivateHandlerVtbl g_activate_handler_vtbl = {ah_query_interface, ah_add_ref, ah_release, ah_completed};
 
 // An audio client capturing `pid` and its child processes.
-static HRESULT activate_process_loopback(u32 pid, IAudioClient **out)
+static HRESULT activate_process_loopback_now(u32 pid, IAudioClient **out)
 {
     *out = 0;
     AUDIOCLIENT_ACTIVATION_PARAMS params = {};
@@ -588,6 +588,20 @@ static HRESULT activate_process_loopback(u32 pid, IAudioClient **out)
     }
     if (op) op->Release();
     ah_release(h);
+    return hr;
+}
+
+// Every audio capture client is opened here: an app's or Discord's sound (process loopback, `pid`) or a mic or other
+// input (`dev`), for recording or the mic test. A test copy (REKODR_HOME) opens none, whatever its settings say:
+// trying a copy never records the PC's sound or anyone's voice.
+static volatile LONG g_audio_clients; // opened since start
+static HRESULT audio_client_open(IMMDevice *dev, u32 pid, IAudioClient **out)
+{
+    *out = 0;
+    if (is_test_copy()) return E_ACCESSDENIED;
+    HRESULT hr = dev ? dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, 0, (void **)out)
+                     : activate_process_loopback_now(pid, out);
+    if (SUCCEEDED(hr)) InterlockedIncrement(&g_audio_clients);
     return hr;
 }
 
@@ -743,10 +757,10 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
         char name[256];
         device_name(dev, name, sizeof name);
         if (!w->last_fail) log_line(w->path[0] ? "input: %s" : "mic: %s", name);
-        hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, 0, (void **)&client);
+        hr = audio_client_open(dev, 0, &client);
     } else {
         what = "starting process loopback";
-        hr = activate_process_loopback(w->pid, &client);
+        hr = audio_client_open(0, w->pid, &client);
     }
     if (FAILED(hr)) goto done;
 
@@ -1430,8 +1444,8 @@ static DWORD WINAPI audio_watch_thread(void *)
         bool paused = !keep_on() || hold; // recording off: no app audio, no mic
         if (paused && !was_paused) workers_stop_all();
         if (hold) InterlockedExchange(&g_aw_held, hold);
-        // None after quitting, nor in a test copy without test_audio
-        if (!paused && capture_allowed(g_aw.config) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
+        // None after quitting, nor ever in a test copy
+        if (!paused && !is_test_copy() && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
             audio_tick_streams();
         was_paused = paused;
         if (WaitForSingleObject(g_aw.stop_event, hold ? 100 : 1000) != WAIT_TIMEOUT) break;

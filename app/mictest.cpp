@@ -1,6 +1,6 @@
 // Test, in a mic's Sound panel: MIC_TEST_S seconds from that mic, saved as a WAV, then played as recorded (Before)
 // and through its sound (After, made in an export worker with mic_chain). After is made again whenever the sound
-// changes. A test copy that may not capture (capture_allowed) hears a made-up voice instead of the mic.
+// changes. A test copy hears a made-up voice instead of the mic: it opens no mic (audio_client_open).
 
 static const i32 MIC_TEST_S = 5;
 enum MicTestState : LONG { MT_IDLE, MT_RECORDING, MT_RENDERING, MT_READY, MT_FAILED };
@@ -98,7 +98,7 @@ static bool mic_test_capture(MicTest *t, f32 *out, i32 frames)
             hr = en->GetDevice(want, &dev);
         } else hr = en->GetDefaultAudioEndpoint(eCapture, eConsole, &dev);
     }
-    if (SUCCEEDED(hr)) hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, 0, (void **)&client);
+    if (SUCCEEDED(hr)) hr = audio_client_open(dev, 0, &client);
     if (SUCCEEDED(hr)) {
         WAVEFORMATEX fmt = {};
         fmt.wFormatTag = WAVE_FORMAT_IEEE_FLOAT, fmt.nChannels = 2, fmt.nSamplesPerSec = AUDIO_RATE;
