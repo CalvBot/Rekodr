@@ -4026,6 +4026,11 @@ static void test_settings_round_trip()
         str_set(rs.codec.s, "h264");
         capture_spec(&spec, VENDOR_CPU, rs, true);
         T(strstr(spec.graph, "gfxcapture=hmonitor=7:") && !strstr(spec.graph, "hwnd="));
+        // a monitor that comes back with a new handle: only the handle changes
+        char moved[sizeof spec.graph];
+        memcpy(moved, spec.graph, sizeof moved);
+        graph_set_monitor(moved, sizeof moved, 123456789);
+        T(!strncmp(moved, "gfxcapture=hmonitor=123456789:", 30) && !strcmp(moved + 30, spec.graph + 22));
         rs.hwnd = 1234;
         rs.width = 2560;
         rs.height = 1440;
