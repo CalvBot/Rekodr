@@ -10187,6 +10187,136 @@ static void test_setup_name()
     T(!install_is_setup_name(L"C:\\Users\\me\\AppData\\Local\\Rekodr\\update\\rekodr-0.3.0.exe"));
 }
 
+// A payload file as pack.ps1 writes it: compressed with LZMS when that's smaller, else stored
+static void payload_add(FILE *f, const char *name, const void *data, i64 size)
+{
+    COMPRESSOR_HANDLE c = 0;
+    CreateCompressor(COMPRESS_ALGORITHM_LZMS, 0, &c);
+    u8 *packed = (u8 *)malloc((size_t)size + 65536);
+    SIZE_T n = 0;
+    bool shrunk = Compress(c, data, (SIZE_T)size, packed, (SIZE_T)size + 65536, &n) && (i64)n < size;
+    CloseCompressor(c);
+    u32 nl = (u32)strlen(name);
+    i64 stored = shrunk ? (i64)n : size;
+    fwrite(&nl, 4, 1, f);
+    fwrite(name, 1, nl, f);
+    fwrite(&size, 8, 1, f);
+    fwrite(&stored, 8, 1, f);
+    fwrite(shrunk ? packed : data, 1, (size_t)stored, f);
+    free(packed);
+}
+
+// The trailer after the payload files: zeros to a multiple of 8, then where it starts, its bytes and the magic
+static void payload_end(FILE *f, i64 start, i32 extra_zeros)
+{
+    i64 bytes = _ftelli64(f) - start;
+    while ((_ftelli64(f) + 24) % 8) fputc(0, f);
+    fwrite(&start, 8, 1, f);
+    fwrite(&bytes, 8, 1, f);
+    fwrite(SETUP_MAGIC, 1, 8, f);
+    for (i32 i = 0; i < extra_zeros; i++) fputc(0, f); // a signing tool's padding
+}
+
+static bool file_is(const Path &p, const void *data, i64 size)
+{
+    FILE *f = _wfopen(p.s, L"rb");
+    if (!f) return false;
+    u8 *got = (u8 *)malloc((size_t)size + 1);
+    i64 n = (i64)fread(got, 1, (size_t)size + 1, f);
+    fclose(f);
+    bool same = n == size && !memcmp(got, data, (size_t)size);
+    free(got);
+    return same;
+}
+
+// The setup's payload unpacks into a version folder: big files compressed, small ones stored, subfolders made; a
+// setup without one, a damaged one or a name leaving the folder unpacks nothing. Version folders are tidied.
+static void test_setup_payload()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {}, setup = {}, bare = {}, evil = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-payload-%lu", temp, GetCurrentProcessId());
+    install_delete_now(dir.s);
+    CreateDirectoryW(dir.s, 0);
+    setup = path_join(dir, L"rekodr-setup.exe");
+    bare = path_join(dir, L"bare.exe");
+    evil = path_join(dir, L"evil.exe");
+    static u8 big[300000];
+    for (i32 i = 0; i < COUNT(big); i++) big[i] = (u8)(i % 251 ^ i / 997);
+    const char json[] = "{\"Name\":\"Rekodr\"}";
+
+    FILE *f = _wfopen(setup.s, L"wb");
+    fwrite("MZ not really an image", 1, 22, f);
+    i64 start = _ftelli64(f);
+    payload_add(f, "avcodec-63.dll", big, sizeof big);
+    payload_add(f, "streamdeck/dev.calvbot.rekodr.sdPlugin/manifest.json", json, sizeof json - 1);
+    payload_end(f, start, 5);
+    fclose(f);
+    f = _wfopen(bare.s, L"wb");
+    fwrite("MZ just the exe", 1, 15, f);
+    fclose(f);
+    f = _wfopen(evil.s, L"wb");
+    fwrite("MZ", 1, 2, f);
+    start = 2;
+    payload_add(f, "..\\outside.txt", json, sizeof json - 1);
+    payload_end(f, start, 0);
+    fclose(f);
+
+    HANDLE h = CreateFileW(setup.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    i64 s = 0, n = 0;
+    T(setup_payload(h, &s, &n) && s == 22);
+    CloseHandle(h);
+
+    char err[512] = {};
+    T(setup_unpack(setup.s, dir.s, "0.4.0", err, sizeof err));
+    Path v = path_join(dir, L"0.4.0");
+    T(file_is(path_join(v, L"avcodec-63.dll"), big, sizeof big));
+    T(file_is(path_join(v, L"streamdeck\\dev.calvbot.rekodr.sdPlugin\\manifest.json"), json, sizeof json - 1));
+    T(GetFileAttributesW(path_join(dir, L"0.4.0.part").s) == INVALID_FILE_ATTRIBUTES);
+    // Again over the same version: replaced, not added to
+    put_file(path_join(v, L"stale.txt"), "x");
+    T(setup_unpack(setup.s, dir.s, "0.4.0", err, sizeof err));
+    T(GetFileAttributesW(path_join(v, L"stale.txt").s) == INVALID_FILE_ATTRIBUTES);
+
+    T(!setup_unpack(bare.s, dir.s, "0.4.1", err, sizeof err) && strstr(err, "no FFmpeg"));
+    T(!setup_unpack(evil.s, dir.s, "0.4.2", err, sizeof err) && strstr(err, "damaged"));
+    T(GetFileAttributesW(path_join(dir, L"outside.txt").s) == INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(dir, L"0.4.1").s) == INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(dir, L"0.4.2.part").s) == INVALID_FILE_ATTRIBUTES);
+    // Damaged: cut short inside the first file
+    f = _wfopen(evil.s, L"wb");
+    FILE *in = _wfopen(setup.s, L"rb");
+    static u8 head[100];
+    fread(head, 1, sizeof head, in);
+    fclose(in);
+    fwrite(head, 1, sizeof head, f);
+    payload_end(f, 22, 0);
+    fclose(f);
+    T(!setup_unpack(evil.s, dir.s, "0.4.3", err, sizeof err) && strstr(err, "damaged"));
+
+    bool part = false;
+    T(setup_version_name(L"0.3.1", &part) && !part && setup_version_name(L"0.10.2.part", &part) && part);
+    T(!setup_version_name(L"streamdeck", &part) && !setup_version_name(L".1", &part) && !setup_version_name(L"0.3a", &part));
+    static const wchar_t *const MADE[] = {L"0.3.0", L"0.3.9", L"0.10.0", L"0.5.0.part", L"keep-me"};
+    for (const wchar_t *d : MADE) CreateDirectoryW(path_join(dir, d).s, 0);
+    // At start: older ones and half-unpacked ones go, newer ones (an update not swapped in yet) stay
+    setup_versions_tidy(dir.s, "0.4.0", true);
+    T(GetFileAttributesW(path_join(dir, L"0.3.0").s) == INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(dir, L"0.3.9").s) == INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(dir, L"0.5.0.part").s) == INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(dir, L"0.10.0").s) != INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(dir, L"0.4.0").s) != INVALID_FILE_ATTRIBUTES);
+    // An install keeps only its own; an uninstall none; other folders are never touched
+    setup_versions_tidy(dir.s, "0.4.0", false);
+    T(GetFileAttributesW(path_join(dir, L"0.10.0").s) == INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(dir, L"0.4.0").s) != INVALID_FILE_ATTRIBUTES);
+    setup_versions_tidy(dir.s, "", false);
+    T(GetFileAttributesW(path_join(dir, L"0.4.0").s) == INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(dir, L"keep-me").s) != INVALID_FILE_ATTRIBUTES);
+    install_delete_now(dir.s);
+}
+
 static Path g_now[64];
 static i32 g_now_n;
 static void record_now(const wchar_t *p)
@@ -11219,6 +11349,7 @@ int main()
     test_achievements();
     test_static_tier();
     test_setup_name();
+    test_setup_payload();
     test_uninstall_parts();
     test_setup_folder();
     test_telemetry_waits_for_setup();

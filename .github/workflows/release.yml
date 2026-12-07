@@ -1,10 +1,10 @@
 # Builds a release on a v* tag pushed here or by hand for an existing tag, and
 # never on a push or PR. Repo secrets: REKODR_SERVICE_KEY (the service's signing key, a build define) and
 # REKODR_RELEASE_KEY (the PEM text of the release key, which signs the update). The release has one file,
-# rekodr-setup.exe, and its notes end with the update signature (release-notes.ps1); the .pdb is kept as a workflow
-# artifact for 90 days.
-# Code signing: with the repo variable SIGNPATH_ENABLED set to "true", the built exe goes to SignPath Foundation
-# and the signed one is what gets packaged and released; otherwise the release is unsigned. It needs the secret
+# rekodr-setup.exe (the exe with FFmpeg's DLLs and the Stream Deck plugin appended, app\pack.ps1), and its notes end
+# with the update signature (release-notes.ps1); the .pdb is kept as a workflow artifact for 90 days.
+# Code signing: with the repo variable SIGNPATH_ENABLED set to "true", the setup goes to SignPath Foundation and the
+# signed one is what gets released; otherwise the release is unsigned. It needs the secret
 # SIGNPATH_API_TOKEN (a SignPath CI user's API token, submitter on the project) and the variable
 # SIGNPATH_ORGANIZATION_ID. SignPath's project is "Rekodr" with the signing policy "release-signing", whose artifact
 # configuration takes a zip holding rekodr.exe. Each signing waits for an approver in SignPath, up to an hour.
@@ -57,13 +57,27 @@ jobs:
         shell: cmd
         run: app\test.bat
 
-      - name: Upload the exe for signing
+      - name: Setup
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File app\pack.ps1
+          if ($LASTEXITCODE) { throw "pack.ps1 failed" }
+
+      # SignPath's artifact configuration takes a zip holding rekodr.exe: the setup goes under that name.
+      - name: Stage the setup for signing
+        if: vars.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force app\build\setup | Out-Null
+          Copy-Item dist\rekodr-setup.exe app\build\setup\rekodr.exe -Force
+
+      - name: Upload the setup for signing
         id: unsigned
         if: vars.SIGNPATH_ENABLED == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: rekodr-unsigned-${{ env.TAG }}
-          path: app/build/rekodr.exe
+          path: app/build/setup/rekodr.exe
           retention-days: 1
 
       - name: Code signing (SignPath Foundation)
@@ -79,13 +93,13 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed
 
-      - name: Use the signed exe
+      - name: Use the signed setup
         if: vars.SIGNPATH_ENABLED == 'true'
         shell: pwsh
         run: |
           $sig = Get-AuthenticodeSignature signed\rekodr.exe
           if ($sig.Status -ne "Valid") { throw "signed\rekodr.exe: $($sig.Status) $($sig.StatusMessage)" }
-          Copy-Item signed\rekodr.exe app\build\rekodr.exe -Force
+          Copy-Item signed\rekodr.exe dist\rekodr-setup.exe -Force
 
       - name: Sign and package
         shell: pwsh

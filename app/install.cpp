@@ -1,7 +1,8 @@
 // Installing and uninstalling, done by rekodr.exe itself in a small window of its own. It installs per user, with
 // no admin rights:
 //   rekodr-setup.exe (or rekodr.exe install)
-//       asks once, quits a Rekodr that's running, copies this exe to %LOCALAPPDATA%\Programs\Rekodr, adds the
+//       asks once, quits a Rekodr that's running, unpacks its payload into %LOCALAPPDATA%\Programs\Rekodr\<version>
+//       and copies this exe there as rekodr.exe (see "The setup's payload" below), adds the
 //       Start menu shortcut, the Apps entry and, with the question's Start with Windows box ticked (it is at first),
 //       the Run value, and starts the installed copy.
 //   rekodr.exe uninstall (the Apps entry's uninstall command)
@@ -45,6 +46,244 @@ static InstallPlace install_place()
     p.exe = path_join(p.dir, L"rekodr.exe");
     p.old_exe = path_join(p.dir, L"rekodr.old.exe");
     return p;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The setup's payload. rekodr-setup.exe is rekodr.exe with the files it needs beside it (FFmpeg's DLLs and
+// streamdeck\) appended after the image, where Windows doesn't load them; pack.ps1 writes it. The program folder
+// holds the exe and, per version, a folder named after it (Programs\Rekodr\0.3.1\) with those files: an install or
+// an update unpacks the payload there and puts the whole setup in place as rekodr.exe, so the exe's path (the Run
+// value, the Start menu shortcut, the Apps entry) never changes. The exe loads FFmpeg (delay-loaded) from its
+// version's folder, or from beside it when there is none (app\build, a package).
+//
+// The payload, little-endian, after the image:
+//   per file: u32 name bytes, the name (relative, \ or /), u64 size, u64 stored bytes, then the stored bytes:
+//             the file itself when stored == size, else the file compressed with LZMS (Windows' Compression API,
+//             buffer mode)
+//   zero bytes, so the file's length is a multiple of 8
+//   trailer:  u64 where the payload starts, u64 its bytes up to the padding, "RKSETUP1"
+// A signed setup has its signature after the trailer (the security directory points at it), and signing may pad
+// before it, so the trailer is looked for up to 7 bytes before where the signature starts.
+
+static const char SETUP_MAGIC[8] = {'R', 'K', 'S', 'E', 'T', 'U', 'P', '1'};
+static const i64 SETUP_MAX_FILE = 256ll << 20;
+
+// Where the image's appended data ends: where the signature starts, or the end of the file.
+static i64 setup_data_end(HANDLE f)
+{
+    LARGE_INTEGER size = {};
+    GetFileSizeEx(f, &size);
+    IMAGE_DOS_HEADER dos = {};
+    IMAGE_NT_HEADERS64 nt = {};
+    DWORD got = 0;
+    LARGE_INTEGER at = {};
+    if (!SetFilePointerEx(f, at, 0, FILE_BEGIN) || !ReadFile(f, &dos, sizeof dos, &got, 0) || got != sizeof dos ||
+        dos.e_magic != IMAGE_DOS_SIGNATURE)
+        return size.QuadPart;
+    at.QuadPart = dos.e_lfanew;
+    if (!SetFilePointerEx(f, at, 0, FILE_BEGIN) || !ReadFile(f, &nt, sizeof nt, &got, 0) || got != sizeof nt ||
+        nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+        return size.QuadPart;
+    const IMAGE_DATA_DIRECTORY &sec = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
+    if (sec.Size && sec.VirtualAddress && sec.VirtualAddress <= size.QuadPart) return sec.VirtualAddress;
+    return size.QuadPart;
+}
+
+// The payload in an open setup file: where it starts and its bytes. False when the file has none.
+static bool setup_payload(HANDLE f, i64 *start, i64 *bytes)
+{
+    i64 end = setup_data_end(f);
+    u8 tail[32] = {};
+    i64 from = end - (i64)sizeof tail;
+    if (from < 0) return false;
+    LARGE_INTEGER at = {};
+    at.QuadPart = from;
+    DWORD got = 0;
+    if (!SetFilePointerEx(f, at, 0, FILE_BEGIN) || !ReadFile(f, tail, sizeof tail, &got, 0) || got != sizeof tail)
+        return false;
+    for (i32 pad = 0; pad < 8; pad++) {
+        const u8 *t = tail + sizeof tail - 24 - pad;
+        if (memcmp(t + 16, SETUP_MAGIC, 8)) continue;
+        i64 s, n;
+        memcpy(&s, t, 8);
+        memcpy(&n, t + 8, 8);
+        if (s <= 0 || n < 0 || s + n > end - 24 - pad) return false;
+        *start = s;
+        *bytes = n;
+        return true;
+    }
+    return false;
+}
+
+// Whether `name`, a payload file's name, stays inside the folder it's unpacked to: relative, no "..", no drive or
+// stream. Turns / into \.
+static bool setup_name_ok(wchar_t *name)
+{
+    if (!name[0] || name[0] == L'\\' || name[0] == L'/' || wcschr(name, L':')) return false;
+    for (wchar_t *c = name; *c; c++)
+        if (*c == L'/') *c = L'\\';
+    for (const wchar_t *part = name; *part;) {
+        const wchar_t *e = wcschr(part, L'\\');
+        size_t n = e ? (size_t)(e - part) : wcslen(part);
+        if (!n || (n == 1 && part[0] == L'.') || (n == 2 && part[0] == L'.' && part[1] == L'.')) return false;
+        part += n + (e ? 1 : 0);
+    }
+    return true;
+}
+
+static bool setup_read(HANDLE f, void *out, i64 n)
+{
+    for (u8 *p = (u8 *)out; n > 0;) {
+        DWORD got = 0, want = n > (1 << 30) ? (1 << 30) : (DWORD)n;
+        if (!ReadFile(f, p, want, &got, 0) || !got) return false;
+        p += got;
+        n -= got;
+    }
+    return true;
+}
+
+// Unpacks the payload of `setup` into the folder `dest`, which exists. False with `err` set when the setup has no
+// payload or it can't be read or written.
+static bool setup_extract(const wchar_t *setup, const wchar_t *dest, char *err, i32 cap)
+{
+    HANDLE f = CreateFileW(setup, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) {
+        snprintf(err, cap, "couldn't open %ls (%lu)", setup, GetLastError());
+        return false;
+    }
+    i64 start = 0, bytes = 0, files = 0;
+    bool ok = setup_payload(f, &start, &bytes);
+    if (!ok) snprintf(err, cap, "%ls carries no FFmpeg: install from rekodr-setup.exe", setup);
+    DECOMPRESSOR_HANDLE dec = 0;
+    if (ok && !CreateDecompressor(COMPRESS_ALGORITHM_LZMS, 0, &dec)) {
+        snprintf(err, cap, "no LZMS decompressor (%lu)", GetLastError());
+        ok = false;
+    }
+    LARGE_INTEGER at = {};
+    at.QuadPart = start;
+    if (ok && !SetFilePointerEx(f, at, 0, FILE_BEGIN)) ok = false;
+    u8 *stored = 0, *raw = 0;
+    for (i64 left = bytes; ok && left > 0;) {
+        u32 name_n = 0;
+        char name8[MAX_PATH] = {};
+        i64 size = 0, packed = 0;
+        ok = left >= 4 && setup_read(f, &name_n, 4) && name_n && name_n < sizeof name8 && left >= 4 + name_n + 16 &&
+             setup_read(f, name8, name_n) && setup_read(f, &size, 8) && setup_read(f, &packed, 8) && size >= 0 &&
+             packed >= 0 && size <= SETUP_MAX_FILE && packed <= size && left >= 4 + name_n + 16 + packed;
+        Path name = {};
+        if (ok) {
+            utf8_to_wide(name8, name.s, MAX_PATH);
+            ok = setup_name_ok(name.s);
+        }
+        if (!ok) {
+            snprintf(err, cap, "the payload is damaged after %lld files", (long long)files);
+            break;
+        }
+        left -= 4 + name_n + 16 + packed;
+        stored = (u8 *)malloc(packed ? (size_t)packed : 1);
+        raw = packed == size ? stored : (u8 *)malloc(size ? (size_t)size : 1);
+        SIZE_T out_n = 0;
+        ok = stored && raw && setup_read(f, stored, packed) &&
+             (packed == size || (Decompress(dec, stored, (SIZE_T)packed, raw, (SIZE_T)size, &out_n) && out_n == (SIZE_T)size));
+        if (!ok) snprintf(err, cap, "couldn't unpack %s from the payload", name8);
+        Path to = {};
+        swprintf(to.s, MAX_PATH, L"%s\\%s", dest, name.s);
+        if (ok) {
+            Path parent = to;
+            *wcsrchr(parent.s, L'\\') = 0;
+            SHCreateDirectoryExW(0, parent.s, 0);
+            HANDLE out = CreateFileW(to.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+            DWORD wrote = 0;
+            ok = out != INVALID_HANDLE_VALUE && WriteFile(out, raw, (DWORD)size, &wrote, 0) && wrote == (DWORD)size;
+            if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+            if (!ok) snprintf(err, cap, "couldn't write %ls (%lu)", to.s, GetLastError());
+        }
+        if (raw != stored) free(raw);
+        free(stored);
+        stored = raw = 0;
+        files++;
+    }
+    if (dec) CloseDecompressor(dec);
+    CloseHandle(f);
+    return ok;
+}
+
+static void install_delete_now(const wchar_t *dir);
+static i64 install_dir_bytes(const Path &dir);
+
+// Whether `name` is a version folder's name: digits with dots between ("0.3.1"), or one being unpacked (".part").
+static bool setup_version_name(const wchar_t *name, bool *part)
+{
+    size_t n = wcslen(name);
+    *part = n > 5 && !_wcsicmp(name + n - 5, L".part");
+    if (*part) n -= 5;
+    if (!n || !iswdigit(name[0]) || !iswdigit(name[n - 1])) return false;
+    for (size_t i = 0; i < n; i++)
+        if (!iswdigit(name[i]) && name[i] != L'.') return false;
+    return true;
+}
+
+// Deletes the version folders in `dir` other than `keep`'s: all of them (an install, an uninstall with keep ""), or
+// only older ones (at start: an update ready to swap in, or the one an update rolled back from, stays until a newer
+// copy starts). Half-unpacked ones always go.
+static void setup_versions_tidy(const wchar_t *dir, const char *keep, bool older_only)
+{
+    WIN32_FIND_DATAW fd;
+    Path all = {};
+    swprintf(all.s, MAX_PATH, L"%s\\*", dir);
+    HANDLE h = FindFirstFileW(all.s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        bool part = false;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            !setup_version_name(fd.cFileName, &part))
+            continue;
+        char v[64] = {};
+        wide_to_utf8(fd.cFileName, v, sizeof v);
+        bool go = part || (keep[0] ? (older_only ? version_cmp(v, keep) < 0 : strcmp(v, keep) != 0) : true);
+        if (!go) continue;
+        Path p = {};
+        swprintf(p.s, MAX_PATH, L"%s\\%s", dir, fd.cFileName);
+        install_delete_now(p.s);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// Unpacks `setup`'s payload into dir\<version>: into dir\<version>.part first, then renamed over what was there.
+static bool setup_unpack(const wchar_t *setup, const wchar_t *dir, const char *version, char *err, i32 cap)
+{
+    Path to = {}, part = {};
+    swprintf(to.s, MAX_PATH, L"%s\\%hs", dir, version);
+    swprintf(part.s, MAX_PATH, L"%s.part", to.s);
+    install_delete_now(part.s);
+    if (!CreateDirectoryW(part.s, 0)) {
+        snprintf(err, cap, "couldn't make %ls (%lu)", part.s, GetLastError());
+        return false;
+    }
+    if (!setup_extract(setup, part.s, err, cap)) {
+        install_delete_now(part.s);
+        return false;
+    }
+    install_delete_now(to.s);
+    if (!MoveFileExW(part.s, to.s, 0)) {
+        snprintf(err, cap, "couldn't put %ls in place (%lu)", to.s, GetLastError());
+        install_delete_now(part.s);
+        return false;
+    }
+    log_line("install: unpacked %ls into %ls", setup, to.s);
+    return true;
+}
+
+// From main, first thing: FFmpeg's DLLs (delay-loaded) come from this exe's version folder when it has one.
+static void setup_dll_dir()
+{
+    Path dir = {};
+    GetModuleFileNameW(0, dir.s, MAX_PATH);
+    wchar_t *slash = wcsrchr(dir.s, L'\\');
+    if (!slash) return;
+    swprintf(slash + 1, MAX_PATH - (slash + 1 - dir.s), L"%hs", REKODR_VERSION);
+    DWORD a = GetFileAttributesW(dir.s);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) SetDllDirectoryW(dir.s);
 }
 
 // Whether a test install takes its answers from REKODR_INSTALL_ANSWER instead of showing its window.
@@ -199,6 +438,8 @@ static void install_cleanup()
 {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(0, exe, MAX_PATH);
+    InstallPlace p = install_place();
+    if (!_wcsicmp(exe, p.exe.s)) setup_versions_tidy(p.dir.s, REKODR_VERSION, true);
     if (wchar_t *slash = wcsrchr(exe, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - exe), L"rekodr.old.exe");
     if (DeleteFileW(exe)) log_line("install: deleted %ls", exe);
 }
@@ -564,6 +805,12 @@ static void install_do(void *ctx)
         return;
     }
     SHCreateDirectoryExW(0, p.dir.s, 0);
+    char why[512];
+    if (!setup_unpack(j.self, p.dir.s, REKODR_VERSION, why, sizeof why)) {
+        log_line("install: %s", why);
+        j.error = APP_NAME "'s files couldn't be unpacked into its folder. The log says why.";
+        return;
+    }
     if (!install_swap(j.self, p.exe.s, p.old_exe.s, false)) {
         j.error = APP_NAME " couldn't be copied to its folder. The log says why.";
         return;
@@ -583,9 +830,8 @@ static void install_do(void *ctx)
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"URLInfoAbout", L"https://github.com/CalvBot/Rekodr");
     ok &= install_reg_dword(p, INSTALL_APPS_KEY, L"NoModify", 1);
     ok &= install_reg_dword(p, INSTALL_APPS_KEY, L"NoRepair", 1);
-    WIN32_FILE_ATTRIBUTE_DATA fa = {};
-    if (GetFileAttributesExW(p.exe.s, GetFileExInfoStandard, &fa))
-        ok &= install_reg_dword(p, INSTALL_APPS_KEY, L"EstimatedSize", (DWORD)(fa.nFileSizeLow / 1024 + 1));
+    setup_versions_tidy(p.dir.s, REKODR_VERSION, false);
+    ok &= install_reg_dword(p, INSTALL_APPS_KEY, L"EstimatedSize", (DWORD)(install_dir_bytes(p.dir) / 1024 + 1));
     log_line("install: done%s", ok ? "" : ", but the shortcut or a registry value failed");
 }
 
@@ -891,6 +1137,7 @@ static void uninstall_do(void *ctx)
     install_delete_parts(j.items, j.n, j.keep, j.c->buffer_dir, install_delete_now);
     install_tidy(*j.paths, *j.c);
     DeleteFileW(p.old_exe.s);
+    setup_versions_tidy(p.dir.s, "", false);
     if (!j.self_installed) {
         DeleteFileW(p.exe.s);
         RemoveDirectoryW(p.dir.s);

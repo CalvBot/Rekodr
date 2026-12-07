@@ -1,6 +1,7 @@
-# `build release` runs this after the build. It writes dist\rekodr-setup.exe (the exe: run by that name it
-# installs, and an installed copy updates itself from it), rekodr-<version>.pdb (for reading crash dumps from that
-# version) and rekodr-sig.txt, the update signature for the release notes:
+# `build release` runs this after pack.ps1. It takes dist\rekodr-setup.exe (pack.ps1's setup, signed by then in a
+# release: run by that name it installs, and an installed copy updates itself from it) and writes
+# rekodr-<version>.pdb (for reading crash dumps from that version) and rekodr-sig.txt, the update signature for the
+# release notes:
 #   <!-- rekodr-sig <hex> -->
 # Releases are GitHub Releases of CalvBot/Rekodr, tagged v<version>, with rekodr-setup.exe their one file; the .pdb
 # stays here. release-notes.ps1 puts the signature on the last line of the release's notes, where the update check
@@ -18,17 +19,15 @@ $ErrorActionPreference = "Stop"
 $releases = "https://github.com/CalvBot/Rekodr/releases"
 $version = [regex]::Match((Get-Content "$PSScriptRoot\version.h" -Raw), 'REKODR_VERSION "([^"]+)"').Groups[1].Value
 if (-not $version) { throw "version.h has no REKODR_VERSION" }
-$built = (Get-Item "$Build\rekodr.exe").VersionInfo.ProductVersion
-if ($built -notlike "$version*") { throw "$Build\rekodr.exe says $built, version.h says $version" }
+$exe = Join-Path $Dist "rekodr-setup.exe"
+$built = (Get-Item $exe).VersionInfo.ProductVersion
+if ($built -notlike "$version*") { throw "$exe says $built, version.h says $version" }
 if (-not (Select-String -Path "$PSScriptRoot\whatsnew.txt" -Pattern "^# $([regex]::Escape($version))\s*$" -Quiet)) {
     throw "whatsnew.txt has no '# $version' notes"
 }
 if (-not (Test-Path $Key)) { throw "no release key at $Key" }
 if (-not $Url) { $Url = "$releases/download/v$version/rekodr-setup.exe" }
 
-New-Item -ItemType Directory -Force $Dist | Out-Null
-$exe = Join-Path $Dist "rekodr-setup.exe"
-Copy-Item "$Build\rekodr.exe" $exe
 Copy-Item "$Build\rekodr.pdb" (Join-Path $Dist "rekodr-$version.pdb")
 $size = (Get-Item $exe).Length
 $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
