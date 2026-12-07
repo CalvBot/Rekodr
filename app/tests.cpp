@@ -2536,6 +2536,96 @@ static void test_sessions_seen()
     g_app.config.buffer_dir = buffer;
 }
 
+// Sessions belong to the buffer folder their footage is in. A buffer setting that changed without the footage (a
+// reset, a new first run's folder) never drops them, and at start the setting goes back to the folder with it.
+static void test_sessions_buffer()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    static Config keep_config; // big: not on the stack
+    keep_config = g_app.config;
+    i64 keep_oldest = g_app.recorder.oldest_us;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-sesbuf-%lu", temp, GetCurrentProcessId());
+    remove_tree(root);
+    CreateDirectoryW(root.s, 0);
+    g_app.paths.local_dir = root;
+    g_app.paths.config_dir = path_join(root, L"config");
+    g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.txt");
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    Path old_buf = path_join(root, L"old"), new_buf = path_join(root, L"new");
+    CreateDirectoryW(old_buf.s, 0);
+    CreateDirectoryW(path_join(old_buf, L"video").s, 0); // the footage
+
+    Sessions &ss = g_app.sessions;
+    memset(&ss, 0, sizeof ss);
+    ss.loaded = true;
+    ss.buffer = old_buf;
+    Session &s = ss.items[0];
+    s.id = 7;
+    s.state = SES_NOT_SAVED;
+    s.start_us = 1000000;
+    s.end_us = 2000000;
+    str_set(s.name, "game");
+    ss.next_id = 7;
+    ss.dirty = true;
+    sessions_stop(); // sessions.txt names the old folder
+
+    // The setting names a new, empty folder, whose oldest video is now: the session stays
+    g_app.config.buffer_dir = new_buf;
+    g_app.recorder.oldest_us = now_us();
+    sessions_expire();
+    T(s.state == SES_NOT_SAVED);
+    // In its own folder, footage newer than its end means it's gone
+    g_app.config.buffer_dir = old_buf;
+    sessions_expire();
+    T(s.state == SES_FREE);
+
+    // At start: the setting goes back to the folder with the sessions' footage when its own has none
+    memset(&ss, 0, sizeof ss);
+    g_app.config.buffer_dir = new_buf;
+    sessions_buffer_keep();
+    T(!_wcsicmp(g_app.config.buffer_dir.s, old_buf.s) && !_wcsicmp(ss.buffer.s, old_buf.s));
+    static Config back;
+    T(config_load(&back, g_app.paths) && !_wcsicmp(back.buffer_dir.s, old_buf.s)); // and it's saved
+    // When the setting's folder has footage too it stays, and the sessions keep theirs
+    CreateDirectoryW(new_buf.s, 0);
+    CreateDirectoryW(path_join(new_buf, L"video").s, 0);
+    memset(&ss, 0, sizeof ss);
+    g_app.config.buffer_dir = new_buf;
+    sessions_buffer_keep();
+    T(!_wcsicmp(g_app.config.buffer_dir.s, new_buf.s) && !_wcsicmp(ss.buffer.s, old_buf.s));
+    // Footage deleted from a drive that is there: the sessions take the setting's folder, and expire there
+    RemoveDirectoryW(path_join(old_buf, L"video").s);
+    memset(&ss, 0, sizeof ss);
+    sessions_buffer_keep();
+    T(!_wcsicmp(g_app.config.buffer_dir.s, new_buf.s) && !_wcsicmp(ss.buffer.s, new_buf.s));
+
+    // A move from their folder takes them along; one from another folder doesn't
+    memset(&ss, 0, sizeof ss);
+    ss.buffer = old_buf;
+    sessions_buffer_moved(new_buf, path_join(root, L"third"));
+    T(!_wcsicmp(ss.buffer.s, old_buf.s) && !ss.dirty);
+    sessions_buffer_moved(old_buf, new_buf);
+    T(!_wcsicmp(ss.buffer.s, new_buf.s) && ss.dirty);
+
+    // sessions.txt keeps the folder
+    ss.loaded = true;
+    sessions_stop();
+    memset(&ss, 0, sizeof ss);
+    g_app.config.buffer_dir = old_buf;
+    sessions_load();
+    T(!_wcsicmp(ss.buffer.s, new_buf.s));
+
+    sessions_stop();
+    memset(&ss, 0, sizeof ss);
+    remove_tree(root);
+    g_app.paths = keep;
+    g_app.config = keep_config;
+    g_app.recorder.oldest_us = keep_oldest;
+}
+
 // The log: lines queue on the calling thread and reach the file in order once flushed
 static void test_log_queue()
 {
@@ -11610,6 +11700,7 @@ int main()
     test_mic_eq_ffmpeg();
     test_mic_test();
     test_sessions_seen();
+    test_sessions_buffer();
     test_java_given_name();
     test_session_change_game();
     test_sessions_other_game();

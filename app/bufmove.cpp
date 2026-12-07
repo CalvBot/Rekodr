@@ -44,6 +44,8 @@ static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, 0};
 static void bytes_text(i64 bytes, char *out, i32 cap); // options.cpp
 static void webcam_tick();                              // webcam.cpp
 
+static void sessions_buffer_moved(const Path &from, const Path &to); // sessions.cpp
+
 static Path bm_state_file() { return path_join(g_app.paths.local_dir, L"buffer-move.txt"); }
 
 static void bm_state_write(const Path &from, const Path &to)
@@ -414,6 +416,7 @@ static void bm_run(BmPhase phase, LPTHREAD_START_ROUTINE fn)
 static void bm_switch(const Path &to)
 {
     Config &c = g_app.config;
+    sessions_buffer_moved(c.buffer_dir, to);
     c.buffer_dir = to;
     c.buffer_want = {};
     config_save(c, g_app.paths);
@@ -435,6 +438,7 @@ static void bm_pick(const Path &to)
     // Nothing to move (or the setting's drive is missing and the default folder is in use): it simply switches
     if (c.buffer_want.s[0] || !bm_has_buffer(c.buffer_dir)) {
         g_bm.phase = BM_IDLE;
+        sessions_buffer_moved(c.buffer_dir, to);
         c.buffer_dir = to;
         c.buffer_want = {};
         config_save(c, g_app.paths);
