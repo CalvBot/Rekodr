@@ -157,7 +157,7 @@ struct Hotkey {
 };
 
 // The game and art service: its host and the header its requests are signed in
-static const char ART_SERVICE_HOST[] = "api.clipback.workers.dev";
+static const char ART_SERVICE_HOST[] = "api.rekodr.app";
 #define ART_SERVICE_SIG_HEADER L"x-signature"
 static const u32 ACCENT_DEFAULT = 0x00897b; // the accent until Options picks another: teal
 
