@@ -7,10 +7,17 @@
 // A test copy (REKODR_HOME) leaves the hotkeys and Windows' Run list to the real Rekodr.
 static bool is_test_copy() { return test_home_hash() != 0; }
 
-// Whether Rekodr records video at all: a test copy only with `test_record = true`, so trying a copy never records the
-// screen. A test copy never records sound, whatever its settings (audio_client_open). Game detection and the rest
-// still run.
+// Whether Rekodr records video at all: a test copy only with `test_record = true`, and then only a made-up picture
+// (video_source_allowed). A test copy never records sound, whatever its settings (audio_client_open). Game detection
+// and the rest still run.
 static bool capture_allowed(const Config &c) { return !is_test_copy() || c.test_record; }
+
+// Whether video may come from `source` (an FFmpeg filter graph or input format): in a test copy (REKODR_HOME) only a
+// made-up picture (testsrc, testsrc2, color), whatever its flags or settings; never the screen, a window or a camera.
+static bool video_source_allowed(const char *source)
+{
+    return !is_test_copy() || !strncmp(source, "testsrc", 7) || !strncmp(source, "color=", 6);
+}
 
 // The local folder (Paths.local_dir) from the environment alone, for a process that doesn't run paths_init.
 static Path local_dir_from_env()

@@ -19,6 +19,15 @@ static i32 g_failed, g_checked;
         } \
     } while (0)
 
+// The tests run as a test copy (REKODR_HOME), which records only its test picture: while one of these lives, they
+// run as the real Rekodr, to check what it builds for the screen, a window or a camera
+struct AsRealCopy {
+    wchar_t keep[MAX_PATH] = {};
+    bool had;
+    AsRealCopy() { had = GetEnvironmentVariableW(L"REKODR_HOME", keep, MAX_PATH) != 0; SetEnvironmentVariableW(L"REKODR_HOME", 0); }
+    ~AsRealCopy() { SetEnvironmentVariableW(L"REKODR_HOME", had ? keep : 0); }
+};
+
 // The game picker's rows, and which picks are custom games or may be told to the art service
 static void test_game_pick()
 {
@@ -226,6 +235,30 @@ static void test_capture_allowed()
     }
     if (en) en->Release();
     T(g_audio_clients == opened);
+    // and video only from the test picture: never the screen, a window or a camera, whatever its flags
+    T(rr_wants_test_source("") && rr_wants_test_source("--test-source"));
+    static CapSpec spec;
+    RecSettings rs = {};
+    rs.fps = 30;
+    rs.hmonitor = 7;
+    str_set(rs.codec.s, "h264");
+    capture_spec(&spec, VENDOR_CPU, rs, true);
+    T(spec.test && !strncmp(spec.graph, "testsrc2=", 9));
+    T(video_source_allowed("testsrc2=size=64x64") && video_source_allowed("color=c=black"));
+    T(!video_source_allowed("gfxcapture=hmonitor=7") && !video_source_allowed("ddagrab=output_idx=0") &&
+      !video_source_allowed("dshow"));
+    {
+        static Capture c;
+        CapRun r = {};
+        T(!cap_graph(&c, &r, "gfxcapture=hmonitor=7:max_framerate=30", false) && strstr(c.error, "test picture"));
+        cap_run_free(&r);
+        static CamRun cr;
+        T(!cam_open(&cr, "dshow", "video=Any camera", false, VENDOR_CPU, Path{}, 0) && strstr(cr.error, "camera"));
+        u64 h;
+        T(!screen_sample(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), 0, &h));
+    }
+    SetEnvironmentVariableW(L"REKODR_HOME", 0);
+    T(!rr_wants_test_source("") && video_source_allowed("gfxcapture=hmonitor=7"));
     SetEnvironmentVariableW(L"REKODR_HOME", had ? keep : 0);
 }
 
@@ -1612,7 +1645,10 @@ static void test_webcam()
       fabs(p.duration - SEGMENT_SECS) < 0.1);
 
     // A camera that can't be opened ends with why
-    T(cam_open(&r, "lavfi", "nosuchfilter", false, VENDOR_CPU, buffer, run));
+    {
+        AsRealCopy real;
+        T(cam_open(&r, "lavfi", "nosuchfilter", false, VENDOR_CPU, buffer, run));
+    }
     for (i32 i = 0; i < 100 && !r.ended; i++) Sleep(20);
     T(r.ended && strstr(r.error, "opening the camera"));
     cam_close(&r);
@@ -2822,6 +2858,7 @@ static void test_sup_lines()
 // line, last.
 static void test_capture_opts()
 {
+    AsRealCopy real;
     RecSettings rs = {};
     rs.fps = 60;
     rs.bitrate_mbps = 20;
@@ -4032,6 +4069,7 @@ static void test_settings_round_trip()
         b.apps[0].rec.window = 1;
         T(window_capture_for(b, "game.exe", g.path) && !window_capture_for(b, "notepad.exe", "C:\\Windows\\notepad.exe"));
         // a window is recorded through Windows Graphics Capture by its handle, fitted into a fixed size
+        AsRealCopy real;
         static CapSpec spec;
         RecSettings rs = {};
         rs.fps = 60;

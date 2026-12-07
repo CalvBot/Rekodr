@@ -654,8 +654,8 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
 {
     memset(c, 0, sizeof *c);
     c->fps = s.fps;
-    c->test = s.test_source;
-    if (s.test_source) {
+    c->test = s.test_source || is_test_copy(); // a test copy records the test picture, whatever it was asked
+    if (c->test) {
         snprintf(c->graph, sizeof c->graph, "testsrc2=size=1280x720:rate=%d,realtime,format=yuv420p", s.fps);
     } else if (wgc) {
         char size[64] = "";
@@ -860,6 +860,7 @@ static void cap_run_free(CapRun *r)
 // then).
 static bool cap_graph(Capture *c, CapRun *r, const char *text, bool gpu)
 {
+    if (!video_source_allowed(text)) return cap_fail(c, "a test copy records only its test picture", AVERROR(EPERM));
     int e = 0;
     if (gpu && !r->device && (e = av_hwdevice_ctx_create(&r->device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0)) < 0)
         return cap_fail(c, "the GPU device", e);
@@ -1467,6 +1468,7 @@ static void screen_watch_frames(ScreenWatch *w)
 // A window that is closed, hidden or minimised, or a desktop that can't be read (locked), gives no sample.
 static bool screen_sample(HMONITOR mon, HWND hwnd, u64 *hash)
 {
+    if (is_test_copy()) return false; // a test copy never looks at the screen
     RECT r;
     if (hwnd) {
         if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetWindowRect(hwnd, &r)) return false;
