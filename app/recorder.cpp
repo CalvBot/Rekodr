@@ -790,6 +790,8 @@ struct Capture {
     volatile i64  drops;        // frames the capture gave that the frame rate had no room for
     volatile i64  out_us;       // how much video has been written
     volatile i64  anchor_us;    // the shared clock's time of frame 0, once the first frame came
+    i32           output_idx;   // the monitor recorded (monitor_mode's index); -1 for a window or a test picture
+    volatile i64  hmonitor;     // its handle as the capture last found it: a new one when Windows gave it one
     SRWLOCK       lock;         // the lines and the error
     char          recent[REC_RECENT][320]; // FFmpeg's newest error lines, a ring: the newest is (recent_n - 1)
     i32           recent_n;
@@ -1032,6 +1034,18 @@ static bool cap_own(Capture *c, CapRun *r, AVFrame *f)
     return true;
 }
 
+// `graph` with the monitor handle `hmon` in place of the one it names (gfxcapture=hmonitor=...).
+static void graph_set_monitor(char *graph, size_t size, u64 hmon)
+{
+    const char *key = "gfxcapture=hmonitor=";
+    if (strncmp(graph, key, strlen(key))) return;
+    const char *rest = graph + strlen(key);
+    while (*rest >= '0' && *rest <= '9') rest++;
+    char out[512];
+    snprintf(out, sizeof out, "%s%llu%s", key, (unsigned long long)hmon, rest);
+    if (strlen(out) < size) strcpy(graph, out);
+}
+
 // The capture built again from `graph` on the same device, its first frame in r->frame. The encoder and the segments
 // go on, so the new frames must be the same size and kind.
 static bool cap_renew(Capture *c, CapRun *r, const char *graph)
@@ -1143,19 +1157,32 @@ static bool cap_run(Capture *c, CapRun *r)
             continue;
         }
         // A capture that isn't a window's ends only when Windows closes its monitor's capture item, which it does
-        // when it resets that monitor's output. It's built again in place, as a renewal is, and the run goes on; one
-        // that can't be (the monitor is gone, or its picture is another size now) ends the run, and the recorder
-        // starts a new one at once.
+        // when it resets that monitor's output (the monitor waking up, say), often giving it a new handle. It's built
+        // again in place on the monitor as it is now (up to 3 s for it to come back), as a renewal is, and the run
+        // goes on; one that can't be (the monitor is gone, or its picture is another size now) ends the run, and the
+        // recorder starts a new one at once.
         if (!r->closed || !strncmp(s.graph, "gfxcapture=hwnd=", 16) || c->stop) return false;
         r->closed = false;
         AcquireSRWLockExclusive(&c->lock);
         c->error[0] = 0;
         ReleaseSRWLockExclusive(&c->lock);
-        log_line("the monitor's capture closed: building it again in place");
-        if (!cap_renew(c, r, s.graph)) {
+        char graph_now[sizeof s.graph];
+        memcpy(graph_now, s.graph, sizeof graph_now);
+        if (c->output_idx >= 0) {
+            i32 mw, mh, hz;
+            u64 hmon = 0;
+            for (i32 i = 0; i < 12 && !c->stop && !monitor_mode(c->output_idx, &mw, &mh, &hz, &hmon); i++) Sleep(250);
+            if (hmon && hmon != (u64)c->hmonitor) graph_set_monitor(graph_now, sizeof graph_now, hmon);
+            if (hmon) InterlockedExchange64(&c->hmonitor, (i64)hmon);
+        }
+        log_line(strcmp(graph_now, s.graph) ? "the monitor's capture closed: building it again in place (the monitor has a new handle)"
+                                            : "the monitor's capture closed: building it again in place");
+        if (c->stop) return true;
+        if (!cap_renew(c, r, graph_now)) {
             InterlockedExchange(&c->renew, 2);
             return true;
         }
+        memcpy(s.graph, graph_now, sizeof s.graph);
         rebuilt();
         InterlockedIncrement64(&c->renewals);
     }
@@ -1238,11 +1265,13 @@ static DWORD WINAPI capture_thread(void *arg)
 }
 
 // A capture of `spec` into `run_dir`, on a thread of its own. 0 if it couldn't start.
-static Capture *capture_start(const CapSpec &spec, const Path &run_dir)
+static Capture *capture_start(const CapSpec &spec, const Path &run_dir, i32 output_idx = -1, u64 hmonitor = 0)
 {
     Capture *c = new Capture();
     c->spec = spec;
     c->run_dir = run_dir;
+    c->output_idx = output_idx;
+    c->hmonitor = (i64)hmonitor;
     c->refs = 2;
     c->thread = CreateThread(0, 1 << 20, capture_thread, c, CREATE_SUSPENDED, 0);
     if (!c->thread) {
@@ -1670,7 +1699,8 @@ static DWORD WINAPI recorder_thread(void *)
         }
         bool wgc = use_wgc(s);
         capture_spec(&spec, vendor, s, wgc);
-        Capture *cap = capture_start(spec, run_dir);
+        bool on_monitor = wgc && !s.hwnd;
+        Capture *cap = capture_start(spec, run_dir, on_monitor ? s.output_idx : -1, on_monitor ? s.hmonitor : 0);
         if (!cap) {
             fail("the video capture couldn't start");
             rec_sleep(backoff, true);
@@ -1715,6 +1745,13 @@ static DWORD WINAPI recorder_thread(void *)
         for (;;) {
             code = capture_code(cap);
             if (code >= 0) break;
+            // The capture found its monitor under a new handle when it built itself again: the run goes on with it
+            if (nudge && (u64)cap->hmonitor != s.hmonitor) {
+                s.hmonitor = (u64)cap->hmonitor;
+                nudge = (HMONITOR)(uintptr_t)s.hmonitor;
+                capture_spec(&spec, vendor, s, wgc);
+                watch = {};
+            }
             rec_snapshot(&now);
             bool restart = false;
             if (now.generation != seen_gen) {
