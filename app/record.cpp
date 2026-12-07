@@ -11,7 +11,9 @@
 //     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n>
 //   Footage never goes over it: both read the buffer's files.
 // - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
-//   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one.
+//   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one; while its video is
+//   still being written (the run's list grows) it waits, up to 60 s. Before ending one it writes a dump of it
+//   (record-hang-*.dmp), and a recorder whose count stands still for 3 s logs where its recorder thread is.
 // - A recorder that died or hung is started again after 1 s, then 5 s, 30 s and 2 min while it keeps dying; one
 //   that ran for 2 minutes starts the count over. Three deaths within 2 minutes step the recording down a level
 //   (Windows Graphics Capture -> Desktop Duplication -> the other GPU encoder -> the CPU encoder at 720p at most),
@@ -22,7 +24,8 @@
 //   toast. It lets them go when main connects again.
 // Its log is record.log and its dumps record-crash-*.dmp and record-hang-*.dmp, beside main's in the local folder.
 
-static const u32 SUP_SILENT_MS = 5000;  // a recorder that long without a beat is stuck
+static const u32 SUP_SILENT_MS = 5000;   // a recorder that long without a beat is stuck
+static const u32 SUP_WRITING_MS = 60000; // or this long, while its video is still being written
 static const u64 SUP_CALM_MS = 120000;  // a recorder that ran this long starts the backoff over
 static const u32 SUP_BACKOFF_MS[] = {1000, 5000, 30000, 120000};
 enum { SUP_STEP_DXGI = 1, SUP_STEP_ENCODER, SUP_STEP_CPU };
@@ -380,7 +383,23 @@ static LONG rr_held(LONG rec, bool cam_worker, LONG cam) { return !cam_worker ||
 static DWORD WINAPI rr_beat_thread(void *)
 {
     LONG told_held = 0;
+    // The recorder thread's beat standing still for 3 s: where it is goes in the log, once, before main may end it
+    LONG last_beat = -1;
+    u64 beat_since = GetTickCount64();
+    bool told_stuck = false;
     for (i32 tick = 0; WaitForSingleObject(g_rr.stop, 100) == WAIT_TIMEOUT; tick++) {
+        LONG b = InterlockedCompareExchange(&g_rec_beat, 0, 0);
+        if (b != last_beat) {
+            if (told_stuck) log_line("the recorder thread moves on again (stood still for %llu ms)", GetTickCount64() - beat_since);
+            last_beat = b;
+            beat_since = GetTickCount64();
+            told_stuck = false;
+        } else if (g_rec.recorder_thread && !told_stuck && GetTickCount64() - beat_since > 3000) {
+            told_stuck = true;
+            log_line("the recorder thread hasn't moved on for 3 s; it is at:");
+            diag_log_thread_stack(g_rec.recorder_thread);
+            log_flush();
+        }
         LONG held = rr_held(InterlockedCompareExchange(&g_rec_held, 0, 0), g_camh.thread != 0,
                             InterlockedCompareExchange(&g_cam_held, 0, 0));
         if (held != told_held && g_rr.link.h) {
@@ -779,6 +798,54 @@ static Path sup_buffer()
     return buffer;
 }
 
+// Whether the recorder's video is still being written: its newest run's list grew within SUP_SILENT_MS. `list` is that
+// list once found (an empty path: find it).
+static bool sup_video_moving(Path *list)
+{
+    if (!list->s[0]) {
+        char run[64];
+        Path buffer = sup_buffer();
+        sup_newest_run(buffer, run, sizeof run);
+        if (!run[0]) return false;
+        wchar_t w[64];
+        utf8_to_wide(run, w, COUNT(w));
+        *list = path_join(path_join(path_join(buffer, L"video"), w), L"list.csv");
+    }
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(list->s, GetFileExInfoStandard, &fa)) return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    i64 age_us = filetime_us(now) - filetime_us(fa.ftLastWriteTime);
+    return age_us >= 0 && age_us < (i64)SUP_SILENT_MS * 1000;
+}
+
+// A dump of the recorder before main ends it, in the local folder: every thread's stack and the memory it points to
+static void sup_hang_dump()
+{
+    if (!g_sup.process) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t name[64];
+    swprintf(name, 64, L"record-hang-%04d%02d%02d-%02d%02d%02d.dmp", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    Path dump = path_join(g_app.paths.local_dir, name);
+    HANDLE f = CreateFileW(dump.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (f == INVALID_HANDLE_VALUE) {
+        log_line("couldn't write the recorder's dump to %ls (%lu)", dump.s, GetLastError());
+        return;
+    }
+    MINIDUMP_TYPE type = (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo |
+                                         MiniDumpWithUnloadedModules | MiniDumpWithHandleData);
+    bool ok = MiniDumpWriteDump(g_sup.process, GetProcessId(g_sup.process), f, type, 0, 0, 0) != 0;
+    DWORD e = GetLastError();
+    CloseHandle(f);
+    if (ok) {
+        log_line("recorder dump: %ls", dump.s);
+    } else {
+        log_line("couldn't write the recorder's dump (0x%08lx)", e);
+        DeleteFileW(dump.s);
+    }
+}
+
 // The gap waiting for its end is kept in <buffer>\gaps.pending (from, after and why, tab-separated), so a main
 // started after this one ends it.
 static void sup_gap_keep(const Path &buffer)
@@ -972,7 +1039,7 @@ static DWORD WINAPI sup_thread(void *)
         rec_build(build, sizeof build);
         if (!started) {
             if (g_sup.process) CloseHandle(g_sup.process);
-            g_sup.process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            g_sup.process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
             g_sup.pid = pid;
         }
         if (strcmp(trim(end), build)) {
@@ -997,6 +1064,8 @@ static DWORD WINAPI sup_thread(void *)
 
         u64 began = GetTickCount64(), beat_moved = began;
         LONG beat = -1;
+        Path video_list = {}; // the run whose list sup_video_moving watches while the beat stands still
+        bool told_writing = false;
         const char *why = 0;
         char why_text[64];
         for (;;) {
@@ -1015,9 +1084,20 @@ static DWORD WINAPI sup_thread(void *)
             sup_gap_try();
             if (sup_stopping()) break;
             sup_push(false);
-            if (GetTickCount64() - beat_moved > SUP_SILENT_MS) {
+            u64 silent = GetTickCount64() - beat_moved;
+            if (silent <= SUP_SILENT_MS) {
+                if (told_writing) log_line("the recorder moves on again (stood still for %.1f s)", silent / 1000.0);
+                told_writing = false;
+                video_list = {};
+            } else if (silent < SUP_WRITING_MS && sup_video_moving(&video_list)) {
+                if (!told_writing)
+                    log_line("the recorder hasn't moved on for %u s, but its video is still being written: waiting, up to %u s",
+                             SUP_SILENT_MS / 1000, SUP_WRITING_MS / 1000);
+                told_writing = true;
+            } else {
                 why = "stopped responding";
-                log_line("the recorder hasn't moved on for %u s: ending it", SUP_SILENT_MS / 1000);
+                log_line("the recorder hasn't moved on for %.0f s: ending it", silent / 1000.0);
+                sup_hang_dump();
                 if (g_sup.process) {
                     TerminateProcess(g_sup.process, 1);
                     WaitForSingleObject(g_sup.process, 5000);

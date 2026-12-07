@@ -1512,6 +1512,55 @@ static bool screen_sample(HMONITOR mon, HWND hwnd, u64 *hash)
     return ok;
 }
 
+// ScreenWatch's looks run on a thread of their own: GDI can block for seconds (the compositor busy while a game
+// starts, a hung window's PrintWindow), and the recorder thread must keep moving on. A look still running isn't asked
+// for again; a finished one is handed over once, with what it looked at and when.
+static struct {
+    HANDLE        thread, ask;
+    volatile LONG busy, done;
+    HMONITOR      mon;
+    HWND          hwnd;
+    u64           hash, tick;
+    bool          ok;
+} g_look;
+
+static DWORD WINAPI screen_look_thread(void *)
+{
+    for (;;) {
+        WaitForSingleObject(g_look.ask, INFINITE);
+        u64 h = 0;
+        g_look.ok = screen_sample(g_look.mon, g_look.hwnd, &h);
+        g_look.hash = h;
+        g_look.tick = GetTickCount64();
+        InterlockedExchange(&g_look.done, 1);
+        InterlockedExchange(&g_look.busy, 0);
+    }
+}
+
+// Asks for a look at `mon` or `hwnd` unless one is running. True with the hash and time of a finished look at the same
+// monitor or window, once.
+static bool screen_look(HMONITOR mon, HWND hwnd, u64 *hash, u64 *tick)
+{
+    bool got = false;
+    if (InterlockedCompareExchange(&g_look.done, 0, 1) == 1)
+        got = g_look.ok && g_look.mon == mon && g_look.hwnd == hwnd;
+    if (got) {
+        *hash = g_look.hash;
+        *tick = g_look.tick;
+    }
+    if (!g_look.thread) {
+        g_look.ask = CreateEventW(0, FALSE, FALSE, 0);
+        g_look.thread = g_look.ask ? CreateThread(0, 0, screen_look_thread, 0, 0, 0) : 0;
+        if (!g_look.thread) return got;
+    }
+    if (!InterlockedCompareExchange(&g_look.busy, 1, 0)) {
+        g_look.mon = mon;
+        g_look.hwnd = hwnd;
+        SetEvent(g_look.ask);
+    }
+    return got;
+}
+
 static void run_name(wchar_t *out, i32 cap)
 {
     SYSTEMTIME t;
@@ -1856,10 +1905,10 @@ static DWORD WINAPI recorder_thread(void *)
                 bool none_new = f - watch_frames <= d - watch_dups;
                 watch_frames = f;
                 watch_dups = d;
-                u64 h;
+                u64 h, at;
                 if (!none_new) screen_watch_frames(&watch);
-                else if (screen_sample((HMONITOR)(uintptr_t)s.hmonitor, (HWND)(intptr_t)s.hwnd, &h))
-                    screen_watch_push(&watch, h, watch.sample_tick);
+                else if (screen_look((HMONITOR)(uintptr_t)s.hmonitor, (HWND)(intptr_t)s.hwnd, &h, &at))
+                    screen_watch_push(&watch, h, at);
             }
             // Windows Graphics Capture on a screen that isn't changing writes nothing either. That's a still picture,
             // not a stuck capture, when the capture thread is waiting for a frame and the recorded picture hasn't
