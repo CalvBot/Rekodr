@@ -46,7 +46,67 @@ static void webcam_tick();                              // webcam.cpp
 
 static void sessions_buffer_moved(const Path &from, const Path &to); // sessions.cpp
 
+static void sessions_away_restart(); // sessions.cpp
+
 static Path bm_state_file() { return path_join(g_app.paths.local_dir, L"buffer-move.txt"); }
+
+// buffers.txt in the local folder: every folder the buffer has been in, one a line, newest last, so an old one is
+// found again after the settings are reset (oldbuf.cpp). It keeps the last BM_KNOWN_MAX.
+enum { BM_KNOWN_MAX = 32 };
+
+static Path bm_known_file() { return path_join(g_app.paths.local_dir, L"buffers.txt"); }
+
+static i32 bm_known_read(Path *out, i32 max)
+{
+    FILE *f = _wfopen(bm_known_file().s, L"rb");
+    if (!f) return 0;
+    char line[MAX_PATH * 3 + 8];
+    i32 n = 0;
+    while (n < max && fgets(line, sizeof line, f)) {
+        char *t = trim(line);
+        if (!*t) continue;
+        out[n] = {};
+        utf8_to_wide(t, out[n].s, MAX_PATH);
+        n++;
+    }
+    fclose(f);
+    return n;
+}
+
+static void bm_known_write(const Path *dirs, i32 n)
+{
+    Path file = bm_known_file(), tmp = file;
+    wcscat_s(tmp.s, L".tmp");
+    FILE *f = _wfopen(tmp.s, L"wb");
+    if (!f) return;
+    for (i32 i = 0; i < n; i++) {
+        char a[MAX_PATH * 3];
+        wide_to_utf8(dirs[i].s, a, sizeof a);
+        fprintf(f, "%s\n", a);
+    }
+    if (fclose(f) == 0) MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING);
+}
+
+static void bm_known_add(const Path &dir)
+{
+    if (!dir.s[0]) return;
+    static Path dirs[BM_KNOWN_MAX + 1];
+    i32 n = bm_known_read(dirs, BM_KNOWN_MAX);
+    for (i32 i = 0; i < n; i++)
+        if (!_wcsicmp(dirs[i].s, dir.s)) return;
+    if (n == BM_KNOWN_MAX) memmove(dirs, dirs + 1, --n * sizeof dirs[0]);
+    dirs[n++] = dir;
+    bm_known_write(dirs, n);
+}
+
+static void bm_known_remove(const Path &dir)
+{
+    static Path dirs[BM_KNOWN_MAX];
+    i32 n = bm_known_read(dirs, BM_KNOWN_MAX), w = 0;
+    for (i32 i = 0; i < n; i++)
+        if (_wcsicmp(dirs[i].s, dir.s)) dirs[w++] = dirs[i];
+    if (w != n) bm_known_write(dirs, w);
+}
 
 static void bm_state_write(const Path &from, const Path &to)
 {
@@ -417,6 +477,7 @@ static void bm_switch(const Path &to)
 {
     Config &c = g_app.config;
     sessions_buffer_moved(c.buffer_dir, to);
+    bm_known_add(to);
     c.buffer_dir = to;
     c.buffer_want = {};
     config_save(c, g_app.paths);
@@ -429,21 +490,40 @@ static void bm_switch(const Path &to)
     log_line("buffer: moved to %s", to8);
 }
 
-// A new Buffer folder: picked or typed in Options, or the first-run setup's.
+enum BmPickKind { BM_PICK_EMPTY, BM_PICK_OWN, BM_PICK_MOVE };
+
+// What picking `to` as the buffer does: a plain switch when there's nothing to move (or the setting's drive is
+// missing and the default folder is in use); a switch with nothing moved when `to` holds footage of its own (an old
+// buffer: moving this footage in would mix the two buffers' logs, and this one stays where it is, an old buffer
+// itself); else a move.
+static BmPickKind bm_pick_kind(const Path &from, bool want, const Path &to)
+{
+    if (want || !bm_has_buffer(from)) return BM_PICK_EMPTY;
+    return bm_has_buffer(to) ? BM_PICK_OWN : BM_PICK_MOVE;
+}
+
+// A new Buffer folder: picked or typed in Options, the first-run setup's, or an old buffer made the buffer again.
 static void bm_pick(const Path &to)
 {
     Config &c = g_app.config;
     if (bm_busy() || !_wcsicmp(to.s, c.buffer_dir.s)) return;
     g_bm.note[0] = 0;
-    // Nothing to move (or the setting's drive is missing and the default folder is in use): it simply switches
-    if (c.buffer_want.s[0] || !bm_has_buffer(c.buffer_dir)) {
+    BmPickKind kind = bm_pick_kind(c.buffer_dir, c.buffer_want.s[0] != 0, to);
+    if (kind != BM_PICK_MOVE) {
         g_bm.phase = BM_IDLE;
-        sessions_buffer_moved(c.buffer_dir, to);
+        if (kind == BM_PICK_EMPTY) sessions_buffer_moved(c.buffer_dir, to);
+        bm_known_add(c.buffer_dir);
+        bm_known_add(to);
+        char a[MAX_PATH * 3], b[MAX_PATH * 3];
+        wide_to_utf8(c.buffer_dir.s, a, sizeof a);
+        wide_to_utf8(to.s, b, sizeof b);
+        if (kind == BM_PICK_OWN) log_line("buffer: records into %s again; the footage in %s stays there", b, a);
         c.buffer_dir = to;
         c.buffer_want = {};
         config_save(c, g_app.paths);
         recorder_settings_changed();
         audio_config_changed();
+        sessions_away_restart(); // the folder left is checked and shown as another folder now
         return;
     }
     g_bm.from = c.buffer_dir;

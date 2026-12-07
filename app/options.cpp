@@ -240,22 +240,30 @@ static void opt_text_at(ImDrawList *dl, ImFont *font, ImVec2 p, u32 col, const c
     ImGui::PopFont();
 }
 
-// The same, cut in the middle ("C:\Users\...\bin\ffmpeg.exe") when it is too long, for paths.
-static void opt_text_mid(ImDrawList *dl, ImFont *font, ImVec2 p, u32 col, const char *text, f32 max_x)
+// `text` cut in the middle ("C:\Users\...\bin\ffmpeg.exe") to fit `room` in `font`: `text` itself when it fits, else
+// `buf`.
+static const char *text_cut_mid(ImFont *font, const char *text, f32 room, char *buf, i32 cap)
 {
-    f32 room = max_x - p.x, size = font->FontSize;
-    if (room <= 0) return;
-    char buf[1024];
+    f32 size = font->FontSize;
     const char *draw = text;
     i32 n = (i32)strlen(text), head = n / 2, tail = n - head;
     while (font->CalcTextSizeA(size, FLT_MAX, 0, draw).x > room && head + tail > 0) {
         // Drop a whole character from the longer side, never half of a UTF-8 one
         if (head >= tail) do head--; while (head > 0 && (text[head] & 0xC0) == 0x80);
         else do tail--; while (tail > 0 && (text[n - tail] & 0xC0) == 0x80);
-        snprintf(buf, sizeof buf, "%.*s...%s", head, text, text + n - tail);
+        snprintf(buf, cap, "%.*s...%s", head, text, text + n - tail);
         draw = buf;
     }
-    dl->AddText(font, size, p, col32(col), draw);
+    return draw;
+}
+
+// The same as opt_text_at, cut in the middle when it is too long, for paths.
+static void opt_text_mid(ImDrawList *dl, ImFont *font, ImVec2 p, u32 col, const char *text, f32 max_x)
+{
+    f32 room = max_x - p.x;
+    if (room <= 0) return;
+    char buf[1024];
+    dl->AddText(font, font->FontSize, p, col32(col), text_cut_mid(font, text, room, buf, sizeof buf));
 }
 
 // The same, ending at right_x (and starting no further left than min_x).
@@ -5654,6 +5662,204 @@ static void opt_buffer_row(Config &c)
     opt_row_end();
 }
 
+// Old buffers (oldbuf.cpp): a row for each folder that holds footage but isn't the buffer, under Buffer folder. The
+// list is read when the rows come into view and stays as it is while they're shown, so nothing moves under the
+// mouse: a folder deleted or made the buffer keeps its row, greyed. Each row: the folder and what's going on with it,
+// a bar of its drive with its share, its unsaved sessions, then Save, Delete (Undo while it's a draft) and Use, in
+// fixed slots. Delete is a draft, red, until Save, and Save asks first; so does Use.
+static i32 g_ob_draft = -1;               // the row whose Delete is a draft
+static i32 g_ob_ask = -1, g_ob_use_ask = -1; // the row whose confirm opens next
+static i32 g_ob_asking = -1;              // the row the open confirm is about
+static i32 g_ob_show;                     // "show old-buffer[-delete|-use]": 1 the first row's Delete as a draft,
+                                          // 2 its delete confirm, 3 its Use confirm, once the list is read
+
+static void opt_old_buffer_row(i32 i)
+{
+    OldBuffer &o = g_ob.items[i];
+    char path[MAX_PATH * 3], size[32], sub[160];
+    wide_to_utf8(o.dir.s, path, sizeof path);
+    i64 bytes = InterlockedCompareExchange64(&o.bytes, 0, 0);
+    if (bytes >= 0) bytes_text(bytes, size, sizeof size);
+    else str_set(size, "...");
+    i32 unsaved = o.deleted ? 0 : sessions_unsaved_in(o.dir);
+    bool deleting = g_ob.del_item == i, draft = g_ob_draft == i && !o.deleted && !o.in_use;
+    bool gone = o.deleted || o.in_use, can = !gone && !deleting && !ob_blocked(i);
+    u32 sub_col = COL_DIM;
+    if (o.in_use) str_set(sub, "The buffer now");
+    else if (o.deleted) str_set(sub, "Deleted");
+    else if (deleting) {
+        char done[32];
+        bytes_text(g_ob.del_done, done, sizeof done);
+        snprintf(sub, sizeof sub, "Deleting, %s of %s", done, size);
+    } else if (draft) {
+        if (unsaved) snprintf(sub, sizeof sub, "Save deletes it and %d unsaved session%s", unsaved, unsaved == 1 ? "" : "s");
+        else str_set(sub, "Save deletes it");
+        sub_col = COL_RED;
+    } else str_set(sub, "Old buffer");
+
+    f32 cw = opt_wide_w(), fh = ImGui::GetFrameHeight(), gap = dp(8), save_w = dp(72), text_w = dp(64), chip_w = dp(48);
+    f32 bar_w = cw - text_w - chip_w - save_w - 2 * fh - 5 * gap, bh = dp(OPT_BAR_H);
+    opt_find("Old buffer folder delete");
+    opt_row_begin(0, 0, cw, dp(52));
+    f32 x = g_row.x1 - cw, y = opt_row_frame_y();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    { // the folder, cut in the middle so its end shows, and what's going on with it
+        f32 nh = g_font->FontSize, lead = dp(3), ty = floorf(g_row.y + (g_row.h - nh - lead - g_font_small->FontSize) / 2);
+        opt_text_mid(dl, g_font, ImVec2(g_row.x0, ty), gone ? COL_DIM : COL_TEXT, path, x - dp(20));
+        opt_text_at(dl, g_font_small, ImVec2(g_row.x0, ty + nh + lead), sub_col, sub, x - dp(20));
+    }
+    ImGui::PushID(i);
+
+    // The drive, with the folder's share of it
+    ImVec2 a(x, floorf(g_row.y + (g_row.h - bh) / 2)), z(x + bar_w, a.y + bh);
+    dl->AddRectFilled(a, z, col32(COL_PANEL2), dp(3));
+    if (bytes > 0 && o.drive_total > 0 && !o.deleted) {
+        f32 fx = a.x + fmaxf(dp(3), bar_w * (f32)fmin(1.0, (f64)bytes / (f64)o.drive_total));
+        u32 col = draft || deleting ? COL_RED : gone ? COL_FAINT : COL_BLUE;
+        dl->PushClipRect(a, ImVec2(fx, z.y), true);
+        dl->AddRectFilled(a, z, col32(col, 0.85f), dp(3));
+        dl->PopClipRect();
+    }
+    if (deleting && bytes > 0) { // what's deleted so far, struck out of the share
+        f32 dx = a.x + bar_w * (f32)fmin(1.0, (f64)g_ob.del_done / (f64)(o.drive_total > 0 ? o.drive_total : bytes));
+        dl->AddRectFilled(a, ImVec2(fmaxf(a.x, dx), z.y), col32(COL_PANEL2), dp(3));
+    }
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##obbar", ImVec2(bar_w, bh));
+    if (o.drive_total > 0) {
+        char tot[32], tip[96];
+        bytes_text(o.drive_total, tot, sizeof tot);
+        snprintf(tip, sizeof tip, "%s of a %s drive", size, tot);
+        kit_tip(tip);
+    }
+    f32 tx = z.x + gap;
+    opt_text_at(dl, g_font_small, ImVec2(tx, floorf(a.y + (bh - g_font_small->FontSize) / 2)),
+                o.deleted ? COL_FAINT : draft ? COL_RED : COL_DIM, o.deleted ? "-" : size, tx + text_w);
+
+    // Its unsaved sessions: a game icon and how many
+    f32 cx = tx + text_w + gap, cy = floorf(y + (fh - g_font_small->FontSize) / 2);
+    char count[16];
+    snprintf(count, sizeof count, ICON_GAME " %d", unsaved);
+    u32 ccol = unsaved == 0 ? COL_FAINT : draft ? COL_RED : COL_TEXT;
+    opt_text_at(dl, g_font_small, ImVec2(cx, cy), ccol, count, cx + chip_w);
+    ImGui::SetCursorScreenPos(ImVec2(cx, y));
+    ImGui::InvisibleButton("##obses", ImVec2(chip_w, fh));
+    kit_tip("Unsaved sessions in it");
+
+    // Save, Delete or Undo, Use
+    f32 bx = cx + chip_w + gap;
+    ImGui::SetCursorScreenPos(ImVec2(bx, y));
+    if (kit_button("Save##obsave", KIT_PRIMARY, ImVec2(save_w, 0), draft && can)) g_ob_ask = i;
+    ImGui::SetCursorScreenPos(ImVec2(bx + save_w + gap, y));
+    if (draft) {
+        kit_next_tip("Keep it");
+        if (kit_icon_button(ICON_UNDO, "##obundo", KIT_GHOST, true)) g_ob_draft = -1;
+    } else {
+        kit_next_tip("Delete this old buffer");
+        if (kit_icon_button(ICON_DELETE, "##obdel", KIT_GHOST, can)) g_ob_draft = i;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - fh, y));
+    kit_next_tip("Record into it again");
+    if (kit_icon_button(ICON_RECORD, "##obuse", KIT_GHOST, can && !draft)) g_ob_use_ask = i;
+    ImGui::PopID();
+    opt_row_end();
+}
+
+// The confirms: Delete for good, and Use
+static void opt_old_buffer_dialogs()
+{
+    if (g_ob_ask >= 0) {
+        g_ob_asking = g_ob_ask;
+        g_ob_ask = -1;
+        ImGui::OpenPopup("Delete old buffer");
+    }
+    if (g_ob_use_ask >= 0) {
+        g_ob_asking = g_ob_use_ask;
+        g_ob_use_ask = -1;
+        ImGui::OpenPopup("Use old buffer");
+    }
+    i32 i = g_ob_asking;
+    if (i < 0 || i >= g_ob.count) return;
+    const OldBuffer &o = g_ob.items[i];
+    char path[MAX_PATH * 3], size[32], name[MAX_PATH * 3 + 48], note[200];
+    wide_to_utf8(o.dir.s, path, sizeof path);
+    i64 bytes = InterlockedCompareExchange64((volatile i64 *)&o.bytes, 0, 0);
+    if (bytes >= 0) bytes_text(bytes, size, sizeof size);
+    else str_set(size, "...");
+    // The path is cut in the middle to the dialog's width (lib_confirm), so the folder's own name and size show
+    char cut[MAX_PATH * 3];
+    f32 room = kit_px(480) - ImGui::CalcTextSize("   ").x - ImGui::CalcTextSize(size).x;
+    snprintf(name, sizeof name, "%s   %s", text_cut_mid(ImGui::GetFont(), path, room, cut, sizeof cut), size);
+    if (lib_dialog_begin("Delete old buffer")) {
+        i32 unsaved = sessions_unsaved_in(o.dir);
+        if (unsaved)
+            snprintf(note, sizeof note, "Its video and sound are gone for good, and %d unsaved session%s with them. Saved "
+                     "clips stay.", unsaved, unsaved == 1 ? "" : "s");
+        else str_set(note, "Its video and sound are gone for good. Saved clips stay.");
+        i32 b = lib_confirm("Delete old buffer?", name, note, 0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
+        bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (b == 1) {
+            ob_delete(i);
+            g_ob_draft = -1;
+            close = true;
+        }
+        if (close) {
+            g_ob_asking = -1;
+            ImGui::CloseCurrentPopup();
+        }
+        lib_dialog_end();
+    }
+    if (lib_dialog_begin("Use old buffer")) {
+        i64 gone = 0;
+        i32 hit = 0;
+        ob_use_cost(i, now_us(), &gone, &hit);
+        const Config &c = g_app.config;
+        char keep[48], cur[MAX_PATH * 3], gone_text[32];
+        if (c.buffer_by_size) snprintf(keep, sizeof keep, "%g GB", c.buffer_gb > 0 ? c.buffer_gb : 100);
+        else snprintf(keep, sizeof keep, "%g h", c.buffer_hours > 0 ? c.buffer_hours : 24);
+        wide_to_utf8(c.buffer_dir.s, cur, sizeof cur);
+        bytes_text(gone, gone_text, sizeof gone_text);
+        if (gone > 0 && hit)
+            snprintf(note, sizeof note, "The buffer keeps %s: its oldest %s go, and %d unsaved session%s lose footage.", keep,
+                     gone_text, hit, hit == 1 ? "" : "s");
+        else if (gone > 0) snprintf(note, sizeof note, "The buffer keeps %s: its oldest %s go.", keep, gone_text);
+        else if (gone < 0) snprintf(note, sizeof note, "The buffer keeps %s: older footage in it goes.", keep);
+        else snprintf(note, sizeof note, "What's in %s stays there.", cur);
+        i32 b = lib_confirm("Record into it again?", name, note, 0, 0, false, ICON_RECORD "  Use it", KIT_PRIMARY);
+        bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (b == 1) {
+            ob_use(i);
+            close = true;
+        }
+        if (close) {
+            g_ob_asking = -1;
+            ImGui::CloseCurrentPopup();
+        }
+        lib_dialog_end();
+    }
+}
+
+static void opt_old_buffer_rows()
+{
+    static i32 read_frame;
+    i32 frame = ImGui::GetFrameCount();
+    if (!read_frame || frame - read_frame > 1) { // on coming into view
+        ob_scan_start();
+        g_ob_draft = -1;
+    }
+    read_frame = frame;
+    ob_tick();
+    if (g_ob_show && g_ob.listed && g_ob.count) {
+        if (g_ob_show <= 2) g_ob_draft = 0;
+        if (g_ob_show == 2) g_ob_ask = 0;
+        if (g_ob_show == 3) g_ob_use_ask = 0;
+        g_ob_show = 0;
+    }
+    if (InterlockedCompareExchange(&g_ob.listed, 0, 0))
+        for (i32 i = 0; i < g_ob.count; i++) opt_old_buffer_row(i);
+    opt_old_buffer_dialogs();
+}
+
 // The accent colour, a hue alone (accent_lock): a bar of the hues across the control column, then the colour in a box
 // as hex (what's typed is taken as its hue) and a button back to the default, which stays put and is only greyed
 // while the default is in use. The app takes the colour as it changes; it is saved when the mouse lets go.
@@ -6315,6 +6521,7 @@ static void options_general()
         }
     }
     opt_buffer_row(c);
+    opt_old_buffer_rows();
     if (opt_row_folder("Playback cache", "Where the Timeline builds what it plays; a fast drive starts sooner", "play",
                        &c.play_dir, app_folder_in))
         options_apply(0);
