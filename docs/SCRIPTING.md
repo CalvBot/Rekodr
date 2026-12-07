@@ -19,6 +19,7 @@ then runs the command.
 | `save [<length>]` | Saves the last `<length>` as a clip: `30s`, `2m`, `1h`, or plain seconds. 30 s if left out. |
 | `save <from> <to>` | Saves an exact stretch as a clip. Times are Unix seconds and may have a fraction. |
 | `session <from> <to>` | Saves an exact stretch as a session. |
+| `session-save <id>` | Saves an unsaved session, as its Save button does. Its id is in the log. |
 | `pause`, `resume`, `toggle` | Stops or starts recording. |
 | `mark [<colour>] [<note>]` | Puts a marker at this moment. Colours: red, orange, yellow, green, blue, purple. |
 | `mark ask` | Puts a marker and asks for its colour and note. |
