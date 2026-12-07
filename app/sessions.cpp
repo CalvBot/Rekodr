@@ -238,7 +238,7 @@ static void sessions_check_saves()
 }
 
 // Drops sessions whose footage has all left the buffer (open ones end first, so they never get here early). Only
-// sessions in the recorder's own buffer folder are measured; those in another folder are sessions_check_away's.
+// sessions in the recorder's own buffer folder are measured; those in another folder are sessions_away_take's.
 static void sessions_expire()
 {
     Sessions &ss = g_app.sessions;
@@ -257,45 +257,130 @@ static void sessions_expire()
     }
 }
 
-// At start. Sessions whose footage is in a folder that isn't the buffer (the buffer setting changed without it):
-// nothing trims that folder, so such a session is dropped only when none of its footage is there any more, on a
-// drive that is there. On a drive that isn't, it waits for the drive.
-static void sessions_check_away()
+// Sessions whose footage is in a folder that isn't the buffer (the buffer setting changed without it). Nothing trims
+// such a folder, so a session there is dropped only when none of its footage is left, on a drive that is there; on a
+// drive that isn't, it waits for the drive. At start a thread reads each folder's index (one can take seconds) and
+// says which sessions have no footage; the main thread drops them (sessions_away_take). The indexes are kept, for
+// Review and the Library's previews of those sessions (sessions_away_index).
+enum { SES_AWAY_DIRS = 8 };
+static struct {
+    HANDLE        thread;
+    volatile LONG done;    // the thread has finished: what follows is the main thread's to read
+    bool          taken;   // sessions_away_take has dropped what it found
+    i32           dir_count;
+    Path          dirs[SES_AWAY_DIRS];
+    BufferIdx    *idx[SES_AWAY_DIRS]; // heap; 0 when its drive isn't there
+    i32           count;
+    struct { u32 id; i64 from_us, to_us; i32 dir; bool gone; } items[COUNT(((Sessions *)0)->items)];
+} g_ses_away;
+
+static DWORD WINAPI sessions_away_main(void *)
+{
+    for (i32 d = 0; d < g_ses_away.dir_count; d++) {
+        if (!buffer_drive_present(g_ses_away.dirs[d])) continue;
+        BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+        if (!b) continue;
+        if (!buffer_read(g_ses_away.dirs[d], b)) {
+            buffer_idx_free(b);
+            free(b);
+            continue;
+        }
+        g_ses_away.idx[d] = b;
+        for (i32 i = 0; i < g_ses_away.count; i++) {
+            auto &it = g_ses_away.items[i];
+            if (it.dir != d) continue;
+            bool there = false;
+            for (i32 k = 0; k < b->seg_count && !there; k++)
+                there = b->segs[k].start_us < it.to_us && b->segs[k].end_us > it.from_us;
+            it.gone = !there;
+        }
+    }
+    InterlockedExchange(&g_ses_away.done, 1);
+    ui_wake();
+    return 0;
+}
+
+// Waits for the check thread and lets go of what it read.
+static void sessions_away_reset()
+{
+    if (g_ses_away.thread) {
+        WaitForSingleObject(g_ses_away.thread, INFINITE);
+        CloseHandle(g_ses_away.thread);
+    }
+    for (i32 d = 0; d < g_ses_away.dir_count; d++) {
+        if (!g_ses_away.idx[d]) continue;
+        buffer_idx_free(g_ses_away.idx[d]);
+        free(g_ses_away.idx[d]);
+    }
+    memset(&g_ses_away, 0, sizeof g_ses_away);
+}
+
+// At load: starts the check of the folders that aren't the buffer, if any session's footage is in one.
+static void sessions_away_start()
 {
     Sessions &ss = g_app.sessions;
-    static BufferIdx idx; // big: not on the stack
-    for (i32 i = 0; i < COUNT(ss.items); i++) {
-        if (ss.items[i].state == SES_FREE || !_wcsicmp(ss.items[i].buffer.s, g_app.config.buffer_dir.s)) continue;
-        bool first = true; // the first session in its folder: the earlier ones are in other folders
-        for (i32 j = 0; j < i && first; j++)
-            first = ss.items[j].state == SES_FREE || _wcsicmp(ss.items[j].buffer.s, ss.items[i].buffer.s);
-        if (!first) continue;
-        const Path dir = ss.items[i].buffer;
+    sessions_away_reset();
+    for (const Session &s : ss.items) {
+        if (s.state == SES_FREE || !_wcsicmp(s.buffer.s, g_app.config.buffer_dir.s)) continue;
+        i32 d = 0;
+        while (d < g_ses_away.dir_count && _wcsicmp(g_ses_away.dirs[d].s, s.buffer.s)) d++;
+        if (d == SES_AWAY_DIRS) continue; // more folders than that: those sessions just stay
+        if (d == g_ses_away.dir_count) g_ses_away.dirs[g_ses_away.dir_count++] = s.buffer;
+        auto &it = g_ses_away.items[g_ses_away.count++];
+        it.id = s.id;
+        it.from_us = s.start_us;
+        it.to_us = s.end_us;
+        it.dir = d;
+    }
+    if (!g_ses_away.dir_count) {
+        g_ses_away.done = 1;
+        return;
+    }
+    g_ses_away.thread = CreateThread(0, 0, sessions_away_main, 0, 0, 0);
+    if (!g_ses_away.thread) g_ses_away.done = 1; // nothing found gone: the sessions stay
+}
+
+// Main thread, once the check thread is done: drops the sessions it found without footage, if they're still in that
+// folder and not being saved.
+static void sessions_away_take()
+{
+    if (g_ses_away.taken || !g_ses_away.done) return;
+    g_ses_away.taken = true;
+    for (i32 d = 0; d < g_ses_away.dir_count; d++) {
         char a[MAX_PATH * 3];
-        wide_to_utf8(dir.s, a, sizeof a);
-        if (!buffer_drive_present(dir) || !buffer_read(dir, &idx)) {
+        wide_to_utf8(g_ses_away.dirs[d].s, a, sizeof a);
+        if (!g_ses_away.idx[d]) {
             log_line("sessions: %s isn't there; its sessions wait for it", a);
             continue;
         }
         i32 kept = 0;
-        for (i32 j = i; j < COUNT(ss.items); j++) {
-            Session *s = &ss.items[j];
-            if (s->state == SES_FREE || _wcsicmp(s->buffer.s, dir.s)) continue;
-            bool there = false;
-            for (i32 k = 0; k < idx.seg_count && !there; k++)
-                there = idx.segs[k].start_us < s->end_us && idx.segs[k].end_us > s->start_us;
-            if (there) {
+        for (i32 i = 0; i < g_ses_away.count; i++) {
+            const auto &it = g_ses_away.items[i];
+            if (it.dir != d) continue;
+            Session *s = session_find(it.id);
+            if (!s || _wcsicmp(s->buffer.s, g_ses_away.dirs[d].s)) continue; // gone since, or moved
+            if (!it.gone || s->state == SES_SAVING || s->state == SES_OPEN) {
                 kept++;
                 continue;
             }
             if (s->state == SES_ASKING || s->state == SES_NOT_SAVED)
                 log_line("session %u (%s): not saved, and its footage is gone from %s", s->id, s->name, a);
             *s = {};
-            ss.dirty = true;
+            g_app.sessions.dirty = true;
+            ui_wake();
         }
         if (kept) log_line("sessions: %d with their footage in %s, which isn't the buffer", kept, a);
-        buffer_idx_free(&idx);
     }
+}
+
+// The index of `dir`, a folder that isn't the buffer, as the start-up check read it. Null for the buffer, a folder no
+// session is in, one whose drive isn't there, or before the check is done.
+static const BufferIdx *sessions_away_index(const Path &dir)
+{
+    if (!g_ses_away.done) return 0;
+    for (i32 d = 0; d < g_ses_away.dir_count; d++)
+        if (!_wcsicmp(g_ses_away.dirs[d].s, dir.s)) return g_ses_away.idx[d];
+    return 0;
 }
 
 // The buffer folder setting changed from `from` to `to`. Sessions whose footage was in `from` follow it: a move took
@@ -600,7 +685,7 @@ static void sessions_load()
         fclose(f);
     }
     if (loaded) log_line("sessions: %d carried over from the last run", loaded);
-    sessions_check_away();
+    sessions_away_start();
     sessions_replay(alive_until);
     // Neither the process nor the name of a shared exe survives a restart: its open session waits for the exe to
     // be named again, and ends where it was if that is another game.
@@ -704,6 +789,7 @@ static void sessions_tick()
     // Until the watcher has spoken (2 s after start) every game looks gone, and a carried-over session would end.
     if (ss.game_known && !keep_paused()) sessions_observe(now, keep_on() ? g_app.audio.game.s : "", g_app.audio.game_pid);
     sessions_check_saves();
+    sessions_away_take();
     sessions_expire();
     sessions_prompt();
     bool open = false;
@@ -797,8 +883,9 @@ static const AppInfo *sessions_game_named(const char *name)
 // A session made by hand (timeline or library): in and out points and a game or a typed name. Its record goes to
 // Data straight away, so it exists before or without its video, and one longer than the buffer keeps its real
 // start and end. If any of it is still in the buffer it's also listed as unsaved, to save from there (or
-// with sessions_save). Returns its id, or 0 if it's only a record (none of it is in the buffer).
-static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name)
+// with sessions_save). Returns its id, or 0 if it's only a record (none of it is in the buffer). `buffer` is the
+// folder its footage is in, by default the buffer (the Timeline passes the folder it shows).
+static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name, const Path *buffer = 0)
 {
     if (to_us <= from_us) return 0;
     const AppInfo *game = sessions_game_named(name);
@@ -813,12 +900,13 @@ static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name)
     Session *s = session_new(game ? game->exe.s : "", shown, from_us, to_us);
     if (!s) return 0;
     s->state = SES_NOT_SAVED;
+    if (buffer) s->buffer = *buffer;
     session_write_record(s);
     char a[32], b[32];
     fmt_stamp(from_us, a, sizeof a);
     fmt_stamp(to_us, b, sizeof b);
     i64 oldest = g_app.recorder.oldest_us;
-    if (oldest && to_us <= oldest) {
+    if (oldest && to_us <= oldest && !_wcsicmp(s->buffer.s, g_app.config.buffer_dir.s)) {
         log_line("session %u (%s): made by hand, %s to %s; none of it is in the buffer, so it's only a record", s->id,
                  shown, a, b);
         *s = {};
