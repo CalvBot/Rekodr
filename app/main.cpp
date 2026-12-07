@@ -575,7 +575,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     if (store_folders_update(&g_app.config)) config_save(g_app.config, g_app.paths);
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
-    sessions_buffer_keep(); // a reset setting goes back to the folder with the sessions' footage
     // The top bar offers What's new for versions after seen_version. A first start, or going back to an older
     // version, has nothing new to show.
     // A package's first start turns its startup task on; an installed exe has the installer's answer.

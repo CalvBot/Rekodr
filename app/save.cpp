@@ -29,7 +29,7 @@ static const i32 CAM_SAVE_GROUPS = 32;  // stretches of webcam footage one save 
 
 // What the worker needs from Config and Paths, copied on the main thread with every job.
 struct SaveSettings {
-    Path    buffer_dir;
+    Path    buffer_dir; // the job's own (SaveRequest.buffer_dir)
     Path    save_dir;
     Path    ffmpeg;   // empty = not found
     Path    work_dir; // temp lists and graphs (under local_dir, so test copies keep to REKODR_HOME)
@@ -58,6 +58,7 @@ struct SaveRequest {
     bool     recording; // the recorder says it's capturing, so the newest segment is still being written
     u64      queued_ms; // GetTickCount64 when it was queued
     EditJob  edit;      // SAVE_KEEP, SAVE_SHARE and SAVE_LINK
+    Path     buffer_dir; // the buffer folder it reads: a session's own, else the recorder's
 };
 
 // The only data shared between the main thread and the worker, always under `lock`.
@@ -3068,6 +3069,7 @@ static DWORD WINAPI save_thread(void *)
         g_save_q.count--;
         memmove(g_save_q.items, g_save_q.items + 1, g_save_q.count * sizeof g_save_q.items[0]);
         w->cfg = g_save_q.settings;
+        w->cfg.buffer_dir = w->req.buffer_dir;
         g_save_q.cancel_id = 0;
         g_save_q.running = true;
         ReleaseSRWLockExclusive(&g_save_q.lock);
@@ -3114,9 +3116,10 @@ static bool save_job_held(u32 id)
 static void save_cancel(u32 id);
 
 // Queues a save of the wall-clock range [from_us, to_us]: a clip into Clips\<year>, or a session into
-// Sessions\<year>. An empty `name` names it after the game played most. Returns the job id, or 0 if it couldn't be
-// queued (no free slot).
-static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit)
+// Sessions\<year>. An empty `name` names it after the game played most. It reads `buffer`, a session's footage
+// folder, or by default the recorder's buffer folder. Returns the job id, or 0 if it couldn't be queued (no free slot).
+static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
+                      const Path *buffer = 0)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -3158,11 +3161,12 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     r->from_us = from_us;
     r->to_us = to_us;
     str_set(r->name, name);
-    r->recording = g_app.recorder.recording;
+    r->buffer_dir = buffer ? *buffer : c.buffer_dir;
+    // Only the recorder's own folder has a segment being written
+    r->recording = g_app.recorder.recording && !_wcsicmp(r->buffer_dir.s, c.buffer_dir.s);
     r->queued_ms = GetTickCount64();
     if (edit) r->edit = *edit;
     SaveSettings *s = &g_save_q.settings;
-    s->buffer_dir = c.buffer_dir;
     s->save_dir = c.save_dir;
     s->ffmpeg = ffmpeg;
     s->work_dir = g_app.paths.local_dir;
@@ -3194,13 +3198,13 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     return v->id;
 }
 
-static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name)
+static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0);
+    return save_queue(kind, from_us, to_us, name, 0, buffer);
 }
 
 // Queues the editor's Keep or Share of `job`. Returns the job id, or 0 if it couldn't be queued.

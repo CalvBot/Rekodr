@@ -1208,6 +1208,8 @@ struct Session {
     bool         seen;             // its row was drawn on the Sessions page, or Review was pressed on its toast
                                    // (session_seen); until then it counts as new (sessions_unseen_count)
     bool         picked;           // its game was changed by hand (Change game); detection doesn't rename it
+    Path         buffer;           // the buffer folder its footage is in: the buffer's when it was made, and where a
+                                   // buffer move took it; another folder once the buffer setting changed without it
 };
 
 // A row that slides sideways (kit_strip_* in ui.cpp): where it is and where it's gliding to (px), and where and
@@ -1220,7 +1222,6 @@ struct KitStrip {
 struct Sessions {
     Session items[256];     // slot order means nothing; SES_FREE slots are empty
     u32     next_id;
-    Path    buffer;         // the buffer folder their footage is in (sessions.txt keeps it)
     bool    loaded;         // sessions.txt and activity.tsv have been read
     bool    game_known;     // the watcher has said what's being played since start
     bool    dirty;          // sessions.txt needs writing

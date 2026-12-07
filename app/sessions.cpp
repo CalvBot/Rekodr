@@ -8,8 +8,8 @@
 //
 // On disk:
 //   <local_dir>\sessions.txt                     open sessions and ones still in the buffer, rewritten whole, so a
-//                                                restart of Rekodr carries on where it was, and the buffer folder
-//                                                their footage is in
+//                                                restart of Rekodr carries on where it was; each names the buffer
+//                                                folder its footage is in
 //   <save_dir>\Data\<name>.session.txt           the record of a saved or hand-made session (docs/SPEC.md, "Folders")
 // At start, sessions.txt is read and activity.tsv is replayed to add what the file doesn't know (it may be lost,
 // or out of date after a crash).
@@ -88,6 +88,7 @@ static Session *session_new(const char *exe, const char *name, i64 start_us, i64
     s->custom = !exe[0];
     s->start_us = start_us;
     s->end_us = end_us;
+    s->buffer = g_app.config.buffer_dir;
     g_app.sessions.dirty = true;
     return s;
 }
@@ -127,7 +128,8 @@ static void fmt_stamp(i64 us, char *out, i32 cap)
 
 static void session_write_record(Session *s)
 {
-    i64 oldest = g_app.recorder.oldest_us;
+    // Footage in another folder than the buffer isn't trimmed, so the recorder's oldest only clips the buffer's own
+    i64 oldest = _wcsicmp(s->buffer.s, g_app.config.buffer_dir.s) ? 0 : g_app.recorder.oldest_us;
     i64 foot_from = s->start_us, foot_to = s->end_us;
     if (oldest && foot_from < oldest) foot_from = oldest;
     if (foot_to <= foot_from) foot_from = foot_to = 0; // none of it is in the buffer: only declared
@@ -180,7 +182,7 @@ static void session_write_record(Session *s)
 
 static bool session_save(Session *s)
 {
-    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name); // the buffer's own start clips it
+    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer); // its folder's start clips it
     if (!job) {
         log_line("session %u (%s): couldn't queue the save", s->id, s->name);
         if (s->state == SES_ASKING) s->state = SES_NOT_SAVED;
@@ -236,15 +238,17 @@ static void sessions_check_saves()
 }
 
 // Drops sessions whose footage has all left the buffer (open ones end first, so they never get here early). Only
-// the recorder's own buffer folder is measured: a session whose footage is in another folder keeps it there.
+// sessions in the recorder's own buffer folder are measured; those in another folder are sessions_check_away's.
 static void sessions_expire()
 {
     Sessions &ss = g_app.sessions;
     i64 oldest = g_app.recorder.oldest_us;
-    if (!oldest || _wcsicmp(ss.buffer.s, g_app.config.buffer_dir.s)) return; // not known yet, or not their folder
+    if (!oldest) return; // not known yet
     for (i32 i = 0; i < COUNT(ss.items); i++) {
         Session *s = &ss.items[i];
-        if (s->state == SES_FREE || s->state == SES_OPEN || s->state == SES_SAVING || s->end_us >= oldest) continue;
+        if (s->state == SES_FREE || s->state == SES_OPEN || s->state == SES_SAVING || s->end_us >= oldest ||
+            _wcsicmp(s->buffer.s, g_app.config.buffer_dir.s))
+            continue;
         if (s->state == SES_ASKING || s->state == SES_NOT_SAVED)
             log_line("session %u (%s): not saved, and now gone from the buffer", s->id, s->name);
         *s = {};
@@ -253,63 +257,56 @@ static void sessions_expire()
     }
 }
 
-// The buffer folder sessions.txt names, or false.
-static bool sessions_file_buffer(Path *dir)
-{
-    *dir = {};
-    FILE *f = _wfopen(path_join(g_app.paths.local_dir, L"sessions.txt").s, L"rb");
-    if (!f) return false;
-    char line[MAX_PATH * 3 + 32];
-    while (fgets(line, sizeof line, f)) {
-        if (strncmp(line, "buffer_dir\t", 11)) continue;
-        utf8_to_wide(trim(line + 11), dir->s, MAX_PATH);
-        break;
-    }
-    fclose(f);
-    return dir->s[0] != 0;
-}
-
-static bool bm_has_buffer(const Path &dir); // bufmove.cpp
-
-// At start, before the recorder. When the buffer folder setting no longer names the folder that holds the sessions'
-// footage (the settings were reset, or set by hand) and the setting's folder holds no footage, the setting goes back
-// to that folder, so the footage is neither dropped from the sessions nor left behind: setup or Options can then move
-// it, and the move takes it along (bm_pick).
-static void sessions_buffer_keep()
+// At start. Sessions whose footage is in a folder that isn't the buffer (the buffer setting changed without it):
+// nothing trims that folder, so such a session is dropped only when none of its footage is there any more, on a
+// drive that is there. On a drive that isn't, it waits for the drive.
+static void sessions_check_away()
 {
     Sessions &ss = g_app.sessions;
-    Config &c = g_app.config;
-    Path dir;
-    ss.buffer = c.buffer_dir;
-    if (!sessions_file_buffer(&dir) || !_wcsicmp(dir.s, c.buffer_dir.s)) return;
-    char a[MAX_PATH * 3], b[MAX_PATH * 3];
-    wide_to_utf8(dir.s, a, sizeof a);
-    wide_to_utf8(c.buffer_dir.s, b, sizeof b);
-    if (!bm_has_buffer(dir)) {
-        // On a drive that isn't there now, the footage waits for it; on one that is, it was deleted
-        if (!buffer_drive_present(dir)) ss.buffer = dir;
-        return;
+    static BufferIdx idx; // big: not on the stack
+    for (i32 i = 0; i < COUNT(ss.items); i++) {
+        if (ss.items[i].state == SES_FREE || !_wcsicmp(ss.items[i].buffer.s, g_app.config.buffer_dir.s)) continue;
+        bool first = true; // the first session in its folder: the earlier ones are in other folders
+        for (i32 j = 0; j < i && first; j++)
+            first = ss.items[j].state == SES_FREE || _wcsicmp(ss.items[j].buffer.s, ss.items[i].buffer.s);
+        if (!first) continue;
+        const Path dir = ss.items[i].buffer;
+        char a[MAX_PATH * 3];
+        wide_to_utf8(dir.s, a, sizeof a);
+        if (!buffer_drive_present(dir) || !buffer_read(dir, &idx)) {
+            log_line("sessions: %s isn't there; its sessions wait for it", a);
+            continue;
+        }
+        i32 kept = 0;
+        for (i32 j = i; j < COUNT(ss.items); j++) {
+            Session *s = &ss.items[j];
+            if (s->state == SES_FREE || _wcsicmp(s->buffer.s, dir.s)) continue;
+            bool there = false;
+            for (i32 k = 0; k < idx.seg_count && !there; k++)
+                there = idx.segs[k].start_us < s->end_us && idx.segs[k].end_us > s->start_us;
+            if (there) {
+                kept++;
+                continue;
+            }
+            if (s->state == SES_ASKING || s->state == SES_NOT_SAVED)
+                log_line("session %u (%s): not saved, and its footage is gone from %s", s->id, s->name, a);
+            *s = {};
+            ss.dirty = true;
+        }
+        if (kept) log_line("sessions: %d with their footage in %s, which isn't the buffer", kept, a);
+        buffer_idx_free(&idx);
     }
-    ss.buffer = dir;
-    if (bm_has_buffer(c.buffer_dir)) {
-        log_line("buffer: the sessions' footage is in %s, and %s has footage too: the setting stays; the sessions keep "
-                 "theirs", a, b);
-        return;
-    }
-    c.buffer_dir = dir;
-    c.buffer_want = {};
-    config_save(c, g_app.paths);
-    log_line("buffer: %s holds the sessions' footage; the buffer folder goes back to it from %s", a, b);
 }
 
 // The buffer folder setting changed from `from` to `to`. Sessions whose footage was in `from` follow it: a move took
-// the footage along, or there was none to take.
+// the footage along, or there was none to take. Sessions in another folder stay there.
 static void sessions_buffer_moved(const Path &from, const Path &to)
 {
-    Sessions &ss = g_app.sessions;
-    if (_wcsicmp(ss.buffer.s, from.s)) return; // their footage is in another folder, and stays there
-    ss.buffer = to;
-    ss.dirty = true;
+    for (Session &s : g_app.sessions.items) {
+        if (s.state == SES_FREE || _wcsicmp(s.buffer.s, from.s)) continue;
+        s.buffer = to;
+        g_app.sessions.dirty = true;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -415,25 +412,24 @@ static DWORD WINAPI sessions_writer_main(void *)
 static void sessions_write()
 {
     Sessions &ss = g_app.sessions;
-    i32 cap = 512 + MAX_PATH * 3 + COUNT(ss.items) * (64 + (i32)sizeof(Session)), len = 0;
+    i32 cap = 512 + COUNT(ss.items) * MAX_PATH * 3 + COUNT(ss.items) * (64 + (i32)sizeof(Session)), len = 0;
     char *text = (char *)malloc(cap);
     if (!text) return;
     i64 now = now_us();
     len += snprintf(text + len, cap - len, "# Rekodr's open sessions and the ones still in the buffer. Rewritten by Rekodr.\n");
     len += snprintf(text + len, cap - len, "written_us\t%lld\nnext_id\t%u\n", (long long)now, ss.next_id);
-    char buffer[MAX_PATH * 3];
-    wide_to_utf8(ss.buffer.s, buffer, sizeof buffer);
-    len += snprintf(text + len, cap - len, "buffer_dir\t%s\n", buffer);
-    len += snprintf(text + len, cap - len,
-                    "# session  id  state  custom  start_us  end_us  exe  name  video  record  display_name  seen  picked\n");
+    len += snprintf(text + len, cap - len, "# session  id  state  custom  start_us  end_us  exe  name  video  record  "
+                                           "display_name  seen  picked  buffer\n");
     for (i32 i = 0; i < COUNT(ss.items); i++) {
         const Session &s = ss.items[i];
         if (s.state == SES_FREE) continue;
         // A save in progress dies with rekodr: it comes back as not saved.
         SessionState st = s.state == SES_SAVING ? SES_NOT_SAVED : s.state;
-        len += snprintf(text + len, cap - len, "session\t%u\t%s\t%d\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%d\t%d\n", s.id,
-                        STATE_NAMES[st], s.custom ? 1 : 0, (long long)s.start_us, (long long)s.end_us, s.exe, s.name,
-                        s.video, s.record, s.display_name, s.seen ? 1 : 0, s.picked ? 1 : 0);
+        char buffer[MAX_PATH * 3];
+        wide_to_utf8(s.buffer.s, buffer, sizeof buffer);
+        len += snprintf(text + len, cap - len, "session\t%u\t%s\t%d\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
+                        s.id, STATE_NAMES[st], s.custom ? 1 : 0, (long long)s.start_us, (long long)s.end_us, s.exe,
+                        s.name, s.video, s.record, s.display_name, s.seen ? 1 : 0, s.picked ? 1 : 0, buffer);
     }
     CHECK(len < cap, "sessions.txt fits its buffer; %d of %d", len, cap);
 
@@ -567,19 +563,17 @@ static void sessions_load()
     i32 loaded = 0;
     FILE *f = _wfopen(path_join(g_app.paths.local_dir, L"sessions.txt").s, L"rb");
     if (f) {
-        char line[1280];
+        char line[2048];
         while (fgets(line, sizeof line, f)) {
             size_t len = strlen(line);
             while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
-            char *fl[13];
+            char *fl[14];
             i32 n = split_tabs(line, fl, COUNT(fl));
             if (n == 2 && !strcmp(fl[0], "written_us")) {
                 alive_until = strtoll(fl[1], 0, 10);
             } else if (n == 2 && !strcmp(fl[0], "next_id")) {
                 ss.next_id = (u32)strtoul(fl[1], 0, 10);
-            } else if (n == 2 && !strcmp(fl[0], "buffer_dir")) {
-                if (!ss.buffer.s[0]) utf8_to_wide(fl[1], ss.buffer.s, MAX_PATH); // sessions_buffer_keep's, or a move's since
-            } else if (n >= 11 && !strcmp(fl[0], "session")) { // a line without `seen` is a session not seen
+            } else if (n == 14 && !strcmp(fl[0], "session")) {
                 SessionState st = SES_FREE;
                 for (i32 i = 1; i < COUNT(STATE_NAMES); i++)
                     if (!strcmp(fl[2], STATE_NAMES[i])) st = (SessionState)i;
@@ -596,16 +590,17 @@ static void sessions_load()
                 str_set(s->video, fl[8]);
                 str_set(s->record, fl[9]);
                 str_set(s->display_name, fl[10]);
-                s->seen = n >= 12 && atoi(fl[11]) != 0;
-                s->picked = n == 13 && atoi(fl[12]) != 0;
+                s->seen = atoi(fl[11]) != 0;
+                s->picked = atoi(fl[12]) != 0;
+                utf8_to_wide(fl[13], s->buffer.s, MAX_PATH);
                 if (s->id > ss.next_id) ss.next_id = s->id;
                 loaded++;
             }
         }
         fclose(f);
     }
-    if (!ss.buffer.s[0]) ss.buffer = g_app.config.buffer_dir;
     if (loaded) log_line("sessions: %d carried over from the last run", loaded);
+    sessions_check_away();
     sessions_replay(alive_until);
     // Neither the process nor the name of a shared exe survives a restart: its open session waits for the exe to
     // be named again, and ends where it was if that is another game.
