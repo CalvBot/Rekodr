@@ -9392,7 +9392,7 @@ static void test_layers()
 
     // Read again from its files, as after a restart: the same samples, each layer under its own name
     fresh_store();
-    layers_load_locked(&g_layers); // the header as read back, before a register could set it again
+    layers_load(&g_layers); // the header as read back, before a register could set it again
     const Layer *heart = test_layer_named(g_layers.set, "test heart");
     T(g_layers.set.count == 3 && heart && heart->lo == 50 && heart->hi == 190 && !strcmp(heart->label, "Heart rate") &&
       !strcmp(heart->unit, "bpm"));
@@ -9664,6 +9664,37 @@ static void test_layers()
     keys = layer_register("test keys", LAYER_INPUT, 0, 0, 0, 0);
     T(g_layers.set.layers[hr].count == 1 && g_layers.set.layers[hr].s[0].value == 85);
     T(g_layers.set.layers[words].count == 0 && g_layers.set.layers[keys].count == 0);
+
+    // A write stuck on the disk holds no one up: with io held (a slow disk), a push from another thread waits in
+    // layers_flush, not on the lock, and the heads still come at once; the sample is on disk once io is let go
+    struct Pusher {
+        static DWORD WINAPI run(void *arg) // T0 + 800 s
+        {
+            return layer_value(*(i32 *)arg, 1000800000000ll, 77) ? 0 : 1;
+        }
+    };
+    AcquireSRWLockExclusive(&g_layers.io);
+    HANDLE th = thread_start(Pusher::run, &hr);
+    u64 t0 = GetTickCount64();
+    while (true) {
+        AcquireSRWLockShared(&g_layers.lock);
+        bool queued = g_layers.first != 0;
+        ReleaseSRWLockShared(&g_layers.lock);
+        if (queued || GetTickCount64() - t0 > 5000) break;
+        Sleep(1);
+    }
+    Layer heads[LAYER_MAX];
+    u64 t1 = GetTickCount64();
+    T(layers_heads(heads, LAYER_MAX) == g_layers.set.count && GetTickCount64() - t1 < 100);
+    T(g_layers.first != 0 && WaitForSingleObject(th, 0) == WAIT_TIMEOUT);
+    ReleaseSRWLockExclusive(&g_layers.io);
+    DWORD code = 1;
+    T(WaitForSingleObject(th, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(th, &code) && code == 0);
+    CloseHandle(th);
+    T(g_layers.first == 0);
+    fresh_store();
+    hr = layer_register("test heart", LAYER_VALUE, "Heart rate", "bpm", 50, 190);
+    T(g_layers.set.layers[hr].count == 2 && g_layers.set.layers[hr].s[1].value == 77);
 
     fresh_store();
     g_layers.dir = {};

@@ -16,11 +16,26 @@
 // <save_dir>\Data\<video's name>.layers.txt beside its edit. An edit can switch layers on; a render then draws each
 // one that is on into the picture (layers_ass, ffmpeg's subtitles filter).
 
+// A file write: made in memory while the store's lock is held, written to disk after it is let go (layers_flush).
+enum { LW_REPLACE, LW_APPEND, LW_PLAIN }; // whole through a temp file, added to the end, whole in place
+struct LayerWrite {
+    LayerWrite *next;
+    Path        dir, file;
+    u8          how;
+    char        name[LAYER_NAME_MAX];
+    char       *text;
+    size_t      len, cap;
+};
+
+// No thread holds `lock` while it reads or writes a file, so the Timeline drawing the heads never waits on the
+// disk. The writes are queued under `lock` and written in that order with `io` held.
 struct LayerStore {
-    SRWLOCK  lock;
-    bool     loaded;
-    Path     dir; // <local>\layers unless set before first use
-    LayerSet set;
+    SRWLOCK     lock;
+    SRWLOCK     io;   // held while the queue is written and while the files are first read
+    bool        loaded;
+    Path        dir;  // <local>\layers unless set before first use
+    LayerSet    set;
+    LayerWrite *first, *last; // the writes not yet on disk, oldest first; under lock
 };
 static LayerStore g_layers;
 
@@ -124,10 +139,10 @@ static LayerSample layer_sample_clean(u8 kind, const LayerSample &in)
 // ---------------------------------------------------------------------------------------------------------------
 // The store's files
 
-static Path layer_file(const LayerStore *ls, const char *name)
+static Path layer_file(const Path &dir, const char *name)
 {
     Path p = {};
-    swprintf(p.s, MAX_PATH, L"%s\\%016llx.tsv", ls->dir.s, (unsigned long long)fnv64(name, strlen(name)));
+    swprintf(p.s, MAX_PATH, L"%s\\%016llx.tsv", dir.s, (unsigned long long)fnv64(name, strlen(name)));
     return p;
 }
 
@@ -137,36 +152,91 @@ static i32 layer_sample_line(const LayerSample &s, char *out, i32 cap)
                     s.text ? s.text : "");
 }
 
-// Writes a layer's file whole, through a temp file. Called with the lock held.
-static void layer_write_locked(LayerStore *ls, const Layer &l)
+static void layer_write_add(LayerWrite *w, const char *s, i32 n)
 {
-    SHCreateDirectoryExW(0, ls->dir.s, 0);
-    Path file = layer_file(ls, l.name), tmp = file;
-    wcscat_s(tmp.s, L".tmp");
-    FILE *f = _wfopen(tmp.s, L"wb");
-    if (!f) { log_line("layers: couldn't write %s (%d)", l.name, (int)GetLastError()); return; }
-    fprintf(f, "%s\t%s\t%s\t%s\t%.9g\t%.9g\n", LAYER_KIND_NAMES[l.kind], l.name, l.label, l.unit, l.lo, l.hi);
-    static char line[LAYER_TEXT_MAX + 128];
-    for (i32 i = 0; i < l.count; i++) {
-        i32 n = layer_sample_line(l.s[i], line, sizeof line);
-        if (n > 0 && n < (i32)sizeof line) fwrite(line, 1, (size_t)n, f);
+    if (n <= 0) return;
+    if (w->len + n > w->cap) {
+        w->cap = (w->len + n) * 2 + 4096;
+        w->text = (char *)realloc(w->text, w->cap);
     }
-    fclose(f);
-    if (!MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING))
-        log_line("layers: couldn't replace %s (%d)", l.name, (int)GetLastError());
+    memcpy(w->text + w->len, s, (size_t)n);
+    w->len += n;
 }
 
-// Adds samples to the end of a layer's file. Called with the lock held.
-static void layer_append_locked(LayerStore *ls, const Layer &l, const LayerSample *s, i32 n)
+// A new write at the end of the queue. Called with the lock held.
+static LayerWrite *layer_queue_locked(LayerStore *ls, const Path &file, u8 how, const char *name)
 {
-    FILE *f = _wfopen(layer_file(ls, l.name).s, L"ab");
-    if (!f) { log_line("layers: couldn't add to %s (%d)", l.name, (int)GetLastError()); return; }
-    static char line[LAYER_TEXT_MAX + 128];
+    LayerWrite *w = (LayerWrite *)calloc(1, sizeof *w);
+    w->dir = ls->dir, w->file = file, w->how = how;
+    str_set(w->name, name);
+    if (ls->last) ls->last->next = w;
+    else ls->first = w;
+    ls->last = w;
+    return w;
+}
+
+static void layer_write_samples(LayerWrite *w, const LayerSample *s, i32 n)
+{
+    char line[LAYER_TEXT_MAX + 128];
     for (i32 i = 0; i < n; i++) {
         i32 len = layer_sample_line(s[i], line, sizeof line);
-        if (len > 0 && len < (i32)sizeof line) fwrite(line, 1, (size_t)len, f);
+        if (len > 0 && len < (i32)sizeof line) layer_write_add(w, line, len);
     }
+}
+
+// Queues a layer's file whole. Called with the lock held.
+static void layer_write_locked(LayerStore *ls, const Layer &l)
+{
+    LayerWrite *w = layer_queue_locked(ls, layer_file(ls->dir, l.name), LW_REPLACE, l.name);
+    char head[4 * LAYER_NAME_MAX + 128];
+    i32 n = snprintf(head, sizeof head, "%s\t%s\t%s\t%s\t%.9g\t%.9g\n", LAYER_KIND_NAMES[l.kind], l.name, l.label,
+                     l.unit, l.lo, l.hi);
+    if (n < (i32)sizeof head) layer_write_add(w, head, n);
+    layer_write_samples(w, l.s, l.count);
+}
+
+// Queues samples to add to the end of a layer's file. Called with the lock held.
+static void layer_append_locked(LayerStore *ls, const Layer &l, const LayerSample *s, i32 n)
+{
+    layer_write_samples(layer_queue_locked(ls, layer_file(ls->dir, l.name), LW_APPEND, l.name), s, n);
+}
+
+static void layer_write_file(const LayerWrite &w)
+{
+    if (w.how == LW_APPEND) {
+        FILE *f = _wfopen(w.file.s, L"ab");
+        if (!f) { log_line("layers: couldn't add to %s (%d)", w.name, (int)GetLastError()); return; }
+        fwrite(w.text, 1, w.len, f);
+        fclose(f);
+        return;
+    }
+    SHCreateDirectoryExW(0, w.dir.s, 0);
+    Path tmp = w.file;
+    if (w.how == LW_REPLACE) wcscat_s(tmp.s, L".tmp");
+    FILE *f = _wfopen(tmp.s, L"wb");
+    if (!f) { log_line("layers: couldn't write %s (%d)", w.name, (int)GetLastError()); return; }
+    fwrite(w.text, 1, w.len, f);
     fclose(f);
+    if (w.how == LW_REPLACE && !MoveFileExW(tmp.s, w.file.s, MOVEFILE_REPLACE_EXISTING))
+        log_line("layers: couldn't replace %s (%d)", w.name, (int)GetLastError());
+}
+
+// Writes the queue to disk, oldest first, with the lock let go. Call it after letting go of the lock: when it
+// returns, what this thread queued is on disk, written by it or by the thread that was writing when it came.
+static void layers_flush(LayerStore *ls)
+{
+    AcquireSRWLockExclusive(&ls->io);
+    for (;;) {
+        AcquireSRWLockExclusive(&ls->lock);
+        LayerWrite *w = ls->first;
+        if (w && !(ls->first = w->next)) ls->last = 0;
+        ReleaseSRWLockExclusive(&ls->lock);
+        if (!w) break;
+        layer_write_file(*w);
+        free(w->text);
+        free(w);
+    }
+    ReleaseSRWLockExclusive(&ls->io);
 }
 
 // Splits a line at its tabs into at most `max` fields, the last taking the rest. Returns how many.
@@ -179,18 +249,18 @@ static i32 layer_fields(char *s, char **f, i32 max)
     return n;
 }
 
-static void layer_load_file(LayerStore *ls, const Path &file)
+static void layer_load_file(const Path &dir, LayerSet *set, const Path &file)
 {
     FILE *f = _wfopen(file.s, L"rb");
     if (!f) return;
     static char line[LAYER_TEXT_MAX + 256];
     Layer *l = 0;
-    if (fgets(line, sizeof line, f) && ls->set.count < LAYER_MAX) {
+    if (fgets(line, sizeof line, f) && set->count < LAYER_MAX) {
         line[strcspn(line, "\r\n")] = 0;
         char *fld[6];
         i32 kind = layer_fields(line, fld, 6) == 6 ? layer_kind_named(fld[0]) : -1;
-        if (kind >= 0 && layer_name_ok(fld[1]) && !wcscmp(layer_file(ls, fld[1]).s, file.s)) {
-            l = &ls->set.layers[ls->set.count++];
+        if (kind >= 0 && layer_name_ok(fld[1]) && !wcscmp(layer_file(dir, fld[1]).s, file.s)) {
+            l = &set->layers[set->count++];
             *l = {};
             str_set(l->name, fld[1]);
             layer_word_set(l->label, sizeof l->label, fld[2]);
@@ -213,7 +283,7 @@ static void layer_load_file(LayerStore *ls, const Path &file)
 }
 
 // Ends each layer's held Text or Spans line at `at` (its own start if that is later) and rewrites the layers that
-// changed. Only a layer's last line can be held. Called with the lock held.
+// changed. Only a layer's last line can be held. Called with the lock held; layers_flush writes them.
 static bool layers_close_held_locked(LayerStore *ls, i64 at)
 {
     bool any = false;
@@ -229,9 +299,9 @@ static bool layers_close_held_locked(LayerStore *ls, i64 at)
 }
 
 // The last time the sources were seen watching (layers_seen), from <dir>\seen.txt; 0 when there's none.
-static i64 layers_seen_read(const LayerStore *ls)
+static i64 layers_seen_read(const Path &dir)
 {
-    FILE *f = _wfopen(path_join(ls->dir, L"seen.txt").s, L"rb");
+    FILE *f = _wfopen(path_join(dir, L"seen.txt").s, L"rb");
     if (!f) return 0;
     long long t = 0;
     if (fscanf(f, "%lld", &t) != 1) t = 0;
@@ -240,20 +310,46 @@ static i64 layers_seen_read(const LayerStore *ls)
 }
 
 // A line still held when the files were last written was held by a Rekodr that has stopped: it ends where that
-// Rekodr was last seen watching, never at this run's first line.
-static void layers_load_locked(LayerStore *ls)
+// Rekodr was last seen watching, never at this run's first line. The files are read once, with io held (no write
+// lands meanwhile) and the lock let go. Call it before taking the lock.
+static void layers_load(LayerStore *ls)
 {
-    if (ls->loaded) return;
-    ls->loaded = true;
+    AcquireSRWLockShared(&ls->lock);
+    bool loaded = ls->loaded;
+    ReleaseSRWLockShared(&ls->lock);
+    if (loaded) return;
+    AcquireSRWLockExclusive(&ls->io);
+    AcquireSRWLockExclusive(&ls->lock);
     if (!ls->dir.s[0]) ls->dir = path_join(g_app.paths.local_dir, L"layers");
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(path_join(ls->dir, L"*.tsv").s, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) layer_load_file(ls, path_join(ls->dir, fd.cFileName));
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    layers_close_held_locked(ls, layers_seen_read(ls));
+    Path dir = ls->dir;
+    loaded = ls->loaded;
+    ReleaseSRWLockExclusive(&ls->lock);
+    LayerSet *set = (LayerSet *)calloc(1, sizeof *set);
+    i64 seen = 0;
+    if (!loaded) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(path_join(dir, L"*.tsv").s, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                    layer_load_file(dir, set, path_join(dir, fd.cFileName));
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+            seen = layers_seen_read(dir);
+        }
+    }
+    AcquireSRWLockExclusive(&ls->lock);
+    if (!ls->loaded) {
+        ls->loaded = true;
+        ls->set = *set;
+        *set = {};
+        layers_close_held_locked(ls, seen);
+    }
+    ReleaseSRWLockExclusive(&ls->lock);
+    layer_set_free(set);
+    free(set);
+    ReleaseSRWLockExclusive(&ls->io);
+    layers_flush(ls);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -272,8 +368,8 @@ static i32 layer_register(const char *name, LayerKind kind, const char *label, c
     if (kind == LAYER_VALUE && hi > lo) head.lo = lo, head.hi = hi;
     head.kind = (u8)kind;
     LayerStore *ls = &g_layers;
+    layers_load(ls);
     AcquireSRWLockExclusive(&ls->lock);
-    layers_load_locked(ls);
     i32 id = -1;
     for (i32 i = 0; i < ls->set.count && id < 0; i++)
         if (!strcmp(ls->set.layers[i].name, name)) id = ls->set.layers[i].kind == kind ? i : -2;
@@ -291,6 +387,7 @@ static i32 layer_register(const char *name, LayerKind kind, const char *label, c
         layer_write_locked(ls, head);
     }
     ReleaseSRWLockExclusive(&ls->lock);
+    layers_flush(ls);
     return id < 0 ? -1 : id;
 }
 
@@ -300,8 +397,8 @@ static bool layer_push(i32 id, const LayerSample &in)
 {
     if (!keep_on() || !keep_at(in.t_us)) return false;
     LayerStore *ls = &g_layers;
+    layers_load(ls);
     AcquireSRWLockExclusive(&ls->lock);
-    layers_load_locked(ls);
     bool ok = id >= 0 && id < ls->set.count && in.t_us > 0;
     if (ok) {
         Layer &l = ls->set.layers[id];
@@ -310,6 +407,7 @@ static bool layer_push(i32 id, const LayerSample &in)
         layer_append_locked(ls, l, &s, 1);
     }
     ReleaseSRWLockExclusive(&ls->lock);
+    layers_flush(ls);
     return ok;
 }
 
@@ -346,15 +444,14 @@ static bool layer_input(i32 id, i64 t_us, u32 code, bool down)
 static void layers_seen(i64 at)
 {
     LayerStore *ls = &g_layers;
+    layers_load(ls);
     AcquireSRWLockExclusive(&ls->lock);
-    layers_load_locked(ls);
-    SHCreateDirectoryExW(0, ls->dir.s, 0);
-    FILE *f = _wfopen(path_join(ls->dir, L"seen.txt").s, L"wb");
-    if (f) {
-        fprintf(f, "%lld\n", (long long)at);
-        fclose(f);
-    }
+    LayerWrite *w = layer_queue_locked(ls, path_join(ls->dir, L"seen.txt"), LW_PLAIN, "seen");
+    char line[32];
+    i32 n = snprintf(line, sizeof line, "%lld\n", (long long)at);
+    if (n < (i32)sizeof line) layer_write_add(w, line, n);
     ReleaseSRWLockExclusive(&ls->lock);
+    layers_flush(ls);
 }
 
 // Ends every held line at `at`: Windows is going to sleep or ending the session, Rekodr is quitting, or the watcher
@@ -364,10 +461,11 @@ static volatile LONG g_layers_closed;
 static void layers_close_held(i64 at)
 {
     LayerStore *ls = &g_layers;
+    layers_load(ls);
     AcquireSRWLockExclusive(&ls->lock);
-    layers_load_locked(ls);
     if (layers_close_held_locked(ls, at)) InterlockedIncrement(&g_layers_closed);
     ReleaseSRWLockExclusive(&ls->lock);
+    layers_flush(ls);
 }
 
 // How many times held lines have been ended; a source holds its line afresh when this changes.
@@ -378,8 +476,8 @@ static LONG layers_closed() { return InterlockedCompareExchange(&g_layers_closed
 static bool layer_replace(i32 id, i64 from, i64 to, const LayerSample *s, i32 n)
 {
     LayerStore *ls = &g_layers;
+    layers_load(ls);
     AcquireSRWLockExclusive(&ls->lock);
-    layers_load_locked(ls);
     bool ok = id >= 0 && id < ls->set.count && to >= from;
     if (ok) {
         Layer &l = ls->set.layers[id];
@@ -394,6 +492,7 @@ static bool layer_replace(i32 id, i64 from, i64 to, const LayerSample *s, i32 n)
         layer_write_locked(ls, l);
     }
     ReleaseSRWLockExclusive(&ls->lock);
+    layers_flush(ls);
     return ok;
 }
 
@@ -405,8 +504,8 @@ static const i64 LAYER_PRUNE_SLACK_US = 10 * 60 * 1000000ll;
 static void layers_prune(i64 before_us)
 {
     LayerStore *ls = &g_layers;
+    layers_load(ls);
     AcquireSRWLockExclusive(&ls->lock);
-    layers_load_locked(ls);
     for (i32 k = 0; k < ls->set.count; k++) {
         Layer &l = ls->set.layers[k];
         i32 drop = 0; // a Text line goes once it has ended, and not before one ahead of it has
@@ -420,6 +519,7 @@ static void layers_prune(i64 before_us)
         layer_write_locked(ls, l);
     }
     ReleaseSRWLockExclusive(&ls->lock);
+    layers_flush(ls);
 }
 
 // The samples that bear on [from, to), on the wall clock, as a set of its own (layer_set_free): a Value's last one
@@ -430,8 +530,8 @@ static void layers_slice(i64 from, i64 to, LayerSet *out)
 {
     *out = {};
     LayerStore *ls = &g_layers;
-    AcquireSRWLockExclusive(&ls->lock);
-    layers_load_locked(ls);
+    layers_load(ls);
+    AcquireSRWLockShared(&ls->lock);
     for (i32 k = 0; k < ls->set.count; k++) {
         const Layer &l = ls->set.layers[k];
         Layer &o = out->layers[out->count];
@@ -468,7 +568,7 @@ static void layers_slice(i64 from, i64 to, LayerSet *out)
         if (o.count) out->count++;
         else layer_free_samples(&o);
     }
-    ReleaseSRWLockExclusive(&ls->lock);
+    ReleaseSRWLockShared(&ls->lock);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -727,15 +827,15 @@ static i32 layers_marks_read(const Path &file, Marker *out, i32 cap)
 static i32 layers_heads(Layer *out, i32 cap)
 {
     LayerStore *ls = &g_layers;
-    AcquireSRWLockExclusive(&ls->lock);
-    layers_load_locked(ls);
+    layers_load(ls);
+    AcquireSRWLockShared(&ls->lock);
     i32 n = 0;
     for (i32 k = 0; k < ls->set.count && n < cap; k++) {
         out[n] = ls->set.layers[k];
         out[n].count = out[n].cap = 0;
         out[n++].s = 0;
     }
-    ReleaseSRWLockExclusive(&ls->lock);
+    ReleaseSRWLockShared(&ls->lock);
     return n;
 }
 
