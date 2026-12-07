@@ -787,6 +787,9 @@ struct Capture {
     volatile i64  segment_tick; // GetTickCount64 when a segment began (a keyframe was written)
     volatile i64  frame_tick;   // GetTickCount64 when the last frame was encoded
     volatile i64  frames, dups; // frames encoded, and how many of them repeated the one before
+    // Frames the capture gave, counted as each comes: before the repeats that fill the gap before it are encoded,
+    // which after a still stretch takes seconds
+    volatile i64  pulled;
     volatile i64  drops;        // frames the capture gave that the frame rate had no room for
     volatile i64  out_us;       // how much video has been written
     volatile i64  anchor_us;    // the shared clock's time of frame 0, once the first frame came
@@ -1101,6 +1104,7 @@ static bool cap_run(Capture *c, CapRun *r)
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
     i64 first = r->frame->pts, base = 0, last_slot = -1;
     for (;;) {
+        InterlockedIncrement64(&c->pulled);
         livepic_put(r->frame); // the Timeline's live picture, while it asks
         i64 slot = base + av_rescale_q_rnd(r->frame->pts - first, tb, rate, AV_ROUND_NEAR_INF);
         if (slot <= last_slot) {
@@ -1440,9 +1444,12 @@ static void rec_log_recent(const Capture &r, u64 *logged)
 // from the one before is a change: a monitor as a 64 x 36 copy of what DWM shows, through GDI (about 17 ms for a
 // 1080p screen); a window by PrintWindow, which draws it even behind other windows. Neither has the mouse pointer.
 // A second with new frames drops the last hash, so the first look after it starts the comparison afresh and the
-// picture's change since the last look is never taken for one the capture missed. A picture in motion with a
-// working capture is never looked at.
+// picture's change since the last look is never taken for one the capture missed. New frames are the ones the
+// capture gave (Capture.pulled), not the ones encoded: a frame after a still stretch is encoded after the repeats
+// filling the gap before it, and the picture already shows it all that time. A picture in motion with a working
+// capture is never looked at.
 struct ScreenWatch {
+    i64 pulled;       // Capture.pulled at the last look
     u64 hash;
     u64 sample_tick;  // the last look, taken or not
     u64 change_tick;  // the last change seen
@@ -1463,6 +1470,16 @@ static void screen_watch_push(ScreenWatch *w, u64 hash, u64 tick)
 static void screen_watch_frames(ScreenWatch *w)
 {
     w->have = false;
+}
+
+// Once a second: true when the capture gave a frame since the last call (`pulled` is Capture.pulled), and then the
+// next look starts afresh.
+static bool screen_watch_new_frames(ScreenWatch *w, i64 pulled)
+{
+    bool fresh = pulled != w->pulled;
+    w->pulled = pulled;
+    if (fresh) screen_watch_frames(w);
+    return fresh;
 }
 
 // A window that is closed, hidden or minimised, or a desktop that can't be read (locked), gives no sample.
@@ -1762,7 +1779,7 @@ static DWORD WINAPI recorder_thread(void *)
         ReleaseSRWLockExclusive(&g_rec.lock);
         HMONITOR nudge = wgc && !s.hwnd ? (HMONITOR)(uintptr_t)s.hmonitor : 0;
         ScreenWatch watch = {};
-        i64 window_changes = 0, watch_frames = 0, watch_dups = 0;
+        i64 window_changes = 0;
 
         u64 started = GetTickCount64();
         bool announced = false;
@@ -1901,13 +1918,9 @@ static DWORD WINAPI recorder_thread(void *)
             if (renew_done > since) since = renew_done;
             if (wgc && GetTickCount64() - watch.sample_tick >= 1000) {
                 watch.sample_tick = GetTickCount64();
-                i64 f = cap->frames, d = cap->dups;
-                bool none_new = f - watch_frames <= d - watch_dups;
-                watch_frames = f;
-                watch_dups = d;
                 u64 h, at;
-                if (!none_new) screen_watch_frames(&watch);
-                else if (screen_look((HMONITOR)(uintptr_t)s.hmonitor, (HWND)(intptr_t)s.hwnd, &h, &at))
+                if (!screen_watch_new_frames(&watch, cap->pulled) &&
+                    screen_look((HMONITOR)(uintptr_t)s.hmonitor, (HWND)(intptr_t)s.hwnd, &h, &at))
                     screen_watch_push(&watch, h, at);
             }
             // Windows Graphics Capture on a screen that isn't changing writes nothing either. That's a still picture,
