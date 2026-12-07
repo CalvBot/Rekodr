@@ -53,6 +53,7 @@ struct TlShared {
     Path               buffer_dir;
     BufferIdx         *spare; // the block the worker fills next; 0 while it's filling it
     BufferIdx         *ready; // filled, not taken by the main thread yet
+    Path               ready_dir; // the folder `ready` was read from
     bool               preview_want;
     TlPreviewReq       req;
     bool               result_ready, result_ok;
@@ -105,6 +106,7 @@ static DWORD WINAPI tl_index_thread(void *)
         u64 ms = GetTickCount64() - started;
         AcquireSRWLockExclusive(&g_tl.lock);
         g_tl.ready = b;
+        g_tl.ready_dir = dir;
         ReleaseSRWLockExclusive(&g_tl.lock);
         if (full || ms >= 500) DEV_LOG("timeline: %s buffer read in %llu ms", full ? "full" : "partial", ms);
         Event e = {};
@@ -210,7 +212,7 @@ static void tl_ask_index()
     }
     AcquireSRWLockExclusive(&g_tl.lock);
     g_tl.index_want = true;
-    g_tl.buffer_dir = g_app.config.buffer_dir;
+    g_tl.buffer_dir = tl.folder.s[0] ? tl.folder : g_app.config.buffer_dir;
     WakeConditionVariable(&g_tl.index_wake);
     ReleaseSRWLockExclusive(&g_tl.lock);
     if (!g_tl.index_thread) g_tl.index_thread = thread_start(tl_index_thread, 0);
@@ -272,12 +274,14 @@ static void tl_take_index(i64 ms)
     Timeline &tl = g_app.timeline;
     AcquireSRWLockExclusive(&g_tl.lock);
     BufferIdx *fresh = g_tl.ready;
+    Path dir = g_tl.ready_dir;
     if (fresh) {
         g_tl.ready = 0;
         g_tl.spare = tl.idx; // the one drawn so far is filled next
     }
     ReleaseSRWLockExclusive(&g_tl.lock);
     if (!fresh) return;
+    tl.idx_dir = dir;
     if (!tl.loaded) {
         log_line("timeline: buffer read in %lld ms: %d video segments in %d runs, %d audio streams, %d activity lines",
                  ms, fresh->seg_count, fresh->run_count, fresh->stream_count, fresh->activity_count);
@@ -291,15 +295,22 @@ static void tl_take_index(i64 ms)
 
 static void tl_play_stop();
 static void tl_play_sweep();
+static void tl_frames_drop();
 
 // Opens the timeline on a stretch of the buffer, to look at it before saving: the stretch is selected and fills
 // the view, the playhead is at its start, and the session box has its name. The session popup's Review, and the
-// unsaved sessions in the Library.
-static void timeline_review(i64 from_us, i64 to_us, const char *name)
+// unsaved sessions in the Library. `folder` is where the footage is: the Timeline shows that folder until it's left.
+static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path &folder)
 {
     Timeline &tl = g_app.timeline;
     if (to_us <= from_us) return;
     tl_play_stop();
+    tl.folder = _wcsicmp(folder.s, g_app.config.buffer_dir.s) ? folder : Path{};
+    if (tl.idx && _wcsicmp(tl.idx_dir.s, tl.folder.s[0] ? tl.folder.s : g_app.config.buffer_dir.s)) {
+        tl.loaded = false; // the other folder's index: none drawn until it's read
+        tl_frames_drop();
+        tl_ask_index();
+    }
     i64 span = to_us - from_us;
     tl.sel_in = from_us;
     tl.sel_out = to_us;
@@ -538,11 +549,20 @@ static i32 tl_seg_after(const BufferIdx &b, i64 t)
     return lo;
 }
 
-// Asks for the frame at `t` unless it's cached or already asked for. Returns its key, 0 if there's no footage there.
-static i64 tl_want_frame(i64 t, bool exact)
+// The index with `dir`'s footage: the Timeline's when it was read from that folder, else the start-up read of a
+// folder that isn't the buffer (sessions_away_index). Null while neither has it.
+static const BufferIdx *tl_index_of(const Path &dir)
+{
+    const Timeline &tl = g_app.timeline;
+    if (tl.idx && tl.loaded && !_wcsicmp(dir.s, tl.idx_dir.s)) return tl.idx;
+    return sessions_away_index(dir);
+}
+
+// Asks for the frame at `t` in `b`, the index of `dir`, unless it's cached or already asked for. Returns its key, 0
+// if there's no footage there.
+static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exact)
 {
     Timeline &tl = g_app.timeline;
-    const BufferIdx &b = *tl.idx;
     i32 s = tl_seg_at(b, t);
     if (s < 0) return 0;
     const VideoSeg &seg = b.segs[s];
@@ -564,13 +584,20 @@ static i64 tl_want_frame(i64 t, bool exact)
     g_tl.req.key = key;
     g_tl.req.exact = exact;
     g_tl.req.offset = (f64)(shown_t - seg.start_us) / 1e6;
-    g_tl.req.file = path_join(path_join(path_join(g_app.config.buffer_dir, L"video"), run), name);
+    g_tl.req.file = path_join(path_join(path_join(dir, L"video"), run), name);
     g_tl.preview_want = true;
     WakeConditionVariable(&g_tl.preview_wake);
     ReleaseSRWLockExclusive(&g_tl.lock);
     if (!g_tl.preview_thread) g_tl.preview_thread = thread_start(tl_preview_thread, 0);
     tl.pending_key = key;
     return key;
+}
+
+// The frame at `t` in the Timeline's own index.
+static i64 tl_want_frame(i64 t, bool exact)
+{
+    const Timeline &tl = g_app.timeline;
+    return tl_want_frame_in(*tl.idx, tl.idx_dir, t, exact);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -778,17 +805,17 @@ static bool tl_wanted_by_library()
            g_app.sessions.row_count > 0;
 }
 
-// A keyframe of the buffer at `t` (the start of its segment, or the next one if `t` falls in a gap) for the
-// Library's session previews. Null until it's been read; `ask` reads it (one at a time).
-static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask)
+// A keyframe of `dir`'s footage at `t` (the start of its segment, or the next one if `t` falls in a gap) for the
+// Library's session previews: `dir` is the session's folder. Null until it's been read; `ask` reads it (one at a
+// time).
+static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask, const Path &dir)
 {
     Timeline &tl = g_app.timeline;
     g_tl_used_at = GetTickCount64();
-    if (!tl.idx) {
-        tl_ask_index();
-        return 0;
-    }
-    const BufferIdx &b = *tl.idx;
+    if (!tl.idx) tl_ask_index();
+    const BufferIdx *bp = tl_index_of(dir);
+    if (!bp) return 0;
+    const BufferIdx &b = *bp;
     i32 s = tl_seg_at(b, t);
     if (s < 0) {
         s = tl_seg_after(b, t);
@@ -800,7 +827,7 @@ static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask)
         f->used = ++tl.frame_clock;
         return f->srv;
     }
-    if (ask && !tl.pending_key) tl_want_frame(t, false);
+    if (ask && !tl.pending_key) tl_want_frame_in(b, dir, t, false);
     return 0;
 }
 
@@ -861,7 +888,7 @@ static void timeline_keyframes(const i64 *ts, i32 n)
         TlPreviewReq &r = g_tl.batch_q[g_tl.batch_n++];
         r = {};
         r.key = keys[i];
-        r.file = path_join(path_join(path_join(g_app.config.buffer_dir, L"video"), run), name);
+        r.file = path_join(path_join(path_join(tl.idx_dir, L"video"), run), name);
         g_tl_batch_asked[g_tl_batch_asked_n++] = keys[i];
         added++;
     }
@@ -882,6 +909,14 @@ static void timeline_tick()
     // save is running.
     static bool started, was_shown, work_swept;
     bool shown = tl_visible();
+    if (tl.folder.s[0] && g_app.ui.screen != SCREEN_TIMELINE) {
+        tl.folder = {};
+        if (tl.idx) {
+            tl.loaded = false;
+            tl_frames_drop();
+            tl_ask_index();
+        }
+    }
     if (!started || (shown && !was_shown)) tl_play_sweep();
     if (!work_swept) work_swept = save_sweep_work();
     started = true;
@@ -972,13 +1007,13 @@ static bool tl_save(SaveKind kind, bool edit)
         const char *n = trim(name);
         GameTime top[1];
         if (!n[0] && games_in(*tl.idx, tl.sel_in, tl.sel_out, top, 1)) n = top[0].exe;
-        u32 sid = sessions_add_manual(tl.sel_in, tl.sel_out, n);
+        u32 sid = sessions_add_manual(tl.sel_in, tl.sel_out, n, &tl.idx_dir);
         if (!sid) return false;
         sessions_save(sid);
         const Session *ses = session_find(sid);
         if (ses && ses->state == SES_SAVING) id = ses->job;
     } else {
-        id = save_range(tl.sel_in, tl.sel_out, kind, "");
+        id = save_range(tl.sel_in, tl.sel_out, kind, "", &tl.idx_dir);
     }
     if (!id) return false;
     tl.job = id;
@@ -1107,7 +1142,7 @@ static i32 tl_piece_build(PlayPiece &pc, i64 at, i64 len, i64 end)
         pc = {};
         return -1;
     }
-    pc.job = save_range(pc.at, pc.to, SAVE_PREVIEW, "");
+    pc.job = save_range(pc.at, pc.to, SAVE_PREVIEW, "", &g_app.timeline.idx_dir);
     if (!pc.job) {
         pc = {};
         return 0;
@@ -1579,7 +1614,8 @@ static void tl_keys(i64 now)
         tl_quick_done();
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) tl_quick_done();
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl.sel_in && tl.sel_out > tl.sel_in) tl.erase_ask = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl.sel_in && tl.sel_out > tl.sel_in && !tl.folder.s[0])
+        tl.erase_ask = true;
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) tl_play_toggle();
     i64 centre = tl.view_end_us - tl.view_span_us / 2;
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) tl_zoom(0.5, centre, now);
@@ -1962,7 +1998,7 @@ static bool tl_peaks_ask(const char *dir, i32 from, bool sum)
         TlPeakAsk &a = *free_slot;
         a = {};
         a.used = true;
-        a.buffer = g_tl.buffer_dir;
+        a.buffer = g_app.timeline.idx_dir; // the folder of the index its sums are of
         str_set(a.dir, dir);
         a.from = from;
         a.sum = sum;
@@ -3884,7 +3920,8 @@ static void screen_timeline()
         if (kit_button(ICON_GAME "  Session...", KIT_SECONDARY, ImVec2(w3, 0), can)) ImGui::OpenPopup("##session");
         ImGui::SameLine(0, bgap);
         kit_next_tip("Delete footage", "Delete");
-        if (kit_icon_button(ICON_DELETE, "##erase", KIT_GHOST, has_sel && !busy)) tl.erase_ask = true;
+        // Only the buffer's own footage: a folder the buffer left isn't trimmed or deleted from
+        if (kit_icon_button(ICON_DELETE, "##erase", KIT_GHOST, has_sel && !busy && !tl.folder.s[0])) tl.erase_ask = true;
         tl_erase_dialog();
 
         // The selection: start, end and length, and a button to clear it

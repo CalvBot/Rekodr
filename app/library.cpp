@@ -5688,7 +5688,8 @@ static void lib_calendar()
 // Unsaved sessions: a row of tiles at the top of Sessions that slides sideways when there are more than fit.
 
 
-static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask); // timeline.cpp
+static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask, const Path &dir); // timeline.cpp
+static const BufferIdx *tl_index_of(const Path &dir);                                // timeline.cpp
 
 static i32 tl_seg_at(const BufferIdx &b, i64 t);    // timeline.cpp
 static i32 tl_seg_after(const BufferIdx &b, i64 t); // timeline.cpp
@@ -5752,14 +5753,13 @@ static void lib_poster_disk_add(u64 key)
     g_poster_disk[i] = key;
 }
 
-// The poster's key for a session: from the buffer's index once it's read, else the file nearest before its middle
+// The poster's key for a session: from its folder's index once it's read, else the file nearest before its middle
 // (segments are a few seconds long).
 static u64 lib_poster_key(const Session &s)
 {
     i64 mid = s.start_us + (s.end_us - s.start_us) / 2;
-    const Timeline &tl = g_app.timeline;
-    if (tl.idx && tl.loaded) {
-        const BufferIdx &b = *tl.idx;
+    if (const BufferIdx *bp = tl_index_of(s.buffer)) {
+        const BufferIdx &b = *bp;
         i32 k = tl_seg_at(b, mid);
         if (k < 0) k = tl_seg_after(b, mid);
         return k < b.seg_count ? (u64)b.segs[k].start_us : 0;
@@ -5791,16 +5791,16 @@ static ID3D11ShaderResourceView *lib_poster(const Session &s, bool soon)
     t.kind = LT_POSTER;
     t.key = key;
     if (!lib_poster_on_disk(key)) {
-        const Timeline &tl = g_app.timeline;
-        if (!tl.idx || !tl.loaded) return 0; // which file it's in waits for the index
-        const BufferIdx &b = *tl.idx;
+        const BufferIdx *bp = tl_index_of(s.buffer);
+        if (!bp) return 0; // which file it's in waits for the index
+        const BufferIdx &b = *bp;
         i32 k = tl_seg_at(b, (i64)key);
         if (k < 0) return 0;
         const VideoSeg &seg = b.segs[k];
         wchar_t run[64], name[32];
         utf8_to_wide(b.runs[seg.run].name, run, COUNT(run));
         utf8_to_wide(seg.name, name, COUNT(name));
-        t.path = path_join(path_join(path_join(g_app.config.buffer_dir, L"video"), run), name);
+        t.path = path_join(path_join(path_join(s.buffer, L"video"), run), name);
     }
     gpu_release(slot->srv);
     *slot = {};
@@ -5876,7 +5876,7 @@ static void lib_posters_ahead()
         if (s && s->state != SES_SAVED) lib_poster(*s, false);
     }
 }
-static void timeline_review(i64 from_us, i64 to_us, const char *name);  // timeline.cpp
+static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path &folder); // timeline.cpp
 
 // An unsaved session, drawn like a clip's card: its picture from the buffer (pointing scrubs through it, a click
 // looks at it on the timeline), then its icon, the file name it gets when saved, and its length and times. Save sits
@@ -5925,11 +5925,11 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
     // Scrubbing keeps the last frame it showed until the next one is read; the poster before there's one
     static u32 shown_id;
     static i64 shown_t;
-    ID3D11ShaderResourceView *pic = hover ? timeline_keyframe(t, ask) : 0;
+    ID3D11ShaderResourceView *pic = hover ? timeline_keyframe(t, ask, s->buffer) : 0;
     if (pic) {
         shown_id = id;
         shown_t = t;
-    } else if (hover && shown_id == id) pic = timeline_keyframe(shown_t, false);
+    } else if (hover && shown_id == id) pic = timeline_keyframe(shown_t, false, s->buffer);
     if (!pic) pic = lib_poster(*s, true);
     if (!pic) g_lib_missing++;
     if (pic) dl->AddImageRounded((ImTextureID)pic, t0, t1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, round);
@@ -5944,7 +5944,7 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
         }
     }
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saved) {
-        timeline_review(s->start_us, s->end_us, s->name);
+        timeline_review(s->start_us, s->end_us, s->name, s->buffer);
         ImGui::PopID();
         return;
     }

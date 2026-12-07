@@ -1207,7 +1207,7 @@ static void toast_session_close(i32 part)
     if (!t.more && s) {
         session_seen(s->id);
         ui_show(SCREEN_TIMELINE);
-        timeline_review(s->start_us, s->end_us, s->name);
+        timeline_review(s->start_us, s->end_us, s->name, s->buffer);
     } else {
         library_close_player();
         ui_show(SCREEN_LIBRARY);

@@ -2594,13 +2594,21 @@ static void test_sessions_buffer()
     sessions_expire();
     T(session_find(7) && !session_find(8) && session_find(9) && session_find(10));
 
-    // sessions.txt keeps each one's folder; at start the old folder is checked for their footage
+    // sessions.txt keeps each one's folder; at start the old folder is checked for their footage, on a thread, and
+    // the main thread drops what it found gone
     ss.dirty = true;
     sessions_stop();
     memset(&ss, 0, sizeof ss);
     sessions_load();
+    T(g_ses_away.thread && WaitForSingleObject(g_ses_away.thread, 10000) == WAIT_OBJECT_0);
+    T(session_find(9)); // only the main thread drops
+    sessions_away_take();
     T(session_find(7) && !_wcsicmp(session_find(7)->buffer.s, old_buf.s));
     T(!session_find(9));
+    // The old folder's index is kept: the Library's poster of a session there comes from its footage
+    const BufferIdx *away = sessions_away_index(old_buf);
+    T(away && away->seg_count == 1 && !sessions_away_index(new_buf) && !sessions_away_index(missing));
+    T(tl_index_of(old_buf) == away && lib_poster_key(*session_find(7)) == 1000000);
     T(session_find(10) && !_wcsicmp(session_find(10)->buffer.s, missing.s));
 
     // A move from the old folder takes its sessions along; the others stay
@@ -2611,6 +2619,7 @@ static void test_sessions_buffer()
     T(ss.dirty && !_wcsicmp(session_find(7)->buffer.s, new_buf.s) && !_wcsicmp(session_find(10)->buffer.s, missing.s));
 
     sessions_stop();
+    sessions_away_reset();
     memset(&ss, 0, sizeof ss);
     remove_tree(root);
     g_app.paths = keep;
