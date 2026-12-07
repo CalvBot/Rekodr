@@ -403,6 +403,7 @@ static bool cam_open(CamRun *r, const char *format, const char *url, bool record
 {
     *r = {};
     media_init();
+    if (!video_source_allowed(strcmp(format, "lavfi") ? format : url)) return cam_fail(r, "a test copy opens no camera", AVERROR(EPERM));
     str_set(r->format, format);
     str_set(r->url, url);
     r->record = record;
@@ -520,6 +521,7 @@ static DWORD WINAPI cam_thread(void *)
 // The recorder role starts the worker with its capture, and stops it when it quits.
 static void cam_worker_start()
 {
+    if (is_test_copy()) return; // a test copy never opens a camera
     if (!cam_attach(true) || g_camh.thread) return;
     g_camh.stop = CreateEventW(0, TRUE, FALSE, 0);
     g_camh.thread = thread_start(cam_thread, 0);

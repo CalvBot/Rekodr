@@ -453,11 +453,14 @@ static LONG WINAPI rr_on_crash(EXCEPTION_POINTERS *info)
     return EXCEPTION_EXECUTE_HANDLER; // main sees the exit and starts a new recorder
 }
 
+// Whether the recorder records the test picture: asked to, or in any test copy, which never records the screen
+static bool rr_wants_test_source(const char *args) { return strstr(args, "--test-source") || is_test_copy(); }
+
 // `rekodr.exe record [--test-source]`. Returns the exit code.
 static int record_main(const char *args)
 {
     g_diag_role = L"record-";
-    g_rr.test_source = strstr(args, "--test-source") != 0;
+    g_rr.test_source = rr_wants_test_source(args);
     wchar_t mutex_name[64] = L"Local\\rekodr.record";
     if (u32 h = test_home_hash()) swprintf(mutex_name, COUNT(mutex_name), L"Local\\rekodr.record.%08x", h);
     HANDLE single = CreateMutexW(0, TRUE, mutex_name);
