@@ -3740,7 +3740,7 @@ static void test_screen_watch()
     screen_watch_push(&w, 5, 5000);
     T(w.changes == 2 && w.change_tick == 5000);
     // A second with new frames: the next look is a first sample again, whatever the picture did meanwhile
-    screen_watch_frames(&w);
+    T(screen_watch_new_frames(&w, 1, 5500));
     screen_watch_push(&w, 9, 6000);
     T(w.changes == 2 && w.change_tick == 5000);
     screen_watch_push(&w, 4, 7000);
@@ -3748,17 +3748,31 @@ static void test_screen_watch()
     // A frame from the capture after a still stretch: while the repeats before it are encoded, only repeats are
     // written, and the picture already shows the frame. The frame counts as it comes, so that look starts afresh.
     ScreenWatch v = {};
-    T(!screen_watch_new_frames(&v, 0));
+    T(!screen_watch_new_frames(&v, 0, 1000));
     screen_watch_push(&v, 1, 1000);
-    T(!screen_watch_new_frames(&v, 0));
+    T(!screen_watch_new_frames(&v, 0, 2000));
     screen_watch_push(&v, 1, 2000);
-    T(screen_watch_new_frames(&v, 1));  // the frame came; its gap is still being filled
-    T(!screen_watch_new_frames(&v, 1)); // still filling: no frame since, and a look is taken
-    screen_watch_push(&v, 2, 3000);     // the picture with that frame: the first look after it
+    T(screen_watch_new_frames(&v, 1, 3000));  // the frame came; its gap is still being filled
+    T(!screen_watch_new_frames(&v, 1, 4000)); // still filling: no frame since, and a look is taken
+    screen_watch_push(&v, 2, 4000);           // the picture with that frame: the first look after it
     T(v.changes == 0 && v.change_tick == 0);
-    T(!screen_watch_new_frames(&v, 1));
-    screen_watch_push(&v, 3, 4000);     // a change with no frame from the capture: one it missed
-    T(v.changes == 1 && v.change_tick == 4000);
+    T(!screen_watch_new_frames(&v, 1, 5000));
+    screen_watch_push(&v, 3, 5000);           // a change with no frame from the capture: one it missed
+    T(v.changes == 1 && v.change_tick == 5000);
+    // A look begun before a frame came and handed over after it shows the picture before the frame: it's left out,
+    // and the look after it starts afresh rather than see the frame's change as a missed one
+    ScreenWatch u = {};
+    T(!screen_watch_new_frames(&u, 0, 1000));
+    screen_watch_push(&u, 1, 1000);
+    T(screen_watch_new_frames(&u, 1, 2000));  // the frame, between the look at 1900 and the next second
+    T(!screen_watch_new_frames(&u, 1, 3000));
+    screen_watch_push(&u, 1, 1900);           // that look: the old picture
+    T(!u.have);
+    T(!screen_watch_new_frames(&u, 1, 4000));
+    screen_watch_push(&u, 2, 3000);           // the new picture
+    T(!screen_watch_new_frames(&u, 1, 5000));
+    screen_watch_push(&u, 2, 4000);
+    T(u.changes == 0 && u.change_tick == 0);
 }
 
 static void test_quality()
