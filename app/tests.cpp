@@ -262,6 +262,80 @@ static void test_capture_allowed()
     SetEnvironmentVariableW(L"REKODR_HOME", had ? keep : 0);
 }
 
+static void remove_tree(const Path &dir);
+
+// A recorder whose beat stands still is waited for while its video is still being written (its newest run's list
+// grew within 5 s), and a dump of it is written before it's ended. ScreenWatch's look never holds up its caller.
+static void test_recorder_hang()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-hang-%u", temp, GetCurrentProcessId());
+    Path old_run = path_join(path_join(root, L"video"), L"20260101_000000_000");
+    Path run = path_join(path_join(root, L"video"), L"20260102_000000_000");
+    SHCreateDirectoryExW(0, old_run.s, 0);
+    SHCreateDirectoryExW(0, run.s, 0);
+    const Path *runs[] = {&old_run, &run};
+    for (const Path *r : runs) {
+        FILE *f = _wfopen(path_join(*r, L"list.csv").s, L"wb");
+        if (f) { fputs("v_00000.mkv,0.000000,2.000000\n", f); fclose(f); }
+    }
+    AcquireSRWLockExclusive(&g_rec.lock);
+    Path keep = g_rec.settings.buffer_dir;
+    g_rec.settings.buffer_dir = root;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    Path list = {};
+    T(sup_video_moving(&list) && wcsstr(list.s, L"20260102_000000_000\\list.csv"));
+    // a list last written 6 s ago: the video stopped
+    HANDLE h = CreateFileW(list.s, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER u = {{ft.dwLowDateTime, ft.dwHighDateTime}};
+    u.QuadPart -= 60000000ull;
+    ft = {u.LowPart, u.HighPart};
+    T(h != INVALID_HANDLE_VALUE && SetFileTime(h, 0, 0, &ft));
+    CloseHandle(h);
+    T(!sup_video_moving(&list));
+    Path none = path_join(root, L"none.csv");
+    T(!sup_video_moving(&none));
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings.buffer_dir = keep;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+
+    // the dump: of this process, standing in for the recorder, into the local folder (here `root`)
+    Path keep_local = g_app.paths.local_dir;
+    g_app.paths.local_dir = root;
+    HANDLE keep_process = g_sup.process;
+    g_sup.process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE,
+                                GetCurrentProcessId());
+    WIN32_FIND_DATAW fd;
+    auto dumps = [&]() {
+        i32 n = 0;
+        HANDLE f = FindFirstFileW(path_join(g_app.paths.local_dir, L"record-hang-*.dmp").s, &fd);
+        if (f == INVALID_HANDLE_VALUE) return 0;
+        do n++; while (FindNextFileW(f, &fd));
+        FindClose(f);
+        return n;
+    };
+    i32 before = dumps();
+    sup_hang_dump();
+    T(dumps() == before + 1 && fd.nFileSizeLow + fd.nFileSizeHigh > 0);
+    CloseHandle(g_sup.process);
+    g_sup.process = keep_process;
+    g_app.paths.local_dir = keep_local;
+    remove_tree(root);
+
+    // a look is asked for and handed over later, never waited for (a test copy's are refused, so none comes)
+    u64 hash, at, t0 = GetTickCount64();
+    bool got = false;
+    for (i32 i = 0; i < 5; i++) {
+        got |= screen_look(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), 0, &hash, &at);
+        Sleep(50);
+    }
+    T(!got && GetTickCount64() - t0 < 1000 && g_look.thread);
+}
+
 // With no copy running, only a plain start or `open` starts Rekodr; quit, save and the rest exit
 static void test_command_starts_app()
 {
@@ -11225,6 +11299,7 @@ int main()
     test_lengths();
     test_command_starts_app();
     test_capture_allowed();
+    test_recorder_hang();
     test_social_copy_size();
     test_select_range();
     test_tags();

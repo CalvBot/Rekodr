@@ -288,15 +288,15 @@ static void diag_report(EXCEPTION_POINTERS *info, const wchar_t *kind)
     CloseHandle(f);
 }
 
-// Suspends the main thread just long enough to copy its registers and stack, then logs where it was.
-static void diag_log_main_stack()
+// Suspends `thread` (of this process) just long enough to copy its registers and stack, then logs where it was.
+static void diag_log_thread_stack(HANDLE thread)
 {
     CONTEXT ctx = {};
     ctx.ContextFlags = CONTEXT_FULL;
     AcquireSRWLockExclusive(&g_diag.sym_lock); // the snapshot is shared with diag_log_stack
     bool got = false;
-    if (SuspendThread(g_diag.main_thread) != (DWORD)-1) {
-        got = GetThreadContext(g_diag.main_thread, &ctx) != 0;
+    if (SuspendThread(thread) != (DWORD)-1) {
+        got = GetThreadContext(thread, &ctx) != 0;
         g_diag.snap_size = 0;
         if (got) { // the committed stack above rsp: one VirtualQuery region
             MEMORY_BASIC_INFORMATION mb = {};
@@ -310,11 +310,11 @@ static void diag_log_main_stack()
                 }
             }
         }
-        ResumeThread(g_diag.main_thread);
+        ResumeThread(thread);
     }
     ReleaseSRWLockExclusive(&g_diag.sym_lock);
     // Another walker could take the lock in between and clear the copy; then the walk reads live memory instead.
-    if (got) diag_log_stack(g_diag.main_thread, ctx, true);
+    if (got) diag_log_stack(thread, ctx, true);
     else log_line("  (couldn't read its registers: %lu)", GetLastError());
 }
 
@@ -334,11 +334,11 @@ static DWORD WINAPI diag_watchdog(void *)
             dumped = false;
             since = g_diag.beat_ms;
             log_line("the main thread hasn't responded for %lld ms; it is at:", age);
-            diag_log_main_stack();
+            diag_log_thread_stack(g_diag.main_thread);
         } else if (busy && !dumped && age > 15000) {
             dumped = true;
             log_line("still stuck after %lld ms, now at:", age);
-            diag_log_main_stack();
+            diag_log_thread_stack(g_diag.main_thread);
             Path dump = diag_dump(0, L"hang");
             log_line("dump: %ls", dump.s);
             diag_report(0, L"hang");
