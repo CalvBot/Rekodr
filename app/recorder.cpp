@@ -1452,13 +1452,17 @@ struct ScreenWatch {
     i64 pulled;       // Capture.pulled at the last look
     u64 hash;
     u64 sample_tick;  // the last look, taken or not
+    u64 fresh_tick;   // when new frames were last seen
     u64 change_tick;  // the last change seen
     i64 changes;      // changes seen since the capture started
     bool have;        // `hash` holds a sample
 };
 
+// A look begun at `tick`. One begun before the last new frames were seen may show the picture before them, and is
+// left out: taken as the first look after them, the next look would show their change as one the capture missed.
 static void screen_watch_push(ScreenWatch *w, u64 hash, u64 tick)
 {
+    if (tick < w->fresh_tick) return;
     if (w->have && hash != w->hash) {
         w->changes++;
         w->change_tick = tick;
@@ -1467,18 +1471,16 @@ static void screen_watch_push(ScreenWatch *w, u64 hash, u64 tick)
     w->have = true;
 }
 
-static void screen_watch_frames(ScreenWatch *w)
-{
-    w->have = false;
-}
-
-// Once a second: true when the capture gave a frame since the last call (`pulled` is Capture.pulled), and then the
-// next look starts afresh.
-static bool screen_watch_new_frames(ScreenWatch *w, i64 pulled)
+// Once a second, at `now`: true when the capture gave a frame since the last call (`pulled` is Capture.pulled), and
+// then the next look starts afresh.
+static bool screen_watch_new_frames(ScreenWatch *w, i64 pulled, u64 now)
 {
     bool fresh = pulled != w->pulled;
     w->pulled = pulled;
-    if (fresh) screen_watch_frames(w);
+    if (fresh) {
+        w->have = false;
+        w->fresh_tick = now;
+    }
     return fresh;
 }
 
@@ -1545,17 +1547,17 @@ static DWORD WINAPI screen_look_thread(void *)
 {
     for (;;) {
         WaitForSingleObject(g_look.ask, INFINITE);
-        u64 h = 0;
+        u64 h = 0, began = GetTickCount64();
         g_look.ok = screen_sample(g_look.mon, g_look.hwnd, &h);
         g_look.hash = h;
-        g_look.tick = GetTickCount64();
+        g_look.tick = began;
         InterlockedExchange(&g_look.done, 1);
         InterlockedExchange(&g_look.busy, 0);
     }
 }
 
-// Asks for a look at `mon` or `hwnd` unless one is running. True with the hash and time of a finished look at the same
-// monitor or window, once.
+// Asks for a look at `mon` or `hwnd` unless one is running. True with the hash of a finished look at the same monitor
+// or window and when it began, once.
 static bool screen_look(HMONITOR mon, HWND hwnd, u64 *hash, u64 *tick)
 {
     bool got = false;
@@ -1919,7 +1921,7 @@ static DWORD WINAPI recorder_thread(void *)
             if (wgc && GetTickCount64() - watch.sample_tick >= 1000) {
                 watch.sample_tick = GetTickCount64();
                 u64 h, at;
-                if (!screen_watch_new_frames(&watch, cap->pulled) &&
+                if (!screen_watch_new_frames(&watch, cap->pulled, watch.sample_tick) &&
                     screen_look((HMONITOR)(uintptr_t)s.hmonitor, (HWND)(intptr_t)s.hwnd, &h, &at))
                     screen_watch_push(&watch, h, at);
             }
