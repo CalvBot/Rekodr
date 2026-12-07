@@ -1847,6 +1847,43 @@ static const char R2_MARKER_KEY[] = "rekodr/.made-by-rekodr";
 static const char R2_MARKER_TEXT[] = APP_NAME " made this bucket. Removing " APP_NAME " from Cloudflare deletes it, "
                                      "unless it holds other files.\n";
 
+// config_dir\made-bucket.txt: "<account> <bucket>" of a bucket setup made, kept until the marker is in it. A setup
+// that stopped after making the bucket, or couldn't write the marker, still knows the bucket is Rekodr's: the next
+// setup marks it, and Remove deletes it.
+static Path r2_made_file() { return path_join(g_app.paths.config_dir, L"made-bucket.txt"); }
+
+static bool r2_made_here(const char *account, const char *bucket)
+{
+    i64 n = 0;
+    char *text = read_file(r2_made_file().s, &n), want[128];
+    snprintf(want, sizeof want, "%s %s\n", account, bucket);
+    bool same = text && !strcmp(text, want);
+    free(text);
+    return same;
+}
+
+static void r2_made_set(const char *account, const char *bucket)
+{
+    char line[128];
+    snprintf(line, sizeof line, "%s %s\n", account, bucket);
+    if (!write_whole_file(r2_made_file().s, line)) log_line("r2: couldn't write made-bucket.txt");
+}
+
+// Puts the marker in a bucket setup made; once it's there the made-bucket file goes.
+static bool r2_mark_bucket(const R2Conf &c)
+{
+    char resp[1024];
+    u32 s = r2_send(c, "PUT", R2_MARKER_KEY, "", R2Body{R2_MARKER_TEXT, 0, 0, (i64)strlen(R2_MARKER_TEXT)},
+                    "text/plain", resp, sizeof resp);
+    if (!r2_ok(s)) {
+        log_line("r2: couldn't mark the bucket %s as Rekodr's (%u)", c.bucket, s);
+        return false;
+    }
+    log_line("r2: marked the bucket %s as Rekodr's", c.bucket);
+    DeleteFileW(r2_made_file().s);
+    return true;
+}
+
 // The bucket's lifecycle rule: unfinished uploads in parts are aborted after a day (86400 s); Cloudflare's own
 // default rule waits a week.
 #define R2_RULE_ID "Rekodr unfinished uploads"
@@ -4431,6 +4468,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
                       c->bucket);
         return false;
     }
+    *made = r2_ok(s) && r2_made_here(c->account, c->bucket);
     if (!r2_ok(s)) {
         char msg[200];
         i32 code = r2_cf_error(resp, msg, sizeof msg);
@@ -4447,6 +4485,10 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
             return false;
         }
         *made = r2_ok(s);
+        if (*made) {
+            log_line("r2: made the bucket %s", c->bucket);
+            r2_made_set(c->account, c->bucket);
+        }
     }
 
     // Unfinished uploads aborted after a day (R2_LIFECYCLE), unless the player has rules of their own on it
@@ -4579,7 +4621,7 @@ static void r2_budget_alert(const char *account, const char *token)
 }
 
 // Setup, then the probe. When Cloudflare won't make the bucket's token, the sign-in is no use and is revoked. A
-// bucket the setup made gets R2_MARKER_KEY once the probe shows the key works.
+// bucket Rekodr made (r2_made_here) gets R2_MARKER_KEY after the probe, whatever the probe found.
 static void r2_run_setup(const R2Task &t, const char *bearer)
 {
     static R2Conf c;
@@ -4595,12 +4637,7 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
         if (t.alert) r2_budget_alert(c.account, token);
         r2_set_status(R2_SETUP_BUSY, "Testing...");
         r2_run_probe(c, fresh);
-        if (made && r2_status().state == R2_SETUP_OK) {
-            char resp[1024];
-            u32 s = r2_send(c, "PUT", R2_MARKER_KEY, "", R2Body{R2_MARKER_TEXT, 0, 0, (i64)strlen(R2_MARKER_TEXT)},
-                            "text/plain", resp, sizeof resp);
-            if (!r2_ok(s)) log_line("r2: couldn't mark the bucket as Rekodr's (%u)", s);
-        }
+        if (made) r2_mark_bucket(c);
     } else if (refused) {
         char refresh[1024];
         if (r2_token_get(refresh, sizeof refresh, true)) r2_revoke(refresh, "");
@@ -5008,8 +5045,8 @@ static bool r2_rules_without_ours(const char *resp, char *out, i32 cap)
     return found && n < cap;
 }
 
-// The bucket, when Rekodr made it (the marker, now or before a retry: `marked`) and nothing else is in it; else the
-// marker and Rekodr's lifecycle rule only.
+// The bucket, when Rekodr made it (the marker, now or before a retry: `marked`, or r2_made_here) and nothing else is
+// in it; else the marker and Rekodr's lifecycle rule only.
 static bool r2_rm_bucket(const R2Conf &c, const char *bearer, bool save, bool *marked)
 {
     static char keys[2][1024], resp[1 << 17], body[1 << 17];
@@ -5017,7 +5054,7 @@ static bool r2_rm_bucket(const R2Conf &c, const char *bearer, bool save, bool *m
     u32 s = 0;
     i32 n = r2_rm_list(c, "", keys, 2, &s);
     if (n < 0) return s == 404 || r2_rm_stop(s, 0, "listing the bucket");
-    if (n == 1 && !strcmp(keys[0], R2_MARKER_KEY)) {
+    if ((n == 1 && !strcmp(keys[0], R2_MARKER_KEY)) || (!*marked && r2_made_here(c.account, c.bucket))) {
         *marked = true;
         r2_removing_mark(R2_RM_BUCKET, save, true);
     }
@@ -5139,6 +5176,7 @@ static bool r2_run_remove(const R2Task &t)
         if (r2_token_get(refresh, sizeof refresh, true)) r2_revoke(refresh, "");
         SecureZeroMemory(refresh, sizeof refresh);
         DeleteFileW(r2_removing_file().s);
+        DeleteFileW(r2_made_file().s);
         AcquireSRWLockExclusive(&g_r2.lock);
         g_r2.removal.state = R2_RM_DONE;
         ReleaseSRWLockExclusive(&g_r2.lock);

@@ -6821,6 +6821,31 @@ static void test_r2_remove()
     T(r2_run_remove(t) && g_r2.removal.state == R2_RM_DONE);
     T(!rm_calls("GET /accounts/acct/workers/scripts/rekodr/settings") && rm_calls("DELETE /user/tokens/key") == 1);
 
+    // No marker, but setup made the bucket (made-bucket.txt): it goes, and so does the file
+    bucket("rekodr/m/clip.mp4");
+    r2_made_set("acct", "bucket");
+    start(false);
+    T(r2_run_remove(t) && g_rmf.bucket_gone && g_rmf.n == 0 && !g_r2.removal.left[0]);
+    T(GetFileAttributesW(r2_made_file().s) == INVALID_FILE_ATTRIBUTES);
+    // Made for another account or bucket: not this one
+    bucket("rekodr/m/clip.mp4");
+    r2_made_set("acct", "other");
+    start(false);
+    T(r2_run_remove(t) && !g_rmf.bucket_gone && strstr(g_r2.removal.left, "Rekodr didn't make it"));
+    T(GetFileAttributesW(r2_made_file().s) == INVALID_FILE_ATTRIBUTES);
+
+    // Setup's marker: written, and then the made-bucket file goes; one the bucket refused keeps the file
+    bucket(R2_MARKER_KEY);
+    g_rmf.n = 0;
+    r2_made_set("acct", "bucket");
+    T(r2_made_here("acct", "bucket") && !r2_made_here("acct", "other") && !r2_made_here("other", "bucket"));
+    T(!r2_mark_bucket(t.conf) && r2_made_here("acct", "bucket"));
+    r2_net_fake = net_fake;
+    g_net = {};
+    T(r2_mark_bucket(t.conf) && net_count("PUT rekodr/.made-by-rekodr?") == 1 && !r2_made_here("acct", "bucket"));
+    g_net = {};
+    r2_net_fake = rm_s3_fake;
+
     // A Worker of that name the bucket isn't bound to is the player's: it stays
     bucket(R2_MARKER_KEY);
     g_rmf.bound = false;
