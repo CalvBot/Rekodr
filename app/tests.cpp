@@ -11361,6 +11361,130 @@ static DWORD WINAPI test_aw_stand_in(void *)
     return 0;
 }
 
+// Old buffers: buffers.txt remembers every folder the buffer has been in. The scan lists folders that hold footage
+// and aren't the buffer, once each, with the size of the buffer's own files. Deleting one removes only those files,
+// then the folder when it's empty, and drops its sessions; the buffer itself is never deleted. Picking a folder
+// with footage of its own switches to it without moving anything. Making one the buffer again tells what the
+// buffer's limit takes from it.
+static void test_old_buffers()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    static Config keep_config; // big: not on the stack
+    keep_config = g_app.config;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-oldbuf-%lu", temp, GetCurrentProcessId());
+    remove_tree(root);
+    CreateDirectoryW(root.s, 0);
+    g_app.paths.local_dir = root;
+    auto put = [](const Path &p, i32 bytes) {
+        Path dir = p;
+        *wcsrchr(dir.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, dir.s, 0);
+        FILE *f = _wfopen(p.s, L"wb");
+        if (!f) return;
+        for (i32 i = 0; i < bytes; i++) fputc('a', f);
+        fclose(f);
+    };
+    Path cur = path_join(root, L"cur"), a = path_join(root, L"a"), b = path_join(root, L"b"), none = path_join(root, L"none");
+    put(bm_in(cur, L"video\\r\\v_00000.mkv"), 10);
+    put(bm_in(a, L"video\\r\\v_00000.mkv"), 1000);
+    put(bm_in(a, L"video\\r\\list.csv"), 30);
+    put(bm_in(a, L"activity.tsv"), 7);
+    put(bm_in(a, L"notes.txt"), 5); // not the buffer's
+    put(bm_in(b, L"audio\\s\\a_00000.mka"), 200);
+    put(bm_in(none, L"other.txt"), 3);
+    g_app.config.buffer_dir = cur;
+
+    // buffers.txt: each folder once, newest last
+    bm_known_add(a);
+    bm_known_add(cur);
+    bm_known_add(a);
+    Path known[4];
+    T(bm_known_read(known, 4) == 2 && !_wcsicmp(known[0].s, a.s) && !_wcsicmp(known[1].s, cur.s));
+    bm_known_remove(a);
+    T(bm_known_read(known, 4) == 1 && !_wcsicmp(known[0].s, cur.s));
+    bm_known_add(a);
+
+    // The scan: the buffer, a folder without footage and a second spelling of one are left out
+    Path upper = a;
+    _wcsupr_s(upper.s);
+    g_ob.cand_count = 0;
+    ob_candidate(cur);
+    ob_candidate(a);
+    ob_candidate(upper);
+    ob_candidate(b);
+    ob_candidate(none);
+    ob_scan_run();
+    T(WaitForSingleObject(g_ob.thread, 10000) == WAIT_OBJECT_0);
+    T(g_ob.listed && g_ob.count == 2 && !_wcsicmp(g_ob.items[0].dir.s, a.s) && !_wcsicmp(g_ob.items[1].dir.s, b.s));
+    T(g_ob.items[0].bytes == 1000 + 30 + 7 && g_ob.items[1].bytes == 200);
+
+    // Sessions in them
+    Sessions &ss = g_app.sessions;
+    memset(&ss, 0, sizeof ss);
+    ss.loaded = true;
+    struct { u32 id; SessionState st; Path dir; } made[] = {
+        {1, SES_NOT_SAVED, a}, {2, SES_SAVED, a}, {3, SES_ASKING, a}, {4, SES_NOT_SAVED, b}, {5, SES_NOT_SAVED, cur}};
+    for (auto &m : made) {
+        Session *s = session_new("game.exe", "Game", 1000000, 2000000);
+        s->id = m.id;
+        s->state = m.st;
+        s->buffer = m.dir;
+    }
+    T(sessions_unsaved_in(a) == 2 && sessions_unsaved_in(b) == 1 && !sessions_saving_in(a));
+
+    // Making one the buffer again: past the buffer's size limit its oldest footage goes, and the sessions in it
+    g_app.config.buffer_by_size = true;
+    g_app.config.buffer_gb = 0.000001f; // about 1000 bytes: the rest of a's 1037 go
+    i64 gone = 0;
+    i32 hit = 0;
+    ob_use_cost(0, now_us(), &gone, &hit);
+    T(gone == 1037 - (i64)((f64)g_app.config.buffer_gb * 1e9) && gone > 0 && gone < 100);
+    g_app.config.buffer_gb = 1;
+    ob_use_cost(0, now_us(), &gone, &hit);
+    T(gone == 0 && hit == 0);
+
+    // A session being saved from it holds the delete back; the buffer is never deleted
+    ss.items[0].state = SES_SAVING;
+    T(ob_blocked(0) && !ob_delete(0));
+    ss.items[0].state = SES_NOT_SAVED;
+    g_app.config.buffer_dir = b;
+    T(ob_blocked(1) && !ob_delete(1));
+    g_app.config.buffer_dir = cur;
+
+    // Deleting a: only the buffer's files go, the folder stays for what else is in it, its sessions go
+    T(ob_delete(0));
+    T(WaitForSingleObject(g_ob.del_thread, 10000) == WAIT_OBJECT_0);
+    ob_tick();
+    T(g_ob.items[0].deleted && !g_ob.del_thread && g_ob.del_done == 1037 && !g_ob.del_failed);
+    T(!bm_has_buffer(a) && bm_size_of(bm_in(a, L"notes.txt").s) == 5);
+    T(!session_find(1) && !session_find(2) && !session_find(3) && session_find(4) && session_find(5));
+    T(bm_known_read(known, 4) == 1 && !_wcsicmp(known[0].s, cur.s));
+    T(ob_blocked(0)); // deleted: its row stays, greyed
+    // Deleting b: nothing else in it, so the folder goes too
+    T(ob_delete(1));
+    T(WaitForSingleObject(g_ob.del_thread, 10000) == WAIT_OBJECT_0);
+    ob_tick();
+    T(GetFileAttributesW(b.s) == INVALID_FILE_ATTRIBUTES && !session_find(4) && session_find(5));
+    T(bm_size_of(bm_in(cur, L"video\\r\\v_00000.mkv").s) == 10);
+
+    // Picking a folder: nothing to move, a move, or a folder with footage of its own switched to as it is
+    T(bm_pick_kind(none, false, a) == BM_PICK_EMPTY && bm_pick_kind(cur, true, a) == BM_PICK_EMPTY);
+    T(bm_pick_kind(cur, false, none) == BM_PICK_MOVE);
+    put(bm_in(b, L"video\\r\\v_00000.mkv"), 4);
+    T(bm_pick_kind(cur, false, b) == BM_PICK_OWN);
+
+    if (g_ob.thread) CloseHandle(g_ob.thread);
+    g_ob = {};
+    g_ob.del_item = -1;
+    memset(&ss, 0, sizeof ss);
+    remove_tree(root);
+    g_app.paths = keep;
+    g_app.config = keep_config;
+}
+
 // Moving the buffer to another drive: every file copied and checked, each list.csv after its folder's segments,
 // recording held for the switch, then only the checked old files deleted. A cancelled move leaves the old folder
 // as it was and no copies behind. Then a move on the same drive, and which of the two a move is.
@@ -11704,6 +11828,7 @@ int main()
     test_app_folder();
     test_buffer_folder();
     test_buffer_move();
+    test_old_buffers();
     test_port_owner();
     test_art_pick();
     test_backup_plan();

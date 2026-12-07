@@ -267,6 +267,7 @@ static struct {
     HANDLE        thread;
     volatile LONG done;    // the thread has finished: what follows is the main thread's to read
     bool          taken;   // sessions_away_take has dropped what it found
+    bool          again;   // the buffer setting changed while it ran: check again once it's done
     i32           dir_count;
     Path          dirs[SES_AWAY_DIRS];
     BufferIdx    *idx[SES_AWAY_DIRS]; // heap; 0 when its drive isn't there
@@ -342,9 +343,16 @@ static void sessions_away_start()
 
 // Main thread, once the check thread is done: drops the sessions it found without footage, if they're still in that
 // folder and not being saved.
+static void sessions_away_start();
+
 static void sessions_away_take()
 {
-    if (g_ses_away.taken || !g_ses_away.done) return;
+    if (!g_ses_away.done) return;
+    if (g_ses_away.again) { // what it read is of the folders before the change
+        sessions_away_start();
+        return;
+    }
+    if (g_ses_away.taken) return;
     g_ses_away.taken = true;
     for (i32 d = 0; d < g_ses_away.dir_count; d++) {
         char a[MAX_PATH * 3];
@@ -371,6 +379,47 @@ static void sessions_away_take()
         }
         if (kept) log_line("sessions: %d with their footage in %s, which isn't the buffer", kept, a);
     }
+}
+
+// The buffer setting changed: the folders that aren't the buffer are checked again, once a check under way is done.
+static void sessions_away_restart()
+{
+    if (g_ses_away.thread && !g_ses_away.done) g_ses_away.again = true;
+    else if (g_app.sessions.loaded) sessions_away_start();
+}
+
+// Unsaved sessions (not saved, or asking) whose footage is in `dir`.
+static i32 sessions_unsaved_in(const Path &dir)
+{
+    i32 n = 0;
+    for (const Session &s : g_app.sessions.items)
+        if ((s.state == SES_NOT_SAVED || s.state == SES_ASKING) && !_wcsicmp(s.buffer.s, dir.s)) n++;
+    return n;
+}
+
+static bool sessions_saving_in(const Path &dir)
+{
+    for (const Session &s : g_app.sessions.items)
+        if (s.state == SES_SAVING && !_wcsicmp(s.buffer.s, dir.s)) return true;
+    return false;
+}
+
+// The footage in `dir` was deleted (an old buffer, oldbuf.cpp): its sessions go. Returns how many unsaved ones went.
+static i32 sessions_drop_in(const Path &dir)
+{
+    Sessions &ss = g_app.sessions;
+    i32 lost = 0;
+    for (Session &s : ss.items) {
+        if (s.state == SES_FREE || s.state == SES_SAVING || _wcsicmp(s.buffer.s, dir.s)) continue;
+        if (s.state == SES_NOT_SAVED || s.state == SES_ASKING) {
+            log_line("session %u (%s): not saved, and its old buffer was deleted", s.id, s.name);
+            lost++;
+        }
+        s = {};
+        ss.dirty = true;
+    }
+    ui_wake();
+    return lost;
 }
 
 // The index of `dir`, a folder that isn't the buffer, as the start-up check read it. Null for the buffer, a folder no

@@ -214,6 +214,12 @@ static void run_command(const char *text)
             g_app.options.tab = OPT_GENERAL;
             g_opt_show_folders = true;
         }
+        else if (starts_with(arg, "old-buffer")) { // old-buffer[-delete|-use]: Folders, the first old buffer's Delete
+            ui_show(SCREEN_OPTIONS);                // as a draft, or its confirm
+            g_app.options.tab = OPT_GENERAL;
+            g_opt_show_folders = true;
+            g_ob_show = !strcmp(arg, "old-buffer-delete") ? 2 : !strcmp(arg, "old-buffer-use") ? 3 : 1;
+        }
         else if (!strcmp(arg, "startup")) { // General, scrolled to its Startup
             ui_show(SCREEN_OPTIONS);
             g_app.options.tab = OPT_GENERAL;
@@ -343,6 +349,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == TIMER_TICK) {
             buffer_follow_tick();
             bm_tick();
+            ob_tick();
             sessions_tick();
             timeline_tick();
             ffget_tick();
@@ -577,6 +584,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     if (store_folders_update(&g_app.config)) config_save(g_app.config, g_app.paths);
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
+    bm_known_add(g_app.config.buffer_want.s[0] ? g_app.config.buffer_want : g_app.config.buffer_dir);
     // The top bar offers What's new for versions after seen_version. A first start, or going back to an older
     // version, has nothing new to show.
     // A package's first start turns its startup task on; an installed exe has the installer's answer.
