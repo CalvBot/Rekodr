@@ -1220,6 +1220,7 @@ struct KitStrip {
 struct Sessions {
     Session items[256];     // slot order means nothing; SES_FREE slots are empty
     u32     next_id;
+    Path    buffer;         // the buffer folder their footage is in (sessions.txt keeps it)
     bool    loaded;         // sessions.txt and activity.tsv have been read
     bool    game_known;     // the watcher has said what's being played since start
     bool    dirty;          // sessions.txt needs writing
