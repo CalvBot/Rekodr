@@ -1320,6 +1320,10 @@ static void game_settings_popup()
         rec_changed = true;
     }
     opt_unit("fps");
+    ImGui::SetCursorPosX(x);
+    ImGui::PushFont(g_font_small);
+    kit_dim("Empty uses Recording's.");
+    ImGui::PopFont();
 
     // Drop-downs: "Default" first, which shows what the default is
     const char *items[8], *notes[8];
@@ -1429,9 +1433,6 @@ static void game_settings_popup()
     }
 
     ImGui::Dummy(ImVec2(0, dp(2)));
-    ImGui::PushFont(g_font_small);
-    kit_dim("Empty uses Recording's.");
-    ImGui::PopFont();
     f32 bw = dp(84);
     bool custom = r.bitrate_mbps || r.fps || r.height || r.preset.s[0] || r.rate_control.s[0] || r.cq || r.window;
     ImGui::SetCursorPosX(x + cw - 2 * bw - dp(8));
@@ -2700,7 +2701,7 @@ static void mic_sound_popup()
         f32 tw = dp(110), cw = dp(96), fh2 = ImGui::GetFrameHeight();
         bool busy = st == MT_RECORDING || st == MT_RENDERING;
         if (kit_button(ICON_MIC "  Test", KIT_SECONDARY, ImVec2(tw, 0), !busy)) {
-            mic_test_start(p.id, s, !capture_allowed(c), g_app.paths.share_dir);
+            mic_test_start(p.id, s, is_test_copy(), g_app.paths.share_dir);
         }
         ImDrawList *dl = ImGui::GetWindowDrawList();
         f32 bx = a.x + tw + dp(12), bw = w - tw - dp(12) - 2 * cw - dp(20), bh = dp(8), by = floorf(a.y + (fh2 - bh) / 2);

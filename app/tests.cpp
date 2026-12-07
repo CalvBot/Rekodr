@@ -200,7 +200,8 @@ static void test_sound_plan()
     T(lib_sound_plan(false, 1, 0, out) == 1 && out[0] == 0);           // one track
 }
 
-// A test copy records nothing unless its settings say test_audio = true; the real Rekodr always records.
+// A test copy records video only when its settings say test_record = true, and sound never: it opens no audio
+// capture client, an app's or a mic's, whatever its settings; the real Rekodr always records.
 static void test_capture_allowed()
 {
     static Config c;
@@ -211,8 +212,20 @@ static void test_capture_allowed()
     T(capture_allowed(c));
     SetEnvironmentVariableW(L"REKODR_HOME", L"C:\\rekodr-test-home");
     T(!capture_allowed(c));
-    c.test_audio = true;
+    c.test_record = true;
     T(capture_allowed(c));
+    LONG opened = g_audio_clients;
+    CoInitializeEx(0, COINIT_MULTITHREADED);
+    IAudioClient *client = 0;
+    T(audio_client_open(0, GetCurrentProcessId(), &client) == E_ACCESSDENIED && !client);
+    IMMDeviceEnumerator *en = device_enumerator();
+    IMMDevice *dev = 0;
+    if (en && SUCCEEDED(en->GetDefaultAudioEndpoint(eCapture, eConsole, &dev))) {
+        T(audio_client_open(dev, 0, &client) == E_ACCESSDENIED && !client);
+        dev->Release();
+    }
+    if (en) en->Release();
+    T(g_audio_clients == opened);
     SetEnvironmentVariableW(L"REKODR_HOME", had ? keep : 0);
 }
 
