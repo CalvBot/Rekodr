@@ -3395,13 +3395,14 @@ static void r2_run_delete(const R2Task &t)
 
 // Sign in with Cloudflare: an OAuth public client with PKCE (S256), answered on a fixed loopback port. The
 // redirect address and scopes are the ones the client is registered with (Account Settings Read, Workers R2 Storage
-// Write, Account Analytics Read, API Tokens Write). The bucket's own token is a user API token, made with
-// user-api-tokens.write; it deploys the clip pages' Worker.
+// Write, Account Analytics Read, API Tokens Write, Workers Scripts Edit). The bucket's own token is a user API token,
+// made with user-api-tokens.write; it deploys the clip pages' Worker, which the grant allows with
+// workers-scripts.edit.
 static const char CF_OAUTH_CLIENT_ID[] = "0e0024986eb482790af86a04235cebbd";
 enum { CF_OAUTH_PORT = 8977 };
 static const char CF_OAUTH_REDIRECT[] = "http://127.0.0.1:8977/oauth/callback";
 static const char CF_OAUTH_SCOPES[] =
-    "account-settings.read workers-r2.write account-analytics.read user-api-tokens.write";
+    "account-settings.read workers-r2.write account-analytics.read user-api-tokens.write workers-scripts.edit";
 static const wchar_t CF_DASH_HOST[] = L"dash.cloudflare.com";
 static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browser has to come back
 static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
