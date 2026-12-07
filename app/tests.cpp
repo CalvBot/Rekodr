@@ -3745,6 +3745,20 @@ static void test_screen_watch()
     T(w.changes == 2 && w.change_tick == 5000);
     screen_watch_push(&w, 4, 7000);
     T(w.changes == 3 && w.change_tick == 7000);
+    // A frame from the capture after a still stretch: while the repeats before it are encoded, only repeats are
+    // written, and the picture already shows the frame. The frame counts as it comes, so that look starts afresh.
+    ScreenWatch v = {};
+    T(!screen_watch_new_frames(&v, 0));
+    screen_watch_push(&v, 1, 1000);
+    T(!screen_watch_new_frames(&v, 0));
+    screen_watch_push(&v, 1, 2000);
+    T(screen_watch_new_frames(&v, 1));  // the frame came; its gap is still being filled
+    T(!screen_watch_new_frames(&v, 1)); // still filling: no frame since, and a look is taken
+    screen_watch_push(&v, 2, 3000);     // the picture with that frame: the first look after it
+    T(v.changes == 0 && v.change_tick == 0);
+    T(!screen_watch_new_frames(&v, 1));
+    screen_watch_push(&v, 3, 4000);     // a change with no frame from the capture: one it missed
+    T(v.changes == 1 && v.change_tick == 4000);
 }
 
 static void test_quality()
