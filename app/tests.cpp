@@ -2609,6 +2609,11 @@ static void test_sessions_buffer()
     const BufferIdx *away = sessions_away_index(old_buf);
     T(away && away->seg_count == 1 && !sessions_away_index(new_buf) && !sessions_away_index(missing));
     T(tl_index_of(old_buf) == away && lib_poster_key(*session_find(7)) == 1000000);
+    // Its tile says which drive it's on, not a time left: nothing trims that folder
+    char left[64], want[8];
+    session_time_left(*session_find(7), left, sizeof left);
+    snprintf(want, sizeof want, "On %c:", (char)towupper(old_buf.s[0]));
+    T(!strcmp(left, want));
     T(session_find(10) && !_wcsicmp(session_find(10)->buffer.s, missing.s));
 
     // A move from the old folder takes its sessions along; the others stay

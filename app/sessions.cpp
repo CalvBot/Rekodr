@@ -1007,9 +1007,15 @@ static void sessions_rows_rebuild()
     }
 }
 
-// How long a session stays whole in the buffer, or how long the rest stays once its start has gone.
+// How long a session stays whole in the buffer, or how long the rest stays once its start has gone. One whose
+// footage is in a folder the buffer left isn't trimmed: it says which drive that is.
 static void session_time_left(const Session &s, char *out, i32 cap)
 {
+    if (_wcsicmp(s.buffer.s, g_app.config.buffer_dir.s)) {
+        if (s.buffer.s[0] && s.buffer.s[1] == L':') snprintf(out, cap, "On %c:", (char)towupper(s.buffer.s[0]));
+        else snprintf(out, cap, "In another folder");
+        return;
+    }
     i64 now = now_us(), oldest = g_app.recorder.oldest_us;
     // By length the buffer keeps buffer_hours; by size, about as long as it holds now.
     i64 keep = (i64)((g_app.config.buffer_hours > 0 ? g_app.config.buffer_hours : 24) * 3600e6);
