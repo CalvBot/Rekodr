@@ -3428,16 +3428,20 @@ static Path streamdeck_plugin_dest()
     return p;
 }
 
-// The plugin that comes with rekodr: streamdeck\ next to the exe, or in the source tree (app\build\rekodr.exe).
+// The plugin that comes with rekodr: streamdeck\ in the exe's version folder (installed), next to the exe (a
+// package), or in the source tree (app\build\rekodr.exe).
 static bool streamdeck_plugin_source(Path *out)
 {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(0, exe, MAX_PATH);
     wchar_t *slash = wcsrchr(exe, L'\\');
     if (slash) *slash = 0;
-    const wchar_t *tries[] = {L"%s\\streamdeck\\%s\\manifest.json", L"%s\\..\\..\\streamdeck\\%s\\manifest.json"};
-    for (const wchar_t *t : tries) {
-        swprintf(out->s, COUNT(out->s), t, exe, SD_PLUGIN);
+    wchar_t dirs[3][MAX_PATH];
+    swprintf(dirs[0], MAX_PATH, L"%s\\%hs", exe, REKODR_VERSION);
+    swprintf(dirs[1], MAX_PATH, L"%s", exe);
+    swprintf(dirs[2], MAX_PATH, L"%s\\..\\..", exe);
+    for (const wchar_t *d : dirs) {
+        swprintf(out->s, COUNT(out->s), L"%s\\streamdeck\\%s\\manifest.json", d, SD_PLUGIN);
         if (path_is_file(out->s)) {
             *wcsrchr(out->s, L'\\') = 0;
             wchar_t full[MAX_PATH];

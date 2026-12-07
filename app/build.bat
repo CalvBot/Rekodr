@@ -1,6 +1,7 @@
 @echo off
 rem Builds app\build\rekodr.exe from the single translation unit rekodr.cpp. `build debug` for a debug build,
-rem `build release` for an optimised build plus dist\rekodr-setup.exe and its update signature (release.ps1).
+rem `build release` for an optimised build plus the setup, dist\rekodr-setup.exe (pack.ps1), and its update signature
+rem (release.ps1).
 setlocal
 cd /d "%~dp0"
 if not exist build mkdir build
@@ -36,6 +37,9 @@ set "REKODR_FFMPEG=%CD%\deps\ffmpeg"
 if not exist "%REKODR_FFMPEG%\include\libavcodec\avcodec.h" (echo error: no FFmpeg bundle in %REKODR_FFMPEG%& exit /b 1)
 set FLAGS=%FLAGS% /I"%REKODR_FFMPEG%\include"
 set LIBS=%LIBS% /LIBPATH:"%REKODR_FFMPEG%\lib" avcodec.lib avformat.lib avfilter.lib avutil.lib swscale.lib swresample.lib avdevice.lib
+rem Delay-loaded, so the setup starts without them and the exe finds them in its version folder (install.cpp).
+set LIBS=%LIBS% delayimp.lib /ignore:4199
+for %%f in ("%REKODR_FFMPEG%\bin\*.dll") do call set "LIBS=%%LIBS%% /DELAYLOAD:%%~nxf"
 
 rem ASCII only: no byte above 127 in the sources, and no non-ASCII text written as hex escapes in strings either
 rem (a middle dot as C2 B7, say). Icon font glyphs (private use area, escapes starting EE or EF) are pictures, not
@@ -45,4 +49,5 @@ powershell -NoProfile -Command "$bad = 0; Get-ChildItem *.cpp,*.h,*.rc,*.bat | F
 rc /nologo /fo build\rekodr.res rekodr.rc || exit /b 1
 cl %FLAGS% rekodr.cpp build\rekodr.res /Fobuild\ /Fdbuild\ /Febuild\rekodr.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /INCREMENTAL:NO /PDBALTPATH:%%_PDB%% %LIBS% || exit /b 1
 xcopy /d /y /q "%REKODR_FFMPEG%\bin\*.dll" build\ >nul || (echo error: couldn't copy the FFmpeg DLLs into build& exit /b 1)
+if "%1"=="release" pwsh -NoProfile -ExecutionPolicy Bypass -File pack.ps1 || exit /b 1
 if "%1"=="release" pwsh -NoProfile -ExecutionPolicy Bypass -File release.ps1 || exit /b 1

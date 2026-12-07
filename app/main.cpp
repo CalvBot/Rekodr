@@ -496,6 +496,7 @@ static bool send_to_running(const char *command)
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
+    setup_dll_dir();
     CoInitializeEx(0, COINIT_APARTMENTTHREADED);
     InitializeSRWLock(&g_log_lock);
     InitializeSRWLock(&g_events.lock);

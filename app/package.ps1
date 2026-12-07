@@ -1,5 +1,5 @@
-# Writes dist\rekodr-<version>.msix, the Store package: the built exe, the logos drawn from assets\icons\rekodr.png, and
-# store\AppxManifest.xml with its version filled. The Store signs the package; -Cert signs it with a .pfx for
+# Writes dist\rekodr-<version>.msix, the Store package: the built exe, FFmpeg's DLLs, the Stream Deck plugin, the logos
+# drawn from assets\icons\rekodr.png, and store\AppxManifest.xml with its version filled. The Store signs the package; -Cert signs it with a .pfx for
 # sideloading in a test VM, which needs the manifest's Publisher as its subject.
 param([string]$Build = "$PSScriptRoot\build",
       [string]$Dist = "$PSScriptRoot\..\dist", [string]$Cert = "", [string]$CertPassword = "")
@@ -18,6 +18,13 @@ $layout = Join-Path $work "layout"
 try {
     New-Item -ItemType Directory -Force "$layout\images" | Out-Null
     Copy-Item "$Build\rekodr.exe" $layout
+    # FFmpeg's DLLs and the Stream Deck plugin beside the exe, where a package's exe finds them
+    $ffmpeg = if ($env:REKODR_FFMPEG) { $env:REKODR_FFMPEG } else { "$PSScriptRoot\deps\ffmpeg" }
+    $dlls = @(Get-ChildItem "$ffmpeg\bin" -Filter *.dll)
+    if (-not $dlls) { throw "no FFmpeg DLLs in $ffmpeg\bin" }
+    $dlls | Copy-Item -Destination $layout
+    New-Item -ItemType Directory -Force "$layout\streamdeck" | Out-Null
+    Copy-Item -Recurse "$PSScriptRoot\..\streamdeck\dev.calvbot.rekodr.sdPlugin" "$layout\streamdeck"
 
     $src = [Drawing.Image]::FromFile("$PSScriptRoot\..\assets\icons\rekodr.png")
     try {

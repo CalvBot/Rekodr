@@ -1,6 +1,7 @@
 // Updating itself. A background thread asks GitHub for the newest release a minute after start and then once a day.
-// When it is a newer version, the thread downloads that exe into local_dir\update, checking its size and SHA-256,
-// and the update is then ready: update_status() gives its version, and update_apply() swaps it in and restarts.
+// When it is a newer version, the thread downloads that setup into local_dir\update, checking its size and SHA-256,
+// and unpacks its payload into its version folder beside this exe (install.cpp). The update is then ready:
+// update_status() gives its version, and update_apply() swaps the setup in as rekodr.exe and restarts.
 //
 // The check reads GitHub's release API (UPDATE_API_URL). The version is tag_name without its "v"; the url, size and
 // sha256 are the rekodr-setup.exe asset's browser_download_url, size and digest ("sha256:<hex>"). The release notes
@@ -240,6 +241,15 @@ static bool update_parse(const char *json, i64 len, const u8 key[64], UpdateMani
     return update_signed(text, sig, key);
 }
 
+// A file next to this exe
+static Path update_beside(const wchar_t *name)
+{
+    Path p = {};
+    GetModuleFileNameW(0, p.s, MAX_PATH);
+    if (wchar_t *slash = wcsrchr(p.s, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - p.s), name);
+    return p;
+}
+
 // One check, and the download when there's a newer version. True when an update is ready.
 static bool update_check_once()
 {
@@ -307,6 +317,11 @@ static bool update_check_once()
         DeleteFileW(part.s);
         return false;
     }
+    // Its FFmpeg and streamdeck\ go in their version folder beside this exe now; the exe swaps in on apply.
+    Path here = update_beside(L"");
+    here.s[wcslen(here.s) - 1] = 0; // no trailing backslash
+    char why[512];
+    if (!setup_unpack(exe.s, here.s, m.version, why, sizeof why)) return update_fail("%s", why);
     g_update.exe = exe;
     str_set(g_update.version, m.version);
     InterlockedExchange(&g_update.state, UPDATE_READY);
@@ -410,15 +425,6 @@ static void update_wait_for_old()
         CloseHandle(old);
     }
     g_update_started_ms = GetTickCount64();
-}
-
-// A file next to this exe
-static Path update_beside(const wchar_t *name)
-{
-    Path p = {};
-    GetModuleFileNameW(0, p.s, MAX_PATH);
-    if (wchar_t *slash = wcsrchr(p.s, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - p.s), name);
-    return p;
 }
 
 // From main at start, in place of install_cleanup: a copy an update started keeps rekodr.old.exe for its first

@@ -21,6 +21,8 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <wincred.h>
+#include <compressapi.h>
+#pragma comment(lib, "cabinet.lib")
 #include <tlhelp32.h>
 #include <shellscalingapi.h>
 #include <windows.media.ocr.h>
