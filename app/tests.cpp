@@ -2500,7 +2500,7 @@ static void test_sessions_seen()
     CreateDirectoryW(g_app.paths.local_dir.s, 0);
     g_app.config.buffer_dir = g_app.paths.local_dir; // no activity.tsv: only the file comes back
     Sessions &ss = g_app.sessions;
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     ss.loaded = true;
     SessionState states[] = {SES_NOT_SAVED, SES_ASKING, SES_SAVED, SES_NOT_SAVED};
     for (i32 i = 0; i < COUNT(states); i++) {
@@ -2510,6 +2510,7 @@ static void test_sessions_seen()
         s.start_us = 1000000ll * (i + 1);
         s.end_us = s.start_us + 600000000;
         snprintf(s.name, sizeof s.name, "game %d", i);
+        s.buffer = g_app.config.buffer_dir;
     }
     ss.next_id = 4;
     T(sessions_unseen_count() == 3); // the saved one isn't in the list
@@ -2519,7 +2520,7 @@ static void test_sessions_seen()
     T(sessions_unseen_count() == 2 && ss.items[0].seen && ss.dirty);
     session_seen(2);
     sessions_stop(); // writes sessions.txt and waits for it
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     sessions_load();
     i32 seen = 0, unseen = 0;
     for (const Session &s : ss.items) {
@@ -2531,13 +2532,14 @@ static void test_sessions_seen()
     T(seen == 2 && unseen == 2 && sessions_unseen_count() == 1);
     DeleteFileW(path_join(g_app.paths.local_dir, L"sessions.txt").s);
     RemoveDirectoryW(g_app.paths.local_dir.s);
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     g_app.paths = keep;
     g_app.config.buffer_dir = buffer;
 }
 
-// Sessions belong to the buffer folder their footage is in. A buffer setting that changed without the footage (a
-// reset, a new first run's folder) never drops them, and at start the setting goes back to the folder with it.
+// Each session keeps the buffer folder its footage is in. Only those in the recorder's folder expire with it; one
+// in another folder goes only when its footage there is gone, and waits while that folder's drive isn't there. A
+// buffer move takes along only the sessions in the folder it moved.
 static void test_sessions_buffer()
 {
     wchar_t temp[MAX_PATH];
@@ -2551,72 +2553,62 @@ static void test_sessions_buffer()
     remove_tree(root);
     CreateDirectoryW(root.s, 0);
     g_app.paths.local_dir = root;
-    g_app.paths.config_dir = path_join(root, L"config");
-    g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.txt");
-    CreateDirectoryW(g_app.paths.config_dir.s, 0);
     Path old_buf = path_join(root, L"old"), new_buf = path_join(root, L"new");
-    CreateDirectoryW(old_buf.s, 0);
-    CreateDirectoryW(path_join(old_buf, L"video").s, 0); // the footage
+    // The old folder's footage: one segment, 1 s to 3 s
+    auto put = [](const Path &p, const char *text) {
+        FILE *f = _wfopen(p.s, L"wb");
+        if (f) { fputs(text, f); fclose(f); }
+    };
+    Path run = path_join(path_join(old_buf, L"video"), L"run1");
+    SHCreateDirectoryExW(0, run.s, 0);
+    put(path_join(run, L"anchor.txt"), "1000000");
+    put(path_join(run, L"list.csv"), "v_00000.mkv,0.000000,2.000000\n");
+    put(path_join(run, L"v_00000.mkv"), "x");
+    CreateDirectoryW(new_buf.s, 0);
+    // A folder on a drive that isn't there
+    Path missing = {};
+    DWORD drives = GetLogicalDrives();
+    for (i32 d = 25; d >= 3 && !missing.s[0]; d--)
+        if (!(drives & (1u << d))) swprintf(missing.s, MAX_PATH, L"%c:\\Rekodr\\buffer", L'A' + d);
 
     Sessions &ss = g_app.sessions;
     memset(&ss, 0, sizeof ss);
     ss.loaded = true;
-    ss.buffer = old_buf;
-    Session &s = ss.items[0];
-    s.id = 7;
-    s.state = SES_NOT_SAVED;
-    s.start_us = 1000000;
-    s.end_us = 2000000;
-    str_set(s.name, "game");
-    ss.next_id = 7;
-    ss.dirty = true;
-    sessions_stop(); // sessions.txt names the old folder
-
-    // The setting names a new, empty folder, whose oldest video is now: the session stays
     g_app.config.buffer_dir = new_buf;
+    struct { u32 id; i64 from, to; Path dir; } made[] = {
+        {7, 1500000, 2500000, old_buf},    // its footage is in the old folder
+        {8, 1500000, 2500000, new_buf},    // in the buffer, older than its oldest
+        {9, 10000000, 20000000, old_buf},  // the old folder has none of it
+        {10, 1500000, 2500000, missing},   // its drive isn't there
+    };
+    for (auto &m : made) {
+        Session *s = session_new("game.exe", "Game", m.from, m.to);
+        s->id = m.id;
+        s->state = SES_NOT_SAVED;
+        s->buffer = m.dir;
+    }
+    T(!_wcsicmp(session_find(8)->buffer.s, new_buf.s)); // a new one is the buffer's
+
+    // The recorder's oldest is now: only the session in its folder goes
     g_app.recorder.oldest_us = now_us();
     sessions_expire();
-    T(s.state == SES_NOT_SAVED);
-    // In its own folder, footage newer than its end means it's gone
-    g_app.config.buffer_dir = old_buf;
-    sessions_expire();
-    T(s.state == SES_FREE);
+    T(session_find(7) && !session_find(8) && session_find(9) && session_find(10));
 
-    // At start: the setting goes back to the folder with the sessions' footage when its own has none
-    memset(&ss, 0, sizeof ss);
-    g_app.config.buffer_dir = new_buf;
-    sessions_buffer_keep();
-    T(!_wcsicmp(g_app.config.buffer_dir.s, old_buf.s) && !_wcsicmp(ss.buffer.s, old_buf.s));
-    static Config back;
-    T(config_load(&back, g_app.paths) && !_wcsicmp(back.buffer_dir.s, old_buf.s)); // and it's saved
-    // When the setting's folder has footage too it stays, and the sessions keep theirs
-    CreateDirectoryW(new_buf.s, 0);
-    CreateDirectoryW(path_join(new_buf, L"video").s, 0);
-    memset(&ss, 0, sizeof ss);
-    g_app.config.buffer_dir = new_buf;
-    sessions_buffer_keep();
-    T(!_wcsicmp(g_app.config.buffer_dir.s, new_buf.s) && !_wcsicmp(ss.buffer.s, old_buf.s));
-    // Footage deleted from a drive that is there: the sessions take the setting's folder, and expire there
-    RemoveDirectoryW(path_join(old_buf, L"video").s);
-    memset(&ss, 0, sizeof ss);
-    sessions_buffer_keep();
-    T(!_wcsicmp(g_app.config.buffer_dir.s, new_buf.s) && !_wcsicmp(ss.buffer.s, new_buf.s));
-
-    // A move from their folder takes them along; one from another folder doesn't
-    memset(&ss, 0, sizeof ss);
-    ss.buffer = old_buf;
-    sessions_buffer_moved(new_buf, path_join(root, L"third"));
-    T(!_wcsicmp(ss.buffer.s, old_buf.s) && !ss.dirty);
-    sessions_buffer_moved(old_buf, new_buf);
-    T(!_wcsicmp(ss.buffer.s, new_buf.s) && ss.dirty);
-
-    // sessions.txt keeps the folder
-    ss.loaded = true;
+    // sessions.txt keeps each one's folder; at start the old folder is checked for their footage
+    ss.dirty = true;
     sessions_stop();
     memset(&ss, 0, sizeof ss);
-    g_app.config.buffer_dir = old_buf;
     sessions_load();
-    T(!_wcsicmp(ss.buffer.s, new_buf.s));
+    T(session_find(7) && !_wcsicmp(session_find(7)->buffer.s, old_buf.s));
+    T(!session_find(9));
+    T(session_find(10) && !_wcsicmp(session_find(10)->buffer.s, missing.s));
+
+    // A move from the old folder takes its sessions along; the others stay
+    ss.dirty = false;
+    sessions_buffer_moved(path_join(root, L"third"), new_buf);
+    T(!ss.dirty && !_wcsicmp(session_find(7)->buffer.s, old_buf.s));
+    sessions_buffer_moved(old_buf, new_buf);
+    T(ss.dirty && !_wcsicmp(session_find(7)->buffer.s, new_buf.s) && !_wcsicmp(session_find(10)->buffer.s, missing.s));
 
     sessions_stop();
     memset(&ss, 0, sizeof ss);
@@ -3302,7 +3294,7 @@ static void test_keep_off()
     g_markers.loaded = true, g_markers.count = 0;
     g_keep = {};
     Sessions &ss = g_app.sessions;
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     ss.loaded = true;
 
     i32 front = layer_register("test front", LAYER_SPANS, 0, 0, 0, 0);
@@ -3391,7 +3383,7 @@ static void test_keep_off()
     g_layers = {};
     g_markers.loaded = false, g_markers.count = 0;
     g_keep = {};
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     g_app.config.app_count = apps_before;
     SHFILEOPSTRUCTW op = {};
     wchar_t dir[MAX_PATH + 1] = {};
@@ -3459,14 +3451,14 @@ static void test_java_given_name()
     T(!sessions_game_ok("javaw.exe"));
     // the open session of a vanilla run is Minecraft once the service says so
     Sessions &ss = g_app.sessions;
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     ss.loaded = true;
     i64 t = 1000000000000ll;
     Session *s = session_new("javaw.exe", "Javaw", t, t + 60000000ll);
     str_set(c.apps[0].desc.s, "Minecraft");
     sessions_game_renamed("javaw.exe", false);
     T(s->state == SES_OPEN && !strcmp(s->name, "Minecraft"));
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     g_app.config = keep;
 }
 
@@ -3484,7 +3476,7 @@ static void test_session_change_game()
     c.apps[0].category = CAT_GAME;
     c.apps[0].session_mode = SESSION_ASK;
     Sessions &ss = g_app.sessions;
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     ss.loaded = true;
     i64 t = 1000000000000ll;
     Session *s = session_new("javaw.exe", "GT New Horizons", t, t + 60000000ll);
@@ -3500,7 +3492,7 @@ static void test_session_change_game()
     s->pid = 4242;
     T(sessions_run_pid("javaw.exe", t + 1000, t + 2000) == 4242 && !sessions_run_pid("javaw.exe", t - 2000, t - 1000) &&
       !sessions_run_pid("game.exe", t + 1000, t + 2000));
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     g_app.config = keep;
 }
 
@@ -3518,7 +3510,7 @@ static void test_sessions_other_game()
     c.apps[0].session_mode = SESSION_ASK;
     c.session_min_length_min = 1;
     Sessions &ss = g_app.sessions;
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     ss.loaded = true;
     i64 t = 1000000000000ll;
     Session *s = session_new("javaw.exe", "Spiral Knights", t, t + 600000000ll);
@@ -3536,7 +3528,7 @@ static void test_sessions_other_game()
             T(!strcmp(o.name, "Puzzle Pirates") && o.start_us == t + 660000000ll);
         }
     T(open == 1);
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     ss.loaded = true;
     s = session_new("javaw.exe", "javaw", t, t + 600000000ll);
     sessions_game_renamed("javaw.exe", false);
@@ -3552,7 +3544,7 @@ static void test_sessions_other_game()
     open = 0;
     for (const Session &o : ss.items) open += o.state == SES_OPEN;
     T(open == 0);
-    ss = {};
+    memset(&ss, 0, sizeof ss);
     // A new java process ends the open session, even inside the gap (FO killed, ATM10 started); the same one
     // extends it, and one carried over from the last run (no process known yet) takes the first one seen
     ss.loaded = true;
