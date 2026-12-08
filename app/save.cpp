@@ -2581,14 +2581,14 @@ static void edit_audio_out(MediaJob *mj, const char *src, i32 kbps, const char *
     o->is_default = is_default;
 }
 
-// The picture size a w x h video is scaled down to so it's at most `max_h` tall and 1920 wide, both even; 0 x 0 when
-// it fits already. Chat apps halve a video wider than 1920.
-static void link_fit_size(i32 w, i32 h, i32 max_h, i32 *fw, i32 *fh)
+// The picture size a w x h video is scaled down to so it's at most `max_h` tall and `max_w` wide (0 = any width), both
+// even; 0 x 0 when it fits already. Chat apps halve a video wider than 1920.
+static void link_fit_size(i32 w, i32 h, i32 max_h, i32 *fw, i32 *fh, i32 max_w = 1920)
 {
     *fw = *fh = 0;
     if (w <= 0 || h <= 0 || max_h <= 0) return;
     f64 s = (f64)max_h / h;
-    if (1920.0 / w < s) s = 1920.0 / w;
+    if (max_w > 0 && (f64)max_w / w < s) s = (f64)max_w / w;
     if (s >= 1) return;
     *fw = (i32)(w * s + 0.5) & ~1;
     *fh = (i32)(h * s + 0.5) & ~1;
@@ -2795,8 +2795,11 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     f64 src_kbps = m.duration > 0 ? src_bytes * 8 / 1000.0 / m.duration : 0;
     f64 copy_bytes = m.duration > 0 ? src_bytes * (span / m.duration) : 0;
     bool link_big = link && ((aim > 0 && copy_bytes > aim * 1.1) || (limit > 0 && copy_bytes > limit * (1 - SHARE_MARGIN)));
-    i32 fit_w = 0, fit_h = 0; // a Link made smaller (max_h)
+    // The picture made smaller: a Link's to max_h, and any kind's to the edit's height, keeping its shape
+    i32 fit_w = 0, fit_h = 0;
     if (link) link_fit_size(m.width, m.height, j.max_h, &fit_w, &fit_h);
+    if (j.edit.height && j.edit.height < (fit_h ? fit_h : m.height))
+        link_fit_size(m.width, m.height, j.edit.height, &fit_w, &fit_h, 0);
     // Layers switched on are drawn into the picture, from layers.ass in the work folder
     static LayerSet lays;
     static LayerSpan lay_spans[EDIT_MAX_ITEMS + EDIT_MAX_PIECES];
@@ -2804,7 +2807,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     bool lay = edit_layers(w, j, pc, np, &lays, lay_spans, &n_lay_spans) &&
                layers_ass(0, lays, j.edit.layer_on, j.edit.layer_on_count, lay_spans, n_lay_spans, dur, m.width, m.height) > 0;
     if (!lay) layer_set_free(&lays);
-    bool reencode = lay || share || zoom || colored || seq || j.end_card > 0 || (link && (!link_video_ok || link_big || fit_w));
+    bool reencode = lay || share || zoom || colored || seq || j.end_card > 0 || fit_w || (link && (!link_video_ok || link_big));
     // Recording wins: with the GPUs' video encoders busy, a re-encode is made on the CPU
     u8 vendor = w->cfg.vendor;
     if (reencode && vendor != VENDOR_CPU) {
@@ -2815,6 +2818,9 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         }
     }
     bool sized = reencode && (share || link) && aim > 0;
+    // A Keep or a playable copy made smaller keeps the source's bits per pixel, so its file shrinks with the picture
+    i32 fit_kbps = fit_w && !sized && !link && src_kbps > 0
+                       ? (i32)ImMax(1000.0, src_kbps * ((f64)fit_w * fit_h) / ((f64)m.width * m.height)) : 0;
     // The sound streams written: the mix alone, or (a link with `tracks`) the tracks, after a rebuilt mix when there
     // is one; a sized copy encodes every one at rate.audio_kbps
     i32 first_track = edit_has_mix(m) ? 1 : 0, tc = m.track_count < MEDIA_MAX_TRACKS ? m.track_count : MEDIA_MAX_TRACKS;
@@ -2963,7 +2969,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         MediaOut *vo;
         if (reencode) {
             vo = media_add_output(&mj, j.end_card > 0 ? "vend" : fit_w ? "vfit" : pic, false);
-            str_set(vo->encoder, edit_encoder_opts(vendor, sized ? video_kbps : 0, vo->opts, sizeof vo->opts));
+            str_set(vo->encoder, edit_encoder_opts(vendor, sized ? video_kbps : fit_kbps, vo->opts, sizeof vo->opts));
         } else {
             vo = media_add_output(&mj, "0:v:0", true);
         }
@@ -3011,6 +3017,9 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
                  transitions_any(tr, np) ? "yes" : "no",
                  zoom ? j.edit.key_count : 0, colored ? "changed" : "as recorded", mix ? "re-mixed" : "as recorded", reencode ? "re-encoded" : "copied", final8);
         if (adv) log_line("%s %u: advanced, %d items", share ? "share" : link ? "link" : "keep", req.id, j.edit.item_count);
+        if (fit_w && !link)
+            log_line("%s %u: %dx%d made %dx%d%s", share ? "share" : "keep", req.id, m.width, m.height, fit_w, fit_h,
+                     fit_kbps ? " at the source's bits per pixel" : "");
         if (link) log_line("link %u: source %s / %s%s", req.id, vcodec[0] ? vcodec : "-", acodec[0] ? acodec : "-",
                            fit_w ? ", made smaller" : "");
         if (sized)
@@ -3584,6 +3593,7 @@ static void saved_check()
 static void toast_saved(SaveKind kind, const char *path, const char *game, const char *game_exe); // toast.cpp
 static void toast_save_failed(SaveKind kind, const char *why);
 static void render_on_save(u32 id, i64 what, const char *text); // render.cpp
+static void render_saved_clip(const char *path, const char *game_exe);
 
 static void save_on_event(const Event &e)
 {
@@ -3613,6 +3623,7 @@ static void save_on_event(const Event &e)
         g_app.saving.jobs_running--;
         log_line("save %u: saved %s", id, e.text);
         saved_add(v->kind, v->from_us, v->to_us, e.text);
+        if (v->kind == SAVE_CLIP) render_saved_clip(e.text, v->game_exe);
         pipe_saved(v->kind, true, e.text, v);
         if (v->quiet) break;
         if (v->kind == SAVE_SESSION) sound_event(SOUND_SESSION_SAVED);

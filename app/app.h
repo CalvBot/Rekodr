@@ -110,6 +110,7 @@ struct AppInfo {
     SessionMode session_mode; // games only
     ToastClip   toast_clip;   // games only: Clip saved over it, DEFAULT = Config.toast_clip
     i8          mic;          // games only: the Mic track while it's played, 1 = on, -1 = off, 0 = Config.mic
+    i16         save_h;       // games only: the height its clips are kept at, 0 = Config.save_h, -1 = as recorded
     RecOverride rec;          // games only
     i64         last_heard_us;
     char        path[MAX_PATH]; // where its exe was last heard from (UTF-8), for folder rules; "" = not known
@@ -350,6 +351,7 @@ struct Config {
     bool clock_24h;      // times of day as 21:04 rather than 9:04 pm (Windows' own format until changed)
     bool timeline_live; // the Timeline opens live: the playhead on the newest footage, the view following it (on)
     bool render_edits;   // an edited clip's file in Clips is its edit rendered, the original in Source (on)
+    i32  save_h;         // the height a clip is kept at (SAVE_HEIGHTS), unless its game has its own; 0 = as recorded
     f32 share_max_mb;    // the biggest file Share makes, in MiB as Discord counts (20)
     f32 social_copy_mb;  // the biggest video chat cards play from a link (MB), made about 5% under it, 8 to 1024 (200)
     i32 share_min_quality; // Lower quality to fit: a copy may go down to this percent of the recommended bitrate
@@ -721,7 +723,13 @@ struct EditRecord {
     i32      ikey_count;
     char     layer_on[LAYER_MAX][LAYER_NAME_MAX]; // the layers drawn into the picture, by name
     i32      layer_on_count;
+    // The picture made at most this tall, wider pictures keeping their shape: by Keep, Share and the clip's playable
+    // copy (render.cpp). 0 = as recorded.
+    i32      height;
 };
+
+// The heights a clip can be kept at, besides as recorded (EditRecord.height, Config.save_h)
+static const i32 SAVE_HEIGHTS[] = {1080, 720, 480};
 
 // The editor's keyed lanes: the zoom (0), each volume slot (1 + slot), then each colour (ED_COLOR + colour).
 enum { ED_COLOR = EDIT_MASTER + 2, ED_LANES = ED_COLOR + EDIT_COLORS };

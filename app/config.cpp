@@ -422,6 +422,23 @@ static ToastClip toast_clip_for(const Config &c, const char *game_exe)
     return c.toast_clip == TOAST_CLIP_DEFAULT ? TOAST_CLIP_FULL : c.toast_clip;
 }
 
+// A height clips can be kept at (SAVE_HEIGHTS), else 0: as recorded.
+static i32 save_h_valid(i32 h)
+{
+    for (i32 i = 0; i < COUNT(SAVE_HEIGHTS); i++)
+        if (h == SAVE_HEIGHTS[i]) return h;
+    return 0;
+}
+
+// The height clips of `game_exe` (lower case, "" for none) are kept at: its own choice, else Config.save_h. 0 = as
+// recorded.
+static i32 save_h_for(const Config &c, const char *game_exe)
+{
+    for (i32 i = 0; game_exe && game_exe[0] && i < c.app_count; i++)
+        if (!strcmp(c.apps[i].exe.s, game_exe) && c.apps[i].save_h) return c.apps[i].save_h < 0 ? 0 : c.apps[i].save_h;
+    return c.save_h;
+}
+
 // Whether the Mic track records while `game_exe` (lower case, "" for none) is played: its own choice, else Config.mic.
 static bool mic_for(const Config &c, const char *game_exe)
 {
@@ -882,6 +899,7 @@ static AmPluginTicks *am_plugin_ticks(Config *c, const char *folder, bool add)
     return t;
 }
 
+static void config_set_rest(Config *c, const char *key, char *value);
 static void config_set(Config *c, const char *key, char *value)
 {
     wchar_t wide[MAX_PATH];
@@ -987,7 +1005,18 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "wave_keep_days")) real(&c->wave_keep_days);
     else if (!strcmp(key, "game_lookup")) c->game_lookup = atoi(value) != 0;
     else if (!strcmp(key, "steam_type_check")) boolean(&c->steam_type_check);
-    else if (!strcmp(key, "send_stats")) boolean(&c->send_stats);
+    else config_set_rest(c, key, value);
+}
+
+// The rest of config_set's keys: one chain of them all is nested too deep for the compiler.
+static void config_set_rest(Config *c, const char *key, char *value)
+{
+    wchar_t wide[MAX_PATH];
+    auto path = [&](Path *p) { utf8_to_wide(value, wide, MAX_PATH); wcscpy_s(p->s, wide); };
+    auto boolean = [&](bool *b) { *b = !strcmp(value, "true") || !strcmp(value, "1"); };
+    auto real = [&](f32 *f) { *f = (f32)atof(value); };
+
+    if (!strcmp(key, "send_stats")) boolean(&c->send_stats);
     else if (!strcmp(key, "send_crashes")) boolean(&c->send_crashes);
     else if (!strcmp(key, "worker_reports")) boolean(&c->worker_reports);
     else if (!strcmp(key, "clip_updates")) c->clip_updates = !strcmp(value, "app") ? 1 : 0;
@@ -1015,6 +1044,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "social_copy_mb")) real(&c->social_copy_mb);
     else if (!strcmp(key, "share_min_quality")) c->share_min_quality = atoi(value);
     else if (!strcmp(key, "render_edits")) boolean(&c->render_edits);
+    else if (!strcmp(key, "save_height")) c->save_h = save_h_valid(atoi(value));
     else if (!strcmp(key, "share_kbps_custom")) boolean(&c->share_kbps_custom);
     else if (!strncmp(key, "share_kbps_", 11)) { // share_kbps_1080_60 = 12000
         i32 height = 0, fps = 0;
@@ -1078,9 +1108,9 @@ static void config_set(Config *c, const char *key, char *value)
         }
     } else if (!strcmp(key, "app")) {
         // app = overwatch.exe | Overwatch | game | ask | bitrate | fps | rate control | quality | preset | height |
-        //       path | window | clip saved | mic
-        char *f[14] = {};
-        i32 n = split_fields(value, f, 14);
+        //       path | window | clip saved | mic | save height
+        char *f[15] = {};
+        i32 n = split_fields(value, f, 15);
         if (n >= 3) {
             AppInfo *a = config_app(c, f[0]);
             if (!a) return;
@@ -1097,6 +1127,7 @@ static void config_set(Config *c, const char *key, char *value)
             if (n >= 12) a->rec.window = atoi(f[11]);
             if (n >= 13) a->toast_clip = toast_clip_parse(f[12]);
             if (n >= 14) a->mic = (i8)(atoi(f[13]) > 0 ? 1 : atoi(f[13]) < 0 ? -1 : 0);
+            if (n >= 15) a->save_h = (i16)(atoi(f[14]) < 0 ? -1 : save_h_valid(atoi(f[14])));
         }
     } else if (!strcmp(key, "mic_device")) {
         // mic_device = on | mono | Line (RODE AI-1) | {0.0.1.00000000}.{...}
@@ -1320,6 +1351,7 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "share_link_days = %d\n", c.share_link_days);
     fprintf(f, "embed_style = %s\n", embed_style_id(c.embed_style));
     boolean("render_edits", c.render_edits);
+    fprintf(f, "save_height = %d\n", c.save_h);
     boolean("clock_24h", c.clock_24h);
     boolean("timeline_live", c.timeline_live);
     fprintf(f, "popup_monitor = %d\npopup_corner = %s\n", c.popup_monitor, corner_name(c.popup_corner));
@@ -1368,15 +1400,15 @@ static bool config_save(const Config &c, const Paths &paths)
         fprintf(f, "\n");
     }
     fprintf(f, "\n# app = exe | name | category | session mode | bitrate (Mbps) | fps | rate control | quality | preset"
-               " | height | where it was last heard | capture window | clip saved | mic\n"
+               " | height | where it was last heard | capture window | clip saved | mic | save height\n"
                "# (a game's own settings; 0 or empty = the default. capture window and mic: 1 = yes, -1 = no."
-               " clip saved: full, small or off)\n");
+               " clip saved: full, small or off. save height: 1080, 720 or 480, -1 = as recorded)\n");
     for (i32 i = 0; i < c.app_count; i++) {
         const AppInfo &a = c.apps[i];
-        fprintf(f, "app = %s | %s | %s | %s | %g | %d | %s | %d | %s | %d | %s | %d | %s | %d\n", a.exe.s, a.name.s,
+        fprintf(f, "app = %s | %s | %s | %s | %g | %d | %s | %d | %s | %d | %s | %d | %s | %d | %d\n", a.exe.s, a.name.s,
                 category_name(a.category), session_mode_name(a.session_mode), a.rec.bitrate_mbps, a.rec.fps,
                 a.rec.rate_control.s, a.rec.cq, a.rec.preset.s, a.rec.height, a.path, a.rec.window,
-                toast_clip_name(a.toast_clip), a.mic);
+                toast_clip_name(a.toast_clip), a.mic, a.save_h);
     }
     fprintf(f, "\n# mic_device = on | off, mono | stereo, name | endpoint id (a mic added, on a track of its own)\n");
     for (i32 i = 0; i < c.input_count; i++)

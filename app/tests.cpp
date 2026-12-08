@@ -1281,6 +1281,17 @@ static void test_edit_run()
     T(!strcmp(p.streams[1].title, CAM_STREAM_TITLE) && !strcmp(p.streams[2].title, "Mix") &&
       !strcmp(p.streams[4].title, "Mic") && !strcmp(p.genre, "Test Game") && p.chapter_count == 2);
 
+    // Kept at a lower height: re-encoded smaller in its shape, the tracks and chapters kept
+    e.edit.height = 90;
+    str_set(e.stem, "lower");
+    w->req = req;
+    T(edit_run(w, out, sizeof out) == SAVE_EV_DONE);
+    made = path_join(e.out_dir, L"lower.mp4");
+    T(export_probe(made, &p, err, sizeof err) && p.streams[0].type == 'v' && p.streams[0].width == 160 &&
+      p.streams[0].height == 90 && p.duration > 3.9 && p.duration < 4.2);
+    T(p.stream_count >= 4 && !strcmp(p.streams[1].title, "Mix") && p.chapter_count == 2);
+    e.edit.height = 0;
+
     // Keep with two pieces: re-encoded on the CPU, every track cut and joined, the Kill chapter moved up with its piece
     e.edit.pieces[0] = {0.5, 1.5, 0, 0};
     e.edit.pieces[1] = {1.8, 2.8, 0, 0};
@@ -4414,6 +4425,88 @@ static void test_settings_round_trip()
 // Share: the recommended rate, the bitrates for a size, and what one click does with a clip.
 // Playable copies (render.cpp): where a rendered clip's files are, what the copies come to, when one is made or put
 // back, and the swap into Clips and back on real files.
+// The height a clip is kept at: a game's own, else the one for all; the edit that says it; the size it makes; and a
+// clip saved from the buffer kept at its game's.
+static void test_save_height()
+{
+    static Config c;
+    c = {};
+    T(save_h_for(c, "") == 0 && save_h_for(c, 0) == 0);
+    c.save_h = 720;
+    AppInfo *same = config_app(&c, "same.exe"), *src = config_app(&c, "src.exe"), *low = config_app(&c, "low.exe");
+    src->save_h = -1;
+    low->save_h = 480;
+    T(save_h_for(c, "same.exe") == 720 && save_h_for(c, "src.exe") == 0 && save_h_for(c, "low.exe") == 480);
+    T(save_h_for(c, "unknown.exe") == 720 && same->save_h == 0);
+    T(save_h_valid(1080) == 1080 && save_h_valid(480) == 480 && save_h_valid(900) == 0 && save_h_valid(-1) == 0);
+
+    // The size made: the height kept, the shape too, any width unless capped
+    i32 w, h;
+    link_fit_size(2560, 1440, 720, &w, &h, 0);
+    T(w == 1280 && h == 720);
+    link_fit_size(3440, 1440, 1080, &w, &h, 0);
+    T(w == 2580 && h == 1080);
+    link_fit_size(3440, 1440, 1080, &w, &h);
+    T(w == 1920 && h == 804);
+    link_fit_size(1280, 720, 1080, &w, &h, 0);
+    T(w == 0 && h == 0); // fits already
+
+    // An edit with only a height: something to render only for a taller clip
+    static EditRecord e;
+    e = {};
+    e.height = 720;
+    T(!edit_is_default(e));
+    MediaInfo tall = {}, same_h = {};
+    tall.height = 1080;
+    same_h.height = 720;
+    T(edit_shrinks(e, tall) && edit_makes_copy(e, tall));
+    T(!edit_shrinks(e, same_h) && !edit_makes_copy(e, same_h));
+    e.fade_in = 1;
+    T(edit_makes_copy(e, same_h)); // the fade is still an edit
+    e = {};
+    T(!edit_makes_copy(e, tall));
+
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path file = {};
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-h-%u.edit.txt", temp, GetCurrentProcessId());
+    e.height = 480;
+    edit_write(file, e);
+    static EditRecord r;
+    edit_read(file, &r);
+    T(r.height == 480);
+    FILE *f = _wfopen(file.s, L"wb");
+    if (f) { fputs("height = 900\n", f); fclose(f); }
+    edit_read(file, &r);
+    T(r.height == 0); // not a height clips are kept at
+    DeleteFileW(file.s);
+
+    // A clip saved from the buffer: its edit says its game's height, the rest of an edit already there kept
+    Path keep = g_app.config.save_dir;
+    i32 keep_h = g_app.config.save_h;
+    swprintf(g_app.config.save_dir.s, MAX_PATH, L"%srekodr-test-saveh-%u", temp, GetCurrentProcessId());
+    Path data = save_data_dir(g_app.config.save_dir), edit = path_join(data, L"Clip 2.edit.txt");
+    char clip8[MAX_PATH * 3];
+    wide_to_utf8(path_join(path_join(g_app.config.save_dir, L"Clips"), L"Clip 2.mp4").s, clip8, sizeof clip8);
+    g_app.config.save_h = 0;
+    render_saved_clip(clip8, "");
+    T(!file_exists(edit.s)); // as recorded: no edit
+    g_app.config.save_h = 720;
+    static EditRecord had;
+    had = {};
+    had.fade_out = 2;
+    SHCreateDirectoryExW(0, data.s, 0);
+    edit_write(edit, had);
+    render_saved_clip(clip8, "");
+    edit_read(edit, &r);
+    T(r.height == 720 && r.fade_out == 2);
+    DeleteFileW(edit.s);
+    RemoveDirectoryW(data.s);
+    RemoveDirectoryW(g_app.config.save_dir.s);
+    g_app.config.save_dir = keep;
+    g_app.config.save_h = keep_h;
+}
+
 static void test_render()
 {
     LibItem items[3] = {};
@@ -12133,6 +12226,7 @@ int main()
     test_plugins();
     test_lanes();
     test_share();
+    test_save_height();
     test_render();
     test_chapters();
     test_wave_chunks();

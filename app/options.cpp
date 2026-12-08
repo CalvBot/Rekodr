@@ -1113,6 +1113,32 @@ static void toast_clip_preview(ToastClip style, ImVec2 a, ImVec2 b)
     }
 }
 
+// Chips for the height clips are kept at: a game's own from "Same as all" (0, then -1 for Source), else from Source
+// (0). True when one was picked.
+static const char *const SAVE_H_CHIPS[] = {"Same as all", "Source", "1080p", "720p", "480p"};
+static i32 save_h_chip_value(i32 i, bool game) { return i == 1 ? (game ? -1 : 0) : i ? SAVE_HEIGHTS[i - 2] : 0; }
+static f32 save_h_chips_w(bool game)
+{
+    f32 w = 0;
+    for (i32 i = game ? 0 : 1; i < COUNT(SAVE_H_CHIPS); i++) w += text_w(g_font, SAVE_H_CHIPS[i]) + 2 * kit_px(14) + (w > 0 ? dp(6) : 0);
+    return w;
+}
+static bool save_h_chips(const char *id, bool game, i32 *v)
+{
+    bool changed = false;
+    for (i32 i = game ? 0 : 1; i < COUNT(SAVE_H_CHIPS); i++) {
+        if (i > (game ? 0 : 1)) ImGui::SameLine(0, dp(6));
+        char label[48];
+        snprintf(label, sizeof label, "%s##%s%d", SAVE_H_CHIPS[i], id, i);
+        i32 h = save_h_chip_value(i, game);
+        if (kit_chip(label, *v == h, 0, text_w(g_font, SAVE_H_CHIPS[i]) + 2 * kit_px(14)) && *v != h) {
+            *v = h;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 static bool toast_clip_chips(const char *id, i32 first, ToastClip *v)
 {
     bool changed = false;
@@ -1432,6 +1458,14 @@ static void game_settings_popup()
         log_named("options: %s clip saved popup: %s", a.exe.s, a.toast_clip ? toast_clip_name(a.toast_clip) : "same as all");
         options_apply(0);
     }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Keep clips at");
+    i32 keep_h = a.save_h;
+    if (save_h_chips("gamekeep", true, &keep_h)) {
+        a.save_h = (i16)keep_h;
+        log_named("options: %s clips kept at %d (0 = same as all, -1 = as recorded)", a.exe.s, keep_h);
+        options_apply(0);
+    }
     ImGui::PopStyleColor();
 
     if (rec_changed) {
@@ -1475,6 +1509,8 @@ static void game_summary(const AppInfo &a, char *out, i32 cap)
     else if (a.toast_clip == TOAST_CLIP_SMALL) add("small popup");
     else if (a.toast_clip == TOAST_CLIP_OFF) add("no popup");
     if (a.mic) add(a.mic > 0 ? "mic on" : "mic off");
+    if (a.save_h < 0) add("clips as recorded");
+    else if (a.save_h) { snprintf(t, sizeof t, "clips at %dp", a.save_h); add(t); }
     i32 keys = 0;
     for (i32 i = 0; i < g_app.config.hotkey_count; i++) keys += !strcmp(g_app.config.hotkeys[i].game.s, a.exe.s);
     if (keys) { snprintf(t, sizeof t, "%d hotkey%s", keys, keys == 1 ? "" : "s"); add(t); }
@@ -6796,6 +6832,13 @@ static void options_general()
         options_apply(0);
     }
     opt_copies_row();
+    opt_row_begin("Keep clips at", "Lower makes smaller files, once no game is played. A game can have its own, in Apps",
+                  save_h_chips_w(false));
+    if (save_h_chips("keep", false, &c.save_h)) {
+        log_line("options: clips kept at %d (0 = as recorded)", c.save_h);
+        options_apply(0);
+    }
+    opt_row_end();
     opt_card_end();
 
     // The editor's waveforms, cached so a file opens with them at once. Counted when the section comes into view
