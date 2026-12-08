@@ -70,6 +70,8 @@ struct R2Status {
     char         text[256]; // ready to show
     char         who[128];  // the Cloudflare account's name, once known
     char         account[40]; // the Cloudflare account's id, once known
+    bool         r2_on;       // a sign-in's setup got past the bucket, so R2 is on: setup's Sharing page moves on
+    char         fix[160];    // FAILED: the Cloudflare dashboard page that fixes it, "" for none
 };
 
 struct R2Share {
@@ -279,6 +281,8 @@ static struct {
     bool      removal_read; // removal has been read from removing.txt (r2_removal_load_locked)
     R2Address address;
     bool      r2_off_alert; // R2_SETUP_R2_OFF: the sign-in's alerts choice, for r2_off_check
+    bool      background;   // setup's Sharing page moved on: the running setup ends in toasts (r2_setup_end)
+    bool      retry;        // FAILED at the Worker: the quiet check sets up once more (r2_quiet_check)
 } g_r2;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1646,6 +1650,8 @@ static void r2_load_locked();
 static void r2_save_locked();
 static void r2_post(R2EventKind kind, i64 b);
 static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
+static void toast_notice_action(const char *title, const char *text, bool failed, const char *action,
+                                const char *url); // toast.cpp
 
 // Sign in again: Cloudflare turned the bucket's key away, or the bucket is gone. config_dir\signin.txt holds the
 // "<account>/<bucket>" it happened to, kept over restarts until a setup works (r2_set_status with R2_SETUP_OK).
@@ -4280,6 +4286,8 @@ static void r2_set_status(R2SetupState state, const char *fmt, ...)
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.status.state = state;
     str_set(g_r2.status.text, text);
+    g_r2.status.fix[0] = 0;
+    g_r2.status.r2_on = g_r2.status.r2_on && state == R2_SETUP_BUSY;
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (state == R2_SETUP_FAILED || state == R2_SETUP_NO_TOKEN_SCOPE) log_line("r2: setup: %s", text);
     else DEV_LOG("r2: setup: %s", text);
@@ -4435,9 +4443,41 @@ static void r2_new_subdomain(char out[11])
     if (out[0] >= '0' && out[0] <= '9') out[0] = (char)('a' + (out[0] - '0'));
 }
 
-// Puts the app's own Worker on the account with the bucket's keys and gives it its workers.dev address, making the
-// account's subdomain when it has none. Sets c->public_url; false once the status says what went wrong. A key made
-// a moment ago can take a few seconds before Cloudflare takes it (`fresh`).
+// The Worker step failed: the status says why, and the quiet check sets up once more (r2_quiet_check). Without the
+// account's workers.dev address it says to open Workers in the dashboard, which makes one, and links there.
+static void r2_worker_failed(const R2Conf &c, bool no_subdomain, const char *fmt, ...)
+{
+    char text[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    if (no_subdomain)
+        r2_set_status(R2_SETUP_FAILED, "Open Workers in Cloudflare once to make your workers.dev address");
+    else r2_set_status(R2_SETUP_FAILED, "%s", text);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.retry = true;
+    if (no_subdomain)
+        snprintf(g_r2.status.fix, sizeof g_r2.status.fix, "https://dash.cloudflare.com/%s/workers-and-pages",
+                 c.account);
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (no_subdomain) log_line("r2: no workers.dev address: %s", text);
+}
+
+// Whether Cloudflare's answer is about the account having no workers.dev subdomain.
+static bool r2_names_subdomain(const char *text)
+{
+    char low[400];
+    i32 i = 0;
+    for (; text[i] && i < (i32)sizeof low - 1; i++) low[i] = (char)tolower((u8)text[i]);
+    low[i] = 0;
+    return strstr(low, "subdomain") != 0;
+}
+
+// Gives the account its workers.dev subdomain when it has none, then puts the app's own Worker on it with the bucket's
+// keys and turns on the Worker's address: Cloudflare takes no Worker on an account without a subdomain. Sets
+// c->public_url; false once the status says what went wrong. A key made a moment ago can take a few seconds before
+// Cloudflare takes it (`fresh`): it gets a few tries, each wait twice the last.
 static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
 {
     static char resp[16384];
@@ -4448,31 +4488,42 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
         r2_set_status(R2_SETUP_FAILED, APP_NAME " is missing the clip pages' Worker: reinstall it");
         return false;
     }
-    bool ok = false;
-    for (i32 tries = fresh ? 10 : 1; tries > 0 && !g_r2.stop; tries--) {
-        ok = r2_worker_deploy(*c, token, parts, 2, true, why, sizeof why);
-        if (ok || (!strstr(why, " 401") && !strstr(why, " 403")) || tries == 1) break;
-        Sleep(3000);
-    }
-    if (!ok) {
-        r2_set_status(R2_SETUP_FAILED, "Couldn't put up the clip pages' Worker: %s", why);
-        return false;
-    }
-    r2_worker_mark(*c, parts, 2);
-
+    const i32 TRIES = fresh ? 4 : 1;
     char sub[64] = "";
     snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
-    u32 s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+    u32 s = 0;
+    for (i32 i = 0, wait = 2000; i < TRIES && !g_r2.stop; i++, wait *= 2) {
+        if (i) Sleep((DWORD)wait);
+        s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+        if (s != 401 && s != 403) break;
+    }
     if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0]) {
+        bool none = r2_ok(s) || s == 404; // Cloudflare said there's none, rather than refusing to say
         char name[11];
         r2_new_subdomain(name);
         snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", name);
         s = r2_cf("PUT", path, token, body, resp, sizeof resp);
         if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0]) {
-            r2_cf_fail(s, resp, "making the account's workers.dev address");
+            char msg[200] = "";
+            if (s) r2_cf_error(resp, msg, sizeof msg);
+            if (!s) r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
+            else r2_worker_failed(*c, none || r2_names_subdomain(msg), "Couldn't make the account's workers.dev "
+                                  "address: Cloudflare answered %u%s%s", s, msg[0] ? ": " : "", msg);
             return false;
         }
+        log_line("r2: made the workers.dev subdomain");
     }
+    bool ok = false;
+    for (i32 i = 0, wait = 2000; i < TRIES && !g_r2.stop; i++, wait *= 2) {
+        if (i) Sleep((DWORD)wait);
+        ok = r2_worker_deploy(*c, token, parts, 2, true, why, sizeof why);
+        if (ok || r2_names_subdomain(why) || (!strstr(why, " 401") && !strstr(why, " 403"))) break;
+    }
+    if (!ok) {
+        r2_worker_failed(*c, r2_names_subdomain(why), "Couldn't put up the clip pages' Worker: %s", why);
+        return false;
+    }
+    r2_worker_mark(*c, parts, 2);
     // For the address window: the subdomain, and the account's other Workers it also names
     i32 others = -1, cap = 1 << 20;
     char *list = (char *)malloc((size_t)cap);
@@ -4506,6 +4557,9 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     char path[256], body[1024];
     *fresh = *refused = *made = false;
     r2_set_status(R2_SETUP_BUSY, "Checking your account...");
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.retry = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
     u32 s = r2_cf("GET", "/accounts?per_page=50", bearer, 0, resp, sizeof resp);
     char ids[8][40], names[8][128];
     i32 n = r2_ok(s) ? r2_parse_accounts(resp, ids, names, 8) : 0;
@@ -4557,6 +4611,11 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
             r2_made_set(c->account, c->bucket);
         }
     }
+
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.status.r2_on = true;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_post(R2_EV_STATUS, R2_SETUP_BUSY);
 
     // Unfinished uploads aborted after a day (R2_LIFECYCLE), unless the player has rules of their own on it
     snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/lifecycle", c->account, c->bucket);
@@ -4724,10 +4783,20 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
     SecureZeroMemory(&c, sizeof c);
 }
 
-// A sign-in's setup that worked shows the address window (r2_address_popup).
-static void r2_address_after_signin()
+// How a sign-in's setup ends: in toasts when it ran in the background (`quiet`, or setup's Sharing page moved on
+// without it: r2_setup_background), else the address window (r2_address_popup) when it worked.
+static void r2_setup_end(bool quiet)
 {
-    if (r2_status().state != R2_SETUP_OK) return;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    quiet = quiet || g_r2.background;
+    g_r2.background = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    bool ok = r2_status().state == R2_SETUP_OK;
+    if (quiet) {
+        r2_post(R2_EV_QUIET, ok ? R2_QUIET_DONE : R2_QUIET_FAILED);
+        return;
+    }
+    if (!ok) return;
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.ask = g_r2.address.sub[0] != 0;
     g_r2.address.state = R2_ADDR_IDLE;
@@ -4735,16 +4804,32 @@ static void r2_address_after_signin()
     r2_post(R2_EV_STATUS, 0);
 }
 
+// Setup's Sharing page moves on while a sign-in's setup it started is past R2 (R2Status.r2_on): the rest goes on in
+// the background and ends in toasts. False when that setup has ended already, so the page shows how.
+static bool r2_setup_background()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    bool busy = g_r2.status.state == R2_SETUP_BUSY && g_r2.status.r2_on;
+    if (busy) g_r2.background = true;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (busy) r2_post(R2_EV_QUIET, R2_QUIET_START);
+    return busy;
+}
+
 // Whether R2 is on yet: the account's buckets, one at most, with the sign-in's access token. Once that answers, the
 // sign-in carries on (r2_run_setup) from "R2 is on"; while R2 is still off nothing changes. The quiet check
 // (r2_quiet_check) finds the account first when this run of Rekodr hasn't, and finding R2 off only sets the status;
-// its setup says what it did in toasts (R2_EV_QUIET) and never opens the address window.
+// it also sets up once more after a failed Worker step (g_r2.retry). Its setup says what it did in toasts
+// (R2_EV_QUIET) and never opens the address window.
 static void r2_run_r2_check(const R2Task &t)
 {
     static char bearer[2048], resp[8192];
     R2Status st = r2_status();
     u32 s = 0;
-    bool off = st.state == R2_SETUP_R2_OFF, fresh = t.quiet && (st.state == R2_SETUP_IDLE || off);
+    AcquireSRWLockShared(&g_r2.lock);
+    bool retry = t.quiet && st.state == R2_SETUP_FAILED && g_r2.retry;
+    ReleaseSRWLockShared(&g_r2.lock);
+    bool off = st.state == R2_SETUP_R2_OFF, fresh = t.quiet && (st.state == R2_SETUP_IDLE || off || retry);
     if ((off || fresh) && r2_oauth_access(bearer, sizeof bearer)) {
         char account[40];
         str_set(account, st.account);
@@ -4764,13 +4849,13 @@ static void r2_run_r2_check(const R2Task &t)
         }
     }
     R2SetupState now = r2_status().state;
-    if (r2_ok(s) && (now == R2_SETUP_R2_OFF || (fresh && now == R2_SETUP_IDLE))) {
+    bool again = now == R2_SETUP_IDLE || (retry && now == R2_SETUP_FAILED);
+    if (r2_ok(s) && (now == R2_SETUP_R2_OFF || (fresh && again))) {
         log_line("r2: R2 is on now");
         if (t.quiet) r2_post(R2_EV_QUIET, R2_QUIET_START);
         r2_set_status(R2_SETUP_BUSY, "R2 is on");
         r2_run_setup(t, bearer);
-        if (t.quiet) r2_post(R2_EV_QUIET, r2_status().state == R2_SETUP_OK ? R2_QUIET_DONE : R2_QUIET_FAILED);
-        else r2_address_after_signin();
+        r2_setup_end(t.quiet);
     } else if (s && !r2_ok(s)) {
         char msg[200];
         if (r2_cf_error(resp, msg, sizeof msg) != CF_R2_OFF) DEV_LOG("r2: R2 check: %u %s", s, msg);
@@ -4811,7 +4896,7 @@ static void r2_run_signin(const R2Task &t)
         setup.oauth = true;
         r2_run_setup(setup, o.access);
         SecureZeroMemory(&setup, sizeof setup);
-        r2_address_after_signin();
+        r2_setup_end(false);
     }
     SecureZeroMemory(&o, sizeof o);
 }
@@ -6060,7 +6145,7 @@ static DWORD WINAPI r2_thread(void *)
             if (r2_oauth_access(bearer, sizeof bearer)) r2_run_setup(t, bearer);
             else r2_set_status(R2_SETUP_FAILED, "Cloudflare ended the sign-in: sign in again");
             SecureZeroMemory(bearer, sizeof bearer);
-            if (t.resume) r2_address_after_signin();
+            if (t.resume) r2_setup_end(false);
         } break;
         case R2_T_SIGNIN: r2_run_signin(t); break;
         case R2_T_USAGE: r2_run_usage(t); break;
@@ -6568,7 +6653,11 @@ static void r2_on_event(const Event &e)
         const char *title = "Cloudflare sharing";
         if (e.b == R2_QUIET_START) toast_notice(title, "R2 detected, setting up Cloudflare sharing", false);
         else if (e.b == R2_QUIET_DONE) toast_notice(title, "Cloudflare sharing is set up and ready", false);
-        else toast_notice("Couldn't set up Cloudflare sharing", r2_status().text, true);
+        else {
+            R2Status st = r2_status();
+            toast_notice_action("Couldn't set up Cloudflare sharing", st.text, true, st.fix[0] ? "Open Workers" : 0,
+                                st.fix);
+        }
         return;
     }
     if (e.a == R2_EV_SETUP) {
@@ -6712,6 +6801,8 @@ static void r2_status_set_now(R2SetupState state, const char *text)
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.status.state = state;
     str_set(g_r2.status.text, text);
+    g_r2.status.fix[0] = 0;
+    g_r2.status.r2_on = g_r2.status.r2_on && state == R2_SETUP_BUSY;
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
@@ -6798,7 +6889,10 @@ static void r2_quiet_check()
 {
     if (!r2_signed_in() || r2_set_up()) return;
     R2SetupState s = r2_status().state;
-    if (s == R2_SETUP_IDLE || s == R2_SETUP_R2_OFF) r2_off_check(true);
+    AcquireSRWLockShared(&g_r2.lock);
+    bool retry = s == R2_SETUP_FAILED && g_r2.retry;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (s == R2_SETUP_IDLE || s == R2_SETUP_R2_OFF || retry) r2_off_check(true);
 }
 
 // From the one-second tick: the quiet check at start and when Options opens, and an R2 check every R2_OFF_CHECK_S

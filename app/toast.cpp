@@ -51,6 +51,8 @@ struct Toast {
     bool      open, tracking, held; // held: the mouse is on it, so the countdown waits
     bool      brief;              // Clip saved over a game: no button row (toast_clip_now)
     bool      failed;             // Save failed: a red tile with an X
+    wchar_t   action[24];         // a notice's one button (toast_notice_action), "" for none
+    char      url[200];           // and the page it opens
     bool      pill;               // small Clip saved: a pill, drawn by toast_pill_paint (the window is layered)
     u8        sharing;            // Clip saved's Share: TSH_* below
     u32       share;              // its share_start job
@@ -148,9 +150,9 @@ static i32 toast_hit(const Toast &t, LPARAM lp)
     i32 parts[8], n = 0;
     parts[n++] = TP_MAIN;
     parts[n++] = TP_DISMISS;
-    if (toast_quiet(t)) parts[n++] = TP_SECOND;
-    else
+    if (!toast_quiet(t))
         for (i32 k = 1; k <= 6; k++) parts[n++] = TP_COLOUR + k;
+    else if (!t.action[0]) parts[n++] = TP_SECOND; // a notice has its one button
     for (i32 i = 0; i < n; i++) {
         RECT r = toast_rect(t, parts[i]);
         if (PtInRect(&r, p)) return parts[i];
@@ -467,7 +469,7 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
         DeleteObject(arc);
         DeleteObject(ink);
     }
-    if (quiet && !t.brief) {
+    if (quiet && !t.brief && !t.action[0]) {
         brush(t.hot == TP_SECOND ? COL_HOVER : COL_PANEL2);
         rounded(TP_SECOND, TOAST_BUTTON_ROUND);
     }
@@ -530,9 +532,10 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
     } else {
         SetTextColor(dc, toast_rgb(COL_ACCENT_INK));
         const wchar_t *main_label = !saved ? L"Save" : t.sharing == TSH_DONE ? L"Copied" : L"Share";
+        if (t.action[0]) main_label = t.action;
         DrawTextW(dc, main_label, -1, &main, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    if (quiet) {
+    if (quiet && !t.action[0]) {
         RECT second = toast_rect(t, TP_SECOND);
         SelectObject(dc, t.font);
         SetTextColor(dc, toast_rgb(COL_TEXT));
@@ -800,7 +803,10 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP: {
         i32 k = toast_hit(t, lp);
-        if (saved) {
+        if (saved && t.action[0]) { // a notice's button opens its page
+            toast_hide(t);
+            if (k == TP_MAIN) open_url(t.url);
+        } else if (saved) {
             if (k == TP_MAIN && t.sharing == TSH_NONE) { // Share, in place
                 log_line("toast: share %s", t.path);
                 toast_share(t);
@@ -1052,6 +1058,7 @@ static void toast_saved_show(SaveKind kind, const char *path, bool brief, const 
     str_set(t.path, path);
     t.brief = brief;
     t.failed = false;
+    t.action[0] = 0;
     toast_set_pill(t, brief);
     toast_set_art(t, brief ? "" : game);
     t.sharing = TSH_NONE; // one still running carries on, unseen
@@ -1158,16 +1165,19 @@ static void toast_saved(SaveKind kind, const char *path, const char *game, const
     toast_saved_show(kind, path, style == TOAST_CLIP_SMALL, game);
 }
 
-// A notice: the title and the first line of `text`, no buttons; `failed` in the failure colour.
-static void toast_notice(const char *title, const char *text, bool failed)
+// A notice: the title and the first line of `text`, `failed` in the failure colour; with an `action`, one button of
+// that name that opens `url`, else none.
+static void toast_notice_action(const char *title, const char *text, bool failed, const char *action, const char *url)
 {
     Toast &t = g_toast_saved;
     RECT work;
     PopupCorner corner;
     if (!toast_monitor(&work, &corner, 0) || !toast_window(t)) return;
     t.path[0] = 0;
-    t.brief = true;
+    t.brief = !action || !action[0];
     t.failed = failed;
+    utf8_to_wide(t.brief ? "" : action, t.action, COUNT(t.action));
+    str_set(t.url, t.brief ? "" : url);
     toast_set_pill(t, false);
     toast_set_art(t, "");
     t.sharing = TSH_NONE;
@@ -1180,6 +1190,11 @@ static void toast_notice(const char *title, const char *text, bool failed)
     t.open = true;
     ShowWindow(t.hwnd, SW_SHOWNOACTIVATE);
     toast_countdown(t, failed ? TOAST_LIFE_FAILED : TOAST_LIFE_CLIP);
+}
+
+static void toast_notice(const char *title, const char *text, bool failed)
+{
+    toast_notice_action(title, text, failed, 0, 0);
 }
 
 // A save failed: Save failed with the first line of the reason, unless Rekodr's own window is in front (it shows

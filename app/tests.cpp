@@ -6926,6 +6926,109 @@ static u32 addr_api_fake(const char *method, const char *where, const char *body
     return 200;
 }
 
+// The Worker step's calls, in order (each "METHOD what"): the account's subdomain, made when it has none, comes before
+// the Worker; Cloudflare refuses to make one when g_wsub_refuse.
+static bool g_wsub_refuse;
+static char g_wsub_log[32][48];
+static i32 g_wsub_calls;
+static i32 wsub_find(const char *line)
+{
+    for (i32 i = 0; i < g_wsub_calls; i++)
+        if (!strcmp(g_wsub_log[i], line)) return i;
+    return -1;
+}
+static u32 wsub_api_fake(const char *method, const char *where, const char *, char *resp, i32 cap)
+{
+    const char *what = strstr(where, "/workers/subdomain")             ? "subdomain"
+                       : strstr(where, "/workers/scripts/rekodr/subdomain") ? "address"
+                       : strstr(where, "/workers/scripts/rekodr")      ? "worker"
+                                                                       : "other";
+    if (g_wsub_calls < 32) snprintf(g_wsub_log[g_wsub_calls++], 48, "%s %s", method, what);
+    if (!strcmp(what, "subdomain") && !strcmp(method, "GET")) {
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10007,\"message\":\"Not found\"}]}");
+        return 404;
+    }
+    if (!strcmp(what, "subdomain")) {
+        if (g_wsub_refuse) {
+            snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication "
+                     "error\"}]}");
+            return 403;
+        }
+        snprintf(resp, cap, "{\"success\":true,\"result\":{\"subdomain\":\"made1\"}}");
+        return 200;
+    }
+    if (strcmp(what, "other")) {
+        snprintf(resp, cap, "{\"success\":true,\"result\":{}}");
+        return 200;
+    }
+    snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Not here\"}]}");
+    return 404;
+}
+
+static void test_r2_worker_subdomain()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-wsub-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    R2Status was = g_r2.status;
+    bool keep_retry = g_r2.retry;
+    R2Address keep_address = g_r2.address;
+    r2_api_fake = wsub_api_fake;
+    static R2Conf c;
+    c = {};
+    str_set(c.account, "acct");
+    str_set(c.bucket, "rekodr");
+
+    // An account with no subdomain: it's made, then the Worker goes up and gets its address there
+    g_wsub_calls = 0;
+    g_wsub_refuse = false;
+    T(r2_worker_setup(&c, "token", true));
+    i32 made = wsub_find("PUT subdomain"), worker = wsub_find("PUT worker");
+    T(wsub_find("GET subdomain") == 0 && made > 0 && worker > made && wsub_find("POST address") > worker);
+    T(!strcmp(c.public_url, "https://rekodr.made1.workers.dev"));
+
+    // Cloudflare won't make one, even for a fresh key: no Worker, one try, and the status says to open Workers in
+    // the dashboard, links there, and the quiet check tries once more
+    g_wsub_calls = 0;
+    g_wsub_refuse = true;
+    g_r2.retry = false;
+    c.public_url[0] = 0;
+    T(!r2_worker_setup(&c, "token", false));
+    T(wsub_find("PUT worker") < 0 && g_wsub_calls == 2 && g_r2.status.state == R2_SETUP_FAILED && g_r2.retry);
+    T(strstr(g_r2.status.text, "workers.dev") &&
+      !strcmp(g_r2.status.fix, "https://dash.cloudflare.com/acct/workers-and-pages"));
+    // A new status drops the link
+    r2_set_status(R2_SETUP_BUSY, "Testing...");
+    T(!g_r2.status.fix[0]);
+
+    // The page moves on only while a setup past R2 is busy; then it ends in toasts, not the address window
+    g_r2.status = {};
+    g_r2.status.state = R2_SETUP_BUSY;
+    g_r2.background = false;
+    T(!r2_setup_background() && !g_r2.background);
+    g_r2.status.r2_on = true;
+    T(r2_setup_background() && g_r2.background);
+    g_r2.address = {};
+    str_set(g_r2.address.sub, "made1");
+    r2_set_status(R2_SETUP_OK, "Ready");
+    T(!g_r2.status.r2_on);
+    r2_setup_end(false);
+    T(!g_r2.background && !g_r2.address.ask);
+    r2_setup_end(false);
+    T(g_r2.address.ask);
+
+    r2_api_fake = 0;
+    g_r2.status = was;
+    g_r2.retry = keep_retry;
+    g_r2.address = keep_address;
+    DeleteFileW(path_join(g_app.paths.config_dir, L"worker.txt").s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"count.txt").s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    g_app.paths = keep;
+}
+
 static void test_r2_address()
 {
     T(r2_subdomain_valid("my-clips") && r2_subdomain_valid("a") && r2_subdomain_valid("x1-2"));
@@ -12517,6 +12620,7 @@ int main()
     test_r2_retitle();
     test_share_cancel();
     test_r2_address();
+    test_r2_worker_subdomain();
     test_r2_remove();
     test_share_ready();
     test_share_ready_edit();
