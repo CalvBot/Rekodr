@@ -422,11 +422,14 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 // A drive clips can go on
 struct SetupDrive {
     wchar_t letter;
-    char name[48]; // its label, "" with none
+    char name[48];  // its label, else Windows' name for its kind ("Local Disk")
     u64 total, free;
+    DriveKind kind; // drive_kind
+    bool windows;   // Windows is on it
 };
-static const i32 SETUP_DRIVES = 4;                 // the page shows this many at most
-static const u64 SETUP_LOW_BYTES = 20000000000ull; // less free than this is drawn as a warning
+static const i32 SETUP_DRIVES = 26;
+static const i32 SETUP_DRIVE_COLS = 4, SETUP_DRIVE_ROWS = 2; // the cards in a row, and the rows shown before the grid scrolls
+static const u64 SETUP_LOW_BYTES = 20000000000ull;           // less free than this is drawn as a warning
 
 // The folder for clips on a drive: the default folder on the default's own drive, <drive>:\Rekodr on any other.
 static Path setup_folder_on(const Path &def, wchar_t letter)
@@ -450,46 +453,153 @@ static Path setup_buffer_for(const Path &from, const Path &to, const Path &buffe
     return own(to);
 }
 
-// Keeps the `keep` drives with the most free space, in letter order. Returns how many are left.
-static i32 setup_drives_keep(SetupDrive *d, i32 n, i32 keep)
+// The drive to suggest: the solid-state one Windows isn't on with the most free space, if it has room. -1 for none.
+static i32 setup_drive_recommended(const SetupDrive *d, i32 n)
 {
-    while (n > keep) {
-        i32 least = 0;
-        for (i32 i = 1; i < n; i++)
-            if (d[i].free < d[least].free) least = i;
-        for (i32 i = least; i + 1 < n; i++) d[i] = d[i + 1];
-        n--;
+    i32 best = -1;
+    for (i32 i = 0; i < n; i++) {
+        bool ssd = d[i].kind == DRIVE_KIND_NVME || d[i].kind == DRIVE_KIND_SATA_SSD || d[i].kind == DRIVE_KIND_SSD;
+        if (ssd && !d[i].windows && d[i].free >= SETUP_LOW_BYTES && (best < 0 || d[i].free > d[best].free)) best = i;
     }
-    return n;
+    return best;
 }
 
-// The PC's fixed drives, the SETUP_DRIVES with the most free space when there are more.
-static i32 setup_drives(SetupDrive *out)
+// The drives' grid: SETUP_DRIVE_COLS in a row at most (two at least, so one drive isn't page-wide), as many rows as
+// they need.
+static void setup_drive_grid(i32 n, i32 *cols, i32 *rows)
 {
-    SetupDrive all[26];
-    i32 n = 0;
-    DWORD mask = GetLogicalDrives();
-    for (i32 i = 0; i < 26; i++) {
-        if (!(mask & (1u << i))) continue;
-        wchar_t root[] = {(wchar_t)(L'A' + i), L':', L'\\', 0}, label[64] = L"";
-        ULARGE_INTEGER avail, total;
-        if (GetDriveTypeW(root) != DRIVE_FIXED || !GetDiskFreeSpaceExW(root, &avail, &total, 0) || !total.QuadPart) continue;
-        GetVolumeInformationW(root, label, COUNT(label), 0, 0, 0, 0, 0);
-        SetupDrive &d = all[n++];
-        d = {};
-        d.letter = root[0];
-        d.total = total.QuadPart;
-        d.free = avail.QuadPart;
-        wide_to_utf8(label, d.name, sizeof d.name);
-    }
-    n = setup_drives_keep(all, n, SETUP_DRIVES);
-    memcpy(out, all, n * sizeof *out);
-    return n;
+    *cols = n < 2 ? 2 : n > SETUP_DRIVE_COLS ? SETUP_DRIVE_COLS : n;
+    *rows = (n + *cols - 1) / *cols;
 }
 
-// One drive: its letter and name, a bar of how full it is, and its free space. The one the save folder is on is
-// raised and edged in the accent, as a picked answer is; all keep their size and place.
-static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
+// The PC's drives (fixed, removable with something in them, and network), read on a worker: a drive's size and kind
+// can take a while to come, a network drive's seconds. The local ones are published first. A test copy can be given
+// a made-up list instead (show setup-folder-drives-<n>).
+static struct {
+    SRWLOCK lock;
+    SetupDrive drives[SETUP_DRIVES];
+    i32 count;
+    bool read;             // read at least once
+    volatile LONG busy, again;
+    i32 fake;              // made-up drives, 0 for the PC's own
+} g_setup_drives;
+
+static void setup_drives_publish(const SetupDrive *d, i32 n)
+{
+    AcquireSRWLockExclusive(&g_setup_drives.lock);
+    memcpy(g_setup_drives.drives, d, n * sizeof *d);
+    g_setup_drives.count = n;
+    g_setup_drives.read = true;
+    ReleaseSRWLockExclusive(&g_setup_drives.lock);
+    ui_wake();
+}
+
+// One drive's size, name and kind into d; false if it has no space to read (an empty card reader, a lost share).
+static bool setup_drive_read(wchar_t letter, wchar_t windows, SetupDrive *d)
+{
+    wchar_t root[] = {letter, L':', L'\\', 0}, label[64] = L"";
+    UINT type = GetDriveTypeW(root);
+    ULARGE_INTEGER avail, total;
+    if (!GetDiskFreeSpaceExW(root, &avail, &total, 0) || !total.QuadPart) return false;
+    *d = {};
+    d->letter = letter;
+    d->total = total.QuadPart;
+    d->free = avail.QuadPart;
+    d->windows = letter == windows;
+    d->kind = drive_kind(letter);
+    GetVolumeInformationW(root, label, COUNT(label), 0, 0, 0, 0, 0);
+    wide_to_utf8(label, d->name, sizeof d->name);
+    if (!d->name[0])
+        str_set(d->name, type == DRIVE_REMOTE ? "Network Drive" : d->kind == DRIVE_KIND_REMOVABLE ? "USB Drive" : "Local Disk");
+    return true;
+}
+
+static DWORD WINAPI setup_drives_thread(void *)
+{
+    do {
+        InterlockedExchange(&g_setup_drives.again, 0);
+        wchar_t win[MAX_PATH] = L"";
+        GetWindowsDirectoryW(win, MAX_PATH);
+        SetupDrive d[SETUP_DRIVES];
+        i32 n = 0;
+        DWORD mask = GetLogicalDrives();
+        for (i32 pass = 0; pass < 2; pass++) { // the PC's own drives, then the network's
+            for (i32 i = 0; i < 26; i++) {
+                if (!(mask & (1u << i))) continue;
+                wchar_t root[] = {(wchar_t)(L'A' + i), L':', L'\\', 0};
+                UINT type = GetDriveTypeW(root);
+                bool want = pass == 0 ? type == DRIVE_FIXED || type == DRIVE_REMOVABLE : type == DRIVE_REMOTE;
+                if (want && setup_drive_read(root[0], (wchar_t)towupper(win[0]), &d[n])) n++;
+            }
+            if (pass == 0 || n) {
+                // in letter order
+                for (i32 a = 1; a < n; a++)
+                    for (i32 b = a; b > 0 && d[b].letter < d[b - 1].letter; b--) {
+                        SetupDrive t = d[b];
+                        d[b] = d[b - 1];
+                        d[b - 1] = t;
+                    }
+                if (!g_setup_drives.fake) setup_drives_publish(d, n);
+            }
+        }
+    } while (g_setup_drives.again);
+    InterlockedExchange(&g_setup_drives.busy, 0);
+    return 0;
+}
+
+// Reads the drives again, on the worker (once more after the one running, if one is).
+static void setup_drives_refresh()
+{
+    InterlockedExchange(&g_setup_drives.again, 1);
+    if (InterlockedCompareExchange(&g_setup_drives.busy, 1, 0)) return;
+    HANDLE t = CreateThread(0, 0, setup_drives_thread, 0, 0, 0);
+    if (t) CloseHandle(t);
+    else InterlockedExchange(&g_setup_drives.busy, 0);
+}
+
+// A test copy's n made-up drives, of every kind, for screenshots of a long list.
+static void setup_drives_fake(i32 n)
+{
+    static const DriveKind kinds[] = {DRIVE_KIND_NVME, DRIVE_KIND_HDD, DRIVE_KIND_SATA_SSD, DRIVE_KIND_REMOVABLE,
+                                      DRIVE_KIND_NETWORK, DRIVE_KIND_UNKNOWN, DRIVE_KIND_SSD};
+    static const char *const names[] = {"", "Hard Drive", "Games", "USB Drive", "Network Drive", "Old Disk", "Work Drive"};
+    SetupDrive d[SETUP_DRIVES];
+    n = n < 0 ? 0 : n > SETUP_DRIVES - 2 ? SETUP_DRIVES - 2 : n;
+    for (i32 i = 0; i < n; i++) {
+        d[i] = {};
+        d[i].letter = (wchar_t)(L'C' + i);
+        d[i].kind = kinds[i % COUNT(kinds)];
+        d[i].windows = i == 0;
+        str_set(d[i].name, i == 0 ? "Local Disk" : names[i % COUNT(names)]);
+        d[i].total = (u64)(500 + 250 * (i % 5)) * 1000000000ull;
+        d[i].free = d[i].total / (u64)(2 + i % 4);
+    }
+    g_setup_drives.fake = n;
+    setup_drives_publish(d, n);
+}
+
+// What a drive kind is called on its card, and its icon (Segoe Fluent: HardDrive, USB, Network)
+static const char *setup_drive_kind_word(DriveKind k)
+{
+    switch (k) {
+    case DRIVE_KIND_NVME: return "NVMe SSD";
+    case DRIVE_KIND_SATA_SSD: return "SATA SSD";
+    case DRIVE_KIND_SSD: return "SSD";
+    case DRIVE_KIND_HDD: return "Hard drive";
+    case DRIVE_KIND_REMOVABLE: return "Removable";
+    case DRIVE_KIND_NETWORK: return "Network";
+    default: return "Unknown";
+    }
+}
+static const char *setup_drive_kind_icon(DriveKind k)
+{
+    return k == DRIVE_KIND_REMOVABLE ? "\xEE\xA2\x8E" : k == DRIVE_KIND_NETWORK ? ICON_SERVER : "\xEE\xB6\xA2"; // E88E, EDA2
+}
+
+// One drive: its letter and name; its kind; a bar of how full it is; its free space; and under that, Recommended
+// or Windows drive where one fits. The one the save folder is on is raised and edged in the accent, as a picked answer is; all keep
+// their size and place.
+static bool setup_drive_card(const SetupDrive &d, bool chosen, bool recommended, f32 w, f32 h)
 {
     ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
     char letter[8], free_text[32], line[48];
@@ -506,7 +616,13 @@ static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
     opt_text_at(dl, g_font_big, ImVec2(x0, y), chosen || hot ? COL_TEXT : COL_DIM, letter, x1);
     opt_text_at(dl, g_font_small, ImVec2(x0 + lw + dp(8), floorf(y + g_font_big->FontSize - g_font_small->FontSize - dp(2))),
                 COL_FAINT, d.name, x1);
-    y += g_font_big->FontSize + dp(12);
+    y += g_font_big->FontSize + dp(8);
+    {
+        f32 sh = g_font_small->FontSize, isz = sh + dp(1);
+        dl->AddText(g_font_icon, isz, ImVec2(x0, floorf(y)), col32(COL_FAINT), setup_drive_kind_icon(d.kind));
+        opt_text_at(dl, g_font_small, ImVec2(x0 + isz + dp(6), y), COL_DIM, setup_drive_kind_word(d.kind), x1);
+        y += sh + dp(10);
+    }
     f32 bar_h = dp(6), used = d.total ? (f32)((f64)(d.total - d.free) / (f64)d.total) : 0;
     bool low = d.free < SETUP_LOW_BYTES;
     dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + bar_h), col32(COL_OFF), bar_h / 2);
@@ -516,6 +632,9 @@ static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
     bytes_text((i64)d.free, free_text, sizeof free_text);
     snprintf(line, sizeof line, "%s free", free_text);
     opt_text_at(dl, g_font_bold, ImVec2(x0, y), low ? COL_WARN : chosen || hot ? COL_TEXT : COL_DIM, line, x1);
+    y += g_font_bold->FontSize + dp(6);
+    if (recommended) opt_text_at(dl, g_font_small, ImVec2(x0, y), COL_ACCENT, "Recommended", x1);
+    else if (d.windows) opt_text_at(dl, g_font_small, ImVec2(x0, y), COL_FAINT, "Windows drive", x1);
     return clicked;
 }
 
@@ -525,30 +644,50 @@ static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
 static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
+    y = setup_step_chip(dl, x0, y, SETUP_FOLDER, "FOOTAGE");
     y = setup_page_head(dl, x0, x1, y, "Where should footage go?", 0);
-    // The drives, read when the page comes into view and after the folder changes
-    static SetupDrive drives[SETUP_DRIVES];
-    static i32 drive_count, read_frame;
+    // The drives, read again (on a worker) when the page comes into view and after the folder changes. They sit in
+    // a grid of SETUP_DRIVE_COLS; past SETUP_DRIVE_ROWS rows it scrolls in its box, which keeps its height.
+    static i32 read_frame;
     i32 frame = ImGui::GetFrameCount();
-    if (!read_frame || frame - read_frame > 1) drive_count = setup_drives(drives);
+    if (!read_frame || frame - read_frame > 1) {
+        if (!g_setup_drives.fake) setup_drives_refresh();
+    }
     read_frame = frame;
+    static SetupDrive drives[SETUP_DRIVES];
+    AcquireSRWLockShared(&g_setup_drives.lock);
+    i32 drive_count = g_setup_drives.count;
+    memcpy(drives, g_setup_drives.drives, drive_count * sizeof *drives);
+    ReleaseSRWLockShared(&g_setup_drives.lock);
 
     bool changed = false;
     Path from = c.save_dir;
     wchar_t on = c.save_dir.s[1] == L':' ? (wchar_t)towupper(c.save_dir.s[0]) : 0;
-    f32 gap = dp(12), card_h = dp(104);
-    i32 cols = drive_count < 2 ? 2 : drive_count;
-    f32 cw = floorf((x1 - x0 - gap * (cols - 1)) / cols);
-    for (i32 i = 0; i < drive_count; i++) {
-        ImGui::SetCursorScreenPos(ImVec2(x0 + i * (cw + gap), y));
-        ImGui::PushID(i);
-        if (setup_drive_card(drives[i], drives[i].letter == on, cw, card_h) && drives[i].letter != on) {
-            c.save_dir = setup_folder_on(config_default_save_dir(), drives[i].letter);
-            changed = true;
+    f32 gap = dp(12), card_h = dp(136);
+    i32 cols, rows, best = setup_drive_recommended(drives, drive_count);
+    setup_drive_grid(drive_count, &cols, &rows);
+    bool scrolls = rows > SETUP_DRIVE_ROWS;
+    f32 box_h = (scrolls ? SETUP_DRIVE_ROWS : rows) * (card_h + gap) - gap;
+    f32 bar_w = scrolls ? ImGui::GetStyle().ScrollbarSize + dp(6) : 0;
+    f32 cw = floorf((x1 - x0 - bar_w - gap * (cols - 1)) / cols);
+    if (drive_count) {
+        ImGui::SetCursorScreenPos(ImVec2(x0, y));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::BeginChild("##drives", ImVec2(x1 - x0, box_h), 0, scrolls ? 0 : ImGuiWindowFlags_NoScrollbar);
+        ImGui::PopStyleVar();
+        ImVec2 top = ImGui::GetCursorScreenPos();
+        for (i32 i = 0; i < drive_count; i++) {
+            ImGui::SetCursorScreenPos(ImVec2(top.x + (i % cols) * (cw + gap), top.y + (i / cols) * (card_h + gap)));
+            ImGui::PushID(i);
+            if (setup_drive_card(drives[i], drives[i].letter == on, i == best, cw, card_h) && drives[i].letter != on) {
+                c.save_dir = setup_folder_on(config_default_save_dir(), drives[i].letter);
+                changed = true;
+            }
+            ImGui::PopID();
         }
-        ImGui::PopID();
+        ImGui::EndChild();
+        y += box_h + dp(16);
     }
-    if (drive_count) y += card_h + dp(16);
 
     // The folder, typed in place, and the picker
     f32 fh = ImGui::GetFrameHeight();
@@ -682,11 +821,11 @@ static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
 // The same clip with the service and without, side by side; returns the y under them.
 static f32 setup_detection_example(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
-    f32 sh = g_font_small->FontSize, gap = dp(24), ew = floorf((x1 - x0 - gap) / 2), pw = floorf(ew * 0.7f), card_h = 0;
+    f32 sh = g_font_small->FontSize, gap = dp(24), ew = floorf((x1 - x0 - gap) / 2), card_h = 0;
     for (i32 i = 0; i < 2; i++) {
         f32 ex = x0 + i * (ew + gap);
         opt_text_at(dl, g_font_small, ImVec2(ex, y), COL_DIM, i == 0 ? "With our service" : "Without", ex + ew);
-        card_h = setup_example_card(dl, ImVec2(ex, y + sh + dp(8)), pw, i == 0);
+        card_h = setup_example_card(dl, ImVec2(ex, y + sh + dp(8)), ew, i == 0);
     }
     return y + sh + dp(8) + card_h;
 }
@@ -701,16 +840,16 @@ static void setup_detection_by_hand(ImDrawList *dl, f32 x0, f32 x1, f32 ly)
     static const char *const lines[] = {"Name each game Discord doesn't know", "Sort it in Options > Apps",
                                         "Add your own key for its art", "Go without modpack names and emojis"};
     opt_text_at(dl, g_font_bold, ImVec2(x0, ly), COL_TEXT, "Without it, you", x1);
-    ly += bh + dp(10);
+    ly += bh + dp(8);
     for (i32 i = 0; i < 4; i++) {
-        f32 lx = x0 + (i % 2) * (ew + gap), row = ly + (i / 2) * (sh + dp(10)), is = dp(14);
+        f32 lx = x0 + (i % 2) * (ew + gap), row = ly + (i / 2) * (sh + dp(8)), is = dp(14);
         dl->AddText(g_font_icon, is, ImVec2(lx, floorf(row + (sh - is) / 2 + dp(1))), col32(COL_DIM), icons[i]);
         opt_text_at(dl, g_font_small, ImVec2(lx + dp(24), row), COL_DIM, lines[i], lx + ew);
     }
 
     // The player's own SteamGridDB key, for art the service would have found
-    f32 pad = dp(16), cy = ly + 2 * (sh + dp(10)) + dp(10);
-    f32 key_h = pad + bh + dp(4) + sh + dp(12) + fh + pad;
+    f32 pad = dp(16), cy = ly + 2 * (sh + dp(8)) + dp(4);
+    f32 key_h = pad + bh + dp(4) + sh + dp(8) + fh + pad;
     dl->AddRectFilled(ImVec2(x0, cy), ImVec2(x1, cy + key_h), col32(COL_PANEL), dp(12));
     f32 bw = text_w(g_font, "Get a key") + dp(36), text_end = x1 - pad - bw - dp(12);
     opt_text_at(dl, g_font_bold, ImVec2(x0 + pad, cy + pad), COL_TEXT, "Your own SteamGridDB key", text_end);
@@ -718,7 +857,7 @@ static void setup_detection_by_hand(ImDrawList *dl, f32 x0, f32 x1, f32 ly)
                 "Free: sign in at steamgriddb.com, then Preferences > API", text_end);
     ImGui::SetCursorScreenPos(ImVec2(x1 - pad - bw, floorf(cy + pad + (bh + dp(4) + sh - fh) / 2)));
     if (kit_button("Get a key##setupsgdb", KIT_SECONDARY, ImVec2(bw, 0))) open_url(OPT_SGDB_KEY_URL);
-    ImGui::SetCursorScreenPos(ImVec2(x0 + pad, cy + pad + bh + dp(4) + sh + dp(12)));
+    ImGui::SetCursorScreenPos(ImVec2(x0 + pad, cy + pad + bh + dp(4) + sh + dp(8)));
     char key[sizeof c.sgdb_key];
     if (opt_text("##setupsgdbkey", c.sgdb_key, x1 - x0 - 2 * pad, ImGuiInputTextFlags_Password, "Paste your key here", key,
                  sizeof key)) {
@@ -734,6 +873,7 @@ static void setup_detection_by_hand(ImDrawList *dl, f32 x0, f32 x1, f32 ly)
 static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
+    y = setup_step_chip(dl, x0, y, SETUP_DETECTION, "GAME DETECTION");
     y = setup_page_head(dl, x0, x1, y, "Use our game detection?",
                         APP_NAME " looks at a game's exe and checks it against our list, so your clips get the game's "
                         "name and art.", true);
@@ -751,7 +891,7 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
         log_line("setup: game detection %s", yes ? "on" : "off");
         options_apply(0);
     }
-    f32 ey = y + pair_h + dp(20);
+    f32 ey = y + pair_h + dp(14);
     if (!c.game_lookup) { // Options' switch holds this one off; the page can't turn it back on
         static const char note[] = "Look up games online is off in Options, so this is too.";
         opt_text_at(dl, g_font_small, ImVec2(x0, y + pair_h + dp(10)), COL_DIM, note, x1);
@@ -759,7 +899,7 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
     }
     ey = setup_detection_example(dl, x0, x1, ey);
     if (!c.game_lookup || on) return;
-    setup_detection_by_hand(dl, x0, x1, ey + dp(20));
+    setup_detection_by_hand(dl, x0, x1, ey + dp(14));
 }
 
 // Help development: the daily report and the settings one (the same switch as Options' Send usage stats, in plainer
@@ -767,6 +907,7 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
 static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
+    y = setup_step_chip(dl, x0, y, SETUP_DEVELOPMENT, "HELP DEVELOPMENT");
     y = setup_page_head(dl, x0, x1, y, "Help development?",
                         "We learn how " APP_NAME " runs on PCs like yours. Once a day: the version, Windows build, "
                         "encoder, FPS and resolution, slow-PC warnings, and how much it gets used in each game. We also "
@@ -1014,6 +1155,11 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 // the second page on), the page dots and Next or Done.
 static void setup_window()
 {
+    static bool drives_asked; // read now, so the footage page has them when it comes
+    if (!drives_asked) {
+        drives_asked = true;
+        setup_drives_refresh();
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kit_px(28), kit_px(24)));
     ImGui::BeginChild("##setup", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();

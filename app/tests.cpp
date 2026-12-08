@@ -11611,16 +11611,36 @@ static void test_setup_folder()
     buffer_for_free((f64)sys_free.QuadPart / 1e9, &want_gb, &want_free);
     T(config_buffer_size_for_drive(&fc, fc.buffer_dir) && fc.buffer_by_size && fc.buffer_gb == want_gb);
 
+    // The drives' grid: four a row at most, two at least, as many rows as they need
+    i32 cols, rows;
+    setup_drive_grid(1, &cols, &rows);
+    T(cols == 2 && rows == 1);
+    setup_drive_grid(4, &cols, &rows);
+    T(cols == 4 && rows == 1);
+    setup_drive_grid(5, &cols, &rows);
+    T(cols == 4 && rows == 2);
+    setup_drive_grid(12, &cols, &rows);
+    T(cols == 4 && rows == 3);
+    // The drive suggested: the solid-state one Windows isn't on with the most free space and room enough
     SetupDrive d[5] = {};
-    const u64 free[] = {50, 10, 900, 10, 300};
+    const DriveKind kinds[] = {DRIVE_KIND_NVME, DRIVE_KIND_HDD, DRIVE_KIND_SATA_SSD, DRIVE_KIND_NVME, DRIVE_KIND_REMOVABLE};
+    const u64 gb[] = {900, 2000, 100, 300, 1000};
     for (i32 i = 0; i < 5; i++) {
         d[i].letter = (wchar_t)(L'C' + i);
-        d[i].free = free[i];
+        d[i].kind = kinds[i];
+        d[i].free = gb[i] * 1000000000ull;
     }
-    T(setup_drives_keep(d, 5, 4) == 4); // the first of the two emptiest goes
-    T(d[0].letter == L'C' && d[1].letter == L'E' && d[2].letter == L'F' && d[3].letter == L'G');
-    T(setup_drives_keep(d, 4, 4) == 4 && setup_drives_keep(d, 0, 4) == 0);
-    T(setup_drives_keep(d, 4, 2) == 2 && d[0].letter == L'E' && d[1].letter == L'G');
+    d[0].windows = true;
+    T(setup_drive_recommended(d, 5) == 3);
+    d[3].free = 10000000000ull; // too full
+    T(setup_drive_recommended(d, 5) == 2);
+    d[2].kind = DRIVE_KIND_UNKNOWN;
+    T(setup_drive_recommended(d, 5) == -1 && setup_drive_recommended(d, 0) == -1);
+    // The kind of the drive Windows is on: it is the PC's own, so never removable or network
+    wchar_t win[MAX_PATH];
+    GetWindowsDirectoryW(win, MAX_PATH);
+    DriveKind wk = drive_kind(win[0]);
+    T(wk != DRIVE_KIND_REMOVABLE && wk != DRIVE_KIND_NETWORK);
 }
 
 static void test_save_names()

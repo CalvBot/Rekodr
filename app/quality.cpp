@@ -114,20 +114,47 @@ static void quality_check(const Config &c, const QualityHw &hw, QualityWarn *w)
     }
 }
 
-// Is the drive holding dir a spinning disk (it has a seek penalty)? False when it can't be told.
+// What kind of drive a letter is, as Windows' storage driver says: its bus (NVMe, SATA, USB, SD) and whether it has a
+// seek penalty (a spinning disk). A USB or SD drive, or one Windows calls removable, is removable whatever is in it.
+enum DriveKind : u8 { DRIVE_KIND_UNKNOWN, DRIVE_KIND_NVME, DRIVE_KIND_SATA_SSD, DRIVE_KIND_SSD, DRIVE_KIND_HDD,
+                      DRIVE_KIND_REMOVABLE, DRIVE_KIND_NETWORK };
+static DriveKind drive_kind(wchar_t letter)
+{
+    wchar_t root[] = {letter, L':', L'\\', 0};
+    UINT type = GetDriveTypeW(root);
+    if (type == DRIVE_REMOTE) return DRIVE_KIND_NETWORK;
+    wchar_t dev[] = {L'\\', L'\\', L'.', L'\\', letter, L':', 0};
+    HANDLE hd = CreateFileW(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+    bool removable = type == DRIVE_REMOVABLE;
+    if (hd == INVALID_HANDLE_VALUE) return removable ? DRIVE_KIND_REMOVABLE : DRIVE_KIND_UNKNOWN;
+    STORAGE_PROPERTY_QUERY q = {};
+    q.PropertyId = StorageDeviceProperty;
+    q.QueryType = PropertyStandardQuery;
+    union {
+        STORAGE_DEVICE_DESCRIPTOR d;
+        u8 bytes[1024];
+    } dev_desc = {};
+    DWORD got = 0;
+    STORAGE_BUS_TYPE bus = BusTypeUnknown;
+    if (DeviceIoControl(hd, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &dev_desc, sizeof dev_desc, &got, 0) &&
+        got >= offsetof(STORAGE_DEVICE_DESCRIPTOR, RawPropertiesLength)) {
+        bus = dev_desc.d.BusType;
+        removable |= dev_desc.d.RemovableMedia != 0;
+    }
+    q.PropertyId = StorageDeviceSeekPenaltyProperty;
+    DEVICE_SEEK_PENALTY_DESCRIPTOR seek = {};
+    i32 penalty = -1;
+    if (DeviceIoControl(hd, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &seek, sizeof seek, &got, 0) && got >= sizeof seek)
+        penalty = seek.IncursSeekPenalty ? 1 : 0;
+    CloseHandle(hd);
+    if (removable || bus == BusTypeUsb || bus == BusTypeSd || bus == BusTypeMmc) return DRIVE_KIND_REMOVABLE;
+    if (bus == BusTypeNvme) return DRIVE_KIND_NVME; // NVMe is always solid state
+    if (penalty == 0) return bus == BusTypeSata ? DRIVE_KIND_SATA_SSD : DRIVE_KIND_SSD;
+    return penalty == 1 ? DRIVE_KIND_HDD : DRIVE_KIND_UNKNOWN;
+}
+
+// Is the drive holding dir a spinning disk? False when it can't be told.
 static bool quality_drive_hdd(const wchar_t *dir)
 {
-    if (!dir[0] || dir[1] != L':') return false;
-    wchar_t dev[8] = {L'\\', L'\\', L'.', L'\\', dir[0], L':', 0};
-    HANDLE hd = CreateFileW(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
-    if (hd == INVALID_HANDLE_VALUE) return false;
-    STORAGE_PROPERTY_QUERY q = {};
-    q.PropertyId = StorageDeviceSeekPenaltyProperty;
-    q.QueryType = PropertyStandardQuery;
-    DEVICE_SEEK_PENALTY_DESCRIPTOR d = {};
-    DWORD got = 0;
-    bool hdd = DeviceIoControl(hd, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &got, 0) &&
-               got >= sizeof d && d.IncursSeekPenalty;
-    CloseHandle(hd);
-    return hdd;
+    return dir[0] && dir[1] == L':' && drive_kind(dir[0]) == DRIVE_KIND_HDD;
 }
