@@ -6810,6 +6810,79 @@ static void opt_watch_rows(Config &c)
 
 static bool g_opt_show_folders; // "show folders": General scrolled to its Folders
 static bool g_opt_show_startup; // "show startup": General scrolled to its Startup
+static bool g_opt_show_reset;   // "show reset-settings": General's Startup with Reset all settings' confirm open
+
+static bool install_start(const wchar_t *exe, const wchar_t *args, DWORD *pid); // install.cpp
+
+// Reset all settings' confirm: what is cleared and what is kept, side by side. Reset starts rekodr.exe
+// reset-settings (install.cpp), which quits this Rekodr, resets the settings and starts it again at its first-run
+// setup.
+static void opt_reset_popup()
+{
+    ImGui::SetNextWindowSize(ImVec2(kit_px(600), 0));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    lib_popup_style_push(18);
+    bool open = ImGui::BeginPopupModal("reset settings", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                                                ImGuiWindowFlags_NoTitleBar);
+    lib_popup_style_pop();
+    if (!open) return;
+    kit_heading("Reset all settings");
+    ImGui::Dummy(ImVec2(0, dp(4)));
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
+    ImGui::TextUnformatted(APP_NAME " restarts at its first-run setup.");
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(0, dp(12)));
+    struct Row { const char *icon, *what, *detail; };
+    static const Row CLEARED[] = {
+        {ICON_SLIDERS, "Settings", "Options, clip key, app list"},
+        {ICON_LINK, "Sign-ins", "Cloudflare and the service key"},
+        {ICON_REFRESH, "Caches", "Game art and thumbnails"},
+    };
+    static const Row KEPT[] = {
+        {ICON_VIDEO, "Clips", "With names, games and markers"},
+        {ICON_LIBRARY, "Sessions", "With their footage"},
+        {ICON_FOLDER, "Folders", "Buffer, save and backup"},
+    };
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    f32 w = ImGui::GetContentRegionAvail().x, gap = dp(12), cw = (w - gap) / 2, isz = dp(18), rh = dp(46);
+    f32 pad = dp(14), head = g_font_small->FontSize + dp(10);
+    f32 ch = pad + head + rh * COUNT(CLEARED) + pad - dp(6);
+    for (i32 col = 0; col < 2; col++) {
+        const Row *rows = col ? KEPT : CLEARED;
+        u32 tint = col ? COL_OK : COL_WARN;
+        f32 x0 = a.x + col * (cw + gap), x1 = x0 + cw, y = a.y + pad;
+        dl->AddRectFilled(ImVec2(x0, a.y), ImVec2(x1, a.y + ch), col32(COL_PANEL), dp(12));
+        dl->AddRectFilled(ImVec2(x0, a.y), ImVec2(x0 + dp(4), a.y + ch), col32(tint), dp(12), ImDrawFlags_RoundCornersLeft);
+        opt_text_at(dl, g_font_small, ImVec2(x0 + pad, y), tint, col ? "KEPT" : "CLEARED", x1);
+        y += head;
+        for (i32 i = 0; i < 3; i++) {
+            const Row &r = rows[i];
+            f32 th = g_font_bold->FontSize + dp(2) + g_font_small->FontSize, ty = floorf(y + (rh - th) / 2);
+            dl->AddText(g_font_icon, isz, ImVec2(x0 + pad, floorf(y + (rh - isz) / 2)), col32(tint), r.icon);
+            f32 tx = x0 + pad + isz + dp(14);
+            opt_text_at(dl, g_font_bold, ImVec2(tx, ty), COL_TEXT, r.what, x1 - pad);
+            opt_text_at(dl, g_font_small, ImVec2(tx, ty + g_font_bold->FontSize + dp(2)), COL_DIM, r.detail, x1 - pad);
+            y += rh;
+        }
+    }
+    ImGui::Dummy(ImVec2(w, ch + dp(18)));
+    f32 bw = dp(120);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
+    if (kit_button("Cancel##optreset", KIT_SECONDARY, ImVec2(bw, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        dev_click("options", "reset settings cancel");
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, dp(8));
+    if (kit_button("Reset##optreset", KIT_DANGER, ImVec2(bw, 0))) {
+        log_line("options: reset all settings");
+        wchar_t self[MAX_PATH];
+        GetModuleFileNameW(0, self, MAX_PATH);
+        install_start(self, L"reset-settings", 0);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
 
 // Where the game with the key chosen is in the list of keys; -1 when none is chosen or it's gone from the list.
 static i32 art_pick_at(const char *const *keys, i32 count, const char *chosen)
@@ -7263,6 +7336,14 @@ static void options_general()
         log_line("options: setup run again");
     }
     opt_row_end();
+    opt_row_begin("Reset all settings", "Start over at the first-run setup; clips and sessions stay", sw);
+    if (kit_button("Reset##resetsettings", KIT_SECONDARY, ImVec2(sw, 0)) || g_opt_show_reset) {
+        g_opt_show_reset = false;
+        dev_click("options", "reset settings");
+        ImGui::OpenPopup("reset settings");
+    }
+    opt_row_end();
+    opt_reset_popup();
     opt_card_end();
 
     opt_section("DEVELOPER");

@@ -269,10 +269,11 @@ static void run_command(const char *text)
             g_opt_show_folders = true;
             g_ob_show = !strcmp(arg, "old-buffer-delete") ? 2 : !strcmp(arg, "old-buffer-use") ? 3 : 1;
         }
-        else if (!strcmp(arg, "startup")) { // General, scrolled to its Startup
-            ui_show(SCREEN_OPTIONS);
-            g_app.options.tab = OPT_GENERAL;
+        else if (!strcmp(arg, "startup") || !strcmp(arg, "reset-settings")) { // General, scrolled to its Startup;
+            ui_show(SCREEN_OPTIONS);                                          // reset-settings: Reset all settings'
+            g_app.options.tab = OPT_GENERAL;                                  // confirm open
             g_opt_show_startup = true;
+            g_opt_show_reset = !strcmp(arg, "reset-settings");
         }
         else if (!strcmp(arg, "setup") || !strcmp(arg, "setup-key") ||
                  !strcmp(arg, "setup-key-hover") || starts_with(arg, "setup-folder") ||
