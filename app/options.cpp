@@ -187,14 +187,16 @@ static bool opt_text(const char *id, const char *current, f32 width, ImGuiInputT
     return true;
 }
 
-// A number box. Returns true when an edit finished with a different number; it's clamped to lo..hi. With
+// A number box; a click selects its whole value, so typing replaces it. Returns true when an edit finished with a
+// different number; it's clamped to lo..hi. With
 // `blank_zero`, 0 shows as an empty box (and an empty box means 0).
 static bool opt_number(const char *id, f64 *v, f64 lo, f64 hi, f32 width, bool blank_zero = false, const char *hint = 0)
 {
     char cur[64] = "";
     if (!(blank_zero && *v == 0)) snprintf(cur, sizeof cur, "%g", *v);
     char text[64];
-    if (!opt_text(id, cur, width, ImGuiInputTextFlags_CharsDecimal, hint, text, sizeof text)) return false;
+    if (!opt_text(id, cur, width, ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll, hint, text, sizeof text))
+        return false;
     char *s = trim(text);
     f64 n = 0;
     if (*s) {
@@ -674,11 +676,12 @@ static bool opt_combo_begin(const char *id, const char *preview, f32 width, f32 
     }
     opt_text_at(dl, g_font, ImVec2(tx, floorf(a.y + (h - g_font->FontSize) / 2)), preview_col, preview,
                 a.x + width - pad - chev - dp(6));
-    if (open) {
+    if (open) { // the items draw their own rounded fill and focus ring (opt_combo_item)
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(dp(6), dp(2)));
-        ImGui::PushStyleColor(ImGuiCol_Header, rgb(0x2a2a2a));
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, rgb(0x313131));
-        ImGui::PushStyleColor(ImGuiCol_HeaderActive, rgb(0x313131));
+        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
     }
     return open;
 }
@@ -691,6 +694,11 @@ static bool opt_combo_item(const char *label, const char *note, bool selected, b
     ImGui::PopID();
     ImVec2 a = ImGui::GetItemRectMin(), z = ImGui::GetItemRectMax();
     ImDrawList *dl = ImGui::GetWindowDrawList();
+    // A rounded fill under the mouse and on the chosen one; the keyboard's focus is a rounded ring
+    bool focused = ImGui::IsItemFocused() && GImGui->NavCursorVisible, hot = !disabled && (ImGui::IsItemHovered() || focused);
+    f32 r = ImGui::GetStyle().FrameRounding;
+    if (hot || selected) dl->AddRectFilled(a, z, col32(hot ? 0x313131 : 0x2a2a2a), r);
+    if (focused) dl->AddRect(a, z, col32(COL_TEXT), r, 0, dp(1.5f));
     f32 ty = floorf(a.y + (z.y - a.y - g_font->FontSize) / 2);
     u32 ink = disabled ? COL_FAINT : COL_TEXT;
     f32 tx = a.x + dp(10);
@@ -708,7 +716,7 @@ static bool opt_combo_item(const char *label, const char *note, bool selected, b
 static void opt_combo_end()
 {
     kit_scroll_fade_window(COL_PANEL2);
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
     ImGui::PopStyleVar();
     ImGui::EndCombo();
 }
