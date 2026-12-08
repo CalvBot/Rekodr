@@ -5,7 +5,8 @@
 // this. With no running copy only `open` starts Rekodr; any other command exits without starting it, and `save`
 // plays the Failed sound first: there's no buffer to save from.
 //
-// Commands: open | timeline | options | save <length> | pause | resume | toggle | folder | quit | dev [off]
+// Commands: open | timeline | options | save <length> | pause | resume | toggle | folder | quit | dev [off] |
+// streamdeck-install
 //
 // `rekodr.exe record` is the recorder role (record.cpp), which this copy starts and keeps running.
 
@@ -326,6 +327,14 @@ static void run_command(const char *text)
         r2_sign_out();
     } else if (!strcmp(cmd, "gsi-dump")) {
         automarks_gsi_dump();
+    } else if (!strcmp(cmd, "streamdeck-install")) { // as Options' Install keys, with what it found in the log
+        Path sd = {}, opener = {};
+        bool have = streamdeck_exe(&sd), opens = streamdeck_opener(&opener);
+        log_line("streamdeck-install: app %ls, opens plugin files: %ls, plugged in: %s", have ? sd.s : L"none",
+                 opens ? opener.s : L"nothing", streamdeck_plugged_in() ? "yes" : "no");
+        char msg[160];
+        bool ok = streamdeck_install(msg, sizeof msg);
+        log_line("streamdeck-install: %s%s", ok ? "" : "failed: ", msg);
     } else if (!strcmp(cmd, "quit")) {
         g_app.quitting = true;
         PostQuitMessage(0);
