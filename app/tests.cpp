@@ -7015,6 +7015,15 @@ static void test_r2_address()
       !g_r2.address.why[0]);
     r2_api_fake = 0;
     g_r2.address = keep;
+
+    // R2 turned off on the account: its own state, so the window with Try again shows
+    R2Status was = g_r2.status;
+    r2_cf_fail(403, "{\"errors\":[{\"code\":10042,\"message\":\"Please enable R2 through the Cloudflare "
+               "Dashboard.\"}]}", "making the bucket");
+    T(g_r2.status.state == R2_SETUP_R2_OFF);
+    r2_cf_fail(403, "{\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}]}", "making the bucket");
+    T(g_r2.status.state == R2_SETUP_FAILED);
+    g_r2.status = was;
 }
 
 static void test_r2_remove()

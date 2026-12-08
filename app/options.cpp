@@ -4507,7 +4507,9 @@ static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
     else if (st.who[0] && st.state == R2_SETUP_OK) snprintf(text, cap, "%s  -  %s", st.who, st.text);
     else snprintf(text, cap, "%s", st.text);
     return st.state == R2_SETUP_OK ? COL_OK
-           : st.state == R2_SETUP_FAILED || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST ? COL_WARN
+           : st.state == R2_SETUP_FAILED || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST ||
+                   st.state == R2_SETUP_R2_OFF
+               ? COL_WARN
                                                                                                              : COL_DIM;
 }
 
@@ -4604,6 +4606,62 @@ static int r2_address_filter(ImGuiInputTextCallbackData *d)
     if (c == ' ' || c == '_' || c == '.') c = '-';
     d->EventChar = c;
     return !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-');
+}
+
+// When a sign-in stops because R2 is off: what R2 is, a button to the account's R2 page in Cloudflare's dashboard,
+// and Try again, which carries on with the same sign-in. Opens by itself; Cancel keeps it shut until the next time.
+static void r2_off_popup(const char *where, const R2Status &st)
+{
+    static bool shut;
+    bool off = st.state == R2_SETUP_R2_OFF, busy = st.state == R2_SETUP_BUSY;
+    if (!off && !busy) shut = false;
+    if (off && !shut && !ImGui::IsPopupOpen("r2 off")) ImGui::OpenPopup("r2 off");
+    ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    lib_popup_style_push(18);
+    bool open = ImGui::BeginPopupModal("r2 off", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                                        ImGuiWindowFlags_NoTitleBar);
+    lib_popup_style_pop();
+    if (!open) return;
+    if (!off && !busy) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    kit_heading("Turn on R2");
+    ImGui::Dummy(ImVec2(0, dp(10)));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 w = ImGui::GetContentRegionAvail().x;
+    {
+        const char *say = "R2 is Cloudflare's storage, where your clips go. It's free, and Cloudflare asks for a card "
+                          "to turn it on.";
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        ImVec2 sz = g_font->CalcTextSizeA(g_font->FontSize, FLT_MAX, w, say);
+        dl->AddText(g_font, g_font->FontSize, a, col32(COL_TEXT), say, 0, w);
+        ImGui::Dummy(ImVec2(w, sz.y + dp(18)));
+    }
+    f32 bw = dp(150), cw = dp(100);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - cw - dp(16));
+    if (kit_button("Cancel##r2off", KIT_SECONDARY, ImVec2(cw, 0), !busy)) {
+        dev_click(where, "r2 off cancel");
+        shut = true;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, dp(8));
+    if (kit_button("Open Cloudflare##r2off", KIT_SECONDARY, ImVec2(bw, 0))) {
+        dev_click(where, "r2 off open dashboard");
+        char url[160];
+        if (st.account[0]) snprintf(url, sizeof url, "https://dash.cloudflare.com/%s/r2/overview", st.account);
+        else str_set(url, "https://dash.cloudflare.com/?to=/:account/r2/overview");
+        open_url(url);
+    }
+    ImGui::SameLine(0, dp(8));
+    if (kit_button(busy ? "Checking...##r2off" : "Try again##r2off", KIT_PRIMARY, ImVec2(bw, 0), !busy)) {
+        dev_click(where, "r2 off try again");
+        r2_try_again();
+    }
+    if (busy) ui_wake();
+    ImGui::EndPopup();
 }
 
 // After a sign-in: the address the clip links get, rekodr.<subdomain>.workers.dev. Looks good keeps it; Change name
@@ -4778,6 +4836,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
     }
     r2_why_popup(where);
     r2_address_popup(where, r2_address());
+    r2_off_popup(where, st);
     if (st.state == R2_SETUP_BUSY || waiting) ui_wake();
 }
 

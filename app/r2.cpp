@@ -39,6 +39,7 @@ static R2Usage r2_usage();
 enum R2State : u8 { R2_QUEUED, R2_PREPARING, R2_UPLOADING, R2_DONE, R2_FAILED };
 // R2_SETUP_NO_TOKEN_SCOPE: signed in, but without API Tokens Write; the text says to turn it on and sign in again.
 // R2_SETUP_LOST: Cloudflare turned the bucket's key away, or the bucket is gone (r2_lose): sign in again.
+// R2_SETUP_R2_OFF: the account hasn't turned R2 on; r2_try_again carries on with the same sign-in once it has.
 enum R2SetupState : u8 {
     R2_SETUP_IDLE,
     R2_SETUP_WAITING,
@@ -46,7 +47,8 @@ enum R2SetupState : u8 {
     R2_SETUP_OK,
     R2_SETUP_FAILED,
     R2_SETUP_NO_TOKEN_SCOPE,
-    R2_SETUP_LOST
+    R2_SETUP_LOST,
+    R2_SETUP_R2_OFF
 };
 
 enum { R2_MAX_SHARES = 1024, R2_KEY_MAX = 48 };
@@ -66,6 +68,7 @@ struct R2Status {
     R2SetupState state;
     char         text[256]; // ready to show
     char         who[128];  // the Cloudflare account's name, once known
+    char         account[40]; // the Cloudflare account's id, once known
 };
 
 struct R2Share {
@@ -168,6 +171,7 @@ struct R2Task {
     R2Conf     conf;
     bool       oauth;   // setup, usage: signed in with Cloudflare
     bool       alert;   // sign-in: set the account's budget alert (r2_budget_alert)
+    bool       resume;  // setup: carries on a sign-in that stopped at R2_SETUP_R2_OFF (r2_try_again)
     char       token[1024]; // setup, sign-in, usage: the bucket's own API token;
                             // sign-out: the sign-in's refresh token
     char       code[1024];  // sign-in: the code the browser brought back
@@ -269,6 +273,7 @@ static struct {
     R2Removal removal;
     bool      removal_read; // removal has been read from removing.txt (r2_removal_load_locked)
     R2Address address;
+    bool      r2_off_alert; // R2_SETUP_R2_OFF: the sign-in's alerts choice, for r2_try_again
 } g_r2;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4270,10 +4275,11 @@ static void r2_set_status(R2SetupState state, const char *fmt, ...)
     r2_post(R2_EV_STATUS, state);
 }
 
-static void r2_set_who(const char *who)
+static void r2_set_who(const char *who, const char *account = 0)
 {
     AcquireSRWLockExclusive(&g_r2.lock);
     str_set(g_r2.status.who, who);
+    if (account) str_set(g_r2.status.account, account);
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
@@ -4337,7 +4343,7 @@ static void r2_cf_fail(u32 status, const char *resp, const char *what)
     char msg[200];
     i32 code = r2_cf_error(resp, msg, sizeof msg);
     if (!status) r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
-    else if (code == CF_R2_OFF) r2_set_status(R2_SETUP_FAILED, "Turn on R2 in the Cloudflare dashboard first");
+    else if (code == CF_R2_OFF) r2_set_status(R2_SETUP_R2_OFF, "Turn on R2 in Cloudflare, then try again");
     else if (status == 401 || status == 403)
         r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't allow %s%s%s", what, msg[0] ? ": " : "", msg);
     else r2_set_status(R2_SETUP_FAILED, "Couldn't %s: %s", what, msg[0] ? msg : "Cloudflare said no");
@@ -4500,7 +4506,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         if (!strcmp(ids[i], t.conf.account)) pick = i;
     if (n > 1) log_line("r2: the sign-in reaches %d accounts; using %s", n, names[pick]);
     str_set(c->account, ids[pick]);
-    r2_set_who(names[pick]);
+    r2_set_who(names[pick], ids[pick]);
 
     str_set(c->bucket, t.conf.bucket);
     if (!r2_bucket_name_ok(c->bucket)) {
@@ -4686,6 +4692,10 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
         r2_set_status(R2_SETUP_BUSY, "Testing...");
         r2_run_probe(c, fresh);
         if (made) r2_mark_bucket(c);
+    } else if (r2_status().state == R2_SETUP_R2_OFF) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.r2_off_alert = t.alert;
+        ReleaseSRWLockExclusive(&g_r2.lock);
     } else if (refused) {
         char refresh[1024];
         if (r2_token_get(refresh, sizeof refresh, true)) r2_revoke(refresh, "");
@@ -4694,6 +4704,17 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
     }
     SecureZeroMemory(token, sizeof token);
     SecureZeroMemory(&c, sizeof c);
+}
+
+// A sign-in's setup that worked shows the address window (r2_address_popup).
+static void r2_address_after_signin()
+{
+    if (r2_status().state != R2_SETUP_OK) return;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.ask = g_r2.address.sub[0] != 0;
+    g_r2.address.state = R2_ADDR_IDLE;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_post(R2_EV_STATUS, 0);
 }
 
 // Trades the browser's code for the sign-in's tokens, then sets up.
@@ -4726,13 +4747,7 @@ static void r2_run_signin(const R2Task &t)
         setup.oauth = true;
         r2_run_setup(setup, o.access);
         SecureZeroMemory(&setup, sizeof setup);
-        if (r2_status().state == R2_SETUP_OK) {
-            AcquireSRWLockExclusive(&g_r2.lock);
-            g_r2.address.ask = g_r2.address.sub[0] != 0;
-            g_r2.address.state = R2_ADDR_IDLE;
-            ReleaseSRWLockExclusive(&g_r2.lock);
-            r2_post(R2_EV_STATUS, 0);
-        }
+        r2_address_after_signin();
     }
     SecureZeroMemory(&o, sizeof o);
 }
@@ -5979,6 +5994,7 @@ static DWORD WINAPI r2_thread(void *)
             if (r2_oauth_access(bearer, sizeof bearer)) r2_run_setup(t, bearer);
             else r2_set_status(R2_SETUP_FAILED, "Cloudflare ended the sign-in: sign in again");
             SecureZeroMemory(bearer, sizeof bearer);
+            if (t.resume) r2_address_after_signin();
         } break;
         case R2_T_SIGNIN: r2_run_signin(t); break;
         case R2_T_USAGE: r2_run_usage(t); break;
@@ -6646,6 +6662,21 @@ static void r2_setup_task(R2Task *t, R2TaskKind kind)
     SecureZeroMemory(t->conf.secret, sizeof t->conf.secret);
     r2_token_get(t->token, sizeof t->token);
     t->oauth = kind == R2_T_SIGNIN || r2_signed_in();
+}
+
+// Carries on a sign-in that stopped because R2 was off, with its access token and alerts choice.
+static void r2_try_again()
+{
+    static R2Task t;
+    r2_setup_task(&t, R2_T_SETUP);
+    t.oauth = t.resume = true;
+    AcquireSRWLockShared(&g_r2.lock);
+    t.alert = g_r2.r2_off_alert;
+    ReleaseSRWLockShared(&g_r2.lock);
+    log_line("r2: trying again after R2 was off");
+    r2_status_set_now(R2_SETUP_BUSY, "Checking R2...");
+    if (!r2_queue(t)) r2_status_set_now(R2_SETUP_FAILED, "Busy: try again in a moment");
+    SecureZeroMemory(&t, sizeof t);
 }
 
 // Sets up again with the sign-in: after the bucket changes.
