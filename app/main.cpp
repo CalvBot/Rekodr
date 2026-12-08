@@ -279,7 +279,7 @@ static void run_command(const char *text)
             // the first-run setup, at its first page (setup-key: with the clip key waiting for keys, setup-key-hover:
             // as under the mouse, setup-key-units: with the length's units open, setup-key-tip: with the example
             // tooltip under its card), its folder, game detection, development or sharing page;
-            // setup-sharing-address(-edit) with the links' address window (at its name box), setup-sharing-r2-off as
+            // setup-sharing-address with the links' address window for a made-up name, setup-sharing-r2-off as
             // for an account without R2, setup-sharing-hover-<1|2> with its left or right card as under the mouse; in a
             // test copy
             // setup-folder-drives-<n> shows n made-up drives
@@ -295,8 +295,7 @@ static void run_command(const char *text)
             if (!strcmp(arg, "setup-key-units")) g_opt_open_combo = "##setupunit";
             if (starts_with(arg, "setup-folder-drives-") && is_test_copy()) setup_drives_fake(atoi(arg + 20));
             g_setup_share_hover_show = starts_with(arg, "setup-sharing-hover-") ? atoi(arg + 20) : 0;
-            if (starts_with(arg, "setup-sharing-address")) r2_address_ask(true, "my-clips");
-            g_r2_address_edit = !strcmp(arg, "setup-sharing-address-edit");
+            if (!strcmp(arg, "setup-sharing-address")) r2_address_ask(true, "k3x9q2v7m1");
             if (starts_with(arg, "setup-sharing-r2-")) r2_off_show(arg + 17); // as cloudflare-r2-...
         }
         else if (!strcmp(arg, "art-games") || !strcmp(arg, "hotkey-games")) { // General's Game art report, or Hotkeys,
@@ -320,7 +319,7 @@ static void run_command(const char *text)
                 g_app.options.tab = t;
                 g_app.options.find[0] = 0;
                 g_opt_top = true;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, setup-sharing-address, setup-sharing-address-edit, setup-sharing-r2-off, setup-sharing-hover-<1|2>, cloudflare-r2-off)", arg);
+            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, setup-sharing-address, setup-sharing-r2-off, setup-sharing-hover-<1|2>, cloudflare-r2-off)", arg);
         }
         ui_wake();
     } else if (!strcmp(cmd, "sign-out")) { // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
