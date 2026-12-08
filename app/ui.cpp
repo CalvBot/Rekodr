@@ -607,6 +607,9 @@ static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     }
     switch (msg) {
+    case WM_ACTIVATE: // a frame on getting the focus, for what checks again then (r2_off_watch)
+        if (LOWORD(wp) != WA_INACTIVE) ui_wake();
+        break;
     case WM_SIZE: {
         gpu_resize(LOWORD(lp), HIWORD(lp));
         ui_wake();

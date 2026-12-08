@@ -3563,7 +3563,8 @@ static void share_cancel_ring(ImDrawList *dl, ImVec2 c, f32 r, f32 progress, u32
 }
 
 // The most a host takes, 0 for no cap.
-static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h); // setup.cpp
+static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h, // setup.cpp
+                                                  ID3D11ShaderResourceView **blurred);
 
 // A host's own icon, as its site shows it (built into the exe): Cloudflare R2's; 0 for the player's servers.
 // Loaded once.
@@ -3575,7 +3576,7 @@ static ImTextureID host_logo(LinkHost host)
     if (!tried) {
         tried = true;
         i32 w = 0, h = 0;
-        tex = resource_texture(21, &w, &h);
+        tex = resource_texture(21, &w, &h, 0);
     }
     return (ImTextureID)(intptr_t)tex;
 }

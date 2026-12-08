@@ -6978,13 +6978,59 @@ static void test_r2_address()
     r2_api_fake = 0;
     g_r2.address = keep;
 
-    // R2 turned off on the account: its own state, so the window with Try again shows
+    // R2 turned off on the account: its own state, so the page that says so shows
     R2Status was = g_r2.status;
     r2_cf_fail(403, "{\"errors\":[{\"code\":10042,\"message\":\"Please enable R2 through the Cloudflare "
                "Dashboard.\"}]}", "making the bucket");
     T(g_r2.status.state == R2_SETUP_R2_OFF);
     r2_cf_fail(403, "{\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}]}", "making the bucket");
     T(g_r2.status.state == R2_SETUP_FAILED);
+
+    // While it's off, the check lists one bucket with the sign-in's access token and changes nothing; once R2 answers,
+    // the sign-in carries on from "R2 is on" (here to an account list Cloudflare refuses)
+    char keep_access[sizeof g_r2.access];
+    memcpy(keep_access, g_r2.access, sizeof keep_access);
+    i64 keep_until = g_r2.access_until_us;
+    str_set(g_r2.access, "test-access");
+    g_r2.access_until_us = now_us() + 3600ll * 1000000;
+    g_r2.status = {};
+    g_r2.status.state = R2_SETUP_R2_OFF;
+    str_set(g_r2.status.account, "0123abcd");
+    static i32 check_calls;
+    static bool r2_on;
+    check_calls = 0;
+    r2_on = false;
+    r2_api_fake = [](const char *method, const char *where, const char *, char *resp, i32 cap) -> u32 {
+        check_calls++;
+        if (strstr(where, "/accounts/0123abcd/r2/buckets?per_page=1") && !strcmp(method, "GET")) {
+            if (r2_on) {
+                snprintf(resp, cap, "{\"success\":true,\"result\":{\"buckets\":[]}}");
+                return 200;
+            }
+            snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10042,\"message\":\"Please enable R2\"}]}");
+            return 403;
+        }
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}]}");
+        return 403;
+    };
+    R2Task check = {};
+    check.kind = R2_T_R2CHECK;
+    g_r2_off_checking = 1;
+    r2_run_r2_check(check);
+    T(check_calls == 1 && g_r2.status.state == R2_SETUP_R2_OFF && !g_r2_off_checking);
+    r2_on = true;
+    g_r2_off_checking = 1;
+    r2_run_r2_check(check);
+    T(check_calls == 3 && g_r2.status.state == R2_SETUP_FAILED && !g_r2_off_checking);
+    // With R2 on already, or no account yet, it calls nothing
+    r2_run_r2_check(check);
+    g_r2.status = {};
+    g_r2.status.state = R2_SETUP_R2_OFF;
+    r2_run_r2_check(check);
+    T(check_calls == 3 && g_r2.status.state == R2_SETUP_R2_OFF);
+    r2_api_fake = 0;
+    memcpy(g_r2.access, keep_access, sizeof keep_access);
+    g_r2.access_until_us = keep_until;
     g_r2.status = was;
 
     // Its dashboard link goes straight to R2's payment step, in the account when it is known
