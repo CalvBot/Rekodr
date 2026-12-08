@@ -77,7 +77,7 @@ BEGIN
     BEGIN
       VALUE "CompanyName", APP_NAME
       VALUE "ProductName", APP_NAME
-      VALUE "FileDescription", APP_NAME " replay buffer"
+      VALUE "FileDescription", APP_NAME
       VALUE "FileVersion", REKODR_VERSION
       VALUE "ProductVersion", REKODR_VERSION
       VALUE "InternalName", "rekodr"
