@@ -9,10 +9,10 @@
 #
 # The copy runs from build\look\ with its home in build\look-home\ (both git-ignored), one per worktree. It is a
 # test copy (REKODR_HOME, and REKODR_TEST so it never starts without its home): it opens on the rightmost monitor
-# without taking focus, records only a made-up test picture into its own home (never the screen, a window or a
-# camera), opens no sound device and no app audio, and leaves the hotkeys and Windows' Run list alone. Its settings
-# turn the art service, stats and the mic off. A copy from the last run is quit the way `rekodr.exe quit` does, so
-# each page opens fresh.
+# without taking focus, records nothing (with test_record = false a test copy's recorder writes no buffer, and a
+# test copy never captures the screen, a window, a camera or any sound), and leaves the hotkeys and Windows' Run
+# list alone. Its settings turn the art service, stats and the mic off. A copy from the last run is quit the way
+# `rekodr.exe quit` does, so each page opens fresh.
 param([Parameter(Mandatory)][string]$Page, [switch]$NoBuild)
 $ErrorActionPreference = "Stop"
 $start = Get-Date
@@ -42,7 +42,7 @@ Get-ChildItem (Join-Path $build "*.dll") | ForEach-Object {
     if (-not (Test-Path $to) -or (Get-Item $to).LastWriteTime -lt $_.LastWriteTime) { Copy-Item $_.FullName $to }
 }
 
-# The test copy's settings: no art service, no stats, no mic, no recording beyond the test picture
+# The test copy's settings: no art service, no stats, no mic, no recording
 $settings = Join-Path $env:REKODR_HOME "config\settings.txt"
 $want = [ordered]@{ art_service = ""; send_stats = "false"; mic = "false"; mic_raw = "false"; test_record = "false" }
 $lines = if (Test-Path $settings) { @(Get-Content $settings) } else { @() }
