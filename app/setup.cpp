@@ -112,10 +112,19 @@ static f32 setup_keycap(ImDrawList *dl, ImVec2 p, f32 h, const char *name)
 // The setup's pages, in order. Back and Next (Done on the last) sit in the same place on every page.
 enum SetupPage { SETUP_WELCOME, SETUP_FOLDER, SETUP_DETECTION, SETUP_DEVELOPMENT, SETUP_SHARING, SETUP_PAGES };
 static i32 g_setup_page;
+static bool g_setup_key_edit; // Welcome's clip key card shows its keys and length to change
+
+// The clip key card back to showing them; keys still being pressed are let go.
+static void setup_key_edit_end()
+{
+    if (g_app.options.capture_slot) capture_end(true);
+    g_setup_key_edit = false;
+}
 
 static void setup_finish(const char *how)
 {
     Config &c = g_app.config;
+    setup_key_edit_end();
     c.setup_done = true;
     g_app.ui.setup_open = false;
     g_setup_page = SETUP_WELCOME;
@@ -126,16 +135,22 @@ static void setup_finish(const char *how)
              c.tooltips ? "on" : "off", r2_set_up() ? "set up" : "none");
 }
 
-// The clip key: the first hotkey that saves, and how much it saves ("save 30s" -> 30). False with none.
-static bool setup_clip_key(const Config &c, char *keys, i32 cap, i32 *seconds)
+// The clip key: the first hotkey that saves, by its place in c.hotkeys; -1 with none.
+static i32 setup_clip_key(const Config &c)
 {
-    for (i32 i = 0; i < c.hotkey_count; i++) {
-        if (strncmp(c.hotkeys[i].action.s, "save", 4)) continue;
-        snprintf(keys, cap, "%s", c.hotkeys[i].keys.s);
-        *seconds = atoi(c.hotkeys[i].action.s + 4);
-        return true;
-    }
-    return false;
+    for (i32 i = 0; i < c.hotkey_count; i++)
+        if (!strncmp(c.hotkeys[i].action.s, "save", 4)) return i;
+    return -1;
+}
+
+// What a save hotkey's action saves, in words: "save 30s" -> "Saves the last 30 seconds".
+static void setup_save_words(const char *action, char *out, i32 cap)
+{
+    static const char *const units[] = {"second", "minute", "hour"};
+    f64 amount;
+    i32 unit;
+    save_length(action, &amount, &unit);
+    snprintf(out, cap, "Saves the last %g %s%s", amount, units[unit], amount == 1 ? "" : "s");
 }
 
 // Two answers side by side, each half of w; returns the one clicked (0 or 1), else -1.
@@ -156,7 +171,7 @@ static i32 setup_pair(const char *id, const char *const titles[2], const char *c
     return hit;
 }
 
-// A page's title and the dim lines under it, wrapped to x1. Returns the y under them. With `privacy`, a Privacy
+// A page's title and the dim lines under it (none when text is 0), wrapped to x1. Returns the y under them. With `privacy`, a Privacy
 // policy link sits at the title's right end and opens the policy (ui.cpp privacy_window).
 static f32 setup_page_head(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *title, const char *text,
                            bool privacy = false)
@@ -169,6 +184,7 @@ static f32 setup_page_head(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *ti
         if (opt_link_at("##setupprivacy", at, link)) g_app.ui.privacy_open = true;
     }
     y += g_font_title->FontSize + dp(10);
+    if (!text) return y + dp(10);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     ImGui::PushTextWrapPos(x1 - ImGui::GetWindowPos().x);
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
@@ -178,7 +194,120 @@ static f32 setup_page_head(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *ti
     return ImGui::GetCursorScreenPos().y + dp(20);
 }
 
-// Welcome: what Rekodr does, the clip key as key caps, tooltips and starting with Windows.
+// A card with a bold name and a switch at its right end. Returns true when the switch is turned.
+static bool setup_toggle_row(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *name, const char *id, bool *v)
+{
+    f32 rh = dp(64), tw = kit_px(36);
+    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + rh), col32(COL_PANEL), dp(12));
+    opt_text_at(dl, g_font_bold, ImVec2(x0 + dp(20), floorf(y + (rh - g_font_bold->FontSize) / 2)), COL_TEXT, name,
+                x1 - tw - dp(40));
+    ImGui::SetCursorScreenPos(ImVec2(x1 - dp(20) - tw, floorf(y + (rh - ImGui::GetFrameHeight()) / 2)));
+    return kit_toggle(id, v);
+}
+
+// Keys ("Alt+F7") as key caps h tall from p, with a + between them; a + with nothing before it is the + key itself.
+// Returns the x after the last cap.
+static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys)
+{
+    char part[64];
+    i32 n = 0;
+    bool first = true;
+    f32 x = p.x;
+    for (const char *k = keys;; k++) {
+        bool end = !*k;
+        if (!end && (*k != '+' || n == 0) && n < (i32)sizeof part - 1) {
+            part[n++] = *k;
+            continue;
+        }
+        part[n] = 0;
+        if (n) {
+            if (!first) {
+                opt_text_at(dl, g_font_big, ImVec2(x, floorf(p.y + (h - dp(4) - g_font_big->FontSize) / 2)), COL_DIM, "+",
+                            x + dp(30));
+                x += text_w(g_font_big, "+") + dp(10);
+            }
+            x += setup_keycap(dl, ImVec2(x, p.y), h, part) + dp(10);
+            first = false;
+        }
+        n = 0;
+        if (end) break;
+    }
+    return x - dp(10);
+}
+
+// The clip key on a card: its key caps and what it saves, with Change at the right end. Change turns the card into
+// the key's controls in the same place: its keys (click, then press new ones) and its length, and Done where Change
+// was. With no key that saves, Change adds one and waits for its keys.
+static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
+{
+    Config &c = g_app.config;
+    OptionsUi &o = g_app.options;
+    if (g_setup_key_edit) capture_keys();
+    i32 hk = setup_clip_key(c);
+    f32 pad = dp(24), fh = ImGui::GetFrameHeight(), bw = dp(110);
+    f32 bx = x1 - pad - bw, by = floorf(y + (h - fh) / 2);
+    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_PANEL), dp(12));
+    if (!g_setup_key_edit) {
+        f32 kh = dp(60), kx = x0 + pad;
+        if (hk >= 0 && c.hotkeys[hk].keys.s[0]) kx = setup_keycaps(dl, ImVec2(kx, floorf(y + (h - kh) / 2)), kh, c.hotkeys[hk].keys.s) + dp(24);
+        char head[96] = "No key saves a clip yet";
+        if (hk >= 0) setup_save_words(c.hotkeys[hk].action.s, head, sizeof head);
+        opt_text_at(dl, g_font_big, ImVec2(kx, floorf(y + (h - g_font_big->FontSize) / 2)), COL_TEXT, head, bx - dp(16));
+        ImGui::SetCursorScreenPos(ImVec2(bx, by));
+        if (kit_button("Change##setupkey", KIT_SECONDARY, ImVec2(bw, 0))) {
+            g_setup_key_edit = true;
+            if (hk < 0 && c.hotkey_count < COUNT(c.hotkeys)) {
+                Hotkey *k = &c.hotkeys[c.hotkey_count++];
+                *k = {};
+                str_set(k->action.s, "save 30s");
+                capture_start(c.hotkey_count - 1, true);
+            }
+        }
+        return;
+    }
+
+    // KEYS and LENGTH over their controls
+    f32 sh = g_font_small->FontSize, top = floorf(y + (h - sh - dp(8) - fh) / 2), cy = top + sh + dp(8);
+    f32 kx = x0 + pad, kw = dp(250), lx = kx + kw + dp(20), nw = dp(64), uw = dp(80);
+    opt_text_at(dl, g_font_small, ImVec2(kx, top), COL_DIM, "KEYS", kx + kw);
+    opt_text_at(dl, g_font_small, ImVec2(lx, top), COL_DIM, "LENGTH", bx - dp(8));
+    bool capturing = hk >= 0 && o.capture_slot == hk + 1;
+    ImGui::SetCursorScreenPos(ImVec2(kx, cy));
+    if (ImGui::InvisibleButton("##setupkeys", ImVec2(kw, fh)) && hk >= 0) {
+        if (capturing) capture_end(true);
+        else capture_start(hk, false);
+        capturing = !capturing;
+    }
+    bool hot = ImGui::IsItemHovered();
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    f32 fr = ImGui::GetStyle().FrameRounding;
+    dl->AddRectFilled(ImVec2(kx, cy), ImVec2(kx + kw, cy + fh), col32(capturing ? COL_ACCENT_SOFT : hot ? COL_HOVER : COL_PANEL2), fr);
+    const char *keys = hk >= 0 ? c.hotkeys[hk].keys.s : "";
+    if (capturing || !keys[0])
+        opt_text_at(dl, g_font_bold, ImVec2(kx + dp(12), floorf(cy + (fh - g_font_bold->FontSize) / 2)),
+                    capturing ? COL_TEXT : COL_DIM, capturing ? "Press keys..." : "Set keys", kx + kw);
+    else
+        opt_keycaps(dl, ImVec2(kx + dp(8), cy + floorf((fh - dp(26)) / 2)), dp(26), keys, kx + kw - dp(8));
+    if (hk >= 0) {
+        Hotkey *k = &c.hotkeys[hk];
+        f64 amount;
+        i32 unit;
+        save_length(k->action.s, &amount, &unit);
+        ImGui::SetCursorScreenPos(ImVec2(lx, cy));
+        bool changed = opt_number("##setupamount", &amount, 0.1, 100000, nw);
+        ImGui::SetCursorScreenPos(ImVec2(lx + nw + dp(6), cy));
+        changed |= opt_combo("##setupunit", LENGTH_UNITS, 0, COUNT(LENGTH_UNITS), &unit, uw);
+        if (changed) {
+            set_save_action(&k->action, amount, unit);
+            log_line("setup: hotkey %s does %s", k->keys.s, k->action.s);
+            options_apply(APPLY_HOTKEYS);
+        }
+    }
+    ImGui::SetCursorScreenPos(ImVec2(bx, by));
+    if (kit_button("Done##setupkeydone", KIT_PRIMARY, ImVec2(bw, 0))) setup_key_edit_end();
+}
+
+// Welcome: what Rekodr does, the clip key, tooltips and starting with Windows.
 static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
@@ -187,62 +316,22 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h
     opt_text_at(dl, g_font, ImVec2(x0, y), COL_DIM, "It keeps the last while of your games, so you can save a clip after it happens.",
                 x1);
     y += g_font->FontSize + dp(24);
-
-    char keys[64] = "";
-    i32 secs = 0;
-    bool any = setup_clip_key(c, keys, sizeof keys, &secs);
-    f32 ph = dp(108), kh = dp(60);
-    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + ph), col32(COL_PANEL), dp(12));
-    f32 kx = x0 + dp(24), ky = floorf(y + (ph - kh) / 2);
-    if (any) {
-        // "Alt+F7" as Alt, +, F7; a + with nothing before it is the + key itself
-        char part[64];
-        i32 n = 0;
-        bool first = true;
-        for (const char *k = keys;; k++) {
-            bool end = !*k;
-            if (!end && (*k != '+' || n == 0) && n < (i32)sizeof part - 1) {
-                part[n++] = *k;
-                continue;
-            }
-            part[n] = 0;
-            if (n) {
-                if (!first) {
-                    opt_text_at(dl, g_font_big, ImVec2(kx, floorf(ky + (kh - dp(4) - g_font_big->FontSize) / 2)), COL_DIM, "+",
-                                kx + dp(30));
-                    kx += text_w(g_font_big, "+") + dp(10);
-                }
-                kx += setup_keycap(dl, ImVec2(kx, ky), kh, part) + dp(10);
-                first = false;
-            }
-            n = 0;
-            if (end) break;
-        }
-        kx += dp(14);
-    }
-    char head[96];
-    const char *sub = any ? "Press it in a game" : "Set one in Options > Hotkeys";
-    if (!any) str_set(head, "No key saves a clip yet");
-    else if (secs > 0) snprintf(head, sizeof head, "Saves the last %d seconds", secs);
-    else str_set(head, "Saves what just happened");
-    f32 bh = g_font_big->FontSize, sh = g_font->FontSize, ty = floorf(y + (ph - bh - dp(6) - sh) / 2);
-    opt_text_at(dl, g_font_big, ImVec2(kx, ty), COL_TEXT, head, x1 - dp(16));
-    opt_text_at(dl, g_font, ImVec2(kx, ty + bh + dp(6)), COL_DIM, sub, x1 - dp(16));
+    f32 ph = dp(108);
+    setup_clip_key_card(dl, x0, x1, y, ph);
     y += ph + dp(32);
 
     opt_text_at(dl, g_font_big, ImVec2(x0, y), COL_TEXT, "Tooltips", x1);
     y += g_font_big->FontSize + dp(12);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Show tooltips", "I know what I'm doing"};
-    static const char *const subs[] = {"Point at a button to see what it does", "Get them off my screen"};
+    static const char *const subs[] = {0, 0};
     i32 hit = setup_pair("tips", titles, subs, c.tooltips ? 0 : 1, x1 - x0, pair_h);
     if (hit >= 0) {
         c.tooltips = hit == 0;
         log_line("setup: tooltips %s", c.tooltips ? "on" : "off");
         options_apply(0);
     }
-    opt_text_at(dl, g_font_small, ImVec2(x0, y + pair_h + dp(10)), COL_DIM, "Either way, F1 lists every key.", x1);
-    y += pair_h + dp(10) + g_font_small->FontSize + dp(24);
+    y += pair_h + dp(24);
 
     // Start with Windows: the Run value, read when the page comes into view and after the switch is turned
     static bool on;
@@ -250,14 +339,7 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h
     i32 frame = ImGui::GetFrameCount();
     if (!read_frame || frame - read_frame > 1) on = startup_on();
     read_frame = frame;
-    f32 rh = dp(64), tw = kit_px(36);
-    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + rh), col32(COL_PANEL), dp(12));
-    f32 sy = floorf(y + (rh - g_font_bold->FontSize - dp(5) - g_font_small->FontSize) / 2);
-    opt_text_at(dl, g_font_bold, ImVec2(x0 + dp(20), sy), COL_TEXT, "Start with Windows", x1 - tw - dp(40));
-    opt_text_at(dl, g_font_small, ImVec2(x0 + dp(20), sy + g_font_bold->FontSize + dp(5)), COL_DIM, "Ready when you sign in",
-                x1 - tw - dp(40));
-    ImGui::SetCursorScreenPos(ImVec2(x1 - dp(20) - tw, floorf(y + (rh - ImGui::GetFrameHeight()) / 2)));
-    if (kit_toggle("##setupstartup", &on)) {
+    if (setup_toggle_row(dl, x0, x1, y, "Start with Windows", "##setupstartup", &on)) {
         startup_set(on);
         log_line("setup: start with Windows %s", on ? "on" : "off");
     }
@@ -363,22 +445,18 @@ static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
     return clicked;
 }
 
-// The save folder: the PC's drives side by side with their free space, and under them the folder and a button for
-// any other one. A drive's card puts the folder on it (setup_folder_on).
+// The save folder: the PC's drives side by side with their free space, and under them the folder in a box to type
+// in and a button for any other one. A drive's card puts the folder on it (setup_folder_on); a typed or picked
+// folder gets a Rekodr folder in it (app_folder_in). The folder is made at once if it isn't there.
 static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
-    y = setup_page_head(dl, x0, x1, y, "Where should footage go?",
-                         "Clips and sessions are saved here, in a folder per year. Pick a drive with room.");
+    y = setup_page_head(dl, x0, x1, y, "Where should footage go?", 0);
     // The drives, read when the page comes into view and after the folder changes
     static SetupDrive drives[SETUP_DRIVES];
     static i32 drive_count, read_frame;
-    static u64 folder_free;
     i32 frame = ImGui::GetFrameCount();
-    if (!read_frame || frame - read_frame > 1) {
-        drive_count = setup_drives(drives);
-        folder_free = backup_free(c.save_dir);
-    }
+    if (!read_frame || frame - read_frame > 1) drive_count = setup_drives(drives);
     read_frame = frame;
 
     bool changed = false;
@@ -398,18 +476,21 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     }
     if (drive_count) y += card_h + dp(16);
 
-    // The folder, and the picker for one that isn't a drive's own
-    f32 rh = dp(64), fh = ImGui::GetFrameHeight(), pad = dp(20);
-    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + rh), col32(COL_PANEL), dp(12));
-    char path[MAX_PATH * 3], free_text[32], sub[64];
+    // The folder, typed in place, and the picker
+    f32 fh = ImGui::GetFrameHeight();
+    char path[MAX_PATH * 3], text[MAX_PATH * 3];
     wide_to_utf8(c.save_dir.s, path, sizeof path);
-    bytes_text((i64)folder_free, free_text, sizeof free_text);
-    snprintf(sub, sizeof sub, "%s free", free_text);
-    f32 ty = floorf(y + (rh - g_font_bold->FontSize - dp(5) - g_font_small->FontSize) / 2), tx1 = x1 - pad - fh - dp(16);
-    opt_text_mid(dl, g_font_bold, ImVec2(x0 + pad, ty), COL_TEXT, path, tx1);
-    opt_text_at(dl, g_font_small, ImVec2(x0 + pad, ty + g_font_bold->FontSize + dp(5)),
-                folder_free < SETUP_LOW_BYTES ? COL_WARN : COL_DIM, sub, tx1);
-    ImGui::SetCursorScreenPos(ImVec2(x1 - pad - fh, floorf(y + (rh - fh) / 2)));
+    ImGui::SetCursorScreenPos(ImVec2(x0, y));
+    if (opt_text("##setupsave", path, x1 - x0 - fh - dp(8), 0, 0, text, sizeof text) && trim(text)[0]) {
+        Path typed = {};
+        utf8_to_wide(trim(text), typed.s, MAX_PATH);
+        typed = app_folder_in(typed);
+        if (wcscmp(typed.s, c.save_dir.s)) {
+            c.save_dir = typed;
+            changed = true;
+        }
+    }
+    ImGui::SetCursorScreenPos(ImVec2(x1 - fh, y));
     Path picked = {};
     kit_next_tip("Choose a folder");
     if (kit_icon_button(ICON_FOLDER, "##setupfolder", KIT_SECONDARY) && pick_folder(c.save_dir, &picked) &&
@@ -418,6 +499,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         changed = true;
     }
     if (changed) {
+        SHCreateDirectoryExW(0, c.save_dir.s, 0);
         wide_to_utf8(c.save_dir.s, path, sizeof path);
         log_line("setup: save folder %s", path);
         Path def = config_default_buffer_dir(g_app.paths);
@@ -435,19 +517,16 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         options_apply(APPLY_RECORDER | APPLY_AUDIO);
         read_frame = 0; // read the free space again
     }
-    opt_text_at(dl, g_font_small, ImVec2(x0, y + rh + dp(12)), COL_DIM, "Or later, in Options > General.", x1);
 }
 
-// What No leaves to the player, shown while No is picked: the same clip as a library card with the service, filed
-// under its game, beside the game's art, with its icon, and without, where the game isn't known and the card has only the
-// exe's name; then what the player does by hand, and a box for their own SteamGridDB key. The clip's picture is a
-// frame built into the exe (assets/images/setup-example.jpg).
+// What the service changes: the same clip with the game's icon and name, and without, where the game isn't known
+// and the clip has only the exe's name; while No is picked, what the player does by hand under it, and a box for
+// their own SteamGridDB key.
 static const char SETUP_EXAMPLE_GAME[] = "Counter-Strike 2", SETUP_EXAMPLE_EXE[] = "cs2.exe";
-static const f32 SETUP_EXAMPLE_ART_X = 0.72f; // where across its art the example shows: the players
 
-// One example card on a panel at a, w wide: the game's art shows on the panel's left, fading into it under the
-// clip card on its right (a plain panel with a faint game glyph when there is no art), and the card is
-// drawn as the library draws it, with its picture, length, game icon, name and dim line. Returns the panel's height.
+// One example clip, w wide at a: its picture, and under it the game's icon and name, or with no game known a plain
+// glyph and the exe's name. The picture is a frame built into the exe (assets/images/setup-example.jpg). Returns
+// its height.
 static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
 {
     static ID3D11ShaderResourceView *pic;
@@ -457,38 +536,11 @@ static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
         i32 pw, ph;
         pic = resource_texture(SETUP_EXAMPLE_RESOURCE, &pw, &ph);
     }
-    f32 r = kit_px(4), pad = dp(12), cw = floorf(w * 0.62f), th = floorf(cw * 9 / 16);
-    f32 isz = g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize, ph = pad + th + kit_px(8) + isz + pad;
-    ImVec2 p0 = a, p1(a.x + w, a.y + ph);
-    ImVec2 t0(p1.x - pad - cw, a.y + pad), t1(t0.x + cw, t0.y + th);
-    f32 aw = t0.x + dp(24) - p0.x, fade0 = p0.x + aw * 0.6f, fade1 = p0.x + aw;
-    i32 gw = 0, gh = 0;
-    ID3D11ShaderResourceView *art = known ? game_db_cover(SETUP_EXAMPLE_GAME, &gw, &gh) : 0;
-    if (art && gw > 0 && gh > 0) { // on the panel's left, cut to that shape around SETUP_EXAMPLE_ART_X across
-        dl->AddRectFilled(p0, p1, col32(COL_PANEL), dp(12));
-        f32 want = aw / ph, have = (f32)gw / gh, u0 = 0, u1 = 1, v = 0;
-        if (have > want) {
-            f32 span = want / have;
-            u0 = SETUP_EXAMPLE_ART_X - span / 2;
-            u0 = u0 < 0 ? 0 : u0 > 1 - span ? 1 - span : u0;
-            u1 = u0 + span;
-        } else v = (1 - have / want) / 2;
-        dl->AddImageRounded((ImTextureID)art, p0, ImVec2(fade1, p1.y), ImVec2(u0, v), ImVec2(u1, 1 - v), IM_COL32_WHITE, dp(12),
-                            ImDrawFlags_RoundCornersLeft);
-        ImU32 clear = col32(COL_PANEL, 0), solid = col32(COL_PANEL);
-        dl->AddRectFilledMultiColor(ImVec2(fade0, p0.y), ImVec2(fade1, p1.y), clear, solid, solid, clear);
-    } else {
-        dl->AddRectFilled(p0, p1, col32(COL_PANEL), dp(12));
-        f32 gs = kit_px(22);
-        ImVec2 sz = g_font_icon->CalcTextSizeA(gs, FLT_MAX, 0, ICON_GAME);
-        dl->AddText(g_font_icon, gs, ImVec2(floorf((p0.x + t0.x - sz.x) / 2), floorf(p0.y + (ph - sz.y) / 2)),
-                    col32(COL_FAINT), ICON_GAME);
-    }
+    f32 r = kit_px(4), th = floorf(w * 9 / 16), isz = dp(24);
+    ImVec2 t0 = a, t1(a.x + w, a.y + th);
     if (pic) dl->AddImageRounded((ImTextureID)pic, t0, t1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, r);
     else dl->AddRectFilled(t0, t1, col32(COL_PANEL2), r);
-    badge(dl, ImVec2(t1.x - kit_px(8), t1.y - kit_px(8)), true, true, "0:22");
-    // The caption: the game's icon (a plain glyph when no game is known), the name and one dim line
-    f32 y = t1.y + kit_px(8);
+    f32 y = t1.y + dp(10);
     ID3D11ShaderResourceView *icon = known ? game_icon(SETUP_EXAMPLE_GAME) : 0;
     if (icon) dl->AddImageRounded((ImTextureID)icon, ImVec2(t0.x, y), ImVec2(t0.x + isz, y + isz), ImVec2(0, 0), ImVec2(1, 1),
                                   IM_COL32_WHITE, kit_px(3));
@@ -498,22 +550,19 @@ static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
         dl->AddText(g_font_icon, g_font_icon->FontSize, ImVec2(floorf(t0.x + (isz - is.x) / 2), floorf(y + (isz - is.y) / 2)),
                     col32(COL_FAINT), ICON_VIDEO);
     }
-    f32 tx = t0.x + isz + kit_px(10);
-    opt_text_at(dl, g_font_bold, ImVec2(tx, y), COL_TEXT, "Example clip", t1.x);
-    char line[96];
-    snprintf(line, sizeof line, "%s  -  Today", known ? SETUP_EXAMPLE_GAME : SETUP_EXAMPLE_EXE);
-    opt_text_at(dl, g_font_small, ImVec2(tx, y + g_font_bold->FontSize + kit_px(2)), COL_DIM, line, t1.x);
-    return ph;
+    opt_text_at(dl, g_font_bold, ImVec2(t0.x + isz + dp(10), floorf(y + (isz - g_font_bold->FontSize) / 2)), COL_TEXT,
+                known ? SETUP_EXAMPLE_GAME : SETUP_EXAMPLE_EXE, t1.x);
+    return th + dp(10) + isz;
 }
 
 // The same clip with the service and without, side by side; returns the y under them.
 static f32 setup_detection_example(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
-    f32 sh = g_font_small->FontSize, gap = dp(24), ew = floorf((x1 - x0 - gap) / 2), card_h = 0;
+    f32 sh = g_font_small->FontSize, gap = dp(24), ew = floorf((x1 - x0 - gap) / 2), pw = floorf(ew * 0.7f), card_h = 0;
     for (i32 i = 0; i < 2; i++) {
         f32 ex = x0 + i * (ew + gap);
         opt_text_at(dl, g_font_small, ImVec2(ex, y), COL_DIM, i == 0 ? "With our service" : "Without", ex + ew);
-        card_h = setup_example_card(dl, ImVec2(ex, y + sh + dp(8)), ew, i == 0);
+        card_h = setup_example_card(dl, ImVec2(ex, y + sh + dp(8)), pw, i == 0);
     }
     return y + sh + dp(8) + card_h;
 }
@@ -566,7 +615,7 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
                         "name and art.", true);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Sure", "No thanks"};
-    static const char *const subs[] = {"Names, art and sorting, filled in for you", "Only Discord's game list; the rest by hand"};
+    static const char *const subs[] = {0, "Only Discord's game list; the rest by hand"};
     bool on = c.game_lookup && c.art_service.s[0];
     ImGui::BeginDisabled(!c.game_lookup);
     i32 hit = setup_pair("detect", titles, subs, on ? 0 : 1, x1 - x0, pair_h);
@@ -578,34 +627,29 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
         log_line("setup: game detection %s", yes ? "on" : "off");
         options_apply(0);
     }
-    // The note wraps; the example under it sits below the tallest of the notes, so nothing moves on a click
-    static const char *const notes[] = {
-        "Look up games online is off in Options, so this is too.",
-        "A game's exe, folder names, store id and other install clues, such as which mods it uses, go to the service, "
-        "with the game you search for or pick. Never a path.",
-        "Nothing about your games goes to " APP_NAME "'s service. Games Discord knows keep their art."};
-    const char *note = notes[!c.game_lookup ? 0 : on ? 1 : 2];
-    f32 fs = g_font_small->FontSize, w = x1 - x0, note_h = 0;
-    for (const char *n : notes) note_h = fmaxf(note_h, g_font_small->CalcTextSizeA(fs, FLT_MAX, w, n).y);
-    f32 ny = y + pair_h + dp(10);
-    dl->AddText(g_font_small, fs, ImVec2(x0, ny), col32(COL_DIM), note, 0, w);
-    f32 ey = setup_detection_example(dl, x0, x1, ny + note_h + dp(20));
+    f32 ey = y + pair_h + dp(20);
+    if (!c.game_lookup) { // Options' switch holds this one off; the page can't turn it back on
+        static const char note[] = "Look up games online is off in Options, so this is too.";
+        opt_text_at(dl, g_font_small, ImVec2(x0, y + pair_h + dp(10)), COL_DIM, note, x1);
+        ey += g_font_small->FontSize + dp(10);
+    }
+    ey = setup_detection_example(dl, x0, x1, ey);
     if (!c.game_lookup || on) return;
     setup_detection_by_hand(dl, x0, x1, ey + dp(20));
 }
 
-// Help development: the daily usage counts (the same words as Options' Send usage stats), and under them crash
-// reports. The begging picture shows only once the answer to the counts is no.
+// Help development: the daily report and the settings one (the same switch as Options' Send usage stats, in plainer
+// words), and under them crash reports. The begging picture shows only once the answer to the first is no.
 static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
     y = setup_page_head(dl, x0, x1, y, "Help development?",
-                        "Once a day: version, Windows build, encoder, fps and height, counts of clips, saves, shares, links and slow-PC "
-                        "warnings, and per game the play time and clips. Your settings when they change, at most weekly: "
-                        "values only, for folders, keys and hotkeys only whether you changed them. No paths or files", true);
+                        "We learn how " APP_NAME " runs on PCs like yours. Once a day: the version, Windows build, "
+                        "encoder, FPS and resolution, slow-PC warnings, and how much it gets used in each game. We also "
+                        "read your settings, to make better defaults. Never your clips, files or paths.", true);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Sure, send", "No thanks"};
-    static const char *const subs[] = {"Counts, play time, settings", "Send nothing"};
+    static const char *const subs[] = {0, 0};
     ImGui::BeginDisabled(!c.game_lookup);
     i32 hit = setup_pair("stats", titles, subs, c.send_stats && c.game_lookup ? 0 : 1, x1 - x0, pair_h);
     ImGui::EndDisabled();
@@ -615,17 +659,14 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
         options_apply(0);
     }
     y += pair_h + dp(16);
-    ImGui::SetCursorScreenPos(ImVec2(x0, y));
-    static const char *const crash_titles[] = {"Send crash reports", "Keep them here"};
-    static const char *const crash_subs[] = {"Where it stopped, after a crash", "Send nothing"};
+    bool crashes = c.send_crashes && c.game_lookup;
     ImGui::BeginDisabled(!c.game_lookup);
-    hit = setup_pair("crashes", crash_titles, crash_subs, c.send_crashes && c.game_lookup ? 0 : 1, x1 - x0, pair_h);
-    ImGui::EndDisabled();
-    if (hit >= 0) {
-        c.send_crashes = hit == 0;
+    if (setup_toggle_row(dl, x0, x1, y, "Send crash reports", "##setupcrashes", &crashes)) {
+        c.send_crashes = crashes;
         log_line("setup: crash reports %s", c.send_crashes ? "on" : "off");
         options_apply(0);
     }
+    ImGui::EndDisabled();
     if (c.send_stats && c.game_lookup) return;
     static ID3D11ShaderResourceView *beg;
     static i32 beg_w, beg_h;
@@ -636,7 +677,7 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     }
     if (!beg) return;
     f32 pic_h = dp(150), pic_w = floorf(pic_h * ((f32)beg_w / BEG_COLS) / ((f32)beg_h / BEG_ROWS));
-    ImVec2 a(floorf((x0 + x1 - pic_w) / 2), y + pair_h + dp(28));
+    ImVec2 a(floorf((x0 + x1 - pic_w) / 2), y + dp(64) + dp(28));
     i32 f = (i32)(ImGui::GetTime() * BEG_FPS) % BEG_FRAMES;
     ImVec2 uv0((f32)(f % BEG_COLS) / BEG_COLS, (f32)(f / BEG_COLS) / BEG_ROWS);
     ImVec2 uv1(uv0.x + 1.0f / BEG_COLS, uv0.y + 1.0f / BEG_ROWS);
@@ -710,6 +751,7 @@ static void setup_window()
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const f32 PAIR_H = dp(68), PAGE_H = dp(470);
     f32 y = top.y + dp(28);
+    if (g_setup_key_edit && g_setup_page != SETUP_WELCOME) setup_key_edit_end();
     i32 page = g_setup_page;
     switch (page) {
     case SETUP_WELCOME: setup_page_welcome(dl, x0, x1, y, PAIR_H); break;

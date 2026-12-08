@@ -225,11 +225,16 @@ static void run_command(const char *text)
             g_app.options.tab = OPT_GENERAL;
             g_opt_show_startup = true;
         }
-        else if (!strcmp(arg, "setup") || !strcmp(arg, "setup-folder") || !strcmp(arg, "setup-detection") ||
-                 !strcmp(arg, "setup-development")) {
-            ui_show(SCREEN_LIBRARY); // the first-run setup, at its first page, its folder, game detection or development page
+        else if (!strcmp(arg, "setup") || !strcmp(arg, "setup-key") || !strcmp(arg, "setup-folder") ||
+                 !strcmp(arg, "setup-detection") || !strcmp(arg, "setup-development")) {
+            // the first-run setup, at its first page (with the clip key's controls out), its folder, game detection
+            // or development page
+            ui_show(SCREEN_LIBRARY);
             g_app.ui.setup_open = true;
-            g_setup_page = !arg[5] ? SETUP_WELCOME : arg[6] == 'f' ? SETUP_FOLDER : arg[8] == 'v' ? SETUP_DEVELOPMENT : SETUP_DETECTION;
+            g_setup_page = !arg[5] || arg[6] == 'k' ? SETUP_WELCOME : arg[6] == 'f' ? SETUP_FOLDER
+                         : arg[8] == 'v'            ? SETUP_DEVELOPMENT
+                                                    : SETUP_DETECTION;
+            g_setup_key_edit = arg[5] && arg[6] == 'k';
         }
         else if (!strcmp(arg, "art-games") || !strcmp(arg, "hotkey-games")) { // General's Game art report, or Hotkeys,
             ui_show(SCREEN_OPTIONS);                                          // with its list of games open
@@ -251,7 +256,7 @@ static void run_command(const char *text)
                 ui_show(SCREEN_OPTIONS);
                 g_app.options.tab = t;
                 g_app.options.find[0] = 0;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-folder, setup-detection, setup-development)", arg);
+            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-folder, setup-detection, setup-development)", arg);
         }
         ui_wake();
     } else if (!strcmp(cmd, "sign-out")) { // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
