@@ -1067,9 +1067,10 @@ static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Sta
 // title and its picture under that. Left, raw files only: what files only means and that Cloudflare can come later, a
 // chat refusing the file, and Continue without it, which finishes the setup. Right, links from the player's own
 // Cloudflare, the picked one: what the free account gives (the account's line once a sign-in starts), the link playing
-// in the chat and the sign-in button; once set up, Sign out and Continue. The card under the mouse dims the other.
-// When a sign-in finds R2 off, the R2-off page (setup_share_r2_off) takes its place until R2 is on (checked in the
-// background) and the sign-in has carried on, or Back leaves it. Returns the y under the cards.
+// in the chat and the sign-in button; once set up, Sign out and Continue. One card is always greyed: the files card, or
+// the links card while the files card is under the mouse. When a sign-in finds R2 off, the R2-off page
+// (setup_share_r2_off) takes its place until R2 is on (checked in the background) and the sign-in has carried on, or
+// Back leaves it. Returns the y under the cards.
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
@@ -1159,8 +1160,8 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         ImGui::SetCursorScreenPos(ImVec2(rb.x - pad - half, foot_y));
         if (kit_button("Continue##setupwithlinks", KIT_PRIMARY, ImVec2(half, 0))) setup_finish("finished");
     } else r2_account_button("setup", "Sign in with Cloudflare", bw, true);
-    // The card under the mouse leaves the other one dimmed, at once, so it reads as picking one
-    if (hot_l || hot_r) {
+    // The card not in focus is greyed, at once: the files card, or the links card while the files card is hovered
+    {
         ImVec2 d0 = hot_l ? ra : la, d1 = hot_l ? rb : lb;
         dl->AddRectFilled(d0, d1, col32(COL_BG, 0.55f), dp(12));
     }
