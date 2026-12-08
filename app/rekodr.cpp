@@ -24,6 +24,7 @@
 #include <compressapi.h>
 #pragma comment(lib, "cabinet.lib")
 #include <tlhelp32.h>
+#include <setupapi.h>
 #include <shellscalingapi.h>
 #include <windows.media.ocr.h>
 #include <windows.graphics.imaging.h>
