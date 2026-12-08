@@ -3025,6 +3025,7 @@ static void opt_rows_buffer()
 }
 
 static bool g_opt_show_audio; // "show audio": Recording scrolled to its Audio
+static bool g_opt_top;     // "show <tab>": the page opens scrolled to its top, once
 static bool g_opt_show_r2; // "show cloudflare": Integrations scrolled to Cloudflare's Advanced rows, open
 static void ffget_get_and_use(); // ffget.cpp
 static void ffget_uninstall();
@@ -7508,6 +7509,8 @@ static void screen_options()
                       list ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0);
     static char searched[sizeof o.find];
     if (searching && strcmp(searched, o.find)) ImGui::SetScrollY(0);
+    if (g_opt_top) ImGui::SetScrollY(0);
+    g_opt_top = false;
     str_set(searched, searching ? o.find : "");
     if (searching) options_search(names, icons);
     else switch (o.tab) {
