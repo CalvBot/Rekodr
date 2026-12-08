@@ -2292,6 +2292,13 @@ static void test_first_apps()
         size_t n = strlen(f.exe);
         T(lower && n > 4 && !strcmp(f.exe + n - 4, ".exe") && f.name[0] && (f.where[0] || (f.in && f.in[0])));
         for (i32 k = 0; k < i; k++) T(strcmp(FIRST_APPS[k].exe, f.exe) != 0);
+        // A place under a variable goes on into a folder: "%VAR%\..."
+        for (const char *p = f.where; (p = strchr(p, '%')) != 0;) {
+            const char *close = strchr(p + 1, '%');
+            T(close && close[1] == '\\');
+            if (!close) break;
+            p = close + 1;
+        }
     }
 
     // The places: a file after expanding variables, a Store package, a registry value

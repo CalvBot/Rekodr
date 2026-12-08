@@ -449,18 +449,18 @@ static const FirstApp FIRST_APPS[] = {
      "%LOCALAPPDATA%\\Programs\\TeamSpeak\\TeamSpeak.exe;%ProgramFiles%\\TeamSpeak\\TeamSpeak.exe"},
     // Browsers and music: other apps, each its own track
     {"chrome.exe", "Google Chrome", CAT_APP,
-     "%ProgramFiles%\Google\Chrome\Application\chrome.exe;%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"},
+     "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe;%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"},
     {"msedge.exe", "Microsoft Edge", CAT_APP,
-     "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe;%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"},
+     "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe;%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"},
     {"firefox.exe", "Firefox", CAT_APP,
-     "%ProgramFiles%\Mozilla Firefox\firefox.exe;%LOCALAPPDATA%\Mozilla Firefox\firefox.exe"},
+     "%ProgramFiles%\\Mozilla Firefox\\firefox.exe;%LOCALAPPDATA%\\Mozilla Firefox\\firefox.exe"},
     {"brave.exe", "Brave", CAT_APP,
-     "%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe;"
-     "%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"},
+     "%ProgramFiles%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe;"
+     "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"},
     // Opera and Opera GX both run opera.exe, so they are one app
     {"opera.exe", "Opera", CAT_APP,
-     "%LOCALAPPDATA%\Programs\Opera\launcher.exe;%LOCALAPPDATA%\Programs\Opera GX\launcher.exe"},
-    {"spotify.exe", "Spotify", CAT_APP, "%APPDATA%\Spotify\Spotify.exe;pkg:SpotifyAB.SpotifyMusic_zpdnekdrzrea0"},
+     "%LOCALAPPDATA%\\Programs\\Opera\\launcher.exe;%LOCALAPPDATA%\\Programs\\Opera GX\\launcher.exe"},
+    {"spotify.exe", "Spotify", CAT_APP, "%APPDATA%\\Spotify\\Spotify.exe;pkg:SpotifyAB.SpotifyMusic_zpdnekdrzrea0"},
     // Launchers, overlays and Windows itself: never recorded
     {"steam.exe", "Steam", CAT_IGNORED, "reg:Software\\Valve\\Steam|SteamExe;%ProgramFiles(x86)%\\Steam\\steam.exe"},
     {"steamwebhelper.exe", "Steam", CAT_IGNORED,
