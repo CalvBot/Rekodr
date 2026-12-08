@@ -1028,49 +1028,14 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
     setup_rekodr_line(dl, ImVec2(ix, iy), COL_BLUE, ir);
 }
 
-static bool g_setup_r2_off; // Sharing shows the R2-off page (setup_share_r2_off); the bar's Back leaves it
-
-// When a sign-in finds R2 off: the page says so over one plain card, about as wide as one of Sharing's and lined up
-// with the heading, holding what R2 costs, "R2 is on" once it is (r2_off_state), and at its foot Continue without R2
-// and Activate R2 side by side. Continue without R2 finishes the setup with the sign-in kept for R2 later
-// (r2_quiet_check); the bar's Back goes to the sharing choice. The title and card sit in the middle of the room the
-// window leaves. Returns the y under the card.
-static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Status &st)
-{
-    f32 room = ImGui::GetWindowWidth() - dp(56), w = fminf(dp(600), room); // about one Sharing card
-    f32 cx0 = floorf((x0 + x1 - w) / 2), cx1 = cx0 + w, pad = dp(20), fh = ImGui::GetFrameHeight(), ah = fh;
-    f32 lh = g_font_bold->FontSize + dp(14); // r2_off_state's line
-    f32 floor_y = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - dp(28);
-    f32 title_h = g_font_title->FontSize + dp(20);
-    f32 fixed = pad + r2_off_cost_h(w - 2 * pad) + lh + dp(6) + ah + pad;
-    y += fmaxf(0, floorf((floor_y - y - title_h - fixed) / 2)); // the title and card in the middle of the room
-    y = setup_page_head(dl, cx0, cx1, y, "R2 isn't activated on your account yet", 0);
-    ImVec2 a(cx0, y), b(cx1, y + fixed);
-    setup_choice_back(dl, a, b, false, false);
-    f32 py = r2_off_cost(dl, cx0 + pad, cx1 - pad, y + pad);
-    r2_off_state(dl, cx0 + pad, cx1 - pad, py, lh, st);
-    f32 gap = dp(12), bw = floorf((w - 2 * pad - gap) / 2), ay = b.y - pad - ah; // the pair side by side, one size
-    ImGui::SetCursorScreenPos(ImVec2(cx0 + pad, ay));
-    bool without = kit_button("Continue without R2##setupr2off", KIT_SECONDARY, ImVec2(bw, 0),
-                              st.state != R2_SETUP_BUSY);
-    kit_outline_item();
-    if (without) {
-        dev_click("setup", "r2 off continue without r2");
-        setup_finish("finished without R2");
-    }
-    ImGui::SetCursorScreenPos(ImVec2(cx1 - pad - bw, ay));
-    r2_activate_button("setup", st, bw);
-    return b.y;
-}
-
 // Sharing: one choice between two answer cards (setup_choice_back) that fill the window, each with its say under its
 // title and its picture under that. Left, raw files only: what files only means and that Cloudflare can come later, a
 // chat refusing the file, and Continue without it, which finishes the setup. Right, links from the player's own
 // Cloudflare, the picked one: what the free account gives (the account's line once a sign-in starts), the link playing
 // in the chat and the sign-in button; once set up, Sign out and Continue. One card is always greyed: the files card, or
-// the links card while the files card is under the mouse. When a sign-in finds R2 off, the R2-off page
-// (setup_share_r2_off) takes its place until R2 is on (checked in the background) and the sign-in has carried on, or
-// Back leaves it. Returns the y under the cards.
+// the links card while the files card is under the mouse. When a sign-in finds R2 off, the links card says so with
+// Activate R2, and R2 is checked in the background while the page shows (r2_off_watch); once it's on, the sign-in
+// carries on. Returns the y under the cards.
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
@@ -1081,14 +1046,7 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     f32 room = ImGui::GetWindowWidth() - dp(56), w = fmaxf(x1 - x0, fminf(dp(900), room)), gap = dp(20);
     f32 cx0 = floorf((x0 + x1 - w) / 2), cw = floorf((w - gap) / 2), pad = dp(20), rw = cw - 2 * pad;
     R2Status st = r2_status();
-    static R2SetupState was;
-    if (st.state == R2_SETUP_R2_OFF && was != R2_SETUP_R2_OFF) { // a sign-in just found it off
-        g_setup_r2_off = true;
-        InterlockedExchange(&g_r2_off_ask, 0);
-    }
-    else if (st.state != R2_SETUP_R2_OFF && st.state != R2_SETUP_BUSY) g_setup_r2_off = false;
-    was = st.state;
-    if (g_setup_r2_off) return setup_share_r2_off(dl, x0, x1, y, st);
+    if (st.state == R2_SETUP_R2_OFF) r2_off_watch();
     // Each card's say, under its title: what files only means, and what the free account gives
     char raw[240], free_say[200];
     snprintf(raw, sizeof raw, "Your clips are saved as raw files. Most apps cap uploads (Discord's free limit is %d "
@@ -1213,8 +1171,7 @@ static void setup_window()
     dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(ImVec2(x0, by));
     if (page > 0 && kit_button("Back##setupback", KIT_SECONDARY, ImVec2(bw, 0))) {
-        if (page == SETUP_SHARING && g_setup_r2_off) g_setup_r2_off = false; // from R2 off to the sharing choice
-        else g_setup_page = page - 1;
+        g_setup_page = page - 1;
     }
     {
         f32 d = dp(6), cur = dp(18), gap = dp(6), dw = (SETUP_PAGES - 1) * d + cur + (SETUP_PAGES - 1) * gap;
