@@ -313,7 +313,7 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h
     Config &c = g_app.config;
     setup_text_tracked(dl, g_font_hero, ImVec2(x0, y), COL_TEXT, "Welcome to " APP_NAME, -dp(0.6f));
     y += g_font_hero->FontSize + dp(8);
-    opt_text_at(dl, g_font, ImVec2(x0, y), COL_DIM, "It keeps the last while of your games, so you can save a clip after it happens.",
+    opt_text_at(dl, g_font, ImVec2(x0, y), COL_DIM, APP_NAME " is always recording, so you can clip something after it happens.",
                 x1);
     y += g_font->FontSize + dp(24);
     f32 ph = dp(108);
