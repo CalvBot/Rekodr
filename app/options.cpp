@@ -5006,9 +5006,41 @@ static void r2_button_logo(const char *words)
                 col32(COL_BG), words);
 }
 
+// While the browser is out for the sign-in: the window dimmed under a dialog saying so, with Cancel (a tab closed
+// before the sign-in ends never comes back). Opens at once and closes when the sign-in stops waiting.
+static void r2_waiting_popup(const char *where, bool waiting)
+{
+    static const char id[] = "Cloudflare sign-in";
+    if (waiting && !ImGui::IsPopupOpen(id)) {
+        ImGui::OpenPopup(id);
+        ui_wake(10); // a popup is placed and sized over its first few frames
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!lib_dialog_begin(id)) return;
+    if (!waiting) {
+        ImGui::CloseCurrentPopup();
+        lib_dialog_end();
+        return;
+    }
+    static const char text[] = "Waiting for Cloudflare in your browser...";
+    ImGui::PushFont(g_font_title);
+    f32 w = ImMax(ImGui::CalcTextSize(text).x, kit_px(300));
+    ImGui::TextUnformatted(text);
+    ImGui::PopFont();
+    f32 bw = lib_dialog_button_w(LIB_CANCEL);
+    ImGui::Dummy(ImVec2(w, kit_px(12)));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw);
+    if (kit_button(LIB_CANCEL "##r2waiting", KIT_SECONDARY, ImVec2(bw, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        dev_click(where, "r2 sign-in cancel");
+        r2_sign_in_cancel();
+        ImGui::CloseCurrentPopup();
+    }
+    lib_dialog_end();
+}
+
 // The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, straight to Cloudflare's page in
 // the browser, with the budget alert; `logo` puts Cloudflare's mark before them), Cancel while the browser is out
-// (a tab closed before the sign-in ends never comes back), or signs out. `where` names the screen in the log.
+// (with r2_waiting_popup over it), or signs out. `where` names the screen in the log.
 static void r2_account_button(const char *where, const char *sign_in, f32 w, bool logo = false)
 {
     R2Status st = r2_status();
@@ -5041,6 +5073,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
             r2_sign_out();
         }
     }
+    r2_waiting_popup(where, waiting);
     r2_address_popup(where, r2_address());
     if (strcmp(where, "setup")) r2_off_popup(where, st); // setup's page has its own box
     if (st.state == R2_SETUP_BUSY || waiting) ui_wake();
