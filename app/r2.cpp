@@ -49,7 +49,8 @@ enum R2SetupState : u8 {
     R2_SETUP_FAILED,
     R2_SETUP_NO_TOKEN_SCOPE,
     R2_SETUP_LOST,
-    R2_SETUP_R2_OFF
+    R2_SETUP_R2_OFF,
+    R2_SETUP_STARTING // set up, but the Worker's new address doesn't answer yet: it's tried again (r2_warm_poll)
 };
 
 enum { R2_MAX_SHARES = 1024, R2_KEY_MAX = 48 };
@@ -163,7 +164,7 @@ struct R2Conf {
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
                         R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE, R2_T_ADDRESS,
-                        R2_T_R2CHECK };
+                        R2_T_R2CHECK, R2_T_WARM };
 
 struct R2Task {
     R2TaskKind kind;
@@ -283,6 +284,11 @@ static struct {
     bool      r2_off_alert; // R2_SETUP_R2_OFF: the sign-in's alerts choice, for r2_off_check
     bool      background;   // setup's Sharing page moved on: the running setup ends in toasts (r2_setup_end)
     bool      retry;        // FAILED at the Worker: the quiet check sets up once more (r2_quiet_check)
+    struct {
+        i64 next_us, until_us; // STARTING: the next check, and when the checks stop until Options opens
+        i32 wait_s;            // the last wait, twice the one before
+        bool running;          // a check is queued or running (R2_T_WARM)
+    } warm;
 } g_r2;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4305,8 +4311,42 @@ static void r2_set_who(const char *who, const char *account = 0)
 
 // Uploads a small file, fetches it through the Worker the way a link would (r2_make_url), deletes it. A Worker or
 // token just made can take a while to answer, so with `fresh` a refusal is tried again for a while.
+// Whether the Worker's address is still starting up (r2_warm_later), kept for the next start as page-starting.txt in
+// the config folder. Off ends the checks.
+static void r2_warm_mark(bool on)
+{
+    Path file = path_join(g_app.paths.config_dir, L"page-starting.txt");
+    if (on) {
+        write_whole_file(file.s, "");
+        return;
+    }
+    DeleteFileW(file.s);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.warm.next_us = g_r2.warm.until_us = 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// The probe's upload worked but the Worker's address didn't answer at all: a new workers.dev address can take minutes
+// before its name resolves, and Windows keeps a failed lookup for a while. Not a failure: the status says the page is
+// starting up and the probe runs again later (r2_warm_poll), 15 s after the first time, each wait twice the last up
+// to 5 minutes, for 30 minutes; then again when Options opens or Rekodr starts.
+static void r2_warm_later()
+{
+    r2_set_status(R2_SETUP_STARTING, "Starting up your clip page...");
+    i64 now = now_us();
+    AcquireSRWLockExclusive(&g_r2.lock);
+    if (!g_r2.warm.until_us) {
+        g_r2.warm.until_us = now + 30ll * 60 * 1000000;
+        g_r2.warm.wait_s = 15;
+    } else g_r2.warm.wait_s = g_r2.warm.wait_s * 2 > 300 ? 300 : g_r2.warm.wait_s * 2;
+    g_r2.warm.next_us = now < g_r2.warm.until_us ? now + g_r2.warm.wait_s * 1000000ll : 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_warm_mark(true);
+}
+
 static void r2_run_probe(const R2Conf &c, bool fresh)
 {
+    bool silent = false; // the Worker's address gave no answer at all
     char key[17], body[64], resp[2048], why[256];
     r2_random(key, 16);
     snprintf(body, sizeof body, "rekodr %s", key);
@@ -4338,23 +4378,23 @@ static void r2_run_probe(const R2Conf &c, bool fresh)
         snprintf(fail, sizeof fail, "The Worker's address should start with https://");
     } else {
         // A new Worker or workers.dev address can take a while to answer
-        for (i32 tries = fresh ? 40 : 1; tries > 0 && !g_r2.stop; tries--) {
+        for (i32 tries = fresh ? 10 : 1; tries > 0 && !g_r2.stop; tries--) {
             char *got = 0;
             u32 answer = http_get(whost, wpath, L"", 0, &got, 0);
             bool same = answer == 200 && got && !strcmp(got, body);
             free(got);
             if (same) { fail[0] = 0; break; }
-            snprintf(fail, sizeof fail,
-                     answer ? "Uploaded, but the Worker at %ls answered %u"
-                            : "Uploaded, but the Worker at %ls didn't answer",
-                     whost, answer);
+            silent = !answer;
+            snprintf(fail, sizeof fail, "Uploaded, but the Worker at %ls answered %u", whost, answer);
             if (tries > 1) Sleep(3000);
         }
     }
     bool deleted = r2_delete_object(c, name);
-    if (fail[0]) r2_set_status(R2_SETUP_FAILED, "%s", fail);
+    if (fail[0] && silent) r2_warm_later();
+    else if (fail[0]) r2_set_status(R2_SETUP_FAILED, "%s", fail);
     else if (!deleted) r2_set_status(R2_SETUP_FAILED, "Works, but the token can't delete from %s", c.bucket);
     else r2_set_status(R2_SETUP_OK, "Works: bucket %s, played from %ls", c.bucket, whost);
+    if (!fail[0] || !silent) r2_warm_mark(false);
 }
 
 // A failed API answer, for the player.
@@ -4690,6 +4730,7 @@ static volatile LONG g_r2_off_checking; // an R2 check (r2_run_r2_check) is queu
 enum { R2_OFF_CHECK_S = 5 };              // seconds between R2 checks while setup's Sharing page shows R2 off
 static struct { i32 frame; i64 last_us; bool focused; } g_r2_off_watch; // the last frame that watched (r2_off_watch)
 static void r2_off_poll(i64 now);
+static void r2_warm_poll(i64 now, bool resume);
 
 // Revokes a sign-in: the bucket's token Rekodr made (`token_id`), then the refresh token.
 static void r2_revoke(const char *refresh, const char *token_id)
@@ -4791,7 +4832,9 @@ static void r2_setup_end(bool quiet)
     quiet = quiet || g_r2.background;
     g_r2.background = false;
     ReleaseSRWLockExclusive(&g_r2.lock);
-    bool ok = r2_status().state == R2_SETUP_OK;
+    R2SetupState now = r2_status().state;
+    bool ok = now == R2_SETUP_OK;
+    if (now == R2_SETUP_STARTING) return; // its check says when it's ready (r2_run_warm)
     if (quiet) {
         r2_post(R2_EV_QUIET, ok ? R2_QUIET_DONE : R2_QUIET_FAILED);
         return;
@@ -4864,6 +4907,21 @@ static void r2_run_r2_check(const R2Task &t)
     }
     SecureZeroMemory(bearer, sizeof bearer);
     InterlockedExchange(&g_r2_off_checking, 0);
+}
+
+// A STARTING setup's probe again (r2_warm_later): once the Worker answers, the ready toast; a wrong answer is the
+// failure toast.
+static void r2_run_warm(const R2Task &t)
+{
+    if (r2_status().state == R2_SETUP_STARTING) {
+        r2_run_probe(t.conf, false);
+        R2SetupState now = r2_status().state;
+        if (now == R2_SETUP_OK) r2_post(R2_EV_QUIET, R2_QUIET_DONE);
+        else if (now == R2_SETUP_FAILED) r2_post(R2_EV_QUIET, R2_QUIET_FAILED);
+    }
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.warm.running = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
 // Trades the browser's code for the sign-in's tokens, then sets up.
@@ -6161,6 +6219,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_REMOVE: r2_run_remove(t); break;
         case R2_T_ADDRESS: r2_run_address(t); break;
         case R2_T_R2CHECK: r2_run_r2_check(t); break;
+        case R2_T_WARM: r2_run_warm(t); break;
         }
         SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
         SecureZeroMemory(t.token, sizeof t.token);
@@ -6917,12 +6976,51 @@ static void r2_off_poll(i64 now)
 {
     static bool started, options_was;
     bool options = g_app.ui.shown && g_app.ui.screen == SCREEN_OPTIONS;
-    if (!started || (options && !options_was)) r2_quiet_check();
+    bool resume = !started || (options && !options_was);
+    if (resume) r2_quiet_check();
+    r2_warm_poll(now, resume);
     started = true;
     options_was = options;
     if (!g_app.ui.shown || !ImGui::GetCurrentContext() || g_r2_off_watch.frame != ImGui::GetFrameCount()) return;
     if (now - g_r2_off_watch.last_us < R2_OFF_CHECK_S * 1000000ll || r2_status().state != R2_SETUP_R2_OFF) return;
     r2_off_check();
+}
+
+// From the one-second tick: a STARTING setup's next check when it's due (r2_warm_later). With `resume` (at start and
+// when Options opens) the checks start over, for one that stopped or that Rekodr was closed during.
+static void r2_warm_poll(i64 now, bool resume)
+{
+    R2SetupState s = r2_status().state;
+    if (resume && r2_ready() &&
+        (s == R2_SETUP_STARTING ||
+         (s == R2_SETUP_IDLE &&
+          GetFileAttributesW(path_join(g_app.paths.config_dir, L"page-starting.txt").s) != INVALID_FILE_ATTRIBUTES))) {
+        if (s == R2_SETUP_IDLE) r2_status_set_now(R2_SETUP_STARTING, "Starting up your clip page...");
+        s = R2_SETUP_STARTING;
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.warm.until_us = now + 30ll * 60 * 1000000;
+        g_r2.warm.wait_s = 15;
+        if (!g_r2.warm.running) g_r2.warm.next_us = now;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+    }
+    if (s != R2_SETUP_STARTING) return;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    bool due = !g_r2.warm.running && g_r2.warm.next_us && now >= g_r2.warm.next_us;
+    if (due) {
+        g_r2.warm.next_us = 0;
+        g_r2.warm.running = true;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!due) return;
+    static R2Task t;
+    t = {};
+    t.kind = R2_T_WARM;
+    if (!r2_conf(&t.conf) || !r2_queue(t)) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.warm.running = false;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+    }
+    SecureZeroMemory(&t, sizeof t);
 }
 
 // Sets up again with the sign-in: after the bucket changes.

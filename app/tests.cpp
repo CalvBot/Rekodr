@@ -7029,6 +7029,71 @@ static void test_r2_worker_subdomain()
     g_app.paths = keep;
 }
 
+// A new Worker whose address gives no answer yet (here nothing listens at it): the setup isn't failed but starting up,
+// its probe runs again later with longer waits, and a stopped setup ends the checks.
+static void test_r2_warm()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-warm-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    Path mark = path_join(g_app.paths.config_dir, L"page-starting.txt");
+    R2Status was = g_r2.status;
+    R2Address keep_address = g_r2.address;
+    r2_net_fake = [](const char *method, const char *, const char *, const char *, R2Progress *, char *resp, i32 cap,
+                     char *, i32) -> u32 {
+        if (cap) resp[0] = 0;
+        return strcmp(method, "DELETE") ? 200 : 204;
+    };
+    static R2Conf c;
+    c = {};
+    str_set(c.account, "acct");
+    str_set(c.bucket, "rekodr");
+    str_set(c.public_url, "https://127.0.0.1");
+    g_r2.warm = {};
+    g_r2.status = {};
+    g_r2.status.state = R2_SETUP_BUSY;
+    i64 t0 = now_us();
+    r2_run_probe(c, false);
+    T(g_r2.status.state == R2_SETUP_STARTING && !strcmp(g_r2.status.text, "Starting up your clip page..."));
+    T(GetFileAttributesW(mark.s) != INVALID_FILE_ATTRIBUTES && g_r2.warm.wait_s == 15);
+    T(g_r2.warm.next_us >= t0 + 15000000ll && g_r2.warm.until_us >= t0 + 1800ll * 1000000);
+    // Its setup ends without a toast or the address window: the check says when it's ready
+    g_r2.background = true;
+    g_r2.address = {};
+    str_set(g_r2.address.sub, "made1");
+    r2_setup_end(false);
+    T(!g_r2.background && !g_r2.address.ask);
+    // Checked again: still nothing, so the next wait is twice as long; up to 5 minutes, and none past the 30
+    R2Task w = {};
+    w.kind = R2_T_WARM;
+    w.conf = c;
+    g_r2.warm.running = true;
+    r2_run_warm(w);
+    T(g_r2.status.state == R2_SETUP_STARTING && g_r2.warm.wait_s == 30 && !g_r2.warm.running);
+    g_r2.warm.wait_s = 300;
+    r2_warm_later();
+    T(g_r2.warm.wait_s == 300 && g_r2.warm.next_us);
+    g_r2.warm.until_us = now_us() - 1;
+    r2_warm_later();
+    T(!g_r2.warm.next_us);
+    // Only while starting up
+    g_r2.status.state = R2_SETUP_FAILED;
+    g_r2.warm.running = true;
+    r2_run_warm(w);
+    T(g_r2.status.state == R2_SETUP_FAILED && !g_r2.warm.running);
+    r2_warm_mark(false);
+    T(GetFileAttributesW(mark.s) == INVALID_FILE_ATTRIBUTES && !g_r2.warm.until_us && !g_r2.warm.next_us);
+
+    r2_net_fake = 0;
+    g_r2.warm = {};
+    g_r2.status = was;
+    g_r2.address = keep_address;
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    g_app.paths = keep;
+}
+
 static void test_r2_address()
 {
     T(r2_subdomain_valid("my-clips") && r2_subdomain_valid("a") && r2_subdomain_valid("x1-2"));
@@ -12621,6 +12686,7 @@ int main()
     test_share_cancel();
     test_r2_address();
     test_r2_worker_subdomain();
+    test_r2_warm();
     test_r2_remove();
     test_share_ready();
     test_share_ready_edit();
