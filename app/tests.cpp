@@ -2247,6 +2247,12 @@ static void test_first_apps()
         AppInfo *a = config_app(&c, late[i]);
         T(a && first_app_sort(a) && a->category == CAT_IGNORED && a->name.s[0]);
     }
+    // A browser or Spotify installed later is an app of its own
+    const char *apps[] = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "spotify.exe"};
+    for (i32 i = 0; i < COUNT(apps); i++) {
+        AppInfo *a = config_app(&c, apps[i]);
+        T(a && first_app_sort(a) && a->category == CAT_APP && a->name.s[0]);
+    }
     AppInfo *other = config_app(&c, "supertuxkart.exe");
     T(other && !first_app_sort(other) && other->category == CAT_NONE && !other->name.s[0]);
 
@@ -2266,9 +2272,10 @@ static void test_first_apps()
     str_set(qt->path, gog);
     T(first_app_sort(qt) && qt->category == CAT_IGNORED && !strcmp(qt->name.s, "GOG Galaxy"));
 
-    // The list is only Chat and Ignored: an app that isn't listed is sorted by the player
+    // The list is only Chat, App and Ignored: never a game
     for (i32 i = 0; i < COUNT(FIRST_APPS); i++)
-        T(FIRST_APPS[i].category == CAT_COMMUNICATION || FIRST_APPS[i].category == CAT_IGNORED);
+        T(FIRST_APPS[i].category == CAT_COMMUNICATION || FIRST_APPS[i].category == CAT_APP ||
+          FIRST_APPS[i].category == CAT_IGNORED);
 
     // Every entry: a lower-case exe, listed once, with at least one place to look or the folder it runs from
     for (i32 i = 0; i < COUNT(FIRST_APPS); i++) {
