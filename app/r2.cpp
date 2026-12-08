@@ -150,7 +150,9 @@ static const i64 R2_PART = 64ll << 20;       // multipart part size
 static const i64 R2_SINGLE_MAX = 100ll << 20; // larger files go up in parts
 
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
-                         R2_EV_REMOVED, R2_EV_ADDRESS };
+                         R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET };
+enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED }; // R2_EV_QUIET's id: what the quiet check's setup did
+static volatile LONG g_r2_off_ask; // a sign-in just stopped at R2 off: the page where it started shows the R2-off page
 
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
@@ -174,6 +176,8 @@ struct R2Task {
     bool       oauth;   // setup, usage: signed in with Cloudflare
     bool       alert;   // sign-in: set the account's budget alert (r2_budget_alert)
     bool       resume;  // setup, R2 check: carries on a sign-in that stopped at R2_SETUP_R2_OFF (r2_off_check)
+    bool       quiet;   // R2 check: the one at start or on opening Options (r2_quiet_check), which says only what
+                        // it set up
     char       token[1024]; // setup, sign-in, usage: the bucket's own API token;
                             // sign-out: the sign-in's refresh token
     char       code[1024];  // sign-in: the code the browser brought back
@@ -1642,6 +1646,7 @@ static void r2_why(u32 status, const char *resp, const R2Conf &c, char *out, i32
 static void r2_load_locked();
 static void r2_save_locked();
 static void r2_post(R2EventKind kind, i64 b);
+static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
 
 // Sign in again: Cloudflare turned the bucket's key away, or the bucket is gone. config_dir\signin.txt holds the
 // "<account>/<bucket>" it happened to, kept over restarts until a setup works (r2_set_status with R2_SETUP_OK).
@@ -4351,8 +4356,10 @@ static void r2_cf_fail(u32 status, const char *resp, const char *what)
     char msg[200];
     i32 code = r2_cf_error(resp, msg, sizeof msg);
     if (!status) r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
-    else if (code == CF_R2_OFF) r2_set_status(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
-    else if (status == 401 || status == 403)
+    else if (code == CF_R2_OFF) {
+        r2_set_status(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
+        InterlockedExchange(&g_r2_off_ask, 1);
+    } else if (status == 401 || status == 403)
         r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't allow %s%s%s", what, msg[0] ? ": " : "", msg);
     else r2_set_status(R2_SETUP_FAILED, "Couldn't %s: %s", what, msg[0] ? msg : "Cloudflare said no");
 }
@@ -4730,27 +4737,47 @@ static void r2_address_after_signin()
     r2_post(R2_EV_STATUS, 0);
 }
 
-// Whether R2 is on yet, while the page saying it's off is open (r2_off_watch): the account's buckets, one at most, with
-// the sign-in's access token. Once that answers, the sign-in carries on (r2_run_setup) from "R2 is on"; while R2 is
-// still off nothing changes.
+// Whether R2 is on yet: the account's buckets, one at most, with the sign-in's access token. Once that answers, the
+// sign-in carries on (r2_run_setup) from "R2 is on"; while R2 is still off nothing changes. The quiet check
+// (r2_quiet_check) finds the account first when this run of Rekodr hasn't, and finding R2 off only sets the status;
+// its setup says what it did in toasts (R2_EV_QUIET) and never opens the address window.
 static void r2_run_r2_check(const R2Task &t)
 {
     static char bearer[2048], resp[8192];
     R2Status st = r2_status();
     u32 s = 0;
-    if (st.state == R2_SETUP_R2_OFF && st.account[0] && r2_oauth_access(bearer, sizeof bearer)) {
-        char path[160];
-        snprintf(path, sizeof path, "/accounts/%s/r2/buckets?per_page=1", st.account);
-        s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
+    bool off = st.state == R2_SETUP_R2_OFF, fresh = t.quiet && (st.state == R2_SETUP_IDLE || off);
+    if ((off || fresh) && r2_oauth_access(bearer, sizeof bearer)) {
+        char account[40];
+        str_set(account, st.account);
+        if (!account[0] && t.quiet) {
+            static char list[1 << 16];
+            char ids[8][40], names[8][128];
+            u32 a = r2_cf("GET", "/accounts?per_page=50", bearer, 0, list, sizeof list);
+            if (r2_ok(a) && r2_parse_accounts(list, ids, names, 8)) {
+                str_set(account, ids[0]);
+                r2_set_who(names[0], ids[0]);
+            }
+        }
+        if (account[0]) {
+            char path[160];
+            snprintf(path, sizeof path, "/accounts/%s/r2/buckets?per_page=1", account);
+            s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
+        }
     }
-    if (r2_ok(s) && r2_status().state == R2_SETUP_R2_OFF) {
+    R2SetupState now = r2_status().state;
+    if (r2_ok(s) && (now == R2_SETUP_R2_OFF || (fresh && now == R2_SETUP_IDLE))) {
         log_line("r2: R2 is on now");
+        if (t.quiet) r2_post(R2_EV_QUIET, R2_QUIET_START);
         r2_set_status(R2_SETUP_BUSY, "R2 is on");
         r2_run_setup(t, bearer);
-        r2_address_after_signin();
+        if (t.quiet) r2_post(R2_EV_QUIET, r2_status().state == R2_SETUP_OK ? R2_QUIET_DONE : R2_QUIET_FAILED);
+        else r2_address_after_signin();
     } else if (s && !r2_ok(s)) {
         char msg[200];
         if (r2_cf_error(resp, msg, sizeof msg) != CF_R2_OFF) DEV_LOG("r2: R2 check: %u %s", s, msg);
+        else if (fresh && now != R2_SETUP_R2_OFF)
+            r2_set_status(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
     }
     SecureZeroMemory(bearer, sizeof bearer);
     InterlockedExchange(&g_r2_off_checking, 0);
@@ -6539,6 +6566,13 @@ static void r2_on_event(const Event &e)
         r2_removed_here();
         return;
     }
+    if (e.a == R2_EV_QUIET) {
+        const char *title = "Cloudflare sharing";
+        if (e.b == R2_QUIET_START) toast_notice(title, "R2 detected, setting up Cloudflare sharing", false);
+        else if (e.b == R2_QUIET_DONE) toast_notice(title, "Cloudflare sharing is set up and ready", false);
+        else toast_notice("Couldn't set up Cloudflare sharing", r2_status().text, true);
+        return;
+    }
     if (e.a == R2_EV_SETUP) {
         AcquireSRWLockExclusive(&g_r2.lock);
         R2Conf f = g_r2.found;
@@ -6709,13 +6743,14 @@ static void r2_setup_task(R2Task *t, R2TaskKind kind)
 
 // Checks whether R2 is on yet (r2_run_r2_check), with the stopped sign-in's alerts choice to carry on with. One check
 // at a time.
-static void r2_off_check()
+static void r2_off_check(bool quiet = false)
 {
     if (InterlockedCompareExchange(&g_r2_off_checking, 1, 0)) return;
     g_r2_off_watch.last_us = now_us();
     static R2Task t;
     r2_setup_task(&t, R2_T_R2CHECK);
     t.oauth = t.resume = true;
+    t.quiet = quiet;
     AcquireSRWLockShared(&g_r2.lock);
     t.alert = g_r2.r2_off_alert;
     ReleaseSRWLockShared(&g_r2.lock);
@@ -6759,10 +6794,24 @@ static void r2_off_fake_on()
     r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
 }
 
-// From the one-second tick: an R2 check every R2_OFF_CHECK_S while the window shows the R2-off page, which it does
-// when that page was drawn in the window's latest frame.
+// A sign-in that stopped at R2 off (R2 not on yet, or not checked since Rekodr started) gets one R2 check, which
+// carries on by itself once R2 is on: when Rekodr starts and each time Options opens. Nothing pops up.
+static void r2_quiet_check()
+{
+    if (!r2_signed_in() || r2_set_up()) return;
+    R2SetupState s = r2_status().state;
+    if (s == R2_SETUP_IDLE || s == R2_SETUP_R2_OFF) r2_off_check(true);
+}
+
+// From the one-second tick: the quiet check at start and when Options opens, and an R2 check every R2_OFF_CHECK_S
+// while the window shows the R2-off page, which it does when that page was drawn in the window's latest frame.
 static void r2_off_poll(i64 now)
 {
+    static bool started, options_was;
+    bool options = g_app.ui.shown && g_app.ui.screen == SCREEN_OPTIONS;
+    if (!started || (options && !options_was)) r2_quiet_check();
+    started = true;
+    options_was = options;
     if (!g_app.ui.shown || !ImGui::GetCurrentContext() || g_r2_off_watch.frame != ImGui::GetFrameCount()) return;
     if (now - g_r2_off_watch.last_us < R2_OFF_CHECK_S * 1000000ll || r2_status().state != R2_SETUP_R2_OFF) return;
     r2_off_check();

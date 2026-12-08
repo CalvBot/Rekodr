@@ -1178,7 +1178,7 @@ static void recorder_stepdown_reset()
     memset(g_sup.deaths, 0, sizeof g_sup.deaths);
 }
 
-static void toast_notice(const char *title, const char *line); // toast.cpp
+static void toast_notice(const char *title, const char *line, bool failed); // toast.cpp
 
 static void recorder_on_event(const Event &e)
 {
@@ -1234,7 +1234,7 @@ static void recorder_on_event(const Event &e)
     case REC_STEPDOWN:
         if (!g_sup.told_stepdown) {
             g_sup.told_stepdown = true;
-            toast_notice("Recording had trouble", "Using safer settings for now");
+            toast_notice("Recording had trouble", "Using safer settings for now", true);
         }
         break;
     default: break;

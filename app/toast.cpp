@@ -1158,8 +1158,8 @@ static void toast_saved(SaveKind kind, const char *path, const char *game, const
     toast_saved_show(kind, path, style == TOAST_CLIP_SMALL, game);
 }
 
-// A notice of trouble: the title and the first line of `text`, no buttons.
-static void toast_notice(const char *title, const char *text)
+// A notice: the title and the first line of `text`, no buttons; `failed` in the failure colour.
+static void toast_notice(const char *title, const char *text, bool failed)
 {
     Toast &t = g_toast_saved;
     RECT work;
@@ -1167,7 +1167,7 @@ static void toast_notice(const char *title, const char *text)
     if (!toast_monitor(&work, &corner, 0) || !toast_window(t)) return;
     t.path[0] = 0;
     t.brief = true;
-    t.failed = true;
+    t.failed = failed;
     toast_set_pill(t, false);
     toast_set_art(t, "");
     t.sharing = TSH_NONE;
@@ -1179,7 +1179,7 @@ static void toast_notice(const char *title, const char *text)
     toast_place(t, work, corner);
     t.open = true;
     ShowWindow(t.hwnd, SW_SHOWNOACTIVATE);
-    toast_countdown(t, TOAST_LIFE_FAILED);
+    toast_countdown(t, failed ? TOAST_LIFE_FAILED : TOAST_LIFE_CLIP);
 }
 
 // A save failed: Save failed with the first line of the reason, unless Rekodr's own window is in front (it shows
@@ -1188,7 +1188,7 @@ static void toast_save_failed(SaveKind kind, const char *why)
 {
     if (kind != SAVE_CLIP && kind != SAVE_SESSION && kind != SAVE_KEEP) return;
     if (g_app.ui.shown && GetForegroundWindow() == g_app.ui.hwnd) return;
-    toast_notice("Save failed", why && why[0] ? why : "Something went wrong");
+    toast_notice("Save failed", why && why[0] ? why : "Something went wrong", true);
 }
 
 // Session ended was answered: Save (TP_MAIN), Review (TP_SECOND), or dismissed, closed or ignored (anything else). Every

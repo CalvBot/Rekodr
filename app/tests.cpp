@@ -7028,6 +7028,40 @@ static void test_r2_address()
     g_r2.status.state = R2_SETUP_R2_OFF;
     r2_run_r2_check(check);
     T(check_calls == 3 && g_r2.status.state == R2_SETUP_R2_OFF);
+
+    // The quiet check, from a start with no status: it finds the account, then R2 off only sets the status; once R2 is
+    // on it sets up (here to the refused account list again)
+    r2_api_fake = [](const char *method, const char *where, const char *, char *resp, i32 cap) -> u32 {
+        check_calls++;
+        if (strstr(where, "/accounts?per_page=50") && check_calls < 4 + 2) {
+            snprintf(resp, cap, "{\"success\":true,\"result\":[{\"id\":\"0123abcd\",\"name\":\"Test\"}]}");
+            return 200;
+        }
+        if (strstr(where, "/accounts/0123abcd/r2/buckets?per_page=1") && !strcmp(method, "GET")) {
+            if (r2_on) {
+                snprintf(resp, cap, "{\"success\":true,\"result\":{\"buckets\":[]}}");
+                return 200;
+            }
+            snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10042,\"message\":\"Please enable R2\"}]}");
+            return 403;
+        }
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}]}");
+        return 403;
+    };
+    R2Task quiet = {};
+    quiet.kind = R2_T_R2CHECK;
+    quiet.quiet = true;
+    r2_on = false;
+    check_calls = 3;
+    g_r2.status = {};
+    r2_run_r2_check(quiet);
+    T(check_calls == 5 && g_r2.status.state == R2_SETUP_R2_OFF && !strcmp(g_r2.status.account, "0123abcd"));
+    r2_on = true;
+    r2_run_r2_check(quiet);
+    T(check_calls == 7 && g_r2.status.state == R2_SETUP_FAILED);
+    // Never over a status that isn't idle or R2 off
+    r2_run_r2_check(quiet);
+    T(check_calls == 7);
     r2_api_fake = 0;
     memcpy(g_r2.access, keep_access, sizeof keep_access);
     g_r2.access_until_us = keep_until;
