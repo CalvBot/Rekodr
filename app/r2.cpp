@@ -7172,6 +7172,9 @@ static u32 r2_off_fake_api(const char *method, const char *where, const char *, 
     return 200;
 }
 
+// A test copy only, for screenshots: signed in, with no sign-in kept.
+static void r2_signed_in_fake() { g_r2.signed_in = 1; }
+
 static void r2_off_fake_on()
 {
     r2_api_fake = r2_off_fake_api;
