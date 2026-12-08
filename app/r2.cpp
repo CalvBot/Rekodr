@@ -668,7 +668,7 @@ static void r2_html_text(const char *s, char *out, i32 cap, i32 *len)
 // ---------------------------------------------------------------------------------------------------------------
 // Discord's card for a link (a component embed), which the Worker writes from the page's data: one Container with
 // the title in bold, a line with the game, the video (or the picture when nothing small enough plays), and a small
-// grey "via" link. Other apps read the page's Open Graph tags instead.
+// grey line with Rekodr's emoji and name, a link. Other apps read the page's Open Graph tags instead.
 
 #define R2_HOME_URL "https://github.com/CalvBot/Rekodr"
 
@@ -690,7 +690,7 @@ struct EmbedCard {
     u32  accent;    // 0 = none
     char tag[64];   // "Preview, first 3:30 of 25:00" after `line`, "" = none
     i32  tag_at;    // the tag links to the page from there (#t=, seconds), where the preview stops
-    bool via;       // the "via" line at the bottom
+    bool via;       // the Rekodr line at the bottom
     bool player;    // false = a card with the picture
     bool buttons;   // "Watch" (the page) and "Download" (the whole file) under the video, for a session
 };
@@ -830,7 +830,7 @@ enum { R2_PLAYER_CAP = 1 << 17 };
 // page's accent and its ink are the page's own.
 static const char R2_PLAYER_FONT[] = "@font-face{font-family:Onest;font-weight:400 700;font-display:swap;"
                                      "src:url(data:font/woff2;base64,";
-// Room the page keeps above and below the picture: its padding, the controls, the title and game line, the via
+// Room the page keeps above and below the picture: its padding, the controls, the title and game line, the Rekodr
 // line. The player is as wide as the screen's height leaves room for, at the clip's shape.
 static const char R2_PLAYER_CSS[] =
     ") format(\"woff2\")}"
@@ -861,6 +861,10 @@ static const char R2_PLAYER_CSS[] =
     "h1{font-size:18px;line-height:1.3;font-weight:700;letter-spacing:-.01em;margin:0;overflow-wrap:anywhere}"
     ".game{display:flex;gap:6px;align-items:center;color:var(--dim);font-size:13px}"
     ".game img{width:16px;height:16px}.game .icon{border-radius:4px}.via svg{width:14px;height:14px}"
+    // The play button on the picture until the clip first plays, as Discord draws it
+    ".big{position:absolute;left:50%;top:50%;width:clamp(44px,12%,64px);aspect-ratio:1;border-radius:50%;"
+    "transform:translate(-50%,-50%);background:#0009;display:grid;place-items:center;pointer-events:none}"
+    ".big[hidden]{display:none}.big svg{width:42%;height:42%;fill:#fff;margin-left:8%;overflow:visible}"
     ".player{border-radius:10px;overflow:hidden;background:var(--panel);outline:none}"
     ".player:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
     ".view{position:relative;overflow:hidden;background:#000;max-height:calc(100vh - var(--room));"
@@ -944,9 +948,11 @@ static const char R2_PLAYER_CSS[] =
     ".player.full .view{flex:1;min-height:0;max-height:none;width:100%;aspect-ratio:auto!important}";
 
 // The page around the video: the player (the video goes first in its view), the name and game line with Download
-// and Copy link, then "via Rekodr" with Rekodr's mono logo (assets/icons/rekodr-logo.svg) in the text's colour.
+// and Copy link, then Rekodr's mono logo (assets/icons/rekodr-logo.svg) in the text's colour and its name.
 static const char R2_PLAYER_HTML[] =
-    "<div class=\"player\" id=\"pl\" tabindex=\"0\"><div class=\"view\" id=\"vw\"></div>"
+    "<div class=\"player\" id=\"pl\" tabindex=\"0\"><div class=\"view\" id=\"vw\"><i class=\"big\" id=\"bp\">"
+    "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M6 3.5v17L20 12z\" stroke=\"#fff\" "
+    "stroke-width=\"2.5\" stroke-linejoin=\"round\"/></svg></i></div>"
     "<div class=\"menu\" id=\"mn\" role=\"menu\" hidden><button id=\"mf\" type=\"button\" role=\"menuitem\">"
     "Copy frame</button><button id=\"mz\" type=\"button\" role=\"menuitem\">Reset zoom</button></div>"
     "<div class=\"ctrl\" id=\"ct\"><div class=\"lane\" id=\"ln\"><span class=\"lbl\" id=\"lb\" hidden></span></div>"
@@ -984,7 +990,7 @@ static const char R2_PLAYER_HTML[] =
     "199 0 271.7v133.6c0 18.2 20.9 28.6 35.4 17.4l86-66.2c5.4-4.2 8.6-10.6 8.6-17.4z\"/><path d=\"M477 267.9v67.4"
     "c0 78.3-63.5 141.7-141.7 141.7h-67.4c-6.8 0-13.3 3.2-17.4 8.6l-66.2 86c-11.1 14.5-.8 35.4 17.4 35.4h133.6"
     "c72.6 0 140.8-28.3 192.1-79.6 51.3-51.3 79.6-119.6 79.6-192.1V201.7c0-18.2-20.9-28.6-35.4-17.4l-86 66.2"
-    "c-5.4 4.2-8.6 10.6-8.6 17.4z\"/></svg>via <b>" APP_NAME "</b></a>";
+    "c-5.4 4.2-8.6 10.6-8.6 17.4z\"/></svg><b>" APP_NAME "</b></a>";
 
 // The player's script, after its strings (R2CSS, R2HTML, R2ICONS). It reads the page's data (the Worker's page), puts
 // in the look, builds the page around the page's video and runs the controls: a click on the picture plays or
@@ -1011,7 +1017,7 @@ static const char R2_PLAYER_JS1[] =
     "if(!v||D.x){$('pl').remove();$('ac').remove();$('ps').hidden=!D.x;done();return}"
     "var pl=$('pl'),vw=$('vw'),sc=$('sc'),ln=$('ln'),lb=$('lb'),S=[.1,.25,.5,1,1.5,2],si=3,fps=60,z=1,x=0,y=0,"
     "lastMT=-1,best=0,ticks=[],evs=[],quiet=0;"
-    "vw.insertBefore(v,vw.firstChild);"
+    "vw.insertBefore(v,vw.firstChild);v.addEventListener('play',function(){$('bp').hidden=true},{once:true});"
     "vw.style.aspectRatio=(v.getAttribute('width')||16)+'/'+(v.getAttribute('height')||9);"
     "$('dl').href=v.src+(v.src.indexOf('?')<0?'?':'&')+'dl=1';"
     "var CB={pv:+D.pv||0,m:(D.m||[]).map(function(m){return[m[0],m[1],$('ei-'+m[2])?m[2]:'dot']})};"

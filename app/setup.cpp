@@ -545,6 +545,34 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 // their own SteamGridDB key.
 static const char SETUP_EXAMPLE_GAME[] = "Counter-Strike 2", SETUP_EXAMPLE_EXE[] = "cs2.exe";
 
+// The play button over a video, as Discord draws it: a dark see-through disc on the picture t0-t1's middle, sized
+// to the picture, and a solid white triangle with slightly rounded corners.
+static void play_badge(ImDrawList *dl, ImVec2 t0, ImVec2 t1)
+{
+    ImVec2 c((t0.x + t1.x) / 2, (t0.y + t1.y) / 2);
+    f32 d = fminf(fmaxf((t1.x - t0.x) * 0.16f, dp(36)), dp(56));
+    dl->AddCircleFilled(c, d / 2, IM_COL32(0, 0, 0, 153), 48);
+    f32 h = d * 0.42f, w = h * 0.9f, cx = c.x + w * 0.1f, rr = h * 0.09f;
+    ImVec2 p[3] = {ImVec2(cx - w / 2, c.y - h / 2), ImVec2(cx + w / 2, c.y), ImVec2(cx - w / 2, c.y + h / 2)};
+    for (i32 i = 0; i < 3; i++) {
+        // Each corner cut rr along both its edges and joined by a curve through the corner
+        ImVec2 b = p[i], u = p[(i + 2) % 3], v = p[(i + 1) % 3];
+        f32 lu = sqrtf((u.x - b.x) * (u.x - b.x) + (u.y - b.y) * (u.y - b.y));
+        f32 lv = sqrtf((v.x - b.x) * (v.x - b.x) + (v.y - b.y) * (v.y - b.y));
+        dl->PathLineTo(ImVec2(b.x + (u.x - b.x) * rr / lu, b.y + (u.y - b.y) * rr / lu));
+        dl->PathBezierQuadraticCurveTo(b, ImVec2(b.x + (v.x - b.x) * rr / lv, b.y + (v.y - b.y) * rr / lv), 6);
+    }
+    dl->PathFillConvex(IM_COL32_WHITE);
+}
+
+// Rekodr's logo and its name at a, the name in `col`: the line a shared clip ends with.
+static void setup_rekodr_line(ImDrawList *dl, ImVec2 a, u32 col, f32 max_x)
+{
+    f32 lg = g_font_small->FontSize;
+    dl->AddText(g_font_icon, lg, a, col32(COL_TEXT), ICON_MARK_REKODR);
+    opt_text_at(dl, g_font_small, ImVec2(a.x + lg + dp(5), a.y), col, APP_NAME, max_x);
+}
+
 // One example clip, w wide at a: its picture, and under it the game's icon and name, or with no game known a plain
 // glyph and the exe's name. The picture is a frame built into the exe (assets/images/setup-example.jpg). Returns
 // its height.
@@ -561,6 +589,7 @@ static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
     ImVec2 t0 = a, t1(a.x + w, a.y + th);
     if (pic) dl->AddImageRounded((ImTextureID)pic, t0, t1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, r);
     else dl->AddRectFilled(t0, t1, col32(COL_PANEL2), r);
+    play_badge(dl, t0, t1);
     f32 y = t1.y + dp(10);
     ID3D11ShaderResourceView *icon = known ? game_icon(SETUP_EXAMPLE_GAME) : 0;
     if (icon) dl->AddImageRounded((ImTextureID)icon, ImVec2(t0.x, y), ImVec2(t0.x + isz, y + isz), ImVec2(0, 0), ImVec2(1, 1),
@@ -790,16 +819,12 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
     ImVec2 t0(ix, iy), t1(ix + tw, iy + th);
     if (pic) dl->AddImageRounded((ImTextureID)pic, t0, t1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, dp(4));
     else dl->AddRectFilled(t0, t1, col32(COL_OFF), dp(4));
-    ImVec2 tc((t0.x + t1.x) / 2, (t0.y + t1.y) / 2);
-    dl->AddCircleFilled(tc, dp(18), IM_COL32(0, 0, 0, 150));
-    ImVec2 ps = g_font_icon->CalcTextSizeA(g_font_icon->FontSize, FLT_MAX, 0, ICON_PLAY);
-    dl->AddText(g_font_icon, g_font_icon->FontSize, ImVec2(floorf(tc.x - ps.x / 2 + dp(1)), floorf(tc.y - ps.y / 2)),
-                col32(COL_WHITE), ICON_PLAY);
+    play_badge(dl, t0, t1);
     f32 dw = text_w(g_font_small, "0:15") + dp(10);
     ImVec2 d0(t0.x + dp(6), t1.y - dp(6) - sh - dp(4));
     dl->AddRectFilled(d0, ImVec2(d0.x + dw, t1.y - dp(6)), IM_COL32(0, 0, 0, 170), dp(4));
     opt_text_at(dl, g_font_small, ImVec2(d0.x + dp(5), d0.y + dp(2)), COL_WHITE, "0:15", d0.x + dw);
-    opt_text_at(dl, g_font_small, ImVec2(ix, t1.y + dp(8)), COL_BLUE, "via " APP_NAME, ir);
+    setup_rekodr_line(dl, ImVec2(ix, t1.y + dp(8)), COL_BLUE, ir);
 }
 
 // Where R2 is off on the account: a warning box with the account's R2 page in Cloudflare's dashboard and Try again,
@@ -846,8 +871,8 @@ static void setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h, con
 // Sharing: links from the player's own Cloudflare. The step it is, then the same clip both ways side by side: a chat
 // refusing the file, and the link playing in the chat. Under them the sign-in button, the same as in Options, centred
 // and as wide as its words; under that, in a slot that keeps its height, the account's line or what to do when R2 is
-// off. Done moves on without an account.
-static void setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
+// off. Done moves on without an account. Returns the y under it.
+static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, fh = ImGui::GetFrameHeight();
     {
@@ -866,7 +891,7 @@ static void setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     // The two cards, wider than the page's text where the window has room
     {
         f32 room = ImGui::GetWindowWidth() - dp(56), w = fmaxf(x1 - x0, fminf(dp(820), room)), gap = dp(20);
-        f32 cx0 = floorf((x0 + x1 - w) / 2), cw = floorf((w - gap) / 2), pad = dp(20), box_h = dp(290);
+        f32 cx0 = floorf((x0 + x1 - w) / 2), cw = floorf((w - gap) / 2), pad = dp(20), box_h = dp(250);
         f32 card_h = pad + g_font_bold->FontSize + dp(6) + sh + dp(16) + box_h + dp(10) + sh + pad;
         ImVec2 la(cx0, y), lb(cx0 + cw, y + card_h), ra(cx0 + w - cw, y), rb(cx0 + w, y + card_h);
         f32 by = setup_share_card(dl, la, lb, "Uploading files", "Sending the file");
@@ -897,8 +922,8 @@ static void setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     f32 bw = floorf(fh * 0.62f + dp(8) + text_w(g_font_bold, sign_in) + dp(48));
     ImGui::SetCursorScreenPos(ImVec2(floorf((x0 + x1 - bw) / 2), y));
     r2_account_button("setup", sign_in, bw, true);
-    y += fh + dp(12);
-    f32 slot_h = dp(56);
+    y += fh + dp(10);
+    f32 slot_h = dp(50);
     R2Status st = r2_status();
     if (st.state == R2_SETUP_R2_OFF) setup_share_r2_off(dl, x0, x1, y, slot_h, st);
     else if (st.state != R2_SETUP_IDLE || r2_ready()) {
@@ -906,31 +931,43 @@ static void setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         u32 col = r2_account_line(st, status, sizeof status);
         setup_text_centred(dl, g_font_small, x0, x1, floorf(y + (slot_h - sh) / 2), col, status);
     }
+    return y + slot_h;
 }
 
+// The page, which scrolls when the window is too short for it, over a bar that stays at the window's foot: Back, the
+// page dots and Next or Done.
 static void setup_window()
 {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kit_px(28), kit_px(24)));
-    ImGui::BeginChild("##setup", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding, 0);
+    ImGui::BeginChild("##setup", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
-    ImVec2 avail = ImGui::GetContentRegionAvail(), top = ImGui::GetCursorScreenPos();
+    f32 fh = ImGui::GetFrameHeight(), bar_h = fh + dp(16);
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImGui::BeginChild("##setuppage", ImVec2(0, fmaxf(avail.y - bar_h, fh)), 0, 0);
+    ImVec2 top = ImGui::GetCursorScreenPos();
     f32 w = fminf(avail.x, dp(640)), x0 = floorf(top.x + (avail.x - w) / 2), x1 = x0 + w;
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    const f32 PAIR_H = dp(68), PAGE_H = dp(700);
-    f32 y = top.y + dp(28);
+    // The page is as tall as what it draws, so it scrolls only when that doesn't fit; Sharing also counts the room it
+    // keeps for its sign-in's status
+    const f32 PAIR_H = dp(68);
+    f32 y = top.y + dp(28), bottom = y;
     if (g_setup_key_edit && g_setup_page != SETUP_WELCOME) setup_key_edit_end();
-    i32 page = g_setup_page;
+    i32 page = g_setup_page, vtx0 = dl->VtxBuffer.Size;
     switch (page) {
     case SETUP_WELCOME: setup_page_welcome(dl, x0, x1, y, PAIR_H); break;
     case SETUP_FOLDER: setup_page_folder(dl, x0, x1, y); break;
     case SETUP_DETECTION: setup_page_detection(dl, x0, x1, y, PAIR_H); break;
     case SETUP_DEVELOPMENT: setup_page_development(dl, x0, x1, y, PAIR_H); break;
-    default: setup_page_sharing(dl, x0, x1, y); break;
+    default: bottom = setup_page_sharing(dl, x0, x1, y); break;
     }
+    for (i32 i = vtx0; i < dl->VtxBuffer.Size; i++) bottom = fmaxf(bottom, dl->VtxBuffer[i].pos.y);
+    ImGui::SetCursorScreenPos(ImVec2(x0, top.y));
+    ImGui::Dummy(ImVec2(0, bottom + dp(28) - top.y));
+    kit_scroll_fade_window();
+    ImGui::EndChild();
 
-    // Back, the page dots and Next or Done: at the window's foot, or under the tallest page if the window is short
-    f32 fh = ImGui::GetFrameHeight(), bw = dp(120);
-    f32 by = floorf(fmaxf(y + PAGE_H, top.y + avail.y - fh - dp(8)));
+    f32 bw = dp(120), by = floorf(ImGui::GetCursorScreenPos().y + dp(8));
+    dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(ImVec2(x0, by));
     if (kit_button("Back##setupback", KIT_SECONDARY, ImVec2(bw, 0), page > 0)) g_setup_page = page - 1;
     {
@@ -948,9 +985,6 @@ static void setup_window()
     } else if (kit_button("Done##setupdone", KIT_PRIMARY, ImVec2(bw, 0))) {
         setup_finish("finished");
     }
-    ImGui::SetCursorScreenPos(ImVec2(x0, by + fh));
-    ImGui::Dummy(ImVec2(0, dp(16)));
-    kit_scroll_fade_window();
     ImGui::EndChild();
     ffget_bar();
 }

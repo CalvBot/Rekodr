@@ -151,6 +151,7 @@ static f32 g_dpi_scale = 1;
 #define ICON_MARK_DISCORD "\xEE\x80\x80" // E000
 #define ICON_MARK_GITHUB  "\xEE\x80\x81" // E001
 #define ICON_MARK_KOFI    "\xEE\x80\x82" // E002
+#define ICON_MARK_REKODR  "\xEE\x80\x83" // E003
 #define ICON_PLAY     "\xEE\x9D\xA8" // E768
 #define ICON_PAUSE    "\xEE\x9D\xA9" // E769
 #define ICON_RECORD   "\xEE\x9F\x88" // E7C8
@@ -480,7 +481,7 @@ static void ui_load_fonts(f32 scale)
                                                          f.ranges.Size ? f.ranges.Data : space);
         else if (f.icons && g_font_icon && f.ranges.Size && ui_font_file_open(f))
             io.Fonts->AddFontFromMemoryTTF((void *)f.data, f.n, 17 * scale, &merge, f.ranges.Data);
-    static const ImWchar mark_ranges[] = {0xE000, 0xE002, 0};
+    static const ImWchar mark_ranges[] = {0xE000, 0xE003, 0};
     if (g_font_icon && marks) io.Fonts->AddFontFromMemoryTTF(marks, marks_n, 16 * scale, &merge, mark_ranges);
     static const ImWchar ascii[] = {0x0020, 0x007E, 0};
     g_font_number = bold ? io.Fonts->AddFontFromMemoryTTF(bold, bold_n, 40 * scale, &cfg, ascii) : 0;
