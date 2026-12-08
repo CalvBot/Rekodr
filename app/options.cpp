@@ -4470,17 +4470,57 @@ static void r2_activate_button(const char *where, const R2Status &st, f32 w)
     }
 }
 
-// Turning R2 on: Cloudflare's checkout page on the left, so it's known when it opens; on the right, that it costs
-// nothing.
-static void r2_off_guide(ImDrawList *dl, ImVec2 a, ImVec2 b)
+static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h); // setup.cpp
+enum { R2_CHECKOUT_RESOURCE = 12 };
+
+// Turning R2 on: on the left Cloudflare's checkout page in a browser window, so it's known when it opens, the whole
+// window a button that opens it; on the right, that it costs nothing. The picture is a capture of the page built into
+// the exe (assets/images/r2-checkout.jpg), cut at the bottom when the box is short.
+static void r2_off_guide(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where, const R2Status &st)
 {
-    f32 sh = g_font_small->FontSize, big = g_font_big->FontSize;
-    f32 px1 = floorf(a.x + (b.x - a.x) * 0.58f), tx = px1 + dp(24), tw = b.x - tx;
-    dl->AddRectFilled(a, ImVec2(px1, b.y), col32(COL_BG), dp(8));
-    dl->AddRect(a, ImVec2(px1, b.y), col32(COL_LINE), dp(8), 0, dp(1));
-    static const char pic[] = "Cloudflare's checkout page";
-    ImVec2 pp(floorf((a.x + px1 - text_w(g_font_small, pic)) / 2), floorf((a.y + b.y - sh) / 2));
-    opt_text_at(dl, g_font_small, pp, COL_FAINT, pic, px1);
+    static ID3D11ShaderResourceView *pic;
+    static i32 pw = 1, ph = 1;
+    static bool pic_tried;
+    if (!pic_tried) {
+        pic_tried = true;
+        pic = resource_texture(R2_CHECKOUT_RESOURCE, &pw, &ph);
+    }
+    f32 sh = g_font_small->FontSize, big = g_font_big->FontSize, r = dp(8), bar = dp(32);
+    f32 px1 = floorf(a.x + (b.x - a.x) * 0.58f), tx = px1 + dp(24), tw = b.x - tx, fw = px1 - a.x;
+    f32 full = floorf(fw * ph / pw), ih = fminf(full, b.y - a.y - bar);
+    ImVec2 f0(a.x, floorf((a.y + b.y - bar - ih) / 2)), f1(px1, f0.y + bar + ih);
+    ImVec2 keep = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos(f0);
+    char id[48];
+    snprintf(id, sizeof id, "##r2checkout%s", where);
+    bool click = ImGui::InvisibleButton(id, ImVec2(f1.x - f0.x, f1.y - f0.y));
+    bool hot = ImGui::IsItemHovered();
+    ImGui::SetCursorScreenPos(keep);
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (click) {
+        dev_click(where, "r2 off checkout picture");
+        char url[160];
+        r2_dashboard_url(st, url, sizeof url);
+        open_url(url);
+    }
+    // The window: a bar with the page's address and Open in browser, then the page
+    dl->AddRectFilled(f0, f1, col32(COL_BG), r);
+    dl->AddRectFilled(f0, ImVec2(f1.x, f0.y + bar), col32(COL_PANEL2), r, ImDrawFlags_RoundCornersTop);
+    ImVec2 i0(f0.x, f0.y + bar), i1(f1.x, f1.y);
+    if (pic) dl->AddImageRounded((ImTextureID)pic, i0, i1, ImVec2(0, 0), ImVec2(1, ih / full), IM_COL32_WHITE, r,
+                                 ImDrawFlags_RoundCornersBottom);
+    else dl->AddRectFilled(i0, i1, col32(COL_PANEL), r, ImDrawFlags_RoundCornersBottom);
+    dl->AddRect(f0, f1, col32(hot ? COL_FAINT : COL_LINE), r, 0, dp(1));
+    static const char open[] = "Open in browser";
+    f32 ow = text_w(g_font_small, open), ig = sh + dp(6), ty = floorf(f0.y + (bar - sh) / 2);
+    f32 ox = f1.x - dp(12) - ow, ad0 = f0.x + dp(10), ad1 = ox - ig - dp(12);
+    u32 oc = hot ? COL_TEXT : COL_DIM;
+    dl->AddText(g_font_icon, sh, ImVec2(ox - ig, ty), col32(oc), ICON_OPEN);
+    opt_text_at(dl, g_font_small, ImVec2(ox, ty), oc, open, f1.x);
+    if (ad1 > ad0 + dp(60)) {
+        dl->AddRectFilled(ImVec2(ad0, f0.y + dp(6)), ImVec2(ad1, f0.y + bar - dp(6)), col32(COL_BG), (bar - dp(12)) / 2);
+        opt_text_at(dl, g_font_small, ImVec2(ad0 + dp(12), ty), COL_DIM, "dash.cloudflare.com", ad1 - dp(8));
+    }
     static const char head[] = "$0 / month";
     static const char say[] = "You won't be charged. R2's free tier holds your clips, and " APP_NAME
                               " stops uploading before anything would cost money.";
@@ -4529,7 +4569,7 @@ static void r2_off_popup(const char *where, const R2Status &st)
     {
         ImVec2 a = ImGui::GetCursorScreenPos();
         f32 gh = dp(250);
-        r2_off_guide(dl, a, ImVec2(a.x + w, a.y + gh));
+        r2_off_guide(dl, a, ImVec2(a.x + w, a.y + gh), where, st);
         ImGui::SetCursorScreenPos(a);
         ImGui::Dummy(ImVec2(w, gh + dp(20)));
     }
