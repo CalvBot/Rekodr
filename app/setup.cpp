@@ -232,42 +232,10 @@ static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys, bool
     return x - dp(10);
 }
 
-// A number box with up and down arrows at its right end, w wide at the cursor; the arrows step whole numbers, from
-// 1 up to hi. Returns true when the number changed.
-static bool setup_number_arrows(const char *id, f64 *v, f64 hi, f32 w)
-{
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 fh = ImGui::GetFrameHeight(), aw = dp(26), fr = ImGui::GetStyle().FrameRounding;
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    ImGui::PushID(id);
-    bool changed = opt_number("##n", v, 0.1, hi, w - aw - dp(2));
-    f32 ax = a.x + w - aw, hh = floorf(fh / 2);
-    dl->AddRectFilled(ImVec2(ax, a.y), ImVec2(a.x + w, a.y + fh), col32(COL_PANEL2), fr, ImDrawFlags_RoundCornersRight);
-    for (i32 i = 0; i < 2; i++) {
-        ImVec2 p(ax, a.y + i * hh);
-        ImGui::SetCursorScreenPos(p);
-        ImGui::PushID(i);
-        bool hit = ImGui::InvisibleButton("##step", ImVec2(aw, i ? fh - hh : hh));
-        ImGui::PopID();
-        bool hot = ImGui::IsItemHovered();
-        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        const char *icon = i ? ICON_DOWN : ICON_CHEVRON_UP;
-        f32 is = dp(10);
-        ImVec2 sz = g_font_icon->CalcTextSizeA(is, FLT_MAX, 0, icon);
-        dl->AddText(g_font_icon, is, ImVec2(floorf(ax + (aw - sz.x) / 2), floorf(p.y + (hh - sz.y) / 2 + (i ? 0 : 1))),
-                    col32(hot ? COL_TEXT : COL_DIM), icon);
-        if (!hit) continue;
-        f64 n = i ? fmax(1, ceil(*v) - 1) : fmin(hi, floor(*v) + 1);
-        if (n != *v) *v = n, changed = true;
-    }
-    ImGui::PopID();
-    return changed;
-}
-
 // The clip key on a card: its keys as big key caps, then "Saves the last", the length's number and its unit. The caps
 // are one button: under the mouse they are edged in the accent with a pencil after them, and a click (or Enter or
 // Space) turns them into a box with a pulsing edge that waits for new keys right there; Esc keeps the old ones. With no key that saves,
-// the box adds one. The number, its arrows and the unit change the length in place.
+// the box adds one. The number and the unit change the length in place.
 static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
 {
     Config &c = g_app.config;
@@ -347,7 +315,7 @@ static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
     opt_text_at(dl, g_font_big, ImVec2(lx, floorf(y + (h - g_font_big->FontSize) / 2)), COL_TEXT, words, x1 - pad);
     lx += text_w(g_font_big, words) + dp(16);
     ImGui::SetCursorScreenPos(ImVec2(lx, cy));
-    bool changed = setup_number_arrows("setupamount", &amount, 100000, nw);
+    bool changed = opt_number("##setupamount", &amount, 0.1, 100000, nw);
     ImGui::SetCursorScreenPos(ImVec2(lx + nw + dp(8), cy));
     static const char *const units[] = {"seconds", "minutes", "hours"};
     changed |= opt_combo("##setupunit", units, 0, COUNT(units), &unit, uw);
@@ -381,6 +349,8 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         log_line("setup: tooltips %s", c.tooltips ? "on" : "off");
         options_apply(0);
     }
+    // Resting on the card shows what a tooltip is, switched on or not
+    kit_tip_rect(ImVec2(x0, y), ImVec2(x0 + half, y + dp(64)), "This is a tooltip. They explain things when you hover.", true);
 
     // Start with Windows: the Run value, read when the page comes into view and after the switch is turned
     static bool on;

@@ -1206,12 +1206,12 @@ static void kit_tip(const char *what, const char *keys)
 }
 
 // kit_tip for a spot drawn inside a bigger item (a card's tick box): shown once the mouse has rested over a..b for
-// as long as kit_tip waits, while the window is under it.
-static void kit_tip_rect(ImVec2 a, ImVec2 b, const char *what)
+// as long as kit_tip waits, while the window is under it. `always` shows it with tooltips switched off too.
+static void kit_tip_rect(ImVec2 a, ImVec2 b, const char *what, bool always = false)
 {
     static ImVec2 at;
     static f64 since;
-    if (!g_app.config.tooltips || !ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
+    if (!(g_app.config.tooltips || always) || !ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
         !ImGui::IsMouseHoveringRect(a, b))
         return;
     f64 now = ImGui::GetTime();
