@@ -4761,7 +4761,12 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         lib_dialog_end();
         return;
     }
-    f32 w = kit_px(440), x0 = ImGui::GetCursorScreenPos().x, sh = g_font_small->FontSize;
+    // As wide as the link with a name of the longest kind (63 characters) in it, where the window has room
+    static const char *const LONGEST = "abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz0";
+    f32 link_w = ImGui::CalcTextSize("rekodr.").x + ImGui::CalcTextSize(".workers.dev").x +
+                 ImGui::CalcTextSize(LONGEST, LONGEST + 63).x + dp(32);
+    f32 room = ImGui::GetMainViewport()->Size.x - dp(96) - 2 * ImGui::GetStyle().WindowPadding.x;
+    f32 w = fmaxf(kit_px(440), fminf(link_w, room)), x0 = ImGui::GetCursorScreenPos().x, sh = g_font_small->FontSize;
     bool valid = r2_subdomain_valid(name), saving = ad.state == R2_ADDR_SAVING, mine = !strcmp(name, ad.sub);
     // The name is looked up 400 ms after typing stops
     i64 now = now_us();
@@ -4779,7 +4784,8 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     ImGui::TextUnformatted("This is in every clip link you share. Pick something you're happy for friends to see.");
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
-    // One bordered box holding the link: "rekodr." against the name typed, ".workers.dev" right after it
+    // One bordered box holding the link: "rekodr.", then the name's box from there to where ".workers.dev" fits at
+    // the end, and ".workers.dev" drawn right after the name; a name too long for its box scrolls inside it
     bool enter;
     {
         ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -4793,10 +4799,8 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         f32 ty = floorf(a.y + (fh - g_font->FontSize) / 2);
         dl->AddText(ImVec2(a.x + pad, ty), col32(COL_DIM), head);
         f32 nx = a.x + pad + hw, nw = b.x - pad - tw - nx;
-        f32 shown = ImGui::CalcTextSize(name[0] ? name : hint).x;
-        dl->AddText(ImVec2(nx + fminf(shown, nw) + dp(1), ty), col32(COL_DIM), tail);
         ImGui::SetCursorScreenPos(ImVec2(nx, floorf(a.y + (fh - ImGui::GetFrameHeight()) / 2)));
-        ImGui::SetNextItemWidth(fmaxf(fminf(shown + dp(4), nw), dp(8)));
+        ImGui::SetNextItemWidth(nw);
         if (focus) ImGui::SetKeyboardFocusHere();
         focus = false;
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
@@ -4806,6 +4810,8 @@ static void r2_address_popup(const char *where, const R2Address &ad)
                                          r2_address_filter);
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
+        f32 shown = ImGui::CalcTextSize(name[0] ? name : hint).x;
+        dl->AddText(ImVec2(nx + fminf(shown + dp(1), nw), ty), col32(COL_DIM), tail);
         // A click anywhere in the box goes to the name
         ImGui::SetCursorScreenPos(a);
         if (!active && ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0)) focus = true;
