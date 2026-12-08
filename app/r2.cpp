@@ -39,7 +39,7 @@ static R2Usage r2_usage();
 enum R2State : u8 { R2_QUEUED, R2_PREPARING, R2_UPLOADING, R2_DONE, R2_FAILED };
 // R2_SETUP_NO_TOKEN_SCOPE: signed in, but without API Tokens Write; the text says to turn it on and sign in again.
 // R2_SETUP_LOST: Cloudflare turned the bucket's key away, or the bucket is gone (r2_lose): sign in again.
-// R2_SETUP_R2_OFF: the account hasn't turned R2 on; while the page saying so is open (r2_off_watch), R2 is checked
+// R2_SETUP_R2_OFF: the account hasn't turned R2 on; while setup's Sharing page shows it (r2_off_watch), R2 is checked
 // every few seconds and the same sign-in carries on once it's on.
 enum R2SetupState : u8 {
     R2_SETUP_IDLE,
@@ -152,7 +152,6 @@ static const i64 R2_SINGLE_MAX = 100ll << 20; // larger files go up in parts
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
                          R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET };
 enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED }; // R2_EV_QUIET's id: what the quiet check's setup did
-static volatile LONG g_r2_off_ask; // a sign-in just stopped at R2 off: the page where it started shows the R2-off page
 
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
@@ -4358,7 +4357,6 @@ static void r2_cf_fail(u32 status, const char *resp, const char *what)
     if (!status) r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
     else if (code == CF_R2_OFF) {
         r2_set_status(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
-        InterlockedExchange(&g_r2_off_ask, 1);
     } else if (status == 401 || status == 403)
         r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't allow %s%s%s", what, msg[0] ? ": " : "", msg);
     else r2_set_status(R2_SETUP_FAILED, "Couldn't %s: %s", what, msg[0] ? msg : "Cloudflare said no");
@@ -4630,8 +4628,8 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
 }
 
 static volatile LONG g_r2_off_checking; // an R2 check (r2_run_r2_check) is queued or running
-enum { R2_OFF_CHECK_S = 5 };              // seconds between R2 checks while the R2-off page is shown
-static struct { i32 frame; i64 last_us; bool focused; } g_r2_off_watch; // the R2-off page's last frame (r2_off_watch)
+enum { R2_OFF_CHECK_S = 5 };              // seconds between R2 checks while setup's Sharing page shows R2 off
+static struct { i32 frame; i64 last_us; bool focused; } g_r2_off_watch; // the last frame that watched (r2_off_watch)
 static void r2_off_poll(i64 now);
 
 // Revokes a sign-in: the bucket's token Rekodr made (`token_id`), then the refresh token.
@@ -6758,7 +6756,7 @@ static void r2_off_check(bool quiet = false)
     SecureZeroMemory(&t, sizeof t);
 }
 
-// Called by the page that says R2 is off, each frame it draws: checks R2 when the window gets the focus back (from
+// Called by setup's Sharing page each frame it shows R2 off: checks R2 when the window gets the focus back (from
 // Cloudflare's page in the browser, most likely). r2_off_poll checks every R2_OFF_CHECK_S while the page is the
 // one shown.
 static void r2_off_watch()
@@ -6804,7 +6802,7 @@ static void r2_quiet_check()
 }
 
 // From the one-second tick: the quiet check at start and when Options opens, and an R2 check every R2_OFF_CHECK_S
-// while the window shows the R2-off page, which it does when that page was drawn in the window's latest frame.
+// while the window shows setup's Sharing page with R2 off, which it does when r2_off_watch ran in the latest frame.
 static void r2_off_poll(i64 now)
 {
     static bool started, options_was;

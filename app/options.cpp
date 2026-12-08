@@ -4698,101 +4698,14 @@ static void r2_activate_button(const char *where, const R2Status &st, f32 w)
     }
 }
 
-// `show cloudflare-r2-<how>` and `setup-sharing-r2-<how>`: R2 off on the account; with on, in a test copy, an account
-// whose R2 is on at the first check (r2_off_fake_on); with waiting, a sign-in waiting for Cloudflare's page in the
-// browser; with later, R2 off as after Continue without R2, the page closed.
+// `show cloudflare-r2-<how>` and `setup-sharing-r2-<how>`: signed in, R2 off on the account; with on, in a test copy,
+// an account whose R2 is on at the first check (r2_off_fake_on); with waiting, a sign-in waiting for Cloudflare's
+// page in the browser.
 static void r2_off_show(const char *how)
 {
     if (!strcmp(how, "on") && is_test_copy()) r2_off_fake_on();
     else if (!strcmp(how, "waiting")) r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
     else r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
-    InterlockedExchange(&g_r2_off_ask, strcmp(how, "later") != 0);
-}
-
-static const char R2_OFF_SAY[] = "You won't be charged. R2's free tier holds your clips, and " APP_NAME
-                                 " stops uploading before anything would cost money.";
-
-// How tall r2_off_cost is, `w` wide.
-static f32 r2_off_cost_h(f32 w)
-{
-    f32 sh = g_font_small->FontSize;
-    return g_font_big->FontSize + dp(8) + g_font_small->CalcTextSizeA(sh, FLT_MAX, w, R2_OFF_SAY).y;
-}
-
-// What turning R2 on costs, x0 to x1 from y: $0 / month, and that nothing will be charged. Returns the y under it.
-static f32 r2_off_cost(ImDrawList *dl, f32 x0, f32 x1, f32 y)
-{
-    opt_text_at(dl, g_font_big, ImVec2(x0, y), COL_OK, "$0 / month", x1);
-    dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(x0, y + g_font_big->FontSize + dp(8)), col32(COL_TEXT),
-                R2_OFF_SAY, 0, x1 - x0);
-    return y + r2_off_cost_h(x1 - x0);
-}
-
-// The R2-off page's foot, from x on a row h tall at y: checks R2 while the page is open (r2_off_watch), and once it's
-// on, says so while the sign-in carries on.
-static void r2_off_state(ImDrawList *dl, f32 x, f32 x1, f32 y, f32 h, const R2Status &st)
-{
-    r2_off_watch();
-    if (st.state != R2_SETUP_BUSY) return;
-    f32 sh = g_font_small->FontSize, ty = floorf(y + (h - sh) / 2);
-    f32 bh = g_font_bold->FontSize, by = floorf(y + (h - bh) / 2);
-    dl->AddText(g_font_icon, bh, ImVec2(x, by), col32(COL_OK), ICON_CHECK);
-    x += bh + dp(8);
-    static const char on[] = "R2 is on";
-    opt_text_at(dl, g_font_bold, ImVec2(x, by), COL_OK, on, x1);
-    x += text_w(g_font_bold, on) + dp(12);
-    if (strcmp(st.text, on)) opt_text_at(dl, g_font_small, ImVec2(x, ty), COL_DIM, st.text, x1);
-}
-
-// When a sign-in stops because R2 is off: what turning it on costs, and Activate R2, which opens Cloudflare's page
-// that does it. R2 is checked in the background while it's open, and once it's on the sign-in carries on by
-// itself. Opens only when a sign-in started here has just stopped at R2 off (g_r2_off_ask), never on its own when
-// Options opens; Cancel closes it and the sign-in stays, for the quiet check (r2_quiet_check) to carry on later.
-static void r2_off_popup(const char *where, const R2Status &st)
-{
-    static bool shut = true;
-    static R2Host host;
-    bool off = st.state == R2_SETUP_R2_OFF, busy = st.state == R2_SETUP_BUSY;
-    i32 here = r2_host(&host, where, off || busy, ImGui::IsPopupOpen("r2 off"));
-    if (here < 0) shut = true;
-    if (off && here > 0 && InterlockedExchange(&g_r2_off_ask, 0)) {
-        shut = false;
-        ImGui::OpenPopup("r2 off");
-        ui_wake(10); // a popup is placed and sized over its first few frames
-    }
-    ImGui::SetNextWindowSize(ImVec2(kit_px(760), 0));
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    lib_popup_style_push(18);
-    bool open = ImGui::BeginPopupModal("r2 off", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                                                        ImGuiWindowFlags_NoTitleBar);
-    lib_popup_style_pop();
-    if (!open) return;
-    if ((!off && !busy) || shut || here <= 0) {
-        ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-        return;
-    }
-    kit_heading("R2 isn't activated on your account yet");
-    ImGui::Dummy(ImVec2(0, dp(6)));
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 w = ImGui::GetContentRegionAvail().x, aw = dp(200), cw = dp(100), ah = ImGui::GetFrameHeight();
-    {
-        ImVec2 a = ImGui::GetCursorScreenPos();
-        f32 y = r2_off_cost(dl, a.x, a.x + w, a.y);
-        ImGui::Dummy(ImVec2(w, y + dp(20) - a.y));
-    }
-    ImVec2 row = ImGui::GetCursorScreenPos();
-    r2_off_state(dl, row.x, row.x + w - aw - cw - dp(24), row.y, ah, st);
-    ImGui::SetCursorScreenPos(ImVec2(row.x + w - aw - cw - dp(8), row.y));
-    if (kit_button("Cancel##r2off", KIT_SECONDARY, ImVec2(cw, 0), !busy)) {
-        dev_click(where, "r2 off cancel");
-        shut = true;
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(row.x + w - aw, row.y));
-    r2_activate_button(where, st, aw);
-    if (busy) ui_wake();
-    ImGui::EndPopup();
 }
 
 // After a sign-in: the address the clip links get, rekodr.<subdomain>.workers.dev. Looks good keeps it; Change name
@@ -4978,7 +4891,6 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
         }
     }
     r2_address_popup(where, r2_address());
-    if (strcmp(where, "setup")) r2_off_popup(where, st); // setup's page has its own box
     if (st.state == R2_SETUP_BUSY || waiting) ui_wake();
 }
 
