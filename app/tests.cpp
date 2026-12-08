@@ -2,8 +2,10 @@
 // this into build\tests.exe and runs it; it exits with the number of failures.
 //
 // It is the whole program (rekodr.cpp) with its entry point renamed, so every function can be called as it is.
-// Nothing here starts the recorder, opens a window or touches the real settings.
+// Nothing here starts the recorder, opens a window or touches the real settings: testguard.h refuses every change
+// to a real Rekodr's folders.
 
+#include "testguard.h"
 #define wWinMain rekodr_main
 #include "rekodr.cpp"
 #undef wWinMain
@@ -19,13 +21,13 @@ static i32 g_failed, g_checked;
         } \
     } while (0)
 
-// The tests run as a test copy (REKODR_HOME), which records only its test picture: while one of these lives, they
-// run as the real Rekodr, to check what it builds for the screen, a window or a camera
+// The tests run as a test copy (REKODR_HOME), which records only its test picture: while one of these lives, this
+// thread builds captures as the real Rekodr does, for the screen, a window or a camera. Its home, folders, pipes and
+// names stay the test copy's.
 struct AsRealCopy {
-    wchar_t keep[MAX_PATH] = {};
-    bool had;
-    AsRealCopy() { had = GetEnvironmentVariableW(L"REKODR_HOME", keep, MAX_PATH) != 0; SetEnvironmentVariableW(L"REKODR_HOME", 0); }
-    ~AsRealCopy() { SetEnvironmentVariableW(L"REKODR_HOME", had ? keep : 0); }
+    bool keep;
+    AsRealCopy() { keep = t_real_capture; t_real_capture = true; }
+    ~AsRealCopy() { t_real_capture = keep; }
 };
 
 // The game picker's rows, and which picks are custom games or may be told to the art service
@@ -215,12 +217,11 @@ static void test_capture_allowed()
 {
     static Config c;
     config_defaults(&c, g_app.paths);
-    wchar_t keep[MAX_PATH] = {};
-    bool had = GetEnvironmentVariableW(L"REKODR_HOME", keep, MAX_PATH) != 0;
-    SetEnvironmentVariableW(L"REKODR_HOME", 0);
-    T(capture_allowed(c));
-    SetEnvironmentVariableW(L"REKODR_HOME", L"C:\\rekodr-test-home");
-    T(!capture_allowed(c));
+    {
+        AsRealCopy real;
+        T(capture_allowed(c));
+    }
+    T(is_test_copy() && !capture_allowed(c));
     c.test_record = true;
     T(capture_allowed(c));
     LONG opened = g_audio_clients;
@@ -257,9 +258,8 @@ static void test_capture_allowed()
         u64 h;
         T(!screen_sample(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), 0, &h));
     }
-    SetEnvironmentVariableW(L"REKODR_HOME", 0);
+    AsRealCopy real;
     T(!rr_wants_test_source("") && video_source_allowed("gfxcapture=hmonitor=7"));
-    SetEnvironmentVariableW(L"REKODR_HOME", had ? keep : 0);
 }
 
 static void remove_tree(const Path &dir);
@@ -11783,6 +11783,24 @@ static void test_old_buffers()
     T(ob_blocked(1) && !ob_delete(1));
     g_app.config.buffer_dir = cur;
 
+    // A folder another Rekodr records into (its newest segment held open by the writer) is neither listed nor deleted
+    HANDLE writing = CreateFileW(bm_in(a, L"video\\r\\v_00000.mkv").s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 0, OPEN_EXISTING, 0, 0);
+    T(writing != INVALID_HANDLE_VALUE && bm_in_use(a) && !bm_in_use(b) && !ob_delete(0));
+    g_ob.cand_count = 0;
+    ob_candidate(a);
+    ob_candidate(b);
+    i32 listed_before = g_ob.count;
+    OldBuffer items_before[OB_MAX];
+    memcpy(items_before, g_ob.items, sizeof items_before);
+    ob_scan_run();
+    T(WaitForSingleObject(g_ob.thread, 10000) == WAIT_OBJECT_0);
+    T(g_ob.count == 1 && !_wcsicmp(g_ob.items[0].dir.s, b.s));
+    CloseHandle(writing);
+    T(!bm_in_use(a));
+    g_ob.count = listed_before;
+    memcpy(g_ob.items, items_before, sizeof items_before);
+
     // Deleting a: only the buffer's files go, the folder stays for what else is in it, its sessions go
     T(ob_delete(0));
     T(WaitForSingleObject(g_ob.del_thread, 10000) == WAIT_OBJECT_0);
@@ -12106,8 +12124,35 @@ static void test_worker_releases()
     g_app.paths = keep;
 }
 
+// No test reaches a real Rekodr's folders: the test copy's folders and settings are outside them, and a change in
+// one of them is refused (testguard.h)
+static void test_real_folders_guarded()
+{
+    T(g_tg_root_count >= 5);
+    T(is_test_copy() && !tg_real(local_dir_from_env().s));
+    const Path *ours[] = {&g_app.paths.config_dir, &g_app.paths.local_dir, &g_app.paths.share_dir,
+                          &g_app.paths.link_dir,   &g_app.paths.settings,  &g_app.config.buffer_dir,
+                          &g_app.config.save_dir};
+    for (const Path *p : ours) T(!tg_real(p->s));
+    wchar_t *local = 0;
+    SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, 0, &local);
+    Path real = {};
+    swprintf(real.s, MAX_PATH, L"%s\\" APP_NAME L"\\buffer\\video\\x.mkv", local ? local : L"");
+    CoTaskMemFree(local);
+    T(tg_real(real.s));
+    LONG blocked = g_tg_blocked;
+    g_tg_quiet = true;
+    T(!DeleteFileW(real.s) && GetLastError() == ERROR_ACCESS_DENIED);
+    T(!_wfopen(real.s, L"ab"));
+    T(CreateFileW(real.s, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0) == INVALID_HANDLE_VALUE);
+    T(g_tg_blocked == blocked + 3);
+    g_tg_quiet = false;
+    g_tg_blocked = blocked;
+}
+
 int main()
 {
+    tg_init(); // the real folders, before tests.exe makes its own home
     // tests.exe always runs in a home: one of its own, %TEMP%\rekodr-test-home-<pid>, when started without one. So it
     // never opens the clock, mappings, mutexes, pipes, credentials or folders of the Rekodr running on this PC, and the
     // workers and recorders it starts (it is both, as rekodr.exe is) share its home.
@@ -12128,6 +12173,7 @@ int main()
     // and the recorder, for test_recorder_crash
     if (!strncmp(command, "record", 6)) return record_main(command + 6);
     remove_old_test_files();
+    test_real_folders_guarded();
     test_lengths();
     test_command_starts_app();
     test_capture_allowed();
@@ -12270,6 +12316,9 @@ int main()
     test_recorder_stepdown();
     test_recorder_gap();
     test_recorder_crash();
+    test_real_folders_guarded();
+    g_failed += g_tg_blocked;
+    if (g_tg_blocked) printf("%ld changes to a real Rekodr's folders were refused (BLOCKED above)\n", g_tg_blocked);
     if (own_home[0]) {
         Path own = {};
         wcscpy_s(own.s, own_home);

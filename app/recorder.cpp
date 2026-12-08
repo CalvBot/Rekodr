@@ -654,7 +654,7 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
 {
     memset(c, 0, sizeof *c);
     c->fps = s.fps;
-    c->test = s.test_source || is_test_copy(); // a test copy records the test picture, whatever it was asked
+    c->test = s.test_source || test_picture_only(); // a test copy records the test picture, whatever it was asked
     if (c->test) {
         snprintf(c->graph, sizeof c->graph, "testsrc2=size=1280x720:rate=%d,realtime,format=yuv420p", s.fps);
     } else if (wgc) {

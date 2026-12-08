@@ -3,8 +3,9 @@
 // the folders the buffer has been in (buffers.txt, bufmove.cpp) and <drive>:\Rekodr\buffer on every drive that's
 // there (not in a test copy). A thread checks which of them hold footage, then adds up each one's size.
 //
-// Deleting one removes only the buffer's own files (BM_ITEMS), then the folder if nothing else is left in it, and
-// drops the sessions whose footage was there. Making one the buffer again records into it as it is (bm_pick).
+// A folder some Rekodr is recording into (bm_in_use) is never listed or deleted. Deleting one removes only the
+// buffer's own files (BM_ITEMS), then the folder if nothing else is left in it, and drops the sessions whose footage
+// was there. Making one the buffer again records into it as it is (bm_pick).
 
 enum { OB_MAX = 8, OB_CANDIDATES = 64 };
 
@@ -48,7 +49,7 @@ static DWORD WINAPI ob_scan_main(void *)
         if (!d.s[0] || !_wcsicmp(d.s, g_ob.current.s)) continue;
         bool seen = false;
         for (i32 j = 0; j < i && !seen; j++) seen = !_wcsicmp(g_ob.cand[j].s, d.s);
-        if (seen || !buffer_drive_present(d) || !bm_has_buffer(d)) continue;
+        if (seen || !buffer_drive_present(d) || !bm_has_buffer(d) || bm_in_use(d)) continue;
         OldBuffer &o = g_ob.items[n++];
         o = {};
         o.dir = d;
@@ -187,7 +188,9 @@ static bool ob_delete(i32 i)
 {
     char a[MAX_PATH * 3];
     wide_to_utf8(i >= 0 && i < g_ob.count ? g_ob.items[i].dir.s : L"", a, sizeof a);
-    if (const char *why = ob_blocked(i)) {
+    const char *why = ob_blocked(i);
+    if (!why && bm_in_use(g_ob.items[i].dir)) why = "a Rekodr is recording into it";
+    if (why) {
         log_line("buffer: old buffer %s not deleted: %s", a, why);
         return false;
     }
