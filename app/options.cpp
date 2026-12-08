@@ -4809,7 +4809,7 @@ static void r2_remove_popup()
         ImGui::Dummy(ImVec2(0, dp(6)));
         char size[32], text[256];
         bytes_text(bytes, size, sizeof size);
-        snprintf(text, sizeof text, "Every link stops working, and the %d clip%s (%s) in the bucket are deleted. This "
+        snprintf(text, sizeof text, "Every link stops working, and the %d clip%s (%s) in the storage bucket are deleted. This "
                  "can't be undone.", links, links == 1 ? "" : "s", size);
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
         ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
@@ -4819,7 +4819,7 @@ static void r2_remove_popup()
         ImGui::Dummy(ImVec2(0, dp(8)));
         static const struct { const char *icon, *what, *why; } ROWS[] = {
             {ICON_SERVER, "Worker", "rekodr, which shows the clip pages"},
-            {ICON_FOLDER, "Bucket", "With its clips; one that holds other files keeps them"},
+            {ICON_FOLDER, "Storage bucket", "With its clips; one that holds other files keeps them"},
             {ICON_SLIDERS, "Budget alert", "Rekodr's, not your own alerts"},
             {ICON_LINK, "Key and sign-in", "Rekodr's key, and its sign-in to your account"},
         };
@@ -4866,8 +4866,8 @@ static void r2_remove_popup()
                                             : "Removing...");
     ImGui::Dummy(ImVec2(0, dp(6)));
     static const struct { const char *icon, *what; } STEPS[R2_RM_STEPS] = {
-        {ICON_SAVE, "Saving clips to this PC"}, {ICON_SERVER, "Worker"}, {ICON_VIDEO, "Clips in the bucket"},
-        {ICON_FOLDER, "Bucket"}, {ICON_SLIDERS, "Budget alert"}, {ICON_LINK, "Key and sign-in"},
+        {ICON_SAVE, "Saving clips to this PC"}, {ICON_SERVER, "Worker"}, {ICON_VIDEO, "Clips in the storage bucket"},
+        {ICON_FOLDER, "Storage bucket"}, {ICON_SLIDERS, "Budget alert"}, {ICON_LINK, "Key and sign-in"},
     };
     f32 rh = dp(34);
     for (i32 i = 0; i < R2_RM_STEPS; i++) {
@@ -4925,10 +4925,126 @@ static void r2_remove_popup()
     ImGui::EndPopup();
 }
 
+// A storage service's card, one per service under STORAGE at the end of Integrations, so opening or closing one
+// moves nothing above it. Its head row: a chevron (once the player is signed in), the service's mark and name with
+// its info link, the account line when there's one, and `right_w` at the right end for the service's buttons, where
+// the cursor is left. Signed in, a click on the head opens or closes the card (*open). Returns whether its rows
+// show; the caller draws its buttons, calls opt_row_end, then its rows if so, then opt_card_end.
+static bool opt_storage_head(const char *id, LinkHost host, const char *name, const char *url, const char *line,
+                             u32 line_col, bool signed_in, bool *open, f32 right_w)
+{
+    opt_card_begin();
+    opt_find(name);
+    opt_row_begin(0, 0, right_w, dp(60));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 cz = dp(14), slot = cz + dp(14), end = g_row.x1 - right_w - dp(20);
+    bool shown = signed_in && (*open || g_search.on);
+    if (signed_in) {
+        ImGui::SetCursorScreenPos(ImVec2(g_row.x0, g_row.y));
+        ImGui::PushID(id);
+        if (ImGui::InvisibleButton("##storagehead", ImVec2(fmaxf(1, end - g_row.x0), g_row.h))) {
+            *open = !*open;
+            dev_click("options", name, *open ? "open" : "closed");
+        }
+        ImGui::PopID();
+        bool hot = ImGui::IsItemHovered();
+        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        dl->AddText(g_font_icon, cz, ImVec2(g_row.x0, floorf(g_row.y + (g_row.h - cz) / 2)), col32(hot ? COL_TEXT : COL_DIM),
+                    *open ? ICON_CHEVRON_UP : ICON_DOWN);
+    }
+    f32 x0 = g_row.x0;
+    g_row.x0 += slot;
+    opt_host_name(host, name, true, url, line, line_col, line_col != COL_DIM, end);
+    g_row.x0 = x0;
+    ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - right_w, opt_row_frame_y()));
+    return shown;
+}
+
+// Cloudflare: the player's own R2 storage bucket. Signed out, its card is the sign-in button alone. Signed in, the
+// head has Set up again, Remove from Cloudflare and Sign out (Cancel while the browser is out), and the card opens
+// to the space, the month's reads, today's page requests, clip page updates and, last, the Advanced rows.
+static void opt_storage_cloudflare()
+{
+    Config &c = g_app.config;
+    static bool open = true, advanced;
+    if (g_opt_show_r2) { // "show cloudflare": scrolled to here, open, with the Advanced rows out, once
+        open = advanced = true;
+        ImGui::SetScrollHereY(0);
+        g_opt_show_r2 = false;
+    }
+    R2Status st = r2_status();
+    bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
+    bool in = signed_in || has;
+    f32 fh = ImGui::GetFrameHeight(), gap = dp(8), ig = dp(4);
+    f32 mw = text_w(g_font_bold, "Sign in with Cloudflare") + dp(36), right = mw + gap + fh * 2 + ig;
+    char text[400];
+    u32 col = r2_account_line(st, text, sizeof text);
+    bool quiet = st.state == R2_SETUP_IDLE; // "Set up" or "Not set up": the card says that already
+    bool rows = opt_storage_head("r2", HOST_R2, "Cloudflare", "https://developers.cloudflare.com/r2/pricing/",
+                                 quiet ? 0 : text, col, in, &open, right);
+    f32 x = g_row.x1 - right, y = opt_row_frame_y();
+    if (in) {
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        kit_next_tip("Set up again");
+        if (kit_icon_button(ICON_REFRESH, "##r2again", KIT_GHOST,
+                            st.state != R2_SETUP_BUSY && st.state != R2_SETUP_NO_TOKEN_SCOPE && !waiting)) {
+            log_line("options: R2 set up again");
+            r2_setup_again();
+        }
+    }
+    R2RemoveState rs = r2_removal().state;
+    if (in || rs != R2_RM_NONE) {
+        ImGui::SetCursorScreenPos(ImVec2(x + fh + ig, y));
+        kit_next_tip(rs == R2_RM_NONE ? "Remove Rekodr from Cloudflare" : "Removing Rekodr from Cloudflare");
+        if (kit_icon_button(ICON_DELETE, "##r2remove", rs == R2_RM_STOPPED ? KIT_DANGER : KIT_GHOST,
+                            rs != R2_RM_NONE || (st.state != R2_SETUP_BUSY && !waiting))) {
+            dev_click("options", "r2 remove");
+            ImGui::OpenPopup("r2 remove");
+        }
+    }
+    r2_remove_popup();
+    ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - mw, y));
+    r2_account_button("options", "Sign in with Cloudflare", mw);
+    opt_row_end();
+    if (rows) {
+        opt_space_row();
+        opt_reads_row();
+        opt_pages_row();
+        // How the clip pages' Worker is updated (workerupd.cpp); it needs the service
+        static const char *const items[] = {"Automatic", "Only with app updates"};
+        static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",
+                                            "Only fixes you pick in between"};
+        ImGui::BeginDisabled(!c.art_service.s[0]);
+        if (opt_row_combo("Clip page updates", 0, "##clipupdates", items, notes, COUNT(items), &c.clip_updates, dp(360))) {
+            log_line("options: clip page updates %s", c.clip_updates ? "with app updates" : "automatic");
+            options_apply(0);
+        }
+        ImGui::EndDisabled();
+        // Last in the card, so opening it moves nothing above: the Advanced rows. The link has a slot as wide as
+        // its longer wording, so it doesn't move when clicked.
+        opt_row_begin(0, 0, 0, dp(36));
+        {
+            const char *link = advanced ? "Hide advanced" : "Advanced";
+            f32 lw = text_w(g_font_small, link);
+            ImVec2 at(g_row.x0, floorf(g_row.y + (g_row.h - g_font_small->FontSize) / 2));
+            ImGui::SetCursorScreenPos(at);
+            if (ImGui::InvisibleButton("##r2advanced", ImVec2(lw, g_font_small->FontSize))) advanced = !advanced;
+            bool hot = ImGui::IsItemHovered();
+            if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            opt_text_at(dl, g_font_small, at, hot ? COL_TEXT : COL_DIM, link, g_row.x1);
+            dl->AddLine(ImVec2(at.x, at.y + g_font_small->FontSize), ImVec2(at.x + lw, at.y + g_font_small->FontSize),
+                        col32(hot ? COL_TEXT : COL_DIM, 0.5f));
+        }
+        opt_row_end();
+        if (advanced) opt_read_cap_row();
+    }
+    opt_card_end();
+}
+
 static void options_sharing()
 {
     Config &c = g_app.config;
-    f32 fw = dp(360);
     {
         ImVec2 top = ImGui::GetCursorScreenPos();
         f32 full = ImGui::GetContentRegionAvail().x, sz = g_font_small->FontSize + dp(4);
@@ -4996,84 +5112,6 @@ static void options_sharing()
 
     opt_uploader_rows();
 
-    // Cloudflare: the player's own R2 bucket. One row for the account: who and what the setup is doing under the
-    // name, then Set up again, Remove from Cloudflare, and one button that signs in, cancels the wait, or signs
-    // out.
-    R2Status st = r2_status();
-    bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
-    {
-        f32 fh = ImGui::GetFrameHeight(), mw = text_w(g_font, "Sign in again") + dp(32), gap = dp(8), ig = dp(4);
-        f32 right = mw + gap + fh * 2 + ig;
-        opt_find("Cloudflare");
-        opt_row_begin(0, 0, right, dp(60));
-        char text[400];
-        u32 col = r2_account_line(st, text, sizeof text);
-        opt_host_name(HOST_R2, "Cloudflare", true, "https://developers.cloudflare.com/r2/pricing/", text, col, col != COL_DIM,
-                      g_row.x1 - right - dp(20));
-        f32 x = g_row.x1 - right, y = opt_row_frame_y();
-        ImGui::SetCursorScreenPos(ImVec2(x, y));
-        kit_next_tip("Set up again");
-        if (kit_icon_button(ICON_REFRESH, "##r2again", KIT_GHOST,
-                            (signed_in || has) && st.state != R2_SETUP_BUSY && st.state != R2_SETUP_NO_TOKEN_SCOPE &&
-                                !waiting)) {
-            log_line("options: R2 set up again");
-            r2_setup_again();
-        }
-        ImGui::SetCursorScreenPos(ImVec2(x + fh + ig, y));
-        R2RemoveState rs = r2_removal().state;
-        kit_next_tip(rs == R2_RM_NONE ? "Remove Rekodr from Cloudflare" : "Removing Rekodr from Cloudflare");
-        if (kit_icon_button(ICON_DELETE, "##r2remove", rs == R2_RM_STOPPED ? KIT_DANGER : KIT_GHOST,
-                            rs != R2_RM_NONE || ((signed_in || has) && st.state != R2_SETUP_BUSY && !waiting))) {
-            dev_click("options", "r2 remove");
-            ImGui::OpenPopup("r2 remove");
-        }
-        r2_remove_popup();
-        ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - mw, y));
-        r2_account_button("options", "Sign in", mw);
-        opt_row_end();
-    }
-
-    opt_space_row();
-    opt_reads_row();
-    opt_pages_row();
-
-    // Last in the card, so opening it moves nothing above: the Advanced rows. The link has a slot as wide as its
-    // longer wording, so it doesn't move when clicked.
-    static bool advanced;
-    if (g_opt_show_r2) { // "show cloudflare": scrolled to here with the Advanced rows open, once
-        advanced = true;
-        ImGui::SetScrollHereY(0);
-        g_opt_show_r2 = false;
-    }
-    opt_row_begin(0, 0, 0, dp(36));
-    {
-        const char *link = advanced ? "Hide advanced" : "Advanced";
-        f32 lw = text_w(g_font_small, link);
-        ImVec2 at(g_row.x0, floorf(g_row.y + (g_row.h - g_font_small->FontSize) / 2));
-        ImGui::SetCursorScreenPos(at);
-        if (ImGui::InvisibleButton("##r2advanced", ImVec2(lw, g_font_small->FontSize))) advanced = !advanced;
-        bool hot = ImGui::IsItemHovered();
-        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        opt_text_at(dl, g_font_small, at, hot ? COL_TEXT : COL_DIM, link, g_row.x1);
-        dl->AddLine(ImVec2(at.x, at.y + g_font_small->FontSize), ImVec2(at.x + lw, at.y + g_font_small->FontSize),
-                    col32(hot ? COL_TEXT : COL_DIM, 0.5f));
-    }
-    opt_row_end();
-    if (advanced) opt_read_cap_row();
-    // How the clip pages' Worker is updated (workerupd.cpp); it needs the service
-    {
-        static const char *const items[] = {"Automatic", "Only with app updates"};
-        static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",
-                                            "Only fixes you pick in between"};
-        ImGui::BeginDisabled(!c.art_service.s[0]);
-        if (opt_row_combo("Clip page updates", "Your clip pages' code, signed by " APP_NAME, "##clipupdates", items, notes,
-                          COUNT(items), &c.clip_updates, fw)) {
-            log_line("options: clip page updates %s", c.clip_updates ? "with app updates" : "automatic");
-            options_apply(0);
-        }
-        ImGui::EndDisabled();
-    }
     opt_card_end();
 
     // A link's card in Discord: how it looks
@@ -5119,6 +5157,9 @@ static void options_sharing()
     }
     opt_card_styles();
     opt_card_end();
+
+    opt_section("STORAGE");
+    opt_storage_cloudflare();
 }
 
 // Auto markers: a card for each game that opens and closes. Its header: a chevron, its box art, its name and a
