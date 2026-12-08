@@ -945,15 +945,15 @@ static void setup_text_centred(ImDrawList *dl, ImFont *f, f32 x0, f32 x1, f32 y,
     opt_text_at(dl, f, ImVec2(floorf((x0 + x1 - w) / 2), y), col, s, x1);
 }
 
-// show setup-sharing-hover-<1|2>: the Sharing page's left or right card looks as it does under the mouse; 0 none.
+// show setup-sharing-hover-1: the Sharing page's files card looks as it does under the mouse; 0 none.
 static i32 g_setup_share_hover_show;
 
-// A Sharing page card: an answer card's back (setup_choice_back), `chosen` for the one to take, and its bold title.
-// Returns where its picture box starts.
-static f32 setup_share_card(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *title, bool chosen, bool hot)
+// A Sharing page card: an answer card's back (setup_choice_back), `chosen` for the highlighted one, and its bold
+// title. Returns where its picture box starts.
+static f32 setup_share_card(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *title, bool chosen)
 {
     f32 pad = dp(20);
-    setup_choice_back(dl, a, b, chosen, hot);
+    setup_choice_back(dl, a, b, chosen, false);
     opt_text_at(dl, g_font_bold, ImVec2(a.x + pad, a.y + pad), COL_TEXT, title, b.x - pad);
     return a.y + pad + g_font_bold->FontSize + dp(16);
 }
@@ -1109,13 +1109,14 @@ static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Sta
     return b.y;
 }
 
-// Sharing: one choice between two answer cards (setup_choice_back) that fill the window, each with its say under
-// its title and its picture under that. Left, raw files only: what files only means and that Cloudflare can come
-// later, a chat refusing the file, and Continue without it, which finishes the setup. Right, links from the player's
-// own Cloudflare, the picked one: what the free account gives (the account's line once a sign-in starts), the link
-// playing in the chat and the sign-in button; once set up, Sign out and Continue. The card under the mouse dims the
-// other. When a sign-in finds R2 off, the R2-off page (setup_share_r2_off) takes its place until R2 is on (checked
-// in the background) and the sign-in has carried on, or Back leaves it. Returns the y under the cards.
+// Sharing: one choice between two answer cards (setup_choice_back) that fill the window, each with its say under its
+// title and its picture under that. Left, raw files only: what files only means and that Cloudflare can come later, a
+// chat refusing the file, and Continue without it, which finishes the setup. Right, links from the player's own
+// Cloudflare, the picked one: what the free account gives (the account's line once a sign-in starts), the link playing
+// in the chat and the sign-in button; once set up, Sign out and Continue. The links card has the highlight, and the
+// files card takes it while under the mouse. When a sign-in finds R2 off, the R2-off page (setup_share_r2_off) takes
+// its place until R2 is on (checked in the background) and the sign-in has carried on, or Back leaves it. Returns the y
+// under the cards.
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
@@ -1164,8 +1165,8 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     };
     f32 foot_y = y + head_h + box_h + dp(14);
     // Left: files only
-    bool hot_l = hot(la, lb, 1), hot_r = !hot_l && hot(ra, rb, 2);
-    setup_share_card(dl, la, lb, "Share raw files only", false, hot_l);
+    bool hot_l = hot(la, lb, 1);
+    setup_share_card(dl, la, lb, "Share raw files only", hot_l);
     dl->AddText(g_font_small, sh, ImVec2(la.x + pad, y + say_y), col32(COL_DIM), raw, 0, rw);
     ImVec2 b0(la.x + pad, y + head_h), b1(lb.x - pad, y + head_h + box_h);
     if (pictures) {
@@ -1181,7 +1182,7 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     }
 
     // Right: links
-    setup_share_card(dl, ra, rb, "Share your clips with links", true, hot_r);
+    setup_share_card(dl, ra, rb, "Share your clips with links", !hot_l);
     char pill[40];
     snprintf(pill, sizeof pill, "UP TO %.0f GB FREE", R2_FREE_GB);
     f32 pl = ra.x + pad + text_w(g_font_bold, "Share your clips with links") + dp(8);
@@ -1205,11 +1206,6 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         ImGui::SetCursorScreenPos(ImVec2(rb.x - pad - half, foot_y));
         if (kit_button("Continue##setupwithlinks", KIT_PRIMARY, ImVec2(half, 0))) setup_finish("finished");
     } else r2_account_button("setup", "Sign in with Cloudflare", bw, true);
-    // The card under the mouse leaves the other one dimmed, at once, so it reads as picking one
-    if (hot_l || hot_r) {
-        ImVec2 d0 = hot_l ? ra : la, d1 = hot_l ? rb : lb;
-        dl->AddRectFilled(d0, d1, col32(COL_BG, 0.55f), dp(12));
-    }
     return y + card_h;
 }
 
