@@ -277,8 +277,8 @@ static void run_command(const char *text)
         else if (!strcmp(arg, "setup") || !strcmp(arg, "setup-key") || !strcmp(arg, "setup-folder") ||
                  !strcmp(arg, "setup-detection") || !strcmp(arg, "setup-development") ||
                  starts_with(arg, "setup-sharing")) {
-            // the first-run setup, at its first page (with the clip key's controls out), its folder, game detection,
-            // development or sharing page; setup-sharing-why with Cloudflare's sign-in window open,
+            // the first-run setup, at its first page (setup-key: with the clip key waiting for keys), its folder, game
+            // detection, development or sharing page; setup-sharing-why with Cloudflare's sign-in window open,
             // setup-sharing-address(-edit) with the links' address window (at its name box), setup-sharing-r2-off(-<n>)
             // as for an account without R2, at the guide's step n
             ui_show(SCREEN_LIBRARY);
@@ -287,7 +287,7 @@ static void run_command(const char *text)
                          : arg[6] == 's'            ? SETUP_SHARING
                          : arg[8] == 'v'            ? SETUP_DEVELOPMENT
                                                     : SETUP_DETECTION;
-            g_setup_key_edit = arg[5] && arg[6] == 'k';
+            g_setup_key_ask = arg[5] && arg[6] == 'k';
             g_r2_why_show = !strcmp(arg, "setup-sharing-why");
             if (starts_with(arg, "setup-sharing-address")) r2_address_ask(true, "my-clips");
             g_r2_address_edit = !strcmp(arg, "setup-sharing-address-edit");
