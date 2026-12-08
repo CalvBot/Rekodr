@@ -875,10 +875,25 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
     return 0;
 }
 
+// Why `dir` is never deleted by an uninstall, or 0: a test copy deletes only its own folders, and a buffer some
+// Rekodr is recording into (the folder itself, or a buffer folder in it) stays.
+static const char *install_never_delete(const wchar_t *dir)
+{
+    if (!test_copy_owns(dir)) return "a test copy deletes only its own folders";
+    Path p = {};
+    wcscpy_s(p.s, dir);
+    if (bm_in_use(p) || bm_in_use(path_join(p, L"buffer"))) return "a Rekodr is recording into it";
+    return 0;
+}
+
 // Deletes a folder and everything in it outright.
 static void install_delete_now(const wchar_t *dir)
 {
     if (!dir[0] || GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return;
+    if (const char *why = install_never_delete(dir)) {
+        log_line("install: %ls not deleted: %s", dir, why);
+        return;
+    }
     wchar_t from[MAX_PATH + 2] = {};
     wcscpy_s(from, MAX_PATH, dir); // double 0 at the end
     SHFILEOPSTRUCTW op = {};

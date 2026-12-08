@@ -3,7 +3,8 @@
 // the folders the buffer has been in (buffers.txt, bufmove.cpp) and <drive>:\Rekodr\buffer on every drive that's
 // there (not in a test copy). A thread checks which of them hold footage, then adds up each one's size.
 //
-// A folder some Rekodr is recording into (bm_in_use) is never listed or deleted. Deleting one removes only the
+// A folder some Rekodr is recording into (bm_in_use), or one a test copy doesn't own (test_copy_owns), is never
+// listed or deleted, and the delete checks both again just before it starts. Deleting one removes only the
 // buffer's own files (BM_ITEMS), then the folder if nothing else is left in it, and drops the sessions whose footage
 // was there. Making one the buffer again records into it as it is (bm_pick).
 
@@ -29,7 +30,8 @@ static struct {
     i32           del_item;    // its row, -1 = none
     volatile i64  del_done;    // bytes deleted so far
     volatile LONG del_failed;  // files that couldn't be deleted
-} g_ob = {0, 0, {}, {}, 0, {}, 0, 0, -1, 0, 0};
+    const char   *del_refused; // why the delete didn't start, set by its thread
+} g_ob = {0, 0, {}, {}, 0, {}, 0, 0, -1, 0, 0, 0};
 
 static i32 sessions_unsaved_in(const Path &dir); // sessions.cpp
 static bool sessions_saving_in(const Path &dir);
@@ -49,7 +51,7 @@ static DWORD WINAPI ob_scan_main(void *)
         if (!d.s[0] || !_wcsicmp(d.s, g_ob.current.s)) continue;
         bool seen = false;
         for (i32 j = 0; j < i && !seen; j++) seen = !_wcsicmp(g_ob.cand[j].s, d.s);
-        if (seen || !buffer_drive_present(d) || !bm_has_buffer(d) || bm_in_use(d)) continue;
+        if (seen || !test_copy_owns(d.s) || !buffer_drive_present(d) || !bm_has_buffer(d) || bm_in_use(d)) continue;
         OldBuffer &o = g_ob.items[n++];
         o = {};
         o.dir = d;
@@ -161,9 +163,19 @@ static bool ob_delete_one(const wchar_t *rel, i64 size, void *)
     return true;
 }
 
+// Why `dir` is never deleted as an old buffer, or 0
+static const char *ob_never_delete(const Path &dir)
+{
+    if (!test_copy_owns(dir.s)) return "a test copy deletes only its own folders";
+    if (bm_in_use(dir)) return "a Rekodr is recording into it";
+    return 0;
+}
+
 static DWORD WINAPI ob_delete_main(void *)
 {
     const Path dir = g_ob.items[g_ob.del_item].dir;
+    g_ob.del_refused = ob_never_delete(dir);
+    if (g_ob.del_refused) return 0;
     bm_walk(dir, ob_delete_one, 0);
     bm_prune_root(dir);
     return 0;
@@ -189,7 +201,7 @@ static bool ob_delete(i32 i)
     char a[MAX_PATH * 3];
     wide_to_utf8(i >= 0 && i < g_ob.count ? g_ob.items[i].dir.s : L"", a, sizeof a);
     const char *why = ob_blocked(i);
-    if (!why && bm_in_use(g_ob.items[i].dir)) why = "a Rekodr is recording into it";
+    if (!why) why = ob_never_delete(g_ob.items[i].dir);
     if (why) {
         log_line("buffer: old buffer %s not deleted: %s", a, why);
         return false;
@@ -200,6 +212,7 @@ static bool ob_delete(i32 i)
     g_ob.del_item = i;
     g_ob.del_done = 0;
     g_ob.del_failed = 0;
+    g_ob.del_refused = 0;
     g_ob.del_thread = thread_start(ob_delete_main, 0);
     return true;
 }
@@ -225,11 +238,15 @@ static void ob_tick()
     g_ob.del_thread = 0;
     OldBuffer &o = g_ob.items[g_ob.del_item];
     g_ob.del_item = -1;
+    char a[MAX_PATH * 3], size[32];
+    wide_to_utf8(o.dir.s, a, sizeof a);
+    if (g_ob.del_refused) {
+        log_line("buffer: old buffer %s not deleted: %s", a, g_ob.del_refused);
+        return;
+    }
     o.deleted = true;
     i32 lost = sessions_drop_in(o.dir);
     bm_known_remove(o.dir);
-    char a[MAX_PATH * 3], size[32];
-    wide_to_utf8(o.dir.s, a, sizeof a);
     bytes_text(g_ob.del_done, size, sizeof size);
     log_line("buffer: old buffer %s deleted, %s freed, %d unsaved sessions gone%s", a, size, lost,
              g_ob.del_failed ? "; some files couldn't be deleted" : "");
