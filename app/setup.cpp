@@ -480,15 +480,36 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     f32 fh = ImGui::GetFrameHeight();
     char path[MAX_PATH * 3], text[MAX_PATH * 3];
     wide_to_utf8(c.save_dir.s, path, sizeof path);
+    // Not being typed in, a long path is cut in the middle so the folder's own name shows; a click puts the whole
+    // path in the box to type in
+    static bool typing;
+    static i32 typing_frames;
+    f32 bw = x1 - x0 - fh - dp(8);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
-    if (opt_text("##setupsave", path, x1 - x0 - fh - dp(8), 0, 0, text, sizeof text) && trim(text)[0]) {
-        Path typed = {};
-        utf8_to_wide(trim(text), typed.s, MAX_PATH);
-        typed = app_folder_in(typed);
-        if (wcscmp(typed.s, c.save_dir.s)) {
-            c.save_dir = typed;
-            changed = true;
+    if (!typing) {
+        if (ImGui::InvisibleButton("##setupsaveshow", ImVec2(bw, fh))) {
+            typing = true;
+            typing_frames = 0;
         }
+        bool hot = ImGui::IsItemHovered();
+        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+        ImGuiStyle &st = ImGui::GetStyle();
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + bw, y + fh),
+                          ImGui::GetColorU32(hot ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), st.FrameRounding);
+        opt_text_mid(dl, g_font, ImVec2(x0 + st.FramePadding.x, floorf(y + (fh - g_font->FontSize) / 2)), COL_TEXT, path,
+                     x0 + bw - st.FramePadding.x);
+    } else {
+        if (typing_frames++ == 0) ImGui::SetKeyboardFocusHere();
+        if (opt_text("##setupsave", path, bw, 0, 0, text, sizeof text) && trim(text)[0]) {
+            Path typed = {};
+            utf8_to_wide(trim(text), typed.s, MAX_PATH);
+            typed = app_folder_in(typed);
+            if (wcscmp(typed.s, c.save_dir.s)) {
+                c.save_dir = typed;
+                changed = true;
+            }
+        }
+        if (typing_frames > 2 && !ImGui::IsItemActive()) typing = false;
     }
     ImGui::SetCursorScreenPos(ImVec2(x1 - fh, y));
     Path picked = {};
