@@ -118,6 +118,7 @@ static i32 g_setup_page;
 static bool g_setup_key_listen; // Welcome's clip key is waiting for new keys
 static bool g_setup_key_ask;        // show setup-key: Welcome starts waiting for keys when it is drawn
 static bool g_setup_key_hover_show; // show setup-key-hover: Welcome's keys look as they do under the mouse
+static bool g_setup_tip_show;       // show setup-key-tip: the example tooltip shows under its card
 
 // Welcome's clip key stops waiting for keys; keys still being pressed are let go.
 static void setup_key_listen_end()
@@ -350,7 +351,14 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         options_apply(0);
     }
     // Resting on the card shows what a tooltip is, switched on or not
-    kit_tip_rect(ImVec2(x0, y), ImVec2(x0 + half, y + dp(64)), "This is a tooltip. They explain things when you hover.", true);
+    static const char tip[] = "This is a tooltip. They explain things when you hover.";
+    if (ImGui::IsMouseClicked(0)) g_setup_tip_show = false;
+    if (g_setup_tip_show) {
+        ImGui::SetNextWindowPos(ImVec2(x0 + dp(20), y + dp(64) + dp(8)));
+        kit_tip_show(tip, 0);
+    } else {
+        kit_tip_rect(ImVec2(x0, y), ImVec2(x0 + half, y + dp(64)), tip, true);
+    }
 
     // Start with Windows: the Run value, read when the page comes into view and after the switch is turned
     static bool on;
