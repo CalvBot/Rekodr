@@ -4458,16 +4458,16 @@ static void r2_why_popup(const char *where)
     ImGui::EndPopup();
 }
 
-// The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, after r2_why_popup), waits while
-// the browser is out (a click gives up), or signs out. `where` names the screen in the log.
+// The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, after r2_why_popup), Cancel while
+// the browser is out (a tab closed before the sign-in ends never comes back), or signs out. `where` names the screen
+// in the log.
 static void r2_account_button(const char *where, const char *sign_in, f32 w)
 {
     R2Status st = r2_status();
     bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
     char label[64];
     if (waiting) {
-        kit_next_tip("Stop waiting");
-        if (kit_button("Waiting...##r2main", KIT_SECONDARY, ImVec2(w, 0))) {
+        if (kit_button("Cancel##r2main", KIT_SECONDARY, ImVec2(w, 0))) {
             dev_click(where, "r2 sign-in cancel");
             r2_sign_in_cancel();
         }
