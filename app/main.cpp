@@ -205,7 +205,7 @@ static void run_command(const char *text)
         else if (!strcmp(arg, "privacy")) g_app.ui.privacy_open = true; // the privacy policy
         else if (!strcmp(arg, "cloudflare") || starts_with(arg, "cloudflare-r2-")) {
             // Integrations, scrolled to Cloudflare's Advanced rows, open; cloudflare-r2-off with the window for an
-            // account without R2, -off-hover with the mouse on its picture, -on (a test copy) as R2 turns on
+            // account without R2, -on (a test copy) as R2 turns on
             ui_show(SCREEN_OPTIONS);
             g_app.options.tab = OPT_INTEGRATIONS;
             g_opt_show_r2 = true;

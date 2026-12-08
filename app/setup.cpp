@@ -15,37 +15,8 @@ static void open_url(const char *url)
     log_line("opened %s", url);
 }
 
-// Blurs w x h BGRA pixels in place: a box `r` pixels each way, three times across and three times down, which comes
-// close to a Gaussian blur.
-static void pixels_blur(u32 *px, i32 w, i32 h, i32 r)
-{
-    u32 *line = (u32 *)HeapAlloc(GetProcessHeap(), 0, (size_t)(w > h ? w : h) * 4);
-    if (!line) return;
-    for (i32 pass = 0; pass < 6; pass++) {
-        bool across = pass < 3;
-        i32 n = across ? w : h, lines = across ? h : w, step = across ? 1 : w;
-        for (i32 l = 0; l < lines; l++) {
-            u32 *p = px + (across ? (size_t)l * w : (size_t)l);
-            for (i32 i = 0; i < n; i++) line[i] = p[(size_t)i * step];
-            u32 sum[4] = {};
-            for (i32 i = -r; i <= r; i++) {
-                u32 c = line[i < 0 ? 0 : i >= n ? n - 1 : i];
-                for (i32 k = 0; k < 4; k++) sum[k] += c >> (8 * k) & 0xff;
-            }
-            for (i32 i = 0; i < n; i++) {
-                u32 c = 0, d = 2 * r + 1;
-                for (i32 k = 0; k < 4; k++) c |= (sum[k] / d) << (8 * k);
-                p[(size_t)i * step] = c;
-                u32 in = line[i + r + 1 >= n ? n - 1 : i + r + 1], out = line[i - r < 0 ? 0 : i - r];
-                for (i32 k = 0; k < 4; k++) sum[k] += (in >> (8 * k) & 0xff) - (out >> (8 * k) & 0xff);
-            }
-        }
-    }
-    HeapFree(GetProcessHeap(), 0, line);
-}
-
-// A picture built into the exe (an RCDATA resource) as a texture, and with `blurred` a blurred copy of it too.
-static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h, ID3D11ShaderResourceView **blurred)
+// A picture built into the exe (an RCDATA resource) as a texture.
+static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h)
 {
     HRSRC res = FindResourceW(0, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)); // RT_RCDATA
     HGLOBAL mem = res ? LoadResource(0, res) : 0;
@@ -73,10 +44,6 @@ static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h, ID3D11
         srv = gpu_texture(pixels, (i32)fw, (i32)fh);
         *w = (i32)fw;
         *h = (i32)fh;
-        if (blurred) {
-            pixels_blur(pixels, (i32)fw, (i32)fh, (i32)fw / 500 + 1); // light: the page still shows through
-            *blurred = gpu_texture(pixels, (i32)fw, (i32)fh);
-        }
     }
 done:
     if (pixels) HeapFree(GetProcessHeap(), 0, pixels);
@@ -793,7 +760,7 @@ static f32 setup_example_card(ImDrawList *dl, ImVec2 a, f32 w, bool known)
     if (!pic_tried) {
         pic_tried = true;
         i32 pw, ph;
-        pic = resource_texture(SETUP_EXAMPLE_RESOURCE, &pw, &ph, 0);
+        pic = resource_texture(SETUP_EXAMPLE_RESOURCE, &pw, &ph);
     }
     f32 r = kit_px(4), th = floorf(w * 9 / 16), isz = dp(24);
     ImVec2 t0 = a, t1(a.x + w, a.y + th);
@@ -922,7 +889,7 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     static i32 beg_w, beg_h;
     static bool tried;
     if (!tried) {
-        beg = resource_texture(SETUP_BEG_RESOURCE, &beg_w, &beg_h, 0);
+        beg = resource_texture(SETUP_BEG_RESOURCE, &beg_w, &beg_h);
         tried = true;
     }
     if (!beg) return;
@@ -1011,7 +978,7 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
     if (!pic_tried) {
         pic_tried = true;
         i32 pw, ph;
-        pic = resource_texture(SETUP_EXAMPLE_RESOURCE, &pw, &ph, 0);
+        pic = resource_texture(SETUP_EXAMPLE_RESOURCE, &pw, &ph);
     }
     ShareEmbed e = setup_share_embed();
     f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, in = e.in, av = e.av;
@@ -1064,11 +1031,10 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
 static bool g_setup_r2_off; // Sharing shows the R2-off page (setup_share_r2_off); the bar's Back leaves it
 
 // When a sign-in finds R2 off: the page says so over one plain card, as wide as Sharing's two and lined up with the
-// heading, holding what R2 costs, Cloudflare's checkout page, "R2 is on" once it is (r2_off_state), and at its foot
-// Continue without R2 and Activate R2. Continue without R2 finishes the setup with the sign-in kept for R2 later
-// (r2_quiet_check); the bar's Back goes to the sharing choice. The page
-// takes the height the window leaves, up to R2_OFF_PICTURE_MAX, so the card stays one group and its buttons show
-// without scrolling; the title and card sit in the middle of the room left over. Returns the y under the card.
+// heading, holding what R2 costs, "R2 is on" once it is (r2_off_state), and at its foot Continue without R2 and
+// Activate R2. Continue without R2 finishes the setup with the sign-in kept for R2 later (r2_quiet_check); the bar's
+// Back goes to the sharing choice. The title and card sit in the middle of the room the window leaves. Returns the y
+// under the card.
 static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Status &st)
 {
     f32 room = ImGui::GetWindowWidth() - dp(56), w = fmaxf(x1 - x0, fminf(dp(900), room));
@@ -1076,16 +1042,13 @@ static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Sta
     f32 lh = g_font_bold->FontSize + dp(14); // r2_off_state's line
     f32 floor_y = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - dp(28);
     f32 title_h = g_font_title->FontSize + dp(20);
-    f32 fixed = pad + r2_off_cost_h(w - 2 * pad) + dp(16) + dp(R2_OFF_BAR) + dp(10) + lh + dp(6) + ah + pad;
-    f32 pic_h = fminf(fmaxf(floor_y - y - title_h - fixed, dp(80)), dp(R2_OFF_PICTURE_MAX));
-    y += fmaxf(0, floorf((floor_y - y - title_h - fixed - pic_h) / 2)); // the title and card in the middle of the room
+    f32 fixed = pad + r2_off_cost_h(w - 2 * pad) + lh + dp(6) + ah + pad;
+    y += fmaxf(0, floorf((floor_y - y - title_h - fixed) / 2)); // the title and card in the middle of the room
     y = setup_page_head(dl, cx0, cx1, y, "R2 isn't activated on your account yet", 0);
-    ImVec2 a(cx0, y), b(cx1, y + fixed + pic_h);
+    ImVec2 a(cx0, y), b(cx1, y + fixed);
     setup_choice_back(dl, a, b, false, false);
-    f32 gy = r2_off_cost(dl, cx0 + pad, cx1 - pad, y + pad) + dp(16);
-    f32 py = gy + dp(R2_OFF_BAR) + pic_h;
-    r2_off_picture(dl, ImVec2(cx0 + pad, gy), ImVec2(cx1 - pad, py), "setup", st);
-    r2_off_state(dl, cx0 + pad, cx1 - pad, py + dp(10), lh, st);
+    f32 py = r2_off_cost(dl, cx0 + pad, cx1 - pad, y + pad);
+    r2_off_state(dl, cx0 + pad, cx1 - pad, py, lh, st);
     f32 aw = dp(240), cw = dp(220), ay = b.y - pad - ah;
     ImGui::SetCursorScreenPos(ImVec2(cx0 + pad, ay));
     bool without = kit_button("Continue without R2##setupr2off", KIT_SECONDARY, ImVec2(cw, 0),
