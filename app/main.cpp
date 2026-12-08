@@ -297,9 +297,7 @@ static void run_command(const char *text)
             g_setup_share_hover_show = starts_with(arg, "setup-sharing-hover-") ? atoi(arg + 20) : 0;
             if (starts_with(arg, "setup-sharing-address")) r2_address_ask(true, "my-clips");
             g_r2_address_edit = !strcmp(arg, "setup-sharing-address-edit");
-            g_setup_r2_off_confirm = !strcmp(arg, "setup-sharing-r2-off-confirm");
-            if (g_setup_r2_off_confirm) r2_off_show("off");
-            else if (starts_with(arg, "setup-sharing-r2-")) r2_off_show(arg + 17); // as cloudflare-r2-...
+            if (starts_with(arg, "setup-sharing-r2-")) r2_off_show(arg + 17); // as cloudflare-r2-...
         }
         else if (!strcmp(arg, "art-games") || !strcmp(arg, "hotkey-games")) { // General's Game art report, or Hotkeys,
             ui_show(SCREEN_OPTIONS);                                          // with its list of games open
