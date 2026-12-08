@@ -4764,32 +4764,33 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     ImGui::SetNextItemWidth(bw);
     if (focus) ImGui::SetKeyboardFocusHere();
     focus = false;
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, rgb(COL_HOVER));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, dp(6));
     bool enter = ImGui::InputTextWithHint("##r2addrname", "your-name", name, sizeof name,
                                           ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_EnterReturnsTrue,
                                           r2_address_filter);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
     ImGui::SameLine(0, gap);
     ImGui::TextUnformatted(tail);
-    // One line under it, kept either way: whether the name is free, or why it can't be used
+    // One row under it, kept either way: whether the name is free, or why it can't be used; for a taken name, free
+    // names like it as chips after that, a click putting one in the box
     {
-        const char *say = "";
+        const char *say = "Lower-case letters, digits and dashes";
         u32 col = COL_DIM;
         if (ad.state == R2_ADDR_FAILED && ad.why[0]) say = ad.why, col = COL_WARN;
         else if (name[0] && !valid)
             say = "Letters, digits and dashes, not starting or ending with a dash", col = COL_WARN;
         else if (name[0] && mine) say = "Your links' name now";
-        else if (!name[0]) say = "";
+        else if (!name[0]) {}
         else if (!settled || nc.state == R2_NAME_CHECKING) say = "Checking...";
         else if (nc.state == R2_NAME_FREE) say = "Free", col = COL_OK;
         else if (nc.state == R2_NAME_TAKEN)
-            say = nc.idea_count ? "Taken. These are free:" : "Taken: try another", col = COL_WARN;
+            say = nc.idea_count ? "Taken. Free:" : "Taken: try another", col = COL_WARN;
         else if (nc.state == R2_NAME_UNKNOWN) say = "Couldn't check it: Cloudflare says when you use it";
-        ImVec2 a = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddText(g_font_small, sh, a, col32(col), say);
-        ImGui::Dummy(ImVec2(w, sh));
-    }
-    // Free names like a taken one, in a row kept either way; a click puts one in the box
-    {
-        f32 fh = ImGui::GetFrameHeight(), y = ImGui::GetCursorScreenPos().y, x = x0;
+        f32 fh = ImGui::GetFrameHeight(), y = ImGui::GetCursorScreenPos().y;
+        ImGui::GetWindowDrawList()->AddText(g_font_small, sh, ImVec2(x0, floorf(y + (fh - sh) / 2)), col32(col), say);
+        f32 x = x0 + text_w(g_font_small, say) + dp(10);
         if (nc.state == R2_NAME_TAKEN && settled)
             for (i32 i = 0; i < nc.idea_count; i++) {
                 char label[80];
