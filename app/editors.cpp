@@ -316,7 +316,8 @@ static bool open_with_button(i32 i, f32 size, u64 key)
         dl->AddImage((ImTextureID)(intptr_t)icon, ImVec2(a.x + pad, a.y + pad), ImVec2(z.x - pad, z.y - pad),
                      ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, (int)(255 * ink)));
     else {
-        char letter[2] = {o.name[0], 0};
+        char letter[8];
+        ui_first_letter(o.name, letter);
         ImVec2 ls = ImGui::CalcTextSize(letter);
         dl->AddText(ImVec2(floorf(a.x + (size - ls.x) / 2), floorf(a.y + (size - ls.y) / 2)), col32(COL_TEXT, ink),
                     letter);

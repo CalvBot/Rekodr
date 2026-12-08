@@ -51,6 +51,10 @@ static void imgui_assert_failed(const char *expr, const char *file, int line);
 // ImGui's own debug log (errors always; popups and focus in dev mode, see ui_frame) goes to Rekodr's log.
 static void imgui_debug_print(const char *fmt, ...);
 #define IMGUI_DEBUG_PRINTF(_FMT, ...) imgui_debug_print(_FMT, __VA_ARGS__)
+// Code points past 0xFFFF (emoji) reach the fonts whole.
+#define IMGUI_USE_WCHAR32
+// ImFont::FindGlyph reports each character the font atlas lacks (imgui_draw.cpp); ui.cpp adds it before the next frame.
+static void ui_glyph_missing(unsigned int c);
 
 #include "vendor/imgui/imgui.cpp"
 #include "vendor/imgui/imgui_draw.cpp"

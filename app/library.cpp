@@ -2273,7 +2273,8 @@ static bool lib_game_item(const char *game, const char *label, i32 count, bool a
         dl->AddImageRounded((ImTextureID)icon, i0, i1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, kit_px(5));
     } else if (game) {
         dl->AddRectFilled(i0, i1, col32(COL_HOVER), kit_px(5));
-        char letter[2] = {(char)toupper((u8)game[0]), 0};
+        char letter[8];
+        ui_first_letter(game, letter);
         ImVec2 ls = g_font_bold->CalcTextSizeA(g_font_bold->FontSize, FLT_MAX, 0, letter);
         dl->AddText(g_font_bold, g_font_bold->FontSize, ImVec2(floorf(i0.x + (is - ls.x) / 2), floorf(i0.y + (is - ls.y) / 2)),
                     col32(COL_DIM), letter);

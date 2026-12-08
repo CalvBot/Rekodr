@@ -3895,13 +3895,15 @@ void ImFont::AddRemapChar(ImWchar dst, ImWchar src, bool overwrite_dst)
 }
 
 // Find glyph, return fallback if missing
+// Rekodr: a character the atlas lacks is reported to ui_glyph_missing (rekodr.cpp), which adds it for the next frame.
 ImFontGlyph* ImFont::FindGlyph(ImWchar c)
 {
-    if (c >= (size_t)IndexLookup.Size)
-        return FallbackGlyph;
-    const ImU16 i = IndexLookup.Data[c];
+    const ImU16 i = c < (size_t)IndexLookup.Size ? IndexLookup.Data[c] : (ImU16)-1;
     if (i == (ImU16)-1)
+    {
+        ui_glyph_missing(c);
         return FallbackGlyph;
+    }
     return &Glyphs.Data[i];
 }
 

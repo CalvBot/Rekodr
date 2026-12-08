@@ -1057,7 +1057,8 @@ static void app_icon_draw(ImDrawList *dl, ImVec2 a, f32 size, const AppInfo &inf
     }
     u32 col = CATEGORY_COLOURS[info.category];
     dl->AddRectFilled(a, ImVec2(a.x + size, a.y + size), col32(col, 0.18f), dp(8));
-    char letter[2] = {(char)toupper((u8)name[0]), 0};
+    char letter[8];
+    ui_first_letter(name, letter);
     ImGui::PushFont(g_font_big);
     ImVec2 ls = ImGui::CalcTextSize(letter);
     dl->AddText(ImVec2(floorf(a.x + (size - ls.x) / 2), floorf(a.y + (size - ls.y) / 2)), col32(col), letter);
@@ -4207,7 +4208,8 @@ static void opt_uploader_rows()
         // The icon: the name's first letter on a disc
         ImVec2 ic(g_row.x0 + is / 2, g_row.y + g_row.h / 2);
         dl->AddCircleFilled(ic, is / 2, col32(COL_PANEL2));
-        char letter[2] = {(char)toupper((u8)u.name[0]), 0};
+        char letter[8];
+        ui_first_letter(u.name, letter);
         f32 lw = text_w(g_font_bold, letter);
         opt_text_at(dl, g_font_bold, ImVec2(floorf(ic.x - lw / 2), floorf(ic.y - g_font_bold->FontSize / 2)), COL_TEXT,
                     letter, ic.x + is);
