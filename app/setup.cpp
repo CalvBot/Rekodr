@@ -827,8 +827,8 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
     setup_rekodr_line(dl, ImVec2(ix, t1.y + dp(8)), COL_BLUE, ir);
 }
 
-// Where R2 is off on the account: a warning box with the account's R2 page in Cloudflare's dashboard and Try again,
-// which carries on with the same sign-in.
+// Where R2 is off on the account: a warning box with the page in Cloudflare's dashboard that turns it on and Try
+// again, which carries on with the same sign-in.
 static void setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h, const R2Status &st)
 {
     f32 sh = g_font_small->FontSize, fh = ImGui::GetFrameHeight(), pad = dp(14);
@@ -843,7 +843,7 @@ static void setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h, con
     opt_text_at(dl, g_font_small, ImVec2(tx, ty), COL_TEXT, head, tr);
     opt_text_at(dl, g_font_small, ImVec2(tx + text_w(g_font_small, head), ty), COL_DIM,
                 " - Turn on R2 in your Cloudflare dashboard first.", tr);
-    static const char link[] = "Open Cloudflare R2 Dashboard";
+    static const char link[] = "Open Cloudflare dashboard";
     ImVec2 la(tx, ty + sh + dp(6));
     f32 lw = text_w(g_font_small, link);
     ImVec2 os = g_font_icon->CalcTextSizeA(sh, FLT_MAX, 0, ICON_OPEN);
@@ -869,9 +869,10 @@ static void setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h, con
 }
 
 // Sharing: links from the player's own Cloudflare. The step it is, then the same clip both ways side by side: a chat
-// refusing the file, and the link playing in the chat. Under them the sign-in button, the same as in Options, centred
-// and as wide as its words; under that, in a slot that keeps its height, the account's line or what to do when R2 is
-// off. Done moves on without an account. Returns the y under it.
+// refusing the file, and the link playing in the chat; when a sign-in finds R2 off, one card in their place with the
+// steps that turn it on, until it's on or the sign-in ends. Under them the sign-in button, the same as in Options,
+// centred and as wide as its words; under that, in a slot that keeps its height, the account's line or what to do
+// when R2 is off. Done moves on without an account. Returns the y under it.
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, fh = ImGui::GetFrameHeight();
@@ -887,6 +888,10 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     snprintf(lead, sizeof lead, "Instead of fighting the usual %d MB file limit, upload clips to your free Cloudflare "
              "R2 storage and share links that embed and play right in chat.", USUAL_SHARE_MB);
     y = setup_page_head(dl, x0, x1, y, "Share with your own links", lead);
+    R2Status st = r2_status();
+    static bool guide;
+    if (st.state == R2_SETUP_R2_OFF) guide = true;
+    else if (st.state != R2_SETUP_BUSY) guide = false, g_r2_guide_step = 0;
 
     // The two cards, wider than the page's text where the window has room
     {
@@ -894,26 +899,31 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         f32 cx0 = floorf((x0 + x1 - w) / 2), cw = floorf((w - gap) / 2), pad = dp(20), box_h = dp(250);
         f32 card_h = pad + g_font_bold->FontSize + dp(6) + sh + dp(16) + box_h + dp(10) + sh + pad;
         ImVec2 la(cx0, y), lb(cx0 + cw, y + card_h), ra(cx0 + w - cw, y), rb(cx0 + w, y + card_h);
-        f32 by = setup_share_card(dl, la, lb, "Uploading files", "Sending the file");
-        ImVec2 b0(la.x + pad, by), b1(lb.x - pad, by + box_h);
-        dl->AddRectFilled(b0, b1, col32(COL_BG), dp(8));
-        dl->AddRect(b0, b1, col32(COL_LINE), dp(8), 0, dp(1));
-        setup_share_refused(dl, b0, b1);
-        char cap[48];
-        snprintf(cap, sizeof cap, "Blocked by the %d MB limit", USUAL_SHARE_MB);
-        setup_text_centred(dl, g_font_small, b0.x, b1.x, b1.y + dp(10), COL_FAINT, cap);
+        if (guide) {
+            f32 gy = setup_share_card(dl, la, rb, "Turn on R2", "Cloudflare's storage is off on this account");
+            r2_off_guide(dl, ImVec2(la.x + pad, gy), ImVec2(rb.x - pad, rb.y - pad));
+        } else {
+            f32 by = setup_share_card(dl, la, lb, "Uploading files", "Sending the file");
+            ImVec2 b0(la.x + pad, by), b1(lb.x - pad, by + box_h);
+            dl->AddRectFilled(b0, b1, col32(COL_BG), dp(8));
+            dl->AddRect(b0, b1, col32(COL_LINE), dp(8), 0, dp(1));
+            setup_share_refused(dl, b0, b1);
+            char cap[48];
+            snprintf(cap, sizeof cap, "Blocked by the %d MB limit", USUAL_SHARE_MB);
+            setup_text_centred(dl, g_font_small, b0.x, b1.x, b1.y + dp(10), COL_FAINT, cap);
 
-        by = setup_share_card(dl, ra, rb, "Sharing links", "Cloudflare R2 storage");
-        char pill[40];
-        snprintf(pill, sizeof pill, "UP TO %.0f GB FREE", R2_FREE_GB);
-        f32 ph = sh + dp(8), pw = text_w(g_font_small, pill) + dp(20), px = rb.x - pad - pw, py = ra.y + pad;
-        dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), col32(COL_ACCENT), ph / 2);
-        opt_text_at(dl, g_font_small, ImVec2(px + dp(10), py + dp(4)), COL_ACCENT_INK, pill, px + pw);
-        b0 = ImVec2(ra.x + pad, by);
-        b1 = ImVec2(rb.x - pad, by + box_h);
-        dl->AddRectFilled(b0, b1, col32(COL_BG), dp(8));
-        dl->AddRect(b0, b1, col32(COL_LINE), dp(8), 0, dp(1));
-        setup_share_link(dl, b0, b1);
+            by = setup_share_card(dl, ra, rb, "Sharing links", "Cloudflare R2 storage");
+            char pill[40];
+            snprintf(pill, sizeof pill, "UP TO %.0f GB FREE", R2_FREE_GB);
+            f32 ph = sh + dp(8), pw = text_w(g_font_small, pill) + dp(20), px = rb.x - pad - pw, py = ra.y + pad;
+            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), col32(COL_ACCENT), ph / 2);
+            opt_text_at(dl, g_font_small, ImVec2(px + dp(10), py + dp(4)), COL_ACCENT_INK, pill, px + pw);
+            b0 = ImVec2(ra.x + pad, by);
+            b1 = ImVec2(rb.x - pad, by + box_h);
+            dl->AddRectFilled(b0, b1, col32(COL_BG), dp(8));
+            dl->AddRect(b0, b1, col32(COL_LINE), dp(8), 0, dp(1));
+            setup_share_link(dl, b0, b1);
+        }
         y += card_h + dp(20);
     }
 
@@ -924,7 +934,6 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     r2_account_button("setup", sign_in, bw, true);
     y += fh + dp(10);
     f32 slot_h = dp(50);
-    R2Status st = r2_status();
     if (st.state == R2_SETUP_R2_OFF) setup_share_r2_off(dl, x0, x1, y, slot_h, st);
     else if (st.state != R2_SETUP_IDLE || r2_ready()) {
         char status[400];
