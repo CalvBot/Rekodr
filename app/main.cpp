@@ -202,10 +202,16 @@ static void run_command(const char *text)
         else if (!strcmp(arg, "help")) { g_app.ui.help_open = true; g_app.ui.help_close = false; }
         else if (!strcmp(arg, "news")) g_app.ui.news_open = g_app.ui.news_since = true; // What's new since seen_version
         else if (!strcmp(arg, "privacy")) g_app.ui.privacy_open = true; // the privacy policy
-        else if (!strcmp(arg, "cloudflare")) { // Integrations, scrolled to Cloudflare's Advanced rows, open
+        else if (!strcmp(arg, "cloudflare") || starts_with(arg, "cloudflare-r2-off")) {
+            // Integrations, scrolled to Cloudflare's Advanced rows, open; cloudflare-r2-off(-<n>) with the window for
+            // an account without R2, at its guide's step n
             ui_show(SCREEN_OPTIONS);
             g_app.options.tab = OPT_INTEGRATIONS;
             g_opt_show_r2 = true;
+            if (arg[10]) {
+                r2_status_set_now(R2_SETUP_R2_OFF, "Turn on R2 in Cloudflare, then try again");
+                g_r2_guide_step = arg[17] == '-' ? atoi(arg + 18) - 1 : 0;
+            }
         }
         else if (!strcmp(arg, "cloudflare-demo") && is_test_copy()) {
             // A test copy only: Integrations as if signed in to Cloudflare, with made-up usage and links, in memory
@@ -273,8 +279,8 @@ static void run_command(const char *text)
                  starts_with(arg, "setup-sharing")) {
             // the first-run setup, at its first page (with the clip key's controls out), its folder, game detection,
             // development or sharing page; setup-sharing-why with Cloudflare's sign-in window open,
-            // setup-sharing-address(-edit) with the links' address window (at its name box), setup-sharing-r2-off with
-            // the window for an account without R2
+            // setup-sharing-address(-edit) with the links' address window (at its name box), setup-sharing-r2-off(-<n>)
+            // as for an account without R2, at the guide's step n
             ui_show(SCREEN_LIBRARY);
             g_app.ui.setup_open = true;
             g_setup_page = !arg[5] || arg[6] == 'k' ? SETUP_WELCOME : arg[6] == 'f' ? SETUP_FOLDER
@@ -285,8 +291,10 @@ static void run_command(const char *text)
             g_r2_why_show = !strcmp(arg, "setup-sharing-why");
             if (starts_with(arg, "setup-sharing-address")) r2_address_ask(true, "my-clips");
             g_r2_address_edit = !strcmp(arg, "setup-sharing-address-edit");
-            if (!strcmp(arg, "setup-sharing-r2-off"))
+            if (starts_with(arg, "setup-sharing-r2-off")) {
                 r2_status_set_now(R2_SETUP_R2_OFF, "Turn on R2 in Cloudflare, then try again");
+                g_r2_guide_step = arg[20] == '-' ? atoi(arg + 21) - 1 : 0;
+            }
         }
         else if (!strcmp(arg, "art-games") || !strcmp(arg, "hotkey-games")) { // General's Game art report, or Hotkeys,
             ui_show(SCREEN_OPTIONS);                                          // with its list of games open
@@ -309,7 +317,7 @@ static void run_command(const char *text)
                 g_app.options.tab = t;
                 g_app.options.find[0] = 0;
                 g_opt_top = true;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-folder, setup-detection, setup-development, setup-sharing, setup-sharing-why, setup-sharing-address, setup-sharing-address-edit, setup-sharing-r2-off)", arg);
+            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-folder, setup-detection, setup-development, setup-sharing, setup-sharing-why, setup-sharing-address, setup-sharing-address-edit, setup-sharing-r2-off(-<n>), cloudflare-r2-off(-<n>))", arg);
         }
         ui_wake();
     } else if (!strcmp(cmd, "sign-out")) { // as Options' Sign out: the key at Cloudflare deleted, the account forgotten

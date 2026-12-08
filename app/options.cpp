@@ -4512,28 +4512,161 @@ static void r2_button_outline()
     ImGui::GetWindowDrawList()->AddRect(a, b, col32(COL_FAINT), (b.y - a.y) / 2, 0, dp(1));
 }
 
-// The account's R2 page in Cloudflare's dashboard; Cloudflare's account picker when the account isn't known.
+// The page in Cloudflare's dashboard that turns R2 on: the account's R2 payment step, with R2's $0 / month; Cloudflare
+// picks the account first when it isn't known.
 static void r2_dashboard_url(const R2Status &st, char *url, i32 cap)
 {
-    if (st.account[0]) snprintf(url, cap, "https://dash.cloudflare.com/%s/r2/overview", st.account);
-    else snprintf(url, cap, "https://dash.cloudflare.com/?to=/:account/r2/overview");
+    if (st.account[0]) snprintf(url, cap, "https://dash.cloudflare.com/%s/r2/checkout/payment", st.account);
+    else snprintf(url, cap, "https://dash.cloudflare.com/?to=/:account/r2/checkout/payment");
 }
 
-// When a sign-in stops because R2 is off: what R2 is, a button to the account's R2 page in Cloudflare's dashboard,
-// and Try again, which carries on with the same sign-in. Opens by itself; Cancel keeps it shut until the next time.
+// The step r2_off_guide shows, from 0
+static const i32 R2_GUIDE_STEPS = 3;
+static i32 g_r2_guide_step;
+
+// r2_off_guide's picture: Cloudflare's page that turns R2 on, drawn plainly: the card, the billing address, the two
+// boxes and Activate R2 on the left; the order summary with R2's $0 / month on the right. The step's part is ringed
+// and numbered.
+static void r2_guide_picture(ImDrawList *dl, ImVec2 a, ImVec2 b, i32 step)
+{
+    const u32 PAGE = 0xf4f4f5, CARD = 0xffffff, BAR = 0xdcdce1, EDGE = 0xd0d0d6, INK = 0x2b2b30, SOFT = 0x85858d,
+              CF_BLUE = 0x0051c3, FREE = 0x16833a;
+    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, top = dp(16), pad = dp(14);
+    dl->AddRectFilled(a, b, col32(PAGE), dp(8));
+    dl->AddRectFilled(a, ImVec2(b.x, a.y + top), col32(0xe3e3e7), dp(8), ImDrawFlags_RoundCornersTop);
+    for (i32 i = 0; i < 3; i++)
+        dl->AddCircleFilled(ImVec2(a.x + dp(10) + i * dp(9), a.y + top / 2), dp(2.5f), col32(0xbdbdc4));
+    f32 split = floorf(a.x + (b.x - a.x) * 0.6f), x0 = a.x + pad, x1 = split - dp(8), y = a.y + top + dp(10);
+    f32 fh = dp(20), gap = dp(6), half = floorf((x1 - x0 - gap) / 2);
+    ImVec2 ring0[R2_GUIDE_STEPS], ring1[R2_GUIDE_STEPS];
+    opt_text_at(dl, g_font_bold, ImVec2(x0, y), INK, "Activate R2", x1);
+    y += bh + dp(10);
+    // The card
+    ring0[0] = ImVec2(x0, y);
+    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + fh), col32(CARD), dp(4));
+    dl->AddRect(ImVec2(x0, y), ImVec2(x1, y + fh), col32(EDGE), dp(4));
+    opt_text_at(dl, g_font_small, ImVec2(x0 + dp(8), floorf(y + (fh - sh) / 2)), SOFT, "Card number", x1 - dp(34));
+    dl->AddRectFilled(ImVec2(x1 - dp(28), y + dp(6)), ImVec2(x1 - dp(8), y + fh - dp(6)), col32(BAR), dp(2));
+    y += fh;
+    ring1[0] = ImVec2(x1, y);
+    y += dp(12);
+    // The billing address
+    ring0[1] = ImVec2(x0, y);
+    opt_text_at(dl, g_font_small, ImVec2(x0, y), SOFT, "Billing address", x1);
+    y += sh + dp(6);
+    for (i32 row = 0; row < 2; row++) {
+        if (row == 0) {
+            dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + half, y + fh), col32(CARD), dp(4));
+            dl->AddRect(ImVec2(x0, y), ImVec2(x0 + half, y + fh), col32(EDGE), dp(4));
+            dl->AddRectFilled(ImVec2(x1 - half, y), ImVec2(x1, y + fh), col32(CARD), dp(4));
+            dl->AddRect(ImVec2(x1 - half, y), ImVec2(x1, y + fh), col32(EDGE), dp(4));
+        } else {
+            dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + fh), col32(CARD), dp(4));
+            dl->AddRect(ImVec2(x0, y), ImVec2(x1, y + fh), col32(EDGE), dp(4));
+        }
+        y += fh + gap;
+    }
+    ring1[1] = ImVec2(x1, y - gap);
+    y += dp(6);
+    // The two boxes and the button
+    ring0[2] = ImVec2(x0, y);
+    for (i32 i = 0; i < 2; i++) {
+        f32 bx = dp(9), cy = y + i * dp(14);
+        dl->AddRect(ImVec2(x0, cy), ImVec2(x0 + bx, cy + bx), col32(SOFT), dp(2), 0, dp(1));
+        dl->AddRectFilled(ImVec2(x0 + bx + dp(6), cy + dp(2)), ImVec2(x1 - dp(30) * (i + 1), cy + bx - dp(2)),
+                          col32(BAR), dp(2));
+    }
+    y += dp(28) + dp(4);
+    const char *act = "Activate R2";
+    f32 aw = text_w(g_font_small, act) + dp(20);
+    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + aw, y + fh), col32(CF_BLUE), dp(4));
+    opt_text_at(dl, g_font_small, ImVec2(x0 + dp(10), floorf(y + (fh - sh) / 2)), 0xffffff, act, x0 + aw);
+    ring1[2] = ImVec2(x1, y + fh);
+
+    // The order summary, $0 / month in large type
+    f32 sx0 = split + dp(4), sx1 = b.x - pad, sy = a.y + top + dp(10), sp = dp(10);
+    f32 big = g_font_big->FontSize, sy1 = sy + sp + sh + dp(8) + bh + dp(4) + big + dp(12) + 3 * dp(10) + sp;
+    dl->AddRectFilled(ImVec2(sx0, sy), ImVec2(sx1, sy1), col32(CARD), dp(6));
+    dl->AddRect(ImVec2(sx0, sy), ImVec2(sx1, sy1), col32(EDGE), dp(6));
+    f32 ty = sy + sp;
+    opt_text_at(dl, g_font_small, ImVec2(sx0 + sp, ty), SOFT, "Order summary", sx1 - sp);
+    ty += sh + dp(8);
+    opt_text_at(dl, g_font_bold, ImVec2(sx0 + sp, ty), INK, "R2", sx1 - sp);
+    ty += bh + dp(4);
+    opt_text_at(dl, g_font_big, ImVec2(sx0 + sp, ty), FREE, "$0 / month", sx1 - sp);
+    ty += big + dp(12);
+    for (i32 i = 0; i < 3; i++)
+        dl->AddRectFilled(ImVec2(sx0 + sp, ty + i * dp(10)), ImVec2(sx1 - sp - dp(16) * i, ty + i * dp(10) + dp(4)),
+                          col32(BAR), dp(2));
+
+    // The step's ring and number
+    f32 o = dp(4);
+    ImVec2 r0(ring0[step].x - o, ring0[step].y - o), r1(ring1[step].x + o, ring1[step].y + o);
+    dl->AddRect(r0, r1, col32(COL_ACCENT), dp(6), 0, dp(2));
+    f32 rad = dp(9);
+    ImVec2 c(r0.x, r0.y);
+    char n[4];
+    snprintf(n, sizeof n, "%d", step + 1);
+    dl->AddCircleFilled(c, rad, col32(COL_ACCENT));
+    opt_text_at(dl, g_font_small, ImVec2(floorf(c.x - text_w(g_font_small, n) / 2), floorf(c.y - sh / 2)),
+                COL_ACCENT_INK, n, c.x + rad);
+}
+
+// Turning R2 on, one step at a time: the page's picture on the left; the step, what to do and why the card costs
+// nothing on the right, with arrows and dots under them that go through the steps.
+static void r2_off_guide(ImDrawList *dl, ImVec2 a, ImVec2 b)
+{
+    static const char *const titles[R2_GUIDE_STEPS] = {"Add a card", "Fill in the billing address",
+                                                       "Tick both boxes, then Activate R2"};
+    static const char *const says[R2_GUIDE_STEPS] = {
+        "Open Cloudflare dashboard goes straight to this page.", "The address that goes with the card.",
+        "Then come back here and click Try again."};
+    i32 step = g_r2_guide_step = (g_r2_guide_step % R2_GUIDE_STEPS + R2_GUIDE_STEPS) % R2_GUIDE_STEPS;
+    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
+    f32 px1 = floorf(a.x + (b.x - a.x) * 0.58f), tx = px1 + dp(20), tw = b.x - tx;
+    r2_guide_picture(dl, a, ImVec2(px1, b.y), step);
+    char chip[24];
+    snprintf(chip, sizeof chip, "STEP %d OF %d", step + 1, R2_GUIDE_STEPS);
+    f32 y = a.y + dp(4);
+    opt_text_at(dl, g_font_small, ImVec2(tx, y), COL_DIM, chip, b.x);
+    y += sh + dp(8);
+    dl->AddText(g_font_bold, bh, ImVec2(tx, y), col32(COL_TEXT), titles[step], 0, tw);
+    y += g_font_bold->CalcTextSizeA(bh, FLT_MAX, tw, titles[step]).y + dp(8);
+    dl->AddText(g_font_small, sh, ImVec2(tx, y), col32(COL_DIM), says[step], 0, tw);
+    // Why the card costs nothing, the same on every step
+    static const char free_say[] = "R2 is $0 / month. The card is only there because Cloudflare asks for one, and "
+                                   APP_NAME " keeps you in the free tier.";
+    f32 nav_y = b.y - fh, fy = nav_y - dp(16) - g_font_small->CalcTextSizeA(sh, FLT_MAX, tw, free_say).y;
+    dl->AddText(g_font_small, sh, ImVec2(tx, fy), col32(COL_TEXT), free_say, 0, tw);
+    ImGui::SetCursorScreenPos(ImVec2(tx, nav_y));
+    if (kit_icon_button(ICON_LEFT, "##r2guideback", KIT_SECONDARY, step > 0)) g_r2_guide_step = step - 1;
+    f32 d = dp(6), cur = dp(18), gap = dp(6), dx = tx + fh + dp(12), dy = floorf(nav_y + (fh - d) / 2);
+    for (i32 i = 0; i < R2_GUIDE_STEPS; i++) {
+        f32 pw = i == step ? cur : d;
+        dl->AddRectFilled(ImVec2(dx, dy), ImVec2(dx + pw, dy + d), col32(i == step ? COL_TEXT : COL_FAINT), d / 2);
+        dx += pw + gap;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(tx + fh + dp(24) + (R2_GUIDE_STEPS - 1) * (d + gap) + cur, nav_y));
+    if (kit_icon_button(ICON_RIGHT, "##r2guidenext", KIT_SECONDARY, step < R2_GUIDE_STEPS - 1))
+        g_r2_guide_step = step + 1;
+}
+
+// When a sign-in stops because R2 is off: the steps that turn it on (r2_off_guide), a button to that page in
+// Cloudflare's dashboard, and Try again, which carries on with the same sign-in. Opens by itself; Cancel keeps it
+// shut until the next time.
 static void r2_off_popup(const char *where, const R2Status &st)
 {
     static bool shut;
     static R2Host host;
     bool off = st.state == R2_SETUP_R2_OFF, busy = st.state == R2_SETUP_BUSY;
-    if (!off && !busy) shut = false;
+    if (!off && !busy) shut = false, g_r2_guide_step = 0;
     i32 here = r2_host(&host, where, (off || busy) && !shut, ImGui::IsPopupOpen("r2 off"));
     if (here < 0) shut = true;
     if (off && !shut && here > 0 && !ImGui::IsPopupOpen("r2 off")) {
         ImGui::OpenPopup("r2 off");
         ui_wake(10); // a popup is placed and sized over its first few frames
     }
-    ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
+    ImGui::SetNextWindowSize(ImVec2(kit_px(760), 0));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     lib_popup_style_push(18);
     bool open = ImGui::BeginPopupModal("r2 off", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -4550,29 +4683,32 @@ static void r2_off_popup(const char *where, const R2Status &st)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 w = ImGui::GetContentRegionAvail().x;
     {
-        const char *say = "R2 is Cloudflare's storage, where your clips go. It's free, and Cloudflare asks for a card "
-                          "to turn it on.";
         ImVec2 a = ImGui::GetCursorScreenPos();
-        ImVec2 sz = g_font->CalcTextSizeA(g_font->FontSize, FLT_MAX, w, say);
-        dl->AddText(g_font, g_font->FontSize, a, col32(COL_TEXT), say, 0, w);
-        ImGui::Dummy(ImVec2(w, sz.y + dp(18)));
+        f32 gh = dp(250);
+        r2_off_guide(dl, a, ImVec2(a.x + w, a.y + gh));
+        ImGui::SetCursorScreenPos(a);
+        ImGui::Dummy(ImVec2(w, gh + dp(20)));
     }
-    f32 bw = dp(150), cw = dp(100);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - cw - dp(16));
-    if (kit_button("Cancel##r2off", KIT_SECONDARY, ImVec2(cw, 0), !busy)) {
+    f32 bw = text_w(g_font, "Open Cloudflare dashboard") + dp(40), tw = dp(130), cw = dp(100);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw - tw - cw - dp(16));
+    bool cancel = kit_button("Cancel##r2off", KIT_SECONDARY, ImVec2(cw, 0), !busy);
+    r2_button_outline();
+    if (cancel) {
         dev_click(where, "r2 off cancel");
         shut = true;
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine(0, dp(8));
-    if (kit_button("Open Cloudflare##r2off", KIT_SECONDARY, ImVec2(bw, 0))) {
+    bool dash = kit_button("Open Cloudflare dashboard##r2off", KIT_SECONDARY, ImVec2(bw, 0));
+    r2_button_outline();
+    if (dash) {
         dev_click(where, "r2 off open dashboard");
         char url[160];
         r2_dashboard_url(st, url, sizeof url);
         open_url(url);
     }
     ImGui::SameLine(0, dp(8));
-    if (kit_button(busy ? "Checking...##r2off" : "Try again##r2off", KIT_PRIMARY, ImVec2(bw, 0), !busy)) {
+    if (kit_button(busy ? "Checking...##r2off" : "Try again##r2off", KIT_PRIMARY, ImVec2(tw, 0), !busy)) {
         dev_click(where, "r2 off try again");
         r2_try_again();
     }

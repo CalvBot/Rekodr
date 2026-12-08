@@ -6975,6 +6975,15 @@ static void test_r2_address()
     r2_cf_fail(403, "{\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}]}", "making the bucket");
     T(g_r2.status.state == R2_SETUP_FAILED);
     g_r2.status = was;
+
+    // Its dashboard link goes straight to R2's payment step, in the account when it is known
+    R2Status off = {};
+    char url[160];
+    r2_dashboard_url(off, url, sizeof url);
+    T(!strcmp(url, "https://dash.cloudflare.com/?to=/:account/r2/checkout/payment"));
+    str_set(off.account, "0123abcd");
+    r2_dashboard_url(off, url, sizeof url);
+    T(!strcmp(url, "https://dash.cloudflare.com/0123abcd/r2/checkout/payment"));
 }
 
 static void test_r2_remove()
