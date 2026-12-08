@@ -205,10 +205,10 @@ class Save extends Key {
   }
   render() {
     const length = String(this.settings.length).trim() || "30s";
-    if (this.phase === "saved") return this.image(card({ accent: C.green, glow: 0.4, label: "SAVED", body: tick(C.green) }));
-    if (this.phase === "failed") return this.image(card({ accent: C.red, glow: 0.45, label: "FAILED", body: cross(C.red) }));
-    if (this.phase === "saving") return this.image(saveKey(length, "SAVING", C.amber, 0.4));
-    if (!rekodr.connected) return this.image(saveKey(length, "NOT RUNNING", C.dim, 0.15));
+    if (this.phase === "saved") return this.image(card({ accent: C.green, label: "SAVED", body: tick(C.green) }));
+    if (this.phase === "failed") return this.image(card({ accent: C.red, label: "FAILED", body: cross(C.red) }));
+    if (this.phase === "saving") return this.image(saveKey(length, "SAVING", C.amber));
+    if (!rekodr.connected) return this.image(saveKey(length, "NOT RUNNING", C.dim));
     if (rekodr.state?.paused) return this.image(saveKey(length, "PAUSED", C.amber));
     this.image(saveKey(length, "SAVE CLIP", rekodr.accent));
   }
@@ -219,12 +219,12 @@ class Record extends Key {
   down() { if (!rekodr.command(rekodr.connected ? "toggle" : "resume")) this.alert(); }
   render() {
     const s = rekodr.state;
-    if (!rekodr.connected || !s) return this.image(card({ accent: C.dim, glow: 0.12, label: "NOT RUNNING", body: ring(C.dim) }));
+    if (!rekodr.connected || !s) return this.image(card({ accent: C.dim, label: "NOT RUNNING", body: ring(C.dim) }));
     if (s.paused) return this.image(card({ accent: C.amber, label: "PAUSED", body: bars(C.amber) }));
     if (!s.recording) {
       return s.error
-        ? this.image(card({ accent: C.red, glow: 0.45, label: "NO VIDEO", body: cross(C.red) }))
-        : this.image(card({ accent: C.grey, glow: 0.15, label: "STARTING", body: ring(C.grey) }));
+        ? this.image(card({ accent: C.red, label: "NO VIDEO", body: cross(C.red) }))
+        : this.image(card({ accent: C.grey, label: "STARTING", body: ring(C.grey) }));
     }
     // Still recording, so the red dot stays; the frame and label say what needs a look
     if (s.strain) return this.image(card({ accent: C.amber, label: "SLOW PC", body: dot(C.red) }));

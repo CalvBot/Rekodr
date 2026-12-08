@@ -95,25 +95,13 @@ static f32 setup_text_tracked(ImDrawList *dl, ImFont *f, ImVec2 p, u32 col, cons
     return p.x;
 }
 
-// A soft glow `col` round a rounded box: rings fading out to about 3 px, as strong as `strength` (0 to 1).
-static void setup_glow(ImDrawList *dl, ImVec2 a, ImVec2 b, f32 r, u32 col, f32 strength)
-{
-    for (i32 i = 1; i <= 3; i++) {
-        f32 e = dp((f32)i);
-        dl->AddRect(ImVec2(a.x - e, a.y - e), ImVec2(b.x + e, b.y + e), col32(col, strength * (0.55f - 0.15f * i)),
-                    r + e, 0, dp(1.5f));
-    }
-}
-
 // A key cap h tall at p: a raised top over a darker lip along its bottom edge, the key's name in the title font;
-// `ring`, when set, lightens the top and edges it in that colour with a soft glow. Returns its width; with no dl, only
-// that.
+// `ring`, when set, lightens the top and edges it in that colour. Returns its width; with no dl, only that.
 static f32 setup_keycap(ImDrawList *dl, ImVec2 p, f32 h, const char *name, u32 ring = 0)
 {
     f32 tw = text_w(g_font_title, name), w = fmaxf(h, tw + dp(36)), lip = dp(4), r = dp(10);
     if (!dl) return w;
     ImVec2 q(p.x + w, p.y + h);
-    if (ring) setup_glow(dl, p, q, r, ring, 1);
     dl->AddRectFilled(p, q, col32(0x050505), r);
     dl->AddRectFilled(p, ImVec2(q.x, q.y - lip), col32(ring ? 0x424242 : COL_OFF), r);
     dl->AddRect(p, ImVec2(q.x, q.y - lip), col32(ring ? ring : 0x4a4a4a), r, 0, dp(ring ? 1.5f : 1));
@@ -287,8 +275,8 @@ static bool setup_number_arrows(const char *id, f64 *v, f64 hi, f32 w)
 }
 
 // The clip key on a card: its keys as big key caps, then "Saves the last", the length's number and its unit. The caps
-// are one button: under the mouse they glow in the accent with a pencil after them, and a click (or Enter or Space)
-// turns them into a pulsing box that waits for new keys right there; Esc keeps the old ones. With no key that saves,
+// are one button: under the mouse they are edged in the accent with a pencil after them, and a click (or Enter or
+// Space) turns them into a box with a pulsing edge that waits for new keys right there; Esc keeps the old ones. With no key that saves,
 // the box adds one. The number, its arrows and the unit change the length in place.
 static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
 {
@@ -318,11 +306,9 @@ static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
     if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     u32 ring = rgb_mix(COL_ACCENT, 0xffffff, 0.17f);
     if (capturing || !keys[0]) {
-        // A box where the caps are: pulsing in the accent while it waits for keys
+        // A box where the caps are: its edge pulses in the accent while it waits for keys
         f32 r = dp(10), pulse = capturing ? 0.5f + 0.5f * sinf((f32)ImGui::GetTime() * 4) : 0;
         ImVec2 p(kx, ky), q(kx + kw, ky + kh - dp(4));
-        if (capturing) setup_glow(dl, p, q, r, ring, 0.4f + 0.6f * pulse);
-        else if (hot) setup_glow(dl, p, q, r, ring, 1);
         dl->AddRectFilled(p, q, col32(capturing ? COL_ACCENT_SOFT : hot ? COL_HOVER : COL_PANEL2), r);
         dl->AddRect(p, q, col32(capturing || hot ? ring : COL_OFF, capturing ? 0.55f + 0.45f * pulse : 1), r, 0,
                     dp(1.5f));

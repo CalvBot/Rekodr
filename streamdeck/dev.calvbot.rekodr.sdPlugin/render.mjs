@@ -1,6 +1,5 @@
-// Key art for the Rekodr keys: 144x144 SVGs, a dark card with a glow of the key's colour at the top and a
-// coloured bar along the bottom. Stream Deck draws SVG with a basic renderer, so this sticks to shapes,
-// gradients, text and transforms (no filters, masks or CSS).
+// Key art for the Rekodr keys: 144x144 SVGs, a flat dark card with a coloured bar along the bottom. Stream Deck
+// draws SVG with a basic renderer, so this sticks to shapes, text and transforms (no filters, masks or CSS).
 
 // accent is the app's default; the keys use the player's own from the pipe's state line once Rekodr has sent it.
 // Red is for recording and failures whatever the accent, as in the app.
@@ -17,12 +16,9 @@ export function text(x, y, s, size, fill, extra = "") {
   return `<text x="${x}" y="${y}" text-anchor="middle" font-family="${FONT}" font-size="${size}" fill="${fill}" ${extra}>${esc(s)}</text>`;
 }
 
-export function card({ accent = C.grey, glow = 0.3, body = "", label = "", bar = 1 }) {
+export function card({ accent = C.grey, body = "", label = "", bar = 1 }) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">` +
-    `<defs><radialGradient id="g" cx="72" cy="0" r="110" gradientUnits="userSpaceOnUse">` +
-    `<stop offset="0" stop-color="${accent}" stop-opacity="${glow}"/><stop offset="1" stop-color="${accent}" stop-opacity="0"/>` +
-    `</radialGradient></defs>` +
-    `<rect width="144" height="144" fill="${C.bg}"/><rect width="144" height="144" fill="url(#g)"/>` +
+    `<rect width="144" height="144" fill="${C.bg}"/>` +
     body +
     (label ? text(72, 118, label, label.length > 9 ? 15 : 18, C.text) : "") +
     `<rect y="138" width="144" height="6" fill="${accent}" fill-opacity="${bar}"/>` +
@@ -85,10 +81,10 @@ export function ring(color, cx = 72, cy = 52) {
 }
 
 // The Save key: the history arrow, the length in big type, and a line under it.
-export function saveKey(length, label, accent, glow = 0.3) {
+export function saveKey(length, label, accent) {
   const size = length.length > 3 ? 44 : 56;
   return card({
-    accent, glow, label,
+    accent, label,
     body: history(accent) + text(72, 84, length, size, "#ffffff", `font-weight="600"`),
   });
 }

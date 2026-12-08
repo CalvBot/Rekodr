@@ -366,6 +366,9 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
 - Controls never move after a click; lists are fixed-size and paged (the Library grid scrolls instead).
 - Labels explain themselves.
 - Dark theme.
+- No glow: no halo, outer glow or coloured shadow round anything, on hover, on focus or at rest, in the app or
+  on the clip page. Hover and focus change a colour or a border. Plain dark drop shadows that give depth
+  (popups, raised cards, a key cap's bottom edge) are fine.
 
 ## Targets
 - Window hidden: about 0% CPU for Rekodr itself (ffmpeg aside), under 50 MB private memory, no GPU work.
