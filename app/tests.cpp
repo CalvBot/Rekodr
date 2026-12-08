@@ -12150,13 +12150,44 @@ static void test_real_folders_guarded()
     g_tg_blocked = blocked;
 }
 
+// A process tests.exe starts (REKODR_TEST) that has no home ends at once, before it opens anything: it would be the
+// real Rekodr. Started here with its own environment, so this one keeps its home.
+static void test_child_without_home()
+{
+    wchar_t *env = GetEnvironmentStringsW();
+    static wchar_t block[65536];
+    i32 n = 0;
+    for (const wchar_t *e = env; *e && n < 60000; e += wcslen(e) + 1) {
+        if (!_wcsnicmp(e, L"REKODR_HOME=", 12)) continue;
+        i32 len = (i32)wcslen(e) + 1;
+        if (n + len >= 60000) break;
+        memcpy(block + n, e, len * sizeof(wchar_t));
+        n += len;
+    }
+    block[n] = 0;
+    FreeEnvironmentStringsW(env);
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    swprintf(cmd, COUNT(cmd), L"\"%s\" record", exe);
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    T(CreateProcessW(exe, cmd, 0, 0, FALSE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, block, 0, &si, &pi));
+    DWORD code = 0;
+    T(WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) && code == 1);
+    if (pi.hProcess) TerminateProcess(pi.hProcess, 0), CloseHandle(pi.hProcess), CloseHandle(pi.hThread);
+}
+
 int main()
 {
     tg_init(); // the real folders, before tests.exe makes its own home
     // tests.exe always runs in a home: one of its own, %TEMP%\rekodr-test-home-<pid>, when started without one. So it
     // never opens the clock, mappings, mutexes, pipes, credentials or folders of the Rekodr running on this PC, and the
-    // workers and recorders it starts (it is both, as rekodr.exe is) share its home.
+    // workers and recorders it starts (it is both, as rekodr.exe is) share its home. REKODR_TEST marks every process
+    // it starts: one of those without a home would be the real Rekodr, so it ends at once.
     wchar_t own_home[MAX_PATH] = {};
+    bool started_by_tests = GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) != 0;
+    if (started_by_tests && !test_home_hash()) return 1;
+    SetEnvironmentVariableW(L"REKODR_TEST", L"1");
     ffmpeg_find(Path{}, &g_test_ffmpeg);
     if (!GetEnvironmentVariableW(L"REKODR_HOME", 0, 0)) {
         wchar_t temp[MAX_PATH];
@@ -12174,6 +12205,7 @@ int main()
     if (!strncmp(command, "record", 6)) return record_main(command + 6);
     remove_old_test_files();
     test_real_folders_guarded();
+    test_child_without_home();
     test_lengths();
     test_command_starts_app();
     test_capture_allowed();

@@ -565,6 +565,8 @@ static bool send_to_running(const char *command)
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
+    // Started from tests.exe (REKODR_TEST) without a test home: it would be the real Rekodr, so it doesn't start
+    if (GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) && !test_home_hash()) return 1;
     setup_dll_dir();
     CoInitializeEx(0, COINIT_APARTMENTTHREADED);
     InitializeSRWLock(&g_log_lock);
