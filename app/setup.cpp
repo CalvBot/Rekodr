@@ -885,7 +885,7 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
     if (on) return;
     ey = setup_detection_own_key(x0, x1, ey + dp(16));
     opt_text_at(dl, g_font_small, ImVec2(x0, ey + dp(16)), COL_DIM,
-                "You name games Discord doesn't know, and art comes from your own key.", x1);
+                "Uses Discord's game list to name your games, and your own SteamGridDB key to get their art.", x1);
 }
 
 // Help development: the daily report and the settings one (the same switch as Options' Send usage stats, in plainer
