@@ -1210,8 +1210,11 @@ static void setup_window()
     ImGui::BeginChild("##setup", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
     f32 fh = ImGui::GetFrameHeight(), bar_h = fh + dp(16);
+    // The page and its footer keep a capped height and sit in the middle of a taller window
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    ImGui::BeginChild("##setuppage", ImVec2(0, fmaxf(avail.y - bar_h, fh)), 0, 0);
+    f32 page_h = fmaxf(fminf(avail.y - bar_h, dp(700)), fh);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + floorf(fmaxf(avail.y - bar_h - page_h, 0) / 2));
+    ImGui::BeginChild("##setuppage", ImVec2(0, page_h), 0, 0);
     ImVec2 top = ImGui::GetCursorScreenPos();
     f32 w = fminf(avail.x, dp(640)), x0 = floorf(top.x + (avail.x - w) / 2), x1 = x0 + w;
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -1228,7 +1231,16 @@ static void setup_window()
     case SETUP_DEVELOPMENT: setup_page_development(dl, x0, x1, y, PAIR_H); break;
     default: bottom = setup_page_sharing(dl, x0, x1, y); break;
     }
-    for (i32 i = vtx0; i < dl->VtxBuffer.Size; i++) bottom = fmaxf(bottom, dl->VtxBuffer[i].pos.y);
+    // The footer spans what the page drew, so Back and Next line up with Sharing's wider cards too
+    f32 fx0 = x0, fx1 = x1;
+    for (i32 i = vtx0; i < dl->VtxBuffer.Size; i++) {
+        ImVec2 v = dl->VtxBuffer[i].pos;
+        bottom = fmaxf(bottom, v.y);
+        fx0 = fminf(fx0, v.x);
+        fx1 = fmaxf(fx1, v.x);
+    }
+    ImVec2 wp = ImGui::GetWindowPos();
+    fx0 = floorf(fmaxf(fx0, wp.x)), fx1 = floorf(fminf(fx1, wp.x + ImGui::GetWindowWidth()));
     ImGui::SetCursorScreenPos(ImVec2(x0, top.y));
     ImGui::Dummy(ImVec2(0, bottom + dp(28) - top.y));
     kit_scroll_fade_window();
@@ -1236,21 +1248,21 @@ static void setup_window()
 
     f32 bw = dp(120), by = floorf(ImGui::GetCursorScreenPos().y + dp(8));
     dl = ImGui::GetWindowDrawList();
-    ImGui::SetCursorScreenPos(ImVec2(x0, by));
+    ImGui::SetCursorScreenPos(ImVec2(fx0, by));
     if (page > 0 && kit_button("Back##setupback", KIT_SECONDARY, ImVec2(bw, 0))) {
         if (page == SETUP_SHARING && g_setup_r2_off) g_setup_r2_off = false; // from R2 off to the sharing choice
         else g_setup_page = page - 1;
     }
     {
         f32 d = dp(6), cur = dp(18), gap = dp(6), dw = (SETUP_PAGES - 1) * d + cur + (SETUP_PAGES - 1) * gap;
-        f32 dx = floorf((x0 + x1 - dw) / 2), dy = floorf(by + (fh - d) / 2);
+        f32 dx = floorf((fx0 + fx1 - dw) / 2), dy = floorf(by + (fh - d) / 2);
         for (i32 i = 0; i < SETUP_PAGES; i++) {
             f32 pw = i == page ? cur : d;
             dl->AddRectFilled(ImVec2(dx, dy), ImVec2(dx + pw, dy + d), col32(i == page ? COL_TEXT : COL_FAINT), d / 2);
             dx += pw + gap;
         }
     }
-    ImGui::SetCursorScreenPos(ImVec2(x1 - bw, by));
+    ImGui::SetCursorScreenPos(ImVec2(fx1 - bw, by));
     if (page < SETUP_PAGES - 1 && kit_button("Next##setupnext", KIT_PRIMARY, ImVec2(bw, 0))) g_setup_page = page + 1;
     ImGui::EndChild();
 }
