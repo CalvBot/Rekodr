@@ -10,7 +10,6 @@
 11 RCDATA "../assets/images/setup-example.jpg"
 
 // Cloudflare's R2 checkout page, with no account details, for R2-off's picture (options.cpp r2_off_guide).
-12 RCDATA "../assets/images/r2-checkout.jpg"
 
 // Cloudflare's own icon, from its site, for Share's host rows (library.cpp host_logo).
 21 RCDATA "../assets/images/host-cloudflare.png"

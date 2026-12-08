@@ -4627,7 +4627,9 @@ static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
 {
     if (st.state == R2_SETUP_IDLE) snprintf(text, cap, "%s", r2_ready() ? "Set up" : "Not set up");
     else if (st.who[0] && st.state == R2_SETUP_OK) snprintf(text, cap, "%s  -  %s", st.who, st.text);
-    else if (st.state == R2_SETUP_R2_OFF) snprintf(text, cap, "R2 not turned on yet");
+    else if (st.state == R2_SETUP_R2_OFF)
+        snprintf(text, cap, "R2 is free, but it isn't activated on your account yet. Activate it with a card; you "
+                            "won't be charged.");
     else snprintf(text, cap, "%s", st.text);
     return st.state == R2_SETUP_OK ? COL_OK
            : st.state == R2_SETUP_FAILED || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST ||
@@ -4696,17 +4698,11 @@ static void r2_activate_button(const char *where, const R2Status &st, f32 w)
     }
 }
 
-static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h, ID3D11ShaderResourceView **blurred);
-enum { R2_CHECKOUT_RESOURCE = 12 };
-static bool g_r2_off_hover_show; // `show ...r2-off-hover`: the checkout picture as under the mouse
-
-// `show cloudflare-r2-<how>` and `setup-sharing-r2-<how>`: R2 off on the account; with off-hover the mouse on the
-// checkout picture; with on, in a test copy, an account whose R2 is on at the first check (r2_off_fake_on); with
-// waiting, a sign-in waiting for Cloudflare's page in the browser; with later, R2 off as after Continue without R2,
-// the page closed.
+// `show cloudflare-r2-<how>` and `setup-sharing-r2-<how>`: R2 off on the account; with on, in a test copy, an account
+// whose R2 is on at the first check (r2_off_fake_on); with waiting, a sign-in waiting for Cloudflare's page in the
+// browser; with later, R2 off as after Continue without R2, the page closed.
 static void r2_off_show(const char *how)
 {
-    g_r2_off_hover_show = !strcmp(how, "off-hover");
     if (!strcmp(how, "on") && is_test_copy()) r2_off_fake_on();
     else if (!strcmp(how, "waiting")) r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
     else r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
@@ -4715,7 +4711,6 @@ static void r2_off_show(const char *how)
 
 static const char R2_OFF_SAY[] = "You won't be charged. R2's free tier holds your clips, and " APP_NAME
                                  " stops uploading before anything would cost money.";
-enum { R2_OFF_BAR = 32, R2_OFF_PICTURE_MAX = 400 }; // the checkout window's address bar, its page's tallest (dp)
 
 // How tall r2_off_cost is, `w` wide.
 static f32 r2_off_cost_h(f32 w)
@@ -4731,59 +4726,6 @@ static f32 r2_off_cost(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(x0, y + g_font_big->FontSize + dp(8)), col32(COL_TEXT),
                 R2_OFF_SAY, 0, x1 - x0);
     return y + r2_off_cost_h(x1 - x0);
-}
-
-// Cloudflare's R2 checkout page in a browser window, a to b, so it's known when Activate R2 opens it: a bar with the
-// page's address, then the page as wide as the window and cut at its foot. The whole window opens the page; under
-// the mouse the page blurs and the whole window, bar and frame too, greys as one, with Open in browser over it. The picture is a capture built into the exe
-// (assets/images/r2-checkout.jpg), blurred once as it loads.
-static void r2_off_picture(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where, const R2Status &st)
-{
-    static ID3D11ShaderResourceView *pic, *blur;
-    static i32 pw = 1, ph = 1;
-    static bool pic_tried;
-    if (!pic_tried) {
-        pic_tried = true;
-        pic = resource_texture(R2_CHECKOUT_RESOURCE, &pw, &ph, &blur);
-    }
-    f32 sh = g_font_small->FontSize, r = dp(8), bar = dp(R2_OFF_BAR);
-    f32 full = floorf((b.x - a.x) * ph / pw), ih = fminf(full, b.y - a.y - bar);
-    ImVec2 f0 = a, f1(b.x, a.y + bar + ih), i0(f0.x, f0.y + bar);
-    ImVec2 keep = ImGui::GetCursorScreenPos();
-    ImGui::SetCursorScreenPos(f0);
-    char id[48];
-    snprintf(id, sizeof id, "##r2checkout%s", where);
-    bool click = ImGui::InvisibleButton(id, ImVec2(f1.x - f0.x, f1.y - f0.y));
-    bool hot = ImGui::IsItemHovered() || g_r2_off_hover_show;
-    ImGui::SetCursorScreenPos(keep);
-    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    if (click) {
-        dev_click(where, "r2 off checkout picture");
-        char url[160];
-        r2_dashboard_url(st, url, sizeof url);
-        open_url(url);
-    }
-    dl->AddRectFilled(f0, f1, col32(COL_BG), r);
-    dl->AddRectFilled(f0, ImVec2(f1.x, i0.y), col32(COL_PANEL2), r, ImDrawFlags_RoundCornersTop);
-    f32 pill = bar - dp(12), ad0 = f0.x + dp(10), ad1 = f1.x - dp(10);
-    ID3D11ShaderResourceView *show = hot && blur ? blur : pic;
-    if (show) dl->AddImageRounded((ImTextureID)show, i0, f1, ImVec2(0, 0), ImVec2(1, ih / full), IM_COL32_WHITE, r,
-                                  ImDrawFlags_RoundCornersBottom);
-    if (!hot) { // the address only while the page is sharp
-        dl->AddRectFilled(ImVec2(ad0, f0.y + dp(6)), ImVec2(ad1, f0.y + dp(6) + pill), col32(COL_BG), pill / 2);
-        opt_text_at(dl, g_font_small, ImVec2(ad0 + dp(12), floorf(f0.y + (bar - sh) / 2)), COL_DIM,
-                    "dash.cloudflare.com", ad1 - dp(8));
-    }
-    else dl->AddRectFilled(i0, f1, col32(COL_PANEL), r, ImDrawFlags_RoundCornersBottom);
-    dl->AddRect(f0, f1, col32(COL_LINE), r, 0, dp(1));
-    if (hot) {
-        dl->AddRectFilled(f0, f1, col32(COL_BG, 0.6f), r);
-        static const char open[] = "Open in browser";
-        f32 fs = g_font_bold->FontSize, iw = fs + dp(8), tw = iw + text_w(g_font_bold, open);
-        f32 tx = floorf((f0.x + f1.x - tw) / 2), ty = floorf((f0.y + f1.y - fs) / 2);
-        dl->AddText(g_font_icon, fs, ImVec2(tx, ty), col32(COL_TEXT), ICON_OPEN);
-        opt_text_at(dl, g_font_bold, ImVec2(tx + iw, ty), COL_TEXT, open, f1.x);
-    }
 }
 
 // The R2-off page's foot, from x on a row h tall at y: checks R2 while the page is open (r2_off_watch), and once it's
@@ -4802,8 +4744,8 @@ static void r2_off_state(ImDrawList *dl, f32 x, f32 x1, f32 y, f32 h, const R2St
     if (strcmp(st.text, on)) opt_text_at(dl, g_font_small, ImVec2(x, ty), COL_DIM, st.text, x1);
 }
 
-// When a sign-in stops because R2 is off: what turning it on costs, Cloudflare's page that does it, and Activate R2,
-// which opens that page. R2 is checked in the background while it's open, and once it's on the sign-in carries on by
+// When a sign-in stops because R2 is off: what turning it on costs, and Activate R2, which opens Cloudflare's page
+// that does it. R2 is checked in the background while it's open, and once it's on the sign-in carries on by
 // itself. Opens only when a sign-in started here has just stopped at R2 off (g_r2_off_ask), never on its own when
 // Options opens; Cancel closes it and the sign-in stays, for the quiet check (r2_quiet_check) to carry on later.
 static void r2_off_popup(const char *where, const R2Status &st)
@@ -4835,15 +4777,9 @@ static void r2_off_popup(const char *where, const R2Status &st)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 w = ImGui::GetContentRegionAvail().x, aw = dp(200), cw = dp(100), ah = ImGui::GetFrameHeight();
     {
-        // The checkout page as tall as the window leaves, so Activate R2 stays in it
         ImVec2 a = ImGui::GetCursorScreenPos();
-        f32 used = a.y - ImGui::GetWindowPos().y, rest = r2_off_cost_h(w) + dp(16) + dp(R2_OFF_BAR) + dp(20) + ah;
-        f32 room = ImGui::GetMainViewport()->Size.y - dp(48) - used - rest - ImGui::GetStyle().WindowPadding.y;
-        f32 gh = dp(R2_OFF_BAR) + fminf(fmaxf(room, dp(80)), dp(300));
-        f32 y = r2_off_cost(dl, a.x, a.x + w, a.y) + dp(16);
-        r2_off_picture(dl, ImVec2(a.x, y), ImVec2(a.x + w, y + gh), where, st);
-        ImGui::SetCursorScreenPos(a);
-        ImGui::Dummy(ImVec2(w, y + gh + dp(20) - a.y));
+        f32 y = r2_off_cost(dl, a.x, a.x + w, a.y);
+        ImGui::Dummy(ImVec2(w, y + dp(20) - a.y));
     }
     ImVec2 row = ImGui::GetCursorScreenPos();
     r2_off_state(dl, row.x, row.x + w - aw - cw - dp(24), row.y, ah, st);
