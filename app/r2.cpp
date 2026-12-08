@@ -6861,15 +6861,31 @@ static void r2_off_watch()
 }
 
 // A test copy only, for screenshots: a made-up sign-in to an account whose R2 is off and is on at the first check
-// (r2_off_check). The sign-in carrying on after it waits a minute at its first call, then can't reach Cloudflare.
+// (r2_off_check). The sign-in then carries on, a second a call, to the Worker step, where Cloudflare won't make the
+// account's workers.dev address.
 static u32 r2_off_fake_api(const char *method, const char *where, const char *, char *resp, i32 cap)
 {
     if (!strcmp(method, "GET") && strstr(where, "/r2/buckets?per_page=1")) {
         snprintf(resp, cap, "{\"success\":true,\"result\":{\"buckets\":[]}}");
         return 200;
     }
-    Sleep(60000);
-    return 0;
+    Sleep(1000);
+    if (strstr(where, "/accounts?per_page=50")) {
+        snprintf(resp, cap, "{\"success\":true,\"result\":[{\"id\":\"demo\",\"name\":\"Demo\"}]}");
+        return 200;
+    }
+    if (strstr(where, "/workers/subdomain")) {
+        bool get = !strcmp(method, "GET");
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"%s\"}]}",
+                 get ? "Not found" : "You need a workers.dev subdomain in order to proceed");
+        return get ? 404 : 403;
+    }
+    if (!strcmp(method, "POST") && strstr(where, "/user/tokens")) {
+        snprintf(resp, cap, "{\"success\":true,\"result\":{\"id\":\"demo\",\"value\":\"demo\"}}");
+        return 200;
+    }
+    snprintf(resp, cap, "{\"success\":true,\"result\":{}}");
+    return 200;
 }
 
 static void r2_off_fake_on()
