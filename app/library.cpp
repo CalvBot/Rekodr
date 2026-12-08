@@ -2650,9 +2650,10 @@ static bool lib_game_field(const char *id, LibItem &it, f32 w)
     return changed;
 }
 
+#define LIB_CANCEL ICON_CLOSE "  Cancel"
 static bool lib_dialog_begin(const char *id);
 static void lib_dialog_end();
-static i32 lib_dialog_pair(const char *action, KitKind kind, f32 right);
+static i32 lib_dialog_pair(const char *action, KitKind kind, f32 right, const char *cancel = LIB_CANCEL);
 
 // The Comment dialog: the card's name, a box for the comment (several lines) and Cancel / Save. lib_comment_open asks for it; lib_comment_dialog draws it, where the card menu and the player are.
 static LibItem g_comment_item;
@@ -3257,13 +3258,14 @@ static bool lib_share_refused(const LibItem &it)
 }
 
 // Share on a card or in the player as `kind`, a link on `host` when one is picked. A link with no host opens Options
-// where Cloudflare signs in.
+// where Cloudflare signs in, or where Activate R2 is when the sign-in is waiting for R2.
 static void lib_share_item(const LibItem &it, ShareKind kind, const char *host = 0)
 {
     if (lib_share_refused(it)) return;
     if (kind == SHARE_LINK && !links_any_host()) {
         lib_open_sharing();
-        lib_note(true, "Sign in with Cloudflare to share links");
+        if (r2_signed_in() && !r2_set_up()) lib_note(true, "R2 isn't turned on yet: turn it on to share links");
+        else lib_note(true, "Sign in with Cloudflare to share links");
         return;
     }
     lib_share_now(it, kind, host);
@@ -4125,22 +4127,20 @@ static bool lib_dialog_button(const char *label, u32 fill, u32 hover, u32 ink, f
     return hit;
 }
 
-#define LIB_CANCEL ICON_CLOSE "  Cancel"
-
 // The width of each of the pair: the longer label and some room either side.
-static f32 lib_dialog_button_w(const char *action)
+static f32 lib_dialog_button_w(const char *action, const char *cancel = LIB_CANCEL)
 {
-    return ImMax(ImGui::CalcTextSize(LIB_CANCEL).x, ImGui::CalcTextSize(action).x) + kit_px(32);
+    return ImMax(ImGui::CalcTextSize(cancel).x, ImGui::CalcTextSize(action).x) + kit_px(32);
 }
 
-// The pair, Cancel then the action, ending at the right edge `right` (screen x) on the current line: the action red
-// for KIT_DANGER and the accent otherwise. 1 = the action, -1 = Cancel.
-static i32 lib_dialog_pair(const char *action, KitKind kind, f32 right)
+// The pair, `cancel` (Cancel) then the action, ending at the right edge `right` (screen x) on the current line: the
+// action red for KIT_DANGER and the accent otherwise. 1 = the action, -1 = Cancel.
+static i32 lib_dialog_pair(const char *action, KitKind kind, f32 right, const char *cancel)
 {
-    f32 bw = lib_dialog_button_w(action), gap = kit_px(8);
+    f32 bw = lib_dialog_button_w(action, cancel), gap = kit_px(8);
     ImGui::SetCursorScreenPos(ImVec2(right - 2 * bw - gap, ImGui::GetCursorScreenPos().y));
     i32 r = 0;
-    if (lib_dialog_button(LIB_CANCEL, COL_HOVER, 0x383838, COL_TEXT, bw)) r = -1;
+    if (lib_dialog_button(cancel, COL_HOVER, 0x383838, COL_TEXT, bw)) r = -1;
     ImGui::SameLine(0, gap);
     bool red = kind == KIT_DANGER;
     if (lib_dialog_button(action, red ? COL_RED : COL_WHITE, red ? 0xf45d67 : 0xe6e6e6, red ? 0xffffff : COL_BG, bw)) r = 1;
@@ -4159,11 +4159,12 @@ static f32 lib_dialog_check_w(const char *label) { return kit_px(20 + 10) + ImGu
 static bool lib_dialog_check(const char *label, bool *v, bool enabled);
 
 // A confirm dialog's body (between lib_dialog_begin and lib_dialog_end): `title`, `name` under it, an optional
-// dim `note`, then the row: the box `check` (when given, ticked in *ticked, greyed unless check_on) and the pair.
+// dim `note`, then the row: the box `check` (when given, ticked in *ticked, greyed unless check_on) and the pair,
+// with `cancel` on the left one.
 static i32 lib_confirm(const char *title, const char *name, const char *note, const char *check, bool *ticked,
-                       bool check_on, const char *action, KitKind kind)
+                       bool check_on, const char *action, KitKind kind, const char *cancel = LIB_CANCEL)
 {
-    f32 bw = lib_dialog_button_w(action), gap = kit_px(8);
+    f32 bw = lib_dialog_button_w(action, cancel), gap = kit_px(8);
     f32 row_w = (check ? lib_dialog_check_w(check) + kit_px(40) : 0) + 2 * bw + gap;
     f32 title_w = g_font_title->CalcTextSizeA(g_font_title->FontSize, FLT_MAX, 0, title).x;
     f32 name_w = ImMin(ImGui::CalcTextSize(name).x, kit_px(480));
@@ -4188,7 +4189,7 @@ static i32 lib_confirm(const char *title, const char *name, const char *note, co
         lib_dialog_check(check, ticked, check_on);
         ImGui::SetCursorScreenPos(ImVec2(a.x, y));
     }
-    return lib_dialog_pair(action, kind, a.x + w);
+    return lib_dialog_pair(action, kind, a.x + w, cancel);
 }
 
 // A tick box with its label, from the left edge: a ringed box, filled with a tick when on.

@@ -756,7 +756,8 @@ static void ui_show(Screen screen)
 
 // KIT_ACCENT: filled in the accent, white ink. KIT_TINT: a faint accent fill with accent ink, a quieter state.
 // KIT_QUIET: a ghost in dim ink until the mouse is over it, for a button that's always there but rarely used.
-enum KitKind { KIT_SECONDARY, KIT_PRIMARY, KIT_GHOST, KIT_DANGER, KIT_ACCENT, KIT_TINT, KIT_QUIET };
+// KIT_BLUE: a primary in Cloudflare's blue, for the step that happens on Cloudflare's own page.
+enum KitKind { KIT_SECONDARY, KIT_PRIMARY, KIT_GHOST, KIT_DANGER, KIT_ACCENT, KIT_TINT, KIT_QUIET, KIT_BLUE };
 
 static f32 kit_px(f32 v) { return v * g_dpi_scale; }
 
@@ -978,12 +979,24 @@ static bool kit_closed_here(ImGuiID id)
     return id && id == g_popup_closed_from;
 }
 
+// A faint outline on the pill just drawn, so a button filled in COL_PANEL2 still reads as one on a surface of the
+// same colour: every popup (ImGuiCol_PopupBg), and the cards that are raised to it.
+static void kit_outline_item()
+{
+    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddRect(a, b, col32(COL_FAINT), (b.y - a.y) / 2, 0, kit_px(1));
+}
+
+// Secondary, danger and disabled buttons are filled in COL_PANEL2, a popup's own colour: in a popup they get
+// kit_outline_item.
 static bool kit_button(const char *label, KitKind kind = KIT_SECONDARY, ImVec2 size = ImVec2(0, 0), bool enabled = true)
 {
     u32 bg = COL_PANEL2, hover = COL_HOVER, text = COL_TEXT;
     f32 bg_a = 1;
+    bool bold = kind == KIT_PRIMARY || kind == KIT_BLUE;
     switch (kind) {
     case KIT_PRIMARY: bg = COL_WHITE; hover = 0xe6e6e6; text = COL_BG; break;
+    case KIT_BLUE: bg = 0x0051c3; hover = 0x003d94; text = COL_WHITE; break;
     case KIT_GHOST: bg_a = 0; break;
     case KIT_DANGER: text = COL_RED; break;
     default: break;
@@ -999,12 +1012,14 @@ static bool kit_button(const char *label, KitKind kind = KIT_SECONDARY, ImVec2 s
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(text));
     // A pill: its ends round right off
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, (size.y > 0 ? size.y : ImGui::GetFrameHeight()) / 2);
-    if (kind == KIT_PRIMARY) ImGui::PushFont(g_font_bold);
+    if (bold) ImGui::PushFont(g_font_bold);
     if (!enabled) ImGui::BeginDisabled();
     bool clicked = ImGui::Button(label, size) && !kit_closed_here(ImGui::GetItemID());
     if (!enabled) ImGui::EndDisabled();
+    if (bg == COL_PANEL2 && bg_a > 0 && (ImGui::GetCurrentWindow()->RootWindow->Flags & ImGuiWindowFlags_Popup))
+        kit_outline_item();
     if (clicked && enabled) dev_click("button", label);
-    if (kind == KIT_PRIMARY) ImGui::PopFont();
+    if (bold) ImGui::PopFont();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(4);
     return clicked && enabled;

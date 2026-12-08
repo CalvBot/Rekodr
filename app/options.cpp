@@ -4627,6 +4627,7 @@ static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
 {
     if (st.state == R2_SETUP_IDLE) snprintf(text, cap, "%s", r2_ready() ? "Set up" : "Not set up");
     else if (st.who[0] && st.state == R2_SETUP_OK) snprintf(text, cap, "%s  -  %s", st.who, st.text);
+    else if (st.state == R2_SETUP_R2_OFF) snprintf(text, cap, "R2 not turned on yet");
     else snprintf(text, cap, "%s", st.text);
     return st.state == R2_SETUP_OK ? COL_OK
            : st.state == R2_SETUP_FAILED || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST ||
@@ -4674,13 +4675,6 @@ static i32 r2_host(R2Host *h, const char *where, bool want, bool open)
     return 1;
 }
 
-// An outline on the button just drawn, so a disabled one still reads as a button on a popup's own colour.
-static void r2_button_outline()
-{
-    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    ImGui::GetWindowDrawList()->AddRect(a, b, col32(COL_FAINT), (b.y - a.y) / 2, 0, dp(1));
-}
-
 // The page in Cloudflare's dashboard that turns R2 on: the account's R2 payment step, with R2's $0 / month; Cloudflare
 // picks the account first when it isn't known.
 static void r2_dashboard_url(const R2Status &st, char *url, i32 cap)
@@ -4689,24 +4683,12 @@ static void r2_dashboard_url(const R2Status &st, char *url, i32 cap)
     else snprintf(url, cap, "https://dash.cloudflare.com/?to=/:account/r2/checkout/payment");
 }
 
-// Activate R2 in Cloudflare's own button style, `w` wide at the cursor: opens R2's checkout page (r2_dashboard_url)
+// Activate R2, `w` wide at the cursor, a primary in blue (KIT_BLUE): opens R2's checkout page (r2_dashboard_url)
 static void r2_activate_button(const char *where, const R2Status &st, f32 w)
 {
-    const u32 CF_BLUE = 0x0051c3, CF_BLUE_HOT = 0x003d94;
-    f32 h = ImGui::GetFrameHeight() + dp(8);
-    ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
-    char id[48];
-    snprintf(id, sizeof id, "##r2activate%s", where);
-    bool click = ImGui::InvisibleButton(id, ImVec2(w, h));
-    bool hot = ImGui::IsItemHovered();
-    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, b, col32(hot ? CF_BLUE_HOT : CF_BLUE), dp(6));
-    static const char label[] = "Activate R2";
-    f32 bh = g_font_bold->FontSize;
-    dl->AddText(g_font_bold, bh, ImVec2(floorf(a.x + (w - text_w(g_font_bold, label)) / 2), floorf(a.y + (h - bh) / 2)),
-                col32(COL_WHITE), label);
-    if (click) {
+    char label[48];
+    snprintf(label, sizeof label, "Activate R2##r2activate%s", where);
+    if (kit_button(label, KIT_BLUE, ImVec2(w, 0))) {
         dev_click(where, "r2 off activate");
         char url[160];
         r2_dashboard_url(st, url, sizeof url);
@@ -4719,12 +4701,16 @@ enum { R2_CHECKOUT_RESOURCE = 12 };
 static bool g_r2_off_hover_show; // `show ...r2-off-hover`: the checkout picture as under the mouse
 
 // `show cloudflare-r2-<how>` and `setup-sharing-r2-<how>`: R2 off on the account; with off-hover the mouse on the
-// checkout picture; with on, in a test copy, an account whose R2 is on at the first check (r2_off_fake_on).
+// checkout picture; with on, in a test copy, an account whose R2 is on at the first check (r2_off_fake_on); with
+// waiting, a sign-in waiting for Cloudflare's page in the browser; with later, R2 off as after Continue without R2,
+// the page closed.
 static void r2_off_show(const char *how)
 {
     g_r2_off_hover_show = !strcmp(how, "off-hover");
     if (!strcmp(how, "on") && is_test_copy()) r2_off_fake_on();
+    else if (!strcmp(how, "waiting")) r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
     else r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
+    InterlockedExchange(&g_r2_off_ask, strcmp(how, "later") != 0);
 }
 
 static const char R2_OFF_SAY[] = "You won't be charged. R2's free tier holds your clips, and " APP_NAME
@@ -4780,12 +4766,14 @@ static void r2_off_picture(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where
     dl->AddRectFilled(f0, f1, col32(COL_BG), r);
     dl->AddRectFilled(f0, ImVec2(f1.x, i0.y), col32(COL_PANEL2), r, ImDrawFlags_RoundCornersTop);
     f32 pill = bar - dp(12), ad0 = f0.x + dp(10), ad1 = f1.x - dp(10);
-    dl->AddRectFilled(ImVec2(ad0, f0.y + dp(6)), ImVec2(ad1, f0.y + dp(6) + pill), col32(COL_BG), pill / 2);
-    opt_text_at(dl, g_font_small, ImVec2(ad0 + dp(12), floorf(f0.y + (bar - sh) / 2)), COL_DIM, "dash.cloudflare.com",
-                ad1 - dp(8));
     ID3D11ShaderResourceView *show = hot && blur ? blur : pic;
     if (show) dl->AddImageRounded((ImTextureID)show, i0, f1, ImVec2(0, 0), ImVec2(1, ih / full), IM_COL32_WHITE, r,
                                   ImDrawFlags_RoundCornersBottom);
+    if (!hot) { // the address only while the page is sharp
+        dl->AddRectFilled(ImVec2(ad0, f0.y + dp(6)), ImVec2(ad1, f0.y + dp(6) + pill), col32(COL_BG), pill / 2);
+        opt_text_at(dl, g_font_small, ImVec2(ad0 + dp(12), floorf(f0.y + (bar - sh) / 2)), COL_DIM,
+                    "dash.cloudflare.com", ad1 - dp(8));
+    }
     else dl->AddRectFilled(i0, f1, col32(COL_PANEL), r, ImDrawFlags_RoundCornersBottom);
     dl->AddRect(f0, f1, col32(COL_LINE), r, 0, dp(1));
     if (hot) {
@@ -4798,16 +4786,13 @@ static void r2_off_picture(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where
     }
 }
 
-// The R2-off page's foot, from x on a row h tall at y: that Rekodr carries on by itself once R2 is on, checking R2
-// while the page is open (r2_off_watch); then R2 is on, while the sign-in carries on.
+// The R2-off page's foot, from x on a row h tall at y: checks R2 while the page is open (r2_off_watch), and once it's
+// on, says so while the sign-in carries on.
 static void r2_off_state(ImDrawList *dl, f32 x, f32 x1, f32 y, f32 h, const R2Status &st)
 {
     r2_off_watch();
+    if (st.state != R2_SETUP_BUSY) return;
     f32 sh = g_font_small->FontSize, ty = floorf(y + (h - sh) / 2);
-    if (st.state != R2_SETUP_BUSY) {
-        opt_text_at(dl, g_font_small, ImVec2(x, ty), COL_DIM, APP_NAME " carries on by itself once R2 is on", x1);
-        return;
-    }
     f32 bh = g_font_bold->FontSize, by = floorf(y + (h - bh) / 2);
     dl->AddText(g_font_icon, bh, ImVec2(x, by), col32(COL_OK), ICON_CHECK);
     x += bh + dp(8);
@@ -4819,16 +4804,17 @@ static void r2_off_state(ImDrawList *dl, f32 x, f32 x1, f32 y, f32 h, const R2St
 
 // When a sign-in stops because R2 is off: what turning it on costs, Cloudflare's page that does it, and Activate R2,
 // which opens that page. R2 is checked in the background while it's open, and once it's on the sign-in carries on by
-// itself. Opens by itself; Cancel keeps it shut until the next time.
+// itself. Opens only when a sign-in started here has just stopped at R2 off (g_r2_off_ask), never on its own when
+// Options opens; Cancel closes it and the sign-in stays, for the quiet check (r2_quiet_check) to carry on later.
 static void r2_off_popup(const char *where, const R2Status &st)
 {
-    static bool shut;
+    static bool shut = true;
     static R2Host host;
     bool off = st.state == R2_SETUP_R2_OFF, busy = st.state == R2_SETUP_BUSY;
-    if (!off && !busy) shut = false;
-    i32 here = r2_host(&host, where, (off || busy) && !shut, ImGui::IsPopupOpen("r2 off"));
+    i32 here = r2_host(&host, where, off || busy, ImGui::IsPopupOpen("r2 off"));
     if (here < 0) shut = true;
-    if (off && !shut && here > 0 && !ImGui::IsPopupOpen("r2 off")) {
+    if (off && here > 0 && InterlockedExchange(&g_r2_off_ask, 0)) {
+        shut = false;
         ImGui::OpenPopup("r2 off");
         ui_wake(10); // a popup is placed and sized over its first few frames
     }
@@ -4847,7 +4833,7 @@ static void r2_off_popup(const char *where, const R2Status &st)
     kit_heading("R2 isn't activated on your account yet");
     ImGui::Dummy(ImVec2(0, dp(6)));
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 w = ImGui::GetContentRegionAvail().x, aw = dp(200), cw = dp(100), ah = ImGui::GetFrameHeight() + dp(8);
+    f32 w = ImGui::GetContentRegionAvail().x, aw = dp(200), cw = dp(100), ah = ImGui::GetFrameHeight();
     {
         // The checkout page as tall as the window leaves, so Activate R2 stays in it
         ImVec2 a = ImGui::GetCursorScreenPos();
@@ -4861,10 +4847,8 @@ static void r2_off_popup(const char *where, const R2Status &st)
     }
     ImVec2 row = ImGui::GetCursorScreenPos();
     r2_off_state(dl, row.x, row.x + w - aw - cw - dp(24), row.y, ah, st);
-    ImGui::SetCursorScreenPos(ImVec2(row.x + w - aw - cw - dp(8), floorf(row.y + (ah - ImGui::GetFrameHeight()) / 2)));
-    bool cancel = kit_button("Cancel##r2off", KIT_SECONDARY, ImVec2(cw, 0), !busy);
-    r2_button_outline();
-    if (cancel) {
+    ImGui::SetCursorScreenPos(ImVec2(row.x + w - aw - cw - dp(8), row.y));
+    if (kit_button("Cancel##r2off", KIT_SECONDARY, ImVec2(cw, 0), !busy)) {
         dev_click(where, "r2 off cancel");
         shut = true;
         ImGui::CloseCurrentPopup();
@@ -5001,7 +4985,6 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         }
         ImGui::SameLine(0, dp(8));
         bool save = kit_button(saving ? "Saving...##r2addr" : "Save##r2addr", KIT_PRIMARY, ImVec2(bw, 0), can);
-        if (!can) r2_button_outline();
         if (save || (enter && can)) {
             dev_click(where, "r2 address save");
             r2_address_change(name);
@@ -5032,10 +5015,14 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
     bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
     char label[64];
     if (waiting) {
-        if (kit_button("Cancel##r2main", KIT_SECONDARY, ImVec2(w, 0))) {
+        bool cancel = kit_button("Cancel##r2main", KIT_SECONDARY, ImVec2(w, 0));
+        kit_outline_item(); // setup's card under it is raised to a secondary button's colour
+        if (cancel) {
             dev_click(where, "r2 sign-in cancel");
             r2_sign_in_cancel();
         }
+    } else if (st.state == R2_SETUP_R2_OFF) {
+        r2_activate_button(where, st, w);
     } else if (st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST || (!signed_in && !has)) {
         bool again = signed_in || has || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST;
         const char *words = again ? "Sign in again" : sign_in;
@@ -5047,7 +5034,9 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
         if (logo) r2_button_logo(words);
     } else {
         kit_next_tip("Signs out and deletes Rekodr's key: links stop playing until you sign in again");
-        if (kit_button("Sign out##r2main", KIT_SECONDARY, ImVec2(w, 0))) {
+        bool out = kit_button("Sign out##r2main", KIT_SECONDARY, ImVec2(w, 0));
+        kit_outline_item();
+        if (out) {
             log_line("%s: R2 sign out", where);
             r2_sign_out();
         }

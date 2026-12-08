@@ -1059,17 +1059,19 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
     setup_rekodr_line(dl, ImVec2(ix, iy), COL_BLUE, ir);
 }
 
-static bool g_setup_r2_off; // Sharing shows the R2-off page (setup_share_r2_off); the bar's Back leaves it
+static bool g_setup_r2_off;         // Sharing shows the R2-off page (setup_share_r2_off); the bar's Back leaves it
+static bool g_setup_r2_off_confirm; // `show setup-sharing-r2-off-confirm`: Continue without R2's confirm, open
 
 // When a sign-in finds R2 off: the page says so over one plain card, as wide as Sharing's two and lined up with the
-// heading, holding what R2 costs, Cloudflare's checkout page, that it carries on by itself (r2_off_state), and at its
-// foot Continue without links, which finishes the setup with the sign-in kept for Options, and Activate R2. The page
+// heading, holding what R2 costs, Cloudflare's checkout page, "R2 is on" once it is (r2_off_state), and at its foot
+// Continue without R2 and Activate R2. Continue without R2 asks first (lib_confirm), then finishes the setup with the
+// sign-in kept for R2 later (r2_quiet_check); the bar's Back goes to the sharing choice. The page
 // takes the height the window leaves, up to R2_OFF_PICTURE_MAX, so the card stays one group and its buttons show
 // without scrolling; the title and card sit in the middle of the room left over. Returns the y under the card.
 static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Status &st)
 {
     f32 room = ImGui::GetWindowWidth() - dp(56), w = fmaxf(x1 - x0, fminf(dp(900), room));
-    f32 cx0 = floorf((x0 + x1 - w) / 2), cx1 = cx0 + w, pad = dp(20), fh = ImGui::GetFrameHeight(), ah = fh + dp(8);
+    f32 cx0 = floorf((x0 + x1 - w) / 2), cx1 = cx0 + w, pad = dp(20), fh = ImGui::GetFrameHeight(), ah = fh;
     f32 lh = g_font_bold->FontSize + dp(14); // r2_off_state's line
     f32 floor_y = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - dp(28);
     f32 title_h = g_font_title->FontSize + dp(20);
@@ -1084,15 +1086,26 @@ static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Sta
     r2_off_picture(dl, ImVec2(cx0 + pad, gy), ImVec2(cx1 - pad, py), "setup", st);
     r2_off_state(dl, cx0 + pad, cx1 - pad, py + dp(10), lh, st);
     f32 aw = dp(240), cw = dp(220), ay = b.y - pad - ah;
-    ImGui::SetCursorScreenPos(ImVec2(cx0 + pad, floorf(ay + (ah - fh) / 2)));
-    bool without = kit_button("Continue without links##setupr2off", KIT_SECONDARY, ImVec2(cw, 0));
-    r2_button_outline();
-    if (without) {
-        dev_click("setup", "r2 off continue without links");
-        setup_finish("finished without links, R2 off");
+    ImGui::SetCursorScreenPos(ImVec2(cx0 + pad, ay));
+    bool without = kit_button("Continue without R2##setupr2off", KIT_SECONDARY, ImVec2(cw, 0),
+                              st.state != R2_SETUP_BUSY);
+    kit_outline_item();
+    if (without || g_setup_r2_off_confirm) {
+        dev_click("setup", "r2 off continue without r2");
+        ImGui::OpenPopup("Continue without R2");
+        g_setup_r2_off_confirm = false;
     }
     ImGui::SetCursorScreenPos(ImVec2(cx1 - pad - aw, ay));
     r2_activate_button("setup", st, aw);
+    if (lib_dialog_begin("Continue without R2")) {
+        i32 r = lib_confirm("Continue without R2?", "Share links won't work until R2 is on.",
+                            "Rekodr picks it up by itself once it is.", 0, 0, false, "Continue", KIT_PRIMARY,
+                            ICON_BACK "  Back");
+        if (r == 1) setup_finish("finished without R2");
+        if (r) ImGui::CloseCurrentPopup();
+        else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        lib_dialog_end();
+    }
     return b.y;
 }
 
@@ -1114,7 +1127,10 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     f32 cx0 = floorf((x0 + x1 - w) / 2), cw = floorf((w - gap) / 2), pad = dp(20), rw = cw - 2 * pad;
     R2Status st = r2_status();
     static R2SetupState was;
-    if (st.state == R2_SETUP_R2_OFF && was != R2_SETUP_R2_OFF) g_setup_r2_off = true; // a sign-in just found it off
+    if (st.state == R2_SETUP_R2_OFF && was != R2_SETUP_R2_OFF) { // a sign-in just found it off
+        g_setup_r2_off = true;
+        InterlockedExchange(&g_r2_off_ask, 0);
+    }
     else if (st.state != R2_SETUP_R2_OFF && st.state != R2_SETUP_BUSY) g_setup_r2_off = false;
     was = st.state;
     if (g_setup_r2_off) return setup_share_r2_off(dl, x0, x1, y, st);
@@ -1158,7 +1174,7 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     }
     ImGui::SetCursorScreenPos(ImVec2(la.x + pad, foot_y));
     bool without = kit_button("Continue without it##setupnolinks", KIT_SECONDARY, ImVec2(rw, 0));
-    r2_button_outline();
+    kit_outline_item();
     if (without) {
         dev_click("setup", "sharing continue without it");
         setup_finish("finished without sharing");
