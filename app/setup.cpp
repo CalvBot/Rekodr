@@ -103,18 +103,23 @@ static f32 setup_text_tracked(ImDrawList *dl, ImFont *f, ImVec2 p, u32 col, cons
     return p.x;
 }
 
+static const f32 SETUP_CAP_H = 60; // the key cap the title font fits; a shorter one is that one scaled down whole
+static const f32 SETUP_CLIP_CAP_H = 44; // the clip key's caps on Welcome
+
 // A key cap h tall at p: a raised top over a darker lip along its bottom edge, the key's name in the title font;
-// `ring`, when set, lightens the top and edges it in that colour. Returns its width; with no dl, only that.
+// `ring`, when set, lightens the top and edges it in that colour. Shorter than SETUP_CAP_H, all of it is scaled down
+// alike. Returns its width; with no dl, only that.
 static f32 setup_keycap(ImDrawList *dl, ImVec2 p, f32 h, const char *name, u32 ring = 0)
 {
-    f32 tw = text_w(g_font_title, name), w = fmaxf(h, tw + dp(36)), lip = dp(4), r = dp(10);
+    f32 s = h / dp(SETUP_CAP_H), fs = g_font_title->FontSize * s;
+    f32 tw = text_w(g_font_title, name) * s, w = fmaxf(h, tw + dp(36) * s), lip = dp(4) * s, r = dp(10) * s;
     if (!dl) return w;
     ImVec2 q(p.x + w, p.y + h);
     dl->AddRectFilled(p, q, col32(0x050505), r);
     dl->AddRectFilled(p, ImVec2(q.x, q.y - lip), col32(ring ? 0x424242 : COL_OFF), r);
     dl->AddRect(p, ImVec2(q.x, q.y - lip), col32(ring ? ring : 0x4a4a4a), r, 0, dp(ring ? 1.5f : 1));
-    opt_text_at(dl, g_font_title, ImVec2(floorf(p.x + (w - tw) / 2), floorf(p.y + (h - lip - g_font_title->FontSize) / 2)),
-                COL_TEXT, name, q.x);
+    dl->AddText(g_font_title, fs, ImVec2(floorf(p.x + (w - tw) / 2), floorf(p.y + (h - lip - fs) / 2)), col32(COL_TEXT),
+                name);
     return w;
 }
 
@@ -211,10 +216,12 @@ static bool setup_toggle_row(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *
 }
 
 // Keys ("Alt+F7") as key caps h tall from p, with a + between them; a + with nothing before it is the + key itself.
-// `hot` draws them under the mouse, edged in `ring`. Returns the x after the last cap; with no dl, only that.
+// `hot` draws them under the mouse, edged in `ring`; shorter than SETUP_CAP_H, the +s and gaps shrink with them.
+// Returns the x after the last cap; with no dl, only that.
 static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys, bool hot = false, u32 ring = 0)
 {
     if (!keys[0]) return p.x;
+    f32 s = h / dp(SETUP_CAP_H), fs = g_font_big->FontSize * s, gap = dp(10) * s;
     char part[64];
     i32 n = 0;
     bool first = true;
@@ -228,24 +235,26 @@ static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys, bool
         part[n] = 0;
         if (n) {
             if (!first) {
-                f32 py = floorf(p.y + (h - dp(4) - g_font_big->FontSize) / 2);
-                if (dl) opt_text_at(dl, g_font_big, ImVec2(x, py), COL_DIM, "+", x + dp(30));
-                x += text_w(g_font_big, "+") + dp(10);
+                f32 py = floorf(p.y + (h - dp(4) * s - fs) / 2);
+                if (dl) dl->AddText(g_font_big, fs, ImVec2(floorf(x), py), col32(COL_DIM), "+");
+                x += text_w(g_font_big, "+") * s + gap;
             }
-            x += setup_keycap(dl, ImVec2(x, p.y), h, part, hot ? ring : 0) + dp(10);
+            x += setup_keycap(dl, ImVec2(x, p.y), h, part, hot ? ring : 0) + gap;
             first = false;
         }
         n = 0;
         if (end) break;
     }
-    return x - dp(10);
+    return x - gap;
 }
 
-// The clip key on a card: its keys as big key caps, then "Saves the last", the length's number and its unit. The caps
+// The clip key on a card: its keys as big key caps, then "Saves the last", the length's number and its unit. Nothing
+// leaves the card: when all of it doesn't fit on one row, the length goes on its own row under the caps, and caps too
+// wide for the card on their own are drawn smaller. Returns the card's height. The caps
 // are one button: under the mouse they are edged in the accent with a pencil after them, and a click (or Enter or
 // Space) turns them into a box with a pulsing edge that waits for new keys right there; Esc keeps the old ones. With no key that saves,
 // the box adds one. The number and the unit change the length in place.
-static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
+static f32 setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
     OptionsUi &o = g_app.options;
@@ -257,15 +266,25 @@ static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
         g_setup_key_ask = false;
         if (hk >= 0 && !o.capture_slot) capture_start(hk, false), g_setup_key_listen = capturing = true;
     }
-    f32 pad = dp(24), fh = ImGui::GetFrameHeight(), kh = dp(60);
-    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_PANEL), dp(12));
+    f32 pad = dp(24), fh = ImGui::GetFrameHeight(), kh = dp(SETUP_CLIP_CAP_H), room = x1 - x0 - 2 * pad;
 
     // The caps, with room kept right of them for the pencil; the room is as wide as the waiting box too, so nothing
     // beside it moves while it waits
     const char *keys = hk >= 0 ? c.hotkeys[hk].keys.s : "", *say = capturing ? "Press your new keys..." : "Set a key";
-    f32 ky = floorf(y + (h - kh) / 2), kx = x0 + pad, pen = dp(30);
+    f32 kx = x0 + pad, pen = dp(30);
     f32 cw = setup_keycaps(0, ImVec2(0, 0), kh, keys);
+    if (cw + pen > room) { // caps scale whole, so their width goes with their height
+        kh = floorf(kh * (room - pen) / cw);
+        cw = setup_keycaps(0, ImVec2(0, 0), kh, keys);
+    }
     f32 kw = fmaxf(cw + pen, text_w(g_font_big, "Press your new keys...") + dp(48));
+    // Saves the last [30] [seconds]: beside the caps when it fits, else on a row of its own under them
+    static const char words[] = "Saves the last";
+    f32 nw = dp(84), uw = dp(116), lw = text_w(g_font_big, words) + dp(16) + nw + dp(8) + uw;
+    bool one_row = hk < 0 || kw + dp(32) + lw <= room;
+    f32 h = one_row ? dp(100) : pad + kh + dp(16) + fh + pad;
+    f32 ky = one_row ? floorf(y + (h - kh) / 2) : y + pad;
+    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_PANEL), dp(12));
     ImGui::SetCursorScreenPos(ImVec2(kx, ky));
     bool click = ImGui::InvisibleButton("##setupkeys", ImVec2(kw, kh));
     bool hot = ImGui::IsItemHovered() || g_setup_key_hover_show;
@@ -313,15 +332,13 @@ static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
         }
     }
 
-    // Saves the last [30] [seconds]
-    if (hk < 0) return;
+    if (hk < 0) return h;
     Hotkey *k = &c.hotkeys[hk];
     f64 amount;
     i32 unit;
     save_length(k->action.s, &amount, &unit);
-    f32 lx = kx + kw + dp(32), cy = floorf(y + (h - fh) / 2), nw = dp(84), uw = dp(116);
-    static const char words[] = "Saves the last";
-    opt_text_at(dl, g_font_big, ImVec2(lx, floorf(y + (h - g_font_big->FontSize) / 2)), COL_TEXT, words, x1 - pad);
+    f32 lx = one_row ? kx + kw + dp(32) : kx, cy = one_row ? floorf(y + (h - fh) / 2) : ky + kh + dp(16);
+    opt_text_at(dl, g_font_big, ImVec2(lx, floorf(cy + (fh - g_font_big->FontSize) / 2)), COL_TEXT, words, x1 - pad);
     lx += text_w(g_font_big, words) + dp(16);
     ImGui::SetCursorScreenPos(ImVec2(lx, cy));
     bool changed = opt_number("##setupamount", &amount, 0.1, 100000, nw);
@@ -333,6 +350,7 @@ static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
         log_line("setup: hotkey %s does %s", k->keys.s, k->action.s);
         options_apply(APPLY_HOTKEYS);
     }
+    return h;
 }
 
 // Welcome: its step, what Rekodr does, the clip key, and under PREFERENCES tooltips and starting with Windows side by
@@ -345,9 +363,7 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     opt_text_at(dl, g_font, ImVec2(x0, y), COL_DIM, APP_NAME " is always recording, so you can clip something after it happens.",
                 x1);
     y += g_font->FontSize + dp(24);
-    f32 ph = dp(124);
-    setup_clip_key_card(dl, x0, x1, y, ph);
-    y += ph + dp(32);
+    y += setup_clip_key_card(dl, x0, x1, y) + dp(32);
 
     setup_text_tracked(dl, g_font_small, ImVec2(x0, y), COL_DIM, "PREFERENCES", dp(1));
     y += g_font_small->FontSize + dp(12);
