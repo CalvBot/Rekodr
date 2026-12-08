@@ -4900,8 +4900,8 @@ static void r2_button_logo(const char *words)
 // The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, straight to Cloudflare's page in
 // the browser, with the budget alert; `logo` puts Cloudflare's mark before them), Cancel while the browser is out
 // (a tab closed before the sign-in ends never comes back), or signs out. `where` names the screen in the log. In
-// `setup`, never Sign out: while a sign-in's setup runs the button is off and says so, and a failed one can sign in
-// again.
+// `setup`, never Sign out: while it connects the button is off and says so (the name window opens over it as soon
+// as R2 is on), and a failed one can sign in again.
 static void r2_account_button(const char *where, const char *sign_in, f32 w, bool logo = false, bool setup = false)
 {
     R2Status st = r2_status();
@@ -4927,7 +4927,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
         if (logo) r2_button_logo(words);
     } else if (setup) {
         bool failed = st.state == R2_SETUP_FAILED;
-        if (kit_button(failed ? "Sign in again##r2main" : "Setting up...##r2main", KIT_PRIMARY, ImVec2(w, 0), failed)) {
+        if (kit_button(failed ? "Sign in again##r2main" : "Connecting...##r2main", KIT_PRIMARY, ImVec2(w, 0), failed)) {
             dev_click(where, "r2 sign in");
             r2_sign_in(true);
         }

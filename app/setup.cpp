@@ -1110,6 +1110,7 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     if (st.state != R2_SETUP_IDLE || r2_ready()) {
         char status[400];
         u32 col = r2_account_line(st, status, sizeof status);
+        if (st.state == R2_SETUP_BUSY) snprintf(status, sizeof status, "Connecting to Cloudflare..."); // never setup
         dl->AddText(g_font_small, sh, ImVec2(ra.x + pad, y + say_y), col32(col), status, 0, rw);
     } else dl->AddText(g_font_small, sh, ImVec2(ra.x + pad, y + say_y), col32(COL_DIM), free_say, 0, rw);
     b0 = ImVec2(ra.x + pad, y + head_h);
