@@ -298,6 +298,7 @@ static void run_command(const char *text)
             g_setup_share_hover_show = starts_with(arg, "setup-sharing-hover-") ? atoi(arg + 20) : 0;
             if (starts_with(arg, "setup-sharing-address")) {
                 r2_address_ask(true, "k3x9q2v7m1");
+                if (is_test_copy()) r2_off_show("busy"); // as a sign-in's setup does behind it
                 str_set(g_r2_address_demo, arg[21] == '-' ? arg + 22 : "");
             }
             if (starts_with(arg, "setup-sharing-r2-")) r2_off_show(arg + 17); // as cloudflare-r2-...

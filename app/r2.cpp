@@ -7177,6 +7177,7 @@ static void r2_signed_in_fake() { g_r2.signed_in = 1; }
 
 static void r2_off_fake_on()
 {
+    r2_signed_in_fake();
     r2_api_fake = r2_off_fake_api;
     AcquireSRWLockExclusive(&g_r2.lock);
     str_set(g_r2.access, "demo");
