@@ -4625,7 +4625,8 @@ static void opt_card_styles()
 // amber when it needs the player, dim on the way. Options' Cloudflare row and the first-run setup show the same.
 static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
 {
-    if (st.state == R2_SETUP_IDLE) snprintf(text, cap, "%s", r2_ready() ? "Set up" : "Not set up");
+    if (st.state == R2_SETUP_IDLE || st.state == R2_SETUP_WAITING) // waiting shows in r2_waiting_popup
+        snprintf(text, cap, "%s", r2_ready() ? "Set up" : "Not set up");
     else if (st.who[0] && st.state == R2_SETUP_OK) snprintf(text, cap, "%s  -  %s", st.who, st.text);
     else if (st.state == R2_SETUP_R2_OFF) snprintf(text, cap, "R2 not turned on yet");
     else snprintf(text, cap, "%s", st.text);
@@ -5039,23 +5040,16 @@ static void r2_waiting_popup(const char *where, bool waiting)
 }
 
 // The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, straight to Cloudflare's page in
-// the browser, with the budget alert; `logo` puts Cloudflare's mark before them), Cancel while the browser is out
-// (with r2_waiting_popup over it), or signs out. `where` names the screen in the log.
+// the browser, with the budget alert; `logo` puts Cloudflare's mark before them), or signs out. While the browser is
+// out it stays as it was, under r2_waiting_popup. `where` names the screen in the log.
 static void r2_account_button(const char *where, const char *sign_in, f32 w, bool logo = false)
 {
     R2Status st = r2_status();
     bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
     char label[64];
-    if (waiting) {
-        bool cancel = kit_button("Cancel##r2main", KIT_SECONDARY, ImVec2(w, 0));
-        kit_outline_item(); // setup's card under it is raised to a secondary button's colour
-        if (cancel) {
-            dev_click(where, "r2 sign-in cancel");
-            r2_sign_in_cancel();
-        }
-    } else if (st.state == R2_SETUP_R2_OFF) {
+    if (st.state == R2_SETUP_R2_OFF) {
         r2_activate_button(where, st, w);
-    } else if (st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST || (!signed_in && !has)) {
+    } else if (waiting || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST || (!signed_in && !has)) {
         bool again = signed_in || has || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST;
         const char *words = again ? "Sign in again" : sign_in;
         snprintf(label, sizeof label, "%s##r2main", logo ? "" : words);
