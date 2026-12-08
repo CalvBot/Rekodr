@@ -146,7 +146,7 @@ static const i64 R2_PART = 64ll << 20;       // multipart part size
 static const i64 R2_SINGLE_MAX = 100ll << 20; // larger files go up in parts
 
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
-                         R2_EV_REMOVED };
+                         R2_EV_REMOVED, R2_EV_ADDRESS };
 
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
@@ -155,12 +155,13 @@ struct R2Conf {
 
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
-                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE };
+                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE, R2_T_ADDRESS };
 
 struct R2Task {
     R2TaskKind kind;
     i32        slot;    // the job's slot (probe, upload, uploader)
-    char       key[R2_KEY_MAX]; // delete: the share; upload: the name to reuse ("" = a new one)
+    char       key[R2_KEY_MAX]; // delete: the share; upload: the name to reuse ("" = a new one); address: the
+                                // account's new workers.dev subdomain
     char       replace[R2_KEY_MAX]; // upload, uploader: the history entry this share takes the place of
     char       hosts[256]; // uploader: the uploader Share chose, by name
     Path       file;    // probe: the file; upload: the copy to send (deleted after); remove: where clips are saved
@@ -181,6 +182,18 @@ struct R2Task {
     f32        preview; // upload: the small copy is the clip's first this many seconds, 0 = all of it
     i32        days;    // upload: how long the link lasts (share_link_days), 0 = forever
     char       game[128]; // emoji: the game whose emoji changed, by name
+};
+
+// The clip links' address after a sign-in: rekodr.<subdomain>.workers.dev, which the player may rename
+// (r2_address_change). The subdomain is the whole account's, and Cloudflare may have made it from their email.
+enum R2AddrState : u8 { R2_ADDR_IDLE, R2_ADDR_SAVING, R2_ADDR_FAILED };
+struct R2Address {
+    bool        ask;    // a sign-in's setup just finished: the address window shows
+    R2AddrState state;
+    char        sub[64]; // the account's workers.dev subdomain, "" not known
+    i32         others; // the account's other Workers, whose addresses move with it; -1 not known
+    i32         links;  // links in the bucket, which a new name stops (r2_address fills it)
+    char        why[160]; // failed: what went wrong, for the player
 };
 
 // Removing Rekodr from Cloudflare (r2_remove): its steps in order, and where it is.
@@ -255,6 +268,7 @@ static struct {
     volatile LONG repage_queued; // an R2_T_REPAGE is waiting (r2_repage_all)
     R2Removal removal;
     bool      removal_read; // removal has been read from removing.txt (r2_removal_load_locked)
+    R2Address address;
 } g_r2;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4370,6 +4384,30 @@ static bool r2_oauth_access(char *out, i32 cap)
     return true;
 }
 
+// How many Workers in a /workers/scripts list aren't Rekodr's.
+static i32 r2_parse_other_workers(const char *resp)
+{
+    i64 len = (i64)strlen(resp);
+    char path[64], id[128];
+    i32 n = 0;
+    for (i32 i = 0; i < 100000; i++) {
+        snprintf(path, sizeof path, "result[%d].id", i);
+        if (!json_path(resp, len, path, id, sizeof id)) break;
+        if (strcmp(id, R2_WORKER_NAME)) n++;
+    }
+    return n;
+}
+
+// Whether `s` can be a workers.dev subdomain: 1 to 63 lower-case letters, digits and dashes, no dash at either end.
+static bool r2_subdomain_valid(const char *s)
+{
+    i32 n = (i32)strlen(s);
+    if (n < 1 || n > 63 || s[0] == '-' || s[n - 1] == '-') return false;
+    for (i32 i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-')) return false;
+    return true;
+}
+
 // A workers.dev subdomain for an account that has none: 10 lower-case letters and digits, a letter first.
 static void r2_new_subdomain(char out[11])
 {
@@ -4416,6 +4454,16 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
             return false;
         }
     }
+    // For the address window: the subdomain, and the account's other Workers it also names
+    i32 others = -1, cap = 1 << 20;
+    char *list = (char *)malloc((size_t)cap);
+    snprintf(path, sizeof path, "/accounts/%s/workers/scripts", c->account);
+    if (list && r2_ok(r2_cf("GET", path, token, 0, list, cap))) others = r2_parse_other_workers(list);
+    free(list);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    str_set(g_r2.address.sub, sub);
+    g_r2.address.others = others;
+    ReleaseSRWLockExclusive(&g_r2.lock);
     snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/subdomain", c->account, R2_WORKER_NAME);
     s = r2_cf("POST", path, token, "{\"enabled\":true,\"previews_enabled\":false}", resp, sizeof resp);
     if (!r2_ok(s)) {
@@ -4678,8 +4726,56 @@ static void r2_run_signin(const R2Task &t)
         setup.oauth = true;
         r2_run_setup(setup, o.access);
         SecureZeroMemory(&setup, sizeof setup);
+        if (r2_status().state == R2_SETUP_OK) {
+            AcquireSRWLockExclusive(&g_r2.lock);
+            g_r2.address.ask = g_r2.address.sub[0] != 0;
+            g_r2.address.state = R2_ADDR_IDLE;
+            ReleaseSRWLockExclusive(&g_r2.lock);
+            r2_post(R2_EV_STATUS, 0);
+        }
     }
     SecureZeroMemory(&o, sizeof o);
+}
+
+// Cloudflare's answer to a refused new subdomain, for the player.
+static void r2_address_why(u32 status, const char *resp, char *out, i32 cap)
+{
+    char msg[200], low[200];
+    r2_cf_error(resp, msg, sizeof msg);
+    i32 i = 0;
+    for (; msg[i] && i < (i32)sizeof low - 1; i++) low[i] = (char)tolower((u8)msg[i]);
+    low[i] = 0;
+    if (!status) snprintf(out, cap, "Couldn't reach Cloudflare");
+    else if (status == 409 || strstr(low, "taken") || strstr(low, "already") || strstr(low, "unavailable") ||
+             strstr(low, "in use"))
+        snprintf(out, cap, "That name is taken, try another");
+    else snprintf(out, cap, "Cloudflare didn't change it%s%s", msg[0] ? ": " : "", msg);
+}
+
+// Renames the account's workers.dev subdomain to t.key with the bucket's token.
+static void r2_run_address(const R2Task &t)
+{
+    static char resp[16384];
+    char path[160], body[128], sub[64] = "";
+    snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", t.conf.account);
+    snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", t.key);
+    u32 s = r2_cf("PUT", path, t.token, body, resp, sizeof resp);
+    bool ok = r2_ok(s) && json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) && sub[0];
+    AcquireSRWLockExclusive(&g_r2.lock);
+    R2Address &a = g_r2.address;
+    if (ok) {
+        str_set(a.sub, sub);
+        a.state = R2_ADDR_IDLE;
+        a.why[0] = 0;
+        a.ask = false;
+    } else {
+        a.state = R2_ADDR_FAILED;
+        r2_address_why(s, resp, a.why, sizeof a.why);
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (ok) log_line("r2: the workers.dev subdomain is now %s", sub);
+    else log_line("r2: couldn't rename the workers.dev subdomain (%u)", s);
+    r2_post(ok ? R2_EV_ADDRESS : R2_EV_STATUS, 0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -5896,6 +5992,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_RETITLE: r2_run_retitle(t); break;
         case R2_T_REEMOJI: r2_run_reemoji(t); break;
         case R2_T_REMOVE: r2_run_remove(t); break;
+        case R2_T_ADDRESS: r2_run_address(t); break;
         }
         SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
         SecureZeroMemory(t.token, sizeof t.token);
@@ -6359,9 +6456,27 @@ static void r2_connected(Config &c, const R2Conf &f)
 
 static void r2_removed_here();
 
+// The links' address on the new subdomain `sub`, when it is a workers.dev one.
+static void r2_address_apply(Config &c, const char *sub)
+{
+    i32 n = (i32)strlen(c.r2_public_url), m = (i32)strlen(".workers.dev");
+    if (n < m || strcmp(c.r2_public_url + n - m, ".workers.dev")) return;
+    snprintf(c.r2_public_url, sizeof c.r2_public_url, "https://%s.%s.workers.dev", R2_WORKER_NAME, sub);
+}
+
 static void r2_on_event(const Event &e)
 {
     share_poll();
+    if (e.a == R2_EV_ADDRESS) {
+        AcquireSRWLockShared(&g_r2.lock);
+        char sub[64];
+        str_set(sub, g_r2.address.sub);
+        ReleaseSRWLockShared(&g_r2.lock);
+        r2_address_apply(g_app.config, sub);
+        config_save(g_app.config, g_app.paths);
+        log_line("r2: links now at %s", g_app.config.r2_public_url);
+        return;
+    }
     if (e.a == R2_EV_REMOVED) {
         r2_removed_here();
         return;
@@ -6664,6 +6779,53 @@ static void r2_remove(bool save)
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (!r2_queue(t)) r2_rm_fail("Busy: try again in a moment");
     SecureZeroMemory(&t, sizeof t);
+}
+
+// The address window's state, with the links a new name stops.
+static R2Address r2_address()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    R2Address a = g_r2.address;
+    a.links = 0;
+    for (i32 i = 0; i < g_r2.count; i++) a.links += r2_in_bucket(g_r2.shares[i]);
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return a;
+}
+
+// Renames the account's workers.dev subdomain (r2_run_address).
+static void r2_address_change(const char *name)
+{
+    static R2Task t;
+    r2_setup_task(&t, R2_T_ADDRESS);
+    str_set(t.key, name);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.state = R2_ADDR_SAVING;
+    g_r2.address.why[0] = 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    log_line("r2: renaming the workers.dev subdomain to %s", name);
+    if (!r2_queue(t)) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.address.state = R2_ADDR_FAILED;
+        str_set(g_r2.address.why, "Busy: try again in a moment");
+        ReleaseSRWLockExclusive(&g_r2.lock);
+    }
+    SecureZeroMemory(&t, sizeof t);
+}
+
+// Done with the address window; `ask` shows it again (`show setup-sharing-address`), with `sample` as the subdomain
+// when none is known.
+static void r2_address_ask(bool ask, const char *sample = 0)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.ask = ask;
+    if (sample && !g_r2.address.sub[0]) {
+        str_set(g_r2.address.sub, sample);
+        g_r2.address.others = -1;
+    }
+    if (g_r2.address.state == R2_ADDR_FAILED) g_r2.address.state = R2_ADDR_IDLE;
+    g_r2.address.why[0] = 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
 // Where a removal is.
