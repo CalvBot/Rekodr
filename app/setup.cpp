@@ -114,16 +114,6 @@ static f32 setup_keycap(ImDrawList *dl, ImVec2 p, f32 h, const char *name, u32 r
 // page.
 enum SetupPage { SETUP_WELCOME, SETUP_FOLDER, SETUP_DETECTION, SETUP_DEVELOPMENT, SETUP_SHARING, SETUP_PAGES };
 
-// A page's step and name in a rounded outline at (x0, y): "STEP 1 OF 5 - WELCOME". Returns the y under it.
-static f32 setup_step_chip(ImDrawList *dl, f32 x0, f32 y, i32 page, const char *name)
-{
-    char chip[64];
-    snprintf(chip, sizeof chip, "STEP %d OF %d - %s", page + 1, SETUP_PAGES, name);
-    f32 sh = g_font_small->FontSize, ch = sh + dp(8), cw = text_w(g_font_small, chip) + dp(20);
-    dl->AddRect(ImVec2(x0, y), ImVec2(x0 + cw, y + ch), col32(COL_OFF), ch / 2, 0, dp(1));
-    opt_text_at(dl, g_font_small, ImVec2(x0 + dp(10), y + dp(4)), COL_DIM, chip, x0 + cw);
-    return y + ch + dp(14);
-}
 static i32 g_setup_page;
 static bool g_setup_key_listen; // Welcome's clip key is waiting for new keys
 static bool g_setup_key_ask;        // show setup-key: Welcome starts waiting for keys when it is drawn
@@ -373,7 +363,6 @@ static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
 static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
-    y = setup_step_chip(dl, x0, y, SETUP_WELCOME, "WELCOME");
     setup_text_tracked(dl, g_font_hero, ImVec2(x0, y), COL_TEXT, "Welcome to " APP_NAME, -dp(0.6f));
     y += g_font_hero->FontSize + dp(8);
     opt_text_at(dl, g_font, ImVec2(x0, y), COL_DIM, APP_NAME " is always recording, so you can clip something after it happens.",
@@ -437,17 +426,6 @@ static Path setup_buffer_for(const Path &from, const Path &to, const Path &buffe
     };
     if (_wcsicmp(buffer.s, def.s) && _wcsicmp(buffer.s, own(from).s)) return buffer;
     return own(to);
-}
-
-// The drive to suggest: the solid-state one Windows isn't on with the most free space, if it has room. -1 for none.
-static i32 setup_drive_recommended(const SetupDrive *d, i32 n)
-{
-    i32 best = -1;
-    for (i32 i = 0; i < n; i++) {
-        bool ssd = d[i].kind == DRIVE_KIND_NVME || d[i].kind == DRIVE_KIND_SATA_SSD || d[i].kind == DRIVE_KIND_SSD;
-        if (ssd && !d[i].windows && d[i].free >= SETUP_LOW_BYTES && (best < 0 || d[i].free > d[best].free)) best = i;
-    }
-    return best;
 }
 
 // The drives' grid: SETUP_DRIVE_COLS in a row at most (two at least, so one drive isn't page-wide), as many rows as
@@ -582,10 +560,10 @@ static const char *setup_drive_kind_icon(DriveKind k)
     return k == DRIVE_KIND_REMOVABLE ? "\xEE\xA2\x8E" : k == DRIVE_KIND_NETWORK ? ICON_SERVER : "\xEE\xB6\xA2"; // E88E, EDA2
 }
 
-// One drive: its letter and name; its kind; a bar of how full it is; its free space; and under that, Recommended
-// or Windows drive where one fits. The one the save folder is on is raised and edged in the accent, as a picked answer is; all keep
+// One drive: its letter and name; its kind; a bar of how full it is; its free space; and under that, on the drive
+// Windows is on, Windows drive. The one the save folder is on is raised and edged in the accent, as a picked answer is; all keep
 // their size and place.
-static bool setup_drive_card(const SetupDrive &d, bool chosen, bool recommended, f32 w, f32 h)
+static bool setup_drive_card(const SetupDrive &d, bool chosen, f32 w, f32 h)
 {
     ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
     char letter[8], free_text[32], line[48];
@@ -619,8 +597,7 @@ static bool setup_drive_card(const SetupDrive &d, bool chosen, bool recommended,
     snprintf(line, sizeof line, "%s free", free_text);
     opt_text_at(dl, g_font_bold, ImVec2(x0, y), low ? COL_WARN : chosen || hot ? COL_TEXT : COL_DIM, line, x1);
     y += g_font_bold->FontSize + dp(6);
-    if (recommended) opt_text_at(dl, g_font_small, ImVec2(x0, y), COL_ACCENT, "Recommended", x1);
-    else if (d.windows) opt_text_at(dl, g_font_small, ImVec2(x0, y), COL_FAINT, "Windows drive", x1);
+    if (d.windows) opt_text_at(dl, g_font_small, ImVec2(x0, y), COL_FAINT, "Windows drive", x1);
     return clicked;
 }
 
@@ -630,7 +607,6 @@ static bool setup_drive_card(const SetupDrive &d, bool chosen, bool recommended,
 static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
-    y = setup_step_chip(dl, x0, y, SETUP_FOLDER, "FOOTAGE");
     y = setup_page_head(dl, x0, x1, y, "Where should footage go?", 0);
     // The drives, read again (on a worker) when the page comes into view and after the folder changes. They sit in
     // a grid of SETUP_DRIVE_COLS; past SETUP_DRIVE_ROWS rows it scrolls in its box, which keeps its height.
@@ -650,7 +626,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     Path from = c.save_dir;
     wchar_t on = c.save_dir.s[1] == L':' ? (wchar_t)towupper(c.save_dir.s[0]) : 0;
     f32 gap = dp(12), card_h = dp(136);
-    i32 cols, rows, best = setup_drive_recommended(drives, drive_count);
+    i32 cols, rows;
     setup_drive_grid(drive_count, &cols, &rows);
     bool scrolls = rows > SETUP_DRIVE_ROWS;
     f32 box_h = (scrolls ? SETUP_DRIVE_ROWS : rows) * (card_h + gap) - gap;
@@ -665,7 +641,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         for (i32 i = 0; i < drive_count; i++) {
             ImGui::SetCursorScreenPos(ImVec2(top.x + (i % cols) * (cw + gap), top.y + (i / cols) * (card_h + gap)));
             ImGui::PushID(i);
-            if (setup_drive_card(drives[i], drives[i].letter == on, i == best, cw, card_h) && drives[i].letter != on) {
+            if (setup_drive_card(drives[i], drives[i].letter == on, cw, card_h) && drives[i].letter != on) {
                 c.save_dir = setup_folder_on(config_default_save_dir(), drives[i].letter);
                 changed = true;
             }
@@ -816,56 +792,41 @@ static f32 setup_detection_example(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     return y + sh + dp(8) + card_h;
 }
 
-// What is done by hand without the service, in two columns, and the player's own SteamGridDB key.
-static void setup_detection_by_hand(ImDrawList *dl, f32 x0, f32 x1, f32 ly)
+// The player's own SteamGridDB key, for art the service would have found: a card with the key's box and Get a key.
+// Returns the y under it.
+static f32 setup_detection_own_key(f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
-    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
-    f32 gap = dp(24), ew = floorf((x1 - x0 - gap) / 2);
-    static const char *const icons[] = {ICON_EDIT, ICON_APPS, ICON_GAME, ICON_TAG};
-    static const char *const lines[] = {"Name each game Discord doesn't know", "Sort it in Options > Apps",
-                                        "Add your own key for its art", "Go without modpack names and emojis"};
-    opt_text_at(dl, g_font_bold, ImVec2(x0, ly), COL_TEXT, "Without it, you", x1);
-    ly += bh + dp(8);
-    for (i32 i = 0; i < 4; i++) {
-        f32 lx = x0 + (i % 2) * (ew + gap), row = ly + (i / 2) * (sh + dp(8)), is = dp(14);
-        dl->AddText(g_font_icon, is, ImVec2(lx, floorf(row + (sh - is) / 2 + dp(1))), col32(COL_DIM), icons[i]);
-        opt_text_at(dl, g_font_small, ImVec2(lx + dp(24), row), COL_DIM, lines[i], lx + ew);
-    }
-
-    // The player's own SteamGridDB key, for art the service would have found
-    f32 pad = dp(16), cy = ly + 2 * (sh + dp(8)) + dp(4);
-    f32 key_h = pad + bh + dp(4) + sh + dp(8) + fh + pad;
-    dl->AddRectFilled(ImVec2(x0, cy), ImVec2(x1, cy + key_h), col32(COL_PANEL), dp(12));
-    f32 bw = text_w(g_font, "Get a key") + dp(36), text_end = x1 - pad - bw - dp(12);
-    opt_text_at(dl, g_font_bold, ImVec2(x0 + pad, cy + pad), COL_TEXT, "Your own SteamGridDB key", text_end);
-    opt_text_at(dl, g_font_small, ImVec2(x0 + pad, cy + pad + bh + dp(4)), COL_DIM,
-                "Free: sign in at steamgriddb.com, then Preferences > API", text_end);
-    ImGui::SetCursorScreenPos(ImVec2(x1 - pad - bw, floorf(cy + pad + (bh + dp(4) + sh - fh) / 2)));
-    if (kit_button("Get a key##setupsgdb", KIT_SECONDARY, ImVec2(bw, 0))) open_url(OPT_SGDB_KEY_URL);
-    ImGui::SetCursorScreenPos(ImVec2(x0 + pad, cy + pad + bh + dp(4) + sh + dp(8)));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 pad = dp(16), fh = ImGui::GetFrameHeight(), h = pad + fh + pad;
+    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_PANEL), dp(12));
+    f32 bw = text_w(g_font, "Get a key") + dp(36);
+    ImGui::SetCursorScreenPos(ImVec2(x0 + pad, y + pad));
     char key[sizeof c.sgdb_key];
-    if (opt_text("##setupsgdbkey", c.sgdb_key, x1 - x0 - 2 * pad, ImGuiInputTextFlags_Password, "Paste your key here", key,
-                 sizeof key)) {
+    if (opt_text("##setupsgdbkey", c.sgdb_key, x1 - x0 - 2 * pad - bw - dp(12), ImGuiInputTextFlags_Password,
+                 "Paste your SteamGridDB key", key, sizeof key)) {
         str_set(c.sgdb_key, trim(key));
         log_line("setup: own SteamGridDB key %s", c.sgdb_key[0] ? "set" : "cleared");
         options_apply(0);
     }
+    ImGui::SetCursorScreenPos(ImVec2(x1 - pad - bw, y + pad));
+    if (kit_button("Get a key##setupsgdb", KIT_SECONDARY, ImVec2(bw, 0))) open_url(OPT_SGDB_KEY_URL);
+    return y + h;
 }
 
 // Game detection: whether Rekodr's service is asked about the player's games (art_service) and told the games the
 // player picks (gamedb_pick). No turns it off, so nothing about a game goes to the service; games are then named from
-// Discord's game list and the names the player types.
+// Discord's game list and the names the player types, and art can come from the player's own SteamGridDB key. Under
+// the pictures, one line says what the answer picked means.
 static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
-    y = setup_step_chip(dl, x0, y, SETUP_DETECTION, "GAME DETECTION");
     y = setup_page_head(dl, x0, x1, y, "Use our game detection?",
                         APP_NAME " looks at a game's exe and checks it against our list, so your clips get the game's "
                         "name and art.", true);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Sure", "No thanks"};
-    static const char *const subs[] = {0, "Only Discord's game list; the rest by hand"};
+    static const char *const subs[] = {0, 0};
     bool on = c.game_lookup && c.art_service.s[0];
     ImGui::BeginDisabled(!c.game_lookup);
     i32 hit = setup_pair("detect", titles, subs, on ? 0 : 1, x1 - x0, pair_h);
@@ -884,8 +845,12 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
         ey += g_font_small->FontSize + dp(10);
     }
     ey = setup_detection_example(dl, x0, x1, ey);
-    if (!c.game_lookup || on) return;
-    setup_detection_by_hand(dl, x0, x1, ey + dp(14));
+    if (!c.game_lookup) return;
+    if (!on) ey = setup_detection_own_key(x0, x1, ey + dp(16));
+    opt_text_at(dl, g_font_small, ImVec2(x0, ey + dp(16)), COL_DIM,
+                on ? "Your games get their proper names and art from our list."
+                   : "You name games Discord doesn't know, and art comes from your own key.",
+                x1);
 }
 
 // Help development: the daily report and the settings one (the same switch as Options' Send usage stats, in plainer
@@ -893,7 +858,6 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
 static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
-    y = setup_step_chip(dl, x0, y, SETUP_DEVELOPMENT, "HELP DEVELOPMENT");
     y = setup_page_head(dl, x0, x1, y, "Help development?",
                         "We learn how " APP_NAME " runs on PCs like yours. Once a day: the version, Windows build, "
                         "encoder, FPS and resolution, slow-PC warnings, and how much it gets used in each game. We also "
@@ -1077,7 +1041,6 @@ static void setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h, con
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, fh = ImGui::GetFrameHeight();
-    y = setup_step_chip(dl, x0, y, SETUP_SHARING, "STORAGE & LINKS");
     char lead[240];
     snprintf(lead, sizeof lead, "Instead of fighting the usual %d MB file limit, upload clips to your free Cloudflare "
              "R2 storage and share links that embed and play right in chat.", USUAL_SHARE_MB);
