@@ -36,6 +36,9 @@ set "REKODR_FFMPEG=%CD%\deps\ffmpeg"
 :have_ffmpeg
 if not exist "%REKODR_FFMPEG%\include\libavcodec\avcodec.h" (echo error: no FFmpeg bundle in %REKODR_FFMPEG%& exit /b 1)
 set FLAGS=%FLAGS% /I"%REKODR_FFMPEG%\include"
+rem The bundle's release tag (BUILD.txt's first word), for the About page's link to its source
+for /f "usebackq tokens=1 delims=:" %%t in ("%REKODR_FFMPEG%\BUILD.txt") do if not defined FFMPEG_TAG set "FFMPEG_TAG=%%t"
+set FLAGS=%FLAGS% /DFFMPEG_TAG=\"%FFMPEG_TAG%\"
 set LIBS=%LIBS% /LIBPATH:"%REKODR_FFMPEG%\lib" avcodec.lib avformat.lib avfilter.lib avutil.lib swscale.lib swresample.lib avdevice.lib
 rem Delay-loaded, so the setup starts without them and the exe finds them in its version folder (install.cpp).
 set LIBS=%LIBS% delayimp.lib /ignore:4199

@@ -379,9 +379,7 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
   hierarchies or RAII wrappers. Data-oriented: fixed arrays where the maximum is known.
 - **Dependencies:** the Windows SDK (D3D11, DXGI, Media Foundation, WASAPI, Shell), Dear ImGui and the Zstandard
   decoder (vendored source), and FFmpeg's libraries as DLLs beside the exe (`app\deps\ffmpeg`, or the folder
-  `REKODR_FFMPEG` names, when building). ffmpeg.exe is the one set in settings, else Rekodr's own copy,
-  else one on the PATH or from winget that passes a check (8 or later, with the filters and encoders Rekodr
-  uses); with none, Rekodr downloads a pinned build (FFmpeg 8.1.1, GPL) from GitHub on first start.
+  `REKODR_FFMPEG` names, when building). Rekodr runs no ffmpeg.exe.
 - **Games database** (`gamedb.cpp`): which exe is which game, its proper name, its icon and cover. Nothing is
   shipped; Rekodr fetches Discord's public list of detectable games (about 25,000, with each game's exe names,
   the folders they sit in, and the command line that tells apart an exe several games share, such as `javaw.exe`)
@@ -393,8 +391,7 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
   along with Rekodr's own service, which names games the
   list can't and hands out art from SteamGridDB and IGDB, the daily usage counts and feedback; the service and
   the counts also have their own switches. With the player's own SteamGridDB key, art comes from SteamGridDB
-  directly. Apart from those, Rekodr fetches new versions from its GitHub releases (Update by itself), ffmpeg
-  from GitHub when none is found, how rare a Steam achievement is from Steam's public API (Auto markers), and
+  directly. Apart from those, Rekodr fetches new versions from its GitHub releases (Update by itself), how rare a Steam achievement is from Steam's public API (Auto markers), and
   uploads to the player's own R2 bucket or uploaders when a clip is shared as a link.
 - **lifelog:** no code link. Shared data (the game list, app categories, and lifelog's view of what's playing if
   wanted) goes through plain files that both read. Rekodr has its own small process watcher, icon extraction and

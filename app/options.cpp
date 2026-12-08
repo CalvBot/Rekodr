@@ -3028,134 +3028,6 @@ static void opt_rows_buffer()
 static bool g_opt_show_audio; // "show audio": Recording scrolled to its Audio
 static bool g_opt_top;     // "show <tab>": the page opens scrolled to its top, once
 static bool g_opt_show_r2; // "show cloudflare": Integrations scrolled to Cloudflare's Advanced rows, open
-static void ffget_get_and_use(); // ffget.cpp
-static void ffget_uninstall();
-static bool ffget_running();
-static bool ffget_removing();
-static bool ffget_note(char *out, i32 cap, bool *failed);
-
-// Where a file really is: a link (winget's Links folder holds links) followed to its target. The path itself if it
-// can't be opened.
-static Path opt_real_path(const Path &p)
-{
-    Path out = p;
-    HANDLE h = CreateFileW(p.s, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
-                           FILE_FLAG_BACKUP_SEMANTICS, 0);
-    if (h == INVALID_HANDLE_VALUE) return out;
-    wchar_t full[MAX_PATH + 8];
-    DWORD n = GetFinalPathNameByHandleW(h, full, COUNT(full), VOLUME_NAME_DOS);
-    CloseHandle(h);
-    if (n == 0 || n >= COUNT(full)) return out;
-    const wchar_t *s = full;
-    if (!wcsncmp(s, L"\\\\?\\UNC\\", 8)) swprintf(out.s, MAX_PATH, L"\\\\%s", s + 8);
-    else wcsncpy_s(out.s, s + (wcsncmp(s, L"\\\\?\\", 4) ? 0 : 4), _TRUNCATE);
-    return out;
-}
-
-// Which ffmpeg records and saves, with its version, where it came from (picked by hand, found on the PATH or by
-// winget, or Rekodr's own copy) and the full path of the file. Choose picks an ffmpeg.exe, which is checked and
-// refused with the reason if it falls short; Auto goes back to finding one. Below it, Rekodr's own copy: Download
-// (and use it, even when another is found), Use, Uninstall.
-static FfCheck g_ff_used, g_ff_pick;
-
-static void opt_rows_ffmpeg(Config &c)
-{
-    static Path picked;        // checked before it's used
-    static char refused[256];  // why the last pick wasn't used, for a while
-    static f64 refused_until;
-    f64 now = ImGui::GetTime();
-    if (picked.s[0]) {
-        if (const FfCheck *k = ffcheck_of(g_ff_pick, picked)) {
-            if (k->ok) {
-                c.ffmpeg = picked;
-                log_line("options: ffmpeg %ls (%s)", picked.s, k->version);
-                options_apply(APPLY_RECORDER | APPLY_AUDIO);
-            } else {
-                snprintf(refused, sizeof refused, "Not used: %s", k->why);
-                refused_until = now + 12;
-                log_line("options: ffmpeg %ls not used: %s", picked.s, k->why);
-            }
-            picked = {};
-        }
-    }
-    Path found, own = ffget_exe();
-    bool have = ffmpeg_find(c.ffmpeg, &found);
-    if (have && (!g_ff_used.busy && (!g_ff_used.done || _wcsicmp(g_ff_used.exe.s, found.s)))) ffcheck_start(&g_ff_used, found);
-    const FfCheck *k = have ? ffcheck_of(g_ff_used, found) : 0;
-    bool own_used = have && !_wcsicmp(found.s, own.s);
-    const char *from = own_used ? APP_NAME "'s own copy" : c.ffmpeg.s[0] ? "picked by hand"
-                       : !_wcsicmp(found.s, ffmpeg_winget().s) ? "from winget" : "on the PATH";
-    char sub[320];
-    if (picked.s[0]) snprintf(sub, sizeof sub, "Checking the one you picked");
-    else if (refused[0] && now < refused_until) { str_set(sub, refused); opt_warn(sub); }
-    else if (!have) { str_set(sub, c.ffmpeg.s[0] ? "The one picked isn't there, so nothing records" : "None found, so nothing records"); opt_warn(sub); }
-    else if (!k) snprintf(sub, sizeof sub, "Checking the one %s", own_used ? "in use" : from);
-    else if (!k->ok) { snprintf(sub, sizeof sub, "%s %s: %s", k->version, from, k->why); opt_warn(sub); }
-    else snprintf(sub, sizeof sub, "%s, %s", k->version, from);
-    if (picked.s[0] || g_ff_used.busy || g_ff_pick.busy || (refused[0] && now < refused_until)) ui_wake();
-
-    // The file in use, a link followed to where it really is; the one picked by hand when it isn't there
-    static Path real_of, real;
-    Path shown = have ? found : c.ffmpeg;
-    if (_wcsicmp(real_of.s, shown.s)) {
-        real_of = shown;
-        real = shown.s[0] ? opt_real_path(shown) : Path{};
-    }
-    char where[MAX_PATH * 3];
-    wide_to_utf8(real.s, where, sizeof where);
-
-    // Three lines (name, version and source, path) in a row of one height, whatever they say
-    f32 bgap = ImGui::GetStyle().ItemSpacing.x;
-    f32 bw = text_w(g_font, "Download") + dp(32); // every button here is this wide
-    const char *warn = g_row_warn;
-    g_row_warn = 0;
-    opt_find("ffmpeg");
-    opt_row_begin(0, 0, 2 * bw + bgap, dp(70));
-    {
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        f32 max_x = g_row.x1 - (2 * bw + bgap) - dp(20), x = g_row.x0;
-        f32 nh = g_font->FontSize, sh = g_font_small->FontSize, gap = dp(3);
-        f32 ty = floorf(g_row.y + (g_row.h - nh - 2 * (gap + sh)) / 2);
-        char line[340];
-        snprintf(line, sizeof line, warn ? ICON_WARNING "  %s" : "%s", sub);
-        opt_text_at(dl, g_font, ImVec2(x, ty), COL_TEXT, "ffmpeg", max_x);
-        opt_text_at(dl, g_font_small, ImVec2(x, ty + nh + gap), warn ? COL_WARN : COL_DIM, line, max_x);
-        opt_text_mid(dl, g_font_small, ImVec2(x, ty + nh + 2 * gap + sh), COL_FAINT, where, max_x);
-    }
-    if (kit_button("Choose##ffpick", KIT_SECONDARY, ImVec2(bw, 0), !picked.s[0] && !g_ff_pick.busy)) {
-        Path p = {};
-        if (pick_file(have ? found : c.ffmpeg, &p, L"ffmpeg", L"ffmpeg.exe") && ffcheck_start(&g_ff_pick, p)) {
-            picked = p;
-            refused[0] = 0;
-        }
-    }
-    ImGui::SameLine(0, bgap);
-    if (kit_button("Auto##ffauto", KIT_SECONDARY, ImVec2(bw, 0), c.ffmpeg.s[0] != 0)) {
-        c.ffmpeg = {};
-        log_line("options: ffmpeg found by itself");
-        options_apply(APPLY_RECORDER | APPLY_AUDIO);
-    }
-    opt_row_end();
-
-    char note[256];
-    bool failed = false, busy = ffget_running(), removing = ffget_removing();
-    bool own_here = !removing && GetFileAttributesW(own.s) != INVALID_FILE_ATTRIBUTES;
-    bool own_dir = !removing && GetFileAttributesW(ffget_dir().s) != INVALID_FILE_ATTRIBUTES;
-    if (ffget_note(note, sizeof note, &failed)) {
-        if (failed) opt_warn(note);
-        if (!failed) ui_wake();
-    } else {
-        snprintf(note, sizeof note, "FFmpeg 8.1.1, gyan.dev's GPL build, %s",
-                 own_here ? (own_used ? "in use" : "not in use") : "a 96 MB download");
-    }
-    opt_row_begin(APP_NAME "'s copy", note, 2 * bw + bgap);
-    const char *get = own_here ? "Use##ffget" : ffget_failed() ? "Retry##ffget" : "Download##ffget";
-    if (kit_button(get, KIT_SECONDARY, ImVec2(bw, 0), !busy && !removing && !own_used)) ffget_get_and_use();
-    ImGui::SameLine(0, bgap);
-    if (kit_button("Uninstall##ffdel", KIT_SECONDARY, ImVec2(bw, 0), own_dir && !busy)) ffget_uninstall();
-    opt_row_end();
-}
-
 // Clip audio's controls, in Options and in the Timeline's session dialog: what the Mix takes, a chip per kind of
 // track; the mics in it with their sound or as recorded; the tracks the file keeps. Each returns true on a change.
 static const char *const CLIP_MIX_CHIPS[] = {"Games", "Chat", "Other apps", "Mic", "Extra mics"}; // MixPart order
@@ -3461,11 +3333,6 @@ static void options_recording()
         log_line("options: raw mic track %s", c.mic_raw ? "on" : "off");
         options_apply(0);
     }
-    opt_card_end();
-
-    opt_section("FFMPEG");
-    opt_card_begin();
-    opt_rows_ffmpeg(c);
     opt_card_end();
 
     opt_section("WEBCAM");
@@ -7388,14 +7255,14 @@ static void options_general()
         else update_stop();
         options_apply(0);
     }
-    // The licence button only for the build Rekodr fetched (ffget.cpp); one found on the PATH has its own.
-    Path licence = path_join(ffget_dir(), L"ffmpeg-8.1.1-full_build-shared\\LICENSE");
-    bool fetched = GetFileAttributesW(licence.s) != INVALID_FILE_ATTRIBUTES;
-    f32 lic_w = text_w(g_font, "Licence") + dp(32);
-    opt_row_begin("FFmpeg 8.1.1 (gyan.dev build), GPL", fetched ? "Records and saves the video" : "Records and saves the video. This one is yours, not the one " APP_NAME " fetches",
-                  fetched ? lic_w : 0);
-    if (fetched && kit_button("Licence##fflicence", KIT_SECONDARY, ImVec2(lic_w, 0)))
-        ShellExecuteW(0, L"open", L"notepad.exe", licence.s, 0, SW_SHOWNORMAL);
+    // FFmpeg's notice: its libraries come with Rekodr (ffmpeg\build.ps1), under the GPL; Source opens the release with
+    // their licences and the source of every library built in
+    f32 src_w = text_w(g_font, "Source") + dp(32);
+    char ffname[64];
+    snprintf(ffname, sizeof ffname, "FFmpeg %s", av_version_info());
+    opt_row_begin(ffname, "Records and saves the video. Its libraries come with " APP_NAME ", under the GPL", src_w);
+    if (kit_button("Source##ffsource", KIT_SECONDARY, ImVec2(src_w, 0)))
+        ShellExecuteW(0, L"open", L"https://github.com/CalvBot/Rekodr/releases/tag/" FFMPEG_TAG, 0, 0, SW_SHOWNORMAL);
     opt_row_end();
     opt_card_end(0);
 }

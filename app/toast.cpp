@@ -712,9 +712,8 @@ static void toast_share(Toast &t)
         toast_share_start(t, it.info, it.info.game, it.key);
         return;
     }
-    Path ffmpeg;
-    if (g_toast_probe.state == 1 || !ffmpeg_find(g_app.config.ffmpeg, &ffmpeg)) {
-        toast_share_end(t, false, g_toast_probe.state == 1 ? "Busy: try again in a moment" : "Share needs ffmpeg");
+    if (g_toast_probe.state == 1) {
+        toast_share_end(t, false, "Busy: try again in a moment");
         return;
     }
     wcsncpy(g_toast_probe.file.s, want, MAX_PATH - 1);

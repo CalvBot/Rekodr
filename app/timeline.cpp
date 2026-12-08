@@ -688,9 +688,7 @@ static void tl_share_poll()
         SaveJobView *v = save_view(tl.job);
         if (v && v->state < SAVE_DONE) return;
         if (!v || v->state != SAVE_DONE) return tl_share_end(false, v && v->error[0] ? v->error : "The save didn't finish");
-        Path ffmpeg;
         if (g_tl_probe.state == 1) return tl_share_end(false, "Busy: try again in a moment");
-        if (!ffmpeg_find(g_app.config.ffmpeg, &ffmpeg)) return tl_share_end(false, "Share needs ffmpeg");
         utf8_to_wide(v->path, g_tl_probe.file.s, MAX_PATH);
         g_tl_probe.state = 1;
         HANDLE th = CreateThread(0, 0, tl_probe_thread, 0, 0, 0);

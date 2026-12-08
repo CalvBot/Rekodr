@@ -986,5 +986,4 @@ static void setup_window()
         setup_finish("finished");
     }
     ImGui::EndChild();
-    ffget_bar();
 }

@@ -981,7 +981,6 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "editor_lane")) c->editor_lane = atoi(value);
     else if (!strcmp(key, "editor_zoom_view")) c->editor_zoom_view = atoi(value) == 1;
     else if (!strcmp(key, "min_free_gb")) real(&c->min_free_gb);
-    else if (!strcmp(key, "ffmpeg")) path(&c->ffmpeg);
     else if (!strcmp(key, "output_idx")) c->output_idx = atoi(value);
     else if (!strcmp(key, "popup_monitor")) c->popup_monitor = atoi(value);
     else if (!strcmp(key, "popup_corner")) c->popup_corner = corner_parse(value);
@@ -1295,7 +1294,6 @@ static bool config_save(const Config &c, const Paths &paths)
     boolean("buffer_size_own", c.buffer_size_own);
     fprintf(f, "buffer_hours = %g\nbuffer_gb = %g\n", c.buffer_hours, c.buffer_gb);
     fprintf(f, "min_free_gb = %g\n", c.min_free_gb);
-    path("ffmpeg", c.ffmpeg);
     if (!c.watch_count) fprintf(f, "watch = none\n");
     for (i32 i = 0; i < c.watch_count; i++) path("watch", c.watch_dirs[i]);
     path("discord_dir", c.discord_dir);

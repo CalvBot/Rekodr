@@ -158,6 +158,17 @@ static i64 update_get(const wchar_t *url, const wchar_t *headers, i64 max, char 
     return total;
 }
 
+// A SHA-256 digest as 64 lowercase hex digits
+static void hex32(const u8 h[32], char out[65])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (i32 i = 0; i < 32; i++) {
+        out[i * 2] = digits[h[i] >> 4];
+        out[i * 2 + 1] = digits[h[i] & 15];
+    }
+    out[64] = 0;
+}
+
 static bool update_sha256(const void *data, size_t n, u8 out[32])
 {
     BCRYPT_ALG_HANDLE alg = 0;

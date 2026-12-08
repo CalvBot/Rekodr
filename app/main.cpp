@@ -35,7 +35,6 @@ static void run_command(const char *text)
         ui_show(SCREEN_EDITOR);
         editor_open_file(arg);
     }
-    else if (!strcmp(cmd, "fetch-ffmpeg")) ffget_start(true); // fetches the pinned ffmpeg even when one is found
     else if (!strcmp(cmd, "link") && *arg) {
         // link [host] <path>: shares a file as a link, on the host if one is named (bucket or an uploader's
         // name), else where Share's rule sends it; the log gets the address
@@ -413,7 +412,6 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ob_tick();
             sessions_tick();
             timeline_tick();
-            ffget_tick();
             backup_tick();
             r2_tick();
             telemetry_tick();
@@ -693,7 +691,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     recorder_start();
     audio_start();
     bm_start(); // a buffer move Rekodr was closed in the middle of carries on
-    ffget_start(); // no ffmpeg found: fetch the pinned build
     if (g_app.config.auto_update) update_start();
     gamedb_start(g_app.config.game_lookup);
     workerupd_start();
@@ -752,7 +749,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     workerupd_stop();
     gamedb_stop();
     r2_stop();
-    ffget_stop();
     update_stop();
     backup_stop();
     telemetry_stop();

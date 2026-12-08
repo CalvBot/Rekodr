@@ -179,7 +179,6 @@ struct R2Task {
     u8         pause;   // pause: 1 by hand, 2 past the day's plays; resume: 1 by hand
     bool       page;    // upload: with a preview page (share_link_page)
     char       undo[512]; // delete: a custom uploader's DeletionURL, fetched first
-    Path       ffmpeg;  // upload with a page: for its picture
     Path       social;  // upload with a page: the small copy to send beside the file (deleted after), "" = none
     i32        social_h; // upload: the small copy's height bound, 0 none needed, -1 none made
     f32        seconds; // upload: how long the clip plays
@@ -5803,8 +5802,6 @@ static void r2_run_remark(const R2Task &t)
     InterlockedExchange(&g_r2_remark_queued, 0);
     static struct { char key[R2_KEY_MAX]; u64 stamp; } seen[R2_MAX_SHARES];
     static i32 nseen;
-    Path ffmpeg = {};
-    if (!ffmpeg_find(g_app.config.ffmpeg, &ffmpeg)) return;
     u64 marks_file = r2_file_stamp(path_join(g_app.paths.local_dir, L"markers.tsv").s);
     i32 rewritten = 0;
     for (i32 i = 0; !g_r2.stop; i++) {
@@ -6438,7 +6435,7 @@ static void r2_on_save_event(const Event &e)
     if (t.kind == R2_T_UPLOAD && old >= 0 && g_r2.shares[old].host == HOST_R2) str_set(t.key, w.reuse);
     ReleaseSRWLockShared(&g_r2.lock);
     str_set(t.hosts, w.hosts);
-    t.page = to_r2 && g_app.config.share_link_page && ffmpeg_find(g_app.config.ffmpeg, &t.ffmpeg);
+    t.page = to_r2 && g_app.config.share_link_page;
     if (t.page && !second) { // cards that can't fetch the copy fast enough get a small copy of it
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
         i64 bytes = GetFileAttributesExW(t.file.s, GetFileExInfoStandard, &fa)

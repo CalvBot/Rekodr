@@ -670,7 +670,7 @@ static void test_r2_retitle()
     g_app.config.accent = keep_accent;
 }
 
-// The ffmpeg.exe the fixtures run, found before tests.exe takes its own home (main)
+// The ffmpeg.exe the fixtures run (a test tool, not Rekodr's): the one on the PATH, else the one winget linked
 static Path g_test_ffmpeg;
 
 static bool test_ffmpeg(Path *out)
@@ -1049,7 +1049,6 @@ static void test_save_seams()
     for (auto &sv : saves) {
         memset(w, 0, sizeof *w);
         w->req.audio = CLIP_AUDIO_DEFAULT;
-        w->cfg.ffmpeg = ffmpeg;
         w->cfg.buffer_dir = root;
         w->cfg.work_dir = path_join(root, L"work");
         w->cfg.play_dir = path_join(root, L"play");
@@ -1520,7 +1519,6 @@ static void test_save_overlap()
     SaveWork *w = &g_save_work;
     memset(w, 0, sizeof *w);
     w->req.audio = CLIP_AUDIO_DEFAULT;
-    w->cfg.ffmpeg = ffmpeg;
     w->cfg.buffer_dir = root;
     w->cfg.work_dir = path_join(root, L"work");
     w->cfg.play_dir = path_join(root, L"play");
@@ -1623,7 +1621,7 @@ static void test_watch_scan()
     put(game, L"sp.mp4");
     Path empty = path_join(watch, L"Empty Game");
     SHCreateDirectoryExW(0, empty.s, 0);
-    lib_scan(save, path_join(root, L"cache"), Path{}, SAVE_NAME_DEFAULT, path_join(root, L"buffer"), &watch, 1);
+    lib_scan(save, path_join(root, L"cache"), SAVE_NAME_DEFAULT, path_join(root, L"buffer"), &watch, 1);
     { // a folder with no videos yet is watched too
         bool held = false;
         for (i32 i = 0; i < (i32)g_lib_dir_count; i++) held |= !_wcsicmp(g_lib_dirs[i].path.s, empty.s) && g_lib_dirs[i].live;
@@ -1980,7 +1978,7 @@ static void test_telemetry()
           strstr(out, "\"hotkey_changed\":false") && strstr(out, "\"save_dir_changed\":false") && strstr(out, "\"r2_set\":false,") && strstr(out, "\"uploaders_set\":false}"));
         i32 names = 0;
         for (const char *p = out; *p; p++) names += *p == ':';
-        T(names == 73);
+        T(names == 72);
         swprintf(s.save_dir.s, MAX_PATH, L"D:\\Secret Folder");
         str_set(s.hotkeys[0].keys.s, "Ctrl+F9");
         str_set(s.sgdb_key, "abcdef0123456789");
@@ -2135,97 +2133,6 @@ static void test_first_run()
 
 static bool test_has_discord_steam(const FirstApp &a) { return strstr(a.where, "Discord") || strstr(a.where, "Valve"); }
 static bool test_has_none(const FirstApp &) { return false; }
-
-static void test_ffmpeg_check()
-{
-    char v[32], why[192];
-    T(ffmpeg_version("ffmpeg version 8.1.1-full_build-www.gyan.dev Copyright (c) 2000-2026", v, sizeof v) == 8);
-    T(!strcmp(v, "8.1.1"));
-    T(ffmpeg_version("ffmpeg version n7.1-12-gabc Copyright", v, sizeof v) == 7 && !strcmp(v, "7.1"));
-    T(ffmpeg_version("ffmpeg version N-121000-g1a2b3c4d5e-20260101 Copyright", v, sizeof v) == 0);
-    T(!strcmp(v, "N-121000-g1a2b3c4d5e"));
-    T(ffmpeg_version("ffmpeg version 2026-01-01-git-abc-full_build Copyright", v, sizeof v) == 0);
-    T(ffmpeg_version("not ffmpeg at all", v, sizeof v) == -1);
-
-    // The list lines are flags then the name; a name inside another or in a description doesn't count
-    const char *filters_ok = "Filters:\n  T.. = Timeline support\n  ------\n"
-                             " .. amix              N->A       Audio mixing.\n"
-                             " .. afftdn            A->A       Denoise.\n .. loudnorm A->A x\n"
-                             " .S xfade             VV->V      Cross fade.\n .. subtitles V->V x\n .. drawtext V->V x\n"
-                             " .. hwupload V->V x\n .. ddagrab           |->V       Desktop Duplication\r\n"
-                             " .. gfxcapture        |->V       Capture graphics\r\n";
-    const char *encoders = " V....D libx264              libx264 H.264\n A....D aac   AAC\n A....D libopus  Opus\n";
-    T(ffmpeg_lists(filters_ok, "gfxcapture") && ffmpeg_lists(filters_ok, "ddagrab"));
-    T(!ffmpeg_lists(filters_ok, "mix") && !ffmpeg_lists(filters_ok, "Desktop") && !ffmpeg_lists(encoders, "libx26"));
-    const char *ver = "ffmpeg version 8.1.1-full_build-www.gyan.dev Copyright";
-    T(ffmpeg_judge(ver, filters_ok, encoders, v, sizeof v, why, sizeof why) && !why[0]);
-    T(!ffmpeg_judge("ffmpeg version 7.1 Copyright", filters_ok, encoders, v, sizeof v, why, sizeof why));
-    T(strstr(why, "too old") && !strcmp(v, "7.1"));
-    T(!ffmpeg_judge("", filters_ok, encoders, v, sizeof v, why, sizeof why) && strstr(why, "didn't answer"));
-    const char *no_wgc = " .. amix N->A x\n .. afftdn A->A x\n .. loudnorm A->A x\n .. xfade VV->V x\n"
-                         " .. subtitles V->V x\n .. drawtext V->V x\n .. hwupload V->V x\n .. ddagrab |->V x\n";
-    T(!ffmpeg_judge(ver, no_wgc, " A....D aac AAC\n", v, sizeof v, why, sizeof why));
-    T(!strcmp(why, "it has no gfxcapture, libx264, libopus"));
-}
-
-// An ffmpeg on the PATH is used only once its check passed, and again unchecked when the file changes; Rekodr's own
-// copy comes before it.
-static void test_ffmpeg_find_checked()
-{
-    wchar_t temp[MAX_PATH], dir[MAX_PATH], old_path[32768], old_home[MAX_PATH] = {}, old_local[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH, temp);
-    swprintf(dir, MAX_PATH, L"%lsrekodr-fffind-%u", temp, GetCurrentProcessId());
-    CreateDirectoryW(dir, 0);
-    Path exe = {};
-    swprintf(exe.s, MAX_PATH, L"%ls\\ffmpeg.exe", dir);
-    FILE *f = _wfopen(exe.s, L"wb");
-    fputs("x", f);
-    fclose(f);
-    GetEnvironmentVariableW(L"PATH", old_path, COUNT(old_path));
-    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
-    GetEnvironmentVariableW(L"LOCALAPPDATA", old_local, MAX_PATH);
-    SetEnvironmentVariableW(L"PATH", dir);
-    SetEnvironmentVariableW(L"REKODR_HOME", dir);  // no own copy under it
-    SetEnvironmentVariableW(L"LOCALAPPDATA", dir); // nor a winget link
-    Path found;
-    T(!ffmpeg_find(Path{}, &found) && !found.s[0]);
-    ffmpeg_verdict_set(exe, false);
-    T(!ffmpeg_find(Path{}, &found));
-    ffmpeg_verdict_set(exe, true);
-    T(ffmpeg_find(Path{}, &found) && !_wcsicmp(found.s, exe.s));
-    HANDLE h = CreateFileW(exe.s, FILE_WRITE_ATTRIBUTES, 0, 0, OPEN_EXISTING, 0, 0);
-    FILETIME later = {0x12345678, 0x01d00000};
-    SetFileTime(h, 0, 0, &later);
-    CloseHandle(h);
-    T(ffmpeg_verdict(exe) == -1 && !ffmpeg_find(Path{}, &found)); // replaced: checked again before use
-    ffmpeg_verdict_set(exe, true);
-    Path own = ffget_exe();
-    wchar_t own_dir[MAX_PATH];
-    swprintf(own_dir, MAX_PATH, L"%ls\\local", dir);
-    CreateDirectoryW(own_dir, 0);
-    wcscat_s(own_dir, L"\\ffmpeg");
-    CreateDirectoryW(own_dir, 0);
-    wcscat_s(own_dir, L"\\ffmpeg-8.1.1-full_build-shared");
-    CreateDirectoryW(own_dir, 0);
-    wcscat_s(own_dir, L"\\bin");
-    CreateDirectoryW(own_dir, 0);
-    f = _wfopen(own.s, L"wb");
-    fputs("x", f);
-    fclose(f);
-    T(ffmpeg_find(Path{}, &found) && !_wcsicmp(found.s, own.s));
-    T(ffmpeg_find(exe, &found) && !_wcsicmp(found.s, exe.s)); // one picked in Options comes first
-    SetEnvironmentVariableW(L"PATH", old_path);
-    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
-    SetEnvironmentVariableW(L"LOCALAPPDATA", old_local);
-    DeleteFileW(own.s);
-    for (i32 i = 0; i < 4; i++) {
-        wchar_t *slash = wcsrchr(own_dir, L'\\');
-        RemoveDirectoryW(own_dir);
-        if (slash) *slash = 0;
-    }
-    DeleteFileW(exe.s);
-    RemoveDirectoryW(dir);
-}
 
 static void test_ffmpeg_tools_ignored()
 {
@@ -11450,7 +11357,6 @@ static void test_recorder_crash()
     saved_config = g_app.config;
     paths_init(&g_app.paths);
     config_defaults(&g_app.config, g_app.paths);
-    g_app.config.ffmpeg = ffmpeg; // found in the real home's folders
     g_app.config.fps = 30;
     str_set(g_app.config.codec.s, "h264");
     str_set(g_app.config.encoder.s, "cpu");
@@ -12258,7 +12164,12 @@ int main()
     bool started_by_tests = GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) != 0;
     if (started_by_tests && !test_home_hash()) return 1;
     SetEnvironmentVariableW(L"REKODR_TEST", L"1");
-    ffmpeg_find(Path{}, &g_test_ffmpeg);
+    if (!SearchPathW(0, L"ffmpeg.exe", 0, MAX_PATH, g_test_ffmpeg.s, 0)) {
+        wchar_t local[MAX_PATH];
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH))
+            swprintf(g_test_ffmpeg.s, MAX_PATH, L"%s\\Microsoft\\WinGet\\Links\\ffmpeg.exe", local);
+        if (GetFileAttributesW(g_test_ffmpeg.s) == INVALID_FILE_ATTRIBUTES) g_test_ffmpeg = {};
+    }
     if (!GetEnvironmentVariableW(L"REKODR_HOME", 0, 0)) {
         wchar_t temp[MAX_PATH];
         GetTempPathW(MAX_PATH, temp);
@@ -12293,8 +12204,6 @@ int main()
     test_first_run();
     test_first_apps();
     test_ffmpeg_tools_ignored();
-    test_ffmpeg_check();
-    test_ffmpeg_find_checked();
     test_clock();
     test_export_worker();
     test_export_media();

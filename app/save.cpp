@@ -33,7 +33,6 @@ static const i32 CAM_SAVE_GROUPS = 32;  // stretches of webcam footage one save 
 struct SaveSettings {
     Path    buffer_dir; // the job's own (SaveRequest.buffer_dir)
     Path    save_dir;
-    Path    ffmpeg;   // empty = not found
     Path    work_dir; // temp lists and graphs (under local_dir, so test copies keep to REKODR_HOME)
     Path    play_dir; // previews (Config::play_dir)
     char    name_template[128];
@@ -894,10 +893,6 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     out[0] = 0;
     w->ff_span = 0;
     if (req.kind == SAVE_KEEP || req.kind == SAVE_SHARE || req.kind == SAVE_LINK || req.kind == SAVE_RENDER) {
-        if (!w->cfg.ffmpeg.s[0]) {
-            snprintf(out, out_cap, "ffmpeg isn't ready yet (" APP_NAME " is getting it, or set its path in Options)");
-            return SAVE_EV_FAILED;
-        }
         return edit_run(w, out, out_cap);
     }
 
@@ -3178,9 +3173,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     str_set(v->name, name);
     sv.jobs_running++;
 
-    Path ffmpeg = {};
     const Config &c = g_app.config;
-    if (!ffmpeg_find(c.ffmpeg, &ffmpeg)) ffmpeg = {};
     AcquireSRWLockExclusive(&g_save_q.lock);
     CHECK(g_save_q.count < COUNT(g_save_q.items), "a free job slot means room in the queue; found %d queued",
           g_save_q.count);
@@ -3199,7 +3192,6 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     if (edit) r->edit = *edit;
     SaveSettings *s = &g_save_q.settings;
     s->save_dir = c.save_dir;
-    s->ffmpeg = ffmpeg;
     s->work_dir = g_app.paths.local_dir;
     s->play_dir = c.play_dir;
     str_set(s->name_template, c.name_template);
