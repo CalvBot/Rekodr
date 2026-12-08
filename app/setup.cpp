@@ -74,7 +74,7 @@ static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h, ID3D11
         *w = (i32)fw;
         *h = (i32)fh;
         if (blurred) {
-            pixels_blur(pixels, (i32)fw, (i32)fh, (i32)fw / 120 + 2);
+            pixels_blur(pixels, (i32)fw, (i32)fh, (i32)fw / 500 + 1); // light: the page still shows through
             *blurred = gpu_texture(pixels, (i32)fw, (i32)fh);
         }
     }
@@ -1059,13 +1059,12 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
     setup_rekodr_line(dl, ImVec2(ix, iy), COL_BLUE, ir);
 }
 
-static bool g_setup_r2_off;         // Sharing shows the R2-off page (setup_share_r2_off); the bar's Back leaves it
-static bool g_setup_r2_off_confirm; // `show setup-sharing-r2-off-confirm`: Continue without R2's confirm, open
+static bool g_setup_r2_off; // Sharing shows the R2-off page (setup_share_r2_off); the bar's Back leaves it
 
 // When a sign-in finds R2 off: the page says so over one plain card, as wide as Sharing's two and lined up with the
 // heading, holding what R2 costs, Cloudflare's checkout page, "R2 is on" once it is (r2_off_state), and at its foot
-// Continue without R2 and Activate R2. Continue without R2 asks first (lib_confirm), then finishes the setup with the
-// sign-in kept for R2 later (r2_quiet_check); the bar's Back goes to the sharing choice. The page
+// Continue without R2 and Activate R2. Continue without R2 finishes the setup with the sign-in kept for R2 later
+// (r2_quiet_check); the bar's Back goes to the sharing choice. The page
 // takes the height the window leaves, up to R2_OFF_PICTURE_MAX, so the card stays one group and its buttons show
 // without scrolling; the title and card sit in the middle of the room left over. Returns the y under the card.
 static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Status &st)
@@ -1090,22 +1089,12 @@ static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Sta
     bool without = kit_button("Continue without R2##setupr2off", KIT_SECONDARY, ImVec2(cw, 0),
                               st.state != R2_SETUP_BUSY);
     kit_outline_item();
-    if (without || g_setup_r2_off_confirm) {
+    if (without) {
         dev_click("setup", "r2 off continue without r2");
-        ImGui::OpenPopup("Continue without R2");
-        g_setup_r2_off_confirm = false;
+        setup_finish("finished without R2");
     }
     ImGui::SetCursorScreenPos(ImVec2(cx1 - pad - aw, ay));
     r2_activate_button("setup", st, aw);
-    if (lib_dialog_begin("Continue without R2")) {
-        i32 r = lib_confirm("Continue without R2?", "Share links won't work until R2 is on.",
-                            "Rekodr picks it up by itself once it is.", 0, 0, false, "Continue", KIT_PRIMARY,
-                            ICON_BACK "  Back");
-        if (r == 1) setup_finish("finished without R2");
-        if (r) ImGui::CloseCurrentPopup();
-        else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-        lib_dialog_end();
-    }
     return b.y;
 }
 
