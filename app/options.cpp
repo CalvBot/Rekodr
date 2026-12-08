@@ -4518,7 +4518,8 @@ static void r2_off_guide(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where, 
     dl->AddText(g_font_icon, sh, ImVec2(ox - ig, ty), col32(oc), ICON_OPEN);
     opt_text_at(dl, g_font_small, ImVec2(ox, ty), oc, open, f1.x);
     if (ad1 > ad0 + dp(60)) {
-        dl->AddRectFilled(ImVec2(ad0, f0.y + dp(6)), ImVec2(ad1, f0.y + bar - dp(6)), col32(COL_BG), (bar - dp(12)) / 2);
+        f32 pill = bar - dp(12);
+        dl->AddRectFilled(ImVec2(ad0, f0.y + dp(6)), ImVec2(ad1, f0.y + dp(6) + pill), col32(COL_BG), pill / 2);
         opt_text_at(dl, g_font_small, ImVec2(ad0 + dp(12), ty), COL_DIM, "dash.cloudflare.com", ad1 - dp(8));
     }
     static const char head[] = "$0 / month";
