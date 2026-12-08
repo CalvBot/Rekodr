@@ -275,12 +275,12 @@ static void run_command(const char *text)
             g_opt_show_startup = true;
             g_opt_show_reset = !strcmp(arg, "reset-settings");
         }
-        else if (!strcmp(arg, "setup") || !strcmp(arg, "setup-key") ||
-                 !strcmp(arg, "setup-key-hover") || starts_with(arg, "setup-folder") ||
+        else if (!strcmp(arg, "setup") || starts_with(arg, "setup-key") || starts_with(arg, "setup-folder") ||
                  !strcmp(arg, "setup-detection") || !strcmp(arg, "setup-development") ||
                  starts_with(arg, "setup-sharing")) {
             // the first-run setup, at its first page (setup-key: with the clip key waiting for keys, setup-key-hover:
-            // as under the mouse), its folder, game detection, development or sharing page; setup-sharing-why with
+            // as under the mouse, setup-key-units: with the length's units open, setup-key-tip: with the example
+            // tooltip under its card), its folder, game detection, development or sharing page; setup-sharing-why with
             // Cloudflare's sign-in window open, setup-sharing-address(-edit) with the links' address window (at its
             // name box), setup-sharing-r2-off(-<n>) as for an account without R2, at the guide's step n; in a test copy
             // setup-folder-drives-<n> shows n made-up drives
@@ -292,6 +292,8 @@ static void run_command(const char *text)
                                                     : SETUP_DETECTION;
             g_setup_key_ask = !strcmp(arg, "setup-key");
             g_setup_key_hover_show = !strcmp(arg, "setup-key-hover");
+            g_setup_tip_show = !strcmp(arg, "setup-key-tip");
+            if (!strcmp(arg, "setup-key-units")) g_opt_open_combo = "##setupunit";
             if (starts_with(arg, "setup-folder-drives-") && is_test_copy()) setup_drives_fake(atoi(arg + 20));
             g_r2_why_show = !strcmp(arg, "setup-sharing-why");
             if (starts_with(arg, "setup-sharing-address")) r2_address_ask(true, "my-clips");
