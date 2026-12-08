@@ -6902,6 +6902,37 @@ static void test_r2_remove()
     T(g_rmf.n == 2 && g_rmf.calls == 1);
     t.conf.access[0] = 'k';
 
+    // Sign out (the sign-out command, Options' Sign out) with no refresh token: the access token deletes the key
+    {
+        Config &c = g_app.config;
+        char keep_acct[sizeof c.r2_account], keep_key[sizeof c.r2_access_key], keep_url[sizeof c.r2_public_url];
+        str_set(keep_acct, c.r2_account);
+        str_set(keep_key, c.r2_access_key);
+        str_set(keep_url, c.r2_public_url);
+        Path keep_settings = g_app.paths.settings;
+        g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.ini");
+        str_set(c.r2_account, "acct");
+        str_set(c.r2_access_key, "key");
+        str_set(c.r2_public_url, "https://clips.example");
+        g_rmf = {};
+        r2_sign_out();
+        for (i32 i = 0; i < 500 && !rm_calls("DELETE /user/tokens/key"); i++) Sleep(10);
+        T(rm_calls("DELETE /user/tokens/key") == 1 && !c.r2_account[0] && !c.r2_access_key[0] && !c.r2_public_url[0]);
+        // Signed out already: nothing to delete, nothing queued
+        g_rmf = {};
+        g_r2.access_until_us = 0;
+        r2_sign_out();
+        Sleep(50);
+        T(g_rmf.calls == 0 && g_r2.task_count == 0);
+        str_set(g_r2.access, "bearer");
+        g_r2.access_until_us = now_us() + 3600ll * 1000000;
+        DeleteFileW(g_app.paths.settings.s);
+        g_app.paths.settings = keep_settings;
+        str_set(c.r2_account, keep_acct);
+        str_set(c.r2_access_key, keep_key);
+        str_set(c.r2_public_url, keep_url);
+    }
+
     DeleteFileW(r2_removing_file().s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it

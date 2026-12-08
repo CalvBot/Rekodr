@@ -5961,12 +5961,18 @@ static void r2_repage_all()
     SecureZeroMemory(&t, sizeof t);
 }
 
+// Stops the worker. A sign-out still waiting runs here, so quitting right after one still deletes the key at
+// Cloudflare.
 static void r2_stop()
 {
     if (!g_r2.thread) return;
     InterlockedExchange(&g_r2.stop, 1);
     SetEvent(g_r2.wake);
-    WaitForSingleObject(g_r2.thread, 3000);
+    if (WaitForSingleObject(g_r2.thread, 3000) != WAIT_OBJECT_0) return;
+    for (i32 i = 0; i < g_r2.task_count; i++)
+        if (g_r2.tasks[i].kind == R2_T_SIGNOUT) r2_revoke(g_r2.tasks[i].token, g_r2.tasks[i].conf.access);
+    SecureZeroMemory(g_r2.tasks, sizeof g_r2.tasks);
+    g_r2.task_count = 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -6580,14 +6586,16 @@ static void r2_sign_in(bool alert)
 }
 
 // Forgets the setup: the settings it made, the tokens, and the usage read. A sign-in is revoked at Cloudflare, with
-// the bucket's token Rekodr made, so the Worker's links stop until the next sign-in gives it a new one.
+// the bucket's token Rekodr made, so the Worker's links stop until the next sign-in gives it a new one: with the
+// refresh token, or the access token while it lasts.
 static void r2_forget(bool revoke)
 {
     r2_sign_in_cancel();
     Config &c = g_app.config;
     static R2Task t;
     t = {};
-    if (revoke && r2_token_get(t.token, sizeof t.token, true)) {
+    bool refresh = revoke && r2_token_get(t.token, sizeof t.token, true);
+    if (refresh || (revoke && c.r2_access_key[0] && now_us() < g_r2.access_until_us)) {
         t.kind = R2_T_SIGNOUT;
         str_set(t.conf.account, c.r2_account);
         str_set(t.conf.access, c.r2_access_key);
