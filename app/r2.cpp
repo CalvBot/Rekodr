@@ -4831,30 +4831,16 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         return false;
     }
     *made = r2_ok(s) && r2_made_here(c->account, c->bucket);
-    if (!r2_ok(s)) {
-        char msg[200];
-        i32 code = r2_cf_error(resp, msg, sizeof msg);
-        if (s != 404 && code != CF_NO_SUCH_BUCKET) {
-            r2_cf_fail(s, resp, "reading the bucket");
-            return false;
-        }
-        r2_set_status(R2_SETUP_BUSY, "Making the bucket %s...", c->bucket);
-        snprintf(path, sizeof path, "/accounts/%s/r2/buckets", c->account);
-        snprintf(body, sizeof body, "{\"name\":\"%s\",\"storageClass\":\"Standard\"}", c->bucket);
-        s = r2_cf("POST", path, bearer, body, resp, sizeof resp);
-        if (!r2_ok(s) && r2_cf_error(resp, msg, sizeof msg) != CF_BUCKET_EXISTS) {
-            r2_cf_fail(s, resp, "making the bucket");
-            return false;
-        }
-        *made = r2_ok(s);
-        if (*made) {
-            log_line("r2: made the bucket %s", c->bucket);
-            r2_made_set(c->account, c->bucket);
-        }
+    char why[200];
+    bool none = !r2_ok(s) && (s == 404 || r2_cf_error(resp, why, sizeof why) == CF_NO_SUCH_BUCKET);
+    if (!r2_ok(s) && !none) {
+        r2_cf_fail(s, resp, "reading the bucket");
+        return false;
     }
 
     // R2 is on: setup's Sharing page asks for the links' name now (r2_address_popup), with the account's name in the
-    // box when it has one, and the Worker step waits for it
+    // box when it has one, and goes into the app once it's picked; the rest goes on in the background and the Worker
+    // step waits for the name
     char sub[64] = "";
     snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
     if (g_app.ui.setup_open && r2_ok(r2_cf("GET", path, bearer, 0, resp, sizeof resp)))
@@ -4872,6 +4858,22 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     }
     ReleaseSRWLockExclusive(&g_r2.lock);
     r2_post(R2_EV_STATUS, R2_SETUP_BUSY);
+
+    if (none) {
+        r2_set_status(R2_SETUP_BUSY, "Making the bucket %s...", c->bucket);
+        snprintf(path, sizeof path, "/accounts/%s/r2/buckets", c->account);
+        snprintf(body, sizeof body, "{\"name\":\"%s\",\"storageClass\":\"Standard\"}", c->bucket);
+        s = r2_cf("POST", path, bearer, body, resp, sizeof resp);
+        if (!r2_ok(s) && r2_cf_error(resp, why, sizeof why) != CF_BUCKET_EXISTS) {
+            r2_cf_fail(s, resp, "making the bucket");
+            return false;
+        }
+        *made = r2_ok(s);
+        if (*made) {
+            log_line("r2: made the bucket %s", c->bucket);
+            r2_made_set(c->account, c->bucket);
+        }
+    }
 
     // Unfinished uploads aborted after a day (R2_LIFECYCLE), unless the player has rules of their own on it
     snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/lifecycle", c->account, c->bucket);
@@ -5055,8 +5057,13 @@ static void r2_setup_end(bool quiet)
         r2_post(R2_EV_QUIET, ok ? R2_QUIET_DONE : R2_QUIET_FAILED);
         return;
     }
-    if (!ok) return;
     AcquireSRWLockExclusive(&g_r2.lock);
+    if (!ok) {
+        if (g_r2.address.pick) g_r2.address.ask = g_r2.address.pick = false; // the page says what went wrong
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        r2_post(R2_EV_STATUS, 0);
+        return;
+    }
     g_r2.address.ask = g_r2.address.sub[0] != 0;
     g_r2.address.change = g_r2.address.pick = false;
     g_r2.address.state = R2_ADDR_IDLE;
