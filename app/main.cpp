@@ -279,7 +279,8 @@ static void run_command(const char *text)
             // the first-run setup, at its first page (setup-key: with the clip key waiting for keys, setup-key-hover:
             // as under the mouse, setup-key-units: with the length's units open, setup-key-tip: with the example
             // tooltip under its card), its folder, game detection, development or sharing page;
-            // setup-sharing-address with the links' address window for a made-up name, setup-sharing-r2-off as
+            // setup-sharing-address with the links' address window for a made-up name (-free, -taken, -checking,
+            // -error: a test copy's made-up check of a typed name), setup-sharing-r2-off as
             // for an account without R2, setup-sharing-hover-<1|2> with its left or right card as under the mouse; in a
             // test copy
             // setup-folder-drives-<n> shows n made-up drives
@@ -295,7 +296,10 @@ static void run_command(const char *text)
             if (!strcmp(arg, "setup-key-units")) g_opt_open_combo = "##setupunit";
             if (starts_with(arg, "setup-folder-drives-") && is_test_copy()) setup_drives_fake(atoi(arg + 20));
             g_setup_share_hover_show = starts_with(arg, "setup-sharing-hover-") ? atoi(arg + 20) : 0;
-            if (!strcmp(arg, "setup-sharing-address")) r2_address_ask(true, "k3x9q2v7m1");
+            if (starts_with(arg, "setup-sharing-address")) {
+                r2_address_ask(true, "k3x9q2v7m1");
+                str_set(g_r2_address_demo, arg[21] == '-' ? arg + 22 : "");
+            }
             if (starts_with(arg, "setup-sharing-r2-")) r2_off_show(arg + 17); // as cloudflare-r2-...
         }
         else if (!strcmp(arg, "art-games") || !strcmp(arg, "hotkey-games")) { // General's Game art report, or Hotkeys,

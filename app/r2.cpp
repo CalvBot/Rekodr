@@ -156,7 +156,8 @@ static const i64 R2_SINGLE_MAX = 100ll << 20; // larger files go up in parts
 
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
                          R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET };
-enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED }; // R2_EV_QUIET's id: what the quiet check's setup did
+// R2_EV_QUIET's id: what a background setup did; NAME_TAKEN, the name picked in setup was taken and another was used
+enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_TAKEN };
 
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
@@ -208,6 +209,9 @@ struct R2Address {
     i32         links;  // links in the bucket, which a new name stops (r2_address fills it)
     char        why[160]; // failed: what went wrong, for the player
     bool        change;   // opened from Options' Change link name: it can be cancelled and says what a new name breaks
+    bool        pick;     // opened by setup's Sharing page; its sign-in's setup waits for the name (r2_worker_setup)
+    char        want[64]; // the name picked there, for the setup to give the account; "" none yet
+    bool        picked;   // and setup's page is to move on (r2_address_picked)
 };
 
 // Removing Rekodr from Cloudflare (r2_remove): its steps in order, and where it is.
@@ -4615,6 +4619,21 @@ static void r2_name_ask(const char *name)
     if (!same && name[0]) SetEvent(g_r2_name.wake);
 }
 
+// A test copy only, for screenshots: the check says `state` about `name` (TAKEN with free names like it) and looks
+// nothing up until the window closes.
+static bool g_r2_name_fake;
+static void r2_name_fake(const char *name, R2NameState state)
+{
+    AcquireSRWLockExclusive(&g_r2_name.lock);
+    g_r2_name.got = {};
+    str_set(g_r2_name.got.name, name);
+    g_r2_name.got.state = state;
+    if (state == R2_NAME_TAKEN) g_r2_name.got.idea_count = r2_name_ideas(name, g_r2_name.got.ideas, 4, 2742);
+    ReleaseSRWLockExclusive(&g_r2_name.lock);
+    g_r2_name_fake = true;
+}
+static bool r2_name_faked() { return g_r2_name_fake; }
+
 // What the check found about `name`: NONE when it hasn't been asked about.
 static R2NameCheck r2_name_check(const char *name)
 {
@@ -4670,6 +4689,19 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
         r2_set_status(R2_SETUP_FAILED, APP_NAME " is missing the clip pages' Worker: reinstall it");
         return false;
     }
+    // While setup's name window is up, the name it picks is waited for, up to 15 minutes
+    char want[64] = "";
+    for (i64 until = now_us() + 15ll * 60 * 1000000; !g_r2.stop && now_us() < until; Sleep(250)) {
+        AcquireSRWLockShared(&g_r2.lock);
+        bool asking = g_r2.address.ask && g_r2.address.pick && !g_r2.address.want[0] && g_app.ui.setup_open;
+        str_set(want, g_r2.address.want);
+        ReleaseSRWLockShared(&g_r2.lock);
+        if (!asking) break;
+    }
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.want[0] = 0;
+    g_r2.address.pick = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
     const i32 TRIES = fresh ? 4 : 1;
     char sub[64] = "";
     snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
@@ -4679,13 +4711,40 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
         s = r2_cf("GET", path, token, 0, resp, sizeof resp);
         if (s != 401 && s != 403) break;
     }
-    if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0]) {
+    bool have = r2_ok(s) && json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) && sub[0];
+    if (have && want[0] && strcmp(want, sub)) { // the account's name, renamed to the one picked
+        snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", want);
+        char got[64] = "";
+        u32 r = r2_cf("PUT", path, token, body, resp, sizeof resp);
+        if (r2_ok(r) && json_path(resp, (i64)strlen(resp), "result.subdomain", got, sizeof got) && got[0]) {
+            str_set(sub, got);
+            log_line("r2: renamed the workers.dev subdomain to the name picked");
+        } else {
+            log_line("r2: the name picked for the workers.dev subdomain was refused (%u)", r);
+            r2_post(R2_EV_QUIET, R2_QUIET_NAME_TAKEN);
+        }
+    }
+    if (!have) {
         bool none = r2_ok(s) || s == 404; // Cloudflare said there's none, rather than refusing to say
-        char name[11];
-        r2_new_subdomain(name);
-        snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", name);
-        s = r2_cf("PUT", path, token, body, resp, sizeof resp);
-        if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0]) {
+        char name[64];
+        if (want[0]) {
+            str_set(name, want);
+            snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", name);
+            s = r2_cf("PUT", path, token, body, resp, sizeof resp);
+            if (r2_ok(s) && json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) && sub[0]) {}
+            else {
+                log_line("r2: the name picked for the workers.dev subdomain was refused (%u)", s);
+                r2_post(R2_EV_QUIET, R2_QUIET_NAME_TAKEN);
+                sub[0] = 0;
+            }
+        }
+        if (!sub[0]) {
+            r2_new_subdomain(name);
+            snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", name);
+            s = r2_cf("PUT", path, token, body, resp, sizeof resp);
+        }
+        if (!sub[0] &&
+            (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0])) {
             char msg[200] = "";
             if (s) r2_cf_error(resp, msg, sizeof msg);
             if (!s) r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
@@ -4794,8 +4853,23 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         }
     }
 
+    // R2 is on: setup's Sharing page asks for the links' name now (r2_address_popup), with the account's name in the
+    // box when it has one, and the Worker step waits for it
+    char sub[64] = "";
+    snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
+    if (g_app.ui.setup_open && r2_ok(r2_cf("GET", path, bearer, 0, resp, sizeof resp)))
+        json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub);
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.status.r2_on = true;
+    if (g_app.ui.setup_open && !g_r2.background) {
+        R2Address &a = g_r2.address;
+        str_set(a.sub, sub);
+        a.ask = a.pick = true;
+        a.change = a.picked = false;
+        a.want[0] = 0;
+        a.state = R2_ADDR_IDLE;
+        a.others = -1;
+    }
     ReleaseSRWLockExclusive(&g_r2.lock);
     r2_post(R2_EV_STATUS, R2_SETUP_BUSY);
 
@@ -4984,7 +5058,7 @@ static void r2_setup_end(bool quiet)
     if (!ok) return;
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.ask = g_r2.address.sub[0] != 0;
-    g_r2.address.change = false;
+    g_r2.address.change = g_r2.address.pick = false;
     g_r2.address.state = R2_ADDR_IDLE;
     ReleaseSRWLockExclusive(&g_r2.lock);
     r2_post(R2_EV_STATUS, 0);
@@ -6861,6 +6935,8 @@ static void r2_on_event(const Event &e)
         const char *title = "Cloudflare sharing";
         if (e.b == R2_QUIET_START) toast_notice(title, "R2 detected, setting up Cloudflare sharing", false);
         else if (e.b == R2_QUIET_DONE) toast_notice(title, "Cloudflare sharing is set up and ready", false);
+        else if (e.b == R2_QUIET_NAME_TAKEN)
+            toast_notice("Link name taken", "Another was used: change it in Options > Cloudflare", true);
         else {
             R2Status st = r2_status();
             toast_notice_action("Couldn't set up Cloudflare sharing", st.text, true, st.fix[0] ? "Open Workers" : 0,
@@ -7343,6 +7419,7 @@ static void r2_address_ask(bool ask, const char *sample = 0, bool change = false
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.ask = ask;
     g_r2.address.change = ask && change;
+    g_r2.address.pick = false;
     if (sample && !g_r2.address.sub[0]) {
         str_set(g_r2.address.sub, sample);
         g_r2.address.others = -1;
@@ -7350,6 +7427,36 @@ static void r2_address_ask(bool ask, const char *sample = 0, bool change = false
     if (g_r2.address.state == R2_ADDR_FAILED) g_r2.address.state = R2_ADDR_IDLE;
     g_r2.address.why[0] = 0;
     ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// The name window in setup (`pick`): the name picked goes to the setup waiting for it, and setup's page moves on.
+static void r2_address_pick(const char *name)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    str_set(g_r2.address.want, name);
+    g_r2.address.ask = false;
+    g_r2.address.picked = true;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    log_line("r2: links' name picked");
+}
+
+// A test copy only, for screenshots: the name window as after a rename that failed with `why`.
+static void r2_address_failed_now(const char *why)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.state = R2_ADDR_FAILED;
+    str_set(g_r2.address.why, why);
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// Whether a name was picked in setup's name window since this was last asked.
+static bool r2_address_picked()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    bool p = g_r2.address.picked;
+    g_r2.address.picked = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return p;
 }
 
 // Options' Change link name: the address window as a change, with the name from the links' address when this run of

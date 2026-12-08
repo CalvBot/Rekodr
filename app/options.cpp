@@ -4713,7 +4713,9 @@ static void r2_off_show(const char *how)
 // whether a name is free, so the typed name's DNS name is looked up a moment after typing stops (r2_name_ask): the
 // line under the box says whether it's free, and a taken one gets up to 5 free names like it as chips, in a row kept
 // either way, that fill the box. Use this name waits for a free name (or one that couldn't be looked up: renaming
-// then says if it's taken). From Options (`change`) it has Cancel and says what a new name breaks.
+// then says if it's taken). From Options (`change`) it has Cancel and says what a new name breaks. In setup (`pick`)
+// Use this name hands the name to the setup waiting for it (r2_address_pick), the account's own name too.
+static char g_r2_address_demo[16]; // `show setup-sharing-address-<how>` in a test copy: free, taken, checking, error
 static void r2_address_popup(const char *where, const R2Address &ad)
 {
     static R2Host host;
@@ -4728,6 +4730,16 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         ui_wake(10); // a popup is placed and sized over its first few frames
         focus = true;
         str_set(name, r2_subdomain_random(ad.sub) ? "" : ad.sub);
+        if (g_r2_address_demo[0] && is_test_copy()) { // a made-up check of a typed name, for screenshots
+            const char *how = g_r2_address_demo;
+            str_set(name, !strcmp(how, "taken") ? "legend" : "legend27");
+            str_set(typed, name);
+            typed_us = 0;
+            r2_name_fake(name, !strcmp(how, "taken") ? R2_NAME_TAKEN : !strcmp(how, "checking") ? R2_NAME_CHECKING
+                                                                                                : R2_NAME_FREE);
+            if (!strcmp(how, "error")) r2_address_failed_now("Couldn't reach Cloudflare");
+            g_r2_address_demo[0] = 0;
+        }
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (!lib_dialog_begin("r2 address")) return;
@@ -4736,7 +4748,7 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         lib_dialog_end();
         return;
     }
-    f32 w = kit_px(480), x0 = ImGui::GetCursorScreenPos().x, sh = g_font_small->FontSize;
+    f32 w = kit_px(440), x0 = ImGui::GetCursorScreenPos().x, sh = g_font_small->FontSize;
     bool valid = r2_subdomain_valid(name), saving = ad.state == R2_ADDR_SAVING, mine = !strcmp(name, ad.sub);
     // The name is looked up 400 ms after typing stops
     i64 now = now_us();
@@ -4746,7 +4758,7 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     }
     bool settled = now - typed_us >= 400000;
     if (!settled) ui_wake();
-    r2_name_ask(valid && !mine && settled ? name : "");
+    if (!r2_name_faked()) r2_name_ask(valid && !mine && settled ? name : "");
     R2NameCheck nc = r2_name_check(name);
     kit_heading("Name your clip links");
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
@@ -4754,25 +4766,38 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     ImGui::TextUnformatted("This is in every clip link you share. Pick something you're happy for friends to see.");
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(w, dp(4)));
-    // The whole link with the name as its box
-    const char *head = "https://rekodr.", *tail = ".workers.dev";
-    f32 gap = dp(4), bw = w - ImGui::CalcTextSize(head).x - ImGui::CalcTextSize(tail).x - 2 * gap;
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(head);
-    ImGui::SameLine(0, gap);
-    ImGui::SetNextItemWidth(bw);
-    if (focus) ImGui::SetKeyboardFocusHere();
-    focus = false;
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, rgb(COL_HOVER));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, dp(6));
-    bool enter = ImGui::InputTextWithHint("##r2addrname", "your-name", name, sizeof name,
-                                          ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_EnterReturnsTrue,
-                                          r2_address_filter);
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
-    ImGui::SameLine(0, gap);
-    ImGui::TextUnformatted(tail);
+    // One bordered box holding the link: "rekodr." against the name typed, ".workers.dev" right after it
+    bool enter;
+    {
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        const char *head = "rekodr.", *tail = ".workers.dev", *hint = "your-name";
+        f32 fh = ImGui::GetFrameHeight() + dp(6), pad = dp(12);
+        ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + fh);
+        bool active = ImGui::GetActiveID() == ImGui::GetID("##r2addrname");
+        dl->AddRectFilled(a, b, col32(COL_HOVER), dp(6));
+        dl->AddRect(a, b, col32(active ? COL_ACCENT : COL_LINE), dp(6), 0, dp(1));
+        f32 hw = ImGui::CalcTextSize(head).x, tw = ImGui::CalcTextSize(tail).x;
+        f32 ty = floorf(a.y + (fh - g_font->FontSize) / 2);
+        dl->AddText(ImVec2(a.x + pad, ty), col32(COL_DIM), head);
+        f32 nx = a.x + pad + hw, nw = b.x - pad - tw - nx;
+        f32 shown = ImGui::CalcTextSize(name[0] ? name : hint).x;
+        dl->AddText(ImVec2(nx + fminf(shown, nw) + dp(1), ty), col32(COL_DIM), tail);
+        ImGui::SetCursorScreenPos(ImVec2(nx, floorf(a.y + (fh - ImGui::GetFrameHeight()) / 2)));
+        ImGui::SetNextItemWidth(fmaxf(fminf(shown + dp(4), nw), dp(8)));
+        if (focus) ImGui::SetKeyboardFocusHere();
+        focus = false;
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, ImGui::GetStyle().FramePadding.y));
+        enter = ImGui::InputTextWithHint("##r2addrname", hint, name, sizeof name,
+                                         ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_EnterReturnsTrue,
+                                         r2_address_filter);
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        // A click anywhere in the box goes to the name
+        ImGui::SetCursorScreenPos(a);
+        if (!active && ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0)) focus = true;
+        ImGui::Dummy(ImVec2(w, fh - ImGui::GetStyle().ItemSpacing.y));
+    }
     // One row under it, kept either way: whether the name is free, or why it can't be used; for a taken name, free
     // names like it as chips after that, a click putting one in the box
     {
@@ -4824,9 +4849,9 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
     }
-    ImGui::Dummy(ImVec2(w, dp(4)));
-    bool can = valid && !mine && !saving && settled &&
-               (nc.state == R2_NAME_FREE || nc.state == R2_NAME_UNKNOWN || ad.state == R2_ADDR_FAILED);
+    bool can = valid && !saving && ((ad.pick && mine) || (!mine && settled && (nc.state == R2_NAME_FREE ||
+                                                                              nc.state == R2_NAME_UNKNOWN ||
+                                                                              ad.state == R2_ADDR_FAILED)));
     f32 bw2 = dp(140);
     ImGui::SetCursorScreenPos(ImVec2(x0 + w - (ad.change ? 2 * bw2 + dp(8) : bw2), ImGui::GetCursorScreenPos().y));
     if (ad.change) {
@@ -4840,7 +4865,8 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     bool use = kit_button(saving ? "Saving...##r2addr" : "Use this name##r2addr", KIT_PRIMARY, ImVec2(bw2, 0), can);
     if (use || (enter && can)) {
         dev_click(where, "r2 address use");
-        r2_address_change(name);
+        if (ad.pick) r2_address_pick(name);
+        else r2_address_change(name);
     }
     if (saving) ui_wake();
     lib_dialog_end();
@@ -4860,8 +4886,10 @@ static void r2_button_logo(const char *words)
 
 // The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, straight to Cloudflare's page in
 // the browser, with the budget alert; `logo` puts Cloudflare's mark before them), Cancel while the browser is out
-// (a tab closed before the sign-in ends never comes back), or signs out. `where` names the screen in the log.
-static void r2_account_button(const char *where, const char *sign_in, f32 w, bool logo = false)
+// (a tab closed before the sign-in ends never comes back), or signs out. `where` names the screen in the log. In
+// `setup`, never Sign out: while a sign-in's setup runs the button is off and says so, and a failed one can sign in
+// again.
+static void r2_account_button(const char *where, const char *sign_in, f32 w, bool logo = false, bool setup = false)
 {
     R2Status st = r2_status();
     bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
@@ -4884,6 +4912,12 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
             r2_sign_in(true);
         }
         if (logo) r2_button_logo(words);
+    } else if (setup) {
+        bool failed = st.state == R2_SETUP_FAILED;
+        if (kit_button(failed ? "Sign in again##r2main" : "Setting up...##r2main", KIT_PRIMARY, ImVec2(w, 0), failed)) {
+            dev_click(where, "r2 sign in");
+            r2_sign_in(true);
+        }
     } else {
         kit_next_tip("Signs out and deletes Rekodr's key: links stop playing until you sign in again");
         bool out = kit_button("Sign out##r2main", KIT_SECONDARY, ImVec2(w, 0));

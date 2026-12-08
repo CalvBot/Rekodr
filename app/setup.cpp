@@ -1035,8 +1035,10 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
 // in the chat and the sign-in button; once set up, Sign out and Continue. One card is always greyed: the files card, or
 // the links card while the files card is under the mouse. When a sign-in finds R2 off, the links card says so with
 // Activate R2, and R2 is checked in the background while the page shows (r2_off_watch); once it's on, the sign-in
-// carries on. Once a sign-in's setup is past R2, the setup finishes and the rest goes on in the background
-// (r2_setup_background). Returns the y under the cards.
+// carries on. Once a sign-in's setup is past R2, the name window asks for the links' name; Use this name finishes the
+// setup and the rest goes on in the background (r2_setup_background). A sign-in's setup that ended without it
+// finishes too once the name window is done. Setup never signs out (Options does): already set up, the card has
+// Continue. Returns the y under the cards.
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
@@ -1048,7 +1050,11 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     f32 cx0 = floorf((x0 + x1 - w) / 2), cw = floorf((w - gap) / 2), pad = dp(20), rw = cw - 2 * pad;
     R2Status st = r2_status();
     if (st.state == R2_SETUP_R2_OFF) r2_off_watch();
-    if (st.state == R2_SETUP_BUSY && st.r2_on && r2_setup_background()) setup_finish("finished");
+    if (r2_address_picked()) {
+        r2_setup_background();
+        setup_finish("finished");
+    } else if ((st.state == R2_SETUP_OK || st.state == R2_SETUP_STARTING) && !r2_address().ask)
+        setup_finish("finished");
     // Each card's say, under its title: what files only means, and what the free account gives
     char raw[240], free_say[200];
     snprintf(raw, sizeof raw, "Your clips are saved as raw files. Most apps cap uploads (Discord's free limit is %d "
@@ -1114,12 +1120,9 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     }
     f32 bw = rw;
     ImGui::SetCursorScreenPos(ImVec2(ra.x + pad, foot_y));
-    if (r2_ready()) {
-        f32 half = floorf((bw - dp(10)) / 2);
-        r2_account_button("setup", "Sign in with Cloudflare", half);
-        ImGui::SetCursorScreenPos(ImVec2(rb.x - pad - half, foot_y));
-        if (kit_button("Continue##setupwithlinks", KIT_PRIMARY, ImVec2(half, 0))) setup_finish("finished");
-    } else r2_account_button("setup", "Sign in with Cloudflare", bw, true);
+    if (r2_ready() && st.state == R2_SETUP_IDLE) {
+        if (kit_button("Continue##setupwithlinks", KIT_PRIMARY, ImVec2(bw, 0))) setup_finish("finished");
+    } else r2_account_button("setup", "Sign in with Cloudflare", bw, true, true);
     // The card not in focus is greyed, at once: the files card, or the links card while the files card is hovered
     {
         ImVec2 d0 = hot_l ? ra : la, d1 = hot_l ? rb : lb;
