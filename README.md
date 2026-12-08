@@ -32,8 +32,7 @@ Windows. The installer isn't signed yet, so Windows SmartScreen may warn: click 
 Rekodr updates itself. It checks each new version's signature and asks before restarting into it, and if a new
 version crashes in its first minute, it goes back to the one before. Uninstall it from Windows Settings > Apps.
 
-It needs Windows 10 or 11 and ffmpeg 8 or later. If it finds no ffmpeg, it downloads a pinned build (FFmpeg 8.1.1,
-GPL) on first start.
+It needs Windows 10 or 11. FFmpeg's libraries (GPL) come with it.
 
 ## Building
 You need:
@@ -50,9 +49,9 @@ app\test.bat            # builds app\build\tests.exe and runs the tests
 `build.bat` finds Visual Studio by itself with vswhere. `build.bat release` also writes the installer and
 its update signature to `dist\`; it needs the maintainer's release key.
 
-The build has no ffmpeg in it. At runtime Rekodr uses the one picked in Options, else its own copy, else one on the
-PATH or from winget that passes its check (version 8 or later, with the filters and encoders it needs). With none of
-those it downloads a pinned build (FFmpeg 8.1.1, GPL) on first start.
+Rekodr records and saves with FFmpeg's libraries, as DLLs beside the exe. The build fetches the pinned bundle
+(`app\ffmpeg-fetch.ps1`, built by `ffmpeg\build.ps1`) into `app\deps\ffmpeg`. Some tests also run an ffmpeg.exe from
+the PATH or winget to make their footage, and are skipped without one.
 
 The whole program is one translation unit, `app\rekodr.cpp`, which includes every other file in `app\`. With
 `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps everything under that folder, which is

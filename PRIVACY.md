@@ -85,7 +85,6 @@ Sharing by link with your own Cloudflare account (Options > Sharing) works insid
   run on Cloudflare: Rekodr's service sees which clips are shared and watched, but keeps no record of them.
   Cloudflare's cache holds a clip for up to 10 minutes, so a link you pause or remove can play that much longer.
 - Updates: with "Update by itself" on, Rekodr asks GitHub for the newest release, once in a while. Options > General > About turns it off.
-- FFmpeg, which Rekodr records with, is downloaded from GitHub when none is found on your PC.
 - Steam achievement markers ask Steam how rare an achievement is, by the game's id only. Options > Auto markers turns them off.
 
 ## Other services
@@ -96,7 +95,7 @@ These services see your IP address when Rekodr reaches them, under their own pol
 - Discord, for its game list and images: https://discord.com/privacy
 - SteamGridDB, with your own key: https://www.steamgriddb.com/privacy
 - Steam: https://store.steampowered.com/privacy_agreement/
-- GitHub, for updates and FFmpeg: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+- GitHub, for updates: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
 
 ## Questions
 

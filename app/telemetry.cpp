@@ -327,7 +327,6 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
     flag("backup_dir_set", c.backup_dir.s[0] != 0);
     flag("discord_dir_changed", _wcsicmp(c.discord_dir.s, d.discord_dir.s) != 0);
     flag("watch_dirs_changed", watch);
-    flag("ffmpeg_changed", c.ffmpeg.s[0] != 0);
     flag("hotkey_changed", hotkey);
     flag("name_template_changed", strcmp(c.name_template, d.name_template) != 0);
     flag("accent_changed", c.accent != d.accent);
