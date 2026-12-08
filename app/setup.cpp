@@ -1187,7 +1187,7 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     snprintf(pill, sizeof pill, "UP TO %.0f GB FREE", R2_FREE_GB);
     f32 pl = ra.x + pad + text_w(g_font_bold, "Share your clips with links") + dp(8);
     opt_pill(dl, ImVec2(pl, ra.y + pad + bh / 2 + dp(1)), pill, COL_ACCENT, COL_ACCENT_INK);
-    if ((st.state != R2_SETUP_IDLE && st.state != R2_SETUP_WAITING) || r2_ready()) { // waiting: r2_waiting_popup
+    if (st.state != R2_SETUP_IDLE || r2_ready()) {
         char status[400];
         u32 col = r2_account_line(st, status, sizeof status);
         dl->AddText(g_font_small, sh, ImVec2(ra.x + pad, y + say_y), col32(col), status, 0, rw);
