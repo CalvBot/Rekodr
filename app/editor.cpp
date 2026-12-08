@@ -2831,17 +2831,19 @@ static void ed_share_tab(f32 w)
         if (kit_button(keeping ? "Keeping..." : "Keep", KIT_SECONDARY, ImVec2(kw, 0), !keeping)) ed_start();
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + keep_row + st.ItemSpacing.y));
     }
-    // The height the clip is kept at: Source, or a lower one. One over the clip's own stays in its place, fainter.
+    // The height the clip is kept at: Source, or a lower one. One at or over the clip's own stays in its place, fainter:
+    // it would keep the clip as it is, which is Source.
     {
         static const char *const labels[] = {"Source", "1080p", "720p", "480p"};
         f32 pad = kit_px(14);
+        i32 kept = ed.edit.height && clip_h && ed.edit.height >= clip_h ? 0 : ed.edit.height;
         for (i32 i = 0; i < COUNT(labels); i++) {
             i32 h = i ? SAVE_HEIGHTS[i - 1] : 0;
             if (i) ImGui::SameLine(0, kit_px(6));
             char id[32];
             snprintf(id, sizeof id, "%s##keeph%d", labels[i], i);
-            bool can = !h || !clip_h || h <= clip_h;
-            if (kit_chip(id, ed.edit.height == h, 0, ImGui::CalcTextSize(labels[i]).x + 2 * pad, can) && ed.edit.height != h)
+            bool can = !h || !clip_h || h < clip_h;
+            if (kit_chip(id, kept == h, 0, ImGui::CalcTextSize(labels[i]).x + 2 * pad, can) && ed.edit.height != h)
                 ed_keep_height(h);
         }
     }
