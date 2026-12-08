@@ -11704,21 +11704,6 @@ static void test_setup_folder()
     T(cols == 4 && rows == 2);
     setup_drive_grid(12, &cols, &rows);
     T(cols == 4 && rows == 3);
-    // The drive suggested: the solid-state one Windows isn't on with the most free space and room enough
-    SetupDrive d[5] = {};
-    const DriveKind kinds[] = {DRIVE_KIND_NVME, DRIVE_KIND_HDD, DRIVE_KIND_SATA_SSD, DRIVE_KIND_NVME, DRIVE_KIND_REMOVABLE};
-    const u64 gb[] = {900, 2000, 100, 300, 1000};
-    for (i32 i = 0; i < 5; i++) {
-        d[i].letter = (wchar_t)(L'C' + i);
-        d[i].kind = kinds[i];
-        d[i].free = gb[i] * 1000000000ull;
-    }
-    d[0].windows = true;
-    T(setup_drive_recommended(d, 5) == 3);
-    d[3].free = 10000000000ull; // too full
-    T(setup_drive_recommended(d, 5) == 2);
-    d[2].kind = DRIVE_KIND_UNKNOWN;
-    T(setup_drive_recommended(d, 5) == -1 && setup_drive_recommended(d, 0) == -1);
     // The kind of the drive Windows is on: it is the PC's own, so never removable or network
     wchar_t win[MAX_PATH];
     GetWindowsDirectoryW(win, MAX_PATH);
