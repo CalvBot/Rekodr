@@ -473,7 +473,7 @@ static LONG WINAPI rr_on_crash(EXCEPTION_POINTERS *info)
 }
 
 // Whether the recorder records the test picture: asked to, or in any test copy, which never records the screen
-static bool rr_wants_test_source(const char *args) { return strstr(args, "--test-source") || is_test_copy(); }
+static bool rr_wants_test_source(const char *args) { return strstr(args, "--test-source") || test_picture_only(); }
 
 // `rekodr.exe record [--test-source]`. Returns the exit code.
 static int record_main(const char *args)

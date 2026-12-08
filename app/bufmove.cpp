@@ -201,6 +201,39 @@ static bool bm_has_buffer(const Path &dir)
     return false;
 }
 
+// Whether a Rekodr is recording into `dir` now, whichever one: the newest segment of one of its runs (video, audio or
+// webcam) is held open by its writer, so it can't be opened alone. A folder in use is never listed or deleted as an
+// old buffer.
+static bool bm_in_use(const Path &dir)
+{
+    static const wchar_t *const TOPS[] = {L"video", L"audio", L"cam"};
+    for (const wchar_t *top : TOPS) {
+        Path root = path_join(dir, top);
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileExW(path_join(root, L"*").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0, 0);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        bool used = false;
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+            Path run = path_join(root, fd.cFileName);
+            wchar_t newest[MAX_PATH] = {};
+            WIN32_FIND_DATAW sf;
+            HANDLE s = FindFirstFileExW(path_join(run, L"*.mk?").s, FindExInfoBasic, &sf, FindExSearchNameMatch, 0, 0);
+            if (s == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (wcscmp(sf.cFileName, newest) > 0) wcscpy_s(newest, sf.cFileName);
+            } while (FindNextFileW(s, &sf));
+            FindClose(s);
+            HANDLE f = CreateFileW(path_join(run, newest).s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+            if (f == INVALID_HANDLE_VALUE) used = GetLastError() == ERROR_SHARING_VIOLATION;
+            else CloseHandle(f);
+        } while (!used && FindNextFileW(h, &fd));
+        FindClose(h);
+        if (used) return true;
+    }
+    return false;
+}
+
 // Removes the empty folders under dir\rel and then dir\rel itself, if it is empty.
 static void bm_prune_dirs(const Path &root, const wchar_t *rel)
 {
