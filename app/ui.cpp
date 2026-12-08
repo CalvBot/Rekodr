@@ -1176,8 +1176,8 @@ static void ui_popup_shadows()
 }
 
 // A filter pill: a veil of white over what is behind it; active = white with black text. count is drawn after the
-// label, dimmer. w 0 = fit.
-static bool kit_chip(const char *id_label, bool active, const char *count = 0, f32 w = 0)
+// label, dimmer. w 0 = fit. A chip that can't be picked stays in its place, fainter.
+static bool kit_chip(const char *id_label, bool active, const char *count = 0, f32 w = 0, bool enabled = true)
 {
     const char *end = ImGui::FindRenderedTextEnd(id_label);
     ImVec2 ls = ImGui::CalcTextSize(id_label, end);
@@ -1185,13 +1185,15 @@ static bool kit_chip(const char *id_label, bool active, const char *count = 0, f
     ImVec2 cs = count ? ImGui::CalcTextSize(count) : ImVec2(0, 0);
     if (w <= 0) w = ls.x + (count ? gap + cs.x : 0) + 2 * padx;
     ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::BeginDisabled(!enabled);
     bool clicked = ImGui::InvisibleButton(id_label, ImVec2(w, h));
+    ImGui::EndDisabled();
     if (clicked) dev_click("chip", id_label, active ? "(was on)" : "");
-    bool hot = ImGui::IsItemHovered();
+    bool hot = enabled && ImGui::IsItemHovered();
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), col32(COL_WHITE, active ? 1 : hot ? 0.14f : 0.08f), h / 2);
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), col32(COL_WHITE, active ? 1 : hot ? 0.14f : enabled ? 0.08f : 0.04f), h / 2);
     f32 y = floorf(a.y + (h - ls.y) / 2);
-    dl->AddText(ImVec2(a.x + padx, y), col32(active ? COL_BG : COL_TEXT), id_label, end);
+    dl->AddText(ImVec2(a.x + padx, y), col32(active ? COL_BG : enabled ? COL_TEXT : COL_DIM), id_label, end);
     if (count) dl->AddText(ImVec2(a.x + w - padx - cs.x, y), active ? col32(COL_BG, 0.55f) : col32(COL_DIM), count);
     return clicked;
 }

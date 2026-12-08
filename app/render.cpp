@@ -15,6 +15,10 @@
 // until the editor is off it. A changed edit is rendered again. An edit reset to nothing, or
 // render_edits off, puts the original back over the render.
 //
+// A clip kept at a lower height (EditRecord.height: picked in the editor, or its game's save height for a clip saved
+// from the buffer, render_saved_clip) is rendered the same way, and with render_edits off too: the player asked for
+// the smaller file. A height at or over the clip's own changes nothing.
+//
 // Open with (editors.cpp) asks for a render when the clip's copy isn't its edit as it is now (render_ask): that
 // render starts at once, ahead of any other, and goes on while a game is played. A first render is swapped in under
 // the editor, which lets go of the original and plays it again from Source. Then the editor app starts with the
@@ -87,6 +91,17 @@ static bool render_waiting(u64 key)
     for (i32 i = 0; i < g_render.waiting_count; i++)
         if (g_render.waiting[i] == key) return true;
     return false;
+}
+
+// Whether an edit makes the clip's picture smaller than `m`'s (EditRecord.height).
+static bool edit_shrinks(const EditRecord &e, const MediaInfo &m) { return e.height && e.height < m.height; }
+
+// Whether an edit changes the clip of `m`: anything besides a height that it is at or under already.
+static bool edit_makes_copy(const EditRecord &e, const MediaInfo &m)
+{
+    EditRecord rest = e;
+    rest.height = 0;
+    return !edit_is_default(rest) || edit_shrinks(e, m);
 }
 
 // What a clip needs: put the original back (no edit, or rendering off), render it (an edit not rendered as it is
@@ -346,7 +361,7 @@ static bool render_ask(const LibItem &it, const Path &exe, const char *name)
     u64 hash;
     EditRecord rec;
     edit_read(lib_edit_path(it), &rec);
-    if (edit_is_default(rec) || !render_edit_stamp(it, &mtime, &hash)) return false;
+    if (!edit_makes_copy(rec, it.info) || !render_edit_stamp(it, &mtime, &hash)) return false;
     r.ask_key = it.key;
     r.ask_exe = exe;
     if (name != r.ask_name) str_set(r.ask_name, name);
@@ -377,6 +392,27 @@ static f32 render_ask_progress(u64 key, const Path &exe)
     if (!r.ask_key || r.ask_key != key || _wcsicmp(r.ask_exe.s, exe.s)) return -1;
     if (r.made.s[0]) return 1;
     return ImMax(0.0f, render_progress(key));
+}
+
+// A clip just saved from the buffer of `game_exe`: when its game's clips are kept at a lower height (save_h_for), its
+// edit says so, and the smaller file is rendered once no game is played. Its height isn't known yet: a clip at or
+// under it is left as it is.
+static void render_saved_clip(const char *path, const char *game_exe)
+{
+    i32 h = save_h_for(g_app.config, game_exe);
+    if (!h || !g_app.config.save_dir.s[0]) return;
+    wchar_t file[MAX_PATH], stem[256];
+    utf8_to_wide(path, file, COUNT(file));
+    const wchar_t *name = wcsrchr(file, L'\\');
+    swprintf(stem, COUNT(stem), L"%s", name ? name + 1 : file);
+    if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
+    Path edit = {};
+    swprintf(edit.s, MAX_PATH, L"%s\\%s.edit.txt", save_data_dir(g_app.config.save_dir).s, stem);
+    EditRecord rec;
+    edit_read(edit, &rec);
+    rec.height = h;
+    edit_write(edit, rec);
+    log_line("render: %s is kept at %dp", path, h);
 }
 
 // Clears what a render left in Data\Rendering when the app stopped in the middle.
@@ -448,7 +484,7 @@ static void render_tick()
         render_clean_leftovers();
         r.cleaned = true;
     }
-    bool on = g_app.config.render_edits, busy = game || g_app.saving.jobs_running > 0;
+    bool all = g_app.config.render_edits, busy = game || g_app.saving.jobs_running > 0;
     i64 now = now_us();
     const Library &lib = g_app.library;
     bool started = false;
@@ -458,14 +494,21 @@ static void render_tick()
         if (it.kind != LIB_CLIPS || it.dir || _stricmp(it.ext, ".mp4") || !it.probed) continue; // not another app's
         i64 mtime = 0;
         bool has_edit = render_edit_stamp(it, &mtime, 0);
+        // A smaller picture is made with playable copies off too: the player asked for a smaller file
+        bool on = all, read = false;
+        EditRecord rec;
+        if (has_edit && !all) {
+            edit_read(lib_edit_path(it), &rec);
+            read = true;
+            on = edit_shrinks(rec, it.info);
+        }
         RenderNote note = {};
         bool noted = it.rendered && render_note_read(it, &note);
         if (has_edit && on && !(noted && note.edit_mtime_us == mtime)) {
             // The edit's time moved: it may be the same edit written again, or reset to nothing
             u64 hash = 0;
-            EditRecord rec;
-            edit_read(lib_edit_path(it), &rec);
-            has_edit = !edit_is_default(rec) && render_edit_stamp(it, &mtime, &hash);
+            if (!read) edit_read(lib_edit_path(it), &rec);
+            has_edit = edit_makes_copy(rec, it.info) && render_edit_stamp(it, &mtime, &hash);
             if (has_edit && noted && note.edit_hash == hash) {
                 note.edit_mtime_us = mtime;
                 render_note_write(it, note);

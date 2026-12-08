@@ -33,7 +33,7 @@ static bool edit_is_default(const EditRecord &e)
         if (e.muted[t] || e.boost[t] != 0 || e.vol_count[t]) return false;
     for (i32 c = 0; c < EDIT_COLORS; c++)
         if (e.color_count[c]) return false;
-    return !e.layer_on_count;
+    return !e.layer_on_count && !e.height;
 }
 
 // The layers switched on, a line each: layer = <name>
@@ -53,7 +53,9 @@ static void edit_read(const Path &file, EditRecord *e)
         if (!eq) continue;
         *eq = 0;
         char *k = trim(line), *v = trim(eq + 1);
-        if (!strcmp(k, "mode")) {
+        if (!strcmp(k, "height")) {
+            e->height = save_h_valid(atoi(v));
+        } else if (!strcmp(k, "mode")) {
             e->mode = !strcmp(v, "advanced") ? EDIT_ADVANCED : EDIT_SIMPLE;
         } else if (!strcmp(k, "layer")) {
             if (e->layer_on_count < LAYER_MAX && layer_name_ok(v) && !layer_switched_on(e->layer_on, e->layer_on_count, v))
@@ -196,6 +198,7 @@ static void edit_write(const Path &file, const EditRecord &e)
         for (i32 t = 0; t < MEDIA_MAX_TRACKS; t++)
             if (e.muted[t]) fprintf(f, "volume = %d 1 1\n", t);
         edit_write_layers(f, e);
+        if (e.height) fprintf(f, "height = %d\n", e.height);
         fclose(f);
         MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING);
         return;
@@ -225,6 +228,7 @@ static void edit_write(const Path &file, const EditRecord &e)
         for (i32 k = 0; k < e.color_count[c]; k++)
             fprintf(f, "ckey = %c %.3f %.3f %d\n", "bcs"[c], e.color[c][k].t, e.color[c][k].v, e.color[c][k].ease);
     edit_write_layers(f, e);
+    if (e.height) fprintf(f, "height = %d\n", e.height);
     fclose(f);
     MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING);
 }
@@ -756,6 +760,30 @@ static MediaInfo ed_share_info()
     MediaInfo m = g_app.editor.item.info;
     if (g_app.editor.player.duration > 0) m.duration = g_app.editor.player.duration;
     return m;
+}
+
+// Keeps the clip at height `h` (0 = as recorded): its edit says so, so Keep, Share and its playable copy (render.cpp)
+// are made at it, and its game's clips saved from now on are too (save_h_for).
+static void ed_settle();
+static void ed_keep_height(i32 h)
+{
+    Editor &ed = g_app.editor;
+    ed.edit.height = h;
+    ed.dirty = true;
+    ed_settle();
+    ed_save_record();
+    Config &c = g_app.config;
+    for (i32 i = 0; ed.item.info.game[0] && i < c.app_count; i++) {
+        AppInfo &a = c.apps[i];
+        char name[96];
+        audio_display_name(c, a.exe.s, name, sizeof name);
+        if (a.category != CAT_GAME || _stricmp(name, ed.item.info.game)) continue;
+        a.save_h = (i16)(h == c.save_h ? 0 : h ? h : -1);
+        config_save(c, g_app.paths);
+        log_line("editor: %s's clips kept at %d (0 = as recorded)", a.exe.s, h);
+        break;
+    }
+    log_line("editor: %s kept at %d (0 = as recorded)", ed.item.name, h);
 }
 
 // Keep, or with small a Keep at the size Share would make its file (share_decide): a smaller clip kept in Clips for
@@ -2753,7 +2781,7 @@ static void ed_card_head(const char *icon, const char *title, const char *line, 
     ImGui::Dummy(ImVec2(1, ed_card_head_h()));
 }
 
-// Keep and Share. Keep makes a full-quality copy of the trim in Clips. Share does what share_decide picks for the
+// Keep and Share. Keep makes a full-quality copy of the trim in Clips, at the height picked under it. Share does what share_decide picks for the
 // edit; under it the same three tiles as the library's Share menu, File (a copy with the edit and one mixed sound
 // track), Original (the source file, in its folder) and Link, each starting its own kind, the running one showing its
 // step and percent. None touches the original.
@@ -2783,9 +2811,11 @@ static void ed_share_tab(f32 w)
     // Keep: the title row with its buttons beside it. Keep small makes Share's file into Clips, kept for good.
     f32 head_h = ed_card_head_h(), bw = kit_px(120), gap = kit_px(12);
     f32 keep_row = head_h > fh ? head_h : fh;
+    i32 clip_h = ed.item.info.height;
     {
-        char line[96];
-        snprintf(line, sizeof line, "Full quality, %s", len_s);
+        char line[96], at[16] = "Full quality";
+        if (ed.edit.height && ed.edit.height < clip_h) snprintf(at, sizeof at, "%dp", ed.edit.height);
+        snprintf(line, sizeof line, "%s, %s", at, len_s);
         f32 kw = kit_px(92);
         ImVec2 top = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + (keep_row - head_h) / 2));
@@ -2800,6 +2830,20 @@ static void ed_share_tab(f32 w)
         kit_next_tip("Full quality, saved in Clips");
         if (kit_button(keeping ? "Keeping..." : "Keep", KIT_SECONDARY, ImVec2(kw, 0), !keeping)) ed_start();
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + keep_row + st.ItemSpacing.y));
+    }
+    // The height the clip is kept at: Source, or a lower one. One over the clip's own stays in its place, fainter.
+    {
+        static const char *const labels[] = {"Source", "1080p", "720p", "480p"};
+        f32 pad = kit_px(14);
+        for (i32 i = 0; i < COUNT(labels); i++) {
+            i32 h = i ? SAVE_HEIGHTS[i - 1] : 0;
+            if (i) ImGui::SameLine(0, kit_px(6));
+            char id[32];
+            snprintf(id, sizeof id, "%s##keeph%d", labels[i], i);
+            bool can = !h || !clip_h || h <= clip_h;
+            if (kit_chip(id, ed.edit.height == h, 0, ImGui::CalcTextSize(labels[i]).x + 2 * pad, can) && ed.edit.height != h)
+                ed_keep_height(h);
+        }
     }
     ImGui::Dummy(ImVec2(1, kit_px(4)));
 
