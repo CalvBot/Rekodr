@@ -71,6 +71,23 @@ static DWORD WINAPI ob_scan_main(void *)
     return 0;
 }
 
+// <drive>:\Rekodr\buffer on every fixed or removable drive, C: on; none in a test copy, which keeps to its own
+// folders: the real Rekodr's buffers are never listed in it, to delete.
+static i32 ob_drive_buffers(Path *out, i32 cap)
+{
+    DWORD drives = is_test_copy() ? 0 : GetLogicalDrives();
+    i32 n = 0;
+    for (i32 d = 2; d < 26 && n < cap; d++) { // A: and B: are floppy letters
+        if (!(drives & (1u << d))) continue;
+        wchar_t root[4] = {(wchar_t)(L'A' + d), L':', L'\\', 0};
+        UINT type = GetDriveTypeW(root);
+        if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
+        out[n] = {};
+        swprintf(out[n++].s, MAX_PATH, L"%c:\\" APP_NAME L"\\buffer", L'A' + d);
+    }
+    return n;
+}
+
 static void ob_candidate(const Path &dir)
 {
     if (dir.s[0] && g_ob.cand_count < OB_CANDIDATES) g_ob.cand[g_ob.cand_count++] = dir;
@@ -99,17 +116,8 @@ static void ob_scan_start()
     Path known[OB_CANDIDATES];
     i32 n = bm_known_read(known, 32);
     for (i32 i = 0; i < n; i++) ob_candidate(known[i]);
-    // A test copy keeps to its own folders: the real Rekodr's buffers are never listed in it, to delete
-    DWORD drives = is_test_copy() ? 0 : GetLogicalDrives();
-    for (i32 d = 2; d < 26; d++) { // C: on: A: and B: are floppy letters
-        if (!(drives & (1u << d))) continue;
-        wchar_t root[4] = {(wchar_t)(L'A' + d), L':', L'\\', 0};
-        UINT type = GetDriveTypeW(root);
-        if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
-        Path p = {};
-        swprintf(p.s, MAX_PATH, L"%c:\\" APP_NAME L"\\buffer", L'A' + d);
-        ob_candidate(p);
-    }
+    Path roots[26];
+    for (i32 i = 0, k = ob_drive_buffers(roots, 26); i < k; i++) ob_candidate(roots[i]);
     ob_scan_run();
 }
 

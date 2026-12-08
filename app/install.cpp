@@ -6,9 +6,13 @@
 //       Start menu shortcut, the Apps entry and, with the question's Start with Windows box ticked (it is at first),
 //       the Run value, and starts the installed copy.
 //   rekodr.exe uninstall (the Apps entry's uninstall command)
-//       quits Rekodr, removes everything the install added and deletes Rekodr's caches, logs and FFmpeg. The
-//       player's settings and their footage and sessions are kept and the replay buffer is deleted, unless they
-//       choose otherwise, and a reinstall picks up what was kept. What isn't kept is deleted outright.
+//       quits Rekodr, removes everything the install added and deletes Rekodr's caches, logs and FFmpeg. Clips,
+//       sessions and footage are always kept. The player's settings are kept unless they tick "Also remove my
+//       settings" (settings_reset), and the replay buffer and old buffer folders are deleted unless they tick "Keep
+//       the replay buffer". A reinstall picks up what was kept. What isn't kept is deleted outright.
+//   rekodr.exe reset-settings (Options' Reset all settings)
+//       quits Rekodr, clears its settings (settings_reset) and starts it again if it was running, at its first-run
+//       setup.
 //
 // REKODR_INSTALL_DIR (for tests) puts the program folder and the Start menu under that folder, and writes the
 // registry values into <it>\registry.ini instead of the registry, so nothing outside it changes. It needs
@@ -452,8 +456,9 @@ static bool install_is_test_safe(const InstallPlace &p)
     return false;
 }
 
-// What uninstall deletes, in parts. The caches always go; each of the others is kept unless the player unticks it.
-enum InstallPart { PART_CACHE, PART_SETTINGS, PART_BUFFER, PART_FOOTAGE, PARTS };
+// What uninstall deletes, in parts: the caches always, the settings when the player ticks Also remove my settings,
+// the buffer unless they tick Keep the replay buffer. The library (clips, sessions, footage) is in none of them.
+enum InstallPart { PART_CACHE, PART_SETTINGS, PART_BUFFER, PARTS };
 
 // The window: one page at a time, in Rekodr's look. Uninstall's ask page has a line saying what is kept, and a
 // link that opens a box for each part under it.
@@ -466,6 +471,7 @@ struct InstallView {
     char title[96], text[512];
     const char *go;          // the ask page's button
     bool keep[PARTS];        // uninstall's boxes
+    i32 old_buffers;         // old buffer folders deleted with the buffer
     volatile LONG sized;     // bytes[] is worked out (install_size_thread)
     i64 bytes[PARTS];
     i32 answer;              // 1 go, -1 cancel or closed
@@ -482,16 +488,16 @@ static void install_join(const char *const *names, i32 n, char *out, i32 cap)
         len += snprintf(out + len, cap - len, "%s%s", i == 0 ? "" : i == n - 1 ? " and " : ", ", names[i]);
 }
 
-// What uninstall keeps when the player doesn't choose: the settings and footage, not the buffer.
+// What uninstall keeps when the player doesn't choose: the settings, not the buffer.
 static void install_keep_defaults(bool keep[PARTS])
 {
     for (i32 i = 0; i < PARTS; i++) keep[i] = i != PART_BUFFER;
 }
 
-// What is kept and what goes, as a line: "Your settings and footage are kept; your replay buffer is deleted."
+// What is kept and what goes, as a line: "Your settings are kept; your replay buffer is deleted."
 static void install_keep_text(const bool keep[PARTS], char *out, i32 cap)
 {
-    static const char *const NAME[PARTS] = {0, "settings", "replay buffer", "footage"};
+    static const char *const NAME[PARTS] = {0, "settings", "replay buffer"};
     const char *kept[PARTS], *gone[PARTS];
     i32 nk = 0, ng = 0;
     for (i32 i = PART_SETTINGS; i < PARTS; i++) (keep[i] ? kept[nk++] : gone[ng++]) = NAME[i];
@@ -509,8 +515,8 @@ static void install_done_text(const bool keep[PARTS], char *out, i32 cap)
 {
     install_keep_text(keep, out, cap);
     i32 len = (i32)strlen(out);
-    if (keep[PART_SETTINGS] || keep[PART_BUFFER] || keep[PART_FOOTAGE])
-        snprintf(out + len, cap - len, " Installing " APP_NAME " again picks up what was kept.");
+    snprintf(out + len, cap - len, " Your clips, sessions and footage are kept. Installing " APP_NAME " again picks up "
+             "what was kept.");
 }
 
 static void install_size_text(const InstallView &v, i32 part, char *out, i32 cap)
@@ -521,10 +527,11 @@ static void install_size_text(const InstallView &v, i32 part, char *out, i32 cap
     else bytes_text(v.bytes[part], out, cap);
 }
 
-// A part's box, w x h: a tick, the title over a line saying what it is (or, unticked, what happens to it), and its
-// size on the right. Click anywhere on it to tick or untick.
+// A part's box, w x h: a tick, the title over a line saying what it is while kept (`kept`) or what goes (`gone`, in
+// the warning colour), and its size on the right. Ticking keeps it, or with `tick_deletes` deletes it. Click
+// anywhere on it to tick or untick.
 static bool install_keep_box(const char *id, const char *title, const char *kept, const char *gone, const char *size,
-                             bool *on, f32 w, f32 h)
+                             bool *on, f32 w, f32 h, bool tick_deletes = false)
 {
     ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
     bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
@@ -548,8 +555,9 @@ static bool install_keep_box(const char *id, const char *title, const char *kept
     f32 tx = c1.x + dp(16), max_x = sx - dp(16), th = g_font_bold->FontSize, sh = g_font_small->FontSize, gap = dp(5);
     f32 ty = floorf(a.y + (h - th - gap - sh) / 2);
     opt_text_at(dl, g_font_bold, ImVec2(tx, ty), COL_TEXT, title, max_x);
-    opt_text_at(dl, g_font_small, ImVec2(tx, ty + th + gap), *on ? COL_DIM : COL_WARN, *on ? kept : gone, max_x);
-    opt_text_at(dl, g_font_bold, ImVec2(sx, floorf(a.y + (h - th) / 2)), *on ? COL_DIM : COL_FAINT, size, b.x);
+    bool is_kept = *on != tick_deletes;
+    opt_text_at(dl, g_font_small, ImVec2(tx, ty + th + gap), is_kept ? COL_DIM : COL_WARN, is_kept ? kept : gone, max_x);
+    opt_text_at(dl, g_font_bold, ImVec2(sx, floorf(a.y + (h - th) / 2)), is_kept ? COL_DIM : COL_FAINT, size, b.x);
     return clicked;
 }
 
@@ -567,20 +575,24 @@ static void install_page(InstallView &v)
         install_keep_text(v.keep, line, sizeof line);
         opt_text_at(dl, g_font_bold, ImVec2(x0, y), COL_TEXT, line, x1);
         y += g_font_bold->FontSize + dp(20);
-        static const char *const TITLE[PARTS] = {0, "Keep my settings", "Keep the replay buffer", "Keep my footage and sessions"};
-        static const char *const KEPT[PARTS] = {0, "Options, games and share pages",
-                                                "The last minutes ready to save, and sessions not saved yet",
-                                                "Clips and sessions, with their Data files"};
-        static const char *const GONE[PARTS] = {0, "Deleted", "Deleted, sessions not saved yet too", "Deleted"};
         f32 h = dp(68);
-        for (i32 i = PART_SETTINGS; i < PARTS; i++) {
-            char size[32], id[16];
-            install_size_text(v, i, size, sizeof size);
-            snprintf(id, sizeof id, "##keep%d", i);
-            ImGui::SetCursorScreenPos(ImVec2(x0, y));
-            install_keep_box(id, TITLE[i], KEPT[i], GONE[i], size, &v.keep[i], x1 - x0, h);
-            y += h + gap;
-        }
+        char size[32], gone[128];
+        bool remove = !v.keep[PART_SETTINGS];
+        install_size_text(v, PART_SETTINGS, size, sizeof size);
+        ImGui::SetCursorScreenPos(ImVec2(x0, y));
+        install_keep_box("##keepsettings", "Also remove my settings", "Kept, for when you install again",
+                         "Options, the app list, sign-ins and the Stream Deck plugin go", size, &remove, x1 - x0, h, true);
+        v.keep[PART_SETTINGS] = !remove;
+        y += h + gap;
+        if (v.old_buffers > 0)
+            snprintf(gone, sizeof gone, "Deleted with %d old buffer folder%s, sessions not saved yet too", v.old_buffers,
+                     v.old_buffers == 1 ? "" : "s");
+        else snprintf(gone, sizeof gone, "Deleted, sessions not saved yet too");
+        install_size_text(v, PART_BUFFER, size, sizeof size);
+        ImGui::SetCursorScreenPos(ImVec2(x0, y));
+        install_keep_box("##keepbuffer", "Keep the replay buffer",
+                         "The last minutes ready to save, and sessions not saved yet", gone, size, &v.keep[PART_BUFFER],
+                         x1 - x0, h);
     }
     if (v.page == IPAGE_ASK && v.install) {
         ImGui::SetCursorScreenPos(ImVec2(x0, y));
@@ -953,12 +965,13 @@ static Config &install_player_config(Paths *paths)
 }
 
 // Files in the settings and local folders that are the library's: lists of what clips and sessions there are, and
-// what was put on them (names, games, markers, comments, shares). They go with the footage, never without it.
-static bool install_footage_file(const wchar_t *name)
+// what was put on them (names, games, folders, markers, comments, shares). Like the footage, neither uninstall nor
+// a settings reset deletes them.
+static bool install_library_file(const wchar_t *name)
 {
-    static const wchar_t *const FILES[] = {L"sessions.txt", L"markers.tsv", L"saved.tsv",     L"made-shares.tsv",
+    static const wchar_t *const FILES[] = {L"sessions.txt", L"markers.tsv",  L"saved.tsv",      L"made-shares.tsv",
                                            L"shares.tsv",   L"comments.txt", L"favourites.txt", L"tags.txt",
-                                           L"names.txt",    L"games.txt"};
+                                           L"names.txt",    L"games.txt",    L"folders.txt"};
     for (const wchar_t *f : FILES) {
         size_t n = wcslen(f);
         if (!_wcsnicmp(name, f, n) && (!name[n] || name[n] == L'.')) return true; // markers.tsv.bak1 too
@@ -975,37 +988,35 @@ static bool install_is_log(const wchar_t *name)
     return n > 4 && !_wcsicmp(name + n - 4, L".log");
 }
 
-// Everything uninstall may delete, each with its part: the year folders of Clips and Sessions and the Data folder
-// (footage), the buffer and its layers (buffer), and each file and folder in the settings folder (settings) and the
-// local folder (caches), but for the library's files, which are footage. The logs come last, so the log of the
-// uninstall itself goes with the rest.
+// The temp copies' folder: %TEMP%\Rekodr, which holds the share and link folders; in a test copy only those two.
+static i32 install_temp_dirs(const Paths &paths, Path out[2])
+{
+    if (is_test_copy()) {
+        out[0] = paths.share_dir;
+        out[1] = paths.link_dir;
+        return 2;
+    }
+    out[0] = paths.share_dir;
+    if (wchar_t *slash = wcsrchr(out[0].s, L'\\')) *slash = 0;
+    return 1;
+}
+
+// Everything uninstall may delete, each with its part: the buffer and its layers (buffer), each file and folder in
+// the settings folder (settings) and the local folder (caches) but for the library's files, and the temp copies
+// (caches). The logs come last, so the log of the uninstall itself goes with the rest.
 static i32 install_items(const Paths &paths, const Config &c, InstallItem *out, i32 cap)
 {
     i32 n = 0;
     auto add = [&](const Path &path, i32 part) {
         if (n < cap && path.s[0]) out[n++] = {path, part};
     };
-    for (i32 top = 0; top < 2; top++) {
-        Path dir = path_join(c.save_dir, top ? L"Sessions" : L"Clips");
-        WIN32_FIND_DATAW fd;
-        HANDLE f = FindFirstFileW(path_join(dir, L"*").s, &fd);
-        if (f == INVALID_HANDLE_VALUE) continue;
-        do {
-            const wchar_t *y = fd.cFileName;
-            bool year = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcslen(y) == 4 && iswdigit(y[0]) &&
-                        iswdigit(y[1]) && iswdigit(y[2]) && iswdigit(y[3]);
-            if (year) add(path_join(dir, y), PART_FOOTAGE);
-        } while (FindNextFileW(f, &fd));
-        FindClose(f);
-    }
-    add(save_data_dir(c.save_dir), PART_FOOTAGE);
     Path layers = path_join(paths.local_dir, L"layers");
     add(c.buffer_dir, PART_BUFFER);
     add(layers, PART_BUFFER);
     for (i32 pass = 0; pass < 2; pass++) { // the logs in the second
         if (pass == 1) { // the temp copies before the logs too
-            add(paths.share_dir, PART_CACHE);
-            add(paths.link_dir, PART_CACHE);
+            Path temps[2];
+            for (i32 i = 0, k = install_temp_dirs(paths, temps); i < k; i++) add(temps[i], PART_CACHE);
         }
         for (i32 top = 0; top < 2; top++) {
             const Path &dir = top ? paths.local_dir : paths.config_dir;
@@ -1017,7 +1028,7 @@ static i32 install_items(const Paths &paths, const Config &c, InstallItem *out, 
                 if (install_is_log(fd.cFileName) != (pass == 1)) continue;
                 Path child = path_join(dir, fd.cFileName);
                 if (!_wcsicmp(child.s, c.buffer_dir.s) || !_wcsicmp(child.s, layers.s)) continue;
-                add(child, install_footage_file(fd.cFileName) ? PART_FOOTAGE : top ? PART_CACHE : PART_SETTINGS);
+                if (!install_library_file(fd.cFileName)) add(child, top ? PART_CACHE : PART_SETTINGS);
             } while (FindNextFileW(f, &fd));
             FindClose(f);
         }
@@ -1045,16 +1056,178 @@ static void install_sizes(const InstallItem *items, i32 n, const Path &buffer, i
     }
 }
 
-// Deletes each part not kept, and the caches always, with `del`. A kept buffer inside another part's folder stays
-// where it is.
+// Deletes the caches, and the buffer unless it's kept, with `del`; the settings go with settings_reset. A kept buffer
+// inside a cache folder stays where it is.
 static void install_delete_parts(const InstallItem *items, i32 n, const bool keep[PARTS], const Path &buffer,
                                  void (*del)(const wchar_t *))
 {
     Path spare = keep[PART_BUFFER] ? buffer : Path{};
     for (i32 i = 0; i < n; i++) {
         const InstallItem &it = items[i];
-        if (keep[it.part] && it.part != PART_CACHE) continue;
+        if (it.part == PART_SETTINGS || (it.part == PART_BUFFER && keep[PART_BUFFER])) continue;
         install_remove_but(it.path, spare, del);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Resetting the settings. Options' Reset all settings (rekodr.exe reset-settings) and uninstall's Also remove my
+// settings both clear them with settings_reset, so Rekodr starts as new, at its first-run setup, with its library as
+// it was. It deletes:
+//   - every file and folder in the settings folder but the library's (install_library_file): settings.txt (with
+//     the first-run state), player.txt, the app list (custom_games.txt), Plugins, the bucket and Worker notes
+//   - the caches in the local folder (SETTINGS_CACHES) and the temp copies
+//   - the saved sign-ins: Cloudflare's is revoked first, then it, the bucket's token and the service key leave
+//     Credential Manager
+//   - for uninstall, the Stream Deck plugin
+// Never the library's files, the buffer wherever it is, its layers, the save folder or the backup folder.
+
+static const wchar_t *const SETTINGS_CACHES[] = {L"gamedb",  L"thumbs",    L"arttex",       L"update",
+                                                 L"reports", L"crash.txt", L"gsi-dump.txt", L"rust-binds.txt"};
+
+// The files and folders settings_reset deletes.
+static i32 settings_items(const Paths &paths, Path *out, i32 cap)
+{
+    i32 n = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW(path_join(paths.config_dir, L"*").s, &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") || install_library_file(fd.cFileName)) continue;
+            if (n < cap) out[n++] = path_join(paths.config_dir, fd.cFileName);
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+    const Path *temps[] = {&paths.share_dir, &paths.link_dir};
+    for (const wchar_t *name : SETTINGS_CACHES)
+        if (n < cap) out[n++] = path_join(paths.local_dir, name);
+    for (const Path *t : temps)
+        if (n < cap) out[n++] = *t;
+    return n;
+}
+
+// The saved sign-ins: Cloudflare's is revoked (the bucket's token Rekodr made, then the sign-in) and deleted with
+// the bucket's token, and the service key is deleted.
+static void settings_sign_out(const Config &c)
+{
+    static char refresh[2048];
+    if (r2_token_get(refresh, sizeof refresh, true)) {
+        r2_revoke(refresh, c.r2_access_key);
+        log_line("settings: signed out of Cloudflare");
+    }
+    SecureZeroMemory(refresh, sizeof refresh);
+    r2_token_store("", true);
+    r2_token_store("");
+    service_key_store("");
+}
+
+// The Stream Deck plugin. A linked one (a developer's, to the source tree) loses only the link. Stream Deck holds
+// the plugin's files while it runs, so it's ended first and started again after.
+static void settings_streamdeck_remove(void (*del)(const wchar_t *))
+{
+    Path dest = streamdeck_plugin_dest();
+    DWORD attr = GetFileAttributesW(dest.s);
+    if (!dest.s[0] || attr == INVALID_FILE_ATTRIBUTES) return;
+    if (const char *why = install_never_delete(dest.s)) {
+        log_line("settings: Stream Deck plugin not removed: %s", why);
+        return;
+    }
+    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+        RemoveDirectoryW(dest.s);
+        log_line("settings: the Stream Deck plugin's link removed");
+        return;
+    }
+    bool ran = false;
+    if (DWORD pid = process_find(L"StreamDeck.exe")) {
+        if (HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid)) {
+            ran = TerminateProcess(h, 0) != 0;
+            WaitForSingleObject(h, 5000);
+            CloseHandle(h);
+        }
+    }
+    del(dest.s);
+    Path sd;
+    if (ran && streamdeck_exe(&sd)) ShellExecuteW(0, L"open", sd.s, 0, 0, SW_SHOWMINNOACTIVE);
+}
+
+// Deletes the settings with `del`, a buffer inside their folders aside.
+static void settings_delete(const Paths &paths, const Config &c, void (*del)(const wchar_t *))
+{
+    static Path items[INSTALL_ITEMS];
+    i32 n = settings_items(paths, items, INSTALL_ITEMS);
+    for (i32 i = 0; i < n; i++) install_remove_but(items[i], c.buffer_dir, del);
+}
+
+static void settings_reset(const Paths &paths, const Config &c, bool uninstall, void (*del)(const wchar_t *))
+{
+    log_line("settings: reset%s", uninstall ? " by uninstall" : "");
+    settings_sign_out(c);
+    settings_delete(paths, c, del);
+    if (uninstall) settings_streamdeck_remove(del);
+}
+
+// rekodr.exe reset-settings: quits the Rekodr that's running, resets the settings and, if one was running, starts
+// Rekodr again, at its first-run setup.
+static i32 settings_reset_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
+{
+    bool was_running = FindWindowExW(HWND_MESSAGE, 0, msg_class, 0) != 0;
+    if (!install_quit_running(msg_class, copydata_command)) {
+        log_line("settings: not reset: Rekodr is still running");
+        return 1;
+    }
+    static Paths paths;
+    const Config &c = install_player_config(&paths);
+    settings_reset(paths, c, false, install_delete_now);
+    if (was_running) {
+        wchar_t self[MAX_PATH];
+        GetModuleFileNameW(0, self, MAX_PATH);
+        install_start(self, L"open");
+    }
+    return 0;
+}
+
+// Old buffer folders (oldbuf.cpp), which uninstall deletes with the buffer: the folders the buffer has been in
+// (buffers.txt in g_app.paths' local folder) and <drive>:\Rekodr\buffer on each drive, with footage in them. Never
+// the buffer, and never one a Rekodr records into or a test copy doesn't own.
+static i32 install_old_buffers(const Config &c, Path *out, i32 cap)
+{
+    Path cand[OB_CANDIDATES];
+    i32 k = bm_known_read(cand, 32);
+    k += ob_drive_buffers(cand + k, OB_CANDIDATES - k);
+    i32 n = 0;
+    for (i32 i = 0; i < k && n < cap; i++) {
+        const Path &d = cand[i];
+        bool seen = !_wcsicmp(d.s, c.buffer_dir.s);
+        for (i32 j = 0; j < n && !seen; j++) seen = !_wcsicmp(out[j].s, d.s);
+        if (seen || ob_never_delete(d) || !buffer_drive_present(d) || !bm_has_buffer(d)) continue;
+        out[n++] = d;
+    }
+    return n;
+}
+
+static i64 install_old_bytes(const Path *dirs, i32 n)
+{
+    i64 sum = 0;
+    for (i32 i = 0; i < n; i++) bm_walk(dirs[i], ob_count_one, &sum);
+    return sum;
+}
+
+static bool install_old_delete_one(const wchar_t *rel, i64, void *dir)
+{
+    DeleteFileW(bm_in(*(const Path *)dir, rel).s);
+    return true;
+}
+
+// Deletes the buffer's own files in each folder, then the folder when nothing else is left in it.
+static void install_old_buffers_delete(const Path *dirs, i32 n)
+{
+    for (i32 i = 0; i < n; i++) {
+        if (const char *why = ob_never_delete(dirs[i])) {
+            log_line("install: old buffer %ls not deleted: %s", dirs[i].s, why);
+            continue;
+        }
+        bm_walk(dirs[i], install_old_delete_one, (void *)&dirs[i]);
+        bm_prune_root(dirs[i]);
+        log_line("install: old buffer %ls deleted", dirs[i].s);
     }
 }
 
@@ -1130,6 +1303,8 @@ struct UninstallJob {
     const Config *c;
     const InstallItem *items;
     i32 n;
+    const Path *old; // old buffers, deleted with the buffer
+    i32 old_n;
     bool keep[PARTS];
     bool self_installed;
     bool running; // Rekodr didn't quit: nothing was done
@@ -1147,8 +1322,10 @@ static void uninstall_do(void *ctx)
     install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", 0);
     install_reg_drop_apps(p);
     automarks_uninstall(); // the file put in Counter-Strike 2's folder
-    log_line("install: uninstalled, deleting the caches%s%s%s", j.keep[PART_SETTINGS] ? "" : ", the settings",
-             j.keep[PART_BUFFER] ? "" : ", the buffer", j.keep[PART_FOOTAGE] ? "" : ", the footage");
+    log_line("install: uninstalled, deleting the caches%s%s", j.keep[PART_SETTINGS] ? "" : ", the settings",
+             j.keep[PART_BUFFER] ? "" : ", the buffer");
+    if (!j.keep[PART_SETTINGS]) settings_reset(*j.paths, *j.c, true, install_delete_now);
+    if (!j.keep[PART_BUFFER]) install_old_buffers_delete(j.old, j.old_n);
     install_log_stop(); // the log is a cache too
     install_delete_parts(j.items, j.n, j.keep, j.c->buffer_dir, install_delete_now);
     install_tidy(*j.paths, *j.c);
@@ -1160,11 +1337,16 @@ static void uninstall_do(void *ctx)
     }
 }
 
-struct InstallSizing { const InstallItem *items; i32 n; Path buffer; InstallView *v; };
+struct InstallSizing { const InstallItem *items; i32 n; Path buffer; const Path *old; i32 old_n; InstallView *v; };
+static void install_sizing(const InstallSizing &s)
+{
+    install_sizes(s.items, s.n, s.buffer, s.v->bytes);
+    s.v->bytes[PART_BUFFER] += install_old_bytes(s.old, s.old_n);
+}
 static DWORD WINAPI install_size_thread(void *arg)
 {
     InstallSizing *s = (InstallSizing *)arg;
-    install_sizes(s->items, s->n, s->buffer, s->v->bytes);
+    install_sizing(*s);
     InterlockedExchange(&s->v->sized, 1);
     return 0;
 }
@@ -1178,17 +1360,21 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
     static InstallItem items[INSTALL_ITEMS];
     static InstallView v;
     static InstallSizing sizing;
+    static Path old[OB_MAX];
     const Config &c = install_player_config(&paths);
-    i32 n = install_items(paths, c, items, INSTALL_ITEMS);
+    g_app.paths = paths; // buffers.txt's
+    i32 n = install_items(paths, c, items, INSTALL_ITEMS), old_n = install_old_buffers(c, old, OB_MAX);
     v = {};
     v.uninstall = true;
+    v.old_buffers = old_n;
     install_keep_defaults(v.keep);
     snprintf(v.title, sizeof v.title, "Uninstall " APP_NAME);
-    snprintf(v.text, sizeof v.text, APP_NAME ", its Start menu entry and its caches, logs and FFmpeg are deleted.");
+    snprintf(v.text, sizeof v.text, APP_NAME ", its Start menu entry and its caches, logs and FFmpeg are deleted. "
+             "Your clips, sessions and footage are kept.");
     v.go = "Uninstall##installgo";
     bool win = !install_scripted(p) && install_ui_open(p, L"Uninstall " APP_NAME, c.accent, INSTALL_WIN_H);
     if (win) {
-        sizing = {items, n, c.buffer_dir, &v};
+        sizing = {items, n, c.buffer_dir, old, old_n, &v};
         if (HANDLE t = CreateThread(0, 0, install_size_thread, &sizing, 0, 0)) CloseHandle(t);
         if (!install_confirm(win, v, p)) {
             install_ui_close();
@@ -1196,22 +1382,22 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
         }
     } else {
         if (!install_confirm(win, v, p)) return 0;
-        install_sizes(items, n, c.buffer_dir, v.bytes);
+        sizing = {items, n, c.buffer_dir, old, old_n, &v};
+        install_sizing(sizing);
         v.sized = 1;
-        static const char *const ASK[PARTS] = {0, "Keep your settings", "Keep the replay buffer", "Keep your footage and sessions"};
-        for (i32 i = PART_SETTINGS; i < PARTS; i++) {
-            char size[32], q[128];
-            install_size_text(v, i, size, sizeof size);
-            snprintf(q, sizeof q, "%s (%s)?", ASK[i], size);
-            UINT def = v.keep[i] ? MB_DEFBUTTON1 : MB_DEFBUTTON2;
-            v.keep[i] = install_box(p, q, MB_YESNO | MB_ICONQUESTION | def) == IDYES;
-        }
+        char size[32], q[128];
+        install_size_text(v, PART_SETTINGS, size, sizeof size);
+        snprintf(q, sizeof q, "Also remove your settings (%s)?", size);
+        v.keep[PART_SETTINGS] = install_box(p, q, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES;
+        install_size_text(v, PART_BUFFER, size, sizeof size);
+        snprintf(q, sizeof q, "Keep the replay buffer (%s)?", size);
+        v.keep[PART_BUFFER] = install_box(p, q, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
     }
     log_line("install: uninstalling from %ls%s", p.dir.s, p.test ? " (test)" : "");
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(0, self, MAX_PATH);
     static UninstallJob j;
-    j = {&p, msg_class, copydata_command, &paths, &c, items, n, {}, !_wcsicmp(self, p.exe.s), false};
+    j = {&p, msg_class, copydata_command, &paths, &c, items, n, old, old_n, {}, !_wcsicmp(self, p.exe.s), false};
     memcpy(j.keep, v.keep, sizeof j.keep);
     v.page = IPAGE_BUSY;
     snprintf(v.title, sizeof v.title, "Uninstalling " APP_NAME);
@@ -1245,8 +1431,8 @@ static bool install_is_setup_exe()
     return install_is_setup_name(self);
 }
 
-// For main: runs "install" and "uninstall" (and the setup exe with no command). True if it was one of them, and
-// `*code` is then the exit code. Packaged, both are Windows' and are refused.
+// For main: runs "install", "uninstall" (and the setup exe with no command) and "reset-settings". True if it was one
+// of them, and `*code` is then the exit code. Packaged, install and uninstall are Windows' and are refused.
 static bool install_command(const char *command, const wchar_t *msg_class, ULONG_PTR copydata_command, i32 *code)
 {
     if (app_packaged() && (!strcmp(command, "install") || !strcmp(command, "uninstall"))) {
@@ -1254,7 +1440,8 @@ static bool install_command(const char *command, const wchar_t *msg_class, ULONG
         return true;
     }
     bool setup = !command[0] && install_is_setup_exe();
-    if (setup || !strcmp(command, "install") || !strcmp(command, "uninstall")) {
+    bool reset = !strcmp(command, "reset-settings");
+    if (setup || reset || !strcmp(command, "install") || !strcmp(command, "uninstall")) {
         static Paths log_paths; // for the log
         paths_init(&log_paths);
     }
@@ -1264,6 +1451,10 @@ static bool install_command(const char *command, const wchar_t *msg_class, ULONG
     }
     if (!strcmp(command, "uninstall")) {
         *code = install_uninstall(msg_class, copydata_command);
+        return true;
+    }
+    if (reset) {
+        *code = settings_reset_run(msg_class, copydata_command);
         return true;
     }
     return false;

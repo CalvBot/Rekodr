@@ -11116,31 +11116,28 @@ static i32 item_part(const InstallItem *items, i32 n, const Path &p)
     return -1;
 }
 
-// Uninstall: the caches always go; the settings and the footage stay and the buffer goes, unless the player chooses
+// Uninstall: the caches always go; the settings stay and the buffer goes, unless the player chooses; the library is
+// never touched
 static void test_uninstall_parts()
 {
     char t[512];
     bool def[PARTS];
     install_keep_defaults(def);
-    T(def[PART_SETTINGS] && def[PART_FOOTAGE] && !def[PART_BUFFER]);
+    T(def[PART_SETTINGS] && !def[PART_BUFFER]);
     install_keep_text(def, t, sizeof t);
-    T(!strcmp(t, "Your settings and footage are kept; your replay buffer is deleted."));
-    bool all[PARTS] = {true, true, true, true}, none[PARTS] = {}, buffer_only[PARTS] = {false, false, true, false},
-         no_settings[PARTS] = {true, false, true, true};
+    T(!strcmp(t, "Your settings are kept; your replay buffer is deleted."));
+    bool all[PARTS] = {true, true, true}, none[PARTS] = {}, buffer_only[PARTS] = {false, false, true};
     install_keep_text(all, t, sizeof t);
-    T(!strcmp(t, "Your settings, replay buffer and footage are kept."));
+    T(!strcmp(t, "Your settings and replay buffer are kept."));
     install_keep_text(none, t, sizeof t);
-    T(!strcmp(t, "Your settings, replay buffer and footage are deleted."));
+    T(!strcmp(t, "Your settings and replay buffer are deleted."));
     install_keep_text(buffer_only, t, sizeof t);
-    T(!strcmp(t, "Your replay buffer is kept; your settings and footage are deleted."));
-    install_keep_text(no_settings, t, sizeof t);
-    T(!strcmp(t, "Your replay buffer and footage are kept; your settings are deleted."));
+    T(!strcmp(t, "Your replay buffer is kept; your settings are deleted."));
     install_done_text(all, t, sizeof t);
-    T(!strcmp(t, "Your settings, replay buffer and footage are kept. Installing " APP_NAME " again picks up what was kept."));
+    T(!strcmp(t, "Your settings and replay buffer are kept. Your clips, sessions and footage are kept. Installing "
+                 APP_NAME " again picks up what was kept."));
     install_done_text(none, t, sizeof t);
-    T(!strcmp(t, "Your settings, replay buffer and footage are deleted."));
-    install_done_text(no_settings, t, sizeof t);
-    T(strstr(t, "your settings are deleted.") && strstr(t, "picks up"));
+    T(strstr(t, "Your settings and replay buffer are deleted. Your clips, sessions and footage are kept.") == t);
     static InstallView v;
     v = {};
     v.bytes[PART_BUFFER] = 4200000000LL;
@@ -11152,7 +11149,7 @@ static void test_uninstall_parts()
     T(!strcmp(t, "4.2 GB"));
     install_size_text(v, PART_SETTINGS, t, sizeof t);
     T(!strcmp(t, "Under 1 MB"));
-    install_size_text(v, PART_FOOTAGE, t, sizeof t);
+    install_size_text(v, PART_CACHE, t, sizeof t);
     T(!strcmp(t, "Empty"));
 
     InstallPlace p = {};
@@ -11165,8 +11162,10 @@ static void test_uninstall_parts()
     SetEnvironmentVariableW(L"REKODR_INSTALL_ANSWER", 0);
     T(!install_scripted(p));
 
-    T(install_footage_file(L"sessions.txt") && install_footage_file(L"markers.tsv.bak2") && install_footage_file(L"names.txt"));
-    T(!install_footage_file(L"settings.txt") && !install_footage_file(L"markers.tsvx") && !install_footage_file(L"stats.txt"));
+    T(install_library_file(L"sessions.txt") && install_library_file(L"markers.tsv.bak2") && install_library_file(L"names.txt"));
+    T(install_library_file(L"games.txt") && install_library_file(L"folders.txt"));
+    T(!install_library_file(L"settings.txt") && !install_library_file(L"markers.tsvx") && !install_library_file(L"stats.txt"));
+    T(!install_library_file(L"custom_games.txt") && !install_library_file(L"player.txt"));
 
     // A Rekodr's folders in a temp folder: the buffer inside the local folder, as when REKODR_HOME isn't set
     wchar_t temp[MAX_PATH];
@@ -11205,9 +11204,9 @@ static void test_uninstall_parts()
 
     static InstallItem items[INSTALL_ITEMS];
     i32 n = install_items(paths, c, items, INSTALL_ITEMS);
-    T(item_part(items, n, year) == PART_FOOTAGE && item_part(items, n, data) == PART_FOOTAGE);
-    T(item_part(items, n, sessions) == PART_FOOTAGE && item_part(items, n, markers) == PART_FOOTAGE);
-    T(item_part(items, n, comments) == PART_FOOTAGE && item_part(items, n, settings) == PART_SETTINGS);
+    T(item_part(items, n, year) == -1 && item_part(items, n, data) == -1); // the library never
+    T(item_part(items, n, sessions) == -1 && item_part(items, n, markers) == -1 && item_part(items, n, comments) == -1);
+    T(item_part(items, n, settings) == PART_SETTINGS);
     T(item_part(items, n, c.buffer_dir) == PART_BUFFER && item_part(items, n, layers) == PART_BUFFER);
     T(item_part(items, n, thumbs) == PART_CACHE && item_part(items, n, log) == PART_CACHE);
     T(item_part(items, n, other) == -1 && item_part(items, n, clips) == -1); // only Rekodr's own folders
@@ -11218,7 +11217,7 @@ static void test_uninstall_parts()
 
     i64 bytes[PARTS];
     install_sizes(items, n, c.buffer_dir, bytes);
-    T(bytes[PART_SETTINGS] == 3 && bytes[PART_BUFFER] == 12 && bytes[PART_FOOTAGE] == 2 + 4 + 1 + 7 + 3);
+    T(bytes[PART_SETTINGS] == 3 && bytes[PART_BUFFER] == 12);
     T(bytes[PART_CACHE] == 5 + 6);
 
     g_now_n = 0;
@@ -11227,11 +11226,11 @@ static void test_uninstall_parts()
     g_now_n = 0;
     install_delete_parts(items, n, none, c.buffer_dir, record_now);
     T(was_now(c.buffer_dir) && was_now(layers) && was_now(thumbs));
-    T(was_now(settings) && was_now(comments) && was_now(year) && was_now(data) && was_now(sessions));
-    T(!was_now(other));
+    T(!was_now(settings)); // settings_reset's
+    T(!was_now(comments) && !was_now(year) && !was_now(data) && !was_now(sessions) && !was_now(other));
     g_now_n = 0;
     install_delete_parts(items, n, buffer_only, c.buffer_dir, record_now);
-    T(!was_now(c.buffer_dir) && !was_now(layers) && was_now(year) && was_now(settings));
+    T(!was_now(c.buffer_dir) && !was_now(layers) && was_now(thumbs));
 
     // A buffer kept inside a cache folder stays; all beside it goes
     Path inner = path_join(thumbs, L"buffer");
@@ -11262,6 +11261,81 @@ static void test_uninstall_parts()
     T(GetFileAttributesW(c.buffer_dir.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(log.s) != INVALID_FILE_ATTRIBUTES);
     install_delete_now(root.s);
     T(GetFileAttributesW(root.s) == INVALID_FILE_ATTRIBUTES);
+}
+
+// A settings reset (Options' Reset all settings, uninstall's Also remove my settings) deletes the settings, sign-ins
+// and caches, and keeps the library: sessions.txt as it was, every session's buffer folder with its footage, and the
+// files of names, games, folders, markers, comments and shares. Here the buffer is inside the settings folder.
+static void test_settings_reset()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-reset-%u", temp, GetCurrentProcessId());
+    static Paths paths;
+    static Config c;
+    paths = {};
+    c = {};
+    paths.config_dir = path_join(root, L"config");
+    paths.local_dir = path_join(root, L"local");
+    paths.share_dir = path_join(root, L"share");
+    paths.link_dir = path_join(root, L"link");
+    c.save_dir = path_join(root, L"save");
+    c.buffer_dir = path_join(paths.config_dir, L"buffer");
+    Path old_buffer = path_join(root, L"old-buffer"), clips = path_join(c.save_dir, L"Clips\\2026");
+    Path plugins = path_join(paths.config_dir, L"Plugins"), thumbs = path_join(paths.local_dir, L"thumbs");
+    Path layers = path_join(paths.local_dir, L"layers");
+    const Path *dirs[] = {&root, &paths.config_dir, &paths.local_dir, &paths.share_dir, &c.buffer_dir, &old_buffer,
+                          &plugins, &thumbs, &layers};
+    for (const Path *d : dirs) CreateDirectoryW(d->s, 0);
+    SHCreateDirectoryExW(0, path_join(c.buffer_dir, L"video\\r").s, 0);
+    SHCreateDirectoryExW(0, path_join(old_buffer, L"video\\r").s, 0);
+    SHCreateDirectoryExW(0, clips.s, 0);
+    Path seg = path_join(c.buffer_dir, L"video\\r\\v_00000.mkv"), old_seg = path_join(old_buffer, L"video\\r\\v_00000.mkv");
+    char sessions_text[MAX_PATH * 6];
+    snprintf(sessions_text, sizeof sessions_text, "session\t1\t%ls\nsession\t2\t%ls\n", c.buffer_dir.s, old_buffer.s);
+    static const wchar_t *const KEPT[] = {L"games.txt", L"folders.txt", L"names.txt", L"comments.txt", L"shares.tsv",
+                                          L"tags.txt", L"favourites.txt"};
+    static const wchar_t *const LOCAL_KEPT[] = {L"markers.tsv", L"saved.tsv", L"made-shares.tsv", L"buffers.txt",
+                                                L"rekodr-native.log"};
+    static const wchar_t *const CLEARED[] = {L"settings.txt", L"player.txt", L"custom_games.txt", L"made-bucket.txt",
+                                             L"pages.txt", L"worker.txt"};
+    for (const wchar_t *f : KEPT) put_file(path_join(paths.config_dir, f), "kept");
+    for (const wchar_t *f : LOCAL_KEPT) put_file(path_join(paths.local_dir, f), "kept");
+    for (const wchar_t *f : CLEARED) put_file(path_join(paths.config_dir, f), "gone");
+    Path sessions = path_join(paths.local_dir, L"sessions.txt");
+    put_file(sessions, sessions_text);
+    put_file(seg, "footage");
+    put_file(old_seg, "footage");
+    put_file(path_join(clips, L"a.mp4"), "clip");
+    put_file(path_join(plugins, L"a.dll"), "gone");
+    put_file(path_join(thumbs, L"a.jpg"), "gone");
+    put_file(path_join(layers, L"a.tsv"), "kept");
+    put_file(path_join(paths.local_dir, L"rust-binds.txt"), "gone");
+    put_file(path_join(paths.share_dir, L"a.mp4"), "gone");
+
+    static Path items[INSTALL_ITEMS];
+    i32 n = settings_items(paths, items, INSTALL_ITEMS);
+    auto listed = [&](const Path &p) { return was_in(items, n, p); };
+    T(listed(path_join(paths.config_dir, L"settings.txt")) && listed(plugins) && listed(thumbs) && listed(paths.share_dir));
+    T(!listed(sessions) && !listed(path_join(paths.config_dir, L"games.txt")) && !listed(layers));
+
+    settings_reset(paths, c, false, install_delete_now);
+    auto here = [](const Path &p) { return GetFileAttributesW(p.s) != INVALID_FILE_ATTRIBUTES; };
+    for (const wchar_t *f : CLEARED) T(!here(path_join(paths.config_dir, f)));
+    T(!here(plugins) && !here(thumbs) && !here(paths.share_dir) && !here(path_join(paths.local_dir, L"rust-binds.txt")));
+    for (const wchar_t *f : KEPT) T(here(path_join(paths.config_dir, f)));
+    for (const wchar_t *f : LOCAL_KEPT) T(here(path_join(paths.local_dir, f)));
+    char now[sizeof sessions_text] = "";
+    FILE *f = _wfopen(sessions.s, L"rb");
+    if (f) {
+        now[fread(now, 1, sizeof now - 1, f)] = 0;
+        fclose(f);
+    }
+    T(!strcmp(now, sessions_text)); // sessions.txt as it was, with each session's buffer
+    T(here(seg) && here(old_seg) && here(path_join(clips, L"a.mp4")) && here(path_join(layers, L"a.tsv")));
+    install_delete_now(root.s);
+    T(!here(root));
 }
 
 // Before the first-run setup is answered nothing is counted or sent, even with every switch on and a service set.
@@ -12388,6 +12462,7 @@ int main()
     test_setup_name();
     test_setup_payload();
     test_uninstall_parts();
+    test_settings_reset();
     test_setup_folder();
     test_telemetry_waits_for_setup();
     test_update_release();
