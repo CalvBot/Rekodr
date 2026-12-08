@@ -208,6 +208,46 @@ static void run_command(const char *text)
             g_app.options.tab = OPT_INTEGRATIONS;
             g_opt_show_r2 = true;
         }
+        else if (!strcmp(arg, "cloudflare-demo") && is_test_copy()) {
+            // A test copy only: Integrations as if signed in to Cloudflare, with made-up usage and links, in memory
+            // only (the history file isn't written), for screenshots of the signed-in Cloudflare card
+            Config &c = g_app.config;
+            str_set(c.r2_account, "demo");
+            str_set(c.r2_access_key, "demo");
+            str_set(c.r2_bucket, "rekodr");
+            str_set(c.r2_public_url, "https://rekodr.demo.workers.dev");
+            static const char *const titles[] = {"Ace on Mirage", "Clutch 1v3", "Ragdoll", "Last circle", "Team wipe"};
+            static const i64 sizes[] = {420000000, 900000000, 260000000, 1300000000, 700000000};
+            i64 now = now_us();
+            AcquireSRWLockExclusive(&g_r2.lock);
+            r2_load_locked();
+            g_r2.signed_in = g_r2.has_token = 1;
+            g_r2.usage_us = g_r2.usage_asked_us = now;
+            g_r2.fetched = {};
+            g_r2.fetched.bytes = 3580000000;
+            g_r2.fetched.account_bytes = 4200000000;
+            g_r2.fetched.class_a = 1200;
+            g_r2.fetched.class_b = 1840000;
+            g_r2.fetched.account_reads = 1840000;
+            g_r2.fetched.worker_requests = g_r2.fetched.rekodr_requests = 21500;
+            for (i32 i = 0; i < COUNT(titles) && g_r2.count < R2_MAX_SHARES; i++) {
+                R2Share &sh = g_r2.shares[g_r2.count++];
+                sh = {};
+                snprintf(sh.key, sizeof sh.key, "rekodr/demo%d/clip.mp4", i);
+                str_set(sh.title, titles[i]);
+                str_set(sh.game, "Counter-Strike 2");
+                sh.bytes = sizes[i];
+                sh.uploaded_us = now - (i64)(COUNT(titles) - i) * 86400ll * 1000000;
+                sh.version = 1;
+                sh.host = HOST_R2;
+                sh.pinned = i == 1;
+                sh.plays_today = sh.plays_month = sh.plays_24h = sh.views_month = -1;
+            }
+            ReleaseSRWLockExclusive(&g_r2.lock);
+            ui_show(SCREEN_OPTIONS);
+            g_app.options.tab = OPT_INTEGRATIONS;
+            g_opt_show_r2 = true;
+        }
         else if (!strcmp(arg, "rust")) { // Auto markers, scrolled to Rust's row
             ui_show(SCREEN_OPTIONS);
             g_app.options.tab = OPT_AUTOMARKS;
@@ -266,7 +306,7 @@ static void run_command(const char *text)
                 ui_show(SCREEN_OPTIONS);
                 g_app.options.tab = t;
                 g_app.options.find[0] = 0;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-folder, setup-detection, setup-development, setup-sharing, setup-sharing-why, setup-sharing-address, setup-sharing-address-edit)", arg);
+            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-folder, setup-detection, setup-development, setup-sharing, setup-sharing-why, setup-sharing-address, setup-sharing-address-edit)", arg);
         }
         ui_wake();
     } else if (!strcmp(cmd, "sign-out")) { // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
