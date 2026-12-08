@@ -95,36 +95,50 @@ static f32 setup_text_tracked(ImDrawList *dl, ImFont *f, ImVec2 p, u32 col, cons
     return p.x;
 }
 
-// A key cap h tall at p: a raised top over a darker lip along its bottom edge, the key's name in the title font.
-// Returns its width.
-static f32 setup_keycap(ImDrawList *dl, ImVec2 p, f32 h, const char *name)
+// A key cap h tall at p: a raised top over a darker lip along its bottom edge, the key's name in the title font;
+// `hot` lightens the top and edges it in the accent. Returns its width; with no dl, only that.
+static f32 setup_keycap(ImDrawList *dl, ImVec2 p, f32 h, const char *name, bool hot = false)
 {
     f32 tw = text_w(g_font_title, name), w = fmaxf(h, tw + dp(36)), lip = dp(4), r = dp(10);
+    if (!dl) return w;
     ImVec2 q(p.x + w, p.y + h);
     dl->AddRectFilled(p, q, col32(0x050505), r);
-    dl->AddRectFilled(p, ImVec2(q.x, q.y - lip), col32(COL_OFF), r);
-    dl->AddRect(p, ImVec2(q.x, q.y - lip), col32(0x4a4a4a), r, 0, dp(1));
+    dl->AddRectFilled(p, ImVec2(q.x, q.y - lip), col32(hot ? 0x424242 : COL_OFF), r);
+    dl->AddRect(p, ImVec2(q.x, q.y - lip), col32(hot ? COL_ACCENT : 0x4a4a4a), r, 0, dp(hot ? 1.5f : 1));
     opt_text_at(dl, g_font_title, ImVec2(floorf(p.x + (w - tw) / 2), floorf(p.y + (h - lip - g_font_title->FontSize) / 2)),
                 COL_TEXT, name, q.x);
     return w;
 }
 
-// The setup's pages, in order. Back and Next (Done on the last) sit in the same place on every page.
+// The setup's pages, in order. Back (none on the first) and Next (Done on the last) sit in the same place on every
+// page.
 enum SetupPage { SETUP_WELCOME, SETUP_FOLDER, SETUP_DETECTION, SETUP_DEVELOPMENT, SETUP_SHARING, SETUP_PAGES };
-static i32 g_setup_page;
-static bool g_setup_key_edit; // Welcome's clip key card shows its keys and length to change
 
-// The clip key card back to showing them; keys still being pressed are let go.
-static void setup_key_edit_end()
+// A page's step and name in a rounded outline at (x0, y): "STEP 1 OF 5 - WELCOME". Returns the y under it.
+static f32 setup_step_chip(ImDrawList *dl, f32 x0, f32 y, i32 page, const char *name)
 {
-    if (g_app.options.capture_slot) capture_end(true);
-    g_setup_key_edit = false;
+    char chip[64];
+    snprintf(chip, sizeof chip, "STEP %d OF %d - %s", page + 1, SETUP_PAGES, name);
+    f32 sh = g_font_small->FontSize, ch = sh + dp(8), cw = text_w(g_font_small, chip) + dp(20);
+    dl->AddRect(ImVec2(x0, y), ImVec2(x0 + cw, y + ch), col32(COL_OFF), ch / 2, 0, dp(1));
+    opt_text_at(dl, g_font_small, ImVec2(x0 + dp(10), y + dp(4)), COL_DIM, chip, x0 + cw);
+    return y + ch + dp(14);
+}
+static i32 g_setup_page;
+static bool g_setup_key_listen; // Welcome's clip key is waiting for new keys
+static bool g_setup_key_ask;    // show setup-key: Welcome starts waiting for keys when it is drawn
+
+// Welcome's clip key stops waiting for keys; keys still being pressed are let go.
+static void setup_key_listen_end()
+{
+    if (g_setup_key_listen && g_app.options.capture_slot) capture_end(true);
+    g_setup_key_listen = false;
 }
 
 static void setup_finish(const char *how)
 {
     Config &c = g_app.config;
-    setup_key_edit_end();
+    setup_key_listen_end();
     c.setup_done = true;
     g_app.ui.setup_open = false;
     g_setup_page = SETUP_WELCOME;
@@ -141,16 +155,6 @@ static i32 setup_clip_key(const Config &c)
     for (i32 i = 0; i < c.hotkey_count; i++)
         if (!strncmp(c.hotkeys[i].action.s, "save", 4)) return i;
     return -1;
-}
-
-// What a save hotkey's action saves, in words: "save 30s" -> "Saves the last 30 seconds".
-static void setup_save_words(const char *action, char *out, i32 cap)
-{
-    static const char *const units[] = {"second", "minute", "hour"};
-    f64 amount;
-    i32 unit;
-    save_length(action, &amount, &unit);
-    snprintf(out, cap, "Saves the last %g %s%s", amount, units[unit], amount == 1 ? "" : "s");
 }
 
 // Two answers side by side, each half of w; returns the one clicked (0 or 1), else -1.
@@ -206,9 +210,10 @@ static bool setup_toggle_row(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *
 }
 
 // Keys ("Alt+F7") as key caps h tall from p, with a + between them; a + with nothing before it is the + key itself.
-// Returns the x after the last cap.
-static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys)
+// `hot` draws them under the mouse. Returns the x after the last cap; with no dl, only that.
+static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys, bool hot = false)
 {
+    if (!keys[0]) return p.x;
     char part[64];
     i32 n = 0;
     bool first = true;
@@ -222,11 +227,11 @@ static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys)
         part[n] = 0;
         if (n) {
             if (!first) {
-                opt_text_at(dl, g_font_big, ImVec2(x, floorf(p.y + (h - dp(4) - g_font_big->FontSize) / 2)), COL_DIM, "+",
-                            x + dp(30));
+                f32 py = floorf(p.y + (h - dp(4) - g_font_big->FontSize) / 2);
+                if (dl) opt_text_at(dl, g_font_big, ImVec2(x, py), COL_DIM, "+", x + dp(30));
                 x += text_w(g_font_big, "+") + dp(10);
             }
-            x += setup_keycap(dl, ImVec2(x, p.y), h, part) + dp(10);
+            x += setup_keycap(dl, ImVec2(x, p.y), h, part, hot) + dp(10);
             first = false;
         }
         n = 0;
@@ -235,103 +240,148 @@ static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys)
     return x - dp(10);
 }
 
-// The clip key on a card: its key caps and what it saves, with Change at the right end. Change turns the card into
-// the key's controls in the same place: its keys (click, then press new ones) and its length, and Done where Change
-// was. With no key that saves, Change adds one and waits for its keys.
+// A number box with up and down arrows at its right end, w wide at the cursor; the arrows step whole numbers, from
+// 1 up to hi. Returns true when the number changed.
+static bool setup_number_arrows(const char *id, f64 *v, f64 hi, f32 w)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 fh = ImGui::GetFrameHeight(), aw = dp(26), fr = ImGui::GetStyle().FrameRounding;
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::PushID(id);
+    bool changed = opt_number("##n", v, 0.1, hi, w - aw - dp(2));
+    f32 ax = a.x + w - aw, hh = floorf(fh / 2);
+    dl->AddRectFilled(ImVec2(ax, a.y), ImVec2(a.x + w, a.y + fh), col32(COL_PANEL2), fr, ImDrawFlags_RoundCornersRight);
+    for (i32 i = 0; i < 2; i++) {
+        ImVec2 p(ax, a.y + i * hh);
+        ImGui::SetCursorScreenPos(p);
+        ImGui::PushID(i);
+        bool hit = ImGui::InvisibleButton("##step", ImVec2(aw, i ? fh - hh : hh));
+        ImGui::PopID();
+        bool hot = ImGui::IsItemHovered();
+        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const char *icon = i ? ICON_DOWN : ICON_CHEVRON_UP;
+        f32 is = dp(10);
+        ImVec2 sz = g_font_icon->CalcTextSizeA(is, FLT_MAX, 0, icon);
+        dl->AddText(g_font_icon, is, ImVec2(floorf(ax + (aw - sz.x) / 2), floorf(p.y + (hh - sz.y) / 2 + (i ? 0 : 1))),
+                    col32(hot ? COL_TEXT : COL_DIM), icon);
+        if (!hit) continue;
+        f64 n = i ? fmax(1, ceil(*v) - 1) : fmin(hi, floor(*v) + 1);
+        if (n != *v) *v = n, changed = true;
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+// The clip key on a card: its keys as big key caps, then "Saves the last", the length's number and its unit. Clicking
+// the caps (or Change under them) waits for new keys right there; with no key that saves, they add one. The number,
+// its arrows and the unit change the length in place.
 static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
 {
     Config &c = g_app.config;
     OptionsUi &o = g_app.options;
-    if (g_setup_key_edit) capture_keys();
+    capture_keys();
     i32 hk = setup_clip_key(c);
-    f32 pad = dp(24), fh = ImGui::GetFrameHeight(), bw = dp(110);
-    f32 bx = x1 - pad - bw, by = floorf(y + (h - fh) / 2);
+    bool capturing = g_setup_key_listen && o.capture_slot && (hk < 0 || o.capture_slot == hk + 1);
+    if (g_setup_key_listen && !capturing) g_setup_key_listen = false;
+    if (g_setup_key_ask) {
+        g_setup_key_ask = false;
+        if (hk >= 0 && !o.capture_slot) capture_start(hk, false), g_setup_key_listen = capturing = true;
+    }
+    f32 pad = dp(24), fh = ImGui::GetFrameHeight(), kh = dp(60), sh = g_font_small->FontSize;
     dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_PANEL), dp(12));
-    if (!g_setup_key_edit) {
-        f32 kh = dp(60), kx = x0 + pad;
-        if (hk >= 0 && c.hotkeys[hk].keys.s[0]) kx = setup_keycaps(dl, ImVec2(kx, floorf(y + (h - kh) / 2)), kh, c.hotkeys[hk].keys.s) + dp(24);
-        char head[96] = "No key saves a clip yet";
-        if (hk >= 0) setup_save_words(c.hotkeys[hk].action.s, head, sizeof head);
-        opt_text_at(dl, g_font_big, ImVec2(kx, floorf(y + (h - g_font_big->FontSize) / 2)), COL_TEXT, head, bx - dp(16));
-        ImGui::SetCursorScreenPos(ImVec2(bx, by));
-        if (kit_button("Change##setupkey", KIT_SECONDARY, ImVec2(bw, 0))) {
-            g_setup_key_edit = true;
-            if (hk < 0 && c.hotkey_count < COUNT(c.hotkeys)) {
-                Hotkey *k = &c.hotkeys[c.hotkey_count++];
-                *k = {};
-                str_set(k->action.s, "save 30s");
-                capture_start(c.hotkey_count - 1, true);
-            }
-        }
-        return;
-    }
 
-    // KEYS and LENGTH over their controls
-    f32 sh = g_font_small->FontSize, top = floorf(y + (h - sh - dp(8) - fh) / 2), cy = top + sh + dp(8);
-    f32 kx = x0 + pad, kw = dp(250), lx = kx + kw + dp(20), nw = dp(64), uw = dp(80);
-    opt_text_at(dl, g_font_small, ImVec2(kx, top), COL_DIM, "KEYS", kx + kw);
-    opt_text_at(dl, g_font_small, ImVec2(lx, top), COL_DIM, "LENGTH", bx - dp(8));
-    bool capturing = hk >= 0 && o.capture_slot == hk + 1;
-    ImGui::SetCursorScreenPos(ImVec2(kx, cy));
-    if (ImGui::InvisibleButton("##setupkeys", ImVec2(kw, fh)) && hk >= 0) {
-        if (capturing) capture_end(true);
-        else capture_start(hk, false);
-        capturing = !capturing;
-    }
+    // The caps, and Change under them
+    const char *keys = hk >= 0 ? c.hotkeys[hk].keys.s : "";
+    f32 ky = floorf(y + (h - kh - dp(6) - sh) / 2), kx = x0 + pad;
+    // The keys' room is as wide as their caps (some room at least), so nothing beside it moves while it waits
+    f32 cw = setup_keycaps(0, ImVec2(0, 0), kh, keys);
+    f32 kw = fmaxf(dp(190), cw);
+    ImGui::SetCursorScreenPos(ImVec2(kx, ky));
+    bool click = ImGui::InvisibleButton("##setupkeys", ImVec2(kw, kh + dp(6) + sh));
     bool hot = ImGui::IsItemHovered();
     if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    f32 fr = ImGui::GetStyle().FrameRounding;
-    dl->AddRectFilled(ImVec2(kx, cy), ImVec2(kx + kw, cy + fh), col32(capturing ? COL_ACCENT_SOFT : hot ? COL_HOVER : COL_PANEL2), fr);
-    const char *keys = hk >= 0 ? c.hotkeys[hk].keys.s : "";
-    if (capturing || !keys[0])
-        opt_text_at(dl, g_font_bold, ImVec2(kx + dp(12), floorf(cy + (fh - g_font_bold->FontSize) / 2)),
-                    capturing ? COL_TEXT : COL_DIM, capturing ? "Press keys..." : "Set keys", kx + kw);
-    else
-        opt_keycaps(dl, ImVec2(kx + dp(8), cy + floorf((fh - dp(26)) / 2)), dp(26), keys, kx + kw - dp(8));
-    if (hk >= 0) {
-        Hotkey *k = &c.hotkeys[hk];
-        f64 amount;
-        i32 unit;
-        save_length(k->action.s, &amount, &unit);
-        ImGui::SetCursorScreenPos(ImVec2(lx, cy));
-        bool changed = opt_number("##setupamount", &amount, 0.1, 100000, nw);
-        ImGui::SetCursorScreenPos(ImVec2(lx + nw + dp(6), cy));
-        changed |= opt_combo("##setupunit", LENGTH_UNITS, 0, COUNT(LENGTH_UNITS), &unit, uw);
-        if (changed) {
-            set_save_action(&k->action, amount, unit);
-            log_line("setup: hotkey %s does %s", k->keys.s, k->action.s);
-            options_apply(APPLY_HOTKEYS);
+    if (capturing || !keys[0]) {
+        f32 r = dp(10);
+        ImVec2 q(kx + kw, ky + kh - dp(4));
+        dl->AddRectFilled(ImVec2(kx, ky), q, col32(capturing ? COL_ACCENT_SOFT : hot ? COL_HOVER : COL_PANEL2), r);
+        dl->AddRect(ImVec2(kx, ky), q, col32(capturing || hot ? COL_ACCENT : COL_OFF), r, 0, dp(1.5f));
+        const char *say = capturing ? "Press keys..." : "Set a key";
+        opt_text_at(dl, g_font_big, ImVec2(floorf(kx + (kw - text_w(g_font_big, say)) / 2),
+                                           floorf(ky + (kh - dp(4) - g_font_big->FontSize) / 2)),
+                    capturing ? COL_TEXT : COL_DIM, say, q.x);
+    } else {
+        setup_keycaps(dl, ImVec2(floorf(kx + (kw - cw) / 2), ky), kh, keys, hot);
+    }
+    {
+        const char *hint = capturing ? "Esc cancels" : "Change";
+        f32 iw = capturing ? 0 : sh + dp(5), hw = iw + text_w(g_font_small, hint), hx = floorf(kx + (kw - hw) / 2);
+        f32 hy = ky + kh + dp(6);
+        u32 hc = hot || capturing ? COL_TEXT : COL_FAINT;
+        if (iw) dl->AddText(g_font_icon, sh, ImVec2(hx, hy), col32(hc), ICON_EDIT);
+        opt_text_at(dl, g_font_small, ImVec2(hx + iw, hy), hc, hint, hx + hw + 1);
+    }
+    if (click) {
+        dev_click("setup", capturing ? "clip key stop" : "clip key change");
+        if (capturing) {
+            setup_key_listen_end();
+        } else if (hk >= 0) {
+            capture_start(hk, false);
+            g_setup_key_listen = true;
+        } else if (c.hotkey_count < COUNT(c.hotkeys)) {
+            Hotkey *k = &c.hotkeys[c.hotkey_count++];
+            *k = {};
+            str_set(k->action.s, "save 30s");
+            capture_start(c.hotkey_count - 1, true);
+            g_setup_key_listen = true;
         }
     }
-    ImGui::SetCursorScreenPos(ImVec2(bx, by));
-    if (kit_button("Done##setupkeydone", KIT_PRIMARY, ImVec2(bw, 0))) setup_key_edit_end();
+
+    // Saves the last [30] [seconds]
+    if (hk < 0) return;
+    Hotkey *k = &c.hotkeys[hk];
+    f64 amount;
+    i32 unit;
+    save_length(k->action.s, &amount, &unit);
+    f32 lx = kx + kw + dp(32), cy = floorf(y + (h - fh) / 2), nw = dp(84), uw = dp(116);
+    static const char words[] = "Saves the last";
+    opt_text_at(dl, g_font_big, ImVec2(lx, floorf(y + (h - g_font_big->FontSize) / 2)), COL_TEXT, words, x1 - pad);
+    lx += text_w(g_font_big, words) + dp(16);
+    ImGui::SetCursorScreenPos(ImVec2(lx, cy));
+    bool changed = setup_number_arrows("setupamount", &amount, 100000, nw);
+    ImGui::SetCursorScreenPos(ImVec2(lx + nw + dp(8), cy));
+    static const char *const units[] = {"seconds", "minutes", "hours"};
+    changed |= opt_combo("##setupunit", units, 0, COUNT(units), &unit, uw);
+    if (changed) {
+        set_save_action(&k->action, amount, unit);
+        log_line("setup: hotkey %s does %s", k->keys.s, k->action.s);
+        options_apply(APPLY_HOTKEYS);
+    }
 }
 
-// Welcome: what Rekodr does, the clip key, tooltips and starting with Windows.
-static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
+// Welcome: its step, what Rekodr does, the clip key, and under PREFERENCES tooltips and starting with Windows side by
+// side.
+static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     Config &c = g_app.config;
+    y = setup_step_chip(dl, x0, y, SETUP_WELCOME, "WELCOME");
     setup_text_tracked(dl, g_font_hero, ImVec2(x0, y), COL_TEXT, "Welcome to " APP_NAME, -dp(0.6f));
     y += g_font_hero->FontSize + dp(8);
     opt_text_at(dl, g_font, ImVec2(x0, y), COL_DIM, APP_NAME " is always recording, so you can clip something after it happens.",
                 x1);
     y += g_font->FontSize + dp(24);
-    f32 ph = dp(108);
+    f32 ph = dp(124);
     setup_clip_key_card(dl, x0, x1, y, ph);
     y += ph + dp(32);
 
-    opt_text_at(dl, g_font_big, ImVec2(x0, y), COL_TEXT, "Tooltips", x1);
-    y += g_font_big->FontSize + dp(12);
-    ImGui::SetCursorScreenPos(ImVec2(x0, y));
-    static const char *const titles[] = {"Show tooltips", "I know what I'm doing"};
-    static const char *const subs[] = {0, 0};
-    i32 hit = setup_pair("tips", titles, subs, c.tooltips ? 0 : 1, x1 - x0, pair_h);
-    if (hit >= 0) {
-        c.tooltips = hit == 0;
+    setup_text_tracked(dl, g_font_small, ImVec2(x0, y), COL_DIM, "PREFERENCES", dp(1));
+    y += g_font_small->FontSize + dp(12);
+    f32 gap = dp(12), half = floorf((x1 - x0 - gap) / 2);
+    bool tips = c.tooltips;
+    if (setup_toggle_row(dl, x0, x0 + half, y, "Show tooltips", "##setuptips", &tips)) {
+        c.tooltips = tips;
         log_line("setup: tooltips %s", c.tooltips ? "on" : "off");
         options_apply(0);
     }
-    y += pair_h + dp(24);
 
     // Start with Windows: the Run value, read when the page comes into view and after the switch is turned
     static bool on;
@@ -339,7 +389,7 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h
     i32 frame = ImGui::GetFrameCount();
     if (!read_frame || frame - read_frame > 1) on = startup_on();
     read_frame = frame;
-    if (setup_toggle_row(dl, x0, x1, y, "Start with Windows", "##setupstartup", &on)) {
+    if (setup_toggle_row(dl, x1 - half, x1, y, "Start with Windows", "##setupstartup", &on)) {
         startup_set(on);
         log_line("setup: start with Windows %s", on ? "on" : "off");
     }
@@ -876,14 +926,7 @@ static void setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h, con
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, fh = ImGui::GetFrameHeight();
-    {
-        char chip[64];
-        snprintf(chip, sizeof chip, "STEP %d OF %d - STORAGE & LINKS", SETUP_SHARING + 1, SETUP_PAGES);
-        f32 ch = sh + dp(8), cw = text_w(g_font_small, chip) + dp(20);
-        dl->AddRect(ImVec2(x0, y), ImVec2(x0 + cw, y + ch), col32(COL_OFF), ch / 2, 0, dp(1));
-        opt_text_at(dl, g_font_small, ImVec2(x0 + dp(10), y + dp(4)), COL_DIM, chip, x0 + cw);
-        y += ch + dp(14);
-    }
+    y = setup_step_chip(dl, x0, y, SETUP_SHARING, "STORAGE & LINKS");
     char lead[240];
     snprintf(lead, sizeof lead, "Instead of fighting the usual %d MB file limit, upload clips to your free Cloudflare "
              "R2 storage and share links that embed and play right in chat.", USUAL_SHARE_MB);
@@ -943,8 +986,8 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     return y + slot_h;
 }
 
-// The page, which scrolls when the window is too short for it, over a bar that stays at the window's foot: Back, the
-// page dots and Next or Done.
+// The page, which scrolls when the window is too short for it, over a bar that stays at the window's foot: Back (from
+// the second page on), the page dots and Next or Done.
 static void setup_window()
 {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kit_px(28), kit_px(24)));
@@ -960,10 +1003,10 @@ static void setup_window()
     // keeps for its sign-in's status
     const f32 PAIR_H = dp(68);
     f32 y = top.y + dp(28), bottom = y;
-    if (g_setup_key_edit && g_setup_page != SETUP_WELCOME) setup_key_edit_end();
+    if (g_setup_key_listen && g_setup_page != SETUP_WELCOME) setup_key_listen_end();
     i32 page = g_setup_page, vtx0 = dl->VtxBuffer.Size;
     switch (page) {
-    case SETUP_WELCOME: setup_page_welcome(dl, x0, x1, y, PAIR_H); break;
+    case SETUP_WELCOME: setup_page_welcome(dl, x0, x1, y); break;
     case SETUP_FOLDER: setup_page_folder(dl, x0, x1, y); break;
     case SETUP_DETECTION: setup_page_detection(dl, x0, x1, y, PAIR_H); break;
     case SETUP_DEVELOPMENT: setup_page_development(dl, x0, x1, y, PAIR_H); break;
@@ -978,7 +1021,7 @@ static void setup_window()
     f32 bw = dp(120), by = floorf(ImGui::GetCursorScreenPos().y + dp(8));
     dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(ImVec2(x0, by));
-    if (kit_button("Back##setupback", KIT_SECONDARY, ImVec2(bw, 0), page > 0)) g_setup_page = page - 1;
+    if (page > 0 && kit_button("Back##setupback", KIT_SECONDARY, ImVec2(bw, 0))) g_setup_page = page - 1;
     {
         f32 d = dp(6), cur = dp(18), gap = dp(6), dw = (SETUP_PAGES - 1) * d + cur + (SETUP_PAGES - 1) * gap;
         f32 dx = floorf((x0 + x1 - dw) / 2), dy = floorf(by + (fh - d) / 2);
