@@ -685,30 +685,32 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     ui_wake(2); // keep drawing: it moves
 }
 
-// Discord's upload limit on one file without Nitro, in MB.
-static const i32 DISCORD_FREE_MB = 20;
+// The usual cap on one shared file (Discord's without Nitro), in MB.
+static const i32 USUAL_SHARE_MB = 20;
 
-// Sharing: the player's own Cloudflare, as the upgrade from posting the file in Discord. Discord's cap on one file,
-// an arrow, and R2's free storage for links; under it the account, signed in the same way as in Options.
+// Sharing: links from the player's own Cloudflare. The usual cap on one file, an arrow, and R2's free storage; under
+// it the sign-in button, the same as in Options, and the account's line once there is something to say.
 static void setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
-    y = setup_page_head(dl, x0, x1, y, "Share with your own links",
-                        "Free with a Cloudflare account. Your links last, and they play in Discord.");
+    char lead[160];
+    snprintf(lead, sizeof lead, "A free Cloudflare account gives you up to %.0f GB to share clips freely. " APP_NAME
+             " handles the rest.", R2_FREE_GB);
+    y = setup_page_head(dl, x0, x1, y, "Share with your own links", lead);
     f32 pad = dp(28), sh = g_font_small->FontSize;
-    f32 big_h = g_font_number->FontSize, pill_h = big_h + dp(10);
-    f32 hero_h = pill_h + dp(8) + sh, acc_h = dp(64), card_h = pad + hero_h + pad + acc_h;
+    f32 big_h = g_font_number->FontSize, pill_h = big_h + dp(10), fh = ImGui::GetFrameHeight();
+    f32 hero_h = pill_h + dp(8) + sh, acc_h = pad + fh + dp(10) + sh, card_h = pad + hero_h + pad + acc_h;
     ImVec2 a(x0, y), b(x1, y + card_h);
     dl->AddRectFilled(a, b, col32(COL_PANEL), dp(12));
 
     // 20 MB -> 10 GB
     {
         char from[24], to[24];
-        snprintf(from, sizeof from, "%d MB", DISCORD_FREE_MB);
+        snprintf(from, sizeof from, "%d MB", USUAL_SHARE_MB);
         snprintf(to, sizeof to, "%.0f GB", R2_FREE_GB);
         f32 left = x0 + pad, right = x1 - pad, top = y + pad, mid = floorf(top + pill_h / 2);
         f32 pill_w = text_w(g_font_number, to) + dp(40), pill_x = right - pill_w, cap_y = top + pill_h + dp(8);
         opt_text_at(dl, g_font_number, ImVec2(left, floorf(mid - big_h / 2)), COL_FAINT, from, pill_x);
-        opt_text_at(dl, g_font_small, ImVec2(left, cap_y), COL_DIM, "a file in Discord", pill_x);
+        opt_text_at(dl, g_font_small, ImVec2(left, cap_y), COL_DIM, "the usual limit", pill_x);
         f32 ax0 = left + text_w(g_font_number, from) + dp(24), ax1 = pill_x - dp(16), head = dp(8), thick = dp(2);
         if (ax1 - ax0 > head * 2) {
             dl->AddRectFilled(ImVec2(ax0, mid - thick / 2), ImVec2(ax1 - head, mid + thick / 2), col32(COL_DIM));
@@ -722,23 +724,21 @@ static void setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
                     store, right + 1);
     }
 
-    // The account: Cloudflare's mark, its name and state, and the one button
+    // The one button in the middle, and under it the account's line once there is something to say
     {
         f32 ay = y + pad + hero_h + pad;
         dl->AddLine(ImVec2(x0 + pad, ay), ImVec2(x1 - pad, ay), col32(COL_LINE), dp(1));
-        f32 lg = dp(32), my = ay + acc_h / 2, tx = x0 + pad + lg + dp(14);
-        host_logo_draw(dl, HOST_R2, ImVec2(x0 + pad, floorf(my - lg / 2)), lg);
+        f32 bw = dp(280), by = ay + pad, mid = (x0 + x1) / 2;
+        ImGui::SetCursorScreenPos(ImVec2(floorf(mid - bw / 2), by));
+        r2_account_button("setup", "Sign in with Cloudflare", bw, true);
         R2Status st = r2_status();
-        char status[400];
-        u32 col = r2_account_line(st, status, sizeof status);
-        f32 th = g_font_bold->FontSize, ty = floorf(my - (th + dp(4) + sh) / 2);
-        f32 bw = text_w(g_font, "Sign in with Cloudflare") + dp(36), fh = ImGui::GetFrameHeight();
-        opt_text_at(dl, g_font_bold, ImVec2(tx, ty), COL_TEXT, "Cloudflare R2", x1 - pad - bw - dp(16));
-        opt_text_at(dl, g_font_small, ImVec2(tx, ty + th + dp(4)), col, status, x1 - pad - bw - dp(16));
-        ImGui::SetCursorScreenPos(ImVec2(x1 - pad - bw, floorf(my - fh / 2)));
-        r2_account_button("setup", "Sign in with Cloudflare", bw);
+        if (st.state != R2_SETUP_IDLE || r2_ready()) {
+            char status[400];
+            u32 col = r2_account_line(st, status, sizeof status);
+            f32 tw = fminf(text_w(g_font_small, status), x1 - x0 - pad * 2);
+            opt_text_at(dl, g_font_small, ImVec2(floorf(mid - tw / 2), by + fh + dp(10)), col, status, x1 - pad);
+        }
     }
-    opt_text_at(dl, g_font_small, ImVec2(x0, b.y + dp(12)), COL_DIM, "Or later, in Options > Integrations.", x1);
 }
 
 static void setup_window()

@@ -4389,9 +4389,8 @@ static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
                                                                                                              : COL_DIM;
 }
 
-// Before Cloudflare's approval page: what the permissions it asks for are for, the Worker Rekodr puts on the
-// account, and the card Cloudflare asks for. Continue
-// goes on to the sign-in. Opened by r2_account_button, in the same window.
+// Before Cloudflare's approval page: the storage, the price and the card Cloudflare asks for, what Rekodr puts on the
+// account, and the alerts switch. Continue goes on to the sign-in. Opened by r2_account_button, in the same window.
 static void r2_why_popup(const char *where)
 {
     ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
@@ -4401,15 +4400,38 @@ static void r2_why_popup(const char *where)
     lib_popup_style_pop();
     if (!open) return;
     kit_heading("Your clips, your Cloudflare");
-    ImGui::Dummy(ImVec2(0, dp(6)));
-    static const struct { const char *icon, *what, *why; } ROWS[] = {
-        {ICON_FOLDER, "Storage", "Your clips go into a bucket in your own account."},
-        {ICON_SERVER, "Workers", "Its own code: a Worker named rekodr that shows your clip pages."},
-        {ICON_LINK, "API tokens", "One key: that bucket's files, the Worker, and reading usage and billing."},
-        {ICON_SLIDERS, "Analytics", "Keeps Rekodr in the free tier, and stops it if a charge appears."},
-    };
+    ImGui::Dummy(ImVec2(0, dp(10)));
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 w = ImGui::GetContentRegionAvail().x, isz = dp(22), rh = dp(46);
+    f32 w = ImGui::GetContentRegionAvail().x;
+    // Three tiles: the storage, the price, the card
+    {
+        char gb[32];
+        snprintf(gb, sizeof gb, "Up to %.0f GB", R2_FREE_GB);
+        const struct { const char *icon, *big, *under; } TILES[] = {
+            {ICON_FOLDER, gb, "of storage"},
+            {ICON_CHECK, "Free", "nothing to pay"},
+            {ICON_INFO, "No charge", "Cloudflare asks for a card but won't charge it"},
+        };
+        f32 gap = dp(10), tw = floorf((w - gap * 2) / 3), th = dp(100), isz = dp(20);
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        for (i32 i = 0; i < 3; i++) {
+            f32 x = a.x + i * (tw + gap), in = dp(14);
+            dl->AddRectFilled(ImVec2(x, a.y), ImVec2(x + tw, a.y + th), col32(COL_PANEL), dp(10));
+            dl->AddText(g_font_icon, isz, ImVec2(x + in, a.y + in), col32(COL_ACCENT), TILES[i].icon);
+            f32 ty = a.y + in + isz + dp(10);
+            opt_text_at(dl, g_font_bold, ImVec2(x + in, ty), COL_TEXT, TILES[i].big, x + tw - in);
+            dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(x + in, ty + g_font_bold->FontSize + dp(3)),
+                        col32(COL_DIM), TILES[i].under, 0, tw - in * 2);
+        }
+        ImGui::Dummy(ImVec2(w, th + dp(14)));
+    }
+    // What Rekodr puts on the account
+    static const struct { const char *icon, *what, *why; } ROWS[] = {
+        {ICON_FOLDER, "Storage bucket", "Your clips, in a storage bucket on your account"},
+        {ICON_SERVER, "Worker", "A Worker named rekodr shows your clip pages"},
+        {ICON_SLIDERS, "Analytics", "Keeps Rekodr inside the free tier"},
+    };
+    f32 isz = dp(22), rh = dp(46);
     for (const auto &r : ROWS) {
         ImVec2 a = ImGui::GetCursorScreenPos();
         dl->AddText(g_font_icon, isz, ImVec2(a.x, floorf(a.y + (rh - isz) / 2)), col32(COL_ACCENT), r.icon);
@@ -4418,30 +4440,19 @@ static void r2_why_popup(const char *where)
         opt_text_at(dl, g_font_small, ImVec2(tx, ty + g_font_bold->FontSize + dp(2)), COL_DIM, r.why, a.x + w);
         ImGui::Dummy(ImVec2(w, rh));
     }
-    ImGui::Dummy(ImVec2(0, dp(6)));
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
-    ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
-    ImGui::TextUnformatted("Rekodr writes the Worker's code and keeps it up to date. Besides the Worker, the bucket and "
-                           "the budget alert below, it changes nothing on your account.");
     ImGui::Dummy(ImVec2(0, dp(4)));
-    ImGui::TextUnformatted("Cloudflare asks for a card to turn on storage. Rekodr keeps its usage inside the free tier, so "
-                           "it won't cause a charge. Anything else you run on the same account counts toward the same "
-                           "free tier.");
-    ImGui::PopStyleColor();
-    ImGui::PopTextWrapPos();
-    ImGui::Dummy(ImVec2(0, dp(10)));
-    // The budget alert: on unless turned off here
+    // The alerts: on unless turned off here
     static bool alert = true;
     {
         ImVec2 a = ImGui::GetCursorScreenPos();
         f32 th = g_font_bold->FontSize + dp(2) + g_font_small->FontSize, tx = a.x + kit_px(36) + dp(16);
         ImGui::SetCursorScreenPos(ImVec2(a.x, floorf(a.y + (th - ImGui::GetFrameHeight()) / 2)));
         if (kit_toggle("##r2alert", &alert)) dev_click(where, alert ? "r2 budget alert on" : "r2 budget alert off");
-        opt_text_at(dl, g_font_bold, ImVec2(tx, a.y), COL_TEXT, "Budget alert", a.x + w);
+        opt_text_at(dl, g_font_bold, ImVec2(tx, a.y), COL_TEXT, "Alerts", a.x + w);
         opt_text_at(dl, g_font_small, ImVec2(tx, a.y + g_font_bold->FontSize + dp(2)), COL_DIM,
-                    "Cloudflare emails you if any charge appears. It doesn't stop anything.", a.x + w);
+                    "Cloudflare emails you if a charge ever appears", a.x + w);
         ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + th));
-        ImGui::Dummy(ImVec2(w, dp(14)));
+        ImGui::Dummy(ImVec2(w, dp(18)));
     }
     f32 bw = dp(120);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
@@ -4458,10 +4469,25 @@ static void r2_why_popup(const char *where)
     ImGui::EndPopup();
 }
 
-// The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, after r2_why_popup), Cancel while
-// the browser is out (a tab closed before the sign-in ends never comes back), or signs out. `where` names the screen
-// in the log.
-static void r2_account_button(const char *where, const char *sign_in, f32 w)
+// `show setup-sharing-why`: the next r2_account_button opens r2_why_popup.
+static bool g_r2_why_show;
+
+// Cloudflare's mark and `words` in the middle of the primary button just drawn, as its text.
+static void r2_button_logo(const char *words)
+{
+    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 lg = floorf((b.y - a.y) * 0.62f), gap = dp(8), tw = text_w(g_font_bold, words), my = (a.y + b.y) / 2;
+    f32 x = floorf((a.x + b.x - lg - gap - tw) / 2);
+    host_logo_draw(dl, HOST_R2, ImVec2(x, floorf(my - lg / 2)), lg);
+    dl->AddText(g_font_bold, g_font_bold->FontSize, ImVec2(x + lg + gap, floorf(my - g_font_bold->FontSize / 2)),
+                col32(COL_BG), words);
+}
+
+// The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, after r2_why_popup; `logo` puts
+// Cloudflare's mark before them), Cancel while the browser is out (a tab closed before the sign-in ends never comes
+// back), or signs out. `where` names the screen in the log.
+static void r2_account_button(const char *where, const char *sign_in, f32 w, bool logo = false)
 {
     R2Status st = r2_status();
     bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
@@ -4473,11 +4499,15 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w)
         }
     } else if (st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST || (!signed_in && !has)) {
         bool again = signed_in || has || st.state == R2_SETUP_NO_TOKEN_SCOPE || st.state == R2_SETUP_LOST;
-        snprintf(label, sizeof label, "%s##r2main", again ? "Sign in again" : sign_in);
+        const char *words = again ? "Sign in again" : sign_in;
+        snprintf(label, sizeof label, "%s##r2main", logo ? "" : words);
         if (kit_button(label, KIT_PRIMARY, ImVec2(w, 0))) {
             dev_click(where, "r2 sign in");
             ImGui::OpenPopup("r2 why");
         }
+        if (logo) r2_button_logo(words);
+        if (g_r2_why_show) ImGui::OpenPopup("r2 why");
+        g_r2_why_show = false;
     } else {
         kit_next_tip("Signs out and deletes Rekodr's key: links stop playing until you sign in again");
         if (kit_button("Sign out##r2main", KIT_SECONDARY, ImVec2(w, 0))) {
@@ -4705,8 +4735,8 @@ static void options_sharing()
     opt_uploader_rows();
 
     // Cloudflare: the player's own R2 bucket. One row for the account: who and what the setup is doing under the
-    // name, then Set up again, Remove from Cloudflare, and one button that signs in, waits (a click gives up), or
-    // signs out.
+    // name, then Set up again, Remove from Cloudflare, and one button that signs in, cancels the wait, or signs
+    // out.
     R2Status st = r2_status();
     bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
     {
