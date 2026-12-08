@@ -2102,15 +2102,22 @@ static void test_first_run()
     T(gb == 10 && keep == 1);
 
     Config c = {};
-    char keys[64];
-    i32 secs = -1;
-    T(!setup_clip_key(c, keys, sizeof keys, &secs));
+    T(setup_clip_key(c) < 0);
     str_set(c.hotkeys[0].keys.s, "Alt+F9");
     str_set(c.hotkeys[0].action.s, "timeline");
     str_set(c.hotkeys[1].keys.s, "Alt+F7");
     str_set(c.hotkeys[1].action.s, "save 45s");
     c.hotkey_count = 2;
-    T(setup_clip_key(c, keys, sizeof keys, &secs) && !strcmp(keys, "Alt+F7") && secs == 45);
+    T(setup_clip_key(c) == 1);
+    char words[96];
+    setup_save_words("save 45s", words, sizeof words);
+    T(!strcmp(words, "Saves the last 45 seconds"));
+    setup_save_words("save 2m", words, sizeof words);
+    T(!strcmp(words, "Saves the last 2 minutes"));
+    setup_save_words("save 1h", words, sizeof words);
+    T(!strcmp(words, "Saves the last 1 hour"));
+    setup_save_words("save 1.5m", words, sizeof words);
+    T(!strcmp(words, "Saves the last 1.5 minutes"));
 }
 
 static bool test_has_discord_steam(const FirstApp &a) { return strstr(a.where, "Discord") || strstr(a.where, "Valve"); }
