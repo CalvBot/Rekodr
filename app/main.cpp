@@ -137,6 +137,10 @@ static void run_command(const char *text)
             g_app.timeline.sel_in = g_app.timeline.sel_out - 20000000;
             g_app.timeline.erase_ask = true;
         }
+        else if (!strcmp(arg, "session") || !strcmp(arg, "session-sound")) { // the timeline's session dialog[, its
+            ui_show(SCREEN_TIMELINE);                                         // sound unfolded]
+            g_tl_session_show = !strcmp(arg, "session-sound") ? 2 : 1;
+        }
         else if (!strcmp(arg, "edit") || !strcmp(arg, "share")) g_app.editor.tab = !strcmp(arg, "share");
         else if (!strcmp(arg, "open-in")) { // the editor's Edit tab, scrolled to OPEN IN
             g_app.editor.tab = 0;

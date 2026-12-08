@@ -7,9 +7,11 @@
 //
 // A save stream-copies the video segments covering the range (gaps such as the lock screen are cut out) and lays
 // every audio stream overlapping it onto the SPEC's tracks, cut to match:
-//   1. Mix (everything)   2. Mic   3+. one per other input, then per chat app or person, per game, per other app
-// Tracks 1 and 2 are always there, silent if nothing played. A file has at most MEDIA_MAX_TRACKS tracks (what the
-// editor reads); apps past that share a last "Other" track. The Mic and chat tracks are mono when Options says so.
+//   1. Mix (what Clip audio picks)   2. Mic   3+. one per other input, then per chat app or person, per game, per
+//   other app
+// Tracks 1 and 2 are always there, silent if nothing played, unless Clip audio says "Main track only": then the Mix is
+// alone. A file has at most MEDIA_MAX_TRACKS tracks (what the editor reads); apps past that share a last "Other" track.
+// The Mic and chat tracks are mono when Options says so.
 
 // EV_SAVE: `a` is one of these, `b` is the job id in the low 32 bits and a value in the high 32.
 enum SaveEventKind : i64 {
@@ -59,6 +61,7 @@ struct SaveRequest {
     u64      queued_ms; // GetTickCount64 when it was queued
     EditJob  edit;      // SAVE_KEEP, SAVE_SHARE and SAVE_LINK
     Path     buffer_dir; // the buffer folder it reads: a session's own, else the recorder's
+    ClipAudio audio;     // a save of the buffer: what its Mix takes and which tracks it keeps
 };
 
 // The only data shared between the main thread and the worker, always under `lock`.
@@ -89,7 +92,8 @@ struct Track {
     bool mono;    // kept in mono (Options: voices in mono, or the input's own setting)
     bool game;
     bool raw;     // a mic as recorded, beside the processed one (Config.mic_raw): no streams of its own, in no Mix
-    bool extra;   // a mic other than the main one (Config.primary_mic): its own track, in no Mix
+    bool extra;   // a mic other than the main one (Config.primary_mic)
+    bool in_mix;  // the Mix takes it (SaveRequest.audio)
     i32  raw_of;  // with raw: that processed track
     i32  rank;    // position in time played (most first); INT32_MAX for apps
 };
@@ -439,9 +443,9 @@ static MicSound track_sound(const SaveWork *w, const Track &tr)
 
 // Mic (Windows' default input), then one track per other input, then per app: chat apps and people (in order of
 // first sound), games (the one played most first), then the rest in order of first sound. Every stream of one device
-// or exe goes on its track. The main mic (primary_mic, else the first mic heard) is the one in the Mix; every other
-// mic track is "<title> (extra)". With mic_raw, each mic track heard whose sound changes it has "<title> (raw)" after
-// it.
+// or exe goes on its track. The main mic is primary_mic, else the first mic heard; every other mic track is
+// "<title> (extra)". Which tracks the Mix takes is the save's ClipAudio.mix. With mic_raw, each mic track heard whose
+// sound changes it has "<title> (raw)" after it.
 static void make_tracks(SaveWork *w)
 {
     w->track_count = 1;
@@ -524,6 +528,11 @@ static void make_tracks(SaveWork *w)
         size_t n = strlen(w->tracks[t].title);
         snprintf(w->tracks[t].title + n, sizeof w->tracks[t].title - n, "%s", MIC_EXTRA_SUFFIX);
     }
+    for (i32 t = 0; t < w->track_count; t++) {
+        Track &tr = w->tracks[t];
+        u8 part = tr.mic ? (tr.extra ? MIX_EXTRA_MICS : MIX_MIC) : tr.chat ? MIX_CHAT : tr.game ? MIX_GAMES : MIX_APPS;
+        tr.in_mix = (w->req.audio.mix & part) != 0;
+    }
     // The raw tracks, each after its mic
     for (i32 t = 0; w->cfg.mic_raw && t < w->track_count && w->track_count < (i32)COUNT(w->tracks); t++) {
         if (!w->tracks[t].mic || (t == 0 && !heard) || mic_sound_plain(track_sound(w, w->tracks[t]))) continue;
@@ -536,6 +545,7 @@ static void make_tracks(SaveWork *w)
         snprintf(raw->title, sizeof raw->title, "%s%s", w->tracks[t].title, MIC_RAW_SUFFIX);
         raw->raw = true;
         raw->mic = false;
+        raw->in_mix = false;
         raw->raw_of = t;
         t++;
     }
@@ -547,6 +557,7 @@ static void make_tracks(SaveWork *w)
         Track *last = &w->tracks[max - 1];
         *last = {};
         str_set(last->title, "Other");
+        last->in_mix = (w->req.audio.mix & MIX_APPS) != 0;
         w->track_count = max;
     }
 }
@@ -556,7 +567,7 @@ static void make_tracks(SaveWork *w)
 // recorder keeps sample n at n / 48000 s from the stream's start). Each stretch of it is trimmed and delayed to its
 // place in the file.
 // Each mic track gets its sound (micfx.cpp) before anything takes it; its raw track is the mic before that.
-// `mix_only` (a preview): the Mix and nothing else, so no track is written on its own.
+// `mix_only` (a preview, or "Main track only"): the Mix and nothing else, so no track is written on its own.
 static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
 {
     w->graph_len = 0;
@@ -614,6 +625,7 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
         if (w->tracks[t].mic) sound = track_sound(w, w->tracks[t]);
         bool processed = w->tracks[t].mic && inputs && !mic_sound_plain(sound);
         bool raw = !mix_only && t + 1 < w->track_count && w->tracks[t + 1].raw && w->tracks[t + 1].raw_of == t;
+        bool mix_raw = processed && w->tracks[t].in_mix && w->req.audio.mic_raw; // the Mix takes it before its sound
         char lab[16];
         snprintf(lab, sizeof lab, "%s%d", processed ? "u" : "t", t);
         if (inputs == 0) {
@@ -631,29 +643,35 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
         if (processed) {
             char chain[1024];
             mic_chain(sound, chain, sizeof chain);
-            if (raw) graph_add(w, "[u%d]asplit=2[v%d][r%d];\n[v%d]%s[t%d];\n", t, t, t, t, chain, t);
-            else graph_add(w, "[u%d]%s[t%d];\n", t, chain, t);
+            i32 takers = 1 + raw + mix_raw; // its sound, its raw track, the Mix
+            if (takers == 1) graph_add(w, "[u%d]%s[t%d];\n", t, chain, t);
+            else {
+                graph_add(w, "[u%d]asplit=%d[v%d]", t, takers, t);
+                if (raw) graph_add(w, "[r%d]", t);
+                if (mix_raw) graph_add(w, "[m%d]", t);
+                graph_add(w, ";\n[v%d]%s[t%d];\n", t, chain, t);
+            }
         }
-        // The Mix takes the track as it is; a mono track is only its own copy, both channels averaged. An extra mic
-        // is only its own copy.
-        if (w->tracks[t].extra) {
-            if (mix_only) graph_add(w, "[t%d]anullsink;\n", t);
-            else if (w->tracks[t].mono) graph_add(w, "[t%d]pan=mono|c0=0.5*c0+0.5*c1[o%d];\n", t, t);
-            else graph_add(w, "[t%d]anull[o%d];\n", t, t);
-        } else if (mix_only) graph_add(w, "[t%d]anull[m%d];\n", t, t);
-        else if (w->tracks[t].mono)
+        // The track as it is goes to its own copy and to the Mix (unless the Mix took it before its sound). A mono
+        // track is only its own copy, both channels averaged.
+        bool own = !mix_only, mix = w->tracks[t].in_mix && !mix_raw;
+        if (own && mix && w->tracks[t].mono)
             graph_add(w, "[t%d]asplit=2[c%d][m%d];\n[c%d]pan=mono|c0=0.5*c0+0.5*c1[o%d];\n", t, t, t, t, t);
-        else graph_add(w, "[t%d]asplit=2[o%d][m%d];\n", t, t, t);
+        else if (own && mix) graph_add(w, "[t%d]asplit=2[o%d][m%d];\n", t, t, t);
+        else if (own && w->tracks[t].mono) graph_add(w, "[t%d]pan=mono|c0=0.5*c0+0.5*c1[o%d];\n", t, t);
+        else if (own) graph_add(w, "[t%d]anull[o%d];\n", t, t);
+        else if (mix) graph_add(w, "[t%d]anull[m%d];\n", t, t);
+        else graph_add(w, "[t%d]anullsink;\n", t);
     }
     i32 mixed = 0;
     for (i32 t = 0; t < w->track_count; t++)
-        if (!w->tracks[t].raw && !w->tracks[t].extra) mixed++;
-    if (!mixed) { // no sound in the clip: the Mix is silence
+        if (w->tracks[t].in_mix) mixed++;
+    if (!mixed) { // nothing in it: the Mix is silence
         graph_add(w, "anullsrc=r=48000:cl=stereo,atrim=duration=%s[mix]", total);
         return;
     }
     for (i32 t = 0; t < w->track_count; t++)
-        if (!w->tracks[t].raw && !w->tracks[t].extra) graph_add(w, "[m%d]", t);
+        if (w->tracks[t].in_mix) graph_add(w, "[m%d]", t);
     graph_add(w,
               "amix=inputs=%d:normalize=0:dropout_transition=0,alimiter=limit=0.98:level=0:latency=1,"
               "atrim=duration=%s[mix]",
@@ -1087,7 +1105,9 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         remove_work_files(work, w->stream_count);
         return SAVE_EV_CANCELLED;
     }
-    make_graph(w, total_us, preview);
+    // A preview is only played here, and "Main track only" keeps the Mix alone
+    bool mix_only = preview || req.audio.main_only;
+    make_graph(w, total_us, mix_only);
     if (w->graph_full) {
         snprintf(out, out_cap, "the audio graph is too big");
         remove_work_files(work, w->stream_count);
@@ -1114,7 +1134,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
         str_set(media_add_output(&j, spec, true)->title, CAM_STREAM_TITLE);
     }
-    i32 own_tracks = preview ? 0 : w->track_count; // a preview is only played here: its Mix is enough
+    i32 own_tracks = mix_only ? 0 : w->track_count;
     for (i32 i = 0; i <= own_tracks; i++) {
         if (i) snprintf(spec, sizeof spec, "o%d", i - 1);
         o = media_add_output(&j, i ? spec : "mix", false);
@@ -3117,9 +3137,10 @@ static void save_cancel(u32 id);
 
 // Queues a save of the wall-clock range [from_us, to_us]: a clip into Clips\<year>, or a session into
 // Sessions\<year>. An empty `name` names it after the game played most. It reads `buffer`, a session's footage
-// folder, or by default the recorder's buffer folder. Returns the job id, or 0 if it couldn't be queued (no free slot).
+// folder, or by default the recorder's buffer folder. Its sound is `audio`, by default Options' Clip audio. Returns the
+// job id, or 0 if it couldn't be queued (no free slot).
 static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
-                      const Path *buffer = 0)
+                      const Path *buffer = 0, const ClipAudio *audio = 0)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -3165,6 +3186,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     // Only the recorder's own folder has a segment being written
     r->recording = g_app.recorder.recording && !_wcsicmp(r->buffer_dir.s, c.buffer_dir.s);
     r->queued_ms = GetTickCount64();
+    r->audio = audio ? *audio : c.clip_audio;
     if (edit) r->edit = *edit;
     SaveSettings *s = &g_save_q.settings;
     s->save_dir = c.save_dir;
@@ -3198,13 +3220,14 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     return v->id;
 }
 
-static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0)
+static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0,
+                      const ClipAudio *audio = 0)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0, buffer);
+    return save_queue(kind, from_us, to_us, name, 0, buffer, audio);
 }
 
 // Queues the editor's Keep or Share of `job`. Returns the job id, or 0 if it couldn't be queued.

@@ -182,7 +182,8 @@ static void session_write_record(Session *s)
 
 static bool session_save(Session *s)
 {
-    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer); // its folder's start clips it
+    // Its folder's start clips it
+    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer, s->audio_own ? &s->audio : 0);
     if (!job) {
         log_line("session %u (%s): couldn't queue the save", s->id, s->name);
         if (s->state == SES_ASKING) s->state = SES_NOT_SAVED;
