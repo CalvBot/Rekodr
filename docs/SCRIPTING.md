@@ -32,6 +32,7 @@ then runs the command.
 | `edit <path>` | Opens a saved file in the editor. |
 | `folder` | Opens this year's clips folder. |
 | `dev [off]` | Turns the detailed log on or off. |
+| `sign-out` | Signs out of Cloudflare, as Options' Sign out does: deletes Rekodr's key there, ends the sign-in and forgets the account on this PC. |
 | `quit` | Quits Rekodr. |
 
 ## The pipe

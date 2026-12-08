@@ -254,6 +254,8 @@ static void run_command(const char *text)
             } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-folder, setup-detection, setup-development)", arg);
         }
         ui_wake();
+    } else if (!strcmp(cmd, "sign-out")) { // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
+        r2_sign_out();
     } else if (!strcmp(cmd, "gsi-dump")) {
         automarks_gsi_dump();
     } else if (!strcmp(cmd, "quit")) {
