@@ -4557,6 +4557,145 @@ static void r2_why_popup(const char *where)
 
 // `show setup-sharing-why`: the next r2_account_button opens r2_why_popup.
 static bool g_r2_why_show;
+// `show setup-sharing-address-edit`: r2_address_popup opens at its name box.
+static bool g_r2_address_edit;
+
+// Keeps what a workers.dev subdomain may hold as the name is typed: lower-case letters, digits and dashes.
+static int r2_address_filter(ImGuiInputTextCallbackData *d)
+{
+    ImWchar c = d->EventChar;
+    if (c >= 'A' && c <= 'Z') c = (ImWchar)(c - 'A' + 'a');
+    if (c == ' ' || c == '_' || c == '.') c = '-';
+    d->EventChar = c;
+    return !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-');
+}
+
+// After a sign-in: the address the clip links get, rekodr.<subdomain>.workers.dev. Looks good keeps it; Change name
+// types a new one, the address following as it is typed, and Save renames the account's subdomain. The subdomain is
+// the whole account's, so the window says what else moves with it.
+static void r2_address_popup(const char *where, const R2Address &ad)
+{
+    static bool editing;
+    static char name[64];
+    if (ad.ask && !ImGui::IsPopupOpen("r2 address")) {
+        ImGui::OpenPopup("r2 address");
+        editing = false;
+        str_set(name, ad.sub);
+    }
+    if (g_r2_address_edit) {
+        editing = true;
+        g_r2_address_edit = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    lib_popup_style_push(18);
+    bool open = ImGui::BeginPopupModal("r2 address", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                                            ImGuiWindowFlags_NoTitleBar);
+    lib_popup_style_pop();
+    if (!open) return;
+    if (!ad.ask) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    kit_heading("Your clip links will look like");
+    ImGui::Dummy(ImVec2(0, dp(10)));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 w = ImGui::GetContentRegionAvail().x;
+    const char *sub = editing ? name : ad.sub;
+    bool valid = r2_subdomain_valid(sub);
+    // The address: the name lit, the rest dim
+    {
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        f32 ph = dp(56), fs = g_font_bold->FontSize;
+        const char *head = "rekodr.", *tail = ".workers.dev", *mid = sub[0] ? sub : "...";
+        f32 hw = text_w(g_font_bold, head), mw = text_w(g_font_bold, mid), tw = text_w(g_font_bold, tail);
+        f32 x = floorf(a.x + fmaxf(dp(14), (w - hw - mw - tw) / 2)), y = floorf(a.y + (ph - fs) / 2);
+        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + ph), col32(COL_PANEL), dp(10));
+        dl->PushClipRect(a, ImVec2(a.x + w - dp(14), a.y + ph), true);
+        dl->AddText(g_font_bold, fs, ImVec2(x, y), col32(COL_DIM), head);
+        dl->AddText(g_font_bold, fs, ImVec2(x + hw, y), col32(valid || !sub[0] ? COL_ACCENT : COL_WARN), mid);
+        dl->AddText(g_font_bold, fs, ImVec2(x + hw + mw, y), col32(COL_DIM), tail);
+        dl->PopClipRect();
+        ImGui::Dummy(ImVec2(w, ph + dp(14)));
+    }
+    f32 bw = dp(130);
+    if (!editing) {
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
+        if (kit_button("Change name##r2addr", KIT_SECONDARY, ImVec2(bw, 0))) {
+            dev_click(where, "r2 address change");
+            editing = true;
+            str_set(name, ad.sub);
+        }
+        ImGui::SameLine(0, dp(8));
+        if (kit_button("Looks good##r2addr", KIT_PRIMARY, ImVec2(bw, 0))) {
+            dev_click(where, "r2 address looks good");
+            r2_address_ask(false);
+        }
+        ImGui::EndPopup();
+        return;
+    }
+    bool saving = ad.state == R2_ADDR_SAVING;
+    ImGui::SetNextItemWidth(w);
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, rgb(COL_HOVER));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(dp(12), dp(10)));
+    bool enter = ImGui::InputTextWithHint("##r2addrname", "name", name, sizeof name,
+                                          ImGuiInputTextFlags_CallbackCharFilter |
+                                              ImGuiInputTextFlags_EnterReturnsTrue,
+                                          r2_address_filter);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    // What to know before saving, in a box that keeps its height
+    {
+        ImGui::Dummy(ImVec2(0, dp(8)));
+        char lines[3][200];
+        u32 cols[3];
+        i32 n = 0;
+        if (ad.state == R2_ADDR_FAILED && ad.why[0]) {
+            str_set(lines[n], ad.why);
+            cols[n++] = COL_WARN;
+        } else if (name[0] && !valid) {
+            str_set(lines[n], "A name can't start or end with a dash");
+            cols[n++] = COL_WARN;
+        }
+        if (ad.others > 0)
+            snprintf(lines[n], sizeof lines[n], "%d other Worker%s on this account change address too. A free account "
+                     "just for " APP_NAME " keeps them as they are.", ad.others, ad.others == 1 ? "" : "s");
+        else if (ad.others < 0)
+            snprintf(lines[n], sizeof lines[n], "Any other Workers on this account change address too. A free "
+                     "account just for " APP_NAME " keeps them as they are.");
+        if (ad.others) cols[n++] = COL_WARN;
+        if (ad.links > 0) {
+            snprintf(lines[n], sizeof lines[n], "%d link%s already shared stop%s working.", ad.links,
+                     ad.links == 1 ? "" : "s", ad.links == 1 ? "s" : "");
+            cols[n++] = COL_WARN;
+        }
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        f32 lh = g_font_small->FontSize + dp(4), y = a.y;
+        for (i32 i = 0; i < n; i++) {
+            dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(a.x, y), col32(cols[i]), lines[i], 0, w);
+            ImVec2 sz = g_font_small->CalcTextSizeA(g_font_small->FontSize, FLT_MAX, w, lines[i]);
+            y += sz.y + dp(4);
+        }
+        ImGui::Dummy(ImVec2(w, lh * 5));
+    }
+    bool can = valid && strcmp(name, ad.sub) && !saving;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
+    if (kit_button("Back##r2addr", KIT_SECONDARY, ImVec2(bw, 0), !saving)) {
+        dev_click(where, "r2 address back");
+        editing = false;
+        r2_address_ask(true);
+    }
+    ImGui::SameLine(0, dp(8));
+    bool save = kit_button(saving ? "Saving...##r2addr" : "Save##r2addr", KIT_PRIMARY, ImVec2(bw, 0), can);
+    if (save || (enter && can)) {
+        dev_click(where, "r2 address save");
+        r2_address_change(name);
+    }
+    if (saving) ui_wake();
+    ImGui::EndPopup();
+}
 
 // Cloudflare's mark and `words` in the middle of the primary button just drawn, as its text.
 static void r2_button_logo(const char *words)
@@ -4602,6 +4741,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
         }
     }
     r2_why_popup(where);
+    r2_address_popup(where, r2_address());
     if (st.state == R2_SETUP_BUSY || waiting) ui_wake();
 }
 

@@ -6854,6 +6854,76 @@ static i32 rm_calls(const char *line)
     return n;
 }
 
+// The address window's calls: Cloudflare renames the subdomain, or says the name is taken.
+static bool g_addr_taken;
+static char g_addr_body[128];
+static u32 addr_api_fake(const char *method, const char *where, const char *body, char *resp, i32 cap)
+{
+    if (strcmp(method, "PUT") || !strstr(where, "/accounts/acct/workers/subdomain")) return 404;
+    str_set(g_addr_body, body ? body : "");
+    if (g_addr_taken) {
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10036,\"message\":\"Subdomain already "
+                 "exists\"}]}");
+        return 400;
+    }
+    snprintf(resp, cap, "{\"success\":true,\"result\":{\"subdomain\":\"new-name\"}}");
+    return 200;
+}
+
+static void test_r2_address()
+{
+    T(r2_subdomain_valid("my-clips") && r2_subdomain_valid("a") && r2_subdomain_valid("x1-2"));
+    T(!r2_subdomain_valid("") && !r2_subdomain_valid("-a") && !r2_subdomain_valid("a-") &&
+      !r2_subdomain_valid("My") && !r2_subdomain_valid("a.b") && !r2_subdomain_valid("a b"));
+    char long64[65];
+    memset(long64, 'a', 64);
+    long64[64] = 0;
+    T(!r2_subdomain_valid(long64) && r2_subdomain_valid(long64 + 1));
+    T(r2_parse_other_workers("{\"result\":[{\"id\":\"rekodr\"},{\"id\":\"shop\"},{\"id\":\"blog\"}]}") == 2);
+    T(r2_parse_other_workers("{\"result\":[{\"id\":\"rekodr\"}]}") == 0);
+    T(r2_parse_other_workers("{\"result\":[]}") == 0);
+
+    char why[160];
+    r2_address_why(409, "{}", why, sizeof why);
+    T(!strcmp(why, "That name is taken, try another"));
+    r2_address_why(400, "{\"errors\":[{\"code\":1,\"message\":\"This subdomain is unavailable\"}]}", why, sizeof why);
+    T(!strcmp(why, "That name is taken, try another"));
+    r2_address_why(400, "{\"errors\":[{\"code\":1,\"message\":\"Bad thing\"}]}", why, sizeof why);
+    T(!strcmp(why, "Cloudflare didn't change it: Bad thing"));
+    r2_address_why(0, "", why, sizeof why);
+    T(!strcmp(why, "Couldn't reach Cloudflare"));
+
+    Config c = {};
+    str_set(c.r2_public_url, "https://rekodr.old-name.workers.dev");
+    r2_address_apply(c, "new-name");
+    T(!strcmp(c.r2_public_url, "https://rekodr.new-name.workers.dev"));
+    str_set(c.r2_public_url, "https://clips.example");
+    r2_address_apply(c, "new-name");
+    T(!strcmp(c.r2_public_url, "https://clips.example"));
+
+    R2Address keep = g_r2.address;
+    r2_api_fake = addr_api_fake;
+    static R2Task t;
+    t = {};
+    t.kind = R2_T_ADDRESS;
+    str_set(t.conf.account, "acct");
+    str_set(t.key, "new-name");
+    g_r2.address = {};
+    g_r2.address.ask = true;
+    str_set(g_r2.address.sub, "first-last");
+    g_addr_taken = true;
+    r2_run_address(t);
+    T(g_r2.address.state == R2_ADDR_FAILED && g_r2.address.ask && !strcmp(g_r2.address.sub, "first-last"));
+    T(!strcmp(g_r2.address.why, "That name is taken, try another"));
+    T(!strcmp(g_addr_body, "{\"subdomain\":\"new-name\"}"));
+    g_addr_taken = false;
+    r2_run_address(t);
+    T(g_r2.address.state == R2_ADDR_IDLE && !g_r2.address.ask && !strcmp(g_r2.address.sub, "new-name") &&
+      !g_r2.address.why[0]);
+    r2_api_fake = 0;
+    g_r2.address = keep;
+}
+
 static void test_r2_remove()
 {
     wchar_t temp[MAX_PATH], home[MAX_PATH], keep_home[MAX_PATH] = {};
@@ -12071,6 +12141,7 @@ int main()
     test_r2();
     test_r2_retitle();
     test_share_cancel();
+    test_r2_address();
     test_r2_remove();
     test_share_ready();
     test_share_ready_edit();
