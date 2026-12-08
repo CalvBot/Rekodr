@@ -95,16 +95,28 @@ static f32 setup_text_tracked(ImDrawList *dl, ImFont *f, ImVec2 p, u32 col, cons
     return p.x;
 }
 
+// A soft glow `col` round a rounded box: rings fading out to about 3 px, as strong as `strength` (0 to 1).
+static void setup_glow(ImDrawList *dl, ImVec2 a, ImVec2 b, f32 r, u32 col, f32 strength)
+{
+    for (i32 i = 1; i <= 3; i++) {
+        f32 e = dp((f32)i);
+        dl->AddRect(ImVec2(a.x - e, a.y - e), ImVec2(b.x + e, b.y + e), col32(col, strength * (0.55f - 0.15f * i)),
+                    r + e, 0, dp(1.5f));
+    }
+}
+
 // A key cap h tall at p: a raised top over a darker lip along its bottom edge, the key's name in the title font;
-// `hot` lightens the top and edges it in the accent. Returns its width; with no dl, only that.
-static f32 setup_keycap(ImDrawList *dl, ImVec2 p, f32 h, const char *name, bool hot = false)
+// `ring`, when set, lightens the top and edges it in that colour with a soft glow. Returns its width; with no dl, only
+// that.
+static f32 setup_keycap(ImDrawList *dl, ImVec2 p, f32 h, const char *name, u32 ring = 0)
 {
     f32 tw = text_w(g_font_title, name), w = fmaxf(h, tw + dp(36)), lip = dp(4), r = dp(10);
     if (!dl) return w;
     ImVec2 q(p.x + w, p.y + h);
+    if (ring) setup_glow(dl, p, q, r, ring, 1);
     dl->AddRectFilled(p, q, col32(0x050505), r);
-    dl->AddRectFilled(p, ImVec2(q.x, q.y - lip), col32(hot ? 0x424242 : COL_OFF), r);
-    dl->AddRect(p, ImVec2(q.x, q.y - lip), col32(hot ? COL_ACCENT : 0x4a4a4a), r, 0, dp(hot ? 1.5f : 1));
+    dl->AddRectFilled(p, ImVec2(q.x, q.y - lip), col32(ring ? 0x424242 : COL_OFF), r);
+    dl->AddRect(p, ImVec2(q.x, q.y - lip), col32(ring ? ring : 0x4a4a4a), r, 0, dp(ring ? 1.5f : 1));
     opt_text_at(dl, g_font_title, ImVec2(floorf(p.x + (w - tw) / 2), floorf(p.y + (h - lip - g_font_title->FontSize) / 2)),
                 COL_TEXT, name, q.x);
     return w;
@@ -126,13 +138,15 @@ static f32 setup_step_chip(ImDrawList *dl, f32 x0, f32 y, i32 page, const char *
 }
 static i32 g_setup_page;
 static bool g_setup_key_listen; // Welcome's clip key is waiting for new keys
-static bool g_setup_key_ask;    // show setup-key: Welcome starts waiting for keys when it is drawn
+static bool g_setup_key_ask;        // show setup-key: Welcome starts waiting for keys when it is drawn
+static bool g_setup_key_hover_show; // show setup-key-hover: Welcome's keys look as they do under the mouse
 
 // Welcome's clip key stops waiting for keys; keys still being pressed are let go.
 static void setup_key_listen_end()
 {
     if (g_setup_key_listen && g_app.options.capture_slot) capture_end(true);
     g_setup_key_listen = false;
+    g_setup_key_hover_show = false;
 }
 
 static void setup_finish(const char *how)
@@ -210,8 +224,8 @@ static bool setup_toggle_row(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *
 }
 
 // Keys ("Alt+F7") as key caps h tall from p, with a + between them; a + with nothing before it is the + key itself.
-// `hot` draws them under the mouse. Returns the x after the last cap; with no dl, only that.
-static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys, bool hot = false)
+// `hot` draws them under the mouse, edged in `ring`. Returns the x after the last cap; with no dl, only that.
+static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys, bool hot = false, u32 ring = 0)
 {
     if (!keys[0]) return p.x;
     char part[64];
@@ -231,7 +245,7 @@ static f32 setup_keycaps(ImDrawList *dl, ImVec2 p, f32 h, const char *keys, bool
                 if (dl) opt_text_at(dl, g_font_big, ImVec2(x, py), COL_DIM, "+", x + dp(30));
                 x += text_w(g_font_big, "+") + dp(10);
             }
-            x += setup_keycap(dl, ImVec2(x, p.y), h, part, hot) + dp(10);
+            x += setup_keycap(dl, ImVec2(x, p.y), h, part, hot ? ring : 0) + dp(10);
             first = false;
         }
         n = 0;
@@ -272,9 +286,10 @@ static bool setup_number_arrows(const char *id, f64 *v, f64 hi, f32 w)
     return changed;
 }
 
-// The clip key on a card: its keys as big key caps, then "Saves the last", the length's number and its unit. Clicking
-// the caps (or Change under them) waits for new keys right there; with no key that saves, they add one. The number,
-// its arrows and the unit change the length in place.
+// The clip key on a card: its keys as big key caps, then "Saves the last", the length's number and its unit. The caps
+// are one button: under the mouse they glow in the accent with a pencil after them, and a click (or Enter or Space)
+// turns them into a pulsing box that waits for new keys right there; Esc keeps the old ones. With no key that saves,
+// the box adds one. The number, its arrows and the unit change the length in place.
 static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
 {
     Config &c = g_app.config;
@@ -287,40 +302,49 @@ static void setup_clip_key_card(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h)
         g_setup_key_ask = false;
         if (hk >= 0 && !o.capture_slot) capture_start(hk, false), g_setup_key_listen = capturing = true;
     }
-    f32 pad = dp(24), fh = ImGui::GetFrameHeight(), kh = dp(60), sh = g_font_small->FontSize;
+    f32 pad = dp(24), fh = ImGui::GetFrameHeight(), kh = dp(60);
     dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_PANEL), dp(12));
 
-    // The caps, and Change under them
-    const char *keys = hk >= 0 ? c.hotkeys[hk].keys.s : "";
-    f32 ky = floorf(y + (h - kh - dp(6) - sh) / 2), kx = x0 + pad;
-    // The keys' room is as wide as their caps (some room at least), so nothing beside it moves while it waits
+    // The caps, with room kept right of them for the pencil; the room is as wide as the waiting box too, so nothing
+    // beside it moves while it waits
+    const char *keys = hk >= 0 ? c.hotkeys[hk].keys.s : "", *say = capturing ? "Press your new keys..." : "Set a key";
+    f32 ky = floorf(y + (h - kh) / 2), kx = x0 + pad, pen = dp(30);
     f32 cw = setup_keycaps(0, ImVec2(0, 0), kh, keys);
-    f32 kw = fmaxf(dp(190), cw);
+    f32 kw = fmaxf(cw + pen, text_w(g_font_big, "Press your new keys...") + dp(48));
     ImGui::SetCursorScreenPos(ImVec2(kx, ky));
-    bool click = ImGui::InvisibleButton("##setupkeys", ImVec2(kw, kh + dp(6) + sh));
-    bool hot = ImGui::IsItemHovered();
-    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    bool click = ImGui::InvisibleButton("##setupkeys", ImVec2(kw, kh));
+    bool hot = ImGui::IsItemHovered() || g_setup_key_hover_show;
+    bool focused = ImGui::IsItemFocused() && GImGui->NavCursorVisible;
+    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    u32 ring = rgb_mix(COL_ACCENT, 0xffffff, 0.17f);
     if (capturing || !keys[0]) {
-        f32 r = dp(10);
-        ImVec2 q(kx + kw, ky + kh - dp(4));
-        dl->AddRectFilled(ImVec2(kx, ky), q, col32(capturing ? COL_ACCENT_SOFT : hot ? COL_HOVER : COL_PANEL2), r);
-        dl->AddRect(ImVec2(kx, ky), q, col32(capturing || hot ? COL_ACCENT : COL_OFF), r, 0, dp(1.5f));
-        const char *say = capturing ? "Press keys..." : "Set a key";
+        // A box where the caps are: pulsing in the accent while it waits for keys
+        f32 r = dp(10), pulse = capturing ? 0.5f + 0.5f * sinf((f32)ImGui::GetTime() * 4) : 0;
+        ImVec2 p(kx, ky), q(kx + kw, ky + kh - dp(4));
+        if (capturing) setup_glow(dl, p, q, r, ring, 0.4f + 0.6f * pulse);
+        else if (hot) setup_glow(dl, p, q, r, ring, 1);
+        dl->AddRectFilled(p, q, col32(capturing ? COL_ACCENT_SOFT : hot ? COL_HOVER : COL_PANEL2), r);
+        dl->AddRect(p, q, col32(capturing || hot ? ring : COL_OFF, capturing ? 0.55f + 0.45f * pulse : 1), r, 0,
+                    dp(1.5f));
         opt_text_at(dl, g_font_big, ImVec2(floorf(kx + (kw - text_w(g_font_big, say)) / 2),
                                            floorf(ky + (kh - dp(4) - g_font_big->FontSize) / 2)),
                     capturing ? COL_TEXT : COL_DIM, say, q.x);
+        if (capturing) ui_wake();
     } else {
-        setup_keycaps(dl, ImVec2(floorf(kx + (kw - cw) / 2), ky), kh, keys, hot);
+        setup_keycaps(dl, ImVec2(kx, ky), kh, keys, hot, ring);
+        if (hot || focused) {
+            f32 is = dp(16);
+            ImVec2 sz = g_font_icon->CalcTextSizeA(is, FLT_MAX, 0, ICON_EDIT);
+            dl->AddText(g_font_icon, is, ImVec2(floorf(kx + cw + dp(12)), floorf(ky + (kh - dp(4) - sz.y) / 2)),
+                        col32(ring), ICON_EDIT);
+        }
     }
-    {
-        const char *hint = capturing ? "Esc cancels" : "Change";
-        f32 iw = capturing ? 0 : sh + dp(5), hw = iw + text_w(g_font_small, hint), hx = floorf(kx + (kw - hw) / 2);
-        f32 hy = ky + kh + dp(6);
-        u32 hc = hot || capturing ? COL_TEXT : COL_FAINT;
-        if (iw) dl->AddText(g_font_icon, sh, ImVec2(hx, hy), col32(hc), ICON_EDIT);
-        opt_text_at(dl, g_font_small, ImVec2(hx + iw, hy), hc, hint, hx + hw + 1);
-    }
+    // The keyboard's focus ring round the whole room; Enter or Space presses it like a click
+    if (focused)
+        dl->AddRect(ImVec2(kx - dp(5), ky - dp(5)), ImVec2(kx + kw + dp(5), ky + kh + dp(1)), col32(COL_TEXT), dp(14),
+                    0, dp(2));
     if (click) {
+        g_setup_key_hover_show = false;
         dev_click("setup", capturing ? "clip key stop" : "clip key change");
         if (capturing) {
             setup_key_listen_end();

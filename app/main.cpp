@@ -274,20 +274,22 @@ static void run_command(const char *text)
             g_app.options.tab = OPT_GENERAL;
             g_opt_show_startup = true;
         }
-        else if (!strcmp(arg, "setup") || !strcmp(arg, "setup-key") || !strcmp(arg, "setup-folder") ||
+        else if (!strcmp(arg, "setup") || !strcmp(arg, "setup-key") ||
+                 !strcmp(arg, "setup-key-hover") || !strcmp(arg, "setup-folder") ||
                  !strcmp(arg, "setup-detection") || !strcmp(arg, "setup-development") ||
                  starts_with(arg, "setup-sharing")) {
-            // the first-run setup, at its first page (setup-key: with the clip key waiting for keys), its folder, game
-            // detection, development or sharing page; setup-sharing-why with Cloudflare's sign-in window open,
-            // setup-sharing-address(-edit) with the links' address window (at its name box), setup-sharing-r2-off(-<n>)
-            // as for an account without R2, at the guide's step n
+            // the first-run setup, at its first page (setup-key: with the clip key waiting for keys, setup-key-hover:
+            // as under the mouse), its folder, game detection, development or sharing page; setup-sharing-why with
+            // Cloudflare's sign-in window open, setup-sharing-address(-edit) with the links' address window (at its
+            // name box), setup-sharing-r2-off(-<n>) as for an account without R2, at the guide's step n
             ui_show(SCREEN_LIBRARY);
             g_app.ui.setup_open = true;
             g_setup_page = !arg[5] || arg[6] == 'k' ? SETUP_WELCOME : arg[6] == 'f' ? SETUP_FOLDER
                          : arg[6] == 's'            ? SETUP_SHARING
                          : arg[8] == 'v'            ? SETUP_DEVELOPMENT
                                                     : SETUP_DETECTION;
-            g_setup_key_ask = arg[5] && arg[6] == 'k';
+            g_setup_key_ask = !strcmp(arg, "setup-key");
+            g_setup_key_hover_show = !strcmp(arg, "setup-key-hover");
             g_r2_why_show = !strcmp(arg, "setup-sharing-why");
             if (starts_with(arg, "setup-sharing-address")) r2_address_ask(true, "my-clips");
             g_r2_address_edit = !strcmp(arg, "setup-sharing-address-edit");
@@ -317,7 +319,7 @@ static void run_command(const char *text)
                 g_app.options.tab = t;
                 g_app.options.find[0] = 0;
                 g_opt_top = true;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-folder, setup-detection, setup-development, setup-sharing, setup-sharing-why, setup-sharing-address, setup-sharing-address-edit, setup-sharing-r2-off(-<n>), cloudflare-r2-off(-<n>))", arg);
+            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, setup-detection, setup-development, setup-sharing, setup-sharing-why, setup-sharing-address, setup-sharing-address-edit, setup-sharing-r2-off(-<n>), cloudflare-r2-off(-<n>))", arg);
         }
         ui_wake();
     } else if (!strcmp(cmd, "sign-out")) { // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
