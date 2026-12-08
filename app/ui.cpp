@@ -2755,6 +2755,9 @@ rendered:
     {
         FRAME_PART("render");
         ui_popup_shadows();
+        // A modal's dim is all there in the frame the modal first shows. ImGui fades it in over about 10 frames, and
+        // frames stop soon after a click, so the fade would wait for the mouse to move.
+        GImGui->DimBgRatio = ImGui::GetTopMostAndVisiblePopupModal() ? 1.0f : 0.0f;
         ImGui::Render();
         if (ui_fonts_tick()) return; // characters it lacked are in the atlas now: draw the frame again
         const ImVec4 bg = rgb(COL_BG);
