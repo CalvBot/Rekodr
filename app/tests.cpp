@@ -4427,6 +4427,49 @@ static void test_settings_round_trip()
 // back, and the swap into Clips and back on real files.
 // The height a clip is kept at: a game's own, else the one for all; the edit that says it; the size it makes; and a
 // clip saved from the buffer kept at its game's.
+// Characters past Latin-1 and the icons reach the atlas once drawn, from the Windows fonts
+static void test_fonts()
+{
+    ImGuiContext *ctx = ImGui::CreateContext();
+    ui_load_fonts(1);
+    T(g_font->FindGlyphNoFallback('A') && !g_font->FindGlyphNoFallback(0x0416));
+    T(!ui_fonts_tick());
+    // Cyrillic, Greek, Chinese, Japanese, Korean, Arabic, Thai, emoji, an icon, an unassigned code point
+    const unsigned int cps[] = {0x0416, 0x03A9, 0x795E, 0x30D5, 0xD55C, 0x0639, 0x0E01, 0x1F3AE, 0xE768, 0x0378};
+    for (unsigned int c : cps) g_font->FindGlyph((ImWchar)c);
+    g_font_icon->FindGlyph(0xE768);
+    T(ui_fonts_tick());
+    ImFont *fonts[] = {g_font, g_font_bold, g_font_small, g_font_big, g_font_title};
+    for (ImFont *f : fonts)
+        for (i32 i = 0; i < COUNT(cps) - 1; i++) T(f->FindGlyphNoFallback((ImWchar)cps[i]));
+    T(g_font_icon->FindGlyphNoFallback(0xE768) && g_font_icon->FindGlyphNoFallback(0xE000));
+    T(!g_font->FindGlyphNoFallback(0x0378));
+    g_font->FindGlyph(0x0378); // no font has it: asked once
+    T(!ui_fonts_tick());
+    // Lists of ranges stay sorted and joined
+    ImVector<ImWchar> r;
+    const ImWchar adds[] = {10, 12, 11, 20, 9, 19, 11};
+    for (ImWchar c : adds) ui_ranges_add(r, c);
+    T(r.Size == 5 && r[0] == 9 && r[1] == 12 && r[2] == 19 && r[3] == 20 && r[4] == 0);
+    // A letter tile shows a whole character
+    char l[8];
+    ui_first_letter("overwatch", l);
+    T(!strcmp(l, "O"));
+    char mir[16], game[16];
+    ImTextCharToUtf8(mir, 0x041C); // Mir, in Cyrillic
+    ImTextCharToUtf8(mir + strlen(mir), 0x0438);
+    ImTextCharToUtf8(mir + strlen(mir), 0x0440);
+    ui_first_letter(mir, l);
+    T(strlen(l) == 2 && !memcmp(l, mir, 2));
+    ImTextCharToUtf8(game, 0x1F3AE); // an emoji
+    strcat(game, "!");
+    ui_first_letter(game, l);
+    T(strlen(l) == 4 && !memcmp(l, game, 4));
+    ui_first_letter("", l);
+    T(!l[0]);
+    ImGui::DestroyContext(ctx);
+}
+
 static void test_save_height()
 {
     static Config c;
@@ -12314,6 +12357,7 @@ int main()
     test_lanes();
     test_share();
     test_save_height();
+    test_fonts();
     test_render();
     test_chapters();
     test_wave_chunks();

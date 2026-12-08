@@ -706,6 +706,7 @@ static void install_ui_frame(InstallView &v)
     install_page(v);
     ImGui::End();
     ImGui::Render();
+    if (ui_fonts_tick()) return; // characters it lacked are in the atlas now: draw the frame again
     const ImVec4 bg = rgb(COL_BG);
     const f32 clear[4] = {bg.x, bg.y, bg.z, 1};
     g_gpu.context->OMSetRenderTargets(1, &g_gpu.target, 0);

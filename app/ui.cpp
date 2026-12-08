@@ -133,7 +133,8 @@ static void ui_apply_accent(u32 c)
 }
 
 // Fonts: Onest (built into the exe, fonts\OFL.txt in the source) with Segoe UI behind it for letters Onest lacks,
-// and the Segoe Fluent Icons glyphs merged in, so a label can start with an icon (ICON_*).
+// and the Segoe Fluent Icons glyphs merged in, so a label can start with an icon (ICON_*). Other scripts, symbols,
+// emoji and the icons come from the Windows fonts as the UI first draws them (ui_fonts_tick).
 // g_font 14 px, g_font_bold 14 px semibold, g_font_small 12.5 px, g_font_big 18 px bold (card and dialog titles),
 // g_font_title 26 px bold (screen titles), g_font_icon 18 px icons alone (icon buttons).
 static ImFont *g_font, *g_font_bold, *g_font_small, *g_font_big, *g_font_title, *g_font_icon;
@@ -318,17 +319,104 @@ static void *ui_font_resource(i32 id, i32 *size)
     return mem ? LockResource(mem) : 0;
 }
 
+// A Windows font the atlas draws from: the first one that has a character gets it. Each file is mapped once, when
+// first needed, and read in place.
+struct UiFontFile {
+    const wchar_t *file, *bold; // bold: the heavier face for the bold text fonts, 0 = file
+    bool icons;                 // drawn at the icon size
+    bool tried;
+    const u8 *data, *bold_data;
+    i32 n, bold_n;
+    stbtt_fontinfo info;
+    ImVector<ImWchar> ranges; // the characters it gives, as ImGui ranges
+};
+static UiFontFile g_font_files[] = {
+    {L"segoeui.ttf", L"seguisb.ttf"},           // Latin, Cyrillic, Greek, Arabic, Hebrew; fills Onest's gaps
+    {L"SegoeIcons.ttf", 0, true},               // the icons (ICON_*)
+    {L"segmdl2.ttf", 0, true},                  // Windows 10's icon font: the same code points
+    {L"LeelawUI.ttf", L"LeelaUIb.ttf"},         // Thai, Lao, Khmer
+    {L"Nirmala.ttc"},                           // Indian scripts
+    {L"Nirmala.ttf"},                           // Windows 10's
+    {L"YuGothM.ttc", L"YuGothB.ttc"},           // Japanese
+    {L"meiryo.ttc", L"meiryob.ttc"},            // Japanese, where Yu Gothic isn't installed
+    {L"msyh.ttc", L"msyhbd.ttc"},               // Chinese
+    {L"malgun.ttf", L"malgunbd.ttf"},           // Korean
+    {L"seguiemj.ttf"},                          // emoji, in one colour
+    {L"seguisym.ttf"},                          // symbols
+};
+static u8 g_glyph_seen[0x20000 / 8];  // code points reported or looked up
+static ImVector<ImWchar> g_glyph_new;  // reported since the last ui_fonts_tick
+static bool g_fonts_building;
+
+static const u8 *ui_font_map(const wchar_t *name, i32 *n)
+{
+    *n = 0;
+    if (!name) return 0;
+    wchar_t path[MAX_PATH];
+    GetWindowsDirectoryW(path, MAX_PATH);
+    wcsncat(path, L"\\Fonts\\", MAX_PATH - wcslen(path) - 1);
+    wcsncat(path, name, MAX_PATH - wcslen(path) - 1);
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER size = {};
+    GetFileSizeEx(f, &size);
+    HANDLE m = CreateFileMappingW(f, 0, PAGE_READONLY, 0, 0, 0);
+    CloseHandle(f);
+    const u8 *p = m ? (const u8 *)MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0) : 0;
+    if (m) CloseHandle(m); // the view keeps the mapping
+    if (p) *n = (i32)size.QuadPart;
+    return p;
+}
+
+static bool ui_font_file_open(UiFontFile &f)
+{
+    if (!f.tried) {
+        f.tried = true;
+        f.data = ui_font_map(f.file, &f.n);
+        if (f.data && !stbtt_InitFont(&f.info, f.data, stbtt_GetFontOffsetForIndex(f.data, 0))) f.data = 0;
+        f.bold_data = ui_font_map(f.bold, &f.bold_n);
+    }
+    return f.data != 0;
+}
+
+static void ui_glyph_missing(unsigned int c)
+{
+    if (g_fonts_building || c < 0x20 || c >= 0x20000) return;
+    u8 bit = (u8)(1 << (c & 7));
+    if (g_glyph_seen[c >> 3] & bit) return;
+    g_glyph_seen[c >> 3] |= bit;
+    g_glyph_new.push_back((ImWchar)c);
+}
+
+// Adds a code point to a sorted range list (pairs, then a 0).
+static void ui_ranges_add(ImVector<ImWchar> &r, ImWchar c)
+{
+    if (r.empty()) r.push_back(0);
+    r.pop_back();
+    i32 at = 0;
+    while (at < r.Size && r[at + 1] < c) at += 2;
+    if (at < r.Size && r[at] <= c) { // already in
+        r.push_back(0);
+        return;
+    }
+    if (at > 0 && r[at - 1] == c - 1) r[at - 1] = c;
+    else if (at < r.Size && r[at] == c + 1) r[at] = c;
+    else {
+        r.insert(r.Data + at, c);
+        r.insert(r.Data + at, c);
+    }
+    if (at > 0 && at < r.Size && r[at - 1] + 1 == r[at]) { // two runs now touch
+        r.erase(r.Data + at - 1, r.Data + at + 1);
+    }
+    r.push_back(0);
+}
+
 static void ui_load_fonts(f32 scale)
 {
+    i64 t0 = qpc_100ns();
+    g_fonts_building = true;
     ImGuiIO &io = ImGui::GetIO();
     io.Fonts->Clear();
-    wchar_t windir[MAX_PATH];
-    GetWindowsDirectoryW(windir, MAX_PATH);
-    char segoe[MAX_PATH * 3], segoe_sb[MAX_PATH * 3];
-    char dir[MAX_PATH * 3];
-    wide_to_utf8(windir, dir, sizeof dir);
-    snprintf(segoe, sizeof segoe, "%s\\Fonts\\segoeui.ttf", dir);
-    snprintf(segoe_sb, sizeof segoe_sb, "%s\\Fonts\\seguisb.ttf", dir);
     i32 regular_n, semibold_n, bold_n;
     void *regular = ui_font_resource(30, &regular_n);
     void *semibold = ui_font_resource(31, &semibold_n);
@@ -336,40 +424,64 @@ static void ui_load_fonts(f32 scale)
     i32 marks_n;
     void *marks = ui_font_resource(33, &marks_n);
 
-    char icons[MAX_PATH * 3];
-    snprintf(icons, sizeof icons, "%s\\Fonts\\SegoeIcons.ttf", dir);
-    if (GetFileAttributesA(icons) == INVALID_FILE_ATTRIBUTES) // Windows 10: the older icon font has the same code points
-        snprintf(icons, sizeof icons, "%s\\Fonts\\segmdl2.ttf", dir);
+    // Latin-1, dashes, arrows, * from Onest and Segoe UI; everything else as drawn. Onest goes first for all letters.
+    static ImVector<ImWchar> text_ranges;
+    static const ImWchar base[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x25CF, 0x25CF};
+    text_ranges.clear();
+    for (ImWchar c : base) text_ranges.push_back(c);
+    text_ranges.push_back(0);
+    i32 extra = 0;
+    for (UiFontFile &f : g_font_files)
+        for (i32 i = 0; i + 1 < f.ranges.Size; i += 2)
+            for (ImWchar c = f.ranges[i]; c <= f.ranges[i + 1]; c++) {
+                extra++;
+                if (!f.icons) ui_ranges_add(text_ranges, c);
+            }
+    static ImVector<ImWchar> segoe_ranges;
+    segoe_ranges = text_ranges;
 
-    static const ImWchar ranges[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x25CF, 0x25CF, 0}; // Latin-1, dashes, arrows, *
-    static const ImWchar icon_ranges[] = {0xE700, 0xF8FF, 0};
     ImFontConfig cfg;
     cfg.OversampleH = 2;
-    cfg.FontDataOwnedByAtlas = false; // resource memory, never freed
-    ImFontConfig merge;
+    // The faces are resources or mapped files: marked as the atlas's own so that it reads them in place rather than
+    // copying each one for every size, and taken back after the build
+    cfg.FontDataOwnedByAtlas = true;
+    ImFontConfig merge = cfg;
     merge.MergeMode = true;
-    merge.OversampleH = 2;
     merge.PixelSnapH = true;
-    auto add = [&](void *face, i32 face_n, const char *fallback, f32 px, f32 icon_px) {
-        ImFont *f = face ? io.Fonts->AddFontFromMemoryTTF(face, face_n, px * scale, &cfg, ranges) : 0;
-        if (f) io.Fonts->AddFontFromFileTTF(fallback, px * scale, &merge, ranges); // only what Onest lacks
-        if (f) io.Fonts->AddFontFromFileTTF(icons, icon_px * scale, &merge, icon_ranges);
+    auto add_files = [&](f32 px, f32 icon_px, bool heavy) {
+        for (i32 i = 0; i < COUNT(g_font_files); i++) {
+            UiFontFile &f = g_font_files[i];
+            const ImWchar *r = i == 0 ? segoe_ranges.Data : f.ranges.Data;
+            if (!r || !r[0] || !ui_font_file_open(f)) continue;
+            const u8 *d = heavy && f.bold_data ? f.bold_data : f.data;
+            i32 n = heavy && f.bold_data ? f.bold_n : f.n;
+            io.Fonts->AddFontFromMemoryTTF((void *)d, n, (f.icons ? icon_px : px) * scale, &merge, r);
+        }
+    };
+    auto add = [&](void *face, i32 face_n, bool heavy, f32 px, f32 icon_px) {
+        ImFont *f = face ? io.Fonts->AddFontFromMemoryTTF(face, face_n, px * scale, &cfg, text_ranges.Data) : 0;
+        if (f) add_files(px, icon_px, heavy);
         return f;
     };
-    g_font = add(regular, regular_n, segoe, 14, 14);
-    g_font_bold = add(semibold, semibold_n, segoe_sb, 14, 14);
-    g_font_small = add(regular, regular_n, segoe, 12.5f, 12.5f);
-    g_font_big = add(bold, bold_n, segoe_sb, 18, 17);
-    g_font_title = add(bold, bold_n, segoe_sb, 26, 22);
-    ImFontConfig alone;
-    alone.OversampleH = 2;
+    g_font = add(regular, regular_n, false, 14, 14);
+    g_font_bold = add(semibold, semibold_n, true, 14, 14);
+    g_font_small = add(regular, regular_n, false, 12.5f, 12.5f);
+    g_font_big = add(bold, bold_n, true, 18, 17);
+    g_font_title = add(bold, bold_n, true, 26, 22);
+    // Icons alone: the icon font sets the size; the brand marks fill their em square, so a size under the icons' gives
+    // them the same weight
+    ImFontConfig alone = cfg;
     alone.PixelSnapH = true;
-    g_font_icon = io.Fonts->AddFontFromFileTTF(icons, 17 * scale, &alone, icon_ranges);
-    // The brand marks fill their em square, so a size under the icons' gives them the same weight
+    static const ImWchar space[] = {0x0020, 0x0020, 0};
+    g_font_icon = 0;
+    for (UiFontFile &f : g_font_files)
+        if (f.icons && !g_font_icon && ui_font_file_open(f))
+            g_font_icon = io.Fonts->AddFontFromMemoryTTF((void *)f.data, f.n, 17 * scale, &alone,
+                                                         f.ranges.Size ? f.ranges.Data : space);
+        else if (f.icons && g_font_icon && f.ranges.Size && ui_font_file_open(f))
+            io.Fonts->AddFontFromMemoryTTF((void *)f.data, f.n, 17 * scale, &merge, f.ranges.Data);
     static const ImWchar mark_ranges[] = {0xE000, 0xE002, 0};
-    ImFontConfig mark = merge;
-    mark.FontDataOwnedByAtlas = false;
-    if (g_font_icon && marks) io.Fonts->AddFontFromMemoryTTF(marks, marks_n, 16 * scale, &mark, mark_ranges);
+    if (g_font_icon && marks) io.Fonts->AddFontFromMemoryTTF(marks, marks_n, 16 * scale, &merge, mark_ranges);
     static const ImWchar ascii[] = {0x0020, 0x007E, 0};
     g_font_number = bold ? io.Fonts->AddFontFromMemoryTTF(bold, bold_n, 40 * scale, &cfg, ascii) : 0;
     g_font_hero = bold ? io.Fonts->AddFontFromMemoryTTF(bold, bold_n, 30 * scale, &cfg, ascii) : 0;
@@ -382,11 +494,40 @@ static void ui_load_fonts(f32 scale)
     if (!g_font_number) g_font_number = g_font_title;
     if (!g_font_hero) g_font_hero = g_font_title;
     io.Fonts->Build();
+    for (ImFontConfig &src : io.Fonts->Sources) {
+        bool ours = src.FontData == regular || src.FontData == semibold || src.FontData == bold || src.FontData == marks;
+        for (UiFontFile &f : g_font_files) ours |= f.data && (src.FontData == f.data || src.FontData == f.bold_data);
+        if (ours) src.FontData = 0; // never the atlas's to free
+    }
+    io.Fonts->ClearInputData(); // the glyphs are in the texture now
     ImFont *text_fonts[] = {g_font, g_font_bold, g_font_small, g_font_big, g_font_title};
     for (ImFont *f : text_fonts) // Onest's capitals sit in the middle of their line
         if (f != g_font_icon) ui_center_icons(f, f->FontSize / 2);
     ui_center_icons(g_font_icon, g_font_icon->FontSize / 2);
-    ImGui_ImplDX11_InvalidateDeviceObjects(); // the font texture is remade on the next frame
+    g_fonts_building = false;
+    log_line("fonts: atlas %dx%d, %d characters as drawn, %.0f ms", io.Fonts->TexWidth, io.Fonts->TexHeight, extra,
+             (qpc_100ns() - t0) / 1e4);
+    if (ImGui_ImplDX11_GetBackendData()) ImGui_ImplDX11_InvalidateDeviceObjects(); // remade on the next frame
+}
+
+// Called between frames: gives each character drawn since the last call to the first Windows font that has it and
+// rebuilds the atlas. True when it did, and the frame just built is drawn again rather than shown.
+static bool ui_fonts_tick()
+{
+    if (g_glyph_new.empty()) return false;
+    bool added = false;
+    for (ImWchar c : g_glyph_new)
+        for (UiFontFile &f : g_font_files)
+            if (ui_font_file_open(f) && stbtt_FindGlyphIndex(&f.info, (int)c)) {
+                ui_ranges_add(f.ranges, c);
+                added = true;
+                break;
+            }
+    g_glyph_new.clear();
+    if (!added) return false;
+    ui_load_fonts(g_dpi_scale);
+    ui_wake();
+    return true;
 }
 
 static void ui_style(f32 scale)
@@ -873,6 +1014,16 @@ static void kit_next_tip(const char *what, const char *keys = 0)
 {
     g_next_tip = what;
     g_next_tip_keys = keys;
+}
+
+// A name's first character, for a letter tile: a whole character in any script, a capital when it's an ASCII letter.
+static void ui_first_letter(const char *name, char out[8])
+{
+    unsigned int c = 0;
+    i32 n = name && *name ? ImTextCharFromUtf8(&c, name, 0) : 0;
+    memcpy(out, name, n);
+    out[n] = 0;
+    if (n == 1) out[0] = (char)toupper((u8)out[0]);
 }
 
 // Draws an icon (ICON_*) with the middle of its ink on `c`. Placing it by its advance and line instead rounds the ink a
@@ -2604,6 +2755,7 @@ rendered:
         FRAME_PART("render");
         ui_popup_shadows();
         ImGui::Render();
+        if (ui_fonts_tick()) return; // characters it lacked are in the atlas now: draw the frame again
         const ImVec4 bg = rgb(COL_BG);
         const f32 clear[4] = {bg.x, bg.y, bg.z, 1};
         g_gpu.context->OMSetRenderTargets(1, &g_gpu.target, 0);
