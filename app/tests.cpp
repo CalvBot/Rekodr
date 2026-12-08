@@ -7128,6 +7128,10 @@ static void test_r2_address()
         n = r2_name_ideas(long60, ideas, 7, 1);
         T(n == 3 && !strcmp(ideas[0] + 60, "-gg") && !strcmp(ideas[1] + 60, "-tv") && !strcmp(ideas[2] + 60, "-01"));
     }
+    // A screenshot's made-up check covers its own name only: another name typed is looked up
+    r2_name_fake("legend27", R2_NAME_FREE);
+    T(r2_name_faked("legend27") && !r2_name_faked("calvbot") && r2_name_check("legend27").state == R2_NAME_FREE);
+    g_r2_name_fake[0] = 0;
     T(!strcmp(r2_link_name("https://rekodr.my-clips.workers.dev"), "my-clips"));
     T(!r2_link_name("https://clips.example")[0] && !r2_link_name("https://rekodr..workers.dev")[0] &&
       !r2_link_name("https://rekodr.a.workers.dev/x")[0]);

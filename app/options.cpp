@@ -4728,7 +4728,9 @@ static void r2_off_show(const char *how)
 // either way, that fill the box. Use this name waits for a free name (or one that couldn't be looked up: renaming
 // then says if it's taken). From Options (`change`) it has Cancel and says what a new name breaks. In setup (`pick`)
 // Use this name hands the name to the setup waiting for it (r2_address_pick), the account's own name too.
-static char g_r2_address_demo[16]; // `show setup-sharing-address-<how>` in a test copy: free, taken, checking, error
+// `show setup-sharing-address-<how>` in a test copy: free, taken, checking, error, invalid (each with =<name> to type
+// that name), or a name to type and look up
+static char g_r2_address_demo[64];
 static void r2_address_popup(const char *where, const R2Address &ad)
 {
     static R2Host host;
@@ -4744,12 +4746,24 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         focus = true;
         str_set(name, r2_subdomain_random(ad.sub) ? "" : ad.sub);
         if (g_r2_address_demo[0] && is_test_copy()) { // a made-up check of a typed name, for screenshots
-            const char *how = g_r2_address_demo;
-            str_set(name, !strcmp(how, "taken") ? "legend" : !strcmp(how, "invalid") ? "legend-" : "legend27");
+            // <how>=<name> types that name instead
+            char how[64];
+            str_set(how, g_r2_address_demo);
+            char *typed_name = strchr(how, '=');
+            if (typed_name) *typed_name++ = 0;
+            bool made_up = !strcmp(how, "free") || !strcmp(how, "taken") || !strcmp(how, "invalid") ||
+                           !strcmp(how, "checking") || !strcmp(how, "error");
+            str_set(name, typed_name      ? typed_name
+                          : !made_up              ? how
+                          : !strcmp(how, "taken")   ? "legend"
+                          : !strcmp(how, "invalid") ? "legend-"
+                                                    : "legend27"); // any other word: that name typed, looked up
             str_set(typed, name);
             typed_us = 0;
-            r2_name_fake(name, !strcmp(how, "taken") ? R2_NAME_TAKEN : !strcmp(how, "checking") ? R2_NAME_CHECKING
-                                                                                                : R2_NAME_FREE);
+            if (made_up)
+                r2_name_fake(name, !strcmp(how, "taken")      ? R2_NAME_TAKEN
+                                   : !strcmp(how, "checking") ? R2_NAME_CHECKING
+                                                              : R2_NAME_FREE);
             if (!strcmp(how, "error")) r2_address_failed_now("Couldn't reach Cloudflare");
             g_r2_address_demo[0] = 0;
         }
@@ -4763,8 +4777,9 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     }
     // As wide as the link with a name of the longest kind (63 characters) in it, where the window has room
     static const char *const LONGEST = "abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz0";
+    f32 icon = g_font_icon->FontSize, mark_w = icon + dp(6) + ImGui::CalcTextSize("Available").x + dp(12);
     f32 link_w = ImGui::CalcTextSize("rekodr.").x + ImGui::CalcTextSize(".workers.dev").x +
-                 ImGui::CalcTextSize(LONGEST, LONGEST + 63).x + dp(32);
+                 ImGui::CalcTextSize(LONGEST, LONGEST + 63).x + mark_w + dp(32);
     f32 room = ImGui::GetMainViewport()->Size.x - dp(96) - 2 * ImGui::GetStyle().WindowPadding.x;
     f32 w = fmaxf(kit_px(440), fminf(link_w, room)), x0 = ImGui::GetCursorScreenPos().x, sh = g_font_small->FontSize;
     bool valid = r2_subdomain_valid(name), saving = ad.state == R2_ADDR_SAVING, mine = !strcmp(name, ad.sub);
@@ -4776,16 +4791,29 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     }
     bool settled = now - typed_us >= 400000;
     if (!settled) ui_wake();
-    if (!r2_name_faked()) r2_name_ask(valid && !mine && settled ? name : "");
+    if (!r2_name_faked(name)) r2_name_ask(valid && !mine && settled ? name : "");
     R2NameCheck nc = r2_name_check(name);
+    // A name that couldn't be looked up (no connection yet) is looked up again every 5 s, and at Try again
+    if (nc.state == R2_NAME_UNKNOWN) {
+        if (now - nc.at_us >= 5000000) r2_name_again();
+        ui_wake();
+    }
     kit_heading("Name your clip links");
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
     ImGui::PushTextWrapPos(x0 + w - ImGui::GetWindowPos().x);
     ImGui::TextUnformatted("This is in every clip link you share. Pick something you're happy for friends to see.");
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
-    // One bordered box holding the link: "rekodr.", then the name's box from there to where ".workers.dev" fits at
-    // the end, and ".workers.dev" drawn right after the name; a name too long for its box scrolls inside it
+    // What the check says about the typed name, shown in the box and, when there's more to say, under it
+    enum { SAY_NONE, SAY_CHECKING, SAY_FREE, SAY_TAKEN, SAY_UNKNOWN } is = SAY_NONE;
+    if (name[0] && valid && !mine && ad.state != R2_ADDR_FAILED)
+        is = nc.state == R2_NAME_FREE      ? SAY_FREE
+             : nc.state == R2_NAME_TAKEN   ? SAY_TAKEN
+             : nc.state == R2_NAME_UNKNOWN ? SAY_UNKNOWN
+                                           : SAY_CHECKING;
+    // One bordered box holding the link: "rekodr.", then the name's box from there to where ".workers.dev" fits, and
+    // ".workers.dev" drawn right after the name; a name too long for its box scrolls inside it. At the right end, kept
+    // free either way: a spinner while the name is looked up, then Available or Taken, the border tinted to match.
     bool enter;
     {
         ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -4793,12 +4821,13 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         f32 fh = ImGui::GetFrameHeight() + dp(6), pad = dp(12);
         ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + fh);
         bool active = ImGui::GetActiveID() == ImGui::GetID("##r2addrname");
+        u32 tint = is == SAY_FREE ? COL_ACCENT : is == SAY_TAKEN ? COL_RED : COL_LINE;
         dl->AddRectFilled(a, b, col32(COL_HOVER), dp(6));
-        dl->AddRect(a, b, col32(active ? COL_ACCENT : COL_LINE), dp(6), 0, dp(1));
+        dl->AddRect(a, b, col32(tint), dp(6), 0, dp(1));
         f32 hw = ImGui::CalcTextSize(head).x, tw = ImGui::CalcTextSize(tail).x;
-        f32 ty = floorf(a.y + (fh - g_font->FontSize) / 2);
+        f32 ty = floorf(a.y + (fh - g_font->FontSize) / 2), my = a.y + fh / 2;
         dl->AddText(ImVec2(a.x + pad, ty), col32(COL_DIM), head);
-        f32 nx = a.x + pad + hw, nw = b.x - pad - tw - nx;
+        f32 nx = a.x + pad + hw, nw = b.x - pad - mark_w - tw - nx;
         ImGui::SetCursorScreenPos(ImVec2(nx, floorf(a.y + (fh - ImGui::GetFrameHeight()) / 2)));
         ImGui::SetNextItemWidth(nw);
         if (focus) ImGui::SetKeyboardFocusHere();
@@ -4812,30 +4841,52 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         ImGui::PopStyleColor();
         f32 shown = ImGui::CalcTextSize(name[0] ? name : hint).x;
         dl->AddText(ImVec2(nx + fminf(shown + dp(1), nw), ty), col32(COL_DIM), tail);
+        if (is == SAY_CHECKING) {
+            f32 r = floorf(icon / 2) - dp(1), a0 = (f32)fmod(ImGui::GetTime() * 5.0, 2 * IM_PI);
+            ImVec2 c(floorf(b.x - pad - r), floorf(my));
+            dl->AddCircle(c, r, col32(COL_DIM, 0.35f), 24, dp(1.5f));
+            dl->PathArcTo(c, r, a0, a0 + IM_PI * 0.7f, 16);
+            dl->PathStroke(col32(COL_ACCENT), 0, dp(1.5f));
+            ui_wake();
+        } else if (is == SAY_FREE || is == SAY_TAKEN) {
+            bool free = is == SAY_FREE;
+            const char *glyph = free ? ICON_CHECK : ICON_CLOSE, *word = free ? "Available" : "Taken";
+            u32 col = free ? COL_ACCENT : COL_RED;
+            f32 ww = ImGui::CalcTextSize(word).x, wx = b.x - pad - ww;
+            dl->AddText(ImVec2(wx, ty), col32(col), word);
+            ImVec2 gs = g_font_icon->CalcTextSizeA(icon, FLT_MAX, 0, glyph);
+            dl->AddText(g_font_icon, icon, ImVec2(floorf(wx - dp(6) - gs.x), floorf(my - gs.y / 2)), col32(col), glyph);
+        }
         // A click anywhere in the box goes to the name
         ImGui::SetCursorScreenPos(a);
         if (!active && ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0)) focus = true;
         ImGui::Dummy(ImVec2(w, fh - ImGui::GetStyle().ItemSpacing.y));
     }
-    // One row under it, kept either way: whether the name is free, or why it can't be used; for a taken name, free
-    // names like it as chips after that, a click putting one in the box
+    // One row under it, its room kept either way, used only when there's more to say: what a name may hold while the
+    // box is empty, why a name can't be used, a check that couldn't be done with Try again, or for a taken name free
+    // names like it as chips, a click putting one in the box
     {
-        const char *say = "Lower-case letters, digits and dashes";
-        u32 col = COL_DIM;
-        if (ad.state == R2_ADDR_FAILED && ad.why[0]) say = ad.why, col = COL_WARN;
-        else if (name[0] && !valid)
-            say = "Letters, digits and dashes, not starting or ending with a dash", col = COL_WARN;
-        else if (name[0] && mine) say = "Your links' name now";
-        else if (!name[0]) {}
-        else if (!settled || nc.state == R2_NAME_CHECKING) say = "Checking...";
-        else if (nc.state == R2_NAME_FREE) say = "Free", col = COL_OK;
-        else if (nc.state == R2_NAME_TAKEN)
-            say = nc.idea_count ? "Taken. Free:" : "Taken: try another", col = COL_WARN;
-        else if (nc.state == R2_NAME_UNKNOWN) say = "Couldn't check it: Cloudflare says when you use it";
-        f32 fh = ImGui::GetFrameHeight(), y = ImGui::GetCursorScreenPos().y;
-        ImGui::GetWindowDrawList()->AddText(g_font_small, sh, ImVec2(x0, floorf(y + (fh - sh) / 2)), col32(col), say);
-        f32 x = x0 + text_w(g_font_small, say) + dp(10);
-        if (nc.state == R2_NAME_TAKEN && settled)
+        const char *say = "";
+        u32 col = COL_WARN;
+        if (ad.state == R2_ADDR_FAILED && ad.why[0]) say = ad.why;
+        else if (!name[0]) say = "Lower-case letters, digits and dashes", col = COL_DIM;
+        else if (!valid) say = "Letters, digits and dashes, not starting or ending with a dash";
+        else if (mine && ad.change) say = "Your links' name now", col = COL_DIM;
+        else if (is == SAY_UNKNOWN) say = "Couldn't check the name";
+        f32 fh = ImGui::GetFrameHeight(), y = ImGui::GetCursorScreenPos().y, x = x0;
+        if (say[0]) {
+            ImGui::GetWindowDrawList()->AddText(g_font_small, sh, ImVec2(x0, floorf(y + (fh - sh) / 2)), col32(col),
+                                                say);
+            x += text_w(g_font_small, say) + dp(10);
+        }
+        if (is == SAY_UNKNOWN && settled) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            if (kit_chip("Try again##r2nameagain", false)) {
+                dev_click(where, "r2 address check again");
+                r2_name_again();
+            }
+        }
+        if (is == SAY_TAKEN && settled)
             for (i32 i = 0; i < nc.idea_count; i++) {
                 char label[80];
                 snprintf(label, sizeof label, "%s##r2idea%d", nc.ideas[i], i);

@@ -298,6 +298,10 @@ static struct {
     } warm;
 } g_r2;
 
+// A test copy's stand-in Cloudflare (r2_off_fake_on) is on: what its setups make stays in memory, so nothing it makes
+// up (a key, an account, a Worker) is kept in the home or Windows' credentials for a later start to use.
+static bool g_r2_stub;
+
 // ---------------------------------------------------------------------------------------------------------------
 // Prices and limits
 
@@ -1287,6 +1291,10 @@ static void r2_token_store(const char *s, bool signin = false)
     wchar_t target[64];
     r2_cred_target(target, COUNT(target), signin);
     i8 &cache = signin ? g_r2.signed_in : g_r2.has_token;
+    if (g_r2_stub) {
+        cache = s && s[0] ? 1 : -1;
+        return;
+    }
     if (!s || !s[0]) {
         CredDeleteW(target, CRED_TYPE_GENERIC, 0);
         cache = -1;
@@ -1914,6 +1922,7 @@ static bool r2_made_here(const char *account, const char *bucket)
 
 static void r2_made_set(const char *account, const char *bucket)
 {
+    if (g_r2_stub) return;
     char line[128];
     snprintf(line, sizeof line, "%s %s\n", account, bucket);
     if (!write_whole_file(r2_made_file().s, line)) log_line("r2: couldn't write made-bucket.txt");
@@ -4277,6 +4286,7 @@ static bool r2_worker_line(const R2Conf &c, const R2WorkerPart *parts, i32 n, ch
 // (r2_run_worker) while it's the same.
 static void r2_worker_mark(const R2Conf &c, const R2WorkerPart *parts, i32 n)
 {
+    if (g_r2_stub) return;
     char line[256];
     Path file = path_join(g_app.paths.config_dir, L"worker.txt");
     if (!r2_worker_line(c, parts, n, line, sizeof line) || !write_whole_file(file.s, line))
@@ -4322,6 +4332,7 @@ static void r2_set_who(const char *who, const char *account = 0)
 // the config folder. Off ends the checks.
 static void r2_warm_mark(bool on)
 {
+    if (g_r2_stub) return;
     Path file = path_join(g_app.paths.config_dir, L"page-starting.txt");
     if (on) {
         write_whole_file(file.s, "");
@@ -4523,6 +4534,10 @@ static bool r2_subdomain_random(const char *s)
 // has no API to ask). 1 free, 0 taken, -1 couldn't tell. Names Cloudflare keeps back also have none: renaming says so.
 static i32 r2_name_free(const char *name)
 {
+    if (is_test_copy()) { // looks nothing up: a plain word is taken, a name with a digit or a dash is free
+        Sleep(600);
+        return strpbrk(name, "0123456789-") ? 1 : 0;
+    }
     char host[96];
     snprintf(host, sizeof host, "%s.workers.dev", name);
     PDNS_RECORDA rec = 0;
@@ -4560,6 +4575,7 @@ struct R2NameCheck {
     R2NameState state;
     char        ideas[5][64]; // TAKEN: free names like it
     i32         idea_count;
+    i64         at_us; // when it was found
 };
 static struct {
     SRWLOCK     lock;
@@ -4581,6 +4597,7 @@ static DWORD WINAPI r2_name_thread(void *)
         str_set(c.name, name);
         i32 f = r2_name_free(name);
         c.state = f > 0 ? R2_NAME_FREE : f == 0 ? R2_NAME_TAKEN : R2_NAME_UNKNOWN;
+        c.at_us = now_us();
         if (f == 0) {
             char ideas[7][64];
             i32 n = r2_name_ideas(name, ideas, 7, (u32)GetTickCount());
@@ -4619,9 +4636,20 @@ static void r2_name_ask(const char *name)
     if (!same && name[0]) SetEvent(g_r2_name.wake);
 }
 
-// A test copy only, for screenshots: the check says `state` about `name` (TAKEN with free names like it) and looks
-// nothing up until the window closes.
-static bool g_r2_name_fake;
+// Looks the name asked last up once more: the check couldn't tell (R2_NAME_UNKNOWN).
+static void r2_name_again()
+{
+    AcquireSRWLockExclusive(&g_r2_name.lock);
+    char name[64];
+    str_set(name, g_r2_name.asked);
+    g_r2_name.asked[0] = 0;
+    ReleaseSRWLockExclusive(&g_r2_name.lock);
+    r2_name_ask(name);
+}
+
+// A test copy only, for screenshots: the check says `state` about `name` (TAKEN with free names like it) without
+// looking it up; any other name typed is looked up as usual.
+static char g_r2_name_fake[64];
 static void r2_name_fake(const char *name, R2NameState state)
 {
     AcquireSRWLockExclusive(&g_r2_name.lock);
@@ -4630,9 +4658,9 @@ static void r2_name_fake(const char *name, R2NameState state)
     g_r2_name.got.state = state;
     if (state == R2_NAME_TAKEN) g_r2_name.got.idea_count = r2_name_ideas(name, g_r2_name.got.ideas, 4, 2742);
     ReleaseSRWLockExclusive(&g_r2_name.lock);
-    g_r2_name_fake = true;
+    str_set(g_r2_name_fake, name);
 }
-static bool r2_name_faked() { return g_r2_name_fake; }
+static bool r2_name_faked(const char *name) { return g_r2_name_fake[0] && !strcmp(g_r2_name_fake, name); }
 
 // What the check found about `name`: NONE when it hasn't been asked about.
 static R2NameCheck r2_name_check(const char *name)
@@ -6959,7 +6987,7 @@ static void r2_on_event(const Event &e)
         ReleaseSRWLockExclusive(&g_r2.lock);
         Config &c = g_app.config;
         r2_connected(c, f);
-        config_save(c, g_app.paths);
+        if (!g_r2_stub) config_save(c, g_app.paths);
         log_line("r2: set up: bucket %s at %s", f.bucket, f.public_url);
         return;
     }
@@ -7186,6 +7214,7 @@ static void r2_off_fake_on()
 {
     r2_signed_in_fake();
     r2_api_fake = r2_off_fake_api;
+    g_r2_stub = true;
     AcquireSRWLockExclusive(&g_r2.lock);
     str_set(g_r2.access, "demo");
     g_r2.access_until_us = now_us() + 3600ll * 1000000;
