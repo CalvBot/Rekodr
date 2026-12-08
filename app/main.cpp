@@ -659,8 +659,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     bm_known_add(g_app.config.buffer_want.s[0] ? g_app.config.buffer_want : g_app.config.buffer_dir);
     // The top bar offers What's new for versions after seen_version. A first start, or going back to an older
     // version, has nothing new to show.
-    // A package's first start turns its startup task on; an installed exe has the installer's answer.
-    if (!g_app.config.seen_version[0] && app_packaged()) startup_set(true);
+    // The first start (a new install, or after Reset all settings) turns Start with Windows on, so the first-run
+    // setup's switch starts on: a package's startup task, or the installed exe's Run value. A copy run from anywhere
+    // else is left alone.
+    if (!g_app.config.seen_version[0] && (app_packaged() || install_is_self())) startup_set(true);
     if (!g_app.config.seen_version[0] || version_cmp(REKODR_VERSION, g_app.config.seen_version) < 0) {
         str_set(g_app.config.seen_version, REKODR_VERSION);
         config_save(g_app.config, g_app.paths);

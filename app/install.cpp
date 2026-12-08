@@ -1,10 +1,11 @@
 // Installing and uninstalling, done by rekodr.exe itself in a small window of its own. It installs per user, with
 // no admin rights:
 //   rekodr-setup.exe (or rekodr.exe install)
-//       asks once, quits a Rekodr that's running, unpacks its payload into %LOCALAPPDATA%\Programs\Rekodr\<version>
-//       and copies this exe there as rekodr.exe (see "The setup's payload" below), adds the
-//       Start menu shortcut, the Apps entry and, with the question's Start with Windows box ticked (it is at first),
-//       the Run value, and starts the installed copy.
+//       asks once, with the folder it goes in (%LOCALAPPDATA%\Programs\Rekodr at first, or where Rekodr is
+//       installed already; the player can type or pick another), quits a Rekodr that's running, unpacks its payload
+//       into <folder>\<version> and copies this exe there as rekodr.exe (see "The setup's payload" below), adds the
+//       Start menu shortcut and the Apps entry, and starts the installed copy. Start with Windows is asked by the
+//       first-run setup, not here: the installed copy's first start turns it on (main.cpp).
 //   rekodr.exe uninstall (the Apps entry's uninstall command)
 //       quits Rekodr, removes everything the install added and deletes Rekodr's caches, logs and FFmpeg. Clips,
 //       sessions and footage are always kept. The player's settings are kept unless they tick "Also remove my
@@ -29,6 +30,7 @@ struct InstallPlace {
     Path exe;      // dir\rekodr.exe
     Path old_exe;  // dir\rekodr.old.exe, the copy moved aside while it may still be running
     Path shortcut; // the Start menu's rekodr.lnk
+    bool installed; // dir is an installed Rekodr's (the Apps entry's InstallLocation), not the default
 };
 
 static InstallPlace install_place()
@@ -47,9 +49,30 @@ static InstallPlace install_place()
         CoTaskMemFree(programs);
         CoTaskMemFree(menu);
     }
+    // Rekodr installed already: its own folder, the Apps entry's InstallLocation, wherever the player put it
+    wchar_t at[MAX_PATH] = {};
+    if (p.test) {
+        GetPrivateProfileStringW(INSTALL_APPS_KEY, L"InstallLocation", L"", at, MAX_PATH,
+                                 path_join(p.root, L"registry.ini").s);
+    } else {
+        DWORD bytes = sizeof at;
+        if (RegGetValueW(HKEY_CURRENT_USER, INSTALL_APPS_KEY, L"InstallLocation", RRF_RT_REG_SZ, 0, at, &bytes) !=
+            ERROR_SUCCESS)
+            at[0] = 0;
+    }
+    p.installed = at[0] != 0;
+    if (p.installed) wcscpy_s(p.dir.s, at);
     p.exe = path_join(p.dir, L"rekodr.exe");
     p.old_exe = path_join(p.dir, L"rekodr.old.exe");
     return p;
+}
+
+// Whether this process is the installed rekodr.exe
+static bool install_is_self()
+{
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    return !_wcsicmp(exe, install_place().exe.s);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -341,6 +364,18 @@ static bool install_reg_set(const InstallPlace &p, const wchar_t *key, const wch
     return r == ERROR_SUCCESS;
 }
 
+// A string value under HKCU\<key>, or in registry.ini's [<key>] section for a test install. False when there's none.
+static bool install_reg_get(const InstallPlace &p, const wchar_t *key, const wchar_t *name, wchar_t *out, DWORD cap)
+{
+    out[0] = 0;
+    if (p.test) {
+        GetPrivateProfileStringW(key, name, L"", out, cap, path_join(p.root, L"registry.ini").s);
+        return out[0] != 0;
+    }
+    DWORD bytes = cap * sizeof(wchar_t);
+    return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, 0, out, &bytes) == ERROR_SUCCESS && out[0];
+}
+
 static bool install_reg_dword(const InstallPlace &p, const wchar_t *key, const wchar_t *name, DWORD value)
 {
     if (p.test) {
@@ -443,7 +478,7 @@ static void install_cleanup()
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(0, exe, MAX_PATH);
     InstallPlace p = install_place();
-    if (!_wcsicmp(exe, p.exe.s)) setup_versions_tidy(p.dir.s, REKODR_VERSION, true);
+    if (install_is_self()) setup_versions_tidy(p.dir.s, REKODR_VERSION, true);
     if (wchar_t *slash = wcsrchr(exe, L'\\')) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - exe), L"rekodr.old.exe");
     if (DeleteFileW(exe)) log_line("install: deleted %ls", exe);
 }
@@ -466,8 +501,8 @@ enum InstallPage { IPAGE_ASK, IPAGE_BUSY, IPAGE_DONE };
 struct InstallView {
     i32 page;
     bool uninstall;          // the ask page is uninstall's, with the parts
-    bool install;            // the ask page is install's, with its Start with Windows box
-    bool startup;            // that box
+    bool install;            // the ask page is install's, with the folder it goes in
+    Path dir;                // that folder
     char title[96], text[512];
     const char *go;          // the ask page's button
     bool keep[PARTS];        // uninstall's boxes
@@ -561,6 +596,35 @@ static bool install_keep_box(const char *id, const char *title, const char *kept
     return clicked;
 }
 
+// The folder to install in, as typed or picked: a Rekodr folder in it unless it is one (app_folder_in). Only a whole
+// path (a drive's or a share's) is taken; the folders in it are made when it installs.
+static void install_dir_set(InstallView &v, const Path &to)
+{
+    const wchar_t *s = to.s;
+    bool whole = (iswalpha(s[0]) && s[1] == L':' && (s[2] == L'\\' || s[2] == L'/')) || (s[0] == L'\\' && s[1] == L'\\');
+    if (!whole) return;
+    v.dir = app_folder_in(to);
+}
+
+// Where it installs: the folder in a box to type in, and the button to pick one, as the first-run setup's footage page
+// has them.
+static void install_folder_row(InstallView &v, f32 x0, f32 x1, f32 y)
+{
+    f32 fh = ImGui::GetFrameHeight();
+    char path[MAX_PATH * 3], text[MAX_PATH * 3];
+    wide_to_utf8(v.dir.s, path, sizeof path);
+    ImGui::SetCursorScreenPos(ImVec2(x0, y));
+    if (opt_text("##installdir", path, x1 - x0 - fh - dp(8), 0, 0, text, sizeof text) && trim(text)[0]) {
+        Path typed = {};
+        utf8_to_wide(trim(text), typed.s, MAX_PATH);
+        install_dir_set(v, typed);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(x1 - fh, y));
+    Path picked = {};
+    if (kit_icon_button(ICON_FOLDER, "##installpick", KIT_SECONDARY) && pick_folder(v.dir, &picked, g_install_win.hwnd))
+        install_dir_set(v, picked);
+}
+
 // The page: its title and text, what it shows under them, and its buttons at the window's foot, where they stay
 // whatever the page shows.
 static void install_page(InstallView &v)
@@ -594,11 +658,7 @@ static void install_page(InstallView &v)
                          "The last minutes ready to save, and sessions not saved yet", gone, size, &v.keep[PART_BUFFER],
                          x1 - x0, h);
     }
-    if (v.page == IPAGE_ASK && v.install) {
-        ImGui::SetCursorScreenPos(ImVec2(x0, y));
-        install_keep_box("##startup", "Start with Windows", "Starts in the tray when you sign in",
-                         "Starts when you open it", "", &v.startup, x1 - x0, dp(68));
-    }
+    if (v.page == IPAGE_ASK && v.install) install_folder_row(v, x0, x1, y);
     if (v.page == IPAGE_BUSY) { // a bar with a stretch of the accent going across it
         f32 bh = dp(4), seg = (x1 - x0) * 0.3f;
         f32 t = (f32)fmod(ImGui::GetTime(), 1.4) / 1.4f, sx = x0 - seg + (x1 - x0 + seg) * t;
@@ -806,7 +866,7 @@ struct InstallJob {
     const wchar_t *self, *msg_class;
     ULONG_PTR copydata_command;
     const char *error; // why it isn't installed
-    bool startup;      // the Run value is set, else removed
+    Path moved_from;   // an installed Rekodr's folder, when this install goes somewhere else; emptied after
 };
 
 static void install_do(void *ctx)
@@ -832,8 +892,15 @@ static void install_do(void *ctx)
     wchar_t run[MAX_PATH + 8], uninstall[MAX_PATH + 16];
     swprintf(run, COUNT(run), L"\"%s\"", p.exe.s);
     swprintf(uninstall, COUNT(uninstall), L"\"%s\" uninstall", p.exe.s);
-    if (j.startup) ok &= install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", run);
-    else install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", 0); // a reinstall with the box cleared
+    if (j.moved_from.s[0]) { // the copy in the old folder: its exe, its version folders, the folder if that empties it
+        DeleteFileW(path_join(j.moved_from, L"rekodr.exe").s);
+        DeleteFileW(path_join(j.moved_from, L"rekodr.old.exe").s);
+        setup_versions_tidy(j.moved_from.s, "", false);
+        RemoveDirectoryW(j.moved_from.s);
+        wchar_t now[MAX_PATH + 8]; // Start with Windows on: it starts the moved copy now
+        if (install_reg_get(p, INSTALL_RUN_KEY, L"rekodr", now, COUNT(now)))
+            ok &= install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", run);
+    }
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"DisplayName", L"" APP_NAME);
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"DisplayVersion", L"" REKODR_VERSION);
     ok &= install_reg_set(p, INSTALL_APPS_KEY, L"Publisher", L"CalvBot");
@@ -861,21 +928,26 @@ static i32 install_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
         install_say(win, v, p, APP_NAME " is installed", "This is the installed " APP_NAME " already.");
         return 0;
     }
-    char dir[MAX_PATH * 3];
-    wide_to_utf8(p.dir.s, dir, sizeof dir);
     snprintf(v.title, sizeof v.title, "Install " APP_NAME " %s", REKODR_VERSION);
-    snprintf(v.text, sizeof v.text, "It goes in %s and gets a Start menu entry.", dir);
+    snprintf(v.text, sizeof v.text, "It gets a Start menu entry, and goes in this folder:");
     v.go = "Install##installgo";
-    v.install = v.startup = true;
+    v.install = true;
+    v.dir = p.dir;
     if (!install_confirm(win, v, p)) {
         install_ui_close();
         return 0;
     }
-    log_line("install: Rekodr %s from %ls to %ls%s, start with Windows %s", REKODR_VERSION, self, p.dir.s,
-             p.test ? " (test)" : "", v.startup ? "on" : "off");
+    Path was = p.dir;
+    if (_wcsicmp(v.dir.s, p.dir.s)) {
+        p.dir = v.dir;
+        p.exe = path_join(p.dir, L"rekodr.exe");
+        p.old_exe = path_join(p.dir, L"rekodr.old.exe");
+    }
+    log_line("install: Rekodr %s from %ls to %ls%s", REKODR_VERSION, self, p.dir.s, p.test ? " (test)" : "");
     v.page = IPAGE_BUSY;
     snprintf(v.title, sizeof v.title, "Installing " APP_NAME);
-    InstallJob j = {&p, self, msg_class, copydata_command, 0, v.startup};
+    InstallJob j = {&p, self, msg_class, copydata_command, 0, {}};
+    if (p.installed && _wcsicmp(was.s, p.dir.s)) j.moved_from = was;
     install_ui_work(win ? &v : 0, install_do, &j);
     if (j.error) {
         install_say(win, v, p, APP_NAME " isn't installed", j.error);

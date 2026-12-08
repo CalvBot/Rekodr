@@ -36,9 +36,9 @@ static void options_apply(u32 what)
 
 // ---------------------------------------------------------------------------------------------------------------
 // Start with Windows: a "Rekodr" value under HKCU\...\Run, or the package's startup task when packaged (package.cpp).
-// The installer sets the Run value when its Start with Windows box is ticked; a package turns its task on at the
-// first start (main.cpp). A test copy leaves both alone and
-// keeps the switch in g_startup_test_on.
+// The first start of the installed exe sets the Run value, and a package's turns its task on (main.cpp), so the
+// first-run setup's switch starts on; the player answers there. A test copy leaves both alone and keeps the switch
+// in g_startup_test_on.
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -1782,7 +1782,7 @@ static bool cat_pills(AppInfo *a, f32 x, f32 y)
     return true;
 }
 
-static bool pick_folder(const Path &start, Path *out);
+static bool pick_folder(const Path &start, Path *out, HWND owner = 0);
 
 // Where Rekodr's things go when the player picks or types `picked` for them: a Rekodr folder inside it (D:\ gives
 // D:\Rekodr), or the folder itself when it's already named Rekodr.
@@ -5866,7 +5866,8 @@ static void options_integrations()
 // ---------------------------------------------------------------------------------------------------------------
 // General: sessions, folders, sharing, startup and the look.
 
-static bool pick_folder(const Path &start, Path *out)
+// A folder picked in Windows' folder picker, opened over `owner` (Rekodr's window when none).
+static bool pick_folder(const Path &start, Path *out, HWND owner)
 {
     IFileOpenDialog *d = 0;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
@@ -5886,7 +5887,7 @@ static bool pick_folder(const Path &start, Path *out)
         folder->Release();
     }
     bool ok = false;
-    if (SUCCEEDED(d->Show(g_app.ui.hwnd))) {
+    if (SUCCEEDED(d->Show(owner ? owner : g_app.ui.hwnd))) {
         IShellItem *item = 0;
         if (SUCCEEDED(d->GetResult(&item))) {
             wchar_t *p = 0;
