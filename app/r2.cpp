@@ -137,7 +137,7 @@ struct R2Fetched {
 
 // Cloudflare's R2 prices: storage per GB-month, and per million Class A (writes, lists) and Class B (reads)
 // requests, each with a free amount a month
-static const f64 R2_FREE_GB = 10, R2_PRICE_GB = 0.015;
+static const f64 R2_FREE_GB = 10;
 static const f64 R2_FREE_A = 1e6, R2_PRICE_A = 4.50, R2_FREE_B = 1e7, R2_PRICE_B = 0.36;
 static const i64 R2_USAGE_EVERY_US = 900ll * 1000000;   // how often the analytics are asked
 static const i64 R2_USAGE_STALE_US = 3ll * 3600 * 1000000; // analytics older than this are as good as none
@@ -336,10 +336,19 @@ static bool r2_may_clear(i64 others) { return others >= 0; }
 // Room kept for a preview page and its picture while a link's room is made; the entry counts what they really take.
 static const i64 R2_PAGE_ROOM = 1 << 20;
 
+// Storage per GB-month in a given year: $0.0185 from 1 January 2027, $0.015 before
+static f64 r2_price_gb_in(int year) { return year >= 2027 ? 0.0185 : 0.015; }
+static f64 r2_price_gb()
+{
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    return r2_price_gb_in(t.wYear);
+}
+
 static f64 r2_cost_for(i64 bytes)
 {
     f64 gb = (f64)bytes / (f64)R2_GB - R2_FREE_GB;
-    return gb > 0 ? gb * R2_PRICE_GB : 0;
+    return gb > 0 ? gb * r2_price_gb() : 0;
 }
 
 // Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows R2 charges of a cent or
@@ -7610,7 +7619,7 @@ static R2Usage r2_usage()
         ask = true;
     }
     ReleaseSRWLockExclusive(&g_r2.lock);
-    u.cost_per_gb_month = R2_PRICE_GB;
+    u.cost_per_gb_month = r2_price_gb();
     u.free_gb = R2_FREE_GB;
     u.month_cost = r2_month_cost(u.bucket_bytes >= 0 ? u.bucket_bytes : u.used_bytes, u.class_a > 0 ? u.class_a : 0,
                                  u.class_b > 0 ? u.class_b : 0);

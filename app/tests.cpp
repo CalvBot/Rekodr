@@ -5326,7 +5326,8 @@ static void test_r2()
     for (i64 others = 0; others < 12 * R2_GB; others += R2_GB / 3) T(!r2_space(others) || r2_space(others) + others <= 8 * R2_GB);
     // What fits: the listing plus what's coming, at most the cap; an unread bucket fits nothing
     T(r2_fits(R2_GB, R2_GB, 2 * R2_GB) && !r2_fits(R2_GB, R2_GB + 1, 2 * R2_GB) && !r2_fits(-1, 0, 8 * R2_GB));
-    T(fabs(r2_cost_for(100 * R2_GB) - 1.35) < 1e-9 && r2_cost_for(5 * R2_GB) == 0);
+    T(r2_price_gb_in(2026) == 0.015 && r2_price_gb_in(2027) == 0.0185);
+    T(fabs(r2_cost_for(100 * R2_GB) - 90 * r2_price_gb()) < 1e-9 && r2_cost_for(5 * R2_GB) == 0);
 
     // Cleanup: oldest unpinned first, until it fits
     static R2Share s[4];
