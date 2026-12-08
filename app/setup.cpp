@@ -1030,14 +1030,14 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
 
 static bool g_setup_r2_off; // Sharing shows the R2-off page (setup_share_r2_off); the bar's Back leaves it
 
-// When a sign-in finds R2 off: the page says so over one plain card, as wide as Sharing's two and lined up with the
-// heading, holding what R2 costs, "R2 is on" once it is (r2_off_state), and at its foot Continue without R2 and
-// Activate R2. Continue without R2 finishes the setup with the sign-in kept for R2 later (r2_quiet_check); the bar's
+// When a sign-in finds R2 off: the page says so over one plain card, about as wide as one of Sharing's and lined up
+// with the heading, holding what R2 costs, "R2 is on" once it is (r2_off_state), and at its foot Continue without R2
+// and Activate R2 side by side. Continue without R2 finishes the setup with the sign-in kept for R2 later (r2_quiet_check); the bar's
 // Back goes to the sharing choice. The title and card sit in the middle of the room the window leaves. Returns the y
 // under the card.
 static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Status &st)
 {
-    f32 room = ImGui::GetWindowWidth() - dp(56), w = fmaxf(x1 - x0, fminf(dp(900), room));
+    f32 room = ImGui::GetWindowWidth() - dp(56), w = fminf(dp(600), room); // about one Sharing card
     f32 cx0 = floorf((x0 + x1 - w) / 2), cx1 = cx0 + w, pad = dp(20), fh = ImGui::GetFrameHeight(), ah = fh;
     f32 lh = g_font_bold->FontSize + dp(14); // r2_off_state's line
     f32 floor_y = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - dp(28);
@@ -1049,17 +1049,17 @@ static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Sta
     setup_choice_back(dl, a, b, false, false);
     f32 py = r2_off_cost(dl, cx0 + pad, cx1 - pad, y + pad);
     r2_off_state(dl, cx0 + pad, cx1 - pad, py, lh, st);
-    f32 aw = dp(240), cw = dp(220), ay = b.y - pad - ah;
+    f32 gap = dp(12), bw = floorf((w - 2 * pad - gap) / 2), ay = b.y - pad - ah; // the pair side by side, one size
     ImGui::SetCursorScreenPos(ImVec2(cx0 + pad, ay));
-    bool without = kit_button("Continue without R2##setupr2off", KIT_SECONDARY, ImVec2(cw, 0),
+    bool without = kit_button("Continue without R2##setupr2off", KIT_SECONDARY, ImVec2(bw, 0),
                               st.state != R2_SETUP_BUSY);
     kit_outline_item();
     if (without) {
         dev_click("setup", "r2 off continue without r2");
         setup_finish("finished without R2");
     }
-    ImGui::SetCursorScreenPos(ImVec2(cx1 - pad - aw, ay));
-    r2_activate_button("setup", st, aw);
+    ImGui::SetCursorScreenPos(ImVec2(cx1 - pad - bw, ay));
+    r2_activate_button("setup", st, bw);
     return b.y;
 }
 
