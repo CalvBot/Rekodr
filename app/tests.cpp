@@ -1948,6 +1948,15 @@ static void test_telemetry()
     StatCounts c = {3, 1, 2, 4, 5};
     tel_stats_json(c, 0, 0, out, sizeof out);
     T(strstr(out, "\"version\":\"" REKODR_VERSION "\"") && strstr(out, "\"clips\":3,\"saves\":1,\"shares\":2,\"links\":4,\"strain\":5,\"games\":[]}"));
+    // With sharing set up, the clip page Worker's version
+    {
+        char account[sizeof g_app.config.r2_account];
+        str_set(account, g_app.config.r2_account);
+        str_set(g_app.config.r2_account, "0123456789abcdef");
+        tel_stats_json(c, 0, 0, out, sizeof out);
+        str_set(g_app.config.r2_account, account);
+        T(strstr(out, "\"games\":[],\"worker\":\"") && !strstr(out, "0123456789abcdef"));
+    }
     // Per game: minutes to the nearest 15, the most played first, at most TEL_GAMES_SENT; one with nothing to
     // show waits
     T(tel_minutes(0) == 0 && tel_minutes(449) == 0 && tel_minutes(450) == 15 && tel_minutes(5400) == 90 && tel_minutes(6300) == 105);
@@ -1987,8 +1996,7 @@ static void test_telemetry()
         s.bitrate_mbps = 34.6f;
         tel_settings_json(s, d, out, sizeof out);
         T(strstr(out, "\"save_dir_changed\":true") && strstr(out, "\"hotkey_changed\":true") && strstr(out, "\"sgdb_key_set\":true") &&
-          strstr(out, "\"r2_set\":true") && strstr(out, "\"bitrate_mbps\":35,") && !strstr(out, "codec") &&
-          strstr(out, "\"clip_worker\":\""));
+          strstr(out, "\"r2_set\":true") && strstr(out, "\"bitrate_mbps\":35,") && !strstr(out, "codec"));
         T(!strstr(out, "Secret") && !strstr(out, "Ctrl") && !strstr(out, "abcdef") && !strstr(out, "\\"));
     }
     tel_feedback_json(1, "  it \"works\"\n", out, sizeof out);

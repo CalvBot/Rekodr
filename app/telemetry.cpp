@@ -1,12 +1,12 @@
 // Usage stats, feedback and crash reports, to the service art_service names as signed POSTs, like /v1/lookup.
 //   /v1/stats     once a day at most, only while "Send usage stats" is on: the version, Windows build, encoder, fps
 //                 and height, how many clips, saves, shares, links and slow-PC warnings since the last report that
-//                 went through, and per game the service has a key for, the minutes played (to the nearest 15) and
-//                 clips made. The counts are kept in <local_dir>\stats.txt so they outlive a restart.
+//                 went through, per game the service has a key for, the minutes played (to the nearest 15) and
+//                 clips made, and with sharing set up, the clip page Worker's version. The counts are kept in
+//                 <local_dir>\stats.txt so they outlive a restart.
 //   /v1/settings  with the same switch: the settings on SETTINGS_SENT's list, as plain values (on/off, a choice, a
-//                 whole number), and for the personal ones only whether they differ from the default; with sharing
-//                 set up, the clip page Worker's version too. Sent once, then when they change, at most once a week
-//                 (tel_settings_json).
+//                 whole number), and for the personal ones only whether they differ from the default. Sent once,
+//                 then when they change, at most once a week (tel_settings_json).
 //   /v1/feedback  what the player writes in Options > General > Feedback: a bug or an idea.
 //   /v1/artreport a game whose art looks wrong, from the same card's Game art tab: the game's service key, the
 //                 name shown and a short note.
@@ -205,6 +205,8 @@ static i32 tel_games_pick(const TelGame *games, i32 n, TelGame *out)
     return k;
 }
 
+static void wu_running(char out[32]);
+
 // The report's JSON, with the counts in c and the games in games.
 static void tel_stats_json(const StatCounts &c, const TelGame *games, i32 game_count, char *out, i32 cap)
 {
@@ -222,10 +224,10 @@ static void tel_stats_json(const StatCounts &c, const TelGame *games, i32 game_c
         k += snprintf(out + k, cap - k, "%s{\"key\":\"%s\",\"minutes\":%d,\"clips\":%d}", i ? "," : "", key,
                       tel_minutes(games[i].secs), games[i].clips);
     }
-    if (k < cap) snprintf(out + k, cap - k, "]}");
+    char worker[32] = "";
+    if (cfg.r2_account[0]) wu_running(worker);
+    if (k < cap) snprintf(out + k, cap - k, worker[0] ? "],\"worker\":\"%s\"}" : "]}", worker);
 }
-
-static void wu_running(char out[32]);
 
 // The settings report's "settings" object, from c, with d the defaults: SETTINGS_SENT's names only, each a plain
 // value. Paths, keys, hosts, names and anything typed are never in it; for those only whether they differ from d.
@@ -340,12 +342,6 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
     flag("sgdb_key_set", c.sgdb_key[0] != 0);
     flag("r2_set", c.r2_account[0] != 0);
     flag("uploaders_set", c.link_uploaders[0] != 0);
-    if (c.r2_account[0]) {
-        char worker[32], s[40];
-        wu_running(worker);
-        snprintf(s, sizeof s, "\"%s\"", worker);
-        if (worker[0]) put("clip_worker", s);
-    }
     if (k < cap) snprintf(out + k, cap - k, "}");
 }
 
