@@ -1032,9 +1032,9 @@ static bool g_setup_r2_off; // Sharing shows the R2-off page (setup_share_r2_off
 
 // When a sign-in finds R2 off: the page says so over one plain card, about as wide as one of Sharing's and lined up
 // with the heading, holding what R2 costs, "R2 is on" once it is (r2_off_state), and at its foot Continue without R2
-// and Activate R2 side by side. Continue without R2 finishes the setup with the sign-in kept for R2 later (r2_quiet_check); the bar's
-// Back goes to the sharing choice. The title and card sit in the middle of the room the window leaves. Returns the y
-// under the card.
+// and Activate R2 side by side. Continue without R2 finishes the setup with the sign-in kept for R2 later
+// (r2_quiet_check); the bar's Back goes to the sharing choice. The title and card sit in the middle of the room the
+// window leaves. Returns the y under the card.
 static f32 setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, const R2Status &st)
 {
     f32 room = ImGui::GetWindowWidth() - dp(56), w = fminf(dp(600), room); // about one Sharing card
