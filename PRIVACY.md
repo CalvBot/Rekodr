@@ -19,7 +19,7 @@ Four switches decide what Rekodr sends by itself. The setup asks about the first
 
 What it does: gives your games their names, icons and art.
 
-What is sent: each game's exe and folder names, store id and other install clues, such as which mods it uses, plus what you search for and pick. Never a path. Only programs that are games are asked about: one sorted as a Game, one Discord's game list knows, or one a store installed.
+What is sent: each game's exe and folder names, store id and other install clues, such as which mods it uses: each mod file's name and its fingerprints (a SHA-1 and CurseForge's fingerprint, worked out from the file), plus what you search for and pick. Never a path. Only programs that are games are asked about: one sorted as a Game, one Discord's game list knows, or one a store installed.
 
 When: when a game starts while recording is on, and when you search for or pick a game. An answer is kept on your PC and asked for again after a day.
 

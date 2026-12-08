@@ -1151,7 +1151,7 @@ static bool java_counts(const char *image, const char *parent, const char *cmdli
 }
 
 static void sessions_game_renamed(const char *exe, bool other_game); // sessions.cpp
-static bool mc_clues(const char *cmdline, const char *cwd, char *out, i32 cap); // mcpack.cpp
+static i32 mc_clues(const char *cmdline, const char *cwd, char *out, i32 cap); // mcpack.cpp
 static void mc_put(char *out, i32 cap, i32 *n, const char *s); // mcpack.cpp
 static bool exe_clues(const char *exe, const char *path, const char *name, bool game, const char *more, char *out,
                       i32 cap); // storeids.cpp
@@ -1288,10 +1288,10 @@ static bool ask_arg_ok(const char *s)
 static bool lookup_body(const AppInfo &a, bool game, const char *cmdline, const char *cwd, const char *args_has,
                         char *out, i32 cap)
 {
-    static char more[16384], mc[12288];
+    static char more[32768], mc[28672]; // the service takes 32 KB of clues
     i32 n = 0;
     more[0] = 0;
-    if (cmdline[0] && mc_clues(cmdline, cwd, mc, sizeof mc)) {
+    if (cmdline[0] && mc_clues(cmdline, cwd, mc, sizeof mc) > 0) {
         size_t l = strlen(mc); // {"mc":{...}} -> ,"mc":{...}
         if (l > 2 && mc[0] == '{') n += snprintf(more + n, sizeof more - n, ",%.*s", (int)(l - 2), mc + 1);
     }
@@ -1524,8 +1524,10 @@ static bool gamedb_name_app(AppInfo *a)
         } else if (facts && java_titled_game(cmd, title, &g)) {
             known = java = true;
         } else if (facts) {
-            static char mc[12288];
-            mc_run = mc_clues(cmd, cwd, mc, sizeof mc);
+            static char mc[28672];
+            i32 r = mc_clues(cmd, cwd, mc, sizeof mc);
+            if (r < 0) return false; // its mods' fingerprints are being worked out
+            mc_run = r > 0;
         }
     }
     if (live && !known && shared) {
@@ -1543,7 +1545,7 @@ static bool gamedb_name_app(AppInfo *a)
     AppCategory cat = app_category(g_app.config, *a);
     bool software = false, sorted = false, minecraft = false;
     if (live && !java && gamedb_service_on() && a->path[0] && (cat == CAT_GAME || cat == CAT_NONE)) {
-        static char body[16384], has[2048];
+        static char body[40960], has[2048];
         LookAnswer ans = {};
         bool game = cat == CAT_GAME || known || shared;
         i32 state = -1;

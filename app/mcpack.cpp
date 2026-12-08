@@ -3,7 +3,8 @@
 // mods. What is sent to the art service to name the pack is only: the launcher, the pack's platform (Modrinth or
 // CurseForge) and its project and version ids, the manifest's name, version and author, the Minecraft version and
 // loader, how many mods there are, and the mods: each one's Modrinth or CurseForge project from the manifest, else
-// its file name with the version cut off. Never a path, and never an instance's name, which the player chose.
+// its file name with the version cut off; and every jar in mods by its name (version cut off), its SHA-1 and its
+// CurseForge fingerprint. Never a path, and never an instance's name, which the player chose.
 // Where each launcher keeps its record, from the game's folder:
 //   Prism, MultiMC   ..\instance.cfg: ManagedPack, ManagedPackType (flame = CurseForge, modrinth), ManagedPackID,
 //                    ManagedPackVersionID, and with an ID ManagedPackName and ManagedPackVersionName (without one,
@@ -25,7 +26,196 @@ struct McClues {
     char mods[300][48];   // best first: mr:<Modrinth project>, cf:<CurseForge project>, then names
     i32  mods_listed;
     i32  mod_count;       // every jar in mods
+    struct { char name[48], sha1[41]; u32 fp; } jars[300]; // each jar's name and fingerprints (mc_jar_hashes)
+    i32  jars_listed;
+    bool hashing;         // a jar's fingerprints are still being worked out
 };
+
+// A jar's fingerprints: its SHA-1, and CurseForge's fingerprint (MurmurHash2, seed 1, over its bytes without 9, 10,
+// 13 and 32), the two the mod sites look files up by. Each jar is read once, on a worker, and its fingerprints are
+// kept in <local_dir>\gamedb\modhash.tsv by a hash of its path, its size and its time, so the file holds no path:
+// "<key> <size> <time> <sha1> <fp>" a line, sha1 "-" for a jar that couldn't be read.
+struct McHash {
+    u64 key, size, time;
+    char sha1[41];
+    u32 fp;
+};
+static struct {
+    SRWLOCK lock;
+    McHash have[4096]; // the oldest go when it is full
+    i32 count;
+    bool loaded, busy;
+    struct { Path path; u64 key, size, time; } todo[300];
+    i32 todo_count;
+} g_mch;
+
+// CurseForge's fingerprint of b[0..n); b is changed, its whitespace taken out.
+static u32 mc_cf_fingerprint(u8 *b, size_t n)
+{
+    size_t len = 0;
+    for (size_t i = 0; i < n; i++)
+        if (b[i] != 9 && b[i] != 10 && b[i] != 13 && b[i] != 32) b[len++] = b[i];
+    const u32 m = 0x5bd1e995;
+    u32 h = 1 ^ (u32)len;
+    size_t i = 0;
+    for (; len - i >= 4; i += 4) {
+        u32 k = (u32)b[i] | (u32)b[i + 1] << 8 | (u32)b[i + 2] << 16 | (u32)b[i + 3] << 24;
+        k *= m;
+        k ^= k >> 24;
+        k *= m;
+        h *= m;
+        h ^= k;
+    }
+    size_t r = len - i;
+    if (r == 3) h ^= (u32)b[i + 2] << 16;
+    if (r >= 2) h ^= (u32)b[i + 1] << 8;
+    if (r >= 1) {
+        h ^= b[i];
+        h *= m;
+    }
+    h ^= h >> 13;
+    h *= m;
+    h ^= h >> 15;
+    return h;
+}
+
+// SHA-1 of b[0..n) in lower-case hex.
+static bool mc_sha1(const u8 *b, size_t n, char out[41])
+{
+    BCRYPT_ALG_HANDLE alg = 0;
+    BCRYPT_HASH_HANDLE h = 0;
+    u8 d[20];
+    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA1_ALGORITHM, 0, 0)) &&
+              BCRYPT_SUCCESS(BCryptCreateHash(alg, &h, 0, 0, 0, 0, 0)) &&
+              BCRYPT_SUCCESS(BCryptHashData(h, (PUCHAR)b, (ULONG)n, 0)) && BCRYPT_SUCCESS(BCryptFinishHash(h, d, sizeof d, 0));
+    if (h) BCryptDestroyHash(h);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    for (i32 i = 0; ok && i < 20; i++) snprintf(out + i * 2, 3, "%02x", d[i]);
+    return ok;
+}
+
+// A file's fingerprints. False if it can't be read or is over 1 GB.
+static bool mc_hash_file(const Path &p, char sha1[41], u32 *fp)
+{
+    HANDLE f = CreateFileW(p.s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
+                           FILE_FLAG_SEQUENTIAL_SCAN, 0);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz = {};
+    u8 *b = 0;
+    bool ok = GetFileSizeEx(f, &sz) && sz.QuadPart <= (1ll << 30) && (b = (u8 *)malloc((size_t)sz.QuadPart + 1)) != 0;
+    size_t got = 0, total = ok ? (size_t)sz.QuadPart : 0;
+    while (ok && got < total) {
+        DWORD r = 0, want = (DWORD)(total - got < (1u << 22) ? total - got : (1u << 22));
+        ok = ReadFile(f, b + got, want, &r, 0) && r;
+        got += r;
+    }
+    CloseHandle(f);
+    ok = ok && mc_sha1(b, got, sha1);
+    if (ok) *fp = mc_cf_fingerprint(b, got);
+    free(b);
+    return ok;
+}
+
+static Path mc_hash_path() { return path_join(gamedb_dir(), L"modhash.tsv"); }
+
+// The kept fingerprints, read once. Under the lock.
+static void mc_hash_load()
+{
+    if (g_mch.loaded) return;
+    g_mch.loaded = true;
+    if (!g_app.paths.local_dir.s[0]) return;
+    FILE *f = _wfopen(mc_hash_path().s, L"rb");
+    if (!f) return;
+    char line[200], sha1[48];
+    unsigned long long key, size, time;
+    unsigned fp;
+    while (g_mch.count < COUNT(g_mch.have) && fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%llx %llu %llu %47s %u", &key, &size, &time, sha1, &fp) != 5) continue;
+        bool none = !strcmp(sha1, "-");
+        if (!none && strlen(sha1) != 40) continue;
+        McHash &h = g_mch.have[g_mch.count++];
+        h = {key, size, time, "", fp};
+        if (!none) str_set(h.sha1, sha1);
+    }
+    fclose(f);
+}
+
+// Works out the queued jars' fingerprints, then tells the naming (GAMEDB_RESOLVED) to look again.
+static DWORD WINAPI mc_hash_thread(void *)
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    if (g_app.paths.local_dir.s[0]) SHCreateDirectoryExW(0, gamedb_dir().s, 0);
+    for (;;) {
+        AcquireSRWLockExclusive(&g_mch.lock);
+        if (!g_mch.todo_count) {
+            g_mch.busy = false;
+            ReleaseSRWLockExclusive(&g_mch.lock);
+            break;
+        }
+        Path path = g_mch.todo[0].path;
+        McHash h = {g_mch.todo[0].key, g_mch.todo[0].size, g_mch.todo[0].time, "", 0};
+        ReleaseSRWLockExclusive(&g_mch.lock);
+        if (!mc_hash_file(path, h.sha1, &h.fp)) h.sha1[0] = 0, h.fp = 0;
+        AcquireSRWLockExclusive(&g_mch.lock);
+        bool full = g_mch.count == COUNT(g_mch.have);
+        if (full) g_mch.count = 0;
+        g_mch.have[g_mch.count++] = h;
+        g_mch.todo[0] = g_mch.todo[--g_mch.todo_count];
+        ReleaseSRWLockExclusive(&g_mch.lock);
+        if (g_app.paths.local_dir.s[0]) {
+            FILE *f = _wfopen(mc_hash_path().s, full ? L"wb" : L"ab");
+            if (f) {
+                fprintf(f, "%016llx %llu %llu %s %u\n", (unsigned long long)h.key, (unsigned long long)h.size,
+                        (unsigned long long)h.time, h.sha1[0] ? h.sha1 : "-", h.fp);
+                fclose(f);
+            }
+        }
+    }
+    Event e = {};
+    e.kind = EV_GAMEDB;
+    e.a = GAMEDB_RESOLVED;
+    event_post(e);
+    return 0;
+}
+
+// A jar's fingerprints, by its path, size and time: 1 known, 0 it couldn't be read, -1 still to be worked out (it is
+// queued for the worker).
+static i32 mc_jar_hashes(const Path &p, u64 size, u64 time, char sha1[41], u32 *fp)
+{
+    u64 key = 0xcbf29ce484222325ull;
+    for (const wchar_t *s = p.s; *s; s++) key = (key ^ (u64)towlower(*s)) * 0x100000001b3ull;
+    AcquireSRWLockExclusive(&g_mch.lock);
+    mc_hash_load();
+    i32 r = -1;
+    for (i32 i = g_mch.count - 1; i >= 0 && r < 0; i--) {
+        const McHash &h = g_mch.have[i];
+        if (h.key != key || h.size != size || h.time != time) continue;
+        memcpy(sha1, h.sha1, sizeof h.sha1);
+        *fp = h.fp;
+        r = sha1[0] ? 1 : 0;
+    }
+    if (r < 0) {
+        bool queued = false;
+        for (i32 i = 0; i < g_mch.todo_count && !queued; i++)
+            queued = g_mch.todo[i].key == key && g_mch.todo[i].size == size && g_mch.todo[i].time == time;
+        if (!queued && g_mch.todo_count < COUNT(g_mch.todo)) {
+            auto &t = g_mch.todo[g_mch.todo_count++];
+            t.path = p;
+            t.key = key, t.size = size, t.time = time;
+        }
+        if (!g_mch.busy) {
+            HANDLE t = CreateThread(0, 0, mc_hash_thread, 0, 0, 0);
+            if (t) {
+                g_mch.busy = true;
+                CloseHandle(t);
+            } else {
+                r = 0; // no worker: the jar goes without its fingerprints
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_mch.lock);
+    return r;
+}
 
 // One of files[] in a pack's manifest: the mod's file name (modrinth.index.json only) and its project, "mr:<id>"
 // from a Modrinth download address or "cf:<projectID>"
@@ -282,17 +472,27 @@ static bool mc_read_record(const char *game_dir, McClues *c)
     if (flame)
         for (i32 i = 0; i < nfiles && c->mods_listed < COUNT(c->mods); i++) str_set(c->mods[c->mods_listed++], files[i].id);
 
-    // The mods folder: every jar counts. Each is listed by its Modrinth project when the manifest has its file,
-    // those first, else by its name
+    // The mods folder: every jar counts, and is listed with its fingerprints. In mods, each is listed by its
+    // Modrinth project when the manifest has its file, those first, else by its name
     static char names[COUNT(c->mods)][48];
     i32 nnames = 0;
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(path_join(path_join(here, L"mods"), L"*.jar").s, &fd);
+    Path mods = path_join(here, L"mods");
+    HANDLE h = FindFirstFileW(path_join(mods, L"*.jar").s, &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             char file[160], name[48];
             wide_to_utf8(fd.cFileName, file, sizeof file);
             c->mod_count++;
+            if (c->jars_listed < COUNT(c->jars)) {
+                auto &jar = c->jars[c->jars_listed];
+                mc_mod_name(file, jar.name, sizeof jar.name);
+                u64 size = (u64)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
+                u64 time = (u64)fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime;
+                i32 r = mc_jar_hashes(path_join(mods, fd.cFileName), size, time, jar.sha1, &jar.fp);
+                if (r > 0) c->jars_listed++;
+                else if (r < 0) c->hashing = true;
+            }
             if (flame) continue;
             const char *id = 0;
             for (i32 i = 0; i < nfiles && !id; i++)
@@ -326,17 +526,19 @@ static void mc_put(char *out, i32 cap, i32 *n, const char *s)
 }
 
 // The art service's clues for a running Minecraft, from its command line and the folder it runs in (`cwd`, may be
-// ""): {"mc":{...}}. False if it isn't one, or its folder can't be found.
-static bool mc_clues(const char *cmdline, const char *cwd, char *out, i32 cap)
+// ""): {"mc":{...}}. 1 with them, 0 if it isn't one or its folder can't be found, -1 while its jars' fingerprints
+// are being worked out (GAMEDB_RESOLVED says when to ask again).
+static i32 mc_clues(const char *cmdline, const char *cwd, char *out, i32 cap)
 {
     char dir[MAX_PATH * 2], ver[64];
     static char low[32768]; // modded command lines run long
     i32 l = 0;
     for (; cmdline[l] && l < (i32)sizeof low - 1; l++) low[l] = (char)tolower((u8)cmdline[l]);
     low[l] = 0;
-    if (!strstr(low, "minecraft") || !mc_game_dir(cmdline, cwd, dir, sizeof dir)) return false;
+    if (!strstr(low, "minecraft") || !mc_game_dir(cmdline, cwd, dir, sizeof dir)) return 0;
     static McClues c; // big; the main thread is the only one asking
-    if (!mc_read_record(dir, &c)) return false;
+    if (!mc_read_record(dir, &c)) return 0;
+    if (c.hashing) return -1;
     if (mc_arg(cmdline, "--version", ver, sizeof ver)) {
         i32 n = 0;
         while (n < (i32)sizeof c.mc - 1 && (isdigit((u8)ver[n]) || ver[n] == '.')) { c.mc[n] = ver[n]; n++; }
@@ -380,6 +582,13 @@ static bool mc_clues(const char *cmdline, const char *cwd, char *out, i32 cap)
         if (i) out[n++] = ',';
         mc_put(out, cap, &n, c.mods[i]);
     }
+    n += snprintf(out + n, cap - n, "],\"files\":[");
+    for (i32 i = 0; i < c.jars_listed && n < cap - 160; i++) {
+        if (i) out[n++] = ',';
+        out[n++] = '[';
+        mc_put(out, cap, &n, c.jars[i].name);
+        n += snprintf(out + n, cap - n, ",\"%s\",%u]", c.jars[i].sha1, c.jars[i].fp);
+    }
     n += snprintf(out + n, cap - n, "]}}");
-    return n < cap - 1;
+    return n < cap - 1 ? 1 : 0;
 }
