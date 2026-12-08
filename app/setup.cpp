@@ -1,7 +1,7 @@
 // The first-run setup: a few short pages on a first start, over the library, while recording already runs on the
 // defaults. They show the clip key and ask about tooltips, the save folder, game detection, usage stats and
-// sharing. Each answer changes the setting at once; Done on the last page marks it finished. Options > General runs
-// it again.
+// sharing. Each answer changes the setting at once; picking one of the last page's two cards marks it finished.
+// Options > General runs it again.
 
 enum { SETUP_BEG_RESOURCE = 10, SETUP_EXAMPLE_RESOURCE = 11 };
 // The begging picture (assets/images/setup-beg.jpg): 15 frames of 240 x 230, 5 across and 3 down, at 10 a second.
@@ -56,8 +56,17 @@ done:
     return srv;
 }
 
-// One answer to a question: a card with a round mark, a bold title and a dim line under it. The picked one is
-// raised and edged in the accent, with the accent mark; the other is flat and dim. Both keep their size and place.
+// An answer card's back, a to b: the picked one raised and edged in the accent, the others flat, lighter under the
+// mouse (`hot`)
+static void setup_choice_back(ImDrawList *dl, ImVec2 a, ImVec2 b, bool chosen, bool hot)
+{
+    f32 rr = dp(12);
+    dl->AddRectFilled(a, b, col32(chosen ? COL_PANEL2 : hot ? COL_HOVER : COL_PANEL), rr);
+    if (chosen) dl->AddRect(a, b, col32(COL_ACCENT), rr, 0, dp(1.5f));
+}
+
+// One answer to a question: a card (setup_choice_back) with a round mark, a bold title and a dim line under it. The
+// picked one has the accent mark; the other is dim. Both keep their size and place.
 static bool setup_choice(const char *id, const char *title, const char *sub, bool chosen, f32 w, f32 h)
 {
     ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + w, a.y + h);
@@ -66,9 +75,8 @@ static bool setup_choice(const char *id, const char *title, const char *sub, boo
     bool hot = ImGui::IsItemHovered() && !chosen;
     if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 rr = dp(12), r = dp(9);
-    dl->AddRectFilled(a, b, col32(chosen ? COL_PANEL2 : hot ? COL_HOVER : COL_PANEL), rr);
-    if (chosen) dl->AddRect(a, b, col32(COL_ACCENT), rr, 0, dp(1.5f));
+    f32 r = dp(9);
+    setup_choice_back(dl, a, b, chosen, hot);
     ImVec2 c(a.x + dp(20) + r, a.y + h / 2);
     if (chosen) {
         dl->AddCircleFilled(c, r, col32(COL_ACCENT), 32);
@@ -888,41 +896,44 @@ static void setup_text_centred(ImDrawList *dl, ImFont *f, f32 x0, f32 x1, f32 y,
     opt_text_at(dl, f, ImVec2(floorf((x0 + x1 - w) / 2), y), col, s, x1);
 }
 
-// One of the Sharing page's two cards: its frame, bold title and dim line; returns where its picture box starts.
-static f32 setup_share_card(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *title, const char *sub)
+// show setup-sharing-hover-<1|2>: the Sharing page's left or right card looks as it does under the mouse; 0 none.
+static i32 g_setup_share_hover_show;
+
+// A Sharing page card: an answer card's back (setup_choice_back), `chosen` for the one to take, and its bold title.
+// Returns where its picture box starts.
+static f32 setup_share_card(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *title, bool chosen, bool hot)
 {
     f32 pad = dp(20);
-    dl->AddRectFilled(a, b, col32(COL_PANEL), dp(12));
-    dl->AddRect(a, b, col32(COL_LINE), dp(12), 0, dp(1));
+    setup_choice_back(dl, a, b, chosen, hot);
     opt_text_at(dl, g_font_bold, ImVec2(a.x + pad, a.y + pad), COL_TEXT, title, b.x - pad);
-    f32 y = a.y + pad + g_font_bold->FontSize + dp(6);
-    opt_text_at(dl, g_font_small, ImVec2(a.x + pad, y), COL_DIM, sub, b.x - pad);
-    return y + g_font_small->FontSize + dp(16);
+    return a.y + pad + g_font_bold->FontSize + dp(16);
 }
 
-// The left card's picture: a chat's refusal of a file over the usual limit, as chat apps draw it: a dark box with a
-// close X, the title, the limit and one wide Okay in the chat's blue.
+// The left card's picture: a chat's refusal of a file over the usual limit, as chat apps draw it: a grey box with a
+// close X, the title, the limit and one wide grey Okay.
 static void setup_share_refused(ImDrawList *dl, ImVec2 a, ImVec2 b)
 {
-    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
-    f32 ew = fminf(b.x - a.x - dp(40), dp(260)), eh = dp(22) + bh + dp(8) + sh + dp(18) + fh + dp(16);
+    f32 th = g_font_big->FontSize, mh = g_font->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
+    f32 ew = fminf(b.x - a.x - dp(40), dp(300)), eh = dp(24) + th + dp(10) + mh + dp(20) + fh + dp(16);
     f32 ex0 = floorf((a.x + b.x - ew) / 2), ey0 = floorf((a.y + b.y - eh) / 2), ex1 = ex0 + ew;
-    dl->AddRectFilled(ImVec2(ex0, ey0), ImVec2(ex1, ey0 + eh), IM_COL32(43, 45, 49, 255), dp(8));
+    dl->AddRectFilled(ImVec2(ex0, ey0), ImVec2(ex1, ey0 + eh), IM_COL32(46, 46, 46, 255), dp(8));
     f32 xs = dp(4), xc = ex1 - dp(14), yc = ey0 + dp(14);
     dl->AddLine(ImVec2(xc - xs, yc - xs), ImVec2(xc + xs, yc + xs), col32(COL_DIM), dp(1.5f));
     dl->AddLine(ImVec2(xc - xs, yc + xs), ImVec2(xc + xs, yc - xs), col32(COL_DIM), dp(1.5f));
-    f32 y = ey0 + dp(22);
-    setup_text_centred(dl, g_font_bold, ex0, ex1, y, COL_TEXT, "Your files are too powerful");
-    y += bh + dp(8);
+    f32 y = ey0 + dp(24);
+    setup_text_centred(dl, g_font_big, ex0, ex1, y, COL_TEXT, "Your files are too powerful");
+    y += th + dp(10);
     char max[48];
     snprintf(max, sizeof max, "Max file size is %d.00 MB, please.", USUAL_SHARE_MB);
-    setup_text_centred(dl, g_font_small, ex0, ex1, y, COL_DIM, max);
-    y += sh + dp(18);
-    dl->AddRectFilled(ImVec2(ex0 + dp(16), y), ImVec2(ex1 - dp(16), y + fh), IM_COL32(88, 101, 242, 255), dp(4));
+    setup_text_centred(dl, g_font, ex0, ex1, y, COL_DIM, max);
+    y += mh + dp(20);
+    dl->AddRectFilled(ImVec2(ex0 + dp(16), y), ImVec2(ex1 - dp(16), y + fh), IM_COL32(78, 78, 78, 255), dp(4));
     setup_text_centred(dl, g_font_bold, ex0, ex1, floorf(y + (fh - bh) / 2), COL_WHITE, "Okay");
 }
 
-// The right card's picture: the same clip sent as a link, a chat message with the link and its embed.
+// The right card's picture: the same clip sent as a link, a chat message with the link and under it the embed as
+// Discord draws a video link: a 4px bar in the accent, the game's icon and name, the clip's title in link blue, the
+// 16:9 video with its play button at most 400 wide, and the icon + Rekodr line. The embed is as wide as its video.
 static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
 {
     static ID3D11ShaderResourceView *pic;
@@ -932,8 +943,8 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
         i32 pw, ph;
         pic = resource_texture(SETUP_EXAMPLE_RESOURCE, &pw, &ph);
     }
-    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, in = dp(14), av = dp(32);
-    f32 x = a.x + in, y = a.y + in, tx = x + av + dp(12), right = b.x - in;
+    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, in = dp(14), av = dp(36);
+    f32 x = a.x + in, y = a.y + in, tx = x + av + dp(14), right = b.x - in;
     // The sender
     ImVec2 c(x + av / 2, y + av / 2);
     dl->AddCircleFilled(c, av / 2, col32(COL_ACCENT_SOFT));
@@ -945,141 +956,155 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
     y += bh + dp(4);
     opt_text_at(dl, g_font_small, ImVec2(tx, y), COL_BLUE, "https://rekodr.legend27.workers.dev/cs2_scout_flick.mp4",
                 right);
-    // The embed: a bar in the accent, the clip's name, its game and the picture
-    f32 ey0 = y + sh + dp(8), ey1 = b.y - in;
-    dl->AddRectFilled(ImVec2(tx, ey0), ImVec2(right, ey1), col32(COL_PANEL2), dp(6));
-    dl->AddRectFilled(ImVec2(tx, ey0), ImVec2(tx + dp(3), ey1), col32(COL_ACCENT), dp(6), ImDrawFlags_RoundCornersLeft);
-    f32 ix = tx + dp(14), ir = right - dp(14), iy = ey0 + dp(12), isz = dp(16);
-    opt_text_at(dl, g_font_bold, ImVec2(ix, iy), COL_TEXT, "Scout flick on a teammate", ir);
-    iy += bh + dp(8);
+    // The embed: padding 8 top, 16 right and bottom, 12 left of the bar's edge
+    f32 bar = dp(4), pl = dp(12), pr = dp(16), pt = dp(8), pb = dp(16), isz = dp(20);
+    f32 ey0 = y + sh + dp(8), rows = isz + dp(8) + bh + dp(12) + dp(10) + sh;
+    f32 vw = fminf(right - tx - bar - pl - pr, dp(400));
+    vw = floorf(fminf(vw, (b.y - in - ey0 - pt - pb - rows) * 16 / 9));
+    f32 vh = floorf(vw * 9 / 16), ex1 = tx + bar + pl + vw + pr, ey1 = ey0 + pt + rows + vh + pb;
+    dl->AddRectFilled(ImVec2(tx, ey0), ImVec2(ex1, ey1), col32(COL_PANEL2), dp(4));
+    dl->AddRectFilled(ImVec2(tx, ey0), ImVec2(tx + bar, ey1), col32(COL_ACCENT), dp(4), ImDrawFlags_RoundCornersLeft);
+    f32 ix = tx + bar + pl, ir = ex1 - pr, iy = ey0 + pt;
     ID3D11ShaderResourceView *icon = game_icon(SETUP_EXAMPLE_GAME);
     ImVec2 i0(ix, iy), i1(ix + isz, iy + isz);
-    if (icon) dl->AddImageRounded((ImTextureID)icon, i0, i1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, kit_px(3));
-    else dl->AddRectFilled(i0, i1, col32(COL_OFF), kit_px(3));
-    opt_text_at(dl, g_font_small, ImVec2(i1.x + dp(8), floorf(iy + (isz - sh) / 2)), COL_DIM, SETUP_EXAMPLE_GAME, ir);
+    if (icon) dl->AddImageRounded((ImTextureID)icon, i0, i1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, isz / 2);
+    else dl->AddCircleFilled(ImVec2(ix + isz / 2, iy + isz / 2), isz / 2, col32(COL_OFF));
+    opt_text_at(dl, g_font_bold, ImVec2(i1.x + dp(8), floorf(iy + (isz - bh) / 2)), COL_TEXT, SETUP_EXAMPLE_GAME, ir);
     iy += isz + dp(8);
-    f32 th = fminf(floorf((ir - ix) * 9 / 16), ey1 - dp(12) - sh - dp(8) - iy), tw = floorf(th * 16 / 9);
-    ImVec2 t0(ix, iy), t1(ix + tw, iy + th);
+    opt_text_at(dl, g_font_bold, ImVec2(ix, iy), COL_BLUE, "Scout flick on a teammate", ir);
+    iy += bh + dp(12);
+    ImVec2 t0(ix, iy), t1(ix + vw, iy + vh);
     if (pic) dl->AddImageRounded((ImTextureID)pic, t0, t1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, dp(4));
     else dl->AddRectFilled(t0, t1, col32(COL_OFF), dp(4));
     play_badge(dl, t0, t1);
-    f32 dw = text_w(g_font_small, "0:15") + dp(10);
-    ImVec2 d0(t0.x + dp(6), t1.y - dp(6) - sh - dp(4));
-    dl->AddRectFilled(d0, ImVec2(d0.x + dw, t1.y - dp(6)), IM_COL32(0, 0, 0, 170), dp(4));
-    opt_text_at(dl, g_font_small, ImVec2(d0.x + dp(5), d0.y + dp(2)), COL_WHITE, "0:15", d0.x + dw);
-    setup_rekodr_line(dl, ImVec2(ix, t1.y + dp(8)), COL_BLUE, ir);
+    setup_rekodr_line(dl, ImVec2(ix, t1.y + dp(10)), COL_BLUE, ir);
 }
 
-// Where R2 is off on the account: a warning box with the page in Cloudflare's dashboard that turns it on and Try
-// again, which carries on with the same sign-in.
+// Where R2 is off on the account: Activate R2 on the left, which opens the page that turns it on, and Try again on
+// the right, which carries on with the same sign-in
 static void setup_share_r2_off(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 h, const R2Status &st)
 {
-    f32 sh = g_font_small->FontSize, fh = ImGui::GetFrameHeight(), pad = dp(14);
-    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_WARN, 0.08f), dp(8));
-    dl->AddRect(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_WARN, 0.45f), dp(8), 0, dp(1));
-    ImVec2 is = g_font_icon->CalcTextSizeA(g_font_icon->FontSize, FLT_MAX, 0, ICON_WARNING);
-    f32 tx = x0 + pad + is.x + dp(12), bw = dp(120), tr = x1 - pad - bw - dp(12);
-    f32 ty = floorf(y + (h - sh * 2 - dp(6)) / 2);
-    dl->AddText(g_font_icon, g_font_icon->FontSize, ImVec2(x0 + pad, floorf(y + (h - is.y) / 2)), col32(COL_WARN),
-                ICON_WARNING);
-    static const char head[] = "R2 Object Storage required";
-    opt_text_at(dl, g_font_small, ImVec2(tx, ty), COL_TEXT, head, tr);
-    opt_text_at(dl, g_font_small, ImVec2(tx + text_w(g_font_small, head), ty), COL_DIM,
-                " - Turn on R2 in your Cloudflare dashboard first.", tr);
-    static const char link[] = "Open Cloudflare dashboard";
-    ImVec2 la(tx, ty + sh + dp(6));
-    f32 lw = text_w(g_font_small, link);
-    ImVec2 os = g_font_icon->CalcTextSizeA(sh, FLT_MAX, 0, ICON_OPEN);
-    ImGui::SetCursorScreenPos(la);
-    bool open = ImGui::InvisibleButton("##setupr2dash", ImVec2(lw + dp(6) + os.x, sh + dp(2)));
-    bool hot = ImGui::IsItemHovered();
-    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    u32 lc = hot ? COL_TEXT : COL_WARN;
-    opt_text_at(dl, g_font_small, la, lc, link, la.x + lw + 1);
-    dl->AddLine(ImVec2(la.x, la.y + sh), ImVec2(la.x + lw, la.y + sh), col32(lc, 0.6f));
-    dl->AddText(g_font_icon, sh, ImVec2(la.x + lw + dp(6), la.y), col32(lc), ICON_OPEN);
-    if (open) {
-        dev_click("setup", "r2 off open dashboard");
-        char url[160];
-        r2_dashboard_url(st, url, sizeof url);
-        open_url(url);
-    }
-    ImGui::SetCursorScreenPos(ImVec2(x1 - pad - bw, floorf(y + (h - fh) / 2)));
+    f32 sh = g_font_small->FontSize, fh = ImGui::GetFrameHeight(), aw = dp(240), bw = dp(140);
+    f32 ah = fh + dp(8), ay = floorf(y + (h - ah) / 2);
+    ImGui::SetCursorScreenPos(ImVec2(x0, ay));
+    r2_activate_button("setup", st, aw);
+    opt_text_at(dl, g_font_small, ImVec2(x0 + aw + dp(16), floorf(y + (h - sh) / 2)), COL_WARN,
+                "R2 is off on this Cloudflare account", x1 - bw - dp(16));
+    ImGui::SetCursorScreenPos(ImVec2(x1 - bw, floorf(y + (h - fh) / 2)));
     if (kit_button("Try again##setupr2off", KIT_SECONDARY, ImVec2(bw, 0))) {
         dev_click("setup", "r2 off try again");
         r2_try_again();
     }
 }
 
-// Sharing: links from the player's own Cloudflare. The step it is, then the same clip both ways side by side: a chat
-// refusing the file, and the link playing in the chat; when a sign-in finds R2 off, one card in their place with the
-// steps that turn it on, until it's on or the sign-in ends. Under them the sign-in button, the same as in Options,
-// centred and as wide as its words; under that, in a slot that keeps its height, the account's line or what to do
-// when R2 is off. Done moves on without an account. Returns the y under it.
+// Sharing: one choice between two answer cards (setup_choice_back) that fill the window. Left, raw files only: a
+// chat refusing the file, what files only means and that Cloudflare can come later, and Continue without it, which
+// finishes the setup. Right, links from the player's own Cloudflare, the picked one: the link playing in the chat,
+// what the free account gives (the account's line once a sign-in starts) and the sign-in button; once set up, Sign
+// out and Continue. The card under the mouse dims the other. When a sign-in finds R2 off, one plain card takes the
+// whole width with the checkout page, what it costs, Activate R2 and Try again, until it's on or the sign-in ends.
+// Returns the y under the cards.
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
-    f32 sh = g_font_small->FontSize, fh = ImGui::GetFrameHeight();
-    char lead[240];
-    snprintf(lead, sizeof lead, "Instead of fighting the usual %d MB file limit, upload clips to your free Cloudflare "
-             "R2 storage and share links that embed and play right in chat.", USUAL_SHARE_MB);
-    y = setup_page_head(dl, x0, x1, y, "Share with your own links", lead);
+    f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
+    y = setup_page_head(dl, x0, x1, y, "Share with your own links",
+                        "Stop fighting app limits: upload clips to your free Cloudflare R2 storage and share "
+                        "links that embed and play right in chat.");
     R2Status st = r2_status();
     static bool guide;
     if (st.state == R2_SETUP_R2_OFF) guide = true;
-    else if (st.state != R2_SETUP_BUSY) guide = false, g_r2_guide_step = 0;
+    else if (st.state != R2_SETUP_BUSY) guide = false;
 
-    // The two cards, wider than the page's text where the window has room
-    {
-        f32 room = ImGui::GetWindowWidth() - dp(56), w = fmaxf(x1 - x0, fminf(dp(820), room)), gap = dp(20);
-        f32 cx0 = floorf((x0 + x1 - w) / 2), cw = floorf((w - gap) / 2), pad = dp(20), box_h = dp(250);
-        f32 card_h = pad + g_font_bold->FontSize + dp(6) + sh + dp(16) + box_h + dp(10) + sh + pad;
-        ImVec2 la(cx0, y), lb(cx0 + cw, y + card_h), ra(cx0 + w - cw, y), rb(cx0 + w, y + card_h);
-        if (guide) {
-            f32 gy = setup_share_card(dl, la, rb, "Turn on R2", "Cloudflare's storage is off on this account");
-            r2_off_guide(dl, ImVec2(la.x + pad, gy), ImVec2(rb.x - pad, rb.y - pad));
-        } else {
-            f32 by = setup_share_card(dl, la, lb, "Uploading files", "Sending the file");
-            ImVec2 b0(la.x + pad, by), b1(lb.x - pad, by + box_h);
-            dl->AddRectFilled(b0, b1, col32(COL_BG), dp(8));
-            dl->AddRect(b0, b1, col32(COL_LINE), dp(8), 0, dp(1));
-            setup_share_refused(dl, b0, b1);
-            char cap[48];
-            snprintf(cap, sizeof cap, "Blocked by the %d MB limit", USUAL_SHARE_MB);
-            setup_text_centred(dl, g_font_small, b0.x, b1.x, b1.y + dp(10), COL_FAINT, cap);
-
-            by = setup_share_card(dl, ra, rb, "Sharing links", "Cloudflare R2 storage");
-            char pill[40];
-            snprintf(pill, sizeof pill, "UP TO %.0f GB FREE", R2_FREE_GB);
-            f32 ph = sh + dp(8), pw = text_w(g_font_small, pill) + dp(20), px = rb.x - pad - pw, py = ra.y + pad;
-            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), col32(COL_ACCENT), ph / 2);
-            opt_text_at(dl, g_font_small, ImVec2(px + dp(10), py + dp(4)), COL_ACCENT_INK, pill, px + pw);
-            b0 = ImVec2(ra.x + pad, by);
-            b1 = ImVec2(rb.x - pad, by + box_h);
-            dl->AddRectFilled(b0, b1, col32(COL_BG), dp(8));
-            dl->AddRect(b0, b1, col32(COL_LINE), dp(8), 0, dp(1));
-            setup_share_link(dl, b0, b1);
+    // The cards: wider than the page's text where the window has room, and as tall as the window leaves
+    f32 room = ImGui::GetWindowWidth() - dp(56), w = fmaxf(x1 - x0, fminf(dp(900), room)), gap = dp(20);
+    f32 cx0 = floorf((x0 + x1 - w) / 2), cw = floorf((w - gap) / 2), pad = dp(20), rw = cw - 2 * pad;
+    // The notes over each card's button: what files only means, and what the free account gives
+    char raw[240], free_say[160];
+    snprintf(raw, sizeof raw, "Your clips are saved as raw files. Most apps cap uploads (Discord's free limit is %d "
+             "MB), so longer or higher-quality clips may not send. You can set up Cloudflare later in Options.",
+             USUAL_SHARE_MB);
+    snprintf(free_say, sizeof free_say, "Sign up for a free Cloudflare account and get %.0f GB of free storage to "
+             "share your clips anywhere.", R2_FREE_GB);
+    f32 raw_h = g_font_small->CalcTextSizeA(sh, FLT_MAX, rw, raw).y;
+    f32 free_h = g_font_small->CalcTextSizeA(sh, FLT_MAX, rw, free_say).y;
+    f32 slot = fmaxf(fmaxf(raw_h, free_h), sh) + dp(12);
+    f32 head_h = pad + bh + dp(16), foot_h = dp(14) + slot + fh + pad;
+    f32 floor_y = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - dp(28);
+    f32 box_h = fminf(fmaxf(dp(250), floor_y - y - head_h - foot_h), dp(480));
+    f32 card_h = head_h + box_h + foot_h;
+    ImVec2 la(cx0, y), lb(cx0 + cw, y + card_h), ra(cx0 + w - cw, y), rb(cx0 + w, y + card_h);
+    bool here = ImGui::IsWindowHovered();
+    auto hot = [&](ImVec2 a, ImVec2 b, i32 n) {
+        return g_setup_share_hover_show ? g_setup_share_hover_show == n : here && ImGui::IsMouseHoveringRect(a, b);
+    };
+    auto picture_box = [&](ImVec2 b0, ImVec2 b1) {
+        dl->AddRectFilled(b0, b1, col32(COL_BG), dp(8));
+        dl->AddRect(b0, b1, col32(COL_LINE), dp(8), 0, dp(1));
+    };
+    f32 foot_y = y + head_h + box_h + dp(14);
+    if (guide) {
+        f32 gy = setup_share_card(dl, la, rb, "Turn on R2 in Cloudflare", false, false);
+        r2_off_guide(dl, ImVec2(la.x + pad, gy), ImVec2(rb.x - pad, gy + box_h));
+        if (st.state == R2_SETUP_R2_OFF) setup_share_r2_off(dl, la.x + pad, rb.x - pad, foot_y, slot + fh, st);
+        else {
+            char status[400];
+            u32 col = r2_account_line(st, status, sizeof status);
+            setup_text_centred(dl, g_font_small, la.x, rb.x, floorf(foot_y + (slot + fh - sh) / 2), col, status);
         }
-        y += card_h + dp(20);
-    }
+    } else {
+        // Left: files only
+        bool hot_l = hot(la, lb, 1), hot_r = !hot_l && hot(ra, rb, 2);
+        f32 by = setup_share_card(dl, la, lb, "Share raw files only", false, hot_l);
+        ImVec2 b0(la.x + pad, by), b1(lb.x - pad, by + box_h);
+        picture_box(b0, b1);
+        setup_share_refused(dl, b0, b1);
+        dl->AddText(g_font_small, sh, ImVec2(la.x + pad, foot_y + slot - dp(12) - raw_h), col32(COL_DIM), raw, 0, rw);
+        ImGui::SetCursorScreenPos(ImVec2(la.x + pad, foot_y + slot));
+        bool without = kit_button("Continue without it##setupnolinks", KIT_SECONDARY, ImVec2(rw, 0));
+        r2_button_outline();
+        if (without) {
+            dev_click("setup", "sharing continue without it");
+            setup_finish("finished without sharing");
+        }
 
-    // The button, one width whatever it says, and the slot under it
-    const char *sign_in = "Sign in with Cloudflare";
-    f32 bw = floorf(fh * 0.62f + dp(8) + text_w(g_font_bold, sign_in) + dp(48));
-    ImGui::SetCursorScreenPos(ImVec2(floorf((x0 + x1 - bw) / 2), y));
-    r2_account_button("setup", sign_in, bw, true);
-    y += fh + dp(10);
-    f32 slot_h = dp(50);
-    if (st.state == R2_SETUP_R2_OFF) setup_share_r2_off(dl, x0, x1, y, slot_h, st);
-    else if (st.state != R2_SETUP_IDLE || r2_ready()) {
-        char status[400];
-        u32 col = r2_account_line(st, status, sizeof status);
-        setup_text_centred(dl, g_font_small, x0, x1, floorf(y + (slot_h - sh) / 2), col, status);
+        // Right: links
+        by = setup_share_card(dl, ra, rb, "Share your clips with links", true, hot_r);
+        char pill[40];
+        snprintf(pill, sizeof pill, "UP TO %.0f GB FREE", R2_FREE_GB);
+        f32 ph = sh + dp(8), pw = text_w(g_font_small, pill) + dp(20), px = rb.x - pad - pw, py = ra.y + pad;
+        dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), col32(COL_ACCENT), ph / 2);
+        opt_text_at(dl, g_font_small, ImVec2(px + dp(10), py + dp(4)), COL_ACCENT_INK, pill, px + pw);
+        b0 = ImVec2(ra.x + pad, by);
+        b1 = ImVec2(rb.x - pad, by + box_h);
+        picture_box(b0, b1);
+        setup_share_link(dl, b0, b1);
+        if (st.state != R2_SETUP_IDLE || r2_ready()) {
+            char status[400];
+            u32 col = r2_account_line(st, status, sizeof status);
+            setup_text_centred(dl, g_font_small, ra.x + pad, rb.x - pad, foot_y + slot - dp(12) - sh, col, status);
+        } else {
+            ImVec2 fp(ra.x + pad, foot_y + slot - dp(12) - free_h);
+            dl->AddText(g_font_small, sh, fp, col32(COL_DIM), free_say, 0, rw);
+        }
+        f32 bw = rw;
+        ImGui::SetCursorScreenPos(ImVec2(ra.x + pad, foot_y + slot));
+        if (r2_ready()) {
+            f32 half = floorf((bw - dp(10)) / 2);
+            r2_account_button("setup", "Sign in with Cloudflare", half);
+            ImGui::SetCursorScreenPos(ImVec2(rb.x - pad - half, foot_y + slot));
+            if (kit_button("Continue##setupwithlinks", KIT_PRIMARY, ImVec2(half, 0))) setup_finish("finished");
+        } else r2_account_button("setup", "Sign in with Cloudflare", bw, true);
+        // The card under the mouse leaves the other one dimmed, at once, so it reads as picking one
+        if (hot_l || hot_r) {
+            ImVec2 d0 = hot_l ? ra : la, d1 = hot_l ? rb : lb;
+            dl->AddRectFilled(d0, d1, col32(COL_BG, 0.55f), dp(12));
+        }
     }
-    return y + slot_h;
+    return y + card_h;
 }
 
 // The page, which scrolls when the window is too short for it, over a bar that stays at the window's foot: Back (from
-// the second page on), the page dots and Next or Done.
+// the second page on), the page dots and Next (none on the last page, where a card is the way on).
 static void setup_window()
 {
     static bool drives_asked; // read now, so the footage page has them when it comes
@@ -1129,10 +1154,6 @@ static void setup_window()
         }
     }
     ImGui::SetCursorScreenPos(ImVec2(x1 - bw, by));
-    if (page < SETUP_PAGES - 1) {
-        if (kit_button("Next##setupnext", KIT_PRIMARY, ImVec2(bw, 0))) g_setup_page = page + 1;
-    } else if (kit_button("Done##setupdone", KIT_PRIMARY, ImVec2(bw, 0))) {
-        setup_finish("finished");
-    }
+    if (page < SETUP_PAGES - 1 && kit_button("Next##setupnext", KIT_PRIMARY, ImVec2(bw, 0))) g_setup_page = page + 1;
     ImGui::EndChild();
 }

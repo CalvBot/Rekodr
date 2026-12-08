@@ -262,6 +262,7 @@ static struct {
         HANDLE        thread; // listens on CF_OAUTH_PORT for the browser
         volatile LONG cancel;
         char          state[48];
+        char          url[1024]; // Cloudflare's sign-in page, opened by the thread once it listens
         R2Task        task; // the sign-in task, the code still to come
     } signin;
     R2Task  tasks[32];
@@ -5892,6 +5893,10 @@ static DWORD WINAPI r2_signin_thread(void *)
         WSACleanup();
         return 0;
     }
+    // Opened here, not on the UI thread, so the waiting state shows at once
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    open_url(g_r2.signin.url);
+    CoUninitialize();
     i64 start = now_us(), deadline = start + CF_SIGNIN_WAIT_US;
     bool hinted = false;
     while (!g_r2.signin.cancel && !g_r2.stop) {
@@ -6719,19 +6724,18 @@ static void r2_sign_in(bool alert)
     r2_b64url(raw, 32, g_r2.signin.task.verifier);
     SecureZeroMemory(raw, sizeof raw);
     r2_random(g_r2.signin.state, 32);
-    char challenge[44], redirect[128], scopes[256], url[1024];
+    char challenge[44], redirect[128], scopes[256];
     r2_pkce_challenge(g_r2.signin.task.verifier, challenge);
     r2_uri_encode(CF_OAUTH_REDIRECT, redirect, sizeof redirect);
     r2_uri_encode(CF_OAUTH_SCOPES, scopes, sizeof scopes);
-    snprintf(url, sizeof url,
+    snprintf(g_r2.signin.url, sizeof g_r2.signin.url,
              "https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=%s&redirect_uri=%s&scope=%s"
              "&state=%s&code_challenge=%s&code_challenge_method=S256",
              CF_OAUTH_CLIENT_ID, redirect, scopes, g_r2.signin.state, challenge);
     InterlockedExchange(&g_r2.signin.cancel, 0);
-    g_r2.signin.thread = thread_start(r2_signin_thread, 0);
     r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
     log_line("r2: signing in with Cloudflare");
-    open_url(url);
+    g_r2.signin.thread = thread_start(r2_signin_thread, 0);
 }
 
 // Forgets the setup: the settings it made, the tokens, and the usage read. A sign-in is revoked at Cloudflare, with
