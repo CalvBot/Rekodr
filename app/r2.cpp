@@ -24,6 +24,8 @@
 #include <winsock2.h>
 #include "fonts/onest_latin.h"
 #pragma comment(lib, "ws2_32.lib")
+#include <windns.h>
+#pragma comment(lib, "dnsapi.lib")
 
 static void open_url(const char *url); // setup.cpp
 static void evi_key_of_marker(const char *detail, char *out, i32 cap); // evicons.cpp
@@ -205,6 +207,7 @@ struct R2Address {
     i32         others; // the account's other Workers, whose addresses move with it; -1 not known
     i32         links;  // links in the bucket, which a new name stops (r2_address fills it)
     char        why[160]; // failed: what went wrong, for the player
+    bool        change;   // opened from Options' Change link name: it can be cancelled and says what a new name breaks
 };
 
 // Removing Rekodr from Cloudflare (r2_remove): its steps in order, and where it is.
@@ -4475,12 +4478,151 @@ static bool r2_subdomain_valid(const char *s)
     return true;
 }
 
-// A workers.dev subdomain for an account that has none: 10 lower-case letters and digits, a letter first.
+// A workers.dev subdomain for an account that has none: 10 lower-case letters and digits, a letter first and a digit
+// last.
 static void r2_new_subdomain(char out[11])
 {
     r2_random(out, 10);
     for (i32 i = 0; i < 10; i++) out[i] = (char)tolower((u8)out[i]);
     if (out[0] >= '0' && out[0] <= '9') out[0] = (char)('a' + (out[0] - '0'));
+    out[9] = (char)('0' + (u8)out[9] % 10);
+}
+
+// The subdomain in a links' address "https://rekodr.<name>.workers.dev", "" for another address.
+static const char *r2_link_name(const char *url)
+{
+    static char sub[64];
+    char head[32];
+    snprintf(head, sizeof head, "https://%s.", R2_WORKER_NAME);
+    const char *end = strstr(url, ".workers.dev");
+    i32 n = (i32)strlen(head);
+    sub[0] = 0;
+    if (starts_with(url, head) && end && end - url > n && !end[12])
+        snprintf(sub, sizeof sub, "%.*s", (i32)(end - url - n), url + n);
+    return sub;
+}
+
+// Whether `s` is a name r2_new_subdomain made up, not one the player picked: 10 lower-case letters and digits, a
+// letter first, with a digit somewhere.
+static bool r2_subdomain_random(const char *s)
+{
+    if (strlen(s) != 10 || s[0] < 'a' || s[0] > 'z') return false;
+    bool digit = false;
+    for (i32 i = 1; i < 10; i++) {
+        if (s[i] >= '0' && s[i] <= '9') digit = true;
+        else if (s[i] < 'a' || s[i] > 'z') return false;
+    }
+    return digit;
+}
+
+// Whether workers.dev `name` is free: an account's name has its DNS name, so one that doesn't exist is free (Cloudflare
+// has no API to ask). 1 free, 0 taken, -1 couldn't tell. Names Cloudflare keeps back also have none: renaming says so.
+static i32 r2_name_free(const char *name)
+{
+    char host[96];
+    snprintf(host, sizeof host, "%s.workers.dev", name);
+    PDNS_RECORDA rec = 0;
+    DNS_STATUS s = DnsQuery_A(host, DNS_TYPE_A, DNS_QUERY_BYPASS_CACHE, 0, (PDNS_RECORD *)&rec, 0);
+    if (rec) DnsRecordListFree((PDNS_RECORD)rec, DnsFreeRecordList);
+    if (s == DNS_ERROR_RCODE_NAME_ERROR) return 1;
+    if (s == 0 || s == DNS_INFO_NO_RECORDS) return 0;
+    return -1;
+}
+
+// Names like `name` to try when it's taken, n at most, each a valid subdomain: name-clips, nameclips, name-gg,
+// name-tv, name-plays, then name-<2 and 3 digits>. Returns how many.
+static i32 r2_name_ideas(const char *name, char out[][64], i32 n, u32 seed)
+{
+    static const char *const ends[] = {"-clips", "clips", "-gg", "-tv", "-plays"};
+    i32 k = 0;
+    char d[2][8];
+    snprintf(d[0], sizeof d[0], "-%02u", seed % 100);
+    snprintf(d[1], sizeof d[1], "-%03u", (seed / 100) % 1000);
+    const char *all[] = {ends[0], ends[1], ends[2], ends[3], ends[4], d[0], d[1]};
+    for (const char *e : all) {
+        if (k >= n) break;
+        if (strlen(name) + strlen(e) > 63) continue;
+        snprintf(out[k], 64, "%s%s", name, e);
+        if (r2_subdomain_valid(out[k])) k++;
+    }
+    return k;
+}
+
+// The address window's check of the typed name, on its own thread so typing stays smooth: the newest name asked
+// (r2_name_ask) is looked up, and when it's taken up to 5 free names like it (r2_name_ideas, each looked up too).
+enum R2NameState : u8 { R2_NAME_NONE, R2_NAME_CHECKING, R2_NAME_FREE, R2_NAME_TAKEN, R2_NAME_UNKNOWN };
+struct R2NameCheck {
+    char        name[64];  // the name this is about
+    R2NameState state;
+    char        ideas[5][64]; // TAKEN: free names like it
+    i32         idea_count;
+};
+static struct {
+    SRWLOCK     lock;
+    HANDLE      wake;
+    char        asked[64]; // the newest name to look up, "" none
+    R2NameCheck got;
+} g_r2_name = {SRWLOCK_INIT};
+
+static DWORD WINAPI r2_name_thread(void *)
+{
+    for (;;) {
+        WaitForSingleObject(g_r2_name.wake, INFINITE);
+        char name[64];
+        AcquireSRWLockShared(&g_r2_name.lock);
+        str_set(name, g_r2_name.asked);
+        ReleaseSRWLockShared(&g_r2_name.lock);
+        if (!name[0]) continue;
+        R2NameCheck c = {};
+        str_set(c.name, name);
+        i32 f = r2_name_free(name);
+        c.state = f > 0 ? R2_NAME_FREE : f == 0 ? R2_NAME_TAKEN : R2_NAME_UNKNOWN;
+        if (f == 0) {
+            char ideas[7][64];
+            i32 n = r2_name_ideas(name, ideas, 7, (u32)GetTickCount());
+            for (i32 i = 0; i < n && c.idea_count < 5; i++) {
+                AcquireSRWLockShared(&g_r2_name.lock);
+                bool still = !strcmp(g_r2_name.asked, name);
+                ReleaseSRWLockShared(&g_r2_name.lock);
+                if (!still) break;
+                if (r2_name_free(ideas[i]) > 0) str_set(c.ideas[c.idea_count++], ideas[i]);
+            }
+        }
+        AcquireSRWLockExclusive(&g_r2_name.lock);
+        if (!strcmp(g_r2_name.asked, name)) g_r2_name.got = c;
+        ReleaseSRWLockExclusive(&g_r2_name.lock);
+        r2_post(R2_EV_STATUS, 0); // wakes the window
+    }
+}
+
+// Looks `name` up (r2_name_thread) unless that's the name already looked up or being looked up; "" stops.
+static void r2_name_ask(const char *name)
+{
+    AcquireSRWLockExclusive(&g_r2_name.lock);
+    bool same = !strcmp(g_r2_name.asked, name);
+    if (!same) {
+        str_set(g_r2_name.asked, name);
+        g_r2_name.got = {};
+        str_set(g_r2_name.got.name, name);
+        g_r2_name.got.state = name[0] ? R2_NAME_CHECKING : R2_NAME_NONE;
+    }
+    if (!g_r2_name.wake) {
+        g_r2_name.wake = CreateEventW(0, FALSE, FALSE, 0);
+        HANDLE th = CreateThread(0, 0, r2_name_thread, 0, 0, 0);
+        if (th) CloseHandle(th);
+    }
+    ReleaseSRWLockExclusive(&g_r2_name.lock);
+    if (!same && name[0]) SetEvent(g_r2_name.wake);
+}
+
+// What the check found about `name`: NONE when it hasn't been asked about.
+static R2NameCheck r2_name_check(const char *name)
+{
+    AcquireSRWLockShared(&g_r2_name.lock);
+    R2NameCheck c = g_r2_name.got;
+    ReleaseSRWLockShared(&g_r2_name.lock);
+    if (strcmp(c.name, name)) c = {};
+    return c;
 }
 
 // The Worker step failed: the status says why, and the quiet check sets up once more (r2_quiet_check). Without the
@@ -4842,6 +4984,7 @@ static void r2_setup_end(bool quiet)
     if (!ok) return;
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.ask = g_r2.address.sub[0] != 0;
+    g_r2.address.change = false;
     g_r2.address.state = R2_ADDR_IDLE;
     ReleaseSRWLockExclusive(&g_r2.lock);
     r2_post(R2_EV_STATUS, 0);
@@ -4974,7 +5117,8 @@ static void r2_address_why(u32 status, const char *resp, char *out, i32 cap)
     else snprintf(out, cap, "Cloudflare didn't change it%s%s", msg[0] ? ": " : "", msg);
 }
 
-// Renames the account's workers.dev subdomain to t.key with the bucket's token.
+// Renames the account's workers.dev subdomain to t.key with the bucket's token, then turns the Worker's address on
+// again under it.
 static void r2_run_address(const R2Task &t)
 {
     static char resp[16384];
@@ -4983,6 +5127,11 @@ static void r2_run_address(const R2Task &t)
     snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", t.key);
     u32 s = r2_cf("PUT", path, t.token, body, resp, sizeof resp);
     bool ok = r2_ok(s) && json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) && sub[0];
+    if (ok) {
+        snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/subdomain", t.conf.account, R2_WORKER_NAME);
+        u32 on = r2_cf("POST", path, t.token, "{\"enabled\":true,\"previews_enabled\":false}", resp, sizeof resp);
+        if (!r2_ok(on)) log_line("r2: couldn't turn the Worker's address on under the new name (%u)", on);
+    }
     AcquireSRWLockExclusive(&g_r2.lock);
     R2Address &a = g_r2.address;
     if (ok) {
@@ -7188,11 +7337,12 @@ static void r2_address_change(const char *name)
 }
 
 // Done with the address window; `ask` shows it again (`show setup-sharing-address`), with `sample` as the subdomain
-// when none is known.
-static void r2_address_ask(bool ask, const char *sample = 0)
+// when none is known; `change` as Options' Change link name.
+static void r2_address_ask(bool ask, const char *sample = 0, bool change = false)
 {
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.ask = ask;
+    g_r2.address.change = ask && change;
     if (sample && !g_r2.address.sub[0]) {
         str_set(g_r2.address.sub, sample);
         g_r2.address.others = -1;
@@ -7200,6 +7350,13 @@ static void r2_address_ask(bool ask, const char *sample = 0)
     if (g_r2.address.state == R2_ADDR_FAILED) g_r2.address.state = R2_ADDR_IDLE;
     g_r2.address.why[0] = 0;
     ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// Options' Change link name: the address window as a change, with the name from the links' address when this run of
+// Rekodr hasn't read the account's.
+static void r2_address_change_open()
+{
+    r2_address_ask(true, r2_link_name(g_app.config.r2_public_url), true);
 }
 
 // Where a removal is.

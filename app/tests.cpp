@@ -7106,6 +7106,31 @@ static void test_r2_address()
     T(r2_parse_other_workers("{\"result\":[{\"id\":\"rekodr\"},{\"id\":\"shop\"},{\"id\":\"blog\"}]}") == 2);
     T(r2_parse_other_workers("{\"result\":[{\"id\":\"rekodr\"}]}") == 0);
     T(r2_parse_other_workers("{\"result\":[]}") == 0);
+    // A made-up name starts the address window empty; a picked one is kept
+    for (i32 i = 0; i < 20; i++) {
+        char made[11] = {};
+        r2_new_subdomain(made);
+        T(r2_subdomain_valid(made) && r2_subdomain_random(made));
+    }
+    T(r2_subdomain_random("jgzu6gi1pa") && !r2_subdomain_random("my-clips") && !r2_subdomain_random("calvinclip") &&
+      !r2_subdomain_random("9gzu6gi1pa") && !r2_subdomain_random("jgzu-gi1p1"));
+    // Free names to offer for a taken one: the usual endings, then digits, all valid and within 63 letters
+    {
+        char ideas[7][64];
+        i32 n = r2_name_ideas("legend", ideas, 7, 4207);
+        T(n == 7 && !strcmp(ideas[0], "legend-clips") && !strcmp(ideas[1], "legendclips") &&
+          !strcmp(ideas[2], "legend-gg") && !strcmp(ideas[3], "legend-tv") && !strcmp(ideas[4], "legend-plays") &&
+          !strcmp(ideas[5], "legend-07") && !strcmp(ideas[6], "legend-042"));
+        T(r2_name_ideas("legend", ideas, 3, 1) == 3);
+        char long60[61];
+        memset(long60, 'a', 60);
+        long60[60] = 0;
+        n = r2_name_ideas(long60, ideas, 7, 1);
+        T(n == 3 && !strcmp(ideas[0] + 60, "-gg") && !strcmp(ideas[1] + 60, "-tv") && !strcmp(ideas[2] + 60, "-01"));
+    }
+    T(!strcmp(r2_link_name("https://rekodr.my-clips.workers.dev"), "my-clips"));
+    T(!r2_link_name("https://clips.example")[0] && !r2_link_name("https://rekodr..workers.dev")[0] &&
+      !r2_link_name("https://rekodr.a.workers.dev/x")[0]);
 
     char why[160];
     r2_address_why(409, "{}", why, sizeof why);

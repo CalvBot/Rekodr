@@ -4638,9 +4638,6 @@ static u32 r2_account_line(const R2Status &st, char *text, i32 cap)
                                                                                                              : COL_DIM;
 }
 
-// `show setup-sharing-address-edit`: r2_address_popup opens at its name box.
-static bool g_r2_address_edit;
-
 // Keeps what a workers.dev subdomain may hold as the name is typed: lower-case letters, digits and dashes.
 static int r2_address_filter(ImGuiInputTextCallbackData *d)
 {
@@ -4709,139 +4706,143 @@ static void r2_off_show(const char *how)
     else r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
 }
 
-// After a sign-in: the address the clip links get, rekodr.<subdomain>.workers.dev. Looks good keeps it; Change name
-// types a new one, the address following as it is typed, and Save renames the account's subdomain. The subdomain is
-// the whole account's, so the window says what else moves with it.
+// The clip links' name, rekodr.<name>.workers.dev, after a sign-in's setup and from Options' Change link name: a box
+// for the name inside the whole link, so the link reads as it's typed, and Use this name, which renames the account's
+// subdomain (r2_address_change). A name Rekodr made up (r2_subdomain_random) starts the box empty and the button off
+// until a name is typed, so it's picked on purpose; a name picked before is in the box. Cloudflare has no way to ask
+// whether a name is free, so the typed name's DNS name is looked up a moment after typing stops (r2_name_ask): the
+// line under the box says whether it's free, and a taken one gets up to 5 free names like it as chips, in a row kept
+// either way, that fill the box. Use this name waits for a free name (or one that couldn't be looked up: renaming
+// then says if it's taken). From Options (`change`) it has Cancel and says what a new name breaks.
 static void r2_address_popup(const char *where, const R2Address &ad)
 {
     static R2Host host;
-    static bool editing, focus;
-    static char name[64];
+    static bool focus;
+    static char name[64], typed[64];
+    static i64 typed_us;
     i32 here = r2_host(&host, where, ad.ask, ImGui::IsPopupOpen("r2 address"));
     if (here < 0) r2_address_ask(false);
     bool ask = ad.ask && here > 0;
     if (ask && !ImGui::IsPopupOpen("r2 address")) {
         ImGui::OpenPopup("r2 address");
         ui_wake(10); // a popup is placed and sized over its first few frames
-        editing = false;
-        str_set(name, ad.sub);
+        focus = true;
+        str_set(name, r2_subdomain_random(ad.sub) ? "" : ad.sub);
     }
-    if (ask && g_r2_address_edit) {
-        editing = focus = true;
-        g_r2_address_edit = false;
-    }
-    ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    lib_popup_style_push(18);
-    bool open = ImGui::BeginPopupModal("r2 address", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                                                            ImGuiWindowFlags_NoTitleBar);
-    lib_popup_style_pop();
-    if (!open) return;
+    if (!lib_dialog_begin("r2 address")) return;
     if (!ask) {
         ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
+        lib_dialog_end();
         return;
     }
-    kit_heading("Your clip links will look like");
-    ImGui::Dummy(ImVec2(0, dp(10)));
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 w = ImGui::GetContentRegionAvail().x;
-    const char *sub = editing ? name : ad.sub;
-    bool valid = r2_subdomain_valid(sub), saving = ad.state == R2_ADDR_SAVING, enter = false;
-    u32 name_col = valid || !sub[0] ? COL_ACCENT : COL_WARN;
-    // The address, the name lit and the rest dim; while editing, the name is the box
-    {
-        ImVec2 a = ImGui::GetCursorScreenPos();
-        f32 ph = dp(56), fs = g_font_bold->FontSize;
-        const char *head = "rekodr.", *tail = ".workers.dev", *shown = sub[0] ? sub : "...";
-        f32 hw = text_w(g_font_bold, head), tw = text_w(g_font_bold, tail), pad = dp(10);
-        f32 mw = editing ? fminf(fmaxf(text_w(g_font_bold, name) + pad * 2 + dp(2), dp(60)), w - hw - tw - dp(28))
-                         : text_w(g_font_bold, shown);
-        f32 x = floorf(a.x + fmaxf(dp(14), (w - hw - mw - tw) / 2)), y = floorf(a.y + (ph - fs) / 2);
-        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + ph), col32(COL_PANEL), dp(10));
-        dl->AddText(g_font_bold, fs, ImVec2(x, y), col32(COL_DIM), head);
-        if (editing) {
-            f32 fh = fs + pad * 2;
-            ImGui::SetCursorScreenPos(ImVec2(x + hw, floorf(a.y + (ph - fh) / 2)));
-            ImGui::SetNextItemWidth(mw);
-            if (focus) ImGui::SetKeyboardFocusHere();
-            focus = false;
-            ImGui::PushFont(g_font_bold);
-            ImGui::PushStyleColor(ImGuiCol_FrameBg, rgb(COL_HOVER));
-            ImGui::PushStyleColor(ImGuiCol_Text, rgb(name_col));
-            ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, rgb(COL_ACCENT, 0.25f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(pad, pad));
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, dp(6));
-            enter = ImGui::InputText("##r2addrname", name, sizeof name,
-                                     ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_EnterReturnsTrue,
-                                     r2_address_filter);
-            ImGui::PopStyleVar(2);
-            ImGui::PopStyleColor(3);
-            ImGui::PopFont();
-        } else dl->AddText(g_font_bold, fs, ImVec2(x + hw, y), col32(name_col), shown);
-        dl->AddText(g_font_bold, fs, ImVec2(x + hw + mw, y), col32(COL_DIM), tail);
-        ImGui::SetCursorScreenPos(a);
-        ImGui::Dummy(ImVec2(w, ph + dp(12)));
+    f32 w = kit_px(480), x0 = ImGui::GetCursorScreenPos().x, sh = g_font_small->FontSize;
+    bool valid = r2_subdomain_valid(name), saving = ad.state == R2_ADDR_SAVING, mine = !strcmp(name, ad.sub);
+    // The name is looked up 400 ms after typing stops
+    i64 now = now_us();
+    if (strcmp(typed, name)) {
+        str_set(typed, name);
+        typed_us = now;
     }
-    // While editing, what to know before saving, as many lines as fit in a box that keeps its height either way
+    bool settled = now - typed_us >= 400000;
+    if (!settled) ui_wake();
+    r2_name_ask(valid && !mine && settled ? name : "");
+    R2NameCheck nc = r2_name_check(name);
+    kit_heading("Name your clip links");
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
+    ImGui::PushTextWrapPos(x0 + w - ImGui::GetWindowPos().x);
+    ImGui::TextUnformatted("This is in every clip link you share. Pick something you're happy for friends to see.");
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(w, dp(4)));
+    // The whole link with the name as its box
+    const char *head = "https://rekodr.", *tail = ".workers.dev";
+    f32 gap = dp(4), bw = w - ImGui::CalcTextSize(head).x - ImGui::CalcTextSize(tail).x - 2 * gap;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(head);
+    ImGui::SameLine(0, gap);
+    ImGui::SetNextItemWidth(bw);
+    if (focus) ImGui::SetKeyboardFocusHere();
+    focus = false;
+    bool enter = ImGui::InputTextWithHint("##r2addrname", "your-name", name, sizeof name,
+                                          ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_EnterReturnsTrue,
+                                          r2_address_filter);
+    ImGui::SameLine(0, gap);
+    ImGui::TextUnformatted(tail);
+    // One line under it, kept either way: whether the name is free, or why it can't be used
     {
-        f32 lh = g_font_small->FontSize + dp(4), nh = lh * 3;
+        const char *say = "";
+        u32 col = COL_DIM;
+        if (ad.state == R2_ADDR_FAILED && ad.why[0]) say = ad.why, col = COL_WARN;
+        else if (name[0] && !valid)
+            say = "Letters, digits and dashes, not starting or ending with a dash", col = COL_WARN;
+        else if (name[0] && mine) say = "Your links' name now";
+        else if (!name[0]) say = "";
+        else if (!settled || nc.state == R2_NAME_CHECKING) say = "Checking...";
+        else if (nc.state == R2_NAME_FREE) say = "Free", col = COL_OK;
+        else if (nc.state == R2_NAME_TAKEN)
+            say = nc.idea_count ? "Taken. These are free:" : "Taken: try another", col = COL_WARN;
+        else if (nc.state == R2_NAME_UNKNOWN) say = "Couldn't check it: Cloudflare says when you use it";
         ImVec2 a = ImGui::GetCursorScreenPos();
-        if (editing) {
-            char lines[3][200] = {};
-            if (ad.state == R2_ADDR_FAILED && ad.why[0]) str_set(lines[0], ad.why);
-            else if (name[0] && !valid) str_set(lines[0], "A name can't start or end with a dash");
-            if (ad.others > 0)
-                snprintf(lines[1], sizeof lines[1], "%d other Worker%s on this account change address too. A free "
-                         "account just for " APP_NAME " keeps them as they are.", ad.others, ad.others == 1 ? "" : "s");
-            else if (ad.others < 0)
-                snprintf(lines[1], sizeof lines[1], "Any other Workers on this account change address too. A free "
-                         "account just for " APP_NAME " keeps them as they are.");
-            if (ad.links > 0)
-                snprintf(lines[2], sizeof lines[2], "%d link%s already shared stop%s working.", ad.links,
-                         ad.links == 1 ? "" : "s", ad.links == 1 ? "s" : "");
-            f32 y = a.y;
-            for (const char *l : lines) {
-                if (!l[0]) continue;
-                f32 h = g_font_small->CalcTextSizeA(g_font_small->FontSize, FLT_MAX, w, l).y;
-                if (y + h > a.y + nh + 1) continue;
-                dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(a.x, y), col32(COL_WARN), l, 0, w);
-                y += h + dp(4);
+        ImGui::GetWindowDrawList()->AddText(g_font_small, sh, a, col32(col), say);
+        ImGui::Dummy(ImVec2(w, sh));
+    }
+    // Free names like a taken one, in a row kept either way; a click puts one in the box
+    {
+        f32 fh = ImGui::GetFrameHeight(), y = ImGui::GetCursorScreenPos().y, x = x0;
+        if (nc.state == R2_NAME_TAKEN && settled)
+            for (i32 i = 0; i < nc.idea_count; i++) {
+                char label[80];
+                snprintf(label, sizeof label, "%s##r2idea%d", nc.ideas[i], i);
+                f32 cw = ImGui::CalcTextSize(nc.ideas[i]).x + dp(24);
+                if (x + cw > x0 + w) break;
+                ImGui::SetCursorScreenPos(ImVec2(x, y));
+                if (kit_chip(label, false, 0, cw)) {
+                    dev_click(where, "r2 address idea");
+                    str_set(name, nc.ideas[i]);
+                    focus = true;
+                }
+                x += cw + dp(6);
             }
-        }
-        ImGui::Dummy(ImVec2(w, nh + dp(6)));
+        ImGui::SetCursorScreenPos(ImVec2(x0, y));
+        ImGui::Dummy(ImVec2(w, fh));
     }
-    // Two buttons in the same two places either way
-    f32 bw = dp(130);
-    f32 bx = ImGui::GetCursorPosX() + w - bw * 2 - dp(8);
-    ImGui::SetCursorPosX(bx);
-    if (!editing) {
-        if (kit_button("Change name##r2addr", KIT_SECONDARY, ImVec2(bw, 0))) {
-            dev_click(where, "r2 address change");
-            editing = focus = true;
-            str_set(name, ad.sub);
-        }
-        ImGui::SameLine(0, dp(8));
-        if (kit_button("Looks good##r2addr", KIT_PRIMARY, ImVec2(bw, 0))) {
-            dev_click(where, "r2 address looks good");
+    // From Options: what a new name breaks
+    if (ad.change) {
+        char lines[2][200] = {};
+        snprintf(lines[0], sizeof lines[0], "%s already shared stop working: workers.dev doesn't send old names on.",
+                 ad.links == 1 ? "The 1 link" : ad.links > 1 ? "Links" : "Links you've");
+        if (ad.others > 0)
+            snprintf(lines[1], sizeof lines[1], "%d other Worker%s on this account move to the new name too.",
+                     ad.others, ad.others == 1 ? "" : "s");
+        else if (ad.others < 0) str_set(lines[1], "Any other Workers on this account move to the new name too.");
+        ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_WARN));
+        ImGui::PushTextWrapPos(x0 + w - ImGui::GetWindowPos().x);
+        for (const char *l : lines)
+            if (l[0]) ImGui::TextUnformatted(l);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
+    ImGui::Dummy(ImVec2(w, dp(4)));
+    bool can = valid && !mine && !saving && settled &&
+               (nc.state == R2_NAME_FREE || nc.state == R2_NAME_UNKNOWN || ad.state == R2_ADDR_FAILED);
+    f32 bw2 = dp(140);
+    ImGui::SetCursorScreenPos(ImVec2(x0 + w - (ad.change ? 2 * bw2 + dp(8) : bw2), ImGui::GetCursorScreenPos().y));
+    if (ad.change) {
+        if (kit_button("Cancel##r2addr", KIT_SECONDARY, ImVec2(bw2, 0), !saving)) {
+            dev_click(where, "r2 address cancel");
             r2_address_ask(false);
         }
-    } else {
-        bool can = valid && strcmp(name, ad.sub) && !saving;
-        if (kit_button("Back##r2addr", KIT_SECONDARY, ImVec2(bw, 0), !saving)) {
-            dev_click(where, "r2 address back");
-            editing = false;
-            r2_address_ask(true);
-        }
+        kit_outline_item();
         ImGui::SameLine(0, dp(8));
-        bool save = kit_button(saving ? "Saving...##r2addr" : "Save##r2addr", KIT_PRIMARY, ImVec2(bw, 0), can);
-        if (save || (enter && can)) {
-            dev_click(where, "r2 address save");
-            r2_address_change(name);
-        }
+    }
+    bool use = kit_button(saving ? "Saving...##r2addr" : "Use this name##r2addr", KIT_PRIMARY, ImVec2(bw2, 0), can);
+    if (use || (enter && can)) {
+        dev_click(where, "r2 address use");
+        r2_address_change(name);
     }
     if (saving) ui_wake();
-    ImGui::EndPopup();
+    lib_dialog_end();
 }
 
 // Cloudflare's mark and `words` in the middle of the primary button just drawn, as its text.
@@ -5077,6 +5078,23 @@ static bool opt_storage_head(const char *id, LinkHost host, const char *name, co
 // Cloudflare: the player's own R2 storage bucket. Signed out, its card is the sign-in button alone. Signed in, the
 // head has Set up again, Remove from Cloudflare and Sign out (Cancel while the browser is out), and the card opens
 // to the space, the month's reads, today's page requests, clip page updates and, last, the Advanced rows.
+// The links' name, rekodr.<name>.workers.dev, and Change link name, which opens the address window as a change
+// (r2_address_change_open). Links on a domain of the player's own have no such name: the button is off.
+static void opt_link_name_row()
+{
+    const char *url = g_app.config.r2_public_url;
+    bool named = r2_ready() && r2_link_name(url)[0];
+    const char *words = "Change link name";
+    f32 bw = text_w(g_font, words) + dp(32);
+    opt_row_begin("Link name", named ? url + 8 : "Not set up", bw);
+    if (kit_button("Change link name##r2linkname", KIT_SECONDARY, ImVec2(bw, 0), named)) {
+        dev_click("options", "r2 change link name");
+        r2_address_change_open();
+    }
+    kit_outline_item();
+    opt_row_end();
+}
+
 static void opt_storage_cloudflare()
 {
     Config &c = g_app.config;
@@ -5124,6 +5142,7 @@ static void opt_storage_cloudflare()
         opt_space_row();
         opt_reads_row();
         opt_pages_row();
+        opt_link_name_row();
         // How the clip pages' Worker is updated (workerupd.cpp); it needs the service
         static const char *const items[] = {"Automatic", "Only with app updates"};
         static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",
