@@ -4530,10 +4530,10 @@ static void r2_why_popup(const char *where)
     // Three tiles: the storage, the price, the card
     {
         char gb[32];
-        snprintf(gb, sizeof gb, "Up to %.0f GB", R2_FREE_GB);
+        snprintf(gb, sizeof gb, "%.0f GB storage", R2_FREE_GB);
         const struct { const char *icon, *big, *under; } TILES[] = {
-            {ICON_FOLDER, gb, "of storage"},
-            {ICON_CHECK, "Free", "nothing to pay"},
+            {ICON_FOLDER, gb, ""},
+            {ICON_CHECK, "Free", ""},
             {ICON_INFO, "No charge", "Cloudflare asks for a card but won't charge it"},
         };
         f32 gap = dp(10), tw = floorf((w - gap * 2) / 3), th = dp(100), isz = dp(20);
@@ -4551,15 +4551,16 @@ static void r2_why_popup(const char *where)
     }
     // What Rekodr puts on the account
     static const struct { const char *icon, *what, *why; } ROWS[] = {
-        {ICON_FOLDER, "Storage bucket", "Your clips, in a storage bucket on your account"},
-        {ICON_SERVER, "Worker", "A Worker named rekodr shows your clip pages"},
+        {ICON_FOLDER, "Storage bucket", ""},
+        {ICON_SERVER, "Worker", "Shows your clip pages"},
         {ICON_SLIDERS, "Analytics", "Keeps Rekodr inside the free tier"},
     };
     f32 isz = dp(22), rh = dp(46);
     for (const auto &r : ROWS) {
         ImVec2 a = ImGui::GetCursorScreenPos();
         dl->AddText(g_font_icon, isz, ImVec2(a.x, floorf(a.y + (rh - isz) / 2)), col32(COL_ACCENT), r.icon);
-        f32 tx = a.x + isz + dp(16), ty = floorf(a.y + (rh - g_font_bold->FontSize - dp(2) - g_font_small->FontSize) / 2);
+        f32 th = g_font_bold->FontSize + (r.why[0] ? dp(2) + g_font_small->FontSize : 0);
+        f32 tx = a.x + isz + dp(16), ty = floorf(a.y + (rh - th) / 2);
         opt_text_at(dl, g_font_bold, ImVec2(tx, ty), COL_TEXT, r.what, a.x + w);
         opt_text_at(dl, g_font_small, ImVec2(tx, ty + g_font_bold->FontSize + dp(2)), COL_DIM, r.why, a.x + w);
         ImGui::Dummy(ImVec2(w, rh));
@@ -4608,22 +4609,68 @@ static int r2_address_filter(ImGuiInputTextCallbackData *d)
     return !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-');
 }
 
+// The screen whose r2_account_button shows a window that opens by itself (the links' address, R2 off): the first to
+// draw it while it's wanted. r2_host gives 1 to that screen, 0 to others, and -1 when the window is `open` but 4
+// frames went by without that screen (setup closed, another screen): the window is dropped rather than shown over
+// something else. A page sliding in skips a frame or two, which is not a stop. A host gone stale with the window shut
+// just hands over to the screen drawing now.
+struct R2Host {
+    const char *where;
+    i32         frame;
+};
+static i32 r2_host(R2Host *h, const char *where, bool want, bool open)
+{
+    i32 f = ImGui::GetFrameCount();
+    if (!want) {
+        h->where = 0;
+        return 0;
+    }
+    if (h->where && f - h->frame > 4) {
+        h->where = 0;
+        if (open) return -1;
+    }
+    if (!h->where) h->where = where;
+    if (strcmp(h->where, where)) return 0;
+    h->frame = f;
+    return 1;
+}
+
+// An outline on the button just drawn, so a disabled one still reads as a button on a popup's own colour.
+static void r2_button_outline()
+{
+    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddRect(a, b, col32(COL_FAINT), (b.y - a.y) / 2, 0, dp(1));
+}
+
+// The account's R2 page in Cloudflare's dashboard; Cloudflare's account picker when the account isn't known.
+static void r2_dashboard_url(const R2Status &st, char *url, i32 cap)
+{
+    if (st.account[0]) snprintf(url, cap, "https://dash.cloudflare.com/%s/r2/overview", st.account);
+    else snprintf(url, cap, "https://dash.cloudflare.com/?to=/:account/r2/overview");
+}
+
 // When a sign-in stops because R2 is off: what R2 is, a button to the account's R2 page in Cloudflare's dashboard,
 // and Try again, which carries on with the same sign-in. Opens by itself; Cancel keeps it shut until the next time.
 static void r2_off_popup(const char *where, const R2Status &st)
 {
     static bool shut;
+    static R2Host host;
     bool off = st.state == R2_SETUP_R2_OFF, busy = st.state == R2_SETUP_BUSY;
     if (!off && !busy) shut = false;
-    if (off && !shut && !ImGui::IsPopupOpen("r2 off")) ImGui::OpenPopup("r2 off");
+    i32 here = r2_host(&host, where, (off || busy) && !shut, ImGui::IsPopupOpen("r2 off"));
+    if (here < 0) shut = true;
+    if (off && !shut && here > 0 && !ImGui::IsPopupOpen("r2 off")) {
+        ImGui::OpenPopup("r2 off");
+        ui_wake(10); // a popup is placed and sized over its first few frames
+    }
     ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     lib_popup_style_push(18);
     bool open = ImGui::BeginPopupModal("r2 off", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                                         ImGuiWindowFlags_NoTitleBar);
     lib_popup_style_pop();
     if (!open) return;
-    if (!off && !busy) {
+    if ((!off && !busy) || shut || here <= 0) {
         ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
         return;
@@ -4651,8 +4698,7 @@ static void r2_off_popup(const char *where, const R2Status &st)
     if (kit_button("Open Cloudflare##r2off", KIT_SECONDARY, ImVec2(bw, 0))) {
         dev_click(where, "r2 off open dashboard");
         char url[160];
-        if (st.account[0]) snprintf(url, sizeof url, "https://dash.cloudflare.com/%s/r2/overview", st.account);
-        else str_set(url, "https://dash.cloudflare.com/?to=/:account/r2/overview");
+        r2_dashboard_url(st, url, sizeof url);
         open_url(url);
     }
     ImGui::SameLine(0, dp(8));
@@ -4669,25 +4715,30 @@ static void r2_off_popup(const char *where, const R2Status &st)
 // the whole account's, so the window says what else moves with it.
 static void r2_address_popup(const char *where, const R2Address &ad)
 {
-    static bool editing;
+    static R2Host host;
+    static bool editing, focus;
     static char name[64];
-    if (ad.ask && !ImGui::IsPopupOpen("r2 address")) {
+    i32 here = r2_host(&host, where, ad.ask, ImGui::IsPopupOpen("r2 address"));
+    if (here < 0) r2_address_ask(false);
+    bool ask = ad.ask && here > 0;
+    if (ask && !ImGui::IsPopupOpen("r2 address")) {
         ImGui::OpenPopup("r2 address");
+        ui_wake(10); // a popup is placed and sized over its first few frames
         editing = false;
         str_set(name, ad.sub);
     }
-    if (g_r2_address_edit) {
-        editing = true;
+    if (ask && g_r2_address_edit) {
+        editing = focus = true;
         g_r2_address_edit = false;
     }
     ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     lib_popup_style_push(18);
     bool open = ImGui::BeginPopupModal("r2 address", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                                             ImGuiWindowFlags_NoTitleBar);
     lib_popup_style_pop();
     if (!open) return;
-    if (!ad.ask) {
+    if (!ask) {
         ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
         return;
@@ -4697,28 +4748,78 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 w = ImGui::GetContentRegionAvail().x;
     const char *sub = editing ? name : ad.sub;
-    bool valid = r2_subdomain_valid(sub);
-    // The address: the name lit, the rest dim
+    bool valid = r2_subdomain_valid(sub), saving = ad.state == R2_ADDR_SAVING, enter = false;
+    u32 name_col = valid || !sub[0] ? COL_ACCENT : COL_WARN;
+    // The address, the name lit and the rest dim; while editing, the name is the box
     {
         ImVec2 a = ImGui::GetCursorScreenPos();
         f32 ph = dp(56), fs = g_font_bold->FontSize;
-        const char *head = "rekodr.", *tail = ".workers.dev", *mid = sub[0] ? sub : "...";
-        f32 hw = text_w(g_font_bold, head), mw = text_w(g_font_bold, mid), tw = text_w(g_font_bold, tail);
+        const char *head = "rekodr.", *tail = ".workers.dev", *shown = sub[0] ? sub : "...";
+        f32 hw = text_w(g_font_bold, head), tw = text_w(g_font_bold, tail), pad = dp(10);
+        f32 mw = editing ? fminf(fmaxf(text_w(g_font_bold, name) + pad * 2 + dp(2), dp(60)), w - hw - tw - dp(28))
+                         : text_w(g_font_bold, shown);
         f32 x = floorf(a.x + fmaxf(dp(14), (w - hw - mw - tw) / 2)), y = floorf(a.y + (ph - fs) / 2);
         dl->AddRectFilled(a, ImVec2(a.x + w, a.y + ph), col32(COL_PANEL), dp(10));
-        dl->PushClipRect(a, ImVec2(a.x + w - dp(14), a.y + ph), true);
         dl->AddText(g_font_bold, fs, ImVec2(x, y), col32(COL_DIM), head);
-        dl->AddText(g_font_bold, fs, ImVec2(x + hw, y), col32(valid || !sub[0] ? COL_ACCENT : COL_WARN), mid);
+        if (editing) {
+            f32 fh = fs + pad * 2;
+            ImGui::SetCursorScreenPos(ImVec2(x + hw, floorf(a.y + (ph - fh) / 2)));
+            ImGui::SetNextItemWidth(mw);
+            if (focus) ImGui::SetKeyboardFocusHere();
+            focus = false;
+            ImGui::PushFont(g_font_bold);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, rgb(COL_HOVER));
+            ImGui::PushStyleColor(ImGuiCol_Text, rgb(name_col));
+            ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, rgb(COL_ACCENT, 0.25f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(pad, pad));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, dp(6));
+            enter = ImGui::InputText("##r2addrname", name, sizeof name,
+                                     ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_EnterReturnsTrue,
+                                     r2_address_filter);
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(3);
+            ImGui::PopFont();
+        } else dl->AddText(g_font_bold, fs, ImVec2(x + hw, y), col32(name_col), shown);
         dl->AddText(g_font_bold, fs, ImVec2(x + hw + mw, y), col32(COL_DIM), tail);
-        dl->PopClipRect();
-        ImGui::Dummy(ImVec2(w, ph + dp(14)));
+        ImGui::SetCursorScreenPos(a);
+        ImGui::Dummy(ImVec2(w, ph + dp(12)));
     }
+    // While editing, what to know before saving, as many lines as fit in a box that keeps its height either way
+    {
+        f32 lh = g_font_small->FontSize + dp(4), nh = lh * 3;
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        if (editing) {
+            char lines[3][200] = {};
+            if (ad.state == R2_ADDR_FAILED && ad.why[0]) str_set(lines[0], ad.why);
+            else if (name[0] && !valid) str_set(lines[0], "A name can't start or end with a dash");
+            if (ad.others > 0)
+                snprintf(lines[1], sizeof lines[1], "%d other Worker%s on this account change address too. A free "
+                         "account just for " APP_NAME " keeps them as they are.", ad.others, ad.others == 1 ? "" : "s");
+            else if (ad.others < 0)
+                snprintf(lines[1], sizeof lines[1], "Any other Workers on this account change address too. A free "
+                         "account just for " APP_NAME " keeps them as they are.");
+            if (ad.links > 0)
+                snprintf(lines[2], sizeof lines[2], "%d link%s already shared stop%s working.", ad.links,
+                         ad.links == 1 ? "" : "s", ad.links == 1 ? "s" : "");
+            f32 y = a.y;
+            for (const char *l : lines) {
+                if (!l[0]) continue;
+                f32 h = g_font_small->CalcTextSizeA(g_font_small->FontSize, FLT_MAX, w, l).y;
+                if (y + h > a.y + nh + 1) continue;
+                dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(a.x, y), col32(COL_WARN), l, 0, w);
+                y += h + dp(4);
+            }
+        }
+        ImGui::Dummy(ImVec2(w, nh + dp(6)));
+    }
+    // Two buttons in the same two places either way
     f32 bw = dp(130);
+    f32 bx = ImGui::GetCursorPosX() + w - bw * 2 - dp(8);
+    ImGui::SetCursorPosX(bx);
     if (!editing) {
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
         if (kit_button("Change name##r2addr", KIT_SECONDARY, ImVec2(bw, 0))) {
             dev_click(where, "r2 address change");
-            editing = true;
+            editing = focus = true;
             str_set(name, ad.sub);
         }
         ImGui::SameLine(0, dp(8));
@@ -4726,66 +4827,20 @@ static void r2_address_popup(const char *where, const R2Address &ad)
             dev_click(where, "r2 address looks good");
             r2_address_ask(false);
         }
-        ImGui::EndPopup();
-        return;
-    }
-    bool saving = ad.state == R2_ADDR_SAVING;
-    ImGui::SetNextItemWidth(w);
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, rgb(COL_HOVER));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(dp(12), dp(10)));
-    bool enter = ImGui::InputTextWithHint("##r2addrname", "name", name, sizeof name,
-                                          ImGuiInputTextFlags_CallbackCharFilter |
-                                              ImGuiInputTextFlags_EnterReturnsTrue,
-                                          r2_address_filter);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    // What to know before saving, in a box that keeps its height
-    {
-        ImGui::Dummy(ImVec2(0, dp(8)));
-        char lines[3][200];
-        u32 cols[3];
-        i32 n = 0;
-        if (ad.state == R2_ADDR_FAILED && ad.why[0]) {
-            str_set(lines[n], ad.why);
-            cols[n++] = COL_WARN;
-        } else if (name[0] && !valid) {
-            str_set(lines[n], "A name can't start or end with a dash");
-            cols[n++] = COL_WARN;
+    } else {
+        bool can = valid && strcmp(name, ad.sub) && !saving;
+        if (kit_button("Back##r2addr", KIT_SECONDARY, ImVec2(bw, 0), !saving)) {
+            dev_click(where, "r2 address back");
+            editing = false;
+            r2_address_ask(true);
         }
-        if (ad.others > 0)
-            snprintf(lines[n], sizeof lines[n], "%d other Worker%s on this account change address too. A free account "
-                     "just for " APP_NAME " keeps them as they are.", ad.others, ad.others == 1 ? "" : "s");
-        else if (ad.others < 0)
-            snprintf(lines[n], sizeof lines[n], "Any other Workers on this account change address too. A free "
-                     "account just for " APP_NAME " keeps them as they are.");
-        if (ad.others) cols[n++] = COL_WARN;
-        if (ad.links > 0) {
-            snprintf(lines[n], sizeof lines[n], "%d link%s already shared stop%s working.", ad.links,
-                     ad.links == 1 ? "" : "s", ad.links == 1 ? "s" : "");
-            cols[n++] = COL_WARN;
+        ImGui::SameLine(0, dp(8));
+        bool save = kit_button(saving ? "Saving...##r2addr" : "Save##r2addr", KIT_PRIMARY, ImVec2(bw, 0), can);
+        if (!can) r2_button_outline();
+        if (save || (enter && can)) {
+            dev_click(where, "r2 address save");
+            r2_address_change(name);
         }
-        ImVec2 a = ImGui::GetCursorScreenPos();
-        f32 lh = g_font_small->FontSize + dp(4), y = a.y;
-        for (i32 i = 0; i < n; i++) {
-            dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(a.x, y), col32(cols[i]), lines[i], 0, w);
-            ImVec2 sz = g_font_small->CalcTextSizeA(g_font_small->FontSize, FLT_MAX, w, lines[i]);
-            y += sz.y + dp(4);
-        }
-        ImGui::Dummy(ImVec2(w, lh * 5));
-    }
-    bool can = valid && strcmp(name, ad.sub) && !saving;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
-    if (kit_button("Back##r2addr", KIT_SECONDARY, ImVec2(bw, 0), !saving)) {
-        dev_click(where, "r2 address back");
-        editing = false;
-        r2_address_ask(true);
-    }
-    ImGui::SameLine(0, dp(8));
-    bool save = kit_button(saving ? "Saving...##r2addr" : "Save##r2addr", KIT_PRIMARY, ImVec2(bw, 0), can);
-    if (save || (enter && can)) {
-        dev_click(where, "r2 address save");
-        r2_address_change(name);
     }
     if (saving) ui_wake();
     ImGui::EndPopup();
@@ -4836,7 +4891,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
     }
     r2_why_popup(where);
     r2_address_popup(where, r2_address());
-    r2_off_popup(where, st);
+    if (strcmp(where, "setup")) r2_off_popup(where, st); // setup's page has its own box
     if (st.state == R2_SETUP_BUSY || waiting) ui_wake();
 }
 
