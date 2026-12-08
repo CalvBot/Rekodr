@@ -5193,6 +5193,17 @@ static void put_file(const Path &p, const char *text)
     }
 }
 
+// mc_clues once its jars' fingerprints are worked out (mc_hash_thread)
+static i32 mc_clues_settled(const char *cmdline, const char *cwd, char *out, i32 cap)
+{
+    i32 r = mc_clues(cmdline, cwd, out, cap);
+    for (i32 i = 0; r < 0 && i < 1000; i++) {
+        Sleep(5);
+        r = mc_clues(cmdline, cwd, out, cap);
+    }
+    return r;
+}
+
 // Minecraft's modpacks: what is read from a game's folder, and what goes to the art service
 // Links (r2.cpp): request signing, names, the history file, limits and what cleanup removes
 // A file in the repo, by its path from the repo's top, found from this source file rather than the working directory
@@ -7349,6 +7360,24 @@ static void test_mcpack()
     swprintf(root.s, MAX_PATH, L"%srekodr-mcpack-%lu", tmp, GetCurrentProcessId());
     remove_tree(root); // a run that stopped early, under a process id used again
     CreateDirectoryW(root.s, 0);
+    // The jars' fingerprints: CurseForge's (checked against a separate MurmurHash2) and SHA-1, kept under the
+    // test's own folder
+    {
+        u8 none[1] = {};
+        T(mc_cf_fingerprint(none, 0) == 1540447798u);
+        u8 zip[] = "PK\x03\x04 hello\tworld\r\n";
+        char sha1[41];
+        T(mc_sha1(zip, sizeof zip - 1, sha1) && !strcmp(sha1, "2c783cc1d72ad59985e79a9cc6800d62a6b7724d"));
+        T(mc_cf_fingerprint(zip, sizeof zip - 1) == 1485988620u);
+        static u8 big[771];
+        for (i32 i = 0; i < 768; i++) big[i] = (u8)i;
+        memcpy(big + 768, "abc", 3);
+        T(mc_sha1(big, sizeof big, sha1) && !strcmp(sha1, "7a3be0f28aed60500de9decf232c4bafde228736"));
+        T(mc_cf_fingerprint(big, sizeof big) == 3306085026u);
+    }
+    Path keep_local = g_app.paths.local_dir;
+    g_app.paths.local_dir = root;
+    CreateDirectoryW(path_join(root, L"gamedb").s, 0);
     Path prism = path_join(root, L"prism"), pgame = path_join(prism, L".minecraft"), pmods = path_join(pgame, L"mods");
     CreateDirectoryW(prism.s, 0);
     CreateDirectoryW(pgame.s, 0);
@@ -7385,19 +7414,34 @@ static void test_mcpack()
     wide_to_utf8(pgame.s, dir, sizeof dir);
     snprintf(cmd, sizeof cmd, "javaw -cp net/minecraftforge/x.jar cpw.mods.bootstraplauncher.BootstrapLauncher "
                               "--gameDir \"%s\" --version 1.20.1-forge-47.2.0", dir);
-    T(mc_clues(cmd, "", body, sizeof body));
-    T(!strcmp(body, "{\"mc\":{\"launcher\":\"prism\",\"mc\":\"1.20.1\",\"loader\":\"forge\",\"pack\":{\"platform\":\"modrinth\","
-                    "\"project\":\"1KVo5zza\",\"version\":\"vXyZ\"},\"mod_count\":2,\"mods\":[\"create\",\"jei\"]}}") ||
-      !strcmp(body, "{\"mc\":{\"launcher\":\"prism\",\"mc\":\"1.20.1\",\"loader\":\"forge\",\"pack\":{\"platform\":\"modrinth\","
-                    "\"project\":\"1KVo5zza\",\"version\":\"vXyZ\"},\"mod_count\":2,\"mods\":[\"jei\",\"create\"]}}"));
+    T(mc_clues_settled(cmd, "", body, sizeof body) > 0);
+    T(!strncmp(body, "{\"mc\":{\"launcher\":\"prism\",\"mc\":\"1.20.1\",\"loader\":\"forge\",\"pack\":{\"platform\":\"modrinth\","
+                     "\"project\":\"1KVo5zza\",\"version\":\"vXyZ\"},\"mod_count\":2,\"mods\":[", 148));
+    T(strstr(body, "\"mods\":[\"create\",\"jei\"],") || strstr(body, "\"mods\":[\"jei\",\"create\"],"));
+    // Every jar by its name and fingerprints (both are empty files here)
+    T(strstr(body, "[\"create\",\"da39a3ee5e6b4b0d3255bfef95601890afd80709\",1540447798]") &&
+      strstr(body, "[\"jei\",\"da39a3ee5e6b4b0d3255bfef95601890afd80709\",1540447798]") && !strcmp(body + strlen(body) - 3, "]}}"));
     T(!strstr(body, "My Own") && !strstr(body, "rekodr-mcpack"));
+    {   // Kept by a hash of the path, never the path; a changed jar is read again
+        char kept[2048] = "";
+        FILE *f = _wfopen(path_join(path_join(root, L"gamedb"), L"modhash.tsv").s, L"rb");
+        if (f) {
+            kept[fread(kept, 1, sizeof kept - 1, f)] = 0;
+            fclose(f);
+        }
+        T(strstr(kept, " da39a3ee5e6b4b0d3255bfef95601890afd80709 1540447798\n") && !strstr(kept, "rekodr") && !strstr(kept, "jei"));
+        put_file(path_join(pmods, L"jei-1.20.1-forge-15.2.0.27.jar"), "PK\x03\x04 hello\tworld\r\n");
+        T(mc_clues(cmd, "", body, sizeof body) < 0 && mc_clues_settled(cmd, "", body, sizeof body) > 0);
+        T(strstr(body, "[\"jei\",\"2c783cc1d72ad59985e79a9cc6800d62a6b7724d\",1485988620]"));
+        put_file(path_join(pmods, L"jei-1.20.1-forge-15.2.0.27.jar"), "");
+    }
     T(!mc_clues("javaw -jar notagame.jar --gameDir C:/x", "", body, sizeof body));
 
     // A pack Prism installed by its ID: Prism's name for it is the pack's
     put_file(path_join(prism, L"instance.cfg"), "name=My Own Pack Name\r\nManagedPack=true\r\nManagedPackType=modrinth\r\n"
                                                 "ManagedPackID=1KVo5zza\r\nManagedPackName=Fabulously Optimized\r\n"
                                                 "ManagedPackVersionName=15.0.0\r\n");
-    T(mc_clues(cmd, "", body, sizeof body) && strstr(body, ",\"manifest\":{\"name\":\"Fabulously Optimized\",\"version\":\"15.0.0\"},"));
+    T(mc_clues_settled(cmd, "", body, sizeof body) && strstr(body, ",\"manifest\":{\"name\":\"Fabulously Optimized\",\"version\":\"15.0.0\"},"));
     T(!strstr(body, "My Own"));
 
     // A Modrinth pack imported from a file: no ID, and Prism's name for it is the file's. The manifest names the
@@ -7421,7 +7465,7 @@ static void test_mcpack()
     T(mc_read_record(dir, &c) && !c.platform[0] && !strcmp(c.man_name, "Cobblemon Official Modpack [Fabric]") &&
       !strcmp(c.man_version, "1.8.4") && c.mod_count == 3 && c.mods_listed == 3 && !strcmp(c.mods[0], "mr:fQEb0iXm"));
     snprintf(cmd, sizeof cmd, "javaw -cp x net.fabricmc.loader.impl.launch.knot.KnotClient --gameDir \"%s\" --version 1.21.1", dir);
-    T(mc_clues(cmd, "", body, sizeof body) && !strstr(body, "\"pack\"") && !strstr(body, "my-download") &&
+    T(mc_clues_settled(cmd, "", body, sizeof body) && !strstr(body, "\"pack\"") && !strstr(body, "my-download") &&
       strstr(body, "\"manifest\":{\"name\":\"Cobblemon Official Modpack [Fabric]\",\"version\":\"1.8.4\"},\"mod_count\":3,"
                    "\"mods\":[\"mr:fQEb0iXm\","));
     T(strstr(body, "\"other\"") && strstr(body, "\"zeta-mod\"") && !strstr(body, "AAAA") && !strstr(body, "zzzz"));
@@ -7444,9 +7488,9 @@ static void test_mcpack()
     T(mc_read_record(dir, &c) && !strcmp(c.man_name, "GT New Horizons") && !strcmp(c.man_author, "DreamMasterXXL") &&
       c.mod_count == 3 && c.mods_listed == 2 && !strcmp(c.mods[0], "cf:238222") && !strcmp(c.mods[1], "cf:225643"));
     snprintf(cmd, sizeof cmd, "javaw -cp x net.minecraft.launchwrapper.Launch --gameDir \"%s\" --version 1.7.10 --tweakClass cpw.mods.fml", dir);
-    T(mc_clues(cmd, "", body, sizeof body) && strstr(body, "\"manifest\":{\"name\":\"GT New Horizons\",\"version\":\"2.7.0\","
-                                                         "\"author\":\"DreamMasterXXL\"},\"mod_count\":3,\"mods\":[\"cf:238222\",\"cf:225643\"]}}"));
-    T(!strstr(body, "cf-zip") && !strstr(body, "\"a\""));
+    T(mc_clues_settled(cmd, "", body, sizeof body) && strstr(body, "\"manifest\":{\"name\":\"GT New Horizons\",\"version\":\"2.7.0\","
+                                                         "\"author\":\"DreamMasterXXL\"},\"mod_count\":3,\"mods\":[\"cf:238222\",\"cf:225643\"],\"files\":[["));
+    T(!strstr(body, "cf-zip") && strstr(body, "\"files\":[[\"a\","));
     wide_to_utf8(pgame.s, dir, sizeof dir);
 
     // Prism hands the game its arguments on stdin: the folder from the instance beside the natives, the version
@@ -7459,7 +7503,7 @@ static void test_mcpack()
     snprintf(cmd, sizeof cmd, "javaw -XX:HeapDumpPath=MojangTricksIntelDriversForPerformance_javaw.exe_minecraft.exe.heapdump "
                               "-Djava.library.path=%s/natives -cp x org.prismlauncher.EntryPoint", pdir);
     T(mc_game_dir(cmd, "", got, sizeof got) && strstr(got, ".minecraft"));
-    T(mc_clues(cmd, "", body, sizeof body) && strstr(body, "\"launcher\":\"prism\",\"mc\":\"1.21.1\",\"loader\":\"fabric\""));
+    T(mc_clues_settled(cmd, "", body, sizeof body) && strstr(body, "\"launcher\":\"prism\",\"mc\":\"1.21.1\",\"loader\":\"fabric\""));
     T(!mc_game_dir("javaw -Djava.library.path=C:/x/natives -cp x some.other.Main", "", got, sizeof got));
     // Sodium on Windows replaces the command line the process shows: the folder it runs in, when it holds logs
     static const char sodium[] = "net.caffeinemc.sodium / net.minecraft.client.main.Main /";
@@ -7468,7 +7512,7 @@ static void test_mcpack()
     T(!mc_game_dir(sodium, pgdir, got, sizeof got));
     CreateDirectoryW(path_join(pgame, L"logs").s, 0);
     T(mc_game_dir(sodium, pgdir, got, sizeof got) && !strcmp(got, pgdir));
-    T(mc_clues(sodium, pgdir, body, sizeof body) && strstr(body, "\"launcher\":\"prism\",\"mc\":\"1.21.1\",\"loader\":\"fabric\""));
+    T(mc_clues_settled(sodium, pgdir, body, sizeof body) && strstr(body, "\"launcher\":\"prism\",\"mc\":\"1.21.1\",\"loader\":\"fabric\""));
     T(!mc_game_dir(sodium, "", got, sizeof got));
     // An instance name with spaces: Prism quotes the whole -D argument
     T(mc_arg("javaw \"-Djava.library.path=C:/i/Cobblemon Official Modpack [Fabric]/natives\" -cp x", "-Djava.library.path",
@@ -7515,6 +7559,7 @@ static void test_mcpack()
         str_set(g_gamedb.service, keep);
     }
 
+    g_app.paths.local_dir = keep_local;
     remove_tree(root);
     T(GetFileAttributesW(root.s) == INVALID_FILE_ATTRIBUTES);
 }
