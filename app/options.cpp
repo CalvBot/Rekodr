@@ -4505,7 +4505,7 @@ static f32 r2_off_cost(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 
 // Cloudflare's R2 checkout page in a browser window, a to b, so it's known when Activate R2 opens it: a bar with the
 // page's address, then the page as wide as the window and cut at its foot. The whole window opens the page; under
-// the mouse the page greys and blurs, with Open in browser over it. The picture is a capture built into the exe
+// the mouse the page blurs and the whole window, bar and frame too, greys as one, with Open in browser over it. The picture is a capture built into the exe
 // (assets/images/r2-checkout.jpg), blurred once as it loads.
 static void r2_off_picture(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where, const R2Status &st)
 {
@@ -4543,15 +4543,15 @@ static void r2_off_picture(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where
     if (show) dl->AddImageRounded((ImTextureID)show, i0, f1, ImVec2(0, 0), ImVec2(1, ih / full), IM_COL32_WHITE, r,
                                   ImDrawFlags_RoundCornersBottom);
     else dl->AddRectFilled(i0, f1, col32(COL_PANEL), r, ImDrawFlags_RoundCornersBottom);
+    dl->AddRect(f0, f1, col32(COL_LINE), r, 0, dp(1));
     if (hot) {
-        dl->AddRectFilled(i0, f1, col32(COL_BG, 0.6f), r, ImDrawFlags_RoundCornersBottom);
+        dl->AddRectFilled(f0, f1, col32(COL_BG, 0.6f), r);
         static const char open[] = "Open in browser";
         f32 fs = g_font_bold->FontSize, iw = fs + dp(8), tw = iw + text_w(g_font_bold, open);
-        f32 tx = floorf((i0.x + f1.x - tw) / 2), ty = floorf((i0.y + f1.y - fs) / 2);
+        f32 tx = floorf((f0.x + f1.x - tw) / 2), ty = floorf((f0.y + f1.y - fs) / 2);
         dl->AddText(g_font_icon, fs, ImVec2(tx, ty), col32(COL_TEXT), ICON_OPEN);
         opt_text_at(dl, g_font_bold, ImVec2(tx + iw, ty), COL_TEXT, open, f1.x);
     }
-    dl->AddRect(f0, f1, col32(COL_LINE), r, 0, dp(1));
 }
 
 // The R2-off page's foot, from x on a row h tall at y: that Rekodr carries on by itself once R2 is on, checking R2
