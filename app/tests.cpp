@@ -11291,6 +11291,19 @@ static void test_uninstall_parts()
     RemoveDirectoryW(inner.s);
     T(install_dir_bytes(c.buffer_dir) == 10 && install_dir_bytes(path_join(root, L"none")) == 0);
 
+    // A test copy deletes only its own folders; a buffer some Rekodr records into stays, alone or in its folder
+    T(install_never_delete(L"E:\\Rekodr\\buffer") && install_never_delete(L"C:\\Users\\me\\AppData\\Local\\Rekodr"));
+    T(!install_never_delete(root.s) && !install_never_delete(c.buffer_dir.s));
+    Path seg = path_join(c.buffer_dir, L"video\\r\\v_00000.mkv");
+    SHCreateDirectoryExW(0, path_join(c.buffer_dir, L"video\\r").s, 0);
+    put_file(seg, "12");
+    HANDLE writing = CreateFileW(seg.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+    T(writing != INVALID_HANDLE_VALUE && install_never_delete(c.buffer_dir.s) && install_never_delete(paths.local_dir.s));
+    install_delete_now(c.buffer_dir.s);
+    install_delete_now(paths.local_dir.s);
+    T(GetFileAttributesW(chunk.s) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(log.s) != INVALID_FILE_ATTRIBUTES);
+    CloseHandle(writing);
+
     install_delete_now(c.buffer_dir.s);
     T(GetFileAttributesW(c.buffer_dir.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(log.s) != INVALID_FILE_ATTRIBUTES);
     install_delete_now(root.s);
@@ -11853,6 +11866,19 @@ static void test_old_buffers()
     T(!session_find(1) && !session_find(2) && !session_find(3) && session_find(4) && session_find(5));
     T(bm_known_read(known, 4) == 1 && !_wcsicmp(known[0].s, cur.s));
     T(ob_blocked(0)); // deleted: its row stays, greyed
+    // A test copy never deletes a buffer outside its home and the temp folder, even one handed to it as a row
+    T(ob_never_delete(Path{L"E:\\Rekodr\\buffer"}) && !ob_never_delete(b));
+    {
+        OldBuffer keep_row = g_ob.items[2];
+        i32 keep_count = g_ob.count;
+        g_ob.items[2] = {};
+        g_ob.items[2].dir = Path{L"E:\\Rekodr\\buffer"};
+        g_ob.items[2].bytes = 1;
+        g_ob.count = 3;
+        T(!ob_delete(2) && !g_ob.del_thread);
+        g_ob.items[2] = keep_row;
+        g_ob.count = keep_count;
+    }
     // Deleting b: nothing else in it, so the folder goes too
     T(ob_delete(1));
     T(WaitForSingleObject(g_ob.del_thread, 10000) == WAIT_OBJECT_0);

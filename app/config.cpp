@@ -7,6 +7,25 @@
 // A test copy (REKODR_HOME) leaves the hotkeys and Windows' Run list to the real Rekodr.
 static bool is_test_copy() { return test_home_hash() != 0; }
 
+// Whether this Rekodr may delete `path`: a test copy only inside its home or the temp folder, where its tests make
+// their folders (not %TEMP%\Rekodr, the real Rekodr's); the real Rekodr anywhere.
+static bool test_copy_owns(const wchar_t *path)
+{
+    if (!is_test_copy()) return true;
+    wchar_t home[MAX_PATH] = {}, temp[MAX_PATH] = {}, real_temp[MAX_PATH], full[MAX_PATH];
+    GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH);
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(real_temp, MAX_PATH, L"%s" APP_NAME, temp);
+    DWORD n = GetFullPathNameW(path, MAX_PATH, full, 0);
+    if (!n || n >= MAX_PATH) return false;
+    auto within = [&](const wchar_t *top) {
+        size_t k = wcslen(top);
+        while (k && (top[k - 1] == L'\\' || top[k - 1] == L'/')) k--;
+        return k && !_wcsnicmp(full, top, k) && (!full[k] || full[k] == L'\\');
+    };
+    return within(home) || (within(temp) && !within(real_temp));
+}
+
 // tests.exe's AsRealCopy: this thread builds captures as the real Rekodr does, while its folders and names stay the
 // test copy's.
 static thread_local bool t_real_capture;
