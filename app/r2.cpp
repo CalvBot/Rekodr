@@ -39,7 +39,8 @@ static R2Usage r2_usage();
 enum R2State : u8 { R2_QUEUED, R2_PREPARING, R2_UPLOADING, R2_DONE, R2_FAILED };
 // R2_SETUP_NO_TOKEN_SCOPE: signed in, but without API Tokens Write; the text says to turn it on and sign in again.
 // R2_SETUP_LOST: Cloudflare turned the bucket's key away, or the bucket is gone (r2_lose): sign in again.
-// R2_SETUP_R2_OFF: the account hasn't turned R2 on; r2_try_again carries on with the same sign-in once it has.
+// R2_SETUP_R2_OFF: the account hasn't turned R2 on; while the page saying so is open (r2_off_watch), R2 is checked
+// every few seconds and the same sign-in carries on once it's on.
 enum R2SetupState : u8 {
     R2_SETUP_IDLE,
     R2_SETUP_WAITING,
@@ -158,7 +159,8 @@ struct R2Conf {
 
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
-                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE, R2_T_ADDRESS };
+                        R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE, R2_T_ADDRESS,
+                        R2_T_R2CHECK };
 
 struct R2Task {
     R2TaskKind kind;
@@ -171,7 +173,7 @@ struct R2Task {
     R2Conf     conf;
     bool       oauth;   // setup, usage: signed in with Cloudflare
     bool       alert;   // sign-in: set the account's budget alert (r2_budget_alert)
-    bool       resume;  // setup: carries on a sign-in that stopped at R2_SETUP_R2_OFF (r2_try_again)
+    bool       resume;  // setup, R2 check: carries on a sign-in that stopped at R2_SETUP_R2_OFF (r2_off_check)
     char       token[1024]; // setup, sign-in, usage: the bucket's own API token;
                             // sign-out: the sign-in's refresh token
     char       code[1024];  // sign-in: the code the browser brought back
@@ -273,7 +275,7 @@ static struct {
     R2Removal removal;
     bool      removal_read; // removal has been read from removing.txt (r2_removal_load_locked)
     R2Address address;
-    bool      r2_off_alert; // R2_SETUP_R2_OFF: the sign-in's alerts choice, for r2_try_again
+    bool      r2_off_alert; // R2_SETUP_R2_OFF: the sign-in's alerts choice, for r2_off_check
 } g_r2;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4349,7 +4351,7 @@ static void r2_cf_fail(u32 status, const char *resp, const char *what)
     char msg[200];
     i32 code = r2_cf_error(resp, msg, sizeof msg);
     if (!status) r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
-    else if (code == CF_R2_OFF) r2_set_status(R2_SETUP_R2_OFF, "Turn on R2 in Cloudflare, then try again");
+    else if (code == CF_R2_OFF) r2_set_status(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
     else if (status == 401 || status == 403)
         r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't allow %s%s%s", what, msg[0] ? ": " : "", msg);
     else r2_set_status(R2_SETUP_FAILED, "Couldn't %s: %s", what, msg[0] ? msg : "Cloudflare said no");
@@ -4620,6 +4622,11 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     return r2_worker_setup(c, token, *fresh);
 }
 
+static volatile LONG g_r2_off_checking; // an R2 check (r2_run_r2_check) is queued or running
+enum { R2_OFF_CHECK_S = 5 };              // seconds between R2 checks while the R2-off page is shown
+static struct { i32 frame; i64 last_us; bool focused; } g_r2_off_watch; // the R2-off page's last frame (r2_off_watch)
+static void r2_off_poll(i64 now);
+
 // Revokes a sign-in: the bucket's token Rekodr made (`token_id`), then the refresh token.
 static void r2_revoke(const char *refresh, const char *token_id)
 {
@@ -4721,6 +4728,32 @@ static void r2_address_after_signin()
     g_r2.address.state = R2_ADDR_IDLE;
     ReleaseSRWLockExclusive(&g_r2.lock);
     r2_post(R2_EV_STATUS, 0);
+}
+
+// Whether R2 is on yet, while the page saying it's off is open (r2_off_watch): the account's buckets, one at most, with
+// the sign-in's access token. Once that answers, the sign-in carries on (r2_run_setup) from "R2 is on"; while R2 is
+// still off nothing changes.
+static void r2_run_r2_check(const R2Task &t)
+{
+    static char bearer[2048], resp[8192];
+    R2Status st = r2_status();
+    u32 s = 0;
+    if (st.state == R2_SETUP_R2_OFF && st.account[0] && r2_oauth_access(bearer, sizeof bearer)) {
+        char path[160];
+        snprintf(path, sizeof path, "/accounts/%s/r2/buckets?per_page=1", st.account);
+        s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
+    }
+    if (r2_ok(s) && r2_status().state == R2_SETUP_R2_OFF) {
+        log_line("r2: R2 is on now");
+        r2_set_status(R2_SETUP_BUSY, "R2 is on");
+        r2_run_setup(t, bearer);
+        r2_address_after_signin();
+    } else if (s && !r2_ok(s)) {
+        char msg[200];
+        if (r2_cf_error(resp, msg, sizeof msg) != CF_R2_OFF) DEV_LOG("r2: R2 check: %u %s", s, msg);
+    }
+    SecureZeroMemory(bearer, sizeof bearer);
+    InterlockedExchange(&g_r2_off_checking, 0);
 }
 
 // Trades the browser's code for the sign-in's tokens, then sets up.
@@ -6017,6 +6050,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_REEMOJI: r2_run_reemoji(t); break;
         case R2_T_REMOVE: r2_run_remove(t); break;
         case R2_T_ADDRESS: r2_run_address(t); break;
+        case R2_T_R2CHECK: r2_run_r2_check(t); break;
         }
         SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
         SecureZeroMemory(t.token, sizeof t.token);
@@ -6610,6 +6644,7 @@ static void r2_tick()
 {
     static i64 next, next_check, next_expiry;
     i64 now = now_us();
+    r2_off_poll(now);
     if (!next_check) next_check = now + 120ll * 1000000;
     if (now < next) return;
     next = now + 60ll * 1000000;
@@ -6672,19 +6707,65 @@ static void r2_setup_task(R2Task *t, R2TaskKind kind)
     t->oauth = kind == R2_T_SIGNIN || r2_signed_in();
 }
 
-// Carries on a sign-in that stopped because R2 was off, with its access token and alerts choice.
-static void r2_try_again()
+// Checks whether R2 is on yet (r2_run_r2_check), with the stopped sign-in's alerts choice to carry on with. One check
+// at a time.
+static void r2_off_check()
 {
+    if (InterlockedCompareExchange(&g_r2_off_checking, 1, 0)) return;
+    g_r2_off_watch.last_us = now_us();
     static R2Task t;
-    r2_setup_task(&t, R2_T_SETUP);
+    r2_setup_task(&t, R2_T_R2CHECK);
     t.oauth = t.resume = true;
     AcquireSRWLockShared(&g_r2.lock);
     t.alert = g_r2.r2_off_alert;
     ReleaseSRWLockShared(&g_r2.lock);
-    log_line("r2: trying again after R2 was off");
-    r2_status_set_now(R2_SETUP_BUSY, "Checking R2...");
-    if (!r2_queue(t)) r2_status_set_now(R2_SETUP_FAILED, "Busy: try again in a moment");
+    if (!r2_queue(t)) InterlockedExchange(&g_r2_off_checking, 0);
     SecureZeroMemory(&t, sizeof t);
+}
+
+// Called by the page that says R2 is off, each frame it draws: checks R2 when the window gets the focus back (from
+// Cloudflare's page in the browser, most likely). r2_off_poll checks every R2_OFF_CHECK_S while the page is the
+// one shown.
+static void r2_off_watch()
+{
+    i32 frame = ImGui::GetFrameCount();
+    bool focused = GetForegroundWindow() == g_app.ui.hwnd, fresh = g_r2_off_watch.frame != frame - 1;
+    if (fresh) g_r2_off_watch.last_us = now_us(); // R2 was found off just now
+    else if (focused && !g_r2_off_watch.focused) r2_off_check();
+    g_r2_off_watch.frame = frame;
+    g_r2_off_watch.focused = focused;
+}
+
+// A test copy only, for screenshots: a made-up sign-in to an account whose R2 is off and is on at the first check
+// (r2_off_check). The sign-in carrying on after it waits a minute at its first call, then can't reach Cloudflare.
+static u32 r2_off_fake_api(const char *method, const char *where, const char *, char *resp, i32 cap)
+{
+    if (!strcmp(method, "GET") && strstr(where, "/r2/buckets?per_page=1")) {
+        snprintf(resp, cap, "{\"success\":true,\"result\":{\"buckets\":[]}}");
+        return 200;
+    }
+    Sleep(60000);
+    return 0;
+}
+
+static void r2_off_fake_on()
+{
+    r2_api_fake = r2_off_fake_api;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    str_set(g_r2.access, "demo");
+    g_r2.access_until_us = now_us() + 3600ll * 1000000;
+    str_set(g_r2.status.account, "demo");
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
+}
+
+// From the one-second tick: an R2 check every R2_OFF_CHECK_S while the window shows the R2-off page, which it does
+// when that page was drawn in the window's latest frame.
+static void r2_off_poll(i64 now)
+{
+    if (!g_app.ui.shown || !ImGui::GetCurrentContext() || g_r2_off_watch.frame != ImGui::GetFrameCount()) return;
+    if (now - g_r2_off_watch.last_us < R2_OFF_CHECK_S * 1000000ll || r2_status().state != R2_SETUP_R2_OFF) return;
+    r2_off_check();
 }
 
 // Sets up again with the sign-in: after the bucket changes.

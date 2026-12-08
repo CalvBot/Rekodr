@@ -4470,31 +4470,61 @@ static void r2_activate_button(const char *where, const R2Status &st, f32 w)
     }
 }
 
-static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h); // setup.cpp
+static ID3D11ShaderResourceView *resource_texture(i32 id, i32 *w, i32 *h, ID3D11ShaderResourceView **blurred);
 enum { R2_CHECKOUT_RESOURCE = 12 };
+static bool g_r2_off_hover_show; // `show ...r2-off-hover`: the checkout picture as under the mouse
 
-// Turning R2 on: on the left Cloudflare's checkout page in a browser window, so it's known when it opens, the whole
-// window a button that opens it; on the right, that it costs nothing. The picture is a capture of the page built into
-// the exe (assets/images/r2-checkout.jpg), cut at the bottom when the box is short.
-static void r2_off_guide(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where, const R2Status &st)
+// `show cloudflare-r2-<how>` and `setup-sharing-r2-<how>`: R2 off on the account; with off-hover the mouse on the
+// checkout picture; with on, in a test copy, an account whose R2 is on at the first check (r2_off_fake_on).
+static void r2_off_show(const char *how)
 {
-    static ID3D11ShaderResourceView *pic;
+    g_r2_off_hover_show = !strcmp(how, "off-hover");
+    if (!strcmp(how, "on") && is_test_copy()) r2_off_fake_on();
+    else r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
+}
+
+static const char R2_OFF_SAY[] = "You won't be charged. R2's free tier holds your clips, and " APP_NAME
+                                 " stops uploading before anything would cost money.";
+enum { R2_OFF_BAR = 32, R2_OFF_PICTURE_MAX = 400 }; // the checkout window's address bar, its page's tallest (dp)
+
+// How tall r2_off_cost is, `w` wide.
+static f32 r2_off_cost_h(f32 w)
+{
+    f32 sh = g_font_small->FontSize;
+    return g_font_big->FontSize + dp(8) + g_font_small->CalcTextSizeA(sh, FLT_MAX, w, R2_OFF_SAY).y;
+}
+
+// What turning R2 on costs, x0 to x1 from y: $0 / month, and that nothing will be charged. Returns the y under it.
+static f32 r2_off_cost(ImDrawList *dl, f32 x0, f32 x1, f32 y)
+{
+    opt_text_at(dl, g_font_big, ImVec2(x0, y), COL_OK, "$0 / month", x1);
+    dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(x0, y + g_font_big->FontSize + dp(8)), col32(COL_TEXT),
+                R2_OFF_SAY, 0, x1 - x0);
+    return y + r2_off_cost_h(x1 - x0);
+}
+
+// Cloudflare's R2 checkout page in a browser window, a to b, so it's known when Activate R2 opens it: a bar with the
+// page's address, then the page as wide as the window and cut at its foot. The whole window opens the page; under
+// the mouse the page greys and blurs, with Open in browser over it. The picture is a capture built into the exe
+// (assets/images/r2-checkout.jpg), blurred once as it loads.
+static void r2_off_picture(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where, const R2Status &st)
+{
+    static ID3D11ShaderResourceView *pic, *blur;
     static i32 pw = 1, ph = 1;
     static bool pic_tried;
     if (!pic_tried) {
         pic_tried = true;
-        pic = resource_texture(R2_CHECKOUT_RESOURCE, &pw, &ph);
+        pic = resource_texture(R2_CHECKOUT_RESOURCE, &pw, &ph, &blur);
     }
-    f32 sh = g_font_small->FontSize, big = g_font_big->FontSize, r = dp(8), bar = dp(32);
-    f32 px1 = floorf(a.x + (b.x - a.x) * 0.58f), tx = px1 + dp(24), tw = b.x - tx, fw = px1 - a.x;
-    f32 full = floorf(fw * ph / pw), ih = fminf(full, b.y - a.y - bar);
-    ImVec2 f0(a.x, floorf((a.y + b.y - bar - ih) / 2)), f1(px1, f0.y + bar + ih);
+    f32 sh = g_font_small->FontSize, r = dp(8), bar = dp(R2_OFF_BAR);
+    f32 full = floorf((b.x - a.x) * ph / pw), ih = fminf(full, b.y - a.y - bar);
+    ImVec2 f0 = a, f1(b.x, a.y + bar + ih), i0(f0.x, f0.y + bar);
     ImVec2 keep = ImGui::GetCursorScreenPos();
     ImGui::SetCursorScreenPos(f0);
     char id[48];
     snprintf(id, sizeof id, "##r2checkout%s", where);
     bool click = ImGui::InvisibleButton(id, ImVec2(f1.x - f0.x, f1.y - f0.y));
-    bool hot = ImGui::IsItemHovered();
+    bool hot = ImGui::IsItemHovered() || g_r2_off_hover_show;
     ImGui::SetCursorScreenPos(keep);
     if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     if (click) {
@@ -4503,42 +4533,49 @@ static void r2_off_guide(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *where, 
         r2_dashboard_url(st, url, sizeof url);
         open_url(url);
     }
-    // The window: a bar with the page's address and Open in browser, then the page
     dl->AddRectFilled(f0, f1, col32(COL_BG), r);
-    dl->AddRectFilled(f0, ImVec2(f1.x, f0.y + bar), col32(COL_PANEL2), r, ImDrawFlags_RoundCornersTop);
-    ImVec2 i0(f0.x, f0.y + bar), i1(f1.x, f1.y);
-    if (pic) dl->AddImageRounded((ImTextureID)pic, i0, i1, ImVec2(0, 0), ImVec2(1, ih / full), IM_COL32_WHITE, r,
-                                 ImDrawFlags_RoundCornersBottom);
-    else dl->AddRectFilled(i0, i1, col32(COL_PANEL), r, ImDrawFlags_RoundCornersBottom);
-    dl->AddRect(f0, f1, col32(hot ? COL_FAINT : COL_LINE), r, 0, dp(1));
-    static const char open[] = "Open in browser";
-    f32 ow = text_w(g_font_small, open), ig = sh + dp(6), ty = floorf(f0.y + (bar - sh) / 2);
-    f32 ox = f1.x - dp(12) - ow, ad0 = f0.x + dp(10), ad1 = ox - ig - dp(12);
-    u32 oc = hot ? COL_TEXT : COL_DIM;
-    dl->AddText(g_font_icon, sh, ImVec2(ox - ig, ty), col32(oc), ICON_OPEN);
-    opt_text_at(dl, g_font_small, ImVec2(ox, ty), oc, open, f1.x);
-    if (ad1 > ad0 + dp(60)) {
-        f32 pill = bar - dp(12);
-        dl->AddRectFilled(ImVec2(ad0, f0.y + dp(6)), ImVec2(ad1, f0.y + dp(6) + pill), col32(COL_BG), pill / 2);
-        opt_text_at(dl, g_font_small, ImVec2(ad0 + dp(12), ty), COL_DIM, "dash.cloudflare.com", ad1 - dp(8));
+    dl->AddRectFilled(f0, ImVec2(f1.x, i0.y), col32(COL_PANEL2), r, ImDrawFlags_RoundCornersTop);
+    f32 pill = bar - dp(12), ad0 = f0.x + dp(10), ad1 = f1.x - dp(10);
+    dl->AddRectFilled(ImVec2(ad0, f0.y + dp(6)), ImVec2(ad1, f0.y + dp(6) + pill), col32(COL_BG), pill / 2);
+    opt_text_at(dl, g_font_small, ImVec2(ad0 + dp(12), floorf(f0.y + (bar - sh) / 2)), COL_DIM, "dash.cloudflare.com",
+                ad1 - dp(8));
+    ID3D11ShaderResourceView *show = hot && blur ? blur : pic;
+    if (show) dl->AddImageRounded((ImTextureID)show, i0, f1, ImVec2(0, 0), ImVec2(1, ih / full), IM_COL32_WHITE, r,
+                                  ImDrawFlags_RoundCornersBottom);
+    else dl->AddRectFilled(i0, f1, col32(COL_PANEL), r, ImDrawFlags_RoundCornersBottom);
+    if (hot) {
+        dl->AddRectFilled(i0, f1, col32(COL_BG, 0.6f), r, ImDrawFlags_RoundCornersBottom);
+        static const char open[] = "Open in browser";
+        f32 fs = g_font_bold->FontSize, iw = fs + dp(8), tw = iw + text_w(g_font_bold, open);
+        f32 tx = floorf((i0.x + f1.x - tw) / 2), ty = floorf((i0.y + f1.y - fs) / 2);
+        dl->AddText(g_font_icon, fs, ImVec2(tx, ty), col32(COL_TEXT), ICON_OPEN);
+        opt_text_at(dl, g_font_bold, ImVec2(tx + iw, ty), COL_TEXT, open, f1.x);
     }
-    static const char head[] = "$0 / month";
-    static const char say[] = "You won't be charged. R2's free tier holds your clips, and " APP_NAME
-                              " stops uploading before anything would cost money.";
-    static const char next[] = "Activate R2 opens the page. Once it's on, come back and click Try again.";
-    f32 h = big + dp(10) + g_font_small->CalcTextSizeA(sh, FLT_MAX, tw, say).y + dp(16) +
-            g_font_small->CalcTextSizeA(sh, FLT_MAX, tw, next).y;
-    f32 y = floorf((a.y + b.y - h) / 2);
-    opt_text_at(dl, g_font_big, ImVec2(tx, y), COL_OK, head, b.x);
-    y += big + dp(10);
-    dl->AddText(g_font_small, sh, ImVec2(tx, y), col32(COL_TEXT), say, 0, tw);
-    y += g_font_small->CalcTextSizeA(sh, FLT_MAX, tw, say).y + dp(16);
-    dl->AddText(g_font_small, sh, ImVec2(tx, y), col32(COL_DIM), next, 0, tw);
+    dl->AddRect(f0, f1, col32(COL_LINE), r, 0, dp(1));
 }
 
-// When a sign-in stops because R2 is off: Cloudflare's page that turns it on and what it costs (r2_off_guide),
-// Activate R2, which opens that page, and Try again, which carries on with the same sign-in. Opens by itself;
-// Cancel keeps it shut until the next time.
+// The R2-off page's foot, from x on a row h tall at y: that Rekodr carries on by itself once R2 is on, checking R2
+// while the page is open (r2_off_watch); then R2 is on, while the sign-in carries on.
+static void r2_off_state(ImDrawList *dl, f32 x, f32 x1, f32 y, f32 h, const R2Status &st)
+{
+    r2_off_watch();
+    f32 sh = g_font_small->FontSize, ty = floorf(y + (h - sh) / 2);
+    if (st.state != R2_SETUP_BUSY) {
+        opt_text_at(dl, g_font_small, ImVec2(x, ty), COL_DIM, APP_NAME " carries on by itself once R2 is on", x1);
+        return;
+    }
+    f32 bh = g_font_bold->FontSize, by = floorf(y + (h - bh) / 2);
+    dl->AddText(g_font_icon, bh, ImVec2(x, by), col32(COL_OK), ICON_CHECK);
+    x += bh + dp(8);
+    static const char on[] = "R2 is on";
+    opt_text_at(dl, g_font_bold, ImVec2(x, by), COL_OK, on, x1);
+    x += text_w(g_font_bold, on) + dp(12);
+    if (strcmp(st.text, on)) opt_text_at(dl, g_font_small, ImVec2(x, ty), COL_DIM, st.text, x1);
+}
+
+// When a sign-in stops because R2 is off: what turning it on costs, Cloudflare's page that does it, and Activate R2,
+// which opens that page. R2 is checked in the background while it's open, and once it's on the sign-in carries on by
+// itself. Opens by itself; Cancel keeps it shut until the next time.
 static void r2_off_popup(const char *where, const R2Status &st)
 {
     static bool shut;
@@ -4563,20 +4600,24 @@ static void r2_off_popup(const char *where, const R2Status &st)
         ImGui::EndPopup();
         return;
     }
-    kit_heading("Turn on R2");
-    ImGui::Dummy(ImVec2(0, dp(10)));
+    kit_heading("R2 isn't activated on your account yet");
+    ImGui::Dummy(ImVec2(0, dp(6)));
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 w = ImGui::GetContentRegionAvail().x;
+    f32 w = ImGui::GetContentRegionAvail().x, aw = dp(200), cw = dp(100), ah = ImGui::GetFrameHeight() + dp(8);
     {
+        // The checkout page as tall as the window leaves, so Activate R2 stays in it
         ImVec2 a = ImGui::GetCursorScreenPos();
-        f32 gh = dp(250);
-        r2_off_guide(dl, a, ImVec2(a.x + w, a.y + gh), where, st);
+        f32 used = a.y - ImGui::GetWindowPos().y, rest = r2_off_cost_h(w) + dp(16) + dp(R2_OFF_BAR) + dp(20) + ah;
+        f32 room = ImGui::GetMainViewport()->Size.y - dp(48) - used - rest - ImGui::GetStyle().WindowPadding.y;
+        f32 gh = dp(R2_OFF_BAR) + fminf(fmaxf(room, dp(80)), dp(300));
+        f32 y = r2_off_cost(dl, a.x, a.x + w, a.y) + dp(16);
+        r2_off_picture(dl, ImVec2(a.x, y), ImVec2(a.x + w, y + gh), where, st);
         ImGui::SetCursorScreenPos(a);
-        ImGui::Dummy(ImVec2(w, gh + dp(20)));
+        ImGui::Dummy(ImVec2(w, y + gh + dp(20) - a.y));
     }
-    f32 tw = dp(130), cw = dp(100), row = ImGui::GetCursorPosY(), lift = dp(4);
-    r2_activate_button(where, st, dp(220));
-    ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + w - tw - cw - dp(8), row + lift));
+    ImVec2 row = ImGui::GetCursorScreenPos();
+    r2_off_state(dl, row.x, row.x + w - aw - cw - dp(24), row.y, ah, st);
+    ImGui::SetCursorScreenPos(ImVec2(row.x + w - aw - cw - dp(8), floorf(row.y + (ah - ImGui::GetFrameHeight()) / 2)));
     bool cancel = kit_button("Cancel##r2off", KIT_SECONDARY, ImVec2(cw, 0), !busy);
     r2_button_outline();
     if (cancel) {
@@ -4584,13 +4625,8 @@ static void r2_off_popup(const char *where, const R2Status &st)
         shut = true;
         ImGui::CloseCurrentPopup();
     }
-    ImGui::SameLine(0, dp(8));
-    bool again = kit_button(busy ? "Checking...##r2off" : "Try again##r2off", KIT_SECONDARY, ImVec2(tw, 0), !busy);
-    r2_button_outline();
-    if (again) {
-        dev_click(where, "r2 off try again");
-        r2_try_again();
-    }
+    ImGui::SetCursorScreenPos(ImVec2(row.x + w - aw, row.y));
+    r2_activate_button(where, st, aw);
     if (busy) ui_wake();
     ImGui::EndPopup();
 }
