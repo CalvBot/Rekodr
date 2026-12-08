@@ -1987,7 +1987,8 @@ static void test_telemetry()
         s.bitrate_mbps = 34.6f;
         tel_settings_json(s, d, out, sizeof out);
         T(strstr(out, "\"save_dir_changed\":true") && strstr(out, "\"hotkey_changed\":true") && strstr(out, "\"sgdb_key_set\":true") &&
-          strstr(out, "\"r2_set\":true") && strstr(out, "\"bitrate_mbps\":35,") && !strstr(out, "codec"));
+          strstr(out, "\"r2_set\":true") && strstr(out, "\"bitrate_mbps\":35,") && !strstr(out, "codec") &&
+          strstr(out, "\"clip_worker\":\""));
         T(!strstr(out, "Secret") && !strstr(out, "Ctrl") && !strstr(out, "abcdef") && !strstr(out, "\\"));
     }
     tel_feedback_json(1, "  it \"works\"\n", out, sizeof out);
