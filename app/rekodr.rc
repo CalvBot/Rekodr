@@ -17,7 +17,8 @@
 31 RCDATA "fonts/Onest-SemiBold.ttf"
 32 RCDATA "fonts/Onest-Bold.ttf"
 
-// The top bar's brand marks as glyphs (fonts\marks.py), merged into the icon fonts by ui_load_fonts.
+// The top bar's brand marks and Rekodr's logo as glyphs (fonts\marks.py), merged into the icon fonts by
+// ui_load_fonts.
 33 RCDATA "fonts/marks.ttf"
 
 // The sound library (app.h SOUND_LIBRARY, in the same order from SOUND_RES): each event's own sound, then the others

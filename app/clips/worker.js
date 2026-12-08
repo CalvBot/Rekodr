@@ -299,7 +299,7 @@ function ink(c) {
 }
 
 // Discord's card (the app's r2_card_json): the name in bold, the game line with its emoji and the preview's tag
-// linking to the page, the video or the picture, Watch and Download for a session, the via line. '' past its limit.
+// linking to the page, the video or the picture, Watch and Download for a session, the Rekodr line. '' past its limit.
 function card(d, u) {
   const parts = [`{"type":10,"content":"**${json(d.name || d.title, true)}**"}`];
   if (d.line || d.tag) {
@@ -314,7 +314,7 @@ function card(d, u) {
   if (d.buttons)
     parts.push(`{"type":1,"components":[{"type":2,"style":5,"label":"Watch","url":"${json(u.page, false)}"},` +
                `{"type":2,"style":5,"label":"Download","url":"${json(u.video, false)}"}]}`);
-  parts.push(`{"type":10,"content":"-# ${json(`${LOGO_EMOJI} [via Rekodr](<${HOME_URL}>)`, false)}"}`);
+  parts.push(`{"type":10,"content":"-# ${json(`${LOGO_EMOJI} [Rekodr](<${HOME_URL}>)`, false)}"}`);
   const out = `{"component":{"type":17,${d.accent ? `"accent_color":${d.accent},` : ''}"components":[` +
               parts.join(',') + ']}}';
   return out.length <= CARD_MAX ? out : '';

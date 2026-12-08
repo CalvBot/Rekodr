@@ -5834,7 +5834,7 @@ static void test_r2()
     T(!tw && !th);
 
     static const u8 past_ascii[] = {'c', 'a', 'f', 0xc3, 0xa9, ' ', 0xf0, 0x9f, 0x8e, 0xae, 0x01, 0}; // e-acute, a pad, a control
-    // The shared player: Onest in it, the look, the controls, the via line, and every event icon once in its sheet
+    // The shared player: Onest in it, the look, the controls, the Rekodr line, and every event icon once in its sheet
     {
         static char js[R2_PLAYER_CAP];
         i32 jn = r2_player_js(js, sizeof js);
@@ -5850,7 +5850,8 @@ static void test_r2()
         T(strstr(js, ">Copy frame</button>") && strstr(js, ">Reset zoom</button>") && strstr(js, "1.25:1/1.25") &&
           !strstr(js, "id=\\\"zt\\\"") && !strstr(js, "class=\\\"tag\\\""));
         T(strstr(js, "<a class=\\\"via\\\" href=\\\"https://github.com/CalvBot/Rekodr\\\"><svg viewBox=\\\"0 0 607 607\\\"") &&
-          strstr(js, "</svg>via <b>Rekodr</b></a>"));
+          strstr(js, "</svg><b>Rekodr</b></a>") && !strstr(js, ">via "));
+        T(strstr(js, "<i class=\\\"big\\\" id=\\\"bp\\\">") && strstr(js, "$('bp').hidden=true},{once:true}"));
         T(strstr(js, "<input id=\\\"vl\\\" type=\\\"range\\\" min=\\\"0\\\" max=\\\"1\\\"") && strstr(js, "aria-label=\\\"Copy link\\\""));
         const char *kill = strstr(js, "<symbol id=\\\"ei-kill\\\" viewBox=\\\"0 0 14 14\\\"><circle stroke=\\\"currentColor\\\" "
                                       "fill=\\\"none\\\" cx=\\\"7\\\" cy=\\\"7\\\" r=\\\"4\\\" stroke-width=\\\"2\\\"/>");
