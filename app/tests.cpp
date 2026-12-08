@@ -1048,6 +1048,7 @@ static void test_save_seams()
     };
     for (auto &sv : saves) {
         memset(w, 0, sizeof *w);
+        w->req.audio = CLIP_AUDIO_DEFAULT;
         w->cfg.ffmpeg = ffmpeg;
         w->cfg.buffer_dir = root;
         w->cfg.work_dir = path_join(root, L"work");
@@ -1507,6 +1508,7 @@ static void test_save_overlap()
 
     SaveWork *w = &g_save_work;
     memset(w, 0, sizeof *w);
+    w->req.audio = CLIP_AUDIO_DEFAULT;
     w->cfg.ffmpeg = ffmpeg;
     w->cfg.buffer_dir = root;
     w->cfg.work_dir = path_join(root, L"work");
@@ -3885,6 +3887,8 @@ static void test_mic_tracks()
     w->buf.audio_segs = segs, w->buf.audio_seg_count = 3;
     w->cfg = {};
     w->cfg.voice_mono = true;
+    w->req = {};
+    w->req.audio = CLIP_AUDIO_DEFAULT;
     w->stream_count = 2;
     for (i32 i = 0; i < 3; i++) w->streams[i] = i, w->stream_segs[i][0] = 0, w->stream_segs[i][1] = 1;
     w->pieces[0] = {0, 10000000, 0};
@@ -3976,6 +3980,79 @@ static void test_mic_tracks()
     T(track_is_spare(m, 2) && track_is_spare(m, 4) && !track_is_spare(m, 1));
     str_set(m.tracks[4], "RODE AI-1 (extra)");
     T(track_is_spare(m, 4) && ed_tracks(m, tracks, MEDIA_MAX_TRACKS) == 2);
+}
+
+// Clip audio: the Mix takes the kinds of track picked, the mics in it before or after their sound, and "Main track
+// only" writes the Mix alone. Its words in the config file.
+static void test_clip_audio()
+{
+    static AudioStreamInfo st[3];
+    static AudioSeg segs[3];
+    for (i32 i = 0; i < 3; i++) st[i] = {}, st[i].first_seg = i, st[i].seg_count = 1, segs[i] = {}, segs[i].end_us = 10000000;
+    st[0].mic = true, str_set(st[0].exe, "mic"), str_set(st[0].device, "{dev}.{default}");
+    str_set(st[1].exe, "app.exe");
+    st[2].mic = true, str_set(st[2].exe, "Line (RODE AI-1)"), str_set(st[2].path, "{dev}.{rode}");
+    SaveWork *w = &g_save_work;
+    w->buf = {};
+    w->buf.streams = st, w->buf.stream_count = 3;
+    w->buf.audio_segs = segs, w->buf.audio_seg_count = 3;
+    w->cfg = {};
+    w->req = {};
+    w->req.audio = CLIP_AUDIO_DEFAULT;
+    w->stream_count = 3;
+    for (i32 i = 0; i < 3; i++) w->streams[i] = i, w->stream_segs[i][0] = 0, w->stream_segs[i][1] = 1;
+    w->pieces[0] = {0, 10000000, 0};
+    w->piece_count = 1;
+    w->game_count = 0;
+
+    // The default: the app and the main mic, not the extra one. Tracks: Mic 0, RODE 1 (extra), app 2.
+    make_tracks(w);
+    T(w->track_count == 3 && w->tracks[0].in_mix && w->tracks[1].extra && !w->tracks[1].in_mix && w->tracks[2].in_mix);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[m0][m2]amix=inputs=2:") != 0 && strstr(w->graph, "[m1]") == 0);
+
+    // Extra mics too, without the app
+    w->req.audio.mix = MIX_MIC | MIX_EXTRA_MICS;
+    make_tracks(w);
+    T(w->tracks[1].in_mix && !w->tracks[2].in_mix);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[m0][m1]amix=inputs=2:") != 0 && strstr(w->graph, "[t2]anull[o2]") != 0);
+
+    // The mic raw in the Mix: taken before its cleaning, which still makes its own track
+    w->req.audio.mix = MIX_MIC | MIX_APPS;
+    w->req.audio.mic_raw = true;
+    make_tracks(w);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[u0]asplit=2[v0][m0];\n[v0]highpass=f=80,afftdn=") != 0);
+    T(strstr(w->graph, "[t0]anull[o0]") != 0 && strstr(w->graph, "[m0][m2]amix=inputs=2:") != 0);
+    // ... and beside its raw track (Mic 0, its raw 1, RODE 2, its raw 3, app 4)
+    w->cfg.mic_raw = true;
+    make_tracks(w);
+    T(w->track_count == 5 && w->tracks[1].raw && !w->tracks[1].in_mix && !w->tracks[3].in_mix && w->tracks[4].in_mix);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[u0]asplit=3[v0][r0][m0];\n") != 0 && strstr(w->graph, "[m0][m4]amix=inputs=2:") != 0);
+    // Main track only: no track of its own, the cleaned mic goes nowhere
+    make_graph(w, 10000000, true);
+    T(strstr(w->graph, "[o") == 0 && strstr(w->graph, "[u0]asplit=2[v0][m0];\n") != 0 && strstr(w->graph, "[t0]anullsink") != 0);
+    w->cfg.mic_raw = false;
+    w->req.audio.mic_raw = false;
+
+    // Nothing picked: a silent Mix, every track still its own
+    w->req.audio.mix = 0;
+    make_tracks(w);
+    make_graph(w, 10000000, false);
+    T(strstr(w->graph, "[mix]") != 0 && strstr(w->graph, "amix=") == 0 && strstr(w->graph, "[m") == strstr(w->graph, "[mix]"));
+    T(strstr(w->graph, "[o0]") != 0 && strstr(w->graph, "[o2]") != 0);
+    w->buf = {};
+
+    char text[64];
+    clip_mix_text(CLIP_AUDIO_DEFAULT.mix, text, sizeof text);
+    T(!strcmp(text, "games chat apps mic"));
+    clip_mix_text(0, text, sizeof text);
+    T(!strcmp(text, "none") && clip_mix_parse("none") == 0);
+    T(clip_mix_parse("games, mic extra_mics bogus") == (MIX_GAMES | MIX_MIC | MIX_EXTRA_MICS));
+    clip_audio_text({MIX_MIC, true, true}, text, sizeof text);
+    T(!strcmp(text, "Mic, raw mic, main track only"));
 }
 
 // A mic's sound as filters, its presets, and the curve the panel draws.
@@ -11932,6 +12009,7 @@ int main()
     test_fields();
     test_hotkeys();
     test_mic_tracks();
+    test_clip_audio();
     test_mic_chain();
     test_mic_eq_ffmpeg();
     test_mic_test();

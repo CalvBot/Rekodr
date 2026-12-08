@@ -145,8 +145,27 @@ struct MicSound {
 // The end of the title of a save's mic track as recorded, beside the processed one (Config.mic_raw): "Mic (raw)".
 static const char MIC_RAW_SUFFIX[] = " (raw)";
 // The end of the title of a save's track for a mic other than the main one (Config.primary_mic), which is on its own
-// track and in no Mix: "RODE AI-1 (extra)".
+// track and in the Mix only with MIX_EXTRA_MICS: "RODE AI-1 (extra)".
 static const char MIC_EXTRA_SUFFIX[] = " (extra)";
+
+// What a save's main track (the Mix) takes, by the kind of each track.
+enum MixPart : u8 {
+    MIX_GAMES = 1,
+    MIX_CHAT = 2,
+    MIX_APPS = 4,       // apps that are neither games nor chat
+    MIX_MIC = 8,        // the main mic (Config.primary_mic)
+    MIX_EXTRA_MICS = 16 // every other mic and input
+};
+enum { MIX_ALL = 31 };
+
+// A save's sound: Options' Clip audio, or what the save dialog set for that save. Each app's sound is recorded at its
+// Windows mixer volume, so the Mix is the apps as they were heard.
+struct ClipAudio {
+    u8   mix;       // MixPart bits
+    bool mic_raw;   // the mics go into the Mix as recorded, not with their sound (micfx.cpp)
+    bool main_only; // the file keeps the Mix and no other track
+};
+static const ClipAudio CLIP_AUDIO_DEFAULT = {MIX_GAMES | MIX_CHAT | MIX_APPS | MIX_MIC, false, false};
 
 struct Hotkey {
     Str64 keys;   // "Alt+F7"
@@ -327,6 +346,7 @@ struct Config {
     Str256 cam_device;    // its DirectShow name; "" = the first camera found
     bool mic_raw;         // saves keep each mic whose sound is changed as recorded too, on a "<track> (raw)" track
                           // that no Mix takes (off)
+    ClipAudio clip_audio; // what saves' Mix takes and which tracks they keep (CLIP_AUDIO_DEFAULT)
     bool clock_24h;      // times of day as 21:04 rather than 9:04 pm (Windows' own format until changed)
     bool timeline_live; // the Timeline opens live: the playhead on the newest footage, the view following it (on)
     bool render_edits;   // an edited clip's file in Clips is its edit rendered, the original in Source (on)
@@ -1151,6 +1171,8 @@ struct Timeline {
     u32           frame_clock;
     i64           pending_key, failed_key, shown_key;
     char          session_name[128];
+    ClipAudio     session_audio; // the session dialog's sound for its save: Options' Clip audio when it opens
+    bool          session_audio_open; // the dialog shows its sound chips
     u32           job;          // the last save started here
     // Delete footage (erase.cpp): the selection asked about, then deleted
     bool          erase_ask;    // open the confirm next frame
@@ -1213,6 +1235,8 @@ struct Session {
     bool         picked;           // its game was changed by hand (Change game); detection doesn't rename it
     Path         buffer;           // the buffer folder its footage is in: the buffer's when it was made, and where a
                                    // buffer move took it; another folder once the buffer setting changed without it
+    ClipAudio    audio;            // with audio_own, its save's sound (the Timeline's session dialog); in memory only
+    bool         audio_own;
 };
 
 // A row that slides sideways (kit_strip_* in ui.cpp): where it is and where it's gliding to (px), and where and

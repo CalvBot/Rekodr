@@ -3118,6 +3118,91 @@ static void opt_rows_ffmpeg(Config &c)
     opt_row_end();
 }
 
+// Clip audio's controls, in Options and in the Timeline's session dialog: what the Mix takes, a chip per kind of
+// track; the mics in it with their sound or as recorded; the tracks the file keeps. Each returns true on a change.
+static const char *const CLIP_MIX_CHIPS[] = {"Games", "Chat", "Other apps", "Mic", "Extra mics"}; // MixPart order
+static const char *const CLIP_MIC_LABELS[] = {"With effects", "Raw"};
+static const char *const CLIP_TRACK_LABELS[] = {"Main + every track", "Main track only"};
+
+static f32 clip_mix_chips_w()
+{
+    f32 w = 0;
+    for (const char *c : CLIP_MIX_CHIPS) w += ImGui::CalcTextSize(c).x + 2 * kit_px(14);
+    return w + (COUNT(CLIP_MIX_CHIPS) - 1) * kit_px(6);
+}
+
+static bool clip_mix_chips(const char *id, ClipAudio *a)
+{
+    bool changed = false;
+    ImGui::PushID(id);
+    for (i32 i = 0; i < COUNT(CLIP_MIX_CHIPS); i++) {
+        if (i) ImGui::SameLine(0, kit_px(6));
+        u8 bit = (u8)(1 << i);
+        if (kit_chip(CLIP_MIX_CHIPS[i], (a->mix & bit) != 0)) {
+            a->mix ^= bit;
+            changed = true;
+        }
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+static f32 clip_seg_w(const char *const *labels, i32 n)
+{
+    f32 w = 0;
+    for (i32 i = 0; i < n; i++) w = fmaxf(w, ImGui::CalcTextSize(labels[i]).x + 2 * ImGui::GetStyle().FramePadding.x);
+    return n * w + 2 * kit_px(3);
+}
+
+static bool clip_mic_seg(const char *id, ClipAudio *a)
+{
+    i32 sel = a->mic_raw ? 1 : 0;
+    if (!kit_segmented(id, CLIP_MIC_LABELS, 2, &sel)) return false;
+    a->mic_raw = sel == 1;
+    return true;
+}
+
+static bool clip_tracks_seg(const char *id, ClipAudio *a)
+{
+    i32 sel = a->main_only ? 1 : 0;
+    if (!kit_segmented(id, CLIP_TRACK_LABELS, 2, &sel)) return false;
+    a->main_only = sel == 1;
+    return true;
+}
+
+// The choice in a few words, for the session dialog's folded line: "Games, Chat, Other apps, Mic".
+static void clip_audio_text(const ClipAudio &a, char *out, i32 cap)
+{
+    i32 len = 0;
+    out[0] = 0;
+    for (i32 i = 0; i < COUNT(CLIP_MIX_CHIPS); i++)
+        if (a.mix & (1 << i)) len += snprintf(out + len, cap - len, "%s%s", len ? ", " : "", CLIP_MIX_CHIPS[i]);
+    if (!len) len = snprintf(out, cap, "Silent main track");
+    if (a.mic_raw && (a.mix & (MIX_MIC | MIX_EXTRA_MICS)) && len < cap) len += snprintf(out + len, cap - len, ", raw mic");
+    if (a.main_only && len < cap) snprintf(out + len, cap - len, ", main track only");
+}
+
+static void options_clip_audio(Config &c)
+{
+    ClipAudio was = c.clip_audio;
+    opt_row_begin("In the main track", 0, clip_mix_chips_w());
+    bool changed = clip_mix_chips("##clipmix", &c.clip_audio);
+    opt_row_end();
+    opt_row_begin("Mic in the main track", 0, clip_seg_w(CLIP_MIC_LABELS, 2));
+    changed |= clip_mic_seg("##clipmic", &c.clip_audio);
+    opt_row_end();
+    opt_row_begin("Tracks in the file", 0, clip_seg_w(CLIP_TRACK_LABELS, 2));
+    changed |= clip_tracks_seg("##cliptracks", &c.clip_audio);
+    opt_row_end();
+    if (changed) {
+        char a[128], b[128];
+        clip_audio_text(was, a, sizeof a);
+        clip_audio_text(c.clip_audio, b, sizeof b);
+        log_line("options: clip audio %s -> %s", a, b);
+        options_apply(0);
+    }
+}
+
 static void options_recording()
 {
     Config &c = g_app.config;
@@ -3327,8 +3412,9 @@ static void options_recording()
     opt_card_end();
     mic_sound_popup();
 
-    opt_section("AUDIO");
+    opt_section("CLIP AUDIO");
     opt_card_begin();
+    options_clip_audio(c);
     if (opt_row_toggle("Voices in mono", "The Mic and chat tracks in saves, at half the size", "##voicemono", &c.voice_mono)) {
         log_line("options: voices %s", c.voice_mono ? "mono" : "stereo");
         options_apply(0);

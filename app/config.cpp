@@ -276,6 +276,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->steam_type_check = true;
     str_set(c->art_service.s, ART_SERVICE_HOST);
     c->voice_mono = true;
+    c->clip_audio = CLIP_AUDIO_DEFAULT;
     c->timeline_live = true;
     wchar_t time_format[80] = L"";
     c->clock_24h = !GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_STIMEFORMAT, time_format, 80) ||
@@ -306,6 +307,36 @@ static AppCategory category_parse(const char *s)
     if (!strcmp(s, "communication")) return CAT_COMMUNICATION;
     if (!strcmp(s, "ignored")) return CAT_IGNORED;
     return CAT_NONE;
+}
+
+// clip_mix in the config file: the MixPart bits as words, "games chat apps mic"; "none" for nothing.
+static const char *const CLIP_MIX_WORDS[] = {"games", "chat", "apps", "mic", "extra_mics"};
+
+static void clip_mix_text(u8 mix, char *out, i32 cap)
+{
+    i32 len = 0;
+    out[0] = 0;
+    for (i32 i = 0; i < COUNT(CLIP_MIX_WORDS); i++)
+        if (mix & (1 << i)) len += snprintf(out + len, cap - len, "%s%s", len ? " " : "", CLIP_MIX_WORDS[i]);
+    if (!len) snprintf(out, cap, "none");
+}
+
+static u8 clip_mix_parse(const char *text)
+{
+    u8 mix = 0;
+    char word[32];
+    for (const char *p = text; *p;) {
+        while (*p == ' ' || *p == ',') p++;
+        i32 n = 0;
+        while (*p && *p != ' ' && *p != ',') {
+            if (n + 1 < (i32)sizeof word) word[n++] = *p;
+            p++;
+        }
+        word[n] = 0;
+        for (i32 i = 0; i < COUNT(CLIP_MIX_WORDS); i++)
+            if (!strcmp(word, CLIP_MIX_WORDS[i])) mix |= (u8)(1 << i);
+    }
+    return mix;
 }
 
 static const char *session_mode_name(SessionMode m)
@@ -1029,6 +1060,9 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "cam_on")) boolean(&c->cam_on);
     else if (!strcmp(key, "cam_device")) str_set(c->cam_device.s, value);
     else if (!strcmp(key, "mic_raw")) boolean(&c->mic_raw);
+    else if (!strcmp(key, "clip_mix")) c->clip_audio.mix = clip_mix_parse(value);
+    else if (!strcmp(key, "clip_mix_mic")) c->clip_audio.mic_raw = !strcmp(value, "raw");
+    else if (!strcmp(key, "clip_tracks")) c->clip_audio.main_only = !strcmp(value, "main");
     else if (!strcmp(key, "primary_mic")) str_set(c->primary_mic, value);
     else if (!strcmp(key, "dev_log")) boolean(&c->dev_log);
     else if (!strcmp(key, "hotkey")) {
@@ -1305,6 +1339,12 @@ static bool config_save(const Config &c, const Paths &paths)
     boolean("cam_on", c.cam_on);
     fprintf(f, "cam_device = %s\n", c.cam_device.s);
     boolean("mic_raw", c.mic_raw);
+    {
+        char mix[64];
+        clip_mix_text(c.clip_audio.mix, mix, sizeof mix);
+        fprintf(f, "clip_mix = %s\nclip_mix_mic = %s\nclip_tracks = %s\n", mix, c.clip_audio.mic_raw ? "raw" : "effects",
+                c.clip_audio.main_only ? "main" : "all");
+    }
     fprintf(f, "primary_mic = %s\n", c.primary_mic);
     boolean("dev_log", c.dev_log);
     fprintf(f, "accent = %06x\ncard_width = %d\ngames_collapsed = %d\n", c.accent, c.card_width, c.games_collapsed ? 1 : 0);

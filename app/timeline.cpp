@@ -69,6 +69,7 @@ struct TlShared {
 static TlShared g_tl;
 
 static i64 g_tl_mark_show; // `show timeline-at`: the marker whose note to open, by its time; 0 = none
+static i32 g_tl_session_show; // `show session`: open the session dialog, 2 = with its sound unfolded; 0 = none
 
 // Main thread: when the index was last used off the Timeline screen (timeline_keyframe, timeline_keyframes). The
 // tick keeps it for TL_KEEP_MS after that, so a caller that keeps asking never sees it freed and read whole again.
@@ -993,6 +994,12 @@ static bool tl_has_text(const char *name, const char *part)
     return !part[0];
 }
 
+// Clip audio's controls (options.cpp)
+static bool clip_mix_chips(const char *id, ClipAudio *a);
+static bool clip_mic_seg(const char *id, ClipAudio *a);
+static bool clip_tracks_seg(const char *id, ClipAudio *a);
+static void clip_audio_text(const ClipAudio &a, char *out, i32 cap);
+
 static bool tl_save(SaveKind kind, bool edit)
 {
     Timeline &tl = g_app.timeline;
@@ -1009,6 +1016,10 @@ static bool tl_save(SaveKind kind, bool edit)
         if (!n[0] && games_in(*tl.idx, tl.sel_in, tl.sel_out, top, 1)) n = top[0].exe;
         u32 sid = sessions_add_manual(tl.sel_in, tl.sel_out, n, &tl.idx_dir);
         if (!sid) return false;
+        if (Session *made = session_find(sid)) {
+            made->audio = tl.session_audio;
+            made->audio_own = true;
+        }
         sessions_save(sid);
         const Session *ses = session_find(sid);
         if (ses && ses->state == SES_SAVING) id = ses->job;
@@ -3917,7 +3928,8 @@ static void screen_timeline()
         if (kit_button(ICON_EDIT "  Save and edit", KIT_SECONDARY, ImVec2(w2, 0), can)) tl_save(SAVE_CLIP, true);
         ImGui::SameLine(0, bgap);
         ImVec2 ses_pos = ImGui::GetCursorScreenPos();
-        if (kit_button(ICON_GAME "  Session...", KIT_SECONDARY, ImVec2(w3, 0), can)) ImGui::OpenPopup("##session");
+        if (kit_button(ICON_GAME "  Session...", KIT_SECONDARY, ImVec2(w3, 0), can) || g_tl_session_show)
+            ImGui::OpenPopup("##session");
         ImGui::SameLine(0, bgap);
         kit_next_tip("Delete footage", "Delete");
         // Only the buffer's own footage: a folder the buffer left isn't trimmed or deleted from
@@ -4040,11 +4052,17 @@ static void screen_timeline()
             f32 fw = 300 * s, bh = ImGui::GetFrameHeight(), aw = bh;
             if (ImGui::IsWindowAppearing()) {
                 tl_games_make(b, now);
+                tl.session_audio = g_app.config.clip_audio;
+                tl.session_audio_open = false;
                 tl.session_name[0] = 0;
                 if (game_count) audio_display_name(g_app.config, games[0].exe, tl.session_name, sizeof tl.session_name);
                 tl.suggest_pick = -1;
                 tl.suggest_close = tl.suggest_was_open = false;
                 tl.suggest_refocus = true;
+            }
+            if (g_tl_session_show) { // `show session` while it's open
+                tl.session_audio_open = g_tl_session_show == 2;
+                g_tl_session_show = 0;
             }
             i32 match[COUNT(g_tl_games)], match_count = 0;
             for (i32 i = 0; i < g_tl_game_count; i++)
@@ -4143,6 +4161,33 @@ static void screen_timeline()
             }
             ImGui::PopStyleVar();
             tl.suggest_close = false;
+
+            // Its sound: one line saying what the main track takes, opening to Clip audio's chips for this save
+            ImGui::Dummy(ImVec2(0, 2 * s));
+            {
+                char what[160];
+                clip_audio_text(tl.session_audio, what, sizeof what);
+                ImVec2 la = ImGui::GetCursorScreenPos();
+                if (ImGui::InvisibleButton("##sound", ImVec2(fw, bh))) tl.session_audio_open = !tl.session_audio_open;
+                bool hot = ImGui::IsItemHovered();
+                f32 ty2 = floorf(la.y + (bh - ImGui::GetFontSize()) / 2);
+                pd->AddText(ImVec2(la.x, ty2), col32(COL_DIM), "Sound");
+                f32 wx = la.x + ImGui::CalcTextSize("Sound").x + 12 * s;
+                text_clipped(pd, ImVec2(wx, ty2), la.x + fw - aw - wx, col32(hot ? COL_TEXT : COL_DIM), what);
+                ImGui::PushFont(g_font_icon);
+                const char *arrow_icon = tl.session_audio_open ? ICON_CHEVRON_UP : ICON_DOWN;
+                ImVec2 as = ImGui::CalcTextSize(arrow_icon);
+                pd->AddText(ImVec2(floorf(la.x + fw - aw + (aw - as.x) / 2), floorf(la.y + (bh - as.y) / 2)),
+                            col32(hot ? COL_TEXT : COL_DIM), arrow_icon);
+                ImGui::PopFont();
+            }
+            if (tl.session_audio_open) {
+                clip_mix_chips("##sesmix", &tl.session_audio);
+                ImGui::Dummy(ImVec2(0, 2 * s));
+                clip_mic_seg("##sesmic", &tl.session_audio);
+                ImGui::SameLine(0, bgap);
+                clip_tracks_seg("##sestracks", &tl.session_audio);
+            }
 
             ImGui::Dummy(ImVec2(0, 6 * s));
             f32 hw = (fw - bgap) / 2;
