@@ -222,8 +222,9 @@ static void test_capture_allowed()
         T(capture_allowed(c));
     }
     T(is_test_copy() && !capture_allowed(c));
+    T(!rr_records_video(c, "") && rr_records_video(c, "--test-source")); // no buffer unless asked
     c.test_record = true;
-    T(capture_allowed(c));
+    T(capture_allowed(c) && rr_records_video(c, ""));
     LONG opened = g_audio_clients;
     CoInitializeEx(0, COINIT_MULTITHREADED);
     IAudioClient *client = 0;

@@ -174,7 +174,8 @@ static bool hex_get(const char *text, void *dst, i32 n)
 struct RecRole {
     RecLink link;
     HANDLE  stop;         // manual-reset: main said quit
-    bool    test_source;  // --test-source
+    bool    test_source;  // the test picture: --test-source, or any test copy
+    bool    records;      // rr_records_video
     bool    started;      // the workers run (after the first settings)
     bool    detecting;    // detect_thread was started
     bool    main_seen;    // main has connected at least once
@@ -242,8 +243,8 @@ static void rr_start_workers()
     wide_to_utf8(s.buffer_dir.s, dir8, sizeof dir8);
     if (s.buffer_by_size) log_line("buffer %s: keeping %g GB, at least %g GB free", dir8, s.buffer_gb, s.min_free_gb);
     else log_line("buffer %s: keeping %g h, at least %g GB free", dir8, s.buffer_hours, s.min_free_gb);
-    if (g_rr.test_source) log_line("recording a test picture (--test-source)");
-    if (capture_allowed(g_app.config) || g_rr.test_source) g_rec.recorder_thread = thread_start(recorder_thread, 0);
+    if (g_rr.records && g_rr.test_source) log_line("recording a test picture");
+    if (g_rr.records) g_rec.recorder_thread = thread_start(recorder_thread, 0);
     else log_line("test copy: nothing is recorded (test_record = true records video)");
     if (capture_allowed(g_app.config) && !g_rr.test_source) cam_worker_start(); // a test picture: no camera
     g_rec.prune_thread = thread_start(prune_thread, 0);
@@ -475,6 +476,13 @@ static LONG WINAPI rr_on_crash(EXCEPTION_POINTERS *info)
 // Whether the recorder records the test picture: asked to, or in any test copy, which never records the screen
 static bool rr_wants_test_source(const char *args) { return strstr(args, "--test-source") || test_picture_only(); }
 
+// Whether the recorder records video at all: the real Rekodr always, a test copy only when asked for the test
+// picture (--test-source) or with test_record = true. Otherwise it writes no buffer.
+static bool rr_records_video(const Config &c, const char *args)
+{
+    return capture_allowed(c) || strstr(args, "--test-source");
+}
+
 // `rekodr.exe record [--test-source]`. Returns the exit code.
 static int record_main(const char *args)
 {
@@ -501,6 +509,7 @@ static int record_main(const char *args)
     });
     _set_purecall_handler([] { log_line("pure virtual call"); __debugbreak(); });
     if (!config_load(&g_app.config, g_app.paths)) config_defaults(&g_app.config, g_app.paths);
+    g_rr.records = rr_records_video(g_app.config, args);
     g_dev = g_app.config.dev_log || dev_env();
     {
         char build[96];
