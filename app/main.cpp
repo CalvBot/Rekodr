@@ -280,7 +280,7 @@ static void run_command(const char *text)
             // as under the mouse, setup-key-units: with the length's units open, setup-key-tip: with the example
             // tooltip under its card), its folder, game detection, development or sharing page;
             // setup-sharing-address(-edit) with the links' address window (at its name box), setup-sharing-r2-off as
-            // for an account without R2, setup-sharing-hover-1 with its files card as under the mouse; in a
+            // for an account without R2, setup-sharing-hover-<1|2> with its left or right card as under the mouse; in a
             // test copy
             // setup-folder-drives-<n> shows n made-up drives
             ui_show(SCREEN_LIBRARY);
@@ -320,7 +320,7 @@ static void run_command(const char *text)
                 g_app.options.tab = t;
                 g_app.options.find[0] = 0;
                 g_opt_top = true;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, setup-sharing-address, setup-sharing-address-edit, setup-sharing-r2-off, setup-sharing-hover-1, cloudflare-r2-off)", arg);
+            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, setup-sharing-address, setup-sharing-address-edit, setup-sharing-r2-off, setup-sharing-hover-<1|2>, cloudflare-r2-off)", arg);
         }
         ui_wake();
     } else if (!strcmp(cmd, "sign-out")) { // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
