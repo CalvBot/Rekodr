@@ -10,36 +10,38 @@
 # <page> is anything `rekodr.exe show` takes: setup, setup-folder, setup-detection, setup-development,
 # setup-sharing, setup-sharing-r2-off, setup-sharing-r2-waiting, cloudflare, ...
 #
-# Only one of our copies is ever open: before it starts one, every test copy on the PC (any worktree's, any home's) is
-# sent `quit`, as `rekodr.exe quit` with its home would. The installed Rekodr is never touched: a test copy's message
-# window is rekodr.msg.dev.<home hash>, the installed one's plain rekodr.msg.
+# Each worktree has two look copies, in git-ignored folders: build\look\ with its home in build\look-home\ (left
+# open, -ForCalvin or not), and build\look-shot\ with build\look-shot-home\ (-Shot). A hand-off for Calvin has
+# for-calvin.txt in its home. Which copies a run quits, of every worktree's look copies (test.bat's copies and the
+# installed Rekodr are never touched):
+#   -ForCalvin  all of them, older hand-offs too: Calvin sees the newest
+#   otherwise   its own, and others only when they are no hand-off and older than 60 s (stuck); it waits for a
+#               younger one to finish first. A hand-off from another worktree stays open beside it.
+# A copy is quit as `rekodr.exe quit` with its home. A recorder whose copy was ended from outside (Task Manager) goes
+# on alone with no window to send `quit` to: a copy of its home is started, takes it over, and is quit.
 #
-# The copy runs from build\look\ with its home in build\look-home\ (both git-ignored), one per worktree. It is a
-# test copy (REKODR_HOME, and REKODR_TEST so it never starts without its home): it opens on the rightmost monitor
-# without taking focus, records nothing (with test_record = false a test copy's recorder writes no buffer, and a
-# test copy never captures the screen, a window, a camera or any sound), and leaves the hotkeys and Windows' Run
-# list alone. Its settings turn the art service, stats and the mic off.
+# A look copy is a test copy (REKODR_HOME, and REKODR_TEST so it never starts without its home): it opens on the
+# rightmost monitor without taking focus, records nothing (with test_record = false a test copy's recorder writes no
+# buffer, and a test copy never captures the screen, a window, a camera or any sound), and leaves the hotkeys and
+# Windows' Run list alone. Its settings turn the art service, stats and the mic off.
 param([Parameter(Mandatory)][string]$Page, [switch]$NoBuild, [switch]$ForCalvin, [string]$Shot)
 $ErrorActionPreference = "Stop"
 $start = Get-Date
 $build = Join-Path $PSScriptRoot "build"
-$look = Join-Path $build "look"
+$dir = if ($Shot) { "look-shot" } else { "look" }
+$look = Join-Path $build $dir
 $exe = Join-Path $look "rekodr.exe"
-$env:REKODR_HOME = Join-Path $build "look-home"
+$lookHome = Join-Path $build "$dir-home"
+$env:REKODR_HOME = $lookHome
 $env:REKODR_TEST = "1"
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @"
-using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+using System; using System.Runtime.InteropServices;
 public static class QuickLook {
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cb; public RECT mon, work; public uint flags; }
-    [StructLayout(LayoutKind.Sequential)] struct COPYDATASTRUCT { public IntPtr dw; public int cb; public IntPtr data; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr wp, ref COPYDATASTRUCT lp, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -47,27 +49,6 @@ public static class QuickLook {
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
     static void PerMonitor() { SetThreadDpiAwarenessContext(new IntPtr(-4)); } // real pixels on every monitor
-
-    // Sends `quit` to every running test copy (main.cpp's send_to_running) and returns their process ids
-    public static uint[] QuitTestCopies() {
-        var pids = new List<uint>();
-        byte[] text = Encoding.ASCII.GetBytes("quit");
-        IntPtr buf = Marshal.AllocHGlobal(text.Length);
-        Marshal.Copy(text, 0, buf, text.Length);
-        IntPtr msgOnly = new IntPtr(-3); // HWND_MESSAGE
-        for (IntPtr h = FindWindowExW(msgOnly, IntPtr.Zero, null, null); h != IntPtr.Zero; h = FindWindowExW(msgOnly, h, null, null)) {
-            var cls = new StringBuilder(64);
-            GetClassNameW(h, cls, cls.Capacity);
-            if (!cls.ToString().StartsWith("rekodr.msg.dev.")) continue;
-            uint pid; GetWindowThreadProcessId(h, out pid);
-            COPYDATASTRUCT cd = new COPYDATASTRUCT { dw = new IntPtr(0x4B424C43) /* COPYDATA_COMMAND */, cb = text.Length, data = buf };
-            IntPtr result;
-            SendMessageTimeoutW(h, 0x4A /* WM_COPYDATA */, IntPtr.Zero, ref cd, 2 /* SMTO_ABORTIFHUNG */, 5000, out result);
-            pids.Add(pid);
-        }
-        Marshal.FreeHGlobal(buf);
-        return pids.ToArray();
-    }
 
     // Moves the window to the middle of the primary monitor's work area, without activating or raising it
     public static void Centre(IntPtr h) {
@@ -96,8 +77,75 @@ public static class QuickLook {
 }
 "@
 
-function Stop-TestCopies {
-    foreach ($id in [QuickLook]::QuitTestCopies()) { Wait-Process -Id $id -Timeout 20 -ErrorAction SilentlyContinue }
+# Every worktree's running look copies, one per exe: its home, whether it's a hand-off, its age, and whether only a
+# recorder is left of it
+function Get-LookCopies {
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'rekodr.exe'" |
+        Where-Object { $_.ExecutablePath -match '\\build\\look(-shot)?\\rekodr\.exe$' })
+    foreach ($g in ($procs | Group-Object ExecutablePath)) {
+        $dirOf = Split-Path $g.Name
+        $h = Join-Path (Split-Path $dirOf) ((Split-Path $dirOf -Leaf) + "-home")
+        $main = @($g.Group | Where-Object { $_.CommandLine -notmatch '"?\s+record\b' })
+        $born = ($(if ($main) { $main } else { $g.Group }) | Measure-Object CreationDate -Minimum).Minimum
+        [pscustomobject]@{
+            Exe = $g.Name; Home = $h; HandOff = Test-Path (Join-Path $h "for-calvin.txt")
+            Age = ((Get-Date) - $born).TotalSeconds; RecorderOnly = -not $main; Pids = @($g.Group.ProcessId)
+        }
+    }
+}
+
+# Quits one look copy the way `rekodr.exe quit` with its home does
+function Stop-LookCopy($c) {
+    $mine = $env:REKODR_HOME
+    $env:REKODR_HOME = $c.Home
+    try {
+        if ($c.RecorderOnly) { # a copy of its home takes the recorder over, so its quit stops the recorder too
+            $taker = Start-Process $c.Exe -ArgumentList open -PassThru
+            for ($i = 0; $i -lt 100 -and $taker.MainWindowHandle -eq [IntPtr]::Zero -and -not $taker.HasExited; $i++) {
+                Start-Sleep -Milliseconds 100
+                $taker.Refresh()
+            }
+            Start-Sleep -Seconds 2
+        }
+        & $c.Exe quit
+        foreach ($id in $c.Pids) { Wait-Process -Id $id -Timeout 20 -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 500
+    } finally {
+        $env:REKODR_HOME = $mine
+    }
+}
+
+# Makes way for this run's copy by the rules at the top. Stops the script, copying nothing, if its own exe is
+# still in use.
+function Clear-LookCopies {
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        $waiting = $false
+        foreach ($c in Get-LookCopies) {
+            if ($ForCalvin -or $c.Exe -eq $exe) {
+                if ($c.Exe -eq $exe -and $c.HandOff -and -not $ForCalvin) {
+                    Write-Host "This worktree's copy at $($c.Exe) is open for Calvin; -ForCalvin replaces it."
+                    exit 1
+                }
+                Stop-LookCopy $c
+            } elseif ($c.HandOff) {
+                Write-Host "Leaving Calvin's copy from $($c.Exe) open."
+            } elseif ($c.Age -ge 60) {
+                Write-Host "Quitting a look copy that's been open $([int]$c.Age) s: $($c.Exe)"
+                Stop-LookCopy $c
+            } else {
+                Write-Host "Waiting for another look copy to finish: $($c.Exe)"
+                $waiting = $true
+            }
+        }
+        if ($waiting) { Start-Sleep -Seconds 2 }
+    } while ($waiting -and (Get-Date) -lt $deadline)
+    $left = @(Get-LookCopies | Where-Object { $_.Exe -eq $exe -or ($ForCalvin) -or (-not $_.HandOff) })
+    if ($left) {
+        $list = ($left | ForEach-Object { "  $($_.Exe), pids $($_.Pids -join ', ')" }) -join "`n"
+        Write-Host "These look copies didn't quit, so nothing was copied or opened:`n$list"
+        exit 1
+    }
 }
 
 if (-not $NoBuild) {
@@ -105,29 +153,38 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 
-Stop-TestCopies
-New-Item -ItemType Directory -Force $look, (Join-Path $env:REKODR_HOME "config") | Out-Null
+Clear-LookCopies
+New-Item -ItemType Directory -Force $look, (Join-Path $lookHome "config") | Out-Null
 Copy-Item (Join-Path $build "rekodr.exe") $exe
 Get-ChildItem (Join-Path $build "*.dll") | ForEach-Object {
     $to = Join-Path $look $_.Name
     if (-not (Test-Path $to) -or (Get-Item $to).LastWriteTime -lt $_.LastWriteTime) { Copy-Item $_.FullName $to }
 }
+$marker = Join-Path $lookHome "for-calvin.txt"
+if ($ForCalvin -and -not $Shot) { Set-Content $marker "Calvin's quick look: $Page" }
+else { Remove-Item $marker -ErrorAction SilentlyContinue }
 
 # The test copy's settings: no art service, no stats, no mic, no recording
-$settings = Join-Path $env:REKODR_HOME "config\settings.txt"
+$settings = Join-Path $lookHome "config\settings.txt"
 $want = [ordered]@{ art_service = ""; send_stats = "false"; mic = "false"; mic_raw = "false"; test_record = "false" }
 $lines = if (Test-Path $settings) { @(Get-Content $settings) } else { @() }
 $lines = @($lines | Where-Object { -not $want.Contains(($_ -split " = ", 2)[0]) })
 foreach ($k in $want.Keys) { $lines += "$k = $($want[$k])" }
 Set-Content $settings $lines
 
-# `show` reaches only a running copy: wait for the copy's window first
-$app = Start-Process $exe -PassThru
+# `show` reaches only a running copy: wait for the copy's window first. `open` shows the window even when the home's
+# setup is done, where a plain start goes to the tray.
+$app = Start-Process $exe -ArgumentList open -PassThru
 for ($i = 0; $i -lt 100 -and $app.MainWindowHandle -eq [IntPtr]::Zero -and -not $app.HasExited; $i++) {
     Start-Sleep -Milliseconds 100
     $app.Refresh()
 }
-if ($app.MainWindowHandle -eq [IntPtr]::Zero) { Write-Host "The copy's window didn't open"; Stop-TestCopies; exit 1 }
+$own = { Get-LookCopies | Where-Object Exe -eq $exe }
+if ($app.MainWindowHandle -eq [IntPtr]::Zero) {
+    Write-Host "The copy's window didn't open"
+    foreach ($c in & $own) { Stop-LookCopy $c }
+    exit 1
+}
 if ($ForCalvin -and -not $Shot) { [QuickLook]::Centre($app.MainWindowHandle) }
 & $exe show $Page
 if ($Shot) {
@@ -141,7 +198,7 @@ if ($Shot) {
     $g.Dispose()
     $bmp.Save([IO.Path]::GetFullPath($Shot), [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
-    Stop-TestCopies
+    foreach ($c in & $own) { Stop-LookCopy $c }
     Write-Host ("{0} saved in {1:n1} s; the copy has quit" -f $Shot, ((Get-Date) - $start).TotalSeconds)
 } else {
     Write-Host ("{0} open in {1:n1} s" -f $Page, ((Get-Date) - $start).TotalSeconds)
