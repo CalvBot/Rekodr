@@ -1044,7 +1044,7 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     f32 foot_y = y + head_h + box_h + dp(14);
     if (guide) {
         f32 gy = setup_share_card(dl, la, rb, "Turn on R2 in Cloudflare", false, false);
-        r2_off_guide(dl, ImVec2(la.x + pad, gy), ImVec2(rb.x - pad, gy + box_h));
+        r2_off_guide(dl, ImVec2(la.x + pad, gy), ImVec2(rb.x - pad, gy + box_h), "setup", st);
         if (st.state == R2_SETUP_R2_OFF) setup_share_r2_off(dl, la.x + pad, rb.x - pad, foot_y, slot + fh, st);
         else {
             char status[400];
