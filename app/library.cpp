@@ -4101,11 +4101,7 @@ static bool lib_dialog_begin(const char *id)
     bool open = ImGui::BeginPopupModal(id, 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar |
                                                   ImGuiWindowFlags_AlwaysAutoResize);
     lib_popup_style_pop();
-    if (open) {
-        // Idle frames stop after a few; keep drawing until the dimmed background has faded in.
-        if (ImGui::IsWindowAppearing()) ui_wake(30);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kit_px(8), kit_px(6)));
-    }
+    if (open) ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kit_px(8), kit_px(6)));
     return open;
 }
 
