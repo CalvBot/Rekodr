@@ -4039,15 +4039,18 @@ static void opt_space_row()
     opt_row_end();
 }
 
-// The account's reads this month as a bar of r2_read_cap (r2.cpp pauses the links near it)
+// The account's reads this month as a bar of r2_read_cap (r2.cpp pauses the links near it). Like every row of the
+// card it has its dim line: when the links pause, or why they are paused or stopped.
 static void opt_reads_row()
 {
     Config &c = g_app.config;
     R2Usage u = r2_usage();
     bool known = r2_ready() && u.account_reads >= 0;
     opt_row_begin("Reads this month",
-                  u.charged ? "Links are stopped: Cloudflare shows R2 charges of $0.01 or more" : u.capped ? "Links are paused until the 1st" : 0,
-                  opt_wide_w(), dp(52));
+                  u.charged ? "Links are stopped: Cloudflare shows R2 charges of $0.01 or more"
+                  : u.capped ? "Links are paused until the 1st"
+                             : "Links pause near the limit, until the 1st",
+                  opt_wide_w());
     ImVec2 a, z;
     opt_bar_frame(&a, &z);
     char got[24], cap[24], t[64];
@@ -4068,15 +4071,16 @@ static void opt_reads_row()
 }
 
 // The clip pages' Worker requests today (UTC, every Worker of the account) as a bar of R2_PAGES_PAUSE, where r2.cpp
-// turns the pages' address off until the day ends; with a warning when the account has Workers Paid
+// turns the pages' address off until the day ends; its dim line says so, or warns when the account has Workers Paid
 static void opt_pages_row()
 {
     R2Usage u = r2_usage();
     bool known = r2_ready() && u.worker_requests >= 0;
     opt_row_begin("Page requests today",
                   u.pages_off ? "Clip pages are off until 00:00 UTC" :
-                  u.workers_paid ? "Your account has Workers Paid: requests past its allowance are billed" : 0,
-                  opt_wide_w(), dp(52));
+                  u.workers_paid ? "Your account has Workers Paid: requests past its allowance are billed"
+                                 : "Clip pages pause at the limit, until 00:00 UTC",
+                  opt_wide_w());
     ImVec2 a, z;
     opt_bar_frame(&a, &z);
     char got[24], cap[24], t[64];
@@ -5277,7 +5281,8 @@ static void opt_storage_cloudflare()
         static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",
                                             "Only fixes you pick in between"};
         ImGui::BeginDisabled(!c.art_service.s[0]);
-        if (opt_row_combo("Clip page updates", 0, "##clipupdates", items, notes, COUNT(items), &c.clip_updates, dp(360))) {
+        if (opt_row_combo("Clip page updates", notes[c.clip_updates ? 1 : 0], "##clipupdates", items, notes, COUNT(items),
+                          &c.clip_updates, dp(360))) {
             log_line("options: clip page updates %s", c.clip_updates ? "with app updates" : "automatic");
             options_apply(0);
         }
