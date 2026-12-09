@@ -2526,6 +2526,97 @@ static const char *tl_detail_label(const char *key)
 // always, the main one in Simple).
 static const i32 TL_LANES = 4;
 
+// The zoom bar at y (h tall) over the bars c.x0..c.x1: the whole buffer, with a window on the part shown. Drag the
+// window to pan, either end to zoom (with Shift around the playhead), beside it to bring it there; double-click
+// shows everything. Changes the view; `c` is as it was before.
+static void tl_zoom_bar(ImDrawList *dl, const TlCanvas &c, f32 y_zoom, f32 zoom_bar_h, i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    ImGuiIO &io = ImGui::GetIO();
+    f32 s = g_dpi_scale;
+    bool has_sel = tl.sel_in && tl.sel_out > tl.sel_in;
+    static i32 grab;              // 1 the left end, 2 the right end, 3 the window
+    static i64 grab_off, grab_span, held_lo, held_hi, grab_start, grab_end, grab_play;
+    i64 lo = (b.oldest_us ? b.oldest_us : now - TL_DAY) - c.span / 30, hi = now + c.span / 30;
+    if (c.start < lo) lo = c.start;
+    if (c.start + c.span > hi) hi = c.start + c.span;
+    f32 bx0 = c.x0, bw = c.x1 - c.x0;
+    ImGui::SetCursorScreenPos(ImVec2(bx0, y_zoom - 4 * s));
+    ImGui::InvisibleButton("##zoombar", ImVec2(bw, zoom_bar_h + 8 * s));
+    bool active = ImGui::IsItemActive(), hot = ImGui::IsItemHovered() || active;
+    if (active && grab) { lo = held_lo; hi = held_hi; } // still for the whole drag
+    f64 whole = (f64)(hi - lo);
+    auto bx = [&](i64 t) { return bx0 + (f32)((f64)(t - lo) / whole * bw); };
+    auto bt = [&](f32 x) { return lo + (i64)((f64)(x - bx0) / bw * whole); };
+    // The window is drawn at least wide enough for its two grips
+    auto window = [&](f32 *wa, f32 *wb) {
+        *wa = bx(tl.view_end_us - tl.view_span_us);
+        *wb = bx(tl.view_end_us);
+        if (*wb - *wa < 14 * s) {
+            f32 m = (*wa + *wb) / 2;
+            *wa = m - 7 * s;
+            *wb = m + 7 * s;
+        }
+    };
+    f32 wa, wb, mx = io.MousePos.x;
+    window(&wa, &wb);
+    i32 over = fabsf(mx - wa) <= 7 * s && mx < (wa + wb) / 2 ? 1
+               : fabsf(mx - wb) <= 7 * s                  ? 2
+               : mx > wa && mx < wb                       ? 3
+                                                          : 0;
+    if (ImGui::IsItemActivated()) {
+        held_lo = lo;
+        held_hi = hi;
+        grab = over;
+        grab_span = tl.view_span_us;
+        grab_start = tl.view_end_us - tl.view_span_us;
+        grab_end = tl.view_end_us;
+        grab_play = tl_playhead();
+        tl.follow = false;
+        if (!grab) { // beside the window: it comes here and is held
+            tl.view_end_us = bt(mx) + grab_span / 2;
+            tl_clamp_view(now);
+            grab = 3;
+        }
+        grab_off = bt(mx) - (grab == 2 ? tl.view_end_us : tl.view_end_us - tl.view_span_us);
+    }
+    if (active && grab && ImGui::IsMousePosValid()) {
+        i64 t = bt(mx) - grab_off, end = tl.view_end_us, start = end - tl.view_span_us;
+        f64 a, z;
+        // Shift on an end: the work area scales around the playhead, which keeps its place on screen
+        if ((grab == 1 || grab == 2) && io.KeyShift &&
+            wa_scale((f64)grab_play, (f64)grab_start, (f64)grab_end, grab == 1, (f64)t, (f64)held_lo, (f64)held_hi,
+                     (f64)TL_MIN_SPAN, &a, &z)) {
+            tl.view_end_us = (i64)z;
+            tl.view_span_us = (i64)z - (i64)a;
+        } else if (grab == 1) {
+            if (t > end - TL_MIN_SPAN) t = end - TL_MIN_SPAN;
+            tl.view_span_us = end - t;
+        } else if (grab == 2) {
+            if (t < start + TL_MIN_SPAN) t = start + TL_MIN_SPAN;
+            tl.view_end_us = t;
+            tl.view_span_us = t - start;
+        } else {
+            tl.view_end_us = t + grab_span;
+        }
+        tl.follow = false;
+        tl_clamp_view(now);
+    }
+    if (ImGui::IsItemDeactivated()) grab = 0;
+    if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        i64 have = now - (b.oldest_us ? b.oldest_us : now - TL_DAY);
+        tl.view_span_us = have * 30 / 28; // the whole buffer inside the margins
+        tl.view_end_us = now + tl.view_span_us / 30;
+        tl.follow = false;
+        tl_clamp_view(now);
+    }
+    if ((hot && !active && (over == 1 || over == 2)) || (active && (grab == 1 || grab == 2)))
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    wa_draw_viewbar(dl, bx0, bx0 + bw, y_zoom, bx(tl.view_end_us - tl.view_span_us), bx(tl.view_end_us), hot,
+                    has_sel ? bx(tl.sel_in) : 0, has_sel ? bx(tl.sel_out) : 0, bx(tl_playhead()));
+}
+
 // A marker's whole note, with its time and a copy button on the top line. The note wraps at a reading width; a
 // short one gets a window just wide enough, a long one a taller window. Under it, its detail a line a pair, and a
 // Steam profile button when it names a player's SteamID64, or an Achievements button (the player's achievements
@@ -2960,88 +3051,8 @@ static void screen_timeline()
         dl->AddLine(ImVec2(x, y_tracks), ImVec2(x, y_bottom), col32(COL_DIM), 1.5f * s);
     }
 
-    // --- The zoom bar: the whole buffer, with a window on the part shown. Drag the window to pan, either end to
-    // zoom, beside it to bring it there; double-click shows everything. --------------------------------------------
-    {
-        static i32 grab;              // 1 the left end, 2 the right end, 3 the window
-        static i64 grab_off, grab_span, held_lo, held_hi, grab_start, grab_end, grab_play;
-        i64 lo = (b.oldest_us ? b.oldest_us : now - TL_DAY) - c.span / 30, hi = now + c.span / 30;
-        if (c.start < lo) lo = c.start;
-        if (c.start + c.span > hi) hi = c.start + c.span;
-        f32 bx0 = c.x0, bw = c.x1 - c.x0;
-        ImGui::SetCursorScreenPos(ImVec2(bx0, y_zoom - 4 * s));
-        ImGui::InvisibleButton("##zoombar", ImVec2(bw, zoom_bar_h + 8 * s));
-        bool active = ImGui::IsItemActive(), hot = ImGui::IsItemHovered() || active;
-        if (active && grab) { lo = held_lo; hi = held_hi; } // still for the whole drag
-        f64 whole = (f64)(hi - lo);
-        auto bx = [&](i64 t) { return bx0 + (f32)((f64)(t - lo) / whole * bw); };
-        auto bt = [&](f32 x) { return lo + (i64)((f64)(x - bx0) / bw * whole); };
-        // The window is drawn at least wide enough for its two grips
-        auto window = [&](f32 *wa, f32 *wb) {
-            *wa = bx(tl.view_end_us - tl.view_span_us);
-            *wb = bx(tl.view_end_us);
-            if (*wb - *wa < 14 * s) {
-                f32 m = (*wa + *wb) / 2;
-                *wa = m - 7 * s;
-                *wb = m + 7 * s;
-            }
-        };
-        f32 wa, wb, mx = io.MousePos.x;
-        window(&wa, &wb);
-        i32 over = fabsf(mx - wa) <= 7 * s && mx < (wa + wb) / 2 ? 1 : fabsf(mx - wb) <= 7 * s ? 2 : mx > wa && mx < wb ? 3 : 0;
-        if (ImGui::IsItemActivated()) {
-            held_lo = lo;
-            held_hi = hi;
-            grab = over;
-            grab_span = tl.view_span_us;
-            grab_start = tl.view_end_us - tl.view_span_us;
-            grab_end = tl.view_end_us;
-            grab_play = tl_playhead();
-            tl.follow = false;
-            if (!grab) { // beside the window: it comes here and is held
-                tl.view_end_us = bt(mx) + grab_span / 2;
-                tl_clamp_view(now);
-                grab = 3;
-            }
-            grab_off = bt(mx) - (grab == 2 ? tl.view_end_us : tl.view_end_us - tl.view_span_us);
-        }
-        if (active && grab && ImGui::IsMousePosValid()) {
-            i64 t = bt(mx) - grab_off, end = tl.view_end_us, start = end - tl.view_span_us;
-            f64 a, z;
-            // Shift on an end: the work area scales around the playhead, which keeps its place on screen
-            if ((grab == 1 || grab == 2) && io.KeyShift &&
-                wa_scale((f64)grab_play, (f64)grab_start, (f64)grab_end, grab == 1, (f64)t, (f64)held_lo, (f64)held_hi,
-                         (f64)TL_MIN_SPAN, &a, &z)) {
-                tl.view_end_us = (i64)z;
-                tl.view_span_us = (i64)z - (i64)a;
-            } else if (grab == 1) {
-                if (t > end - TL_MIN_SPAN) t = end - TL_MIN_SPAN;
-                tl.view_span_us = end - t;
-            } else if (grab == 2) {
-                if (t < start + TL_MIN_SPAN) t = start + TL_MIN_SPAN;
-                tl.view_end_us = t;
-                tl.view_span_us = t - start;
-            } else {
-                tl.view_end_us = t + grab_span;
-            }
-            tl.follow = false;
-            tl_clamp_view(now);
-        }
-        if (ImGui::IsItemDeactivated()) grab = 0;
-        if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            i64 have = now - (b.oldest_us ? b.oldest_us : now - TL_DAY);
-            tl.view_span_us = have * 30 / 28; // the whole buffer inside the margins
-            tl.view_end_us = now + tl.view_span_us / 30;
-            tl.follow = false;
-            tl_clamp_view(now);
-        }
-        if ((hot && !active && (over == 1 || over == 2)) || (active && (grab == 1 || grab == 2)))
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-        set_view();
-
-        wa_draw_viewbar(dl, bx0, bx0 + bw, y_zoom, bx(tl.view_end_us - tl.view_span_us), bx(tl.view_end_us), hot,
-                        has_sel ? bx(tl.sel_in) : 0, has_sel ? bx(tl.sel_out) : 0, bx(tl_playhead()));
-    }
+    tl_zoom_bar(dl, c, y_zoom, zoom_bar_h, now);
+    set_view();
 
     // --- Top left over the track names, a toggle: lit, every app has its own lane; off, the sound is in four lanes
     // (every app summed into its kind's). Its icon is drawn: three staggered track bars.
