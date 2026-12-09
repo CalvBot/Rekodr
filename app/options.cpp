@@ -4185,7 +4185,7 @@ static void opt_backup_cap_row(const OptBackup &b)
     opt_row_end();
 }
 
-// The player's ShareX uploaders (.sxcu in the uploaders folder, r2.cpp): stem, name and the host they send to.
+// The player's ShareX uploaders (.sxcu in the uploaders folder, r2/uploaders.cpp): stem, name and the host they send to.
 // Read again every 3 s, and at once after one is added or removed (link_uploader_add / _remove, library.cpp).
 struct OptUploader {
     char stem[64], name[64], host[96];

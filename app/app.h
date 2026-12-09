@@ -368,7 +368,7 @@ struct Config {
     i32  ach_rarer;       // percent of players: 1, 5 (default), 10 or 100 (any)
     i32  share_link_days; // how long a new bucket link lasts, in days: 0 forever (0), else 1 to LINK_DAYS_MAX; the
                           // last length picked in the Share menu
-    u8   embed_style;      // the look of a link's card, an index of the styles in r2.cpp (embed_style_id); saved
+    u8   embed_style;      // the look of a link's card, an index of the styles in r2/pages.cpp (embed_style_id); saved
                            // by its id ("classic")
     f32 folder_warn_gb;  // the Library warns once its clips and sessions hold more than this; 0 = never. Nothing
                          // is deleted (500)

@@ -1,0 +1,1051 @@
+// Links, included by rekodr.cpp after r2.cpp, which says how they work.
+
+// ---------------------------------------------------------------------------------------------------------------
+// Main thread
+
+// r2_refuses with the keys and reads as they are now.
+static const char *r2_bucket_refuses()
+{
+    R2Conf c;
+    bool keys = r2_conf(&c);
+    SecureZeroMemory(&c, sizeof c);
+    AcquireSRWLockShared(&g_r2.lock);
+    i64 now = now_us();
+    bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
+    bool fresh = r2_usage_fresh(g_r2.usage_us, now), billed = r2_billing_fresh(g_r2.billing_us, now);
+    bool charged = g_r2.charged, pages_off = g_r2.pages < 0;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (r2_removing()) return "Rekodr is being removed from your Cloudflare";
+    return r2_refuses(keys, capped, fresh, billed, charged, pages_off,
+                      r2_lost(g_app.config.r2_account, g_app.config.r2_bucket));
+}
+
+// Share's host rule for a link with no host given (share.cpp): where it goes and the copy's sizes, else why not.
+static bool share_link_plan(const wchar_t *path, const MediaInfo &m, const EditRecord *edit, const char *host,
+                            char *hosts, i32 cap, i64 *aim, i64 *limit, char *why, i32 why_cap);
+
+// A slot for a new job: a free one, else the oldest finished. -1 if all are busy.
+static i32 r2_new_job()
+{
+    i32 slot = -1;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    for (i32 i = 0; i < COUNT(g_r2.jobs); i++) {
+        R2Job &j = g_r2.jobs[i];
+        if (!j.id) { slot = i; break; }
+        if (j.state >= R2_DONE && (slot < 0 || j.id < g_r2.jobs[slot].id)) slot = i;
+    }
+    if (slot >= 0) {
+        g_r2.jobs[slot] = {};
+        g_r2.jobs[slot].id = ++g_r2.next_id;
+        g_r2.jobs[slot].state = R2_QUEUED;
+        g_r2.cancel[slot] = 0;
+        g_r2.work[slot] = {};
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return slot;
+}
+
+static u32 r2_fail_now(i32 slot, const char *error)
+{
+    u32 id = g_r2.jobs[slot].id;
+    r2_job_end(id, false, "", error);
+    return id;
+}
+
+// Starts the copy for a job whose file has been probed.
+static void r2_start_copy(i32 slot)
+{
+    R2Work &w = g_r2.work[slot];
+    if (r2_cancelled(g_r2.jobs[slot].id)) {
+        r2_fail_now(slot, "Cancelled");
+        return;
+    }
+    char stem[256];
+    if (w.title[0]) str_set(stem, w.title);
+    else {
+        const wchar_t *name = wcsrchr(w.src.s, L'\\');
+        wide_to_utf8(name ? name + 1 : w.src.s, stem, sizeof stem);
+        char *dot = strrchr(stem, '.');
+        if (dot) *dot = 0;
+    }
+    char why[160];
+    static const EditRecord none = {};
+    const EditRecord *edit = memcmp(&w.edit, &none, sizeof none) ? &w.edit : 0;
+    // No copy size yet: Share's rule decides, on the host picked if there is one
+    if (!w.aim && !share_link_plan(w.src.s, w.info, edit, w.hosts[0] ? w.hosts : 0, w.hosts, sizeof w.hosts, &w.aim,
+                                   &w.limit, why, sizeof why)) {
+        r2_fail_now(slot, why);
+        return;
+    }
+    if (!strcmp(w.hosts, "r2"))
+        if (const char *no = r2_bucket_refuses()) {
+            r2_fail_now(slot, no);
+            return;
+        }
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.jobs[slot].state = R2_PREPARING;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    // A session in the bucket keeps its tracks (for editors), so cards always get their own one-track copy
+    bool page = !strcmp(w.hosts, "r2") && g_app.config.share_link_page, session = path_is_session(w.src.s);
+    f64 secs = w.edit.mode == EDIT_ADVANCED ? adv_len(w.edit) : pieces_len(w.edit, w.info.duration);
+    w.phase = page && (session || r2_social_height(secs, w.info.width, w.info.height, w.info.fps,
+                                                   w.info.track_count > 0, w.aim, r2_social_bytes()))
+                  ? 1 : 0;
+    w.preview = 0;
+    if (strcmp(w.hosts, "r2") && w.aim > r2_social_bytes()) {
+        // An uploader gets what a card plays, never more than r2_social_bytes(): the clip at a smaller
+        // height, or a preview of its start
+        f64 full_s = 0;
+        i32 h = r2_social_height(secs, w.info.width, w.info.height, w.info.fps,
+                                 w.info.track_count > 0, w.aim, r2_social_bytes());
+        w.save = save_social_copy(w.src, w.info, w.edit, stem, r2_social_bytes(), h, &w.preview, &full_s);
+        if (w.preview > 0) log_line("r2: %s gets a preview, the first %.0f of %.0f s", w.hosts, w.preview, full_s);
+    } else w.save = save_link(w.src, w.info, w.edit, stem, w.aim, w.limit, 0, 0, page && session);
+    if (!w.save) r2_fail_now(slot, "Too many saves are waiting");
+}
+
+// Whether share `s` is on the host named `hosts` ("r2" or "bucket", an uploader's name); any host when none is
+// named.
+static bool r2_share_on(const R2Share &s, const char *hosts)
+{
+    if (!hosts || !hosts[0]) return true;
+    if (!_stricmp(hosts, "r2") || !_stricmp(hosts, "bucket")) return s.host == HOST_R2;
+    size_t n = strlen(hosts);
+    return s.host == HOST_CUSTOM && !_strnicmp(s.key, hosts, n) && s.key[n] == '/';
+}
+
+// Shares a file as a link, to R2 when it's set up, else to an uploader: `info` and `edit` when the caller has them
+// (an editor render passes its edit; with no info the file is probed first). A library item already shared gives
+// back its link at once while that still plays; one removed to make room is shared again under its old name, one an
+// uploader dropped gets a new link. `hosts` is where Share decided it goes, with the copy made for `aim` bytes and
+// at most `limit` (save_link); with hosts and no aim (the pipe's "link bucket ...") the copy is made for that host,
+// with no hosts Share's rule decides, once the file is probed. A link on the library card `lib_key` already made on
+// that host (any host when none is named) is given again. A bucket link lasts `days` (share_link_days when < 0);
+// one given again with `days` named lasts that long from now. Follow the job with r2_job(id); EV_R2 says when it
+// moves on. Returns the job id, 0 if every job slot is busy.
+static u32 r2_share_file(const wchar_t *path, const char *title, const char *game, u64 lib_key,
+                         const MediaInfo *info = 0, const EditRecord *edit = 0, const char *hosts = 0, i64 aim = 0,
+                         i64 limit = 0, i32 days = -1)
+{
+    i32 slot = r2_new_job();
+    if (slot < 0) return 0;
+    R2Work &w = g_r2.work[slot];
+    w.days = days < 0 ? g_app.config.share_link_days : days;
+    if (lib_key && !edit) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        r2_load_locked();
+        i32 found = -1;
+        for (i32 i = g_r2.count - 1; i >= 0 && found < 0; i--)
+            if (g_r2.shares[i].lib_key == lib_key && r2_share_on(g_r2.shares[i], hosts)) found = i;
+        char url[512] = "", resume[R2_KEY_MAX] = "";
+        if (found >= 0 && r2_share_live(g_r2.shares[found])) {
+            str_set(url, g_r2.shares[found].url);
+            R2Share &s = g_r2.shares[found];
+            if (days >= 0 && s.host == HOST_R2) {
+                s.expires_us = r2_expiry(now_us(), days);
+                r2_save_locked();
+            }
+        } else if (found >= 0 && g_r2.shares[found].paused && !g_r2.shares[found].removed &&
+                   !r2_expired(g_r2.shares[found], now_us())) {
+            str_set(url, g_r2.shares[found].url); // a paused one is brought back
+            str_set(resume, g_r2.shares[found].key);
+        } else if (found >= 0) str_set(w.reuse, g_r2.shares[found].key);
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (resume[0]) r2_resume(resume);
+        if (url[0]) {
+            u32 id = g_r2.jobs[slot].id;
+            r2_job_end(id, true, url, "");
+            return id;
+        }
+    }
+    if (hosts && !_stricmp(hosts, "bucket")) hosts = "r2";
+    if (hosts && !strcmp(hosts, "r2"))
+        if (const char *why = r2_bucket_refuses()) return r2_fail_now(slot, why);
+    if (hosts) str_set(w.hosts, hosts);
+    w.aim = aim;
+    w.limit = limit;
+    wcsncpy(w.src.s, path, MAX_PATH - 1);
+    str_set(w.title, title);
+    str_set(w.game, game);
+    w.lib_key = lib_key;
+    if (edit) w.edit = *edit;
+    if (GetFileAttributesW(w.src.s) == INVALID_FILE_ATTRIBUTES) return r2_fail_now(slot, "The file isn't there any more");
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.jobs[slot].state = R2_PREPARING;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (info) {
+        w.info = *info;
+        w.has_info = true;
+        r2_start_copy(slot);
+    } else {
+        R2Task t = {};
+        t.kind = R2_T_PROBE;
+        t.slot = slot;
+        t.file = w.src;
+        if (!r2_queue(t)) return r2_fail_now(slot, "Too many links are waiting");
+    }
+    return g_r2.jobs[slot].id;
+}
+
+static R2Job r2_job(u32 id)
+{
+    R2Job out = {};
+    u32 save = 0;
+    u8 phase = 0;
+    AcquireSRWLockShared(&g_r2.lock);
+    for (i32 i = 0; i < COUNT(g_r2.jobs); i++)
+        if (id && g_r2.jobs[i].id == id) {
+            out = g_r2.jobs[i];
+            save = g_r2.work[i].save;
+            phase = g_r2.work[i].phase;
+        }
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (out.state == R2_PREPARING && save) { // with a small copy, the two saves are a half each
+        const SaveJobView *v = save_view(save);
+        if (v) out.progress = phase == 1 ? v->progress / 2 : phase == 2 ? 0.5f + v->progress / 2 : v->progress;
+    }
+    return out;
+}
+
+// Stops a link at once and deletes what it made: the copy being made or sent, the parts of an upload in pieces,
+// what is already in the bucket with its page and picture, a custom uploader's file at its DeletionURL. An
+// uploader's upload stopped mid-way leaves nothing; one that finished with no DeletionURL stays there, only no
+// longer given out.
+static void r2_cancel(u32 id)
+{
+    for (i32 i = 0; i < COUNT(g_r2.jobs); i++) {
+        if (!id || g_r2.jobs[i].id != id) continue;
+        if (g_r2.work[i].save) save_cancel(g_r2.work[i].save);
+        static R2Task t;
+        t = {};
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.cancel[i] = 1;
+        R2Job &j = g_r2.jobs[i];
+        if (j.state == R2_DONE && j.key[0]) { // done just before: it goes
+            str_set(t.key, j.key);
+            str_set(t.undo, j.undo);
+            j.state = R2_FAILED;
+            j.url[0] = j.key[0] = j.undo[0] = 0;
+            str_set(j.error, "Cancelled");
+        }
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (!t.key[0]) continue;
+        t.kind = R2_T_DELETE;
+        r2_conf(&t.conf);
+        if (!r2_queue(t)) log_line("r2: too many tasks waiting; %s not deleted", t.key);
+    }
+}
+
+// Whether a link made here plays (r2_share_live), is paused, or is gone: removed, past its uploader's time, or not
+// a link Rekodr knows.
+enum R2UrlState : u8 { R2_URL_GONE, R2_URL_LIVE, R2_URL_PAUSED };
+static R2UrlState r2_url_state(const char *url)
+{
+    R2UrlState st = R2_URL_GONE;
+    i64 now = now_us();
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (i32 i = 0; i < g_r2.count; i++) {
+        const R2Share &s = g_r2.shares[i];
+        if (strcmp(s.url, url)) continue;
+        st = r2_share_live(s, now) ? R2_URL_LIVE : s.paused && !s.removed ? R2_URL_PAUSED : R2_URL_GONE;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return st;
+}
+
+static bool r2_holds_save(u32 id)
+{
+    for (i32 i = 0; i < COUNT(g_r2.work); i++)
+        if (id && g_r2.work[i].save == id) return true;
+    return false;
+}
+
+static void share_poll();                                            // share.cpp
+static f64 share_seconds(const MediaInfo &m, const EditRecord *edit); // share.cpp
+
+static void r2_on_save_event(const Event &e)
+{
+    share_poll(); // Share's files are saves too
+    u32 id = (u32)(e.b & 0xffffffff);
+    i32 slot = -1;
+    for (i32 i = 0; i < COUNT(g_r2.work); i++)
+        if (id && g_r2.work[i].save == id) slot = i;
+    const SaveJobView *v = save_view(id);
+    if (slot < 0 || !v || v->state < SAVE_DONE) return;
+    R2Work &w = g_r2.work[slot];
+    w.save = 0;
+    bool second = w.phase == 2; // the small copy's save, the copy made already
+    if (v->state == SAVE_CANCELLED || (v->state == SAVE_FAILED && !second)) {
+        if (second) DeleteFileW(w.full.s);
+        char why[256];
+        snprintf(why, sizeof why, "Couldn't make the copy: %s", v->error);
+        r2_fail_now(slot, v->state == SAVE_CANCELLED ? "Cancelled" : why);
+        return;
+    }
+    R2Task t = {};
+    t.slot = slot;
+    static const EditRecord none = {};
+    t.seconds = (f32)share_seconds(w.info, memcmp(&w.edit, &none, sizeof none) ? &w.edit : 0);
+    if (second) {
+        t.file = w.full;
+        t.social_h = w.preview > 0 ? SOCIAL_H : w.social_h;
+        t.preview = (f32)w.preview;
+        if (v->state == SAVE_DONE) utf8_to_wide(v->path, t.social.s, MAX_PATH);
+        else {
+            log_line("r2: the small copy couldn't be made (%s): cards show the picture", v->error);
+            t.social_h = -1;
+        }
+    } else {
+        utf8_to_wide(v->path, t.file.s, MAX_PATH);
+        t.preview = (f32)w.preview; // an uploader's copy may be a preview
+    }
+    if (t.social.s[0] && r2_cancelled(g_r2.jobs[slot].id)) DeleteFileW(t.social.s);
+    if (r2_cancelled_before(g_r2.jobs[slot].id, t.file)) return;
+    bool to_r2 = !strcmp(w.hosts, "r2");
+    if (const char *why = to_r2 ? r2_bucket_refuses() : 0) {
+        DeleteFileW(t.file.s);
+        if (t.social.s[0]) DeleteFileW(t.social.s);
+        r2_fail_now(slot, why);
+        return;
+    }
+    r2_conf(&t.conf);
+    t.kind = to_r2 ? R2_T_UPLOAD : R2_T_UPLOADER;
+    t.days = w.days;
+    str_set(t.replace, w.reuse);
+    AcquireSRWLockShared(&g_r2.lock);
+    i32 old = w.reuse[0] ? r2_find_locked(w.reuse) : -1;
+    if (t.kind == R2_T_UPLOAD && old >= 0 && g_r2.shares[old].host == HOST_R2) str_set(t.key, w.reuse);
+    ReleaseSRWLockShared(&g_r2.lock);
+    str_set(t.hosts, w.hosts);
+    t.page = to_r2 && g_app.config.share_link_page;
+    if (t.page && !second) { // cards that can't fetch the copy fast enough get a small copy of it
+        WIN32_FILE_ATTRIBUTE_DATA fa = {};
+        i64 bytes = GetFileAttributesExW(t.file.s, GetFileExInfoStandard, &fa)
+                        ? ((i64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow : 0;
+        t.social_h = r2_social_height(t.seconds, w.info.width, w.info.height, w.info.fps, w.info.track_count > 0, bytes,
+                                      r2_social_bytes());
+        if (t.social_h) { // the whole clip at that height, or (-1) a preview of its start
+            f64 full_s = 0;
+            w.full = t.file;
+            w.social_h = t.social_h;
+            w.preview = 0;
+            w.phase = 2;
+            w.save = save_social_copy(w.src, w.info, w.edit, "social", r2_social_bytes(), t.social_h, &w.preview,
+                                      &full_s);
+            if (w.save) return;
+            log_line("r2: no small copy could be made: cards show the picture");
+            w.full = {};
+            w.phase = 0;
+            t.social_h = -1;
+        }
+    }
+    if (!r2_queue(t)) {
+        DeleteFileW(t.file.s);
+        if (t.social.s[0]) DeleteFileW(t.social.s);
+        r2_fail_now(slot, "Too many links are waiting");
+    }
+}
+
+// What the setup found goes to the settings.
+static void r2_connected(Config &c, const R2Conf &f)
+{
+    str_set(c.r2_account, f.account);
+    str_set(c.r2_access_key, f.access);
+    str_set(c.r2_bucket, f.bucket);
+    str_set(c.r2_public_url, f.public_url);
+}
+
+static void r2_removed_here();
+
+// The links' address on the new subdomain `sub`, when it is a workers.dev one.
+static void r2_address_apply(Config &c, const char *sub)
+{
+    i32 n = (i32)strlen(c.r2_public_url), m = (i32)strlen(".workers.dev");
+    if (n < m || strcmp(c.r2_public_url + n - m, ".workers.dev")) return;
+    snprintf(c.r2_public_url, sizeof c.r2_public_url, "https://%s.%s.workers.dev", R2_WORKER_NAME, sub);
+}
+
+static void r2_on_event(const Event &e)
+{
+    share_poll();
+    if (e.a == R2_EV_ADDRESS) {
+        AcquireSRWLockShared(&g_r2.lock);
+        char sub[64];
+        str_set(sub, g_r2.address.sub);
+        ReleaseSRWLockShared(&g_r2.lock);
+        r2_address_apply(g_app.config, sub);
+        config_save(g_app.config, g_app.paths);
+        log_line("r2: links now at %s", g_app.config.r2_public_url);
+        return;
+    }
+    if (e.a == R2_EV_REMOVED) {
+        r2_removed_here();
+        return;
+    }
+    if (e.a == R2_EV_QUIET) {
+        const char *title = "Cloudflare sharing";
+        if (e.b == R2_QUIET_START) toast_notice(title, "R2 detected, setting up Cloudflare sharing", false);
+        else if (e.b == R2_QUIET_DONE) toast_notice(title, "Cloudflare sharing is set up and ready", false);
+        else if (e.b == R2_QUIET_NAME_REFUSED)
+            toast_notice("Couldn't use your link name", "Pick it again in Options > Cloudflare", true);
+        else {
+            R2Status st = r2_status();
+            toast_notice_action("Couldn't set up Cloudflare sharing", st.text, true, st.fix[0] ? "Open Workers" : 0,
+                                st.fix);
+        }
+        return;
+    }
+    if (e.a == R2_EV_SETUP) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        R2Conf f = g_r2.found;
+        g_r2.fetched = {};
+        g_r2.usage_us = g_r2.usage_asked_us = 0;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        Config &c = g_app.config;
+        r2_connected(c, f);
+        if (!g_r2_stub) config_save(c, g_app.paths);
+        log_line("r2: set up: bucket %s at %s", f.bucket, f.public_url);
+        return;
+    }
+    if (e.a == R2_EV_USAGE) {
+        r2_auto_pause();
+        AcquireSRWLockExclusive(&g_r2.lock);
+        bool run = g_r2.cleanup_waiting && r2_may_clear_locked();
+        if (run) g_r2.cleanup_waiting = false;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (run) r2_queue_cleanup();
+        return;
+    }
+    if (e.a != R2_EV_PROBED) return; // the rest only wake the UI
+    i32 slot = (i32)e.b;
+    if (slot < 0 || slot >= COUNT(g_r2.work)) return;
+    if (!g_r2.work[slot].has_info) r2_fail_now(slot, "Couldn't read the file");
+    else r2_start_copy(slot);
+}
+
+// Queues a pause (how: 1 by hand, 2 too many reads in a day, 3 the month's reads) or a resume (how: 1 by hand, 0
+// automatic). Nothing resumes while the account is near the month's reads (r2_capped), Cloudflare's billing shows
+// R2 charges of a cent or more, or either isn't known.
+static void r2_move(const char *key, bool pause, u8 how)
+{
+    static R2Task t;
+    t = {};
+    t.kind = pause ? R2_T_PAUSE : R2_T_RESUME;
+    t.pause = how;
+    str_set(t.key, key);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    i32 i = r2_find_locked(key);
+    i64 now = now_us();
+    bool capped = !r2_usage_fresh(g_r2.usage_us, now) || !r2_billing_fresh(g_r2.billing_us, now) || g_r2.charged ||
+                  r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
+    bool go = i >= 0 && r2_in_bucket(g_r2.shares[i]) && !g_r2.shares[i].moving &&
+              (g_r2.shares[i].paused != 0) != pause && (pause || !capped);
+    if (!pause && capped) log_line("r2: %s stays paused: the month's reads or the billing say no, or aren't known", key);
+    if (go) {
+        g_r2.shares[i].moving = true;
+        g_r2.gen++;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!go) return;
+    if (!r2_conf(&t.conf) || !r2_queue(t)) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        i = r2_find_locked(key);
+        if (i >= 0) g_r2.shares[i].moving = false;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        log_line("r2: couldn't %s %s now", pause ? "pause" : "resume", key);
+    }
+    SecureZeroMemory(&t, sizeof t);
+}
+
+// Pauses an R2 link: it stops answering until resumed. The file stays in the bucket (and in its space).
+static void r2_pause(const char *key) { r2_move(key, true, 1); }
+
+static void r2_resume(const char *key) { r2_move(key, false, 1); }
+
+// After new reads came: pauses links read too often and, near the month's cap or with R2 charges that stop
+// links, every link, busiest first; brings back the ones whose reason has passed. What doesn't fit the task
+// queue is done at the next read.
+static void r2_auto_pause()
+{
+    struct Act { char key[R2_KEY_MAX]; i32 a; i64 month; };
+    static Act acts[R2_MAX_SHARES];
+    const Config &c = g_app.config;
+    if (r2_lost(c.r2_account, c.r2_bucket)) return;
+    i32 n = 0;
+    i64 today = r2_day(now_us());
+    AcquireSRWLockShared(&g_r2.lock);
+    bool capped = (g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, c.r2_read_cap)) || g_r2.charged;
+    for (i32 i = 0; i < g_r2.count; i++) {
+        const R2Share &s = g_r2.shares[i];
+        i32 a = r2_auto_action(s, c.r2_read_rate, capped, today);
+        if (!a) continue;
+        str_set(acts[n].key, s.key);
+        acts[n].a = a;
+        acts[n++].month = s.plays_month;
+    }
+    ReleaseSRWLockShared(&g_r2.lock);
+    qsort(acts, n, sizeof acts[0], [](const void *x, const void *y) {
+        i64 a = ((const Act *)x)->month, b = ((const Act *)y)->month;
+        return a > b ? -1 : a < b ? 1 : 0;
+    });
+    for (i32 i = 0; i < n; i++) r2_move(acts[i].key, acts[i].a > 0, (u8)(acts[i].a > 0 ? acts[i].a : 0));
+}
+
+// Every second from the main loop: keeps the hourly read of the analytics going while no page asks for it, so the
+// read limits work with the window closed. Two minutes after start and then every 6 hours, the bucket is listed
+// (the cleanup task) so links whose file went from it outside Rekodr stop counting as live. A link that has expired
+// starts the cleanup within the minute, then not again for 10 minutes if it's still there (its delete failed).
+static void r2_tick()
+{
+    static i64 next, next_check, next_expiry;
+    i64 now = now_us();
+    r2_off_poll(now);
+    if (!next_check) next_check = now + 120ll * 1000000;
+    if (now < next) return;
+    next = now + 60ll * 1000000;
+    if (!r2_ready()) return;
+    r2_usage();
+    static bool worker_asked;
+    if (!worker_asked) {
+        worker_asked = true;
+        r2_queue_kind(R2_T_WORKER);
+    }
+    static i64 next_marks;
+    if (now >= next_marks && r2_idle_seconds() >= 120 && !InterlockedCompareExchange(&g_r2_remark_queued, 1, 0)) {
+        next_marks = now + 600ll * 1000000;
+        r2_queue_kind(R2_T_REMARK);
+    }
+    static i32 plan[R2_MAX_SHARES];
+    AcquireSRWLockShared(&g_r2.lock);
+    bool sized = g_r2.usage_us != 0; // the cleanup's cap needs the account's usage
+    bool expired = g_r2.loaded && r2_plan_expired(g_r2.shares, g_r2.count, now, plan, COUNT(plan)) > 0;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (sized && now >= next_check) {
+        next_check = now + 6 * 3600ll * 1000000;
+        next_expiry = now + 600ll * 1000000;
+        r2_queue_cleanup();
+    } else if (expired && now >= next_expiry) {
+        next_expiry = now + 600ll * 1000000;
+        r2_queue_cleanup();
+    }
+}
+
+static void r2_status_set_now(R2SetupState state, const char *text)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.status.state = state;
+    str_set(g_r2.status.text, text);
+    g_r2.status.fix[0] = 0;
+    g_r2.status.r2_on = g_r2.status.r2_on && state == R2_SETUP_BUSY;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+static R2Status r2_status()
+{
+    AcquireSRWLockShared(&g_r2.lock);
+    R2Status s = g_r2.status;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if ((s.state == R2_SETUP_IDLE || s.state == R2_SETUP_OK) &&
+        r2_lost(g_app.config.r2_account, g_app.config.r2_bucket)) {
+        s.state = R2_SETUP_LOST;
+        str_set(s.text, "Sign in to Cloudflare again: Rekodr's key or bucket stopped working");
+    }
+    return s;
+}
+
+// A setup task with the settings as they are now and the API token kept.
+static void r2_setup_task(R2Task *t, R2TaskKind kind)
+{
+    *t = {};
+    t->kind = kind;
+    r2_conf(&t->conf);
+    SecureZeroMemory(t->conf.secret, sizeof t->conf.secret);
+    r2_token_get(t->token, sizeof t->token);
+    t->oauth = kind == R2_T_SIGNIN || r2_signed_in();
+}
+
+// Checks whether R2 is on yet (r2_run_r2_check), with the stopped sign-in's alerts choice to carry on with. One check
+// at a time.
+static void r2_off_check(bool quiet = false)
+{
+    if (InterlockedCompareExchange(&g_r2_off_checking, 1, 0)) return;
+    g_r2_off_watch.last_us = now_us();
+    static R2Task t;
+    r2_setup_task(&t, R2_T_R2CHECK);
+    t.oauth = t.resume = true;
+    t.quiet = quiet;
+    AcquireSRWLockShared(&g_r2.lock);
+    t.alert = g_r2.r2_off_alert;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (!r2_queue(t)) InterlockedExchange(&g_r2_off_checking, 0);
+    SecureZeroMemory(&t, sizeof t);
+}
+
+// Called by setup's Sharing page each frame it shows R2 off: checks R2 when the window gets the focus back (from
+// Cloudflare's page in the browser, most likely). r2_off_poll checks every R2_OFF_CHECK_S while the page is the
+// one shown.
+static void r2_off_watch()
+{
+    i32 frame = ImGui::GetFrameCount();
+    bool focused = GetForegroundWindow() == g_app.ui.hwnd, fresh = g_r2_off_watch.frame != frame - 1;
+    if (fresh) g_r2_off_watch.last_us = now_us(); // R2 was found off just now
+    else if (focused && !g_r2_off_watch.focused) r2_off_check();
+    g_r2_off_watch.frame = frame;
+    g_r2_off_watch.focused = focused;
+}
+
+// A test copy only, for screenshots: a made-up sign-in to an account whose R2 is off and is on at the first check
+// (r2_off_check). The sign-in then carries on, a second a call, to the Worker step, where Cloudflare won't make the
+// account's workers.dev address.
+static u32 r2_off_fake_api(const char *method, const char *where, const char *, char *resp, i32 cap)
+{
+    if (!strcmp(method, "GET") && strstr(where, "/r2/buckets?per_page=1")) {
+        snprintf(resp, cap, "{\"success\":true,\"result\":{\"buckets\":[]}}");
+        return 200;
+    }
+    Sleep(1000);
+    if (strstr(where, "/accounts?per_page=50")) {
+        snprintf(resp, cap, "{\"success\":true,\"result\":[{\"id\":\"demo\",\"name\":\"Demo\"}]}");
+        return 200;
+    }
+    if (strstr(where, "/workers/subdomain")) {
+        bool get = !strcmp(method, "GET");
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"%s\"}]}",
+                 get ? "Not found" : "You need a workers.dev subdomain in order to proceed");
+        return get ? 404 : 403;
+    }
+    if (!strcmp(method, "POST") && strstr(where, "/user/tokens")) {
+        snprintf(resp, cap, "{\"success\":true,\"result\":{\"id\":\"demo\",\"value\":\"demo\"}}");
+        return 200;
+    }
+    snprintf(resp, cap, "{\"success\":true,\"result\":{}}");
+    return 200;
+}
+
+// A test copy only, for screenshots: signed in, with no sign-in kept.
+static void r2_signed_in_fake() { g_r2.signed_in = 1; }
+
+static void r2_off_fake_on()
+{
+    r2_signed_in_fake();
+    r2_api_fake = r2_off_fake_api;
+    g_r2_stub = true;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    str_set(g_r2.access, "demo");
+    g_r2.access_until_us = now_us() + 3600ll * 1000000;
+    str_set(g_r2.status.account, "demo");
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
+}
+
+// A sign-in that stopped at R2 off (R2 not on yet, or not checked since Rekodr started) gets one R2 check, which
+// carries on by itself once R2 is on: when Rekodr starts and each time Options opens. Nothing pops up.
+static void r2_quiet_check()
+{
+    if (!r2_signed_in() || r2_set_up()) return;
+    R2SetupState s = r2_status().state;
+    AcquireSRWLockShared(&g_r2.lock);
+    bool retry = s == R2_SETUP_FAILED && g_r2.retry;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (s == R2_SETUP_IDLE || s == R2_SETUP_R2_OFF || retry) r2_off_check(true);
+}
+
+// From the one-second tick: the quiet check at start and when Options opens, and an R2 check every R2_OFF_CHECK_S
+// while the window shows setup's Sharing page with R2 off, which it does when r2_off_watch ran in the latest frame.
+static void r2_off_poll(i64 now)
+{
+    static bool started, options_was;
+    bool options = g_app.ui.shown && g_app.ui.screen == SCREEN_OPTIONS;
+    bool resume = !started || (options && !options_was);
+    if (resume) r2_quiet_check();
+    r2_warm_poll(now, resume);
+    started = true;
+    options_was = options;
+    if (!g_app.ui.shown || !ImGui::GetCurrentContext() || g_r2_off_watch.frame != ImGui::GetFrameCount()) return;
+    if (now - g_r2_off_watch.last_us < R2_OFF_CHECK_S * 1000000ll || r2_status().state != R2_SETUP_R2_OFF) return;
+    r2_off_check();
+}
+
+// From the one-second tick: a STARTING setup's next check when it's due (r2_warm_later). With `resume` (at start and
+// when Options opens) the checks start over, for one that stopped or that Rekodr was closed during.
+static void r2_warm_poll(i64 now, bool resume)
+{
+    R2SetupState s = r2_status().state;
+    if (resume && r2_ready() &&
+        (s == R2_SETUP_STARTING ||
+         (s == R2_SETUP_IDLE &&
+          GetFileAttributesW(path_join(g_app.paths.config_dir, L"page-starting.txt").s) != INVALID_FILE_ATTRIBUTES))) {
+        if (s == R2_SETUP_IDLE) r2_status_set_now(R2_SETUP_STARTING, "Starting up your clip page...");
+        s = R2_SETUP_STARTING;
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.warm.until_us = now + 30ll * 60 * 1000000;
+        g_r2.warm.wait_s = 15;
+        if (!g_r2.warm.running) g_r2.warm.next_us = now;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+    }
+    if (s != R2_SETUP_STARTING) return;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    bool due = !g_r2.warm.running && g_r2.warm.next_us && now >= g_r2.warm.next_us;
+    if (due) {
+        g_r2.warm.next_us = 0;
+        g_r2.warm.running = true;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!due) return;
+    static R2Task t;
+    t = {};
+    t.kind = R2_T_WARM;
+    if (!r2_conf(&t.conf) || !r2_queue(t)) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.warm.running = false;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+    }
+    SecureZeroMemory(&t, sizeof t);
+}
+
+// Sets up again with the sign-in: after the bucket changes.
+static void r2_setup_again()
+{
+    static R2Task t;
+    r2_setup_task(&t, R2_T_SETUP);
+    if (!t.oauth) r2_status_set_now(R2_SETUP_IDLE, "");
+    else {
+        r2_status_set_now(R2_SETUP_BUSY, "Starting...");
+        if (!r2_queue(t)) r2_status_set_now(R2_SETUP_FAILED, "Busy: try again in a moment");
+    }
+    SecureZeroMemory(&t, sizeof t);
+}
+
+// Stops waiting for the browser.
+static void r2_sign_in_cancel()
+{
+    if (!g_r2.signin.thread) return;
+    InterlockedExchange(&g_r2.signin.cancel, 1);
+    WaitForSingleObject(g_r2.signin.thread, 2000);
+    CloseHandle(g_r2.signin.thread);
+    g_r2.signin.thread = 0;
+    SecureZeroMemory(&g_r2.signin.task, sizeof g_r2.signin.task);
+    if (r2_status().state == R2_SETUP_WAITING) r2_status_set_now(R2_SETUP_IDLE, "");
+}
+
+// Opens Cloudflare's sign-in page in the browser and waits for it to come back to CF_OAUTH_REDIRECT. `alert` sets
+// the budget alert once signed in.
+static void r2_sign_in(bool alert)
+{
+    r2_sign_in_cancel();
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.dropped = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    u8 raw[32];
+    BCryptGenRandom(0, raw, sizeof raw, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    r2_setup_task(&g_r2.signin.task, R2_T_SIGNIN);
+    g_r2.signin.task.alert = alert;
+    base64(raw, 32, g_r2.signin.task.verifier, true);
+    SecureZeroMemory(raw, sizeof raw);
+    r2_random(g_r2.signin.state, 32);
+    char challenge[44], redirect[128], scopes[256];
+    r2_pkce_challenge(g_r2.signin.task.verifier, challenge);
+    r2_uri_encode(CF_OAUTH_REDIRECT, redirect, sizeof redirect);
+    r2_uri_encode(CF_OAUTH_SCOPES, scopes, sizeof scopes);
+    snprintf(g_r2.signin.url, sizeof g_r2.signin.url,
+             "https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=%s&redirect_uri=%s&scope=%s"
+             "&state=%s&code_challenge=%s&code_challenge_method=S256",
+             CF_OAUTH_CLIENT_ID, redirect, scopes, g_r2.signin.state, challenge);
+    InterlockedExchange(&g_r2.signin.cancel, 0);
+    r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
+    log_line("r2: signing in with Cloudflare");
+    g_r2.signin.thread = thread_start(r2_signin_thread, 0);
+}
+
+// Forgets the setup: the settings it made, the tokens, and the usage read. A sign-in is revoked at Cloudflare, with
+// the bucket's token Rekodr made, so the Worker's links stop until the next sign-in gives it a new one: with the
+// refresh token, or the access token while it lasts.
+static void r2_forget(bool revoke)
+{
+    r2_sign_in_cancel();
+    Config &c = g_app.config;
+    static R2Task t;
+    t = {};
+    bool refresh = revoke && r2_token_get(t.token, sizeof t.token, true);
+    if (refresh || (revoke && c.r2_access_key[0] && now_us() < g_r2.access_until_us)) {
+        t.kind = R2_T_SIGNOUT;
+        str_set(t.conf.account, c.r2_account);
+        str_set(t.conf.access, c.r2_access_key);
+        if (!r2_queue(t)) log_line("r2: too many tasks waiting; the sign-in wasn't revoked");
+    }
+    SecureZeroMemory(&t, sizeof t);
+    r2_token_store("", true);
+    r2_token_store("");
+    c.r2_account[0] = c.r2_access_key[0] = 0;
+    c.r2_public_url[0] = 0;
+    config_save(c, g_app.paths);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.fetched = {};
+    g_r2.usage_us = g_r2.usage_asked_us = 0;
+    g_r2.status = {};
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// Signs out of Cloudflare.
+static void r2_sign_out()
+{
+    log_line("r2: signed out");
+    r2_forget(true);
+}
+
+// After a removal: the settings and keys forgotten, and the links in the bucket out of the history. Main thread, or
+// the uninstall's.
+static void r2_removed_here()
+{
+    r2_forget(false);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    i32 n = 0;
+    for (i32 i = 0; i < g_r2.count; i++)
+        if (g_r2.shares[i].host != HOST_R2) g_r2.shares[n++] = g_r2.shares[i];
+    bool dropped = n != g_r2.count;
+    g_r2.count = n;
+    if (dropped) r2_save_locked();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_found_again();
+    r2_post(R2_EV_HISTORY, 0);
+}
+
+// Starts removing Rekodr from Cloudflare (r2_run_remove), or goes on with a removal that stopped. `save` saves the
+// clips with no file on this PC into <save_dir>\Cloudflare first; a removal going on keeps its own choice.
+static void r2_remove(bool save)
+{
+    AcquireSRWLockShared(&g_r2.lock);
+    bool running = g_r2.removal.state == R2_RM_RUNNING;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (running) return;
+    if (r2_removing_step(0, 0) < 0) {
+        log_line("r2: removing from Cloudflare%s", save ? ", saving the clips first" : "");
+        r2_removing_mark(save ? R2_RM_SAVE : R2_RM_WORKER, save, false);
+    }
+    r2_sign_in_cancel();
+    static R2Task t;
+    r2_setup_task(&t, R2_T_REMOVE);
+    t.file = path_join(g_app.config.save_dir, L"Cloudflare");
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.removal_read = true;
+    u8 step = g_r2.removal.step;
+    g_r2.removal = {};
+    g_r2.removal.state = R2_RM_RUNNING;
+    g_r2.removal.step = step;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!r2_queue(t)) r2_rm_fail("Busy: try again in a moment");
+    SecureZeroMemory(&t, sizeof t);
+}
+
+// The address window's state, with the links a new name stops.
+static R2Address r2_address()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    R2Address a = g_r2.address;
+    a.links = 0;
+    for (i32 i = 0; i < g_r2.count; i++) a.links += r2_in_bucket(g_r2.shares[i]);
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return a;
+}
+
+static void r2_address_failed_now(const char *why);
+
+// Renames the account's workers.dev subdomain (r2_run_address).
+static void r2_address_change(const char *name)
+{
+    static R2Task t;
+    r2_setup_task(&t, R2_T_ADDRESS);
+    str_set(t.key, name);
+    if (!t.token[0]) { // no key kept: nothing to rename with
+        log_line("r2: can't rename the workers.dev subdomain: no API token kept");
+        r2_address_failed_now("Couldn't save the name. Try again.");
+        return;
+    }
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.state = R2_ADDR_SAVING;
+    g_r2.address.why[0] = 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    log_line("r2: renaming the workers.dev subdomain to %s", name);
+    if (!r2_queue(t)) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.address.state = R2_ADDR_FAILED;
+        str_set(g_r2.address.why, "Busy: try again in a moment");
+        g_r2.address.retry = true;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+    }
+    SecureZeroMemory(&t, sizeof t);
+}
+
+// Done with the address window; `ask` shows it again (`show setup-sharing-address`), with `sample` as the subdomain
+// when none is known; `change` as Options' Change link name, `pick` as setup's.
+static void r2_address_ask(bool ask, const char *sample = 0, bool change = false, bool pick = false)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.ask = ask;
+    g_r2.address.change = ask && change;
+    g_r2.address.pick = ask && pick;
+    if (sample && !g_r2.address.sub[0]) {
+        str_set(g_r2.address.sub, sample);
+        g_r2.address.others = -1;
+    }
+    if (g_r2.address.state == R2_ADDR_FAILED) g_r2.address.state = R2_ADDR_IDLE;
+    g_r2.address.why[0] = 0;
+    if (!ask) g_r2.address.want[0] = 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// The name window in setup (`pick`): the name picked goes to the setup waiting for it, and setup's page moves on.
+static void r2_address_pick(const char *name)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    str_set(g_r2.address.want, name);
+    g_r2.address.ask = false;
+    g_r2.address.picked = true;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    log_line("r2: links' name picked");
+}
+
+// Setup's name window cancelled: it closes, the setup waiting for the name stops there (r2_worker_setup) and says
+// nothing more, and setup's Sharing page is as it was before the sign-in.
+static void r2_address_drop()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.ask = g_r2.address.pick = false;
+    g_r2.address.want[0] = 0;
+    g_r2.address.dropped = true;
+    g_r2.address.state = R2_ADDR_IDLE;
+    g_r2.address.why[0] = 0;
+    g_r2.status.state = R2_SETUP_IDLE;
+    g_r2.status.text[0] = 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    log_line("r2: links' name window cancelled");
+    r2_post(R2_EV_STATUS, R2_SETUP_IDLE);
+}
+
+// The name window as after a rename that failed with `why`.
+static void r2_address_failed_now(const char *why)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.state = R2_ADDR_FAILED;
+    str_set(g_r2.address.why, why);
+    g_r2.address.retry = true;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_post(R2_EV_STATUS, 0);
+}
+
+// Whether a name was picked in setup's name window since this was last asked.
+static bool r2_address_picked()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    bool p = g_r2.address.picked;
+    g_r2.address.picked = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return p;
+}
+
+// Options' Change link name: the address window as a change, with the name from the links' address when this run of
+// Rekodr hasn't read the account's.
+static void r2_address_change_open()
+{
+    r2_address_ask(true, r2_link_name(g_app.config.r2_public_url), true);
+}
+
+// Where a removal is.
+static R2Removal r2_removal()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_removal_load_locked();
+    R2Removal r = g_r2.removal;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return r;
+}
+
+// Done with a finished removal's panel.
+static void r2_removal_close()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    if (g_r2.removal.state == R2_RM_DONE) g_r2.removal = {};
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// The shares, newest first. Returns how many were written.
+static i32 r2_history(R2Share *out, i32 max)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    i32 n = 0;
+    for (i32 i = g_r2.count - 1; i >= 0 && n < max; i--) out[n++] = g_r2.shares[i];
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return n;
+}
+
+// Changes whenever the history does.
+static u32 r2_history_gen()
+{
+    AcquireSRWLockShared(&g_r2.lock);
+    u32 g = g_r2.gen;
+    ReleaseSRWLockShared(&g_r2.lock);
+    return g;
+}
+
+// Drops a share from the history, deleting it from the bucket first when it's there. An uploader's copy stays
+// there.
+static void r2_delete(const char *key)
+{
+    R2Task t = {};
+    t.kind = R2_T_DELETE;
+    str_set(t.key, key);
+    r2_conf(&t.conf);
+    if (!r2_queue(t)) log_line("r2: too many tasks waiting; %s not deleted", key);
+}
+
+// What the links take up and cost. With R2 set up, Cloudflare's own figures for this month are fetched at most
+// hourly; until they come, those fields are -1.
+static R2Usage r2_usage()
+{
+    R2Usage u = {};
+    bool ask = false;
+    i64 now = now_us();
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (i32 i = 0; i < g_r2.count; i++)
+        if (r2_in_bucket(g_r2.shares[i])) u.used_bytes += g_r2.shares[i].bytes;
+    u.usage_us = g_r2.usage_us;
+    u.bucket_bytes = u.usage_us ? g_r2.fetched.bytes : -1;
+    u.class_a = u.usage_us ? g_r2.fetched.class_a : -1;
+    u.class_b = u.usage_us ? g_r2.fetched.class_b : -1;
+    u.account_reads = u.usage_us ? g_r2.fetched.account_reads : -1;
+    u.capped = r2_capped(u.account_reads, g_app.config.r2_read_cap);
+    u.charged = g_r2.charged;
+    u.worker_requests = u.usage_us ? g_r2.fetched.worker_requests : -1;
+    u.pages_off = g_r2.pages < 0;
+    u.workers_paid = g_r2.workers_paid;
+    u.limit_bytes = r2_cap_locked();
+    u.other_bytes = r2_others_locked();
+    i64 every = r2_usage_every(u.account_reads, g_app.config.r2_read_cap, g_r2.read_rate);
+    if (r2_ready() && (!g_r2.usage_asked_us || now - g_r2.usage_asked_us > every)) {
+        g_r2.usage_asked_us = now;
+        ask = true;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    u.cost_per_gb_month = r2_price_gb();
+    u.free_gb = R2_FREE_GB;
+    u.month_cost = r2_month_cost(u.bucket_bytes >= 0 ? u.bucket_bytes : u.used_bytes, u.class_a > 0 ? u.class_a : 0,
+                                 u.class_b > 0 ? u.class_b : 0);
+    if (ask) {
+        static R2Task t;
+        t = {};
+        t.kind = R2_T_USAGE;
+        r2_conf(&t.conf);
+        SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
+        t.oauth = r2_signed_in();
+        r2_token_get(t.token, sizeof t.token);
+        r2_queue(t);
+        SecureZeroMemory(&t, sizeof t);
+    }
+    return u;
+}
