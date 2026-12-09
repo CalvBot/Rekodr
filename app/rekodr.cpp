@@ -140,6 +140,7 @@ static void imgui_debug_print(const char *fmt, ...)
 #include "audio.cpp"
 #include "pipe.cpp"
 #include "buffer.cpp"
+#include "prune.cpp"
 #include "layers.cpp"
 #include "save.cpp"
 #include "mictest.cpp"
