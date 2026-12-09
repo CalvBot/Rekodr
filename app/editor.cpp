@@ -1446,10 +1446,10 @@ static void ed_view_input(bool over, bool idle, f32 bx0, f32 bx1, f32 area0, f32
 }
 
 // An editor's view bar: the whole axis, with a window on the work area (the part shown). Drag the window to pan,
-// either end to zoom (with Shift around the playhead, which keeps its place on screen), beside it to bring it
-// there; double-click shows everything. `mark_a`..`mark_z`: the stretch the bar marks (the clip kept).
+// either end to zoom (with `shift_zoom`, Shift zooms around the playhead, which keeps its place on screen), beside
+// it to bring it there; double-click shows everything. `mark_a`..`mark_z`: the stretch the bar marks (the clip kept).
 static void ed_view_bar(const char *id, ImDrawList *dl, f32 bx0, f32 bx1, f32 bar_y, f32 bar_h, f64 play_u,
-                        f64 mark_a, f64 mark_z)
+                        f64 mark_a, f64 mark_z, bool shift_zoom)
 {
     Editor &ed = g_app.editor;
     ImGuiIO &io = ImGui::GetIO();
@@ -1486,7 +1486,7 @@ static void ed_view_bar(const char *id, ImDrawList *dl, f32 bx0, f32 bx1, f32 ba
         f64 a, z;
         bool end = ed.lane_drag == ED_DRAG_BAR_IN || ed.lane_drag == ED_DRAG_BAR_OUT;
         if (ed.lane_drag == ED_DRAG_BAR) ed.view_from = ed.drag_t + (mx - ed.drag_mx) / bw * alen;
-        else if (end && io.KeyShift &&
+        else if (end && shift_zoom && io.KeyShift &&
                  wa_scale(held_play, held_from, held_to, ed.lane_drag == ED_DRAG_BAR_IN, bt, 0, alen, 0.5, &a, &z)) {
             ed.view_from = a;
             ed.view_span = z - a;
@@ -1570,7 +1570,8 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
     f32 lanes_y1 = nt ? area1 : color_y + lane_h;
 
     ed_view_input(over, ed.lane_drag == ED_DRAG_NONE, bx0, bx1, area0, area1, lane_h, max_scroll, play_u);
-    ed_view_bar("##view", dl, bx0, bx1, bar_y, bar_h, play_u, joined ? 0 : ed_in(), joined ? alen : ed_out());
+    ed_view_bar("##view", dl, bx0, bx1, bar_y, bar_h, play_u, joined ? 0 : ed_in(), joined ? alen : ed_out(),
+                true);
     from = ed.view_from;
     span = ed.view_span;
 
