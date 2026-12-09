@@ -29,6 +29,19 @@ static void lib_wake_post()
     event_post(e);
 }
 
+// An engine following another clock (a track's sound, Advanced's items): one under SYNC_CARRY from where the next
+// item starts carries on with no seek; one SYNC_DRIFT off is moved back, but only SYNC_SETTLE s after it was last
+// moved, since a seek in a long file takes a while and judging it again straight after only seeks it again.
+static const f64 SYNC_CARRY = 0.08, SYNC_DRIFT = 0.15, SYNC_SETTLE = 1.0;
+
+static bool sync_carries(f64 at, f64 want) { return fabs(at - want) < SYNC_CARRY; }
+
+// At `at` where it should be at `want`, last moved at `moved` (ImGui time): settled, and too far off
+static bool sync_drifted(f64 at, f64 want, f64 moved, f64 now)
+{
+    return now - moved > SYNC_SETTLE && fabs(at - want) > SYNC_DRIFT;
+}
+
 struct MediaFoundation {
     bool                        started, failed;
     IMFDXGIDeviceManager       *dxgi;
@@ -769,9 +782,8 @@ static void player_update(Player *p)
             }
             if (!p->clock_moved && !p->paused && !p->engine->IsSeeking() && fabs(p->pos - p->clock_from) > 0.001)
                 p->clock_moved = true;
-            // The track engines follow the video, playing once its clock runs, from where it is. One that's drifted
-            // is moved back only once it has settled: a seek in a long file takes a while, and judging the engine
-            // again straight after it only seeks it again, so on a big file it can keep seeking and never get to play.
+            // The track engines follow the video, playing once its clock runs, from where it is; one that has
+            // drifted is moved back once settled (sync_drifted)
             f64 now = ImGui::GetTime();
             bool run = !p->paused && p->clock_moved;
             for (i32 i = 0; i < p->track_engine_count && !p->tracks_free; i++) {
@@ -780,16 +792,17 @@ static void player_update(Player *p)
                 bool tp = te->IsPaused() != FALSE;
                 if (!run && !tp) te->Pause();
                 if (run && tp) {
-                    if (!te->IsSeeking() && fabs(te->GetCurrentTime() - p->pos) > 0.15) te->SetCurrentTime(p->pos);
+                    if (!te->IsSeeking() && fabs(te->GetCurrentTime() - p->pos) > SYNC_DRIFT)
+                        te->SetCurrentTime(p->pos);
                     te->Play();
                     p->track_synced[i] = now;
                 }
-                if (!run || p->engine->IsSeeking() || te->IsSeeking() || now - p->track_synced[i] < 1.0 ||
+                if (!run || p->engine->IsSeeking() || te->IsSeeking() ||
                     te->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA)
                     continue;
-                f64 d = te->GetCurrentTime() - p->pos;
-                if (d > 0.15 || d < -0.15) {
-                    DEV_LOG("player %d: track engine %d off by %.0f ms; moving it", p->id, i, d * 1000);
+                f64 at = te->GetCurrentTime();
+                if (sync_drifted(at, p->pos, p->track_synced[i], now)) {
+                    DEV_LOG("player %d: track engine %d off by %.0f ms; moving it", p->id, i, (at - p->pos) * 1000);
                     te->SetCurrentTime(p->pos);
                     p->track_synced[i] = now;
                 }

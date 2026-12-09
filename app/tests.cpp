@@ -3174,6 +3174,15 @@ static void test_piece_map()
 
 // Live: off holds the playhead on the newest footage and the view still; on puts the playhead back to live and the
 // view on now. While live, a view panned back to the now edge follows again; otherwise it stays where it was put.
+// Playback's pure parts: engines following a clock
+static void test_playback()
+{
+    T(sync_carries(10.05, 10.0) && !sync_carries(10.1, 10.0) && sync_carries(9.95, 10.0));
+    T(!sync_drifted(10.2, 10.0, 5.0, 5.5));  // off, but moved too lately to judge
+    T(sync_drifted(10.2, 10.0, 5.0, 6.5) && sync_drifted(9.8, 10.0, 5.0, 6.5));
+    T(!sync_drifted(10.1, 10.0, 5.0, 6.5)); // near enough
+}
+
 static void test_tl_live()
 {
     static BufferIdx b;
@@ -13102,6 +13111,7 @@ int main()
     test_tl_zoom_live();
     test_tl_job_shown();
     test_tl_live();
+    test_playback();
     test_live_picture();
     test_gpu_release();
     test_piece_map();
