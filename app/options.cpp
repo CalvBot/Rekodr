@@ -1066,12 +1066,6 @@ static i32 rc_index(const char *rc) { return !strcmp(rc, "cbr") ? 1 : !strcmp(rc
 // Chips for a Clip saved popup choice, from `first` (TOAST_CLIP_DEFAULT for a game's "Same as all", else
 // TOAST_CLIP_FULL) to TOAST_CLIP_OFF, each as wide as its label, from the cursor. True when one was picked.
 static const char *const TOAST_CLIP_CHIPS[] = {"Same as all", "Full", "Small", "Off"};
-static f32 toast_clip_chips_w(i32 first)
-{
-    f32 w = 0;
-    for (i32 i = first; i <= TOAST_CLIP_OFF; i++) w += text_w(g_font, TOAST_CLIP_CHIPS[i]) + 2 * kit_px(14) + (i > first ? dp(6) : 0);
-    return w;
-}
 static ImTextureID toast_preview(bool pill, f32 scale, const char *name, i32 *w, i32 *h); // toast.cpp
 
 // While Full or Small (`style`) is under the mouse, its popup floats by the chip (item min a, max b): under it, or
@@ -1103,44 +1097,34 @@ static void toast_clip_preview(ToastClip style, ImVec2 a, ImVec2 b)
 // (0). True when one was picked.
 static const char *const SAVE_H_CHIPS[] = {"Same as all", "Source", "1080p", "720p", "480p"};
 static i32 save_h_chip_value(i32 i, bool game) { return i == 1 ? (game ? -1 : 0) : i ? SAVE_HEIGHTS[i - 2] : 0; }
-static f32 save_h_chips_w(bool game)
-{
-    f32 w = 0;
-    for (i32 i = game ? 0 : 1; i < COUNT(SAVE_H_CHIPS); i++) w += text_w(g_font, SAVE_H_CHIPS[i]) + 2 * kit_px(14) + (w > 0 ? dp(6) : 0);
-    return w;
-}
 static bool save_h_chips(const char *id, bool game, i32 *v)
 {
-    bool changed = false;
-    for (i32 i = game ? 0 : 1; i < COUNT(SAVE_H_CHIPS); i++) {
-        if (i > (game ? 0 : 1)) ImGui::SameLine(0, dp(6));
-        char label[48];
-        snprintf(label, sizeof label, "%s##%s%d", SAVE_H_CHIPS[i], id, i);
-        i32 h = save_h_chip_value(i, game);
-        if (kit_chip(label, *v == h, 0, text_w(g_font, SAVE_H_CHIPS[i]) + 2 * kit_px(14)) && *v != h) {
-            *v = h;
-            changed = true;
-        }
-    }
-    return changed;
+    i32 first = game ? 0 : 1, n = COUNT(SAVE_H_CHIPS) - first;
+    u32 lit = 0;
+    for (i32 i = 0; i < n; i++)
+        if (save_h_chip_value(first + i, game) == *v) lit |= 1u << i;
+    i32 hit = kit_chip_row(id, SAVE_H_CHIPS + first, n, lit);
+    if (hit < 0 || save_h_chip_value(first + hit, game) == *v) return false;
+    *v = save_h_chip_value(first + hit, game);
+    return true;
+}
+
+// Full's and Small's chips show their popup under the mouse (`ctx`: the row's first choice)
+static void toast_clip_chip_hover(i32 i, void *ctx)
+{
+    i32 style = *(const i32 *)ctx + i;
+    if ((style == TOAST_CLIP_FULL || style == TOAST_CLIP_SMALL) && ImGui::IsItemHovered())
+        toast_clip_preview((ToastClip)style, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 }
 
 static bool toast_clip_chips(const char *id, i32 first, ToastClip *v)
 {
-    bool changed = false;
-    for (i32 i = first; i <= TOAST_CLIP_OFF; i++) {
-        if (i > first) ImGui::SameLine(0, dp(6));
-        char label[48];
-        snprintf(label, sizeof label, "%s##%s%d", TOAST_CLIP_CHIPS[i], id, i);
-        bool clicked = kit_chip(label, *v == i, 0, text_w(g_font, TOAST_CLIP_CHIPS[i]) + 2 * kit_px(14));
-        if ((i == TOAST_CLIP_FULL || i == TOAST_CLIP_SMALL) && ImGui::IsItemHovered())
-            toast_clip_preview((ToastClip)i, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-        if (clicked && *v != i) {
-            *v = (ToastClip)i;
-            changed = true;
-        }
-    }
-    return changed;
+    u32 lit = *v >= first ? 1u << (*v - first) : 0;
+    i32 n = TOAST_CLIP_OFF + 1 - first;
+    i32 hit = kit_chip_row(id, TOAST_CLIP_CHIPS + first, n, lit, toast_clip_chip_hover, &first);
+    if (hit < 0 || first + hit == *v) return false;
+    *v = (ToastClip)(first + hit);
+    return true;
 }
 
 // Sounds: a row per event, right to left: its switch, a folder chip for the player's own .wav, the sound picked from
@@ -3013,27 +2997,12 @@ static const char *const CLIP_MIX_CHIPS[] = {"Games", "Chat", "Other apps", "Mic
 static const char *const CLIP_MIC_LABELS[] = {"With effects", "Raw"};
 static const char *const CLIP_TRACK_LABELS[] = {"Main + every track", "Main track only"};
 
-static f32 clip_mix_chips_w()
-{
-    f32 w = 0;
-    for (const char *c : CLIP_MIX_CHIPS) w += ImGui::CalcTextSize(c).x + 2 * kit_px(14);
-    return w + (COUNT(CLIP_MIX_CHIPS) - 1) * kit_px(6);
-}
-
 static bool clip_mix_chips(const char *id, ClipAudio *a)
 {
-    bool changed = false;
-    ImGui::PushID(id);
-    for (i32 i = 0; i < COUNT(CLIP_MIX_CHIPS); i++) {
-        if (i) ImGui::SameLine(0, kit_px(6));
-        u8 bit = (u8)(1 << i);
-        if (kit_chip(CLIP_MIX_CHIPS[i], (a->mix & bit) != 0)) {
-            a->mix ^= bit;
-            changed = true;
-        }
-    }
-    ImGui::PopID();
-    return changed;
+    i32 hit = kit_chip_row(id, CLIP_MIX_CHIPS, COUNT(CLIP_MIX_CHIPS), a->mix);
+    if (hit < 0) return false;
+    a->mix ^= (u8)(1 << hit);
+    return true;
 }
 
 static f32 clip_seg_w(const char *const *labels, i32 n)
@@ -3074,7 +3043,7 @@ static void clip_audio_text(const ClipAudio &a, char *out, i32 cap)
 static void options_clip_audio(Config &c)
 {
     ClipAudio was = c.clip_audio;
-    opt_row_begin("In the main track", 0, clip_mix_chips_w());
+    opt_row_begin("In the main track", 0, kit_chip_row_w(CLIP_MIX_CHIPS, COUNT(CLIP_MIX_CHIPS)));
     bool changed = clip_mix_chips("##clipmix", &c.clip_audio);
     opt_row_end();
     opt_row_begin("Mic in the main track", 0, clip_seg_w(CLIP_MIC_LABELS, 2));
@@ -6709,7 +6678,8 @@ static void opt_general_look(Config &c)
     // In games picks another while a game is in front. Clip saved popup picks how Clip saved shows over a game:
     // whole, the small pill or not at all.
     opt_popup_maps();
-    opt_row_begin("Clip saved popup", "Over a game. A game can have its own, in Apps", toast_clip_chips_w(TOAST_CLIP_FULL));
+    opt_row_begin("Clip saved popup", "Over a game. A game can have its own, in Apps", 
+                  kit_chip_row_w(TOAST_CLIP_CHIPS + TOAST_CLIP_FULL, TOAST_CLIP_OFF + 1 - TOAST_CLIP_FULL));
     if (toast_clip_chips("clip", TOAST_CLIP_FULL, &c.toast_clip)) {
         log_line("options: clip saved popup: %s", toast_clip_name(c.toast_clip));
         options_apply(0);
@@ -6812,7 +6782,7 @@ static void opt_general_folders(Config &c)
     }
     opt_copies_row();
     opt_row_begin("Keep clips at", "Lower makes smaller files, once no game is played. A game can have its own, in Apps",
-                  save_h_chips_w(false));
+                  kit_chip_row_w(SAVE_H_CHIPS + 1, COUNT(SAVE_H_CHIPS) - 1));
     if (save_h_chips("keep", false, &c.save_h)) {
         log_line("options: clips kept at %d (0 = as recorded)", c.save_h);
         options_apply(0);
@@ -6971,7 +6941,7 @@ static void opt_general_backup(Config &c)
             f32 gap = kit_px(6), w = 0, max_w = opt_wide_w();
             i32 shown = 0;
             for (i32 i = 0; i < n_places; i++) {
-                f32 cw = ImGui::CalcTextSize(places[i].name).x + 2 * kit_px(14);
+                f32 cw = kit_chip_w(places[i].name);
                 if (w + (shown ? gap : 0) + cw > max_w) break;
                 w += (shown ? gap : 0) + cw;
                 shown++;
@@ -6994,18 +6964,14 @@ static void opt_general_backup(Config &c)
         }
     }
     {
-        static const char *const what[] = {"Clips##bkwhat0", "Clips and sessions##bkwhat1"};
-        f32 gap = kit_px(6), cw[2];
-        for (i32 i = 0; i < 2; i++) cw[i] = ImGui::CalcTextSize(what[i], 0, true).x + 2 * kit_px(14);
-        opt_row_begin("What to back up", 0, cw[0] + gap + cw[1]);
-        for (i32 i = 0; i < 2; i++) {
-            if (i) ImGui::SameLine(0, gap);
-            if (kit_chip(what[i], c.backup_sessions == (i == 1))) {
-                c.backup_sessions = i == 1;
-                log_line("options: backup %s", c.backup_sessions ? "clips and sessions" : "clips");
-                options_apply(0);
-                if (c.backup_on) backup_now();
-            }
+        static const char *const what[] = {"Clips", "Clips and sessions"};
+        opt_row_begin("What to back up", 0, kit_chip_row_w(what, 2));
+        i32 hit = kit_chip_row("bkwhat", what, 2, c.backup_sessions ? 2 : 1);
+        if (hit >= 0) {
+            c.backup_sessions = hit == 1;
+            log_line("options: backup %s", c.backup_sessions ? "clips and sessions" : "clips");
+            options_apply(0);
+            if (c.backup_on) backup_now();
         }
         opt_row_end();
     }
