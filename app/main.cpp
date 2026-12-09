@@ -297,7 +297,7 @@ static void run_command(const char *text)
             if (starts_with(arg, "setup-folder-drives-") && is_test_copy()) setup_drives_fake(atoi(arg + 20));
             g_setup_share_hover_show = starts_with(arg, "setup-sharing-hover-") ? atoi(arg + 20) : 0;
             if (starts_with(arg, "setup-sharing-address")) {
-                r2_address_ask(true, "k3x9q2v7m1");
+                r2_address_ask(true, "k3x9q2v7m1", false, true); // as setup's, its setup waiting for the name
                 if (is_test_copy()) r2_off_show("busy"); // as a sign-in's setup does behind it
                 str_set(g_r2_address_demo, arg[21] == '-' ? arg + 22 : "");
             }

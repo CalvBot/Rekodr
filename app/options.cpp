@@ -4726,8 +4726,9 @@ static void r2_off_show(const char *how)
 // whether a name is free, so the typed name's DNS name is looked up a moment after typing stops (r2_name_ask): the
 // line under the box says whether it's free, and a taken one gets up to 5 free names like it as chips, in a row kept
 // either way, that fill the box. Use this name waits for a free name (or one that couldn't be looked up: renaming
-// then says if it's taken). From Options (`change`) it has Cancel and says what a new name breaks. In setup (`pick`)
-// Use this name hands the name to the setup waiting for it (r2_address_pick), the account's own name too.
+// then says if it's taken). Cancel and Escape close it. From Options (`change`) it says what a new name breaks. In
+// setup (`pick`) Use this name hands the name to the setup waiting for it (r2_address_pick), the account's own name
+// too, and Cancel stops that setup (r2_address_drop).
 // `show setup-sharing-address-<how>` in a test copy: free, taken, checking, error, invalid (each with =<name> to type
 // that name), or a name to type and look up
 static char g_r2_address_demo[64];
@@ -4862,28 +4863,41 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         if (!active && ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0)) focus = true;
         ImGui::Dummy(ImVec2(w, fh - ImGui::GetStyle().ItemSpacing.y));
     }
+    // Use this name: to the setup waiting for it, or a rename
+    bool retry = false;
+    auto use_name = [&]() {
+        dev_click(where, retry ? "r2 address save again" : "r2 address use");
+        if (ad.pick) r2_address_pick(name);
+        else r2_address_change(name);
+    };
     // One row under it, its room kept either way, used only when there's more to say: what a name may hold while the
-    // box is empty, why a name can't be used, a check that couldn't be done with Try again, or for a taken name free
-    // names like it as chips, a click putting one in the box
+    // box is empty, why a name can't be used, a check or a rename that couldn't be done with Try again, or for a
+    // taken name free names like it as chips, a click putting one in the box
     {
         const char *say = "";
         u32 col = COL_WARN;
-        if (ad.state == R2_ADDR_FAILED && ad.why[0]) say = ad.why;
+        bool check_again = false, save_again = false;
+        if (ad.state == R2_ADDR_FAILED && ad.why[0]) say = ad.why, save_again = ad.retry && valid;
         else if (!name[0]) say = "Lower-case letters, digits and dashes", col = COL_DIM;
         else if (!valid) say = "Letters, digits and dashes, not starting or ending with a dash";
         else if (mine && ad.change) say = "Your links' name now", col = COL_DIM;
-        else if (is == SAY_UNKNOWN) say = "Couldn't check the name";
+        else if (is == SAY_UNKNOWN) say = "Couldn't check the name", check_again = settled;
         f32 fh = ImGui::GetFrameHeight(), y = ImGui::GetCursorScreenPos().y, x = x0;
         if (say[0]) {
             ImGui::GetWindowDrawList()->AddText(g_font_small, sh, ImVec2(x0, floorf(y + (fh - sh) / 2)), col32(col),
                                                 say);
             x += text_w(g_font_small, say) + dp(10);
         }
-        if (is == SAY_UNKNOWN && settled) {
+        if (check_again || save_again) {
             ImGui::SetCursorScreenPos(ImVec2(x, y));
             if (kit_chip("Try again##r2nameagain", false)) {
-                dev_click(where, "r2 address check again");
-                r2_name_again();
+                if (save_again) {
+                    retry = true;
+                    use_name();
+                } else {
+                    dev_click(where, "r2 address check again");
+                    r2_name_again();
+                }
             }
         }
         if (is == SAY_TAKEN && settled)
@@ -4922,22 +4936,19 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     bool can = valid && !saving && ((ad.pick && mine) || (!mine && settled && (nc.state == R2_NAME_FREE ||
                                                                               nc.state == R2_NAME_UNKNOWN ||
                                                                               ad.state == R2_ADDR_FAILED)));
+    // Cancel (and Escape) closes it: in setup the setup waiting for the name stops, and the page is as it was
     f32 bw2 = dp(140);
-    ImGui::SetCursorScreenPos(ImVec2(x0 + w - (ad.change ? 2 * bw2 + dp(8) : bw2), ImGui::GetCursorScreenPos().y));
-    if (ad.change) {
-        if (kit_button("Cancel##r2addr", KIT_SECONDARY, ImVec2(bw2, 0), !saving)) {
-            dev_click(where, "r2 address cancel");
-            r2_address_ask(false);
-        }
-        kit_outline_item();
-        ImGui::SameLine(0, dp(8));
+    ImGui::SetCursorScreenPos(ImVec2(x0 + w - 2 * bw2 - dp(8), ImGui::GetCursorScreenPos().y));
+    bool cancel = kit_button("Cancel##r2addr", KIT_SECONDARY, ImVec2(bw2, 0), !saving);
+    kit_outline_item();
+    if (cancel || (!saving && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+        dev_click(where, "r2 address cancel");
+        if (ad.pick) r2_address_drop();
+        else r2_address_ask(false);
     }
+    ImGui::SameLine(0, dp(8));
     bool use = kit_button(saving ? "Saving...##r2addr" : "Use this name##r2addr", KIT_PRIMARY, ImVec2(bw2, 0), can);
-    if (use || (enter && can)) {
-        dev_click(where, "r2 address use");
-        if (ad.pick) r2_address_pick(name);
-        else r2_address_change(name);
-    }
+    if (use || (enter && can)) use_name();
     if (saving) ui_wake();
     lib_dialog_end();
 }
@@ -4982,12 +4993,15 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
             r2_sign_in(true);
         }
         if (logo) r2_button_logo(words);
-    } else if (setup) {
-        bool failed = st.state == R2_SETUP_FAILED;
-        if (kit_button(failed ? "Sign in again##r2main" : "Connecting...##r2main", KIT_PRIMARY, ImVec2(w, 0), failed)) {
+    } else if (setup) { // idle: a setup stopped at its name window (r2_address_drop), the button as before it
+        bool failed = st.state == R2_SETUP_FAILED, idle = st.state == R2_SETUP_IDLE;
+        const char *words = failed ? "Sign in again" : idle ? sign_in : "Connecting...";
+        snprintf(label, sizeof label, "%s##r2main", idle && logo ? "" : words);
+        if (kit_button(label, KIT_PRIMARY, ImVec2(w, 0), failed || idle)) {
             dev_click(where, "r2 sign in");
             r2_sign_in(true);
         }
+        if (idle && logo) r2_button_logo(words);
     } else {
         kit_next_tip("Signs out and deletes Rekodr's key: links stop playing until you sign in again");
         bool out = kit_button("Sign out##r2main", KIT_SECONDARY, ImVec2(w, 0));

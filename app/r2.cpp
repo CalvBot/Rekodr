@@ -208,10 +208,12 @@ struct R2Address {
     i32         others; // the account's other Workers, whose addresses move with it; -1 not known
     i32         links;  // links in the bucket, which a new name stops (r2_address fills it)
     char        why[160]; // failed: what went wrong, for the player
+    bool        retry;    // and trying again may work (it wasn't a taken name)
     bool        change;   // opened from Options' Change link name: it can be cancelled and says what a new name breaks
     bool        pick;     // opened by setup's Sharing page; its sign-in's setup waits for the name (r2_worker_setup)
     char        want[64]; // the name picked there, for the setup to give the account; "" none yet
     bool        picked;   // and setup's page is to move on (r2_address_picked)
+    bool        dropped;  // setup's name window was cancelled: its setup stops at the name (r2_address_drop)
 };
 
 // Removing Rekodr from Cloudflare (r2_remove): its steps in order, and where it is.
@@ -4316,6 +4318,12 @@ static void r2_set_status(R2SetupState state, const char *fmt, ...)
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
     AcquireSRWLockExclusive(&g_r2.lock);
+    bool dropped = g_r2.address.dropped && state == R2_SETUP_BUSY; // the page is back as it was (r2_address_drop)
+    if (dropped) {
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        DEV_LOG("r2: setup (cancelled): %s", text);
+        return;
+    }
     g_r2.status.state = state;
     str_set(g_r2.status.text, text);
     g_r2.status.fix[0] = 0;
@@ -4738,7 +4746,14 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.want[0] = 0;
     g_r2.address.pick = false;
+    bool dropped = g_r2.address.dropped;
+    g_r2.address.dropped = false;
     ReleaseSRWLockExclusive(&g_r2.lock);
+    if (dropped) {
+        log_line("r2: setup stopped: its name window was cancelled");
+        r2_set_status(R2_SETUP_IDLE, "");
+        return false;
+    }
     const i32 TRIES = fresh ? 4 : 1;
     char sub[64] = "";
     snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
@@ -4888,7 +4903,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         R2Address &a = g_r2.address;
         str_set(a.sub, sub);
         a.ask = a.pick = true;
-        a.change = a.picked = false;
+        a.change = a.picked = a.dropped = false;
         a.want[0] = 0;
         a.state = R2_ADDR_IDLE;
         a.others = -1;
@@ -5086,6 +5101,7 @@ static void r2_setup_end(bool quiet)
     AcquireSRWLockExclusive(&g_r2.lock);
     quiet = quiet || g_r2.background;
     g_r2.background = false;
+    g_r2.address.dropped = false;
     ReleaseSRWLockExclusive(&g_r2.lock);
     R2SetupState now = r2_status().state;
     bool ok = now == R2_SETUP_OK;
@@ -5220,19 +5236,22 @@ static void r2_run_signin(const R2Task &t)
     SecureZeroMemory(&o, sizeof o);
 }
 
-// Cloudflare's answer to a refused new subdomain, for the player.
-static void r2_address_why(u32 status, const char *resp, char *out, i32 cap)
+// Cloudflare's answer to a refused new subdomain, in plain words for the player; Cloudflare's own words go to the log.
+// False for a taken name.
+static bool r2_address_why(u32 status, const char *resp, char *out, i32 cap)
 {
     char msg[200], low[200];
     r2_cf_error(resp, msg, sizeof msg);
     i32 i = 0;
     for (; msg[i] && i < (i32)sizeof low - 1; i++) low[i] = (char)tolower((u8)msg[i]);
     low[i] = 0;
-    if (!status) snprintf(out, cap, "Couldn't reach Cloudflare");
-    else if (status == 409 || strstr(low, "taken") || strstr(low, "already") || strstr(low, "unavailable") ||
-             strstr(low, "in use"))
-        snprintf(out, cap, "That name is taken, try another");
-    else snprintf(out, cap, "Cloudflare didn't change it%s%s", msg[0] ? ": " : "", msg);
+    if (msg[0]) log_line("r2: Cloudflare refused the new subdomain: %s", msg);
+    bool taken = status && (status == 409 || strstr(low, "taken") || strstr(low, "already") ||
+                            strstr(low, "unavailable") || strstr(low, "in use"));
+    snprintf(out, cap, "%s", !status ? "Couldn't reach Cloudflare. Try again."
+                             : taken ? "That name is taken. Try another."
+                                     : "Couldn't save the name. Try again.");
+    return !taken;
 }
 
 // Renames the account's workers.dev subdomain to t.key with the bucket's token, then turns the Worker's address on
@@ -5259,7 +5278,7 @@ static void r2_run_address(const R2Task &t)
         a.ask = false;
     } else {
         a.state = R2_ADDR_FAILED;
-        r2_address_why(s, resp, a.why, sizeof a.why);
+        a.retry = r2_address_why(s, resp, a.why, sizeof a.why);
     }
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (ok) log_line("r2: the workers.dev subdomain is now %s", sub);
@@ -7327,6 +7346,9 @@ static void r2_sign_in_cancel()
 static void r2_sign_in(bool alert)
 {
     r2_sign_in_cancel();
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.dropped = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
     u8 raw[32];
     BCryptGenRandom(0, raw, sizeof raw, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     r2_setup_task(&g_r2.signin.task, R2_T_SIGNIN);
@@ -7441,12 +7463,19 @@ static R2Address r2_address()
     return a;
 }
 
+static void r2_address_failed_now(const char *why);
+
 // Renames the account's workers.dev subdomain (r2_run_address).
 static void r2_address_change(const char *name)
 {
     static R2Task t;
     r2_setup_task(&t, R2_T_ADDRESS);
     str_set(t.key, name);
+    if (!t.token[0]) { // no key kept: nothing to rename with
+        log_line("r2: can't rename the workers.dev subdomain: no API token kept");
+        r2_address_failed_now("Couldn't save the name. Try again.");
+        return;
+    }
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.state = R2_ADDR_SAVING;
     g_r2.address.why[0] = 0;
@@ -7456,19 +7485,20 @@ static void r2_address_change(const char *name)
         AcquireSRWLockExclusive(&g_r2.lock);
         g_r2.address.state = R2_ADDR_FAILED;
         str_set(g_r2.address.why, "Busy: try again in a moment");
+        g_r2.address.retry = true;
         ReleaseSRWLockExclusive(&g_r2.lock);
     }
     SecureZeroMemory(&t, sizeof t);
 }
 
 // Done with the address window; `ask` shows it again (`show setup-sharing-address`), with `sample` as the subdomain
-// when none is known; `change` as Options' Change link name.
-static void r2_address_ask(bool ask, const char *sample = 0, bool change = false)
+// when none is known; `change` as Options' Change link name, `pick` as setup's.
+static void r2_address_ask(bool ask, const char *sample = 0, bool change = false, bool pick = false)
 {
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.ask = ask;
     g_r2.address.change = ask && change;
-    g_r2.address.pick = false;
+    g_r2.address.pick = ask && pick;
     if (sample && !g_r2.address.sub[0]) {
         str_set(g_r2.address.sub, sample);
         g_r2.address.others = -1;
@@ -7489,13 +7519,32 @@ static void r2_address_pick(const char *name)
     log_line("r2: links' name picked");
 }
 
-// A test copy only, for screenshots: the name window as after a rename that failed with `why`.
+// Setup's name window cancelled: it closes, the setup waiting for the name stops there (r2_worker_setup) and says
+// nothing more, and setup's Sharing page is as it was before the sign-in.
+static void r2_address_drop()
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.address.ask = g_r2.address.pick = false;
+    g_r2.address.want[0] = 0;
+    g_r2.address.dropped = true;
+    g_r2.address.state = R2_ADDR_IDLE;
+    g_r2.address.why[0] = 0;
+    g_r2.status.state = R2_SETUP_IDLE;
+    g_r2.status.text[0] = 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    log_line("r2: links' name window cancelled");
+    r2_post(R2_EV_STATUS, R2_SETUP_IDLE);
+}
+
+// The name window as after a rename that failed with `why`.
 static void r2_address_failed_now(const char *why)
 {
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.state = R2_ADDR_FAILED;
     str_set(g_r2.address.why, why);
+    g_r2.address.retry = true;
     ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_post(R2_EV_STATUS, 0);
 }
 
 // Whether a name was picked in setup's name window since this was last asked.
