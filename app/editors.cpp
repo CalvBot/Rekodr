@@ -3,9 +3,8 @@
 // from the edit as it is now, it's rendered first (render_ask), with its progress on the editor's button, and the
 // editor starts when it's done. Blick, VEGAS Pro and CapCut are found where they install, unless
 // the player picked the exe in Options; exes the player added open the same way. Each is shown with its exe's own
-// icon, and only the ones found are listed. DaVinci Resolve is listed first when it's found. It and Premiere Pro take
-// no file on their command lines: from the editor they get the edit's XML instead (ed_open_in), and the Library leaves
-// them out.
+// icon, and only the ones found are listed. DaVinci Resolve is listed first when it's found. It takes no file on
+// its command line: from the editor it gets the edit's XML instead (ed_open_in), and the Library leaves it out.
 // CapCut ignores a file on its command line too: it is started bare, and the clip is shown selected in Explorer
 // to drag in.
 
@@ -15,21 +14,18 @@ struct EditorKind {
     const wchar_t *exe;    // its exe's name; one * stands for any run of characters
     const wchar_t *dir;    // where it installs, with %variables%; one * in the last folder for a version
     bool           bare;   // ignores a file on its command line: started without one, the clip shown in Explorer
-    bool           xml;    // takes the editor's XML, not the clip
 };
 static const EditorKind EDITOR_KIND[EDITOR_KINDS] = {
     {"Blick", L"Blick Video Editor", L"blick.exe", L"%ProgramFiles%\\BlickVideoEditor", false},
     {"VEGAS Pro", L"VEGAS Pro", L"vegas*.exe", L"%ProgramFiles%\\VEGAS\\VEGAS Pro *", false},
     {"CapCut", L"CapCut", L"CapCut.exe", L"%LOCALAPPDATA%\\CapCut\\Apps", true},
-    {"Premiere Pro", L"Adobe Premiere Pro", L"Adobe Premiere Pro.exe", L"%ProgramFiles%\\Adobe\\Adobe Premiere Pro *", true,
-     true},
 };
 
 struct OpenWith {
     char name[64];
     Path exe;
     i32  kind;  // EDITOR_KIND's, or -1 for one the player added
-    bool xml;   // DaVinci Resolve or Premiere Pro, which take the editor's XML
+    bool xml;   // DaVinci Resolve, which takes the editor's XML
     i32  added; // its slot in Config.editors_added
     ID3D11ShaderResourceView *icon;
     bool icon_tried;
@@ -213,7 +209,7 @@ static void open_with_find()
         OpenWith o = {};
         if (!editor_kind_exe(k, &o.exe)) continue;
         str_set(o.name, EDITOR_KIND[k].name);
-        o.kind = k, o.xml = EDITOR_KIND[k].xml;
+        o.kind = k;
         g_open_with[g_open_with_count++] = o;
     }
     for (i32 a = 0; a < EDITORS_ADDED; a++) {
