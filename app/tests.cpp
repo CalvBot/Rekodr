@@ -6359,6 +6359,7 @@ TEST(test_r2_remove)
         str_set(keep_acct, c.r2_account);
         str_set(keep_key, c.r2_access_key);
         str_set(keep_url, c.r2_public_url);
+        HANDLE had_worker = g_r2.thread;
         Path keep_settings = g_app.paths.settings;
         g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.ini");
         str_set(c.r2_account, "acct");
@@ -6376,6 +6377,14 @@ TEST(test_r2_remove)
         T(g_rmf.calls == 0 && g_r2.task_count == 0);
         str_set(g_r2.access, "bearer");
         g_r2.access_until_us = now_us() + 3600ll * 1000000;
+        // The sign-out started the links' worker: it stops again, so the tests after this one start without it
+        if (!had_worker && g_r2.thread) r2_stop();
+        if (!had_worker && g_r2.thread && WaitForSingleObject(g_r2.thread, 0) == WAIT_OBJECT_0) {
+            CloseHandle(g_r2.thread);
+            CloseHandle(g_r2.wake);
+            g_r2.thread = g_r2.wake = 0;
+            InterlockedExchange(&g_r2.stop, 0);
+        }
         DeleteFileW(g_app.paths.settings.s);
         g_app.paths.settings = keep_settings;
         str_set(c.r2_account, keep_acct);
