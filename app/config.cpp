@@ -281,7 +281,6 @@ static void config_defaults(Config *c, const Paths &paths)
     c->front_window = true;
     c->record_mode = RECORD_ALL;
     c->share_link_days = 0;
-    c->share_copy_on_close = false;
     c->auto_marks = true;
     for (i32 g = 0; g < AMG_COUNT; g++) {
         c->auto_marks_on[g] = true;
@@ -1079,7 +1078,6 @@ static void config_set_rest(Config *c, const char *key, char *value)
                     c->share_kbps[i][fps == 60] = atoi(value);
     }
     else if (!strcmp(key, "share_link_page")) boolean(&c->share_link_page);
-    else if (!strcmp(key, "share_copy_on_close")) boolean(&c->share_copy_on_close);
     else if (!strcmp(key, "auto_marks")) boolean(&c->auto_marks);
     else if (!strcmp(key, "war_thunder_name")) str_set(c->wt_name, value);
     else if (!strcmp(key, "rust_binds")) {
@@ -1352,7 +1350,6 @@ static bool config_save(const Config &c, const Paths &paths)
                 SHARE_KBPS_HEIGHTS[i], c.share_kbps[i][1]);
     boolean("share_kbps_custom", c.share_kbps_custom);
     boolean("share_link_page", c.share_link_page);
-    boolean("share_copy_on_close", c.share_copy_on_close);
     boolean("auto_marks", c.auto_marks);
     for (i32 g = 0; g < AMG_COUNT; g++) {
         char ev[256];

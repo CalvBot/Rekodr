@@ -272,7 +272,6 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
     flag("render_edits", c.render_edits);
     flag("share_kbps_custom", c.share_kbps_custom);
     flag("share_link_page", c.share_link_page);
-    flag("share_copy_on_close", c.share_copy_on_close);
     flag("auto_marks", c.auto_marks);
     flag("ach_marks", c.ach_marks);
     flag("backup_on", c.backup_on);
