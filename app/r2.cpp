@@ -3834,6 +3834,8 @@ static void r2_done_page(R2Callback cb, const char *reason, char *out, i32 cap)
 // accounts/..."); g_r2_fake_rename says whether the call sent allow-rename.
 static u32 (*r2_api_fake)(const char *method, const char *where, const char *body, char *resp, i32 cap);
 static bool g_r2_fake_rename;
+// Set on the R2 thread for the sign-outs it revokes at quit: each request then gives up after 3 s a step.
+static bool g_r2_quick;
 
 static u32 r2_https(const wchar_t *host, const char *method, const char *path, const char *headers, const char *body,
                     char *resp, i32 cap)
@@ -3857,6 +3859,7 @@ static u32 r2_https(const wchar_t *host, const char *method, const char *path, c
     q.headers = whdrs;
     if (body) q.body[0] = {body, 0, 0, (i64)strlen(body)};
     q.timeouts[0] = q.timeouts[1] = 15000, q.timeouts[2] = 30000, q.timeouts[3] = 60000;
+    if (g_r2_quick) q.timeouts[0] = q.timeouts[1] = q.timeouts[2] = q.timeouts[3] = 3000;
     q.take = http_take_text;
     q.ctx = &text;
     u32 status = http_request(q);
@@ -6366,6 +6369,19 @@ static DWORD WINAPI r2_thread(void *)
         SecureZeroMemory(t.token, sizeof t.token);
         SecureZeroMemory(t.code, sizeof t.code);
     }
+    // Quitting: the sign-outs still queued are revoked here, with short timeouts, while r2_stop waits for them.
+    g_r2_quick = true;
+    for (i32 i = 0;; i++) {
+        static R2Task t;
+        AcquireSRWLockExclusive(&g_r2.lock);
+        bool have = i < g_r2.task_count;
+        if (have) t = g_r2.tasks[i];
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (!have) break;
+        if (t.kind == R2_T_SIGNOUT) r2_revoke(t.token, t.conf.access);
+        SecureZeroMemory(&t, sizeof t);
+    }
+    g_r2_quick = false;
     return 0;
 }
 
@@ -6433,9 +6449,8 @@ static void r2_stop()
     if (!g_r2.thread) return;
     InterlockedExchange(&g_r2.stop, 1);
     SetEvent(g_r2.wake);
-    if (WaitForSingleObject(g_r2.thread, 3000) != WAIT_OBJECT_0) return;
-    for (i32 i = 0; i < g_r2.task_count; i++)
-        if (g_r2.tasks[i].kind == R2_T_SIGNOUT) r2_revoke(g_r2.tasks[i].token, g_r2.tasks[i].conf.access);
+    // The thread ends its task, then revokes the sign-outs still queued (r2_thread). Past 10 s Rekodr quits anyway.
+    if (WaitForSingleObject(g_r2.thread, 10000) != WAIT_OBJECT_0) return;
     SecureZeroMemory(g_r2.tasks, sizeof g_r2.tasks);
     g_r2.task_count = 0;
 }

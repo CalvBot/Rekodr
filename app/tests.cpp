@@ -6388,6 +6388,26 @@ TEST(test_r2_remove)
         T(g_rmf.calls == 0 && g_r2.task_count == 0);
         str_set(g_r2.access, "bearer");
         g_r2.access_until_us = now_us() + 3600ll * 1000000;
+        // A sign-out still queued at quit: the R2 thread revokes it as it ends, with short timeouts. It runs here on a
+        // thread that is stopping already, so it ends while the fakes answer.
+        if (!had_worker) {
+            g_rmf = {};
+            static R2Task q;
+            q = {};
+            q.kind = R2_T_SIGNOUT;
+            str_set(q.conf.access, "key");
+            g_r2.tasks[g_r2.task_count++] = q;
+            InterlockedExchange(&g_r2.stop, 1);
+            HANDLE t = CreateThread(0, 0, r2_thread, 0, 0, 0);
+            bool ended = t && WaitForSingleObject(t, 10000) == WAIT_OBJECT_0;
+            if (t) CloseHandle(t);
+            InterlockedExchange(&g_r2.stop, 0);
+            T(ended && rm_calls("DELETE /user/tokens/key") == 1 && !g_r2_quick);
+            SecureZeroMemory(g_r2.tasks + keep_tasks, (g_r2.task_count - keep_tasks) * sizeof g_r2.tasks[0]);
+            g_r2.task_count = keep_tasks;
+            str_set(g_r2.access, "bearer");
+            g_r2.access_until_us = now_us() + 3600ll * 1000000;
+        }
         if (!had_worker) g_r2.thread = 0;
         DeleteFileW(g_app.paths.settings.s);
         g_app.paths.settings = keep_settings;
