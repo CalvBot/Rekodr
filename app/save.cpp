@@ -3598,19 +3598,60 @@ static void saved_add(SaveKind kind, i64 from_us, i64 to_us, const char *path)
     fclose(f);
 }
 
-// Marks the saves whose file has been deleted or renamed, at most every few seconds (the timeline calls it).
+static void lib_wake_post(); // player.cpp
+
+// The look for saves whose file has gone, on a worker: a sleeping drive or a network folder would hold up the UI.
+// The UI hands it the paths and takes the answers back on a later call. `busy` belongs to the worker while set.
+struct SavedLook {
+    volatile LONG busy;
+    bool          done;
+    i32           count;
+    char          path[COUNT(Saving{}.saved)][512];
+    bool          gone[COUNT(Saving{}.saved)];
+};
+static SavedLook g_saved_look;
+
+static DWORD WINAPI saved_look_work(void *)
+{
+    SavedLook &k = g_saved_look;
+    bool changed = false;
+    for (i32 i = 0; i < k.count; i++) {
+        wchar_t w[MAX_PATH * 2];
+        utf8_to_wide(k.path[i], w, COUNT(w));
+        bool gone = GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES;
+        changed |= gone != k.gone[i];
+        k.gone[i] = gone;
+    }
+    k.done = true;
+    InterlockedExchange(&k.busy, 0);
+    if (changed) lib_wake_post();
+    return 0;
+}
+
+// Marks the saves whose file has been deleted or renamed, looked for at most every few seconds (the timeline calls
+// it). A save whose place in the list moved while the worker looked keeps its mark until the next look.
 static void saved_check()
 {
     Saving &sv = g_app.saving;
+    SavedLook &k = g_saved_look;
     saved_load();
+    if (k.busy) return;
+    if (k.done) {
+        for (i32 i = 0; i < k.count && i < sv.saved_count; i++)
+            if (!strcmp(k.path[i], sv.saved[i].path)) sv.saved[i].gone = k.gone[i];
+        k.done = false;
+    }
     u64 t = GetTickCount64();
     if (sv.saved_checked && t - sv.saved_checked < 3000) return;
     sv.saved_checked = t;
-    for (i32 i = 0; i < sv.saved_count; i++) {
-        wchar_t w[MAX_PATH * 2];
-        utf8_to_wide(sv.saved[i].path, w, COUNT(w));
-        sv.saved[i].gone = GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES;
+    if (!sv.saved_count) return;
+    k.count = sv.saved_count;
+    for (i32 i = 0; i < k.count; i++) {
+        memcpy(k.path[i], sv.saved[i].path, sizeof k.path[i]);
+        k.gone[i] = sv.saved[i].gone;
     }
+    k.busy = 1;
+    if (!QueueUserWorkItem(saved_look_work, 0, WT_EXECUTEDEFAULT)) k.busy = 0;
 }
 
 static void toast_saved(SaveKind kind, const char *path, const char *game, const char *game_exe); // toast.cpp

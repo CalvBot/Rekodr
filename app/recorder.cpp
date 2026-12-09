@@ -838,6 +838,7 @@ struct CapRun {
     AVStream        *st;
     bool             header;
     AVFrame         *frame, *last;
+    AVFrame         *own;      // cap_own's copy, kept for the run (empty between frames)
     AVPacket        *pkt;
     i64              anchor_us; // the shared clock's time of frame 0
     bool             swap;      // the change's encoder waits for the next segment (cap_put)
@@ -852,6 +853,7 @@ static void cap_run_free(CapRun *r)
     r->oc = 0;
     av_frame_free(&r->frame);
     av_frame_free(&r->last);
+    av_frame_free(&r->own);
     av_packet_free(&r->pkt);
     av_buffer_unref(&r->device);
 }
@@ -999,8 +1001,9 @@ static bool cap_own(Capture *c, CapRun *r, AVFrame *f)
 {
     AVHWFramesContext *src = (AVHWFramesContext *)f->hw_frames_ctx->data;
     if (src->format != AV_PIX_FMT_D3D11) return cap_fail(c, "the renewed capture's frames", AVERROR(ENOSYS));
-    AVFrame *own = av_frame_alloc();
-    int e = own ? av_hwframe_get_buffer(r->enc->hw_frames_ctx, own, 0) : AVERROR(ENOMEM);
+    if (!r->own && !(r->own = av_frame_alloc())) return cap_fail(c, "copying the frame", AVERROR(ENOMEM));
+    AVFrame *own = r->own;
+    int e = av_hwframe_get_buffer(r->enc->hw_frames_ctx, own, 0);
     if (e >= 0) {
         AVD3D11VADeviceContext *hw = (AVD3D11VADeviceContext *)src->device_ctx->hwctx;
         D3D11_BOX box = {0, 0, 0, (UINT)f->width, (UINT)f->height, 1};
@@ -1011,12 +1014,11 @@ static bool cap_own(Capture *c, CapRun *r, AVFrame *f)
         e = av_frame_copy_props(own, f);
     }
     if (e < 0) {
-        av_frame_free(&own);
+        av_frame_unref(own);
         return cap_fail(c, "copying the frame", e);
     }
     av_frame_unref(f);
     av_frame_move_ref(f, own);
-    av_frame_free(&own);
     return true;
 }
 
