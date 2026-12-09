@@ -339,3 +339,85 @@ static bool streamdeck_install(char *msg, i32 cap)
     snprintf(msg, cap, "Stream Deck is installing the keys: drag them from its " APP_NAME " list");
     return true;
 }
+
+// What Options' Integrations tab shows about Stream Deck. A worker looks while the tab is shown, so the UI thread
+// never waits on the process list, the registry, the USB devices or an install. Processes and the plugin folder
+// are looked at once a second; Stream Deck itself (its exe, a plugged-in deck) when the tab comes into view and
+// every 5 seconds, so one installed or plugged in while Rekodr runs shows up.
+struct StreamDeckStatus {
+    bool known; // looked at least once
+    bool have, device, running, plugin_in, plugin_with_us;
+    bool busy;  // Install keys is running
+    bool msg_error;
+    char msg[160]; // what the last Install keys said
+};
+
+static struct {
+    SRWLOCK          lock; // over st
+    StreamDeckStatus st;
+    volatile LONG    worker;  // the worker runs
+    volatile LONG    install; // Install keys was clicked
+    volatile LONG64  asked;   // GetTickCount64 of the tab's last frame
+} g_sd;
+
+static DWORD WINAPI streamdeck_worker(void *)
+{
+    u64 looked = 0, checked = 0;
+    bool have = false, device = false;
+    while (GetTickCount64() - (u64)g_sd.asked < 1000) {
+        bool changed = false;
+        if (InterlockedExchange(&g_sd.install, 0)) {
+            char msg[160];
+            bool ok = streamdeck_install(msg, sizeof msg);
+            AcquireSRWLockExclusive(&g_sd.lock);
+            str_set(g_sd.st.msg, msg);
+            g_sd.st.msg_error = !ok;
+            g_sd.st.busy = false;
+            ReleaseSRWLockExclusive(&g_sd.lock);
+            looked = checked = 0;
+            changed = true;
+        }
+        u64 now = GetTickCount64();
+        if (!looked || now - looked >= 5000) {
+            looked = now;
+            Path p;
+            have = streamdeck_exe(&p);
+            device = streamdeck_plugged_in();
+        }
+        if (!checked || now - checked >= 1000) {
+            checked = now;
+            Path p, dest = streamdeck_plugin_dest();
+            wchar_t manifest[MAX_PATH];
+            swprintf(manifest, MAX_PATH, L"%s\\manifest.json", dest.s);
+            bool running = process_find(L"StreamDeck.exe") != 0, plugin_in = dest.s[0] && path_is_file(manifest);
+            bool with_us = streamdeck_plugin_source(&p);
+            AcquireSRWLockExclusive(&g_sd.lock);
+            StreamDeckStatus &st = g_sd.st;
+            changed = changed || !st.known || st.have != have || st.device != device || st.running != running ||
+                      st.plugin_in != plugin_in || st.plugin_with_us != with_us;
+            st.known = true;
+            st.have = have, st.device = device, st.running = running, st.plugin_in = plugin_in;
+            st.plugin_with_us = with_us;
+            ReleaseSRWLockExclusive(&g_sd.lock);
+        }
+        if (changed) lib_wake_post();
+        Sleep(50);
+    }
+    InterlockedExchange(&g_sd.worker, 0);
+    return 0;
+}
+
+// The tab's view of Stream Deck, called each frame it's shown; `install` starts Install keys.
+static StreamDeckStatus streamdeck_status(bool install = false)
+{
+    InterlockedExchange64(&g_sd.asked, (LONG64)GetTickCount64());
+    AcquireSRWLockExclusive(&g_sd.lock);
+    if (install) {
+        g_sd.st.busy = true;
+        InterlockedExchange(&g_sd.install, 1);
+    }
+    StreamDeckStatus st = g_sd.st;
+    ReleaseSRWLockExclusive(&g_sd.lock);
+    if (!InterlockedExchange(&g_sd.worker, 1)) CloseHandle(thread_start(streamdeck_worker, 0));
+    return st;
+}

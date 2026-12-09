@@ -5534,34 +5534,7 @@ static void options_automarks()
 static void options_integrations()
 {
     Config &c = g_app.config;
-    static char sd_msg[160];
-    static bool sd_msg_error;
-    // Looking at processes and files costs a little: once a second is plenty for a status. Stream Deck itself (its
-    // exe, the registry, a plugged-in deck) is looked for when the tab comes into view and every 5 seconds, so one
-    // installed or plugged in while Rekodr runs shows up.
-    static f64 checked, looked;
-    static i32 sd_shown;
-    static bool sd_have, sd_device, sd_running, plugin_in, plugin_with_us;
-    f64 now = ImGui::GetTime();
-    i32 frame = ImGui::GetFrameCount();
-    if (frame - sd_shown > 1) checked = looked = 0;
-    sd_shown = frame;
-    if (now - looked > 5 || !looked) {
-        looked = now;
-        Path p;
-        sd_have = streamdeck_exe(&p);
-        sd_device = streamdeck_plugged_in();
-    }
-    if (now - checked > 1 || !checked) {
-        checked = now;
-        Path p;
-        sd_running = process_find(L"StreamDeck.exe") != 0;
-        Path dest = streamdeck_plugin_dest();
-        wchar_t manifest[MAX_PATH];
-        swprintf(manifest, MAX_PATH, L"%s\\manifest.json", dest.s);
-        plugin_in = dest.s[0] && path_is_file(manifest);
-        plugin_with_us = streamdeck_plugin_source(&p);
-    }
+    StreamDeckStatus sd = streamdeck_status();
     i32 keys = pipe_clients("streamdeck"), others = pipe_clients(0) - keys;
     static const char GET_APP[] = "Get the Stream Deck app";
     f32 fh = ImGui::GetFrameHeight(), sw = dp(300);
@@ -5571,30 +5544,32 @@ static void options_integrations()
     opt_card_begin();
     // One row: where things stand, and the button for the next step. The button is always there, so nothing moves.
     enum { SD_NONE, SD_NO_APP, SD_NO_KEYS, SD_STOPPED, SD_WAITING, SD_CONNECTED };
-    i32 sd_st = !sd_have ? (sd_device ? SD_NO_APP : SD_NONE) : !plugin_in ? SD_NO_KEYS : !sd_running ? SD_STOPPED
+    i32 sd_st = !sd.have ? (sd.device ? SD_NO_APP : SD_NONE) : !sd.plugin_in ? SD_NO_KEYS : !sd.running ? SD_STOPPED
               : keys ? SD_CONNECTED : SD_WAITING;
     static const char *sd_text[] = {"Not installed", "Plugged in, no app", "Keys not installed", "Not running", "Waiting",
                                     "Connected"};
-    u32 sd_col = sd_st == SD_CONNECTED ? COL_OK : sd_msg_error || sd_st == SD_STOPPED ? COL_WARN : COL_DIM;
-    opt_row_begin("Stream Deck", sd_msg[0] ? sd_msg : "Keys for Save clip, Recording and Open " APP_NAME, sw + dp(12) + bw);
+    u32 sd_col = sd_st == SD_CONNECTED ? COL_OK : sd.msg_error || sd_st == SD_STOPPED ? COL_WARN : COL_DIM;
+    opt_row_begin("Stream Deck", sd.msg[0] ? sd.msg : "Keys for Save clip, Recording and Open " APP_NAME,
+                  sw + dp(12) + bw);
     {
         f32 x = ImGui::GetCursorScreenPos().x;
-        opt_status(sd_text[sd_st], sd_col, x + sw, x);
+        opt_status(sd.known ? sd_text[sd_st] : "", sd_col, x + sw, x);
         ImGui::SetCursorScreenPos(ImVec2(x + sw + dp(12), opt_row_frame_y()));
-        if (sd_st == SD_NONE || sd_st == SD_NO_APP) {
+        if (!sd.known) {
+            // no button until the worker has looked once
+        } else if (sd_st == SD_NONE || sd_st == SD_NO_APP) {
             char label[64];
             snprintf(label, sizeof label, "%s##sd", sd_st == SD_NO_APP ? GET_APP : "Get Stream Deck");
             if (kit_button(label, sd_st == SD_NO_APP ? KIT_PRIMARY : KIT_SECONDARY, ImVec2(bw, 0)))
                 open_url("https://www.elgato.com/downloads");
         } else if (sd_st == SD_STOPPED) {
             if (kit_button("Start Stream Deck##sd", KIT_SECONDARY, ImVec2(bw, 0))) {
-                Path sd;
-                if (streamdeck_exe(&sd)) ShellExecuteW(0, L"open", sd.s, 0, 0, SW_SHOWNORMAL);
+                Path exe;
+                if (streamdeck_exe(&exe)) ShellExecuteW(0, L"open", exe.s, 0, 0, SW_SHOWNORMAL);
             }
         } else if (kit_button(sd_st == SD_NO_KEYS ? "Install keys##sd" : "Reinstall keys##sd", sd_st == SD_NO_KEYS ? KIT_PRIMARY : KIT_SECONDARY,
-                              ImVec2(bw, 0), plugin_with_us)) {
-            sd_msg_error = !streamdeck_install(sd_msg, sizeof sd_msg);
-            checked = looked = 0;
+                              ImVec2(bw, 0), sd.plugin_with_us && !sd.busy)) {
+            streamdeck_status(true);
         }
     }
     opt_row_end();
