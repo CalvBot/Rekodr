@@ -5155,6 +5155,9 @@ static void test_gamedb()
         T(!strcmp(conv, "{\"games\":[{\"id\":\"s5\",\"name\":\"Say \\\"Hi\\\"\",\"year\":2017},{\"id\":\"s6\",\"name\":\"B\",\"year\":0}]}"));
         T(art_search_list(conv, (i64)strlen(conv), names, years, 8) == 2 && !strcmp(names[0], "Say \"Hi\"") && years[0] == 2017);
         T(!sgdb_games("{\"success\":false}", 17, conv, sizeof conv));
+        // a control character in a name is escaped, so the answer stays valid JSON
+        const char tab[] = "{\"data\":[{\"id\":7,\"name\":\"A\\u0001B\"}]}";
+        T(sgdb_games(tab, sizeof tab - 1, conv, sizeof conv) && !strchr(conv, 1) && strstr(conv, "A\\u0001B"));
         char pic[512];
         const char grids[] = "{\"success\":true,\"data\":[{\"id\":1,\"url\":\"https://cdn2.steamgriddb.com/a.png\",\"thumb\":\"https://cdn2.steamgriddb.com/t.png\"},{\"url\":\"https://x\"}]}";
         sgdb_first_url(grids, sizeof grids - 1, "url", pic, sizeof pic);

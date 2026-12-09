@@ -173,6 +173,24 @@ static void wide_to_utf8(const wchar_t *src, char *dst, int dst_count)
     if (n == 0) dst[0] = 0;
 }
 
+// src as the inside of a JSON string.
+static void json_escape(const char *src, char *out, i32 cap)
+{
+    i32 n = 0;
+    for (; *src && n + 7 < cap; src++) {
+        u8 c = (u8)*src;
+        if (c == '"' || c == '\\') {
+            out[n++] = '\\';
+            out[n++] = (char)c;
+        } else if (c < 0x20) {
+            n += snprintf(out + n, cap - n, "\\u%04x", c);
+        } else {
+            out[n++] = (char)c;
+        }
+    }
+    out[n] = 0;
+}
+
 // dir\name; a dir that already ends in a separator (a drive's root, "D:\") gets no second one.
 static Path path_join(const Path &dir, const wchar_t *name)
 {
