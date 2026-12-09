@@ -1944,29 +1944,45 @@ static bool name_match(const char *tmpl, const char *s, NameParts *p)
     return !*s;
 }
 
-// Reads a name with the template: false unless it holds a valid date. t gets the local date and time, copy a
-// " (2)" ending kept off it.
-static bool lib_name_read(const char *tmpl, const char *name, NameParts &p, SYSTEMTIME &t, char (&copy)[16])
+// Names in this form are read whatever the template: Calvin's clips saved before the default left out the year
+// carry it.
+static const char SAVE_NAME_DMY[] = "{game} {hh}-{mm} {DD}-{MM}-{YYYY}";
+
+// Reads a name with the template, else as SAVE_NAME_DMY: false unless it holds a valid date. t gets the local date
+// and time, copy a " (2)" ending kept off it. A name with no year (as the default makes) is from the last year in
+// which its day isn't after `near_us` (the file's time; 0 = now).
+static bool lib_name_read(const char *tmpl, const char *name, NameParts &p, SYSTEMTIME &t, char (&copy)[16],
+                          i64 near_us = 0)
 {
     char stem[300]; // " (2)": a second file of the same name
-    copy[0] = 0;
-    str_set(stem, name);
-    size_t n = strlen(stem);
-    if (n && stem[n - 1] == ')') {
-        size_t i = n - 1;
-        while (i && isdigit((u8)stem[i - 1])) i--;
-        if (i >= 2 && i < n - 1 && stem[i - 1] == '(' && stem[i - 2] == ' ') {
-            str_set(copy, stem + i - 2);
-            stem[i - 2] = 0;
+    const char *forms[] = {tmpl, SAVE_NAME_DMY};
+    bool read = false;
+    for (i32 f = 0; f < COUNT(forms) && !read; f++) {
+        copy[0] = 0;
+        str_set(stem, name);
+        size_t n = strlen(stem);
+        if (n && stem[n - 1] == ')') {
+            size_t i = n - 1;
+            while (i && isdigit((u8)stem[i - 1])) i--;
+            if (i >= 2 && i < n - 1 && stem[i - 1] == '(' && stem[i - 2] == ' ') {
+                str_set(copy, stem + i - 2);
+                stem[i - 2] = 0;
+            }
+        }
+        p = {0, 0, 0, 0, 0, -1, 0};
+        read = name_match(forms[f], stem, &p);
+        if (!read && copy[0]) {
+            str_set(stem, name); // the " (n)" may belong to the name itself
+            copy[0] = 0;
+            p = {0, 0, 0, 0, 0, -1, 0};
+            read = name_match(forms[f], stem, &p);
         }
     }
-    p = {0, 0, 0, 0, 0, -1, 0};
-    if (!name_match(tmpl, stem, &p)) {
-        if (!copy[0]) return false;
-        str_set(stem, name); // the " (n)" may belong to the name itself
-        copy[0] = 0;
-        p = {0, 0, 0, 0, 0, -1, 0};
-        if (!name_match(tmpl, stem, &p)) return false;
+    if (!read) return false;
+    if (!p.year && p.month) {
+        SYSTEMTIME at;
+        local_day(near_us ? near_us : now_us(), &at);
+        p.year = at.wYear - (p.month * 32 + p.day > at.wMonth * 32 + at.wDay + 1 ? 1 : 0); // a day's slack for zones
     }
     if (!p.year || p.month < 1 || p.month > 12 || p.day < 1 || p.day > 31 || p.hour > 23 || p.minute > 59) return false;
     if (p.game) p.game = name + (p.game - stem); // stem is a copy of the start of name
@@ -1983,7 +1999,8 @@ static i64 lib_name_us(const char *tmpl, const char *name, i64 mtime_us)
     NameParts p;
     SYSTEMTIME local, utc;
     char copy[16];
-    if (!lib_name_read(tmpl, name, p, local, copy) || !TzSpecificLocalTimeToSystemTime(0, &local, &utc)) return mtime_us;
+    if (!lib_name_read(tmpl, name, p, local, copy, mtime_us) || !TzSpecificLocalTimeToSystemTime(0, &local, &utc))
+        return mtime_us;
     FILETIME ft;
     SystemTimeToFileTime(&utc, &ft);
     return ((((i64)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000LL) / 10;
