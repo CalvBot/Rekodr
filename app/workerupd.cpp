@@ -88,43 +88,6 @@ static void wu_release_free(WorkerRelease *r)
     *r = {};
 }
 
-static i32 wu_b64_value(char c)
-{
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    return c == '+' ? 62 : c == '/' ? 63 : -1;
-}
-
-// Standard base64 with padding into a malloc'd, 0-terminated buffer of at most `max` bytes. False for anything else.
-static bool wu_unb64(const char *s, i32 n, i32 max, char **out, i32 *len)
-{
-    *out = 0;
-    *len = 0;
-    if (n % 4) return false;
-    i32 size = n / 4 * 3 - (n && s[n - 1] == '=') - (n > 1 && s[n - 2] == '=');
-    if (size > max) return false;
-    char *b = (char *)malloc((size_t)size + 1);
-    if (!b) return false;
-    i32 k = 0;
-    for (i32 i = 0; i < n; i += 4) {
-        i32 v[4];
-        for (i32 q = 0; q < 4; q++) {
-            bool pad = s[i + q] == '=' && i + 4 == n && q >= 2 && (q == 3 || s[i + 3] == '=');
-            v[q] = pad ? 0 : wu_b64_value(s[i + q]);
-            if (v[q] < 0) { free(b); return false; }
-        }
-        u32 w = (u32)v[0] << 18 | (u32)v[1] << 12 | (u32)v[2] << 6 | (u32)v[3];
-        if (k < size) b[k++] = (char)(w >> 16);
-        if (k < size) b[k++] = (char)(w >> 8 & 255);
-        if (k < size) b[k++] = (char)(w & 255);
-    }
-    b[size] = 0;
-    *out = b;
-    *len = size;
-    return true;
-}
-
 // "1.4.0": digits, a dot, digits, a dot, digits
 static bool wu_version_ok(const char *v)
 {
@@ -197,7 +160,7 @@ static bool wu_parse(const char *json, i64 len, const u8 keys[2][64], WorkerRele
         j_eat(&j, ',');
         char **out = !strcmp(name, "worker.js") ? &r->js : !strcmp(name, "player.txt") ? &r->player : 0;
         i32 *out_len = out == &r->js ? &r->js_len : &r->player_len;
-        if (out && (*out || !wu_unb64(start, (i32)(end - start), WORKER_CODE_MAX, out, out_len))) {
+        if (out && (*out || !unbase64(start, (i32)(end - start), WORKER_CODE_MAX, out, out_len))) {
             wu_release_free(r);
             return snprintf(why, cap, "the release's %s isn't base64 of at most %d bytes", name, WORKER_CODE_MAX), false;
         }

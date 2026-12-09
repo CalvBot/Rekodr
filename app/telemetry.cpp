@@ -515,22 +515,6 @@ static bool crash_scrub_line(const char *in, const char *profile, char *out, i32
     return true;
 }
 
-static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-// Standard base64 with padding; out needs 4 * ((n + 2) / 3) + 1 bytes.
-static void crash_b64(const u8 *b, i64 n, char *out)
-{
-    i64 k = 0;
-    for (i64 i = 0; i < n; i += 3) {
-        u32 v = (u32)b[i] << 16 | (i + 1 < n ? (u32)b[i + 1] << 8 : 0) | (i + 2 < n ? b[i + 2] : 0);
-        out[k++] = B64[v >> 18 & 63];
-        out[k++] = B64[v >> 12 & 63];
-        out[k++] = i + 1 < n ? B64[v >> 6 & 63] : '=';
-        out[k++] = i + 2 < n ? B64[v & 63] : '=';
-    }
-    out[k] = 0;
-}
-
 // The body for /v1/crash from a report's .txt (text) and .dmp (dump, n bytes): kind, code, where, uptime, version
 // and Windows build as fields, the scrubbed log lines as one string, the dump in base64. malloc'd; 0 if the .txt
 // isn't a report.
@@ -572,7 +556,7 @@ static char *crash_body(const char *text, const u8 *dump, i64 n, const char *pro
         k += el;
     }
     k += snprintf(out + k, cap - k, "\",\"dump\":\"");
-    crash_b64(dump, n, out + k);
+    base64(dump, n, out + k);
     k += (i64)strlen(out + k);
     snprintf(out + k, cap - k, "\"}");
     return out;
