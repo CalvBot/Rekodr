@@ -12,7 +12,7 @@
 //   uploading  the copy goes to the bucket over R2's S3 API (signed with AWS Signature V4), in parts when large,
 //              or to an uploader as its .sxcu says; the copy is deleted after
 //   cleanup    R2 only: while the bucket holds more than the player's limit (its real total, everything in it,
-//              listed before and after each upload), the oldest clips that aren't pinned are deleted from it; their
+//              listed before and after each upload), the oldest clips are deleted from it; their
 //              history entries stay, marked removed, and can be shared again under the same name. Unfinished
 //              uploads in parts are aborted (r2_abort_stale, and the bucket's lifecycle rule after a day).
 //
@@ -88,7 +88,6 @@ struct R2Share {
     char path[1040];  // the file it was made from (UTF-8), for sharing it again
     i64  bytes;       // size in the bucket
     i64  uploaded_us;
-    bool pinned;      // never removed to make room
     bool removed;     // deleted from the bucket to make room; the entry stays so it can be shared again
     i32  version;     // 1, then one more each time it's shared again; links past the first end in ?v=<version>
     u64  lib_key;     // the library item it was made from, 0 for an editor render
@@ -103,7 +102,7 @@ struct R2Share {
     i32  social_w, social_h; // the small copy's size
     f32  seconds;     // how long the clip plays, for the page's title
     f32  preview;     // the small copy is the clip's first this many seconds (save_social_copy), 0 = all of it
-    i64  expires_us;  // R2: when the link ends and cleanup deletes it from the bucket, pinned or not; 0 = never
+    i64  expires_us;  // R2: when the link ends and cleanup deletes it from the bucket; 0 = never
     char marks[1024]; // the clip's markers for its page: r2_mark_entry each, split by R2_MARK_SEP (r2_probe_marks)
     // Not kept in the history:
     bool moving;      // a pause or resume is running
@@ -455,23 +454,22 @@ static void r2_fmt_reads(i64 n, char *out, i32 cap)
 }
 
 // Which shares to delete so the bucket fits `limit` once `incoming` more bytes are in it: the oldest that aren't
-// pinned, removed or at index `keep`. `incoming` also carries what's in the bucket that the history doesn't know
-// of. Writes their indexes to out and returns how many, or -1 when the pinned shares, `keep`
-// and `incoming` alone are over the limit.
+// removed or at index `keep`. `incoming` also carries what's in the bucket that the history doesn't know of. Writes
+// their indexes to out and returns how many, or -1 when `keep` and `incoming` alone are over the limit.
 static i32 r2_plan_cleanup(const R2Share *s, i32 n, i64 limit, i64 incoming, i32 keep, i32 *out, i32 cap)
 {
     i64 used = incoming, fixed = incoming;
     for (i32 i = 0; i < n; i++) {
         if (!r2_in_bucket(s[i])) continue;
         used += s[i].bytes;
-        if (s[i].pinned || i == keep) fixed += s[i].bytes;
+        if (i == keep) fixed += s[i].bytes;
     }
     if (fixed > limit) return -1;
     i32 count = 0;
     while (used > limit && count < cap) {
         i32 oldest = -1;
         for (i32 i = 0; i < n; i++) {
-            if (!r2_in_bucket(s[i]) || s[i].pinned || i == keep) continue;
+            if (!r2_in_bucket(s[i]) || i == keep) continue;
             bool taken = false;
             for (i32 k = 0; k < count; k++) taken |= out[k] == i;
             if (!taken && (oldest < 0 || s[i].uploaded_us < s[oldest].uploaded_us)) oldest = i;
@@ -497,7 +495,7 @@ static i64 r2_expiry(i64 from_us, i32 days) { return days > 0 ? from_us + days *
 
 // The bucket's links as the Space bar shows them, oldest first, into `out`, with goes[i] = 1 for those
 // r2_plan_cleanup clears to fit `limit` with `incoming` more bytes and what the folder holds that the history
-// doesn't know of (`untracked`). None go when the pinned links alone are over. Returns how many.
+// doesn't know of (`untracked`). None go when `incoming` and `untracked` alone are over. Returns how many.
 static i32 r2_evict_plan(const R2Share *s, i32 n, i64 limit, i64 incoming, i64 untracked, u8 *goes, R2Share *out,
                          i32 max)
 {
@@ -2170,7 +2168,7 @@ static bool r2_put_file(const R2Conf &c, const char *key, const Path &file, u32 
 
 // ---------------------------------------------------------------------------------------------------------------
 // History: <config_dir>\shares.tsv, one share a line, oldest first:
-//   key  version  pinned  removed  bytes  uploaded_us  lib_key  host  paused  hidden  pause_us  page_w  page_h  url
+//   key  version  removed  bytes  uploaded_us  lib_key  host  paused  hidden  pause_us  page_w  page_h  url
 //   title  game  path  social  social_w  social_h  seconds  preview  marks
 
 static void r2_tsv_field(FILE *f, const char *s, bool last)
@@ -2186,8 +2184,8 @@ static bool r2_history_write(const Path &file, const R2Share *s, i32 n)
     FILE *f = _wfopen(part.s, L"wb");
     if (!f) return false;
     for (i32 i = 0; i < n; i++) {
-        fprintf(f, "%s\t%d\t%d\t%d\t%lld\t%lld\t%llu\t%d\t%d\t%s\t%lld\t%d\t%d\t", s[i].key, s[i].version,
-                s[i].pinned ? 1 : 0, s[i].removed ? 1 : 0, s[i].bytes, s[i].uploaded_us, s[i].lib_key, (int)s[i].host,
+        fprintf(f, "%s\t%d\t%d\t%lld\t%lld\t%llu\t%d\t%d\t%s\t%lld\t%d\t%d\t", s[i].key, s[i].version,
+                s[i].removed ? 1 : 0, s[i].bytes, s[i].uploaded_us, s[i].lib_key, (int)s[i].host,
                 (int)s[i].paused, s[i].hidden, s[i].pause_us, s[i].page_w, s[i].page_h);
         r2_tsv_field(f, s[i].url, false);
         r2_tsv_field(f, s[i].title, false);
@@ -2209,7 +2207,7 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max)
     for (char *line = text; line && *line && n < max;) {
         char *next = strchr(line, '\n');
         if (next) *next++ = 0;
-        char *f[24] = {};
+        char *f[24] = {}; // a row has 23 fields: one with more or fewer is refused, never read shifted
         i32 count = 0;
         for (char *p = line; count < 24;) {
             f[count++] = p;
@@ -2218,39 +2216,38 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max)
             *tab = 0;
             p = tab + 1;
         }
-        if (count == 24 && strlen(f[0]) < R2_KEY_MAX && strlen(f[9]) < R2_KEY_MAX &&
-            atoi(f[7]) >= 0 && atoi(f[7]) < HOST_COUNT) {
+        if (count == 23 && strlen(f[0]) < R2_KEY_MAX && strlen(f[8]) < R2_KEY_MAX &&
+            atoi(f[6]) >= 0 && atoi(f[6]) < HOST_COUNT) {
             R2Share &s = out[n++];
             s = {};
             str_set(s.key, f[0]);
             s.version = atoi(f[1]);
-            s.pinned = f[2][0] == '1';
-            s.removed = f[3][0] == '1';
-            s.bytes = _atoi64(f[4]);
-            s.uploaded_us = _atoi64(f[5]);
-            s.lib_key = _strtoui64(f[6], 0, 10);
-            s.host = (LinkHost)atoi(f[7]);
-            s.paused = (u8)atoi(f[8]);
-            str_set(s.hidden, f[9]);
-            s.pause_us = _atoi64(f[10]);
+            s.removed = f[2][0] == '1';
+            s.bytes = _atoi64(f[3]);
+            s.uploaded_us = _atoi64(f[4]);
+            s.lib_key = _strtoui64(f[5], 0, 10);
+            s.host = (LinkHost)atoi(f[6]);
+            s.paused = (u8)atoi(f[7]);
+            str_set(s.hidden, f[8]);
+            s.pause_us = _atoi64(f[9]);
             if (s.paused > 3 || (s.paused && !s.hidden[0])) s.paused = 0;
-            s.page_w = atoi(f[11]);
-            s.page_h = atoi(f[12]);
+            s.page_w = atoi(f[10]);
+            s.page_h = atoi(f[11]);
             if (s.page_w <= 0 || s.page_h <= 0) s.page_w = s.page_h = 0;
-            str_set(s.url, f[13]);
-            str_set(s.title, f[14]);
-            str_set(s.game, f[15]);
-            str_set(s.path, f[16]);
-            s.social = (i8)atoi(f[17]);
-            s.social_w = atoi(f[18]);
-            s.social_h = atoi(f[19]);
-            s.seconds = (f32)atof(f[20]);
-            s.preview = (f32)atof(f[21]);
-            s.expires_us = _atoi64(f[22]);
+            str_set(s.url, f[12]);
+            str_set(s.title, f[13]);
+            str_set(s.game, f[14]);
+            str_set(s.path, f[15]);
+            s.social = (i8)atoi(f[16]);
+            s.social_w = atoi(f[17]);
+            s.social_h = atoi(f[18]);
+            s.seconds = (f32)atof(f[19]);
+            s.preview = (f32)atof(f[20]);
+            s.expires_us = _atoi64(f[21]);
             if (s.expires_us < 0) s.expires_us = 0;
-            char *cr = strchr(f[23], '\r');
+            char *cr = strchr(f[22], '\r');
             if (cr) *cr = 0;
-            str_set(s.marks, f[23]);
+            str_set(s.marks, f[22]);
             if (s.social < -1 || s.social > 1 || (s.social == 1 && (s.social_w <= 0 || s.social_h <= 0))) s.social = 0;
             s.plays_today = s.plays_month = s.plays_24h = s.views_month = -1;
         }
@@ -2742,7 +2739,7 @@ static void r2_upload_held(const R2Task &t)
     char key[R2_KEY_MAX], err[256] = "";
     i32 plan[R2_MAX_SHARES];
 
-    // Room first, from the bucket's real size: the oldest unpinned links go until this one, its small copy, page and
+    // Room first, from the bucket's real size: the oldest links go until this one, its small copy, page and
     // picture fit, and the bucket is listed again to see that they did. Nothing goes up while the space isn't known
     // or a delete failed. Uploads run one at a time on this thread, so two can't both count the same room.
     r2_abort_stale(t.conf, now_us());
@@ -2757,8 +2754,7 @@ static void r2_upload_held(const R2Task &t)
     if (!r2_may_clear_locked()) str_set(err, "Couldn't read your Cloudflare account's space yet: try again soon");
     else if (folder < 0) str_set(err, "Couldn't read how full the bucket is: try again");
     else if (clear < 0)
-        str_set(err, incoming > cap ? "The clip is bigger than the free space on your Cloudflare"
-                                    : "Pinned clips fill the free space: unpin some");
+        str_set(err, "The clip is bigger than the free space on your Cloudflare");
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (!err[0] && clear > 0) {
         if (!r2_remove_planned(t.conf, plan, clear)) str_set(err, "Couldn't make room in the bucket: try again");
@@ -2908,7 +2904,7 @@ static void r2_run_upload(const R2Task &t)
     r2_lock_release(t.conf, &l);
 }
 
-// Expired links go from the bucket. Then the oldest unpinned links go until the bucket, at its real size, fits
+// Expired links go from the bucket. Then the oldest links go until the bucket, at its real size, fits
 // Rekodr's space (less when other buckets grew). While the space isn't known none go for it; that part waits for the next
 // usage answer (r2_event).
 static void r2_run_cleanup(const R2Task &t)
@@ -2938,7 +2934,7 @@ static void r2_run_cleanup(const R2Task &t)
     i32 n = r2_plan_cleanup(g_r2.shares, g_r2.count, r2_cap_locked(), r2_untracked_locked(folder), -1, plan,
                             COUNT(plan));
     ReleaseSRWLockExclusive(&g_r2.lock);
-    if (n < 0) log_line("r2: pinned links alone are over the space: nothing removed");
+    if (n < 0) log_line("r2: files the history doesn't know of alone are over the space: nothing removed");
     else if (n > 0) r2_remove_planned(t.conf, plan, n);
 }
 
@@ -6679,32 +6675,6 @@ static u32 r2_share_file(const wchar_t *path, const char *title, const char *gam
     return g_r2.jobs[slot].id;
 }
 
-// Shares a clip again whose link no longer plays: under the same name when it was in R2, else as a new link.
-static u32 r2_reshare(const char *key)
-{
-    char path[1040] = "", title[256] = "", game[64] = "";
-    u64 lib_key = 0;
-    AcquireSRWLockExclusive(&g_r2.lock);
-    r2_load_locked();
-    i32 i = r2_find_locked(key);
-    if (i >= 0) {
-        str_set(path, g_r2.shares[i].path);
-        str_set(title, g_r2.shares[i].title);
-        str_set(game, g_r2.shares[i].game);
-        lib_key = g_r2.shares[i].lib_key;
-    }
-    ReleaseSRWLockExclusive(&g_r2.lock);
-    wchar_t wpath[MAX_PATH];
-    utf8_to_wide(path, wpath, MAX_PATH);
-    u32 id = r2_share_file(wpath, title, game, 0);
-    for (i32 s = 0; s < COUNT(g_r2.jobs); s++)
-        if (id && g_r2.jobs[s].id == id) {
-            str_set(g_r2.work[s].reuse, key);
-            g_r2.work[s].lib_key = lib_key;
-        }
-    return id;
-}
-
 static R2Job r2_job(u32 id)
 {
     R2Job out = {};
@@ -7490,20 +7460,6 @@ static void r2_removal_close()
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
-static bool r2_link_for(u64 lib_key, char *url, i32 cap)
-{
-    url[0] = 0;
-    AcquireSRWLockExclusive(&g_r2.lock);
-    r2_load_locked();
-    for (i32 i = g_r2.count - 1; i >= 0 && lib_key; i--)
-        if (g_r2.shares[i].lib_key == lib_key && r2_share_live(g_r2.shares[i])) {
-            snprintf(url, cap, "%s", g_r2.shares[i].url);
-            break;
-        }
-    ReleaseSRWLockExclusive(&g_r2.lock);
-    return url[0] != 0;
-}
-
 // The shares, newest first. Returns how many were written.
 static i32 r2_history(R2Share *out, i32 max)
 {
@@ -7522,18 +7478,6 @@ static u32 r2_history_gen()
     u32 g = g_r2.gen;
     ReleaseSRWLockShared(&g_r2.lock);
     return g;
-}
-
-static void r2_pin(const char *key, bool on)
-{
-    AcquireSRWLockExclusive(&g_r2.lock);
-    r2_load_locked();
-    i32 i = r2_find_locked(key);
-    if (i >= 0 && g_r2.shares[i].pinned != on) {
-        g_r2.shares[i].pinned = on;
-        r2_save_locked();
-    }
-    ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
 // Drops a share from the history, deleting it from the bucket first when it's there. An uploader's copy stays

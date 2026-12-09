@@ -594,28 +594,6 @@ static bool opt_row_i32(const char *name, const char *sub, const char *id, i32 *
 // The control column of a slider row: more than half the row, so a slider is never short.
 static f32 opt_wide_w() { return floorf(fmaxf(dp(320), (g_card.w - 2 * dp(OPT_PAD)) * 0.56f)); }
 
-// A slider row: the name and line on the left; on the right the value in words over a slider as wide as the
-// control column. Returns true while it changes; opt_row_slider_end draws the value (after the change, so it's this
-// frame's) and closes the row. *done is set when the knob is let go, the moment to save.
-static bool opt_row_slider(const char *name, const char *sub, const char *id, f32 *v, f32 lo, f32 hi, bool *done)
-{
-    f32 cw = opt_wide_w();
-    opt_row_begin(name, sub, cw, dp(68));
-    f32 x = g_row.x1 - cw, y = g_row.y + dp(12) + g_font->FontSize + dp(6);
-    ImGui::SetCursorScreenPos(ImVec2(x, y));
-    bool changed = lib_slider(id, v, lo, hi, cw, dp(24));
-    *done = ImGui::IsItemDeactivated();
-    return changed;
-}
-
-static void opt_row_slider_end(const char *value)
-{
-    f32 cw = opt_wide_w();
-    opt_text_at(ImGui::GetWindowDrawList(), g_font, ImVec2(g_row.x1 - cw + kit_px(7), g_row.y + dp(12)), COL_TEXT, value,
-                g_row.x1);
-    opt_row_end();
-}
-
 static bool opt_row_toggle(const char *name, const char *sub, const char *id, bool *v)
 {
     opt_row_begin(name, sub, dp(36));
@@ -3825,7 +3803,7 @@ static void opt_status(const char *text, u32 col, f32 right, f32 left)
 // Sharing: links to clips (r2.cpp). With no setup they go to the free public hosts and the player's uploaders (ShareX
 // .sxcu files) in link_hosts; with the player's own Cloudflare R2 bucket they go there. The secret key goes to
 // Windows' Credential Manager, never settings.txt. Rekodr's space in the bucket is what's left of the account's free
-// 10 GB (r2_space), never paid space; the oldest unpinned links are removed before an upload that wouldn't fit.
+// 10 GB (r2_space), never paid space; the oldest links are removed before an upload that wouldn't fit.
 
 // "$" where Windows' currency is US dollars, else "US$", so it's never read as another dollar
 static const char *opt_usd()
@@ -3949,8 +3927,8 @@ static void opt_space_pick(i32 i)
     dev_click("options", "space", "delete link");
 }
 
-// The bucket as a bar of Rekodr's space: a block per link, sized by its bytes, the oldest on the left. Pinned ones
-// have a light top edge, the ones that go next are amber, and the ones over the space already are red and struck
+// The bucket as a bar of Rekodr's space: a block per link, sized by its bytes, the oldest on the left. The
+// ones that go next are amber, and the ones over the space already are red and struck
 // through. Other files in the bucket are grey, at the end. Hovering a block names its clip and size in the line under
 // the name; right-clicking one opens the Share menu's Delete link confirm (lib_link_delete_menu). Otherwise the line
 // says how much of the free 10 GB the account's other buckets use, after an info icon.
@@ -3985,12 +3963,11 @@ static void opt_space_row()
             if (bytes <= 0) continue;
             f32 x0 = (f32)x, x1 = (f32)(x + (f64)w * bytes / scale);
             x += (f64)w * bytes / scale;
-            bool pinned = i < v.n && v.s[i].pinned, now = i < v.n && v.now[i], next = i < v.n && v.next[i];
-            u32 col = i == v.n ? COL_FAINT : now ? COL_RED : next ? COL_WARN : pinned ? 0x9fc4ff : COL_BLUE;
+            bool now = i < v.n && v.now[i], next = i < v.n && v.next[i];
+            u32 col = i == v.n ? COL_FAINT : now ? COL_RED : next ? COL_WARN : COL_BLUE;
             f32 x1g = x1 - (x1 - x0 > dp(3) ? kit_px(1) : 0);
             bool lit = hot == (i < v.n ? i : -2);
             dl->AddRectFilled(ImVec2(x0, a.y), ImVec2(x1g, z.y), col32(col, lit ? 1.f : 0.8f));
-            if (pinned) dl->AddRectFilled(ImVec2(x0, a.y), ImVec2(x1g, a.y + dp(3)), col32(0xffffff, 0.85f));
             if (now) dl->AddLine(ImVec2(x0, mid), ImVec2(x1g, mid), col32(COL_BG), dp(2));
         }
         // Where the space ends, when the links are over it
@@ -4013,7 +3990,7 @@ static void opt_space_row()
         char size[32];
         lib_r2_size(h.bytes, size, sizeof size);
         snprintf(sub, sizeof sub, "%s - %s%s", h.title[0] ? h.title : h.game[0] ? h.game : "Clip", size,
-                 v.now[hot] ? ", over the space" : v.next[hot] ? ", goes next" : h.pinned ? ", pinned" : "");
+                 v.now[hot] ? ", over the space" : v.next[hot] ? ", goes next" : "");
         sub_col = COL_TEXT;
     } else if (hot == -2) {
         char size[32];

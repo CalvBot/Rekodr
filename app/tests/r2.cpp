@@ -114,46 +114,44 @@ static void test_r2()
     T(r2_price_gb_in(2026) == 0.015 && r2_price_gb_in(2027) == 0.0185);
     T(fabs(r2_cost_for(100 * R2_GB) - 90 * r2_price_gb()) < 1e-9 && r2_cost_for(5 * R2_GB) == 0);
 
-    // Cleanup: oldest unpinned first, until it fits
+    // Cleanup: oldest first, until it fits
     static R2Share s[4];
     for (i32 i = 0; i < 4; i++) {
         s[i] = {};
         s[i].bytes = 4 * R2_GB;
         s[i].uploaded_us = 100 - i; // the last is the oldest
     }
-    s[3].pinned = true;
     i32 plan[4];
     T(r2_plan_cleanup(s, 4, 16 * R2_GB, 0, -1, plan, 4) == 0);
-    i32 n = r2_plan_cleanup(s, 4, 10 * R2_GB, 0, 0, plan, 4); // 16 GB, keep 0, 3 pinned: the oldest of 1 and 2 goes
-    T(n == 2 && plan[0] == 2 && plan[1] == 1);
+    i32 n = r2_plan_cleanup(s, 4, 10 * R2_GB, 0, 0, plan, 4); // 16 GB, keep 0: the two oldest go
+    T(n == 2 && plan[0] == 3 && plan[1] == 2);
     s[2].removed = true;
-    n = r2_plan_cleanup(s, 4, 12 * R2_GB, 4 * R2_GB, -1, plan, 4); // 12 + 4 incoming: 1 goes, then 0
-    T(n == 1 && plan[0] == 1);
-    T(r2_plan_cleanup(s, 4, 6 * R2_GB, 4 * R2_GB, -1, plan, 4) == -1); // pinned 4 + incoming 4 > 6
+    n = r2_plan_cleanup(s, 4, 12 * R2_GB, 4 * R2_GB, -1, plan, 4); // 12 + 4 incoming: the oldest, 3, goes
+    T(n == 1 && plan[0] == 3);
+    T(r2_plan_cleanup(s, 4, 6 * R2_GB, 4 * R2_GB, 0, plan, 4) == -1); // keep 4 + incoming 4 > 6
     s[1].host = HOST_CUSTOM; // an uploader's clip isn't in the bucket
     T(r2_plan_cleanup(s, 4, 8 * R2_GB, 0, -1, plan, 4) == 0);
 
-    // Before an upload: the bucket full to the limit, a link of 3 GB clears the oldest unpinned until it fits; one
-    // that exactly fills the limit fits; the link being shared again is never cleared; bigger than the limit, or
-    // only pinned links left, nothing is cleared and it's refused
+    // Before an upload: the bucket full to the limit, a link of 3 GB clears the oldest until it fits; one that
+    // exactly fills the limit fits; the link being shared again is never cleared; bigger than the limit, alone or
+    // with the link kept, nothing is cleared and it's refused
     for (i32 i = 0; i < 4; i++) {
         s[i] = {};
         s[i].bytes = 2 * R2_GB;
         s[i].uploaded_us = 100 + i; // the first is the oldest
     }
-    s[1].pinned = true;
     T(r2_plan_cleanup(s, 4, 8 * R2_GB, 0, -1, plan, 4) == 0);
     n = r2_plan_cleanup(s, 4, 8 * R2_GB, 3 * R2_GB, -1, plan, 4);
-    T(n == 2 && plan[0] == 0 && plan[1] == 2);
+    T(n == 2 && plan[0] == 0 && plan[1] == 1);
     T(r2_plan_cleanup(s, 4, 10 * R2_GB, 2 * R2_GB, -1, plan, 4) == 0);
     n = r2_plan_cleanup(s, 4, 10 * R2_GB, 2 * R2_GB + 1, 0, plan, 4);
-    T(n == 1 && plan[0] == 2);
+    T(n == 1 && plan[0] == 1);
     T(r2_plan_cleanup(s, 4, 8 * R2_GB, 9 * R2_GB, -1, plan, 4) == -1);
-    T(r2_plan_cleanup(s, 4, 8 * R2_GB, 7 * R2_GB, -1, plan, 4) == -1); // pinned 2 + 7
-    n = r2_plan_cleanup(s, 4, 8 * R2_GB, 6 * R2_GB, -1, plan, 4); // pinned 2 + 6: all three others go
+    T(r2_plan_cleanup(s, 4, 8 * R2_GB, 7 * R2_GB, 1, plan, 4) == -1); // keep 2 + 7
+    n = r2_plan_cleanup(s, 4, 8 * R2_GB, 6 * R2_GB, 1, plan, 4); // keep 2 + 6: all three others go
     T(n == 3 && plan[0] == 0 && plan[1] == 2 && plan[2] == 3);
 
-    // Expiry: a bucket link past its end goes, pinned or not; one with no end, a removed one or an uploader's stays
+    // Expiry: a bucket link past its end goes; one with no end, a removed one or an uploader's stays
     {
         static R2Share e[4];
         for (i32 i = 0; i < 4; i++) {
@@ -162,7 +160,6 @@ static void test_r2()
         }
         i64 day = 86400ll * 1000000, t0 = 1700000000000000;
         e[0].expires_us = r2_expiry(t0, 1);
-        e[0].pinned = true;
         e[1].expires_us = r2_expiry(t0, 7);
         e[2].expires_us = r2_expiry(t0, 1);
         e[2].removed = true;
@@ -183,14 +180,14 @@ static void test_r2()
         s[3].host = HOST_CUSTOM;
         i32 m = r2_evict_plan(s, 4, 4 * R2_GB, 0, 0, goes, shown, 4);
         T(m == 3 && shown[0].uploaded_us == 100 && shown[1].uploaded_us == 101 && shown[2].uploaded_us == 102);
-        T(goes[0] && !goes[1] && !goes[2]); // pinned 2 + 2 + 2 over 4: the oldest unpinned goes
+        T(goes[0] && !goes[1] && !goes[2]); // 2 + 2 + 2 over 4: the oldest goes
         m = r2_evict_plan(s, 4, 6 * R2_GB, 0, 0, goes, shown, 4);
         T(m == 3 && !goes[0] && !goes[1] && !goes[2]);
         m = r2_evict_plan(s, 4, 6 * R2_GB, 0, R2_GB, goes, shown, 4); // untracked files count too
         T(goes[0] && !goes[1] && !goes[2]);
         m = r2_evict_plan(s, 4, 6 * R2_GB, 4 * R2_GB, 0, goes, shown, 4); // and a link to come
-        T(goes[0] && !goes[1] && goes[2]);
-        m = r2_evict_plan(s, 4, R2_GB, 0, 0, goes, shown, 4); // pinned alone over: none go
+        T(goes[0] && goes[1] && !goes[2]);
+        m = r2_evict_plan(s, 4, R2_GB, 2 * R2_GB, 0, goes, shown, 4); // a link to come alone over: none go
         T(m == 3 && !goes[0] && !goes[1] && !goes[2]);
         T(r2_evict_plan(s, 4, R2_GB, 0, 0, goes, shown, 2) == 2);
         s[3].host = HOST_R2;
@@ -458,7 +455,6 @@ static void test_r2()
     str_set(w[0].path, "C:\\Clips\\ace round.mp4");
     w[0].bytes = 123456789012;
     w[0].uploaded_us = 1700000000000000;
-    w[0].pinned = true;
     w[0].version = 2;
     w[0].lib_key = 18446744073709551615ull;
     w[1] = {};
@@ -483,8 +479,8 @@ static void test_r2()
     T(r2_history_read(file, r, 4) == 2);
     T(!strcmp(r[0].key, w[0].key) && !strcmp(r[0].url, w[0].url) && !strcmp(r[0].title, "ace round"));
     T(!strcmp(r[0].game, "Valorant") && !strcmp(r[0].path, w[0].path) && r[0].bytes == w[0].bytes);
-    T(r[0].uploaded_us == w[0].uploaded_us && r[0].pinned && !r[0].removed && r[0].version == 2);
-    T(r[0].lib_key == w[0].lib_key && r[1].removed && !r[1].pinned && !strcmp(r[1].key, "def.mp4"));
+    T(r[0].uploaded_us == w[0].uploaded_us && !r[0].removed && r[0].version == 2);
+    T(r[0].lib_key == w[0].lib_key && r[1].removed && !strcmp(r[1].key, "def.mp4"));
     T(r[0].host == HOST_R2 && r[1].host == HOST_CUSTOM);
     T(r[0].paused == 2 && !strcmp(r[0].hidden, w[0].hidden) && r[0].pause_us == w[0].pause_us && !r[1].paused);
     T(r[0].plays_today == -1 && r[0].plays_month == -1 && r[0].plays_24h == -1);
@@ -494,6 +490,14 @@ static void test_r2()
     T(r[0].preview == 60 && !strcmp(r[0].marks, w[0].marks) && !r[1].marks[0]);
     T(r[1].social == -1 && !r[1].social_w);
     T(r[0].expires_us == w[0].expires_us && !r[1].expires_us);
+    // A row with a field more or less than the history has is refused, never read shifted
+    {
+        FILE *g = _wfopen(file.s, L"ab");
+        fputs("k.mp4\t1\t0\t0\t5\t1\t0\t0\t0\t\t0\t0\t0\t\t\t\t\t0\t0\t0\t0\t3.5\t0\t\n", g); // 24
+        fputs("k.mp4\t1\t0\n", g);
+        fclose(g);
+        T(r2_history_read(file, r, 4) == 2);
+    }
     // The pages written again when a game's emoji changes: those in the bucket, paused ones too; not a link with no
     // page, one removed, one being paused, one of no game or an uploader's
     R2Share e = w[0];
