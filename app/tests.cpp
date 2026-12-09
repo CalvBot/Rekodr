@@ -573,6 +573,121 @@ TEST(test_run_two_games)
     T(RemoveDirectoryW(root.s));
 }
 
+// prune_pass on a buffer placed on the wall clock: past the length limit the oldest go, listed or settled and
+// unlisted, but never the newest minute or an unlisted file of the run being written; a finished folder goes whole.
+// By size it takes the oldest until the buffer fits; short on free space it takes footage of any age.
+TEST(test_prune_pass)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-prune-%u", temp, GetCurrentProcessId());
+    Path video = path_join(root, L"video"), audio = path_join(root, L"audio");
+    Path run1 = path_join(video, L"run1"), run2 = path_join(video, L"run2"), run3 = path_join(video, L"run3");
+    Path mic = path_join(audio, L"s1");
+    Path dirs[] = {run1, run2, run3, mic};
+    for (const Path &d : dirs) SHCreateDirectoryExW(0, d.s, 0);
+    i64 now = now_us(), hour = 3600ll * 1000000;
+    auto put = [](const Path &p, const char *text) {
+        FILE *f = _wfopen(p.s, L"wb");
+        if (f) { fputs(text, f); fclose(f); }
+    };
+    auto put_at = [&](const Path &dir, const wchar_t *name, const char *text, i64 age_s) {
+        Path p = path_join(dir, name);
+        put(p, text);
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        ULARGE_INTEGER u = {{ft.dwLowDateTime, ft.dwHighDateTime}};
+        u.QuadPart -= (u64)age_s * 10000000;
+        ft = {u.LowPart, u.HighPart};
+        HANDLE h = CreateFileW(p.s, FILE_WRITE_ATTRIBUTES, 0, 0, OPEN_EXISTING, 0, 0);
+        SetFileTime(h, 0, 0, &ft);
+        CloseHandle(h);
+    };
+    auto there = [](const Path &dir, const wchar_t *name) {
+        return GetFileAttributesW(path_join(dir, name).s) != INVALID_FILE_ATTRIBUTES;
+    };
+    char text[256];
+    const char *ten = "0123456789";
+    // run1: two listed segments 3 hours old, one unlisted untouched for 2 hours, one being written, a stranger
+    snprintf(text, sizeof text, "%lld", now - 3 * hour);
+    put(path_join(run1, L"anchor.txt"), text);
+    put(path_join(run1, L"list.csv"), "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,4.000000\n");
+    put_at(run1, L"v_00000.mkv", ten, 0);
+    put_at(run1, L"v_00001.mkv", ten, 0);
+    put_at(run1, L"v_00010.mkv", ten, 7200);
+    put_at(run1, L"v_00011.mkv", ten, 0);
+    put_at(run1, L"x_00001.mkv", ten, 7200);
+    // run2, the run being written: a listed segment in the newest minute, an unlisted one 2 hours old
+    snprintf(text, sizeof text, "%lld", now - 30 * 1000000ll);
+    put(path_join(run2, L"anchor.txt"), text);
+    put(path_join(run2, L"list.csv"), "v_00000.mkv,0.000000,10.000000\n");
+    put_at(run2, L"v_00000.mkv", ten, 0);
+    put_at(run2, L"v_00001.mkv", ten, 7200);
+    // run3: finished, its list untouched for 10 minutes
+    snprintf(text, sizeof text, "%lld", now - 3 * hour);
+    put(path_join(run3, L"anchor.txt"), text);
+    put_at(run3, L"v_00000.mkv", ten, 0);
+    put_at(run3, L"list.csv", "v_00000.mkv,1.000000,3.000000\n", 600);
+    // an audio stream from 3 hours ago: one segment then, two in the last hour
+    snprintf(text, sizeof text, "{\"kind\":\"mic\",\"start_us\":%lld}", now - 3 * hour);
+    put(path_join(mic, L"meta.json"), text);
+    put(path_join(mic, L"list.csv"), "a_00000.mka,0,2\na_00001.mka,9000,9010\na_00002.mka,9600,9610\n");
+    put_at(mic, L"a_00000.mka", ten, 0);
+    put_at(mic, L"a_00001.mka", ten, 0);
+    put_at(mic, L"a_00002.mka", ten, 0);
+
+    AcquireSRWLockExclusive(&g_rec.lock);
+    RecSettings keep = g_rec.settings;
+    wchar_t keep_run[64];
+    wcscpy_s(keep_run, g_rec.run);
+    g_rec.settings.buffer_dir = root;
+    g_rec.settings.buffer_by_size = false;
+    g_rec.settings.buffer_hours = 1;
+    g_rec.settings.min_free_gb = 0;
+    wcscpy_s(g_rec.run, L"run2");
+    ReleaseSRWLockExclusive(&g_rec.lock);
+
+    // By length: an hour
+    prune_pass();
+    T(!there(run1, L"v_00000.mkv") && !there(run1, L"v_00001.mkv") && !there(run1, L"v_00010.mkv"));
+    T(there(run1, L"v_00011.mkv") && there(run1, L"x_00001.mkv") && there(run1, L"list.csv"));
+    T(there(run2, L"v_00000.mkv") && there(run2, L"v_00001.mkv"));
+    T(GetFileAttributesW(run3.s) == INVALID_FILE_ATTRIBUTES);
+    T(!there(mic, L"a_00000.mka") && there(mic, L"a_00001.mka") && there(mic, L"a_00002.mka"));
+    T(!g_prune.freeing);
+    // By size: 50 bytes left, 45 allowed, so the oldest 10 go
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings.buffer_by_size = true;
+    g_rec.settings.buffer_gb = 45e-9f;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    prune_pass();
+    T(!there(mic, L"a_00001.mka") && there(mic, L"a_00002.mka") && there(run1, L"v_00011.mkv"));
+    // Short on free space: footage of any age goes, but still not the newest minute or the run being written's
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings.buffer_by_size = false;
+    g_rec.settings.buffer_hours = 24;
+    g_rec.settings.min_free_gb = 1e9f;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    prune_pass();
+    T(!there(mic, L"a_00002.mka") && g_prune.freeing);
+    T(there(run2, L"v_00000.mkv") && there(run2, L"v_00001.mkv") && there(run1, L"v_00011.mkv"));
+
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings = keep;
+    wcscpy_s(g_rec.run, keep_run);
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    g_prune.freeing = false;
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    T(SHFileOperationW(&op) == 0);
+}
+
 // A buffer with more stream folders and segments than any fixed size: the index holds all of them, the newest too,
 // and a read since the last one keeps them. Pruned segments and a stream folder that's gone leave a read since the
 // last one partial.
