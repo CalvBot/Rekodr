@@ -136,23 +136,6 @@ static bool wu_version_ok(const char *v)
     return !*v;
 }
 
-// The ECDSA P-256 signature (128 hex digits) over `text`, against `key`
-static bool wu_signed(const char *text, const char *sig_hex, const u8 key[64])
-{
-    u8 sig[64], digest[32];
-    if (!update_unhex(sig_hex, sig, 64) || !update_sha256(text, strlen(text), digest)) return false;
-    struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } blob = {{BCRYPT_ECDSA_PUBLIC_P256_MAGIC, 32}, {}};
-    memcpy(blob.xy, key, 64);
-    BCRYPT_ALG_HANDLE alg = 0;
-    BCRYPT_KEY_HANDLE k = 0;
-    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)) &&
-              BCRYPT_SUCCESS(BCryptImportKeyPair(alg, 0, BCRYPT_ECCPUBLIC_BLOB, &k, (PUCHAR)&blob, sizeof blob, 0)) &&
-              BCRYPT_SUCCESS(BCryptVerifySignature(k, 0, digest, 32, sig, 64, 0));
-    if (k) BCryptDestroyKey(k);
-    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-    return ok;
-}
-
 // The text a release's signature is over
 static void wu_signed_text(const WorkerRelease &r, char *out, i32 cap)
 {
@@ -160,10 +143,10 @@ static void wu_signed_text(const WorkerRelease &r, char *out, i32 cap)
     u8 h[32];
     for (i32 i = 0; i < r.format_count; i++)
         snprintf(formats + strlen(formats), sizeof formats - strlen(formats), "%s%d", i ? "," : "", r.formats[i]);
-    update_sha256(r.js, (size_t)r.js_len, h);
-    hex32(h, hj);
-    update_sha256(r.player, (size_t)r.player_len, h);
-    hex32(h, hp);
+    sha256(r.js, (size_t)r.js_len, h);
+    hex_of(h, 32, hj);
+    sha256(r.player, (size_t)r.player_len, h);
+    hex_of(h, 32, hp);
     snprintf(out, cap, "version %s\nformats %s\nfix %d\nstage %d\nnote %s\nsha256 worker.js %s\nsha256 player.txt %s\n",
              r.version, formats, r.fix ? 1 : 0, r.stage, r.note, hj, hp);
 }
@@ -227,7 +210,8 @@ static bool wu_parse(const char *json, i64 len, const u8 keys[2][64], WorkerRele
     }
     static char text[512];
     wu_signed_text(*r, text, sizeof text);
-    if (!wu_signed(text, sig, keys[key])) {
+    u8 sig_bytes[64];
+    if (!unhex(sig, sig_bytes, 64) || !p256_verify(text, sig_bytes, keys[key])) {
         char v[32];
         str_set(v, r->version);
         wu_release_free(r);
@@ -359,7 +343,7 @@ static void wu_keys(u8 keys[2][64])
     if (update_test_copy_override(L"REKODR_WORKER_KEY", test_key, COUNT(test_key))) {
         char k[160];
         wide_to_utf8(test_key, k, sizeof k);
-        if (!update_unhex(k, keys[0], 64)) memset(keys[0], 0, 64);
+        if (!unhex(k, keys[0], 64)) memset(keys[0], 0, 64);
         memcpy(keys[1], keys[0], 64);
     }
 }

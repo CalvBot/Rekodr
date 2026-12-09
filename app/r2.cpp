@@ -1360,31 +1360,12 @@ static bool r2_set_up()
 // ---------------------------------------------------------------------------------------------------------------
 // AWS Signature V4, which R2's S3 API takes (region "auto", service "s3").
 
-static bool r2_sha256(const void *data, size_t n, u8 out[32], const void *key = 0, size_t key_len = 0)
-{
-    BCRYPT_ALG_HANDLE alg = 0;
-    BCRYPT_HASH_HANDLE h = 0;
-    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, 0,
-                                                         key ? BCRYPT_ALG_HANDLE_HMAC_FLAG : 0)) &&
-              BCRYPT_SUCCESS(BCryptCreateHash(alg, &h, 0, 0, (PUCHAR)key, (ULONG)key_len, 0)) &&
-              BCRYPT_SUCCESS(BCryptHashData(h, (PUCHAR)data, (ULONG)n, 0)) &&
-              BCRYPT_SUCCESS(BCryptFinishHash(h, out, 32, 0));
-    if (h) BCryptDestroyHash(h);
-    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-    return ok;
-}
-
-static void r2_hex(const u8 *b, i32 n, char *out)
-{
-    for (i32 i = 0; i < n; i++) snprintf(out + i * 2, 3, "%02x", b[i]);
-}
-
 // The bucket's S3 secret key for an API token: the token's SHA-256 in lower-case hex
 static void r2_token_secret(const char *token, char out[65])
 {
     u8 h[32];
     out[0] = 0;
-    if (r2_sha256(token, strlen(token), h)) r2_hex(h, 32, out);
+    if (sha256(token, strlen(token), h)) hex_of(h, 32, out);
     SecureZeroMemory(h, sizeof h);
 }
 
@@ -1446,8 +1427,8 @@ static void sigv4_auth(const char *method, const char *uri, const char *query, c
 
     u8 hash[32];
     char hash_hex[65];
-    r2_sha256(canon, strlen(canon), hash);
-    r2_hex(hash, 32, hash_hex);
+    sha256(canon, strlen(canon), hash);
+    hex_of(hash, 32, hash_hex);
     char day[9], scope[128];
     snprintf(day, sizeof day, "%.8s", amz_date);
     snprintf(scope, sizeof scope, "%s/%s/%s/aws4_request", day, region, service);
@@ -1456,14 +1437,14 @@ static void sigv4_auth(const char *method, const char *uri, const char *query, c
     char first[128];
     snprintf(first, sizeof first, "AWS4%s", secret);
     u8 k[32];
-    r2_sha256(day, strlen(day), k, first, strlen(first));
-    r2_sha256(region, strlen(region), k, k, 32);
-    r2_sha256(service, strlen(service), k, k, 32);
-    r2_sha256("aws4_request", 12, k, k, 32);
+    sha256(day, strlen(day), k, first, strlen(first));
+    sha256(region, strlen(region), k, k, 32);
+    sha256(service, strlen(service), k, k, 32);
+    sha256("aws4_request", 12, k, k, 32);
     u8 sig[32];
     char sig_hex[65];
-    r2_sha256(to_sign, strlen(to_sign), sig, k, 32);
-    r2_hex(sig, 32, sig_hex);
+    sha256(to_sign, strlen(to_sign), sig, k, 32);
+    hex_of(sig, 32, sig_hex);
     SecureZeroMemory(first, sizeof first);
     SecureZeroMemory(k, sizeof k);
     snprintf(out, cap, "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s", access, scope,
@@ -3904,7 +3885,7 @@ static void r2_b64url(const u8 *b, i32 n, char *out)
 static void r2_pkce_challenge(const char *verifier, char out[44])
 {
     u8 h[32];
-    if (r2_sha256(verifier, strlen(verifier), h)) r2_b64url(h, 32, out);
+    if (sha256(verifier, strlen(verifier), h)) r2_b64url(h, 32, out);
     else out[0] = 0;
 }
 
@@ -4300,10 +4281,10 @@ static bool r2_worker_line(const R2Conf &c, const R2WorkerPart *parts, i32 n, ch
     u8 all[32 * 8], h[32];
     if (n < 1 || n > 8) return false;
     for (i32 i = 0; i < n; i++)
-        if (!r2_sha256(parts[i].data, parts[i].len, all + 32 * i)) return false;
-    if (!r2_sha256(all, 32 * n, h)) return false;
+        if (!sha256(parts[i].data, parts[i].len, all + 32 * i)) return false;
+    if (!sha256(all, 32 * n, h)) return false;
     char hex[65];
-    r2_hex(h, 32, hex);
+    hex_of(h, 32, hex);
     snprintf(out, cap, "%s/%s\t%s\n", c.account, c.bucket, hex);
     return true;
 }
@@ -6143,8 +6124,8 @@ static bool r2_pages_stamp(char out[65])
     R2PageParts p = {title, 1920, 1080, 1920, 1080, 1280, 720, "", 0, "", "", g_app.config.accent, ""};
     i32 n = r2_page_data(p, card, 1, 1, false, data, sizeof data);
     u8 h[32];
-    bool ok = n > 0 && r2_sha256(data, n, h);
-    if (ok) r2_hex(h, 32, out);
+    bool ok = n > 0 && sha256(data, n, h);
+    if (ok) hex_of(h, 32, out);
     return ok;
 }
 

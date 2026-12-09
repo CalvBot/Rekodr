@@ -78,17 +78,6 @@ static i32 update_compare(const char *a, const char *b)
     return 0;
 }
 
-static bool update_unhex(const char *hex, u8 *out, i32 n)
-{
-    if ((i32)strlen(hex) != n * 2) return false;
-    for (i32 i = 0; i < n; i++) {
-        u32 v = 0;
-        if (sscanf_s(hex + i * 2, "%2x", &v) != 1) return false;
-        out[i] = (u8)v;
-    }
-    return true;
-}
-
 static bool update_test_copy_override(const wchar_t *name, wchar_t *out, i32 cap)
 {
     out[0] = 0;
@@ -158,26 +147,6 @@ static i64 update_get(const wchar_t *url, const wchar_t *headers, i64 max, char 
     return total;
 }
 
-// A SHA-256 digest as 64 lowercase hex digits
-static void hex32(const u8 h[32], char out[65])
-{
-    static const char digits[] = "0123456789abcdef";
-    for (i32 i = 0; i < 32; i++) {
-        out[i * 2] = digits[h[i] >> 4];
-        out[i * 2 + 1] = digits[h[i] & 15];
-    }
-    out[64] = 0;
-}
-
-static bool update_sha256(const void *data, size_t n, u8 out[32])
-{
-    BCRYPT_ALG_HANDLE alg = 0;
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, 0, 0))) return false;
-    bool ok = BCRYPT_SUCCESS(BCryptHash(alg, 0, 0, (PUCHAR)data, (ULONG)n, out, 32));
-    BCryptCloseAlgorithmProvider(alg, 0);
-    return ok;
-}
-
 // The key releases are signed with: the built-in one, or a test copy's REKODR_UPDATE_KEY
 static bool update_key(u8 key[64])
 {
@@ -186,7 +155,7 @@ static bool update_key(u8 key[64])
     if (update_test_copy_override(L"REKODR_UPDATE_KEY", test_key, COUNT(test_key))) {
         char k[160];
         wide_to_utf8(test_key, k, sizeof k);
-        if (!update_unhex(k, key, 64)) return update_fail("REKODR_UPDATE_KEY isn't 128 hex digits");
+        if (!unhex(k, key, 64)) return update_fail("REKODR_UPDATE_KEY isn't 128 hex digits");
     }
     u8 zero[64] = {};
     return memcmp(key, zero, 64) ? true : update_fail("no release key is built in");
@@ -195,19 +164,9 @@ static bool update_key(u8 key[64])
 // The signature (128 hex digits) over `text`, against `key`
 static bool update_signed(const char *text, const char *sig_hex, const u8 key[64])
 {
-    u8 sig[64], digest[32];
-    if (!update_unhex(sig_hex, sig, 64)) return update_fail("the release's signature isn't 128 hex digits");
-    if (!update_sha256(text, strlen(text), digest)) return update_fail("SHA-256 isn't available");
-    struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } blob = {{BCRYPT_ECDSA_PUBLIC_P256_MAGIC, 32}, {}};
-    memcpy(blob.xy, key, 64);
-    BCRYPT_ALG_HANDLE alg = 0;
-    BCRYPT_KEY_HANDLE k = 0;
-    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)) &&
-              BCRYPT_SUCCESS(BCryptImportKeyPair(alg, 0, BCRYPT_ECCPUBLIC_BLOB, &k, (PUCHAR)&blob, sizeof blob, 0)) &&
-              BCRYPT_SUCCESS(BCryptVerifySignature(k, 0, digest, 32, sig, 64, 0));
-    if (k) BCryptDestroyKey(k);
-    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-    return ok ? true : update_fail("the release's signature doesn't match the release key");
+    u8 sig[64];
+    if (!unhex(sig_hex, sig, 64)) return update_fail("the release's signature isn't 128 hex digits");
+    return p256_verify(text, sig, key) ? true : update_fail("the release's signature doesn't match the release key");
 }
 
 // The newest release, from the API's JSON (`len` bytes), its signature checked against `key`. False after
@@ -319,7 +278,7 @@ static bool update_check_once()
     BCryptFinishHash(hash, h, 32, 0);
     BCryptDestroyHash(hash);
     BCryptCloseAlgorithmProvider(alg, 0);
-    hex32(h, hex);
+    hex_of(h, 32, hex);
     bool ok = got >= 0;
     if (ok && got != m.size) ok = update_fail("got %lld bytes, the release says %lld", (long long)got, (long long)m.size);
     if (ok && _stricmp(hex, m.sha256)) ok = update_fail("the download's sha256 is %s, the release says %s", hex, m.sha256);
