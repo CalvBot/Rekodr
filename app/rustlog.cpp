@@ -638,16 +638,9 @@ static bool rust_in_front()
 
 static void rust_post(const RustMark &m)
 {
-    Event e = {};
-    e.kind = EV_MARKER;
-    e.a = m.t_us;
     i32 bit = 0;
     while (bit < 31 && !(m.event & (1u << bit))) bit++;
-    e.b = AM_EVENT_COLOURS[bit];
-    char d[256];
-    marker_detail_event(d, m.event, m.detail);
-    snprintf(e.text, sizeof e.text, "%s\t%s", m.note, d);
-    event_post(e);
+    am_post_late(m.t_us, m.event, AM_EVENT_COLOURS[bit], m.note, m.detail);
 }
 
 // The worker's look at the log and at the binds, and the press after a death when one is due.
