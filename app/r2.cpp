@@ -1491,6 +1491,35 @@ struct R2Progress {
     i64 done, total;
 };
 
+static bool r2_cancelled(u32 job);
+static void r2_set_progress(u32 job, f32 p);
+
+// A request's answer and upload progress: the body into `text` (cut at its size) and, for a 2xx, all of it to `sink`.
+struct R2Http {
+    HttpText    text;
+    R2Progress *prog;
+    HANDLE      sink;
+};
+
+static bool r2_http_sent(HttpRequest &q, i64 n)
+{
+    R2Progress *prog = ((R2Http *)q.ctx)->prog;
+    if (!prog) return true;
+    prog->done += n;
+    r2_set_progress(prog->job, (f32)((f64)prog->done / (f64)prog->total));
+    return !r2_cancelled(prog->job); // dropped mid-way: the host keeps none of it
+}
+
+static bool r2_http_take(HttpRequest &q, const void *data, DWORD n)
+{
+    R2Http &h = *(R2Http *)q.ctx;
+    HttpRequest t = q;
+    t.ctx = &h.text;
+    if (h.text.cap) http_take_text(t, data, n);
+    DWORD wrote = 0;
+    return !h.sink || !(q.status >= 200 && q.status < 300) || (WriteFile(h.sink, data, n, &wrote, 0) && wrote == n);
+}
+
 // Tests stand in for the network here: while set, every request to the bucket and to the hosts goes to it instead.
 // `where` is the key (the bucket) or the address (a host).
 static u32 (*r2_net_fake)(const char *method, const char *where, const char *query, const char *cond, R2Progress *prog, char *resp,
@@ -1579,68 +1608,22 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
     utf8_to_wide(path, wpath, COUNT(wpath));
     utf8_to_wide(hdrs, whdrs, COUNT(whdrs));
 
-    u32 status = 0;
-    HINTERNET session = WinHttpOpen(L"rekodr", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
-    HINTERNET conn = session ? WinHttpConnect(session, whost, INTERNET_DEFAULT_HTTPS_PORT, 0) : 0;
-    HINTERNET req = conn ? WinHttpOpenRequest(conn, wmethod, wpath, 0, 0, 0, WINHTTP_FLAG_SECURE) : 0;
-    if (req) {
-        WinHttpSetTimeouts(req, 15000, 15000, 60000, 120000);
-        DWORD total = (DWORD)body.len;
-        bool sent = WinHttpSendRequest(req, whdrs, (DWORD)-1L, body.mem ? (void *)body.mem : 0,
-                                       body.mem ? total : 0, total, 0) != 0;
-        if (sent && body.file) {
-            static thread_local u8 *buf;
-            if (!buf) buf = (u8 *)malloc(1 << 20);
-            LARGE_INTEGER at;
-            at.QuadPart = body.offset;
-            sent = SetFilePointerEx(body.file, at, 0, FILE_BEGIN) != 0;
-            i64 left = body.len;
-            while (sent && left > 0) {
-                DWORD want = (DWORD)(left < (1 << 20) ? left : (1 << 20)), got = 0, wrote = 0;
-                if (!ReadFile(body.file, buf, want, &got, 0) || got != want) { sent = false; break; }
-                if (!WinHttpWriteData(req, buf, got, &wrote) || wrote != got) { sent = false; break; }
-                left -= got;
-                if (prog) {
-                    prog->done += got;
-                    r2_set_progress(prog->job, (f32)((f64)prog->done / (f64)prog->total));
-                }
-                if (g_r2.stop || (prog && r2_cancelled(prog->job))) sent = false; // dropped: R2 keeps none of it
-            }
-        }
-        DWORD code = 0, len = sizeof code;
-        if (sent && WinHttpReceiveResponse(req, 0) &&
-            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &code, &len, 0))
-            status = code;
-        if (status && etag_cap) {
-            wchar_t w[128];
-            DWORD wlen = sizeof w;
-            if (WinHttpQueryHeaders(req, WINHTTP_QUERY_ETAG, 0, w, &wlen, 0)) wide_to_utf8(w, etag, etag_cap);
-        }
-        i32 have = 0;
-        while (status && resp_cap) {
-            char chunk[4096];
-            DWORD got = 0;
-            if (!WinHttpReadData(req, chunk, sizeof chunk, &got) || !got) break;
-            i32 take = (i32)got < resp_cap - 1 - have ? (i32)got : resp_cap - 1 - have;
-            memcpy(resp + have, chunk, take);
-            have += take;
-            resp[have] = 0;
-        }
-        // A sink takes a good answer's body, the whole of it; one it couldn't take is no answer
-        while (status && sink && r2_ok(status)) {
-            static thread_local u8 *chunk;
-            if (!chunk) chunk = (u8 *)malloc(1 << 20);
-            DWORD got = 0, wrote = 0;
-            if (!WinHttpReadData(req, chunk, 1 << 20, &got)) status = 0;
-            if (!got) break;
-            if (!WriteFile(sink, chunk, got, &wrote, 0) || wrote != got) status = 0;
-            if (g_r2.stop) status = 0;
-        }
-        if (!status) log_line("r2: %s %s: no answer (error %d)", method, path, (int)GetLastError());
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (conn) WinHttpCloseHandle(conn);
-    if (session) WinHttpCloseHandle(session);
+    R2Http got = {{resp, resp_cap}, prog, sink};
+    HttpRequest q = {};
+    q.host = whost;
+    q.method = wmethod;
+    q.path = wpath;
+    q.headers = whdrs;
+    q.body[0] = {body.mem, body.file, body.offset, body.len};
+    q.timeouts[0] = q.timeouts[1] = 15000, q.timeouts[2] = 60000, q.timeouts[3] = 120000;
+    q.sent = r2_http_sent;
+    q.take = resp_cap || sink ? r2_http_take : 0;
+    q.ctx = &got;
+    q.stop = &g_r2.stop;
+    q.etag = etag;
+    q.etag_cap = etag_cap;
+    u32 status = http_request(q);
+    if (!status) log_line("r2: %s %s: no answer (error %d)", method, path, (int)q.error);
     if (resp_cap) r2_s3_check(c, status, resp);
     return status;
 }
@@ -3264,18 +3247,9 @@ static u32 up_send(const UpRequest &q, HANDLE f, i64 size, R2Progress *prog, cha
 {
     resp[0] = 0;
     if (r2_net_fake) return r2_net_fake(q.method, q.url, "", 0, prog, resp, cap, 0, 0);
-    wchar_t wurl[1024], host[256], path[1024];
-    utf8_to_wide(q.url, wurl, COUNT(wurl));
-    URL_COMPONENTS uc = {sizeof uc};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = COUNT(host);
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = COUNT(path);
-    wchar_t extra[1024] = L"";
-    uc.lpszExtraInfo = extra;
-    uc.dwExtraInfoLength = COUNT(extra);
-    if (!WinHttpCrackUrl(wurl, 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) return 0;
-    wcsncat(path, extra, COUNT(path) - wcslen(path) - 1);
+    HttpRequest r = {};
+    wchar_t host[256], path[2048];
+    if (!http_url_split(q.url, r, host, COUNT(host), path, COUNT(path)) || r.plain) return 0;
 
     char boundary[48], pre[8192], post[64];
     i32 len = 0, post_len = 0;
@@ -3300,45 +3274,20 @@ static u32 up_send(const UpRequest &q, HANDLE f, i64 size, R2Progress *prog, cha
     wchar_t method[8];
     utf8_to_wide(q.method, method, COUNT(method));
 
-    u32 status = 0;
-    HINTERNET session = WinHttpOpen(L"rekodr", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
-    HINTERNET conn = session ? WinHttpConnect(session, host, uc.nPort, 0) : 0;
-    HINTERNET req = conn ? WinHttpOpenRequest(conn, method, path, 0, 0, 0, WINHTTP_FLAG_SECURE) : 0;
-    if (req) {
-        WinHttpSetTimeouts(req, 15000, 15000, 120000, 300000); // the host answers once the whole file is in
-        DWORD total = (DWORD)(len + size + post_len), wrote = 0;
-        LARGE_INTEGER zero = {};
-        bool sent = SetFilePointerEx(f, zero, 0, FILE_BEGIN) &&
-                    WinHttpSendRequest(req, hdrs, (DWORD)-1L, 0, 0, total, 0) &&
-                    (!len || (WinHttpWriteData(req, pre, len, &wrote) && wrote == (DWORD)len));
-        static thread_local u8 *buf;
-        if (!buf) buf = (u8 *)malloc(1 << 20);
-        for (i64 left = size; sent && left > 0;) {
-            DWORD want = (DWORD)(left < (1 << 20) ? left : (1 << 20)), got = 0;
-            if (!ReadFile(f, buf, want, &got, 0) || got != want) { sent = false; break; }
-            if (!WinHttpWriteData(req, buf, got, &wrote) || wrote != got) { sent = false; break; }
-            left -= got;
-            prog->done += got;
-            r2_set_progress(prog->job, (f32)((f64)prog->done / (f64)prog->total));
-            if (g_r2.stop || r2_cancelled(prog->job)) sent = false; // dropped mid-way: the host keeps nothing
-        }
-        sent = sent && (!post_len || (WinHttpWriteData(req, post, post_len, &wrote) && wrote == (DWORD)post_len));
-        DWORD code = 0, clen = sizeof code;
-        if (sent && WinHttpReceiveResponse(req, 0) &&
-            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &code, &clen, 0))
-            status = code;
-        i32 have = 0;
-        while (status) {
-            DWORD got = 0;
-            if (have >= cap - 1 || !WinHttpReadData(req, resp + have, cap - 1 - have, &got) || !got) break;
-            have += (i32)got;
-            resp[have] = 0;
-        }
-        if (!status) log_line("r2: %ls: no answer (error %d)", host, (int)GetLastError());
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (conn) WinHttpCloseHandle(conn);
-    if (session) WinHttpCloseHandle(session);
+    R2Http h = {{resp, cap}, prog, 0};
+    r.method = method;
+    r.headers = hdrs;
+    r.body[0] = {pre, 0, 0, len};
+    r.body[1] = {0, f, 0, size};
+    r.body[2] = {post, 0, 0, post_len};
+    // the host answers once the whole file is in
+    r.timeouts[0] = r.timeouts[1] = 15000, r.timeouts[2] = 120000, r.timeouts[3] = 300000;
+    r.sent = r2_http_sent;
+    r.take = r2_http_take;
+    r.ctx = &h;
+    r.stop = &g_r2.stop;
+    u32 status = http_request(r);
+    if (!status) log_line("r2: %ls: no answer (error %d)", host, (int)r.error);
     return status;
 }
 
@@ -3347,30 +3296,12 @@ static bool up_get(const char *url)
 {
     char resp[1024];
     if (r2_net_fake) return r2_ok(r2_net_fake("GET", url, "", 0, 0, resp, sizeof resp, 0, 0));
-    wchar_t wurl[1024], host[256], path[1024], extra[1024] = L"";
-    utf8_to_wide(url, wurl, COUNT(wurl));
-    URL_COMPONENTS uc = {sizeof uc};
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = COUNT(host);
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = COUNT(path);
-    uc.lpszExtraInfo = extra;
-    uc.dwExtraInfoLength = COUNT(extra);
-    if (!WinHttpCrackUrl(wurl, 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) return false;
-    wcsncat(path, extra, COUNT(path) - wcslen(path) - 1);
-    DWORD code = 0, len = sizeof code;
-    HINTERNET session = WinHttpOpen(L"rekodr", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
-    HINTERNET conn = session ? WinHttpConnect(session, host, uc.nPort, 0) : 0;
-    HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", path, 0, 0, 0, WINHTTP_FLAG_SECURE) : 0;
-    if (req) {
-        WinHttpSetTimeouts(req, 15000, 15000, 30000, 30000);
-        if (!WinHttpSendRequest(req, 0, 0, 0, 0, 0, 0) || !WinHttpReceiveResponse(req, 0) ||
-            !WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &code, &len, 0))
-            code = 0;
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (conn) WinHttpCloseHandle(conn);
-    if (session) WinHttpCloseHandle(session);
+    HttpRequest q = {};
+    wchar_t host[256], path[2048];
+    if (!http_url_split(url, q, host, COUNT(host), path, COUNT(path)) || q.plain) return false;
+    q.method = L"GET";
+    q.timeouts[0] = q.timeouts[1] = 15000, q.timeouts[2] = q.timeouts[3] = 30000;
+    u32 code = http_request(q);
     if (!r2_ok(code)) log_line("r2: the uploader's delete link answered %u", (unsigned)code);
     return r2_ok(code);
 }
@@ -3970,33 +3901,18 @@ static u32 r2_https(const wchar_t *host, const char *method, const char *path, c
     utf8_to_wide(method, wmethod, COUNT(wmethod));
     utf8_to_wide(path, wpath, COUNT(wpath));
     utf8_to_wide(headers, whdrs, COUNT(whdrs));
-    DWORD blen = body ? (DWORD)strlen(body) : 0;
-    u32 status = 0;
-    HINTERNET session = WinHttpOpen(L"rekodr", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
-    HINTERNET conn = session ? WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0) : 0;
-    HINTERNET req = conn ? WinHttpOpenRequest(conn, wmethod, wpath, 0, 0, 0, WINHTTP_FLAG_SECURE) : 0;
-    if (req) {
-        WinHttpSetTimeouts(req, 15000, 15000, 30000, 60000);
-        DWORD code = 0, len = sizeof code;
-        if (WinHttpSendRequest(req, whdrs, (DWORD)-1L, (void *)body, blen, blen, 0) &&
-            WinHttpReceiveResponse(req, 0) &&
-            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &code, &len, 0))
-            status = code;
-        i32 have = 0;
-        while (status && cap) {
-            char chunk[4096];
-            DWORD got = 0;
-            if (!WinHttpReadData(req, chunk, sizeof chunk, &got) || !got) break;
-            i32 take = (i32)got < cap - 1 - have ? (i32)got : cap - 1 - have;
-            memcpy(resp + have, chunk, take);
-            have += take;
-            resp[have] = 0;
-        }
-        if (!status) log_line("r2: %s %ls%s: no answer (error %d)", method, host, path, (int)GetLastError());
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (conn) WinHttpCloseHandle(conn);
-    if (session) WinHttpCloseHandle(session);
+    HttpText text = {resp, cap};
+    HttpRequest q = {};
+    q.host = host;
+    q.method = wmethod;
+    q.path = wpath;
+    q.headers = whdrs;
+    if (body) q.body[0] = {body, 0, 0, (i64)strlen(body)};
+    q.timeouts[0] = q.timeouts[1] = 15000, q.timeouts[2] = 30000, q.timeouts[3] = 60000;
+    q.take = http_take_text;
+    q.ctx = &text;
+    u32 status = http_request(q);
+    if (!status) log_line("r2: %s %ls%s: no answer (error %d)", method, host, path, (int)q.error);
     SecureZeroMemory(whdrs, sizeof whdrs);
     return status;
 }

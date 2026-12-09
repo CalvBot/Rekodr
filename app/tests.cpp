@@ -12773,6 +12773,22 @@ static void test_http()
     // Cut at the buffer's size
     text = {resp, 4};
     T(http_request(q) == 200 && !strcmp(resp, "<23"));
+    // The bucket's callbacks: upload progress, the answer as text and, for a 2xx, all of it to a sink
+    Path sunk = file;
+    wcscat_s(sunk.s, L".sink");
+    HANDLE sink = CreateFileW(sunk.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    R2Progress prog = {0, 0, 5};
+    R2Http r2h = {{resp, sizeof resp}, &prog, sink};
+    q.body[0] = {"<", 0, 0, 1};
+    q.sent = r2_http_sent;
+    q.take = r2_http_take;
+    q.ctx = &r2h;
+    T(http_request(q) == 200 && !strcmp(resp, "<23456>") && prog.done == 5);
+    CloseHandle(sink);
+    got = read_file(sunk.s, &size);
+    T(got && size == 7 && !memcmp(got, "<23456>", 7));
+    free(got);
+    DeleteFileW(sunk.s);
     CloseHandle(h);
     DeleteFileW(file.s);
     // update_get: plain http only from a test copy, a body capped below `max`
