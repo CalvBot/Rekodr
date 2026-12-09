@@ -1735,9 +1735,13 @@ static void lib_message(bool error, const char *fmt, ...)
     log_line("library: %s", lib.message);
 }
 
+static bool g_lib_title_edit; // the player's title is being renamed in place (lib.rename_key is the clip's)
+
 static void library_close_player()
 {
     Library &lib = g_app.library;
+    if (g_lib_title_edit) lib.rename_key = 0;
+    g_lib_title_edit = false;
     player_close(&lib.player);
     lib.playing = {};
 }
@@ -2415,6 +2419,8 @@ static void library_play(const LibItem &it)
 {
     Library &lib = g_app.library;
     player_close(&lib.hover);
+    if (g_lib_title_edit) lib.rename_key = 0;
+    g_lib_title_edit = false;
     lib.playing = it;
     lib.player.id = 0;
     player_open(&lib.player, lib_item_path(it), 0, true);
@@ -4929,30 +4935,16 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
         if (render_progress(it.key) >= 0) ui_wake(); // waiting, it changes only with the look every 10 s
     }
     // Top right, where nothing else goes: an amber pause mark while the clip's link is paused, which its Share
-    // button doesn't show. What Share gives at once is on the button itself (share_ready_kind). Under the mouse, a
-    // pencil left of it renames the clip right there on the card.
-    f32 mark_r = kit_px(11);
-    ImVec2 pen_c(t1.x - kit_px(8) - mark_r, t0.y + kit_px(8) + mark_r);
+    // button doesn't show. What Share gives at once is on the button itself (share_ready_kind).
     {
         ClipShareState cs = lib_clip_state(it);
         if (cs.link && cs.link_paused && !cs.link_ready) {
-            f32 msz = kit_px(12);
-            dl->AddCircleFilled(pen_c, mark_r, IM_COL32(0, 0, 0, 170));
+            f32 mark_r = kit_px(11), msz = kit_px(12);
+            ImVec2 mark_c(t1.x - kit_px(8) - mark_r, t0.y + kit_px(8) + mark_r);
+            dl->AddCircleFilled(mark_c, mark_r, IM_COL32(0, 0, 0, 170));
             ImVec2 gs = g_font_icon->CalcTextSizeA(msz, FLT_MAX, 0, ICON_PAUSE);
-            dl->AddText(g_font_icon, msz, ImVec2(floorf(pen_c.x - gs.x / 2), floorf(pen_c.y - gs.y / 2)), col32(COL_WARN), ICON_PAUSE);
-            pen_c.x -= 2 * mark_r + kit_px(6);
+            dl->AddText(g_font_icon, msz, ImVec2(floorf(mark_c.x - gs.x / 2), floorf(mark_c.y - gs.y / 2)), col32(COL_WARN), ICON_PAUSE);
         }
-    }
-    bool pen = over && !picking && !renaming;
-    ImVec2 pen0(pen_c.x - mark_r, pen_c.y - mark_r), pen1(pen_c.x + mark_r, pen_c.y + mark_r);
-    if (pen) {
-        bool hot = ImGui::IsMouseHoveringRect(pen0, pen1);
-        kit_tip_rect(pen0, pen1, "Rename");
-        dl->AddCircleFilled(pen_c, mark_r, IM_COL32(10, 10, 10, hot ? 235 : 170));
-        f32 msz = kit_px(12);
-        ImVec2 gs = g_font_icon->CalcTextSizeA(msz, FLT_MAX, 0, ICON_RENAME);
-        dl->AddText(g_font_icon, msz, ImVec2(floorf(pen_c.x - gs.x / 2), floorf(pen_c.y - gs.y / 2)),
-                    IM_COL32(255, 255, 255, hot ? 255 : 210), ICON_RENAME);
     }
     // Selected: an accent ring just outside the picture, and the name in the accent. The tick box: filled with a tick when selected, else a ring, which
     // out of select mode shows only faintly while the card is under the mouse, and in full under the mouse itself.
@@ -5102,11 +5094,7 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
         ImVec2 c = io.MouseClickedPos[0];
         bool on_box = c.x >= b0.x - kit_px(4) && c.x < b1.x + kit_px(4) && c.y >= b0.y - kit_px(4) && c.y < b1.y + kit_px(4);
         bool on_pick = pick && c.x >= p0.x && c.x < p1.x && c.y >= p0.y - kit_px(2) && c.y < p1.y + kit_px(2);
-        bool on_pen = pen && c.x >= pen0.x && c.x < pen1.x && c.y >= pen0.y && c.y < pen1.y;
-        if (on_pen) {
-            dev_click("library", "card rename");
-            lib_rename_start(it);
-        } else if (on_pick) {
+        if (on_pick) {
             lib.target = it;
             g_card_pick_game = true;
         } else if (!lib_card_click(it.key, io.KeyShift, io.KeyCtrl, on_box)) library_play(it);
@@ -5238,16 +5226,73 @@ static void lib_player_view()
     ImGui::PushFont(g_font_big);
     char shown[300];
     lib_shown_name(lib.playing.name, shown, sizeof shown);
-    text_clipped(dl, ImVec2(tx, ty), tw, col32(COL_TEXT), shown);
+    // A double-click on the name edits it there, the same rename as the card's: Enter saves, Escape leaves it as
+    // it was. The player stays on the clip, at the same place, under its new name.
+    bool editing = g_lib_title_edit && lib.rename_key == lib.playing.key;
+    if (editing) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(4), kit_px(1)));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, kit_px(4));
+        ImGui::SetCursorScreenPos(ImVec2(tx - kit_px(4), ty - kit_px(1)));
+        ImGui::SetNextItemWidth(tw + kit_px(4));
+        if (lib.rename_focus) {
+            ImGui::SetKeyboardFocusHere();
+            lib.rename_focus = false;
+        }
+        i32 cap = lib.rename_display_name ? (i32)sizeof lib.playing.display_name : (i32)sizeof lib.rename_buf;
+        bool enter = ImGui::InputTextWithHint("##player_rename", lib.rename_display_name ? "Add a display name" : "",
+                                              lib.rename_buf, cap, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        bool left = ImGui::IsItemDeactivated(), esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        ImGui::PopStyleVar(2);
+        if (esc) {
+            lib.rename_key = 0;
+            g_lib_title_edit = false;
+        } else if (enter || left) {
+            LibItem was = lib.playing;
+            f64 at = p.pos;
+            bool playing = !p.paused;
+            bool display = lib.rename_display_name;
+            if (lib_rename_apply()) {
+                lib.rename_key = 0;
+                g_lib_title_edit = false;
+                if (display) str_set(lib.playing.display_name, lib.rename_buf);
+                else if (!lib.playing.key) { // renamed: the file moved, so the player opens it again where it was
+                    str_set(was.name, trim(lib.rename_buf));
+                    lib.playing = was;
+                    lib.player.id = 0;
+                    player_open(&lib.player, lib_item_path(was), at, playing);
+                }
+            } else lib.rename_focus = true;
+        }
+    } else {
+        text_clipped(dl, ImVec2(tx, ty), tw, col32(COL_TEXT), shown);
+        f32 nw = ImMin(ImGui::CalcTextSize(shown).x, tw);
+        if (ImGui::IsMouseHoveringRect(ImVec2(tx, ty), ImVec2(tx + nw, ty + g_font_big->FontSize)) &&
+            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            dev_click("library", "player rename");
+            lib_rename_start(lib.playing);
+            g_lib_title_edit = true;
+        }
+    }
     ImGui::PopFont();
     char when[48], size[24], line[200];
     fmt_when(lib.playing.when_us, when, sizeof when);
     fmt_size(lib.playing.size, size, sizeof size);
-    if (lib_name_dated(lib.playing.name)) snprintf(line, sizeof line, "%s  -  %s", lib.playing.info.game, size);
+    bool err = editing && lib.rename_error[0];
+    if (err) str_set(line, lib.rename_error);
+    else if (lib_name_dated(lib.playing.name)) snprintf(line, sizeof line, "%s  -  %s", lib.playing.info.game, size);
     else snprintf(line, sizeof line, "%s  -  %s  -  %s", lib.playing.info.game, when, size);
     ImGui::PushFont(g_font_small);
-    f32 lw = ImMin(ImGui::CalcTextSize(line).x, tw);
-    text_clipped(dl, ImVec2(tx, my), tw, col32(COL_DIM), line);
+    // The game's icon before the line, as on the Library's cards: looked up by the game's name, a tile while it
+    // comes. No game or a custom one has none.
+    const char *game = lib.playing.info.game;
+    f32 lx = tx;
+    if (!err && game[0] && !game_is_none(game) && !game_is_custom(game)) {
+        f32 isz = fs + kit_px(2);
+        game_icon_tile(dl, game, ImVec2(tx, my + (fs - isz) / 2), isz, kit_px(3));
+        lx += isz + kit_px(6);
+    }
+    f32 lw = ImMin(ImGui::CalcTextSize(line).x, tx + tw - lx) + (lx - tx);
+    text_clipped(dl, ImVec2(lx, my), tx + tw - lx, col32(err ? COL_RED : COL_DIM), line);
     {
         const char *cm = lib_comment(lib.playing.key);
         char one[LIB_COMMENT_MAX + 1];
