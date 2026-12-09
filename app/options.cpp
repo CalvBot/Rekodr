@@ -4745,7 +4745,8 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         ImGui::OpenPopup("r2 address");
         ui_wake(10); // a popup is placed and sized over its first few frames
         focus = true;
-        str_set(name, r2_subdomain_random(ad.sub) ? "" : ad.sub);
+        // a name picked in setup and refused (r2_pick_refused) is in the box again
+        str_set(name, ad.change && ad.want[0] ? ad.want : r2_subdomain_random(ad.sub) ? "" : ad.sub);
         if (g_r2_address_demo[0] && is_test_copy()) { // a made-up check of a typed name, for screenshots
             // <how>=<name> types that name instead
             char how[64];

@@ -157,7 +157,7 @@ static const i64 R2_SINGLE_MAX = 100ll << 20; // larger files go up in parts
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
                          R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET };
 // R2_EV_QUIET's id: what a background setup did; NAME_TAKEN, the name picked in setup was taken and another was used
-enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_TAKEN };
+enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_REFUSED };
 
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
@@ -3986,14 +3986,16 @@ static void r2_done_page(R2Callback cb, const char *reason, char *out, i32 cap)
 // One HTTPS request with the body in memory; `headers` are "Name: value" lines joined by \r\n. Returns the status,
 // 0 = no answer; the answer's body (cut at cap) goes to resp.
 // Tests stand in for Cloudflare's API and sign-in here: `where` is the host and path ("api.cloudflare.com/client/v4/
-// accounts/...").
+// accounts/..."); g_r2_fake_rename says whether the call sent allow-rename.
 static u32 (*r2_api_fake)(const char *method, const char *where, const char *body, char *resp, i32 cap);
+static bool g_r2_fake_rename;
 
 static u32 r2_https(const wchar_t *host, const char *method, const char *path, const char *headers, const char *body,
                     char *resp, i32 cap)
 {
     resp[0] = 0;
     if (r2_api_fake) {
+        g_r2_fake_rename = headers && strstr(headers,"\r\nallow-rename: 1") != 0;
         char where[1200];
         snprintf(where, sizeof where, "%ls%s", host, path);
         return r2_api_fake(method, where, body, resp, cap);
@@ -4034,15 +4036,27 @@ static u32 r2_https(const wchar_t *host, const char *method, const char *path, c
 }
 
 // A request to Cloudflare's API with a token: `path` after /client/v4, `body` JSON or null.
-static u32 r2_cf(const char *method, const char *path, const char *bearer, const char *body, char *resp, i32 cap)
+static u32 r2_cf(const char *method, const char *path, const char *bearer, const char *body, char *resp, i32 cap,
+                 const char *more = 0)
 {
-    char full[512], hdrs[2200];
+    char full[512], hdrs[2300];
     snprintf(full, sizeof full, "/client/v4%s", path);
-    snprintf(hdrs, sizeof hdrs, "Authorization: Bearer %s%s", bearer, body ? "\r\nContent-Type: application/json" : "");
+    snprintf(hdrs, sizeof hdrs, "Authorization: Bearer %s%s%s%s", bearer,
+             body ? "\r\nContent-Type: application/json" : "", more ? "\r\n" : "", more ? more : "");
     u32 s = r2_https(L"api.cloudflare.com", method, full, hdrs, body, resp, cap);
     SecureZeroMemory(hdrs, sizeof hdrs);
     if (!r2_ok(s)) DEV_LOG("r2: %s %s: %u", method, path, s);
     return s;
+}
+
+// Gives the account's workers.dev subdomain `name`: makes it, or moves the one it has, with every Worker on it. A move
+// needs allow-rename (as wrangler sends it); without it Cloudflare answers 409.
+static u32 r2_subdomain_put(const char *account, const char *bearer, const char *name, char *resp, i32 cap)
+{
+    char path[160], body[128];
+    snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", account);
+    snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", name);
+    return r2_cf("PUT", path, bearer, body, resp, cap, "allow-rename: 1");
 }
 
 // A form post to the sign-in's /oauth2/<what>.
@@ -4720,6 +4734,26 @@ static bool r2_names_subdomain(const char *text)
     return strstr(low, "subdomain") != 0;
 }
 
+static bool r2_address_why(u32 status, const char *resp, char *out, i32 cap);
+
+// The name picked in setup's name window, refused: the setup carries on under the account's own name, and the name
+// window asks again, as Options' Change link name with that name in it and why it couldn't be used, wherever it
+// shows next; a toast says so too.
+static void r2_pick_refused(u32 status, const char *resp, const char *want, const char *sub)
+{
+    log_line("r2: the name picked for the workers.dev subdomain was refused (%u)", status);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    R2Address &a = g_r2.address;
+    a.retry = r2_address_why(status, resp, a.why, sizeof a.why);
+    a.state = R2_ADDR_FAILED;
+    a.ask = a.change = true;
+    a.pick = false;
+    str_set(a.want, want);
+    if (sub[0]) str_set(a.sub, sub);
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_post(R2_EV_QUIET, R2_QUIET_NAME_REFUSED);
+}
+
 // Gives the account its workers.dev subdomain when it has none, then puts the app's own Worker on it with the bucket's
 // keys and turns on the Worker's address: Cloudflare takes no Worker on an account without a subdomain. Sets
 // c->public_url; false once the status says what went wrong. A key made a moment ago can take a few seconds before
@@ -4727,7 +4761,7 @@ static bool r2_names_subdomain(const char *text)
 static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
 {
     static char resp[16384];
-    char path[256], body[128], why[300] = "";
+    char path[256], why[300] = "";
     R2WorkerPart parts[2];
     r2_set_status(R2_SETUP_BUSY, "Putting up the clip pages' Worker...");
     if (!r2_worker_bundled(parts)) {
@@ -4765,35 +4799,26 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
     }
     bool have = r2_ok(s) && json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) && sub[0];
     if (have && want[0] && strcmp(want, sub)) { // the account's name, renamed to the one picked
-        snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", want);
         char got[64] = "";
-        u32 r = r2_cf("PUT", path, token, body, resp, sizeof resp);
+        u32 r = r2_subdomain_put(c->account, token, want, resp, sizeof resp);
         if (r2_ok(r) && json_path(resp, (i64)strlen(resp), "result.subdomain", got, sizeof got) && got[0]) {
             str_set(sub, got);
             log_line("r2: renamed the workers.dev subdomain to the name picked");
-        } else {
-            log_line("r2: the name picked for the workers.dev subdomain was refused (%u)", r);
-            r2_post(R2_EV_QUIET, R2_QUIET_NAME_TAKEN);
-        }
+        } else r2_pick_refused(r, resp, want, sub);
     }
     if (!have) {
         bool none = r2_ok(s) || s == 404; // Cloudflare said there's none, rather than refusing to say
         char name[64];
         if (want[0]) {
-            str_set(name, want);
-            snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", name);
-            s = r2_cf("PUT", path, token, body, resp, sizeof resp);
-            if (r2_ok(s) && json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) && sub[0]) {}
-            else {
-                log_line("r2: the name picked for the workers.dev subdomain was refused (%u)", s);
-                r2_post(R2_EV_QUIET, R2_QUIET_NAME_TAKEN);
+            s = r2_subdomain_put(c->account, token, want, resp, sizeof resp);
+            if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0]) {
+                r2_pick_refused(s, resp, want, "");
                 sub[0] = 0;
             }
         }
         if (!sub[0]) {
             r2_new_subdomain(name);
-            snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", name);
-            s = r2_cf("PUT", path, token, body, resp, sizeof resp);
+            s = r2_subdomain_put(c->account, token, name, resp, sizeof resp);
         }
         if (!sub[0] &&
             (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) || !sub[0])) {
@@ -5117,9 +5142,11 @@ static void r2_setup_end(bool quiet)
         r2_post(R2_EV_STATUS, 0);
         return;
     }
-    g_r2.address.ask = g_r2.address.sub[0] != 0;
-    g_r2.address.change = g_r2.address.pick = false;
-    g_r2.address.state = R2_ADDR_IDLE;
+    if (g_r2.address.state != R2_ADDR_FAILED) { // a picked name refused asks again (r2_pick_refused)
+        g_r2.address.ask = g_r2.address.sub[0] != 0;
+        g_r2.address.change = g_r2.address.pick = false;
+        g_r2.address.state = R2_ADDR_IDLE;
+    }
     ReleaseSRWLockExclusive(&g_r2.lock);
     r2_post(R2_EV_STATUS, 0);
 }
@@ -5241,12 +5268,12 @@ static void r2_run_signin(const R2Task &t)
 static bool r2_address_why(u32 status, const char *resp, char *out, i32 cap)
 {
     char msg[200], low[200];
-    r2_cf_error(resp, msg, sizeof msg);
-    i32 i = 0;
+    i32 code = r2_cf_error(resp, msg, sizeof msg), i = 0;
     for (; msg[i] && i < (i32)sizeof low - 1; i++) low[i] = (char)tolower((u8)msg[i]);
     low[i] = 0;
-    if (msg[0]) log_line("r2: Cloudflare refused the new subdomain: %s", msg);
-    bool taken = status && (status == 409 || strstr(low, "taken") || strstr(low, "already") ||
+    if (status) log_line("r2: Cloudflare refused the new subdomain (%u, code %d): %s", status, code, msg);
+    // A name someone has is code 10031 (as wrangler reads it); a 409 alone is a move refused, not a taken name
+    bool taken = status && (code == 10031 || strstr(low, "taken") || strstr(low, "not available") ||
                             strstr(low, "unavailable") || strstr(low, "in use"));
     snprintf(out, cap, "%s", !status ? "Couldn't reach Cloudflare. Try again."
                              : taken ? "That name is taken. Try another."
@@ -5259,10 +5286,8 @@ static bool r2_address_why(u32 status, const char *resp, char *out, i32 cap)
 static void r2_run_address(const R2Task &t)
 {
     static char resp[16384];
-    char path[160], body[128], sub[64] = "";
-    snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", t.conf.account);
-    snprintf(body, sizeof body, "{\"subdomain\":\"%s\"}", t.key);
-    u32 s = r2_cf("PUT", path, t.token, body, resp, sizeof resp);
+    char path[160], sub[64] = "";
+    u32 s = r2_subdomain_put(t.conf.account, t.token, t.key, resp, sizeof resp);
     bool ok = r2_ok(s) && json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) && sub[0];
     if (ok) {
         snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/subdomain", t.conf.account, R2_WORKER_NAME);
@@ -5274,7 +5299,7 @@ static void r2_run_address(const R2Task &t)
     if (ok) {
         str_set(a.sub, sub);
         a.state = R2_ADDR_IDLE;
-        a.why[0] = 0;
+        a.why[0] = a.want[0] = 0;
         a.ask = false;
     } else {
         a.state = R2_ADDR_FAILED;
@@ -6998,8 +7023,8 @@ static void r2_on_event(const Event &e)
         const char *title = "Cloudflare sharing";
         if (e.b == R2_QUIET_START) toast_notice(title, "R2 detected, setting up Cloudflare sharing", false);
         else if (e.b == R2_QUIET_DONE) toast_notice(title, "Cloudflare sharing is set up and ready", false);
-        else if (e.b == R2_QUIET_NAME_TAKEN)
-            toast_notice("Link name taken", "Another was used: change it in Options > Cloudflare", true);
+        else if (e.b == R2_QUIET_NAME_REFUSED)
+            toast_notice("Couldn't use your link name", "Pick it again in Options > Cloudflare", true);
         else {
             R2Status st = r2_status();
             toast_notice_action("Couldn't set up Cloudflare sharing", st.text, true, st.fix[0] ? "Open Workers" : 0,
@@ -7505,6 +7530,7 @@ static void r2_address_ask(bool ask, const char *sample = 0, bool change = false
     }
     if (g_r2.address.state == R2_ADDR_FAILED) g_r2.address.state = R2_ADDR_IDLE;
     g_r2.address.why[0] = 0;
+    if (!ask) g_r2.address.want[0] = 0;
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
