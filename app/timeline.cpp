@@ -1081,13 +1081,15 @@ static void tl_erase_dialog()
 
 // ---------------------------------------------------------------------------------------------------------------
 // Play: the buffer's segments have no sound of their own and are 2 s each, so Play builds a piece of the buffer with
-// its sound mixed into one track (a SAVE_PREVIEW) and plays that. The first piece is 10 s, so it starts in about a
-// second; while a piece plays the next one (a minute) is built, so they follow on without a stop. A playhead left
-// still for a moment has its first piece built ahead, given up as soon as it moves, so Play can start at once.
+// its sound mixed into one track (a SAVE_PREVIEW) and plays that. The first piece is 4 s, so it starts soon; while a
+// piece plays the next one, three times as long up to a minute, is built and opened paused in a second player, so
+// the switch to it is at once. A playhead left still for a moment has its first piece built ahead, given up as soon
+// as it moves, so Play can start at once. The log has each Play's timings and every stall over TL_PLAY_STALL_MS.
 
 static i64 tl_playhead();
 
-static const i64 TL_PLAY_FIRST = 10 * TL_SEC, TL_PLAY_CHUNK = 60 * TL_SEC;
+static const i64 TL_PLAY_FIRST = 4 * TL_SEC, TL_PLAY_CHUNK = 60 * TL_SEC;
+static const u64 TL_PLAY_STALL_MS = 150;
 static const u64 TL_PLAY_REST_MS = 750;
 // How long Play waits for its piece before the status line says it's getting it ready
 static const u64 TL_PLAY_QUIET_MS = 600;
@@ -1190,9 +1192,10 @@ static i64 tl_play_end(i64 at)
 static void tl_play_stop()
 {
     Timeline &tl = g_app.timeline;
-    bool had = tl.player.open || tl.play.job || tl.play.path.s[0] || tl.next.job || tl.next.path.s[0] || tl.rest.job ||
+    bool had = tl.player.open || tl.ahead.open || tl.play.job || tl.play.path.s[0] || tl.next.job || tl.next.path.s[0] || tl.rest.job ||
                tl.rest.path.s[0];
     player_close(&tl.player);
+    player_close(&tl.ahead);
     tl_piece_drop(tl.play);
     tl_piece_drop(tl.next);
     tl_piece_drop(tl.rest);
@@ -1245,19 +1248,46 @@ static void tl_status_drop(bool played)
     else if (played) tl.job_played = true;
 }
 
+// The piece after `pc`: three times its length, up to a minute.
+static i64 tl_next_len(const PlayPiece &pc)
+{
+    return ImMin(TL_PLAY_CHUNK, 3 * (pc.to - pc.at));
+}
+
+// Opens the built tl.next in the second player, paused where it starts, for tl_play_open to swap in.
+static void tl_ahead_open()
+{
+    Timeline &tl = g_app.timeline;
+    tl.ahead.id = tl.player.id == 5 ? 2 : 5;
+    f64 pos = tl_piece_pos(tl.next, tl.next.at);
+    player_open(&tl.ahead, tl.next.path, pos > 0 ? pos : 0, false);
+}
+
 // Plays the finished piece in tl.play from where it was asked, and starts building the one after it.
 static void tl_play_open()
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
-    tl.player.id = 2;
     tl_status_drop(true); // a save finished while this was built: its "Saved" doesn't come back over the playing video
-    f64 pos = tl_piece_pos(tl.play, tl.play.at);
-    player_open(&tl.player, tl.play.path, pos > 0 ? pos : 0, true);
+    if (tl.ahead.open && !_wcsicmp(tl.ahead.path.s, tl.play.path.s)) { // opened ahead: it plays at once
+        Player old = tl.player;
+        tl.player = tl.ahead;
+        tl.ahead = old;
+        player_close(&tl.ahead);
+        player_play(&tl.player);
+        log_line("timeline: next piece, %s", tl.player.loaded ? "loaded ahead" : "still loading");
+    } else {
+        player_close(&tl.ahead);
+        if (tl.player.id != 5) tl.player.id = 2;
+        f64 pos = tl_piece_pos(tl.play, tl.play.at);
+        player_open(&tl.player, tl.play.path, pos > 0 ? pos : 0, true);
+    }
+    tl.play_frames = tl.player.frames;
+    tl.play_frame_ms = GetTickCount64();
     tl.playhead_us = tl.play_set_us = tl.play.at;
     tl_piece_drop(tl.next);
     if (tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC && tl_video_near(tl.play.to))
-        tl_piece_build(tl.next, tl.play.to, TL_PLAY_CHUNK, tl.play_end);
+        tl_piece_build(tl.next, tl.play.to, tl_next_len(tl.play), tl.play_end);
 }
 
 // Plays from `at`: builds its first piece.
@@ -1269,6 +1299,8 @@ static void tl_play_render(i64 at)
     tl_status_drop(true);
     tl.play_error[0] = 0;
     tl.play_asked = GetTickCount64();
+    tl.play_shown = false;
+    tl.play_stalls = 0;
     if (!b.seg_count) return;
     at = tl_play_from(at);
     if (!tl_video_near(at)) {
@@ -1308,7 +1340,7 @@ static void tl_play_toggle()
         const BufferIdx &b = *tl.idx;
         if (!tl.next.job && !tl.next.path.s[0] && tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC &&
             tl_video_near(tl.play.to))
-            tl_piece_build(tl.next, tl.play.to, TL_PLAY_CHUNK, tl.play_end);
+            tl_piece_build(tl.next, tl.play.to, tl_next_len(tl.play), tl.play_end);
         player_play(&p);
         return;
     }
@@ -1320,6 +1352,8 @@ static void tl_play_toggle()
         tl.play = r;
         tl.play_error[0] = 0;
         tl.play_asked = GetTickCount64();
+        tl.play_shown = false;
+        tl.play_stalls = 0;
         tl_status_drop(true);
         tl.play_end = tl_play_end(r.at);
         tl.playhead_us = tl.play_set_us = r.at;
@@ -1362,10 +1396,14 @@ static void tl_play_update()
     i32 r = settle(tl.play);
     if (r < 0) str_set(tl.play_error, why);
     if (r > 0) {
+        log_line("timeline: %.0f s piece built %llu ms after Play", (f64)(tl.play.to - tl.play.at) / 1e6,
+                 GetTickCount64() - tl.play_asked);
         tl_play_open();
         return;
     }
-    if (settle(tl.next) < 0) str_set(tl.play_error, why);
+    r = settle(tl.next);
+    if (r < 0) str_set(tl.play_error, why);
+    if (r > 0 && tl.player.open) tl_ahead_open();
     settle(tl.rest);
     if (tl.play.job) return;
 
@@ -1396,6 +1434,23 @@ static void tl_play_update()
     }
     player_update(&p);
     if (!p.loaded) return;
+    // The log: when the first frame played, and each stall, a gap between new frames while playing
+    u64 ms = GetTickCount64();
+    if (p.frames != tl.play_frames) {
+        bool running = !p.paused && !p.seeking && !p.has_seek;
+        if (!tl.play_shown && running) {
+            tl.play_shown = true;
+            log_line("timeline: playing %llu ms after Play", ms - tl.play_asked);
+        } else if (running && tl.play_shown && ms - tl.play_frame_ms > TL_PLAY_STALL_MS && tl.play_stalls < 50) {
+            tl.play_stalls++;
+            log_line("timeline: stall of %llu ms at %.2f s of a %.0f s piece%s", ms - tl.play_frame_ms, p.pos,
+                     p.duration, tl.next.job ? ", the next one building" : "");
+        }
+        tl.play_frames = p.frames;
+        tl.play_frame_ms = ms;
+    } else if (p.paused || p.seeking) {
+        tl.play_frame_ms = ms;
+    }
     if (tl.playhead_us != tl.play_set_us) { // moved by hand
         // Within the piece, the file plays it: a file a moment shorter than its map seeks to its end, not rebuilt.
         f64 pos = tl_piece_pos(tl.play, tl.playhead_us);
@@ -1418,6 +1473,7 @@ static void tl_play_update()
         player_pause(&p);
         f64 end = tl_piece_pos(tl.play, tl.play_end);
         if (end >= 0) player_seek(&p, end);
+        player_close(&tl.ahead);
         tl_piece_drop(tl.next);
         tl.playhead_us = tl.play_set_us = tl.play_end;
         return;

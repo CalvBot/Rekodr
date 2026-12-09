@@ -376,11 +376,12 @@ static void player_on_media(const Event &e)
     u32 event = (u32)(e.b & 0xffffffff);
     u8 id = tag & 15;
     i32 slot = (tag >> 4) & 15;
-    Player *p = id == 0   ? &g_app.library.player
-                : id == 1 ? &g_app.editor.player
-                : id == 2 ? &g_app.timeline.player
-                : id == 3 ? &g_app.library.hover
-                          : &g_app.editor.cam;
+    Timeline &tl = g_app.timeline;
+    Player *p = id == 0             ? &g_app.library.player
+                : id == 1           ? &g_app.editor.player
+                : id == 2 || id == 5 ? (tl.player.id == id ? &tl.player : &tl.ahead)
+                : id == 3           ? &g_app.library.hover
+                                    : &g_app.editor.cam;
     if (!p->open || ((tag >> 8) & 0xffffff) != (p->gen & 0xffffff)) return;
 
     if (slot > 0) { // a track engine
@@ -499,7 +500,10 @@ static void player_update(Player *p)
             MFVideoNormalizedRect src = {0, 0, 1, 1};
             RECT dst = {0, 0, (LONG)p->width, (LONG)p->height};
             MFARGB border = {0, 0, 0, 255};
-            if (SUCCEEDED(p->engine->TransferVideoFrame(p->tex, &src, &dst, &border))) p->frame_ready = true;
+            if (SUCCEEDED(p->engine->TransferVideoFrame(p->tex, &src, &dst, &border))) {
+                p->frame_ready = true;
+                p->frames++;
+            }
         }
         want = !p->error[0] && (!p->paused || p->seeking || p->has_seek || !p->frame_ready || !p->loaded);
     }

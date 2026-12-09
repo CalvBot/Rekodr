@@ -894,7 +894,8 @@ enum { PLAYER_MAX_TRACK_ENGINES = 8 };
 struct Player {
     bool              open;
     Path              path;
-    u8                id;  // which player (0 library, 1 editor, 2 timeline, 3 card preview, 4 the editor's webcam): media events carry it
+    // Which player (0 library, 1 editor, 2 and 5 timeline, 3 card preview, 4 the editor's webcam): media events carry it
+    u8                id;
     u32               gen; // bumped on every open, so events from a closed file are dropped
     IMFMediaEngine   *engine;
     IMFMediaEngineEx *engine_ex;
@@ -914,6 +915,7 @@ struct Player {
     ID3D11ShaderResourceView *srv;
     u32               width, height; // the video's own size, 0 until it's loaded
     bool              loaded, frame_ready, autoplay;
+    u32               frames; // frames shown since it opened
     f64               duration, pos;
     bool              paused, ended, seeking;
     f64               start_at;  // seek here once loaded
@@ -1197,7 +1199,10 @@ struct Timeline {
     bool          suggest_close;    // close them next frame
     bool          suggest_refocus;  // put the cursor back in the box next frame
     // Play (timeline.cpp): the buffer built a piece at a time with its sound mixed (SAVE_PREVIEW) and played here.
-    Player        player;          // id 2
+    // The playing piece's player and the next piece's, opened paused once built so the switch to it is at once. Ids 2
+    // and 5, swapped with them.
+    Player        player;
+    Player        ahead;
     PlayPiece     play;            // the piece playing, or being built to play now
     PlayPiece     next;            // the one after it, built while it plays
     PlayPiece     rest;            // built ahead at a playhead left still, for Play to take
@@ -1207,6 +1212,11 @@ struct Timeline {
     u64           rest_since;      // GetTickCount64 when it got there
     bool          rest_tried;      // its piece was built (or couldn't be): not again until it moves
     u64           play_asked;      // GetTickCount64 when Play was pressed, so a short wait shows no "Getting it ready"
+    // For the log: whether this Play's first frame showed, when the last new frame did, and the stalls logged
+    bool          play_shown;
+    u32           play_frames;
+    u64           play_frame_ms;
+    i32           play_stalls;
     char          play_error[160];
 };
 // sessions.cpp: detecting sessions, the save popup, unsaved sessions (docs/SPEC.md, "1. Whole sessions").
