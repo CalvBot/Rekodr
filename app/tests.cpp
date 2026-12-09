@@ -7860,6 +7860,45 @@ static void test_mcpack()
     T(mc_game_dir(sodium, pgdir, got, sizeof got) && !strcmp(got, pgdir));
     T(mc_clues_settled(sodium, pgdir, body, sizeof body) && strstr(body, "\"launcher\":\"prism\",\"mc\":\"1.21.1\",\"loader\":\"fabric\""));
     T(!mc_game_dir(sodium, "", got, sizeof got));
+    // ...which the launchers' instance folders give: the one whose latest.log was written last, since the game started
+    {
+        Path la = path_join(root, L"la");
+        CreateDirectoryW(la.s, 0);
+        const wchar_t *names[] = {L"a", L"b", L"c"};
+        u64 t0 = 133000000000000000ull;
+        for (i32 i = 0; i < 3; i++) {
+            Path inst = path_join(la, names[i]);
+            CreateDirectoryW(inst.s, 0);
+            if (i == 2) continue; // c has no logs
+            CreateDirectoryW(path_join(inst, L"logs").s, 0);
+            Path log = path_join(path_join(inst, L"logs"), L"latest.log");
+            put_file(log, "[main/INFO]: Setting user: x\n");
+            HANDLE h = CreateFileW(log.s, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+            u64 t = t0 + (u64)i * 100000000; // b 10 s after a
+            FILETIME ft = {(DWORD)t, (DWORD)(t >> 32)};
+            T(h != INVALID_HANDLE_VALUE && SetFileTime(h, 0, 0, &ft));
+            CloseHandle(h);
+        }
+        wchar_t all[MAX_PATH], one[MAX_PATH];
+        swprintf(all, MAX_PATH, L"%s\\*", la.s);
+        swprintf(one, MAX_PATH, L"%s\\a", la.s);
+        const wchar_t *dirs[] = {one, all};
+        char want[MAX_PATH * 2];
+        wide_to_utf8(path_join(la, L"b").s, want, sizeof want);
+        T(mc_newest_log(dirs, 2, t0, got, sizeof got) && !strcmp(got, want));
+        wide_to_utf8(path_join(la, L"a").s, want, sizeof want);
+        T(mc_newest_log(dirs, 1, t0, got, sizeof got) && !strcmp(got, want));
+        T(!mc_newest_log(dirs, 2, t0 + 200000000, got, sizeof got)); // neither written since
+    }
+    // ...and the launchers' own files where they keep them: CurseForge's settings are JSON in a JSON string
+    static const char cf_storage[] =
+        "{\"x\":\"{\\\"minecraftRoot\\\":\\\"D:\\\\\\\\cf\\\\\\\\minecraft\\\",\\\"y\\\":1}\"}";
+    T(mc_json_dir(cf_storage, "minecraftRoot", 0, got, sizeof got) && !strcmp(got, "D:\\cf\\minecraft"));
+    static const char profiles[] = "{\"profiles\":{\"a\":{\"gameDir\":\"C:\\\\mc\\\\one\"},"
+                                   "\"b\":{\"gameDir\" : \"E:/two\"}}}";
+    T(mc_json_dir(profiles, "\"gameDir\"", 0, got, sizeof got) && !strcmp(got, "C:\\mc\\one"));
+    T(mc_json_dir(profiles, "\"gameDir\"", 1, got, sizeof got) && !strcmp(got, "E:/two"));
+    T(!mc_json_dir(profiles, "\"gameDir\"", 2, got, sizeof got));
     // An instance name with spaces: Prism quotes the whole -D argument
     T(mc_arg("javaw \"-Djava.library.path=C:/i/Cobblemon Official Modpack [Fabric]/natives\" -cp x", "-Djava.library.path",
              got, sizeof got) && !strcmp(got, "C:/i/Cobblemon Official Modpack [Fabric]/natives"));
