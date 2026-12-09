@@ -1022,7 +1022,7 @@ static bool tl_save(SaveKind kind, bool edit)
         const Session *ses = session_find(sid);
         if (ses && ses->state == SES_SAVING) id = ses->job;
     } else {
-        id = save_range(tl.sel_in, tl.sel_out, kind, "", &tl.idx_dir);
+        id = save_range(tl.sel_in, tl.sel_out, kind, "", &tl.idx_dir, 0, true);
     }
     if (!id) return false;
     tl.job = id;
@@ -1037,6 +1037,8 @@ static bool tl_save(SaveKind kind, bool edit)
 
 static void tl_clock(i64 us, bool secs, char *out, i32 cap);
 static void tl_length(i64 us, char *out, i32 cap);
+static void tl_clock_tenths(i64 us, char *out, i32 cap);
+static void tl_length_tenths(i64 us, char *out, i32 cap);
 
 // Delete footage: a confirm over the window naming the selection, which shows red behind it. Delete for good hands
 // it to erase.cpp; until then nothing is touched.
@@ -1049,10 +1051,10 @@ static void tl_erase_dialog()
     tl.erase_open = false;
     if (!lib_dialog_begin("Delete footage")) return;
     tl.erase_open = has_sel;
-    char a[16], z[16], len[32], range[96];
-    tl_clock(tl.sel_in, true, a, sizeof a);
-    tl_clock(tl.sel_out, true, z, sizeof z);
-    tl_length(tl.sel_out - tl.sel_in, len, sizeof len);
+    char a[24], z[24], len[32], range[96];
+    tl_clock_tenths(tl.sel_in, a, sizeof a);
+    tl_clock_tenths(tl.sel_out, z, sizeof z);
+    tl_length_tenths(tl.sel_out - tl.sel_in, len, sizeof len);
     snprintf(range, sizeof range, "%s - %s   %s", a, z, len);
     i32 b = lib_confirm("Delete footage?", range, "The video and sound recorded then are gone for good. Saved clips stay.",
                         0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
@@ -1302,6 +1304,11 @@ static void tl_play_toggle()
     f64 pos = p.open && p.loaded ? tl_piece_pos(tl.play, at) : -1;
     if (pos >= 0 && pos < p.duration - 0.2) { // the file has it: carry on from there
         if (fabs(pos - p.pos) > 0.3) player_seek(&p, pos);
+        tl.play_end = tl_play_end(at); // from the selection's end, on past it
+        const BufferIdx &b = *tl.idx;
+        if (!tl.next.job && !tl.next.path.s[0] && tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC &&
+            tl_video_near(tl.play.to))
+            tl_piece_build(tl.next, tl.play.to, TL_PLAY_CHUNK, tl.play_end);
         player_play(&p);
         return;
     }
@@ -1320,6 +1327,15 @@ static void tl_play_toggle()
         return;
     }
     tl_play_render(at);
+}
+
+// Plays the selection: from its start, stopping at its end.
+static void tl_play_selection()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in) return;
+    tl.playhead_us = tl.sel_in;
+    tl_play_render(tl.sel_in);
 }
 
 // Every frame: take the builds that finished, keep the playhead on the playing video, go on to the next piece at the
@@ -1397,6 +1413,15 @@ static void tl_play_update()
         return;
     }
     tl.playhead_us = tl.play_set_us = tl_piece_wall(tl.play, p.pos);
+    // Play that started in the selection pauses on its end's frame
+    if (!p.paused && tl.playhead_us >= tl.play_end) {
+        player_pause(&p);
+        f64 end = tl_piece_pos(tl.play, tl.play_end);
+        if (end >= 0) player_seek(&p, end);
+        tl_piece_drop(tl.next);
+        tl.playhead_us = tl.play_set_us = tl.play_end;
+        return;
+    }
     // At the end of a piece, the next one once it's built; none means the end (of the selection, the footage, or a
     // build that failed).
     if (p.ended && p.autoplay) {
@@ -1416,6 +1441,26 @@ static void tl_play_update()
 static void tl_clock(i64 us, bool secs, char *out, i32 cap)
 {
     fmt_hm(local_time(us), out, cap, secs);
+}
+
+// A selection edge: the clock time to the tenth of a second ("12:03:04.5", "3:03:04.5 pm")
+static void tl_clock_tenths(i64 us, char *out, i32 cap)
+{
+    SYSTEMTIME t = local_time(us);
+    i32 tenth = t.wMilliseconds / 100;
+    if (g_app.config.clock_24h) snprintf(out, cap, "%02d:%02d:%02d.%d", t.wHour, t.wMinute, t.wSecond, tenth);
+    else
+        snprintf(out, cap, "%d:%02d:%02d.%d %s", t.wHour % 12 ? t.wHour % 12 : 12, t.wMinute, t.wSecond, tenth,
+                 t.wHour < 12 ? "am" : "pm");
+}
+
+// A selection's length, to the tenth of a second under an hour
+static void tl_length_tenths(i64 us, char *out, i32 cap)
+{
+    i64 d = (us + 50000) / 100000; // tenths
+    if (d < 600) snprintf(out, cap, "%lld.%lld s", d / 10, d % 10);
+    else if (d < 36000) snprintf(out, cap, "%lld min %02lld.%lld s", d / 600, d / 10 % 60, d % 10);
+    else snprintf(out, cap, "%lld h %02lld min", d / 36000, d / 600 % 60);
 }
 
 static void tl_length(i64 us, char *out, i32 cap)
@@ -1545,16 +1590,26 @@ static void tl_move_selection(i64 by)
     tl.sel_out = tl.sel_in + len;
 }
 
-// Sets the start (or end) of the selection at `t`, making a 30 s one if there's none.
-// Selection edges sit on whole seconds, so the times shown (to the second) add up to the length shown.
-static i64 tl_whole_sec(i64 t) { return (t + TL_SEC / 2) / TL_SEC * TL_SEC; }
+// `t` on the nearest frame of the footage there: its run's frames come every 1/fps from the run's first one.
+static i64 tl_on_frame(i64 t)
+{
+    const BufferIdx &b = *g_app.timeline.idx;
+    if (!b.seg_count) return t;
+    i32 i = tl_seg_after(b, t);
+    if (i >= b.seg_count) i = b.seg_count - 1;
+    f64 fps = g_app.config.fps > 0 ? g_app.config.fps : 60;
+    i64 a = b.runs[b.segs[i].run].anchor_us;
+    f64 k = floor((f64)(t - a) * fps / 1e6 + 0.5);
+    return a + (i64)(k * 1e6 / fps + 0.5);
+}
 
+// Sets the start (or end) of the selection at `t`, on its frame, making a 30 s one if there's none.
 static void tl_set_edge(bool in, i64 t)
 {
     Timeline &tl = g_app.timeline;
-    t = tl_whole_sec(t);
     const BufferIdx &b = *tl.idx;
     if (!b.seg_count) return;
+    t = tl_on_frame(t);
     // With no other end, or the other end on the wrong side, it goes as far as the buffer reaches
     if (in) {
         if (!tl.sel_in || tl.sel_out <= t) tl.sel_out = b.newest_us;
@@ -1586,7 +1641,7 @@ static void timeline_quick()
     tl.view_span_us = 120 * TL_SEC;
     tl.view_end_us = now + tl.view_span_us / 30;
     if (!(tl.sel_in && tl.sel_out > tl.sel_in && now - tl.sel_out < 60 * TL_SEC)) {
-        tl.sel_out = tl_whole_sec(now) - TL_SEC;
+        tl.sel_out = tl_on_frame(now - TL_SEC);
         tl.sel_in = tl.sel_out - 30 * TL_SEC;
     }
     tl.playhead_us = tl.sel_in;
@@ -1625,7 +1680,10 @@ static void tl_keys(i64 now)
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) tl_quick_done();
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl.sel_in && tl.sel_out > tl.sel_in && !tl.folder.s[0])
         tl.erase_ask = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) tl_play_toggle();
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+        if (io.KeyShift) tl_play_selection();
+        else tl_play_toggle();
+    }
     i64 centre = tl.view_end_us - tl.view_span_us / 2;
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) tl_zoom(0.5, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) tl_zoom(2, centre, now);
@@ -2879,7 +2937,7 @@ static void screen_timeline()
     ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
     f32 mx = io.MousePos.x < c.x0 ? c.x0 : io.MousePos.x > c.x1 ? c.x1 : io.MousePos.x;
     i64 mouse_t = tl_t(c, mx);
-    i64 mouse_sec = tl_whole_sec(mouse_t);
+    i64 mouse_frame = tl_on_frame(mouse_t);
     // No position while the mouse is outside the window (WM_MOUSELEAVE): leave the drag where it was rather than
     // jumping it to the left edge.
     bool mouse_ok = ImGui::IsMousePosValid();
@@ -2945,7 +3003,7 @@ static void screen_timeline()
     if (ImGui::IsItemActivated() && b.seg_count) {
         tl.drag_x = io.MousePos.x;
         tl.dragged = false;
-        tl.drag_anchor_us = mouse_sec;
+        tl.drag_anchor_us = mouse_frame;
         tl.drag_view_end = tl.view_end_us;
         grab_off = mouse_t - tl.sel_in;
         grab_len = tl.sel_out - tl.sel_in;
@@ -2972,12 +3030,12 @@ static void screen_timeline()
         } else if (tl.drag == TL_DRAG_SEEK) {
             tl.playhead_us = on_footage(mouse_t);
         } else if (tl.drag == TL_DRAG_NEW && tl.dragged) {
-            i64 m = on_marker(mouse_sec);
+            i64 m = on_marker(mouse_frame);
             tl.sel_in = tl.drag_anchor_us < m ? tl.drag_anchor_us : m;
             tl.sel_out = tl.drag_anchor_us < m ? m : tl.drag_anchor_us;
             tl_clamp_selection();
         } else if (tl.drag == TL_DRAG_RANGE && tl.dragged) {
-            i64 to = tl_whole_sec(mouse_t - grab_off);
+            i64 to = tl_on_frame(mouse_t - grab_off);
             if (near_play(to)) to = grab_play;
             else if (near_play(to + grab_len)) to = grab_play - grab_len;
             if (to + grab_len > b.newest_us) to = b.newest_us - grab_len;
@@ -2986,12 +3044,12 @@ static void screen_timeline()
             tl.sel_out = to + grab_len;
             tl.playhead_us = tl.sel_in;
         } else if (tl.drag == TL_DRAG_IN) {
-            i64 t = keep ? snap_edge(mouse_t) : on_marker(mouse_sec);
+            i64 t = keep ? snap_edge(mouse_t) : on_marker(mouse_frame);
             tl.sel_in = t < tl.sel_out - TL_SEC ? t : tl.sel_out - TL_SEC;
             tl_clamp_selection();
             tl.playhead_us = on_footage(tl.sel_in);
         } else if (tl.drag == TL_DRAG_OUT) {
-            i64 t = keep ? snap_edge(mouse_t) : on_marker(mouse_sec);
+            i64 t = keep ? snap_edge(mouse_t) : on_marker(mouse_frame);
             tl.sel_out = t > tl.sel_in + TL_SEC ? t : tl.sel_in + TL_SEC;
             tl_clamp_selection();
             tl.playhead_us = on_footage(tl.sel_out);
@@ -3015,10 +3073,10 @@ static void screen_timeline()
         // Shift and a click on a game part: the selected region becomes it, or grows to take it in. A part already
         // inside it is taken out again by the nearer end moving past it (all of it, the region is cleared).
         if (click && tl.drag == TL_DRAG_NEW && game_z > game_a) {
-            i64 a = tl_whole_sec(game_a), z = tl_whole_sec(game_z);
+            i64 a = tl_on_frame(game_a), z = tl_on_frame(game_z);
             bool had = tl.sel_in && tl.sel_out > tl.sel_in;
             // the part as the region would hold it: within the footage
-            i64 ca = ImMax(a, tl_whole_sec(b.oldest_us)), cz = ImMin(z, tl_whole_sec(b.newest_us));
+            i64 ca = ImMax(a, b.oldest_us), cz = ImMin(z, b.newest_us);
             if (had && ca >= tl.sel_in && cz <= tl.sel_out) {
                 if (ca <= tl.sel_in && cz >= tl.sel_out) tl.sel_in = tl.sel_out = 0;
                 else if (ca - tl.sel_in <= tl.sel_out - cz) tl.sel_in = cz;
@@ -3046,8 +3104,8 @@ static void screen_timeline()
             tl.marker_pick = marks[mark_hit].t_us;
         } else if (tl.drag == TL_DRAG_SEEK && click && saved_hit >= 0) {
             // A click on something saved: it becomes the selection
-            tl.sel_in = tl_whole_sec(saved[saved_hit].a);
-            tl.sel_out = tl_whole_sec(saved[saved_hit].z);
+            tl.sel_in = saved[saved_hit].a;
+            tl.sel_out = saved[saved_hit].z;
             if (tl.sel_out <= tl.sel_in) tl.sel_out = tl.sel_in + TL_SEC;
             tl_clamp_selection();
             tl.playhead_us = tl.sel_in;
@@ -3085,7 +3143,7 @@ static void screen_timeline()
     else if (tl.drag == TL_DRAG_OUT) pill_t = tl.sel_out;
     else if (tl.drag == TL_DRAG_RANGE) pill_t = tl.sel_in;
     else if (tl.drag == TL_DRAG_SEEK) pill_t = tl.playhead_us;
-    else if (tl.drag == TL_DRAG_NEW && tl.dragged) pill_t = mouse_sec;
+    else if (tl.drag == TL_DRAG_NEW && tl.dragged) pill_t = mouse_frame;
 
     // --- Track names on the left ----------------------------------------------------------------------------------
     f32 tx = origin.x + 18 * s, th = ImGui::GetTextLineHeight();
@@ -3653,6 +3711,7 @@ static void screen_timeline()
     // The selection's right-click menu
     lib_popup_style_push(6);
     if (ImGui::BeginPopup("##selmenu")) {
+        if (lib_menu_item(ICON_PLAY, "Play in to out")) tl_play_selection();
         if (lib_menu_item(ICON_CLOSE, "Clear in and out")) {
             tl.sel_in = tl.sel_out = 0;
             log_line("timeline: selection cleared");
@@ -3935,8 +3994,9 @@ static void screen_timeline()
         tl_erase_dialog();
 
         // The selection: start, end and length, and a button to clear it
-        char sel_max[48];
-        snprintf(sel_max, sizeof sel_max, "%s - %s   00:00:00", clock_w, clock_w);
+        const char *edge_w = g_app.config.clock_24h ? "00:00:00.0" : "00:00:00.0 pm";
+        char sel_max[64];
+        snprintf(sel_max, sizeof sel_max, "%s - %s   00 min 00.0 s", edge_w, edge_w);
         f32 sel_w = ImGui::CalcTextSize(sel_max).x;
         f32 x_clear = xr - 14 * s - fh, xs = x_clear - 6 * s - sel_w;
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
@@ -3949,10 +4009,10 @@ static void screen_timeline()
                 str_set(sel, "No video in this range");
                 ink = COL_WARN;
             } else if (has_sel) {
-                char a[16], z[16], len[32];
-                tl_clock(tl.sel_in, true, a, sizeof a);
-                tl_clock(tl.sel_out, true, z, sizeof z);
-                tl_length(tl.sel_out - tl.sel_in, len, sizeof len);
+                char a[24], z[24], len[32];
+                tl_clock_tenths(tl.sel_in, a, sizeof a);
+                tl_clock_tenths(tl.sel_out, z, sizeof z);
+                tl_length_tenths(tl.sel_out - tl.sel_in, len, sizeof len);
                 snprintf(sel, sizeof sel, "%s - %s   %s", a, z, len);
                 ink = COL_TEXT;
             }

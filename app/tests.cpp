@@ -992,7 +992,7 @@ static void test_erase()
 }
 
 // A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
-// where it was recorded to the end of the clip.
+// where it was recorded to the end of the clip. An exact save starts and ends on its frames, the sound with it.
 static void test_save_seams()
 {
     Path ffmpeg = {};
@@ -1060,9 +1060,10 @@ static void test_save_seams()
     T(src && src_n == 36 * 48000);
 
     SaveWork *w = &g_save_work;
-    struct { i64 from, to; } saves[] = {
-        {3000000, 33000000},  // from the stream's first segment
-        {13000000, 35500000}, // from its second, to its end
+    struct { i64 from, to; bool exact; } saves[] = {
+        {3000000, 33000000, false},  // from the stream's first segment
+        {13000000, 35500000, false}, // from its second, to its end
+        {5300000, 30700000, true},   // on frames inside segments: 762 frames at 30 fps
     };
     for (auto &sv : saves) {
         memset(w, 0, sizeof *w);
@@ -1076,12 +1077,33 @@ static void test_save_seams()
         w->req.kind = SAVE_PREVIEW;
         w->req.from_us = t0 + sv.from;
         w->req.to_us = t0 + sv.to;
+        w->req.exact = sv.exact;
+        w->cfg.vendor = VENDOR_CPU;
         char out[1024];
         T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
         T(w->buf.audio_seg_count == 4);
-        // The clip is the video segments the stretch reaches into
-        i64 clip_start = -1, clip_end = 0;
-        for (i32 i = 0; i < w->buf.seg_count; i++) {
+        // The clip is the video segments the stretch reaches into, or for an exact save the stretch itself
+        i64 clip_start = sv.exact ? sv.from : -1, clip_end = sv.exact ? sv.to : 0;
+        if (sv.exact) {
+            Path list = path_join(root, L"frames.txt");
+            wchar_t c[2048] = {};
+            static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"};
+            arg_list(c, COUNT(c), head, COUNT(head));
+            cmd_arg8(c, COUNT(c), out);
+            static const char *const tail[] = {"-map", "0:v:0", "-fps_mode", "passthrough", "-f", "framecrc"};
+            arg_list(c, COUNT(c), tail, COUNT(tail));
+            cmd_arg(c, COUNT(c), list.s);
+            T(proc_run(ffmpeg.s, c, 60000, 0, 0) == 0);
+            i32 frames = 0;
+            char line[512];
+            FILE *f = _wfopen(list.s, L"rb");
+            while (f && fgets(line, sizeof line, f))
+                if (line[0] != '#') frames++;
+            if (f) fclose(f);
+            DeleteFileW(list.s);
+            T(frames == 762);
+        }
+        for (i32 i = 0; !sv.exact && i < w->buf.seg_count; i++) {
             const VideoSeg &v = w->buf.segs[i];
             if (v.end_us <= w->req.from_us || v.start_us >= w->req.to_us) continue;
             if (clip_start < 0) clip_start = v.start_us - t0;
