@@ -10365,6 +10365,54 @@ TEST(test_update_release)
     g_update.error[0] = 0;
 }
 
+// update_signed's two refusals, version order, and a test copy's REKODR_UPDATE_KEY
+TEST(test_update_signed)
+{
+    BCRYPT_ALG_HANDLE alg = 0;
+    BCRYPT_KEY_HANDLE k = 0;
+    struct { BCRYPT_ECCKEY_BLOB head; u8 xy[64]; } pub = {};
+    ULONG got = 0;
+    T(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, 0, 0)));
+    T(BCRYPT_SUCCESS(BCryptGenerateKeyPair(alg, &k, 256, 0)) && BCRYPT_SUCCESS(BCryptFinalizeKeyPair(k, 0)));
+    T(BCRYPT_SUCCESS(BCryptExportKey(k, 0, BCRYPT_ECCPUBLIC_BLOB, (PUCHAR)&pub, sizeof pub, &got, 0)));
+    const char *text = "version 9.1.0\nurl https://example.com/rekodr-setup.exe\n";
+    u8 digest[32], s[64];
+    char sig[129];
+    T(sha256(text, strlen(text), digest));
+    T(BCRYPT_SUCCESS(BCryptSignHash(k, 0, digest, 32, s, 64, &got, 0)) && got == 64);
+    BCryptDestroyKey(k);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    hex_of(s, 64, sig);
+
+    T(update_signed(text, sig, pub.xy));
+    T(!update_signed("version 9.1.1\n", sig, pub.xy) && strstr(g_update.error, "doesn't match"));
+    sig[0] = sig[0] == '0' ? '1' : '0';
+    T(!update_signed(text, sig, pub.xy) && strstr(g_update.error, "doesn't match"));
+    T(!update_signed(text, "abc", pub.xy) && strstr(g_update.error, "isn't 128 hex digits"));
+    sig[0] = 'z';
+    T(!update_signed(text, sig, pub.xy) && strstr(g_update.error, "isn't 128 hex digits"));
+
+    T(update_compare("1.2.10", "1.2.9") == 1);
+    T(update_compare("1.2", "1.2.0") == 0);
+    T(update_compare("0.9.1", "1.0.0") == -1);
+    T(update_compare("1.0.0", "1.0.0") == 0);
+
+    wchar_t old[160];
+    DWORD had = GetEnvironmentVariableW(L"REKODR_UPDATE_KEY", old, COUNT(old));
+    char hex[129];
+    wchar_t whex[129];
+    hex_of(pub.xy, 64, hex);
+    for (i32 i = 0; i < 129; i++) whex[i] = (wchar_t)hex[i];
+    u8 key[64];
+    T(SetEnvironmentVariableW(L"REKODR_UPDATE_KEY", whex));
+    T(update_key(key) && !memcmp(key, pub.xy, 64));
+    T(SetEnvironmentVariableW(L"REKODR_UPDATE_KEY", L"zz"));
+    T(!update_key(key) && strstr(g_update.error, "REKODR_UPDATE_KEY"));
+    SetEnvironmentVariableW(L"REKODR_UPDATE_KEY", had && had < COUNT(old) ? old : 0);
+    InterlockedExchange(&g_update.state, UPDATE_IDLE);
+    g_update.error[0] = 0;
+}
+
 // The setup's clips folder on a drive, and which drives its page shows
 TEST(test_setup_folder)
 {
