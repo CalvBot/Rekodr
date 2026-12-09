@@ -469,16 +469,7 @@ static void rust_ours_save()
 }
 
 // Whether RustClient.exe runs.
-static bool rust_running()
-{
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return false;
-    PROCESSENTRY32W e = {sizeof e};
-    bool found = false;
-    for (BOOL ok = Process32FirstW(snap, &e); ok && !found; ok = Process32NextW(snap, &e)) found = !_wcsicmp(e.szExeFile, L"RustClient.exe");
-    CloseHandle(snap);
-    return found;
-}
+static bool rust_running() { return process_find(L"RustClient.exe") != 0; }
 
 // Writes keys.cfg whole: into a file beside it, then over it.
 static bool rust_cfg_write(const wchar_t *path, const char *text)

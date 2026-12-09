@@ -257,3 +257,23 @@ static HANDLE thread_start(DWORD (WINAPI *fn)(void *), void *arg)
     return t;
 }
 
+// Calls `f(entry)` for each running process, until it returns false.
+template <typename F> static void process_each(F f)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W e = {sizeof e};
+    for (BOOL ok = Process32FirstW(snap, &e); ok && f(e); ok = Process32NextW(snap, &e)) {}
+    CloseHandle(snap);
+}
+
+// The id of a running process named `exe_name` (case ignored), 0 if none runs.
+static DWORD process_find(const wchar_t *exe_name)
+{
+    DWORD pid = 0;
+    process_each([&](const PROCESSENTRY32W &e) {
+        if (!_wcsicmp(e.szExeFile, exe_name)) pid = e.th32ProcessID;
+        return !pid;
+    });
+    return pid;
+}

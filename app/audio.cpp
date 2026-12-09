@@ -914,20 +914,18 @@ static AudioWatch g_aw;
 static void procs_snapshot(AudioProcList *list)
 {
     list->count = 0;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    PROCESSENTRY32W e = {};
-    e.dwSize = sizeof e;
-    for (BOOL ok = Process32FirstW(snap, &e); ok && list->count < COUNT(list->items); ok = Process32NextW(snap, &e)) {
+    process_each([&](const PROCESSENTRY32W &e) {
         AudioProc *p = &list->items[list->count++];
         p->pid = e.th32ProcessID;
         p->parent = e.th32ParentProcessID;
-        CharLowerBuffW(e.szExeFile, (DWORD)wcslen(e.szExeFile));
+        wchar_t lower[MAX_PATH];
+        wcscpy(lower, e.szExeFile);
+        CharLowerBuffW(lower, (DWORD)wcslen(lower));
         char exe[MAX_PATH * 3];
-        wide_to_utf8(e.szExeFile, exe, sizeof exe);
+        wide_to_utf8(lower, exe, sizeof exe);
         str_set(p->exe.s, exe);
-    }
-    CloseHandle(snap);
+        return list->count < COUNT(list->items);
+    });
 }
 
 static const AudioProc *procs_find(const AudioProcList &list, u32 pid)

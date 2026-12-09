@@ -150,18 +150,6 @@ static bool streamdeck_plugin_source(Path *out)
     return false;
 }
 
-static DWORD process_find(const wchar_t *exe_name)
-{
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return 0;
-    PROCESSENTRY32W e = {sizeof e};
-    DWORD pid = 0;
-    for (BOOL ok = Process32FirstW(snap, &e); ok && !pid; ok = Process32NextW(snap, &e))
-        if (!_wcsicmp(e.szExeFile, exe_name)) pid = e.th32ProcessID;
-    CloseHandle(snap);
-    return pid;
-}
-
 // The plugin as Stream Deck's own install file: `dir` zipped under its folder's name into `zip`, every file stored
 // as is. Stream Deck installs a .streamDeckPlugin when it is opened. Returns false when a file can't be read or the
 // zip written.
