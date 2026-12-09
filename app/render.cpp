@@ -146,7 +146,7 @@ static bool render_edit_stamp(const LibItem &it, i64 *mtime_us, u64 *hash)
     Path ef = lib_edit_path(it);
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (!GetFileAttributesExW(ef.s, GetFileExInfoStandard, &fa)) return false;
-    *mtime_us = filetime_us(fa.ftLastWriteTime);
+    *mtime_us = filetime_to_us(fa.ftLastWriteTime);
     if (!hash) return true;
     FILE *f = _wfopen(ef.s, L"rb");
     if (!f) return false;

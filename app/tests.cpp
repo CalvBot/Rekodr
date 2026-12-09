@@ -2359,12 +2359,38 @@ static void test_game_guess()
     T(!game_guess("Holiday 2024-01-15", test_known, g, sizeof g));
 }
 
+static void put_file(const Path &p, const char *text);
+
 static void test_buffer_names()
 {
     u32 n = 0;
     T(seg_number("v_00012.mkv", &n) && n == 12);
     T(!seg_number("list.csv", &n));
     T(!seg_number("v_x.mkv", &n));
+
+    // list.csv and anchor.txt (buflist.cpp): only whole lines, sorted by number, a quoted name, Windows line ends
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-buflist-%lu", tmp, GetCurrentProcessId());
+    CreateDirectoryW(dir.s, 0);
+    put_file(path_join(dir, L"list.csv"), "v_00001.mkv,2.000000,4.000000\r\n\"v_00000.mkv\",0.000000,2.000000\n"
+                                          "list.csv,1,2\nv_00002.mkv,4.000000,6.0");
+    ListLine *lines = 0;
+    i32 cap = 0, got = list_read(dir, lines, cap);
+    T(got == 2 && lines[0].num == 0 && !strcmp(lines[0].name, "v_00000.mkv") && lines[1].num == 1 &&
+      lines[1].start == 2.0 && lines[1].end == 4.0);
+    free(lines);
+    put_file(path_join(dir, L"list.csv"), "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,4.000000\n"
+                                          "v_00002.mkv,4.000000,6.0");
+    ListLine last;
+    T(list_last(dir, &last) && last.num == 1 && last.end == 4.0); // the half-written v_00002 line isn't read
+    T(!run_anchor(dir));
+    put_file(path_join(dir, L"anchor.txt"), " 1700000000000000\r\n");
+    T(run_anchor(dir) == 1700000000000000LL);
+    put_file(path_join(dir, L"anchor.txt"), "x");
+    T(!run_anchor(dir));
+    remove_tree(dir);
 
     const char *json = "{\"game\": \"Over\\\"watch\", \"start_us\": 123, \"paused\":true}";
     char out[64];

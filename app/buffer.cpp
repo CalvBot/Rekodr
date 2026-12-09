@@ -14,64 +14,22 @@
 // Every time is wall-clock us, so video and every audio stream line up. Files are only read here: the recorder may be
 // writing them right now. The pruner (recorder.cpp) and Delete footage (erase.cpp) change them.
 
-static i64 filetime_to_us(FILETIME ft)
-{
-    i64 t = ((i64)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    return (t - 116444736000000000LL) / 10;
-}
-
-static i64 secs_to_us(f64 s) { return (i64)(s * 1e6 + (s >= 0 ? 0.5 : -0.5)); }
-
-// "v_00012.mkv" -> 12. Segment names sort by this number, which is also how they're matched to list.csv.
-static bool seg_number(const char *name, u32 *out)
-{
-    const char *u = strchr(name, '_');
-    if (!u || !isdigit((u8)u[1])) return false;
-    *out = (u32)strtoul(u + 1, 0, 10);
-    return true;
-}
-
 struct ScratchFile { u32 num; u64 size; i64 written_us; char name[20]; };
-struct ScratchLine { u32 num; f64 start, end; char name[20]; };
 struct ScratchDir  { char name[128]; };
 
 // buffer_read's working memory, on the heap and grown as needed; buffer_read may run on two threads at once.
 struct BufferScratch {
     ScratchFile *files;
     i32          file_count, file_cap;
-    ScratchLine *lines;
+    ListLine    *lines;
     i32          line_count, line_cap;
     ScratchDir  *dirs;
     i32          dir_count, dir_cap;
 };
 
-// Makes room for `need` entries in a heap array, doubling it. False (logged once) when memory runs out; the
-// entries that don't fit are left out.
-template <typename T> static bool buf_grow(T *&p, i32 &cap, i32 need)
-{
-    if (need <= cap) return true;
-    i32 n = cap ? cap : 256;
-    while (n < need) n *= 2;
-    T *q = (T *)realloc(p, (size_t)n * sizeof(T));
-    if (!q) {
-        static bool logged;
-        if (!logged) log_line("buffer: out of memory for %d entries of %d bytes; the rest left out", n, (int)sizeof(T));
-        logged = true;
-        return false;
-    }
-    p = q;
-    cap = n;
-    return true;
-}
-
 static int cmp_file(const void *a, const void *b)
 {
     u32 x = ((const ScratchFile *)a)->num, y = ((const ScratchFile *)b)->num;
-    return x < y ? -1 : x > y;
-}
-static int cmp_line(const void *a, const void *b)
-{
-    u32 x = ((const ScratchLine *)a)->num, y = ((const ScratchLine *)b)->num;
     return x < y ? -1 : x > y;
 }
 static int cmp_dir(const void *a, const void *b)
@@ -120,49 +78,16 @@ static void list_media(const Path &dir, const wchar_t *ext, BufferScratch *s)
     qsort(s->files, s->file_count, sizeof s->files[0], cmp_file);
 }
 
-// Reads list.csv lines ("name,start,end"; a half-written last line is skipped), sorted by number.
-static void read_list(const Path &dir, BufferScratch *s)
-{
-    s->line_count = 0;
-    Path p = path_join(dir, L"list.csv");
-    FILE *f = _wfopen(p.s, L"rb");
-    if (!f) return;
-    char line[512];
-    while (fgets(line, sizeof line, f)) {
-        // Split from the right: the name could in theory hold a comma.
-        char *c2 = strrchr(line, ',');
-        if (!c2) continue;
-        *c2 = 0;
-        char *c1 = strrchr(line, ',');
-        if (!c1) continue;
-        *c1 = 0;
-        char *end_s = trim(c2 + 1), *start_s = trim(c1 + 1), *name = trim(line);
-        if (!*end_s || !*start_s) continue;
-        if (*name == '"') { name++; char *q = strchr(name, '"'); if (q) *q = 0; }
-        if (!buf_grow(s->lines, s->line_cap, s->line_count + 1)) break;
-        ScratchLine *l = &s->lines[s->line_count];
-        if (!seg_number(name, &l->num)) continue;
-        char *e1 = 0, *e2 = 0;
-        l->start = strtod(start_s, &e1);
-        l->end = strtod(end_s, &e2);
-        if (e1 == start_s || e2 == end_s) continue;
-        str_set(l->name, name);
-        s->line_count++;
-    }
-    fclose(f);
-    qsort(s->lines, s->line_count, sizeof s->lines[0], cmp_line);
-}
-
 static const ScratchFile *find_file(const BufferScratch *s, u32 num)
 {
     ScratchFile key = {num};
     return (const ScratchFile *)bsearch(&key, s->files, s->file_count, sizeof key, cmp_file);
 }
 
-static const ScratchLine *find_line(const BufferScratch *s, u32 num)
+static const ListLine *find_line(const BufferScratch *s, u32 num)
 {
-    ScratchLine key = {num};
-    return (const ScratchLine *)bsearch(&key, s->lines, s->line_count, sizeof key, cmp_line);
+    ListLine key = {num};
+    return (const ListLine *)bsearch(&key, s->lines, s->line_count, sizeof key, list_line_cmp);
 }
 
 // Reads a small text file whole into `buf` (cut to fit). Returns false if it isn't there.
@@ -247,11 +172,11 @@ static void read_run(const Path &video_dir, BufferIdx *b, i32 i, BufferScratch *
     Path run_dir = sub_dir(video_dir, r->name);
     list_stamp(run_dir, &r->list_written_us, &r->list_bytes);
     list_media(run_dir, L"*.mkv", s);
-    read_list(run_dir, s);
+    s->line_count = list_read(run_dir, s->lines, s->line_cap);
     if (r->list_written_us > b->video_written_us) b->video_written_us = r->list_written_us;
     r->first_seg = b->seg_count;
     for (i32 l = 0; l < s->line_count; l++) {
-        const ScratchLine *line = &s->lines[l];
+        const ListLine *line = &s->lines[l];
         const ScratchFile *file = find_file(s, line->num);
         if (!file) continue; // pruned, its line stays in list.csv
         if (!buf_grow(b->segs, b->seg_cap, b->seg_count + 1)) break;
@@ -280,12 +205,8 @@ static void read_video(const Path &video_dir, BufferIdx *b, BufferScratch *s)
     for (i32 d = 0; d < s->dir_count && buf_grow(b->runs, b->run_cap, b->run_count + 1); d++) {
         wchar_t wname[128];
         utf8_to_wide(s->dirs[d].name, wname, COUNT(wname));
-        Path run_dir = path_join(video_dir, wname);
-        char text[64];
-        if (!read_small(path_join(run_dir, L"anchor.txt"), text, sizeof text)) continue;
-        char *end = 0;
-        i64 anchor = strtoll(trim(text), &end, 10);
-        if (end == text || anchor <= 0) continue;
+        i64 anchor = run_anchor(path_join(video_dir, wname));
+        if (!anchor) continue;
         VideoRun *r = &b->runs[b->run_count++];
         *r = {};
         str_set(r->name, s->dirs[d].name);
@@ -317,11 +238,8 @@ static bool read_video_since(const Path &video_dir, const BufferIdx &prev, Buffe
         VideoRun *r = &b->runs[b->run_count];
         if (p < prev.run_count) *r = prev.runs[p];
         else {
-            char text[64];
-            if (!read_small(path_join(sub_dir(video_dir, s->dirs[d].name), L"anchor.txt"), text, sizeof text)) continue;
-            char *end = 0;
-            i64 anchor = strtoll(trim(text), &end, 10);
-            if (end == text || anchor <= 0) continue;
+            i64 anchor = run_anchor(sub_dir(video_dir, s->dirs[d].name));
+            if (!anchor) continue;
             *r = {};
             str_set(r->name, s->dirs[d].name);
             r->anchor_us = anchor;
@@ -360,13 +278,13 @@ static void read_stream(const Path &dir, BufferIdx *b, BufferScratch *s)
     AudioStreamInfo *st = &b->streams[b->stream_count];
     list_stamp(dir, &st->list_written_us, &st->list_bytes);
     list_media(dir, L"*.mka", s);
-    read_list(dir, s);
+    s->line_count = list_read(dir, s->lines, s->line_cap);
     st->first_seg = b->audio_seg_count;
     i64 next_start = 0; // offset from the stream start
     for (i32 f = 0; f < s->file_count; f++) {
         if (!buf_grow(b->audio_segs, b->audio_seg_cap, b->audio_seg_count + 1)) break;
         const ScratchFile *file = &s->files[f];
-        const ScratchLine *line = find_line(s, file->num);
+        const ListLine *line = find_line(s, file->num);
         // Unlisted and not written for a minute: left by an ffmpeg that was killed (a live one flushes every
         // second and starts a new file every 10 s). It's often empty, and ffmpeg can't open it.
         if (!line && now_us() - file->written_us > 60 * 1000000LL) continue;
@@ -634,30 +552,11 @@ static bool buffer_video_newest_end(const Path &buffer_dir, i64 *end_us, i64 *wr
     FindClose(h);
     if (!newest[0]) return false;
     Path run_dir = path_join(video_dir, newest);
-    char text[64];
-    if (!read_small(path_join(run_dir, L"anchor.txt"), text, sizeof text)) return false;
-    i64 anchor = strtoll(trim(text), 0, 10);
-    Path list = path_join(run_dir, L"list.csv");
-    file_mtime_us(list, written_us);
-
-    FILE *f = _wfopen(list.s, L"rb");
-    if (!f) return false;
-    char tail[1024];
-    _fseeki64(f, 0, SEEK_END);
-    i64 size = _ftelli64(f);
-    _fseeki64(f, size > (i64)sizeof tail - 1 ? size - (i64)sizeof tail + 1 : 0, SEEK_SET);
-    size_t n = fread(tail, 1, sizeof tail - 1, f);
-    tail[n] = 0;
-    fclose(f);
-    // The last complete line: ends in a newline, has two commas.
-    char *last_nl = strrchr(tail, '\n');
-    if (!last_nl) return false;
-    *last_nl = 0;
-    char *line = strrchr(tail, '\n');
-    line = line ? line + 1 : tail;
-    char *comma = strrchr(line, ',');
-    if (!comma) return false;
-    *end_us = anchor + secs_to_us(strtod(comma + 1, 0));
+    i64 anchor = run_anchor(run_dir);
+    file_mtime_us(path_join(run_dir, L"list.csv"), written_us);
+    ListLine last;
+    if (!anchor || !list_last(run_dir, &last)) return false;
+    *end_us = anchor + secs_to_us(last.end);
     return true;
 }
 
