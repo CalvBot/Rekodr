@@ -7180,7 +7180,7 @@ static void options_general()
         opt_row_end();
 
         static const char *const labels[] = {"Game", "Date", "Time", ICON_UNDO};
-        static const char *const adds[] = {"{game}", "{DD}-{MM}-{YYYY}", "{hh}-{mm}", 0};
+        static const char *const adds[] = {"{game}", "{MM}-{DD}", "{hh}-{mm}", 0};
         f32 pad = kit_px(14), gap = dp(6), chips_w = 0;
         for (i32 i = 0; i < COUNT(labels); i++) chips_w += text_w(g_font, labels[i]) + 2 * pad + (i ? gap : 0);
         opt_row_begin(0, 0, field_w, dp(40), false);
