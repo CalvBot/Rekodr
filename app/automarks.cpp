@@ -1228,12 +1228,12 @@ static bool steam_app_library(u32 app, Path *out)
 static const char *am_where() { return is_test_copy() ? " (test copy: local\\gsicfg, not the game's folder)" : ""; }
 
 // Where a game's cfg file goes. False if the game isn't installed. Dota 2 reads its folder of GSI files only when
-// it is there, so it is made; Counter-Strike 2's is its cfg folder.
-static bool gsi_cfg_path(const AmGsi &g, Path *out)
+// it is there, so it is made, with `make` (to write the file); Counter-Strike 2's is its cfg folder.
+static bool gsi_cfg_path(const AmGsi &g, Path *out, bool make)
 {
     if (is_test_copy()) { // a test copy writes its cfg files into its own home, never into the game
         Path dir = path_join(g_app.paths.local_dir, L"gsicfg");
-        CreateDirectoryW(dir.s, 0);
+        if (make) CreateDirectoryW(dir.s, 0);
         wchar_t name[64];
         swprintf(name, COUNT(name), L"%hs.cfg", AM_GAMES[g.game].key);
         *out = path_join(dir, name);
@@ -1246,7 +1246,7 @@ static bool gsi_cfg_path(const AmGsi &g, Path *out)
     DWORD a = GetFileAttributesW(game);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return false;
     swprintf(dir, MAX_PATH, L"%s\\%s", game, g.cfg_dir);
-    if (g.make_dir) CreateDirectoryW(dir, 0);
+    if (g.make_dir && make) CreateDirectoryW(dir, 0);
     a = GetFileAttributesW(dir);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return false;
     swprintf(out->s, COUNT(out->s), L"%s\\%s", dir, AM_GSI_CFG);
@@ -1404,7 +1404,7 @@ static bool am_tf2_cfg(const wchar_t *tf, bool on)
     Path cfg;
     if (is_test_copy()) {
         Path dir = path_join(g_app.paths.local_dir, L"gsicfg");
-        CreateDirectoryW(dir.s, 0);
+        if (on) CreateDirectoryW(dir.s, 0);
         cfg = path_join(dir, L"tf2_autoexec.cfg");
     } else {
         if (!tf[0]) return false;
@@ -1497,7 +1497,7 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on)
     i32 nf = 0;
     if (is_test_copy()) {
         Path d = path_join(g_app.paths.local_dir, L"gsicfg");
-        CreateDirectoryW(d.s, 0);
+        if (on) CreateDirectoryW(d.s, 0);
         files[nf++] = path_join(d, L"rl_DefaultStatsAPI.ini");
     } else {
         if (!dir[0]) return 0;
@@ -1586,7 +1586,7 @@ static void am_hs_cfg(bool on)
     Path cfg;
     if (is_test_copy()) {
         Path d = path_join(g_app.paths.local_dir, L"gsicfg");
-        CreateDirectoryW(d.s, 0);
+        if (on) CreateDirectoryW(d.s, 0);
         cfg = path_join(d, L"hs_log.config");
     } else {
         PWSTR local = 0;
@@ -2329,7 +2329,7 @@ static void am_gsi_token()
     i32 k = 0;
     for (i32 i = 0; i < COUNT(AM_GSI) && k < 16; i++) {
         Path cfg;
-        if (!gsi_cfg_path(AM_GSI[i], &cfg)) continue;
+        if (!gsi_cfg_path(AM_GSI[i], &cfg, false)) continue;
         FILE *f = _wfopen(cfg.s, L"rb");
         if (!f) continue;
         char text[4096];
@@ -2358,7 +2358,7 @@ static bool am_gsi_cfg(const AmGsi &g, bool on)
 {
     const char *name = AM_GAMES[g.game].name;
     Path cfg;
-    if (!gsi_cfg_path(g, &cfg)) return false;
+    if (!gsi_cfg_path(g, &cfg, on)) return false;
     if (!on) {
         if (DeleteFileW(cfg.s)) log_line("markers: %s's cfg file removed%s", name, am_where());
         return true;
