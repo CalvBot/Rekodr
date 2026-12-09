@@ -3866,26 +3866,11 @@ static i32 r2_parse_plays(const char *resp, const char *list, char (*keys)[R2_KE
     return n;
 }
 
-// base64url without padding, as PKCE uses.
-static void r2_b64url(const u8 *b, i32 n, char *out)
-{
-    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    i32 o = 0;
-    for (i32 i = 0; i < n; i += 3) {
-        u32 v = (u32)b[i] << 16 | (i + 1 < n ? (u32)b[i + 1] << 8 : 0) | (i + 2 < n ? b[i + 2] : 0);
-        out[o++] = T[v >> 18 & 63];
-        out[o++] = T[v >> 12 & 63];
-        if (i + 1 < n) out[o++] = T[v >> 6 & 63];
-        if (i + 2 < n) out[o++] = T[v & 63];
-    }
-    out[o] = 0;
-}
-
 // PKCE's S256 challenge for a verifier.
 static void r2_pkce_challenge(const char *verifier, char out[44])
 {
     u8 h[32];
-    if (sha256(verifier, strlen(verifier), h)) r2_b64url(h, 32, out);
+    if (sha256(verifier, strlen(verifier), h)) base64(h, 32, out, true);
     else out[0] = 0;
 }
 
@@ -7360,7 +7345,7 @@ static void r2_sign_in(bool alert)
     BCryptGenRandom(0, raw, sizeof raw, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     r2_setup_task(&g_r2.signin.task, R2_T_SIGNIN);
     g_r2.signin.task.alert = alert;
-    r2_b64url(raw, 32, g_r2.signin.task.verifier);
+    base64(raw, 32, g_r2.signin.task.verifier, true);
     SecureZeroMemory(raw, sizeof raw);
     r2_random(g_r2.signin.state, 32);
     char challenge[44], redirect[128], scopes[256];

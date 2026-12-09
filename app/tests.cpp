@@ -2114,12 +2114,17 @@ static void test_crash_reports()
     T(crash_scrub_line("proc discord-someone-450827036068544522.exe 12-34", prof, out, sizeof out) && !strcmp(out, "proc discord-<id>.exe 12-34"));
     T(crash_scrub_line("short\r\n", prof, out, 4) && !strcmp(out, "sho"));
     // Base64
-    crash_b64((const u8 *)"Man", 3, out);
+    base64((const u8 *)"Man", 3, out);
     T(!strcmp(out, "TWFu"));
-    crash_b64((const u8 *)"Ma", 2, out);
+    base64((const u8 *)"Ma", 2, out);
     T(!strcmp(out, "TWE="));
-    crash_b64((const u8 *)"M", 1, out);
+    base64((const u8 *)"M", 1, out);
     T(!strcmp(out, "TQ=="));
+    const u8 ff[] = {0xfb, 0xff};
+    base64(ff, 2, out);
+    T(!strcmp(out, "+/8="));
+    base64(ff, 2, out, true);
+    T(!strcmp(out, "-_8"));
     // The body
     char *b = crash_body("kind crash\ncode 0xc0000005\nwhere rekodr.exe+0x1a2b\nuptime 42\nlog\n"
                          "[2026-11-20 22:45:37.574 t1] library: x\ngame: \"Title\"\n", (const u8 *)"abc", 3, prof, "26300");
@@ -12619,8 +12624,8 @@ static void test_worker_releases()
     const char *js = "export default {}\nconst WORKER_VERSION = '1.4.0';\n\t// a tab, a \"quote\"\n";
     const char *player = "player\r\n";
     static char json[4096], text[512], b64js[512], b64pl[64];
-    crash_b64((const u8 *)js, (i64)strlen(js), b64js);
-    crash_b64((const u8 *)player, (i64)strlen(player), b64pl);
+    base64((const u8 *)js, (i64)strlen(js), b64js);
+    base64((const u8 *)player, (i64)strlen(player), b64pl);
     auto make = [&](const char *version, const char *formats, const char *key, const char *code_js, bool good_sig) {
         WorkerRelease r = {};
         str_set(r.version, version);
@@ -12689,9 +12694,9 @@ static void test_worker_releases()
     // base64 lengths and padding
     char *b = 0;
     i32 n = 0;
-    T(wu_unb64("aGk=", 4, 10, &b, &n) && n == 2 && !strcmp(b, "hi"));
+    T(unbase64("aGk=", 4, 10, &b, &n) && n == 2 && !strcmp(b, "hi"));
     free(b);
-    T(wu_unb64("aGk", 3, 10, &b, &n) == false && !wu_unb64("aG=k", 4, 10, &b, &n) && !wu_unb64("aGVsbG8h", 8, 5, &b, &n));
+    T(unbase64("aGk", 3, 10, &b, &n) == false && !unbase64("aG=k", 4, 10, &b, &n) && !unbase64("aGVsbG8h", 8, 5, &b, &n));
     T(wu_version_ok("10.0.3") && !wu_version_ok("1.0") && !wu_version_ok("1.0.0b") && !wu_version_ok("v1.0.0"));
     // Per PC: the stage place stays, failed versions are remembered, installed.txt reads back
     wchar_t temp[MAX_PATH];
