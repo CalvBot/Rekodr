@@ -494,11 +494,7 @@ static int record_main(const char *args)
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0; // one is running: main finds it
 
     paths_init(&g_app.paths);
-    Path log = path_join(g_app.paths.local_dir, L"record.log");
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExW(log.s, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 10u << 20))
-        MoveFileExW(log.s, path_join(g_app.paths.local_dir, L"record.old.log").s, MOVEFILE_REPLACE_EXISTING);
-    wcscpy_s(g_log_path, log.s);
+    log_open(g_app.paths.local_dir, L"record");
     diag_init();
     SetUnhandledExceptionFilter(rr_on_crash);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);

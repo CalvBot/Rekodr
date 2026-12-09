@@ -445,17 +445,12 @@ static bool export_get(void *b, i64 n) { return export_read(GetStdHandle(STD_INP
 static void export_progress(void *, i64 out_us, f64 speed) { export_say("progress %lld %.3f", out_us, speed); }
 
 // The workers' log: export.log in the local folder, beside main's, every worker appending. A line starts with
-// "export <worker's process id>", which is the job's id. Past 10 MB it starts again; the previous one is kept as
-// export.old.log.
+// "export <worker's process id>", which is the job's id.
 static void export_log_init()
 {
     Path dir = g_app.paths.local_dir;
     SHCreateDirectoryExW(0, dir.s, 0);
-    Path log = path_join(dir, L"export.log");
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExW(log.s, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 10u << 20))
-        MoveFileExW(log.s, path_join(dir, L"export.old.log").s, MOVEFILE_REPLACE_EXISTING);
-    wcscpy_s(g_log_path, log.s);
+    log_open(dir, L"export");
 }
 
 // A crash in the worker: export-crash-*.dmp beside main's, a report pair, and the export fails in main.
