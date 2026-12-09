@@ -4904,6 +4904,8 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     } else if (it.info.duration > 0) {
         fmt_time(it.info.duration, text, sizeof text);
         badge(dl, ImVec2(t1.x - kit_px(8), t1.y - kit_px(8)), true, true, text);
+    } else if (it.probed) { // the file couldn't be read (lib_prober): in the length's place
+        badge(dl, ImVec2(t1.x - kit_px(8), t1.y - kit_px(8)), true, true, "Can't be played");
     }
     // Bottom left, where nothing else goes: a round badge while its playable copy is being made (render.cpp): an
     // accent arc turning while it renders, a still faint ring while it waits its turn.
