@@ -12,6 +12,9 @@
 //   EXPORT_PROBE  a Path. The answer: ok (u8), the MediaProbe, the error (EXPORT_ERR bytes).
 //   EXPORT_FRAME  a Path, at (f64), max_w and max_h (i32). The answer: ok (u8), w and h (i32), the error
 //                 (EXPORT_ERR bytes), then w * h BGRA pixels.
+//   EXPORT_FRAMES a Path, at (f64), max_w, max_h and max_n (i32): media_frames. The answer: ok (u8), n, w and h
+//                 (i32), the error (EXPORT_ERR bytes), then n frames, the oldest first, each its time (f64) and
+//                 w * h BGRA pixels.
 
 #pragma comment(lib, "pdh.lib")
 
@@ -21,7 +24,7 @@ static const f64 EXPORT_GPU_BUSY = 50;
 static const i32 EXPORT_ERR = 256;
 static const wchar_t EXPORT_PIPE[] = L"pipe:1";
 
-enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAME };
+enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAME, EXPORT_FRAMES };
 
 enum ExportFlags : u32 {
     EXPORT_QUEUE = 1, // wait for the export turn
@@ -233,6 +236,50 @@ static bool export_frame(const Path &path, f64 at_s, i32 max_w, i32 max_h, u8 **
     return ok;
 }
 
+static bool export_read(HANDLE from, void *b, i64 n);
+
+// media_frames in an export worker, read as it comes. There is no time limit: the worker ends once it has read up
+// to `at_s`, and Rekodr's job object (proc.cpp) ends it with Rekodr. The frames are in order, out->first 0.
+static bool export_frames(const Path &path, f64 at_s, i32 max_w, i32 max_h, i32 max_n, MediaFrames *out, char *err,
+                          i32 err_cap)
+{
+    *out = {};
+    err[0] = 0;
+    Proc p;
+    const void *parts[] = {&path, &at_s, &max_w, &max_h, &max_n};
+    i32 sizes[] = {(i32)sizeof path, (i32)sizeof at_s, (i32)sizeof max_w, (i32)sizeof max_h, (i32)sizeof max_n};
+    if (!export_send({EXPORT_FRAMES, 0}, parts, sizes, 5, &p)) {
+        snprintf(err, err_cap, "couldn't start the export worker");
+        return false;
+    }
+    u8 ok = 0;
+    i32 n = 0, w = 0, h = 0;
+    char why[EXPORT_ERR] = {};
+    bool read = export_read(p.out, &ok, 1) && export_read(p.out, &n, sizeof n) && export_read(p.out, &w, sizeof w) &&
+                export_read(p.out, &h, sizeof h) && export_read(p.out, why, sizeof why);
+    why[EXPORT_ERR - 1] = 0;
+    if (!read) snprintf(err, err_cap, "the frames read stopped");
+    else if (!ok || n < 1 || w < 1 || h < 1) snprintf(err, err_cap, "%s", why[0] ? why : "no frames");
+    else {
+        out->t = (f64 *)malloc(sizeof(f64) * n);
+        out->px = (u8 *)malloc((size_t)n * w * h * 4);
+        out->cap = n;
+        out->w = w;
+        out->h = h;
+        if (!out->t || !out->px) snprintf(err, err_cap, "no room for %d frames of %dx%d", n, w, h);
+        while (out->t && out->px && out->n < n && export_read(p.out, &out->t[out->n], sizeof(f64)) &&
+               export_read(p.out, media_frames_at(*out, out->n), (i64)w * h * 4))
+            out->n++;
+        if (out->n < n) {
+            if (!err[0]) snprintf(err, err_cap, "the frames read stopped after %d of %d", out->n, n);
+            media_frames_free(out);
+        }
+    }
+    if (proc_wait(&p, 1000) < 0) proc_kill(&p);
+    proc_close(&p);
+    return out->n > 0;
+}
+
 static bool export_past(void *deadline) { return GetTickCount64() > *(u64 *)deadline; }
 
 // One JPEG at `jpg` from the video of `src`: the first picture the filter chain `vf` ("" for none) gives from what is
@@ -380,9 +427,9 @@ static void export_say(const char *fmt, ...)
 }
 
 // Reads exactly n bytes of the job from stdin.
-static bool export_get(void *b, i64 n)
+// Reads n bytes from a pipe. False when it ends first.
+static bool export_read(HANDLE in, void *b, i64 n)
 {
-    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
     u8 *at = (u8 *)b;
     while (n > 0) {
         DWORD got = 0, part = n > (1 << 20) ? 1 << 20 : (DWORD)n;
@@ -392,6 +439,8 @@ static bool export_get(void *b, i64 n)
     }
     return true;
 }
+
+static bool export_get(void *b, i64 n) { return export_read(GetStdHandle(STD_INPUT_HANDLE), b, n); }
 
 static void export_progress(void *, i64 out_us, f64 speed) { export_say("progress %lld %.3f", out_us, speed); }
 
@@ -499,6 +548,32 @@ static i32 export_frame_job(DWORD id)
     return ok ? 0 : 1;
 }
 
+static i32 export_frames_job(DWORD id)
+{
+    static Path path;
+    f64 at = 0;
+    i32 max_w = 0, max_h = 0, max_n = 0;
+    char err[EXPORT_ERR] = {};
+    if (!export_get(&path, sizeof path) || !export_get(&at, sizeof at) || !export_get(&max_w, sizeof max_w) ||
+        !export_get(&max_h, sizeof max_h) || !export_get(&max_n, sizeof max_n))
+        return -1;
+    MediaFrames m;
+    u8 ok = media_frames(path, at, max_w, max_h, max_n, &m, err, sizeof err);
+    if (!ok) log_line("export %lu: frames of %ls before %.3f failed: %s", id, path.s, at, err);
+    export_put(&ok, 1);
+    export_put(&m.n, sizeof m.n);
+    export_put(&m.w, sizeof m.w);
+    export_put(&m.h, sizeof m.h);
+    export_put(err, sizeof err);
+    for (i32 i = 0; i < m.n; i++) {
+        f64 t = media_frames_t(m, i);
+        export_put(&t, sizeof t);
+        export_put(media_frames_at(m, i), (i64)m.w * m.h * 4);
+    }
+    media_frames_free(&m);
+    return ok ? 0 : 1;
+}
+
 // The worker: reads the job, waits for its turn if it's queued, runs it and answers.
 static i32 export_work()
 {
@@ -510,7 +585,7 @@ static i32 export_work()
     SetUnhandledExceptionFilter(export_on_crash);
     DWORD id = GetCurrentProcessId();
     ExportHead head = {};
-    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_FRAME) {
+    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_FRAMES) {
         log_line("export %lu: the job is incomplete", id);
         return -1;
     }
@@ -526,13 +601,14 @@ static i32 export_work()
         if (turn) WaitForSingleObject(turn, INFINITE);
     }
     u64 started = GetTickCount64();
-    static const char *kinds[] = {"", "media", "probe", "frame"};
+    static const char *kinds[] = {"", "media", "probe", "frame", "frames"};
     log_line("export %lu: %s, flags %u, waited %llu ms for the turn", id, kinds[head.kind], head.flags,
              started - asked);
     switch (head.kind) {
     case EXPORT_MEDIA: return export_media_job(id, started);
     case EXPORT_PROBE: return export_probe_job(id);
-    default: return export_frame_job(id);
+    case EXPORT_FRAME: return export_frame_job(id);
+    default: return export_frames_job(id);
     }
 }
 

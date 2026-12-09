@@ -930,6 +930,7 @@ struct Player {
     f64               stop_at, loop_from; // editor: playing stops at the trim's end; 0 = the whole file
     char              error[256];
     bool              set_animating; // this player asked ui.animating to keep the frames coming
+    struct StepCache *step; // the library's: decoded frames for stepping back (player.cpp), 0 until paused
 };
 
 enum LibView : u8 { LIB_CLIPS, LIB_SESSIONS };
