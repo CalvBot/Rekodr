@@ -369,7 +369,7 @@ static const char *wu_check(const R2Conf &c, const char *version, u32 *status)
     snprintf(want, sizeof want, "\"version\":\"%s\"", version);
     bool route = false;
     for (i32 attempt = 0; attempt < 8 && !route && !g_wu.stop; attempt++) {
-        if (attempt) Sleep(4000);
+        if (attempt && !wait_unless(&g_wu.stop, 4000)) break;
         char *body = 0;
         i64 len = 0;
         *status = wu_get_url(url, &body, &len);

@@ -4235,7 +4235,7 @@ static void r2_run_probe(const R2Conf &c, bool fresh)
     for (i32 tries = fresh ? 10 : 1; tries > 0 && !g_r2.stop; tries--) {
         status = r2_send(c, "PUT", name, "", R2Body{body, 0, 0, (i64)strlen(body)}, "text/plain", resp, sizeof resp);
         if (status != 401 && status != 403) break;
-        if (tries > 1) Sleep(3000);
+        if (tries > 1 && !wait_unless(&g_r2.stop, 3000)) break;
     }
     if (!r2_ok(status)) {
         r2_why(status, resp, c, why, sizeof why);
@@ -4265,7 +4265,7 @@ static void r2_run_probe(const R2Conf &c, bool fresh)
             if (same) { fail[0] = 0; break; }
             silent = !answer;
             snprintf(fail, sizeof fail, "Uploaded, but the Worker at %ls answered %u", whost, answer);
-            if (tries > 1) Sleep(3000);
+            if (tries > 1 && !wait_unless(&g_r2.stop, 3000)) break;
         }
     }
     bool deleted = r2_delete_object(c, name);
@@ -4623,7 +4623,7 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
     snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
     u32 s = 0;
     for (i32 i = 0, wait = 2000; i < TRIES && !g_r2.stop; i++, wait *= 2) {
-        if (i) Sleep((DWORD)wait);
+        if (i && !wait_unless(&g_r2.stop, (u32)wait)) break;
         s = r2_cf("GET", path, token, 0, resp, sizeof resp);
         if (s != 401 && s != 403) break;
     }
@@ -4663,7 +4663,7 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
     }
     bool ok = false;
     for (i32 i = 0, wait = 2000; i < TRIES && !g_r2.stop; i++, wait *= 2) {
-        if (i) Sleep((DWORD)wait);
+        if (i && !wait_unless(&g_r2.stop, (u32)wait)) break;
         ok = r2_worker_deploy(*c, token, parts, 2, true, why, sizeof why);
         if (ok || r2_names_subdomain(why) || (!strstr(why, " 401") && !strstr(why, " 403"))) break;
     }
