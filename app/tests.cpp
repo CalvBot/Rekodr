@@ -3181,6 +3181,17 @@ static void test_playback()
     T(!sync_drifted(10.2, 10.0, 5.0, 5.5));  // off, but moved too lately to judge
     T(sync_drifted(10.2, 10.0, 5.0, 6.5) && sync_drifted(9.8, 10.0, 5.0, 6.5));
     T(!sync_drifted(10.1, 10.0, 5.0, 6.5)); // near enough
+    // The editors' stops: the nearest past `at` by more than eps, either way
+    f64 best = 10;
+    ed_stop_take(&best, 4, 2, 1, 0.01);
+    ed_stop_take(&best, 2.005, 2, 1, 0.01); // not past it
+    ed_stop_take(&best, 6, 2, 1, 0.01);
+    T(best == 4);
+    best = 0;
+    ed_stop_take(&best, 1, 2, -1, 0.01);
+    ed_stop_take(&best, 1.5, 2, -1, 0.01);
+    ed_stop_take(&best, -1, 2, -1, 0.01); // none
+    T(best == 1.5);
 }
 
 static void test_tl_live()
