@@ -81,9 +81,9 @@ Sharing by link with your own Cloudflare account (Options > Sharing) works insid
 
 - Feedback goes to Rekodr's service when you press Send in Options > General > Feedback: what you write and Rekodr's version. A game art report sends the game, the name shown for it and your note. Both are deleted after 90 days.
 - Sharing a clip by link uploads it to the host you set up, such as your own Cloudflare R2 bucket.
-- A link to your Cloudflare bucket (unless it has your own domain) plays through Rekodr's clip links at c.rekodr.app,
-  run on Cloudflare: Rekodr's service sees which clips are shared and watched, but keeps no record of them.
-  Cloudflare's cache holds a clip for up to 10 minutes, so a link you pause or remove can play that much longer.
+- A link to your Cloudflare bucket plays through a small Worker that Rekodr puts on your own Cloudflare account, on
+  your workers.dev address or your own domain. Rekodr's service isn't part of it and doesn't see which clips are
+  shared or watched. A clip you pause or remove stops playing at once; its page can show for up to 2 minutes more.
 - Updates: with "Update by itself" on, Rekodr asks GitHub for the newest release, once in a while. Options > General > About turns it off.
 - Steam achievement markers ask Steam how rare an achievement is, by the game's id only. Options > Auto markers turns them off.
 
