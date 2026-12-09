@@ -11848,6 +11848,41 @@ static void test_recorder_gap()
     T(SHFileOperationW(&op) == 0);
 }
 
+// Where each stream of a file starts and ends, in seconds, from its packets' times: the video's in v, each audio
+// stream's in a (at most `cap`, how many in *na). Nothing starts before 0: what's before it (an AAC encoder's
+// priming, an edit list's cut) isn't played. False if it can't be read or has no video.
+static bool test_stream_spans(const char *file, f64 v[2], f64 (*a)[2], i32 cap, i32 *na)
+{
+    *na = 0;
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, file, 0, 0) < 0) return false;
+    enum { MAX = 16 };
+    f64 from[MAX], to[MAX];
+    for (i32 i = 0; i < MAX; i++) from[i] = 1e18, to[i] = -1e18;
+    AVPacket *pkt = av_packet_alloc();
+    while (av_read_frame(f, pkt) >= 0) {
+        i32 s = pkt->stream_index;
+        i64 ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+        if (s < MAX && ts != AV_NOPTS_VALUE) {
+            f64 tb = av_q2d(f->streams[s]->time_base), t = ts * tb;
+            if (t < from[s]) from[s] = t;
+            if (t + pkt->duration * tb > to[s]) to[s] = t + pkt->duration * tb;
+        }
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    bool video = false;
+    for (i32 s = 0; s < (i32)f->nb_streams && s < MAX; s++) {
+        if (from[s] > to[s]) continue;
+        if (from[s] < 0) from[s] = 0;
+        AVMediaType type = f->streams[s]->codecpar->codec_type;
+        if (type == AVMEDIA_TYPE_VIDEO && !video) v[0] = from[s], v[1] = to[s], video = true;
+        else if (type == AVMEDIA_TYPE_AUDIO && *na < cap) a[*na][0] = from[s], a[*na][1] = to[s], ++*na;
+    }
+    avformat_close_input(&f);
+    return video;
+}
+
 static void test_recorder_crash()
 {
     Path ffmpeg = {};
@@ -11938,6 +11973,19 @@ static void test_recorder_crash()
         static const char *const tail[] = {"-f", "null", "-"};
         arg_list(args, COUNT(args), tail, COUNT(tail));
         T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+        // The gap is cut from the picture, and every audio track is cut to match: each starts and ends within a
+        // frame of the video
+        f64 vs[2] = {}, as[8][2] = {};
+        i32 na = 0;
+        T(test_stream_spans(v->path, vs, as, 8, &na) && na >= 2);
+        f64 frame = 1.0 / g_app.config.fps;
+        for (i32 i = 0; i < na; i++) {
+            bool lined = fabs(as[i][0] - vs[0]) <= frame && fabs(as[i][1] - vs[1]) <= frame;
+            T(lined);
+            if (!lined)
+                printf("test_recorder_crash: audio %d runs %.3f-%.3f s, the video %.3f-%.3f s\n", i, as[i][0], as[i][1],
+                       vs[0], vs[1]);
+        }
     }
 
     // A recorder that hangs (suspended here) is ended after 5 s and a new one records
