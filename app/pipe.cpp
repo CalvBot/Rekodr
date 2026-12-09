@@ -6,10 +6,10 @@
 // "open"), plus "hello <name>" to say what it is (Options > Integrations shows who is connected) and "save <from> <to>", an exact stretch in Unix seconds (with an optional fraction) that lifelog's voice
 // commands use. Rekodr sends lines of JSON:
 //   {"type":"state","paused":false,"recording":true,"game":"Overwatch","oldest_us":...,"saving":0,"error":"",
-//    "strain":false,"backup":"ok","accent":"#00897b"}
+//    "strain":false,"backup":"ok","accent":"#00897b","exe":"C:\\...\\rekodr.exe"}
 //       when a client connects and whenever any of it changes. oldest_us is the oldest footage in the buffer
 //       (0 = none), so a client can show how much the buffer holds; accent is the app's accent colour, for keys
-//       drawn to match.
+//       drawn to match; exe is this rekodr.exe, so a client can start it while Rekodr isn't running.
 //   {"type":"saved","ok":true,"kind":"clip","file":"C:\\...\\Overwatch 2026-11-16 21-04-10.mp4",
 //    "from_us":...,"to_us":...,"trimmed":false}
 //   {"type":"saved","ok":false,"kind":"clip","error":"..."}
@@ -29,7 +29,7 @@ struct PipeServer {
     HANDLE  thread;      // the accepting thread
     HANDLE  write_done;  // for overlapped writes (one at a time, under the lock)
     wchar_t name[64];
-    char    state[1024]; // the last state line, sent to each client as it connects
+    char    state[2048]; // the last state line, sent to each client as it connects
 };
 static PipeServer g_pipe;
 
@@ -84,16 +84,20 @@ static void pipe_publish()
 {
     if (!g_pipe.thread) return;
     const Recorder &r = g_app.recorder;
-    char name[128] = "", game[256], error[600], line[1024];
+    char name[128] = "", game[256], error[600], exe[MAX_PATH * 3], exe_json[MAX_PATH * 6], line[2048];
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(0, self, MAX_PATH);
+    WideCharToMultiByte(CP_UTF8, 0, self, -1, exe, sizeof exe, 0, 0);
+    json_escape(exe, exe_json, sizeof exe_json);
     if (g_app.audio.game.s[0]) audio_display_name(g_app.config, g_app.audio.game.s, name, sizeof name);
     json_escape(name, game, sizeof game);
     json_escape(r.last_error.s, error, sizeof error);
     snprintf(line, sizeof line,
              "{\"type\":\"state\",\"paused\":%s,\"recording\":%s,\"game\":\"%s\",\"oldest_us\":%lld,\"saving\":%d,"
-             "\"error\":\"%s\",\"strain\":%s,\"backup\":\"%s\",\"accent\":\"#%06x\"}\n",
+             "\"error\":\"%s\",\"strain\":%s,\"backup\":\"%s\",\"accent\":\"#%06x\",\"exe\":\"%s\"}\n",
              r.paused ? "true" : "false", r.recording ? "true" : "false", game, r.oldest_us,
              g_app.saving.jobs_running, error, r.strain.s[0] && r.recording ? "true" : "false", backup_state_name(),
-             g_app.config.accent & 0xffffff);
+             g_app.config.accent & 0xffffff, exe_json);
     AcquireSRWLockExclusive(&g_pipe.lock);
     bool changed = strcmp(line, g_pipe.state) != 0;
     if (changed) {

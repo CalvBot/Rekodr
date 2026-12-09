@@ -4,7 +4,7 @@ Saves the last stretch of Rekodr's replay buffer as a clip: 30 seconds, 2 minute
 
 # Pre-requisites
 
-Rekodr must be installed. If it isn't running, a press starts it and saves.
+Rekodr must be installed. If it isn't running, a press starts it recording; there's nothing to save until it has recorded.
 
 # Interaction
 

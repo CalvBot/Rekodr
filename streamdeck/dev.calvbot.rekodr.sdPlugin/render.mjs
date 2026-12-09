@@ -88,3 +88,18 @@ export function saveKey(length, label, accent) {
     body: history(accent) + text(72, 84, length, size, "#ffffff", `font-weight="600"`),
   });
 }
+
+// Rekodr's logo (assets\icons\rekodr-logo.svg, 607 units square), size wide and centred on cx, cy.
+export function logo(color, cx = 72, cy = 52, size = 60) {
+  const k = size / 607.03;
+  return `<g transform="translate(${cx - size / 2} ${cy - size / 2}) scale(${k.toFixed(5)})" fill="${color}">` +
+    `<circle cx="303.52" cy="303.52" r="119.23"/>` +
+    `<path d="M130,271.71c0-78.26,63.45-141.71,141.71-141.71h67.41c6.83,0,13.27-3.17,17.43-8.58l66.16-86.01C433.85,20.94,423.53,0,405.28,0h-131.79C201,0,131.09,28.18,79.78,79.38,28.34,130.72,0,199.04,0,271.71v133.57c0,18.25,20.94,28.56,35.41,17.43l86.01-66.16c5.41-4.16,8.58-10.61,8.58-17.43v-67.41Z"/>` +
+    `<path d="M477.03,267.91v67.41c0,78.26-63.45,141.71-141.71,141.71h-67.41c-6.83,0-13.27,3.17-17.43,8.58l-66.16,86.01c-11.13,14.46-.81,35.41,17.43,35.41h133.57c72.58,0,140.81-28.26,192.13-79.58,51.32-51.32,79.58-119.55,79.58-192.13v-133.57c0-18.25-20.94-28.56-35.41-17.43l-86.01,66.16c-5.41,4.16-8.58,10.61-8.58,17.43Z"/></g>`;
+}
+
+// Any Rekodr key while Rekodr isn't running: the logo greyed out; a press starts Rekodr. starting: it was
+// pressed and Rekodr is on its way, so the logo takes the accent.
+export function offlineKey(starting = false, accent = C.accent) {
+  return card({ accent: starting ? accent : C.dim, label: starting ? "STARTING" : "OFFLINE", body: logo(starting ? accent : C.dim) });
+}

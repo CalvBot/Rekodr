@@ -3,12 +3,12 @@
 // No dependencies: Stream Deck's bundled Node 24 has WebSocket built in, and this file speaks Stream Deck's
 // plugin protocol directly. It talks to Rekodr over its named pipe (app\pipe.cpp): commands go in as lines
 // ("save 30s"), and Rekodr sends its state and the result of each save back, so the keys show what happened.
-// While Rekodr isn't running, a key press starts it with the key's command.
+// While Rekodr isn't running, every key shows it's offline, and a press starts Rekodr.
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { C, card, saveKey, tick, cross, film, track, sliders, dot, bars, ring } from "./render.mjs";
+import { spawn, execFileSync } from "node:child_process";
+import { C, card, saveKey, tick, cross, film, track, sliders, dot, bars, ring, offlineKey } from "./render.mjs";
 
 const argv = process.argv.slice(2);
 const arg = k => argv[argv.indexOf(k) + 1];
@@ -19,30 +19,56 @@ const PREFIX = "dev.calvbot.rekodr.";
 const sd = new WebSocket(`ws://127.0.0.1:${PORT}`);
 const send = o => sd.readyState === 1 && sd.send(JSON.stringify(o));
 const log = msg => send({ event: "logMessage", payload: { message: "[rekodr] " + msg } });
-sd.onopen = () => { send({ event: REGISTER, uuid: UUID }); rekodr.connect(); };
+sd.onopen = () => {
+  send({ event: REGISTER, uuid: UUID });
+  send({ event: "getGlobalSettings", context: UUID });
+  rekodr.connect();
+};
 sd.onclose = () => process.exit(0);
 sd.onmessage = m => {
   try { onEvent(JSON.parse(m.data)); } catch (e) { log(e.stack); }
 };
 
 // ---------- Rekodr ----------
-// The exe to start when Rekodr isn't running: this plugin folder is a link into the Rekodr repo, so the
-// build is two folders up. REKODR_EXE overrides it.
+// The exe to start when Rekodr isn't running, the first that exists of: REKODR_EXE; the exe Rekodr last said
+// it runs from (its state line's exe, kept in Stream Deck's global settings); the installed Rekodr (its Apps
+// entry); and, for a plugin folder linked into the Rekodr repo, the build two folders up.
 function exePath() {
   if (process.env.REKODR_EXE) return process.env.REKODR_EXE;
+  const places = [rekodr.exe, installedExe()];
   let dir = import.meta.dirname;
   try { dir = fs.realpathSync(dir); } catch {}
-  return path.resolve(dir, "..", "..", "app", "build", "rekodr.exe");
+  places.push(path.resolve(dir, "..", "..", "app", "build", "rekodr.exe"));
+  return places.find(p => p && fs.existsSync(p)) || places.at(-1);
+}
+
+function installedExe() {
+  try {
+    const out = execFileSync("reg", ["query", String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\rekodr`,
+      "/v", "InstallLocation"], { encoding: "utf8", windowsHide: true });
+    const m = out.match(/InstallLocation\s+REG_SZ\s+(.+)/);
+    return m ? path.join(m[1].trim(), "rekodr.exe") : "";
+  } catch { return ""; }
 }
 
 const rekodr = {
   // waiting: Save keys whose save hasn't finished. accent: the app's accent colour, kept while Rekodr is away
-  pipe: null, connected: false, state: null, buffer: "", waiting: [], accent: C.accent,
+  // exe: where Rekodr runs from. starting: a key started Rekodr and it hasn't connected yet
+  pipe: null, connected: false, state: null, buffer: "", waiting: [], accent: C.accent, exe: "", starting: false,
   connect() {
     clearTimeout(this.retry);
-    const pipe = this.pipe = net.connect(String.raw`\\.\pipe\rekodr`);
+    // REKODR_PIPE: a test copy's pipe (\\.\pipe\rekodr-test-<hash of its home>), for testing the plugin
+    const pipe = this.pipe = net.connect(process.env.REKODR_PIPE || String.raw`\\.\pipe\rekodr`);
     pipe.setEncoding("utf8");
-    pipe.on("connect", () => { this.connected = true; pipe.write("hello streamdeck\n"); renderAll(); });
+    pipe.on("connect", () => {
+      this.connected = true;
+      this.starting = false;
+      clearTimeout(this.startTimer);
+      pipe.write("hello streamdeck\n");
+      if (this.then) pipe.write(this.then + "\n"); // the screen a key started Rekodr for
+      this.then = "";
+      renderAll();
+    });
     pipe.on("data", d => {
       this.buffer += d;
       let nl;
@@ -68,6 +94,10 @@ const rekodr = {
     if (m.type === "state") {
       this.state = m;
       if (/^#[0-9a-f]{6}$/i.test(m.accent)) this.accent = m.accent;
+      if (m.exe && m.exe !== this.exe) {
+        this.exe = m.exe;
+        send({ event: "setGlobalSettings", context: UUID, payload: { exe: m.exe } });
+      }
       renderAll();
     }
     else if (m.type === "saved" && m.kind === "clip") {
@@ -75,12 +105,21 @@ const rekodr = {
       this.waiting.shift()?.finished(m.ok);
     }
   },
-  // Sends a command to the running Rekodr, or starts Rekodr with it. Returns false if neither worked.
+  // Sends a command to the running Rekodr, or starts Rekodr. Returns false if neither worked. Rekodr starts
+  // only plainly or with `open` (any other command makes a copy that isn't running quit), so a key that opens a
+  // screen starts it with `open` and sends its screen once the pipe connects; any other key starts it plainly,
+  // which starts recording.
   command(text) {
     if (this.connected) { this.pipe.write(text + "\n"); return true; }
     const exe = exePath();
     if (!fs.existsSync(exe)) { log("Rekodr isn't running and " + exe + " doesn't exist"); return false; }
-    spawn(exe, text.split(" "), { detached: true, stdio: "ignore" }).unref();
+    const screen = ["open", "timeline", "options"].includes(text);
+    this.then = screen && text !== "open" ? text : "";
+    spawn(exe, screen ? ["open"] : [], { detached: true, stdio: "ignore" }).unref();
+    this.starting = true;
+    clearTimeout(this.startTimer);
+    this.startTimer = setTimeout(() => { this.starting = false; renderAll(); }, 30000);
+    renderAll();
     return true;
   },
 };
@@ -113,6 +152,7 @@ function onEvent(e) {
     case "willDisappear": if (k) { k.gone = true; keys.delete(e.context); } break;
     case "didReceiveSettings": if (k) { k.settings = { ...k.defaults(), ...e.payload.settings }; k.render(); } break;
     case "keyDown": k?.down(); break;
+    case "didReceiveGlobalSettings": if (!rekodr.exe && e.payload?.settings?.exe) rekodr.exe = e.payload.settings.exe; break;
     case "getConfigurationContext": configurationContext(e); break;
     case "invokeMethod": invokeMethod(e); break;
   }
@@ -186,7 +226,7 @@ class Save extends Key {
     const length = String(this.settings.length).trim() || "30s";
     const running = rekodr.connected;
     if (!rekodr.command("save " + length)) return this.alert();
-    if (!running) return; // Rekodr is starting with the command; there's no pipe yet to hear the result on
+    if (!running) return; // Rekodr is starting; it wasn't recording, so there's nothing to save yet
     clearTimeout(this.timer);
     this.phase = "saving";
     rekodr.waiting.push(this);
@@ -208,7 +248,7 @@ class Save extends Key {
     if (this.phase === "saved") return this.image(card({ accent: C.green, label: "SAVED", body: tick(C.green) }));
     if (this.phase === "failed") return this.image(card({ accent: C.red, label: "FAILED", body: cross(C.red) }));
     if (this.phase === "saving") return this.image(saveKey(length, "SAVING", C.amber));
-    if (!rekodr.connected) return this.image(saveKey(length, "NOT RUNNING", C.dim));
+    if (!rekodr.connected) return this.image(offlineKey(rekodr.starting, rekodr.accent));
     if (rekodr.state?.paused) return this.image(saveKey(length, "PAUSED", C.amber));
     this.image(saveKey(length, "SAVE CLIP", rekodr.accent));
   }
@@ -219,7 +259,8 @@ class Record extends Key {
   down() { if (!rekodr.command(rekodr.connected ? "toggle" : "resume")) this.alert(); }
   render() {
     const s = rekodr.state;
-    if (!rekodr.connected || !s) return this.image(card({ accent: C.dim, label: "NOT RUNNING", body: ring(C.dim) }));
+    if (!rekodr.connected) return this.image(offlineKey(rekodr.starting, rekodr.accent));
+    if (!s) return this.image(card({ accent: C.grey, label: "STARTING", body: ring(C.grey) }));
     if (s.paused) return this.image(card({ accent: C.amber, label: "PAUSED", body: bars(C.amber) }));
     if (!s.recording) {
       return s.error
@@ -245,6 +286,7 @@ class Open extends Key {
   screen() { return SCREENS[String(this.settings.screen).trim().toLowerCase()] || SCREENS.library; }
   down() { if (!rekodr.command(this.screen().command)) this.alert(); }
   render() {
+    if (!rekodr.connected) return this.image(offlineKey(rekodr.starting, rekodr.accent));
     const s = this.screen();
     this.image(card({ accent: rekodr.accent, label: s.label, body: s.icon(rekodr.accent) }));
   }
