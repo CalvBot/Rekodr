@@ -173,86 +173,73 @@ static u16 loopback_port(const wchar_t *host)
     return 0;
 }
 
+// What http_get keeps of a 200: the body into `f` (at most 64 MB) or `mem` (at most 1 MB less a byte).
+struct HttpGot {
+    FILE   *f;
+    i64     file_len;
+    HttpMem mem;
+};
+
+static bool http_get_take(HttpRequest &q, const void *data, DWORD n)
+{
+    HttpGot &g = *(HttpGot *)q.ctx;
+    if (q.status != 200) return true;
+    if (!g.f) {
+        HttpRequest m = q;
+        m.ctx = &g.mem;
+        return http_take_mem(m, data, n);
+    }
+    g.file_len += n;
+    return g.file_len <= (64 << 20) && fwrite(data, 1, n, g.f) == n; // no picture or list is that big: not kept
+}
+
 static u32 http_get(const wchar_t *host, const wchar_t *path, const wchar_t *headers, const Path *file,
                     char **body = 0, i64 *body_len = 0, const char *post = 0, char *etag = 0, i32 etag_cap = 0)
 {
-    bool ok = false;
-    u32 answer = 0;
     if (etag && etag_cap) etag[0] = 0;
     u16 port = loopback_port(host);
     if (!port && wcsstr(host, L"://")) return 0;
     Path part = {};
+    HttpGot got = {};
+    got.mem.max = (1 << 20) - 1; // no answer here is that big
     if (file) {
         part = *file;
         wcsncat(part.s, L".part", MAX_PATH - wcslen(part.s) - 1);
+        if (!(got.f = _wfopen(part.s, L"wb"))) return 0;
     }
-    char *mem = 0;
-    i64 mem_len = 0, mem_cap = 0, file_len = 0;
-    HINTERNET session = WinHttpOpen(L"rekodr", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
-    HINTERNET conn = !session ? 0 : port ? WinHttpConnect(session, L"127.0.0.1", port, 0)
-                                         : WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET req = conn ? WinHttpOpenRequest(conn, post ? L"POST" : L"GET", path, 0, 0, 0, port ? 0 : WINHTTP_FLAG_SECURE) : 0;
-    DWORD post_len = post ? (DWORD)strlen(post) : 0;
-    if (req) {
-        DWORD unzip = WINHTTP_DECOMPRESSION_FLAG_ALL;
-        WinHttpSetOption(req, WINHTTP_OPTION_DECOMPRESSION, &unzip, sizeof unzip);
-        WinHttpSetTimeouts(req, 10000, 10000, 20000, 30000);
-        DWORD status = 0, len = sizeof status;
-        if (WinHttpSendRequest(req, headers && headers[0] ? headers : 0, headers && headers[0] ? (DWORD)-1L : 0,
-                               (void *)post, post_len, post_len, 0) &&
-            WinHttpReceiveResponse(req, 0) &&
-            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &status, &len, 0))
-            answer = status;
-        if (answer == 200 && etag && etag_cap) {
-            wchar_t w[128];
-            DWORD wl = sizeof w;
-            if (WinHttpQueryHeaders(req, WINHTTP_QUERY_ETAG, 0, w, &wl, 0)) wide_to_utf8(w, etag, etag_cap);
-        }
-        if (answer == 200) {
-            FILE *f = file ? _wfopen(part.s, L"wb") : 0;
-            if (f || !file) {
-                static thread_local char buf[65536];
-                ok = true;
-                for (;;) {
-                    DWORD got = 0;
-                    if (!WinHttpReadData(req, buf, sizeof buf, &got)) { ok = false; break; }
-                    if (!got) break;
-                    if (f) {
-                        file_len += got;
-                        if (file_len > (64 << 20)) { ok = false; break; } // no picture or list is that big: not kept
-                        if (fwrite(buf, 1, got, f) != got) { ok = false; break; }
-                    } else {
-                        if (mem_len + got + 1 > (1 << 20)) { ok = false; break; } // no answer here is that big
-                        if (mem_len + got + 1 > mem_cap) {
-                            mem_cap = (mem_len + got + 1) * 2;
-                            mem = (char *)realloc(mem, (size_t)mem_cap);
-                        }
-                        memcpy(mem + mem_len, buf, got);
-                        mem_len += got;
-                    }
-                    if (g_gamedb.stop) { ok = false; break; }
-                }
-                if (f) fclose(f);
-            }
-        } else if (answer != 404) { // "there's no such thing" is an answer: the caller says what it means
-            log_line("gamedb: %ls%ls answered %u (error %d)", host, path, answer, (int)GetLastError());
-        }
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (conn) WinHttpCloseHandle(conn);
-    if (session) WinHttpCloseHandle(session);
+    HttpRequest q = {};
+    q.host = port ? L"127.0.0.1" : host;
+    q.port = port;
+    q.plain = port != 0;
+    q.method = post ? L"POST" : L"GET";
+    q.path = path;
+    q.headers = headers;
+    if (post) q.body[0] = {post, 0, 0, (i64)strlen(post)};
+    q.timeouts[0] = q.timeouts[1] = 10000, q.timeouts[2] = 20000, q.timeouts[3] = 30000;
+    q.unzip = true;
+    q.take = http_get_take;
+    q.ctx = &got;
+    q.stop = &g_gamedb.stop;
+    q.etag = etag;
+    q.etag_cap = etag && etag_cap ? etag_cap : 0;
+    u32 answer = http_request(q);
+    if (answer != 200 && q.etag_cap) etag[0] = 0;
+    if (answer && answer != 200 && answer != 404) // "there's no such thing" is an answer: the caller says what it means
+        log_line("gamedb: %ls%ls answered %u", host, path, answer);
+    if (!answer) log_line("gamedb: %ls%ls: no answer (error %d)", host, path, (int)q.error);
+    bool ok = answer == 200;
+    if (got.f) fclose(got.f);
     if (file) {
         if (ok) ok = MoveFileExW(part.s, file->s, MOVEFILE_REPLACE_EXISTING) != 0;
         else DeleteFileW(part.s);
     }
     if (body && ok) {
-        if (!mem) mem = (char *)malloc(1);
-        mem[mem_len] = 0;
-        *body = mem;
-        if (body_len) *body_len = mem_len;
-        mem = 0;
+        if (!got.mem.p) got.mem.p = (char *)calloc(1, 1);
+        *body = got.mem.p;
+        if (body_len) *body_len = got.mem.len;
+        got.mem.p = 0;
     }
-    free(mem);
+    free(got.mem.p);
     return answer == 200 && !ok ? 0 : answer;
 }
 

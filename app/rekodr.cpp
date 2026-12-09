@@ -122,6 +122,7 @@ static void imgui_debug_print(const char *fmt, ...)
 }
 #include "events.cpp"
 #include "crypt.cpp"
+#include "http.cpp"
 #include "keep.cpp"
 #include "config.cpp"
 #include "package.cpp"
