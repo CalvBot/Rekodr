@@ -6297,117 +6297,95 @@ static void lib_watch_poll()
     if (InterlockedExchange(&g_lib_watch.fired, 0)) library_rescan(); // queued behind one that's running
 }
 
-static void screen_library()
+// The list down the left, docked to the window's left edge from the top bar to the bottom: on the same ground as
+// the top bar, with no line between it and the clips. A Games / Folders switch level with the Clips and
+// Sessions one and coloured like it, then all of them and each game in this view with how many it has, most
+// recent first, or this view's folders. The rows scroll on their own (the wheel, no bar) when there are more than
+// fit; the switch above them stays put.
+// The button at its foot, level with the footer, collapses it to a rail of icons, which stay where they were.
+static void lib_side_list(f32 fh, f32 switch_w)
 {
     Library &lib = g_app.library;
-    if (!lib.scanned && !lib.scanning) library_rescan();
-    lib_watch_poll();
-    if (!lib.folders_loaded) {
-        lib_folders_load();
+    bool &collapsed = g_app.config.games_collapsed;
+    f32 icon_end = kit_px(6 + 8 + 20); // a row's icon ends this far in from the list's left
+    f32 side_w = collapsed ? icon_end + kit_px(14) : switch_w + kit_px(12), side_h = ImGui::GetContentRegionAvail().y;
+    f32 pad_y = kit_px(LIB_PAD_Y);
+    ImVec2 s0 = ImGui::GetCursorScreenPos();
+    s0.x += kit_px(8); // the list, its foot button and the clips after it sit this far in from the window's edge
+    ImGui::SetCursorScreenPos(ImVec2(s0.x + kit_px(6), s0.y + pad_y));
+    f32 foot = fh + kit_px(6);
+    bool &by_folder = g_app.config.side_folders;
+    if (lib_side_toggle(side_w - kit_px(12), collapsed)) {
+        by_folder = !by_folder;
+        lib.folder_renaming = 0;
+        config_save(g_app.config, g_app.paths);
+        lib.scroll = lib.scroll_to = 0;
         lib_refilter();
     }
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 fh = ImGui::GetFrameHeight(), switch_w = kit_px(2 * 104 + 4); // both switches are switch_w by fh
-    // The list down the left, docked to the window's left edge from the top bar to the bottom: on the same ground as
-    // the top bar, with no line between it and the clips. A Games / Folders switch level with the Clips and
-    // Sessions one and coloured like it, then all of them and each game in this view with how many it has, most
-    // recent first, or this view's folders. The rows scroll on their own (the wheel, no bar) when there are more than
-    // fit; the switch above them stays put.
-    // The button at its foot, level with the footer, collapses it to a rail of icons, which stay where they were.
-    if (!lib.player.open) {
-        bool &collapsed = g_app.config.games_collapsed;
-        f32 icon_end = kit_px(6 + 8 + 20); // a row's icon ends this far in from the list's left
-        f32 side_w = collapsed ? icon_end + kit_px(14) : switch_w + kit_px(12), side_h = ImGui::GetContentRegionAvail().y;
-        f32 pad_y = kit_px(LIB_PAD_Y);
-        ImVec2 s0 = ImGui::GetCursorScreenPos();
-        s0.x += kit_px(8); // the list, its foot button and the clips after it sit this far in from the window's edge
-        ImGui::SetCursorScreenPos(ImVec2(s0.x + kit_px(6), s0.y + pad_y));
-        f32 foot = fh + kit_px(6);
-        bool &by_folder = g_app.config.side_folders;
-        if (lib_side_toggle(side_w - kit_px(12), collapsed)) {
-            by_folder = !by_folder;
-            lib.folder_renaming = 0;
-            config_save(g_app.config, g_app.paths);
-            lib.scroll = lib.scroll_to = 0;
-            lib_refilter();
+    f32 rows_y = ImGui::GetCursorScreenPos().y; // the rows start under the switch
+    ImGui::BeginChild("##gameside", ImVec2(side_w - kit_px(12), s0.y + side_h - pad_y - foot - rows_y), 0,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+    i32 pick = -1;
+    static char game_target[64]; // the game a right-click menu is about
+    bool game_menu = false;
+    i32 order[LIB_MAX_GAMES + 1] = {0}; // All games, then the favourite games, then the rest
+    i32 shown = by_folder ? 0 : 1 + lib_favourite_order("games", lib.game_count, [&](i32 i) { return (const char *)lib.games[i]; }, order + 1);
+    for (i32 o = 1; o < shown; o++) order[o]++;
+    if (by_folder) lib_folder_list(side_w - kit_px(12), collapsed);
+    else for (i32 o = 0; o < shown; o++) {
+        i32 c = order[o];
+        const char *name = c == 0 ? "All games" : lib.games[c - 1];
+        bool active = c == 0 ? !lib.game[0] : !strcmp(lib.game, name);
+        ImGui::PushID(c);
+        // No game gets a built-in glyph: a monitor for Desktop, a video for files not ours; a custom game a
+        // controller
+        bool none = c > 0 && game_is_none(name), custom = c > 0 && !none && game_is_custom(name);
+        const char *glyph = custom ? ICON_GAME : !none ? 0 : !strcmp(name, GAME_DESKTOP) ? ICON_MONITOR : ICON_VIDEO;
+        if (lib_game_item(c == 0 || none || custom ? 0 : name, name, c == 0 ? lib.range_count : lib.game_items[c - 1], active,
+                          side_w - kit_px(12), collapsed, glyph, c > 0 && lib_favourite_find("games", name) >= 0))
+            pick = c;
+        if (c > 0 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            str_set(game_target, name);
+            game_menu = true;
         }
-        f32 rows_y = ImGui::GetCursorScreenPos().y; // the rows start under the switch
-        ImGui::BeginChild("##gameside", ImVec2(side_w - kit_px(12), s0.y + side_h - pad_y - foot - rows_y), 0,
-                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-        i32 pick = -1;
-        static char game_target[64]; // the game a right-click menu is about
-        bool game_menu = false;
-        i32 order[LIB_MAX_GAMES + 1] = {0}; // All games, then the favourite games, then the rest
-        i32 shown = by_folder ? 0 : 1 + lib_favourite_order("games", lib.game_count, [&](i32 i) { return (const char *)lib.games[i]; }, order + 1);
-        for (i32 o = 1; o < shown; o++) order[o]++;
-        if (by_folder) lib_folder_list(side_w - kit_px(12), collapsed);
-        else for (i32 o = 0; o < shown; o++) {
-            i32 c = order[o];
-            const char *name = c == 0 ? "All games" : lib.games[c - 1];
-            bool active = c == 0 ? !lib.game[0] : !strcmp(lib.game, name);
-            ImGui::PushID(c);
-            // No game gets a built-in glyph: a monitor for Desktop, a video for files not ours; a custom game a
-            // controller
-            bool none = c > 0 && game_is_none(name), custom = c > 0 && !none && game_is_custom(name);
-            const char *glyph = custom ? ICON_GAME : !none ? 0 : !strcmp(name, GAME_DESKTOP) ? ICON_MONITOR : ICON_VIDEO;
-            if (lib_game_item(c == 0 || none || custom ? 0 : name, name, c == 0 ? lib.range_count : lib.game_items[c - 1], active,
-                              side_w - kit_px(12), collapsed, glyph, c > 0 && lib_favourite_find("games", name) >= 0))
-                pick = c;
-            if (c > 0 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
-                str_set(game_target, name);
-                game_menu = true;
-            }
-            ImGui::PopID();
-        }
-        if (game_menu) ImGui::OpenPopup("game_menu");
-        lib_popup_style_push(6);
-        if (ImGui::BeginPopup("game_menu")) {
-            bool favourite = lib_favourite_find("games", game_target) >= 0;
-            if (lib_menu_item(favourite ? ICON_STAR : ICON_STAR_FILL, favourite ? "Unfavourite" : "Favourite"))
-                lib_favourite_set("games", game_target, !favourite);
-            ImGui::EndPopup();
-        }
-        lib_popup_style_pop();
-        kit_scroll_fade_window();
-        ImGui::EndChild();
-        // The collapse button at the list's foot: in its bottom left corner, in the middle of the rail it collapses to,
-        // so it's in the same place either way and only its arrow turns.
-        f32 rail_w = icon_end + kit_px(14);
-        ImGui::SetCursorScreenPos(ImVec2(floorf(s0.x + (rail_w - fh) / 2), s0.y + side_h - pad_y - fh));
-        kit_next_tip(collapsed ? "Show the list" : "Collapse the list");
-        if (kit_icon_button(collapsed ? ICON_RIGHT : ICON_LEFT, "##games_collapse")) {
-            collapsed = !collapsed;
-            config_save(g_app.config, g_app.paths);
-            log_line("library: the list on the left %s", collapsed ? "collapsed" : "shown");
-        }
-        if (pick >= 0) {
-            if (pick == 0) lib.game[0] = 0;
-            else str_set(lib.game, lib.games[pick - 1]);
-            lib.scroll = lib.scroll_to = 0;
-            lib_refilter();
-        }
-        ImGui::SetCursorScreenPos(ImVec2(s0.x + side_w - kit_px(14), s0.y)); // the clips start 16 px past the list's rows
+        ImGui::PopID();
     }
+    if (game_menu) ImGui::OpenPopup("game_menu");
+    lib_popup_style_push(6);
+    if (ImGui::BeginPopup("game_menu")) {
+        bool favourite = lib_favourite_find("games", game_target) >= 0;
+        if (lib_menu_item(favourite ? ICON_STAR : ICON_STAR_FILL, favourite ? "Unfavourite" : "Favourite"))
+            lib_favourite_set("games", game_target, !favourite);
+        ImGui::EndPopup();
+    }
+    lib_popup_style_pop();
+    kit_scroll_fade_window();
+    ImGui::EndChild();
+    // The collapse button at the list's foot: in its bottom left corner, in the middle of the rail it collapses to,
+    // so it's in the same place either way and only its arrow turns.
+    f32 rail_w = icon_end + kit_px(14);
+    ImGui::SetCursorScreenPos(ImVec2(floorf(s0.x + (rail_w - fh) / 2), s0.y + side_h - pad_y - fh));
+    kit_next_tip(collapsed ? "Show the list" : "Collapse the list");
+    if (kit_icon_button(collapsed ? ICON_RIGHT : ICON_LEFT, "##games_collapse")) {
+        collapsed = !collapsed;
+        config_save(g_app.config, g_app.paths);
+        log_line("library: the list on the left %s", collapsed ? "collapsed" : "shown");
+    }
+    if (pick >= 0) {
+        if (pick == 0) lib.game[0] = 0;
+        else str_set(lib.game, lib.games[pick - 1]);
+        lib.scroll = lib.scroll_to = 0;
+        lib_refilter();
+    }
+    ImGui::SetCursorScreenPos(ImVec2(s0.x + side_w - kit_px(14), s0.y)); // the clips start 16 px past the list's rows
+}
 
-    // Everything else, the player too, right of the list in the screen's usual padding (the Library's screen has
-    // none of its own, so the list reaches the window's edges)
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kit_px(UI_GUTTER), kit_px(LIB_PAD_Y)));
-    ImGui::BeginChild("##libmain", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
-    ImGui::PopStyleVar();
-    lib_uploads_poll();
-    lib_note_draw();
-    if (lib.player.open) {
-        lib_player_view();
-        ImGui::EndChild();
-        return;
-    }
+// Header, all of one height: the Clips / Sessions switch, then pills that each drop a list (the date range, the
+// order), and the search on the right. A list that is narrowing what's shown is outlined.
+static void lib_header(f32 full_w, f32 fh, f32 switch_w)
+{
+    Library &lib = g_app.library;
     ImGuiIO &io = ImGui::GetIO();
-    dl = ImGui::GetWindowDrawList();
-    f32 full_w = ImGui::GetContentRegionAvail().x;
-
-    // Header, all of one height: the Clips / Sessions switch, then pills that each drop a list (the date range, the
-    // order), and the search on the right. A list that is narrowing what's shown is outlined.
     ImVec2 h0 = ImGui::GetCursorScreenPos();
     static const char *const views[] = {ICON_VIDEO "  Clips", ICON_GAME "  Sessions"};
     static const char *const ranges[] = {"All time", "Today", "This week", "This month", "Custom"};
@@ -6531,16 +6509,14 @@ static void screen_library()
     }
     }
     ImGui::SetCursorScreenPos(ImVec2(h0.x, h0.y + fh + kit_px(16)));
+}
 
-
-    g_lib_missing = 0;
-    lib_unsaved_over = false;
-    if (lib.view == LIB_SESSIONS) lib_unsaved_row(full_w);
-    else lib_posters_ahead();
-
-
-    // The grid fills what's left above the footer and scrolls: the wheel, Page Up / Page Down, Home / End, or the
-    // bar on its right.
+// The grid fills what's left above the footer and scrolls: the wheel, Page Up / Page Down, Home / End, or the
+// bar on its right. Returns its height.
+static f32 lib_grid(f32 full_w, f32 fh)
+{
+    Library &lib = g_app.library;
+    ImGuiIO &io = ImGui::GetIO();
     f32 foot_h = fh;
     ImVec2 g0 = ImGui::GetCursorScreenPos();
     f32 grid_h = ImGui::GetContentRegionAvail().y - foot_h - kit_px(8);
@@ -6578,7 +6554,7 @@ static void screen_library()
     ImGui::SetCursorScreenPos(ImVec2(g0.x - edge, g0.y));
     ImGui::BeginChild("##grid", ImVec2(edge + full_w + bar_w, grid_h), 0,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
-    dl = ImGui::GetWindowDrawList();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
     if (!popup && !ctrl && io.MouseWheel != 0 &&
         (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || (lib_unsaved_over && !io.KeyShift)))
         lib.scroll_to -= io.MouseWheel * floorf(card_h * 0.6f);
@@ -6659,7 +6635,6 @@ static void screen_library()
     kit_scroll_fade(g0, ImVec2(g0.x + full_w, g0.y + grid_h), lib.scroll, max_scroll - lib.scroll);
     ImGui::SetCursorScreenPos(g0); // the cards above and below the view don't count as this window's content
     ImGui::EndChild();
-    dl = ImGui::GetWindowDrawList();
     if (lib.open_menu) ImGui::OpenPopup("card_menu");
     lib.open_menu = false;
     card_menu();
@@ -6677,8 +6652,14 @@ static void screen_library()
                 (now_us() - g_lib_first_us) / 1000.0);
         g_lib_switch_us = 0;
     }
+    return grid_h;
+}
 
-    // Footer: how many, and the last message.
+// Footer: how many, and the last message.
+static void lib_footer(ImVec2 g0, f32 grid_h, f32 full_w, f32 fh)
+{
+    Library &lib = g_app.library;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(ImVec2(g0.x, g0.y + grid_h + kit_px(8)));
     ImVec2 f0 = ImGui::GetCursorScreenPos();
     char count[120], span[48] = "";
@@ -6721,6 +6702,43 @@ static void screen_library()
     }
     text_clipped(dl, ImVec2(msg_x, ty), msg_end - msg_x, col32(lib.message_error ? 0xff8a92 : COL_DIM), lib.message);
     ImGui::SetCursorScreenPos(ImVec2(f0.x, f0.y + fh));
+}
+
+static void screen_library()
+{
+    Library &lib = g_app.library;
+    if (!lib.scanned && !lib.scanning) library_rescan();
+    lib_watch_poll();
+    if (!lib.folders_loaded) {
+        lib_folders_load();
+        lib_refilter();
+    }
+    f32 fh = ImGui::GetFrameHeight(), switch_w = kit_px(2 * 104 + 4); // both switches are switch_w by fh
+    if (!lib.player.open) lib_side_list(fh, switch_w);
+
+    // Everything else, the player too, right of the list in the screen's usual padding (the Library's screen has
+    // none of its own, so the list reaches the window's edges)
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kit_px(UI_GUTTER), kit_px(LIB_PAD_Y)));
+    ImGui::BeginChild("##libmain", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar();
+    lib_uploads_poll();
+    lib_note_draw();
+    if (lib.player.open) {
+        lib_player_view();
+        ImGui::EndChild();
+        return;
+    }
+    f32 full_w = ImGui::GetContentRegionAvail().x;
+    lib_header(full_w, fh, switch_w);
+
+    g_lib_missing = 0;
+    lib_unsaved_over = false;
+    if (lib.view == LIB_SESSIONS) lib_unsaved_row(full_w);
+    else lib_posters_ahead();
+    ImVec2 g0 = ImGui::GetCursorScreenPos();
+    f32 grid_h = lib_grid(full_w, fh);
+    lib_footer(g0, grid_h, full_w, fh);
     ImGui::EndChild();
 }
 
