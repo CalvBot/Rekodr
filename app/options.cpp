@@ -2713,7 +2713,7 @@ static void mic_sound_popup()
             ImGui::SetCursorScreenPos(ImVec2(row.x + w - dp(180), row.y));
             if (kit_segmented("##chans", chans, 2, &sel, dp(90))) {
                 in->stereo = sel == 1;
-                log_line("options: mic %s %s", in->name, chans[sel]);
+                log_named("options: mic %s %s", in->name, chans[sel]);
                 options_apply(APPLY_AUDIO);
             }
         }
@@ -2771,7 +2771,7 @@ static void mic_sound_popup()
         if (e) *e = s;
     }
     if (done) {
-        log_line("options: mic sound %s", p.name);
+        log_named("options: mic sound %s", p.name);
         options_apply(0);
         mic_test_resound(s);
     }
@@ -2831,10 +2831,10 @@ static void opt_mics(Config &c)
         ImGui::PopID();
         opt_row_end();
         if (what == 1) {
-            log_line("options: mic %s %s", d.name, d.on ? "on" : "off");
+            log_named("options: mic %s %s", d.name, d.on ? "on" : "off");
             options_apply(APPLY_AUDIO);
         } else if (what == 2) {
-            log_line("options: mic %s removed", d.name);
+            log_named("options: mic %s removed", d.name);
             if (!_stricmp(d.id, c.primary_mic)) c.primary_mic[0] = 0;
             memmove(&c.inputs[i], &c.inputs[i + 1], (c.input_count - i - 1) * sizeof c.inputs[0]);
             c.input_count--;
@@ -2855,7 +2855,7 @@ static void opt_mics(Config &c)
         if (opt_row_combo("Main mic", "The one in the Mix; the others get tracks of their own", "##mainmic", items, 0,
                           n, &at, dp(220))) {
             str_set(c.primary_mic, at > 0 ? c.inputs[at - 1].id : "");
-            log_line("options: main mic %s", items[at]);
+            log_named("options: main mic %s", items[at]);
             options_apply(0);
         }
     }
@@ -2880,7 +2880,7 @@ static void opt_mics(Config &c)
                 InputDevice d = m.dev[idx[k]];
                 d.on = true, d.stereo = false;
                 c.inputs[c.input_count++] = d;
-                log_line("options: mic %s added", d.name);
+                log_named("options: mic %s added", d.name);
                 options_apply(APPLY_AUDIO);
             }
         if (!n) opt_combo_item(none[0], 0, false, true);
