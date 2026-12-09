@@ -3122,6 +3122,17 @@ static void test_play_gap()
     T(tl_video_near(t0 + 3590 * TL_SEC));
     T(tl_play_from(t0 - 10 * TL_SEC) == t0);
     T(tl_play_from(t0 - 7200 * TL_SEC) == t0 - 7200 * TL_SEC && !tl_video_near(t0 - 7200 * TL_SEC));
+    // A save while a Share saves would take over the Share's job
+    Timeline &tl = g_app.timeline;
+    i64 in = tl.sel_in, out = tl.sel_out;
+    u8 step = tl.share_step;
+    tl.sel_in = t0 + TL_SEC;
+    tl.sel_out = t0 + 5 * TL_SEC;
+    tl.share_step = TL_SHARE_SAVING;
+    T(!tl_save(SAVE_CLIP, false) && !tl_save(SAVE_SESSION, false));
+    tl.sel_in = in;
+    tl.sel_out = out;
+    tl.share_step = step;
     g_app.timeline.idx = before;
 }
 

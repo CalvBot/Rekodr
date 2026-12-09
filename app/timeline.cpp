@@ -959,7 +959,7 @@ static void clip_audio_text(const ClipAudio &a, char *out, i32 cap);
 static bool tl_save(SaveKind kind, bool edit)
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || !tl.idx) return false;
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || tl_sharing() || !tl.idx) return false; // one job
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
     u32 id = 0;
     if (kind == SAVE_SESSION)
@@ -3886,7 +3886,7 @@ static void screen_timeline()
     // --- One row under the preview: Play and the playhead's time, zoom and pan, what's going on, then the selection
     // and its saves on the right. Every part has its own place, so nothing moves.
     {
-        bool busy = tl.job_edit; // waiting for the save to open the editor
+        bool busy = tl.job_edit || tl_sharing(); // waiting for the save to open the editor, or a Share's save
         GameTime games[16];
         i32 game_count = has_sel ? games_in(b, tl.sel_in, tl.sel_out, games, COUNT(games)) : 0;
         bool has_video = has_sel && tl_has_video(b, tl.sel_in, tl.sel_out);
@@ -3957,7 +3957,8 @@ static void screen_timeline()
         else if (js.done) str_set(share_label, js.line);
         else str_set(share_label, ICON_SHARE "  Share");
         ImVec2 share_at = ImGui::GetCursorScreenPos();
-        i32 sb = kit_split_button(share_label, "##tlshare", KIT_SECONDARY, ImVec2(w4, 0), sharing || can, can, -1,
+        bool share_on = sharing || can;
+        i32 sb = kit_split_button(share_label, "##tlshare", KIT_SECONDARY, ImVec2(w4, 0), share_on, share_on, -1,
                                   js.running ? "Cancel the share" : "Share the selection. Right-click for more options",
                                   "More share options");
         if (js.running) {
