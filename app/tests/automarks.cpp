@@ -643,8 +643,8 @@ TEST(test_seen_stores)
     Path keep_local = g_app.paths.local_dir;
     swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%lsrekodr-seen-%u", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.local_dir.s, 0);
-    static RustSeen keep_rust[RUST_SEEN_MAX];
-    static ReplaySeen keep_rp[REPLAYS_SEEN_MAX];
+    static SeenEntry keep_rust[RUST_SEEN_MAX];
+    static SeenEntry keep_rp[REPLAYS_SEEN_MAX];
     memcpy(keep_rust, g_rust.seen, sizeof keep_rust);
     memcpy(keep_rp, g_rp.seen, sizeof keep_rp);
     i32 keep_rust_n = g_rust.seen_count, keep_rp_n = g_rp.seen_count;

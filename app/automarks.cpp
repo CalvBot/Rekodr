@@ -77,6 +77,43 @@ static void am_push(AutoMark *out, i32 cap, i32 *n, u32 event, u8 colour, const 
     str_set(m.detail, detail ? detail : "");
 }
 
+// What a game's reader marked already, so nothing is marked twice (rust.tsv, replays.tsv): a key and a time each,
+// kept in a file as "<16 hex key>\t<time>" lines.
+struct SeenEntry { u64 key; i64 t_us; };
+
+// Reads up to `max` entries from `file`, skipping a line that doesn't read. 0 when there's no file.
+static i32 seen_load(const Path &file, SeenEntry *out, i32 max)
+{
+    char *text = read_file(file.s, 0);
+    if (!text) return 0;
+    i32 n = 0;
+    for (char *line = text; *line && n < max;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        SeenEntry s = {};
+        if (sscanf(line, "%llx\t%lld", &s.key, &s.t_us) == 2) out[n++] = s;
+        if (!end) break;
+        line = end + 1;
+    }
+    free(text);
+    return n;
+}
+
+// Adds one, dropping the oldest when the list is full.
+static void seen_push(SeenEntry *s, i32 *n, i32 max, u64 key, i64 t_us)
+{
+    if (*n == max) memmove(s, s + 1, sizeof s[0] * --*n);
+    s[(*n)++] = {key, t_us};
+}
+
+static void seen_write(const Path &file, const SeenEntry *s, i32 n)
+{
+    FILE *f = _wfopen(file.s, L"wb");
+    if (!f) return;
+    for (i32 i = 0; i < n; i++) fprintf(f, "%016llx\t%lld\n", s[i].key, s[i].t_us);
+    fclose(f);
+}
+
 // A marker at `t` (microseconds) to the main thread, for the games read after the fact (replays, Rust, Tarkov).
 static void am_post_late(i64 t, u32 event, u8 colour, const char *note, const char *detail)
 {
