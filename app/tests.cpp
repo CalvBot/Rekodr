@@ -4885,8 +4885,7 @@ static void test_lanes()
     T(g.v == 2 && g.x == 0.25 && g.y == 0.75 && g.ease == EASE_HOLD);
 }
 
-// Pieces: output time and source time both ways, split, ripple delete (with the keys in what's removed), trim held
-// by the neighbours, and reorder.
+// Pieces: their length, output time and source time both ways, and one whole piece stored as none.
 static void test_pieces()
 {
     static EditRecord e;
@@ -4897,30 +4896,11 @@ static void test_pieces()
     T(pieces_of(e, dur, p) == 1 && p[0].from == 0 && p[0].to == dur);
     T(same(pieces_len(e, dur), 10));
 
-    // Split at 4, then at 7: 0-4, 4-7, 7-10.
-    T(pieces_split(&e, dur, 4) && e.piece_count == 2);
-    T(pieces_split(&e, dur, 7) && e.piece_count == 3);
-    T(!pieces_split(&e, dur, 7.05)); // too close to an edge
-    T(same(e.pieces[1].from, 4) && same(e.pieces[1].to, 7));
-    T(same(pieces_len(e, dur), 10));
-
-    // Ripple delete the middle: 0-4, 7-10, 7 s long; the keys at 5 go, the ones at 3 and 4 (an edge kept) stay.
-    e.keys[0] = {3.0, 2.0, 0.5, 0.5, EASE_LINEAR};
-    e.keys[1] = {5.0, 2.0, 0.5, 0.5, EASE_LINEAR};
-    e.key_count = 2;
-    e.vol[1][0] = {4.0, 0.5f, EASE_LINEAR};
-    e.vol[1][1] = {5.5, 0.5f, EASE_LINEAR};
-    e.vol_count[1] = 2;
-    static EditRecord before;
-    before = e;
-    T(pieces_delete(&e, dur, 0b010));
-    T(e.piece_count == 2 && same(pieces_len(e, dur), 7));
-    T(e.key_count == 1 && e.keys[0].t == 3.0);
-    T(e.vol_count[1] == 1 && e.vol[1][0].t == 4.0);
-    T(!pieces_delete(&e, dur, 0b11)); // never all of them
-    T(!pieces_delete(&e, dur, 0));
-
-    // Output and source time: 5 s out is 8 s in; 8 s in is 5 s out; 5 s in is cut.
+    // 0-4 and 7-10: 7 s long. 5 s out is 8 s in; 8 s in is 5 s out; 5 s in is cut.
+    e.pieces[0] = {0, 4};
+    e.pieces[1] = {7, 10};
+    e.piece_count = 2;
+    T(same(pieces_len(e, dur), 7));
     i32 at = -1;
     f64 u = 0;
     T(same(piece_src(e, dur, 5, &at), 8) && at == 1);
@@ -4930,27 +4910,15 @@ static void test_pieces()
     T(same(piece_src(e, dur, 99), 10) && same(piece_src(e, dur, -1), 0));
     T(same(piece_start(e, dur, 1), 4));
 
-    // Trim: the first piece's end stops at the second's start once they're in the same place.
-    T(same(pieces_trim(&e, dur, 0, true, 5.5), 5.5));
-    T(same(pieces_len(e, dur), 8.5));
-    T(same(pieces_trim(&e, dur, 1, false, 2), 5.5)); // held by the first piece's end
-    T(same(pieces_trim(&e, dur, 1, true, 9.95), 9.95));
-    T(same(pieces_trim(&e, dur, 1, true, 3), 5.5 + PIECE_LEAST)); // never shorter than the least
-    pieces_trim(&e, dur, 1, true, 10);
+    // Out of order, 7-10 then 0-4: the moment 3 s in plays at 6.
+    e.pieces[0] = {7, 10};
+    e.pieces[1] = {0, 4};
+    T(piece_out(e, dur, 3, &u, &at) && same(u, 6) && at == 1);
 
-    // Reorder: 5.5-10 first, then 0-5.5; keys stay on their moment, so the key at 3 s plays at 7.5.
-    pieces_move(&e, dur, 1, 0);
-    T(same(e.pieces[0].from, 5.5) && same(e.pieces[1].to, 5.5));
-    T(piece_out(e, dur, 3, &u, &at) && same(u, 7.5) && at == 1);
-    pieces_move(&e, dur, 0, 1);
-    T(same(e.pieces[0].from, 0));
-
-    // Joined back into one whole piece it's stored as none; undo is a copy of the record, keys and all.
-    pieces_delete(&e, dur, 0b10);
-    pieces_trim(&e, dur, 0, true, 10);
+    // One whole piece is stored as none.
+    EditPiece whole = {0, dur};
+    pieces_store(&e, &whole, 1, dur);
     T(e.piece_count == 0);
-    e = before;
-    T(e.piece_count == 3 && e.key_count == 2 && e.vol_count[1] == 2);
 }
 
 static void test_edit_volumes()

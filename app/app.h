@@ -570,8 +570,9 @@ struct BufferIdx {
     i64             video_written_us;     // last write of the newest run's list.csv: recent = recording now
 };
 
-// save.cpp: turning ranges of the buffer into files (clips, sessions; later Keep and Share), one ffmpeg at a time
-// on a worker thread. `jobs` is what the UI shows; the worker reports into it through EV_SAVE events.
+// save.cpp: turning ranges of the buffer into files (clips, sessions, the editor's Keep and Share, links and renders),
+// one ffmpeg at a time on a worker thread. `jobs` is what the UI shows; the worker reports into it through EV_SAVE
+// events.
 enum SaveKind : u8 {
     SAVE_CLIP,    // a range of the buffer into Clips\<year>
     SAVE_SESSION, // a range of the buffer into Sessions\<year>
