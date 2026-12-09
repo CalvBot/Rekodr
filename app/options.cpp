@@ -459,8 +459,7 @@ static void opt_card_end(f32 space_after = 12)
 // Opens a folder in Explorer (made first if it isn't there yet).
 static void opt_open_dir(Path dir)
 {
-    CreateDirectoryW(dir.s, 0);
-    ShellExecuteW(0, L"open", dir.s, 0, 0, SW_SHOWNORMAL);
+    shell_open(dir.s, 0, true);
     log_line("options: opened a cache folder");
 }
 
@@ -1844,7 +1843,7 @@ static void folder_open(const char *path)
     if (star) *star = 0;
     wchar_t w[MAX_PATH];
     utf8_to_wide(u, w, MAX_PATH);
-    ShellExecuteW(0, L"open", w, 0, 0, SW_SHOWNORMAL);
+    shell_open(w);
     log_line("showing %s in Explorer", u);
 }
 
@@ -3400,7 +3399,12 @@ static bool pick_file(const Path &start, Path *out, const wchar_t *kind, const w
         }
     }
     bool ok = false;
-    if (SUCCEEDED(d->Show(g_app.ui.hwnd))) {
+    HRESULT shown;
+    {
+        FRAME_PART("file dialog"); // open until the player picks: the frame waits, the window doesn't hang
+        shown = d->Show(g_app.ui.hwnd);
+    }
+    if (SUCCEEDED(shown)) {
         IShellItem *item = 0;
         if (SUCCEEDED(d->GetResult(&item))) {
             wchar_t *p = 0;
@@ -5543,10 +5547,10 @@ static void options_integrations()
                   sw + dp(12) + bw);
     {
         f32 x = ImGui::GetCursorScreenPos().x;
-        opt_status(sd.known ? sd_text[sd_st] : "", sd_col, x + sw, x);
+        opt_status(sd.known ? sd_text[sd_st] : "Looking", sd.known ? sd_col : COL_DIM, x + sw, x);
         ImGui::SetCursorScreenPos(ImVec2(x + sw + dp(12), opt_row_frame_y()));
         if (!sd.known) {
-            // no button until the worker has looked once
+            kit_button("Install keys##sd", KIT_SECONDARY, ImVec2(bw, 0), false); // greyed until the first look
         } else if (sd_st == SD_NONE || sd_st == SD_NO_APP) {
             char label[64];
             snprintf(label, sizeof label, "%s##sd", sd_st == SD_NO_APP ? GET_APP : "Get Stream Deck");
@@ -5555,7 +5559,7 @@ static void options_integrations()
         } else if (sd_st == SD_STOPPED) {
             if (kit_button("Start Stream Deck##sd", KIT_SECONDARY, ImVec2(bw, 0))) {
                 Path exe;
-                if (streamdeck_exe(&exe)) ShellExecuteW(0, L"open", exe.s, 0, 0, SW_SHOWNORMAL);
+                if (streamdeck_exe(&exe)) shell_open(exe.s);
             }
         } else if (kit_button(sd_st == SD_NO_KEYS ? "Install keys##sd" : "Reinstall keys##sd", sd_st == SD_NO_KEYS ? KIT_PRIMARY : KIT_SECONDARY,
                               ImVec2(bw, 0), sd.plugin_with_us && !sd.busy)) {
@@ -5746,7 +5750,12 @@ static bool pick_folder(const Path &start, Path *out, HWND owner)
         folder->Release();
     }
     bool ok = false;
-    if (SUCCEEDED(d->Show(owner ? owner : g_app.ui.hwnd))) {
+    HRESULT shown;
+    {
+        FRAME_PART("folder dialog");
+        shown = d->Show(owner ? owner : g_app.ui.hwnd);
+    }
+    if (SUCCEEDED(shown)) {
         IShellItem *item = 0;
         if (SUCCEEDED(d->GetResult(&item))) {
             wchar_t *p = 0;
@@ -7232,7 +7241,7 @@ static void opt_general_about(Config &c)
     snprintf(ffname, sizeof ffname, "FFmpeg %s", av_version_info());
     opt_row_begin(ffname, "Records and saves the video. Its libraries come with " APP_NAME ", under the GPL", src_w);
     if (kit_button("Source##ffsource", KIT_SECONDARY, ImVec2(src_w, 0)))
-        ShellExecuteW(0, L"open", L"https://github.com/CalvBot/Rekodr/releases/tag/" FFMPEG_TAG, 0, 0, SW_SHOWNORMAL);
+        shell_open(L"https://github.com/CalvBot/Rekodr/releases/tag/" FFMPEG_TAG);
     opt_row_end();
     opt_card_end(0);
 }

@@ -11,7 +11,7 @@ static void open_url(const char *url)
 {
     wchar_t w[512];
     utf8_to_wide(url, w, COUNT(w));
-    ShellExecuteW(0, L"open", w, 0, 0, SW_SHOWNORMAL);
+    shell_open(w);
     log_line("opened %s", url);
 }
 
