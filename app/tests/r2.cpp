@@ -1,7 +1,7 @@
 // Included by tests.cpp, after rekodr.cpp and the shared helpers above the include: the links (r2.cpp).
 
 // Links (r2.cpp): request signing, names, the history file, limits and what cleanup removes
-static void test_r2()
+TEST(test_r2)
 {
     { // connecting a bucket fills in its settings
         static Config c;

@@ -18,7 +18,7 @@ static i32 cs2_feed(Cs2Seen *s, const char *watched, const char *map_phase, cons
     return cs2_marks(s, events, body, (i64)strlen(body), out, 8);
 }
 
-static void test_automarks()
+TEST(test_automarks)
 {
     AutoMark m[16];
     Cs2Seen s = {};

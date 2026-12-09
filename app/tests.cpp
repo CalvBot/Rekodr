@@ -21,6 +21,25 @@ static i32 g_failed, g_checked;
         } \
     } while (0)
 
+// A test: TEST(test_name) { ... } in place of a function. main runs them in the order they are defined, the files
+// tests.cpp includes counted where their #include is.
+static void (*g_tests[256])();
+static i32 g_test_count;
+struct TestAdd {
+    TestAdd(void (*fn)())
+    {
+        if (g_test_count == COUNT(g_tests)) {
+            printf("FAILED: more tests than g_tests holds\n");
+            exit(1);
+        }
+        g_tests[g_test_count++] = fn;
+    }
+};
+#define TEST(name) \
+    static void name(); \
+    static TestAdd name##_add(name); \
+    static void name()
+
 // The tests run as a test copy (REKODR_HOME), which records only its test picture: while one of these lives, this
 // thread builds captures as the real Rekodr does, for the screen, a window or a camera. Its home, folders, pipes and
 // names stay the test copy's.
@@ -31,7 +50,7 @@ struct AsRealCopy {
 };
 
 // The game picker's rows, and which picks are custom games or may be told to the art service
-static void test_game_pick()
+TEST(test_game_pick)
 {
     const char games[3][64] = {"Minecraft", "Desktop", "Other"};
     const char online[2][128] = {"Simon", "Simon Says"};
@@ -88,7 +107,7 @@ static void test_game_pick()
     T(!game_is_custom("Simon") && game_pick_known(lib_row));
 }
 
-static void test_select_range()
+TEST(test_select_range)
 {
     const u64 keys[] = {10, 20, 30, 40, 50};
     i32 lo = -1, hi = -1;
@@ -101,7 +120,7 @@ static void test_select_range()
 }
 
 // Tags: how a typed one is made into a tag, putting tags on and off a list, and searching for them
-static void test_tags()
+TEST(test_tags)
 {
     char t[LIB_TAG_MAX];
     lib_tag_clean("  #Ace,|Shot ", t, sizeof t);
@@ -121,7 +140,7 @@ static void test_tags()
 
 // A rename shows at once, and a scan that listed the folder before it can't bring the old name back; one started
 // after it ends that.
-static void test_rename_kept()
+TEST(test_rename_kept)
 {
     Library &lib = g_app.library;
     LibItem it = {};
@@ -148,7 +167,7 @@ static void test_rename_kept()
 }
 
 // Clicks on cards: which select, which play, and where the anchor goes. Keys 1 to 10 in the grid's order.
-static void test_card_clicks()
+TEST(test_card_clicks)
 {
     Library &lib = g_app.library;
     lib.item_count = lib.shown_count = 10;
@@ -186,7 +205,7 @@ static void test_card_clicks()
 }
 
 // Copies of a file (same size and time) each get a key of their own; the first keeps the plain one.
-static void test_unique_keys()
+TEST(test_unique_keys)
 {
     static u64 seen[LIB_MAX_ITEMS * 2];
     memset(seen, 0, sizeof seen);
@@ -199,7 +218,7 @@ static void test_unique_keys()
 }
 
 // The player's sound menu: all of a file's tracks ticked plays its Mix, any fewer plays the ticked ones.
-static void test_sound_plan()
+TEST(test_sound_plan)
 {
     i32 out[MEDIA_MAX_TRACKS];
     T(lib_sound_plan(true, 4, 0, out) == -1);                          // Mix + 3, all ticked: the Mix
@@ -213,7 +232,7 @@ static void test_sound_plan()
 
 // A test copy records video only when its settings say test_record = true, and sound never: it opens no audio
 // capture client, an app's or a mic's, whatever its settings; the real Rekodr always records.
-static void test_capture_allowed()
+TEST(test_capture_allowed)
 {
     static Config c;
     config_defaults(&c, g_app.paths);
@@ -268,7 +287,7 @@ static void remove_tree(const Path &dir);
 
 // A recorder whose beat stands still is waited for while its video is still being written (its newest run's list
 // grew within 5 s), and a dump of it is written before it's ended. ScreenWatch's look never holds up its caller.
-static void test_recorder_hang()
+TEST(test_recorder_hang)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -339,7 +358,7 @@ static void test_recorder_hang()
 }
 
 // With no copy running, only a plain start or `open` starts Rekodr; quit, save and the rest exit
-static void test_command_starts_app()
+TEST(test_command_starts_app)
 {
     T(command_starts_app(""));
     T(command_starts_app("open"));
@@ -349,7 +368,7 @@ static void test_command_starts_app()
     T(!command_starts_app("opener"));
 }
 
-static void test_lengths()
+TEST(test_lengths)
 {
     T(parse_length_secs("30s") == 30);
     T(parse_length_secs("2m") == 120);
@@ -374,7 +393,7 @@ static void test_lengths()
 }
 
 // Names from the template in Options are shown as their date and time; others as they are
-static void test_shown_names()
+TEST(test_shown_names)
 {
     str_set(g_app.config.name_template, SAVE_NAME_DEFAULT);
     g_app.config.clock_24h = false;
@@ -440,7 +459,7 @@ static void test_shown_names()
 }
 
 // The Library's headings: periods back from today, then months, each period one run of days
-static void test_lib_periods()
+TEST(test_lib_periods)
 {
     char out[32];
     i64 now = now_us(), day_us = 86400ll * 1000000;
@@ -471,7 +490,7 @@ static void test_lib_periods()
 }
 
 // The game in a file name comes from the save template; a name it doesn't read isn't ours
-static void test_game_from_name()
+TEST(test_game_from_name)
 {
     char g[64];
     game_from_name(SAVE_NAME_DEFAULT, "Minecraft 15-00 20-11-2020", g, sizeof g);
@@ -505,7 +524,7 @@ static bool test_known(const char *name, char *out, i32 cap)
 // One run that goes on from one game to another (the capture switched windows in place): a save's games come from
 // activity.tsv by time, not from the run, so a stretch across the switch has both games, the one played longer
 // first (it names the save), and a stretch after the switch has only the second.
-static void test_run_two_games()
+TEST(test_run_two_games)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -557,7 +576,7 @@ static void test_run_two_games()
 // A buffer with more stream folders and segments than any fixed size: the index holds all of them, the newest too,
 // and a read since the last one keeps them. Pruned segments and a stream folder that's gone leave a read since the
 // last one partial.
-static void test_buffer_many()
+TEST(test_buffer_many)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -655,7 +674,7 @@ static void test_buffer_many()
 // The preview page's picture (r2.cpp): a short clip gives a JPEG of its size.
 // A renamed clip: its links and a share of it on its way take the new file and name; the pages stamp follows the
 // accent
-static void test_r2_retitle()
+TEST(test_r2_retitle)
 {
     static R2Share keep_shares[R2_MAX_SHARES];
     memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
@@ -700,7 +719,7 @@ static bool test_ffmpeg(Path *out)
 
 // The clock counts QPC from the home's shared anchor: on the system clock, never going back, and a new anchor reaches
 // every process through the mapping. Readings a thread switch apart get three tries.
-static void test_clock()
+TEST(test_clock)
 {
     bool agree = false;
     for (i32 i = 0; i < 3 && !agree; i++) agree = llabs(now_us() - system_us()) < 20000;
@@ -768,7 +787,7 @@ static void export_drain(Proc *p, char *out, i32 cap)
 }
 
 // The export worker runs a job; a queued job waits for the one running, and killing that one lets the next run.
-static void test_export_worker()
+TEST(test_export_worker)
 {
     proc_init();
     // The workers log into a home of their own
@@ -830,7 +849,7 @@ static void test_export_worker()
     SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
 }
 
-static void test_r2_thumb()
+TEST(test_r2_thumb)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
@@ -881,7 +900,7 @@ static bool test_audio_stream(const Path &ffmpeg, const char *src, const Path &s
 }
 
 // Delete footage (erase.cpp): video segments over the stretch go, sound over it is silenced exactly, the rest stays.
-static void test_erase()
+TEST(test_erase)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
@@ -994,7 +1013,7 @@ static void test_erase()
 
 // A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
 // where it was recorded to the end of the clip. An exact save starts and ends on its frames, the sound with it.
-static void test_save_seams()
+TEST(test_save_seams)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
@@ -1150,7 +1169,7 @@ static void test_save_seams()
 // track, and a cancelled job and a broken graph both leave no file.
 static bool media_test_stop(void *) { return true; }
 
-static void test_media()
+TEST(test_media)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -1278,7 +1297,7 @@ static void export_test_progress(void *, i64 out_us, f64) { if (out_us > 0) g_ex
 
 // Keep, Share and Link through edit_run, each made in an export worker: a copy, cuts, a sized share, a link with
 // its end card.
-static void test_edit_run()
+TEST(test_edit_run)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -1395,7 +1414,7 @@ static void test_edit_run()
     RemoveDirectoryW(root.s);
 }
 
-static void test_export_media()
+TEST(test_export_media)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -1533,7 +1552,7 @@ static void test_export_media()
 // The recorder restarting can begin a run a second before the last one stopped. A save over both is one piece: the
 // earlier run is cut where the later one starts, and the sound of every stream carries on across the join. A run
 // after a gap is the next piece, and the sound goes on to the end of it.
-static void test_save_overlap()
+TEST(test_save_overlap)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
@@ -1640,7 +1659,7 @@ static void test_save_overlap()
 
 // Other apps' folders: a watched folder's videos and those a folder down are listed, the game named by that folder,
 // and Rekodr's own save folder inside it isn't listed twice.
-static void test_watch_scan()
+TEST(test_watch_scan)
 {
     wchar_t t1[MAX_PATH] = L"C:/Videos/OBS/ ", t2[MAX_PATH] = L"D:\\";
     watch_tidy(t1);
@@ -1751,7 +1770,7 @@ static void test_watch_scan()
 static void remove_tree(const Path &dir);
 
 // The webcam's capture, from a test picture in place of a camera: the Options picture alone, then a recording.
-static void test_webcam()
+TEST(test_webcam)
 {
     char opts[256];
     T(!strcmp(cam_encoder(VENDOR_NVENC, opts, sizeof opts), "h264_nvenc") && strstr(opts, "cq=26") &&
@@ -1810,7 +1829,7 @@ static void test_webcam()
     remove_tree(buffer);
 }
 
-static void test_backup_places()
+TEST(test_backup_places)
 {
     const char *info = "{\"personal\": {\"path\": \"C:\\\\Users\\\\me\\\\Dropbox\", \"host\": 1, \"is_team\": false},"
                        " \"business\": {\"path\": \"D:\\\\Dropbox (Work)\"}}";
@@ -1842,7 +1861,7 @@ static void test_backup_places()
 // Backup's plan: Data, then the newest clips, then the newest sessions, up to the cap; past it the oldest sessions go
 // first, then the oldest clips. A clip gone from the save folder stays 30 days; a session it let go stays while it
 // fits. Fresh files and unwanted sessions aren't copied.
-static void test_backup_plan()
+TEST(test_backup_plan)
 {
     const i64 DAY = 24ll * 3600 * 10000000, now = 400 * DAY;
     const u64 GB = BACKUP_GB;
@@ -1905,7 +1924,7 @@ static void test_backup_plan()
 
 // Backup on folders: clips by default, sessions when asked, never fresh or .part files; a deleted clip is listed in
 // Deleted.txt and goes 30 days on; past the cap the oldest session goes first; a measure changes nothing.
-static void test_backup()
+TEST(test_backup)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2012,7 +2031,7 @@ static void test_backup()
 }
 
 // Telemetry: the report and feedback bodies are the JSON the service takes, and feedback is cut to its limit.
-static void test_telemetry()
+TEST(test_telemetry)
 {
     static char out[8192];
     StatCounts c = {3, 1, 2, 4, 5};
@@ -2096,7 +2115,7 @@ static void test_telemetry()
 
 // Crash reports: a log line loses the player's folder, paths, links, quoted text and account IDs, and the lines
 // that carry names are left out; the body has the report's facts, those lines and the dump in base64.
-static void test_crash_reports()
+TEST(test_crash_reports)
 {
     char out[512];
     const char *prof = "C:\\Users\\Someone";
@@ -2173,7 +2192,7 @@ static void test_crash_reports()
 }
 
 // Odd art: no game is picked at first, and a pick stays on its game when the list is made again in a new order.
-static void test_art_pick()
+TEST(test_art_pick)
 {
     const char *keys[] = {"d1", "s2", "d3"};
     T(art_pick_at(keys, 3, "") == -1);
@@ -2184,7 +2203,7 @@ static void test_art_pick()
     T(art_pick_at(keys, 0, "d1") == -1);
 }
 
-static void test_first_run()
+TEST(test_first_run)
 {
     f32 gb, keep;
     buffer_for_free(1000, &gb, &keep); // a big drive: the most
@@ -2209,7 +2228,7 @@ static void test_first_run()
 static bool test_has_discord_steam(const FirstApp &a) { return strstr(a.where, "Discord") || strstr(a.where, "Valve"); }
 static bool test_has_none(const FirstApp &) { return false; }
 
-static void test_ffmpeg_tools_ignored()
+TEST(test_ffmpeg_tools_ignored)
 {
     // ffplay sorted as a Game in Options is still never one, nor are ffmpeg and ffprobe; javaw keeps its category
     Config c = {};
@@ -2223,7 +2242,7 @@ static void test_ffmpeg_tools_ignored()
     T(app_category_in(c.apps, c.app_count, c.folders, c.folder_count, "javaw.exe", "") == CAT_GAME);
 }
 
-static void test_first_apps()
+TEST(test_first_apps)
 {
     // Only what is installed is added, with its category and name
     Config c = {};
@@ -2347,7 +2366,7 @@ static void test_first_apps()
     g_app.config.app_count = keep_count;
 }
 
-static void test_game_guess()
+TEST(test_game_guess)
 {
     char g[64];
     T(game_guess("Overwatch 2 2024.01.15 - 20.14.03.02.DVR", test_known, g, sizeof g) && !strcmp(g, "Overwatch 2"));
@@ -2361,7 +2380,7 @@ static void test_game_guess()
 
 static void put_file(const Path &p, const char *text);
 
-static void test_buffer_names()
+TEST(test_buffer_names)
 {
     u32 n = 0;
     T(seg_number("v_00012.mkv", &n) && n == 12);
@@ -2400,7 +2419,7 @@ static void test_buffer_names()
     T(!json_field(json, "missing", out, sizeof out));
 }
 
-static void test_folder_rules()
+TEST(test_folder_rules)
 {
     // How deep the folder is when the exe is inside it; 0 when it isn't
     T(path_under("C:\\A\\B\\x.exe", "C:\\A") == 2);
@@ -2441,7 +2460,7 @@ static void test_folder_rules()
     T(app_category_in(apps, 2, rules, 3, "unknown.exe", "D:\\unknown.exe") == CAT_NONE);
 }
 
-static void test_fields()
+TEST(test_fields)
 {
     char a[] = "  a | b |c \r\n", *f[4];
     T(split_fields(a, f, 4) == 3 && !strcmp(f[0], "a") && !strcmp(f[1], "b") && !strcmp(f[2], "c"));
@@ -2460,7 +2479,7 @@ static void test_fields()
 
 // The monitor and corner the toasts pick, in games too; from a top corner they stack downward. Small is small only
 // on the game's monitor.
-static void test_popup_place()
+TEST(test_popup_place)
 {
     RECT work = {0, 0, 1920, 1040};
     POINT a = toast_spot(work, CORNER_TR, 400, 100, 16, 0, 0);
@@ -2511,7 +2530,7 @@ static void test_popup_place()
 }
 
 // Clip saved over a game: the game's own choice, else the one for all games.
-static void test_toast_clip()
+TEST(test_toast_clip)
 {
     static Config c;
     c = {};
@@ -2532,7 +2551,7 @@ static void test_toast_clip()
 }
 
 // An unsaved session is new until session_seen, and stays seen through sessions.txt.
-static void test_sessions_seen()
+TEST(test_sessions_seen)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2582,7 +2601,7 @@ static void test_sessions_seen()
 // Each session keeps the buffer folder its footage is in. Only those in the recorder's folder expire with it; one
 // in another folder goes only when its footage there is gone, and waits while that folder's drive isn't there. A
 // buffer move takes along only the sessions in the folder it moved.
-static void test_sessions_buffer()
+TEST(test_sessions_buffer)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2675,7 +2694,7 @@ static void test_sessions_buffer()
 }
 
 // The log: lines queue on the calling thread and reach the file in order once flushed
-static void test_log_queue()
+TEST(test_log_queue)
 {
     wchar_t temp[MAX_PATH], path[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2700,7 +2719,7 @@ static void test_log_queue()
 
 // A capture that fails: what ended it is the reason given, and FFmpeg's last error lines reach the log once per kind
 // of failure, the addresses FFmpeg prints aside.
-static void test_capture_failure_lines()
+TEST(test_capture_failure_lines)
 {
     wchar_t temp[MAX_PATH], path[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2749,7 +2768,7 @@ static void test_capture_failure_lines()
 // when asked, it closes and lists its last segment. On the CPU encoder, and on each GPU encoder this PC has, its
 // frames uploaded to the GPU as a screen capture's are (so the renewed capture's frames are copied into the
 // encoder's own).
-static void test_capture_run()
+TEST(test_capture_run)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2865,7 +2884,7 @@ static void test_capture_run()
 
 // A capture that isn't a window's and ends by itself (a monitor's capture item closing) is built again in place: the
 // run goes on with no gap, every segment 2 s. The test picture ends every 3 s here, as a closing item would.
-static void test_capture_closed()
+TEST(test_capture_closed)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2922,7 +2941,7 @@ static void test_capture_closed()
 
 // A one-frame last segment (the same start and end in list.csv) is unlisted and deleted; a last segment of more than
 // one frame stays. A run whose only segment is one frame is told apart, for the capture to delete the run.
-static void test_capture_one_frame_tail()
+TEST(test_capture_one_frame_tail)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2959,7 +2978,7 @@ static void test_capture_one_frame_tail()
 
 // A capture stopped before its first frame writes nothing, and its run folder goes: the picture here starts 1 s in,
 // and the stop is asked for at once.
-static void test_capture_stop_first()
+TEST(test_capture_stop_first)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -2991,7 +3010,7 @@ static void test_capture_stop_first()
 
 // The window main asks for is recorded, or nothing is: one that closed records nothing, and one that couldn't be
 // recorded stands in as its monitor only while it's in front (these windows never are: they're never shown).
-static void test_rec_window_plan()
+TEST(test_rec_window_plan)
 {
     T(rec_window_plan(0, 0) == WIN_RECORD);
     HWND w = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
@@ -3006,7 +3025,7 @@ static void test_rec_window_plan()
 
 // Capture memory: a game whose window couldn't be recorded starts on its monitor, its window is tried again after a
 // week or on another Windows build (once, counting as that week's try), and a recorded window takes it off the list
-static void test_capmem()
+TEST(test_capmem)
 {
     static CapMem m;
     m = {};
@@ -3056,7 +3075,7 @@ static void test_capmem()
 }
 
 // A push to the recorder sends a pause before new settings, and new settings before an unpause
-static void test_sup_lines()
+TEST(test_sup_lines)
 {
     const char *out[3];
     T(sup_lines("set", "pause 1", "hold 0", true, out) == 3 && !strcmp(out[0], "pause 1") && !strcmp(out[1], "set") &&
@@ -3068,7 +3087,7 @@ static void test_sup_lines()
 
 // The encoder's options: each vendor's names for the rate control, and the player's own, written as for the command
 // line, last.
-static void test_capture_opts()
+TEST(test_capture_opts)
 {
     AsRealCopy real;
     RecSettings rs = {};
@@ -3103,7 +3122,7 @@ static void test_capture_opts()
 
 // Play skips a short gap without video (a capture restart) but not a long one, such as audio recorded while the
 // video capture failed: there it says no video was recorded instead of jumping to footage hours later.
-static void test_play_gap()
+TEST(test_play_gap)
 {
     static BufferIdx b;
     b = {};
@@ -3140,7 +3159,7 @@ static void test_play_gap()
 // the next starts, segments the next run covers and ones with no length are left out, so the file's times and the
 // wall clock agree both ways and the map is as long as the file. A stretch with more segments than a piece holds
 // ends sooner.
-static void test_piece_map()
+TEST(test_piece_map)
 {
     static BufferIdx b;
     static VideoSeg segs[160];
@@ -3175,7 +3194,7 @@ static void test_piece_map()
 // Live: off holds the playhead on the newest footage and the view still; on puts the playhead back to live and the
 // view on now. While live, a view panned back to the now edge follows again; otherwise it stays where it was put.
 // Playback's pure parts: engines following a clock
-static void test_playback()
+TEST(test_playback)
 {
     T(sync_carries(10.05, 10.0) && !sync_carries(10.1, 10.0) && sync_carries(9.95, 10.0));
     T(!sync_drifted(10.2, 10.0, 5.0, 5.5));  // off, but moved too lately to judge
@@ -3260,7 +3279,7 @@ static void test_playback()
     T(best == 1.5);
 }
 
-static void test_tl_live()
+TEST(test_tl_live)
 {
     static BufferIdx b;
     static VideoSeg segs[2];
@@ -3295,7 +3314,7 @@ static void test_tl_live()
 }
 
 // A view given to gpu_release is released only after Present (gpu_release_done), never at once.
-static void test_gpu_release()
+TEST(test_gpu_release)
 {
     struct Counted : IUnknown {
         LONG refs = 1;
@@ -3316,7 +3335,7 @@ static void test_gpu_release()
 
 // The live picture: a frame from memory is copied only while the Timeline asks, fitted into 960x540, and not
 // again within LP_EVERY_MS.
-static void test_live_picture()
+TEST(test_live_picture)
 {
     T(live_attach(false));
     AVFrame *f = av_frame_alloc();
@@ -3342,7 +3361,7 @@ static void test_live_picture()
 }
 
 // A save that Play took the status line from shows while it runs and when it fails, never its "Saved" again
-static void test_tl_job_shown()
+TEST(test_tl_job_shown)
 {
     SaveJobView v = {};
     T(!tl_job_shown(0, false));
@@ -3360,7 +3379,7 @@ static void test_tl_job_shown()
 
 // Zooming a view that follows now: in around the mouse, the time under it stays put and the view stops following;
 // out around the now edge, it keeps following.
-static void test_tl_zoom_live()
+TEST(test_tl_zoom_live)
 {
     static BufferIdx b;
     b = {};
@@ -3391,7 +3410,7 @@ static void test_tl_zoom_live()
 
 // The GPU encoder falls back to the CPU after three failed runs in a row whose capture worked. A locked screen,
 // a capture that never got the screen or a run past a minute doesn't count, and a run that lasted clears the count.
-static void test_gpu_fallback()
+TEST(test_gpu_fallback)
 {
     i32 n = 0;
     T(!rec_gpu_failed(&n, true, true, 5000, false) && n == 1);
@@ -3428,7 +3447,7 @@ static void test_gpu_fallback()
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
 // apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch. Games
 // only, with no game in front, records nothing.
-static void test_keep_off()
+TEST(test_keep_off)
 {
     wchar_t temp[MAX_PATH], log_path[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -3548,7 +3567,7 @@ static void test_keep_off()
 }
 
 // A mic that fails the same way on every retry is logged once; another failure, or one after it worked, is logged
-static void test_audio_fail_once()
+TEST(test_audio_fail_once)
 {
     u32 last = 0;
     T(audio_fail_new(&last, 0x80070490u) && !audio_fail_new(&last, 0x80070490u) && !audio_fail_new(&last, 0x80070490u));
@@ -3559,7 +3578,7 @@ static void test_audio_fail_once()
 
 // A name given to javaw.exe in Options names no game: each run is what was found out about it (vanilla is Minecraft,
 // a modpack is the modpack), while any other exe's given name stands.
-static void test_java_given_name()
+TEST(test_java_given_name)
 {
     static Config keep;
     keep = g_app.config;
@@ -3617,7 +3636,7 @@ static void test_java_given_name()
 
 // Change game on an unsaved session files it under the game picked, detection doesn't rename it after, and a saved
 // one can't be changed this way
-static void test_session_change_game()
+TEST(test_session_change_game)
 {
     static Config keep;
     keep = g_app.config;
@@ -3651,7 +3670,7 @@ static void test_session_change_game()
 
 // A java named as one game and then as another ends the first game's session instead of renaming it; a name found
 // out later for the same game (a modpack's) is taken by the open session.
-static void test_sessions_other_game()
+TEST(test_sessions_other_game)
 {
     static Config keep;
     keep = g_app.config;
@@ -3757,7 +3776,7 @@ static void test_sessions_other_game()
     g_app.config = keep;
 }
 
-static void test_hotkeys()
+TEST(test_hotkeys)
 {
     HotkeyKeys k;
     T(hotkey_parse("Alt+F7", &k) && k.mods == (MOD_NOREPEAT | MOD_ALT) && k.vk == VK_F7 && !k.pad);
@@ -3843,7 +3862,7 @@ static void test_hotkeys()
 }
 
 // What's new: versions compare as numbers, and the notes after a version are its newer ones only
-static void test_news()
+TEST(test_news)
 {
     T(version_cmp("0.2.0", "0.2.0") == 0 && version_cmp("0.2", "0.2.0") == 0);
     T(version_cmp("0.10.0", "0.9.9") > 0 && version_cmp("0.2.0", "0.2.1") < 0 && version_cmp("1.0", "0.99.99") > 0);
@@ -3859,7 +3878,7 @@ static void test_news()
 }
 
 // Not packaged (tests.exe is a plain exe): the startup task can't be asked, and that is told without a wait
-static void test_package()
+TEST(test_package)
 {
     T(!app_packaged());
     u64 t0 = GetTickCount64();
@@ -3868,7 +3887,7 @@ static void test_package()
 
 // The quality warning: what's too much for the encoder, the monitor or the disk, and what keeps up
 // The picture watch: a first sample is no change, a repeated one neither, a new one is
-static void test_screen_watch()
+TEST(test_screen_watch)
 {
     ScreenWatch w = {};
     screen_watch_push(&w, 5, 1000);
@@ -3914,7 +3933,7 @@ static void test_screen_watch()
     T(u.changes == 0 && u.change_tick == 0);
 }
 
-static void test_quality()
+TEST(test_quality)
 {
     Config c = {};
     str_set(c.codec.s, "h264");
@@ -3989,7 +4008,7 @@ static void test_quality()
 // Each mic track gets its device's sound before the Mix takes it; "<track> (raw)" is that mic as recorded, on its
 // own, in no Mix, and left out of the editor's tracks. Only the main mic is in the Mix; the others are
 // "<track> (extra)", on their own like the raw ones.
-static void test_mic_tracks()
+TEST(test_mic_tracks)
 {
     static AudioStreamInfo st[3];
     static AudioSeg segs[3];
@@ -4100,7 +4119,7 @@ static void test_mic_tracks()
 
 // Clip audio: the Mix takes the kinds of track picked, the mics in it before or after their sound, and "Main track
 // only" writes the Mix alone. Its words in the config file.
-static void test_clip_audio()
+TEST(test_clip_audio)
 {
     static AudioStreamInfo st[3];
     static AudioSeg segs[3];
@@ -4172,7 +4191,7 @@ static void test_clip_audio()
 }
 
 // A mic's sound as filters, its presets, and the curve the panel draws.
-static void test_mic_chain()
+TEST(test_mic_chain)
 {
     char chain[512];
     MicSound s = mic_sound_default("x");
@@ -4208,7 +4227,7 @@ static void test_mic_chain()
 }
 
 // The EQ ffmpeg runs does what mic_curve_db() draws: generated tones through the chain, measured.
-static void test_mic_eq_ffmpeg()
+TEST(test_mic_eq_ffmpeg)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
@@ -4271,7 +4290,7 @@ static f64 test_wav_rms(const Path &p)
     return n ? sqrt(sum / (f64)n) : 0;
 }
 
-static void test_mic_test()
+TEST(test_mic_test)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
@@ -4312,7 +4331,7 @@ static void test_mic_test()
 }
 
 // What is saved comes back the same.
-static void test_settings_round_trip()
+TEST(test_settings_round_trip)
 {
     static Paths paths;
     wchar_t temp[MAX_PATH];
@@ -4533,7 +4552,7 @@ static void test_settings_round_trip()
 // The height a clip is kept at: a game's own, else the one for all; the edit that says it; the size it makes; and a
 // clip saved from the buffer kept at its game's.
 // Characters past Latin-1 and the icons reach the atlas once drawn, from the Windows fonts
-static void test_fonts()
+TEST(test_fonts)
 {
     ImGuiContext *ctx = ImGui::CreateContext();
     ui_load_fonts(1);
@@ -4575,7 +4594,7 @@ static void test_fonts()
     ImGui::DestroyContext(ctx);
 }
 
-static void test_save_height()
+TEST(test_save_height)
 {
     static Config c;
     c = {};
@@ -4655,7 +4674,7 @@ static void test_save_height()
     g_app.config.save_h = keep_h;
 }
 
-static void test_render()
+TEST(test_render)
 {
     LibItem items[3] = {};
     items[0].rendered = true;
@@ -4762,7 +4781,7 @@ static void test_render()
     g_app.config.save_dir = keep;
 }
 
-static void test_share()
+TEST(test_share)
 {
     // Recommended video rates: the table's rows at 30 and 60 fps, along the pixel count between them
     Config &cf = g_app.config;
@@ -4867,7 +4886,7 @@ static void test_share()
 }
 
 // Card video size: the social copy's budget is 8 MB to 1 GB, 200 MB by default.
-static void test_social_copy_size()
+TEST(test_social_copy_size)
 {
     static Config keep, c;
     keep = g_app.config;
@@ -4885,7 +4904,7 @@ static void test_social_copy_size()
 }
 
 // The editor's lanes: a track's kind from its title, and waveforms read only where a chunk is measured.
-static void test_wave_chunks()
+TEST(test_wave_chunks)
 {
     T(ed_track_kind("sam (chat)", 2) == KIND_CHAT && ed_track_kind("Overwatch (game)", 3) == KIND_GAME);
     T(ed_track_kind("Mic", 1) == KIND_MIC && ed_track_kind("Brave Browser", 4) == KIND_APP);
@@ -4932,7 +4951,7 @@ static void test_wave_chunks()
     T(!wave_claim(&w, &first, &end));
 }
 
-static void test_lanes()
+TEST(test_lanes)
 {
     T(bits_insert(0b101, 1) == 0b1001);
     T(bits_insert(0b1, 0) == 0b10);
@@ -4963,7 +4982,7 @@ static void test_lanes()
 }
 
 // Pieces: their length, output time and source time both ways, and one whole piece stored as none.
-static void test_pieces()
+TEST(test_pieces)
 {
     static EditRecord e;
     e = {};
@@ -4998,7 +5017,7 @@ static void test_pieces()
     T(e.piece_count == 0);
 }
 
-static void test_edit_volumes()
+TEST(test_edit_volumes)
 {
     T(ease_curve(EASE_LINEAR, EASE_LINEAR, 0.25) == 0.25);
     T(ease_curve(EASE_HOLD, EASE_LINEAR, 0.9) == 0);
@@ -5076,7 +5095,7 @@ static void test_edit_volumes()
 }
 
 // The games list: the fetched JSON to the file that is loaded, and finding a game by its exe and by its name.
-static void test_gamedb()
+TEST(test_gamedb)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -5463,7 +5482,7 @@ static i32 net_count(const char *prefix)
 
 // Which links count as ready to share: one that plays for the clip as it is. A link cleanup removed, one gone from
 // the bucket, an uploader's past its time, or one made before the clip changed is not.
-static void test_share_ready()
+TEST(test_share_ready)
 {
     Config &cf = g_app.config;
     f32 keep_days = cf.share_keep_days;
@@ -5571,7 +5590,7 @@ static void test_share_ready()
 
 // A clip's ready share copy and link go with its edit: a trim, a muted track or the edit taken away makes Share's
 // button plain again, and going back to the edit they were made from makes them ready again.
-static void test_share_ready_edit()
+TEST(test_share_ready_edit)
 {
     f32 keep_days = g_app.config.share_keep_days;
     g_app.config.share_keep_days = 7;
@@ -5665,7 +5684,7 @@ static void test_share_ready_edit()
 }
 
 // The library's side files (comments, tags, folders, favourites) are written whole or not at all.
-static void test_lib_side_files()
+TEST(test_lib_side_files)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -5855,7 +5874,7 @@ static u32 wsub_api_fake(const char *method, const char *where, const char *, ch
     return 404;
 }
 
-static void test_r2_worker_subdomain()
+TEST(test_r2_worker_subdomain)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -5921,7 +5940,7 @@ static void test_r2_worker_subdomain()
 
 // A new Worker whose address gives no answer yet (here nothing listens at it): the setup isn't failed but starting up,
 // its probe runs again later with longer waits, and a stopped setup ends the checks.
-static void test_r2_warm()
+TEST(test_r2_warm)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -5984,7 +6003,7 @@ static void test_r2_warm()
     g_app.paths = keep;
 }
 
-static void test_r2_address()
+TEST(test_r2_address)
 {
     T(r2_subdomain_valid("my-clips") && r2_subdomain_valid("a") && r2_subdomain_valid("x1-2"));
     T(!r2_subdomain_valid("") && !r2_subdomain_valid("-a") && !r2_subdomain_valid("a-") &&
@@ -6194,7 +6213,7 @@ static void test_r2_address()
     T(!strcmp(url, "https://dash.cloudflare.com/0123abcd/r2/checkout/payment"));
 }
 
-static void test_r2_remove()
+TEST(test_r2_remove)
 {
     wchar_t temp[MAX_PATH], home[MAX_PATH], keep_home[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, temp);
@@ -6421,7 +6440,7 @@ static void remove_old_test_files()
 
 // The service's public files (static_lookup): an exe's name and file number, each kind of entry, and what a
 // search's icons and a test service's address come to
-static void test_static_tier()
+TEST(test_static_tier)
 {
     char name[256];
     T(static_name("cs2.exe", name, sizeof name) == 0x4ad && !strcmp(name, "cs2.exe"));
@@ -6521,7 +6540,7 @@ static void test_static_tier()
     T(http_get(L"http://example.com", L"/", L"", 0) == 0);
 }
 
-static void test_mcpack()
+TEST(test_mcpack)
 {
     char v[256];
     T(mc_arg("java -cp x --gameDir \"C:/My Packs/inst/.minecraft\" --version 1.20.1", "--gameDir", v, sizeof v) &&
@@ -6835,7 +6854,7 @@ struct KvOut {
     void str(const char *name, const char *v) { tag(1, name); size_t l = strlen(v) + 1; memcpy(b + n, v, l); n += (i32)l; }
 };
 
-static void test_achievements()
+TEST(test_achievements)
 {
     static KvOut u;
     u = {};
@@ -6913,7 +6932,7 @@ static void test_achievements()
     T(ach_percent(pct, (i64)strlen(pct), "NOPE") < 0);
 }
 
-static void test_markers()
+TEST(test_markers)
 {
     u8 colour;
     char note[256];
@@ -6963,7 +6982,7 @@ static void test_markers()
 
 // Auto markers finds a game by an exe Apps heard, or a part of its path, and a game whose every app is Ignored in
 // Apps is left out.
-static void test_am_pc()
+TEST(test_am_pc)
 {
     for (i32 g = 0; g < AMG_COUNT; g++) T(!strcmp(AM_FIND[g].key, AM_GAMES[g].key));
     static Config c;
@@ -7045,7 +7064,7 @@ static u8 *test_png_grey(const wchar_t *name, i32 *w, i32 *h)
 
 // Escape from Tarkov's kills: log lines in the shapes of a real output log, a kill list frame from a real PvE raid's
 // footage, and the time cell of a PvP one
-static void test_eft_kills()
+TEST(test_eft_kills)
 {
     static char log[] =
         "2026-11-27 03:36:10.000|1.3.5.0.48914|Info|output|application|scene preset path:maps/sandbox_preset.bundle rcid:sandbox\r\n"
@@ -7173,7 +7192,7 @@ static void test_eft_kills()
 
 
 // A picture with several frames loads its largest: an .ico storing 16x16 (red) before 64x64 (green) gives the 64x64.
-static void test_wic_largest_frame()
+TEST(test_wic_largest_frame)
 {
     static u8 ico[20000];
     i32 n = 0;
@@ -7215,7 +7234,7 @@ static void test_wic_largest_frame()
 
 // Bands between paired markers: to the end, else to where the game stopped being played, the next start, the cap
 // A marker's icon: its event word, a kill as its weapon's class or a headshot, an achievement's medal.
-static void test_event_icons()
+TEST(test_event_icons)
 {
     char d[256];
     marker_detail_event(d, AM_KILL, "weapon=ak47");
@@ -7265,7 +7284,7 @@ static void test_event_icons()
     for (i32 i = 0; i < COUNT(AM_EVENT_WORDS); i++) T(EVI_OF_EVENT[i] != EVI_NONE && EVI_NAMES[EVI_OF_EVENT[i]][0]);
 }
 
-static void test_marker_spans()
+TEST(test_marker_spans)
 {
     const i64 T0 = 1000000000000ll, M = 60 * 1000000ll;
     Marker start = {}, after[3] = {};
@@ -7300,7 +7319,7 @@ static void test_marker_spans()
 }
 
 // Crowded markers on the ruler: one icon a crowd, a kill's before a death's before any other, the first of equals
-static void test_marker_crowds()
+TEST(test_marker_crowds)
 {
     Marker m[8] = {};
     const char *details[8] = {"event=quest", "event=death", "event=kill;weapon=MPX", "event=kill;weapon=MPX", "",
@@ -7321,7 +7340,7 @@ static void test_marker_crowds()
 }
 
 // Star Citizen's Game.log: lines from a real log and in the shapes public trackers read, with neutral names
-static void test_star_citizen()
+TEST(test_star_citizen)
 {
     u32 ev = AM_GAMES[AMG_STAR_CITIZEN].events;
     ScSeen s = {};
@@ -7405,7 +7424,7 @@ static void test_star_citizen()
 }
 
 // Rust's output_log.txt: deaths with who, kills and downs out of the combat log, each once across its prints
-static void test_rust()
+TEST(test_rust)
 {
     // Lines in the shape of a real log, with made-up players, and a fall. Its two non-ASCII names go in as UTF-8
     // bytes: a Cyrillic one, "<ru> RAMPAGE", and a Korean one
@@ -7581,7 +7600,7 @@ static void test_rust()
 }
 
 // Chapters: wall clock to file time across a gap, sorted, titles escaped
-static void test_chapters()
+TEST(test_chapters)
 {
     Piece pieces[2] = {{1000000, 5000000, 0}, {9000000, 12000000, 4000000}}; // a 4 s gap; 7 s in all
     Chapter ch[5] = {{10000000, "second; part=2"}, {2000000, "Marker"}, {6000000, "in the gap"},
@@ -7601,7 +7620,7 @@ static void test_chapters()
 }
 
 // Games the list doesn't know: their folder, the store id their launcher left, and what goes to the art service
-static void test_storeids()
+TEST(test_storeids)
 {
     char f[MAX_PATH];
     bool steam;
@@ -7880,7 +7899,7 @@ static void test_storeids()
     }
 }
 
-static void test_store_folders()
+TEST(test_store_folders)
 {
     // Steam's libraryfolders.vdf: each library's path, unescaped
     static const char vdf[] = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n"
@@ -8056,7 +8075,7 @@ static bool xml_balanced(const char *s)
 // The editor's XML for Premiere Pro and DaVinci Resolve: well formed, the rate (NTSC or not), the file's URL, the
 // trim in frames, a track per recorded track with its output channel, a Simple and an Advanced edit
 // Advanced edits: Simple to Advanced and back, the record on disk, settling overlaps, and the render's graph.
-static void test_edit_advanced()
+TEST(test_edit_advanced)
 {
     static MediaInfo m;
     m = {};
@@ -8240,7 +8259,7 @@ static void test_edit_advanced()
 
 // The webcam in an Advanced edit: its items, where they put it, the file they're kept in, and the graph that lays
 // them over the picture; and how the library finds a clip's webcam
-static void test_cam_layer()
+TEST(test_cam_layer)
 {
     static MediaInfo m;
     m = {};
@@ -8437,7 +8456,7 @@ struct TestBytes {
     }
 };
 
-static void test_r6_replay()
+TEST(test_r6_replay)
 {
     static TestBytes f, p1, p2;
     f = {}, p1 = {}, p2 = {};
@@ -8505,7 +8524,7 @@ struct TestReplay : TestBytes {
 };
 
 // A game block's label stays inside the block: icon and name, the icon alone, or nothing
-static void test_label_fit()
+TEST(test_label_fit)
 {
     f32 isz = 16, s = 1;
     TlLabelFit f = tl_label_fit(100, 300, isz, s, true);
@@ -8521,7 +8540,7 @@ static void test_label_fit()
 }
 
 // The Busy layer's count: presses (not a held key's repeats), buttons, wheel notches, and the tenths the mouse moved in
-static void test_busy()
+TEST(test_busy)
 {
     BusyCount b = {};
     RAWINPUT in = {};
@@ -8557,7 +8576,7 @@ static void test_busy()
     T(busy_take(&b) == 0);
 }
 
-static void test_fn_replay()
+TEST(test_fn_replay)
 {
     static TestReplay f;
     f = {};
@@ -8647,7 +8666,7 @@ static void test_fn_replay()
     SHFileOperationW(&op);
 }
 
-static void test_layers()
+TEST(test_layers)
 {
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
@@ -9004,7 +9023,7 @@ static void test_layers()
 
 // A held line (the program in front) never runs across a time Rekodr wasn't watching: it ends where Rekodr was last
 // seen, when held lines are closed (sleep, session end, quitting), and on the next start if Rekodr stopped unseen.
-static void test_layers_held()
+TEST(test_layers_held)
 {
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
@@ -9052,7 +9071,7 @@ static void test_layers_held()
 }
 
 // Plugins: plugin.txt read and refused, and the lines a plugin sends kept or dropped
-static void test_plugins()
+TEST(test_plugins)
 {
     // The timeline's value colours run grey to red, through green
     T(tl_value_colour(0) == 0x96a0a8 && tl_value_colour(1) == 0xe82014 && tl_value_colour(-3) == 0x96a0a8 &&
@@ -9251,7 +9270,7 @@ static void test_plugins()
 }
 
 // The social copy: whole when it fits, else a preview as long as the budget allows; the edit cut to its first part
-static void test_social_preview()
+TEST(test_social_preview)
 {
     const i64 MB = 1024 * 1024;
     T(social_preview_len(60, true, 150 * MB, 1080, 5000) == 0); // a minute fits at well over the floor
@@ -9296,7 +9315,7 @@ static void test_social_preview()
 
 // Open with's finding: exe names with a *, version numbers, the newest version folder and its exe, an uninstaller
 // never.
-static void test_open_with_find()
+TEST(test_open_with_find)
 {
     T(name_fits(L"vegas220.exe", L"vegas*.exe") && name_fits(L"VEGAS.EXE", L"vegas*.exe") && !name_fits(L"vegas.dll", L"vegas*.exe"));
     T(name_fits(L"Blick.exe", L"blick.exe") && !name_fits(L"blick2.exe", L"blick.exe"));
@@ -9342,7 +9361,7 @@ static void test_open_with_find()
     RemoveDirectoryW(root);
 }
 
-static void test_edit_xml()
+TEST(test_edit_xml)
 {
     Editor &ed = g_app.editor;
     static const Editor blank = {};
@@ -9497,7 +9516,7 @@ static void test_edit_xml()
 // picks the link under the mouse for the Delete link confirm, kept while the bar is read again; its delete queues the
 // bucket's delete task for that key (never run here: the worker is held off). The Share menu's link length is kept as
 // the default for the next.
-static void test_space_bar()
+TEST(test_space_bar)
 {
     static OptSpace keep_space;
     keep_space = g_space;
@@ -9561,7 +9580,7 @@ static void test_space_bar()
     g_app.config.share_link_days = keep_days;
 }
 
-static void test_settings_search()
+TEST(test_settings_search)
 {
     const char *row[] = {"Bitrate", "How much video a second", 0, "VIDEO"};
     T(opt_search_match("bit", row, 4));
@@ -9577,7 +9596,7 @@ static void test_settings_search()
 }
 
 // Only the setup's file name installs: an installed or updated copy is rekodr.exe and starts as the program
-static void test_setup_name()
+TEST(test_setup_name)
 {
     T(install_is_setup_name(L"C:\\Users\\me\\Downloads\\rekodr-setup.exe"));
     T(install_is_setup_name(L"rekodr-setup.exe") && install_is_setup_name(L"D:\\Rekodr-Setup (1).exe"));
@@ -9630,7 +9649,7 @@ static bool file_is(const Path &p, const void *data, i64 size)
 
 // The setup's payload unpacks into a version folder: big files compressed, small ones stored, subfolders made; a
 // setup without one, a damaged one or a name leaving the folder unpacks nothing. Version folders are tidied.
-static void test_setup_payload()
+TEST(test_setup_payload)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -9738,7 +9757,7 @@ static i32 item_part(const InstallItem *items, i32 n, const Path &p)
 
 // Uninstall: the caches always go; the settings stay and the buffer goes, unless the player chooses; the library is
 // never touched
-static void test_uninstall_parts()
+TEST(test_uninstall_parts)
 {
     char t[512];
     bool def[PARTS];
@@ -9886,7 +9905,7 @@ static void test_uninstall_parts()
 // A settings reset (Options' Reset all settings, uninstall's Also remove my settings) deletes the settings, sign-ins
 // and caches, and keeps the library: sessions.txt as it was, every session's buffer folder with its footage, and the
 // files of names, games, folders, markers, comments and shares. Here the buffer is inside the settings folder.
-static void test_settings_reset()
+TEST(test_settings_reset)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -9960,7 +9979,7 @@ static void test_settings_reset()
 
 // Before the first-run setup is answered nothing is counted or sent, even with every switch on and a service set.
 // The service is a closed local port, so a failure here sends nothing anywhere.
-static void test_telemetry_waits_for_setup()
+TEST(test_telemetry_waits_for_setup)
 {
     Config saved = g_app.config;
     char service[sizeof g_gamedb.service];
@@ -9984,7 +10003,7 @@ static void test_telemetry_waits_for_setup()
 // the middle of a segment, and checks that the next one records within 3 s, that gaps.tsv has the gap and that a
 // save across the kill decodes to its end. The sound's side waits for the audio to move into the recorder.
 // Three deaths of the recorder within 2 minutes step the recording down a level; a settings change ends it
-static void test_recorder_stepdown()
+TEST(test_recorder_stepdown)
 {
     g_sup = {};
     AcquireSRWLockExclusive(&g_rec.lock);
@@ -10017,7 +10036,7 @@ static void test_recorder_stepdown()
 
 // A recorder that dies leaves a gap from where the newest run's video ends to the first frame of a newer run. The
 // gap waits in gaps.pending, so a main started after the one that saw the death writes it.
-static void test_recorder_gap()
+TEST(test_recorder_gap)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -10114,7 +10133,7 @@ static bool test_stream_spans(const char *file, f64 v[2], f64 (*a)[2], i32 cap, 
     return video;
 }
 
-static void test_recorder_crash()
+TEST(test_recorder_crash)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
@@ -10250,7 +10269,7 @@ static void test_recorder_crash()
     SHFileOperationW(&op);
 }
 
-static void test_update_release()
+TEST(test_update_release)
 {
     BCRYPT_ALG_HANDLE alg = 0;
     BCRYPT_KEY_HANDLE k = 0;
@@ -10305,7 +10324,7 @@ static void test_update_release()
 }
 
 // The setup's clips folder on a drive, and which drives its page shows
-static void test_setup_folder()
+TEST(test_setup_folder)
 {
     Path def = {};
     wcscpy_s(def.s, L"C:\\Users\\me\\Videos\\Rekodr");
@@ -10375,7 +10394,7 @@ static void test_setup_folder()
     T(wk != DRIVE_KIND_REMOVABLE && wk != DRIVE_KIND_NETWORK);
 }
 
-static void test_save_names()
+TEST(test_save_names)
 {
     // 2026-11-15 21:04:05 local, whatever the time zone
     SYSTEMTIME lt = {2026, 11, 0, 15, 21, 4, 5, 0}, utc;
@@ -10399,7 +10418,7 @@ static void test_save_names()
 // Clip page updates (workerupd.cpp): a release is read only when its fields are right and it is signed with the key
 // it names; what's installed and what failed are kept per PC.
 // A folder picked for Rekodr's things gets a Rekodr folder inside it, unless it is one
-static void test_app_folder()
+TEST(test_app_folder)
 {
     auto in = [](const wchar_t *picked, const wchar_t *want) {
         Path p = {};
@@ -10415,7 +10434,7 @@ static void test_app_folder()
 }
 
 // Picking the buffer's folder: a Rekodr\buffer folder inside it, unless it is a buffer folder already
-static void test_buffer_folder()
+TEST(test_buffer_folder)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -10455,7 +10474,7 @@ static DWORD WINAPI test_aw_stand_in(void *)
 // then the folder when it's empty, and drops its sessions; the buffer itself is never deleted. Picking a folder
 // with footage of its own switches to it without moving anything. Making one the buffer again tells what the
 // buffer's limit takes from it.
-static void test_old_buffers()
+TEST(test_old_buffers)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -10608,7 +10627,7 @@ static void test_old_buffers()
 // Moving the buffer to another drive: every file copied and checked, each list.csv after its folder's segments,
 // recording held for the switch, then only the checked old files deleted. A cancelled move leaves the old folder
 // as it was and no copies behind. Then a move on the same drive, and which of the two a move is.
-static void test_buffer_move()
+TEST(test_buffer_move)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -10831,7 +10850,7 @@ static bool test_http_sent(HttpRequest &, i64 n)
 }
 
 // Requests to the test server: answers, bodies from memory and a file, ETags, limits, and addresses
-static void test_http()
+TEST(test_http)
 {
     TestWeb w = {};
     HANDLE thread = 0;
@@ -10943,7 +10962,7 @@ static void test_http()
 }
 
 // A taken markers port is logged with who holds it
-static void test_port_owner()
+TEST(test_port_owner)
 {
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -10963,7 +10982,7 @@ static void test_port_owner()
     T(!owner[0]);
 }
 
-static void test_worker_releases()
+TEST(test_worker_releases)
 {
     // A key pair of the tests' own, signing as the maintainer's PC does
     BCRYPT_ALG_HANDLE alg = 0;
@@ -11117,7 +11136,7 @@ static void test_real_folders_guarded()
 
 // A process tests.exe starts (REKODR_TEST) that has no home ends at once, before it opens anything: it would be the
 // real Rekodr. Started here with its own environment, so this one keeps its home.
-static void test_child_without_home()
+TEST(test_child_without_home)
 {
     wchar_t *env = GetEnvironmentStringsW();
     static wchar_t block[65536];
@@ -11175,154 +11194,7 @@ int main()
     if (!strncmp(command, "record", 6)) return record_main(command + 6);
     remove_old_test_files();
     test_real_folders_guarded();
-    test_child_without_home();
-    test_lengths();
-    test_command_starts_app();
-    test_capture_allowed();
-    test_recorder_hang();
-    test_social_copy_size();
-    test_select_range();
-    test_tags();
-    test_card_clicks();
-    test_rename_kept();
-    test_sound_plan();
-    test_unique_keys();
-    test_game_pick();
-    test_game_from_name();
-    test_game_guess();
-    test_first_run();
-    test_first_apps();
-    test_ffmpeg_tools_ignored();
-    test_clock();
-    test_export_worker();
-    test_export_media();
-    test_edit_run();
-    test_telemetry();
-    test_crash_reports();
-    test_worker_releases();
-    test_app_folder();
-    test_buffer_folder();
-    test_buffer_move();
-    test_old_buffers();
-    test_port_owner();
-    test_art_pick();
-    test_backup_plan();
-    test_backup();
-    test_backup_places();
-    test_webcam();
-    test_buffer_many();
-    test_run_two_games();
-    test_erase();
-    test_media();
-    test_save_seams();
-    test_save_overlap();
-    test_r2_thumb();
-    test_save_names();
-    test_settings_search();
-    test_space_bar();
-    test_buffer_names();
-    test_shown_names();
-    test_lib_periods();
-    test_folder_rules();
-    test_fields();
-    test_hotkeys();
-    test_mic_tracks();
-    test_clip_audio();
-    test_mic_chain();
-    test_mic_eq_ffmpeg();
-    test_mic_test();
-    test_sessions_seen();
-    test_sessions_buffer();
-    test_java_given_name();
-    test_session_change_game();
-    test_sessions_other_game();
-    test_audio_fail_once();
-    test_log_queue();
-    test_capture_failure_lines();
-    test_play_gap();
-    test_tl_zoom_live();
-    test_tl_job_shown();
-    test_tl_live();
-    test_playback();
-    test_live_picture();
-    test_gpu_release();
-    test_piece_map();
-    test_gpu_fallback();
-    test_keep_off();
-    test_toast_clip();
-    test_popup_place();
-    test_settings_round_trip();
-    test_watch_scan();
-    test_news();
-    test_package();
-    test_screen_watch();
-    test_capture_opts();
-    test_capture_run();
-    test_capture_closed();
-    test_capture_one_frame_tail();
-    test_capture_stop_first();
-    test_rec_window_plan();
-    test_capmem();
-    test_sup_lines();
-    test_quality();
-    test_pieces();
-    test_edit_volumes();
-    test_edit_xml();
-    test_open_with_find();
-    test_social_preview();
-    test_edit_advanced();
-    test_cam_layer();
-    test_layers();
-    test_layers_held();
-    test_r6_replay();
-    test_fn_replay();
-    test_eft_kills();
-    test_busy();
-    test_label_fit();
-    test_plugins();
-    test_lanes();
-    test_share();
-    test_save_height();
-    test_fonts();
-    test_render();
-    test_chapters();
-    test_wave_chunks();
-    test_gamedb();
-    test_lib_side_files();
-    test_http();
-    test_mcpack();
-    test_r2();
-    test_r2_retitle();
-    test_share_cancel();
-    test_r2_address();
-    test_r2_worker_subdomain();
-    test_r2_warm();
-    test_r2_remove();
-    test_share_ready();
-    test_share_ready_edit();
-    test_storeids();
-    test_store_folders();
-    test_markers();
-    test_automarks();
-    test_rust();
-    test_star_citizen();
-    test_marker_spans();
-    test_marker_crowds();
-    test_event_icons();
-    test_wic_largest_frame();
-    test_am_pc();
-    test_achievements();
-    test_static_tier();
-    test_setup_name();
-    test_setup_payload();
-    test_uninstall_parts();
-    test_settings_reset();
-    test_setup_folder();
-    test_telemetry_waits_for_setup();
-    test_update_release();
-    test_recorder_stepdown();
-    test_recorder_gap();
-    test_recorder_crash();
+    for (i32 i = 0; i < g_test_count; i++) g_tests[i]();
     test_real_folders_guarded();
     g_failed += g_tg_blocked;
     if (g_tg_blocked) printf("%ld changes to a real Rekodr's folders were refused (BLOCKED above)\n", g_tg_blocked);
