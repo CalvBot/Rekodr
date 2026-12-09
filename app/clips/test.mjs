@@ -46,8 +46,8 @@ const files = {
   'rekodr/OlderFormat00000/page.json': enc(JSON.stringify({ format: Math.max(FORMAT - 2, 0), title: 'x' })),
   'rekodr/Paused0000000000/page.json': pageData({ paused: true }),
   // A Japanese name with emoji, and text whose cap falls in the middle of an emoji
-  'rekodr/Japanese00000000/page.json': pageData({ title: 'ゼルダの伝説 \u{1F3AE}',
-    line: '原神 \u{1F31F} 한국어', name: '勝'.repeat(199) + '\u{1F3AE}' }),
+  'rekodr/Japanese00000000/page.json': pageData({ title: '\u30BC\u30EB\u30C0\u306E\u4F1D\u8AAC \u{1F3AE}',
+    line: '\u539F\u795E \u{1F31F} \uD55C\uAD6D\uC5B4', name: '\u52DD'.repeat(199) + '\u{1F3AE}' }),
   'rekodr/test-abc.txt': enc('rekodr setup test'),
   'other/secret.txt': enc('not served'),
 };
