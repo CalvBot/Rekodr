@@ -1,7 +1,8 @@
 # Builds marks.ttf, the brand marks the top bar's link buttons show (ui.cpp top_links) and Rekodr's own, from the
-# SVGs in assets\marks: Simple Icons 16.37.0 (simple-icons on npm, CC0), and Rekodr's mono logo
-# (assets\icons\rekodr-logo.svg as one path). The others are their owners' trademarks, used as links to them under
-# each brand's guidelines (github.com/logos, discord.com/branding, more.ko-fi.com/brand-assets).
+# SVGs in assets\marks: Simple Icons 16.37.0 (simple-icons on npm, CC0), Rekodr's mono logo
+# (assets\icons\rekodr-logo.svg as one path), and Rekodr's own question mark for Help, drawn with the Ko-fi cup's
+# stroke so it weighs the same as the marks beside it. Discord, GitHub and Ko-fi are their owners' trademarks, used
+# as links to them under each brand's guidelines (github.com/logos, discord.com/branding, more.ko-fi.com/brand-assets).
 #
 # Each mark is one glyph filling the em square, at the code points ui.cpp's ICON_MARK_* name. The atlas merges the
 # font into the icon font, so the marks are rasterized like every other icon, at the window's size.
@@ -19,7 +20,7 @@ from fontTools.svgLib.path import parse_path
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKS = os.path.join(HERE, "..", "..", "assets", "marks")
 UPM = 2400  # each SVG's square view box fills the em
-GLYPHS = [("discord", 0xE000), ("github", 0xE001), ("kofi", 0xE002), ("rekodr", 0xE003)]
+GLYPHS = [("discord", 0xE000), ("github", 0xE001), ("kofi", 0xE002), ("rekodr", 0xE003), ("help", 0xE004)]
 
 fb = FontBuilder(UPM, isTTF=True)
 names = [".notdef"] + [n for n, _ in GLYPHS]

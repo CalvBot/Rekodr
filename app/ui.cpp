@@ -146,12 +146,12 @@ static f32 g_dpi_scale = 1;
 #define ICON_LIBRARY  "\xEE\xA3\xB1" // E8F1
 #define ICON_TIMELINE "\xEE\xA0\x9C" // E81C history
 #define ICON_SETTINGS "\xEE\x9C\x93" // E713
-#define ICON_HELP     "\xEE\xA2\x97" // E897
 // Brand marks from Rekodr's own marks.ttf (fonts\marks.py), merged into the icon fonts
 #define ICON_MARK_DISCORD "\xEE\x80\x80" // E000
 #define ICON_MARK_GITHUB  "\xEE\x80\x81" // E001
 #define ICON_MARK_KOFI    "\xEE\x80\x82" // E002
 #define ICON_MARK_REKODR  "\xEE\x80\x83" // E003
+#define ICON_MARK_HELP    "\xEE\x80\x84" // E004
 #define ICON_PLAY     "\xEE\x9D\xA8" // E768
 #define ICON_PAUSE    "\xEE\x9D\xA9" // E769
 #define ICON_RECORD   "\xEE\x9F\x88" // E7C8
@@ -481,7 +481,7 @@ static void ui_load_fonts(f32 scale)
                                                          f.ranges.Size ? f.ranges.Data : space);
         else if (f.icons && g_font_icon && f.ranges.Size && ui_font_file_open(f))
             io.Fonts->AddFontFromMemoryTTF((void *)f.data, f.n, 17 * scale, &merge, f.ranges.Data);
-    static const ImWchar mark_ranges[] = {0xE000, 0xE003, 0};
+    static const ImWchar mark_ranges[] = {0xE000, 0xE004, 0};
     if (g_font_icon && marks) io.Fonts->AddFontFromMemoryTTF(marks, marks_n, 16 * scale, &merge, mark_ranges);
     static const ImWchar ascii[] = {0x0020, 0x007E, 0};
     g_font_number = bold ? io.Fonts->AddFontFromMemoryTTF(bold, bold_n, 40 * scale, &cfg, ascii) : 0;
@@ -2255,7 +2255,7 @@ static void top_bar(f32 h)
     top_links(links_x, y, lgap);
     ImGui::SetCursorScreenPos(ImVec2(help_x, y));
     kit_next_tip("Keyboard and mouse", "F1");
-    if (kit_icon_button(ICON_HELP, "##help", KIT_QUIET)) g_app.ui.help_open = true;
+    if (kit_icon_button(ICON_MARK_HELP, "##help", KIT_QUIET)) g_app.ui.help_open = true;
 
     const char *status = rec.paused                 ? "Off"
                          : waiting                  ? "Waiting for a game"
