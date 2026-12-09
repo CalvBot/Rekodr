@@ -175,7 +175,7 @@ static Path render_dir() { return path_join(save_data_dir(g_app.config.save_dir)
 static bool render_restore(const LibItem &it)
 {
     Path src = lib_item_path(it), clip = lib_playable_path(it);
-    if (!file_exists(src.s)) return true;
+    if (!path_exists(src.s)) return true;
     if (!MoveFileExW(src.s, clip.s, MOVEFILE_REPLACE_EXISTING)) {
         if (g_render.restore_logged != it.key)
             log_line("render: couldn't put %s's original back (%d); trying again", it.name, (int)GetLastError());
@@ -200,17 +200,17 @@ static bool render_swap(const LibItem &it, const Path &made)
         Path dir = src;
         *wcsrchr(dir.s, L'\\') = 0;
         SHCreateDirectoryExW(0, dir.s, 0);
-        if (file_exists(src.s)) {
+        if (path_exists(src.s)) {
             log_line("render: %s has an original in Source already; left as it is", it.name);
             return false;
         }
         ok = ReplaceFileW(clip.s, made.s, src.s, REPLACEFILE_IGNORE_MERGE_ERRORS, 0, 0) != 0;
         // The original went to Source but the render couldn't take its place: in it goes now, or the original back
-        if (!ok && GetLastError() == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 && !file_exists(clip.s) &&
+        if (!ok && GetLastError() == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 && !path_exists(clip.s) &&
             !MoveFileExW(made.s, clip.s, 0))
             MoveFileExW(src.s, clip.s, 0);
-        ok = ok || (file_exists(clip.s) && file_exists(src.s) && !file_exists(made.s));
-    } else if (file_exists(clip.s)) ok = MoveFileExW(made.s, clip.s, MOVEFILE_REPLACE_EXISTING) != 0;
+        ok = ok || (path_exists(clip.s) && path_exists(src.s) && !path_exists(made.s));
+    } else if (path_exists(clip.s)) ok = MoveFileExW(made.s, clip.s, MOVEFILE_REPLACE_EXISTING) != 0;
     else ok = MoveFileExW(made.s, clip.s, 0) != 0;
     if (!ok) log_line("render: couldn't put %s's render in place (%d)", it.name, (int)GetLastError());
     return ok;

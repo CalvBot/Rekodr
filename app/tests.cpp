@@ -1109,9 +1109,9 @@ TEST(test_erase)
     }
     T(erase_pass(j, b, done, &done_n, &videos, &open));
     T(!open && videos == 2 && done_n == 1 && !strcmp(done[0].name, "a_00001.mka"));
-    T(!file_exists(path_join(run, L"v_00006.mkv").s) && !file_exists(path_join(run, L"v_00007.mkv").s));
-    T(file_exists(path_join(run, L"v_00005.mkv").s) && file_exists(path_join(run, L"v_00008.mkv").s));
-    T(!file_exists(path_join(posters, pname).s));
+    T(!path_exists(path_join(run, L"v_00006.mkv").s) && !path_exists(path_join(run, L"v_00007.mkv").s));
+    T(path_exists(path_join(run, L"v_00005.mkv").s) && path_exists(path_join(run, L"v_00008.mkv").s));
+    T(!path_exists(path_join(posters, pname).s));
     T(buffer_read(root, b) && b->seg_count == 13 && b->audio_seg_count >= 3);
     {
         WIN32_FILE_ATTRIBUTE_DATA a = {};
@@ -4800,7 +4800,7 @@ TEST(test_save_height)
     wide_to_utf8(path_join(path_join(g_app.config.save_dir, L"Clips"), L"Clip 2.mp4").s, clip8, sizeof clip8);
     g_app.config.save_h = 0;
     render_saved_clip(clip8, "");
-    T(!file_exists(edit.s)); // as recorded: no edit
+    T(!path_exists(edit.s)); // as recorded: no edit
     g_app.config.save_h = 720;
     static EditRecord had;
     had = {};
@@ -4885,7 +4885,7 @@ TEST(test_render)
     T(render_swap(it, made));
     T(text(clip, got, sizeof got) && !strcmp(got, "render 1"));
     T(text(orig, got, sizeof got) && !strcmp(got, "original"));
-    T(!file_exists(made.s));
+    T(!path_exists(made.s));
     put(made, "render 2"); // the edit changed: the render is replaced, the original stays
     T(render_swap(done, made));
     T(text(clip, got, sizeof got) && !strcmp(got, "render 2"));
@@ -4909,7 +4909,7 @@ TEST(test_render)
 
     T(render_restore(done));
     T(text(clip, got, sizeof got) && !strcmp(got, "original"));
-    T(!file_exists(orig.s) && !file_exists(lib_render_note_path(done).s));
+    T(!path_exists(orig.s) && !path_exists(lib_render_note_path(done).s));
     T(render_restore(done)); // nothing left to put back
     T(lib_item_files(it, files) == 2); // the clip and its edit
 
@@ -5268,7 +5268,7 @@ TEST(test_gamedb)
     gamedb_convert(json, tsv);
     Path part = tsv;
     wcsncat(part.s, L".part", MAX_PATH - wcslen(part.s) - 1);
-    T(!file_exists(tsv.s) && !file_exists(part.s));
+    T(!path_exists(tsv.s) && !path_exists(part.s));
     // So write the four lines the way it does, by converting with the limit out of the way: load what it wrote
     f = _wfopen(tsv.s, L"wb");
     if (f) {
