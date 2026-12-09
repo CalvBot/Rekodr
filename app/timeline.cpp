@@ -619,19 +619,7 @@ static void timeline_on_event(const Event &e)
 
 enum { TL_SHARE_NONE, TL_SHARE_SAVING, TL_SHARE_READING, TL_SHARE_RUNNING, TL_SHARE_DONE, TL_SHARE_FAILED };
 
-static struct {
-    Path          file;
-    MediaInfo     m;
-    char          game[64];
-    volatile LONG state; // 0 idle, 1 running, 2 read, 3 failed
-} g_tl_probe;
-
-static DWORD WINAPI tl_probe_thread(void *)
-{
-    bool ok = lib_probe(g_tl_probe.file, &g_tl_probe.m, g_tl_probe.game, sizeof g_tl_probe.game);
-    InterlockedExchange(&g_tl_probe.state, ok ? 2 : 3);
-    return 0;
-}
+static ShareProbe g_tl_probe;
 
 static void tl_share_end(bool ok, const char *line)
 {
@@ -660,26 +648,6 @@ static MediaInfo tl_share_guess()
     return m;
 }
 
-// Once the clip is read: the Share itself. A link with no host fails with the way to one (sign in with Cloudflare).
-static void tl_share_go(const char *path, const MediaInfo &m, const char *game)
-{
-    Timeline &tl = g_app.timeline;
-    const char *host = tl.share_host[0] ? tl.share_host : 0;
-    ShareDecision d = host ? share_decide_host(m, 0, host) : share_decide(m, 0);
-    bool link = host || d.kind == SHARE_LINK;
-    if (link && !d.link_ok) return tl_share_end(false, d.link_why);
-    wchar_t w[MAX_PATH];
-    utf8_to_wide(path, w, MAX_PATH);
-    char name[200];
-    const char *slash = strrchr(path, '\\');
-    str_set(name, slash ? slash + 1 : path);
-    if (char *dot = strrchr(name, '.')) *dot = 0;
-    tl.share = share_start(d.kind, w, m, 0, name, game, 0, host);
-    if (!tl.share) return tl_share_end(false, "Share is busy: try again in a moment");
-    tl.share_step = TL_SHARE_RUNNING;
-    str_set(tl.share_line, "Getting it ready");
-}
-
 // Each frame and tick while a Share runs: the save, the read, then the share's step and percent, then its end.
 static void tl_share_poll()
 {
@@ -689,34 +657,24 @@ static void tl_share_poll()
         if (v && v->state < SAVE_DONE) return;
         if (!v || v->state != SAVE_DONE) return tl_share_end(false, v && v->error[0] ? v->error : "The save didn't finish");
         if (g_tl_probe.state == 1) return tl_share_end(false, "Busy: try again in a moment");
-        utf8_to_wide(v->path, g_tl_probe.file.s, MAX_PATH);
-        g_tl_probe.state = 1;
-        HANDLE th = CreateThread(0, 0, tl_probe_thread, 0, 0, 0);
-        if (!th) {
-            g_tl_probe.state = 0;
-            return tl_share_end(false, "Couldn't read the clip");
-        }
-        CloseHandle(th);
+        wchar_t w[MAX_PATH];
+        utf8_to_wide(v->path, w, MAX_PATH);
+        if (!share_probe_start(&g_tl_probe, w)) return tl_share_end(false, "Couldn't read the clip");
         tl.share_step = TL_SHARE_READING;
         str_set(tl.share_line, "Getting it ready");
     } else if (tl.share_step == TL_SHARE_READING) {
-        LONG st = g_tl_probe.state;
-        if (st < 2) return;
-        g_tl_probe.state = 0;
-        if (st == 3) return tl_share_end(false, "Couldn't read the clip");
-        char path[MAX_PATH * 3];
-        wide_to_utf8(g_tl_probe.file.s, path, sizeof path);
-        tl_share_go(path, g_tl_probe.m, g_tl_probe.game);
+        i32 read = share_probe_done(&g_tl_probe);
+        if (!read) return;
+        if (read < 0) return tl_share_end(false, "Couldn't read the clip");
+        tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, 0, tl.share_host);
+        if (!tl.share) return tl_share_end(false, "Share is busy: try again in a moment");
+        tl.share_step = TL_SHARE_RUNNING;
     } else if (tl.share_step == TL_SHARE_RUNNING) {
         ShareJobView j = share_job(tl.share);
         if (!j.id) tl_share_end(false, "Couldn't share it");
         else if (j.state == SHARE_FAILED) tl_share_end(false, j.error);
-        else if (j.state == SHARE_DONE) {
-            char done[64];
-            str_set(done, j.kind == SHARE_LINK ? "Link copied" : "Copied, ready to paste");
-            tl_share_end(true, done);
-            if (j.kind != SHARE_LINK) editor_refresh_shares();
-        } else {
+        else if (j.state == SHARE_DONE) tl_share_end(true, share_clip_done(j));
+        else {
             snprintf(tl.share_line, sizeof tl.share_line, "%s %d%%", j.verb[0] ? j.verb : "Sharing", (i32)(j.progress * 100));
         }
     }
@@ -1004,26 +962,10 @@ static bool tl_save(SaveKind kind, bool edit)
     if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || !tl.idx) return false;
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
     u32 id = 0;
-    if (kind == SAVE_SESSION) {
-        // Through sessions.cpp, so the session gets its record in Data and shows under unsaved sessions if the save fails.
-        // No name typed: the game played most in the range, as an automatic session would be named.
-        char name[128];
-        str_set(name, tl.session_name);
-        const char *n = trim(name);
-        GameTime top[1];
-        if (!n[0] && games_in(*tl.idx, tl.sel_in, tl.sel_out, top, 1)) n = top[0].exe;
-        u32 sid = sessions_add_manual(tl.sel_in, tl.sel_out, n, &tl.idx_dir);
-        if (!sid) return false;
-        if (Session *made = session_find(sid)) {
-            made->audio = tl.session_audio;
-            made->audio_own = true;
-        }
-        sessions_save(sid);
-        const Session *ses = session_find(sid);
-        if (ses && ses->state == SES_SAVING) id = ses->job;
-    } else {
+    if (kind == SAVE_SESSION)
+        id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, tl.session_name, tl.session_audio, &tl.idx_dir);
+    else
         id = save_range(tl.sel_in, tl.sel_out, kind, "", &tl.idx_dir, 0, true);
-    }
     if (!id) return false;
     tl.job = id;
     tl.job_edit = edit;

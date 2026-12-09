@@ -616,6 +616,71 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     return j.v.id;
 }
 
+// A clip shared as a file of its own (the timeline's and Clip saved's Share). It is read by an export worker on a
+// thread first; each caller keeps its own ShareProbe.
+struct ShareProbe {
+    Path          file;
+    MediaInfo     m;
+    char          game[64];
+    volatile LONG state; // 0 idle, 1 reading, 2 read, 3 failed
+};
+
+static bool lib_probe(const Path &file, MediaInfo *m, char *tagged, i32 tagged_cap); // library.cpp
+static void editor_refresh_shares();                                                // editor.cpp
+
+static DWORD WINAPI share_probe_thread(void *param)
+{
+    ShareProbe *p = (ShareProbe *)param;
+    bool ok = lib_probe(p->file, &p->m, p->game, sizeof p->game);
+    InterlockedExchange(&p->state, ok ? 2 : 3);
+    return 0;
+}
+
+// Starts reading `file` (not while p->state is 1). False if the thread can't start.
+static bool share_probe_start(ShareProbe *p, const wchar_t *file)
+{
+    p->file = {};
+    wcsncpy(p->file.s, file, MAX_PATH - 1);
+    p->state = 1;
+    HANDLE th = CreateThread(0, 0, share_probe_thread, p, 0, 0);
+    if (!th) {
+        p->state = 0;
+        return false;
+    }
+    CloseHandle(th);
+    return true;
+}
+
+// 1 once read (p->m, p->game), -1 if it couldn't be, 0 while it's read
+static i32 share_probe_done(ShareProbe *p)
+{
+    LONG st = p->state;
+    if (st < 2) return 0;
+    p->state = 0;
+    return st == 2 ? 1 : -1;
+}
+
+// Shares a clip file, named after it: what share_decide picks for the whole file, or a link to `host` (0: Share's
+// rule). The job's id, 0 if Share is busy.
+static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game, u64 lib_key, const char *host)
+{
+    ShareKind kind = host && host[0] ? SHARE_LINK : share_decide(m, 0).kind;
+    char name[MAX_PATH * 3];
+    wide_to_utf8(file, name, sizeof name);
+    const char *slash = strrchr(name, '\\');
+    if (slash) memmove(name, slash + 1, strlen(slash));
+    if (char *dot = strrchr(name, '.')) *dot = 0;
+    return share_start(kind, file, m, 0, name, game, lib_key, host);
+}
+
+// The line for a clip's Share that's done. A file's Share also refreshes the editor's list of shares.
+static const char *share_clip_done(const ShareJobView &j)
+{
+    if (j.kind == SHARE_LINK) return "Link copied";
+    editor_refresh_shares();
+    return "Copied, ready to paste";
+}
+
 static ShareJobView share_job(u32 id)
 {
     share_poll();
