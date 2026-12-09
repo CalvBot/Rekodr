@@ -338,7 +338,8 @@ static void lib_comments_load()
 
 static bool lib_comments_save()
 {
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"comments.txt").s, L"wb");
+    Path file = path_join(g_app.paths.config_dir, L"comments.txt");
+    FILE *f = file_new(file);
     if (!f) return false;
     for (i32 i = 0; i < g_clip_comment_count; i++) {
         const ClipComment &cc = g_clip_comments[i];
@@ -350,7 +351,7 @@ static bool lib_comments_save()
         }
         fputs("\r\n", f);
     }
-    return fclose(f) == 0;
+    return file_new_done(f, file);
 }
 
 // Tags on clips and sessions ("ace", "funny"), found by search: <config_dir>\tags.txt holds a line
@@ -425,11 +426,12 @@ static void lib_tags_load()
 
 static bool lib_tags_save()
 {
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"tags.txt").s, L"wb");
+    Path file = path_join(g_app.paths.config_dir, L"tags.txt");
+    FILE *f = file_new(file);
     if (!f) return false;
     for (i32 i = 0; i < g_clip_tag_count; i++)
         fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)g_clip_tags[i].key, g_clip_tags[i].name, g_clip_tags[i].tags);
-    return fclose(f) == 0;
+    return file_new_done(f, file);
 }
 
 // A file's game: the one given by hand, else its own tag, else what its name says, else for a video Rekodr didn't
@@ -1302,7 +1304,8 @@ static void lib_folders_load()
 static void lib_folders_save()
 {
     Library &lib = g_app.library;
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"folders.txt").s, L"wb");
+    Path path = path_join(g_app.paths.config_dir, L"folders.txt");
+    FILE *f = file_new(path);
     if (!f) {
         lib_message(true, "Couldn't save the folders");
         return;
@@ -1322,7 +1325,7 @@ static void lib_folders_save()
                 fprintf(f, "%llx | %s | %s | %s\r\n", (unsigned long long)e.key, lib_view_word(lib.folders[i].view),
                         lib.folders[i].name, file);
     }
-    fclose(f);
+    if (!file_new_done(f, path)) lib_message(true, "Couldn't save the folders");
 }
 
 // Favourites, the rows at the top of the list on the left: <config_dir>\favourites.txt holds a line "<games, clips or
@@ -1358,13 +1361,14 @@ static void lib_favourites_load()
 static void lib_favourites_save()
 {
     Library &lib = g_app.library;
-    FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"favourites.txt").s, L"wb");
+    Path path = path_join(g_app.paths.config_dir, L"favourites.txt");
+    FILE *f = file_new(path);
     if (!f) {
         lib_message(true, "Couldn't save the favourites");
         return;
     }
     for (i32 i = 0; i < lib.favourite_count; i++) fprintf(f, "%s | %s\r\n", lib.favourites[i].list, lib.favourites[i].name);
-    fclose(f);
+    if (!file_new_done(f, path)) lib_message(true, "Couldn't save the favourites");
 }
 
 // Makes a row a favourite (below the ones already there) or not.
