@@ -3184,6 +3184,69 @@ static void test_playback()
     // Zooming keeps the time under the mouse in place, or brings one off the view to the middle
     T(zoom_keep_frac(25, 20, 10) == 0.5 && fabs(zoom_keep_frac(22, 20, 10) - 0.2) < 1e-9);
     T(zoom_keep_frac(35, 20, 10) == 0.5 && zoom_keep_frac(5, 20, 10) == 0.5 && zoom_keep_frac(5, 0, 0) == 0.5);
+    // The held frames: two chunks joined, the second's first `skip` frames the same as the first's last ones
+    {
+        f64 t0[] = {1.0, 1.1, 1.2, 1.3}, t1[] = {1.2, 1.3, 1.4, 1.5};
+        StepCache sc = {};
+        sc.c[0].n = 4, sc.c[0].t = t0;
+        T(step_n(sc) == 4 && step_index(sc, 1.0) == 0 && step_index(sc, 1.25) == 2 && step_index(sc, 1.3) == 3);
+        T(step_index(sc, 0.9) == -1 && step_index(sc, 1.5) == -1); // before the first; past the last by too much
+        sc.c[1].n = 4, sc.c[1].t = t1, sc.skip = 2;
+        T(step_n(sc) == 6 && step_t(sc, 3) == 1.3 && step_t(sc, 4) == 1.4 && step_index(sc, 1.5) == 5);
+    }
+    // Clock text, and a picture fitted into a box with bars
+    char ft[32];
+    fmt_time(65, ft, sizeof ft);
+    T(!strcmp(ft, "1:05"));
+    fmt_time(3723.36, ft, sizeof ft, true);
+    T(!strcmp(ft, "1:02:03.3"));
+    fmt_time(-4, ft, sizeof ft);
+    T(!strcmp(ft, "0:00"));
+    {
+        Player fp = {};
+        fp.width = 1920, fp.height = 1080;
+        ImVec2 mn, mx;
+        player_fit(fp, ImVec2(0, 0), ImVec2(400, 400), &mn, &mx);
+        T(mn.x == 0 && mx.x == 400 && fabsf(mx.y - mn.y - 225) < 0.01f && fabsf(mn.y - 87.5f) < 0.01f);
+        player_fit(fp, ImVec2(10, 0), ImVec2(1000, 90), &mn, &mx);
+        T(mn.y == 0 && mx.y == 90 && fabsf(mx.x - mn.x - 160) < 0.01f && fabsf(mn.x - 430) < 0.01f);
+    }
+    // The Timeline's lengths and ruler steps
+    tl_length(59 * TL_SEC + 400000, ft, sizeof ft);
+    T(!strcmp(ft, "59 s"));
+    tl_length(65 * TL_SEC, ft, sizeof ft);
+    T(!strcmp(ft, "1 min 05 s"));
+    tl_length(3725 * TL_SEC, ft, sizeof ft);
+    T(!strcmp(ft, "1 h 02 min"));
+    tl_length_tenths(12340000, ft, sizeof ft);
+    T(!strcmp(ft, "12.3 s"));
+    tl_length_tenths(65 * TL_SEC + 250000, ft, sizeof ft);
+    T(!strcmp(ft, "1 min 05.3 s"));
+    T(tl_tick_step(1.0 / TL_SEC * 100, 50) == TL_SEC);      // 100 px a second: every second
+    T(tl_tick_step(1.0 / TL_SEC * 3, 50) == 30 * TL_SEC);   // 3 px a second: every 30 s
+    T(tl_tick_step(1e-12, 50) == 86400 * TL_SEC);           // the widest: a day
+    // Advanced's item keys: found by what they are, erased with the rest moved up
+    {
+        EditRecord *er = (EditRecord *)calloc(1, sizeof(EditRecord));
+        er->ikey_count = 3;
+        for (i32 k = 0; k < 3; k++) er->ikeys[k] = {(f64)k, 1, 0, 0, 7, 0, 0};
+        ItemKey q = {1, 1, 0, 0, 7, 0, 0};
+        T(ikey_find(*er, q) == 1);
+        q.v = 2;
+        T(ikey_find(*er, q) == -1);
+        ikey_erase(er, 0);
+        T(er->ikey_count == 2 && er->ikeys[0].t == 1 && er->ikeys[1].t == 2 && er->ikeys[2].item == 0);
+        ikey_erase(er, 5);
+        T(er->ikey_count == 2);
+        free(er);
+    }
+    // What the Timeline drew from an index goes with it
+    g_tl_foot = (TlSpan *)calloc(4, sizeof(TlSpan));
+    g_tl_foot_count = 4;
+    g_tl_snd_first = (i32 *)calloc(2, sizeof(i32));
+    g_tl_snd_streams = 1;
+    tl_drawn_free();
+    T(!g_tl_foot && !g_tl_foot_count && !g_tl_snd && !g_tl_snd_first && !g_tl_snd_streams && !g_tl_data.at_ms);
     // The editors' stops: the nearest past `at` by more than eps, either way
     f64 best = 10;
     ed_stop_take(&best, 4, 2, 1, 0.01);
