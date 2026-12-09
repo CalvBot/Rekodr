@@ -6,3 +6,5 @@
 /.vscode
 /dev
 /app/deps
+/build
+*.pdb
