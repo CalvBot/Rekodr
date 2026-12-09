@@ -201,6 +201,34 @@ static Path path_join(const Path &dir, const wchar_t *name)
     return p;
 }
 
+// A whole file written so that a crash or a full disk never leaves it half done: file_new opens <path>.tmp, and
+// file_new_done closes it and puts it in place of <path>. On any failure the old file stays, the .tmp goes and the
+// log says so.
+static Path file_new_tmp(const Path &path)
+{
+    Path tmp = path;
+    wcscat_s(tmp.s, L".tmp");
+    return tmp;
+}
+
+static FILE *file_new(const Path &path)
+{
+    FILE *f = _wfopen(file_new_tmp(path).s, L"wb");
+    if (!f) log_line("couldn't write %ls (%d)", wcsrchr(path.s, L'\\') ? wcsrchr(path.s, L'\\') + 1 : path.s, errno);
+    return f;
+}
+
+static bool file_new_done(FILE *f, const Path &path)
+{
+    Path tmp = file_new_tmp(path);
+    bool ok = fclose(f) == 0 && MoveFileExW(tmp.s, path.s, MOVEFILE_REPLACE_EXISTING);
+    if (!ok) {
+        log_line("couldn't save %ls (%d)", wcsrchr(path.s, L'\\') ? wcsrchr(path.s, L'\\') + 1 : path.s, (int)GetLastError());
+        DeleteFileW(tmp.s);
+    }
+    return ok;
+}
+
 // FNV-1a, for cache keys and names made from a path.
 static u64 fnv64(const void *data, size_t n, u64 h = 14695981039346656037ull)
 {

@@ -6490,6 +6490,37 @@ static void test_share_ready_edit()
     g_app.config.share_keep_days = keep_days;
 }
 
+// The library's side files (comments, tags, folders, favourites) are written whole or not at all.
+static void test_lib_side_files()
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-side-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    Path comments = path_join(g_app.paths.config_dir, L"comments.txt"), tags = path_join(g_app.paths.config_dir, L"tags.txt");
+    lib_comment_put(0x1234, "a.mp4", "line one\nback\\slash");
+    lib_tags_put(0x1234, "a.mp4", "ace,funny");
+    T(lib_comments_save() && lib_tags_save());
+    T(GetFileAttributesW(file_new_tmp(comments).s) == INVALID_FILE_ATTRIBUTES);
+    lib_comments_load();
+    lib_tags_load();
+    T(!strcmp(lib_comment(0x1234), "line one\nback\\slash") && !strcmp(lib_tags(0x1234), "ace,funny"));
+    // a save that can't write leaves the old file as it was
+    CreateDirectoryW(file_new_tmp(comments).s, 0);
+    lib_comment_put(0x1234, "a.mp4", "changed");
+    T(!lib_comments_save());
+    lib_comments_load();
+    T(!strcmp(lib_comment(0x1234), "line one\nback\\slash"));
+    RemoveDirectoryW(file_new_tmp(comments).s);
+    lib_comment_put(0x1234, "", "");
+    lib_tags_put(0x1234, "", "");
+    DeleteFileW(comments.s);
+    DeleteFileW(tags.s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    g_app.paths = keep;
+}
+
 static void test_share_cancel()
 {
     wchar_t temp[MAX_PATH];
@@ -12868,6 +12899,7 @@ int main()
     test_chapters();
     test_wave_chunks();
     test_gamedb();
+    test_lib_side_files();
     test_mcpack();
     test_r2();
     test_r2_retitle();
