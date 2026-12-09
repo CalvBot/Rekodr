@@ -1175,14 +1175,13 @@ static const char R2_PLAYER_JS2[] =
     "else if(k=='f')$('fs').onclick();else if(k=='0'||k=='Escape'&&z>1)unzoom();else return;"
     "e.preventDefault()});ui();done()";
 
-// `s` as the inside of a JavaScript string in double quotes.
+// `s` as the inside of a JavaScript string in double quotes, added at *len. Too little room sets *len to `cap`.
 static void r2_js_text(const char *s, char *out, i32 cap, i32 *len)
 {
-    for (; *s && *len < cap - 2; s++) {
-        if (*s == '"' || *s == '\\') out[(*len)++] = '\\';
-        out[(*len)++] = *s;
-    }
-    out[*len] = 0;
+    if (*len >= cap) return;
+    json_escape(s, out + *len, cap - *len);
+    i32 n = (i32)strlen(out + *len);
+    *len = *len + n + 7 < cap ? *len + n : cap;
 }
 
 // The shared player: its strings (the CSS with Onest in it, the page's markup, every event icon from the app's own
