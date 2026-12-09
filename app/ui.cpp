@@ -1397,6 +1397,35 @@ static bool kit_chip(const char *id_label, bool active, const char *count = 0, f
     return clicked;
 }
 
+// How wide kit_chip draws a chip of `label` (the text before any "##") with no count
+static f32 kit_chip_w(const char *label) { return ImGui::CalcTextSize(label, 0, true).x + 2 * kit_px(14); }
+
+// How wide kit_chip_row draws `labels`
+static f32 kit_chip_row_w(const char *const *labels, i32 n)
+{
+    f32 w = 0;
+    for (i32 i = 0; i < n; i++) w += kit_chip_w(labels[i]) + (i ? kit_px(6) : 0);
+    return w;
+}
+
+// A row of chips from the cursor, kit_px(6) apart, under the ImGui id `id`: chip i is lit when bit i of `lit` is.
+// `each`, when given, runs after each chip with it as the last item (for a hover). Returns the chip clicked, or -1.
+static i32 kit_chip_row(const char *id, const char *const *labels, i32 n, u32 lit,
+                        void (*each)(i32 i, void *ctx) = 0, void *ctx = 0)
+{
+    i32 hit = -1;
+    ImGui::PushID(id);
+    for (i32 i = 0; i < n; i++) {
+        if (i) ImGui::SameLine(0, kit_px(6));
+        ImGui::PushID(i);
+        if (kit_chip(labels[i], (lit >> i) & 1)) hit = i;
+        ImGui::PopID();
+        if (each) each(i, ctx);
+    }
+    ImGui::PopID();
+    return hit;
+}
+
 // An on/off switch. Returns true when flipped.
 // A switch. Its knob is white, or `knob` (the recording switch's red while recording).
 static bool kit_toggle(const char *id, bool *v, u32 knob = COL_WHITE)

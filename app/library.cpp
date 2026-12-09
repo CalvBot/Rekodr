@@ -2734,7 +2734,7 @@ static void lib_tags_dialog()
     for (i32 i = 0; i < count; i++) {
         char label[LIB_TAG_MAX + 8];
         snprintf(label, sizeof label, "%s##tag%d", names[i], i);
-        f32 cw = ImGui::CalcTextSize(names[i]).x + 2 * kit_px(14);
+        f32 cw = kit_chip_w(names[i]);
         if (i) {
             ImGui::SameLine(0, gap);
             if (ImGui::GetCursorScreenPos().x + cw > right) ImGui::SetCursorScreenPos(ImVec2(x0, ImGui::GetCursorScreenPos().y + fh + gap));
