@@ -960,6 +960,11 @@ static bool media_encode_now(MediaRun *r, MediaGOut *go, AVFrame *f)
             media_fail(r, "encoding %s: %s", r->job->out[go->out].src, media_err(e, b));
             return false;
         }
+        // A video packet without a length gets one frame's: the MP4 ends where the last packet's length does, and
+        // the frame shown last is cut off when that packet has none.
+        AVRational fr = go->enc->framerate;
+        if (!go->pkt->duration && go->enc->codec_type == AVMEDIA_TYPE_VIDEO && fr.num > 0 && fr.den > 0)
+            go->pkt->duration = av_rescale_q(1, AVRational{fr.den, fr.num}, go->enc->time_base);
         if (!media_push(r, go->out, go->pkt)) return false;
     }
 }

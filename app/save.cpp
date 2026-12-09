@@ -61,6 +61,7 @@ struct SaveRequest {
     EditJob  edit;      // SAVE_KEEP, SAVE_SHARE and SAVE_LINK
     Path     buffer_dir; // the buffer folder it reads: a session's own, else the recorder's
     ClipAudio audio;     // a save of the buffer: what its Mix takes and which tracks it keeps
+    bool     exact;     // a clip cut on from_us and to_us (the video encoded), not on the segments around them
 };
 
 // The only data shared between the main thread and the worker, always under `lock`.
@@ -943,7 +944,21 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     make_pieces(w, first, end);
     i64 total_us = 0;
     for (i32 k = 0; k < w->piece_count; k++) total_us += w->pieces[k].end_us - w->pieces[k].start_us;
-    i64 clip_start = b.segs[first].start_us, clip_end = b.segs[end - 1].end_us;
+    // An exact clip: the segments' footage before from_us (`head`) and after to_us (`tail`) is cut off, from the
+    // pieces here and from the video by the graph's trim, which needs it encoded.
+    i64 head = 0, tail = 0, segs_total = total_us;
+    if (req.exact) {
+        head = req.from_us - w->pieces[0].start_us;
+        tail = w->pieces[w->piece_count - 1].end_us - req.to_us;
+        head = head > 1000 ? head : 0;
+        tail = tail > 1000 ? tail : 0;
+        w->pieces[0].start_us += head;
+        for (i32 k = 1; k < w->piece_count; k++) w->pieces[k].offset_us -= head;
+        w->pieces[w->piece_count - 1].end_us -= tail;
+        total_us -= head + tail;
+    }
+    bool cut = head || tail;
+    i64 clip_start = w->pieces[0].start_us, clip_end = w->pieces[w->piece_count - 1].end_us;
 
     w->stream_count = 0;
     for (i32 s = 0; s < b.stream_count; s++) {
@@ -1103,6 +1118,12 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     // A preview is only played here, and "Main track only" keeps the Mix alone
     bool mix_only = preview || req.audio.main_only;
     make_graph(w, total_us, mix_only);
+    // The video from the frame at from_us up to the one at to_us. Matroska keeps times to the millisecond, so the
+    // trim reaches 2 ms early to keep the frame it lands on.
+    if (cut)
+        graph_add(w, ";\n[0:v]trim=start=%.6f:end=%.6f,setpts=PTS-STARTPTS,format=%s[vout]",
+                  (f64)(head ? head - 2000 : 0) / 1e6, (f64)(segs_total - tail - 2000) / 1e6,
+                  w->cfg.vendor == VENDOR_QSV ? "nv12" : "yuv420p");
     if (w->graph_full) {
         snprintf(out, out_cap, "the audio graph is too big");
         remove_work_files(work, w->stream_count);
@@ -1122,9 +1143,10 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     char spec[32];
     if (cam) media_add_input(&j, path_join(work, L"cam.mkv"), false);
     j.graph = w->graph;
-    MediaOut *o = media_add_output(&j, "0:v", true);
+    MediaOut *o = media_add_output(&j, cut ? "vout" : "0:v", !cut);
     o->is_default = true; // players show the game; the webcam is there for editors
-    if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
+    if (cut) str_set(o->encoder, edit_encoder_opts(w->cfg.vendor, 0, o->opts, sizeof o->opts));
+    else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
     if (cam) {
         snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
         str_set(media_add_output(&j, spec, true)->title, CAM_STREAM_TITLE);
@@ -1151,9 +1173,10 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     j.out_path = part_path;
     j.total_us = total_us;
 
-    log_line("save %u: %.1f s from %lld, %d video segments in %d pieces, %d audio streams on %d tracks, %d chapters%s -> %s",
-             req.id, (f64)total_us / 1e6, clip_start, end - first, w->piece_count, w->stream_count,
-             own_tracks + 1, chapter_count, cam ? ", webcam" : "", final8);
+    log_line("save %u: %.1f s from %lld, %d video segments in %d pieces, %d audio streams on %d tracks, %d chapters%s%s"
+             " -> %s",
+             req.id, (f64)total_us / 1e6, clip_start, end - first, w->piece_count, w->stream_count, own_tracks + 1,
+             chapter_count, cam ? ", webcam" : "", cut ? ", cut on the frame" : "", final8);
     u64 t_ready = GetTickCount64();
     i32 code = save_media(w, out, out_cap);
     u64 t_ran = GetTickCount64();
@@ -3142,9 +3165,10 @@ static void save_cancel(u32 id);
 // Queues a save of the wall-clock range [from_us, to_us]: a clip into Clips\<year>, or a session into
 // Sessions\<year>. An empty `name` names it after the game played most. It reads `buffer`, a session's footage
 // folder, or by default the recorder's buffer folder. Its sound is `audio`, by default Options' Clip audio. Returns the
-// job id, or 0 if it couldn't be queued (no free slot).
+// job id, or 0 if it couldn't be queued (no free slot). An `exact` clip starts and ends on from_us and to_us; otherwise
+// it takes the whole segments around them and the video is copied.
 static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
-                      const Path *buffer = 0, const ClipAudio *audio = 0)
+                      const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -3189,6 +3213,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     r->recording = g_app.recorder.recording && !_wcsicmp(r->buffer_dir.s, c.buffer_dir.s);
     r->queued_ms = GetTickCount64();
     r->audio = audio ? *audio : c.clip_audio;
+    r->exact = exact;
     if (edit) r->edit = *edit;
     SaveSettings *s = &g_save_q.settings;
     s->save_dir = c.save_dir;
@@ -3222,13 +3247,13 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
 }
 
 static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0,
-                      const ClipAudio *audio = 0)
+                      const ClipAudio *audio = 0, bool exact = false)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0, buffer, audio);
+    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact);
 }
 
 // Queues the editor's Keep or Share of `job`. Returns the job id, or 0 if it couldn't be queued.
