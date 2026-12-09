@@ -463,7 +463,7 @@ static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const c
     w->start_us = start_us;
     char name[MAX_PATH * 3];
     wide_to_utf8(wcsrchr(dir.s, L'\\') + 1, name, sizeof name);
-    log_line("audio stream %s started", name);
+    log_line("audio: stream %s started", name);
     return true;
 }
 
@@ -775,7 +775,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
             wchar_t now[256];
             default_mic_id(now, COUNT(now));
             if (now[0] && wcscmp(now, mic_id)) {
-                log_line("the default mic changed; switching");
+                log_line("audio: the default mic changed; switching");
                 end = CAPTURE_RESTART;
                 goto done;
             }
@@ -1134,7 +1134,7 @@ static void audio_tick_streams()
     for (i32 i = 0; i < COUNT(g_aw.workers); i++) {
         AudioWorker *w = &g_aw.workers[i];
         if (!w->used || w->kind != AUDIO_MIC || !w->path[0] || (wanted(w->path) && !w->finished)) continue;
-        log_line("input %s closed", w->exe.s);
+        log_line("audio: input %s closed", w->exe.s);
         worker_stop_begin(w);
         worker_join(w);
     }
@@ -1157,7 +1157,7 @@ static void audio_tick_streams()
         bool keep = alive && audio_category_at(cfg, w->exe.s, w->path) != CAT_IGNORED && !w->finished &&
                     now - w->last_playing_us < AUDIO_LINGER_US;
         if (!keep) {
-            log_line("%s audio stream closed", w->exe.s);
+            log_line("audio: %s audio stream closed", w->exe.s);
             worker_stop_begin(w);
             closing[i] = true;
         }
@@ -1192,7 +1192,7 @@ static void audio_tick_streams()
                 }
                 continue;
             }
-            log_line("recording %s audio (pid %u)", p->exe.s, root);
+            log_line("audio: recording %s audio (pid %u)", p->exe.s, root);
             running = worker_start(AUDIO_APP, p->exe.s, seen->path, root);
             if (!running) continue;
         }
@@ -1227,7 +1227,7 @@ static void buffer_log_append(const Path &file, const char *text)
         WriteFile(f, line, (DWORD)n, &written, 0);
         CloseHandle(f);
     } else {
-        log_line("couldn't write %ls (%d)", file.s, (int)GetLastError());
+        log_line("audio: couldn't write %ls (%d)", file.s, (int)GetLastError());
     }
     ReleaseSRWLockExclusive(&g_activity_lock);
 }
@@ -1289,7 +1289,7 @@ static void audio_tick_activity()
     keep_set(KEEP_WAITING, audio_waiting(cfg, game_front, g_aw.window != 0));
     bool kept = keep_on(), fresh = kept && !g_aw.kept, went_off = !kept && g_aw.kept;
     g_aw.kept = kept;
-    if (window_changed && !g_aw.window) log_line("recording the monitor");
+    if (window_changed && !g_aw.window) log_line("audio: recording the monitor");
     else if (window_changed) log_named("recording the window of %s", g_aw.window_exe.s);
 
     // focus.tsv: a line when the program in front changes (and a fresh one on start, when recording comes on, or
@@ -1384,9 +1384,9 @@ static void audio_tick_activity()
             if (game.s[0]) {
                 char name[128];
                 audio_display_name(cfg, game.s, name, sizeof name);
-                log_line("playing %s", name);
+                log_line("audio: playing %s", name);
             } else {
-                log_line("on the desktop");
+                log_line("audio: on the desktop");
             }
         }
     }
@@ -1552,7 +1552,7 @@ static void audio_on_event(const Event &e)
         bool named = (g_app.config.app_count != before && first_app_sort(app)) ||
                      ((moved || g_app.config.app_count != before) && gamedb_name_app(app));
         if (g_app.config.app_count != before) {
-            log_line("new app heard: %s", exe.s);
+            log_line("audio: new app heard: %s", exe.s);
             audio_config_changed();
         } else if (moved) {
             audio_config_changed(); // the watcher detects games by it
@@ -1579,7 +1579,7 @@ static void audio_on_event(const Event &e)
                 str_set(app->path, path);
                 exe_description(app->path, app->desc.s, sizeof app->desc.s);
                 if (!first_app_sort(app)) gamedb_name_app(app);
-                log_line("new app in front: %s", exe.s);
+                log_line("audio: new app in front: %s", exe.s);
                 audio_config_changed();
                 config_save(g_app.config, g_app.paths);
             }

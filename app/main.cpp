@@ -26,7 +26,7 @@ static void run_command(const char *text)
     if (arg) *arg++ = 0;
     else arg = cmd + strlen(cmd);
     arg = trim(arg);
-    DEV_LOG("command \"%s\"", text);
+    DEV_LOG("main: command \"%s\"", text);
 
     if (!*cmd || !strcmp(cmd, "open")) ui_show(SCREEN_LIBRARY);
     else if (!strcmp(cmd, "timeline")) ui_show(SCREEN_TIMELINE);
@@ -102,7 +102,7 @@ static void run_command(const char *text)
         g_app.config.dev_log = on;
         g_dev = on || dev_env();
         config_save(g_app.config, g_app.paths);
-        log_line("detailed log %s", g_dev ? "on" : "off");
+        log_line("main: detailed log %s", g_dev ? "on" : "off");
         ui_wake();
     } else if (!strcmp(cmd, "show")) { // show <page>: a page or tab by name, for screenshots and Stream Deck keys
         Library &lib = g_app.library;
@@ -343,7 +343,7 @@ static void run_command(const char *text)
         g_app.quitting = true;
         PostQuitMessage(0);
     } else {
-        log_line("unknown command \"%s\"", text);
+        log_line("main: unknown command \"%s\"", text);
     }
     pipe_publish();
 }
@@ -380,7 +380,7 @@ static void hotkey_hold_tick(HWND hwnd)
     g_hotkey_hold.index = -1;
     if (i < 0 || i >= g_app.config.hotkey_count) return;
     const Hotkey &h = g_app.config.hotkeys[i];
-    log_line("hotkey %s %s", h.keys.s, v == HOLD_HELD ? "held" : "tapped");
+    log_line("main: hotkey %s %s", h.keys.s, v == HOLD_HELD ? "held" : "tapped");
     hotkey_run(v == HOLD_HELD ? h.hold.s : h.action.s);
 }
 
@@ -460,7 +460,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_HOTKEY: {
         i32 i = (i32)wp - 1;
-        DEV_LOG("hotkey %d", i);
+        DEV_LOG("main: hotkey %d", i);
         if (i >= 0 && i < g_app.config.hotkey_count) hotkey_pressed(hwnd, i);
         return 0;
     }
@@ -510,7 +510,7 @@ static void restart_after_crash()
     bool rolled_back = update_rollback(); // a new version that crashed straight away: the one before it restarts
     if (g_app.quitting) return;
     if (!rolled_back && g_after_crash && GetTickCount64() - g_started_ms < 60000) {
-        log_line("not restarting: this copy was started after a crash and ran for under a minute");
+        log_line("main: not restarting: this copy was started after a crash and ran for under a minute");
         return;
     }
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 16], pid[16];
@@ -523,20 +523,21 @@ static void restart_after_crash()
     if (CreateProcessW(exe, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        log_line("restarting Rekodr (pid %lu)", pi.dwProcessId);
+        log_line("main: restarting Rekodr (pid %lu)", pi.dwProcessId);
     } else {
-        log_line("couldn't restart Rekodr (%lu)", GetLastError());
+        log_line("main: couldn't restart Rekodr (%lu)", GetLastError());
     }
 }
 
 static LONG WINAPI on_crash(EXCEPTION_POINTERS *info)
 {
     u32 code = (u32)info->ExceptionRecord->ExceptionCode;
-    log_line("crashed (0x%08x at %p) on thread %lu", code, info->ExceptionRecord->ExceptionAddress, GetCurrentThreadId());
+    log_line("main: crashed (0x%08x at %p) on thread %lu", code, info->ExceptionRecord->ExceptionAddress,
+             GetCurrentThreadId());
     Path dump = diag_dump(info, L"crash");
     log_line("dump: %ls", dump.s);
     if (code != EXCEPTION_STACK_OVERFLOW) { // no stack left to walk with
-        log_line("it was at:");
+        log_line("main: it was at:");
         diag_log_stack(GetCurrentThread(), *info->ContextRecord, false);
     }
     log_flush(); // before the new copy starts adding to the same log
@@ -654,12 +655,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     // The C runtime's own fatal errors (abort, a bad argument to a CRT function, a pure virtual call) would end
     // the process with no log line and no dump: turn them into a crash the handler sees.
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-    signal(SIGABRT, [](int) { log_line("abort() called"); __debugbreak(); });
+    signal(SIGABRT, [](int) { log_line("main: abort() called"); __debugbreak(); });
     _set_invalid_parameter_handler([](const wchar_t *, const wchar_t *, const wchar_t *, unsigned, uintptr_t) {
-        log_line("a C runtime function was given a bad argument");
+        log_line("main: a C runtime function was given a bad argument");
         __debugbreak();
     });
-    _set_purecall_handler([] { log_line("pure virtual call"); __debugbreak(); });
+    _set_purecall_handler([] { log_line("main: pure virtual call"); __debugbreak(); });
     if (!config_load(&g_app.config, g_app.paths)) {
         config_first_run(&g_app.config, g_app.paths);
         g_app.config.setup_done = false;
@@ -683,7 +684,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     {
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(0, exe, MAX_PATH);
-        log_line("Rekodr starting: %ls, built %s %s, pid %lu%s%s", exe, __DATE__, __TIME__,
+        log_line("main: starting: %ls, built %s %s, pid %lu%s%s", exe, __DATE__, __TIME__,
                  GetCurrentProcessId(), g_dev ? ", detailed log on" : "", g_after_crash ? ", restarted after a crash" : "");
     }
     update_cleanup(); // the copy an install or update moved aside
@@ -703,9 +704,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     pc.lpszClassName = L"rekodr.power";
     RegisterClassExW(&pc);
     if (!CreateWindowExW(WS_EX_TOOLWINDOW, pc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, 0, 0, inst, 0))
-        log_line("the power window couldn't be created (%d); sleep and shutdown aren't heard", (int)GetLastError());
+        log_line("main: the power window couldn't be created (%d); sleep and shutdown aren't heard",
+                 (int)GetLastError());
 
-    if (!ui_init()) log_line("the window couldn't be created; Rekodr keeps recording without it");
+    if (!ui_init()) log_line("main: the window couldn't be created; Rekodr keeps recording without it");
     tray_init(g_app.msg_hwnd);
     SetTimer(g_app.msg_hwnd, TIMER_TICK, 1000, 0);
     // Test copies (REKODR_HOME) leave the hotkeys to the real Rekodr.
@@ -755,14 +757,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             if (took > 200) {
                 char parts[600];
                 frame_parts_text(parts, sizeof parts);
-                log_line("slow frame: %llu ms on screen %d; since the last frame: %s", took, (int)ui.screen, parts);
-            } else if (took > 100) DEV_LOG("slow frame: %llu ms", took);
+                log_line("main: slow frame: %llu ms on screen %d; since the last frame: %s", took, (int)ui.screen,
+                         parts);
+            } else if (took > 100) DEV_LOG("main: slow frame: %llu ms", took);
             frame_parts_reset();
             if (ui.frames_left > 0) ui.frames_left--;
         }
     }
 
-    log_line("Rekodr quitting");
+    log_line("main: quitting");
     audio_stop(); // first, so no stream starts while the rest stops
     pipe_stop();
     library_stop();

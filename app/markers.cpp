@@ -299,19 +299,20 @@ static void marker_command(const char *arg)
 {
     i64 t = now_us();
     if (!keep_on()) {
-        log_line("marker: not kept, recording is off");
+        log_line("markers: not kept, recording is off");
         return;
     }
     sound_event(SOUND_MARKER);
     if (!strcmp(arg, "ask")) {
         toast_marker(markers_add(t, 0, ""));
-        log_line("marker: asking for a colour and a note");
+        log_line("markers: asking for a colour and a note");
     } else {
         u8 colour;
         char note[256];
         marker_args(arg, &colour, note);
         markers_add(t, colour, note);
-        log_line("marker: %s%s%s", MARKER_COLOURS[colour].name, colour && note[0] ? ", " : "", note[0] ? note : colour ? "" : "plain");
+        log_line("markers: %s%s%s", MARKER_COLOURS[colour].name, colour && note[0] ? ", " : "",
+                 note[0] ? note : colour ? "" : "plain");
     }
     ui_wake();
 }

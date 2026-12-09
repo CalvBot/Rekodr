@@ -316,7 +316,7 @@ static void capmem_save(const CapMem &m, const Path &file)
 {
     FILE *f = _wfopen(file.s, L"wb");
     if (!f) {
-        log_line("couldn't write %ls (%d)", file.s, errno);
+        log_line("recorder: couldn't write %ls (%d)", file.s, errno);
         return;
     }
     for (i32 i = 0; i < m.n; i++) fprintf(f, "%s\t%s\t%lld\n", m.e[i].exe.s, m.e[i].build, m.e[i].tried);
@@ -736,7 +736,7 @@ static DWORD WINAPI detect_thread(void *)
         char summary[256];
         detect_summary(works, summary, sizeof summary);
         if (strcmp(summary, last)) {
-            log_line("encoders (%.1fs): %s", (GetTickCount64() - took) / 1000.0, summary);
+            log_line("recorder: encoders (%.1fs): %s", (GetTickCount64() - took) / 1000.0, summary);
             str_set(last, summary);
         }
 
@@ -935,7 +935,7 @@ static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *
     for (i32 i = 0; opts && i < opts->n; i++) av_dict_set(&d, opts->o[i].k, opts->o[i].v, 0);
     int err = avcodec_open2(e, codec, &d);
     for (const AVDictionaryEntry *left = 0; err >= 0 && (left = av_dict_iterate(d, left));)
-        log_line("%s took no option %s", name, left->key);
+        log_line("recorder: %s took no option %s", name, left->key);
     av_dict_free(&d);
     return err < 0 ? cap_fail(c, name, err) : true;
 }
@@ -973,7 +973,7 @@ static i64 cap_anchor(const Path &run_dir)
     i64 at = now_us();
     snprintf(text, sizeof text, "%lld", at);
     if (!write_whole_file(path_join(run_dir, L"anchor.txt").s, text))
-        log_line("couldn't write the video anchor (%d)", (int)GetLastError());
+        log_line("recorder: couldn't write the video anchor (%d)", (int)GetLastError());
     return at;
 }
 
@@ -1344,10 +1344,10 @@ static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 pat
     // Not ended: marked as left to itself (ended goes 0 -> 2), unless it ended just now
     if (InterlockedCompareExchange(&c->ended, 2, 0) != 0) return;
     LONG left = InterlockedIncrement(&g_cap_abandoned);
-    if (!quiet) log_line("the video capture didn't stop when asked; it ends once a frame comes");
+    if (!quiet) log_line("recorder: the video capture didn't stop when asked; it ends once a frame comes");
     c->code = 1;
     if (left >= 3) {
-        log_line("three video captures are stuck: restarting the recorder");
+        log_line("recorder: three video captures are stuck: restarting the recorder");
         log_flush();
         TerminateProcess(GetCurrentProcess(), 3);
     }
@@ -1417,7 +1417,7 @@ static void rec_log_recent(const Capture &r, u64 *logged)
     }
     if (!r.recent_n || h == *logged) return;
     *logged = h;
-    log_line("FFmpeg's last lines:");
+    log_line("recorder: FFmpeg's last lines:");
     for (i32 i = from; i < r.recent_n; i++) log_line("  %s", r.recent[i % REC_RECENT]);
 }
 
@@ -1643,10 +1643,10 @@ static DWORD WINAPI recorder_thread(void *)
             if (capmem_plan(&capmem, rs.game_exe.s, build, capmem_now(), &cp)) capmem_save(capmem, capmem_file());
             if (cp == CAPMEM_MONITOR) {
                 bad_hwnd = rs.hwnd;
-                log_line("%s's window couldn't be recorded before: recording its monitor while it's in front",
+                log_line("recorder: %s's window couldn't be recorded before: recording its monitor while it's in front",
                          rs.game_exe.s);
             } else if (cp == CAPMEM_RETRY) {
-                log_line("%s's window couldn't be recorded before: trying it again", rs.game_exe.s);
+                log_line("recorder: %s's window couldn't be recorded before: trying it again", rs.game_exe.s);
             }
         }
         i32 p = rec_window_plan(rs.hwnd, bad_hwnd);
@@ -1676,7 +1676,7 @@ static DWORD WINAPI recorder_thread(void *)
                 rec_sleep(1000, true);
                 continue;
             }
-            if (!locked) log_line("screen unlocked: recording video again");
+            if (!locked) log_line("recorder: screen unlocked: recording video again");
             lock_wait = false;
             backoff = 2000;
         }
@@ -1689,7 +1689,8 @@ static DWORD WINAPI recorder_thread(void *)
         u64 front_only; // recording its monitor while it's in front
         i32 plan = window_plan(s, &front_only);
         if (plan == WIN_NONE) {
-            if (!window_waiting) log_line("the game's window can't be recorded now: nothing is recorded until it can");
+            if (!window_waiting) log_line("recorder: the game's window can't be recorded now: nothing is recorded "
+                                          "until it can");
             window_waiting = true;
             rec_sleep(1000, true);
             continue;
@@ -1725,8 +1726,9 @@ static DWORD WINAPI recorder_thread(void *)
         }
         const char *name = encoder_name(vendor, s.codec.s);
         if (strcmp(name, last_encoder)) {
-            if (vendor == VENDOR_CPU) log_line("encoding with %s on the CPU (no GPU encoder): this costs game frames", name);
-            else log_line("encoding with %s", name);
+            if (vendor == VENDOR_CPU) log_line("recorder: encoding with %s on the CPU (no GPU encoder): this costs "
+                                               "game frames", name);
+            else log_line("recorder: encoding with %s", name);
             str_set(last_encoder, name);
         }
 
@@ -1832,14 +1834,15 @@ static DWORD WINAPI recorder_thread(void *)
                                   : spec_now.fps != spec.fps ? "another frame rate"
                                   : spec_now.test != spec.test ? "another source" : 0;
                 if (why) {
-                    log_line("video settings changed (%s): restarting the capture", why);
+                    log_line("recorder: video settings changed (%s): restarting the capture", why);
                     restart = true;
                 } else {
                     if (memcmp(&spec_now, &spec, sizeof spec)) {
                         bool graph = strcmp(spec_now.graph, spec.graph) != 0;
-                        if (ns.hwnd && ns.hwnd != s.hwnd) log_line("recording %s's window: switched in place", ns.game_exe.s);
-                        else if (!ns.hwnd && s.hwnd) log_line("recording the monitor: switched in place");
-                        else log_line("video settings changed: taken in place");
+                        if (ns.hwnd && ns.hwnd != s.hwnd) log_line("recorder: recording %s's window: switched in place",
+                                                                   ns.game_exe.s);
+                        else if (!ns.hwnd && s.hwnd) log_line("recorder: recording the monitor: switched in place");
+                        else log_line("recorder: video settings changed: taken in place");
                         cap->next = spec_now;
                         InterlockedExchange(&cap->change, 1);
                         spec = spec_now;
@@ -1866,7 +1869,7 @@ static DWORD WINAPI recorder_thread(void *)
                     nudge_close(&change_nudge);
                     change_asked = 0;
                 } else if (GetTickCount64() - change_asked > 5000) {
-                    log_line("the capture couldn't take the change in place: restarting it");
+                    log_line("recorder: the capture couldn't take the change in place: restarting it");
                     restart = true;
                 } else {
                     nudge_hop(&change_nudge);
@@ -1941,7 +1944,7 @@ static DWORD WINAPI recorder_thread(void *)
                     nudge_hop(&renew_nudge);
                 }
             } else if (waiting && !still && quiet > 15000) {
-                log_line("no new frame although the screen changed; capture restarted");
+                log_line("recorder: no new frame although the screen changed; capture restarted");
                 InterlockedExchange(&cap->renew, 1);
                 renew_asked = GetTickCount64();
                 nudge_open(&renew_nudge, nudge);
@@ -1950,7 +1953,7 @@ static DWORD WINAPI recorder_thread(void *)
             if (renew_asked) {
                 // waiting for the renewal
             } else if (still && quiet > 15000 && quiet <= 60000) {
-                if (!idle) log_line("screen unchanged: the capture waits for it to change");
+                if (!idle) log_line("recorder: screen unchanged: the capture waits for it to change");
                 idle = true;
             } else if (still && quiet > 60000) {
                 capture_stop(cap, nudge); // a fresh capture starts the next stretch with the screen as it is
@@ -1958,7 +1961,8 @@ static DWORD WINAPI recorder_thread(void *)
                 break;
             } else if (quiet > 15000) {
                 if (announced && !screen_locked())
-                    log_line("video capture stalled: no new segment for 15 s (%s); restarting it", rec_why(*cap));
+                    log_line("recorder: video capture stalled: no new segment for 15 s (%s); restarting it",
+                             rec_why(*cap));
                 capture_stop(cap, nudge, true, 1000);
                 code = 2; // handled like the capture failing by itself: retry with backoff
                 stalled = true;
@@ -1990,11 +1994,11 @@ static DWORD WINAPI recorder_thread(void *)
                         char tip[200];
                         snprintf(tip, sizeof tip, "The PC can't keep up: video is written at %d%% of real time. "
                                  "Try a lower frame rate or size in Options > Recording", (int)(pace * 100));
-                        log_line("recording strained: pace %.2f", pace);
+                        log_line("recorder: recording strained: pace %.2f", pace);
                         rec_post(REC_STRAIN, 0, tip);
                     } else if (strained && good_windows >= 3) {
                         strained = false;
-                        log_line("recording keeps up again");
+                        log_line("recorder: recording keeps up again");
                         rec_post(REC_STRAIN, 0, "");
                     }
                 }
@@ -2007,9 +2011,11 @@ static DWORD WINAPI recorder_thread(void *)
                     if (again && now.s.capture == CAPTURE_AUTO) {
                         wgc_fails = 2;
                         dxgi_fails = 0;
-                        log_line("video frozen again while a game is played: switching to Desktop Duplication");
+                        log_line("recorder: video frozen again while a game is played: switching to Desktop "
+                                 "Duplication");
                     } else {
-                        log_line("video frozen: the game's picture kept changing but no new frame came for 10 s; restarting the capture");
+                        log_line("recorder: video frozen: the game's picture kept changing but no new frame came for "
+                                 "10 s; restarting the capture");
                     }
                     capture_stop(cap, nudge);
                     frozen = true;
@@ -2038,7 +2044,8 @@ static DWORD WINAPI recorder_thread(void *)
                     ok_since = 0;
                     if (capmem_ok(&capmem, s.game_exe.s)) {
                         capmem_save(capmem, capmem_file());
-                        log_line("%s's window is recorded again: it starts on its window from now on", s.game_exe.s);
+                        log_line("recorder: %s's window is recorded again: it starts on its window from now on",
+                                 s.game_exe.s);
                     }
                 }
             }
@@ -2063,13 +2070,15 @@ static DWORD WINAPI recorder_thread(void *)
                 capmem_bad(&capmem, s.game_exe.s, build, capmem_now());
                 capmem_save(capmem, capmem_file());
             }
-            log_line("that game's window couldn't be recorded (%s): recording its monitor while it's in front",
+            log_line("recorder: that game's window couldn't be recorded (%s): recording its monitor while it's in "
+                     "front",
                      frozen ? "no new frames" : rec_why(*cap));
         } else if (wgc && s.capture == CAPTURE_AUTO && !announced && !frozen && code >= 0) {
             // Didn't get going: a Windows without Graphics Capture.
             if (++wgc_fails == 2) {
                 dxgi_fails = 0;
-                log_line("Windows Graphics Capture didn't start twice (%s): using Desktop Duplication", rec_why(*cap));
+                log_line("recorder: Windows Graphics Capture didn't start twice (%s): using Desktop Duplication",
+                         rec_why(*cap));
             }
         } else if (wgc && announced && !frozen) {
             wgc_fails = 0;
@@ -2077,7 +2086,8 @@ static DWORD WINAPI recorder_thread(void *)
             if (++dxgi_fails == 2) {
                 wgc_fails = 0;
                 last_frozen = 0;
-                log_line("Desktop Duplication didn't start twice (%s): back to Windows Graphics Capture", rec_why(*cap));
+                log_line("recorder: Desktop Duplication didn't start twice (%s): back to Windows Graphics Capture",
+                         rec_why(*cap));
             }
         } else if (!wgc && announced) {
             dxgi_fails = 0;
@@ -2092,7 +2102,8 @@ static DWORD WINAPI recorder_thread(void *)
             str_set(cpu_for.s, s.encoder.s);
             char why[400];
             snprintf(why, sizeof why, "%s", rec_why(*cap));
-            log_line("the GPU encoder %s failed %d times running (%s): recording on the CPU, which costs game frames",
+            log_line("recorder: the GPU encoder %s failed %d times running (%s): recording on the CPU, which costs "
+                     "game frames",
                      name, REC_GPU_FAILS, why);
             rec_post(REC_CPU_FALLBACK, 0, why);
             backoff = 2000;
@@ -2101,11 +2112,11 @@ static DWORD WINAPI recorder_thread(void *)
             backoff = 2000;
         } else if (code >= 0 && s.hwnd && !IsWindow((HWND)(intptr_t)s.hwnd)) {
             // The game's window closed: nothing is recorded until main asks for another (rec_window_plan)
-            log_line("the recorded window closed");
+            log_line("recorder: the recorded window closed");
             backoff = 2000;
         } else if (code >= 0 && screen_locked()) {
             // Locked: no error and no retries; the capture starts again once the screen is unlocked
-            log_line("screen locked: video waits for it to unlock");
+            log_line("recorder: screen locked: video waits for it to unlock");
             lock_wait = true;
             lock_since = GetTickCount64();
         } else if (code >= 0) {

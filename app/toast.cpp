@@ -179,7 +179,7 @@ static void toast_marker_close(bool keep)
         GetWindowTextW(t.edit, wide, COUNT(wide));
         wide_to_utf8(wide, note, sizeof note);
         markers_set(t.marker, t.colour, note);
-        log_line("marker: %s%s%s", MARKER_COLOURS[t.colour].name, t.colour && note[0] ? ", " : "", note);
+        log_line("markers: %s%s%s", MARKER_COLOURS[t.colour].name, t.colour && note[0] ? ", " : "", note);
         ui_wake();
     }
     toast_hide(t);

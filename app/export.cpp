@@ -457,12 +457,13 @@ static void export_log_init()
 static LONG WINAPI export_on_crash(EXCEPTION_POINTERS *info)
 {
     u32 code = (u32)info->ExceptionRecord->ExceptionCode;
-    log_line("export %lu crashed (0x%08x at %p)", GetCurrentProcessId(), code, info->ExceptionRecord->ExceptionAddress);
+    log_line("export %lu: crashed (0x%08x at %p)", GetCurrentProcessId(), code,
+             info->ExceptionRecord->ExceptionAddress);
     Path dump = diag_dump(info, L"crash");
     log_line("dump: %ls", dump.s);
     if (code != EXCEPTION_STACK_OVERFLOW) {
         diag_init(); // symbols load only now: a worker starts often and rarely crashes
-        log_line("it was at:");
+        log_line("export: it was at:");
         diag_log_stack(GetCurrentThread(), *info->ContextRecord, false);
     }
     log_flush();
