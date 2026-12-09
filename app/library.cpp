@@ -3555,6 +3555,352 @@ static void share_label_name(const char *label, char *name, i32 name_cap)
     if (name[0] >= 'a' && name[0] <= 'z') name[0] -= 32;
 }
 
+// The Share row: what one click does, "Recommended: Your bucket" (or File) over its size; while a Share runs the
+// line is its step over a progress bar and the button its Cancel, then "Copied". Sets `result` to
+// SHARE_MENU_SHARE or SHARE_MENU_CANCEL on a click. Returns the y under it.
+static f32 share_menu_share(ImVec2 o, f32 y, f32 W, const ShareDecision &d, const ShareMenuState &st, i32 *result)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 gap = kit_px(4);
+    f32 sfs = g_font_small->FontSize;
+    bool any_host = links_any_host();
+    f32 h = kit_px(48), pad = kit_px(10), pill_w = kit_px(80), pill_h = kit_px(28);
+    bool link = d.kind == SHARE_LINK, can = (link ? d.link_ok : d.file_ok) || !any_host;
+    ImVec2 a(o.x, y), b(o.x + W, y + h);
+    ImGui::SetCursorScreenPos(a);
+    bool clicked = ImGui::InvisibleButton("##smshare", ImVec2(W, h));
+    bool hot = (can || st.running) && ImGui::IsItemHovered();
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    kit_tip(st.done < 0 && st.error[0] ? st.error
+            : st.running               ? "Cancel the share"
+            : link                     ? "Upload it and copy the link"
+                                       : "Copy the file to paste anywhere");
+    if (clicked && st.running) *result = SHARE_MENU_CANCEL;
+    else if (clicked && can) *result = SHARE_MENU_SHARE;
+    f32 r = kit_px(7);
+    dl->AddRectFilled(a, b, col32(COL_WHITE, hot ? 0.14f : 0.08f), r);
+    // The pill, drawn as a button
+    ImVec2 p0(b.x - pad - pill_w, floorf(a.y + (h - pill_h) / 2)), p1(b.x - pad, p0.y + pill_h);
+    if (st.running) { // Cancel: the X in its ring
+        dl->AddRectFilled(p0, p1, col32(hot ? COL_HOVER : COL_PANEL2), pill_h / 2);
+        ImGui::PushFont(g_font_bold);
+        ImVec2 ts = ImGui::CalcTextSize("Cancel");
+        f32 rr = kit_px(8), tx = floorf(p0.x + (pill_w - 2 * rr - kit_px(6) - ts.x) / 2);
+        share_cancel_ring(dl, ImVec2(tx + rr, p0.y + pill_h / 2), rr, st.progress, COL_TEXT);
+        dl->AddText(ImVec2(tx + 2 * rr + kit_px(6), floorf(p0.y + (pill_h - ts.y) / 2)), col32(COL_TEXT), "Cancel");
+        ImGui::PopFont();
+    } else {
+        dl->AddRectFilled(p0, p1, col32(can ? (hot ? 0xe6e6e6 : COL_WHITE) : COL_PANEL2), pill_h / 2);
+        f32 fs = g_font_icon->FontSize;
+        ImVec2 gs = g_font_icon->CalcTextSizeA(fs, FLT_MAX, 0, ICON_SHARE);
+        ImGui::PushFont(g_font_bold);
+        ImVec2 ts = ImGui::CalcTextSize("Share");
+        f32 tx = floorf(p0.x + (pill_w - gs.x - kit_px(6) - ts.x) / 2);
+        u32 ink = can ? COL_BG : COL_FAINT;
+        dl->AddText(g_font_icon, fs, ImVec2(tx, floorf(p0.y + (pill_h - gs.y) / 2)), col32(ink), ICON_SHARE);
+        dl->AddText(ImVec2(tx + gs.x + kit_px(6), floorf(p0.y + (pill_h - ts.y) / 2)), col32(ink), "Share");
+        ImGui::PopFont();
+    }
+    // The line and what's under it: the size, or the Share's progress
+    char label[128], sub[128] = "", size_s[24];
+    f32 progress = -1;
+    u32 ink = COL_TEXT;
+    if (st.running || st.done) {
+        str_set(label, st.line);
+        if (st.running) progress = st.progress;
+        if (st.done < 0) ink = COL_WARN, str_set(sub, st.error);
+    } else if (!any_host && link) {
+        str_set(label, "Sign in with Cloudflare");
+    } else if (link && !d.link_ok) {
+        str_set(label, "No host takes it");
+        str_set(sub, d.link_why);
+        ink = COL_DIM;
+    } else if (link) {
+        char name[48];
+        share_label_name(d.host_label, name, sizeof name);
+        snprintf(label, sizeof label, "Recommended: %s", name);
+        str_set(sub, d.why);
+    } else {
+        str_set(label, "Recommended: File");
+        share_size_text(d.file_squeezed ? d.max_bytes : d.file_bytes, size_s, sizeof size_s);
+        if (d.file_squeezed) snprintf(sub, sizeof sub, "Lowered to %s", size_s);
+        else str_set(sub, size_s);
+        if (!d.file_ok) ink = COL_DIM;
+    }
+    f32 tx = a.x + pad, tw = p0.x - kit_px(10) - tx, bh = g_font_bold->FontSize;
+    f32 ty = floorf(a.y + (h - bh - kit_px(3) - sfs) / 2);
+    ImGui::PushFont(g_font_bold);
+    text_clipped(dl, ImVec2(tx, ty), tw, col32(ink), label);
+    ImGui::PopFont();
+    f32 sy = ty + bh + kit_px(3);
+    if (progress >= 0) share_bar(dl, ImVec2(tx, floorf(sy + (sfs - kit_px(5)) / 2)), tw, progress, COL_ACCENT);
+    else if (sub[0]) {
+        ImGui::PushFont(g_font_small);
+        text_clipped(dl, ImVec2(tx, sy), tw, col32(COL_DIM), sub);
+        ImGui::PopFont();
+    }
+    y = b.y + gap;
+    return y;
+}
+
+// The clip's link (link_key's, when it has one): the address, then Copy, Open, Pause (the bucket's) and Delete.
+// Returns the y under it.
+static f32 share_menu_link(ImVec2 o, f32 y, f32 W, u64 link_key)
+{
+    R2Share s;
+    if (!link_key || !share_clip_link(link_key, &s)) return y;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 gap = kit_px(4);
+    f32 sfs = g_font_small->FontSize;
+    f32 line_h = ImGui::GetTextLineHeight();
+    f32 h = kit_px(34), pad = kit_px(10), isz = kit_px(26), igap = kit_px(2);
+    ImVec2 a(o.x, y), b(o.x + W, y + h);
+    dl->AddRectFilled(a, b, col32(COL_PANEL2), kit_px(7));
+    dl->AddRect(a, b, col32(COL_LINE), kit_px(7), 0, kit_px(1));
+    bool r2 = s.host == HOST_R2, paused = r2 && s.paused;
+    i32 icons = r2 ? 4 : 3;
+    f32 dr = kit_px(4);
+    dl->AddCircleFilled(ImVec2(a.x + pad + dr, a.y + h / 2), dr, col32(paused ? COL_WARN : COL_OK));
+    const char *url = s.url;
+    if (!strncmp(url, "https://", 8)) url += 8;
+    else if (!strncmp(url, "http://", 7)) url += 7;
+    f32 bx = b.x - kit_px(4) - icons * isz - (icons - 1) * igap, tx = a.x + pad + 2 * dr + kit_px(8);
+    f32 ux = bx; // where the address ends: before the views, when they're known
+    if (r2 && s.views_month >= 0) {
+        char n[24];
+        snprintf(n, sizeof n, "%lld", s.views_month);
+        ImGui::PushFont(g_font_small);
+        f32 nw = ImGui::CalcTextSize(n).x, es = floorf(sfs * 1.1f);
+        ImVec2 ns = g_font_icon->CalcTextSizeA(es, FLT_MAX, 0, ICON_VIEW);
+        ux = bx - kit_px(6) - nw - kit_px(4) - ns.x;
+        dl->AddText(g_font_icon, es, ImVec2(ux, floorf(a.y + (h - ns.y) / 2)), col32(COL_DIM), ICON_VIEW);
+        dl->AddText(ImVec2(ux + ns.x + kit_px(4), floorf(a.y + (h - sfs) / 2)), col32(COL_DIM), n);
+        ImGui::PopFont();
+        kit_tip_rect(ImVec2(ux, a.y), ImVec2(bx - kit_px(6), b.y), "Times the link was opened this month");
+    }
+    text_clipped(dl, ImVec2(tx, floorf(a.y + (h - line_h) / 2)), ux - kit_px(8) - tx, col32(COL_TEXT), url);
+    f32 by = floorf(a.y + (h - isz) / 2);
+    ImGui::SetCursorScreenPos(ImVec2(bx, by));
+    if (share_menu_icon(ICON_COPY, "##smcopy", COL_TEXT, isz)) {
+        ImGui::SetClipboardText(s.url);
+        lib_note_link(s.title);
+    }
+    kit_tip(paused ? "Copy link: it plays once resumed" : "Copy link");
+    ImGui::SetCursorScreenPos(ImVec2(bx + isz + igap, by));
+    if (share_menu_icon(ICON_OPEN, "##smopen", COL_TEXT, isz)) open_url(s.url);
+    kit_tip("Open in browser");
+    if (r2) {
+        ImGui::SetCursorScreenPos(ImVec2(bx + 2 * (isz + igap), by));
+        if (share_menu_icon(paused ? ICON_PLAY : ICON_PAUSE, "##smpause", COL_TEXT, isz, !s.moving)) {
+            if (s.paused) r2_resume(s.key);
+            else r2_pause(s.key);
+            log_line("library: link %s %s", s.key, s.paused ? "resumed" : "paused");
+            lib_note(false, s.paused ? "Link playing again: %s" : "Link paused: %s", s.title);
+            g_lib_note_link = true;
+        }
+        kit_tip(s.moving ? (s.paused ? "Resuming..." : "Pausing...")
+                : s.paused == 2 ? "Paused until tomorrow: click to let it play again"
+                : s.paused ? "Paused: click to let it play again" : "Pause: nobody can play it until resumed");
+    }
+    char host[64];
+    share_host_label(s, host, sizeof host);
+    ImGui::SetCursorScreenPos(ImVec2(bx + (icons - 1) * (isz + igap), by));
+    if (share_menu_icon(ICON_DELETE, "##smdelete", 0xff8a92, isz)) ImGui::OpenPopup("link_delete");
+    kit_tip(host[0] ? "Remove from the list" : "Delete the link");
+    lib_link_delete_menu("link_delete", s);
+    y = b.y + gap;
+    return y;
+}
+
+// How long a link to the bucket lasts, right-aligned in `W` on the LINK TO line at `y`, `ph` high: Forever, 1 week
+// and 1 day, and left of them a box for another number of days. Drawn in the small font.
+static void share_menu_link_days(ImVec2 o, f32 y, f32 W, f32 ph)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 sfs = g_font_small->FontSize;
+    static const char *names[] = {"Forever", "1 week", "1 day"};
+    static const i32 days[] = {0, 7, 1};
+    i32 cur = g_share_link_days >= 0 ? g_share_link_days : g_app.config.share_link_days;
+    f32 x = o.x + W, padx = kit_px(8);
+    for (i32 i = 0; i < 3; i++) {
+        f32 w = ImGui::CalcTextSize(names[i]).x + 2 * padx;
+        x -= w;
+        ImVec2 a(x, y), b(x + w, y + ph);
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushID(names[i]);
+        bool clicked = ImGui::InvisibleButton("##life", ImVec2(w, ph));
+        ImGui::PopID();
+        bool hot = ImGui::IsItemHovered(), on = cur == days[i];
+        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (clicked) {
+            share_pick_link_days(days[i]);
+            dev_click("chip", names[i]);
+        }
+        dl->AddRectFilled(a, b, col32(COL_WHITE, on ? 1 : hot ? 0.14f : 0.06f), ph / 2);
+        dl->AddText(ImVec2(a.x + padx, floorf(a.y + (ph - sfs) / 2)), col32(on ? COL_BG : COL_DIM), names[i]);
+        x -= kit_px(4);
+    }
+    // Left of them, a box for another number of days, filled and lit when the length is none of those
+    {
+        static char typed[8];
+        static bool editing;
+        bool custom = cur != 0 && cur != 1 && cur != 7, on = custom && !editing;
+        if (!editing) {
+            if (custom) snprintf(typed, sizeof typed, "%d", cur);
+            else typed[0] = 0;
+        }
+        f32 bw = kit_px(72);
+        x -= bw;
+        ImVec2 a(x, y);
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padx, (ph - sfs) / 2));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ph / 2);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, col32(COL_WHITE, on ? 1 : 0.06f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, col32(COL_WHITE, on ? 1 : 0.14f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, col32(COL_WHITE, 0.14f));
+        ImGui::PushStyleColor(ImGuiCol_Text, col32(on ? COL_BG : COL_TEXT));
+        ImGui::PushStyleColor(ImGuiCol_TextDisabled, col32(COL_DIM));
+        ImGui::SetNextItemWidth(bw);
+        ImGui::InputTextWithHint("##lifedays", "Days", typed, sizeof typed,
+                                 ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
+        editing = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivated()) {
+            i32 t = atoi(typed);
+            if (t >= 1) {
+                share_pick_link_days(t > LINK_DAYS_MAX ? LINK_DAYS_MAX : t);
+                dev_click("chip", "days");
+            }
+        }
+        ImGui::PopStyleColor(5);
+        ImGui::PopStyleVar(3);
+        if (typed[0]) {
+            const char *unit = atoi(typed) == 1 ? "day" : "days";
+            dl->AddText(ImVec2(a.x + bw - padx - ImGui::CalcTextSize(unit).x, floorf(a.y + (ph - sfs) / 2)),
+                        col32(on ? COL_BG : COL_DIM), unit);
+        }
+        x -= kit_px(4);
+    }
+    kit_tip_rect(ImVec2(x, y), ImVec2(o.x + W, y + ph), "How long a link to your bucket lasts");
+}
+
+// Link to: a row per host with the clip's size against the host's cap ("35 MB of 10 GB" over a bar), greyed when it
+// can't, under the bucket link's length (share_menu_link_days). A host's click puts its name in `pick` and sets
+// `result` to SHARE_MENU_HOST. Returns the y under it.
+static f32 share_menu_hosts(ImVec2 o, f32 y, f32 W, const ShareDecision &d, const MediaInfo &m, const EditRecord *edit,
+                            const ShareMenuState &st, char (&pick)[64], i32 *result)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 gap = kit_px(4);
+    f32 sfs = g_font_small->FontSize;
+    f32 line_h = ImGui::GetTextLineHeight();
+    static ShareHostChoice c[24];
+    i32 n = share_host_choices(m, edit, c, COUNT(c));
+    bool bucket = false;
+    for (i32 i = 0; i < n; i++) bucket |= c[i].host == HOST_R2;
+    if (ImGui::IsWindowAppearing()) g_share_link_days = -1;
+    ImGui::PushFont(g_font_small);
+    f32 ph = bucket ? sfs + kit_px(8) : sfs + kit_px(4);
+    dl->AddText(ImVec2(o.x + kit_px(4), floorf(y + (ph - sfs) / 2) + (bucket ? 0 : kit_px(2))), col32(COL_DIM),
+                "LINK TO");
+    if (bucket) {
+        share_menu_link_days(o, y, W, ph);
+    }
+    ImGui::PopFont();
+    y += ph + kit_px(4);
+    f32 h = kit_px(32), pad = kit_px(8), tile = kit_px(16), bar_w = kit_px(96), bar_h = kit_px(3);
+    if (!n) {
+        ImGui::SetCursorScreenPos(ImVec2(o.x, y));
+        if (lib_menu_item(ICON_SETTINGS, "Sign in with Cloudflare...", false, W)) lib_open_sharing();
+        y = ImGui::GetCursorScreenPos().y;
+    }
+    for (i32 i = 0; i < n; i++) {
+        const ShareHostChoice &x = c[i];
+        bool ok = x.fits;
+        ImGui::PushID(i);
+        ImVec2 a(o.x, y), b(o.x + W, y + h);
+        ImGui::SetCursorScreenPos(a);
+        bool clicked = ImGui::InvisibleButton("##host", ImVec2(W, h));
+        bool hot = ok && ImGui::IsItemHovered();
+        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        char name[48], tip[128] = "";
+        share_label_name(x.label, name, sizeof name);
+        if (!ok) str_set(tip, x.why);
+        else if (x.host == HOST_R2) str_set(tip, "Your bucket");
+        if (tip[0]) kit_tip(tip);
+        if (clicked && ok && !st.running) {
+            str_set(pick, x.name);
+            dev_click("menu", x.name);
+            *result = SHARE_MENU_HOST;
+        }
+        if (hot) dl->AddRectFilled(a, b, col32(COL_HOVER), kit_px(6));
+        f32 alpha = ok ? 1.f : 0.4f;
+        // The host's own icon; the player's servers a server glyph
+        ImVec2 t0(a.x + pad, floorf(a.y + (h - tile) / 2)), t1(t0.x + tile, t0.y + tile);
+        if (!host_logo_draw(dl, x.host, t0, tile, alpha)) {
+            dl->AddRectFilled(t0, t1, col32(0x6e6e6e, alpha), kit_px(4));
+            f32 fs = floorf(tile * 0.7f);
+            ImVec2 gs = g_font_icon->CalcTextSizeA(fs, FLT_MAX, 0, ICON_SERVER);
+            dl->AddText(g_font_icon, fs, ImVec2(floorf(t0.x + (tile - gs.x) / 2), floorf(t0.y + (tile - gs.y) / 2)),
+                        col32(0xffffff, alpha), ICON_SERVER);
+        }
+        // The clip's size against the host's cap, over a bar of it
+        f32 bx = b.x - pad - bar_w;
+        i64 cap = share_host_cap(x.host), bytes = ok && x.bytes > 0 ? x.bytes : d.reco_bytes;
+        char size_s[24], cap_s[24], fit[64];
+        share_size_text(bytes, size_s, sizeof size_s);
+        if (!ok) str_set(fit, "Too big");
+        else if (cap > 0) {
+            share_size_text(cap, cap_s, sizeof cap_s);
+            snprintf(fit, sizeof fit, "%s of %s", size_s, cap_s);
+        } else str_set(fit, size_s);
+        f32 frac = !ok ? 1 : cap > 0 ? (f32)((f64)bytes / cap) : 0;
+        f32 fy = floorf(a.y + (h - sfs - kit_px(3) - bar_h) / 2);
+        ImGui::PushFont(g_font_small);
+        f32 fw = ImGui::CalcTextSize(fit).x;
+        dl->AddText(ImVec2(b.x - pad - fw, fy), col32(ok ? COL_DIM : COL_FAINT), fit);
+        ImGui::PopFont();
+        ImVec2 q0(bx, fy + sfs + kit_px(3));
+        dl->AddRectFilled(q0, ImVec2(bx + bar_w, q0.y + bar_h), col32(COL_FAINT, 0.45f), bar_h / 2);
+        u32 bar_ink = ok ? COL_OK : COL_FAINT;
+        if (frac > 0)
+            dl->AddRectFilled(q0, ImVec2(bx + fmaxf(bar_h, bar_w * fminf(frac, 1)), q0.y + bar_h), col32(bar_ink),
+                              bar_h / 2);
+        // The name
+        f32 nx = t1.x + kit_px(10), name_end = fminf(bx, b.x - pad - fw) - kit_px(10);
+        f32 ny = floorf(a.y + (h - line_h) / 2);
+        text_clipped(dl, ImVec2(nx, ny), name_end - nx, col32(ok ? COL_TEXT : COL_FAINT), name);
+        ImGui::PopID();
+        y = b.y;
+    }
+    y += gap;
+    return y;
+}
+
+// Original (shows `original` in its folder; greyed with none) and Edit (greyed unless `can_edit`; sets `result` to
+// SHARE_MENU_EDIT). Returns the y under them.
+static f32 share_menu_original_edit(ImVec2 o, f32 y, f32 W, const wchar_t *original, bool can_edit, i32 *result)
+{
+    f32 gap = kit_px(4);
+    f32 cw = floorf((W - gap) / 2);
+    ImGui::SetCursorScreenPos(ImVec2(o.x, y));
+    bool orig_clicked = kit_button(ICON_FOLDER "  Original", KIT_SECONDARY, ImVec2(cw, 0), original != 0);
+    kit_tip(original ? "Show the unedited file in its folder" : "Save it first to have an original");
+    if (orig_clicked) {
+        show_in_folder(original);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SetCursorScreenPos(ImVec2(o.x + W - cw, y));
+    bool edit_clicked = kit_button(ICON_EDIT "  Edit", KIT_SECONDARY, ImVec2(cw, 0), can_edit);
+    if (!can_edit) kit_tip("Edit it from the Library");
+    if (edit_clicked) {
+        *result = SHARE_MENU_EDIT;
+        ImGui::CloseCurrentPopup();
+    }
+    y += ImGui::GetFrameHeight();
+    return y;
+}
+
 // The Share menu, the same wherever it opens (a card's Share, the player's, the editor's and the Timeline's arrow),
 // drawn inside the caller's popup:
 // - Share: what one click does, "Recommended: Your bucket" (or File) over its size; while a Share runs the line is its
@@ -3569,315 +3915,13 @@ static void share_label_name(const char *label, char *name, i32 name_cap)
 static i32 share_menu_body(const ShareDecision &d, const MediaInfo &m, const EditRecord *edit, const ShareMenuState &st,
                            u64 link_key, const wchar_t *original, char (&pick)[64], bool can_edit = false)
 {
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 W = kit_px(300), gap = kit_px(4), sfs = g_font_small->FontSize, line_h = ImGui::GetTextLineHeight();
+    f32 W = kit_px(300);
     ImVec2 o = ImGui::GetCursorScreenPos();
-    f32 y = o.y;
     i32 result = SHARE_MENU_NONE;
-    bool any_host = links_any_host();
-
-    // Share
-    {
-        f32 h = kit_px(48), pad = kit_px(10), pill_w = kit_px(80), pill_h = kit_px(28);
-        bool link = d.kind == SHARE_LINK, can = (link ? d.link_ok : d.file_ok) || !any_host;
-        ImVec2 a(o.x, y), b(o.x + W, y + h);
-        ImGui::SetCursorScreenPos(a);
-        bool clicked = ImGui::InvisibleButton("##smshare", ImVec2(W, h));
-        bool hot = (can || st.running) && ImGui::IsItemHovered();
-        if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        kit_tip(st.done < 0 && st.error[0] ? st.error : st.running ? "Cancel the share" : link ? "Upload it and copy the link"
-                                                                                           : "Copy the file to paste anywhere");
-        if (clicked && st.running) result = SHARE_MENU_CANCEL;
-        else if (clicked && can) result = SHARE_MENU_SHARE;
-        f32 r = kit_px(7);
-        dl->AddRectFilled(a, b, col32(COL_WHITE, hot ? 0.14f : 0.08f), r);
-        // The pill, drawn as a button
-        ImVec2 p0(b.x - pad - pill_w, floorf(a.y + (h - pill_h) / 2)), p1(b.x - pad, p0.y + pill_h);
-        if (st.running) { // Cancel: the X in its ring
-            dl->AddRectFilled(p0, p1, col32(hot ? COL_HOVER : COL_PANEL2), pill_h / 2);
-            ImGui::PushFont(g_font_bold);
-            ImVec2 ts = ImGui::CalcTextSize("Cancel");
-            f32 rr = kit_px(8), tx = floorf(p0.x + (pill_w - 2 * rr - kit_px(6) - ts.x) / 2);
-            share_cancel_ring(dl, ImVec2(tx + rr, p0.y + pill_h / 2), rr, st.progress, COL_TEXT);
-            dl->AddText(ImVec2(tx + 2 * rr + kit_px(6), floorf(p0.y + (pill_h - ts.y) / 2)), col32(COL_TEXT), "Cancel");
-            ImGui::PopFont();
-        } else {
-            dl->AddRectFilled(p0, p1, col32(can ? (hot ? 0xe6e6e6 : COL_WHITE) : COL_PANEL2), pill_h / 2);
-            f32 fs = g_font_icon->FontSize;
-            ImVec2 gs = g_font_icon->CalcTextSizeA(fs, FLT_MAX, 0, ICON_SHARE);
-            ImGui::PushFont(g_font_bold);
-            ImVec2 ts = ImGui::CalcTextSize("Share");
-            f32 tx = floorf(p0.x + (pill_w - gs.x - kit_px(6) - ts.x) / 2);
-            u32 ink = can ? COL_BG : COL_FAINT;
-            dl->AddText(g_font_icon, fs, ImVec2(tx, floorf(p0.y + (pill_h - gs.y) / 2)), col32(ink), ICON_SHARE);
-            dl->AddText(ImVec2(tx + gs.x + kit_px(6), floorf(p0.y + (pill_h - ts.y) / 2)), col32(ink), "Share");
-            ImGui::PopFont();
-        }
-        // The line and what's under it: the size, or the Share's progress
-        char label[128], sub[128] = "", size_s[24];
-        f32 progress = -1;
-        u32 ink = COL_TEXT;
-        if (st.running || st.done) {
-            str_set(label, st.line);
-            if (st.running) progress = st.progress;
-            if (st.done < 0) ink = COL_WARN, str_set(sub, st.error);
-        } else if (!any_host && link) {
-            str_set(label, "Sign in with Cloudflare");
-        } else if (link && !d.link_ok) {
-            str_set(label, "No host takes it");
-            str_set(sub, d.link_why);
-            ink = COL_DIM;
-        } else if (link) {
-            char name[48];
-            share_label_name(d.host_label, name, sizeof name);
-            snprintf(label, sizeof label, "Recommended: %s", name);
-            str_set(sub, d.why);
-        } else {
-            str_set(label, "Recommended: File");
-            share_size_text(d.file_squeezed ? d.max_bytes : d.file_bytes, size_s, sizeof size_s);
-            if (d.file_squeezed) snprintf(sub, sizeof sub, "Lowered to %s", size_s);
-            else str_set(sub, size_s);
-            if (!d.file_ok) ink = COL_DIM;
-        }
-        f32 tx = a.x + pad, tw = p0.x - kit_px(10) - tx, bh = g_font_bold->FontSize;
-        f32 ty = floorf(a.y + (h - bh - kit_px(3) - sfs) / 2);
-        ImGui::PushFont(g_font_bold);
-        text_clipped(dl, ImVec2(tx, ty), tw, col32(ink), label);
-        ImGui::PopFont();
-        f32 sy = ty + bh + kit_px(3);
-        if (progress >= 0) share_bar(dl, ImVec2(tx, floorf(sy + (sfs - kit_px(5)) / 2)), tw, progress, COL_ACCENT);
-        else if (sub[0]) {
-            ImGui::PushFont(g_font_small);
-            text_clipped(dl, ImVec2(tx, sy), tw, col32(COL_DIM), sub);
-            ImGui::PopFont();
-        }
-        y = b.y + gap;
-    }
-
-    // The clip's link
-    R2Share s;
-    if (link_key && share_clip_link(link_key, &s)) {
-        f32 h = kit_px(34), pad = kit_px(10), isz = kit_px(26), igap = kit_px(2);
-        ImVec2 a(o.x, y), b(o.x + W, y + h);
-        dl->AddRectFilled(a, b, col32(COL_PANEL2), kit_px(7));
-        dl->AddRect(a, b, col32(COL_LINE), kit_px(7), 0, kit_px(1));
-        bool r2 = s.host == HOST_R2, paused = r2 && s.paused;
-        i32 icons = r2 ? 4 : 3;
-        f32 dr = kit_px(4);
-        dl->AddCircleFilled(ImVec2(a.x + pad + dr, a.y + h / 2), dr, col32(paused ? COL_WARN : COL_OK));
-        const char *url = s.url;
-        if (!strncmp(url, "https://", 8)) url += 8;
-        else if (!strncmp(url, "http://", 7)) url += 7;
-        f32 bx = b.x - kit_px(4) - icons * isz - (icons - 1) * igap, tx = a.x + pad + 2 * dr + kit_px(8);
-        f32 ux = bx; // where the address ends: before the views, when they're known
-        if (r2 && s.views_month >= 0) {
-            char n[24];
-            snprintf(n, sizeof n, "%lld", s.views_month);
-            ImGui::PushFont(g_font_small);
-            f32 nw = ImGui::CalcTextSize(n).x, es = floorf(sfs * 1.1f);
-            ImVec2 ns = g_font_icon->CalcTextSizeA(es, FLT_MAX, 0, ICON_VIEW);
-            ux = bx - kit_px(6) - nw - kit_px(4) - ns.x;
-            dl->AddText(g_font_icon, es, ImVec2(ux, floorf(a.y + (h - ns.y) / 2)), col32(COL_DIM), ICON_VIEW);
-            dl->AddText(ImVec2(ux + ns.x + kit_px(4), floorf(a.y + (h - sfs) / 2)), col32(COL_DIM), n);
-            ImGui::PopFont();
-            kit_tip_rect(ImVec2(ux, a.y), ImVec2(bx - kit_px(6), b.y), "Times the link was opened this month");
-        }
-        text_clipped(dl, ImVec2(tx, floorf(a.y + (h - line_h) / 2)), ux - kit_px(8) - tx, col32(COL_TEXT), url);
-        f32 by = floorf(a.y + (h - isz) / 2);
-        ImGui::SetCursorScreenPos(ImVec2(bx, by));
-        if (share_menu_icon(ICON_COPY, "##smcopy", COL_TEXT, isz)) {
-            ImGui::SetClipboardText(s.url);
-            lib_note_link(s.title);
-        }
-        kit_tip(paused ? "Copy link: it plays once resumed" : "Copy link");
-        ImGui::SetCursorScreenPos(ImVec2(bx + isz + igap, by));
-        if (share_menu_icon(ICON_OPEN, "##smopen", COL_TEXT, isz)) open_url(s.url);
-        kit_tip("Open in browser");
-        if (r2) {
-            ImGui::SetCursorScreenPos(ImVec2(bx + 2 * (isz + igap), by));
-            if (share_menu_icon(paused ? ICON_PLAY : ICON_PAUSE, "##smpause", COL_TEXT, isz, !s.moving)) {
-                if (s.paused) r2_resume(s.key);
-                else r2_pause(s.key);
-                log_line("library: link %s %s", s.key, s.paused ? "resumed" : "paused");
-                lib_note(false, s.paused ? "Link playing again: %s" : "Link paused: %s", s.title);
-                g_lib_note_link = true;
-            }
-            kit_tip(s.moving ? (s.paused ? "Resuming..." : "Pausing...")
-                    : s.paused == 2 ? "Paused until tomorrow: click to let it play again"
-                    : s.paused ? "Paused: click to let it play again" : "Pause: nobody can play it until resumed");
-        }
-        char host[64];
-        share_host_label(s, host, sizeof host);
-        ImGui::SetCursorScreenPos(ImVec2(bx + (icons - 1) * (isz + igap), by));
-        if (share_menu_icon(ICON_DELETE, "##smdelete", 0xff8a92, isz)) ImGui::OpenPopup("link_delete");
-        kit_tip(host[0] ? "Remove from the list" : "Delete the link");
-        lib_link_delete_menu("link_delete", s);
-        y = b.y + gap;
-    }
-
-    // Link to, with how long a bucket link lasts on the right: the last one picked is the default for the next
-    {
-        static ShareHostChoice c[24];
-        i32 n = share_host_choices(m, edit, c, COUNT(c));
-        bool bucket = false;
-        for (i32 i = 0; i < n; i++) bucket |= c[i].host == HOST_R2;
-        if (ImGui::IsWindowAppearing()) g_share_link_days = -1;
-        ImGui::PushFont(g_font_small);
-        f32 ph = bucket ? sfs + kit_px(8) : sfs + kit_px(4);
-        dl->AddText(ImVec2(o.x + kit_px(4), floorf(y + (ph - sfs) / 2) + (bucket ? 0 : kit_px(2))), col32(COL_DIM), "LINK TO");
-        if (bucket) {
-            static const char *names[] = {"Forever", "1 week", "1 day"};
-            static const i32 days[] = {0, 7, 1};
-            i32 cur = g_share_link_days >= 0 ? g_share_link_days : g_app.config.share_link_days;
-            f32 x = o.x + W, padx = kit_px(8);
-            for (i32 i = 0; i < 3; i++) {
-                f32 w = ImGui::CalcTextSize(names[i]).x + 2 * padx;
-                x -= w;
-                ImVec2 a(x, y), b(x + w, y + ph);
-                ImGui::SetCursorScreenPos(a);
-                ImGui::PushID(names[i]);
-                bool clicked = ImGui::InvisibleButton("##life", ImVec2(w, ph));
-                ImGui::PopID();
-                bool hot = ImGui::IsItemHovered(), on = cur == days[i];
-                if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                if (clicked) {
-                    share_pick_link_days(days[i]);
-                    dev_click("chip", names[i]);
-                }
-                dl->AddRectFilled(a, b, col32(COL_WHITE, on ? 1 : hot ? 0.14f : 0.06f), ph / 2);
-                dl->AddText(ImVec2(a.x + padx, floorf(a.y + (ph - sfs) / 2)), col32(on ? COL_BG : COL_DIM), names[i]);
-                x -= kit_px(4);
-            }
-            // Left of them, a box for another number of days, filled and lit when the length is none of those
-            {
-                static char typed[8];
-                static bool editing;
-                bool custom = cur != 0 && cur != 1 && cur != 7, on = custom && !editing;
-                if (!editing) {
-                    if (custom) snprintf(typed, sizeof typed, "%d", cur);
-                    else typed[0] = 0;
-                }
-                f32 bw = kit_px(72);
-                x -= bw;
-                ImVec2 a(x, y);
-                ImGui::SetCursorScreenPos(a);
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padx, (ph - sfs) / 2));
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ph / 2);
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, col32(COL_WHITE, on ? 1 : 0.06f));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, col32(COL_WHITE, on ? 1 : 0.14f));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, col32(COL_WHITE, 0.14f));
-                ImGui::PushStyleColor(ImGuiCol_Text, col32(on ? COL_BG : COL_TEXT));
-                ImGui::PushStyleColor(ImGuiCol_TextDisabled, col32(COL_DIM));
-                ImGui::SetNextItemWidth(bw);
-                ImGui::InputTextWithHint("##lifedays", "Days", typed, sizeof typed,
-                                         ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
-                editing = ImGui::IsItemActive();
-                if (ImGui::IsItemDeactivated()) {
-                    i32 t = atoi(typed);
-                    if (t >= 1) {
-                        share_pick_link_days(t > LINK_DAYS_MAX ? LINK_DAYS_MAX : t);
-                        dev_click("chip", "days");
-                    }
-                }
-                ImGui::PopStyleColor(5);
-                ImGui::PopStyleVar(3);
-                if (typed[0]) {
-                    const char *unit = atoi(typed) == 1 ? "day" : "days";
-                    dl->AddText(ImVec2(a.x + bw - padx - ImGui::CalcTextSize(unit).x, floorf(a.y + (ph - sfs) / 2)),
-                                col32(on ? COL_BG : COL_DIM), unit);
-                }
-                x -= kit_px(4);
-            }
-            kit_tip_rect(ImVec2(x, y), ImVec2(o.x + W, y + ph), "How long a link to your bucket lasts");
-        }
-        ImGui::PopFont();
-        y += ph + kit_px(4);
-        f32 h = kit_px(32), pad = kit_px(8), tile = kit_px(16), bar_w = kit_px(96), bar_h = kit_px(3);
-        if (!n) {
-            ImGui::SetCursorScreenPos(ImVec2(o.x, y));
-            if (lib_menu_item(ICON_SETTINGS, "Sign in with Cloudflare...", false, W)) lib_open_sharing();
-            y = ImGui::GetCursorScreenPos().y;
-        }
-        for (i32 i = 0; i < n; i++) {
-            const ShareHostChoice &x = c[i];
-            bool ok = x.fits;
-            ImGui::PushID(i);
-            ImVec2 a(o.x, y), b(o.x + W, y + h);
-            ImGui::SetCursorScreenPos(a);
-            bool clicked = ImGui::InvisibleButton("##host", ImVec2(W, h));
-            bool hot = ok && ImGui::IsItemHovered();
-            if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            char name[48], tip[128] = "";
-            share_label_name(x.label, name, sizeof name);
-            if (!ok) str_set(tip, x.why);
-            else if (x.host == HOST_R2) str_set(tip, "Your bucket");
-            if (tip[0]) kit_tip(tip);
-            if (clicked && ok && !st.running) {
-                str_set(pick, x.name);
-                dev_click("menu", x.name);
-                result = SHARE_MENU_HOST;
-            }
-            if (hot) dl->AddRectFilled(a, b, col32(COL_HOVER), kit_px(6));
-            f32 alpha = ok ? 1.f : 0.4f;
-            // The host's own icon; the player's servers a server glyph
-            ImVec2 t0(a.x + pad, floorf(a.y + (h - tile) / 2)), t1(t0.x + tile, t0.y + tile);
-            if (!host_logo_draw(dl, x.host, t0, tile, alpha)) {
-                dl->AddRectFilled(t0, t1, col32(0x6e6e6e, alpha), kit_px(4));
-                f32 fs = floorf(tile * 0.7f);
-                ImVec2 gs = g_font_icon->CalcTextSizeA(fs, FLT_MAX, 0, ICON_SERVER);
-                dl->AddText(g_font_icon, fs, ImVec2(floorf(t0.x + (tile - gs.x) / 2), floorf(t0.y + (tile - gs.y) / 2)),
-                            col32(0xffffff, alpha), ICON_SERVER);
-            }
-            // The clip's size against the host's cap, over a bar of it
-            f32 bx = b.x - pad - bar_w;
-            i64 cap = share_host_cap(x.host), bytes = ok && x.bytes > 0 ? x.bytes : d.reco_bytes;
-            char size_s[24], cap_s[24], fit[64];
-            share_size_text(bytes, size_s, sizeof size_s);
-            if (!ok) str_set(fit, "Too big");
-            else if (cap > 0) {
-                share_size_text(cap, cap_s, sizeof cap_s);
-                snprintf(fit, sizeof fit, "%s of %s", size_s, cap_s);
-            } else str_set(fit, size_s);
-            f32 frac = !ok ? 1 : cap > 0 ? (f32)((f64)bytes / cap) : 0;
-            f32 fy = floorf(a.y + (h - sfs - kit_px(3) - bar_h) / 2);
-            ImGui::PushFont(g_font_small);
-            f32 fw = ImGui::CalcTextSize(fit).x;
-            dl->AddText(ImVec2(b.x - pad - fw, fy), col32(ok ? COL_DIM : COL_FAINT), fit);
-            ImGui::PopFont();
-            ImVec2 q0(bx, fy + sfs + kit_px(3));
-            dl->AddRectFilled(q0, ImVec2(bx + bar_w, q0.y + bar_h), col32(COL_FAINT, 0.45f), bar_h / 2);
-            u32 bar_ink = ok ? COL_OK : COL_FAINT;
-            if (frac > 0) dl->AddRectFilled(q0, ImVec2(bx + fmaxf(bar_h, bar_w * fminf(frac, 1)), q0.y + bar_h), col32(bar_ink), bar_h / 2);
-            // The name
-            f32 nx = t1.x + kit_px(10), name_end = fminf(bx, b.x - pad - fw) - kit_px(10);
-            f32 ny = floorf(a.y + (h - line_h) / 2);
-            text_clipped(dl, ImVec2(nx, ny), name_end - nx, col32(ok ? COL_TEXT : COL_FAINT), name);
-            ImGui::PopID();
-            y = b.y;
-        }
-        y += gap;
-    }
-
-    // Original and Edit
-    {
-        f32 cw = floorf((W - gap) / 2);
-        ImGui::SetCursorScreenPos(ImVec2(o.x, y));
-        bool orig_clicked = kit_button(ICON_FOLDER "  Original", KIT_SECONDARY, ImVec2(cw, 0), original != 0);
-        kit_tip(original ? "Show the unedited file in its folder" : "Save it first to have an original");
-        if (orig_clicked) {
-            show_in_folder(original);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SetCursorScreenPos(ImVec2(o.x + W - cw, y));
-        bool edit_clicked = kit_button(ICON_EDIT "  Edit", KIT_SECONDARY, ImVec2(cw, 0), can_edit);
-        if (!can_edit) kit_tip("Edit it from the Library");
-        if (edit_clicked) {
-            result = SHARE_MENU_EDIT;
-            ImGui::CloseCurrentPopup();
-        }
-        y += ImGui::GetFrameHeight();
-    }
+    f32 y = share_menu_share(o, o.y, W, d, st, &result);
+    y = share_menu_link(o, y, W, link_key);
+    y = share_menu_hosts(o, y, W, d, m, edit, st, pick, &result);
+    y = share_menu_original_edit(o, y, W, original, can_edit, &result);
     ImGui::SetCursorScreenPos(ImVec2(o.x, y));
     ImGui::Dummy(ImVec2(W, 0));
     return result;
