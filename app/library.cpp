@@ -2386,33 +2386,6 @@ static bool lib_switch(const char *id, const char *const *labels, f32 w, f32 h, 
     return clicked;
 }
 
-// A row of `n` equal segments, `on` lit, like lib_switch. Returns the segment clicked, else -1.
-static i32 lib_segments(const char *id, const char *const *labels, i32 n, f32 w, f32 h, i32 on, u32 track, u32 track_hot,
-                        u32 lit)
-{
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h)) && !kit_closed_here(ImGui::GetItemID());
-    bool hot = ImGui::IsItemHovered();
-    i32 under = hot ? (i32)((ImGui::GetIO().MousePos.x - a.x) / w * n) : -1;
-    if (under >= n) under = n - 1;
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 round = ImGui::GetStyle().FrameRounding, in = kit_px(3);
-    kit_lift(dl, a, ImVec2(a.x + w, a.y + h), round);
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), col32(hot ? track_hot : track), round);
-    for (i32 s = 0; s < n; s++) {
-        ImVec2 p(a.x + floorf(s * w / n), a.y), q(a.x + floorf((s + 1) * w / n), a.y + h);
-        bool lit_s = s == on;
-        if (lit_s) dl->AddRectFilled(ImVec2(p.x + in, p.y + in), ImVec2(q.x - in, q.y - in), col32(lit), ImMax(round - in, 0.0f));
-        ImFont *font = lit_s ? g_font_bold : g_font;
-        ImVec2 ts = font->CalcTextSizeA(font->FontSize, FLT_MAX, 0, labels[s]);
-        dl->AddText(font, font->FontSize, ImVec2(floorf((p.x + q.x - ts.x) / 2), floorf(a.y + (h - ts.y) / 2)),
-                    col32(lit_s || s == under ? COL_TEXT : COL_DIM), labels[s]);
-    }
-    if (!clicked || under < 0) return -1;
-    dev_click("switch", labels[under]);
-    return under;
-}
-
 // Popup and dialog looks: roomy, rounded, no title bar.
 static void lib_popup_style_push(f32 pad)
 {
@@ -3344,8 +3317,6 @@ static void lib_uploads_poll()
 // The note at the bottom of the window, a fixed size: the oldest upload under way with how far it is, else the
 // last word for a few seconds.
 static bool         g_lib_share_ask;          // the player's Share menu opens next frame
-static char         g_lib_share_pending[512]; // a file Share was asked for (the toast's): played once the library has it
-static u64          g_lib_share_since;
 
 static void share_cancel_ring(ImDrawList *dl, ImVec2 c, f32 r, f32 progress, u32 ink);
 
@@ -3433,37 +3404,6 @@ static void library_r2_event() { lib_uploads_poll(); }
 
 // A save finished: a Share making a file may be done.
 static void library_on_save_event(const Event &) { lib_uploads_poll(); }
-
-// Share for a file by its path (the Clip saved toast's): the library plays it with the Share menu open, once a scan
-// has it.
-static void library_share_file(const char *path)
-{
-    str_set(g_lib_share_pending, path);
-    g_lib_share_since = GetTickCount64();
-    library_rescan();
-    ui_show(SCREEN_LIBRARY);
-    log_line("library: Share asked for %s", path);
-}
-
-static void lib_share_pending_check()
-{
-    if (!g_lib_share_pending[0]) return;
-    Library &lib = g_app.library;
-    wchar_t want[MAX_PATH];
-    utf8_to_wide(g_lib_share_pending, want, MAX_PATH);
-    for (i32 i = 0; i < lib.item_count; i++) {
-        if (_wcsicmp(lib_item_path(lib.items[i]).s, want)) continue;
-        if (!lib.items[i].probed) return;
-        g_lib_share_pending[0] = 0;
-        library_play(lib.items[i]);
-        g_lib_share_ask = true;
-        return;
-    }
-    if (GetTickCount64() - g_lib_share_since > 15000 && !lib.scanning) {
-        log_line("library: %s never turned up for Share", g_lib_share_pending);
-        g_lib_share_pending[0] = 0;
-    }
-}
 
 // The Share menu's state of a Share: running with its step and percent, or just finished (for 4 s) with how it went.
 struct ShareMenuState {
@@ -6457,7 +6397,6 @@ static void screen_library()
     ImGui::PopStyleVar();
     lib_uploads_poll();
     lib_note_draw();
-    lib_share_pending_check();
     if (lib.player.open) {
         lib_player_view();
         ImGui::EndChild();

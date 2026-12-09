@@ -243,7 +243,6 @@ static void run_command(const char *text)
                 sh.uploaded_us = now - (i64)(COUNT(titles) - i) * 86400ll * 1000000;
                 sh.version = 1;
                 sh.host = HOST_R2;
-                sh.pinned = i == 1;
                 sh.plays_today = sh.plays_month = sh.plays_24h = sh.views_month = -1;
             }
             ReleaseSRWLockExclusive(&g_r2.lock);
