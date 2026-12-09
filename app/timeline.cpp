@@ -2526,6 +2526,178 @@ static const char *tl_detail_label(const char *key)
 // always, the main one in Simple).
 static const i32 TL_LANES = 4;
 
+// A marker's whole note, with its time and a copy button on the top line. The note wraps at a reading width; a
+// short one gets a window just wide enough, a long one a taller window. Under it, its detail a line a pair, and a
+// Steam profile button when it names a player's SteamID64, or an Achievements button (the player's achievements
+// page for the game) for an achievement. An achievement's own keys (its name too) show as that button, not as
+// lines. Player and map names keep their underscores. `show_at`: where it opens, once; (0, 0) = at the mouse.
+static void tl_marker_note(const Marker &m, ImVec2 *show_at, f32 s, f32 fh)
+{
+    const char *note = m.note[0] ? m.note : "No note";
+    f32 pad = 12 * s, wrap = 300 * s, bs = fh;
+    char when[64];
+    tl_clock(m.t_us, true, when, sizeof when);
+    f32 head = 16 * s + ImGui::CalcTextSize(when).x + 12 * s + (m.note[0] ? bs : 0);
+    f32 body = ImGui::CalcTextSize(note).x;
+    char lines[8][160], steam_id[24] = "", app[16] = "", player[24] = "";
+    i32 nl = 0;
+    {
+        char k[32], v[128];
+        bool achievement = marker_detail_get(m.detail, "achievement", v, sizeof v);
+        for (const char *at = m.detail; nl < COUNT(lines) && marker_detail_next(&at, k, sizeof k, v, sizeof v);) {
+            if (!v[0]) continue;
+            if (!strcmp(k, "steam_id")) str_set(steam_id, v);
+            else if (!strcmp(k, "app")) str_set(app, v);
+            else if (!strcmp(k, "player")) str_set(player, v);
+            if (!strcmp(k, "steam_id") || !strcmp(k, "app") || !strcmp(k, "player") || !strcmp(k, "achievement") ||
+                (achievement && !strcmp(k, "name")) || !strcmp(k, "icon") || !strcmp(k, "local") ||
+                !strcmp(k, "span") || !strcmp(k, "span_end") || !strcmp(k, "event"))
+                continue;
+            for (char *ch = v; *ch; ch++)
+                if (*ch == '_' && strcmp(k, "killer") && strcmp(k, "target") && strcmp(k, "attacker") &&
+                    strcmp(k, "map"))
+                    *ch = ' ';
+            snprintf(lines[nl++], sizeof lines[0], "%s  %s", tl_detail_label(k), v);
+            body = ImMax(body, ImGui::CalcTextSize(lines[nl - 1]).x);
+        }
+    }
+    f32 w = ImClamp(ImMax(head, body), 160 * s, wrap);
+    ImGui::SetNextWindowSize(ImVec2(w + 2 * pad, 0));
+    if (show_at->x > 0) ImGui::SetNextWindowPos(*show_at), *show_at = ImVec2(0, 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * s, 6 * s));
+    bool open = ImGui::BeginPopup("##marknote", ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar(2);
+    if (open) {
+        u32 mrgb = MARKER_COLOURS[m.colour < COUNT(MARKER_COLOURS) ? m.colour : 0].rgb;
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        f32 lh = ImGui::GetTextLineHeight(), ty = floorf(p.y + (bs - lh) / 2);
+        // The event's icon in the marker's colour, as on the ruler; a dot for a marker without one
+        ImVec2 dot(p.x + 5 * s, ty + lh / 2);
+        if (EvIcon icon = evi_of_marker(m.detail))
+            evi_draw(ImGui::GetWindowDrawList(), icon, ImVec2(p.x + 7 * s, dot.y), 14 * s, col32(mrgb),
+                     ImGui::GetColorU32(ImGuiCol_PopupBg));
+        else ImGui::GetWindowDrawList()->AddCircleFilled(dot, 5 * s, col32(mrgb));
+        ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + 16 * s, ty), col32(COL_DIM), when);
+        if (m.note[0]) {
+            ImGui::SetCursorScreenPos(ImVec2(p.x + w - bs, p.y));
+            kit_next_tip("Copy the note");
+            if (kit_icon_button(ICON_COPY, "##copynote", KIT_GHOST, true, false, bs)) {
+                ImGui::SetClipboardText(m.note);
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + bs + 6 * s));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+        ImGui::TextUnformatted(note);
+        for (i32 i = 0; i < nl; i++) ImGui::TextColored(rgb(COL_DIM), "%s", lines[i]);
+        ImGui::PopTextWrapPos();
+        if (steam_id[0] && kit_button(ICON_OPEN "  Steam profile##steamprofile", KIT_GHOST)) {
+            char url[96];
+            snprintf(url, sizeof url, "https://steamcommunity.com/profiles/%s", steam_id);
+            open_url(url);
+            ImGui::CloseCurrentPopup();
+        }
+        if (app[0] && player[0] && kit_button(ICON_OPEN "  Achievements##steamach", KIT_GHOST)) {
+            char url[128];
+            snprintf(url, sizeof url, "https://steamcommunity.com/profiles/%s/stats/%s/?tab=achievements", player, app);
+            open_url(url);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
+// The preview, top middle of top..top+avail.x (top_h tall): the video playing, or the still frame at the playhead
+// `play`, or the live picture.
+static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    ImGuiIO &io = ImGui::GetIO();
+    f32 s = g_dpi_scale;
+    f32 pw = top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H;
+    if (pw > avail.x) pw = avail.x;
+    f32 ph = floorf(pw * (f32)TL_FRAME_H / (f32)TL_FRAME_W);
+    ImVec2 p0(floorf(top.x + (avail.x - pw) / 2), top.y + floorf((top_h - ph) / 2));
+    ImVec2 p1(p0.x + pw, p0.y + ph);
+    f32 pr = 10 * s;
+    // The wheel zooms the preview in toward the cursor (up to 8x) and back out; a middle drag moves around in it.
+    // Only the view: nothing saved changes.
+    static f32 pv_z = 1, pv_u = 0, pv_v = 0; // the zoom, and the picture's top left as shown (0..1 - 1/zoom)
+    ImVec2 uv0, uv1;
+    {
+        ImGui::SetCursorScreenPos(p0);
+        ImGui::InvisibleButton("##preview", ImVec2(pw > 1 ? pw : 1, ph > 1 ? ph : 1),
+                               ImGuiButtonFlags_MouseButtonMiddle);
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+        f32 w = 1 / pv_z;
+        auto clamp_view = [&]() {
+            w = 1 / pv_z;
+            pv_u = ImClamp(pv_u, 0.f, 1 - w);
+            pv_v = ImClamp(pv_v, 0.f, 1 - w);
+        };
+        if (ImGui::IsItemHovered() && io.MouseWheel != 0) {
+            f32 mu = ImClamp((io.MousePos.x - p0.x) / pw, 0.f, 1.f);
+            f32 mv = ImClamp((io.MousePos.y - p0.y) / ph, 0.f, 1.f);
+            f32 at_u = pv_u + mu * w, at_v = pv_v + mv * w; // the point under the cursor stays under it
+            pv_z = ImClamp(pv_z * powf(1.25f, io.MouseWheel), 1.f, 8.f);
+            pv_u = at_u - mu / pv_z;
+            pv_v = at_v - mv / pv_z;
+            clamp_view();
+        }
+        if (ImGui::IsItemActive() && pv_z > 1) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+            pv_u -= io.MouseDelta.x / pw * w;
+            pv_v -= io.MouseDelta.y / ph * w;
+            clamp_view();
+        }
+        uv0 = ImVec2(pv_u, pv_v);
+        uv1 = ImVec2(pv_u + w, pv_v + w);
+    }
+    dl->AddRectFilled(p0, p1, col32(0x000000), pr);
+    Player &pl = tl.player;
+    bool playing_view = pl.open && pl.frame_ready && !pl.error[0];
+    // Live: the recorder's picture of now, about 30 a second
+    i32 lw = 0, lh = 0;
+    ID3D11ShaderResourceView *live_pic =
+        !playing_view && !tl.playhead_us && !tl.play.job && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
+    if (playing_view) {
+        ImVec2 v0, v1;
+        player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
+        dl->AddImage((ImTextureID)(intptr_t)pl.srv, v0, v1, uv0, uv1);
+    } else if (live_pic && lw > 0 && lh > 0) {
+        f32 k = ImMin(pw / (f32)lw, ph / (f32)lh), fw = floorf(lw * k), fh2 = floorf(lh * k);
+        ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
+        dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
+    } else {
+        // The exact frame at the playhead, wherever the mouse is. While Play gets ready the last frame stays.
+        bool busy_play = tl.play.job || pl.open;
+        i64 want_t = play;
+        i64 want_key = b.seg_count && want_t && !busy_play ? tl_want_frame(want_t, true) : 0;
+        TimelineFrame *frame = tl_frame_find(want_key);
+        if (frame) tl.shown_key = frame->key;
+        else if (want_key || busy_play) // the last one shown, until the new one is ready
+            frame = tl_frame_find(tl.shown_key);
+        if (frame) dl->AddImageRounded((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1, col32(0xffffff), pr);
+        char when[16], msg[200] = "";
+        if (pl.error[0]) str_set(msg, "This stretch couldn't be played");
+        else if (!b.seg_count) str_set(msg, "No footage");
+        else if (busy_play) msg[0] = 0;
+        else if (!want_key) {
+            tl_clock(want_t, true, when, sizeof when);
+            snprintf(msg, sizeof msg, "Nothing recorded at %s", when);
+        } else if (want_key == tl.failed_key) str_set(msg, "No frame here");
+        else if (!frame) str_set(msg, "Loading...");
+        if (msg[0] && !frame) {
+            ImVec2 sz = ImGui::CalcTextSize(msg);
+            ImVec2 at(floorf((p0.x + p1.x - sz.x) / 2), floorf((p0.y + p1.y - sz.y) / 2));
+            dl->AddText(at, col32(COL_DIM), msg);
+        }
+        if (busy_play) dl->AddRectFilled(p0, p1, col32(0x000000, 0.45f), pr);
+    }
+}
+
 static void screen_timeline()
 {
     Timeline &tl = g_app.timeline;
@@ -3691,86 +3863,7 @@ static void screen_timeline()
     }
     lib_popup_style_pop();
 
-    // A marker's whole note, with its time and a copy button on the top line. The note wraps at a reading width; a
-    // short one gets a window just wide enough, a long one a taller window. Under it, its detail a line a pair, and a
-    // Steam profile button when it names a player's SteamID64, or an Achievements button (the player's achievements
-    // page for the game) for an achievement. An achievement's own keys (its name too) show as that button, not as
-    // lines. Player and map names keep their underscores.
-    {
-        const char *note = mark_open.note[0] ? mark_open.note : "No note";
-        f32 pad = 12 * s, wrap = 300 * s, bs = fh;
-        char when[64];
-        tl_clock(mark_open.t_us, true, when, sizeof when);
-        f32 head = 16 * s + ImGui::CalcTextSize(when).x + 12 * s + (mark_open.note[0] ? bs : 0);
-        f32 body = ImGui::CalcTextSize(note).x;
-        char lines[8][160], steam_id[24] = "", app[16] = "", player[24] = "";
-        i32 nl = 0;
-        {
-            char k[32], v[128];
-            bool achievement = marker_detail_get(mark_open.detail, "achievement", v, sizeof v);
-            for (const char *at = mark_open.detail; nl < COUNT(lines) && marker_detail_next(&at, k, sizeof k, v, sizeof v);) {
-                if (!v[0]) continue;
-                if (!strcmp(k, "steam_id")) str_set(steam_id, v);
-                else if (!strcmp(k, "app")) str_set(app, v);
-                else if (!strcmp(k, "player")) str_set(player, v);
-                if (!strcmp(k, "steam_id") || !strcmp(k, "app") || !strcmp(k, "player") || !strcmp(k, "achievement") ||
-                    (achievement && !strcmp(k, "name")) || !strcmp(k, "icon") || !strcmp(k, "local") ||
-                    !strcmp(k, "span") || !strcmp(k, "span_end") || !strcmp(k, "event"))
-                    continue;
-                for (char *ch = v; *ch; ch++)
-                    if (*ch == '_' && strcmp(k, "killer") && strcmp(k, "target") && strcmp(k, "attacker") &&
-                        strcmp(k, "map"))
-                        *ch = ' ';
-                snprintf(lines[nl++], sizeof lines[0], "%s  %s", tl_detail_label(k), v);
-                body = ImMax(body, ImGui::CalcTextSize(lines[nl - 1]).x);
-            }
-        }
-        f32 w = ImClamp(ImMax(head, body), 160 * s, wrap);
-        ImGui::SetNextWindowSize(ImVec2(w + 2 * pad, 0));
-        if (mark_show_at.x > 0) ImGui::SetNextWindowPos(mark_show_at), mark_show_at = ImVec2(0, 0);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * s, 6 * s));
-        bool open = ImGui::BeginPopup("##marknote", ImGuiWindowFlags_AlwaysAutoResize);
-        ImGui::PopStyleVar(2);
-        if (open) {
-            u32 mrgb = MARKER_COLOURS[mark_open.colour < COUNT(MARKER_COLOURS) ? mark_open.colour : 0].rgb;
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            f32 lh = ImGui::GetTextLineHeight(), ty = floorf(p.y + (bs - lh) / 2);
-            // The event's icon in the marker's colour, as on the ruler; a dot for a marker without one
-            ImVec2 dot(p.x + 5 * s, ty + lh / 2);
-            if (EvIcon icon = evi_of_marker(mark_open.detail))
-                evi_draw(ImGui::GetWindowDrawList(), icon, ImVec2(p.x + 7 * s, dot.y), 14 * s, col32(mrgb),
-                         ImGui::GetColorU32(ImGuiCol_PopupBg));
-            else ImGui::GetWindowDrawList()->AddCircleFilled(dot, 5 * s, col32(mrgb));
-            ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + 16 * s, ty), col32(COL_DIM), when);
-            if (mark_open.note[0]) {
-                ImGui::SetCursorScreenPos(ImVec2(p.x + w - bs, p.y));
-                kit_next_tip("Copy the note");
-                if (kit_icon_button(ICON_COPY, "##copynote", KIT_GHOST, true, false, bs)) {
-                    ImGui::SetClipboardText(mark_open.note);
-                    ImGui::CloseCurrentPopup();
-                }
-            }
-            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + bs + 6 * s));
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
-            ImGui::TextUnformatted(note);
-            for (i32 i = 0; i < nl; i++) ImGui::TextColored(rgb(COL_DIM), "%s", lines[i]);
-            ImGui::PopTextWrapPos();
-            if (steam_id[0] && kit_button(ICON_OPEN "  Steam profile##steamprofile", KIT_GHOST)) {
-                char url[96];
-                snprintf(url, sizeof url, "https://steamcommunity.com/profiles/%s", steam_id);
-                open_url(url);
-                ImGui::CloseCurrentPopup();
-            }
-            if (app[0] && player[0] && kit_button(ICON_OPEN "  Achievements##steamach", KIT_GHOST)) {
-                char url[128];
-                snprintf(url, sizeof url, "https://steamcommunity.com/profiles/%s/stats/%s/?tab=achievements", player, app);
-                open_url(url);
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::EndPopup();
-        }
-    }
+    tl_marker_note(mark_open, &mark_show_at, s, fh);
     if (!tl.loaded || !b.seg_count) {
         const char *msg = !tl.loaded ? "Reading the buffer..." : "Nothing recorded yet";
         ImVec2 sz = ImGui::CalcTextSize(msg);
@@ -3778,83 +3871,8 @@ static void screen_timeline()
     }
     dl->PopClipRect();
 
-    // --- The preview, top left: the video playing, or the still frame at the playhead
-    f32 pw = top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H;
-    if (pw > avail.x) pw = avail.x;
-    f32 ph = floorf(pw * (f32)TL_FRAME_H / (f32)TL_FRAME_W);
-    ImVec2 p0(floorf(top.x + (avail.x - pw) / 2), top.y + floorf((top_h - ph) / 2));
-    ImVec2 p1(p0.x + pw, p0.y + ph);
-    f32 pr = 10 * s;
-    // The wheel zooms the preview in toward the cursor (up to 8x) and back out; a middle drag moves around in it.
-    // Only the view: nothing saved changes.
-    static f32 pv_z = 1, pv_u = 0, pv_v = 0; // the zoom, and the picture's top left as shown (0..1 - 1/zoom)
-    ImVec2 uv0, uv1;
-    {
-        ImGui::SetCursorScreenPos(p0);
-        ImGui::InvisibleButton("##preview", ImVec2(pw > 1 ? pw : 1, ph > 1 ? ph : 1), ImGuiButtonFlags_MouseButtonMiddle);
-        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-        f32 w = 1 / pv_z;
-        auto clamp_view = [&]() {
-            w = 1 / pv_z;
-            pv_u = ImClamp(pv_u, 0.f, 1 - w);
-            pv_v = ImClamp(pv_v, 0.f, 1 - w);
-        };
-        if (ImGui::IsItemHovered() && io.MouseWheel != 0) {
-            f32 mu = ImClamp((io.MousePos.x - p0.x) / pw, 0.f, 1.f), mv = ImClamp((io.MousePos.y - p0.y) / ph, 0.f, 1.f);
-            f32 at_u = pv_u + mu * w, at_v = pv_v + mv * w; // the point under the cursor stays under it
-            pv_z = ImClamp(pv_z * powf(1.25f, io.MouseWheel), 1.f, 8.f);
-            pv_u = at_u - mu / pv_z;
-            pv_v = at_v - mv / pv_z;
-            clamp_view();
-        }
-        if (ImGui::IsItemActive() && pv_z > 1) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-            pv_u -= io.MouseDelta.x / pw * w;
-            pv_v -= io.MouseDelta.y / ph * w;
-            clamp_view();
-        }
-        uv0 = ImVec2(pv_u, pv_v);
-        uv1 = ImVec2(pv_u + w, pv_v + w);
-    }
-    dl->AddRectFilled(p0, p1, col32(0x000000), pr);
+    tl_preview(dl, top, avail, top_h, play);
     Player &pl = tl.player;
-    bool playing_view = pl.open && pl.frame_ready && !pl.error[0];
-    // Live: the recorder's picture of now, about 30 a second
-    i32 lw = 0, lh = 0;
-    ID3D11ShaderResourceView *live_pic =
-        !playing_view && !tl.playhead_us && !tl.play.job && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
-    if (playing_view) {
-        ImVec2 v0, v1;
-        player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
-        dl->AddImage((ImTextureID)(intptr_t)pl.srv, v0, v1, uv0, uv1);
-    } else if (live_pic && lw > 0 && lh > 0) {
-        f32 k = ImMin(pw / (f32)lw, ph / (f32)lh), fw = floorf(lw * k), fh2 = floorf(lh * k);
-        ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
-        dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
-    } else {
-        // The exact frame at the playhead, wherever the mouse is. While Play gets ready the last frame stays.
-        bool busy_play = tl.play.job || pl.open;
-        i64 want_t = play;
-        i64 want_key = b.seg_count && want_t && !busy_play ? tl_want_frame(want_t, true) : 0;
-        TimelineFrame *frame = tl_frame_find(want_key);
-        if (frame) tl.shown_key = frame->key;
-        else if (want_key || busy_play) frame = tl_frame_find(tl.shown_key); // the last one shown, until the new one is ready
-        if (frame) dl->AddImageRounded((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1, col32(0xffffff), pr);
-        char when[16], msg[200] = "";
-        if (pl.error[0]) str_set(msg, "This stretch couldn't be played");
-        else if (!b.seg_count) str_set(msg, "No footage");
-        else if (busy_play) msg[0] = 0;
-        else if (!want_key) {
-            tl_clock(want_t, true, when, sizeof when);
-            snprintf(msg, sizeof msg, "Nothing recorded at %s", when);
-        } else if (want_key == tl.failed_key) str_set(msg, "No frame here");
-        else if (!frame) str_set(msg, "Loading...");
-        if (msg[0] && !frame) {
-            ImVec2 sz = ImGui::CalcTextSize(msg);
-            dl->AddText(ImVec2(floorf((p0.x + p1.x - sz.x) / 2), floorf((p0.y + p1.y - sz.y) / 2)), col32(COL_DIM), msg);
-        }
-        if (busy_play) dl->AddRectFilled(p0, p1, col32(0x000000, 0.45f), pr);
-    }
 
     // --- One row under the preview: Play and the playhead's time, zoom and pan, what's going on, then the selection
     // and its saves on the right. Every part has its own place, so nothing moves.
