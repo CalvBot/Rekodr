@@ -296,6 +296,7 @@ static void tl_take_index(i64 ms)
 
 static void tl_play_stop();
 static void tl_play_sweep();
+static void adv_cam_sweep(); // adv_editor.cpp
 static void tl_frames_drop();
 
 // Opens the timeline on a stretch of the buffer, to look at it before saving: the stretch is selected and fills
@@ -1036,9 +1037,11 @@ static const u64 TL_PLAY_REST_MS = 750;
 // How long Play waits for its piece before the status line says it's getting it ready
 static const u64 TL_PLAY_QUIET_MS = 600;
 
-// Deletes preview files, finished or half written, left in the playback cache, except the ones in use.
+// Deletes preview files, finished or half written, left in the playback cache, except the ones in use; and the
+// editor's webcam copies (adv_cam_sweep).
 static void tl_play_sweep()
 {
+    adv_cam_sweep();
     Timeline &tl = g_app.timeline;
     const Path &dir = g_app.config.play_dir;
     WIN32_FIND_DATAW fd;

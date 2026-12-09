@@ -510,6 +510,21 @@ static void adv_cam_close()
     cam_copy_release(c);
 }
 
+// Deletes webcam copies left in the playback cache by a quit or a crash, except the open clip's
+static void adv_cam_sweep()
+{
+    const Path &dir = g_app.config.play_dir;
+    const CamCopy *open = g_app.editor.cam_copy;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(dir, L"cam-*").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        Path f = path_join(dir, fd.cFileName);
+        if (!open || _wcsicmp(f.s, open->dst.s)) DeleteFileW(f.s);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 // Each frame in Advanced: the webcam's engine on the cam item under the playhead, playing with the picture
 static void adv_cam_update()
 {
