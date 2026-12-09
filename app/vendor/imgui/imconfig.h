@@ -139,3 +139,17 @@ namespace ImGui
     void MyFunction(const char* name, MyMatrix44* mtx);
 }
 */
+
+// Rekodr: what both rekodr.cpp and vendor.cpp (imgui's own code) are built with.
+// A failed ImGui assert would show a message box and abort with nothing in the log; log it and crash instead,
+// so the crash handler writes a minidump (rekodr.cpp, main.cpp).
+void imgui_assert_failed(const char *expr, const char *file, int line);
+#define IM_ASSERT(e) ((e) ? (void)0 : imgui_assert_failed(#e, __FILE__, __LINE__))
+// ImGui's own debug log (errors always; popups and focus in dev mode, see ui_frame) goes to Rekodr's log.
+void imgui_debug_print(const char *fmt, ...);
+#define IMGUI_DEBUG_PRINTF(_FMT, ...) imgui_debug_print(_FMT, __VA_ARGS__)
+// Code points past 0xFFFF (emoji) reach the fonts whole.
+#define IMGUI_USE_WCHAR32
+// ImFont::FindGlyph reports each character the font atlas lacks (imgui_draw.cpp); ui.cpp adds it before the next
+// frame.
+void ui_glyph_missing(unsigned int c);

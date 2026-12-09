@@ -1,7 +1,7 @@
 @echo off
-rem Builds app\build\rekodr.exe from the single translation unit rekodr.cpp. `build debug` for a debug build,
-rem `build release` for an optimised build plus the setup, dist\rekodr-setup.exe (pack.ps1), and its update signature
-rem (release.ps1).
+rem Builds app\build\rekodr.exe from the single translation unit rekodr.cpp and vendor.obj (vendor.bat). `build debug`
+rem for a debug build, `build release` for an optimised build plus the setup, dist\rekodr-setup.exe (pack.ps1), and
+rem its update signature (release.ps1).
 setlocal
 cd /d "%~dp0"
 call "%~dp0env.bat" || exit /b 1
@@ -9,6 +9,8 @@ rem /pathmap writes source paths as .\... and /PDBALTPATH names the .pdb without
 rem path from this PC. /pathmap needs /experimental:deterministic, which warns (5048) on __DATE__ and __TIME__.
 set FLAGS=%FLAGS% /wd5048 /experimental:deterministic /pathmap:"%CD%"=.
 if "%1"=="debug" (set FLAGS=%FLAGS% /Od /MTd /DDEBUG) else (set FLAGS=%FLAGS% /O2 /MT)
+if "%1"=="debug" (set VENDOR=build\vendor-debug.obj) else (set VENDOR=build\vendor.obj)
+call "%~dp0vendor.bat" %VENDOR% || exit /b 1
 rem The service's signing key: REKODR_SERVICE_KEY, or the file ~\.secrets\rekodr-service-key. It is never in the repo.
 if "%REKODR_SERVICE_KEY%"=="" if exist "%USERPROFILE%\.secrets\rekodr-service-key" set /p REKODR_SERVICE_KEY=<"%USERPROFILE%\.secrets\rekodr-service-key"
 if "%REKODR_SERVICE_KEY%"=="" (echo error: no service key: set REKODR_SERVICE_KEY or write ~\.secrets\rekodr-service-key& exit /b 1)
@@ -25,7 +27,7 @@ rem text, and are allowed.
 powershell -NoProfile -Command "$bad = 0; Get-ChildItem *.cpp,*.h,*.rc,*.bat,tests\*.cpp,r2\*.cpp | ForEach-Object { $n = 0; foreach ($l in [IO.File]::ReadAllLines($_.FullName, [Text.Encoding]::GetEncoding(28591))) { $n++; if ($l -match '[^\x00-\x7F]' -or $l -match '\\x([cd][0-9a-f]|e[0-9a-d]|f[0-4])') { Write-Host ('{0}({1}): error: non-ASCII text: {2}' -f $_.Name, $n, $l.Trim()); $bad++ } } }; exit [int]($bad -gt 0)" || exit /b 1
 
 rc /nologo /fo build\rekodr.res rekodr.rc || exit /b 1
-cl %FLAGS% rekodr.cpp build\rekodr.res /Fobuild\ /Fdbuild\ /Febuild\rekodr.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /INCREMENTAL:NO /PDBALTPATH:%%_PDB%% %LIBS% || exit /b 1
+cl %FLAGS% rekodr.cpp %VENDOR% build\rekodr.res /Fobuild\ /Fdbuild\ /Febuild\rekodr.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /INCREMENTAL:NO /PDBALTPATH:%%_PDB%% %LIBS% || exit /b 1
 xcopy /d /y /q "%REKODR_FFMPEG%\bin\*.dll" build\ >nul || (echo error: couldn't copy the FFmpeg DLLs into build& exit /b 1)
 if "%1"=="release" pwsh -NoProfile -ExecutionPolicy Bypass -File pack.ps1 || exit /b 1
 if "%1"=="release" pwsh -NoProfile -ExecutionPolicy Bypass -File release.ps1 || exit /b 1

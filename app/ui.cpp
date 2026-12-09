@@ -381,7 +381,7 @@ static bool ui_font_file_open(UiFontFile &f)
     return f.data != 0;
 }
 
-static void ui_glyph_missing(unsigned int c)
+void ui_glyph_missing(unsigned int c)
 {
     if (g_fonts_building || c < 0x20 || c >= 0x20000) return;
     u8 bit = (u8)(1 << (c & 7));
@@ -509,7 +509,7 @@ static void ui_load_fonts(f32 scale)
     g_fonts_building = false;
     log_line("fonts: atlas %dx%d, %d characters as drawn, %.0f ms", io.Fonts->TexWidth, io.Fonts->TexHeight, extra,
              (qpc_100ns() - t0) / 1e4);
-    if (ImGui_ImplDX11_GetBackendData()) ImGui_ImplDX11_InvalidateDeviceObjects(); // remade on the next frame
+    if (io.BackendRendererUserData) ImGui_ImplDX11_InvalidateDeviceObjects(); // remade on the next frame
 }
 
 // Called between frames: gives each character drawn since the last call to the first Windows font that has it and

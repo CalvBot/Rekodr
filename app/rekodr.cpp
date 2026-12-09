@@ -1,4 +1,4 @@
-// rekodr: the whole program, built as one translation unit (build.bat compiles only this file).
+// rekodr: the whole program, built as one translation unit; build.bat links it with vendor.obj (vendor.cpp).
 // See docs/SPEC.md for what it does and how it's put together.
 
 #define WIN32_LEAN_AND_MEAN
@@ -15,6 +15,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <mfapi.h>
 #include <mfmediaengine.h>
 #include <wincodec.h>
@@ -45,34 +46,15 @@
 #include <wctype.h>
 #include <signal.h>
 
-// A failed ImGui assert would show a message box and abort with nothing in the log; log it and crash instead,
-// so the crash handler writes a minidump (main.cpp).
-static void imgui_assert_failed(const char *expr, const char *file, int line);
-#define IM_ASSERT(e) ((e) ? (void)0 : imgui_assert_failed(#e, __FILE__, __LINE__))
-// ImGui's own debug log (errors always; popups and focus in dev mode, see ui_frame) goes to Rekodr's log.
-static void imgui_debug_print(const char *fmt, ...);
-#define IMGUI_DEBUG_PRINTF(_FMT, ...) imgui_debug_print(_FMT, __VA_ARGS__)
-// Code points past 0xFFFF (emoji) reach the fonts whole.
-#define IMGUI_USE_WCHAR32
-// ImFont::FindGlyph reports each character the font atlas lacks (imgui_draw.cpp); ui.cpp adds it before the next frame.
-static void ui_glyph_missing(unsigned int c);
-
-#include "vendor/imgui/imgui.cpp"
-#include "vendor/imgui/imgui_draw.cpp"
-#include "vendor/imgui/imgui_tables.cpp"
-#include "vendor/imgui/imgui_widgets.cpp"
-#include "vendor/imgui/imgui_impl_win32.cpp"
-#include "vendor/imgui/imgui_impl_dx11.cpp"
-
-// Zstandard's decoder (v1.5.6, build/single_file_libs), for Rainbow Six Siege's match replays (replays.cpp)
-#pragma warning(push, 0)
-#define ZSTD_NO_INLINE_API
-#define ZSTD_STATIC_LINKING_ONLY
-#include "vendor/zstd/zstddeclib.c"
-#undef KB
-#undef MB
-#undef GB
-#pragma warning(pop)
+// Dear ImGui and Zstandard's decoder (v1.5.6, for Rainbow Six Siege's match replays in replays.cpp) are built
+// apart, by vendor.bat into vendor.obj; Rekodr's hooks into ImGui are in vendor/imgui/imconfig.h.
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include "vendor/imgui/imgui.h"
+#include "vendor/imgui/imgui_internal.h"
+#include "vendor/imgui/imgui_impl_win32.h"
+#include "vendor/imgui/imgui_impl_dx11.h"
+#include "vendor/imgui/imstb_truetype.h"
+#include "vendor/zstd/zstd.h"
 
 // FFmpeg's libraries (media.cpp), linked as DLLs beside the exe
 extern "C" {
@@ -103,13 +85,13 @@ static const bool UPDATE_RELEASE_BUILD = true;
 static const bool UPDATE_RELEASE_BUILD = false;
 #endif
 
-static void imgui_assert_failed(const char *expr, const char *file, int line)
+void imgui_assert_failed(const char *expr, const char *file, int line)
 {
     log_line("ImGui assert failed at %s:%d: %s", file, line, expr);
     __debugbreak();
 }
 
-static void imgui_debug_print(const char *fmt, ...)
+void imgui_debug_print(const char *fmt, ...)
 {
     char msg[1024];
     va_list args;
