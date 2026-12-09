@@ -588,10 +588,12 @@ static void bm_cancel()
 static void bm_follow_save()
 {
     Config &c = g_app.config;
-    DWORD a = GetFileAttributesW(c.buffer_dir.s);
-    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_HIDDEN))
-        SetFileAttributesW(c.buffer_dir.s, a & ~(DWORD)FILE_ATTRIBUTE_HIDDEN);
     Path in = config_buffer_in(c.save_dir, g_app.paths);
+    for (const Path *dir : {&c.buffer_dir, &in}) {
+        DWORD a = GetFileAttributesW(dir->s);
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_HIDDEN))
+            SetFileAttributesW(dir->s, a & ~(DWORD)FILE_ATTRIBUTE_HIDDEN);
+    }
     if (c.buffer_want.s[0] || _wcsicmp(c.buffer_dir.s, config_default_buffer_dir(g_app.paths).s) ||
         !_wcsicmp(in.s, c.buffer_dir.s) || !buffer_drive_present(c.save_dir))
         return;
