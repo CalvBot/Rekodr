@@ -5064,29 +5064,17 @@ static bool lib_track_row(i32 t, const char *title, bool ticked, f32 w)
     return clicked;
 }
 
-static void lib_player_view()
+// The clip's name in the header. A double-click on the name edits it there, the same rename as the card's: Enter
+// saves, Escape leaves it as it was. The player stays on the clip, at the same place, under its new name. Returns
+// whether it is being edited.
+static bool lib_player_title(f32 tx, f32 ty, f32 tw)
 {
     Library &lib = g_app.library;
     Player &p = lib.player;
-    player_update(&p);
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 fh = ImGui::GetFrameHeight(), full_w = ImGui::GetContentRegionAvail().x;
-
-    // Header, one block: back, the name over a dim line (game, when, size, then its comment on one line or a faint
-    // "Add a comment"; a click opens it whole), and the actions as icons on the right.
-    ImVec2 h0 = ImGui::GetCursorScreenPos();
-    f32 fs = g_font_small->FontSize, text_h = g_font_big->FontSize + kit_px(3) + fs;
-    f32 head_h = fmaxf(fh, text_h), gap = kit_px(2), acts_w = 4 * fh + 3 * gap;
-    ImGui::SetCursorScreenPos(ImVec2(h0.x, h0.y + (head_h - fh) / 2));
-    bool close = kit_icon_button(ICON_BACK, "##back", KIT_GHOST);
-    kit_tip("Back to the library", "Esc");
-    f32 tx = h0.x + fh + kit_px(12), tw = h0.x + full_w - acts_w - kit_px(24) - tx;
-    f32 ty = h0.y + (head_h - text_h) / 2, my = ty + g_font_big->FontSize + kit_px(3);
     ImGui::PushFont(g_font_big);
     char shown[300];
     lib_shown_name(lib.playing.name, shown, sizeof shown);
-    // A double-click on the name edits it there, the same rename as the card's: Enter saves, Escape leaves it as
-    // it was. The player stays on the clip, at the same place, under its new name.
     bool editing = g_lib_title_edit && lib.rename_key == lib.playing.key;
     if (editing) {
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(4), kit_px(1)));
@@ -5133,6 +5121,16 @@ static void lib_player_view()
         }
     }
     ImGui::PopFont();
+    return editing;
+}
+
+// The dim line under the name: game, when and size (or the rename's error), then the tags and the comment, each
+// opening its dialog
+static void lib_player_line(f32 tx, f32 tw, f32 my, bool editing)
+{
+    Library &lib = g_app.library;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 fs = g_font_small->FontSize;
     char when[48], size[24], line[200];
     fmt_when(lib.playing.when_us, when, sizeof when);
     fmt_size(lib.playing.size, size, sizeof size);
@@ -5209,6 +5207,12 @@ static void lib_player_view()
     ImGui::PopFont();
     lib_comment_dialog();
     lib_tags_dialog();
+}
+
+// The header's icons on the right: Share and its menu, Edit and Show in folder. Returns whether Edit was clicked.
+static bool lib_player_actions(ImVec2 h0, f32 full_w, f32 fh, f32 head_h, f32 acts_w, f32 gap)
+{
+    Library &lib = g_app.library;
     ImGui::SetCursorScreenPos(ImVec2(h0.x + full_w - acts_w, h0.y + (head_h - fh) / 2));
     // Share does what share_decide picks; the arrow beside it, or a right-click on Share, opens the Share menu
     // (lib_share_menu), under the icons and right-aligned.
@@ -5231,25 +5235,19 @@ static void lib_player_view()
     if (kit_icon_button(ICON_FOLDER, "##folder", KIT_GHOST)) show_in_folder(lib_playable_path(lib.playing).s);
     ImGui::SetNextWindowPos(ImVec2(h0.x + full_w, share_at.y + fh + kit_px(4)), 0, ImVec2(1, 0));
     lib_share_menu("share_menu", lib.playing);
-    if (edit) {
-        LibItem it = lib.playing;
-        library_close_player();
-        editor_open(it);
-        return;
-    }
+    return edit;
+}
 
-    // The picture, as big as fits, on black.
-    // Under it the controls, then the seek bar along the bottom as wide as the picture's area; fixed heights.
-    ImGui::SetCursorScreenPos(ImVec2(h0.x, h0.y + head_h + kit_px(10)));
-    f32 ctl_gap = kit_px(10), seek_gap = kit_px(6), seek_h = kit_px(20);
-    ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImVec2 area(full_w, ImGui::GetContentRegionAvail().y - ctl_gap - fh - seek_gap - seek_h);
-    if (area.y < 1) area.y = 1;
+// The picture in `area` at `pos`, as big as fits, on black. A click plays or pauses; the wheel zooms round the
+// mouse, and a drag pans what's zoomed; a right-click has Copy frame.
+static void lib_player_picture(ImVec2 pos, ImVec2 area)
+{
+    Library &lib = g_app.library;
+    Player &p = lib.player;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(pos, ImVec2(pos.x + area.x, pos.y + area.y), IM_COL32(0, 0, 0, 255), kit_px(10));
     ImVec2 a, b;
     player_fit(p, pos, area, &a, &b);
-    // A click plays or pauses; the wheel zooms round the mouse, and a drag pans what's zoomed; a right-click has
-    // Copy frame.
     ImGui::InvisibleButton("video", area);
     bool over_pic = ImGui::IsItemHovered();
     ImGuiIO &vio = ImGui::GetIO();
@@ -5301,10 +5299,15 @@ static void lib_player_view()
         ImGui::EndPopup();
     }
     lib_popup_style_pop();
+}
 
-    // The controls: back, play, forward, the speed and the time on the left; the sound and the volume on the right.
-    // Fixed widths, lined up with the picture's area.
-    ImVec2 r0(pos.x, pos.y + area.y + ctl_gap);
+// The controls' left end: previous, back, play, forward, next, the speed and the time. Returns whether the speed
+// chip was clicked.
+static bool lib_player_controls(ImVec2 r0, f32 fh)
+{
+    Library &lib = g_app.library;
+    Player &p = lib.player;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 pad = 0, y = r0.y;
     ImGui::SetCursorScreenPos(ImVec2(r0.x + pad, y));
     i32 prev_clip = lib_playing_next(-1), next_clip = lib_playing_next(1);
@@ -5323,7 +5326,6 @@ static void lib_player_view()
     kit_next_tip("Next clip", "Page Down");
     if (kit_icon_button(ICON_NEXT, "##nextclip", KIT_GHOST, next_clip >= 0)) lib_play_next(1);
     // Speed: one chip that steps through the speeds.
-    static const f32 rates[] = {0.5f, 1, 1.5f, 2};
     f32 rate = p.rate > 0 ? p.rate : 1;
     char rl[16];
     snprintf(rl, sizeof rl, "%gx##rate", rate);
@@ -5337,17 +5339,21 @@ static void lib_player_view()
     f32 time_x = r0.x + pad + 5 * fh + kit_px(46) + 5 * kit_px(2) + kit_px(10);
     ImVec2 ts = ImGui::CalcTextSize(tm);
     dl->AddText(ImVec2(time_x, floorf(y + (fh - ts.y) / 2)), col32(COL_DIM), tm);
+    return step_rate;
+}
 
+// The controls' right end: which tracks are heard, and the volume, applied to the engines when they change
+static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
+{
+    Library &lib = g_app.library;
+    Player &p = lib.player;
     const MediaInfo &mi = lib.playing.info;
     i32 tracks = p.audio_count ? p.audio_count : mi.track_count;
     bool has_mix = edit_has_mix(mi) && tracks >= 2;
     i32 first_real = has_mix ? 1 : 0, real = tracks - first_real;
     f32 vol_w = kit_px(96), sound_w = real > 1 ? kit_px(180) : 0;
     f32 right_w = sound_w + (sound_w > 0 ? kit_px(12) : 0) + fh + vol_w;
-    // The seek bar, edge to edge under the controls
-    ImGui::SetCursorScreenPos(ImVec2(pos.x, y + fh + seek_gap));
-    scrub_bar("##seek", &p, full_w, seek_h, 0);
-    f32 x = r0.x + full_w - pad - right_w;
+    f32 x = x0 + full_w - right_w;
     bool tracks_changed = false;
     if (real > 1) { // which of the file's tracks are heard: all of them is its Mix
         ImGui::SetCursorScreenPos(ImVec2(x, y));
@@ -5422,6 +5428,16 @@ static void lib_player_view()
         }
         g_lib_volume_gen = p.gen;
     }
+}
+
+// The player's keys, and the speed chip's click. Returns whether Escape asked to close it.
+static bool lib_player_keys(bool step_rate)
+{
+    Library &lib = g_app.library;
+    Player &p = lib.player;
+    static const f32 rates[] = {0.5f, 1, 1.5f, 2};
+    f32 rate = p.rate > 0 ? p.rate : 1;
+    bool close = false;
     bool keys = !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen((const char *)0, ImGuiPopupFlags_AnyPopupId);
     i32 ri = 0;
     while (ri < 3 && rates[ri] != rate) ri++;
@@ -5446,6 +5462,54 @@ static void lib_player_view()
         }
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) close = true;
     }
+    return close;
+}
+
+static void lib_player_view()
+{
+    Library &lib = g_app.library;
+    Player &p = lib.player;
+    player_update(&p);
+    f32 fh = ImGui::GetFrameHeight(), full_w = ImGui::GetContentRegionAvail().x;
+
+    // Header, one block: back, the name over a dim line (game, when, size, then its comment on one line or a faint
+    // "Add a comment"; a click opens it whole), and the actions as icons on the right.
+    ImVec2 h0 = ImGui::GetCursorScreenPos();
+    f32 fs = g_font_small->FontSize, text_h = g_font_big->FontSize + kit_px(3) + fs;
+    f32 head_h = fmaxf(fh, text_h), gap = kit_px(2), acts_w = 4 * fh + 3 * gap;
+    ImGui::SetCursorScreenPos(ImVec2(h0.x, h0.y + (head_h - fh) / 2));
+    bool close = kit_icon_button(ICON_BACK, "##back", KIT_GHOST);
+    kit_tip("Back to the library", "Esc");
+    f32 tx = h0.x + fh + kit_px(12), tw = h0.x + full_w - acts_w - kit_px(24) - tx;
+    f32 ty = h0.y + (head_h - text_h) / 2, my = ty + g_font_big->FontSize + kit_px(3);
+    bool editing = lib_player_title(tx, ty, tw);
+    lib_player_line(tx, tw, my, editing);
+    if (lib_player_actions(h0, full_w, fh, head_h, acts_w, gap)) {
+        LibItem it = lib.playing;
+        library_close_player();
+        editor_open(it);
+        return;
+    }
+
+    // The picture, as big as fits, on black.
+    // Under it the controls, then the seek bar along the bottom as wide as the picture's area; fixed heights.
+    ImGui::SetCursorScreenPos(ImVec2(h0.x, h0.y + head_h + kit_px(10)));
+    f32 ctl_gap = kit_px(10), seek_gap = kit_px(6), seek_h = kit_px(20);
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImVec2 area(full_w, ImGui::GetContentRegionAvail().y - ctl_gap - fh - seek_gap - seek_h);
+    if (area.y < 1) area.y = 1;
+    lib_player_picture(pos, area);
+
+    // The controls: back, play, forward, the speed and the time on the left; the sound and the volume on the right.
+    // Fixed widths, lined up with the picture's area.
+    ImVec2 r0(pos.x, pos.y + area.y + ctl_gap);
+    f32 y = r0.y;
+    bool step_rate = lib_player_controls(r0, fh);
+    // The seek bar, edge to edge under the controls
+    ImGui::SetCursorScreenPos(ImVec2(pos.x, y + fh + seek_gap));
+    scrub_bar("##seek", &p, full_w, seek_h, 0);
+    lib_player_sound(r0.x, y, full_w, fh);
+    if (lib_player_keys(step_rate)) close = true;
     if (close) library_close_player();
 }
 
