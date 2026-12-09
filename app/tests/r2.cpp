@@ -566,13 +566,17 @@ TEST(test_r2)
                                       "fill=\\\"none\\\" cx=\\\"7\\\" cy=\\\"7\\\" r=\\\"4\\\" stroke-width=\\\"2\\\"/>");
         T(kill && !strstr(kill + 20, "id=\\\"ei-kill\\\"") && strstr(js, "<symbol id=\\\"ei-dot\\\""));
         T(strstr(js, "$('ei-'+m[2])?m[2]:'dot'") && strstr(js, "done()})()\n"));
-        // The clip links' copy (site/clips/src/player.txt) is this one: written again when it isn't, and the run
-        // fails so the new copy goes in with the change
+        // The clip links' copy (site/clips/src/player.txt) is this one. When it isn't, the run fails; with
+        // REKODR_WRITE_PLAYER set it writes the new copy, to go in with the change.
         i64 have_n = 0;
         char *have = read_file(L"..\\site\\clips\\src\\player.txt", &have_n);
         bool same = have && have_n == jn && !memcmp(have, js, jn);
         free(have);
-        if (!same) write_whole_file(L"..\\site\\clips\\src\\player.txt", js);
+        if (!same && GetEnvironmentVariableW(L"REKODR_WRITE_PLAYER", 0, 0))
+            write_whole_file(L"..\\site\\clips\\src\\player.txt", js);
+        else if (!same)
+            printf("site\\clips\\src\\player.txt differs from the player: run the tests with REKODR_WRITE_PLAYER=1 "
+                   "to write it\n");
         T(same);
         T(r2_player_js(js, 1024) == 0);
     }
