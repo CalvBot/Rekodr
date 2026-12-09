@@ -268,6 +268,7 @@ static void tl_make_rows()
 
 static void tl_runs_take(const BufferIdx &b);
 static void tl_peak_sums_take(const BufferIdx &b);
+static void tl_drawn_free();
 
 static void tl_take_index(i64 ms)
 {
@@ -311,6 +312,7 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
     if (tl.idx && _wcsicmp(tl.idx_dir.s, tl.folder.s[0] ? tl.folder.s : g_app.config.buffer_dir.s)) {
         tl.loaded = false; // the other folder's index: none drawn until it's read
         tl_frames_drop();
+        tl_drawn_free();
         tl_ask_index();
     }
     i64 span = to_us - from_us;
@@ -422,6 +424,7 @@ static void tl_release()
     tl.idx = 0;
     tl.loaded = false;
     tl.row_count = 0;
+    tl_drawn_free();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -872,6 +875,7 @@ static void timeline_tick()
         if (tl.idx) {
             tl.loaded = false;
             tl_frames_drop();
+            tl_drawn_free();
             tl_ask_index();
         }
     }
@@ -1964,7 +1968,7 @@ static TlPeakSum *g_tl_sums; // one per stream of the index drawn (tl.idx), in i
 static i32 g_tl_sum_count;
 static i32 g_tl_sum_reads;   // first reads this frame: a wide view of a long buffer reads its streams over a few frames
 
-// What peaks.bin in bufferudio\<dir> holds past its first `from` peaks (malloc'd, *n bytes), 0 when there is
+// What peaks.bin in buffer\audio\<dir> holds past its first `from` peaks (malloc'd, *n bytes), 0 when there is
 // nothing more or it can't be read.
 static u8 *tl_peaks_read(const Path &buffer, const char *dir, i32 from, i32 *n)
 {
@@ -2299,6 +2303,26 @@ struct TlData {
     u64     at_ms;
 };
 static TlData g_tl_data;
+
+// What was made from the index for drawing (runs, waveforms, data rows): let go with the index, or when another
+// folder's is coming, so nothing of the old one is drawn
+static void tl_drawn_free()
+{
+    free(g_tl_foot);
+    free(g_tl_snd);
+    free(g_tl_snd_first);
+    g_tl_foot = g_tl_snd = 0;
+    g_tl_snd_first = 0;
+    g_tl_foot_count = g_tl_snd_streams = 0;
+    g_tl_peak_io.gen++; // reads under way are dropped
+    for (TlPeaks &q : g_tl_peaks) {
+        free(q.v);
+        q = {};
+    }
+    tl_peak_sums_free();
+    layer_set_free(&g_tl_data.set);
+    g_tl_data.at_ms = 0;
+}
 
 static bool tl_data_shown(const Config &cfg, const Layer &l)
 {
