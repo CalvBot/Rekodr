@@ -6359,7 +6359,11 @@ TEST(test_r2_remove)
         str_set(keep_acct, c.r2_account);
         str_set(keep_key, c.r2_access_key);
         str_set(keep_url, c.r2_public_url);
+        // No links' worker starts: the revoke the sign-out queues runs below, on this thread, while the fakes answer
+        // (a worker outliving the test would send a later request to Cloudflare itself)
         HANDLE had_worker = g_r2.thread;
+        if (!had_worker) g_r2.thread = (HANDLE)(intptr_t)-2;
+        i32 keep_tasks = g_r2.task_count;
         Path keep_settings = g_app.paths.settings;
         g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.ini");
         str_set(c.r2_account, "acct");
@@ -6367,7 +6371,14 @@ TEST(test_r2_remove)
         str_set(c.r2_public_url, "https://clips.example");
         g_rmf = {};
         r2_sign_out();
-        for (i32 i = 0; i < 500 && !rm_calls("DELETE /user/tokens/key"); i++) Sleep(10);
+        if (had_worker) {
+            for (i32 i = 0; i < 500 && !rm_calls("DELETE /user/tokens/key"); i++) Sleep(10);
+        } else {
+            for (i32 i = keep_tasks; i < g_r2.task_count; i++)
+                if (g_r2.tasks[i].kind == R2_T_SIGNOUT) r2_revoke(g_r2.tasks[i].token, g_r2.tasks[i].conf.access);
+            SecureZeroMemory(g_r2.tasks + keep_tasks, (g_r2.task_count - keep_tasks) * sizeof g_r2.tasks[0]);
+            g_r2.task_count = keep_tasks;
+        }
         T(rm_calls("DELETE /user/tokens/key") == 1 && !c.r2_account[0] && !c.r2_access_key[0] && !c.r2_public_url[0]);
         // Signed out already: nothing to delete, nothing queued
         g_rmf = {};
@@ -6377,14 +6388,7 @@ TEST(test_r2_remove)
         T(g_rmf.calls == 0 && g_r2.task_count == 0);
         str_set(g_r2.access, "bearer");
         g_r2.access_until_us = now_us() + 3600ll * 1000000;
-        // The sign-out started the links' worker: it stops again, so the tests after this one start without it
-        if (!had_worker && g_r2.thread) r2_stop();
-        if (!had_worker && g_r2.thread && WaitForSingleObject(g_r2.thread, 0) == WAIT_OBJECT_0) {
-            CloseHandle(g_r2.thread);
-            CloseHandle(g_r2.wake);
-            g_r2.thread = g_r2.wake = 0;
-            InterlockedExchange(&g_r2.stop, 0);
-        }
+        if (!had_worker) g_r2.thread = 0;
         DeleteFileW(g_app.paths.settings.s);
         g_app.paths.settings = keep_settings;
         str_set(c.r2_account, keep_acct);
