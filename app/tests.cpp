@@ -7138,14 +7138,14 @@ static void test_r2_address()
       !r2_link_name("https://rekodr.a.workers.dev/x")[0]);
 
     char why[160];
-    r2_address_why(409, "{}", why, sizeof why);
-    T(!strcmp(why, "That name is taken, try another"));
-    r2_address_why(400, "{\"errors\":[{\"code\":1,\"message\":\"This subdomain is unavailable\"}]}", why, sizeof why);
-    T(!strcmp(why, "That name is taken, try another"));
-    r2_address_why(400, "{\"errors\":[{\"code\":1,\"message\":\"Bad thing\"}]}", why, sizeof why);
-    T(!strcmp(why, "Cloudflare didn't change it: Bad thing"));
-    r2_address_why(0, "", why, sizeof why);
-    T(!strcmp(why, "Couldn't reach Cloudflare"));
+    T(!r2_address_why(409, "{}", why, sizeof why) && !strcmp(why, "That name is taken. Try another."));
+    T(!r2_address_why(400, "{\"errors\":[{\"code\":1,\"message\":\"This subdomain is unavailable\"}]}", why,
+                      sizeof why));
+    T(!strcmp(why, "That name is taken. Try another."));
+    // Cloudflare's own words go to the log only
+    T(r2_address_why(400, "{\"errors\":[{\"code\":1,\"message\":\"Missing X-Auth-Key\"}]}", why, sizeof why));
+    T(!strcmp(why, "Couldn't save the name. Try again."));
+    T(r2_address_why(0, "", why, sizeof why) && !strcmp(why, "Couldn't reach Cloudflare. Try again."));
 
     Config c = {};
     str_set(c.r2_public_url, "https://rekodr.old-name.workers.dev");
@@ -7168,13 +7168,27 @@ static void test_r2_address()
     g_addr_taken = true;
     r2_run_address(t);
     T(g_r2.address.state == R2_ADDR_FAILED && g_r2.address.ask && !strcmp(g_r2.address.sub, "first-last"));
-    T(!strcmp(g_r2.address.why, "That name is taken, try another"));
+    T(!strcmp(g_r2.address.why, "That name is taken. Try another.") && !g_r2.address.retry);
     T(!strcmp(g_addr_body, "{\"subdomain\":\"new-name\"}"));
     g_addr_taken = false;
     r2_run_address(t);
     T(g_r2.address.state == R2_ADDR_IDLE && !g_r2.address.ask && !strcmp(g_r2.address.sub, "new-name") &&
       !g_r2.address.why[0]);
     r2_api_fake = 0;
+
+    // Setup's name window cancelled: closed, the page back to idle, and the setup still running says nothing more
+    // until it stops at the name
+    R2Status was_status = g_r2.status;
+    g_r2.address = {};
+    g_r2.address.ask = g_r2.address.pick = true;
+    g_r2.status.state = R2_SETUP_BUSY;
+    r2_address_drop();
+    T(!g_r2.address.ask && !g_r2.address.pick && g_r2.address.dropped && g_r2.status.state == R2_SETUP_IDLE);
+    r2_set_status(R2_SETUP_BUSY, "Making the bucket...");
+    T(g_r2.status.state == R2_SETUP_IDLE && !g_r2.status.text[0]);
+    r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
+    T(g_r2.status.state == R2_SETUP_FAILED);
+    g_r2.status = was_status;
     g_r2.address = keep;
 
     // R2 turned off on the account: its own state, so the page that says so shows
