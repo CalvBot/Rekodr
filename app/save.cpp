@@ -3522,7 +3522,10 @@ static void saved_write_all()
 {
     const Saving &sv = g_app.saving;
     FILE *f = _wfopen(path_join(g_app.paths.local_dir, L"saved.tsv").s, L"wb");
-    if (!f) return;
+    if (!f) {
+        log_line("saving: couldn't write saved.tsv (%d)", errno);
+        return;
+    }
     for (i32 i = 0; i < sv.saved_count; i++) {
         const SavedRange &r = sv.saved[i];
         fprintf(f, "%lld\t%lld\t%s\t%s\n", (long long)r.from_us, (long long)r.to_us,
@@ -3587,7 +3590,10 @@ static void saved_add(SaveKind kind, i64 from_us, i64 to_us, const char *path)
         return;
     }
     FILE *f = _wfopen(path_join(g_app.paths.local_dir, L"saved.tsv").s, L"ab");
-    if (!f) return;
+    if (!f) {
+        log_line("saving: couldn't add to saved.tsv (%d)", errno);
+        return;
+    }
     fprintf(f, "%lld\t%lld\t%s\t%s\n", (long long)from_us, (long long)to_us, kind == SAVE_SESSION ? "session" : "clip", path);
     fclose(f);
 }
