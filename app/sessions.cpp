@@ -1025,31 +1025,6 @@ static u32 sessions_run_pid(const char *exe, i64 from_us, i64 to_us)
     return 0;
 }
 
-// Changes a session's start, end or name, including an automatic one (docs/SPEC.md: "can be changed later the same
-// way"). Its record follows.
-static void sessions_change(u32 id, i64 from_us, i64 to_us, const char *name)
-{
-    Session *s = session_find(id);
-    if (!s || to_us <= from_us || s->state == SES_SAVING) return;
-    s->start_us = from_us;
-    s->end_us = to_us;
-    if (name && name[0]) {
-        const AppInfo *game = sessions_game_named(name);
-        str_set(s->exe, game ? game->exe.s : "");
-        s->custom = !game;
-        if (game) {
-            sessions_game_name(game->exe.s, s->name);
-        } else {
-            str_set(s->name, name);
-            clean_name(s->name);
-        }
-    }
-    if (s->state == SES_OPEN) s->state = SES_NOT_SAVED; // set by hand, it no longer follows the game
-    if (s->record[0] || s->custom) session_write_record(s);
-    g_app.sessions.dirty = true;
-    ui_wake();
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Unsaved sessions, shown as a row at the top of the Library's Sessions. Its rows are taken when it comes on
 // screen (or a new session joins), so Save and Dismiss change a tile in place instead of closing up the row
