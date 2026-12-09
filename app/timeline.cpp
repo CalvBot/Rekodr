@@ -2526,6 +2526,165 @@ static const char *tl_detail_label(const char *key)
 // always, the main one in Simple).
 static const i32 TL_LANES = 4;
 
+// A crowd's list (markers[0..n), opened at `pos`): each marker with its icon, time and note. A click on one puts the
+// playhead there and picks it. icon_r: the icons' radius.
+static void tl_crowd_list(ImVec2 pos, const Marker *markers, i32 n, f32 icon_r)
+{
+    Timeline &tl = g_app.timeline;
+    f32 s = g_dpi_scale;
+    ImGui::SetNextWindowPos(pos, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(320 * s, 0));
+    lib_popup_style_push(6);
+    if (ImGui::BeginPopup("##markcrowd")) {
+        ImGui::PushFont(g_font_small);
+        f32 rh = 26 * s;
+        f32 gap = ImGui::GetStyle().ItemSpacing.y;
+        ImGui::BeginChild("##markcrowd_rows", ImVec2(0, ImMin(n * (rh + gap) - gap, 260 * s)));
+        for (i32 i = 0; i < n; i++) {
+            const Marker &m = markers[i];
+            char at[16], id[24];
+            tl_clock(m.t_us, true, at, sizeof at);
+            snprintf(id, sizeof id, "##mc%d", i);
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            f32 w = ImGui::GetContentRegionAvail().x;
+            if (ImGui::Selectable(id, m.t_us == tl.marker_pick, 0, ImVec2(w, rh))) {
+                tl.playhead_us = m.t_us;
+                tl.marker_pick = m.t_us;
+                ImGui::CloseCurrentPopup();
+            }
+            ImDrawList *pd = ImGui::GetWindowDrawList();
+            u32 rgb = MARKER_COLOURS[m.colour < COUNT(MARKER_COLOURS) ? m.colour : 0].rgb;
+            ImVec2 ic(p.x + 8 * s + icon_r, p.y + rh / 2);
+            EvIcon icon = evi_of_marker(m.detail);
+            if (icon) evi_draw(pd, icon, ic, 2 * icon_r, col32(rgb), col32(COL_PANEL));
+            else {
+                f32 r = 4.5f * s;
+                ImVec2 d[4] = {ImVec2(ic.x, ic.y - r), ImVec2(ic.x + r, ic.y), ImVec2(ic.x, ic.y + r),
+                               ImVec2(ic.x - r, ic.y)};
+                pd->AddConvexPolyFilled(d, 4, col32(rgb));
+            }
+            f32 ty = floorf(p.y + (rh - ImGui::GetTextLineHeight()) / 2);
+            pd->AddText(ImVec2(p.x + 34 * s, ty), col32(COL_DIM), at);
+            text_clipped(pd, ImVec2(p.x + 104 * s, ty), w - 112 * s, col32(COL_TEXT), m.note[0] ? m.note : "Marker");
+        }
+        ImGui::EndChild();
+        ImGui::PopFont();
+        ImGui::EndPopup();
+    }
+    lib_popup_style_pop();
+}
+
+// A data row's list (the row named `name`), under the timeline at y: every switch or line in view, or a value's
+// spikes. A click on one puts the playhead there.
+static void tl_data_list(const TlCanvas &c, f32 y, const char *name, i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    f32 s = g_dpi_scale;
+    ImGui::SetNextWindowPos(ImVec2(c.x0, y));
+    ImGui::SetNextWindowSize(ImVec2(ImMin(420 * s, c.x1 - c.x0), 0));
+    lib_popup_style_push(6);
+    if (ImGui::BeginPopup("##datalist")) {
+        const Layer *l = tl_data_layer(name);
+        ImGui::BeginChild("##datalist_rows", ImVec2(0, 240 * s));
+        ImGui::PushFont(g_font_small);
+        i32 shown = 0;
+        auto row = [&](i64 t, const char *what, const char *right) {
+            char at[16], id[40];
+            tl_clock(t, true, at, sizeof at);
+            snprintf(id, sizeof id, "##dl%d", shown++);
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            f32 w = ImGui::GetContentRegionAvail().x, rh = 24 * s;
+            if (ImGui::Selectable(id, false, 0, ImVec2(w, rh))) {
+                tl.playhead_us = t;
+                ImGui::CloseCurrentPopup();
+            }
+            ImDrawList *pd = ImGui::GetWindowDrawList();
+            f32 ty = floorf(p.y + (rh - ImGui::GetTextLineHeight()) / 2), rw = ImGui::CalcTextSize(right).x;
+            pd->AddText(ImVec2(p.x + 8 * s, ty), col32(COL_DIM), at);
+            text_clipped(pd, ImVec2(p.x + 90 * s, ty), w - 110 * s - rw, col32(COL_TEXT), what);
+            pd->AddText(ImVec2(p.x + w - 8 * s - rw, ty), col32(COL_DIM), right);
+        };
+        if (l && l->kind == LAYER_VALUE) {
+            f64 lo, hi;
+            layer_range(*l, &lo, &hi);
+            static LayerSpike spikes[256];
+            i32 n = layer_spikes(*l, lo, hi, spikes, COUNT(spikes));
+            for (i32 i = 0; i < n; i++) {
+                if (spikes[i].peak_us < c.start || spikes[i].peak_us > c.start + c.span) continue;
+                char v[48];
+                snprintf(v, sizeof v, "%.0f %s", spikes[i].peak, l->unit);
+                row(spikes[i].peak_us, "Spike", v);
+            }
+        } else if (l) {
+            static LayerRun runs[TL_RUNS_MAX];
+            i32 n = tl_data_runs(*l, c, now, 0, runs, COUNT(runs));
+            for (i32 i = 0; i < n; i++) {
+                char len[32];
+                tl_length(runs[i].z - runs[i].a, len, sizeof len);
+                row(runs[i].a, runs[i].label, len);
+            }
+        }
+        if (!shown) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col32(COL_DIM)), "Nothing in view");
+        ImGui::PopFont();
+        ImGui::EndChild();
+        ImGui::EndPopup();
+    }
+    lib_popup_style_pop();
+}
+
+// The small menus: a save's right-click menu (for `saved`), the rows menu (which data rows the timeline shows) and
+// the selection's right-click menu.
+static void tl_menus(const TlSaved &saved)
+{
+    Timeline &tl = g_app.timeline;
+    Config &cfg = g_app.config;
+    lib_popup_style_push(6);
+    if (ImGui::BeginPopup("##savedmenu")) {
+        if (lib_menu_item(ICON_PLAY, "Open")) tl_saved_open(saved.path);
+        if (lib_menu_item(ICON_EDIT, "Edit")) editor_open_file(saved.path);
+        if (lib_menu_item(ICON_FOLDER, "Show in folder")) {
+            Path w = {};
+            utf8_to_wide(saved.path, w.s, COUNT(w.s));
+            show_in_folder(w.s);
+        }
+        ImGui::EndPopup();
+    }
+    lib_popup_style_pop();
+
+    // The rows menu: which data rows the timeline shows
+    lib_popup_style_push(6);
+    if (ImGui::BeginPopup("##rowsmenu")) {
+        auto toggle = [&](const char *name, const char *label) {
+            bool on = word_list_has(cfg.timeline_show, name);
+            if (lib_menu_item(on ? ICON_CHECK : "", label)) {
+                word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, name);
+                config_save(cfg, g_app.paths);
+                log_line("timeline: row %s %s", name, on ? "off" : "on");
+            }
+        };
+        toggle("Clips", "Clips");
+        toggle("Sessions", "Sessions");
+        Layer heads[LAYER_MAX];
+        i32 n = layers_heads(heads, LAYER_MAX);
+        for (i32 i = 0; i < n; i++)
+            if (heads[i].kind != LAYER_INPUT) toggle(heads[i].name, heads[i].label);
+        ImGui::EndPopup();
+    }
+    lib_popup_style_pop();
+
+    // The selection's right-click menu
+    lib_popup_style_push(6);
+    if (ImGui::BeginPopup("##selmenu")) {
+        if (lib_menu_item(ICON_PLAY, "Play in to out")) tl_play_selection();
+        if (lib_menu_item(ICON_CLOSE, "Clear in and out")) {
+            tl.sel_in = tl.sel_out = 0;
+            log_line("timeline: selection cleared");
+        }
+        ImGui::EndPopup();
+    }
+    lib_popup_style_pop();
+}
+
 // The zoom bar at y (h tall) over the bars c.x0..c.x1: the whole buffer, with a window on the part shown. Drag the
 // window to pan, either end to zoom (with Shift around the playhead), beside it to bring it there; double-click
 // shows everything. Changes the view; `c` is as it was before.
@@ -3732,148 +3891,11 @@ static void screen_timeline()
                 col32(MARKER_COLOURS[marks[i].colour < COUNT(MARKER_COLOURS) ? marks[i].colour : 0].rgb, 0.9f), col32(0x000000));
         ImGui::PopFont();
     }
-    // A crowd's list: each of its markers with its icon, time and note. A click on one puts the playhead there and
-    // picks it.
-    ImGui::SetNextWindowPos(crowd_at, ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(320 * s, 0));
-    lib_popup_style_push(6);
-    if (ImGui::BeginPopup("##markcrowd")) {
-        ImGui::PushFont(g_font_small);
-        f32 rh = 26 * s;
-        f32 gap = ImGui::GetStyle().ItemSpacing.y;
-        ImGui::BeginChild("##markcrowd_rows", ImVec2(0, ImMin(crowd_open_n * (rh + gap) - gap, 260 * s)));
-        for (i32 i = 0; i < crowd_open_n; i++) {
-            const Marker &m = crowd_open[i];
-            char at[16], id[24];
-            tl_clock(m.t_us, true, at, sizeof at);
-            snprintf(id, sizeof id, "##mc%d", i);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            f32 w = ImGui::GetContentRegionAvail().x;
-            if (ImGui::Selectable(id, m.t_us == tl.marker_pick, 0, ImVec2(w, rh))) {
-                tl.playhead_us = m.t_us;
-                tl.marker_pick = m.t_us;
-                ImGui::CloseCurrentPopup();
-            }
-            ImDrawList *pd = ImGui::GetWindowDrawList();
-            u32 rgb = MARKER_COLOURS[m.colour < COUNT(MARKER_COLOURS) ? m.colour : 0].rgb;
-            ImVec2 ic(p.x + 8 * s + icon_r, p.y + rh / 2);
-            EvIcon icon = evi_of_marker(m.detail);
-            if (icon) evi_draw(pd, icon, ic, 2 * icon_r, col32(rgb), col32(COL_PANEL));
-            else {
-                f32 r = 4.5f * s;
-                ImVec2 d[4] = {ImVec2(ic.x, ic.y - r), ImVec2(ic.x + r, ic.y), ImVec2(ic.x, ic.y + r), ImVec2(ic.x - r, ic.y)};
-                pd->AddConvexPolyFilled(d, 4, col32(rgb));
-            }
-            f32 ty = floorf(p.y + (rh - ImGui::GetTextLineHeight()) / 2);
-            pd->AddText(ImVec2(p.x + 34 * s, ty), col32(COL_DIM), at);
-            text_clipped(pd, ImVec2(p.x + 104 * s, ty), w - 112 * s, col32(COL_TEXT), m.note[0] ? m.note : "Marker");
-        }
-        ImGui::EndChild();
-        ImGui::PopFont();
-        ImGui::EndPopup();
-    }
-    lib_popup_style_pop();
+    tl_crowd_list(crowd_at, crowd_open, crowd_open_n, icon_r);
 
-    // A save's right-click menu
-    lib_popup_style_push(6);
-    if (ImGui::BeginPopup("##savedmenu")) {
-        if (lib_menu_item(ICON_PLAY, "Open")) tl_saved_open(saved_open.path);
-        if (lib_menu_item(ICON_EDIT, "Edit")) editor_open_file(saved_open.path);
-        if (lib_menu_item(ICON_FOLDER, "Show in folder")) {
-            Path w = {};
-            utf8_to_wide(saved_open.path, w.s, COUNT(w.s));
-            show_in_folder(w.s);
-        }
-        ImGui::EndPopup();
-    }
-    lib_popup_style_pop();
+    tl_data_list(c, card_z.y + 4 * s, data_open, now);
 
-    // A data row's list, under the timeline: every switch or line in view, or a value's spikes. A click on one puts
-    // the playhead there.
-    ImGui::SetNextWindowPos(ImVec2(c.x0, card_z.y + 4 * s));
-    ImGui::SetNextWindowSize(ImVec2(ImMin(420 * s, c.x1 - c.x0), 0));
-    lib_popup_style_push(6);
-    if (ImGui::BeginPopup("##datalist")) {
-        const Layer *l = tl_data_layer(data_open);
-        ImGui::BeginChild("##datalist_rows", ImVec2(0, 240 * s));
-        ImGui::PushFont(g_font_small);
-        i32 shown = 0;
-        auto row = [&](i64 t, const char *what, const char *right) {
-            char at[16], id[40];
-            tl_clock(t, true, at, sizeof at);
-            snprintf(id, sizeof id, "##dl%d", shown++);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            f32 w = ImGui::GetContentRegionAvail().x, rh = 24 * s;
-            if (ImGui::Selectable(id, false, 0, ImVec2(w, rh))) {
-                tl.playhead_us = t;
-                ImGui::CloseCurrentPopup();
-            }
-            ImDrawList *pd = ImGui::GetWindowDrawList();
-            f32 ty = floorf(p.y + (rh - ImGui::GetTextLineHeight()) / 2), rw = ImGui::CalcTextSize(right).x;
-            pd->AddText(ImVec2(p.x + 8 * s, ty), col32(COL_DIM), at);
-            text_clipped(pd, ImVec2(p.x + 90 * s, ty), w - 110 * s - rw, col32(COL_TEXT), what);
-            pd->AddText(ImVec2(p.x + w - 8 * s - rw, ty), col32(COL_DIM), right);
-        };
-        if (l && l->kind == LAYER_VALUE) {
-            f64 lo, hi;
-            layer_range(*l, &lo, &hi);
-            static LayerSpike spikes[256];
-            i32 n = layer_spikes(*l, lo, hi, spikes, COUNT(spikes));
-            for (i32 i = 0; i < n; i++) {
-                if (spikes[i].peak_us < c.start || spikes[i].peak_us > c.start + c.span) continue;
-                char v[48];
-                snprintf(v, sizeof v, "%.0f %s", spikes[i].peak, l->unit);
-                row(spikes[i].peak_us, "Spike", v);
-            }
-        } else if (l) {
-            static LayerRun runs[TL_RUNS_MAX];
-            i32 n = tl_data_runs(*l, c, now, 0, runs, COUNT(runs));
-            for (i32 i = 0; i < n; i++) {
-                char len[32];
-                tl_length(runs[i].z - runs[i].a, len, sizeof len);
-                row(runs[i].a, runs[i].label, len);
-            }
-        }
-        if (!shown) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col32(COL_DIM)), "Nothing in view");
-        ImGui::PopFont();
-        ImGui::EndChild();
-        ImGui::EndPopup();
-    }
-    lib_popup_style_pop();
-
-    // The rows menu: which data rows the timeline shows
-    lib_popup_style_push(6);
-    if (ImGui::BeginPopup("##rowsmenu")) {
-        auto toggle = [&](const char *name, const char *label) {
-            bool on = word_list_has(cfg.timeline_show, name);
-            if (lib_menu_item(on ? ICON_CHECK : "", label)) {
-                word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, name);
-                config_save(cfg, g_app.paths);
-                log_line("timeline: row %s %s", name, on ? "off" : "on");
-            }
-        };
-        toggle("Clips", "Clips");
-        toggle("Sessions", "Sessions");
-        Layer heads[LAYER_MAX];
-        i32 n = layers_heads(heads, LAYER_MAX);
-        for (i32 i = 0; i < n; i++)
-            if (heads[i].kind != LAYER_INPUT) toggle(heads[i].name, heads[i].label);
-        ImGui::EndPopup();
-    }
-    lib_popup_style_pop();
-
-    // The selection's right-click menu
-    lib_popup_style_push(6);
-    if (ImGui::BeginPopup("##selmenu")) {
-        if (lib_menu_item(ICON_PLAY, "Play in to out")) tl_play_selection();
-        if (lib_menu_item(ICON_CLOSE, "Clear in and out")) {
-            tl.sel_in = tl.sel_out = 0;
-            log_line("timeline: selection cleared");
-        }
-        ImGui::EndPopup();
-    }
-    lib_popup_style_pop();
-
+    tl_menus(saved_open);
     tl_marker_note(mark_open, &mark_show_at, s, fh);
     if (!tl.loaded || !b.seg_count) {
         const char *msg = !tl.loaded ? "Reading the buffer..." : "Nothing recorded yet";
