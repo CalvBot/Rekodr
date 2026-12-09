@@ -7250,11 +7250,8 @@ static void options_general()
         fmt_size(wave_bytes, size, sizeof size);
         if (wave_files) snprintf(sub, sizeof sub, "Waveforms of %d file%s, %s", wave_files, wave_files == 1 ? "" : "s", size);
         else str_set(sub, "None cached");
-        f32 cw = text_w(g_font, "Clear") + dp(32), fh = ImGui::GetFrameHeight();
-        opt_row_begin("Cached waveforms", sub, fh + dp(8) + cw);
-        kit_next_tip("Open the folder");
-        if (kit_icon_button(ICON_FOLDER, "##wavedir", KIT_SECONDARY)) opt_open_dir(path_join(g_app.paths.local_dir, L"thumbs"));
-        ImGui::SameLine(0, dp(8));
+        f32 cw = text_w(g_font, "Clear") + dp(32);
+        opt_row_begin("Cached waveforms", sub, cw);
         if (kit_button("Clear##wavecache", KIT_SECONDARY, ImVec2(cw, 0), wave_files > 0)) {
             i32 gone = wave_cache_clear(0);
             log_line("options: cleared %d audio previews", gone);
@@ -7334,10 +7331,6 @@ static void options_general()
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();
-    opt_row_begin("Cached game art", "Names, icons and covers fetched so far", ImGui::GetFrameHeight());
-    kit_next_tip("Open the folder");
-    if (kit_icon_button(ICON_FOLDER, "##artdir", KIT_SECONDARY)) opt_open_dir(path_join(g_app.paths.local_dir, L"gamedb"));
-    opt_row_end();
     // The player's own art source, at the card's end so showing it moves nothing above; a saved key stays saved
     if (!service) {
         ImGui::BeginDisabled(!c.game_lookup);
