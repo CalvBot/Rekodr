@@ -144,7 +144,8 @@ static bool epic_app_for(const char *path, char *out, i32 cap)
         char *t = read_file(path_join(dir, fd.cFileName).s, &len);
         if (!t) continue;
         char at[MAX_PATH * 3], app[128];
-        if (len > 0 && j_get(t, len, "InstallLocation", at, sizeof at) && j_get(t, len, "AppName", app, sizeof app) && at[0]) {
+        if (len > 0 && json_path(t, len, "InstallLocation", at, sizeof at) &&
+            json_path(t, len, "AppName", app, sizeof app) && at[0]) {
             size_t n = strlen(at);
             while (n && (at[n - 1] == '\\' || at[n - 1] == '/')) n--;
             bool in = n > 2 && strlen(path) > n && (path[n] == '\\' || path[n] == '/');

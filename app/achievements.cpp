@@ -154,7 +154,8 @@ static f32 ach_percent(const char *body, i64 len, const char *api)
         j_skip(&j);
         if (j.p == a) break;
         char name[128], pct[32];
-        if (j_get(a, j.p - a, "name", name, sizeof name) && !strcmp(name, api) && j_get(a, j.p - a, "percent", pct, sizeof pct))
+        if (json_path(a, j.p - a, "name", name, sizeof name) && !strcmp(name, api) &&
+            json_path(a, j.p - a, "percent", pct, sizeof pct))
             return (f32)atof(pct);
         j_eat(&j, ',');
     }

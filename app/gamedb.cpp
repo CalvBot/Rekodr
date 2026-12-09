@@ -306,29 +306,50 @@ static void j_skip(Json *j)
     while (j->p < j->end && *j->p != ',' && *j->p != '}' && *j->p != ']') j->p++; // a number, true, false, null
 }
 
-// To the value at a path of keys through objects ("modpack.project_id"). False if there is none.
-static bool j_find(Json *j, const char *path)
+// After a key in the object at j->p. False if there's none.
+static bool j_key(Json *j, const char *k, size_t kl)
 {
-    for (const char *part = path;;) {
-        const char *dot = strchr(part, '.');
-        size_t pl = dot ? (size_t)(dot - part) : strlen(part);
-        if (!j_eat(j, '{')) return false;
-        bool found = false;
-        while (!found && !j_eat(j, '}') && j->p < j->end) {
-            char k[64];
-            if (!j_string(j, k, sizeof k)) return false;
-            j_eat(j, ':');
-            if (strlen(k) == pl && !strncmp(k, part, pl)) found = true;
-            else { j_skip(j); j_eat(j, ','); }
-        }
-        if (!found) return false;
-        if (!dot) { j_ws(j); return true; }
-        part = dot + 1;
+    if (!j_eat(j, '{')) return false;
+    while (!j_eat(j, '}') && j->p < j->end) {
+        char name[128];
+        if (!j_string(j, name, sizeof name)) return false;
+        j_eat(j, ':');
+        if (strlen(name) == kl && !strncmp(name, k, kl)) { j_ws(j); return true; }
+        j_skip(j);
+        j_eat(j, ',');
     }
+    return false;
 }
 
-// A string or a number at a path, as text. False if there is none, or it is null or an object.
-static bool j_get(const char *text, i64 len, const char *path, char *out, i32 cap)
+// To the value at a path of keys and array indexes ("modpack.project_id", "files[0].url", "[0].link"). False if
+// there is none.
+static bool j_find(Json *j, const char *path)
+{
+    for (const char *p = path; *p;) {
+        if (*p == '.') { p++; continue; }
+        if (*p == '[') {
+            i32 n = atoi(p + 1);
+            const char *close = strchr(p, ']');
+            if (!close || !j_eat(j, '[')) return false;
+            for (i32 i = 0; i < n; i++) {
+                j_skip(j);
+                if (!j_eat(j, ',')) return false;
+            }
+            j_ws(j);
+            p = close + 1;
+            continue;
+        }
+        size_t kl = strcspn(p, ".[");
+        if (!j_key(j, p, kl)) return false;
+        p += kl;
+    }
+    j_ws(j);
+    return true;
+}
+
+// A string or a number at a path (see j_find), as text. False if there is none, or it is null, an object or an
+// array.
+static bool json_path(const char *text, i64 len, const char *path, char *out, i32 cap)
 {
     Json j = {text, text + len};
     out[0] = 0;
@@ -1829,12 +1850,12 @@ static bool art_pick_url(const char *json, i64 len, GameArt kind, char *url, i32
         char path[32];
         if (!k) break;
         snprintf(path, sizeof path, "art.%s.url", k);
-        if (!j_get(json, len, path, url, cap) || !image_url_ok(url)) {
+        if (!json_path(json, len, path, url, cap) || !image_url_ok(url)) {
             url[0] = 0;
             continue;
         }
         snprintf(path, sizeof path, "art.%s.from", k);
-        if (from) j_get(json, len, path, from, from_cap);
+        if (from) json_path(json, len, path, from, from_cap);
         return true;
     }
     return false;
@@ -1986,7 +2007,8 @@ static bool sgdb_art_json(u32 steam, const char *name, char **out, i64 *out_len)
         snprintf(path, sizeof path, "/games/steam/%u", steam);
         status = sgdb_get(path, &text, &tl);
         char id[24];
-        if (status == 200 && j_get(text, tl, "data.id", id, sizeof id) && atoi(id) > 0) snprintf(sid, sizeof sid, "s%s", id);
+        if (status == 200 && json_path(text, tl, "data.id", id, sizeof id) &&
+            atoi(id) > 0) snprintf(sid, sizeof sid, "s%s", id);
         free(text);
         text = 0;
         if (status != 200 && status != 404) return false;
@@ -2402,7 +2424,7 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
     snprintf(path, sizeof path, "/v1/art/%s", k);
     i64 ol = 0;
     char *old = there ? read_file(file.s, &ol) : 0;
-    if (old && !j_get(old, ol, "v", etag, sizeof etag)) etag[0] = 0;
+    if (old && !json_path(old, ol, "v", etag, sizeof etag)) etag[0] = 0;
     u32 status = art_service_get(path, &body, &len, 0, true, etag);
     // A key the service doesn't know has no pictures: kept as "{}" like any answer, so it isn't asked again until
     // art_json_days have gone by
@@ -2530,14 +2552,14 @@ static bool lookup_parse(const char *text, i64 len, LookAnswer *ans)
 {
     *ans = {};
     char conf[16];
-    if (!j_get(text, len, "matched_by", ans->how, sizeof ans->how) && !strstr(text, "\"game\"")) return false;
-    j_get(text, len, "game.name", ans->name, sizeof ans->name);
-    j_get(text, len, "game.key", ans->key, sizeof ans->key);
-    if (j_get(text, len, "confidence", conf, sizeof conf)) ans->confidence = (f32)atof(conf);
+    if (!json_path(text, len, "matched_by", ans->how, sizeof ans->how) && !strstr(text, "\"game\"")) return false;
+    json_path(text, len, "game.name", ans->name, sizeof ans->name);
+    json_path(text, len, "game.key", ans->key, sizeof ans->key);
+    if (json_path(text, len, "confidence", conf, sizeof conf)) ans->confidence = (f32)atof(conf);
     char type[16];
-    ans->software = j_get(text, len, "steam_type", type, sizeof type) && !strcmp(type, "software");
+    ans->software = json_path(text, len, "steam_type", type, sizeof type) && !strcmp(type, "software");
     char flag[8];
-    ans->launcher = j_get(text, len, "launcher", flag, sizeof flag) && !strcmp(flag, "true");
+    ans->launcher = json_path(text, len, "launcher", flag, sizeof flag) && !strcmp(flag, "true");
     ans->not_game = !strcmp(ans->how, "not_game");
     Json j = {text, text + len};
     // At most 20 asks, each one ask_arg_ok allows; the rest go unanswered
@@ -2576,7 +2598,7 @@ static bool art_emoji(const char *text, i64 len, char *out, i32 cap)
 {
     char e[64];
     out[0] = 0;
-    if (!j_get(text, len, "emoji", e, sizeof e) || !emoji_ok(e)) return false;
+    if (!json_path(text, len, "emoji", e, sizeof e) || !emoji_ok(e)) return false;
     snprintf(out, cap, "%s", e);
     return true;
 }
@@ -2841,7 +2863,7 @@ static bool gamedb_fetch_looks()
             u32 status = 304;
             if (!text || file_older_than(fa, 24 * 3600)) {
                 char etag[64] = "", *got = 0;
-                if (text && !j_get(text, len, "v", etag, sizeof etag)) etag[0] = 0;
+                if (text && !json_path(text, len, "v", etag, sizeof etag)) etag[0] = 0;
                 status = art_service_get("/v1/lookup", &got, &new_len, body, true, etag);
                 if (status == 200 && got) {
                     free(text);

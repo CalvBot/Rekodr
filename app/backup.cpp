@@ -632,7 +632,7 @@ static i32 backup_dropbox_paths(const char *json, i64 len, char (*out)[MAX_PATH 
     static const char *const shown[2] = {"Dropbox", "Dropbox (work)"};
     i32 n = 0;
     for (i32 i = 0; i < 2; i++)
-        if (j_get(json, len, keys[i], out[n], MAX_PATH * 3)) names[n++] = shown[i];
+        if (json_path(json, len, keys[i], out[n], MAX_PATH * 3)) names[n++] = shown[i];
     return n;
 }
 

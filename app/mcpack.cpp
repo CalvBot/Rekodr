@@ -549,26 +549,26 @@ static bool mc_read_record(const char *game_dir, McClues *c)
         }
     } else if ((t = mc_read(here, L"minecraftinstance.json", &len)) != 0 || (t = mc_read(up, L"minecraftinstance.json", &len)) != 0) {
         str_set(c->launcher, "curseforge");
-        if (j_get(t, len, "projectID", c->project, sizeof c->project) && strcmp(c->project, "0")) {
+        if (json_path(t, len, "projectID", c->project, sizeof c->project) && strcmp(c->project, "0")) {
             str_set(c->platform, "curseforge");
-            j_get(t, len, "fileID", c->version, sizeof c->version);
+            json_path(t, len, "fileID", c->version, sizeof c->version);
         } else {
             c->project[0] = 0;
         }
     } else if ((t = mc_read(up, L"instance.json", &len)) != 0 || (t = mc_read(here, L"instance.json", &len)) != 0) {
-        if (j_get(t, len, "modpack.project_id", c->project, sizeof c->project)) {
+        if (json_path(t, len, "modpack.project_id", c->project, sizeof c->project)) {
             str_set(c->launcher, "gdlauncher");
-            j_get(t, len, "modpack.platform", v, sizeof v);
+            json_path(t, len, "modpack.platform", v, sizeof v);
             str_set(c->platform, !_stricmp(v, "curseforge") ? "curseforge" : !_stricmp(v, "modrinth") ? "modrinth" : "");
-            if (!j_get(t, len, "modpack.version_id", c->version, sizeof c->version))
-                j_get(t, len, "modpack.file_id", c->version, sizeof c->version);
-        } else if (j_get(t, len, "launcher.modrinthProject.id", c->project, sizeof c->project)) {
+            if (!json_path(t, len, "modpack.version_id", c->version, sizeof c->version))
+                json_path(t, len, "modpack.file_id", c->version, sizeof c->version);
+        } else if (json_path(t, len, "launcher.modrinthProject.id", c->project, sizeof c->project)) {
             str_set(c->launcher, "atlauncher");
             str_set(c->platform, "modrinth");
-        } else if (j_get(t, len, "launcher.curseForgeProject.id", c->project, sizeof c->project)) {
+        } else if (json_path(t, len, "launcher.curseForgeProject.id", c->project, sizeof c->project)) {
             str_set(c->launcher, "atlauncher");
             str_set(c->platform, "curseforge");
-        } else if (j_get(t, len, "versionId", v, sizeof v) && j_get(t, len, "id", v, sizeof v)) {
+        } else if (json_path(t, len, "versionId", v, sizeof v) && json_path(t, len, "id", v, sizeof v)) {
             str_set(c->launcher, "ftb");
         }
     }
@@ -582,14 +582,14 @@ static bool mc_read_record(const char *game_dir, McClues *c)
     bool flame = false;
     if ((t = mc_read(path_join(up, L"mrpack"), L"modrinth.index.json", &len)) != 0) {
         c->man_name[0] = c->man_version[0] = 0;
-        j_get(t, len, "name", c->man_name, sizeof c->man_name);
-        j_get(t, len, "versionId", c->man_version, sizeof c->man_version);
+        json_path(t, len, "name", c->man_name, sizeof c->man_name);
+        json_path(t, len, "versionId", c->man_version, sizeof c->man_version);
         nfiles = mc_manifest_files(t, len, files, COUNT(files));
     } else if ((t = mc_read(path_join(up, L"flame"), L"manifest.json", &len)) != 0) {
         c->man_name[0] = c->man_version[0] = 0;
-        j_get(t, len, "name", c->man_name, sizeof c->man_name);
-        j_get(t, len, "version", c->man_version, sizeof c->man_version);
-        j_get(t, len, "author", c->man_author, sizeof c->man_author);
+        json_path(t, len, "name", c->man_name, sizeof c->man_name);
+        json_path(t, len, "version", c->man_version, sizeof c->man_version);
+        json_path(t, len, "author", c->man_author, sizeof c->man_author);
         nfiles = mc_manifest_files(t, len, files, COUNT(files));
         flame = true;
     }
