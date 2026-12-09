@@ -955,3 +955,101 @@ TEST(test_r2)
     T(!r2_parse_oauth("{\"error\":\"invalid_grant\",\"error_description\":\"expired\"}", &o));
     T(!strcmp(o.error, "invalid_grant"));
 }
+
+// The cost guards: the Worker's address goes off at R2_PAGES_PAUSE requests a day and on again below it, asking
+// Cloudflare only on a change; Billable Usage with a cent of R2 charges stops links, and without them lets them go
+static i32 g_guard_calls;
+static u32 g_guard_status;
+static char g_guard_body[128], g_guard_bill[512];
+TEST(test_r2_cost_guard)
+{
+    R2Task t = {};
+    t.kind = R2_T_USAGE;
+    str_set(t.conf.account, "0123abcd");
+    str_set(t.conf.bucket, "clips");
+    str_set(t.token, "test-token");
+    r2_api_fake = [](const char *method, const char *where, const char *body, char *resp, i32 cap) -> u32 {
+        if (strstr(where, "/workers/scripts/rekodr/subdomain") && !strcmp(method, "POST")) {
+            g_guard_calls++;
+            str_set(g_guard_body, body ? body : "");
+            snprintf(resp, cap, g_guard_status == 200 ? "{\"success\":true}" :
+                     "{\"success\":false,\"errors\":[{\"code\":10013,\"message\":\"busy\"}]}");
+            return g_guard_status;
+        }
+        if (strstr(where, "/graphql"))
+            return snprintf(resp, cap, "{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"workers\":["
+                            "{\"sum\":{\"requests\":80000},\"dimensions\":{\"scriptName\":\"rekodr\"}}]}]}}}"), 200;
+        if (strstr(where, "/billable-usage?from=")) return snprintf(resp, cap, "%s", g_guard_bill), 200;
+        if (strstr(where, "/subscriptions"))
+            return snprintf(resp, cap, "{\"result\":[{\"rate_plan\":{\"id\":\"workers_paid\"}}]}"), 200;
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"no route\"}]}");
+        return 404;
+    };
+    i8 keep_pages = g_r2.pages;
+    bool keep_charged = g_r2.charged, keep_paid = g_r2.workers_paid;
+    i64 keep_billing = g_r2.billing_us;
+    R2Fetched keep_fetched = g_r2.fetched;
+
+    // Not known: nothing asked. The first read turns the address on, and the same side again asks nothing
+    g_guard_calls = 0;
+    g_guard_status = 200;
+    g_r2.pages = 0;
+    r2_pages_guard(t, -1, 0);
+    T(g_guard_calls == 0 && g_r2.pages == 0);
+    r2_pages_guard(t, 100, 90);
+    T(g_guard_calls == 1 && strstr(g_guard_body, "\"enabled\":true") && g_r2.pages == 1);
+    r2_pages_guard(t, R2_PAGES_PAUSE - 1, 90);
+    T(g_guard_calls == 1);
+    r2_pages_guard(t, R2_PAGES_PAUSE, 90);
+    T(g_guard_calls == 2 && strstr(g_guard_body, "\"enabled\":false") && g_r2.pages == -1);
+    r2_pages_guard(t, R2_PAGES_PAUSE + 5, 90);
+    T(g_guard_calls == 2);
+    // A failed turn-on after a turn-off is asked again with the next read
+    g_guard_status = 500;
+    r2_pages_guard(t, 10, 5);
+    T(g_guard_calls == 3 && g_r2.pages == -1);
+    r2_pages_guard(t, 10, 5);
+    T(g_guard_calls == 4 && g_r2.pages == -1);
+    g_guard_status = 200;
+    r2_pages_guard(t, 10, 5);
+    T(g_guard_calls == 5 && g_r2.pages == 1);
+    // A failed turn-off is asked again too
+    g_guard_status = 500;
+    r2_pages_guard(t, R2_PAGES_PAUSE, 5);
+    T(g_guard_calls == 6 && g_r2.pages == 1);
+    r2_pages_guard(t, R2_PAGES_PAUSE, 5);
+    T(g_guard_calls == 7 && g_r2.pages == 1);
+    // A first turn-on that fails counts as on: the address is on since the Worker went up
+    g_r2.pages = 0;
+    r2_pages_guard(t, 10, 5);
+    T(g_guard_calls == 8 && g_r2.pages == 1);
+    r2_pages_guard(t, 10, 5);
+    T(g_guard_calls == 8);
+
+    // A usage read: the day's 80000 requests turn the address off, and a cent of R2 charges stops links
+    r2_count_mark(t.conf, false);
+    g_guard_status = 200;
+    g_r2.pages = 1;
+    g_r2.charged = false;
+    g_r2.billing_us = 0;
+    str_set(g_guard_bill, "{\"result\":[{\"ServiceFamilyName\":\"R2\",\"BilledCost\":0.00375},"
+                          "{\"ServiceFamilyName\":\"R2\",\"EffectiveCost\":0.00625}],\"success\":true}");
+    r2_run_usage(t);
+    T(g_guard_calls == 9 && g_r2.pages == -1 && g_r2.fetched.worker_requests == 80000);
+    T(g_r2.charged && g_r2.billing_us && g_r2.workers_paid);
+    // Billing is read once a day: charges gone from it change nothing until then
+    str_set(g_guard_bill, "{\"result\":[],\"success\":true}");
+    r2_run_usage(t);
+    T(g_r2.charged && g_guard_calls == 9);
+    g_r2.billing_us = 0;
+    r2_run_usage(t);
+    T(!g_r2.charged);
+
+    r2_api_fake = 0;
+    DeleteFileW(path_join(g_app.paths.config_dir, L"count.txt").s);
+    g_r2.pages = keep_pages;
+    g_r2.charged = keep_charged;
+    g_r2.workers_paid = keep_paid;
+    g_r2.billing_us = keep_billing;
+    g_r2.fetched = keep_fetched;
+}
