@@ -44,14 +44,12 @@ struct RustMark {
     char detail[256];
 };
 
-struct RustSeen { u64 key; i64 t_us; };
-
 static struct {
     wchar_t dir[MAX_PATH]; // the game's folder; "" while off or not installed (main thread sets it)
     u32 want;              // the binds asked for, 1 << RUST_BIND_* (main thread sets it)
     u16 press_vk;          // the key pressed after a death, 0 for none (rust_binds_sync sets it)
     bool loaded;
-    RustSeen seen[RUST_SEEN_MAX];
+    SeenEntry seen[RUST_SEEN_MAX];
     i32 seen_count;
     i64 next, size, written, press_at;
 } g_rust;
@@ -562,18 +560,7 @@ static Path rust_seen_path() { return path_join(g_app.paths.local_dir, L"rust.ts
 static void rust_seen_load()
 {
     g_rust.loaded = true;
-    g_rust.seen_count = 0;
-    char *text = read_file(rust_seen_path().s, 0);
-    if (!text) return;
-    for (char *line = text; *line && g_rust.seen_count < RUST_SEEN_MAX;) {
-        char *end = strchr(line, '\n');
-        if (end) *end = 0;
-        RustSeen s = {};
-        if (sscanf(line, "%llx\t%lld", &s.key, &s.t_us) == 2) g_rust.seen[g_rust.seen_count++] = s;
-        if (!end) break;
-        line = end + 1;
-    }
-    free(text);
+    g_rust.seen_count = seen_load(rust_seen_path(), g_rust.seen, RUST_SEEN_MAX);
 }
 
 static bool rust_seen(const RustMark &m)
@@ -586,17 +573,10 @@ static bool rust_seen(const RustMark &m)
 // Adds a mark made, dropping the oldest when full.
 static void rust_seen_add(const RustMark &m)
 {
-    if (g_rust.seen_count == RUST_SEEN_MAX) memmove(g_rust.seen, g_rust.seen + 1, sizeof g_rust.seen[0] * --g_rust.seen_count);
-    g_rust.seen[g_rust.seen_count++] = {m.key, m.t_us};
+    seen_push(g_rust.seen, &g_rust.seen_count, RUST_SEEN_MAX, m.key, m.t_us);
 }
 
-static void rust_seen_write()
-{
-    FILE *f = _wfopen(rust_seen_path().s, L"wb");
-    if (!f) return;
-    for (i32 i = 0; i < g_rust.seen_count; i++) fprintf(f, "%016llx\t%lld\n", g_rust.seen[i].key, g_rust.seen[i].t_us);
-    fclose(f);
-}
+static void rust_seen_write() { seen_write(rust_seen_path(), g_rust.seen, g_rust.seen_count); }
 
 // A key's press: down and up, by virtual key and scan code.
 static void rust_key_inputs(u16 vk, INPUT (&in)[2])

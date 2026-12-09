@@ -468,13 +468,11 @@ static const i64 REPLAYS_SETTLE = 60000000;
 static const i64 REPLAYS_KEEP = 30ll * 86400 * 1000000;
 enum { REPLAYS_SEEN_MAX = 4096 };
 
-struct ReplaySeen { u64 key; i64 written_us; };
-
 static struct {
     wchar_t fn_dir[MAX_PATH]; // Fortnite's Demos folder; "" while off or not installed (main thread sets it)
     wchar_t r6_dir[MAX_PATH]; // Siege's MatchReplay folder; the same
     bool loaded;
-    ReplaySeen seen[REPLAYS_SEEN_MAX];
+    SeenEntry seen[REPLAYS_SEEN_MAX];
     i32 seen_count;
     i64 next;
 } g_rp;
@@ -492,34 +490,19 @@ static Path replays_seen_path() { return path_join(g_app.paths.local_dir, L"repl
 static void replays_seen_load()
 {
     g_rp.loaded = true;
-    g_rp.seen_count = 0;
-    char *text = read_file(replays_seen_path().s, 0);
-    if (!text) return;
-    for (char *line = text; *line && g_rp.seen_count < REPLAYS_SEEN_MAX;) {
-        char *end = strchr(line, '\n');
-        if (end) *end = 0;
-        ReplaySeen s = {};
-        if (sscanf(line, "%llx\t%lld", &s.key, &s.written_us) == 2) g_rp.seen[g_rp.seen_count++] = s;
-        if (!end) break;
-        line = end + 1;
-    }
-    free(text);
+    g_rp.seen_count = seen_load(replays_seen_path(), g_rp.seen, REPLAYS_SEEN_MAX);
 }
 
-// Adds a replay read, dropping those older than REPLAYS_KEEP, and writes the list.
+// Adds a replay read (its time is when it was written), dropping those older than REPLAYS_KEEP, and writes the list.
 static void replays_seen_add(u64 key, i64 written_us)
 {
     i64 old = now_us() - REPLAYS_KEEP;
     i32 n = 0;
     for (i32 i = 0; i < g_rp.seen_count; i++)
-        if (g_rp.seen[i].written_us >= old) g_rp.seen[n++] = g_rp.seen[i];
-    if (n == REPLAYS_SEEN_MAX) memmove(g_rp.seen, g_rp.seen + 1, sizeof g_rp.seen[0] * --n);
-    g_rp.seen[n++] = {key, written_us};
+        if (g_rp.seen[i].t_us >= old) g_rp.seen[n++] = g_rp.seen[i];
+    seen_push(g_rp.seen, &n, REPLAYS_SEEN_MAX, key, written_us);
     g_rp.seen_count = n;
-    FILE *f = _wfopen(replays_seen_path().s, L"wb");
-    if (!f) return;
-    for (i32 i = 0; i < n; i++) fprintf(f, "%016llx\t%lld\n", g_rp.seen[i].key, g_rp.seen[i].written_us);
-    fclose(f);
+    seen_write(replays_seen_path(), g_rp.seen, n);
 }
 
 static bool replays_seen(u64 key)
