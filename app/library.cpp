@@ -4676,59 +4676,33 @@ static void lib_sel_bar(ImVec2 at, f32 right, i32 n)
 // The name and the line under a card's picture.
 static f32 lib_meta_h() { return kit_px(8) + g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize + kit_px(2); }
 
-// One card: its period above it (on the first card of one, lib_period), the picture, the name and one dim line.
-// Under the mouse the picture scrubs through the file (a click plays from there); a right-click opens its menu.
-// A tick box in the picture's top left corner, under the mouse or while any card is selected, selects it; while
-// any is, a click on a card ticks it too (Ctrl + click always, Shift + click a range on or off).
-static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h, bool show_day)
+// The drag of a card (inside its BeginDragDropSource): its picture and name; dragging a selected card carries the
+// whole selection, and the picture gets a badge with how many.
+static void lib_card_drag(const LibItem &it, LibThumb *th, bool sel, const char *shown)
+{
+    Library &lib = g_app.library;
+    ImGui::SetDragDropPayload("LIB_CARD", &it.key, sizeof it.key);
+    ImVec2 p0 = ImGui::GetCursorScreenPos(), ps(kit_px(112), kit_px(63));
+    if (th && th->srv) ImGui::Image((ImTextureID)(intptr_t)th->srv, ps);
+    else ImGui::Dummy(ps);
+    if (sel && lib.selected_count > 1) {
+        char many[16];
+        snprintf(many, sizeof many, "%d", lib.selected_count);
+        badge(ImGui::GetWindowDrawList(), ImVec2(p0.x + ps.x - kit_px(6), p0.y + kit_px(6)), true, false, many);
+    }
+    ImGui::TextUnformatted(it.display_name[0] ? it.display_name : shown);
+    ImGui::EndDragDropSource();
+}
+
+// A card's picture from t0 to t1: its thumbnail, or under the mouse (`over`) the frame the mouse points at, and after
+// half a second resting there its video, muted, from that point; with the play mark, where a click starts
+// playing and the time. The length (or "Can't be played") in the corner otherwise.
+static void lib_card_picture(const LibItem &it, ImVec2 t0, ImVec2 t1, LibThumb *th, bool over, bool renaming,
+                             bool picking)
 {
     Library &lib = g_app.library;
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 meta_h = lib_meta_h();
-    if (show_day && (lib.sort == SORT_NEWEST || lib.sort == SORT_OLDEST || lib.sort == SORT_GAME)) {
-        char day[64];
-        if (lib.sort == SORT_GAME) str_set(day, it.info.game);
-        else lib_period(it.when_us, day, sizeof day);
-        ImGui::PushFont(g_font_bold);
-        dl->AddText(ImVec2(a.x, a.y + day_h - ImGui::GetFontSize() - kit_px(7)), col32(COL_DIM), day);
-        ImGui::PopFont();
-    }
-    ImVec2 t0(a.x, a.y + day_h), t1(a.x + w, a.y + day_h + thumb_h);
-    ImGui::SetCursorScreenPos(t0);
-    ImGui::PushID((const void *)(uintptr_t)it.key);
-    bool renaming = lib.rename_key == it.key;
-    char shown[300];
-    lib_shown_name(it.name, shown, sizeof shown);
-    ImGui::SetNextItemAllowOverlap(); // the Share button sits on it
-    bool pressed = ImGui::InvisibleButton("card", ImVec2(w, renaming ? thumb_h : thumb_h + meta_h));
-    if (ImGui::IsItemHovered() && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !renaming) lib_rename_start(it);
-    // A click plays it; a drag carries it to a folder in the list on the left.
-    ImGuiIO &io = ImGui::GetIO();
-    bool clicked = pressed && io.MouseDragMaxDistanceSqr[0] < io.MouseDragThreshold * io.MouseDragThreshold;
-    // The Share button's place in the caption: a right-click there is the button's, never the card's menu
-    f32 sh = kit_px(28), sw = sh, isz = g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize;
-    ImVec2 s0(a.x + w - sw, floorf(t1.y + kit_px(8) + (isz - sh) / 2)), s1(s0.x + sw, s0.y + sh);
-    bool menu = ImGui::IsItemClicked(ImGuiMouseButton_Right) && !ImGui::IsMouseHoveringRect(s0, s1);
-    bool over = ImGui::IsWindowHovered() && !ImGui::GetDragDropPayload() &&
-                ImGui::IsMouseHoveringRect(t0, ImVec2(t1.x, t1.y + meta_h));
-    f32 round = kit_px(4);
-    LibThumb *th = lib_thumb(it);
-    if (!(th && (th->srv || th->failed)) && it.probed && it.info.duration > 0) g_lib_missing++;
-    bool sel = lib_selected(it.key), picking = lib.selected_count > 0;
-    // Dragging a selected card carries the whole selection: the picture gets a badge with how many.
-    if (!renaming && ImGui::BeginDragDropSource()) {
-        ImGui::SetDragDropPayload("LIB_CARD", &it.key, sizeof it.key);
-        ImVec2 p0 = ImGui::GetCursorScreenPos(), ps(kit_px(112), kit_px(63));
-        if (th && th->srv) ImGui::Image((ImTextureID)(intptr_t)th->srv, ps);
-        else ImGui::Dummy(ps);
-        if (sel && lib.selected_count > 1) {
-            char many[16];
-            snprintf(many, sizeof many, "%d", lib.selected_count);
-            badge(ImGui::GetWindowDrawList(), ImVec2(p0.x + ps.x - kit_px(6), p0.y + kit_px(6)), true, false, many);
-        }
-        ImGui::TextUnformatted(it.display_name[0] ? it.display_name : shown);
-        ImGui::EndDragDropSource();
-    }
+    f32 w = t1.x - t0.x, round = kit_px(4);
     f32 frac = -1;
     if (over) {
         frac = (ImGui::GetIO().MousePos.x - t0.x) / w;
@@ -4808,6 +4782,13 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     } else if (it.probed) { // the file couldn't be read (lib_prober): in the length's place
         badge(dl, ImVec2(t1.x - kit_px(8), t1.y - kit_px(8)), true, true, "Can't be played");
     }
+}
+
+// The card's marks while its playable copy is being made (render.cpp).
+static void lib_card_render_marks(const LibItem &it, ImVec2 t0, ImVec2 t1)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 w = t1.x - t0.x, round = kit_px(4);
     // Bottom left, where nothing else goes: a round badge while its playable copy is being made (render.cpp): an
     // accent arc turning while it renders, a still faint ring while it waits its turn.
     f32 bx = t0.x + kit_px(8);
@@ -4837,29 +4818,40 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
         dl->PopClipRect();
         if (render_progress(it.key) >= 0) ui_wake(); // waiting, it changes only with the look every 10 s
     }
-    // Top right, where nothing else goes: an amber pause mark while the clip's link is paused, which its Share
-    // button doesn't show. What Share gives at once is on the button itself (share_ready_kind).
-    {
-        ClipShareState cs = lib_clip_state(it);
-        if (cs.link && cs.link_paused && !cs.link_ready) {
-            f32 mark_r = kit_px(11), msz = kit_px(12);
-            ImVec2 mark_c(t1.x - kit_px(8) - mark_r, t0.y + kit_px(8) + mark_r);
-            dl->AddCircleFilled(mark_c, mark_r, IM_COL32(0, 0, 0, 170));
-            ImVec2 gs = g_font_icon->CalcTextSizeA(msz, FLT_MAX, 0, ICON_PAUSE);
-            dl->AddText(g_font_icon, msz, ImVec2(floorf(mark_c.x - gs.x / 2), floorf(mark_c.y - gs.y / 2)), col32(COL_WARN), ICON_PAUSE);
-        }
+}
+
+// Top right, where nothing else goes: an amber pause mark while the clip's link is paused, which its Share
+// button doesn't show. What Share gives at once is on the button itself (share_ready_kind).
+static void lib_card_paused_mark(const LibItem &it, ImVec2 t0, ImVec2 t1)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ClipShareState cs = lib_clip_state(it);
+    if (cs.link && cs.link_paused && !cs.link_ready) {
+        f32 mark_r = kit_px(11), msz = kit_px(12);
+        ImVec2 mark_c(t1.x - kit_px(8) - mark_r, t0.y + kit_px(8) + mark_r);
+        dl->AddCircleFilled(mark_c, mark_r, IM_COL32(0, 0, 0, 170));
+        ImVec2 gs = g_font_icon->CalcTextSizeA(msz, FLT_MAX, 0, ICON_PAUSE);
+        dl->AddText(g_font_icon, msz, ImVec2(floorf(mark_c.x - gs.x / 2), floorf(mark_c.y - gs.y / 2)), col32(COL_WARN),
+                    ICON_PAUSE);
     }
-    // Selected: an accent ring just outside the picture, and the name in the accent. The tick box: filled with a tick when selected, else a ring, which
-    // out of select mode shows only faintly while the card is under the mouse, and in full under the mouse itself.
-    f32 box = kit_px(17);
-    ImVec2 b0(t0.x + kit_px(10), t0.y + kit_px(10)), b1(b0.x + box, b0.y + box);
+}
+
+// Selected: an accent ring just outside the picture (t0 to t1). The tick box from b0 to b1: filled with a tick
+// when selected, else a ring, which out of select mode shows only faintly while the card is under the mouse
+// (`over`), and in full under the mouse itself.
+static void lib_card_tick(ImVec2 t0, ImVec2 t1, ImVec2 b0, ImVec2 b1, bool sel, bool over, bool picking)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 box = b1.x - b0.x, round = kit_px(4);
     if (sel) {
         f32 out = kit_px(4); // 2 px wide, 3 px off the picture
-        dl->AddRect(ImVec2(t0.x - out, t0.y - out), ImVec2(t1.x + out, t1.y + out), col32(COL_ACCENT), round + out, 0, kit_px(2));
+        dl->AddRect(ImVec2(t0.x - out, t0.y - out), ImVec2(t1.x + out, t1.y + out), col32(COL_ACCENT), round + out, 0,
+                    kit_px(2));
     }
     if (sel || over || picking) {
-        ImVec2 cm = io.MousePos;
-        bool box_hot = over && cm.x >= b0.x - kit_px(4) && cm.x < b1.x + kit_px(4) && cm.y >= b0.y - kit_px(4) && cm.y < b1.y + kit_px(4);
+        ImVec2 cm = ImGui::GetIO().MousePos;
+        bool box_hot = over && cm.x >= b0.x - kit_px(4) && cm.x < b1.x + kit_px(4) && cm.y >= b0.y - kit_px(4) &&
+                       cm.y < b1.y + kit_px(4);
         if (over) kit_tip_rect(ImVec2(b0.x - kit_px(4), b0.y - kit_px(4)), ImVec2(b1.x + kit_px(4), b1.y + kit_px(4)),
                                sel ? "Unselect" : "Select");
         if (sel) {
@@ -4869,64 +4861,77 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
                         col32(COL_ACCENT_INK), ICON_CHECK);
         } else {
             bool faint = !picking && !box_hot;
-            dl->AddRectFilled(b0, b1, IM_COL32(10, 10, 10, box_hot ? 235 : faint ? 90 : 220), kit_px(4)); // reads over bright pictures
+            // Dark under the ring, so it reads over bright pictures
+            dl->AddRectFilled(b0, b1, IM_COL32(10, 10, 10, box_hot ? 235 : faint ? 90 : 220), kit_px(4));
             dl->AddRect(b0, b1, IM_COL32(255, 255, 255, box_hot ? 255 : faint ? 80 : 220), kit_px(4), 0, kit_px(1.5f));
         }
     }
-    ImGui::PopID();
-    if (menu) { // opened outside the card's ID, where card_menu() looks for it
-        lib.target = it;
-        lib.open_menu = true;
-    }
-    // The caption: the game's icon, then the name and one dim line, and the Share button on the right, in the same
-    // place on every card. Renaming edits the name right there.
-    f32 y = t1.y + kit_px(8);
-    f32 tx = a.x + isz + kit_px(10), tw = a.x + w - sw - kit_px(10) - tx;
-    // No game (GAME_DESKTOP, GAME_NOT_OURS) and a custom game get a plain glyph, never an icon looked up by name.
+}
+
+// The game's icon at `p`, `isz` square. No game (GAME_DESKTOP, GAME_NOT_OURS) and a custom game get a plain glyph,
+// never an icon looked up by name.
+static void lib_card_game_icon(const LibItem &it, ImVec2 p, f32 isz)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
     bool desktop = !strcmp(it.info.game, GAME_DESKTOP), no_game = game_is_none(it.info.game);
     bool custom = !no_game && it.info.game[0] && game_is_custom(it.info.game);
     ID3D11ShaderResourceView *icon = it.info.game[0] && !no_game && !custom ? game_icon(it.info.game) : 0;
     const char *glyph = custom ? ICON_GAME : desktop ? ICON_MONITOR : ICON_VIDEO;
-    if (icon) dl->AddImageRounded((ImTextureID)icon, ImVec2(a.x, y), ImVec2(a.x + isz, y + isz), ImVec2(0, 0), ImVec2(1, 1),
+    if (icon) dl->AddImageRounded((ImTextureID)icon, p, ImVec2(p.x + isz, p.y + isz), ImVec2(0, 0), ImVec2(1, 1),
                                   IM_COL32_WHITE, kit_px(3));
     else {
-        dl->AddRectFilled(ImVec2(a.x, y), ImVec2(a.x + isz, y + isz), col32(COL_PANEL), kit_px(3));
+        dl->AddRectFilled(p, ImVec2(p.x + isz, p.y + isz), col32(COL_PANEL), kit_px(3));
         ImGui::PushFont(g_font_icon);
         ImVec2 is = ImGui::CalcTextSize(glyph);
-        dl->AddText(ImVec2(floorf(a.x + (isz - is.x) / 2), floorf(y + (isz - is.y) / 2)), col32(COL_FAINT), glyph);
+        dl->AddText(ImVec2(floorf(p.x + (isz - is.x) / 2), floorf(p.y + (isz - is.y) / 2)), col32(COL_FAINT), glyph);
         ImGui::PopFont();
     }
-    ImGui::PushFont(g_font_bold);
-    if (renaming) {
-        ImGui::PushID((const void *)(uintptr_t)it.key);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(4), kit_px(1)));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, kit_px(4));
-        ImGui::SetCursorScreenPos(ImVec2(tx - kit_px(4), y - kit_px(1)));
-        ImGui::SetNextItemWidth(tw + kit_px(4));
-        if (lib.rename_focus) {
-            ImGui::SetKeyboardFocusHere();
-            lib.rename_focus = false;
-        }
-        i32 cap = lib.rename_display_name ? (i32)sizeof it.display_name : (i32)sizeof lib.rename_buf;
-        bool enter = ImGui::InputTextWithHint("##rename", lib.rename_display_name ? "Add a display name" : "", lib.rename_buf, cap,
-                                              ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-        bool left = ImGui::IsItemDeactivated(), esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-        ImGui::PopStyleVar(2);
-        ImGui::PopID();
-        if (esc) lib.rename_key = 0; // Esc: as it was
-        else if (enter || left) { // Enter or clicking away: rename (or keep editing, with why it can't be)
-            if (lib_rename_apply()) lib.rename_key = 0;
-            else lib.rename_focus = true;
-        }
-    } else text_clipped(dl, ImVec2(tx, y), tw, col32(sel ? COL_ACCENT : COL_TEXT), it.display_name[0] ? it.display_name : shown);
-    y += ImGui::GetFontSize() + kit_px(2);
-    ImGui::PopFont();
+}
+
+// The card's name as a field while it is renamed, at (tx, y), `tw` wide: Enter or clicking away renames (or keeps
+// editing, with why it can't be), Escape leaves it as it was.
+static void lib_card_rename(const LibItem &it, f32 tx, f32 y, f32 tw)
+{
+    Library &lib = g_app.library;
+    ImGui::PushID((const void *)(uintptr_t)it.key);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(4), kit_px(1)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, kit_px(4));
+    ImGui::SetCursorScreenPos(ImVec2(tx - kit_px(4), y - kit_px(1)));
+    ImGui::SetNextItemWidth(tw + kit_px(4));
+    if (lib.rename_focus) {
+        ImGui::SetKeyboardFocusHere();
+        lib.rename_focus = false;
+    }
+    i32 cap = lib.rename_display_name ? (i32)sizeof it.display_name : (i32)sizeof lib.rename_buf;
+    const char *hint = lib.rename_display_name ? "Add a display name" : "";
+    bool enter = ImGui::InputTextWithHint("##rename", hint, lib.rename_buf, cap,
+                                          ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+    bool left = ImGui::IsItemDeactivated(), esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    ImGui::PopStyleVar(2);
+    ImGui::PopID();
+    if (esc) lib.rename_key = 0; // Esc: as it was
+    else if (enter || left) { // Enter or clicking away: rename (or keep editing, with why it can't be)
+        if (lib_rename_apply()) lib.rename_key = 0;
+        else lib.rename_focus = true;
+    }
+}
+
+// The dim line under a card's name at (tx, y), `tw` wide: the game, when and the size; the rename's error while it
+// has one; a note mark at its right end when the clip has a comment. A video with no game says "Pick a game" in
+// its place, and a click on those words opens the game picker: returns whether it does, with the words' place
+// in p0 to p1.
+static bool lib_card_line(const LibItem &it, f32 tx, f32 y, f32 tw, bool picking, bool over, ImVec2 *p0, ImVec2 *p1)
+{
+    Library &lib = g_app.library;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    bool renaming = lib.rename_key == it.key;
     char when[48], size[24], line[300];
     fmt_when(it.when_us, when, sizeof when);
     fmt_size(it.size, size, sizeof size);
     bool err = renaming && lib.rename_error[0];
     if (err) str_set(line, lib.rename_error);
-    else if (it.display_name[0] || (renaming && lib.rename_display_name)) snprintf(line, sizeof line, "%s  -  %s", it.name, size);
+    else if (it.display_name[0] || (renaming && lib.rename_display_name))
+        snprintf(line, sizeof line, "%s  -  %s", it.name, size);
     else if (lib_name_dated(it.name)) snprintf(line, sizeof line, "%s  -  %s", it.info.game, size);
     else snprintf(line, sizeof line, "%s  -  %s  -  %s", it.info.game, when, size);
     ImGui::PushFont(g_font_small);
@@ -4940,20 +4945,28 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     }
     // A video with no game says "Pick a game" in its place, and a click on those words opens the game picker
     bool pick = !err && !it.display_name[0] && !renaming && !picking && !strcmp(it.info.game, GAME_NOT_OURS);
-    ImVec2 p0, p1;
     if (pick) {
         const char *ask = "Pick a game";
         f32 aw = ImMin(ImGui::CalcTextSize(ask).x, line_w);
-        p0 = ImVec2(tx, y), p1 = ImVec2(tx + aw, y + ImGui::GetFontSize());
-        bool hot = ImGui::IsMouseHoveringRect(p0, p1) && over;
+        *p0 = ImVec2(tx, y), *p1 = ImVec2(tx + aw, y + ImGui::GetFontSize());
+        bool hot = ImGui::IsMouseHoveringRect(*p0, *p1) && over;
         if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        text_clipped(dl, p0, line_w, col32(hot ? COL_WHITE : COL_TEXT), ask);
+        text_clipped(dl, *p0, line_w, col32(hot ? COL_WHITE : COL_TEXT), ask);
         const char *rest = line + strlen(GAME_NOT_OURS); // "  -  <when>  -  <size>"
         f32 rx = tx + ImGui::CalcTextSize(ask).x;
         if (rx < tx + line_w) text_clipped(dl, ImVec2(rx, y), tx + line_w - rx, col32(COL_DIM), rest);
     } else text_clipped(dl, ImVec2(tx, y), line_w, col32(err ? COL_RED : COL_DIM), line);
     ImGui::PopFont();
-    // Share: a click shares as the one-click rule picks, a right-click opens the card's Share menu
+    return pick;
+}
+
+// The card's Share button from s0 to s1: a click shares as the one-click rule picks (or cancels the share it runs),
+// a right-click opens the card's Share menu.
+static void lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1)
+{
+    Library &lib = g_app.library;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 sw = s1.x - s0.x, sh = s1.y - s0.y;
     ImGui::PushID((const void *)(uintptr_t)it.key);
     ImGui::SetCursorScreenPos(s0);
     bool share = ImGui::InvisibleButton("##cardshare", ImVec2(sw, sh));
@@ -4993,6 +5006,72 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
         lib.target = it;
         g_card_share_open = true;
     }
+}
+
+// One card: its period above it (on the first card of one, lib_period), the picture, the name and one dim line.
+// Under the mouse the picture scrubs through the file (a click plays from there); a right-click opens its menu.
+// A tick box in the picture's top left corner, under the mouse or while any card is selected, selects it; while
+// any is, a click on a card ticks it too (Ctrl + click always, Shift + click a range on or off).
+static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h, bool show_day)
+{
+    Library &lib = g_app.library;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 meta_h = lib_meta_h();
+    if (show_day && (lib.sort == SORT_NEWEST || lib.sort == SORT_OLDEST || lib.sort == SORT_GAME)) {
+        char day[64];
+        if (lib.sort == SORT_GAME) str_set(day, it.info.game);
+        else lib_period(it.when_us, day, sizeof day);
+        ImGui::PushFont(g_font_bold);
+        dl->AddText(ImVec2(a.x, a.y + day_h - ImGui::GetFontSize() - kit_px(7)), col32(COL_DIM), day);
+        ImGui::PopFont();
+    }
+    ImVec2 t0(a.x, a.y + day_h), t1(a.x + w, a.y + day_h + thumb_h);
+    ImGui::SetCursorScreenPos(t0);
+    ImGui::PushID((const void *)(uintptr_t)it.key);
+    bool renaming = lib.rename_key == it.key;
+    char shown[300];
+    lib_shown_name(it.name, shown, sizeof shown);
+    ImGui::SetNextItemAllowOverlap(); // the Share button sits on it
+    bool pressed = ImGui::InvisibleButton("card", ImVec2(w, renaming ? thumb_h : thumb_h + meta_h));
+    if (ImGui::IsItemHovered() && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !renaming) lib_rename_start(it);
+    // A click plays it; a drag carries it to a folder in the list on the left.
+    ImGuiIO &io = ImGui::GetIO();
+    bool clicked = pressed && io.MouseDragMaxDistanceSqr[0] < io.MouseDragThreshold * io.MouseDragThreshold;
+    // The Share button's place in the caption: a right-click there is the button's, never the card's menu
+    f32 sh = kit_px(28), sw = sh, isz = g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize;
+    ImVec2 s0(a.x + w - sw, floorf(t1.y + kit_px(8) + (isz - sh) / 2)), s1(s0.x + sw, s0.y + sh);
+    bool menu = ImGui::IsItemClicked(ImGuiMouseButton_Right) && !ImGui::IsMouseHoveringRect(s0, s1);
+    bool over = ImGui::IsWindowHovered() && !ImGui::GetDragDropPayload() &&
+                ImGui::IsMouseHoveringRect(t0, ImVec2(t1.x, t1.y + meta_h));
+    LibThumb *th = lib_thumb(it);
+    if (!(th && (th->srv || th->failed)) && it.probed && it.info.duration > 0) g_lib_missing++;
+    bool sel = lib_selected(it.key), picking = lib.selected_count > 0;
+    if (!renaming && ImGui::BeginDragDropSource()) lib_card_drag(it, th, sel, shown);
+    lib_card_picture(it, t0, t1, th, over, renaming, picking);
+    lib_card_render_marks(it, t0, t1);
+    lib_card_paused_mark(it, t0, t1);
+    f32 box = kit_px(17);
+    ImVec2 b0(t0.x + kit_px(10), t0.y + kit_px(10)), b1(b0.x + box, b0.y + box);
+    lib_card_tick(t0, t1, b0, b1, sel, over, picking);
+    ImGui::PopID();
+    if (menu) { // opened outside the card's ID, where card_menu() looks for it
+        lib.target = it;
+        lib.open_menu = true;
+    }
+    // The caption: the game's icon, then the name and one dim line, and the Share button on the right, in the same
+    // place on every card. Renaming edits the name right there.
+    f32 y = t1.y + kit_px(8);
+    f32 tx = a.x + isz + kit_px(10), tw = a.x + w - sw - kit_px(10) - tx;
+    lib_card_game_icon(it, ImVec2(a.x, y), isz);
+    ImGui::PushFont(g_font_bold);
+    if (renaming) lib_card_rename(it, tx, y, tw);
+    else text_clipped(dl, ImVec2(tx, y), tw, col32(sel ? COL_ACCENT : COL_TEXT),
+                      it.display_name[0] ? it.display_name : shown);
+    y += ImGui::GetFontSize() + kit_px(2);
+    ImGui::PopFont();
+    ImVec2 p0, p1;
+    bool pick = lib_card_line(it, tx, y, tw, picking, over, &p0, &p1);
+    lib_card_share(it, s0, s1);
     if (clicked) {
         ImVec2 c = io.MouseClickedPos[0];
         bool on_box = c.x >= b0.x - kit_px(4) && c.x < b1.x + kit_px(4) && c.y >= b0.y - kit_px(4) && c.y < b1.y + kit_px(4);
