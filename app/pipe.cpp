@@ -33,24 +33,6 @@ struct PipeServer {
 };
 static PipeServer g_pipe;
 
-// src as the inside of a JSON string.
-static void json_escape(const char *src, char *out, i32 cap)
-{
-    i32 n = 0;
-    for (; *src && n + 7 < cap; src++) {
-        u8 c = (u8)*src;
-        if (c == '"' || c == '\\') {
-            out[n++] = '\\';
-            out[n++] = (char)c;
-        } else if (c < 0x20) {
-            n += snprintf(out + n, cap - n, "\\u%04x", c);
-        } else {
-            out[n++] = (char)c;
-        }
-    }
-    out[n] = 0;
-}
-
 // Call with the lock held. A client that can't take the line within a quarter of a second is disconnected (its
 // reading thread then closes it).
 static void pipe_write(HANDLE h, const char *text)

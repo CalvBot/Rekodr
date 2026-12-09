@@ -1964,13 +1964,8 @@ static bool sgdb_games(const char *json, i64 len, char *out, i32 cap)
         }
         j_eat(&j, ',');
         if (id <= 0 || !name[0]) continue;
-        char esc[260];
-        i32 e = 0;
-        for (const char *p = name; *p && e < (i32)sizeof esc - 3; p++) {
-            if (*p == '"' || *p == '\\') esc[e++] = '\\';
-            esc[e++] = *p;
-        }
-        esc[e] = 0;
+        char esc[sizeof name * 6];
+        json_escape(name, esc, sizeof esc);
         i32 year = released > 0 ? 1970 + (i32)(released / 31556952) : 0;
         n += snprintf(out + n, cap - n, "%s{\"id\":\"s%lld\",\"name\":\"%s\",\"year\":%d}", first ? "" : ",", id, esc, year);
         first = false;
