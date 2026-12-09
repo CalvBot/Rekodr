@@ -417,15 +417,12 @@ static Path setup_folder_on(const Path &def, wchar_t letter)
     return p;
 }
 
-// Where the buffer goes when the save folder moves from `from` to `to`: on to's drive, as a hidden "buffer" folder
-// in it beside Clips and Sessions, or the default folder (def) when to is on def's drive or on no drive. A buffer
-// the player put somewhere else in Options (neither def nor the one for `from`) stays where it is.
+// Where the buffer goes when the save folder moves from `from` to `to`: a "buffer" folder in `to` beside Clips and
+// Sessions, on any drive, or the fallback folder (def) when to is on no drive letter. A buffer the player put
+// somewhere else in Options (neither def nor the one for `from`) stays where it is.
 static Path setup_buffer_for(const Path &from, const Path &to, const Path &buffer, const Path &def)
 {
-    auto own = [&](const Path &save) {
-        bool on_def = save.s[1] == L':' && def.s[1] == L':' && towupper(save.s[0]) == towupper(def.s[0]);
-        return save.s[1] != L':' || on_def ? def : path_join(save, L"buffer");
-    };
+    auto own = [&](const Path &save) { return save.s[1] != L':' ? def : path_join(save, L"buffer"); };
     if (_wcsicmp(buffer.s, def.s) && _wcsicmp(buffer.s, own(from).s)) return buffer;
     return own(to);
 }
@@ -703,10 +700,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
         Path def = config_default_buffer_dir(g_app.paths);
         Path buffer = setup_buffer_for(from, c.save_dir, c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir, def);
         if (_wcsicmp(buffer.s, c.buffer_dir.s) || c.buffer_want.s[0]) {
-            if (_wcsicmp(buffer.s, def.s)) {
-                SHCreateDirectoryExW(0, buffer.s, 0);
-                SetFileAttributesW(buffer.s, GetFileAttributesW(buffer.s) | FILE_ATTRIBUTE_HIDDEN);
-            }
+            if (_wcsicmp(buffer.s, def.s)) SHCreateDirectoryExW(0, buffer.s, 0);
             wide_to_utf8(buffer.s, path, sizeof path);
             log_line("setup: buffer folder %s", path);
             if (!c.buffer_size_own) config_buffer_size_for_drive(&c, buffer); // sized for its new drive

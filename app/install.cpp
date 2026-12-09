@@ -1100,6 +1100,8 @@ static i32 install_items(const Paths &paths, const Config &c, InstallItem *out, 
                 if (install_is_log(fd.cFileName) != (pass == 1)) continue;
                 Path child = path_join(dir, fd.cFileName);
                 if (!_wcsicmp(child.s, c.buffer_dir.s) || !_wcsicmp(child.s, layers.s)) continue;
+                // the fallback buffer folder with footage in it is an old buffer (install_old_buffers), not a cache
+                if (!_wcsicmp(child.s, config_default_buffer_dir(paths).s) && bm_has_buffer(child)) continue;
                 if (!install_library_file(fd.cFileName)) add(child, top ? PART_CACHE : PART_SETTINGS);
             } while (FindNextFileW(f, &fd));
             FindClose(f);
