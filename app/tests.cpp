@@ -6918,10 +6918,15 @@ static u32 addr_api_fake(const char *method, const char *where, const char *body
 {
     if (strcmp(method, "PUT") || !strstr(where, "/accounts/acct/workers/subdomain")) return 404;
     str_set(g_addr_body, body ? body : "");
+    if (!g_r2_fake_rename) { // a move without allow-rename: refused, the way Cloudflare does
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10032,\"message\":\"Subdomain already "
+                 "set\"}]}");
+        return 409;
+    }
     if (g_addr_taken) {
-        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10036,\"message\":\"Subdomain already "
-                 "exists\"}]}");
-        return 400;
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":10031,\"message\":\"Your requested subdomain "
+                 "is not available\"}]}");
+        return 403;
     }
     snprintf(resp, cap, "{\"success\":true,\"result\":{\"subdomain\":\"new-name\"}}");
     return 200;
@@ -7138,7 +7143,11 @@ static void test_r2_address()
       !r2_link_name("https://rekodr.a.workers.dev/x")[0]);
 
     char why[160];
-    T(!r2_address_why(409, "{}", why, sizeof why) && !strcmp(why, "That name is taken. Try another."));
+    T(!r2_address_why(403, "{\"errors\":[{\"code\":10031,\"message\":\"x\"}]}", why, sizeof why) &&
+      !strcmp(why, "That name is taken. Try another."));
+    // A 409 is a move Cloudflare refused, not a taken name
+    T(r2_address_why(409, "{\"errors\":[{\"code\":10032,\"message\":\"Subdomain already set\"}]}", why, sizeof why));
+    T(!strcmp(why, "Couldn't save the name. Try again."));
     T(!r2_address_why(400, "{\"errors\":[{\"code\":1,\"message\":\"This subdomain is unavailable\"}]}", why,
                       sizeof why));
     T(!strcmp(why, "That name is taken. Try another."));
@@ -7171,9 +7180,20 @@ static void test_r2_address()
     T(!strcmp(g_r2.address.why, "That name is taken. Try another.") && !g_r2.address.retry);
     T(!strcmp(g_addr_body, "{\"subdomain\":\"new-name\"}"));
     g_addr_taken = false;
-    r2_run_address(t);
+    str_set(g_r2.address.want, "new-name");
+    r2_run_address(t); // the rename moves the account's name: it goes with allow-rename
     T(g_r2.address.state == R2_ADDR_IDLE && !g_r2.address.ask && !strcmp(g_r2.address.sub, "new-name") &&
-      !g_r2.address.why[0]);
+      !g_r2.address.why[0] && !g_r2.address.want[0]);
+
+    // A name picked in setup and refused: the window asks again, as Change link name with that name, saying why
+    g_r2.address = {};
+    r2_pick_refused(409, "{\"errors\":[{\"code\":10032,\"message\":\"Subdomain already set\"}]}", "calvbot",
+                    "jgzu6gi1pa");
+    T(g_r2.address.ask && g_r2.address.change && !g_r2.address.pick && g_r2.address.state == R2_ADDR_FAILED);
+    T(!strcmp(g_r2.address.want, "calvbot") && !strcmp(g_r2.address.sub, "jgzu6gi1pa") && g_r2.address.retry &&
+      !strcmp(g_r2.address.why, "Couldn't save the name. Try again."));
+    r2_address_ask(false);
+    T(!g_r2.address.ask && !g_r2.address.want[0]);
     r2_api_fake = 0;
 
     // Setup's name window cancelled: closed, the page back to idle, and the setup still running says nothing more
