@@ -736,7 +736,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
         }
         char name[256];
         device_name(dev, name, sizeof name);
-        if (!w->last_fail) log_line(w->path[0] ? "input: %s" : "mic: %s", name);
+        if (!w->last_fail) log_named(w->path[0] ? "input: %s" : "mic: %s", name);
         hr = audio_client_open(dev, 0, &client);
     } else {
         what = "starting process loopback";
