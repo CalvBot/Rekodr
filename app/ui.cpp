@@ -762,6 +762,34 @@ enum KitKind { KIT_SECONDARY, KIT_PRIMARY, KIT_GHOST, KIT_DANGER, KIT_ACCENT, KI
 
 static f32 kit_px(f32 v) { return v * g_dpi_scale; }
 
+// Zooming a time view around `at`: where `at` sits across the view from..from+span (0 to 1), so it keeps its place on
+// screen, or 0.5 when it is off the view, so it comes to the middle.
+static f64 zoom_keep_frac(f64 at, f64 from, f64 span)
+{
+    return span > 0 && at >= from && at <= from + span ? (at - from) / span : 0.5;
+}
+
+// Text cut to max_w with "...", so a long name never runs into what's next to it.
+static void text_clipped(ImDrawList *dl, ImVec2 p, f32 max_w, ImU32 col, const char *text)
+{
+    if (max_w <= 0) return;
+    if (ImGui::CalcTextSize(text).x <= max_w) {
+        dl->AddText(p, col, text);
+        return;
+    }
+    static const char ell[] = "...";
+    f32 ew = ImGui::CalcTextSize(ell).x;
+    const char *end = text + strlen(text);
+    while (end > text && ImGui::CalcTextSize(text, end).x + ew > max_w) {
+        end--;
+        while (end > text && ((u8)*end & 0xC0) == 0x80) end--; // whole UTF-8 characters
+    }
+    while (end > text && end[-1] == ' ') end--;
+    if (end == text) return; // not even one letter fits: nothing rather than a lone "..."
+    dl->AddText(p, col, text, end);
+    dl->AddText(ImVec2(p.x + ImGui::CalcTextSize(text, end).x, p.y), col, ell);
+}
+
 // Frosted glass for a panel over the screen (the Library's notes): kit_frost blurs what is already drawn under
 // a..b and lays it in as the panel's ground, with the panel's grey over it at KIT_FROST_TINT so text stays readable.
 // While ImGui draws, a callback copies that part of the back buffer (with a margin, so the edges blur too) and blurs
@@ -1572,10 +1600,11 @@ static void kit_align_right(f32 w)
     ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - w);
 }
 
-// A texture from BGRA pixels, for ImGui to draw (thumbnails, app icons).
+// A texture from BGRA pixels, for ImGui to draw (thumbnails, app icons, timeline frames).
 static ID3D11ShaderResourceView *gpu_texture(const u32 *pixels, i32 w, i32 h)
 {
     FRAME_PART("texture upload");
+    if (!g_gpu.device) return 0;
     D3D11_TEXTURE2D_DESC d = {};
     d.Width = (UINT)w;
     d.Height = (UINT)h;
@@ -1588,10 +1617,39 @@ static ID3D11ShaderResourceView *gpu_texture(const u32 *pixels, i32 w, i32 h)
     D3D11_SUBRESOURCE_DATA data = {pixels, (UINT)w * 4, 0};
     ID3D11Texture2D *tex = 0;
     ID3D11ShaderResourceView *srv = 0;
-    if (FAILED(g_gpu.device->CreateTexture2D(&d, &data, &tex))) return 0;
+    HRESULT hr = g_gpu.device->CreateTexture2D(&d, &data, &tex);
+    if (FAILED(hr)) {
+        log_line("gpu: a %dx%d texture failed (0x%08x)", w, h, (u32)hr);
+        return 0;
+    }
     g_gpu.device->CreateShaderResourceView(tex, 0, &srv);
-    tex->Release();
+    tex->Release(); // the view keeps it
     return srv;
+}
+
+// A BGRA texture to fill again and again (UpdateSubresource), and its view; `target`: the media engine draws into
+// it too. False, with both 0, if either can't be made.
+static bool gpu_texture_bgra(i32 w, i32 h, bool target, ID3D11Texture2D **tex, ID3D11ShaderResourceView **srv)
+{
+    *tex = 0;
+    *srv = 0;
+    if (!g_gpu.device) return false;
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = (UINT)w;
+    d.Height = (UINT)h;
+    d.MipLevels = 1;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (target ? D3D11_BIND_RENDER_TARGET : 0);
+    if (FAILED(g_gpu.device->CreateTexture2D(&d, 0, tex))) return false;
+    if (FAILED(g_gpu.device->CreateShaderResourceView(*tex, 0, srv))) {
+        (*tex)->Release();
+        *tex = 0;
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

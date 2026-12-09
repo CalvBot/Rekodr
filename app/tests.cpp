@@ -3181,6 +3181,9 @@ static void test_playback()
     T(!sync_drifted(10.2, 10.0, 5.0, 5.5));  // off, but moved too lately to judge
     T(sync_drifted(10.2, 10.0, 5.0, 6.5) && sync_drifted(9.8, 10.0, 5.0, 6.5));
     T(!sync_drifted(10.1, 10.0, 5.0, 6.5)); // near enough
+    // Zooming keeps the time under the mouse in place, or brings one off the view to the middle
+    T(zoom_keep_frac(25, 20, 10) == 0.5 && fabs(zoom_keep_frac(22, 20, 10) - 0.2) < 1e-9);
+    T(zoom_keep_frac(35, 20, 10) == 0.5 && zoom_keep_frac(5, 20, 10) == 0.5 && zoom_keep_frac(5, 0, 0) == 0.5);
     // The editors' stops: the nearest past `at` by more than eps, either way
     f64 best = 10;
     ed_stop_take(&best, 4, 2, 1, 0.01);

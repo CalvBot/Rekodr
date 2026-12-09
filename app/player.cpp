@@ -325,17 +325,7 @@ static void step_show(Player *p, i32 i)
         gpu_release(s->tex);
         s->srv = 0;
         s->tex = 0;
-        D3D11_TEXTURE2D_DESC d = {};
-        d.Width = (UINT)w;
-        d.Height = (UINT)h;
-        d.MipLevels = 1;
-        d.ArraySize = 1;
-        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        d.SampleDesc.Count = 1;
-        d.Usage = D3D11_USAGE_DEFAULT;
-        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(g_gpu.device->CreateTexture2D(&d, 0, &s->tex))) return;
-        g_gpu.device->CreateShaderResourceView(s->tex, 0, &s->srv);
+        if (!gpu_texture_bgra(w, h, false, &s->tex, &s->srv)) return;
         s->tex_w = w;
         s->tex_h = h;
     }
@@ -715,17 +705,7 @@ static void player_on_media(const Event &e)
         p->duration = p->engine->GetDuration();
         if (!(p->duration > 0)) p->duration = 0;
         if (w && h) {
-            D3D11_TEXTURE2D_DESC d = {};
-            d.Width = w;
-            d.Height = h;
-            d.MipLevels = 1;
-            d.ArraySize = 1;
-            d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            d.SampleDesc.Count = 1;
-            d.Usage = D3D11_USAGE_DEFAULT;
-            d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            if (SUCCEEDED(g_gpu.device->CreateTexture2D(&d, 0, &p->tex)))
-                g_gpu.device->CreateShaderResourceView(p->tex, 0, &p->srv);
+            gpu_texture_bgra((i32)w, (i32)h, true, &p->tex, &p->srv);
             p->width = w;
             p->height = h;
         }

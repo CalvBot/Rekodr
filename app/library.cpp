@@ -2134,19 +2134,6 @@ static bool lib_name_dated(const char *name)
     return lib_name_read(g_app.config.name_template, name, p, t, copy);
 }
 
-// Text cut with "..." to fit `width`, in the current font.
-static void text_clipped(ImDrawList *dl, ImVec2 pos, f32 width, u32 col, const char *text)
-{
-    ImVec2 ts = ImGui::CalcTextSize(text);
-    if (ts.x <= width) {
-        dl->AddText(pos, col, text);
-        return;
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, col);
-    ImGui::RenderTextEllipsis(dl, pos, ImVec2(pos.x + width, pos.y + ts.y), pos.x + width, pos.x + width, text, 0, &ts);
-    ImGui::PopStyleColor();
-}
-
 // A small label on a dark pill over a picture: a clip's length, its track count, the zoom. Returns its width.
 static f32 badge(ImDrawList *dl, ImVec2 corner, bool right, bool bottom, const char *text)
 {
@@ -3434,12 +3421,7 @@ static void lib_note_draw()
         dl->AddText(ImVec2(right - pw, floorf(a.y + (h - ImGui::GetTextLineHeight()) / 2)), col32(COL_DIM), pct);
         right -= kit_px(44);
     }
-    // text_clipped draws on the window's list, under popups; the note goes over everything
-    char shown[256];
-    snprintf(shown, sizeof shown, "%s", text);
-    f32 room = right - tx;
-    for (size_t n = strlen(shown); n > 3 && ImGui::CalcTextSize(shown).x > room; n--) memcpy(shown + n - 4, "...", 4);
-    dl->AddText(ImVec2(tx, floorf(a.y + (h - ImGui::GetTextLineHeight()) / 2)), col32(COL_TEXT), shown);
+    text_clipped(dl, ImVec2(tx, floorf(a.y + (h - ImGui::GetTextLineHeight()) / 2)), right - tx, col32(COL_TEXT), text);
     if (progress >= 0) {
         f32 y = b.y - kit_px(5), x0 = a.x + kit_px(14), x1 = b.x - kit_px(14);
         dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + kit_px(2)), col32(COL_HOVER), kit_px(1));
