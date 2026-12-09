@@ -53,8 +53,16 @@ jobs:
           REKODR_RELEASE: "1"
         run: app\build.bat
 
+      # The fixtures run ffmpeg.exe, a test tool the FFmpeg bundle (DLLs only) doesn't have; a skipped test
+      # fails here
+      - name: ffmpeg.exe for the tests
+        shell: pwsh
+        run: choco install ffmpeg -y --no-progress
+
       - name: Tests
         shell: cmd
+        env:
+          REKODR_NO_SKIP: "1"
         run: app\test.bat
 
       - name: Setup

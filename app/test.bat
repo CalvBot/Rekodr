@@ -14,6 +14,10 @@ rc /nologo /fo build\tests\rekodr.res rekodr.rc || exit /b 1
 cl %FLAGS% tests.cpp build\tests\rekodr.res /Fobuild\tests\ /Fdbuild\tests\ /Febuild\tests.exe /link /SUBSYSTEM:CONSOLE /INCREMENTAL:NO %LIBS% || exit /b 1
 xcopy /d /y /q "%REKODR_FFMPEG%\bin\*.dll" build\ >nul || exit /b 1
 build\tests.exe || exit /b 1
-rem The clip pages' Worker, when Node.js is here
-where node >nul 2>nul || exit /b 0
+rem The clip pages' Worker, when Node.js is here; with REKODR_NO_SKIP (the release build) it has to be
+where node >nul 2>nul && goto have_node
+echo clip pages' Worker checks: no Node.js, skipped
+if defined REKODR_NO_SKIP exit /b 1
+exit /b 0
+:have_node
 node clips\test.mjs

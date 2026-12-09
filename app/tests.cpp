@@ -711,6 +711,15 @@ TEST(test_r2_retitle)
 // The ffmpeg.exe the fixtures run (a test tool, not Rekodr's): the one on the PATH, else the one winget linked
 static Path g_test_ffmpeg;
 
+// A test that can't run here says so and is counted; with REKODR_NO_SKIP set (the release build) any skip fails
+// the run.
+static i32 g_skipped;
+static void test_skip(const char *test, const char *why)
+{
+    printf("%s: %s, skipped\n", test, why);
+    g_skipped++;
+}
+
 static bool test_ffmpeg(Path *out)
 {
     *out = g_test_ffmpeg;
@@ -853,7 +862,7 @@ TEST(test_r2_thumb)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
-        printf("test_r2_thumb: no ffmpeg, skipped\n");
+        test_skip("test_r2_thumb", "no ffmpeg");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -904,7 +913,7 @@ TEST(test_erase)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
-        printf("test_erase: no ffmpeg, skipped\n");
+        test_skip("test_erase", "no ffmpeg");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -1017,7 +1026,7 @@ TEST(test_save_seams)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
-        printf("test_save_seams: no ffmpeg, skipped\n");
+        test_skip("test_save_seams", "no ffmpeg");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -1556,7 +1565,7 @@ TEST(test_save_overlap)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
-        printf("test_save_overlap: no ffmpeg, skipped\n");
+        test_skip("test_save_overlap", "no ffmpeg");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -4231,7 +4240,7 @@ TEST(test_mic_eq_ffmpeg)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
-        printf("test_mic_eq_ffmpeg: no ffmpeg, skipped\n");
+        test_skip("test_mic_eq_ffmpeg", "no ffmpeg");
         return;
     }
     MicSound s = mic_sound_default(0);
@@ -4294,7 +4303,7 @@ TEST(test_mic_test)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
-        printf("test_mic_test: no ffmpeg, skipped\n");
+        test_skip("test_mic_test", "no ffmpeg");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -10170,7 +10179,7 @@ TEST(test_recorder_crash)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg)) {
-        printf("test_recorder_crash: no ffmpeg, skipped\n");
+        test_skip("test_recorder_crash", "no ffmpeg");
         return;
     }
     wchar_t temp[MAX_PATH], home[MAX_PATH], old_home[MAX_PATH] = {};
@@ -11235,6 +11244,11 @@ int main()
         Path own = {};
         wcscpy_s(own.s, own_home);
         remove_tree(own);
+    }
+    if (g_skipped) printf("%d tests skipped\n", g_skipped);
+    if (g_skipped && GetEnvironmentVariableW(L"REKODR_NO_SKIP", 0, 0)) {
+        printf("REKODR_NO_SKIP: a skipped test fails this run\n");
+        g_failed += g_skipped;
     }
     printf("%d checks, %d failed\n", g_checked, g_failed);
     return g_failed;
