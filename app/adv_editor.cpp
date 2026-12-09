@@ -721,8 +721,8 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
     f32 max_scroll = content - (area1 - area0) > 0 ? content - (area1 - area0) : 0;
     f32 rows_y1 = nc + nt ? area1 : color_y + lane_h;
 
-    bool idle = ed.lane_drag == ED_DRAG_NONE && !ed.adv_drag;
-    ed_view_input(over, idle, bx0, bx1, area0, area1, lane_h, max_scroll, play_u);
+    bool pan_ok = ed.lane_drag == ED_DRAG_NONE && !ed.adv_drag;
+    ed_view_input(over, pan_ok, bx0, bx1, area0, area1, lane_h, max_scroll, play_u);
     ed_view_bar("##adv_view", dl, bx0, bx1, bar_y, bar_h, play_u, 0, slen);
     from = ed.view_from;
     span = ed.view_span;
