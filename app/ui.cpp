@@ -196,7 +196,8 @@ static f32 g_dpi_scale = 1;
 #define ICON_FONT      "\xEE\xA3\x92" // E8D2
 #define ICON_STAR_FILL "\xEE\x9C\xB5" // E735
 #define ICON_COMMENT   "\xEE\xA4\x8A" // E90A
-#define ICON_START     "\xEE\xA2\x92" // E892
+#define ICON_START     "\xEE\xA2\x92" // E892 previous
+#define ICON_NEXT      "\xEE\xA2\x93" // E893
 #define ICON_BACK10    "\xEE\xB4\xBC" // ED3C skip back 10
 #define ICON_FWD30     "\xEE\xB4\xBD" // ED3D skip forward 30
 #define ICON_SOLO      "\xEE\x9F\xB6" // E7F6 headphone
@@ -1954,6 +1955,7 @@ static void help_window()
             {"[Left] / [Right]", "Back / forward 5 s"},
             {"[Shift]+[Left] / [Right]", "Back 10 s / forward 30 s"},
             {"[,] / [.]", "Pause and step one frame"},
+            {"[Page Up] / [Page Down]", "Previous / next clip in the Library's list"},
             {"[Shift]+[.] / [,]", "Faster / slower"},
             {"Mouse wheel on the picture", "Zoom in / out around the mouse"},
             {"Drag the picture", "Pan (when zoomed in)"},
