@@ -7081,10 +7081,8 @@ static void art_games_refresh(const Config &c, u64 now)
     l.at = art_pick_at(l.keys, l.count, l.chosen_key);
 }
 
-static void options_general()
+static void opt_general_look(Config &c)
 {
-    Config &c = g_app.config;
-
     opt_section("LOOK");
     opt_card_begin();
     opt_accent_row();
@@ -7116,7 +7114,10 @@ static void options_general()
     opt_row_end();
     opt_card_end();
     opt_sounds_card(c);
+}
 
+static void opt_general_sessions(Config &c)
+{
     opt_section("SESSIONS");
     opt_card_begin();
     if (opt_row_f32("Gap that ends a session", "How long a game can be away before its session ends", "##gap",
@@ -7130,7 +7131,10 @@ static void options_general()
         options_apply(0);
     }
     opt_card_end();
+}
 
+static void opt_general_folders(Config &c)
+{
     if (g_opt_show_folders) { // "show folders": scrolled to here, once
         ImGui::SetScrollHereY(0);
         g_opt_show_folders = false;
@@ -7212,7 +7216,10 @@ static void options_general()
     }
     opt_row_end();
     opt_card_end();
+}
 
+static void opt_general_audio_previews(Config &c)
+{
     // The editor's waveforms, cached so a file opens with them at once. Counted when the section comes into view
     // and after a clear, not every frame.
     opt_section("AUDIO PREVIEWS");
@@ -7242,7 +7249,10 @@ static void options_general()
         options_apply(0);
     }
     opt_card_end();
+}
 
+static void opt_general_privacy(Config &c)
+{
     if (opt_section("PRIVACY", "Privacy policy")) g_app.ui.privacy_open = true;
     opt_card_begin();
     opt_wrap();
@@ -7270,7 +7280,10 @@ static void options_general()
     }
     ImGui::EndDisabled();
     opt_card_end();
+}
 
+static void opt_general_games(Config &c)
+{
     opt_section("GAMES");
     opt_card_begin();
     ImGui::BeginDisabled(!c.game_lookup);
@@ -7327,7 +7340,10 @@ static void options_general()
         ImGui::EndDisabled();
     }
     opt_card_end();
+}
 
+static void opt_general_backup(Config &c)
+{
     // Backup: a copy of clips (and sessions) on another drive or a NAS (backup.cpp). The status line moves while it runs.
     opt_section("BACKUP");
     opt_card_begin();
@@ -7412,7 +7428,10 @@ static void options_general()
         opt_row_end();
     }
     opt_card_end();
+}
 
+static void opt_general_startup()
+{
     if (g_opt_show_startup) { // "show startup": scrolled to here, once
         ImGui::SetScrollHereY(0);
         g_opt_show_startup = false;
@@ -7476,7 +7495,10 @@ static void options_general()
     opt_row_end();
     opt_reset_popup();
     opt_card_end();
+}
 
+static void opt_general_developer(Config &c)
+{
     opt_section("DEVELOPER");
     opt_card_begin();
     if (opt_row_toggle("Detailed log", "Every click, key, screen and event, for finding what went wrong",
@@ -7494,7 +7516,10 @@ static void options_general()
     }
     opt_row_end();
     opt_card_end();
+}
 
+static void opt_general_feedback(Config &c)
+{
     // Feedback: Bug, Idea or Game art, and Send. Bug and Idea take a text; Game art a game (none picked at first)
     // and a short note, in the same room. The answer shows under it, where room is kept for it.
     bool art_games = g_opt_open_combo && !strcmp(g_opt_open_combo, "##artgame");
@@ -7588,7 +7613,10 @@ static void options_general()
         ImGui::SetCursorScreenPos(ImVec2(g_card.a.x, ly + g_font_small->FontSize + dp(10)));
     }
     opt_card_end();
+}
 
+static void opt_general_about(Config &c)
+{
     opt_section("ABOUT");
     opt_card_begin();
     // Rekodr's links are in the top bar
@@ -7613,6 +7641,22 @@ static void options_general()
         ShellExecuteW(0, L"open", L"https://github.com/CalvBot/Rekodr/releases/tag/" FFMPEG_TAG, 0, 0, SW_SHOWNORMAL);
     opt_row_end();
     opt_card_end(0);
+}
+
+static void options_general()
+{
+    Config &c = g_app.config;
+    opt_general_look(c);
+    opt_general_sessions(c);
+    opt_general_folders(c);
+    opt_general_audio_previews(c);
+    opt_general_privacy(c);
+    opt_general_games(c);
+    opt_general_backup(c);
+    opt_general_startup();
+    opt_general_developer(c);
+    opt_general_feedback(c);
+    opt_general_about(c);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
