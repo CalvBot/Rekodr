@@ -201,6 +201,14 @@ static Path path_join(const Path &dir, const wchar_t *name)
     return p;
 }
 
+// A retry's wait: `ms` in steps of at most 250 ms, ended early when *stop is set. False when it was, so the
+// caller gives up instead of trying again.
+static bool wait_unless(volatile LONG *stop, u32 ms)
+{
+    for (u32 waited = 0; waited < ms && !*stop; waited += 250) Sleep(ms - waited < 250 ? ms - waited : 250);
+    return !*stop;
+}
+
 // Logs to dir\<name>.log from here on. Past 10 MB it starts again; the previous one is kept as <name>.old.log.
 static void log_open(const Path &dir, const wchar_t *name)
 {
