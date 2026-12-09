@@ -154,10 +154,12 @@ async function page(ctx, origin, base) {
 }
 
 // The page's data as the app writes it (r2_page_data), each field checked: text without control characters and
-// capped, numbers in range, pictures only as data: images, the emoji only as a Discord emoji. 0 if it isn't data.
+// capped (never in the middle of an emoji or other character outside the BMP), numbers in range, pictures only as
+// data: images, the emoji only as a Discord emoji. 0 if it isn't data.
 function data(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 0;
-  const text = (s, max) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max) : '');
+  const text = (s, max) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max)
+                                                     .replace(/[\uD800-\uDBFF]$/, '') : '');
   const int = (n, lo, hi, or) => (Number.isInteger(n) && n >= lo && n <= hi ? n : or);
   const num = (n, hi) => (typeof n === 'number' && n >= 0 && n <= hi ? n : 0);
   const picture = s => (typeof s === 'string' && s.length <= 65536 &&

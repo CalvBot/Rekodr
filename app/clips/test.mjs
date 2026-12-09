@@ -45,6 +45,9 @@ const files = {
   'rekodr/NewFormat0000000/page.json': enc(JSON.stringify({ format: 9, version: 1, title: 'Future <b>' })),
   'rekodr/OlderFormat00000/page.json': enc(JSON.stringify({ format: Math.max(FORMAT - 2, 0), title: 'x' })),
   'rekodr/Paused0000000000/page.json': pageData({ paused: true }),
+  // A Japanese name with emoji, and text whose cap falls in the middle of an emoji
+  'rekodr/Japanese00000000/page.json': pageData({ title: 'ゼルダの伝説 \u{1F3AE}',
+    line: '原神 \u{1F31F} 한국어', name: '勝'.repeat(199) + '\u{1F3AE}' }),
   'rekodr/test-abc.txt': enc('rekodr setup test'),
   'other/secret.txt': enc('not served'),
 };
@@ -164,6 +167,14 @@ for (const p of [`/${id}`, `/${id}/clip.mp4`, '/player.js', '/test-abc.txt']) {
 T((await at(over, '/_check')).status === 200, 'the check answers past the cap');
 T((await at({ idFromName() { throw new Error('asked again'); } }, `/${id}`)).status === 200 &&
   (await at(over, `/${id}`)).status === 503, 'resting is kept for the day, per counter');
+
+// CJK and emoji: whole characters as entities in the page and as escapes in Discord's card, never half an emoji
+r = await get('/Japanese00000000');
+body = await r.text();
+T(body.includes('<title>&#12476;&#12523;&#12480;&#12398;&#20253;&#35500; &#127918;</title>') &&
+  body.includes('\\u539f\\u795e \\ud83c\\udf1f \\ud55c\\uad6d\\uc5b4'), 'Japanese, Korean and emoji shown whole');
+T(![...body.matchAll(/&#(\d+);/g)].some(m => +m[1] >= 0xD800 && +m[1] <= 0xDFFF) &&
+  !/\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f])/i.test(body), 'a cap never splits an emoji');
 
 console.log(`${checks} worker checks, ${failed} failed`);
 process.exit(failed ? 1 : 0);
