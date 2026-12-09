@@ -2961,54 +2961,6 @@ struct Uploader {
     i32  count[2];
 };
 
-// After a key in the object at j->p. False if there's none.
-static bool j_key(Json *j, const char *k, size_t kl)
-{
-    if (!j_eat(j, '{')) return false;
-    while (!j_eat(j, '}') && j->p < j->end) {
-        char name[128];
-        if (!j_string(j, name, sizeof name)) return false;
-        j_eat(j, ':');
-        if (strlen(name) == kl && !strncmp(name, k, kl)) { j_ws(j); return true; }
-        j_skip(j);
-        j_eat(j, ',');
-    }
-    return false;
-}
-
-// A string or number at a path with array indexes ("files[0].url", "[0].link"), as text.
-static bool json_path(const char *text, i64 len, const char *path, char *out, i32 cap)
-{
-    Json j = {text, text + len};
-    out[0] = 0;
-    for (const char *p = path; *p;) {
-        if (*p == '.') { p++; continue; }
-        if (*p == '[') {
-            i32 n = atoi(p + 1);
-            const char *close = strchr(p, ']');
-            if (!close || !j_eat(&j, '[')) return false;
-            for (i32 i = 0; i < n; i++) {
-                j_skip(&j);
-                if (!j_eat(&j, ',')) return false;
-            }
-            j_ws(&j);
-            p = close + 1;
-            continue;
-        }
-        size_t kl = strcspn(p, ".[");
-        if (!j_key(&j, p, kl)) return false;
-        p += kl;
-    }
-    j_ws(&j);
-    if (j.p >= j.end) return false;
-    if (*j.p == '"') return j_string(&j, out, cap) && out[0];
-    if (*j.p == '{' || *j.p == '[') return false;
-    i32 n = 0;
-    while (j.p < j.end && *j.p != ',' && *j.p != '}' && *j.p != ']' && (u8)*j.p > ' ' && n < cap - 1) out[n++] = *j.p++;
-    out[n] = 0;
-    return n > 0 && strcmp(out, "null");
-}
-
 // The link from an uploader's URL template and the host's answer. False when a {json:...} isn't in the answer.
 static bool uploader_result(const char *tmpl, const char *resp, char *out, i32 cap)
 {
@@ -3083,16 +3035,16 @@ static bool uploader_parse(const char *text, i64 len, Uploader *u, char *why, i3
     *u = {};
     why[0] = 0;
     char body[32] = "", reqtype[32] = "";
-    j_get(text, len, "Name", u->name, sizeof u->name);
-    if (!j_get(text, len, "RequestMethod", u->method, sizeof u->method) &&
-        !j_get(text, len, "RequestType", u->method, sizeof u->method))
+    json_path(text, len, "Name", u->name, sizeof u->name);
+    if (!json_path(text, len, "RequestMethod", u->method, sizeof u->method) &&
+        !json_path(text, len, "RequestType", u->method, sizeof u->method))
         str_set(u->method, "POST");
-    j_get(text, len, "RequestURL", u->url, sizeof u->url);
-    j_get(text, len, "Body", body, sizeof body);
-    j_get(text, len, "FileFormName", u->form_name, sizeof u->form_name);
-    j_get(text, len, "URL", u->result, sizeof u->result);
-    j_get(text, len, "DeletionURL", u->deletion, sizeof u->deletion);
-    j_get(text, len, "DestinationType", reqtype, sizeof reqtype);
+    json_path(text, len, "RequestURL", u->url, sizeof u->url);
+    json_path(text, len, "Body", body, sizeof body);
+    json_path(text, len, "FileFormName", u->form_name, sizeof u->form_name);
+    json_path(text, len, "URL", u->result, sizeof u->result);
+    json_path(text, len, "DeletionURL", u->deletion, sizeof u->deletion);
+    json_path(text, len, "DestinationType", reqtype, sizeof reqtype);
     for (char *c = u->method; *c; c++) *c = (char)toupper((u8)*c);
     u->count[0] = uploader_pairs(text, len, "Headers", u->pairs[0], UP_PAIRS);
     u->count[1] = uploader_pairs(text, len, "Arguments", u->pairs[1], UP_PAIRS);

@@ -119,7 +119,7 @@ static bool j_has(const char *body, i64 len, const char *path)
 static i32 j_int(const char *body, i64 len, const char *path, i32 keep)
 {
     char v[32];
-    return j_get(body, len, path, v, sizeof v) ? atoi(v) : keep;
+    return json_path(body, len, path, v, sizeof v) ? atoi(v) : keep;
 }
 
 // The markers a state brings, of the AmEvent bits in `events`. Each kill is a marker, however many one state brings.
@@ -148,7 +148,7 @@ static i32 cs2_marks(Cs2Seen *s, u32 events, const char *body, i64 len, AutoMark
 {
     char me[32], player[32], map[64];
     i32 n = 0;
-    bool on_map = j_get(body, len, "map.name", map, sizeof map);
+    bool on_map = json_path(body, len, "map.name", map, sizeof map);
     if (s->in_match && (!on_map || strcmp(s->map, map))) {
         if (events & AM_RAID_END) am_push(out, cap, &n, AM_RAID_END, 5, "Match end", false, "span_end=match");
         s->in_match = false;
@@ -157,7 +157,8 @@ static i32 cs2_marks(Cs2Seen *s, u32 events, const char *body, i64 len, AutoMark
         s->have = false;
         return n;
     }
-    if (!j_get(body, len, "provider.steamid", me, sizeof me) || !j_get(body, len, "player.steamid", player, sizeof player) ||
+    if (!json_path(body, len, "provider.steamid", me, sizeof me) ||
+        !json_path(body, len, "player.steamid", player, sizeof player) ||
         strcmp(me, player))
         return n;
     bool same = s->have && !strcmp(s->map, map);
@@ -174,29 +175,29 @@ static i32 cs2_marks(Cs2Seen *s, u32 events, const char *body, i64 len, AutoMark
     now.round_hs = j_int(body, len, "player.state.round_killhs", was.round_hs);
     now.health = j_int(body, len, "player.state.health", was.health);
     char got[16];
-    if (j_get(body, len, "player.team", got, sizeof got)) str_set(now.team, got);
+    if (json_path(body, len, "player.team", got, sizeof got)) str_set(now.team, got);
     if (j_has(body, len, "player.weapons")) {
         now.c4 = false;
         now.weapon[0] = 0;
         for (i32 i = 0; i < 16; i++) {
             char path[48], name[48], state[16];
             snprintf(path, sizeof path, "player.weapons.weapon_%d.name", i);
-            if (!j_get(body, len, path, name, sizeof name)) continue;
+            if (!json_path(body, len, path, name, sizeof name)) continue;
             snprintf(path, sizeof path, "player.weapons.weapon_%d.state", i);
             if (!strcmp(name, "weapon_c4")) now.c4 = true;
-            if (j_get(body, len, path, state, sizeof state) && strcmp(state, "holstered"))
+            if (json_path(body, len, path, state, sizeof state) && strcmp(state, "holstered"))
                 str_set(now.weapon, starts_with(name, "weapon_") ? name + 7 : name);
         }
     }
     now.c4_gone = was.c4 && !now.c4;
     if (j_has(body, len, "round")) {
         now.round[0] = now.bomb[0] = 0;
-        j_get(body, len, "round.phase", now.round, sizeof now.round);
-        j_get(body, len, "round.bomb", now.bomb, sizeof now.bomb);
+        json_path(body, len, "round.phase", now.round, sizeof now.round);
+        json_path(body, len, "round.bomb", now.bomb, sizeof now.bomb);
     }
-    if (j_get(body, len, "map.phase", got, sizeof got)) str_set(now.phase, got);
+    if (json_path(body, len, "map.phase", got, sizeof got)) str_set(now.phase, got);
     char win[8] = "";
-    j_get(body, len, "round.win_team", win, sizeof win);
+    json_path(body, len, "round.win_team", win, sizeof win);
 
     if (!in_match && !strcmp(now.phase, "live") && (events & AM_RAID_START)) {
         char note[96], detail[256] = "";
@@ -269,17 +270,18 @@ struct DotaSeen {
 static i32 dota_marks(DotaSeen *s, u32 events, const char *body, i64 len, AutoMark *out, i32 cap)
 {
     char match[32], v[48];
-    if (!j_get(body, len, "map.matchid", match, sizeof match) || !j_get(body, len, "player.kills", v, sizeof v)) {
+    if (!json_path(body, len, "map.matchid", match, sizeof match) ||
+        !json_path(body, len, "player.kills", v, sizeof v)) {
         s->have = false;
         return 0;
     }
     i32 kills = atoi(v);
-    i32 deaths = j_get(body, len, "player.deaths", v, sizeof v) ? atoi(v) : 0;
-    i32 assists = j_get(body, len, "player.assists", v, sizeof v) ? atoi(v) : 0;
+    i32 deaths = json_path(body, len, "player.deaths", v, sizeof v) ? atoi(v) : 0;
+    i32 assists = json_path(body, len, "player.assists", v, sizeof v) ? atoi(v) : 0;
     char state[48] = "", team[16] = "", win[16] = "";
-    j_get(body, len, "map.game_state", state, sizeof state);
-    j_get(body, len, "player.team_name", team, sizeof team);
-    j_get(body, len, "map.win_team", win, sizeof win);
+    json_path(body, len, "map.game_state", state, sizeof state);
+    json_path(body, len, "player.team_name", team, sizeof team);
+    json_path(body, len, "map.win_team", win, sizeof win);
 
     i32 n = 0;
     if (s->have && !strcmp(s->match, match)) {
@@ -333,7 +335,7 @@ static i32 lol_marks(LolSeen *s, u32 events, const char *body, i64 len, AutoMark
         j_skip(&j);
         if (j.p == a) break;
         char v[16];
-        i32 id = j_get(a, j.p - a, "EventID", v, sizeof v) ? atoi(v) : -1;
+        i32 id = json_path(a, j.p - a, "EventID", v, sizeof v) ? atoi(v) : -1;
         if (count < COUNT(evs)) evs[count++] = {id, a, j.p - a};
         if (id > top) top = id;
         j_eat(&j, ',');
@@ -344,19 +346,21 @@ static i32 lol_marks(LolSeen *s, u32 events, const char *body, i64 len, AutoMark
             const Ev &e = evs[i];
             if (e.id <= s->last_id) continue;
             char name[32] = "", who[128] = "", v[32] = "";
-            j_get(e.p, e.len, "EventName", name, sizeof name);
-            bool mine = j_get(e.p, e.len, "KillerName", who, sizeof who) && lol_is_me(who, s->me);
+            json_path(e.p, e.len, "EventName", name, sizeof name);
+            bool mine = json_path(e.p, e.len, "KillerName", who, sizeof who) && lol_is_me(who, s->me);
             if (!strcmp(name, "ChampionKill")) {
                 if (mine && (events & AM_KILL)) am_push(out, cap, &n, AM_KILL, 4, "Kill");
-                if ((events & AM_DEATH) && j_get(e.p, e.len, "VictimName", who, sizeof who) && lol_is_me(who, s->me))
+                if ((events & AM_DEATH) && json_path(e.p, e.len, "VictimName", who, sizeof who) &&
+                    lol_is_me(who, s->me))
                     am_push(out, cap, &n, AM_DEATH, 1, "Death");
             } else if (!strcmp(name, "Multikill")) {
                 if (mine && (events & AM_MULTI)) {
-                    i32 streak = j_get(e.p, e.len, "KillStreak", v, sizeof v) ? atoi(v) : 2;
+                    i32 streak = json_path(e.p, e.len, "KillStreak", v, sizeof v) ? atoi(v) : 2;
                     am_push(out, cap, &n, AM_MULTI, 4, am_kill_note(streak, true), (events & AM_KILL) != 0);
                 }
             } else if (!strcmp(name, "GameEnd")) {
-                if ((events & AM_WIN) && j_get(e.p, e.len, "Result", v, sizeof v) && !strcmp(v, "Win")) am_push(out, cap, &n, AM_WIN, 3, "Win");
+                if ((events & AM_WIN) && json_path(e.p, e.len, "Result", v, sizeof v) &&
+                    !strcmp(v, "Win")) am_push(out, cap, &n, AM_WIN, 3, "Win");
             } else if (mine && (events & AM_OBJECTIVE)) {
                 static const char *const objectives[][2] = {{"DragonKill", "Dragon"}, {"HeraldKill", "Rift Herald"},
                                                             {"BaronKill", "Baron"}, {"TurretKilled", "Turret"},
@@ -830,7 +834,7 @@ static i32 wt_hudmsg(WtSeen *s, u32 events, const char *body, i64 len, AutoMark 
 static i32 wt_mission(WtSeen *s, u32 events, const char *body, i64 len, AutoMark *out, i32 cap)
 {
     char st[32];
-    if (!j_get(body, len, "status", st, sizeof st)) return 0;
+    if (!json_path(body, len, "status", st, sizeof st)) return 0;
     i32 n = 0;
     if (!strcmp(st, "running")) s->running = true;
     else if (s->running && (!strcmp(st, "success") || !strcmp(st, "fail"))) {
@@ -1071,18 +1075,18 @@ struct RlSeen {
 static i32 rl_message(RlSeen *s, u32 events, const char *msg, i64 len, AutoMark *out, i32 cap)
 {
     char ev[32];
-    if (!j_get(msg, len, "Event", ev, sizeof ev)) return 0;
+    if (!json_path(msg, len, "Event", ev, sizeof ev)) return 0;
     static char data[256 * 1024];
     const char *d = msg;
     i64 dl = len;
     const char *pre = "Data.";
-    if (j_get(msg, len, "Data", data, sizeof data)) { // a string: the data's JSON
+    if (json_path(msg, len, "Data", data, sizeof data)) { // a string: the data's JSON
         d = data, dl = (i64)strlen(data), pre = "";
     }
     char key[64], v[64], name[64];
     auto get = [&](const char *path, char *o, i32 c) {
         snprintf(key, sizeof key, "%s%s", pre, path);
-        return j_get(d, dl, key, o, c);
+        return json_path(d, dl, key, o, c);
     };
     i32 n = 0;
     if (!strcmp(ev, "UpdateState")) {
@@ -1477,8 +1481,8 @@ static void rl_dir(wchar_t *out)
         char *t = read_file(path_join(dir, fd.cFileName).s, &len);
         if (!t) continue;
         char name[128], at[MAX_PATH * 3];
-        if (len > 0 && j_get(t, len, "DisplayName", name, sizeof name) && !strcmp(name, "Rocket League") &&
-            j_get(t, len, "InstallLocation", at, sizeof at) && at[0]) {
+        if (len > 0 && json_path(t, len, "DisplayName", name, sizeof name) && !strcmp(name, "Rocket League") &&
+            json_path(t, len, "InstallLocation", at, sizeof at) && at[0]) {
             utf8_to_wide(at, out, MAX_PATH);
             if (GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES) out[0] = 0;
         }
@@ -1875,8 +1879,8 @@ static void am_gsi_client(SOCKET c)
     if (body_at < 0 || used - body_at < body_len || body_len <= 0) return;
     const char *body = buf + body_at;
     char token[64], app[16];
-    if (!j_get(body, body_len, "auth.token", token, sizeof token) || strcmp(token, g_am.token)) return;
-    if (!j_get(body, body_len, "provider.appid", app, sizeof app)) return;
+    if (!json_path(body, body_len, "auth.token", token, sizeof token) || strcmp(token, g_am.token)) return;
+    if (!json_path(body, body_len, "provider.appid", app, sizeof app)) return;
     if (now_us() < g_am.gsi_dump_until) am_gsi_dump(body, body_len);
     AutoMark marks[16];
     for (i32 i = 0; i < COUNT(AM_GSI); i++) {

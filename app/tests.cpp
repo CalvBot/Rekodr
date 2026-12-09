@@ -6546,9 +6546,10 @@ static void test_mcpack()
     T(ini_get("a=1\r\nManagedPackID=abc\r\nb=2", "ManagedPackID", v, sizeof v) && !strcmp(v, "abc"));
     T(!ini_get("XManagedPackID=abc\n", "ManagedPackID", v, sizeof v));
     static const char nested[] = "{\"a\":{\"b\":[1,2],\"c\":{\"d\":42}},\"e\":\"x\"}";
-    T(j_get(nested, sizeof nested - 1, "a.c.d", v, sizeof v) && !strcmp(v, "42"));
-    T(j_get(nested, sizeof nested - 1, "e", v, sizeof v) && !strcmp(v, "x"));
-    T(!j_get(nested, sizeof nested - 1, "a.b", v, sizeof v) && !j_get(nested, sizeof nested - 1, "a.z", v, sizeof v));
+    T(json_path(nested, sizeof nested - 1, "a.c.d", v, sizeof v) && !strcmp(v, "42"));
+    T(json_path(nested, sizeof nested - 1, "e", v, sizeof v) && !strcmp(v, "x"));
+    T(!json_path(nested, sizeof nested - 1, "a.b", v, sizeof v) &&
+      !json_path(nested, sizeof nested - 1, "a.z", v, sizeof v));
 
     // Each launcher's record, in folders made here
     wchar_t tmp[MAX_PATH];

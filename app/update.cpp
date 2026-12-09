@@ -163,7 +163,7 @@ static bool update_parse(const char *json, i64 len, const u8 key[64], UpdateMani
 {
     *m = {};
     char tag[40];
-    if (!j_get(json, len, "tag_name", tag, sizeof tag) || tag[0] != 'v' || !tag[1])
+    if (!json_path(json, len, "tag_name", tag, sizeof tag) || tag[0] != 'v' || !tag[1])
         return update_fail("the release has no v<version> tag");
     str_set(m->version, tag + 1);
     Json j = {json, json + len};
@@ -176,9 +176,9 @@ static bool update_parse(const char *json, i64 len, const u8 key[64], UpdateMani
         char name[64], size[24], digest[80];
         i64 n = j.p - asset;
         j_eat(&j, ',');
-        if (!j_get(asset, n, "name", name, sizeof name) || strcmp(name, UPDATE_ASSET)) continue;
-        if (!j_get(asset, n, "browser_download_url", m->url, sizeof m->url) ||
-            !j_get(asset, n, "size", size, sizeof size) || !j_get(asset, n, "digest", digest, sizeof digest) ||
+        if (!json_path(asset, n, "name", name, sizeof name) || strcmp(name, UPDATE_ASSET)) continue;
+        if (!json_path(asset, n, "browser_download_url", m->url, sizeof m->url) ||
+            !json_path(asset, n, "size", size, sizeof size) || !json_path(asset, n, "digest", digest, sizeof digest) ||
             !starts_with(digest, "sha256:") || strlen(digest) != 71)
             return update_fail("the release's %s has no url, size or sha256 digest", UPDATE_ASSET);
         m->size = _strtoi64(size, 0, 10);
@@ -189,7 +189,7 @@ static bool update_parse(const char *json, i64 len, const u8 key[64], UpdateMani
         return update_fail("the release's %s is %lld bytes", UPDATE_ASSET, (long long)m->size);
     static char notes[1 << 16];
     const char *mark = "<!-- rekodr-sig ";
-    char *at = j_get(json, len, "body", notes, sizeof notes) ? strstr(notes, mark) : 0;
+    char *at = json_path(json, len, "body", notes, sizeof notes) ? strstr(notes, mark) : 0;
     char sig[130] = {};
     if (!at || sscanf_s(at + strlen(mark), "%129[0-9a-fA-F]", sig, (unsigned)sizeof sig) != 1)
         return update_fail("the release isn't signed");

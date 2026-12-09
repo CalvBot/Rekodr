@@ -121,20 +121,20 @@ static bool wu_parse(const char *json, i64 len, const u8 keys[2][64], WorkerRele
     *r = {};
     char fix[8], stage[8], sig[132], key_name[16];
     i32 key = -1;
-    if (j_get(json, len, "key", key_name, sizeof key_name))
+    if (json_path(json, len, "key", key_name, sizeof key_name))
         for (i32 i = 0; i < 2; i++)
             if (!strcmp(key_name, WORKER_KEY_NAMES[i])) key = i;
     u8 zero[64] = {};
     if (key < 0 || !memcmp(keys[key], zero, 64)) return snprintf(why, cap, "it names no key this app has"), false;
-    if (!j_get(json, len, "version", r->version, sizeof r->version) || !wu_version_ok(r->version))
+    if (!json_path(json, len, "version", r->version, sizeof r->version) || !wu_version_ok(r->version))
         return snprintf(why, cap, "no version"), false;
-    if (!j_get(json, len, "fix", fix, sizeof fix) || (strcmp(fix, "true") && strcmp(fix, "false")) ||
-        !j_get(json, len, "stage", stage, sizeof stage) || !j_get(json, len, "sig", sig, sizeof sig))
+    if (!json_path(json, len, "fix", fix, sizeof fix) || (strcmp(fix, "true") && strcmp(fix, "false")) ||
+        !json_path(json, len, "stage", stage, sizeof stage) || !json_path(json, len, "sig", sig, sizeof sig))
         return snprintf(why, cap, "%s has no fix, stage or signature", r->version), false;
     r->fix = !strcmp(fix, "true");
     r->stage = atoi(stage);
     if (r->stage < 1 || r->stage > 100) return snprintf(why, cap, "%s has stage %s", r->version, stage), false;
-    j_get(json, len, "note", r->note, sizeof r->note);
+    json_path(json, len, "note", r->note, sizeof r->note);
     for (const char *c = r->note; *c; c++)
         if ((u8)*c < ' ' || (u8)*c > '~') return snprintf(why, cap, "%s's note isn't plain text", r->version), false;
     Json j = {json, json + len};
