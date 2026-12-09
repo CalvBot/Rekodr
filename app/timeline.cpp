@@ -1192,8 +1192,8 @@ static i64 tl_play_end(i64 at)
 static void tl_play_stop()
 {
     Timeline &tl = g_app.timeline;
-    bool had = tl.player.open || tl.ahead.open || tl.play.job || tl.play.path.s[0] || tl.next.job || tl.next.path.s[0] || tl.rest.job ||
-               tl.rest.path.s[0];
+    bool had = tl.player.open || tl.ahead.open || tl.play.job || tl.play.path.s[0] || tl.next.job ||
+               tl.next.path.s[0] || tl.rest.job || tl.rest.path.s[0];
     player_close(&tl.player);
     player_close(&tl.ahead);
     tl_piece_drop(tl.play);
