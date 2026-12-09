@@ -5199,14 +5199,23 @@ static bool opt_storage_head(const char *id, LinkHost host, const char *name, co
 // head has Set up again, Remove from Cloudflare and Sign out (Cancel while the browser is out), and the card opens
 // to the space, the month's reads, today's page requests, clip page updates and, last, the Advanced rows.
 // The links' name, rekodr.<name>.workers.dev, and Change link name, which opens the address window as a change
-// (r2_address_change_open). Links on a domain of the player's own have no such name: the button is off.
+// (r2_address_change_open), beside a red warning that a new name stops every link already shared. Links on a domain
+// of the player's own have no such name: the button is off and there's no warning.
 static void opt_link_name_row()
 {
     const char *url = g_app.config.r2_public_url;
     bool named = r2_ready() && r2_link_name(url)[0];
-    const char *words = "Change link name";
-    f32 bw = text_w(g_font, words) + dp(32);
-    opt_row_begin("Link name", named ? url + 8 : "Not set up", bw);
+    const char *words = "Change link name", *warn = ICON_WARNING "  Links already shared stop working";
+    f32 bw = text_w(g_font, words) + dp(32), ww = named ? text_w(g_font_small, warn) + dp(16) : 0;
+    opt_row_begin("Link name", named ? url + 8 : "Not set up", bw + ww);
+    if (named) {
+        ImVec2 at = ImGui::GetCursorScreenPos();
+        f32 sh = g_font_small->FontSize;
+        ImGui::GetWindowDrawList()->AddText(g_font_small, sh,
+                                            ImVec2(at.x, floorf(at.y + (ImGui::GetFrameHeight() - sh) / 2)),
+                                            col32(COL_RED), warn);
+        ImGui::SetCursorScreenPos(ImVec2(at.x + ww, at.y));
+    }
     if (kit_button("Change link name##r2linkname", KIT_SECONDARY, ImVec2(bw, 0), named)) {
         dev_click("options", "r2 change link name");
         r2_address_change_open();
