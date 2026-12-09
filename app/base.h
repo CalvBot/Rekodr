@@ -388,6 +388,18 @@ static char *read_file(const wchar_t *path, i64 *size_out)
     return buf;
 }
 
+// Writes `text` as the whole of the file at `path`, replacing it. False if it couldn't (the caller logs why it
+// mattered).
+static bool write_whole_file(const wchar_t *path, const char *text)
+{
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    BOOL ok = WriteFile(f, text, (DWORD)strlen(text), &written, 0);
+    CloseHandle(f);
+    return ok && written == strlen(text);
+}
+
 static const char *const MONTH_NAMES[] = {"January", "February", "March", "April", "May", "June", "July", "August",
                                           "September", "October", "November", "December"};
 static const char *month_name(i32 month) { return MONTH_NAMES[(month + 11) % 12]; } // 1 = January; "%.3s" for Jan
