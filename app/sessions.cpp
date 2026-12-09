@@ -968,6 +968,28 @@ static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name, const P
     return s->id;
 }
 
+// The Timeline's Save session: a session made by hand from `idx` and saved with `audio`. It gets its record in Data
+// and shows under unsaved sessions if the save fails. No name typed: the game played most in the range, as an
+// automatic session would be named. The save's job, 0 if it isn't saving.
+static u32 sessions_save_range(const BufferIdx &idx, i64 from_us, i64 to_us, const char *typed, const ClipAudio &audio,
+                               const Path *buffer)
+{
+    char name[128];
+    str_set(name, typed);
+    const char *n = trim(name);
+    GameTime top[1];
+    if (!n[0] && games_in(idx, from_us, to_us, top, 1)) n = top[0].exe;
+    u32 sid = sessions_add_manual(from_us, to_us, n, buffer);
+    if (!sid) return 0;
+    if (Session *made = session_find(sid)) {
+        made->audio = audio;
+        made->audio_own = true;
+    }
+    sessions_save(sid);
+    const Session *ses = session_find(sid);
+    return ses && ses->state == SES_SAVING ? ses->job : 0;
+}
+
 // Change game on an unsaved session (one not saved or being saved): it is filed under `game`, and so is what is saved
 // from it; detection doesn't rename it again. The service is told, as for a clip, with the clues of the session's
 // own run when its exe is shared (gamedb_pick). True when the game changed.
