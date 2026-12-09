@@ -792,18 +792,6 @@ static i32 ek_fill(const Marker &have, const EkLogMark &m)
     return n;
 }
 
-static void ek_post(i64 t, u32 event, u8 colour, const char *note, const char *detail)
-{
-    Event e = {};
-    e.kind = EV_MARKER;
-    e.a = t;
-    e.b = colour;
-    char d[256];
-    marker_detail_event(d, event, detail);
-    snprintf(e.text, sizeof e.text, "%s\t%s", note, d);
-    event_post(e);
-}
-
 // Each run's output logs in <dir>\Logs, oldest first, read for raids and markers.
 static void ek_logs(const wchar_t *dir, u32 events, EkRaid *raids, i32 rcap, i32 *rn, EkLogMark *marks, i32 mcap, i32 *mn)
 {
@@ -875,7 +863,7 @@ static DWORD WINAPI ek_thread(void *arg)
         if (m.t_us <= done.marks_us || m.t_us > now - EK_SETTLE) continue;
         if (keep_at(m.t_us)) { // none from while recording was off (keep.cpp)
             if (const Marker *have = ek_marked(m.t_us, EK_SAME, m.note, 0)) keyed += ek_fill(*have, m);
-            else ek_post(m.t_us, m.event, m.colour, m.note, m.detail), put++;
+            else am_post_late(m.t_us, m.event, m.colour, m.note, m.detail), put++;
         }
         done.marks_us = m.t_us;
         changed = true;
@@ -903,7 +891,7 @@ static DWORD WINAPI ek_thread(void *arg)
             marker_detail_add(detail, "side", kills[k].side);
             marker_detail_add(detail, "weapon", kills[k].weapon);
             i64 t = r.spawn_us + kills[k].secs * 1000000ll + 500000;
-            if (keep_at(t) && !ek_marked(t, 1500000, note, detail)) ek_post(t, AM_KILL, 4, note, detail), put++;
+            if (keep_at(t) && !ek_marked(t, 1500000, note, detail)) am_post_late(t, AM_KILL, 4, note, detail), put++;
         }
         log_line("markers: Escape from Tarkov: %d kills from the kill list of the raid that ended %lld", put, r.end_us);
         if (done.raid_count == COUNT(done.raids)) memmove(done.raids, done.raids + 1, sizeof done.raids[0] * --done.raid_count);

@@ -558,14 +558,7 @@ static void replays_post(i32 game, const ReplayMark *m, i32 n, u32 events)
 {
     for (i32 i = 0; i < n; i++) {
         if (!(events & (m[i].colour == 1 ? AM_DEATH : AM_KILL)) || !keep_at(m[i].t_us)) continue;
-        Event e = {};
-        e.kind = EV_MARKER;
-        e.a = m[i].t_us;
-        e.b = m[i].colour;
-        char d[256];
-        marker_detail_event(d, m[i].event, 0);
-        snprintf(e.text, sizeof e.text, "%s\t%s", m[i].note, d);
-        event_post(e);
+        am_post_late(m[i].t_us, m[i].event, m[i].colour, m[i].note, 0);
         log_line("markers: %s: %s, from its replay", AM_GAMES[game].name, m[i].note);
     }
 }

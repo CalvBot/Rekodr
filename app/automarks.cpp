@@ -77,6 +77,19 @@ static void am_push(AutoMark *out, i32 cap, i32 *n, u32 event, u8 colour, const 
     str_set(m.detail, detail ? detail : "");
 }
 
+// A marker at `t` (microseconds) to the main thread, for the games read after the fact (replays, Rust, Tarkov).
+static void am_post_late(i64 t, u32 event, u8 colour, const char *note, const char *detail)
+{
+    Event e = {};
+    e.kind = EV_MARKER;
+    e.a = t;
+    e.b = colour;
+    char d[256];
+    marker_detail_event(d, event, detail);
+    snprintf(e.text, sizeof e.text, "%s\t%s", note, d);
+    event_post(e);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Counter-Strike 2: what one state says, against the one before
 
