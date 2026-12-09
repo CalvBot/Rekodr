@@ -133,6 +133,25 @@ static void media_init()
     }, 0, 0);
 }
 
+// The header of a buffer writer's segment muxer (`oc`, made with the "segment" format and its streams added):
+// Matroska files of `secs` seconds, listed in `list` (list.csv, UTF-8) with times from the stream's start, in small
+// clusters flushed as they're written so a save can read the file still being written. `outer_flush` flushes the
+// segment muxer itself too: on the inner muxer alone the open file stays empty. avformat_write_header's answer.
+static int seg_write_header(AVFormatContext *oc, i32 secs, const char *list, bool outer_flush)
+{
+    AVDictionary *o = 0;
+    av_dict_set_int(&o, "segment_time", secs, 0);
+    av_dict_set(&o, "segment_format", "matroska", 0);
+    av_dict_set(&o, "segment_format_options", "cluster_time_limit=1000:flush_packets=1", 0);
+    if (outer_flush) av_dict_set(&o, "flush_packets", "1", 0);
+    av_dict_set(&o, "reset_timestamps", "0", 0);
+    av_dict_set(&o, "segment_list_type", "csv", 0);
+    av_dict_set(&o, "segment_list", list, 0);
+    int e = avformat_write_header(oc, &o);
+    av_dict_free(&o);
+    return e;
+}
+
 static const char *media_err(int e, char (&buf)[AV_ERROR_MAX_STRING_SIZE])
 {
     av_strerror(e, buf, sizeof buf);

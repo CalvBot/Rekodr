@@ -113,14 +113,11 @@ struct CamRun {
     i64    frames;        // frames encoded
 };
 
+// A small file in the run's folder. A run without its anchor.txt is skipped by every reader, so a failure is logged.
 static void cam_write_small(const Path &dir, const wchar_t *name, const char *text)
 {
-    HANDLE f =
-        CreateFileW(path_join(dir, name).s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-    if (f == INVALID_HANDLE_VALUE) return;
-    DWORD written;
-    WriteFile(f, text, (DWORD)strlen(text), &written, 0);
-    CloseHandle(f);
+    if (!write_whole_file(path_join(dir, name).s, text))
+        log_line("webcam: couldn't write %ls (%d)", name, (int)GetLastError());
 }
 
 struct CamCapture {
@@ -213,19 +210,7 @@ static bool cam_start_output(CamRun *r, CamCapture *c)
     e = avcodec_parameters_from_context(st->codecpar, c->enc);
     st->time_base = c->enc->time_base;
     st->avg_frame_rate = c->enc->framerate;
-    AVDictionary *d = 0;
-    char secs[8];
-    snprintf(secs, sizeof secs, "%d", SEGMENT_SECS);
-    av_dict_set(&d, "segment_time", secs, 0);
-    av_dict_set(&d, "segment_format", "matroska", 0);
-    // flush_packets for the inner Matroska muxer too; on the segment muxer alone the open file stays empty
-    av_dict_set(&d, "segment_format_options", "cluster_time_limit=1000:flush_packets=1", 0);
-    av_dict_set(&d, "flush_packets", "1", 0);
-    av_dict_set(&d, "reset_timestamps", "0", 0);
-    av_dict_set(&d, "segment_list_type", "csv", 0);
-    av_dict_set(&d, "segment_list", list, 0);
-    if (e >= 0) e = avformat_write_header(c->oc, &d);
-    av_dict_free(&d);
+    if (e >= 0) e = seg_write_header(c->oc, SEGMENT_SECS, list, true);
     if (e < 0) return cam_fail(r, "the camera's files", e);
     c->header = true;
     char text[32];

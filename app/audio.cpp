@@ -177,16 +177,6 @@ static void audio_file_safe(const char *exe, wchar_t *out, i32 cap)
     out[o] = 0;
 }
 
-static bool write_whole_file(const wchar_t *path, const char *text)
-{
-    HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    BOOL ok = WriteFile(f, text, (DWORD)strlen(text), &written, 0);
-    CloseHandle(f);
-    return ok && written == strlen(text);
-}
-
 // How a stream's sound is stored: one libopus stream (128 kbit/s, 20 ms packets) cut into 10 s Matroska files by
 // FFmpeg's segment muxer, which lists them in list.csv. The encoder starts with OPUS_LEAD samples of priming, and
 // every file carries that as its codec delay, which a decoder skips at the start of each file it opens. Saves decode
@@ -286,17 +276,7 @@ static bool audio_enc_open(AudioEnc *e, const Path &dir)
         audio_enc_close(e);
         return audio_enc_fail("starting the encoder", r < 0 ? r : AVERROR(ENOMEM));
     }
-    AVDictionary *mopts = 0;
-    av_dict_set(&mopts, "segment_time", "10", 0);
-    av_dict_set(&mopts, "segment_format", "matroska", 0);
-    // flush_packets for the inner Matroska muxer too; on the segment muxer alone the open file stays empty
-    av_dict_set(&mopts, "segment_format_options", "cluster_time_limit=1000:flush_packets=1", 0);
-    av_dict_set(&mopts, "flush_packets", "1", 0);
-    av_dict_set(&mopts, "reset_timestamps", "0", 0);
-    av_dict_set(&mopts, "segment_list_type", "csv", 0);
-    av_dict_set(&mopts, "segment_list", list, 0);
-    r = avformat_write_header(e->oc, &mopts);
-    av_dict_free(&mopts);
+    r = seg_write_header(e->oc, 10, list, true);
     if (r < 0) {
         audio_enc_close(e);
         return audio_enc_fail("starting the files", r);

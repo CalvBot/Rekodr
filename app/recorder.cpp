@@ -966,16 +966,9 @@ static i64 cap_anchor(const Path &run_dir)
 {
     char text[32];
     i64 at = now_us();
-    i32 n = snprintf(text, sizeof text, "%lld", at);
-    Path anchor = path_join(run_dir, L"anchor.txt");
-    HANDLE f = CreateFileW(anchor.s, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-    if (f == INVALID_HANDLE_VALUE) {
+    snprintf(text, sizeof text, "%lld", at);
+    if (!write_whole_file(path_join(run_dir, L"anchor.txt").s, text))
         log_line("couldn't write the video anchor (%d)", (int)GetLastError());
-        return at;
-    }
-    DWORD written;
-    WriteFile(f, text, (DWORD)n, &written, 0);
-    CloseHandle(f);
     return at;
 }
 
@@ -991,15 +984,7 @@ static bool cap_open_file(Capture *c, CapRun *r)
     e = avcodec_parameters_from_context(r->st->codecpar, r->enc);
     if (e < 0) return cap_fail(c, "the segments", e);
     r->st->time_base = r->enc->time_base;
-    AVDictionary *o = 0;
-    av_dict_set_int(&o, "segment_time", SEGMENT_SECS, 0);
-    av_dict_set(&o, "segment_format", "matroska", 0);
-    av_dict_set(&o, "segment_format_options", "cluster_time_limit=1000:flush_packets=1", 0);
-    av_dict_set(&o, "reset_timestamps", "0", 0);
-    av_dict_set(&o, "segment_list_type", "csv", 0);
-    av_dict_set(&o, "segment_list", list, 0);
-    e = avformat_write_header(r->oc, &o);
-    av_dict_free(&o);
+    e = seg_write_header(r->oc, SEGMENT_SECS, list, false);
     if (e < 0) return cap_fail(c, "the segments", e);
     r->header = true;
     return true;
