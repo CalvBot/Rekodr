@@ -307,12 +307,13 @@ static bool g_r2_stub;
 // ---------------------------------------------------------------------------------------------------------------
 // Prices and limits
 
-// The free storage is the account's, shared with its other buckets. What Rekodr may store, in bytes: 8 of the free
-// 10 GB less what the other buckets hold (`others`, bytes), so 2 GB stay spare for the analytics' lag and a page
-// that comes out bigger than its room; never paid space. While the account's total isn't known (`others` < 0) shares
+// The free storage is the account's, shared with its other buckets. What Rekodr may store, in bytes: 9.5 of the free
+// 10 GB less what the other buckets hold (`others`, bytes); never paid space. R2 bills storage as the month's average
+// of each day's peak, rounded up to a whole GB past the free 10, so a day over doesn't bill by itself; the 0.5 GB
+// spare covers the other buckets' growth the analytics haven't shown yet and a page bigger than its room. While the account's total isn't known (`others` < 0) shares
 // are sized for 2 GB, but nothing uploads (r2_run_upload). Before each upload the whole bucket is listed for its real
 // size and the oldest links are deleted, and the deletes confirmed by listing again, until the upload fits.
-static const f64 R2_CAP_GB = 8, R2_UNREAD_GB = 2;
+static const f64 R2_CAP_GB = 9.5, R2_UNREAD_GB = 2;
 static i64 r2_space(i64 others)
 {
     if (others < 0) return (i64)(R2_UNREAD_GB * (f64)R2_GB);
