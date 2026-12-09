@@ -5429,7 +5429,7 @@ static void options_sharing()
 // under the name, and its extras under them; they grey while the game is off and keep their ticks. Which cards are
 // open is saved (am_open).
 struct AmChoice { u32 bit; const char *label; };
-static const f32 AM_ART_W = 32, AM_ART_H = 48, AM_PAD = 14, AM_HEAD_H = 68;
+static const f32 AM_ART_W = 64, AM_ART_H = 96, AM_PAD = 14, AM_HEAD_H = 124;
 static ImVec2 g_am_row;
 static bool g_am_row_open;
 static f32 g_am_row_alpha;
