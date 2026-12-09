@@ -17,8 +17,17 @@ enum LibEventKind : i64 {
     LIB_EV_RESULTS, // thumbnails or strips are ready to upload
     LIB_EV_MEDIA,   // b: (tag << 32) | MF_MEDIA_ENGINE_EVENT; text: "<param1> <param2>"
     LIB_EV_DELETED, // b: (how many were to go << 32) | how many went; a Delete of the selection has finished
-    LIB_EV_STEP,    // frames fetched for stepping back are ready (player.cpp, step_landed)
+    LIB_EV_WAKE,    // a worker has something to show: frames for stepping back (step_landed), the webcam's copy
 };
+
+// From a worker thread: the UI draws again (ui_wake is the UI thread's alone)
+static void lib_wake_post()
+{
+    Event e = {};
+    e.kind = EV_LIBRARY;
+    e.a = LIB_EV_WAKE;
+    event_post(e);
+}
 
 struct MediaFoundation {
     bool                        started, failed;
@@ -227,10 +236,7 @@ static DWORD WINAPI step_fill_thread(void *arg)
         free(f);
         return 0;
     }
-    Event e = {};
-    e.kind = EV_LIBRARY;
-    e.a = LIB_EV_STEP;
-    event_post(e);
+    lib_wake_post();
     return 0;
 }
 
