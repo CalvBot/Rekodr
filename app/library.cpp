@@ -826,13 +826,31 @@ done:
     return pixels;
 }
 
-// The strip for a file: 24 frames across its length, 320 wide each. Made once, then read from the cache.
+static void lib_mark_failed(const Path &p)
+{
+    HANDLE f = CreateFileW(p.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+}
+
+// The strip for a file: 24 frames across its length, 320 wide each. Made once, then read from the cache. A file
+// that couldn't give one is marked (<strip>.failed beside it) and isn't tried again.
 static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
 {
     if (file_exists(jpg.s)) return true;
     if (duration <= 0) return false;
-    Path tmp = {};
+    Path tmp = {}, failed = {};
     swprintf(tmp.s, MAX_PATH, L"%s.tmp.jpg", jpg.s);
+    swprintf(failed.s, MAX_PATH, L"%s.failed", jpg.s);
+    if (file_exists(failed.s)) return false;
+    // Past a few minutes: a seek to each frame's place, reading keyframes alone for up to 10 s after it, a few
+    // seconds in all. Reading the whole of an hours-long session would take minutes.
+    if (duration > 180) {
+        bool ok = export_strip(src, (i64)(duration * 1e6), LIB_STRIP_FRAMES, 320, 10000000, 120000, tmp) &&
+                  MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING);
+        DeleteFileW(tmp.s);
+        if (!ok) lib_mark_failed(failed);
+        return ok;
+    }
     char vf[256];
     snprintf(vf, sizeof vf, "tpad=stop_mode=clone:stop_duration=3,fps=%d/%.3f,scale=320:-2:flags=bilinear,tile=%dx1",
              (int)LIB_STRIP_FRAMES, duration, (int)LIB_STRIP_FRAMES);
@@ -843,6 +861,7 @@ static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
             return true;
         DeleteFileW(tmp.s);
     }
+    lib_mark_failed(failed);
     return false;
 }
 

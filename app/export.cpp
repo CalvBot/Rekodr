@@ -265,6 +265,45 @@ static bool export_jpeg(const Path &src, i64 seek_us, i64 duration_us, bool keys
     return code == 0 && GetFileAttributesW(jpg.s) != INVALID_FILE_ATTRIBUTES;
 }
 
+// A strip of `frames` pictures `width` wide, side by side, spread evenly over `duration_us` of `src`, as one JPEG at
+// `jpg`. Each picture is the first keyframe at or after its place, read with a seek and keyframes alone, at most
+// `look_us` past it, so a long file costs `frames` short reads rather than a decode of the whole file. False, and no
+// file, if any place has no keyframe that close or it takes longer than timeout_ms.
+static bool export_strip(const Path &src, i64 duration_us, i32 frames, i32 width, i64 look_us, u32 timeout_ms,
+                         const Path &jpg)
+{
+    MediaJob *j = (MediaJob *)malloc(sizeof *j);
+    if (!j) return false;
+    media_job_reset(j);
+    char graph[8192];
+    i32 n = 0;
+    for (i32 k = 0; k < frames; k++) {
+        MediaIn *in = media_add_input(j, src, false);
+        if (!in) break;
+        in->seek_us = (i64)((k + 0.5) * duration_us / frames);
+        in->duration_us = look_us;
+        in->keys_only = true;
+        n += snprintf(graph + n, sizeof graph - n, "[%d:v]scale=%d:-2:flags=bilinear,trim=end_frame=1,setpts=PTS-STARTPTS[s%d];",
+                      k, width, k);
+    }
+    for (i32 k = 0; k < frames; k++) n += snprintf(graph + n, sizeof graph - n, "[s%d]", k);
+    snprintf(graph + n, sizeof graph - n, "hstack=inputs=%d,format=yuvj420p,trim=end_frame=1[v]", frames);
+    j->graph = graph;
+    MediaOut *o = media_add_output(j, "v", false);
+    str_set(o->encoder, "mjpeg");
+    snprintf(o->opts, sizeof o->opts, "flags=+qscale global_quality=%d", 6 * FF_QP2LAMBDA);
+    j->out_path = jpg;
+    str_set(j->out_format, "mjpeg");
+    j->below_normal = true;
+    u64 deadline = GetTickCount64() + timeout_ms;
+    j->cancelled = export_past;
+    j->ctx = &deadline;
+    i32 code = export_media(j, 0);
+    if (code != 0) log_line("export: no strip from %ls: %s", src.s, code == -2 ? "it took too long" : j->error);
+    free(j);
+    return code == 0 && GetFileAttributesW(jpg.s) != INVALID_FILE_ATTRIBUTES;
+}
+
 // How busy the GPUs' video encoders are, in percent: the busiest encoder engine's use by every process together,
 // over a quarter second, from Windows' GPU Engine counters. 0 when the counters can't be read.
 static f64 gpu_encode_load()
