@@ -448,7 +448,7 @@ static ToastClip toast_clip_for(const Config &c, const char *game_exe)
     for (i32 i = 0; game_exe && game_exe[0] && i < c.app_count; i++)
         if (!strcmp(c.apps[i].exe.s, game_exe) && c.apps[i].toast_clip != TOAST_CLIP_DEFAULT)
             return c.apps[i].toast_clip;
-    return c.toast_clip == TOAST_CLIP_DEFAULT ? TOAST_CLIP_FULL : c.toast_clip;
+    return c.toast_clip;
 }
 
 // A height clips can be kept at (SAVE_HEIGHTS), else 0: as recorded.
