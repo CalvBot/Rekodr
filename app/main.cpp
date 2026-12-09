@@ -714,7 +714,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES);
     recorder_start();
     audio_start();
-    bm_start(); // a buffer move Rekodr was closed in the middle of carries on
+    bm_start(); // a buffer move Rekodr was closed in the middle of carries on; one in the fallback goes home
     if (g_app.config.auto_update) update_start();
     gamedb_start(g_app.config.game_lookup);
     workerupd_start();

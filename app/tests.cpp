@@ -217,6 +217,7 @@ static void test_capture_allowed()
 {
     static Config c;
     config_defaults(&c, g_app.paths);
+    T(!wcscmp(c.buffer_dir.s, path_join(c.save_dir, L"buffer").s)); // a new install's buffer: in its save folder
     {
         AsRealCopy real;
         T(capture_allowed(c));
@@ -11996,7 +11997,7 @@ static void test_setup_folder()
     wcscpy_s(share.s, L"\\\\nas\\videos\\Rekodr"); // a default that is on no drive
     T(!wcscmp(setup_folder_on(share, L'C').s, L"C:\\Rekodr"));
 
-    // The buffer follows the save folder's drive, unless the player put it somewhere else
+    // The buffer is a folder in the save folder, C: too, unless the player put it somewhere else
     Path buf = {}, d_save = {}, e_save = {}, own = {};
     wcscpy_s(buf.s, L"C:\\Users\\me\\AppData\\Local\\Rekodr\\buffer");
     wcscpy_s(d_save.s, L"D:\\Rekodr");
@@ -12004,8 +12005,12 @@ static void test_setup_folder()
     wcscpy_s(own.s, L"F:\\MyBuffer");
     T(!wcscmp(setup_buffer_for(def, d_save, buf, buf).s, L"D:\\Rekodr\\buffer"));
     T(!wcscmp(setup_buffer_for(d_save, e_save, path_join(d_save, L"buffer"), buf).s, L"E:\\Games\\Footage\\buffer"));
-    T(!wcscmp(setup_buffer_for(d_save, def, path_join(d_save, L"buffer"), buf).s, buf.s)); // back on C: the default
-    T(!wcscmp(setup_buffer_for(def, share, buf, buf).s, buf.s));                         // a share: the default
+    T(!wcscmp(setup_buffer_for(d_save, def, path_join(d_save, L"buffer"), buf).s,
+              L"C:\\Users\\me\\Videos\\Rekodr\\buffer")); // back on C: in the save folder there
+    T(!wcscmp(setup_buffer_for(def, share, buf, buf).s, buf.s)); // a share: the fallback
+    T(!wcscmp(config_buffer_in(d_save, g_app.paths).s, L"D:\\Rekodr\\buffer") &&
+      !wcscmp(config_buffer_in(def, g_app.paths).s, L"C:\\Users\\me\\Videos\\Rekodr\\buffer") &&
+      !wcscmp(config_buffer_in(share, g_app.paths).s, config_default_buffer_dir(g_app.paths).s));
     T(!wcscmp(setup_buffer_for(def, d_save, own, buf).s, own.s));                        // Options' own folder stays
 
     // A missing drive records into the default folder and keeps the setting; the drive coming back restores it

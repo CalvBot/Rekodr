@@ -190,7 +190,8 @@ static Path config_default_save_dir()
     return p;
 }
 
-// The buffer's folder when the player picks none: <local>\buffer, or <REKODR_HOME>\buffer in a test copy.
+// The buffer's fallback folder, while the drive of the one set is missing (config_buffer_follow): <local>\buffer, or
+// <REKODR_HOME>\buffer in a test copy.
 static Path config_default_buffer_dir(const Paths &paths)
 {
     wchar_t home[MAX_PATH] = {};
@@ -198,6 +199,14 @@ static Path config_default_buffer_dir(const Paths &paths)
     Path p = {};
     swprintf(p.s, MAX_PATH, L"%s\\buffer", home);
     return p;
+}
+
+// Where the buffer goes for a save folder: a plain "buffer" folder in it, beside Clips and Sessions, on whatever drive
+// it is, so the space the buffer takes is on the drive picked for the footage and can be seen there. A save folder on
+// no drive letter (a network share) keeps the buffer in the fallback folder.
+static Path config_buffer_in(const Path &save, const Paths &paths)
+{
+    return save.s[0] && save.s[1] == L':' ? path_join(save, L"buffer") : config_default_buffer_dir(paths);
 }
 
 // Whether a folder's drive is there. A path that isn't on a drive letter counts as there.
@@ -231,7 +240,7 @@ static void config_defaults(Config *c, const Paths &paths)
 {
     *c = {};
     c->save_dir = config_default_save_dir();
-    c->buffer_dir = config_default_buffer_dir(paths);
+    c->buffer_dir = config_buffer_in(c->save_dir, paths);
     c->play_dir = paths.local_dir;
     c->watch_count = watch_found(c->watch_dirs, 0, WATCH_MAX);
     const KNOWNFOLDERID *discord_in[] = {&FOLDERID_Videos, &FOLDERID_Documents};

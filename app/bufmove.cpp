@@ -582,20 +582,40 @@ static void bm_cancel()
 }
 
 // At the start: a move that Rekodr closed in the middle of carries on.
+// The buffer lives in the save folder (config_buffer_in), as a folder that shows. One recording into the fallback
+// folder while the setting isn't waiting for a missing drive goes there as a pick does, footage and all; one made
+// hidden shows again.
+static void bm_follow_save()
+{
+    Config &c = g_app.config;
+    DWORD a = GetFileAttributesW(c.buffer_dir.s);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_HIDDEN))
+        SetFileAttributesW(c.buffer_dir.s, a & ~(DWORD)FILE_ATTRIBUTE_HIDDEN);
+    Path in = config_buffer_in(c.save_dir, g_app.paths);
+    if (c.buffer_want.s[0] || _wcsicmp(c.buffer_dir.s, config_default_buffer_dir(g_app.paths).s) ||
+        !_wcsicmp(in.s, c.buffer_dir.s) || !buffer_drive_present(c.save_dir))
+        return;
+    SHCreateDirectoryExW(0, in.s, 0);
+    char in8[MAX_PATH * 3];
+    wide_to_utf8(in.s, in8, sizeof in8);
+    log_line("buffer: in the fallback folder, going to the save folder's %s", in8);
+    if (!c.buffer_size_own) config_buffer_size_for_drive(&c, in); // sized for its new drive
+    bm_pick(in);
+}
+
 static void bm_start()
 {
     Path from = {}, to = {};
-    if (bm_state_read(&from, &to)) {
-        g_bm.from = from;
-        g_bm.to = to;
-        if (!_wcsicmp(g_app.config.buffer_dir.s, from.s)) {
-            log_line("buffer: carrying on with the move");
-            bm_run(BM_COPY, bm_copy_thread);
-        } else if (!_wcsicmp(g_app.config.buffer_dir.s, to.s)) {
-            bm_run(BM_DELETE, bm_delete_thread);
-        } else {
-            DeleteFileW(bm_state_file().s);
-        }
+    if (!bm_state_read(&from, &to)) return bm_follow_save();
+    g_bm.from = from;
+    g_bm.to = to;
+    if (!_wcsicmp(g_app.config.buffer_dir.s, from.s)) {
+        log_line("buffer: carrying on with the move");
+        bm_run(BM_COPY, bm_copy_thread);
+    } else if (!_wcsicmp(g_app.config.buffer_dir.s, to.s)) {
+        bm_run(BM_DELETE, bm_delete_thread);
+    } else {
+        DeleteFileW(bm_state_file().s);
     }
 }
 
