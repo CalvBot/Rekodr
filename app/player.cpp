@@ -424,7 +424,7 @@ static void player_close(Player *p)
     engine_free(&p->engine);
     gpu_release(p->srv);
     gpu_release(p->tex);
-    if (p->set_animating) g_app.ui.animating = false;
+    g_app.ui.animating &= ~(1u << p->id);
     u8 id = p->id;
     u32 gen = p->gen;
     *p = {};
@@ -801,12 +801,10 @@ static void player_update(Player *p)
         bool waits = step_update(p);
         want = !p->error[0] && (!p->paused || p->seeking || p->has_seek || !p->frame_ready || !p->loaded || waits);
     }
-    if (want) {
-        ui.animating = true;
-        p->set_animating = true;
-    } else if (p->set_animating) {
-        ui.animating = false;
-        p->set_animating = false;
+    u32 bit = 1u << p->id;
+    if (want) ui.animating |= bit;
+    else if (ui.animating & bit) {
+        ui.animating &= ~bit;
         ui_wake(2);
     }
 }
@@ -861,8 +859,12 @@ static bool player_copy_frame(const Player &p)
     if (SUCCEEDED(g_gpu.context->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
         u32 w = d.Width, h = d.Height, row = w * 4;
         mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + (size_t)row * h);
-        if (mem) {
-            u8 *out = (u8 *)GlobalLock(mem);
+        u8 *out = mem ? (u8 *)GlobalLock(mem) : 0;
+        if (mem && !out) {
+            GlobalFree(mem);
+            mem = 0;
+        }
+        if (out) {
             BITMAPINFOHEADER bh = {};
             bh.biSize = sizeof bh;
             bh.biWidth = (LONG)w;

@@ -451,7 +451,7 @@ struct Ui {
     bool   privacy_open; // open the privacy policy (PRIVACY.md, built in)
     bool   setup_open; // the first-run setup (setup.cpp) covers the window
     i32    frames_left; // frames still to draw after the last input or change (ImGui settles over a few)
-    bool   animating;   // something moves on its own (playback, progress): keep drawing
+    u32    animating;   // the players that move on their own, a bit per Player::id: keep drawing while any does
 };
 
 // Each module below owns one struct. Only the main thread changes it; the module's worker threads keep their own
@@ -930,7 +930,6 @@ struct Player {
     f32               rate;               // playback speed; 0 = normal
     f64               stop_at, loop_from; // editor: playing stops at the trim's end; 0 = the whole file
     char              error[256];
-    bool              set_animating; // this player asked ui.animating to keep the frames coming
     struct StepCache *step; // the library's: decoded frames for stepping back (player.cpp), 0 until paused
 };
 
