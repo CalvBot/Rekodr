@@ -2110,7 +2110,7 @@ static void ed_caption(const char *label)
 #include "adv_editor.cpp"
 
 // The edit as a Final Cut Pro 7 XML (xmeml) sequence, which DaVinci Resolve and Premiere Pro import: Export XML,
-// and Open in for those two.
+// and Open in for Resolve.
 // The rate is the file's: a whole timebase, marked NTSC when the file runs at timebase * 1000/1001 (59.94 is 60),
 // frames counted at the file's real rate. The sequence starts at timecode 00:00:00:00 and mixes to stereo.
 // A Simple edit is its pieces one after another, each a clip on every track; an Advanced edit is its items, each a
@@ -2444,8 +2444,8 @@ static void ed_export_xml_show()
     ed.result_error = false;
 }
 
-// Open in for an editor that takes the XML (OpenWith.xml): neither takes it on its command line, so the editor
-// starts bare and the XML is shown in Explorer, with where to import it.
+// Open in for DaVinci Resolve, which takes the XML (OpenWith.xml): not on its command line, so it starts bare and the
+// XML is shown in Explorer, with where to import it.
 static void ed_open_in(i32 i)
 {
     Editor &ed = g_app.editor;
@@ -2459,9 +2459,7 @@ static void ed_open_in(i32 i)
         return;
     }
     log_line("editor: started %s for the XML", o.name);
-    bool resolve = o.kind < 0;
-    snprintf(ed.result, sizeof ed.result, "Saved %s. In %s: %s, then pick it.", name, o.name,
-             resolve ? "File > Import > Timeline" : "File > Import");
+    snprintf(ed.result, sizeof ed.result, "Saved %s. In %s: File > Import > Timeline, then pick it.", name, o.name);
     ed.result_error = false;
 }
 
@@ -2670,8 +2668,8 @@ static void ed_edit_tab(f32 w)
     if (kit_button(ICON_RIGHT "  Redo", KIT_GHOST, ImVec2(bw, 0), ed.redo_count > 0)) ed_undo(true);
     ImGui::Dummy(ImVec2(1, kit_px(8)));
 
-    // Export XML first, then the video editors found, each as its icon: Resolve and Premiere get the edit as XML,
-    // the rest the clip (editors.cpp)
+    // Export XML first, then the video editors found, each as its icon: Resolve gets the edit as XML, the rest the
+    // clip (editors.cpp)
     ed_caption("OPEN IN");
     if (g_ed_show_open_in) { // `show open-in`
         ImGui::SetScrollHereY(0.3f);

@@ -11185,12 +11185,8 @@ static void test_edit_xml()
     T(xml_balanced(text) && strstr(text, "<timebase>60</timebase><ntsc>FALSE</ntsc>") && !strstr(text, "<ntsc>TRUE"));
     ed = blank;
 
-    // Premiere Pro is found like the other editors, and gets the XML
-    i32 pr = -1;
-    for (i32 k = 0; k < EDITOR_KINDS; k++)
-        if (!strcmp(EDITOR_KIND[k].name, "Premiere Pro")) pr = k;
-    T(pr >= 0 && EDITOR_KIND[pr].xml && !strcmp(EDITOR_IDS[pr], "premiere"));
-    T(name_fits(L"Adobe Premiere Pro.exe", EDITOR_KIND[pr].exe));
+    // Premiere Pro is never looked for: Rekodr can't open a file in it, only write the XML it imports
+    for (i32 k = 0; k < EDITOR_KINDS; k++) T(strcmp(EDITOR_KIND[k].name, "Premiere Pro"));
 }
 
 // The settings search: every word somewhere in a row's texts, in any case
