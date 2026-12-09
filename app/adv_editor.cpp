@@ -469,7 +469,7 @@ static DWORD WINAPI cam_copy_thread(void *arg)
     }
     LONG was = InterlockedCompareExchange(&c->state, ok ? CAM_COPIED : CAM_COPY_FAILED, CAM_COPYING);
     if (!ok || was == CAM_COPY_DROPPED) DeleteFileW(c->dst.s);
-    ui_wake();
+    lib_wake_post();
     cam_copy_release(c);
     return 0;
 }
