@@ -721,80 +721,9 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
     f32 max_scroll = content - (area1 - area0) > 0 ? content - (area1 - area0) : 0;
     f32 rows_y1 = nc + nt ? area1 : color_y + lane_h;
 
-    // The wheel pans; with Alt it zooms around the mouse, with Alt and Shift around the playhead; Shift alone sets the
-    // rows' height; over the track names it scrolls them. The middle button pans.
-    if (over && (io.MouseWheel != 0 || io.MouseWheelH != 0)) {
-        f32 wh = io.MouseWheel;
-        if (wh && io.KeyAlt) {
-            ed_view_zoom(pow(0.75, wh), !io.KeyShift && mx >= bx0 && mx < bx1 ? u_of(mx) : play_u);
-        } else if (wh && io.KeyShift) {
-            Config &cfg = g_app.config;
-            i32 v = (i32)(lane_h / kit_px(1) + 0.5f) + (wh > 0 ? 6 : -6);
-            cfg.editor_lane = v < 36 ? 36 : v > 160 ? 160 : v;
-            config_save(cfg, g_app.paths);
-        } else if (wh && my >= area0 && my < area1 && mx < bx0 && max_scroll > 0) {
-            ed.lane_scroll -= wh * lane_h * 0.6f;
-        } else {
-            ed.view_from -= (wh + io.MouseWheelH) * span * 0.15;
-            ed_view_clamp();
-        }
-    }
-    if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Middle) && ed.lane_drag == ED_DRAG_NONE && !ed.adv_drag) {
-        ed.lane_drag = ED_DRAG_PAN;
-        ed.drag_mx = mx;
-        ed.drag_t = ed.view_from;
-    }
-    if (ed.lane_drag == ED_DRAG_PAN) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
-            ed.view_from = ed.drag_t - (mx - ed.drag_mx) / bw * span;
-            ed_view_clamp();
-        } else {
-            ed.lane_drag = ED_DRAG_NONE;
-        }
-    }
-    ed.lane_scroll = ed.lane_scroll < 0 ? 0 : ed.lane_scroll > max_scroll ? max_scroll : ed.lane_scroll;
-
-    // The view bar: drag the window to pan, an end to zoom, beside it to bring it there; double-click shows it all.
-    ImGui::SetCursorScreenPos(ImVec2(bx0, bar_y - kit_px(4)));
-    ImGui::InvisibleButton("##adv_view", ImVec2(bw, bar_h + kit_px(8)));
-    {
-        auto bx = [&](f64 t) { return bx0 + (f32)(t / alen) * bw; };
-        f32 tx0 = bx(ed.view_from), tx1 = bx(ed.view_from + ed.view_span), grip = wa_grab();
-        if (ImGui::IsItemActivated()) {
-            ed.drag_mx = mx;
-            if (fabsf(mx - tx0) <= grip && mx < (tx0 + tx1) / 2) {
-                ed.lane_drag = ED_DRAG_BAR_IN;
-                ed.drag_t = ed.view_from + ed.view_span;
-            } else if (fabsf(mx - tx1) <= grip) {
-                ed.lane_drag = ED_DRAG_BAR_OUT;
-                ed.drag_t = ed.view_from;
-            } else {
-                if (mx < tx0 || mx > tx1) {
-                    ed.view_from = (mx - bx0) / bw * alen - ed.view_span / 2;
-                    ed_view_clamp();
-                }
-                ed.lane_drag = ED_DRAG_BAR;
-                ed.drag_t = ed.view_from;
-            }
-        }
-        if (ImGui::IsItemActive()) {
-            f64 bt = (f64)(mx - bx0) / bw * alen;
-            bt = bt < 0 ? 0 : bt > alen ? alen : bt;
-            if (ed.lane_drag == ED_DRAG_BAR) ed.view_from = ed.drag_t + (mx - ed.drag_mx) / bw * alen;
-            else if (ed.lane_drag == ED_DRAG_BAR_IN && bt < ed.drag_t) ed.view_from = bt, ed.view_span = ed.drag_t - bt;
-            else if (ed.lane_drag == ED_DRAG_BAR_OUT && bt > ed.drag_t) ed.view_span = bt - ed.drag_t;
-            ed_view_clamp();
-        } else if (ImGui::IsItemDeactivated()) {
-            ed.lane_drag = ED_DRAG_NONE;
-        }
-        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            ed.view_from = 0;
-            ed.view_span = alen;
-        }
-        bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
-        if (hot && (fabsf(mx - tx0) <= grip || fabsf(mx - tx1) <= grip)) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-        wa_draw_viewbar(dl, bx0, bx1, bar_y, tx0, tx1, hot, bx(0), bx(slen), bx(play_u));
-    }
+    bool idle = ed.lane_drag == ED_DRAG_NONE && !ed.adv_drag;
+    ed_view_input(over, idle, bx0, bx1, area0, area1, lane_h, max_scroll, play_u);
+    ed_view_bar("##adv_view", dl, bx0, bx1, bar_y, bar_h, play_u, 0, slen);
     from = ed.view_from;
     span = ed.view_span;
 
