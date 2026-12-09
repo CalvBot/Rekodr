@@ -12766,6 +12766,19 @@ static void test_http()
     T(http_request(q) == 200 && !strcmp(resp, "<23"));
     CloseHandle(h);
     DeleteFileW(file.s);
+    // update_get: plain http only from a test copy, a body capped below `max`
+    char ub[16], url[64];
+    snprintf(url, sizeof url, "http://127.0.0.1:%u/ok", (unsigned)w.port);
+    wchar_t home[MAX_PATH] = {};
+    DWORD had_home = GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH);
+    SetEnvironmentVariableW(L"REKODR_HOME", 0);
+    T(update_get(url, 0, sizeof ub, ub, 0, 0) == -1 && strstr(g_update.error, "not an https address"));
+    SetEnvironmentVariableW(L"REKODR_HOME", temp);
+    T(update_get(url, 0, sizeof ub, ub, 0, 0) == 5 && !strcmp(ub, "hello"));
+    T(update_get(url, 0, 5, ub, 0, 0) == -1 && strstr(g_update.error, "sent too much"));
+    snprintf(url, sizeof url, "http://127.0.0.1:%u/missing", (unsigned)w.port);
+    T(update_get(url, 0, sizeof ub, ub, 0, 0) == -1 && strstr(g_update.error, "answered 404"));
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? home : 0);
     // Nothing listening: no answer
     q.port = 1;
     q.body[1] = {};

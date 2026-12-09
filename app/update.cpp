@@ -15,10 +15,10 @@
 // key, and the exe only if it matches the signed size and hash. A check that fails (GitHub's 403 or 429 once an
 // address has used its 60 requests an hour, no network, an unsigned release) is logged and waits for the next one.
 //
-// For tests, a test copy (REKODR_HOME) may set REKODR_UPDATE_API (an http or https URL answering like the API) and
-// REKODR_UPDATE_KEY (the public key, 128 hex digits, X then Y). `rekodr.exe update-check` runs one check and
-// download in the foreground, logs what happened and exits 0 when an update was made ready; `update-check apply`
-// also swaps it in (a test copy doesn't start the new exe, which would open its window).
+// For tests, a test copy (REKODR_HOME) may set REKODR_UPDATE_API (an https URL, or http on this PC, answering
+// like the API) and REKODR_UPDATE_KEY (the public key, 128 hex digits, X then Y). `rekodr.exe update-check` runs
+// one check and download in the foreground, logs what happened and exits 0 when an update was made ready;
+// `update-check apply` also swaps it in (a test copy doesn't start the new exe, which would open its window).
 
 // The newest release of CalvBot/Rekodr. Its asset's browser_download_url redirects to GitHub's file host, which
 // WinHTTP follows (https to https only).
@@ -84,67 +84,55 @@ static bool update_test_copy_override(const wchar_t *name, wchar_t *out, i32 cap
     return is_test_copy() && GetEnvironmentVariableW(name, out, cap) && out[0];
 }
 
+// Where update_get puts a 200's body, and why it stopped taking it.
+struct UpdateGot {
+    i64                total, max;
+    char              *body;
+    FILE              *file;
+    BCRYPT_HASH_HANDLE hash;
+    const char        *why;
+};
+
+static bool update_take(HttpRequest &q, const void *data, DWORD n)
+{
+    UpdateGot &g = *(UpdateGot *)q.ctx;
+    if (q.status != 200) return true;
+    if (g.total + n > (g.file ? g.max : g.max - 1)) return g.why = "sent too much", false;
+    if (g.file) {
+        if (fwrite(data, 1, n, g.file) != n) return g.why = "the disk is full", false;
+        BCryptHashData(g.hash, (PUCHAR)data, n, 0);
+    } else {
+        memcpy(g.body + g.total, data, n);
+    }
+    g.total += n;
+    return true;
+}
+
 // GETs a URL, sending `headers` (CRLF-separated, or 0) as well. With `file` the body streams there (at most `max`
 // bytes, hashed into `hash`); otherwise it goes into `body` (at most max - 1 bytes, 0-terminated). Returns the body's
 // length, or -1 after update_fail.
-static i64 update_get(const wchar_t *url, const wchar_t *headers, i64 max, char *body, FILE *file,
+static i64 update_get(const char *url, const wchar_t *headers, i64 max, char *body, FILE *file,
                       BCRYPT_HASH_HANDLE hash)
 {
-    URL_COMPONENTS uc = {sizeof uc};
-    wchar_t host[256], path[2048], query[1024];
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = COUNT(host);
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = COUNT(path);
-    uc.lpszExtraInfo = query;
-    uc.dwExtraInfoLength = COUNT(query);
-    if (!WinHttpCrackUrl(url, 0, 0, &uc)) return update_fail("a bad address: %ls", url), -1;
-    if (wcscat_s(path, query)) return update_fail("too long an address: %ls", url), -1; // with its ?query
-    if (uc.nScheme != INTERNET_SCHEME_HTTPS && !is_test_copy()) return update_fail("not https: %ls", url), -1;
-    i64 total = -1;
-    HINTERNET session = WinHttpOpen(L"Rekodr/" REKODR_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
-    HINTERNET conn = session ? WinHttpConnect(session, host, uc.nPort, 0) : 0;
-    HINTERNET req = conn ? WinHttpOpenRequest(conn, L"GET", path, 0, 0, 0,
-                                              uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : 0;
-    DWORD status = 0, len = sizeof status;
-    if (req) WinHttpSetTimeouts(req, 15000, 15000, 30000, 60000);
-    if (!req || !WinHttpSendRequest(req, headers, headers ? (DWORD)-1 : 0, 0, 0, 0, 0) ||
-        !WinHttpReceiveResponse(req, 0) ||
-        !WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &status, &len, 0)) {
-        update_fail("couldn't reach %ls (error %d)", host, (int)GetLastError());
-    } else if (status != 200) {
-        update_fail("%ls answered %u", host, (unsigned)status);
-    } else {
-        static char buf[1 << 16];
-        total = 0;
-        for (;;) {
-            DWORD got = 0;
-            if (g_update.stop) { total = -1; break; }
-            if (!WinHttpReadData(req, buf, sizeof buf, &got)) {
-                update_fail("the download broke off (error %d)", (int)GetLastError());
-                total = -1;
-                break;
-            }
-            if (!got) break;
-            if (total + got > (file ? max : max - 1)) {
-                update_fail("%ls sent more than %lld bytes", host, (long long)max);
-                total = -1;
-                break;
-            }
-            if (file) {
-                if (fwrite(buf, 1, got, file) != got) { update_fail("the disk is full"); total = -1; break; }
-                BCryptHashData(hash, (PUCHAR)buf, got, 0);
-            } else {
-                memcpy(body + total, buf, got);
-            }
-            total += got;
-        }
-        if (body && total >= 0) body[total] = 0;
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (conn) WinHttpCloseHandle(conn);
-    if (session) WinHttpCloseHandle(session);
-    return total;
+    HttpRequest q = {};
+    wchar_t host[256], path[3072];
+    if (!http_url_split(url, q, host, COUNT(host), path, COUNT(path)) || (q.plain && !is_test_copy()))
+        return update_fail("not an https address: %s", url), -1;
+    UpdateGot g = {0, max, body, file, hash, 0};
+    q.method = L"GET";
+    q.headers = headers;
+    q.agent = L"Rekodr/" REKODR_VERSION;
+    q.timeouts[0] = q.timeouts[1] = 15000, q.timeouts[2] = 30000, q.timeouts[3] = 60000;
+    q.take = update_take;
+    q.ctx = &g;
+    q.stop = &g_update.stop;
+    u32 status = http_request(q);
+    if (g.why) return update_fail("%ls %s", host, g.why), -1;
+    if (g_update.stop) return -1;
+    if (!status) return update_fail("couldn't reach %ls (error %d)", host, (int)q.error), -1;
+    if (status != 200) return update_fail("%ls answered %u", host, (unsigned)status), -1;
+    if (body) body[g.total] = 0;
+    return g.total;
 }
 
 // The key releases are signed with: the built-in one, or a test copy's REKODR_UPDATE_KEY
@@ -234,7 +222,9 @@ static bool update_check_once()
     static char json[1 << 16];
     u8 key[64];
     UpdateManifest m;
-    i64 n = update_get(url, L"Accept: application/vnd.github+json", sizeof json, json, 0, 0);
+    char url8[600];
+    wide_to_utf8(url, url8, sizeof url8);
+    i64 n = update_get(url8, L"Accept: application/vnd.github+json", sizeof json, json, 0, 0);
     if (n < 0 || !update_key(key) || !update_parse(json, n, key, &m)) {
         InterlockedExchange(&g_update.state, UPDATE_IDLE); // quiet: the next check tries again
         return false;
@@ -268,10 +258,8 @@ static bool update_check_once()
         if (alg) BCryptCloseAlgorithmProvider(alg, 0);
         return update_fail("SHA-256 isn't available");
     }
-    wchar_t wurl[512];
-    utf8_to_wide(m.url, wurl, COUNT(wurl));
     FILE *f = _wfopen(part.s, L"wb");
-    i64 got = f ? update_get(wurl, 0, m.size, 0, f, hash) : (update_fail("couldn't write %ls", part.s), -1);
+    i64 got = f ? update_get(m.url, 0, m.size, 0, f, hash) : (update_fail("couldn't write %ls", part.s), -1);
     if (f) fclose(f);
     u8 h[32];
     char hex[65] = {};

@@ -40,8 +40,8 @@ static u32 http_request(HttpRequest &q)
     if (q.etag_cap) q.etag[0] = 0;
     i64 total = 0;
     for (const HttpPiece &p : q.body) total += p.len;
-    HINTERNET session = WinHttpOpen(q.agent ? q.agent : L"rekodr",
-                                    q.plain ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 0, 0, 0);
+    DWORD proxy = q.plain ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HINTERNET session = WinHttpOpen(q.agent ? q.agent : L"rekodr", proxy, 0, 0, 0);
     HINTERNET conn = session ? WinHttpConnect(session, q.host, q.port ? q.port : q.plain ? 80 : 443, 0) : 0;
     HINTERNET req = conn ? WinHttpOpenRequest(conn, q.method, q.path, 0, 0, 0, q.plain ? 0 : WINHTTP_FLAG_SECURE) : 0;
     bool ok = req != 0;
