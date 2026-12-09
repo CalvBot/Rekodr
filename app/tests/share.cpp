@@ -1,7 +1,7 @@
 // Included by tests.cpp, after rekodr.cpp and the shared helpers above the include: cancelling a share.
 
 // Cancelling a link: the upload stops and nothing it made is left, on this PC or on the host.
-static void test_share_cancel()
+TEST(test_share_cancel)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
