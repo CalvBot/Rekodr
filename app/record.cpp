@@ -243,7 +243,7 @@ static void rr_start_workers()
     wide_to_utf8(s.buffer_dir.s, dir8, sizeof dir8);
     if (s.buffer_by_size) log_line("buffer %s: keeping %g GB, at least %g GB free", dir8, s.buffer_gb, s.min_free_gb);
     else log_line("buffer %s: keeping %g h, at least %g GB free", dir8, s.buffer_hours, s.min_free_gb);
-    if (g_rr.records && g_rr.test_source) log_line("recording a test picture");
+    if (g_rr.records && g_rr.test_source) log_line("recorder: recording a test picture");
     if (g_rr.records) g_rec.recorder_thread = thread_start(recorder_thread, 0);
     else log_line("test copy: nothing is recorded (test_record = true records video)");
     if (capture_allowed(g_app.config) && !g_rr.test_source) cam_worker_start(); // a test picture: no camera
@@ -302,7 +302,7 @@ static void rr_command(char *line)
         InterlockedExchange64(&g_rec_flush_us, _atoi64(arg));
         SetEvent(g_rec.wake);
     } else if (!strcmp(line, "quit")) {
-        log_line("main says quit");
+        log_line("recorder: main says quit");
         SetEvent(g_rr.stop);
         PostMessageW(g_app.msg_hwnd, WM_NULL, 0, 0);
     }
@@ -359,7 +359,7 @@ static DWORD WINAPI rr_pipe_thread(void *)
         for (i32 i = 0; i < COUNT(state); i++)
             if (has[i]) rr_send_event(state[i]);
         g_rr.main_seen = true;
-        log_line("main connected");
+        log_line("recorder: main connected");
         static char line[40000];
         while (WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
             i32 r = link_line(&g_rr.link, line, sizeof line, 500);
@@ -369,7 +369,7 @@ static DWORD WINAPI rr_pipe_thread(void *)
         DisconnectNamedPipe(h);
         link_close(&g_rr.link);
         if (WaitForSingleObject(g_rr.stop, 0) == WAIT_OBJECT_0) break;
-        log_line("main has gone: the recorder goes on recording");
+        log_line("recorder: main has gone: the recorder goes on recording");
         PostMessageW(g_app.msg_hwnd, WM_APP_MAIN_GONE, 0, 0);
     }
     CloseHandle(connected);
@@ -391,13 +391,14 @@ static DWORD WINAPI rr_beat_thread(void *)
     for (i32 tick = 0; WaitForSingleObject(g_rr.stop, 100) == WAIT_TIMEOUT; tick++) {
         LONG b = InterlockedCompareExchange(&g_rec_beat, 0, 0);
         if (b != last_beat) {
-            if (told_stuck) log_line("the recorder thread moves on again (stood still for %llu ms)", GetTickCount64() - beat_since);
+            if (told_stuck) log_line("recorder: thread moves on again (stood still for %llu ms)",
+                                     GetTickCount64() - beat_since);
             last_beat = b;
             beat_since = GetTickCount64();
             told_stuck = false;
         } else if (g_rec.recorder_thread && !told_stuck && GetTickCount64() - beat_since > 3000) {
             told_stuck = true;
-            log_line("the recorder thread hasn't moved on for 3 s; it is at:");
+            log_line("recorder: thread hasn't moved on for 3 s; it is at:");
             diag_log_thread_stack(g_rec.recorder_thread);
             log_flush();
         }
@@ -428,7 +429,7 @@ static void rr_hotkey(i32 i)
     if (strncmp(action, "save", 4) || (action[4] && action[4] != ' ')) return;
     const char *arg = trim(action + 4);
     i64 secs = parse_length_secs(*arg ? arg : "30s");
-    log_line("hotkey %s while main is down: save %lld s", g_app.config.hotkeys[i].keys.s, secs);
+    log_line("recorder: hotkey %s while main is down: save %lld s", g_app.config.hotkeys[i].keys.s, secs);
     if (secs > 0) save_last(secs);
 }
 
@@ -443,7 +444,7 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (!is_test_copy()) {
             hotkeys_apply(g_app.config, hwnd, "");
             g_rr.hotkeys = true;
-            log_line("the recorder holds the save hotkeys until main is back");
+            log_line("recorder: holds the save hotkeys until main is back");
         }
         return 0;
     case WM_APP_MAIN_BACK:
@@ -459,12 +460,12 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 static LONG WINAPI rr_on_crash(EXCEPTION_POINTERS *info)
 {
     u32 code = (u32)info->ExceptionRecord->ExceptionCode;
-    log_line("recorder crashed (0x%08x at %p) on thread %lu", code, info->ExceptionRecord->ExceptionAddress,
+    log_line("recorder: crashed (0x%08x at %p) on thread %lu", code, info->ExceptionRecord->ExceptionAddress,
              GetCurrentThreadId());
     Path dump = diag_dump(info, L"crash");
     log_line("dump: %ls", dump.s);
     if (code != EXCEPTION_STACK_OVERFLOW) {
-        log_line("it was at:");
+        log_line("recorder: it was at:");
         diag_log_stack(GetCurrentThread(), *info->ContextRecord, false);
     }
     log_flush();
@@ -498,19 +499,19 @@ static int record_main(const char *args)
     diag_init();
     SetUnhandledExceptionFilter(rr_on_crash);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-    signal(SIGABRT, [](int) { log_line("abort() called"); __debugbreak(); });
+    signal(SIGABRT, [](int) { log_line("recorder: abort() called"); __debugbreak(); });
     _set_invalid_parameter_handler([](const wchar_t *, const wchar_t *, const wchar_t *, unsigned, uintptr_t) {
-        log_line("a C runtime function was given a bad argument");
+        log_line("recorder: a C runtime function was given a bad argument");
         __debugbreak();
     });
-    _set_purecall_handler([] { log_line("pure virtual call"); __debugbreak(); });
+    _set_purecall_handler([] { log_line("recorder: pure virtual call"); __debugbreak(); });
     if (!config_load(&g_app.config, g_app.paths)) config_defaults(&g_app.config, g_app.paths);
     g_rr.records = rr_records_video(g_app.config, args);
     g_dev = g_app.config.dev_log || dev_env();
     {
         char build[96];
         rec_build(build, sizeof build);
-        log_line("recorder starting: %s, pid %lu", build, GetCurrentProcessId());
+        log_line("recorder: starting: %s, pid %lu", build, GetCurrentProcessId());
     }
     diag_watchdog_start();
 
@@ -561,10 +562,10 @@ static int record_main(const char *args)
         }
     }
 
-    log_line("recorder quitting");
+    log_line("recorder: quitting");
     SetEvent(g_rec.stop);
     if (g_rec.recorder_thread && WaitForSingleObject(g_rec.recorder_thread, 10000) != WAIT_OBJECT_0)
-        log_line("the recorder thread didn't stop in time");
+        log_line("recorder: thread didn't stop in time");
     if (g_rec.prune_thread) WaitForSingleObject(g_rec.prune_thread, 5000);
     cam_worker_stop();
     save_stop();
@@ -730,10 +731,10 @@ static i64 sup_run_start_us(const Path &buffer, const char *run)
 
 static void sup_gap_write(const Path &buffer, i64 from, i64 to, const char *why)
 {
-    log_line("gap in the video: %.1f s (%s)", (to - from) / 1e6, why);
+    log_line("recorder: gap in the video: %.1f s (%s)", (to - from) / 1e6, why);
     FILE *f = _wfopen(path_join(buffer, L"gaps.tsv").s, L"ab");
     if (!f) {
-        log_line("couldn't add the gap to gaps.tsv (%d)", errno);
+        log_line("recorder: couldn't add the gap to gaps.tsv (%d)", errno);
         return;
     }
     fprintf(f, "%lld\t%lld\t%s\n", (long long)from, (long long)to, why);
@@ -821,7 +822,7 @@ static void sup_hang_dump()
     Path dump = path_join(g_app.paths.local_dir, name);
     HANDLE f = CreateFileW(dump.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (f == INVALID_HANDLE_VALUE) {
-        log_line("couldn't write the recorder's dump to %ls (%lu)", dump.s, GetLastError());
+        log_line("recorder: couldn't write the recorder's dump to %ls (%lu)", dump.s, GetLastError());
         return;
     }
     MINIDUMP_TYPE type = (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo |
@@ -830,9 +831,9 @@ static void sup_hang_dump()
     DWORD e = GetLastError();
     CloseHandle(f);
     if (ok) {
-        log_line("recorder dump: %ls", dump.s);
+        log_line("recorder: dump: %ls", dump.s);
     } else {
-        log_line("couldn't write the recorder's dump (0x%08lx)", e);
+        log_line("recorder: couldn't write the recorder's dump (0x%08lx)", e);
         DeleteFileW(dump.s);
     }
 }
@@ -896,7 +897,7 @@ static bool sup_spawn()
     bool ok = CreateProcessW(exe, cmd, 0, 0, FALSE, CREATE_BREAKAWAY_FROM_JOB, 0, 0, &si, &pi) ||
               CreateProcessW(exe, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi);
     if (!ok) {
-        log_line("the recorder couldn't be started (%lu)", GetLastError());
+        log_line("recorder: couldn't be started (%lu)", GetLastError());
         return false;
     }
     CloseHandle(pi.hThread);
@@ -923,7 +924,7 @@ static void sup_end(bool ask)
     if (ask) link_send(&g_sup.link, "quit");
     if (g_sup.process) {
         if (!ask || WaitForSingleObject(g_sup.process, 12000) != WAIT_OBJECT_0) {
-            if (ask) log_line("the recorder didn't quit when asked; ending it");
+            if (ask) log_line("recorder: didn't quit when asked; ending it");
             TerminateProcess(g_sup.process, 1);
             WaitForSingleObject(g_sup.process, 5000);
         }
@@ -980,10 +981,10 @@ static u32 sup_died(const char *why, u64 lived)
         static const char *steps[] = {"", "Desktop Duplication", "the other GPU encoder", "the CPU encoder"};
         InterlockedExchange(&g_sup.stepdown, ++step);
         memset(g_sup.deaths, 0, sizeof g_sup.deaths);
-        log_line("the recorder died 3 times in 2 minutes: recording with %s until the settings change", steps[step]);
+        log_line("recorder: died 3 times in 2 minutes: recording with %s until the settings change", steps[step]);
         sup_post(REC_STEPDOWN, step, steps[step]);
     }
-    log_line("the recorder %s; starting it again in %u s", why, wait / 1000);
+    log_line("recorder: %s; starting it again in %u s", why, wait / 1000);
     return wait;
 }
 
@@ -1018,7 +1019,7 @@ static DWORD WINAPI sup_thread(void *)
         }
         char line[1024];
         if (link_line(&g_sup.link, line, sizeof line, 5000) != 1 || strncmp(line, "hi ", 3)) {
-            log_line("the recorder didn't say hello: ending it");
+            log_line("recorder: didn't say hello: ending it");
             sup_end(false);
             wait = 1000;
             continue;
@@ -1034,7 +1035,7 @@ static DWORD WINAPI sup_thread(void *)
             g_sup.pid = pid;
         }
         if (strcmp(trim(end), build)) {
-            log_line("a recorder of another build is running (%s): ending it", trim(end));
+            log_line("recorder: a recorder of another build is running (%s): ending it", trim(end));
             sup_end(true);
             continue;
         }
@@ -1077,17 +1078,18 @@ static DWORD WINAPI sup_thread(void *)
             sup_push(false);
             u64 silent = GetTickCount64() - beat_moved;
             if (silent <= SUP_SILENT_MS) {
-                if (told_writing) log_line("the recorder moves on again (stood still for %.1f s)", silent / 1000.0);
+                if (told_writing) log_line("recorder: moves on again (stood still for %.1f s)", silent / 1000.0);
                 told_writing = false;
                 video_list = {};
             } else if (silent < SUP_WRITING_MS && sup_video_moving(&video_list)) {
                 if (!told_writing)
-                    log_line("the recorder hasn't moved on for %u s, but its video is still being written: waiting, up to %u s",
+                    log_line("recorder: hasn't moved on for %u s, but its video is still being written: waiting, up "
+                             "to %u s",
                              SUP_SILENT_MS / 1000, SUP_WRITING_MS / 1000);
                 told_writing = true;
             } else {
                 why = "stopped responding";
-                log_line("the recorder hasn't moved on for %.0f s: ending it", silent / 1000.0);
+                log_line("recorder: hasn't moved on for %.0f s: ending it", silent / 1000.0);
                 sup_hang_dump();
                 if (g_sup.process) {
                     TerminateProcess(g_sup.process, 1);
@@ -1136,7 +1138,7 @@ static void recorder_stop()
 {
     if (!g_sup.thread) return;
     SetEvent(g_sup.stop);
-    if (WaitForSingleObject(g_sup.thread, 20000) != WAIT_OBJECT_0) log_line("the recorder didn't stop in time");
+    if (WaitForSingleObject(g_sup.thread, 20000) != WAIT_OBJECT_0) log_line("recorder: didn't stop in time");
 }
 
 // Something the recorder follows changed (the hold, keep.cpp's state): the supervisor sends it within 250 ms.
@@ -1165,7 +1167,7 @@ static void recorder_settings_changed() { sup_settings_set(true); }
 // Options changed the recording settings: a step-down for a recorder that kept dying ends.
 static void recorder_stepdown_reset()
 {
-    if (InterlockedExchange(&g_sup.stepdown, 0)) log_line("recording settings changed: the step-down ends");
+    if (InterlockedExchange(&g_sup.stepdown, 0)) log_line("recorder: recording settings changed: the step-down ends");
     memset(g_sup.deaths, 0, sizeof g_sup.deaths);
 }
 

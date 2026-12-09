@@ -2731,7 +2731,7 @@ static void test_capture_failure_lines()
     FILE *f = _wfopen(path, L"rb");
     char line[512];
     while (f && fgets(line, sizeof line, f)) {
-        heads += strstr(line, "] FFmpeg's last lines:") != 0;
+        heads += strstr(line, "] recorder: FFmpeg's last lines:") != 0;
         amf += strstr(line, "]   [h264_amf @ ") && strstr(line, "AMF_INPUT_FULL");
         fmt += strstr(line, "Unsupported pixel format") != 0;
     }
