@@ -235,7 +235,7 @@ static u32 http_get(const wchar_t *host, const wchar_t *path, const wchar_t *hea
                 if (f) fclose(f);
             }
         } else if (answer != 404) { // "there's no such thing" is an answer: the caller says what it means
-            DEV_LOG("gamedb: %ls%ls answered %u (error %d)", host, path, answer, (int)GetLastError());
+            log_line("gamedb: %ls%ls answered %u (error %d)", host, path, answer, (int)GetLastError());
         }
     }
     if (req) WinHttpCloseHandle(req);

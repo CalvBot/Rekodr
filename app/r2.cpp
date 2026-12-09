@@ -1636,7 +1636,7 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
             if (!WriteFile(sink, chunk, got, &wrote, 0) || wrote != got) status = 0;
             if (g_r2.stop) status = 0;
         }
-        if (!status) DEV_LOG("r2: %s %s: no answer (error %d)", method, path, (int)GetLastError());
+        if (!status) log_line("r2: %s %s: no answer (error %d)", method, path, (int)GetLastError());
     }
     if (req) WinHttpCloseHandle(req);
     if (conn) WinHttpCloseHandle(conn);
@@ -3334,7 +3334,7 @@ static u32 up_send(const UpRequest &q, HANDLE f, i64 size, R2Progress *prog, cha
             have += (i32)got;
             resp[have] = 0;
         }
-        if (!status) DEV_LOG("r2: %ls: no answer (error %d)", host, (int)GetLastError());
+        if (!status) log_line("r2: %ls: no answer (error %d)", host, (int)GetLastError());
     }
     if (req) WinHttpCloseHandle(req);
     if (conn) WinHttpCloseHandle(conn);
@@ -4011,7 +4011,7 @@ static u32 r2_cf(const char *method, const char *path, const char *bearer, const
              body ? "\r\nContent-Type: application/json" : "", more ? "\r\n" : "", more ? more : "");
     u32 s = r2_https(L"api.cloudflare.com", method, full, hdrs, body, resp, cap);
     SecureZeroMemory(hdrs, sizeof hdrs);
-    if (!r2_ok(s)) DEV_LOG("r2: %s %s: %u", method, path, s);
+    if (!r2_ok(s)) log_line("r2: %s %s: %u", method, path, s);
     return s;
 }
 
