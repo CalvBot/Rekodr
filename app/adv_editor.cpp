@@ -116,9 +116,7 @@ static void adv_apply_volumes()
             f64 s = adv_src(e.items[a], ed.adv_u);
             v = (f32)(item_level_at(e, e.items[a].id, IKEY_VOLUME, s) * item_fade_gain(e, dur, a, s));
         }
-        if (fabsf(v - ed.heard[t]) < 0.002f && ed.heard_set) continue;
-        player_track_volume(&p, t, v, v <= 0);
-        ed.heard[t] = v;
+        if (ed_hear(t, v)) player_track_volume(&p, t, v, v <= 0);
     }
     ed.heard_set = true;
 }
@@ -285,7 +283,7 @@ static i32 adv_key_at(EditRecord &e, i32 i, i32 what, f64 t)
 {
     const EditItem &it = e.items[i];
     t = t < it.from ? it.from : t > it.to ? it.to : t;
-    f64 tol = ed_frame() / 2 + 0.01;
+    f64 tol = ed_key_tol();
     for (i32 k = 0; k < e.ikey_count; k++)
         if (e.ikeys[k].item == it.id && e.ikeys[k].what == what && fabs(e.ikeys[k].t - t) < tol) return k;
     ItemKey q = {};
@@ -352,9 +350,8 @@ static void adv_drag_key(f64 dt, f64 dfrac, f32 px_per_s, f32 vh, bool time_only
     const EditItem &it = f.items[i];
     i32 l = q.what == IKEY_ZOOM ? 0 : 1;
     if (!value_only) {
-        f64 fr = ed_frame(), nt = floor((q.t + dt) / fr + 0.5) * fr, at = adv_src(it, ed.adv_u);
         bool under = ed.adv_u >= it.start && ed.adv_u <= item_end(it);
-        if (time_only && under && fabs(nt - at) * px_per_s < kit_px(8)) nt = at;
+        f64 nt = ed_key_time(q.t + dt, adv_src(it, ed.adv_u), px_per_s, time_only && under);
         q.t = nt < it.from ? it.from : nt > it.to ? it.to : nt;
     }
     if (!time_only) q.v = ln_snap(l, q.v + dfrac * (ln_hi(l) - ln_lo(l)), vh);
@@ -424,8 +421,7 @@ static f64 adv_next_stop(f64 at, i32 dir)
     f64 best = dir > 0 ? adv_len(e) : 0;
     for (i32 i = 0; i < e.item_count; i++) {
         f64 ends[2] = {e.items[i].start, item_end(e.items[i])};
-        for (f64 x : ends)
-            if (dir > 0 ? x > at + 0.001 && x < best : x < at - 0.001 && x > best) best = x;
+        for (f64 x : ends) ed_stop_take(&best, x, at, dir, 0.001);
     }
     return best;
 }
@@ -1234,7 +1230,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
         f64 s_now = pic_now >= 0 ? adv_src(e.items[pic_now], play_u) : 0;
         for (i32 k = 0; pic_now >= 0 && k < e.ikey_count; k++)
             if (e.ikeys[k].item == e.items[pic_now].id && e.ikeys[k].what == what &&
-                fabs(e.ikeys[k].t - s_now) < ed_frame() / 2 + 0.01)
+                fabs(e.ikeys[k].t - s_now) < ed_key_tol())
                 here = k;
         ImGui::SetCursorScreenPos(ImVec2(gx + fh + kit_px(2), by));
         kit_next_tip(here >= 0 ? "Delete this key" : "Add a key at the playhead");

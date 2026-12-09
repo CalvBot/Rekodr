@@ -435,6 +435,32 @@ static f64 ed_frame()
     return 1 / (fps > 1 ? fps : 60);
 }
 
+// Shared by the Simple and Advanced editors.
+// How near a key must be to a time to be the key there: half a frame and a bit
+static f64 ed_key_tol() { return ed_frame() / 2 + 0.01; }
+
+// A key dragged to `t`: onto a frame, and with `catches` (Shift) caught by the playhead `at` within 8 px
+static f64 ed_key_time(f64 t, f64 at, f32 px_per_s, bool catches)
+{
+    f64 fr = ed_frame(), nt = floor(t / fr + 0.5) * fr;
+    return catches && fabs(nt - at) * px_per_s < kit_px(8) ? at : nt;
+}
+
+// Track t's volume as last handed to its engine, kept when it changed: false when it hasn't, which is most frames
+static bool ed_hear(i32 t, f32 v)
+{
+    Editor &ed = g_app.editor;
+    if (ed.heard_set && fabsf(v - ed.heard[t]) < 0.002f) return false;
+    ed.heard[t] = v;
+    return true;
+}
+
+// The next stop for a jump: `u` in place of *best when it's nearer `at` going `dir`, more than `eps` past it
+static void ed_stop_take(f64 *best, f64 u, f64 at, i32 dir, f64 eps)
+{
+    if (u >= 0 && (dir > 0 ? u > at + eps && u < *best : u < at - eps && u > *best)) *best = u;
+}
+
 // The timeline's axis. With more than one piece it's the pieces joined in the order they play ("output time", u);
 // otherwise it's the file's own time. Keys and pieces are kept in the file's time (t).
 static bool ed_joined() { return g_app.editor.edit.piece_count > 1; }
@@ -486,7 +512,7 @@ static void ed_seek_u(f64 u)
 // The key on lane l at t (within half a frame), or -1.
 static i32 ln_key_at(const EditRecord &e, i32 l, f64 t)
 {
-    f64 tol = ed_frame() / 2 + 0.01;
+    f64 tol = ed_key_tol();
     for (i32 k = 0; k < ln_count(e, l); k++) {
         f64 kt = ln_get(e, l, k).t;
         if (kt > t - tol && kt < t + tol) return k;
@@ -550,15 +576,13 @@ static void ed_apply_volumes()
         i32 t = tracks[i];
         f32 v = (f32)(vol_heard(ed.edit, t, p.pos) * master);
         if (ed.solo >= 0 && t != ed.solo) v = 0;
+        if (!ed_hear(t, v)) continue;
         if (p.track_engine_count) {
-            if (fabsf(v - ed.heard[t]) < 0.002f && ed.heard_set) continue;
             player_track_volume(&p, t, v, v <= 0);
         } else if (n == 1) {
-            if (fabsf(v - ed.heard[t]) < 0.002f && ed.heard_set) continue;
             p.engine->SetVolume(v < 1 ? v : 1);
             p.engine->SetMuted(v <= 0);
         }
-        ed.heard[t] = v;
     }
     ed.heard_set = true;
 }
@@ -1222,9 +1246,7 @@ static void ed_drag_keys(f64 dt, f64 dfrac, f32 px_per_s, f32 vh, bool time_only
     LaneKey g = ln_get(ed.drag_from, ed.drag_lane, ed.drag_key);
     if (value_only) dt = 0;
     if (time_only) dfrac = 0;
-    f64 nt = ed_joined() ? ed_s(ed_u(g.t) + dt) : g.t + dt, fr = ed_frame();
-    nt = floor(nt / fr + 0.5) * fr;
-    if (time_only && fabs(nt - ed.player.pos) * px_per_s < kit_px(8)) nt = ed.player.pos;
+    f64 nt = ed_key_time(ed_joined() ? ed_s(ed_u(g.t) + dt) : g.t + dt, ed.player.pos, px_per_s, time_only);
     if (value_only) nt = g.t;
     dt = nt - g.t;
     f64 tmin = 1e300, tmax = -1e300;
@@ -2977,9 +2999,7 @@ static f64 ed_next_stop(f64 at, i32 dir)
 {
     Editor &ed = g_app.editor;
     f64 best = dir > 0 ? ed_axis_len() : 0, eps = ed_frame() * 0.5;
-    auto take = [&](f64 u) {
-        if (u >= 0 && (dir > 0 ? u > at + eps && u < best : u < at - eps && u > best)) best = u;
-    };
+    auto take = [&](f64 u) { ed_stop_take(&best, u, at, dir, eps); };
     if (ed_joined()) {
         EditPiece pc[EDIT_MAX_PIECES];
         i32 np = pieces_of(ed.edit, ed_duration(), pc);
