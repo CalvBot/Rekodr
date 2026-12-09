@@ -1569,10 +1569,7 @@ static void apps_rename_popup()
     OptionsUi &o = g_app.options;
     Config &c = g_app.config;
     ImGui::SetNextWindowSize(ImVec2(kit_px(480), 0));
-    kit_popup_style_push(18);
-    bool open = ImGui::BeginPopupModal("rename app", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
-    kit_popup_style_pop();
-    if (!open) return;
+    if (!kit_modal_begin("rename app", 18)) return;
     if (o.menu_app < 0 || o.menu_app >= c.app_count) {
         ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -2641,10 +2638,7 @@ static void mic_sound_popup()
     }
     ImGui::SetNextWindowSize(ImVec2(kit_px(600), 0));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    kit_popup_style_push(18);
-    bool open = ImGui::BeginPopupModal("mic sound", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
-    kit_popup_style_pop();
-    if (!open) {
+    if (!kit_modal_begin("mic sound", 18)) {
         if (g_mic_test.state != MT_IDLE) mic_test_end();
         return;
     }
@@ -4640,11 +4634,7 @@ static void r2_remove_popup()
     static bool save;
     ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    kit_popup_style_push(18);
-    bool open = ImGui::BeginPopupModal("r2 remove", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                                                           ImGuiWindowFlags_NoTitleBar);
-    kit_popup_style_pop();
-    if (!open) return;
+    if (!kit_modal_begin("r2 remove", 18)) return;
     if (ImGui::IsWindowAppearing()) {
         bool unsaved = false;
         r2_remove_preview(&links, &bytes, &unsaved);
@@ -6567,11 +6557,7 @@ static void opt_reset_popup()
 {
     ImGui::SetNextWindowSize(ImVec2(kit_px(600), 0));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    kit_popup_style_push(18);
-    bool open = ImGui::BeginPopupModal("reset settings", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                                                                ImGuiWindowFlags_NoTitleBar);
-    kit_popup_style_pop();
-    if (!open) return;
+    if (!kit_modal_begin("reset settings", 18)) return;
     kit_heading("Reset all settings");
     ImGui::Dummy(ImVec2(0, dp(4)));
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
