@@ -3837,7 +3837,7 @@ static void card_menu()
         Path path = lib_playable_path(it);
         if (kit_menu_item(ICON_PLAY, "Play")) library_play(it);
         if (kit_menu_item(ICON_EDIT, "Edit")) editor_open(it);
-        if (kit_menu_item(ICON_VIDEO, "Open in the default player")) ShellExecuteW(0, L"open", path.s, 0, 0, SW_SHOWNORMAL);
+        if (kit_menu_item(ICON_VIDEO, "Open in the default player")) shell_open(path.s);
         for (i32 i = 0; i < open_with_count(); i++) { // the video editors that take a clip (editors.cpp)
             if (g_open_with[i].xml) continue;
             char label[96], msg[160];
