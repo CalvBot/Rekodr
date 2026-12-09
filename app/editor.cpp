@@ -1159,8 +1159,7 @@ static void ed_view_clamp()
 static void ed_view_zoom(f64 factor, f64 at)
 {
     Editor &ed = g_app.editor;
-    // `at` keeps its place on screen, or comes to the middle if it was off it
-    f64 frac = ed.view_span > 0 && at >= ed.view_from && at <= ed.view_from + ed.view_span ? (at - ed.view_from) / ed.view_span : 0.5;
+    f64 frac = zoom_keep_frac(at, ed.view_from, ed.view_span);
     ed.view_span *= factor;
     ed_view_clamp();
     ed.view_from = at - frac * ed.view_span;

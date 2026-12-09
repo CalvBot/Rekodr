@@ -81,6 +81,16 @@ enum { TL_KEEP_MS = 60000 };
 static i64 g_tl_batch_asked[TL_BATCH_MAX], g_tl_batch_failed[TL_BATCH_MAX];
 static i32 g_tl_batch_asked_n, g_tl_batch_failed_n;
 
+// Takes `key` off the asked list.
+static void tl_batch_unask(i64 key)
+{
+    for (i32 k = 0; k < g_tl_batch_asked_n; k++)
+        if (g_tl_batch_asked[k] == key) {
+            g_tl_batch_asked[k] = g_tl_batch_asked[--g_tl_batch_asked_n];
+            return;
+        }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Workers
 
@@ -355,17 +365,7 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
             if (!tex || pw != tw || ph != th) {
                 gpu_release(srv);
                 gpu_release(tex);
-                srv = 0, tex = 0;
-                D3D11_TEXTURE2D_DESC d = {};
-                d.Width = (UINT)pw, d.Height = (UINT)ph;
-                d.MipLevels = 1, d.ArraySize = 1;
-                d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                d.SampleDesc.Count = 1;
-                d.Usage = D3D11_USAGE_DEFAULT;
-                d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                if (SUCCEEDED(g_gpu.device->CreateTexture2D(&d, 0, &tex)) &&
-                    FAILED(g_gpu.device->CreateShaderResourceView(tex, 0, &srv)))
-                    tex->Release(), tex = 0;
+                gpu_texture_bgra(pw, ph, false, &tex, &srv);
                 tw = pw, th = ph;
             }
             if (tex) g_gpu.context->UpdateSubresource(tex, 0, 0, px, (UINT)pw * 4, 0);
@@ -387,13 +387,7 @@ static void tl_frames_drop()
     tl.pending_key = tl.shown_key = tl.failed_key = 0;
     // The batch's queued keyframes are dropped; those being read come back and are let go
     AcquireSRWLockExclusive(&g_tl.lock);
-    for (i32 i = 0; i < g_tl.batch_n; i++) {
-        for (i32 k = 0; k < g_tl_batch_asked_n; k++)
-            if (g_tl_batch_asked[k] == g_tl.batch_q[i].key) {
-                g_tl_batch_asked[k] = g_tl_batch_asked[--g_tl_batch_asked_n];
-                break;
-            }
-    }
+    for (i32 i = 0; i < g_tl.batch_n; i++) tl_batch_unask(g_tl.batch_q[i].key);
     g_tl.batch_n = 0;
     ReleaseSRWLockExclusive(&g_tl.lock);
     g_tl_batch_failed_n = 0;
@@ -432,28 +426,7 @@ static void tl_release()
 
 static ID3D11ShaderResourceView *tl_upload(const u8 *px)
 {
-    FRAME_PART("timeline frame upload");
-    if (!g_gpu.device) return 0;
-    D3D11_TEXTURE2D_DESC d = {};
-    d.Width = TL_FRAME_W;
-    d.Height = TL_FRAME_H;
-    d.MipLevels = 1;
-    d.ArraySize = 1;
-    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    d.SampleDesc.Count = 1;
-    d.Usage = D3D11_USAGE_IMMUTABLE;
-    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA init = {px, TL_FRAME_W * 4, 0};
-    ID3D11Texture2D *tex = 0;
-    HRESULT hr = g_gpu.device->CreateTexture2D(&d, &init, &tex);
-    if (FAILED(hr)) {
-        log_line("timeline: preview texture failed (0x%08x)", (u32)hr);
-        return 0;
-    }
-    ID3D11ShaderResourceView *srv = 0;
-    g_gpu.device->CreateShaderResourceView(tex, 0, &srv);
-    tex->Release(); // the view keeps it
-    return srv;
+    return gpu_texture((const u32 *)px, TL_FRAME_W, TL_FRAME_H);
 }
 
 static TimelineFrame *tl_frame_find(i64 key)
@@ -488,11 +461,7 @@ static void tl_take_batch()
     g_tl.batch_done_n = 0;
     ReleaseSRWLockExclusive(&g_tl.lock);
     for (i32 i = 0; i < n; i++) {
-        for (i32 k = 0; k < g_tl_batch_asked_n; k++)
-            if (g_tl_batch_asked[k] == done[i].key) {
-                g_tl_batch_asked[k] = g_tl_batch_asked[--g_tl_batch_asked_n];
-                break;
-            }
+        tl_batch_unask(done[i].key);
         // Let go while the screen holds nothing (tl_release has run)
         ID3D11ShaderResourceView *srv = done[i].px && tl.idx ? tl_upload(done[i].px) : 0;
         free(done[i].px);
@@ -529,6 +498,15 @@ static void tl_take_preview()
 // A preview's cache key: the time it shows, doubled, plus 1 for an exact frame. A keyframe preview is keyed by its
 // segment's start, so hovering anywhere in one segment reuses it.
 static i64 tl_frame_key(i64 t, bool exact) { return t * 2 + (exact ? 1 : 0); }
+
+// A video segment's file in the buffer folder `dir`.
+static Path tl_seg_file(const BufferIdx &b, const Path &dir, const VideoSeg &seg)
+{
+    wchar_t run[64], name[32];
+    utf8_to_wide(b.runs[seg.run].name, run, COUNT(run));
+    utf8_to_wide(seg.name, name, COUNT(name));
+    return path_join(path_join(path_join(dir, L"video"), run), name);
+}
 
 static i32 tl_seg_at(const BufferIdx &b, i64 t)
 {
@@ -582,14 +560,11 @@ static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exa
     }
     if (key == tl.pending_key || key == tl.failed_key) return key;
 
-    wchar_t run[64], name[32];
-    utf8_to_wide(b.runs[seg.run].name, run, COUNT(run));
-    utf8_to_wide(seg.name, name, COUNT(name));
     AcquireSRWLockExclusive(&g_tl.lock);
     g_tl.req.key = key;
     g_tl.req.exact = exact;
     g_tl.req.offset = (f64)(shown_t - seg.start_us) / 1e6;
-    g_tl.req.file = path_join(path_join(path_join(dir, L"video"), run), name);
+    g_tl.req.file = tl_seg_file(b, dir, seg);
     g_tl.preview_want = true;
     WakeConditionVariable(&g_tl.preview_wake);
     ReleaseSRWLockExclusive(&g_tl.lock);
@@ -830,11 +805,7 @@ static void timeline_keyframes(const i64 *ts, i32 n)
             g_tl.batch_q[kept++] = g_tl.batch_q[i];
             continue;
         }
-        for (i32 k = 0; k < g_tl_batch_asked_n; k++)
-            if (g_tl_batch_asked[k] == g_tl.batch_q[i].key) {
-                g_tl_batch_asked[k] = g_tl_batch_asked[--g_tl_batch_asked_n];
-                break;
-            }
+        tl_batch_unask(g_tl.batch_q[i].key);
     }
     g_tl.batch_n = kept;
     i32 added = 0;
@@ -842,14 +813,10 @@ static void timeline_keyframes(const i64 *ts, i32 n)
         bool asked = false;
         for (i32 k = 0; k < g_tl_batch_asked_n && !asked; k++) asked = g_tl_batch_asked[k] == keys[i];
         if (asked) continue;
-        const VideoSeg &seg = b.segs[segs[i]];
-        wchar_t run[64], name[32];
-        utf8_to_wide(b.runs[seg.run].name, run, COUNT(run));
-        utf8_to_wide(seg.name, name, COUNT(name));
         TlPreviewReq &r = g_tl.batch_q[g_tl.batch_n++];
         r = {};
         r.key = keys[i];
-        r.file = path_join(path_join(path_join(tl.idx_dir, L"video"), run), name);
+        r.file = tl_seg_file(b, tl.idx_dir, b.segs[segs[i]]);
         g_tl_batch_asked[g_tl_batch_asked_n++] = keys[i];
         added++;
     }
@@ -1551,8 +1518,7 @@ static void tl_zoom(f64 factor, i64 around, i64 now)
 {
     Timeline &tl = g_app.timeline;
     i64 start = tl.view_end_us - tl.view_span_us;
-    // The time zoomed around keeps its place on screen, or comes to the middle if it was off it
-    f64 frac = tl.view_span_us && around >= start && around <= tl.view_end_us ? (f64)(around - start) / (f64)tl.view_span_us : 0.5;
+    f64 frac = zoom_keep_frac((f64)around, (f64)start, (f64)tl.view_span_us);
     i64 span = (i64)((f64)tl.view_span_us * factor);
     i64 max_span = tl_max_span(*tl.idx, now);
     if (span < TL_MIN_SPAN) span = TL_MIN_SPAN;
@@ -1841,32 +1807,11 @@ static TlLabelFit tl_label_fit(f32 xa, f32 xb, f32 isz, f32 s, bool has_icon)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Drawing helpers. tl_text_fit and tl_pill are generic enough to move to the kit.
+// Drawing helpers.
 
 #define TL_ICON_DOWN "\xEE\x9C\x8D" // E70D chevron down
 
 static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
-
-// Text cut to max_w with an ellipsis, so a long name never runs into what's next to it.
-static void tl_text_fit(ImDrawList *dl, ImVec2 p, f32 max_w, ImU32 col, const char *text)
-{
-    if (max_w <= 0) return;
-    if (ImGui::CalcTextSize(text).x <= max_w) {
-        dl->AddText(p, col, text);
-        return;
-    }
-    static const char ell[] = "...";
-    f32 ew = ImGui::CalcTextSize(ell).x;
-    const char *end = text + strlen(text);
-    while (end > text && ImGui::CalcTextSize(text, end).x + ew > max_w) {
-        end--;
-        while (end > text && ((u8)*end & 0xC0) == 0x80) end--; // whole UTF-8 characters
-    }
-    while (end > text && end[-1] == ' ') end--;
-    if (end == text) return; // not even one letter fits: nothing rather than a lone "..."
-    dl->AddText(p, col, text, end);
-    dl->AddText(ImVec2(p.x + ImGui::CalcTextSize(text, end).x, p.y), col, ell);
-}
 
 // Something saved from the buffer, as the Saved row draws it
 struct TlSaved {
@@ -2479,7 +2424,7 @@ static i32 tl_draw_runs(const TlCanvas &c, const LayerRun *runs, i32 n, f32 y, f
         f32 xa = ImMax(tl_x(c, runs[i].a), c.x0), xb = ImMin(tl_x(c, runs[i].z), c.x1);
         if (mouse_x >= xa && mouse_x < xb) hit = i;
         tl_span(c, runs[i].a, runs[i].z, y, h, col32(tl_game_colour(runs[i].label), hit == i ? 1.0f : 0.85f));
-        tl_text_fit(c.dl, ImVec2(xa + 5 * s, floorf(y + (h - ImGui::GetTextLineHeight()) / 2)), xb - xa - 10 * s,
+        text_clipped(c.dl, ImVec2(xa + 5 * s, floorf(y + (h - ImGui::GetTextLineHeight()) / 2)), xb - xa - 10 * s,
                     col32(0xffffff), runs[i].label);
     }
     ImGui::PopFont();
@@ -3185,7 +3130,7 @@ static void screen_timeline()
             f32 y = floorf(y_data + k * data_row_h + (data_row_h - sh) / 2);
             const char *icon = l.kind == LAYER_SPANS ? ICON_WINDOW : l.kind == LAYER_TEXT ? ICON_CHAT : ICON_SLIDERS;
             dl->AddText(ImVec2(tx, y), col32(COL_FAINT), icon);
-            tl_text_fit(dl, ImVec2(tx + 22 * s, y), name_w - 22 * s, col32(COL_DIM), l.label);
+            text_clipped(dl, ImVec2(tx + 22 * s, y), name_w - 22 * s, col32(COL_DIM), l.label);
         }
         ImGui::PopFont();
         dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)), col32(COL_DIM), "Video");
@@ -3213,7 +3158,8 @@ static void screen_timeline()
         }
         if (compact) ImGui::PushFont(g_font_small);
         f32 nh = ImGui::GetTextLineHeight();
-        tl_text_fit(dl, ImVec2(tx + 22 * s, floorf(y + (line_h - nh) / 2)), name_w - 22 * s, col32(COL_DIM), lane_name(k));
+        text_clipped(dl, ImVec2(tx + 22 * s, floorf(y + (line_h - nh) / 2)), name_w - 22 * s, col32(COL_DIM),
+                     lane_name(k));
         if (compact) ImGui::PopFont();
     }
     dl->PopClipRect();
@@ -3332,7 +3278,7 @@ static void screen_timeline()
                     dl->AddImage((ImTextureID)icon, ia, ImVec2(ia.x + isz, ia.y + isz));
                 }
                 if (f.icon || !icon)
-                    tl_text_fit(dl, ImVec2(f.text_x, floorf(y + (h - ImGui::GetTextLineHeight()) / 2)), f.text_w,
+                    text_clipped(dl, ImVec2(f.text_x, floorf(y + (h - ImGui::GetTextLineHeight()) / 2)), f.text_w,
                                 col32(0xffffff), name);
             };
             TlRun gr = {};
@@ -3637,7 +3583,7 @@ static void screen_timeline()
             }
             f32 ty = floorf(p.y + (rh - ImGui::GetTextLineHeight()) / 2);
             pd->AddText(ImVec2(p.x + 34 * s, ty), col32(COL_DIM), at);
-            tl_text_fit(pd, ImVec2(p.x + 104 * s, ty), w - 112 * s, col32(COL_TEXT), m.note[0] ? m.note : "Marker");
+            text_clipped(pd, ImVec2(p.x + 104 * s, ty), w - 112 * s, col32(COL_TEXT), m.note[0] ? m.note : "Marker");
         }
         ImGui::EndChild();
         ImGui::PopFont();
@@ -3682,7 +3628,7 @@ static void screen_timeline()
             ImDrawList *pd = ImGui::GetWindowDrawList();
             f32 ty = floorf(p.y + (rh - ImGui::GetTextLineHeight()) / 2), rw = ImGui::CalcTextSize(right).x;
             pd->AddText(ImVec2(p.x + 8 * s, ty), col32(COL_DIM), at);
-            tl_text_fit(pd, ImVec2(p.x + 90 * s, ty), w - 110 * s - rw, col32(COL_TEXT), what);
+            text_clipped(pd, ImVec2(p.x + 90 * s, ty), w - 110 * s - rw, col32(COL_TEXT), what);
             pd->AddText(ImVec2(p.x + w - 8 * s - rw, ty), col32(COL_DIM), right);
         };
         if (l && l->kind == LAYER_VALUE) {
@@ -4043,7 +3989,7 @@ static void screen_timeline()
                 ink = COL_TEXT;
             }
             f32 sw = ImGui::CalcTextSize(sel).x;
-            tl_text_fit(dl, ImVec2(sw < sel_w ? x_clear - 6 * s - sw : xs, mid), sel_w, col32(ink), sel);
+            text_clipped(dl, ImVec2(sw < sel_w ? x_clear - 6 * s - sw : xs, mid), sel_w, col32(ink), sel);
         }
 
         // What's going on, between: Play getting ready, or the last save here. A running save can be cancelled.
@@ -4108,7 +4054,7 @@ static void screen_timeline()
                 dl->AddText(ImVec2(x2, y), col32(ink), icon);
                 x2 += 20 * s;
             }
-            tl_text_fit(dl, ImVec2(x2, y), sx + sz - x2, col32(icon ? COL_TEXT : ink), status);
+            text_clipped(dl, ImVec2(x2, y), sx + sz - x2, col32(icon ? COL_TEXT : ink), status);
             ImGui::PopFont();
             if (progress >= 0) {
                 f32 by = ty + fh - 8 * s;
