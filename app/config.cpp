@@ -82,12 +82,7 @@ static void paths_init(Paths *p)
     p->settings = path_join(p->config_dir, L"settings.txt");
     SHCreateDirectoryExW(0, p->config_dir.s, 0);
     SHCreateDirectoryExW(0, p->local_dir.s, 0);
-    Path log = path_join(p->local_dir, L"rekodr-native.log");
-    // Past 10 MB the log starts again; the previous one is kept as rekodr-native.old.log.
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExW(log.s, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 10u << 20))
-        MoveFileExW(log.s, path_join(p->local_dir, L"rekodr-native.old.log").s, MOVEFILE_REPLACE_EXISTING);
-    wcscpy_s(g_log_path, log.s);
+    log_open(p->local_dir, L"rekodr-native");
 }
 
 // The card styles, in r2.cpp.

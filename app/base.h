@@ -201,6 +201,20 @@ static Path path_join(const Path &dir, const wchar_t *name)
     return p;
 }
 
+// Logs to dir\<name>.log from here on. Past 10 MB it starts again; the previous one is kept as <name>.old.log.
+static void log_open(const Path &dir, const wchar_t *name)
+{
+    wchar_t file[64];
+    swprintf(file, COUNT(file), L"%s.log", name);
+    Path log = path_join(dir, file);
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (GetFileAttributesExW(log.s, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 10u << 20)) {
+        swprintf(file, COUNT(file), L"%s.old.log", name);
+        MoveFileExW(log.s, path_join(dir, file).s, MOVEFILE_REPLACE_EXISTING);
+    }
+    wcscpy_s(g_log_path, log.s);
+}
+
 // A whole file written so that a crash or a full disk never leaves it half done: file_new opens <path>.tmp, and
 // file_new_done closes it and puts it in place of <path>. On any failure the old file stays, the .tmp goes and the
 // log says so.
