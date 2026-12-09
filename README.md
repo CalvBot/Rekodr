@@ -62,10 +62,11 @@ Rekodr records and saves with FFmpeg's libraries, as DLLs beside the exe. The bu
 (`app\ffmpeg-fetch.ps1`, built by `ffmpeg\build.ps1`) into `app\deps\ffmpeg`. Some tests also run an ffmpeg.exe from
 the PATH or winget to make their footage, and are skipped without one.
 
-The whole program is one translation unit, `app\rekodr.cpp`, which includes every other file in `app\`. With
-`REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps everything under that folder, which is
-handy for trying a build next to the installed one. [docs/SPEC.md](docs/SPEC.md) describes what Rekodr does and
-how it is built.
+The whole program is one translation unit, `app\rekodr.cpp`, which includes every other file in `app\`. Dear ImGui
+and Zstandard are built apart, once, into `vendor.obj` (`app\vendor.cpp`), which builds keep until a vendor file or
+build script changes. With `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps everything under
+that folder, which is handy for trying a build next to the installed one. [docs/SPEC.md](docs/SPEC.md) describes
+what Rekodr does and how it is built.
 
 ## Commands and Stream Deck
 `rekodr.exe <command>` passes a command (`save 30s`, `mark`, `toggle`, `open`, `quit`) to the running copy.

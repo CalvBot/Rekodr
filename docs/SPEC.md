@@ -376,7 +376,8 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
 - Quick saves and timeline saves finish in seconds, even for an hour.
 
 ## Code
-- **Build:** C++, one unity build. `build.bat` runs `cl` on a single `rekodr.cpp` that includes everything else.
+- **Build:** C++, one unity build. `build.bat` runs `cl` on a single `rekodr.cpp` that includes everything else,
+  linked with `vendor.obj` (Dear ImGui and the Zstandard decoder, from `vendor.cpp`), which is kept between builds.
   No CMake or Ninja.
 - **Style:** plain structs that are valid when zeroed (ZII), and functions that operate on them. No class
   hierarchies or RAII wrappers. Data-oriented: fixed arrays where the maximum is known.
