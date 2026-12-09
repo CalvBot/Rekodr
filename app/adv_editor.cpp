@@ -404,13 +404,13 @@ static void adv_ask_dialog()
         ImGui::OpenPopup("##adv_simple");
         ed.adv_ask_simple = false;
     }
-    if (lib_dialog_begin("##adv_simple")) {
-        i32 r = lib_confirm("Back to Simple?", "Back to Simple loses the Advanced edits.", "Undo brings them back.", 0, 0,
+    if (kit_dialog_begin("##adv_simple")) {
+        i32 r = kit_confirm("Back to Simple?", "Back to Simple loses the Advanced edits.", "Undo brings them back.", 0, 0,
                             false, ICON_SIMPLE "  Back to Simple", KIT_DANGER);
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) r = -1;
         if (r) ImGui::CloseCurrentPopup();
         if (r > 0) adv_set_mode(false, true);
-        lib_dialog_end();
+        kit_dialog_end();
     }
 }
 
@@ -966,28 +966,28 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
             ImGui::OpenPopup("##adv_item");
         }
     }
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("##adv_key")) {
         if (adv_key_ok()) {
             static const char *const eases[EASE_COUNT] = {"Linear", "Smooth", "Ease in", "Ease out", "Hold"};
             for (i32 i = 0; i < EASE_COUNT; i++)
-                if (lib_menu_item(e.ikeys[ed.adv_key].ease == i ? ICON_CHECK : "", eases[i])) adv_set_ease(i);
+                if (kit_menu_item(e.ikeys[ed.adv_key].ease == i ? ICON_CHECK : "", eases[i])) adv_set_ease(i);
             ImGui::Separator();
-            if (lib_menu_item(ICON_DELETE, "Delete", true)) adv_delete_key();
+            if (kit_menu_item(ICON_DELETE, "Delete", true)) adv_delete_key();
         }
         ImGui::EndPopup();
     }
     if (ImGui::BeginPopup("##adv_item")) {
-        if (lib_menu_item("", "Split at the playhead")) adv_split(ed.adv_u);
-        if (lib_menu_item("", "Split here")) adv_split(menu_u);
+        if (kit_menu_item("", "Split at the playhead")) adv_split(ed.adv_u);
+        if (kit_menu_item("", "Split here")) adv_split(menu_u);
         ImGui::Separator();
-        if (ed.adv_sel_count > 1 && !adv_sel_linked() && lib_menu_item(ICON_LINK, "Link")) adv_link_selected(true);
-        if (lib_menu_item(ICON_LINK, "Unlink")) adv_link_selected(false);
+        if (ed.adv_sel_count > 1 && !adv_sel_linked() && kit_menu_item(ICON_LINK, "Link")) adv_link_selected(true);
+        if (kit_menu_item(ICON_LINK, "Unlink")) adv_link_selected(false);
         ImGui::Separator();
-        if (lib_menu_item(ICON_DELETE, "Delete", true)) adv_delete_selected();
+        if (kit_menu_item(ICON_DELETE, "Delete", true)) adv_delete_selected();
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 
     // The ruler: a label every 70 px or more, small ticks between.
     dl->AddRectFilled(ImVec2(bx0, ruler_y), ImVec2(bx1, ruler_y + ruler_h), col32(COL_PANEL), round, ImDrawFlags_RoundCornersTop);
@@ -1147,13 +1147,13 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
             ImGui::SetCursorScreenPos(ImVec2(gx, by));
             kit_next_tip("Which colour this lane shows");
             if (kit_icon_button(ICON_COLOR, "##pick", KIT_GHOST)) ImGui::OpenPopup("##adv_color_pick");
-            lib_popup_style_push(6);
+            kit_popup_style_push(6);
             if (ImGui::BeginPopup("##adv_color_pick")) {
                 for (i32 c = 0; c < EDIT_COLORS; c++)
-                    if (lib_menu_item(c == ed.color_pick ? ICON_CHECK : "", COLOR_NAMES[c])) ed.color_pick = c;
+                    if (kit_menu_item(c == ed.color_pick ? ICON_CHECK : "", COLOR_NAMES[c])) ed.color_pick = c;
                 ImGui::EndPopup();
             }
-            lib_popup_style_pop();
+            kit_popup_style_pop();
         }
         i32 here = -1;
         f64 s_now = pic_now >= 0 ? adv_src(e.items[pic_now], play_u) : 0;
@@ -1270,7 +1270,7 @@ static void adv_edit_panel(f32 w)
             item_zoom_at(e, e.items[i].id, s, &z, &x, &y);
             v = (f32)z;
         }
-        bool set = lib_slider(id, &v, lo, hi, sw, fh, -1e9f, on);
+        bool set = kit_slider(id, &v, lo, hi, sw, fh, -1e9f, on);
         if (set && what != IKEY_ZOOM && v > rest - 0.03f && v < rest + 0.03f) v = rest; // caught by 100%
         if (on && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) v = rest, set = true;
         if (on && set) {
@@ -1328,7 +1328,7 @@ static void adv_edit_panel(f32 w)
         i32 corner = f ? cam_corner_of(*f, m.width, m.height, m.cam_w, m.cam_h) : -1;
         name_text("Size", on);
         f32 v = f ? f->cam_w : CAM_DEFAULT_W;
-        bool set = lib_slider("##cam_size", &v, CAM_MIN_W, 1.f, w - cname_w - val_w, fh, -1e9f, on);
+        bool set = kit_slider("##cam_size", &v, CAM_MIN_W, 1.f, w - cname_w - val_w, fh, -1e9f, on);
         if (on && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) v = CAM_DEFAULT_W, set = true;
         if (on && set) { // a webcam in a corner stays in it
             adv_cam_set(k, f->cam_x, f->cam_y, v);
@@ -1366,7 +1366,7 @@ static void adv_edit_panel(f32 w)
             name_text(name, on);
             const EditItem *f = on ? &e.items[idx[0]] : 0;
             f32 v = !f ? 0 : field == 0 ? f->fade_in : field == 1 ? f->fade_out : f->cross;
-            bool set = lib_slider(id, &v, 0.f, 3.f, w - cname_w - val_w, fh, -1e9f, on);
+            bool set = kit_slider(id, &v, 0.f, 3.f, w - cname_w - val_w, fh, -1e9f, on);
             if (on && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) v = 0, set = true;
             if (on && set) {
                 v = v < TRANS_LEAST ? 0 : floorf(v * 20 + 0.5f) / 20; // in twentieths of a second

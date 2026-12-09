@@ -1678,12 +1678,12 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
         else if (ed.lane_drag == ED_DRAG_RANGE || (scrub_hot && ed.lane_drag == ED_DRAG_NONE && on_band))
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     }
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("##inout_menu")) {
-        if (lib_menu_item(ICON_CLOSE, "Clear in and out")) ed_clear_trim();
+        if (kit_menu_item(ICON_CLOSE, "Clear in and out")) ed_clear_trim();
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     read_pieces(); // as the drags and the menu left them
     f32 in_x = x_of(ed_in()), out_x = x_of(ed_out());
 
@@ -1916,43 +1916,43 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
             ImGui::OpenPopup("lane_menu");
         }
     }
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("lane_menu")) {
         i32 l = ed.menu_lane;
         if (ed.menu_key >= 0 && ed_sel_count()) {
             static const char *const eases[EASE_COUNT] = {"Linear", "Smooth", "Ease in", "Ease out", "Hold"};
             i32 common = ed_sel_ease();
             for (i32 i = 0; i < EASE_COUNT; i++)
-                if (lib_menu_item(common == i ? ICON_CHECK : "", eases[i])) ed_set_ease(i);
+                if (kit_menu_item(common == i ? ICON_CHECK : "", eases[i])) ed_set_ease(i);
             ImGui::Separator();
-            if (lib_menu_item(ICON_COPY, "Copy")) ed_copy();
-            if (lib_menu_item(ICON_DELETE, "Delete", true)) ed_delete_selected();
+            if (kit_menu_item(ICON_COPY, "Copy")) ed_copy();
+            if (kit_menu_item(ICON_DELETE, "Delete", true)) ed_delete_selected();
         } else {
-            if (ln_count(ed.edit, l) < ln_cap(l) && lib_menu_item(ICON_ADD, "Add a key here")) {
+            if (ln_count(ed.edit, l) < ln_cap(l) && kit_menu_item(ICON_ADD, "Add a key here")) {
                 ed_sel_clear();
                 i32 k = ed_put_key(l, ed.menu_t, ed.menu_v);
                 if (k >= 0) ed.sel[l] |= 1ull << k;
             }
-            if (ed.clip_count && lib_menu_item(ICON_PASTE, "Paste at the playhead")) ed_paste(p.pos);
-            if (ln_count(ed.edit, l) && lib_menu_item(ICON_SELECT_ALL, "Select the lane's keys")) {
+            if (ed.clip_count && kit_menu_item(ICON_PASTE, "Paste at the playhead")) ed_paste(p.pos);
+            if (ln_count(ed.edit, l) && kit_menu_item(ICON_SELECT_ALL, "Select the lane's keys")) {
                 ed_sel_clear();
                 ed.sel[l] = bits_all(ln_count(ed.edit, l));
             }
             ImGui::Separator();
             static const char *const resets[EDIT_COLORS] = {"Reset the brightness", "Reset the contrast", "Reset the saturation"};
             const char *reset = !l ? "Reset the zoom" : l >= ED_COLOR ? resets[l - ED_COLOR] : "Reset the volume";
-            if (lib_menu_item(ICON_UNDO, reset, true)) {
+            if (kit_menu_item(ICON_UNDO, reset, true)) {
                 if (l) ln_level_count(ed.edit, l) = 0;
                 else ed.edit.key_count = 0;
                 if (ln_is_volume(l)) ed.edit.boost[l - 1] = 0;
                 ed.sel[l] = 0;
                 ed.dirty = true;
             }
-            if (ln_is_volume(l) && lib_menu_item(ICON_REFRESH, "Refresh the audio preview")) ed_refresh_wave();
+            if (ln_is_volume(l) && kit_menu_item(ICON_REFRESH, "Refresh the audio preview")) ed_refresh_wave();
         }
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 
     // Each lane: its gutter (mute, solo, a key at the playhead, the name and the value there), then its body.
     f64 in_s = ed_in(), out_s = ed_out();
@@ -1992,13 +1992,13 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
             ImGui::SetCursorScreenPos(ImVec2(gx, by));
             kit_next_tip("Which colour this lane shows");
             if (kit_icon_button(ICON_COLOR, "##pick", KIT_GHOST)) ImGui::OpenPopup("color_pick");
-            lib_popup_style_push(6);
+            kit_popup_style_push(6);
             if (ImGui::BeginPopup("color_pick")) {
                 for (i32 c = 0; c < EDIT_COLORS; c++)
-                    if (lib_menu_item(c == ed.color_pick ? ICON_CHECK : "", COLOR_NAMES[c])) ed.color_pick = c;
+                    if (kit_menu_item(c == ed.color_pick ? ICON_CHECK : "", COLOR_NAMES[c])) ed.color_pick = c;
                 ImGui::EndPopup();
             }
-            lib_popup_style_pop();
+            kit_popup_style_pop();
         }
         i32 here = ln_key_at(ed.edit, l, p.pos);
         ImGui::SetCursorScreenPos(ImVec2(gx + 2 * (fh + kit_px(2)), by));
@@ -2134,8 +2134,8 @@ static void ed_group_head(const char *label, const char *id, i32 *page, i32 page
     ImVec2 ts = ImGui::CalcTextSize(label);
     ImGui::GetWindowDrawList()->AddText(ImVec2(a.x, floorf(a.y + (fh - ts.y) / 2)), col32(COL_FAINT), label);
     ImGui::PopFont();
-    ImGui::SetCursorScreenPos(ImVec2(a.x + w - lib_pager_w(), a.y));
-    lib_pager(id, page, pages);
+    ImGui::SetCursorScreenPos(ImVec2(a.x + w - kit_pager_w(), a.y));
+    kit_pager(id, page, pages);
 }
 
 // A plain caption row the same height as ed_group_head, for groups with no pages.
@@ -2517,7 +2517,7 @@ static void ed_simple_panel(f32 w)
     f64 z, cx, cy;
     zoom_at(ed.edit, p.pos, &z, &cx, &cy);
     f32 zf = (f32)z, val_w = kit_px(44);
-    if (lib_slider("##zoom", &zf, 1.f, 4.f, w - val_w, fh)) {
+    if (kit_slider("##zoom", &zf, 1.f, 4.f, w - val_w, fh)) {
         i32 k = ed_add_key(p.pos);
         if (k >= 0) {
             ed.edit.keys[k].z = zf;
@@ -2554,7 +2554,7 @@ static void ed_simple_panel(f32 w)
         ImGui::Dummy(ImVec2(cname_w, fh));
         ImGui::SameLine(0, 0);
         bool reset = false;
-        if (lib_slider("##color", &cv, 0.f, 2.f, w - cname_w - val_w, fh)) {
+        if (kit_slider("##color", &cv, 0.f, 2.f, w - cname_w - val_w, fh)) {
             if (cv > 0.97f && cv < 1.03f) cv = 1; // caught by 100%
             ed.color_pick = c;
             reset = true;
@@ -2594,7 +2594,7 @@ static void ed_simple_panel(f32 w)
             ImGui::SameLine(0, 0);
             ImGui::BeginDisabled(!on);
             f32 v = *len;
-            if (lib_slider(id, &v, 0.f, 3.f, w - cname_w - val_w, fh)) {
+            if (kit_slider(id, &v, 0.f, 3.f, w - cname_w - val_w, fh)) {
                 *len = v < TRANS_LEAST ? 0 : floorf(v * 20 + 0.5f) / 20; // in twentieths of a second
                 ed.dirty = true;
             }
@@ -2921,7 +2921,7 @@ static void ed_share_tab(f32 w)
             share_cancel(ed.share_job);
         } else if (sb == 1) ed_share_ask(d.kind);
         else if (sb == 2) ImGui::OpenPopup("ed_share_menu");
-        lib_popup_style_push(8);
+        kit_popup_style_push(8);
         if (ImGui::BeginPopup("ed_share_menu")) {
             char pick[64];
             i32 r = share_menu_body(d, ed_share_info(), &ed.edit, js, ed.item.key, ed.path.s, pick);
@@ -2930,7 +2930,7 @@ static void ed_share_tab(f32 w)
             else if (r == SHARE_MENU_CANCEL) share_cancel(ed.share_job);
             ImGui::EndPopup();
         }
-        lib_popup_style_pop();
+        kit_popup_style_pop();
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + keep_row + st.ItemSpacing.y));
     }
     ImGui::Dummy(ImVec2(1, kit_px(4)));
@@ -3107,7 +3107,7 @@ static void screen_editor()
     {
         static const char *const modes[] = {ICON_SIMPLE "  Simple", ICON_ADVANCED "  Advanced"};
         ImGui::SetCursorScreenPos(ImVec2(h0.x + avail.x - mode_w, h0.y + (head_h - fh) / 2));
-        if (lib_switch("##mode", modes, mode_w, fh, adv_on(), COL_PANEL2, COL_HOVER, COL_OFF)) adv_set_mode(!adv_on(), false);
+        if (kit_switch("##mode", modes, mode_w, fh, adv_on(), COL_PANEL2, COL_HOVER, COL_OFF)) adv_set_mode(!adv_on(), false);
         adv_ask_dialog();
     }
     f32 tx = h0.x + fh + kit_px(14), tw = avail.x - (tx - h0.x) - mode_w - kit_px(14);
