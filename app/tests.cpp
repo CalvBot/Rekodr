@@ -409,9 +409,26 @@ static void test_shown_names()
     // Sorting and the Library's periods go by the name's time, or the file's when the name has none
     i64 at = now_us() - 3600ll * 1000000;
     save_name_expand(SAVE_NAME_DEFAULT, "Minecraft", at, name, sizeof name);
-    i64 got = lib_name_us(SAVE_NAME_DEFAULT, name, 5);
+    i64 got = lib_name_us(SAVE_NAME_DEFAULT, name, at);
     T(got <= at && at - got < 60ll * 1000000);
     T(lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 2026-11-19 21-30-00", 5) == 5);
+    // The default has no year: a name is from the last year in which its day isn't after the file's time. Names in
+    // the {game} {hh}-{mm} {DD}-{MM}-{YYYY} form (Calvin's clips) are read under any template.
+    T(!strcmp(SAVE_NAME_DEFAULT, "{game} {MM}-{DD} {hh}-{mm}"));
+    i64 nov21 = lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 12-00 21-11-2026", 0);
+    i64 jan5 = lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 12-00 05-01-2027", 0);
+    fmt_when(lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 11-20 15-00", nov21), when, sizeof when);
+    T(strstr(when, "20 Nov") == when && (strstr(when, " 2026 ") || !strstr(when, " 20")));
+    fmt_when(lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 11-20 15-00", jan5), when, sizeof when);
+    T(strstr(when, "20 Nov") == when && (strstr(when, " 2026 ") || !strstr(when, " 20")));
+    T(lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 11-20 15-00", jan5) == lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 15-00 20-11-2026", 0));
+    T(lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 11-20 15-00", nov21) == lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 15-00 20-11-2026", 0));
+    T(lib_name_us(SAVE_NAME_DEFAULT, "Minecraft 13-20 15-00", 5) == 5); // no 13th month
+    char game[64];
+    game_from_name(SAVE_NAME_DEFAULT, "Over 9 11-20 21-30 (2)", game, sizeof game);
+    T(!strcmp(game, "Over 9"));
+    game_from_name("{YYYY}-{MM}-{DD} {hh}.{mm} {game}", "Rust 21-30 20-11-2020", game, sizeof game);
+    T(!strcmp(game, "Rust"));
     str_set(g_app.config.name_template, "{YYYY}-{MM}-{DD} {hh}.{mm} {game}");
     lib_shown_name("2020-11-20 15.05 Overwatch 2", out, sizeof out);
     T(!strcmp(out, "20 Nov 2020 15:05"));
@@ -12023,7 +12040,7 @@ static void test_save_names()
     i64 us = ((((i64)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000LL) / 10;
     char out[256];
     save_name_expand(SAVE_NAME_DEFAULT, "Overwatch", us, out, sizeof out);
-    T(!strcmp(out, "Overwatch 21-04 15-11-2026"));
+    T(!strcmp(out, "Overwatch 11-15 21-04"));
     save_name_expand("{YY}{MM}{DD}_{hh}{mm}{ss} {game}", "Desktop", us, out, sizeof out);
     T(!strcmp(out, "261115_210405 Desktop"));
     save_name_expand("{game}: {hh}:{mm}?", "A/B", us, out, sizeof out);

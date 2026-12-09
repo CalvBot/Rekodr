@@ -181,7 +181,7 @@ static const char ART_SERVICE_HOST[] = "api.rekodr.app";
 #define ART_SERVICE_SIG_HEADER L"x-signature"
 static const u32 ACCENT_DEFAULT = 0x00897b; // the accent until Options picks another: teal
 
-static const char SAVE_NAME_DEFAULT[] = "{game} {hh}-{mm} {DD}-{MM}-{YYYY}";
+static const char SAVE_NAME_DEFAULT[] = "{game} {MM}-{DD} {hh}-{mm}";
 
 // The two "games" that aren't games: footage of no game, and files the save template doesn't read.
 static const char GAME_DESKTOP[] = "Desktop";
