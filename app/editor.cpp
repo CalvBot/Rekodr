@@ -585,7 +585,7 @@ static void editor_refresh_shares()
     i32 cleared = 0;
     do {
         if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        i64 mt = filetime_us(f.ftLastWriteTime);
+        i64 mt = filetime_to_us(f.ftLastWriteTime);
         if (keep_us > 0 && now - mt > keep_us) {
             if (DeleteFileW(path_join(dir, f.cFileName).s)) cleared++;
             continue;

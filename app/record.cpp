@@ -719,23 +719,9 @@ static i64 sup_run_end_us(const Path &buffer, const char *run)
     wchar_t wrun[64];
     utf8_to_wide(run, wrun, COUNT(wrun));
     Path dir = path_join(path_join(buffer, L"video"), wrun);
-    char *anchor = read_file(path_join(dir, L"anchor.txt").s, 0);
-    char *list = read_file(path_join(dir, L"list.csv").s, 0);
-    i64 end = 0;
-    if (anchor && list) {
-        f64 last = 0;
-        for (char *l = list; l && *l;) {
-            char *next = strchr(l, '\n');
-            if (next) *next++ = 0;
-            const char *c = strrchr(l, ',');
-            if (c) last = atof(c + 1) > last ? atof(c + 1) : last;
-            l = next;
-        }
-        if (last > 0) end = _atoi64(anchor) + (i64)(last * 1e6);
-    }
-    free(anchor);
-    free(list);
-    return end;
+    i64 anchor = run_anchor(dir);
+    ListLine last;
+    return anchor && list_last(dir, &last) && last.end > 0 ? anchor + secs_to_us(last.end) : 0;
 }
 
 // The run's first frame on the wall clock (its anchor.txt); 0 when it isn't there yet.
@@ -743,10 +729,7 @@ static i64 sup_run_start_us(const Path &buffer, const char *run)
 {
     wchar_t wrun[64];
     utf8_to_wide(run, wrun, COUNT(wrun));
-    char *anchor = read_file(path_join(path_join(path_join(buffer, L"video"), wrun), L"anchor.txt").s, 0);
-    i64 t = anchor ? _atoi64(anchor) : 0;
-    free(anchor);
-    return t;
+    return run_anchor(path_join(path_join(buffer, L"video"), wrun));
 }
 
 static void sup_gap_write(const Path &buffer, i64 from, i64 to, const char *why)
@@ -824,7 +807,7 @@ static bool sup_video_moving(Path *list)
     if (!GetFileAttributesExW(list->s, GetFileExInfoStandard, &fa)) return false;
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
-    i64 age_us = filetime_us(now) - filetime_us(fa.ftLastWriteTime);
+    i64 age_us = filetime_to_us(now) - filetime_to_us(fa.ftLastWriteTime);
     return age_us >= 0 && age_us < (i64)SUP_SILENT_MS * 1000;
 }
 
@@ -957,9 +940,9 @@ static bool sup_run_lively(const Path &buffer, const char *run)
     Path dir = path_join(path_join(buffer, L"video"), wrun);
     i64 newest = 0;
     WIN32_FILE_ATTRIBUTE_DATA a;
-    if (GetFileAttributesExW(dir.s, GetFileExInfoStandard, &a)) newest = filetime_us(a.ftLastWriteTime);
+    if (GetFileAttributesExW(dir.s, GetFileExInfoStandard, &a)) newest = filetime_to_us(a.ftLastWriteTime);
     if (GetFileAttributesExW(path_join(dir, L"list.csv").s, GetFileExInfoStandard, &a))
-        newest = filetime_us(a.ftLastWriteTime) > newest ? filetime_us(a.ftLastWriteTime) : newest;
+        newest = filetime_to_us(a.ftLastWriteTime) > newest ? filetime_to_us(a.ftLastWriteTime) : newest;
     return newest > now_us() - 30000000;
 }
 

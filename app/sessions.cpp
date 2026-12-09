@@ -221,7 +221,7 @@ static void sessions_check_saves()
             utf8_to_wide(v->path, wp, COUNT(wp));
             if (s->display_name[0] && GetFileAttributesExW(wp, GetFileExInfoStandard, &fa)) {
                 u64 size = ((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
-                i64 mt = filetime_us(fa.ftLastWriteTime);
+                i64 mt = filetime_to_us(fa.ftLastWriteTime);
                 char stem[256];
                 str_set(stem, s->video);
                 if (char *dot = strrchr(stem, '.')) *dot = 0;

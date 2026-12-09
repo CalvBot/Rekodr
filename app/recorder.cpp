@@ -122,12 +122,6 @@ static bool monitor_mode(i32 idx, i32 *w, i32 *h, i32 *hz, u64 *hmon)
     return *w > 0;
 }
 
-static i64 filetime_us(FILETIME ft)
-{
-    i64 t = ((i64)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    return (t - 116444736000000000LL) / 10;
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Shared between the main thread and the workers: only these fields cross threads, always under `lock`.
 
@@ -1205,13 +1199,13 @@ static bool cap_drop_one_frame_tail(const Path &run_dir)
     while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
     size_t at = n;
     while (at && text[at - 1] != '\n') at--;
-    char name[64];
-    f64 start = 0, end = 0;
     text[n] = 0;
+    ListLine last;
+    bool one_frame = list_line(text + at, &last) && last.end - last.start < 0.001;
     bool only = false;
-    if (!at && sscanf(text, "%63[^,],%lf,%lf", name, &start, &end) == 3 && end - start < 0.001) {
+    if (!at && one_frame) {
         only = true;
-    } else if (at && sscanf(text + at, "%63[^,],%lf,%lf", name, &start, &end) == 3 && end - start < 0.001) {
+    } else if (at && one_frame) {
         text[at] = 0;
         Path tmp = path_join(run_dir, L"list.csv.tmp");
         HANDLE f = CreateFileW(tmp.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
@@ -1220,7 +1214,7 @@ static bool cap_drop_one_frame_tail(const Path &run_dir)
         if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
         if (ok && MoveFileExW(tmp.s, list.s, MOVEFILE_REPLACE_EXISTING)) {
             wchar_t wname[64];
-            utf8_to_wide(name, wname, COUNT(wname));
+            utf8_to_wide(last.name, wname, COUNT(wname));
             DeleteFileW(path_join(run_dir, wname).s);
         } else {
             DeleteFileW(tmp.s);
@@ -2151,8 +2145,6 @@ static DWORD WINAPI recorder_thread(void *)
 // the oldest go first. A file is finished when it's in its folder's list.csv, or, for files never listed
 // (it died mid-segment), when it hasn't been written to for 5 minutes. The newest minute is never touched.
 
-enum { PRUNE_MAX_LIST = 1 << 18 };
-
 struct PruneDir {
     wchar_t name[128];
     bool    video;    // v_*.mkv with anchor.txt: the screen's, or the webcam's (cam)
@@ -2171,18 +2163,13 @@ struct PruneFile {
     bool listed; // finished for certain
 };
 
-struct ListEntry {
-    i32 num;
-    f64 start, end;
-};
-
 struct Pruner {
     PruneDir  *dirs;      // every folder of the buffer, grown as needed
     i32        dir_count, dir_cap;
     PruneFile *files;     // every segment of the buffer, grown as needed
     i32        file_count, file_cap;
-    ListEntry  list[PRUNE_MAX_LIST];
-    i32        list_count;
+    ListLine  *list;      // the folder being scanned's list.csv, grown as needed
+    i32        list_count, list_cap;
     bool       freeing;      // the last pass deleted for free space (logged once per episode)
     u32       passes;
 };
@@ -2206,60 +2193,18 @@ static i32 media_num_w(const wchar_t *name, bool video)
     return media_num(n8, video);
 }
 
-static int list_cmp(const void *a, const void *b)
-{
-    i32 x = ((const ListEntry *)a)->num, y = ((const ListEntry *)b)->num;
-    return x < y ? -1 : x > y;
-}
-
 static int file_cmp(const void *a, const void *b)
 {
     i64 x = ((const PruneFile *)a)->end_us, y = ((const PruneFile *)b)->end_us;
     return x < y ? -1 : x > y;
 }
 
-// list.csv -> g_prune.list, sorted by segment number. Lines are "name,start,end" (the name may be quoted).
-static void read_list(const Path &dir, bool video)
-{
-    g_prune.list_count = 0;
-    Path p = path_join(dir, L"list.csv");
-    char *text = read_file(p.s, 0);
-    if (!text) return;
-    for (char *line = text; *line;) {
-        char *next = strchr(line, '\n');
-        if (next) *next++ = 0;
-        else next = line + strlen(line);
-        char *c2 = strrchr(line, ',');
-        if (c2) {
-            *c2 = 0;
-            char *c1 = strrchr(line, ',');
-            if (c1) {
-                *c1 = 0;
-                char *name = trim(line);
-                if (*name == '"') name++;
-                size_t n = strlen(name);
-                if (n && name[n - 1] == '"') name[n - 1] = 0;
-                i32 num = media_num(name, video);
-                if (num >= 0 && g_prune.list_count < PRUNE_MAX_LIST) {
-                    ListEntry *e = &g_prune.list[g_prune.list_count++];
-                    e->num = num;
-                    e->start = strtod(c1 + 1, 0);
-                    e->end = strtod(c2 + 1, 0);
-                }
-            }
-        }
-        line = next;
-    }
-    free(text);
-    qsort(g_prune.list, g_prune.list_count, sizeof(ListEntry), list_cmp);
-}
-
-static const ListEntry *list_find(i32 num)
+static const ListLine *list_find(i32 num)
 {
     i32 lo = 0, hi = g_prune.list_count - 1;
     while (lo <= hi) {
         i32 mid = (lo + hi) / 2;
-        i32 n = g_prune.list[mid].num;
+        i32 n = (i32)g_prune.list[mid].num;
         if (n == num) return &g_prune.list[mid];
         if (n < num) lo = mid + 1;
         else hi = mid - 1;
@@ -2271,37 +2216,21 @@ static const ListEntry *list_find(i32 num)
 // stream. 0 if there's none yet.
 static i64 dir_origin(const Path &dir, bool video)
 {
-    Path p = path_join(dir, video ? L"anchor.txt" : L"meta.json");
-    char *text = read_file(p.s, 0);
+    if (video) return run_anchor(dir);
+    char *text = read_file(path_join(dir, L"meta.json").s, 0);
     if (!text) return 0;
     i64 us = 0;
-    if (video) {
-        us = _strtoi64(text, 0, 10);
-    } else {
-        const char *k = strstr(text, "\"start_us\"");
-        if (k) k = strchr(k, ':');
-        if (k) us = _strtoi64(k + 1, 0, 10);
-    }
+    const char *k = strstr(text, "\"start_us\"");
+    if (k) k = strchr(k, ':');
+    if (k) us = _strtoi64(k + 1, 0, 10);
     free(text);
     return us;
-}
-
-// Room for one more entry in a growing array: false when memory ran out
-template <typename T> static bool prune_grow(T **items, i32 count, i32 *cap)
-{
-    if (count < *cap) return true;
-    i32 want = *cap ? *cap * 2 : 4096;
-    T *grown = (T *)realloc(*items, (size_t)want * sizeof(T));
-    if (!grown) return false;
-    *items = grown;
-    *cap = want;
-    return true;
 }
 
 static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video, const wchar_t *current_run, bool cam)
 {
     if (wcslen(fd.cFileName) >= COUNT(g_prune.dirs[0].name)) return; // not a folder Rekodr made
-    if (!prune_grow(&g_prune.dirs, g_prune.dir_count, &g_prune.dir_cap)) return;
+    if (!buf_grow(g_prune.dirs, g_prune.dir_cap, g_prune.dir_count + 1)) return;
     i32 di = g_prune.dir_count++;
     PruneDir *d = &g_prune.dirs[di];
     *d = {};
@@ -2309,14 +2238,14 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
     d->video = video;
     d->cam = cam;
     d->current = video && current_run[0] && !wcscmp(fd.cFileName, current_run);
-    d->idle_us = filetime_us(fd.ftLastWriteTime);
+    d->idle_us = filetime_to_us(fd.ftLastWriteTime);
 
     Path dir = path_join(parent, fd.cFileName);
     i64 origin = dir_origin(dir, video);
-    read_list(dir, video);
+    g_prune.list_count = list_read(dir, g_prune.list, g_prune.list_cap);
     Path list = path_join(dir, L"list.csv");
     WIN32_FILE_ATTRIBUTE_DATA la;
-    if (GetFileAttributesExW(list.s, GetFileExInfoStandard, &la)) d->idle_us = filetime_us(la.ftLastWriteTime);
+    if (GetFileAttributesExW(list.s, GetFileExInfoStandard, &la)) d->idle_us = filetime_to_us(la.ftLastWriteTime);
 
     Path pattern = path_join(dir, video ? L"*.mkv" : L"*.mka");
     WIN32_FIND_DATAW f;
@@ -2327,19 +2256,19 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
         i32 num = media_num_w(f.cFileName, video);
         if (num < 0) continue;
         d->media++;
-        if (!prune_grow(&g_prune.files, g_prune.file_count, &g_prune.file_cap)) continue;
+        if (!buf_grow(g_prune.files, g_prune.file_cap, g_prune.file_count + 1)) continue;
         PruneFile *pf = &g_prune.files[g_prune.file_count++];
         *pf = {};
         pf->dir = di;
         pf->num = num;
         pf->size = ((i64)f.nFileSizeHigh << 32) | f.nFileSizeLow;
-        const ListEntry *e = origin ? list_find(num) : 0;
+        const ListLine *e = origin ? list_find(num) : 0;
         if (e) {
             pf->listed = true;
             pf->start_us = origin + llround(e->start * 1e6);
             pf->end_us = origin + llround(e->end * 1e6);
         } else {
-            pf->start_us = pf->end_us = filetime_us(f.ftLastWriteTime);
+            pf->start_us = pf->end_us = filetime_to_us(f.ftLastWriteTime);
         }
     } while (FindNextFileW(h, &f));
     FindClose(h);

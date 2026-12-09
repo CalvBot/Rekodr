@@ -673,7 +673,7 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
                 it->dir = dir;
                 it->kind = LIB_CLIPS;
                 it->size = ((u64)f.nFileSizeHigh << 32) | f.nFileSizeLow;
-                it->mtime_us = filetime_us(f.ftLastWriteTime);
+                it->mtime_us = filetime_to_us(f.ftLastWriteTime);
                 FILETIME local;
                 SYSTEMTIME st;
                 FileTimeToLocalFileTime(&f.ftLastWriteTime, &local);
@@ -737,12 +737,12 @@ static void lib_scan(const Path &save_dir, const Path &cache, const char *tmpl,
                     it->year = year;
                     it->kind = kind == 1 ? LIB_SESSIONS : LIB_CLIPS;
                     it->size = ((u64)f.nFileSizeHigh << 32) | f.nFileSizeLow;
-                    it->mtime_us = filetime_us(f.ftLastWriteTime);
+                    it->mtime_us = filetime_to_us(f.ftLastWriteTime);
                     it->rendered = rendered || kind == 2;
                     if (rendered) {
                         it->render_size = it->size;
                         it->size = ((u64)orig.nFileSizeHigh << 32) | orig.nFileSizeLow;
-                        it->mtime_us = filetime_us(orig.ftLastWriteTime);
+                        it->mtime_us = filetime_to_us(orig.ftLastWriteTime);
                     }
                     it->when_us = lib_name_us(tmpl, it->name, it->mtime_us);
                     u64 k = fnv64(&it->size, sizeof it->size);
