@@ -12097,7 +12097,7 @@ static void test_update_release()
     char text[400], sig[129] = {};
     snprintf(text, sizeof text, "version 9.1.0\nurl %s\nsize 13859840\nsha256 %s\n", url, sha);
     u8 digest[32], s[64];
-    T(update_sha256(text, strlen(text), digest));
+    T(sha256(text, strlen(text), digest));
     T(BCRYPT_SUCCESS(BCryptSignHash(k, 0, digest, 32, s, 64, &got, 0)) && got == 64);
     for (i32 i = 0; i < 64; i++) snprintf(sig + i * 2, 3, "%02x", s[i]);
     BCryptDestroyKey(k);
@@ -12637,7 +12637,7 @@ static void test_worker_releases()
         wu_signed_text(r, text, sizeof text);
         u8 digest[32], sig[64] = {};
         char sig_hex[129] = {};
-        update_sha256(text, strlen(text), digest);
+        sha256(text, strlen(text), digest);
         BCryptSignHash(pair, 0, digest, 32, sig, 64, &got, 0);
         if (!good_sig) sig[5] ^= 1;
         for (i32 i = 0; i < 64; i++) snprintf(sig_hex + i * 2, 3, "%02x", sig[i]);

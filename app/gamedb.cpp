@@ -1706,19 +1706,13 @@ static const char *service_key_for(const char *host, const char *own)
 // HMAC-SHA256 of the parts, one after another, in hex.
 static bool hmac_sha256_hex(const char *key, const char *const *parts, i32 n, char out[65])
 {
-    BCRYPT_ALG_HANDLE alg = 0;
-    BCRYPT_HASH_HANDLE h = 0;
+    size_t lens[8];
+    for (i32 i = 0; i < n; i++) lens[i] = strlen(parts[i]);
     u8 mac[32];
-    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, 0, BCRYPT_ALG_HANDLE_HMAC_FLAG)) &&
-              BCRYPT_SUCCESS(BCryptCreateHash(alg, &h, 0, 0, (PUCHAR)key, (ULONG)strlen(key), 0));
-    for (i32 i = 0; ok && i < n; i++) ok = BCRYPT_SUCCESS(BCryptHashData(h, (PUCHAR)parts[i], (ULONG)strlen(parts[i]), 0));
-    ok = ok && BCRYPT_SUCCESS(BCryptFinishHash(h, mac, sizeof mac, 0));
-    if (h) BCryptDestroyHash(h);
-    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
     out[0] = 0;
-    if (ok)
-        for (i32 i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", mac[i]);
-    return ok;
+    if (!sha256_parts((const void *const *)parts, lens, n, mac, key, strlen(key))) return false;
+    hex_of(mac, 32, out);
+    return true;
 }
 
 // The signature header (ART_SERVICE_SIG_HEADER) for a path (with its query, as sent): "<unix seconds>.<hmac of "seconds\npath">", and
