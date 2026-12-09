@@ -85,7 +85,7 @@ static void paths_init(Paths *p)
     log_open(p->local_dir, L"rekodr-native");
 }
 
-// The card styles, in r2.cpp.
+// The card styles, in r2/pages.cpp.
 static i32 embed_style_find(const char *id);
 static const char *embed_style_id(i32 style);
 
