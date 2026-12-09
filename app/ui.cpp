@@ -1741,12 +1741,36 @@ static void kit_popup_style_pop() { ImGui::PopStyleVar(3); }
 // kit_confirm, the confirm dialogs' layout.
 #define KIT_CANCEL ICON_CLOSE "  Cancel"
 
+// A modal popup in the popup look (kit_popup_style_push with `pad`): no title bar, not moved or resized by the
+// mouse, plus `flags`. True when it's open; end it with ImGui::EndPopup.
+static bool kit_modal_begin(const char *id, f32 pad, ImGuiWindowFlags flags = 0)
+{
+    kit_popup_style_push(pad);
+    bool open = ImGui::BeginPopupModal(id, 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                                  ImGuiWindowFlags_NoTitleBar | flags);
+    kit_popup_style_pop();
+    return open;
+}
+
+// A big modal sheet (What's new, Help, the privacy policy): w by h in the middle of the work area, padded pad_x by
+// pad_y, rounded, no title bar; *open goes false when it's closed. ImGui::EndPopup ends it when it's open, and
+// kit_sheet_end after, either way.
+static bool kit_sheet_begin(const char *id, f32 w, f32 h, f32 pad_x, f32 pad_y, bool *open)
+{
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad_x, pad_y));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, kit_px(14));
+    return ImGui::BeginPopupModal(id, open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                                ImGuiWindowFlags_NoMove);
+}
+static void kit_sheet_end() { ImGui::PopStyleVar(2); }
+
 static bool kit_dialog_begin(const char *id)
 {
-    kit_popup_style_push(22);
-    bool open = ImGui::BeginPopupModal(id, 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                                                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize);
-    kit_popup_style_pop();
+    bool open = kit_modal_begin(id, 22, ImGuiWindowFlags_AlwaysAutoResize);
     if (open) ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kit_px(8), kit_px(6)));
     return open;
 }
@@ -2105,14 +2129,9 @@ static void news_window()
     f32 win_w = fminf(kit_px(560), vp->WorkSize.x - 2 * margin);
     f32 win_h = rows_h > 0 ? fminf(max_h, 2 * pad_y + head_h + rows_h) : max_h;
     bool measuring = rows_h <= 0;
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2), ImGuiCond_Always,
-                            ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(win_w, win_h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad_y));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, kit_px(14));
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, measuring ? 0.0f : ImGui::GetStyle().Alpha);
     bool open = true;
-    if (ImGui::BeginPopupModal("What's new", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (kit_sheet_begin("What's new", win_w, win_h, pad, pad_y, &open)) {
         ImVec2 top = ImGui::GetCursorScreenPos();
         f32 inner_w = win_w - 2 * pad, fh = ImGui::GetFrameHeight();
         kit_heading("What's new");
@@ -2157,7 +2176,8 @@ static void news_window()
         }
         ImGui::EndPopup();
     }
-    ImGui::PopStyleVar(3);
+    kit_sheet_end();
+    ImGui::PopStyleVar();
 }
 
 // The privacy policy: PRIVACY.md, built in as RCDATA 71, in a window whose text scrolls. "# " is the title (the
@@ -2169,13 +2189,8 @@ static void privacy_window()
     const ImGuiViewport *vp = ImGui::GetMainViewport();
     f32 pad = kit_px(28), margin = kit_px(24), head_h = kit_px(46), pad_y = kit_px(24);
     f32 win_w = fminf(kit_px(620), vp->WorkSize.x - 2 * margin), win_h = fminf(vp->WorkSize.y - 2 * margin, kit_px(680));
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2), ImGuiCond_Always,
-                            ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(win_w, win_h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad_y));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, kit_px(14));
     bool open = true;
-    if (ImGui::BeginPopupModal("Privacy policy", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (kit_sheet_begin("Privacy policy", win_w, win_h, pad, pad_y, &open)) {
         ImVec2 top = ImGui::GetCursorScreenPos();
         f32 inner_w = win_w - 2 * pad, fh = ImGui::GetFrameHeight();
         kit_heading("Privacy policy");
@@ -2226,7 +2241,7 @@ static void privacy_window()
         if (!open) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    ImGui::PopStyleVar(2);
+    kit_sheet_end();
 }
 
 static void help_window()
@@ -2244,13 +2259,8 @@ static void help_window()
         col_w = fmaxf(kit_px(200), vp->WorkSize.x - 2 * margin - 2 * pad);
     }
     f32 win_w = cols * col_w + (cols - 1) * col_gap + 2 * pad, win_h = fminf(vp->WorkSize.y - 2 * margin, kit_px(860));
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2), ImGuiCond_Always,
-                            ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(win_w, win_h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, kit_px(24)));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, kit_px(14));
     bool open = true;
-    if (ImGui::BeginPopupModal("Help", &open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (kit_sheet_begin("Help", win_w, win_h, pad, kit_px(24), &open)) {
         static const HelpRow anywhere[] = {
             {"`rekodr save 90s`", "Save the last 90 s (or 30s, 2m, 1h ...)"},
             {"`rekodr timeline`", "Open the buffer timeline"},
@@ -2472,7 +2482,7 @@ static void help_window()
         if (!open || g_app.ui.help_close) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    ImGui::PopStyleVar(2);
+    kit_sheet_end();
     g_app.ui.help_open = g_app.ui.help_close = false;
 }
 
