@@ -18,10 +18,12 @@ static Diag g_diag;
 // "record-" in the recorder role, "export-" in an export worker: its dumps and reports are named so
 static const wchar_t *g_diag_role = L"";
 
+// The detailed log whatever the setting: REKODR_DEV=1, or a test copy (REKODR_HOME) unless REKODR_DEV=0.
 static bool dev_env()
 {
     wchar_t v[8] = {};
-    return GetEnvironmentVariableW(L"REKODR_DEV", v, COUNT(v)) && v[0] && wcscmp(v, L"0");
+    if (GetEnvironmentVariableW(L"REKODR_DEV", v, COUNT(v)) && v[0]) return wcscmp(v, L"0") != 0;
+    return test_home_hash() != 0;
 }
 
 static void diag_beat() { g_diag.beat_ms = (i64)GetTickCount64(); }

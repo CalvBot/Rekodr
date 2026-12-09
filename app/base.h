@@ -87,7 +87,8 @@ static BOOL CALLBACK log_start(INIT_ONCE *, void *, void **)
 }
 
 // Dev mode: a detailed log (every click, key, screen change, command and event) for finding what led up to a
-// problem. On with Options > General > Detailed log, `rekodr.exe dev`, or REKODR_DEV=1.
+// problem. On with Options > General > Detailed log, `rekodr.exe dev`, or REKODR_DEV=1, and in every test copy
+// (REKODR_HOME) unless REKODR_DEV=0.
 static volatile bool g_dev;
 #define DEV_LOG(...) do { if (g_dev) log_line(__VA_ARGS__); } while (0)
 
