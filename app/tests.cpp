@@ -1202,6 +1202,24 @@ static void test_media()
     T(media_frame(clip, 60, 0, 0, &px, &w, &h, err, sizeof err) && w == 160 && h == 90);
     free(px);
 
+    // The frames before a time, for stepping back: the last is the one at it, as media_frame reads it, one frame
+    // apart, the oldest first however the ring turned; near the start, from the first frame
+    MediaFrames fs;
+    T(media_frames(clip, 1.5, 80, 80, 10, &fs, err, sizeof err) && fs.n == 10 && fs.w == 80 && fs.h == 45);
+    f64 last = fs.n ? media_frames_t(fs, fs.n - 1) : -1;
+    T(last <= 1.5 + 0.001 && last > 1.5 - 1.0 / 30);
+    bool spaced = true;
+    for (i32 k = 1; k < fs.n; k++) spaced &= fabs(media_frames_t(fs, k) - media_frames_t(fs, k - 1) - 1.0 / 30) < 0.002;
+    T(spaced);
+    T(media_frame(clip, last, 80, 80, &px, &w, &h, err, sizeof err) && w == 80 && h == 45 &&
+      !memcmp(px, media_frames_at(fs, fs.n - 1), (size_t)w * h * 4));
+    free(px);
+    media_frames_free(&fs);
+    T(media_frames(clip, 0.1, 0, 0, 10, &fs, err, sizeof err) && fs.n == 4 && media_frames_t(fs, 0) == 0 &&
+      fs.w == 160);
+    media_frames_free(&fs);
+    T(!media_frames(path_join(root, L"none.mp4"), 1, 0, 0, 10, &fs, err, sizeof err) && !fs.n && err[0]);
+
     // The video copied, the sound re-encoded from the same file, side by side, 1.5 s from 1 s on
     media_job_reset(&j);
     in = media_add_input(&j, clip, false);
@@ -1423,6 +1441,17 @@ static void test_export_media()
     T(export_frame(clip, 1.5, 80, 80, &px, &w, &h, err, sizeof err) && w == 80 && h == 45 && px);
     free(px);
     T(!export_frame(path_join(root, L"none.mp4"), 0, 0, 0, &px, &w, &h, err, sizeof err) && !px && err[0]);
+    MediaFrames fs, ws;
+    T(export_frames(clip, 2.0, 80, 80, 12, &ws, err, sizeof err) && ws.n == 12 && ws.first == 0);
+    T(media_frames(clip, 2.0, 80, 80, 12, &fs, err, sizeof err) && fs.n == 12);
+    bool same = ws.n == fs.n && ws.w == fs.w && ws.h == fs.h;
+    for (i32 k = 0; same && k < ws.n; k++)
+        same = ws.t[k] == media_frames_t(fs, k) &&
+               !memcmp(media_frames_at(ws, k), media_frames_at(fs, k), (size_t)ws.w * ws.h * 4);
+    T(same);
+    media_frames_free(&ws);
+    media_frames_free(&fs);
+    T(!export_frames(path_join(root, L"none.mp4"), 1, 0, 0, 10, &ws, err, sizeof err) && !ws.n && err[0]);
 
     // A strip from keyframes, as one JPEG; a timeline frame fitted and letterboxed on black
     Path jpg = path_join(root, L"strip.jpg");

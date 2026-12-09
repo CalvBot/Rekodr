@@ -1727,3 +1727,140 @@ done:
     avformat_close_input(&f);
     return ok;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The frames just before a time, for stepping back through a paused video (player.cpp): up to max_n frames, the
+// last one the frame showing at `at_s` seconds, each fitted inside max_w x max_h as top-down BGRA. Times are from
+// the file's start, as Media Foundation gives them. They are kept as a ring: frame i is media_frames_at(m, i), the
+// oldest first.
+
+struct MediaFrames {
+    i32  n, cap, first; // frames held, slots, the ring's oldest
+    i32  w, h;
+    f64 *t;
+    u8  *px;
+};
+
+static u8 *media_frames_at(const MediaFrames &m, i32 i)
+{
+    return m.px + (size_t)((m.first + i) % m.cap) * m.w * m.h * 4;
+}
+
+static f64 media_frames_t(const MediaFrames &m, i32 i) { return m.t[(m.first + i) % m.cap]; }
+
+static void media_frames_free(MediaFrames *m)
+{
+    free(m->t);
+    free(m->px);
+    *m = {};
+}
+
+static bool media_frames(const Path &path, f64 at_s, i32 max_w, i32 max_h, i32 max_n, MediaFrames *out, char *err,
+                         i32 err_cap)
+{
+    media_init();
+    *out = {};
+    err[0] = 0;
+    char p[MAX_PATH * 3], b[AV_ERROR_MAX_STRING_SIZE];
+    wide_to_utf8(path.s, p, sizeof p);
+    AVFormatContext *f = 0;
+    AVCodecContext *dec = 0;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *fr = av_frame_alloc();
+    SwsContext *sws = 0;
+    bool ok = false;
+    int vs = -1;
+    int e = avformat_open_input(&f, p, 0, 0);
+    if (max_n < 1 || e < 0 || avformat_find_stream_info(f, 0) < 0) {
+        snprintf(err, err_cap, "%s", e < 0 ? media_err(e, b) : "unreadable");
+        goto done;
+    }
+    vs = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+    if (vs < 0) {
+        snprintf(err, err_cap, "no picture");
+        goto done;
+    }
+    {
+        AVStream *st = f->streams[vs];
+        const AVCodec *c = avcodec_find_decoder(st->codecpar->codec_id);
+        dec = c ? avcodec_alloc_context3(c) : 0;
+        if (dec) dec->thread_count = 0; // as many as there are cores: the frames before the first kept are decoded too
+        if (!dec || avcodec_parameters_to_context(dec, st->codecpar) < 0 || avcodec_open2(dec, c, 0) < 0) {
+            snprintf(err, err_cap, "no decoder for %s", avcodec_get_name(st->codecpar->codec_id));
+            goto done;
+        }
+        AVRational rate = av_guess_frame_rate(f, st, 0);
+        f64 fps = rate.num > 0 && rate.den > 0 ? av_q2d(rate) : 60;
+        f64 start = f->start_time != AV_NOPTS_VALUE ? f->start_time / 1e6 : 0;
+        // From the keyframe before the oldest frame wanted; frames before that oldest one are decoded, not kept
+        f64 from = at_s - (max_n + 1) / fps;
+        i64 from_us = (i64)((start + (from > 0 ? from : 0)) * 1e6);
+        if (from > 0) avformat_seek_file(f, -1, INT64_MIN, from_us, from_us, 0);
+        f64 tb = av_q2d(st->time_base);
+        bool flushed = false, past = false;
+        while (!past) {
+            if (!flushed) {
+                e = av_read_frame(f, pkt);
+                if (e < 0) {
+                    avcodec_send_packet(dec, 0);
+                    flushed = true;
+                } else {
+                    if (pkt->stream_index == vs) avcodec_send_packet(dec, pkt);
+                    av_packet_unref(pkt);
+                }
+            }
+            bool got = false;
+            while (!past && avcodec_receive_frame(dec, fr) >= 0) {
+                got = true;
+                i64 pts = fr->best_effort_timestamp;
+                f64 t = pts == AV_NOPTS_VALUE ? -1 : pts * tb - start;
+                if (t > at_s + 0.001) past = true; // the frame after the one at `at_s`
+                else if (t >= from - 0.5 / fps) {
+                    if (!out->px) {
+                        i32 sw = fr->width, sh = fr->height, dw = sw, dh = sh;
+                        if (max_w > 0 && max_h > 0 && (sw > max_w || sh > max_h)) {
+                            if ((i64)sw * max_h > (i64)sh * max_w) dw = max_w, dh = (i32)((i64)sh * max_w / sw);
+                            else dh = max_h, dw = (i32)((i64)sw * max_h / sh);
+                            if (dw < 1) dw = 1;
+                            if (dh < 1) dh = 1;
+                        }
+                        out->w = dw;
+                        out->h = dh;
+                        out->cap = max_n;
+                        out->t = (f64 *)malloc(sizeof(f64) * max_n);
+                        out->px = (u8 *)malloc((size_t)max_n * dw * dh * 4);
+                        sws = sws_getContext(sw, sh, (AVPixelFormat)fr->format, dw, dh, AV_PIX_FMT_BGRA, SWS_BICUBIC,
+                                             0, 0, 0);
+                        if (!out->t || !out->px || !sws) {
+                            snprintf(err, err_cap, "no room for %d frames of %dx%d", max_n, dw, dh);
+                            media_frames_free(out);
+                            goto done;
+                        }
+                    }
+                    i32 slot = (out->first + out->n) % out->cap;
+                    if (out->n == out->cap) out->first = (out->first + 1) % out->cap;
+                    else out->n++;
+                    out->t[slot] = t;
+                    u8 *dst[1] = {out->px + (size_t)slot * out->w * out->h * 4};
+                    int stride[1] = {out->w * 4};
+                    sws_scale(sws, fr->data, fr->linesize, 0, fr->height, dst, stride);
+                }
+                av_frame_unref(fr);
+            }
+            if (flushed && !got) break;
+        }
+        if (!out->n) {
+            snprintf(err, err_cap, "no frame at %.3f s", at_s);
+            media_frames_free(out);
+            goto done;
+        }
+        ok = true;
+    }
+done:
+    sws_freeContext(sws);
+    av_frame_free(&fr);
+    av_packet_free(&pkt);
+    avcodec_free_context(&dec);
+    avformat_close_input(&f);
+    return ok;
+}

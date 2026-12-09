@@ -1806,6 +1806,7 @@ static void library_on_event(const Event &e)
     }
     case LIB_EV_RESULTS: lib_take_results(); break;
     case LIB_EV_MEDIA: player_on_media(e); break;
+    case LIB_EV_STEP: ui_wake(); break;
     case LIB_EV_DELETED: {
         i32 all = (i32)(e.b >> 32), gone = (i32)(e.b & 0xffffffff);
         lib.deleting = false;

@@ -17,6 +17,7 @@ enum LibEventKind : i64 {
     LIB_EV_RESULTS, // thumbnails or strips are ready to upload
     LIB_EV_MEDIA,   // b: (tag << 32) | MF_MEDIA_ENGINE_EVENT; text: "<param1> <param2>"
     LIB_EV_DELETED, // b: (how many were to go << 32) | how many went; a Delete of the selection has finished
+    LIB_EV_STEP,    // frames fetched for stepping back are ready (player.cpp, step_landed)
 };
 
 struct MediaFoundation {
@@ -155,8 +156,259 @@ static void player_clear_tracks(Player *p)
     p->track_engine_count = 0;
 }
 
+// Stepping back. The engine goes back only by an exact seek, which decodes from the keyframe before (one every 2 s
+// in Rekodr's footage) and takes up to half a second. So once the library's player has stood paused a moment, an
+// export worker decodes the frames just before where it stands (export_frames), and they are kept here. A step back
+// shows the one before from them at once, in place of the engine's picture, and the engine stays where it is until
+// it plays or moves. When the steps near the oldest frame held, the ones before it are fetched and held in front of
+// those, which stay for stepping forward again; frames further on than that are let go.
+
+static const f64 STEP_IDLE = 0.3;                         // paused this long (s) before the frames are fetched
+static const i64 STEP_FETCH_BYTES = 192ll << 20;          // bytes of frames in one fetch; two are held
+static const i32 STEP_MAX = 120, STEP_MIN = 8;            // frames in one fetch
+static const i32 STEP_AHEAD = 60; // frames before the last held at which a step on sends the engine past them
+static const i32 STEP_VIEW_W = 1280, STEP_VIEW_H = 720;   // frames are at least this sharp, when the video is,
+static const i32 STEP_SHARP_W = 1920, STEP_SHARP_H = 1080; // and at most this
+
+// One fetch, on a thread of its own. If the player lets it go first, the thread frees it.
+struct StepFill {
+    Path          path;
+    u32           gen;
+    f64           at;
+    i32           max_w, max_h, max_n;
+    MediaFrames   got;
+    char          err[256];
+    u64           started_ms;
+    volatile LONG state; // 0 working, 1 done, 2 let go
+};
+
+// The frames held: those of the newest fetch (c[0]), then those of the fetch before it past them (c[1] from `skip`).
+struct StepCache {
+    MediaFrames               c[2]; // each in order (first 0)
+    i32                       skip;
+    i32                       shown; // the frame on show in place of the engine's, -1 none
+    i32                       back;  // steps back waiting for a fetch
+    ID3D11Texture2D          *tex;
+    ID3D11ShaderResourceView *srv;
+    i32                       tex_w, tex_h;
+    i32                       view_w, view_h; // the size the whole picture was last drawn at, in pixels
+    f64                       still_since;    // ImGui time it was last playing or moving
+    f64                       failed_at;      // where the last fetch failed: not tried there again
+    f64                       ahead;          // where the engine was sent out of sight (player_step)
+    StepFill                 *fill;
+};
+
+static i32 step_n(const StepCache &s) { return s.c[0].n + (s.c[1].n ? s.c[1].n - s.skip : 0); }
+
+static f64 step_t(const StepCache &s, i32 i)
+{
+    return i < s.c[0].n ? s.c[0].t[i] : s.c[1].t[i - s.c[0].n + s.skip];
+}
+
+static const u8 *step_px(const StepCache &s, i32 i)
+{
+    return i < s.c[0].n ? media_frames_at(s.c[0], i) : media_frames_at(s.c[1], i - s.c[0].n + s.skip);
+}
+
+static void step_drop(StepCache *s)
+{
+    media_frames_free(&s->c[0]);
+    media_frames_free(&s->c[1]);
+    s->skip = 0;
+    s->shown = -1;
+}
+
+static DWORD WINAPI step_fill_thread(void *arg)
+{
+    StepFill *f = (StepFill *)arg;
+    export_frames(f->path, f->at, f->max_w, f->max_h, f->max_n, &f->got, f->err, sizeof f->err);
+    if (InterlockedCompareExchange(&f->state, 1, 0) == 2) {
+        media_frames_free(&f->got);
+        free(f);
+        return 0;
+    }
+    Event e = {};
+    e.kind = EV_LIBRARY;
+    e.a = LIB_EV_STEP;
+    event_post(e);
+    return 0;
+}
+
+static void step_let_go(StepCache *s)
+{
+    StepFill *f = s->fill;
+    s->fill = 0;
+    s->back = 0;
+    if (f && InterlockedCompareExchange(&f->state, 2, 0) == 1) {
+        media_frames_free(&f->got);
+        free(f);
+    }
+}
+
+static void step_free(Player *p)
+{
+    StepCache *s = p->step;
+    if (!s) return;
+    step_let_go(s);
+    step_drop(s);
+    gpu_release(s->srv);
+    gpu_release(s->tex);
+    free(s);
+    p->step = 0;
+}
+
+static bool step_shown(const Player &p) { return p.step && p.step->shown >= 0; }
+
+// The length of a frame in the frames held.
+static f64 step_dt(const StepCache &s)
+{
+    const MediaFrames &m = s.c[0];
+    return m.n > 1 ? (m.t[m.n - 1] - m.t[0]) / (m.n - 1) : 1.0 / 60;
+}
+
+// The frame held that shows at `t`, -1 if none does.
+static i32 step_index(const StepCache &s, f64 t)
+{
+    i32 i = step_n(s) - 1;
+    while (i >= 0 && step_t(s, i) > t + 0.001) i--;
+    return i >= 0 && t - step_t(s, i) < 1.5 * step_dt(s) ? i : -1;
+}
+
+// Fetches the frames up to the one at `at`, unless a fetch is on its way.
+static void step_fetch(Player *p, f64 at)
+{
+    StepCache *s = p->step;
+    if (s->fill || fabs(at - s->failed_at) < 0.001) return;
+    StepFill *f = (StepFill *)calloc(1, sizeof *f);
+    if (!f) return;
+    f->path = p->path;
+    f->gen = p->gen;
+    f->at = at;
+    f->max_w = ImMin(ImMin((i32)p->width, ImMax(s->view_w, STEP_VIEW_W)), STEP_SHARP_W);
+    f->max_h = ImMin(ImMin((i32)p->height, ImMax(s->view_h, STEP_VIEW_H)), STEP_SHARP_H);
+    f->max_n = (i32)ImClamp(STEP_FETCH_BYTES / ((i64)f->max_w * f->max_h * 4), (i64)STEP_MIN, (i64)STEP_MAX);
+    f->started_ms = GetTickCount64();
+    HANDLE th = CreateThread(0, 0, step_fill_thread, f, 0, 0);
+    if (!th) {
+        free(f);
+        return;
+    }
+    CloseHandle(th);
+    s->fill = f;
+}
+
+static void step_show(Player *p, i32 i)
+{
+    StepCache *s = p->step;
+    i32 w = s->c[0].w, h = s->c[0].h;
+    if (!s->tex || s->tex_w != w || s->tex_h != h) {
+        gpu_release(s->srv);
+        gpu_release(s->tex);
+        s->srv = 0;
+        s->tex = 0;
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = (UINT)w;
+        d.Height = (UINT)h;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_gpu.device->CreateTexture2D(&d, 0, &s->tex))) return;
+        g_gpu.device->CreateShaderResourceView(s->tex, 0, &s->srv);
+        s->tex_w = w;
+        s->tex_h = h;
+    }
+    g_gpu.context->UpdateSubresource(s->tex, 0, 0, step_px(*s, i), (UINT)w * 4, 0);
+    s->shown = i;
+    p->pos = step_t(*s, i);
+    ui_wake();
+}
+
+// One step back from the frames held. False when they don't hold the frame before.
+static bool step_back(Player *p)
+{
+    StepCache *s = p->step;
+    if (!s || !step_n(*s)) return false;
+    i32 i = s->shown >= 0 ? s->shown : step_index(*s, p->pos);
+    if (i < 0) return false;
+    if (i > 0) step_show(p, i - 1);
+    return i > 0 || step_t(*s, 0) < 0.001; // at the file's first frame there's nothing before
+}
+
+// A fetch that's done. Its frames go in front of those held when it ends among them (the fetch before is let go),
+// else in their place; but not while a frame on show isn't among them. Steps back that waited for it are taken.
+static void step_landed(Player *p)
+{
+    StepCache *s = p->step;
+    StepFill *f = s->fill;
+    if (!f || f->state != 1) return;
+    s->fill = 0;
+    MediaFrames &g = f->got;
+    if (!g.n) {
+        s->failed_at = f->at;
+        log_line("player %d: no frames before %.3f s: %s", p->id, f->at, f->err);
+    } else if (f->gen == p->gen) {
+        log_line("player %d: %d frames of %dx%d before %.3f s in %llu ms", p->id, g.n, g.w, g.h, f->at,
+                 GetTickCount64() - f->started_ms);
+        const MediaFrames &c = s->c[0];
+        f64 dt = step_dt(*s), last = g.t[g.n - 1], was = s->shown >= 0 ? step_t(*s, s->shown) : -1;
+        bool joins = c.n && c.w == g.w && c.h == g.h && last >= c.t[0] - 1.5 * dt && last <= c.t[c.n - 1] + 0.5 * dt;
+        if (was < 0 || (last >= was - 0.5 * dt && g.t[0] <= was + 0.5 * dt)) {
+            if (joins) {
+                media_frames_free(&s->c[1]);
+                s->c[1] = s->c[0];
+                s->skip = 0;
+                while (s->skip < s->c[1].n && s->c[1].t[s->skip] <= last + 0.5 * dt) s->skip++;
+            } else step_drop(s);
+            s->c[0] = g;
+            g = {};
+            s->shown = -1;
+            if (was >= 0)
+                for (i32 i = 0; i < step_n(*s) && s->shown < 0; i++)
+                    if (fabs(step_t(*s, i) - was) < 0.5 * dt) s->shown = i;
+        }
+    }
+    media_frames_free(&g);
+    free(f);
+    i32 back = s->back;
+    s->back = 0;
+    while (back-- > 0 && step_back(p)) {}
+}
+
+// Each frame for the library's player: takes a fetch that's done, and once it has stood paused a moment, fetches
+// the frames before the one on show unless they're held. True while it waits to.
+static bool step_update(Player *p)
+{
+    if (p->id != 0 || !p->loaded || !p->frame_ready || !p->width) return false;
+    f64 now = ImGui::GetTime();
+    bool still = p->paused && !p->seeking && !p->has_seek && !p->scrubbing && !p->engine->IsSeeking();
+    if (!p->step) {
+        if (!still) return false;
+        p->step = (StepCache *)calloc(1, sizeof *p->step);
+        if (!p->step) return false;
+        p->step->shown = -1;
+        p->step->failed_at = -1;
+        p->step->still_since = now;
+    }
+    StepCache *s = p->step;
+    step_landed(p);
+    if (!still) {
+        s->still_since = now;
+        return false;
+    }
+    if (s->fill) return false;
+    if (now - s->still_since < STEP_IDLE) return true;
+    f64 cur = s->shown >= 0 ? step_t(*s, s->shown) : p->pos;
+    i32 i = s->shown >= 0 ? s->shown : step_index(*s, cur);
+    if (i < 0 || (i < s->c[0].n / 2 && step_t(*s, 0) > 0.001)) step_fetch(p, cur);
+    return false;
+}
+
 static void player_close(Player *p)
 {
+    step_free(p);
     if (!p->open && !p->engine) return;
     player_clear_tracks(p);
     if (p->engine_ex) p->engine_ex->Release();
@@ -241,6 +493,7 @@ static void player_set_sound(Player *p, i32 track)
 static void player_seek(Player *p, f64 t)
 {
     if (!p->engine) return;
+    if (p->step) p->step->shown = -1;
     f64 end = p->duration > 0 ? p->duration : t;
     if (t > end) t = end;
     if (t < 0) t = 0;
@@ -298,6 +551,11 @@ static void player_play(Player *p)
     if (!p->engine) return;
     p->autoplay = true;
     if (!p->loaded) return;
+    if (p->step) { // the engine goes on from the frame on show; the frames held are let go
+        if (p->step->shown >= 0) player_seek(p, p->pos);
+        step_let_go(p->step);
+        step_drop(p->step);
+    }
     // The editor plays its trimmed range: from outside it, start again at its start.
     if (p->stop_at > 0 && (p->pos >= p->stop_at - 0.02 || p->pos < p->loop_from - 0.02)) player_seek(p, p->loop_from);
     else if (p->ended || (p->duration > 0 && p->pos >= p->duration - 0.02)) player_seek(p, p->loop_from);
@@ -318,12 +576,47 @@ static void player_pause(Player *p)
 }
 
 // Pauses and steps one frame (dir 1 forward, -1 back). Forward is the engine's FrameStep, which decodes just the
-// next frame (about 11 ms). Back is an exact seek: the engine decodes from the keyframe before it (one every 2 s in
-// Rekodr's footage) up to the frame, so it takes longer the further the frame is past its keyframe. FrameStep
-// can't go back: it moves a 24 fps frame whatever the video's rate.
+// next frame (about 11 ms). Back is from the frames held (step_back), or while there are none, an exact seek: the
+// engine decodes from the keyframe before it (one every 2 s in Rekodr's footage) up to the frame, so it takes
+// longer the further the frame is past its keyframe. FrameStep can't go back.
 static void player_step(Player *p, i32 dir, f64 fps)
 {
     player_pause(p);
+    StepCache *s = p->step;
+    if (dir < 0 && s) {
+        if (step_back(p)) return;
+        // The oldest frame held is on show, or a fetch for where it stands is on its way: wait for it
+        if (s->shown >= 0 || (s->fill && fabs(s->fill->at - p->pos) < 0.001)) {
+            if (s->shown >= 0) step_fetch(p, p->pos);
+            if (s->back < 4) s->back++;
+            return;
+        }
+    }
+    if (dir > 0 && s && s->shown >= 0) {
+        // On through the frames held, then back to the engine's picture where it is
+        i32 i = s->shown + 1;
+        i32 n = step_n(*s);
+        f64 dt = step_dt(*s), next = i < n ? step_t(*s, i) : step_t(*s, s->shown) + dt;
+        f64 e = p->engine->GetCurrentTime();
+        if (i < n && next < e - 0.5 * dt) {
+            step_show(p, i);
+            // Near the last frame held, the engine goes out of sight to the frame after it, to be there in time
+            f64 after = step_t(*s, n - 1) + dt;
+            if (n - i <= STEP_AHEAD && fabs(after - e) >= 0.5 * dt && !p->seeking && !p->has_seek &&
+                !p->engine->IsSeeking()) {
+                p->seeking = true;
+                s->ahead = after;
+                p->engine->SetCurrentTime(after);
+            }
+        } else if (p->seeking && fabs(next - s->ahead) < 0.5 * dt) {
+            // the engine isn't there yet: the step waits on the last frame held
+        } else if (fabs(next - e) < 0.5 * dt) {
+            s->shown = -1;
+            p->pos = e;
+            ui_wake();
+        } else player_seek(p, next);
+        return;
+    }
     if (dir > 0 && p->engine_ex && p->loaded && !p->has_seek && !p->engine->IsSeeking() && !p->ended) {
         p->engine_ex->FrameStep(TRUE);
         ui_wake(6);
@@ -456,7 +749,8 @@ static void player_update(Player *p)
     bool want = false;
     if (p->open && p->engine) {
         if (p->loaded) {
-            if (!p->scrubbing && !p->has_seek && !p->engine->IsSeeking()) p->pos = p->engine->GetCurrentTime();
+            if (!p->scrubbing && !p->has_seek && !p->engine->IsSeeking() && !step_shown(*p))
+                p->pos = p->engine->GetCurrentTime();
             // An audio stream longer than the video runs the clock past the duration; the end is the end.
             if (p->duration > 0 && p->pos > p->duration) p->pos = p->duration;
             p->ended = p->engine->IsEnded() != FALSE;
@@ -505,7 +799,8 @@ static void player_update(Player *p)
                 p->frames++;
             }
         }
-        want = !p->error[0] && (!p->paused || p->seeking || p->has_seek || !p->frame_ready || !p->loaded);
+        bool waits = step_update(p);
+        want = !p->error[0] && (!p->paused || p->seeking || p->has_seek || !p->frame_ready || !p->loaded || waits);
     }
     if (want) {
         ui.animating = true;
@@ -532,7 +827,13 @@ static void player_draw(const Player &p, ImVec2 a, ImVec2 b, ImVec2 uv0 = ImVec2
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 255));
-    if (p.srv && p.frame_ready) dl->AddImage((ImTextureID)(intptr_t)p.srv, a, b, uv0, uv1);
+    bool held = step_shown(p) && p.step->srv;
+    if (held) dl->AddImage((ImTextureID)(intptr_t)p.step->srv, a, b, uv0, uv1);
+    else if (p.srv && p.frame_ready) dl->AddImage((ImTextureID)(intptr_t)p.srv, a, b, uv0, uv1);
+    if (p.step && uv1.x > uv0.x && uv1.y > uv0.y) { // the size the whole picture is drawn at, for its frames
+        p.step->view_w = (i32)((b.x - a.x) / (uv1.x - uv0.x));
+        p.step->view_h = (i32)((b.y - a.y) / (uv1.y - uv0.y));
+    }
     const char *msg = p.error[0] ? p.error : !p.loaded && p.open ? "Loading..." : 0;
     if (msg) {
         ImVec2 ts = ImGui::CalcTextSize(msg);
@@ -544,16 +845,18 @@ static void player_draw(const Player &p, ImVec2 a, ImVec2 b, ImVec2 uv0 = ImVec2
 // clipboard is busy.
 static bool player_copy_frame(const Player &p)
 {
-    if (!p.tex || !p.frame_ready) return false;
+    // A frame held for stepping back is on show in place of the engine's
+    ID3D11Texture2D *src = step_shown(p) && p.step->tex ? p.step->tex : p.frame_ready ? p.tex : 0;
+    if (!src) return false;
     D3D11_TEXTURE2D_DESC d;
-    p.tex->GetDesc(&d);
+    src->GetDesc(&d);
     d.Usage = D3D11_USAGE_STAGING;
     d.BindFlags = 0;
     d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     d.MiscFlags = 0;
     ID3D11Texture2D *st = 0;
     if (FAILED(g_gpu.device->CreateTexture2D(&d, 0, &st))) return false;
-    g_gpu.context->CopyResource(st, p.tex);
+    g_gpu.context->CopyResource(st, src);
     HGLOBAL mem = 0;
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(g_gpu.context->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
