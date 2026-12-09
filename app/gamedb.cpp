@@ -846,13 +846,10 @@ static DWORD process_find(const char *exe, DWORD *parent_pid = 0)
     enum { MAX = 16 };
     DWORD pids[MAX], ppids[MAX];
     i32 n = 0;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return 0;
-    PROCESSENTRY32W pe = {};
-    pe.dwSize = sizeof pe;
-    for (BOOL ok = Process32FirstW(snap, &pe); ok && n < MAX; ok = Process32NextW(snap, &pe))
+    process_each([&](const PROCESSENTRY32W &pe) {
         if (!_wcsicmp(pe.szExeFile, want)) pids[n] = pe.th32ProcessID, ppids[n++] = pe.th32ParentProcessID;
-    CloseHandle(snap);
+        return n < MAX;
+    });
     i32 at = n ? 0 : -1;
     if (n > 1) {
         struct Owners { DWORD *pids; i32 n; bool window[MAX]; } own = {pids, n, {}};
@@ -905,19 +902,12 @@ static bool process_facts(const char *exe, char *cmdline, i32 cmd_cap, char *tit
     DWORD ppid = 0, pid = process_find(exe, &ppid);
     if (!pid) return false;
     process_title(pid, title, title_cap);
-    if (parent && ppid) {
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        PROCESSENTRY32W pe = {};
-        pe.dwSize = sizeof pe;
-        if (snap != INVALID_HANDLE_VALUE) {
-            for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
-                if (pe.th32ProcessID == ppid) {
-                    wide_to_utf8(pe.szExeFile, parent, parent_cap);
-                    break;
-                }
-            CloseHandle(snap);
-        }
-    }
+    if (parent && ppid)
+        process_each([&](const PROCESSENTRY32W &pe) {
+            if (pe.th32ProcessID != ppid) return true;
+            wide_to_utf8(pe.szExeFile, parent, parent_cap);
+            return false;
+        });
 
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (p && image) {

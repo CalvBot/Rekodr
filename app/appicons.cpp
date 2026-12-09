@@ -9,20 +9,15 @@ static bool app_find_path(const char *exe, Path *out)
     out->s[0] = 0;
     wchar_t want[MAX_PATH];
     utf8_to_wide(exe, want, MAX_PATH);
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W e = {};
-        e.dwSize = sizeof e;
-        for (BOOL ok = Process32FirstW(snap, &e); ok && !out->s[0]; ok = Process32NextW(snap, &e)) {
-            if (_wcsicmp(e.szExeFile, want)) continue;
-            HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
-            if (!p) continue; // elevated, or gone
-            DWORD len = MAX_PATH;
-            if (!QueryFullProcessImageNameW(p, 0, out->s, &len)) out->s[0] = 0;
-            CloseHandle(p);
-        }
-        CloseHandle(snap);
-    }
+    process_each([&](const PROCESSENTRY32W &e) {
+        if (_wcsicmp(e.szExeFile, want)) return true;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
+        if (!p) return true; // elevated, or gone
+        DWORD len = MAX_PATH;
+        if (!QueryFullProcessImageNameW(p, 0, out->s, &len)) out->s[0] = 0;
+        CloseHandle(p);
+        return !out->s[0];
+    });
     if (out->s[0]) return true;
 
     // lifelog's list of where each exe it saw lives (a test copy reads <home>\\import\\lifelog-paths.txt instead)
