@@ -723,7 +723,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
 
     bool pan_ok = ed.lane_drag == ED_DRAG_NONE && !ed.adv_drag;
     ed_view_input(over, pan_ok, bx0, bx1, area0, area1, lane_h, max_scroll, play_u);
-    ed_view_bar("##adv_view", dl, bx0, bx1, bar_y, bar_h, play_u, 0, slen);
+    ed_view_bar("##adv_view", dl, bx0, bx1, bar_y, bar_h, play_u, 0, slen, false);
     from = ed.view_from;
     span = ed.view_span;
 
