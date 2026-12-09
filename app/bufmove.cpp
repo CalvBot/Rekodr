@@ -589,7 +589,8 @@ static void bm_follow_save()
 {
     Config &c = g_app.config;
     Path in = config_buffer_in(c.save_dir, g_app.paths);
-    for (const Path *dir : {&c.buffer_dir, &in}) {
+    const Path *dirs[] = {&c.buffer_dir, &in};
+    for (const Path *dir : dirs) {
         DWORD a = GetFileAttributesW(dir->s);
         if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_HIDDEN))
             SetFileAttributesW(dir->s, a & ~(DWORD)FILE_ATTRIBUTE_HIDDEN);
