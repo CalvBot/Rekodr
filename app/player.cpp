@@ -317,6 +317,21 @@ static void player_pause(Player *p)
     ui_wake();
 }
 
+// Pauses and steps one frame (dir 1 forward, -1 back). Forward is the engine's FrameStep, which decodes just the
+// next frame (about 11 ms). Back is an exact seek: the engine decodes from the keyframe before it (one every 2 s in
+// Rekodr's footage) up to the frame, so it takes longer the further the frame is past its keyframe. FrameStep
+// can't go back: it moves a 24 fps frame whatever the video's rate.
+static void player_step(Player *p, i32 dir, f64 fps)
+{
+    player_pause(p);
+    if (dir > 0 && p->engine_ex && p->loaded && !p->has_seek && !p->engine->IsSeeking() && !p->ended) {
+        p->engine_ex->FrameStep(TRUE);
+        ui_wake(6);
+        return;
+    }
+    player_seek(p, p->pos + dir / (fps > 1 ? fps : 60));
+}
+
 static void player_toggle(Player *p)
 {
     if (p->paused) player_play(p);

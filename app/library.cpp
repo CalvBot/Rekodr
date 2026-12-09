@@ -2403,6 +2403,28 @@ static void library_play(const LibItem &it)
     player_open(&lib.player, lib_item_path(it), 0, true);
 }
 
+// The item before (dir -1) or after (1) the one playing in the Library's list as it's shown, with its filter and
+// sort; -1 at either end or when the one playing isn't in the list.
+static i32 lib_playing_next(i32 dir)
+{
+    Library &lib = g_app.library;
+    for (i32 s = 0; s < lib.shown_count; s++)
+        if (lib.items[lib.shown[s]].key == lib.playing.key)
+            return s + dir >= 0 && s + dir < lib.shown_count ? lib.shown[s + dir] : -1;
+    return -1;
+}
+
+static void lib_view_reset();
+
+// Plays the clip before or after the one playing, from its start, unzoomed.
+static void lib_play_next(i32 dir)
+{
+    i32 i = lib_playing_next(dir);
+    if (i < 0) return;
+    lib_view_reset();
+    library_play(g_app.library.items[i]);
+}
+
 static void lib_rename_start(const LibItem &it, bool display_name = false);
 static void lib_folder_rename_start(i32 i);
 
@@ -5364,6 +5386,10 @@ static void lib_player_view()
     ImVec2 r0(pos.x, pos.y + area.y + ctl_gap);
     f32 pad = 0, y = r0.y;
     ImGui::SetCursorScreenPos(ImVec2(r0.x + pad, y));
+    i32 prev_clip = lib_playing_next(-1), next_clip = lib_playing_next(1);
+    kit_next_tip("Previous clip", "Page Up");
+    if (kit_icon_button(ICON_START, "##prevclip", KIT_GHOST, prev_clip >= 0)) lib_play_next(-1);
+    ImGui::SameLine(0, kit_px(2));
     kit_next_tip("Back 10 s", "Shift+Left");
     if (kit_icon_button(ICON_BACK10, "##back10", KIT_GHOST)) player_seek(&p, p.pos - 10);
     ImGui::SameLine(0, kit_px(2));
@@ -5372,6 +5398,9 @@ static void lib_player_view()
     ImGui::SameLine(0, kit_px(2));
     kit_next_tip("Forward 30 s", "Shift+Right");
     if (kit_icon_button(ICON_FWD30, "##fwd30", KIT_GHOST)) player_seek(&p, p.pos + 30);
+    ImGui::SameLine(0, kit_px(2));
+    kit_next_tip("Next clip", "Page Down");
+    if (kit_icon_button(ICON_NEXT, "##nextclip", KIT_GHOST, next_clip >= 0)) lib_play_next(1);
     // Speed: one chip that steps through the speeds.
     static const f32 rates[] = {0.5f, 1, 1.5f, 2};
     f32 rate = p.rate > 0 ? p.rate : 1;
@@ -5384,7 +5413,7 @@ static void lib_player_view()
     fmt_time(p.pos, t1, sizeof t1);
     fmt_time(p.duration > 0 ? p.duration : lib.playing.info.duration, t2, sizeof t2);
     snprintf(tm, sizeof tm, "%s / %s", t1, t2);
-    f32 time_x = r0.x + pad + 3 * fh + kit_px(46) + 3 * kit_px(2) + kit_px(10);
+    f32 time_x = r0.x + pad + 5 * fh + kit_px(46) + 5 * kit_px(2) + kit_px(10);
     ImVec2 ts = ImGui::CalcTextSize(tm);
     dl->AddText(ImVec2(time_x, floorf(y + (fh - ts.y) / 2)), col32(COL_DIM), tm);
 
@@ -5482,16 +5511,14 @@ static void lib_player_view()
     if (to != ri) player_set_rate(&p, rates[to]);
     // Comma and period pause and step a frame; held, they keep stepping.
     for (i32 dir = -1; dir <= 1 && keys && !shift; dir += 2)
-        if (ImGui::IsKeyPressed(dir < 0 ? ImGuiKey_Comma : ImGuiKey_Period)) {
-            f64 fps = lib.playing.info.fps;
-            player_pause(&p);
-            player_seek(&p, p.pos + dir / (fps > 1 ? fps : 60));
-        }
+        if (ImGui::IsKeyPressed(dir < 0 ? ImGuiKey_Comma : ImGuiKey_Period)) player_step(&p, dir, lib.playing.info.fps);
 
     if (!ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen((const char *)0, ImGuiPopupFlags_AnyPopupId)) {
         if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) player_toggle(&p);
         if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) player_seek(&p, p.pos - (ImGui::GetIO().KeyShift ? 10 : 5));
         if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) player_seek(&p, p.pos + (ImGui::GetIO().KeyShift ? 30 : 5));
+        if (ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) lib_play_next(-1);
+        if (ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) lib_play_next(1);
         if (ImGui::IsKeyPressed(ImGuiKey_M, false)) {
             g_lib_muted = !g_lib_muted;
             g_lib_volume_gen--; // applied next frame
