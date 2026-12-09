@@ -57,7 +57,7 @@ TEST(test_share_cancel)
     r2_run_upload(t);
     R2Job r = r2_job(id);
     T(r.state == R2_FAILED && !strcmp(r.error, "Cancelled") && !r.url[0]);
-    T(!file_exists(file.s) && g_r2.count == 0);
+    T(!path_exists(file.s) && g_r2.count == 0);
     T(net_count("PUT rekodr/") == 1 && net_count("DELETE rekodr/") == 1);
 
     // Cancelled while waiting its turn: nothing is sent and the copy goes, with its small copy
@@ -68,7 +68,7 @@ TEST(test_share_cancel)
     CloseHandle(CreateFileW(t.social.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0));
     g_r2.cancel[slot] = 1;
     r2_run_upload(t);
-    T(g_net.n == 0 && !file_exists(file.s) && !file_exists(t.social.s) && r2_job(id).state == R2_FAILED);
+    T(g_net.n == 0 && !path_exists(file.s) && !path_exists(t.social.s) && r2_job(id).state == R2_FAILED);
     t.social = {};
 
     // A share's set: the clip, its small copy, the picture and the page's data
@@ -94,7 +94,7 @@ TEST(test_share_cancel)
     g_net.cancel_on = "POST";
     r2_run_uploader(t);
     r = r2_job(id);
-    T(r.state == R2_FAILED && !strcmp(r.error, "Cancelled") && !file_exists(file.s) && g_r2.count == 0);
+    T(r.state == R2_FAILED && !strcmp(r.error, "Cancelled") && !path_exists(file.s) && g_r2.count == 0);
     T(net_count("GET https://up.example/del/1") == 1);
 
     // Quiet retries: a server error or no answer goes again, up to three more times; a refusal doesn't

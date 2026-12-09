@@ -201,6 +201,16 @@ static Path path_join(const Path &dir, const wchar_t *name)
     return p;
 }
 
+// Whether anything (a file or a folder) is at `p`.
+static bool path_exists(const wchar_t *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
+
+// Whether a file (not a folder) is at `p`.
+static bool path_is_file(const wchar_t *p)
+{
+    DWORD a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 // A retry's wait: `ms` in steps of at most 250 ms, ended early when *stop is set. False when it was, so the
 // caller gives up instead of trying again.
 static bool wait_unless(volatile LONG *stop, u32 ms)

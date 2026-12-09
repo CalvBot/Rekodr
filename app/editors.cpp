@@ -37,8 +37,6 @@ static bool g_open_with_found;
 static bool render_current(const LibItem &it); // render.cpp
 static bool render_ask(const LibItem &it, const Path &exe, const char *name);
 static f32  render_ask_progress(u64 key, const Path &exe);
-static bool editor_exe(Path *out);             // options.cpp: DaVinci Resolve's
-static bool path_is_file(const wchar_t *p);    // options.cpp
 static Path lib_item_path(const LibItem &it);  // library.cpp
 static Path lib_playable_path(const LibItem &it);
 static Path lib_edit_path(const LibItem &it);
@@ -190,6 +188,19 @@ static bool editor_kind_exe(i32 kind, Path *out)
     }
     const EditorKind &k = EDITOR_KIND[kind];
     return editor_app_path(k, out) || editor_listed(k, out) || editor_in_dir(k, out);
+}
+
+// DaVinci Resolve's exe: the one set in Options, else where Blackmagic puts it.
+static bool editor_exe(Path *out)
+{
+    if (g_app.config.resolve.s[0] && path_is_file(g_app.config.resolve.s)) {
+        *out = g_app.config.resolve;
+        return true;
+    }
+    wchar_t pf[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) return false;
+    swprintf(out->s, COUNT(out->s), L"%s\\Blackmagic Design\\DaVinci Resolve\\Resolve.exe", pf);
+    return path_is_file(out->s);
 }
 
 // Looks for them all again: at start, and when Options is opened or changes one.

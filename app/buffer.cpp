@@ -149,7 +149,7 @@ static bool file_exists(const Path &dir, const char *name)
 {
     wchar_t w[64];
     utf8_to_wide(name, w, COUNT(w));
-    return GetFileAttributesW(path_join(dir, w).s) != INVALID_FILE_ATTRIBUTES;
+    return path_exists(path_join(dir, w).s);
 }
 
 static Path sub_dir(const Path &dir, const char *name)

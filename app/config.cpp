@@ -571,12 +571,6 @@ static const FirstApp FIRST_APPS[] = {
     {"explorer.exe", "File Explorer", CAT_IGNORED, "%WINDIR%\\explorer.exe"},
 };
 
-static bool file_exists_w(const wchar_t *path)
-{
-    DWORD a = GetFileAttributesW(path);
-    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
 // Whether one place in a FirstApp's `where` shows it installed.
 static bool first_app_place(const char *place)
 {
@@ -596,11 +590,11 @@ static bool first_app_place(const char *place)
         if (RegGetValueW(HKEY_CURRENT_USER, w, bar + 1, RRF_RT_REG_SZ, 0, path, &bytes) != ERROR_SUCCESS) return false;
         for (wchar_t *p = path; *p; p++) // Steam writes its path with forward slashes
             if (*p == L'/') *p = L'\\';
-        return file_exists_w(path);
+        return path_is_file(path);
     }
     utf8_to_wide(place, w, COUNT(w));
     DWORD n = ExpandEnvironmentStringsW(w, path, COUNT(path));
-    return n && n <= COUNT(path) && !wcschr(path, L'%') && file_exists_w(path);
+    return n && n <= COUNT(path) && !wcschr(path, L'%') && path_is_file(path);
 }
 
 // Whether a FirstApp is installed for this user: one of its places, or its exe under App Paths.
@@ -623,7 +617,7 @@ static bool first_app_installed(const FirstApp &a)
         if (RegGetValueW(roots[r], key, 0, RRF_RT_REG_SZ, 0, path, &bytes) != ERROR_SUCCESS) continue;
         wchar_t *from = path[0] == L'"' ? path + 1 : path;
         if (wchar_t *q = wcschr(from, L'"')) *q = 0;
-        if (file_exists_w(from)) return true;
+        if (path_is_file(from)) return true;
     }
     return false;
 }

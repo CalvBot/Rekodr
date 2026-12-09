@@ -257,8 +257,6 @@ static void fmt_hm(const SYSTEMTIME &t, char *out, i32 cap, bool secs = false)
     else snprintf(out, cap, "%d:%02d%s %s", t.wHour % 12 ? t.wHour % 12 : 12, t.wMinute, sec, t.wHour < 12 ? "am" : "pm");
 }
 
-static bool file_exists(const wchar_t *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
-
 static void graph_add(SaveWork *w, const char *fmt, ...)
 {
     if (w->graph_full) return;
@@ -1029,7 +1027,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         if (n == 1) swprintf(final_path.s, MAX_PATH, L"%s\\%s.mp4", dir.s, wstem);
         else swprintf(final_path.s, MAX_PATH, L"%s\\%s (%d).mp4", dir.s, wstem, n);
         swprintf(part_path.s, MAX_PATH, L"%s.part", final_path.s);
-        if (!file_exists(final_path.s) && !file_exists(part_path.s)) break;
+        if (!path_exists(final_path.s) && !path_exists(part_path.s)) break;
     }
     char final8[MAX_PATH * 3];
     wide_to_utf8(final_path.s, final8, sizeof final8);
@@ -2698,7 +2696,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         if (n == 1) swprintf(final_path.s, MAX_PATH, L"%s\\%s.mp4", j.out_dir.s, wstem);
         else swprintf(final_path.s, MAX_PATH, L"%s\\%s (%d).mp4", j.out_dir.s, wstem, n);
         swprintf(part_path.s, MAX_PATH, L"%s.part", final_path.s);
-        if (!file_exists(final_path.s) && !file_exists(part_path.s)) break;
+        if (!path_exists(final_path.s) && !path_exists(part_path.s)) break;
     }
     char final8[MAX_PATH * 3];
     wide_to_utf8(final_path.s, final8, sizeof final8);

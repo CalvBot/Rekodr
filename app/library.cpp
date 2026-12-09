@@ -727,7 +727,7 @@ static void lib_scan(const Path &save_dir, const Path &cache, const char *tmpl,
                     WIN32_FILE_ATTRIBUTE_DATA orig = {};
                     bool rendered = kind == 0 && GetFileAttributesExW(path_join(source, f.cFileName).s,
                                                                       GetFileExInfoStandard, &orig);
-                    if (kind == 2 && file_exists(path_join(clips, f.cFileName).s)) continue;
+                    if (kind == 2 && path_exists(path_join(clips, f.cFileName).s)) continue;
                     if (n == LIB_MAX_ITEMS) break;
                     LibItem *it = &items[n++];
                     *it = {};
@@ -838,12 +838,12 @@ static void lib_mark_failed(const Path &p)
 // that couldn't give one is marked (<strip>.failed beside it) and isn't tried again.
 static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
 {
-    if (file_exists(jpg.s)) return true;
+    if (path_exists(jpg.s)) return true;
     if (duration <= 0) return false;
     Path tmp = {}, failed = {};
     swprintf(tmp.s, MAX_PATH, L"%s.tmp.jpg", jpg.s);
     swprintf(failed.s, MAX_PATH, L"%s.failed", jpg.s);
-    if (file_exists(failed.s)) return false;
+    if (path_exists(failed.s)) return false;
     // Past a few minutes: a seek to each frame's place, reading keyframes alone for up to 10 s after it, a few
     // seconds in all. Reading the whole of an hours-long session would take minutes.
     if (duration > 180) {
@@ -949,7 +949,7 @@ static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Pat
     r.key = t.key;
     r.poster = true;
     Path jpg = lib_poster_file(cache, t.key);
-    if (!file_exists(jpg.s) && t.path.s[0]) {
+    if (!path_exists(jpg.s) && t.path.s[0]) {
         Path tmp = {};
         swprintf(tmp.s, MAX_PATH, L"%s.tmp.jpg", jpg.s);
         if (!(export_jpeg(t.path, MEDIA_NONE, 2000000, false, "scale=320:-2:flags=bilinear", 6, 30000, tmp) &&
@@ -957,7 +957,7 @@ static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Pat
             DeleteFileW(tmp.s);
     }
     i32 w = 0, h = 0;
-    if (wic && file_exists(jpg.s)) r.pixels = wic_load(wic, jpg.s, &w, &h);
+    if (wic && path_exists(jpg.s)) r.pixels = wic_load(wic, jpg.s, &w, &h);
     r.w = w;
     r.h = h;
     r.failed = !r.pixels;
@@ -1137,7 +1137,7 @@ static i32 lib_item_files(const LibItem &it, Path *out)
     Path more[] = {it.rendered ? lib_playable_path(it) : Path{}, lib_edit_path(it), lib_render_note_path(it),
                    lib_layers_path(it)};
     for (const Path &p : more)
-        if (p.s[0] && file_exists(p.s)) out[n++] = p;
+        if (p.s[0] && path_exists(p.s)) out[n++] = p;
     return n;
 }
 
@@ -4214,7 +4214,7 @@ static bool lib_rename_apply()
         LibItem renamed = lib.target;
         str_set(renamed.name, t);
         Path from = lib_item_path(lib.target), to = lib_item_path(renamed);
-        if (file_exists(to.s) || file_exists(lib_playable_path(renamed).s))
+        if (path_exists(to.s) || path_exists(lib_playable_path(renamed).s))
             str_set(lib.rename_error, "There's already a file with that name");
         else {
             if (lib.player.open && !wcscmp(lib.player.path.s, from.s)) library_close_player();
@@ -4227,7 +4227,7 @@ static bool lib_rename_apply()
                                    {lib_render_note_path(lib.target), lib_render_note_path(renamed)},
                                    {lib_layers_path(lib.target), lib_layers_path(renamed)}};
                 for (auto &p : pairs)
-                    if (p[0].s[0] && file_exists(p[0].s)) MoveFileW(p[0].s, p[1].s);
+                    if (p[0].s[0] && path_exists(p[0].s)) MoveFileW(p[0].s, p[1].s);
                 r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
                 lib_message(false, "Renamed to %s", t);
                 lib_item_renamed(lib.target, t);

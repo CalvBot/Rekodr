@@ -1666,6 +1666,7 @@ static bool gpu_texture_bgra(i32 w, i32 h, bool target, ID3D11Texture2D **tex, I
 #include "evicons.cpp"
 #include "timeline.cpp"
 #include "oldbuf.cpp"
+#include "streamdeck.cpp"
 #include "options.cpp"
 #include "setup.cpp"
 
