@@ -622,3 +622,102 @@ TEST(test_automarks)
     tf2_autoexec(ax, false, back, sizeof back);
     T(!strcmp(back, "bind f \"say hi\"\r\nfov_desired 90\n"));
 }
+
+// Writes `n` lines "<16 hex key>\t<time>", keys 1 to n, at time `t`, after `first` (a line before them, or "").
+static void seen_file(const Path &file, i32 n, i64 t, const char *first)
+{
+    FILE *f = _wfopen(file.s, L"wb");
+    fputs(first, f);
+    for (i32 i = 1; i <= n; i++) fprintf(f, "%016llx\t%lld\n", (unsigned long long)i, (long long)t);
+    fclose(f);
+}
+
+// The lists of what was marked already, so nothing is marked twice: rust.tsv (Rust's log) and replays.tsv (finished
+// replays). Lines "<16 hex key>\t<time>", a line that doesn't read skipped, at most the list's size read; the oldest
+// goes when full. Rust's match a key within RUST_SAME_US; the replays' the key alone, and adding one drops those
+// older than REPLAYS_KEEP and writes the list.
+TEST(test_seen_stores)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path keep_local = g_app.paths.local_dir;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%lsrekodr-seen-%u", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    static RustSeen keep_rust[RUST_SEEN_MAX];
+    static ReplaySeen keep_rp[REPLAYS_SEEN_MAX];
+    memcpy(keep_rust, g_rust.seen, sizeof keep_rust);
+    memcpy(keep_rp, g_rp.seen, sizeof keep_rp);
+    i32 keep_rust_n = g_rust.seen_count, keep_rp_n = g_rp.seen_count;
+    bool keep_rust_loaded = g_rust.loaded, keep_rp_loaded = g_rp.loaded;
+
+    // Rust
+    g_rust.seen_count = 0;
+    RustMark m = {};
+    m.key = 0xabc, m.t_us = 1000000;
+    rust_seen_add(m);
+    m.key = 0xdef, m.t_us = 5000000;
+    rust_seen_add(m);
+    rust_seen_write();
+    char *text = read_file(rust_seen_path().s, 0);
+    T(text && !strcmp(text, "0000000000000abc\t1000000\n0000000000000def\t5000000\n"));
+    free(text);
+    g_rust.seen_count = 0;
+    g_rust.loaded = false;
+    rust_seen_load();
+    T(g_rust.loaded && g_rust.seen_count == 2);
+    m.key = 0xabc, m.t_us = 1000000 + RUST_SAME_US;
+    T(rust_seen(m));
+    m.t_us = 1000000 - RUST_SAME_US - 1;
+    T(!rust_seen(m));
+    m.key = 0xdef, m.t_us = 5000000;
+    T(rust_seen(m));
+    m.key = 0x123;
+    T(!rust_seen(m));
+    seen_file(rust_seen_path(), RUST_SEEN_MAX + 1, 7, "not a line\n");
+    rust_seen_load();
+    m.t_us = 7;
+    m.key = 1;
+    bool first = rust_seen(m);
+    m.key = RUST_SEEN_MAX + 1;
+    T(g_rust.seen_count == RUST_SEEN_MAX && first && !rust_seen(m)); // the bad line skipped, the last past the size
+    rust_seen_add(m); // full: key 1 goes
+    bool now_last = rust_seen(m);
+    m.key = 1;
+    T(g_rust.seen_count == RUST_SEEN_MAX && now_last && !rust_seen(m));
+    DeleteFileW(rust_seen_path().s);
+    g_rust.seen_count = 0;
+    g_rust.loaded = false;
+    rust_seen_load();
+    T(g_rust.loaded && g_rust.seen_count == 0);
+
+    // Replays
+    i64 now = now_us();
+    g_rp.seen_count = 0;
+    replays_seen_add(0x11, now - REPLAYS_KEEP - 1000000);
+    replays_seen_add(0x22, now); // drops 0x11, older than REPLAYS_KEEP
+    T(g_rp.seen_count == 1 && replays_seen(0x22) && !replays_seen(0x11));
+    char want[64];
+    snprintf(want, sizeof want, "0000000000000022\t%lld\n", (long long)now);
+    text = read_file(replays_seen_path().s, 0);
+    T(text && !strcmp(text, want));
+    free(text);
+    g_rp.seen_count = 0;
+    g_rp.loaded = false;
+    replays_seen_load();
+    T(g_rp.loaded && g_rp.seen_count == 1 && replays_seen(0x22));
+    seen_file(replays_seen_path(), REPLAYS_SEEN_MAX + 1, now, "x\t1\n");
+    replays_seen_load();
+    T(g_rp.seen_count == REPLAYS_SEEN_MAX && replays_seen(1) && !replays_seen(REPLAYS_SEEN_MAX + 1));
+    replays_seen_add(REPLAYS_SEEN_MAX + 1, now); // full: key 1 goes
+    T(g_rp.seen_count == REPLAYS_SEEN_MAX && !replays_seen(1) && replays_seen(REPLAYS_SEEN_MAX + 1));
+    g_rp.seen_count = 0;
+    replays_seen_load();
+    T(g_rp.seen_count == REPLAYS_SEEN_MAX && !replays_seen(1) && replays_seen(2));
+
+    memcpy(g_rust.seen, keep_rust, sizeof keep_rust);
+    memcpy(g_rp.seen, keep_rp, sizeof keep_rp);
+    g_rust.seen_count = keep_rust_n, g_rp.seen_count = keep_rp_n;
+    g_rust.loaded = keep_rust_loaded, g_rp.loaded = keep_rp_loaded;
+    remove_tree(g_app.paths.local_dir);
+    g_app.paths.local_dir = keep_local;
+}
