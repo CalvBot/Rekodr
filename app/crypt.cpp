@@ -39,7 +39,8 @@ static bool unhex(const char *hex, u8 *out, i32 n)
     if ((i32)strlen(hex) != n * 2) return false;
     for (i32 i = 0; i < n * 2; i++) {
         char c = hex[i];
-        i32 v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        i32 v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+              : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
         if (v < 0) return false;
         if (i & 1) out[i / 2] |= (u8)v;
         else out[i / 2] = (u8)(v << 4);
