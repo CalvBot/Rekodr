@@ -368,6 +368,25 @@ TEST(test_command_starts_app)
     T(!command_starts_app("opener"));
 }
 
+// The command and show tables: each name once, and no page that an earlier page's prefix would take first
+TEST(test_command_tables)
+{
+    bool once = true;
+    for (i32 i = 0; i < COUNT(COMMANDS); i++)
+        for (i32 k = 0; k < i; k++) once &= strcmp(COMMANDS[i].name, COMMANDS[k].name) != 0;
+    T(once);
+    bool reached = true;
+    for (i32 i = 0; i < COUNT(SHOW_PAGES); i++)
+        for (i32 k = 0; k < i; k++) {
+            const ShowPage &a = SHOW_PAGES[k], &b = SHOW_PAGES[i];
+            if (a.prefix ? starts_with(b.name, a.name) : !strcmp(a.name, b.name)) {
+                printf("show page \"%s\" is taken by \"%s\" first\n", b.name, a.name);
+                reached = false;
+            }
+        }
+    T(reached);
+}
+
 TEST(test_lengths)
 {
     T(parse_length_secs("30s") == 30);

@@ -17,6 +17,510 @@ static const wchar_t *MSG_CLASS = L"rekodr.msg";
 #define TIMER_TICK 1 // once a second on the main thread, for anything that checks the clock
 #define TIMER_HOLD 2 // while a hotkey with a hold action is down: tap or hold
 
+// `show <page>`'s pages, tried in this order: a page with `prefix` takes any name that starts with its own. `run`
+// returns false when the page can't be shown now (a card's menu with no cards), and the next pages are tried.
+struct ShowPage {
+    const char *name;
+    bool        prefix;
+    bool (*run)(char *arg);
+};
+
+static bool show_library_view(char *arg)
+{
+    library_close_player();
+    ui_show(SCREEN_LIBRARY);
+    lib_set_view(!strcmp(arg, "clips") ? LIB_CLIPS : LIB_SESSIONS);
+    return true;
+}
+
+// the newest clip playing, [its Share menu, or paused, zoomed in 2x and the picture's menu open]
+static bool show_player(char *arg)
+{
+    Library &lib = g_app.library;
+    ui_show(SCREEN_LIBRARY);
+    if (lib.shown_count > 0) library_play(lib.items[lib.shown[0]]);
+    g_lib_share_ask = !strcmp(arg, "share-menu");
+    g_lib_frame_ask = !strcmp(arg, "frame-menu");
+    return true;
+}
+
+// the timeline's session dialog[, its sound unfolded]
+static bool show_session(char *arg)
+{
+    ui_show(SCREEN_TIMELINE);
+    g_tl_session_show = !strcmp(arg, "session-sound") ? 2 : 1;
+    return true;
+}
+
+static bool show_editor_tab(char *arg)
+{
+    g_app.editor.tab = !strcmp(arg, "share");
+    return true;
+}
+
+// the library's list on the left, or its rail
+static bool show_list(char *arg)
+{
+    g_app.config.games_collapsed = !strcmp(arg, "list-collapsed");
+    return true;
+}
+
+// the first card's Comment, or its Tags
+static bool show_card_text(char *arg)
+{
+    Library &lib = g_app.library;
+    if (lib.shown_count <= 0) return false;
+    if (!strcmp(arg, "comment")) lib_comment_open(lib.items[lib.shown[0]]);
+    else lib_tags_open(lib.items[lib.shown[0]]);
+    return true;
+}
+
+// Integrations, scrolled to Cloudflare's Advanced rows, open; cloudflare-r2-off signed in to an account without R2,
+// -on (a test copy) as R2 turns on, -starting with the Worker's address not answering yet
+static bool show_cloudflare(char *arg)
+{
+    ui_show(SCREEN_OPTIONS);
+    g_app.options.tab = OPT_INTEGRATIONS;
+    g_opt_show_r2 = true;
+    if (arg[10]) r2_off_show(arg + 14);
+    return true;
+}
+
+// A test copy only: Integrations as if signed in to Cloudflare, with made-up usage and links, in memory only (the
+// history file isn't written), for screenshots of the signed-in Cloudflare card
+static bool show_cloudflare_demo(char *)
+{
+    if (!is_test_copy()) return false;
+    Config &c = g_app.config;
+    str_set(c.r2_account, "demo");
+    str_set(c.r2_access_key, "demo");
+    str_set(c.r2_bucket, "rekodr");
+    str_set(c.r2_public_url, "https://rekodr.demo.workers.dev");
+    static const char *const titles[] = {"Ace on Mirage", "Clutch 1v3", "Ragdoll", "Last circle", "Team wipe"};
+    static const i64 sizes[] = {420000000, 900000000, 260000000, 1300000000, 700000000};
+    i64 now = now_us();
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    g_r2.signed_in = g_r2.has_token = 1;
+    g_r2.usage_us = g_r2.usage_asked_us = now;
+    g_r2.fetched = {};
+    g_r2.fetched.bytes = 3580000000;
+    g_r2.fetched.account_bytes = 4200000000;
+    g_r2.fetched.class_a = 1200;
+    g_r2.fetched.class_b = 1840000;
+    g_r2.fetched.account_reads = 1840000;
+    g_r2.fetched.worker_requests = g_r2.fetched.rekodr_requests = 21500;
+    for (i32 i = 0; i < COUNT(titles) && g_r2.count < R2_MAX_SHARES; i++) {
+        R2Share &sh = g_r2.shares[g_r2.count++];
+        sh = {};
+        snprintf(sh.key, sizeof sh.key, "rekodr/demo%d/clip.mp4", i);
+        str_set(sh.title, titles[i]);
+        str_set(sh.game, "Counter-Strike 2");
+        sh.bytes = sizes[i];
+        sh.uploaded_us = now - (i64)(COUNT(titles) - i) * 86400ll * 1000000;
+        sh.version = 1;
+        sh.host = HOST_R2;
+        sh.plays_today = sh.plays_month = sh.plays_24h = sh.views_month = -1;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    ui_show(SCREEN_OPTIONS);
+    g_app.options.tab = OPT_INTEGRATIONS;
+    g_opt_show_r2 = true;
+    return true;
+}
+
+// General, scrolled to its Startup; reset-settings: Reset all settings' confirm open
+static bool show_startup(char *arg)
+{
+    ui_show(SCREEN_OPTIONS);
+    g_app.options.tab = OPT_GENERAL;
+    g_opt_show_startup = true;
+    g_opt_show_reset = !strcmp(arg, "reset-settings");
+    return true;
+}
+
+// the first-run setup, at its first page (setup-key: with the clip key waiting for keys, setup-key-hover: as under
+// the mouse, setup-key-units: with the length's units open, setup-key-tip: with the example tooltip under its card),
+// its folder, game detection, development or sharing page; setup-sharing-address with the links' address window for
+// a made-up name (-free, -taken, -checking, -error: a test copy's made-up check of a typed name),
+// setup-sharing-r2-off as for an account without R2, setup-sharing-hover-<1|2> with its left or right card as under
+// the mouse; in a test copy setup-folder-drives-<n> shows n made-up drives
+static bool show_setup(char *arg)
+{
+    ui_show(SCREEN_LIBRARY);
+    g_app.ui.setup_open = true;
+    g_setup_page = !arg[5] || arg[6] == 'k' ? SETUP_WELCOME : arg[6] == 'f' ? SETUP_FOLDER
+                 : arg[6] == 's'            ? SETUP_SHARING
+                 : arg[8] == 'v'            ? SETUP_DEVELOPMENT
+                                            : SETUP_DETECTION;
+    g_setup_key_ask = !strcmp(arg, "setup-key");
+    g_setup_key_hover_show = !strcmp(arg, "setup-key-hover");
+    g_setup_tip_show = !strcmp(arg, "setup-key-tip");
+    if (!strcmp(arg, "setup-key-units")) g_opt_open_combo = "##setupunit";
+    if (starts_with(arg, "setup-folder-drives-") && is_test_copy()) setup_drives_fake(atoi(arg + 20));
+    g_setup_share_hover_show = starts_with(arg, "setup-sharing-hover-") ? atoi(arg + 20) : 0;
+    if (starts_with(arg, "setup-sharing-address")) {
+        r2_address_ask(true, "k3x9q2v7m1", false, true); // as setup's, its setup waiting for the name
+        if (is_test_copy()) r2_off_show("busy");          // as a sign-in's setup does behind it
+        str_set(g_r2_address_demo, arg[21] == '-' ? arg + 22 : "");
+    }
+    if (starts_with(arg, "setup-sharing-r2-")) r2_off_show(arg + 17); // as cloudflare-r2-...
+    return true;
+}
+
+// General's Game art report, or Hotkeys, with its list of games open
+static bool show_game_list(char *arg)
+{
+    ui_show(SCREEN_OPTIONS);
+    bool art = arg[0] == 'a';
+    g_app.options.tab = art ? OPT_GENERAL : OPT_HOTKEYS;
+    g_app.options.find[0] = 0;
+    g_opt_open_combo = art ? "##artgame" : "##game";
+    return true;
+}
+
+static const ShowPage SHOW_PAGES[] = {
+    {"clips", false, show_library_view},
+    {"sessions", false, show_library_view},
+    {"player", false, show_player},
+    {"share-menu", false, show_player},
+    {"frame-menu", false, show_player},
+    {"timeline", false, [](char *) { ui_show(SCREEN_TIMELINE); return true; }},
+    // timeline-at <from> <to> [<marker>]: the timeline showing [from, to] (Unix seconds), [with the note of the
+    // marker made at <marker> (microseconds) open, or its crowd's list]
+    {"timeline-at", true,
+     [](char *arg) {
+         long long from = 0, to = 0, mark = 0;
+         if (sscanf(arg + 11, "%lld %lld %lld", &from, &to, &mark) >= 2 && to > from) {
+             ui_show(SCREEN_TIMELINE);
+             g_app.timeline.follow = false;
+             g_app.timeline.view_end_us = to * 1000000;
+             g_app.timeline.view_span_us = (to - from) * 1000000;
+             g_tl_mark_show = mark;
+         }
+         return true;
+     }},
+    // the timeline with 20 s selected and its Delete footage confirm
+    {"erase", false,
+     [](char *) {
+         ui_show(SCREEN_TIMELINE);
+         g_app.timeline.sel_out = now_us() - 5000000;
+         g_app.timeline.sel_in = g_app.timeline.sel_out - 20000000;
+         g_app.timeline.erase_ask = true;
+         return true;
+     }},
+    {"session", false, show_session},
+    {"session-sound", false, show_session},
+    {"edit", false, show_editor_tab},
+    {"share", false, show_editor_tab},
+    // the editor's Edit tab, scrolled to OPEN IN
+    {"open-in", false, [](char *) { g_app.editor.tab = 0; g_ed_show_open_in = true; return true; }},
+    {"list", false, show_list},
+    {"list-collapsed", false, show_list},
+    {"delete", false, [](char *) { g_show_dialog = 1; return true; }}, // the first card's Delete dialog
+    // the first card's menu
+    {"card-menu", false,
+     [](char *) {
+         Library &lib = g_app.library;
+         if (lib.shown_count <= 0) return false;
+         lib.target = lib.items[lib.shown[0]];
+         lib.open_menu = true;
+         return true;
+     }},
+    {"sound", false, [](char *) { g_lib_sound_show = true; return true; }}, // the player's sound menu
+    {"comment", false, show_card_text},
+    {"tags", false, show_card_text},
+    // select <n>: the first n cards selected, with the selection bar
+    {"select", true,
+     [](char *arg) {
+         Library &lib = g_app.library;
+         ui_show(SCREEN_LIBRARY);
+         lib_sel_clear();
+         for (i32 i = 0; i < atoi(trim(arg + 6)) && i < lib.shown_count; i++)
+             lib_sel_set(lib.items[lib.shown[i]].key, true);
+         if (lib.selected_count) lib.select_anchor = lib.items[lib.shown[0]].key;
+         return true;
+     }},
+    // the Library's note
+    {"note", false,
+     [](char *) { lib_note(false, "Compressing for upload Minecraft 2026-11-21 20-14-03"); return true; }},
+    // session-toast [<more>]: Session ended for a made-up session
+    {"session-toast", true,
+     [](char *arg) {
+         Session s = {};
+         str_set(s.name, "Minecraft");
+         s.end_us = now_us();
+         s.start_us = s.end_us - (i64)(83 * 60e6);
+         toast_session(s, atoi(trim(arg + 13)));
+         return true;
+     }},
+    // saved-toast [small|session] [<game>]: Clip saved (Session saved) for a made-up clip of the game, Minecraft
+    // when none is named
+    {"saved-toast", true,
+     [](char *arg) {
+         char *rest = trim(arg + 11);
+         bool brief = starts_with(rest, "small"), session = starts_with(rest, "session");
+         if (brief || session) rest = trim(rest + (brief ? 5 : 7));
+         const char *game = rest[0] ? rest : "Minecraft";
+         char path[MAX_PATH];
+         snprintf(path, sizeof path, "C:\\Clips\\%s 2026-11-21 20-14-03.mp4", game);
+         toast_saved_show(session ? SAVE_SESSION : SAVE_CLIP, path, brief, game);
+         return true;
+     }},
+    // on the list of folders, which it belongs to
+    {"delete-folder", true,
+     [](char *arg) {
+         g_app.config.side_folders = true;
+         g_app.config.games_collapsed = false;
+         g_show_dialog = strstr(arg, "ticked") ? 3 : 2;
+         return true;
+     }},
+    // Apps with the first game's Recording settings open
+    {"game-settings", false,
+     [](char *) {
+         ui_show(SCREEN_OPTIONS);
+         g_app.options.tab = OPT_APPS;
+         g_opt_show_game = true;
+         return true;
+     }},
+    // Recording, scrolled to its Audio
+    {"audio", false,
+     [](char *) {
+         ui_show(SCREEN_OPTIONS);
+         g_app.options.tab = OPT_RECORDING;
+         g_opt_show_audio = true;
+         return true;
+     }},
+    // game [<text>]: the editor's game picker, with <text> typed
+    {"game", true,
+     [](char *arg) {
+         g_app.editor.tab = 0;
+         str_set(g_game_pick_typed, trim(arg + 4));
+         g_game_pick_show = true;
+         return true;
+     }},
+    {"help", false, [](char *) { g_app.ui.help_open = true; g_app.ui.help_close = false; return true; }},
+    // What's new since seen_version
+    {"news", false, [](char *) { g_app.ui.news_open = g_app.ui.news_since = true; return true; }},
+    {"privacy", false, [](char *) { g_app.ui.privacy_open = true; return true; }}, // the privacy policy
+    {"cloudflare", false, show_cloudflare},
+    {"cloudflare-r2-", true, show_cloudflare},
+    {"cloudflare-demo", false, show_cloudflare_demo},
+    // Auto markers, scrolled to Rust's row
+    {"rust", false,
+     [](char *) {
+         ui_show(SCREEN_OPTIONS);
+         g_app.options.tab = OPT_AUTOMARKS;
+         g_opt_show_rust = true;
+         return true;
+     }},
+    // General, scrolled to its Folders
+    {"folders", false,
+     [](char *) {
+         ui_show(SCREEN_OPTIONS);
+         g_app.options.tab = OPT_GENERAL;
+         g_opt_show_folders = true;
+         return true;
+     }},
+    // old-buffer[-delete|-use]: Folders, the first old buffer's Delete as a draft, or its confirm
+    {"old-buffer", true,
+     [](char *arg) {
+         ui_show(SCREEN_OPTIONS);
+         g_app.options.tab = OPT_GENERAL;
+         g_opt_show_folders = true;
+         g_ob_show = !strcmp(arg, "old-buffer-delete") ? 2 : !strcmp(arg, "old-buffer-use") ? 3 : 1;
+         return true;
+     }},
+    {"startup", false, show_startup},
+    {"reset-settings", false, show_startup},
+    {"setup", false, show_setup},
+    {"setup-key", true, show_setup},
+    {"setup-folder", true, show_setup},
+    {"setup-detection", false, show_setup},
+    {"setup-development", false, show_setup},
+    {"setup-sharing", true, show_setup},
+    {"art-games", false, show_game_list},
+    {"hotkey-games", false, show_game_list},
+    // search <words>: Options with the settings search showing what matches
+    {"search ", true,
+     [](char *arg) {
+         ui_show(SCREEN_OPTIONS);
+         str_set(g_app.options.find, arg + 7);
+         return true;
+     }},
+};
+
+// show <page>: a page or tab by name, for screenshots and Stream Deck keys. An Options tab is a page by its name.
+static void show_page(char *arg)
+{
+    g_app.ui.help_close = true;
+    // The setup covers every page; the privacy policy opens over it
+    if (g_app.ui.setup_open && !starts_with(arg, "setup") && strcmp(arg, "privacy"))
+        setup_finish("left for another page");
+    bool shown = false;
+    for (const ShowPage &p : SHOW_PAGES)
+        if ((p.prefix ? starts_with(arg, p.name) : !strcmp(arg, p.name)) && p.run(arg)) {
+            shown = true;
+            break;
+        }
+    if (!shown) {
+        static const char *const tabs[OPT_TAB_COUNT] = {"apps", "recording", "hotkeys", "integrations", "auto-markers",
+                                                        "general"};
+        i32 t = -1;
+        for (i32 i = 0; i < COUNT(tabs); i++)
+            if (!strcmp(arg, tabs[i])) t = i;
+        if (t >= 0) {
+            ui_show(SCREEN_OPTIONS);
+            g_app.options.tab = t;
+            g_app.options.find[0] = 0;
+            g_opt_top = true;
+        } else {
+            log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, "
+                     "game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, "
+                     "note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, "
+                     "recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search "
+                     "<words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, "
+                     "setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, "
+                     "setup-sharing-address, setup-sharing-r2-off, setup-sharing-hover-<1|2>, cloudflare-r2-off)",
+                     arg);
+        }
+    }
+    ui_wake();
+}
+
+// pause, resume or toggle: recording paused or going again
+static void command_pause(const char *cmd, char *)
+{
+    bool pause = !strcmp(cmd, "pause") ? true : !strcmp(cmd, "resume") ? false : !g_app.recorder.paused;
+    if (pause != g_app.recorder.paused) sound_event(pause ? SOUND_RECORDING_OFF : SOUND_RECORDING_ON);
+    if (pause && !g_app.recorder.paused) sessions_pause();
+    recorder_set_paused(pause);
+    tray_update(g_app.msg_hwnd, false);
+    ui_wake();
+}
+
+// The commands: a line's first word, and what runs it with the rest of the line (trimmed; "" when there's none). One
+// with `needs_arg` is a command only with something after it.
+struct Command {
+    const char *name;
+    bool        needs_arg;
+    void (*run)(const char *cmd, char *arg);
+};
+
+static const Command COMMANDS[] = {
+    {"", false, [](const char *, char *) { ui_show(SCREEN_LIBRARY); }},
+    {"open", false, [](const char *, char *) { ui_show(SCREEN_LIBRARY); }},
+    {"timeline", false, [](const char *, char *) { ui_show(SCREEN_TIMELINE); }},
+    {"quick", false, [](const char *, char *) { timeline_quick(); }}, // the live timeline with the last 30 s picked
+    {"options", false, [](const char *, char *) { ui_show(SCREEN_OPTIONS); }},
+    // edit <path>: a saved file in the editor
+    {"edit", true,
+     [](const char *, char *arg) {
+         ui_show(SCREEN_EDITOR);
+         editor_open_file(arg);
+     }},
+    // link [host] <path>: shares a file as a link, on the host if one is named (bucket or an uploader's name), else
+    // where Share's rule sends it; the log gets the address
+    {"link", true,
+     [](const char *, char *arg) {
+         char host[64] = "";
+         const char *path = arg;
+         if (const char *sp = strchr(arg, ' ')) { // a host is one plain word: no \ / : or .
+             size_t n = sp - arg;
+             if (!memchr(arg, '\\', n) && !memchr(arg, '/', n) && !memchr(arg, ':', n) && !memchr(arg, '.', n)) {
+                 snprintf(host, sizeof host, "%.*s", (int)(sp - arg), arg);
+                 path = sp + 1;
+             }
+         }
+         wchar_t w[MAX_PATH];
+         utf8_to_wide(path, w, MAX_PATH);
+         if (!r2_share_file(w, "", "", 0, 0, 0, host[0] ? host : 0)) log_line("link: every link job is busy");
+     }},
+    // open-in <name>: the editor's clip in the video editor whose name starts so, while the editor is open
+    {"open-in", true,
+     [](const char *, char *arg) {
+         if (g_app.ui.screen != SCREEN_EDITOR) return;
+         Editor &ed = g_app.editor;
+         for (i32 i = 0; i < open_with_count(); i++) {
+             if (_strnicmp(g_open_with[i].name, arg, strlen(arg))) continue;
+             if (g_open_with[i].xml) ed_open_in(i);
+             else {
+                 ed_save_record();
+                 ed.result_error = !open_with(i, ed.item, ed.result, sizeof ed.result);
+             }
+             break;
+         }
+     }},
+    // save [<length>] | save <from> <to> in Unix seconds
+    {"save", false,
+     [](const char *, char *arg) {
+         i64 from_us, to_us;
+         i32 range = parse_range_us(arg, &from_us, &to_us);
+         if (range > 0) save_exact(from_us, to_us);
+         else if (range < 0) {
+             log_line("save: \"%s\" isn't a range (try save <from> <to> in Unix seconds)", arg);
+             pipe_saved(SAVE_CLIP, false, "that isn't a range (try save <from> <to> in Unix seconds)");
+         } else {
+             i64 secs = parse_length_secs(*arg ? arg : "30s");
+             if (secs <= 0) log_line("save: \"%s\" isn't a length (try 30s, 2m, 1h)", arg);
+             else save_last(secs);
+         }
+     }},
+    // session <from> <to> in Unix seconds: saved as a session
+    {"session", false,
+     [](const char *, char *arg) {
+         i64 from_us, to_us;
+         if (parse_range_us(arg, &from_us, &to_us) > 0) save_range(from_us, to_us, SAVE_SESSION, "");
+         else log_line("session: \"%s\" isn't a range (try session <from> <to> in Unix seconds)", arg);
+     }},
+    // session-save <id>: an unsaved session saved, as its Save does
+    {"session-save", false, [](const char *, char *arg) { sessions_save((u32)strtoul(arg, 0, 10)); }},
+    {"pause", false, command_pause},
+    {"resume", false, command_pause},
+    {"toggle", false, command_pause},
+    // mark [<colour>] [<note>] | mark ask: a marker at this moment
+    {"mark", false, [](const char *, char *arg) { marker_command(arg); }},
+    // this year's clips folder, else the save folder, in Explorer
+    {"folder", false,
+     [](const char *, char *) {
+         SYSTEMTIME t;
+         GetLocalTime(&t);
+         Path dir = save_clips_dir(g_app.config.save_dir, t.wYear);
+         if (GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) dir = g_app.config.save_dir;
+         ShellExecuteW(0, L"open", dir.s, 0, 0, SW_SHOWNORMAL);
+     }},
+    // the detailed log on (`dev`) or off (`dev off`), kept in the settings
+    {"dev", false,
+     [](const char *, char *arg) {
+         bool on = strcmp(arg, "off") != 0;
+         g_app.config.dev_log = on;
+         g_dev = on || dev_env();
+         config_save(g_app.config, g_app.paths);
+         log_line("main: detailed log %s", g_dev ? "on" : "off");
+         ui_wake();
+     }},
+    {"show", false, [](const char *, char *arg) { show_page(arg); }},
+    // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
+    {"sign-out", false, [](const char *, char *) { r2_sign_out(); }},
+    {"gsi-dump", false, [](const char *, char *) { automarks_gsi_dump(); }},
+    // as Options' Install keys, with what it found in the log
+    {"streamdeck-install", false,
+     [](const char *, char *) {
+         Path sd = {}, opener = {};
+         bool have = streamdeck_exe(&sd), opens = streamdeck_opener(&opener);
+         log_line("streamdeck-install: app %ls, opens plugin files: %ls, plugged in: %s", have ? sd.s : L"none",
+                  opens ? opener.s : L"nothing", streamdeck_plugged_in() ? "yes" : "no");
+         char msg[160];
+         bool ok = streamdeck_install(msg, sizeof msg);
+         log_line("streamdeck-install: %s%s", ok ? "" : "failed: ", msg);
+     }},
+    {"quit", false,
+     [](const char *, char *) {
+         g_app.quitting = true;
+         PostQuitMessage(0);
+     }},
+};
+
 // Run on the main thread for every command, whatever it came from.
 static void run_command(const char *text)
 {
@@ -27,323 +531,14 @@ static void run_command(const char *text)
     else arg = cmd + strlen(cmd);
     arg = trim(arg);
     DEV_LOG("main: command \"%s\"", text);
-
-    if (!*cmd || !strcmp(cmd, "open")) ui_show(SCREEN_LIBRARY);
-    else if (!strcmp(cmd, "timeline")) ui_show(SCREEN_TIMELINE);
-    else if (!strcmp(cmd, "quick")) timeline_quick(); // the live timeline with the last 30 s picked
-    else if (!strcmp(cmd, "options")) ui_show(SCREEN_OPTIONS);
-    else if (!strcmp(cmd, "edit") && *arg) { // edit <path>: a saved file in the editor
-        ui_show(SCREEN_EDITOR);
-        editor_open_file(arg);
-    }
-    else if (!strcmp(cmd, "link") && *arg) {
-        // link [host] <path>: shares a file as a link, on the host if one is named (bucket or an uploader's
-        // name), else where Share's rule sends it; the log gets the address
-        char host[64] = "";
-        const char *path = arg;
-        if (const char *sp = strchr(arg, ' ')) { // a host is one plain word: no \ / : or .
-            size_t n = sp - arg;
-            if (!memchr(arg, '\\', n) && !memchr(arg, '/', n) && !memchr(arg, ':', n) && !memchr(arg, '.', n)) {
-                snprintf(host, sizeof host, "%.*s", (int)(sp - arg), arg);
-                path = sp + 1;
-            }
-        }
-        wchar_t w[MAX_PATH];
-        utf8_to_wide(path, w, MAX_PATH);
-        if (!r2_share_file(w, "", "", 0, 0, 0, host[0] ? host : 0)) log_line("link: every link job is busy");
-    }
-    else if (!strcmp(cmd, "open-in") && *arg && g_app.ui.screen == SCREEN_EDITOR) { // open-in <name>: the editor's clip in
-        Editor &ed = g_app.editor;                                            // the video editor whose name starts so
-        for (i32 i = 0; i < open_with_count(); i++) {
-            if (_strnicmp(g_open_with[i].name, arg, strlen(arg))) continue;
-            if (g_open_with[i].xml) ed_open_in(i);
-            else {
-                ed_save_record();
-                ed.result_error = !open_with(i, ed.item, ed.result, sizeof ed.result);
-            }
+    const Command *c = 0;
+    for (const Command &k : COMMANDS)
+        if (!strcmp(cmd, k.name) && (*arg || !k.needs_arg)) {
+            c = &k;
             break;
         }
-    }
-    else if (!strcmp(cmd, "save")) {
-        i64 from_us, to_us;
-        i32 range = parse_range_us(arg, &from_us, &to_us);
-        if (range > 0) save_exact(from_us, to_us);
-        else if (range < 0) {
-            log_line("save: \"%s\" isn't a range (try save <from> <to> in Unix seconds)", arg);
-            pipe_saved(SAVE_CLIP, false, "that isn't a range (try save <from> <to> in Unix seconds)");
-        } else {
-            i64 secs = parse_length_secs(*arg ? arg : "30s");
-            if (secs <= 0) log_line("save: \"%s\" isn't a length (try 30s, 2m, 1h)", arg);
-            else save_last(secs);
-        }
-    } else if (!strcmp(cmd, "session")) { // session <from> <to> in Unix seconds: saved as a session
-        i64 from_us, to_us;
-        if (parse_range_us(arg, &from_us, &to_us) > 0) save_range(from_us, to_us, SAVE_SESSION, "");
-        else log_line("session: \"%s\" isn't a range (try session <from> <to> in Unix seconds)", arg);
-    } else if (!strcmp(cmd, "session-save")) { // session-save <id>: an unsaved session saved, as its Save does
-        sessions_save((u32)strtoul(arg, 0, 10));
-    } else if (!strcmp(cmd, "pause") || !strcmp(cmd, "resume") || !strcmp(cmd, "toggle")) {
-        bool pause = !strcmp(cmd, "pause") ? true : !strcmp(cmd, "resume") ? false : !g_app.recorder.paused;
-        if (pause != g_app.recorder.paused) sound_event(pause ? SOUND_RECORDING_OFF : SOUND_RECORDING_ON);
-        if (pause && !g_app.recorder.paused) sessions_pause();
-        recorder_set_paused(pause);
-        tray_update(g_app.msg_hwnd, false);
-        ui_wake();
-    } else if (!strcmp(cmd, "mark")) { // mark [<colour>] [<note>] | mark ask: a marker at this moment
-        marker_command(arg);
-    } else if (!strcmp(cmd, "folder")) {
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        Path dir = save_clips_dir(g_app.config.save_dir, t.wYear);
-        if (GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) dir = g_app.config.save_dir;
-        ShellExecuteW(0, L"open", dir.s, 0, 0, SW_SHOWNORMAL);
-    } else if (!strcmp(cmd, "dev")) { // the detailed log on (`dev`) or off (`dev off`), kept in the settings
-        bool on = strcmp(arg, "off") != 0;
-        g_app.config.dev_log = on;
-        g_dev = on || dev_env();
-        config_save(g_app.config, g_app.paths);
-        log_line("main: detailed log %s", g_dev ? "on" : "off");
-        ui_wake();
-    } else if (!strcmp(cmd, "show")) { // show <page>: a page or tab by name, for screenshots and Stream Deck keys
-        Library &lib = g_app.library;
-        g_app.ui.help_close = true;
-        // The setup covers every page; the privacy policy opens over it
-        if (g_app.ui.setup_open && !starts_with(arg, "setup") && strcmp(arg, "privacy")) setup_finish("left for another page");
-        if (!strcmp(arg, "clips") || !strcmp(arg, "sessions")) {
-            library_close_player();
-            ui_show(SCREEN_LIBRARY);
-            lib_set_view(!strcmp(arg, "clips") ? LIB_CLIPS : LIB_SESSIONS);
-        } else if (!strcmp(arg, "player") || !strcmp(arg, "share-menu") || !strcmp(arg, "frame-menu")) {
-            // the newest clip playing, [its Share menu, or paused, zoomed in 2x and the picture's menu open]
-            ui_show(SCREEN_LIBRARY);
-            if (lib.shown_count > 0) library_play(lib.items[lib.shown[0]]);
-            g_lib_share_ask = !strcmp(arg, "share-menu");
-            g_lib_frame_ask = !strcmp(arg, "frame-menu");
-        } else if (!strcmp(arg, "timeline")) ui_show(SCREEN_TIMELINE);
-        else if (starts_with(arg, "timeline-at")) { // timeline-at <from> <to> [<marker>]: the timeline showing
-            // [from, to] (Unix seconds), [with the note of the marker made at <marker> (microseconds) open, or its crowd's list]
-            long long from = 0, to = 0, mark = 0;
-            if (sscanf(arg + 11, "%lld %lld %lld", &from, &to, &mark) >= 2 && to > from) {
-                ui_show(SCREEN_TIMELINE);
-                g_app.timeline.follow = false;
-                g_app.timeline.view_end_us = to * 1000000;
-                g_app.timeline.view_span_us = (to - from) * 1000000;
-                g_tl_mark_show = mark;
-            }
-        }
-        else if (!strcmp(arg, "erase")) { // the timeline with 20 s selected and its Delete footage confirm
-            ui_show(SCREEN_TIMELINE);
-            g_app.timeline.sel_out = now_us() - 5000000;
-            g_app.timeline.sel_in = g_app.timeline.sel_out - 20000000;
-            g_app.timeline.erase_ask = true;
-        }
-        else if (!strcmp(arg, "session") || !strcmp(arg, "session-sound")) { // the timeline's session dialog[, its
-            ui_show(SCREEN_TIMELINE);                                         // sound unfolded]
-            g_tl_session_show = !strcmp(arg, "session-sound") ? 2 : 1;
-        }
-        else if (!strcmp(arg, "edit") || !strcmp(arg, "share")) g_app.editor.tab = !strcmp(arg, "share");
-        else if (!strcmp(arg, "open-in")) { // the editor's Edit tab, scrolled to OPEN IN
-            g_app.editor.tab = 0;
-            g_ed_show_open_in = true;
-        }
-        else if (!strcmp(arg, "list") || !strcmp(arg, "list-collapsed")) // the library's list on the left, or its rail
-            g_app.config.games_collapsed = !strcmp(arg, "list-collapsed");
-        else if (!strcmp(arg, "delete")) g_show_dialog = 1; // the first card's Delete dialog
-        else if (!strcmp(arg, "card-menu") && lib.shown_count > 0) { // the first card's menu
-            lib.target = lib.items[lib.shown[0]];
-            lib.open_menu = true;
-        }
-        else if (!strcmp(arg, "sound")) g_lib_sound_show = true; // the player's sound menu
-        else if (!strcmp(arg, "comment") && lib.shown_count > 0) lib_comment_open(lib.items[lib.shown[0]]); // its Comment
-        else if (!strcmp(arg, "tags") && lib.shown_count > 0) lib_tags_open(lib.items[lib.shown[0]]); // its Tags
-        else if (starts_with(arg, "select")) { // select <n>: the first n cards selected, with the selection bar
-            ui_show(SCREEN_LIBRARY);
-            lib_sel_clear();
-            for (i32 i = 0; i < atoi(trim(arg + 6)) && i < lib.shown_count; i++) lib_sel_set(lib.items[lib.shown[i]].key, true);
-            if (lib.selected_count) lib.select_anchor = lib.items[lib.shown[0]].key;
-        }
-        else if (!strcmp(arg, "note")) lib_note(false, "Compressing for upload Minecraft 2026-11-21 20-14-03"); // the Library's note
-        else if (starts_with(arg, "session-toast")) { // session-toast [<more>]: Session ended for a made-up session
-            Session s = {};
-            str_set(s.name, "Minecraft");
-            s.end_us = now_us();
-            s.start_us = s.end_us - (i64)(83 * 60e6);
-            toast_session(s, atoi(trim(arg + 13)));
-        }
-        else if (starts_with(arg, "saved-toast")) { // saved-toast [small|session] [<game>]: Clip saved (Session
-            // saved) for a made-up clip of the game, Minecraft when none is named
-            char *rest = trim(arg + 11);
-            bool brief = starts_with(rest, "small"), session = starts_with(rest, "session");
-            if (brief || session) rest = trim(rest + (brief ? 5 : 7));
-            const char *game = rest[0] ? rest : "Minecraft";
-            char path[MAX_PATH];
-            snprintf(path, sizeof path, "C:\\Clips\\%s 2026-11-21 20-14-03.mp4", game);
-            toast_saved_show(session ? SAVE_SESSION : SAVE_CLIP, path, brief, game);
-        }
-        else if (starts_with(arg, "delete-folder")) { // on the list of folders, which it belongs to
-            g_app.config.side_folders = true;
-            g_app.config.games_collapsed = false;
-            g_show_dialog = strstr(arg, "ticked") ? 3 : 2;
-        }
-        else if (!strcmp(arg, "game-settings")) { // Apps with the first game's Recording settings open
-            ui_show(SCREEN_OPTIONS);
-            g_app.options.tab = OPT_APPS;
-            g_opt_show_game = true;
-        }
-        else if (!strcmp(arg, "audio")) { // Recording, scrolled to its Audio
-            ui_show(SCREEN_OPTIONS);
-            g_app.options.tab = OPT_RECORDING;
-            g_opt_show_audio = true;
-        }
-        else if (starts_with(arg, "game")) { // game [<text>]: the editor's game picker, with <text> typed
-            g_app.editor.tab = 0;
-            str_set(g_game_pick_typed, trim(arg + 4));
-            g_game_pick_show = true;
-        }
-        else if (!strcmp(arg, "help")) { g_app.ui.help_open = true; g_app.ui.help_close = false; }
-        else if (!strcmp(arg, "news")) g_app.ui.news_open = g_app.ui.news_since = true; // What's new since seen_version
-        else if (!strcmp(arg, "privacy")) g_app.ui.privacy_open = true; // the privacy policy
-        else if (!strcmp(arg, "cloudflare") || starts_with(arg, "cloudflare-r2-")) {
-            // Integrations, scrolled to Cloudflare's Advanced rows, open; cloudflare-r2-off signed in to an account
-            // without R2, -on (a test copy) as R2 turns on, -starting with the Worker's address not answering yet
-            ui_show(SCREEN_OPTIONS);
-            g_app.options.tab = OPT_INTEGRATIONS;
-            g_opt_show_r2 = true;
-            if (arg[10]) r2_off_show(arg + 14);
-        }
-        else if (!strcmp(arg, "cloudflare-demo") && is_test_copy()) {
-            // A test copy only: Integrations as if signed in to Cloudflare, with made-up usage and links, in memory
-            // only (the history file isn't written), for screenshots of the signed-in Cloudflare card
-            Config &c = g_app.config;
-            str_set(c.r2_account, "demo");
-            str_set(c.r2_access_key, "demo");
-            str_set(c.r2_bucket, "rekodr");
-            str_set(c.r2_public_url, "https://rekodr.demo.workers.dev");
-            static const char *const titles[] = {"Ace on Mirage", "Clutch 1v3", "Ragdoll", "Last circle", "Team wipe"};
-            static const i64 sizes[] = {420000000, 900000000, 260000000, 1300000000, 700000000};
-            i64 now = now_us();
-            AcquireSRWLockExclusive(&g_r2.lock);
-            r2_load_locked();
-            g_r2.signed_in = g_r2.has_token = 1;
-            g_r2.usage_us = g_r2.usage_asked_us = now;
-            g_r2.fetched = {};
-            g_r2.fetched.bytes = 3580000000;
-            g_r2.fetched.account_bytes = 4200000000;
-            g_r2.fetched.class_a = 1200;
-            g_r2.fetched.class_b = 1840000;
-            g_r2.fetched.account_reads = 1840000;
-            g_r2.fetched.worker_requests = g_r2.fetched.rekodr_requests = 21500;
-            for (i32 i = 0; i < COUNT(titles) && g_r2.count < R2_MAX_SHARES; i++) {
-                R2Share &sh = g_r2.shares[g_r2.count++];
-                sh = {};
-                snprintf(sh.key, sizeof sh.key, "rekodr/demo%d/clip.mp4", i);
-                str_set(sh.title, titles[i]);
-                str_set(sh.game, "Counter-Strike 2");
-                sh.bytes = sizes[i];
-                sh.uploaded_us = now - (i64)(COUNT(titles) - i) * 86400ll * 1000000;
-                sh.version = 1;
-                sh.host = HOST_R2;
-                sh.plays_today = sh.plays_month = sh.plays_24h = sh.views_month = -1;
-            }
-            ReleaseSRWLockExclusive(&g_r2.lock);
-            ui_show(SCREEN_OPTIONS);
-            g_app.options.tab = OPT_INTEGRATIONS;
-            g_opt_show_r2 = true;
-        }
-        else if (!strcmp(arg, "rust")) { // Auto markers, scrolled to Rust's row
-            ui_show(SCREEN_OPTIONS);
-            g_app.options.tab = OPT_AUTOMARKS;
-            g_opt_show_rust = true;
-        }
-        else if (!strcmp(arg, "folders")) { // General, scrolled to its Folders
-            ui_show(SCREEN_OPTIONS);
-            g_app.options.tab = OPT_GENERAL;
-            g_opt_show_folders = true;
-        }
-        else if (starts_with(arg, "old-buffer")) { // old-buffer[-delete|-use]: Folders, the first old buffer's Delete
-            ui_show(SCREEN_OPTIONS);                // as a draft, or its confirm
-            g_app.options.tab = OPT_GENERAL;
-            g_opt_show_folders = true;
-            g_ob_show = !strcmp(arg, "old-buffer-delete") ? 2 : !strcmp(arg, "old-buffer-use") ? 3 : 1;
-        }
-        else if (!strcmp(arg, "startup") || !strcmp(arg, "reset-settings")) { // General, scrolled to its Startup;
-            ui_show(SCREEN_OPTIONS);                                          // reset-settings: Reset all settings'
-            g_app.options.tab = OPT_GENERAL;                                  // confirm open
-            g_opt_show_startup = true;
-            g_opt_show_reset = !strcmp(arg, "reset-settings");
-        }
-        else if (!strcmp(arg, "setup") || starts_with(arg, "setup-key") || starts_with(arg, "setup-folder") ||
-                 !strcmp(arg, "setup-detection") || !strcmp(arg, "setup-development") ||
-                 starts_with(arg, "setup-sharing")) {
-            // the first-run setup, at its first page (setup-key: with the clip key waiting for keys, setup-key-hover:
-            // as under the mouse, setup-key-units: with the length's units open, setup-key-tip: with the example
-            // tooltip under its card), its folder, game detection, development or sharing page;
-            // setup-sharing-address with the links' address window for a made-up name (-free, -taken, -checking,
-            // -error: a test copy's made-up check of a typed name), setup-sharing-r2-off as
-            // for an account without R2, setup-sharing-hover-<1|2> with its left or right card as under the mouse; in a
-            // test copy
-            // setup-folder-drives-<n> shows n made-up drives
-            ui_show(SCREEN_LIBRARY);
-            g_app.ui.setup_open = true;
-            g_setup_page = !arg[5] || arg[6] == 'k' ? SETUP_WELCOME : arg[6] == 'f' ? SETUP_FOLDER
-                         : arg[6] == 's'            ? SETUP_SHARING
-                         : arg[8] == 'v'            ? SETUP_DEVELOPMENT
-                                                    : SETUP_DETECTION;
-            g_setup_key_ask = !strcmp(arg, "setup-key");
-            g_setup_key_hover_show = !strcmp(arg, "setup-key-hover");
-            g_setup_tip_show = !strcmp(arg, "setup-key-tip");
-            if (!strcmp(arg, "setup-key-units")) g_opt_open_combo = "##setupunit";
-            if (starts_with(arg, "setup-folder-drives-") && is_test_copy()) setup_drives_fake(atoi(arg + 20));
-            g_setup_share_hover_show = starts_with(arg, "setup-sharing-hover-") ? atoi(arg + 20) : 0;
-            if (starts_with(arg, "setup-sharing-address")) {
-                r2_address_ask(true, "k3x9q2v7m1", false, true); // as setup's, its setup waiting for the name
-                if (is_test_copy()) r2_off_show("busy"); // as a sign-in's setup does behind it
-                str_set(g_r2_address_demo, arg[21] == '-' ? arg + 22 : "");
-            }
-            if (starts_with(arg, "setup-sharing-r2-")) r2_off_show(arg + 17); // as cloudflare-r2-...
-        }
-        else if (!strcmp(arg, "art-games") || !strcmp(arg, "hotkey-games")) { // General's Game art report, or Hotkeys,
-            ui_show(SCREEN_OPTIONS);                                          // with its list of games open
-            bool art = arg[0] == 'a';
-            g_app.options.tab = art ? OPT_GENERAL : OPT_HOTKEYS;
-            g_app.options.find[0] = 0;
-            g_opt_open_combo = art ? "##artgame" : "##game";
-        }
-        else if (starts_with(arg, "search ")) { // search <words>: Options with the settings search showing what matches
-            ui_show(SCREEN_OPTIONS);
-            str_set(g_app.options.find, arg + 7);
-        }
-        else {
-            static const char *const tabs[OPT_TAB_COUNT] = {"apps", "recording", "hotkeys", "integrations", "auto-markers", "general"};
-            i32 t = -1;
-            for (i32 i = 0; i < COUNT(tabs); i++)
-                if (!strcmp(arg, tabs[i])) t = i;
-            if (t >= 0) {
-                ui_show(SCREEN_OPTIONS);
-                g_app.options.tab = t;
-                g_app.options.find[0] = 0;
-                g_opt_top = true;
-            } else log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search <words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, setup-sharing-address, setup-sharing-r2-off, setup-sharing-hover-<1|2>, cloudflare-r2-off)", arg);
-        }
-        ui_wake();
-    } else if (!strcmp(cmd, "sign-out")) { // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
-        r2_sign_out();
-    } else if (!strcmp(cmd, "gsi-dump")) {
-        automarks_gsi_dump();
-    } else if (!strcmp(cmd, "streamdeck-install")) { // as Options' Install keys, with what it found in the log
-        Path sd = {}, opener = {};
-        bool have = streamdeck_exe(&sd), opens = streamdeck_opener(&opener);
-        log_line("streamdeck-install: app %ls, opens plugin files: %ls, plugged in: %s", have ? sd.s : L"none",
-                 opens ? opener.s : L"nothing", streamdeck_plugged_in() ? "yes" : "no");
-        char msg[160];
-        bool ok = streamdeck_install(msg, sizeof msg);
-        log_line("streamdeck-install: %s%s", ok ? "" : "failed: ", msg);
-    } else if (!strcmp(cmd, "quit")) {
-        g_app.quitting = true;
-        PostQuitMessage(0);
-    } else {
-        log_line("main: unknown command \"%s\"", text);
-    }
+    if (c) c->run(cmd, arg);
+    else log_line("main: unknown command \"%s\"", text);
     pipe_publish();
 }
 
