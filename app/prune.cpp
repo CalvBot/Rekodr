@@ -182,7 +182,9 @@ static void prune_activity(const RecSettings &s, i64 oldest_us, const wchar_t *n
         Path tmp = path;
         wcscat_s(tmp.s, L".tmp");
         HANDLE f = CreateFileW(tmp.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-        if (f != INVALID_HANDLE_VALUE) {
+        if (f == INVALID_HANDLE_VALUE) {
+            log_line("prune: couldn't rewrite %ls (%d)", name, (int)GetLastError());
+        } else {
             DWORD written = 0;
             DWORD n = (DWORD)(text + size - keep);
             BOOL ok = WriteFile(f, keep, n, &written, 0) && written == n;

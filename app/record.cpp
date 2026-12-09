@@ -730,11 +730,14 @@ static i64 sup_run_start_us(const Path &buffer, const char *run)
 
 static void sup_gap_write(const Path &buffer, i64 from, i64 to, const char *why)
 {
+    log_line("gap in the video: %.1f s (%s)", (to - from) / 1e6, why);
     FILE *f = _wfopen(path_join(buffer, L"gaps.tsv").s, L"ab");
-    if (!f) return;
+    if (!f) {
+        log_line("couldn't add the gap to gaps.tsv (%d)", errno);
+        return;
+    }
     fprintf(f, "%lld\t%lld\t%s\n", (long long)from, (long long)to, why);
     fclose(f);
-    log_line("gap in the video: %.1f s (%s)", (to - from) / 1e6, why);
 }
 
 // A line from the recorder.

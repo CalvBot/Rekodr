@@ -315,7 +315,10 @@ static void capmem_load(CapMem *m, const Path &file)
 static void capmem_save(const CapMem &m, const Path &file)
 {
     FILE *f = _wfopen(file.s, L"wb");
-    if (!f) return;
+    if (!f) {
+        log_line("couldn't write %ls (%d)", file.s, errno);
+        return;
+    }
     for (i32 i = 0; i < m.n; i++) fprintf(f, "%s\t%s\t%lld\n", m.e[i].exe.s, m.e[i].build, m.e[i].tried);
     fclose(f);
 }
