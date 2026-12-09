@@ -3315,6 +3315,16 @@ static void toast_save_failed(SaveKind kind, const char *why); // toast.cpp
 // footage is moved up to it, so the saved line says what the clip holds. Refused, with the Failed sound, while
 // recording is paused, waiting for a game in Games only, or stopped by an error: the clip would only hold footage
 // from before.
+// A clip's start before the oldest footage moves up to it, when that is still before `to`. True when it moved
+// (the clip is trimmed).
+static bool save_trim_start(i64 *from, i64 to)
+{
+    i64 oldest = g_app.recorder.oldest_us;
+    if (!oldest || *from >= oldest || oldest >= to) return false;
+    *from = oldest;
+    return true;
+}
+
 static void save_last(i64 secs)
 {
     const Recorder &rec = g_app.recorder;
@@ -3329,9 +3339,9 @@ static void save_last(i64 secs)
         toast_save_failed(SAVE_CLIP, why);
         return;
     }
-    i64 to = now_us(), from = to - secs * 1000000, oldest = g_app.recorder.oldest_us;
-    bool trimmed = oldest && from < oldest && oldest < to;
-    u32 id = save_range(trimmed ? oldest : from, to, SAVE_CLIP, "");
+    i64 to = now_us(), from = to - secs * 1000000;
+    bool trimmed = save_trim_start(&from, to);
+    u32 id = save_range(from, to, SAVE_CLIP, "");
     if (!id) return;
     save_view(id)->trimmed = trimmed;
     log_line("save %u: last %lld s queued", id, secs);
@@ -3352,8 +3362,7 @@ static void save_exact(i64 from_us, i64 to_us, const char *name = "")
         pipe_saved(SAVE_CLIP, false, "range is no longer in the buffer");
         return;
     }
-    bool trimmed = oldest && from_us < oldest;
-    if (trimmed) from_us = oldest;
+    bool trimmed = save_trim_start(&from_us, to_us);
     u32 id = save_range(from_us, to_us, SAVE_CLIP, name);
     if (!id) {
         pipe_saved(SAVE_CLIP, false, "the clip couldn't be queued");
