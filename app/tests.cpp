@@ -5349,14 +5349,15 @@ static void test_r2()
         }
     }
 
-    // Space: 8 of the free 10 GB less the other buckets, 2 GB when the account's total can't be read, nothing when
-    // the other buckets already hold it all; 2 GB always spare under the free 10 GB
-    T(r2_space(3 * R2_GB) == 5 * R2_GB);
-    T(r2_space(0) == 8 * R2_GB);
+    // Space: 9.5 of the free 10 GB less the other buckets, 2 GB when the account's total can't be read, nothing when
+    // the other buckets already hold it all; 0.5 GB always spare under the free 10 GB
+    T(r2_space(3 * R2_GB) == 6500000000ll);
+    T(r2_space(0) == 9500000000ll);
     T(r2_space(-1) == 2 * R2_GB);
-    T(r2_space(12 * R2_GB) == 0 && r2_space(8 * R2_GB) == 0 && r2_space(9 * R2_GB) == 0);
-    T(r2_space(1) == 8 * R2_GB - 1 && r2_space(R2_GB / 2) == 7500000000ll);
-    for (i64 others = 0; others < 12 * R2_GB; others += R2_GB / 3) T(!r2_space(others) || r2_space(others) + others <= 8 * R2_GB);
+    T(r2_space(12 * R2_GB) == 0 && r2_space(9500000000ll) == 0 && r2_space(10 * R2_GB) == 0);
+    T(r2_space(1) == 9500000000ll - 1 && r2_space(R2_GB / 2) == 9 * R2_GB);
+    for (i64 others = 0; others < 12 * R2_GB; others += R2_GB / 3)
+        T(!r2_space(others) || r2_space(others) + others <= 9500000000ll);
     // What fits: the listing plus what's coming, at most the cap; an unread bucket fits nothing
     T(r2_fits(R2_GB, R2_GB, 2 * R2_GB) && !r2_fits(R2_GB, R2_GB + 1, 2 * R2_GB) && !r2_fits(-1, 0, 8 * R2_GB));
     T(r2_price_gb_in(2026) == 0.015 && r2_price_gb_in(2027) == 0.0185);
@@ -6497,7 +6498,7 @@ static void test_share_cancel()
     g_r2.loaded = false;
     r2_net_fake = net_fake;
     R2Conf conf = {"acct", "key", "secret", "bucket", "https://clips.example"};
-    // The account read, with no other buckets: 8 GB, far above these files, so uploads here never clear room
+    // The account read, with no other buckets: 9.5 GB, far above these files, so uploads here never clear room
     R2Fetched keep_fetched = g_r2.fetched;
     i64 keep_usage = g_r2.usage_us;
     g_r2.fetched = {};
@@ -6636,14 +6637,14 @@ static void test_share_cancel()
     r2_run_cleanup(ct);
     T(g_net.n == 0 && !g_r2.shares[0].removed && g_r2.cleanup_waiting);
     old_link();
-    g_r2.usage_us = 1; // no other buckets: 8 GB holds the 3 GB link
+    g_r2.usage_us = 1; // no other buckets: 9.5 GB holds the 3 GB link
     r2_run_cleanup(ct);
     T(net_count("DELETE rekodr/old/clip.mp4") == 0 && !g_r2.shares[0].removed && !g_r2.cleanup_waiting);
     old_link();
     g_r2.usage_us = 1;
     g_r2.fetched = {};
     g_r2.fetched.bytes = 3 * R2_GB;
-    g_r2.fetched.account_bytes = 11 * R2_GB; // 8 GB in other buckets: no room for Rekodr
+    g_r2.fetched.account_bytes = 12500000000ll; // 9.5 GB in other buckets: no room for Rekodr
     r2_run_cleanup(ct);
     T(net_count("DELETE rekodr/old/clip.mp4") == 1 && g_r2.shares[0].removed);
 
@@ -6730,7 +6731,7 @@ static void test_share_cancel()
     };
     g_r2.fetched = {};
     g_r2.fetched.bytes = 3 * R2_GB;
-    g_r2.fetched.account_bytes = 9 * R2_GB; // others 6 GB: Rekodr may hold 2 GB
+    g_r2.fetched.account_bytes = 10500000000ll; // others 7.5 GB: Rekodr may hold 2 GB
     g_r2.usage_us = 1;
     g_net.list_after_delete = "<ListBucketResult></ListBucketResult>";
     r = upload(1000);
@@ -6756,7 +6757,7 @@ static void test_share_cancel()
     g_net.fail_on = 0;
     g_net.fail_status = 0;
     // An upload bigger than all the space there is: refused before anything is deleted or sent
-    g_r2.fetched.account_bytes = 9 * R2_GB + 1500000000ll; // others 7.5 GB: 0.5 GB for Rekodr
+    g_r2.fetched.account_bytes = 12 * R2_GB; // others 9 GB: 0.5 GB for Rekodr
     r = upload(R2_GB);
     T(r.state == R2_FAILED && !strcmp(r.error, "The clip is bigger than the free space on your Cloudflare"));
     T(net_count("DELETE ") == 0 && net_count("PUT ") == 0 && !g_r2.shares[0].removed);
@@ -6806,7 +6807,7 @@ static void test_share_cancel()
     T(r.state == R2_DONE && g_net.lock_puts == 4 && g_net.lock_deletes == 1);
     g_r2_renew_s = 60;
     // The bucket at 1 MB under the cap, then a 500 MB clip: the oldest link goes first, and only then the clip
-    g_r2.fetched.account_bytes = 8 * R2_GB - (1 << 20); // others: 5 GB less 1 MB; the 3 GB link fills the rest
+    g_r2.fetched.account_bytes = 9500000000ll - (1 << 20); // others: 6.5 GB less 1 MB; the 3 GB link fills the rest
     g_net.list_after_delete = "<ListBucketResult></ListBucketResult>";
     r = upload(500 << 20);
     T(r.state == R2_DONE && g_r2.shares[0].removed && r2_fits(500 << 20, 0, r2_cap_now()));
