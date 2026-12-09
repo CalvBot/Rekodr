@@ -963,14 +963,14 @@ static void tl_erase_dialog()
     if (tl.erase_ask && has_sel && !tl.job_edit) ImGui::OpenPopup("Delete footage");
     tl.erase_ask = false;
     tl.erase_open = false;
-    if (!lib_dialog_begin("Delete footage")) return;
+    if (!kit_dialog_begin("Delete footage")) return;
     tl.erase_open = has_sel;
     char a[24], z[24], len[32], range[96];
     tl_clock_tenths(tl.sel_in, a, sizeof a);
     tl_clock_tenths(tl.sel_out, z, sizeof z);
     tl_length_tenths(tl.sel_out - tl.sel_in, len, sizeof len);
     snprintf(range, sizeof range, "%s - %s   %s", a, z, len);
-    i32 b = lib_confirm("Delete footage?", range, "The video and sound recorded then are gone for good. Saved clips stay.",
+    i32 b = kit_confirm("Delete footage?", range, "The video and sound recorded then are gone for good. Saved clips stay.",
                         0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
     bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape) || !has_sel;
     if (b == 1 && has_sel) {
@@ -990,7 +990,7 @@ static void tl_erase_dialog()
         tl.erase_open = false;
         ImGui::CloseCurrentPopup();
     }
-    lib_dialog_end();
+    kit_dialog_end();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2534,7 +2534,7 @@ static void tl_crowd_list(ImVec2 pos, const Marker *markers, i32 n, f32 icon_r)
     f32 s = g_dpi_scale;
     ImGui::SetNextWindowPos(pos, ImGuiCond_Appearing);
     ImGui::SetNextWindowSize(ImVec2(320 * s, 0));
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("##markcrowd")) {
         ImGui::PushFont(g_font_small);
         f32 rh = 26 * s;
@@ -2571,7 +2571,7 @@ static void tl_crowd_list(ImVec2 pos, const Marker *markers, i32 n, f32 icon_r)
         ImGui::PopFont();
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 }
 
 // A data row's list (the row named `name`), under the timeline at y: every switch or line in view, or a value's
@@ -2582,7 +2582,7 @@ static void tl_data_list(const TlCanvas &c, f32 y, const char *name, i64 now)
     f32 s = g_dpi_scale;
     ImGui::SetNextWindowPos(ImVec2(c.x0, y));
     ImGui::SetNextWindowSize(ImVec2(ImMin(420 * s, c.x1 - c.x0), 0));
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("##datalist")) {
         const Layer *l = tl_data_layer(name);
         ImGui::BeginChild("##datalist_rows", ImVec2(0, 240 * s));
@@ -2629,7 +2629,7 @@ static void tl_data_list(const TlCanvas &c, f32 y, const char *name, i64 now)
         ImGui::EndChild();
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 }
 
 // The small menus: a save's right-click menu (for `saved`), the rows menu (which data rows the timeline shows) and
@@ -2638,25 +2638,25 @@ static void tl_menus(const TlSaved &saved)
 {
     Timeline &tl = g_app.timeline;
     Config &cfg = g_app.config;
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("##savedmenu")) {
-        if (lib_menu_item(ICON_PLAY, "Open")) tl_saved_open(saved.path);
-        if (lib_menu_item(ICON_EDIT, "Edit")) editor_open_file(saved.path);
-        if (lib_menu_item(ICON_FOLDER, "Show in folder")) {
+        if (kit_menu_item(ICON_PLAY, "Open")) tl_saved_open(saved.path);
+        if (kit_menu_item(ICON_EDIT, "Edit")) editor_open_file(saved.path);
+        if (kit_menu_item(ICON_FOLDER, "Show in folder")) {
             Path w = {};
             utf8_to_wide(saved.path, w.s, COUNT(w.s));
             show_in_folder(w.s);
         }
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 
     // The rows menu: which data rows the timeline shows
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("##rowsmenu")) {
         auto toggle = [&](const char *name, const char *label) {
             bool on = word_list_has(cfg.timeline_show, name);
-            if (lib_menu_item(on ? ICON_CHECK : "", label)) {
+            if (kit_menu_item(on ? ICON_CHECK : "", label)) {
                 word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, name);
                 config_save(cfg, g_app.paths);
                 log_line("timeline: row %s %s", name, on ? "off" : "on");
@@ -2670,19 +2670,19 @@ static void tl_menus(const TlSaved &saved)
             if (heads[i].kind != LAYER_INPUT) toggle(heads[i].name, heads[i].label);
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 
     // The selection's right-click menu
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("##selmenu")) {
-        if (lib_menu_item(ICON_PLAY, "Play in to out")) tl_play_selection();
-        if (lib_menu_item(ICON_CLOSE, "Clear in and out")) {
+        if (kit_menu_item(ICON_PLAY, "Play in to out")) tl_play_selection();
+        if (kit_menu_item(ICON_CLOSE, "Clear in and out")) {
             tl.sel_in = tl.sel_out = 0;
             log_line("timeline: selection cleared");
         }
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 }
 
 // The zoom bar at y (h tall) over the bars c.x0..c.x1: the whole buffer, with a window on the part shown. Drag the
@@ -3993,7 +3993,7 @@ static void screen_timeline()
         if (sb == 1 && sharing) tl_share_cancel();
         else if (sb == 1) tl_share(0);
         else if (sb == 2) ImGui::OpenPopup("tl_share_menu");
-        lib_popup_style_push(8);
+        kit_popup_style_push(8);
         if (ImGui::BeginPopup("tl_share_menu")) {
             MediaInfo m = tl_share_guess();
             char pick[64];
@@ -4003,7 +4003,7 @@ static void screen_timeline()
             else if (r == SHARE_MENU_CANCEL) tl_share_cancel();
             ImGui::EndPopup();
         }
-        lib_popup_style_pop();
+        kit_popup_style_pop();
         ImGui::SameLine(0, bgap);
         if (kit_button(ICON_EDIT "  Save and edit", KIT_SECONDARY, ImVec2(w2, 0), can)) tl_save(SAVE_CLIP, true);
         ImGui::SameLine(0, bgap);

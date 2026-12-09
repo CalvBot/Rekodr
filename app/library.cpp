@@ -2162,102 +2162,6 @@ static void lib_play_mark(ImDrawList *dl, ImVec2 c, f32 r)
                           IM_COL32_WHITE);
 }
 
-// A slider's value `v` moved onto the first tick (`mark`, then `snaps`) within `reach` of it, if any
-static f32 slider_snap(f32 v, f32 reach, f32 lo, f32 hi, f32 mark, const f32 *snaps, i32 snap_count)
-{
-    for (i32 i = -1; i < snap_count; i++) {
-        f32 t = i < 0 ? mark : snaps[i];
-        if (t >= lo && t <= hi && fabsf(v - t) <= reach) return t;
-    }
-    return v;
-}
-
-// A flat slider: a thin track filled up to the value and a knob, both a little bigger under the mouse. `mark` puts a
-// tick on the track (100% on a volume); below `lo` there's none. `snaps` are more ticks. A drag that comes within a
-// few pixels of a tick lands on it. Returns true when the value changed.
-static bool lib_slider(const char *id, f32 *v, f32 lo, f32 hi, f32 w, f32 h, f32 mark = -1e9f, bool enabled = true,
-                       u32 fill = COL_ACCENT, const f32 *snaps = 0, i32 snap_count = 0)
-{
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    if (!enabled) ImGui::BeginDisabled();
-    ImGui::InvisibleButton(id, ImVec2(w, h));
-    if (!enabled) ImGui::EndDisabled();
-    bool held = enabled && ImGui::IsItemActive(), hot = enabled && (ImGui::IsItemHovered() || held);
-    f32 pad = kit_px(7); // the knob stays inside the item
-    f32 x0 = a.x + pad, x1 = a.x + w - pad;
-    bool changed = false;
-    if (held && x1 > x0) {
-        f32 u = (ImGui::GetIO().MousePos.x - x0) / (x1 - x0);
-        u = u < 0 ? 0 : u > 1 ? 1 : u;
-        f32 nv = slider_snap(lo + u * (hi - lo), kit_px(6) / (x1 - x0) * (hi - lo), lo, hi, mark, snaps, snap_count);
-        if (nv != *v) {
-            *v = nv;
-            changed = true;
-        }
-    }
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 cy = floorf(a.y + h / 2), th = kit_px(hot ? 5.f : 4.f);
-    f32 u = hi > lo ? (*v - lo) / (hi - lo) : 0;
-    u = u < 0 ? 0 : u > 1 ? 1 : u;
-    f32 kx = x0 + u * (x1 - x0);
-    dl->AddRectFilled(ImVec2(x0, cy - th / 2), ImVec2(x1, cy + th / 2), col32(COL_HOVER), th);
-    for (i32 i = -1; i < snap_count; i++) {
-        f32 t = i < 0 ? mark : snaps[i];
-        if (t < lo || t > hi) continue;
-        f32 mx = floorf(x0 + (t - lo) / (hi - lo) * (x1 - x0));
-        dl->AddRectFilled(ImVec2(mx - kit_px(1), cy - kit_px(6)), ImVec2(mx + kit_px(1), cy + kit_px(6)), col32(COL_FAINT));
-    }
-    dl->AddRectFilled(ImVec2(x0, cy - th / 2), ImVec2(kx, cy + th / 2), col32(enabled ? fill : COL_FAINT), th);
-    dl->AddCircleFilled(ImVec2(kx, cy), kit_px(hot ? 7.f : 6.f), col32(enabled ? 0xffffff : COL_FAINT));
-    return changed;
-}
-
-// Page controls of a fixed width: "<  3 / 13  >". lib_pager_w() is how wide they are.
-static f32 lib_pager_w() { return 2 * ImGui::GetFrameHeight() + kit_px(76); }
-static void lib_pager(const char *id, i32 *page, i32 pages)
-{
-    if (pages < 1) pages = 1;
-    if (*page >= pages) *page = pages - 1;
-    if (*page < 0) *page = 0;
-    f32 fh = ImGui::GetFrameHeight(), tw = kit_px(76);
-    ImGui::PushID(id);
-    kit_next_tip("Previous page");
-    if (kit_icon_button(ICON_LEFT, "##prev", KIT_GHOST, *page > 0)) (*page)--;
-    ImGui::SameLine(0, 0);
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(tw, fh));
-    char t[32];
-    snprintf(t, sizeof t, "%d / %d", *page + 1, pages);
-    ImVec2 ts = ImGui::CalcTextSize(t);
-    ImGui::GetWindowDrawList()->AddText(ImVec2(floorf(p.x + (tw - ts.x) / 2), floorf(p.y + (fh - ts.y) / 2)), col32(COL_DIM), t);
-    ImGui::SameLine(0, 0);
-    kit_next_tip("Next page");
-    if (kit_icon_button(ICON_RIGHT, "##next", KIT_GHOST, *page + 1 < pages)) (*page)++;
-    ImGui::PopID();
-}
-
-// A row in a popup menu: an icon and a label, a fixed width. Closes the menu when clicked.
-static bool lib_menu_item(const char *icon, const char *label, bool danger = false, f32 w = 0)
-{
-    f32 h = kit_px(28);
-    if (w <= 0) w = kit_px(216);
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    char id[64];
-    snprintf(id, sizeof id, "##%s", label);
-    bool clicked = ImGui::Selectable(id, false, 0, ImVec2(w, h));
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + kit_px(2)); // rows 2 apart
-    if (clicked) dev_click("menu", label);
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    u32 ink = danger ? 0xff8a92 : COL_TEXT;
-    ImGui::PushFont(g_font_icon);
-    ImVec2 is = ImGui::CalcTextSize(icon);
-    dl->AddText(ImVec2(a.x + kit_px(10), floorf(a.y + (h - is.y) / 2)), col32(danger ? ink : COL_DIM), icon);
-    ImGui::PopFont();
-    ImVec2 ts = ImGui::CalcTextSize(label);
-    dl->AddText(ImVec2(a.x + kit_px(36), floorf(a.y + (h - ts.y) / 2)), col32(ink), label);
-    return clicked;
-}
-
 // A menu row with a program's own icon in place of a glyph.
 static bool lib_menu_item_app(ID3D11ShaderResourceView *icon, const char *label)
 {
@@ -2360,40 +2264,6 @@ static bool lib_pill(const char *id, const char *label, f32 w, bool on, ID3D11Sh
     dl->PopClipRect();
     return clicked;
 }
-
-// A two-sided switch (Clips / Sessions, Games / Folders): one button, w by h, that a click anywhere flips. The lit
-// half shows which side is on; under the mouse the whole track lightens. True when clicked.
-static bool lib_switch(const char *id, const char *const *labels, f32 w, f32 h, bool second, u32 track, u32 track_hot,
-                       u32 lit)
-{
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h)) && !kit_closed_here(ImGui::GetItemID());
-    if (clicked) dev_click("switch", labels[second ? 0 : 1]);
-    bool hot = ImGui::IsItemHovered();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 round = ImGui::GetStyle().FrameRounding, in = kit_px(3);
-    kit_lift(dl, a, ImVec2(a.x + w, a.y + h), round);
-    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), col32(hot ? track_hot : track), round);
-    for (i32 s = 0; s < 2; s++) {
-        ImVec2 p(a.x + floorf(s * w / 2), a.y), q(a.x + floorf((s + 1) * w / 2), a.y + h);
-        bool on = (s == 1) == second;
-        if (on) dl->AddRectFilled(ImVec2(p.x + in, p.y + in), ImVec2(q.x - in, q.y - in), col32(lit), ImMax(round - in, 0.0f));
-        ImFont *font = on ? g_font_bold : g_font;
-        ImVec2 ts = font->CalcTextSizeA(font->FontSize, FLT_MAX, 0, labels[s]);
-        dl->AddText(font, font->FontSize, ImVec2(floorf((p.x + q.x - ts.x) / 2), floorf(a.y + (h - ts.y) / 2)),
-                    col32(on || hot ? COL_TEXT : COL_DIM), labels[s]);
-    }
-    return clicked;
-}
-
-// Popup and dialog looks: roomy, rounded, no title bar.
-static void lib_popup_style_push(f32 pad)
-{
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kit_px(pad), kit_px(pad)));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kit_px(8), pad < 10 ? kit_px(2) : kit_px(10)));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, kit_px(10));
-}
-static void lib_popup_style_pop() { ImGui::PopStyleVar(3); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // The Library screen
@@ -2532,9 +2402,9 @@ static const GamePickRow *lib_game_pick(const char *id, const char *current)
     static GamePickRow rows[ROWS], drawn[ROWS], picked;
     static i32 lit, drawn_n;
     ImGui::SetNextWindowSize(ImVec2(kit_px(360), 0));
-    lib_popup_style_push(10);
+    kit_popup_style_push(10);
     bool open = ImGui::BeginPopup(id);
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (!open) return 0;
     if (ImGui::IsWindowAppearing()) {
         str_set(typed, g_game_pick_typed);
@@ -2679,11 +2549,6 @@ static bool lib_game_field(const char *id, LibItem &it, f32 w)
     return changed;
 }
 
-#define LIB_CANCEL ICON_CLOSE "  Cancel"
-static bool lib_dialog_begin(const char *id);
-static void lib_dialog_end();
-static i32 lib_dialog_pair(const char *action, KitKind kind, f32 right, const char *cancel = LIB_CANCEL);
-
 // The Comment dialog: the card's name, a box for the comment (several lines) and Cancel / Save. lib_comment_open asks for it; lib_comment_dialog draws it, where the card menu and the player are.
 static LibItem g_comment_item;
 static char    g_comment_buf[LIB_COMMENT_MAX + 1];
@@ -2728,7 +2593,7 @@ static void lib_comment_dialog()
 {
     if (g_comment_ask) ImGui::OpenPopup("Comment");
     g_comment_ask = false;
-    if (!lib_dialog_begin("Comment")) return;
+    if (!kit_dialog_begin("Comment")) return;
     f32 w = kit_px(460);
     ImGui::PushFont(g_font_title);
     ImGui::TextUnformatted("Comment");
@@ -2747,11 +2612,11 @@ static void lib_comment_dialog()
     }
     lib_comment_box("##comment", g_comment_buf, sizeof g_comment_buf, w, 7 * ImGui::GetTextLineHeight() + 2 * ImGui::GetStyle().FramePadding.y);
     ImGui::Dummy(ImVec2(1, kit_px(8)));
-    i32 b = lib_dialog_pair(ICON_SAVE "  Save", KIT_PRIMARY, n.x + w);
+    i32 b = kit_dialog_pair(ICON_SAVE "  Save", KIT_PRIMARY, n.x + w);
     if (b == 1) library_set_comment(it.key, g_comment_buf, it.name);
     if (b) ImGui::CloseCurrentPopup();
     else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
-    lib_dialog_end();
+    kit_dialog_end();
 }
 
 // The Tags dialog: the card's name, a chip for every tag in the library (lit when the card has it, a click puts it on
@@ -2845,7 +2710,7 @@ static void lib_tags_dialog()
 {
     if (g_tags_ask) ImGui::OpenPopup("Tags");
     g_tags_ask = false;
-    if (!lib_dialog_begin("Tags")) return;
+    if (!kit_dialog_begin("Tags")) return;
     f32 w = kit_px(460);
     ImGui::PushFont(g_font_title);
     ImGui::TextUnformatted("Tags");
@@ -2899,11 +2764,11 @@ static void lib_tags_dialog()
         ImGui::GetWindowDrawList()->AddText(ImVec2(a.x + pad.x, a.y + pad.y), col32(COL_FAINT), "Add a tag");
     }
     ImGui::Dummy(ImVec2(1, kit_px(8)));
-    i32 b = lib_dialog_pair(ICON_SAVE "  Save", KIT_PRIMARY, n.x + w);
+    i32 b = kit_dialog_pair(ICON_SAVE "  Save", KIT_PRIMARY, n.x + w);
     if (b == 1) library_set_tags(it.key, g_tags_buf, it.name);
     if (b) ImGui::CloseCurrentPopup();
     else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
-    lib_dialog_end();
+    kit_dialog_end();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3508,21 +3373,21 @@ static bool lib_link_delete_menu(const char *popup, const R2Share &s)
     char host[64];
     share_host_label(s, host, sizeof host);
     bool gone = false;
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup(popup)) {
         ImGui::PushFont(g_font_small);
         if (host[0]) kit_dim("  The file stays on %s", host);
         else kit_dim("  Discord may keep showing it for a while");
         ImGui::PopFont();
-        if (lib_menu_item(ICON_DELETE, host[0] ? "Remove from the list" : "Delete it from the bucket", true, kit_px(240))) {
+        if (kit_menu_item(ICON_DELETE, host[0] ? "Remove from the list" : "Delete it from the bucket", true, kit_px(240))) {
             log_line("library: link %s %s", s.key, host[0] ? "taken off the list" : "deleted");
             r2_delete(s.key);
             gone = true;
         }
-        lib_menu_item(ICON_CLOSE, "Keep it", false, kit_px(240));
+        kit_menu_item(ICON_CLOSE, "Keep it", false, kit_px(240));
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     return gone;
 }
 
@@ -3811,7 +3676,7 @@ static f32 share_menu_hosts(ImVec2 o, f32 y, f32 W, const ShareDecision &d, cons
     f32 h = kit_px(32), pad = kit_px(8), tile = kit_px(16), bar_w = kit_px(96), bar_h = kit_px(3);
     if (!n) {
         ImGui::SetCursorScreenPos(ImVec2(o.x, y));
-        if (lib_menu_item(ICON_SETTINGS, "Sign in with Cloudflare...", false, W)) lib_open_sharing();
+        if (kit_menu_item(ICON_SETTINGS, "Sign in with Cloudflare...", false, W)) lib_open_sharing();
         y = ImGui::GetCursorScreenPos().y;
     }
     for (i32 i = 0; i < n; i++) {
@@ -3935,9 +3800,9 @@ static void lib_share_menu(const char *id, const LibItem &it)
     static ShareDecision d;
     static EditRecord rec;
     static bool edited;
-    lib_popup_style_push(8);
+    kit_popup_style_push(8);
     if (!ImGui::BeginPopup(id)) {
-        lib_popup_style_pop();
+        kit_popup_style_pop();
         return;
     }
     if (ImGui::IsWindowAppearing() || key != it.key) {
@@ -3957,7 +3822,7 @@ static void lib_share_menu(const char *id, const LibItem &it)
         share_cancel(g_lib_share_job);
     }
     ImGui::EndPopup();
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 }
 
 static bool g_card_pick_game; // "Pick a game" on a card was clicked: the picker opens for lib.target
@@ -3966,13 +3831,13 @@ static void card_menu()
 {
     Library &lib = g_app.library;
     bool rename = false, display_name = false, del = false, folders = false, game = false, comment = false, tags = false;
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("card_menu")) {
         const LibItem &it = lib.target;
         Path path = lib_playable_path(it);
-        if (lib_menu_item(ICON_PLAY, "Play")) library_play(it);
-        if (lib_menu_item(ICON_EDIT, "Edit")) editor_open(it);
-        if (lib_menu_item(ICON_VIDEO, "Open in the default player")) ShellExecuteW(0, L"open", path.s, 0, 0, SW_SHOWNORMAL);
+        if (kit_menu_item(ICON_PLAY, "Play")) library_play(it);
+        if (kit_menu_item(ICON_EDIT, "Edit")) editor_open(it);
+        if (kit_menu_item(ICON_VIDEO, "Open in the default player")) ShellExecuteW(0, L"open", path.s, 0, 0, SW_SHOWNORMAL);
         for (i32 i = 0; i < open_with_count(); i++) { // the video editors that take a clip (editors.cpp)
             if (g_open_with[i].xml) continue;
             char label[96], msg[160];
@@ -3981,20 +3846,20 @@ static void card_menu()
             bool ok = open_with(i, it, msg, sizeof msg);
             lib_note(!ok, "%s", msg);
         }
-        if (lib_menu_item(ICON_SHARE, "Share...") && !lib_share_refused(it)) g_card_share_open = true;
-        if (lib_menu_item(ICON_LINK, "Copy link")) lib_share_item(it, SHARE_LINK);
-        if (lib_menu_item(ICON_FOLDER, "Show in folder")) show_in_folder(path.s);
+        if (kit_menu_item(ICON_SHARE, "Share...") && !lib_share_refused(it)) g_card_share_open = true;
+        if (kit_menu_item(ICON_LINK, "Copy link")) lib_share_item(it, SHARE_LINK);
+        if (kit_menu_item(ICON_FOLDER, "Show in folder")) show_in_folder(path.s);
         ImGui::Separator();
-        if (lib_menu_item(ICON_NEW_FOLDER, "Add to a folder")) folders = true;
-        if (lib_menu_item(ICON_GAME, "Change game")) game = true;
-        if (lib_menu_item(ICON_RENAME, "Rename")) rename = true;
-        if (lib_menu_item(ICON_FONT, it.display_name[0] ? "Change the display name" : "Add a display name")) display_name = true;
-        if (lib_menu_item(ICON_TAG, "Tags...")) tags = true;
-        if (lib_menu_item(ICON_COMMENT, "Comment...")) comment = true;
-        if (lib_menu_item(ICON_DELETE, "Delete...", true)) del = true;
+        if (kit_menu_item(ICON_NEW_FOLDER, "Add to a folder")) folders = true;
+        if (kit_menu_item(ICON_GAME, "Change game")) game = true;
+        if (kit_menu_item(ICON_RENAME, "Rename")) rename = true;
+        if (kit_menu_item(ICON_FONT, it.display_name[0] ? "Change the display name" : "Add a display name")) display_name = true;
+        if (kit_menu_item(ICON_TAG, "Tags...")) tags = true;
+        if (kit_menu_item(ICON_COMMENT, "Comment...")) comment = true;
+        if (kit_menu_item(ICON_DELETE, "Delete...", true)) del = true;
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (rename) lib_rename_start(lib.target);
     if (display_name) lib_rename_start(lib.target, true);
     if (comment) lib_comment_open(lib.target);
@@ -4011,7 +3876,7 @@ static void card_menu()
     // The card's folders, ticked when it's in one: a click puts it in or takes it out. New folder makes one with
     // it in and names it in the list.
     if (folders) ImGui::OpenPopup("card_folders");
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("card_folders")) {
         const LibItem &it = lib.target;
         u64 m = lib_folder_mask(it.key);
@@ -4021,11 +3886,11 @@ static void card_menu()
             n++;
             bool in = m >> i & 1;
             ImGui::PushID(i);
-            if (lib_menu_item(in ? ICON_CHECK : "", lib.folders[i].name)) lib_folder_put(it, i, !in);
+            if (kit_menu_item(in ? ICON_CHECK : "", lib.folders[i].name)) lib_folder_put(it, i, !in);
             ImGui::PopID();
         }
         if (n) ImGui::Separator();
-        if (lib_menu_item(ICON_NEW_FOLDER, "New folder")) {
+        if (kit_menu_item(ICON_NEW_FOLDER, "New folder")) {
             i32 i = lib_folder_new("New folder");
             if (i >= 0) {
                 lib_folder_put(it, i, true);
@@ -4035,139 +3900,13 @@ static void card_menu()
         kit_scroll_fade_window(COL_PANEL2);
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 }
 
 // The confirm dialogs (Delete, Delete folder) share one layout, only as big as what's in it: the question in large
 // bold type, what it's about under it, then one row: a tick box on the left when there is one, and Cancel and the
 // action on the right, two narrow buttons of one width. `show delete` and `show delete-folder [ticked]` open them.
 static i32 g_show_dialog; // 1 Delete (the first card), 2 Delete folder (the first folder), 3 the same, ticked
-
-static bool lib_dialog_begin(const char *id)
-{
-    lib_popup_style_push(22);
-    bool open = ImGui::BeginPopupModal(id, 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar |
-                                                  ImGuiWindowFlags_AlwaysAutoResize);
-    lib_popup_style_pop();
-    if (open) ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kit_px(8), kit_px(6)));
-    return open;
-}
-
-static void lib_dialog_end()
-{
-    ImGui::PopStyleVar();
-    ImGui::EndPopup();
-}
-
-// One of the pair: a filled button, both the same size.
-static bool lib_dialog_button(const char *label, u32 fill, u32 hover, u32 ink, f32 w)
-{
-    ImGui::PushStyleColor(ImGuiCol_Button, rgb(fill));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgb(hover));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(hover, 0.8f));
-    ImGui::PushStyleColor(ImGuiCol_Text, rgb(ink));
-    bool hit = ImGui::Button(label, ImVec2(w, kit_px(34)));
-    ImGui::PopStyleColor(4);
-    if (hit) dev_click("button", label);
-    return hit;
-}
-
-// The width of each of the pair: the longer label and some room either side.
-static f32 lib_dialog_button_w(const char *action, const char *cancel = LIB_CANCEL)
-{
-    return ImMax(ImGui::CalcTextSize(cancel).x, ImGui::CalcTextSize(action).x) + kit_px(32);
-}
-
-// The pair, `cancel` (Cancel) then the action, ending at the right edge `right` (screen x) on the current line: the
-// action red for KIT_DANGER and the accent otherwise. 1 = the action, -1 = Cancel.
-static i32 lib_dialog_pair(const char *action, KitKind kind, f32 right, const char *cancel)
-{
-    f32 bw = lib_dialog_button_w(action, cancel), gap = kit_px(8);
-    ImGui::SetCursorScreenPos(ImVec2(right - 2 * bw - gap, ImGui::GetCursorScreenPos().y));
-    i32 r = 0;
-    if (lib_dialog_button(cancel, COL_HOVER, 0x383838, COL_TEXT, bw)) r = -1;
-    ImGui::SameLine(0, gap);
-    bool red = kind == KIT_DANGER;
-    if (lib_dialog_button(action, red ? COL_RED : COL_WHITE, red ? 0xf45d67 : 0xe6e6e6, red ? 0xffffff : COL_BG, bw)) r = 1;
-    return r;
-}
-
-// The pair at the bottom right of a dialog with a set width (an app's name in Options).
-static i32 lib_dialog_buttons(const char *action, KitKind kind)
-{
-    ImGui::Dummy(ImVec2(1, kit_px(4)));
-    return lib_dialog_pair(action, kind, ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x);
-}
-
-static f32 lib_dialog_check_w(const char *label) { return kit_px(20 + 10) + ImGui::CalcTextSize(label).x; }
-
-static bool lib_dialog_check(const char *label, bool *v, bool enabled);
-
-// A confirm dialog's body (between lib_dialog_begin and lib_dialog_end): `title`, `name` under it, an optional
-// dim `note`, then the row: the box `check` (when given, ticked in *ticked, greyed unless check_on) and the pair,
-// with `cancel` on the left one.
-static i32 lib_confirm(const char *title, const char *name, const char *note, const char *check, bool *ticked,
-                       bool check_on, const char *action, KitKind kind, const char *cancel = LIB_CANCEL)
-{
-    f32 bw = lib_dialog_button_w(action, cancel), gap = kit_px(8);
-    f32 row_w = (check ? lib_dialog_check_w(check) + kit_px(40) : 0) + 2 * bw + gap;
-    f32 title_w = g_font_title->CalcTextSizeA(g_font_title->FontSize, FLT_MAX, 0, title).x;
-    f32 name_w = ImMin(ImGui::CalcTextSize(name).x, kit_px(480));
-    f32 w = ImMax(ImMax(row_w, title_w), ImMax(name_w, kit_px(300)));
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImGui::PushFont(g_font_title);
-    ImGui::TextUnformatted(title);
-    ImGui::PopFont();
-    ImVec2 n = ImGui::GetCursorScreenPos();
-    ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
-    text_clipped(dl, n, w, col32(COL_DIM), name);
-    if (note) {
-        ImGui::PushTextWrapPos(a.x - ImGui::GetWindowPos().x + w);
-        kit_dim("%s", note);
-        ImGui::PopTextWrapPos();
-    }
-    ImGui::Dummy(ImVec2(1, kit_px(12)));
-    f32 bh = kit_px(34), y = ImGui::GetCursorScreenPos().y;
-    if (check) {
-        ImGui::SetCursorScreenPos(ImVec2(a.x, floorf(y + (bh - ImMax(kit_px(20), ImGui::GetTextLineHeight())) / 2)));
-        lib_dialog_check(check, ticked, check_on);
-        ImGui::SetCursorScreenPos(ImVec2(a.x, y));
-    }
-    return lib_dialog_pair(action, kind, a.x + w, cancel);
-}
-
-// A tick box with its label, from the left edge: a ringed box, filled with a tick when on.
-static bool lib_dialog_check(const char *label, bool *v, bool enabled)
-{
-    f32 box = kit_px(20), h = ImMax(box, ImGui::GetTextLineHeight()), gap = kit_px(10);
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    if (!enabled) ImGui::BeginDisabled();
-    bool hit = ImGui::InvisibleButton(label, ImVec2(box + gap + ImGui::CalcTextSize(label).x, h)) && enabled;
-    if (!enabled) ImGui::EndDisabled();
-    bool hot = enabled && ImGui::IsItemHovered();
-    if (hit) {
-        *v = !*v;
-        dev_click("check", label);
-    }
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImVec2 b0(a.x, floorf(a.y + (h - box) / 2)), b1(b0.x + box, b0.y + box);
-    if (*v && enabled) {
-        dl->AddRectFilled(b0, b1, col32(hot ? COL_ACCENT_HOVER : COL_ACCENT), kit_px(4));
-        ImGui::PushFont(g_font_icon);
-        ImVec2 cs = ImGui::CalcTextSize(ICON_CHECK);
-        f32 s = box * 0.8f / ImMax(cs.x, cs.y);
-        ImGui::PopFont();
-        dl->AddText(g_font_icon, g_font_icon->FontSize * s, ImVec2(floorf(b0.x + (box - cs.x * s) / 2), floorf(b0.y + (box - cs.y * s) / 2)),
-                    col32(COL_ACCENT_INK), ICON_CHECK);
-    } else {
-        dl->AddRectFilled(b0, b1, col32(COL_BG), kit_px(4));
-        dl->AddRect(b0, b1, col32(!enabled ? COL_LINE : hot ? COL_DIM : COL_FAINT), kit_px(4), 0, kit_px(1.5f));
-    }
-    dl->AddText(ImVec2(b0.x + box + gap, floorf(a.y + (h - ImGui::GetTextLineHeight()) / 2)),
-                col32(enabled ? COL_TEXT : COL_FAINT), label);
-    return hit;
-}
 
 // A card whose file was renamed takes its new name at once, on screen and in every list a scan publishes until one
 // started after the rename ends, so playing, previewing or filing it finds the file. A scan can take minutes while
@@ -4298,10 +4037,10 @@ static bool lib_recycle(const LibItem &it)
 static void delete_modal()
 {
     Library &lib = g_app.library;
-    if (!lib_dialog_begin("Delete")) return;
+    if (!kit_dialog_begin("Delete")) return;
     static char note[256];
     if (ImGui::IsWindowAppearing()) lib_delete_note(&lib.target.key, 1, note, sizeof note);
-    i32 b = lib_confirm("Delete?", lib.target.name, note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete", KIT_DANGER);
+    i32 b = kit_confirm("Delete?", lib.target.name, note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete", KIT_DANGER);
     bool cancel = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
     if (b == 1) {
         if (lib_recycle(lib.target)) lib_message(false, "%s went to the Recycle Bin", lib.target.name);
@@ -4310,7 +4049,7 @@ static void delete_modal()
         cancel = true;
     }
     if (cancel) ImGui::CloseCurrentPopup();
-    lib_dialog_end();
+    kit_dialog_end();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4574,7 +4313,7 @@ static void lib_sel_delete()
 static void lib_sel_delete_modal()
 {
     Library &lib = g_app.library;
-    if (!lib_dialog_begin("Delete selected")) return;
+    if (!kit_dialog_begin("Delete selected")) return;
     static i32 idx[LIB_MAX_ITEMS];
     i32 n = lib_sel_indices(idx);
     char title[64], names[300] = "";
@@ -4592,10 +4331,10 @@ static void lib_sel_delete_modal()
         for (i32 i = 0; i < n; i++) keys[i] = lib.items[idx[i]].key;
         lib_delete_note(keys, n, note, sizeof note);
     }
-    i32 b = lib_confirm(title, names, note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete", KIT_DANGER);
+    i32 b = kit_confirm(title, names, note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete", KIT_DANGER);
     if (b == 1) lib_sel_delete();
     if (b != 0 || n == 0 || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-    lib_dialog_end();
+    kit_dialog_end();
 }
 
 // A button of the selection bar: an icon and a word on a quiet fill, red for Delete. True when clicked.
@@ -4649,18 +4388,18 @@ static void lib_sel_bar(ImVec2 at, f32 right, i32 n)
     ImGui::SetNextWindowPos(ImVec2(game_at.x, at.y + fh + kit_px(6)), ImGuiCond_Appearing);
     if (const GamePickRow *r = lib_game_pick("sel_game", "")) lib_sel_set_game(*r);
     ImGui::SetNextWindowPos(ImVec2(folder_at.x, at.y + fh + kit_px(6)));
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("sel_folders")) {
         i32 shown = 0;
         for (i32 i = 0; i < lib.folder_count; i++) {
             if (lib.folders[i].view != lib.view) continue;
             shown++;
             ImGui::PushID(i);
-            if (lib_menu_item(ICON_FOLDER, lib.folders[i].name, false, kit_px(200))) lib_sel_folder_put(i, true);
+            if (kit_menu_item(ICON_FOLDER, lib.folders[i].name, false, kit_px(200))) lib_sel_folder_put(i, true);
             ImGui::PopID();
         }
         if (shown) ImGui::Separator();
-        if (lib_menu_item(ICON_NEW_FOLDER, "New folder", false, kit_px(200))) {
+        if (kit_menu_item(ICON_NEW_FOLDER, "New folder", false, kit_px(200))) {
             i32 i = lib_folder_new("New folder");
             if (i >= 0) {
                 lib_sel_folder_put(i, true);
@@ -4670,7 +4409,7 @@ static void lib_sel_bar(ImVec2 at, f32 right, i32 n)
         kit_scroll_fade_window(COL_PANEL2);
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 }
 
 // The name and the line under a card's picture.
@@ -5412,16 +5151,16 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
         player_pause(&p);
         ImGui::OpenPopup("frame_menu");
     } else if (over_pic && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && p.frame_ready) ImGui::OpenPopup("frame_menu");
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("frame_menu")) {
-        if (lib_menu_item(ICON_COPY, "Copy frame")) {
+        if (kit_menu_item(ICON_COPY, "Copy frame")) {
             if (player_copy_frame(p)) lib_note(false, "Frame copied, ready to paste");
             else lib_note(true, "The clipboard was busy: copy it again");
         }
-        if (g_lib_view_z > 1 && lib_menu_item(ICON_ZOOM_OUT, "Reset zoom")) lib_view_reset();
+        if (g_lib_view_z > 1 && kit_menu_item(ICON_ZOOM_OUT, "Reset zoom")) lib_view_reset();
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
 }
 
 // The controls' left end: previous, back, play, forward, next, the speed and the time. Returns whether the speed
@@ -5497,9 +5236,9 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
         if (lib_pill("##sound", cur, sound_w, on < real) || g_lib_sound_show) ImGui::OpenPopup("sound");
         g_lib_sound_show = false;
         ImGui::SetNextWindowPos(ImVec2(x + sound_w, y - kit_px(6)), 0, ImVec2(1, 1)); // above it, right-aligned
-        lib_popup_style_push(8);
+        kit_popup_style_push(8);
         bool sound_open = ImGui::BeginPopup("sound");
-        lib_popup_style_pop();
+        kit_popup_style_pop();
         if (sound_open) {
             for (i32 t = first_real; t < tracks && t < MEDIA_MAX_TRACKS; t++) {
                 char name[48];
@@ -5525,7 +5264,7 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
     }
     kit_tip(g_lib_muted ? "Unmute" : "Mute", "M");
     ImGui::SetCursorScreenPos(ImVec2(x + fh, y));
-    if (lib_slider("##volume", &g_lib_volume, 0, 1, vol_w, fh)) {
+    if (kit_slider("##volume", &g_lib_volume, 0, 1, vol_w, fh)) {
         g_lib_muted = false;
         vol_changed = true;
     }
@@ -5676,9 +5415,9 @@ static void fmt_day_short(i64 day, char *out, i32 cap)
 static void lib_calendar()
 {
     Library &lib = g_app.library;
-    lib_popup_style_push(14);
+    kit_popup_style_push(14);
     bool open = ImGui::BeginPopup("calendar");
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (!open) return;
     SYSTEMTIME now;
     i64 today = local_day(now_us(), &now);
@@ -5761,7 +5500,6 @@ static void lib_calendar()
 
 // ---------------------------------------------------------------------------------------------------------------
 // Unsaved sessions: a row of tiles at the top of Sessions that slides sideways when there are more than fit.
-
 
 static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask, const Path &dir); // timeline.cpp
 static const BufferIdx *tl_index_of(const Path &dir);                                // timeline.cpp
@@ -6026,12 +5764,12 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
     // A right click: Change game, which files it, and what is saved from it, under another game
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !saved && !saving) ImGui::OpenPopup("unsaved_menu");
     bool pick_game = false;
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("unsaved_menu")) {
-        if (lib_menu_item(ICON_GAME, "Change game")) pick_game = true;
+        if (kit_menu_item(ICON_GAME, "Change game")) pick_game = true;
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (pick_game) ImGui::OpenPopup("unsaved_game");
     if (const GamePickRow *r = lib_game_pick("unsaved_game", s->name)) {
         game_pick_filed(*r);
@@ -6096,9 +5834,9 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
     // display name or, left empty, none; Esc or a click away doesn't save.
     f32 pw = kit_px(300);
     ImGui::SetNextWindowPos(ImVec2(ImMax(bx + fh - pw - 2 * kit_px(14), kit_px(8)), by + fh + kit_px(6)));
-    lib_popup_style_push(14);
+    kit_popup_style_push(14);
     bool prompt = ImGui::BeginPopup("##savename");
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (prompt) {
         kit_label("DISPLAY NAME");
         ImGui::SetNextItemWidth(pw);
@@ -6268,7 +6006,7 @@ static bool lib_unsaved_row(f32 full_w)
     return true;
 }
 
-// The Games / Folders switch at the top of the list on the left (lib_switch), the same size as the Clips / Sessions
+// The Games / Folders switch at the top of the list on the left (kit_switch), the same size as the Clips / Sessions
 // one. Collapsed, it's one icon (what the list shows) where the rows' icons are; a click shows the other. True when
 // it's flipped.
 static bool lib_side_toggle(f32 w, bool collapsed)
@@ -6290,7 +6028,7 @@ static bool lib_side_toggle(f32 w, bool collapsed)
         ImGui::PopFont();
     } else {
         static const char *const sides[] = {ICON_GAME "  Games", ICON_FOLDER "  Folders"};
-        flip = lib_switch("##sidemode", sides, w, h, folders, COL_PANEL2, COL_HOVER, COL_OFF);
+        flip = kit_switch("##sidemode", sides, w, h, folders, COL_PANEL2, COL_HOVER, COL_OFF);
         kit_tip(folders ? "Show games" : "Show folders");
     }
     ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + h + kit_px(6)));
@@ -6405,14 +6143,14 @@ static void lib_folder_list(f32 w, bool collapsed)
     bool rename = false, del = false, fav_flip = false;
     bool favourite = lib.folder_target >= 0 && lib.folder_target < lib.folder_count &&
                   lib_favourite_find(list, lib.folders[lib.folder_target].name) >= 0;
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("folder_menu")) {
-        if (lib_menu_item(favourite ? ICON_STAR : ICON_STAR_FILL, favourite ? "Unfavourite" : "Favourite")) fav_flip = true;
-        if (lib_menu_item(ICON_RENAME, "Rename")) rename = true;
-        if (lib_menu_item(ICON_DELETE, "Delete...", true)) del = true;
+        if (kit_menu_item(favourite ? ICON_STAR : ICON_STAR_FILL, favourite ? "Unfavourite" : "Favourite")) fav_flip = true;
+        if (kit_menu_item(ICON_RENAME, "Rename")) rename = true;
+        if (kit_menu_item(ICON_DELETE, "Delete...", true)) del = true;
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (fav_flip) lib_favourite_set(list, lib.folders[lib.folder_target].name, !favourite);
     if (rename) lib_folder_rename_start(lib.folder_target);
     // Deleting a folder: unticked, only the folder goes; ticked, everything in it goes to the Recycle Bin as a card's
@@ -6428,7 +6166,7 @@ static void lib_folder_list(f32 w, bool collapsed)
         ImGui::OpenPopup("Delete folder");
     }
     if (g_show_dialog >= 2) g_show_dialog = 0;
-    if (lib_dialog_begin("Delete folder")) {
+    if (kit_dialog_begin("Delete folder")) {
         i32 fi = lib.folder_target;
         u64 bit = 1ull << fi;
         i32 count = 0, shared = 0;
@@ -6446,7 +6184,7 @@ static void lib_folder_list(f32 w, bool collapsed)
             snprintf(note, sizeof note, shared == 1 ? "%d of them is also in another folder; it's deleted too."
                                                     : "%d of them are also in other folders; they're deleted too.",
                      shared);
-        i32 b = lib_confirm("Delete the folder?", lib.folders[fi].name, shared ? note : 0, box, &with_items, count > 0,
+        i32 b = kit_confirm("Delete the folder?", lib.folders[fi].name, shared ? note : 0, box, &with_items, count > 0,
                             ICON_DELETE "  Delete", KIT_DANGER);
         bool go = with_items && count > 0;
         if (b == 1) {
@@ -6463,7 +6201,7 @@ static void lib_folder_list(f32 w, bool collapsed)
             lib_folder_delete(fi);
         }
         if (b != 0 || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-        lib_dialog_end();
+        kit_dialog_end();
     }
     if (pick != -2) {
         if (pick == -1) lib.folder[0] = 0;
@@ -6538,14 +6276,14 @@ static void lib_side_list(f32 fh, f32 switch_w)
         ImGui::PopID();
     }
     if (game_menu) ImGui::OpenPopup("game_menu");
-    lib_popup_style_push(6);
+    kit_popup_style_push(6);
     if (ImGui::BeginPopup("game_menu")) {
         bool favourite = lib_favourite_find("games", game_target) >= 0;
-        if (lib_menu_item(favourite ? ICON_STAR : ICON_STAR_FILL, favourite ? "Unfavourite" : "Favourite"))
+        if (kit_menu_item(favourite ? ICON_STAR : ICON_STAR_FILL, favourite ? "Unfavourite" : "Favourite"))
             lib_favourite_set("games", game_target, !favourite);
         ImGui::EndPopup();
     }
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     kit_scroll_fade_window();
     ImGui::EndChild();
     // The collapse button at the list's foot: in its bottom left corner, in the middle of the rail it collapses to,
@@ -6579,7 +6317,7 @@ static void lib_header(f32 full_w, f32 fh, f32 switch_w)
     static const char *const sorts[SORT_COUNT] = {"Newest", "Oldest", "Longest", "Biggest", "Game"};
     f32 hgap = kit_px(8), drop_w = kit_px(112);
     ImGui::SetCursorScreenPos(h0);
-    bool flip_view = lib_switch("##view", views, switch_w, fh, lib.view == LIB_SESSIONS, COL_PANEL2, COL_HOVER,
+    bool flip_view = kit_switch("##view", views, switch_w, fh, lib.view == LIB_SESSIONS, COL_PANEL2, COL_HOVER,
                                 COL_OFF);
     kit_tip(lib.view == LIB_SESSIONS ? "Show clips" : "Show sessions");
     if (flip_view) lib_set_view(lib.view == LIB_SESSIONS ? LIB_CLIPS : LIB_SESSIONS);
@@ -6612,13 +6350,13 @@ static void lib_header(f32 full_w, f32 fh, f32 switch_w)
         lib_refilter();
     }
     ImGui::SetNextWindowPos(ImVec2(range_at.x, range_at.y + fh + kit_px(6)));
-    lib_popup_style_push(8);
+    kit_popup_style_push(8);
     bool range_open = ImGui::BeginPopup("range");
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     bool open_calendar = false;
     if (range_open) {
         for (i32 i = 0; i < 5; i++) {
-            if (!lib_menu_item(lib.range == i ? ICON_CHECK : "", ranges[i], false, kit_px(132))) continue;
+            if (!kit_menu_item(lib.range == i ? ICON_CHECK : "", ranges[i], false, kit_px(132))) continue;
             if (i == RANGE_CUSTOM) {
                 open_calendar = true;
             } else if (lib.range != i) {
@@ -6649,12 +6387,12 @@ static void lib_header(f32 full_w, f32 fh, f32 switch_w)
         lib_refilter();
     }
     ImGui::SetNextWindowPos(ImVec2(sort_at.x, sort_at.y + fh + kit_px(6)));
-    lib_popup_style_push(8);
+    kit_popup_style_push(8);
     bool sort_open = ImGui::BeginPopup("sort");
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (sort_open) {
         for (i32 i = 0; i < SORT_COUNT; i++)
-            if (lib_menu_item(lib.sort == i ? ICON_CHECK : "", sorts[i], false, kit_px(132)) && lib.sort != i) {
+            if (kit_menu_item(lib.sort == i ? ICON_CHECK : "", sorts[i], false, kit_px(132)) && lib.sort != i) {
                 lib.sort = i;
                 lib.scroll = lib.scroll_to = 0;
                 lib_refilter();
@@ -6673,12 +6411,12 @@ static void lib_header(f32 full_w, f32 fh, f32 switch_w)
             lib_refilter();
         }
         ImGui::SetNextWindowPos(ImVec2(from_at.x, from_at.y + fh + kit_px(6)));
-        lib_popup_style_push(8);
+        kit_popup_style_push(8);
         bool from_open = ImGui::BeginPopup("from");
-        lib_popup_style_pop();
+        kit_popup_style_pop();
         if (from_open) {
             for (i32 i = 0; i < LIB_FROM_COUNT; i++)
-                if (lib_menu_item(g_lib_from == i ? ICON_CHECK : "", froms[i], false, kit_px(132)) && g_lib_from != i) {
+                if (kit_menu_item(g_lib_from == i ? ICON_CHECK : "", froms[i], false, kit_px(132)) && g_lib_from != i) {
                     g_lib_from = i;
                     lib.scroll = lib.scroll_to = 0;
                     lib_refilter();

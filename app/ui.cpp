@@ -1600,6 +1600,274 @@ static void kit_align_right(f32 w)
     ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - w);
 }
 
+// A slider's value `v` moved onto the first tick (`mark`, then `snaps`) within `reach` of it, if any
+static f32 kit_slider_snap(f32 v, f32 reach, f32 lo, f32 hi, f32 mark, const f32 *snaps, i32 snap_count)
+{
+    for (i32 i = -1; i < snap_count; i++) {
+        f32 t = i < 0 ? mark : snaps[i];
+        if (t >= lo && t <= hi && fabsf(v - t) <= reach) return t;
+    }
+    return v;
+}
+
+// A flat slider: a thin track filled up to the value and a knob, both a little bigger under the mouse. `mark` puts a
+// tick on the track (100% on a volume); below `lo` there's none. `snaps` are more ticks. A drag that comes within a
+// few pixels of a tick lands on it. Returns true when the value changed.
+static bool kit_slider(const char *id, f32 *v, f32 lo, f32 hi, f32 w, f32 h, f32 mark = -1e9f, bool enabled = true,
+                       u32 fill = COL_ACCENT, const f32 *snaps = 0, i32 snap_count = 0)
+{
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    if (!enabled) ImGui::BeginDisabled();
+    ImGui::InvisibleButton(id, ImVec2(w, h));
+    if (!enabled) ImGui::EndDisabled();
+    bool held = enabled && ImGui::IsItemActive(), hot = enabled && (ImGui::IsItemHovered() || held);
+    f32 pad = kit_px(7); // the knob stays inside the item
+    f32 x0 = a.x + pad, x1 = a.x + w - pad;
+    bool changed = false;
+    if (held && x1 > x0) {
+        f32 u = (ImGui::GetIO().MousePos.x - x0) / (x1 - x0);
+        u = u < 0 ? 0 : u > 1 ? 1 : u;
+        f32 reach = kit_px(6) / (x1 - x0) * (hi - lo);
+        f32 nv = kit_slider_snap(lo + u * (hi - lo), reach, lo, hi, mark, snaps, snap_count);
+        if (nv != *v) {
+            *v = nv;
+            changed = true;
+        }
+    }
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 cy = floorf(a.y + h / 2), th = kit_px(hot ? 5.f : 4.f);
+    f32 u = hi > lo ? (*v - lo) / (hi - lo) : 0;
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    f32 kx = x0 + u * (x1 - x0);
+    dl->AddRectFilled(ImVec2(x0, cy - th / 2), ImVec2(x1, cy + th / 2), col32(COL_HOVER), th);
+    for (i32 i = -1; i < snap_count; i++) {
+        f32 t = i < 0 ? mark : snaps[i];
+        if (t < lo || t > hi) continue;
+        f32 mx = floorf(x0 + (t - lo) / (hi - lo) * (x1 - x0));
+        dl->AddRectFilled(ImVec2(mx - kit_px(1), cy - kit_px(6)), ImVec2(mx + kit_px(1), cy + kit_px(6)),
+                          col32(COL_FAINT));
+    }
+    dl->AddRectFilled(ImVec2(x0, cy - th / 2), ImVec2(kx, cy + th / 2), col32(enabled ? fill : COL_FAINT), th);
+    dl->AddCircleFilled(ImVec2(kx, cy), kit_px(hot ? 7.f : 6.f), col32(enabled ? 0xffffff : COL_FAINT));
+    return changed;
+}
+
+// Page controls of a fixed width: "<  3 / 13  >". kit_pager_w() is how wide they are.
+static f32 kit_pager_w() { return 2 * ImGui::GetFrameHeight() + kit_px(76); }
+
+static void kit_pager(const char *id, i32 *page, i32 pages)
+{
+    if (pages < 1) pages = 1;
+    if (*page >= pages) *page = pages - 1;
+    if (*page < 0) *page = 0;
+    f32 fh = ImGui::GetFrameHeight(), tw = kit_px(76);
+    ImGui::PushID(id);
+    kit_next_tip("Previous page");
+    if (kit_icon_button(ICON_LEFT, "##prev", KIT_GHOST, *page > 0)) (*page)--;
+    ImGui::SameLine(0, 0);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(tw, fh));
+    char t[32];
+    snprintf(t, sizeof t, "%d / %d", *page + 1, pages);
+    ImVec2 ts = ImGui::CalcTextSize(t);
+    ImGui::GetWindowDrawList()->AddText(ImVec2(floorf(p.x + (tw - ts.x) / 2), floorf(p.y + (fh - ts.y) / 2)),
+                                        col32(COL_DIM), t);
+    ImGui::SameLine(0, 0);
+    kit_next_tip("Next page");
+    if (kit_icon_button(ICON_RIGHT, "##next", KIT_GHOST, *page + 1 < pages)) (*page)++;
+    ImGui::PopID();
+}
+
+// A row in a popup menu: an icon and a label, a fixed width. Closes the menu when clicked.
+static bool kit_menu_item(const char *icon, const char *label, bool danger = false, f32 w = 0)
+{
+    f32 h = kit_px(28);
+    if (w <= 0) w = kit_px(216);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    char id[64];
+    snprintf(id, sizeof id, "##%s", label);
+    bool clicked = ImGui::Selectable(id, false, 0, ImVec2(w, h));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + kit_px(2)); // rows 2 apart
+    if (clicked) dev_click("menu", label);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    u32 ink = danger ? 0xff8a92 : COL_TEXT;
+    ImGui::PushFont(g_font_icon);
+    ImVec2 is = ImGui::CalcTextSize(icon);
+    dl->AddText(ImVec2(a.x + kit_px(10), floorf(a.y + (h - is.y) / 2)), col32(danger ? ink : COL_DIM), icon);
+    ImGui::PopFont();
+    ImVec2 ts = ImGui::CalcTextSize(label);
+    dl->AddText(ImVec2(a.x + kit_px(36), floorf(a.y + (h - ts.y) / 2)), col32(ink), label);
+    return clicked;
+}
+
+// A two-sided switch (Clips / Sessions, Games / Folders): one button, w by h, that a click anywhere flips. The lit
+// half shows which side is on; under the mouse the whole track lightens. True when clicked.
+static bool kit_switch(const char *id, const char *const *labels, f32 w, f32 h, bool second, u32 track, u32 track_hot,
+                       u32 lit)
+{
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h)) && !kit_closed_here(ImGui::GetItemID());
+    if (clicked) dev_click("switch", labels[second ? 0 : 1]);
+    bool hot = ImGui::IsItemHovered();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 round = ImGui::GetStyle().FrameRounding, in = kit_px(3);
+    kit_lift(dl, a, ImVec2(a.x + w, a.y + h), round);
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), col32(hot ? track_hot : track), round);
+    for (i32 s = 0; s < 2; s++) {
+        ImVec2 p(a.x + floorf(s * w / 2), a.y), q(a.x + floorf((s + 1) * w / 2), a.y + h);
+        bool on = (s == 1) == second;
+        if (on)
+            dl->AddRectFilled(ImVec2(p.x + in, p.y + in), ImVec2(q.x - in, q.y - in), col32(lit),
+                              ImMax(round - in, 0.0f));
+        ImFont *font = on ? g_font_bold : g_font;
+        ImVec2 ts = font->CalcTextSizeA(font->FontSize, FLT_MAX, 0, labels[s]);
+        dl->AddText(font, font->FontSize, ImVec2(floorf((p.x + q.x - ts.x) / 2), floorf(a.y + (h - ts.y) / 2)),
+                    col32(on || hot ? COL_TEXT : COL_DIM), labels[s]);
+    }
+    return clicked;
+}
+
+// Popup and dialog looks: roomy, rounded, no title bar.
+static void kit_popup_style_push(f32 pad)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kit_px(pad), kit_px(pad)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kit_px(8), pad < 10 ? kit_px(2) : kit_px(10)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, kit_px(10));
+}
+
+static void kit_popup_style_pop() { ImGui::PopStyleVar(3); }
+
+// Dialogs: kit_dialog_begin/end around the body, a pair of buttons (Cancel, the action), a tick box, and
+// kit_confirm, the confirm dialogs' layout.
+#define KIT_CANCEL ICON_CLOSE "  Cancel"
+
+static bool kit_dialog_begin(const char *id)
+{
+    kit_popup_style_push(22);
+    bool open = ImGui::BeginPopupModal(id, 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize);
+    kit_popup_style_pop();
+    if (open) ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kit_px(8), kit_px(6)));
+    return open;
+}
+
+static void kit_dialog_end()
+{
+    ImGui::PopStyleVar();
+    ImGui::EndPopup();
+}
+
+// One of the pair: a filled button, both the same size.
+static bool kit_dialog_button(const char *label, u32 fill, u32 hover, u32 ink, f32 w)
+{
+    ImGui::PushStyleColor(ImGuiCol_Button, rgb(fill));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgb(hover));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(hover, 0.8f));
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(ink));
+    bool hit = ImGui::Button(label, ImVec2(w, kit_px(34)));
+    ImGui::PopStyleColor(4);
+    if (hit) dev_click("button", label);
+    return hit;
+}
+
+// The width of each of the pair: the longer label and some room either side.
+static f32 kit_dialog_button_w(const char *action, const char *cancel = KIT_CANCEL)
+{
+    return ImMax(ImGui::CalcTextSize(cancel).x, ImGui::CalcTextSize(action).x) + kit_px(32);
+}
+
+// The pair, `cancel` (Cancel) then the action, ending at the right edge `right` (screen x) on the current line: the
+// action red for KIT_DANGER and the accent otherwise. 1 = the action, -1 = Cancel.
+static i32 kit_dialog_pair(const char *action, KitKind kind, f32 right, const char *cancel = KIT_CANCEL)
+{
+    f32 bw = kit_dialog_button_w(action, cancel), gap = kit_px(8);
+    ImGui::SetCursorScreenPos(ImVec2(right - 2 * bw - gap, ImGui::GetCursorScreenPos().y));
+    i32 r = 0;
+    if (kit_dialog_button(cancel, COL_HOVER, 0x383838, COL_TEXT, bw)) r = -1;
+    ImGui::SameLine(0, gap);
+    bool red = kind == KIT_DANGER;
+    if (kit_dialog_button(action, red ? COL_RED : COL_WHITE, red ? 0xf45d67 : 0xe6e6e6, red ? 0xffffff : COL_BG, bw))
+        r = 1;
+    return r;
+}
+
+// The pair at the bottom right of a dialog with a set width (an app's name in Options).
+static i32 kit_dialog_buttons(const char *action, KitKind kind)
+{
+    ImGui::Dummy(ImVec2(1, kit_px(4)));
+    return kit_dialog_pair(action, kind, ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x);
+}
+
+static f32 kit_dialog_check_w(const char *label) { return kit_px(20 + 10) + ImGui::CalcTextSize(label).x; }
+
+static bool kit_dialog_check(const char *label, bool *v, bool enabled);
+
+// A confirm dialog's body (between kit_dialog_begin and kit_dialog_end): `title`, `name` under it, an optional
+// dim `note`, then the row: the box `check` (when given, ticked in *ticked, greyed unless check_on) and the pair,
+// with `cancel` on the left one.
+static i32 kit_confirm(const char *title, const char *name, const char *note, const char *check, bool *ticked,
+                       bool check_on, const char *action, KitKind kind, const char *cancel = KIT_CANCEL)
+{
+    f32 bw = kit_dialog_button_w(action, cancel), gap = kit_px(8);
+    f32 row_w = (check ? kit_dialog_check_w(check) + kit_px(40) : 0) + 2 * bw + gap;
+    f32 title_w = g_font_title->CalcTextSizeA(g_font_title->FontSize, FLT_MAX, 0, title).x;
+    f32 name_w = ImMin(ImGui::CalcTextSize(name).x, kit_px(480));
+    f32 w = ImMax(ImMax(row_w, title_w), ImMax(name_w, kit_px(300)));
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(g_font_title);
+    ImGui::TextUnformatted(title);
+    ImGui::PopFont();
+    ImVec2 n = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
+    text_clipped(dl, n, w, col32(COL_DIM), name);
+    if (note) {
+        ImGui::PushTextWrapPos(a.x - ImGui::GetWindowPos().x + w);
+        kit_dim("%s", note);
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::Dummy(ImVec2(1, kit_px(12)));
+    f32 bh = kit_px(34), y = ImGui::GetCursorScreenPos().y;
+    if (check) {
+        ImGui::SetCursorScreenPos(ImVec2(a.x, floorf(y + (bh - ImMax(kit_px(20), ImGui::GetTextLineHeight())) / 2)));
+        kit_dialog_check(check, ticked, check_on);
+        ImGui::SetCursorScreenPos(ImVec2(a.x, y));
+    }
+    return kit_dialog_pair(action, kind, a.x + w, cancel);
+}
+
+// A tick box with its label, from the left edge: a ringed box, filled with a tick when on.
+static bool kit_dialog_check(const char *label, bool *v, bool enabled)
+{
+    f32 box = kit_px(20), h = ImMax(box, ImGui::GetTextLineHeight()), gap = kit_px(10);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    if (!enabled) ImGui::BeginDisabled();
+    bool hit = ImGui::InvisibleButton(label, ImVec2(box + gap + ImGui::CalcTextSize(label).x, h)) && enabled;
+    if (!enabled) ImGui::EndDisabled();
+    bool hot = enabled && ImGui::IsItemHovered();
+    if (hit) {
+        *v = !*v;
+        dev_click("check", label);
+    }
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 b0(a.x, floorf(a.y + (h - box) / 2)), b1(b0.x + box, b0.y + box);
+    if (*v && enabled) {
+        dl->AddRectFilled(b0, b1, col32(hot ? COL_ACCENT_HOVER : COL_ACCENT), kit_px(4));
+        ImGui::PushFont(g_font_icon);
+        ImVec2 cs = ImGui::CalcTextSize(ICON_CHECK);
+        f32 s = box * 0.8f / ImMax(cs.x, cs.y);
+        ImGui::PopFont();
+        ImVec2 at(floorf(b0.x + (box - cs.x * s) / 2), floorf(b0.y + (box - cs.y * s) / 2));
+        dl->AddText(g_font_icon, g_font_icon->FontSize * s, at, col32(COL_ACCENT_INK), ICON_CHECK);
+    } else {
+        dl->AddRectFilled(b0, b1, col32(COL_BG), kit_px(4));
+        dl->AddRect(b0, b1, col32(!enabled ? COL_LINE : hot ? COL_DIM : COL_FAINT), kit_px(4), 0, kit_px(1.5f));
+    }
+    dl->AddText(ImVec2(b0.x + box + gap, floorf(a.y + (h - ImGui::GetTextLineHeight()) / 2)),
+                col32(enabled ? COL_TEXT : COL_FAINT), label);
+    return hit;
+}
+
 // A texture from BGRA pixels, for ImGui to draw (thumbnails, app icons, timeline frames).
 static ID3D11ShaderResourceView *gpu_texture(const u32 *pixels, i32 w, i32 h)
 {

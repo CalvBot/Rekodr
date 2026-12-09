@@ -1569,9 +1569,9 @@ static void apps_rename_popup()
     OptionsUi &o = g_app.options;
     Config &c = g_app.config;
     ImGui::SetNextWindowSize(ImVec2(kit_px(480), 0));
-    lib_popup_style_push(18);
+    kit_popup_style_push(18);
     bool open = ImGui::BeginPopupModal("rename app", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (!open) return;
     if (o.menu_app < 0 || o.menu_app >= c.app_count) {
         ImGui::CloseCurrentPopup();
@@ -1677,7 +1677,7 @@ static void apps_rename_popup()
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
-    i32 b = lib_dialog_buttons(ICON_RENAME "  Save", KIT_PRIMARY);
+    i32 b = kit_dialog_buttons(ICON_RENAME "  Save", KIT_PRIMARY);
     if (b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
     else if (b == 1 || enter || picked) {
         char hint[64];
@@ -2062,19 +2062,19 @@ static void options_apps()
     if (remove >= 0) app_dismiss(remove);
 
     if (open_popup == 1) ImGui::OpenPopup("app menu");
-    lib_popup_style_push(8);
+    kit_popup_style_push(8);
     bool menu = ImGui::BeginPopup("app menu");
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (menu) {
         // The app, its file (only when its path is known), its folder's rule, then taking it off the list
         AppInfo *a = o.menu_app >= 0 && o.menu_app < c.app_count ? &c.apps[o.menu_app] : 0;
         if (a) {
-            if (app_category(c, *a) == CAT_GAME && lib_menu_item(ICON_SETTINGS, "Recording settings")) open_popup = 2;
+            if (app_category(c, *a) == CAT_GAME && kit_menu_item(ICON_SETTINGS, "Recording settings")) open_popup = 2;
             // A java's given name names no game (app_given_name), so a java has none to give
-            if (!is_java_exe(a->exe.s) && lib_menu_item(ICON_RENAME, "Name or game")) open_popup = 3;
+            if (!is_java_exe(a->exe.s) && kit_menu_item(ICON_RENAME, "Name or game")) open_popup = 3;
             if (o.menu_path.s[0]) {
                 ImGui::Separator();
-                if (lib_menu_item(ICON_FOLDER, "Show in folder")) reveal_file(o.menu_path);
+                if (kit_menu_item(ICON_FOLDER, "Show in folder")) reveal_file(o.menu_path);
             }
             // Its folder: a rule for every app in it (shown under Folders), or back to following the one there is
             char dir[MAX_PATH * 2] = "";
@@ -2082,11 +2082,11 @@ static void options_apps()
             bool follow = a->category != CAT_NONE && folder_rule_for(c.folders, c.folder_count, a->path) >= 0;
             bool add = dir[0] && folder_find(dir) < 0 && c.folder_count < COUNT(c.folders);
             if (follow || add) ImGui::Separator();
-            if (follow && lib_menu_item(ICON_FOLDER, "Follow its folder's rule")) {
+            if (follow && kit_menu_item(ICON_FOLDER, "Follow its folder's rule")) {
                 app_set_category(a, CAT_NONE);
                 o.order_dirty = true;
             }
-            if (add && lib_menu_item(ICON_ADD, "Rule for its folder")) {
+            if (add && kit_menu_item(ICON_ADD, "Rule for its folder")) {
                 AppCategory cat = app_category(c, *a);
                 folder_set(dir, cat != CAT_NONE ? cat : CAT_APP);
                 o.filter = FILTER_FOLDERS;
@@ -2094,19 +2094,19 @@ static void options_apps()
                 o.search[0] = 0;
             }
             ImGui::Separator();
-            if (lib_menu_item(ICON_CLOSE, "Remove from list")) app_dismiss(o.menu_app);
+            if (kit_menu_item(ICON_CLOSE, "Remove from list")) app_dismiss(o.menu_app);
         }
         ImGui::EndPopup();
     }
     if (open_popup == 4) ImGui::OpenPopup("folder menu");
-    lib_popup_style_push(8);
+    kit_popup_style_push(8);
     bool fmenu = ImGui::BeginPopup("folder menu");
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (fmenu) {
         bool have = o.menu_folder >= 0 && o.menu_folder < c.folder_count;
-        if (have && lib_menu_item(ICON_FOLDER, "Open in Explorer")) folder_open(c.folders[o.menu_folder].path);
-        if (have && lib_menu_item(ICON_EDIT, "Edit path")) open_popup = 5;
-        if (have && lib_menu_item(ICON_DELETE, "Remove", true)) folder_remove(o.menu_folder);
+        if (have && kit_menu_item(ICON_FOLDER, "Open in Explorer")) folder_open(c.folders[o.menu_folder].path);
+        if (have && kit_menu_item(ICON_EDIT, "Edit path")) open_popup = 5;
+        if (have && kit_menu_item(ICON_DELETE, "Remove", true)) folder_remove(o.menu_folder);
         ImGui::EndPopup();
     }
     if (open_popup == 5) ImGui::OpenPopup("edit folder");
@@ -2641,9 +2641,9 @@ static void mic_sound_popup()
     }
     ImGui::SetNextWindowSize(ImVec2(kit_px(600), 0));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    lib_popup_style_push(18);
+    kit_popup_style_push(18);
     bool open = ImGui::BeginPopupModal("mic sound", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (!open) {
         if (g_mic_test.state != MT_IDLE) mic_test_end();
         return;
@@ -2682,7 +2682,7 @@ static void mic_sound_popup()
         opt_text_at(ImGui::GetWindowDrawList(), g_font, ImVec2(a.x, floorf(a.y + (sh - g_font->FontSize) / 2)), COL_TEXT, "Gain", a.x + lw);
         ImGui::SetCursorScreenPos(ImVec2(a.x + lw, a.y));
         f32 g = s.gain_db;
-        if (lib_slider("##gain", &g, -MIC_DB_MAX, MIC_DB_MAX, w - lw - vw, sh, 0)) {
+        if (kit_slider("##gain", &g, -MIC_DB_MAX, MIC_DB_MAX, w - lw - vw, sh, 0)) {
             s.gain_db = roundf(g * 2) / 2;
             changed = true;
         }
@@ -3801,7 +3801,7 @@ static void opt_backup_cap_row(const OptBackup &b)
     f32 x = g_row.x1 - cw, y = opt_row_frame_y(), top = fmaxf(room, 1);
     f32 v = fminf(fmaxf(shown, 0), top);
     ImGui::SetCursorScreenPos(ImVec2(x, floorf(y + (fh - dp(24)) / 2)));
-    if (lib_slider("##backupcap", &v, 0, top, slider_w, dp(24), c.backup_cap_gb >= 0 || draft >= 0 ? deflt : -1e9f,
+    if (kit_slider("##backupcap", &v, 0, top, slider_w, dp(24), c.backup_cap_gb >= 0 || draft >= 0 ? deflt : -1e9f,
                    b.measured))
         draft = fmaxf(1, floorf(v + 0.5f));
     ImGui::SetCursorScreenPos(ImVec2(x + slider_w + gap, y));
@@ -3992,7 +3992,7 @@ static void opt_read_cap_row()
     i32 was = m;
     f32 v = (f32)m;
     ImGui::SetCursorScreenPos(ImVec2(x, floorf(y + (fh - dp(24)) / 2)));
-    if (lib_slider("##readcap", &v, 1, MAX_M, slider_w, dp(24))) m = (i32)(v + 0.5f);
+    if (kit_slider("##readcap", &v, 1, MAX_M, slider_w, dp(24))) m = (i32)(v + 0.5f);
     bool slid = ImGui::IsItemDeactivated();
     // The number, in millions, with the M inside the box
     static char typed[16];
@@ -4183,7 +4183,7 @@ static void opt_min_quality_row()
     i32 was = q;
     f32 v = (f32)q;
     ImGui::SetCursorScreenPos(ImVec2(x, floorf(y + (fh - dp(24)) / 2)));
-    if (lib_slider("##minquality", &v, 50, 100, slider_w, dp(24), 67)) q = (i32)(v + 0.5f);
+    if (kit_slider("##minquality", &v, 50, 100, slider_w, dp(24), 67)) q = (i32)(v + 0.5f);
     bool slid = ImGui::IsItemDeactivated();
     static char typed[8];
     static bool editing;
@@ -4385,10 +4385,10 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         }
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (!lib_dialog_begin("r2 address")) return;
+    if (!kit_dialog_begin("r2 address")) return;
     if (!ask) {
         ImGui::CloseCurrentPopup();
-        lib_dialog_end();
+        kit_dialog_end();
         return;
     }
     // As wide as the link with a name of the longest kind (63 characters) in it, where the window has room
@@ -4565,7 +4565,7 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     bool use = kit_button(saving ? "Saving...##r2addr" : "Use this name##r2addr", KIT_PRIMARY, ImVec2(bw2, 0), can);
     if (use || (enter && can)) use_name();
     if (saving) ui_wake();
-    lib_dialog_end();
+    kit_dialog_end();
 }
 
 // Cloudflare's mark and `words` in the middle of the primary button just drawn, as its text.
@@ -4640,10 +4640,10 @@ static void r2_remove_popup()
     static bool save;
     ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    lib_popup_style_push(18);
+    kit_popup_style_push(18);
     bool open = ImGui::BeginPopupModal("r2 remove", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                                            ImGuiWindowFlags_NoTitleBar);
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (!open) return;
     if (ImGui::IsWindowAppearing()) {
         bool unsaved = false;
@@ -5238,7 +5238,7 @@ static bool opt_am_events(const char *game, u32 *events, const AmChoice *choices
     for (i32 i = 0; i < n; i++) {
         ImGui::SetCursorScreenPos(ImVec2(o.x + (i % cols) * colw, o.y + (i / cols) * rowh));
         bool v = (*events & choices[i].bit) != 0;
-        if (lib_dialog_check(choices[i].label, &v, true)) {
+        if (kit_dialog_check(choices[i].label, &v, true)) {
             *events ^= choices[i].bit;
             changed = true;
         }
@@ -5361,8 +5361,8 @@ static void options_automarks()
         static const char *const renamed[] = {"Match wins", "Demolitions", "Demolished", "Contracts done", "Jobs done",
                                               "Achievements", "Mission results", "Match starts", "Match ends"};
         f32 cw = 0;
-        for (const char *l : labels) cw = fmaxf(cw, lib_dialog_check_w(l));
-        for (const char *l : renamed) cw = fmaxf(cw, lib_dialog_check_w(l));
+        for (const char *l : labels) cw = fmaxf(cw, kit_dialog_check_w(l));
+        for (const char *l : renamed) cw = fmaxf(cw, kit_dialog_check_w(l));
         g_am_grid_w = cw + dp(28);
         g_am_grid_x = ImGui::GetCursorScreenPos().x + dp(AM_PAD) + dp(28) + dp(AM_ART_W) + dp(14);
     }
@@ -5632,9 +5632,9 @@ static void options_integrations()
         opt_row_end();
 
         if (open_menu) ImGui::OpenPopup("editor menu");
-        lib_popup_style_push(8);
+        kit_popup_style_push(8);
         bool menu = ImGui::BeginPopup("editor menu");
-        lib_popup_style_pop();
+        kit_popup_style_pop();
         if (menu) {
             bool resolve = menu_row < 0;
             OpenWith *o = !resolve && menu_row < g_open_with_count ? &g_open_with[menu_row] : 0;
@@ -5642,7 +5642,7 @@ static void options_integrations()
             Path exe = resolve ? rexe : o ? o->exe : Path{};
             bool found = resolve ? rhave : o != 0;
             Path *set = resolve ? &c.resolve : o && o->kind >= 0 ? &c.editors[o->kind] : 0;
-            if (set && lib_menu_item(ICON_EDIT, found ? "Change" : "Choose its exe")) {
+            if (set && kit_menu_item(ICON_EDIT, found ? "Change" : "Choose its exe")) {
                 Path picked = {};
                 if (pick_file(exe, &picked, L"Programs", L"*.exe")) {
                     *set = picked;
@@ -5651,13 +5651,13 @@ static void options_integrations()
                     changed = true;
                 }
             }
-            if (set && set->s[0] && lib_menu_item(ICON_REFRESH, "Find it again")) {
+            if (set && set->s[0] && kit_menu_item(ICON_REFRESH, "Find it again")) {
                 set->s[0] = 0;
                 log_line("options: %s found by itself", name);
                 changed = true;
             }
-            if (found && lib_menu_item(ICON_FOLDER, "Show in folder")) reveal_file(exe);
-            if (o && o->kind < 0 && lib_menu_item(ICON_CLOSE, "Remove")) {
+            if (found && kit_menu_item(ICON_FOLDER, "Show in folder")) reveal_file(exe);
+            if (o && o->kind < 0 && kit_menu_item(ICON_CLOSE, "Remove")) {
                 c.editors_added[o->added].s[0] = 0;
                 log_line("options: %s taken off Open with", o->name);
                 changed = true;
@@ -5985,17 +5985,17 @@ static void opt_old_buffer_dialogs()
     i64 bytes = InterlockedCompareExchange64((volatile i64 *)&o.bytes, 0, 0);
     if (bytes >= 0) bytes_text(bytes, size, sizeof size);
     else str_set(size, "...");
-    // The path is cut in the middle to the dialog's width (lib_confirm), so the folder's own name and size show
+    // The path is cut in the middle to the dialog's width (kit_confirm), so the folder's own name and size show
     char cut[MAX_PATH * 3];
     f32 room = kit_px(480) - ImGui::CalcTextSize("   ").x - ImGui::CalcTextSize(size).x;
     snprintf(name, sizeof name, "%s   %s", text_cut_mid(ImGui::GetFont(), path, room, cut, sizeof cut), size);
-    if (lib_dialog_begin("Delete old buffer")) {
+    if (kit_dialog_begin("Delete old buffer")) {
         i32 unsaved = sessions_unsaved_in(o.dir);
         if (unsaved)
             snprintf(note, sizeof note, "Its video and sound are gone for good, and %d unsaved session%s with them. Saved "
                      "clips stay.", unsaved, unsaved == 1 ? "" : "s");
         else str_set(note, "Its video and sound are gone for good. Saved clips stay.");
-        i32 b = lib_confirm("Delete old buffer?", name, note, 0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
+        i32 b = kit_confirm("Delete old buffer?", name, note, 0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
         bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
         if (b == 1) {
             ob_delete(i);
@@ -6006,9 +6006,9 @@ static void opt_old_buffer_dialogs()
             g_ob_asking = -1;
             ImGui::CloseCurrentPopup();
         }
-        lib_dialog_end();
+        kit_dialog_end();
     }
-    if (lib_dialog_begin("Use old buffer")) {
+    if (kit_dialog_begin("Use old buffer")) {
         i64 gone = 0;
         i32 hit = 0;
         ob_use_cost(i, now_us(), &gone, &hit);
@@ -6024,7 +6024,7 @@ static void opt_old_buffer_dialogs()
         else if (gone > 0) snprintf(note, sizeof note, "The buffer keeps %s: its oldest %s go.", keep, gone_text);
         else if (gone < 0) snprintf(note, sizeof note, "The buffer keeps %s: older footage in it goes.", keep);
         else snprintf(note, sizeof note, "What's in %s stays there.", cur);
-        i32 b = lib_confirm("Record into it again?", name, note, 0, 0, false, ICON_RECORD "  Use it", KIT_PRIMARY);
+        i32 b = kit_confirm("Record into it again?", name, note, 0, 0, false, ICON_RECORD "  Use it", KIT_PRIMARY);
         bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
         if (b == 1) {
             ob_use(i);
@@ -6034,7 +6034,7 @@ static void opt_old_buffer_dialogs()
             g_ob_asking = -1;
             ImGui::CloseCurrentPopup();
         }
-        lib_dialog_end();
+        kit_dialog_end();
     }
 }
 
@@ -6567,10 +6567,10 @@ static void opt_reset_popup()
 {
     ImGui::SetNextWindowSize(ImVec2(kit_px(600), 0));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    lib_popup_style_push(18);
+    kit_popup_style_push(18);
     bool open = ImGui::BeginPopupModal("reset settings", 0, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                                                 ImGuiWindowFlags_NoTitleBar);
-    lib_popup_style_pop();
+    kit_popup_style_pop();
     if (!open) return;
     kit_heading("Reset all settings");
     ImGui::Dummy(ImVec2(0, dp(4)));
