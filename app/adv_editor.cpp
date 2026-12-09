@@ -74,7 +74,7 @@ static void adv_update()
     if (v >= 0) {
         f64 s = adv_src(e.items[v], u);
         bool moved = v != ed.adv_vitem;
-        bool carries = moved && ed.adv_vitem >= 0 && ed.adv_playing && fabs(p.pos - s) < 0.08;
+        bool carries = moved && ed.adv_vitem >= 0 && ed.adv_playing && sync_carries(p.pos, s);
         if (moved && !carries) player_seek(&p, s);
         if (ed.adv_playing && p.paused && !p.seeking && !p.has_seek) player_play(&p);
         if (!ed.adv_playing && !p.paused) player_pause(&p);
@@ -90,8 +90,8 @@ static void adv_update()
             f64 s = adv_src(e.items[a], u), at = player_track_pos(p, i);
             bool placed = p.track_synced[i] >= 0;
             bool moved = a != ed.adv_titem[i] || !placed;
-            bool carries = moved && placed && ed.adv_titem[i] >= 0 && ed.adv_playing && at >= 0 && fabs(at - s) < 0.08;
-            bool drift = !moved && ed.adv_playing && at >= 0 && now - p.track_synced[i] > 1.0 && fabs(at - s) > 0.15;
+            bool carries = moved && placed && ed.adv_titem[i] >= 0 && ed.adv_playing && at >= 0 && sync_carries(at, s);
+            bool drift = !moved && ed.adv_playing && at >= 0 && sync_drifted(at, s, p.track_synced[i], now);
             if ((moved && !carries) || drift) player_track_seek(&p, i, s);
             player_track_run(&p, i, ed.adv_playing);
         } else {
@@ -548,9 +548,9 @@ static void adv_cam_update()
     if (k >= 0) {
         f64 s = adv_src(e.items[k], u);
         bool moved = k != ed.adv_citem;
-        bool carries = moved && ed.adv_citem >= 0 && ed.adv_playing && fabs(c.pos - s) < 0.08;
+        bool carries = moved && ed.adv_citem >= 0 && ed.adv_playing && sync_carries(c.pos, s);
         // Playing, it's moved back once it has settled and drifted; held, it shows the frame at the playhead
-        bool off = ed.adv_playing ? !c.seeking && !c.has_seek && now - ed.cam_synced > 1.0 && fabs(c.pos - s) > 0.15
+        bool off = ed.adv_playing ? !c.seeking && !c.has_seek && sync_drifted(c.pos, s, ed.cam_synced, now)
                                   : fabs(c.pos - s) > 0.005;
         if ((moved && !carries) || (!moved && off)) {
             player_seek(&c, s);
