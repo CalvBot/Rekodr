@@ -12625,6 +12625,169 @@ static void test_buffer_move()
     SHFileOperationW(&op);
 }
 
+// A web server on this PC for the http tests: /ok answers "hello" with an ETag, /missing 404, /echo the body it was
+// sent, /big 2 MB. It serves one request per connection until `stop`.
+struct TestWeb {
+    SOCKET          ls;
+    u16             port;
+    volatile LONG   stop;
+    char            method[8];
+};
+
+static DWORD WINAPI test_web_run(void *arg)
+{
+    TestWeb &w = *(TestWeb *)arg;
+    static char req[1 << 20];
+    while (!w.stop) {
+        SOCKET s = accept(w.ls, 0, 0);
+        if (s == INVALID_SOCKET) break;
+        i32 have = 0, need = -1;
+        while (have < (i32)sizeof req - 1) {
+            int got = recv(s, req + have, (int)sizeof req - 1 - have, 0);
+            if (got <= 0) break;
+            have += got;
+            req[have] = 0;
+            char *end = strstr(req, "\r\n\r\n");
+            if (end && need < 0) {
+                const char *cl = strstr(req, "Content-Length: ");
+                need = (i32)(end + 4 - req) + (cl && cl < end ? atoi(cl + 16) : 0);
+            }
+            if (need >= 0 && have >= need) break;
+        }
+        char *end = strstr(req, "\r\n\r\n");
+        const char *body = end ? end + 4 : "";
+        i32 body_len = end ? have - (i32)(body - req) : 0;
+        sscanf_s(req, "%7s", w.method, (unsigned)sizeof w.method);
+        char head[256];
+        const char *out = "";
+        i32 out_len = 0;
+        static char big[2 << 20];
+        if (strstr(req, " /ok ")) out = "hello", out_len = 5;
+        else if (strstr(req, " /echo ")) out = body, out_len = body_len;
+        else if (strstr(req, " /big ")) memset(big, 'x', sizeof big), out = big, out_len = (i32)sizeof big;
+        bool found = out_len || strstr(req, " /echo ");
+        if (!found) out = "nope", out_len = 4;
+        i32 n = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nETag: \"abc\"\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+                         found ? "200 OK" : "404 Not Found", out_len);
+        send(s, head, n, 0);
+        for (i32 at = 0; at < out_len;) {
+            int sent = send(s, out + at, out_len - at, 0);
+            if (sent <= 0) break;
+            at += sent;
+        }
+        shutdown(s, SD_SEND);
+        closesocket(s);
+    }
+    return 0;
+}
+
+static bool test_web_start(TestWeb &w, HANDLE *thread)
+{
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    w.ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int len = sizeof a;
+    if (w.ls == INVALID_SOCKET || bind(w.ls, (sockaddr *)&a, sizeof a) || listen(w.ls, 4) ||
+        getsockname(w.ls, (sockaddr *)&a, &len))
+        return false;
+    w.port = ntohs(a.sin_port);
+    *thread = CreateThread(0, 0, test_web_run, &w, 0, 0);
+    return *thread != 0;
+}
+
+static i64 g_test_http_sent;
+static bool test_http_sent(HttpRequest &, i64 n)
+{
+    g_test_http_sent += n;
+    return true;
+}
+
+// Requests to the test server: answers, bodies from memory and a file, ETags, limits, and addresses
+static void test_http()
+{
+    TestWeb w = {};
+    HANDLE thread = 0;
+    T(test_web_start(w, &thread));
+    wchar_t host[64];
+    swprintf(host, COUNT(host), L"http://127.0.0.1:%u", (unsigned)w.port);
+    char *body = 0, etag[32];
+    i64 n = 0;
+    T(http_get(host, L"/ok", L"", 0, &body, &n, 0, etag, sizeof etag) == 200 && n == 5 && !strcmp(body, "hello") &&
+      !strcmp(etag, "\"abc\"") && !strcmp(w.method, "GET"));
+    free(body);
+    body = 0;
+    T(http_get(host, L"/missing", L"", 0, &body, &n, 0, etag, sizeof etag) == 404 && !body && !etag[0]);
+    T(http_get(host, L"/echo", L"", 0, &body, &n, "hi there") == 200 && !strcmp(body, "hi there") &&
+      !strcmp(w.method, "POST"));
+    free(body);
+    body = 0;
+    T(http_get(host, L"/big", L"", 0, &body, &n) == 0 && !body); // over 1 MB: not kept
+    // To a file, through a .part that is gone after
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path file = {}, part = {};
+    swprintf(file.s, MAX_PATH, L"%srekodr-tests-http-%lu.txt", temp, GetCurrentProcessId());
+    swprintf(part.s, MAX_PATH, L"%s.part", file.s);
+    T(http_get_file(host, L"/ok", file));
+    i64 size = 0;
+    char *got = read_file(file.s, &size);
+    T(got && size == 5 && !memcmp(got, "hello", 5) && GetFileAttributesW(part.s) == INVALID_FILE_ATTRIBUTES);
+    free(got);
+    DeleteFileW(file.s);
+    T(!http_get_file(host, L"/missing", file) && GetFileAttributesW(file.s) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesW(part.s) == INVALID_FILE_ATTRIBUTES);
+    // A body in pieces: memory, a range of a file, memory
+    FILE *f = _wfopen(file.s, L"wb");
+    fputs("0123456789", f);
+    fclose(f);
+    HANDLE h = CreateFileW(file.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    char resp[64];
+    HttpText text = {resp, sizeof resp};
+    HttpRequest q = {};
+    wchar_t lo[] = L"127.0.0.1";
+    q.host = lo;
+    q.port = w.port;
+    q.plain = true;
+    q.method = L"POST";
+    q.path = L"/echo";
+    q.body[0] = {"<", 0, 0, 1};
+    q.body[1] = {0, h, 2, 5};
+    q.body[2] = {">", 0, 0, 1};
+    q.sent = test_http_sent;
+    q.take = http_take_text;
+    q.ctx = &text;
+    T(http_request(q) == 200 && !strcmp(resp, "<23456>") && g_test_http_sent == 5);
+    q.sent = 0;
+    // Cut at the buffer's size
+    text = {resp, 4};
+    T(http_request(q) == 200 && !strcmp(resp, "<23"));
+    CloseHandle(h);
+    DeleteFileW(file.s);
+    // Nothing listening: no answer
+    q.port = 1;
+    q.body[1] = {};
+    T(http_request(q) == 0 && q.error);
+    w.stop = 1;
+    closesocket(w.ls);
+    WaitForSingleObject(thread, 5000);
+    CloseHandle(thread);
+    // Addresses
+    HttpRequest u = {};
+    wchar_t uh[128], up[256];
+    T(http_url_split("https://a.example/x?y=1", u, uh, COUNT(uh), up, COUNT(up)) && !wcscmp(u.host, L"a.example") &&
+      !wcscmp(u.path, L"/x?y=1") && u.port == 443 && !u.plain);
+    T(http_url_split("https://a.example:8443", u, uh, COUNT(uh), up, COUNT(up)) && u.port == 8443 && !wcscmp(up, L"/"));
+    T(http_url_split("http://localhost:8787/p", u, uh, COUNT(uh), up, COUNT(up)) && !wcscmp(uh, L"127.0.0.1") &&
+      u.port == 8787 && u.plain && !wcscmp(up, L"/p"));
+    T(!http_url_split("http://example.com/x", u, uh, COUNT(uh), up, COUNT(up)) &&
+      !http_url_split("http://127.0.0.1/x", u, uh, COUNT(uh), up, COUNT(up)) &&
+      !http_url_split("ftp://a.example/x", u, uh, COUNT(uh), up, COUNT(up)) &&
+      !http_url_split("", u, uh, COUNT(uh), up, COUNT(up)));
+}
+
 // A taken markers port is logged with who holds it
 static void test_port_owner()
 {
@@ -12971,6 +13134,7 @@ int main()
     test_wave_chunks();
     test_gamedb();
     test_lib_side_files();
+    test_http();
     test_mcpack();
     test_r2();
     test_r2_retitle();
