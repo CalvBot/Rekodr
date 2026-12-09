@@ -296,24 +296,23 @@ static bool mc_arg(const char *cmd, const char *name, char *out, i32 cap)
 
 // A running Minecraft's game folder: --gameDir on its command line, else for Prism and MultiMC, which hand the game
 // its arguments on stdin, the instance's minecraft or .minecraft folder (the instance is the folder that holds the
-// natives folder in -Djava.library.path, which needn't exist). Else the folder it runs in (`cwd`, may be "") when
-// that holds a logs folder: launchers start the game in its folder, and Sodium on Windows replaces the command line
-// the process shows. False if none of them is there.
-static bool mc_game_dir(const char *cmd, const char *cwd, char *out, i32 cap)
+// natives folder in -Djava.library.path, which needn't exist). Else `found` (may be ""), the folder mc_running_dir
+// found, when it holds a logs folder. False if none of them is there.
+static bool mc_game_dir(const char *cmd, const char *found, char *out, i32 cap)
 {
     if (mc_arg(cmd, "--gameDir", out, cap)) return true;
     out[0] = 0;
     char inst[MAX_PATH * 2] = "";
     bool prism = strstr(cmd, "org.prismlauncher.EntryPoint") || strstr(cmd, "org.multimc.EntryPoint");
     if (!prism || !mc_arg(cmd, "-Djava.library.path", inst, sizeof inst)) {
-        if (!cwd[0]) return false;
+        if (!found[0]) return false;
         char logs[MAX_PATH * 2];
-        snprintf(logs, sizeof logs, "%s/logs", cwd);
+        snprintf(logs, sizeof logs, "%s/logs", found);
         wchar_t w[MAX_PATH];
         utf8_to_wide(logs, w, MAX_PATH);
         DWORD at = GetFileAttributesW(w);
         if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) return false;
-        snprintf(out, cap, "%s", cwd);
+        snprintf(out, cap, "%s", found);
         return true;
     }
     char *cut = strrchr(inst, '/'), *cut2 = strrchr(inst, '\\');
@@ -379,6 +378,134 @@ static char *mc_read(const Path &dir, const wchar_t *file, i64 *len)
     char *t = read_file(path_join(dir, file).s, len);
     if (t && *len <= 0) { free(t); t = 0; }
     return t;
+}
+
+// The `nth` folder path (from 0) a launcher's JSON keeps under "key", its escaping undone. CurseForge's storage.json
+// keeps its settings as JSON inside a JSON string, so its backslashes come doubled twice.
+static bool mc_json_dir(const char *text, const char *key, i32 nth, char *out, i32 cap)
+{
+    out[0] = 0;
+    size_t kl = strlen(key);
+    const char *k = text;
+    for (i32 i = 0;; i++) {
+        k = strstr(k, key);
+        if (!k) return false;
+        k += kl;
+        if (i == nth) break;
+    }
+    while (*k == '"' || *k == '\\' || *k == ':' || *k == ' ') k++; // the key's quote, the colon, the value's quote
+    i32 n = 0;
+    for (; *k && *k != '"' && n < cap - 1; k++) {
+        if (*k == '\\') {
+            while (k[1] == '\\') k++;
+            if (k[1] == '"') break;
+        }
+        out[n++] = *k;
+    }
+    out[n] = 0;
+    return n > 0;
+}
+
+// Of the folders `dirs` names (a "*" stands for each folder in the one before it), the one whose logs\latest.log was
+// written last, if that was at or after `since` (FILETIME units). False if there's none.
+static bool mc_newest_log(const wchar_t *const *dirs, i32 n, u64 since, char *out, i32 cap)
+{
+    out[0] = 0;
+    u64 best = 0;
+    auto check = [&](const wchar_t *dir) {
+        wchar_t log[MAX_PATH];
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (swprintf(log, MAX_PATH, L"%s\\logs\\latest.log", dir) < 0 ||
+            !GetFileAttributesExW(log, GetFileExInfoStandard, &a))
+            return;
+        u64 t = (u64)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime;
+        if (t < since || t <= best) return;
+        best = t;
+        wide_to_utf8(dir, out, cap);
+    };
+    for (i32 i = 0; i < n; i++) {
+        const wchar_t *star = wcschr(dirs[i], L'*');
+        if (!star) { check(dirs[i]); continue; }
+        wchar_t pat[MAX_PATH], dir[MAX_PATH];
+        i32 pre = (i32)(star - dirs[i]);
+        if (swprintf(pat, MAX_PATH, L"%.*s*", pre, dirs[i]) < 0) continue;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileExW(pat, FindExInfoBasic, &fd, FindExSearchLimitToDirectories, 0, 0);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            bool sub = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcscmp(fd.cFileName, L".") &&
+                       wcscmp(fd.cFileName, L"..");
+            if (!sub) continue;
+            if (swprintf(dir, MAX_PATH, L"%.*s%s%s", pre, dirs[i], fd.cFileName, star + 1) >= 0) check(dir);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return out[0] != 0;
+}
+
+// The game folder of a running Minecraft whose command line names none (Sodium on Windows replaces the command line
+// the process shows), which started at `started` (FILETIME units). The game writes logs\latest.log in its folder as
+// it runs, so it's the instance folder of a known launcher whose latest.log was written last, and since the game
+// started. Where a launcher lets the player move its instances, its own files say where (Prism's prismlauncher.cfg,
+// CurseForge's storage.json, the Minecraft Launcher's launcher_profiles.json). False if none was written since.
+static bool mc_running_dir(u64 started, char *out, i32 cap)
+{
+    out[0] = 0;
+    wchar_t app[MAX_PATH], local[MAX_PATH], home[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"APPDATA", app, MAX_PATH) ||
+        !GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) ||
+        !GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH))
+        return false;
+    enum { MAX = 32 };
+    static thread_local wchar_t list[MAX][MAX_PATH];
+    const wchar_t *dirs[MAX];
+    i32 n = 0;
+    auto add = [&](const wchar_t *fmt, const wchar_t *a, const wchar_t *b) {
+        if (n < MAX && swprintf(list[n], MAX_PATH, fmt, a, b) >= 0) dirs[n] = list[n], n++;
+    };
+    Path base = {};
+    char v[MAX_PATH * 2];
+    wchar_t w[MAX_PATH];
+    i64 len = 0;
+    // The Minecraft Launcher: .minecraft, and each profile's own folder
+    add(L"%s\\.minecraft%s", app, L"");
+    swprintf(base.s, MAX_PATH, L"%s\\.minecraft", app);
+    if (char *t = mc_read(base, L"launcher_profiles.json", &len)) {
+        for (i32 i = 0; mc_json_dir(t, "\"gameDir\"", i, v, sizeof v); i++) {
+            utf8_to_wide(v, w, MAX_PATH);
+            add(L"%s%s", w, L"");
+        }
+        free(t);
+    }
+    // Prism: InstanceDir, relative to its own folder unless it's a whole path
+    swprintf(base.s, MAX_PATH, L"%s\\PrismLauncher", app);
+    wchar_t inst[MAX_PATH];
+    swprintf(inst, MAX_PATH, L"%s\\instances", base.s);
+    if (char *t = mc_read(base, L"prismlauncher.cfg", &len)) {
+        if (ini_get(t, "InstanceDir", v, sizeof v)) {
+            utf8_to_wide(v, w, MAX_PATH);
+            if (w[0] && w[1] == L':') wcscpy(inst, w);
+            else swprintf(inst, MAX_PATH, L"%s\\%s", base.s, w);
+        }
+        free(t);
+    }
+    add(L"%s\\*\\.minecraft%s", inst, L"");
+    add(L"%s\\*\\minecraft%s", inst, L"");
+    // CurseForge: minecraftRoot\Instances
+    wchar_t cf[MAX_PATH];
+    swprintf(cf, MAX_PATH, L"%s\\curseforge\\minecraft", home);
+    swprintf(base.s, MAX_PATH, L"%s\\CurseForge", app);
+    if (char *t = mc_read(base, L"storage.json", &len)) {
+        if (mc_json_dir(t, "minecraftRoot", 0, v, sizeof v)) utf8_to_wide(v, cf, MAX_PATH);
+        free(t);
+    }
+    add(L"%s\\Instances\\*%s", cf, L"");
+    add(L"%s\\ModrinthApp\\profiles\\*%s", app, L"");
+    add(L"%s\\ATLauncher\\instances\\*%s", app, L"");
+    add(L"%s\\gdlauncher_carbon\\data\\instances\\*\\instance%s", app, L"");
+    add(L"%s\\.ftba\\instances\\*%s", local, L"");
+    add(L"%s\\.technic\\modpacks\\*%s", app, L"");
+    return mc_newest_log(dirs, n, started, out, cap);
 }
 
 // What the game's folder and the record by it say. False if there is no folder.
@@ -525,17 +652,17 @@ static void mc_put(char *out, i32 cap, i32 *n, const char *s)
     out[*n] = 0;
 }
 
-// The art service's clues for a running Minecraft, from its command line and the folder it runs in (`cwd`, may be
-// ""): {"mc":{...}}. 1 with them, 0 if it isn't one or its folder can't be found, -1 while its jars' fingerprints
-// are being worked out (GAMEDB_RESOLVED says when to ask again).
-static i32 mc_clues(const char *cmdline, const char *cwd, char *out, i32 cap)
+// The art service's clues for a running Minecraft, from its command line and the folder mc_running_dir found
+// (`found`, may be ""): {"mc":{...}}. 1 with them, 0 if it isn't one or its folder can't be found, -1 while its
+// jars' fingerprints are being worked out (GAMEDB_RESOLVED says when to ask again).
+static i32 mc_clues(const char *cmdline, const char *found, char *out, i32 cap)
 {
     char dir[MAX_PATH * 2], ver[64];
     static char low[32768]; // modded command lines run long
     i32 l = 0;
     for (; cmdline[l] && l < (i32)sizeof low - 1; l++) low[l] = (char)tolower((u8)cmdline[l]);
     low[l] = 0;
-    if (!strstr(low, "minecraft") || !mc_game_dir(cmdline, cwd, dir, sizeof dir)) return 0;
+    if (!strstr(low, "minecraft") || !mc_game_dir(cmdline, found, dir, sizeof dir)) return 0;
     static McClues c; // big; the main thread is the only one asking
     if (!mc_read_record(dir, &c)) return 0;
     if (c.hashing) return -1;

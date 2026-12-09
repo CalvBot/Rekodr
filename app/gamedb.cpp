@@ -922,39 +922,29 @@ static bool process_facts(const char *exe, char *cmdline, i32 cmd_cap, char *tit
     return true;
 }
 
-// The folder a running copy of a java runs in (the one process_facts reads), from its process parameters, without a
-// trailing slash. Read from its memory, so only ever asked of a java. False if it isn't running or can't be read.
-static bool process_cwd(const char *exe, char *out, i32 cap)
+static bool mc_game_dir(const char *cmd, const char *found, char *out, i32 cap); // mcpack.cpp
+static bool mc_running_dir(u64 started, char *out, i32 cap);                     // mcpack.cpp
+
+// The game folder of process `pid`, a java whose command line `cmd` starts Minecraft but names no folder (Sodium on
+// Windows replaces the command line the process shows), from the launchers' files by when it started
+// (mc_running_dir). "" when the command line names one, or none is found.
+static void process_mc_dir(DWORD pid, const char *cmd, char *out, i32 cap)
 {
     out[0] = 0;
-    DWORD pid = process_find(exe);
-    if (!pid) return false;
-    typedef LONG(WINAPI * QueryFn)(HANDLE, ULONG, void *, ULONG, ULONG *);
-    static QueryFn query = (QueryFn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
-    HANDLE p = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
-    if (!p) return false;
-    // ProcessBasicInformation (0) gives the PEB; its ProcessParameters (+0x20) hold CurrentDirectory.DosPath (+0x38)
-    struct { LONG exit; void *peb; ULONG_PTR affinity; LONG priority; ULONG_PTR pid, parent; } pbi = {};
-    struct { USHORT len, max; wchar_t *text; } dir = {};
-    void *params = 0;
-    static thread_local wchar_t w[32768];
-    bool ok = query && query(p, 0, &pbi, sizeof pbi, 0) >= 0 && pbi.peb &&
-              ReadProcessMemory(p, (u8 *)pbi.peb + 0x20, &params, sizeof params, 0) && params &&
-              ReadProcessMemory(p, (u8 *)params + 0x38, &dir, sizeof dir, 0) && dir.text && dir.len &&
-              ReadProcessMemory(p, dir.text, w, dir.len, 0);
+    char dir[MAX_PATH * 2];
+    if (!pid || !mc_client_cmdline(cmd) || mc_game_dir(cmd, "", dir, sizeof dir)) return;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return;
+    FILETIME made, ended, kernel, user;
+    bool ok = GetProcessTimes(p, &made, &ended, &kernel, &user) != FALSE;
     CloseHandle(p);
-    if (!ok) return false;
-    i32 n = dir.len / 2;
-    while (n > 3 && (w[n - 1] == '\\' || w[n - 1] == '/')) n--; // "C:\" keeps its slash
-    w[n] = 0;
-    wide_to_utf8(w, out, cap);
-    return out[0] != 0;
+    if (ok) mc_running_dir((u64)made.dwHighDateTime << 32 | made.dwLowDateTime, out, cap);
 }
 
-// A running program's facts (process_facts, and process_cwd for a java) for gamedb_name_app on the main thread.
-// Reading them takes process snapshots, a walk of every window and the process's own memory, which a busy PC can
-// stall for seconds, so they are read on their own thread and kept PROC_FACTS_MS. Once a read lands, GAMEDB_RESOLVED
-// names the apps again.
+// A running program's facts (process_facts, and process_mc_dir for a java) for gamedb_name_app on the main thread.
+// Reading them takes process snapshots, a walk of every window and a look through the launchers' folders, which a
+// busy PC can stall for seconds, so they are read on their own thread and kept PROC_FACTS_MS. Once a read lands,
+// GAMEDB_RESOLVED names the apps again.
 static const u64 PROC_FACTS_MS = 10000;
 struct ProcFacts {
     char  exe[64];
@@ -963,7 +953,7 @@ struct ProcFacts {
     bool  asked;
     bool  running;
     DWORD pid;
-    char  cmd[32768], title[256], image[MAX_PATH * 2], parent[MAX_PATH], cwd[MAX_PATH * 2];
+    char  cmd[32768], title[256], image[MAX_PATH * 2], parent[MAX_PATH], found[MAX_PATH * 2];
 };
 static struct {
     SRWLOCK            lock;
@@ -993,7 +983,7 @@ static DWORD WINAPI proc_facts_thread(void *)
                                     sizeof got.image, got.parent, sizeof got.parent);
         if (got.running) {
             got.pid = process_find(got.exe);
-            if (is_java_exe(got.exe)) process_cwd(got.exe, got.cwd, sizeof got.cwd);
+            if (is_java_exe(got.exe)) process_mc_dir(got.pid, got.cmd, got.found, sizeof got.found);
         }
         got.tick = GetTickCount64();
         bool landed = false;
@@ -1151,7 +1141,7 @@ static bool java_counts(const char *image, const char *parent, const char *cmdli
 }
 
 static void sessions_game_renamed(const char *exe, bool other_game); // sessions.cpp
-static i32 mc_clues(const char *cmdline, const char *cwd, char *out, i32 cap); // mcpack.cpp
+static i32 mc_clues(const char *cmdline, const char *found, char *out, i32 cap); // mcpack.cpp
 static void mc_put(char *out, i32 cap, i32 *n, const char *s); // mcpack.cpp
 static bool exe_clues(const char *exe, const char *path, const char *name, bool game, const char *more, char *out,
                       i32 cap); // storeids.cpp
@@ -1283,15 +1273,15 @@ static bool ask_arg_ok(const char *s)
 }
 
 // What a lookup sends about an app: its clues (exe_clues), with its File description, a running Minecraft's
-// (mc_clues, from `cmdline` and the folder it runs in) and, with `args_has`, which of the strings the service asked about its command line
-// holds. False if it isn't to be asked about.
-static bool lookup_body(const AppInfo &a, bool game, const char *cmdline, const char *cwd, const char *args_has,
+// (mc_clues, from `cmdline` and the folder process_mc_dir found) and, with `args_has`, which of the strings the
+// service asked about its command line holds. False if it isn't to be asked about.
+static bool lookup_body(const AppInfo &a, bool game, const char *cmdline, const char *found, const char *args_has,
                         char *out, i32 cap)
 {
     static char more[32768], mc[28672]; // the service takes 32 KB of clues
     i32 n = 0;
     more[0] = 0;
-    if (cmdline[0] && mc_clues(cmdline, cwd, mc, sizeof mc) > 0) {
+    if (cmdline[0] && mc_clues(cmdline, found, mc, sizeof mc) > 0) {
         size_t l = strlen(mc); // {"mc":{...}} -> ,"mc":{...}
         if (l > 2 && mc[0] == '{') n += snprintf(more + n, sizeof more - n, ",%.*s", (int)(l - 2), mc + 1);
     }
@@ -1498,7 +1488,7 @@ static bool gamedb_name_app(AppInfo *a)
     GameInfo g;
     bool shared = false, known = gamedb_by_exe(a->exe.s, a->path, "", "", &g, &shared), facts = false;
     static ProcFacts pf;
-    const char *cmd = "", *title = "", *cwd = "";
+    const char *cmd = "", *title = "", *found = "";
     bool read = false;
     // Its process's facts (proc_facts): false while they are being read, and then the app waits for them
     auto get_facts = [&]() -> bool {
@@ -1507,7 +1497,7 @@ static bool gamedb_name_app(AppInfo *a)
         if (r < 0) return false;
         read = true;
         facts = r > 0;
-        if (facts) cmd = pf.cmd, title = pf.title, cwd = pf.cwd;
+        if (facts) cmd = pf.cmd, title = pf.title, found = pf.found;
         return true;
     };
     bool java = false, mc_run = false;
@@ -1525,7 +1515,7 @@ static bool gamedb_name_app(AppInfo *a)
             known = java = true;
         } else if (facts) {
             static char mc[28672];
-            i32 r = mc_clues(cmd, cwd, mc, sizeof mc);
+            i32 r = mc_clues(cmd, found, mc, sizeof mc);
             if (r < 0) return false; // its mods' fingerprints are being worked out
             mc_run = r > 0;
         }
@@ -1549,7 +1539,7 @@ static bool gamedb_name_app(AppInfo *a)
         LookAnswer ans = {};
         bool game = cat == CAT_GAME || known || shared;
         i32 state = -1;
-        if (lookup_body(*a, game, cmd, cwd, "", body, sizeof body)) {
+        if (lookup_body(*a, game, cmd, found, "", body, sizeof body)) {
             // The service's public files first; a lookup, with every clue, for the rest
             StaticKind k = static_lookup(a->exe.s, &ans);
             state = k == STATIC_WAIT ? 0 : k == STATIC_ANSWER ? 1 : gamedb_lookup(body, &ans);
@@ -1557,7 +1547,7 @@ static bool gamedb_name_app(AppInfo *a)
         if (state == 1 && !ans.failed && !ans.name[0] && ans.ask_args[0]) { // a shared exe: which one is it?
             if (!get_facts()) return false;
             args_has_json(ans.ask_args, cmd, has, sizeof has);
-            state = facts && lookup_body(*a, game, cmd, cwd, has, body, sizeof body) ? gamedb_lookup(body, &ans) : -1;
+            state = facts && lookup_body(*a, game, cmd, found, has, body, sizeof body) ? gamedb_lookup(body, &ans) : -1;
         }
         if (state >= 0) last_look_put(a->exe.s, body, facts ? pf.pid : 0);
         // Being asked. A shared exe already named waits for the answer too: its window coming up can match a game
