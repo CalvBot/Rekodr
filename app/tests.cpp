@@ -2676,7 +2676,7 @@ TEST(test_popup_place)
 TEST(test_toast_clip)
 {
     static Config c;
-    c = {};
+    config_defaults(&c, g_app.paths);
     T(toast_clip_for(c, "") == TOAST_CLIP_FULL); // nothing set: the whole popup
     c.toast_clip = TOAST_CLIP_SMALL;
     T(toast_clip_for(c, "") == TOAST_CLIP_SMALL && toast_clip_for(c, 0) == TOAST_CLIP_SMALL);
