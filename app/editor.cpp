@@ -1307,11 +1307,10 @@ static void ed_refresh_wave()
 {
     Editor &ed = g_app.editor;
     wave_close(&ed.wave);
-    Path file = lib_wave_path(ed.item);
-    DeleteFileW(file.s);
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(ed.item.info, tracks, MEDIA_MAX_TRACKS);
-    ed.wave = wave_open(ed.path, file, ed.item.info.duration, ed.item.info.track_count, tracks, n);
+    ed.wave = wave_open(ed.path, lib_wave_path(ed.item), ed.item.info.duration, ed.item.info.track_count, tracks, n,
+                        WAVE_AGAIN);
     log_line("editor: audio preview measured again for %s", ed.item.name);
 }
 
