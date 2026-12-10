@@ -283,7 +283,7 @@ TEST(test_capture_allowed)
     T(!rr_wants_test_source("") && video_source_allowed("gfxcapture=hmonitor=7"));
 }
 
-static void remove_tree(const Path &dir);
+static bool remove_tree(const Path &dir);
 
 // A recorder whose beat stands still is waited for while its video is still being written (its newest run's list
 // grew within 5 s), and a dump of it is written before it's ended. ScreenWatch's look never holds up its caller.
@@ -710,6 +710,21 @@ TEST(test_prune_pass)
     T(SHFileOperationW(&op) == 0);
 }
 
+// Calls fn(i) for every i from 0 to n - 1, spread over 8 threads.
+template <typename F> static void test_parallel(i32 n, const F &fn)
+{
+    struct Work { const F *fn; i32 n; volatile LONG next; } w = {&fn, n, -1};
+    auto run = [](LPVOID p) -> DWORD {
+        Work *w = (Work *)p;
+        for (LONG i; (i = InterlockedIncrement(&w->next)) < w->n;) (*w->fn)(i);
+        return 0;
+    };
+    HANDLE th[8];
+    for (HANDLE &t : th) t = CreateThread(0, 0, run, &w, 0, 0);
+    WaitForMultipleObjects(COUNT(th), th, TRUE, INFINITE);
+    for (HANDLE t : th) CloseHandle(t);
+}
+
 // A buffer with more stream folders and segments than any fixed size: the index holds all of them, the newest too,
 // and a read since the last one keeps them. Pruned segments and a stream folder that's gone leave a read since the
 // last one partial.
@@ -726,26 +741,31 @@ TEST(test_buffer_many)
         FILE *f = _wfopen(p.s, L"wb");
         if (f) { fputs(text, f); fclose(f); }
     };
-    for (i32 i = 0; i < streams; i++) {
+    // Made and later deleted on 8 threads, a stream folder each: one by one, 77000 files take half a minute
+    auto stream_dir = [&](i32 i) {
         wchar_t name[64];
         swprintf(name, 64, L"2026%04d_mic_0", i);
-        Path dir = path_join(audio, name);
+        return path_join(audio, name);
+    };
+    test_parallel(streams, [&](i32 i) {
+        Path dir = stream_dir(i);
         CreateDirectoryW(dir.s, 0);
         char meta[128];
         snprintf(meta, sizeof meta, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", 1000000000ll * (i + 1));
         put(path_join(dir, L"meta.json"), meta);
-        static char list[8192];
+        char list[8192];
         list[0] = 0;
         for (i32 k = 0; k < segs; k++) {
             wchar_t seg[32];
             swprintf(seg, 32, L"a_%05d.mka", k);
-            put(path_join(dir, seg), "x");
+            HANDLE fh = CreateFileW(path_join(dir, seg).s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+            if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh);
             char line[64];
             snprintf(line, sizeof line, "a_%05d.mka,%d,%d\n", k, k * 10, k * 10 + 10);
             strcat(list, line);
         }
         put(path_join(dir, L"list.csv"), list);
-    }
+    });
     Path run = path_join(path_join(root, L"video"), L"run1");
     SHCreateDirectoryExW(0, run.s, 0);
     put(path_join(run, L"anchor.txt"), "5000000000");
@@ -768,16 +788,7 @@ TEST(test_buffer_many)
     DeleteFileW(path_join(run, L"v_00000.mkv").s);
     DeleteFileW(path_join(path_join(audio, L"20260000_mic_0"), L"a_00000.mka").s);
     DeleteFileW(path_join(path_join(audio, L"20260000_mic_0"), L"a_00001.mka").s);
-    {
-        SHFILEOPSTRUCTW op = {};
-        static wchar_t from[MAX_PATH + 2];
-        memset(from, 0, sizeof from);
-        wcscpy(from, path_join(audio, L"20260001_mic_0").s);
-        op.wFunc = FO_DELETE;
-        op.pFrom = from;
-        op.fFlags = FOF_NO_UI;
-        T(SHFileOperationW(&op) == 0);
-    }
+    T(remove_tree(path_join(audio, L"20260001_mic_0")));
     BufferIdx *pruned = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     T(buffer_read(root, pruned, again, &full) && !full);
     T(pruned->seg_count == 2 && !strcmp(pruned->segs[0].name, "v_00001.mkv") && pruned->oldest_us == 5002000000ll);
@@ -798,14 +809,11 @@ TEST(test_buffer_many)
         buffer_idx_free(x);
         free(x);
     }
-    SHFILEOPSTRUCTW op = {};
-    static wchar_t from[MAX_PATH + 2];
-    memset(from, 0, sizeof from);
-    wcscpy(from, root.s);
-    op.wFunc = FO_DELETE;
-    op.pFrom = from;
-    op.fFlags = FOF_NO_UI;
-    T(SHFileOperationW(&op) == 0);
+    volatile LONG left = 0;
+    test_parallel(streams, [&](i32 i) {
+        if (!remove_tree(stream_dir(i))) InterlockedIncrement(&left);
+    });
+    T(!left && remove_tree(root));
 }
 
 // The preview page's picture (r2.cpp): a short clip gives a JPEG of its size.
@@ -1426,14 +1434,7 @@ TEST(test_save_seams)
         free(got);
     }
     free(src);
-    SHFILEOPSTRUCTW op = {};
-    static wchar_t from[MAX_PATH + 2];
-    memset(from, 0, sizeof from);
-    wcscpy(from, root.s);
-    op.wFunc = FO_DELETE;
-    op.pFrom = from;
-    op.fFlags = FOF_NO_UI;
-    T(SHFileOperationW(&op) == 0);
+    T(remove_tree(root));
 }
 
 // media.cpp: a job makes a short clip from generated picture and sound (copy-free: both encoded through the graph),
@@ -1992,14 +1993,7 @@ TEST(test_save_overlap)
     for (i32 i = 39 * 48000; i < 42 * 48000 && i < n; i++) tail_sum += got[i] * got[i];
     T(n > 42 * 48000 && sqrt(tail_sum / (3 * 48000)) > 0.01);
 
-    SHFILEOPSTRUCTW op = {};
-    static wchar_t from[MAX_PATH + 2];
-    memset(from, 0, sizeof from);
-    wcscpy(from, root.s);
-    op.wFunc = FO_DELETE;
-    op.pFrom = from;
-    op.fFlags = FOF_NO_UI;
-    T(SHFileOperationW(&op) == 0);
+    T(remove_tree(root));
 }
 
 // Other apps' folders: a watched folder's videos and those a folder down are listed, the game named by that folder,
@@ -2112,7 +2106,7 @@ TEST(test_watch_scan)
     SHFileOperationW(&op);
 }
 
-static void remove_tree(const Path &dir);
+static bool remove_tree(const Path &dir);
 
 // The webcam's capture, from a test picture in place of a camera: the Options picture alone, then a recording.
 TEST(test_webcam)
@@ -6634,7 +6628,8 @@ TEST(test_r2_warm)
     c = {};
     str_set(c.account, "acct");
     str_set(c.bucket, "rekodr");
-    str_set(c.public_url, "https://127.0.0.1");
+    // No answer at once: a connect to 0.0.0.0 fails straight away, one to a closed port here only after 2 s
+    str_set(c.public_url, "https://0.0.0.0");
     g_r2.warm = {};
     g_r2.status = {};
     g_r2.status.state = R2_SETUP_BUSY;
@@ -7106,16 +7101,37 @@ TEST(test_r2_remove)
     g_app.paths = keep;
 }
 
-// Deletes a folder made by a test, with everything in it
-static void remove_tree(const Path &dir)
+// One pass of remove_tree: whatever can be deleted now
+static void remove_tree_once(const Path &dir)
 {
-    SHFILEOPSTRUCTW op = {};
-    wchar_t dbl[MAX_PATH + 2] = {};
-    wcscpy_s(dbl, MAX_PATH, dir.s);
-    op.wFunc = FO_DELETE;
-    op.pFrom = dbl;
-    op.fFlags = FOF_NO_UI;
-    SHFileOperationW(&op);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(path_join(dir, L"*").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0,
+                                FIND_FIRST_EX_LARGE_FETCH);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            Path p = path_join(dir, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(p.s);
+            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(p.s);
+            else remove_tree_once(p);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(dir.s);
+}
+
+// Deletes a folder and everything in it, file by file (SHFileOperationW takes about 0.3 s a call, and half a minute
+// for tens of thousands of files). A link inside is removed, not followed. A file an export worker still has open
+// goes once it lets go: tried again for up to 5 s. True when the folder is gone.
+static bool remove_tree(const Path &dir)
+{
+    for (i32 tries = 0;; tries++) {
+        remove_tree_once(dir);
+        if (GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) return true;
+        if (tries == 100) return false;
+        Sleep(50);
+    }
 }
 
 // Deletes what earlier test runs left in %TEMP% when they were stopped midway: every rekodr-test* whose name ends
