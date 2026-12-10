@@ -56,7 +56,7 @@ struct WaveHead {
     u32  levels;
     i64  start_us;      // wall clock of the first value; 0 for a saved file
     i64  values;        // the finest level's length
-    u8   reserved[24];
+    u8   reserved[32];
 };
 static_assert(sizeof(WaveHead) == 64, "a .wave header is 64 bytes");
 
