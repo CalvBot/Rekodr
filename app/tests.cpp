@@ -5401,6 +5401,20 @@ TEST(test_gamedb)
         T(!java_titled_game("javaw -jar tool.jar", "Mindustry map editor", &g));
         T(!java_counts("C:\\java\\bin\\javaw.exe", "", "javaw -jar tool.jar", "Some Tool"));
         T(!java_titled_game("javaw -jar Mindustry.jar", "", &g));
+        // An exe the settings don't have yet (cs2.exe after a reset) is named from the list, else by its file name
+        {
+            static Config none = {};
+            char shown[128];
+            audio_display_name(none, "mindustry.exe", shown, sizeof shown);
+            T(!strcmp(shown, "Mindustry"));
+            audio_display_name(none, "cs2d.exe", shown, sizeof shown);
+            T(!strcmp(shown, "Cs2d"));
+            // and a clip's name the same way
+            display_name_of(0, "mindustry.exe", shown, sizeof shown);
+            T(!strcmp(shown, "Mindustry"));
+            display_name_of(0, "cs2d.exe", shown, sizeof shown);
+            T(!strcmp(shown, "Cs2d"));
+        }
         gamedb_free(g_gamedb.index);
         g_gamedb.index = keep;
     }

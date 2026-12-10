@@ -123,11 +123,12 @@ static const char *app_given_name(const AppInfo &a) { return is_java_exe(a.exe.s
 // one not named yet is Minecraft when it is sorted as a game (the Java game players run most), else Java.
 static void audio_display_name(const Config &c, const char *exe, char *out, i32 cap)
 {
-    bool java_game = false;
+    bool java_game = false, listed = false;
     for (i32 i = 0; i < c.app_count; i++) {
-        // A name given in Options, else the exe's File description, else the exe name
+        // A name given in Options, else the exe's File description, else the games list's name, else the exe name
         const AppInfo &a = c.apps[i];
         if (strcmp(a.exe.s, exe)) continue;
+        listed = true;
         const char *given = app_given_name(a);
         if (given[0] || a.desc.s[0]) {
             snprintf(out, cap, "%s", given[0] ? given : a.desc.s);
@@ -137,6 +138,12 @@ static void audio_display_name(const Config &c, const char *exe, char *out, i32 
     }
     if (is_java_exe(exe)) {
         snprintf(out, cap, "%s", java_game ? "Minecraft" : "Java");
+        return;
+    }
+    // An exe that hasn't run since the settings were made (cs2.exe): the games list knows it by its file name
+    GameInfo g;
+    if (!listed && gamedb_by_exe(exe, "", "", "", &g) && g.name[0]) {
+        snprintf(out, cap, "%s", g.name);
         return;
     }
     snprintf(out, cap, "%s", exe);
