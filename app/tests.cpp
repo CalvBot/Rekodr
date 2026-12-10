@@ -2138,10 +2138,14 @@ TEST(test_webcam)
     i64 before = now_us();
     T(cam_open(&r, "lavfi", src, true, VENDOR_CPU, buffer, run) && run[0]);
     Path dir = path_join(path_join(buffer, L"cam"), run);
-    Sleep(4500);
+    char *list = 0;
+    for (i32 i = 0; i < 200 && !r.ended && !(list && strstr(list, "v_00001.mkv,")); i++) {
+        free(list);
+        Sleep(50);
+        list = read_file(path_join(dir, L"list.csv").s, 0);
+    }
     T(!r.ended && !r.error[0]);
     cam_close(&r);
-    char *list = read_file(path_join(dir, L"list.csv").s, 0);
     T(list && strstr(list, "v_00000.mkv,") && strstr(list, "v_00001.mkv,"));
     free(list);
     char *anchor = read_file(path_join(dir, L"anchor.txt").s, 0);
@@ -3157,13 +3161,11 @@ TEST(test_capture_failure_lines)
 // goes on in the same run with no gap, every segment 2 s: the new encoder takes over at a segment's start. Stopped
 // when asked, it closes and lists its last segment. On the CPU encoder, and on each GPU encoder this PC has, its
 // frames uploaded to the GPU as a screen capture's are (so the renewed capture's frames are copied into the
-// encoder's own).
+// encoder's own). The encoders' captures run side by side, each in its own run folder.
 TEST(test_capture_run)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
-    Path run_dir = {};
-    swprintf(run_dir.s, MAX_PATH, L"%srekodr-test-capture-%u", temp, GetCurrentProcessId());
     RecSettings rs = {};
     rs.test_source = true;
     rs.fps = 30;
@@ -3172,59 +3174,77 @@ TEST(test_capture_run)
     str_set(rs.codec.s, "h264");
     str_set(rs.preset.s, "p1");
     str_set(rs.rate_control.s, "vbr");
+    static CapSpec spec[VENDOR_COUNT], next[VENDOR_COUNT];
+    Path run_dir[VENDOR_COUNT] = {};
+    Capture *cap[VENDOR_COUNT] = {};
+    i64 before[VENDOR_COUNT] = {};
     for (i32 v = 0; v < VENDOR_COUNT; v++) {
         if (v != VENDOR_CPU && !capture_probe(v, "h264")) continue;
         printf("test_capture_run: %s\n", VENDOR_KEYS[v]);
-        SHCreateDirectoryExW(0, run_dir.s, 0);
-        static CapSpec spec;
-        capture_spec(&spec, VENDOR_CPU, rs, false);
-        T(!strcmp(spec.encoder, "libx264") && spec.test && strstr(spec.graph, "testsrc2="));
+        swprintf(run_dir[v].s, MAX_PATH, L"%srekodr-test-capture-%u-%d", temp, GetCurrentProcessId(), v);
+        SHCreateDirectoryExW(0, run_dir[v].s, 0);
+        capture_spec(&spec[v], VENDOR_CPU, rs, false);
+        T(!strcmp(spec[v].encoder, "libx264") && spec[v].test && strstr(spec[v].graph, "testsrc2="));
         if (v != VENDOR_CPU) {
-            capture_spec(&spec, v, rs, false);
-            snprintf(spec.graph, sizeof spec.graph, "testsrc2=size=1280x720:rate=30,realtime,format=bgra,hwupload%s",
-                     capture_filter(v));
-            spec.test = false;
+            capture_spec(&spec[v], v, rs, false);
+            snprintf(spec[v].graph, sizeof spec[v].graph,
+                     "testsrc2=size=1280x720:rate=30,realtime,format=bgra,hwupload%s", capture_filter(v));
+            spec[v].test = false;
         }
-        i64 before = now_us();
-        Capture *c = capture_start(spec, run_dir);
-        T(c != 0);
+        before[v] = now_us();
+        cap[v] = capture_start(spec[v], run_dir[v]);
+        T(cap[v] != 0);
+    }
+    // Until every capture still running is past `us` of output and `wait` (for one) is done, up to `ms`
+    auto until = [&](i64 us, u32 ms, auto wait) {
         u64 t0 = GetTickCount64();
-        while (c && capture_code(c) < 0 && c->out_us < 4500000 && GetTickCount64() - t0 < 20000) Sleep(50);
-        T(c && capture_code(c) < 0 && c->out_us >= 4500000 && c->segment_tick);
-        if (c) InterlockedExchange(&c->renew, 1);
-        t0 = GetTickCount64();
-        while (c && capture_code(c) < 0 && c->renew == 1 && GetTickCount64() - t0 < 5000) Sleep(20);
-        T(c && c->renew == 0 && c->renewals == 1);
-        t0 = GetTickCount64();
-        while (c && capture_code(c) < 0 && c->out_us < 6500000 && GetTickCount64() - t0 < 20000) Sleep(50);
-        static CapSpec next;
+        for (;;) {
+            bool all = true;
+            for (Capture *c : cap)
+                if (c && capture_code(c) < 0 && (c->out_us < us || wait(c))) all = false;
+            if (all || GetTickCount64() - t0 >= ms) return;
+            Sleep(20);
+        }
+    };
+    until(2500000, 20000, [](Capture *) { return false; });
+    for (Capture *c : cap) {
+        if (!c) continue;
+        T(capture_code(c) < 0 && c->out_us >= 2500000 && c->segment_tick);
+        InterlockedExchange(&c->renew, 1);
+    }
+    until(0, 5000, [](Capture *c) { return c->renew == 1; });
+    for (Capture *c : cap)
+        if (c) T(c->renew == 0 && c->renewals == 1);
+    until(4500000, 20000, [](Capture *) { return false; });
+    for (i32 v = 0; v < VENDOR_COUNT; v++) {
+        if (!cap[v]) continue;
         RecSettings rs2 = rs;
         rs2.bitrate_mbps = 1;
-        capture_spec(&next, v, rs2, false);
-        T(memcmp(&next.opts, &spec.opts, sizeof spec.opts) != 0);
-        str_set(next.graph, spec.graph);
-        char *src = strstr(next.graph, "testsrc2=");
+        capture_spec(&next[v], v, rs2, false);
+        T(memcmp(&next[v].opts, &spec[v].opts, sizeof spec[v].opts) != 0);
+        str_set(next[v].graph, spec[v].graph);
+        char *src = strstr(next[v].graph, "testsrc2=");
         if (src) memmove(src + 7, src + 8, strlen(src + 8) + 1); // testsrc: another picture, the same size
-        next.test = spec.test;
-        if (c) {
-            c->next = next;
-            InterlockedExchange(&c->change, 1);
-        }
-        t0 = GetTickCount64();
-        while (c && capture_code(c) < 0 && c->change == 1 && GetTickCount64() - t0 < 6000) Sleep(20);
-        T(c && c->change == 0 && !memcmp(&c->spec, &next, sizeof next));
-        t0 = GetTickCount64();
-        while (c && capture_code(c) < 0 && c->out_us < 12500000 && GetTickCount64() - t0 < 20000) Sleep(50);
-        T(c && capture_code(c) < 0 && c->out_us >= 12500000);
-        if (c) capture_stop(c, 0, true, 5000);
-        T(c && capture_code(c) == 0 && !rec_error(*c));
-        T(c && c->frames >= 375);
-        char *anchor = read_file(path_join(run_dir, L"anchor.txt").s, 0);
+        next[v].test = spec[v].test;
+        cap[v]->next = next[v];
+        InterlockedExchange(&cap[v]->change, 1);
+    }
+    until(0, 6000, [](Capture *c) { return c->change == 1; });
+    until(8500000, 20000, [](Capture *) { return false; });
+    for (i32 v = 0; v < VENDOR_COUNT; v++) {
+        Capture *c = cap[v];
+        if (!c) continue;
+        T(c->change == 0 && !memcmp(&c->spec, &next[v], sizeof next[v]));
+        T(capture_code(c) < 0 && c->out_us >= 8500000);
+        capture_stop(c, 0, true, 5000);
+        T(capture_code(c) == 0 && !rec_error(*c));
+        T(c->frames >= 255);
+        char *anchor = read_file(path_join(run_dir[v], L"anchor.txt").s, 0);
         i64 at = anchor ? _strtoi64(anchor, 0, 10) : 0;
-        T(at >= before && at < before + 5000000);
+        T(at >= before[v] && at < before[v] + 5000000);
         free(anchor);
         // Every segment listed, end to end, each 2 s of H.264 but the last
-        char *list = read_file(path_join(run_dir, L"list.csv").s, 0);
+        char *list = read_file(path_join(run_dir[v], L"list.csv").s, 0);
         i32 listed = 0, short_ones = 0;
         f64 last_end = 0, last_len = 0;
         bool joined = true;
@@ -3243,7 +3263,7 @@ TEST(test_capture_run)
             l = line_end ? line_end : l + strlen(l);
         }
         free(list);
-        T(listed >= 6 && joined && !short_ones && last_end >= 12.4);
+        T(listed >= 5 && joined && !short_ones && last_end >= 8.4);
         // A segment after the change is H.264 of the same size, from the new encoder (its times go on from the run's)
         char seg[32];
         snprintf(seg, sizeof seg, "v_%05d.mkv", listed - 2);
@@ -3251,29 +3271,30 @@ TEST(test_capture_run)
         utf8_to_wide(seg, wseg, COUNT(wseg));
         static MediaProbe after;
         char err2[256];
-        T(media_probe(path_join(run_dir, wseg), &after, err2, sizeof err2) && after.stream_count == 1 &&
+        T(media_probe(path_join(run_dir[v], wseg), &after, err2, sizeof err2) && after.stream_count == 1 &&
           !strcmp(after.streams[0].codec, "h264") && after.streams[0].width == 1280 &&
           fabs(after.duration - 2.0 * (listed - 1)) < 0.1);
         static MediaProbe p;
         char err[256];
-        T(media_probe(path_join(run_dir, L"v_00000.mkv"), &p, err, sizeof err) && p.stream_count == 1 &&
+        T(media_probe(path_join(run_dir[v], L"v_00000.mkv"), &p, err, sizeof err) && p.stream_count == 1 &&
           !strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 1280 && fabs(p.duration - 2) < 0.1);
-        if (c) capture_release(c);
-        Path pattern = path_join(run_dir, L"*");
+        capture_release(c);
+        Path pattern = path_join(run_dir[v], L"*");
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(pattern.s, &fd);
         if (h != INVALID_HANDLE_VALUE) {
             do {
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(path_join(run_dir, fd.cFileName).s);
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                    DeleteFileW(path_join(run_dir[v], fd.cFileName).s);
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
-        T(RemoveDirectoryW(run_dir.s));
+        T(RemoveDirectoryW(run_dir[v].s));
     }
 }
 
 // A capture that isn't a window's and ends by itself (a monitor's capture item closing) is built again in place: the
-// run goes on with no gap, every segment 2 s. The test picture ends every 3 s here, as a closing item would.
+// run goes on with no gap, every segment 2 s. The test picture ends every 1.5 s here, as a closing item would.
 TEST(test_capture_closed)
 {
     wchar_t temp[MAX_PATH];
@@ -3289,12 +3310,12 @@ TEST(test_capture_closed)
     str_set(rs.codec.s, "h264");
     static CapSpec spec;
     capture_spec(&spec, VENDOR_CPU, rs, false);
-    str_set(spec.graph, "testsrc2=size=640x360:rate=30:duration=3,realtime,format=yuv420p");
+    str_set(spec.graph, "testsrc2=size=640x360:rate=30:duration=1.5,realtime,format=yuv420p");
     Capture *c = capture_start(spec, run_dir);
     T(c != 0);
     u64 t0 = GetTickCount64();
-    while (c && capture_code(c) < 0 && c->out_us < 8500000 && GetTickCount64() - t0 < 20000) Sleep(50);
-    T(c && capture_code(c) < 0 && c->out_us >= 8500000 && c->renewals >= 2);
+    while (c && capture_code(c) < 0 && c->out_us < 4500000 && GetTickCount64() - t0 < 20000) Sleep(50);
+    T(c && capture_code(c) < 0 && c->out_us >= 4500000 && c->renewals >= 2);
     if (c) capture_stop(c, 0, true, 5000);
     T(c && capture_code(c) == 0 && !rec_error(*c));
     char *list = read_file(path_join(run_dir, L"list.csv").s, 0);
@@ -3316,7 +3337,7 @@ TEST(test_capture_closed)
         l = line_end ? line_end : l + strlen(l);
     }
     free(list);
-    T(listed >= 4 && joined && !short_ones && last_end >= 8.4);
+    T(listed >= 3 && joined && !short_ones && last_end >= 4.4);
     if (c) capture_release(c);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(path_join(run_dir, L"*").s, &fd);
@@ -10897,7 +10918,17 @@ TEST(test_recorder_crash)
     }
     char first_run[64];
     str_set(first_run, g_app.recorder.run.s);
-    pump(5000, [] { return false; }); // a few segments, then into the next one
+    // A run's segments as listed so far: the kill comes once one is, into the next
+    auto listed = [](const char *seg) {
+        wchar_t wrun[64];
+        utf8_to_wide(g_app.recorder.run.s, wrun, COUNT(wrun));
+        Path dir = path_join(path_join(g_app.config.buffer_dir, L"video"), wrun);
+        char *list = read_file(path_join(dir, L"list.csv").s, 0);
+        bool found = list && strstr(list, seg);
+        free(list);
+        return found;
+    };
+    T(pump(10000, [&] { return listed("v_00000.mkv,"); }));
     Sleep(700);
     i64 killed_us = now_us();
     T(g_sup.process && TerminateProcess(g_sup.process, 9));
@@ -10914,9 +10945,9 @@ TEST(test_recorder_crash)
     free(gaps);
     T(from <= killed_us && killed_us - from < 3000000 && to == again_us && strstr(why, "ended"));
 
-    // A save across the kill: from before it to after the new run's first frames
-    pump(4000, [] { return false; });
-    u32 id = save_range(killed_us - 4000000, again_us + 3000000, SAVE_CLIP, "crash kill");
+    // A save across the kill: from before it to the end of the new run's first segment
+    T(pump(10000, [&] { return listed("v_00000.mkv,"); }));
+    u32 id = save_range(killed_us - 2000000, again_us + 1500000, SAVE_CLIP, "crash kill");
     T(id != 0);
     if (id) save_view(id)->quiet = true; // no sound or toast on the PC running the tests
     T(pump(60000, [&] { SaveJobView *v = save_view(id); return v && v->state >= SAVE_DONE; }));
