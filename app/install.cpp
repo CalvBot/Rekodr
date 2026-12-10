@@ -473,6 +473,28 @@ static bool install_start(const wchar_t *exe, const wchar_t *args, DWORD *pid = 
     return true;
 }
 
+// Windows keeps the name it shows an exe by (its FileDescription when it first saw it) in the MuiCache, by the exe's
+// path, and doesn't read it again when the exe changes: Task Manager names the app's group by it, and the Volume
+// Mixer and Open with show it. A cached name for this exe that isn't APP_NAME is deleted at start, and Windows reads
+// the FileDescription again.
+static const wchar_t INSTALL_MUI_KEY[] =
+    L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache";
+
+static bool install_name_stale(const wchar_t *cached) { return cached[0] && wcscmp(cached, L"" APP_NAME); }
+
+static void install_forget_old_name()
+{
+    wchar_t self[MAX_PATH], name[MAX_PATH + 32], cached[256];
+    if (!GetModuleFileNameW(0, self, MAX_PATH)) return;
+    swprintf(name, COUNT(name), L"%s.FriendlyAppName", self);
+    DWORD bytes = sizeof cached;
+    if (RegGetValueW(HKEY_CURRENT_USER, INSTALL_MUI_KEY, name, RRF_RT_REG_SZ, 0, cached, &bytes) != ERROR_SUCCESS ||
+        !install_name_stale(cached))
+        return;
+    if (RegDeleteKeyValueW(HKEY_CURRENT_USER, INSTALL_MUI_KEY, name) == ERROR_SUCCESS)
+        log_line("install: Windows' cached name for this exe was \"%ls\": deleted, so it shows " APP_NAME, cached);
+}
+
 // At start: the copy moved aside by an install or update, if it has gone by now.
 static void install_cleanup()
 {
