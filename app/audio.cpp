@@ -21,8 +21,9 @@
 // it is on again.
 // start_us is the wall-clock time of the first sample, from WASAPI's QPC packet times; gaps are padded with silence
 // and late audio is trimmed, so sample n of a stream is at start_us + n / 48000 s and lines up with the video.
-// The waveform is measured as the audio is written: value n is the loudest sample from start_us + n * WAVE_MS. It's
-// written a second at a time into the chunk being written, and a chunk's levels above go in when the next one starts.
+// The waveform is measured as the audio is written, at the Waveform detail the stream started with: value n is the
+// loudest sample from start_us + n * wave_ms. It's written a second at a time into the chunk being written, and a
+// chunk's levels above go in when the next one starts.
 
 #include <mmreg.h>
 #include <mmdeviceapi.h>
@@ -338,18 +339,17 @@ static bool audio_enc_close(AudioEnc *e)
 // ---------------------------------------------------------------------------------------------------------------
 // Writer: one stream's PCM into its encoder, kept on the wall clock
 
-enum { AUDIO_PEAK_FRAMES = AUDIO_RATE / 1000 * WAVE_MS }; // a waveform value's worth of audio
-
 struct AudioWriter {
     bool     open;
     AudioEnc enc;
     Path     dir;
+    i32      wave_ms;    // a waveform value's span
     HANDLE   wave;       // the waveform chunk being written...
     i64      wave_chunk; // ...and which, -1 before the first
     i64    start_us; // wall clock of sample 0
     i64    frames;   // written so far
     f32    peak;     // the loudest so far of the value being measured
-    u8     pending[1000 / WAVE_MS]; // a second of values
+    u8     pending[1000];  // up to a second of values
     i32    pending_count;
 };
 
@@ -383,7 +383,7 @@ static void writer_wave_chunk(AudioWriter *w, i64 n)
     if (w->wave == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER at = {};
     at.QuadPart = sizeof(WaveHead);
-    if (!wave_head_write(w->wave, 1, 1, w->start_us + n * WAVE_BUF_CHUNK * WAVE_MS * 1000, 0) ||
+    if (!wave_head_write(w->wave, w->wave_ms, 1, 1, w->start_us + n * WAVE_BUF_CHUNK_US, 0) ||
         !SetFilePointerEx(w->wave, at, 0, FILE_BEGIN)) {
         CloseHandle(w->wave);
         w->wave = INVALID_HANDLE_VALUE;
@@ -395,17 +395,18 @@ static void writer_peaks(AudioWriter *w, const u8 *bytes, u32 n)
 {
     const f32 *s = (const f32 *)bytes;
     i64 frames = n / AUDIO_FRAME_BYTES, at = w->frames;
+    i64 per = AUDIO_RATE / 1000 * w->wave_ms, chunk = wave_buf_values(w->wave_ms); // frames a value, values a chunk
     for (i64 i = 0; i < frames; i++) {
         f32 l = fabsf(s[2 * i]), r = fabsf(s[2 * i + 1]), m = l > r ? l : r;
         if (m > w->peak) w->peak = m;
-        if ((at + i + 1) % AUDIO_PEAK_FRAMES) continue;
-        i64 value = (at + i + 1) / AUDIO_PEAK_FRAMES - 1;
-        if (value / WAVE_BUF_CHUNK != w->wave_chunk) writer_wave_chunk(w, value / WAVE_BUF_CHUNK);
+        if ((at + i + 1) % per) continue;
+        i64 value = (at + i + 1) / per - 1;
+        if (value / chunk != w->wave_chunk) writer_wave_chunk(w, value / chunk);
         f32 v = w->peak > 1 ? 1 : w->peak;
         w->peak = 0;
         if (w->wave == INVALID_HANDLE_VALUE) continue;
         w->pending[w->pending_count++] = (u8)(sqrtf(v) * 255 + 0.5f);
-        if (w->pending_count == COUNT(w->pending)) writer_wave_flush(w);
+        if (w->pending_count == 1000 / w->wave_ms) writer_wave_flush(w);
     }
 }
 
@@ -458,7 +459,7 @@ static bool writer_idle(AudioWriter *w)
 
 // `device`: a mic's endpoint id, the default one's too, so a save gives it that device's sound.
 static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const char *exe_path, const char *device, u32 pid,
-                        const Path &buffer_dir, i64 start_us)
+                        const Path &buffer_dir, i64 start_us, i32 wave_ms)
 {
     *w = {};
     w->wave = INVALID_HANDLE_VALUE;
@@ -505,6 +506,7 @@ static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const c
         return false;
     }
     w->dir = dir;
+    w->wave_ms = wave_ms_valid(wave_ms);
     w->open = true;
     w->start_us = start_us;
     char name[MAX_PATH * 3];
@@ -718,6 +720,7 @@ struct AudioWorker {
     char      path[MAX_PATH]; // its exe's full path (UTF-8): folder rules decide by it
     u32       pid; // the process tree's root (0 for an input)
     Path      buffer_dir;
+    i32       wave_ms; // the Waveform detail it started with
     // Shared between the watcher and the worker.
     volatile LONG stop;
     volatile LONG finished;
@@ -854,7 +857,7 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
                 hr = E_FAIL;
                 char device[128];
                 wide_to_utf8(mic_id, device, sizeof device);
-                if (!writer_open(&writer, w->kind, w->exe.s, w->path, device, w->pid, w->buffer_dir, t_us))
+                if (!writer_open(&writer, w->kind, w->exe.s, w->path, device, w->pid, w->buffer_dir, t_us, w->wave_ms))
                     goto done;
                 what = "capturing";
                 hr = S_OK;
@@ -1094,6 +1097,7 @@ static AudioWorker *worker_start(AudioKind kind, const char *exe, const char *pa
     str_set(w->path, path);
     w->pid = pid;
     w->buffer_dir = g_aw.config.buffer_dir;
+    w->wave_ms = g_aw.config.wave_ms;
     w->last_playing_us = now_us();
     w->thread = thread_start(audio_worker_thread, w);
 

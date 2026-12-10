@@ -75,8 +75,7 @@ static bool erase_silence(const EraseJob &j, const Path &dir, const char *name, 
 // Zeroes the stream's waveform over the stretch, in each chunk it touches, as far as it has been written.
 static void erase_peaks(const EraseJob &j, const Path &dir, const AudioStreamInfo &st)
 {
-    i64 chunk_us = (i64)WAVE_BUF_CHUNK * WAVE_MS * 1000;
-    i64 a = (j.from_us - st.start_us) / chunk_us, z = (j.to_us - st.start_us - 1) / chunk_us;
+    i64 a = (j.from_us - st.start_us) / WAVE_BUF_CHUNK_US, z = (j.to_us - st.start_us - 1) / WAVE_BUF_CHUNK_US;
     for (i64 n = a < 0 ? 0 : a; n <= z; n++) wave_chunk_zero(wave_chunk_path(dir, n), j.from_us, j.to_us);
 }
 

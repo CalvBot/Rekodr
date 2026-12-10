@@ -692,7 +692,8 @@ static void editor_open(const LibItem &item)
     }
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(item.info, tracks, MEDIA_MAX_TRACKS);
-    ed.wave = wave_open(ed.path, lib_wave_path(item), item.info.duration, item.info.track_count, tracks, n);
+    ed.wave = wave_open(ed.path, lib_wave_path(item), item.info.duration, item.info.track_count, tracks, n,
+                        g_app.config.wave_ms);
     g_app.ui.screen = SCREEN_EDITOR;
     log_line("editor: %s", item.name);
     ui_wake();
@@ -1310,7 +1311,7 @@ static void ed_refresh_wave()
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(ed.item.info, tracks, MEDIA_MAX_TRACKS);
     ed.wave = wave_open(ed.path, lib_wave_path(ed.item), ed.item.info.duration, ed.item.info.track_count, tracks, n,
-                        WAVE_AGAIN);
+                        g_app.config.wave_ms, WAVE_AGAIN);
     log_line("editor: audio preview measured again for %s", ed.item.name);
 }
 

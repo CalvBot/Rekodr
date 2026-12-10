@@ -1061,6 +1061,7 @@ TEST(test_buffer_wave)
     w.wave = INVALID_HANDLE_VALUE;
     w.wave_chunk = -1;
     w.open = true;
+    w.wave_ms = 1;
     w.start_us = 1700000000000000ll;
     static f32 pcm[48000 * 2];
     auto feed = [&](i64 frames, f32 amp) {
@@ -1082,11 +1083,11 @@ TEST(test_buffer_wave)
     writer_wave_flush(&w);
     T(w.wave_chunk == 1 && path_exists(wave_chunk_path(w.dir, 0).s));
     WaveChunk c;
-    T(wave_chunk_open(wave_chunk_path(w.dir, 0), false, &c) && !c.open && c.values == WAVE_BUF_CHUNK &&
+    T(wave_chunk_open(wave_chunk_path(w.dir, 0), false, &c) && !c.open && c.values == wave_buf_values(1) &&
       c.start_us == w.start_us);
     wave_chunk_shut(&c);
     T(wave_chunk_open(wave_chunk_path(w.dir, 1), false, &c) && c.open && c.values == 1500 &&
-      c.start_us == w.start_us + TL_CHUNK_US);
+      c.start_us == w.start_us + WAVE_BUF_CHUNK_US);
     wave_chunk_shut(&c);
     u8 loud = (u8)(sqrtf(0.5f) * 255 + 0.5f);
     // The timeline's peaks: chunk 0's, then the whole ones of the chunk being written
@@ -1098,8 +1099,9 @@ TEST(test_buffer_wave)
     pk = tl_peaks_read(root, "s1", TL_PEAK_CHUNK + 10, &n);
     T(pk && n == 1500 / 64 - 10 && pk[5] == loud);
     free(pk);
-    u8 *fine = tl_fine_read(root, "s1", 1, 0, 0, &n);
-    T(fine && n == 1500 && fine[150] == loud && fine[149] == 0 && fine[1000] == loud);
+    i64 fine_us = 0;
+    u8 *fine = tl_fine_read(root, "s1", 1, 0, 0, &n, &fine_us);
+    T(fine && n == 1500 && fine_us == 1000 && fine[150] == loud && fine[149] == 0 && fine[1000] == loud);
     free(fine);
     // Delete footage over 600.100 to 600.200 s, then the chunk finishes: its levels leave the stretch out
     wave_chunk_zero(wave_chunk_path(w.dir, 1), w.start_us + 600100000, w.start_us + 600200000);
@@ -1112,6 +1114,40 @@ TEST(test_buffer_wave)
     pk = tl_peaks_read(root, "s1", 0, &n);
     T(pk && n == TL_PEAK_CHUNK + 24 && pk[TL_PEAK_CHUNK + 2] == 0 && pk[TL_PEAK_CHUNK + 15] == loud);
     free(pk);
+    // A stream at a Waveform detail of 10 ms: the timeline's 64 ms peaks from its 40 ms values, a value across two
+    // peaks in both
+    static AudioWriter w10;
+    w10 = {};
+    w10.dir = path_join(path_join(root, L"audio"), L"s2");
+    SHCreateDirectoryExW(0, w10.dir.s, 0);
+    w10.wave = INVALID_HANDLE_VALUE;
+    w10.wave_chunk = -1;
+    w10.open = true;
+    w10.wave_ms = 10;
+    w10.start_us = w.start_us;
+    auto feed10 = [&](i64 frames, f32 amp) {
+        for (i32 i = 0; i < COUNT(pcm); i++) pcm[i] = amp;
+        while (frames > 0) {
+            i64 k = frames < 48000 ? frames : 48000;
+            writer_peaks(&w10, (const u8 *)pcm, (u32)(k * AUDIO_FRAME_BYTES));
+            w10.frames += k;
+            frames -= k;
+        }
+    };
+    feed10(1000 * ms, 0);
+    feed10(10 * ms, 0.5f);
+    feed10(490 * ms, 0);
+    writer_wave_flush(&w10);
+    T(wave_chunk_open(wave_chunk_path(w10.dir, 0), false, &c) && c.open && c.ms == 10 && c.values == 150);
+    wave_chunk_shut(&c);
+    pk = tl_peaks_read(root, "s2", 0, &n);
+    T(pk && n == 23 && pk[14] == 0 && pk[15] == loud && pk[16] == loud && pk[17] == 0);
+    free(pk);
+    i64 per_us = 0;
+    fine = tl_fine_read(root, "s2", 0, 0, 0, &n, &per_us); // 1 ms wanted: its finest, 10 ms
+    T(fine && n == 150 && per_us == 10000 && fine[100] == loud);
+    free(fine);
+    writer_wave_close(&w10);
     SHFILEOPSTRUCTW op = {};
     static wchar_t from[MAX_PATH + 2];
     memset(from, 0, sizeof from);
@@ -1154,7 +1190,7 @@ TEST(test_erase)
         static u8 fine[30000];
         memset(fine, 200, sizeof fine);
         HANDLE h = CreateFileW(wave_chunk_path(stream, 0).s, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
-        T(h != INVALID_HANDLE_VALUE && wave_head_write(h, 1, 1, t0, 0) &&
+        T(h != INVALID_HANDLE_VALUE && wave_head_write(h, 1, 1, 1, t0, 0) &&
           wave_file_io(h, true, sizeof(WaveHead), fine, sizeof fine) && wave_chunk_close(h));
         if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     }
@@ -5396,7 +5432,7 @@ TEST(test_wave_chunks)
     Path file = {};
     swprintf(file.s, MAX_PATH, L"%srekodr-tests-%lu.wave", temp, GetCurrentProcessId());
     DeleteFileW(file.s);
-    WaveData *w = wave_new(file, 25, 1, 0);
+    WaveData *w = wave_new(file, 25, 1, 1, 0);
     T(w && wave_clear(w));
     if (!w) return;
     i32 lane = 0;
@@ -5404,7 +5440,7 @@ TEST(test_wave_chunks)
     T(w->chunks == 3 && w->fine == WAVE_DISK_LEVELS && !w->lvl[0][0] && w->lvl[0][WAVE_DISK_LEVELS]);
     static u8 fine[WAVE_FINE_BYTES];
     memset(fine, 0, sizeof fine);
-    fine[5 * WAVE_RATE] = 255;
+    fine[5000] = 255;
     f32 pk;
     T(!wave_peak(w, 0, 14, 16, &pk));
     wave_chunk_done(w, 1, fine);
@@ -5439,11 +5475,11 @@ TEST(test_wave_chunks)
 
     // Half made, it isn't read. Finished, it's read back by another opener: the coarse levels from the file into
     // memory, the fine ones as they're needed. A file of another length isn't read.
-    WaveData *r = wave_new(file, 25, 1, 0);
+    WaveData *r = wave_new(file, 25, 1, 1, 0);
     T(r && !wave_load(r));
     wave_release(r);
     wave_finish(w);
-    r = wave_new(file, 25, 1, 0);
+    r = wave_new(file, 25, 1, 1, 0);
     T(r);
     if (r) {
         wave_lanes(r, &lane, 1);
@@ -5453,13 +5489,13 @@ TEST(test_wave_chunks)
         T(wave_peak(r, 0, 9.984, 10.030, &pk) && pk > 0.6f);
         wave_release(r);
     }
-    r = wave_new(file, 24, 1, 0);
+    r = wave_new(file, 24, 1, 1, 0);
     T(r && !wave_load(r));
     wave_release(r);
     FILE *f = _wfopen(file.s, L"rb");
     WaveHead h = {};
     T(f && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "RKWV", 4) && h.ms == 1 && h.tracks == 1 &&
-      h.values == 25 * WAVE_RATE);
+      h.values == 25000);
     if (f) fclose(f);
     f = _wfopen(file.s, L"rb"); // shared: the waveform still holds it for writing
     T(f && _fseeki64(f, 0, SEEK_END) == 0 &&
@@ -5468,10 +5504,37 @@ TEST(test_wave_chunks)
     wave_release(w);
     DeleteFileW(file.s);
 
+    // A file made at 5 ms is read at 5 ms whatever the setting, and measured again at the setting
+    Path f5 = {};
+    swprintf(f5.s, MAX_PATH, L"%srekodr-tests-%lu-5.wave", temp, GetCurrentProcessId());
+    WaveData *m5 = wave_new(f5, 25, 1, 5, 0);
+    T(m5 && m5->ms == 5 && m5->slices == 5000 && m5->chunks == 1 && wave_clear(m5));
+    if (m5) {
+        memset(fine, 0, sizeof fine);
+        fine[3000] = 255; // 15 s
+        wave_chunk_done(m5, 0, fine);
+        wave_finish(m5);
+        wave_release(m5);
+    }
+    WaveData *r5 = wave_new(f5, 25, 1, 1, 0);
+    T(r5 && r5->ms == 5 && r5->slices == 5000);
+    if (r5) {
+        wave_lanes(r5, &lane, 1);
+        T(wave_load(r5));
+        T(wave_peak(r5, 0, 14.99, 15.01, &pk) && pk > 0.99f); // a fine level, from the file
+        T(wave_peak(r5, 0, 0, 25, &pk) && pk > 0.99f);
+        T(wave_peak(r5, 0, 10, 12, &pk) && pk == 0);
+        wave_release(r5);
+    }
+    r5 = wave_new(f5, 25, 1, 1, WAVE_AGAIN);
+    T(r5 && r5->ms == 1);
+    wave_release(r5);
+    DeleteFileW(f5.s);
+
     // A long session holds a 32nd of its file in memory: 12 hours of 10 tracks, an 864 MB file, under 32 MB.
     Path big = {};
     swprintf(big.s, MAX_PATH, L"%srekodr-tests-%lu-big.wave", temp, GetCurrentProcessId());
-    WaveData *lw = wave_new(big, 12 * 3600, 10, 0);
+    WaveData *lw = wave_new(big, 12 * 3600, 10, 1, 0);
     T(lw && wave_memory(lw) < (32ll << 20) && lw->count * lw->track_bytes > (800ll << 20));
     wave_release(lw);
     DeleteFileW(big.s);
@@ -5481,10 +5544,10 @@ TEST(test_wave_chunks)
     // again.
     Path none = {};
     swprintf(none.s, MAX_PATH, L"%srekodr-tests-%lu-none.mkv", temp, GetCurrentProcessId());
-    WaveData *bg = wave_open(none, file, 5, 1, 0, 0, WAVE_BACKGROUND);
-    WaveData *ed = wave_open(none, file, 5, 1, &lane, 1);
-    WaveData *other = wave_open(none, file, 6, 1, &lane, 1);
-    WaveData *again = wave_open(none, file, 5, 1, &lane, 1, WAVE_AGAIN);
+    WaveData *bg = wave_open(none, file, 5, 1, 0, 0, 1, WAVE_BACKGROUND);
+    WaveData *ed = wave_open(none, file, 5, 1, &lane, 1, 1);
+    WaveData *other = wave_open(none, file, 6, 1, &lane, 1, 1);
+    WaveData *again = wave_open(none, file, 5, 1, &lane, 1, 1, WAVE_AGAIN);
     T(bg && ed == bg && other && other != bg && again && again != bg && bg->lanes == 1);
     T(bg && bg->max_workers == 1 && (bg->flags & WAVE_BACKGROUND));
     wave_close(&bg);

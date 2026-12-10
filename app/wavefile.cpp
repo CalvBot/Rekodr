@@ -3,7 +3,8 @@
 //
 // A .wave is a 64-byte header (WaveHead), then for each track its levels from the finest up, one byte a value: the
 // loudest sample over the value's span, as the square root of its level times 255. The finest level is a value each
-// WAVE_MS; each level above holds the loudest of two below and is half as long, rounded up, down to one value.
+// `ms` (the Waveform detail setting when it was made, one of WAVE_MS_CHOICES); each level above holds the loudest of
+// two below and is half as long, rounded up, down to one value.
 //
 // The buffer keeps a stream's sound in chunks, buffer\audio\<stream>\w_<n>.wave: one track of 10 minutes each (60
 // of the stream's 10 s segments, a_<60n> to a_<60n+59>), from the stream's start_us + n * 10 min. A chunk being
@@ -11,11 +12,22 @@
 // closes, the levels above go in and the header says how many values it has.
 
 enum {
-    WAVE_MS = 1, // a finest value's span
     WAVE_MAX_LEVELS = 32,
-    WAVE_CHUNK_SEGS = 60,                                       // buffer segments in a buffer chunk...
-    WAVE_BUF_CHUNK = WAVE_CHUNK_SEGS * 10 * 1000 / WAVE_MS,     // ...and its finest values
+    WAVE_CHUNK_SEGS = 60, // buffer segments in a buffer chunk
 };
+static const i64 WAVE_BUF_CHUNK_US = WAVE_CHUNK_SEGS * 10 * 1000000ll;
+static const i32 WAVE_MS_CHOICES[] = {1, 2, 5, 10}; // a finest value's span: each divides a second
+
+// The Waveform detail `ms`, or 1 ms when it isn't one of the choices
+static i32 wave_ms_valid(i32 ms)
+{
+    for (i32 c : WAVE_MS_CHOICES)
+        if (c == ms) return ms;
+    return 1;
+}
+
+// A buffer chunk's finest values at `ms` each
+static i64 wave_buf_values(i32 ms) { return WAVE_BUF_CHUNK_US / 1000 / ms; }
 
 struct WaveHead {
     char magic[4];      // "RKWV"
@@ -74,11 +86,11 @@ static bool wave_file_io(HANDLE h, bool write, i64 at, void *p, i64 n)
     return true;
 }
 
-static bool wave_head_write(HANDLE h, i32 tracks, i32 levels, i64 start_us, i64 values)
+static bool wave_head_write(HANDLE h, i32 ms, i32 tracks, i32 levels, i64 start_us, i64 values)
 {
     WaveHead hd = {};
     memcpy(hd.magic, "RKWV", 4);
-    hd.ms = WAVE_MS;
+    hd.ms = (u32)ms;
     hd.tracks = (u32)tracks;
     hd.levels = (u32)levels;
     hd.start_us = start_us;
@@ -97,6 +109,7 @@ static Path wave_chunk_path(const Path &dir, i64 n)
 struct WaveChunk {
     HANDLE h;
     bool   open;   // being written: only its finest level, `values` of it so far
+    i32    ms;     // a finest value's span
     i64    start_us, values;
     i32    levels;
     i64    size[WAVE_MAX_LEVELS], at[WAVE_MAX_LEVELS], track_bytes;
@@ -117,9 +130,10 @@ static bool wave_chunk_open(const Path &p, bool write, WaveChunk *c)
     if (c->h == INVALID_HANDLE_VALUE) return false;
     WaveHead hd = {};
     LARGE_INTEGER size = {};
-    bool ok = wave_file_io(c->h, false, 0, &hd, sizeof hd) && !memcmp(hd.magic, "RKWV", 4) && hd.ms == WAVE_MS &&
-              hd.tracks == 1 && GetFileSizeEx(c->h, &size);
+    bool ok = wave_file_io(c->h, false, 0, &hd, sizeof hd) && !memcmp(hd.magic, "RKWV", 4) &&
+              wave_ms_valid((i32)hd.ms) == (i32)hd.ms && hd.tracks == 1 && GetFileSizeEx(c->h, &size);
     if (ok) {
+        c->ms = (i32)hd.ms;
         c->start_us = hd.start_us;
         c->open = hd.levels == 1 && hd.values == 0;
         c->values = c->open ? size.QuadPart - (i64)sizeof hd : hd.values;
@@ -172,7 +186,7 @@ static bool wave_chunk_close(HANDLE h)
     if (ok) {
         wave_build_levels(t, sz, at, levels);
         ok = wave_file_io(h, true, (i64)sizeof hd + values, t + values, bytes - values) &&
-             wave_head_write(h, 1, levels, hd.start_us, values);
+             wave_head_write(h, (i32)hd.ms, 1, levels, hd.start_us, values);
     }
     free(t);
     return ok;
@@ -184,7 +198,7 @@ static void wave_chunk_zero(const Path &p, i64 a_us, i64 z_us)
 {
     WaveChunk c;
     if (!wave_chunk_open(p, true, &c)) return;
-    i64 a = (a_us - c.start_us) / (WAVE_MS * 1000), z = (z_us - c.start_us + WAVE_MS * 1000 - 1) / (WAVE_MS * 1000);
+    i64 per = (i64)c.ms * 1000, a = (a_us - c.start_us) / per, z = (z_us - c.start_us + per - 1) / per;
     if (a < 0) a = 0;
     if (z > c.values) z = c.values;
     if (a < z) {

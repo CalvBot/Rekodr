@@ -2035,25 +2035,25 @@ static ID3D11ShaderResourceView *tl_thumb(i64 t)
 }
 
 // Sound groups, collapsible from their header in the track list. Kept for the run, like the view.
-// The sound lanes' waveforms: each stream's waveform chunks (audio.cpp writes them, wavefile.cpp), read at their
-// level TL_PEAK_LEVEL, a peak every TL_PEAK_US. Three copies:
+// The sound lanes' waveforms: each stream's waveform chunks (audio.cpp writes them, wavefile.cpp), read as a peak
+// every TL_PEAK_US. Three copies:
 // - every stream's summed up (TlPeakSum): the loudest of each TL_PEAK_COARSE peaks and of each TL_PEAK_COARSE2,
 //   kept for the whole buffer (a day of a stream is under 25 KB), so a wide view never reads a file;
 // - the peaks themselves (TlPeaks), read for a close view and kept for the streams drawn lately;
 // - a closer view's finer levels (TlFine), a chunk of one level each, kept for the chunks drawn lately.
-// Each is read whole once and then as the stream grows. A chunk's levels above TL_PEAK_LEVEL aren't read: their
-// values straddle the chunk's edges, where TL_PEAK_LEVEL's line up with the wall clock across chunks.
+// Each is read whole once and then as the stream grows. Chunks made at any Waveform detail land on the same grid of
+// peaks, each the loudest of the chunk's values over it (tl_chunk_grid). A chunk's coarse levels aren't read: their
+// values straddle the chunk's edges, where a peak's line up with the wall clock across chunks.
 enum {
     TL_PEAKS_MAX = 192,
-    TL_PEAK_LEVEL = 6,
-    TL_PEAK_US = (1 << TL_PEAK_LEVEL) * WAVE_MS * 1000,
-    TL_PEAK_CHUNK = WAVE_BUF_CHUNK >> TL_PEAK_LEVEL, // peaks in a chunk
+    TL_PEAK_LEVEL = 6, // a peak is 2^6 ms...
+    TL_PEAK_US = (1 << TL_PEAK_LEVEL) * 1000,
+    TL_PEAK_CHUNK = (i32)(WAVE_BUF_CHUNK_US / TL_PEAK_US), // ...and a chunk is a whole number of them
     TL_PEAK_COARSE = 64,
     TL_PEAK_COARSE2 = 1024,
     TL_FINE_MAX = 64,
 };
-static_assert(WAVE_BUF_CHUNK % (1 << TL_PEAK_LEVEL) == 0, "a chunk is a whole number of peaks");
-static const i64 TL_CHUNK_US = (i64)WAVE_BUF_CHUNK * WAVE_MS * 1000;
+static_assert(WAVE_BUF_CHUNK_US % TL_PEAK_US == 0, "a chunk is a whole number of peaks");
 struct TlPeaks {
     char dir[128];
     u8  *v;
@@ -2077,8 +2077,9 @@ static i32 g_tl_sum_reads;   // first reads this frame: a wide view of a long bu
 
 struct TlFine {
     char dir[128];
-    i32  chunk, level;
-    u8  *v;          // room for the whole chunk at its level
+    i32  chunk, level; // level: a value of 2^level ms is wanted...
+    i64  per_us;       // ...and the chunk's values are this long (no shorter than it has)
+    u8  *v;            // room for the whole chunk
     i32  count;
     u64  read_tick;  // when last asked for, 0 = not yet
     u32  used;       // the frame it was last drawn in
@@ -2091,6 +2092,33 @@ static Path tl_stream_dir(const Path &buffer, const char *dir)
     wchar_t wdir[128];
     utf8_to_wide(dir, wdir, COUNT(wdir));
     return path_join(path_join(buffer, L"audio"), wdir);
+}
+
+// Chunk c's values on a grid of `per_us` from its value `from` (counted from the chunk's start), at most n, into
+// `out`: each the loudest of the chunk's values over it, from its finest level no coarser than the grid. Returns how
+// many are whole: all of a finished chunk's, only those its finest has reached in one being written.
+static i64 tl_chunk_grid(const WaveChunk &c, i64 per_us, i64 from, i64 n, u8 *out)
+{
+    i32 l = 0;
+    while (((i64)c.ms * 1000 << (l + 1)) <= per_us && (c.open || l + 1 < c.levels)) l++;
+    i64 vus = (i64)c.ms * 1000 << l;
+    i64 v0 = from * per_us / vus, v1 = ((from + n) * per_us + vus - 1) / vus;
+    u8 *v = (u8 *)malloc((size_t)(v1 - v0));
+    if (!v) return 0;
+    i64 got = wave_chunk_level(&c, l, v0, v1 - v0, v);
+    bool to_end = !c.open && v0 + got >= c.size[l];
+    i64 end_us = to_end ? c.values * c.ms * 1000 : (v0 + got) * vus;
+    i64 whole = (to_end ? (end_us + per_us - 1) / per_us : end_us / per_us) - from;
+    if (whole > n) whole = n;
+    for (i64 j = 0; j < whole; j++) {
+        i64 a = (from + j) * per_us, i0 = a / vus - v0, i1 = (a + per_us + vus - 1) / vus - v0;
+        if (i1 > got) i1 = got;
+        u8 m = 0;
+        for (i64 i = i0; i < i1; i++) m = v[i] > m ? v[i] : m;
+        out[j] = m;
+    }
+    free(v);
+    return whole > 0 ? whole : 0;
 }
 
 // A stream's peaks past its first `from` (malloc'd, *n bytes), from its waveform chunks; a chunk pruned away reads
@@ -2117,7 +2145,7 @@ static u8 *tl_peaks_read(const Path &buffer, const char *dir, i32 from, i32 *n)
         WaveChunk c;
         if (!wave_chunk_open(wave_chunk_path(sdir, k), false, &c)) continue;
         i64 at = k * TL_PEAK_CHUNK > from ? k * TL_PEAK_CHUNK : from;
-        i64 got = wave_chunk_level(&c, TL_PEAK_LEVEL, at - k * TL_PEAK_CHUNK, TL_PEAK_CHUNK, buf + (at - from));
+        i64 got = tl_chunk_grid(c, TL_PEAK_US, at - k * TL_PEAK_CHUNK, (k + 1) * TL_PEAK_CHUNK - at, buf + (at - from));
         if (got > 0) end = at + got;
         wave_chunk_shut(&c);
     }
@@ -2126,16 +2154,20 @@ static u8 *tl_peaks_read(const Path &buffer, const char *dir, i32 from, i32 *n)
     return buf;
 }
 
-// Chunk `chunk` of a stream at `level` past its first `from` values (malloc'd, *n bytes), 0 when there is nothing
-// more or it can't be read
-static u8 *tl_fine_read(const Path &buffer, const char *dir, i32 chunk, i32 level, i32 from, i32 *n)
+// Chunk `chunk` of a stream past its first `from` values (malloc'd, *n bytes), at its level nearest a value of 2^level
+// ms without being coarser (its finest when that's coarser already), whose values are *per_us long. 0 when there is
+// nothing more or it can't be read.
+static u8 *tl_fine_read(const Path &buffer, const char *dir, i32 chunk, i32 level, i32 from, i32 *n, i64 *per_us)
 {
     *n = 0;
     WaveChunk c;
     if (!wave_chunk_open(wave_chunk_path(tl_stream_dir(buffer, dir), chunk), false, &c)) return 0;
-    i64 room = (WAVE_BUF_CHUNK >> level) - from;
+    i32 l = 0;
+    while (((i64)c.ms << (l + 1)) <= ((i64)1 << level) && (c.open || l + 1 < c.levels)) l++;
+    *per_us = (i64)c.ms * 1000 << l;
+    i64 room = WAVE_BUF_CHUNK_US / *per_us + 1 - from;
     u8 *buf = room > 0 ? (u8 *)malloc((size_t)room) : 0;
-    if (buf) *n = (i32)wave_chunk_level(&c, level, from, room, buf);
+    if (buf) *n = (i32)wave_chunk_level(&c, l, from, room, buf);
     wave_chunk_shut(&c);
     if (!*n) free(buf), buf = 0;
     return buf;
@@ -2150,7 +2182,8 @@ struct TlPeakAsk {
     char dir[128];
     i32  from;
     TlAskKind kind; // for g_tl_peaks, g_tl_sums or g_tl_fine...
-    i32  chunk, level; // ...the fine values' chunk and level
+    i32  chunk, level; // ...the fine values' chunk and level wanted...
+    i64  per_us;       // ...and the length of the values read
     u32  gen;  // g_tl_peak_io.gen when asked
     bool used; // the slot holds an ask
     bool busy; // being read
@@ -2186,10 +2219,13 @@ static DWORD WINAPI tl_peaks_thread(void *)
         bool fine = a->kind == TL_ASK_FINE;
         ReleaseSRWLockExclusive(&g_tl_peak_io.lock);
         i32 n = 0;
-        u8 *bytes = fine ? tl_fine_read(buffer, dir, chunk, level, from, &n) : tl_peaks_read(buffer, dir, from, &n);
+        i64 per_us = 0;
+        u8 *bytes = fine ? tl_fine_read(buffer, dir, chunk, level, from, &n, &per_us)
+                         : tl_peaks_read(buffer, dir, from, &n);
         AcquireSRWLockExclusive(&g_tl_peak_io.lock);
         a->bytes = bytes;
         a->n = n;
+        a->per_us = per_us;
         a->busy = false;
         a->done = true;
         ReleaseSRWLockExclusive(&g_tl_peak_io.lock);
@@ -2285,12 +2321,15 @@ static const TlFine *tl_fine(const AudioStreamInfo &info, i32 chunk, i32 level, 
     return p;
 }
 
-// Adds values [at, at + n) to a chunk's fine values
-static void tl_fine_add(TlFine *p, const u8 *v, i32 n, i32 at)
+// Adds values [at, at + n), each per_us long, to a chunk's fine values
+static void tl_fine_add(TlFine *p, const u8 *v, i32 n, i32 at, i64 per_us)
 {
-    i32 cap = WAVE_BUF_CHUNK >> p->level;
-    if (!p->v) p->v = (u8 *)malloc((size_t)cap);
-    if (!p->v) return;
+    if (!p->v) {
+        p->per_us = per_us;
+        p->v = (u8 *)malloc((size_t)(WAVE_BUF_CHUNK_US / per_us + 1));
+    }
+    if (!p->v || per_us != p->per_us) return;
+    i32 cap = (i32)(WAVE_BUF_CHUNK_US / per_us + 1);
     if (at + n > cap) n = cap - at;
     if (n <= 0) return;
     memcpy(p->v + at, v, n);
@@ -2301,7 +2340,7 @@ static void tl_fine_add(TlFine *p, const u8 *v, i32 n, i32 at)
 // starts in, so each lands in one pixel column.
 static f32 tl_fine_in(const TlFine &p, i64 chunk_us, i64 a, i64 z)
 {
-    i64 per = (i64)WAVE_MS * 1000 << p.level;
+    i64 per = p.per_us;
     i64 i0 = (a - chunk_us + per - 1) / per, i1 = (z - chunk_us + per - 1) / per;
     if (a < chunk_us) i0 = 0;
     if (i1 <= i0) i0 = (a - chunk_us) / per, i1 = i0 + 1; // none starts in it: the one it's in
@@ -2368,7 +2407,7 @@ static const TlPeakSum *tl_peak_sum(i32 st, bool growing)
 // What the peaks thread has read, into the caches still waiting for it
 static void tl_peaks_take()
 {
-    struct Got { char dir[128]; i32 from, n, chunk, level; TlAskKind kind; u8 *bytes; };
+    struct Got { char dir[128]; i32 from, n, chunk, level; i64 per_us; TlAskKind kind; u8 *bytes; };
     static Got got[COUNT(g_tl_peak_io.asks)];
     i32 count = 0;
     AcquireSRWLockExclusive(&g_tl_peak_io.lock);
@@ -2382,6 +2421,7 @@ static void tl_peaks_take()
             g.kind = a.kind;
             g.chunk = a.chunk;
             g.level = a.level;
+            g.per_us = a.per_us;
             g.bytes = a.bytes;
         } else {
             free(a.bytes);
@@ -2398,7 +2438,7 @@ static void tl_peaks_take()
         } else if (g.kind == TL_ASK_FINE) {
             for (TlFine &q : g_tl_fine)
                 if (q.count == g.from && q.chunk == g.chunk && q.level == g.level && q.dir[0] && !strcmp(q.dir, g.dir))
-                    tl_fine_add(&q, g.bytes, g.n, g.from);
+                    tl_fine_add(&q, g.bytes, g.n, g.from, g.per_us);
         } else {
             for (TlPeaks &q : g_tl_peaks)
                 if (q.count == g.from && q.dir[0] && !strcmp(q.dir, g.dir)) tl_peaks_add(&q, g.bytes, g.n, g.from);
@@ -4063,15 +4103,15 @@ static void screen_timeline()
         } else {
             // The level with a value or two a column; the peaks show while it's read
             i32 level = 0;
-            for (f64 span = col_us / (WAVE_MS * 1000.0); span >= 2 && level + 1 < TL_PEAK_LEVEL; span /= 2) level++;
+            for (f64 span = col_us / 1000.0; span >= 2 && level + 1 < TL_PEAK_LEVEL; span /= 2) level++;
             const TlPeaks *pk = tl_peaks(info, last.open);
-            i64 open_chunk = last.open ? (st_end - info.start_us) / TL_CHUNK_US : -1;
+            i64 open_chunk = last.open ? (st_end - info.start_us) / WAVE_BUF_CHUNK_US : -1;
             const TlFine *f = 0;
             i64 fk = -1;
             for (i32 i = i0; i < i1; i++) {
                 f32 x = c.x0 + i * wstep;
                 i64 a = tl_t(c, x), z = tl_t(c, x + wstep);
-                i64 k0 = (a - info.start_us) / TL_CHUNK_US, k1 = (z - 1 - info.start_us) / TL_CHUNK_US;
+                i64 k0 = (a - info.start_us) / WAVE_BUF_CHUNK_US, k1 = (z - 1 - info.start_us) / WAVE_BUF_CHUNK_US;
                 if (k0 < 0) k0 = 0;
                 f32 v = 0;
                 bool all = true;
@@ -4084,7 +4124,7 @@ static void screen_timeline()
                         all = false;
                         continue;
                     }
-                    f32 w = tl_fine_in(*f, info.start_us + ck * TL_CHUNK_US, a, z);
+                    f32 w = tl_fine_in(*f, info.start_us + ck * WAVE_BUF_CHUNK_US, a, z);
                     if (w > v) v = w;
                 }
                 if (!all && pk->count) {
