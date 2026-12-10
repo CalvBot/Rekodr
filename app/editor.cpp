@@ -684,7 +684,7 @@ static void editor_open(const LibItem &item)
     ed.player.id = 1;
     player_open(&ed.player, ed.path, ed_in(), false);
     editor_refresh_shares();
-    // The waveforms of the tracks the timeline shows, measured (or read from the cache) in the background.
+    // The waveforms of the tracks the timeline shows, read from the clip's .wave or measured into it in the background.
     wave_close(&ed.wave);
     if (g_app.config.wave_keep_days > 0) {
         i32 gone = wave_cache_clear(g_app.config.wave_keep_days);
@@ -692,7 +692,7 @@ static void editor_open(const LibItem &item)
     }
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(item.info, tracks, MEDIA_MAX_TRACKS);
-    ed.wave = wave_open(ed.path, item.key, item.info.duration, tracks, n);
+    ed.wave = wave_open(ed.path, lib_wave_path(item), item.info.duration, item.info.track_count, tracks, n);
     g_app.ui.screen = SCREEN_EDITOR;
     log_line("editor: %s", item.name);
     ui_wake();
@@ -1302,18 +1302,16 @@ struct EdRow {
 
 // The timeline: a bar for the view, a ruler, the video with the trim or the pieces, the zoom's lane, a lane for each sound track
 // (its waveform and its volume) and one for the whole mix. Lanes have their name and buttons on the left.
-// Measures the waveforms again, from the file rather than the cache
+// Measures the waveforms again, from the video rather than its .wave
 static void ed_refresh_wave()
 {
     Editor &ed = g_app.editor;
-    if (ed.wave) {
-        Path cache = ed.wave->cache;
-        wave_close(&ed.wave);
-        DeleteFileW(cache.s);
-    }
+    wave_close(&ed.wave);
+    Path file = lib_wave_path(ed.item);
+    DeleteFileW(file.s);
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(ed.item.info, tracks, MEDIA_MAX_TRACKS);
-    ed.wave = wave_open(ed.path, ed.item.key, ed.item.info.duration, tracks, n);
+    ed.wave = wave_open(ed.path, file, ed.item.info.duration, ed.item.info.track_count, tracks, n);
     log_line("editor: audio preview measured again for %s", ed.item.name);
 }
 
