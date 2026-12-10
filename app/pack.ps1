@@ -1,6 +1,7 @@
-# Writes the setup, dist\rekodr-setup.exe: the built rekodr.exe with its payload appended, FFmpeg's DLLs and the
-# Stream Deck plugin (streamdeck\dev.calvbot.rekodr.sdPlugin). The format is in install.cpp ("The setup's
-# payload"); each file is compressed with LZMS through Windows' Compression API, as rekodr.exe unpacks it.
+# Writes the setup, dist\rekodr-setup.exe: the built rekodr.exe with its payload appended: FFmpeg's DLLs, with its
+# licences and source pointer in ffmpeg\, and the Stream Deck plugin (streamdeck\dev.calvbot.rekodr.sdPlugin). The
+# format is in install.cpp ("The setup's payload"); each file is compressed with LZMS through Windows' Compression
+# API, as rekodr.exe unpacks it.
 # A release signs the setup after this (release.yml), then release.ps1 signs it for the update check.
 param([string]$Build = "$PSScriptRoot\build", [string]$Ffmpeg = $env:REKODR_FFMPEG,
       [string]$Out = "$PSScriptRoot\..\dist\rekodr-setup.exe")
@@ -36,6 +37,20 @@ $plugin = Resolve-Path "$PSScriptRoot\..\streamdeck\dev.calvbot.rekodr.sdPlugin"
 $files = @($dlls | ForEach-Object { @{ Name = $_.Name; Path = $_.FullName } })
 $files += @(Get-ChildItem $plugin -Recurse -File | ForEach-Object {
     @{ Name = "streamdeck\dev.calvbot.rekodr.sdPlugin\" + $_.FullName.Substring($plugin.Path.Length + 1); Path = $_.FullName } })
+# FFmpeg's licence texts and BUILD.txt go in ffmpeg\ beside its DLLs, with SOURCE.txt: where the source of FFmpeg
+# and of every library built into it is (the bundle's GitHub release)
+$licenses = @(Get-ChildItem (Join-Path $Ffmpeg "licenses") -Filter *.txt -ErrorAction SilentlyContinue)
+if (-not $licenses) { throw "no FFmpeg licences in $Ffmpeg\licenses" }
+$files += @($licenses | ForEach-Object { @{ Name = "ffmpeg\licenses\" + $_.Name; Path = $_.FullName } })
+$files += @{ Name = "ffmpeg\BUILD.txt"; Path = Join-Path $Ffmpeg "BUILD.txt" }
+$tag = ((Get-Content (Join-Path $Ffmpeg "BUILD.txt") -TotalCount 1) -split ':')[0]
+$release = "https://github.com/CalvBot/Rekodr/releases"
+$files += @{ Name = "ffmpeg\SOURCE.txt"; Data = [Text.Encoding]::ASCII.GetBytes((@(
+    "Rekodr uses FFmpeg ($tag), licensed under the GPL; the licences of FFmpeg and of every library built into it"
+    "are in licenses\. Their complete source code:"
+    "$release/download/$tag/$tag-sources.zip"
+    "The release it comes from, with the FFmpeg bundle itself: $release/tag/$tag"
+) -join "`r`n") + "`r`n") }
 
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
 $tmp = "$Out.part"
@@ -46,7 +61,8 @@ try {
     $w.Write($image)
     $start = [long]$s.Position
     foreach ($f in $files) {
-        $data = [IO.File]::ReadAllBytes($f.Path)
+        $data = $f.Data
+        if ($null -eq $data) { $data = [IO.File]::ReadAllBytes($f.Path) }
         $packed = [SetupLzms]::Pack($data)
         if (-not $packed) { $packed = $data }
         $name = [Text.Encoding]::UTF8.GetBytes($f.Name)

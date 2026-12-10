@@ -76,12 +76,13 @@ static bool install_is_self()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The setup's payload. rekodr-setup.exe is rekodr.exe with the files it needs beside it (FFmpeg's DLLs and
-// streamdeck\) appended after the image, where Windows doesn't load them; pack.ps1 writes it. The program folder
-// holds the exe and, per version, a folder named after it (Programs\Rekodr\0.3.1\) with those files: an install or
-// an update unpacks the payload there and puts the whole setup in place as rekodr.exe, so the exe's path (the Run
-// value, the Start menu shortcut, the Apps entry) never changes. The exe loads FFmpeg (delay-loaded) from its
-// version's folder, or from beside it when there is none (app\build, a package).
+// The setup's payload. rekodr-setup.exe is rekodr.exe with the files it needs beside it (FFmpeg's DLLs, ffmpeg\ with
+// FFmpeg's licences and source pointer, and streamdeck\) appended after the image, where Windows doesn't load them;
+// pack.ps1 writes it. The program folder holds the exe and, per version, a folder named after it
+// (Programs\Rekodr\0.3.1\) with those files: an install or an update unpacks the payload there and puts the whole setup
+// in place as rekodr.exe, so the exe's path (the Run value, the Start menu shortcut, the Apps entry) never changes. The
+// exe loads FFmpeg (delay-loaded) from its version's folder, or from beside it when there is none (app\build, a
+// package).
 //
 // The payload, little-endian, after the image:
 //   per file: u32 name bytes, the name (relative, \ or /), u64 size, u64 stored bytes, then the stored bytes:
