@@ -3928,6 +3928,13 @@ TEST(test_voicestreams_names)
     g_app.config = keep;
 }
 
+// Windows' cached name for the exe goes when it isn't Rekodr's own, so an old one isn't shown after an update
+TEST(test_install_name_stale)
+{
+    T(install_name_stale(L"Rekodr replay buffer") && install_name_stale(L"rekodr"));
+    T(!install_name_stale(L"" APP_NAME) && !install_name_stale(L""));
+}
+
 // A name given to javaw.exe in Options names no game: each run is what was found out about it (vanilla is Minecraft,
 // a modpack is the modpack), while any other exe's given name stands.
 TEST(test_java_given_name)
