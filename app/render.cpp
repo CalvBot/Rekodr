@@ -395,12 +395,13 @@ static f32 render_ask_progress(u64 key, const Path &exe)
     return ImMax(0.0f, render_progress(key));
 }
 
-// A clip just saved from the buffer of `game_exe`: when its game's clips are kept at a lower height (save_h_for), its
-// edit says so, and the smaller file is rendered once no game is played. Its height isn't known yet: a clip at or
-// under it is left as it is.
-static void render_saved_clip(const char *path, const char *game_exe)
+// A clip just saved from the buffer (v.path, of v.game_exe): when its game's clips are kept at a lower height
+// (save_h_for), its edit says so, and the smaller file is rendered once no game is played. Its height isn't known
+// yet: a clip at or under it is left as it is. A clip saved as recorded (v.source, the timeline's) keeps its size.
+static void render_saved_clip(const SaveJobView &v)
 {
-    i32 h = save_h_for(g_app.config, game_exe);
+    const char *path = v.path, *game_exe = v.game_exe;
+    i32 h = v.source ? 0 : save_h_for(g_app.config, game_exe);
     if (!h || !g_app.config.save_dir.s[0]) return;
     wchar_t file[MAX_PATH], stem[256];
     utf8_to_wide(path, file, COUNT(file));
