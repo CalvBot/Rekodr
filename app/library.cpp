@@ -3980,13 +3980,14 @@ static i32 share_height_for(i32 src_h)
 }
 
 // A Share as row: kit_menu_item, with the host's own icon (host_logo_draw) where its icon goes when it has one
-static bool share_pick_row(LinkHost host, const char *label, f32 w)
+// (`icon` when it's none, or when `plain`)
+static bool share_pick_row(LinkHost host, const char *label, f32 w, const char *icon = ICON_SERVER, bool plain = false)
 {
     ImVec2 a = ImGui::GetCursorScreenPos();
     f32 h = kit_px(28), sz = kit_px(16);
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    bool logo = host_logo(host) != 0;
-    bool clicked = kit_menu_item(logo ? "" : ICON_SERVER, label, false, w);
+    bool logo = !plain && host_logo(host) != 0;
+    bool clicked = kit_menu_item(logo ? "" : icon, label, false, w);
     if (logo) host_logo_draw(dl, host, ImVec2(a.x + kit_px(10), floorf(a.y + (h - sz) / 2)), sz);
     return clicked;
 }
@@ -4022,7 +4023,14 @@ static u8 share_pick_menu(const MediaInfo &m, const EditRecord *edit, i32 src_h,
     ShareDecision d = share_decide(m, edit);
     static ShareHostChoice c[24];
     i32 n = share_host_choices(m, edit, c, COUNT(c));
-    if (share_pick_row(d.host, "Link", W)) pick = SHARE_PICK_LINK;
+    // Link: Share's host for it; with none signed in it opens where Cloudflare signs in, and with hosts that can't
+    // take it it's greyed with why
+    bool any = links_any_host();
+    ImGui::BeginDisabled(any && !d.link_ok);
+    if (share_pick_row(d.host, "Link", W, ICON_LINK, !any)) pick = SHARE_PICK_LINK;
+    ImGui::EndDisabled();
+    if (!any) kit_tip(SHARE_NO_BUCKET);
+    else if (!d.link_ok) kit_tip(d.link_why);
     bool bucket = false;
     for (i32 i = 0; i < n; i++) {
         bucket |= c[i].host == HOST_R2;
