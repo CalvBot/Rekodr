@@ -5371,6 +5371,26 @@ TEST(test_wave_chunks)
       _ftelli64(f) == (i64)sizeof h + wave_track_bytes(&w));
     if (f) fclose(f);
     DeleteFileW(w.file.s);
+
+    // A file being measured is measured once: a second open shares it (the editor opening a clip measured after its
+    // save), and the measure stops only when both let go. Another length is another measure.
+    Path none = {};
+    swprintf(none.s, MAX_PATH, L"%srekodr-tests-%lu-none.mkv", temp, GetCurrentProcessId());
+    i32 lane = 0;
+    WaveData *bg = wave_open(none, w.file, 5, 1, 0, 0, true);
+    WaveData *ed = wave_open(none, w.file, 5, 1, &lane, 1);
+    WaveData *other = wave_open(none, w.file, 6, 1, &lane, 1);
+    T(bg && ed == bg && other && other != bg && bg->lanes == 1);
+    T(bg && bg->max_workers == 1 && bg->export_flags == EXPORT_IDLE);
+    wave_close(&bg);
+    T(ed && !ed->cancel);
+    wave_close(&ed);
+    wave_close(&other);
+    AcquireSRWLockShared(&g_wave_lock);
+    bool listed = false;
+    for (i32 i = 0; i < g_wave_open_count; i++) listed |= !g_wave_open[i]->cancel && g_wave_open[i]->duration == 5;
+    ReleaseSRWLockShared(&g_wave_lock);
+    T(!listed);
 }
 
 TEST(test_lanes)
