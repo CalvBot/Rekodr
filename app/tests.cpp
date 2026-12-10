@@ -11388,6 +11388,56 @@ TEST(test_buffer_readme)
     T(GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES);
 }
 
+// The dev window's live.txt gives back what it was given: numbers, words with spaces, an empty field and the scrolls;
+// a file with junk lines and none of the keys gives the defaults
+TEST(test_live_text)
+{
+    static LiveState a, b;
+    a = {};
+    a.win_x = -1920;
+    a.win_w = 1280;
+    a.screen = SCREEN_TIMELINE;
+    a.news = true;
+    str_set(a.lib_search, "rust raid");
+    str_set(a.ed_path, "C:\Clips\Rust 2026-12-10 20-14-03.mp4");
+    a.tl_end = 1796000000123456ll;
+    a.tl_span = 120000000;
+    a.tl_lanes = 37.5f;
+    a.ed_pos = 12.345678901234;
+    a.ed_solo = -1;
+    str_set(a.tl_muted, "discord.exe|mic");
+    a.popup = 0xdeadbeef;
+    a.scrolls[0] = {123456789u, 412.25f};
+    a.scroll_count = 1;
+    static char text[16384];
+    live_text(a, text, sizeof text);
+    static char parsed[16384], again[16384];
+    str_set(parsed, text); // live_parse cuts its text up
+    live_parse(parsed, &b);
+    live_text(b, again, sizeof again);
+    T(!strcmp(text, again));
+    T(b.popup == 0xdeadbeef);
+    T(b.tl_lanes == 37.5f);
+    T(!strcmp(b.tl_muted, "discord.exe|mic") && !strcmp(b.lib_search, "rust raid"));
+    char junk[] = "nothing here\r\nwin_w=5\r\n= 3\r\nscroll = 0 9\r\n";
+    live_parse(junk, &b);
+    T(b.win_w == 0 && b.ed_solo == -1 && b.scroll_count == 0 && !b.ed_path[0]);
+}
+
+// The dev window opens where it was when that's on the monitor it goes on, kept inside it; else centred there
+TEST(test_live_place)
+{
+    RECT prim = {0, 0, 2560, 1400}, side = {2560, 0, 4480, 1040};
+    RECT r = live_place_rect({100, 50, 1380, 850}, prim);
+    T(r.left == 100 && r.top == 50 && r.right == 1380 && r.bottom == 850);
+    r = live_place_rect({100, 50, 1380, 850}, side);
+    T(r.left == 2560 + (1920 - 1280) / 2 && r.top == (1040 - 800) / 2 && r.right - r.left == 1280);
+    r = live_place_rect({1800, 900, 3080, 1700}, prim); // hanging off the bottom right: pulled in
+    T(r.right == 2560 && r.bottom == 1400 && r.right - r.left == 1280);
+    r = live_place_rect({2600, 10, 5600, 2010}, side); // bigger than the monitor: its size
+    T(r.left == 2560 && r.top == 0 && r.right == 4480 && r.bottom == 1040);
+}
+
 // Moving the buffer to another drive: every file copied and checked, each list.csv after its folder's segments,
 // recording held for the switch, then only the checked old files deleted. A cancelled move leaves the old folder
 // as it was and no copies behind. Then a move on the same drive, and which of the two a move is.

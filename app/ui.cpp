@@ -698,16 +698,18 @@ static bool ui_init()
     RegisterClassExW(&wc);
 
     // Centered on the main monitor, sized for it. A test copy (REKODR_HOME) starts on the rightmost monitor instead,
-    // away from the user's work.
+    // away from the user's work, unless it's the dev window on the main one. The dev window opens where it was.
     f32 scale = GetDpiForSystem() / 96.f;
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     HMONITOR mon;
     UINT dx, dy;
-    if (is_test_copy() && rightmost_monitor(&work, &mon) && GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy) == S_OK)
+    if (is_test_copy() && !live_main() && rightmost_monitor(&work, &mon) &&
+        GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy) == S_OK)
         scale = dx / 96.f;
     i32 w = ImMin((i32)(1280 * scale), (i32)(work.right - work.left)), h = ImMin((i32)(800 * scale), (i32)(work.bottom - work.top));
     i32 x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
+    live_place(work, &x, &y, &w, &h);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"" APP_NAME, WS_OVERLAPPEDWINDOW, x, y, w, h, 0, 0, inst, 0);
     if (!hwnd) return false;
     ui_caption_colors(hwnd);
@@ -2033,6 +2035,7 @@ static bool gpu_texture_bgra(i32 w, i32 h, bool target, ID3D11Texture2D **tex, I
 #include "streamdeck.cpp"
 #include "options.cpp"
 #include "setup.cpp"
+#include "livestate.cpp"
 
 struct HelpRow { const char *keys, *what; };
 struct HelpSection { const char *title; const HelpRow *rows; i32 count; };
@@ -3116,6 +3119,7 @@ static void ui_frame()
         ImGui::NewFrame();
     }
     ui_popups_click_through();
+    live_frame();
     ImGuiContext &g = *ImGui::GetCurrentContext();
     g.DebugLogFlags = ImGuiDebugLogFlags_EventError | ImGuiDebugLogFlags_OutputToTTY |
                       (g_dev ? ImGuiDebugLogFlags_EventPopup | ImGuiDebugLogFlags_EventFocus : 0);

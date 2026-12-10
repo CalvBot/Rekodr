@@ -456,6 +456,14 @@ struct Ui {
     u32    animating;   // the players that move on their own, a bit per Player::id: keep drawing while any does
 };
 
+// livestate.cpp: the dev window (app\live.ps1, REKODR_LIVE) opens where the last one was
+static void live_load();
+static bool live_main();
+static void live_place(const RECT &work, i32 *x, i32 *y, i32 *w, i32 *h);
+static void live_start();
+static void live_frame();
+static void live_save(bool now);
+
 // Each module below owns one struct. Only the main thread changes it; the module's worker threads keep their own
 // data and report through events (EV_RECORDER, EV_AUDIO, EV_SAVE).
 
