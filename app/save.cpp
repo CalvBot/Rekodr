@@ -3591,6 +3591,7 @@ static void toast_saved(SaveKind kind, const char *path, const char *game, const
 static void toast_save_failed(SaveKind kind, const char *why);
 static void render_on_save(u32 id, i64 what, const char *text); // render.cpp
 static void render_saved_clip(const char *path, const char *game_exe);
+static void wave_after_save(const char *path); // wave.cpp
 
 // Whether a finished save of `kind` says Clip saved (sound and popup). A preview and a link aren't saved files, and a
 // Share's copy says Share ready when Share ends instead.
@@ -3625,6 +3626,7 @@ static void save_on_event(const Event &e)
         log_line("save %u: saved %s", id, e.text);
         saved_add(v->kind, v->from_us, v->to_us, e.text);
         if (v->kind == SAVE_CLIP) render_saved_clip(e.text, v->game_exe);
+        if (v->kind == SAVE_CLIP || v->kind == SAVE_SESSION || v->kind == SAVE_KEEP) wave_after_save(e.text);
         pipe_saved(v->kind, true, e.text, v);
         if (v->quiet) break;
         if (v->kind == SAVE_SESSION) sound_event(SOUND_SESSION_SAVED);

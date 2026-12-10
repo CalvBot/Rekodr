@@ -10,6 +10,10 @@
 // where you're looking rather than from the start. A finished measure is kept with the clip, in
 // Data\<name>.wave (lib_wave_path): it lives as long as the clip, and goes, or is renamed, with it.
 //
+// A saved clip or session is measured once its save finishes (wave_after_save): one file at a time, in save order,
+// by one export worker at idle priority, so the editor finds it ready. A file being measured is measured once: the
+// editor opening it shares that measure, and its view goes first.
+//
 // A .wave file: a 64-byte header (WaveHead), then for each track its levels from the finest up, one byte a value.
 // The levels' lengths follow from the finest's: each is half the one below, rounded up, down to one value.
 //
@@ -42,12 +46,15 @@ static_assert(sizeof(WaveHead) == 64, "a .wave header is 64 bytes");
 
 struct WaveData {
     volatile LONG refs;
-    volatile LONG cancel;  // the editor let go: stop measuring
+    volatile LONG wanted;  // the openers still holding it (wave_open); the last to let go stops the measure
+    volatile LONG cancel;  // nobody wants it: stop measuring
     volatile LONG state;   // 0 measuring, 1 finished, 2 failed
     volatile LONG known_count, failed_runs, workers;
     volatile f64  view_from, view_to; // what the editor shows, so that's measured first
     SRWLOCK       lock;    // claiming chunks, and building the levels above them
     i32  count;            // tracks measured: every audio track of the file, in its order
+    i32  max_workers;
+    u32  export_flags;     // EXPORT_IDLE for one measured after its save
     i32  lanes;            // the tracks the editor shows...
     i32  map[MEDIA_MAX_TRACKS]; // ...and which of the file's each one is
     i32  slices, levels, chunks;
@@ -61,9 +68,21 @@ struct WaveData {
     u64  started;
 };
 
+// The waveforms being read or measured, so a file is measured once at a time
+static SRWLOCK    g_wave_lock = SRWLOCK_INIT;
+static WaveData  *g_wave_open[8];
+static i32        g_wave_open_count;
+
 static void wave_release(WaveData *w)
 {
-    if (!w || InterlockedDecrement(&w->refs)) return;
+    if (!w) return;
+    AcquireSRWLockExclusive(&g_wave_lock);
+    bool last = !InterlockedDecrement(&w->refs);
+    if (last)
+        for (i32 i = 0; i < g_wave_open_count; i++)
+            if (g_wave_open[i] == w) g_wave_open[i] = g_wave_open[--g_wave_open_count];
+    ReleaseSRWLockExclusive(&g_wave_lock);
+    if (!last) return;
     if (w->block) HeapFree(GetProcessHeap(), 0, w->block);
     if (w->known) HeapFree(GetProcessHeap(), 0, (void *)w->known);
     HeapFree(GetProcessHeap(), 0, w);
@@ -214,7 +233,7 @@ static bool wave_measure(WaveData *w, i32 first, i32 end)
     j->out_path = Path{L"pipe:1"};
     str_set(j->out_format, "s16le");
     Proc p = {};
-    bool started = export_media_start(j, 0, &p);
+    bool started = export_media_start(j, w->export_flags, &p);
     free(j);
     HeapFree(GetProcessHeap(), 0, graph);
     if (!started) return false;
@@ -300,7 +319,7 @@ static DWORD WINAPI wave_thread(void *arg)
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     i32 n = (i32)si.dwNumberOfProcessors / 2;
-    n = n < 1 ? 1 : n > WAVE_MAX_WORKERS ? WAVE_MAX_WORKERS : n;
+    n = n < 1 ? 1 : n > w->max_workers ? w->max_workers : n;
     if (n > w->chunks) n = w->chunks;
     // This thread's reference goes to the first worker; each other one takes its own.
     InterlockedExchange(&w->workers, n);
@@ -317,24 +336,48 @@ static DWORD WINAPI wave_thread(void *arg)
     return wave_worker(w);
 }
 
-// The waveform of a file with `file_tracks` audio tracks, read from its .wave `file` or else measured into it, every
-// track. `tracks` (n of them) are the ones the editor shows, its lanes: wave_peak's track is an index into them.
-// Returns the waveform to read (the caller holds a reference and lets go with wave_release), or 0 without sound.
-static WaveData *wave_open(const Path &src, const Path &file, f64 duration, i32 file_tracks, const i32 *tracks, i32 n)
+// Sets the editor's lanes: `tracks` (n of them) are the file's tracks it shows.
+static void wave_lanes(WaveData *w, const i32 *tracks, i32 n)
 {
-    if (file_tracks <= 0 || n <= 0 || duration <= 0) return 0;
+    i32 lanes = 0;
+    for (i32 i = 0; i < n && lanes < MEDIA_MAX_TRACKS; i++)
+        if (tracks[i] >= 0 && tracks[i] < w->count) w->map[lanes++] = tracks[i];
+    MemoryBarrier();
+    w->lanes = lanes;
+}
+
+// The waveform of a file with `file_tracks` audio tracks, read from its .wave `file` or else measured into it, every
+// track. `tracks` (n of them) are the ones the editor shows, its lanes: wave_peak's track is an index into them; a
+// measure after a save shows none (background). When `file` is being measured already, this shares that measure.
+// Returns the waveform to read (the caller holds a reference and lets go with wave_close), or 0 without sound.
+static WaveData *wave_open(const Path &src, const Path &file, f64 duration, i32 file_tracks, const i32 *tracks, i32 n,
+                           bool background = false)
+{
+    if (file_tracks <= 0 || duration <= 0 || (n <= 0 && !background)) return 0;
     if (file_tracks > MEDIA_MAX_TRACKS) file_tracks = MEDIA_MAX_TRACKS;
-    if (n > MEDIA_MAX_TRACKS) n = MEDIA_MAX_TRACKS;
+    i32 slices = (i32)ceil(duration * (f64)WAVE_RATE);
+    if (slices < 1) slices = 1;
+    AcquireSRWLockExclusive(&g_wave_lock);
+    for (i32 i = 0; i < g_wave_open_count; i++) {
+        WaveData *o = g_wave_open[i];
+        if (o->cancel || o->count != file_tracks || o->slices != slices || _wcsicmp(o->file.s, file.s)) continue;
+        InterlockedIncrement(&o->refs);
+        InterlockedIncrement(&o->wanted);
+        ReleaseSRWLockExclusive(&g_wave_lock);
+        if (n > 0) wave_lanes(o, tracks, n);
+        return o;
+    }
+    ReleaseSRWLockExclusive(&g_wave_lock);
     WaveData *w = (WaveData *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(WaveData));
     if (!w) return 0;
     InitializeSRWLock(&w->lock);
     w->count = file_tracks;
-    for (i32 i = 0; i < n; i++)
-        if (tracks[i] >= 0 && tracks[i] < file_tracks) w->map[w->lanes++] = tracks[i];
+    wave_lanes(w, tracks, n);
+    w->max_workers = background ? 1 : WAVE_MAX_WORKERS;
+    w->export_flags = background ? EXPORT_IDLE : 0;
     w->duration = duration;
     w->started = GetTickCount64();
-    w->slices = (i32)ceil(duration * (f64)WAVE_RATE);
-    if (w->slices < 1) w->slices = 1;
+    w->slices = slices;
     w->chunks = (w->slices + WAVE_CHUNK - 1) / WAVE_CHUNK;
     w->view_to = duration;
     for (i32 s = w->slices;; s = (s + 1) / 2) {
@@ -361,6 +404,10 @@ static WaveData *wave_open(const Path &src, const Path &file, f64 duration, i32 
     if (slash) *slash = 0;
     SHCreateDirectoryExW(0, dir.s, 0);
     w->refs = 2; // the caller's and the thread's
+    w->wanted = 1;
+    AcquireSRWLockExclusive(&g_wave_lock);
+    if (g_wave_open_count < COUNT(g_wave_open)) g_wave_open[g_wave_open_count++] = w;
+    ReleaseSRWLockExclusive(&g_wave_lock);
     HANDLE th = thread_start(wave_thread, w);
     if (!th) {
         w->refs = 1;
@@ -371,13 +418,77 @@ static WaveData *wave_open(const Path &src, const Path &file, f64 duration, i32 
     return w;
 }
 
-// Stops measuring (if it still is) and lets go of it.
+// Lets go of it, and stops measuring (if it still is) when nobody else holds it.
 static void wave_close(WaveData **w)
 {
     if (!*w) return;
-    InterlockedExchange(&(*w)->cancel, 1);
+    if (!InterlockedDecrement(&(*w)->wanted)) InterlockedExchange(&(*w)->cancel, 1);
     wave_release(*w);
     *w = 0;
+}
+
+// Saved files waiting to be measured, in save order: each the video and its .wave
+static struct {
+    SRWLOCK lock;
+    Path    src[32], file[32];
+    i32     count;
+    bool    running;
+} g_wave_queue = {SRWLOCK_INIT};
+
+static DWORD WINAPI wave_queue_thread(void *)
+{
+    for (;;) {
+        Path src, file;
+        AcquireSRWLockExclusive(&g_wave_queue.lock);
+        if (!g_wave_queue.count) {
+            g_wave_queue.running = false;
+            ReleaseSRWLockExclusive(&g_wave_queue.lock);
+            return 0;
+        }
+        src = g_wave_queue.src[0];
+        file = g_wave_queue.file[0];
+        g_wave_queue.count--;
+        memmove(g_wave_queue.src, g_wave_queue.src + 1, g_wave_queue.count * sizeof(Path));
+        memmove(g_wave_queue.file, g_wave_queue.file + 1, g_wave_queue.count * sizeof(Path));
+        ReleaseSRWLockExclusive(&g_wave_queue.lock);
+        MediaInfo m;
+        char tagged[512];
+        if (!lib_probe(src, &m, tagged, sizeof tagged) || m.track_count <= 0) continue;
+        WaveData *w = wave_open(src, file, m.duration, m.track_count, 0, 0, true);
+        while (w && !w->state) Sleep(250);
+        wave_close(&w);
+    }
+}
+
+// A clip or session (`path`, UTF-8) was saved: measure its waveform into Data\<name>.wave, after the ones before it.
+static void wave_after_save(const char *path)
+{
+    if (!g_app.config.save_dir.s[0]) return;
+    wchar_t src[MAX_PATH], stem[256];
+    utf8_to_wide(path, src, COUNT(src));
+    const wchar_t *name = wcsrchr(src, L'\\');
+    swprintf(stem, COUNT(stem), L"%s", name ? name + 1 : src);
+    if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
+    Path file = {};
+    swprintf(file.s, MAX_PATH, L"%s\\%s.wave", save_data_dir(g_app.config.save_dir).s, stem);
+    AcquireSRWLockExclusive(&g_wave_queue.lock);
+    bool start = false;
+    if (g_wave_queue.count < COUNT(g_wave_queue.src)) {
+        swprintf(g_wave_queue.src[g_wave_queue.count].s, MAX_PATH, L"%s", src);
+        g_wave_queue.file[g_wave_queue.count++] = file;
+        start = !g_wave_queue.running;
+        g_wave_queue.running = true;
+    }
+    ReleaseSRWLockExclusive(&g_wave_queue.lock);
+    if (!start) return;
+    HANDLE th = thread_start(wave_queue_thread, 0);
+    if (th) {
+        CloseHandle(th);
+        return;
+    }
+    AcquireSRWLockExclusive(&g_wave_queue.lock);
+    g_wave_queue.running = false;
+    ReleaseSRWLockExclusive(&g_wave_queue.lock);
 }
 
 // What the editor shows, so it's measured first.
