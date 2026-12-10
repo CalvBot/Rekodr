@@ -3323,6 +3323,82 @@ TEST(test_play_gap)
     g_app.timeline.idx = before;
 }
 
+// One clip per selection: a clip saved from exactly the selection, unedited, is used again; one saved where it only
+// reaches, or edited since, is asked about; one elsewhere, or gone, isn't.
+TEST(test_clip_per_selection)
+{
+    static Saving sv;
+    sv = {};
+    i64 t0 = 5000 * TL_SEC;
+    SavedRange rs[] = {{t0, t0 + 10 * TL_SEC, SAVE_CLIP, false, "a"},
+                       {t0 + 20 * TL_SEC, t0 + 30 * TL_SEC, SAVE_CLIP, false, "b"},
+                       {t0, t0 + 60 * TL_SEC, SAVE_SESSION, false, "s"},
+                       {t0 + 40 * TL_SEC, t0 + 50 * TL_SEC, SAVE_CLIP, true, "g"}};
+    for (const SavedRange &r : rs) sv.saved[sv.saved_count++] = r;
+    bool exact;
+    T(tl_clip_saved_in(sv, t0, t0 + 10 * TL_SEC, &exact) == 0 && exact);
+    T(tl_clip_saved_in(sv, t0 + 2 * TL_SEC, t0 + 10 * TL_SEC, &exact) == 0 && !exact); // In moved
+    T(tl_clip_saved_in(sv, t0 + 5 * TL_SEC, t0 + 25 * TL_SEC, &exact) == 1 && !exact); // both: the newer
+    T(tl_clip_saved_in(sv, t0 + 10 * TL_SEC, t0 + 20 * TL_SEC, &exact) == -1); // between them: only the session
+    T(tl_clip_saved_in(sv, t0 + 40 * TL_SEC, t0 + 50 * TL_SEC, &exact) == -1); // its file has gone
+
+    // Edited: anything but the height a clip is kept at
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path keep = g_app.config.save_dir;
+    swprintf(g_app.config.save_dir.s, MAX_PATH, L"%srekodr-test-oneclip-%u", temp, GetCurrentProcessId());
+    Path data = save_data_dir(g_app.config.save_dir), clips = path_join(g_app.config.save_dir, L"Clips");
+    SHCreateDirectoryExW(0, data.s, 0);
+    SHCreateDirectoryExW(0, clips.s, 0);
+    Path clip = path_join(clips, L"Clip 1.mp4"), edit = path_join(data, L"Clip 1.edit.txt");
+    FILE *f = _wfopen(clip.s, L"wb");
+    if (f) fclose(f);
+    char clip8[MAX_PATH * 3];
+    wide_to_utf8(clip.s, clip8, sizeof clip8);
+    T(!tl_clip_edited(clip8));
+    static EditRecord e;
+    e = {};
+    e.height = 720;
+    edit_write(edit, e);
+    T(!tl_clip_edited(clip8));
+    e.fade_in = 1;
+    edit_write(edit, e);
+    T(tl_clip_edited(clip8));
+
+    // The buttons: the same selection saved and unedited is used as it is; edited, it's asked about
+    Timeline &tl = g_app.timeline;
+    static Saving was;
+    was = g_app.saving;
+    static Timeline keep_tl;
+    keep_tl = tl;
+    g_app.saving = {};
+    g_app.saving.saved_loaded = true;
+    g_app.saving.saved[0] = {t0, t0 + 10 * TL_SEC, SAVE_CLIP, false, ""};
+    str_set(g_app.saving.saved[0].path, clip8);
+    g_app.saving.saved_count = 1;
+    tl.sel_in = t0, tl.sel_out = t0 + 10 * TL_SEC;
+    tl.job = 0, tl.job_edit = false, tl.share_step = TL_SHARE_NONE, tl.ask_act = TL_ACT_NONE, tl.quick = false;
+    DeleteFileW(edit.s);
+    tl_clip_act(TL_ACT_SAVE);
+    T(!tl.job && !tl.ask_act && strstr(tl.note, "Saved already as Clip 1.mp4"));
+    edit_write(edit, e);
+    tl_clip_act(TL_ACT_SAVE);
+    T(!tl.job && tl.ask_act == TL_ACT_SAVE && !strcmp(tl.ask_path, clip8));
+    tl.ask_act = TL_ACT_NONE;
+    tl.sel_in = t0 + TL_SEC; // In moved: asked too
+    tl_clip_act(TL_ACT_SHARE, "host");
+    T(tl.ask_act == TL_ACT_SHARE && !strcmp(tl.ask_host, "host") && tl.share_step == TL_SHARE_NONE);
+    g_app.saving = was;
+    tl = keep_tl;
+
+    DeleteFileW(edit.s);
+    DeleteFileW(clip.s);
+    RemoveDirectoryW(data.s);
+    RemoveDirectoryW(clips.s);
+    RemoveDirectoryW(g_app.config.save_dir.s);
+    g_app.config.save_dir = keep;
+}
+
 // Older footage where runs overlap: a Play piece maps its file as the save makes it. The earlier run is cut where
 // the next starts, segments the next run covers and ones with no length are left out, so the file's times and the
 // wall clock agree both ways and the map is as long as the file. A stretch with more segments than a piece holds

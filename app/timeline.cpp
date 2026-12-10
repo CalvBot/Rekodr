@@ -627,6 +627,18 @@ static MediaInfo tl_share_guess()
     return m;
 }
 
+// The Share's read of the clip saved as `path` (UTF-8), the step after its save
+static void tl_share_read(const char *path)
+{
+    Timeline &tl = g_app.timeline;
+    if (g_tl_probe.state == 1) return tl_share_end(false, "Busy: try again in a moment");
+    wchar_t w[MAX_PATH];
+    utf8_to_wide(path, w, MAX_PATH);
+    if (!share_probe_start(&g_tl_probe, w)) return tl_share_end(false, "Couldn't read the clip");
+    tl.share_step = TL_SHARE_READING;
+    str_set(tl.share_line, "Getting it ready");
+}
+
 // Each frame and tick while a Share runs: the save, the read, then the share's step and percent, then its end.
 static void tl_share_poll()
 {
@@ -635,12 +647,7 @@ static void tl_share_poll()
         SaveJobView *v = save_view(tl.job);
         if (v && v->state < SAVE_DONE) return;
         if (!v || v->state != SAVE_DONE) return tl_share_end(false, v && v->error[0] ? v->error : "The save didn't finish");
-        if (g_tl_probe.state == 1) return tl_share_end(false, "Busy: try again in a moment");
-        wchar_t w[MAX_PATH];
-        utf8_to_wide(v->path, w, MAX_PATH);
-        if (!share_probe_start(&g_tl_probe, w)) return tl_share_end(false, "Couldn't read the clip");
-        tl.share_step = TL_SHARE_READING;
-        str_set(tl.share_line, "Getting it ready");
+        tl_share_read(v->path);
     } else if (tl.share_step == TL_SHARE_READING) {
         i32 read = share_probe_done(&g_tl_probe);
         if (!read) return;
@@ -671,15 +678,147 @@ static void tl_share_cancel()
     tl_share_end(false, "Cancelled");
 }
 
-// Share the selection (host: a link there; 0 Share's rule)
-static void tl_share(const char *host)
+// Share the selection (host: a link there; 0 Share's rule): saved as a clip, then shared. False when it can't start.
+static bool tl_share(const char *host)
 {
     Timeline &tl = g_app.timeline;
-    if (tl_sharing() || !tl_save(SAVE_CLIP, false)) return;
+    if (tl_sharing() || !tl_save(SAVE_CLIP, false)) return false;
     tl.share_step = TL_SHARE_SAVING;
     str_set(tl.share_host, host ? host : "");
     str_set(tl.share_line, "Saving the clip");
     log_line("timeline: share queued%s%s", host ? " to " : "", host ? host : "");
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One clip per selection: Save clip, Save and edit and Share use a clip already saved from exactly the selection,
+// with no edit since, instead of saving it again. A clip saved where the selection only reaches, or edited since,
+// isn't saved over or copied without a word: "Save and replace" (the new clip, then the old one to the Recycle Bin)
+// or "Save as new" is asked first.
+
+enum { TL_ACT_NONE, TL_ACT_SAVE, TL_ACT_EDIT, TL_ACT_SHARE };
+
+// The clip saved from the buffer that reaches into [a, z] and is still there, as saved.tsv has it: one from
+// exactly [a, z] (*exact), else the newest. Its index in `sv.saved`, or -1.
+static i32 tl_clip_saved_in(const Saving &sv, i64 a, i64 z, bool *exact)
+{
+    i32 best = -1;
+    *exact = false;
+    for (i32 i = sv.saved_count - 1; i >= 0; i--) {
+        const SavedRange &r = sv.saved[i];
+        if (r.gone || r.kind != SAVE_CLIP || r.to_us <= a || r.from_us >= z) continue;
+        if (r.from_us == a && r.to_us == z) {
+            *exact = true;
+            return i;
+        }
+        if (best < 0) best = i;
+    }
+    return best;
+}
+
+static void edit_read(const Path &file, EditRecord *e); // editor.cpp
+static bool edit_is_default(const EditRecord &e);
+
+// Whether the clip saved as `path` (UTF-8) has been edited: an edit of more than the height it's kept at, which a
+// clip saved from the buffer gets from its game (render_saved_clip).
+static bool tl_clip_edited(const char *path)
+{
+    const char *file = strrchr(path, '\\');
+    wchar_t stem[256];
+    utf8_to_wide(file ? file + 1 : path, stem, COUNT(stem));
+    if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
+    Path ef = {};
+    swprintf(ef.s, MAX_PATH, L"%s\\%s.edit.txt", save_data_dir(g_app.config.save_dir).s, stem);
+    if (!path_is_file(ef.s)) return false;
+    static EditRecord e;
+    e = {};
+    edit_read(ef, &e);
+    e.height = 0;
+    return !edit_is_default(e);
+}
+
+static void tl_quick_done();
+
+// Starts `act` on a new clip of the selection; `replace` (UTF-8) goes to the Recycle Bin once it's saved.
+static void tl_clip_go(u8 act, const char *host, const char *replace)
+{
+    Timeline &tl = g_app.timeline;
+    bool ok = act == TL_ACT_SHARE ? tl_share(host) : tl_save(SAVE_CLIP, act == TL_ACT_EDIT);
+    if (!ok) return;
+    str_set(tl.replace_path, replace ? replace : "");
+    tl.replace_job = replace ? tl.job : 0;
+    if (replace) log_line("timeline: save %u replaces %s", tl.job, replace);
+    if (act == TL_ACT_SAVE) tl_quick_done();
+}
+
+// `act` on the clip already saved as `path` (UTF-8)
+static void tl_clip_use(u8 act, const char *path, const char *host)
+{
+    Timeline &tl = g_app.timeline;
+    const char *file = strrchr(path, '\\');
+    log_line("timeline: the selection is saved already as %s", path);
+    if (act == TL_ACT_EDIT) {
+        ui_show(SCREEN_EDITOR);
+        editor_open_file(path);
+    } else if (act == TL_ACT_SHARE) {
+        str_set(tl.share_host, host ? host : "");
+        tl.erase_step = TL_ERASE_NONE;
+        tl_share_read(path);
+    } else {
+        snprintf(tl.note, sizeof tl.note, "Saved already as %s", file ? file + 1 : path);
+        tl.note_warn = false;
+        tl.share_step = TL_SHARE_NONE;
+        tl.erase_step = TL_ERASE_NONE;
+        tl.job = 0;
+        tl_quick_done();
+    }
+}
+
+// Save clip (TL_ACT_SAVE), Save and edit and Share (to `host`, 0 = Share's rule) of the selection
+static void tl_clip_act(u8 act, const char *host = 0)
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || tl_sharing() || tl.ask_act) return;
+    saved_load();
+    bool exact;
+    i32 i = tl_clip_saved_in(g_app.saving, tl.sel_in, tl.sel_out, &exact);
+    if (i >= 0) {
+        const SavedRange &r = g_app.saving.saved[i];
+        wchar_t w[MAX_PATH * 2];
+        utf8_to_wide(r.path, w, COUNT(w));
+        if (!path_is_file(w)) i = -1; // gone since saved_check last looked
+        else if (exact && !tl_clip_edited(r.path)) return tl_clip_use(act, r.path, host);
+    }
+    if (i < 0) return tl_clip_go(act, host, 0);
+    tl.ask_act = act;
+    str_set(tl.ask_host, host ? host : "");
+    str_set(tl.ask_path, g_app.saving.saved[i].path);
+    log_line("timeline: asking whether to replace %s", tl.ask_path);
+}
+
+// The question tl_clip_act asks: "Save and replace" the clip saved there, or "Save as new". Escape asks nothing more.
+static void tl_replace_dialog()
+{
+    Timeline &tl = g_app.timeline;
+    if (tl.ask_act && !ImGui::IsPopupOpen("Replace the clip")) ImGui::OpenPopup("Replace the clip");
+    if (!kit_dialog_begin("Replace the clip")) {
+        tl.ask_act = TL_ACT_NONE;
+        return;
+    }
+    const char *file = strrchr(tl.ask_path, '\\');
+    i32 b = kit_confirm("Replace the saved clip?", file ? file + 1 : tl.ask_path,
+                        "Save and replace puts the clip saved here in the Recycle Bin.", 0, 0, false,
+                        "Save and replace", KIT_PRIMARY, "Save as new");
+    if (b || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        u8 act = tl.ask_act;
+        char host[64];
+        str_set(host, tl.ask_host);
+        tl.ask_act = TL_ACT_NONE;
+        ImGui::CloseCurrentPopup();
+        if (b) tl_clip_go(act, host[0] ? host : 0, b == 1 ? tl.ask_path : 0);
+        else tl_quick_done();
+    }
+    kit_dialog_end();
 }
 
 // The Share menu's state of the selection's Share: the save, the read and the share as one running step, then how
@@ -715,10 +854,20 @@ static ShareMenuState tl_share_menu_state()
 }
 
 // After "Save and edit": open the editor once the file is there. A Share goes on a step.
+static bool library_delete_file(const char *path); // library.cpp
+
 static void tl_check_job()
 {
     Timeline &tl = g_app.timeline;
     tl_share_poll();
+    if (tl.replace_path[0]) {
+        SaveJobView *v = save_view(tl.replace_job);
+        if (!v || v->state >= SAVE_DONE) {
+            if (v && v->state == SAVE_DONE && !library_delete_file(tl.replace_path))
+                str_set(tl.note, "Saved as a new clip: the one saved there couldn't be replaced"), tl.note_warn = true;
+            tl.replace_path[0] = 0;
+        }
+    }
     if (!tl.job_edit) return;
     SaveJobView *v = save_view(tl.job);
     if (v && v->state < SAVE_DONE) return;
@@ -941,6 +1090,7 @@ static bool tl_save(SaveKind kind, bool edit)
     if (!id) return false;
     tl.job = id;
     tl.job_edit = edit;
+    tl.note[0] = 0;
     tl.job_played = false;
     if (tl.share_step >= TL_SHARE_DONE) tl.share_step = TL_SHARE_NONE; // the status shows this save now
     tl.erase_step = TL_ERASE_NONE;
@@ -1159,6 +1309,7 @@ static void tl_status_drop(bool played)
     Timeline &tl = g_app.timeline;
     if (tl_sharing() || tl.job_edit) return;
     if (tl.share_step >= TL_SHARE_DONE) tl.share_step = TL_SHARE_NONE;
+    tl.note[0] = 0;
     SaveJobView *v = save_view(tl.job);
     if (!v || v->state >= SAVE_DONE) tl.job = 0;
     else if (played) tl.job_played = true;
@@ -1644,10 +1795,8 @@ static void tl_keys(i64 now)
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) tl_move_selection(step);
     if (ImGui::IsKeyPressed(ImGuiKey_I, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false)) tl_set_edge(true, tl_playhead());
     if (ImGui::IsKeyPressed(ImGuiKey_O, false) || ImGui::IsKeyPressed(ImGuiKey_E, false)) tl_set_edge(false, tl_playhead());
-    if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
-        tl_save(SAVE_CLIP, false);
-        tl_quick_done();
-    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
+        tl_clip_act(TL_ACT_SAVE);
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) tl_quick_done();
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl.sel_in && tl.sel_out > tl.sel_in && !tl.folder.s[0])
         tl.erase_ask = true;
@@ -3972,10 +4121,7 @@ static void screen_timeline()
         f32 w1 = 104 * s, w4 = 112 * s, w2 = 124 * s, w3 = 108 * s;
         f32 xr = top.x + avail.x - (w1 + w4 + w2 + w3 + fh + 4 * bgap);
         ImGui::SetCursorScreenPos(ImVec2(xr, ty));
-        if (kit_button(ICON_SAVE "  Save clip", KIT_PRIMARY, ImVec2(w1, 0), can)) {
-            tl_save(SAVE_CLIP, false);
-            tl_quick_done();
-        }
+        if (kit_button(ICON_SAVE "  Save clip", KIT_PRIMARY, ImVec2(w1, 0), can)) tl_clip_act(TL_ACT_SAVE);
         ImGui::SameLine(0, bgap);
         bool sharing = tl_sharing();
         ShareMenuState js = tl_share_menu_state();
@@ -3994,21 +4140,21 @@ static void screen_timeline()
                               kit_px(8), js.progress, COL_TEXT);
         }
         if (sb == 1 && sharing) tl_share_cancel();
-        else if (sb == 1) tl_share(0);
+        else if (sb == 1) tl_clip_act(TL_ACT_SHARE);
         else if (sb == 2) ImGui::OpenPopup("tl_share_menu");
         kit_popup_style_push(8);
         if (ImGui::BeginPopup("tl_share_menu")) {
             MediaInfo m = tl_share_guess();
             char pick[64];
             i32 r = share_menu_body(share_decide(m, 0), m, 0, js, 0, 0, pick);
-            if (r == SHARE_MENU_SHARE) tl_share(0);
-            else if (r == SHARE_MENU_HOST) tl_share(pick);
+            if (r == SHARE_MENU_SHARE) tl_clip_act(TL_ACT_SHARE);
+            else if (r == SHARE_MENU_HOST) tl_clip_act(TL_ACT_SHARE, pick);
             else if (r == SHARE_MENU_CANCEL) tl_share_cancel();
             ImGui::EndPopup();
         }
         kit_popup_style_pop();
         ImGui::SameLine(0, bgap);
-        if (kit_button(ICON_EDIT "  Save and edit", KIT_SECONDARY, ImVec2(w2, 0), can)) tl_save(SAVE_CLIP, true);
+        if (kit_button(ICON_EDIT "  Save and edit", KIT_SECONDARY, ImVec2(w2, 0), can)) tl_clip_act(TL_ACT_EDIT);
         ImGui::SameLine(0, bgap);
         ImVec2 ses_pos = ImGui::GetCursorScreenPos();
         if (kit_button(ICON_GAME "  Session...", KIT_SECONDARY, ImVec2(w3, 0), can) || g_tl_session_show)
@@ -4018,6 +4164,7 @@ static void screen_timeline()
         // Only the buffer's own footage: a folder the buffer left isn't trimmed or deleted from
         if (kit_icon_button(ICON_DELETE, "##erase", KIT_GHOST, has_sel && !busy && !tl.folder.s[0])) tl.erase_ask = true;
         tl_erase_dialog();
+        tl_replace_dialog();
 
         // The selection: start, end and length, and a button to clear it
         const char *edge_w = g_app.config.clock_24h ? "00:00:00.0" : "00:00:00.0 pm";
@@ -4084,6 +4231,10 @@ static void screen_timeline()
                 ShareJobView j = share_job(tl.share);
                 if (j.state == SHARE_MAKING || j.state == SHARE_UPLOADING) progress = j.progress;
             }
+        } else if (tl.note[0]) {
+            str_set(status, tl.note);
+            icon = tl.note_warn ? ICON_WARNING : ICON_CHECK;
+            ink = tl.note_warn ? COL_WARN : COL_OK;
         } else if (v) {
             const char *kind = v->kind == SAVE_SESSION ? "session" : "clip";
             if (v->state == SAVE_QUEUED) str_set(status, "Waiting for another save to finish");
