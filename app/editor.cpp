@@ -25,12 +25,18 @@ static void adv_apply_volumes();
 static void adv_resync();
 static void adv_cam_close();
 
+// What the editor lets be heard of a track at `t`: its volume, 0 while it's muted (Editor::muted).
+static f64 ed_vol_heard(i32 track, f64 t)
+{
+    return g_app.editor.muted[track] ? 0 : vol_at(g_app.editor.edit, track, t);
+}
+
 static bool edit_is_default(const EditRecord &e)
 {
     if (e.mode == EDIT_ADVANCED) return false;
     if (e.piece_count || e.key_count || e.fade_in > 0 || e.fade_out > 0) return false;
     for (i32 t = 0; t <= EDIT_MASTER; t++)
-        if (e.muted[t] || e.boost[t] != 0 || e.vol_count[t]) return false;
+        if (e.boost[t] != 0 || e.vol_count[t]) return false;
     for (i32 c = 0; c < EDIT_COLORS; c++)
         if (e.color_count[c]) return false;
     return !e.layer_on_count && !e.height;
@@ -135,12 +141,8 @@ static void edit_read(const Path &file, EditRecord *e)
             while (*v && *v != ' ') v++;
             if (t < 0 || t > EDIT_MASTER) continue;
             if (!strcmp(k, "volume")) {
-                i32 muted = 0;
                 f32 vol = 1;
-                if (sscanf_s(v, "%f %d", &vol, &muted) >= 1) {
-                    e->boost[t] = vol - 1;
-                    e->muted[t] = muted != 0;
-                }
+                if (sscanf_s(v, "%f", &vol) == 1) e->boost[t] = vol - 1;
             } else if (e->vol_count[t] < EDIT_MAX_VOL_KEYS) {
                 VolKey vk = {};
                 i32 ease = EASE_LINEAR;
@@ -182,8 +184,8 @@ static void edit_write(const Path &file, const EditRecord &e)
                    "# from the item before, seconds, then the webcam's centre x y and width as parts of the picture;\n"
                    "# track 0 the picture, 1 + n audio track n, 33 the webcam; start on the sequence,\n"
                    "# from and to in the video), item keys (item z time zoom x y ease, or item b, c, s or v for\n"
-                   "# brightness, contrast, saturation or volume, then time value ease; times in the video),\n"
-                   "# muted tracks (volume = track 1 1); eases 0 linear 1 smooth 2 in 3 out 4 hold\n");
+                   "# brightness, contrast, saturation or volume, then time value ease; times in the video);\n"
+                   "# eases 0 linear 1 smooth 2 in 3 out 4 hold\n");
         for (i32 i = 0; i < e.item_count; i++) {
             const EditItem &it = e.items[i];
             fprintf(f, "item = %d %d %.3f %.3f %.3f %d %.3f %.3f %.3f %.4f %.4f %.4f\n", it.id, it.track, it.start, it.from,
@@ -195,8 +197,6 @@ static void edit_write(const Path &file, const EditRecord &e)
                 fprintf(f, "ikey = %d z %.3f %.3f %.4f %.4f %d\n", q.item, q.t, q.v, q.x, q.y, q.ease);
             else fprintf(f, "ikey = %d %c %.3f %.3f %d\n", q.item, "zbcsv"[q.what], q.t, q.v, q.ease);
         }
-        for (i32 t = 0; t < MEDIA_MAX_TRACKS; t++)
-            if (e.muted[t]) fprintf(f, "volume = %d 1 1\n", t);
         edit_write_layers(f, e);
         if (e.height) fprintf(f, "height = %d\n", e.height);
         fclose(f);
@@ -205,7 +205,8 @@ static void edit_write(const Path &file, const EditRecord &e)
     }
     fprintf(f, "# Rekodr edit: pieces kept in the order they play (from to, seconds; then f fade or x crossfade and\n"
                "# its length when the piece before goes into it that way), fades from and to black (in out, seconds),\n"
-               "# zoom keys (time zoom x y ease), volumes (track volume muted), volume keys (track time volume ease); track m is the whole mix;\n"
+               "# zoom keys (time zoom x y ease), volumes (track volume), volume keys (track time volume ease);\n"
+               "# track m is the whole mix;\n"
                "# colour keys (b brightness, c contrast or s saturation, time value ease; 1 = as recorded);\n"
                "# eases 0 linear 1 smooth 2 in 3 out 4 hold\n");
     for (i32 i = 0; i < e.piece_count; i++) {
@@ -220,7 +221,7 @@ static void edit_write(const Path &file, const EditRecord &e)
         char id[8];
         if (t == EDIT_MASTER) str_set(id, "m");
         else snprintf(id, sizeof id, "%d", t);
-        if (e.muted[t] || e.boost[t] != 0) fprintf(f, "volume = %s %.3f %d\n", id, 1 + e.boost[t], e.muted[t] ? 1 : 0);
+        if (e.boost[t] != 0) fprintf(f, "volume = %s %.3f\n", id, 1 + e.boost[t]);
         for (i32 k = 0; k < e.vol_count[t]; k++)
             fprintf(f, "vkey = %s %.3f %.3f %d\n", id, e.vol[t][k].t, e.vol[t][k].v, e.vol[t][k].ease);
     }
@@ -571,10 +572,10 @@ static void ed_apply_volumes()
     i32 n = ed_tracks(ed.item.info, tracks, MEDIA_MAX_TRACKS);
     // At the playhead: each track's volume times the whole mix's (the engines can't go past 100%). Only what's
     // changed is handed over, since this runs every frame while playing.
-    f64 master = vol_heard(ed.edit, EDIT_MASTER, p.pos) * fade_gain(ed.edit, ed_duration(), ed_play_piece(), p.pos);
+    f64 master = ed_vol_heard(EDIT_MASTER, p.pos) * fade_gain(ed.edit, ed_duration(), ed_play_piece(), p.pos);
     for (i32 i = 0; i < n; i++) {
         i32 t = tracks[i];
-        f32 v = (f32)(vol_heard(ed.edit, t, p.pos) * master);
+        f32 v = (f32)(ed_vol_heard(t, p.pos) * master);
         if (ed.solo >= 0 && t != ed.solo) v = 0;
         if (!ed_hear(t, v)) continue;
         if (p.track_engine_count) {
@@ -662,6 +663,7 @@ static void editor_open(const LibItem &item)
     ed.lane_drag = 0;
     ed.lane_scroll = 0;
     ed.solo = -1;
+    memset(ed.muted, 0, sizeof ed.muted);
     ed.view_from = ed.view_span = 0;
     memset(ed.sel, 0, sizeof ed.sel);
     ed.play_piece = -1;
@@ -1963,7 +1965,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
         i32 l = row.lane, s = row.slot;
         f32 y0 = row.y0, y1 = row.y1;
         if (row.scrolls) ImGui::PushClipRect(ImVec2(o.x, area0), ImVec2(bx1, area1), true);
-        bool muted = s >= 0 && ed.edit.muted[s];
+        bool muted = s >= 0 && ed.muted[s];
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(bx0 - gap, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersLeft);
         dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersRight);
         u32 kind_rgb = s >= 0 ? KIND_LOOK[ed_track_kind(row.name, s)].rgb : 0;
@@ -1977,8 +1979,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
             ImGui::SetCursorScreenPos(ImVec2(gx, by));
             kit_next_tip(muted ? "Unmute this track" : "Mute this track");
             if (kit_icon_button(muted ? ICON_MUTE : ICON_VOLUME, "##mute", KIT_GHOST, true, muted)) {
-                ed.edit.muted[s] = !muted;
-                ed.dirty = true;
+                ed.muted[s] = !muted;
                 muted = !muted;
             }
             bool solo = ed.solo == s;
@@ -2045,7 +2046,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
                         f32 q;
                         if (!wave_peak(ed.wave, i, t0, t1, &q)) continue;
                         got = true;
-                        q *= (f32)vol_heard(ed.edit, tracks[i], tm);
+                        q *= (f32)ed_vol_heard(tracks[i], tm);
                         pk = q > pk ? q : pk;
                     }
                 } else {
@@ -2056,7 +2057,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
                     dl->AddRectFilled(ImVec2(x, y1 - kit_px(2)), ImVec2(x + step, y1), IM_COL32(142, 147, 156, 40));
                     continue;
                 }
-                f32 g = (f32)vol_heard(ed.edit, s, tm), e = pk * g / 2;
+                f32 g = (f32)ed_vol_heard(s, tm), e = pk * g / 2;
                 f32 hh = sqrtf(e < 1 ? e : 1) * reach;
                 if (hh < 0.5f) continue;
                 u32 col = ed_rgba(kind_rgb, s == EDIT_MASTER ? (kept ? 64 : 24) : (kept ? 110 : 34));
@@ -2156,9 +2157,8 @@ static void ed_caption(const char *label)
 // frames counted at the file's real rate. The sequence starts at timecode 00:00:00:00 and mixes to stereo.
 // A Simple edit is its pieces one after another, each a clip on every track; an Advanced edit is its items, each a
 // clip on its own track where it was put. The video track has the zoom as Basic Motion keys, and each recorded
-// track (the Mix left out) its volume as Audio Levels keys (a Simple edit's times the whole mix's); muted tracks are
-// turned off. Eased curves are written as keys a fifth of a second apart. Key times count frames from the start of
-// the file.
+// track (the Mix left out) its volume as Audio Levels keys (a Simple edit's times the whole mix's); every track is
+// on. Eased curves are written as keys a fifth of a second apart. Key times count frames from the start of the file.
 // Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
 // its cut; a fade dissolves to or from black (end-black, start-black).
 // A stereo track is a linked pair of channel tracks marked Stereo (one stereo track once in Premiere), a mono Mic or
@@ -2425,7 +2425,7 @@ static bool ed_export_xml(Path *out)
             for (i32 k = 0; k < ncs; k++) {
                 const XmlClip &c = cs[k];
                 trans_before(cs, ncs, k, true);
-                clip_head(seq_base[seq_track + ch] + k, c, !e.muted[t] && !e.muted[EDIT_MASTER], n == 2 ? "stereo" : "mono");
+                clip_head(seq_base[seq_track + ch] + k, c, true, n == 2 ? "stereo" : "mono");
                 fprintf(f, "<sourcetrack><mediatype>audio</mediatype><trackindex>%d</trackindex></sourcetrack>\n", slots * t + ch + 1);
                 if (n == 2) // the pair stays together
                     for (i32 l = 0; l < 2; l++)
