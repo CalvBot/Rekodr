@@ -77,6 +77,31 @@ static void game_from_name(const char *tmpl, const char *name, char *out, i32 ca
 // ---------------------------------------------------------------------------------------------------------------
 // Workers
 
+// A clip Discord saved names its audio tracks by who they are: "0:all" (the mix, always the first), "<user id>:voice"
+// for each person, "<id or 0>:application" for the shared app, and often "0:all_copy" (the mix again, always the
+// last). As the library keeps them: "0:all" is the Mix, each voice "<name> (chat)" (the name from VoiceStreams,
+// else the id), the app "Application", and the copy of the mix is left out, so nothing plays twice. Raw names in a
+// cache written before are taken the same way.
+static void lib_discord_tracks(MediaInfo *m)
+{
+    if (m->track_count < 2 || strcmp(m->tracks[0], "0:all")) return;
+    str_set(m->tracks[0], "Mix");
+    for (i32 t = 1; t < m->track_count; t++) {
+        char *title = m->tracks[t], *colon = strchr(title, ':');
+        if (!colon) continue;
+        if (!strcmp(colon, ":all_copy")) {
+            if (t == m->track_count - 1) m->track_count--;
+            else snprintf(title, 32, "Mix (copy)");
+        } else if (!strcmp(colon, ":application")) snprintf(title, 32, "Application");
+        else if (!strcmp(colon, ":voice")) {
+            char id[24], name[64];
+            snprintf(id, sizeof id, "%.*s", (int)(colon - title), title);
+            if (!voicestreams_user_name(id, name, sizeof name)) str_set(name, id);
+            snprintf(title, 32, "%.24s (chat)", name);
+        }
+    }
+}
+
 // The probe cache: key = value lines next to the strip.
 static bool lib_cache_read(const Path &cache, u64 key, MediaInfo *m, char *tagged, i32 tagged_cap)
 {
@@ -106,7 +131,9 @@ static bool lib_cache_read(const Path &cache, u64 key, MediaInfo *m, char *tagge
         else if (!strcmp(k, "duration")) { m->duration = atof(v); ok = true; }
     }
     fclose(f);
-    return ok && cam && !bad && m->duration > 0;
+    if (!(ok && cam && !bad && m->duration > 0)) return false;
+    lib_discord_tracks(m);
+    return true;
 }
 
 static void lib_cache_write(const Path &cache, u64 key, const MediaInfo &m, const char *tagged)
@@ -147,6 +174,7 @@ static bool lib_probe_info(const MediaProbe &p, MediaInfo *m, char *tagged, i32 
         }
     }
     if (starts_with(p.comment, "rekodr") && p.genre[0]) snprintf(tagged, tagged_cap, "%s", p.genre);
+    lib_discord_tracks(m);
     return m->duration > 0;
 }
 
@@ -2131,9 +2159,26 @@ static void game_from_name(const char *tmpl, const char *name, char *out, i32 ca
 // The game in the name of a video Rekodr didn't save, when it is sure: the name starts with a game `known` knows
 // and the rest is only numbers (a date and time) and words other recorders add, as in ShadowPlay's "Overwatch 2
 // 2024.01.15 - 20.14.03.02.DVR" or the Game Bar's "Minecraft 2024-01-15 20-14-03". The longest such start wins.
+// Discord's clips end in "_<uuid>" instead ("Overwatch_13f42b6b-cc7a-4451-a7ad-d0e082dfde9e"): the whole start
+// before it, its '_' as spaces, is the game when `known` knows it ("Screen_1" and typed titles give none).
 // `known` puts a game's own name in its out and says whether it is one.
 static bool game_guess(const char *name, bool (*known)(const char *, char *, i32), char *out, i32 cap)
 {
+    size_t whole = strlen(name);
+    if (whole > 37 && name[whole - 37] == '_') {
+        const char *u = name + whole - 36;
+        bool uuid = true;
+        for (i32 i = 0; i < 36; i++)
+            uuid = uuid && (i == 8 || i == 13 || i == 18 || i == 23 ? u[i] == '-' : isxdigit((u8)u[i]) != 0);
+        if (uuid) {
+            char start[128];
+            snprintf(start, sizeof start, "%.*s", (int)(whole - 37), name);
+            for (char *c = start; *c; c++)
+                if (*c == '_') *c = ' ';
+            char *s = trim(start);
+            return *s && known(s, out, cap);
+        }
+    }
     static const char *const extra[] = {"dvr", "clip", "replay", "am", "pm"};
     enum { MAX_WORDS = 24 };
     i32 at[MAX_WORDS], len[MAX_WORDS], n = 0;
@@ -5314,7 +5359,8 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
     Library &lib = g_app.library;
     Player &p = lib.player;
     const MediaInfo &mi = lib.playing.info;
-    i32 tracks = p.audio_count ? p.audio_count : mi.track_count;
+    // the library's tracks: a stream it leaves out (a Discord clip's copy of its mix) isn't offered or played
+    i32 tracks = p.audio_count && (!mi.track_count || p.audio_count < mi.track_count) ? p.audio_count : mi.track_count;
     bool has_mix = edit_has_mix(mi) && tracks >= 2;
     i32 first_real = has_mix ? 1 : 0, real = tracks - first_real;
     f32 vol_w = kit_px(96), sound_w = real > 1 ? kit_px(180) : 0;
@@ -5375,7 +5421,7 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
     if (p.engine && p.loaded && (tracks_changed || g_lib_sound_gen != p.gen)) {
         // The Mix or one track plays on the video's engine; several each get their own engine, mixed by Windows.
         i32 list[MEDIA_MAX_TRACKS];
-        i32 n = lib_sound_plan(has_mix, p.audio_count, p.sound_mask, list);
+        i32 n = lib_sound_plan(has_mix, tracks, p.sound_mask, list);
         if (n <= 1) {
             player_clear_tracks(&p);
             player_set_sound(&p, n == 1 ? list[0] : 0);

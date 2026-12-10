@@ -2721,7 +2721,58 @@ TEST(test_game_guess)
     T(!game_guess("Minecraft", test_known, g, sizeof g));                  // no date or time after it
     T(!game_guess("2024-01-15 20-14-03", test_known, g, sizeof g));        // OBS: no game in it
     T(!game_guess("Holiday 2024-01-15", test_known, g, sizeof g));
+    // Discord's clips: the start before "_<uuid>"
+    T(game_guess("Overwatch_13f42b6b-cc7a-4451-a7ad-d0e082dfde9e", test_known, g, sizeof g) && !strcmp(g, "Overwatch"));
+    T(!game_guess("Screen_1_00e6ddea-a00a-4d9e-8b00-975773ff70b2", test_known, g, sizeof g));
+    T(!game_guess("You_Know_This_Song__a0b18aa2-7c1d-4e2f-9a3b-0c1d2e3f4a5b", test_known, g, sizeof g));
+    T(!game_guess("Overwatch_13f42b6b-cc7a-4451-a7ad-d0e082dfdeXX", test_known, g, sizeof g));
 }
+
+// Discord's clip files: the mix is the Mix, each person a chat track named through VoiceStreams (else by id), the
+// shared app Application, and the copy of the mix at the end left out; other files keep their tracks
+TEST(test_discord_clip_tracks)
+{
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    swprintf(g_voicestreams_dir, MAX_PATH, L"%srekodr-vs-%lu", tmp, GetCurrentProcessId());
+    Path on = {};
+    swprintf(on.s, MAX_PATH, L"%s\\clips-on", g_voicestreams_dir);
+    SHCreateDirectoryExW(0, on.s, 0);
+    Path exe = path_join(on, L"discord-sam_k-220939044471701506.exe");
+    CloseHandle(CreateFileW(exe.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0)); // no File description: by its name
+    char name[64];
+    T(voicestreams_user_name("220939044471701506", name, sizeof name) && !strcmp(name, "sam_k"));
+    T(!voicestreams_user_name("450827036068544522", name, sizeof name) && !name[0]);
+
+    MediaInfo m = {};
+    const char *raw[] = {"0:all", "220939044471701506:voice", "450827036068544522:voice", "0:application",
+                         "0:all_copy"};
+    for (const char *r : raw) str_set(m.tracks[m.track_count++], r);
+    lib_discord_tracks(&m);
+    T(m.track_count == 4 && edit_has_mix(m) && !strcmp(m.tracks[1], "sam_k (chat)"));
+    T(!strcmp(m.tracks[2], "450827036068544522 (chat)") && !strcmp(m.tracks[3], "Application"));
+    T(ed_track_kind(m.tracks[1], 1) == KIND_CHAT);
+    MediaInfo again = m;
+    lib_discord_tracks(&again); // as a cache written with these names is read: the same
+    T(!memcmp(&again, &m, sizeof m));
+    // A copy of the mix that isn't last stays, named so
+    m = {};
+    const char *mid[] = {"0:all", "0:all_copy", "220939044471701506:voice"};
+    for (const char *r : mid) str_set(m.tracks[m.track_count++], r);
+    lib_discord_tracks(&m);
+    T(m.track_count == 3 && !strcmp(m.tracks[1], "Mix (copy)"));
+    // Not Discord's
+    m = {};
+    str_set(m.tracks[m.track_count++], "Mix"), str_set(m.tracks[m.track_count++], "Mic");
+    lib_discord_tracks(&m);
+    T(m.track_count == 2 && !strcmp(m.tracks[1], "Mic"));
+
+    DeleteFileW(exe.s);
+    RemoveDirectoryW(on.s);
+    RemoveDirectoryW(g_voicestreams_dir);
+    g_voicestreams_dir[0] = 0;
+}
+
 
 static void put_file(const Path &p, const char *text);
 
