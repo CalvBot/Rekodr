@@ -5471,6 +5471,18 @@ TEST(test_share)
     // 20 s of 1080p60 with sound: (12000 + 128) kbit/s
     T(share_reco_bytes(20, 1920, 1080, 60, true) == 30320000);
     T(share_reco_bytes(20, 1920, 1080, 60, false) == 30000000);
+    // The Share size: 20 s of 1080p60 made 720p is judged at 720p; File picked is that size whatever the max
+    MediaInfo m1080 = {};
+    m1080.width = 1920, m1080.height = 1080, m1080.fps = 60, m1080.duration = 20, m1080.track_count = 1;
+    EditRecord e720 = {};
+    e720.height = 720;
+    T(share_reco(m1080, 0) == 30320000 && share_reco(m1080, &e720) == share_reco_bytes(20, 1280, 720, 60, true));
+    cf.share_max_mb = 20;
+    cf.share_min_quality = 67;
+    ShareAims fa = share_aims(false, L"", m1080, 0, 0, true);
+    T(fa.aim == 30320000 && !fa.limit && !fa.squeezed);
+    fa = share_aims(false, L"", m1080, 0);
+    T(fa.squeezed && fa.limit == (i64)(20 * SHARE_MIB) && fa.aim == fa.limit);
     cf = saved_cf;
 
     // Bitrates for 20 s squeezed to 20 MB: the top sound tier, the video the rest, under the ceiling

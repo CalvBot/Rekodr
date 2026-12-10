@@ -3119,12 +3119,24 @@ static bool lib_item_edit(const LibItem &it, EditRecord *rec)
     return true;
 }
 
-// What Share would do with a card, played as its edit
-static ShareDecision lib_share_decide(const LibItem &it)
+// A card's edit for Share, made `height` tall at most when that's lower than the card and its edit (0: as it is):
+// `rec` filled, or 0 when it's shared whole and as it is.
+static const EditRecord *lib_share_edit(const LibItem &it, i32 height, EditRecord *rec)
+{
+    bool edited = lib_item_edit(it, rec);
+    if (height > 0 && height < it.info.height && (!edited || !rec->height || height < rec->height)) {
+        if (!edited) *rec = {};
+        rec->height = height;
+        edited = true;
+    }
+    return edited ? rec : 0;
+}
+
+// What Share would do with a card, played as its edit, `height` tall at most (0: as it is)
+static ShareDecision lib_share_decide(const LibItem &it, i32 height = 0)
 {
     static EditRecord rec;
-    bool edited = lib_item_edit(it, &rec);
-    return share_decide(it.info, edited ? &rec : 0);
+    return share_decide(it.info, lib_share_edit(it, height, &rec));
 }
 
 // What a card has ready to share (share_clip_state), for its marks. Asked again at most every 2 s per card, which
@@ -3198,9 +3210,10 @@ static void lib_delete_note(const u64 *keys, i32 n, char *out, i32 cap)
 static u32 g_lib_share_job;
 static u64 g_lib_share_job_key;
 
-// Starts Share for a card as `kind`, with its edit; `host` (a ShareHostChoice's name) picks a link's host, 0 lets
-// Share's rule pick. The job joins the list the note follows. Returns it, 0 when it couldn't start.
-static u32 lib_share_now(const LibItem &it, ShareKind kind, const char *host = 0)
+// Starts Share for a card as `kind`, with its edit, `height` tall at most (0: as it is); `host` (a ShareHostChoice's
+// name) picks a link's host, 0 lets Share's rule pick. The job joins the list the note follows. Returns it, 0 when
+// it couldn't start.
+static u32 lib_share_now(const LibItem &it, ShareKind kind, const char *host = 0, i32 height = 0)
 {
     const char *name = it.display_name[0] ? it.display_name : it.name;
     if (g_lib_upload_count >= LIB_UPLOADS_MAX) {
@@ -3208,9 +3221,8 @@ static u32 lib_share_now(const LibItem &it, ShareKind kind, const char *host = 0
         return 0;
     }
     static EditRecord rec;
-    bool edited = lib_item_edit(it, &rec);
     Path path = lib_item_path(it);
-    u32 id = share_start(kind, path.s, it.info, edited ? &rec : 0, name, it.info.game, it.key, host);
+    u32 id = share_start(kind, path.s, it.info, lib_share_edit(it, height, &rec), name, it.info.game, it.key, host);
     if (!id) {
         lib_note(true, "Share is busy: try again in a moment");
         return 0;
@@ -3235,8 +3247,8 @@ static bool lib_share_refused(const LibItem &it)
 }
 
 // Share on a card or in the player as `kind`, a link on `host` when one is picked. A link with no host opens Options
-// where Cloudflare signs in, or where Activate R2 is when the sign-in is waiting for R2.
-static void lib_share_item(const LibItem &it, ShareKind kind, const char *host = 0)
+// where Cloudflare signs in, or where Activate R2 is when the sign-in is waiting for R2. `height` as lib_share_now.
+static void lib_share_item(const LibItem &it, ShareKind kind, const char *host = 0, i32 height = 0)
 {
     if (lib_share_refused(it)) return;
     if (kind == SHARE_LINK && !links_any_host()) {
@@ -3245,16 +3257,16 @@ static void lib_share_item(const LibItem &it, ShareKind kind, const char *host =
         else lib_note(true, "Sign in with Cloudflare to share links");
         return;
     }
-    lib_share_now(it, kind, host);
+    lib_share_now(it, kind, host, height);
 }
 
-// One-click Share: what share_decide picks
-static void lib_share_decided(const LibItem &it)
+// One-click Share: what share_decide picks, `height` tall at most (0: as it is)
+static void lib_share_decided(const LibItem &it, i32 height = 0)
 {
     if (lib_share_refused(it)) return;
-    ShareDecision d = lib_share_decide(it);
+    ShareDecision d = lib_share_decide(it, height);
     if (d.kind == SHARE_LINK && !d.link_ok && links_any_host()) lib_note(true, "Couldn't share %s: %s", it.name, d.link_why);
-    else lib_share_item(it, d.kind);
+    else lib_share_item(it, d.kind, 0, height);
 }
 
 // Follows the jobs: a finished one says what went on the clipboard, a failed one why. Each frame of the library, and
@@ -3949,6 +3961,168 @@ static void lib_share_menu(const char *id, const LibItem &it)
     }
     ImGui::EndPopup();
     kit_popup_style_pop();
+}
+
+// The Share size picked in the Share menu, kept for the next Share and the next run (config.share_height)
+static void share_pick_height(i32 height)
+{
+    if (g_app.config.share_height == height) return;
+    g_app.config.share_height = height;
+    log_line("share: Share size %dp", height);
+    config_save(g_app.config, g_app.paths);
+}
+
+// The Share size for a clip `src_h` tall: the one picked, or 0 (Source) when it isn't lower than the clip
+static i32 share_height_for(i32 src_h)
+{
+    i32 h = g_app.config.share_height;
+    return h > 0 && (src_h <= 0 || h < src_h) ? h : 0;
+}
+
+// A Share as row: kit_menu_item, with the host's own icon (host_logo_draw) where its icon goes when it has one
+static bool share_pick_row(LinkHost host, const char *label, f32 w)
+{
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    f32 h = kit_px(28), sz = kit_px(16);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    bool logo = host_logo(host) != 0;
+    bool clicked = kit_menu_item(logo ? "" : ICON_SERVER, label, false, w);
+    if (logo) host_logo_draw(dl, host, ImVec2(a.x + kit_px(10), floorf(a.y + (h - sz) / 2)), sz);
+    return clicked;
+}
+
+// The Share split's menu, drawn inside the caller's popup (the timeline's selection, and the clips and sessions
+// listed under it):
+// - Share size: Source, 1080p, 720p, 480p, the pick kept (share_pick_height); one at or over the clip's height
+//   stays in its place, fainter.
+// - Share as: Link (to Share's host for it, with the bucket's Cloudflare logo), the other hosts that are on under
+//   it, File (a file at the recommended size, even over the max) and Original file (the clip's own file).
+// - How long a bucket link lasts, and the clip's link (link_key's) when it has one: copy, open, pause, delete.
+// `m` and `edit` are the clip at the Share size. Returns what's picked, SHARE_PICK_RULE for nothing; a host under
+// Link puts its name in `host` ("" for Link itself).
+static u8 share_pick_menu(const MediaInfo &m, const EditRecord *edit, i32 src_h, u64 link_key, char (&host)[64])
+{
+    f32 W = kit_px(260);
+    u8 pick = SHARE_PICK_RULE;
+    host[0] = 0;
+    kit_menu_caption("SHARE SIZE", W);
+    static const char *const labels[] = {"Source", "1080p", "720p", "480p"};
+    i32 cur = share_height_for(src_h);
+    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x + kit_px(6), ImGui::GetCursorScreenPos().y));
+    for (i32 i = 0; i < COUNT(labels); i++) {
+        i32 h = i ? SAVE_HEIGHTS[i - 1] : 0;
+        if (i) ImGui::SameLine(0, kit_px(6));
+        char id[32];
+        snprintf(id, sizeof id, "%s##shareh%d", labels[i], i);
+        if (kit_chip(id, cur == h, 0, ImGui::CalcTextSize(labels[i]).x + 2 * kit_px(12), !h || src_h <= 0 || h < src_h))
+            share_pick_height(h);
+    }
+    ImGui::Dummy(ImVec2(W, kit_px(4)));
+    kit_menu_caption("SHARE AS", W);
+    ShareDecision d = share_decide(m, edit);
+    static ShareHostChoice c[24];
+    i32 n = share_host_choices(m, edit, c, COUNT(c));
+    if (share_pick_row(d.host, "Link", W)) pick = SHARE_PICK_LINK;
+    bool bucket = false;
+    for (i32 i = 0; i < n; i++) {
+        bucket |= c[i].host == HOST_R2;
+        if (c[i].host == d.host && !strcmp(c[i].label, d.host_label)) continue; // Link's own
+        char name[48];
+        share_label_name(c[i].label, name, sizeof name);
+        ImGui::PushID(i);
+        ImGui::BeginDisabled(!c[i].fits);
+        if (share_pick_row(c[i].host, name, W)) {
+            pick = SHARE_PICK_LINK;
+            str_set(host, c[i].name);
+        }
+        ImGui::EndDisabled();
+        if (!c[i].fits) kit_tip(c[i].why);
+        ImGui::PopID();
+    }
+    if (kit_menu_item(ICON_FILE, "File", false, W)) pick = SHARE_PICK_FILE;
+    if (kit_menu_item(ICON_VIDEO, "Original file", false, W)) pick = SHARE_PICK_ORIGINAL;
+    ImVec2 o = ImGui::GetCursorScreenPos();
+    f32 y = o.y + kit_px(4);
+    if (bucket) {
+        ImGui::PushFont(g_font_small);
+        f32 ph = ImGui::GetFontSize() + kit_px(8);
+        ImGui::GetWindowDrawList()->AddText(ImVec2(o.x + kit_px(10), floorf(y + kit_px(4))), col32(COL_DIM),
+                                            "LINK LASTS");
+        share_menu_link_days(o, y, W, ph);
+        ImGui::PopFont();
+        y += ph + kit_px(6);
+    }
+    y = share_menu_link(o, y, W, link_key);
+    ImGui::SetCursorScreenPos(ImVec2(o.x, y));
+    ImGui::Dummy(ImVec2(W, 0));
+    return pick;
+}
+
+// A card shared as the Share menu's pick (share_pick_menu) at the Share size: a link (to `host`, "" Share's host),
+// a file, or its own file on the clipboard.
+static void lib_share_as(const LibItem &it, u8 pick, const char *host)
+{
+    const char *name = it.display_name[0] ? it.display_name : it.name;
+    if (pick == SHARE_PICK_ORIGINAL) {
+        Path p = lib_item_path(it);
+        if (!clipboard_copy_file(p.s)) return lib_note(true, "Couldn't copy %s", name);
+        sound_event(SOUND_SHARE_READY);
+        lib_note(false, "Copied %s, ready to paste", name);
+        log_line("library: %s copied as it is", name);
+        return;
+    }
+    i32 h = share_height_for(it.info.height);
+    if (pick == SHARE_PICK_FILE) lib_share_now(it, SHARE_FILE, 0, h);
+    else if (!lib_share_refused(it)) lib_share_item(it, SHARE_LINK, host[0] ? host : 0, h);
+}
+
+// The Share split button of a card (the timeline's clips and sessions), `w` wide at the cursor under the ImGui id
+// `id`: the button shares it by Share's rule at the Share size; the arrow (or a right-click) opens share_pick_menu
+// under it, where a pick shares it that way at once. While its Share runs the button is its Cancel, with the step
+// and a bar, then says how it went.
+static void lib_share_split(const char *id, const LibItem &it, f32 w)
+{
+    ShareJobView j = {};
+    if (g_lib_share_job && g_lib_share_job_key == it.key) j = share_job(g_lib_share_job);
+    ShareMenuState st = share_menu_state(j);
+    char label[112];
+    if (st.running || st.done) str_set(label, st.line);
+    else str_set(label, ICON_SHARE "  Share");
+    ImGui::PushID(id);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    KitKind kind = st.done < 0 ? KIT_DANGER : KIT_SECONDARY;
+    const char *tip = st.running ? "Cancel the share" : st.done < 0 ? st.error : 0;
+    f32 bar = st.running ? st.progress : -1;
+    i32 sb = kit_split_button(label, "##split", kind, ImVec2(w, 0), true, !st.running, bar, tip);
+    f32 fh = ImGui::GetFrameHeight();
+    if (sb == 1 && st.running) {
+        log_line("library: share %u cancelled", g_lib_share_job);
+        share_cancel(g_lib_share_job);
+    } else if (sb == 1) lib_share_decided(it, share_height_for(it.info.height));
+    else if (sb == 2) ImGui::OpenPopup("share_pick");
+    ImGui::SetNextWindowPos(ImVec2(a.x + w, a.y + fh + kit_px(4)), ImGuiCond_Always, ImVec2(1, 0));
+    kit_popup_style_push(6);
+    if (ImGui::BeginPopup("share_pick")) {
+        static u64 key;
+        static EditRecord rec;
+        static const EditRecord *edit;
+        static i32 height;
+        i32 h = share_height_for(it.info.height);
+        if (ImGui::IsWindowAppearing() || key != it.key || height != h) {
+            key = it.key;
+            height = h;
+            edit = lib_share_edit(it, h, &rec);
+        }
+        char host[64];
+        u8 pick = share_pick_menu(it.info, edit, it.info.height, it.key, host);
+        if (pick) {
+            lib_share_as(it, pick, host);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    kit_popup_style_pop();
+    ImGui::PopID();
 }
 
 static bool g_card_pick_game; // "Pick a game" on a card was clicked: the picker opens for lib.target

@@ -631,6 +631,13 @@ static MediaInfo tl_share_guess()
     return m;
 }
 
+// The kind tl.share_pick asks for: SHARE_LINK or SHARE_FILE, else Share's rule (SHARE_AS_IS)
+static ShareKind tl_share_kind()
+{
+    u8 p = g_app.timeline.share_pick;
+    return p == SHARE_PICK_LINK ? SHARE_LINK : p == SHARE_PICK_FILE ? SHARE_FILE : SHARE_AS_IS;
+}
+
 // The Share's read of the clip saved as `path` (UTF-8), the step after its save
 static void tl_share_read(const char *path)
 {
@@ -657,8 +664,13 @@ static void tl_share_poll()
         i32 read = share_probe_done(&g_tl_probe);
         if (!read) return;
         if (read < 0) return tl_share_end(false, "Couldn't read the clip");
+        if (tl.share_pick == SHARE_PICK_ORIGINAL) { // the clip's own file
+            if (!clipboard_copy_file(g_tl_probe.file.s)) return tl_share_end(false, "Couldn't copy the clip");
+            sound_event(SOUND_SHARE_READY);
+            return tl_share_end(true, "Copied, ready to paste");
+        }
         tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, tl.share_lib_key, tl.share_host,
-                              tl.share_run_h);
+                              tl.share_run_h, tl_share_kind());
         if (!tl.share) return tl_share_end(false, "Share is busy: try again in a moment");
         tl.share_step = TL_SHARE_RUNNING;
     } else if (tl.share_step == TL_SHARE_RUNNING) {
@@ -689,20 +701,23 @@ static void tl_share_cancel()
     tl_share_end(false, "Cancelled");
 }
 
-// Share the selection (host: a link there; 0 Share's rule): a copy made from the footage and shared, then the
-// selection saved as a clip; or, `from_clip` (a Save and replace, whose clip takes the old one's links) or when
-// share_range_takes says no, saved as a clip, then shared. False when it can't start.
+// Share the selection (host: a link there; 0 Share's rule), as tl.share_pick says: a copy made from the footage and
+// shared, then the selection saved as a clip; or, `from_clip` (a Save and replace, whose clip takes the old one's
+// links), for the Original file, or when share_range_takes says no, saved as a clip, then shared. False when it
+// can't start.
 static bool tl_share(const char *host, bool from_clip)
 {
     Timeline &tl = g_app.timeline;
     if (tl_sharing()) return false;
     MediaInfo m = tl_share_guess();
-    if (from_clip || !share_range_takes(m, host, tl.share_h)) {
+    i32 height = g_app.config.share_height;
+    ShareKind kind = tl_share_kind();
+    if (from_clip || tl.share_pick == SHARE_PICK_ORIGINAL || !share_range_takes(m, host, height, kind)) {
         if (!tl_save(SAVE_CLIP, false)) return false;
         tl.share_step = TL_SHARE_SAVING;
         tl.share_lib_key = 0;
         str_set(tl.share_host, host ? host : "");
-        tl.share_run_h = tl.share_h;
+        tl.share_run_h = height;
         str_set(tl.share_line, "Saving the clip");
         tl.share_started_ms = GetTickCount64();
         log_line("timeline: share queued%s%s, from the clip", host ? " to " : "", host ? host : "");
@@ -711,7 +726,7 @@ static bool tl_share(const char *host, bool from_clip)
     if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || !tl.idx) return false;
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
     // The copy's save goes first and the clip's after it: the worker takes them in turn
-    u32 id = share_start_range(tl.sel_in, tl.sel_out, tl.idx_dir, m, host, tl.share_h);
+    u32 id = share_start_range(tl.sel_in, tl.sel_out, tl.idx_dir, m, host, height, kind);
     if (!id) return false;
     if (!tl_save(SAVE_CLIP, false)) {
         share_cancel(id);
@@ -723,7 +738,7 @@ static bool tl_share(const char *host, bool from_clip)
     tl.share_step = TL_SHARE_RUNNING;
     tl.share_lib_key = 0;
     str_set(tl.share_host, host ? host : "");
-    tl.share_run_h = tl.share_h;
+    tl.share_run_h = height;
     str_set(tl.share_line, "Sharing");
     tl.share_started_ms = GetTickCount64();
     log_line("timeline: share %u queued%s%s, from the footage, then save %u", id, host ? " to " : "",
@@ -830,7 +845,7 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
         editor_open_file(path);
     } else if (act == TL_ACT_SHARE) {
         str_set(tl.share_host, host ? host : "");
-        tl.share_run_h = tl.share_h;
+        tl.share_run_h = g_app.config.share_height;
         tl.share_lib_key = 0;
         tl.erase_step = TL_ERASE_NONE;
         tl.share_started_ms = GetTickCount64();
@@ -845,11 +860,13 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
     }
 }
 
-// Save clip (TL_ACT_SAVE), Save and edit and Share (to `host`, 0 = Share's rule) of the selection
-static void tl_clip_act(u8 act, const char *host = 0)
+// Save clip (TL_ACT_SAVE), Save and edit and Share (to `host`, 0 = Share's rule; as `pick`, a SharePick) of the
+// selection
+static void tl_clip_act(u8 act, const char *host = 0, u8 pick = SHARE_PICK_RULE)
 {
     Timeline &tl = g_app.timeline;
     if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || tl_sharing() || tl.ask_act) return;
+    if (act == TL_ACT_SHARE) tl.share_pick = pick;
     saved_load();
     bool exact;
     i32 i = tl_clip_saved_in(g_app.saving, tl.sel_in, tl.sel_out, &exact);
@@ -924,35 +941,15 @@ static ShareMenuState tl_share_menu_state()
     return st;
 }
 
-// Save clip's Share submenu: the height it's made at (Source, or lower; one at or over the recording's stays in its
-// place, fainter), then the Share menu (share_menu_body) for the selection at that height.
-static void tl_share_menu(const ShareMenuState &js)
+// The selection's Share menu (share_pick_menu), for a Share submenu: a pick shares it that way at once.
+static void tl_share_menu()
 {
-    Timeline &tl = g_app.timeline;
     MediaInfo m = tl_share_guess();
-    static const char *const labels[] = {"Source", "1080p", "720p", "480p"};
-    f32 pad = kit_px(14);
-    i32 cur = tl.share_h && tl.share_h < m.height ? tl.share_h : 0;
-    for (i32 i = 0; i < COUNT(labels); i++) {
-        i32 h = i ? SAVE_HEIGHTS[i - 1] : 0;
-        if (i) ImGui::SameLine(0, kit_px(6));
-        char id[32];
-        snprintf(id, sizeof id, "%s##tlshareh%d", labels[i], i);
-        if (kit_chip(id, cur == h, 0, ImGui::CalcTextSize(labels[i]).x + 2 * pad, !h || h < m.height) && cur != h) {
-            tl.share_h = cur = h;
-            log_line("timeline: share at %s", labels[i]);
-        }
-    }
-    ImGui::Dummy(ImVec2(1, kit_px(4)));
-    if (cur) {
-        m.width = (i32)((i64)m.width * cur / m.height) & ~1;
-        m.height = cur;
-    }
-    char pick[64];
-    i32 r = share_menu_body(share_decide(m, 0), m, 0, js, 0, 0, pick);
-    if (r == SHARE_MENU_SHARE) tl_clip_act(TL_ACT_SHARE);
-    else if (r == SHARE_MENU_HOST) tl_clip_act(TL_ACT_SHARE, pick);
-    else if (r == SHARE_MENU_CANCEL) tl_share_cancel();
+    char host[64];
+    u8 pick = share_pick_menu(m, share_sized(m, g_app.config.share_height), m.height, 0, host);
+    if (!pick) return;
+    tl_clip_act(TL_ACT_SHARE, host[0] ? host : 0, pick);
+    ImGui::CloseCurrentPopup();
 }
 
 // After "Save and edit": open the editor once the file is there. A Share goes on a step.
@@ -4627,7 +4624,7 @@ static void screen_timeline()
         kit_popup_style_push(6);
         if (ImGui::BeginPopup("tl_save_menu")) {
             if (kit_submenu_begin(ICON_SHARE, "Share")) {
-                tl_share_menu(js);
+                tl_share_menu();
                 kit_submenu_end();
             }
             if (kit_menu_item(ICON_EDIT, "Save and edit")) tl_clip_act(TL_ACT_EDIT);

@@ -166,10 +166,21 @@ static f64 share_seconds(const MediaInfo &m, const EditRecord *edit)
     return edit->mode == EDIT_ADVANCED ? adv_len(*edit) : pieces_len(*edit, m.duration);
 }
 
+// The recommended size of `m` played as `edit`, at the edit's height when it's lower than the clip's
+static i64 share_reco(const MediaInfo &m, const EditRecord *edit)
+{
+    i32 w = m.width, h = m.height;
+    if (edit && edit->height > 0 && edit->height < h) {
+        w = (i32)((i64)w * edit->height / h) & ~1;
+        h = edit->height;
+    }
+    return share_reco_bytes(share_seconds(m, edit), w, h, m.fps, m.track_count > 0);
+}
+
 static ShareDecision share_decide(const MediaInfo &m, const EditRecord *edit)
 {
     const Config &c = g_app.config;
-    i64 reco = share_reco_bytes(share_seconds(m, edit), m.width, m.height, m.fps, m.track_count > 0);
+    i64 reco = share_reco(m, edit);
     f64 max_mb = c.share_max_mb > 0 ? c.share_max_mb : 20;
     return share_decide_for(reco, max_mb, share_floor(c.share_min_quality), share_hosts());
 }
@@ -178,14 +189,14 @@ static ShareDecision share_decide(const MediaInfo &m, const EditRecord *edit)
 static ShareDecision share_decide_host(const MediaInfo &m, const EditRecord *edit, const char *host)
 {
     const Config &c = g_app.config;
-    i64 reco = share_reco_bytes(share_seconds(m, edit), m.width, m.height, m.fps, m.track_count > 0);
+    i64 reco = share_reco(m, edit);
     f64 max_mb = c.share_max_mb > 0 ? c.share_max_mb : 20;
     return share_decide_on(reco, max_mb, share_floor(c.share_min_quality), share_hosts(), host);
 }
 
 static i32 share_host_choices(const MediaInfo &m, const EditRecord *edit, ShareHostChoice *out, i32 max)
 {
-    i64 reco = share_reco_bytes(share_seconds(m, edit), m.width, m.height, m.fps, m.track_count > 0);
+    i64 reco = share_reco(m, edit);
     return share_hosts_for(reco, share_hosts(), out, max);
 }
 
@@ -354,8 +365,9 @@ struct ShareAims {
     char hosts[64];
     u64  hash;
 };
+// A file `as_is` (SHARE_FILE) is made at the recommended size, whatever the max.
 static ShareAims share_aims(bool link, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
-                            const char *host = 0)
+                            const char *host = 0, bool as_is = false)
 {
     ShareAims a = {};
     a.d = link && host ? share_decide_host(m, edit, host) : share_decide(m, edit);
@@ -363,6 +375,8 @@ static ShareAims share_aims(bool link, const wchar_t *path, const MediaInfo &m, 
     if (link) {
         a.aim = d.link_bytes;
         str_set(a.hosts, d.host == HOST_R2 ? "r2" : d.host_label);
+    } else if (as_is) {
+        a.aim = d.reco_bytes;
     } else {
         a.aim = d.file_squeezed ? d.max_bytes : d.reco_bytes;
         a.limit = d.max_bytes;
@@ -406,6 +420,7 @@ struct ShareJob {
     // A Share of the buffer (share_start_range): the copy's save, and what the clip saved after it is shared with
     u32  copy;
     i32  height;
+    bool as_is; // a file picked as File (SHARE_FILE)
     char host[64];
 };
 static struct {
@@ -557,13 +572,13 @@ static void share_pick_link_days(i32 days)
 }
 
 // Ends `j` when the decision has no way to share it, as a link or as a file: true when it ended.
-static bool share_refused(ShareJob &j, const ShareDecision &d, bool link)
+static bool share_refused(ShareJob &j, const ShareDecision &d, bool link, bool as_is = false)
 {
     if (link && !d.link_ok) {
         share_end(j, false, "", d.link_why);
         return true;
     }
-    if (!link && !d.file_ok) {
+    if (!link && !as_is && !d.file_ok) {
         char mb[24];
         share_size_text(d.max_bytes, mb, sizeof mb);
         char why[160];
@@ -583,6 +598,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
 {
     if (host && !host[0]) host = 0;
     if (host) kind = SHARE_LINK;
+    bool as_is = kind == SHARE_FILE;
     i32 days = quiet ? -1 : g_share_link_days;
     if (!quiet) g_share_link_days = -1;
     u64 source = share_source_hash(path, edit);
@@ -622,12 +638,12 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     }
     ShareDecision d = host ? share_decide_host(m, edit, host) : share_decide(m, edit);
     bool link = kind == SHARE_LINK;
-    if (share_refused(j, d, link)) return j.v.id;
+    if (share_refused(j, d, link, as_is)) return j.v.id;
     if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
         share_end(j, false, "", "The file isn't there any more");
         return j.v.id;
     }
-    ShareAims a = share_aims(link, path, m, edit, host);
+    ShareAims a = share_aims(link, path, m, edit, host, as_is);
     j.squeezed = a.squeezed;
     if (!link && j.squeezed) j.v.kind = SHARE_SQUEEZED;
     j.hash = a.hash;
@@ -695,26 +711,31 @@ static const EditRecord *share_sized(const MediaInfo &m, i32 height)
     return sized.height ? &sized : 0;
 }
 
-// Whether a Share of a selection `m` is (to `host`, 0: Share's rule; made `height` tall at most) can be made from
+// Whether a Share of a selection `m` is (to `host`, 0: Share's rule; made `height` tall at most; `kind` SHARE_LINK
+// or SHARE_FILE as picked, else Share's rule) can be made from
 // the buffer: anything but a link to an uploader that's given a smaller copy or a preview of the clip (r2_start_copy),
 // which is made from the saved clip.
-static bool share_range_takes(const MediaInfo &m, const char *host, i32 height)
+static bool share_range_takes(const MediaInfo &m, const char *host, i32 height, ShareKind kind)
 {
     if (host && !host[0]) host = 0;
+    if (host) kind = SHARE_LINK;
     const EditRecord *edit = share_sized(m, height);
-    if (!host && share_decide(m, edit).kind != SHARE_LINK) return true;
+    if (kind == SHARE_FILE) return true;
+    if (kind != SHARE_LINK && share_decide(m, edit).kind != SHARE_LINK) return true;
     ShareAims a = share_aims(true, L"", m, edit, host);
     return !a.d.link_ok || !strcmp(a.hosts, "r2") || a.aim <= r2_social_bytes();
 }
 
 // Starts a Share of [from, to] of the buffer `buffer` (share_range_takes says it can be): a file or a link to `host`
-// (0: Share's rule), at most `height` tall (0: as recorded). `m` is what the selection would be as a file
-// (tl_share_guess). The job's id, 0 if Share is busy.
-static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaInfo &m, const char *host, i32 height)
+// (0: Share's rule), at most `height` tall (0: as recorded); `kind` SHARE_LINK or SHARE_FILE as picked, else Share's
+// rule. `m` is what the selection would be as a file (tl_share_guess). The job's id, 0 if Share is busy.
+static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaInfo &m, const char *host, i32 height,
+                             ShareKind kind)
 {
     if (host && !host[0]) host = 0;
     const EditRecord *edit = share_sized(m, height);
-    bool link = host || share_decide(m, edit).kind == SHARE_LINK;
+    bool as_is = !host && kind == SHARE_FILE;
+    bool link = host || kind == SHARE_LINK || (!as_is && share_decide(m, edit).kind == SHARE_LINK);
     i32 days = g_share_link_days;
     g_share_link_days = -1;
     ShareJob *jp = share_new_job();
@@ -726,10 +747,11 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
     j.v.state = SHARE_MAKING;
     str_set(j.name, "clip");
     j.height = height;
+    j.as_is = as_is;
     str_set(j.host, host ? host : "");
     ShareDecision d = host ? share_decide_host(m, edit, host) : share_decide(m, edit);
-    if (share_refused(j, d, link)) return j.v.id;
-    ShareAims a = share_aims(link, L"", m, edit, host);
+    if (share_refused(j, d, link, as_is)) return j.v.id;
+    ShareAims a = share_aims(link, L"", m, edit, host, as_is);
     j.squeezed = a.squeezed;
     if (!link && j.squeezed) j.v.kind = SHARE_SQUEEZED;
     static EditJob e;
@@ -770,7 +792,7 @@ static void share_range_saved(u32 id, const wchar_t *clip, const MediaInfo &m)
         bool link = j.v.kind == SHARE_LINK;
         const EditRecord *edit = share_sized(m, j.height);
         j.source = share_source_hash(clip, edit);
-        j.hash = share_aims(link, clip, m, edit, j.host[0] ? j.host : 0).hash;
+        j.hash = share_aims(link, clip, m, edit, j.host[0] ? j.host : 0, j.as_is).hash;
         if (j.v.state == SHARE_DONE && !j.v.reused)
             share_made_add(j.hash, j.lib_key, j.source, link ? j.v.url : j.v.path);
         const SaveJobView *v = save_view(j.copy);
@@ -832,14 +854,16 @@ static i32 share_probe_done(ShareProbe *p)
 }
 
 // Shares a clip file, named after it: what share_decide picks for the whole file, or a link to `host` (0: Share's
-// rule), made `height` tall at most when it's lower than the clip's (0: as it is). The job's id, 0 if Share is busy.
+// rule), made `height` tall at most when it's lower than the clip's (0: as it is); `want` SHARE_LINK or SHARE_FILE as
+// picked, else Share's rule. The job's id, 0 if Share is busy.
 static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game, u64 lib_key, const char *host,
-                      i32 height = 0)
+                      i32 height = 0, ShareKind want = SHARE_AS_IS)
 {
     static EditRecord sized;
     sized = {};
     sized.height = height;
-    ShareKind kind = host && host[0] ? SHARE_LINK : share_decide(m, 0).kind;
+    ShareKind kind = host && host[0] ? SHARE_LINK
+                     : want == SHARE_LINK || want == SHARE_FILE ? want : share_decide(m, 0).kind;
     char name[MAX_PATH * 3];
     wide_to_utf8(file, name, sizeof name);
     const char *slash = strrchr(name, '\\');

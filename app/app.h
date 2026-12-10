@@ -368,6 +368,7 @@ struct Config {
     i32  ach_rarer;       // percent of players: 1, 5 (default), 10 or 100 (any)
     i32  share_link_days; // how long a new bucket link lasts, in days: 0 forever (0), else 1 to LINK_DAYS_MAX; the
                           // last length picked in the Share menu
+    i32  share_height;    // the Share menu's Share size: 0 Source, else 1080, 720 or 480; the last picked (0)
     u8   embed_style;      // the look of a link's card, an index of the styles in r2/pages.cpp (embed_style_id); saved
                            // by its id ("classic")
     f32 folder_warn_gb;  // the Library warns once its clips and sessions hold more than this; 0 = never. Nothing
@@ -770,7 +771,10 @@ static const i32 SHARE_KBPS_DEFAULT[6][2] = {{1000, 1500}, {2500, 4000},   {5000
 // max; further over, a link. The link's copy follows the same rule against its host. Length, picture size and frame
 // rate never change, only the bitrate; files and links are H.264.
 enum LinkHost : u8 { HOST_R2, HOST_CUSTOM, HOST_COUNT };
-enum ShareKind : u8 { SHARE_AS_IS, SHARE_SQUEEZED, SHARE_LINK };
+// SHARE_FILE is a file picked as such (the Share menu's File): at the recommended size, even over the max.
+enum ShareKind : u8 { SHARE_AS_IS, SHARE_SQUEEZED, SHARE_LINK, SHARE_FILE };
+// What the Share menu's "Share as" picks: Share's rule (the button itself), a link, a file, or the clip's own file.
+enum SharePick : u8 { SHARE_PICK_RULE, SHARE_PICK_LINK, SHARE_PICK_FILE, SHARE_PICK_ORIGINAL };
 // Why a link can't be made with no bucket and no uploader on, and what to do.
 static const char SHARE_NO_BUCKET[] = "Sign in with Cloudflare in Options to share links";
 
@@ -1207,8 +1211,8 @@ struct Timeline {
     // saved as a clip (job, share_clip); or the range saved as a clip, read, then shared (a share_start job)
     u8            share_step;       // TL_SHARE_*
     char          share_host[64];   // the host picked from the arrow; empty = Share's rule
-    i32           share_h;          // the height the Share menu's chips pick, 0 = as recorded
-    i32           share_run_h;      // share_h when the running Share started
+    u8            share_pick;       // SharePick: how the next or running Share goes
+    i32           share_run_h;      // the Share size (config.share_height) when the running Share started
     u32           share;
     u32           share_clip;       // the clip saved after a Share's copy, until share_range_saved has it
     u32           share_clip_of;    // that Share

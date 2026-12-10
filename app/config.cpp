@@ -285,6 +285,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->front_window = true;
     c->record_mode = RECORD_ALL;
     c->share_link_days = 0;
+    c->share_height = 0;
     c->auto_marks = true;
     for (i32 g = 0; g < AMG_COUNT; g++) {
         c->auto_marks_on[g] = true;
@@ -1107,6 +1108,10 @@ static void config_set_rest(Config *c, const char *key, char *value)
     }
     else if (!strcmp(key, "ach_marks")) boolean(&c->ach_marks);
     else if (!strcmp(key, "ach_rarer")) { i32 r = atoi(value); c->ach_rarer = r == 1 || r == 10 || r == 100 ? r : 5; }
+    else if (!strcmp(key, "share_height")) {
+        i32 h = atoi(value);
+        c->share_height = h == 1080 || h == 720 || h == 480 ? h : 0;
+    }
     else if (!strcmp(key, "share_link_days")) { i32 d = atoi(value); c->share_link_days = d >= 1 && d <= LINK_DAYS_MAX ? d : 0; }
     else if (!strcmp(key, "embed_style")) { i32 i = embed_style_find(value); c->embed_style = (u8)(i < 0 ? 0 : i); }
     else if (!strcmp(key, "clock_24h")) boolean(&c->clock_24h);
@@ -1373,6 +1378,7 @@ static bool config_save(const Config &c, const Paths &paths)
     boolean("ach_marks", c.ach_marks);
     fprintf(f, "ach_rarer = %d\n", c.ach_rarer);
     fprintf(f, "share_link_days = %d\n", c.share_link_days);
+    fprintf(f, "share_height = %d\n", c.share_height);
     fprintf(f, "embed_style = %s\n", embed_style_id(c.embed_style));
     boolean("render_edits", c.render_edits);
     fprintf(f, "save_height = %d\n", c.save_h);
