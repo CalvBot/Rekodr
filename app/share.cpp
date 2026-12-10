@@ -488,6 +488,15 @@ static void share_poll()
     }
 }
 
+// The newest Share still under way (not cancelled), 0 for none: for the share toast (toast_share_watch)
+static u32 share_running()
+{
+    u32 id = 0;
+    for (const ShareJob &j : g_share.jobs)
+        if (j.v.id > id && j.v.state < SHARE_DONE && !j.cancelled) id = j.v.id;
+    return id;
+}
+
 // The clip's newest link that plays and was made from the clip as it is now, at any size or host.
 static bool share_ready_link(u64 lib_key, u64 source, char *url, i32 cap)
 {

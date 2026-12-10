@@ -1,4 +1,5 @@
-// Included by tests.cpp, after rekodr.cpp and the shared helpers above the include: cancelling a share.
+// Included by tests.cpp, after rekodr.cpp and the shared helpers above the include: cancelling a share, and what a
+// share says when it ends.
 
 // Cancelling a link: the upload stops and nothing it made is left, on this PC or on the host.
 TEST(test_share_cancel)
@@ -359,4 +360,18 @@ TEST(test_share_cancel)
     g_r2.count = 0;
     g_r2.loaded = false;
     g_app.paths = keep;
+}
+
+// A Share's own copy says Share ready, never Clip saved; saved clips, sessions' clips and Keep still say Clip saved.
+// The share toast (no file) has only Cancel; Clip saved keeps Edit.
+TEST(test_share_says_ready)
+{
+    T(save_announced(SAVE_CLIP) && save_announced(SAVE_KEEP));
+    T(!save_announced(SAVE_SHARE) && !save_announced(SAVE_LINK) && !save_announced(SAVE_PREVIEW));
+    Toast t = {TOAST_SAVED};
+    T(!toast_has_second(t));
+    str_set(t.path, "C:\Clips\a.mp4");
+    T(toast_has_second(t));
+    Toast s = {TOAST_SESSION};
+    T(toast_has_second(s));
 }

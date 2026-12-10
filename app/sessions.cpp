@@ -747,9 +747,11 @@ static void sessions_load()
 }
 
 // Is a game (or anything else filling its monitor, such as an unsorted game or a video) in front? The popup waits
-// until it isn't, so it never pulls the focus away mid-game.
-static bool sessions_game_in_front()
+// until it isn't, so it never pulls the focus away mid-game. A game Rekodr knows has its exe (lower case) put in
+// `exe`, else "".
+static bool sessions_game_in_front(char *exe = 0, i32 exe_cap = 0)
 {
+    if (exe && exe_cap) exe[0] = 0;
     HWND fg = GetForegroundWindow();
     if (!fg) return false;
     DWORD pid = 0;
@@ -764,10 +766,11 @@ static bool sessions_game_in_front()
             wchar_t *base = wcsrchr(path, L'\\');
             base = base ? base + 1 : path;
             CharLowerBuffW(base, (DWORD)wcslen(base));
-            char exe[MAX_PATH * 3];
-            wide_to_utf8(base, exe, sizeof exe);
-            const AppInfo *a = sessions_app(exe);
+            char name[MAX_PATH * 3];
+            wide_to_utf8(base, name, sizeof name);
+            const AppInfo *a = sessions_app(name);
             game = a && app_category(g_app.config, *a) == CAT_GAME;
+            if (game && exe && exe_cap) snprintf(exe, exe_cap, "%s", name);
         }
         CloseHandle(h);
         if (game) return true;

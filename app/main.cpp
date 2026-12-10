@@ -436,6 +436,16 @@ static const Command COMMANDS[] = {
          utf8_to_wide(path, w, MAX_PATH);
          if (!r2_share_file(w, "", "", 0, 0, 0, host[0] ? host : 0)) log_line("link: every link job is busy");
      }},
+    // share <path>: shares a file as Share's rule picks; while Rekodr's window isn't in front the share toast shows it
+    {"share", true,
+     [](const char *, char *arg) {
+         Path file = {};
+         utf8_to_wide(arg, file.s, MAX_PATH);
+         MediaInfo m = {};
+         char game[64] = "";
+         if (!lib_probe(file, &m, game, sizeof game)) log_line("share: couldn't read %s", arg);
+         else if (!share_clip(file.s, m, game, 0, 0)) log_line("share: every share job is busy");
+     }},
     // open-in <name>: the editor's clip in the video editor whose name starts so, while the editor is open
     {"open-in", true,
      [](const char *, char *arg) {
@@ -586,7 +596,7 @@ static void handle_event(const Event &e)
     case EV_RECORDER: recorder_on_event(e); break;
     case EV_AUDIO: audio_on_event(e); break;
     case EV_SAVE: save_on_event(e); editor_on_save_event(e); library_on_save_event(e); r2_on_save_event(e);
-        telemetry_on_save(e); break;
+        telemetry_on_save(e); toast_share_watch(); break;
     case EV_LIBRARY: library_on_event(e); break;
     case EV_TIMELINE: timeline_on_event(e); break;
     case EV_ERASE: timeline_on_erase(e); break;
@@ -603,7 +613,7 @@ static void handle_event(const Event &e)
         if (e.a == GAMEDB_EMOJI) r2_emoji_changed(e.text);
         else gamedb_on_event(e);
         break;
-    case EV_R2: r2_on_event(e); library_r2_event(); break;
+    case EV_R2: r2_on_event(e); library_r2_event(); toast_share_watch(); break;
     default: break;
     }
     pipe_publish();
