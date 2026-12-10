@@ -9106,6 +9106,11 @@ TEST(test_layers)
         T(tl_peak_sum_in(p, 0, 0, 3000 * TL_PEAK_US) == 250 / 255.f);    // wide: from the coarser copy
         T(tl_peak_sum_in(p, 0, 0, 100 * TL_PEAK_US) == 127 / 255.f);     // the 64s it touches
         T(tl_peak_sum_in(p, 0, 4000 * TL_PEAK_US, 5000 * TL_PEAK_US) == 0); // past its end
+        // A coarse value is in one column only, the one its first peak is in: the loud first 64 aren't in 60-128
+        p.c1[0] = 240;
+        T(tl_peak_sum_in(p, 0, 0, 60 * TL_PEAK_US) == 240 / 255.f);
+        T(tl_peak_sum_in(p, 0, 60 * TL_PEAK_US, 128 * TL_PEAK_US) == 127 / 255.f);
+        T(tl_peak_sum_in(p, 0, 10 * TL_PEAK_US, 20 * TL_PEAK_US) == 240 / 255.f); // none starts in it: the one it's in
         free(p.c1);
         free(p.c2);
     }

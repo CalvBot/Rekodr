@@ -2139,19 +2139,20 @@ static void tl_peaks_take()
 }
 
 // The loudest of a summary's peaks from a to z (wall clock), 0..1 as drawn: from the coarser copy when that still
-// gives a few values
+// gives a few values. A coarse value counts in the span its first peak is in, so each lands in one pixel column.
 static f32 tl_peak_sum_in(const TlPeakSum &p, i64 start_us, i64 a, i64 z)
 {
-    i64 i0 = (a - start_us) / TL_PEAK_US, i1 = (z - start_us) / TL_PEAK_US + 1;
+    i64 i0 = (a - start_us) / TL_PEAK_US, i1 = (z - start_us) / TL_PEAK_US;
     if (i0 < 0) i0 = 0;
+    if (i1 <= i0) i1 = i0 + 1; // narrower than a peak: the one it's in
     if (i1 > p.count) i1 = p.count;
     if (i1 <= i0) return 0;
+    i64 step = i1 - i0 > 2 * TL_PEAK_COARSE2 ? TL_PEAK_COARSE2 : TL_PEAK_COARSE;
+    const u8 *v = step == TL_PEAK_COARSE2 ? p.c2 : p.c1;
+    i64 k = (i0 + step - 1) / step;
+    if (k * step >= i1) k = i0 / step; // none starts in it: the one it's in
     u8 m = 0;
-    if (i1 - i0 > 2 * TL_PEAK_COARSE2) {
-        for (i64 k = i0 / TL_PEAK_COARSE2; k * TL_PEAK_COARSE2 < i1; k++) m = p.c2[k] > m ? p.c2[k] : m;
-    } else {
-        for (i64 k = i0 / TL_PEAK_COARSE; k * TL_PEAK_COARSE < i1; k++) m = p.c1[k] > m ? p.c1[k] : m;
-    }
+    for (; k * step < i1; k++) m = v[k] > m ? v[k] : m;
     return m / 255.f;
 }
 
@@ -3676,11 +3677,13 @@ static void screen_timeline()
     // Sound: when each app had a stream open, faintly, and over it the loudest of the lane's apps at each moment
     g_tl_peaks_frame++;
     g_tl_sum_reads = 0;
-    static f32 lane_peak[COUNT(tl.rows)][2048];
-    static f32 lane_cov[COUNT(tl.rows)][2048][2]; // the part of each column the lane's bars cover, x from and to
-    f32 wstep = floorf(2 * s) > 1 ? floorf(2 * s) : 1;
+    // A column per screen pixel
+    enum { TL_WAVE_COLUMNS = 8192 };
+    static f32 lane_peak[COUNT(tl.rows)][TL_WAVE_COLUMNS];
+    static f32 lane_cov[COUNT(tl.rows)][TL_WAVE_COLUMNS][2]; // the part of each column the lane's bars cover, x0 x1
+    f32 wstep = 1;
     i32 columns = (i32)((c.x1 - c.x0) / wstep) + 1;
-    if (columns > 2048) columns = 2048;
+    if (columns > TL_WAVE_COLUMNS) columns = TL_WAVE_COLUMNS;
     memset(lane_peak, 0, lanes * sizeof lane_peak[0]);
     memset(lane_cov, 0, lanes * sizeof lane_cov[0]);
     dl->PushClipRect(ImVec2(c.x0 - 6 * s, y_snd - 4 * s), ImVec2(c.x1 + 6 * s, y_bottom), true);
