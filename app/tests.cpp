@@ -5461,7 +5461,8 @@ TEST(test_wave_chunks)
     T(f && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "RKWV", 4) && h.ms == 1 && h.tracks == 1 &&
       h.values == 25 * WAVE_RATE);
     if (f) fclose(f);
-    T(_wfopen_s(&f, file.s, L"rb") == 0 && f && _fseeki64(f, 0, SEEK_END) == 0 &&
+    f = _wfopen(file.s, L"rb"); // shared: the waveform still holds it for writing
+    T(f && _fseeki64(f, 0, SEEK_END) == 0 &&
       _ftelli64(f) == (i64)sizeof h + w->track_bytes);
     if (f) fclose(f);
     wave_release(w);
