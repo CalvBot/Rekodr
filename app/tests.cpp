@@ -3623,6 +3623,49 @@ TEST(test_timeline_time_box)
     tl.view_span_us = span, tl.view_end_us = end, tl.follow = follow;
 }
 
+// The save panel's game: picking the guess is no pick, another game is, and Delete footage asks only when nothing
+// is saving for the editor or sharing, and only for the buffer's own footage
+TEST(test_timeline_game_pick)
+{
+    static BufferIdx b;
+    b = {};
+    Timeline &tl = g_app.timeline;
+    BufferIdx *idx = tl.idx;
+    i64 in = tl.sel_in, out = tl.sel_out;
+    bool job_edit = tl.job_edit;
+    u8 share = tl.share_step;
+    Path folder = tl.folder;
+    b.oldest_us = 1796880000LL * 1000000, b.newest_us = b.oldest_us + 3600 * TL_SEC;
+    tl.idx = &b;
+    tl.sel_in = b.oldest_us + 100 * TL_SEC;
+    tl.sel_out = b.oldest_us + 200 * TL_SEC;
+    tl.game_pick[0] = 0;
+    char game[96];
+    tl_game_now(game, sizeof game);
+    T(!strcmp(game, GAME_DESKTOP)); // no game played in it
+    T(!tl_game_set(GAME_DESKTOP) && !tl.game_pick[0]);
+    T(tl_game_set("Chess") && !strcmp(tl.game_pick, "Chess"));
+    tl_game_now(game, sizeof game);
+    T(!strcmp(game, "Chess"));
+    T(tl_game_set(GAME_DESKTOP) && !tl.game_pick[0]); // back to the guess
+    tl.folder = {};
+    tl.job_edit = false;
+    tl.share_step = TL_SHARE_NONE;
+    T(tl_erase_ok());
+    tl.job_edit = true;
+    T(!tl_erase_ok());
+    tl.job_edit = false;
+    tl.share_step = TL_SHARE_SAVING;
+    T(!tl_erase_ok());
+    tl.share_step = TL_SHARE_NONE;
+    wcscpy(tl.folder.s, L"C:\\old buffer");
+    T(!tl_erase_ok());
+    tl.folder = {};
+    tl.sel_out = tl.sel_in;
+    T(!tl_erase_ok());
+    tl.idx = idx, tl.sel_in = in, tl.sel_out = out, tl.job_edit = job_edit, tl.share_step = share, tl.folder = folder;
+}
+
 // The bar's zoom button: the first press shows In/Out with 8% of the view free each side, the next the whole
 // buffer, and clearing the selection makes the next press fit again
 TEST(test_timeline_fit)
@@ -11177,7 +11220,14 @@ TEST(test_recorder_crash)
     SaveJobView *v = save_view(id);
     T(v && v->state == SAVE_DONE);
     if (v && v->state != SAVE_DONE) printf("test_recorder_crash: the save failed: %s\n", v->error);
+    // The name asked for is the game it's filed under, in the toast and in the tag the library reads
+    T(v && !strcmp(v->game, "crash kill") && !v->game_exe[0]);
     if (v && v->state == SAVE_DONE) {
+        static MediaProbe tags;
+        Path made = {};
+        char err[256];
+        utf8_to_wide(v->path, made.s, COUNT(made.s));
+        T(export_probe(made, &tags, err, sizeof err) && !strcmp(tags.genre, "crash kill"));
         wchar_t file[MAX_PATH], args[MAX_PATH + 64] = {};
         utf8_to_wide(v->path, file, MAX_PATH);
         static const char *const head[] = {"-hide_banner", "-v", "error", "-nostdin", "-xerror", "-i"};

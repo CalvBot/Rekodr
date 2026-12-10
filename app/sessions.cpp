@@ -987,14 +987,14 @@ static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name, const P
 }
 
 // The Timeline's Save session: a session made by hand from `idx` and saved with `audio`. It gets its record in Data
-// and shows under unsaved sessions if the save fails. No name typed: the game played most in the range, as an
-// automatic session would be named. A `stem` names its file instead of the name template. The save's job, 0 if it
-// isn't saving.
-static u32 sessions_save_range(const BufferIdx &idx, i64 from_us, i64 to_us, const char *typed, const ClipAudio &audio,
+// and shows under unsaved sessions if the save fails. It is filed under `game`, the game picked; none picked: the
+// game played most in the range, as an automatic session would be. A `stem` names its file instead of the name
+// template. The save's job, 0 if it isn't saving.
+static u32 sessions_save_range(const BufferIdx &idx, i64 from_us, i64 to_us, const char *game, const ClipAudio &audio,
                                const Path *buffer, const char *stem = 0)
 {
     char name[128];
-    str_set(name, typed);
+    str_set(name, game);
     const char *n = trim(name);
     GameTime top[1];
     if (!n[0] && games_in(idx, from_us, to_us, top, 1)) n = top[0].exe;

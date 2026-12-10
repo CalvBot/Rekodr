@@ -1181,9 +1181,9 @@ static u64 tl_range_bytes(const BufferIdx &b, i64 a, i64 z)
     return (u64)bytes;
 }
 
-// The names the session box suggests: the games in the selection first, then the rest of the buffer, the games in
-// Options and the games in the library, so a game that was only watched (not played here) can still be picked.
-// Made when the box opens.
+// The games the save panel's game picker lists first: the games in the selection, then the rest of the buffer, the
+// games in Options and the games in the library, so a game that was only watched (not played here) can be picked.
+// Made when the picker opens.
 static char g_tl_games[200][64];
 static i32  g_tl_game_count;
 
@@ -1220,17 +1220,6 @@ static void tl_games_make(const BufferIdx &b, i64 now)
     for (i32 i = 0; i < lib.game_count; i++) tl_games_add(lib.games[i]);
 }
 
-// Whether `name` holds `part`, ignoring case.
-static bool tl_has_text(const char *name, const char *part)
-{
-    for (; *name; name++) {
-        i32 k = 0;
-        while (part[k] && name[k] && tolower((u8)name[k]) == tolower((u8)part[k])) k++;
-        if (!part[k]) return true;
-    }
-    return !part[0];
-}
-
 // Clip audio's controls (options.cpp)
 static bool clip_mix_chips(const char *id, ClipAudio *a);
 static bool clip_mic_seg(const char *id, ClipAudio *a);
@@ -1244,13 +1233,15 @@ static bool tl_save(SaveKind kind, bool edit)
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
     u32 id = 0;
     if (kind == SAVE_SESSION)
-        id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, "",
+        id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, tl.game_pick,
                                  tl.session_audio_set ? tl.session_audio : g_app.config.clip_audio, &tl.idx_dir,
                                  tl.session_typed ? tl.session_name : 0);
     else
-        id = save_range(tl.sel_in, tl.sel_out, kind, "", &tl.idx_dir, 0, true, 0, tl.clip_typed ? tl.clip_name : 0);
+        id = save_range(tl.sel_in, tl.sel_out, kind, tl.game_pick, &tl.idx_dir, 0, true, 0,
+                        tl.clip_typed ? tl.clip_name : 0);
     if (!id) return false;
     tl.job = id;
+    tl.game_pick[0] = 0; // a pick is for the next save only
     if (SaveJobView *v = save_view(id)) v->source = true; // the timeline's clips are kept as recorded
     tl.job_edit = edit;
     tl.note[0] = 0;
@@ -1260,6 +1251,80 @@ static bool tl_save(SaveKind kind, bool edit)
     log_line("timeline: save %u queued (%s%s, %.1f s)", id, kind == SAVE_SESSION ? "session" : "clip",
              edit ? ", then edit" : "", (f64)(tl.sel_out - tl.sel_in) / 1e6);
     return true;
+}
+
+// The game a save of the selection is filed under unless one is picked: the one played most in it, by the name the
+// app shows for it; Desktop when no game was played.
+static void tl_game_guess(char *out, i32 cap)
+{
+    const Timeline &tl = g_app.timeline;
+    GameTime top[1];
+    if (tl.idx && tl.sel_in && tl.sel_out > tl.sel_in && games_in(*tl.idx, tl.sel_in, tl.sel_out, top, 1))
+        audio_display_name(g_app.config, top[0].exe, out, cap);
+    else snprintf(out, cap, "%s", GAME_DESKTOP);
+}
+
+// The game the next save is filed under, and named after: the one picked, else the guess.
+static void tl_game_now(char *out, i32 cap)
+{
+    if (g_app.timeline.game_pick[0]) snprintf(out, cap, "%s", g_app.timeline.game_pick);
+    else tl_game_guess(out, cap);
+}
+
+// Picks the game the next save is filed under; picking the guess takes the pick away. True when that changed.
+static bool tl_game_set(const char *game)
+{
+    Timeline &tl = g_app.timeline;
+    char guess[96];
+    tl_game_guess(guess, sizeof guess);
+    const char *pick = strcmp(game, guess) ? game : "";
+    if (!strcmp(pick, tl.game_pick)) return false;
+    str_set(tl.game_pick, pick);
+    log_line("timeline: the next save is filed under %s", game);
+    return true;
+}
+
+// The save panel's game: its icon and name at the right of the `w` x `h` slot at `a`, no box. A double-click opens
+// a search over the games (the library's picker, with the timeline's games first and nothing typed taken as a game);
+// Enter or a click picks, Esc or a click away leaves it. Nothing shows without a selection. True when the pick
+// changed, so a name that follows the template can follow it.
+static bool tl_game_picker(ImVec2 a, f32 w, f32 h)
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx || !tl.sel_in || tl.sel_out <= tl.sel_in) return false;
+    f32 s = g_dpi_scale, gi = 20 * s, gap = 8 * s;
+    char game[96];
+    tl_game_now(game, sizeof game);
+    ImGui::PushID("tl_game");
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##game", ImVec2(w, h));
+    bool hot = ImGui::IsItemHovered();
+    kit_tip("Change game", "Double-click");
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 room = ImMax(w - gi - gap, 0.0f), tw = ImMin(ImGui::CalcTextSize(game).x, room);
+    f32 x = a.x + w - tw - gap - gi;
+    game_icon_tile(dl, game, ImVec2(x, a.y + (h - gi) / 2), gi, 4 * s);
+    text_clipped(dl, ImVec2(x + gi + gap, floorf(a.y + (h - ImGui::GetFontSize()) / 2)), room,
+                 col32(hot ? COL_WHITE : COL_TEXT), game);
+    if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        tl_games_make(*tl.idx, tl.idx->newest_us);
+        ImGui::OpenPopup("##pick");
+    }
+    // The search box over the slot, its right edge on the slot's
+    ImGui::SetNextWindowPos(ImVec2(a.x + w, a.y - kit_px(10)), ImGuiCond_Appearing, ImVec2(1, 0));
+    const GamePickRow *r = lib_game_pick("##pick", game, g_tl_games, g_tl_game_count, false);
+    bool changed = r && tl_game_set(r->name);
+    if (r) game_pick_filed(*r);
+    ImGui::PopID();
+    return changed;
+}
+
+// Whether Delete this footage may ask about the selection: not while a save waits to open the editor or a Share
+// runs, and only for the buffer's own footage (a folder the buffer left isn't trimmed or deleted from).
+static bool tl_erase_ok()
+{
+    const Timeline &tl = g_app.timeline;
+    return tl.sel_in && tl.sel_out > tl.sel_in && !tl.folder.s[0] && !tl.job_edit && !tl_sharing();
 }
 
 static void tl_clock(i64 us, bool secs, char *out, i32 cap);
@@ -2122,7 +2187,7 @@ static void tl_keys(i64 now)
             log_line("timeline: selection cleared");
         } else tl_quick_done();
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && has_sel && !tl.folder.s[0]) tl.erase_ask = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl_erase_ok()) tl.erase_ask = true;
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) { // with an in and out: in to out, carrying on inside them
         i64 at = tl_playhead();
         bool playing = tl.play.job || (tl.player.open && !tl.player.paused);
@@ -3747,7 +3812,7 @@ static void tl_menus(const TlSaved &saved)
         ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x + 6 * s, ly), ImVec2(at.x + kit_px(216) - 6 * s, ly),
                                             col32(COL_HOVER), 1);
         ImGui::Dummy(ImVec2(1, 4 * s));
-        ImGui::BeginDisabled(busy || tl.folder.s[0]);
+        ImGui::BeginDisabled(!tl_erase_ok());
         if (kit_menu_item(ICON_DELETE, "Delete this footage", true)) tl.erase_ask = true;
         ImGui::EndDisabled();
         ImGui::EndPopup();
@@ -5063,8 +5128,6 @@ static void screen_timeline()
     // save panel.
     {
         bool busy = tl.job_edit || tl_sharing(); // waiting for the save to open the editor, or a Share's save
-        GameTime games[16];
-        i32 game_count = has_sel ? games_in(b, tl.sel_in, tl.sel_out, games, COUNT(games)) : 0;
         bool has_video = has_sel && tl_has_video(b, tl.sel_in, tl.sel_out);
         bool can = has_video && !busy;
         f32 ty = y_tools, x = top.x, mid = floorf(ty + (fh - ImGui::GetFontSize()) / 2);
@@ -5137,22 +5200,18 @@ static void screen_timeline()
         bool session_tab = tl.save_tab == 1;
         f32 name_x = ImGui::GetItemRectMax().x + 10 * s;
 
-        // The game played most in the selection, its icon and name, at the right
-        const f32 game_w = 150 * s, gi = 20 * s;
+        // The game the next save is filed under, at the right: the one played most until another is picked
+        const f32 game_w = 150 * s;
         f32 game_x = sp_x + sp_w - game_w;
-        if (game_count) {
-            char game[96];
-            audio_display_name(g_app.config, games[0].exe, game, sizeof game);
-            game_icon_tile(dl, game, ImVec2(game_x, sp_y + (fh - gi) / 2), gi, 4 * s);
-            text_clipped(dl, ImVec2(game_x + gi + 8 * s, floorf(sp_y + (fh - ImGui::GetFontSize()) / 2)),
-                         game_w - gi - 8 * s, col32(COL_TEXT), game);
-        }
+        tl_game_picker(ImVec2(game_x, sp_y), game_w, fh);
+        char game[96];
+        tl_game_now(game, sizeof game);
 
         // The name box: the name template's name for the selection until something is name_typed in it
         char *name = session_tab ? tl.session_name : tl.clip_name;
         bool *name_typed = session_tab ? &tl.session_typed : &tl.clip_typed;
         if (!*name_typed) {
-            if (has_sel) save_file_name(game_count ? games[0].exe : "", "", tl.sel_in, name, sizeof tl.clip_name);
+            if (has_sel) save_file_name("", game, tl.sel_in, name, sizeof tl.clip_name);
             else name[0] = 0;
         }
         ImGui::SetCursorScreenPos(ImVec2(name_x, sp_y));
