@@ -5363,8 +5363,7 @@ static void screen_timeline()
             ImGui::PopStyleVar(2);
             KitClock typed;
             if (enter) {
-                bool pm = tl_clock_of(g_tl_edit.base).h >= 12;
-                if (kit_clock_typed(g_tl_edit.text, g_app.config.clock_24h, pm, &typed) &&
+                if (kit_clock_typed(g_tl_edit.text, g_app.config.clock_24h, tl_clock_of(g_tl_edit.base), &typed) &&
                     tl_edit_apply(tl_clock_us(typed, g_tl_edit.base, b.oldest_us, b.newest_us), now))
                     g_tl_edit.what = TL_EDIT_NONE;
                 else g_tl_edit.bad = g_tl_edit.focus = true, g_tl_edit.armed = false;
