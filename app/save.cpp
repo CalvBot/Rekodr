@@ -3569,6 +3569,10 @@ static void toast_save_failed(SaveKind kind, const char *why);
 static void render_on_save(u32 id, i64 what, const char *text); // render.cpp
 static void render_saved_clip(const char *path, const char *game_exe);
 
+// Whether a finished save of `kind` says Clip saved (sound and popup). A preview and a link aren't saved files, and a
+// Share's copy says Share ready when Share ends instead.
+static bool save_announced(SaveKind kind) { return kind != SAVE_PREVIEW && kind != SAVE_LINK && kind != SAVE_SHARE; }
+
 static void save_on_event(const Event &e)
 {
     u32 id = (u32)(e.b & 0xffffffff);
@@ -3601,7 +3605,7 @@ static void save_on_event(const Event &e)
         pipe_saved(v->kind, true, e.text, v);
         if (v->quiet) break;
         if (v->kind == SAVE_SESSION) sound_event(SOUND_SESSION_SAVED);
-        else if (v->kind != SAVE_PREVIEW && v->kind != SAVE_LINK) sound_event(SOUND_CLIP_SAVED);
+        else if (save_announced(v->kind)) sound_event(SOUND_CLIP_SAVED);
         toast_saved(v->kind, e.text, v->game, v->game_exe);
         break;
     case SAVE_EV_FAILED:

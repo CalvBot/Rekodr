@@ -143,6 +143,9 @@ static RECT toast_rect(const Toast &t, i32 part)
     return {};
 }
 
+// Clip saved has Edit and Session ended Review; the share toast (no file) has only Cancel
+static bool toast_has_second(const Toast &t) { return t.kind != TOAST_SAVED || t.path[0]; }
+
 static i32 toast_hit(const Toast &t, LPARAM lp)
 {
     POINT p = {(i16)LOWORD(lp), (i16)HIWORD(lp)};
@@ -152,7 +155,7 @@ static i32 toast_hit(const Toast &t, LPARAM lp)
     parts[n++] = TP_DISMISS;
     if (!toast_quiet(t))
         for (i32 k = 1; k <= 6; k++) parts[n++] = TP_COLOUR + k;
-    else if (!t.action[0]) parts[n++] = TP_SECOND; // a notice has its one button
+    else if (!t.action[0] && toast_has_second(t)) parts[n++] = TP_SECOND; // a notice has its one button
     for (i32 i = 0; i < n; i++) {
         RECT r = toast_rect(t, parts[i]);
         if (PtInRect(&r, p)) return parts[i];
@@ -469,7 +472,7 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
         DeleteObject(arc);
         DeleteObject(ink);
     }
-    if (quiet && !t.brief && !t.action[0]) {
+    if (quiet && !t.brief && !t.action[0] && toast_has_second(t)) {
         brush(t.hot == TP_SECOND ? COL_HOVER : COL_PANEL2);
         rounded(TP_SECOND, TOAST_BUTTON_ROUND);
     }
@@ -488,8 +491,10 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
     HGDIOBJ old_font = SelectObject(dc, t.icons);
     SetTextColor(dc, session ? toast_rgb(COL_ACCENT) : saved && !t.failed ? toast_rgb(COL_ACCENT_INK) : RGB(255, 255, 255));
     RECT tile = toast_rect(t, TR_TILE);
-    // Segoe MDL2: Cancel, CheckMark, Game, Flag
-    const wchar_t glyph[] = {(wchar_t)(saved && t.failed ? 0xE711 : saved ? 0xE73E : session ? 0xE7FC : 0xE7C1), 0};
+    // Segoe MDL2: Cancel, Share (the share toast while it runs), CheckMark, Game, Flag
+    bool share_toast = saved && !t.path[0] && (t.sharing == TSH_PROBING || t.sharing == TSH_RUNNING);
+    const wchar_t glyph[] = {(wchar_t)(saved && t.failed ? 0xE711 : share_toast ? 0xE72D : saved ? 0xE73E
+                                       : session ? 0xE7FC : 0xE7C1), 0};
     if (!(session && t.tile_px)) DrawTextW(dc, glyph, 1, &tile, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     // The title over its line, centred on the tile
@@ -535,7 +540,7 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
         if (t.action[0]) main_label = t.action;
         DrawTextW(dc, main_label, -1, &main, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    if (quiet && !t.action[0]) {
+    if (quiet && !t.action[0] && toast_has_second(t)) {
         RECT second = toast_rect(t, TP_SECOND);
         SelectObject(dc, t.font);
         SetTextColor(dc, toast_rgb(COL_TEXT));
@@ -656,10 +661,15 @@ static void toast_line(Toast &t, const char *text)
     toast_redraw(t);
 }
 
-// The end of a Share: its line says what happened, and the countdown starts again
+// The end of a Share: its line says what happened, and the countdown starts again. The share toast (no file) says
+// Shared or Share failed.
 static void toast_share_end(Toast &t, bool ok, const char *text)
 {
     t.sharing = (u8)(ok ? TSH_DONE : TSH_NONE);
+    if (!t.path[0]) {
+        utf8_to_wide(ok ? "Shared" : "Share failed", t.title, COUNT(t.title));
+        t.failed = !ok;
+    }
     toast_line(t, text);
     toast_countdown(t, ok ? TOAST_LIFE_CLIP : TOAST_LIFE_FAILED);
 }
@@ -1119,7 +1129,7 @@ static ToastClip toast_clip_style(const Config &c, bool game_in_front, const cha
 // in front (it shows the save itself).
 static void toast_saved(SaveKind kind, const char *path, const char *game, const char *game_exe)
 {
-    if (kind == SAVE_PREVIEW || kind == SAVE_LINK) return;
+    if (!save_announced(kind)) return;
     if (g_app.ui.shown && GetForegroundWindow() == g_app.ui.hwnd) return;
     ToastClip style =
         kind == SAVE_SESSION ? TOAST_CLIP_FULL : toast_clip_style(g_app.config, sessions_game_in_front(), game_exe);
@@ -1130,6 +1140,50 @@ static void toast_saved(SaveKind kind, const char *path, const char *game, const
     if (style == TOAST_CLIP_SMALL && toast_monitor(&work, &corner, &mon))
         style = toast_clip_on(style, (u64)mon, (u64)MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL));
     toast_saved_show(kind, path, style == TOAST_CLIP_SMALL, game);
+}
+
+// A Share running while Rekodr's window isn't in front: the share toast, Sharing with its step and percent over the
+// bar as Clip saved's own Share shows it, Cancel its one button, then Shared and what went on the clipboard. The Clip
+// saved popup's choice for the game in front says how: Small has no buttons, Off shows nothing. A job shows once, so
+// one dismissed stays away. On EV_SAVE and EV_R2, which every running Share sends.
+static u32 g_toast_share_seen;
+
+static void toast_share_watch()
+{
+    Toast &t = g_toast_saved;
+    if (t.open && (t.sharing == TSH_PROBING || t.sharing == TSH_RUNNING) && t.share > g_toast_share_seen)
+        g_toast_share_seen = t.share; // Clip saved's own Share shows already
+    u32 id = share_running();
+    if (id <= g_toast_share_seen) return;
+    if (g_app.ui.shown && GetForegroundWindow() == g_app.ui.hwnd) return;
+    g_toast_share_seen = id;
+    char exe[64];
+    bool game = sessions_game_in_front(exe, sizeof exe);
+    ToastClip style = toast_clip_style(g_app.config, game, exe);
+    if (style == TOAST_CLIP_OFF) return;
+    RECT work;
+    PopupCorner corner;
+    HMONITOR mon = 0;
+    if (style == TOAST_CLIP_SMALL && toast_monitor(&work, &corner, &mon))
+        style = toast_clip_on(style, (u64)mon, (u64)MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL));
+    if (!toast_monitor(&work, &corner, 0) || !toast_window(t)) return;
+    t.path[0] = 0;
+    t.brief = style == TOAST_CLIP_SMALL;
+    t.failed = false;
+    t.action[0] = 0;
+    toast_set_pill(t, false);
+    toast_set_art(t, "");
+    utf8_to_wide("Sharing", t.title, COUNT(t.title));
+    utf8_to_wide("Getting it ready", t.line, COUNT(t.line));
+    t.share = id;
+    t.sharing = TSH_RUNNING;
+    t.share_pct = 0;
+    toast_place(t, work, corner);
+    t.open = true;
+    ShowWindow(t.hwnd, SW_SHOWNOACTIVATE);
+    toast_countdown(t, TOAST_LIFE_CLIP);
+    t.held = true; // the dial stays full while it runs
+    log_line("toast: share %u shown", id);
 }
 
 // A notice: the title and the first line of `text`, `failed` in the failure colour; with an `action`, one button of
