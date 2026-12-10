@@ -6894,24 +6894,6 @@ static void opt_general_games(Config &c)
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();
-    // The player's own art source, at the card's end so showing it moves nothing above; a saved key stays saved
-    if (!service) {
-        ImGui::BeginDisabled(!c.game_lookup);
-        f32 key_w = fminf(dp(300), ImGui::GetContentRegionAvail().x * 0.45f);
-        opt_row_begin("Your own SteamGridDB key", "Art for your games while the service is off. Stays in settings.txt", key_w);
-        char key[sizeof c.sgdb_key];
-        if (opt_text("##sgdbkey", c.sgdb_key, key_w, ImGuiInputTextFlags_Password, "Paste it here", key, sizeof key)) {
-            str_set(c.sgdb_key, trim(key));
-            log_line("options: own SteamGridDB key %s", c.sgdb_key[0] ? "set" : "cleared");
-            options_apply(0);
-        }
-        opt_row_end();
-        f32 sgdb_w = text_w(g_font, "Open SteamGridDB") + dp(32);
-        opt_row_begin("Get a key", "Sign in at steamgriddb.com, open Preferences > API, then Generate API Key", sgdb_w);
-        if (kit_button("Open SteamGridDB##sgdb", KIT_SECONDARY, ImVec2(sgdb_w, 0))) open_url(OPT_SGDB_KEY_URL);
-        opt_row_end();
-        ImGui::EndDisabled();
-    }
     opt_card_end();
 }
 
