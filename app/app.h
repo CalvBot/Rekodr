@@ -1198,6 +1198,7 @@ struct Timeline {
     TimelineFrame frames[48]; // the preview and the frames along the video row
     u32           frame_clock;
     char          game_pick[64]; // the game the next save is filed under, picked here; empty = the one played most
+    char          game_pick_exe[64]; // its exe, when known
     i64           pending_key, failed_key, shown_key;
     // The save panel: its tab (0 Clip, 1 Session) and each tab's name box, which follows the name template until
     // something is typed in it

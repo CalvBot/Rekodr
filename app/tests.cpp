@@ -3648,15 +3648,25 @@ TEST(test_timeline_game_pick)
     tl_game_now(game, sizeof game);
     T(!strcmp(game, "Chess"));
     T(tl_game_set(GAME_DESKTOP) && !tl.game_pick[0]); // back to the guess
-    // A save filed under a game played in it keeps that game's exe, the most played or not; another game has none
+    // A pick from the picker's list takes that game's exe along; a game with none in the list has none
+    g_tl_game_count = 0;
+    tl_games_add("Beta Game", "beta.exe");
+    tl_games_add("Chess");
+    T(tl_game_set("Beta Game") && !strcmp(tl.game_pick_exe, "beta.exe"));
+    T(tl_game_set("Chess") && !tl.game_pick_exe[0]);
+    T(tl_game_set(GAME_DESKTOP) && !tl.game_pick[0] && !tl.game_pick_exe[0]);
+    g_tl_game_count = 0;
+    // A save filed under a game keeps the exe it's given (a session's game renamed since), else the exe of the game
+    // played in it by that name, the most played or not; another game has none
     static SaveSettings ss;
     ss = {};
     GameTime played[2] = {{"alpha.exe", 60 * TL_SEC}, {"beta.exe", 30 * TL_SEC}};
     char second[256];
     display_name(ss, "beta.exe", second, sizeof second);
     clean_name(second);
-    T(!strcmp(save_game_exe(ss, played, 2, second), "beta.exe"));
-    T(!save_game_exe(ss, played, 2, "Chess")[0] && !save_game_exe(ss, played, 0, second)[0]);
+    T(!strcmp(save_game_exe(ss, played, 2, "Beta Before Renaming", "beta.exe"), "beta.exe"));
+    T(!strcmp(save_game_exe(ss, played, 2, second, ""), "beta.exe"));
+    T(!save_game_exe(ss, played, 2, "Chess", "")[0] && !save_game_exe(ss, played, 0, second, "")[0]);
     tl.folder = {};
     tl.job_edit = false;
     tl.share_step = TL_SHARE_NONE;
