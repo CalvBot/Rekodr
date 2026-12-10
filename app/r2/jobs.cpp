@@ -37,6 +37,55 @@ static bool r2_job_end(u32 id, bool ok, const char *url, const char *error, cons
     return kept;
 }
 
+// An upload ended with its link: how long it took and when the link went out, for tuning r2_early_lead, and the
+// link goes on the list whose Discord fetches are read back (R2_T_DISCORD).
+static void r2_early_log(u32 job, const char *key, const char *url, const char *early_url, i64 bytes, i64 up_us)
+{
+    i64 end = now_us();
+    f64 secs = (f64)(end - up_us) / 1e6;
+    const R2Early &e = g_r2_early;
+    if (e.job == job && e.out_us) {
+        log_line("r2: job %u: %lld bytes in %.1f s; the link went out %.2f s before the end (estimated %.2f)", job,
+                 bytes, secs, (f64)(end - e.out_us) / 1e6, e.eta_s);
+        if (strcmp(url, early_url)) log_line("r2: job %u: the link made isn't the one given out early", job);
+    } else
+        log_line("r2: job %u: %lld bytes in %.1f s (%.1f MB/s); the link went out at the end", job, bytes, secs,
+                 secs > 0 ? (f64)bytes / secs / 1e6 : 0.0);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    if (g_r2.discord_count == COUNT(g_r2.discord)) { // full: the oldest goes unread
+        memmove(&g_r2.discord[0], &g_r2.discord[1], sizeof g_r2.discord[0] * (COUNT(g_r2.discord) - 1));
+        g_r2.discord_count--;
+    }
+    auto &w = g_r2.discord[g_r2.discord_count++];
+    str_set(w.key, key);
+    w.out_us = e.job == job && e.out_us ? e.out_us : end;
+    w.end_us = end;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    g_r2_early = {};
+}
+
+// An upload whose link may have gone out early failed after all: the log says how long after.
+static void r2_early_failed(u32 job)
+{
+    if (g_r2_early.job == job && g_r2_early.out_us)
+        log_line("r2: job %u: the link went out %.1f s before the upload failed", job,
+                 (f64)(now_us() - g_r2_early.out_us) / 1e6);
+    g_r2_early = {};
+}
+
+// The job's link goes out before its upload ends (r2_early_sent): the job says so, still uploading.
+static void r2_job_early(u32 id, const char *url)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    for (R2Job &j : g_r2.jobs)
+        if (id && j.id == id && j.state == R2_UPLOADING) {
+            j.early = true;
+            str_set(j.url, url);
+        }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_post(R2_EV_JOB, id);
+}
+
 // A job's file to send, when the job was cancelled before it went: deleted, and the job ends. True if so.
 static bool r2_cancelled_before(u32 job, const Path &file)
 {
@@ -426,6 +475,7 @@ static void r2_upload_held(const R2Task &t)
     r2_load_locked();
     i32 reuse = t.key[0] ? r2_find_locked(t.key) : -1;
     i64 cap = r2_cap_locked();
+    i32 version = (reuse >= 0 ? g_r2.shares[reuse].version : 0) + 1;
     i32 clear = folder < 0 ? 0 : r2_plan_cleanup(g_r2.shares, g_r2.count, cap,
                                                 incoming + r2_untracked_locked(folder), reuse, plan, COUNT(plan));
     if (!r2_may_clear_locked()) str_set(err, "Couldn't read your Cloudflare account's space yet: try again soon");
@@ -441,9 +491,6 @@ static void r2_upload_held(const R2Task &t)
     if (reuse >= 0) str_set(key, t.key);
     else r2_new_key(key);
 
-    // A session goes to editors: its file downloads when opened, named as the share is.
-    bool session = path_is_session(w.src.s);
-    if (!err[0]) r2_put_file(t.conf, key, t.file, job, err, sizeof err, 0, social_bytes, session ? w.title : "");
     // The preview page's picture; without one the link is the file itself.
     i32 page_w = 0, page_h = 0;
     i64 extra = 0;
@@ -463,6 +510,21 @@ static void r2_upload_held(const R2Task &t)
         free(pic);
         if (!page_w) log_line("r2: no preview page for %s: its picture couldn't be made", key);
     }
+    // The link is known before the file goes, so it can go out a little before the upload ends (r2_early_sent)
+    char early_url[512] = "";
+    if (!err[0]) {
+        char page_key[R2_KEY_MAX];
+        r2_page_key(key, page_key);
+        r2_make_url(t.conf.public_url, page_w ? page_key : key, version, early_url, sizeof early_url);
+    }
+    g_r2_early = {};
+    g_r2_early.job = job;
+    str_set(g_r2_early.url, early_url);
+    i64 up_us = now_us();
+    // A session goes to editors: its file downloads when opened, named as the share is.
+    bool session = path_is_session(w.src.s);
+    if (!err[0]) r2_put_file(t.conf, key, t.file, job, err, sizeof err, 0, social_bytes, session ? w.title : "");
+    bool file_up = !err[0];
     // What cards play: the small copy beside the file, the file itself, or (-1) nothing and the picture.
     i8 social = t.social_h > 0 ? -1 : (i8)t.social_h;
     if (!err[0] && page_w && social_bytes && !r2_cancelled(job)) {
@@ -484,6 +546,12 @@ static void r2_upload_held(const R2Task &t)
     DeleteFileW(t.file.s);
     if (t.social.s[0]) DeleteFileW(t.social.s);
     if (err[0]) {
+        if (!file_up && page_w) { // the picture went first
+            char thumb_key[R2_KEY_MAX];
+            r2_thumb_key(key, thumb_key);
+            r2_delete_object(t.conf, thumb_key);
+        }
+        r2_early_failed(job);
         r2_job_end(job, false, "", err);
         return;
     }
@@ -536,6 +604,7 @@ static void r2_upload_held(const R2Task &t)
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (page_w && !r2_put_page(t.conf, page, false)) { // no page, no link: a card without it would be cached
         r2_undo(t.conf, key, "");
+        r2_early_failed(job);
         r2_job_end(job, false, "", "The link's page didn't upload: try again");
         return;
     }
@@ -544,6 +613,7 @@ static void r2_upload_held(const R2Task &t)
     at = r2_find_locked(key);
     if (at < 0) { // gone while unlocked (deleted): nothing to hand out
         ReleaseSRWLockExclusive(&g_r2.lock);
+        r2_early_failed(job);
         r2_job_end(job, false, "", "The link was deleted");
         return;
     }
@@ -554,11 +624,63 @@ static void r2_upload_held(const R2Task &t)
                                       COUNT(plan));
     r2_save_locked();
     ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_early_log(job, key, url, early_url, bytes + social_bytes, up_us);
     if (!r2_job_end(job, true, url, "", key)) {
         r2_undo(t.conf, key, "");
         return;
     }
     if (n > 0) r2_remove_planned(t.conf, plan, n);
+}
+
+// What the Worker noted of Discord's fetches of the links whose time came (R2_DISCORD_AFTER_S past the upload's
+// end), each fetch a log line with its time from the upload's end, then the notes are deleted. A file Discord
+// found missing, or a page that didn't answer 200, means the card failed; no note means Discord didn't ask in the
+// Worker's WATCH (the link wasn't sent there, or it asked before the clip was in the bucket).
+static const i64 R2_DISCORD_AFTER_S = 11 * 60;
+static void r2_run_discord(const R2Task &t)
+{
+    static const char *const names[] = {"page", "clip", "social", "thumb"};
+    for (;;) {
+        char key[R2_KEY_MAX];
+        i64 out_us = 0, end_us = 0;
+        AcquireSRWLockExclusive(&g_r2.lock);
+        bool have = g_r2.discord_count && now_us() >= g_r2.discord[0].end_us + R2_DISCORD_AFTER_S * 1000000;
+        if (have) {
+            str_set(key, g_r2.discord[0].key);
+            out_us = g_r2.discord[0].out_us;
+            end_us = g_r2.discord[0].end_us;
+            memmove(&g_r2.discord[0], &g_r2.discord[1], sizeof g_r2.discord[0] * (COUNT(g_r2.discord) - 1));
+            g_r2.discord_count--;
+        }
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (!have) return;
+        char dir[R2_KEY_MAX];
+        r2_page_key(key, dir);
+        i32 seen = 0, failed = 0;
+        for (const char *name : names) {
+            char k[R2_KEY_MAX + 32], resp[1024];
+            snprintf(k, sizeof k, "%s/discord-%s.txt", dir, name);
+            if (r2_send(t.conf, "GET", k, "", R2Body{}, 0, resp, sizeof resp) != 200) continue;
+            for (char *line = resp; *line;) {
+                char *next = strchr(line, '\n');
+                if (next) *next++ = 0;
+                long long ms = 0;
+                char what[64] = "";
+                if (sscanf(line, "%lld %63[^\r]", &ms, what) == 2) {
+                    seen++;
+                    bool bad = !strcmp(what, "missing") || (!strcmp(name, "page") && strcmp(what, "200"));
+                    failed += bad;
+                    log_line("r2: %s: Discord asked for its %s %+.1f s from the upload's end (the link went out at "
+                             "%+.1f s): %s", dir, name, (f64)(ms * 1000 - end_us) / 1e6,
+                             (f64)(out_us - end_us) / 1e6, what);
+                }
+                line = next ? next : line + strlen(line);
+            }
+            r2_delete_object(t.conf, k);
+        }
+        if (!seen) log_line("r2: %s: no fetch by Discord noted", dir);
+        else log_line("r2: %s: Discord's card %s", dir, failed ? "failed: a file wasn't there yet" : "loaded");
+    }
 }
 
 // An upload: the bucket's lock first (R2_LOCK_KEY), so no other Rekodr counts the same room, then the upload.

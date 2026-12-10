@@ -31,6 +31,13 @@ function bucket(files) {
       return bytes ? { key, size: bytes.length, httpEtag: `"${key.length}"`, body: new Blob([bytes]).stream(),
                        text: async () => new TextDecoder().decode(bytes) } : null;
     },
+    async head(key) {
+      const bytes = files[key];
+      return bytes ? { key, size: bytes.length, uploaded: new Date(files.uploaded?.[key] ?? Date.now()) } : null;
+    },
+    async put(key, text) {
+      files[key] = enc(text);
+    },
   };
 }
 
@@ -175,6 +182,36 @@ T(body.includes('<title>&#12476;&#12523;&#12480;&#12398;&#20253;&#35500; &#12791
   body.includes('\\u539f\\u795e \\ud83c\\udf1f \\ud55c\\uad6d\\uc5b4'), 'Japanese, Korean and emoji shown whole');
 T(![...body.matchAll(/&#(\d+);/g)].some(m => +m[1] >= 0xD800 && +m[1] <= 0xDFFF) &&
   !/\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f])/i.test(body), 'a cap never splits an emoji');
+
+// Discord's fetches of a new clip are noted beside it: the page's status, a file there or missing; not other
+// readers, not an old clip, and at most NOTE_MAX lines a file
+const waits = [];
+const dctx = { waitUntil(p) { waits.push(p); } };
+const bot = { 'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)' };
+const noteOf = async (path, headers) => {
+  await worker.fetch(new Request(host + path, { headers }), env, dctx);
+  await Promise.all(waits.splice(0));
+};
+files[`rekodr/${id}/clip.mp4`] = enc('clip');
+await noteOf(`/${id}`, bot);
+await noteOf(`/${id}/social.mp4`, bot);
+await noteOf(`/${id}/clip.mp4`, bot);
+await noteOf(`/${id}/thumb.jpg`, {});
+const note = what => new TextDecoder().decode(files[`rekodr/${id}/discord-${what}.txt`] || new Uint8Array());
+T(/^\d+ 200\n$/.test(note('page')) && /^\d+ missing\n$/.test(note('social')) &&
+  /^\d+ there 4\n$/.test(note('clip')) && note('thumb') === '', "Discord's fetches noted");
+files[`rekodr/${id}/social.mp4`] = enc('small');
+await noteOf(`/${id}/social.mp4`, bot);
+T(/^\d+ missing\n\d+ there 5\n$/.test(note('social')), 'a later fetch adds a line');
+const NOTE_MAX = +/const NOTE_MAX = (\d+);/.exec(src)[1];
+for (let i = 0; i < NOTE_MAX + 3; i++) await noteOf(`/${id}/social.mp4`, bot);
+T(note('social').split('\n').length - 1 === NOTE_MAX, 'notes are capped');
+files.uploaded = { 'rekodr/Japanese00000000/clip.mp4': Date.now() - 3600000 };
+files['rekodr/Japanese00000000/clip.mp4'] = enc('old');
+await noteOf('/Japanese00000000', bot);
+await noteOf('/OldFormat0000000', bot);
+T(!files['rekodr/Japanese00000000/discord-page.txt'] && !files['rekodr/OldFormat0000000/discord-page.txt'],
+  'an old clip or none is never noted');
 
 console.log(`${checks} worker checks, ${failed} failed`);
 process.exit(failed ? 1 : 0);

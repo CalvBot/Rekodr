@@ -375,3 +375,102 @@ TEST(test_share_says_ready)
     Toast s = {TOAST_SESSION};
     T(toast_has_second(s));
 }
+
+// When a link goes out: a little before a small upload ends, at the end of a big one, never before the speed is known
+TEST(test_share_early)
+{
+    const i64 MB = 1000000;
+    T(r2_early_lead(0) == R2_EARLY_LEAD_S && r2_early_lead(R2_EARLY_BIG) == 0 && r2_early_lead(4 * R2_EARLY_BIG) == 0);
+    T(fabs(r2_early_lead(R2_EARLY_BIG / 2) - R2_EARLY_LEAD_S / 2) < 1e-9);
+    T(r2_early_lead(10 * MB) > 1.9 && r2_early_lead(10 * MB) <= R2_EARLY_LEAD_S);
+    // Too little measured: not yet, whatever is left
+    T(r2_early_eta(MB, 5 * MB, 0.2) < 0 && r2_early_eta(MB, 1000, 2.0) < 0 && !r2_early_due(10 * MB, 1, 1000, 2.0));
+    // 5 MB a second: 1 MB left is 0.2 s and the tail, out; 8 MB left is 1.6 s and the tail, past the lead
+    T(fabs(r2_early_eta(MB, 5 * MB, 1.0) - (0.2 + R2_EARLY_TAIL_S)) < 1e-9);
+    T(r2_early_due(10 * MB, MB, 5 * MB, 1.0) && r2_early_due(10 * MB, 7 * MB, 5 * MB, 1.0));
+    T(!r2_early_due(10 * MB, 8 * MB, 5 * MB, 1.0));
+    // A 1 GB upload's link goes at its end: even its last byte, by the estimate, isn't early enough
+    T(!r2_early_due(R2_EARLY_BIG, 0, 500 * MB, 10.0) && !r2_early_due(2 * R2_EARLY_BIG, 1, 500 * MB, 10.0));
+    // Half way to 1 GB: about a second before
+    T(r2_early_due(R2_EARLY_BIG / 2, 20 * MB, 100 * MB, 2.0));
+    T(!r2_early_due(R2_EARLY_BIG / 2, 30 * MB, 100 * MB, 2.0));
+
+    // On the worker: the first bytes start the clock; once due, the job says so with its link, still uploading
+    i32 slot = r2_new_job();
+    T(slot >= 0);
+    u32 id = g_r2.jobs[slot].id;
+    g_r2.jobs[slot].state = R2_UPLOADING;
+    g_r2_early = {};
+    g_r2_early.job = id;
+    str_set(g_r2_early.url, "https://clips.example/AbCdEfGh12345678");
+    R2Progress p = {id, 100 * 1024, 10 * MB};
+    r2_early_sent(p);
+    T(g_r2_early.start_us && g_r2_early.base == p.done && !g_r2_early.out_us && !r2_job(id).early);
+    g_r2_early.start_us -= 1000000; // a second later, 2 MB more went: 7.9 MB left is 4 s, not yet
+    p.done += 2 * MB;
+    r2_early_sent(p);
+    T(!g_r2_early.out_us && !r2_job(id).early);
+    p.done = 9 * MB; // 1 MB left
+    r2_early_sent(p);
+    R2Job r = r2_job(id);
+    T(g_r2_early.out_us && r.early && r.state == R2_UPLOADING);
+    T(!strcmp(r.url, "https://clips.example/AbCdEfGh12345678"));
+    p.done = 10 * MB; // once only
+    i64 out = g_r2_early.out_us;
+    r2_early_sent(p);
+    T(g_r2_early.out_us == out);
+    // Another job's bytes don't count
+    g_r2_early.out_us = 0;
+    p.job = id + 1;
+    r2_early_sent(p);
+    T(!g_r2_early.out_us);
+    g_r2_early = {};
+    g_r2.jobs[slot] = {};
+}
+
+// The Worker's notes of Discord's fetches are read once their time comes, logged and deleted
+static u32 discord_fake(const char *method, const char *where, const char *, const char *, R2Progress *, char *resp,
+                        i32 cap, char *, i32)
+{
+    if (g_net.n < COUNT(g_net.log)) snprintf(g_net.log[g_net.n++], sizeof g_net.log[0], "%s %s", method, where);
+    if (cap) resp[0] = 0;
+    if (strcmp(method, "GET")) return 204;
+    if (!strcmp(where, "rekodr/AbCdEfGh12345678/discord-page.txt")) snprintf(resp, cap, "1700000000000 200\n");
+    else if (!strcmp(where, "rekodr/AbCdEfGh12345678/discord-social.txt"))
+        snprintf(resp, cap, "1700000000100 missing\n1700000001000 there 5\n");
+    else return 404;
+    return 200;
+}
+
+TEST(test_share_discord_notes)
+{
+    auto keep_fake = r2_net_fake;
+    r2_net_fake = discord_fake;
+    g_net = {};
+    R2Conf conf = {"acct", "key", "secret", "bucket", "https://clips.example"};
+    R2Task t = {};
+    t.kind = R2_T_DISCORD;
+    t.conf = conf;
+    g_r2.discord_count = 0;
+    // An upload that ended now waits; one that ended long ago is read
+    g_r2_early = {};
+    r2_early_log(7, "rekodr/AbCdEfGh12345678/clip.mp4", "u", "", 1000, now_us() - 1000000);
+    T(g_r2.discord_count == 1 && !strcmp(g_r2.discord[0].key, "rekodr/AbCdEfGh12345678/clip.mp4"));
+    r2_run_discord(t);
+    T(g_net.n == 0 && g_r2.discord_count == 1);
+    g_r2.discord[0].end_us -= (R2_DISCORD_AFTER_S + 1) * 1000000;
+    r2_run_discord(t);
+    T(g_r2.discord_count == 0 && net_count("GET rekodr/AbCdEfGh12345678/discord-") == 4);
+    T(net_count("DELETE rekodr/AbCdEfGh12345678/discord-page.txt") == 1 &&
+      net_count("DELETE rekodr/AbCdEfGh12345678/discord-social.txt") == 1 && net_count("DELETE ") == 2);
+    // The list keeps the newest few
+    for (i32 i = 0; i < COUNT(g_r2.discord) + 3; i++) {
+        char key[R2_KEY_MAX];
+        snprintf(key, sizeof key, "rekodr/k%d/clip.mp4", i);
+        r2_early_log(7, key, "u", "", 1000, now_us());
+    }
+    T(g_r2.discord_count == COUNT(g_r2.discord) && !strcmp(g_r2.discord[0].key, "rekodr/k3/clip.mp4"));
+    g_r2.discord_count = 0;
+    g_net = {};
+    r2_net_fake = keep_fake;
+}

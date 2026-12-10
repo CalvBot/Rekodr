@@ -68,7 +68,8 @@ struct R2Job {
     u32     id; // 0 = no such job
     R2State state;
     f32     progress; // 0..1 within the current step
-    char    url[512]; // once done
+    char    url[512]; // once done, or once `early`
+    bool    early;    // the link went out before the upload ended (r2_early_due): url holds it, UPLOADING still
     char    error[256];
     char    key[R2_KEY_MAX]; // the share it made (its history entry), "" when it gave an old link back
     char    undo[512];       // a custom uploader's DeletionURL for what it made, "" = none
@@ -173,7 +174,7 @@ struct R2Conf {
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
                         R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE, R2_T_ADDRESS,
-                        R2_T_R2CHECK, R2_T_WARM };
+                        R2_T_R2CHECK, R2_T_WARM, R2_T_DISCORD };
 
 struct R2Task {
     R2TaskKind kind;
@@ -304,6 +305,13 @@ static struct {
         i32 wait_s;            // the last wait, twice the one before
         bool running;          // a check is queued or running (R2_T_WARM)
     } warm;
+    // Links just made, whose Discord fetches the Worker notes (clips/worker.js, noteDiscord): read back and logged
+    // by R2_T_DISCORD once R2_DISCORD_AFTER_S past the upload's end
+    struct {
+        char key[R2_KEY_MAX];
+        i64  out_us, end_us; // when the link went out, and when its upload ended
+    } discord[8];
+    i32 discord_count;
 } g_r2;
 
 // A test copy's stand-in Cloudflare (r2_off_fake_on) is on: what its setups make stays in memory, so nothing it makes

@@ -233,12 +233,77 @@ struct R2Http {
     HANDLE      sink;
 };
 
+// A link goes out (on the clipboard, with "Share ready") a little before its upload ends, so it's ready to paste as
+// the last bytes go: the player still has to paste and send it before Discord asks for it, and the upload has ended
+// by then. It goes when the time left by the speed so far, plus R2_EARLY_TAIL_S for what follows the last byte (the
+// upload's completion and the page's data), is under r2_early_lead: R2_EARLY_LEAD_S for a small upload, down to none
+// (at the end) for R2_EARLY_BIG and over, where a speed that drops costs the most. The speed is measured once at
+// least R2_EARLY_SAMPLE_S and R2_EARLY_SAMPLE_BYTES went; before that the link waits for the end.
+static const f64 R2_EARLY_LEAD_S = 2.0, R2_EARLY_TAIL_S = 0.5, R2_EARLY_SAMPLE_S = 0.5;
+static const i64 R2_EARLY_BIG = 1ll << 30, R2_EARLY_SAMPLE_BYTES = 256 * 1024;
+
+// Seconds before an upload of `total` bytes ends that its link may go out
+static f64 r2_early_lead(i64 total)
+{
+    f64 big = total >= R2_EARLY_BIG ? 1.0 : total <= 0 ? 0.0 : (f64)total / (f64)R2_EARLY_BIG;
+    return R2_EARLY_LEAD_S * (1.0 - big);
+}
+
+// Seconds an upload still takes, with `left` bytes to go after `sent` went in `secs`: -1 while too little was sent to
+// tell.
+static f64 r2_early_eta(i64 left, i64 sent, f64 secs)
+{
+    if (secs < R2_EARLY_SAMPLE_S || sent < R2_EARLY_SAMPLE_BYTES) return -1;
+    return (f64)(left > 0 ? left : 0) * secs / (f64)sent + R2_EARLY_TAIL_S;
+}
+
+static bool r2_early_due(i64 total, i64 left, i64 sent, f64 secs)
+{
+    f64 eta = r2_early_eta(left, sent, secs);
+    return eta >= 0 && eta <= r2_early_lead(total);
+}
+
+// The upload under way on the worker thread that may give its link out early (r2_upload_held sets it)
+struct R2Early {
+    u32  job;
+    char url[512];
+    i64  start_us, base; // the first bytes' time and count, where the speed is measured from
+    i64  out_us;         // when the link went out early, 0 = not yet
+    f64  eta_s;          // the time left then, by the estimate
+    f64  bytes_per_s;    // the speed then
+};
+static R2Early g_r2_early;
+
+static void r2_job_early(u32 job, const char *url);
+
+static void r2_early_sent(const R2Progress &p)
+{
+    R2Early &e = g_r2_early;
+    if (!e.job || e.job != p.job || e.out_us || !e.url[0]) return;
+    i64 now = now_us();
+    if (!e.start_us) {
+        e.start_us = now;
+        e.base = p.done;
+        return;
+    }
+    i64 sent = p.done - e.base;
+    f64 secs = (f64)(now - e.start_us) / 1e6;
+    if (!r2_early_due(p.total, p.total - p.done, sent, secs)) return;
+    e.out_us = now;
+    e.eta_s = r2_early_eta(p.total - p.done, sent, secs);
+    e.bytes_per_s = (f64)sent / secs;
+    log_line("r2: job %u: the link goes out %.1f s before the upload ends by the estimate (%lld of %lld bytes, "
+             "%.1f MB/s)", p.job, e.eta_s, p.done, p.total, e.bytes_per_s / 1e6);
+    r2_job_early(p.job, e.url);
+}
+
 static bool r2_http_sent(HttpRequest &q, i64 n)
 {
     R2Progress *prog = ((R2Http *)q.ctx)->prog;
     if (!prog) return true;
     prog->done += n;
     r2_set_progress(prog->job, (f32)((f64)prog->done / (f64)prog->total));
+    r2_early_sent(*prog);
     return !r2_cancelled(prog->job); // dropped mid-way: the host keeps none of it
 }
 

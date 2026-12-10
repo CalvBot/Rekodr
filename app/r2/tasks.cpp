@@ -660,7 +660,7 @@ static DWORD WINAPI r2_signin_thread(void *)
 static bool r2_background(R2TaskKind kind)
 {
     return kind == R2_T_USAGE || kind == R2_T_CLEANUP || kind == R2_T_REPAGE || kind == R2_T_WORKER ||
-           kind == R2_T_REMARK || kind == R2_T_RETITLE || kind == R2_T_REEMOJI;
+           kind == R2_T_REMARK || kind == R2_T_RETITLE || kind == R2_T_REEMOJI || kind == R2_T_DISCORD;
 }
 
 static DWORD WINAPI r2_thread(void *)
@@ -717,6 +717,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_ADDRESS: r2_run_address(t); break;
         case R2_T_R2CHECK: r2_run_r2_check(t); break;
         case R2_T_WARM: r2_run_warm(t); break;
+        case R2_T_DISCORD: r2_run_discord(t); break;
         }
         SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
         SecureZeroMemory(t.token, sizeof t.token);

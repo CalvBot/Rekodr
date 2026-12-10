@@ -2843,6 +2843,7 @@ enum { LIB_UPLOADS_MAX = 8 };
 struct LibUpload {
     u32  id;
     bool share; // a share_start job, else an r2 one (Share again)
+    bool handed; // the r2 job's link went out before its upload ended (R2Job.early)
     char name[128];
 };
 static LibUpload g_lib_uploads[LIB_UPLOADS_MAX]; // oldest first
@@ -2892,6 +2893,7 @@ static void lib_upload_add(u32 id, const char *name, bool share = false)
     LibUpload &u = g_lib_uploads[g_lib_upload_count++];
     u.id = id;
     u.share = share;
+    u.handed = false;
     snprintf(u.name, sizeof u.name, "%s", name);
     ui_wake();
 }
@@ -3223,10 +3225,18 @@ static void lib_uploads_poll()
             }
         } else {
             R2Job j = r2_job(u.id);
-            if (j.state == R2_DONE) {
+            if (j.state == R2_UPLOADING && j.early && !u.handed) { // ready to paste as the last bytes go
+                u.handed = true;
                 ImGui::SetClipboardText(j.url);
                 sound_event(SOUND_SHARE_READY);
                 lib_note_link(u.name);
+            }
+            if (j.state == R2_DONE) {
+                if (!u.handed) {
+                    ImGui::SetClipboardText(j.url);
+                    sound_event(SOUND_SHARE_READY);
+                    lib_note_link(u.name);
+                }
             } else if (j.state == R2_FAILED) {
                 sound_event(SOUND_FAILED);
                 lib_note(true, "Couldn't share %s: %s", u.name, j.error);
