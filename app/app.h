@@ -1194,6 +1194,8 @@ struct Timeline {
     // Share (timeline.cpp): the range saved as a clip (job), read, then shared (share, a share_start job)
     u8            share_step;       // TL_SHARE_*
     char          share_host[64];   // the host picked from the arrow; empty = Share's rule
+    i32           share_h;          // the height the Share menu's chips pick, 0 = as recorded
+    i32           share_run_h;      // share_h when the running Share started
     u32           share;
     char          share_line[160];  // what it's doing, or how it ended
     // A clip already saved where the selection is (tl_clip_act): asked about, then replaced once the new one is saved

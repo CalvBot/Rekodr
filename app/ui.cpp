@@ -1766,6 +1766,49 @@ static void kit_popup_style_push(f32 pad)
 
 static void kit_popup_style_pop() { ImGui::PopStyleVar(3); }
 
+// A menu row that opens a submenu beside it, Windows style: kit_menu_item's look with a chevron on the right. The
+// submenu opens when the row is hovered or clicked, and closes when another row of the menu is. True while it's
+// open: draw the submenu (in the popup look, padded `pad`), then kit_submenu_end. ImGui's BeginMenu does the opening
+// and closing; its row is a line of text, made as tall as kit_menu_item's by the item spacing around it.
+static ImVec2 g_kit_submenu_next; // where the menu's next row goes, set by kit_submenu_begin
+
+static bool kit_submenu_begin(const char *icon, const char *label, f32 pad = 8, f32 w = 0)
+{
+    f32 h = kit_px(28);
+    if (w <= 0) w = kit_px(216);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImGuiStyle &st = ImGui::GetStyle();
+    f32 gap = st.ItemSpacing.y, sp = h + gap - ImGui::GetFontSize();
+    ImGui::SetCursorScreenPos(ImVec2(a.x, a.y - floorf(gap / 2) + floorf(sp / 2)));
+    char id[64];
+    snprintf(id, sizeof id, "##%s", label);
+    kit_popup_style_push(pad); // the submenu's look
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(st.ItemSpacing.x, sp));
+    ImGui::PushStyleColor(ImGuiCol_Text, 0); // BeginMenu's own arrow: the chevron below is drawn instead
+    bool open = ImGui::BeginMenu(id);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    if (!open) kit_popup_style_pop();
+    ImGui::PushFont(g_font_icon);
+    ImVec2 is = ImGui::CalcTextSize(icon), cs = ImGui::CalcTextSize(ICON_RIGHT);
+    dl->AddText(ImVec2(a.x + kit_px(10), floorf(a.y + (h - is.y) / 2)), col32(COL_DIM), icon);
+    dl->AddText(ImVec2(a.x + w - kit_px(10) - cs.x, floorf(a.y + (h - cs.y) / 2)), col32(COL_DIM), ICON_RIGHT);
+    ImGui::PopFont();
+    ImVec2 ts = ImGui::CalcTextSize(label);
+    dl->AddText(ImVec2(a.x + kit_px(36), floorf(a.y + (h - ts.y) / 2)), col32(COL_TEXT), label);
+    g_kit_submenu_next = ImVec2(a.x, a.y + h + kit_px(2));
+    if (!open) ImGui::SetCursorScreenPos(g_kit_submenu_next);
+    return open;
+}
+
+static void kit_submenu_end()
+{
+    ImGui::EndMenu();
+    kit_popup_style_pop();
+    ImGui::SetCursorScreenPos(g_kit_submenu_next);
+}
+
 // Dialogs: kit_dialog_begin/end around the body, a pair of buttons (Cancel, the action), a tick box, and
 // kit_confirm, the confirm dialogs' layout.
 #define KIT_CANCEL ICON_CLOSE "  Cancel"
@@ -2390,6 +2433,7 @@ static void help_window()
             {"[I] / [O] or [Q] / [E]", "Set the start / end at the playhead"},
             {"Right-click the selection", "Play in to out, or clear them"},
             {"[Enter]", "Save the selection as a clip"},
+            {"Right-click Save clip", "Share it (at a lower size too), or save and edit it"},
             {"[Delete]", "Delete the selected footage for good (asks first)"},
             {"[+] / [-]", "Zoom in / out"},
             {"[Home]", "Live on / off"},
