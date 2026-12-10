@@ -1193,6 +1193,14 @@ struct Timeline {
     char          share_host[64];   // the host picked from the arrow; empty = Share's rule
     u32           share;
     char          share_line[160];  // what it's doing, or how it ended
+    // A clip already saved where the selection is (tl_clip_act): asked about, then replaced once the new one is saved
+    u8            ask_act;          // TL_ACT_* waiting on "Save and replace" or "Save as new"; 0 = none
+    char          ask_host[64];     // its Share's host
+    char          ask_path[512];    // the saved clip asked about (UTF-8)
+    char          replace_path[512]; // the clip that goes once `replace_job` is saved; empty = none
+    u32           replace_job;
+    char          note[160];        // the status line's word on a selection already saved, until the next save
+    bool          note_warn;        // it says something went wrong
     // The session box's game suggestions
     i32           suggest_pick;     // the highlighted one; -1 = none
     bool          suggest_all;      // opened from the arrow: every game, not only matches

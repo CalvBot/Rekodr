@@ -4341,12 +4341,11 @@ static DWORD WINAPI lib_delete_thread(void *arg)
     return 0;
 }
 
-static void lib_sel_delete()
+// Sends the cards at `idx` (lib.items' indices) to the Recycle Bin with their files. False when another delete runs.
+static bool lib_items_delete(const i32 *idx, i32 n)
 {
     Library &lib = g_app.library;
-    static i32 idx[LIB_MAX_ITEMS];
-    i32 n = lib_sel_indices(idx);
-    if (n == 0 || lib.deleting) return;
+    if (n == 0 || lib.deleting) return false;
     LibDeleteJob *job = (LibDeleteJob *)calloc(1, sizeof *job);
     job->files = (Path *)calloc(LIB_ITEM_FILES * n, sizeof(Path));
     job->count = n;
@@ -4361,15 +4360,38 @@ static void lib_sel_delete()
     log_line("library: deleting %d %s", n, lib_noun(n));
     lib_message(false, "Deleting %d %s...", n, lib_noun(n));
     lib.deleting = true;
-    lib_sel_clear();
     HANDLE t = CreateThread(0, 0, lib_delete_thread, job, 0, 0);
-    if (t) CloseHandle(t);
-    else {
-        lib.deleting = false;
-        free(job->files);
-        free(job);
-        lib_message(true, "Couldn't delete them");
+    if (t) {
+        CloseHandle(t);
+        return true;
     }
+    lib.deleting = false;
+    free(job->files);
+    free(job);
+    lib_message(true, "Couldn't delete them");
+    return false;
+}
+
+static void lib_sel_delete()
+{
+    static i32 idx[LIB_MAX_ITEMS];
+    if (lib_items_delete(idx, lib_sel_indices(idx))) lib_sel_clear();
+}
+
+// The timeline's "Save and replace": the clip saved as `path` (UTF-8, its original or its playable copy) goes to
+// the Recycle Bin as Delete sends it. False when the Library doesn't list it or another delete runs.
+static bool library_delete_file(const char *path)
+{
+    const Library &lib = g_app.library;
+    wchar_t w[MAX_PATH * 2];
+    utf8_to_wide(path, w, COUNT(w));
+    for (i32 i = 0; i < lib.item_count; i++) {
+        const LibItem &it = lib.items[i];
+        if (_wcsicmp(lib_item_path(it).s, w) && (!it.rendered || _wcsicmp(lib_playable_path(it).s, w))) continue;
+        return lib_items_delete(&i, 1);
+    }
+    log_line("library: %s isn't listed, so it stays", path);
+    return false;
 }
 
 // The selection's Delete dialog: "Delete 3 clips?" over the first names.
