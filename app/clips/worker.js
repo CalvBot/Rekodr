@@ -10,12 +10,12 @@
 // app sets, with ACCOUNT and BUCKET_NAME). /_check names this code: its version and the formats it reads.
 // On Workers' free plan, each request but /_check is counted for its UTC day in a Durable Object (DayCount, bound as
 // COUNT; the app binds it only there, as each count is a request); past DAY_CAP in a day, the Worker answers them
-// with a short "resting" reply until the next UTC day and doesn't read the bucket. Nothing else is logged or stored
-// here.
+// with a short "resting" reply until the next UTC day and doesn't read the bucket. The one other thing stored is
+// Discord's fetches of a clip in its first WATCH seconds (noteDiscord), which the app reads back and deletes.
 
 import PLAYER from './player.txt';
 
-const WORKER_VERSION = '1.0.0';     // this code's version (x.y.z, as the update feed's), for /_check
+const WORKER_VERSION = '1.1.0';     // this code's version (x.y.z, as the update feed's), for /_check
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
@@ -30,6 +30,8 @@ const DAY_CAP = 90000;              // requests in a UTC day before the Worker r
                                     // day, which every Worker on the account shares (the app turns the address off
                                     // at 80,000 for the whole account, when it runs)
 const COUNT_SAVE = 25;              // the day's count is saved every this many requests
+const WATCH = 600;                  // seconds after a clip's upload that Discord's fetches of it are noted
+const NOTE_MAX = 8;                 // notes kept per file, and the most one copy of the Worker writes per file
 
 const PAGE = /^\/([A-Za-z0-9]{16})(?:\/(clip\.mp4|social\.mp4|thumb\.jpg))?$/;
 const TEST = /^\/(test-[A-Za-z0-9]{1,64}\.txt)$/; // setup's check, never kept
@@ -64,7 +66,14 @@ export default {
     if (!m) return new Response(null, { status: 404 });
     const [, id, name] = m;
     const base = `${url.origin}/${id}`;
-    if (!name) return reply(request, await page(env, cache, ctx, `rekodr/${id}/page.json`, base));
+    const discord = /Discordbot/i.test(request.headers.get('User-Agent') || '');
+    const asked = Date.now();
+    if (!name) {
+      const res = await page(env, cache, ctx, `rekodr/${id}/page.json`, base);
+      if (discord) ctx.waitUntil(noteDiscord(env, id, 'page', String(res.status), asked).catch(() => {}));
+      return reply(request, res);
+    }
+    if (discord) ctx.waitUntil(noteDiscord(env, id, name, '', asked).catch(() => {}));
     if (!env.S3_ID || !env.S3_SECRET || !env.ACCOUNT || !env.BUCKET_NAME) return new Response(null, { status: 503 });
     const dl = { 'response-content-disposition': 'attachment; filename="clip.mp4"' };
     const extra = url.searchParams.has('dl') && name !== 'thumb.jpg' ? dl : {};
@@ -132,6 +141,30 @@ async function file(env, path, type) {
   return new Response(obj.body, { headers: {
     'Content-Type': type, 'Content-Length': String(obj.size), ETag: obj.httpEtag, 'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff' } });
+}
+
+// Discord's fetches of a clip just uploaded, for the app to see whether its card could load: each one adds a line
+// "<unix ms> <what it found>" to rekodr/<id>/discord-<page|clip|social|thumb>.txt, the page's HTTP status, or a
+// file's "there <bytes>" or "missing" as the bucket had it then. Only Discordbot's requests, only while the clip
+// (rekodr/<id>/clip.mp4) is under WATCH seconds old, and at most NOTE_MAX lines a file per copy of the Worker; the
+// app reads and deletes them (r2_run_discord).
+const noted = new Map();
+async function noteDiscord(env, id, what, status, at) {
+  const k = `${id}/${what}`, n = noted.get(k) || 0;
+  if (n >= NOTE_MAX) return;
+  if (noted.size > 1000) noted.clear();
+  noted.set(k, n + 1);
+  const clip = await env.BUCKET.head(`rekodr/${id}/clip.mp4`);
+  if (!clip || at - clip.uploaded.getTime() > WATCH * 1000) return;
+  if (!status) {
+    const f = what === 'clip.mp4' ? clip : await env.BUCKET.head(`rekodr/${id}/${what}`);
+    status = f ? `there ${f.size}` : 'missing';
+  }
+  const key = `rekodr/${id}/discord-${what.replace(/\..*/, '')}.txt`;
+  const old = await env.BUCKET.get(key);
+  const lines = (old ? await old.text() : '').split('\n').filter(Boolean).slice(1 - NOTE_MAX);
+  lines.push(`${at} ${status}`);
+  await env.BUCKET.put(key, lines.join('\n') + '\n');
 }
 
 // S3's encoding of a URL part: everything but letters, digits and -._~ as %XX.

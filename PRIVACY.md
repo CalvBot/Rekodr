@@ -84,6 +84,8 @@ Sharing by link with your own Cloudflare account (Options > Sharing) works insid
 - A link to your Cloudflare bucket plays through a small Worker that Rekodr puts on your own Cloudflare account, on
   your workers.dev address or your own domain. Rekodr's service isn't part of it and doesn't see which clips are
   shared or watched. A clip you pause or remove stops playing at once; its page can show for up to 2 minutes more.
+  For 10 minutes after a clip uploads, the Worker notes in your bucket when Discord fetches its page and files and
+  whether they were there yet; Rekodr reads that into its own log on your PC, then deletes it.
 - Updates: with "Update by itself" on, Rekodr asks GitHub for the newest release, once in a while. Options > General > About turns it off.
 - Steam achievement markers ask Steam how rare an achievement is, by the game's id only. Options > Auto markers turns them off.
 

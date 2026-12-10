@@ -399,6 +399,7 @@ struct ShareJob {
     u64  source;    // share_source_hash
     bool squeezed;  // the file or link copy is squeezed
     bool cancelled; // share_cancel ended it; `save` is followed until it stops, and its file deleted
+    bool handed;    // the link went out before its upload ended (R2Job.early): on the clipboard, with its sound
     char name[200];
 };
 static struct {
@@ -438,6 +439,11 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
     }
     if (j.v.kind == SHARE_LINK) {
         str_set(j.v.url, what);
+        if (j.handed) { // on the clipboard already
+            if (!j.v.reused) share_made_add(j.hash, j.lib_key, j.source, what);
+            log_line("share %u: made %s (it went out early)", j.v.id, what);
+            return;
+        }
         ImGui::SetClipboardText(what);
     } else {
         str_set(j.v.path, what);
@@ -479,6 +485,13 @@ static void share_poll()
             else if (r.state == R2_DONE) share_end(j, true, r.url, "");
             else if (r.state == R2_FAILED) share_end(j, false, "", r.error);
             else {
+                if (r.early && !j.handed) { // ready to paste as the last bytes go (r2_early_due)
+                    j.handed = true;
+                    str_set(j.v.url, r.url); // the view shows the link as given
+                    ImGui::SetClipboardText(r.url);
+                    sound_event(SOUND_SHARE_READY);
+                    log_line("share %u: the link went out early: %s", j.v.id, r.url);
+                }
                 bool up = r.state == R2_UPLOADING;
                 j.v.state = up ? SHARE_UPLOADING : SHARE_MAKING;
                 str_set(j.v.verb, up ? "Uploading" : "Compressing for upload");

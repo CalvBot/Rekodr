@@ -497,6 +497,7 @@ static void r2_auto_pause()
 // read limits work with the window closed. Two minutes after start and then every 6 hours, the bucket is listed
 // (the cleanup task) so links whose file went from it outside Rekodr stop counting as live. A link that has expired
 // starts the cleanup within the minute, then not again for 10 minutes if it's still there (its delete failed).
+// A link made R2_DISCORD_AFTER_S ago has what the Worker noted of Discord's fetches read back (R2_T_DISCORD).
 static void r2_tick()
 {
     static i64 next, next_check, next_expiry;
@@ -518,6 +519,10 @@ static void r2_tick()
         r2_queue_kind(R2_T_REMARK);
     }
     static i32 plan[R2_MAX_SHARES];
+    AcquireSRWLockShared(&g_r2.lock);
+    bool discord = g_r2.discord_count && now >= g_r2.discord[0].end_us + R2_DISCORD_AFTER_S * 1000000;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (discord) r2_queue_kind(R2_T_DISCORD);
     AcquireSRWLockShared(&g_r2.lock);
     bool sized = g_r2.usage_us != 0; // the cleanup's cap needs the account's usage
     bool expired = g_r2.loaded && r2_plan_expired(g_r2.shares, g_r2.count, now, plan, COUNT(plan)) > 0;
