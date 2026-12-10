@@ -1738,6 +1738,18 @@ static void kit_pager(const char *id, i32 *page, i32 pages)
     ImGui::PopID();
 }
 
+// A section's caption in a popup menu, `w` wide: small, dim, in capitals ("SHARE SIZE").
+static void kit_menu_caption(const char *text, f32 w = 0)
+{
+    if (w <= 0) w = kit_px(216);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImGui::PushFont(g_font_small);
+    f32 h = ImGui::GetFontSize() + kit_px(8);
+    ImGui::GetWindowDrawList()->AddText(ImVec2(a.x + kit_px(10), floorf(a.y + kit_px(5))), col32(COL_DIM), text);
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(w, h));
+}
+
 // A row in a popup menu: an icon and a label, a fixed width. Closes the menu when clicked.
 static bool kit_menu_item(const char *icon, const char *label, bool danger = false, f32 w = 0)
 {
