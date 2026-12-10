@@ -860,6 +860,7 @@ struct SaveJobView {
     i64       from_us, to_us;
     bool      trimmed;   // from_us was moved later because the buffer didn't reach back that far
     bool      quiet;     // EditJob.quiet: ends with no sound or popup
+    bool      source;    // a clip kept as recorded, whatever its game's save height (the timeline's saves)
     f32       progress;  // 0..1 while running
     char      name[256]; // the name asked for; empty = named after the game played most
     char      path[512]; // the output file once known (UTF-8)

@@ -721,7 +721,7 @@ static void edit_read(const Path &file, EditRecord *e); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
 // Whether the clip saved as `path` (UTF-8) has been edited: an edit of more than the height it's kept at, which a
-// clip saved from the buffer gets from its game (render_saved_clip).
+// clip saved from the buffer elsewhere gets from its game (render_saved_clip).
 static bool tl_clip_edited(const char *path)
 {
     const char *file = strrchr(path, '\\');
@@ -1122,6 +1122,7 @@ static bool tl_save(SaveKind kind, bool edit)
         id = save_range(tl.sel_in, tl.sel_out, kind, "", &tl.idx_dir, 0, true);
     if (!id) return false;
     tl.job = id;
+    if (SaveJobView *v = save_view(id)) v->source = true; // the timeline's clips are kept as recorded
     tl.job_edit = edit;
     tl.note[0] = 0;
     tl.job_played = false;

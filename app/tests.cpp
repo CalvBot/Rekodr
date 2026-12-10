@@ -5264,15 +5264,18 @@ TEST(test_save_height)
     T(r.height == 0); // not a height clips are kept at
     DeleteFileW(file.s);
 
-    // A clip saved from the buffer: its edit says its game's height, the rest of an edit already there kept
+    // A clip saved from the buffer: its edit says its game's height, the rest of an edit already there kept; one saved
+    // from the timeline stays as recorded
     Path keep = g_app.config.save_dir;
     i32 keep_h = g_app.config.save_h;
     swprintf(g_app.config.save_dir.s, MAX_PATH, L"%srekodr-test-saveh-%u", temp, GetCurrentProcessId());
     Path data = save_data_dir(g_app.config.save_dir), edit = path_join(data, L"Clip 2.edit.txt");
-    char clip8[MAX_PATH * 3];
-    wide_to_utf8(path_join(path_join(g_app.config.save_dir, L"Clips"), L"Clip 2.mp4").s, clip8, sizeof clip8);
+    static SaveJobView saved;
+    saved = {};
+    saved.kind = SAVE_CLIP;
+    wide_to_utf8(path_join(path_join(g_app.config.save_dir, L"Clips"), L"Clip 2.mp4").s, saved.path, sizeof saved.path);
     g_app.config.save_h = 0;
-    render_saved_clip(clip8, "");
+    render_saved_clip(saved);
     T(!path_exists(edit.s)); // as recorded: no edit
     g_app.config.save_h = 720;
     static EditRecord had;
@@ -5280,7 +5283,12 @@ TEST(test_save_height)
     had.fade_out = 2;
     SHCreateDirectoryExW(0, data.s, 0);
     edit_write(edit, had);
-    render_saved_clip(clip8, "");
+    saved.source = true; // the timeline's: kept as recorded whatever the save height
+    render_saved_clip(saved);
+    edit_read(edit, &r);
+    T(r.height == 0 && r.fade_out == 2);
+    saved.source = false;
+    render_saved_clip(saved);
     edit_read(edit, &r);
     T(r.height == 720 && r.fade_out == 2);
     DeleteFileW(edit.s);
