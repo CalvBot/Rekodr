@@ -651,10 +651,12 @@ TEST(test_prune_pass)
     // an audio stream from 3 hours ago: one segment then, two in the last hour
     snprintf(text, sizeof text, "{\"kind\":\"mic\",\"start_us\":%lld}", now - 3 * hour);
     put(path_join(mic, L"meta.json"), text);
-    put(path_join(mic, L"list.csv"), "a_00000.mka,0,2\na_00001.mka,9000,9010\na_00002.mka,9600,9610\n");
-    put_at(mic, L"a_00000.mka", ten, 0);
+    put(path_join(mic, L"list.csv"), "a_00059.mka,0,2\na_00001.mka,9000,9010\na_00002.mka,9600,9610\n");
+    put_at(mic, L"a_00059.mka", ten, 0);
     put_at(mic, L"a_00001.mka", ten, 0);
     put_at(mic, L"a_00002.mka", ten, 0);
+    put_at(mic, L"w_00000.wave", ten, 0);
+    put_at(mic, L"w_00001.wave", ten, 0);
 
     AcquireSRWLockExclusive(&g_rec.lock);
     RecSettings keep = g_rec.settings;
@@ -673,7 +675,8 @@ TEST(test_prune_pass)
     T(there(run1, L"v_00011.mkv") && there(run1, L"x_00001.mkv") && there(run1, L"list.csv"));
     T(there(run2, L"v_00000.mkv") && there(run2, L"v_00001.mkv"));
     T(GetFileAttributesW(run3.s) == INVALID_FILE_ATTRIBUTES);
-    T(!there(mic, L"a_00000.mka") && there(mic, L"a_00001.mka") && there(mic, L"a_00002.mka"));
+    T(!there(mic, L"a_00059.mka") && there(mic, L"a_00001.mka") && there(mic, L"a_00002.mka"));
+    T(!there(mic, L"w_00000.wave") && there(mic, L"w_00001.wave")); // its waveform chunk went with its last segment
     T(!g_prune.freeing);
     // By size: 50 bytes left, 45 allowed, so the oldest 10 go
     AcquireSRWLockExclusive(&g_rec.lock);
@@ -1042,6 +1045,83 @@ static bool test_audio_stream(const Path &ffmpeg, const char *src, const Path &s
     return ok;
 }
 
+// A stream's waveform as the audio writer measures it: chunks of 10 minutes, the one being written read as it grows
+// (its levels built from the finest), each finished with its levels when the next starts, reading back what Delete
+// footage zeroed.
+TEST(test_buffer_wave)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-wave-%u", temp, GetCurrentProcessId());
+    static AudioWriter w;
+    w = {};
+    w.dir = path_join(path_join(root, L"audio"), L"s1");
+    SHCreateDirectoryExW(0, w.dir.s, 0);
+    w.wave = INVALID_HANDLE_VALUE;
+    w.wave_chunk = -1;
+    w.open = true;
+    w.start_us = 1700000000000000ll;
+    static f32 pcm[48000 * 2];
+    auto feed = [&](i64 frames, f32 amp) {
+        for (i32 i = 0; i < COUNT(pcm); i++) pcm[i] = amp;
+        while (frames > 0) {
+            i64 n = frames < 48000 ? frames : 48000;
+            writer_peaks(&w, (const u8 *)pcm, (u32)(n * AUDIO_FRAME_BYTES));
+            w.frames += n;
+            frames -= n;
+        }
+    };
+    // 10 minutes and 1.5 s: loud for a millisecond at 600.150 s and at 601.000 s
+    i64 ms = AUDIO_RATE / 1000;
+    feed(600150 * ms, 0);
+    feed(ms, 0.5f);
+    feed(849 * ms, 0);
+    feed(ms, 0.5f);
+    feed(499 * ms, 0);
+    writer_wave_flush(&w);
+    T(w.wave_chunk == 1 && path_exists(wave_chunk_path(w.dir, 0).s));
+    WaveChunk c;
+    T(wave_chunk_open(wave_chunk_path(w.dir, 0), false, &c) && !c.open && c.values == WAVE_BUF_CHUNK &&
+      c.start_us == w.start_us);
+    wave_chunk_shut(&c);
+    T(wave_chunk_open(wave_chunk_path(w.dir, 1), false, &c) && c.open && c.values == 1500 &&
+      c.start_us == w.start_us + TL_CHUNK_US);
+    wave_chunk_shut(&c);
+    u8 loud = (u8)(sqrtf(0.5f) * 255 + 0.5f);
+    // The timeline's peaks: chunk 0's, then the whole ones of the chunk being written
+    i32 n = 0;
+    u8 *pk = tl_peaks_read(root, "s1", 0, &n);
+    T(pk && n == TL_PEAK_CHUNK + 1500 / 64 && pk[TL_PEAK_CHUNK + 2] == loud && pk[TL_PEAK_CHUNK + 15] == loud &&
+      pk[TL_PEAK_CHUNK + 3] == 0);
+    free(pk);
+    pk = tl_peaks_read(root, "s1", TL_PEAK_CHUNK + 10, &n);
+    T(pk && n == 1500 / 64 - 10 && pk[5] == loud);
+    free(pk);
+    u8 *fine = tl_fine_read(root, "s1", 1, 0, 0, &n);
+    T(fine && n == 1500 && fine[150] == loud && fine[149] == 0 && fine[1000] == loud);
+    free(fine);
+    // Delete footage over 600.100 to 600.200 s, then the chunk finishes: its levels leave the stretch out
+    wave_chunk_zero(wave_chunk_path(w.dir, 1), w.start_us + 600100000, w.start_us + 600200000);
+    writer_wave_close(&w);
+    T(wave_chunk_open(wave_chunk_path(w.dir, 1), false, &c) && !c.open && c.values == 1500);
+    u8 l0[1500] = {}, l6[24] = {};
+    T(wave_chunk_level(&c, 0, 0, 1500, l0) == 1500 && l0[150] == 0 && l0[1000] == loud);
+    T(wave_chunk_level(&c, 6, 0, 100, l6) == 24 && l6[2] == 0 && l6[15] == loud);
+    wave_chunk_shut(&c);
+    pk = tl_peaks_read(root, "s1", 0, &n);
+    T(pk && n == TL_PEAK_CHUNK + 24 && pk[TL_PEAK_CHUNK + 2] == 0 && pk[TL_PEAK_CHUNK + 15] == loud);
+    free(pk);
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+}
+
 // Delete footage (erase.cpp): video segments over the stretch go, sound over it is silenced exactly, the rest stays.
 TEST(test_erase)
 {
@@ -1069,10 +1149,15 @@ TEST(test_erase)
     snprintf(text, sizeof text, "{\"kind\":\"mic\",\"exe\":\"mic\",\"start_us\":%lld}", t0);
     put(path_join(stream, L"meta.json"), text);
     T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=30:sample_rate=48000", stream));
-    u8 peaks[300];
-    memset(peaks, 200, sizeof peaks);
-    FILE *pf = _wfopen(path_join(stream, L"peaks.bin").s, L"wb");
-    if (pf) { fwrite(peaks, 1, sizeof peaks, pf); fclose(pf); }
+    // Its waveform: one finished chunk, 200 throughout
+    {
+        static u8 fine[30000];
+        memset(fine, 200, sizeof fine);
+        HANDLE h = CreateFileW(wave_chunk_path(stream, 0).s, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        T(h != INVALID_HANDLE_VALUE && wave_head_write(h, 1, 1, t0, 0) &&
+          wave_file_io(h, true, sizeof(WaveHead), fine, sizeof fine) && wave_chunk_close(h));
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
     // 15 video segments of 2 s (their content isn't read)
     snprintf(text, sizeof text, "%lld", t0);
     put(path_join(run, L"anchor.txt"), text);
@@ -1136,9 +1221,17 @@ TEST(test_erase)
     T(loudest(13.1, 15.4) < -80);
     T(loudest(11.0, 12.8) > -40);
     T(loudest(15.7, 19.0) > -40);
-    FILE *rf = _wfopen(path_join(stream, L"peaks.bin").s, L"rb");
-    if (rf) { fread(peaks, 1, sizeof peaks, rf); fclose(rf); }
-    T(peaks[129] == 200 && peaks[130] == 0 && peaks[154] == 0 && peaks[155] == 200);
+    // The waveform is zeroed over the stretch, in its finest level and those above
+    {
+        WaveChunk wc;
+        static u8 back[30000];
+        u8 l6[500] = {};
+        T(wave_chunk_open(wave_chunk_path(stream, 0), false, &wc) && !wc.open && wc.values == 30000);
+        T(wave_chunk_level(&wc, 0, 0, 30000, back) == 30000 && wave_chunk_level(&wc, 6, 0, 500, l6) == 469);
+        T(back[12999] == 200 && back[13000] == 0 && back[15499] == 0 && back[15500] == 200);
+        T(l6[202] == 200 && l6[203] == 200 && l6[204] == 0 && l6[241] == 0 && l6[242] == 200);
+        wave_chunk_shut(&wc);
+    }
     // Again: nothing more to do
     T(!erase_pass(j, b, done, &done_n, &videos, &open) && done_n == 1);
     buffer_idx_free(b);

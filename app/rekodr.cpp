@@ -121,6 +121,7 @@ void imgui_debug_print(const char *fmt, ...)
 #include "buflist.cpp"
 #include "recorder.cpp"
 #include "voicestreams.cpp"
+#include "wavefile.cpp"
 #include "audio.cpp"
 #include "pipe.cpp"
 #include "buffer.cpp"

@@ -14,9 +14,8 @@
 // by one export worker at idle priority, so the editor finds it ready. A file being measured is measured once: the
 // editor opening it shares that measure, and its view goes first.
 //
-// A .wave file: a 64-byte header (WaveHead), then for each track its levels from the finest up, one byte a value.
-// The levels' lengths follow from the finest's: each is half the one below, rounded up, down to one value. The
-// header is written last, once every chunk is measured, so a file left half-made isn't read.
+// The .wave format is wavefile.cpp's, with every track of the file. Its header is written last, once every chunk is
+// measured, so a file left half-made isn't read.
 //
 // Only the coarse levels (from WAVE_DISK_LEVELS up, 32 ms a value and wider) are held in memory, a 32nd of the file.
 // The fine ones go to the file as each chunk is measured, and the editor zoomed in that far reads them back a chunk
@@ -27,14 +26,13 @@
 // and whichever lets go last frees it.
 
 enum {
-    WAVE_RATE = 1000, // finest slices a second
+    WAVE_RATE = 1000 / WAVE_MS, // finest slices a second
     WAVE_SAMPLE_RATE = 8000,
     WAVE_PER_SLICE = WAVE_SAMPLE_RATE / WAVE_RATE,
     WAVE_CHUNK_S = 10,
     WAVE_CHUNK = WAVE_CHUNK_S * WAVE_RATE, // slices in a chunk
     WAVE_RUN_CHUNKS = 30,                  // the most one worker measures: fewer means following the view sooner
     WAVE_MAX_WORKERS = 4,
-    WAVE_MAX_LEVELS = 32,
     WAVE_DISK_LEVELS = 5, // the fine levels, kept only in the file
     WAVE_CACHE = 128,     // fine chunks the editor keeps: a lane zoomed in that far shows 7 at most
 };
@@ -48,17 +46,6 @@ enum : u32 {
 // Where fine level l starts in a chunk's fine values (each level's in turn), and their size
 static constexpr i32 wave_fine_at(i32 l) { return l ? wave_fine_at(l - 1) + (WAVE_CHUNK >> (l - 1)) : 0; }
 enum { WAVE_FINE_BYTES = wave_fine_at(WAVE_DISK_LEVELS) };
-
-struct WaveHead {
-    char magic[4];      // "RKWV"
-    u32  ms;            // milliseconds a value of the finest level
-    u32  tracks;
-    u32  levels;
-    i64  start_us;      // wall clock of the first value; 0 for a saved file
-    i64  values;        // the finest level's length
-    u8   reserved[32];
-};
-static_assert(sizeof(WaveHead) == 64, "a .wave header is 64 bytes");
 
 struct WaveCached {
     i32 track, chunk; // chunk -1: empty
@@ -125,15 +112,9 @@ static u8 wave_encode(i32 sample)
 }
 
 // Reads or writes n bytes at `at` in the .wave. Workers and the window share the handle, so each says where.
-static bool wave_io(const WaveData *w, bool write, i64 at, void *p, i32 n)
+static bool wave_io(const WaveData *w, bool write, i64 at, void *p, i64 n)
 {
-    if (n <= 0) return true;
-    OVERLAPPED o = {};
-    o.Offset = (DWORD)at;
-    o.OffsetHigh = (DWORD)(at >> 32);
-    DWORD done = 0;
-    BOOL ok = write ? WriteFile(w->fh, p, (DWORD)n, &done, &o) : ReadFile(w->fh, p, (DWORD)n, &done, &o);
-    return ok && done == (DWORD)n;
+    return wave_file_io(w->fh, write, at, p, n);
 }
 
 // Where track c's level l value i is in the .wave
@@ -219,7 +200,7 @@ static bool wave_load(WaveData *w)
 {
     WaveHead h = {};
     LARGE_INTEGER size = {};
-    bool ok = wave_io(w, false, 0, &h, sizeof h) && !memcmp(h.magic, "RKWV", 4) && h.ms == 1000 / WAVE_RATE &&
+    bool ok = wave_io(w, false, 0, &h, sizeof h) && !memcmp(h.magic, "RKWV", 4) && h.ms == WAVE_MS &&
               (i32)h.tracks == w->count && (i32)h.levels == w->levels && h.values == w->slices &&
               GetFileSizeEx(w->fh, &size) && size.QuadPart == (i64)sizeof h + w->count * w->track_bytes;
     for (i32 c = 0; ok && c < w->count; c++)
@@ -241,16 +222,7 @@ static bool wave_clear(WaveData *w)
 }
 
 // Every chunk is measured: the header goes in, and the file can be read.
-static void wave_finish(WaveData *w)
-{
-    WaveHead h = {};
-    memcpy(h.magic, "RKWV", 4);
-    h.ms = 1000 / WAVE_RATE;
-    h.tracks = (u32)w->count;
-    h.levels = (u32)w->levels;
-    h.values = w->slices;
-    wave_io(w, true, 0, &h, sizeof h);
-}
+static void wave_finish(WaveData *w) { wave_head_write(w->fh, w->count, w->levels, 0, w->slices); }
 
 // Track c's fine values of chunk k (as wave_fine_at lays them out), read from the file the first time; 0 if it
 // can't be read. The window's thread only.
@@ -496,12 +468,9 @@ static WaveData *wave_new(const Path &file, f64 duration, i32 file_tracks, u32 f
     if (w->slices < 1) w->slices = 1;
     w->chunks = (w->slices + WAVE_CHUNK - 1) / WAVE_CHUNK;
     w->view_to = duration;
-    for (i32 s = w->slices;; s = (s + 1) / 2) {
-        w->at[w->levels] = w->track_bytes;
-        w->track_bytes += s;
-        w->size[w->levels++] = s;
-        if (s == 1 || w->levels == WAVE_MAX_LEVELS) break;
-    }
+    i64 size[WAVE_MAX_LEVELS];
+    w->levels = wave_layout(w->slices, size, w->at, &w->track_bytes);
+    for (i32 l = 0; l < w->levels; l++) w->size[l] = (i32)size[l];
     w->fine = w->levels < WAVE_DISK_LEVELS ? w->levels : WAVE_DISK_LEVELS;
     i64 coarse = w->track_bytes - w->at[w->fine - 1] - w->size[w->fine - 1];
     w->block = coarse ? (u8 *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (size_t)(coarse * file_tracks)) : 0;

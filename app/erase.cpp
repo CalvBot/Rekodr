@@ -3,8 +3,8 @@
 // - Video: every segment that overlaps the stretch is deleted, so it goes in the segments' 2 s steps, rounded out.
 //   A segment missing from a run reads as a gap (buffer.cpp), and saves cut gaps out.
 // - Sound: saves join a stream's segments end to end, so none is deleted. Every segment that overlaps the stretch
-//   is written again by an export worker with the stretch silent, exactly at its edges, and the stream's peaks.bin
-//   is zeroed there.
+//   is written again by an export worker with the stretch silent, exactly at its edges, and the stream's waveform
+//   is zeroed there (wavefile.cpp).
 // - The webcam's video (buffer\cam) goes as the screen's does.
 // - An unsaved session's poster made from a deleted segment is deleted too (thumbs\posters).
 // Footage still being written (the newest video segment, a stream's open sound segment) is done once ffmpeg has
@@ -72,26 +72,12 @@ static bool erase_silence(const EraseJob &j, const Path &dir, const char *name, 
     return true;
 }
 
-// Zeroes the stream's waveform over the stretch, as far as it has been written.
+// Zeroes the stream's waveform over the stretch, in each chunk it touches, as far as it has been written.
 static void erase_peaks(const EraseJob &j, const Path &dir, const AudioStreamInfo &st)
 {
-    HANDLE h = CreateFileW(path_join(dir, L"peaks.bin").s, GENERIC_READ | GENERIC_WRITE,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
-    if (h == INVALID_HANDLE_VALUE) return;
-    LARGE_INTEGER size = {};
-    GetFileSizeEx(h, &size);
-    i64 a = (j.from_us - st.start_us) / 100000, b = (j.to_us - st.start_us + 99999) / 100000;
-    if (a < 0) a = 0;
-    if (b > size.QuadPart) b = size.QuadPart;
-    static const u8 zero[4096] = {};
-    for (i64 at = a; at < b;) {
-        DWORD n = (DWORD)(b - at < (i64)sizeof zero ? b - at : (i64)sizeof zero), wrote = 0;
-        LARGE_INTEGER pos;
-        pos.QuadPart = at;
-        if (!SetFilePointerEx(h, pos, 0, FILE_BEGIN) || !WriteFile(h, zero, n, &wrote, 0) || !wrote) break;
-        at += wrote;
-    }
-    CloseHandle(h);
+    i64 chunk_us = (i64)WAVE_BUF_CHUNK * WAVE_MS * 1000;
+    i64 a = (j.from_us - st.start_us) / chunk_us, z = (j.to_us - st.start_us - 1) / chunk_us;
+    for (i64 n = a < 0 ? 0 : a; n <= z; n++) wave_chunk_zero(wave_chunk_path(dir, n), j.from_us, j.to_us);
 }
 
 // One pass over the stretch. True when something was deleted or silenced; *open when a part of it is still being
@@ -147,7 +133,7 @@ static bool erase_pass(const EraseJob &j, BufferIdx *b, EraseDone *done, i32 *do
             if (g.open) {
                 if (g.start_us < j.to_us) {
                     *open = true;
-                    touched = true; // its peaks are being written
+                    touched = true; // its waveform is being written
                 }
                 continue;
             }
