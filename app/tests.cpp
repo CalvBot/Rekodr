@@ -5298,99 +5298,112 @@ TEST(test_wave_chunks)
     T(ed_track_kind("Mix", EDIT_MASTER) == KIND_MIX);
 
     // 25 s of one track: three chunks (10, 10 and 5 s), the middle one measured, loud at 15 s.
-    static WaveData w;
-    w = {};
-    InitializeSRWLock(&w.lock);
-    w.refs = 1;
-    w.count = w.lanes = 1;
-    w.slices = 25 * WAVE_RATE;
-    w.chunks = 3;
-    static u8 level_data[2 * 25 * WAVE_RATE + 64];
-    memset(level_data, 0, sizeof level_data);
-    u8 *at = level_data;
-    for (i32 s = w.slices;; s = (s + 1) / 2) {
-        w.size[w.levels] = s;
-        w.lvl[0][w.levels++] = at;
-        at += s;
-        if (s == 1) break;
-    }
-    static volatile u8 known[3];
-    known[0] = known[1] = known[2] = WAVE_UNKNOWN;
-    w.known = known;
-    w.lvl[0][0][15 * WAVE_RATE] = 255;
-    f32 pk;
-    T(!wave_peak(&w, 0, 14, 16, &pk));
-    wave_chunk_done(&w, 1);
-    T(wave_peak(&w, 0, 14.9, 15.1, &pk) && pk > 0.99f);
-    T(wave_peak(&w, 0, 0, 25, &pk) && pk > 0.99f); // the coarse levels see it too
-    T(!wave_peak(&w, 0, 1, 9, &pk));               // chunk 0 isn't measured
-    T(wave_peak(&w, 0, 11, 12, &pk) && pk == 0);
-    T(w.loudest[0] == 255 && w.known_count == 1);
-
-    // Claiming: the view's chunks first, then outwards, never one already taken.
-    known[0] = known[1] = known[2] = WAVE_UNKNOWN;
-    w.view_from = 21;
-    w.view_to = 24;
-    i32 first, end;
-    T(wave_claim(&w, &first, &end) && first == 2 && end == 3);
-    T(wave_claim(&w, &first, &end) && first == 1 && end == 2);
-    T(wave_claim(&w, &first, &end) && first == 0 && end == 1);
-    T(!wave_claim(&w, &first, &end));
-
-    // Kept in a .wave and read back: every level of every track, and a file of other tracks or another length isn't
-    // read
-    for (i32 k = 0; k < 3; k++) wave_chunk_done(&w, k);
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
-    swprintf(w.file.s, MAX_PATH, L"%srekodr-tests-%lu.wave", temp, GetCurrentProcessId());
-    wave_save(&w);
-    static WaveData r;
-    r = w;
-    static u8 back[sizeof level_data];
-    memset(back, 0, sizeof back);
-    at = back;
-    for (i32 l = 0; l < r.levels; l++) {
-        r.lvl[0][l] = at;
-        at += r.size[l];
+    Path file = {};
+    swprintf(file.s, MAX_PATH, L"%srekodr-tests-%lu.wave", temp, GetCurrentProcessId());
+    DeleteFileW(file.s);
+    WaveData *w = wave_new(file, 25, 1, 0);
+    T(w && wave_clear(w));
+    if (!w) return;
+    i32 lane = 0;
+    wave_lanes(w, &lane, 1);
+    T(w->chunks == 3 && w->fine == WAVE_DISK_LEVELS && !w->lvl[0][0] && w->lvl[0][WAVE_DISK_LEVELS]);
+    static u8 fine[WAVE_FINE_BYTES];
+    memset(fine, 0, sizeof fine);
+    fine[5 * WAVE_RATE] = 255;
+    f32 pk;
+    T(!wave_peak(w, 0, 14, 16, &pk));
+    wave_chunk_done(w, 1, fine);
+    T(wave_peak(w, 0, 14.9, 15.1, &pk) && pk > 0.99f);       // a coarse level, in memory
+    T(wave_peak(w, 0, 14.9995, 15.0015, &pk) && pk > 0.99f); // a fine one, read back from the file
+    T(wave_peak(w, 0, 14.990, 14.995, &pk) && pk == 0);
+    T(wave_peak(w, 0, 0, 25, &pk) && pk > 0.99f);
+    T(!wave_peak(w, 0, 1, 9, &pk)); // chunk 0 isn't measured
+    T(wave_peak(w, 0, 11, 12, &pk) && pk == 0);
+    T(w->known_count == 1);
+
+    // Claiming: the view's chunks first, then outwards, never one already taken.
+    for (i32 k = 0; k < 3; k++) w->known[k] = WAVE_UNKNOWN;
+    w->view_from = 21;
+    w->view_to = 24;
+    i32 first, end;
+    T(wave_claim(w, &first, &end) && first == 2 && end == 3);
+    T(wave_claim(w, &first, &end) && first == 1 && end == 2);
+    T(wave_claim(w, &first, &end) && first == 0 && end == 1);
+    T(!wave_claim(w, &first, &end));
+
+    // Measured in any order: a coarse value across a chunk's edge (9.984 to 10.016 s) keeps the louder side when
+    // the quiet one comes after.
+    for (i32 k = 0; k < 3; k++) w->known[k] = WAVE_UNKNOWN;
+    w->known_count = 0;
+    fine[0] = 200;
+    wave_chunk_done(w, 1, fine);
+    memset(fine, 0, sizeof fine);
+    wave_chunk_done(w, 0, fine);
+    wave_chunk_done(w, 2, 0);
+    T(wave_peak(w, 0, 9.984, 10.030, &pk) && pk > 0.6f && pk < 0.99f);
+
+    // Half made, it isn't read. Finished, it's read back by another opener: the coarse levels from the file into
+    // memory, the fine ones as they're needed. A file of another length isn't read.
+    WaveData *r = wave_new(file, 25, 1, 0);
+    T(r && !wave_load(r));
+    wave_release(r);
+    wave_finish(w);
+    r = wave_new(file, 25, 1, 0);
+    T(r);
+    if (r) {
+        wave_lanes(r, &lane, 1);
+        T(wave_load(r) && r->known_count == 3);
+        T(wave_peak(r, 0, 14.9995, 15.0015, &pk) && pk > 0.99f);
+        T(wave_peak(r, 0, 0, 25, &pk) && pk > 0.99f);
+        T(wave_peak(r, 0, 9.984, 10.030, &pk) && pk > 0.6f);
+        wave_release(r);
     }
-    static volatile u8 back_known[3];
-    back_known[0] = back_known[1] = back_known[2] = WAVE_UNKNOWN;
-    r.known = back_known;
-    r.known_count = 0;
-    r.loudest[0] = 0;
-    T(wave_load(&r) && r.known_count == 3 && !memcmp(back, level_data, (size_t)wave_track_bytes(&w)));
-    T(wave_peak(&r, 0, 14.9, 15.1, &pk) && pk > 0.99f && r.loudest[0] == 255);
-    r.slices = 24 * WAVE_RATE;
-    T(!wave_load(&r));
-    FILE *f = _wfopen(w.file.s, L"rb");
+    r = wave_new(file, 24, 1, 0);
+    T(r && !wave_load(r));
+    wave_release(r);
+    FILE *f = _wfopen(file.s, L"rb");
     WaveHead h = {};
     T(f && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "RKWV", 4) && h.ms == 1 && h.tracks == 1 &&
       h.values == 25 * WAVE_RATE);
     if (f) fclose(f);
-    T(_wfopen_s(&f, w.file.s, L"rb") == 0 && f && _fseeki64(f, 0, SEEK_END) == 0 &&
-      _ftelli64(f) == (i64)sizeof h + wave_track_bytes(&w));
+    T(_wfopen_s(&f, file.s, L"rb") == 0 && f && _fseeki64(f, 0, SEEK_END) == 0 &&
+      _ftelli64(f) == (i64)sizeof h + w->track_bytes);
     if (f) fclose(f);
-    DeleteFileW(w.file.s);
+    wave_release(w);
+    DeleteFileW(file.s);
+
+    // A long session holds a 32nd of its file in memory: 12 hours of 10 tracks, an 864 MB file, under 32 MB.
+    Path big = {};
+    swprintf(big.s, MAX_PATH, L"%srekodr-tests-%lu-big.wave", temp, GetCurrentProcessId());
+    WaveData *lw = wave_new(big, 12 * 3600, 10, 0);
+    T(lw && wave_memory(lw) < (32ll << 20) && lw->count * lw->track_bytes > (800ll << 20));
+    wave_release(lw);
+    DeleteFileW(big.s);
 
     // A file being measured is measured once: a second open shares it (the editor opening a clip measured after its
-    // save), and the measure stops only when both let go. Another length is another measure.
+    // save), and the measure stops only when both let go. Another length is another measure, and so is measuring
+    // again.
     Path none = {};
     swprintf(none.s, MAX_PATH, L"%srekodr-tests-%lu-none.mkv", temp, GetCurrentProcessId());
-    i32 lane = 0;
-    WaveData *bg = wave_open(none, w.file, 5, 1, 0, 0, true);
-    WaveData *ed = wave_open(none, w.file, 5, 1, &lane, 1);
-    WaveData *other = wave_open(none, w.file, 6, 1, &lane, 1);
-    T(bg && ed == bg && other && other != bg && bg->lanes == 1);
-    T(bg && bg->max_workers == 1 && bg->export_flags == EXPORT_IDLE);
+    WaveData *bg = wave_open(none, file, 5, 1, 0, 0, WAVE_BACKGROUND);
+    WaveData *ed = wave_open(none, file, 5, 1, &lane, 1);
+    WaveData *other = wave_open(none, file, 6, 1, &lane, 1);
+    WaveData *again = wave_open(none, file, 5, 1, &lane, 1, WAVE_AGAIN);
+    T(bg && ed == bg && other && other != bg && again && again != bg && bg->lanes == 1);
+    T(bg && bg->max_workers == 1 && (bg->flags & WAVE_BACKGROUND));
     wave_close(&bg);
     T(ed && !ed->cancel);
     wave_close(&ed);
     wave_close(&other);
+    wave_close(&again);
     AcquireSRWLockShared(&g_wave_lock);
     bool listed = false;
-    for (i32 i = 0; i < g_wave_open_count; i++) listed |= !g_wave_open[i]->cancel && g_wave_open[i]->duration == 5;
+    for (i32 i = 0; i < g_wave_open_count; i++) listed |= !g_wave_open[i]->cancel;
     ReleaseSRWLockShared(&g_wave_lock);
     T(!listed);
+    DeleteFileW(file.s);
 }
 
 TEST(test_lanes)
