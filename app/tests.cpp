@@ -11093,6 +11093,29 @@ TEST(test_old_buffers)
     g_app.config = keep_config;
 }
 
+// The buffer's README.txt: written once into a folder that is there, never into one that isn't; on its own it is no
+// buffer, and pruning an emptied buffer takes it with the folder.
+TEST(test_buffer_readme)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-tests-readme-%lu", temp, GetCurrentProcessId());
+    Path missing = path_join(dir, L"not-there");
+    CreateDirectoryW(dir.s, 0);
+    bm_readme_write(missing);
+    T(GetFileAttributesW(missing.s) == INVALID_FILE_ATTRIBUTES);
+    bm_readme_write(dir);
+    i64 size = bm_size_of(bm_readme(dir).s);
+    T(size == (i64)sizeof BM_README - 1 && !bm_has_buffer(dir));
+    bm_readme_write(dir); // there already: left as it is
+    T(bm_size_of(bm_readme(dir).s) == size);
+    CreateDirectoryW(path_join(dir, L"audio").s, 0);
+    T(bm_has_buffer(dir));
+    bm_prune_root(dir);
+    T(GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES);
+}
+
 // Moving the buffer to another drive: every file copied and checked, each list.csv after its folder's segments,
 // recording held for the switch, then only the checked old files deleted. A cancelled move leaves the old folder
 // as it was and no copies behind. Then a move on the same drive, and which of the two a move is.
