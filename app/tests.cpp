@@ -3893,6 +3893,27 @@ TEST(test_timeline_rows)
     T(g_tl_row_count[0] == 3 && g_tl_rows[0][0].job == 7 && strstr(g_tl_rows[0][1].path, "c.mp4") &&
       strstr(g_tl_rows[0][2].path, "a.mp4"));
 
+    // In view: rows whose footage overlaps the view, and saving or just saved ones wherever they are
+    bool in_view = g_app.config.timeline_rows_in_view;
+    i64 view_end = g_app.timeline.view_end_us, view_span = g_app.timeline.view_span_us;
+    g_app.timeline.view_end_us = t0 + 100 * TL_SEC, g_app.timeline.view_span_us = 50 * TL_SEC;
+    TlSaveRow r = {};
+    r.a = t0 + 10 * TL_SEC, r.z = t0 + 20 * TL_SEC;
+    g_app.config.timeline_rows_in_view = false;
+    T(tl_row_in_view(r));
+    g_app.config.timeline_rows_in_view = true;
+    T(!tl_row_in_view(r));
+    r.z = t0 + 51 * TL_SEC;
+    T(tl_row_in_view(r));
+    r.a = t0 + 100 * TL_SEC, r.z = t0 + 110 * TL_SEC;
+    T(!tl_row_in_view(r));
+    r.job = 9;
+    T(tl_row_in_view(r));
+    r.job = 0, r.fresh_ms = 1;
+    T(tl_row_in_view(r));
+    g_app.config.timeline_rows_in_view = in_view;
+    g_app.timeline.view_end_us = view_end, g_app.timeline.view_span_us = view_span;
+
     g_app.config.timeline_rows_by_time = by_time;
     g_app.saving = was;
     g_tl_rows_of = 0;
