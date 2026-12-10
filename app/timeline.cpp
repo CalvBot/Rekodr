@@ -763,7 +763,7 @@ static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask, const Path &
         f->used = ++tl.frame_clock;
         return f->srv;
     }
-    if (ask && !tl.pending_key) tl_want_frame_in(b, dir, t, false);
+    if (ask && !tl.pending_key && tl.drag != TL_DRAG_SEEK) tl_want_frame_in(b, dir, t, false); // a scrub has the reader
     return 0;
 }
 
@@ -1869,7 +1869,7 @@ static i64 tl_thumb_step(i64 least)
     return 0;
 }
 
-// The keyframe at `t` for the video row; asked for when nothing else is being read.
+// The keyframe at `t` for the video row; asked for when nothing else is being read and no scrub is waiting for frames.
 static ID3D11ShaderResourceView *tl_thumb(i64 t)
 {
     Timeline &tl = g_app.timeline;
@@ -1881,7 +1881,7 @@ static ID3D11ShaderResourceView *tl_thumb(i64 t)
         f->used = ++tl.frame_clock;
         return f->srv;
     }
-    if (!tl.pending_key) tl_want_frame(t, false);
+    if (!tl.pending_key && tl.drag != TL_DRAG_SEEK) tl_want_frame(t, false);
     return 0;
 }
 
