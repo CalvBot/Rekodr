@@ -1750,6 +1750,23 @@ static void tl_zoom_all(const BufferIdx &b, i64 now)
     tl_clamp_view(now);
 }
 
+// The bar's zoom button. True when the last press zoomed to the selection, so the next shows the whole buffer;
+// cleared with the selection.
+static bool g_tl_fitted;
+
+static bool tl_fit_next_all(bool has_sel)
+{
+    if (!has_sel) g_tl_fitted = false;
+    return g_tl_fitted;
+}
+
+static void tl_fit_press(const BufferIdx &b, i64 now)
+{
+    if (g_tl_fitted) tl_zoom_all(b, now);
+    else tl_zoom_to_sel(now);
+    g_tl_fitted = !g_tl_fitted;
+}
+
 static void tl_zoom(f64 factor, i64 around, i64 now)
 {
     Timeline &tl = g_app.timeline;
@@ -4516,16 +4533,11 @@ static void screen_timeline()
         snprintf(sel_max, sizeof sel_max, "%s - %s   00 min 00.0 s", edge_w, edge_w);
         f32 sel_w = ImGui::CalcTextSize(sel_max).x;
         f32 x_clear = xr - 14 * s - fh, x_fit = x_clear - 2 * s - fh, xs = x_fit - 6 * s - sel_w;
-        static bool fitted; // the last press zoomed to the selection: the next shows the whole buffer
-        if (!has_sel) fitted = false;
-        else {
+        bool all_next = tl_fit_next_all(has_sel);
+        if (has_sel) {
             ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
-            kit_next_tip(fitted ? "Show the whole timeline" : "Zoom to In/Out");
-            if (kit_icon_button(fitted ? ICON_ZOOM_OUT : ICON_FIT, "##fit_sel")) {
-                if (fitted) tl_zoom_all(b, now);
-                else tl_zoom_to_sel(now);
-                fitted = !fitted;
-            }
+            kit_next_tip(all_next ? "Show the whole timeline" : "Zoom to In/Out");
+            if (kit_icon_button(all_next ? ICON_ZOOM_OUT : ICON_FIT, "##fit_sel")) tl_fit_press(b, now);
         }
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
         kit_next_tip("Clear the selection");

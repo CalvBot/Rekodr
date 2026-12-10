@@ -3531,6 +3531,41 @@ TEST(test_capture_opts)
     T(strstr(c.graph, "ddagrab=output_idx=0:framerate=60:") != 0);
 }
 
+// The bar's zoom button: the first press shows In/Out with 8% of the view free each side, the next the whole
+// buffer, and clearing the selection makes the next press fit again
+TEST(test_timeline_fit)
+{
+    static BufferIdx b;
+    b = {};
+    Timeline &tl = g_app.timeline;
+    BufferIdx *idx = tl.idx;
+    i64 span = tl.view_span_us, end = tl.view_end_us, play = tl.playhead_us, in = tl.sel_in, out = tl.sel_out;
+    bool follow = tl.follow;
+    i64 t0 = 1000 * TL_SEC, now = t0 + 3600 * TL_SEC;
+    b.oldest_us = t0, b.newest_us = now;
+    tl.idx = &b;
+    tl.follow = true;
+    tl.playhead_us = 0;
+    tl.sel_in = t0 + 1000 * TL_SEC;
+    tl.sel_out = t0 + 1100 * TL_SEC;
+    tl_fit_next_all(false);
+    T(!tl_fit_next_all(true));
+    tl_fit_press(b, now);
+    i64 start = tl.view_end_us - tl.view_span_us;
+    f64 before = (f64)(tl.sel_in - start) / tl.view_span_us;
+    f64 after = (f64)(tl.view_end_us - tl.sel_out) / tl.view_span_us;
+    T(!tl.follow && fabs(before - 0.08) < 0.001 && fabs(after - 0.08) < 0.001);
+    T(tl_fit_next_all(true));
+    tl_fit_press(b, now);
+    T(tl.view_span_us == 3600 * TL_SEC * 30 / 28 && llabs(tl.view_end_us - (now + tl.view_span_us / 30)) < TL_SEC);
+    T(!tl_fit_next_all(true));
+    tl_fit_press(b, now);
+    T(tl_fit_next_all(true) && !tl_fit_next_all(false) && !tl_fit_next_all(true));
+    tl_fit_next_all(false);
+    tl.idx = idx, tl.view_span_us = span, tl.view_end_us = end, tl.playhead_us = play;
+    tl.sel_in = in, tl.sel_out = out, tl.follow = follow;
+}
+
 // Play skips a short gap without video (a capture restart) but not a long one, such as audio recorded while the
 // video capture failed: there it says no video was recorded instead of jumping to footage hours later.
 TEST(test_play_gap)
