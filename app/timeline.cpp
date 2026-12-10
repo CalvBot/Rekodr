@@ -593,19 +593,23 @@ static void timeline_on_event(const Event &e)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Share: the range is saved as a clip, probed on a thread, then shared as the editor's Share would share
-// the whole file (share_decide), or as a link to the host picked from the arrow.
+// Share: a copy of the range is made straight from the footage and shared as the editor's Share would share the
+// whole file (share_decide), or as a link to the host picked from the arrow; the range is saved as a clip after it.
+// A link to an uploader that takes only a preview (share_range_takes) goes the other way: the range is saved as a
+// clip, probed on a thread, then shared from it.
 
 enum { TL_SHARE_NONE, TL_SHARE_SAVING, TL_SHARE_READING, TL_SHARE_RUNNING, TL_SHARE_DONE, TL_SHARE_FAILED };
 
-static ShareProbe g_tl_probe;
+static ShareProbe g_tl_probe, g_tl_clip_probe;
+static void tl_share_clip_poll();
 
 static void tl_share_end(bool ok, const char *line)
 {
     Timeline &tl = g_app.timeline;
     tl.share_step = (u8)(ok ? TL_SHARE_DONE : TL_SHARE_FAILED);
     str_set(tl.share_line, line);
-    log_line("timeline: share %s: %s", ok ? "done" : "failed", line);
+    log_line("timeline: share %s after %.2f s: %s", ok ? "done" : "failed",
+             (GetTickCount64() - tl.share_started_ms) / 1000.0, line);
     ui_wake();
 }
 
@@ -643,6 +647,7 @@ static void tl_share_read(const char *path)
 static void tl_share_poll()
 {
     Timeline &tl = g_app.timeline;
+    tl_share_clip_poll();
     if (tl.share_step == TL_SHARE_SAVING) {
         SaveJobView *v = save_view(tl.job);
         if (v && v->state < SAVE_DONE) return;
@@ -668,6 +673,7 @@ static void tl_share_poll()
 }
 
 static bool tl_save(SaveKind kind, bool edit);
+static bool tl_has_video(const BufferIdx &b, i64 a, i64 z);
 
 // Stops a running Share at whichever step it's on. A read already under way finishes on its own and is ignored.
 static void tl_share_cancel()
@@ -676,21 +682,73 @@ static void tl_share_cancel()
     if (!tl_sharing()) return;
     if (tl.share_step == TL_SHARE_SAVING) save_cancel(tl.job);
     else if (tl.share_step == TL_SHARE_RUNNING) share_cancel(tl.share);
+    if (tl.share_clip) { // the clip that was to be saved after its copy
+        save_cancel(tl.share_clip);
+        tl.share_clip = 0;
+    }
     tl_share_end(false, "Cancelled");
 }
 
-// Share the selection (host: a link there; 0 Share's rule): saved as a clip, then shared. False when it can't start.
-static bool tl_share(const char *host)
+// Share the selection (host: a link there; 0 Share's rule): a copy made from the footage and shared, then the
+// selection saved as a clip; or, `from_clip` (a Save and replace, whose clip takes the old one's links) or when
+// share_range_takes says no, saved as a clip, then shared. False when it can't start.
+static bool tl_share(const char *host, bool from_clip)
 {
     Timeline &tl = g_app.timeline;
-    if (tl_sharing() || !tl_save(SAVE_CLIP, false)) return false;
-    tl.share_step = TL_SHARE_SAVING;
+    if (tl_sharing()) return false;
+    MediaInfo m = tl_share_guess();
+    if (from_clip || !share_range_takes(m, host, tl.share_h)) {
+        if (!tl_save(SAVE_CLIP, false)) return false;
+        tl.share_step = TL_SHARE_SAVING;
+        tl.share_lib_key = 0;
+        str_set(tl.share_host, host ? host : "");
+        tl.share_run_h = tl.share_h;
+        str_set(tl.share_line, "Saving the clip");
+        tl.share_started_ms = GetTickCount64();
+        log_line("timeline: share queued%s%s, from the clip", host ? " to " : "", host ? host : "");
+        return true;
+    }
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || !tl.idx) return false;
+    if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
+    // The copy's save goes first and the clip's after it: the worker takes them in turn
+    u32 id = share_start_range(tl.sel_in, tl.sel_out, tl.idx_dir, m, host, tl.share_h);
+    if (!id) return false;
+    if (!tl_save(SAVE_CLIP, false)) {
+        share_cancel(id);
+        return false;
+    }
+    tl.share = id;
+    tl.share_clip = tl.job;
+    tl.share_clip_of = id;
+    tl.share_step = TL_SHARE_RUNNING;
     tl.share_lib_key = 0;
     str_set(tl.share_host, host ? host : "");
     tl.share_run_h = tl.share_h;
-    str_set(tl.share_line, "Saving the clip");
-    log_line("timeline: share queued%s%s", host ? " to " : "", host ? host : "");
+    str_set(tl.share_line, "Sharing");
+    tl.share_started_ms = GetTickCount64();
+    log_line("timeline: share %u queued%s%s, from the footage, then save %u", id, host ? " to " : "",
+             host ? host : "", tl.job);
     return true;
+}
+
+// The clip saved after a Share's copy: once it's saved it's read, and the Share counts what it made as made from it
+// (share_range_saved), so Share of the same selection gives that again.
+static void tl_share_clip_poll()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.share_clip) return;
+    if (g_tl_clip_probe.state == 1) return;
+    i32 read = share_probe_done(&g_tl_clip_probe);
+    if (read) {
+        if (read > 0) share_range_saved(tl.share_clip_of, g_tl_clip_probe.file.s, g_tl_clip_probe.m);
+        tl.share_clip = 0;
+        return;
+    }
+    SaveJobView *v = save_view(tl.share_clip);
+    if (v && v->state < SAVE_DONE) return;
+    wchar_t w[MAX_PATH];
+    if (v && v->state == SAVE_DONE) utf8_to_wide(v->path, w, MAX_PATH);
+    if (!v || v->state != SAVE_DONE || !share_probe_start(&g_tl_clip_probe, w)) tl.share_clip = 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -753,7 +811,7 @@ static void tl_quick_done();
 static void tl_clip_go(u8 act, const char *host, const char *replace)
 {
     Timeline &tl = g_app.timeline;
-    bool ok = act == TL_ACT_SHARE ? tl_share(host) : tl_save(SAVE_CLIP, act == TL_ACT_EDIT);
+    bool ok = act == TL_ACT_SHARE ? tl_share(host, replace != 0) : tl_save(SAVE_CLIP, act == TL_ACT_EDIT);
     if (!ok) return;
     str_set(tl.replace_path, replace ? replace : "");
     tl.replace_job = replace ? tl.job : 0;
@@ -775,6 +833,7 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
         tl.share_run_h = tl.share_h;
         tl.share_lib_key = 0;
         tl.erase_step = TL_ERASE_NONE;
+        tl.share_started_ms = GetTickCount64();
         tl_share_read(path);
     } else {
         snprintf(tl.note, sizeof tl.note, "Saved already as %s", file ? file + 1 : path);

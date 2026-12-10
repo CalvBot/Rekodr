@@ -719,8 +719,9 @@ static void save_media_progress(void *ctx, i64 out_us, f64 speed)
     save_post(SAVE_EV_PROGRESS, w->req.id, w->ff_span ? w->ff_from + permille * w->ff_span / 1000 : permille, 0);
 }
 
-// Runs w->job, reporting progress: Keep, Share, a link's copy and a render in an export worker (export.cpp), which
-// gives way to recording; a save of the buffer in this process. 0, -2 if cancelled, else -1 with `error`.
+// Runs w->job, reporting progress: Keep, Share, a link's copy and a render of a file in an export worker
+// (export.cpp), which gives way to recording; a save or a copy of the buffer in this process. 0, -2 if cancelled,
+// else -1 with `error`.
 static i32 save_media(SaveWork *w, char *error, i32 error_cap)
 {
     MediaJob &j = w->job;
@@ -733,7 +734,8 @@ static i32 save_media(SaveWork *w, char *error, i32 error_cap)
     str_set(w->ff_speed, "?");
     w->ff_last_permille = -1;
     SaveKind kind = w->req.kind;
-    bool exported = kind == SAVE_KEEP || kind == SAVE_SHARE || kind == SAVE_LINK || kind == SAVE_RENDER;
+    bool exported = w->req.edit.src.s[0] &&
+                    (kind == SAVE_KEEP || kind == SAVE_SHARE || kind == SAVE_LINK || kind == SAVE_RENDER);
     i32 code = exported ? export_media(&j, EXPORT_QUEUE) : media_run(&j);
     w->ff_first_ms = j.first_ms;
     w->ff_ms = j.ran_ms;
@@ -894,14 +896,29 @@ static i32 save_cam(SaveWork *w, const Path &work, i64 total_us)
     return 1;
 }
 
+// A Share's or a link's copy made from the buffer's footage itself (save_range_copy): its encoder, bitrates and
+// picture size, from copy_plan.
+struct CopyPlan {
+    u8  vendor;
+    i32 video_kbps, audio_kbps; // 0 video: made at a constant quality, with 192 kbit/s of sound
+    i32 fit_w, fit_h;           // the picture made smaller, 0 = as recorded
+    i64 ceiling, limit;         // what a made copy must come in under (ShareRate.ceiling) and its most, 0 = any
+    f64 audio_bytes;
+};
+static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, CopyPlan *p, char *out, i32 out_cap);
+static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to);
+static i32 share_try_again(i32 *video_kbps, i64 size, i64 ceiling, i64 limit, f64 audio_bytes, u8 vendor, i32 attempt,
+                           const char *what, u32 id, char *out, i32 out_cap);
+
 static i64 save_run(SaveWork *w, char *out, i32 out_cap)
 {
     const SaveRequest &req = w->req;
     out[0] = 0;
     w->ff_span = 0;
-    if (req.kind == SAVE_KEEP || req.kind == SAVE_SHARE || req.kind == SAVE_LINK || req.kind == SAVE_RENDER) {
+    // A Share or a link with no source file is a copy of the buffer (save_range_copy); with one, an edit of it
+    bool copy = (req.kind == SAVE_SHARE || req.kind == SAVE_LINK) && !req.edit.src.s[0];
+    if (!copy && (req.kind == SAVE_KEEP || req.kind == SAVE_SHARE || req.kind == SAVE_LINK || req.kind == SAVE_RENDER))
         return edit_run(w, out, out_cap);
-    }
 
     // The segment covering `to` is still being written: wait for it to finish (a couple of seconds, as a rule), so the
     // clip ends at the moment the save was asked for. "Being written" is the recorder saying it's capturing, or a
@@ -1012,11 +1029,13 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
 
     // <save_dir>\Clips\<year>\<name>.mp4 or <save_dir>\Sessions\<year>\<name>.mp4, the name from the template in
     // Options with the label as {game}. The year is the year the footage starts in.
-    // A preview goes in the playback cache as preview-<id>.mp4.
+    // A preview goes in the playback cache as preview-<id>.mp4, a copy in its job's folder under its stem (else the
+    // template's name).
     SYSTEMTIME t = local_time(clip_start);
     bool session = req.kind == SAVE_SESSION, preview = req.kind == SAVE_PREVIEW;
     Path dir = {};
     if (preview) dir = w->cfg.play_dir;
+    else if (copy) dir = req.edit.out_dir;
     else dir = session ? save_sessions_dir(w->cfg.save_dir, t.wYear) : save_clips_dir(w->cfg.save_dir, t.wYear);
     int made = SHCreateDirectoryExW(0, dir.s, 0);
     if (made != ERROR_SUCCESS && made != ERROR_ALREADY_EXISTS && made != ERROR_FILE_EXISTS) {
@@ -1027,6 +1046,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     }
     char stem[400];
     if (preview) snprintf(stem, sizeof stem, "preview-%u", req.id);
+    else if (copy && req.edit.stem[0]) str_set(stem, req.edit.stem);
     else save_name_expand(w->cfg.name_template, label, clip_start, stem, sizeof stem);
     wchar_t wstem[400];
     utf8_to_wide(stem, wstem, COUNT(wstem));
@@ -1116,20 +1136,35 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         else chapter_count = 0;
     }
 
-    // The webcam goes beside the game as a second video stream, made first in a pass of its own.
-    i32 cam = preview ? 0 : save_cam(w, work, total_us);
+    // The webcam goes beside the game as a second video stream, made first in a pass of its own (not in a copy).
+    i32 cam = preview || copy ? 0 : save_cam(w, work, total_us);
     if (cam == -2) {
         remove_work_files(work, w->stream_count);
         return SAVE_EV_CANCELLED;
     }
-    // A preview is only played here, and "Main track only" keeps the Mix alone
-    bool mix_only = preview || req.audio.main_only;
+    // A copy's bitrates and size, from its first segment and the footage's own bitrate
+    CopyPlan plan = {};
+    if (copy) {
+        u64 bytes = 0;
+        for (i32 i = first; i < end; i++) bytes += b.segs[i].size;
+        wchar_t run[64], name[32];
+        utf8_to_wide(b.runs[b.segs[first].run].name, run, COUNT(run));
+        utf8_to_wide(b.segs[first].name, name, COUNT(name));
+        f64 src_kbps = segs_total > 0 ? bytes * 8 / 1000.0 / (segs_total / 1e6) : 0;
+        if (!copy_plan(w, path_join(path_join(video_dir, run), name), total_us / 1e6, src_kbps, &plan, out, out_cap)) {
+            remove_work_files(work, w->stream_count);
+            return SAVE_EV_FAILED;
+        }
+    }
+    // A preview is only played here, a copy has the Mix alone, and "Main track only" keeps the Mix alone
+    bool mix_only = preview || copy || req.audio.main_only;
     make_graph(w, total_us, mix_only);
     // The video from the frame at from_us up to the one at to_us. Matroska keeps times to the millisecond, so the
     // trim reaches 2 ms early to keep the frame it lands on.
-    if (cut)
-        graph_add(w, ";\n[0:v]trim=start=%.6f:end=%.6f,setpts=PTS-STARTPTS,format=%s[vout]",
-                  (f64)(head ? head - 2000 : 0) / 1e6, (f64)(segs_total - tail - 2000) / 1e6,
+    f64 trim_from = (f64)(head ? head - 2000 : 0) / 1e6, trim_to = (f64)(segs_total - tail - 2000) / 1e6;
+    if (copy) copy_graph(w, plan, trim_from, cut ? trim_to : -1);
+    else if (cut)
+        graph_add(w, ";\n[0:v]trim=start=%.6f:end=%.6f,setpts=PTS-STARTPTS,format=%s[vout]", trim_from, trim_to,
                   w->cfg.vendor == VENDOR_QSV ? "nv12" : "yuv420p");
     if (w->graph_full) {
         snprintf(out, out_cap, "the audio graph is too big");
@@ -1137,61 +1172,86 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         return SAVE_EV_FAILED;
     }
 
-    // The job: the video copied, the sound mixed and encoded beside it (media.cpp runs the two side by side).
+    // The job: the video copied (encoded when it's cut on the frame or a copy), the sound mixed and encoded beside it
+    // (media.cpp runs the two side by side). A copy that comes out over its size is made again at a lower bitrate
+    // (share_try_again), and one whose GPU encoder failed again on the CPU.
     MediaJob &j = w->job;
-    media_job_reset(&j);
-    media_add_input(&j, path_join(work, L"video.txt"), true);
-    // Sound is decoded whole: each segment's codec delay is priming only in the stream's first file (audio.cpp).
-    for (i32 i = 0; i < w->stream_count; i++) media_add_input(&j, work_file(work, L"audio%d.txt", i), true)->skip_manual = true;
-    if (chapter_count) {
-        str_set(media_add_input(&j, path_join(work, L"chapters.txt"), false)->format, "ffmetadata");
-        j.chapters_from = j.in_count - 1;
-    }
-    char spec[32];
-    if (cam) media_add_input(&j, path_join(work, L"cam.mkv"), false);
-    j.graph = w->graph;
-    MediaOut *o = media_add_output(&j, cut ? "vout" : "0:v", !cut);
-    o->is_default = true; // players show the game; the webcam is there for editors
-    if (cut) str_set(o->encoder, edit_encoder_opts(w->cfg.vendor, 0, o->opts, sizeof o->opts));
-    else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
-    if (cam) {
-        snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
-        str_set(media_add_output(&j, spec, true)->title, CAM_STREAM_TITLE);
-    }
     i32 own_tracks = mix_only ? 0 : w->track_count;
-    for (i32 i = 0; i <= own_tracks; i++) {
-        if (i) snprintf(spec, sizeof spec, "o%d", i - 1);
-        o = media_add_output(&j, i ? spec : "mix", false);
-        str_set(o->encoder, "aac");
-        str_set(o->opts, i > 0 && w->tracks[i - 1].mono ? "b=96k" : "b=192k");
-        o->rate = 48000;
-        str_set(o->title, i == 0 ? "Mix" : w->tracks[i - 1].title);
-        o->is_default = i == 0;
-    }
-    // Genre = the game (Explorer can show, sort and group by it); the exes go in the comment, for icons.
     char hm[16];
     fmt_hm(t, hm, sizeof hm);
-    media_meta(&j, "title", "%s - %d %.3s %d %s", label, t.wDay, month_name(t.wMonth), t.wYear, hm);
-    media_meta(&j, "genre", "%s", game);
-    media_meta(&j, "description", "%s", names[0] ? names : GAME_DESKTOP);
-    media_meta(&j, "comment", "rekodr; games=%s", exes);
-    j.faststart = true;
-    str_set(j.out_format, "mp4");
-    j.out_path = part_path;
-    j.total_us = total_us;
-
-    log_line("save %u: %.1f s from %lld, %d video segments in %d pieces, %d audio streams on %d tracks, %d chapters%s%s"
-             " -> %s",
-             req.id, (f64)total_us / 1e6, clip_start, end - first, w->piece_count, w->stream_count, own_tracks + 1,
-             chapter_count, cam ? ", webcam" : "", cut ? ", cut on the frame" : "", final8);
     u64 t_ready = GetTickCount64();
-    i32 code = save_media(w, out, out_cap);
+    i32 code = 0;
+    for (i32 attempt = 0;; attempt++) {
+        media_job_reset(&j);
+        media_add_input(&j, path_join(work, L"video.txt"), true);
+        // Sound is decoded whole: each segment's codec delay is priming only in the stream's first file (audio.cpp).
+        for (i32 i = 0; i < w->stream_count; i++)
+            media_add_input(&j, work_file(work, L"audio%d.txt", i), true)->skip_manual = true;
+        if (chapter_count) {
+            str_set(media_add_input(&j, path_join(work, L"chapters.txt"), false)->format, "ffmetadata");
+            j.chapters_from = j.in_count - 1;
+        }
+        char spec[32];
+        if (cam) media_add_input(&j, path_join(work, L"cam.mkv"), false);
+        j.graph = w->graph;
+        MediaOut *o = media_add_output(&j, cut || copy ? "vout" : "0:v", !cut && !copy);
+        o->is_default = true; // players show the game; the webcam is there for editors
+        if (copy) str_set(o->encoder, edit_encoder_opts(plan.vendor, plan.video_kbps, o->opts, sizeof o->opts));
+        else if (cut) str_set(o->encoder, edit_encoder_opts(w->cfg.vendor, 0, o->opts, sizeof o->opts));
+        else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
+        if (cam) {
+            snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
+            str_set(media_add_output(&j, spec, true)->title, CAM_STREAM_TITLE);
+        }
+        for (i32 i = 0; i <= own_tracks; i++) {
+            if (i) snprintf(spec, sizeof spec, "o%d", i - 1);
+            o = media_add_output(&j, i ? spec : copy ? "loud" : "mix", false);
+            str_set(o->encoder, "aac");
+            if (copy) snprintf(o->opts, sizeof o->opts, "b=%dk", plan.audio_kbps ? plan.audio_kbps : 192);
+            else str_set(o->opts, i > 0 && w->tracks[i - 1].mono ? "b=96k" : "b=192k");
+            o->rate = 48000;
+            str_set(o->title, i == 0 ? "Mix" : w->tracks[i - 1].title);
+            o->is_default = i == 0;
+        }
+        // Genre = the game (Explorer can show, sort and group by it); the exes go in the comment, for icons.
+        media_meta(&j, "title", "%s - %d %.3s %d %s", label, t.wDay, month_name(t.wMonth), t.wYear, hm);
+        media_meta(&j, "genre", "%s", game);
+        media_meta(&j, "description", "%s", names[0] ? names : GAME_DESKTOP);
+        media_meta(&j, "comment", "rekodr; games=%s", exes);
+        j.faststart = true;
+        str_set(j.out_format, "mp4");
+        j.out_path = part_path;
+        j.total_us = total_us;
+        if (!attempt)
+            log_line("save %u: %.1f s from %lld, %d video segments in %d pieces, %d audio streams on %d tracks, %d "
+                     "chapters%s%s -> %s",
+                     req.id, (f64)total_us / 1e6, clip_start, end - first, w->piece_count, w->stream_count,
+                     own_tracks + 1, chapter_count, cam ? ", webcam" : "", cut ? ", cut on the frame" : "", final8);
+        code = save_media(w, out, out_cap);
+        if (!copy) break;
+        if (code != 0 && code != -2 && plan.vendor != VENDOR_CPU) {
+            log_line("save %u: the GPU encoder failed (%s), so it's made on the CPU", req.id, out[0] ? out : "?");
+            plan.vendor = VENDOR_CPU;
+            attempt--;
+            continue;
+        }
+        if (code != 0 || !plan.video_kbps || !plan.ceiling) break;
+        WIN32_FILE_ATTRIBUTE_DATA fa = {};
+        GetFileAttributesExW(part_path.s, GetFileExInfoStandard, &fa);
+        i64 size = (i64)(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow);
+        i32 again = share_try_again(&plan.video_kbps, size, plan.ceiling, plan.limit, plan.audio_bytes, plan.vendor,
+                                    attempt, req.kind == SAVE_SHARE ? "share" : "link", req.id, out, out_cap);
+        if (again <= 0) {
+            if (again < 0) code = -3;
+            break;
+        }
+    }
     u64 t_ran = GetTickCount64();
     i64 result;
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
         snprintf(out, out_cap, "%s", final8);
         result = SAVE_EV_DONE;
-        if (!preview) save_layers(w, clip_start, clip_end, final_path);
+        if (!preview && !copy) save_layers(w, clip_start, clip_end, final_path);
     } else {
         DeleteFileW(part_path.s);
         if (code == -2) {
@@ -2534,6 +2594,85 @@ static const f32 END_CARD_S = 1.5f;
 enum { LOUD_LUFS = -14 };
 static const f64 LOUD_PEAK = -1.5;
 
+// After a sized copy's attempt made `size` bytes: 0 when it's under `ceiling` (on the last attempt, under `limit`)
+// and is kept; 1 to make it again at the lower *video_kbps, by as much as it was over and a little more; -3 when it
+// can't get under, with why in `out`. `what` and `id` are for the log.
+static i32 share_try_again(i32 *video_kbps, i64 size, i64 ceiling, i64 limit, f64 audio_bytes, u8 vendor, i32 attempt,
+                           const char *what, u32 id, char *out, i32 out_cap)
+{
+    log_line("%s %u: attempt %d made %.2f MB, under %.2f wanted", what, id, attempt + 1, size / SHARE_MIB,
+             ceiling / SHARE_MIB);
+    if (size <= ceiling) return 0;
+    if (attempt == SHARE_ATTEMPTS - 1 && size <= limit) return 0;
+    f64 video_made = size - audio_bytes > 1 ? size - audio_bytes : 1;
+    f64 room = ceiling - audio_bytes > 1 ? ceiling - audio_bytes : 1;
+    i32 next = (i32)floor(*video_kbps * (room / video_made) * (vendor == VENDOR_NVENC ? 0.97 : 0.92));
+    if (next >= *video_kbps) next = *video_kbps * 9 / 10;
+    if (attempt == SHARE_ATTEMPTS - 1 || next < SHARE_MIN_VIDEO_KBPS) {
+        snprintf(out, out_cap, "couldn't get it under %.0f MB: trim it shorter", limit / SHARE_MIB);
+        return -3;
+    }
+    *video_kbps = next;
+    return 1;
+}
+
+// A Share's or a link's copy of the buffer (save_run): the encoder (the CPU's while the GPU's is busy), the bitrates
+// for the job's aim under its limit, never over the footage's own (`src_kbps`), and the picture made smaller to a
+// link's max_h and the height asked for (edit.height), from the size of the footage's first segment `seg`. False,
+// with why in `out`, when even the lowest bitrate doesn't fit.
+static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, CopyPlan *p, char *out, i32 out_cap)
+{
+    const SaveRequest &req = w->req;
+    const EditJob &j = req.edit;
+    *p = {};
+    p->vendor = w->cfg.vendor;
+    if (p->vendor != VENDOR_CPU) {
+        f64 load = gpu_encode_load();
+        if (load >= EXPORT_GPU_BUSY) {
+            log_line("save %u: the GPU's video encoder is %.0f%% busy, so it's made on the CPU", req.id, load);
+            p->vendor = VENDOR_CPU;
+        }
+    }
+    static MediaProbe sp;
+    char perr[256];
+    i32 vw = 0, vh = 0;
+    if (media_probe(seg, &sp, perr, sizeof perr))
+        for (i32 i = 0; i < sp.stream_count && !vw; i++)
+            if (sp.streams[i].type == 'v') vw = sp.streams[i].width, vh = sp.streams[i].height;
+    if (req.kind == SAVE_LINK) link_fit_size(vw, vh, j.max_h, &p->fit_w, &p->fit_h);
+    if (j.edit.height && j.edit.height < (p->fit_h ? p->fit_h : vh))
+        link_fit_size(vw, vh, j.edit.height, &p->fit_w, &p->fit_h, 0);
+    p->limit = j.limit_bytes;
+    if (j.aim_bytes > 0) {
+        ShareRate rate;
+        if (!share_rate(seconds, 1, j.aim_bytes, j.limit_bytes, src_kbps - SHARE_AUDIO_KBPS, &rate)) {
+            snprintf(out, out_cap, "too long for %.0f MB: trim it shorter",
+                     (j.limit_bytes ? j.limit_bytes : j.aim_bytes) / SHARE_MIB);
+            return false;
+        }
+        p->video_kbps = rate.video_kbps;
+        p->audio_kbps = rate.audio_kbps;
+        p->ceiling = rate.ceiling;
+        p->audio_bytes = rate.audio_kbps * 125.0 * seconds;
+    }
+    log_line("%s %u: from the buffer, %dx%d%s, aiming at %.2f MB, at most %.2f MB: video %d kbps, audio %d kbps",
+             req.kind == SAVE_SHARE ? "share" : "link", req.id, p->fit_w ? p->fit_w : vw, p->fit_w ? p->fit_h : vh,
+             p->fit_w ? " (made smaller)" : "", j.aim_bytes / SHARE_MIB, j.limit_bytes / SHARE_MIB, p->video_kbps,
+             p->audio_kbps);
+    return true;
+}
+
+// A copy's picture and sound (copy_plan): the joined segments' video from `from` to `to` seconds (to < 0: all of it),
+// made smaller when planned, as [vout]; the Mix made evenly loud, as [loud].
+static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to)
+{
+    graph_add(w, ";\n[0:v]");
+    if (to >= 0) graph_add(w, "trim=start=%.6f:end=%.6f,setpts=PTS-STARTPTS,", from, to);
+    graph_add(w, "format=%s", p.vendor == VENDOR_QSV ? "nv12" : "yuv420p");
+    if (p.fit_w) graph_add(w, ",scale=%d:%d:flags=lanczos", p.fit_w, p.fit_h);
+    graph_add(w, "[vout];\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000[loud]", LOUD_LUFS, LOUD_PEAK);
+}
+
 // Where each stretch of the source lands in the output: an Advanced edit's main track items, else the pieces end to
 // end. How many.
 static i32 edit_spans(const EditJob &j, const EditPiece *pc, i32 np, LayerSpan *spans)
@@ -2984,29 +3123,16 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         }
         if (code != 0 || !sized || !rate.ceiling) break;
 
-        // Over the size: again at a lower bitrate, by as much as it was over and a little more
+        // Over the size: again at a lower bitrate
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
         GetFileAttributesExW(part_path.s, GetFileExInfoStandard, &fa);
         i64 size = (i64)(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow);
-        log_line("%s %u: attempt %d made %.2f MB, under %.2f wanted", share ? "share" : "link", req.id, attempt + 1,
-                 size / SHARE_MIB, rate.ceiling / SHARE_MIB);
-        if (size <= rate.ceiling) break;
-        if (attempt == SHARE_ATTEMPTS - 1) {
-            if (size <= limit) break;
-            snprintf(out, out_cap, "couldn't get it under %.0f MB: trim it shorter", limit / SHARE_MIB);
-            code = -3;
+        i32 again = share_try_again(&video_kbps, size, rate.ceiling, limit, audio_bytes, vendor, attempt,
+                                    share ? "share" : "link", req.id, out, out_cap);
+        if (again <= 0) {
+            if (again < 0) code = -3;
             break;
         }
-        f64 video_made = size - audio_bytes > 1 ? size - audio_bytes : 1;
-        f64 room = rate.ceiling - audio_bytes > 1 ? rate.ceiling - audio_bytes : 1;
-        i32 next = (i32)floor(video_kbps * (room / video_made) * (vendor == VENDOR_NVENC ? 0.97 : 0.92));
-        if (next >= video_kbps) next = video_kbps * 9 / 10;
-        if (next < SHARE_MIN_VIDEO_KBPS) {
-            snprintf(out, out_cap, "couldn't get it under %.0f MB: trim it shorter", limit / SHARE_MIB);
-            code = -3;
-            break;
-        }
-        video_kbps = next;
     }
     i64 result;
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
@@ -3191,6 +3317,19 @@ static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, c
         return 0;
     }
     return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out);
+}
+
+// Queues a Share's (SAVE_SHARE) or a link's (SAVE_LINK) copy of [from_us, to_us] of the buffer (the recorder's, or
+// `buffer`), made from the footage itself as `job` says: out_dir, stem (empty: the clip's name), aim_bytes,
+// limit_bytes, max_h and edit.height, with no src. It is cut on the frame and has the Mix alone, made evenly loud.
+// Returns the job id, or 0 if it couldn't be queued.
+static u32 save_range_copy(SaveKind kind, i64 from_us, i64 to_us, const EditJob &job, const Path *buffer = 0)
+{
+    if (to_us <= from_us) {
+        log_line("save: empty range");
+        return 0;
+    }
+    return save_queue(kind, from_us, to_us, job.stem, &job, buffer, 0, true);
 }
 
 // Queues the editor's Keep or Share of `job`. Returns the job id, or 0 if it couldn't be queued.
