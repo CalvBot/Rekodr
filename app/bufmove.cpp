@@ -253,10 +253,39 @@ static void bm_prune_dirs(const Path &root, const wchar_t *rel)
     RemoveDirectoryW(bm_in(root, rel).s);
 }
 
-// Removes the buffer's empty item folders in root, then root itself when nothing else is left in it.
+// README.txt in the buffer folder: what the folder is, for someone who finds it. Not one of the buffer's items, so
+// it is never moved, counted, scanned for or deleted as footage. Written when missing, checked each second (bm_tick),
+// and only into a folder that is there.
+static const char BM_README[] =
+    "Rekodr replay buffer\r\n"
+    "\r\n"
+    "This folder is Rekodr's replay buffer: the last stretch of recording, the footage behind the timeline.\r\n"
+    "\r\n"
+    "It is kept in many small pieces, so the oldest footage can be dropped bit by bit as new footage comes in.\r\n"
+    "\r\n"
+    "Leave it where it is. Don't move, rename or edit the files in it, or the timeline breaks.\r\n"
+    "To keep the buffer somewhere else, change Buffer folder in Rekodr's Options.\r\n";
+
+static Path bm_readme(const Path &dir) { return path_join(dir, L"README.txt"); }
+
+static void bm_readme_write(const Path &dir)
+{
+    if (!dir.s[0] || GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) return;
+    Path file = bm_readme(dir);
+    if (GetFileAttributesW(file.s) != INVALID_FILE_ATTRIBUTES) return;
+    HANDLE h = CreateFileW(file.s, GENERIC_WRITE, 0, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD put = 0;
+    WriteFile(h, BM_README, (DWORD)(sizeof BM_README - 1), &put, 0);
+    CloseHandle(h);
+}
+
+// Removes the buffer's empty item folders in root, then root itself when nothing else is left in it (its README.txt
+// goes once none of the buffer's items are left).
 static void bm_prune_root(const Path &root)
 {
     for (const wchar_t *item : BM_ITEMS) bm_prune_dirs(root, item);
+    if (!bm_has_buffer(root)) DeleteFileW(bm_readme(root).s);
     RemoveDirectoryW(root.s);
 }
 
@@ -434,6 +463,7 @@ static DWORD WINAPI bm_rename_thread(void *arg)
         bm_fail(m, BM_RES_FAILED, "");
         return 0;
     }
+    DeleteFileW(bm_readme(m->from).s);
     RemoveDirectoryW(m->from.s);
     InterlockedExchange(&m->result, BM_RES_OK); // the hold lasts until the main thread switches (bm_tick)
     return 0;
@@ -626,6 +656,7 @@ static void bm_start()
 static void bm_tick()
 {
     if (bm_busy()) ui_wake(2); // the bar follows the copy
+    else bm_readme_write(g_app.config.buffer_dir); // not mid-move: the old folder's goes as it empties
     if (!g_bm.thread || WaitForSingleObject(g_bm.thread, 0) != WAIT_OBJECT_0) return;
     CloseHandle(g_bm.thread);
     g_bm.thread = 0;
