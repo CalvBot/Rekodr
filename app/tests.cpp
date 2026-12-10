@@ -3566,6 +3566,54 @@ TEST(test_capture_opts)
     T(strstr(c.graph, "ddagrab=output_idx=0:framerate=60:") != 0);
 }
 
+// The bar's time box: typed times read on both clocks, the wheels' clock goes to text and back, a clock time lands
+// on its day, and In can't be set at or after Out (nor Out at or before In) while the playhead is kept on footage
+TEST(test_timeline_time_box)
+{
+    KitClock c;
+    T(kit_clock_parse("1:04:05.6 pm", &c) && c.h == 13 && c.m == 4 && c.s == 5 && c.tenth == 6);
+    T(kit_clock_parse("12:00 am", &c) && c.h == 0 && c.m == 0 && c.s == 0 && c.tenth == 0);
+    T(kit_clock_parse(" 23:59:59.9", &c) && c.h == 23 && c.tenth == 9);
+    T(!kit_clock_parse("13:00 pm", &c) && !kit_clock_parse("24:00", &c) && !kit_clock_parse("1:60", &c));
+    T(!kit_clock_parse("noon", &c) && !kit_clock_parse("1:02:03.x", &c) && !kit_clock_parse("1:02 xm", &c));
+    char text[32];
+    KitClock k = {13, 4, 5, 6};
+    kit_clock_text(k, false, text, sizeof text);
+    T(!strcmp(text, "1:04:05.6 pm") && kit_clock_parse(text, &c) && c.h == 13 && c.tenth == 6);
+    kit_clock_text(k, true, text, sizeof text);
+    T(!strcmp(text, "13:04:05.6"));
+    i64 base = 1796880000LL * 1000000; // a December afternoon
+    i64 t = tl_clock_us(tl_clock_of(base + 1234 * 100000LL), base);
+    T(t == base + 1234 * 100000LL);
+
+    static BufferIdx b;
+    b = {};
+    Timeline &tl = g_app.timeline;
+    BufferIdx *idx = tl.idx;
+    i64 in = tl.sel_in, out = tl.sel_out, play = tl.playhead_us, span = tl.view_span_us, end = tl.view_end_us;
+    bool follow = tl.follow;
+    i64 t0 = base, now = base + 3600 * TL_SEC;
+    b.oldest_us = t0, b.newest_us = now;
+    tl.idx = &b;
+    tl.sel_in = t0 + 100 * TL_SEC;
+    tl.sel_out = t0 + 200 * TL_SEC;
+    tl.view_span_us = 600 * TL_SEC;
+    tl.view_end_us = now;
+    g_tl_edit.what = TL_EDIT_IN;
+    T(!tl_edit_apply(t0 + 200 * TL_SEC, now) && tl.sel_in == t0 + 100 * TL_SEC);
+    T(tl_edit_apply(t0 + 50 * TL_SEC, now) && tl.sel_in == t0 + 50 * TL_SEC);
+    T(tl_edit_apply(t0 - 50 * TL_SEC, now) && tl.sel_in == t0); // before the footage: its start
+    g_tl_edit.what = TL_EDIT_OUT;
+    T(!tl_edit_apply(t0, now) && tl.sel_out == t0 + 200 * TL_SEC); // at In, which is now the footage's start
+    T(tl_edit_apply(now + 50 * TL_SEC, now) && tl.sel_out == now); // after it: its end
+    g_tl_edit.what = TL_EDIT_PLAY;
+    T(tl_edit_apply(t0 + 60 * TL_SEC, now) && tl.playhead_us == t0 + 60 * TL_SEC);
+    T(!tl.follow && tl.view_end_us - tl.view_span_us <= tl.playhead_us && tl.playhead_us <= tl.view_end_us);
+    g_tl_edit.what = TL_EDIT_NONE;
+    tl.idx = idx, tl.sel_in = in, tl.sel_out = out, tl.playhead_us = play;
+    tl.view_span_us = span, tl.view_end_us = end, tl.follow = follow;
+}
+
 // The bar's zoom button: the first press shows In/Out with 8% of the view free each side, the next the whole
 // buffer, and clearing the selection makes the next press fit again
 TEST(test_timeline_fit)
