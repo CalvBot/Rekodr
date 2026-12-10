@@ -1290,28 +1290,26 @@ static bool tl_game_set(const char *game)
     return true;
 }
 
-// The save panel's game: its icon and name at the right of the `w` x `h` slot at `a`, no box. A double-click opens
-// a search over the games (the library's picker, with the timeline's games first and nothing typed taken as a game);
+// The save panel's game: its logo at the right of the `w` x `h` slot at `a`, no box, its name in the tooltip. A
+// double-click opens a search over the games (the library's picker, with the timeline's games first and nothing typed taken as a game);
 // Enter or a click picks, Esc or a click away leaves it. Nothing shows without a selection. True when the pick
 // changed, so a name that follows the template can follow it.
 static bool tl_game_picker(ImVec2 a, f32 w, f32 h)
 {
     Timeline &tl = g_app.timeline;
     if (!tl.idx || !tl.sel_in || tl.sel_out <= tl.sel_in) return false;
-    f32 s = g_dpi_scale, gi = 20 * s, gap = 8 * s;
+    f32 s = g_dpi_scale, gi = ImMin(h - 6 * s, 24 * s);
     char game[96];
     tl_game_now(game, sizeof game);
     ImGui::PushID("tl_game");
-    ImGui::SetCursorScreenPos(a);
-    ImGui::InvisibleButton("##game", ImVec2(w, h));
+    ImVec2 b(a.x + w - h, a.y); // the logo's square, at the right
+    ImGui::SetCursorScreenPos(b);
+    ImGui::InvisibleButton("##game", ImVec2(h, h));
     bool hot = ImGui::IsItemHovered();
-    kit_tip("Change game", "Double-click");
+    kit_tip(game, "Double-click to change");
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 room = ImMax(w - gi - gap, 0.0f), tw = ImMin(ImGui::CalcTextSize(game).x, room);
-    f32 x = a.x + w - tw - gap - gi;
-    game_icon_tile(dl, game, ImVec2(x, a.y + (h - gi) / 2), gi, 4 * s);
-    text_clipped(dl, ImVec2(x + gi + gap, floorf(a.y + (h - ImGui::GetFontSize()) / 2)), room,
-                 col32(hot ? COL_WHITE : COL_TEXT), game);
+    if (hot) dl->AddRectFilled(b, ImVec2(b.x + h, b.y + h), col32(COL_HOVER), ImGui::GetStyle().FrameRounding);
+    game_icon_tile(dl, game, ImVec2(b.x + (h - gi) / 2, b.y + (h - gi) / 2), gi, 4 * s);
     if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         tl_games_make(*tl.idx, tl.idx->newest_us);
         ImGui::OpenPopup("##pick");
@@ -5207,7 +5205,7 @@ static void screen_timeline()
         f32 name_x = ImGui::GetItemRectMax().x + 10 * s;
 
         // The game the next save is filed under, at the right: the one played most until another is picked
-        const f32 game_w = 150 * s;
+        const f32 game_w = fh;
         f32 game_x = sp_x + sp_w - game_w;
         tl_game_picker(ImVec2(game_x, sp_y), game_w, fh);
         char game[96];
