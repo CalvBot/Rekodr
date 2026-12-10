@@ -4,7 +4,7 @@
 # already holds the pinned bundle.
 $ErrorActionPreference = 'Stop'
 $Tag = 'ffmpeg-n9.1-r1'
-$Sha256 = '293438e11914b478973c26c1dded730a6902116dbd8e4a73d29cd54a1b907a1b'
+$Sha256 = '94bbca05e64ca53f2a30efa9634caf2568dbf118ad95b648e0644fe74f6408a0'
 
 $dest = Join-Path $PSScriptRoot 'deps\ffmpeg'
 $stamp = Join-Path $dest 'bundle.sha256'
