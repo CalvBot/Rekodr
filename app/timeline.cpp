@@ -652,7 +652,7 @@ static void tl_share_poll()
         i32 read = share_probe_done(&g_tl_probe);
         if (!read) return;
         if (read < 0) return tl_share_end(false, "Couldn't read the clip");
-        tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, 0, tl.share_host);
+        tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, 0, tl.share_host, tl.share_run_h);
         if (!tl.share) return tl_share_end(false, "Share is busy: try again in a moment");
         tl.share_step = TL_SHARE_RUNNING;
     } else if (tl.share_step == TL_SHARE_RUNNING) {
@@ -685,6 +685,7 @@ static bool tl_share(const char *host)
     if (tl_sharing() || !tl_save(SAVE_CLIP, false)) return false;
     tl.share_step = TL_SHARE_SAVING;
     str_set(tl.share_host, host ? host : "");
+    tl.share_run_h = tl.share_h;
     str_set(tl.share_line, "Saving the clip");
     log_line("timeline: share queued%s%s", host ? " to " : "", host ? host : "");
     return true;
@@ -762,6 +763,7 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
         editor_open_file(path);
     } else if (act == TL_ACT_SHARE) {
         str_set(tl.share_host, host ? host : "");
+        tl.share_run_h = tl.share_h;
         tl.erase_step = TL_ERASE_NONE;
         tl_share_read(path);
     } else {
@@ -851,6 +853,37 @@ static ShareMenuState tl_share_menu_state()
         ui_wake();
     }
     return st;
+}
+
+// Save clip's Share submenu: the height it's made at (Source, or lower; one at or over the recording's stays in its
+// place, fainter), then the Share menu (share_menu_body) for the selection at that height.
+static void tl_share_menu(const ShareMenuState &js)
+{
+    Timeline &tl = g_app.timeline;
+    MediaInfo m = tl_share_guess();
+    static const char *const labels[] = {"Source", "1080p", "720p", "480p"};
+    f32 pad = kit_px(14);
+    i32 cur = tl.share_h && tl.share_h < m.height ? tl.share_h : 0;
+    for (i32 i = 0; i < COUNT(labels); i++) {
+        i32 h = i ? SAVE_HEIGHTS[i - 1] : 0;
+        if (i) ImGui::SameLine(0, kit_px(6));
+        char id[32];
+        snprintf(id, sizeof id, "%s##tlshareh%d", labels[i], i);
+        if (kit_chip(id, cur == h, 0, ImGui::CalcTextSize(labels[i]).x + 2 * pad, !h || h < m.height) && cur != h) {
+            tl.share_h = cur = h;
+            log_line("timeline: share at %s", labels[i]);
+        }
+    }
+    ImGui::Dummy(ImVec2(1, kit_px(4)));
+    if (cur) {
+        m.width = (i32)((i64)m.width * cur / m.height) & ~1;
+        m.height = cur;
+    }
+    char pick[64];
+    i32 r = share_menu_body(share_decide(m, 0), m, 0, js, 0, 0, pick);
+    if (r == SHARE_MENU_SHARE) tl_clip_act(TL_ACT_SHARE);
+    else if (r == SHARE_MENU_HOST) tl_clip_act(TL_ACT_SHARE, pick);
+    else if (r == SHARE_MENU_CANCEL) tl_share_cancel();
 }
 
 // After "Save and edit": open the editor once the file is there. A Share goes on a step.
@@ -4434,44 +4467,40 @@ static void screen_timeline()
         ImGui::PopStyleColor();
         x = ImGui::GetItemRectMax().x + 18 * s;
 
-        // The saves, on the right, then Delete footage. Share's arrow (or a right-click) picks the link's host.
-        f32 w1 = 104 * s, w4 = 112 * s, w2 = 124 * s, w3 = 108 * s;
-        f32 xr = top.x + avail.x - (w1 + w4 + w2 + w3 + fh + 4 * bgap);
+        // The saves, on the right, then Delete footage. Save clip's arrow (or a right-click) opens its menu: Share,
+        // and Save and edit. A running Share makes Save clip its Cancel (the X in its ring), then says how it went.
+        f32 w1 = 136 * s, w3 = 108 * s;
+        f32 xr = top.x + avail.x - (w1 + w3 + fh + 2 * bgap);
         ImGui::SetCursorScreenPos(ImVec2(xr, ty));
-        if (kit_button(ICON_SAVE "  Save clip", KIT_PRIMARY, ImVec2(w1, 0), can)) tl_clip_act(TL_ACT_SAVE);
-        ImGui::SameLine(0, bgap);
         bool sharing = tl_sharing();
         ShareMenuState js = tl_share_menu_state();
-        char share_label[48];
-        if (js.running) str_set(share_label, " "); // Cancel: the X in its ring, drawn below
-        else if (js.done) str_set(share_label, js.line);
-        else str_set(share_label, ICON_SHARE "  Share");
-        ImVec2 share_at = ImGui::GetCursorScreenPos();
-        bool share_on = sharing || can;
-        i32 sb = kit_split_button(share_label, "##tlshare", KIT_SECONDARY, ImVec2(w4, 0), share_on, share_on, -1,
-                                  js.running ? "Cancel the share" : "Share the selection. Right-click for more options",
-                                  "More share options");
+        char save_label[48];
+        if (js.running) str_set(save_label, " ");
+        else if (js.done) str_set(save_label, js.line);
+        else str_set(save_label, ICON_SAVE "  Save clip");
+        ImVec2 save_at = ImGui::GetCursorScreenPos();
+        i32 sb = kit_split_button(save_label, "##tlsave", js.running ? KIT_SECONDARY : KIT_PRIMARY, ImVec2(w1, 0),
+                                  sharing || can, sharing || can, -1,
+                                  js.running ? "Cancel the share" : "Save the selection. Right-click for more options",
+                                  "Share, or Save and edit");
         if (js.running) {
             f32 fh2 = ImGui::GetFrameHeight();
-            share_cancel_ring(ImGui::GetWindowDrawList(), ImVec2(floorf(share_at.x + (w4 - fh2) / 2), floorf(share_at.y + fh2 / 2)),
-                              kit_px(8), js.progress, COL_TEXT);
+            ImVec2 ring(floorf(save_at.x + (w1 - fh2) / 2), floorf(save_at.y + fh2 / 2));
+            share_cancel_ring(ImGui::GetWindowDrawList(), ring, kit_px(8), js.progress, COL_TEXT);
         }
         if (sb == 1 && sharing) tl_share_cancel();
-        else if (sb == 1) tl_clip_act(TL_ACT_SHARE);
-        else if (sb == 2) ImGui::OpenPopup("tl_share_menu");
-        kit_popup_style_push(8);
-        if (ImGui::BeginPopup("tl_share_menu")) {
-            MediaInfo m = tl_share_guess();
-            char pick[64];
-            i32 r = share_menu_body(share_decide(m, 0), m, 0, js, 0, 0, pick);
-            if (r == SHARE_MENU_SHARE) tl_clip_act(TL_ACT_SHARE);
-            else if (r == SHARE_MENU_HOST) tl_clip_act(TL_ACT_SHARE, pick);
-            else if (r == SHARE_MENU_CANCEL) tl_share_cancel();
+        else if (sb == 1) tl_clip_act(TL_ACT_SAVE);
+        else if (sb == 2) ImGui::OpenPopup("tl_save_menu");
+        kit_popup_style_push(6);
+        if (ImGui::BeginPopup("tl_save_menu")) {
+            if (kit_submenu_begin(ICON_SHARE, "Share")) {
+                tl_share_menu(js);
+                kit_submenu_end();
+            }
+            if (kit_menu_item(ICON_EDIT, "Save and edit")) tl_clip_act(TL_ACT_EDIT);
             ImGui::EndPopup();
         }
         kit_popup_style_pop();
-        ImGui::SameLine(0, bgap);
-        if (kit_button(ICON_EDIT "  Save and edit", KIT_SECONDARY, ImVec2(w2, 0), can)) tl_clip_act(TL_ACT_EDIT);
         ImGui::SameLine(0, bgap);
         ImVec2 ses_pos = ImGui::GetCursorScreenPos();
         if (kit_button(ICON_GAME "  Session...", KIT_SECONDARY, ImVec2(w3, 0), can) || g_tl_session_show)

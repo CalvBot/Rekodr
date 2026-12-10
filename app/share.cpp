@@ -683,16 +683,20 @@ static i32 share_probe_done(ShareProbe *p)
 }
 
 // Shares a clip file, named after it: what share_decide picks for the whole file, or a link to `host` (0: Share's
-// rule). The job's id, 0 if Share is busy.
-static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game, u64 lib_key, const char *host)
+// rule), made `height` tall at most when it's lower than the clip's (0: as it is). The job's id, 0 if Share is busy.
+static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game, u64 lib_key, const char *host,
+                      i32 height = 0)
 {
+    static EditRecord sized;
+    sized = {};
+    sized.height = height;
     ShareKind kind = host && host[0] ? SHARE_LINK : share_decide(m, 0).kind;
     char name[MAX_PATH * 3];
     wide_to_utf8(file, name, sizeof name);
     const char *slash = strrchr(name, '\\');
     if (slash) memmove(name, slash + 1, strlen(slash));
     if (char *dot = strrchr(name, '.')) *dot = 0;
-    return share_start(kind, file, m, 0, name, game, lib_key, host);
+    return share_start(kind, file, m, height > 0 && height < m.height ? &sized : 0, name, game, lib_key, host);
 }
 
 // The line for a clip's Share that's done. A file's Share also refreshes the editor's list of shares.
