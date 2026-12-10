@@ -120,6 +120,7 @@ void imgui_debug_print(const char *fmt, ...)
 #include "livepic.cpp"
 #include "buflist.cpp"
 #include "recorder.cpp"
+#include "voicestreams.cpp"
 #include "audio.cpp"
 #include "pipe.cpp"
 #include "buffer.cpp"

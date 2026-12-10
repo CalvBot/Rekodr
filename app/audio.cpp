@@ -120,7 +120,8 @@ static AudioTrack audio_track(const Config &c, AudioKind kind, const char *exe, 
 static const char *app_given_name(const AppInfo &a) { return is_java_exe(a.exe.s) ? "" : a.name.s; }
 
 // "Overwatch" for overwatch.exe, unless the app has a name in the settings. A java is never shown by its exe's name:
-// one not named yet is Minecraft when it is sorted as a game (the Java game players run most), else Java.
+// one not named yet is Minecraft when it is sorted as a game (the Java game players run most), else Java. A person
+// in a Discord call through VoiceStreams goes by their username or user id (voicestreams_name).
 static void audio_display_name(const Config &c, const char *exe, char *out, i32 cap)
 {
     bool java_game = false, listed = false;
@@ -136,6 +137,7 @@ static void audio_display_name(const Config &c, const char *exe, char *out, i32 
         }
         java_game = app_category(c, a) == CAT_GAME;
     }
+    if (voicestreams_name(exe, out, cap)) return;
     if (is_java_exe(exe)) {
         snprintf(out, cap, "%s", java_game ? "Minecraft" : "Java");
         return;
