@@ -69,7 +69,7 @@ struct TlShared {
 static TlShared g_tl;
 
 static i64 g_tl_mark_show; // `show timeline-at`: the marker whose note to open, by its time; 0 = none
-static i32 g_tl_session_show; // `show session`: open the session dialog, 2 = with its sound unfolded; 0 = none
+static bool g_tl_session_show; // `show session`: open the save panel's Session tab
 static bool g_tl_time_show;   // `show time`: open the box that sets In
 
 // Main thread: when the index was last used off the Timeline screen (timeline_keyframe, timeline_keyframes). The
@@ -1224,10 +1224,6 @@ static void tl_games_make(const BufferIdx &b, i64 now)
 }
 
 // Clip audio's controls (options.cpp)
-static bool clip_mix_chips(const char *id, ClipAudio *a);
-static bool clip_mic_seg(const char *id, ClipAudio *a);
-static bool clip_tracks_seg(const char *id, ClipAudio *a);
-static void clip_audio_text(const ClipAudio &a, char *out, i32 cap);
 
 static bool tl_save(SaveKind kind, bool edit)
 {
@@ -1236,8 +1232,7 @@ static bool tl_save(SaveKind kind, bool edit)
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
     u32 id = 0;
     if (kind == SAVE_SESSION)
-        id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, tl.game_pick,
-                                 tl.session_audio_set ? tl.session_audio : g_app.config.clip_audio, &tl.idx_dir,
+        id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, tl.game_pick, &tl.idx_dir,
                                  tl.session_typed ? tl.session_name : 0, tl.game_pick_exe);
     else
         id = save_range(tl.sel_in, tl.sel_out, kind, tl.game_pick, &tl.idx_dir, 0, true, 0,
@@ -2737,47 +2732,32 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
     ImGui::Dummy(ImVec2(w, h));
 }
 
-// The height of the lists' order and filter, over the list.
-static f32 tl_rows_head_h()
+// The lists' order and filter at `a`, the Library's switches: newest saved first or newest in the timeline first, and
+// all saves or only those in the timeline's view. Both remembered; left out when they don't fit in `w`.
+static void tl_rows_head(ImVec2 a, f32 w)
 {
-    ImGui::PushFont(g_font_small);
-    f32 h = ImGui::GetFrameHeight();
-    ImGui::PopFont();
-    return h;
-}
-
-// The lists' order and filter, small, at the left of the line at `a`..`z`: newest saved first or newest in the
-// timeline first, and all saves or only those in the timeline's view. Both remembered; left out when they don't fit.
-static void tl_rows_head(ImVec2 a, ImVec2 z)
-{
-    static const char *const order[] = {"Recent", "Timeline"};
+    static const char *const order[] = {"Recent", "Chronological"};
     static const char *const filter[] = {"All", "In view"};
-    ImGui::PushFont(g_font_small);
-    ImGuiStyle &st = ImGui::GetStyle();
-    f32 order_w = 0, filter_w = 0, gap = kit_px(10);
-    for (const char *l : order) order_w = fmaxf(order_w, ImGui::CalcTextSize(l).x + 2 * st.FramePadding.x);
-    for (const char *l : filter) filter_w = fmaxf(filter_w, ImGui::CalcTextSize(l).x + 2 * st.FramePadding.x);
-    f32 w = 2 * order_w + 2 * filter_w + gap;
-    if (z.x - a.x < w) {
-        ImGui::PopFont();
-        return;
-    }
-    f32 y = floorf(a.y + (z.y - a.y - ImGui::GetFrameHeight()) / 2), x = floorf(a.x);
-    ImGui::SetCursorScreenPos(ImVec2(x, y));
-    i32 sel = g_app.config.timeline_rows_by_time ? 1 : 0;
-    if (kit_segmented("##tlrows_order", order, 2, &sel, order_w)) {
-        g_app.config.timeline_rows_by_time = sel == 1;
+    f32 pad = kit_px(12), gap = kit_px(10), h = ImGui::GetFrameHeight(), order_w = 0, filter_w = 0;
+    ImFont *f = g_font_bold;
+    for (const char *l : order) order_w = fmaxf(order_w, f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, l).x);
+    for (const char *l : filter) filter_w = fmaxf(filter_w, f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, l).x);
+    order_w = floorf(2 * (order_w + 2 * pad)), filter_w = floorf(2 * (filter_w + 2 * pad));
+    if (order_w + gap + filter_w > w) return;
+    ImGui::SetCursorScreenPos(a);
+    bool by_time = g_app.config.timeline_rows_by_time;
+    if (kit_switch("##tlrows_order", order, order_w, h, by_time, COL_PANEL2, COL_HOVER, COL_OFF)) {
+        g_app.config.timeline_rows_by_time = !by_time;
         config_save(g_app.config, g_app.paths);
-        log_line("timeline: saves listed %s", sel ? "in timeline order" : "newest saved first");
+        log_line("timeline: saves listed %s", by_time ? "newest saved first" : "chronologically");
     }
-    ImGui::SetCursorScreenPos(ImVec2(x + 2 * order_w + gap, y));
-    sel = g_app.config.timeline_rows_in_view ? 1 : 0;
-    if (kit_segmented("##tlrows_filter", filter, 2, &sel, filter_w)) {
-        g_app.config.timeline_rows_in_view = sel == 1;
+    ImGui::SetCursorScreenPos(ImVec2(a.x + order_w + gap, a.y));
+    bool in_view = g_app.config.timeline_rows_in_view;
+    if (kit_switch("##tlrows_filter", filter, filter_w, h, in_view, COL_PANEL2, COL_HOVER, COL_OFF)) {
+        g_app.config.timeline_rows_in_view = !in_view;
         config_save(g_app.config, g_app.paths);
-        log_line("timeline: saves listed %s", sel ? "in view only" : "all");
+        log_line("timeline: saves listed %s", in_view ? "all" : "in view only");
     }
-    ImGui::PopFont();
 }
 
 // Whether a row shows with "In view": its footage overlaps the timeline's view, or it's saving, or it was saved while
@@ -5223,15 +5203,14 @@ static void screen_timeline()
         ImGui::TextUnformatted("Live");
         ImGui::PopStyleColor();
 
-        // The save panel. Its top row: tabs Clip and Session, the name box, the game. Under it a session's sound, then
-        // the selection's length and size, the list's order and Save; then what was saved from this footage, down to
-        // the bottom. A running Share makes Save its Cancel (the X in its ring).
+        // The save panel. Its top row: tabs Clip and Session, the name box, the game. Under it the selection's length
+        // and size, and Save; then what was saved from this footage with its order and filter, down to the bottom. A
+        // running Share makes Save its Cancel (the X in its ring).
         const f32 ppad = 14 * s, sp_w = panel_z.x - panel_a.x - 2 * ppad;
         f32 sp_x = panel_a.x + ppad, sp_y = panel_a.y + ppad;
         if (g_tl_session_show) { // `show session`
             tl.save_tab = 1;
-            tl.session_audio_open = g_tl_session_show == 2;
-            g_tl_session_show = 0;
+            g_tl_session_show = false;
         }
         ImGui::SetCursorScreenPos(ImVec2(sp_x, sp_y));
         {
@@ -5264,37 +5243,6 @@ static void screen_timeline()
             for (const char *ch = name; *ch && !*name_typed; ch++) *name_typed = *ch != ' ';
         }
         sp_y += fh + 8 * s;
-
-        // A session's sound: one line saying what the main track takes, opening to Clip audio's chips for this save
-        if (session_tab) {
-            if (!tl.session_audio_set) {
-                tl.session_audio = g_app.config.clip_audio;
-                tl.session_audio_set = true;
-            }
-            char what[160];
-            clip_audio_text(tl.session_audio, what, sizeof what);
-            ImGui::SetCursorScreenPos(ImVec2(sp_x, sp_y));
-            if (ImGui::InvisibleButton("##sound", ImVec2(sp_w, fh))) tl.session_audio_open = !tl.session_audio_open;
-            bool hot = ImGui::IsItemHovered();
-            f32 ty2 = floorf(sp_y + (fh - ImGui::GetFontSize()) / 2);
-            dl->AddText(ImVec2(sp_x, ty2), col32(COL_DIM), "Sound");
-            f32 wx = sp_x + ImGui::CalcTextSize("Sound").x + 12 * s;
-            text_clipped(dl, ImVec2(wx, ty2), sp_x + sp_w - fh - wx, col32(hot ? COL_TEXT : COL_DIM), what);
-            kit_icon_at(dl, ImVec2(floorf(sp_x + sp_w - fh / 2), floorf(sp_y + fh / 2)),
-                        col32(hot ? COL_TEXT : COL_DIM),
-                        tl.session_audio_open ? ICON_CHEVRON_UP : ICON_DOWN);
-            sp_y += fh + 4 * s;
-            if (tl.session_audio_open) {
-                ImGui::SetCursorScreenPos(ImVec2(sp_x, sp_y));
-                clip_mix_chips("##sesmix", &tl.session_audio);
-                ImGui::Dummy(ImVec2(0, 2 * s));
-                ImGui::SetCursorScreenPos(ImVec2(sp_x, ImGui::GetCursorScreenPos().y));
-                clip_mic_seg("##sesmic", &tl.session_audio);
-                ImGui::SameLine(0, 8 * s);
-                clip_tracks_seg("##sestracks", &tl.session_audio);
-                sp_y = ImGui::GetItemRectMax().y + 8 * s;
-            }
-        }
 
         // The selection's length and the size of its footage on the left; Save on the right. Once the selection is
         // saved (one clip, or session, per selection) it says Saved until the selection changes.
@@ -5540,11 +5488,10 @@ static void screen_timeline()
 
         // Under a line, what was saved from this footage with its order and filter over it, down to the bottom, or
         // to the status line while it says something
-        f32 list_z = status[0] ? sy - 8 * s : panel_z.y - ppad, head_h = tl_rows_head_h();
-        f32 list_a = sp_y + head_h + 6 * s;
+        f32 list_z = status[0] ? sy - 8 * s : panel_z.y - ppad, list_a = sp_y + fh + 6 * s;
         if (list_z > list_a + fh) {
             dl->AddLine(ImVec2(sp_x, sp_y - 6 * s), ImVec2(sp_x + sp_w, sp_y - 6 * s), col32(COL_PANEL2), 1 * s);
-            tl_rows_head(ImVec2(sp_x, sp_y), ImVec2(sp_x + sp_w, sp_y + head_h));
+            tl_rows_head(ImVec2(sp_x, sp_y), sp_w);
             tl_rows_list(session_tab, ImVec2(sp_x, list_a), ImVec2(sp_x + sp_w, list_z));
         }
 

@@ -1207,9 +1207,6 @@ struct Timeline {
     char          clip_name[128];
     char          session_name[128];
     bool          clip_typed, session_typed;
-    ClipAudio     session_audio; // the Session tab's sound for its save: Options' Clip audio until changed there
-    bool          session_audio_set; // session_audio has been set from Options
-    bool          session_audio_open; // the Session tab shows its sound chips
     u32           job;          // the last save started here
     // Delete footage (erase.cpp): the selection asked about, then deleted
     bool          erase_ask;    // open the confirm next frame
@@ -1291,8 +1288,6 @@ struct Session {
     bool         picked;           // its game was changed by hand (Change game); detection doesn't rename it
     Path         buffer;           // the buffer folder its footage is in: the buffer's when it was made, and where a
                                    // buffer move took it; another folder once the buffer setting changed without it
-    ClipAudio    audio;            // with audio_own, its save's sound (the Timeline's Session tab); in memory only
-    bool         audio_own;
     char         stem[128];        // its file's name typed on the Timeline; empty = the name template; in memory only
 };
 

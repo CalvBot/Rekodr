@@ -184,8 +184,10 @@ static bool session_save(Session *s)
 {
     // Its folder's start clips it. Its exe goes with its name, so a game renamed since keeps its own choices; one
     // changed by hand (Change game) is another game, found by its name.
-    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer, s->audio_own ? &s->audio : 0, false,
-                         0, s->stem, s->picked ? "" : s->exe);
+    // It keeps every track, its Mix takes every kind of sound, and its mics go in as Clip audio says (raw or not).
+    ClipAudio all = {MIX_ALL, g_app.config.clip_audio.mic_raw, false};
+    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer, &all, false, 0, s->stem,
+                         s->picked ? "" : s->exe);
     if (!job) {
         log_line("session %u (%s): couldn't queue the save", s->id, s->name);
         if (s->state == SES_ASKING) s->state = SES_NOT_SAVED;
@@ -987,12 +989,12 @@ static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name, const P
     return s->id;
 }
 
-// The Timeline's Save session: a session made by hand from `idx` and saved with `audio`. It gets its record in Data
+// The Timeline's Save session: a session made by hand from `idx` and saved. It gets its record in Data
 // and shows under unsaved sessions if the save fails. It is filed under `game`, the game picked; none picked: the
 // game played most in the range, as an automatic session would be. `exe` is the picked game's, when known. A `stem`
 // names its file instead of the name template. The save's job, 0 if it isn't saving.
-static u32 sessions_save_range(const BufferIdx &idx, i64 from_us, i64 to_us, const char *game, const ClipAudio &audio,
-                               const Path *buffer, const char *stem = 0, const char *exe = 0)
+static u32 sessions_save_range(const BufferIdx &idx, i64 from_us, i64 to_us, const char *game, const Path *buffer,
+                               const char *stem = 0, const char *exe = 0)
 {
     char name[128];
     str_set(name, game);
@@ -1002,8 +1004,6 @@ static u32 sessions_save_range(const BufferIdx &idx, i64 from_us, i64 to_us, con
     u32 sid = sessions_add_manual(from_us, to_us, n, buffer);
     if (!sid) return 0;
     if (Session *made = session_find(sid)) {
-        made->audio = audio;
-        made->audio_own = true;
         if (stem) str_set(made->stem, stem);
         if (exe && exe[0]) str_set(made->exe, exe);
     }

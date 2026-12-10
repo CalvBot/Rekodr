@@ -44,11 +44,11 @@ static bool show_player(char *arg)
     return true;
 }
 
-// the timeline's session dialog[, its sound unfolded]
-static bool show_session(char *arg)
+// the timeline's save panel on its Session tab
+static bool show_session(char *)
 {
     ui_show(SCREEN_TIMELINE);
-    g_tl_session_show = !strcmp(arg, "session-sound") ? 2 : 1;
+    g_tl_session_show = true;
     return true;
 }
 
@@ -219,7 +219,6 @@ static const ShowPage SHOW_PAGES[] = {
          return true;
      }},
     {"session", false, show_session},
-    {"session-sound", false, show_session},
     {"edit", false, show_editor_tab},
     {"share", false, show_editor_tab},
     // the editor's Edit tab, scrolled to OPEN IN
