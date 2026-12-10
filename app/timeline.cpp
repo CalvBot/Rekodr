@@ -70,6 +70,7 @@ static TlShared g_tl;
 
 static i64 g_tl_mark_show; // `show timeline-at`: the marker whose note to open, by its time; 0 = none
 static i32 g_tl_session_show; // `show session`: open the session dialog, 2 = with its sound unfolded; 0 = none
+static bool g_tl_time_show;   // `show time`: open the box that sets In
 
 // Main thread: when the index was last used off the Timeline screen (timeline_keyframe, timeline_keyframes). The
 // tick keeps it for TL_KEEP_MS after that, so a caller that keeps asking never sees it freed and read whole again.
@@ -1998,7 +1999,6 @@ static struct {
     i32 what;
     i64 base;
     ImVec2 at; // where its text is in the bar
-    f32 w;
     char text[32];
     KitClock clock;
     bool bad, focus;
@@ -5180,22 +5180,22 @@ static void screen_timeline()
         kit_next_tip(active ? "Pause" : "Play", "Space");
         if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0)) tl_play_toggle();
         x += fh + 12 * s;
-        // A time in the bar (the playhead's, In, Out): a click opens the box over it, with the wheels under it
+        // A time in the bar (the playhead's, In, Out): a click opens a box to set it under it
         auto time_slot = [&](i32 what, f32 at, f32 w, i64 value, bool on, const char *tip) {
             ImGui::SetCursorScreenPos(ImVec2(at - 6 * s, ty));
             ImGui::PushID(what);
             bool click = ImGui::InvisibleButton("##time", ImVec2(w + 12 * s, fh)) && on;
+            if (g_tl_time_show && what == TL_EDIT_IN && on) click = true, g_tl_time_show = false;
             ImGui::PopID();
             if (!on) return;
             kit_tip(tip);
-            if (ImGui::IsItemHovered())
+            if (ImGui::IsItemHovered() || g_tl_edit.what == what) // the one being set stays lit
                 dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), col32(COL_HOVER), 6 * s);
             if (!click) return;
             g_tl_edit = {};
             g_tl_edit.what = what;
             g_tl_edit.base = value;
             g_tl_edit.at = ImVec2(at, mid);
-            g_tl_edit.w = w;
             g_tl_edit.clock = tl_clock_of(value);
             g_tl_edit.focus = true;
             kit_clock_text(g_tl_edit.clock, g_app.config.clock_24h, g_tl_edit.text, sizeof g_tl_edit.text);
@@ -5390,27 +5390,29 @@ static void screen_timeline()
             dl->AddText(ImVec2(x_out - 6 * s - lw, mid), col32(COL_DIM), "Out");
             dl->AddText(ImVec2(x_out, mid), col32(ink), z);
         }
-        // The box, in the time's place, and the wheels under it. Typing a time and Enter, or the button, sets it;
-        // one that can't be (In after Out) turns the box red. Esc or a click away leaves it as it was.
+        // A popup right under the time (over it when there's no room below), never on it: a box to type a time in,
+        // the wheels, and the button(s). Typing a time and Enter, or the button, sets it; one that can't be (In
+        // after Out) turns the box red. Esc or a click away leaves it as it was.
         if (g_tl_edit.what) {
             ImGuiStyle &st = ImGui::GetStyle();
             bool h24 = g_app.config.clock_24h;
             f32 pad = 10 * s, ww = kit_clock_wheels_w(h24), pw = ww + 2 * pad;
-            ImVec2 wa = ImGui::GetWindowPos(), wz(wa.x + ImGui::GetWindowWidth(), 0);
+            f32 ph = 2 * pad + fh + 10 * s + kit_clock_wheels_h() + 10 * s + fh;
+            ImVec2 wa = ImGui::GetWindowPos(), wz(wa.x + ImGui::GetWindowWidth(), wa.y + ImGui::GetWindowHeight());
             f32 bx = g_tl_edit.at.x - st.FramePadding.x, px = ImClamp(bx - pad, wa.x, wz.x - pw);
-            ImGui::SetNextWindowPos(ImVec2(px, ty - pad));
+            f32 py = ty + fh + 4 * s;
+            if (py + ph > wz.y && ty - 4 * s - ph >= wa.y) py = ty - 4 * s - ph;
+            ImGui::SetNextWindowPos(ImVec2(px, py));
             ImGui::SetNextWindowSize(ImVec2(pw, 0));
             kit_popup_style_push(10);
             if (ImGui::BeginPopup("##tl_time")) {
-                ImGui::SetCursorScreenPos(ImVec2(ImMin(bx, px + pw - pad - g_tl_edit.w - 2 * st.FramePadding.x), ty));
                 if (g_tl_edit.focus) ImGui::SetKeyboardFocusHere();
                 g_tl_edit.focus = false;
                 if (g_tl_edit.bad) {
                     ImGui::PushStyleColor(ImGuiCol_Border, col32(COL_RED));
                     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
                 }
-                f32 box_w = ImMax(g_tl_edit.w, ImGui::CalcTextSize(g_tl_edit.text).x) + 2 * st.FramePadding.x;
-                ImGui::SetNextItemWidth(box_w);
+                ImGui::SetNextItemWidth(ww);
                 bool enter = ImGui::InputText("##tl_time_text", g_tl_edit.text, sizeof g_tl_edit.text,
                                               ImGuiInputTextFlags_EnterReturnsTrue);
                 if (g_tl_edit.bad) {
@@ -5422,7 +5424,6 @@ static void screen_timeline()
                     g_tl_edit.bad = false;
                     if (kit_clock_parse(g_tl_edit.text, &typed)) g_tl_edit.clock = typed;
                 }
-                ImGui::SetCursorScreenPos(ImVec2(px + pad, ty + fh + 8 * s));
                 if (kit_clock_wheels(&g_tl_edit.clock, h24)) {
                     kit_clock_text(g_tl_edit.clock, h24, g_tl_edit.text, sizeof g_tl_edit.text);
                     g_tl_edit.bad = false;

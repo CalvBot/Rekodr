@@ -209,6 +209,15 @@ static const ShowPage SHOW_PAGES[] = {
          g_app.timeline.erase_ask = true;
          return true;
      }},
+    // the timeline with 20 s selected and the box that sets In open
+    {"time", false,
+     [](char *) {
+         ui_show(SCREEN_TIMELINE);
+         g_app.timeline.sel_out = now_us() - 5000000;
+         g_app.timeline.sel_in = g_app.timeline.sel_out - 20000000;
+         g_tl_time_show = true;
+         return true;
+     }},
     {"session", false, show_session},
     {"session-sound", false, show_session},
     {"edit", false, show_editor_tab},
