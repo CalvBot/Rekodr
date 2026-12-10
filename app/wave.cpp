@@ -221,8 +221,16 @@ static bool wave_clear(WaveData *w)
            SetFilePointerEx(w->fh, end, 0, FILE_BEGIN) && SetEndOfFile(w->fh);
 }
 
-// Every chunk is measured: the header goes in, and the file can be read.
-static void wave_finish(WaveData *w) { wave_head_write(w->fh, w->count, w->levels, 0, w->slices); }
+// Every chunk is measured: the coarse levels, held in memory until now, go in after the fine ones the chunks wrote,
+// then the header, and the file can be read.
+static void wave_finish(WaveData *w)
+{
+    bool ok = true;
+    for (i32 c = 0; ok && c < w->count; c++)
+        for (i32 l = w->fine; ok && l < w->levels; l++)
+            ok = wave_io(w, true, wave_pos(w, c, l, 0), w->lvl[c][l], w->size[l]);
+    if (ok) wave_head_write(w->fh, w->count, w->levels, 0, w->slices);
+}
 
 // Track c's fine values of chunk k (as wave_fine_at lays them out), read from the file the first time; 0 if it
 // can't be read. The window's thread only.
