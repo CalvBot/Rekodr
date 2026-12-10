@@ -1686,7 +1686,8 @@ static void tl_zoom(f64 factor, i64 around, i64 now)
 }
 
 // Keeps the selection on footage times, at least a second long.
-static void tl_clamp_selection()
+// Keeps the in and out on the footage and, unless any_length (a Shift drag still held), at least a second apart
+static void tl_clamp_selection(bool any_length = false)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
@@ -1694,7 +1695,7 @@ static void tl_clamp_selection()
     i64 lo = b.oldest_us, hi = b.newest_us;
     if (tl.sel_in < lo) tl.sel_in = lo;
     if (tl.sel_out > hi) tl.sel_out = hi;
-    if (tl.sel_out - tl.sel_in < TL_SEC) {
+    if (!any_length && tl.sel_out - tl.sel_in < TL_SEC) {
         if (tl.sel_in + TL_SEC <= hi) tl.sel_out = tl.sel_in + TL_SEC;
         else tl.sel_in = tl.sel_out - TL_SEC;
     }
@@ -3708,7 +3709,7 @@ static void screen_timeline()
             i64 m = on_marker(mouse_frame);
             tl.sel_in = tl.drag_anchor_us < m ? tl.drag_anchor_us : m;
             tl.sel_out = tl.drag_anchor_us < m ? m : tl.drag_anchor_us;
-            tl_clamp_selection();
+            tl_clamp_selection(true);
         } else if (tl.drag == TL_DRAG_RANGE && tl.dragged) {
             i64 to = tl_on_frame(mouse_t - grab_off);
             if (near_play(to)) to = grab_play;
@@ -3745,6 +3746,13 @@ static void screen_timeline()
             tl_play_render(tl.playhead_us);
         }
         if (click && (tl.drag == TL_DRAG_SEEK || tl.drag == TL_DRAG_NEW)) tl.marker_pick = 0;
+        // A Shift drag held at any length: let go under a second, its loose end goes on to make one, the clicked
+        // frame staying put
+        if (tl.drag == TL_DRAG_NEW && tl.dragged && tl.sel_in && tl.sel_out - tl.sel_in < TL_SEC) {
+            if (tl.sel_in < tl.drag_anchor_us) tl.sel_in = tl.sel_out - TL_SEC;
+            else tl.sel_out = tl.sel_in + TL_SEC;
+            tl_clamp_selection();
+        }
         // Shift and a click on a game part: the selected region becomes it, or grows to take it in. A part already
         // inside it is taken out again by the nearer end moving past it (all of it, the region is cleared).
         if (click && tl.drag == TL_DRAG_NEW && game_z > game_a) {
