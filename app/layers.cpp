@@ -525,15 +525,12 @@ static void layers_prune(i64 before_us)
 // The samples that bear on [from, to), on the wall clock, as a set of its own (layer_set_free): a Value's last one
 // before `from` as well, the Text and Spans lines that overlap (a held one given its end, `to` for the last), and an
 // Input's keys held at `from` as downs at `from`.
-// Layers with nothing in it are left out. Any thread.
-static void layers_slice(i64 from, i64 to, LayerSet *out)
+// Layers with nothing in it are left out. `in` is left as it is.
+static void layer_set_slice(const LayerSet &in, i64 from, i64 to, LayerSet *out)
 {
     *out = {};
-    LayerStore *ls = &g_layers;
-    layers_load(ls);
-    AcquireSRWLockShared(&ls->lock);
-    for (i32 k = 0; k < ls->set.count; k++) {
-        const Layer &l = ls->set.layers[k];
+    for (i32 k = 0; k < in.count; k++) {
+        const Layer &l = in.layers[k];
         Layer &o = out->layers[out->count];
         o = l;
         o.count = o.cap = 0;
@@ -568,6 +565,15 @@ static void layers_slice(i64 from, i64 to, LayerSet *out)
         if (o.count) out->count++;
         else layer_free_samples(&o);
     }
+}
+
+// layer_set_slice of the layers being kept. Any thread.
+static void layers_slice(i64 from, i64 to, LayerSet *out)
+{
+    LayerStore *ls = &g_layers;
+    layers_load(ls);
+    AcquireSRWLockShared(&ls->lock);
+    layer_set_slice(ls->set, from, to, out);
     ReleaseSRWLockShared(&ls->lock);
 }
 
@@ -677,14 +683,15 @@ static bool layers_write(const Path &file, const LayerSet &set, const Piece *pie
     return MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
-// A clip's layers in the video's time, into a set of their own (layer_set_free). False when it has none.
-static bool layers_read(const Path &file, LayerSet *set)
+// A layers file as it is written: its samples on the wall clock, into a set of their own (layer_set_free), and its
+// pieces. False when it can't be read.
+static bool layers_read_raw(const Path &file, LayerSet *set, Piece *pieces, i32 piece_cap, i32 *piece_count_out)
 {
     *set = {};
+    *piece_count_out = 0;
     FILE *f = _wfopen(file.s, L"rb");
     if (!f) return false;
-    static char line[LAYER_TEXT_MAX + 128];
-    static Piece pieces[512];
+    static thread_local char line[LAYER_TEXT_MAX + 128];
     i32 piece_count = 0;
     Layer *l = 0;
     while (fgets(line, sizeof line, f)) {
@@ -696,7 +703,7 @@ static bool layers_read(const Path &file, LayerSet *set)
         if (*v == ' ') v++;
         if (!strcmp(k, "piece")) {
             long long a = 0, z = 0, at = 0;
-            if (sscanf_s(v, "%lld %lld %lld", &a, &z, &at) == 3 && z > a && at >= 0 && piece_count < COUNT(pieces))
+            if (sscanf_s(v, "%lld %lld %lld", &a, &z, &at) == 3 && z > a && at >= 0 && piece_count < piece_cap)
                 pieces[piece_count++] = {a, z, at};
             continue;
         }
@@ -738,6 +745,16 @@ static bool layers_read(const Path &file, LayerSet *set)
         if (t > 0) layer_insert(l, layer_sample_clean(l->kind, s));
     }
     fclose(f);
+    *piece_count_out = piece_count;
+    return true;
+}
+
+// A clip's layers in the video's time, into a set of their own (layer_set_free). False when it has none.
+static bool layers_read(const Path &file, LayerSet *set)
+{
+    static thread_local Piece pieces[512];
+    i32 piece_count = 0;
+    if (!layers_read_raw(file, set, pieces, COUNT(pieces), &piece_count)) return false;
     layers_to_file_time(set, pieces, piece_count);
     return set->count > 0;
 }
@@ -1011,6 +1028,44 @@ static i32 layer_steady_runs(const Layer &l, i64 from, i64 to, i64 open_end, i64
 
 // Where a stretch of the source video plays in the render: [from, to] in the source at `at` in the output, seconds.
 struct LayerSpan { f64 from, to, at; };
+
+// The layers of a video made from a saved one (a Keep): the samples of `src_file` that play in it, still on the wall
+// clock, written to `out_file` with pieces that place them where `spans` put the source's stretches. False when the
+// source has no layers file or none of them play in the new video.
+static bool layers_carry(const Path &src_file, const Path &out_file, const LayerSpan *spans, i32 n_spans)
+{
+    static thread_local Piece was[512], now[512];
+    i32 nw = 0, nn = 0;
+    LayerSet all;
+    if (!layers_read_raw(src_file, &all, was, COUNT(was), &nw)) return false;
+    // Each span's stretch of the source back on the wall clock, through the source's pieces
+    for (i32 k = 0; k < n_spans; k++) {
+        i64 a = (i64)llround(spans[k].from * 1e6), b = (i64)llround(spans[k].to * 1e6);
+        i64 at = (i64)llround(spans[k].at * 1e6);
+        for (i32 p = 0; p < nw && nn < COUNT(now); p++) {
+            i64 s = was[p].offset_us, e = s + was[p].end_us - was[p].start_us; // the piece in the source's time
+            i64 lo = a > s ? a : s, hi = b < e ? b : e;
+            if (hi > lo) now[nn++] = {was[p].start_us + lo - s, was[p].start_us + hi - s, at + lo - a};
+        }
+    }
+    for (i32 i = 1; i < nn; i++) // by the wall clock, as file_time_held reads them
+        for (i32 k = i; k > 0 && now[k].start_us < now[k - 1].start_us; k--) {
+            Piece t = now[k];
+            now[k] = now[k - 1];
+            now[k - 1] = t;
+        }
+    bool ok = false;
+    if (nn) {
+        i64 from = now[0].start_us, to = now[0].end_us;
+        for (i32 i = 1; i < nn; i++) to = now[i].end_us > to ? now[i].end_us : to;
+        LayerSet kept;
+        layer_set_slice(all, from, to, &kept);
+        ok = kept.count && layers_write(out_file, kept, now, nn);
+        layer_set_free(&kept);
+    }
+    layer_set_free(&all);
+    return ok;
+}
 
 static bool layer_switched_on(const char (*on)[LAYER_NAME_MAX], i32 on_count, const char *name)
 {

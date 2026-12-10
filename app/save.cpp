@@ -2118,18 +2118,20 @@ static void color_filter(SaveWork *w, const VolKey *const *k, const i32 *n, f64 
     graph_add(w, ":eval=frame,");
 }
 
-// Joins the pieces cut out of the input: the video's [v<i>] into [v] (stream -1), or audio stream s's [e<s>_<i>]
-// into [o<s>]. A crossfade overlaps the two pieces by its length (xfade, acrossfade); anything else follows on.
+// Joins the pieces cut out of the input: the video's [v<i>] into [v] (stream -1), the webcam's [k<i>] into [cam]
+// (stream -2), or audio stream s's [e<s>_<i>] into [o<s>]. A crossfade overlaps the two pieces by its length (xfade,
+// acrossfade); anything else follows on.
 static void seq_join(SaveWork *w, const Transitions &tr, const f64 *sa, const f64 *sb, i32 np, i32 s)
 {
     bool audio = s >= 0;
+    const char *v = s == -2 ? "k" : "v";
     auto piece = [&](i32 i) {
         if (audio) graph_add(w, "[e%d_%d]", s, i);
-        else graph_add(w, "[v%d]", i);
+        else graph_add(w, "[%s%d]", v, i);
     };
     auto result = [&]() {
         if (audio) graph_add(w, "[o%d];\n", s);
-        else graph_add(w, "[v];\n");
+        else graph_add(w, s == -2 ? "[cam];\n" : "[v];\n");
     };
     bool cross = false;
     for (i32 i = 1; i < np; i++) cross |= tr.into[i] == TRANS_CROSS;
@@ -2144,7 +2146,7 @@ static void seq_join(SaveWork *w, const Transitions &tr, const f64 *sa, const f6
     for (i32 i = 1; i < np; i++) {
         if (i == 1) piece(0);
         else if (audio) graph_add(w, "[ja%d_%d]", s, i - 1);
-        else graph_add(w, "[jv%d]", i - 1);
+        else graph_add(w, "[j%s%d]", v, i - 1);
         piece(i);
         f64 l = tr.len[i];
         if (tr.into[i] == TRANS_CROSS) {
@@ -2157,7 +2159,7 @@ static void seq_join(SaveWork *w, const Transitions &tr, const f64 *sa, const f6
         }
         if (i == np - 1) result();
         else if (audio) graph_add(w, "[ja%d_%d];\n", s, i);
-        else graph_add(w, "[jv%d];\n", i);
+        else graph_add(w, "[j%s%d];\n", v, i);
     }
 }
 
@@ -2723,6 +2725,8 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
                layers_ass(0, lays, j.edit.layer_on, j.edit.layer_on_count, lay_spans, n_lay_spans, dur, m.width, m.height) > 0;
     if (!lay) layer_set_free(&lays);
     bool reencode = lay || share || zoom || colored || seq || j.end_card > 0 || fit_w || (link && (!link_video_ok || link_big));
+    // A Keep made again keeps the webcam as its own stream, cut as the picture is (an Advanced edit draws it in)
+    bool cam_enc = reencode && !adv && req.kind == SAVE_KEEP && m.cam_w > 0;
     // Recording wins: with the GPUs' video encoders busy, a re-encode is made on the CPU
     u8 vendor = w->cfg.vendor;
     if (reencode && vendor != VENDOR_CPU) {
@@ -2803,6 +2807,15 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
                 }
                 seq_join(w, tr, sa, sb, np, -1);
             } else graph_add(w, "[v];\n");
+        }
+        if (cam_enc) { // the webcam's pieces, joined as [cam]
+            graph_add(w, "[0:v:1]format=%s,split=%d", vendor == VENDOR_QSV ? "nv12" : "yuv420p", np);
+            for (i32 i = 0; i < np; i++) graph_add(w, "[ks%d]", i);
+            graph_add(w, ";\n");
+            for (i32 i = 0; i < np; i++)
+                graph_add(w, "[ks%d]trim=start=%.4f:end=%.4f,setpts=PTS-STARTPTS[k%d];\n", i, sa[i] - from,
+                          sb[i] - from, i);
+            seq_join(w, tr, sa, sb, np, -2);
         }
         bool mix = !adv && (mixed || touched) && edit_audio_graph(w, j, from);
         // With cuts or transitions each stream (the rebuilt mix [a], or a track as recorded) is cut into the pieces,
@@ -2891,6 +2904,11 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         vo->is_default = true;
         if (!reencode && !link && m.cam_w) // the webcam stays with a kept copy
             str_set(media_add_output(&mj, "0:v:1", true)->title, CAM_STREAM_TITLE);
+        else if (cam_enc) {
+            MediaOut *co = media_add_output(&mj, "cam", false);
+            str_set(co->encoder, edit_encoder_opts(vendor, 0, co->opts, sizeof co->opts));
+            str_set(co->title, CAM_STREAM_TITLE);
+        }
         i32 akbps = sized && rate.audio_kbps ? rate.audio_kbps : 0;
         char label[16];
         if (seq) {
@@ -2915,10 +2933,12 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
                 edit_audio_out(&mj, label, akbps, m.tracks[t], false);
             }
         }
-        // The source's tags (a Rekodr clip's game and title) carry over
+        // The source's tags (a Rekodr clip's game and title) carry over, the game as the Library files it now (a
+        // game changed there after the save)
         if (probed) {
+            bool filed = m.game[0] && strcmp(m.game, GAME_NOT_OURS);
             if (sp.title[0]) media_meta(&mj, "title", "%s", sp.title);
-            if (sp.genre[0]) media_meta(&mj, "genre", "%s", sp.genre);
+            if (sp.genre[0]) media_meta(&mj, "genre", "%s", filed ? m.game : sp.genre);
             if (sp.description[0]) media_meta(&mj, "description", "%s", sp.description);
             if (sp.comment[0]) media_meta(&mj, "comment", "%s", sp.comment);
         }
@@ -2979,6 +2999,12 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
         snprintf(out, out_cap, "%s", final8);
         result = SAVE_EV_DONE;
+        // A Keep carries the source's layers that play in it (a session's, for a clip cut from it)
+        size_t root = wcslen(w->cfg.save_dir.s);
+        if (req.kind == SAVE_KEEP && root && !_wcsnicmp(j.src.s, w->cfg.save_dir.s, root) && j.src.s[root] == L'\\' &&
+            layers_carry(layers_video_path(w->cfg.save_dir, j.src), layers_video_path(w->cfg.save_dir, final_path),
+                         chapter_spans, edit_spans(j, pc, np, chapter_spans)))
+            log_line("keep %u: its layers carried over", req.id);
     } else {
         DeleteFileW(part_path.s);
         if (code == -2) {
