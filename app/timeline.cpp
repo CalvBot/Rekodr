@@ -3427,7 +3427,7 @@ static void tl_marker_note(const Marker &m, ImVec2 *show_at, f32 s, f32 fh)
     }
 }
 
-// The preview, top middle of top..top+avail.x (top_h tall): the video playing, or the still frame at the playhead
+// The preview, top left, top_h tall and no wider than avail.x: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
 {
@@ -3438,7 +3438,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     f32 pw = top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H;
     if (pw > avail.x) pw = avail.x;
     f32 ph = floorf(pw * (f32)TL_FRAME_H / (f32)TL_FRAME_W);
-    ImVec2 p0(floorf(top.x + (avail.x - pw) / 2), top.y + floorf((top_h - ph) / 2));
+    ImVec2 p0(top.x, top.y + floorf((top_h - ph) / 2));
     ImVec2 p1(p0.x + pw, p0.y + ph);
     f32 pr = 10 * s;
     // The wheel zooms the preview in toward the cursor (up to 8x) and back out; a middle drag moves around in it.
@@ -4552,11 +4552,18 @@ static void screen_timeline()
     }
     dl->PopClipRect();
 
-    tl_preview(dl, top, avail, top_h, play);
+    // The preview on the left, 16:9 at the top's height; the save panel fills the rest of the width, as tall
+    const f32 panel_min = 260 * s;
+    f32 pv_w = floorf(top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H);
+    if (pv_w > avail.x - gap - panel_min) pv_w = floorf(avail.x - gap - panel_min);
+    tl_preview(dl, top, ImVec2(pv_w, avail.y), top_h, play);
+    ImVec2 panel_a(top.x + pv_w + gap, top.y), panel_z(top.x + avail.x, top.y + top_h);
+    dl->AddRectFilled(panel_a, panel_z, col32(COL_PANEL), 10 * s);
     Player &pl = tl.player;
 
-    // --- One row under the preview: Play and the playhead's time, Live, what's going on, then the selection
-    // and its saves on the right. Every part has its own place, so nothing moves.
+    // --- One row under the preview: Play, the playhead's time and Live on the left; In, Out, the zoom button and
+    // clear on the right. Every part has its own place, so nothing moves. The saves and what's going on are in the
+    // save panel.
     {
         bool busy = tl.job_edit || tl_sharing(); // waiting for the save to open the editor, or a Share's save
         GameTime games[16];
@@ -4589,13 +4596,13 @@ static void screen_timeline()
         ImGui::PushStyleColor(ImGuiCol_Text, col32(live ? COL_TEXT : COL_DIM));
         ImGui::TextUnformatted("Live");
         ImGui::PopStyleColor();
-        x = ImGui::GetItemRectMax().x + 18 * s;
 
-        // The saves, on the right, then Delete footage. Save clip's arrow (or a right-click) opens its menu: Share,
-        // and Save and edit. A running Share makes Save clip its Cancel (the X in its ring), then says how it went.
+        // The saves, top left of the save panel, then Delete footage. Save clip's arrow (or a right-click) opens its
+        // menu: Share, and Save and edit. A running Share makes Save clip its Cancel (the X in its ring), then says how
+        // it went.
+        const f32 ppad = 14 * s;
         f32 w1 = 136 * s, w3 = 108 * s;
-        f32 xr = top.x + avail.x - (w1 + w3 + fh + 2 * bgap);
-        ImGui::SetCursorScreenPos(ImVec2(xr, ty));
+        ImGui::SetCursorScreenPos(ImVec2(panel_a.x + ppad, panel_a.y + ppad));
         bool sharing = tl_sharing();
         ShareMenuState js = tl_share_menu_state();
         char save_label[48];
@@ -4638,13 +4645,12 @@ static void screen_timeline()
         tl_erase_dialog();
         tl_replace_dialog();
 
-        // The selection: start, end and length, a button to clear it, and before that one (its place kept while
-        // there's no selection) that zooms to it and, pressed again, out to the whole buffer
+        // The selection: In and Out, a button to clear it, and before that one (its place kept while there's no
+        // selection) that zooms to it and, pressed again, out to the whole buffer
         const char *edge_w = g_app.config.clock_24h ? "00:00:00.0" : "00:00:00.0 pm";
-        char sel_max[64];
-        snprintf(sel_max, sizeof sel_max, "%s - %s   00 min 00.0 s", edge_w, edge_w);
-        f32 sel_w = ImGui::CalcTextSize(sel_max).x;
-        f32 x_clear = xr - 14 * s - fh, x_fit = x_clear - 2 * s - fh, xs = x_fit - 6 * s - sel_w;
+        f32 time_w = ImGui::CalcTextSize(edge_w).x;
+        f32 x_clear = top.x + avail.x - fh, x_fit = x_clear - 2 * s - fh;
+        f32 x_out = x_fit - 12 * s - time_w, x_in = x_out - 18 * s - ImGui::CalcTextSize("Out").x - 6 * s - time_w;
         bool all_next = tl_fit_next_all(has_sel);
         if (has_sel) {
             ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
@@ -4655,27 +4661,25 @@ static void screen_timeline()
         kit_next_tip("Clear the selection");
         if (kit_icon_button(ICON_CLOSE, "##clear", KIT_GHOST, has_sel)) tl.sel_in = tl.sel_out = 0;
         {
-            char sel[96] = "Nothing selected";
-            u32 ink = COL_FAINT;
-            if (has_sel && !has_video) {
-                str_set(sel, "No video in this range");
-                ink = COL_WARN;
-            } else if (has_sel) {
-                char a[24], z[24], len[32];
+            char a[24] = "--:--:--", z[24] = "--:--:--";
+            if (has_sel) {
                 tl_clock_tenths(tl.sel_in, a, sizeof a);
                 tl_clock_tenths(tl.sel_out, z, sizeof z);
-                tl_length_tenths(tl.sel_out - tl.sel_in, len, sizeof len);
-                snprintf(sel, sizeof sel, "%s - %s   %s", a, z, len);
-                ink = COL_TEXT;
             }
-            f32 sw = ImGui::CalcTextSize(sel).x;
-            text_clipped(dl, ImVec2(sw < sel_w ? x_fit - 6 * s - sw : xs, mid), sel_w, col32(ink), sel);
+            u32 ink = has_sel ? COL_TEXT : COL_FAINT;
+            f32 lw = ImGui::CalcTextSize("In").x;
+            dl->AddText(ImVec2(x_in - 6 * s - lw, mid), col32(COL_DIM), "In");
+            dl->AddText(ImVec2(x_in, mid), col32(ink), a);
+            lw = ImGui::CalcTextSize("Out").x;
+            dl->AddText(ImVec2(x_out - 6 * s - lw, mid), col32(COL_DIM), "Out");
+            dl->AddText(ImVec2(x_out, mid), col32(ink), z);
         }
 
-        // What's going on, between: Play getting ready, or the last save here. A running save can be cancelled.
-        f32 sx = x, sz = xs - 18 * s - fh - 6 * s - sx;
+        // What's going on, along the bottom of the save panel: Play getting ready, or the last save here. A running
+        // save can be cancelled.
+        f32 sx = panel_a.x + ppad, sy = panel_z.y - ppad - fh, sz = panel_z.x - ppad - fh - 6 * s - sx;
         char status[600] = "";
-        u32 ink = COL_DIM;
+        u32 ink = COL_TEXT;
         const char *icon = 0;
         f32 progress = -1;
         SaveJobView *v = save_view(tl.job);
@@ -4733,7 +4737,7 @@ static void screen_timeline()
         }
         if (status[0] && sz > 20 * s) {
             ImGui::PushFont(g_font_small);
-            f32 sh = ImGui::GetTextLineHeight(), y = progress >= 0 ? ty + 3 * s : floorf(ty + (fh - sh) / 2), x2 = sx;
+            f32 sh = ImGui::GetTextLineHeight(), y = progress >= 0 ? sy + 3 * s : floorf(sy + (fh - sh) / 2), x2 = sx;
             if (icon) {
                 dl->AddText(ImVec2(x2, y), col32(ink), icon);
                 x2 += 20 * s;
@@ -4741,20 +4745,19 @@ static void screen_timeline()
             text_clipped(dl, ImVec2(x2, y), sx + sz - x2, col32(icon ? COL_TEXT : ink), status);
             ImGui::PopFont();
             if (progress >= 0) {
-                f32 by = ty + fh - 8 * s;
+                f32 by = sy + fh - 8 * s;
                 dl->AddRectFilled(ImVec2(sx, by), ImVec2(sx + sz, by + 4 * s), col32(COL_PANEL2), 2 * s);
                 if (progress > 0) dl->AddRectFilled(ImVec2(sx, by), ImVec2(sx + sz * progress, by + 4 * s), col32(COL_ACCENT), 2 * s);
             }
         }
         if (v && v->state < SAVE_DONE && sz > 20 * s) {
-            ImGui::SetCursorScreenPos(ImVec2(sx + sz + 6 * s, ty));
+            ImGui::SetCursorScreenPos(ImVec2(sx + sz + 6 * s, sy));
             kit_next_tip("Cancel the save");
             if (kit_icon_button(ICON_CLOSE, "##cancel_save")) save_cancel(v->id);
         }
 
-        // A session: a name typed, or a game picked. In a popup over the card, so nothing moves.
-        // Anchored to the button's right edge so it stays inside the window
-        ImGui::SetNextWindowPos(ImVec2(ses_pos.x + w3, ses_pos.y - 8 * s), ImGuiCond_Appearing, ImVec2(1, 1));
+        // A session: a name typed, or a game picked. In a popup under Session..., so nothing moves.
+        ImGui::SetNextWindowPos(ImVec2(ses_pos.x, ses_pos.y + fh + 8 * s), ImGuiCond_Appearing);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * s, 16 * s));
         ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 10 * s);
         ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1);
