@@ -1876,6 +1876,60 @@ static void tl_fit_press(const BufferIdx &b, i64 now)
     g_tl_fitted = !g_tl_fitted;
 }
 
+static i64 replay_local_us(const SYSTEMTIME &local); // replays.cpp
+
+// A time in the bar being typed or wheeled: the playhead's, In or Out. `base` is the time it started from, whose day
+// the typed clock time is on.
+enum { TL_EDIT_NONE, TL_EDIT_PLAY, TL_EDIT_IN, TL_EDIT_OUT };
+static struct {
+    i32 what;
+    i64 base;
+    ImVec2 at; // where its text is in the bar
+    f32 w;
+    char text[32];
+    KitClock clock;
+    bool bad, focus;
+} g_tl_edit;
+
+static KitClock tl_clock_of(i64 us)
+{
+    SYSTEMTIME t = local_time(us);
+    return {t.wHour, t.wMinute, t.wSecond, t.wMilliseconds / 100};
+}
+
+// The clock time `c` on the day of `base`, as wall-clock us
+static i64 tl_clock_us(const KitClock &c, i64 base)
+{
+    SYSTEMTIME t = local_time(base);
+    t.wHour = (WORD)c.h, t.wMinute = (WORD)c.m, t.wSecond = (WORD)c.s, t.wMilliseconds = (WORD)(c.tenth * 100);
+    return replay_local_us(t);
+}
+
+// Puts what the box is for at `t`, kept on the footage: the playhead, In or Out. False, and nothing set, when In
+// would land at or after Out, or Out at or before In.
+static bool tl_edit_apply(i64 t, i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    i64 oldest = b.oldest_us ? b.oldest_us : now, newest = b.newest_us > oldest ? b.newest_us : now;
+    t = ImClamp(t, oldest, newest);
+    if (g_tl_edit.what == TL_EDIT_IN) {
+        if (t >= tl.sel_out) return false;
+        tl.sel_in = t;
+    } else if (g_tl_edit.what == TL_EDIT_OUT) {
+        if (t <= tl.sel_in) return false;
+        tl.sel_out = t;
+    } else {
+        tl.playhead_us = t < newest ? t : newest - 1;
+        if (t < tl.view_end_us - tl.view_span_us || t > tl.view_end_us) { // out of sight: brought to the middle
+            tl.follow = false;
+            tl.view_end_us = t + tl.view_span_us / 2;
+            tl_clamp_view(now);
+        }
+    }
+    return true;
+}
+
 static void tl_zoom(f64 factor, i64 around, i64 now)
 {
     Timeline &tl = g_app.timeline;
@@ -4553,8 +4607,10 @@ static void screen_timeline()
     const f32 panel_min = 260 * s;
     f32 pv_w = floorf(top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H);
     if (pv_w > avail.x - gap - panel_min) pv_w = floorf(avail.x - gap - panel_min);
+    if (pv_w < 0) pv_w = 0;
     tl_preview(dl, top, ImVec2(pv_w, avail.y), top_h, play);
-    ImVec2 panel_a(top.x + pv_w + gap, top.y), panel_z(top.x + avail.x, top.y + top_h);
+    f32 pv_h = floorf(pv_w * (f32)TL_FRAME_H / (f32)TL_FRAME_W), pv_y = top.y + floorf((top_h - pv_h) / 2);
+    ImVec2 panel_a(top.x + pv_w + gap, pv_y), panel_z(top.x + avail.x, pv_y + pv_h);
     dl->AddRectFilled(panel_a, panel_z, col32(COL_PANEL), 10 * s);
     Player &pl = tl.player;
 
@@ -4576,11 +4632,36 @@ static void screen_timeline()
         kit_next_tip(active ? "Pause" : "Play", "Space");
         if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0)) tl_play_toggle();
         x += fh + 12 * s;
+        // A time in the bar (the playhead's, In, Out): a click opens the box over it, with the wheels under it
+        auto time_slot = [&](i32 what, f32 at, f32 w, i64 value, bool on, const char *tip) {
+            ImGui::SetCursorScreenPos(ImVec2(at - 6 * s, ty));
+            ImGui::PushID(what);
+            bool click = ImGui::InvisibleButton("##time", ImVec2(w + 12 * s, fh)) && on;
+            ImGui::PopID();
+            if (!on) return;
+            kit_tip(tip);
+            if (ImGui::IsItemHovered())
+                dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), col32(COL_HOVER), 6 * s);
+            if (!click) return;
+            g_tl_edit = {};
+            g_tl_edit.what = what;
+            g_tl_edit.base = value;
+            g_tl_edit.at = ImVec2(at, mid);
+            g_tl_edit.w = w;
+            g_tl_edit.clock = tl_clock_of(value);
+            g_tl_edit.focus = true;
+            kit_clock_text(g_tl_edit.clock, g_app.config.clock_24h, g_tl_edit.text, sizeof g_tl_edit.text);
+            ImGui::OpenPopup("##tl_time");
+        };
         char when[16] = "--:--:--";
         if (play) tl_clock(play, true, when, sizeof when);
         ImGui::PushFont(g_font_bold);
+        f32 clock_px = ImGui::CalcTextSize(clock_w).x;
+        ImGui::PopFont();
+        time_slot(TL_EDIT_PLAY, x, clock_px, play ? play : now, b.seg_count > 0, "Go to a time");
+        ImGui::PushFont(g_font_bold);
         dl->AddText(ImVec2(x, floorf(ty + (fh - ImGui::GetFontSize()) / 2)), col32(COL_TEXT), when);
-        x += ImGui::CalcTextSize(clock_w).x + 18 * s;
+        x += clock_px + 18 * s;
         ImGui::PopFont();
 
         ImGui::SetCursorScreenPos(ImVec2(x, ty));
@@ -4657,6 +4738,8 @@ static void screen_timeline()
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
         kit_next_tip("Clear the selection");
         if (kit_icon_button(ICON_CLOSE, "##clear", KIT_GHOST, has_sel)) tl.sel_in = tl.sel_out = 0;
+        time_slot(TL_EDIT_IN, x_in, time_w, tl.sel_in, has_sel, "Set In");
+        time_slot(TL_EDIT_OUT, x_out, time_w, tl.sel_out, has_sel, "Set Out");
         {
             char a[24] = "--:--:--", z[24] = "--:--:--";
             if (has_sel) {
@@ -4670,6 +4753,70 @@ static void screen_timeline()
             lw = ImGui::CalcTextSize("Out").x;
             dl->AddText(ImVec2(x_out - 6 * s - lw, mid), col32(COL_DIM), "Out");
             dl->AddText(ImVec2(x_out, mid), col32(ink), z);
+        }
+        // The box, in the time's place, and the wheels under it. Typing a time and Enter, or the button, sets it;
+        // one that can't be (In after Out) turns the box red. Esc or a click away leaves it as it was.
+        if (g_tl_edit.what) {
+            ImGuiStyle &st = ImGui::GetStyle();
+            bool h24 = g_app.config.clock_24h;
+            f32 pad = 10 * s, ww = kit_clock_wheels_w(h24), pw = ww + 2 * pad;
+            ImVec2 wa = ImGui::GetWindowPos(), wz(wa.x + ImGui::GetWindowWidth(), 0);
+            f32 bx = g_tl_edit.at.x - st.FramePadding.x, px = ImClamp(bx - pad, wa.x, wz.x - pw);
+            ImGui::SetNextWindowPos(ImVec2(px, ty - pad));
+            ImGui::SetNextWindowSize(ImVec2(pw, 0));
+            kit_popup_style_push(10);
+            if (ImGui::BeginPopup("##tl_time")) {
+                ImGui::SetCursorScreenPos(ImVec2(ImMin(bx, px + pw - pad - g_tl_edit.w - 2 * st.FramePadding.x), ty));
+                if (g_tl_edit.focus) ImGui::SetKeyboardFocusHere();
+                g_tl_edit.focus = false;
+                if (g_tl_edit.bad) {
+                    ImGui::PushStyleColor(ImGuiCol_Border, col32(COL_RED));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+                }
+                f32 box_w = ImMax(g_tl_edit.w, ImGui::CalcTextSize(g_tl_edit.text).x) + 2 * st.FramePadding.x;
+                ImGui::SetNextItemWidth(box_w);
+                bool enter = ImGui::InputText("##tl_time_text", g_tl_edit.text, sizeof g_tl_edit.text,
+                                              ImGuiInputTextFlags_EnterReturnsTrue);
+                if (g_tl_edit.bad) {
+                    ImGui::PopStyleVar();
+                    ImGui::PopStyleColor();
+                }
+                KitClock typed;
+                if (ImGui::IsItemEdited()) {
+                    g_tl_edit.bad = false;
+                    if (kit_clock_parse(g_tl_edit.text, &typed)) g_tl_edit.clock = typed;
+                }
+                ImGui::SetCursorScreenPos(ImVec2(px + pad, ty + fh + 8 * s));
+                if (kit_clock_wheels(&g_tl_edit.clock, h24)) {
+                    kit_clock_text(g_tl_edit.clock, h24, g_tl_edit.text, sizeof g_tl_edit.text);
+                    g_tl_edit.bad = false;
+                }
+                bool play_box = g_tl_edit.what == TL_EDIT_PLAY;
+                const char *go = play_box ? "Go to time" : g_tl_edit.what == TL_EDIT_IN ? "Set In" : "Set Out";
+                f32 gw = play_box ? floorf((ww - 8 * s) * 0.62f) : ww;
+                bool set = enter;
+                if (kit_button(go, KIT_PRIMARY, ImVec2(gw, 0))) set = true;
+                bool close = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+                if (play_box) {
+                    ImGui::SameLine(0, 8 * s);
+                    if (kit_button("Live", KIT_SECONDARY, ImVec2(ww - gw - 8 * s, 0))) {
+                        tl_live_set(true, now);
+                        close = true;
+                    }
+                }
+                if (set) {
+                    if (!kit_clock_parse(g_tl_edit.text, &typed)) g_tl_edit.bad = true;
+                    else if (tl_edit_apply(tl_clock_us(typed, g_tl_edit.base), now)) close = true;
+                    else g_tl_edit.bad = true;
+                    if (g_tl_edit.bad) g_tl_edit.focus = true;
+                }
+                if (close) {
+                    g_tl_edit.what = TL_EDIT_NONE;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            } else g_tl_edit.what = TL_EDIT_NONE; // a click away closed it
+            kit_popup_style_pop();
         }
 
         // What's going on, along the bottom of the save panel: Play getting ready, or the last save here. A running
