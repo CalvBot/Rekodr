@@ -1461,10 +1461,13 @@ static bool edit_colored(const EditRecord &e)
     return false;
 }
 
+// What's heard of a track at `t`: its volume, 0 when muted.
+static f64 vol_heard(const EditRecord &e, i32 track, f64 t) { return e.muted[track] ? 0 : vol_at(e, track, t); }
+
 // Whether a track's volume is anything but as recorded.
 static bool vol_touched(const EditRecord &e, i32 track)
 {
-    if (e.vol_count[track]) return true;
+    if (e.muted[track] || e.vol_count[track]) return true;
     return e.boost[track] > 0.005f || e.boost[track] < -0.005f;
 }
 
@@ -1838,7 +1841,8 @@ static void span_keys(EditRecord *e, u16 id, u8 what, f64 a, f64 b, const f64 *k
 
 // Simple to Advanced: each piece becomes a linked set of items, the picture, every audio track and the webcam (in the
 // bottom right corner, with the picture's fades), end to end. The keys are split at the cuts, and each track's
-// volume times the whole mix's goes into its items' volume keys (held to 0..2).
+// volume times the whole mix's goes into its items' volume keys (held to 0..2); the whole mix muted mutes every
+// track.
 static void edit_to_advanced(EditRecord *e, const MediaInfo &m)
 {
     if (e->mode == EDIT_ADVANCED) return;
@@ -1915,6 +1919,7 @@ static void edit_to_advanced(EditRecord *e, const MediaInfo &m)
         }
         at += pc[i].to - pc[i].from;
     }
+    for (i32 t = 0; t < MEDIA_MAX_TRACKS; t++) a.muted[t] = e->muted[t] || e->muted[EDIT_MASTER];
     memcpy(a.layer_on, e->layer_on, sizeof a.layer_on);
     a.layer_on_count = e->layer_on_count;
     *e = a;
@@ -1976,6 +1981,7 @@ static void edit_to_simple(EditRecord *e, const MediaInfo &m)
         merged(t + 1, IKEY_VOLUME, [&](const ItemKey &q) {
             if (s.vol_count[t] < EDIT_MAX_VOL_KEYS) s.vol[t][s.vol_count[t]++] = {q.t, (f32)q.v, q.ease};
         });
+        s.muted[t] = e->muted[t];
     }
     memcpy(s.layer_on, e->layer_on, sizeof s.layer_on);
     s.layer_on_count = e->layer_on_count;
@@ -1990,6 +1996,8 @@ static bool adv_same(const EditRecord &a, const EditRecord &b, const MediaInfo &
     f64 dur = m.duration;
     static u16 ab[65536]; // a's link to b's
     memset(ab, 0, sizeof ab);
+    for (i32 t = 0; t < MEDIA_MAX_TRACKS; t++)
+        if (a.muted[t] != b.muted[t]) return false;
     for (i32 tr = 0; tr <= EDIT_CAM_TRACK; tr++) {
         i32 ia[EDIT_MAX_ITEMS], ib[EDIT_MAX_ITEMS];
         i32 n = track_items(a, tr, ia);
@@ -2210,13 +2218,13 @@ static bool edit_audio_graph(SaveWork *w, const EditJob &j, f64 start)
     }
     i32 first = edit_has_mix(m) ? 1 : 0, n = 0;
     for (i32 t = first; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) {
-        if (track_is_spare(m, t)) continue;
+        if (j.edit.muted[t] || track_is_spare(m, t)) continue;
         graph_add(w, "[0:a:%d]", t);
         vol_filter(w, j.edit, t, start);
         graph_add(w, ",aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[s%d];\n", n);
         n++;
     }
-    if (!n) {
+    if (!n || j.edit.muted[EDIT_MASTER]) {
         graph_add(w, "anullsrc=r=48000:cl=stereo[a];\n");
         return true;
     }
@@ -2233,7 +2241,7 @@ static bool edit_audio_graph(SaveWork *w, const EditJob &j, f64 start)
 // of any crossfade past each end), zoomed and coloured or set to their volume, faded, and joined with black or
 // silence between them and up to the sequence's end. The picture then goes through `post` (filters, each ending in a
 // comma) into [v], with the webcam's items laid over it first when the file has a webcam (cam_graph). The sound is
-// written as [o<s>]: the mix of the tracks first, then for Keep (`tracks`)
+// written as [o<s>]: the mix of the unmuted tracks first, then for Keep (`tracks`)
 // every track as edited; streams[s] is -1 for the mix, else the file's track. Returns how many.
 // The webcam's items over the picture `v` (a label, changed to the result's): each cut from the file's webcam stream
 // read from `from`, sized and placed as the item says, faded by its alpha, and laid over from its start until it
@@ -2352,13 +2360,13 @@ static i32 adv_graph(SaveWork *w, const EditJob &j, f64 from, const char *post, 
     cam_graph(w, e, m, from, fps, v);
     graph_add(w, "%s%sformat=%s[v];\n", v, post, vfmt);
     if (m.track_count <= 0) return 0;
-    // The tracks: in the mix when they have something on them, and each written alone for Keep
+    // The tracks: in the mix when unmuted and with something on them, and each written alone for Keep
     i32 first = edit_has_mix(m) ? 1 : 0, mixed[MEDIA_MAX_TRACKS], nm = 0, ns = 1;
     char lab[MEDIA_MAX_TRACKS][24];
     streams[0] = -1;
     for (i32 t = first; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) {
         i32 idx[EDIT_MAX_ITEMS];
-        bool in_mix = !track_is_spare(m, t) && track_items(e, t + 1, idx) > 0;
+        bool in_mix = !e.muted[t] && !track_is_spare(m, t) && track_items(e, t + 1, idx) > 0;
         if (!in_mix && !tracks) continue;
         char src[24];
         snprintf(src, sizeof src, "[0:a:%d]", t);

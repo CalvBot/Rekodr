@@ -698,7 +698,8 @@ static void layers_close_held(i64 at); // ends every held line at `at` (sleep, s
 static LONG layers_closed();           // changes each time held lines are ended: hold a fresh one
 
 // An edit never changes the original: it's this small record, kept in Data\<video name>.edit.txt.
-// A Simple edit is the pieces, keys and volumes; an Advanced one is the items and their keys, with the rest empty.
+// A Simple edit is the pieces, keys and volumes; an Advanced one is the items and their keys, with muted[] per audio
+// track and the rest empty.
 struct EditRecord {
     u8      mode; // EditMode
     // The parts of the video kept, in the order they play, each a span of the video in seconds; they never
@@ -709,8 +710,9 @@ struct EditRecord {
     ZoomKey keys[EDIT_MAX_KEYS];     // sorted by t
     i32     key_count;
     // Per audio track, and the whole mix at EDIT_MASTER: the volume while there are no keys (volume - 1, so zero
-    // is as recorded, -1 .. +1), and the keys (sorted by t) when the volume changes over time.
+    // is as recorded, -1 .. +1), muted, and the keys (sorted by t) when the volume changes over time.
     f32     boost[MEDIA_MAX_TRACKS + 1];
+    bool    muted[MEDIA_MAX_TRACKS + 1];
     VolKey  vol[MEDIA_MAX_TRACKS + 1][EDIT_MAX_VOL_KEYS];
     i32     vol_count[MEDIA_MAX_TRACKS + 1];
     // The colour's keys (sorted by t), per EDIT_COLORS value; none means as recorded.
@@ -1058,8 +1060,6 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     Player     player;
     i32        tab;             // side panel: 0 edit, 1 keep and share
     i32        solo;            // the track heard alone, -1 = all (for listening only: not saved)
-    // The tracks not heard, the whole mix at EDIT_MASTER: for listening only, so never saved, kept or shared
-    bool       muted[MEDIA_MAX_TRACKS + 1];
     i32        color_pick;      // the colour value the timeline's Colour lane shows (COLOR_*)
     i32        share_page;
     bool       aiming;          // dragging the picture aims the zoom
