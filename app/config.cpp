@@ -303,6 +303,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->send_stats = true; // on, the setup asks
     c->send_crashes = true;
     c->steam_type_check = true;
+    c->timeline_pin = true;
     str_set(c->art_service.s, ART_SERVICE_HOST);
     c->voice_mono = true;
     c->clip_audio = CLIP_AUDIO_DEFAULT;
@@ -968,6 +969,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "timeline_names")) c->timeline_names = atoi(value);
     else if (!strcmp(key, "timeline_lane")) c->timeline_lane = atoi(value);
     else if (!strcmp(key, "timeline_simple")) c->timeline_simple = atoi(value) != 0;
+    else if (!strcmp(key, "timeline_pin")) boolean(&c->timeline_pin);
     else if (!strcmp(key, "timeline_show")) str_set(c->timeline_show, value);
     else if (!strcmp(key, "front_window")) c->front_window = atoi(value) != 0;
     else if (!strcmp(key, "input_busy")) c->input_busy = atoi(value) != 0;
@@ -1325,6 +1327,7 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "folder_warn_gb = %g\n", c.folder_warn_gb);
     fprintf(f, "game_lookup = %d\n", c.game_lookup ? 1 : 0);
     boolean("steam_type_check", c.steam_type_check);
+    boolean("timeline_pin", c.timeline_pin);
     boolean("send_stats", c.send_stats);
     boolean("send_crashes", c.send_crashes);
     boolean("worker_reports", c.worker_reports);

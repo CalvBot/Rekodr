@@ -2676,6 +2676,65 @@ static const char *tl_detail_label(const char *key)
 // always, the main one in Simple).
 static const i32 TL_LANES = 4;
 
+// Pin active (timeline_pin): the sound lanes with sound in the view, or between In and Out when those are set, go to
+// the top; the rest stay under them in their own order. Any lane counts: the mic, a game, an app, a voice. The order
+// is made again once the view stands still (no mouse button held, no wheel for TL_PIN_REST_MS), so lanes never move
+// under a drag; at once only when the lanes themselves change or it's switched. pos[k]: lane k's place.
+static const u64 TL_PIN_REST_MS = 300, TL_PIN_EVERY_MS = 1000;
+static const f32 TL_PIN_LEVEL = 0.02f; // the loudest peak a lane needs in the range to have sound
+static struct {
+    u8   pos[64];
+    i32  lanes;    // the lanes it was made for, -1 = not yet
+    bool summed, on;
+    u64  made_ms;  // when
+    u64  moved_ms; // the last wheel or held button
+} g_tl_pin = {{}, -1};
+
+// The lanes' places: lanes with sound from a to z first, then the rest, each in lane order. `loud[k]` says which.
+static void tl_pin_order(const bool *loud, i32 lanes, u8 *pos)
+{
+    i32 n = 0;
+    for (i32 k = 0; k < lanes; k++)
+        if (loud[k]) pos[k] = (u8)n++;
+    for (i32 k = 0; k < lanes; k++)
+        if (!loud[k]) pos[k] = (u8)n++;
+}
+
+// Each frame, before the lanes are drawn: the order made again when it's due (see g_tl_pin)
+static void tl_pin_update(const BufferIdx &b, const i8 *row_lane, i32 lanes, bool summed, i64 a, i64 z, i64 now)
+{
+    const Timeline &tl = g_app.timeline;
+    bool on = g_app.config.timeline_pin;
+    ImGuiIO &io = ImGui::GetIO();
+    u64 ms = GetTickCount64();
+    if (io.MouseWheel != 0 || io.MouseWheelH != 0 || ImGui::IsAnyMouseDown()) g_tl_pin.moved_ms = ms;
+    bool changed = g_tl_pin.lanes != lanes || g_tl_pin.summed != summed || g_tl_pin.on != on;
+    bool rested = ms - g_tl_pin.moved_ms >= TL_PIN_REST_MS;
+    // Due once the view moved since, else each TL_PIN_EVERY_MS (a live view's new sound, a summary read since)
+    bool due = g_tl_pin.moved_ms > g_tl_pin.made_ms || ms - g_tl_pin.made_ms >= TL_PIN_EVERY_MS;
+    if (!changed && !(rested && due)) return;
+    if (!rested) ui_wake(2); // made once it rests, even with nothing else moving
+    g_tl_pin.lanes = lanes;
+    g_tl_pin.summed = summed;
+    g_tl_pin.on = on;
+    g_tl_pin.made_ms = ms;
+    bool loud[COUNT(g_tl_pin.pos)] = {};
+    for (i32 k = 0; k < lanes && k < COUNT(loud); k++) loud[k] = !on;
+    for (i32 st = 0; on && st < b.stream_count && st < COUNT(tl.stream_row); st++) {
+        if (tl.stream_row[st] < 0) continue;
+        i32 k = row_lane[tl.stream_row[st]];
+        const AudioStreamInfo &info = b.streams[st];
+        if (k < 0 || k >= lanes || loud[k] || !info.seg_count) continue;
+        const AudioSeg &last = b.audio_segs[info.first_seg + info.seg_count - 1];
+        i64 st_end = last.open ? now : last.end_us;
+        if (st_end < a || info.start_us > z) continue;
+        const TlPeakSum *sum = tl_peak_sum(st, last.open);
+        if (sum && sum->count) loud[k] = tl_peak_sum_in(*sum, info.start_us, a, z) >= TL_PIN_LEVEL;
+        else g_tl_pin.made_ms = 0; // not read yet: made again once it is
+    }
+    tl_pin_order(loud, lanes < COUNT(loud) ? lanes : COUNT(loud), g_tl_pin.pos);
+}
+
 // A crowd's list (markers[0..n), opened at `pos`): each marker with its icon, time and note. A click on one puts the
 // playhead there and picks it. icon_r: the icons' radius.
 static void tl_crowd_list(ImVec2 pos, const Marker *markers, i32 n, f32 icon_r)
@@ -3251,7 +3310,7 @@ static void screen_timeline()
         tl.lane_scroll -= io.MouseWheel * line_h; // the wheel on the names scrolls the lanes (on the bars it pans)
     if (tl.lane_scroll > scroll_most) tl.lane_scroll = scroll_most;
     if (tl.lane_scroll < 0) tl.lane_scroll = 0;
-    f32 y_lanes = y_snd - tl.lane_scroll; // where lane 0 is
+    f32 y_lanes = y_snd - tl.lane_scroll; // where the first place is (lane k is in place g_tl_pin.pos[k])
     // Summed, lane k is the kind k (KIND_MIC to KIND_APP); otherwise row k
     auto lane_icon = [&](i32 k) { return KIND_LOOK[summed ? k : tl.rows[k].kind].icon; };
     auto lane_name = [&](i32 k) { return summed ? KIND_LOOK[k].name : (const char *)tl.rows[k].name; };
@@ -3384,11 +3443,22 @@ static void screen_timeline()
             f32 y = a.y + (7 + 4.5f * k) * s;
             dl->AddRectFilled(ImVec2(a.x + bars[k][0] * s, floorf(y)), ImVec2(a.x + bars[k][1] * s, floorf(y) + 2 * s), ink, 1 * s);
         }
-        // Beside it, the rows menu: which data rows show
+        // Beside it Pin active, lit while on (tl_pin_update), then the rows menu: which data rows show
         ImGui::SetCursorScreenPos(ImVec2(origin.x + 14 * s + bs + 4 * s, floorf(y_ruler + (ruler_h - bs) / 2) - 2 * s));
+        kit_next_tip(cfg.timeline_pin ? "Pin active: lanes with sound here on top" : "Pin active: off");
+        if (kit_icon_button(ICON_PIN, "##pin", KIT_GHOST, true, cfg.timeline_pin, bs)) {
+            cfg.timeline_pin = !cfg.timeline_pin;
+            config_save(cfg, g_app.paths);
+            log_line("timeline: pin active %s", cfg.timeline_pin ? "on" : "off");
+        }
+        ImGui::SetCursorScreenPos(
+            ImVec2(origin.x + 14 * s + 2 * (bs + 4 * s), floorf(y_ruler + (ruler_h - bs) / 2) - 2 * s));
         kit_next_tip("Rows");
         if (kit_icon_button(ICON_VIEW, "##rows", KIT_GHOST, true, false, bs)) ImGui::OpenPopup("##rowsmenu");
     }
+
+    if (has_sel) tl_pin_update(b, row_lane, lanes, summed, tl.sel_in, tl.sel_out, now);
+    else tl_pin_update(b, row_lane, lanes, summed, c.start, c.start + c.span, now);
 
     // --- The mouse on the bars: one invisible button, so ImGui keeps the drag even outside it ---------------------
     ImGui::SetCursorScreenPos(ImVec2(c.x0, y_ruler));
@@ -3629,7 +3699,7 @@ static void screen_timeline()
     }
     dl->PushClipRect(ImVec2(origin.x, y_snd), ImVec2(c.x0, y_bottom), true);
     for (i32 k = 0; k < lanes; k++) {
-        f32 y = y_lanes + k * line_h;
+        f32 y = y_lanes + g_tl_pin.pos[k] * line_h;
         if (y + line_h < y_snd || y > y_bottom) continue;
         // An app's lane shows its icon (a game its art from the games database); the mic, the sums and apps without
         // one show the kind's symbol
@@ -3673,7 +3743,7 @@ static void screen_timeline()
     }
     dl->PushClipRect(ImVec2(c.x0 - 6 * s, y_snd - 4 * s), ImVec2(c.x1 + 6 * s, y_bottom), true);
     for (i32 k = 0; k < lanes; k++) {
-        f32 y = y_lanes + k * line_h;
+        f32 y = y_lanes + g_tl_pin.pos[k] * line_h;
         dl->AddRectFilled(ImVec2(c.x0, y + lane_in), ImVec2(c.x1, y + line_h - lane_in), col32(TL_COL_LANE),
                           ImMin(lane_r, (line_h - 2 * lane_in) / 2));
     }
@@ -3897,7 +3967,7 @@ static void screen_timeline()
     });
     for (i32 i = 0; i < span_count;) {
         i32 k = spans[i].k;
-        f32 y = y_lanes + k * line_h + bar_in, h = line_h - 2 * bar_in;
+        f32 y = y_lanes + g_tl_pin.pos[k] * line_h + bar_in, h = line_h - 2 * bar_in;
         ImU32 col = col32(lane_col(k), 0.16f);
         auto cover = [&](i64 ta, i64 tz) {
             f32 xa = ImMax(tl_x(c, ta), c.x0), xb = ImMin(tl_x(c, tz), c.x1);
@@ -3923,7 +3993,7 @@ static void screen_timeline()
     }
     // The waveform stands on the lane's floor
     for (i32 k = 0; k < lanes; k++) {
-        f32 floor_y = y_lanes + (k + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
+        f32 floor_y = y_lanes + (g_tl_pin.pos[k] + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
         if (floor_y < y_snd || floor_y - most > y_bottom) continue;
         ImU32 col = col32(lane_col(k), 0.9f);
         for (i32 i = 0; i < columns; i++) {
