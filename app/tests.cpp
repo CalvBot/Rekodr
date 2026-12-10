@@ -6142,8 +6142,7 @@ TEST(test_share_ready)
     memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
     g_r2.count = keep_count;
     g_r2.loaded = keep_loaded;
-    DeleteFileW(path_join(g_app.paths.local_dir, L"made-shares.tsv").s);
-    RemoveDirectoryW(g_app.paths.local_dir.s);
+    remove_tree(g_app.paths.local_dir);
     g_app.paths = keep_paths;
     cf.share_keep_days = keep_days;
 }
@@ -6999,14 +6998,14 @@ static void remove_tree(const Path &dir)
     SHFileOperationW(&op);
 }
 
-// Deletes what earlier test runs left in %TEMP% when they were stopped midway: every rekodr-test-* whose name ends
+// Deletes what earlier test runs left in %TEMP% when they were stopped midway: every rekodr-test* whose name ends
 // in the id of a process that is gone
 static void remove_old_test_files()
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
     Path pattern = {};
-    swprintf(pattern.s, MAX_PATH, L"%srekodr-test-*", temp);
+    swprintf(pattern.s, MAX_PATH, L"%srekodr-test*", temp);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pattern.s, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -7163,7 +7162,7 @@ TEST(test_mcpack)
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     Path root = {};
-    swprintf(root.s, MAX_PATH, L"%srekodr-mcpack-%lu", tmp, GetCurrentProcessId());
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-mcpack-%lu", tmp, GetCurrentProcessId());
     remove_tree(root); // a run that stopped early, under a process id used again
     CreateDirectoryW(root.s, 0);
     // The jars' fingerprints: CurseForge's (checked against a separate MurmurHash2) and SHA-1, kept under the
@@ -7227,7 +7226,7 @@ TEST(test_mcpack)
     // Every jar by its name and fingerprints (both are empty files here)
     T(strstr(body, "[\"create\",\"da39a3ee5e6b4b0d3255bfef95601890afd80709\",1540447798]") &&
       strstr(body, "[\"jei\",\"da39a3ee5e6b4b0d3255bfef95601890afd80709\",1540447798]") && !strcmp(body + strlen(body) - 3, "]}}"));
-    T(!strstr(body, "My Own") && !strstr(body, "rekodr-mcpack"));
+    T(!strstr(body, "My Own") && !strstr(body, "rekodr-test-mcpack"));
     {   // Kept by a hash of the path, never the path; a changed jar is read again
         char kept[2048] = "";
         FILE *f = _wfopen(path_join(path_join(root, L"gamedb"), L"modhash.tsv").s, L"rb");
@@ -8240,7 +8239,7 @@ TEST(test_storeids)
     wide_to_utf8(tmp, root, sizeof root);
     for (char *c = root; *c; c++)
         if (*c == '\\') *c = '/';
-    snprintf(root + strlen(root), sizeof root - strlen(root), "rekodr-stores-%lu", GetCurrentProcessId());
+    snprintf(root + strlen(root), sizeof root - strlen(root), "rekodr-test-stores-%lu", GetCurrentProcessId());
     snprintf(p, sizeof p, "%s/Lib/steamapps/common/Hollow Knight", root);
     make_dirs(p);
     snprintf(p, sizeof p, "%s/Lib/steamapps/appmanifest_367520.acf", root);
@@ -8252,7 +8251,7 @@ TEST(test_storeids)
     T(exe_clues("hollow_knight.exe", p, "Hollow Knight", false, 0, body, sizeof body) &&
       !strcmp(body, "{\"exe\":\"hollow_knight.exe\",\"folder\":\"Hollow Knight\",\"dirs\":[\"steamapps\",\"common\",\"Hollow Knight\"],"
                     "\"name\":\"Hollow Knight\",\"steam\":367520}"));
-    T(!strstr(body, "rekodr-stores"));
+    T(!strstr(body, "rekodr-test-stores"));
 
     snprintf(p, sizeof p, "%s/GOG/Witcher 3/bin/x64", root);
     make_dirs(p);
@@ -8293,17 +8292,6 @@ TEST(test_storeids)
         snprintf(p, sizeof p, "%s/Epic/Fall Guys Two/x.exe", root);
         T(!epic_app_for(p, epic, sizeof epic));
         SetEnvironmentVariableW(L"ProgramData", had ? keep : 0);
-        snprintf(p, sizeof p, "%s/PD/Epic/EpicGamesLauncher/Data/Manifests/1.item", root);
-        Path w = {};
-        utf8_to_wide(p, w.s, MAX_PATH);
-        DeleteFileW(w.s);
-        const char *dirs[] = {"PD/Epic/EpicGamesLauncher/Data/Manifests", "PD/Epic/EpicGamesLauncher/Data", "PD/Epic/EpicGamesLauncher",
-                              "PD/Epic", "PD", "Epic/Fall Guys", "Epic"};
-        for (auto d : dirs) {
-            snprintf(p, sizeof p, "%s/%s", root, d);
-            utf8_to_wide(p, w.s, MAX_PATH);
-            RemoveDirectoryW(w.s);
-        }
     }
 
     // Not a game and not from a store: not asked about. Sorted as a Game: asked about with what there is.
@@ -8471,21 +8459,12 @@ TEST(test_storeids)
         g_app.config = saved;
     }
 
-    const char *files[] = {"Lib/steamapps/appmanifest_367520.acf", "Lib/steamapps/appmanifest_10.acf", "GOG/Witcher 3/goggame-1207664643.info"};
-    for (auto file : files) {
-        snprintf(p, sizeof p, "%s/%s", root, file);
-        Path w = {};
-        utf8_to_wide(p, w.s, MAX_PATH);
-        DeleteFileW(w.s);
-    }
-    const char *dirs[] = {"Lib/steamapps/common/Hollow Knight", "Lib/steamapps/common", "Lib/steamapps", "Lib", "GOG/Witcher 3/bin/x64",
-                          "GOG/Witcher 3/bin", "GOG/Witcher 3", "GOG", ""};
-    for (auto d : dirs) {
-        snprintf(p, sizeof p, "%s/%s", root, d);
-        Path w = {};
-        utf8_to_wide(p, w.s, MAX_PATH);
-        RemoveDirectoryW(w.s);
-    }
+    Path w = {};
+    utf8_to_wide(root, w.s, MAX_PATH);
+    for (wchar_t *c = w.s; *c; c++)
+        if (*c == L'/') *c = L'\\';
+    remove_tree(w);
+    T(GetFileAttributesW(w.s) == INVALID_FILE_ATTRIBUTES);
 }
 
 TEST(test_store_folders)
