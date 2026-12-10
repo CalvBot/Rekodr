@@ -1183,16 +1183,18 @@ static u64 tl_range_bytes(const BufferIdx &b, i64 a, i64 z)
 
 // The games the save panel's game picker lists first: the games in the selection, then the rest of the buffer, the
 // games in Options and the games in the library, so a game that was only watched (not played here) can be picked.
-// Made when the picker opens.
+// Made when the picker opens. Each has its exe when it's one played or in Options ("" for the library's others).
 static char g_tl_games[200][64];
+static char g_tl_game_exes[200][64];
 static i32  g_tl_game_count;
 
-static void tl_games_add(const char *name)
+static void tl_games_add(const char *name, const char *exe = "")
 {
     if (!name[0] || g_tl_game_count >= (i32)COUNT(g_tl_games)) return;
     if (game_is_none(name)) return;
     for (i32 i = 0; i < g_tl_game_count; i++)
         if (!_stricmp(g_tl_games[i], name)) return;
+    str_set(g_tl_game_exes[g_tl_game_count], exe);
     str_set(g_tl_games[g_tl_game_count++], name);
 }
 
@@ -1208,13 +1210,13 @@ static void tl_games_make(const BufferIdx &b, i64 now)
                                         : games_in(b, tl.sel_in, tl.sel_out, g, COUNT(g));
         for (i32 i = 0; i < n; i++) {
             audio_display_name(c, g[i].exe, name, sizeof name);
-            tl_games_add(name);
+            tl_games_add(name, g[i].exe);
         }
     }
     for (i32 i = 0; i < c.app_count; i++)
         if (app_category(c, c.apps[i]) == CAT_GAME) {
             audio_display_name(c, c.apps[i].exe.s, name, sizeof name);
-            tl_games_add(name);
+            tl_games_add(name, c.apps[i].exe.s);
         }
     const Library &lib = g_app.library;
     for (i32 i = 0; i < lib.game_count; i++) tl_games_add(lib.games[i]);
@@ -1235,13 +1237,13 @@ static bool tl_save(SaveKind kind, bool edit)
     if (kind == SAVE_SESSION)
         id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, tl.game_pick,
                                  tl.session_audio_set ? tl.session_audio : g_app.config.clip_audio, &tl.idx_dir,
-                                 tl.session_typed ? tl.session_name : 0);
+                                 tl.session_typed ? tl.session_name : 0, tl.game_pick_exe);
     else
         id = save_range(tl.sel_in, tl.sel_out, kind, tl.game_pick, &tl.idx_dir, 0, true, 0,
-                        tl.clip_typed ? tl.clip_name : 0);
+                        tl.clip_typed ? tl.clip_name : 0, tl.game_pick_exe);
     if (!id) return false;
     tl.job = id;
-    tl.game_pick[0] = 0; // a pick is for the next save only
+    tl.game_pick[0] = tl.game_pick_exe[0] = 0; // a pick is for the next save only
     if (SaveJobView *v = save_view(id)) v->source = true; // the timeline's clips are kept as recorded
     tl.job_edit = edit;
     tl.note[0] = 0;
@@ -1271,7 +1273,8 @@ static void tl_game_now(char *out, i32 cap)
     else tl_game_guess(out, cap);
 }
 
-// Picks the game the next save is filed under; picking the guess takes the pick away. True when that changed.
+// Picks the game the next save is filed under, with its exe when the picker's list has one; picking the guess takes
+// the pick away. True when that changed.
 static bool tl_game_set(const char *game)
 {
     Timeline &tl = g_app.timeline;
@@ -1280,6 +1283,9 @@ static bool tl_game_set(const char *game)
     const char *pick = strcmp(game, guess) ? game : "";
     if (!strcmp(pick, tl.game_pick)) return false;
     str_set(tl.game_pick, pick);
+    tl.game_pick_exe[0] = 0;
+    for (i32 i = 0; i < g_tl_game_count && pick[0]; i++)
+        if (!strcmp(g_tl_games[i], pick)) str_set(tl.game_pick_exe, g_tl_game_exes[i]);
     log_line("timeline: the next save is filed under %s", game);
     return true;
 }

@@ -64,6 +64,7 @@ struct SaveRequest {
     bool     exact;     // a clip cut on from_us and to_us (the video encoded), not on the segments around them
     char     leave_out[1024]; // a preview: the sound rows muted on the timeline (exe, or "mic"), |-separated
     char     stem[256]; // a clip or session's file name typed by hand (no extension); empty = the name template
+    char     game_exe[64]; // the exe of the game `name` names, when known; empty = found from the games played in it
 };
 
 static bool word_list_has(const char *list, const char *word); // plugins.cpp
@@ -202,10 +203,12 @@ static void display_name(const SaveSettings &c, const char *exe, char *out, i32 
     display_name_of(save_app(c, exe), exe, out, cap);
 }
 
-// The exe of the game named `name` among `games` (n of them, by the names they're shown by), else "": a game picked
-// by hand that wasn't played in the range has none.
-static const char *save_game_exe(const SaveSettings &c, const GameTime *games, i32 n, const char *name)
+// The exe of the game a save is filed under by `name`: `exe` when the caller knows it (a session's, whatever the
+// game is called now), else the one of `games` (n of them) shown by that name, else "": a game picked by hand that
+// wasn't played in the range has none.
+static const char *save_game_exe(const SaveSettings &c, const GameTime *games, i32 n, const char *name, const char *exe)
 {
+    if (exe[0]) return exe;
     for (i32 i = 0; i < n; i++) {
         char shown[256];
         display_name(c, games[i].exe, shown, sizeof shown);
@@ -1037,7 +1040,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     clean_name(asked);
     if (asked[0] && strcmp(asked, game)) {
         str_set(game, asked);
-        game_exe = save_game_exe(w->cfg, w->games, w->game_count, asked);
+        game_exe = save_game_exe(w->cfg, w->games, w->game_count, asked, req.game_exe);
         tagged = true;
     }
     for (i32 g = 0; g < w->game_count; g++) {
@@ -3251,10 +3254,10 @@ static void save_cancel(u32 id);
 // folder, or by default the recorder's buffer folder. Its sound is `audio`, by default Options' Clip audio. Returns the
 // job id, or 0 if it couldn't be queued (no free slot). An `exact` clip starts and ends on from_us and to_us; otherwise
 // it takes the whole segments around them and the video is copied. A `stem` typed by hand names the file instead
-// of the name template.
+// of the name template. `game_exe` is the exe of the game `name` names, when the caller knows it.
 static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
                       const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0,
-                      const char *stem = 0)
+                      const char *stem = 0, const char *game_exe = 0)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -3305,6 +3308,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
         str_set(r->stem, stem);
         clean_name(r->stem);
     }
+    if (game_exe) str_set(r->game_exe, game_exe);
     if (edit) r->edit = *edit;
     SaveSettings *s = &g_save_q.settings;
     s->save_dir = c.save_dir;
@@ -3338,13 +3342,14 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
 }
 
 static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0,
-                      const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0, const char *stem = 0)
+                      const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0, const char *stem = 0,
+                      const char *game_exe = 0)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out, stem);
+    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out, stem, game_exe);
 }
 
 // Queues a Share's (SAVE_SHARE) or a link's (SAVE_LINK) copy of [from_us, to_us] of the buffer (the recorder's, or
