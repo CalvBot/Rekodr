@@ -2991,8 +2991,8 @@ static void opt_rows_buffer()
 static bool g_opt_show_audio; // "show audio": Recording scrolled to its Audio
 static bool g_opt_top;     // "show <tab>": the page opens scrolled to its top, once
 static bool g_opt_show_r2; // "show cloudflare": Integrations scrolled to Cloudflare's Advanced rows, open
-// Clip audio's controls, in Options and in the Timeline's session dialog: what the Mix takes, a chip per kind of
-// track; the mics in it with their sound or as recorded; the tracks the file keeps. Each returns true on a change.
+// Clip audio's controls: what the Mix takes, a chip per kind of track; the mics in it with their sound or as
+// recorded; the tracks the file keeps. Each returns true on a change.
 static const char *const CLIP_MIX_CHIPS[] = {"Games", "Chat", "Other apps", "Mic", "Extra mics"}; // MixPart order
 static const char *const CLIP_MIC_LABELS[] = {"With effects", "Raw"};
 static const char *const CLIP_TRACK_LABELS[] = {"Main + every track", "Main track only"};
@@ -3028,7 +3028,7 @@ static bool clip_tracks_seg(const char *id, ClipAudio *a)
     return true;
 }
 
-// The choice in a few words, for the session dialog's folded line: "Games, Chat, Other apps, Mic".
+// The choice in a few words, for the log when it changes: "Games, Chat, Other apps, Mic".
 static void clip_audio_text(const ClipAudio &a, char *out, i32 cap)
 {
     i32 len = 0;
