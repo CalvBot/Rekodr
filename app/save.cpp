@@ -202,6 +202,19 @@ static void display_name(const SaveSettings &c, const char *exe, char *out, i32 
     display_name_of(save_app(c, exe), exe, out, cap);
 }
 
+// The exe of the game named `name` among `games` (n of them, by the names they're shown by), else "": a game picked
+// by hand that wasn't played in the range has none.
+static const char *save_game_exe(const SaveSettings &c, const GameTime *games, i32 n, const char *name)
+{
+    for (i32 i = 0; i < n; i++) {
+        char shown[256];
+        display_name(c, games[i].exe, shown, sizeof shown);
+        clean_name(shown);
+        if (!_stricmp(shown, name)) return games[i].exe;
+    }
+    return "";
+}
+
 static SYSTEMTIME local_time(i64 us)
 {
     i64 t = us * 10 + 116444736000000000LL;
@@ -1024,7 +1037,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     clean_name(asked);
     if (asked[0] && strcmp(asked, game)) {
         str_set(game, asked);
-        game_exe = ""; // a game picked by hand has no exe of its own here
+        game_exe = save_game_exe(w->cfg, w->games, w->game_count, asked);
         tagged = true;
     }
     for (i32 g = 0; g < w->game_count; g++) {
