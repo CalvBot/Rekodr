@@ -306,6 +306,13 @@ static const ShowPage SHOW_PAGES[] = {
     {"cloudflare", false, show_cloudflare},
     {"cloudflare-r2-", true, show_cloudflare},
     {"cloudflare-demo", false, show_cloudflare_demo},
+    // cloudflare-demo with Change link name's window open over it
+    {"cloudflare-demo-link-name", false,
+     [](char *arg) {
+         if (!show_cloudflare_demo(arg)) return false;
+         r2_address_change_open();
+         return true;
+     }},
     // Auto markers, scrolled to Rust's row
     {"rust", false,
      [](char *) {
@@ -377,7 +384,8 @@ static void show_page(char *arg)
         } else {
             log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, "
                      "game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, "
-                     "note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, rust, audio, apps, "
+                     "note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, "
+                     "cloudflare-demo-link-name, rust, audio, apps, "
                      "recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search "
                      "<words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, "
                      "setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, "
