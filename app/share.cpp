@@ -856,14 +856,22 @@ static i32 share_probe_done(ShareProbe *p)
 // Shares a clip file, named after it: what share_decide picks for the whole file, or a link to `host` (0: Share's
 // rule), made `height` tall at most when it's lower than the clip's (0: as it is); `want` SHARE_LINK or SHARE_FILE as
 // picked, else Share's rule. The job's id, 0 if Share is busy.
+// How share_clip shares `m`: a link to `host`, `want` when it's SHARE_LINK or SHARE_FILE, else Share's rule for it
+// made `height` tall
+static ShareKind share_clip_kind(const MediaInfo &m, const char *host, i32 height, ShareKind want)
+{
+    if (host && host[0]) return SHARE_LINK;
+    if (want == SHARE_LINK || want == SHARE_FILE) return want;
+    return share_decide(m, share_sized(m, height)).kind;
+}
+
 static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game, u64 lib_key, const char *host,
                       i32 height = 0, ShareKind want = SHARE_AS_IS)
 {
     static EditRecord sized;
     sized = {};
     sized.height = height;
-    ShareKind kind = host && host[0] ? SHARE_LINK
-                     : want == SHARE_LINK || want == SHARE_FILE ? want : share_decide(m, 0).kind;
+    ShareKind kind = share_clip_kind(m, host, height, want);
     char name[MAX_PATH * 3];
     wide_to_utf8(file, name, sizeof name);
     const char *slash = strrchr(name, '\\');

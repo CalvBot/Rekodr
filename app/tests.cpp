@@ -5483,6 +5483,11 @@ TEST(test_share)
     T(fa.aim == 30320000 && !fa.limit && !fa.squeezed);
     fa = share_aims(false, L"", m1080, 0);
     T(fa.squeezed && fa.limit == (i64)(20 * SHARE_MIB) && fa.aim == fa.limit);
+    // A saved clip's Share at a lower Share size is decided at that size: squeezed at Source, as is at 480p
+    T(share_clip_kind(m1080, 0, 0, SHARE_AS_IS) == SHARE_SQUEEZED);
+    T(share_clip_kind(m1080, 0, 480, SHARE_AS_IS) == SHARE_AS_IS);
+    T(share_clip_kind(m1080, "bucket", 480, SHARE_FILE) == SHARE_LINK);
+    T(share_clip_kind(m1080, 0, 0, SHARE_FILE) == SHARE_FILE);
     cf = saved_cf;
 
     // Bitrates for 20 s squeezed to 20 MB: the top sound tier, the video the rest, under the ceiling
