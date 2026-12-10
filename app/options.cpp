@@ -4324,9 +4324,10 @@ static void r2_off_show(const char *how)
 // whether a name is free, so the typed name's DNS name is looked up a moment after typing stops (r2_name_ask): the
 // line under the box says whether it's free, and a taken one gets up to 5 free names like it as chips, in a row kept
 // either way, that fill the box. Use this name waits for a free name (or one that couldn't be looked up: renaming
-// then says if it's taken). Cancel and Escape close it. From Options (`change`) it says what a new name breaks. In
-// setup (`pick`) Use this name hands the name to the setup waiting for it (r2_address_pick), the account's own name
-// too, and Cancel stops that setup (r2_address_drop).
+// then says if it's taken). Cancel and Escape close it. From Options (`change`) it says what a new name breaks, in
+// red while the box holds another name, which a reset button in the box puts back; Use this name asks once more,
+// with the number of links that stop, before it renames. In setup (`pick`) Use this name hands the name to the setup
+// waiting for it (r2_address_pick), the account's own name too, and Cancel stops that setup (r2_address_drop).
 // `show setup-sharing-address-<how>` in a test copy: free, taken, checking, error, invalid (each with =<name> to type
 // that name), or a name to type and look up
 static char g_r2_address_demo[64];
@@ -4427,7 +4428,8 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         f32 hw = ImGui::CalcTextSize(head).x, tw = ImGui::CalcTextSize(tail).x;
         f32 ty = floorf(a.y + (fh - g_font->FontSize) / 2), my = a.y + fh / 2;
         dl->AddText(ImVec2(a.x + pad, ty), col32(COL_DIM), head);
-        f32 nx = a.x + pad + hw, nw = b.x - pad - mark_w - tw - nx;
+        f32 reset_w = ad.change ? ImGui::GetFrameHeight() + dp(6) : 0;
+        f32 nx = a.x + pad + hw, nw = b.x - pad - mark_w - reset_w - tw - nx;
         ImGui::SetCursorScreenPos(ImVec2(nx, floorf(a.y + (fh - ImGui::GetFrameHeight()) / 2)));
         ImGui::SetNextItemWidth(nw);
         if (focus) ImGui::SetKeyboardFocusHere();
@@ -4457,14 +4459,32 @@ static void r2_address_popup(const char *where, const R2Address &ad)
             ImVec2 gs = g_font_icon->CalcTextSizeA(icon, FLT_MAX, 0, glyph);
             dl->AddText(g_font_icon, icon, ImVec2(floorf(wx - dp(6) - gs.x), floorf(my - gs.y / 2)), col32(col), glyph);
         }
-        // A click anywhere in the box goes to the name
+        // From Options, once the box holds another name: the reset button, left of the check's room, puts the
+        // links' name now back
+        bool reset = false;
+        if (ad.change && !mine && !saving) {
+            ImGui::SetCursorScreenPos(ImVec2(b.x - pad - mark_w - reset_w, floorf(my - ImGui::GetFrameHeight() / 2)));
+            kit_next_tip("Back to your links' name now");
+            reset = kit_icon_button(ICON_UNDO, "##r2addrreset", KIT_GHOST);
+            if (reset) {
+                dev_click(where, "r2 address reset");
+                str_set(name, ad.sub);
+                focus = true;
+            }
+        }
+        // A click anywhere else in the box goes to the name
         ImGui::SetCursorScreenPos(a);
-        if (!active && ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0)) focus = true;
+        if (!active && !reset && ImGui::IsMouseHoveringRect(a, b) && ImGui::IsMouseClicked(0)) focus = true;
         ImGui::Dummy(ImVec2(w, fh - ImGui::GetStyle().ItemSpacing.y));
     }
     // Use this name: to the setup waiting for it, or a rename
     bool retry = false;
     auto use_name = [&]() {
+        if (ad.change && !retry && ad.links > 0) { // links shared under the name now stop: asked once more
+            dev_click(where, "r2 address use (asks)");
+            ImGui::OpenPopup("r2 address sure");
+            return;
+        }
         dev_click(where, retry ? "r2 address save again" : "r2 address use");
         if (ad.pick) r2_address_pick(name);
         else r2_address_change(name);
@@ -4479,7 +4499,6 @@ static void r2_address_popup(const char *where, const R2Address &ad)
         if (ad.state == R2_ADDR_FAILED && ad.why[0]) say = ad.why, save_again = ad.retry && valid;
         else if (!name[0]) say = "Lower-case letters, digits and dashes", col = COL_DIM;
         else if (!valid) say = "Letters, digits and dashes, not starting or ending with a dash";
-        else if (mine && ad.change) say = "Your links' name now", col = COL_DIM;
         else if (is == SAY_UNKNOWN) say = "Couldn't check the name", check_again = settled;
         f32 fh = ImGui::GetFrameHeight(), y = ImGui::GetCursorScreenPos().y, x = x0;
         if (say[0]) {
@@ -4525,7 +4544,7 @@ static void r2_address_popup(const char *where, const R2Address &ad)
             snprintf(lines[1], sizeof lines[1], "%d other Worker%s on this account move to the new name too.",
                      ad.others, ad.others == 1 ? "" : "s");
         else if (ad.others < 0) str_set(lines[1], "Any other Workers on this account move to the new name too.");
-        ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_WARN));
+        ImGui::PushStyleColor(ImGuiCol_Text, rgb(mine ? COL_WARN : COL_RED));
         ImGui::PushTextWrapPos(x0 + w - ImGui::GetWindowPos().x);
         for (const char *l : lines)
             if (l[0]) ImGui::TextUnformatted(l);
@@ -4540,15 +4559,41 @@ static void r2_address_popup(const char *where, const R2Address &ad)
     ImGui::SetCursorScreenPos(ImVec2(x0 + w - 2 * bw2 - dp(8), ImGui::GetCursorScreenPos().y));
     bool cancel = kit_button("Cancel##r2addr", KIT_SECONDARY, ImVec2(bw2, 0), !saving);
     kit_outline_item();
-    if (cancel || (!saving && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+    bool sure_open = ImGui::IsPopupOpen("r2 address sure");
+    if (cancel || (!saving && !sure_open && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
         dev_click(where, "r2 address cancel");
         if (ad.pick) r2_address_drop();
         else r2_address_ask(false);
     }
     ImGui::SameLine(0, dp(8));
     bool use = kit_button(saving ? "Saving...##r2addr" : "Use this name##r2addr", KIT_PRIMARY, ImVec2(bw2, 0), can);
-    if (use || (enter && can)) use_name();
+    if (use || (enter && can && !sure_open)) use_name();
     if (saving) ui_wake();
+    // The second ask, from Options: how many shared links stop. Use this name renames, Cancel goes back to the name.
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (kit_dialog_begin("r2 address sure")) {
+        char sure[200];
+        snprintf(sure, sizeof sure,
+                 "Are you sure? %d shared link%s will stop working because you're changing the name.", ad.links,
+                 ad.links == 1 ? "" : "s");
+        f32 sw = kit_px(420), sx = ImGui::GetCursorScreenPos().x;
+        ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_RED));
+        ImGui::PushTextWrapPos(sx + sw - ImGui::GetWindowPos().x);
+        ImGui::TextUnformatted(sure);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::Dummy(ImVec2(sw, kit_px(8)));
+        i32 r = kit_dialog_pair("Use this name", KIT_DANGER, sx + sw);
+        if (r > 0) {
+            dev_click(where, "r2 address use");
+            r2_address_change(name);
+            ImGui::CloseCurrentPopup();
+        } else if (r < 0 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            dev_click(where, "r2 address sure cancel");
+            ImGui::CloseCurrentPopup();
+        }
+        kit_dialog_end();
+    }
     kit_dialog_end();
 }
 
@@ -4793,23 +4838,15 @@ static bool opt_storage_head(const char *id, LinkHost host, const char *name, co
 // head has Set up again, Remove from Cloudflare and Sign out (Cancel while the browser is out), and the card opens
 // to the space, the month's reads, today's page requests, clip page updates and, last, the Advanced rows.
 // The links' name, rekodr.<name>.workers.dev, and Change link name, which opens the address window as a change
-// (r2_address_change_open), beside a red warning that a new name stops every link already shared. Links on a domain
-// of the player's own have no such name: the button is off and there's no warning.
+// (r2_address_change_open), which says what a new name stops. Links on a domain of the player's own have no such
+// name: the button is off.
 static void opt_link_name_row()
 {
     const char *url = g_app.config.r2_public_url;
     bool named = r2_ready() && r2_link_name(url)[0];
-    const char *words = "Change link name", *warn = ICON_WARNING "  Links already shared stop working";
-    f32 bw = text_w(g_font, words) + dp(32), ww = named ? text_w(g_font_small, warn) + dp(16) : 0;
-    opt_row_begin("Link name", named ? url + 8 : "Not set up", bw + ww);
-    if (named) {
-        ImVec2 at = ImGui::GetCursorScreenPos();
-        f32 sh = g_font_small->FontSize;
-        ImGui::GetWindowDrawList()->AddText(g_font_small, sh,
-                                            ImVec2(at.x, floorf(at.y + (ImGui::GetFrameHeight() - sh) / 2)),
-                                            col32(COL_RED), warn);
-        ImGui::SetCursorScreenPos(ImVec2(at.x + ww, at.y));
-    }
+    const char *words = "Change link name";
+    f32 bw = text_w(g_font, words) + dp(32);
+    opt_row_begin("Link name", named ? url + 8 : "Not set up", bw);
     if (kit_button("Change link name##r2linkname", KIT_SECONDARY, ImVec2(bw, 0), named)) {
         dev_click("options", "r2 change link name");
         r2_address_change_open();
