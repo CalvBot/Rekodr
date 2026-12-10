@@ -172,6 +172,7 @@ static f32 g_dpi_scale = 1;
 #define ICON_FORWARD  "\xEE\x9C\xAA" // E72A arrow
 #define ICON_ZOOM_IN  "\xEE\xA2\xA3" // E8A3
 #define ICON_ZOOM_OUT "\xEE\x9C\x9F" // E71F
+#define ICON_FIT      "\xEE\xA6\xA6" // E9A6 fit page
 #define ICON_ADD      "\xEE\x9C\x90" // E710
 #define ICON_MUTE     "\xEE\x9D\x8F" // E74F
 #define ICON_VOLUME   "\xEE\x9D\xA7" // E767
