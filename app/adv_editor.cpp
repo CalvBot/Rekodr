@@ -112,7 +112,7 @@ static void adv_apply_volumes()
         i32 t = p.track_of_engine[i];
         i32 a = item_at(e, 1 + t, ed.adv_u);
         f32 v = 0;
-        if (a >= 0 && !e.muted[t] && (ed.solo < 0 || ed.solo == t)) {
+        if (a >= 0 && !ed.muted[t] && (ed.solo < 0 || ed.solo == t)) {
             f64 s = adv_src(e.items[a], ed.adv_u);
             v = (f32)(item_level_at(e, e.items[a].id, IKEY_VOLUME, s) * item_fade_gain(e, dur, a, s));
         }
@@ -381,8 +381,11 @@ static void adv_set_mode(bool to_adv, bool sure)
     f64 u = ed_play_u();
     player_pause(&ed.player);
     ed.adv_playing = false;
-    if (to_adv) edit_to_advanced(&ed.edit, m);
-    else edit_to_simple(&ed.edit, m);
+    if (to_adv) { // Advanced has no lane for the whole mix: muting it mutes every track there
+        edit_to_advanced(&ed.edit, m);
+        for (i32 t = 0; t < MEDIA_MAX_TRACKS; t++) ed.muted[t] |= ed.muted[EDIT_MASTER];
+        ed.muted[EDIT_MASTER] = false;
+    } else edit_to_simple(&ed.edit, m);
     ed_settle();
     ed.dirty = true;
     ed.tracks_ready = false;
@@ -1021,7 +1024,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
         if (r && (y1 <= area0 || y0 >= area1)) continue;
         i32 track = row_track(r), t = r > nc ? tracks[r - 1 - nc] : -1;
         if (r) ImGui::PushClipRect(ImVec2(o.x, area0), ImVec2(bx1, area1), true);
-        bool muted = t >= 0 && e.muted[t];
+        bool muted = t >= 0 && ed.muted[t];
         const char *name = t >= 0 ? ed.item.info.tracks[t] : r ? "Webcam" : "Picture";
         u32 kind_rgb = t >= 0 ? KIND_LOOK[ed_track_kind(name, t)].rgb : r ? 0xb48cff : 0x6aa7ff;
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(bx0 - gap, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersLeft);
@@ -1034,8 +1037,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
             ImGui::SetCursorScreenPos(ImVec2(gx, by));
             kit_next_tip(muted ? "Unmute this track" : "Mute this track");
             if (kit_icon_button(muted ? ICON_MUTE : ICON_VOLUME, "##mute", KIT_GHOST, true, muted)) {
-                e.muted[t] = !muted;
-                ed.dirty = true;
+                ed.muted[t] = !muted;
                 ed.heard_set = false;
                 muted = !muted;
             }
@@ -1312,7 +1314,7 @@ static void adv_edit_panel(f32 w)
     for (i32 k = 0; k < nt; k++) {
         ImGui::PushID(k);
         i32 t = tracks[k], a = item_at(e, 1 + t, u);
-        name_text(ed.item.info.tracks[t], a >= 0 && !e.muted[t]);
+        name_text(ed.item.info.tracks[t], a >= 0 && !ed.muted[t]);
         key_slider("##adv_vol", a, IKEY_VOLUME, 0.f, 2.f, 1.f, w - cname_w - val_w, "%.0f%%", 100);
         ImGui::PopID();
     }

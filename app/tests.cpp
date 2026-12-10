@@ -5179,9 +5179,6 @@ TEST(test_edit_volumes)
     T(vol_at(e, 2, 0) == 0);               // holds before the first key
     T(fabs(vol_at(e, 2, 2) - 1) < 1e-6);   // halfway
     T(vol_at(e, 2, 9) == 2);               // and after the last
-    e.muted[2] = true;
-    T(vol_heard(e, 2, 2) == 0);
-    e.muted[2] = false;
     e.vol[EDIT_MASTER][0] = {4.0, 0.5f, EASE_HOLD};
     e.vol_count[EDIT_MASTER] = 1;
     e.keys[0] = {2.0, 2.0, 0.25, 0.75, EASE_OUT};
@@ -5731,7 +5728,7 @@ TEST(test_share_ready)
     cf.share_keep_days = keep_days;
 }
 
-// A clip's ready share copy and link go with its edit: a trim, a muted track or the edit taken away makes Share's
+// A clip's ready share copy and link go with its edit: a trim or the edit taken away makes Share's
 // button plain again, and going back to the edit they were made from makes them ready again.
 TEST(test_share_ready_edit)
 {
@@ -5776,10 +5773,6 @@ TEST(test_share_ready_edit)
     b.pieces[0].to = 7; // trimmed
     st = share_clip_state(9, clip.s, m, &b);
     T(!st.file && !st.link_ready && st.link); // the link still plays, for its menu row
-    b = a;
-    b.muted[0] = true;
-    st = share_clip_state(9, clip.s, m, &b);
-    T(!st.file && !st.link_ready);
     st = share_clip_state(9, clip.s, m, 0); // the edit taken away
     T(!st.file && !st.link_ready);
     st = share_clip_state(9, clip.s, m, &a);
@@ -8272,7 +8265,6 @@ TEST(test_edit_advanced)
     s.key_count = 2;
     s.boost[1] = 0.5f;
     s.boost[EDIT_MASTER] = -0.5f;
-    s.muted[2] = true;
     static EditRecord a;
     a = s;
     edit_to_advanced(&a, m);
@@ -8281,7 +8273,6 @@ TEST(test_edit_advanced)
     T(track_items(a, 0, idx) == 2 && about(a.items[idx[1]].start, 3) && about(a.items[idx[1]].cross, 1));
     T(about(a.items[idx[0]].fade_in, 0.5) && a.items[idx[0]].link != a.items[idx[1]].link);
     T(track_items(a, 1, idx) == 0 && track_items(a, 2, idx) == 2 && track_items(a, 3, idx) == 2);
-    T(a.muted[2] && !a.muted[1]);
     // The Mic's 150% times the mix's 50%, flat: one key
     i32 first, mic = idx[0];
     track_items(a, 2, idx);
@@ -8305,7 +8296,7 @@ TEST(test_edit_advanced)
     b = a;
     edit_to_simple(&b, m);
     T(b.mode == EDIT_SIMPLE && b.piece_count == 2 && b.pieces[1].trans == TRANS_CROSS && about(b.fade_in, 0.5));
-    T(!b.item_count && b.vol_count[1] == 2 && about(b.vol[1][0].v, 0.75) && b.muted[2]);
+    T(!b.item_count && b.vol_count[1] == 2 && about(b.vol[1][0].v, 0.75));
     // An unlinked move of the Mic, a gap or a changed key does not
     b = a;
     track_items(b, 2, idx);
@@ -8356,7 +8347,7 @@ TEST(test_edit_advanced)
     T(strstr(w->graph, "acrossfade=d=1.0000") != 0);
     T(strstr(w->graph, "[c0_0]trim=start=0.5000:end=4.0000") != 0); // 1 to 4.5 in the video, read from 0.5
     T(strstr(w->graph, "fade=t=in:st=0:d=0.5000") != 0);
-    T(strstr(w->graph, "amix") == 0 && strstr(w->graph, "[x1]alimiter") != 0); // the Game is muted: the Mic alone
+    T(strstr(w->graph, "[x1][x2]amix=inputs=2") != 0); // the Mic and the Game mixed
     j.edit.items[item_find(j.edit, v1)].start = 4;
     w->graph_len = 0, w->graph[0] = 0;
     adv_graph(w, j, 0.5, "", "yuv420p", false, streams);
@@ -8364,9 +8355,8 @@ TEST(test_edit_advanced)
     T(strstr(w->graph, "[o1]") == 0);
 
     // Share's graph: the picture zoomed and coloured per item, black in the gap, and one sound stream, the Mic and
-    // the Game (unmuted now) at their item volumes, faded and mixed
+    // the Game at their item volumes, faded and mixed
     j.edit = a;
-    j.edit.muted[2] = false;
     track_items(j.edit, 0, idx);
     ItemKey ck = {};
     ck.item = j.edit.items[idx[1]].id, ck.what = IKEY_COLOR + COLOR_SATURATION, ck.t = 7, ck.v = 1.5;
@@ -9537,6 +9527,52 @@ TEST(test_open_with_find)
     RemoveDirectoryW(root);
 }
 
+// Muting a track in the editor is for listening only: the preview doesn't hear it, but what Keep and Share make has
+// every track in its sound, in Simple and in Advanced, and a Share made before the mute stays ready.
+TEST(test_mute_listening_only)
+{
+    Editor &ed = g_app.editor;
+    static EditRecord keep_edit;
+    keep_edit = ed.edit;
+    bool keep_muted[MEDIA_MAX_TRACKS + 1];
+    memcpy(keep_muted, ed.muted, sizeof keep_muted);
+
+    MediaInfo m = {};
+    m.duration = 10, m.width = 1920, m.height = 1080, m.fps = 30, m.track_count = 3;
+    str_set(m.tracks[0], "Mix");
+    str_set(m.tracks[1], "Mic");
+    str_set(m.tracks[2], "Game");
+    ed.edit = {};
+    ed.edit.boost[1] = 0.5f; // a volume changed, so the sound is mixed anew rather than copied
+    memset(ed.muted, 0, sizeof ed.muted);
+    u64 made = share_hash(L"C:\\clip.mp4", &ed.edit, false, 1000, 2000, HOST_R2, "");
+    ed.muted[1] = ed.muted[EDIT_MASTER] = true;
+    T(ed_vol_heard(1, 0) == 0 && ed_vol_heard(EDIT_MASTER, 0) == 0 && ed_vol_heard(2, 0) == 1); // the preview
+    T(share_hash(L"C:\\clip.mp4", &ed.edit, false, 1000, 2000, HOST_R2, "") == made);
+    T(!edit_is_default(ed.edit)); // the volume is the edit; the mutes aren't in it
+
+    // Keep's job is the editor's edit: both tracks go into the mix, and the mix isn't silenced
+    static EditJob j;
+    j = {};
+    j.info = m;
+    j.edit = ed.edit;
+    SaveWork *w = &g_save_work;
+    w->graph_len = 0, w->graph_full = false, w->graph[0] = 0;
+    T(edit_audio_graph(w, j, 0));
+    T(strstr(w->graph, "[0:a:1]") != 0 && strstr(w->graph, "[0:a:2]") != 0 && strstr(w->graph, "amix=inputs=2") != 0);
+    T(strstr(w->graph, "anullsrc") == 0);
+
+    // Advanced: the same
+    edit_to_advanced(&j.edit, m);
+    w->graph_len = 0, w->graph[0] = 0;
+    i32 streams[MEDIA_MAX_TRACKS + 1];
+    T(adv_graph(w, j, 0, "", "yuv420p", false, streams) == 1 && streams[0] == -1);
+    T(strstr(w->graph, "amix=inputs=2") != 0 && strstr(w->graph, "anullsrc") == 0);
+
+    ed.edit = keep_edit;
+    memcpy(ed.muted, keep_muted, sizeof keep_muted);
+}
+
 TEST(test_edit_xml)
 {
     Editor &ed = g_app.editor;
@@ -9564,7 +9600,6 @@ TEST(test_edit_xml)
     e.keys[0] = {2.0, 1.0, 0.5, 0.5, EASE_LINEAR};
     e.keys[1] = {4.0, 2.0, 0.25, 0.75, EASE_SMOOTH};
     e.key_count = 2;
-    e.muted[1] = true;
     e.vol[2][0] = {3.0, 0.5f, EASE_LINEAR};
     e.vol_count[2] = 1;
 
@@ -9598,7 +9633,7 @@ TEST(test_edit_xml)
     for (const char *p = text; (p = strstr(p, "<enabled>FALSE</enabled>")); p++) disabled++;
     i32 want[MEDIA_MAX_TRACKS];
     T(tracks == 3 && ed_tracks(m, want, MEDIA_MAX_TRACKS) == 2);      // Mic and the game's two; the Mix left out
-    T(disabled == 1);                                                  // the muted Mic
+    T(disabled == 0);                                                  // every track on
     // Two slots per track: Mix 1-2, Mic 3, the game 5-6 as a linked stereo pair
     T(strstr(text, "premiereTrackType=\"Mono\" currentExplodedTrackIndex=\"0\" totalExplodedTrackCount=\"1\""));
     T(strstr(text, "<trackindex>3</trackindex></sourcetrack>"));
