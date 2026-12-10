@@ -474,3 +474,174 @@ TEST(test_share_discord_notes)
     g_net = {};
     r2_net_fake = keep_fake;
 }
+
+// A clip edited or replaced puts its new cut into its bucket link that plays: the same link, its time kept. A
+// failed or refused update leaves the link as it was, and nothing of it is deleted.
+TEST(test_share_link_update)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-update-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    g_app.paths.local_dir = g_app.paths.config_dir;
+    static R2Share keep_shares[R2_MAX_SHARES];
+    memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
+    i32 keep_count = g_r2.count;
+    bool keep_loaded = g_r2.loaded;
+    R2Fetched keep_fetched = g_r2.fetched;
+    i64 keep_usage = g_r2.usage_us;
+    g_r2.fetched = {};
+    g_r2.usage_us = 1; // 9.5 GB free: no room is cleared
+    g_r2.loaded = true;
+    r2_net_fake = net_fake;
+    R2Conf conf = {"acct", "key", "secret", "bucket", "https://clips.example"};
+    Path file = path_join(g_app.paths.config_dir, L"copy.mp4");
+    auto make = [&]() {
+        FILE *f = _wfopen(file.s, L"wb");
+        for (i32 i = 0; f && i < 1000; i++) fputc('x', f);
+        if (f) fclose(f);
+    };
+    i64 expires = now_us() + 86400ll * 1000000;
+    auto link = [&]() { // one link of clip 5 that plays, as first shared
+        g_r2.count = 1;
+        R2Share &s = g_r2.shares[0];
+        s = {};
+        str_set(s.key, "rekodr/k/clip.mp4");
+        str_set(s.url, "https://clips.example/rekodr/k/clip.mp4");
+        s.host = HOST_R2;
+        s.version = 1;
+        s.lib_key = 5;
+        s.uploaded_us = now_us() - 1000000;
+        s.expires_us = expires;
+        s.bytes = 500;
+    };
+    auto update = [&]() { // the edited clip's copy goes into it
+        i32 slot = r2_new_job();
+        u32 id = g_r2.jobs[slot].id;
+        g_r2.work[slot].lib_key = 5;
+        str_set(g_r2.work[slot].title, "clip");
+        g_r2.work[slot].src = file;
+        g_net.job = id;
+        R2Task t = {};
+        t.kind = R2_T_UPLOAD;
+        t.conf = conf;
+        t.slot = slot;
+        t.file = file;
+        str_set(t.key, "rekodr/k/clip.mp4");
+        str_set(t.replace, "rekodr/k/clip.mp4");
+        t.keep = true;
+        t.days = -1;
+        make();
+        r2_run_upload(t);
+        return r2_job(id);
+    };
+
+    // In place: the same name in the bucket, one more version, its time kept, nothing deleted
+    link();
+    g_net = {};
+    R2Job r = update();
+    T(g_r2.count == 1 && !strcmp(g_r2.shares[0].key, "rekodr/k/clip.mp4") && g_r2.shares[0].version == 2);
+    T(g_r2.shares[0].expires_us == expires && g_r2.shares[0].lib_key == 5 && g_r2.shares[0].bytes == 1000);
+    T(net_count("PUT rekodr/k/clip.mp4") == 1 && net_count("DELETE") == 0 && !path_exists(file.s));
+
+    // The upload fails: the link stays as it was
+    link();
+    g_net = {};
+    g_net.fail_on = "PUT";
+    g_net.fail_status = 500;
+    r = update();
+    T(r.state == R2_FAILED && g_r2.count == 1 && g_r2.shares[0].version == 1 && g_r2.shares[0].bytes == 500);
+    T(!strcmp(g_r2.shares[0].url, "https://clips.example/rekodr/k/clip.mp4") && net_count("DELETE") == 0);
+
+    // Cancelled as the clip went up: what went up stays, nothing of the link is deleted
+    link();
+    g_net = {};
+    g_net.cancel_on = "PUT";
+    r = update();
+    T(r.state == R2_FAILED && g_r2.count == 1 && net_count("DELETE") == 0);
+
+    // A page's link whose picture can't be made isn't touched
+    link();
+    g_r2.shares[0].page_w = 1280, g_r2.shares[0].page_h = 720;
+    g_net = {};
+    r = update();
+
+    // Only a link that plays: a paused or expired one isn't put back up
+    link();
+    g_r2.shares[0].paused = 1;
+    g_net = {};
+    r = update();
+    T(r.state == R2_FAILED && !strcmp(r.error, "The link doesn't play any more") && g_net.n == 0);
+    link();
+    g_r2.shares[0].expires_us = 1;
+    g_net = {};
+    r = update();
+    T(r.state == R2_FAILED && g_net.n == 0 && g_r2.shares[0].version == 1);
+
+    // Save and replace: links that play move to the new clip; a paused one stays with the old clip, which deletes it
+    link();
+    g_r2.count = 2;
+    g_r2.shares[1] = g_r2.shares[0];
+    str_set(g_r2.shares[1].key, "rekodr/p/clip.mp4");
+    g_r2.shares[1].paused = 1;
+    char key[R2_KEY_MAX];
+    T(r2_playing_link(5, key, sizeof key) && !strcmp(key, "rekodr/k/clip.mp4") && !r2_playing_link(9, key, sizeof key));
+    T(r2_relink(5, 9, "C:\\clips\\new.mp4") == 1);
+    T(g_r2.shares[0].lib_key == 9 && !strcmp(g_r2.shares[0].path, "C:\\clips\\new.mp4") && g_r2.shares[1].lib_key == 5);
+    T(r2_playing_link(9, key, sizeof key) && !strcmp(key, "rekodr/k/clip.mp4") && !r2_playing_link(5, key, sizeof key));
+
+    // Share of a clip whose link plays gives that link, after its update under way; an edit's quiet update doesn't
+    // take a Share's own over, and a Share of the clip as edited since stops the old update and starts its own
+    g_made = {};
+    g_made.loaded = true;
+    Path clip = path_join(g_app.paths.config_dir, L"clip.mp4");
+    FILE *cf = _wfopen(clip.s, L"wb");
+    if (cf) fputs("x", cf), fclose(cf);
+    MediaInfo m = {};
+    m.duration = 10, m.width = 1280, m.height = 720, m.fps = 30, m.track_count = 1;
+    static EditRecord cut;
+    cut = {};
+    cut.piece_count = 1, cut.pieces[0].from = 1, cut.pieces[0].to = 8;
+    ShareJob *u = share_new_job();
+    *u = {};
+    u->v.id = ++g_share.next_id;
+    u->v.kind = SHARE_LINK;
+    u->v.state = SHARE_UPLOADING;
+    u->update = u->quiet = true;
+    u->lib_key = 9;
+    u->source = share_source_hash(clip.s, 0);
+    u32 uid = u->v.id;
+    T(share_start(SHARE_LINK, clip.s, m, 0, "clip", "", 9, 0) == uid && !u->quiet);
+    T(share_start(SHARE_LINK, clip.s, m, &cut, "clip", "", 9, 0, true) == uid && !u->cancelled);
+    u->quiet = true;
+    u32 nid = share_start(SHARE_LINK, clip.s, m, &cut, "clip", "", 9, 0);
+    T(nid && nid != uid && u->cancelled && u->v.state == SHARE_FAILED);
+    bool started = false;
+    for (const ShareJob &j : g_share.jobs)
+        if (j.v.id == nid) started = j.update && j.lib_key == 9;
+    T(started);
+    // With no link that plays, an edit updates nothing and a Share makes its own link
+    T(!share_start(SHARE_LINK, clip.s, m, &cut, "clip", "", 77, 0, true));
+    nid = share_start(SHARE_LINK, clip.s, m, &cut, "clip", "", 77, 0);
+    for (const ShareJob &j : g_share.jobs)
+        if (j.v.id == nid) {
+            T(!j.update);
+        }
+
+    for (ShareJob &j : g_share.jobs) j = {};
+    g_made = {};
+    DeleteFileW(clip.s);
+    DeleteFileW(share_made_path().s);
+    r2_net_fake = 0;
+    g_net = {};
+    DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
+    g_r2.count = keep_count;
+    g_r2.loaded = keep_loaded;
+    g_r2.fetched = keep_fetched;
+    g_r2.usage_us = keep_usage;
+    g_app.paths = keep;
+}

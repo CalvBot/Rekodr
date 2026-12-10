@@ -400,6 +400,8 @@ struct ShareJob {
     bool squeezed;  // the file or link copy is squeezed
     bool cancelled; // share_cancel ended it; `save` is followed until it stops, and its file deleted
     bool handed;    // the link went out before its upload ended (R2Job.early): on the clipboard, with its sound
+    bool update;    // puts the clip as it is now into its playing bucket link (r2_share_file's `update`)
+    bool quiet;     // started by an edit, not a Share: nothing on the clipboard, no sound, not on the toast
     char name[200];
 };
 static struct {
@@ -434,12 +436,12 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
     if (!ok) {
         str_set(j.v.error, error);
         log_line("share %u: failed: %s", j.v.id, error);
-        if (!j.cancelled) sound_event(SOUND_FAILED);
+        if (!j.cancelled && !j.quiet) sound_event(SOUND_FAILED);
         return;
     }
     if (j.v.kind == SHARE_LINK) {
         str_set(j.v.url, what);
-        if (j.handed) { // on the clipboard already
+        if (j.handed || j.quiet) { // on the clipboard already, or not for it
             if (!j.v.reused) share_made_add(j.hash, j.lib_key, j.source, what);
             log_line("share %u: made %s (it went out early)", j.v.id, what);
             return;
@@ -485,7 +487,7 @@ static void share_poll()
             else if (r.state == R2_DONE) share_end(j, true, r.url, "");
             else if (r.state == R2_FAILED) share_end(j, false, "", r.error);
             else {
-                if (r.early && !j.handed) { // ready to paste as the last bytes go (r2_early_due)
+                if (r.early && !j.handed && !j.quiet) { // ready to paste as the last bytes go (r2_early_due)
                     j.handed = true;
                     str_set(j.v.url, r.url); // the view shows the link as given
                     ImGui::SetClipboardText(r.url);
@@ -506,7 +508,7 @@ static u32 share_running()
 {
     u32 id = 0;
     for (const ShareJob &j : g_share.jobs)
-        if (j.v.id > id && j.v.state < SHARE_DONE && !j.cancelled) id = j.v.id;
+        if (j.v.id > id && j.v.state < SHARE_DONE && !j.cancelled && !j.quiet) id = j.v.id;
     return id;
 }
 
@@ -551,14 +553,32 @@ static void share_pick_link_days(i32 days)
 }
 
 // Starts a Share. A clip with a ready link (share_ready_link) gets that link on the clipboard at once, whatever the
-// kind, unless a host is picked.
+// kind, unless a host is picked. A link Share of a clip whose bucket link plays but was made from it as it was
+// before puts the clip as it is now into that link (one update at a time per clip) and gives that link. `quiet`
+// (share_update_link) does only that update, with nothing on the clipboard; with no playing link it does nothing.
 static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
-                       const char *name, const char *game, u64 lib_key, const char *host)
+                       const char *name, const char *game, u64 lib_key, const char *host, bool quiet)
 {
     if (host && !host[0]) host = 0;
     if (host) kind = SHARE_LINK;
-    i32 days = g_share_link_days;
-    g_share_link_days = -1;
+    i32 days = quiet ? -1 : g_share_link_days;
+    if (!quiet) g_share_link_days = -1;
+    u64 source = share_source_hash(path, edit);
+    char playing[R2_KEY_MAX] = "";
+    bool to_bucket = kind == SHARE_LINK && (!host || !_stricmp(host, "bucket") || !_stricmp(host, "r2"));
+    char ready[512];
+    bool is_ready = !host && share_ready_link(lib_key, source, ready, sizeof ready);
+    if (quiet && is_ready) return 0; // its link has it as it is already
+    if (!is_ready && to_bucket && r2_playing_link(lib_key, playing, sizeof playing)) {
+        for (ShareJob &u : g_share.jobs) { // an update of this clip under way: this one if it's of the clip as it is
+            if (!u.v.id || !u.update || u.lib_key != lib_key || u.v.state >= SHARE_DONE) continue;
+            if (u.source == source || (quiet && !u.quiet)) { // a Share's own update stands
+                if (!quiet) u.quiet = false; // a Share waits on it, and gets the link as it ends
+                return u.v.id;
+            }
+            share_cancel(u.v.id);
+        }
+    } else if (quiet) return 0;
     ShareJob *jp = share_new_job();
     if (!jp) return 0;
     ShareJob &j = *jp;
@@ -568,9 +588,11 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     j.v.state = SHARE_MAKING;
     str_set(j.name, name && name[0] ? name : "clip");
     j.lib_key = lib_key;
-    j.source = share_source_hash(path, edit);
-    char ready[512];
-    if (!host && share_ready_link(lib_key, j.source, ready, sizeof ready)) {
+    j.source = source;
+    j.quiet = quiet;
+    j.update = playing[0] != 0;
+    if (j.update) host = "bucket";
+    if (is_ready) {
         j.v.kind = SHARE_LINK;
         j.v.reused = true;
         share_end(j, true, ready, "");
@@ -606,7 +628,8 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     }
     str_set(j.v.verb, link ? "Compressing for upload" : j.squeezed ? "Compressing" : "Making share copy");
     if (link) {
-        j.r2 = r2_share_file(path, j.name, game, lib_key, &m, edit, a.hosts, a.aim, a.limit, days);
+        j.r2 = r2_share_file(path, j.name, game, lib_key, &m, edit, a.hosts, a.aim, a.limit, days,
+                             j.update ? playing : 0);
         if (!j.r2) {
             share_end(j, false, "", "Too many links are under way: try again in a moment");
             return j.v.id;
@@ -631,11 +654,20 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
             return j.v.id;
         }
     }
-    log_line("share %u: %s of %s, %s (recommended %.1f MB, Max size setting %.1f MB)", j.v.id, link ? "link" : "file", j.name,
+    log_line("share %u: %s of %s, %s (recommended %.1f MB, Max size setting %.1f MB)", j.v.id,
+             j.update ? "new cut in its link" : link ? "link" : "file", j.name,
              link ? d.host_label : j.squeezed ? "squeezed" : "as is", d.reco_bytes / SHARE_MIB,
              d.max_bytes / SHARE_MIB);
     share_poll();
     return j.v.id;
+}
+
+// The clip was edited or replaced: a bucket link of it that plays gets the clip as it is now, with nothing on the
+// clipboard (share_start's `quiet`). The job's id, 0 when the clip has no such link or Share is busy.
+static u32 share_update_link(const wchar_t *path, const MediaInfo &m, const EditRecord *edit, const char *name,
+                             const char *game, u64 lib_key)
+{
+    return share_start(SHARE_LINK, path, m, edit, name, game, lib_key, 0, true);
 }
 
 // A clip shared as a file of its own (the timeline's and Clip saved's Share). It is read by an export worker on a

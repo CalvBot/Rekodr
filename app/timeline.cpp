@@ -652,7 +652,8 @@ static void tl_share_poll()
         i32 read = share_probe_done(&g_tl_probe);
         if (!read) return;
         if (read < 0) return tl_share_end(false, "Couldn't read the clip");
-        tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, 0, tl.share_host, tl.share_run_h);
+        tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, tl.share_lib_key, tl.share_host,
+                              tl.share_run_h);
         if (!tl.share) return tl_share_end(false, "Share is busy: try again in a moment");
         tl.share_step = TL_SHARE_RUNNING;
     } else if (tl.share_step == TL_SHARE_RUNNING) {
@@ -684,6 +685,7 @@ static bool tl_share(const char *host)
     Timeline &tl = g_app.timeline;
     if (tl_sharing() || !tl_save(SAVE_CLIP, false)) return false;
     tl.share_step = TL_SHARE_SAVING;
+    tl.share_lib_key = 0;
     str_set(tl.share_host, host ? host : "");
     tl.share_run_h = tl.share_h;
     str_set(tl.share_line, "Saving the clip");
@@ -720,9 +722,8 @@ static i32 tl_clip_saved_in(const Saving &sv, i64 a, i64 z, bool *exact)
 static void edit_read(const Path &file, EditRecord *e); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
-// Whether the clip saved as `path` (UTF-8) has been edited: an edit of more than the height it's kept at, which a
-// clip saved from the buffer elsewhere gets from its game (render_saved_clip).
-static bool tl_clip_edited(const char *path)
+// The edit of the clip saved as `path` (UTF-8), where the library keeps it (lib_edit_path). False for none.
+static bool tl_clip_edit(const char *path, EditRecord *e)
 {
     const char *file = strrchr(path, '\\');
     wchar_t stem[256];
@@ -730,10 +731,18 @@ static bool tl_clip_edited(const char *path)
     if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
     Path ef = {};
     swprintf(ef.s, MAX_PATH, L"%s\\%s.edit.txt", save_data_dir(g_app.config.save_dir).s, stem);
+    *e = {};
     if (!path_is_file(ef.s)) return false;
+    edit_read(ef, e);
+    return true;
+}
+
+// Whether the clip saved as `path` (UTF-8) has been edited: an edit of more than the height it's kept at, which a
+// clip saved from the buffer elsewhere gets from its game (render_saved_clip).
+static bool tl_clip_edited(const char *path)
+{
     static EditRecord e;
-    e = {};
-    edit_read(ef, &e);
+    if (!tl_clip_edit(path, &e)) return false;
     e.height = 0;
     return !edit_is_default(e);
 }
@@ -764,6 +773,7 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
     } else if (act == TL_ACT_SHARE) {
         str_set(tl.share_host, host ? host : "");
         tl.share_run_h = tl.share_h;
+        tl.share_lib_key = 0;
         tl.erase_step = TL_ERASE_NONE;
         tl_share_read(path);
     } else {
@@ -888,14 +898,56 @@ static void tl_share_menu(const ShareMenuState &js)
 
 // After "Save and edit": open the editor once the file is there. A Share goes on a step.
 static bool library_delete_file(const char *path); // library.cpp
+static ShareProbe g_tl_relink_probe;
+
+// Save and replace: the old clip's links that play move to the new clip saved as `path` (UTF-8) before the old one
+// goes, and get the new clip once it's read (tl_relink_poll); the Share that saved it, if any, gives that link.
+static void tl_relink(const char *path)
+{
+    Timeline &tl = g_app.timeline;
+    u64 old_key = library_key_of(tl.replace_path), new_key = lib_file_key(path);
+    if (!old_key || !new_key || !r2_relink(old_key, new_key, path)) return;
+    log_line("timeline: %s took the links of the clip it replaced", path);
+    if (tl_sharing() && tl.job == tl.replace_job) tl.share_lib_key = new_key;
+    wchar_t w[MAX_PATH];
+    utf8_to_wide(path, w, MAX_PATH);
+    if (g_tl_relink_probe.state == 1 || !share_probe_start(&g_tl_relink_probe, w)) {
+        log_line("timeline: %s couldn't be read: its links keep the clip it replaced", path);
+        return;
+    }
+    tl.relink_key = new_key;
+}
+
+static void tl_relink_poll()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.relink_key) return;
+    i32 read = share_probe_done(&g_tl_relink_probe);
+    if (!read) return;
+    u64 key = tl.relink_key;
+    tl.relink_key = 0;
+    char path[MAX_PATH * 3];
+    wide_to_utf8(g_tl_relink_probe.file.s, path, sizeof path);
+    if (read < 0) return log_line("timeline: %s couldn't be read: its links keep the clip it replaced", path);
+    static EditRecord e;
+    bool edited = tl_clip_edit(path, &e);
+    char name[MAX_PATH * 3];
+    const char *slash = strrchr(path, '\\');
+    str_set(name, slash ? slash + 1 : path);
+    if (char *dot = strrchr(name, '.')) *dot = 0;
+    share_update_link(g_tl_relink_probe.file.s, g_tl_relink_probe.m, edited ? &e : 0, name, g_tl_relink_probe.game,
+                      key);
+}
 
 static void tl_check_job()
 {
     Timeline &tl = g_app.timeline;
     tl_share_poll();
+    tl_relink_poll();
     if (tl.replace_path[0]) {
         SaveJobView *v = save_view(tl.replace_job);
         if (!v || v->state >= SAVE_DONE) {
+            if (v && v->state == SAVE_DONE) tl_relink(v->path);
             if (v && v->state == SAVE_DONE && !library_delete_file(tl.replace_path))
                 str_set(tl.note, "Saved as a new clip: the one saved there couldn't be replaced"), tl.note_warn = true;
             tl.replace_path[0] = 0;

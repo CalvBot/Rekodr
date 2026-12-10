@@ -826,10 +826,12 @@ struct ShareJobView {
 // Starts Share for the file at `path`. `edit` 0 shares the whole file; the editor passes its own record. `name` is
 // what the file or link is called, `lib_key` the library card (0 = none). `host` (a ShareHostChoice's name) makes
 // a link on that host, squeezed to it as the rule says, or fails with why it can't; 0 lets Share's rule pick.
-// A link made before on the same host for the same clip and edit is given again. Returns the job, 0 when it
-// couldn't start (share_job(0).error doesn't exist: the caller says "busy, try again").
+// A link made before on the same host for the same clip and edit is given again; a bucket link of the clip that
+// plays gets the clip as it is now and is given again. `quiet` only updates such a link, with nothing on the
+// clipboard. Returns the job, 0 when it couldn't start (share_job(0).error doesn't exist: the caller says "busy,
+// try again") or, quiet, when there is nothing to update.
 static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
-                       const char *name, const char *game, u64 lib_key, const char *host = 0);
+                       const char *name, const char *game, u64 lib_key, const char *host = 0, bool quiet = false);
 static ShareJobView share_job(u32 id);
 static void share_cancel(u32 id);
 
@@ -1065,6 +1067,7 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     LibItem    item;            // the clip or session being edited
     Path       path;
     EditRecord edit;
+    EditRecord at_open;         // the edit as the clip was opened: a link of it changes when the edit does
     bool       dirty;           // the record changed and isn't written yet
     Player     player;
     i32        tab;             // side panel: 0 edit, 1 keep and share
@@ -1213,6 +1216,8 @@ struct Timeline {
     char          ask_path[512];    // the saved clip asked about (UTF-8)
     char          replace_path[512]; // the clip that goes once `replace_job` is saved; empty = none
     u32           replace_job;
+    u64           share_lib_key;    // the running Share's clip took the replaced one's links: its library card
+    u64           relink_key;       // the clip that took them, read (relink probe) to put it into them; 0 none
     char          note[160];        // the status line's word on a selection already saved, until the next save
     bool          note_warn;        // it says something went wrong
     // The session box's game suggestions

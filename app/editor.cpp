@@ -647,10 +647,23 @@ static void ed_share_touch(const wchar_t *path)
     editor_refresh_shares();
 }
 
+static MediaInfo ed_share_info();
+
+// The clip being left was edited: a bucket link of it that plays gets the new cut (share_update_link).
+static void ed_update_link()
+{
+    Editor &ed = g_app.editor;
+    if (!ed.open || !ed.item.name[0] || !memcmp(&ed.at_open, &ed.edit, sizeof ed.edit)) return;
+    const char *title = ed.out_name[0] ? ed.out_name : ed.item.name;
+    if (share_update_link(ed.path.s, ed_share_info(), &ed.edit, title, ed.item.info.game, ed.item.key))
+        log_line("editor: %s was edited: its link gets the new cut", ed.item.name);
+}
+
 static void editor_open(const LibItem &item)
 {
     Editor &ed = g_app.editor;
     ed_save_record();
+    ed_update_link();
     player_close(&ed.player);
     adv_cam_close();
     ed.open = true;
@@ -658,6 +671,7 @@ static void editor_open(const LibItem &item)
     ed.item = item;
     ed.path = lib_item_path(item);
     edit_read(lib_edit_path(item), &ed.edit);
+    ed.at_open = ed.edit;
     ed.dirty = false;
     ed.tracks_ready = false;
     ed.lane_drag = 0;
@@ -736,6 +750,7 @@ static void editor_close()
 {
     Editor &ed = g_app.editor;
     ed_save_record();
+    ed_update_link();
     player_close(&ed.player);
     adv_cam_close();
     wave_close(&ed.wave);
