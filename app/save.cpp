@@ -1010,12 +1010,23 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         w->streams[w->stream_count++] = s;
     }
 
-    // The game played most names and tags it; no game at all is "Desktop".
+    // The name asked for is the game it's filed under (a session's, one picked on the Timeline, an achievement's);
+    // else the game played most names and tags it; no game at all is "Desktop".
     w->game_count = games_in(b, clip_start, clip_end, w->games, COUNT(w->games));
     make_tracks(w);
-    char game[96], names[1024] = {}, exes[1024] = {};
+    char game[256], names[1024] = {}, exes[1024] = {};
     if (w->game_count) display_name(w->cfg, w->games[0].exe, game, sizeof game);
     else str_set(game, GAME_DESKTOP);
+    bool tagged = w->game_count > 0;
+    const char *game_exe = tagged ? w->games[0].exe : "";
+    char asked[256];
+    str_set(asked, req.name);
+    clean_name(asked);
+    if (asked[0] && strcmp(asked, game)) {
+        str_set(game, asked);
+        game_exe = ""; // a game picked by hand has no exe of its own here
+        tagged = true;
+    }
     for (i32 g = 0; g < w->game_count; g++) {
         char n[96];
         display_name(w->cfg, w->games[g].exe, n, sizeof n);
@@ -1023,13 +1034,9 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         snprintf(names + ln, sizeof names - ln, "%s%s", g ? ", " : "", n);
         snprintf(exes + le, sizeof exes - le, "%s%s", g ? "," : "", w->games[g].exe);
     }
-    char label[256];
-    str_set(label, req.name[0] ? req.name : game);
-    clean_name(label);
-    if (!label[0]) str_set(label, game);
 
     // <save_dir>\Clips\<year>\<name>.mp4 or <save_dir>\Sessions\<year>\<name>.mp4, the name from the template in
-    // Options with the label as {game}. The year is the year the footage starts in.
+    // Options with the game as {game}. The year is the year the footage starts in.
     // A preview goes in the playback cache as preview-<id>.mp4, a copy in its job's folder under its stem (else the
     // template's name).
     SYSTEMTIME t = local_time(clip_start);
@@ -1049,7 +1056,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     if (preview) snprintf(stem, sizeof stem, "preview-%u", req.id);
     else if (copy && req.edit.stem[0]) str_set(stem, req.edit.stem);
     else if (!copy && req.stem[0]) str_set(stem, req.stem);
-    else save_name_expand(w->cfg.name_template, label, clip_start, stem, sizeof stem);
+    else save_name_expand(w->cfg.name_template, game, clip_start, stem, sizeof stem);
     wchar_t wstem[400];
     utf8_to_wide(stem, wstem, COUNT(wstem));
     // ffmpeg writes "<name>.mp4.part", renamed when complete, so the library never sees half a file.
@@ -1063,8 +1070,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     char final8[MAX_PATH * 3];
     wide_to_utf8(final_path.s, final8, sizeof final8);
     save_post(SAVE_EV_PATH, req.id, 0, final8);
-    save_post(SAVE_EV_GAME, req.id, 0, w->game_count ? game : "");
-    save_post(SAVE_EV_GAME_EXE, req.id, 0, w->game_count ? w->games[0].exe : "");
+    save_post(SAVE_EV_GAME, req.id, 0, tagged ? game : "");
+    save_post(SAVE_EV_GAME_EXE, req.id, 0, game_exe);
 
     // Lists and the filter graph go in files (graphs get long).
     Path work = work_file(w->cfg.work_dir, L"save-%d", (i32)req.id);
@@ -1216,7 +1223,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             o->is_default = i == 0;
         }
         // Genre = the game (Explorer can show, sort and group by it); the exes go in the comment, for icons.
-        media_meta(&j, "title", "%s - %d %.3s %d %s", label, t.wDay, month_name(t.wMonth), t.wYear, hm);
+        media_meta(&j, "title", "%s - %d %.3s %d %s", game, t.wDay, month_name(t.wMonth), t.wYear, hm);
         media_meta(&j, "genre", "%s", game);
         media_meta(&j, "description", "%s", names[0] ? names : GAME_DESKTOP);
         media_meta(&j, "comment", "rekodr; games=%s", exes);

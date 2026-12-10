@@ -1197,6 +1197,7 @@ struct Timeline {
     char          muted[1024];       // the rows muted (exe, or "mic"), |-separated: left out of Play only, never saved
     TimelineFrame frames[48]; // the preview and the frames along the video row
     u32           frame_clock;
+    char          game_pick[64]; // the game the next save is filed under, picked here; empty = the one played most
     i64           pending_key, failed_key, shown_key;
     // The save panel: its tab (0 Clip, 1 Session) and each tab's name box, which follows the name template until
     // something is typed in it
@@ -1235,12 +1236,6 @@ struct Timeline {
     u64           relink_key;       // the clip that took them, read (relink probe) to put it into them; 0 none
     char          note[160];        // the status line's word on a selection already saved, until the next save
     bool          note_warn;        // it says something went wrong
-    // The session box's game suggestions
-    i32           suggest_pick;     // the highlighted one; -1 = none
-    bool          suggest_all;      // opened from the arrow: every game, not only matches
-    bool          suggest_was_open; // the arrow was pressed while they showed, so it closes them
-    bool          suggest_close;    // close them next frame
-    bool          suggest_refocus;  // put the cursor back in the box next frame
     // Play (timeline.cpp): the buffer built a piece at a time with its sound mixed (SAVE_PREVIEW) and played here.
     // The playing piece's player and the next piece's, opened paused once built so the switch to it is at once. Ids 2
     // and 5, swapped with them.

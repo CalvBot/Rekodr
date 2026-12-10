@@ -2446,16 +2446,18 @@ struct GamePickRow {
 
 // The picker's rows for what's typed, at most `max`: a library or list game that is exactly what's typed first, then
 // the library's games (`games`, n_games of them) that match, then the games list's (`local`, n_local), then the art
-// service's (`online`, n_online), and last, with something typed, the name as typed unless a row has it already. A
-// name is one row, however it's written. The art service's answer only adds rows below the others.
+// service's (`online`, n_online), and last, with something typed and `typed_ok`, the name as typed unless a row has it
+// already. A name is one row, however it's written. The art service's answer only adds rows below the others.
 static i32 game_pick_rows(const char *typed, const char (*games)[64], i32 n_games, const char (*local)[128], i32 n_local,
-                          const char (*online)[128], const i32 *online_years, i32 n_online, GamePickRow *rows, i32 max)
+                          const char (*online)[128], const i32 *online_years, i32 n_online, GamePickRow *rows, i32 max,
+                          bool typed_ok = true)
 {
     char q[64], want[128], letters[128];
     str_set(q, typed);
     char *tq = trim(q);
     gdb_letters(tq, want, sizeof want);
-    i32 n = 0, cap = *tq ? max - 1 : max; // with something typed, the last row is the name as typed
+    typed_ok = typed_ok && *tq;
+    i32 n = 0, cap = typed_ok ? max - 1 : max; // the last row is kept for the name as typed
     auto add = [&](const char *name, i32 year, u8 kind) {
         if (n >= cap || !name[0]) return;
         gdb_letters(name, letters, sizeof letters);
@@ -2481,7 +2483,7 @@ static i32 game_pick_rows(const char *typed, const char (*games)[64], i32 n_game
         }
     }
     for (i32 i = 0; i < n_online; i++) add(online[i], online_years[i], PICK_ONLINE);
-    if (*tq) {
+    if (typed_ok) {
         cap = max;
         add(tq, 0, PICK_TYPED);
     }
@@ -2507,11 +2509,18 @@ static void game_pick_filed(const GamePickRow &r)
 // key at once; the art service is asked once the text stays the same a moment, and its answer shows only while it
 // is for the text in the box. One row is lit: the first, or the one the arrow keys or the mouse moved to, and it
 // stays lit when rows come in under it. Enter picks the row lit as it was last drawn, never one still to come. The
-// rows and the line under them keep their place. `current` is the game whose name is in the accent colour. The
+// rows and the line under them keep their place. `current` is the game whose name is in the accent colour. `games`
+// are the first rows (the library's when not given), and `typed_ok` offers the name as typed as a new game. The
 // popup `id` is opened by the caller; returns the row picked, else null.
-static const GamePickRow *lib_game_pick(const char *id, const char *current)
+static const GamePickRow *lib_game_pick(const char *id, const char *current, const char (*games)[64] = 0,
+                                        i32 n_games = 0, bool typed_ok = true)
 {
     Library &lib = g_app.library;
+    bool lib_rows = !games;
+    if (lib_rows) {
+        games = lib.games;
+        n_games = lib.game_count;
+    }
     const i32 ROWS = 7;
     static char typed[64];
     static f64 changed_at;
@@ -2559,7 +2568,7 @@ static const GamePickRow *lib_game_pick(const char *id, const char *current)
     bool settled = ImGui::GetTime() - changed_at > 0.2;
     if (*ts && !settled) ui_wake(); // drawn on until it settles, so the search goes out then
     i32 no = *ts && settled ? gamedb_find_online(ts, online, online_years, 8) : *ts ? -1 : 0;
-    i32 n = game_pick_rows(typed, lib.games, lib.game_count, local, nl, online, online_years, ImMax(no, 0), rows, ROWS);
+    i32 n = game_pick_rows(typed, games, n_games, local, nl, online, online_years, ImMax(no, 0), rows, ROWS, typed_ok);
     // New rows come in under the lit one; should it move all the same, the light goes with it
     if (!edited && lit < drawn_n && (lit >= n || strcmp(rows[lit].name, drawn[lit].name) || rows[lit].kind != drawn[lit].kind))
         for (i32 i = 0; i < n; i++)
@@ -2597,7 +2606,7 @@ static const GamePickRow *lib_game_pick(const char *id, const char *current)
             ImGui::PopFont();
         } else dl->AddRectFilled(i0, ImVec2(i0.x + is, i0.y + is), col32(COL_HOVER), kit_px(5));
         char note[16] = "", label[96];
-        if (r.kind == PICK_LIBRARY) str_set(note, "In the library");
+        if (r.kind == PICK_LIBRARY && lib_rows) str_set(note, "In the library");
         else if (r.year) snprintf(note, sizeof note, "%d", r.year);
         if (r.kind == PICK_TYPED) snprintf(label, sizeof label, "Use \"%s\" as a new game", r.name);
         else str_set(label, r.name);
