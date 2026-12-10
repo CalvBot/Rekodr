@@ -172,7 +172,9 @@ static f32 g_dpi_scale = 1;
 #define ICON_FORWARD  "\xEE\x9C\xAA" // E72A arrow
 #define ICON_ZOOM_IN  "\xEE\xA2\xA3" // E8A3
 #define ICON_ZOOM_OUT "\xEE\x9C\x9F" // E71F
-#define ICON_FIT      "\xEE\xA6\xA6" // E9A6 fit page
+// Icons Rekodr draws itself (kit_icon_at): a first byte of 1, then a digit
+#define ICON_ZOOM_SEL "\x01" "1" // two lines, an arrow pointing in at each from outside
+#define ICON_ZOOM_ALL "\x01" "2" // two lines at the edges, arrows from the middle out to them
 #define ICON_ADD      "\xEE\x9C\x90" // E710
 #define ICON_MUTE     "\xEE\x9D\x8F" // E74F
 #define ICON_VOLUME   "\xEE\x9D\xA7" // E767
@@ -1079,10 +1081,36 @@ static void ui_first_letter(const char *name, char out[8])
 
 // Draws an icon (ICON_*) with the middle of its ink on `c`. Placing it by its advance and line instead rounds the ink a
 // pixel off the middle in some boxes.
+// The icons drawn rather than taken from the font, in a 24 box with a 1.7 stroke, the thin line of the font's icons:
+// polylines of x, y pairs, each ended by -1, the last by -2
+static const f32 ICON_LINES_ZOOM_SEL[] = {9, 5, 9, 19, -1, 15, 5, 15, 19, -1, 2.5f, 12, 7, 12, -1,
+                                          5, 9.5f, 7, 12, 5, 14.5f, -1, 21.5f, 12, 17, 12, -1,
+                                          19, 9.5f, 17, 12, 19, 14.5f, -2};
+static const f32 ICON_LINES_ZOOM_ALL[] = {3, 5, 3, 19, -1, 21, 5, 21, 19, -1, 12, 12, 6.5f, 12, -1,
+                                          8.5f, 9.5f, 6.5f, 12, 8.5f, 14.5f, -1, 12, 12, 17.5f, 12, -1,
+                                          15.5f, 9.5f, 17.5f, 12, 15.5f, 14.5f, -2};
+
 static void kit_icon_at(ImDrawList *dl, ImVec2 c, u32 col, const char *icon, f32 size = 0)
 {
     ImFont *f = g_font_icon;
     if (!size) size = f->FontSize;
+    if (icon[0] == '\x01') {
+        const f32 *p = icon[1] == '1' ? ICON_LINES_ZOOM_SEL : ICON_LINES_ZOOM_ALL;
+        f32 k = size / 20; // as tall as the font's icons
+        ImVec2 pts[8];
+        i32 n = 0;
+        for (;; p += 2) {
+            if (*p < 0) {
+                dl->AddPolyline(pts, n, col, 0, 1.7f * k);
+                n = 0;
+                if (*p < -1) break;
+                p--; // a marker is one number, not a pair
+                continue;
+            }
+            pts[n++] = ImVec2(c.x + (p[0] - 12) * k, c.y + (p[1] - 12) * k);
+        }
+        return;
+    }
     unsigned int cp = 0;
     ImTextCharFromUtf8(&cp, icon, 0);
     const ImFontGlyph *g = f->FindGlyphNoFallback((ImWchar)cp);
