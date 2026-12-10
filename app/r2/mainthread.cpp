@@ -193,6 +193,30 @@ static u32 r2_share_file(const wchar_t *path, const char *title, const char *gam
     return g_r2.jobs[slot].id;
 }
 
+// A link to the copy save `save` makes (save_range_copy: the timeline's Share of the buffer before its clip is
+// saved): uploaded to `hosts` once the save is done, as made for `aim` and `limit`, and named after the copy, which
+// stands as its source until the clip is saved (r2_retitle). `info` is what the copy will be. A bucket link lasts
+// `days` (share_link_days when < 0). Returns the job id, 0 if every job slot is busy.
+static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64 aim, i64 limit, i32 days = -1)
+{
+    i32 slot = r2_new_job();
+    if (slot < 0) return 0;
+    R2Work &w = g_r2.work[slot];
+    w.days = days < 0 ? g_app.config.share_link_days : days;
+    if (!strcmp(hosts, "r2"))
+        if (const char *why = r2_bucket_refuses()) return r2_fail_now(slot, why);
+    str_set(w.hosts, hosts);
+    w.aim = aim;
+    w.limit = limit;
+    w.info = info;
+    w.has_info = true;
+    w.save = save;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.jobs[slot].state = R2_PREPARING;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return g_r2.jobs[slot].id;
+}
+
 static R2Job r2_job(u32 id)
 {
     R2Job out = {};
@@ -343,6 +367,15 @@ static void r2_on_save_event(const Event &e)
     } else {
         utf8_to_wide(v->path, t.file.s, MAX_PATH);
         t.preview = (f32)w.preview; // an uploader's copy may be a preview
+        if (!w.src.s[0]) { // a copy of the buffer (r2_share_copy): its source and its name, until its clip is saved
+            AcquireSRWLockExclusive(&g_r2.lock);
+            w.src = t.file;
+            const wchar_t *name = wcsrchr(t.file.s, L'\\');
+            wide_to_utf8(name ? name + 1 : t.file.s, w.title, sizeof w.title);
+            if (char *dot = strrchr(w.title, '.')) *dot = 0;
+            str_set(w.game, v->game);
+            ReleaseSRWLockExclusive(&g_r2.lock);
+        }
     }
     if (t.social.s[0] && r2_cancelled(g_r2.jobs[slot].id)) DeleteFileW(t.social.s);
     if (r2_cancelled_before(g_r2.jobs[slot].id, t.file)) return;

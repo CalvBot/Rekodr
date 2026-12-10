@@ -1292,7 +1292,8 @@ TEST(test_erase)
 }
 
 // A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
-// where it was recorded to the end of the clip. An exact save starts and ends on its frames, the sound with it.
+// where it was recorded to the end of the clip. An exact save starts and ends on its frames, the sound with it. A
+// Share's copy of the buffer is made from it too.
 TEST(test_save_seams)
 {
     Path ffmpeg = {};
@@ -1432,6 +1433,40 @@ TEST(test_save_seams)
         }
         T(off_lags == 0 && weak == 0);
         free(got);
+    }
+    // A Share's copy of the buffer itself (save_range_copy): cut on the frame, the picture at the height asked for,
+    // the Mix alone, in its folder under its stem, under the size it must fit
+    {
+        memset(w, 0, sizeof *w);
+        w->req.audio = CLIP_AUDIO_DEFAULT;
+        w->cfg.buffer_dir = root;
+        w->cfg.work_dir = path_join(root, L"work");
+        w->cfg.play_dir = path_join(root, L"play");
+        str_set(w->cfg.codec, "h264");
+        w->cfg.vendor = VENDOR_CPU;
+        w->req.id = 78;
+        w->req.kind = SAVE_SHARE;
+        w->req.from_us = t0 + 5300000;
+        w->req.to_us = t0 + 30700000;
+        w->req.exact = true;
+        w->req.edit.out_dir = path_join(root, L"share");
+        str_set(w->req.edit.stem, "copy");
+        w->req.edit.edit.height = 32;
+        w->req.edit.aim_bytes = 800000;
+        w->req.edit.limit_bytes = 1000000;
+        char out[1024];
+        T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        Path made = path_join(w->req.edit.out_dir, L"copy.mp4");
+        static MediaProbe p;
+        char err[256];
+        T(media_probe(made, &p, err, sizeof err) && p.stream_count == 2);
+        const MediaStreamInfo &v = p.streams[0], &a = p.streams[1];
+        T(v.type == 'v' && !strcmp(v.codec, "h264") && v.width == 32 && v.height == 32);
+        T(a.type == 'a' && !strcmp(a.codec, "aac") && a.channels == 2 && !strcmp(a.title, "Mix"));
+        T(fabs(p.duration - 25.4) < 0.1);
+        WIN32_FILE_ATTRIBUTE_DATA fa = {};
+        T(GetFileAttributesExW(made.s, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0 &&
+          fa.nFileSizeLow <= 1000000 * 0.97);
     }
     free(src);
     T(remove_tree(root));

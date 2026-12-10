@@ -403,6 +403,10 @@ struct ShareJob {
     bool update;    // puts the clip as it is now into its playing bucket link (r2_share_file's `update`)
     bool quiet;     // started by an edit, not a Share: nothing on the clipboard, no sound, not on the toast
     char name[200];
+    // A Share of the buffer (share_start_range): the copy's save, and what the clip saved after it is shared with
+    u32  copy;
+    i32  height;
+    char host[64];
 };
 static struct {
     ShareJob jobs[16];
@@ -442,7 +446,7 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
     if (j.v.kind == SHARE_LINK) {
         str_set(j.v.url, what);
         if (j.handed || j.quiet) { // on the clipboard already, or not for it
-            if (!j.v.reused) share_made_add(j.hash, j.lib_key, j.source, what);
+            if (!j.v.reused && j.hash) share_made_add(j.hash, j.lib_key, j.source, what);
             log_line("share %u: made %s (it went out early)", j.v.id, what);
             return;
         }
@@ -454,7 +458,7 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
         if (!clipboard_copy_file(w)) str_set(j.v.error, "The clipboard was busy: copy it again");
     }
     sound_event(j.v.error[0] ? SOUND_FAILED : SOUND_SHARE_READY);
-    if (!j.v.reused) share_made_add(j.hash, j.lib_key, j.source, what);
+    if (!j.v.reused && j.hash) share_made_add(j.hash, j.lib_key, j.source, what); // a buffer's: once its clip is saved
     else if (j.v.kind != SHARE_LINK) telemetry_shared(); // a made file is counted as its save ends
     log_line("share %u: %s %s", j.v.id, j.v.reused ? "gave again" : "made", what);
 }
@@ -552,6 +556,24 @@ static void share_pick_link_days(i32 days)
     config_save(g_app.config, g_app.paths);
 }
 
+// Ends `j` when the decision has no way to share it, as a link or as a file: true when it ended.
+static bool share_refused(ShareJob &j, const ShareDecision &d, bool link)
+{
+    if (link && !d.link_ok) {
+        share_end(j, false, "", d.link_why);
+        return true;
+    }
+    if (!link && !d.file_ok) {
+        char mb[24];
+        share_size_text(d.max_bytes, mb, sizeof mb);
+        char why[160];
+        snprintf(why, sizeof why, "Too big for %s even squeezed: share a link", mb);
+        share_end(j, false, "", why);
+        return true;
+    }
+    return false;
+}
+
 // Starts a Share. A clip with a ready link (share_ready_link) gets that link on the clipboard at once, whatever the
 // kind, unless a host is picked. A link Share of a clip whose bucket link plays but was made from it as it was
 // before puts the clip as it is now into that link (one update at a time per clip) and gives that link. `quiet`
@@ -600,18 +622,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     }
     ShareDecision d = host ? share_decide_host(m, edit, host) : share_decide(m, edit);
     bool link = kind == SHARE_LINK;
-    if (link && !d.link_ok) {
-        share_end(j, false, "", d.link_why);
-        return j.v.id;
-    }
-    if (!link && !d.file_ok) {
-        char mb[24];
-        share_size_text(d.max_bytes, mb, sizeof mb);
-        char why[160];
-        snprintf(why, sizeof why, "Too big for %s even squeezed: share a link", mb);
-        share_end(j, false, "", why);
-        return j.v.id;
-    }
+    if (share_refused(j, d, link)) return j.v.id;
     if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
         share_end(j, false, "", "The file isn't there any more");
         return j.v.id;
@@ -668,6 +679,112 @@ static u32 share_update_link(const wchar_t *path, const MediaInfo &m, const Edit
                              const char *game, u64 lib_key)
 {
     return share_start(SHARE_LINK, path, m, edit, name, game, lib_key, 0, true);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A Share of the buffer before its clip is saved (the timeline's): the file, or the link's copy, is made from the
+// footage itself (save_range_copy) and goes out first; the clip is saved after it, as recorded, and once it's read
+// (share_range_saved) what the Share made counts as made from it.
+
+// The clip's `height` as an edit for Share (0, or as tall or taller than the clip: none)
+static const EditRecord *share_sized(const MediaInfo &m, i32 height)
+{
+    static EditRecord sized;
+    sized = {};
+    sized.height = height > 0 && height < m.height ? height : 0;
+    return sized.height ? &sized : 0;
+}
+
+// Whether a Share of a selection `m` is (to `host`, 0: Share's rule; made `height` tall at most) can be made from
+// the buffer: anything but a link to an uploader that's given a smaller copy or a preview of the clip (r2_start_copy),
+// which is made from the saved clip.
+static bool share_range_takes(const MediaInfo &m, const char *host, i32 height)
+{
+    if (host && !host[0]) host = 0;
+    const EditRecord *edit = share_sized(m, height);
+    if (!host && share_decide(m, edit).kind != SHARE_LINK) return true;
+    ShareAims a = share_aims(true, L"", m, edit, host);
+    return !a.d.link_ok || !strcmp(a.hosts, "r2") || a.aim <= r2_social_bytes();
+}
+
+// Starts a Share of [from, to] of the buffer `buffer` (share_range_takes says it can be): a file or a link to `host`
+// (0: Share's rule), at most `height` tall (0: as recorded). `m` is what the selection would be as a file
+// (tl_share_guess). The job's id, 0 if Share is busy.
+static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaInfo &m, const char *host, i32 height)
+{
+    if (host && !host[0]) host = 0;
+    const EditRecord *edit = share_sized(m, height);
+    bool link = host || share_decide(m, edit).kind == SHARE_LINK;
+    i32 days = g_share_link_days;
+    g_share_link_days = -1;
+    ShareJob *jp = share_new_job();
+    if (!jp) return 0;
+    ShareJob &j = *jp;
+    j = {};
+    j.v.id = ++g_share.next_id;
+    j.v.kind = link ? SHARE_LINK : SHARE_AS_IS;
+    j.v.state = SHARE_MAKING;
+    str_set(j.name, "clip");
+    j.height = height;
+    str_set(j.host, host ? host : "");
+    ShareDecision d = host ? share_decide_host(m, edit, host) : share_decide(m, edit);
+    if (share_refused(j, d, link)) return j.v.id;
+    ShareAims a = share_aims(link, L"", m, edit, host);
+    j.squeezed = a.squeezed;
+    if (!link && j.squeezed) j.v.kind = SHARE_SQUEEZED;
+    static EditJob e;
+    e = {};
+    if (edit) e.edit = *edit;
+    e.out_dir = link ? g_app.paths.link_dir : g_app.paths.share_dir;
+    e.aim_bytes = a.aim;
+    e.limit_bytes = a.limit;
+    e.quiet = true;
+    j.copy = save_range_copy(link ? SAVE_LINK : SAVE_SHARE, from, to, e, &buffer);
+    if (!j.copy) {
+        share_end(j, false, "", "Too many saves are waiting: try again in a moment");
+        return j.v.id;
+    }
+    if (link) {
+        j.r2 = r2_share_copy(j.copy, m, a.hosts, a.aim, a.limit, days);
+        if (!j.r2) {
+            save_cancel(j.copy);
+            share_end(j, false, "", "Too many links are under way: try again in a moment");
+            return j.v.id;
+        }
+    } else j.save = j.copy;
+    str_set(j.v.verb, link ? "Compressing for upload" : j.squeezed ? "Compressing" : "Making share copy");
+    log_line("share %u: %s of the buffer, %.1f s, %s (recommended %.1f MB, Max size setting %.1f MB)", j.v.id,
+             link ? "link" : "file", m.duration, link ? d.host_label : j.squeezed ? "squeezed" : "as is",
+             d.reco_bytes / SHARE_MIB, d.max_bytes / SHARE_MIB);
+    share_poll();
+    return j.v.id;
+}
+
+// The clip Share `id` of the buffer came from is saved as `clip`, read as `m`: what the Share made counts as made from
+// it (a Share of the clip gives it again, share_made_find), now or as the Share ends, and a link's copy hands its
+// place as the link's source to the clip (r2_retitle).
+static void share_range_saved(u32 id, const wchar_t *clip, const MediaInfo &m)
+{
+    for (ShareJob &j : g_share.jobs) {
+        if (!id || j.v.id != id || !j.copy) continue;
+        bool link = j.v.kind == SHARE_LINK;
+        const EditRecord *edit = share_sized(m, j.height);
+        j.source = share_source_hash(clip, edit);
+        j.hash = share_aims(link, clip, m, edit, j.host[0] ? j.host : 0).hash;
+        if (j.v.state == SHARE_DONE && !j.v.reused)
+            share_made_add(j.hash, j.lib_key, j.source, link ? j.v.url : j.v.path);
+        const SaveJobView *v = save_view(j.copy);
+        if (link && v && v->path[0]) {
+            wchar_t from[MAX_PATH];
+            utf8_to_wide(v->path, from, MAX_PATH);
+            const wchar_t *name = wcsrchr(clip, L'\\');
+            char title[256];
+            wide_to_utf8(name ? name + 1 : clip, title, sizeof title);
+            if (char *dot = strrchr(title, '.')) *dot = 0;
+            r2_retitle(from, clip, title);
+        }
+        log_line("share %u: its clip is saved: what it made counts as made from it", j.v.id);
+    }
 }
 
 // A clip shared as a file of its own (the timeline's and Clip saved's Share). It is read by an export worker on a
