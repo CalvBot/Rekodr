@@ -129,11 +129,15 @@ function Show-LookCounts($TestHome) {
     Write-Host "The copy has $shown audio streams and $count sessions"
 }
 
-# The "ready to test" sound, played when a window comes up with a new change. chimes.wav: no event in the Windows
-# sound scheme uses it. A hidden process plays it, so the caller doesn't wait and may exit straight away.
-function Invoke-ReadySound {
-    $wav = Join-Path $env:WINDIR "Media\chimes.wav"
+# The "ready to test" sound, played when a window comes up with a new change. chord.wav: no event in the Windows
+# sound scheme uses it. A hidden process plays it, so the caller doesn't wait and may exit straight away. With $Log,
+# that process adds "chime played <time it started>" to the log once the sound has finished, or "chime failed".
+function Invoke-ReadySound($Log) {
+    $wav = Join-Path $env:WINDIR "Media\chord.wav"
     if (-not (Test-Path $wav)) { return }
-    Start-Process pwsh -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command",
-        "(New-Object Media.SoundPlayer '$wav').PlaySync()"
+    $play = "`$t = Get-Date -Format HH:mm:ss.fff; try { (New-Object Media.SoundPlayer '$wav').PlaySync(); " +
+        "`$r = `"chime played `$t`" } catch { `$r = `"chime failed: `$_`" }"
+    if ($Log) { $play += "; try { Add-Content '$Log' ((Get-Date -Format HH:mm:ss) + ' ' + `$r) } catch {}" }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($play))
+    Start-Process pwsh -WindowStyle Hidden -ArgumentList "-NoProfile", "-EncodedCommand", $encoded
 }

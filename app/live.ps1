@@ -171,7 +171,7 @@ else {
     Set-LookSettings $liveHome $buf @{ setup_done = "true" }
     $took = Start-LiveWindow
     if ($took -ge 0) {
-        Invoke-ReadySound
+        Invoke-ReadySound $logFile
         $where = if ($env:REKODR_LIVE -eq "side") { "rightmost" } else { "primary" }
         Write-Live ("dev window open in {0:n1} s, on the {1} monitor" -f $took, $where)
         if (-not (Test-Path (Join-Path $liveHome "local\live.txt"))) { Show-LookCounts $liveHome }
@@ -203,7 +203,7 @@ while ($true) {
     }
     $open = Start-LiveWindow
     if ($open -lt 0) { continue }
-    Invoke-ReadySound
+    Invoke-ReadySound $logFile
     $total = ([DateTime]::UtcNow - $newest).TotalSeconds
     Write-Live ("saved -> window back: {0:n1} s (build {1:n1} s, quit {2:n1} s, start {3:n1} s)" -f $total, $built,
         $quit, $open)
