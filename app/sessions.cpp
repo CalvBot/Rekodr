@@ -183,7 +183,8 @@ static void session_write_record(Session *s)
 static bool session_save(Session *s)
 {
     // Its folder's start clips it
-    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer, s->audio_own ? &s->audio : 0);
+    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer, s->audio_own ? &s->audio : 0, false,
+                         0, s->stem);
     if (!job) {
         log_line("session %u (%s): couldn't queue the save", s->id, s->name);
         if (s->state == SES_ASKING) s->state = SES_NOT_SAVED;
@@ -987,9 +988,10 @@ static u32 sessions_add_manual(i64 from_us, i64 to_us, const char *name, const P
 
 // The Timeline's Save session: a session made by hand from `idx` and saved with `audio`. It gets its record in Data
 // and shows under unsaved sessions if the save fails. No name typed: the game played most in the range, as an
-// automatic session would be named. The save's job, 0 if it isn't saving.
+// automatic session would be named. A `stem` names its file instead of the name template. The save's job, 0 if it
+// isn't saving.
 static u32 sessions_save_range(const BufferIdx &idx, i64 from_us, i64 to_us, const char *typed, const ClipAudio &audio,
-                               const Path *buffer)
+                               const Path *buffer, const char *stem = 0)
 {
     char name[128];
     str_set(name, typed);
@@ -1001,6 +1003,7 @@ static u32 sessions_save_range(const BufferIdx &idx, i64 from_us, i64 to_us, con
     if (Session *made = session_find(sid)) {
         made->audio = audio;
         made->audio_own = true;
+        if (stem) str_set(made->stem, stem);
     }
     sessions_save(sid);
     const Session *ses = session_find(sid);

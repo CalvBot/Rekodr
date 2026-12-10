@@ -1116,6 +1116,7 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "embed_style")) { i32 i = embed_style_find(value); c->embed_style = (u8)(i < 0 ? 0 : i); }
     else if (!strcmp(key, "clock_24h")) boolean(&c->clock_24h);
     else if (!strcmp(key, "timeline_live")) boolean(&c->timeline_live);
+    else if (!strcmp(key, "timeline_rows_by_time")) boolean(&c->timeline_rows_by_time);
     else if (!strcmp(key, "voice_mono")) boolean(&c->voice_mono);
     else if (!strcmp(key, "cam_on")) boolean(&c->cam_on);
     else if (!strcmp(key, "cam_device")) str_set(c->cam_device.s, value);
@@ -1384,6 +1385,7 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "save_height = %d\n", c.save_h);
     boolean("clock_24h", c.clock_24h);
     boolean("timeline_live", c.timeline_live);
+    boolean("timeline_rows_by_time", c.timeline_rows_by_time);
     fprintf(f, "popup_monitor = %d\npopup_corner = %s\n", c.popup_monitor, corner_name(c.popup_corner));
     fprintf(f, "popup_monitor_game = %d\npopup_corner_game = %s\n", c.popup_monitor_game,
             corner_name(c.popup_corner_game));

@@ -3769,6 +3769,77 @@ TEST(test_clip_per_selection)
     g_app.config.save_dir = keep;
 }
 
+// The save panel's lists: a save still running from the footage first, then the saves whose files are there and
+// whose footage is still in it, newest saved first or newest in the timeline first; and the footage's size in a range
+TEST(test_timeline_rows)
+{
+    static BufferIdx b;
+    b = {};
+    static VideoSeg seg;
+    i64 t0 = 7000 * TL_SEC;
+    seg = {};
+    seg.start_us = t0, seg.end_us = t0 + 100 * TL_SEC, seg.size = 1000;
+    b.segs = &seg, b.seg_count = 1, b.oldest_us = t0, b.newest_us = seg.end_us;
+    T(tl_range_bytes(b, t0 + 25 * TL_SEC, t0 + 75 * TL_SEC) == 500);
+    T(tl_range_bytes(b, t0 - 50 * TL_SEC, t0 + 10 * TL_SEC) == 100);
+
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-rows-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, dir.s, 0);
+    const wchar_t *names[] = {L"c.mp4", L"a.mp4", L"s.mp4", L"old.mp4"};
+    char paths[5][MAX_PATH * 3];
+    for (i32 i = 0; i < 4; i++) {
+        Path f = path_join(dir, names[i]);
+        if (FILE *h = _wfopen(f.s, L"wb")) fclose(h);
+        wide_to_utf8(f.s, paths[i], sizeof paths[i]);
+    }
+    Path missing = path_join(dir, L"missing.mp4");
+    wide_to_utf8(missing.s, paths[4], sizeof paths[4]);
+
+    static Saving was;
+    was = g_app.saving;
+    bool by_time = g_app.config.timeline_rows_by_time;
+    Saving &sv = g_app.saving;
+    sv = {};
+    sv.saved_loaded = true;
+    SavedRange rs[] = {{t0 + 20 * TL_SEC, t0 + 30 * TL_SEC, SAVE_CLIP, false, ""},    // c, saved first
+                       {t0, t0 + 10 * TL_SEC, SAVE_CLIP, false, ""},                    // a
+                       {t0, t0 + 60 * TL_SEC, SAVE_SESSION, false, ""},                 // s
+                       {t0 - 900 * TL_SEC, t0 - 800 * TL_SEC, SAVE_CLIP, false, ""},    // old: not in the footage
+                       {t0 + 40 * TL_SEC, t0 + 50 * TL_SEC, SAVE_CLIP, false, ""},      // missing: no file
+                       {t0 + 40 * TL_SEC, t0 + 50 * TL_SEC, SAVE_CLIP, true, ""}};      // gone
+    i32 file_of[] = {0, 1, 2, 3, 4, 4};
+    for (i32 i = 0; i < COUNT(rs); i++) {
+        sv.saved[sv.saved_count] = rs[i];
+        str_set(sv.saved[sv.saved_count++].path, paths[file_of[i]]);
+    }
+    sv.jobs[3] = {};
+    sv.jobs[3].id = 7, sv.jobs[3].kind = SAVE_CLIP, sv.jobs[3].state = SAVE_RUNNING;
+    sv.jobs[3].from_us = t0 + 70 * TL_SEC, sv.jobs[3].to_us = t0 + 80 * TL_SEC;
+    sv.jobs[5] = sv.jobs[3];
+    sv.jobs[5].id = 8, sv.jobs[5].kind = SAVE_PREVIEW; // Play's pieces aren't listed
+
+    g_app.config.timeline_rows_by_time = false;
+    tl_rows_make(b);
+    T(g_tl_row_count[0] == 3 && g_tl_rows[0][0].job == 7 && strstr(g_tl_rows[0][1].path, "a.mp4") &&
+      strstr(g_tl_rows[0][2].path, "c.mp4") && !strcmp(g_tl_rows[0][1].name, "a"));
+    T(g_tl_row_count[1] == 1 && strstr(g_tl_rows[1][0].path, "s.mp4") && !g_tl_rows[1][0].job);
+    g_app.config.timeline_rows_by_time = true;
+    tl_rows_make(b);
+    T(g_tl_row_count[0] == 3 && g_tl_rows[0][0].job == 7 && strstr(g_tl_rows[0][1].path, "c.mp4") &&
+      strstr(g_tl_rows[0][2].path, "a.mp4"));
+
+    g_app.config.timeline_rows_by_time = by_time;
+    g_app.saving = was;
+    g_tl_rows_of = 0;
+    g_tl_rows_saved = -1;
+    g_tl_row_count[0] = g_tl_row_count[1] = 0;
+    for (i32 i = 0; i < 4; i++) DeleteFileW(path_join(dir, names[i]).s);
+    RemoveDirectoryW(dir.s);
+}
+
 // Older footage where runs overlap: a Play piece maps its file as the save makes it. The earlier run is cut where
 // the next starts, segments the next run covers and ones with no length are left out, so the file's times and the
 // wall clock agree both ways and the map is as long as the file. A stretch with more segments than a piece holds

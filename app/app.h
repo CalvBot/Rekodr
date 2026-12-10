@@ -349,6 +349,7 @@ struct Config {
     ClipAudio clip_audio; // what saves' Mix takes and which tracks they keep (CLIP_AUDIO_DEFAULT)
     bool clock_24h;      // times of day as 21:04 rather than 9:04 pm (Windows' own format until changed)
     bool timeline_live; // the Timeline opens live: the playhead on the newest footage, the view following it (on)
+    bool timeline_rows_by_time; // the save panel lists its saves newest in the timeline first, not newest saved
     bool render_edits;   // an edited clip's file in Clips is its edit rendered, the original in Source (on)
     i32  save_h;         // the height a clip is kept at (SAVE_HEIGHTS), unless its game has its own; 0 = as recorded
     f32 share_max_mb;    // the biggest file Share makes, in MiB as Discord counts (20)
@@ -1197,9 +1198,15 @@ struct Timeline {
     TimelineFrame frames[48]; // the preview and the frames along the video row
     u32           frame_clock;
     i64           pending_key, failed_key, shown_key;
+    // The save panel: its tab (0 Clip, 1 Session) and each tab's name box, which follows the name template until
+    // something is typed in it
+    u8            save_tab;
+    char          clip_name[128];
     char          session_name[128];
-    ClipAudio     session_audio; // the session dialog's sound for its save: Options' Clip audio when it opens
-    bool          session_audio_open; // the dialog shows its sound chips
+    bool          clip_typed, session_typed;
+    ClipAudio     session_audio; // the Session tab's sound for its save: Options' Clip audio until changed there
+    bool          session_audio_set; // session_audio has been set from Options
+    bool          session_audio_open; // the Session tab shows its sound chips
     u32           job;          // the last save started here
     // Delete footage (erase.cpp): the selection asked about, then deleted
     bool          erase_ask;    // open the confirm next frame
@@ -1254,6 +1261,7 @@ struct Timeline {
     u64           play_frame_ms;
     i32           play_stalls;
     char          play_error[160];
+    char          row_play[512];   // a save from the save panel's lists shown in the preview (UTF-8); empty = none
 };
 // sessions.cpp: detecting sessions, the save popup, unsaved sessions (docs/SPEC.md, "1. Whole sessions").
 enum SessionState : u8 {
@@ -1286,8 +1294,9 @@ struct Session {
     bool         picked;           // its game was changed by hand (Change game); detection doesn't rename it
     Path         buffer;           // the buffer folder its footage is in: the buffer's when it was made, and where a
                                    // buffer move took it; another folder once the buffer setting changed without it
-    ClipAudio    audio;            // with audio_own, its save's sound (the Timeline's session dialog); in memory only
+    ClipAudio    audio;            // with audio_own, its save's sound (the Timeline's Session tab); in memory only
     bool         audio_own;
+    char         stem[128];        // its file's name typed on the Timeline; empty = the name template; in memory only
 };
 
 // A row that slides sideways (kit_strip_* in ui.cpp): where it is and where it's gliding to (px), and where and
