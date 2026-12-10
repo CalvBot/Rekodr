@@ -374,6 +374,7 @@ struct Config {
                          // is deleted (500)
     f32 share_keep_days; // share copies older than this are cleared from %TEMP%\Rekodr\share (7)
     f32 wave_keep_days;  // audio previews (waveforms) not opened for this long are deleted, 0 = kept (30)
+    i32 wave_ms;         // Waveform detail: a waveform value's span in ms, one of WAVE_MS_CHOICES (1)
 
     bool tooltips;     // hovering a control shows what it does and its key (asked in the first-run setup)
     bool flat_look;    // plain flat surfaces: no art texture, grain or see-through panels (off)

@@ -3249,6 +3249,23 @@ static void options_recording()
         c.buffer_size_own = true;
         options_apply(APPLY_RECORDER);
     }
+    {
+        // Taken up by streams and saves that start after a change; what's made stays as it was made
+        static const char *const detail[] = {"1 ms", "2 ms", "5 ms", "10 ms"};
+        static_assert(COUNT(detail) == COUNT(WAVE_MS_CHOICES), "a chip for each Waveform detail");
+        opt_row_begin("Waveform detail", "Finer shows more when zoomed in, and takes more space",
+                      kit_chip_row_w(detail, COUNT(detail)));
+        u32 lit = 0;
+        for (i32 i = 0; i < COUNT(detail); i++)
+            if (WAVE_MS_CHOICES[i] == wave_ms_valid(c.wave_ms)) lit = 1u << i;
+        i32 hit = kit_chip_row("wavems", detail, COUNT(detail), lit);
+        if (hit >= 0) {
+            c.wave_ms = WAVE_MS_CHOICES[hit];
+            log_line("options: waveform detail %d ms", c.wave_ms);
+            options_apply(APPLY_AUDIO);
+        }
+        opt_row_end();
+    }
     char used[32], free_text[32], holds[96];
     bytes_text((i64)rec.buffer_bytes, used, sizeof used);
     bytes_text(rec.free_bytes, free_text, sizeof free_text);
