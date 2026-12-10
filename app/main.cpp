@@ -893,6 +893,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     g_app.ui.setup_open = !g_app.config.setup_done;
     g_dev = g_app.config.dev_log || dev_env();
+    live_load();
     {
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(0, exe, MAX_PATH);
@@ -940,6 +941,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     webcam_start();
     if (g_app.ui.setup_open) ui_show(SCREEN_LIBRARY);
     if (command[0]) run_command(command);
+    live_start();
 
     // The main loop. While the window is hidden or idle it sleeps in GetMessage; it only draws while shown, for a
     // few frames after input or a change, or continuously while something animates (Present waits for vsync).
@@ -976,8 +978,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             frame_parts_reset();
             if (ui.frames_left > 0) ui.frames_left--;
         }
+        live_save(false);
     }
 
+    live_save(true);
     log_line("main: quitting");
     audio_stop(); // first, so no stream starts while the rest stops
     pipe_stop();
