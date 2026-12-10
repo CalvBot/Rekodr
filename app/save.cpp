@@ -174,13 +174,14 @@ static void clean_name(char *s)
     for (size_t n = strlen(s); n && s[n - 1] == '.'; n--) s[n - 1] = 0; // Windows drops trailing dots
 }
 
-// A readable name: the one set in Options (`a`, its entry, may be 0), else the games list's (Counter-Strike 2 from
-// cs2.exe), else "Overwatch" from overwatch.exe.
+// A readable name: the one set in Options (`a`, its entry, may be 0), else a VoiceStreams person's (voicestreams_name),
+// else the games list's (Counter-Strike 2 from cs2.exe), else "Overwatch" from overwatch.exe.
 static void display_name_of(const AppInfo *a, const char *exe, char *out, i32 cap)
 {
     GameInfo g;
     if (a && (a->name.s[0] || a->desc.s[0])) {
         snprintf(out, cap, "%s", a->name.s[0] ? a->name.s : a->desc.s);
+    } else if (voicestreams_name(exe, out, cap)) {
     } else if (gamedb_by_exe(exe, "", "", "", &g) && g.name[0]) {
         snprintf(out, cap, "%s", g.name);
     } else {

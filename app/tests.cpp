@@ -3882,6 +3882,52 @@ TEST(test_audio_fail_once)
     T(audio_fail_new(&last, 0x80070490u));
 }
 
+// A person in a Discord call through VoiceStreams: their track goes by a name from Options, else the exe's File
+// description (their username as typed), else the username in the exe's name, else their user id.
+TEST(test_voicestreams_names)
+{
+    char name[64], id[24];
+    T(voicestreams_person("discord-sam_k-450827036068544522.exe", name, sizeof name, id, sizeof id));
+    T(!strcmp(name, "sam_k") && !strcmp(id, "450827036068544522"));
+    T(voicestreams_person("discord-a-b.c-450827036068544522.exe", name, sizeof name, id, sizeof id));
+    T(!strcmp(name, "a-b.c"));
+    T(voicestreams_person("discord-450827036068544522.exe", name, sizeof name, id, sizeof id) && !name[0] &&
+      !strcmp(id, "450827036068544522"));
+    T(!voicestreams_person("discord.exe", name, sizeof name, id, sizeof id));
+    T(!voicestreams_person("discord-ptb.exe", name, sizeof name, id, sizeof id));
+    T(!voicestreams_person("discord-sam-1234.exe", name, sizeof name, id, sizeof id)); // too short for an id
+    T(!voicestreams_person("discord--450827036068544522.exe", name, sizeof name, id, sizeof id));
+    T(!voicestreams_person("discord-sam450827036068544522.exe", name, sizeof name, id, sizeof id));
+    T(!voicestreams_person("discord-sam-450827036068544522.dll", name, sizeof name, id, sizeof id));
+
+    static Config keep;
+    keep = g_app.config;
+    Config &c = g_app.config;
+    c.app_count = 0;
+    char shown[128];
+    audio_display_name(c, "discord-sam_k-450827036068544522.exe", shown, sizeof shown);
+    T(!strcmp(shown, "sam_k"));
+    audio_display_name(c, "discord-450827036068544522.exe", shown, sizeof shown);
+    T(!strcmp(shown, "450827036068544522"));
+    c.app_count = 1;
+    c.apps[0] = {};
+    str_set(c.apps[0].exe.s, "discord-sam_k-450827036068544522.exe");
+    str_set(c.apps[0].desc.s, "sam.k");
+    audio_display_name(c, c.apps[0].exe.s, shown, sizeof shown);
+    T(!strcmp(shown, "sam.k"));
+    str_set(c.apps[0].name.s, "Sam");
+    audio_display_name(c, c.apps[0].exe.s, shown, sizeof shown);
+    T(!strcmp(shown, "Sam"));
+    // A save names the track the same way
+    static SaveSettings s;
+    s = {};
+    display_name(s, "discord-sam_k-450827036068544522.exe", shown, sizeof shown);
+    T(!strcmp(shown, "sam_k"));
+    display_name(s, "overwatch.exe", shown, sizeof shown);
+    T(!strcmp(shown, "Overwatch"));
+    g_app.config = keep;
+}
+
 // A name given to javaw.exe in Options names no game: each run is what was found out about it (vanilla is Minecraft,
 // a modpack is the modpack), while any other exe's given name stands.
 TEST(test_java_given_name)
