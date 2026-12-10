@@ -1727,6 +1727,29 @@ static void tl_live_set(bool on, i64 now)
     log_line("timeline: live %s", on ? "on" : "off");
 }
 
+// The view on the selection, with 8% of the view free before In and after Out
+static void tl_zoom_to_sel(i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    i64 span = tl.sel_out - tl.sel_in;
+    tl.follow = false;
+    tl.view_span_us = span * 100 / 84;
+    if (tl.view_span_us < TL_MIN_SPAN) tl.view_span_us = TL_MIN_SPAN;
+    tl.view_end_us = tl.sel_out + (tl.view_span_us - span) / 2;
+    tl_clamp_view(now);
+}
+
+// The view on the whole buffer, zoomed all the way out
+static void tl_zoom_all(const BufferIdx &b, i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    i64 have = now - (b.oldest_us ? b.oldest_us : now - TL_DAY);
+    tl.view_span_us = have * 30 / 28; // the whole buffer inside the margins
+    tl.view_end_us = now + tl.view_span_us / 30;
+    tl.follow = false;
+    tl_clamp_view(now);
+}
+
 static void tl_zoom(f64 factor, i64 around, i64 now)
 {
     Timeline &tl = g_app.timeline;
@@ -3186,13 +3209,7 @@ static void tl_zoom_bar(ImDrawList *dl, const TlCanvas &c, f32 y_zoom, f32 zoom_
         tl_clamp_view(now);
     }
     if (ImGui::IsItemDeactivated()) grab = 0;
-    if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        i64 have = now - (b.oldest_us ? b.oldest_us : now - TL_DAY);
-        tl.view_span_us = have * 30 / 28; // the whole buffer inside the margins
-        tl.view_end_us = now + tl.view_span_us / 30;
-        tl.follow = false;
-        tl_clamp_view(now);
-    }
+    if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) tl_zoom_all(b, now);
     if ((hot && !active && (over == 1 || over == 2)) || (active && (grab == 1 || grab == 2)))
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     wa_draw_viewbar(dl, bx0, bx0 + bw, y_zoom, bx(tl.view_end_us - tl.view_span_us), bx(tl.view_end_us), hot,
@@ -4409,7 +4426,7 @@ static void screen_timeline()
     tl_preview(dl, top, avail, top_h, play);
     Player &pl = tl.player;
 
-    // --- One row under the preview: Play and the playhead's time, zoom and pan, what's going on, then the selection
+    // --- One row under the preview: Play and the playhead's time, Live, what's going on, then the selection
     // and its saves on the right. Every part has its own place, so nothing moves.
     {
         bool busy = tl.job_edit || tl_sharing(); // waiting for the save to open the editor, or a Share's save
@@ -4433,29 +4450,7 @@ static void screen_timeline()
         x += ImGui::CalcTextSize(clock_w).x + 18 * s;
         ImGui::PopFont();
 
-        // Zoom and pan
-        i64 centre = tl.view_end_us - tl.view_span_us / 2;
         ImGui::SetCursorScreenPos(ImVec2(x, ty));
-        kit_next_tip("Zoom out", "-");
-        if (kit_icon_button(ICON_ZOOM_OUT, "##zoom_out", KIT_GHOST, tl.view_span_us < tl_max_span(b, now)))
-            tl_zoom(2, centre, now);
-        ImGui::SameLine(0, 2 * s);
-        kit_next_tip("Zoom in", "+");
-        if (kit_icon_button(ICON_ZOOM_IN, "##zoom_in", KIT_GHOST, tl.view_span_us > TL_MIN_SPAN)) tl_zoom(0.5, centre, now);
-        ImGui::SameLine(0, 10 * s);
-        kit_next_tip("Earlier");
-        if (kit_icon_button(ICON_LEFT, "##earlier")) {
-            tl.follow = false;
-            tl.view_end_us -= tl.view_span_us / 2;
-            tl_clamp_view(now);
-        }
-        ImGui::SameLine(0, 2 * s);
-        kit_next_tip("Later");
-        if (kit_icon_button(ICON_RIGHT, "##later", KIT_GHOST, !tl.follow)) {
-            tl.view_end_us += tl.view_span_us / 2;
-            tl_clamp_view(now);
-        }
-        ImGui::SameLine(0, 10 * s);
         // Live: the playhead on the newest footage, in red. Clicking or dragging the playhead leaves it.
         bool live = !tl.playhead_us;
         if (kit_toggle("##live", &live)) tl_live_set(live, now);
@@ -4514,12 +4509,24 @@ static void screen_timeline()
         tl_erase_dialog();
         tl_replace_dialog();
 
-        // The selection: start, end and length, and a button to clear it
+        // The selection: start, end and length, a button to clear it, and before that one (its place kept while
+        // there's no selection) that zooms to it and, pressed again, out to the whole buffer
         const char *edge_w = g_app.config.clock_24h ? "00:00:00.0" : "00:00:00.0 pm";
         char sel_max[64];
         snprintf(sel_max, sizeof sel_max, "%s - %s   00 min 00.0 s", edge_w, edge_w);
         f32 sel_w = ImGui::CalcTextSize(sel_max).x;
-        f32 x_clear = xr - 14 * s - fh, xs = x_clear - 6 * s - sel_w;
+        f32 x_clear = xr - 14 * s - fh, x_fit = x_clear - 2 * s - fh, xs = x_fit - 6 * s - sel_w;
+        static bool fitted; // the last press zoomed to the selection: the next shows the whole buffer
+        if (!has_sel) fitted = false;
+        else {
+            ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
+            kit_next_tip(fitted ? "Show the whole timeline" : "Zoom to In/Out");
+            if (kit_icon_button(fitted ? ICON_ZOOM_OUT : ICON_FIT, "##fit_sel")) {
+                if (fitted) tl_zoom_all(b, now);
+                else tl_zoom_to_sel(now);
+                fitted = !fitted;
+            }
+        }
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
         kit_next_tip("Clear the selection");
         if (kit_icon_button(ICON_CLOSE, "##clear", KIT_GHOST, has_sel)) tl.sel_in = tl.sel_out = 0;
@@ -4538,7 +4545,7 @@ static void screen_timeline()
                 ink = COL_TEXT;
             }
             f32 sw = ImGui::CalcTextSize(sel).x;
-            text_clipped(dl, ImVec2(sw < sel_w ? x_clear - 6 * s - sw : xs, mid), sel_w, col32(ink), sel);
+            text_clipped(dl, ImVec2(sw < sel_w ? x_fit - 6 * s - sw : xs, mid), sel_w, col32(ink), sel);
         }
 
         // What's going on, between: Play getting ready, or the last save here. A running save can be cancelled.
