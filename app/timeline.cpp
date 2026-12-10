@@ -1162,6 +1162,25 @@ static bool tl_has_video(const BufferIdx &b, i64 a, i64 z)
     return false;
 }
 
+// The bytes of the buffer's segments (video and sound) in [a, z]: each segment's share of its size by time, about
+// what a clip saved as recorded takes.
+static u64 tl_range_bytes(const BufferIdx &b, i64 a, i64 z)
+{
+    f64 bytes = 0;
+    for (i32 i = 0; i < b.seg_count; i++) {
+        const VideoSeg &g = b.segs[i];
+        i64 lo = g.start_us > a ? g.start_us : a, hi = g.end_us < z ? g.end_us : z;
+        if (hi > lo && g.end_us > g.start_us) bytes += (f64)g.size * (f64)(hi - lo) / (f64)(g.end_us - g.start_us);
+    }
+    for (i32 i = 0; i < b.audio_seg_count; i++) {
+        const AudioSeg &g = b.audio_segs[i];
+        if (g.open) continue;
+        i64 lo = g.start_us > a ? g.start_us : a, hi = g.end_us < z ? g.end_us : z;
+        if (hi > lo && g.end_us > g.start_us) bytes += (f64)g.size * (f64)(hi - lo) / (f64)(g.end_us - g.start_us);
+    }
+    return (u64)bytes;
+}
+
 // The names the session box suggests: the games in the selection first, then the rest of the buffer, the games in
 // Options and the games in the library, so a game that was only watched (not played here) can still be picked.
 // Made when the box opens.
@@ -1225,9 +1244,11 @@ static bool tl_save(SaveKind kind, bool edit)
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
     u32 id = 0;
     if (kind == SAVE_SESSION)
-        id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, tl.session_name, tl.session_audio, &tl.idx_dir);
+        id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, "",
+                                 tl.session_audio_set ? tl.session_audio : g_app.config.clip_audio, &tl.idx_dir,
+                                 tl.session_typed ? tl.session_name : 0);
     else
-        id = save_range(tl.sel_in, tl.sel_out, kind, "", &tl.idx_dir, 0, true);
+        id = save_range(tl.sel_in, tl.sel_out, kind, "", &tl.idx_dir, 0, true, 0, tl.clip_typed ? tl.clip_name : 0);
     if (!id) return false;
     tl.job = id;
     if (SaveJobView *v = save_view(id)) v->source = true; // the timeline's clips are kept as recorded
@@ -1404,6 +1425,7 @@ static void tl_play_stop()
                tl.next.path.s[0] || tl.rest.job || tl.rest.path.s[0];
     player_close(&tl.player);
     player_close(&tl.ahead);
+    tl.row_play[0] = 0;
     tl_piece_drop(tl.play);
     tl_piece_drop(tl.next);
     tl_piece_drop(tl.rest);
@@ -1527,6 +1549,14 @@ static void tl_play_toggle()
 {
     Timeline &tl = g_app.timeline;
     Player &p = tl.player;
+    if (tl.row_play[0]) { // a save from the save panel: pause and play it
+        if (!p.paused && !p.ended) player_pause(&p);
+        else {
+            if (p.ended) player_seek(&p, 0);
+            player_play(&p);
+        }
+        return;
+    }
     if (tl.play.job) { // still building: Pause keeps it as the resting playhead's piece, so Play starts it at once
         PlayPiece r = tl.play;
         tl.play = {};
@@ -1631,6 +1661,11 @@ static void tl_play_update()
         pc = {};
         return -1;
     };
+    if (tl.row_play[0]) { // a save from the save panel: until the playhead is moved, or it's closed
+        if (!p.open || tl.playhead_us != tl.play_set_us) tl_play_stop();
+        else player_update(&p);
+        return;
+    }
     i32 r = settle(tl.play);
     if (r < 0) str_set(tl.play_error, why);
     if (r > 0) {
@@ -2081,7 +2116,8 @@ static void tl_keys(i64 now)
         tl_clip_act(TL_ACT_SAVE);
     bool has_sel = tl.sel_in && tl.sel_out > tl.sel_in;
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        if (has_sel) {
+        if (tl.row_play[0]) tl_play_stop(); // back to the footage
+        else if (has_sel) {
             tl.sel_in = tl.sel_out = 0;
             log_line("timeline: selection cleared");
         } else tl_quick_done();
@@ -2090,7 +2126,7 @@ static void tl_keys(i64 now)
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) { // with an in and out: in to out, carrying on inside them
         i64 at = tl_playhead();
         bool playing = tl.play.job || (tl.player.open && !tl.player.paused);
-        if (has_sel && !playing && (at < tl.sel_in || at >= tl.sel_out)) tl_play_selection();
+        if (has_sel && !playing && !tl.row_play[0] && (at < tl.sel_in || at >= tl.sel_out)) tl_play_selection();
         else tl_play_toggle();
     }
     i64 centre = tl.view_end_us - tl.view_span_us / 2;
@@ -2296,6 +2332,380 @@ static void tl_saved_open(const char *path)
         return;
     }
     ShellExecuteW(0, L"open", w.s, 0, 0, SW_SHOWNORMAL);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The save panel's lists: the clips (and the sessions) saved from the footage shown whose files are still there
+
+struct TlSaveRow {
+    char    path[512]; // UTF-8
+    char    name[128]; // the file name without its extension
+    i64     a, z;      // where it was saved from
+    u64     size;
+    i64     saved_us;  // the file's time
+    u64     fresh_ms;  // GetTickCount64 when it first showed in the list, 0 = there from the start
+    bool    listed;    // `it` is its library card
+    LibItem it;
+    u32     job;       // a save still running (or waiting): its job, the row greyed with its progress; 0 = saved
+};
+
+static TlSaveRow g_tl_rows[2][256]; // [0] clips, [1] sessions
+static i32 g_tl_row_count[2];
+static u64 g_tl_rows_ms;            // GetTickCount64 of the last make; 0 = make them again now
+static i32 g_tl_rows_saved = -1;    // sv.saved_count and lib.item_count then
+static i32 g_tl_rows_items = -1;
+static const BufferIdx *g_tl_rows_of;
+static bool g_tl_rows_by_time;
+static bool g_tl_rows_top[2];       // a new save showed: the list scrolls back to its top
+static u32 g_tl_rows_jobs;          // the saves running then (tl_rows_jobs)
+
+// The clip and session saves running or waiting, summed up so a change is seen
+static u32 tl_rows_jobs()
+{
+    u32 sum = 0;
+    for (const SaveJobView &v : g_app.saving.jobs)
+        if (v.id && v.state < SAVE_DONE && (v.kind == SAVE_CLIP || v.kind == SAVE_SESSION)) sum = sum * 31 + v.id;
+    return sum;
+}
+
+// Sorts `n` rows in place, keeping the order of equal ones: the newest save job first, or (`by_time`) the newest in
+// the timeline first.
+static void tl_rows_sort(TlSaveRow *rows, i32 n, bool by_time)
+{
+    static TlSaveRow t;
+    for (i32 i = 1; i < n; i++) {
+        t = rows[i];
+        i32 j = i;
+        for (; j > 0 && (by_time ? rows[j - 1].a < t.a : rows[j - 1].job < t.job); j--) rows[j] = rows[j - 1];
+        rows[j] = t;
+    }
+}
+
+// Makes both lists: the saves still running from this footage at the top, then saved.tsv's, newest saved first or
+// newest in the timeline first. A row that wasn't there in the last make for the same footage is fresh.
+static void tl_rows_make(const BufferIdx &b)
+{
+    const Saving &sv = g_app.saving;
+    static TlSaveRow before[256];
+    for (i32 k = 0; k < 2; k++) {
+        bool sessions = k == 1, same = g_tl_rows_of == &b && g_tl_rows_saved >= 0;
+        i32 had = g_tl_row_count[k];
+        memcpy(before, g_tl_rows[k], had * sizeof before[0]);
+        i32 n = 0, running = 0;
+        for (i32 i = COUNT(sv.jobs) - 1; i >= 0 && n < COUNT(g_tl_rows[k]); i--) {
+            const SaveJobView &v = sv.jobs[i];
+            if (!v.id || v.state >= SAVE_DONE || v.kind != (sessions ? SAVE_SESSION : SAVE_CLIP) ||
+                !tl_has_video(b, v.from_us, v.to_us))
+                continue;
+            TlSaveRow &row = g_tl_rows[k][n++];
+            row = {};
+            row.job = v.id;
+            row.a = v.from_us;
+            row.z = v.to_us;
+        }
+        tl_rows_sort(g_tl_rows[k], n, false);
+        running = n;
+        for (i32 i = sv.saved_count - 1; i >= 0 && n < COUNT(g_tl_rows[k]); i--) {
+            const SavedRange &r = sv.saved[i];
+            if (r.gone || (r.kind == SAVE_SESSION) != sessions || !tl_has_video(b, r.from_us, r.to_us)) continue;
+            TlSaveRow &row = g_tl_rows[k][n];
+            row = {};
+            str_set(row.path, r.path);
+            row.a = r.from_us;
+            row.z = r.to_us;
+            i32 c = lib_find_file(r.path);
+            if (c >= 0) {
+                row.listed = true;
+                row.it = g_app.library.items[c];
+                row.size = row.it.size;
+                row.saved_us = row.it.mtime_us;
+            } else { // not listed yet: from the file itself
+                wchar_t w[MAX_PATH * 2];
+                utf8_to_wide(r.path, w, COUNT(w));
+                WIN32_FILE_ATTRIBUTE_DATA fa = {};
+                if (!GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) continue;
+                row.size = ((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+                row.saved_us = filetime_to_us(fa.ftLastWriteTime);
+            }
+            const char *file = strrchr(r.path, '\\');
+            str_set(row.name, file ? file + 1 : r.path);
+            if (char *dot = strrchr(row.name, '.')) *dot = 0;
+            row.fresh_ms = same ? GetTickCount64() : 0;
+            for (i32 j = 0; j < had; j++)
+                if (!_stricmp(before[j].path, row.path)) {
+                    row.fresh_ms = before[j].fresh_ms;
+                    break;
+                }
+            if (row.fresh_ms && row.fresh_ms == GetTickCount64() && same) g_tl_rows_top[k] = true;
+            n++;
+        }
+        if (g_app.config.timeline_rows_by_time) // newest in the timeline first; the same place, newest saved first
+            tl_rows_sort(g_tl_rows[k] + running, n - running, true);
+        g_tl_row_count[k] = n;
+    }
+    g_tl_rows_of = &b;
+    g_tl_rows_saved = sv.saved_count;
+    g_tl_rows_items = g_app.library.item_count;
+    g_tl_rows_by_time = g_app.config.timeline_rows_by_time;
+    g_tl_rows_jobs = tl_rows_jobs();
+    g_tl_rows_ms = GetTickCount64();
+}
+
+// The lists, made again when a save starts or ends, the library changes, the order does, or every 2 s.
+static void tl_rows_update(const BufferIdx &b)
+{
+    saved_load();
+    if (g_tl_rows_of != &b || g_tl_rows_saved != g_app.saving.saved_count ||
+        g_tl_rows_items != g_app.library.item_count || g_tl_rows_by_time != g_app.config.timeline_rows_by_time ||
+        g_tl_rows_jobs != tl_rows_jobs() ||
+        GetTickCount64() - g_tl_rows_ms >= 2000)
+        tl_rows_make(b);
+}
+
+// Shows the save at `path` (UTF-8) in the preview, playing from its start. Play and Space pause and play it; a
+// click on the timeline or Esc goes back to the footage.
+static void tl_row_preview(const char *path)
+{
+    Timeline &tl = g_app.timeline;
+    tl_play_stop();
+    tl.play_error[0] = 0;
+    Path w = {};
+    utf8_to_wide(path, w.s, COUNT(w.s));
+    if (tl.player.id != 5) tl.player.id = 2;
+    if (!player_open(&tl.player, w, 0, true)) {
+        str_set(tl.play_error, "This file couldn't be played");
+        return;
+    }
+    str_set(tl.row_play, path);
+    tl.play_set_us = tl.playhead_us;
+    log_line("timeline: previewing %s", path);
+}
+
+static char g_tl_ren_path[512]; // the row being renamed (UTF-8); empty = none
+static char g_tl_ren_buf[256];
+static bool g_tl_ren_focus;
+
+// Renames the row's file to what's typed, as the Library's Rename does. True when done or unchanged.
+static bool tl_row_rename(const TlSaveRow &row)
+{
+    Library &lib = g_app.library;
+    if (!row.listed) return true;
+    lib.target = row.it;
+    lib.rename_display_name = false;
+    lib.rename_error[0] = 0;
+    str_set(lib.rename_buf, g_tl_ren_buf);
+    if (lib_rename_apply()) {
+        g_tl_rows_ms = 0;
+        return true;
+    }
+    Timeline &tl = g_app.timeline;
+    str_set(tl.note, lib.rename_error);
+    tl.note_warn = true;
+    return false;
+}
+
+static void tl_row_saving(const TlSaveRow &row, f32 w);
+
+// One row, `w` wide at the cursor: the picture with its length (a click shows it in the preview), the name (a
+// double-click renames it) over when it was saved and its size, Edit, and Share with its arrow.
+static void tl_row_draw(const TlSaveRow &row, f32 w)
+{
+    if (row.job) return tl_row_saving(row, w);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 pad = kit_px(5), th = kit_px(40), tw = floorf(th * 16 / 9), h = th + 2 * pad, fh = ImGui::GetFrameHeight();
+    f32 share_w = kit_px(104), gap = kit_px(6);
+    ImVec2 a = ImGui::GetCursorScreenPos(), z(a.x + w, a.y + h);
+    ImGui::PushID(row.path);
+    dl->AddRectFilled(a, z, col32(COL_PANEL2), kit_px(8));
+    u64 age = row.fresh_ms ? GetTickCount64() - row.fresh_ms : 0;
+    if (row.fresh_ms && age < 2500) { // a new save, outlined for a moment
+        dl->AddRect(a, z, col32(COL_ACCENT, age < 1500 ? 1.f : (2500 - age) / 1000.f), kit_px(8), 0, kit_px(1.5f));
+        ui_wake();
+    }
+
+    // The picture: a click shows the save in the preview
+    ImVec2 t0(a.x + pad, a.y + pad), t1(t0.x + tw, t0.y + th);
+    ImGui::SetCursorScreenPos(t0);
+    if (ImGui::InvisibleButton("##pic", ImVec2(tw, th))) tl_row_preview(row.path);
+    bool pic_hot = ImGui::IsItemHovered();
+    LibThumb *thumb = row.listed ? lib_thumb(row.it) : 0;
+    f32 round = kit_px(6);
+    if (thumb && thumb->srv)
+        dl->AddImageRounded((ImTextureID)(intptr_t)thumb->srv, t0, t1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE,
+                            round);
+    else dl->AddRectFilled(t0, t1, col32(COL_PANEL), round);
+    if (pic_hot) {
+        dl->AddRectFilled(t0, t1, IM_COL32(0, 0, 0, 60), round);
+        lib_play_mark(dl, ImVec2((t0.x + t1.x) / 2, (t0.y + t1.y) / 2), kit_px(14));
+    }
+    char len[32];
+    f64 secs = row.listed && row.it.info.duration > 0 ? row.it.info.duration : (f64)(row.z - row.a) / 1e6;
+    fmt_time(secs, len, sizeof len);
+    ImGui::PushFont(g_font_small);
+    badge(dl, ImVec2(t1.x - kit_px(3), t1.y - kit_px(3)), true, true, len);
+    ImGui::PopFont();
+
+    // Share (its arrow: the Share menu) on the right, Edit before it
+    f32 xs = z.x - pad - share_w, xe = xs - gap - fh, by = floorf(a.y + (h - fh) / 2);
+    ImGui::SetCursorScreenPos(ImVec2(xe, by));
+    kit_next_tip("Edit");
+    if (kit_icon_button(ICON_EDIT, "##edit", KIT_SECONDARY)) {
+        log_line("timeline: editing %s", row.path);
+        ui_show(SCREEN_EDITOR);
+        editor_open_file(row.path);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(xs, by));
+    if (row.listed) lib_share_split("##share", row.it, share_w);
+    else kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0), false, false);
+
+    // The name, renamed in place on a double-click, over when it was saved and its size
+    f32 nx = t1.x + kit_px(10), nw = xe - gap - nx;
+    f32 lh = g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize, ny = floorf(a.y + (h - lh) / 2);
+    bool renaming = !strcmp(g_tl_ren_path, row.path);
+    if (renaming) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(4), kit_px(1)));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, kit_px(4));
+        ImGui::SetCursorScreenPos(ImVec2(nx - kit_px(4), ny - kit_px(1)));
+        ImGui::SetNextItemWidth(nw + kit_px(4));
+        if (g_tl_ren_focus) {
+            ImGui::SetKeyboardFocusHere();
+            g_tl_ren_focus = false;
+        }
+        bool enter = ImGui::InputText("##rename", g_tl_ren_buf, sizeof g_tl_ren_buf,
+                                      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        bool left = ImGui::IsItemDeactivated(), esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        ImGui::PopStyleVar(2);
+        if (esc) g_tl_ren_path[0] = 0;
+        else if (enter || left) {
+            if (tl_row_rename(row)) g_tl_ren_path[0] = 0;
+            else g_tl_ren_focus = true;
+        }
+    } else {
+        ImGui::SetCursorScreenPos(ImVec2(nx, ny));
+        ImGui::InvisibleButton("##name", ImVec2(nw > 1 ? nw : 1, lh));
+        if (row.listed && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            str_set(g_tl_ren_path, row.path);
+            str_set(g_tl_ren_buf, row.name);
+            g_tl_ren_focus = true;
+        }
+        ImGui::PushFont(g_font_bold);
+        text_clipped(dl, ImVec2(nx, ny), nw, col32(COL_TEXT), row.name);
+        ImGui::PopFont();
+    }
+    char when[48], size[24], line[96];
+    fmt_when(row.saved_us, when, sizeof when);
+    fmt_size(row.size, size, sizeof size);
+    snprintf(line, sizeof line, "%s  %s", when, size);
+    ImGui::PushFont(g_font_small);
+    text_clipped(dl, ImVec2(nx, ny + g_font_bold->FontSize + kit_px(2)), nw, col32(COL_DIM), line);
+    ImGui::PopFont();
+
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(a);
+    ImGui::Dummy(ImVec2(w, h));
+}
+
+// A save still running, `w` wide at the cursor: a row like a saved one, greyed, with Edit and Share off, "Saving...
+// NN%" under its name and a thin bar along its bottom.
+static void tl_row_saving(const TlSaveRow &row, f32 w)
+{
+    const SaveJobView *v = save_view(row.job);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 pad = kit_px(5), th = kit_px(40), tw = floorf(th * 16 / 9), h = th + 2 * pad, fh = ImGui::GetFrameHeight();
+    f32 share_w = kit_px(104), gap = kit_px(6), round = kit_px(8);
+    ImVec2 a = ImGui::GetCursorScreenPos(), z(a.x + w, a.y + h);
+    ImGui::PushID((i32)row.job);
+    dl->AddRectFilled(a, z, col32(COL_PANEL2), round);
+    ImVec2 t0(a.x + pad, a.y + pad), t1(t0.x + tw, t0.y + th);
+    dl->AddRectFilled(t0, t1, col32(COL_PANEL), kit_px(6));
+    char len[32];
+    fmt_time((f64)(row.z - row.a) / 1e6, len, sizeof len);
+    ImGui::PushFont(g_font_small);
+    badge(dl, ImVec2(t1.x - kit_px(3), t1.y - kit_px(3)), true, true, len);
+    ImGui::PopFont();
+
+    f32 xs = z.x - pad - share_w, xe = xs - gap - fh, by = floorf(a.y + (h - fh) / 2);
+    ImGui::SetCursorScreenPos(ImVec2(xe, by));
+    kit_icon_button(ICON_EDIT, "##edit", KIT_SECONDARY, false);
+    ImGui::SetCursorScreenPos(ImVec2(xs, by));
+    kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0), false, false);
+
+    // Its name: the file's once the save knows it, else the one the name template gives
+    char name[256];
+    const char *file = v ? strrchr(v->path, '\\') : 0;
+    if (file) str_set(name, file + 1);
+    else save_file_name(v ? v->game_exe : "", v ? v->name : "", row.a, name, sizeof name);
+    if (char *dot = strrchr(name, '.')) *dot = 0;
+    f32 progress = v && v->state == SAVE_RUNNING ? v->progress : 0;
+    f32 nx = t1.x + kit_px(10), nw = xe - gap - nx;
+    f32 lh = g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize, ny = floorf(a.y + (h - lh) / 2);
+    ImGui::PushFont(g_font_bold);
+    text_clipped(dl, ImVec2(nx, ny), nw, col32(COL_DIM), name);
+    ImGui::PopFont();
+    char line[32];
+    snprintf(line, sizeof line, "Saving... %d%%", (int)(progress * 100));
+    ImGui::PushFont(g_font_small);
+    text_clipped(dl, ImVec2(nx, ny + g_font_bold->FontSize + kit_px(2)), nw, col32(COL_DIM), line);
+    ImGui::PopFont();
+    f32 bh = kit_px(3), bx0 = a.x + round, bx1 = z.x - round;
+    dl->AddRectFilled(ImVec2(bx0, z.y - bh - kit_px(2)), ImVec2(bx1, z.y - kit_px(2)), col32(COL_PANEL), bh / 2);
+    if (progress > 0)
+        dl->AddRectFilled(ImVec2(bx0, z.y - bh - kit_px(2)), ImVec2(bx0 + (bx1 - bx0) * progress, z.y - kit_px(2)),
+                          col32(COL_ACCENT), bh / 2);
+    ui_wake();
+
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(a);
+    ImGui::Dummy(ImVec2(w, h));
+}
+
+// The lists' order, centred in a..z when it fits there: newest saved first, or newest in the timeline first.
+// Remembered.
+static void tl_rows_order(ImVec2 a, ImVec2 z)
+{
+    static const char *const labels[] = {"Recent", "Timeline"};
+    ImGui::PushFont(g_font_small);
+    ImGuiStyle &st = ImGui::GetStyle();
+    f32 item_w = 0;
+    for (const char *l : labels) item_w = fmaxf(item_w, ImGui::CalcTextSize(l).x + 2 * st.FramePadding.x);
+    f32 h = ImGui::GetFrameHeight();
+    if (z.x - a.x < 2 * item_w + kit_px(6)) {
+        ImGui::PopFont();
+        return;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(floorf((a.x + z.x) / 2 - item_w - kit_px(3)), floorf(a.y + (z.y - a.y - h) / 2)));
+    i32 sel = g_app.config.timeline_rows_by_time ? 1 : 0;
+    if (kit_segmented("##tlrows_order", labels, 2, &sel, item_w)) {
+        g_app.config.timeline_rows_by_time = sel == 1;
+        config_save(g_app.config, g_app.paths);
+        log_line("timeline: saves listed %s", sel ? "in timeline order" : "newest saved first");
+    }
+    ImGui::PopFont();
+}
+
+// The clips (or sessions) saved from the footage shown, in a..z: they scroll, with no scrollbar.
+static void tl_rows_list(bool sessions, ImVec2 a, ImVec2 z)
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx) return;
+    tl_rows_update(*tl.idx);
+    i32 k = sessions ? 1 : 0;
+    ImGui::SetCursorScreenPos(a);
+    ImVec2 size(z.x - a.x, z.y - a.y);
+    if (size.x < 1 || size.y < 1) return;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, kit_px(6)));
+    if (ImGui::BeginChild(sessions ? "##tlrows_s" : "##tlrows_c", size, ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground)) {
+        if (g_tl_rows_top[k]) {
+            ImGui::SetScrollY(0);
+            g_tl_rows_top[k] = false;
+        }
+        for (i32 i = 0; i < g_tl_row_count[k]; i++) tl_row_draw(g_tl_rows[k][i], size.x);
+        kit_scroll_fade_window(COL_PANEL);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
 }
 
 // The time between frames along the video row for frames at least `least` apart; 0 when zoomed out too far for them.
@@ -4657,7 +5067,6 @@ static void screen_timeline()
         i32 game_count = has_sel ? games_in(b, tl.sel_in, tl.sel_out, games, COUNT(games)) : 0;
         bool has_video = has_sel && tl_has_video(b, tl.sel_in, tl.sel_out);
         bool can = has_video && !busy;
-        const f32 bgap = 8 * s;
         f32 ty = y_tools, x = top.x, mid = floorf(ty + (fh - ImGui::GetFontSize()) / 2);
         const char *clock_w = g_app.config.clock_24h ? "00:00:00" : "00:00:00 pm";
 
@@ -4709,49 +5118,147 @@ static void screen_timeline()
         ImGui::TextUnformatted("Live");
         ImGui::PopStyleColor();
 
-        // The saves, top left of the save panel, then Delete footage. Save clip's arrow (or a right-click) opens its
-        // menu: Share, and Save and edit. A running Share makes Save clip its Cancel (the X in its ring), then says how
-        // it went.
-        const f32 ppad = 14 * s;
-        f32 w1 = 136 * s, w3 = 108 * s;
-        ImGui::SetCursorScreenPos(ImVec2(panel_a.x + ppad, panel_a.y + ppad));
+        // The save panel. Its top row: tabs Clip and Session, the name box, the game. Under it a session's sound, then
+        // the selection's length and size, the list's order and Save; then what was saved from this footage, down to
+        // the bottom. A running Share makes Save its Cancel (the X in its ring).
+        const f32 ppad = 14 * s, sp_w = panel_z.x - panel_a.x - 2 * ppad;
+        f32 sp_x = panel_a.x + ppad, sp_y = panel_a.y + ppad;
+        if (g_tl_session_show) { // `show session`
+            tl.save_tab = 1;
+            tl.session_audio_open = g_tl_session_show == 2;
+            g_tl_session_show = 0;
+        }
+        ImGui::SetCursorScreenPos(ImVec2(sp_x, sp_y));
+        {
+            static const char *const tabs[] = {"Clip", "Session"};
+            i32 tab = tl.save_tab;
+            if (kit_segmented("##tltab", tabs, 2, &tab)) tl.save_tab = (u8)tab;
+        }
+        bool session_tab = tl.save_tab == 1;
+        f32 name_x = ImGui::GetItemRectMax().x + 10 * s;
+
+        // The game played most in the selection, its icon and name, at the right
+        const f32 game_w = 150 * s, gi = 20 * s;
+        f32 game_x = sp_x + sp_w - game_w;
+        if (game_count) {
+            char game[96];
+            audio_display_name(g_app.config, games[0].exe, game, sizeof game);
+            game_icon_tile(dl, game, ImVec2(game_x, sp_y + (fh - gi) / 2), gi, 4 * s);
+            text_clipped(dl, ImVec2(game_x + gi + 8 * s, floorf(sp_y + (fh - ImGui::GetFontSize()) / 2)),
+                         game_w - gi - 8 * s, col32(COL_TEXT), game);
+        }
+
+        // The name box: the name template's name for the selection until something is name_typed in it
+        char *name = session_tab ? tl.session_name : tl.clip_name;
+        bool *name_typed = session_tab ? &tl.session_typed : &tl.clip_typed;
+        if (!*name_typed) {
+            if (has_sel) save_file_name(game_count ? games[0].exe : "", "", tl.sel_in, name, sizeof tl.clip_name);
+            else name[0] = 0;
+        }
+        ImGui::SetCursorScreenPos(ImVec2(name_x, sp_y));
+        ImGui::SetNextItemWidth(game_x - 10 * s - name_x);
+        ImGui::InputText(session_tab ? "##tlname_s" : "##tlname_c", name, sizeof tl.clip_name);
+        if (ImGui::IsItemEdited()) {
+            *name_typed = false;
+            for (const char *ch = name; *ch && !*name_typed; ch++) *name_typed = *ch != ' ';
+        }
+        sp_y += fh + 8 * s;
+
+        // A session's sound: one line saying what the main track takes, opening to Clip audio's chips for this save
+        if (session_tab) {
+            if (!tl.session_audio_set) {
+                tl.session_audio = g_app.config.clip_audio;
+                tl.session_audio_set = true;
+            }
+            char what[160];
+            clip_audio_text(tl.session_audio, what, sizeof what);
+            ImGui::SetCursorScreenPos(ImVec2(sp_x, sp_y));
+            if (ImGui::InvisibleButton("##sound", ImVec2(sp_w, fh))) tl.session_audio_open = !tl.session_audio_open;
+            bool hot = ImGui::IsItemHovered();
+            f32 ty2 = floorf(sp_y + (fh - ImGui::GetFontSize()) / 2);
+            dl->AddText(ImVec2(sp_x, ty2), col32(COL_DIM), "Sound");
+            f32 wx = sp_x + ImGui::CalcTextSize("Sound").x + 12 * s;
+            text_clipped(dl, ImVec2(wx, ty2), sp_x + sp_w - fh - wx, col32(hot ? COL_TEXT : COL_DIM), what);
+            kit_icon_at(dl, ImVec2(floorf(sp_x + sp_w - fh / 2), floorf(sp_y + fh / 2)),
+                        col32(hot ? COL_TEXT : COL_DIM),
+                        tl.session_audio_open ? ICON_CHEVRON_UP : ICON_DOWN);
+            sp_y += fh + 4 * s;
+            if (tl.session_audio_open) {
+                ImGui::SetCursorScreenPos(ImVec2(sp_x, sp_y));
+                clip_mix_chips("##sesmix", &tl.session_audio);
+                ImGui::Dummy(ImVec2(0, 2 * s));
+                ImGui::SetCursorScreenPos(ImVec2(sp_x, ImGui::GetCursorScreenPos().y));
+                clip_mic_seg("##sesmic", &tl.session_audio);
+                ImGui::SameLine(0, 8 * s);
+                clip_tracks_seg("##sestracks", &tl.session_audio);
+                sp_y = ImGui::GetItemRectMax().y + 8 * s;
+            }
+        }
+
+        // The selection's length and the size of its footage on the left; Save on the right. Once the selection is
+        // saved (one clip, or session, per selection) it says Saved until the selection changes.
+        const f32 w1 = 150 * s, save_x = sp_x + sp_w - w1;
+        i32 k = session_tab ? 1 : 0;
+        tl_rows_update(b);
+        bool done = false;
+        for (i32 i = 0; i < g_tl_row_count[k] && has_sel && !done; i++)
+            done = !g_tl_rows[k][i].job && g_tl_rows[k][i].a == tl.sel_in && g_tl_rows[k][i].z == tl.sel_out;
+        SaveJobView *jv = save_view(tl.job);
+        bool saving = has_sel && jv && jv->state < SAVE_DONE && jv->from_us == tl.sel_in && jv->to_us == tl.sel_out &&
+                      (jv->kind == SAVE_SESSION) == session_tab;
+        f32 info_z = sp_x;
+        if (has_sel) {
+            char len[32], size[32], info[80];
+            tl_length_tenths(tl.sel_out - tl.sel_in, len, sizeof len);
+            fmt_size(tl_range_bytes(b, tl.sel_in, tl.sel_out), size, sizeof size);
+            snprintf(info, sizeof info, "%s  ~%s", len, size);
+            text_clipped(dl, ImVec2(sp_x, floorf(sp_y + (fh - ImGui::GetFontSize()) / 2)), save_x - 10 * s - sp_x,
+                         col32(COL_DIM),
+                         info);
+            info_z = sp_x + ImGui::CalcTextSize(info).x + 10 * s;
+        }
+        tl_rows_order(ImVec2(info_z, sp_y), ImVec2(save_x - 10 * s, sp_y + fh));
         bool sharing = tl_sharing();
         ShareMenuState js = tl_share_menu_state();
         char save_label[48];
         if (js.running) str_set(save_label, " ");
-        else if (js.done) str_set(save_label, js.line);
-        else str_set(save_label, ICON_SAVE "  Save clip");
-        ImVec2 save_at = ImGui::GetCursorScreenPos();
+        else if (done && !saving) str_set(save_label, ICON_CHECK "  Saved");
+        else str_set(save_label, session_tab ? ICON_SAVE "  Save session" : ICON_SAVE "  Save clip");
+        ImVec2 save_at(save_x, sp_y);
+        ImGui::SetCursorScreenPos(save_at);
         i32 sb = kit_split_button(save_label, "##tlsave", js.running ? KIT_SECONDARY : KIT_PRIMARY, ImVec2(w1, 0),
-                                  sharing || can, sharing || can, -1,
-                                  js.running ? "Cancel the share" : "Save the selection. Right-click for more options",
-                                  "Share, or Save and edit");
+                                  sharing || (can && !done && !saving), can && !saving, -1,
+                                  js.running ? "Cancel the share" : 0);
         if (js.running) {
-            f32 fh2 = ImGui::GetFrameHeight();
-            ImVec2 ring(floorf(save_at.x + (w1 - fh2) / 2), floorf(save_at.y + fh2 / 2));
+            ImVec2 ring(floorf(save_at.x + (w1 - fh) / 2), floorf(save_at.y + fh / 2));
             share_cancel_ring(ImGui::GetWindowDrawList(), ring, kit_px(8), js.progress, COL_TEXT);
         }
         if (sb == 1 && sharing) tl_share_cancel();
+        else if (sb == 1 && session_tab) tl_save(SAVE_SESSION, false);
         else if (sb == 1) tl_clip_act(TL_ACT_SAVE);
         else if (sb == 2) ImGui::OpenPopup("tl_save_menu");
-        // The menu opens straight under Save clip, left edges lined up, from the arrow or a right-click alike
-        ImGui::SetNextWindowPos(ImVec2(save_at.x, save_at.y + ImGui::GetFrameHeight() + 4 * s), ImGuiCond_Always);
+        // The menu opens straight under Save, left edges lined up, from the arrow or a right-click alike
+        ImGui::SetNextWindowPos(ImVec2(save_at.x, save_at.y + fh + 4 * s), ImGuiCond_Always);
         kit_popup_style_push(6);
         if (ImGui::BeginPopup("tl_save_menu")) {
-            if (kit_submenu_begin(ICON_SHARE, "Share")) {
-                tl_share_menu();
-                kit_submenu_end();
+            if (kit_menu_item(ICON_EDIT, "Save and edit")) {
+                if (!session_tab) tl_clip_act(TL_ACT_EDIT);
+                else if (!done) tl_save(SAVE_SESSION, true);
+                else
+                    for (i32 i = 0; i < g_tl_row_count[1]; i++)
+                        if (g_tl_rows[1][i].a == tl.sel_in && g_tl_rows[1][i].z == tl.sel_out) {
+                            ui_show(SCREEN_EDITOR);
+                            editor_open_file(g_tl_rows[1][i].path);
+                            break;
+                        }
             }
-            if (kit_menu_item(ICON_EDIT, "Save and edit")) tl_clip_act(TL_ACT_EDIT);
             ImGui::EndPopup();
         }
         kit_popup_style_pop();
-        ImGui::SameLine(0, bgap);
-        ImVec2 ses_pos = ImGui::GetCursorScreenPos();
-        if (kit_button(ICON_GAME "  Session...", KIT_SECONDARY, ImVec2(w3, 0), can) || g_tl_session_show)
-            ImGui::OpenPopup("##session");
+        sp_y += fh + 12 * s;
         tl_erase_dialog();
         tl_replace_dialog();
+
 
         // The selection: In and Out, a button to clear it, and before that one (its place kept while there's no
         // selection) that zooms to it and, pressed again, out to the whole buffer
@@ -4931,168 +5438,10 @@ static void screen_timeline()
             if (kit_icon_button(ICON_CLOSE, "##cancel_save")) save_cancel(v->id);
         }
 
-        // A session: a name typed, or a game picked. In a popup under Session..., so nothing moves.
-        ImGui::SetNextWindowPos(ImVec2(ses_pos.x, ses_pos.y + fh + 8 * s), ImGuiCond_Appearing);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * s, 16 * s));
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 10 * s);
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1);
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, rgb(COL_PANEL2));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, rgb(COL_PANEL));
-        if (ImGui::BeginPopup("##session")) {
-            // One box: the name, filled in with the game played most when there is one (typing replaces it). Typing
-            // suggests games; the arrow lists them all.
-            f32 fw = 300 * s, bh = ImGui::GetFrameHeight(), aw = bh;
-            if (ImGui::IsWindowAppearing()) {
-                tl_games_make(b, now);
-                tl.session_audio = g_app.config.clip_audio;
-                tl.session_audio_open = false;
-                tl.session_name[0] = 0;
-                if (game_count) audio_display_name(g_app.config, games[0].exe, tl.session_name, sizeof tl.session_name);
-                tl.suggest_pick = -1;
-                tl.suggest_close = tl.suggest_was_open = false;
-                tl.suggest_refocus = true;
-            }
-            if (g_tl_session_show) { // `show session` while it's open
-                tl.session_audio_open = g_tl_session_show == 2;
-                g_tl_session_show = 0;
-            }
-            i32 match[COUNT(g_tl_games)], match_count = 0;
-            for (i32 i = 0; i < g_tl_game_count; i++)
-                if (tl.suggest_all || tl_has_text(g_tl_games[i], tl.session_name)) match[match_count++] = i;
-            bool suggesting = ImGui::IsPopupOpen("##suggest");
+        // What was saved from this footage, down to the bottom, or to the status line while it says something
+        f32 list_z = status[0] ? sy - 8 * s : panel_z.y - ppad;
+        if (list_z > sp_y + fh) tl_rows_list(session_tab, ImVec2(sp_x, sp_y), ImVec2(sp_x + sp_w, list_z));
 
-            ImVec2 bp = ImGui::GetCursorScreenPos();
-            ImDrawList *pd = ImGui::GetWindowDrawList();
-            pd->AddRectFilled(bp, ImVec2(bp.x + fw, bp.y + bh), col32(COL_PANEL), ImGui::GetStyle().FrameRounding);
-            // The icon of the game whose name is in the box; its tile holds the place for any other name
-            f32 gi = 20 * s, ix = 8 * s;
-            const char *named = "";
-            for (i32 i = 0; i < g_tl_game_count && !named[0]; i++)
-                if (!_stricmp(g_tl_games[i], tl.session_name)) named = g_tl_games[i];
-            game_icon_tile(pd, named, ImVec2(bp.x + ix, bp.y + (bh - gi) / 2), gi, 4 * s);
-            ImGui::SetCursorScreenPos(ImVec2(bp.x + ix + gi, bp.y));
-            ImGui::PushStyleColor(ImGuiCol_FrameBg, 0);
-            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, 0);
-            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, 0);
-            if (tl.suggest_refocus) ImGui::SetKeyboardFocusHere();
-            tl.suggest_refocus = false;
-            ImGui::SetNextItemWidth(fw - aw - ix - gi);
-            bool enter = ImGui::InputTextWithHint("##session_name", "Name", tl.session_name, sizeof tl.session_name,
-                                                  ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
-            bool typing = ImGui::IsItemActive();
-            if (ImGui::IsItemEdited()) {
-                tl.suggest_all = false;
-                tl.suggest_pick = -1;
-                if (tl.session_name[0]) ImGui::OpenPopup("##suggest");
-                else tl.suggest_close = true;
-            }
-            ImGui::PopStyleColor(3);
-
-            // The arrow, inside the same box
-            ImGui::SameLine(0, 0);
-            bool arrow = ImGui::InvisibleButton("##all", ImVec2(aw, bh));
-            if (ImGui::IsItemActivated()) tl.suggest_was_open = suggesting;
-            ImGui::PushFont(g_font_icon);
-            ImVec2 is = ImGui::CalcTextSize(ICON_DOWN);
-            pd->AddText(ImVec2(floorf(bp.x + fw - aw + (aw - is.x) / 2), floorf(bp.y + (bh - is.y) / 2)),
-                        col32(ImGui::IsItemHovered() ? COL_TEXT : COL_DIM), ICON_DOWN);
-            ImGui::PopFont();
-            if (arrow) {
-                if (!tl.suggest_was_open) {
-                    tl.suggest_all = true;
-                    tl.suggest_pick = -1;
-                    ImGui::OpenPopup("##suggest");
-                }
-                tl.suggest_refocus = true;
-            }
-
-            // Up and Down move through the suggestions, Enter takes the highlighted one (or saves when there's none)
-            bool save = false;
-            if (typing && suggesting && match_count) {
-                if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) tl.suggest_pick = (tl.suggest_pick + 1) % match_count;
-                if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) tl.suggest_pick = tl.suggest_pick <= 0 ? match_count - 1 : tl.suggest_pick - 1;
-            }
-            if (enter) {
-                if (suggesting && tl.suggest_pick >= 0 && tl.suggest_pick < match_count) {
-                    str_set(tl.session_name, g_tl_games[match[tl.suggest_pick]]);
-                    tl.suggest_close = tl.suggest_refocus = true;
-                } else save = true;
-            }
-
-            // The suggestions, in a popup of their own under the box that leaves the cursor in it: a row each, the
-            // game's icon (fetched only for rows in view) and its name
-            f32 rh = 30 * s, row_h = rh + ImGui::GetStyle().ItemSpacing.y;
-            ImGui::SetNextWindowPos(ImVec2(bp.x - ImGui::GetStyle().WindowPadding.x, bp.y + bh + 4 * s));
-            ImGui::SetNextWindowSizeConstraints(ImVec2(fw + 2 * ImGui::GetStyle().WindowPadding.x, 0),
-                                                ImVec2(fw + 2 * ImGui::GetStyle().WindowPadding.x, 8 * row_h + 2 * ImGui::GetStyle().WindowPadding.y));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8 * s, 8 * s));
-            if (ImGui::BeginPopup("##suggest", ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
-                if (tl.suggest_close || !match_count) ImGui::CloseCurrentPopup();
-                ImDrawList *sd = ImGui::GetWindowDrawList();
-                for (i32 m = 0; m < match_count; m++) {
-                    ImGui::PushID(m);
-                    const char *g = g_tl_games[match[m]];
-                    if (ImGui::Selectable("##game", m == tl.suggest_pick, 0, ImVec2(0, rh))) {
-                        str_set(tl.session_name, g);
-                        tl.suggest_refocus = true;
-                        ImGui::CloseCurrentPopup();
-                    }
-                    ImVec2 ra = ImGui::GetItemRectMin(), rz = ImGui::GetItemRectMax();
-                    if (ImGui::IsRectVisible(ra, rz)) {
-                        game_icon_tile(sd, g, ImVec2(ra.x + 4 * s, ra.y + (rh - gi) / 2), gi, 4 * s);
-                        text_clipped(sd, ImVec2(ra.x + 4 * s + gi + 10 * s, floorf(ra.y + (rh - ImGui::GetFontSize()) / 2)),
-                                     rz.x - (ra.x + 4 * s + gi + 10 * s), col32(COL_TEXT), g);
-                    }
-                    static i32 scrolled_to = -1; // only when the pick moves, so the wheel still scrolls
-                    if (m == tl.suggest_pick && m != scrolled_to) ImGui::SetScrollHereY();
-                    if (m == tl.suggest_pick) scrolled_to = m;
-                    ImGui::PopID();
-                }
-                kit_scroll_fade_window(COL_PANEL2);
-                ImGui::EndPopup();
-            }
-            ImGui::PopStyleVar();
-            tl.suggest_close = false;
-
-            // Its sound: one line saying what the main track takes, opening to Clip audio's chips for this save
-            ImGui::Dummy(ImVec2(0, 2 * s));
-            {
-                char what[160];
-                clip_audio_text(tl.session_audio, what, sizeof what);
-                ImVec2 la = ImGui::GetCursorScreenPos();
-                if (ImGui::InvisibleButton("##sound", ImVec2(fw, bh))) tl.session_audio_open = !tl.session_audio_open;
-                bool hot = ImGui::IsItemHovered();
-                f32 ty2 = floorf(la.y + (bh - ImGui::GetFontSize()) / 2);
-                pd->AddText(ImVec2(la.x, ty2), col32(COL_DIM), "Sound");
-                f32 wx = la.x + ImGui::CalcTextSize("Sound").x + 12 * s;
-                text_clipped(pd, ImVec2(wx, ty2), la.x + fw - aw - wx, col32(hot ? COL_TEXT : COL_DIM), what);
-                ImGui::PushFont(g_font_icon);
-                const char *arrow_icon = tl.session_audio_open ? ICON_CHEVRON_UP : ICON_DOWN;
-                ImVec2 as = ImGui::CalcTextSize(arrow_icon);
-                pd->AddText(ImVec2(floorf(la.x + fw - aw + (aw - as.x) / 2), floorf(la.y + (bh - as.y) / 2)),
-                            col32(hot ? COL_TEXT : COL_DIM), arrow_icon);
-                ImGui::PopFont();
-            }
-            if (tl.session_audio_open) {
-                clip_mix_chips("##sesmix", &tl.session_audio);
-                ImGui::Dummy(ImVec2(0, 2 * s));
-                clip_mic_seg("##sesmic", &tl.session_audio);
-                ImGui::SameLine(0, bgap);
-                clip_tracks_seg("##sestracks", &tl.session_audio);
-            }
-
-            ImGui::Dummy(ImVec2(0, 6 * s));
-            f32 hw = (fw - bgap) / 2;
-            if (kit_button(ICON_SAVE "  Save session", KIT_PRIMARY, ImVec2(hw, 0), can) || (save && can)) {
-                tl_save(SAVE_SESSION, false);
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SameLine(0, bgap);
-            if (kit_button(ICON_CLOSE "  Cancel", KIT_SECONDARY, ImVec2(hw, 0))) ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
-        ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar(3);
 
     }
     ImGui::SetCursorScreenPos(top);

@@ -4277,6 +4277,7 @@ static bool lib_rename_apply()
                 for (auto &p : pairs)
                     if (p[0].s[0] && path_exists(p[0].s)) MoveFileW(p[0].s, p[1].s);
                 r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
+                saved_renamed(from.s, to.s);
                 lib_message(false, "Renamed to %s", t);
                 lib_item_renamed(lib.target, t);
                 library_rescan();

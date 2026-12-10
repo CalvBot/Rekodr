@@ -63,6 +63,7 @@ struct SaveRequest {
     ClipAudio audio;     // a save of the buffer: what its Mix takes and which tracks it keeps
     bool     exact;     // a clip cut on from_us and to_us (the video encoded), not on the segments around them
     char     leave_out[1024]; // a preview: the sound rows muted on the timeline (exe, or "mic"), |-separated
+    char     stem[256]; // a clip or session's file name typed by hand (no extension); empty = the name template
 };
 
 static bool word_list_has(const char *list, const char *word); // plugins.cpp
@@ -1047,6 +1048,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     char stem[400];
     if (preview) snprintf(stem, sizeof stem, "preview-%u", req.id);
     else if (copy && req.edit.stem[0]) str_set(stem, req.edit.stem);
+    else if (!copy && req.stem[0]) str_set(stem, req.stem);
     else save_name_expand(w->cfg.name_template, label, clip_start, stem, sizeof stem);
     wchar_t wstem[400];
     utf8_to_wide(stem, wstem, COUNT(wstem));
@@ -3228,9 +3230,11 @@ static void save_cancel(u32 id);
 // Sessions\<year>. An empty `name` names it after the game played most. It reads `buffer`, a session's footage
 // folder, or by default the recorder's buffer folder. Its sound is `audio`, by default Options' Clip audio. Returns the
 // job id, or 0 if it couldn't be queued (no free slot). An `exact` clip starts and ends on from_us and to_us; otherwise
-// it takes the whole segments around them and the video is copied.
+// it takes the whole segments around them and the video is copied. A `stem` typed by hand names the file instead
+// of the name template.
 static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
-                      const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0)
+                      const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0,
+                      const char *stem = 0)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -3277,6 +3281,10 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     r->audio = audio ? *audio : c.clip_audio;
     r->exact = exact;
     if (leave_out) str_set(r->leave_out, leave_out);
+    if (stem) {
+        str_set(r->stem, stem);
+        clean_name(r->stem);
+    }
     if (edit) r->edit = *edit;
     SaveSettings *s = &g_save_q.settings;
     s->save_dir = c.save_dir;
@@ -3310,13 +3318,13 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
 }
 
 static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0,
-                      const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0)
+                      const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0, const char *stem = 0)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out);
+    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out, stem);
 }
 
 // Queues a Share's (SAVE_SHARE) or a link's (SAVE_LINK) copy of [from_us, to_us] of the buffer (the recorder's, or
@@ -3681,6 +3689,25 @@ static void saved_add(SaveKind kind, i64 from_us, i64 to_us, const char *path)
     }
     fprintf(f, "%lld\t%lld\t%s\t%s\n", (long long)from_us, (long long)to_us, kind == SAVE_SESSION ? "session" : "clip", path);
     fclose(f);
+}
+
+// A saved file renamed: saved.tsv follows it, so the timeline still lists it.
+static void saved_renamed(const wchar_t *from, const wchar_t *to)
+{
+    Saving &sv = g_app.saving;
+    saved_load();
+    char was[1040], now[1040];
+    wide_to_utf8(from, was, sizeof was);
+    wide_to_utf8(to, now, sizeof now);
+    bool hit = false;
+    for (i32 i = 0; i < sv.saved_count; i++) {
+        SavedRange &r = sv.saved[i];
+        if (_stricmp(r.path, was)) continue;
+        str_set(r.path, now);
+        r.gone = false;
+        hit = true;
+    }
+    if (hit) saved_write_all();
 }
 
 static void lib_wake_post(); // player.cpp
