@@ -211,5 +211,6 @@ if ($Shot) {
     foreach ($c in & $own) { Stop-LookCopy $c }
     Write-Host ("{0} saved in {1:n1} s; the copy has quit" -f $Shot, ((Get-Date) - $start).TotalSeconds)
 } else {
+    Invoke-ReadySound
     Write-Host ("{0} open in {1:n1} s" -f $Page, ((Get-Date) - $start).TotalSeconds)
 }

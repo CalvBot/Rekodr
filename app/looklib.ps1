@@ -128,3 +128,12 @@ function Show-LookCounts($TestHome) {
     $shown = @(Get-ChildItem -Directory (Join-Path $TestHome "buffer\audio") -ErrorAction SilentlyContinue).Count
     Write-Host "The copy has $shown audio streams and $count sessions"
 }
+
+# The "ready to test" sound, played when a window comes up with a new change. chimes.wav: no event in the Windows
+# sound scheme uses it. A hidden process plays it, so the caller doesn't wait and may exit straight away.
+function Invoke-ReadySound {
+    $wav = Join-Path $env:WINDIR "Media\chimes.wav"
+    if (-not (Test-Path $wav)) { return }
+    Start-Process pwsh -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command",
+        "(New-Object Media.SoundPlayer '$wav').PlaySync()"
+}
