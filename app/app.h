@@ -391,6 +391,7 @@ struct Config {
     i32 timeline_names; // Timeline: the track names' column, in pixels at 100% (its edge is dragged); 0 = the default
     i32 timeline_lane; // Timeline: a sound lane's height, in pixels at 100% (Shift+wheel); 0 = as tall as fits
     bool timeline_simple; // Timeline: the sound in four lanes (Mic, Game, Chat, Apps) instead of one per app
+    bool timeline_pin;    // Timeline: Pin active, the sound lanes with sound in the view (or In to Out) on top (on)
     // Timeline: the rows shown, |-separated: "Clips", "Sessions", and layers by name (Clips|Sessions)
     char timeline_show[512];
     bool front_window;      // the Front window layer is recorded (on)
