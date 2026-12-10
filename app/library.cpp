@@ -59,6 +59,7 @@ struct LibShared {
     LibResult          results[64];
     i32                result_count;
     HANDLE             threads[2];
+    u64                drawing[2]; // the file each thread is making a picture of, 0 for none
 };
 
 static LibShared g_lib;
@@ -841,7 +842,7 @@ static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
     if (path_exists(jpg.s)) return true;
     if (duration <= 0) return false;
     Path tmp = {}, failed = {};
-    swprintf(tmp.s, MAX_PATH, L"%s.tmp.jpg", jpg.s);
+    swprintf(tmp.s, MAX_PATH, L"%s.%lu.tmp.jpg", jpg.s, GetCurrentThreadId()); // its own, whoever else is at it
     swprintf(failed.s, MAX_PATH, L"%s.failed", jpg.s);
     if (path_exists(failed.s)) return false;
     // Past a few minutes: a seek to each frame's place, reading keyframes alone for up to 10 s after it, a few
@@ -850,6 +851,7 @@ static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
         bool ok = export_strip(src, (i64)(duration * 1e6), LIB_STRIP_FRAMES, 320, 10000000, 120000, tmp) &&
                   MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING);
         DeleteFileW(tmp.s);
+        if (!ok && path_exists(jpg.s)) return true;
         if (!ok) lib_mark_failed(failed);
         return ok;
     }
@@ -863,8 +865,46 @@ static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
             return true;
         DeleteFileW(tmp.s);
     }
+    if (path_exists(jpg.s)) return true;
     lib_mark_failed(failed);
     return false;
+}
+
+// Near black on average (a fade in, a loading screen), looking at every 8th pixel of a w by h part of a picture
+// `stride` pixels wide.
+static bool lib_dark(const u32 *px, i32 w, i32 h, i32 stride)
+{
+    u64 sum = 0, n = 0;
+    for (i32 y = 0; y < h; y += 8)
+        for (i32 x = 0; x < w; x += 8) {
+            u32 c = px[(size_t)y * stride + x];
+            sum += ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
+            n += 3;
+        }
+    return !n || sum / n <= 14;
+}
+
+// A card's picture while its file has no strip yet: one frame, at the strip's frame `poster` or the next of them
+// that isn't near black, read straight from the file (a fraction of a second, where a strip takes seconds) and kept
+// as <key>.card.jpg. The strip itself is made when something needs it (hover-scrub, the editors).
+static u32 *lib_card_frame(IWICImagingFactory *wic, const LibTask &t, const Path &cache, i32 *w, i32 *h)
+{
+    Path card = lib_cache_file(cache, t.key, L".card.jpg");
+    if (path_exists(card.s)) return wic_load(wic, card.s, w, h);
+    if (t.duration <= 0) return 0;
+    Path tmp = {};
+    swprintf(tmp.s, MAX_PATH, L"%s.%lu.tmp.jpg", card.s, GetCurrentThreadId());
+    u32 *px = 0;
+    for (i32 k = 0; k < 4; k++) {
+        i32 f = (t.poster + k) % LIB_STRIP_FRAMES;
+        i64 at = (i64)(t.duration * 1e6 * f / LIB_STRIP_FRAMES);
+        if (!export_jpeg(t.path, f ? at : MEDIA_NONE, 0, false, "scale=320:-2:flags=bilinear", 6, 30000, tmp)) break;
+        if (px) HeapFree(GetProcessHeap(), 0, px);
+        px = wic_load(wic, tmp.s, w, h);
+        if (!px || !lib_dark(px, *w, *h, *w)) break;
+    }
+    if (!(px && MoveFileExW(tmp.s, card.s, MOVEFILE_REPLACE_EXISTING))) DeleteFileW(tmp.s);
+    return px;
 }
 
 // An unsaved session's poster on disk: thumbs\posters\p-<its buffer segment's start, hex>.jpg
@@ -900,6 +940,15 @@ static void lib_picture(IWICImagingFactory *wic, const LibTask &t, const Path &c
     Path jpg = lib_cache_file(cache, t.key, L".jpg");
     i32 w = 0, h = 0;
     u32 *px = 0;
+    if (!r.strip && !path_exists(jpg.s)) {
+        px = wic ? lib_card_frame(wic, t, cache, &w, &h) : 0;
+        r.pixels = px;
+        r.w = w;
+        r.h = h;
+        r.failed = !px;
+        lib_add_result(r);
+        return;
+    }
     if (lib_make_strip(t.path, t.duration, jpg) && wic) px = wic_load(wic, jpg.s, &w, &h);
     if (!px) {
         r.failed = true;
@@ -918,14 +967,7 @@ static void lib_picture(IWICImagingFactory *wic, const LibTask &t, const Path &c
         i32 frames = w / fw, pick = t.poster < frames ? t.poster : 0;
         for (i32 k = 0; k < frames; k++) {
             i32 f = (t.poster + k) % frames;
-            u64 sum = 0, n = 0;
-            for (i32 y = 0; y < h; y += 8)
-                for (i32 x = 0; x < fw; x += 8) {
-                    u32 c = px[(size_t)y * w + f * fw + x];
-                    sum += ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
-                    n += 3;
-                }
-            if (n && sum / n > 14) {
+            if (!lib_dark(px + f * fw, fw, h, w)) {
                 pick = f;
                 break;
             }
@@ -951,7 +993,7 @@ static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Pat
     Path jpg = lib_poster_file(cache, t.key);
     if (!path_exists(jpg.s) && t.path.s[0]) {
         Path tmp = {};
-        swprintf(tmp.s, MAX_PATH, L"%s.tmp.jpg", jpg.s);
+        swprintf(tmp.s, MAX_PATH, L"%s.%lu.tmp.jpg", jpg.s, GetCurrentThreadId());
         if (!(export_jpeg(t.path, MEDIA_NONE, 2000000, false, "scale=320:-2:flags=bilinear", 6, 30000, tmp) &&
               MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING)))
             DeleteFileW(tmp.s);
@@ -964,8 +1006,9 @@ static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Pat
     lib_add_result(r);
 }
 
-static DWORD WINAPI lib_thread(void *)
+static DWORD WINAPI lib_thread(void *arg)
 {
+    i32 me = (i32)(intptr_t)arg;
     CoInitializeEx(0, COINIT_MULTITHREADED);
     IWICImagingFactory *wic = 0;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
@@ -976,8 +1019,13 @@ static DWORD WINAPI lib_thread(void *)
         AcquireSRWLockExclusive(&g_lib.lock);
         while (!g_lib.task_count) SleepConditionVariableSRW(&g_lib.wake, &g_lib.lock, INFINITE, 0);
         // One scan at a time: the other thread leaves a scan at the front while one runs, and takes what's behind.
+        // A picture of the file the other thread is drawing waits for it, and is then read from what it made.
         i32 pick = 0;
-        while (pick < g_lib.task_count && g_lib.tasks[pick].kind == LT_SCAN && g_lib.scan_running) pick++;
+        auto later = [&](const LibTask &q) {
+            if (q.kind == LT_SCAN) return g_lib.scan_running;
+            return (q.kind == LT_THUMB || q.kind == LT_STRIP) && q.key == g_lib.drawing[1 - me];
+        };
+        while (pick < g_lib.task_count && later(g_lib.tasks[pick])) pick++;
         if (pick == g_lib.task_count) {
             ReleaseSRWLockExclusive(&g_lib.lock);
             Sleep(50);
@@ -993,6 +1041,7 @@ static DWORD WINAPI lib_thread(void *)
         char tmpl[sizeof g_lib.name_template];
         str_set(tmpl, g_lib.name_template);
         u32 scan = 0;
+        if (t.kind == LT_THUMB || t.kind == LT_STRIP) g_lib.drawing[me] = t.key;
         if (t.kind == LT_SCAN) {
             g_lib.scan_queued = false;
             g_lib.scan_running = true;
@@ -1018,6 +1067,9 @@ static DWORD WINAPI lib_thread(void *)
             lib_poster_read(wic, t, cache);
         } else {
             lib_picture(wic, t, cache);
+            AcquireSRWLockExclusive(&g_lib.lock);
+            g_lib.drawing[me] = 0;
+            ReleaseSRWLockExclusive(&g_lib.lock);
         }
     }
 }
@@ -1027,7 +1079,7 @@ static void lib_init()
     if (g_lib.threads[0]) return;
     InitializeSRWLock(&g_lib.lock);
     InitializeConditionVariable(&g_lib.wake);
-    for (i32 i = 0; i < COUNT(g_lib.threads); i++) g_lib.threads[i] = thread_start(lib_thread, 0);
+    for (i32 i = 0; i < COUNT(g_lib.threads); i++) g_lib.threads[i] = thread_start(lib_thread, (void *)(intptr_t)i);
     g_lib_watch.wake = CreateEventW(0, FALSE, FALSE, 0);
     g_lib_watch.thread = thread_start(lib_watch_thread, 0);
 }
@@ -1036,6 +1088,17 @@ static void lib_push(const LibTask &t, bool front)
 {
     lib_init();
     AcquireSRWLockExclusive(&g_lib.lock);
+    // A picture asked for again while it waits: it keeps its one place, or moves to the front
+    for (i32 i = 0; t.kind != LT_SCAN && i < g_lib.task_count; i++) {
+        if (g_lib.tasks[i].kind != t.kind || g_lib.tasks[i].key != t.key) continue;
+        if (!front) {
+            ReleaseSRWLockExclusive(&g_lib.lock);
+            return;
+        }
+        g_lib.task_count--;
+        memmove(g_lib.tasks + i, g_lib.tasks + i + 1, (g_lib.task_count - i) * sizeof g_lib.tasks[0]);
+        break;
+    }
     if (g_lib.task_count == COUNT(g_lib.tasks)) g_lib.task_count--; // the request at the back goes
     if (front) {
         memmove(g_lib.tasks + 1, g_lib.tasks, g_lib.task_count * sizeof g_lib.tasks[0]);
