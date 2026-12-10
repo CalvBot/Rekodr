@@ -1373,13 +1373,14 @@ struct KitClock {
     i32 h, m, s, tenth;
 };
 
-// A typed time of day, Premiere style: its digits fill the seconds, minutes and hours from the right (221514 is
-// 22:15:14, 51520 is 5:15:20; colons and spaces are left out), a "." adds the tenths, and on a 12-hour clock an "a"
-// or "p" makes it am or pm, else it is as `pm` says. False when it isn't a time.
-static bool kit_clock_typed(const char *s, bool h24, bool pm, KitClock *c)
+// A typed time of day, Premiere style, read against `now` (the time being changed): digits fill the seconds,
+// minutes and hours from the right (221514 is 22:15:14, 51520 is 5:15:20), or, with colons, each part is one field
+// from the right ("5:20" is minutes and seconds, "22:15:14" as written). With no hour typed it keeps now's hour. A
+// "." adds the tenths, and on a 12-hour clock an "a" or "p" makes it am or pm, else it keeps now's. False when it
+// isn't a time.
+static bool kit_clock_typed(const char *s, bool h24, const KitClock &now, KitClock *c)
 {
-    char digits[8];
-    i32 n = 0, tenth = 0, ap = 0;
+    i32 field[3] = {}, digits[3] = {}, fields = 1, tenth = 0, ap = 0;
     bool frac = false, frac_digit = false;
     for (; *s; s++) {
         char ch = (char)tolower((u8)*s);
@@ -1387,27 +1388,37 @@ static bool kit_clock_typed(const char *s, bool h24, bool pm, KitClock *c)
             if (frac) {
                 if (!frac_digit) tenth = ch - '0';
                 frac_digit = true;
-            } else if (n < 6) digits[n++] = ch;
-            else return false;
-        } else if (ch == '.' && !frac) frac = true;
+            } else if (digits[fields - 1] < 6) {
+                field[fields - 1] = field[fields - 1] * 10 + (ch - '0');
+                digits[fields - 1]++;
+            } else return false;
+        } else if (ch == ':' && !frac && fields < 3 && digits[fields - 1]) fields++;
+        else if (ch == '.' && !frac) frac = true;
         else if (!h24 && (ch == 'a' || ch == 'p') && !ap) ap = ch;
-        else if (!(ch == ':' || ch == ' ' || (!h24 && ch == 'm' && ap))) return false;
+        else if (!(ch == ' ' || (!h24 && ch == 'm' && ap))) return false;
     }
-    if (!n) return false;
-    i32 v[3] = {}; // hours, minutes, seconds, filled from the right
-    for (i32 i = n - 1, k = 2, place = 1; i >= 0; i--, place *= 10) {
-        if (place == 100) place = 1, k--;
-        v[k] += (digits[i] - '0') * place;
-    }
-    if (v[1] > 59 || v[2] > 59) return false;
-    if (h24) {
-        if (v[0] > 23) return false;
+    if (!digits[fields - 1]) return false;
+    i32 h = -1, m, sec; // h -1: no hour typed
+    if (fields == 1) { // digits from the right
+        i32 v = field[0];
+        sec = v % 100, m = v / 100 % 100;
+        if (digits[0] >= 5) h = v / 10000;
     } else {
-        if (v[0] < 1 || v[0] > 12) return false;
-        if (ap) pm = ap == 'p';
-        v[0] = v[0] % 12 + (pm ? 12 : 0);
+        for (i32 i = 0; i < fields; i++)
+            if (digits[i] > 2) return false;
+        sec = field[fields - 1], m = field[fields - 2];
+        if (fields == 3) h = field[0];
     }
-    *c = {v[0], v[1], v[2], tenth};
+    if (m > 59 || sec > 59) return false;
+    bool pm = ap ? ap == 'p' : now.h >= 12;
+    if (h < 0) h = h24 ? now.h : now.h % 12 + (pm ? 12 : 0);
+    else if (h24) {
+        if (h > 23) return false;
+    } else {
+        if (h < 1 || h > 12) return false;
+        h = h % 12 + (pm ? 12 : 0);
+    }
+    *c = {h, m, sec, tenth};
     return true;
 }
 
