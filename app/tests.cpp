@@ -3781,18 +3781,17 @@ TEST(test_live_picture)
     av_frame_free(&f);
 }
 
-// Pin active: lanes with sound go first, the rest after, each in lane order; with none or all loud, as they are.
+// Pin active: only the lanes with sound get a place, in lane order; the quiet ones are hidden (-1). With none
+// loud nothing shows; with all loud (Pin active off) every lane keeps its own place.
 TEST(test_tl_pin_order)
 {
-    u8 pos[5];
+    i8 pos[5];
     bool loud[5] = {false, true, false, true, false};
-    tl_pin_order(loud, 5, pos);
-    T(pos[1] == 0 && pos[3] == 1 && pos[0] == 2 && pos[2] == 3 && pos[4] == 4);
+    T(tl_pin_order(loud, 5, pos) == 2);
+    T(pos[1] == 0 && pos[3] == 1 && pos[0] == -1 && pos[2] == -1 && pos[4] == -1);
     bool none[5] = {}, all[5] = {true, true, true, true, true};
-    tl_pin_order(none, 5, pos);
-    T(pos[0] == 0 && pos[2] == 2 && pos[4] == 4);
-    tl_pin_order(all, 5, pos);
-    T(pos[0] == 0 && pos[3] == 3 && pos[4] == 4);
+    T(tl_pin_order(none, 5, pos) == 0 && pos[0] == -1 && pos[4] == -1);
+    T(tl_pin_order(all, 5, pos) == 5 && pos[0] == 0 && pos[2] == 2 && pos[4] == 4);
 }
 
 // A save that Play took the status line from shows while it runs and when it fails, never its "Saved" again
