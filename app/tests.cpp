@@ -4477,6 +4477,25 @@ TEST(test_session_change_game)
     s->pid = 4242;
     T(sessions_run_pid("javaw.exe", t + 1000, t + 2000) == 4242 && !sessions_run_pid("javaw.exe", t - 2000, t - 1000) &&
       !sessions_run_pid("game.exe", t + 1000, t + 2000));
+    // Its save passes its exe with its name, so a game renamed since keeps its own choices; after Change game it's
+    // another game and passes none. No worker runs: the queued requests are only read, then dropped.
+    save_stop();
+    static Saving keep_saving;
+    keep_saving = g_app.saving;
+    g_save_q.thread = GetCurrentThread(); // a pseudo handle: save_queue starts no worker
+    g_save_q.count = 0;
+    Session *r = session_new("javaw.exe", "GT New Horizons", t + 120000000ll, t + 180000000ll);
+    T(r);
+    if (r) {
+        r->state = SES_NOT_SAVED;
+        T(session_save(r) && g_save_q.count == 1 && !strcmp(g_save_q.items[0].game_exe, "javaw.exe"));
+        r->picked = true;
+        r->state = SES_NOT_SAVED;
+        T(session_save(r) && g_save_q.count == 2 && !g_save_q.items[1].game_exe[0]);
+    }
+    g_save_q.count = 0;
+    g_save_q.thread = 0;
+    g_app.saving = keep_saving;
     memset(&ss, 0, sizeof ss);
     g_app.config = keep;
 }
