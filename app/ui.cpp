@@ -1368,119 +1368,48 @@ static bool kit_segmented(const char *id, const char *const *labels, i32 n, i32 
     return changed;
 }
 
-// A wheel of the values lo..hi, w wide: three rows of KIT_WHEEL_ROW, the picked one in the middle (the caller draws
-// its band). The mouse wheel over it steps it; a click on a row picks that row. `names` stands in for the numbers
-// (printed with `fmt`) when given.
-static const f32 KIT_WHEEL_ROW = 26;
-static bool kit_wheel(const char *id, i32 *v, i32 lo, i32 hi, const char *fmt, f32 w, const char *const *names = 0)
-{
-    ImGuiIO &io = ImGui::GetIO();
-    f32 rh = kit_px(KIT_WHEEL_ROW);
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton(id, ImVec2(w, 3 * rh));
-    i32 was = *v;
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-        if (io.MouseWheel != 0) *v += io.MouseWheel < 0 ? 1 : -1;
-    }
-    if (ImGui::IsItemClicked()) *v += (i32)floorf((io.MousePos.y - a.y) / rh) - 1;
-    *v = ImClamp(*v, lo, hi);
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    for (i32 r = -1; r <= 1; r++) {
-        i32 n = *v + r;
-        if (n < lo || n > hi) continue;
-        char num[16];
-        const char *t = names ? names[n - lo] : num;
-        if (!names) snprintf(num, sizeof num, fmt, n);
-        ImVec2 ts = ImGui::CalcTextSize(t);
-        dl->AddText(ImVec2(floorf(a.x + (w - ts.x) / 2), floorf(a.y + (r + 1) * rh + (rh - ts.y) / 2)),
-                    col32(r ? COL_DIM : COL_TEXT), t);
-    }
-    return *v != was;
-}
-
 // A time of day to the tenth of a second, hour 0-23
 struct KitClock {
     i32 h, m, s, tenth;
 };
 
-// The clock as text: "13:04:05.6", or "1:04:05.6 pm" on a 12-hour clock
-static void kit_clock_text(const KitClock &c, bool h24, char *out, i32 cap)
+// A typed time of day, Premiere style: its digits fill the seconds, minutes and hours from the right (221514 is
+// 22:15:14, 51520 is 5:15:20; colons and spaces are left out), a "." adds the tenths, and on a 12-hour clock an "a"
+// or "p" makes it am or pm, else it is as `pm` says. False when it isn't a time.
+static bool kit_clock_typed(const char *s, bool h24, bool pm, KitClock *c)
 {
-    if (h24) snprintf(out, cap, "%02d:%02d:%02d.%d", c.h, c.m, c.s, c.tenth);
-    else snprintf(out, cap, "%d:%02d:%02d.%d %s", c.h % 12 ? c.h % 12 : 12, c.m, c.s, c.tenth, c.h < 12 ? "am" : "pm");
-}
-
-// A typed time of day: h:mm, h:mm:ss or h:mm:ss.t, then am or pm on a 12-hour clock (none means as on the 24-hour
-// one). False when it isn't a time.
-static bool kit_clock_parse(const char *s, KitClock *c)
-{
-    i32 h = 0, m = 0, sec = 0, t = 0, n = 0;
-    if (sscanf(s, " %d:%d%n", &h, &m, &n) < 2) return false;
-    s += n;
-    if (*s == ':') {
-        if (sscanf(s, ":%d%n", &sec, &n) < 1) return false;
-        s += n;
-        if (*s == '.') {
-            if (s[1] < '0' || s[1] > '9') return false;
-            t = s[1] - '0';
-            s += 2;
-            while (*s >= '0' && *s <= '9') s++;
-        }
+    char digits[8];
+    i32 n = 0, tenth = 0, ap = 0;
+    bool frac = false, frac_digit = false;
+    for (; *s; s++) {
+        char ch = (char)tolower((u8)*s);
+        if (ch >= '0' && ch <= '9') {
+            if (frac) {
+                if (!frac_digit) tenth = ch - '0';
+                frac_digit = true;
+            } else if (n < 6) digits[n++] = ch;
+            else return false;
+        } else if (ch == '.' && !frac) frac = true;
+        else if (!h24 && (ch == 'a' || ch == 'p') && !ap) ap = ch;
+        else if (!(ch == ':' || ch == ' ' || (!h24 && ch == 'm' && ap))) return false;
     }
-    while (*s == ' ') s++;
-    if (!_strnicmp(s, "am", 2) || !_strnicmp(s, "pm", 2)) {
-        if (h < 1 || h > 12) return false;
-        h = h % 12 + (tolower((u8)*s) == 'p' ? 12 : 0);
-        s += 2;
-        while (*s == ' ') s++;
+    if (!n) return false;
+    i32 v[3] = {}; // hours, minutes, seconds, filled from the right
+    for (i32 i = n - 1, k = 2, place = 1; i >= 0; i--, place *= 10) {
+        if (place == 100) place = 1, k--;
+        v[k] += (digits[i] - '0') * place;
     }
-    if (*s || h > 23 || m > 59 || sec > 59) return false;
-    *c = {h, m, sec, t};
+    if (v[1] > 59 || v[2] > 59) return false;
+    if (h24) {
+        if (v[0] > 23) return false;
+    } else {
+        if (v[0] < 1 || v[0] > 12) return false;
+        if (ap) pm = ap == 'p';
+        v[0] = v[0] % 12 + (pm ? 12 : 0);
+    }
+    *c = {v[0], v[1], v[2], tenth};
     return true;
 }
-
-static f32 kit_clock_wheels_w(bool h24);
-static const f32 KIT_CLOCK_PAD = 6;
-
-// The wheels of a clock together in a box (a thin border on a darker ground): hour, minute, second, tenth, and am/pm
-// on a 12-hour clock, with one band across them all for the picked row. kit_clock_wheels_w wide. True when one moved.
-static bool kit_clock_wheels(KitClock *c, bool h24)
-{
-    static const char *const ampm[] = {"am", "pm"};
-    f32 w = kit_px(46), gap = kit_px(4), pad = kit_px(KIT_CLOCK_PAD), rh = kit_px(KIT_WHEEL_ROW);
-    f32 bw = kit_clock_wheels_w(h24), bh = 3 * rh + 2 * pad;
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, ImVec2(a.x + bw, a.y + bh), col32(COL_PANEL), kit_px(8));
-    dl->AddRect(a, ImVec2(a.x + bw, a.y + bh), col32(COL_LINE), kit_px(8));
-    dl->AddRectFilled(ImVec2(a.x + pad, a.y + pad + rh), ImVec2(a.x + bw - pad, a.y + pad + 2 * rh), col32(COL_OFF),
-                      kit_px(6));
-    ImGui::SetCursorScreenPos(ImVec2(a.x + pad, a.y + pad));
-    i32 h = h24 ? c->h : c->h % 12 ? c->h % 12 : 12, pm = c->h >= 12;
-    bool moved = kit_wheel("##h", &h, h24 ? 0 : 1, h24 ? 23 : 12, h24 ? "%02d" : "%d", w);
-    ImGui::SameLine(0, gap);
-    moved |= kit_wheel("##m", &c->m, 0, 59, "%02d", w);
-    ImGui::SameLine(0, gap);
-    moved |= kit_wheel("##s", &c->s, 0, 59, "%02d", w);
-    ImGui::SameLine(0, gap);
-    moved |= kit_wheel("##t", &c->tenth, 0, 9, ".%d", kit_px(40));
-    if (!h24) {
-        ImGui::SameLine(0, gap);
-        moved |= kit_wheel("##ampm", &pm, 0, 1, "", w, ampm);
-    }
-    c->h = h24 ? h : h % 12 + (pm ? 12 : 0);
-    ImGui::SetCursorScreenPos(a);
-    ImGui::Dummy(ImVec2(bw, bh));
-    return moved;
-}
-
-// How wide and how tall kit_clock_wheels is
-static f32 kit_clock_wheels_w(bool h24)
-{
-    return (h24 ? 3 : 4) * (kit_px(46) + kit_px(4)) + kit_px(40) + 2 * kit_px(KIT_CLOCK_PAD);
-}
-static f32 kit_clock_wheels_h() { return 3 * kit_px(KIT_WHEEL_ROW) + 2 * kit_px(KIT_CLOCK_PAD); }
 
 // A soft drop shadow under the rounded rect [a, b]: rings just outside it, `size` px wide at the sides and fading
 // out, reaching `size * below` px down and half as far up. Nothing is drawn inside the rect, so it may go before or

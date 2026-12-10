@@ -1987,16 +1987,15 @@ static void tl_fit_press(const BufferIdx &b, i64 now)
 
 static i64 replay_local_us(const SYSTEMTIME &local); // replays.cpp
 
-// A time in the bar being typed or wheeled: the playhead's, In or Out. `base` is the time it started from, whose day
+// A time in the bar being typed: the playhead's, In or Out. `base` is the time it started from, whose day
 // the typed clock time is on.
 enum { TL_EDIT_NONE, TL_EDIT_PLAY, TL_EDIT_IN, TL_EDIT_OUT };
 static struct {
     i32 what;
     i64 base;
-    ImVec2 at; // where its text is in the bar
+    f32 x, w; // its place in the bar
     char text[32];
-    KitClock clock;
-    bool bad, focus;
+    bool bad, focus, armed; // armed: it has had the keyboard, so losing it closes the box
 } g_tl_edit;
 
 static KitClock tl_clock_of(i64 us)
@@ -5160,35 +5159,38 @@ static void screen_timeline()
         kit_next_tip(active ? "Pause" : "Play", "Space");
         if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0)) tl_play_toggle();
         x += fh + 12 * s;
-        // A time in the bar (the playhead's, In, Out): a click opens a box to set it under it
-        auto time_slot = [&](i32 what, f32 at, f32 w, i64 value, bool on, const char *tip) {
+        // A time in the bar (the playhead's, In, Out), showing `shown`: a click turns it into a box to type a time in,
+        // in its place. True while the box is there, so the caller leaves the text out.
+        auto time_slot = [&](i32 what, f32 at, f32 w, i64 value, bool on, const char *tip, const char *shown) {
+            if (g_tl_edit.what == what) return true;
             ImGui::SetCursorScreenPos(ImVec2(at - 6 * s, ty));
             ImGui::PushID(what);
             bool click = ImGui::InvisibleButton("##time", ImVec2(w + 12 * s, fh)) && on;
             if (g_tl_time_show && what == TL_EDIT_IN && on) click = true, g_tl_time_show = false;
             ImGui::PopID();
-            if (!on) return;
+            if (!on) return false;
             kit_tip(tip);
-            if (ImGui::IsItemHovered() || g_tl_edit.what == what) // the one being set stays lit
+            if (ImGui::IsItemHovered())
                 dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), col32(COL_HOVER), 6 * s);
-            if (!click) return;
+            if (!click) return false;
             g_tl_edit = {};
             g_tl_edit.what = what;
             g_tl_edit.base = value;
-            g_tl_edit.at = ImVec2(at, mid);
-            g_tl_edit.clock = tl_clock_of(value);
+            g_tl_edit.x = at - 6 * s;
+            g_tl_edit.w = w + 12 * s;
             g_tl_edit.focus = true;
-            kit_clock_text(g_tl_edit.clock, g_app.config.clock_24h, g_tl_edit.text, sizeof g_tl_edit.text);
-            ImGui::OpenPopup("##tl_time");
+            str_set(g_tl_edit.text, shown);
+            return true;
         };
         char when[16] = "--:--:--";
         if (play) tl_clock(play, true, when, sizeof when);
         ImGui::PushFont(g_font_bold);
         f32 clock_px = ImGui::CalcTextSize(clock_w).x;
         ImGui::PopFont();
-        time_slot(TL_EDIT_PLAY, x, clock_px, play ? play : now, b.seg_count > 0, "Go to a time");
+        bool typing_play =
+            time_slot(TL_EDIT_PLAY, x, clock_px, play ? play : now, b.seg_count > 0, "Go to a time", when);
         ImGui::PushFont(g_font_bold);
-        dl->AddText(ImVec2(x, floorf(ty + (fh - ImGui::GetFontSize()) / 2)), col32(COL_TEXT), when);
+        if (!typing_play) dl->AddText(ImVec2(x, floorf(ty + (fh - ImGui::GetFontSize()) / 2)), col32(COL_TEXT), when);
         x += clock_px + 18 * s;
         ImGui::PopFont();
 
@@ -5322,87 +5324,52 @@ static void screen_timeline()
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
         kit_next_tip("Clear the selection");
         if (kit_icon_button(ICON_CLOSE, "##clear", KIT_GHOST, has_sel)) tl.sel_in = tl.sel_out = 0;
-        time_slot(TL_EDIT_IN, x_in, time_w, tl.sel_in, has_sel, "Set In");
-        time_slot(TL_EDIT_OUT, x_out, time_w, tl.sel_out, has_sel, "Set Out");
         {
             char a[24] = "--:--:--", z[24] = "--:--:--";
             if (has_sel) {
                 tl_clock_tenths(tl.sel_in, a, sizeof a);
                 tl_clock_tenths(tl.sel_out, z, sizeof z);
             }
+            bool typing_in = time_slot(TL_EDIT_IN, x_in, time_w, tl.sel_in, has_sel, "Set In", a);
+            bool typing_out = time_slot(TL_EDIT_OUT, x_out, time_w, tl.sel_out, has_sel, "Set Out", z);
             u32 ink = has_sel ? COL_TEXT : COL_FAINT;
             f32 lw = ImGui::CalcTextSize("In").x;
             dl->AddText(ImVec2(x_in - 6 * s - lw, mid), col32(COL_DIM), "In");
-            dl->AddText(ImVec2(x_in, mid), col32(ink), a);
+            if (!typing_in) dl->AddText(ImVec2(x_in, mid), col32(ink), a);
             lw = ImGui::CalcTextSize("Out").x;
             dl->AddText(ImVec2(x_out - 6 * s - lw, mid), col32(COL_DIM), "Out");
-            dl->AddText(ImVec2(x_out, mid), col32(ink), z);
+            if (!typing_out) dl->AddText(ImVec2(x_out, mid), col32(ink), z);
         }
-        // A popup right under the time (over it when there's no room below), never on it: a box to type a time in,
-        // the wheels, and the button(s). Typing a time and Enter, or the button, sets it; one that can't be (In
-        // after Out) turns the box red. Esc or a click away leaves it as it was.
+        // The box a time is typed in, in its place in the bar (kit_clock_typed: 221514 is 22:15:14). Enter sets it;
+        // one that can't be (not a time, In after Out) turns the box red and leaves it open. Esc or a click away
+        // leaves the time as it was.
         if (g_tl_edit.what) {
             ImGuiStyle &st = ImGui::GetStyle();
-            bool h24 = g_app.config.clock_24h;
-            f32 pad = 10 * s, ww = kit_clock_wheels_w(h24), pw = ww + 2 * pad;
-            f32 ph = 2 * pad + fh + 10 * s + kit_clock_wheels_h() + 10 * s + fh;
-            ImVec2 wa = ImGui::GetWindowPos(), wz(wa.x + ImGui::GetWindowWidth(), wa.y + ImGui::GetWindowHeight());
-            f32 bx = g_tl_edit.at.x - st.FramePadding.x, px = ImClamp(bx - pad, wa.x, wz.x - pw);
-            f32 py = ty + fh + 4 * s;
-            if (py + ph > wz.y && ty - 4 * s - ph >= wa.y) py = ty - 4 * s - ph;
-            ImGui::SetNextWindowPos(ImVec2(px, py));
-            ImGui::SetNextWindowSize(ImVec2(pw, 0));
-            kit_popup_style_push(10);
-            if (ImGui::BeginPopup("##tl_time")) {
-                if (g_tl_edit.focus) ImGui::SetKeyboardFocusHere();
-                g_tl_edit.focus = false;
-                if (g_tl_edit.bad) {
-                    ImGui::PushStyleColor(ImGuiCol_Border, col32(COL_RED));
-                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
-                }
-                ImGui::SetNextItemWidth(ww);
-                bool enter = ImGui::InputText("##tl_time_text", g_tl_edit.text, sizeof g_tl_edit.text,
-                                              ImGuiInputTextFlags_EnterReturnsTrue);
-                if (g_tl_edit.bad) {
-                    ImGui::PopStyleVar();
-                    ImGui::PopStyleColor();
-                }
-                KitClock typed;
-                if (ImGui::IsItemEdited()) {
-                    g_tl_edit.bad = false;
-                    if (kit_clock_parse(g_tl_edit.text, &typed)) g_tl_edit.clock = typed;
-                }
-                if (kit_clock_wheels(&g_tl_edit.clock, h24)) {
-                    kit_clock_text(g_tl_edit.clock, h24, g_tl_edit.text, sizeof g_tl_edit.text);
-                    g_tl_edit.bad = false;
-                }
-                bool play_box = g_tl_edit.what == TL_EDIT_PLAY;
-                const char *go = play_box ? "Go to time" : g_tl_edit.what == TL_EDIT_IN ? "Set In" : "Set Out";
-                f32 gw = play_box ? floorf((ww - 8 * s) * 0.62f) : ww;
-                bool set = enter;
-                if (kit_button(go, KIT_PRIMARY, ImVec2(gw, 0))) set = true;
-                bool close = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-                if (play_box) {
-                    ImGui::SameLine(0, 8 * s);
-                    if (kit_button("Live", KIT_SECONDARY, ImVec2(ww - gw - 8 * s, 0))) {
-                        tl_live_set(true, now);
-                        close = true;
-                    }
-                }
-                if (set) {
-                    if (!kit_clock_parse(g_tl_edit.text, &typed)) g_tl_edit.bad = true;
-                    else if (tl_edit_apply(tl_clock_us(typed, g_tl_edit.base, b.oldest_us, b.newest_us), now))
-                        close = true;
-                    else g_tl_edit.bad = true;
-                    if (g_tl_edit.bad) g_tl_edit.focus = true;
-                }
-                if (close) {
+            bool bold = g_tl_edit.what == TL_EDIT_PLAY;
+            ImGui::SetCursorScreenPos(ImVec2(g_tl_edit.x, ty));
+            if (g_tl_edit.focus) ImGui::SetKeyboardFocusHere();
+            g_tl_edit.focus = false;
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6 * s, st.FramePadding.y));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+            ImGui::PushStyleColor(ImGuiCol_Border, col32(g_tl_edit.bad ? COL_RED : COL_LINE));
+            if (bold) ImGui::PushFont(g_font_bold);
+            ImGui::SetNextItemWidth(g_tl_edit.w);
+            bool enter = ImGui::InputText("##tl_time_text", g_tl_edit.text, sizeof g_tl_edit.text,
+                                          ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+            bool typing = ImGui::IsItemActive();
+            if (ImGui::IsItemEdited()) g_tl_edit.bad = false;
+            if (bold) ImGui::PopFont();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
+            KitClock typed;
+            if (enter) {
+                bool pm = tl_clock_of(g_tl_edit.base).h >= 12;
+                if (kit_clock_typed(g_tl_edit.text, g_app.config.clock_24h, pm, &typed) &&
+                    tl_edit_apply(tl_clock_us(typed, g_tl_edit.base, b.oldest_us, b.newest_us), now))
                     g_tl_edit.what = TL_EDIT_NONE;
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::EndPopup();
-            } else g_tl_edit.what = TL_EDIT_NONE; // a click away closed it
-            kit_popup_style_pop();
+                else g_tl_edit.bad = g_tl_edit.focus = true, g_tl_edit.armed = false;
+            } else if (typing) g_tl_edit.armed = true;
+            else if (g_tl_edit.armed) g_tl_edit.what = TL_EDIT_NONE; // Esc or a click away
         }
 
         // What's going on, along the bottom of the save panel: Play getting ready, or the last save here. A running

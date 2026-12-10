@@ -3566,22 +3566,26 @@ TEST(test_capture_opts)
     T(strstr(c.graph, "ddagrab=output_idx=0:framerate=60:") != 0);
 }
 
-// The bar's time box: typed times read on both clocks, the wheels' clock goes to text and back, a clock time lands
-// on its day, and In can't be set at or after Out (nor Out at or before In) while the playhead is kept on footage
+// The bar's time box: typed digits fill the seconds, minutes and hours from the right on both clocks, the time as
+// shown reads back, a clock time lands on its day, and In can't be set at or after Out (nor Out at or before In)
+// while the playhead is kept on footage
 TEST(test_timeline_time_box)
 {
     KitClock c;
-    T(kit_clock_parse("1:04:05.6 pm", &c) && c.h == 13 && c.m == 4 && c.s == 5 && c.tenth == 6);
-    T(kit_clock_parse("12:00 am", &c) && c.h == 0 && c.m == 0 && c.s == 0 && c.tenth == 0);
-    T(kit_clock_parse(" 23:59:59.9", &c) && c.h == 23 && c.tenth == 9);
-    T(!kit_clock_parse("13:00 pm", &c) && !kit_clock_parse("24:00", &c) && !kit_clock_parse("1:60", &c));
-    T(!kit_clock_parse("noon", &c) && !kit_clock_parse("1:02:03.x", &c) && !kit_clock_parse("1:02 xm", &c));
-    char text[32];
-    KitClock k = {13, 4, 5, 6};
-    kit_clock_text(k, false, text, sizeof text);
-    T(!strcmp(text, "1:04:05.6 pm") && kit_clock_parse(text, &c) && c.h == 13 && c.tenth == 6);
-    kit_clock_text(k, true, text, sizeof text);
-    T(!strcmp(text, "13:04:05.6"));
+    T(kit_clock_typed("221514", true, false, &c) && c.h == 22 && c.m == 15 && c.s == 14 && c.tenth == 0);
+    T(kit_clock_typed("51520", true, false, &c) && c.h == 5 && c.m == 15 && c.s == 20);
+    T(kit_clock_typed("520", true, false, &c) && c.h == 0 && c.m == 5 && c.s == 20);
+    T(kit_clock_typed("13:04:05.6", true, false, &c) && c.h == 13 && c.m == 4 && c.s == 5 && c.tenth == 6);
+    T(kit_clock_typed("101514.25", false, false, &c) && c.h == 10 && c.tenth == 2); // keeps am
+    T(kit_clock_typed("101514", false, true, &c) && c.h == 22);                    // keeps pm
+    T(kit_clock_typed("101514p", false, false, &c) && c.h == 22 && c.m == 15 && c.s == 14);
+    T(kit_clock_typed("120000a", false, true, &c) && c.h == 0);
+    T(kit_clock_typed("1:04:05.6 pm", false, false, &c) && c.h == 13 && c.m == 4 && c.s == 5 && c.tenth == 6);
+    T(!kit_clock_typed("240000", true, false, &c) && !kit_clock_typed("136000", true, false, &c));
+    T(!kit_clock_typed("130000", false, false, &c) && !kit_clock_typed("1520", false, false, &c)); // no hour 0 or 13
+    T(!kit_clock_typed("", true, false, &c) && !kit_clock_typed("noon", false, false, &c));
+    T(!kit_clock_typed("1234567", true, false, &c) && !kit_clock_typed("101514p", true, false, &c));
+    T(!kit_clock_typed("1.2.3", true, false, &c));
     i64 base = 1796880000LL * 1000000; // a December afternoon
     i64 t = tl_clock_us(tl_clock_of(base + 1234 * 100000LL), base, base, base + TL_DAY);
     T(t == base + 1234 * 100000LL);
