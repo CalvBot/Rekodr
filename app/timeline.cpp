@@ -2728,28 +2728,56 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
     ImGui::Dummy(ImVec2(w, h));
 }
 
-// The lists' order, centred in a..z when it fits there: newest saved first, or newest in the timeline first.
-// Remembered.
-static void tl_rows_order(ImVec2 a, ImVec2 z)
+// The height of the lists' order and filter, over the list.
+static f32 tl_rows_head_h()
 {
-    static const char *const labels[] = {"Recent", "Timeline"};
+    ImGui::PushFont(g_font_small);
+    f32 h = ImGui::GetFrameHeight();
+    ImGui::PopFont();
+    return h;
+}
+
+// The lists' order and filter, small, at the left of the line at `a`..`z`: newest saved first or newest in the
+// timeline first, and all saves or only those in the timeline's view. Both remembered; left out when they don't fit.
+static void tl_rows_head(ImVec2 a, ImVec2 z)
+{
+    static const char *const order[] = {"Recent", "Timeline"};
+    static const char *const filter[] = {"All", "In view"};
     ImGui::PushFont(g_font_small);
     ImGuiStyle &st = ImGui::GetStyle();
-    f32 item_w = 0;
-    for (const char *l : labels) item_w = fmaxf(item_w, ImGui::CalcTextSize(l).x + 2 * st.FramePadding.x);
-    f32 h = ImGui::GetFrameHeight();
-    if (z.x - a.x < 2 * item_w + kit_px(6)) {
+    f32 order_w = 0, filter_w = 0, gap = kit_px(10);
+    for (const char *l : order) order_w = fmaxf(order_w, ImGui::CalcTextSize(l).x + 2 * st.FramePadding.x);
+    for (const char *l : filter) filter_w = fmaxf(filter_w, ImGui::CalcTextSize(l).x + 2 * st.FramePadding.x);
+    f32 w = 2 * order_w + 2 * filter_w + gap;
+    if (z.x - a.x < w) {
         ImGui::PopFont();
         return;
     }
-    ImGui::SetCursorScreenPos(ImVec2(floorf((a.x + z.x) / 2 - item_w - kit_px(3)), floorf(a.y + (z.y - a.y - h) / 2)));
+    f32 y = floorf(a.y + (z.y - a.y - ImGui::GetFrameHeight()) / 2), x = floorf(a.x);
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
     i32 sel = g_app.config.timeline_rows_by_time ? 1 : 0;
-    if (kit_segmented("##tlrows_order", labels, 2, &sel, item_w)) {
+    if (kit_segmented("##tlrows_order", order, 2, &sel, order_w)) {
         g_app.config.timeline_rows_by_time = sel == 1;
         config_save(g_app.config, g_app.paths);
         log_line("timeline: saves listed %s", sel ? "in timeline order" : "newest saved first");
     }
+    ImGui::SetCursorScreenPos(ImVec2(x + 2 * order_w + gap, y));
+    sel = g_app.config.timeline_rows_in_view ? 1 : 0;
+    if (kit_segmented("##tlrows_filter", filter, 2, &sel, filter_w)) {
+        g_app.config.timeline_rows_in_view = sel == 1;
+        config_save(g_app.config, g_app.paths);
+        log_line("timeline: saves listed %s", sel ? "in view only" : "all");
+    }
     ImGui::PopFont();
+}
+
+// Whether a row shows with "In view": its footage overlaps the timeline's view, or it's saving, or it was saved while
+// this footage was shown.
+static bool tl_row_in_view(const TlSaveRow &row)
+{
+    const Timeline &tl = g_app.timeline;
+    if (!g_app.config.timeline_rows_in_view || row.job || row.fresh_ms) return true;
+    return row.z > tl.view_end_us - tl.view_span_us && row.a < tl.view_end_us;
 }
 
 // The clips (or sessions) saved from the footage shown, in a..z: they scroll, with no scrollbar.
@@ -2770,7 +2798,8 @@ static void tl_rows_list(bool sessions, ImVec2 a, ImVec2 z)
             ImGui::SetScrollY(0);
             g_tl_rows_top[k] = false;
         }
-        for (i32 i = 0; i < g_tl_row_count[k]; i++) tl_row_draw(g_tl_rows[k][i], size.x);
+        for (i32 i = 0; i < g_tl_row_count[k]; i++)
+            if (tl_row_in_view(g_tl_rows[k][i])) tl_row_draw(g_tl_rows[k][i], size.x);
         kit_scroll_fade_window(COL_PANEL);
     }
     ImGui::EndChild();
@@ -5269,7 +5298,6 @@ static void screen_timeline()
         SaveJobView *jv = save_view(tl.job);
         bool saving = has_sel && jv && jv->state < SAVE_DONE && jv->from_us == tl.sel_in && jv->to_us == tl.sel_out &&
                       (jv->kind == SAVE_SESSION) == session_tab;
-        f32 info_z = sp_x;
         if (has_sel) {
             char len[32], size[32], info[80];
             tl_length_tenths(tl.sel_out - tl.sel_in, len, sizeof len);
@@ -5278,9 +5306,7 @@ static void screen_timeline()
             text_clipped(dl, ImVec2(sp_x, floorf(sp_y + (fh - ImGui::GetFontSize()) / 2)), save_x - 10 * s - sp_x,
                          col32(COL_DIM),
                          info);
-            info_z = sp_x + ImGui::CalcTextSize(info).x + 10 * s;
         }
-        tl_rows_order(ImVec2(info_z, sp_y), ImVec2(save_x - 10 * s, sp_y + fh));
         bool sharing = tl_sharing();
         ShareMenuState js = tl_share_menu_state();
         char save_label[48];
@@ -5501,9 +5527,15 @@ static void screen_timeline()
             if (kit_icon_button(ICON_CLOSE, "##cancel_save")) save_cancel(v->id);
         }
 
-        // What was saved from this footage, down to the bottom, or to the status line while it says something
-        f32 list_z = status[0] ? sy - 8 * s : panel_z.y - ppad;
-        if (list_z > sp_y + fh) tl_rows_list(session_tab, ImVec2(sp_x, sp_y), ImVec2(sp_x + sp_w, list_z));
+        // Under a line, what was saved from this footage with its order and filter over it, down to the bottom, or
+        // to the status line while it says something
+        f32 list_z = status[0] ? sy - 8 * s : panel_z.y - ppad, head_h = tl_rows_head_h();
+        f32 list_a = sp_y + head_h + 6 * s;
+        if (list_z > list_a + fh) {
+            dl->AddLine(ImVec2(sp_x, sp_y - 6 * s), ImVec2(sp_x + sp_w, sp_y - 6 * s), col32(COL_PANEL2), 1 * s);
+            tl_rows_head(ImVec2(sp_x, sp_y), ImVec2(sp_x + sp_w, sp_y + head_h));
+            tl_rows_list(session_tab, ImVec2(sp_x, list_a), ImVec2(sp_x + sp_w, list_z));
+        }
 
 
     }
