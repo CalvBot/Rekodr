@@ -1177,6 +1177,7 @@ struct Timeline {
     TimelineRow   rows[64];
     i32           row_count;
     i16           stream_row[16384]; // the row of each idx->streams entry, -1 = none
+    char          muted[1024];       // the rows muted (exe, or "mic"), |-separated: left out of Play only, never saved
     TimelineFrame frames[48]; // the preview and the frames along the video row
     u32           frame_clock;
     i64           pending_key, failed_key, shown_key;

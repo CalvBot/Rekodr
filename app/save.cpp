@@ -62,7 +62,10 @@ struct SaveRequest {
     Path     buffer_dir; // the buffer folder it reads: a session's own, else the recorder's
     ClipAudio audio;     // a save of the buffer: what its Mix takes and which tracks it keeps
     bool     exact;     // a clip cut on from_us and to_us (the video encoded), not on the segments around them
+    char     leave_out[1024]; // a preview: the sound rows muted on the timeline (exe, or "mic"), |-separated
 };
+
+static bool word_list_has(const char *list, const char *word); // plugins.cpp
 
 // The only data shared between the main thread and the worker, always under `lock`.
 struct SaveQueue {
@@ -966,6 +969,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     w->stream_count = 0;
     for (i32 s = 0; s < b.stream_count; s++) {
         if (!b.streams[s].seg_count) continue;
+        if (req.leave_out[0] && word_list_has(req.leave_out, b.streams[s].mic ? "mic" : b.streams[s].exe)) continue;
         i64 start, stop;
         stream_span(b, s, &start, &stop);
         if (start >= clip_end || stop <= clip_start) continue;
@@ -3092,7 +3096,7 @@ static void save_cancel(u32 id);
 // job id, or 0 if it couldn't be queued (no free slot). An `exact` clip starts and ends on from_us and to_us; otherwise
 // it takes the whole segments around them and the video is copied.
 static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
-                      const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false)
+                      const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -3138,6 +3142,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     r->queued_ms = GetTickCount64();
     r->audio = audio ? *audio : c.clip_audio;
     r->exact = exact;
+    if (leave_out) str_set(r->leave_out, leave_out);
     if (edit) r->edit = *edit;
     SaveSettings *s = &g_save_q.settings;
     s->save_dir = c.save_dir;
@@ -3171,13 +3176,13 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
 }
 
 static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0,
-                      const ClipAudio *audio = 0, bool exact = false)
+                      const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact);
+    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out);
 }
 
 // Queues the editor's Keep or Share of `job`. Returns the job id, or 0 if it couldn't be queued.

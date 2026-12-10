@@ -1221,7 +1221,7 @@ static i32 tl_piece_build(PlayPiece &pc, i64 at, i64 len, i64 end)
         pc = {};
         return -1;
     }
-    pc.job = save_range(pc.at, pc.to, SAVE_PREVIEW, "", &g_app.timeline.idx_dir);
+    pc.job = save_range(pc.at, pc.to, SAVE_PREVIEW, "", &g_app.timeline.idx_dir, 0, false, g_app.timeline.muted);
     if (!pc.job) {
         pc = {};
         return 0;
@@ -1437,6 +1437,35 @@ static void tl_play_selection()
     if (!tl.sel_in || tl.sel_out <= tl.sel_in) return;
     tl.playhead_us = tl.sel_in;
     tl_play_render(tl.sel_in);
+}
+
+// Whether sound lane k is muted: its row, or summed (lane k is kind k), every row of that kind.
+static bool tl_lane_muted(i32 k, bool summed)
+{
+    const Timeline &tl = g_app.timeline;
+    if (!summed) return k < tl.row_count && word_list_has(tl.muted, tl.rows[k].exe);
+    bool any = false;
+    for (i32 r = 0; r < tl.row_count; r++) {
+        if (tl.rows[r].kind != k) continue;
+        if (!word_list_has(tl.muted, tl.rows[r].exe)) return false;
+        any = true;
+    }
+    return any;
+}
+
+// Mutes sound lane k, or turns it back on. The pieces built so far have the old sound, so a playing one carries on
+// from the playhead with the new, and a paused or resting one is built again when it plays.
+static void tl_lane_mute_toggle(i32 k, bool summed)
+{
+    Timeline &tl = g_app.timeline;
+    bool to = !tl_lane_muted(k, summed);
+    for (i32 r = 0; r < tl.row_count; r++)
+        if ((summed ? tl.rows[r].kind == k : r == k) && word_list_has(tl.muted, tl.rows[r].exe) != to)
+            word_list_toggle(tl.muted, sizeof tl.muted, tl.rows[r].exe);
+    bool playing = (tl.player.open && !tl.player.paused) || tl.play.job;
+    i64 at = tl_playhead();
+    tl_play_stop();
+    if (playing) tl_play_render(at);
 }
 
 // Every frame: take the builds that finished, keep the playhead on the playing video, go on to the next piece at the
@@ -3461,7 +3490,12 @@ static void screen_timeline()
     // Summed, lane k is the kind k (KIND_MIC to KIND_APP); otherwise row k
     auto lane_icon = [&](i32 k) { return KIND_LOOK[summed ? k : tl.rows[k].kind].icon; };
     auto lane_name = [&](i32 k) { return summed ? KIND_LOOK[k].name : (const char *)tl.rows[k].name; };
-    auto lane_col = [&](i32 k) { return KIND_LOOK[summed ? k : tl.rows[k].kind].rgb; };
+    auto lane_col = [&](i32 k) { // a muted lane in grey, dimmer
+        u32 c = KIND_LOOK[summed ? k : tl.rows[k].kind].rgb;
+        if (!tl_lane_muted(k, summed)) return c;
+        u32 l = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10 * 6 / 10;
+        return (l << 16) | (l << 8) | l;
+    };
     bool compact = line_h < 24 * s; // names in the small font
     f32 lane_in = ImMax(floorf(1 * s), 1.0f), bar_in = lane_in; // rows 2 px apart
 
@@ -3860,21 +3894,37 @@ static void screen_timeline()
             if (tl_row_group(tl.rows[k]) == 1) srv = game_db_icon(tl.rows[k].name);
             if (!srv) srv = app_icon(tl.rows[k].exe);
         }
+        bool muted = tl_lane_muted(k, summed);
         f32 isz = floorf(ImMin(16 * s, line_h - 4 * s));
         if (srv) {
             ImVec2 ia(tx, floorf(y + (line_h - isz) / 2));
-            dl->AddImage((ImTextureID)srv, ia, ImVec2(ia.x + isz, ia.y + isz));
+            dl->AddImage((ImTextureID)srv, ia, ImVec2(ia.x + isz, ia.y + isz), ImVec2(0, 0), ImVec2(1, 1),
+                         col32(0xffffff, muted ? 0.3f : 1));
         } else {
             ImGui::PushFont(g_font_small);
             f32 sh = ImGui::GetTextLineHeight();
-            dl->AddText(ImVec2(tx, floorf(y + (line_h - sh) / 2)), col32(COL_FAINT), lane_icon(k));
+            dl->AddText(ImVec2(tx, floorf(y + (line_h - sh) / 2)), col32(COL_FAINT, muted ? 0.5f : 1), lane_icon(k));
             ImGui::PopFont();
         }
         if (compact) ImGui::PushFont(g_font_small);
-        f32 nh = ImGui::GetTextLineHeight();
-        text_clipped(dl, ImVec2(tx + 22 * s, floorf(y + (line_h - nh) / 2)), name_w - 22 * s, col32(COL_DIM),
-                     lane_name(k));
+        f32 nh = ImGui::GetTextLineHeight(), ny = floorf(y + (line_h - nh) / 2);
+        f32 nw = ImMin(ImGui::CalcTextSize(lane_name(k)).x, name_w - 22 * s);
+        text_clipped(dl, ImVec2(tx + 22 * s, ny), name_w - 22 * s, col32(muted ? COL_FAINT : COL_DIM), lane_name(k));
         if (compact) ImGui::PopFont();
+        if (muted && nw > 0) {
+            f32 ly = floorf(ny + nh / 2);
+            dl->AddLine(ImVec2(tx + 22 * s, ly), ImVec2(tx + 22 * s + nw, ly), col32(COL_FAINT),
+                        ImMax(floorf(1 * s), 1.0f));
+        }
+        // A click on the icon and name mutes the lane while the timeline plays, or turns it back on
+        f32 by0 = ImMax(y, y_snd), by1 = ImMin(y + line_h, y_bottom), bw = 22 * s + ImMax(nw, 0.0f);
+        if (by1 - by0 >= 1 && tl.drag == TL_DRAG_NONE) {
+            ImGui::SetCursorScreenPos(ImVec2(tx, by0));
+            ImGui::PushID(k);
+            if (ImGui::InvisibleButton("##lanemute", ImVec2(bw, by1 - by0))) tl_lane_mute_toggle(k, summed);
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::PopID();
+        }
     }
     dl->PopClipRect();
     if (scroll_most > 0) { // where the scrolled lanes are: a thin thumb at the names' left edge
