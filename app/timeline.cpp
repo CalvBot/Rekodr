@@ -4491,6 +4491,8 @@ static void screen_timeline()
         if (sb == 1 && sharing) tl_share_cancel();
         else if (sb == 1) tl_clip_act(TL_ACT_SAVE);
         else if (sb == 2) ImGui::OpenPopup("tl_save_menu");
+        // The menu opens straight under Save clip, left edges lined up, from the arrow or a right-click alike
+        ImGui::SetNextWindowPos(ImVec2(save_at.x, save_at.y + ImGui::GetFrameHeight() + 4 * s), ImGuiCond_Always);
         kit_popup_style_push(6);
         if (ImGui::BeginPopup("tl_save_menu")) {
             if (kit_submenu_begin(ICON_SHARE, "Share")) {
