@@ -1172,6 +1172,7 @@ static void recorder_stepdown_reset()
 }
 
 static void toast_notice(const char *title, const char *line, bool failed); // toast.cpp
+static i64  sessions_layers_from(i64 oldest);                               // sessions.cpp
 
 static void recorder_on_event(const Event &e)
 {
@@ -1217,7 +1218,7 @@ static void recorder_on_event(const Event &e)
     case REC_PACE: quality_pace(GetTickCount64(), e.text); break;
     case REC_BUFFER:
         r.oldest_us = e.b;
-        layers_prune(e.b);
+        layers_prune(sessions_layers_from(e.b));
         sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);
         break;
     case REC_ATTACHED:

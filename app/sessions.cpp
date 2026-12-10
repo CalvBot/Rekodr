@@ -258,6 +258,20 @@ static void sessions_expire()
     }
 }
 
+static void sessions_load();
+
+// How far back the layers are kept: the buffer's oldest footage, or the start of a session in another folder, whose
+// footage nothing trims. Main thread.
+static i64 sessions_layers_from(i64 oldest)
+{
+    Sessions &ss = g_app.sessions;
+    if (!ss.loaded) sessions_load();
+    for (const Session &s : ss.items)
+        if (s.state != SES_FREE && s.start_us < oldest && _wcsicmp(s.buffer.s, g_app.config.buffer_dir.s))
+            oldest = s.start_us;
+    return oldest;
+}
+
 // Sessions whose footage is in a folder that isn't the buffer (the buffer setting changed without it). Nothing trims
 // such a folder, so a session there is dropped only when none of its footage is left, on a drive that is there; on a
 // drive that isn't, it waits for the drive. At start a thread reads each folder's index (one can take seconds) and

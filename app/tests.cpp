@@ -1501,7 +1501,7 @@ TEST(test_edit_run)
     T(!strcmp(p.streams[1].title, CAM_STREAM_TITLE) && !strcmp(p.streams[2].title, "Mix") &&
       !strcmp(p.streams[4].title, "Mic") && !strcmp(p.genre, "Test Game") && p.chapter_count == 2);
 
-    // Kept at a lower height: re-encoded smaller in its shape, the tracks and chapters kept
+    // Kept at a lower height: re-encoded smaller in its shape, the webcam, tracks and chapters kept
     e.edit.height = 90;
     str_set(e.stem, "lower");
     w->req = req;
@@ -1509,10 +1509,12 @@ TEST(test_edit_run)
     made = path_join(e.out_dir, L"lower.mp4");
     T(export_probe(made, &p, err, sizeof err) && p.streams[0].type == 'v' && p.streams[0].width == 160 &&
       p.streams[0].height == 90 && p.duration > 3.9 && p.duration < 4.2);
-    T(p.stream_count >= 4 && !strcmp(p.streams[1].title, "Mix") && p.chapter_count == 2);
+    T(p.stream_count >= 5 && !strcmp(p.streams[1].title, CAM_STREAM_TITLE) && p.streams[1].width == 64 &&
+      !strcmp(p.streams[2].title, "Mix") && p.chapter_count == 2);
     e.edit.height = 0;
 
-    // Keep with two pieces: re-encoded on the CPU, every track cut and joined, the Kill chapter moved up with its piece
+    // Keep with two pieces: re-encoded on the CPU, the webcam and every track cut and joined, the Kill chapter moved
+    // up with its piece
     e.edit.pieces[0] = {0.5, 1.5, 0, 0};
     e.edit.pieces[1] = {1.8, 2.8, 0, 0};
     e.edit.piece_count = 2;
@@ -1521,8 +1523,53 @@ TEST(test_edit_run)
     T(edit_run(w, out, sizeof out) == SAVE_EV_DONE);
     made = path_join(e.out_dir, L"cuts.mp4");
     T(export_probe(made, &p, err, sizeof err) && p.streams[0].type == 'v' && p.duration > 1.9 && p.duration < 2.2);
-    T(p.stream_count >= 4 && !strcmp(p.streams[1].title, "Mix") && !strcmp(p.streams[3].title, "Mic") &&
-      p.chapter_count == 2 && fabs(p.chapters[1].start - 1.2) < 0.05);
+    T(p.stream_count >= 5 && !strcmp(p.streams[1].title, CAM_STREAM_TITLE) && !strcmp(p.streams[2].title, "Mix") &&
+      !strcmp(p.streams[4].title, "Mic") && p.chapter_count == 2 && fabs(p.chapters[1].start - 1.2) < 0.05);
+
+    // A clip cut from a saved session (a source in the save folder): it gets the source's layers that play in it,
+    // moved with the pieces, and is filed under the game the Library has now
+    w->cfg.save_dir = root;
+    const i64 T0 = 1000000000000ll, S = 1000000;
+    static LayerSet ls;
+    ls = {};
+    ls.count = 1;
+    str_set(ls.layers[0].name, "test heart");
+    str_set(ls.layers[0].label, "Heart");
+    ls.layers[0].kind = LAYER_VALUE;
+    const i64 at[] = {3, 6, 10, 16, 20, 25, 35}; // tenths of a second into the source
+    for (i32 i = 0; i < COUNT(at); i++) {
+        LayerSample s = {};
+        s.t_us = T0 + at[i] * S / 10, s.value = 80 + i;
+        layer_insert(&ls.layers[0], s);
+    }
+    Piece whole = {T0, T0 + 4 * S, 0};
+    T(layers_write(layers_clip_path(root, L"clip"), ls, &whole, 1));
+    layer_set_free(&ls);
+    char game_was[sizeof e.info.game];
+    str_set(game_was, e.info.game);
+    str_set(e.info.game, "Changed Game");
+    str_set(e.stem, "carry");
+    w->req = req;
+    T(edit_run(w, out, sizeof out) == SAVE_EV_DONE);
+    made = path_join(e.out_dir, L"carry.mp4");
+    T(export_probe(made, &p, err, sizeof err) && !strcmp(p.genre, "Changed Game") &&
+      !strcmp(p.streams[1].title, CAM_STREAM_TITLE));
+    // 0.3 s is the value at the start; 1.6 s, between the pieces, waits for the second; 3.5 s is past the end
+    T(layers_read(layers_clip_path(root, L"carry"), &ls) && ls.count == 1 && ls.layers[0].count == 6);
+    const i64 want[] = {0, S / 10, S / 2, S, S * 12 / 10, S * 17 / 10};
+    for (i32 i = 0; i < ls.layers[0].count && i < COUNT(want); i++)
+        T(llabs(ls.layers[0].s[i].t_us - want[i]) < 1000 && ls.layers[0].s[i].value == 80 + i);
+    layer_set_free(&ls);
+    // A source outside the save folder has no layers to give
+    w->cfg.save_dir = path_join(root, L"none");
+    str_set(e.stem, "elsewhere");
+    w->req = req;
+    T(edit_run(w, out, sizeof out) == SAVE_EV_DONE);
+    T(GetFileAttributesW(layers_clip_path(root, L"elsewhere").s) == INVALID_FILE_ATTRIBUTES);
+    DeleteFileW(layers_clip_path(root, L"clip").s);
+    DeleteFileW(layers_clip_path(root, L"carry").s);
+    RemoveDirectoryW(save_data_dir(root).s);
+    str_set(e.info.game, game_was);
 
     // Share at a size: one sound stream, the mix made evenly loud
     e.edit.piece_count = 0;
@@ -1549,7 +1596,8 @@ TEST(test_edit_run)
     made = path_join(e.out_dir, L"link.mp4");
     T(export_probe(made, &p, err, sizeof err) && p.streams[0].height == 90 && p.duration > 4.9 && p.duration < 5.3);
 
-    const wchar_t *names[] = {L"keep.mp4", L"cuts.mp4", L"share.mp4", L"link.mp4"};
+    const wchar_t *names[] = {L"keep.mp4",  L"lower.mp4", L"cuts.mp4", L"carry.mp4",
+                             L"elsewhere.mp4", L"share.mp4", L"link.mp4"};
     for (const wchar_t *n : names) DeleteFileW(path_join(e.out_dir, n).s);
     RemoveDirectoryW(e.out_dir.s);
     DeleteFileW(src.s);
@@ -3908,6 +3956,34 @@ TEST(test_session_change_game)
     s->pid = 4242;
     T(sessions_run_pid("javaw.exe", t + 1000, t + 2000) == 4242 && !sessions_run_pid("javaw.exe", t - 2000, t - 1000) &&
       !sessions_run_pid("game.exe", t + 1000, t + 2000));
+    memset(&ss, 0, sizeof ss);
+    g_app.config = keep;
+}
+
+// The layers are kept back to the buffer's oldest footage, or further for a session whose footage is in another
+// folder (nothing trims it); a session in the buffer goes with the buffer
+TEST(test_sessions_layers_from)
+{
+    static Config keep;
+    keep = g_app.config;
+    wcscpy_s(g_app.config.buffer_dir.s, L"C:\\Buffer");
+    Sessions &ss = g_app.sessions;
+    memset(&ss, 0, sizeof ss);
+    ss.loaded = true;
+    const i64 t = 1000000000000ll, oldest = t + 600000000ll;
+    T(sessions_layers_from(oldest) == oldest);
+    Session *here = session_new("game.exe", "Game", t, t + 60000000ll);
+    T(here);
+    here->state = SES_NOT_SAVED;
+    wcscpy_s(here->buffer.s, L"c:\\buffer");
+    T(sessions_layers_from(oldest) == oldest);
+    Session *away = session_new("other.exe", "Other", t + 1000, t + 60000000ll);
+    T(away);
+    away->state = SES_NOT_SAVED;
+    wcscpy_s(away->buffer.s, L"D:\\Old buffer");
+    T(sessions_layers_from(oldest) == t + 1000 && sessions_layers_from(t) == t);
+    away->state = SES_FREE;
+    T(sessions_layers_from(oldest) == oldest);
     memset(&ss, 0, sizeof ss);
     g_app.config = keep;
 }
