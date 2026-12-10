@@ -1291,9 +1291,9 @@ static bool tl_game_set(const char *game)
 }
 
 // The save panel's game: its logo at the right of the `w` x `h` slot at `a`, no box, its name in the tooltip. A
-// double-click opens a search over the games (the library's picker, with the timeline's games first and nothing typed taken as a game);
-// Enter or a click picks, Esc or a click away leaves it. Nothing shows without a selection. True when the pick
-// changed, so a name that follows the template can follow it.
+// double-click opens a search over the games (the library's picker, with the timeline's games first and nothing
+// typed taken as a game); Enter or a click picks, Esc or a click away leaves it. Nothing shows without a selection.
+// True when the pick changed, so a name that follows the template can follow it.
 static bool tl_game_picker(ImVec2 a, f32 w, f32 h)
 {
     Timeline &tl = g_app.timeline;
@@ -1309,7 +1309,16 @@ static bool tl_game_picker(ImVec2 a, f32 w, f32 h)
     kit_tip(game, "Double-click to change");
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (hot) dl->AddRectFilled(b, ImVec2(b.x + h, b.y + h), col32(COL_HOVER), ImGui::GetStyle().FrameRounding);
-    game_icon_tile(dl, game, ImVec2(b.x + (h - gi) / 2, b.y + (h - gi) / 2), gi, 4 * s);
+    // The game's logo, else its exe's own icon (as the Game row has it), else a tile
+    char exe[64] = "";
+    GameTime top[1];
+    if (tl.game_pick[0]) str_set(exe, tl.game_pick_exe);
+    else if (games_in(*tl.idx, tl.sel_in, tl.sel_out, top, 1)) str_set(exe, top[0].exe);
+    ImVec2 i0(floorf(b.x + (h - gi) / 2), floorf(b.y + (h - gi) / 2));
+    ID3D11ShaderResourceView *own = exe[0] && !game_icon(game) ? app_icon(exe) : 0;
+    if (own) dl->AddImageRounded((ImTextureID)own, i0, ImVec2(i0.x + gi, i0.y + gi), ImVec2(0, 0), ImVec2(1, 1),
+                                 IM_COL32_WHITE, 4 * s);
+    else game_icon_tile(dl, game, i0, gi, 4 * s);
     if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         tl_games_make(*tl.idx, tl.idx->newest_us);
         ImGui::OpenPopup("##pick");
@@ -5349,12 +5358,13 @@ static void screen_timeline()
         tl_replace_dialog();
 
 
-        // The selection: In and Out, a button to clear it, and before that one (its place kept while there's no
-        // selection) that zooms to it and, pressed again, out to the whole buffer
+        // The selection: a button (its place kept while there's no selection) that zooms to it and, pressed again,
+        // out to the whole buffer, then In and Out, and a button to clear it
         const char *edge_w = g_app.config.clock_24h ? "00:00:00.0" : "00:00:00.0 pm";
         f32 time_w = ImGui::CalcTextSize(edge_w).x;
-        f32 x_clear = top.x + avail.x - fh, x_fit = x_clear - 2 * s - fh;
-        f32 x_out = x_fit - 12 * s - time_w, x_in = x_out - 18 * s - ImGui::CalcTextSize("Out").x - 6 * s - time_w;
+        f32 x_clear = top.x + avail.x - fh;
+        f32 x_out = x_clear - 12 * s - time_w, x_in = x_out - 18 * s - ImGui::CalcTextSize("Out").x - 6 * s - time_w;
+        f32 x_fit = x_in - 6 * s - ImGui::CalcTextSize("In").x - 12 * s - fh;
         bool all_next = tl_fit_next_all(has_sel);
         if (has_sel) {
             ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
