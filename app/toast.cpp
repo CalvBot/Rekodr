@@ -736,7 +736,9 @@ static void toast_share_poll(Toast &t)
         if (pct == t.share_pct && t.line[0] != L'G') return;
         t.share_pct = pct;
         char line[64];
-        snprintf(line, sizeof line, "%s %d%%", j.verb[0] ? j.verb : "Sharing", pct);
+        if (j.kind == SHARE_LINK && j.url[0]) // the link was handed out early: it plays while the rest uploads
+            snprintf(line, sizeof line, "Link copied, uploading %d%%", pct);
+        else snprintf(line, sizeof line, "%s %d%%", j.verb[0] ? j.verb : "Sharing", pct);
         toast_line(t, line);
     }
 }
