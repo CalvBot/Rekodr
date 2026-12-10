@@ -1368,32 +1368,33 @@ static bool kit_segmented(const char *id, const char *const *labels, i32 n, i32 
     return changed;
 }
 
-// A wheel of the values lo..hi, w wide: five rows, the picked one in the middle on a band. The mouse wheel over it
-// steps it; a click on a row picks that row. `names` stands in for the numbers (printed with `fmt`) when given.
+// A wheel of the values lo..hi, w wide: three rows of KIT_WHEEL_ROW, the picked one in the middle (the caller draws
+// its band). The mouse wheel over it steps it; a click on a row picks that row. `names` stands in for the numbers
+// (printed with `fmt`) when given.
+static const f32 KIT_WHEEL_ROW = 26;
 static bool kit_wheel(const char *id, i32 *v, i32 lo, i32 hi, const char *fmt, f32 w, const char *const *names = 0)
 {
     ImGuiIO &io = ImGui::GetIO();
-    f32 rh = kit_px(26);
+    f32 rh = kit_px(KIT_WHEEL_ROW);
     ImVec2 a = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton(id, ImVec2(w, 5 * rh));
+    ImGui::InvisibleButton(id, ImVec2(w, 3 * rh));
     i32 was = *v;
     if (ImGui::IsItemHovered()) {
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
         if (io.MouseWheel != 0) *v += io.MouseWheel < 0 ? 1 : -1;
     }
-    if (ImGui::IsItemClicked()) *v += (i32)floorf((io.MousePos.y - a.y) / rh) - 2;
+    if (ImGui::IsItemClicked()) *v += (i32)floorf((io.MousePos.y - a.y) / rh) - 1;
     *v = ImClamp(*v, lo, hi);
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(a.x, a.y + 2 * rh), ImVec2(a.x + w, a.y + 3 * rh), col32(COL_HOVER), kit_px(7));
-    for (i32 r = -2; r <= 2; r++) {
+    for (i32 r = -1; r <= 1; r++) {
         i32 n = *v + r;
         if (n < lo || n > hi) continue;
         char num[16];
         const char *t = names ? names[n - lo] : num;
         if (!names) snprintf(num, sizeof num, fmt, n);
         ImVec2 ts = ImGui::CalcTextSize(t);
-        u32 ink = r == 0 ? COL_TEXT : r == -1 || r == 1 ? COL_DIM : COL_FAINT;
-        dl->AddText(ImVec2(floorf(a.x + (w - ts.x) / 2), floorf(a.y + (r + 2) * rh + (rh - ts.y) / 2)), col32(ink), t);
+        dl->AddText(ImVec2(floorf(a.x + (w - ts.x) / 2), floorf(a.y + (r + 1) * rh + (rh - ts.y) / 2)),
+                    col32(r ? COL_DIM : COL_TEXT), t);
     }
     return *v != was;
 }
@@ -1439,11 +1440,23 @@ static bool kit_clock_parse(const char *s, KitClock *c)
     return true;
 }
 
-// The wheels of a clock in a row: hour, minute, second, tenth, and am/pm on a 12-hour clock. True when one moved.
+static f32 kit_clock_wheels_w(bool h24);
+static const f32 KIT_CLOCK_PAD = 6;
+
+// The wheels of a clock together in a box (a thin border on a darker ground): hour, minute, second, tenth, and am/pm
+// on a 12-hour clock, with one band across them all for the picked row. kit_clock_wheels_w wide. True when one moved.
 static bool kit_clock_wheels(KitClock *c, bool h24)
 {
     static const char *const ampm[] = {"am", "pm"};
-    f32 w = kit_px(46), gap = kit_px(4);
+    f32 w = kit_px(46), gap = kit_px(4), pad = kit_px(KIT_CLOCK_PAD), rh = kit_px(KIT_WHEEL_ROW);
+    f32 bw = kit_clock_wheels_w(h24), bh = 3 * rh + 2 * pad;
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, ImVec2(a.x + bw, a.y + bh), col32(COL_PANEL), kit_px(8));
+    dl->AddRect(a, ImVec2(a.x + bw, a.y + bh), col32(COL_LINE), kit_px(8));
+    dl->AddRectFilled(ImVec2(a.x + pad, a.y + pad + rh), ImVec2(a.x + bw - pad, a.y + pad + 2 * rh), col32(COL_OFF),
+                      kit_px(6));
+    ImGui::SetCursorScreenPos(ImVec2(a.x + pad, a.y + pad));
     i32 h = h24 ? c->h : c->h % 12 ? c->h % 12 : 12, pm = c->h >= 12;
     bool moved = kit_wheel("##h", &h, h24 ? 0 : 1, h24 ? 23 : 12, h24 ? "%02d" : "%d", w);
     ImGui::SameLine(0, gap);
@@ -1457,11 +1470,17 @@ static bool kit_clock_wheels(KitClock *c, bool h24)
         moved |= kit_wheel("##ampm", &pm, 0, 1, "", w, ampm);
     }
     c->h = h24 ? h : h % 12 + (pm ? 12 : 0);
+    ImGui::SetCursorScreenPos(a);
+    ImGui::Dummy(ImVec2(bw, bh));
     return moved;
 }
 
-// How wide kit_clock_wheels is
-static f32 kit_clock_wheels_w(bool h24) { return (h24 ? 3 : 4) * (kit_px(46) + kit_px(4)) + kit_px(40); }
+// How wide and how tall kit_clock_wheels is
+static f32 kit_clock_wheels_w(bool h24)
+{
+    return (h24 ? 3 : 4) * (kit_px(46) + kit_px(4)) + kit_px(40) + 2 * kit_px(KIT_CLOCK_PAD);
+}
+static f32 kit_clock_wheels_h() { return 3 * kit_px(KIT_WHEEL_ROW) + 2 * kit_px(KIT_CLOCK_PAD); }
 
 // A soft drop shadow under the rounded rect [a, b]: rings just outside it, `size` px wide at the sides and fading
 // out, reaching `size * below` px down and half as far up. Nothing is drawn inside the rect, so it may go before or
