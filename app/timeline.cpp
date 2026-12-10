@@ -1897,12 +1897,28 @@ static KitClock tl_clock_of(i64 us)
     return {t.wHour, t.wMinute, t.wSecond, t.wMilliseconds / 100};
 }
 
-// The clock time `c` on the day of `base`, as wall-clock us
-static i64 tl_clock_us(const KitClock &c, i64 base)
+// The clock time `c` as wall-clock us: on the day before, of or after `base`, whichever is nearest `base` among those
+// in lo..hi (the footage), or nearest `base` when none is. So 23:50 typed at 00:10 is last night's when there's
+// footage then.
+static i64 tl_clock_us(const KitClock &c, i64 base, i64 lo, i64 hi)
 {
-    SYSTEMTIME t = local_time(base);
-    t.wHour = (WORD)c.h, t.wMinute = (WORD)c.m, t.wSecond = (WORD)c.s, t.wMilliseconds = (WORD)(c.tenth * 100);
-    return replay_local_us(t);
+    i64 best = 0;
+    bool best_in = false;
+    for (i32 d = -1; d <= 1; d++) {
+        SYSTEMTIME t = local_time(base + d * 24 * 3600 * TL_SEC);
+        t.wHour = (WORD)c.h, t.wMinute = (WORD)c.m, t.wSecond = (WORD)c.s, t.wMilliseconds = (WORD)(c.tenth * 100);
+        i64 u = replay_local_us(t);
+        bool in = u >= lo && u <= hi;
+        bool nearer = llabs(u - base) < llabs(best - base);
+        if (!best || (in && !best_in) || (in == best_in && nearer)) best = u, best_in = in;
+    }
+    return best;
+}
+
+// A time kept on the footage, for the playhead: a click on the tracks and Go to time alike
+static i64 tl_on_footage(const BufferIdx &b, i64 t)
+{
+    return t >= b.newest_us ? b.newest_us - 1 : t < b.oldest_us ? b.oldest_us : t;
 }
 
 // Puts what the box is for at `t`, kept on the footage: the playhead, In or Out. False, and nothing set, when In
@@ -1920,7 +1936,7 @@ static bool tl_edit_apply(i64 t, i64 now)
         if (t <= tl.sel_in) return false;
         tl.sel_out = t;
     } else {
-        tl.playhead_us = t < newest ? t : newest - 1;
+        tl.playhead_us = tl_on_footage(b, t);
         if (t < tl.view_end_us - tl.view_span_us || t > tl.view_end_us) { // out of sight: brought to the middle
             tl.follow = false;
             tl.view_end_us = t + tl.view_span_us / 2;
@@ -3298,14 +3314,32 @@ static void tl_menus(const TlSaved &saved)
     }
     kit_popup_style_pop();
 
-    // The selection's right-click menu
+    // The selection's right-click menu: its saves, Clear In/Out, and Delete this footage, which asks first. Only the
+    // buffer's own footage can be deleted: a folder the buffer left isn't trimmed or deleted from.
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("##selmenu")) {
-        if (kit_menu_item(ICON_PLAY, "Play in to out")) tl_play_selection();
-        if (kit_menu_item(ICON_CLOSE, "Clear in and out")) {
+        bool busy = tl.job_edit || tl_sharing();
+        bool can = !busy && tl_has_video(*tl.idx, tl.sel_in, tl.sel_out);
+        ImGui::BeginDisabled(!can);
+        if (kit_menu_item(ICON_SAVE, "Save clip")) tl_clip_act(TL_ACT_SAVE);
+        if (kit_submenu_begin(ICON_SHARE, "Share")) {
+            tl_share_menu();
+            kit_submenu_end();
+        }
+        if (kit_menu_item(ICON_EDIT, "Save and edit")) tl_clip_act(TL_ACT_EDIT);
+        ImGui::EndDisabled();
+        if (kit_menu_item(ICON_CLOSE, "Clear In/Out")) {
             tl.sel_in = tl.sel_out = 0;
             log_line("timeline: selection cleared");
         }
+        ImVec2 at = ImGui::GetCursorScreenPos();
+        f32 s = g_dpi_scale, ly = at.y + 3 * s;
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x + 6 * s, ly), ImVec2(at.x + kit_px(216) - 6 * s, ly),
+                                            col32(COL_HOVER), 1);
+        ImGui::Dummy(ImVec2(1, 4 * s));
+        ImGui::BeginDisabled(busy || tl.folder.s[0]);
+        if (kit_menu_item(ICON_DELETE, "Delete this footage", true)) tl.erase_ask = true;
+        ImGui::EndDisabled();
         ImGui::EndPopup();
     }
     kit_popup_style_pop();
@@ -3897,7 +3931,7 @@ static void screen_timeline()
     bool on_band = has_sel && on_ruler && !near_in && !near_out && mark_hit < 0 && mouse_t > tl.sel_in &&
                    mouse_t < tl.sel_out;
     // The playhead kept on footage
-    auto on_footage = [&](i64 t) { return t >= b.newest_us ? b.newest_us - 1 : t < b.oldest_us ? b.oldest_us : t; };
+    auto on_footage = [&](i64 t) { return tl_on_footage(b, t); };
     // An end of the in and out lands on a marker that comes close
     auto on_marker = [&](i64 t) {
         f32 best = grab;
@@ -4049,7 +4083,7 @@ static void screen_timeline()
         } else if (tl.drag == TL_DRAG_PAN && click && saved_hit >= 0) {
             saved_open = saved[saved_hit];
             ImGui::OpenPopup("##savedmenu");
-        } else if (tl.drag == TL_DRAG_PAN && click && has_sel && on_ruler && mouse_t >= tl.sel_in && mouse_t <= tl.sel_out) {
+        } else if (tl.drag == TL_DRAG_PAN && click && has_sel && mouse_t >= tl.sel_in && mouse_t <= tl.sel_out) {
             ImGui::OpenPopup("##selmenu"); // a right click on the selection
         } else if (tl.drag == TL_DRAG_MARK && click && mark_hit >= 0 && mark_crowd[mark_hit] > 1) {
             open_crowd(mark_hit);
@@ -4716,10 +4750,6 @@ static void screen_timeline()
         ImVec2 ses_pos = ImGui::GetCursorScreenPos();
         if (kit_button(ICON_GAME "  Session...", KIT_SECONDARY, ImVec2(w3, 0), can) || g_tl_session_show)
             ImGui::OpenPopup("##session");
-        ImGui::SameLine(0, bgap);
-        kit_next_tip("Delete footage", "Delete");
-        // Only the buffer's own footage: a folder the buffer left isn't trimmed or deleted from
-        if (kit_icon_button(ICON_DELETE, "##erase", KIT_GHOST, has_sel && !busy && !tl.folder.s[0])) tl.erase_ask = true;
         tl_erase_dialog();
         tl_replace_dialog();
 
@@ -4806,7 +4836,8 @@ static void screen_timeline()
                 }
                 if (set) {
                     if (!kit_clock_parse(g_tl_edit.text, &typed)) g_tl_edit.bad = true;
-                    else if (tl_edit_apply(tl_clock_us(typed, g_tl_edit.base), now)) close = true;
+                    else if (tl_edit_apply(tl_clock_us(typed, g_tl_edit.base, b.oldest_us, b.newest_us), now))
+                        close = true;
                     else g_tl_edit.bad = true;
                     if (g_tl_edit.bad) g_tl_edit.focus = true;
                 }

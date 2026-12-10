@@ -3583,8 +3583,16 @@ TEST(test_timeline_time_box)
     kit_clock_text(k, true, text, sizeof text);
     T(!strcmp(text, "13:04:05.6"));
     i64 base = 1796880000LL * 1000000; // a December afternoon
-    i64 t = tl_clock_us(tl_clock_of(base + 1234 * 100000LL), base);
+    i64 t = tl_clock_us(tl_clock_of(base + 1234 * 100000LL), base, base, base + TL_DAY);
     T(t == base + 1234 * 100000LL);
+    // Across midnight: 23:50 typed at 00:10 is last night's when the footage reaches back to it, else tonight's
+    SYSTEMTIME m = local_time(base);
+    m.wHour = 0, m.wMinute = 10, m.wSecond = 0, m.wMilliseconds = 0;
+    i64 ten_past = replay_local_us(m);
+    KitClock late = {23, 50, 0, 0};
+    T(tl_clock_us(late, ten_past, ten_past - 3600 * TL_SEC, ten_past) == ten_past - 20 * 60 * TL_SEC);
+    i64 eleven = ten_past + (22 * 60 + 50) * 60 * TL_SEC; // 23:00 that day
+    T(tl_clock_us(late, eleven, ten_past, ten_past + TL_DAY) == eleven + 50 * 60 * TL_SEC);
 
     static BufferIdx b;
     b = {};
@@ -3607,6 +3615,7 @@ TEST(test_timeline_time_box)
     T(!tl_edit_apply(t0, now) && tl.sel_out == t0 + 200 * TL_SEC); // at In, which is now the footage's start
     T(tl_edit_apply(now + 50 * TL_SEC, now) && tl.sel_out == now); // after it: its end
     g_tl_edit.what = TL_EDIT_PLAY;
+    T(tl_edit_apply(now + 60 * TL_SEC, now) && tl.playhead_us == tl_on_footage(b, now) && tl.playhead_us == now - 1);
     T(tl_edit_apply(t0 + 60 * TL_SEC, now) && tl.playhead_us == t0 + 60 * TL_SEC);
     T(!tl.follow && tl.view_end_us - tl.view_span_us <= tl.playhead_us && tl.playhead_us <= tl.view_end_us);
     g_tl_edit.what = TL_EDIT_NONE;
