@@ -1827,11 +1827,18 @@ static void tl_keys(i64 now)
     if (ImGui::IsKeyPressed(ImGuiKey_O, false) || ImGui::IsKeyPressed(ImGuiKey_E, false)) tl_set_edge(false, tl_playhead());
     if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
         tl_clip_act(TL_ACT_SAVE);
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) tl_quick_done();
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl.sel_in && tl.sel_out > tl.sel_in && !tl.folder.s[0])
-        tl.erase_ask = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-        if (io.KeyShift) tl_play_selection();
+    bool has_sel = tl.sel_in && tl.sel_out > tl.sel_in;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (has_sel) {
+            tl.sel_in = tl.sel_out = 0;
+            log_line("timeline: selection cleared");
+        } else tl_quick_done();
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && has_sel && !tl.folder.s[0]) tl.erase_ask = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) { // with an in and out: in to out, carrying on inside them
+        i64 at = tl_playhead();
+        bool playing = tl.play.job || (tl.player.open && !tl.player.paused);
+        if (has_sel && !playing && (at < tl.sel_in || at >= tl.sel_out)) tl_play_selection();
         else tl_play_toggle();
     }
     i64 centre = tl.view_end_us - tl.view_span_us / 2;
