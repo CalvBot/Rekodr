@@ -5302,7 +5302,7 @@ TEST(test_wave_chunks)
     w = {};
     InitializeSRWLock(&w.lock);
     w.refs = 1;
-    w.count = 1;
+    w.count = w.lanes = 1;
     w.slices = 25 * WAVE_RATE;
     w.chunks = 3;
     static u8 level_data[2 * 25 * WAVE_RATE + 64];
@@ -5336,6 +5336,41 @@ TEST(test_wave_chunks)
     T(wave_claim(&w, &first, &end) && first == 1 && end == 2);
     T(wave_claim(&w, &first, &end) && first == 0 && end == 1);
     T(!wave_claim(&w, &first, &end));
+
+    // Kept in a .wave and read back: every level of every track, and a file of other tracks or another length isn't
+    // read
+    for (i32 k = 0; k < 3; k++) wave_chunk_done(&w, k);
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(w.file.s, MAX_PATH, L"%srekodr-tests-%lu.wave", temp, GetCurrentProcessId());
+    wave_save(&w);
+    static WaveData r;
+    r = w;
+    static u8 back[sizeof level_data];
+    memset(back, 0, sizeof back);
+    at = back;
+    for (i32 l = 0; l < r.levels; l++) {
+        r.lvl[0][l] = at;
+        at += r.size[l];
+    }
+    static volatile u8 back_known[3];
+    back_known[0] = back_known[1] = back_known[2] = WAVE_UNKNOWN;
+    r.known = back_known;
+    r.known_count = 0;
+    r.loudest[0] = 0;
+    T(wave_load(&r) && r.known_count == 3 && !memcmp(back, level_data, (size_t)wave_track_bytes(&w)));
+    T(wave_peak(&r, 0, 14.9, 15.1, &pk) && pk > 0.99f && r.loudest[0] == 255);
+    r.slices = 24 * WAVE_RATE;
+    T(!wave_load(&r));
+    FILE *f = _wfopen(w.file.s, L"rb");
+    WaveHead h = {};
+    T(f && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "RKWV", 4) && h.ms == 1 && h.tracks == 1 &&
+      h.values == 25 * WAVE_RATE);
+    if (f) fclose(f);
+    T(_wfopen_s(&f, w.file.s, L"rb") == 0 && f && _fseeki64(f, 0, SEEK_END) == 0 &&
+      _ftelli64(f) == (i64)sizeof h + wave_track_bytes(&w));
+    if (f) fclose(f);
+    DeleteFileW(w.file.s);
 }
 
 TEST(test_lanes)

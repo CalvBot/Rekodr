@@ -1172,6 +1172,14 @@ static Path lib_render_note_path(const LibItem &it)
     return p;
 }
 
+// Where an item's waveform is kept (wave.cpp): <save_dir>\Data\<name>.wave, beside its edit
+static Path lib_wave_path(const LibItem &it)
+{
+    Path p = lib_edit_path(it);
+    wcscpy(wcsrchr(p.s, L'.') - 5, L".wave"); // over ".edit.txt"
+    return p;
+}
+
 // Where a Rekodr clip's layers are kept: <save_dir>\Data\<name>.layers.txt. Another app's clip has none.
 static Path lib_layers_path(const LibItem &it)
 {
@@ -1189,16 +1197,16 @@ static bool lib_layers_read(const LibItem &it, LayerSet *set)
     return layers_read(p, set);
 }
 
-enum { LIB_ITEM_FILES = 5 };
+enum { LIB_ITEM_FILES = 6 };
 
-// A card's files that are there: its original, its rendered copy, its edit, its render note and its layers.
-// Returns how many.
+// A card's files that are there: its original, its rendered copy, its edit, its render note, its layers and its
+// waveform. Returns how many.
 static i32 lib_item_files(const LibItem &it, Path *out)
 {
     i32 n = 0;
     out[n++] = lib_item_path(it);
     Path more[] = {it.rendered ? lib_playable_path(it) : Path{}, lib_edit_path(it), lib_render_note_path(it),
-                   lib_layers_path(it)};
+                   lib_layers_path(it), lib_wave_path(it)};
     for (const Path &p : more)
         if (p.s[0] && path_exists(p.s)) out[n++] = p;
     return n;
@@ -4032,12 +4040,13 @@ static bool lib_rename_apply()
             if (lib.player.open && !wcscmp(lib.player.path.s, from.s)) library_close_player();
             if (lib.hover.open && !wcscmp(lib.hover.path.s, from.s)) player_close(&lib.hover);
             if (MoveFileW(from.s, to.s)) {
-                // The rendered copy, the edit, the render note and the layers go with it.
+                // The rendered copy, the edit, the render note, the layers and the waveform go with it.
                 Path copy = lib.target.rendered ? lib_playable_path(lib.target) : Path{};
                 Path pairs[][2] = {{copy, lib_playable_path(renamed)},
                                    {lib_edit_path(lib.target), lib_edit_path(renamed)},
                                    {lib_render_note_path(lib.target), lib_render_note_path(renamed)},
-                                   {lib_layers_path(lib.target), lib_layers_path(renamed)}};
+                                   {lib_layers_path(lib.target), lib_layers_path(renamed)},
+                                   {lib_wave_path(lib.target), lib_wave_path(renamed)}};
                 for (auto &p : pairs)
                     if (p[0].s[0] && path_exists(p[0].s)) MoveFileW(p[0].s, p[1].s);
                 r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
