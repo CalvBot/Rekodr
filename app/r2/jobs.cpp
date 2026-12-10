@@ -440,7 +440,9 @@ static bool r2_remove_planned(const R2Conf &c, const i32 *plan, i32 n, const cha
     return all;
 }
 
-// The upload step of a job, then the cleanup, while holding the bucket's upload lock.
+// The upload step of a job, then the cleanup, while holding the bucket's upload lock. With `keep` the new cut goes
+// into the playing link t.key in place: the clip first, so a failed upload leaves the link as it was, then its
+// picture, small copy and page; nothing of the link is deleted on a failure or a late cancel.
 static void r2_upload_held(const R2Task &t)
 {
     u32 job = 0;
@@ -457,6 +459,22 @@ static void r2_upload_held(const R2Task &t)
 
     if (t.social.s[0] && r2_cancelled(job)) DeleteFileW(t.social.s);
     if (r2_cancelled_before(job, t.file)) return;
+    R2Share before = {}; // keep: the link as it was
+    if (t.keep) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        r2_load_locked();
+        i32 at = r2_find_locked(t.key);
+        bool live = at >= 0 && g_r2.shares[at].host == HOST_R2 && r2_share_live(g_r2.shares[at]);
+        if (live) before = g_r2.shares[at];
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (!live) { // paused, removed or past its time since: it isn't put back up for this
+            DeleteFileW(t.file.s);
+            if (t.social.s[0]) DeleteFileW(t.social.s);
+            r2_early_failed(job);
+            r2_job_end(job, false, "", "The link doesn't play any more");
+            return;
+        }
+    }
     WIN32_FILE_ATTRIBUTE_DATA fa = {};
     i64 bytes = GetFileAttributesExW(t.file.s, GetFileExInfoStandard, &fa)
                     ? ((i64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow : 0;
@@ -470,7 +488,8 @@ static void r2_upload_held(const R2Task &t)
     // or a delete failed. Uploads run one at a time on this thread, so two can't both count the same room.
     r2_abort_stale(t.conf, now_us());
     i64 folder = r2_bucket_bytes(t.conf);
-    i64 incoming = bytes + social_bytes + (t.page ? R2_PAGE_ROOM : 0);
+    bool with_page = t.keep ? before.page_w > 0 : t.page; // a link kept stays a page or a file
+    i64 incoming = bytes + social_bytes + (with_page ? R2_PAGE_ROOM : 0);
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
     i32 reuse = t.key[0] ? r2_find_locked(t.key) : -1;
@@ -491,24 +510,26 @@ static void r2_upload_held(const R2Task &t)
     if (reuse >= 0) str_set(key, t.key);
     else r2_new_key(key);
 
-    // The preview page's picture; without one the link is the file itself.
+    // The preview page's picture; without one the link is the file itself. A kept link's goes after its clip.
     i32 page_w = 0, page_h = 0;
     i64 extra = 0;
     char marks[sizeof(R2Share::marks)] = "";
-    if (!err[0] && t.page) {
+    char *pic = 0;
+    i64 pic_len = 0;
+    char thumb_key[R2_KEY_MAX];
+    r2_thumb_key(key, thumb_key);
+    if (!err[0] && with_page) {
         Path jpg = t.file;
         wcscat_s(jpg.s, MAX_PATH, L".jpg");
-        char *pic = 0;
-        i64 pic_len = 0;
         if (r2_make_thumb(t.file, jpg, &page_w, &page_h)) pic = read_file(jpg.s, &pic_len);
         r2_probe_marks(t.file, marks, sizeof marks);
         DeleteFileW(jpg.s);
-        char thumb_key[R2_KEY_MAX];
-        r2_thumb_key(key, thumb_key);
-        if (!pic || !r2_put_bytes(t.conf, thumb_key, pic, pic_len, "image/jpeg")) page_w = page_h = 0;
+        if (!pic) page_w = page_h = 0;
+        else if (t.keep) extra = pic_len + 4096;
+        else if (!r2_put_bytes(t.conf, thumb_key, pic, pic_len, "image/jpeg")) page_w = page_h = 0;
         else extra = pic_len + 4096;
-        free(pic);
-        if (!page_w) log_line("r2: no preview page for %s: its picture couldn't be made", key);
+        if (t.keep && !page_w) str_set(err, "Couldn't make the link's picture");
+        else if (!page_w) log_line("r2: no preview page for %s: its picture couldn't be made", key);
     }
     // The link is known before the file goes, so it can go out a little before the upload ends (r2_early_sent)
     char early_url[512] = "";
@@ -525,6 +546,9 @@ static void r2_upload_held(const R2Task &t)
     bool session = path_is_session(w.src.s);
     if (!err[0]) r2_put_file(t.conf, key, t.file, job, err, sizeof err, 0, social_bytes, session ? w.title : "");
     bool file_up = !err[0];
+    if (t.keep && file_up && page_w && !r2_put_bytes(t.conf, thumb_key, pic, pic_len, "image/jpeg"))
+        log_line("r2: %s keeps its old picture: the new one didn't upload", key);
+    free(pic);
     // What cards play: the small copy beside the file, the file itself, or (-1) nothing and the picture.
     i8 social = t.social_h > 0 ? -1 : (i8)t.social_h;
     if (!err[0] && page_w && social_bytes && !r2_cancelled(job)) {
@@ -533,24 +557,27 @@ static void r2_upload_held(const R2Task &t)
         if (r2_put_file(t.conf, social_key, t.social, job, why, sizeof why, bytes)) {
             social = 1;
             extra += social_bytes;
+        } else if (t.keep) { // the link stays, its cards show the picture
+            log_line("r2: the small copy of %s didn't go up (%s): cards show the picture", key, why);
         } else if (!r2_cancelled(job)) { // a card without it would be cached as it is: no link instead
             log_line("r2: the small copy of %s didn't go up (%s): no link", key, why);
             r2_delete_share(t.conf, key, key, true, false);
             snprintf(err, sizeof err, "The card's copy didn't upload: %s", why[0] ? why : "try again");
         }
     }
-    if (!err[0] && r2_cancelled(job)) { // in the bucket, but cancelled: it goes again, with what's beside it
+    if (t.keep && !err[0] && before.social == 1 && social != 1) { // the old cut's small copy would play on cards
+        char social_key[R2_KEY_MAX];
+        r2_social_key(key, social_key);
+        r2_delete_object(t.conf, social_key);
+    }
+    if (!err[0] && r2_cancelled(job) && !t.keep) { // in the bucket, but cancelled: it goes again, with what's beside it
         r2_delete_share(t.conf, key, key, page_w > 0, social == 1);
         str_set(err, "Cancelled");
     }
     DeleteFileW(t.file.s);
     if (t.social.s[0]) DeleteFileW(t.social.s);
     if (err[0]) {
-        if (!file_up && page_w) { // the picture went first
-            char thumb_key[R2_KEY_MAX];
-            r2_thumb_key(key, thumb_key);
-            r2_delete_object(t.conf, thumb_key);
-        }
+        if (!file_up && page_w && !t.keep) r2_delete_object(t.conf, thumb_key); // the picture went first
         r2_early_failed(job);
         r2_job_end(job, false, "", err);
         return;
@@ -593,7 +620,7 @@ static void r2_upload_held(const R2Task &t)
     }
     s.seconds = t.seconds;
     s.preview = s.social == 1 ? t.preview : 0;
-    s.expires_us = r2_expiry(s.uploaded_us, t.days);
+    if (!t.keep || t.days >= 0) s.expires_us = r2_expiry(s.uploaded_us, t.days);
     str_set(s.marks, marks);
     R2Share page = s;
     if (page_w) {
@@ -602,7 +629,19 @@ static void r2_upload_held(const R2Task &t)
         r2_make_url(t.conf.public_url, page_key, s.version, s.url, sizeof s.url);
     } else r2_make_url(t.conf.public_url, key, s.version, s.url, sizeof s.url);
     ReleaseSRWLockExclusive(&g_r2.lock);
-    if (page_w && !r2_put_page(t.conf, page, false)) { // no page, no link: a card without it would be cached
+    if (page_w && t.keep && !r2_put_page(t.conf, page, false)) { // the link plays the new clip on its old page
+        AcquireSRWLockExclusive(&g_r2.lock);
+        at = r2_find_locked(key);
+        if (at >= 0) {
+            g_r2.shares[at] = before;
+            r2_save_locked();
+        }
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        r2_early_failed(job);
+        r2_job_end(job, false, "", "The link's page didn't upload: try again");
+        return;
+    }
+    if (page_w && !t.keep && !r2_put_page(t.conf, page, false)) { // no page, no link: a card would be cached
         r2_undo(t.conf, key, "");
         r2_early_failed(job);
         r2_job_end(job, false, "", "The link's page didn't upload: try again");
@@ -626,7 +665,7 @@ static void r2_upload_held(const R2Task &t)
     ReleaseSRWLockExclusive(&g_r2.lock);
     r2_early_log(job, key, url, early_url, bytes + social_bytes, up_us);
     if (!r2_job_end(job, true, url, "", key)) {
-        r2_undo(t.conf, key, "");
+        if (!t.keep) r2_undo(t.conf, key, "");
         return;
     }
     if (n > 0) r2_remove_planned(t.conf, plan, n);

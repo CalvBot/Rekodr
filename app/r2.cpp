@@ -202,6 +202,7 @@ struct R2Task {
     f32        seconds; // upload: how long the clip plays
     f32        preview; // upload: the small copy is the clip's first this many seconds, 0 = all of it
     i32        days;    // upload: how long the link lasts (share_link_days), 0 = forever
+    bool       keep;    // upload: puts a new cut in the playing link `key` in place; the link and its time stay
     char       game[128]; // emoji: the game whose emoji changed, by name
 };
 
@@ -251,6 +252,7 @@ struct R2Work {
     i32        social_h;   // the small copy's height (r2_social_height)
     f64        preview;    // the small copy's preview length (save_social_copy), 0 = the whole clip
     i32        days;       // how long the link lasts (share_link_days), 0 = forever
+    bool       keep;       // `reuse` is a playing link that gets this cut in place (r2_share_file's `update`)
 };
 
 static struct {

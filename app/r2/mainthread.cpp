@@ -121,17 +121,23 @@ static bool r2_share_on(const R2Share &s, const char *hosts)
 // at most `limit` (save_link); with hosts and no aim (the pipe's "link bucket ...") the copy is made for that host,
 // with no hosts Share's rule decides, once the file is probed. A link on the library card `lib_key` already made on
 // that host (any host when none is named) is given again. A bucket link lasts `days` (share_link_days when < 0);
-// one given again with `days` named lasts that long from now. Follow the job with r2_job(id); EV_R2 says when it
-// moves on. Returns the job id, 0 if every job slot is busy.
+// one given again with `days` named lasts that long from now. With `update`, the key of a bucket link that plays,
+// the file goes into that link in place (r2_upload_held's `keep`): the same link, keeping its time unless `days` is
+// named. Follow the job with r2_job(id); EV_R2 says when it moves on. Returns the job id, 0 if every job slot is busy.
 static u32 r2_share_file(const wchar_t *path, const char *title, const char *game, u64 lib_key,
                          const MediaInfo *info = 0, const EditRecord *edit = 0, const char *hosts = 0, i64 aim = 0,
-                         i64 limit = 0, i32 days = -1)
+                         i64 limit = 0, i32 days = -1, const char *update = 0)
 {
     i32 slot = r2_new_job();
     if (slot < 0) return 0;
     R2Work &w = g_r2.work[slot];
     w.days = days < 0 ? g_app.config.share_link_days : days;
-    if (lib_key && !edit) {
+    if (update) {
+        str_set(w.reuse, update);
+        w.keep = true;
+        w.days = days;
+        hosts = "r2";
+    } else if (lib_key && !edit) {
         AcquireSRWLockExclusive(&g_r2.lock);
         r2_load_locked();
         i32 found = -1;
@@ -221,7 +227,7 @@ static void r2_cancel(u32 id)
         AcquireSRWLockExclusive(&g_r2.lock);
         g_r2.cancel[i] = 1;
         R2Job &j = g_r2.jobs[i];
-        if (j.state == R2_DONE && j.key[0]) { // done just before: it goes
+        if (j.state == R2_DONE && j.key[0] && !g_r2.work[i].keep) { // done just before: it goes
             str_set(t.key, j.key);
             str_set(t.undo, j.undo);
             j.state = R2_FAILED;
@@ -252,6 +258,44 @@ static R2UrlState r2_url_state(const char *url)
     }
     ReleaseSRWLockExclusive(&g_r2.lock);
     return st;
+}
+
+// The newest bucket link made from the library card `lib_key` that plays, its key in `key`. False for none.
+static bool r2_playing_link(u64 lib_key, char *key, i32 cap)
+{
+    bool found = false;
+    i64 now = now_us();
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (i32 i = g_r2.count - 1; i >= 0 && lib_key && !found; i--) {
+        const R2Share &s = g_r2.shares[i];
+        if (s.lib_key != lib_key || s.host != HOST_R2 || !r2_share_live(s, now)) continue;
+        snprintf(key, cap, "%s", s.key);
+        found = true;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return found;
+}
+
+// The clip `old_key` was replaced by the one at `path` (UTF-8), library card `new_key`: its bucket links that play
+// move to it, so deleting the old clip leaves them. Returns how many moved.
+static i32 r2_relink(u64 old_key, u64 new_key, const char *path)
+{
+    i32 n = 0;
+    i64 now = now_us();
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (i32 i = 0; i < g_r2.count && old_key; i++) {
+        R2Share &s = g_r2.shares[i];
+        if (s.lib_key != old_key || s.host != HOST_R2 || !r2_share_live(s, now)) continue;
+        s.lib_key = new_key;
+        str_set(s.path, path);
+        n++;
+    }
+    if (n) r2_save_locked();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (n) r2_post(R2_EV_HISTORY, 0);
+    return n;
 }
 
 static bool r2_holds_save(u32 id)
@@ -312,13 +356,15 @@ static void r2_on_save_event(const Event &e)
     r2_conf(&t.conf);
     t.kind = to_r2 ? R2_T_UPLOAD : R2_T_UPLOADER;
     t.days = w.days;
+    t.keep = w.keep;
     str_set(t.replace, w.reuse);
     AcquireSRWLockShared(&g_r2.lock);
     i32 old = w.reuse[0] ? r2_find_locked(w.reuse) : -1;
     if (t.kind == R2_T_UPLOAD && old >= 0 && g_r2.shares[old].host == HOST_R2) str_set(t.key, w.reuse);
+    bool old_page = old >= 0 && g_r2.shares[old].page_w > 0;
     ReleaseSRWLockShared(&g_r2.lock);
     str_set(t.hosts, w.hosts);
-    t.page = to_r2 && g_app.config.share_link_page;
+    t.page = to_r2 && (w.keep ? old_page : g_app.config.share_link_page); // a link kept stays a page or a file
     if (t.page && !second) { // cards that can't fetch the copy fast enough get a small copy of it
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
         i64 bytes = GetFileAttributesExW(t.file.s, GetFileExInfoStandard, &fa)
