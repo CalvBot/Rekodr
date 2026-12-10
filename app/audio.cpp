@@ -14,15 +14,15 @@
 //   <buffer>\audio\<yyyymmdd_hhmmss_mmm>_<exe>_<pid>\a_00000.mka ...  Opus in Matroska, 10 s segments
 //                                                    list.csv        written by FFmpeg's segment muxer
 //                                                    meta.json       {"kind","exe","path","device","pid","start_us"}
-//                                                    peaks.bin       the loudest of each 100 ms, a byte each
+//                                                    w_00000.wave    its waveform, 10 minutes a file (wavefile.cpp)
 //   <buffer>\activity.tsv   "<us>\t<exe>" each time the game being played changes (empty exe = the desktop)
 //   <buffer>\focus.tsv      "<us>\t<exe>" each time the program in front changes, whatever it is (empty = none)
 // Both only while recording is on (keep.cpp): turning it off writes an empty line to each, and nothing more until
 // it is on again.
 // start_us is the wall-clock time of the first sample, from WASAPI's QPC packet times; gaps are padded with silence
 // and late audio is trimmed, so sample n of a stream is at start_us + n / 48000 s and lines up with the video.
-// peaks.bin is the timeline's waveform, measured as the audio is written: byte n is the loudest sample from
-// start_us + n * 100 ms, as the square root of its level times 255. It's written a second at a time.
+// The waveform is measured as the audio is written: value n is the loudest sample from start_us + n * WAVE_MS. It's
+// written a second at a time into the chunk being written, and a chunk's levels above go in when the next one starts.
 
 #include <mmreg.h>
 #include <mmdeviceapi.h>
@@ -338,37 +338,74 @@ static bool audio_enc_close(AudioEnc *e)
 // ---------------------------------------------------------------------------------------------------------------
 // Writer: one stream's PCM into its encoder, kept on the wall clock
 
-enum { AUDIO_PEAK_FRAMES = AUDIO_RATE / 10 }; // a peaks.bin byte's worth of audio
+enum { AUDIO_PEAK_FRAMES = AUDIO_RATE / 1000 * WAVE_MS }; // a waveform value's worth of audio
 
 struct AudioWriter {
     bool     open;
     AudioEnc enc;
-    HANDLE   peaks;    // peaks.bin
+    Path     dir;
+    HANDLE   wave;       // the waveform chunk being written...
+    i64      wave_chunk; // ...and which, -1 before the first
     i64    start_us; // wall clock of sample 0
     i64    frames;   // written so far
-    f32    peak;     // the loudest so far of the 100 ms being measured
-    u8     pending[10];
+    f32    peak;     // the loudest so far of the value being measured
+    u8     pending[1000 / WAVE_MS]; // a second of values
     i32    pending_count;
 };
 
-// Measures what's written into peaks.bin
+static void writer_wave_flush(AudioWriter *w)
+{
+    DWORD written;
+    if (w->wave != INVALID_HANDLE_VALUE && w->pending_count)
+        WriteFile(w->wave, w->pending, w->pending_count, &written, 0);
+    w->pending_count = 0;
+}
+
+// Finishes the waveform chunk being written, if there is one
+static void writer_wave_close(AudioWriter *w)
+{
+    writer_wave_flush(w);
+    if (w->wave == INVALID_HANDLE_VALUE) return;
+    wave_chunk_close(w->wave);
+    CloseHandle(w->wave);
+    w->wave = INVALID_HANDLE_VALUE;
+}
+
+// Starts waveform chunk n, finishing the one before. Shared for writing too: Delete footage zeroes stretches of it
+// (erase.cpp).
+static void writer_wave_chunk(AudioWriter *w, i64 n)
+{
+    writer_wave_close(w);
+    w->wave_chunk = n;
+    w->wave = CreateFileW(wave_chunk_path(w->dir, n).s, GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, CREATE_ALWAYS,
+                          FILE_ATTRIBUTE_NORMAL, 0);
+    if (w->wave == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER at = {};
+    at.QuadPart = sizeof(WaveHead);
+    if (!wave_head_write(w->wave, 1, 1, w->start_us + n * WAVE_BUF_CHUNK * WAVE_MS * 1000, 0) ||
+        !SetFilePointerEx(w->wave, at, 0, FILE_BEGIN)) {
+        CloseHandle(w->wave);
+        w->wave = INVALID_HANDLE_VALUE;
+    }
+}
+
+// Measures what's written into the waveform
 static void writer_peaks(AudioWriter *w, const u8 *bytes, u32 n)
 {
-    if (w->peaks == INVALID_HANDLE_VALUE) return;
     const f32 *s = (const f32 *)bytes;
     i64 frames = n / AUDIO_FRAME_BYTES, at = w->frames;
     for (i64 i = 0; i < frames; i++) {
         f32 l = fabsf(s[2 * i]), r = fabsf(s[2 * i + 1]), m = l > r ? l : r;
         if (m > w->peak) w->peak = m;
         if ((at + i + 1) % AUDIO_PEAK_FRAMES) continue;
+        i64 value = (at + i + 1) / AUDIO_PEAK_FRAMES - 1;
+        if (value / WAVE_BUF_CHUNK != w->wave_chunk) writer_wave_chunk(w, value / WAVE_BUF_CHUNK);
         f32 v = w->peak > 1 ? 1 : w->peak;
-        w->pending[w->pending_count++] = (u8)(sqrtf(v) * 255 + 0.5f);
         w->peak = 0;
-        if (w->pending_count == COUNT(w->pending)) {
-            DWORD written;
-            WriteFile(w->peaks, w->pending, w->pending_count, &written, 0);
-            w->pending_count = 0;
-        }
+        if (w->wave == INVALID_HANDLE_VALUE) continue;
+        w->pending[w->pending_count++] = (u8)(sqrtf(v) * 255 + 0.5f);
+        if (w->pending_count == COUNT(w->pending)) writer_wave_flush(w);
     }
 }
 
@@ -424,7 +461,8 @@ static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const c
                         const Path &buffer_dir, i64 start_us)
 {
     *w = {};
-    w->peaks = INVALID_HANDLE_VALUE;
+    w->wave = INVALID_HANDLE_VALUE;
+    w->wave_chunk = -1;
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t safe[48];
@@ -462,12 +500,11 @@ static bool writer_open(AudioWriter *w, AudioKind kind, const char *exe, const c
 
     if (!audio_enc_open(&w->enc, dir)) {
         *w = {};
-        w->peaks = INVALID_HANDLE_VALUE;
+        w->wave = INVALID_HANDLE_VALUE;
+        w->wave_chunk = -1;
         return false;
     }
-    // Shared for writing too: Delete footage zeroes stretches of it (erase.cpp)
-    w->peaks = CreateFileW(path_join(dir, L"peaks.bin").s, GENERIC_WRITE,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+    w->dir = dir;
     w->open = true;
     w->start_us = start_us;
     char name[MAX_PATH * 3];
@@ -481,13 +518,10 @@ static void writer_finish(AudioWriter *w, const char *exe)
 {
     if (!w->open) return;
     if (!audio_enc_close(&w->enc)) log_line("%s: the audio's last segment couldn't be finished", exe);
-    if (w->peaks != INVALID_HANDLE_VALUE) {
-        DWORD written;
-        if (w->pending_count) WriteFile(w->peaks, w->pending, w->pending_count, &written, 0);
-        CloseHandle(w->peaks);
-    }
+    writer_wave_close(w);
     *w = {};
-    w->peaks = INVALID_HANDLE_VALUE;
+    w->wave = INVALID_HANDLE_VALUE;
+    w->wave_chunk = -1;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

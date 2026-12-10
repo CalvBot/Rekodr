@@ -254,6 +254,9 @@ static void prune_pass()
             if (!old) freed_for_space += f->size;
             d->deleted++;
             f->size = -1; // gone
+            // A stream's waveform chunk goes with the last segment it covers: they go oldest first
+            if (!d->video && f->num % WAVE_CHUNK_SEGS == WAVE_CHUNK_SEGS - 1)
+                DeleteFileW(wave_chunk_path(dir, f->num / WAVE_CHUNK_SEGS).s);
         }
     }
     if (freed_for_space && !g_prune.freeing) {
