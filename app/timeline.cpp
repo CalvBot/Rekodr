@@ -4649,7 +4649,7 @@ static void screen_timeline()
         if (has_sel) {
             ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
             kit_next_tip(all_next ? "Show the whole timeline" : "Zoom to In/Out");
-            if (kit_icon_button(all_next ? ICON_ZOOM_OUT : ICON_FIT, "##fit_sel")) tl_fit_press(b, now);
+            if (kit_icon_button(all_next ? ICON_ZOOM_ALL : ICON_ZOOM_SEL, "##fit_sel")) tl_fit_press(b, now);
         }
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
         kit_next_tip("Clear the selection");
