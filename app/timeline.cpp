@@ -1254,6 +1254,15 @@ static void tl_games_make(const BufferIdx &b, i64 now)
 
 // Clip audio's controls (options.cpp)
 
+// A typed name is for one save: after it the tab's name box shows the name template's name again.
+static void tl_name_reset(SaveKind kind)
+{
+    Timeline &tl = g_app.timeline;
+    bool session = kind == SAVE_SESSION;
+    (session ? tl.session_name : tl.clip_name)[0] = 0;
+    (session ? tl.session_typed : tl.clip_typed) = false;
+}
+
 static bool tl_save(SaveKind kind, bool edit)
 {
     Timeline &tl = g_app.timeline;
@@ -1267,6 +1276,7 @@ static bool tl_save(SaveKind kind, bool edit)
         id = save_range(tl.sel_in, tl.sel_out, kind, tl.game_pick, &tl.idx_dir, 0, true, 0,
                         tl.clip_typed ? tl.clip_name : 0, tl.game_pick_exe);
     if (!id) return false;
+    tl_name_reset(kind);
     tl.job = id;
     tl.game_pick[0] = tl.game_pick_exe[0] = 0; // a pick is for the next save only
     if (SaveJobView *v = save_view(id)) v->source = true; // the timeline's clips are kept as recorded
@@ -5392,13 +5402,15 @@ static void screen_timeline()
             g_tl_session_show = false;
         }
         ImGui::SetCursorScreenPos(ImVec2(sp_x, sp_y));
-        {
-            static const char *const tabs[] = {"Clip", "Session"};
-            i32 tab = tl.save_tab;
-            if (kit_segmented("##tltab", tabs, 2, &tab)) tl.save_tab = (u8)tab;
+        // Clip or Session: the Library's Clips | Sessions switch
+        static const char *const tabs[] = {ICON_VIDEO "  Clip", ICON_GAME "  Session"};
+        const f32 tab_w = kit_px(2 * 104 + 4);
+        if (kit_switch("##tltab", tabs, tab_w, fh, tl.save_tab == 1, COL_PANEL2, COL_HOVER, COL_OFF)) {
+            tl.save_tab = tl.save_tab == 1 ? 0 : 1;
+            log_line("timeline: save panel shows %s", tl.save_tab ? "session" : "clip");
         }
         bool session_tab = tl.save_tab == 1;
-        f32 name_x = ImGui::GetItemRectMax().x + 10 * s;
+        f32 name_x = sp_x + tab_w + 10 * s;
 
         // The game the next save is filed under, at the right: the one played most until another is picked
         const f32 game_w = fh;
@@ -5462,8 +5474,8 @@ static void screen_timeline()
         else if (sb == 1 && session_tab) tl_save(SAVE_SESSION, false);
         else if (sb == 1) tl_clip_act(TL_ACT_SAVE);
         else if (sb == 2) ImGui::OpenPopup("tl_save_menu");
-        // The menu opens straight under Save, left edges lined up, from the arrow or a right-click alike
-        ImGui::SetNextWindowPos(ImVec2(save_at.x, save_at.y + fh + 4 * s), ImGuiCond_Always);
+        // The menu opens straight under Save, from the arrow or a right-click alike
+        kit_split_menu_next(save_at, w1);
         kit_popup_style_push(6);
         if (ImGui::BeginPopup("tl_save_menu")) {
             if (kit_menu_item(ICON_EDIT, "Save and edit")) {

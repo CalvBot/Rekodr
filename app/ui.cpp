@@ -1164,7 +1164,7 @@ static i32 kit_split_button(const char *label, const char *id, KitKind kind, ImV
 {
     f32 h = size.y > 0 ? size.y : ImGui::GetFrameHeight(), aw = h, r = h / 2, inset = ImGui::GetStyle().FrameRounding;
     ImVec2 a = ImGui::GetCursorScreenPos(), z(a.x + size.x, a.y + h);
-    f32 split = z.x - aw;
+    f32 split = floorf(z.x - aw);
     ImGui::PushID(id);
     i32 hit = 0;
     bool hot[2], held[2], on[2] = {enabled, arrow_enabled};
@@ -1200,7 +1200,10 @@ static i32 kit_split_button(const char *label, const char *id, KitKind kind, ImV
         dl->AddRectFilled(p0, p1, col32(fill, held[i] ? 0.8f : 1.f), r, corners);
         if (tint > 0 && on[i]) dl->AddRectFilled(p0, p1, col32(COL_ACCENT, hot[i] ? tint + 0.1f : tint), r, corners);
     }
-    dl->AddLine(ImVec2(split, a.y + kit_px(6)), ImVec2(split, z.y - kit_px(6)), col32(0x000000, 0.3f), kit_px(1));
+    // One thin divider on whole pixels, so the halves read as one button
+    f32 lw = fmaxf(1, floorf(kit_px(1)));
+    dl->AddRectFilled(ImVec2(split, floorf(a.y + kit_px(6))), ImVec2(split + lw, floorf(z.y - kit_px(6))),
+                      col32(0x000000, 0.3f));
     if (progress >= 0) { // a thin bar along the bottom edge
         f32 by = z.y - kit_px(4), x0 = a.x + inset, x1 = z.x - inset, bh = kit_px(2);
         dl->AddRectFilled(ImVec2(x0, by), ImVec2(x1, by + bh), col32(kind == KIT_PRIMARY ? COL_BG : COL_WHITE, 0.2f), bh);
@@ -1222,6 +1225,14 @@ static i32 kit_split_button(const char *label, const char *id, KitKind kind, ImV
     ImGui::SetCursorScreenPos(a);
     ImGui::Dummy(ImVec2(size.x, h));
     return hit;
+}
+
+// Before BeginPopup of a split button's menu: it opens straight under the button at `a` (its top-left corner), left
+// edges lined up, at least the button's width `w`.
+static void kit_split_menu_next(ImVec2 a, f32 w)
+{
+    ImGui::SetNextWindowPos(ImVec2(a.x, a.y + ImGui::GetFrameHeight() + kit_px(4)), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0), ImVec2(FLT_MAX, FLT_MAX));
 }
 
 // Is the key named [s, e) held right now? Names as the Help window writes them: Ctrl, Shift, Space, Page Up, Left,

@@ -3798,6 +3798,21 @@ TEST(test_play_gap)
     tl.sel_out = out;
     tl.share_step = step;
     g_app.timeline.idx = before;
+    // A typed name is for one save: the saved tab's box goes back to the template, the other tab keeps its name
+    char clip_name[128], session_name[128];
+    bool clip_typed = tl.clip_typed, session_typed = tl.session_typed;
+    str_set(clip_name, tl.clip_name);
+    str_set(session_name, tl.session_name);
+    str_set(tl.clip_name, "Big play");
+    str_set(tl.session_name, "Long night");
+    tl.clip_typed = tl.session_typed = true;
+    tl_name_reset(SAVE_CLIP);
+    T(!tl.clip_typed && !tl.clip_name[0] && tl.session_typed && !strcmp(tl.session_name, "Long night"));
+    tl_name_reset(SAVE_SESSION);
+    T(!tl.session_typed && !tl.session_name[0]);
+    str_set(tl.clip_name, clip_name);
+    str_set(tl.session_name, session_name);
+    tl.clip_typed = clip_typed, tl.session_typed = session_typed;
 }
 
 // One clip per selection: a clip saved from exactly the selection, unedited, is used again; one saved where it only
