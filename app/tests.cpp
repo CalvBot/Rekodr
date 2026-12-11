@@ -4658,6 +4658,31 @@ TEST(test_session_change_game)
     g_app.config = keep;
 }
 
+// A Share's or a link's copy of the buffer goes in the copy lane, beside a clip's save in the other; an edit's goes
+// with the clips. Cancelling takes a queued job out of its own lane. No worker runs: the requests are only read.
+TEST(test_save_lanes)
+{
+    save_stop();
+    static Saving keep_saving;
+    keep_saving = g_app.saving;
+    g_save_q.thread = g_copy_q.thread = GetCurrentThread(); // pseudo handles: save_queue starts no worker
+    g_save_q.count = g_copy_q.count = 0;
+    i64 t = 1000000000000ll;
+    static EditJob e;
+    e = {};
+    u32 copy = save_range_copy(SAVE_SHARE, t, t + 5000000, e);
+    u32 clip = save_range(t, t + 5000000, SAVE_CLIP, "");
+    e.src.s[0] = L'x';
+    u32 edit = save_edit(SAVE_SHARE, e);
+    T(copy && clip && edit && g_copy_q.count == 1 && g_copy_q.items[0].id == copy && g_save_q.count == 2 &&
+      g_save_q.items[0].id == clip && g_save_q.items[1].id == edit);
+    save_cancel(copy);
+    T(g_copy_q.count == 0 && g_save_q.count == 2 && save_view(copy)->state == SAVE_CANCELLED);
+    g_save_q.count = g_copy_q.count = 0;
+    g_save_q.thread = g_copy_q.thread = 0;
+    g_app.saving = keep_saving;
+}
+
 // The layers are kept back to the buffer's oldest footage, or further for a session whose footage is in another
 // folder (nothing trims it); a session in the buffer goes with the buffer
 TEST(test_sessions_layers_from)

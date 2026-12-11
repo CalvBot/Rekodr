@@ -1231,8 +1231,8 @@ struct Timeline {
     u8            erase_step;   // TL_ERASE_*
     bool          job_edit;     // open the editor when it's done
     bool          job_played;   // Play took the status line while the save ran: its line goes once it's saved
-    // Share (timeline.cpp): a copy of the range made and shared (share, a share_start_range job), then the range
-    // saved as a clip (job, share_clip); or the range saved as a clip, read, then shared (a share_start job)
+    // Share (timeline.cpp): a copy of the range made and shared (share, a share_start_range job) while the range is
+    // saved as a clip (share_clip); or the range saved as a clip (share_save), read, then shared (a share_start job)
     u8            share_step;       // TL_SHARE_*
     char          share_host[64];   // the host picked from the arrow; empty = Share's rule
     u8            share_pick;       // SharePick: how the next or running Share goes
@@ -1240,6 +1240,9 @@ struct Timeline {
     u32           share;
     u32           share_clip;       // the clip saved after a Share's copy, until share_range_saved has it
     u32           share_clip_of;    // that Share
+    u32           share_save;       // TL_SHARE_SAVING: the clip's save the Share waits for
+    u32           share_for;        // the save whose row's Share button shows the running Share, 0 = none
+    bool          share_own;        // the Share started its clip's save: cancelling the Share cancels the save too
     u64           share_started_ms; // GetTickCount64 when the running Share started, for its time in the log
     char          share_line[160];  // what it's doing, or how it ended
     // A clip already saved where the selection is (tl_clip_act): asked about, then replaced once the new one is saved

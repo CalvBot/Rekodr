@@ -77,15 +77,22 @@ struct SaveQueue {
     i32                count;
     SaveSettings       settings;  // from the newest save_range: a job runs with the settings of when it started
     u32                cancel_id; // the running job should stop
+    u32                running_id; // the job the worker has, 0 = none
     bool               running;   // the worker has a job
     bool               stop;
     HANDLE             thread;
 };
 
-static SaveQueue g_save_q;
+// Two lanes, each with its own worker: copies of the buffer for a Share or a link (save_range_copy) go in g_copy_q,
+// so a share is made while a clip is still saving; every other job goes in g_save_q.
+static SaveQueue g_save_q, g_copy_q;
+static SaveQueue *const g_save_lanes[] = {&g_save_q, &g_copy_q};
 
 // ---------------------------------------------------------------------------------------------------------------
-// Worker side. There's one worker, so its data is plain statics.
+// Worker side. A lane's worker keeps its data in its own SaveWork; the rest are plain statics of g_save_q's worker.
+
+// A chapter of a saved file: a marker, or (in a session) where a game starts
+struct Chapter { i64 t_us; char title[256]; }; // t_us is wall clock
 
 struct Track {
     char title[128];
@@ -132,9 +139,13 @@ struct SaveWork {
     // Where the progress of save_media lands in the save's 1000: from ff_from over ff_span (0 = all)
     i32          ff_from, ff_span;
     i64          ff_last_permille;
+    Chapter      chapters[256];     // save_run's chapters, and the ffmetadata made of them
+    char         chapter_meta[1 << 17];
+    Marker       marks[256];
+    MediaProbe   probe;             // copy_plan's probe of the footage
 };
 
-static SaveWork g_save_work;
+static SaveWork g_save_work, g_copy_work;
 
 static void save_post(i64 kind, u32 id, i64 value, const char *text)
 {
@@ -148,9 +159,12 @@ static void save_post(i64 kind, u32 id, i64 value, const char *text)
 
 static bool save_cancelled(u32 id)
 {
-    AcquireSRWLockShared(&g_save_q.lock);
-    bool c = g_save_q.cancel_id == id || g_save_q.stop;
-    ReleaseSRWLockShared(&g_save_q.lock);
+    bool c = false;
+    for (SaveQueue *q : g_save_lanes) {
+        AcquireSRWLockShared(&q->lock);
+        c |= q->cancel_id == id || q->stop;
+        ReleaseSRWLockShared(&q->lock);
+    }
     return c;
 }
 
@@ -376,9 +390,6 @@ static void make_pieces(SaveWork *w, i32 first, i32 end)
         }
     }
 }
-
-// A chapter of a saved file: a marker, or (in a session) where a game starts
-struct Chapter { i64 t_us; char title[256]; }; // t_us is wall clock
 
 // The clip's layers, [from, to) of the buffer's, written beside its edit as Data\<video's name>.layers.txt with
 // its pieces. It is written even with no layers: the pieces place markers that come after the save (layers_mark_add).
@@ -769,9 +780,12 @@ static const char *edit_encoder_opts(u8 vendor, i32 kbps, char *opts, i32 cap);
 // queued or running, as the folder could be its own; false when one is, to be tried again later.
 static bool save_sweep_work()
 {
-    AcquireSRWLockShared(&g_save_q.lock);
-    bool busy = g_save_q.count || g_save_q.running;
-    ReleaseSRWLockShared(&g_save_q.lock);
+    bool busy = false;
+    for (SaveQueue *q : g_save_lanes) {
+        AcquireSRWLockShared(&q->lock);
+        busy |= q->count || q->running;
+        ReleaseSRWLockShared(&q->lock);
+    }
     if (busy) return false;
     const Path &local = g_app.paths.local_dir;
     WIN32_FIND_DATAW fd;
@@ -956,8 +970,9 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         Sleep(150);
     }
 
-    // The webcam's newest segment, when it's still recording, gets a moment more to cover `to` too.
-    for (bool wait = req.kind != SAVE_PREVIEW; wait;) {
+    // The webcam's newest segment, when it's still recording, gets a moment more to cover `to` too. (A copy has no
+    // webcam.)
+    for (bool wait = req.kind != SAVE_PREVIEW && !copy; wait;) {
         buffer_read_cam(w->cfg.buffer_dir, &g_save_cam);
         const BufferIdx &c = g_save_cam;
         i64 end = c.seg_count ? c.segs[c.seg_count - 1].end_us : 0;
@@ -1128,19 +1143,19 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     }
     // Chapters: the markers in the clip, titled by their notes (not those kept on this PC), and in a session where
     // each game starts.
-    static Chapter chapters[256];
-    static char chapter_meta[1 << 17];
+    Chapter *chapters = w->chapters;
+    char *chapter_meta = w->chapter_meta;
     i32 chapter_count = 0;
     {
-        static Marker marks[COUNT(chapters)];
-        i32 mark_count = markers_in(clip_start, clip_end, marks, COUNT(marks));
+        Marker *marks = w->marks;
+        i32 mark_count = markers_in(clip_start, clip_end, marks, COUNT(w->marks));
         for (i32 i = 0; i < mark_count; i++) {
             if (marker_local(marks[i].detail)) continue;
             chapters[chapter_count].t_us = marks[i].t_us;
             str_set(chapters[chapter_count++].title, marks[i].note[0] ? marks[i].note : "Marker");
         }
         const char *prev = "";
-        for (i32 i = 0; session && i < b.activity_count && chapter_count < COUNT(chapters); i++) {
+        for (i32 i = 0; session && i < b.activity_count && chapter_count < COUNT(w->chapters); i++) {
             const ActivityEntry &e = b.activity[i];
             bool ends_before = i + 1 < b.activity_count && b.activity[i + 1].us <= clip_start;
             if (e.us >= clip_end) break;
@@ -1154,7 +1169,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     }
     if (preview) chapter_count = 0; // nothing to jump between while it plays
     else chapter_count = chapters_text(w->pieces, w->piece_count, total_us, chapters, chapter_count, game, chapter_meta,
-                                  sizeof chapter_meta);
+                                  sizeof w->chapter_meta);
     if (chapter_count) {
         f = _wfopen(path_join(work, L"chapters.txt").s, L"wb");
         if (f) { fwrite(chapter_meta, 1, strlen(chapter_meta), f); fclose(f); }
@@ -2658,7 +2673,7 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
             p->vendor = VENDOR_CPU;
         }
     }
-    static MediaProbe sp;
+    MediaProbe &sp = w->probe;
     char perr[256];
     i32 vw = 0, vh = 0;
     if (media_probe(seg, &sp, perr, sizeof perr))
@@ -3189,33 +3204,37 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     return result;
 }
 
-static DWORD WINAPI save_thread(void *)
+// A lane's worker: `arg` is its queue.
+static DWORD WINAPI save_thread(void *arg)
 {
-    SaveWork *w = &g_save_work;
+    SaveQueue &q = *(SaveQueue *)arg;
+    SaveWork *w = &q == &g_copy_q ? &g_copy_work : &g_save_work;
     for (;;) {
-        AcquireSRWLockExclusive(&g_save_q.lock);
-        while (!g_save_q.count && !g_save_q.stop) SleepConditionVariableSRW(&g_save_q.wake, &g_save_q.lock, INFINITE, 0);
-        if (g_save_q.stop) {
-            ReleaseSRWLockExclusive(&g_save_q.lock);
+        AcquireSRWLockExclusive(&q.lock);
+        while (!q.count && !q.stop) SleepConditionVariableSRW(&q.wake, &q.lock, INFINITE, 0);
+        if (q.stop) {
+            ReleaseSRWLockExclusive(&q.lock);
             break;
         }
-        w->req = g_save_q.items[0];
-        g_save_q.count--;
-        memmove(g_save_q.items, g_save_q.items + 1, g_save_q.count * sizeof g_save_q.items[0]);
-        w->cfg = g_save_q.settings;
+        w->req = q.items[0];
+        q.count--;
+        memmove(q.items, q.items + 1, q.count * sizeof q.items[0]);
+        w->cfg = q.settings;
         w->cfg.buffer_dir = w->req.buffer_dir;
-        g_save_q.cancel_id = 0;
-        g_save_q.running = true;
-        ReleaseSRWLockExclusive(&g_save_q.lock);
+        q.cancel_id = 0;
+        q.running_id = w->req.id;
+        q.running = true;
+        ReleaseSRWLockExclusive(&q.lock);
 
         save_post(SAVE_EV_STARTED, w->req.id, 0, 0);
         char out[512];
         u64 started = GetTickCount64();
         i64 result = save_run(w, out, sizeof out);
         if (result == SAVE_EV_DONE) log_line("save %u: took %.1f s", w->req.id, (GetTickCount64() - started) / 1000.0);
-        AcquireSRWLockExclusive(&g_save_q.lock);
-        g_save_q.running = false;
-        ReleaseSRWLockExclusive(&g_save_q.lock);
+        AcquireSRWLockExclusive(&q.lock);
+        q.running = false;
+        q.running_id = 0;
+        ReleaseSRWLockExclusive(&q.lock);
         save_post(result, w->req.id, 0, out);
     }
     return 0;
@@ -3240,7 +3259,7 @@ static bool save_job_held(u32 id)
     if (r2_holds_save(id) || share_holds_save(id)) return true;
     if (id == g_app.editor.keep_job || id == g_app.editor.share_job) return true;
     const Timeline &tl = g_app.timeline;
-    if (id == tl.job || id == tl.play.job || id == tl.next.job || id == tl.rest.job) return true;
+    if (id == tl.job || id == tl.play.job || id == tl.next.job || id == tl.rest.job || id == tl.share_for) return true;
     const Sessions &ss = g_app.sessions;
     for (i32 i = 0; i < COUNT(ss.items); i++)
         if (ss.items[i].state == SES_SAVING && ss.items[i].job == id) return true;
@@ -3287,10 +3306,11 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     sv.jobs_running++;
 
     const Config &c = g_app.config;
-    AcquireSRWLockExclusive(&g_save_q.lock);
-    CHECK(g_save_q.count < COUNT(g_save_q.items), "a free job slot means room in the queue; found %d queued",
-          g_save_q.count);
-    SaveRequest *r = &g_save_q.items[g_save_q.count++];
+    bool copy_lane = (kind == SAVE_SHARE || kind == SAVE_LINK) && edit && !edit->src.s[0];
+    SaveQueue &q = copy_lane ? g_copy_q : g_save_q;
+    AcquireSRWLockExclusive(&q.lock);
+    CHECK(q.count < COUNT(q.items), "a free job slot means room in the queue; found %d queued", q.count);
+    SaveRequest *r = &q.items[q.count++];
     *r = {};
     r->id = v->id;
     r->kind = kind;
@@ -3310,7 +3330,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     }
     if (game_exe) str_set(r->game_exe, game_exe);
     if (edit) r->edit = *edit;
-    SaveSettings *s = &g_save_q.settings;
+    SaveSettings *s = &q.settings;
     s->save_dir = c.save_dir;
     s->work_dir = g_app.paths.local_dir;
     s->play_dir = c.play_dir;
@@ -3335,9 +3355,9 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     s->app_count = c.app_count;
     memcpy(s->folders, c.folders, c.folder_count * sizeof c.folders[0]);
     s->folder_count = c.folder_count;
-    if (!g_save_q.thread) g_save_q.thread = thread_start(save_thread, 0);
-    WakeConditionVariable(&g_save_q.wake);
-    ReleaseSRWLockExclusive(&g_save_q.lock);
+    if (!q.thread) q.thread = thread_start(save_thread, &q);
+    WakeConditionVariable(&q.wake);
+    ReleaseSRWLockExclusive(&q.lock);
     return v->id;
 }
 
@@ -3588,17 +3608,18 @@ static void save_cancel(u32 id)
 {
     SaveJobView *v = save_view(id);
     if (!v || v->state >= SAVE_DONE) return;
-    AcquireSRWLockExclusive(&g_save_q.lock);
     bool queued = false;
-    for (i32 i = 0; i < g_save_q.count; i++) {
-        if (g_save_q.items[i].id != id) continue;
-        g_save_q.count--;
-        memmove(g_save_q.items + i, g_save_q.items + i + 1, (g_save_q.count - i) * sizeof g_save_q.items[0]);
-        queued = true;
-        break;
+    for (SaveQueue *q : g_save_lanes) {
+        AcquireSRWLockExclusive(&q->lock);
+        for (i32 i = 0; i < q->count && !queued; i++) {
+            if (q->items[i].id != id) continue;
+            q->count--;
+            memmove(q->items + i, q->items + i + 1, (q->count - i) * sizeof q->items[0]);
+            queued = true;
+        }
+        if (q->running_id == id) q->cancel_id = id; // running: its worker stops it and reports
+        ReleaseSRWLockExclusive(&q->lock);
     }
-    if (!queued) g_save_q.cancel_id = id; // running (or just taken): the worker stops it and reports
-    ReleaseSRWLockExclusive(&g_save_q.lock);
     if (queued) {
         v->state = SAVE_CANCELLED;
         g_app.saving.jobs_running--;
@@ -3609,14 +3630,19 @@ static void save_cancel(u32 id)
 // At exit: a running save is cancelled (ffmpeg killed, its part file removed). Queued ones are dropped.
 static void save_stop()
 {
-    if (!g_save_q.thread) return;
-    AcquireSRWLockExclusive(&g_save_q.lock);
-    g_save_q.stop = true;
-    WakeConditionVariable(&g_save_q.wake);
-    ReleaseSRWLockExclusive(&g_save_q.lock);
-    if (WaitForSingleObject(g_save_q.thread, 5000) != WAIT_OBJECT_0) log_line("save: the worker didn't stop in time");
-    CloseHandle(g_save_q.thread);
-    g_save_q.thread = 0;
+    for (SaveQueue *q : g_save_lanes) {
+        if (!q->thread) continue;
+        AcquireSRWLockExclusive(&q->lock);
+        q->stop = true;
+        WakeConditionVariable(&q->wake);
+        ReleaseSRWLockExclusive(&q->lock);
+    }
+    for (SaveQueue *q : g_save_lanes) {
+        if (!q->thread) continue;
+        if (WaitForSingleObject(q->thread, 5000) != WAIT_OBJECT_0) log_line("save: a worker didn't stop in time");
+        CloseHandle(q->thread);
+        q->thread = 0;
+    }
 }
 
 // Splits on tabs, keeping empty fields (saved.tsv here, sessions.txt in sessions.cpp). Returns how many.
