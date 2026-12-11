@@ -77,7 +77,7 @@ static void r2_clip_name(const char *title, const char *game, char *out, i32 cap
 {
     out[0] = 0;
     if (!title || !title[0]) return;
-    lib_shown_name(title, out, cap);
+    lib_shown_name(title, false, out, cap);
     if (!strcmp(out, title) && r2_default_name(title, game ? game : "")) out[0] = 0;
 }
 

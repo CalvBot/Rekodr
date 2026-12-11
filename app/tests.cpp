@@ -414,28 +414,28 @@ TEST(test_lengths)
 // Names from the template in Options are shown as their date and time; others as they are
 TEST(test_shown_names)
 {
-    str_set(g_app.config.name_template, SAVE_NAME_DEFAULT);
+    str_set(g_app.config.clip_names, SAVE_NAME_DEFAULT);
     g_app.config.clock_24h = false;
     char name[300], out[300];
-    lib_shown_name("Minecraft 15-00 20-11-2020", out, sizeof out);
+    lib_shown_name("Minecraft 15-00 20-11-2020", false, out, sizeof out);
     T(!strcmp(out, "20 Nov 2020 3:00 pm"));
-    lib_shown_name("Minecraft 21-30 20-11-2020 (2)", out, sizeof out);
+    lib_shown_name("Minecraft 21-30 20-11-2020 (2)", false, out, sizeof out);
     T(!strcmp(out, "20 Nov 2020 9:30 pm (2)"));
-    lib_shown_name("Clip 21-30 20-11-2020", out, sizeof out);
-    T(!strcmp(out, "20 Nov 2020 9:30 pm") && lib_name_dated("Clip 21-30 20-11-2020"));
-    lib_shown_name("Minecraft 2026-11-19 21-30-00", out, sizeof out);
+    lib_shown_name("Clip 21-30 20-11-2020", false, out, sizeof out);
+    T(!strcmp(out, "20 Nov 2020 9:30 pm") && lib_name_dated("Clip 21-30 20-11-2020", false));
+    lib_shown_name("Minecraft 2026-11-19 21-30-00", false, out, sizeof out);
     T(!strcmp(out, "Minecraft 2026-11-19 21-30-00"));
-    lib_shown_name("Minecraft 25-00 20-11-2020", out, sizeof out);
+    lib_shown_name("Minecraft 25-00 20-11-2020", false, out, sizeof out);
     T(!strcmp(out, "Minecraft 25-00 20-11-2020"));
-    T(!lib_name_dated("Minecraft 25-00 20-11-2020"));
+    T(!lib_name_dated("Minecraft 25-00 20-11-2020", false));
     save_name_expand(SAVE_NAME_DEFAULT, "Minecraft", now_us(), name, sizeof name);
-    lib_shown_name(name, out, sizeof out);
-    T(lib_name_dated(name) && !strstr(out, "Minecraft") && (strstr(out, " pm") || strstr(out, " am")));
-    lib_shown_name("Over 9 15-05 20-11-2020", out, sizeof out);
+    lib_shown_name(name, false, out, sizeof out);
+    T(lib_name_dated(name, false) && !strstr(out, "Minecraft") && (strstr(out, " pm") || strstr(out, " am")));
+    lib_shown_name("Over 9 15-05 20-11-2020", false, out, sizeof out);
     T(!strcmp(out, "20 Nov 2020 3:05 pm"));
-    T(lib_name_matches("Clip 15-05 20-11-2020", "nov 2020"));
+    T(lib_name_matches("Clip 15-05 20-11-2020", false, "nov 2020"));
     g_app.config.clock_24h = true;
-    lib_shown_name("Minecraft 14-32 27-11-2026", out, sizeof out);
+    lib_shown_name("Minecraft 14-32 27-11-2026", false, out, sizeof out);
     T(!strcmp(out, "27 Nov 2026 14:32"));
     g_app.config.clock_24h = false;
     // A card's own date and time, with the year when it isn't this one
@@ -468,13 +468,24 @@ TEST(test_shown_names)
     T(!strcmp(game, "Over 9"));
     game_from_name("{YYYY}-{MM}-{DD} {hh}.{mm} {game}", "Rust 21-30 20-11-2020", game, sizeof game);
     T(!strcmp(game, "Rust"));
-    str_set(g_app.config.name_template, "{YYYY}-{MM}-{DD} {hh}.{mm} {game}");
-    lib_shown_name("2020-11-20 15.05 Overwatch 2", out, sizeof out);
+    str_set(g_app.config.clip_names, "{YYYY}-{MM}-{DD} {hh}.{mm} {game}");
+    lib_shown_name("2020-11-20 15.05 Overwatch 2", false, out, sizeof out);
     T(!strcmp(out, "20 Nov 2020 15:05"));
-    str_set(g_app.config.name_template, "{game} {DD}-{MM}-{YYYY}");
-    lib_shown_name("Overwatch 2 20-11-2020", out, sizeof out);
+    str_set(g_app.config.clip_names, "{game} {DD}-{MM}-{YYYY}");
+    lib_shown_name("Overwatch 2 20-11-2020", false, out, sizeof out);
     T(!strcmp(out, "20 Nov 2020"));
-    str_set(g_app.config.name_template, SAVE_NAME_DEFAULT);
+    str_set(g_app.config.clip_names, SAVE_NAME_DEFAULT);
+    // Clips and sessions each go by their own template
+    str_set(g_app.config.session_names, "{game} session {DD}-{MM}-{YYYY}");
+    lib_shown_name("Rust session 20-11-2020", true, out, sizeof out);
+    T(!strcmp(out, "20 Nov 2020") && !lib_name_dated("Rust session 20-11-2020", false));
+    SYSTEMTIME nov20 = {2020, 11, 0, 20, 15, 5, 0, 0};
+    i64 at20 = replay_local_us(nov20);
+    save_file_name("", "Rust", at20, true, out, sizeof out);
+    T(!strcmp(out, "Rust session 20-11-2020"));
+    save_file_name("", "Rust", at20, false, out, sizeof out);
+    T(!strcmp(out, "Rust 11-20 15-05"));
+    str_set(g_app.config.session_names, SAVE_NAME_DEFAULT);
 }
 
 // The Library's headings: periods back from today, then months, each period one run of days
@@ -2094,7 +2105,10 @@ TEST(test_watch_scan)
     put(game, L"sp.mp4");
     Path empty = path_join(watch, L"Empty Game");
     SHCreateDirectoryExW(0, empty.s, 0);
-    lib_scan(save, path_join(root, L"cache"), SAVE_NAME_DEFAULT, path_join(root, L"buffer"), &watch, 1);
+    LibNames names;
+    str_set(names.clips, SAVE_NAME_DEFAULT);
+    str_set(names.sessions, SAVE_NAME_DEFAULT);
+    lib_scan(save, path_join(root, L"cache"), names, path_join(root, L"buffer"), &watch, 1);
     { // a folder with no videos yet is watched too
         bool held = false;
         for (i32 i = 0; i < (i32)g_lib_dir_count; i++) held |= !_wcsicmp(g_lib_dirs[i].path.s, empty.s) && g_lib_dirs[i].live;
@@ -5402,6 +5416,8 @@ TEST(test_settings_round_trip)
     a.buffer_by_size = true;
     a.dev_log = true;
     a.clock_24h = false; // on by default
+    str_set(a.clip_names, "{game} {hh}-{mm}");
+    str_set(a.session_names, "{game} session {MM}-{DD}");
     a.timeline_live = false; // on by default
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
@@ -5573,6 +5589,7 @@ TEST(test_settings_round_trip)
         T(strstr(spec.graph, "gfxcapture=hwnd=1234:") && strstr(spec.graph, ":width=2560:height=1440:resize_mode=scale_aspect"));
     }
     T(b.clock_24h == a.clock_24h);
+    T(!strcmp(b.clip_names, a.clip_names) && !strcmp(b.session_names, a.session_names));
     T(!b.timeline_live);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);

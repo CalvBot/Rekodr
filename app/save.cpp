@@ -35,7 +35,7 @@ struct SaveSettings {
     Path    save_dir;
     Path    work_dir; // temp lists and graphs (under local_dir, so test copies keep to REKODR_HOME)
     Path    play_dir; // previews (Config::play_dir)
-    char    name_template[128];
+    char    clip_names[128], session_names[128];
     char    codec[64];
     u8      vendor; // the H.264 encoder Keep and Share use when they re-encode (Vendor)
     bool    voice_mono;
@@ -270,9 +270,9 @@ static void save_name_expand(const char *tmpl, const char *game, i64 start_us, c
     if (!out[0]) snprintf(out, cap, "%s", game);
 }
 
-// The file name a clip or session of footage from `start_us` gets with the template in Options: `game_exe` is the
+// The file name a clip or session of footage from `start_us` gets with its template in Options: `game_exe` is the
 // game played most in it ("" = the desktop), `name` one typed for it, which stands in for the game ("" = none).
-static void save_file_name(const char *game_exe, const char *name, i64 start_us, char *out, i32 cap)
+static void save_file_name(const char *game_exe, const char *name, i64 start_us, bool session, char *out, i32 cap)
 {
     char game[256] = "";
     if (name && name[0]) {
@@ -284,7 +284,7 @@ static void save_file_name(const char *game_exe, const char *name, i64 start_us,
         clean_name(game);
     }
     if (!game[0]) str_set(game, GAME_DESKTOP);
-    save_name_expand(g_app.config.name_template, game, start_us, out, cap);
+    save_name_expand(session ? g_app.config.session_names : g_app.config.clip_names, game, start_us, out, cap);
 }
 
 // A time of day the way Options > General sets it: "9:04 pm" or "21:04" ("9:04:05 pm", "21:04:05" with seconds).
@@ -1089,7 +1089,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     if (preview) snprintf(stem, sizeof stem, "preview-%u", req.id);
     else if (copy && req.edit.stem[0]) str_set(stem, req.edit.stem);
     else if (!copy && req.stem[0]) str_set(stem, req.stem);
-    else save_name_expand(w->cfg.name_template, game, clip_start, stem, sizeof stem);
+    else save_name_expand(session ? w->cfg.session_names : w->cfg.clip_names, game, clip_start, stem, sizeof stem);
     wchar_t wstem[400];
     utf8_to_wide(stem, wstem, COUNT(wstem));
     // ffmpeg writes "<name>.mp4.part", renamed when complete, so the library never sees half a file.
@@ -3349,7 +3349,8 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     s->save_dir = c.save_dir;
     s->work_dir = g_app.paths.local_dir;
     s->play_dir = c.play_dir;
-    str_set(s->name_template, c.name_template);
+    str_set(s->clip_names, c.clip_names);
+    str_set(s->session_names, c.session_names);
     str_set(s->codec, c.codec.s);
     s->voice_mono = c.voice_mono;
     s->mic_raw = c.mic_raw;

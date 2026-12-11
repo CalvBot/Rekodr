@@ -666,7 +666,7 @@ TEST(test_r2)
     ein.title = "Valorant 2026-11-24 21-04-33";
     embed_card(ein, &card);
     T(!strcmp(card.title, "Valorant") && !strcmp(card.line, "Valorant"));
-    str_set(g_app.config.name_template, SAVE_NAME_DEFAULT);
+    str_set(g_app.config.clip_names, SAVE_NAME_DEFAULT);
     g_app.config.clock_24h = true;
     ein.title = "Valorant 21-04 24-11-2026"; // a saved name: when it was saved
     embed_card(ein, &card);

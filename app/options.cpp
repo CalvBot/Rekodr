@@ -1073,7 +1073,7 @@ static ImTextureID toast_preview(bool pill, f32 scale, const char *name, i32 *w,
 static void toast_clip_preview(ToastClip style, ImVec2 a, ImVec2 b)
 {
     char name[256], file[300];
-    save_file_name(g_app.audio.game.s, "", now_us(), name, sizeof name); // as a save of the game in front would be
+    save_file_name(g_app.audio.game.s, "", now_us(), false, name, sizeof name); // as a clip of the game in front
     snprintf(file, sizeof file, "%s.mp4", name);
     f32 s = dp(0.75f);
     i32 w, h;
@@ -6770,18 +6770,20 @@ static void opt_general_folders(Config &c)
     opt_card_begin();
     if (opt_row_folder("Save folder", "Clips and sessions, in a folder per year", "save", &c.save_dir, app_folder_in))
         options_apply(0);
-    {
-        // What saves are named: the template, with what a save of the game in front would be called now under the
-        // name, and a line of chips under the field that add the game, the date or the time to its end (the last
-        // one puts the default back)
+    // What clips and what sessions are named, each its own template: with what a save of the game in front would be
+    // called now under the name, and a line of chips under the field that add the game, the date or the time to its
+    // end (the last one puts the default back)
+    for (i32 session = 0; session < 2; session++) {
+        char *tmpl = session ? c.session_names : c.clip_names;
+        ImGui::PushID(session);
         f32 field_w = fmaxf(dp(220), fminf(dp(420), (g_card.w - 2 * dp(OPT_PAD)) * 0.55f));
         char example[256], sub[320];
-        save_file_name(g_app.audio.game.s, "", now_us(), example, sizeof example);
+        save_file_name(g_app.audio.game.s, "", now_us(), session, example, sizeof example);
         snprintf(sub, sizeof sub, "As in %s", example);
-        opt_row_begin("File names", sub, field_w);
-        char text[sizeof c.name_template];
+        opt_row_begin(session ? "Session names" : "Clip names", sub, field_w);
+        char text[sizeof c.clip_names];
         const char *picked = 0;
-        if (opt_text("##names", c.name_template, field_w, 0, SAVE_NAME_DEFAULT, text, sizeof text)) {
+        if (opt_text("##names", tmpl, field_w, 0, SAVE_NAME_DEFAULT, text, sizeof text)) {
             char *t = trim(text);
             picked = *t ? t : SAVE_NAME_DEFAULT;
         }
@@ -6800,20 +6802,21 @@ static void opt_general_folders(Config &c)
             if (!kit_chip(id, false, 0, text_w(g_font, labels[i]) + 2 * pad)) continue;
             if (!adds[i]) picked = SAVE_NAME_DEFAULT;
             else {
-                size_t n = strlen(c.name_template);
-                bool space = n && c.name_template[n - 1] != ' ';
-                snprintf(text, sizeof text, "%s%s%s", c.name_template, space ? " " : "", adds[i]);
+                size_t n = strlen(tmpl);
+                bool space = n && tmpl[n - 1] != ' ';
+                snprintf(text, sizeof text, "%s%s%s", tmpl, space ? " " : "", adds[i]);
                 picked = text;
             }
         }
         opt_row_end();
 
-        if (picked && strcmp(picked, c.name_template)) {
-            str_set(c.name_template, picked);
-            log_line("options: file names %s", c.name_template);
+        if (picked && strcmp(picked, tmpl)) {
+            snprintf(tmpl, sizeof c.clip_names, "%s", picked);
+            log_line("options: %s names %s", session ? "session" : "clip", tmpl);
             options_apply(0);
             library_rescan(); // names are read with the template
         }
+        ImGui::PopID();
     }
     opt_buffer_row(c);
     opt_old_buffer_rows();

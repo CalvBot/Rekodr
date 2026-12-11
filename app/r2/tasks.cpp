@@ -316,11 +316,11 @@ static bool r2_marks_live(const R2Share &s)
 }
 
 // How the pages' data is made, as a SHA-256: the data for a made-up clip with a saved name, in the accent. It changes
-// with a new Rekodr whose data differs, a new name template or a new accent.
+// with a new Rekodr whose data differs, a new clip name template or a new accent.
 static bool r2_pages_stamp(char out[65])
 {
     char name[256], title[400], data[4096];
-    save_name_expand(g_app.config.name_template, "Game", 0, name, sizeof name);
+    save_name_expand(g_app.config.clip_names, "Game", 0, name, sizeof name);
     r2_page_title(name, "Game", 16, title, sizeof title);
     EmbedInput in = {name, "Game", 16, 0, 0, true, g_app.config.accent, false};
     EmbedCard card;
