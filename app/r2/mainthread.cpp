@@ -404,7 +404,7 @@ static void r2_copy_part(i32 slot, const SaveJobView &v)
             return;
         }
         AcquireSRWLockExclusive(&g_r2.lock);
-        if (!w.title[0]) save_file_name(v.game_exe, "", v.from_us, w.title, sizeof w.title);
+        if (!w.title[0]) save_file_name(v.game_exe, "", v.from_us, false, w.title, sizeof w.title);
         if (char *dot = strrchr(w.title, '.')) *dot = 0;
         if (!w.game[0]) str_set(w.game, v.game);
         ReleaseSRWLockExclusive(&g_r2.lock);
