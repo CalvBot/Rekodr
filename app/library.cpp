@@ -241,7 +241,7 @@ struct GameOverride {
 static GameOverride g_game_overrides[LIB_MAX_ITEMS];
 static i32          g_game_override_count;
 
-// Display names typed on cards: <config_dir>\names.txt, lines of "<key in hex> | <name> | <file name>" like games.txt.
+// Sessions' display names: <config_dir>\names.txt, lines of "<key in hex> | <name> | <file name>" like games.txt.
 struct NameNote {
     u64  key;
     char text[128];
@@ -285,8 +285,10 @@ static void lib_names_load()
     fclose(f);
 }
 
+// A session's display name, from names.txt (clips go by their file names)
 static void lib_set_display_name(LibItem *it)
 {
+    if (it->kind != LIB_SESSIONS) return;
     for (i32 i = 0; i < g_name_count; i++)
         if (g_names[i].key == it->key) {
             str_set(it->display_name, g_names[i].text);
@@ -4311,8 +4313,10 @@ static void card_menu()
         ImGui::Separator();
         if (kit_menu_item(ICON_NEW_FOLDER, "Add to a folder")) folders = true;
         if (kit_menu_item(ICON_GAME, "Change game")) game = true;
-        if (kit_menu_item(ICON_RENAME, "Rename")) rename = true;
-        if (kit_menu_item(ICON_FONT, it.display_name[0] ? "Change the display name" : "Add a display name")) display_name = true;
+        if (!it.dir && kit_menu_item(ICON_RENAME, "Rename")) rename = true;
+        if (it.kind == LIB_SESSIONS &&
+            kit_menu_item(ICON_FONT, it.display_name[0] ? "Change the display name" : "Add a display name"))
+            display_name = true;
         if (kit_menu_item(ICON_TAG, "Tags...")) tags = true;
         if (kit_menu_item(ICON_COMMENT, "Comment...")) comment = true;
         if (kit_menu_item(ICON_DELETE, "Delete...", true)) del = true;
@@ -4442,12 +4446,12 @@ static bool lib_rename_apply()
     return false;
 }
 
-// Starts editing a card's name where it's shown. Another app's clip keeps its file name: renaming it gives it a
-// display name instead.
+// Starts editing a card's name where it's shown: its file name, or a session's display name. Another app's clip
+// keeps its file name, so it isn't renamed.
 static void lib_rename_start(const LibItem &it, bool display_name)
 {
     Library &lib = g_app.library;
-    display_name |= it.dir != 0;
+    if (it.dir) return;
     lib.target = it;
     lib.rename_display_name = display_name;
     str_set(lib.rename_buf, display_name ? it.display_name : it.name);
