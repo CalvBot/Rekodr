@@ -2755,6 +2755,225 @@ static void lib_comment_dialog()
     kit_dialog_end();
 }
 
+// The Details dialog: a clip's or session's file and, for a rendered clip, the original it was made from; what
+// Share made from it; and its links, the newest first. All from what is kept on this PC: no service is asked, so
+// whether a link works is what the history says. lib_details_open asks for it; lib_details_dialog draws it. The
+// files are probed on a thread of their own, so the dialog opens at once and fills in.
+static LibItem g_details_item;
+static bool    g_details_ask;
+static struct {
+    SRWLOCK    lock;
+    u32        id;                  // the dialog's opening; a probe for an older one is dropped
+    bool       done[2], ok[2];      // the file's probe, the original's
+    MediaProbe probe[2];
+} g_details;
+
+struct LibDetailsJob {
+    u32  id;
+    Path path[2]; // "" = none
+};
+
+static DWORD WINAPI lib_details_probe(void *param)
+{
+    LibDetailsJob *job = (LibDetailsJob *)param;
+    static MediaProbe p;
+    for (i32 i = 0; i < 2; i++) {
+        char err[256];
+        bool ok = job->path[i].s[0] && export_probe(job->path[i], &p, err, sizeof err);
+        AcquireSRWLockExclusive(&g_details.lock);
+        if (g_details.id == job->id) {
+            g_details.ok[i] = ok;
+            if (ok) g_details.probe[i] = p;
+            g_details.done[i] = true;
+        }
+        ReleaseSRWLockExclusive(&g_details.lock);
+    }
+    delete job;
+    ui_wake();
+    return 0;
+}
+
+static void lib_details_open(const LibItem &it)
+{
+    g_details_item = it;
+    g_details_ask = true;
+    LibDetailsJob *job = new LibDetailsJob{};
+    AcquireSRWLockExclusive(&g_details.lock);
+    job->id = ++g_details.id;
+    g_details.done[0] = g_details.done[1] = g_details.ok[0] = g_details.ok[1] = false;
+    ReleaseSRWLockExclusive(&g_details.lock);
+    job->path[0] = lib_playable_path(it);
+    if (it.rendered) job->path[1] = lib_item_path(it);
+    HANDLE t = CreateThread(0, 0, lib_details_probe, job, 0, 0);
+    if (t) CloseHandle(t);
+    else delete job;
+}
+
+static void lib_details_dialog()
+{
+    if (g_details_ask) ImGui::OpenPopup("Details");
+    g_details_ask = false;
+    if (!kit_dialog_begin("Details")) return;
+    const LibItem &it = g_details_item;
+    f32 w = kit_px(560), key_w = kit_px(130), row_h = ImGui::GetTextLineHeightWithSpacing();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(g_font_title);
+    ImGui::TextUnformatted("Details");
+    ImGui::PopFont();
+    char shown[300];
+    if (it.display_name[0]) str_set(shown, it.display_name);
+    else lib_shown_name(it.name, it.kind == LIB_SESSIONS, shown, sizeof shown);
+    ImVec2 n = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
+    text_clipped(dl, n, w, col32(COL_DIM), shown);
+    ImGui::Dummy(ImVec2(1, kit_px(6)));
+
+    MediaProbe probe[2];
+    bool done[2], ok[2];
+    AcquireSRWLockShared(&g_details.lock);
+    for (i32 i = 0; i < 2; i++) done[i] = g_details.done[i], ok[i] = g_details.ok[i], probe[i] = g_details.probe[i];
+    ReleaseSRWLockShared(&g_details.lock);
+
+    ImGui::BeginChild("##details", ImVec2(w, kit_px(440)), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    dl = ImGui::GetWindowDrawList();
+    f32 cw = ImGui::GetContentRegionAvail().x;
+    auto heading = [&](const char *text) {
+        ImGui::Dummy(ImVec2(1, kit_px(6)));
+        ImGui::PushFont(g_font_small);
+        ImGui::PushStyleColor(ImGuiCol_Text, col32(COL_FAINT));
+        ImGui::TextUnformatted(text);
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    };
+    // A row: its name on the left, dim, and what it is beside it, cut to fit
+    auto row = [&](const char *key, const char *value) {
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(cw, row_h));
+        dl->AddText(a, col32(COL_DIM), key);
+        text_clipped(dl, ImVec2(a.x + key_w, a.y), cw - key_w, col32(COL_TEXT), value);
+        if (ImGui::IsItemHovered() && ImGui::CalcTextSize(value).x > cw - key_w) kit_tip(value);
+    };
+    // A file: what it is, from its probe, and where it is
+    auto file_rows = [&](i32 k, const Path &path, u64 size) {
+        char v[1100];
+        if (!done[k]) row("", "Reading the file...");
+        else if (!ok[k]) row("", "The file couldn't be read");
+        else {
+            const MediaProbe &p = probe[k];
+            fmt_time(p.duration, v, sizeof v);
+            row("Length", v);
+            const MediaStreamInfo *video = 0;
+            i32 audio = 0;
+            for (i32 i = 0; i < p.stream_count; i++) {
+                if (p.streams[i].type == 'v' && !p.streams[i].cover && !video) video = &p.streams[i];
+                if (p.streams[i].type == 'a') audio++;
+            }
+            if (video) {
+                snprintf(v, sizeof v, "%d x %d", video->width, video->height);
+                row("Resolution", v);
+                snprintf(v, sizeof v, "%.4g fps", video->fps);
+                row("Frame rate", v);
+                row("Video codec", video->codec);
+            }
+            snprintf(v, sizeof v, "%d", audio);
+            row("Audio tracks", v);
+        }
+        fmt_size(size, v, sizeof v);
+        row("Size", v);
+        wide_to_utf8(path.s, v, sizeof v);
+        row("Path", v);
+    };
+
+    char v[600];
+    heading(it.kind == LIB_SESSIONS ? "SESSION" : "CLIP");
+    row("Game", it.info.game[0] ? it.info.game : GAME_DESKTOP);
+    fmt_when(it.when_us, v, sizeof v);
+    row("Recorded", v);
+    file_rows(0, lib_playable_path(it), it.rendered && it.render_size ? it.render_size : it.size);
+    if (it.rendered) {
+        heading("ORIGINAL");
+        file_rows(1, lib_item_path(it), it.size);
+    }
+
+    // What Share made from it: the files kept (each a file while it's there), and each link's small copy, the
+    // one chat apps' cards play
+    static R2Share links[R2_MAX_SHARES];
+    i32 link_n = r2_history(links, COUNT(links)), mine = 0;
+    share_made_load();
+    heading("MADE FROM IT");
+    i32 made = 0;
+    for (i32 i = g_made.count - 1; i >= 0; i--) {
+        const ShareMade &m = g_made.items[i];
+        if (m.lib_key != it.key || share_is_link(m.what)) continue;
+        wchar_t wp[MAX_PATH];
+        utf8_to_wide(m.what, wp, COUNT(wp));
+        WIN32_FILE_ATTRIBUTE_DATA fa = {};
+        if (!GetFileAttributesExW(wp, GetFileExInfoStandard, &fa)) continue;
+        char size[32], when[64];
+        fmt_size(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow, size, sizeof size);
+        fmt_when(m.made_us, when, sizeof when);
+        const char *file = strrchr(m.what, '\\');
+        snprintf(v, sizeof v, "%s, %s - %s", size, when, file ? file + 1 : m.what);
+        row("Share copy", v);
+        made++;
+    }
+    for (i32 i = 0; i < link_n; i++) {
+        const R2Share &s = links[i];
+        if (s.lib_key != it.key) continue;
+        mine++;
+        if (s.social != 1) continue;
+        char when[64];
+        fmt_when(s.uploaded_us / 1000 * 1000, when, sizeof when);
+        snprintf(v, sizeof v, "%d x %d, %s", s.social_w, s.social_h, when);
+        row("Discord preview", v);
+        made++;
+    }
+    if (!made) row("", "Nothing yet");
+
+    // Its links: the newest that plays or is paused first, to copy, then the others
+    heading("LINKS");
+    if (!mine) row("", "None yet");
+    bool current = true;
+    for (i32 i = 0; i < link_n; i++) {
+        const R2Share &s = links[i];
+        if (s.lib_key != it.key) continue;
+        bool live = r2_share_live(s);
+        const char *state = live ? "Works" : s.paused && !s.removed ? "Paused" : s.removed ? "Removed" : "Ended";
+        char when[64];
+        fmt_when(s.uploaded_us, when, sizeof when);
+        snprintf(v, sizeof v, "%s - %s", state, when);
+        ImGui::PushID(i);
+        if (current && (live || (s.paused && !s.removed))) {
+            current = false;
+            row("Current link", v);
+            ImVec2 a = ImGui::GetCursorScreenPos();
+            f32 bs = ImGui::GetFrameHeight();
+            ImGui::Dummy(ImVec2(cw, bs));
+            text_clipped(dl, ImVec2(a.x + key_w, a.y + floorf((bs - ImGui::GetTextLineHeight()) / 2)),
+                         cw - key_w - bs - kit_px(6), col32(COL_TEXT), s.url);
+            ImGui::SetCursorScreenPos(ImVec2(a.x + cw - bs, a.y));
+            kit_next_tip("Copy the link");
+            if (kit_icon_button(ICON_COPY, "##copy")) {
+                ImGui::SetClipboardText(s.url);
+                lib_message(false, "Link copied");
+            }
+            ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + bs + ImGui::GetStyle().ItemSpacing.y));
+        } else {
+            row("Earlier link", v);
+            row("", s.url);
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+
+    ImGui::Dummy(ImVec2(1, kit_px(8)));
+    f32 bw = kit_dialog_button_w("Close", "Close");
+    ImGui::SetCursorScreenPos(ImVec2(n.x + w - bw, ImGui::GetCursorScreenPos().y));
+    if (kit_dialog_button("Close", COL_PANEL2, COL_HOVER, COL_TEXT, bw) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        ImGui::CloseCurrentPopup();
+    kit_dialog_end();
+}
+
 // The Tags dialog: the card's name, a chip for every tag in the library (lit when the card has it, a click puts it on
 // or takes it off), a box that adds a new one on Enter, and Cancel / Save. The chips sit in a box of a set height so
 // nothing below them moves as tags are added. lib_tags_open asks for it; lib_tags_dialog draws it.
@@ -3585,7 +3804,7 @@ static void open_url(const char *url); // setup.cpp
 static i32 render_copies(i64 *bytes);  // render.cpp
 static f32 render_progress(u64 key);   // render.cpp
 static bool render_waiting(u64 key);   // render.cpp
-static bool g_card_share_open; // a card's Share was right-clicked, or Share... in its menu: its Share menu opens
+static bool g_card_share_open; // a card's Share was right-clicked: its Share menu opens
 
 enum ShareMenuPick { SHARE_MENU_NONE, SHARE_MENU_SHARE, SHARE_MENU_HOST, SHARE_MENU_EDIT, SHARE_MENU_CANCEL };
 
@@ -4316,12 +4535,12 @@ static bool g_card_pick_game; // "Pick a game" on a card was clicked: the picker
 static void card_menu()
 {
     Library &lib = g_app.library;
-    bool rename = false, display_name = false, del = false, folders = false, game = false, comment = false, tags = false;
+    bool rename = false, display_name = false, del = false, folders = false, game = false, comment = false;
+    bool tags = false, details = false;
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("card_menu")) {
         const LibItem &it = lib.target;
         Path path = lib_playable_path(it);
-        if (kit_menu_item(ICON_PLAY, "Play")) library_play(it);
         if (kit_menu_item(ICON_EDIT, "Edit")) editor_open(it);
         if (kit_menu_item(ICON_VIDEO, "Open in the default player")) shell_open(path.s);
         for (i32 i = 0; i < open_with_count(); i++) { // the video editors that take a clip (editors.cpp)
@@ -4333,8 +4552,7 @@ static void card_menu()
             lib_note(!ok, "%s", msg);
         }
         if (lib_shares(it)) {
-            if (kit_menu_item(ICON_SHARE, "Share...") && !lib_share_refused(it)) g_card_share_open = true;
-            if (kit_menu_item(ICON_LINK, "Copy link")) lib_share_item(it, SHARE_LINK);
+                if (kit_menu_item(ICON_LINK, "Copy link")) lib_share_item(it, SHARE_LINK);
         }
         if (kit_menu_item(ICON_FOLDER, "Show in folder")) show_in_folder(path.s);
         ImGui::Separator();
@@ -4345,6 +4563,7 @@ static void card_menu()
             kit_menu_item(ICON_FONT, it.display_name[0] ? "Change the display name" : "Add a display name"))
             display_name = true;
         if (kit_menu_item(ICON_TAG, "Tags...")) tags = true;
+        if (kit_menu_item(ICON_INFO, "Details")) details = true;
         if (kit_menu_item(ICON_COMMENT, "Comment...")) comment = true;
         if (kit_menu_item(ICON_DELETE, "Delete...", true)) del = true;
         ImGui::EndPopup();
@@ -4356,6 +4575,8 @@ static void card_menu()
     lib_comment_dialog();
     if (tags) lib_tags_open(lib.target);
     lib_tags_dialog();
+    if (details) lib_details_open(lib.target);
+    lib_details_dialog();
     if (g_card_share_open) ImGui::OpenPopup("card_share");
     g_card_share_open = false;
     lib_share_menu("card_share", lib.target);
