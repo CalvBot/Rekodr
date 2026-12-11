@@ -196,8 +196,11 @@ static u32 r2_share_file(const wchar_t *path, const char *title, const char *gam
 // A link to the copy save `save` makes (save_range_copy: the timeline's Share of the buffer before its clip is
 // saved): uploaded to `hosts` once the save is done, as made for `aim` and `limit`, and named after the copy, which
 // stands as its source until the clip is saved (r2_retitle). `info` is what the copy will be. A bucket link lasts
-// `days` (share_link_days when < 0). Returns the job id, 0 if every job slot is busy.
-static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64 aim, i64 limit, i32 days = -1)
+// `days` (share_link_days when < 0). With `card`, the small copy's save made before it (save_social_range: `small_h`
+// and `preview` as R2Work's social_h and preview), the small copy and the page go up first and the link goes out
+// then, the clip after (R2Task.part). Returns the job id, 0 if every job slot is busy.
+static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64 aim, i64 limit, i32 days = -1,
+                         u32 card = 0, i32 small_h = 0, f64 preview = 0)
 {
     i32 slot = r2_new_job();
     if (slot < 0) return 0;
@@ -211,6 +214,13 @@ static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64
     w.info = info;
     w.has_info = true;
     w.save = save;
+    if (card) {
+        w.save = card;
+        w.full_save = save;
+        w.phase = 3;
+        w.social_h = small_h;
+        w.preview = preview;
+    }
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.jobs[slot].state = R2_PREPARING;
     ReleaseSRWLockExclusive(&g_r2.lock);
@@ -248,6 +258,10 @@ static R2Job r2_job(u32 id)
         const SaveJobView *v = save_view(save);
         if (v) out.progress = phase == 1 ? v->progress / 2 : phase == 2 ? 0.5f + v->progress / 2 : v->progress;
     }
+    if (phase == 4 && save) { // the link is out: the clip's copy is the first half, its upload (part 2) the second
+        const SaveJobView *v = save_view(save);
+        if (v && v->state < SAVE_DONE) out.progress = v->progress / 2;
+    }
     return out;
 }
 
@@ -260,6 +274,7 @@ static void r2_cancel(u32 id)
     for (i32 i = 0; i < COUNT(g_r2.jobs); i++) {
         if (!id || g_r2.jobs[i].id != id) continue;
         if (g_r2.work[i].save) save_cancel(g_r2.work[i].save);
+        if (g_r2.work[i].full_save) save_cancel(g_r2.work[i].full_save);
         static R2Task t;
         t = {};
         AcquireSRWLockExclusive(&g_r2.lock);
@@ -339,12 +354,95 @@ static i32 r2_relink(u64 old_key, u64 new_key, const char *path)
 static bool r2_holds_save(u32 id)
 {
     for (i32 i = 0; i < COUNT(g_r2.work); i++)
-        if (id && g_r2.work[i].save == id) return true;
+        if (id && (g_r2.work[i].save == id || g_r2.work[i].full_save == id)) return true;
     return false;
 }
 
 static void share_poll();                                            // share.cpp
 static f64 share_seconds(const MediaInfo &m, const EditRecord *edit); // share.cpp
+
+static void r2_on_save_event(const Event &e);
+
+// A save of a link whose small copy goes up first (r2_share_copy's `card`) ended as `v`: the small copy (phase 3),
+// whose upload (part 1) gives the link out, or the clip (phase 4), which goes into that link (part 2). A small copy
+// that failed leaves the link to be made as one with no small copy to come first.
+static void r2_copy_part(i32 slot, const SaveJobView &v)
+{
+    R2Work &w = g_r2.work[slot];
+    R2Task t = {};
+    t.slot = slot;
+    r2_conf(&t.conf);
+    t.kind = R2_T_UPLOAD;
+    if (w.phase == 3) {
+        u32 full = w.full_save;
+        w.full_save = 0;
+        if (v.state == SAVE_CANCELLED) {
+            save_cancel(full);
+            r2_fail_now(slot, "Cancelled");
+            return;
+        }
+        if (v.state != SAVE_DONE) {
+            log_line("r2: the small copy couldn't be made first (%s): the link goes out with the clip", v.error);
+            w.phase = 0;
+            w.social_h = 0;
+            w.preview = 0;
+            w.save = full;
+            const SaveJobView *f = save_view(full);
+            if (f && f->state >= SAVE_DONE) { // done already: its event came while the small copy was made
+                Event e = {};
+                e.kind = EV_SAVE;
+                e.b = full;
+                r2_on_save_event(e);
+            }
+            return;
+        }
+        utf8_to_wide(v.path, t.social.s, MAX_PATH);
+        if (r2_cancelled(g_r2.jobs[slot].id)) {
+            DeleteFileW(t.social.s);
+            save_cancel(full);
+            r2_fail_now(slot, "Cancelled");
+            return;
+        }
+        AcquireSRWLockExclusive(&g_r2.lock);
+        if (!w.title[0]) save_file_name(v.game_exe, "", v.from_us, w.title, sizeof w.title);
+        if (char *dot = strrchr(w.title, '.')) *dot = 0;
+        if (!w.game[0]) str_set(w.game, v.game);
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        t.part = 1;
+        t.coming = w.limit > 0 ? w.limit : w.aim;
+        t.social_h = w.social_h;
+        t.preview = (f32)w.preview;
+        t.seconds = (f32)share_seconds(w.info, 0);
+        t.days = w.days;
+        t.page = true;
+        w.phase = 4;
+        w.save = full;
+        if (!r2_queue(t)) {
+            DeleteFileW(t.social.s);
+            save_cancel(full);
+            r2_fail_now(slot, "Too many links are waiting");
+            return;
+        }
+        const SaveJobView *f = save_view(full);
+        if (f && f->state >= SAVE_DONE) { // done already: it follows part 1
+            Event e = {};
+            e.kind = EV_SAVE;
+            e.b = full;
+            r2_on_save_event(e);
+        }
+        return;
+    }
+    t.part = 2;
+    if (v.state == SAVE_DONE) utf8_to_wide(v.path, t.file.s, MAX_PATH);
+    else snprintf(t.error, sizeof t.error, "%s", v.state == SAVE_CANCELLED ? "Cancelled" : v.error);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    if (!w.src.s[0] && t.file.s[0]) w.src = t.file; // stands as its source until the clip is saved (r2_retitle)
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!r2_queue(t)) {
+        if (t.file.s[0]) DeleteFileW(t.file.s);
+        r2_fail_now(slot, "Too many links are waiting"); // part 1's link stays up, its page on the small copy
+    }
+}
 
 static void r2_on_save_event(const Event &e)
 {
@@ -352,11 +450,21 @@ static void r2_on_save_event(const Event &e)
     u32 id = (u32)(e.b & 0xffffffff);
     i32 slot = -1;
     for (i32 i = 0; i < COUNT(g_r2.work); i++)
-        if (id && g_r2.work[i].save == id) slot = i;
+        if (id && (g_r2.work[i].save == id || g_r2.work[i].full_save == id)) slot = i;
     const SaveJobView *v = save_view(id);
     if (slot < 0 || !v || v->state < SAVE_DONE) return;
     R2Work &w = g_r2.work[slot];
+    if (w.full_save == id) { // a full copy made before its small copy is done: it waits for it
+        if (v->state == SAVE_DONE) return;
+        w.full_save = 0;
+        save_cancel(w.save);
+        char why[256];
+        snprintf(why, sizeof why, "Couldn't make the copy: %s", v->error);
+        r2_fail_now(slot, v->state == SAVE_CANCELLED ? "Cancelled" : why);
+        return;
+    }
     w.save = 0;
+    if (w.phase == 3 || w.phase == 4) return r2_copy_part(slot, *v);
     bool second = w.phase == 2; // the small copy's save, the copy made already
     if (v->state == SAVE_CANCELLED || (v->state == SAVE_FAILED && !second)) {
         if (second) DeleteFileW(w.full.s);

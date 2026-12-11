@@ -267,7 +267,7 @@ static bool r2_put_page(const R2Conf &c, const R2Share &s, bool paused)
         art[0] = 0;
     R2PageParts p = {title, s.page_w, s.page_h, copy ? s.social_w : s.page_w, copy ? s.social_h : s.page_h, tw, th,
                      emoji, copy && s.preview > 0 && s.seconds > s.preview ? s.preview : 0, s.marks, icon,
-                     g_app.config.accent, art};
+                     g_app.config.accent, art, s.coming};
     static thread_local char data[262144];
     i32 n = r2_page_data(p, card, s.version, s.social, paused, data, sizeof data);
     free(icon);
@@ -723,6 +723,204 @@ static void r2_run_discord(const R2Task &t)
 }
 
 // An upload: the bucket's lock first (R2_LOCK_KEY), so no other Rekodr counts the same room, then the upload.
+// Part 1 of a link whose small copy is made before the clip (R2Task.part): room for both, then the small copy, its
+// picture and the page, which plays the small copy until the clip is there (R2Share.coming). The link goes out
+// (r2_job_early) and the job goes on, uploading, until part 2 (r2_upload_rest) puts the clip in.
+static void r2_upload_first(const R2Task &t)
+{
+    u32 job = 0;
+    R2Work w = {};
+    AcquireSRWLockExclusive(&g_r2.lock);
+    job = g_r2.jobs[t.slot].id;
+    g_r2.jobs[t.slot].state = R2_UPLOADING;
+    g_r2.jobs[t.slot].progress = 0;
+    str_set(w.title, g_r2.work[t.slot].title);
+    str_set(w.game, g_r2.work[t.slot].game);
+    w.src = g_r2.work[t.slot].src;
+    w.lib_key = g_r2.work[t.slot].lib_key;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (r2_cancelled_before(job, t.social)) return;
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    i64 social_bytes = GetFileAttributesExW(t.social.s, GetFileExInfoStandard, &fa)
+                           ? ((i64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow : 0;
+    char key[R2_KEY_MAX], err[256] = "";
+    i32 plan[R2_MAX_SHARES];
+
+    // Room for the clip to come too, as r2_upload_held makes it
+    r2_abort_stale(t.conf, now_us());
+    i64 folder = r2_bucket_bytes(t.conf);
+    i64 incoming = t.coming + social_bytes + R2_PAGE_ROOM;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    i64 cap = r2_cap_locked();
+    i32 clear = folder < 0 ? 0 : r2_plan_cleanup(g_r2.shares, g_r2.count, cap, incoming + r2_untracked_locked(folder),
+                                                -1, plan, COUNT(plan));
+    if (!r2_may_clear_locked()) str_set(err, "Couldn't read your Cloudflare account's space yet: try again soon");
+    else if (folder < 0) str_set(err, "Couldn't read how full the bucket is: try again");
+    else if (clear < 0) str_set(err, "The clip is bigger than the free space on your Cloudflare");
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!err[0] && clear > 0) {
+        if (!r2_remove_planned(t.conf, plan, clear)) str_set(err, "Couldn't make room in the bucket: try again");
+        else if (!r2_fits(r2_bucket_bytes(t.conf), incoming, cap))
+            str_set(err, "The bucket is still too full: try again");
+    }
+    r2_new_key(key);
+
+    // The picture, from the small copy until the clip's replaces it
+    i32 page_w = 0, page_h = 0;
+    char *pic = 0;
+    i64 pic_len = 0;
+    char thumb_key[R2_KEY_MAX], social_key[R2_KEY_MAX], marks[sizeof(R2Share::marks)] = "";
+    r2_thumb_key(key, thumb_key);
+    r2_social_key(key, social_key);
+    bool pic_up = false;
+    if (!err[0]) {
+        Path jpg = t.social;
+        wcscat_s(jpg.s, MAX_PATH, L".jpg");
+        if (r2_make_thumb(t.social, jpg, &page_w, &page_h)) pic = read_file(jpg.s, &pic_len);
+        DeleteFileW(jpg.s);
+        r2_probe_marks(t.social, marks, sizeof marks);
+        pic_up = pic && r2_put_bytes(t.conf, thumb_key, pic, pic_len, "image/jpeg");
+        if (!pic_up) str_set(err, "Couldn't make the link's picture");
+    }
+    free(pic);
+    i64 up_us = now_us();
+    if (!err[0]) r2_put_file(t.conf, social_key, t.social, job, err, sizeof err, 0, t.coming);
+    DeleteFileW(t.social.s);
+    if (!err[0] && r2_cancelled(job)) str_set(err, "Cancelled");
+    if (err[0]) {
+        if (pic_up) r2_delete_share(t.conf, key, key, true, true);
+        r2_job_end(job, false, "", err);
+        return;
+    }
+
+    char url[512];
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_room_locked();
+    i32 at = g_r2.count++;
+    R2Share &s = g_r2.shares[at];
+    s = {};
+    str_set(s.key, key);
+    s.version = 1;
+    s.host = HOST_R2;
+    s.bytes = social_bytes + pic_len + 4096;
+    s.uploaded_us = now_us();
+    s.lib_key = w.lib_key;
+    str_set(s.title, g_r2.work[t.slot].title);
+    str_set(s.game, g_r2.work[t.slot].game);
+    wide_to_utf8(g_r2.work[t.slot].src.s, s.path, sizeof s.path);
+    s.page_w = s.social_w = page_w;
+    s.page_h = s.social_h = page_h;
+    s.social = 1;
+    s.seconds = t.seconds;
+    s.preview = t.preview;
+    s.expires_us = r2_expiry(s.uploaded_us, t.days);
+    str_set(s.marks, marks);
+    s.coming = true;
+    char page_key[R2_KEY_MAX];
+    r2_page_key(key, page_key);
+    r2_make_url(t.conf.public_url, page_key, s.version, s.url, sizeof s.url);
+    str_set(url, s.url);
+    R2Share page = s;
+    r2_save_locked();
+    str_set(g_r2.work[t.slot].key, key);
+    g_r2.work[t.slot].out_us = now_us();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!r2_put_page(t.conf, page, false)) { // no page, no link: a card would be cached
+        r2_undo(t.conf, key, "");
+        r2_job_end(job, false, "", "The link's page didn't upload: try again");
+        return;
+    }
+    log_line("r2: job %u: the small copy (%lld bytes) and the page are up in %.1f s: the link goes out, the clip "
+             "still to come", job, social_bytes, (f64)(now_us() - up_us) / 1e6);
+    r2_job_early(job, url);
+}
+
+// Part 2 (R2Task.part): the clip into the link part 1 made, its picture and the page's markers from it, and the
+// page then plays it. With no file (its copy failed) or cancelled, the link goes.
+static void r2_upload_rest(const R2Task &t)
+{
+    char key[R2_KEY_MAX], title[256];
+    Path src;
+    AcquireSRWLockShared(&g_r2.lock);
+    u32 job = g_r2.jobs[t.slot].id;
+    bool on = g_r2.jobs[t.slot].state == R2_UPLOADING;
+    str_set(key, g_r2.work[t.slot].key);
+    str_set(title, g_r2.work[t.slot].title);
+    src = g_r2.work[t.slot].src;
+    i64 out_us = g_r2.work[t.slot].out_us;
+    bool there = r2_find_locked(key) >= 0;
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (!on) { // part 1 failed: the job has ended
+        if (t.file.s[0]) DeleteFileW(t.file.s);
+        return;
+    }
+    char err[256] = "";
+    if (!there) str_set(err, "The link was deleted");
+    else if (!t.file.s[0]) str_set(err, t.error[0] ? t.error : "Couldn't make the copy");
+    else if (r2_cancelled(job)) str_set(err, "Cancelled");
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    i64 bytes = !err[0] && GetFileAttributesExW(t.file.s, GetFileExInfoStandard, &fa)
+                    ? ((i64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow : 0;
+    i64 up_us = now_us();
+    if (!err[0])
+        r2_put_file(t.conf, key, t.file, job, err, sizeof err, bytes, 0, path_is_session(src.s) ? title : "");
+    i32 page_w = 0, page_h = 0;
+    char marks[sizeof(R2Share::marks)] = "";
+    i64 pic_len = 0;
+    if (!err[0]) { // the clip's own picture, sharper than the small copy's
+        Path jpg = t.file;
+        wcscat_s(jpg.s, MAX_PATH, L".jpg");
+        char *pic = r2_make_thumb(t.file, jpg, &page_w, &page_h) ? read_file(jpg.s, &pic_len) : 0;
+        DeleteFileW(jpg.s);
+        char thumb_key[R2_KEY_MAX];
+        r2_thumb_key(key, thumb_key);
+        if (!pic || !r2_put_bytes(t.conf, thumb_key, pic, pic_len, "image/jpeg")) page_w = page_h = pic_len = 0;
+        free(pic);
+        r2_probe_marks(t.file, marks, sizeof marks);
+    }
+    if (t.file.s[0]) DeleteFileW(t.file.s);
+    if (!err[0] && r2_cancelled(job)) str_set(err, "Cancelled");
+    if (err[0]) {
+        if (there) r2_undo(t.conf, key, "");
+        r2_job_end(job, false, "", err);
+        return;
+    }
+
+    char url[512] = "";
+    R2Share page = {};
+    AcquireSRWLockExclusive(&g_r2.lock);
+    i32 at = r2_find_locked(key);
+    if (at >= 0) {
+        R2Share &s = g_r2.shares[at];
+        s.bytes += bytes + pic_len;
+        if (page_w) s.page_w = page_w, s.page_h = page_h;
+        str_set(s.marks, marks);
+        str_set(s.title, g_r2.work[t.slot].title); // as named now (r2_retitle, r2_source_known)
+        wide_to_utf8(g_r2.work[t.slot].src.s, s.path, sizeof s.path);
+        s.coming = false;
+        str_set(url, s.url);
+        page = s;
+        r2_save_locked();
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (at < 0) {
+        r2_job_end(job, false, "", "The link was deleted");
+        return;
+    }
+    bool paged = false;
+    for (i32 i = 0; i < 3 && !paged; i++) paged = r2_put_page(t.conf, page, false);
+    if (!paged) log_line("r2: job %u: the page didn't take the clip: it plays the small copy", job);
+    log_line("r2: job %u: the clip (%lld bytes) is up in %.1f s, %.1f s after its link went out", job, bytes,
+             (f64)(now_us() - up_us) / 1e6, (f64)(now_us() - out_us) / 1e6);
+    g_r2_early = {};
+    g_r2_early.job = job;
+    g_r2_early.out_us = out_us;
+    str_set(g_r2_early.url, url);
+    r2_early_log(job, key, url, url, bytes, up_us);
+    if (!r2_job_end(job, true, url, "", key)) r2_undo(t.conf, key, "");
+}
+
 static void r2_run_upload(const R2Task &t)
 {
     AcquireSRWLockShared(&g_r2.lock);
@@ -737,7 +935,9 @@ static void r2_run_upload(const R2Task &t)
         return;
     }
     g_r2_held = &l;
-    r2_upload_held(t);
+    if (t.part == 1) r2_upload_first(t);
+    else if (t.part == 2) r2_upload_rest(t);
+    else r2_upload_held(t);
     g_r2_held = 0;
     r2_lock_release(t.conf, &l);
 }

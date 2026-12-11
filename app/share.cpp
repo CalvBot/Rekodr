@@ -804,14 +804,24 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
     e.aim_bytes = a.aim;
     e.limit_bytes = a.limit;
     e.quiet = true;
+    // A bucket link's small copy, what cards play, is made first, so its page and the link go out before the clip
+    u32 card = 0;
+    i32 small_h = 0;
+    f64 preview = 0;
+    if (link && !strcmp(a.hosts, "r2") && g_app.config.share_link_page) {
+        small_h = r2_social_height(m.duration, m.width, m.height, m.fps, m.track_count > 0, a.aim, r2_social_bytes());
+        if (small_h) card = save_social_range(from, to, buffer, m, height, r2_social_bytes(), small_h, &preview);
+    }
     j.copy = save_range_copy(link ? SAVE_LINK : SAVE_SHARE, from, to, e, &buffer);
     if (!j.copy) {
+        if (card) save_cancel(card);
         share_end(j, false, "", "Too many saves are waiting: try again in a moment");
         return j.v.id;
     }
     if (link) {
-        j.r2 = r2_share_copy(j.copy, m, a.hosts, a.aim, a.limit, days);
+        j.r2 = r2_share_copy(j.copy, m, a.hosts, a.aim, a.limit, days, card, small_h, preview);
         if (!j.r2) {
+            if (card) save_cancel(card);
             save_cancel(j.copy);
             share_end(j, false, "", "Too many links are under way: try again in a moment");
             return j.v.id;

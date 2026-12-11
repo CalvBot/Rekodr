@@ -288,6 +288,7 @@ struct R2PageParts {
     u32 accent;          // the page's accent, 0xRRGGBB (config.accent); 0 = the default
     const char *art;     // the game's art for behind the page, as a data: address (r2_icon_data); "" or 0 = the
                          // clip's picture
+    bool coming;         // the clip is still uploading: the page plays the small copy until it's there
 };
 
 // A page marker's parts (r2_mark_entry): its time, its icon (`key`, "" for none or one that isn't a plain name) and
@@ -672,7 +673,8 @@ static const i32 R2_PAGE_FORMAT = 1;
 
 // A page's data for the clip pages' Worker, which builds the page and Discord's card from it (clips/worker.js reads
 // each field and makes the links from the page's address): its `format`, the clip's
-// `version`, `social` (R2Share.social: what cards play), whether it's `paused`, the page's parts and the card's. All
+// `version`, `social` (R2Share.social: what cards play), whether it's `paused`, the page's parts (with `coming`
+// while the clip uploads) and the card's. All
 // ASCII. Returns the length, 0 if it didn't fit.
 static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version, i32 social, bool paused, char *out,
                         i32 cap)
@@ -689,6 +691,7 @@ static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version
     };
     put("{\"format\":%d,\"version\":%d,\"social\":%d,\"paused\":%s,\"buttons\":%s,", R2_PAGE_FORMAT, version, social,
         paused ? "true" : "false", card.buttons ? "true" : "false");
+    if (p.coming) put("\"coming\":true,");
     text("title", p.title && p.title[0] ? p.title : "Clip");
     text("name", card.title);
     text("line", card.line);

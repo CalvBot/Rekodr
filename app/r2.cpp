@@ -113,6 +113,7 @@ struct R2Share {
     i64  expires_us;  // R2: when the link ends and cleanup deletes it from the bucket; 0 = never
     char marks[1024]; // the clip's markers for its page: r2_mark_entry each, split by R2_MARK_SEP (r2_probe_marks)
     // Not kept in the history:
+    bool coming;      // the clip is still uploading (r2_upload_first): its page plays the small copy
     bool moving;      // a pause or resume is running
     i64  plays_today, plays_month, plays_24h; // GET requests for the file (local day, this month, the last 24
                                               // hours), -1 until fetched
@@ -203,6 +204,10 @@ struct R2Task {
     f32        preview; // upload: the small copy is the clip's first this many seconds, 0 = all of it
     i32        days;    // upload: how long the link lasts (share_link_days), 0 = forever
     bool       keep;    // upload: puts a new cut in the playing link `key` in place; the link and its time stay
+    u8         part;    // upload: 1 the small copy and the page first (r2_upload_first), 2 then the clip into that
+                        // link (r2_upload_rest; no `file` when its copy failed); 0 all at once
+    i64        coming;  // upload part 1: the bytes the clip will take, for the room
+    char       error[256]; // upload part 2 with no `file`: why the clip's copy wasn't made
     char       game[128]; // emoji: the game whose emoji changed, by name
 };
 
@@ -247,7 +252,12 @@ struct R2Work {
     char       reuse[R2_KEY_MAX]; // the removed share it brings back
     char       hosts[64]; // where the link goes by Share's rule: "r2" or an uploader's name
     i64        aim, limit; // the copy's size, as save_link takes them
-    u8         phase;      // 1 the copy's save, a small copy to come after; 2 the small copy's save; 0 the one save
+    u8         phase;      // 1 the copy's save, a small copy to come after; 2 the small copy's save; 0 the one save;
+                           // 3 a buffer copy's small copy's save (r2_share_copy), its full copy's (full_save) after;
+                           // 4 that full copy's save, the link out already (R2Task.part)
+    u32        full_save;  // phase 3: the full copy's save
+    char       key[R2_KEY_MAX]; // phase 4: the link the small copy went up as (r2_upload_first)
+    i64        out_us;     // phase 4: when that link went out
     Path       full;       // while the small copy is made: the copy, made already
     i32        social_h;   // the small copy's height (r2_social_height)
     f64        preview;    // the small copy's preview length (save_social_copy), 0 = the whole clip
