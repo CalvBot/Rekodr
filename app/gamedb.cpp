@@ -739,7 +739,9 @@ struct ExePick {
 
     i32 pick(bool *launcher, bool *shared)
     {
-        if (best_row >= 0 && best_loose && file_many) best_row = -1;
+        // An exe whose file name several games have (javaw.exe) isn't told by that name alone: only by where it
+        // runs from or its command line
+        if (best_row >= 0 && file_many && (best_loose || best < 3)) best_row = -1;
         if (best_row < 0 && guess_row >= 0) best_row = guess_row;
         if (best_row < 0 && moved_row >= 0 && !file_many) best_row = moved_row, best_launcher = moved_launcher;
         if (launcher) *launcher = best_row >= 0 && best_launcher;
@@ -1125,6 +1127,30 @@ static const JavaGame *java_game(const char *image, const char *parent, const ch
 static bool java_titled_game(const char *cmdline, const char *title, GameInfo *out)
 {
     return title[0] && !mc_client_cmdline(cmdline) && gamedb_by_name(title, out);
+}
+
+// The modpack a Minecraft client's window names: its title without the versions at its end ("GT: New Horizons
+// 2.9.0" is GT: New Horizons). False for a title that is Minecraft's own ("Minecraft 1.20.1 - Singleplayer") or
+// has fewer than 4 letters.
+static bool mc_pack_from_title(const char *title, char *out, i32 cap)
+{
+    char t[128];
+    str_set(t, title);
+    for (;;) {
+        i32 n = (i32)strlen(t);
+        while (n && (t[n - 1] == ' ' || t[n - 1] == '-')) t[--n] = 0;
+        char *w = strrchr(t, ' ');
+        if (!w) break;
+        const char *v = w + 1;
+        if (*v == '(' || *v == 'v' || *v == 'V') v++;
+        if (!isdigit((u8)*v)) break;
+        *w = 0;
+    }
+    i32 letters = 0;
+    for (const char *c = t; *c; c++) letters += isalpha((u8)*c) != 0;
+    if (letters < 4 || !_strnicmp(t, "minecraft", 9)) return false;
+    snprintf(out, cap, "%s", t);
+    return true;
 }
 
 // Whether a running java counts as a game being played: a Minecraft client, one of the Java games, or one whose
@@ -1585,10 +1611,22 @@ static bool gamedb_name_app(AppInfo *a)
     char own[128] = "";
     bool shared_exe = java || shared || is_java_exe(a->exe.s);
     if (shared_exe) exe_description(a->path, own, sizeof own);
+    // A Minecraft named no closer than Minecraft is the modpack its window names (mc_pack_from_title), else, in the
+    // same run, the modpack it was named as already
+    if (known && minecraft && !_strnicmp(g.name, "Minecraft", 9)) {
+        char pack[128] = "";
+        if (!mc_pack_from_title(title, pack, sizeof pack) && a->desc.s[0] && strcmp(a->desc.s, own) &&
+            _strnicmp(a->desc.s, "Minecraft", 9))
+            str_set(pack, a->desc.s);
+        if (pack[0]) {
+            g = {};
+            str_set(g.name, pack);
+        }
+    }
     const char *old = a->desc.s;
     for (auto &u : g_untold)
         if ((!old[0] || !strcmp(old, own)) && !strcmp(u.exe, a->exe.s)) old = u.name;
-    bool was_game = shared_exe && old[0] && strcmp(old, own) && !(minecraft && !strcmp(old, "Minecraft"));
+    bool was_game = shared_exe && old[0] && strcmp(old, own) && !(minecraft && !_strnicmp(old, "Minecraft", 9));
     if (!known && shared) {
         if (!a->desc.s[0] || !live) return sorted;
         if (was_game) gamedb_untold_put(a->exe.s, old);

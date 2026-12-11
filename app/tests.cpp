@@ -6372,11 +6372,12 @@ TEST(test_gamedb)
         fprintf(f, "3\tRust\t\t\t252490\tRust\t!rust.exe|rustclient.exe\n");
         fprintf(f, "4\tGarry's Mod\t\t\t0\t\tgarrysmod/hl2.exe\x1f-game garrysmod|>hl2.exe\x1f-game garrysmod\n");
         fprintf(f, "5\tWurm Online\t\t\t1179680\tWurm Online\twurm online/wurmlauncher64.exe|wurmlauncher64.exe\n");
+        fprintf(f, "6\tSpiral Knights\t\t\t99900\t\tspiral knights/java_vm/bin/javaw.exe\n");
         fclose(f);
     }
     InitializeSRWLock(&g_gamedb.lock);
     g_gamedb.index = gamedb_load(tsv);
-    T(g_gamedb.index && g_gamedb.index->row_count == 5);
+    T(g_gamedb.index && g_gamedb.index->row_count == 6);
     GameInfo g;
     bool shared = false;
     // A name, whatever its case and punctuation, and another name of the same game
@@ -6405,6 +6406,20 @@ TEST(test_gamedb)
     T(!gamedb_by_exe("javaw.exe", "C:\\java\\bin\\javaw.exe", "", "", &g, &shared) && shared);
     T(gamedb_by_exe("javaw.exe", "C:\\java\\bin\\javaw.exe", "javaw -cp x net.minecraft.client.main.Main --demo", "", &g) && !strcmp(g.id, "1"));
     T(!gamedb_by_exe("javaw.exe", "C:\\java\\bin\\javaw.exe", "javaw -jar other.jar", "Some Tool", &g));
+    // javaw.exe by its name alone is no game, though one game's entry is only its folder and javaw.exe; in that
+    // folder it is that game
+    T(!gamedb_by_exe("javaw.exe", "", "", "", &g));
+    T(gamedb_by_exe("javaw.exe", "D:\\Steam\\steamapps\\common\\Spiral Knights\\java_vm\\bin\\javaw.exe", "", "", &g) &&
+      !strcmp(g.id, "6"));
+    // A modpack named by its Minecraft's window
+    {
+        char pack[128];
+        T(mc_pack_from_title("GT: New Horizons 2.9.0", pack, sizeof pack) && !strcmp(pack, "GT: New Horizons"));
+        T(mc_pack_from_title("Some Pack - v1.2 (1.7.10)", pack, sizeof pack) && !strcmp(pack, "Some Pack"));
+        T(!mc_pack_from_title("Minecraft 1.20.1 - Singleplayer", pack, sizeof pack));
+        T(!mc_pack_from_title("Minecraft* 1.21", pack, sizeof pack));
+        T(!mc_pack_from_title("", pack, sizeof pack) && !mc_pack_from_title("1.7.10", pack, sizeof pack));
+    }
     // Its window naming the game is a fair guess when the command line doesn't say
     T(gamedb_by_exe("javaw.exe", "C:\\java\\bin\\javaw.exe", "javaw org.launcher.EntryPoint", "Minecraft 1.7.10", &g) && !strcmp(g.id, "1"));
     T(gamedb_by_exe("hl2.exe", "D:\\steamapps\\common\\GarrysMod\\hl2.exe", "hl2.exe -game garrysmod", "", &g) && !strcmp(g.id, "4"));

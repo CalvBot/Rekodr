@@ -194,13 +194,16 @@ static void clean_name(char *s)
 }
 
 // A readable name: the one set in Options (`a`, its entry, may be 0), else a VoiceStreams person's (voicestreams_name),
-// else the games list's (Counter-Strike 2 from cs2.exe), else "Overwatch" from overwatch.exe.
+// else for a java not named yet Minecraft when it is sorted as a game, else Java (as audio_display_name), else the
+// games list's (Counter-Strike 2 from cs2.exe), else "Overwatch" from overwatch.exe.
 static void display_name_of(const AppInfo *a, const char *exe, char *out, i32 cap)
 {
     GameInfo g;
     if (a && (a->name.s[0] || a->desc.s[0])) {
         snprintf(out, cap, "%s", a->name.s[0] ? a->name.s : a->desc.s);
     } else if (voicestreams_name(exe, out, cap)) {
+    } else if (is_java_exe(exe)) {
+        snprintf(out, cap, "%s", a && a->category == CAT_GAME ? "Minecraft" : "Java");
     } else if (gamedb_by_exe(exe, "", "", "", &g) && g.name[0]) {
         snprintf(out, cap, "%s", g.name);
     } else {
