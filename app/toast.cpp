@@ -56,6 +56,7 @@ struct Toast {
     bool      pill;               // small Clip saved: a pill, drawn by toast_pill_paint (the window is layered)
     u8        sharing;            // Clip saved's Share: TSH_* below
     u32       share;              // its share_start job
+    char      share_over[48];     // its file is copied over the max (share_clip_over): the line it ends with
     i32       share_pct;          // the percent last drawn
     u64       start_ms;           // the countdown's start (GetTickCount64)
     u32       life_ms;            // how long it shows once the countdown starts (TOAST_LIFE_*)
@@ -679,6 +680,7 @@ static void toast_share_start(Toast &t, const MediaInfo &m, const char *game, u6
 {
     wchar_t w[MAX_PATH];
     utf8_to_wide(t.path, w, MAX_PATH);
+    share_clip_over(m, 0, t.share_over, sizeof t.share_over);
     t.share = share_clip(w, m, game, lib_key, 0);
     if (!t.share) {
         toast_share_end(t, false, "Share is busy: try again in a moment");
@@ -729,7 +731,7 @@ static void toast_share_poll(Toast &t)
     else if (j.state == SHARE_FAILED) toast_share_end(t, false, j.error);
     else if (j.state == SHARE_DONE) {
         const char *done = share_clip_done(j);
-        toast_share_end(t, true, j.error[0] ? j.error : done);
+        toast_share_end(t, true, j.error[0] ? j.error : t.share_over[0] ? t.share_over : done);
         ui_wake();
     } else {
         i32 pct = (i32)(j.progress * 100 + 0.5f);
