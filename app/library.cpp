@@ -4505,7 +4505,7 @@ static void lib_share_split(const char *id, const LibItem &it, f32 w)
         share_cancel(g_lib_share_job);
     } else if (sb == 1) lib_share_decided(it, share_height_for(it.info.height));
     else if (sb == 2) ImGui::OpenPopup("share_pick");
-    kit_split_menu_next(a, w);
+    kit_split_menu_next(a, w, "share_pick");
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("share_pick")) {
         static u64 key;

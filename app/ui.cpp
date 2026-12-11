@@ -1228,11 +1228,25 @@ static i32 kit_split_button(const char *label, const char *id, KitKind kind, ImV
     return hit;
 }
 
-// Before BeginPopup of a split button's menu: it opens straight under the button at `a` (its top-left corner), left
-// edges lined up, at least the button's width `w`.
-static void kit_split_menu_next(ImVec2 a, f32 w)
+// The left edge of a split button's menu `menu_w` wide, under a button at `ax` that is `bw` wide, in a window whose
+// right edge is `right`: the left edges lined up, or the right edges when that would run past the window.
+static f32 kit_split_menu_x(f32 ax, f32 bw, f32 menu_w, f32 right)
 {
-    ImGui::SetNextWindowPos(ImVec2(a.x, a.y + ImGui::GetFrameHeight() + kit_px(4)), ImGuiCond_Always);
+    f32 mw = menu_w > bw ? menu_w : bw;
+    return ax + mw <= right ? ax : ax + bw - mw;
+}
+
+// Before BeginPopup(`popup`) of a split button's menu: it opens straight under the button at `a` (its top-left
+// corner), at least the button's width `w`, left edges lined up, or right edges when it would run past the window.
+// The menu's width is the one it had when last shown.
+static void kit_split_menu_next(ImVec2 a, f32 w, const char *popup)
+{
+    char name[24];
+    snprintf(name, sizeof name, "##Popup_%08x", ImGui::GetID(popup));
+    ImGuiWindow *menu = ImGui::FindWindowByName(name);
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    f32 x = kit_split_menu_x(a.x, w, menu ? menu->Size.x : w, vp->WorkPos.x + vp->WorkSize.x);
+    ImGui::SetNextWindowPos(ImVec2(x, a.y + ImGui::GetFrameHeight() + kit_px(4)), ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0), ImVec2(FLT_MAX, FLT_MAX));
 }
 

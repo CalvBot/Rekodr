@@ -3839,6 +3839,16 @@ TEST(test_play_gap)
     tl.clip_typed = clip_typed, tl.session_typed = session_typed;
 }
 
+// A split button's menu lines up its left edge with the button's, or its right edge when it would run past the window
+TEST(test_split_menu_x)
+{
+    T(kit_split_menu_x(100, 150, 300, 1000) == 100);   // fits: left edges lined up
+    T(kit_split_menu_x(100, 150, 100, 1000) == 100);   // never narrower than the button
+    T(kit_split_menu_x(800, 150, 300, 1000) == 650);   // past the right edge: right edges lined up (950)
+    T(kit_split_menu_x(700, 150, 300, 1000) == 700);   // just fits: 700 + 300 = 1000
+    T(kit_split_menu_x(850, 150, 100, 1000) == 850);   // as wide as the button: in place
+}
+
 // One clip per selection: a clip saved from exactly the selection, unedited, is used again; one saved where it only
 // reaches, or edited since, is asked about; one elsewhere, or gone, isn't.
 TEST(test_clip_per_selection)
