@@ -3269,12 +3269,26 @@ static void lib_share_item(const LibItem &it, ShareKind kind, const char *host =
     lib_share_now(it, kind, host, height);
 }
 
-// One-click Share: what share_decide picks, `height` tall at most (0: as it is)
+static void share_too_big_ask(const LibItem *it, const ShareTooBig &t, bool can_trim);
+
+// Whether Trim can cut `edit` (0: none) down from its start: a Simple edit of one piece
+static bool share_trim_can(const EditRecord *edit)
+{
+    return !edit || (edit->mode != EDIT_ADVANCED && edit->piece_count <= 1);
+}
+
+// One-click Share: what share_decide picks, `height` tall at most (0: as it is). Too big for a file with no host
+// for a link, it offers the ways out under the button just pressed.
 static void lib_share_decided(const LibItem &it, i32 height = 0)
 {
     if (lib_share_refused(it)) return;
     ShareDecision d = lib_share_decide(it, height);
-    if (d.kind == SHARE_LINK && !d.link_ok && links_any_host()) lib_note(true, "Couldn't share %s: %s", it.name, d.link_why);
+    if (d.too_big) {
+        static EditRecord rec;
+        const EditRecord *e = lib_share_edit(it, height, &rec);
+        share_too_big_ask(&it, share_too_big(it.info, e), share_trim_can(e));
+    } else if (d.kind == SHARE_LINK && !d.link_ok && links_any_host())
+        lib_note(true, "Couldn't share %s: %s", it.name, d.link_why);
     else lib_share_item(it, d.kind, 0, height);
 }
 
@@ -3621,8 +3635,10 @@ static f32 share_menu_share(ImVec2 o, f32 y, f32 W, const ShareDecision &d, cons
         str_set(label, st.line);
         if (st.running) progress = st.progress;
         if (st.done < 0) ink = COL_WARN, str_set(sub, st.error);
-    } else if (!any_host && link) {
-        str_set(label, "Sign in with Cloudflare");
+    } else if (d.too_big) {
+        str_set(label, "Too big to share as a file");
+        str_set(sub, d.why);
+        ink = COL_DIM;
     } else if (link && !d.link_ok) {
         str_set(label, "No host takes it");
         str_set(sub, d.link_why);
@@ -4073,6 +4089,126 @@ static u8 share_pick_menu(const MediaInfo &m, const EditRecord *edit, i32 src_h,
     ImGui::SetCursorScreenPos(ImVec2(o.x, y));
     ImGui::Dummy(ImVec2(W, 0));
     return pick;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Too big to share as a file, with no host for a link (ShareDecision.too_big): Share opens a menu under its button
+// with the ways out instead of a link: trim it to what fits, share it at a lower size that fits, edit it, copy the
+// file anyway at its size, or get a link (Cloudflare's setup in Options, the one place it asks to sign in).
+
+enum { TOO_BIG_NONE, TOO_BIG_TRIM, TOO_BIG_LOWER, TOO_BIG_EDIT, TOO_BIG_ANYWAY, TOO_BIG_LINK };
+static struct {
+    bool        ask;      // open the menu next frame
+    bool        editor;   // for the editor's clip, else for `it`
+    LibItem     it;
+    ShareTooBig t;
+    bool        can_trim;
+    ImVec2      at;       // its top right: under the Share button's right edge
+} g_too_big;
+
+static void ed_too_big_pick(u8 pick, const ShareTooBig &t); // editor.cpp
+static bool tl_trim_saved(const char *path, i32 secs);    // timeline.cpp
+
+// Opens the menu for `it` (0: the editor's clip) under the item just drawn, the Share button pressed
+static void share_too_big_ask(const LibItem *it, const ShareTooBig &t, bool can_trim)
+{
+    g_too_big.ask = true;
+    g_too_big.editor = !it;
+    if (it) g_too_big.it = *it;
+    g_too_big.t = t;
+    g_too_big.can_trim = can_trim && t.trim_s > 0;
+    g_too_big.at = ImVec2(ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y + kit_px(4));
+    char size[24], max[24];
+    share_size_text(t.bytes, size, sizeof size);
+    share_size_text(t.max_bytes, max, sizeof max);
+    log_line("share: %s is too big for a file (%s, max %s) with no host for a link: its ways out",
+             it ? it->name : "the editor's clip", size, max);
+}
+
+// A row of the menu: kit_menu_item with `right` (a size) dim at its right end
+static bool share_too_big_row(const char *icon, const char *label, const char *right, f32 w)
+{
+    bool clicked = kit_menu_item(icon, label, false, w);
+    if (right && right[0]) {
+        ImVec2 z = ImGui::GetItemRectMax();
+        f32 tw = ImGui::CalcTextSize(right).x;
+        f32 y = floorf(z.y - (kit_px(28) + ImGui::GetTextLineHeight()) / 2);
+        ImGui::GetWindowDrawList()->AddText(ImVec2(z.x - kit_px(10) - tw, y), col32(COL_DIM), right);
+    }
+    return clicked;
+}
+
+// The menu itself: what's picked, TOO_BIG_NONE for nothing
+static u8 share_too_big_menu(const ShareTooBig &t, bool can_trim, bool can_edit)
+{
+    f32 W = kit_px(280);
+    u8 pick = TOO_BIG_NONE;
+    char size[24], max[24], line[96], label[64], right[24];
+    share_size_text(t.bytes, size, sizeof size);
+    share_size_text(t.max_bytes, max, sizeof max);
+    ImVec2 o = ImGui::GetCursorScreenPos();
+    ImGui::PushFont(g_font_bold);
+    f32 th = ImGui::GetFontSize();
+    ImGui::GetWindowDrawList()->AddText(ImVec2(o.x + kit_px(10), floorf(o.y + kit_px(4))), col32(COL_TEXT),
+                                        "Too big to share as a file");
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(W, th + kit_px(4)));
+    char at[16] = "Source";
+    if (t.height) snprintf(at, sizeof at, "%dp", t.height);
+    snprintf(line, sizeof line, "~%s at %s  Discord limit %s", size, at, max);
+    kit_menu_caption(line, W);
+    if (can_trim) {
+        char len[16];
+        fmt_time(t.trim_s, len, sizeof len);
+        snprintf(label, sizeof label, "Trim to %s", len);
+        if (share_too_big_row(ICON_SIMPLE, label, "", W)) pick = TOO_BIG_TRIM;
+    }
+    if (t.lower_h) {
+        snprintf(label, sizeof label, "Share at %dp", t.lower_h);
+        share_size_text(t.lower_bytes, right + 1, sizeof right - 1);
+        right[0] = '~';
+        if (share_too_big_row(ICON_ZOOM_OUT, label, right, W)) pick = TOO_BIG_LOWER;
+    }
+    if (can_edit && share_too_big_row(ICON_EDIT, "Edit to shorten", "", W)) pick = TOO_BIG_EDIT;
+    if (share_too_big_row(ICON_FILE, "Copy the file anyway", size, W)) pick = TOO_BIG_ANYWAY;
+    kit_menu_separator(W);
+    if (share_pick_row(HOST_R2, "Get a link instead", W, ICON_LINK)) pick = TOO_BIG_LINK;
+    return pick;
+}
+
+// Each frame, over the screen: the menu once asked for, and what's picked done
+static void share_too_big_draw()
+{
+    if (g_too_big.ask) {
+        ImGui::OpenPopup("##share_too_big");
+        g_too_big.ask = false;
+    }
+    ImGui::SetNextWindowPos(g_too_big.at, ImGuiCond_Appearing, ImVec2(1, 0));
+    kit_popup_style_push(8);
+    if (!ImGui::BeginPopup("##share_too_big")) {
+        kit_popup_style_pop();
+        return;
+    }
+    const ShareTooBig t = g_too_big.t;
+    u8 pick = share_too_big_menu(t, g_too_big.can_trim, !g_too_big.editor);
+    if (pick) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    kit_popup_style_pop();
+    if (!pick) return;
+    static const char *const names[] = {"", "trim", "lower size", "edit", "file anyway", "link"};
+    log_line("share: too big: %s", names[pick]);
+    if (pick == TOO_BIG_LINK) return lib_open_sharing();
+    if (g_too_big.editor) return ed_too_big_pick(pick, t);
+    const LibItem &it = g_too_big.it;
+    if (pick == TOO_BIG_TRIM) {
+        char path[MAX_PATH * 3];
+        wide_to_utf8(lib_item_path(it).s, path, sizeof path);
+        if (g_app.ui.screen == SCREEN_TIMELINE && tl_trim_saved(path, t.trim_s)) return;
+        editor_open(it);
+        ed_too_big_pick(pick, t);
+    } else if (pick == TOO_BIG_LOWER) lib_share_decided(it, t.lower_h);
+    else if (pick == TOO_BIG_EDIT) editor_open(it);
+    else if (pick == TOO_BIG_ANYWAY) lib_share_now(it, SHARE_FILE, 0, t.height);
 }
 
 // A card shared as the Share menu's pick (share_pick_menu) at the Share size: a link (to `host`, "" Share's host),

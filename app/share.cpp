@@ -55,6 +55,7 @@ static ShareDecision share_decide_for(i64 reco, f64 max_mb, f64 floor, const Sha
         str_set(d.link_why, SHARE_NO_BUCKET);
     }
     d.link_bytes = reco;
+    d.too_big = !d.file_ok && !d.link_ok;
 
     char r[24], m[24];
     share_size_text(reco, r, sizeof r);
@@ -166,15 +167,57 @@ static f64 share_seconds(const MediaInfo &m, const EditRecord *edit)
     return edit->mode == EDIT_ADVANCED ? adv_len(*edit) : pieces_len(*edit, m.duration);
 }
 
+// The picture size of `m` made `edit`'s height when it's lower than the clip's
+static void share_size_of(const MediaInfo &m, const EditRecord *edit, i32 *w, i32 *h)
+{
+    *w = m.width, *h = m.height;
+    if (edit && edit->height > 0 && edit->height < m.height) {
+        *w = (i32)((i64)m.width * edit->height / m.height) & ~1;
+        *h = edit->height;
+    }
+}
+
 // The recommended size of `m` played as `edit`, at the edit's height when it's lower than the clip's
 static i64 share_reco(const MediaInfo &m, const EditRecord *edit)
 {
-    i32 w = m.width, h = m.height;
-    if (edit && edit->height > 0 && edit->height < h) {
-        w = (i32)((i64)w * edit->height / h) & ~1;
-        h = edit->height;
-    }
+    i32 w, h;
+    share_size_of(m, edit, &w, &h);
     return share_reco_bytes(share_seconds(m, edit), w, h, m.fps, m.track_count > 0);
+}
+
+// share_too_big's numbers for a clip `seconds` long, w x h at the Share size, with sound or not. A file fits when
+// `floor` of it is under the max (share_decide_for), and its size grows with its length, so the longest that fits
+// is the length scaled by max / (size * floor).
+static ShareTooBig share_too_big_for(f64 seconds, i32 w, i32 h, f64 fps, bool audio, f64 max_mb, f64 floor)
+{
+    ShareTooBig t = {};
+    t.bytes = share_reco_bytes(seconds, w, h, fps, audio);
+    t.max_bytes = (i64)(max_mb * SHARE_MIB);
+    if (t.bytes > 0 && seconds > 0) {
+        f64 fit = seconds * (f64)t.max_bytes / ((f64)t.bytes * floor);
+        t.trim_s = (i32)(fit < seconds ? fit : seconds);
+    }
+    for (i32 sh : SAVE_HEIGHTS) {
+        if (sh >= h) continue;
+        i64 b = share_reco_bytes(seconds, (i32)((i64)w * sh / h) & ~1, sh, fps, audio);
+        if (b * floor > t.max_bytes) continue;
+        t.lower_h = sh;
+        t.lower_bytes = b > t.max_bytes ? (i64)(t.max_bytes * (1 - SHARE_MARGIN)) : b;
+        break;
+    }
+    return t;
+}
+
+static ShareTooBig share_too_big(const MediaInfo &m, const EditRecord *edit)
+{
+    const Config &c = g_app.config;
+    i32 w, h;
+    share_size_of(m, edit, &w, &h);
+    f64 max_mb = c.share_max_mb > 0 ? c.share_max_mb : 20;
+    ShareTooBig t = share_too_big_for(share_seconds(m, edit), w, h, m.fps, m.track_count > 0, max_mb,
+                                      share_floor(c.share_min_quality));
+    t.height = h < m.height ? h : 0;
+    return t;
 }
 
 static ShareDecision share_decide(const MediaInfo &m, const EditRecord *edit)

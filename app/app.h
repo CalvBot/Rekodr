@@ -796,10 +796,25 @@ struct ShareDecision {
     char      host_label[48];  // "your bucket", an uploader's name
     char      why[96];         // the menu's line for the one-click choice: "18 MB, as is", "28 MB squeezed to 20 MB"
     char      link_why[96];    // why there's no link: "Sign in with Cloudflare in Options to share links"
+    // No host for a link and too far over the max even squeezed: Share offers the ways out (share_too_big) and
+    // never sends the player to sign in
+    bool      too_big;
 };
 
 // What Share would do with `m` played as `edit` (0: the whole file). Cheap: a menu can ask each frame.
 static ShareDecision share_decide(const MediaInfo &m, const EditRecord *edit);
+
+// The ways out for a clip too big to share as a file with no host for a link (ShareDecision.too_big), as its menu
+// says them: shorter, at a lower Share size, or the file anyway at its size.
+struct ShareTooBig {
+    i64 bytes;       // the file at the Share size, as is
+    i64 max_bytes;   // share_max_mb in bytes
+    i32 height;      // the Share size, 0 = as recorded
+    i32 trim_s;      // the longest whole seconds whose file fits the max, squeezed, at the Share size; 0 = none
+    i32 lower_h;     // the tallest lower Share size (SAVE_HEIGHTS) whose file fits, squeezed or not; 0 = none
+    i64 lower_bytes; // about what that file comes out at
+};
+static ShareTooBig share_too_big(const MediaInfo &m, const EditRecord *edit);
 
 // A host the player can pick for a link, and how the clip goes there.
 struct ShareHostChoice {
