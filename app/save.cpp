@@ -933,6 +933,8 @@ struct CopyPlan {
     u8  vendor;
     i32 video_kbps, audio_kbps; // 0 video: made at a constant quality, with 192 kbit/s of sound
     i32 fit_w, fit_h;           // the picture made smaller, 0 = as recorded
+    i32 w, h;                   // the footage's size
+    f64 fps;                    // the footage's frame rate, 0 = not known
     i64 ceiling, limit;         // what a made copy must come in under (ShareRate.ceiling) and its most, 0 = any
     f64 audio_bytes;
 };
@@ -2678,14 +2680,17 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
     i32 vw = 0, vh = 0;
     if (media_probe(seg, &sp, perr, sizeof perr))
         for (i32 i = 0; i < sp.stream_count && !vw; i++)
-            if (sp.streams[i].type == 'v') vw = sp.streams[i].width, vh = sp.streams[i].height;
+            if (sp.streams[i].type == 'v')
+                vw = sp.streams[i].width, vh = sp.streams[i].height, p->fps = sp.streams[i].fps;
+    p->w = vw;
+    p->h = vh;
     if (req.kind == SAVE_LINK) link_fit_size(vw, vh, j.max_h, &p->fit_w, &p->fit_h);
     if (j.edit.height && j.edit.height < (p->fit_h ? p->fit_h : vh))
         link_fit_size(vw, vh, j.edit.height, &p->fit_w, &p->fit_h, 0);
     p->limit = j.limit_bytes;
     if (j.aim_bytes > 0) {
         ShareRate rate;
-        if (!share_rate(seconds, 1, j.aim_bytes, j.limit_bytes, src_kbps - SHARE_AUDIO_KBPS, &rate)) {
+        if (!share_rate(seconds + j.end_card, 1, j.aim_bytes, j.limit_bytes, src_kbps - SHARE_AUDIO_KBPS, &rate)) {
             snprintf(out, out_cap, "too long for %.0f MB: trim it shorter",
                      (j.limit_bytes ? j.limit_bytes : j.aim_bytes) / SHARE_MIB);
             return false;
@@ -2703,14 +2708,24 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
 }
 
 // A copy's picture and sound (copy_plan): the joined segments' video from `from` to `to` seconds (to < 0: all of it),
-// made smaller when planned, as [vout]; the Mix made evenly loud, as [loud].
+// made smaller when planned, then the job's end card when it has one, as [vout]; the Mix made evenly loud, as [loud].
 static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to)
 {
+    const char *fmt = p.vendor == VENDOR_QSV ? "nv12" : "yuv420p";
+    f32 card = w->req.edit.end_card;
+    i32 cw = p.fit_w ? p.fit_w : p.w, ch = p.fit_w ? p.fit_h : p.h;
+    bool end = card > 0 && cw > 0 && ch > 0;
     graph_add(w, ";\n[0:v]");
     if (to >= 0) graph_add(w, "trim=start=%.6f:end=%.6f,setpts=PTS-STARTPTS,", from, to);
-    graph_add(w, "format=%s", p.vendor == VENDOR_QSV ? "nv12" : "yuv420p");
+    graph_add(w, "format=%s", fmt);
     if (p.fit_w) graph_add(w, ",scale=%d:%d:flags=lanczos", p.fit_w, p.fit_h);
-    graph_add(w, "[vout];\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000[loud]", LOUD_LUFS, LOUD_PEAK);
+    graph_add(w, end ? ",setsar=1[vpic]" : "[vout]");
+    if (end) // as edit_run's: the card after the picture; the sound just ends before it
+        graph_add(w, ";\ncolor=c=black:s=%dx%d:r=%.3f:d=%.3f,format=%s,drawtext=fontfile='%s':text='%s'"
+                     ":fontcolor=0xd6d9de:fontsize=%d:x=(w-text_w)/2:y=(h-text_h)/2,setsar=1[card];\n"
+                     "[vpic][card]concat=n=2:v=1:a=0[vout]",
+                  cw, ch, p.fps > 0 ? p.fps : 60.0, card, fmt, END_CARD_FONT, END_CARD_TEXT, ch / 18 > 8 ? ch / 18 : 8);
+    graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000[loud]", LOUD_LUFS, LOUD_PEAK);
 }
 
 // Where each stretch of the source lands in the output: an Advanced edit's main track items, else the pieces end to
@@ -3534,6 +3549,42 @@ static u32 save_social_copy(const Path &src, const MediaInfo &info, const EditRe
     i64 aim = (i64)((low + (audio ? SHARE_AUDIO_KBPS : 0)) * 125 / 0.98 * (preview + END_CARD_S));
     u32 id = save_link(src, info, cut, stem, aim < most ? aim : most, budget, SOCIAL_H, END_CARD_S);
     if (id) log_line("social %u: preview, first %.0f of %.0f s", id, preview, full);
+    return id;
+}
+
+// The social copy of [from, to] of the buffer `buffer`, made from the footage (save_range_copy) as save_social_copy
+// makes it from a file: `info` is what the selection is as a file, `height` the Share size (0: as recorded). It goes
+// in the copy lane before the link's own copy, so cards can play it first. `*preview_s` as save_social_copy's.
+static u32 save_social_range(i64 from, i64 to, const Path &buffer, const MediaInfo &info, i32 height, i64 budget,
+                             i32 max_h, f64 *preview_s)
+{
+    f64 full = (f64)(to - from) / 1e6;
+    bool audio = info.track_count > 0;
+    f64 target, low;
+    social_kbps(info.width, info.height, info.fps, &target, &low);
+    f64 preview = social_preview_len(full, audio, budget, max_h, low);
+    *preview_s = preview;
+    i64 most = (i64)(budget * (1 - SOCIAL_MARGIN));
+    static EditJob e;
+    e = {};
+    e.edit.height = height > 0 && height < info.height ? height : 0;
+    e.out_dir = g_app.paths.link_dir;
+    str_set(e.stem, "social");
+    e.limit_bytes = budget;
+    e.quiet = true;
+    if (!preview) {
+        if (max_h <= 0 || !social_whole_fits(full, audio, budget, low)) return 0;
+        i64 aim = (i64)((target + (audio ? SHARE_AUDIO_KBPS : 0)) * 125 / 0.98 * full);
+        e.aim_bytes = aim < most ? aim : most;
+        e.max_h = max_h;
+        return save_range_copy(SAVE_LINK, from, to, e, &buffer);
+    }
+    i64 aim = (i64)((low + (audio ? SHARE_AUDIO_KBPS : 0)) * 125 / 0.98 * (preview + END_CARD_S));
+    e.aim_bytes = aim < most ? aim : most;
+    e.max_h = SOCIAL_H;
+    e.end_card = END_CARD_S;
+    u32 id = save_range_copy(SAVE_LINK, from, from + (i64)(preview * 1e6), e, &buffer);
+    if (id) log_line("social %u: preview from the footage, first %.0f of %.0f s", id, preview, full);
     return id;
 }
 

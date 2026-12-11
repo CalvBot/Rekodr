@@ -1467,6 +1467,16 @@ TEST(test_save_seams)
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
         T(GetFileAttributesExW(made.s, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0 &&
           fa.nFileSizeLow <= 1000000 * 0.97);
+        // A small copy's preview from the footage (save_social_range): the stretch, then the end card
+        w->req.id = 79;
+        w->req.kind = SAVE_LINK;
+        w->req.to_us = t0 + 15300000;
+        w->req.edit.end_card = END_CARD_S;
+        str_set(w->req.edit.stem, "social");
+        T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        made = path_join(w->req.edit.out_dir, L"social.mp4");
+        T(media_probe(made, &p, err, sizeof err) && p.stream_count == 2 && p.streams[0].width == 32);
+        T(fabs(p.duration - (10 + END_CARD_S)) < 0.15);
     }
     free(src);
     T(remove_tree(root));

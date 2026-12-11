@@ -52,6 +52,7 @@ const files = {
   'rekodr/NewFormat0000000/page.json': enc(JSON.stringify({ format: 9, version: 1, title: 'Future <b>' })),
   'rekodr/OlderFormat00000/page.json': enc(JSON.stringify({ format: Math.max(FORMAT - 2, 0), title: 'x' })),
   'rekodr/Paused0000000000/page.json': pageData({ paused: true }),
+  'rekodr/Coming0000000000/page.json': pageData({ coming: true }),
   // A Japanese name with emoji, and text whose cap falls in the middle of an emoji
   'rekodr/Japanese00000000/page.json': pageData({ title: '\u30BC\u30EB\u30C0\u306E\u4F1D\u8AAC \u{1F3AE}',
     line: '\u539F\u795E \u{1F31F} \uD55C\uAD6D\uC5B4', name: '\u52DD'.repeat(199) + '\u{1F3AE}' }),
@@ -76,6 +77,14 @@ T(body.includes('<title>Big &lt;win&gt;</title>') && !body.includes('<win>'), 't
 T(body.includes(`<meta property="og:video" content="${host}/${id}/social.mp4">`), 'card plays the small copy');
 T(body.includes(`<video src="${host}/${id}/clip.mp4"`) && body.includes('<script src="/player.js" defer>'), 'video');
 T(body.includes('"m":[[1.5,"Kill","kill"]]'), 'markers');
+
+// A clip still uploading: the page plays its small copy and says so; the card is the same
+r = await get('/Coming0000000000');
+body = await r.text();
+T(r.status === 200 && body.includes(`<video src="${host}/Coming0000000000/social.mp4"`) &&
+  body.includes('the full clip is still uploading') && r.headers.get('Cache-Control') === 'no-store' &&
+  body.includes(`<meta property="og:video" content="${host}/Coming0000000000/social.mp4">`), 'clip coming');
+T(!(await (await get(`/${id}`)).text()).includes('still uploading'), 'no line once the clip is there');
 
 // Data with no format number is the format before this one: read in full
 r = await get('/OldFormat0000000');

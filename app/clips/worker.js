@@ -5,7 +5,9 @@
 // r2_player_js). No page or script from the bucket is ever passed on: every field of the data is checked and
 // escaped, and the page allows only this Worker's scripts. The clip, its small copy and its picture
 // (/<id>/clip.mp4, social.mp4, thumb.jpg) answer with a redirect to a signed link to rekodr/<id>/ in the bucket, so
-// a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. Nothing
+// a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. While
+// the clip is still uploading (the data's `coming`, its small copy up first), the page plays the small copy, says
+// so, and is kept nowhere, so a reload gets the clip. Nothing
 // else in the bucket is reachable. The links are signed with the bucket's S3 keys (S3_ID and S3_SECRET, secrets the
 // app sets, with ACCOUNT and BUCKET_NAME). /_check names this code: its version and the formats it reads.
 // On Workers' free plan, each request but /_check is counted for its UTC day in a Durable Object (DayCount, bound as
@@ -15,7 +17,7 @@
 
 import PLAYER from './player.txt';
 
-const WORKER_VERSION = '1.1.0';     // this code's version (x.y.z, as the update feed's), for /_check
+const WORKER_VERSION = '1.2.0';     // this code's version (x.y.z, as the update feed's), for /_check
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
@@ -199,7 +201,8 @@ function reply(request, res) {
   return new Response(null, { status: res.status, headers: res.headers });
 }
 
-// A clip's page at `base`, built from its data at `path` (kept DATA_HOLD seconds in `cache` when there is one).
+// A clip's page at `base`, built from its data at `path` (kept DATA_HOLD seconds in `cache` when there is one, but
+// not while its clip is coming).
 async function page(env, cache, ctx, path, base) {
   const key = `${base}/page.json`;
   let text = '';
@@ -213,9 +216,6 @@ async function page(env, cache, ctx, path, base) {
       return new Response(null, { status: 502 });
     }
     text = await obj.text();
-    if (cache)
-      ctx.waitUntil(cache.put(key, new Response(text, { headers: { 'Content-Type': 'application/json',
-                                                                   'Cache-Control': `public, max-age=${DATA_HOLD}` } })));
   }
   let raw;
   try {
@@ -225,10 +225,13 @@ async function page(env, cache, ctx, path, base) {
   }
   const d = data(raw);
   if (!d) return new Response(null, { status: 502 });
+  if (cache && !hit && !d.coming)
+    ctx.waitUntil(cache.put(key, new Response(text, { headers: { 'Content-Type': 'application/json',
+                                                                 'Cache-Control': `public, max-age=${DATA_HOLD}` } })));
   const full = d.format === FORMAT || d.format === FORMAT - 1;
   return new Response(full ? pageHtml(d, base) : plainHtml(d, base), { headers: {
     'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': cache ? 'public, max-age=60' : 'no-store',
+    'Cache-Control': cache && !d.coming ? 'public, max-age=60' : 'no-store',
     'Content-Security-Policy': policy(env, full),
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
@@ -270,6 +273,7 @@ function data(raw) {
     version: int(raw.version, 1, 999999, 1),
     social: int(raw.social, -1, 1, -1),
     paused: raw.paused === true,
+    coming: raw.coming === true,
     buttons: raw.buttons === true,
     title: text(raw.title, 400) || 'Clip',
     name: text(raw.name, 200),
@@ -357,11 +361,13 @@ function card(d, u) {
 
 // The page (the app's r2_page_html): tags chat apps read for a card, Discord's own card, the accent, the player's
 // data and the clip in a plain <video> with the browser's controls while the player loads. Paused, it names the clip
-// and doesn't play it.
+// and doesn't play it. While the clip is coming it plays the small copy, with a line saying so.
 function pageHtml(d, base) {
   const q = d.version > 1 ? `?v=${d.version}` : '';
   const u = { page: base + q, video: `${base}/clip.mp4${q}`, image: `${base}/thumb.jpg${q}` };
   u.embed = d.social === 1 ? `${base}/social.mp4${q}` : d.social === 0 ? u.video : '';
+  const small = d.coming && d.social === 1;
+  const play = small ? u.embed : u.video;
   const accent = (d.accent || ACCENT_DEFAULT).toString(16).padStart(6, '0');
   const heading = d.name || d.title;
   const T = html(d.title), P = html(u.page), I = html(u.image), E = html(u.embed);
@@ -413,9 +419,13 @@ function pageHtml(d, base) {
   const sized = d.w > 0 && d.h > 0;
   o += `<main id="rk" style="--w:${sized ? d.w : 16};--h:${sized ? d.h : 9}">\n`;
   if (!d.paused)
-    o += `<video src="${html(u.video)}" poster="${I}" width="${d.w}" height="${d.h}" controls playsinline ` +
+    o += `<video src="${html(play)}" poster="${I}" width="${d.w}" height="${d.h}" controls playsinline ` +
          'preload="metadata"></video>\n';
   o += `<h1>${html(heading)}</h1>\n`;
   if (d.paused) o += "<p>This clip isn't playing right now.</p>\n";
-  return o + '</main>\n</body></html>\n';
+  o += '</main>\n';
+  if (small && !d.paused)
+    o += '<p style="opacity:.7;text-align:center">A smaller copy: the full clip is still uploading. ' +
+         'Reload in a minute.</p>\n';
+  return o + '</body></html>\n';
 }
