@@ -657,7 +657,7 @@ static void tl_share_poll()
     Timeline &tl = g_app.timeline;
     tl_share_clip_poll();
     if (tl.share_step == TL_SHARE_SAVING) {
-        SaveJobView *v = save_view(tl.job);
+        SaveJobView *v = save_view(tl.share_save);
         if (v && v->state < SAVE_DONE) return;
         if (!v || v->state != SAVE_DONE) return tl_share_end(false, v && v->error[0] ? v->error : "The save didn't finish");
         tl_share_read(v->path);
@@ -693,9 +693,9 @@ static void tl_share_cancel()
 {
     Timeline &tl = g_app.timeline;
     if (!tl_sharing()) return;
-    if (tl.share_step == TL_SHARE_SAVING) save_cancel(tl.job);
+    if (tl.share_step == TL_SHARE_SAVING && tl.share_own) save_cancel(tl.share_save);
     else if (tl.share_step == TL_SHARE_RUNNING) share_cancel(tl.share);
-    if (tl.share_clip) { // the clip that was to be saved after its copy
+    if (tl.share_clip && tl.share_own) { // the clip saved beside its copy
         save_cancel(tl.share_clip);
         tl.share_clip = 0;
     }
@@ -716,6 +716,8 @@ static bool tl_share(const char *host, bool from_clip)
     if (from_clip || tl.share_pick == SHARE_PICK_ORIGINAL || !share_range_takes(m, host, height, kind)) {
         if (!tl_save(SAVE_CLIP, false)) return false;
         tl.share_step = TL_SHARE_SAVING;
+        tl.share_save = tl.share_for = tl.job;
+        tl.share_own = true;
         tl.share_lib_key = 0;
         str_set(tl.share_host, host ? host : "");
         tl.share_run_h = height;
@@ -726,7 +728,7 @@ static bool tl_share(const char *host, bool from_clip)
     }
     if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || !tl.idx) return false;
     if (!tl_has_video(*tl.idx, tl.sel_in, tl.sel_out)) return false;
-    // The copy's save goes first and the clip's after it: the worker takes them in turn
+    // The copy and the clip are made side by side (save.cpp's two lanes)
     u32 id = share_start_range(tl.sel_in, tl.sel_out, tl.idx_dir, m, host, height, kind);
     if (!id) return false;
     if (!tl_save(SAVE_CLIP, false)) {
@@ -734,8 +736,9 @@ static bool tl_share(const char *host, bool from_clip)
         return false;
     }
     tl.share = id;
-    tl.share_clip = tl.job;
+    tl.share_clip = tl.share_for = tl.job;
     tl.share_clip_of = id;
+    tl.share_own = true;
     tl.share_step = TL_SHARE_RUNNING;
     tl.share_lib_key = 0;
     str_set(tl.share_host, host ? host : "");
@@ -926,7 +929,7 @@ static ShareMenuState tl_share_menu_state()
         st.running = true;
         str_set(st.line, tl.share_line);
         if (tl.share_step == TL_SHARE_RUNNING) st.progress = share_job(tl.share).progress;
-        else if (SaveJobView *v = tl.share_step == TL_SHARE_SAVING ? save_view(tl.job) : 0)
+        else if (SaveJobView *v = tl.share_step == TL_SHARE_SAVING ? save_view(tl.share_save) : 0)
             if (v->state == SAVE_RUNNING) st.progress = v->progress;
         ui_wake();
     } else if (tl.share_step == TL_SHARE_DONE) {
@@ -2729,8 +2732,101 @@ static void tl_ren_later_poll()
 
 static void tl_row_saving(const TlSaveRow &row, f32 w);
 
+// Share the range of `row`, a clip still saving (host: a link there; 0 Share's rule; pick: SharePick), as tl_share
+// does, its save left as it is: a copy made from the footage beside the save, or for the Original file, or when
+// share_range_takes says no, the clip shared once it's saved. False when it can't start.
+static bool tl_share_row(const TlSaveRow &row, const char *host, u8 pick)
+{
+    Timeline &tl = g_app.timeline;
+    if (tl_sharing() || !row.job) return false;
+    tl.share_pick = pick;
+    MediaInfo m = tl_share_guess();
+    m.duration = (f64)(row.z - row.a) / 1e6;
+    i32 height = g_app.config.share_height;
+    ShareKind kind = tl_share_kind();
+    tl.share_lib_key = 0;
+    str_set(tl.share_host, host ? host : "");
+    tl.share_run_h = height;
+    tl.share_own = false;
+    tl.share_for = row.job;
+    tl.share_started_ms = GetTickCount64();
+    if (pick == SHARE_PICK_ORIGINAL || !tl.idx || !share_range_takes(m, host, height, kind) ||
+        !tl_has_video(*tl.idx, row.a, row.z)) {
+        tl.share_save = row.job;
+        tl.share_step = TL_SHARE_SAVING;
+        str_set(tl.share_line, "Saving the clip");
+        log_line("timeline: share%s%s of save %u, once it's saved", host ? " to " : "", host ? host : "", row.job);
+        return true;
+    }
+    u32 id = share_start_range(row.a, row.z, tl.idx_dir, m, host, height, kind);
+    if (!id) {
+        tl.share_for = 0;
+        return false;
+    }
+    tl.share = id;
+    tl.share_clip = row.job;
+    tl.share_clip_of = id;
+    tl.share_step = TL_SHARE_RUNNING;
+    str_set(tl.share_line, "Sharing");
+    log_line("timeline: share %u%s%s from the footage, beside save %u", id, host ? " to " : "", host ? host : "",
+             row.job);
+    return true;
+}
+
+
 // One row, `w` wide at the cursor: the picture with its length (a click shows it in the preview), the name (a
 // double-click renames it) over when it was saved and its size, Edit, and Share with its arrow.
+// Whether the Timeline's Share running, or just ended, belongs to `row`: started from it, or from the selection it
+// was saved from
+static bool tl_row_shares(const TlSaveRow &row)
+{
+    const Timeline &tl = g_app.timeline;
+    if (!tl.share_for || (!tl_sharing() && !tl_share_menu_state().done)) return false;
+    if (row.job) return row.job == tl.share_for;
+    const SaveJobView *v = save_view(tl.share_for);
+    return v && v->state == SAVE_DONE && !strcmp(v->path, row.path);
+}
+
+// A row's Share split, `w` wide at the cursor: a saved clip's (lib_share_split), or while the clip is saving, or the
+// Timeline's Share belongs to the row, one that starts and shows that Share (tl_share_row)
+static void tl_row_share(const TlSaveRow &row, f32 w)
+{
+    bool mine = tl_row_shares(row);
+    if (!row.job && !mine) {
+        if (row.listed) lib_share_split("##share", row.it, w);
+        else {
+            kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(w, 0), false, false);
+            kit_outline_item();
+        }
+        return;
+    }
+    ShareMenuState st = {};
+    st.progress = -1;
+    if (mine) st = tl_share_menu_state();
+    ImGui::PushID("##share");
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    i32 sb = share_split(st, w);
+    if (sb == 1 && st.running) tl_share_cancel();
+    else if (sb == 1 && row.job) tl_share_row(row, 0, SHARE_PICK_RULE);
+    else if (sb == 2 && row.job) ImGui::OpenPopup("row_share");
+    kit_split_menu_next(a, w);
+    kit_popup_style_push(6);
+    if (ImGui::BeginPopup("row_share")) {
+        MediaInfo m = tl_share_guess();
+        m.duration = (f64)(row.z - row.a) / 1e6;
+        char host[64];
+        u8 pick = share_pick_menu(m, share_sized(m, g_app.config.share_height), m.height, 0, host);
+        if (pick) {
+            ImGui::CloseCurrentPopup();
+            if (pick == SHARE_PICK_LINK && !host[0] && !links_any_host()) lib_open_sharing(); // as tl_share_menu
+            else tl_share_row(row, host[0] ? host : 0, pick);
+        }
+        ImGui::EndPopup();
+    }
+    kit_popup_style_pop();
+    ImGui::PopID();
+}
+
 static void tl_row_draw(const TlSaveRow &row, f32 w)
 {
     if (row.job) return tl_row_saving(row, w);
@@ -2778,9 +2874,7 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
         editor_open_file(row.path);
     }
     ImGui::SetCursorScreenPos(ImVec2(xs, by));
-    if (row.session) {} // its place stays empty
-    else if (row.listed) lib_share_split("##share", row.it, share_w);
-    else kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0), false, false);
+    if (!row.session) tl_row_share(row, share_w); // a session has no Share; its place stays empty
 
     // The name, renamed in place on a double-click, over when it was saved and its size
     f32 nx = t1.x + kit_px(10), nw = xe - gap - nx;
@@ -2831,7 +2925,7 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
 
 // A save still running, `w` wide at the cursor: a row like a saved one with its picture greyed, "Saving... NN%" under
 // its name, an X that cancels the save, and a thin bar along its bottom. Edit opens the editor, which shows the file
-// once it's written; a name typed (double-click) goes to the file then. Share looks as it does on a saved row.
+// once it's written; a name typed (double-click) goes to the file then. Share shares it as it saves (tl_row_share).
 static void tl_row_saving(const TlSaveRow &row, f32 w)
 {
     const SaveJobView *v = save_view(row.job);
@@ -2860,8 +2954,7 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
         editor_open_job(v->id);
     }
     ImGui::SetCursorScreenPos(ImVec2(xs, by));
-    if (!row.session) // TODO: Share while it saves
-        kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0));
+    if (!row.session) tl_row_share(row, share_w); // a session has no Share; its place stays empty
 
     // Its name: one typed for it, the file's once the save knows it, else the one the name template gives
     char name[256], key[24];

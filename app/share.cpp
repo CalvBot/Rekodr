@@ -839,15 +839,16 @@ static void share_range_saved(u32 id, const wchar_t *clip, const MediaInfo &m)
         if (j.v.state == SHARE_DONE && !j.v.reused)
             share_made_add(j.hash, j.lib_key, j.source, link ? j.v.url : j.v.path);
         const SaveJobView *v = save_view(j.copy);
+        const wchar_t *name = wcsrchr(clip, L'\\');
+        char title[256];
+        wide_to_utf8(name ? name + 1 : clip, title, sizeof title);
+        if (char *dot = strrchr(title, '.')) *dot = 0;
         if (link && v && v->path[0]) {
             wchar_t from[MAX_PATH];
             utf8_to_wide(v->path, from, MAX_PATH);
-            const wchar_t *name = wcsrchr(clip, L'\\');
-            char title[256];
-            wide_to_utf8(name ? name + 1 : clip, title, sizeof title);
-            if (char *dot = strrchr(title, '.')) *dot = 0;
             r2_retitle(from, clip, title);
         }
+        if (link && j.r2) r2_source_known(j.r2, clip, title); // the copy still being made
         log_line("share %u: its clip is saved: what it made counts as made from it", j.v.id);
     }
 }

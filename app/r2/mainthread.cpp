@@ -217,6 +217,20 @@ static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64
     return g_r2.jobs[slot].id;
 }
 
+// The clip of link job `job`'s buffer copy (r2_share_copy) is saved as `clip`, named `title`, while the copy is
+// still being made: the link is named after it and made from it, as r2_retitle does once the copy is done.
+static void r2_source_known(u32 job, const wchar_t *clip, const char *title)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    for (i32 i = 0; i < COUNT(g_r2.work); i++) {
+        R2Work &w = g_r2.work[i];
+        if (!job || g_r2.jobs[i].id != job || w.src.s[0]) continue;
+        str_set(w.title, title);
+        wcsncpy(w.src.s, clip, COUNT(w.src.s) - 1);
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
 static R2Job r2_job(u32 id)
 {
     R2Job out = {};
@@ -373,9 +387,11 @@ static void r2_on_save_event(const Event &e)
             const wchar_t *name = wcsrchr(t.file.s, L'\\');
             wide_to_utf8(name ? name + 1 : t.file.s, w.title, sizeof w.title);
             if (char *dot = strrchr(w.title, '.')) *dot = 0;
-            str_set(w.game, v->game);
             ReleaseSRWLockExclusive(&g_r2.lock);
         }
+        AcquireSRWLockExclusive(&g_r2.lock);
+        if (!w.game[0]) str_set(w.game, v->game);
+        ReleaseSRWLockExclusive(&g_r2.lock);
     }
     if (t.social.s[0] && r2_cancelled(g_r2.jobs[slot].id)) DeleteFileW(t.social.s);
     if (r2_cancelled_before(g_r2.jobs[slot].id, t.file)) return;

@@ -4239,27 +4239,45 @@ static void lib_share_as(const LibItem &it, u8 pick, const char *host)
 // `id`: the button shares it by Share's rule at the Share size; the arrow (or a right-click) opens share_pick_menu
 // under it, where a pick shares it that way at once. While its Share runs the button is its Cancel, with the step
 // and a bar, then says how it went.
+// A Share split button `w` wide at the cursor, in the state `st` (share_menu_state): Share, or while a share runs its
+// step, a click cancelling it, and a thin line of its progress just under the button, the share's one bar. Outlined,
+// as a secondary button on a panel is. Returns kit_split_button's 1 (main) or 2 (arrow); the menu the arrow opens
+// goes at kit_split_menu_next.
+static i32 share_split(const ShareMenuState &st, f32 w)
+{
+    char label[112];
+    if (st.running || st.done) str_set(label, st.line);
+    else str_set(label, ICON_SHARE "  Share");
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    KitKind kind = st.done < 0 ? KIT_DANGER : KIT_SECONDARY;
+    const char *tip = st.running ? "Cancel the share" : st.done < 0 ? st.error : 0;
+    i32 sb = kit_split_button(label, "##split", kind, ImVec2(w, 0), true, !st.running, -1, tip);
+    kit_outline_item();
+    if (st.running) {
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        f32 y = a.y + ImGui::GetFrameHeight() + kit_px(2), bh = kit_px(2);
+        f32 x0 = a.x + kit_px(8), x1 = a.x + w - kit_px(8);
+        f32 p = st.progress < 0 ? 0 : st.progress > 1 ? 1 : st.progress;
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + bh), col32(COL_WHITE, 0.15f), bh);
+        if (p > 0) dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * p, y + bh), col32(COL_ACCENT), bh);
+    }
+    return sb;
+}
+
 static void lib_share_split(const char *id, const LibItem &it, f32 w)
 {
     ShareJobView j = {};
     if (g_lib_share_job && g_lib_share_job_key == it.key) j = share_job(g_lib_share_job);
     ShareMenuState st = share_menu_state(j);
-    char label[112];
-    if (st.running || st.done) str_set(label, st.line);
-    else str_set(label, ICON_SHARE "  Share");
     ImGui::PushID(id);
     ImVec2 a = ImGui::GetCursorScreenPos();
-    KitKind kind = st.done < 0 ? KIT_DANGER : KIT_SECONDARY;
-    const char *tip = st.running ? "Cancel the share" : st.done < 0 ? st.error : 0;
-    f32 bar = st.running ? st.progress : -1;
-    i32 sb = kit_split_button(label, "##split", kind, ImVec2(w, 0), true, !st.running, bar, tip);
-    f32 fh = ImGui::GetFrameHeight();
+    i32 sb = share_split(st, w);
     if (sb == 1 && st.running) {
         log_line("library: share %u cancelled", g_lib_share_job);
         share_cancel(g_lib_share_job);
     } else if (sb == 1) lib_share_decided(it, share_height_for(it.info.height));
     else if (sb == 2) ImGui::OpenPopup("share_pick");
-    ImGui::SetNextWindowPos(ImVec2(a.x + w, a.y + fh + kit_px(4)), ImGuiCond_Always, ImVec2(1, 0));
+    kit_split_menu_next(a, w);
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("share_pick")) {
         static u64 key;
