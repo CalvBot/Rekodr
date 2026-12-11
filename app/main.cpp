@@ -235,6 +235,14 @@ static const ShowPage SHOW_PAGES[] = {
          lib.open_menu = true;
          return true;
      }},
+    // the first card's Details
+    {"details", false,
+     [](char *) {
+         Library &lib = g_app.library;
+         if (lib.shown_count <= 0) return false;
+         lib_details_open(lib.items[lib.shown[0]]);
+         return true;
+     }},
     {"sound", false, [](char *) { g_lib_sound_show = true; return true; }}, // the player's sound menu
     {"comment", false, show_card_text},
     {"tags", false, show_card_text},
