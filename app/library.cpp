@@ -4532,9 +4532,26 @@ static void lib_share_split(const char *id, const LibItem &it, f32 w)
 
 static bool g_card_pick_game; // "Pick a game" on a card was clicked: the picker opens for lib.target
 
-static void card_menu()
+// A clip's or session's right-click menu, the same wherever it's opened: lib_item_menu_open asks for it, and
+// lib_item_menu, drawn each frame in the window that asked, opens and draws it with its dialogs. Rename and the
+// display name are typed where the name shows: `rename` starts that, the card's own field when it's 0.
+typedef void LibRenameFn(const LibItem &it, bool display_name);
+
+static void lib_item_menu_open(const LibItem &it)
 {
     Library &lib = g_app.library;
+    lib.target = it;
+    lib.open_menu = true;
+}
+
+static void delete_modal();
+
+static void lib_item_menu(LibRenameFn *rename_start = 0)
+{
+    Library &lib = g_app.library;
+    if (!rename_start) rename_start = lib_rename_start;
+    if (lib.open_menu) ImGui::OpenPopup("card_menu");
+    lib.open_menu = false;
     bool rename = false, display_name = false, del = false, folders = false, game = false, comment = false;
     bool tags = false, details = false;
     kit_popup_style_push(6);
@@ -4569,8 +4586,8 @@ static void card_menu()
         ImGui::EndPopup();
     }
     kit_popup_style_pop();
-    if (rename) lib_rename_start(lib.target);
-    if (display_name) lib_rename_start(lib.target, true);
+    if (rename) rename_start(lib.target, false);
+    if (display_name) rename_start(lib.target, true);
     if (comment) lib_comment_open(lib.target);
     lib_comment_dialog();
     if (tags) lib_tags_open(lib.target);
@@ -4581,6 +4598,7 @@ static void card_menu()
     g_card_share_open = false;
     lib_share_menu("card_share", lib.target);
     if (del) ImGui::OpenPopup("Delete");
+    delete_modal();
     if (game || g_card_pick_game) ImGui::OpenPopup("card_game");
     g_card_pick_game = false;
     if (lib_game_picker("card_game", lib.target)) lib_message(false, "%s is filed under %s", lib.target.name, lib.target.info.game);
@@ -5556,7 +5574,7 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     ImVec2 b0(t0.x + kit_px(10), t0.y + kit_px(10)), b1(b0.x + box, b0.y + box);
     lib_card_tick(t0, t1, b0, b1, sel, over, picking);
     ImGui::PopID();
-    if (menu) { // opened outside the card's ID, where card_menu() looks for it
+    if (menu) { // opened outside the card's ID, where lib_item_menu() looks for it
         lib.target = it;
         lib.open_menu = true;
     }
@@ -7333,15 +7351,12 @@ static f32 lib_grid(f32 full_w, f32 fh)
     kit_scroll_fade(g0, ImVec2(g0.x + full_w, g0.y + grid_h), lib.scroll, max_scroll - lib.scroll);
     ImGui::SetCursorScreenPos(g0); // the cards above and below the view don't count as this window's content
     ImGui::EndChild();
-    if (lib.open_menu) ImGui::OpenPopup("card_menu");
-    lib.open_menu = false;
-    card_menu();
+    lib_item_menu();
     if (g_show_dialog == 1 && lib.shown_count > 0) {
         lib.target = lib.items[lib.shown[0]];
         ImGui::OpenPopup("Delete");
     }
     if (g_show_dialog == 1) g_show_dialog = 0;
-    delete_modal();
     lib_sel_delete_modal();
     if (g_lib_switch_us && !g_lib_first_us) g_lib_first_us = now_us();
     if (g_lib_switch_us && lib.scanned && !g_lib_missing) {
