@@ -195,6 +195,7 @@ static f32 g_dpi_scale = 1;
 #define ICON_WINDOW    "\xEE\x9C\xB7" // E737
 #define ICON_MONITOR   "\xEE\x9F\xB4" // E7F4 TV monitor
 #define ICON_CHAT      "\xEE\xA2\xBD" // E8BD
+#define ICON_PERSON    "\xEE\x9D\xBB" // E77B contact
 #define ICON_TAG       "\xEE\xA3\xAC" // E8EC
 #define ICON_FONT      "\xEE\xA3\x92" // E8D2
 #define ICON_STAR_FILL "\xEE\x9C\xB5" // E735
