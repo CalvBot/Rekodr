@@ -2,7 +2,8 @@
 // video run folder (buffer\video\<run>) and audio stream folder (buffer\audio\<stream>) has:
 //   list.csv    "v_00000.mkv,0.000000,2.000000" per finished segment, written by FFmpeg's segment muxer: its name
 //               (quoted when it needs to be), and its start and end in seconds from the folder's origin
-//   anchor.txt  a video run's origin: the wall-clock us of its first frame (an audio stream's is in meta.json)
+//   anchor.txt  a video run's origin: the wall-clock us of its first frame, then a screen run's fps (an audio
+//               stream's is in meta.json)
 // The recorder may be writing either right now, so a list.csv line not yet ended by a newline isn't read.
 
 static i64 filetime_to_us(FILETIME ft)
@@ -107,9 +108,11 @@ static bool list_last(const Path &dir, ListLine *out)
     return list_line(line ? line + 1 : tail, out);
 }
 
-// anchor.txt in `dir`: the wall-clock us of the run's first frame. 0 when it isn't there yet or isn't a time.
-static i64 run_anchor(const Path &dir)
+// anchor.txt in `dir`: the wall-clock us of the run's first frame. 0 when it isn't there yet or isn't a time. A
+// video run's frame rate follows it, put in `fps` (0 when there's none, as in a webcam run's).
+static i64 run_anchor(const Path &dir, i32 *fps = 0)
 {
+    if (fps) *fps = 0;
     char text[64] = {};
     FILE *f = _wfopen(path_join(dir, L"anchor.txt").s, L"rb");
     if (!f) return 0;
@@ -117,5 +120,10 @@ static i64 run_anchor(const Path &dir)
     fclose(f);
     char *s = trim(text), *end = 0;
     i64 us = strtoll(s, &end, 10);
-    return end != s && us > 0 ? us : 0;
+    if (end == s || us <= 0) return 0;
+    if (fps) {
+        long n = strtol(end, 0, 10);
+        *fps = n > 0 && n <= 1000 ? (i32)n : 0;
+    }
+    return us;
 }

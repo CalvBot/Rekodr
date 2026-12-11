@@ -74,7 +74,7 @@ function Copy-LookBuffer($TestHome, [int]$Minutes) {
             $anchor = (Read-Shared (Join-Path $run.FullName "anchor.txt")) | Select-Object -First 1
             if (-not $anchor) { continue }
             $dst = Join-Path $lookBuf "$kind\$($run.Name)"
-            $n = Copy-Listed $run.FullName $dst ([int64]$anchor.Trim())
+            $n = Copy-Listed $run.FullName $dst ([int64]($anchor.Trim() -split ' ')[0])
             if (-not $n) { continue }
             [IO.File]::WriteAllText((Join-Path $dst "anchor.txt"), $anchor)
             if ($kind -eq "video") { $got.runs++; $got.segs += $n }

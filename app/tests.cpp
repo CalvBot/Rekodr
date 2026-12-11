@@ -2836,6 +2836,10 @@ TEST(test_buffer_names)
     T(!run_anchor(dir));
     put_file(path_join(dir, L"anchor.txt"), " 1700000000000000\r\n");
     T(run_anchor(dir) == 1700000000000000LL);
+    i32 fps = -1;
+    T(run_anchor(dir, &fps) && fps == 0);
+    put_file(path_join(dir, L"anchor.txt"), "1700000000000000 60");
+    T(run_anchor(dir, &fps) == 1700000000000000LL && fps == 60);
     put_file(path_join(dir, L"anchor.txt"), "x");
     T(!run_anchor(dir));
     remove_tree(dir);
@@ -3632,18 +3636,27 @@ TEST(test_timeline_time_box)
     T(tl_edit_apply(now + 60 * TL_SEC, now) && tl.playhead_us == tl_on_footage(b, now) && tl.playhead_us == now - 1);
     T(tl_edit_apply(t0 + 60 * TL_SEC, now) && tl.playhead_us == t0 + 60 * TL_SEC);
     T(!tl.follow && tl.view_end_us - tl.view_span_us <= tl.playhead_us && tl.playhead_us <= tl.view_end_us);
-    // On footage, a typed time lands on its nearest frame: at 60 fps, .617 is frame 37 of that second
-    static VideoRun run;
-    static VideoSeg seg;
-    run = {}, seg = {};
-    run.anchor_us = t0, run.seg_count = 1;
-    seg.start_us = t0, seg.end_us = now;
-    b.runs = &run, b.run_count = 1, b.segs = &seg, b.seg_count = 1;
-    i32 fps = g_app.config.fps;
-    g_app.config.fps = 60;
+    // On footage, a typed time lands on the nearest frame of the run there, at that run's own frame rate whatever
+    // the setting is now: .617 is frame 37 of its second at 60 fps and frame 19 (.633) at 30 fps; a run that doesn't
+    // say its rate keeps the time as typed
+    static VideoRun runs[3];
+    static VideoSeg segs[3];
+    i32 rates[3] = {60, 30, 0};
+    for (i32 i = 0; i < 3; i++) {
+        runs[i] = {}, segs[i] = {};
+        runs[i].anchor_us = t0 + i * 1000 * TL_SEC, runs[i].fps = rates[i];
+        runs[i].first_seg = i, runs[i].seg_count = 1;
+        segs[i].start_us = runs[i].anchor_us, segs[i].end_us = runs[i].anchor_us + 1000 * TL_SEC, segs[i].run = i;
+    }
+    b.runs = runs, b.run_count = 3, b.segs = segs, b.seg_count = 3, b.newest_us = t0 + 3000 * TL_SEC;
+    i32 setting = g_app.config.fps;
+    g_app.config.fps = 144;
+    tl.sel_in = 0, tl.sel_out = t0 + 3000 * TL_SEC;
     g_tl_edit.what = TL_EDIT_IN;
     T(tl_edit_apply(t0 + 50 * TL_SEC + 617000, now) && tl.sel_in == t0 + 50 * TL_SEC + 616667);
-    g_app.config.fps = fps;
+    T(tl_edit_apply(t0 + 1050 * TL_SEC + 617000, now) && tl.sel_in == t0 + 1050 * TL_SEC + 633333);
+    T(tl_edit_apply(t0 + 2050 * TL_SEC + 617000, now) && tl.sel_in == t0 + 2050 * TL_SEC + 617000);
+    g_app.config.fps = setting;
     g_tl_edit.what = TL_EDIT_NONE;
     tl.idx = idx, tl.sel_in = in, tl.sel_out = out, tl.playhead_us = play;
     tl.view_span_us = span, tl.view_end_us = end, tl.follow = follow;
