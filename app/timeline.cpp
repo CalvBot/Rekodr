@@ -2455,21 +2455,6 @@ static i32 tl_saved_make(TlSaved *out, i32 cap, i64 from, i64 to)
     return n;
 }
 
-// Opens a save in the Library's player, or the default player when the library doesn't have it yet.
-static void tl_saved_open(const char *path)
-{
-    Library &lib = g_app.library;
-    Path w = {};
-    utf8_to_wide(path, w.s, COUNT(w.s));
-    for (i32 i = 0; i < lib.item_count; i++) {
-        if (_wcsicmp(lib_item_path(lib.items[i]).s, w.s)) continue;
-        g_app.ui.screen = SCREEN_LIBRARY;
-        library_play(lib.items[i]);
-        return;
-    }
-    ShellExecuteW(0, L"open", w.s, 0, 0, SW_SHOWNORMAL);
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The save panel's lists: the clips (and the sessions) saved from the footage shown whose files are still there
 
@@ -2623,6 +2608,7 @@ static void tl_row_preview(const char *path)
 static char g_tl_ren_path[512]; // the row being renamed (UTF-8); empty = none
 static char g_tl_ren_buf[256];
 static bool g_tl_ren_focus;
+static bool g_tl_ren_display; // the row's session display name is typed, not its file name
 
 // Renames the row's file to what's typed, as the Library's Rename does. True when done or unchanged.
 static bool tl_row_rename(const TlSaveRow &row)
@@ -2630,7 +2616,7 @@ static bool tl_row_rename(const TlSaveRow &row)
     Library &lib = g_app.library;
     if (!row.listed) return true;
     lib.target = row.it;
-    lib.rename_display_name = false;
+    lib.rename_display_name = g_tl_ren_display;
     lib.rename_error[0] = 0;
     str_set(lib.rename_buf, g_tl_ren_buf);
     if (lib_rename_apply()) {
@@ -2641,6 +2627,23 @@ static bool tl_row_rename(const TlSaveRow &row)
     str_set(tl.note, lib.rename_error);
     tl.note_warn = true;
     return false;
+}
+
+// Rename and the display name from the Library's menu (lib_item_menu): typed on the save's row in the panel, its
+// tab shown
+static void tl_menu_rename(const LibItem &it, bool display_name)
+{
+    for (i32 k = 0; k < 2; k++)
+        for (i32 i = 0; i < g_tl_row_count[k]; i++) {
+            const TlSaveRow &row = g_tl_rows[k][i];
+            if (!row.listed || row.it.key != it.key) continue;
+            g_app.timeline.save_tab = (u8)k;
+            str_set(g_tl_ren_path, row.path);
+            str_set(g_tl_ren_buf, display_name ? it.display_name : row.name);
+            g_tl_ren_display = display_name;
+            g_tl_ren_focus = true;
+            return;
+        }
 }
 
 // Names typed on a row still saving: each goes to the file once its save is done and the library lists it.
@@ -2889,8 +2892,9 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
             ImGui::SetKeyboardFocusHere();
             g_tl_ren_focus = false;
         }
-        bool enter = ImGui::InputText("##rename", g_tl_ren_buf, sizeof g_tl_ren_buf,
-                                      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        bool enter = ImGui::InputTextWithHint("##rename", g_tl_ren_display ? "Add a display name" : "", g_tl_ren_buf,
+                                              sizeof g_tl_ren_buf,
+                                              ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
         bool left = ImGui::IsItemDeactivated(), esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
         ImGui::PopStyleVar(2);
         if (esc) g_tl_ren_path[0] = 0;
@@ -2904,6 +2908,7 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
         if (row.listed && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             str_set(g_tl_ren_path, row.path);
             str_set(g_tl_ren_buf, row.name);
+            g_tl_ren_display = false;
             g_tl_ren_focus = true;
         }
         ImGui::PushFont(g_font_bold);
@@ -2917,6 +2922,11 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
     ImGui::PushFont(g_font_small);
     text_clipped(dl, ImVec2(nx, ny + g_font_bold->FontSize + kit_px(2)), nw, col32(COL_DIM), line);
     ImGui::PopFont();
+
+    // A right-click left of Share (whose own right-click is its menu): the Library's menu for the save
+    if (row.listed && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, ImVec2(xs, z.y)) &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        lib_item_menu_open(row.it);
 
     ImGui::PopID();
     ImGui::SetCursorScreenPos(a);
@@ -4097,22 +4107,11 @@ static void tl_rows_items()
         if (heads[i].kind != LAYER_INPUT) toggle(heads[i].name, heads[i].label);
 }
 
-static void tl_menus(const TlSaved &saved)
+static void tl_menus()
 {
     Timeline &tl = g_app.timeline;
     Config &cfg = g_app.config;
-    kit_popup_style_push(6);
-    if (ImGui::BeginPopup("##savedmenu")) {
-        if (kit_menu_item(ICON_PLAY, "Open")) tl_saved_open(saved.path);
-        if (kit_menu_item(ICON_EDIT, "Edit")) editor_open_file(saved.path);
-        if (kit_menu_item(ICON_FOLDER, "Show in folder")) {
-            Path w = {};
-            utf8_to_wide(saved.path, w.s, COUNT(w.s));
-            show_in_folder(w.s);
-        }
-        ImGui::EndPopup();
-    }
-    kit_popup_style_pop();
+    lib_item_menu(tl_menu_rename); // a save's, from its range or its row in the panel
 
     // The rows menu: which data rows the timeline shows
     kit_popup_style_push(6);
@@ -4596,7 +4595,6 @@ static void screen_timeline()
     saved_check();
     const Saving &sv = g_app.saving;
     static TlSaved saved[COUNT(sv.saved) + COUNT(g_app.sessions.items)];
-    static TlSaved saved_open; // the one whose menu is open
     i32 saved_count = tl_saved_make(saved, COUNT(saved), c.start - c.span, c.start + 2 * c.span); // room for a pan
     { // only the kinds switched on in the rows menu
         bool show_clips = word_list_has(cfg.timeline_show, "Clips"), show_sessions = word_list_has(cfg.timeline_show, "Sessions");
@@ -4902,8 +4900,8 @@ static void screen_timeline()
             tl.marker_pick = mark_open.t_us;
             ImGui::OpenPopup("##marknote");
         } else if (tl.drag == TL_DRAG_PAN && click && saved_hit >= 0) {
-            saved_open = saved[saved_hit];
-            ImGui::OpenPopup("##savedmenu");
+            i32 c = lib_find_file(saved[saved_hit].path); // the Library's menu, once it lists the save
+            if (c >= 0) lib_item_menu_open(g_app.library.items[c]);
         } else if (tl.drag == TL_DRAG_PAN && click && has_sel && mouse_t >= tl.sel_in && mouse_t <= tl.sel_out) {
             ImGui::OpenPopup("##selmenu"); // a right click on the selection
         } else if (tl.drag == TL_DRAG_MARK && click && mark_hit >= 0 && mark_crowd[mark_hit] > 1) {
@@ -5478,7 +5476,7 @@ static void screen_timeline()
 
     tl_data_list(c, card_z.y + 4 * s, data_open, now);
 
-    tl_menus(saved_open);
+    tl_menus();
     tl_marker_note(mark_open, &mark_show_at, s, fh);
     if (!tl.loaded || !b.seg_count) {
         const char *msg = !tl.loaded ? "Reading the buffer..." : "Nothing recorded yet";
