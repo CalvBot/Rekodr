@@ -5844,6 +5844,19 @@ TEST(test_share)
     T(share_clip_kind(m1080, 0, 480, SHARE_AS_IS) == SHARE_AS_IS);
     T(share_clip_kind(m1080, "bucket", 480, SHARE_FILE) == SHARE_LINK);
     T(share_clip_kind(m1080, 0, 0, SHARE_FILE) == SHARE_FILE);
+    // Too big even squeezed with no host for a link (the share hotkey in a game): the file anyway, over the max, and
+    // a line that says so
+    MediaInfo mlong = m1080;
+    mlong.duration = 600;
+    str_set(cf.link_uploaders, "");
+    if (!r2_set_up()) {
+        char over[64];
+        T(share_clip_kind(mlong, 0, 0, SHARE_AS_IS) == SHARE_FILE);
+        share_clip_over(mlong, 0, over, sizeof over);
+        T(!strcmp(over, "Copied, over the 20 MB limit"));
+        share_clip_over(m1080, 0, over, sizeof over);
+        T(!over[0]);
+    }
     cf = saved_cf;
 
     // Bitrates for 20 s squeezed to 20 MB: the top sound tier, the video the rest, under the ceiling

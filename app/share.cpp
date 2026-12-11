@@ -900,12 +900,26 @@ static i32 share_probe_done(ShareProbe *p)
 // rule), made `height` tall at most when it's lower than the clip's (0: as it is); `want` SHARE_LINK or SHARE_FILE as
 // picked, else Share's rule. The job's id, 0 if Share is busy.
 // How share_clip shares `m`: a link to `host`, `want` when it's SHARE_LINK or SHARE_FILE, else Share's rule for it
-// made `height` tall
+// made `height` tall. Too big for a file with no host for a link (the share hotkey in a game, the pipe's "share"),
+// its file anyway, over the max: there's no menu of ways out there (share_too_big).
 static ShareKind share_clip_kind(const MediaInfo &m, const char *host, i32 height, ShareKind want)
 {
     if (host && host[0]) return SHARE_LINK;
     if (want == SHARE_LINK || want == SHARE_FILE) return want;
-    return share_decide(m, share_sized(m, height)).kind;
+    ShareDecision d = share_decide(m, share_sized(m, height));
+    return d.too_big ? SHARE_FILE : d.kind;
+}
+
+// The line a share_clip of `m` made `height` tall ends with when share_clip_kind copies its file over the max:
+// "Copied, over the 20 MB limit"; "" when it doesn't.
+static void share_clip_over(const MediaInfo &m, i32 height, char *out, i32 cap)
+{
+    ShareDecision d = share_decide(m, share_sized(m, height));
+    out[0] = 0;
+    if (!d.too_big) return;
+    char max[24];
+    share_size_text(d.max_bytes, max, sizeof max);
+    snprintf(out, cap, "Copied, over the %s limit", max);
 }
 
 static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game, u64 lib_key, const char *host,
