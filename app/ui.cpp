@@ -1828,6 +1828,17 @@ static bool kit_menu_item(const char *icon, const char *label, bool danger = fal
     return clicked;
 }
 
+// A thin line between a popup menu's groups of rows, `w` wide
+static void kit_menu_separator(f32 w = 0)
+{
+    if (w <= 0) w = kit_px(216);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    f32 y = floorf(a.y + kit_px(3));
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x + kit_px(6), y), ImVec2(a.x + w - kit_px(6), y), col32(COL_HOVER),
+                                        1);
+    ImGui::Dummy(ImVec2(w, kit_px(4)));
+}
+
 // A two-sided switch (Clips / Sessions, Games / Folders): one button, w by h, that a click anywhere flips. The lit
 // half shows which side is on; under the mouse the whole track lightens. True when clicked.
 static bool kit_switch(const char *id, const char *const *labels, f32 w, f32 h, bool second, u32 track, u32 track_hot,
@@ -3274,6 +3285,7 @@ static void ui_frame()
     case SCREEN_EDITOR: { FRAME_PART("editor screen"); screen_editor(); } break;
     case SCREEN_OPTIONS: { FRAME_PART("options screen"); screen_options(); } break;
     }
+    share_too_big_draw(); // library.cpp: Share's ways out for a clip too big for a file, under its Share button
     library_hover_end_frame(); // the Library cards' preview stops once no card has the mouse
     ImGui::EndChild();
     help_window();

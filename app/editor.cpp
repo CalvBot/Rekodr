@@ -911,6 +911,40 @@ static void ed_share_ask(ShareKind kind, const char *host = 0)
     ed_share(kind, host);
 }
 
+// One-click Share as `d` says; too big for a file with no host for a link, the ways out under the button
+static void ed_share_rule(const ShareDecision &d)
+{
+    Editor &ed = g_app.editor;
+    if (d.too_big) share_too_big_ask(0, share_too_big(ed_share_info(), &ed.edit), share_trim_can(&ed.edit));
+    else ed_share_ask(d.kind);
+}
+
+// A way out picked in Share's too-big menu (share_too_big_draw) for the editor's clip: the trim cut to the first
+// `t.trim_s` seconds from its start, or the clip shared at the lower size, or its file at its size
+static void ed_too_big_pick(u8 pick, const ShareTooBig &t)
+{
+    Editor &ed = g_app.editor;
+    if (!ed.open) return;
+    if (pick == TOO_BIG_TRIM && share_trim_can(&ed.edit)) {
+        f64 a = ed_in();
+        ed_set_trim(a, a + t.trim_s);
+        ed_settle();
+        log_line("editor: trimmed to %d s to fit a file", t.trim_s);
+    } else if (pick == TOO_BIG_LOWER) {
+        static EditRecord lower;
+        lower = ed.edit;
+        lower.height = t.lower_h;
+        ed_save_record();
+        const char *title = ed.out_name[0] ? ed.out_name : ed.item.name;
+        ed.share_job = share_start(SHARE_AS_IS, ed.path.s, ed_share_info(), &lower, title, ed.item.info.game,
+                                   ed.item.key);
+        if (!ed.share_job) {
+            str_set(ed.result, "Share is busy: try again in a moment.");
+            ed.result_error = true;
+        }
+    } else if (pick == TOO_BIG_ANYWAY) ed_share(SHARE_FILE, 0);
+}
+
 static bool ed_share_busy()
 {
     Editor &ed = g_app.editor;
@@ -2928,7 +2962,7 @@ static void ed_share_tab(f32 w)
 
     // Share: the title row says what one click does, with the button beside it
     {
-        bool can = d.kind == SHARE_LINK ? d.link_ok : d.file_ok;
+        bool can = (d.kind == SHARE_LINK ? d.link_ok : d.file_ok) || d.too_big;
         ImVec2 top = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + (keep_row - head_h) / 2));
         ed_card_head(ICON_SHARE, "Share", can ? d.why : d.link_why, iw - bw - gap, can ? 0 : col32(0xff8a92));
@@ -2957,13 +2991,13 @@ static void ed_share_tab(f32 w)
         if (sb == 1 && js.running) {
             log_line("editor: share %u cancelled", ed.share_job);
             share_cancel(ed.share_job);
-        } else if (sb == 1) ed_share_ask(d.kind);
+        } else if (sb == 1) ed_share_rule(d);
         else if (sb == 2) ImGui::OpenPopup("ed_share_menu");
         kit_popup_style_push(8);
         if (ImGui::BeginPopup("ed_share_menu")) {
             char pick[64];
             i32 r = share_menu_body(d, ed_share_info(), &ed.edit, js, ed.item.key, ed.path.s, pick);
-            if (r == SHARE_MENU_SHARE) ed_share_ask(d.kind);
+            if (r == SHARE_MENU_SHARE) ed_share_rule(d);
             else if (r == SHARE_MENU_HOST) ed_share_ask(SHARE_LINK, pick);
             else if (r == SHARE_MENU_CANCEL) share_cancel(ed.share_job);
             ImGui::EndPopup();

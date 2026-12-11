@@ -5862,6 +5862,22 @@ TEST(test_share)
     ShareHosts up = {false, "MyUploader"};
     d = share_decide_for(2000000000, 20, 0.67, up);
     T(d.link_ok && d.host == HOST_CUSTOM && d.link_bytes == 2000000000 && !strcmp(d.host_label, "MyUploader"));
+    // No host for a link and too big even squeezed: Share's ways out, never a sign-in. A file that fits, or a host
+    // that takes the link, is no such case.
+    T(share_decide_for(2000000000, 20, 0.67, none).too_big && !d.too_big);
+    T(!share_decide_for(25 * mb, 20, 0.67, none).too_big && !share_decide_for(31 * mb, 20, 0.67, bucket).too_big);
+    // Their numbers: the longest whole seconds whose file fits squeezed, and the tallest lower size that fits
+    ShareTooBig tb = share_too_big_for(120, 2560, 1440, 60, true, 20, 0.67);
+    T(tb.bytes == share_reco_bytes(120, 2560, 1440, 60, true) && tb.max_bytes == 20 * mb);
+    T(tb.trim_s > 0 && tb.trim_s < 120 && share_reco_bytes(tb.trim_s, 2560, 1440, 60, true) * 0.67 <= 20 * mb);
+    T(share_reco_bytes(tb.trim_s + 1, 2560, 1440, 60, true) * 0.67 > 20 * mb);
+    tb = share_too_big_for(25, 2560, 1440, 60, true, 20, 0.67);
+    i32 lower = 0;
+    for (i32 sh : SAVE_HEIGHTS)
+        if (!lower && share_reco_bytes(25, (i32)((i64)2560 * sh / 1440) & ~1, sh, 60, true) * 0.67 <= 20 * mb)
+            lower = sh;
+    T(lower && lower < 1440 && tb.lower_h == lower && tb.lower_bytes > 0 && tb.lower_bytes <= 20 * mb);
+    T(!share_too_big_for(25, 640, 360, 60, true, 20, 0.67).lower_h); // nothing lower than the lowest
     // A bucket: the uploaders are left out by the rule even when on
     ShareHosts all = {true, "Up1,Up2", 3000000000};
     d = share_decide_for(1200000000, 20, 0.67, all);
