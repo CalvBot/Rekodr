@@ -668,6 +668,7 @@ static void editor_open(const LibItem &item)
     adv_cam_close();
     ed.open = true;
     ed.pending[0] = 0;
+    ed.pending_job = 0;
     ed.item = item;
     ed.path = lib_item_path(item);
     edit_read(lib_edit_path(item), &ed.edit);
@@ -725,10 +726,32 @@ static void editor_open_file(const char *path)
     ui_wake();
 }
 
-// The pending file, if the library has it now.
+// Shows the editor, which opens the file save job `job` writes once it's done; the save goes on.
+static void editor_open_job(u32 job)
+{
+    Editor &ed = g_app.editor;
+    ed.pending[0] = 0;
+    ed.pending_job = job;
+    ui_show(SCREEN_EDITOR);
+    ui_wake();
+}
+
+static bool tl_ren_later_has(u32 job);
+
+// The pending file, if the library has it now. A pending save's file is pending once the save is done (and named,
+// when a name was typed for it: the Timeline opens it then); a save that failed or was cancelled opens nothing.
 static void ed_check_pending()
 {
     Editor &ed = g_app.editor;
+    if (ed.pending_job) {
+        const SaveJobView *v = save_view(ed.pending_job);
+        if (v && v->state < SAVE_DONE) return;
+        if (v && v->state == SAVE_DONE && tl_ren_later_has(ed.pending_job)) return;
+        bool saved = v && v->state == SAVE_DONE;
+        log_line("editor: save %u %s", ed.pending_job, saved ? "done, opening it" : "ended unsaved");
+        ed.pending_job = 0;
+        if (saved) editor_open_file(v->path);
+    }
     if (!ed.pending[0]) return;
     Library &lib = g_app.library;
     wchar_t want[MAX_PATH];
@@ -3056,6 +3079,11 @@ static void screen_editor()
     ImGuiIO &io = ImGui::GetIO();
     ed_check_pending();
     ed_share_poll();
+    if (ed.pending_job) {
+        kit_dim("It opens here once it's saved");
+        ui_wake(10);
+        return;
+    }
     if (!ed.open && ed.pending[0]) {
         kit_dim("Opening the saved file...");
         ui_wake(10); // look again soon: the scan posts its results, but probing can lag them

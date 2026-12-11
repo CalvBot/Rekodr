@@ -996,9 +996,12 @@ static void tl_relink_poll()
                       key);
 }
 
+static void tl_ren_later_poll();
+
 static void tl_check_job()
 {
     Timeline &tl = g_app.timeline;
+    tl_ren_later_poll();
     tl_share_poll();
     tl_relink_poll();
     if (tl.replace_path[0]) {
@@ -2592,6 +2595,93 @@ static bool tl_row_rename(const TlSaveRow &row)
     return false;
 }
 
+// Names typed on a row still saving: each goes to the file once its save is done and the library lists it.
+struct TlRenameLater {
+    u32  job;
+    char name[256];
+};
+static TlRenameLater g_tl_ren_later[8];
+
+static TlRenameLater *tl_ren_later_find(u32 job)
+{
+    for (TlRenameLater &r : g_tl_ren_later)
+        if (job && r.job == job) return &r;
+    return 0;
+}
+
+static bool tl_ren_later_has(u32 job) { return tl_ren_later_find(job) != 0; }
+
+// Keeps `name` for the file job `job` is writing. False, with the Timeline's note saying why, when it can't be a name.
+static bool tl_ren_later_set(u32 job, const char *name)
+{
+    char typed[256], cleaned[256];
+    str_set(typed, name);
+    char *t = trim(typed);
+    str_set(cleaned, t);
+    clean_name(cleaned);
+    Timeline &tl = g_app.timeline;
+    if (!*t || strcmp(cleaned, t)) {
+        str_set(tl.note, *t ? "A name can't hold < > : \" / \\ | ? * or end in a dot" : "The name can't be empty");
+        tl.note_warn = true;
+        return false;
+    }
+    TlRenameLater *r = tl_ren_later_find(job);
+    for (i32 i = 0; !r && i < COUNT(g_tl_ren_later); i++)
+        if (!g_tl_ren_later[i].job) r = &g_tl_ren_later[i];
+    if (!r) r = &g_tl_ren_later[0];
+    r->job = job;
+    str_set(r->name, t);
+    log_line("timeline: job %u will be named %s", job, t);
+    return true;
+}
+
+enum { TL_REN_WAIT = -1, TL_REN_DROP = -2 };
+
+// What to do with a name typed for a save: wait (still saving, or saved and not listed yet), drop it (the save failed
+// or was cancelled), or rename the library's item at the index returned.
+static i32 tl_ren_later_step(const TlRenameLater &r)
+{
+    const SaveJobView *v = save_view(r.job);
+    if (!v || v->state > SAVE_DONE) return TL_REN_DROP;
+    if (v->state < SAVE_DONE) return TL_REN_WAIT;
+    i32 c = lib_find_file(v->path);
+    return c >= 0 ? c : TL_REN_WAIT;
+}
+
+// Each frame: renames the files of the saves that are done and listed, as Rename does, and drops the names of saves
+// that failed or were cancelled. The editor, when it waits for one of them, opens it under its new name.
+static void tl_ren_later_poll()
+{
+    Library &lib = g_app.library;
+    Timeline &tl = g_app.timeline;
+    for (TlRenameLater &r : g_tl_ren_later) {
+        if (!r.job) continue;
+        i32 c = tl_ren_later_step(r);
+        if (c == TL_REN_WAIT) continue;
+        u32 job = r.job;
+        r.job = 0;
+        if (c < 0) continue;
+        lib.target = lib.items[c];
+        lib.rename_display_name = false;
+        lib.rename_error[0] = 0;
+        str_set(lib.rename_buf, r.name);
+        LibItem renamed = lib.target;
+        str_set(renamed.name, trim(r.name));
+        bool done = lib_rename_apply();
+        if (!done) {
+            str_set(tl.note, lib.rename_error);
+            tl.note_warn = true;
+        }
+        g_tl_rows_ms = 0;
+        if (g_app.editor.pending_job == job) {
+            g_app.editor.pending_job = 0;
+            char path[MAX_PATH * 3];
+            wide_to_utf8(lib_item_path(done ? renamed : lib.target).s, path, sizeof path);
+            editor_open_file(path);
+        }
+    }
+}
+
 static void tl_row_saving(const TlSaveRow &row, f32 w);
 
 // One row, `w` wide at the cursor: the picture with its length (a click shows it in the preview), the name (a
@@ -2693,8 +2783,9 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
     ImGui::Dummy(ImVec2(w, h));
 }
 
-// A save still running, `w` wide at the cursor: a row like a saved one, greyed, with Edit and Share off, "Saving...
-// NN%" under its name and a thin bar along its bottom.
+// A save still running, `w` wide at the cursor: a row like a saved one with its picture greyed, "Saving... NN%" under
+// its name, an X that cancels the save, and a thin bar along its bottom. Edit opens the editor, which shows the file
+// once it's written; a name typed (double-click) goes to the file then. Share looks as it does on a saved row.
 static void tl_row_saving(const TlSaveRow &row, f32 w)
 {
     const SaveJobView *v = save_view(row.job);
@@ -2712,26 +2803,65 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
     badge(dl, ImVec2(t1.x - kit_px(3), t1.y - kit_px(3)), true, true, len);
     ImGui::PopFont();
 
-    f32 xs = z.x - pad - share_w, xe = xs - gap - fh, by = floorf(a.y + (h - fh) / 2);
+    f32 xs = z.x - pad - share_w, xe = xs - gap - fh, xc = xe - gap - fh, by = floorf(a.y + (h - fh) / 2);
+    ImGui::SetCursorScreenPos(ImVec2(xc, by));
+    kit_next_tip("Cancel the save");
+    if (kit_icon_button(ICON_CLOSE, "##cancel", KIT_GHOST) && v) save_cancel(v->id);
     ImGui::SetCursorScreenPos(ImVec2(xe, by));
-    kit_icon_button(ICON_EDIT, "##edit", KIT_SECONDARY, false);
+    kit_next_tip("Edit");
+    if (kit_icon_button(ICON_EDIT, "##edit", KIT_SECONDARY) && v) {
+        log_line("timeline: editing job %u once it's saved", v->id);
+        editor_open_job(v->id);
+    }
     ImGui::SetCursorScreenPos(ImVec2(xs, by));
-    kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0), false, false);
+    kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0)); // TODO: Share while it saves
 
-    // Its name: the file's once the save knows it, else the one the name template gives
-    char name[256];
+    // Its name: one typed for it, the file's once the save knows it, else the one the name template gives
+    char name[256], key[24];
     const char *file = v ? strrchr(v->path, '\\') : 0;
-    if (file) str_set(name, file + 1);
-    else save_file_name(v ? v->game_exe : "", v ? v->name : "", row.a, name, sizeof name);
-    if (char *dot = strrchr(name, '.')) *dot = 0;
+    if (const TlRenameLater *later = tl_ren_later_find(row.job)) str_set(name, later->name);
+    else {
+        if (file) str_set(name, file + 1);
+        else save_file_name(v ? v->game_exe : "", v ? v->name : "", row.a, name, sizeof name);
+        if (char *dot = strrchr(name, '.')) *dot = 0;
+    }
     f32 progress = v && v->state == SAVE_RUNNING ? v->progress : 0;
-    f32 nx = t1.x + kit_px(10), nw = xe - gap - nx;
+    f32 nx = t1.x + kit_px(10), nw = xc - gap - nx;
     f32 lh = g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize, ny = floorf(a.y + (h - lh) / 2);
-    ImGui::PushFont(g_font_bold);
-    text_clipped(dl, ImVec2(nx, ny), nw, col32(COL_DIM), name);
-    ImGui::PopFont();
+    snprintf(key, sizeof key, "job:%u", row.job);
+    if (!strcmp(g_tl_ren_path, key)) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(4), kit_px(1)));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, kit_px(4));
+        ImGui::SetCursorScreenPos(ImVec2(nx - kit_px(4), ny - kit_px(1)));
+        ImGui::SetNextItemWidth(nw + kit_px(4));
+        if (g_tl_ren_focus) {
+            ImGui::SetKeyboardFocusHere();
+            g_tl_ren_focus = false;
+        }
+        bool enter = ImGui::InputText("##rename", g_tl_ren_buf, sizeof g_tl_ren_buf,
+                                      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        bool left = ImGui::IsItemDeactivated(), esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        ImGui::PopStyleVar(2);
+        if (esc) g_tl_ren_path[0] = 0;
+        else if (enter || left) {
+            if (!strcmp(g_tl_ren_buf, name) || tl_ren_later_set(row.job, g_tl_ren_buf)) g_tl_ren_path[0] = 0;
+            else g_tl_ren_focus = true;
+        }
+    } else {
+        ImGui::SetCursorScreenPos(ImVec2(nx, ny));
+        ImGui::InvisibleButton("##name", ImVec2(nw > 1 ? nw : 1, lh));
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            str_set(g_tl_ren_path, key);
+            str_set(g_tl_ren_buf, name);
+            g_tl_ren_focus = true;
+        }
+        ImGui::PushFont(g_font_bold);
+        text_clipped(dl, ImVec2(nx, ny), nw, col32(COL_TEXT), name);
+        ImGui::PopFont();
+    }
     char line[32];
-    snprintf(line, sizeof line, "Saving... %d%%", (int)(progress * 100));
+    if (v && v->state == SAVE_QUEUED) str_set(line, "Waiting to save");
+    else snprintf(line, sizeof line, "Saving... %d%%", (int)(progress * 100));
     ImGui::PushFont(g_font_small);
     text_clipped(dl, ImVec2(nx, ny + g_font_bold->FontSize + kit_px(2)), nw, col32(COL_DIM), line);
     ImGui::PopFont();
@@ -5387,8 +5517,8 @@ static void screen_timeline()
             else if (g_tl_edit.armed) g_tl_edit.what = TL_EDIT_NONE; // Esc or a click away
         }
 
-        // What's going on, along the bottom of the save panel: Play getting ready, or the last save here. A running
-        // save can be cancelled.
+        // What's going on, along the bottom of the save panel: Play getting ready, or how the last save here ended. A
+        // running save shows on its row, not here.
         f32 sx = panel_a.x + ppad, sy = panel_z.y - ppad - fh, sz = panel_z.x - ppad - fh - 6 * s - sx;
         char status[600] = "";
         u32 ink = COL_TEXT;
@@ -5419,10 +5549,7 @@ static void screen_timeline()
             str_set(status, tl.share_line);
             if (tl.share_step == TL_SHARE_DONE) icon = ICON_CHECK, ink = COL_OK;
             else if (tl.share_step == TL_SHARE_FAILED) icon = ICON_WARNING, ink = COL_RED;
-            else if (tl.share_step == TL_SHARE_SAVING && v && v->state == SAVE_RUNNING) {
-                progress = v->progress;
-                snprintf(status, sizeof status, "Saving the clip  %d%%", (int)(progress * 100));
-            } else if (tl.share_step == TL_SHARE_RUNNING) {
+            else if (tl.share_step == TL_SHARE_RUNNING) {
                 ShareJobView j = share_job(tl.share);
                 if (j.state == SHARE_MAKING || j.state == SHARE_UPLOADING) progress = j.progress;
             }
@@ -5430,13 +5557,8 @@ static void screen_timeline()
             str_set(status, tl.note);
             icon = tl.note_warn ? ICON_WARNING : ICON_CHECK;
             ink = tl.note_warn ? COL_WARN : COL_OK;
-        } else if (v) {
-            const char *kind = v->kind == SAVE_SESSION ? "session" : "clip";
-            if (v->state == SAVE_QUEUED) str_set(status, "Waiting for another save to finish");
-            else if (v->state == SAVE_RUNNING) {
-                progress = v->progress;
-                snprintf(status, sizeof status, "Saving the %s  %d%%", kind, (int)(progress * 100));
-            } else if (v->state == SAVE_DONE) {
+        } else if (v && v->state >= SAVE_DONE) {
+            if (v->state == SAVE_DONE) {
                 const char *file = strrchr(v->path, '\\');
                 snprintf(status, sizeof status, "Saved %s", file ? file + 1 : v->path);
                 icon = ICON_CHECK;
@@ -5461,11 +5583,6 @@ static void screen_timeline()
                 dl->AddRectFilled(ImVec2(sx, by), ImVec2(sx + sz, by + 4 * s), col32(COL_PANEL2), 2 * s);
                 if (progress > 0) dl->AddRectFilled(ImVec2(sx, by), ImVec2(sx + sz * progress, by + 4 * s), col32(COL_ACCENT), 2 * s);
             }
-        }
-        if (v && v->state < SAVE_DONE && sz > 20 * s) {
-            ImGui::SetCursorScreenPos(ImVec2(sx + sz + 6 * s, sy));
-            kit_next_tip("Cancel the save");
-            if (kit_icon_button(ICON_CLOSE, "##cancel_save")) save_cancel(v->id);
         }
 
         // Under a line, what was saved from this footage with its order and filter over it, down to the bottom, or

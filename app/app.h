@@ -1089,6 +1089,7 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     bool       heard_set;       // heard holds something (cleared when engines change)
     char       pending[MAX_PATH * 3]; // a file to open once the library's scan has it (Timeline's "Save and edit")
     u64        pending_since;   // GetTickCount64 when it was asked for
+    u32        pending_job;     // a save whose file opens once it's written (Edit on a Timeline row still saving)
     u32        keep_job;        // the last Keep's save job
     u32        share_job;       // the last Share's job (share_start)
     char       result[300];     // what the last Keep, Share or link did

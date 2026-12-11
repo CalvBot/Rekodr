@@ -3870,6 +3870,72 @@ TEST(test_clip_per_selection)
     g_app.config.save_dir = keep;
 }
 
+// A name typed on a row still saving: checked when typed, kept for its job, and given to the file once the save is
+// done and listed; dropped when the save fails. The editor asked to open the save waits for it too.
+TEST(test_timeline_rename_later)
+{
+    Saving &sv = g_app.saving;
+    static Saving was;
+    was = sv;
+    Library &lib = g_app.library;
+    i32 had_items = lib.item_count;
+    static LibItem had_item;
+    had_item = lib.items[0];
+    Path keep_dir = g_app.config.save_dir;
+    Timeline &tl = g_app.timeline;
+    char keep_note[sizeof tl.note];
+    str_set(keep_note, tl.note);
+    static TlRenameLater keep_later[COUNT(g_tl_ren_later)];
+    memcpy(keep_later, g_tl_ren_later, sizeof keep_later);
+    memset(g_tl_ren_later, 0, sizeof g_tl_ren_later);
+    u32 keep_ed_job = g_app.editor.pending_job;
+
+    wcscpy_s(g_app.config.save_dir.s, L"C:\\rekodr-test-none");
+    sv.jobs[0] = {};
+    sv.jobs[0].id = 41, sv.jobs[0].kind = SAVE_CLIP, sv.jobs[0].state = SAVE_RUNNING;
+    str_set(sv.jobs[0].path, "C:\\rekodr-test-none\\Clips\\2026\\Clip 1.mp4");
+
+    T(!tl_ren_later_set(41, "  ") && strstr(tl.note, "empty") && !tl_ren_later_has(41));
+    T(!tl_ren_later_set(41, "a:b") && strstr(tl.note, "can't hold") && !tl_ren_later_has(41));
+    T(tl_ren_later_set(41, " Big play ") && tl_ren_later_has(41) && !strcmp(tl_ren_later_find(41)->name, "Big play"));
+    T(tl_ren_later_set(41, "Bigger play") && !strcmp(tl_ren_later_find(41)->name, "Bigger play"));
+    i32 n = 0;
+    for (const TlRenameLater &r : g_tl_ren_later) n += r.job == 41;
+    T(n == 1);
+
+    TlRenameLater &r = *tl_ren_later_find(41);
+    T(tl_ren_later_step(r) == TL_REN_WAIT); // saving
+    g_app.editor.pending_job = 41;
+    ed_check_pending();
+    T(g_app.editor.pending_job == 41);
+    sv.jobs[0].state = SAVE_DONE;
+    lib.item_count = 0;
+    T(tl_ren_later_step(r) == TL_REN_WAIT); // saved, not listed yet
+    ed_check_pending();
+    T(g_app.editor.pending_job == 41); // waits for the name
+    lib.items[0] = {};
+    str_set(lib.items[0].name, "Clip 1");
+    str_set(lib.items[0].ext, ".mp4");
+    lib.items[0].year = 2026;
+    lib.item_count = 1;
+    T(tl_ren_later_step(r) == 0); // listed: renamed
+    sv.jobs[0].state = SAVE_FAILED;
+    T(tl_ren_later_step(r) == TL_REN_DROP);
+    r.job = 0;
+    ed_check_pending();
+    T(!g_app.editor.pending_job); // a failed save opens nothing
+    sv.jobs[0] = {};
+    T(tl_ren_later_step(TlRenameLater{41, "x"}) == TL_REN_DROP); // gone
+
+    g_app.editor.pending_job = keep_ed_job;
+    memcpy(g_tl_ren_later, keep_later, sizeof keep_later);
+    str_set(tl.note, keep_note);
+    g_app.config.save_dir = keep_dir;
+    lib.items[0] = had_item;
+    lib.item_count = had_items;
+    sv = was;
+}
+
 // The save panel's lists: a save still running from the footage first, then the saves whose files are there and
 // whose footage is still in it, newest saved first or newest in the timeline first; and the footage's size in a range
 TEST(test_timeline_rows)
