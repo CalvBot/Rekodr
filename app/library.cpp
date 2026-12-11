@@ -3219,12 +3219,16 @@ static void lib_delete_note(const u64 *keys, i32 n, char *out, i32 cap)
 static u32 g_lib_share_job;
 static u64 g_lib_share_job_key;
 
+// Only clips are shared: a session has no Share anywhere, and a Share asked for one doesn't start.
+static bool lib_shares(const LibItem &it) { return it.kind != LIB_SESSIONS; }
+
 // Starts Share for a card as `kind`, with its edit, `height` tall at most (0: as it is); `host` (a ShareHostChoice's
 // name) picks a link's host, 0 lets Share's rule pick. The job joins the list the note follows. Returns it, 0 when
 // it couldn't start.
 static u32 lib_share_now(const LibItem &it, ShareKind kind, const char *host = 0, i32 height = 0)
 {
     const char *name = it.display_name[0] ? it.display_name : it.name;
+    if (!lib_shares(it)) return 0;
     if (g_lib_upload_count >= LIB_UPLOADS_MAX) {
         lib_note(true, "Wait for a share to finish");
         return 0;
@@ -4299,8 +4303,10 @@ static void card_menu()
             bool ok = open_with(i, it, msg, sizeof msg);
             lib_note(!ok, "%s", msg);
         }
-        if (kit_menu_item(ICON_SHARE, "Share...") && !lib_share_refused(it)) g_card_share_open = true;
-        if (kit_menu_item(ICON_LINK, "Copy link")) lib_share_item(it, SHARE_LINK);
+        if (lib_shares(it)) {
+            if (kit_menu_item(ICON_SHARE, "Share...") && !lib_share_refused(it)) g_card_share_open = true;
+            if (kit_menu_item(ICON_LINK, "Copy link")) lib_share_item(it, SHARE_LINK);
+        }
         if (kit_menu_item(ICON_FOLDER, "Show in folder")) show_in_folder(path.s);
         ImGui::Separator();
         if (kit_menu_item(ICON_NEW_FOLDER, "Add to a folder")) folders = true;
@@ -5314,7 +5320,7 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     ImGui::PopFont();
     ImVec2 p0, p1;
     bool pick = lib_card_line(it, tx, y, tw, picking, over, &p0, &p1);
-    lib_card_share(it, s0, s1);
+    if (lib_shares(it)) lib_card_share(it, s0, s1); // a session's slot stays empty
     if (clicked) {
         ImVec2 c = io.MouseClickedPos[0];
         bool on_box = c.x >= b0.x - kit_px(4) && c.x < b1.x + kit_px(4) && c.y >= b0.y - kit_px(4) && c.y < b1.y + kit_px(4);
@@ -5582,16 +5588,24 @@ static bool lib_player_actions(ImVec2 h0, f32 full_w, f32 fh, f32 head_h, f32 ac
     ImGui::SetCursorScreenPos(ImVec2(h0.x + full_w - acts_w, h0.y + (head_h - fh) / 2));
     // Share does what share_decide picks; the arrow beside it, or a right-click on Share, opens the Share menu
     // (lib_share_menu), under the icons and right-aligned.
+    // A session's two places stay empty.
     ImVec2 share_at = ImGui::GetCursorScreenPos();
-    ClipShareState share_cs = lib_clip_state(lib.playing);
-    kit_next_tip(share_ready_tip(share_cs));
-    if (kit_icon_button(share_ready_icon(share_cs), "##share", share_ready_kind(share_cs, KIT_GHOST)))
-        lib_share_decided(lib.playing);
-    bool share_right = ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-    ImGui::SameLine(0, gap);
-    kit_next_tip("More share options");
-    if ((kit_icon_button(ICON_DOWN, "##sharemenu", KIT_GHOST) || share_right || g_lib_share_ask) && !lib_share_refused(lib.playing))
-        ImGui::OpenPopup("share_menu");
+    if (lib_shares(lib.playing)) {
+        ClipShareState share_cs = lib_clip_state(lib.playing);
+        kit_next_tip(share_ready_tip(share_cs));
+        if (kit_icon_button(share_ready_icon(share_cs), "##share", share_ready_kind(share_cs, KIT_GHOST)))
+            lib_share_decided(lib.playing);
+        bool share_right = ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        ImGui::SameLine(0, gap);
+        kit_next_tip("More share options");
+        if ((kit_icon_button(ICON_DOWN, "##sharemenu", KIT_GHOST) || share_right || g_lib_share_ask) &&
+            !lib_share_refused(lib.playing))
+            ImGui::OpenPopup("share_menu");
+    } else {
+        ImGui::Dummy(ImVec2(fh, fh));
+        ImGui::SameLine(0, gap);
+        ImGui::Dummy(ImVec2(fh, fh));
+    }
     g_lib_share_ask = false;
     ImGui::SameLine(0, gap);
     kit_next_tip("Edit");

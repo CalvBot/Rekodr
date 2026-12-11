@@ -889,6 +889,7 @@ static void ed_start(bool small_keep = false)
 static void ed_share(ShareKind kind, const char *host)
 {
     Editor &ed = g_app.editor;
+    if (!lib_shares(ed.item)) return;
     ed_save_record();
     const char *title = ed.out_name[0] ? ed.out_name : ed.item.name;
     ed.share_job = share_start(kind, ed.path.s, ed_share_info(), &ed.edit, title, ed.item.info.game, ed.item.key, host);
@@ -2960,8 +2961,8 @@ static void ed_share_tab(f32 w)
     }
     ImGui::Dummy(ImVec2(1, kit_px(4)));
 
-    // Share: the title row says what one click does, with the button beside it
-    {
+    // Share: the title row says what one click does, with the button beside it. A session has none.
+    if (lib_shares(ed.item)) {
         bool can = (d.kind == SHARE_LINK ? d.link_ok : d.file_ok) || d.too_big;
         ImVec2 top = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + (keep_row - head_h) / 2));
