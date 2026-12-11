@@ -14,7 +14,7 @@
 // On-disk format:
 //   <buffer>\video\<run>\v_00000.mkv ...   one folder per capture, named after its local start time
 //                        list.csv         "v_00000.mkv,0.000000,2.000000" per finished segment (the segment muxer's)
-//                        anchor.txt       the shared clock's us at the run's first frame, no line ending
+//                        anchor.txt       the shared clock's us at the run's first frame and its fps ("<us> <fps>")
 //   <buffer>\audio\<stream>\a_00000.mka   audio.cpp's, with list.csv and meta.json ("start_us": us)
 //   <buffer>\cam\<run>\v_00000.mkv        webcam.cpp's, as the video's
 //   <buffer>\activity.tsv, focus.tsv     "us<TAB>exe" lines; the pruner drops the old ones
@@ -966,12 +966,13 @@ static bool cap_encode(Capture *c, CapRun *r, AVFrame *f)
     return cap_write(c, r);
 }
 
-// The run's anchor: the shared clock's time of frame 0, which lines the video up with the audio.
-static i64 cap_anchor(const Path &run_dir)
+// The run's anchor: the shared clock's time of frame 0, which lines the video up with the audio, and its frame
+// rate, which the timeline snaps to.
+static i64 cap_anchor(const Path &run_dir, i32 fps)
 {
     char text[32];
     i64 at = now_us();
-    snprintf(text, sizeof text, "%lld", at);
+    snprintf(text, sizeof text, "%lld %d", at, fps);
     if (!write_whole_file(path_join(run_dir, L"anchor.txt").s, text))
         log_line("recorder: couldn't write the video anchor (%d)", (int)GetLastError());
     return at;
@@ -1083,7 +1084,7 @@ static bool cap_run(Capture *c, CapRun *r)
     if (!cap_graph(c, r, s.graph, !s.test)) return false;
     if (!cap_pull(c, r)) return false;
     if (c->stop) return true; // a frame that came after the stop was asked for isn't written: nor is the run
-    r->anchor_us = c->anchor_us = cap_anchor(c->run_dir);
+    r->anchor_us = c->anchor_us = cap_anchor(c->run_dir, s.fps);
     if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true, r->frame) || !cap_open_file(c, r)) return false;
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
     i64 first = r->frame->pts, base = 0, last_slot = -1;

@@ -2114,15 +2114,18 @@ static void tl_move_selection(i64 by)
     tl.sel_out = tl.sel_in + len;
 }
 
-// `t` on the nearest frame of the footage there: its run's frames come every 1/fps from the run's first one.
+// `t` on the nearest frame of the footage there: its run's frames come every 1/fps of that run from its first one.
+// As it is when the run doesn't say its frame rate.
 static i64 tl_on_frame(i64 t)
 {
     const BufferIdx &b = *g_app.timeline.idx;
     if (!b.seg_count) return t;
     i32 i = tl_seg_after(b, t);
     if (i >= b.seg_count) i = b.seg_count - 1;
-    f64 fps = g_app.config.fps > 0 ? g_app.config.fps : 60;
-    i64 a = b.runs[b.segs[i].run].anchor_us;
+    const VideoRun &r = b.runs[b.segs[i].run];
+    if (r.fps <= 0) return t;
+    f64 fps = r.fps;
+    i64 a = r.anchor_us;
     f64 k = floor((f64)(t - a) * fps / 1e6 + 0.5);
     return a + (i64)(k * 1e6 / fps + 0.5);
 }

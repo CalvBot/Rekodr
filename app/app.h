@@ -530,6 +530,7 @@ struct Audio {
 struct VideoRun {
     char name[64];  // folder under buffer\video
     i64  anchor_us; // wall clock of the run's first frame (anchor.txt)
+    i32  fps;       // its frame rate (anchor.txt); 0 when it doesn't say
     i32  first_seg, seg_count;
     i64  list_written_us, list_bytes; // list.csv as it was read: unchanged means the run is too
 };

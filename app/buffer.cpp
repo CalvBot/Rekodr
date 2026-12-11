@@ -4,7 +4,7 @@
 //
 //   buffer\video\<run>\v_00000.mkv ...  one folder per capture (a new one after the lock screen etc.)
 //                      list.csv       "v_00000.mkv,0.000000,2.000000" per finished segment (the segment muxer's)
-//                      anchor.txt     wall-clock us of the run's first frame
+//                      anchor.txt     wall-clock us of the run's first frame, and the run's fps: "<us> <fps>"
 //   buffer\audio\<stream>\a_00000.mka one folder per app audio stream (or the mic), Opus, 10 s segments
 //                      list.csv       as above, seconds from the stream's start
 //                      meta.json      {"kind":"app","exe":"spotify.exe","pid":1,"start_us":...}
@@ -205,12 +205,14 @@ static void read_video(const Path &video_dir, BufferIdx *b, BufferScratch *s)
     for (i32 d = 0; d < s->dir_count && buf_grow(b->runs, b->run_cap, b->run_count + 1); d++) {
         wchar_t wname[128];
         utf8_to_wide(s->dirs[d].name, wname, COUNT(wname));
-        i64 anchor = run_anchor(path_join(video_dir, wname));
+        i32 fps;
+        i64 anchor = run_anchor(path_join(video_dir, wname), &fps);
         if (!anchor) continue;
         VideoRun *r = &b->runs[b->run_count++];
         *r = {};
         str_set(r->name, s->dirs[d].name);
         r->anchor_us = anchor;
+        r->fps = fps;
     }
     // In anchor order, runs' segments come out oldest first without a global sort. A run can start a moment before
     // the previous one ends (a recorder restart); saving trims that overlap.
@@ -238,11 +240,13 @@ static bool read_video_since(const Path &video_dir, const BufferIdx &prev, Buffe
         VideoRun *r = &b->runs[b->run_count];
         if (p < prev.run_count) *r = prev.runs[p];
         else {
-            i64 anchor = run_anchor(sub_dir(video_dir, s->dirs[d].name));
+            i32 fps;
+            i64 anchor = run_anchor(sub_dir(video_dir, s->dirs[d].name), &fps);
             if (!anchor) continue;
             *r = {};
             str_set(r->name, s->dirs[d].name);
             r->anchor_us = anchor;
+            r->fps = fps;
             r->first_seg = -1; // nothing to take from prev
         }
         b->run_count++;
