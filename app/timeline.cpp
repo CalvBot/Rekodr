@@ -1857,6 +1857,17 @@ static void tl_clock_tenths(i64 us, char *out, i32 cap)
                  t.wHour < 12 ? "am" : "pm");
 }
 
+// A time in the bar (the playhead, In, Out): the clock time to the millisecond ("22:15:14.617", "10:15:14.617 pm")
+static void tl_clock_ms(i64 us, char *out, i32 cap)
+{
+    SYSTEMTIME t = local_time(us);
+    if (g_app.config.clock_24h)
+        snprintf(out, cap, "%02d:%02d:%02d.%03d", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    else
+        snprintf(out, cap, "%d:%02d:%02d.%03d %s", t.wHour % 12 ? t.wHour % 12 : 12, t.wMinute, t.wSecond,
+                 t.wMilliseconds, t.wHour < 12 ? "am" : "pm");
+}
+
 // A selection's length, to the tenth of a second under an hour
 static void tl_length_tenths(i64 us, char *out, i32 cap)
 {
@@ -2001,7 +2012,7 @@ static struct {
 static KitClock tl_clock_of(i64 us)
 {
     SYSTEMTIME t = local_time(us);
-    return {t.wHour, t.wMinute, t.wSecond, t.wMilliseconds / 100};
+    return {t.wHour, t.wMinute, t.wSecond, t.wMilliseconds};
 }
 
 // The clock time `c` as wall-clock us: on the day before, of or after `base`, whichever is nearest `base` among those
@@ -2013,7 +2024,7 @@ static i64 tl_clock_us(const KitClock &c, i64 base, i64 lo, i64 hi)
     bool best_in = false;
     for (i32 d = -1; d <= 1; d++) {
         SYSTEMTIME t = local_time(base + d * 24 * 3600 * TL_SEC);
-        t.wHour = (WORD)c.h, t.wMinute = (WORD)c.m, t.wSecond = (WORD)c.s, t.wMilliseconds = (WORD)(c.tenth * 100);
+        t.wHour = (WORD)c.h, t.wMinute = (WORD)c.m, t.wSecond = (WORD)c.s, t.wMilliseconds = (WORD)c.ms;
         i64 u = replay_local_us(t);
         bool in = u >= lo && u <= hi;
         bool nearer = llabs(u - base) < llabs(best - base);
@@ -2028,14 +2039,16 @@ static i64 tl_on_footage(const BufferIdx &b, i64 t)
     return t >= b.newest_us ? b.newest_us - 1 : t < b.oldest_us ? b.oldest_us : t;
 }
 
-// Puts what the box is for at `t`, kept on the footage: the playhead, In or Out. False, and nothing set, when In
-// would land at or after Out, or Out at or before In.
+static i64 tl_on_frame(i64 t);
+
+// Puts what the box is for at `t`, kept on the footage and on its nearest frame: the playhead, In or Out. False,
+// and nothing set, when In would land at or after Out, or Out at or before In.
 static bool tl_edit_apply(i64 t, i64 now)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
     i64 oldest = b.oldest_us ? b.oldest_us : now, newest = b.newest_us > oldest ? b.newest_us : now;
-    t = ImClamp(t, oldest, newest);
+    t = tl_on_frame(ImClamp(t, oldest, newest));
     if (g_tl_edit.what == TL_EDIT_IN) {
         if (t >= tl.sel_out) return false;
         tl.sel_in = t;
@@ -5152,7 +5165,7 @@ static void screen_timeline()
         bool has_video = has_sel && tl_has_video(b, tl.sel_in, tl.sel_out);
         bool can = has_video && !busy;
         f32 ty = y_tools, x = top.x, mid = floorf(ty + (fh - ImGui::GetFontSize()) / 2);
-        const char *clock_w = g_app.config.clock_24h ? "00:00:00" : "00:00:00 pm";
+        const char *clock_w = g_app.config.clock_24h ? "00:00:00.000" : "00:00:00.000 pm";
 
         bool active = tl.play.job || (pl.open && !pl.paused);
         ImGui::SetCursorScreenPos(ImVec2(x, ty));
@@ -5182,8 +5195,8 @@ static void screen_timeline()
             str_set(g_tl_edit.text, shown);
             return true;
         };
-        char when[16] = "--:--:--";
-        if (play) tl_clock(play, true, when, sizeof when);
+        char when[24] = "--:--:--.---";
+        if (play) tl_clock_ms(play, when, sizeof when);
         ImGui::PushFont(g_font_bold);
         f32 clock_px = ImGui::CalcTextSize(clock_w).x;
         ImGui::PopFont();
@@ -5310,7 +5323,7 @@ static void screen_timeline()
 
         // The selection: a button (its place kept while there's no selection) that zooms to it and, pressed again,
         // out to the whole buffer, then In and Out, and a button to clear it
-        const char *edge_w = g_app.config.clock_24h ? "00:00:00.0" : "00:00:00.0 pm";
+        const char *edge_w = g_app.config.clock_24h ? "00:00:00.000" : "00:00:00.000 pm";
         f32 time_w = ImGui::CalcTextSize(edge_w).x;
         f32 x_clear = top.x + avail.x - fh;
         f32 x_out = x_clear - 12 * s - time_w, x_in = x_out - 18 * s - ImGui::CalcTextSize("Out").x - 6 * s - time_w;
@@ -5325,10 +5338,10 @@ static void screen_timeline()
         kit_next_tip("Clear the selection");
         if (kit_icon_button(ICON_CLOSE, "##clear", KIT_GHOST, has_sel)) tl.sel_in = tl.sel_out = 0;
         {
-            char a[24] = "--:--:--", z[24] = "--:--:--";
+            char a[24] = "--:--:--.---", z[24] = "--:--:--.---";
             if (has_sel) {
-                tl_clock_tenths(tl.sel_in, a, sizeof a);
-                tl_clock_tenths(tl.sel_out, z, sizeof z);
+                tl_clock_ms(tl.sel_in, a, sizeof a);
+                tl_clock_ms(tl.sel_out, z, sizeof z);
             }
             bool typing_in = time_slot(TL_EDIT_IN, x_in, time_w, tl.sel_in, has_sel, "Set In", a);
             bool typing_out = time_slot(TL_EDIT_OUT, x_out, time_w, tl.sel_out, has_sel, "Set Out", z);

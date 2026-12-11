@@ -3573,19 +3573,21 @@ TEST(test_timeline_time_box)
 {
     KitClock c;
     KitClock am = {9, 30, 0, 0}, pm = {21, 30, 0, 0}; // the time being changed
-    T(kit_clock_typed("221514", true, am, &c) && c.h == 22 && c.m == 15 && c.s == 14 && c.tenth == 0);
+    T(kit_clock_typed("221514", true, am, &c) && c.h == 22 && c.m == 15 && c.s == 14 && c.ms == 0);
     T(kit_clock_typed("51520", true, am, &c) && c.h == 5 && c.m == 15 && c.s == 20);
     T(kit_clock_typed("1520", true, pm, &c) && c.h == 21 && c.m == 15 && c.s == 20); // no hour: keeps it
     T(kit_clock_typed("520", false, pm, &c) && c.h == 21 && c.m == 5 && c.s == 20);
     T(kit_clock_typed("1520a", false, pm, &c) && c.h == 9 && c.m == 15);
     T(kit_clock_typed("5:20", true, pm, &c) && c.h == 21 && c.m == 5 && c.s == 20); // colons: fields from the right
     T(kit_clock_typed("22:15:14", true, am, &c) && c.h == 22 && c.m == 15 && c.s == 14);
-    T(kit_clock_typed("13:04:05.6", true, am, &c) && c.h == 13 && c.m == 4 && c.s == 5 && c.tenth == 6);
-    T(kit_clock_typed("101514.25", false, am, &c) && c.h == 10 && c.tenth == 2); // keeps am
+    T(kit_clock_typed("13:04:05.6", true, am, &c) && c.h == 13 && c.m == 4 && c.s == 5 && c.ms == 600);
+    T(kit_clock_typed("221514.61", true, am, &c) && c.ms == 610 && kit_clock_typed("221514.617", true, am, &c) &&
+      c.ms == 617 && kit_clock_typed("221514.007", true, am, &c) && c.ms == 7);
+    T(kit_clock_typed("101514.25", false, am, &c) && c.h == 10 && c.ms == 250); // keeps am
     T(kit_clock_typed("101514", false, pm, &c) && c.h == 22);                    // keeps pm
     T(kit_clock_typed("101514p", false, am, &c) && c.h == 22 && c.m == 15 && c.s == 14);
     T(kit_clock_typed("120000a", false, pm, &c) && c.h == 0);
-    T(kit_clock_typed("1:04:05.6 pm", false, am, &c) && c.h == 13 && c.m == 4 && c.s == 5 && c.tenth == 6);
+    T(kit_clock_typed("1:04:05.6 pm", false, am, &c) && c.h == 13 && c.m == 4 && c.s == 5 && c.ms == 600);
     T(!kit_clock_typed("240000", true, am, &c) && !kit_clock_typed("136000", true, am, &c));
     T(!kit_clock_typed("130000", false, am, &c) && !kit_clock_typed("15:20:00", false, am, &c)); // no hour 13
     T(!kit_clock_typed("5:60", true, am, &c) && !kit_clock_typed("5:200", true, am, &c));
@@ -3593,10 +3595,10 @@ TEST(test_timeline_time_box)
     T(!kit_clock_typed("1:2:3:4", true, am, &c) && !kit_clock_typed(":20", true, am, &c));
     T(!kit_clock_typed("", true, am, &c) && !kit_clock_typed("noon", false, am, &c));
     T(!kit_clock_typed("1234567", true, am, &c) && !kit_clock_typed("101514p", true, am, &c));
-    T(!kit_clock_typed("1.2.3", true, am, &c));
+    T(!kit_clock_typed("1.2.3", true, am, &c) && !kit_clock_typed("221514.6170", true, am, &c));
     i64 base = 1796880000LL * 1000000; // a December afternoon
-    i64 t = tl_clock_us(tl_clock_of(base + 1234 * 100000LL), base, base, base + TL_DAY);
-    T(t == base + 1234 * 100000LL);
+    i64 t = tl_clock_us(tl_clock_of(base + 1234567 * 1000LL), base, base, base + TL_DAY);
+    T(t == base + 1234567 * 1000LL);
     // Across midnight: 23:50 typed at 00:10 is last night's when the footage reaches back to it, else tonight's
     SYSTEMTIME m = local_time(base);
     m.wHour = 0, m.wMinute = 10, m.wSecond = 0, m.wMilliseconds = 0;
@@ -3630,6 +3632,18 @@ TEST(test_timeline_time_box)
     T(tl_edit_apply(now + 60 * TL_SEC, now) && tl.playhead_us == tl_on_footage(b, now) && tl.playhead_us == now - 1);
     T(tl_edit_apply(t0 + 60 * TL_SEC, now) && tl.playhead_us == t0 + 60 * TL_SEC);
     T(!tl.follow && tl.view_end_us - tl.view_span_us <= tl.playhead_us && tl.playhead_us <= tl.view_end_us);
+    // On footage, a typed time lands on its nearest frame: at 60 fps, .617 is frame 37 of that second
+    static VideoRun run;
+    static VideoSeg seg;
+    run = {}, seg = {};
+    run.anchor_us = t0, run.seg_count = 1;
+    seg.start_us = t0, seg.end_us = now;
+    b.runs = &run, b.run_count = 1, b.segs = &seg, b.seg_count = 1;
+    i32 fps = g_app.config.fps;
+    g_app.config.fps = 60;
+    g_tl_edit.what = TL_EDIT_IN;
+    T(tl_edit_apply(t0 + 50 * TL_SEC + 617000, now) && tl.sel_in == t0 + 50 * TL_SEC + 616667);
+    g_app.config.fps = fps;
     g_tl_edit.what = TL_EDIT_NONE;
     tl.idx = idx, tl.sel_in = in, tl.sel_out = out, tl.playhead_us = play;
     tl.view_span_us = span, tl.view_end_us = end, tl.follow = follow;

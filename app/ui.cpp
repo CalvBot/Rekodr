@@ -1368,26 +1368,27 @@ static bool kit_segmented(const char *id, const char *const *labels, i32 n, i32 
     return changed;
 }
 
-// A time of day to the tenth of a second, hour 0-23
+// A time of day to the millisecond, hour 0-23
 struct KitClock {
-    i32 h, m, s, tenth;
+    i32 h, m, s, ms;
 };
 
 // A typed time of day, Premiere style, read against `now` (the time being changed): digits fill the seconds,
 // minutes and hours from the right (221514 is 22:15:14, 51520 is 5:15:20), or, with colons, each part is one field
 // from the right ("5:20" is minutes and seconds, "22:15:14" as written). With no hour typed it keeps now's hour. A
-// "." adds the tenths, and on a 12-hour clock an "a" or "p" makes it am or pm, else it keeps now's. False when it
-// isn't a time.
+// "." adds 1-3 digits of a second (".6" is 600 ms), and on a 12-hour clock an "a" or "p" makes it am or pm, else it
+// keeps now's. False when it isn't a time.
 static bool kit_clock_typed(const char *s, bool h24, const KitClock &now, KitClock *c)
 {
-    i32 field[3] = {}, digits[3] = {}, fields = 1, tenth = 0, ap = 0;
-    bool frac = false, frac_digit = false;
+    i32 field[3] = {}, digits[3] = {}, fields = 1, ms = 0, ms_digits = 0, ap = 0;
+    bool frac = false;
     for (; *s; s++) {
         char ch = (char)tolower((u8)*s);
         if (ch >= '0' && ch <= '9') {
             if (frac) {
-                if (!frac_digit) tenth = ch - '0';
-                frac_digit = true;
+                if (ms_digits == 3) return false;
+                ms = ms * 10 + (ch - '0');
+                ms_digits++;
             } else if (digits[fields - 1] < 6) {
                 field[fields - 1] = field[fields - 1] * 10 + (ch - '0');
                 digits[fields - 1]++;
@@ -1418,7 +1419,8 @@ static bool kit_clock_typed(const char *s, bool h24, const KitClock &now, KitClo
         if (h < 1 || h > 12) return false;
         h = h % 12 + (pm ? 12 : 0);
     }
-    *c = {h, m, sec, tenth};
+    for (; ms_digits && ms_digits < 3; ms_digits++) ms *= 10;
+    *c = {h, m, sec, ms};
     return true;
 }
 
