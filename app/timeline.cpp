@@ -1325,9 +1325,10 @@ static bool tl_game_set(const char *game)
     return true;
 }
 
-// The save panel's game: its logo at the right of the `w` x `h` slot at `a`, no box, its name in the tooltip. A
-// double-click opens a search over the games (the library's picker, with the timeline's games first and nothing
-// typed taken as a game); Enter or a click picks, Esc or a click away leaves it. Nothing shows without a selection.
+// The save panel's game: its logo at the right of the `w` x `h` slot at `a`, no box, labelled with its name on
+// hover (with tooltips switched off too: it's the logo's label). A double-click opens a search over the games (the
+// library's picker, with the timeline's games first and nothing typed taken as a game); Enter or a click picks, Esc
+// or a click away leaves it. Nothing shows without a selection.
 // True when the pick changed, so a name that follows the template can follow it.
 static bool tl_game_picker(ImVec2 a, f32 w, f32 h)
 {
@@ -1341,7 +1342,11 @@ static bool tl_game_picker(ImVec2 a, f32 w, f32 h)
     ImGui::SetCursorScreenPos(b);
     ImGui::InvisibleButton("##game", ImVec2(h, h));
     bool hot = ImGui::IsItemHovered();
-    kit_tip(game, "Double-click to change");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        char label[160];
+        snprintf(label, sizeof label, "%s - Double-click to change", game);
+        kit_tip_show(label, 0);
+    }
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (hot) dl->AddRectFilled(b, ImVec2(b.x + h, b.y + h), col32(COL_HOVER), ImGui::GetStyle().FrameRounding);
     // The game's logo, else its exe's own icon (as the Game row has it), else a tile
@@ -3960,6 +3965,45 @@ static void tl_data_list(const TlCanvas &c, f32 y, const char *name, i64 now)
 
 // The small menus: a save's right-click menu (for `saved`), the rows menu (which data rows the timeline shows) and
 // the selection's right-click menu.
+// The lane head's switches, from their buttons or its menu. View: every app in its own lane, or a lane per kind.
+static void tl_view_flip()
+{
+    Config &cfg = g_app.config;
+    cfg.timeline_simple = !cfg.timeline_simple;
+    g_app.timeline.lane_scroll = 0;
+    config_save(cfg, g_app.paths);
+    log_line("timeline: simple %s", cfg.timeline_simple ? "on" : "off");
+}
+
+// Pin active: only the lanes with sound in the view show
+static void tl_pin_flip()
+{
+    Config &cfg = g_app.config;
+    cfg.timeline_pin = !cfg.timeline_pin;
+    config_save(cfg, g_app.paths);
+    log_line("timeline: pin active %s", cfg.timeline_pin ? "on" : "off");
+}
+
+// The rows menu's items: which data rows the timeline shows, ticked when shown
+static void tl_rows_items()
+{
+    Config &cfg = g_app.config;
+    auto toggle = [&](const char *name, const char *label) {
+        bool on = word_list_has(cfg.timeline_show, name);
+        if (kit_menu_item(on ? ICON_CHECK : "", label)) {
+            word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, name);
+            config_save(cfg, g_app.paths);
+            log_line("timeline: row %s %s", name, on ? "off" : "on");
+        }
+    };
+    toggle("Clips", "Clips");
+    toggle("Sessions", "Sessions");
+    Layer heads[LAYER_MAX];
+    i32 n = layers_heads(heads, LAYER_MAX);
+    for (i32 i = 0; i < n; i++)
+        if (heads[i].kind != LAYER_INPUT) toggle(heads[i].name, heads[i].label);
+}
+
 static void tl_menus(const TlSaved &saved)
 {
     Timeline &tl = g_app.timeline;
@@ -3980,20 +4024,20 @@ static void tl_menus(const TlSaved &saved)
     // The rows menu: which data rows the timeline shows
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("##rowsmenu")) {
-        auto toggle = [&](const char *name, const char *label) {
-            bool on = word_list_has(cfg.timeline_show, name);
-            if (kit_menu_item(on ? ICON_CHECK : "", label)) {
-                word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, name);
-                config_save(cfg, g_app.paths);
-                log_line("timeline: row %s %s", name, on ? "off" : "on");
-            }
-        };
-        toggle("Clips", "Clips");
-        toggle("Sessions", "Sessions");
-        Layer heads[LAYER_MAX];
-        i32 n = layers_heads(heads, LAYER_MAX);
-        for (i32 i = 0; i < n; i++)
-            if (heads[i].kind != LAYER_INPUT) toggle(heads[i].name, heads[i].label);
+        tl_rows_items();
+        ImGui::EndPopup();
+    }
+    kit_popup_style_pop();
+
+    // The lane head's switches in one menu, for a names column too narrow for their buttons
+    kit_popup_style_push(6);
+    if (ImGui::BeginPopup("##lanesmore")) {
+        if (kit_menu_item(cfg.timeline_simple ? "" : ICON_CHECK, "View: every app in its own lane")) tl_view_flip();
+        if (kit_menu_item(cfg.timeline_pin ? ICON_CHECK : "", "Pin active")) tl_pin_flip();
+        if (kit_submenu_begin(ICON_VIEW, "Rows")) {
+            tl_rows_items();
+            kit_submenu_end();
+        }
         ImGui::EndPopup();
     }
     kit_popup_style_pop();
@@ -4366,11 +4410,11 @@ static void screen_timeline()
     f32 y_tools = top.y + top_h + gap;
     f32 card_h = avail.y - (top_h + gap + fh + gap);
     if (card_h < min_tracks) card_h = min_tracks;
-    // The track names' column; its right edge is dragged (double-click for the default)
+    // The track names' column; its right edge is dragged (double-click for the default), down to the icons alone
     auto names_width = [&]() {
         f32 w = (cfg.timeline_names > 0 ? cfg.timeline_names : 176) * s, most = ImMin(360 * s, avail.x * 0.4f);
         if (w > most) w = most;
-        if (w < 110 * s) w = 110 * s;
+        if (w < 44 * s) w = 44 * s;
         return floorf(w);
     };
     f32 label_w = names_width();
@@ -4560,19 +4604,22 @@ static void screen_timeline()
     set_view();
 
     // --- Top left over the track names, a toggle: lit, every app has its own lane; off, the sound is in four lanes
-    // (every app summed into its kind's). Its icon is drawn: three staggered track bars.
-    if (!tl.quick) {
-        f32 bs = 24 * s;
+    // (every app summed into its kind's). Its icon is drawn: three staggered track bars. Then Pin active and Rows.
+    // A column too narrow for the three has one button instead, its menu holding them.
+    f32 head_bs = 24 * s;
+    if (!tl.quick && label_w < 14 * s + 3 * head_bs + 2 * 4 * s + 8 * s) {
+        ImGui::SetCursorScreenPos(ImVec2(origin.x + floorf((label_w - 4 * s - head_bs) / 2),
+                                         floorf(y_ruler + (ruler_h - head_bs) / 2) - 2 * s));
+        kit_next_tip("View, Pin active, Rows");
+        if (kit_icon_button(ICON_MORE, "##lanes_more", KIT_GHOST, true, false, head_bs))
+            ImGui::OpenPopup("##lanesmore");
+    } else if (!tl.quick) {
+        f32 bs = head_bs;
         bool all = !cfg.timeline_simple;
         ImGui::SetCursorScreenPos(ImVec2(origin.x + 14 * s, floorf(y_ruler + (ruler_h - bs) / 2) - 2 * s));
         kit_next_tip(all ? "View: every app in its own lane"
                          : "View: a lane per kind of sound");
-        if (kit_icon_button("", "##lanes", KIT_GHOST, true, all, bs)) {
-            cfg.timeline_simple = !cfg.timeline_simple;
-            tl.lane_scroll = 0;
-            config_save(cfg, g_app.paths);
-            log_line("timeline: simple %s", cfg.timeline_simple ? "on" : "off");
-        }
+        if (kit_icon_button("", "##lanes", KIT_GHOST, true, all, bs)) tl_view_flip();
         ImVec2 a = ImGui::GetItemRectMin();
         ImU32 ink = col32(all || ImGui::IsItemHovered() ? COL_TEXT : 0xc8c8c8);
         static const f32 bars[3][2] = {{5, 15}, {9, 19}, {5, 13}}; // each bar's start and end, of 24
@@ -4583,11 +4630,7 @@ static void screen_timeline()
         // Beside it Pin active, lit while on (tl_pin_update), then the rows menu: which data rows show
         ImGui::SetCursorScreenPos(ImVec2(origin.x + 14 * s + bs + 4 * s, floorf(y_ruler + (ruler_h - bs) / 2) - 2 * s));
         kit_next_tip(cfg.timeline_pin ? "Pin active: only lanes with sound here" : "Pin active: off");
-        if (kit_icon_button(ICON_PIN, "##pin", KIT_GHOST, true, cfg.timeline_pin, bs)) {
-            cfg.timeline_pin = !cfg.timeline_pin;
-            config_save(cfg, g_app.paths);
-            log_line("timeline: pin active %s", cfg.timeline_pin ? "on" : "off");
-        }
+        if (kit_icon_button(ICON_PIN, "##pin", KIT_GHOST, true, cfg.timeline_pin, bs)) tl_pin_flip();
         ImGui::SetCursorScreenPos(
             ImVec2(origin.x + 14 * s + 2 * (bs + 4 * s), floorf(y_ruler + (ruler_h - bs) / 2) - 2 * s));
         kit_next_tip("Rows");
@@ -4818,67 +4861,96 @@ static void screen_timeline()
     else if (tl.drag == TL_DRAG_SEEK) pill_t = tl.playhead_us;
     else if (tl.drag == TL_DRAG_NEW && tl.dragged) pill_t = mouse_frame;
 
-    // --- Track names on the left ----------------------------------------------------------------------------------
+    // --- Track names on the left. A column too narrow for them shows each row's icon alone, centred, its name on
+    // hover (a tooltip, so it follows the Tooltips switch).
     f32 tx = origin.x + 18 * s, th = ImGui::GetTextLineHeight();
     f32 name_w = c.x0 - 16 * s - tx;
+    bool narrow = label_w < 90 * s;
+    auto icon_x = [&](f32 w) { return narrow ? origin.x + floorf((label_w - 4 * s - w) / 2) : tx; };
+    auto row_tip = [&](f32 y0, f32 h, const char *name) {
+        if (narrow) kit_tip_rect(ImVec2(origin.x, y0), ImVec2(c.x0 - 7 * s, y0 + h), name);
+    };
     {
         ImGui::PushFont(g_font_small);
         f32 sh = ImGui::GetTextLineHeight();
-        dl->AddText(ImVec2(tx, floorf(y_video + (video_h - sh) / 2)), col32(COL_FAINT), ICON_VIDEO);
-        dl->AddText(ImVec2(tx, floorf(y_game + (game_h - sh) / 2)), col32(COL_FAINT), ICON_GAME);
-        dl->AddText(ImVec2(tx + 22 * s, floorf(y_game + (game_h - sh) / 2)), col32(COL_DIM), "Game");
-        dl->AddText(ImVec2(tx + 22 * s, floorf(y_saved + (saved_h - sh) / 2)), col32(COL_DIM), "Saved");
+        auto glyph = [&](f32 y, f32 h, const char *icon) {
+            dl->AddText(ImVec2(icon_x(ImGui::CalcTextSize(icon).x), floorf(y + (h - sh) / 2)), col32(COL_FAINT), icon);
+        };
+        glyph(y_video, video_h, ICON_VIDEO);
+        glyph(y_game, game_h, ICON_GAME);
+        if (narrow) glyph(y_saved, saved_h, ICON_SAVE);
+        else {
+            dl->AddText(ImVec2(tx + 22 * s, floorf(y_game + (game_h - sh) / 2)), col32(COL_DIM), "Game");
+            dl->AddText(ImVec2(tx + 22 * s, floorf(y_saved + (saved_h - sh) / 2)), col32(COL_DIM), "Saved");
+        }
+        row_tip(y_saved, saved_h, "Saved");
+        row_tip(y_game, game_h, "Game");
+        row_tip(y_video, video_h, "Video");
         for (i32 k = 0; k < data_n; k++) {
             const Layer &l = g_tl_data.heads[k];
-            f32 y = floorf(y_data + k * data_row_h + (data_row_h - sh) / 2);
-            const char *icon = l.kind == LAYER_SPANS ? ICON_WINDOW : l.kind == LAYER_TEXT ? ICON_CHAT : ICON_SLIDERS;
-            dl->AddText(ImVec2(tx, y), col32(COL_FAINT), icon);
-            text_clipped(dl, ImVec2(tx + 22 * s, y), name_w - 22 * s, col32(COL_DIM), l.label);
+            f32 y = y_data + k * data_row_h;
+            glyph(y, data_row_h, l.kind == LAYER_SPANS ? ICON_WINDOW : l.kind == LAYER_TEXT ? ICON_CHAT : ICON_SLIDERS);
+            if (!narrow)
+                text_clipped(dl, ImVec2(tx + 22 * s, floorf(y + (data_row_h - sh) / 2)), name_w - 22 * s,
+                             col32(COL_DIM), l.label);
+            row_tip(y, data_row_h, l.label);
         }
         ImGui::PopFont();
-        dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)), col32(COL_DIM), "Video");
+        if (!narrow) dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)), col32(COL_DIM), "Video");
     }
     dl->PushClipRect(ImVec2(origin.x, y_snd), ImVec2(c.x0, y_bottom), true);
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
         f32 y = y_lanes + g_tl_pin_pos[k] * line_h;
         if (y + line_h < y_snd || y > y_bottom) continue;
-        // An app's lane shows its icon (a game its art from the games database); the mic, the sums and apps without
-        // one show the kind's symbol
+        // An app's lane shows its icon (a game its art from the games database, a Discord person their picture);
+        // a person without one shows a person, the mic, the sums and other apps the kind's symbol
         ID3D11ShaderResourceView *srv = 0;
+        const char *sym = lane_icon(k);
         if (!summed && strcmp(tl.rows[k].exe, "mic")) {
             if (tl_row_group(tl.rows[k]) == 1) srv = game_db_icon(tl.rows[k].name);
             if (!srv) srv = app_icon(tl.rows[k].exe);
+            char who[64], id[24];
+            if (voicestreams_person(tl.rows[k].exe, who, sizeof who, id, sizeof id)) sym = ICON_PERSON;
         }
         bool muted = tl_lane_muted(k, summed);
         f32 isz = floorf(ImMin(16 * s, line_h - 4 * s));
         if (srv) {
-            ImVec2 ia(tx, floorf(y + (line_h - isz) / 2));
+            ImVec2 ia(icon_x(isz), floorf(y + (line_h - isz) / 2));
             dl->AddImage((ImTextureID)srv, ia, ImVec2(ia.x + isz, ia.y + isz), ImVec2(0, 0), ImVec2(1, 1),
                          col32(0xffffff, muted ? 0.3f : 1));
         } else {
             ImGui::PushFont(g_font_small);
             f32 sh = ImGui::GetTextLineHeight();
-            dl->AddText(ImVec2(tx, floorf(y + (line_h - sh) / 2)), col32(COL_FAINT, muted ? 0.5f : 1), lane_icon(k));
+            dl->AddText(ImVec2(icon_x(ImGui::CalcTextSize(sym).x), floorf(y + (line_h - sh) / 2)),
+                        col32(COL_FAINT, muted ? 0.5f : 1), sym);
             ImGui::PopFont();
         }
-        if (compact) ImGui::PushFont(g_font_small);
-        f32 nh = ImGui::GetTextLineHeight(), ny = floorf(y + (line_h - nh) / 2);
-        f32 nw = ImMin(ImGui::CalcTextSize(lane_name(k)).x, name_w - 22 * s);
-        text_clipped(dl, ImVec2(tx + 22 * s, ny), name_w - 22 * s, col32(muted ? COL_FAINT : COL_DIM), lane_name(k));
-        if (compact) ImGui::PopFont();
-        if (muted && nw > 0) {
-            f32 ly = floorf(ny + nh / 2);
-            dl->AddLine(ImVec2(tx + 22 * s, ly), ImVec2(tx + 22 * s + nw, ly), col32(COL_FAINT),
-                        ImMax(floorf(1 * s), 1.0f));
+        f32 nw = 0;
+        if (!narrow) {
+            if (compact) ImGui::PushFont(g_font_small);
+            f32 nh = ImGui::GetTextLineHeight(), ny = floorf(y + (line_h - nh) / 2);
+            nw = ImMin(ImGui::CalcTextSize(lane_name(k)).x, name_w - 22 * s);
+            text_clipped(dl, ImVec2(tx + 22 * s, ny), name_w - 22 * s, col32(muted ? COL_FAINT : COL_DIM),
+                         lane_name(k));
+            if (compact) ImGui::PopFont();
+            if (muted && nw > 0) {
+                f32 ly = floorf(ny + nh / 2);
+                dl->AddLine(ImVec2(tx + 22 * s, ly), ImVec2(tx + 22 * s + nw, ly), col32(COL_FAINT),
+                            ImMax(floorf(1 * s), 1.0f));
+            }
         }
-        // A click on the icon and name mutes the lane while the timeline plays, or turns it back on
+        // A click on the icon and name (narrow, the icon's place) mutes the lane while the timeline plays, or turns
+        // it back on
         f32 by0 = ImMax(y, y_snd), by1 = ImMin(y + line_h, y_bottom), bw = 22 * s + ImMax(nw, 0.0f);
+        f32 bx = narrow ? origin.x + 8 * s : tx;
+        if (narrow) bw = label_w - 20 * s;
         if (by1 - by0 >= 1 && tl.drag == TL_DRAG_NONE) {
-            ImGui::SetCursorScreenPos(ImVec2(tx, by0));
+            ImGui::SetCursorScreenPos(ImVec2(bx, by0));
             ImGui::PushID(k);
             if (ImGui::InvisibleButton("##lanemute", ImVec2(bw, by1 - by0))) tl_lane_mute_toggle(k, summed);
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (narrow) kit_tip(lane_name(k));
             ImGui::PopID();
         }
     }
