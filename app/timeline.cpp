@@ -5623,23 +5623,14 @@ static void screen_timeline()
                          col32(COL_DIM),
                          info);
         }
-        bool sharing = tl_sharing();
-        ShareMenuState js = tl_share_menu_state();
         char save_label[48];
-        if (js.running) str_set(save_label, " ");
-        else if (done && !saving) str_set(save_label, ICON_CHECK "  Saved");
+        if (done && !saving) str_set(save_label, ICON_CHECK "  Saved");
         else str_set(save_label, session_tab ? ICON_SAVE "  Save session" : ICON_SAVE "  Save clip");
         ImVec2 save_at(save_x, sp_y);
         ImGui::SetCursorScreenPos(save_at);
-        i32 sb = kit_split_button(save_label, "##tlsave", js.running ? KIT_SECONDARY : KIT_PRIMARY, ImVec2(w1, 0),
-                                  sharing || (can && !done && !saving), can && !saving, -1,
-                                  js.running ? "Cancel the share" : 0);
-        if (js.running) {
-            ImVec2 ring(floorf(save_at.x + (w1 - fh) / 2), floorf(save_at.y + fh / 2));
-            share_cancel_ring(ImGui::GetWindowDrawList(), ring, kit_px(8), js.progress, COL_TEXT);
-        }
-        if (sb == 1 && sharing) tl_share_cancel();
-        else if (sb == 1 && session_tab) tl_save(SAVE_SESSION, false);
+        i32 sb = kit_split_button(save_label, "##tlsave", KIT_PRIMARY, ImVec2(w1, 0), can && !done && !saving,
+                                  can && !saving);
+        if (sb == 1 && session_tab) tl_save(SAVE_SESSION, false);
         else if (sb == 1) tl_clip_act(TL_ACT_SAVE);
         else if (sb == 2) ImGui::OpenPopup("tl_save_menu");
         // The menu opens straight under Save, from the arrow or a right-click alike
@@ -5727,12 +5718,11 @@ static void screen_timeline()
         }
 
         // What's going on, along the bottom of the save panel: Play getting ready, or how the last save here ended. A
-        // running save shows on its row, not here.
+        // running save shows on its row and a share on its row's Share, not here.
         f32 sx = panel_a.x + ppad, sy = panel_z.y - ppad - fh, sz = panel_z.x - ppad - fh - 6 * s - sx;
         char status[600] = "";
         u32 ink = COL_TEXT;
         const char *icon = 0;
-        f32 progress = -1;
         SaveJobView *v = save_view(tl.job);
         if (!tl_sharing() && !tl.job_edit && !tl_job_shown(v, tl.job_played)) v = 0, tl.job = 0;
         u32 building = tl.play.job ? tl.play.job : pl.open && pl.ended ? tl.next.job : 0; // waited for
@@ -5754,14 +5744,6 @@ static void screen_timeline()
             if (tl.erase_step == TL_ERASE_RUNNING) str_set(status, "Deleting footage...");
             else if (tl.erase_step == TL_ERASE_DONE) str_set(status, "Footage deleted"), icon = ICON_CHECK, ink = COL_OK;
             else str_set(status, "Too many deletes waiting; try again"), icon = ICON_WARNING, ink = COL_RED;
-        } else if (tl.share_step != TL_SHARE_NONE) {
-            str_set(status, tl.share_line);
-            if (tl.share_step == TL_SHARE_DONE) icon = ICON_CHECK, ink = COL_OK;
-            else if (tl.share_step == TL_SHARE_FAILED) icon = ICON_WARNING, ink = COL_RED;
-            else if (tl.share_step == TL_SHARE_RUNNING) {
-                ShareJobView j = share_job(tl.share);
-                if (j.state == SHARE_MAKING || j.state == SHARE_UPLOADING) progress = j.progress;
-            }
         } else if (tl.note[0]) {
             str_set(status, tl.note);
             icon = tl.note_warn ? ICON_WARNING : ICON_CHECK;
@@ -5780,18 +5762,13 @@ static void screen_timeline()
         }
         if (status[0] && sz > 20 * s) {
             ImGui::PushFont(g_font_small);
-            f32 sh = ImGui::GetTextLineHeight(), y = progress >= 0 ? sy + 3 * s : floorf(sy + (fh - sh) / 2), x2 = sx;
+            f32 sh = ImGui::GetTextLineHeight(), y = floorf(sy + (fh - sh) / 2), x2 = sx;
             if (icon) {
                 dl->AddText(ImVec2(x2, y), col32(ink), icon);
                 x2 += 20 * s;
             }
             text_clipped(dl, ImVec2(x2, y), sx + sz - x2, col32(icon ? COL_TEXT : ink), status);
             ImGui::PopFont();
-            if (progress >= 0) {
-                f32 by = sy + fh - 8 * s;
-                dl->AddRectFilled(ImVec2(sx, by), ImVec2(sx + sz, by + 4 * s), col32(COL_PANEL2), 2 * s);
-                if (progress > 0) dl->AddRectFilled(ImVec2(sx, by), ImVec2(sx + sz * progress, by + 4 * s), col32(COL_ACCENT), 2 * s);
-            }
         }
 
         // Under a line, what was saved from this footage with its order and filter over it, down to the bottom, or

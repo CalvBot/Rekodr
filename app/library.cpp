@@ -4467,14 +4467,14 @@ static void lib_share_as(const LibItem &it, u8 pick, const char *host)
 // `id`: the button shares it by Share's rule at the Share size; the arrow (or a right-click) opens share_pick_menu
 // under it, where a pick shares it that way at once. While its Share runs the button is its Cancel, with the step
 // and a bar, then says how it went.
-// A Share split button `w` wide at the cursor, in the state `st` (share_menu_state): Share, or while a share runs its
-// step, a click cancelling it, and a thin line of its progress just under the button, the share's one bar. Outlined,
+// A Share split button `w` wide at the cursor, in the state `st` (share_menu_state): Share, a click cancelling it
+// while a share runs, with a thin line of its progress just under the button, the share's one bar. Outlined,
 // as a secondary button on a panel is. Returns kit_split_button's 1 (main) or 2 (arrow); the menu the arrow opens
 // goes at kit_split_menu_next.
 static i32 share_split(const ShareMenuState &st, f32 w)
 {
     char label[112];
-    if (st.running || st.done) str_set(label, st.line);
+    if (st.done) str_set(label, st.line);
     else str_set(label, ICON_SHARE "  Share");
     ImVec2 a = ImGui::GetCursorScreenPos();
     KitKind kind = st.done < 0 ? KIT_DANGER : KIT_SECONDARY;
