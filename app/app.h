@@ -266,7 +266,8 @@ struct Config {
     Path backup_dir;      // another drive or a NAS folder; "" = none chosen
     bool backup_sessions; // sessions too, not only clips
     f32  backup_cap_gb;   // GB the backup may hold; < 0 = not set (backup_default_cap)
-    char name_template[128]; // what clips and sessions are named: {game} {YYYY} {YY} {MM} {DD} {hh} {mm} {ss}
+    char clip_names[128];    // what clips are named: {game} {YYYY} {YY} {MM} {DD} {hh} {mm} {ss}
+    char session_names[128]; // what sessions are named, from the same parts
     bool buffer_by_size; // the buffer is limited by buffer_gb, else by buffer_hours; never both
     f32  buffer_hours; // keep this much footage (24)
     f32  buffer_gb;    // or this much (100)

@@ -332,7 +332,7 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
     flag("discord_dir_changed", _wcsicmp(c.discord_dir.s, d.discord_dir.s) != 0);
     flag("watch_dirs_changed", watch);
     flag("hotkey_changed", hotkey);
-    flag("name_template_changed", strcmp(c.name_template, d.name_template) != 0);
+    flag("name_template_changed", strcmp(c.clip_names, d.clip_names) || strcmp(c.session_names, d.session_names));
     flag("accent_changed", c.accent != d.accent);
     flag("sounds_changed", sounds);
     flag("popup_monitor_changed", c.popup_monitor != d.popup_monitor || c.popup_monitor_game != d.popup_monitor_game);

@@ -259,7 +259,8 @@ static void config_defaults(Config *c, const Paths &paths)
     c->buffer_gb = 100;
     c->min_free_gb = 50;
     c->fps = 60;
-    str_set(c->name_template, SAVE_NAME_DEFAULT);
+    str_set(c->clip_names, SAVE_NAME_DEFAULT);
+    str_set(c->session_names, SAVE_NAME_DEFAULT);
     str_set(c->codec.s, "h264");
     str_set(c->encoder.s, "auto");
     c->bitrate_mbps = 20;
@@ -949,7 +950,8 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "backup_dir")) path(&c->backup_dir);
     else if (!strcmp(key, "backup_sessions")) boolean(&c->backup_sessions);
     else if (!strcmp(key, "backup_cap_gb")) real(&c->backup_cap_gb);
-    else if (!strcmp(key, "name_template")) str_set(c->name_template, value);
+    else if (!strcmp(key, "clip_names")) str_set(c->clip_names, value);
+    else if (!strcmp(key, "session_names")) str_set(c->session_names, value);
     else if (!strcmp(key, "buffer_hours")) real(&c->buffer_hours);
     else if (!strcmp(key, "buffer_gb")) real(&c->buffer_gb);
     else if (!strcmp(key, "buffer_by_size")) boolean(&c->buffer_by_size);
@@ -1294,7 +1296,7 @@ static bool config_save(const Config &c, const Paths &paths)
     path("backup_dir", c.backup_dir);
     boolean("backup_sessions", c.backup_sessions);
     if (c.backup_cap_gb >= 0) fprintf(f, "backup_cap_gb = %g\n", c.backup_cap_gb);
-    fprintf(f, "name_template = %s\n", c.name_template);
+    fprintf(f, "clip_names = %s\nsession_names = %s\n", c.clip_names, c.session_names);
     boolean("buffer_by_size", c.buffer_by_size);
     boolean("buffer_size_own", c.buffer_size_own);
     fprintf(f, "buffer_hours = %g\nbuffer_gb = %g\n", c.buffer_hours, c.buffer_gb);

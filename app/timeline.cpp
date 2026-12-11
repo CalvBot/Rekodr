@@ -2962,7 +2962,7 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
     if (const TlRenameLater *later = tl_ren_later_find(row.job)) str_set(name, later->name);
     else {
         if (file) str_set(name, file + 1);
-        else save_file_name(v ? v->game_exe : "", v ? v->name : "", row.a, name, sizeof name);
+        else save_file_name(v ? v->game_exe : "", v ? v->name : "", row.a, row.session, name, sizeof name);
         if (char *dot = strrchr(name, '.')) *dot = 0;
     }
     f32 progress = v && v->state == SAVE_RUNNING ? v->progress : 0;
@@ -5593,7 +5593,7 @@ static void screen_timeline()
         char *name = session_tab ? tl.session_name : tl.clip_name;
         bool *name_typed = session_tab ? &tl.session_typed : &tl.clip_typed;
         if (!*name_typed) {
-            if (has_sel) save_file_name("", game, tl.sel_in, name, sizeof tl.clip_name);
+            if (has_sel) save_file_name("", game, tl.sel_in, session_tab, name, sizeof tl.clip_name);
             else name[0] = 0;
         }
         ImGui::SetCursorScreenPos(ImVec2(name_x, sp_y));

@@ -140,7 +140,7 @@ static void session_write_record(Session *s)
         size_t n = strlen(stem);
         if (n > 4 && !_stricmp(stem + n - 4, ".mp4")) stem[n - 4] = 0;
     } else {
-        save_name_expand(g_app.config.name_template, s->name, s->start_us, stem, sizeof stem);
+        save_name_expand(g_app.config.session_names, s->name, s->start_us, stem, sizeof stem);
     }
     char rel[256];
     snprintf(rel, sizeof rel, "Data\\%s.session.txt", stem);

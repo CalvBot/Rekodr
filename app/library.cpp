@@ -35,6 +35,11 @@ struct LibResult {
     u32 *pixels;       // BGRA, HeapAlloc'd by the worker, freed by the main thread
 };
 
+// The name templates in Options, for the time and the game a file's name says
+struct LibNames {
+    char clips[128], sessions[128];
+};
+
 struct LibShared {
     SRWLOCK            lock;
     CONDITION_VARIABLE wake;
@@ -44,7 +49,7 @@ struct LibShared {
     Path               save_dir, cache_dir; // copied with every scan request
     Path               buffer_dir, watch[WATCH_MAX + 1]; // and discord_dir
     i32                watch_count;
-    char               name_template[128];
+    LibNames           names;
     LibItem            items[LIB_MAX_ITEMS];        // the newest scan's published list
     i32                item_count;
     u32                items_gen;
@@ -549,7 +554,7 @@ static void library_stop()
     g_lib_watch.thread = 0;
 }
 
-static bool lib_set_game(LibItem *it, const char *tagged, const char *tmpl)
+static bool lib_set_game(LibItem *it, const char *tagged, const LibNames &names)
 {
     for (i32 i = 0; i < g_game_override_count; i++) {
         if (g_game_overrides[i].key != it->key) continue;
@@ -557,7 +562,8 @@ static bool lib_set_game(LibItem *it, const char *tagged, const char *tmpl)
         return true;
     }
     if (tagged[0]) str_set(it->info.game, tagged);
-    else game_from_name(tmpl, it->name, it->info.game, sizeof it->info.game);
+    else game_from_name(it->kind == LIB_SESSIONS ? names.sessions : names.clips, it->name, it->info.game,
+                        sizeof it->info.game);
     if (!tagged[0] && it->dir && g_lib_dirs[it->dir - 1].game[0]) str_set(it->info.game, g_lib_dirs[it->dir - 1].game);
     char guess[64];
     if (!strcmp(it->info.game, GAME_NOT_OURS) && game_guess(it->name, game_known, guess, sizeof guess)) str_set(it->info.game, guess);
@@ -596,7 +602,7 @@ struct LibProbeRun {
     volatile LONG next;
     i32           probed;
     Path          save_dir, cache;
-    const char   *tmpl; // the save template, for the game in a name
+    const LibNames *names; // for the game in a name
 };
 
 static DWORD WINAPI lib_prober(void *param)
@@ -615,7 +621,7 @@ static DWORD WINAPI lib_prober(void *param)
             it.info.duration = 0; // shown without a length rather than asked again and again this scan
         }
         it.probed = true;
-        lib_set_game(&it, tagged, run.tmpl);
+        lib_set_game(&it, tagged, *run.names);
         AcquireSRWLockExclusive(&run.lock);
         run.items[i] = it;
         run.probed++;
@@ -655,7 +661,8 @@ static bool path_within(const wchar_t *dir, const wchar_t *top)
 // (the save and buffer folders, which can sit in Videos with them) and another watched folder. Each is added to
 // `items` as a clip of the year of its time.
 static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const Path *watch, i32 watch_count,
-                             const Path &cache, LibItem *items, i32 *n, u64 *seen, const char *tmpl, i32 *by_hand)
+                             const Path &cache, LibItem *items, i32 *n, u64 *seen, const LibNames &names,
+                             i32 *by_hand)
 {
     for (i32 i = 0; i < (i32)g_lib_dir_count; i++) g_lib_dirs[i].live = false;
     for (i32 w = 0; w < watch_count; w++) {
@@ -710,12 +717,12 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
                 FileTimeToLocalFileTime(&f.ftLastWriteTime, &local);
                 FileTimeToSystemTime(&local, &st);
                 it->year = (i16)st.wYear;
-                it->when_us = lib_name_us(tmpl, it->name, it->mtime_us);
+                it->when_us = lib_name_us(names.clips, it->name, it->mtime_us);
                 u64 k = fnv64(&it->size, sizeof it->size);
                 it->key = lib_key_unique(seen, fnv64(&it->mtime_us, sizeof it->mtime_us, k), it->name);
                 char tagged[64];
                 it->probed = lib_cache_read(cache, it->key, &it->info, tagged, sizeof tagged);
-                *by_hand += lib_set_game(it, it->probed ? tagged : "", tmpl);
+                *by_hand += lib_set_game(it, it->probed ? tagged : "", names);
                 lib_set_display_name(it);
             } while (FindNextFileW(fh, &f));
             FindClose(fh);
@@ -723,7 +730,7 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
     }
 }
 
-static void lib_scan(const Path &save_dir, const Path &cache, const char *tmpl,
+static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &names,
                      const Path &buffer_dir, const Path *watch, i32 watch_count)
 {
     LibItem *items = g_scan_items;
@@ -775,12 +782,13 @@ static void lib_scan(const Path &save_dir, const Path &cache, const char *tmpl,
                         it->size = ((u64)orig.nFileSizeHigh << 32) | orig.nFileSizeLow;
                         it->mtime_us = filetime_to_us(orig.ftLastWriteTime);
                     }
-                    it->when_us = lib_name_us(tmpl, it->name, it->mtime_us);
+                    it->when_us = lib_name_us(it->kind == LIB_SESSIONS ? names.sessions : names.clips, it->name,
+                                              it->mtime_us);
                     u64 k = fnv64(&it->size, sizeof it->size);
                     it->key = lib_key_unique(seen, fnv64(&it->mtime_us, sizeof it->mtime_us, k), it->name);
                     char tagged[64];
                     it->probed = lib_cache_read(cache, it->key, &it->info, tagged, sizeof tagged);
-                    by_hand += lib_set_game(it, it->probed ? tagged : "", tmpl);
+                    by_hand += lib_set_game(it, it->probed ? tagged : "", names);
                     lib_set_display_name(it);
                 } while (FindNextFileW(h, &f));
                 FindClose(h);
@@ -788,7 +796,7 @@ static void lib_scan(const Path &save_dir, const Path &cache, const char *tmpl,
         } while (FindNextFileW(years, &fd));
         FindClose(years);
     }
-    lib_scan_watched(save_dir, buffer_dir, watch, watch_count, cache, items, &n, seen, tmpl, &by_hand);
+    lib_scan_watched(save_dir, buffer_dir, watch, watch_count, cache, items, &n, seen, names, &by_hand);
     qsort(items, n, sizeof items[0], lib_item_newer);
     lib_publish(items, n);
     if (g_game_override_count) DEV_LOG("library: games.txt names %d files, %d of them here", g_game_override_count, by_hand);
@@ -799,7 +807,7 @@ static void lib_scan(const Path &save_dir, const Path &cache, const char *tmpl,
     run.n = n;
     run.save_dir = save_dir;
     run.cache = cache;
-    run.tmpl = tmpl;
+    run.names = &names;
     i32 todo = 0;
     for (i32 i = 0; i < n; i++) todo += !items[i].probed;
     if (!todo) return;
@@ -1068,8 +1076,7 @@ static DWORD WINAPI lib_thread(void *arg)
         Path watch[WATCH_MAX + 1];
         i32 watch_count = g_lib.watch_count;
         memcpy(watch, g_lib.watch, sizeof watch);
-        char tmpl[sizeof g_lib.name_template];
-        str_set(tmpl, g_lib.name_template);
+        LibNames names = g_lib.names;
         u32 scan = 0;
         if (t.kind == LT_THUMB || t.kind == LT_STRIP) g_lib.drawing[me] = t.key;
         if (t.kind == LT_SCAN) {
@@ -1081,7 +1088,7 @@ static DWORD WINAPI lib_thread(void *arg)
 
         if (t.kind == LT_SCAN) {
             u64 started = GetTickCount64();
-            lib_scan(save_dir, cache, tmpl, buffer_dir, watch, watch_count);
+            lib_scan(save_dir, cache, names, buffer_dir, watch, watch_count);
             AcquireSRWLockExclusive(&g_lib.lock);
             g_lib.scan_running = false;
             lib_renames_listed(scan);
@@ -1156,7 +1163,8 @@ static void library_rescan()
     g_lib.watch_count = g_app.config.watch_count;
     memcpy(g_lib.watch, g_app.config.watch_dirs, sizeof g_app.config.watch_dirs);
     if (g_app.config.discord_dir.s[0]) g_lib.watch[g_lib.watch_count++] = g_app.config.discord_dir;
-    str_set(g_lib.name_template, g_app.config.name_template);
+    str_set(g_lib.names.clips, g_app.config.clip_names);
+    str_set(g_lib.names.sessions, g_app.config.session_names);
     g_lib.cache_dir = cache;
     g_lib.scan_queued = true;
     ReleaseSRWLockExclusive(&g_lib.lock);
@@ -1262,14 +1270,14 @@ enum LibRange : i32 { RANGE_ALL, RANGE_TODAY, RANGE_WEEK, RANGE_MONTH, RANGE_CUS
 enum LibSort : i32 { SORT_NEWEST, SORT_OLDEST, SORT_LONGEST, SORT_BIGGEST, SORT_GAME, SORT_COUNT };
 
 static i64 local_day(i64 us, SYSTEMTIME *out);
-static void lib_shown_name(const char *name, char *out, i32 cap);
+static void lib_shown_name(const char *name, bool session, char *out, i32 cap);
 
 // A file name matches a search by itself or by the name it's shown with ("Desktop" for a clip of no game)
-static bool lib_name_matches(const char *name, const char *needle)
+static bool lib_name_matches(const char *name, bool session, const char *needle)
 {
     if (lib_matches(name, needle)) return true;
     char shown[300];
-    lib_shown_name(name, shown, sizeof shown);
+    lib_shown_name(name, session, shown, sizeof shown);
     return lib_matches(shown, needle);
 }
 
@@ -1644,7 +1652,8 @@ static void lib_refilter()
         // The list on the left picks by folder or by game, whichever it shows.
         if (by_folder ? in_folder >= 0 && !(fm >> in_folder & 1) : lib.game[0] && strcmp(lib.game, g)) continue;
         if (g_lib_from != LIB_FROM_ALL && (it.dir != 0) != (g_lib_from == LIB_FROM_OTHERS)) continue;
-        if (!lib_name_matches(it.name, lib.search) && !lib_matches(g, lib.search) && !lib_matches(lib_comment(it.key), lib.search) &&
+        if (!lib_name_matches(it.name, it.kind == LIB_SESSIONS, lib.search) && !lib_matches(g, lib.search) &&
+            !lib_matches(lib_comment(it.key), lib.search) &&
             !lib_tags_match(lib_tags(it.key), lib.search))
             continue;
         lib.shown[lib.shown_count++] = i;
@@ -2229,13 +2238,13 @@ static bool game_known(const char *name, char *out, i32 cap)
 // The name a clip or session is shown with. A name from the template in Options shows when it is from, as
 // "27 Nov 2026 14:32" (the clock as Options sets it; "27 Nov 2026 14:32 (2)" for a second file of that name), and
 // the line under it says the game. Any other name is shown as it is.
-static void lib_shown_name(const char *name, char *out, i32 cap)
+static void lib_shown_name(const char *name, bool session, char *out, i32 cap)
 {
     snprintf(out, cap, "%s", name);
     NameParts p;
     SYSTEMTIME t;
     char copy[16], hm[16] = "";
-    if (!lib_name_read(g_app.config.name_template, name, p, t, copy)) return;
+    if (!lib_name_read(session ? g_app.config.session_names : g_app.config.clip_names, name, p, t, copy)) return;
     if (p.hour >= 0) {
         hm[0] = ' ';
         fmt_hm(t, hm + 1, sizeof hm - 1);
@@ -2244,12 +2253,12 @@ static void lib_shown_name(const char *name, char *out, i32 cap)
 }
 
 // Whether a name is shown as its date and time (lib_shown_name), so a line under it needn't say when it is from.
-static bool lib_name_dated(const char *name)
+static bool lib_name_dated(const char *name, bool session)
 {
     NameParts p;
     SYSTEMTIME t;
     char copy[16];
-    return lib_name_read(g_app.config.name_template, name, p, t, copy);
+    return lib_name_read(session ? g_app.config.session_names : g_app.config.clip_names, name, p, t, copy);
 }
 
 // A small label on a dark pill over a picture: a clip's length, its track count, the zoom. Returns its width.
@@ -2728,7 +2737,7 @@ static void lib_comment_dialog()
     char shown[300];
     const LibItem &it = g_comment_item;
     if (it.display_name[0]) str_set(shown, it.display_name);
-    else lib_shown_name(it.name, shown, sizeof shown);
+    else lib_shown_name(it.name, it.kind == LIB_SESSIONS, shown, sizeof shown);
     ImVec2 n = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
     text_clipped(ImGui::GetWindowDrawList(), n, w, col32(COL_DIM), shown);
@@ -2845,7 +2854,7 @@ static void lib_tags_dialog()
     char shown[300];
     const LibItem &it = g_tags_item;
     if (it.display_name[0]) str_set(shown, it.display_name);
-    else lib_shown_name(it.name, shown, sizeof shown);
+    else lib_shown_name(it.name, it.kind == LIB_SESSIONS, shown, sizeof shown);
     ImVec2 n = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(w, ImGui::GetTextLineHeight()));
     text_clipped(ImGui::GetWindowDrawList(), n, w, col32(COL_DIM), shown);
@@ -5203,7 +5212,8 @@ static bool lib_card_line(const LibItem &it, f32 tx, f32 y, f32 tw, bool picking
     if (err) str_set(line, lib.rename_error);
     else if (it.display_name[0] || (renaming && lib.rename_display_name))
         snprintf(line, sizeof line, "%s  -  %s", it.name, size);
-    else if (lib_name_dated(it.name)) snprintf(line, sizeof line, "%s  -  %s", it.info.game, size);
+    else if (lib_name_dated(it.name, it.kind == LIB_SESSIONS))
+        snprintf(line, sizeof line, "%s  -  %s", it.info.game, size);
     else snprintf(line, sizeof line, "%s  -  %s  -  %s", it.info.game, when, size);
     ImGui::PushFont(g_font_small);
     f32 line_w = tw;
@@ -5301,7 +5311,7 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     ImGui::PushID((const void *)(uintptr_t)it.key);
     bool renaming = lib.rename_key == it.key;
     char shown[300];
-    lib_shown_name(it.name, shown, sizeof shown);
+    lib_shown_name(it.name, it.kind == LIB_SESSIONS, shown, sizeof shown);
     ImGui::SetNextItemAllowOverlap(); // the Share button sits on it
     bool pressed = ImGui::InvisibleButton("card", ImVec2(w, renaming ? thumb_h : thumb_h + meta_h));
     if (ImGui::IsItemHovered() && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !renaming) lib_rename_start(it);
@@ -5468,7 +5478,7 @@ static bool lib_player_title(f32 tx, f32 ty, f32 tw)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImGui::PushFont(g_font_big);
     char shown[300];
-    lib_shown_name(lib.playing.name, shown, sizeof shown);
+    lib_shown_name(lib.playing.name, lib.playing.kind == LIB_SESSIONS, shown, sizeof shown);
     bool editing = g_lib_title_edit && lib.rename_key == lib.playing.key;
     if (editing) {
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(4), kit_px(1)));
@@ -5530,7 +5540,8 @@ static void lib_player_line(f32 tx, f32 tw, f32 my, bool editing)
     fmt_size(lib.playing.size, size, sizeof size);
     bool err = editing && lib.rename_error[0];
     if (err) str_set(line, lib.rename_error);
-    else if (lib_name_dated(lib.playing.name)) snprintf(line, sizeof line, "%s  -  %s", lib.playing.info.game, size);
+    else if (lib_name_dated(lib.playing.name, lib.playing.kind == LIB_SESSIONS))
+        snprintf(line, sizeof line, "%s  -  %s", lib.playing.info.game, size);
     else snprintf(line, sizeof line, "%s  -  %s  -  %s", lib.playing.info.game, when, size);
     ImGui::PushFont(g_font_small);
     // The game's icon before the line, as on the Library's cards: looked up by the game's name, a tile while it
@@ -6403,10 +6414,10 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
     }
     f32 tx = a.x + isz + kit_px(10), tw = bx - kit_px(8) - tx;
     char file[300];
-    save_file_name(s->exe, s->name, s->start_us, file, sizeof file); // as session_save names it
+    save_file_name(s->exe, s->name, s->start_us, true, file, sizeof file); // as session_save names it
     ImGui::PushFont(g_font_bold);
     char shown[300];
-    lib_shown_name(file, shown, sizeof shown);
+    lib_shown_name(file, true, shown, sizeof shown);
     text_clipped(dl, ImVec2(tx, y), tw, col32(COL_TEXT), shown);
     ImGui::PopFont();
     y += g_font_bold->FontSize + kit_px(2);
@@ -6431,12 +6442,12 @@ static bool lib_unsaved_shown(u32 id)
     if (!lib_in_range(s->end_us)) return false;
     if (!lib.game[0] && !lib.search[0]) return true;
     char file[300], game[128];
-    save_file_name(s->exe, s->name, s->start_us, file, sizeof file);
+    save_file_name(s->exe, s->name, s->start_us, true, file, sizeof file);
     // The game its file is tagged with: the exe's shown name; a session named by hand, what its file name says
     if (s->exe[0]) audio_display_name(g_app.config, s->exe, game, sizeof game);
-    else game_from_name(g_app.config.name_template, file, game, sizeof game);
+    else game_from_name(g_app.config.session_names, file, game, sizeof game);
     if (!g_app.config.side_folders && lib.game[0] && strcmp(lib.game, game)) return false;
-    return lib_name_matches(file, lib.search) || lib_matches(game, lib.search);
+    return lib_name_matches(file, true, lib.search) || lib_matches(game, lib.search);
 }
 
 // The row, drawn from the cursor; returns false (and draws nothing) when none pass the grid's filters. A click on
