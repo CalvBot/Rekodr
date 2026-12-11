@@ -6865,6 +6865,35 @@ TEST(test_share_ready_edit)
 }
 
 // The library's side files (comments, tags, folders, favourites) are written whole or not at all.
+// Names: a clip goes by its file name (a display name in names.txt is a session's alone), and another app's clip
+// isn't renamed
+TEST(test_lib_names)
+{
+    Library &lib = g_app.library;
+    i32 count = g_name_count;
+    NameNote note = g_names[0];
+    g_names[0] = {0x1234, "Grand final"};
+    g_name_count = 1;
+    LibItem clip = {}, session = {};
+    clip.key = session.key = 0x1234;
+    clip.kind = LIB_CLIPS, session.kind = LIB_SESSIONS;
+    lib_set_display_name(&clip);
+    lib_set_display_name(&session);
+    T(!clip.display_name[0] && !strcmp(session.display_name, "Grand final"));
+    u64 key = lib.rename_key;
+    lib.rename_key = 0;
+    clip.dir = 1;
+    lib_rename_start(clip);
+    T(!lib.rename_key);
+    clip.dir = 0;
+    str_set(clip.name, "Rust 12-11 13-20");
+    lib_rename_start(clip);
+    T(lib.rename_key == 0x1234 && !lib.rename_display_name && !strcmp(lib.rename_buf, "Rust 12-11 13-20"));
+    lib.rename_key = key;
+    g_names[0] = note;
+    g_name_count = count;
+}
+
 TEST(test_lib_side_files)
 {
     wchar_t temp[MAX_PATH];
