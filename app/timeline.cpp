@@ -2809,7 +2809,7 @@ static void tl_row_share(const TlSaveRow &row, f32 w)
     if (sb == 1 && st.running) tl_share_cancel();
     else if (sb == 1 && row.job) tl_share_row(row, 0, SHARE_PICK_RULE);
     else if (sb == 2 && row.job) ImGui::OpenPopup("row_share");
-    kit_split_menu_next(a, w);
+    kit_split_menu_next(a, w, "row_share");
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("row_share")) {
         MediaInfo m = tl_share_guess();
@@ -5645,7 +5645,7 @@ static void screen_timeline()
         else if (sb == 1) tl_clip_act(TL_ACT_SAVE);
         else if (sb == 2) ImGui::OpenPopup("tl_save_menu");
         // The menu opens straight under Save, from the arrow or a right-click alike
-        kit_split_menu_next(save_at, w1);
+        kit_split_menu_next(save_at, w1, "tl_save_menu");
         kit_popup_style_push(6);
         if (ImGui::BeginPopup("tl_save_menu")) {
             if (kit_menu_item(ICON_EDIT, "Save and edit")) {
