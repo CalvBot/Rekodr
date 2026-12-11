@@ -3849,6 +3849,14 @@ TEST(test_split_menu_x)
     T(kit_split_menu_x(850, 150, 100, 1000) == 850);   // as wide as the button: in place
 }
 
+// The Timeline's top never gets so short that the save panel loses its list's first whole row
+TEST(test_timeline_top_min)
+{
+    T(tl_top_min(30, 1) == 4 * 30 + 112);       // padding, 3 control rows, one 50 px row and the status line
+    T(tl_top_min(45, 1.5f) == 4 * 45 + 168);    // scales with the controls
+    T(tl_top_min(4, 1) == 160);                 // never under the old least
+}
+
 // One clip per selection: a clip saved from exactly the selection, unedited, is used again; one saved where it only
 // reaches, or edited since, is asked about; one elsewhere, or gone, isn't.
 TEST(test_clip_per_selection)

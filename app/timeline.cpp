@@ -4332,6 +4332,15 @@ static void tl_marker_note(const Marker &m, ImVec2 *show_at, f32 s, f32 fh)
     }
 }
 
+// The least the top (preview and save panel) may be, for controls `fh` tall at scale `s`: the panel's padding, its
+// name row, Save row and the list's toggles, one whole row of the list (tl_row_draw), and the status line under it.
+static f32 tl_top_min(f32 fh, f32 s)
+{
+    f32 row = 2 * 5 * s + 40 * s;
+    f32 h = 14 * s + (fh + 8 * s) + (fh + 12 * s) + (fh + 6 * s) + row + 8 * s + fh + 14 * s;
+    return floorf(h > 160 * s ? h : 160 * s);
+}
+
 // The preview, top left, top_h tall in an area avail.x wide: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
@@ -4467,7 +4476,7 @@ static void screen_timeline()
     const i32 data_n = tl.quick ? 0 : g_tl_data.count;
     const f32 data_row_h = 22 * s, data_h = data_n * data_row_h;
     const f32 min_tracks = 8 * s + zoom_bar_room + ruler_h + saved_h + game_h + video_h + data_h + 3 * s + TL_LANES * line_min + 10 * s;
-    const f32 top_min = 160 * s;
+    const f32 top_min = tl_top_min(fh, s); // the splitter stops where the save panel still shows a whole row
     auto top_height = [&]() {
         // By default the tracks get what they use at their tallest and the preview the rest
         const f32 tracks_full = 8 * s + zoom_bar_room + ruler_h + saved_h + game_h + video_h + data_h + 3 * s + TL_LANES * line_max + 10 * s;
