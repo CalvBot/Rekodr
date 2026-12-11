@@ -3891,6 +3891,17 @@ TEST(test_clip_per_selection)
     g_app.config.save_dir = keep;
 }
 
+// Only clips are shared: a session has no Share, and one asked for doesn't start
+TEST(test_sessions_not_shared)
+{
+    LibItem clip = {}, session = {};
+    clip.kind = LIB_CLIPS;
+    session.kind = LIB_SESSIONS;
+    str_set(session.name, "Session 1");
+    T(lib_shares(clip) && !lib_shares(session));
+    T(lib_share_now(session, SHARE_FILE) == 0 && lib_share_now(session, SHARE_LINK) == 0);
+}
+
 // A name typed on a row still saving: checked when typed, kept for its job, and given to the file once the save is
 // done and listed; dropped when the save fails. The editor asked to open the save waits for it too.
 TEST(test_timeline_rename_later)

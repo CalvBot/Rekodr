@@ -2473,6 +2473,7 @@ struct TlSaveRow {
     i64     saved_us;  // the file's time
     u64     fresh_ms;  // GetTickCount64 when it first showed in the list, 0 = there from the start
     bool    listed;    // `it` is its library card
+    bool    session;   // a session: it has no Share
     LibItem it;
     u32     job;       // a save still running (or waiting): its job, the row greyed with its progress; 0 = saved
 };
@@ -2527,6 +2528,7 @@ static void tl_rows_make(const BufferIdx &b)
                 continue;
             TlSaveRow &row = g_tl_rows[k][n++];
             row = {};
+            row.session = sessions;
             row.job = v.id;
             row.a = v.from_us;
             row.z = v.to_us;
@@ -2538,6 +2540,7 @@ static void tl_rows_make(const BufferIdx &b)
             if (r.gone || (r.kind == SAVE_SESSION) != sessions || !tl_has_video(b, r.from_us, r.to_us)) continue;
             TlSaveRow &row = g_tl_rows[k][n];
             row = {};
+            row.session = sessions;
             str_set(row.path, r.path);
             row.a = r.from_us;
             row.z = r.to_us;
@@ -2770,7 +2773,8 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
         editor_open_file(row.path);
     }
     ImGui::SetCursorScreenPos(ImVec2(xs, by));
-    if (row.listed) lib_share_split("##share", row.it, share_w);
+    if (row.session) {} // its place stays empty
+    else if (row.listed) lib_share_split("##share", row.it, share_w);
     else kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0), false, false);
 
     // The name, renamed in place on a double-click, over when it was saved and its size
@@ -2851,7 +2855,8 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
         editor_open_job(v->id);
     }
     ImGui::SetCursorScreenPos(ImVec2(xs, by));
-    kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0)); // TODO: Share while it saves
+    if (!row.session) // TODO: Share while it saves
+        kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(share_w, 0));
 
     // Its name: one typed for it, the file's once the save knows it, else the one the name template gives
     char name[256], key[24];
