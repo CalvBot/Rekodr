@@ -2012,17 +2012,18 @@ static void tl_zoom_all(const BufferIdx &b, i64 now)
 // cleared with the selection.
 static bool g_tl_fitted;
 
+// True when the button's next press shows the whole buffer: always, with no selection
 static bool tl_fit_next_all(bool has_sel)
 {
     if (!has_sel) g_tl_fitted = false;
-    return g_tl_fitted;
+    return g_tl_fitted || !has_sel;
 }
 
-static void tl_fit_press(const BufferIdx &b, i64 now)
+static void tl_fit_press(const BufferIdx &b, bool has_sel, i64 now)
 {
-    if (g_tl_fitted) tl_zoom_all(b, now);
+    if (tl_fit_next_all(has_sel)) tl_zoom_all(b, now);
     else tl_zoom_to_sel(now);
-    g_tl_fitted = !g_tl_fitted;
+    g_tl_fitted = has_sel && !g_tl_fitted;
 }
 
 static i64 replay_local_us(const SYSTEMTIME &local); // replays.cpp
@@ -4180,7 +4181,7 @@ static void tl_marker_note(const Marker &m, ImVec2 *show_at, f32 s, f32 fh)
     }
 }
 
-// The preview, top left, top_h tall and no wider than avail.x: the video playing, or the still frame at the playhead
+// The preview, top left, top_h tall in an area avail.x wide: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
 {
@@ -4188,10 +4189,11 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     const BufferIdx &b = *tl.idx;
     ImGuiIO &io = ImGui::GetIO();
     f32 s = g_dpi_scale;
+    // The picture at its aspect ratio, centred in the area `avail.x` wide (black bars at its sides when it's wider)
     f32 pw = top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H;
     if (pw > avail.x) pw = avail.x;
     f32 ph = floorf(pw * (f32)TL_FRAME_H / (f32)TL_FRAME_W);
-    ImVec2 p0(top.x, top.y + floorf((top_h - ph) / 2));
+    ImVec2 p0(top.x + floorf((avail.x - pw) / 2), top.y + floorf((top_h - ph) / 2));
     ImVec2 p1(p0.x + pw, p0.y + ph);
     f32 pr = 10 * s;
     // The wheel zooms the preview in toward the cursor (up to 8x) and back out; a middle drag moves around in it.
@@ -4227,7 +4229,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         uv0 = ImVec2(pv_u, pv_v);
         uv1 = ImVec2(pv_u + w, pv_v + w);
     }
-    dl->AddRectFilled(p0, p1, col32(0x000000), pr);
+    dl->AddRectFilled(ImVec2(top.x, p0.y), ImVec2(top.x + avail.x, p1.y), col32(0x000000), pr);
     Player &pl = tl.player;
     bool playing_view = pl.open && pl.frame_ready && !pl.error[0];
     // Live: the recorder's picture of now, about 30 a second
@@ -5305,13 +5307,16 @@ static void screen_timeline()
     }
     dl->PopClipRect();
 
-    // The preview on the left, 16:9 at the top's height; the save panel fills the rest of the width, as tall
+    // The preview on the left, 16:9 at the top's height; the save panel fills the rest of the width, as tall, up to
+    // half the width. Past that the preview's area takes the rest, the picture centred in it.
     const f32 panel_min = 260 * s;
     f32 pv_w = floorf(top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H);
     if (pv_w > avail.x - gap - panel_min) pv_w = floorf(avail.x - gap - panel_min);
+    if (avail.x - gap - pv_w > floorf(avail.x / 2)) pv_w = avail.x - gap - floorf(avail.x / 2);
     if (pv_w < 0) pv_w = 0;
     tl_preview(dl, top, ImVec2(pv_w, avail.y), top_h, play);
-    f32 pv_h = floorf(pv_w * (f32)TL_FRAME_H / (f32)TL_FRAME_W), pv_y = top.y + floorf((top_h - pv_h) / 2);
+    f32 pic_w = ImMin(top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H, pv_w);
+    f32 pv_h = floorf(pic_w * (f32)TL_FRAME_H / (f32)TL_FRAME_W), pv_y = top.y + floorf((top_h - pv_h) / 2);
     ImVec2 panel_a(top.x + pv_w + gap, pv_y), panel_z(top.x + avail.x, pv_y + pv_h);
     dl->AddRectFilled(panel_a, panel_z, col32(COL_PANEL), 10 * s);
     Player &pl = tl.player;
@@ -5488,11 +5493,9 @@ static void screen_timeline()
         f32 x_out = x_clear - 12 * s - time_w, x_in = x_out - 18 * s - ImGui::CalcTextSize("Out").x - 6 * s - time_w;
         f32 x_fit = x_in - 6 * s - ImGui::CalcTextSize("In").x - 12 * s - fh;
         bool all_next = tl_fit_next_all(has_sel);
-        if (has_sel) {
-            ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
-            kit_next_tip(all_next ? "Show the whole timeline" : "Zoom to In/Out");
-            if (kit_icon_button(all_next ? ICON_ZOOM_ALL : ICON_ZOOM_SEL, "##fit_sel")) tl_fit_press(b, now);
-        }
+        ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
+        kit_next_tip(all_next ? "Show the whole timeline" : "Zoom to In/Out");
+        if (kit_icon_button(all_next ? ICON_ZOOM_ALL : ICON_ZOOM_SEL, "##fit_sel")) tl_fit_press(b, has_sel, now);
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
         kit_next_tip("Clear the selection");
         if (kit_icon_button(ICON_CLOSE, "##clear", KIT_GHOST, has_sel)) tl.sel_in = tl.sel_out = 0;

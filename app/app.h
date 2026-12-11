@@ -347,7 +347,7 @@ struct Config {
     bool mic_raw;         // saves keep each mic whose sound is changed as recorded too, on a "<track> (raw)" track
                           // that no Mix takes (off)
     ClipAudio clip_audio; // what saves' Mix takes and which tracks they keep (CLIP_AUDIO_DEFAULT)
-    bool clock_24h;      // times of day as 21:04 rather than 9:04 pm (Windows' own format until changed)
+    bool clock_24h;      // times of day as 21:04 rather than 9:04 pm (the default)
     bool timeline_live; // the Timeline opens live: the playhead on the newest footage, the view following it (on)
     bool timeline_rows_by_time; // the save panel lists its saves newest in the timeline first, not newest saved
     bool timeline_rows_in_view; // the save panel lists only the saves whose footage is in the timeline's view

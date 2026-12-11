@@ -3725,7 +3725,7 @@ TEST(test_timeline_game_pick)
 }
 
 // The bar's zoom button: the first press shows In/Out with 8% of the view free each side, the next the whole
-// buffer, and clearing the selection makes the next press fit again
+// buffer, and clearing the selection makes the next press fit again. With no In/Out it only shows the whole buffer.
 TEST(test_timeline_fit)
 {
     static BufferIdx b;
@@ -3739,21 +3739,27 @@ TEST(test_timeline_fit)
     tl.idx = &b;
     tl.follow = true;
     tl.playhead_us = 0;
+    tl.view_span_us = 60 * TL_SEC;
+    T(tl_fit_next_all(false));
+    tl_fit_press(b, false, now);
+    T(tl.view_span_us == 3600 * TL_SEC * 30 / 28 && tl_fit_next_all(false));
+    tl.view_span_us = 60 * TL_SEC;
+    tl_fit_press(b, false, now);
+    T(tl.view_span_us == 3600 * TL_SEC * 30 / 28);
     tl.sel_in = t0 + 1000 * TL_SEC;
     tl.sel_out = t0 + 1100 * TL_SEC;
-    tl_fit_next_all(false);
     T(!tl_fit_next_all(true));
-    tl_fit_press(b, now);
+    tl_fit_press(b, true, now);
     i64 start = tl.view_end_us - tl.view_span_us;
     f64 before = (f64)(tl.sel_in - start) / tl.view_span_us;
     f64 after = (f64)(tl.view_end_us - tl.sel_out) / tl.view_span_us;
     T(!tl.follow && fabs(before - 0.08) < 0.001 && fabs(after - 0.08) < 0.001);
     T(tl_fit_next_all(true));
-    tl_fit_press(b, now);
+    tl_fit_press(b, true, now);
     T(tl.view_span_us == 3600 * TL_SEC * 30 / 28 && llabs(tl.view_end_us - (now + tl.view_span_us / 30)) < TL_SEC);
     T(!tl_fit_next_all(true));
-    tl_fit_press(b, now);
-    T(tl_fit_next_all(true) && !tl_fit_next_all(false) && !tl_fit_next_all(true));
+    tl_fit_press(b, true, now);
+    T(tl_fit_next_all(true) && tl_fit_next_all(false) && !tl_fit_next_all(true));
     tl_fit_next_all(false);
     tl.idx = idx, tl.view_span_us = span, tl.view_end_us = end, tl.playhead_us = play;
     tl.sel_in = in, tl.sel_out = out, tl.follow = follow;
@@ -5334,7 +5340,7 @@ TEST(test_settings_round_trip)
     a.fps = 120;
     a.buffer_by_size = true;
     a.dev_log = true;
-    a.clock_24h = !a.clock_24h; // the other way from Windows' format, so loading it can't pass by default
+    a.clock_24h = false; // on by default
     a.timeline_live = false; // on by default
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros

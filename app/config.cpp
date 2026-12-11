@@ -310,9 +310,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->voice_mono = true;
     c->clip_audio = CLIP_AUDIO_DEFAULT;
     c->timeline_live = true;
-    wchar_t time_format[80] = L"";
-    c->clock_24h = !GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_STIMEFORMAT, time_format, 80) ||
-                   wcschr(time_format, L'H') != 0; // "HH:mm:ss" is 24-hour, "h:mm:ss tt" 12-hour
+    c->clock_24h = true;
     c->accent = ACCENT_DEFAULT;
     c->card_width = 270;
     // One hotkey, on keys no other clip tool (NVIDIA, AMD, Steam, Game Bar and others) or common game binding uses.
