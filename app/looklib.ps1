@@ -35,20 +35,20 @@ function Set-LookSettings($TestHome, $BufferDir, $Extra = @{}) {
     Set-Content $settings $lines
 }
 
-# Copies the newest $Minutes of the real buffer (G:\Videos\Rekodr\buffer) into <home>\buffer, replacing what was
-# there, and forgets the copy's sessions so they come back from the copied activity.tsv. The real buffer is only
-# read: each file is opened sharing read, write and delete, so the recorder and its pruner never wait on it, and a
+# Copies the newest $Minutes of the real buffer (G:\Videos\Rekodr\buffer) into <home>\Rekodr\buffer, where the copy
+# records (a buffer is in its save folder, and a copy's is <home>\Rekodr), replacing what was there, and forgets the
+# copy's sessions so they come back from the copied activity.tsv. The real buffer is only read: each file is opened sharing read, write and delete, so the recorder and its pruner never wait on it, and a
 # file being written or pruned meanwhile is left out. From each video run (and the webcam's) its anchor.txt and the
 # segments ending in the range with their list.csv lines; from each audio stream its meta.json, peaks.bin, the
 # segments in the range with their lines and the waveform chunks reaching into it; from activity.tsv and focus.tsv
 # the lines in the range and the one before it, from gaps.tsv the gaps ending in it. Returns the copy's folder.
 function Copy-LookBuffer($TestHome, [int]$Minutes) {
     $realBuf = "G:\Videos\Rekodr\buffer"
-    $lookBuf = Join-Path $TestHome "buffer"
+    $lookBuf = Join-Path $TestHome "Rekodr\buffer"
     if (Test-Path $lookBuf) { Remove-Item -Recurse -Force $lookBuf }
     $from = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000 - [int64]$Minutes * 60000000
     $got = @{ runs = 0; segs = 0; streams = 0; bytes = [int64]0 }
-    New-Item -ItemType Directory $lookBuf | Out-Null
+    New-Item -ItemType Directory -Force $lookBuf | Out-Null
     Remove-Item (Join-Path $TestHome "local\sessions.txt") -ErrorAction SilentlyContinue
 
     # The list.csv lines ("name,start,end", seconds from $zero us) ending at or after $from, with their files; the

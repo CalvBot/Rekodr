@@ -10,7 +10,7 @@
 //   request wins) and hands back BGRA pixels. The main thread uploads them as D3D11 textures and keeps the last few.
 //
 // Rows, top to bottom: the time ruler, what has been saved (saved.tsv; a click selects it, a double-click plays it,
-// a right click has Open, Edit and Show in folder), the game being played (from activity.tsv, a band per game in its
+// a right click has the Library's menu), the game being played (from activity.tsv, a band per game in its
 // colour), the video (gaps in recording are gaps; frames along it once zoomed in), then one row per app that made
 // sound (every stream of one exe on one row; a stream lasts while the app plays sound, plus 30 s).
 

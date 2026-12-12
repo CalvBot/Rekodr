@@ -13,9 +13,9 @@
 # -Main centres the window on the primary monitor without taking focus, as -ForCalvin does, but as a plain look: no
 # hand-off, quit by the next run like any other.
 #
-# -Buffer copies the newest -Minutes (20) of the real buffer (G:\Videos\Rekodr\buffer) into <home>\buffer and points
-# the copy's buffer_dir there (Copy-LookBuffer in looklib.ps1: the real buffer is only read); without it the copy's
-# buffer setting is its default, in its home. The run says how many streams and sessions the copy has.
+# -Buffer copies the newest -Minutes (20) of the real buffer (G:\Videos\Rekodr\buffer) into <home>\Rekodr\buffer,
+# where the copy records, and points the copy's buffer_dir there (Copy-LookBuffer in looklib.ps1: the real buffer is
+# only read); without it the copy's buffer setting is its default, in its home. The run says how many streams and sessions the copy has.
 #
 # <page> is anything `rekodr.exe show` takes: setup, setup-folder, setup-detection, setup-development,
 # setup-sharing, setup-sharing-r2-off, setup-sharing-r2-waiting, cloudflare, ...

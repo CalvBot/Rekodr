@@ -166,7 +166,7 @@ $seen = (Get-Sources | Select-Object -First 1).LastWriteTimeUtc
 if (-not (Invoke-Build)) { Write-Live "waiting for a change that builds" }
 else {
     Copy-Build
-    $buf = Join-Path $liveHome "buffer"
+    $buf = Join-Path $liveHome "Rekodr\buffer"
     if (-not (Test-Path $buf)) { $buf = Copy-LookBuffer $liveHome $Minutes }
     Set-LookSettings $liveHome $buf @{ setup_done = "true" }
     $took = Start-LiveWindow
