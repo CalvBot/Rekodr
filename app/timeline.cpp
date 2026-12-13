@@ -4748,10 +4748,13 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
         dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
     } else {
-        // The exact frame at the playhead, wherever the mouse is. While Play gets ready the last frame stays.
+        // The exact frame at the playhead, wherever the mouse is; while the playhead is dragged, its segment's
+        // keyframe, which reads much quicker, and the exact frame once it's let go. While Play gets ready the last
+        // frame stays.
         bool busy_play = tl.play.job || pl.open;
+        bool scrub = tl.drag == TL_DRAG_SEEK && tl.dragged;
         i64 want_t = play;
-        i64 want_key = b.seg_count && want_t && !busy_play ? tl_want_frame(want_t, true) : 0;
+        i64 want_key = b.seg_count && want_t && !busy_play ? tl_want_frame(want_t, !scrub) : 0;
         TimelineFrame *frame = tl_frame_find(want_key);
         if (frame) tl.shown_key = frame->key;
         else if (want_key || busy_play) // the last one shown, until the new one is ready
