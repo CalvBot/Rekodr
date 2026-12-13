@@ -777,7 +777,7 @@ static i32 save_media(SaveWork *w, char *error, i32 error_cap)
 
 // Encoder settings for H.264 on `vendor`: a target bitrate for Share, else a constant quality for Keep. `opts` gets
 // them as media.cpp's options ("preset=p5 rc=vbr").
-static const char *edit_encoder_opts(u8 vendor, i32 kbps, char *opts, i32 cap);
+static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps);
 
 // Deletes the work folders (save-<number>) left by saves cut short by a crash or a restart. Only while no save is
 // queued or running, as the folder could be its own; false when one is, to be tried again later.
@@ -910,7 +910,7 @@ static i32 save_cam(SaveWork *w, const Path &work, i64 total_us)
     for (i32 i = 0; i < n; i++) media_add_input(&j, work_file(work, L"cam%d.txt", i), true);
     j.graph = w->graph;
     MediaOut *o = media_add_output(&j, "cam", false);
-    str_set(o->encoder, edit_encoder_opts(w->cfg.vendor, 0, o->opts, sizeof o->opts));
+    edit_encoder(o, w->cfg.vendor, 0);
     j.out_path = path_join(work, L"cam.mkv");
     str_set(j.out_format, "matroska");
     j.total_us = total_us;
@@ -1241,8 +1241,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         j.graph = w->graph;
         MediaOut *o = media_add_output(&j, cut || copy ? "vout" : "0:v", !cut && !copy);
         o->is_default = true; // players show the game; the webcam is there for editors
-        if (copy) str_set(o->encoder, edit_encoder_opts(plan.vendor, plan.video_kbps, o->opts, sizeof o->opts));
-        else if (cut) str_set(o->encoder, edit_encoder_opts(w->cfg.vendor, 0, o->opts, sizeof o->opts));
+        if (copy) edit_encoder(o, plan.vendor, plan.video_kbps);
+        else if (cut) edit_encoder(o, w->cfg.vendor, 0);
         else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
         if (cam) {
             snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
@@ -2581,15 +2581,21 @@ static bool share_rate(f64 seconds, i32 audio, i64 aim, i64 limit, f64 src_video
     return out->capped || out->video_kbps >= SHARE_MIN_VIDEO_KBPS;
 }
 
-static const char *edit_encoder_opts(u8 vendor, i32 kbps, char *opts, i32 cap)
+// Output `o` as H.264 from `vendor`'s encoder: at `kbps`, or at a constant quality when 0. Every re-encode gets a
+// keyframe every SEGMENT_SECS, as the buffer has, so its clips seek and scrub as quickly as a stream copy.
+static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps)
 {
+    char *opts = o->opts;
+    i32 cap = sizeof o->opts;
+    str_set(o->encoder, encoder_name(vendor, "h264"));
+    o->key_secs = SEGMENT_SECS;
     switch (vendor) {
     case VENDOR_NVENC:
         // For a size, constant bitrate with a one-second buffer: Compress for Discord measured it landing 0-2% over
         // what's asked at 1440p60, where variable bitrate landed anywhere from 21% under to 58% over.
         if (kbps) snprintf(opts, cap, "preset=p6 tune=hq multipass=fullres rc=cbr b=%dk maxrate=%dk bufsize=%dk", kbps, kbps, kbps);
         else snprintf(opts, cap, "preset=p5 rc=vbr cq=19 b=0");
-        return encoder_name(vendor, "h264");
+        return;
     case VENDOR_AMF: snprintf(opts, cap, kbps ? "quality=quality rc=vbr_peak" : "quality=quality rc=cqp qp_i=19 qp_p=19"); break;
     case VENDOR_QSV: snprintf(opts, cap, kbps ? "preset=slower" : "preset=slower global_quality=19"); break;
     default: snprintf(opts, cap, kbps ? "preset=medium" : "preset=medium crf=19"); break;
@@ -2598,7 +2604,6 @@ static const char *edit_encoder_opts(u8 vendor, i32 kbps, char *opts, i32 cap)
         size_t l = strlen(opts);
         snprintf(opts + l, cap - l, " b=%dk maxrate=%dk bufsize=%dk", kbps, kbps * 3 / 2, kbps * 2);
     }
-    return encoder_name(vendor, "h264");
 }
 
 // A sound stream of an edit: `src` (a graph output, or an input stream) as AAC at `kbps` and 48 kHz, or copied
@@ -3107,7 +3112,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         MediaOut *vo;
         if (reencode) {
             vo = media_add_output(&mj, j.end_card > 0 ? "vend" : fit_w ? "vfit" : pic, false);
-            str_set(vo->encoder, edit_encoder_opts(vendor, sized ? video_kbps : fit_kbps, vo->opts, sizeof vo->opts));
+            edit_encoder(vo, vendor, sized ? video_kbps : fit_kbps);
         } else {
             vo = media_add_output(&mj, "0:v:0", true);
         }
@@ -3116,7 +3121,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
             str_set(media_add_output(&mj, "0:v:1", true)->title, CAM_STREAM_TITLE);
         else if (cam_enc) {
             MediaOut *co = media_add_output(&mj, "cam", false);
-            str_set(co->encoder, edit_encoder_opts(vendor, 0, co->opts, sizeof co->opts));
+            edit_encoder(co, vendor, 0);
             str_set(co->title, CAM_STREAM_TITLE);
         }
         i32 akbps = sized && rate.audio_kbps ? rate.audio_kbps : 0;

@@ -35,6 +35,8 @@ struct MediaOut {
     char title[96];     // the stream's title and handler name, or empty
     bool is_default;    // its disposition: default, or none
     char tag[8];        // a codec tag ("hvc1"), or empty
+    f32  key_secs;      // video: a keyframe at least this often, from the stream's frame rate (60 when unknown);
+                        // 0 = the encoder's own interval
 };
 
 struct MediaJob {
@@ -855,6 +857,10 @@ static bool media_open_encoder(MediaGraph *g, MediaGOut *go)
         e->color_range = av_buffersink_get_color_range(s);
         e->colorspace = av_buffersink_get_colorspace(s);
         if (AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(s)) e->hw_frames_ctx = av_buffer_ref(hw);
+        if (o.key_secs > 0) {
+            f64 fps = e->framerate.num > 0 && e->framerate.den > 0 ? av_q2d(e->framerate) : 60.0;
+            e->gop_size = (int)ImMax(1.0, floor(o.key_secs * fps + 0.5));
+        }
     } else {
         e->sample_rate = av_buffersink_get_sample_rate(s);
         e->sample_fmt = (AVSampleFormat)av_buffersink_get_format(s);

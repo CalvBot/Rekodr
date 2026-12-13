@@ -1619,6 +1619,63 @@ TEST(test_media)
     T(RemoveDirectoryW(root.s));
 }
 
+// The times of a file's video keyframes, in seconds (at most `cap`); how many, or -1 if it can't be read
+static i32 test_keyframes(const Path &file, f64 *out, i32 cap)
+{
+    char path[MAX_PATH * 3];
+    wide_to_utf8(file.s, path, sizeof path);
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, path, 0, 0) < 0) return -1;
+    i32 v = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0), n = 0;
+    AVPacket *pkt = av_packet_alloc();
+    while (v >= 0 && av_read_frame(f, pkt) >= 0) {
+        i64 ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+        if (pkt->stream_index == v && (pkt->flags & AV_PKT_FLAG_KEY) && ts != AV_NOPTS_VALUE && n < cap)
+            out[n++] = ts * av_q2d(f->streams[v]->time_base);
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    avformat_close_input(&f);
+    return v >= 0 ? n : -1;
+}
+
+// Rekodr's re-encodes (edit_encoder) have a keyframe every SEGMENT_SECS, from the picture's frame rate; an output
+// with no key_secs keeps the encoder's own interval (x264's 250 frames: one keyframe in 7 s at 30 fps).
+TEST(test_edit_encoder_keys)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-keys-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    Path clip = path_join(root, L"keys.mp4");
+    static MediaJob j;
+    for (i32 pass = 0; pass < 2; pass++) {
+        media_job_reset(&j);
+        MediaIn *in = media_add_input(&j, Path{L"testsrc2=size=160x90:rate=30:duration=7"}, false);
+        str_set(in->format, "lavfi");
+        j.graph = "[0:v]format=yuv420p[v]";
+        MediaOut *o = media_add_output(&j, "v", false);
+        edit_encoder(o, VENDOR_CPU, 0);
+        T(!strcmp(o->encoder, "libx264") && o->key_secs == SEGMENT_SECS);
+        if (pass) o->key_secs = 0;
+        j.out_path = clip;
+        str_set(j.out_format, "mp4");
+        j.total_us = 7000000;
+        T(media_run(&j) == 0);
+        f64 keys[16];
+        i32 n = test_keyframes(clip, keys, COUNT(keys));
+        if (pass) {
+            T(n == 1);
+        } else {
+            T(n == 4);
+            for (i32 k = 0; k < n && k < 4; k++) T(fabs(keys[k] - k * SEGMENT_SECS) < 0.02);
+        }
+        DeleteFileW(clip.s);
+    }
+    T(RemoveDirectoryW(root.s));
+}
+
 // media.cpp in an export worker: a job makes a clip with its progress, a probe and a frame read it back, a piped job
 // gives its raw frames on the pipe, and a cancelled job and a broken graph both leave no file.
 static i32 g_export_progress;
