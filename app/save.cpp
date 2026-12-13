@@ -43,6 +43,7 @@ struct SaveSettings {
     char    rec_encoder[32];
     char    rec_opts[256];
     u8      rec_vendor;
+    i32     rec_fps;    // its frame rate, for a run whose anchor.txt doesn't say
     bool    voice_mono;
     bool    mic_raw;
     char    primary_mic[128]; // Config.primary_mic
@@ -881,7 +882,7 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
 {
     const BufferIdx &b = w->buf;
     const VideoSeg &s = b.segs[i];
-    i32 fps = b.runs[s.run].fps;
+    i32 fps = b.runs[s.run].fps > 0 ? b.runs[s.run].fps : w->cfg.rec_fps;
     if (fps <= 0) {
         log_line("save %u: smart cut: the footage's frame rate isn't known", w->req.id);
         return -1;
@@ -3590,6 +3591,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
         if (!strcmp(cs.encoder, g_app.recorder.encoder_used.s) &&
             enc_opts_text(cs.opts, s->rec_opts, sizeof s->rec_opts))
             str_set(s->rec_encoder, cs.encoder);
+        s->rec_fps = cs.fps;
     }
     memcpy(s->apps, c.apps, c.app_count * sizeof c.apps[0]);
     s->app_count = c.app_count;
