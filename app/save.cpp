@@ -150,6 +150,7 @@ struct SaveWork {
     Marker       marks[256];
     MediaProbe   probe;             // copy_plan's probe of the footage
     i32          smart_ends;        // save_run's last smart cut: how many ends it encoded (0 = none)
+    i32          smart_frames[2];   // and the frames in each (first, last)
 };
 
 static SaveWork g_save_work, g_copy_work;
@@ -841,14 +842,14 @@ static void remove_work_files(const Path &dir, i32 streams)
 // stream header (codec, size, parameter sets) comes out different from its recorded segment's can't be joined to the
 // middle, and the clip is encoded whole instead.
 
-// A video file's stream header: its codec, size and the codec's private data (H.264's SPS and PPS). False when it
-// can't be read or has no private data.
+// A video file's stream header: its codec, size and the codec's private data (H.264's SPS and PPS), and with
+// `count` its video packets. False when it can't be read or has no private data.
 struct StreamHead {
-    i32 codec, w, h, extra_len;
+    i32 codec, w, h, extra_len, frames;
     u8  extra[2048];
 };
 
-static bool stream_head(const Path &file, StreamHead *h)
+static bool stream_head(const Path &file, StreamHead *h, bool count = false)
 {
     char path[MAX_PATH * 3];
     wide_to_utf8(file.s, path, sizeof path);
@@ -865,6 +866,13 @@ static bool stream_head(const Path &file, StreamHead *h)
         ok = c->extradata && c->extradata_size > 0 && c->extradata_size <= (i32)sizeof h->extra;
         if (ok) memcpy(h->extra, c->extradata, c->extradata_size);
     }
+    h->frames = 0;
+    AVPacket *pkt = ok && count ? av_packet_alloc() : 0;
+    while (pkt && av_read_frame(f, pkt) >= 0) {
+        if (pkt->stream_index == v) h->frames++;
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
     avformat_close_input(&f);
     return ok;
 }
@@ -924,11 +932,12 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
         return -1;
     }
     static StreamHead a, e;
-    if (!stream_head(seg, &a) || !stream_head(out, &e) || !stream_heads_same(a, e)) {
+    if (!stream_head(seg, &a) || !stream_head(out, &e, true) || !stream_heads_same(a, e)) {
         log_line("save %u: smart cut: the %s end's stream header isn't the recording's (%d and %d bytes)", w->req.id,
                  n ? "last" : "first", a.extra_len, e.extra_len);
         return -1;
     }
+    w->smart_frames[n] = e.frames;
     return 0;
 }
 
@@ -977,8 +986,8 @@ static i32 smart_cut(SaveWork *w, i32 first, i32 end, i64 head, i64 tail, const 
     }
     fclose(f);
     w->smart_ends = (head ? 1 : 0) + (tail ? 1 : 0);
-    log_line("save %u: smart cut: %d of %d segments copied as recorded", w->req.id, end - first - w->smart_ends,
-             end - first);
+    log_line("save %u: smart cut: %d of %d segments copied as recorded, the ends %d and %d frames", w->req.id,
+             end - first - w->smart_ends, end - first, w->smart_frames[0], w->smart_frames[1]);
     return 0;
 }
 
@@ -1099,7 +1108,6 @@ struct CopyPlan {
     i64 ceiling, limit;         // what a made copy must come in under (ShareRate.ceiling) and its most, 0 = any
     f64 audio_bytes;
     bool h264;                  // the footage is H.264
-    bool capped;                // the aim allows more than the footage's own bitrate (ShareRate.capped)
 };
 static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, CopyPlan *p, char *out, i32 out_cap);
 static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to, bool video);
@@ -1112,6 +1120,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     out[0] = 0;
     w->ff_span = 0;
     w->smart_ends = 0;
+    w->smart_frames[0] = w->smart_frames[1] = 0;
     // A Share or a link with no source file is a copy of the buffer (save_range_copy); with one, an edit of it
     bool copy = (req.kind == SAVE_SHARE || req.kind == SAVE_LINK) && !req.edit.src.s[0];
     if (!copy && (req.kind == SAVE_KEEP || req.kind == SAVE_SHARE || req.kind == SAVE_LINK || req.kind == SAVE_RENDER))
@@ -1350,8 +1359,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     }
     // A copy's bitrates and size, from its first segment and the footage's own bitrate
     CopyPlan plan = {};
+    u64 bytes = 0;
     if (copy) {
-        u64 bytes = 0;
         for (i32 i = first; i < end; i++) bytes += b.segs[i].size;
         wchar_t run[64], name[32];
         utf8_to_wide(b.runs[b.segs[first].run].name, run, COUNT(run));
@@ -1362,10 +1371,12 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             return SAVE_EV_FAILED;
         }
     }
-    // A copy whose picture stays as recorded, H.264 already, and the size allows the footage's own bitrate: its
-    // video is the footage as recorded (`as_is`), smart cut when it's exact. An exact clip is smart cut too. Either
-    // is encoded whole when the smart cut can't be.
-    bool as_is = copy && !plan.fit_w && req.edit.end_card <= 0 && plan.h264 && (!req.edit.aim_bytes || plan.capped);
+    // A copy whose picture stays as recorded, H.264 already, that fits its size as recorded: its video is the footage
+    // as recorded (`as_is`), smart cut when it's exact. An exact clip is smart cut too. Either is encoded whole when
+    // the smart cut can't be.
+    i64 fits = plan.ceiling ? plan.ceiling : req.edit.aim_bytes;
+    f64 as_recorded = segs_total > 0 ? bytes * ((f64)total_us / segs_total) + plan.audio_bytes : 0;
+    bool as_is = copy && !plan.fit_w && req.edit.end_card <= 0 && plan.h264 && (!fits || as_recorded <= fits);
     bool smart = false;
     if (cut && !preview && (!copy || as_is)) {
         i32 sc = smart_cut(w, first, end, head, tail, work);
@@ -2906,7 +2917,6 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
         }
         p->video_kbps = rate.video_kbps;
         p->audio_kbps = rate.audio_kbps;
-        p->capped = rate.capped;
         p->ceiling = rate.ceiling;
         p->audio_bytes = rate.audio_kbps * 125.0 * seconds;
     }

@@ -1334,9 +1334,10 @@ TEST(test_save_seams)
     T(test_audio_stream(ffmpeg, noise, stream));
     wchar_t args[4096] = {};
     static const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
-                                      "testsrc=size=64x64:rate=30:duration=36", "-c:v", "libx264", "-g", "30",
-                                      "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2", "-segment_format",
-                                      "matroska", "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
+                                      "testsrc=size=64x64:rate=30:duration=36", "-c:v", "libx264", "-g", "30", "-bf",
+                                      "0", "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2",
+                                      "-segment_format", "matroska", "-reset_timestamps", "0", "-segment_list_type",
+                                      "csv", "-segment_list"};
     arg_list(args, COUNT(args), vid, COUNT(vid));
     cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
     cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
@@ -1372,7 +1373,7 @@ TEST(test_save_seams)
     T(src && src_n == 36 * 48000);
 
     SaveWork *w = &g_save_work;
-    // The recorder's encoder for a smart cut: the segments' own (libx264, its defaults, a keyframe every 30 frames)
+    // The recorder's encoder for a smart cut: the segments' own (libx264, a keyframe every 30 frames, no B-frames)
     struct { i64 from, to; bool exact, smart; } saves[] = {
         {3000000, 33000000, false, false},  // from the stream's first segment
         {13000000, 35500000, false, false}, // from its second, to its end
@@ -1396,7 +1397,7 @@ TEST(test_save_seams)
         w->cfg.save_dir = path_join(root, L"saved");
         if (sv.smart) {
             str_set(w->cfg.rec_encoder, "libx264");
-            str_set(w->cfg.rec_opts, "g=30");
+            str_set(w->cfg.rec_opts, "g=30 bf=0");
             w->cfg.rec_vendor = VENDOR_CPU;
         }
         char out[1024];
@@ -1422,6 +1423,9 @@ TEST(test_save_seams)
                 if (line[0] != '#') frames++;
             if (f) fclose(f);
             DeleteFileW(list.s);
+            if (frames != 762)
+                printf("exact save%s: %d frames, the ends %d and %d\n", sv.smart ? " (smart cut)" : "", frames,
+                       w->smart_frames[0], w->smart_frames[1]);
             T(frames == 762);
         }
         for (i32 i = 0; !sv.exact && i < w->buf.seg_count; i++) {
@@ -1507,7 +1511,7 @@ TEST(test_save_seams)
         w->req.edit.limit_bytes = 0;
         str_set(w->req.edit.stem, "as-is");
         str_set(w->cfg.rec_encoder, "libx264");
-        str_set(w->cfg.rec_opts, "g=30");
+        str_set(w->cfg.rec_opts, "g=30 bf=0");
         w->cfg.rec_vendor = VENDOR_CPU;
         T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
         T(w->smart_ends == 2);
@@ -1518,7 +1522,7 @@ TEST(test_save_seams)
         // A recorder whose stream isn't the footage's: the copy is encoded whole
         w->req.id = 81;
         str_set(w->req.edit.stem, "whole");
-        str_set(w->cfg.rec_opts, "g=30 profile=baseline");
+        str_set(w->cfg.rec_opts, "g=30 bf=0 profile=baseline");
         T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
         T(w->smart_ends == 0);
         made = path_join(w->req.edit.out_dir, L"whole.mp4");
