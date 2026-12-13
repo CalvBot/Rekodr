@@ -352,6 +352,7 @@ struct Config {
     bool timeline_live; // the Timeline opens live: the playhead on the newest footage, the view following it (on)
     bool timeline_rows_by_time; // the save panel lists its saves newest in the timeline first, not newest saved
     bool timeline_rows_in_view; // the save panel lists only the saves whose footage is in the timeline's view
+    bool timeline_colours; // the Timeline's video row shows the footage's colours rather than frames
     bool render_edits;   // an edited clip's file in Clips is its edit rendered, the original in Source (on)
     i32  save_h;         // the height a clip is kept at (SAVE_HEIGHTS), unless its game has its own; 0 = as recorded
     f32 share_max_mb;    // the biggest file Share makes, in MiB as Discord counts (20)

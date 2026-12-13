@@ -278,6 +278,7 @@ static void tl_make_rows()
 }
 
 static void tl_runs_take(const BufferIdx &b);
+static void tl_colours_take(const BufferIdx &b, const Path &dir);
 static void tl_peak_sums_take(const BufferIdx &b);
 static void tl_drawn_free();
 
@@ -300,6 +301,7 @@ static void tl_take_index(i64 ms)
                  ms, fresh->seg_count, fresh->run_count, fresh->stream_count, fresh->activity_count);
     }
     tl_runs_take(*fresh);
+    tl_colours_take(*fresh, dir);
     tl_peak_sums_take(*fresh);
     tl.idx = fresh;
     tl.loaded = true;
@@ -2448,6 +2450,249 @@ static void tl_runs_take(const BufferIdx &b)
     g_tl_snd_streams = b.stream_count;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The video row's colour strip: each segment's average colour (its first keyframe's, media_colour), drawn as a
+// gradient on the time grid. Colours are kept in colours.bin in each run's folder, 4 bytes a segment by its number
+// (v_00012.mkv's at 48), so they go with the run. While the strip is drawn, one idle export worker reads
+// EXPORT_COLOURS_MAX segments at a time that have none yet: those in view first, newest first, then the rest of the
+// buffer from the newest back.
+
+static const u32 TL_COL_NONE = 0x01000000; // a segment that gave no colour; asked for again only when Rekodr starts
+
+struct TlColRun {
+    Path dir; // the run's folder
+    u32 *c;   // by segment number: 0 not read yet, TL_COL_NONE, else 0xff000000 | 0xRRGGBB
+    i32  n;
+};
+
+// Shared with the colour worker, under g_tl.lock
+struct TlColShared {
+    CONDITION_VARIABLE wake;
+    HANDLE             thread; // started on first use; main thread only
+    bool               want, done;
+    i32                n;
+    Path               files[EXPORT_COLOURS_MAX], bins[EXPORT_COLOURS_MAX];
+    i32                num[EXPORT_COLOURS_MAX];
+    u32                out[EXPORT_COLOURS_MAX];
+    bool               ok;
+};
+static TlColShared g_tl_colw;
+
+// Main thread only
+static TlColRun *g_tl_col_runs;
+static i32       g_tl_col_run_n;
+static u32      *g_tl_seg_col;               // tl.idx's segments' colours, by index (0 when there's none yet)
+static i32      *g_tl_seg_num;               // and their numbers
+static i32       g_tl_col_asked[EXPORT_COLOURS_MAX]; // the asked segments' runs (in g_tl_col_runs)
+static i32       g_tl_col_asked_n;
+static u64       g_tl_col_wait_until;        // after a worker that failed
+
+static DWORD WINAPI tl_col_thread(void *)
+{
+    static Path files[EXPORT_COLOURS_MAX], bins[EXPORT_COLOURS_MAX];
+    i32 num[EXPORT_COLOURS_MAX];
+    u32 out[EXPORT_COLOURS_MAX];
+    for (;;) {
+        AcquireSRWLockExclusive(&g_tl.lock);
+        while (!g_tl_colw.want) SleepConditionVariableSRW(&g_tl_colw.wake, &g_tl.lock, INFINITE, 0);
+        g_tl_colw.want = false;
+        i32 n = g_tl_colw.n;
+        memcpy(files, g_tl_colw.files, sizeof(Path) * n);
+        memcpy(bins, g_tl_colw.bins, sizeof(Path) * n);
+        memcpy(num, g_tl_colw.num, sizeof(i32) * n);
+        ReleaseSRWLockExclusive(&g_tl.lock);
+
+        bool ok = export_colours(files, n, out);
+        for (i32 i = 0; ok && i < n; i++) {
+            if (!out[i]) out[i] = TL_COL_NONE;
+            if (out[i] == TL_COL_NONE) continue; // tried again next time
+            HANDLE h = CreateFileW(bins[i].s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                                   OPEN_ALWAYS, 0, 0);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            LARGE_INTEGER at;
+            at.QuadPart = (i64)num[i] * 4;
+            DWORD wrote;
+            if (SetFilePointerEx(h, at, 0, FILE_BEGIN)) WriteFile(h, &out[i], 4, &wrote, 0);
+            CloseHandle(h);
+        }
+        AcquireSRWLockExclusive(&g_tl.lock);
+        memcpy(g_tl_colw.out, out, sizeof(u32) * n);
+        g_tl_colw.ok = ok;
+        g_tl_colw.done = true;
+        ReleaseSRWLockExclusive(&g_tl.lock);
+    }
+}
+
+// The run at `dir`, its colours.bin read the first time
+static i32 tl_col_run(const Path &dir)
+{
+    for (i32 i = 0; i < g_tl_col_run_n; i++)
+        if (!_wcsicmp(g_tl_col_runs[i].dir.s, dir.s)) return i;
+    TlColRun *grown = (TlColRun *)realloc(g_tl_col_runs, sizeof *grown * (g_tl_col_run_n + 1));
+    if (!grown) return -1;
+    g_tl_col_runs = grown;
+    TlColRun &r = g_tl_col_runs[g_tl_col_run_n];
+    r = {};
+    r.dir = dir;
+    HANDLE h = CreateFileW(path_join(dir, L"colours.bin").s, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    LARGE_INTEGER size = {};
+    if (h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &size) && size.QuadPart >= 4 && size.QuadPart < (64 << 20)) {
+        r.n = (i32)(size.QuadPart / 4);
+        r.c = (u32 *)calloc(r.n, 4);
+        DWORD got = 0;
+        if (!r.c || !ReadFile(h, r.c, (DWORD)r.n * 4, &got, 0)) r.n = 0;
+        for (i32 i = 0; i < r.n; i++)
+            if (r.c[i] && (r.c[i] >> 24) != 0xff) r.c[i] = 0;
+    }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    return g_tl_col_run_n++;
+}
+
+static void tl_col_set(TlColRun &r, i32 num, u32 c)
+{
+    if (num < 0) return;
+    if (num >= r.n) {
+        i32 n = num + 1024;
+        u32 *grown = (u32 *)realloc(r.c, sizeof(u32) * n);
+        if (!grown) return;
+        memset(grown + r.n, 0, sizeof(u32) * (n - r.n));
+        r.c = grown;
+        r.n = n;
+    }
+    r.c[num] = c;
+}
+
+// Fills g_tl_seg_col for `b`, read from `dir`
+static void tl_colours_take(const BufferIdx &b, const Path &dir)
+{
+    free(g_tl_seg_col);
+    free(g_tl_seg_num);
+    g_tl_seg_col = (u32 *)calloc(b.seg_count ? b.seg_count : 1, sizeof(u32));
+    g_tl_seg_num = (i32 *)calloc(b.seg_count ? b.seg_count : 1, sizeof(i32));
+    if (!g_tl_seg_col || !g_tl_seg_num) return;
+    for (i32 k = 0; k < b.run_count; k++) {
+        const VideoRun &run = b.runs[k];
+        wchar_t name[64];
+        utf8_to_wide(run.name, name, COUNT(name));
+        i32 ri = run.seg_count ? tl_col_run(path_join(path_join(dir, L"video"), name)) : -1;
+        for (i32 i = run.first_seg; i < run.first_seg + run.seg_count && i < b.seg_count; i++) {
+            const char *d = b.segs[i].name;
+            while (*d && (*d < '0' || *d > '9')) d++;
+            i32 num = g_tl_seg_num[i] = *d ? atoi(d) : -1;
+            if (ri >= 0 && num >= 0 && num < g_tl_col_runs[ri].n) g_tl_seg_col[i] = g_tl_col_runs[ri].c[num];
+        }
+    }
+}
+
+// Asks the worker for colours the strip lacks, and takes back what it read. Called as the strip is drawn.
+static void tl_colours_want(const TlCanvas &c)
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx || !g_tl_seg_col) return;
+    const BufferIdx &b = *tl.idx;
+    if (g_tl_col_asked_n) {
+        AcquireSRWLockExclusive(&g_tl.lock);
+        bool done = g_tl_colw.done, ok = g_tl_colw.ok;
+        g_tl_colw.done = false;
+        ReleaseSRWLockExclusive(&g_tl.lock);
+        if (!done) return;
+        for (i32 i = 0; ok && i < g_tl_col_asked_n; i++)
+            tl_col_set(g_tl_col_runs[g_tl_col_asked[i]], g_tl_colw.num[i], g_tl_colw.out[i]);
+        g_tl_col_asked_n = 0;
+        if (!ok) g_tl_col_wait_until = GetTickCount64() + 10000;
+        tl_colours_take(b, tl.idx_dir);
+    }
+    if (GetTickCount64() < g_tl_col_wait_until) return;
+    i32 pick[EXPORT_COLOURS_MAX], n = 0;
+    i32 first = tl_seg_after(b, c.start), last = tl_seg_after(b, c.start + c.span);
+    if (last >= b.seg_count || b.segs[last].start_us >= c.start + c.span) last--;
+    for (i32 i = last; i >= first && i >= 0 && n < EXPORT_COLOURS_MAX; i--)
+        if (!g_tl_seg_col[i]) pick[n++] = i;
+    for (i32 i = b.seg_count - 1; i >= 0 && n < EXPORT_COLOURS_MAX; i--)
+        if (!g_tl_seg_col[i] && (i < first || i > last)) pick[n++] = i;
+    if (!n) return;
+    AcquireSRWLockExclusive(&g_tl.lock);
+    for (i32 k = 0; k < n; k++) {
+        const VideoSeg &seg = b.segs[pick[k]];
+        g_tl_colw.files[k] = tl_seg_file(b, tl.idx_dir, seg);
+        wchar_t name[64];
+        utf8_to_wide(b.runs[seg.run].name, name, COUNT(name));
+        Path dir = path_join(path_join(tl.idx_dir, L"video"), name);
+        g_tl_colw.bins[k] = path_join(dir, L"colours.bin");
+        g_tl_colw.num[k] = g_tl_seg_num[pick[k]];
+        g_tl_col_asked[k] = tl_col_run(dir);
+        g_tl_seg_col[pick[k]] = TL_COL_NONE; // asked: not again until it's back
+    }
+    g_tl_colw.n = g_tl_col_asked_n = n;
+    g_tl_colw.want = true;
+    g_tl_colw.done = false;
+    WakeConditionVariable(&g_tl_colw.wake);
+    ReleaseSRWLockExclusive(&g_tl.lock);
+    if (!g_tl_colw.thread) g_tl_colw.thread = thread_start(tl_col_thread, 0);
+}
+
+// The strip over the video row's footage, y to y + h: the view cut into steps of the time grid (2 s doubled until a
+// step is 3 px or more), each the average of the segments it touches, joined by gradients from step to step. A
+// step with no colour yet leaves the footage's bar showing.
+static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
+{
+    if (!g_tl_seg_col) return;
+    const BufferIdx &b = *g_app.timeline.idx;
+    enum { STEPS = 4096 };
+    static u32 sum[STEPS][4]; // blue, green, red, count
+    i64 step = 2 * TL_SEC;
+    while ((f64)step * c.px_per_us < 3) step *= 2;
+    i64 t0 = (c.start / step - 1) * step, end = c.start + c.span + step;
+    i32 steps = (i32)((end - t0) / step) + 1;
+    if (steps > STEPS) steps = STEPS;
+    memset(sum, 0, sizeof(sum[0]) * steps);
+    for (i32 i = tl_seg_after(b, t0); i >= 0 && i < b.seg_count && b.segs[i].start_us < end; i++) {
+        u32 col = g_tl_seg_col[i];
+        if ((col >> 24) != 0xff) continue;
+        i64 ka = (b.segs[i].start_us - t0) / step, kz = (b.segs[i].end_us - 1 - t0) / step;
+        for (i64 k = ka < 0 ? 0 : ka; k <= kz && k < steps; k++) {
+            sum[k][0] += col & 0xff;
+            sum[k][1] += (col >> 8) & 0xff;
+            sum[k][2] += (col >> 16) & 0xff;
+            sum[k][3]++;
+        }
+    }
+    auto colour = [&](i32 k) -> ImU32 {
+        u32 n = sum[k][3];
+        return IM_COL32(sum[k][2] / n, sum[k][1] / n, sum[k][0] / n, 255);
+    };
+    ImDrawList *dl = c.dl;
+    // Clipped to the footage, so a gap stays empty; runs closer than a pixel are drawn as one
+    i64 view_end = c.start + c.span;
+    i32 i = tl_span_after(g_tl_foot, g_tl_foot_count, c.start);
+    while (i < g_tl_foot_count && g_tl_foot[i].a < view_end) {
+        i64 a = g_tl_foot[i].a, z = g_tl_foot[i].z;
+        for (i++; i < g_tl_foot_count && g_tl_foot[i].a < view_end && tl_x(c, g_tl_foot[i].a) - tl_x(c, z) < 1; i++)
+            z = g_tl_foot[i].z;
+        f32 xa = ImMax(tl_x(c, a), c.x0), xz = ImMin(tl_x(c, z), c.x1);
+        if (xz - xa < 0.5f) continue;
+        dl->PushClipRect(ImVec2(floorf(xa), y), ImVec2(ceilf(xz), y + h), true);
+        i64 ka = (a - t0) / step, kz = (z - t0) / step + 1;
+        if (ka < 0) ka = 0;
+        if (kz >= steps) kz = steps - 1;
+        for (i64 k = ka; k <= kz; k++) {
+            if (!sum[k][3]) continue;
+            f32 xs = tl_x(c, t0 + k * step), xm = tl_x(c, t0 + k * step + step / 2), xe = tl_x(c, t0 + (k + 1) * step);
+            ImU32 ck = colour((i32)k);
+            if (k == 0 || !sum[k - 1][3]) dl->AddRectFilled(ImVec2(xs, y), ImVec2(xm, y + h), ck);
+            if (k + 1 < steps && sum[k + 1][3]) {
+                f32 xn = tl_x(c, t0 + (k + 1) * step + step / 2);
+                ImU32 cn = colour((i32)k + 1);
+                dl->AddRectFilledMultiColor(ImVec2(xm, y), ImVec2(xn, y + h), ck, cn, cn, ck);
+            } else {
+                dl->AddRectFilled(ImVec2(xm, y), ImVec2(xe, y + h), ck);
+            }
+        }
+        dl->PopClipRect();
+    }
+}
+
 // Where a block's label goes, inside the block from xa to xb: the icon (when there is one and it fits) and the room
 // left for the name. A block too narrow for its icon shows nothing at all.
 struct TlLabelFit {
@@ -3707,6 +3952,10 @@ static void tl_drawn_free()
     free(g_tl_snd_first);
     g_tl_foot = g_tl_snd = 0;
     g_tl_snd_first = 0;
+    free(g_tl_seg_col);
+    free(g_tl_seg_num);
+    g_tl_seg_col = 0;
+    g_tl_seg_num = 0;
     g_tl_foot_count = g_tl_snd_streams = 0;
     g_tl_peak_io.gen++; // reads under way are dropped
     for (TlPeaks &q : g_tl_peaks) {
@@ -5052,6 +5301,16 @@ static void screen_timeline()
         }
         ImGui::PopFont();
         if (!narrow) dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)), col32(COL_DIM), "Video");
+        // A click on its icon and name switches the row between frames and colours
+        if (tl.drag == TL_DRAG_NONE) {
+            f32 bw = narrow ? label_w - 20 * s : 22 * s + ImGui::CalcTextSize("Video").x;
+            ImGui::SetCursorScreenPos(ImVec2(narrow ? origin.x + 8 * s : tx, y_video));
+            if (ImGui::InvisibleButton("##videocolours", ImVec2(bw, video_h))) {
+                g_app.config.timeline_colours = !g_app.config.timeline_colours;
+                config_save(g_app.config, g_app.paths);
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
     }
     dl->PushClipRect(ImVec2(origin.x, y_snd), ImVec2(c.x0, y_bottom), true);
     for (i32 k = 0; k < lanes; k++) {
@@ -5173,8 +5432,9 @@ static void screen_timeline()
         ImGui::PopFont();
     }
 
-    // Video: footage as bars, gaps (lock screen, paused, Rekodr not running) empty. Zoomed in far enough, a frame
-    // every so often along it: each the keyframe at a step of the time grid, so a pan keeps the same frames.
+    // Video: footage as bars, gaps (lock screen, paused, Rekodr not running) empty. Over them the colour strip, or,
+    // zoomed in far enough, a frame every so often: each the keyframe at a step of the time grid, so a pan keeps the
+    // same frames.
     {
         f32 y = y_video + 1 * s, h = video_h - 2 * s;
         TlRun run = {};
@@ -5184,7 +5444,10 @@ static void screen_timeline()
         if (run.a) tl_span(c, run.a, run.z, y, h, col);
         f32 thumb_w = floorf(h * (f32)TL_FRAME_W / (f32)TL_FRAME_H);
         i64 step = tl_thumb_step((i64)((f64)thumb_w / c.px_per_us));
-        if (step) {
+        if (g_app.config.timeline_colours) {
+            tl_colours_want(c);
+            tl_draw_colours(c, y, h);
+        } else if (step) {
             dl->PushClipRect(ImVec2(c.x0, y), ImVec2(c.x1, y + h), true);
             for (i64 t = (c.start / step) * step; t < view_end; t += step) {
                 i32 sg = tl_seg_at(b, t);

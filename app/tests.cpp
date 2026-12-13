@@ -5578,6 +5578,7 @@ TEST(test_settings_round_trip)
     str_set(a.clip_names, "{game} {hh}-{mm}");
     str_set(a.session_names, "{game} session {MM}-{DD}");
     a.timeline_live = false; // on by default
+    a.timeline_colours = true;
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
     a.timeline_top = 0.4f;
@@ -5750,6 +5751,7 @@ TEST(test_settings_round_trip)
     T(b.clock_24h == a.clock_24h);
     T(!strcmp(b.clip_names, a.clip_names) && !strcmp(b.session_names, a.session_names));
     T(!b.timeline_live);
+    T(b.timeline_colours);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);
     T(b.timeline_names == 220);

@@ -1755,6 +1755,90 @@ done:
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// The average colour of a file's first picture, for the Timeline's colour strip: its first keyframe decoded on one
+// thread without the deblocking filter, shrunk to 32x18 and averaged. bgr gets blue, green and red.
+static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap)
+{
+    media_init();
+    err[0] = 0;
+    char p[MAX_PATH * 3], b[AV_ERROR_MAX_STRING_SIZE];
+    wide_to_utf8(path.s, p, sizeof p);
+    AVFormatContext *f = 0;
+    AVCodecContext *dec = 0;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *fr = av_frame_alloc();
+    SwsContext *sws = 0;
+    bool ok = false, got = false, flushed = false;
+    int vs = -1;
+    enum { CW = 32, CH = 18 };
+    static u8 px[CW * CH * 4];
+    int e = avformat_open_input(&f, p, 0, 0);
+    if (e < 0) {
+        snprintf(err, err_cap, "%s", media_err(e, b));
+        goto done;
+    }
+    vs = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+    if (vs < 0) {
+        snprintf(err, err_cap, "no picture");
+        goto done;
+    }
+    {
+        const AVCodec *c = avcodec_find_decoder(f->streams[vs]->codecpar->codec_id);
+        dec = c ? avcodec_alloc_context3(c) : 0;
+        if (!dec || avcodec_parameters_to_context(dec, f->streams[vs]->codecpar) < 0) {
+            snprintf(err, err_cap, "no decoder");
+            goto done;
+        }
+        dec->thread_count = 1;
+        dec->skip_frame = AVDISCARD_NONKEY;
+        dec->skip_loop_filter = AVDISCARD_ALL;
+        if (avcodec_open2(dec, c, 0) < 0) {
+            snprintf(err, err_cap, "no decoder for %s", avcodec_get_name(dec->codec_id));
+            goto done;
+        }
+    }
+    while (!got) {
+        if (!flushed) {
+            if (av_read_frame(f, pkt) < 0) {
+                avcodec_send_packet(dec, 0);
+                flushed = true;
+            } else {
+                if (pkt->stream_index == vs) avcodec_send_packet(dec, pkt);
+                av_packet_unref(pkt);
+            }
+        }
+        got = avcodec_receive_frame(dec, fr) >= 0;
+        if (flushed && !got) break;
+    }
+    if (!got) {
+        snprintf(err, err_cap, "no frame");
+        goto done;
+    }
+    sws = sws_getContext(fr->width, fr->height, (AVPixelFormat)fr->format, CW, CH, AV_PIX_FMT_BGRA, SWS_AREA, 0, 0, 0);
+    if (!sws) {
+        snprintf(err, err_cap, "couldn't convert the picture");
+        goto done;
+    }
+    {
+        u8 *dst[1] = {px};
+        int stride[1] = {CW * 4};
+        sws_scale(sws, fr->data, fr->linesize, 0, fr->height, dst, stride);
+        u32 sum[3] = {};
+        for (i32 i = 0; i < CW * CH; i++)
+            for (i32 k = 0; k < 3; k++) sum[k] += px[i * 4 + k];
+        for (i32 k = 0; k < 3; k++) bgr[k] = (u8)((sum[k] + CW * CH / 2) / (CW * CH));
+        ok = true;
+    }
+done:
+    sws_freeContext(sws);
+    av_frame_free(&fr);
+    av_packet_free(&pkt);
+    avcodec_free_context(&dec);
+    avformat_close_input(&f);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The frames just before a time, for stepping back through a paused video (player.cpp): up to max_n frames, the
 // last one the frame showing at `at_s` seconds, each fitted inside max_w x max_h as top-down BGRA. Times are from
 // the file's start, as Media Foundation gives them. They are kept as a ring: frame i is media_frames_at(m, i), the

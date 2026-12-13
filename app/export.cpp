@@ -15,6 +15,8 @@
 //   EXPORT_FRAMES a Path, at (f64), max_w, max_h and max_n (i32): media_frames. The answer: ok (u8), n, w and h
 //                 (i32), the error (EXPORT_ERR bytes), then n frames, the oldest first, each its time (f64) and
 //                 w * h BGRA pixels.
+//   EXPORT_COLOURS n (i32) and n Paths: media_colour of each. The answer, as each is read: 4 bytes, blue, green, red
+//                 and 1 if read (0 if not).
 
 #pragma comment(lib, "pdh.lib")
 
@@ -24,7 +26,7 @@ static const f64 EXPORT_GPU_BUSY = 50;
 static const i32 EXPORT_ERR = 256;
 static const wchar_t EXPORT_PIPE[] = L"pipe:1";
 
-enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAME, EXPORT_FRAMES };
+enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAME, EXPORT_FRAMES, EXPORT_COLOURS };
 
 enum ExportFlags : u32 {
     EXPORT_QUEUE = 1, // wait for the export turn
@@ -278,6 +280,26 @@ static bool export_frames(const Path &path, f64 at_s, i32 max_w, i32 max_h, i32 
     if (proc_wait(&p, 1000) < 0) proc_kill(&p);
     proc_close(&p);
     return out->n > 0;
+}
+
+// media_colour of each of `n` files (at most EXPORT_COLOURS_MAX) in one idle export worker. out[i] is 0 for a file
+// it couldn't read, else 0xff000000 | the colour as 0xRRGGBB. False if the worker stopped before the end.
+static const i32 EXPORT_COLOURS_MAX = 64;
+static bool export_colours(const Path *files, i32 n, u32 *out)
+{
+    memset(out, 0, sizeof(u32) * n);
+    Proc p;
+    const void *parts[] = {&n, files};
+    i32 sizes[] = {(i32)sizeof n, (i32)sizeof(Path) * n};
+    if (n < 1 || n > EXPORT_COLOURS_MAX || !export_send({EXPORT_COLOURS, EXPORT_IDLE}, parts, sizes, 2, &p))
+        return false;
+    i32 got = 0;
+    u8 c[4];
+    for (; got < n && export_read(p.out, c, 4); got++)
+        if (c[3]) out[got] = 0xff000000u | (u32)c[2] << 16 | (u32)c[1] << 8 | c[0];
+    if (proc_wait(&p, 1000) < 0) proc_kill(&p);
+    proc_close(&p);
+    return got == n;
 }
 
 static bool export_past(void *deadline) { return GetTickCount64() > *(u64 *)deadline; }
@@ -570,6 +592,26 @@ static i32 export_frames_job(DWORD id)
     return ok ? 0 : 1;
 }
 
+static i32 export_colours_job(DWORD id)
+{
+    static Path files[EXPORT_COLOURS_MAX];
+    i32 n = 0;
+    if (!export_get(&n, sizeof n) || n < 1 || n > EXPORT_COLOURS_MAX || !export_get(files, (i64)sizeof(Path) * n))
+        return -1;
+    u64 started = GetTickCount64();
+    i32 read = 0;
+    for (i32 i = 0; i < n; i++) {
+        u8 c[4] = {};
+        char err[EXPORT_ERR];
+        c[3] = media_colour(files[i], c, err, sizeof err);
+        if (!c[3]) log_line("export %lu: colour of %ls failed: %s", id, files[i].s, err);
+        read += c[3];
+        export_put(c, 4);
+    }
+    log_line("export %lu: %d of %d colours in %llu ms", id, read, n, GetTickCount64() - started);
+    return 0;
+}
+
 // The worker: reads the job, waits for its turn if it's queued, runs it and answers.
 static i32 export_work()
 {
@@ -581,7 +623,7 @@ static i32 export_work()
     SetUnhandledExceptionFilter(export_on_crash);
     DWORD id = GetCurrentProcessId();
     ExportHead head = {};
-    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_FRAMES) {
+    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_COLOURS) {
         log_line("export %lu: the job is incomplete", id);
         return -1;
     }
@@ -597,14 +639,15 @@ static i32 export_work()
         if (turn) WaitForSingleObject(turn, INFINITE);
     }
     u64 started = GetTickCount64();
-    static const char *kinds[] = {"", "media", "probe", "frame", "frames"};
+    static const char *kinds[] = {"", "media", "probe", "frame", "frames", "colours"};
     log_line("export %lu: %s, flags %u, waited %llu ms for the turn", id, kinds[head.kind], head.flags,
              started - asked);
     switch (head.kind) {
     case EXPORT_MEDIA: return export_media_job(id, started);
     case EXPORT_PROBE: return export_probe_job(id);
     case EXPORT_FRAME: return export_frame_job(id);
-    default: return export_frames_job(id);
+    case EXPORT_FRAMES: return export_frames_job(id);
+    default: return export_colours_job(id);
     }
 }
 
