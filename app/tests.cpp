@@ -1327,7 +1327,7 @@ TEST(test_save_seams)
     char text[256];
     snprintf(text, sizeof text, "{\"kind\":\"app\",\"exe\":\"game.exe\",\"start_us\":%lld}", t0);
     put(path_join(stream, L"meta.json"), text);
-    snprintf(text, sizeof text, "%lld", t0);
+    snprintf(text, sizeof text, "%lld 30", t0);
     put(path_join(run, L"anchor.txt"), text);
     // 36 s of noise, encoded and cut as the recorder does it, and 36 s of video in 2 s segments
     static const char *const noise = "anoisesrc=d=36:c=pink:r=48000:a=0.3:seed=7";
@@ -1372,10 +1372,12 @@ TEST(test_save_seams)
     T(src && src_n == 36 * 48000);
 
     SaveWork *w = &g_save_work;
-    struct { i64 from, to; bool exact; } saves[] = {
-        {3000000, 33000000, false},  // from the stream's first segment
-        {13000000, 35500000, false}, // from its second, to its end
-        {5300000, 30700000, true},   // on frames inside segments: 762 frames at 30 fps
+    // The recorder's encoder for a smart cut: the segments' own (libx264, its defaults, a keyframe every 30 frames)
+    struct { i64 from, to; bool exact, smart; } saves[] = {
+        {3000000, 33000000, false, false},  // from the stream's first segment
+        {13000000, 35500000, false, false}, // from its second, to its end
+        {5300000, 30700000, true, false},   // on frames inside segments: 762 frames at 30 fps
+        {5300000, 30700000, true, true},    // a saved clip: smart cut, the two ends encoded and the rest copied
     };
     for (auto &sv : saves) {
         memset(w, 0, sizeof *w);
@@ -1386,13 +1388,20 @@ TEST(test_save_seams)
         str_set(w->cfg.codec, "h264");
         CreateDirectoryW(w->cfg.work_dir.s, 0);
         w->req.id = 77;
-        w->req.kind = SAVE_PREVIEW;
+        w->req.kind = sv.smart ? SAVE_CLIP : SAVE_PREVIEW;
         w->req.from_us = t0 + sv.from;
         w->req.to_us = t0 + sv.to;
         w->req.exact = sv.exact;
         w->cfg.vendor = VENDOR_CPU;
+        w->cfg.save_dir = path_join(root, L"saved");
+        if (sv.smart) {
+            str_set(w->cfg.rec_encoder, "libx264");
+            str_set(w->cfg.rec_opts, "g=30");
+            w->cfg.rec_vendor = VENDOR_CPU;
+        }
         char out[1024];
         T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        T(w->smart_ends == (sv.smart ? 2 : 0));
         T(w->buf.audio_seg_count == 4);
         // The clip is the video segments the stretch reaches into, or for an exact save the stretch itself
         i64 clip_start = sv.exact ? sv.from : -1, clip_end = sv.exact ? sv.to : 0;
@@ -1488,6 +1497,32 @@ TEST(test_save_seams)
         made = path_join(w->req.edit.out_dir, L"social.mp4");
         T(media_probe(made, &p, err, sizeof err) && p.stream_count == 2 && p.streams[0].width == 32);
         T(fabs(p.duration - (10 + END_CARD_S)) < 0.15);
+        // A copy that may be as big as the footage, at its own size: its video as recorded, smart cut on the frame
+        w->req.id = 80;
+        w->req.kind = SAVE_SHARE;
+        w->req.to_us = t0 + 30700000;
+        w->req.edit.end_card = 0;
+        w->req.edit.edit.height = 0;
+        w->req.edit.aim_bytes = 50000000;
+        w->req.edit.limit_bytes = 0;
+        str_set(w->req.edit.stem, "as-is");
+        str_set(w->cfg.rec_encoder, "libx264");
+        str_set(w->cfg.rec_opts, "g=30");
+        w->cfg.rec_vendor = VENDOR_CPU;
+        T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        T(w->smart_ends == 2);
+        made = path_join(w->req.edit.out_dir, L"as-is.mp4");
+        T(media_probe(made, &p, err, sizeof err) && p.stream_count == 2);
+        T(!strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 64 && p.streams[0].height == 64);
+        T(!strcmp(p.streams[1].title, "Mix") && fabs(p.duration - 25.4) < 0.1);
+        // A recorder whose stream isn't the footage's: the copy is encoded whole
+        w->req.id = 81;
+        str_set(w->req.edit.stem, "whole");
+        str_set(w->cfg.rec_opts, "g=30 profile=baseline");
+        T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        T(w->smart_ends == 0);
+        made = path_join(w->req.edit.out_dir, L"whole.mp4");
+        T(media_probe(made, &p, err, sizeof err) && p.streams[0].width == 64 && fabs(p.duration - 25.4) < 0.1);
     }
     free(src);
     T(remove_tree(root));

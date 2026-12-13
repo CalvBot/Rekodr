@@ -38,6 +38,11 @@ struct SaveSettings {
     char    clip_names[128], session_names[128];
     char    codec[64];
     u8      vendor; // the H.264 encoder Keep and Share use when they re-encode (Vendor)
+    // The recorder's encoder and its options as it records now (capture_spec), for the ends of a smart cut; empty
+    // while nothing records or when its options don't fit media.cpp's
+    char    rec_encoder[32];
+    char    rec_opts[256];
+    u8      rec_vendor;
     bool    voice_mono;
     bool    mic_raw;
     char    primary_mic[128]; // Config.primary_mic
@@ -143,6 +148,7 @@ struct SaveWork {
     char         chapter_meta[1 << 17];
     Marker       marks[256];
     MediaProbe   probe;             // copy_plan's probe of the footage
+    i32          smart_ends;        // save_run's last smart cut: how many ends it encoded (0 = none)
 };
 
 static SaveWork g_save_work, g_copy_work;
@@ -775,8 +781,7 @@ static i32 save_media(SaveWork *w, char *error, i32 error_cap)
     return code;
 }
 
-// Encoder settings for H.264 on `vendor`: a target bitrate for Share, else a constant quality for Keep. `opts` gets
-// them as media.cpp's options ("preset=p5 rc=vbr").
+// Encoder settings for H.264 on `vendor`: a target bitrate for Share, else a constant quality for Keep (below).
 static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps);
 
 // Deletes the work folders (save-<number>) left by saves cut short by a crash or a restart. Only while no save is
@@ -821,7 +826,159 @@ static void remove_work_files(const Path &dir, i32 streams)
     for (i32 i = 0; i < streams; i++) DeleteFileW(work_file(dir, L"audio%d.txt", i).s);
     DeleteFileW(path_join(dir, L"cam.mkv").s);
     for (i32 i = 0; i < CAM_SAVE_GROUPS; i++) DeleteFileW(work_file(dir, L"cam%d.txt", i).s);
+    DeleteFileW(path_join(dir, L"smart.txt").s);
+    for (i32 i = 0; i < 2; i++) {
+        DeleteFileW(work_file(dir, L"end%d.txt", i).s);
+        DeleteFileW(work_file(dir, L"end%d.mkv", i).s);
+    }
     RemoveDirectoryW(dir.s);
+}
+
+// A smart cut (an exact clip or copy): the segments between the first and the last are copied as recorded, and only
+// those two are encoded, from the frame at from_us and up to the one at to_us, by the recorder's own encoder with its
+// own settings (SaveSettings.rec_encoder), so the copied middle and the encoded ends play as one stream. An end whose
+// stream header (codec, size, parameter sets) comes out different from its recorded segment's can't be joined to the
+// middle, and the clip is encoded whole instead.
+
+// A video file's stream header: its codec, size and the codec's private data (H.264's SPS and PPS). False when it
+// can't be read or has no private data.
+struct StreamHead {
+    i32 codec, w, h, extra_len;
+    u8  extra[2048];
+};
+
+static bool stream_head(const Path &file, StreamHead *h)
+{
+    char path[MAX_PATH * 3];
+    wide_to_utf8(file.s, path, sizeof path);
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, path, 0, 0) < 0) return false;
+    i32 v = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+    bool ok = v >= 0;
+    if (ok) {
+        const AVCodecParameters *c = f->streams[v]->codecpar;
+        h->codec = c->codec_id;
+        h->w = c->width;
+        h->h = c->height;
+        h->extra_len = c->extradata_size;
+        ok = c->extradata && c->extradata_size > 0 && c->extradata_size <= (i32)sizeof h->extra;
+        if (ok) memcpy(h->extra, c->extradata, c->extradata_size);
+    }
+    avformat_close_input(&f);
+    return ok;
+}
+
+static bool stream_heads_same(const StreamHead &a, const StreamHead &b)
+{
+    return a.codec == b.codec && a.w == b.w && a.h == b.h && a.extra_len == b.extra_len &&
+           !memcmp(a.extra, b.extra, a.extra_len);
+}
+
+// End `n` (0 the first, 1 the last) of a smart cut: buffer segment `i` from `from_s` to `to_s` seconds into it (to_s <
+// 0: to its end), encoded by the recorder's encoder into <work>\end<n>.mkv. 0 = made, with the segment's stream
+// header; -2 = cancelled; else -1, logged.
+static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path &work)
+{
+    const BufferIdx &b = w->buf;
+    const VideoSeg &s = b.segs[i];
+    i32 fps = b.runs[s.run].fps;
+    if (fps <= 0) {
+        log_line("save %u: smart cut: the footage's frame rate isn't known", w->req.id);
+        return -1;
+    }
+    wchar_t run[64], name[32];
+    utf8_to_wide(b.runs[s.run].name, run, COUNT(run));
+    utf8_to_wide(s.name, name, COUNT(name));
+    Path seg = path_join(path_join(path_join(w->cfg.buffer_dir, L"video"), run), name);
+    Path list = work_file(work, L"end%d.txt", n), out = work_file(work, L"end%d.mkv", n);
+    FILE *f = _wfopen(list.s, L"wb");
+    if (!f) return -1;
+    concat_line(f, seg.s);
+    fprintf(f, "inpoint %.6f\noutpoint %.6f\n", s.inpoint, s.outpoint);
+    fclose(f);
+    // At the run's own frame rate, which the recorder's stream header carries
+    char graph[256];
+    i32 len = snprintf(graph, sizeof graph, "[0:v]trim=start=%.6f", from_s > 0 ? from_s : 0.0);
+    if (to_s >= 0) len += snprintf(graph + len, sizeof graph - len, ":end=%.6f", to_s);
+    snprintf(graph + len, sizeof graph - len, ",setpts=PTS-STARTPTS,fps=%d,format=%s[v]", fps,
+             w->cfg.rec_vendor == VENDOR_QSV ? "nv12" : "yuv420p");
+    MediaJob &j = w->job;
+    media_job_reset(&j);
+    media_add_input(&j, list, true);
+    j.graph = graph;
+    MediaOut *o = media_add_output(&j, "v", false);
+    str_set(o->encoder, w->cfg.rec_encoder);
+    str_set(o->opts, w->cfg.rec_opts);
+    o->is_default = true;
+    j.out_path = out;
+    str_set(j.out_format, "matroska");
+    f64 seg_s = (f64)(s.end_us - s.start_us) / 1e6;
+    j.total_us = (i64)(((to_s >= 0 ? to_s : seg_s) - (from_s > 0 ? from_s : 0.0)) * 1e6);
+    char err[512];
+    i32 code = save_media(w, err, sizeof err);
+    DeleteFileW(list.s);
+    if (code == -2) return -2;
+    if (code) {
+        log_line("save %u: smart cut: the %s end failed (%s)", w->req.id, n ? "last" : "first", err);
+        return -1;
+    }
+    static StreamHead a, e;
+    if (!stream_head(seg, &a) || !stream_head(out, &e) || !stream_heads_same(a, e)) {
+        log_line("save %u: smart cut: the %s end's stream header isn't the recording's (%d and %d bytes)", w->req.id,
+                 n ? "last" : "first", a.extra_len, e.extra_len);
+        return -1;
+    }
+    return 0;
+}
+
+// A smart cut of the save's segments [first, end), `head` us cut off the first and `tail` us off the last: the ends
+// encoded (smart_end) and <work>\smart.txt listing them with the segments between as recorded (an end cut nowhere is
+// listed as recorded too). 0 = done, -2 = cancelled, -1 = it can't be (logged), so the clip is encoded whole.
+static i32 smart_cut(SaveWork *w, i32 first, i32 end, i64 head, i64 tail, const Path &work)
+{
+    const BufferIdx &b = w->buf;
+    if (!w->cfg.rec_encoder[0]) {
+        log_line("save %u: smart cut: the recorder's encoder isn't known (not recording)", w->req.id);
+        return -1;
+    }
+    if (end - first < 2) return -1; // one segment: it's all an end
+    // The ends' progress is the first tenth of what's left of the save's
+    i32 base = w->ff_span ? w->ff_from : 0, room = w->ff_span ? w->ff_span : 1000;
+    i32 code = 0;
+    if (head) {
+        w->ff_from = base;
+        w->ff_span = room / 20;
+        code = smart_end(w, 0, first, (f64)(head - 2000) / 1e6, -1, work);
+    }
+    if (!code && tail) {
+        const VideoSeg &s = b.segs[end - 1];
+        w->ff_from = base + room / 20;
+        w->ff_span = room / 20;
+        code = smart_end(w, 1, end - 1, 0, (f64)(s.end_us - s.start_us - tail - 2000) / 1e6, work);
+    }
+    w->ff_from = base + room / 10;
+    w->ff_span = room - room / 10;
+    if (code) return code;
+    FILE *f = _wfopen(path_join(work, L"smart.txt").s, L"wb");
+    if (!f) return -1;
+    Path video_dir = path_join(w->cfg.buffer_dir, L"video");
+    for (i32 i = first; i < end; i++) {
+        if ((i == first && head) || (i == end - 1 && tail)) {
+            concat_line(f, work_file(work, L"end%d.mkv", i == first ? 0 : 1).s);
+            continue;
+        }
+        const VideoSeg &s = b.segs[i];
+        wchar_t run[64], name[32];
+        utf8_to_wide(b.runs[s.run].name, run, COUNT(run));
+        utf8_to_wide(s.name, name, COUNT(name));
+        concat_line(f, path_join(path_join(video_dir, run), name).s);
+        fprintf(f, "inpoint %.6f\noutpoint %.6f\n", s.inpoint, s.outpoint);
+    }
+    fclose(f);
+    w->smart_ends = (head ? 1 : 0) + (tail ? 1 : 0);
+    log_line("save %u: smart cut: %d of %d segments copied as recorded", w->req.id, end - first - w->smart_ends,
+             end - first);
+    return 0;
 }
 
 // Runs one job. Returns the event to finish with; `out` gets the path saved or the error.
@@ -940,9 +1097,11 @@ struct CopyPlan {
     f64 fps;                    // the footage's frame rate, 0 = not known
     i64 ceiling, limit;         // what a made copy must come in under (ShareRate.ceiling) and its most, 0 = any
     f64 audio_bytes;
+    bool h264;                  // the footage is H.264
+    bool capped;                // the aim allows more than the footage's own bitrate (ShareRate.capped)
 };
 static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, CopyPlan *p, char *out, i32 out_cap);
-static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to);
+static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to, bool video);
 static i32 share_try_again(i32 *video_kbps, i64 size, i64 ceiling, i64 limit, f64 audio_bytes, u8 vendor, i32 attempt,
                            const char *what, u32 id, char *out, i32 out_cap);
 
@@ -951,6 +1110,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     const SaveRequest &req = w->req;
     out[0] = 0;
     w->ff_span = 0;
+    w->smart_ends = 0;
     // A Share or a link with no source file is a copy of the buffer (save_range_copy); with one, an edit of it
     bool copy = (req.kind == SAVE_SHARE || req.kind == SAVE_LINK) && !req.edit.src.s[0];
     if (!copy && (req.kind == SAVE_KEEP || req.kind == SAVE_SHARE || req.kind == SAVE_LINK || req.kind == SAVE_RENDER))
@@ -1201,14 +1361,28 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             return SAVE_EV_FAILED;
         }
     }
+    // A copy whose picture stays as recorded, H.264 already, and the size allows the footage's own bitrate: its
+    // video is the footage as recorded (`as_is`), smart cut when it's exact. An exact clip is smart cut too. Either
+    // is encoded whole when the smart cut can't be.
+    bool as_is = copy && !plan.fit_w && req.edit.end_card <= 0 && plan.h264 && (!req.edit.aim_bytes || plan.capped);
+    bool smart = false;
+    if (cut && !preview && (!copy || as_is)) {
+        i32 sc = smart_cut(w, first, end, head, tail, work);
+        if (sc == -2) {
+            remove_work_files(work, w->stream_count);
+            return SAVE_EV_CANCELLED;
+        }
+        smart = sc == 0;
+    }
+    if (cut && !smart) as_is = false;
     // A preview is only played here, a copy has the Mix alone, and "Main track only" keeps the Mix alone
     bool mix_only = preview || copy || req.audio.main_only;
     make_graph(w, total_us, mix_only);
     // The video from the frame at from_us up to the one at to_us. Matroska keeps times to the millisecond, so the
     // trim reaches 2 ms early to keep the frame it lands on.
     f64 trim_from = (f64)(head ? head - 2000 : 0) / 1e6, trim_to = (f64)(segs_total - tail - 2000) / 1e6;
-    if (copy) copy_graph(w, plan, trim_from, cut ? trim_to : -1);
-    else if (cut)
+    if (copy) copy_graph(w, plan, trim_from, cut ? trim_to : -1, !as_is);
+    else if (cut && !smart)
         graph_add(w, ";\n[0:v]trim=start=%.6f:end=%.6f,setpts=PTS-STARTPTS,format=%s[vout]", trim_from, trim_to,
                   w->cfg.vendor == VENDOR_QSV ? "nv12" : "yuv420p");
     if (w->graph_full) {
@@ -1227,8 +1401,14 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     u64 t_ready = GetTickCount64();
     i32 code = 0;
     for (i32 attempt = 0;; attempt++) {
+        if (attempt && as_is) { // over its size as recorded: made again at a bitrate
+            as_is = smart = false;
+            make_graph(w, total_us, mix_only);
+            copy_graph(w, plan, trim_from, cut ? trim_to : -1, true);
+        }
+        bool enc = copy ? !as_is : cut && !smart; // the video encoded, not copied
         media_job_reset(&j);
-        media_add_input(&j, path_join(work, L"video.txt"), true);
+        media_add_input(&j, path_join(work, smart ? L"smart.txt" : L"video.txt"), true);
         // Sound is decoded whole: each segment's codec delay is priming only in the stream's first file (audio.cpp).
         for (i32 i = 0; i < w->stream_count; i++)
             media_add_input(&j, work_file(work, L"audio%d.txt", i), true)->skip_manual = true;
@@ -1239,10 +1419,10 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         char spec[32];
         if (cam) media_add_input(&j, path_join(work, L"cam.mkv"), false);
         j.graph = w->graph;
-        MediaOut *o = media_add_output(&j, cut || copy ? "vout" : "0:v", !cut && !copy);
+        MediaOut *o = media_add_output(&j, enc ? "vout" : "0:v", !enc);
         o->is_default = true; // players show the game; the webcam is there for editors
-        if (copy) edit_encoder(o, plan.vendor, plan.video_kbps);
-        else if (cut) edit_encoder(o, w->cfg.vendor, 0);
+        if (enc && copy) edit_encoder(o, plan.vendor, plan.video_kbps);
+        else if (enc) edit_encoder(o, w->cfg.vendor, 0);
         else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
         if (cam) {
             snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
@@ -1271,7 +1451,10 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             log_line("save %u: %.1f s from %lld, %d video segments in %d pieces, %d audio streams on %d tracks, %d "
                      "chapters%s%s -> %s",
                      req.id, (f64)total_us / 1e6, clip_start, end - first, w->piece_count, w->stream_count,
-                     own_tracks + 1, chapter_count, cam ? ", webcam" : "", cut ? ", cut on the frame" : "", final8);
+                     own_tracks + 1, chapter_count, cam ? ", webcam" : "",
+                     !cut ? (as_is ? ", video as recorded" : "") : smart ? ", cut on the frame (smart cut)"
+                                                                         : ", cut on the frame",
+                     final8);
         code = save_media(w, out, out_cap);
         if (!copy) break;
         if (code != 0 && code != -2 && plan.vendor != VENDOR_CPU) {
@@ -2606,6 +2789,21 @@ static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps)
     }
 }
 
+// Encoder options as media.cpp takes them ("preset=p5 rc=vbr"); false when one has a space or no value, or they
+// don't fit in `cap`.
+static bool enc_opts_text(const EncOpts &e, char *out, i32 cap)
+{
+    i32 len = 0;
+    out[0] = 0;
+    for (i32 i = 0; i < e.n; i++) {
+        if (!e.o[i].v[0] || strchr(e.o[i].v, ' ')) return false;
+        i32 n = snprintf(out + len, cap - len, "%s%s=%s", len ? " " : "", e.o[i].k, e.o[i].v);
+        if (n < 0 || n >= cap - len) return false;
+        len += n;
+    }
+    return true;
+}
+
 // A sound stream of an edit: `src` (a graph output, or an input stream) as AAC at `kbps` and 48 kHz, or copied
 // when kbps is 0.
 static void edit_audio_out(MediaJob *mj, const char *src, i32 kbps, const char *title, bool is_default)
@@ -2688,8 +2886,10 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
     i32 vw = 0, vh = 0;
     if (media_probe(seg, &sp, perr, sizeof perr))
         for (i32 i = 0; i < sp.stream_count && !vw; i++)
-            if (sp.streams[i].type == 'v')
+            if (sp.streams[i].type == 'v') {
                 vw = sp.streams[i].width, vh = sp.streams[i].height, p->fps = sp.streams[i].fps;
+                p->h264 = !strcmp(sp.streams[i].codec, "h264");
+            }
     p->w = vw;
     p->h = vh;
     if (req.kind == SAVE_LINK) link_fit_size(vw, vh, j.max_h, &p->fit_w, &p->fit_h);
@@ -2705,6 +2905,7 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
         }
         p->video_kbps = rate.video_kbps;
         p->audio_kbps = rate.audio_kbps;
+        p->capped = rate.capped;
         p->ceiling = rate.ceiling;
         p->audio_bytes = rate.audio_kbps * 125.0 * seconds;
     }
@@ -2715,10 +2916,15 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
     return true;
 }
 
-// A copy's picture and sound (copy_plan): the joined segments' video from `from` to `to` seconds (to < 0: all of it),
-// made smaller when planned, then the job's end card when it has one, as [vout]; the Mix made evenly loud, as [loud].
-static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to)
+// A copy's picture and sound (copy_plan): with `video`, the joined segments' video from `from` to `to` seconds (to <
+// 0: all of it), made smaller when planned, then the job's end card when it has one, as [vout]; the Mix made evenly
+// loud, as [loud].
+static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to, bool video)
 {
+    if (!video) {
+        graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000[loud]", LOUD_LUFS, LOUD_PEAK);
+        return;
+    }
     const char *fmt = p.vendor == VENDOR_QSV ? "nv12" : "yuv420p";
     f32 card = w->req.edit.end_card;
     i32 cw = p.fit_w ? p.fit_w : p.w, ch = p.fit_w ? p.fit_h : p.h;
@@ -3375,6 +3581,16 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     else
         for (i32 vi = 0; vi < VENDOR_COUNT; vi++)
             if (ok & (1 << vi)) { s->vendor = (u8)vi; break; }
+    // The recorder's encoder as it records now, for smart cuts
+    s->rec_encoder[0] = s->rec_opts[0] = 0;
+    s->rec_vendor = g_app.recorder.vendor;
+    if (g_app.recorder.encoder_used.s[0]) {
+        static CapSpec cs;
+        capture_spec(&cs, g_app.recorder.vendor, rec_settings_from(c, g_app.audio.game.s, g_app.audio.window), true);
+        if (!strcmp(cs.encoder, g_app.recorder.encoder_used.s) &&
+            enc_opts_text(cs.opts, s->rec_opts, sizeof s->rec_opts))
+            str_set(s->rec_encoder, cs.encoder);
+    }
     memcpy(s->apps, c.apps, c.app_count * sizeof c.apps[0]);
     s->app_count = c.app_count;
     memcpy(s->folders, c.folders, c.folder_count * sizeof c.folders[0]);
