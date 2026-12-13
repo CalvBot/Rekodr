@@ -908,7 +908,9 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
     char graph[256];
     i32 len = snprintf(graph, sizeof graph, "[0:v]trim=start=%.6f", from_s > 0 ? from_s : 0.0);
     if (to_s >= 0) len += snprintf(graph + len, sizeof graph - len, ":end=%.6f", to_s);
-    snprintf(graph + len, sizeof graph - len, ",setpts=PTS-STARTPTS,format=%s[v]",
+    // In the time base and at the frame rate the recorder's encoder has (1/fps, fps), which its stream header carries;
+    // settb only restamps the frames, where an fps filter can drop the last one
+    snprintf(graph + len, sizeof graph - len, ",setpts=PTS-STARTPTS,settb=1/%d,format=%s[v]", fps,
              w->cfg.rec_vendor == VENDOR_QSV ? "nv12" : "yuv420p");
     MediaJob &j = w->job;
     media_job_reset(&j);
@@ -917,7 +919,7 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
     MediaOut *o = media_add_output(&j, "v", false);
     str_set(o->encoder, w->cfg.rec_encoder);
     str_set(o->opts, w->cfg.rec_opts);
-    o->fps = fps; // the run's own, which the recorder's stream header carries
+    o->fps = fps;
     o->is_default = true;
     j.out_path = out;
     str_set(j.out_format, "matroska");
