@@ -842,10 +842,11 @@ static void remove_work_files(const Path &dir, i32 streams)
 // stream header (codec, size, parameter sets) comes out different from its recorded segment's can't be joined to the
 // middle, and the clip is encoded whole instead.
 
-// A video file's stream header: its codec, size and the codec's private data (H.264's SPS and PPS), and with
-// `count` its video packets. False when it can't be read or has no private data.
+// A video file's stream header: its codec, size and the codec's private data (H.264's SPS and PPS), the profile and
+// colour it says, and with `count` its video packets. False when it can't be read or has no private data.
 struct StreamHead {
     i32 codec, w, h, extra_len, frames;
+    i32 profile, range, space, primaries, trc;
     u8  extra[2048];
 };
 
@@ -863,6 +864,11 @@ static bool stream_head(const Path &file, StreamHead *h, bool count = false)
         h->w = c->width;
         h->h = c->height;
         h->extra_len = c->extradata_size;
+        h->profile = c->profile;
+        h->range = c->color_range;
+        h->space = c->color_space;
+        h->primaries = c->color_primaries;
+        h->trc = c->color_trc;
         ok = c->extradata && c->extradata_size > 0 && c->extradata_size <= (i32)sizeof h->extra;
         if (ok) memcpy(h->extra, c->extradata, c->extradata_size);
     }
@@ -883,6 +889,27 @@ static bool stream_heads_same(const StreamHead &a, const StreamHead &b)
            !memcmp(a.extra, b.extra, a.extra_len);
 }
 
+// The recorder's options for a smart cut's end, `opts`, with what its stream header says that the frames and the
+// encoder's defaults don't: the profile (NVENC picks High for the screen's textures, Main for frames from memory) and
+// the colour (the screen's RGB, full range), unless the options name them already.
+static void smart_end_opts(char *opts, i32 cap, const StreamHead &a)
+{
+    char name[32] = {};
+    const char *p = avcodec_profile_name((AVCodecID)a.codec, a.profile);
+    for (i32 k = 0; p && p[k] && k < (i32)sizeof name - 1; k++) name[k] = (char)tolower((u8)p[k]);
+    size_t l = strlen(opts);
+    if (name[0] && !strchr(name, ' ') && !strstr(opts, "profile="))
+        snprintf(opts + l, cap - l, "%sprofile=%s", l ? " " : "", name);
+    const char *keys[4] = {"color_range", "colorspace", "color_primaries", "color_trc"};
+    i32 values[4] = {a.range, a.space, a.primaries, a.trc};
+    i32 unknown[4] = {AVCOL_RANGE_UNSPECIFIED, AVCOL_SPC_UNSPECIFIED, AVCOL_PRI_UNSPECIFIED, AVCOL_TRC_UNSPECIFIED};
+    for (i32 k = 0; k < 4; k++) {
+        l = strlen(opts);
+        if (values[k] != unknown[k] && !strstr(opts, keys[k]))
+            snprintf(opts + l, cap - l, "%s%s=%d", l ? " " : "", keys[k], values[k]);
+    }
+}
+
 // End `n` (0 the first, 1 the last) of a smart cut: buffer segment `i` from `from_s` to `to_s` seconds into it (to_s <
 // 0: to its end), encoded by the recorder's encoder into <work>\end<n>.mkv. 0 = made, with the segment's stream
 // header; -2 = cancelled; else -1, logged.
@@ -899,6 +926,11 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
     utf8_to_wide(b.runs[s.run].name, run, COUNT(run));
     utf8_to_wide(s.name, name, COUNT(name));
     Path seg = path_join(path_join(path_join(w->cfg.buffer_dir, L"video"), run), name);
+    static StreamHead a, e;
+    if (!stream_head(seg, &a)) {
+        log_line("save %u: smart cut: the footage's stream header can't be read", w->req.id);
+        return -1;
+    }
     Path list = work_file(work, L"end%d.txt", n), out = work_file(work, L"end%d.mkv", n);
     FILE *f = _wfopen(list.s, L"wb");
     if (!f) return -1;
@@ -909,9 +941,11 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
     i32 len = snprintf(graph, sizeof graph, "[0:v]trim=start=%.6f", from_s > 0 ? from_s : 0.0);
     if (to_s >= 0) len += snprintf(graph + len, sizeof graph - len, ":end=%.6f", to_s);
     // In the time base and at the frame rate the recorder's encoder has (1/fps, fps), which its stream header carries;
-    // settb only restamps the frames, where an fps filter can drop the last one
+    // settb only restamps the frames, where an fps filter can drop the last one. A recording made from the screen's
+    // RGB (NVENC and AMF take its BGRA textures as they are) is encoded from BGRA too.
+    bool rgb = a.space == AVCOL_SPC_RGB;
     snprintf(graph + len, sizeof graph - len, ",setpts=PTS-STARTPTS,settb=1/%d,format=%s[v]", fps,
-             w->cfg.rec_vendor == VENDOR_QSV ? "nv12" : "yuv420p");
+             rgb ? "bgra" : w->cfg.rec_vendor == VENDOR_QSV ? "nv12" : "yuv420p");
     MediaJob &j = w->job;
     media_job_reset(&j);
     media_add_input(&j, list, true);
@@ -919,6 +953,7 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
     MediaOut *o = media_add_output(&j, "v", false);
     str_set(o->encoder, w->cfg.rec_encoder);
     str_set(o->opts, w->cfg.rec_opts);
+    smart_end_opts(o->opts, sizeof o->opts, a);
     o->fps = fps;
     o->is_default = true;
     j.out_path = out;
@@ -933,8 +968,7 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
         log_line("save %u: smart cut: the %s end failed (%s)", w->req.id, n ? "last" : "first", err);
         return -1;
     }
-    static StreamHead a, e;
-    if (!stream_head(seg, &a) || !stream_head(out, &e, true) || !stream_heads_same(a, e)) {
+    if (!stream_head(out, &e, true) || !stream_heads_same(a, e)) {
         log_line("save %u: smart cut: the %s end's stream header isn't the recording's (%d and %d bytes)", w->req.id,
                  n ? "last" : "first", a.extra_len, e.extra_len);
         return -1;
