@@ -37,6 +37,7 @@ struct MediaOut {
     char tag[8];        // a codec tag ("hvc1"), or empty
     f32  key_secs;      // video: a keyframe at least this often, from the stream's frame rate (60 when unknown);
                         // 0 = the encoder's own interval
+    i32  fps;           // video: the frame rate the encoder is told, which its stream header carries; 0 = the graph's
 };
 
 struct MediaJob {
@@ -853,7 +854,7 @@ static bool media_open_encoder(MediaGraph *g, MediaGOut *go)
         e->height = av_buffersink_get_h(s);
         e->pix_fmt = (AVPixelFormat)av_buffersink_get_format(s);
         e->sample_aspect_ratio = av_buffersink_get_sample_aspect_ratio(s);
-        e->framerate = av_buffersink_get_frame_rate(s);
+        e->framerate = o.fps > 0 ? AVRational{o.fps, 1} : av_buffersink_get_frame_rate(s);
         e->color_range = av_buffersink_get_color_range(s);
         e->colorspace = av_buffersink_get_colorspace(s);
         if (AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(s)) e->hw_frames_ctx = av_buffer_ref(hw);
