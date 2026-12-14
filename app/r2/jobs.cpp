@@ -37,18 +37,17 @@ static bool r2_job_end(u32 id, bool ok, const char *url, const char *error, cons
     return kept;
 }
 
-// An upload ended with its link: how long it took and when the link went out, for tuning r2_early_lead, and the
-// link goes on the list whose Discord fetches are read back (R2_T_DISCORD).
-static void r2_early_log(u32 job, const char *key, const char *url, const char *early_url, i64 bytes, i64 up_us)
+// An upload ended with its link: how long it took and, for a link given out at `out_us` before its clip was up
+// (r2_upload_first), how long after the link, and the link goes on the list whose Discord fetches are read back
+// (R2_T_DISCORD).
+static void r2_upload_log(u32 job, const char *key, i64 bytes, i64 up_us, i64 out_us = 0)
 {
     i64 end = now_us();
     f64 secs = (f64)(end - up_us) / 1e6;
-    const R2Early &e = g_r2_early;
-    if (e.job == job && e.out_us) {
-        log_line("r2: job %u: %lld bytes in %.1f s; the link went out %.2f s before the end (estimated %.2f)", job,
-                 bytes, secs, (f64)(end - e.out_us) / 1e6, e.eta_s);
-        if (strcmp(url, early_url)) log_line("r2: job %u: the link made isn't the one given out early", job);
-    } else
+    if (out_us)
+        log_line("r2: job %u: %lld bytes in %.1f s; the link went out %.2f s before the end", job, bytes, secs,
+                 (f64)(end - out_us) / 1e6);
+    else
         log_line("r2: job %u: %lld bytes in %.1f s (%.1f MB/s); the link went out at the end", job, bytes, secs,
                  secs > 0 ? (f64)bytes / secs / 1e6 : 0.0);
     AcquireSRWLockExclusive(&g_r2.lock);
@@ -58,22 +57,12 @@ static void r2_early_log(u32 job, const char *key, const char *url, const char *
     }
     auto &w = g_r2.discord[g_r2.discord_count++];
     str_set(w.key, key);
-    w.out_us = e.job == job && e.out_us ? e.out_us : end;
+    w.out_us = out_us ? out_us : end;
     w.end_us = end;
     ReleaseSRWLockExclusive(&g_r2.lock);
-    g_r2_early = {};
 }
 
-// An upload whose link may have gone out early failed after all: the log says how long after.
-static void r2_early_failed(u32 job)
-{
-    if (g_r2_early.job == job && g_r2_early.out_us)
-        log_line("r2: job %u: the link went out %.1f s before the upload failed", job,
-                 (f64)(now_us() - g_r2_early.out_us) / 1e6);
-    g_r2_early = {};
-}
-
-// The job's link goes out before its upload ends (r2_early_sent): the job says so, still uploading.
+// The job's link goes out before its upload ends (r2_upload_first): the job says so, still uploading.
 static void r2_job_early(u32 id, const char *url)
 {
     AcquireSRWLockExclusive(&g_r2.lock);
@@ -470,7 +459,6 @@ static void r2_upload_held(const R2Task &t)
         if (!live) { // paused, removed or past its time since: it isn't put back up for this
             DeleteFileW(t.file.s);
             if (t.social.s[0]) DeleteFileW(t.social.s);
-            r2_early_failed(job);
             r2_job_end(job, false, "", "The link doesn't play any more");
             return;
         }
@@ -494,7 +482,6 @@ static void r2_upload_held(const R2Task &t)
     r2_load_locked();
     i32 reuse = t.key[0] ? r2_find_locked(t.key) : -1;
     i64 cap = r2_cap_locked();
-    i32 version = (reuse >= 0 ? g_r2.shares[reuse].version : 0) + 1;
     i32 clear = folder < 0 ? 0 : r2_plan_cleanup(g_r2.shares, g_r2.count, cap,
                                                 incoming + r2_untracked_locked(folder), reuse, plan, COUNT(plan));
     if (!r2_may_clear_locked()) str_set(err, "Couldn't read your Cloudflare account's space yet: try again soon");
@@ -531,16 +518,8 @@ static void r2_upload_held(const R2Task &t)
         if (t.keep && !page_w) str_set(err, "Couldn't make the link's picture");
         else if (!page_w) log_line("r2: no preview page for %s: its picture couldn't be made", key);
     }
-    // The link is known before the file goes, so it can go out a little before the upload ends (r2_early_sent)
-    char early_url[512] = "";
-    if (!err[0]) {
-        char page_key[R2_KEY_MAX];
-        r2_page_key(key, page_key);
-        r2_make_url(t.conf.public_url, page_w ? page_key : key, version, early_url, sizeof early_url);
-    }
-    g_r2_early = {};
-    g_r2_early.job = job;
-    str_set(g_r2_early.url, early_url);
+    // The link goes out once its file, the card's small copy and the page are up: a card fetched before is cached
+    // broken
     i64 up_us = now_us();
     // A session goes to editors: its file downloads when opened, named as the share is.
     bool session = path_is_session(w.src.s);
@@ -578,7 +557,6 @@ static void r2_upload_held(const R2Task &t)
     if (t.social.s[0]) DeleteFileW(t.social.s);
     if (err[0]) {
         if (!file_up && page_w && !t.keep) r2_delete_object(t.conf, thumb_key); // the picture went first
-        r2_early_failed(job);
         r2_job_end(job, false, "", err);
         return;
     }
@@ -637,13 +615,11 @@ static void r2_upload_held(const R2Task &t)
             r2_save_locked();
         }
         ReleaseSRWLockExclusive(&g_r2.lock);
-        r2_early_failed(job);
         r2_job_end(job, false, "", "The link's page didn't upload: try again");
         return;
     }
     if (page_w && !t.keep && !r2_put_page(t.conf, page, false)) { // no page, no link: a card would be cached
         r2_undo(t.conf, key, "");
-        r2_early_failed(job);
         r2_job_end(job, false, "", "The link's page didn't upload: try again");
         return;
     }
@@ -652,7 +628,6 @@ static void r2_upload_held(const R2Task &t)
     at = r2_find_locked(key);
     if (at < 0) { // gone while unlocked (deleted): nothing to hand out
         ReleaseSRWLockExclusive(&g_r2.lock);
-        r2_early_failed(job);
         r2_job_end(job, false, "", "The link was deleted");
         return;
     }
@@ -663,7 +638,7 @@ static void r2_upload_held(const R2Task &t)
                                       COUNT(plan));
     r2_save_locked();
     ReleaseSRWLockExclusive(&g_r2.lock);
-    r2_early_log(job, key, url, early_url, bytes + social_bytes, up_us);
+    r2_upload_log(job, key, bytes + social_bytes, up_us);
     if (!r2_job_end(job, true, url, "", key)) {
         if (!t.keep) r2_undo(t.conf, key, "");
         return;
@@ -913,11 +888,7 @@ static void r2_upload_rest(const R2Task &t)
     if (!paged) log_line("r2: job %u: the page didn't take the clip: it plays the small copy", job);
     log_line("r2: job %u: the clip (%lld bytes) is up in %.1f s, %.1f s after its link went out", job, bytes,
              (f64)(now_us() - up_us) / 1e6, (f64)(now_us() - out_us) / 1e6);
-    g_r2_early = {};
-    g_r2_early.job = job;
-    g_r2_early.out_us = out_us;
-    str_set(g_r2_early.url, url);
-    r2_early_log(job, key, url, url, bytes, up_us);
+    r2_upload_log(job, key, bytes, up_us, out_us);
     if (!r2_job_end(job, true, url, "", key)) r2_undo(t.conf, key, "");
 }
 

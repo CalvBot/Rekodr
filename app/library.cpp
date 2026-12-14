@@ -3552,7 +3552,7 @@ static void lib_uploads_poll()
             }
         } else {
             R2Job j = r2_job(u.id);
-            if (j.state == R2_UPLOADING && j.early && !u.handed) { // ready to paste as the last bytes go
+            if (j.state == R2_UPLOADING && j.early && !u.handed) { // ready to paste: the card is up, the clip to come
                 u.handed = true;
                 ImGui::SetClipboardText(j.url);
                 sound_event(SOUND_SHARE_READY);

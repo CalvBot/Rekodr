@@ -52,6 +52,32 @@ static u32 r2_fail_now(i32 slot, const char *error)
     return id;
 }
 
+// A new bucket link with a card, `small_h` tall (r2_social_height): its small copy is queued first, then the clip's
+// copy, `stem`, with every track when it's a `session`. The small copy and the page go up first and the link goes
+// out then, the clip after (r2_copy_part), as r2_share_copy's `card` does. False when the small copy couldn't be
+// queued: the link goes out with the clip. True when the job is under way or has failed.
+static bool r2_card_first(i32 slot, const char *stem, i32 small_h, bool session)
+{
+    R2Work &w = g_r2.work[slot];
+    f64 full_s = 0;
+    u32 card = save_social_copy(w.src, w.info, w.edit, "social", r2_social_bytes(), small_h, &w.preview, &full_s);
+    if (!card) {
+        log_line("r2: no small copy could be made first: the link goes out with the clip");
+        w.preview = 0;
+        return false;
+    }
+    w.full_save = save_link(w.src, w.info, w.edit, stem, w.aim, w.limit, 0, 0, session);
+    if (!w.full_save) {
+        save_cancel(card);
+        r2_fail_now(slot, "Too many saves are waiting");
+        return true;
+    }
+    w.save = card;
+    w.phase = 3;
+    w.social_h = small_h;
+    return true;
+}
+
 // Starts the copy for a job whose file has been probed.
 static void r2_start_copy(i32 slot)
 {
@@ -88,10 +114,12 @@ static void r2_start_copy(i32 slot)
     // A session in the bucket keeps its tracks (for editors), so cards always get their own one-track copy
     bool page = !strcmp(w.hosts, "r2") && g_app.config.share_link_page, session = path_is_session(w.src.s);
     f64 secs = w.edit.mode == EDIT_ADVANCED ? adv_len(w.edit) : pieces_len(w.edit, w.info.duration);
-    w.phase = page && (session || r2_social_height(secs, w.info.width, w.info.height, w.info.fps,
-                                                   w.info.track_count > 0, w.aim, r2_social_bytes()))
-                  ? 1 : 0;
+    i32 small_h = page ? r2_social_height(secs, w.info.width, w.info.height, w.info.fps, w.info.track_count > 0,
+                                          w.aim, r2_social_bytes())
+                       : 0;
+    w.phase = page && (session || small_h) ? 1 : 0;
     w.preview = 0;
+    if (page && small_h && !w.keep && r2_card_first(slot, stem, small_h, session)) return;
     if (strcmp(w.hosts, "r2") && w.aim > r2_social_bytes()) {
         // An uploader gets what a card plays, never more than r2_social_bytes(): the clip at a smaller
         // height, or a preview of its start
@@ -412,7 +440,8 @@ static void r2_copy_part(i32 slot, const SaveJobView &v)
         t.coming = w.limit > 0 ? w.limit : w.aim;
         t.social_h = w.social_h;
         t.preview = (f32)w.preview;
-        t.seconds = (f32)share_seconds(w.info, 0);
+        static const EditRecord none = {};
+        t.seconds = (f32)share_seconds(w.info, memcmp(&w.edit, &none, sizeof none) ? &w.edit : 0);
         t.days = w.days;
         t.page = true;
         w.phase = 4;

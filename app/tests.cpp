@@ -5486,11 +5486,8 @@ TEST(test_share_bench)
         HANDLE th = CreateThread(0, 0, bench_save_thread, &bs, 0, 0);
         Sleep(2000); // the save is encoding
         u64 t0 = GetTickCount64();
-        if (now) {
-            InterlockedExchange(&g_share_busy, 1);
-            share_lane_wait_held();
-        }
-        f64 load = gpu_encode_load();
+        if (now) InterlockedExchange(&g_share_busy, 1);
+        f64 load = now ? share_lane_load() : gpu_encode_load();
         u8 vendor = load >= EXPORT_GPU_BUSY ? VENDOR_CPU : VENDOR_NVENC;
         i64 bytes = 0;
         f64 enc = bench_encode(src, out, vendor, kbps, now == 1, &bytes);

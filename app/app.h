@@ -764,6 +764,7 @@ struct EditJob {
     f32        end_card;  // seconds of "Continues on the page" after the picture (save_social_copy's preview), 0 = none
     bool       tracks;    // Link: every sound track kept as Keep keeps them, nothing made louder (a shared session)
     bool       quiet;     // no sound or popup when it ends: Share's own copies, whose sound share.cpp plays
+    bool       fast;      // a sized encode in one fast pass (edit_encoder's `fast`): a link card's small copy
 };
 
 // The rows of Share's bitrate table (share_kbps) and what they start at: YouTube's recommended SDR upload

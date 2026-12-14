@@ -559,7 +559,7 @@ static void share_poll()
             else if (r.state == R2_DONE) share_end(j, true, r.url, "");
             else if (r.state == R2_FAILED) share_end(j, false, "", r.error);
             else {
-                if (r.early && !j.handed && !j.quiet) { // ready to paste as the last bytes go (r2_early_due)
+                if (r.early && !j.handed && !j.quiet) { // ready to paste: the card is up, the clip still to come
                     j.handed = true;
                     j.out_ms = GetTickCount64();
                     str_set(j.v.url, r.url); // the view shows the link as given

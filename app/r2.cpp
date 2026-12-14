@@ -69,7 +69,7 @@ struct R2Job {
     R2State state;
     f32     progress; // 0..1 within the current step
     char    url[512]; // once done, or once `early`
-    bool    early;    // the link went out before the upload ended (r2_early_due): url holds it, UPLOADING still
+    bool    early;    // the link went out before the clip was up (r2_upload_first): url holds it, UPLOADING still
     char    error[256];
     char    key[R2_KEY_MAX]; // the share it made (its history entry), "" when it gave an old link back
     char    undo[512];       // a custom uploader's DeletionURL for what it made, "" = none

@@ -792,11 +792,17 @@ static bool save_media_hold(void *ctx)
     return hold;
 }
 
-// For the share lane, before it picks an encoder by how busy the GPU is: a save encoding on the GPU is held first
-// (save_media_hold), up to a second, so its use isn't counted against the share.
-static void share_lane_wait_held()
+// How busy the GPU's video encoder is (gpu_encode_load), for the share lane picking an encoder: a save encoding on
+// the GPU is held first (save_media_hold), up to a second, and its encoder, which runs on until its queue is full,
+// is given up to SHARE_DRAIN_MS to stop, so its use isn't counted against the share.
+static const u64 SHARE_DRAIN_MS = 3000;
+static f64 share_lane_load()
 {
     for (i32 i = 0; i < 20 && g_save_gpu && !g_save_held; i++) Sleep(50);
+    f64 load = gpu_encode_load();
+    for (u64 t0 = GetTickCount64(); g_save_held && load >= EXPORT_GPU_BUSY && GetTickCount64() - t0 < SHARE_DRAIN_MS;)
+        load = gpu_encode_load();
+    return load;
 }
 
 // What a job's media work did to the video, for Share's log line (SaveWork.method): "stream copy", or "re-encode"
@@ -1537,7 +1543,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         j.graph = w->graph;
         MediaOut *o = media_add_output(&j, enc ? "vout" : "0:v", !enc);
         o->is_default = true; // players show the game; the webcam is there for editors
-        if (enc && copy) edit_encoder(o, plan.vendor, plan.video_kbps, req.kind == SAVE_SHARE && plan.limit > 0);
+        if (enc && copy)
+            edit_encoder(o, plan.vendor, plan.video_kbps, req.edit.fast || (req.kind == SAVE_SHARE && plan.limit > 0));
         else if (enc) edit_encoder(o, w->cfg.vendor, 0);
         else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
         if (cam) {
@@ -2882,7 +2889,8 @@ static bool share_rate(f64 seconds, i32 audio, i64 aim, i64 limit, f64 src_video
 
 // Output `o` as H.264 from `vendor`'s encoder: at `kbps`, or at a constant quality when 0. Every re-encode gets a
 // keyframe every SEGMENT_SECS, as the buffer has, so its clips seek and scrub as quickly as a stream copy. `fast`
-// (a Share squeezed under its max size) takes NVENC's fastest preset in one pass: about twice as fast as p6 with two.
+// (a Share squeezed under its max size, a link card's small copy) takes NVENC's fastest preset in one pass: about
+// twice as fast as p6 with two.
 static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps, bool fast)
 {
     char *opts = o->opts;
@@ -2996,8 +3004,7 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
     *p = {};
     p->vendor = w->cfg.vendor;
     if (p->vendor != VENDOR_CPU) {
-        if (w == &g_share_work) share_lane_wait_held();
-        f64 load = gpu_encode_load();
+        f64 load = w == &g_share_work ? share_lane_load() : gpu_encode_load();
         if (load >= EXPORT_GPU_BUSY) {
             log_line("save %u: the GPU's video encoder is %.0f%% busy, so it's made on the CPU", req.id, load);
             p->vendor = VENDOR_CPU;
@@ -3272,8 +3279,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     // Recording wins: with the GPUs' video encoders busy, a re-encode is made on the CPU
     u8 vendor = w->cfg.vendor;
     if (reencode && vendor != VENDOR_CPU) {
-        if (w == &g_share_work) share_lane_wait_held();
-        f64 load = gpu_encode_load();
+        f64 load = w == &g_share_work ? share_lane_load() : gpu_encode_load();
         if (load >= EXPORT_GPU_BUSY) {
             log_line("save %u: the GPU's video encoder is %.0f%% busy, so it's made on the CPU", req.id, load);
             vendor = VENDOR_CPU;
@@ -3440,7 +3446,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         MediaOut *vo;
         if (reencode) {
             vo = media_add_output(&mj, j.end_card > 0 ? "vend" : fit_w ? "vfit" : pic, false);
-            edit_encoder(vo, vendor, sized ? video_kbps : fit_kbps, sized && share && limit > 0);
+            edit_encoder(vo, vendor, sized ? video_kbps : fit_kbps, sized && (j.fast || (share && limit > 0)));
         } else {
             vo = media_add_output(&mj, "0:v:0", true);
         }
@@ -3769,13 +3775,14 @@ static u32 save_edit(SaveKind kind, const EditJob &job)
 // bitrate for `aim`, under `limit` (0 = no limit). With no aim it's encoded at about the source's quality. Follow it
 // with save_view(id) like any save; the caller deletes the file once it's done with it. Returns the job id, or 0 if
 // it couldn't be queued. With `max_h` the picture is made at most that tall and 1920 wide (link_fit_size), and
-// with `end_card` it ends on that many seconds of END_CARD_TEXT.
+// with `end_card` it ends on that many seconds of END_CARD_TEXT; with `fast` it's encoded in one fast pass.
 static u32 save_link(const Path &src, const MediaInfo &info, const EditRecord &edit, const char *stem, i64 aim = 0,
-                     i64 limit = 0, i32 max_h = 0, f32 end_card = 0, bool tracks = false)
+                     i64 limit = 0, i32 max_h = 0, f32 end_card = 0, bool tracks = false, bool fast = false)
 {
     static EditJob j;
     j = {};
     j.tracks = tracks;
+    j.fast = fast;
     j.aim_bytes = aim;
     j.limit_bytes = limit;
     j.max_h = max_h;
@@ -3898,13 +3905,13 @@ static u32 save_social_copy(const Path &src, const MediaInfo &info, const EditRe
     if (!preview) {
         if (max_h <= 0 || !social_whole_fits(full, audio, budget, low)) return 0;
         i64 aim = (i64)((target + (audio ? SHARE_AUDIO_KBPS : 0)) * 125 / 0.98 * full);
-        return save_link(src, info, edit, stem, aim < most ? aim : most, budget, max_h);
+        return save_link(src, info, edit, stem, aim < most ? aim : most, budget, max_h, 0, false, true);
     }
     static EditRecord cut;
     cut = edit;
     edit_first(&cut, info.duration, preview);
     i64 aim = (i64)((low + (audio ? SHARE_AUDIO_KBPS : 0)) * 125 / 0.98 * (preview + END_CARD_S));
-    u32 id = save_link(src, info, cut, stem, aim < most ? aim : most, budget, SOCIAL_H, END_CARD_S);
+    u32 id = save_link(src, info, cut, stem, aim < most ? aim : most, budget, SOCIAL_H, END_CARD_S, false, true);
     if (id) log_line("social %u: preview, first %.0f of %.0f s", id, preview, full);
     return id;
 }
@@ -3929,6 +3936,7 @@ static u32 save_social_range(i64 from, i64 to, const Path &buffer, const MediaIn
     str_set(e.stem, "social");
     e.limit_bytes = budget;
     e.quiet = true;
+    e.fast = true;
     if (!preview) {
         if (max_h <= 0 || !social_whole_fits(full, audio, budget, low)) return 0;
         i64 aim = (i64)((target + (audio ? SHARE_AUDIO_KBPS : 0)) * 125 / 0.98 * full);

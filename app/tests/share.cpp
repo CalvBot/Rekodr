@@ -376,56 +376,35 @@ TEST(test_share_says_ready)
     T(toast_has_second(s));
 }
 
-// When a link goes out: a little before a small upload ends, at the end of a big one, never before the speed is known
-TEST(test_share_early)
+// A new bucket link's small copy is queued first, made in one fast pass, and the clip's copy after it: the link
+// goes out once the small copy and the page are up (r2_upload_first), the clip into it after (r2_upload_rest). No
+// worker runs: the requests are only read.
+TEST(test_share_card_first)
 {
-    const i64 MB = 1000000;
-    T(r2_early_lead(0) == R2_EARLY_LEAD_S && r2_early_lead(R2_EARLY_BIG) == 0 && r2_early_lead(4 * R2_EARLY_BIG) == 0);
-    T(fabs(r2_early_lead(R2_EARLY_BIG / 2) - R2_EARLY_LEAD_S / 2) < 1e-9);
-    T(r2_early_lead(10 * MB) > 1.9 && r2_early_lead(10 * MB) <= R2_EARLY_LEAD_S);
-    // Too little measured: not yet, whatever is left
-    T(r2_early_eta(MB, 5 * MB, 0.2) < 0 && r2_early_eta(MB, 1000, 2.0) < 0 && !r2_early_due(10 * MB, 1, 1000, 2.0));
-    // 5 MB a second: 1 MB left is 0.2 s and the tail, out; 8 MB left is 1.6 s and the tail, past the lead
-    T(fabs(r2_early_eta(MB, 5 * MB, 1.0) - (0.2 + R2_EARLY_TAIL_S)) < 1e-9);
-    T(r2_early_due(10 * MB, MB, 5 * MB, 1.0) && r2_early_due(10 * MB, 7 * MB, 5 * MB, 1.0));
-    T(!r2_early_due(10 * MB, 8 * MB, 5 * MB, 1.0));
-    // A 1 GB upload's link goes at its end: even its last byte, by the estimate, isn't early enough
-    T(!r2_early_due(R2_EARLY_BIG, 0, 500 * MB, 10.0) && !r2_early_due(2 * R2_EARLY_BIG, 1, 500 * MB, 10.0));
-    // Half way to 1 GB: about a second before
-    T(r2_early_due(R2_EARLY_BIG / 2, 20 * MB, 100 * MB, 2.0));
-    T(!r2_early_due(R2_EARLY_BIG / 2, 30 * MB, 100 * MB, 2.0));
-
-    // On the worker: the first bytes start the clock; once due, the job says so with its link, still uploading
+    save_stop();
+    static Saving keep_saving;
+    keep_saving = g_app.saving;
+    g_share_q.thread = GetCurrentThread(); // a pseudo handle: save_queue starts no worker
+    g_share_q.count = 0;
+    f32 keep_mb = g_app.config.social_copy_mb;
+    g_app.config.social_copy_mb = 200;
     i32 slot = r2_new_job();
     T(slot >= 0);
-    u32 id = g_r2.jobs[slot].id;
-    g_r2.jobs[slot].state = R2_UPLOADING;
-    g_r2_early = {};
-    g_r2_early.job = id;
-    str_set(g_r2_early.url, "https://clips.example/AbCdEfGh12345678");
-    R2Progress p = {id, 100 * 1024, 10 * MB};
-    r2_early_sent(p);
-    T(g_r2_early.start_us && g_r2_early.base == p.done && !g_r2_early.out_us && !r2_job(id).early);
-    g_r2_early.start_us -= 1000000; // a second later, 2 MB more went: 7.9 MB left is 4 s, not yet
-    p.done += 2 * MB;
-    r2_early_sent(p);
-    T(!g_r2_early.out_us && !r2_job(id).early);
-    p.done = 9 * MB; // 1 MB left
-    r2_early_sent(p);
-    R2Job r = r2_job(id);
-    T(g_r2_early.out_us && r.early && r.state == R2_UPLOADING);
-    T(!strcmp(r.url, "https://clips.example/AbCdEfGh12345678"));
-    p.done = 10 * MB; // once only
-    i64 out = g_r2_early.out_us;
-    r2_early_sent(p);
-    T(g_r2_early.out_us == out);
-    // Another job's bytes don't count
-    g_r2_early.out_us = 0;
-    p.job = id + 1;
-    r2_early_sent(p);
-    T(!g_r2_early.out_us);
-    g_r2_early = {};
+    R2Work &w = g_r2.work[slot];
+    wcscpy(w.src.s, L"C:\\Clips\\a.mp4");
+    w.info.width = 1920, w.info.height = 1080, w.info.fps = 60, w.info.duration = 120, w.info.track_count = 1;
+    w.aim = w.limit = 2 * r2_social_bytes();
+    i32 small_h = r2_social_height(120, 1920, 1080, 60, true, w.aim, r2_social_bytes());
+    T(small_h == SOCIAL_H && r2_card_first(slot, "a", small_h, false));
+    T(w.phase == 3 && w.social_h == small_h && g_share_q.count == 2 && w.save == g_share_q.items[0].id &&
+      w.full_save == g_share_q.items[1].id);
+    T(g_share_q.items[0].edit.fast && !g_share_q.items[1].edit.fast && g_share_q.items[1].edit.aim_bytes == w.aim);
+    g_share_q.count = 0;
+    g_share_q.thread = 0;
+    g_app.saving = keep_saving;
+    g_app.config.social_copy_mb = keep_mb;
     g_r2.jobs[slot] = {};
+    g_r2.work[slot] = {};
 }
 
 // The Worker's notes of Discord's fetches are read once their time comes, logged and deleted
@@ -453,8 +432,7 @@ TEST(test_share_discord_notes)
     t.conf = conf;
     g_r2.discord_count = 0;
     // An upload that ended now waits; one that ended long ago is read
-    g_r2_early = {};
-    r2_early_log(7, "rekodr/AbCdEfGh12345678/clip.mp4", "u", "", 1000, now_us() - 1000000);
+    r2_upload_log(7, "rekodr/AbCdEfGh12345678/clip.mp4", 1000, now_us() - 1000000);
     T(g_r2.discord_count == 1 && !strcmp(g_r2.discord[0].key, "rekodr/AbCdEfGh12345678/clip.mp4"));
     r2_run_discord(t);
     T(g_net.n == 0 && g_r2.discord_count == 1);
@@ -467,7 +445,7 @@ TEST(test_share_discord_notes)
     for (i32 i = 0; i < COUNT(g_r2.discord) + 3; i++) {
         char key[R2_KEY_MAX];
         snprintf(key, sizeof key, "rekodr/k%d/clip.mp4", i);
-        r2_early_log(7, key, "u", "", 1000, now_us());
+        r2_upload_log(7, key, 1000, now_us());
     }
     T(g_r2.discord_count == COUNT(g_r2.discord) && !strcmp(g_r2.discord[0].key, "rekodr/k3/clip.mp4"));
     g_r2.discord_count = 0;
