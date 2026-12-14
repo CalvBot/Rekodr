@@ -67,11 +67,13 @@ static const char *encoder_name(i32 vendor, const char *codec)
 }
 
 // What goes after ddagrab in the capture graph. NVENC and AMF take its D3D11 textures as they are; QSV maps them
-// to its own surfaces (its encoders want NV12); the CPU needs them in memory.
+// to its own surfaces (its encoders want NV12, which its VPP makes in BT.601 at limited range, as NVENC does); the
+// CPU needs them in memory.
 static const char *capture_filter(i32 vendor)
 {
     switch (vendor) {
-    case VENDOR_QSV: return ",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12";
+    case VENDOR_QSV:
+        return ",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:out_color_matrix=bt470bg:out_range=limited";
     case VENDOR_CPU: return ",hwdownload,format=bgra,format=yuv420p";
     default: return "";
     }
@@ -84,7 +86,9 @@ static void capture_filter_scaled(i32 vendor, i32 w, i32 h, char *out, i32 cap)
 {
     if (w <= 0 || h <= 0) { snprintf(out, cap, "%s", capture_filter(vendor)); return; }
     switch (vendor) {
-    case VENDOR_QSV: snprintf(out, cap, ",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:w=%d:h=%d", w, h); break;
+    case VENDOR_QSV:
+        snprintf(out, cap, "%s:w=%d:h=%d", capture_filter(vendor), w, h);
+        break;
     case VENDOR_CPU: snprintf(out, cap, ",hwdownload,format=bgra,scale=%d:%d:flags=bilinear,format=yuv420p", w, h); break;
     case VENDOR_AMF: snprintf(out, cap, ",hwdownload,format=bgra,scale=%d:%d:flags=bilinear:threads=0,format=nv12", w, h); break;
     default: snprintf(out, cap, ",hwdownload,format=bgra,scale=%d:%d:flags=bilinear:threads=0", w, h); break;
@@ -916,7 +920,27 @@ static bool cap_pull(Capture *c, CapRun *r)
     return e < 0 ? cap_fail(c, "capturing", e) : true;
 }
 
-// The encoder, shaped by the sink and a frame (its colours, as the command line takes them).
+// The colours a master is coded in, which its tags say, from a frame like the ones the encoder gets. The screen's BGRA
+// goes into NVENC and AMF as it is: NVENC codes it in BT.601 at limited range whatever it is told, and AMF codes it as
+// its tags ask, so both are told that. Frames already in YUV are coded as they are: those that name no YUV matrix come
+// from FFmpeg's scaler, which makes BT.601 then, at the range they say.
+static void cap_colours(AVCodecContext *e, const AVFrame *like)
+{
+    e->color_range = like->color_range;
+    e->color_primaries = like->color_primaries;
+    e->color_trc = like->color_trc;
+    e->colorspace = like->colorspace;
+    AVPixelFormat fmt = e->hw_frames_ctx ? ((AVHWFramesContext *)e->hw_frames_ctx->data)->sw_format : e->pix_fmt;
+    const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(fmt);
+    if (d && (d->flags & AV_PIX_FMT_FLAG_RGB)) {
+        e->colorspace = AVCOL_SPC_BT470BG;
+        e->color_range = AVCOL_RANGE_MPEG;
+    } else if (like->colorspace == AVCOL_SPC_RGB || like->colorspace == AVCOL_SPC_UNSPECIFIED) {
+        e->colorspace = AVCOL_SPC_BT470BG;
+    }
+}
+
+// The encoder, shaped by the sink and a frame (cap_colours).
 static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *opts, i32 fps, bool global_header,
                         const AVFrame *like)
 {
@@ -931,10 +955,7 @@ static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *
     e->sample_aspect_ratio = AVRational{1, 1};
     e->time_base = AVRational{1, fps};
     e->framerate = AVRational{fps, 1};
-    e->color_range = like->color_range;
-    e->color_primaries = like->color_primaries;
-    e->color_trc = like->color_trc;
-    e->colorspace = like->colorspace;
+    cap_colours(e, like);
     if (global_header) e->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     AVDictionary *d = 0;
     for (i32 i = 0; opts && i < opts->n; i++) av_dict_set(&d, opts->o[i].k, opts->o[i].v, 0);

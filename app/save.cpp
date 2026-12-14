@@ -965,7 +965,7 @@ static bool stream_heads_same(const StreamHead &a, const StreamHead &b)
 
 // The recorder's options for a smart cut's end, `opts`, with what its stream header says that the frames and the
 // encoder's defaults don't: the profile (NVENC picks High for the screen's textures, Main for frames from memory) and
-// the colour (the screen's RGB, full range), unless the options name them already.
+// the colours, unless the options name them already.
 static void smart_end_opts(char *opts, i32 cap, const StreamHead &a)
 {
     char name[32] = {};
@@ -1015,11 +1015,9 @@ static i32 smart_end(SaveWork *w, i32 n, i32 i, f64 from_s, f64 to_s, const Path
     i32 len = snprintf(graph, sizeof graph, "[0:v]trim=start=%.6f", from_s > 0 ? from_s : 0.0);
     if (to_s >= 0) len += snprintf(graph + len, sizeof graph - len, ":end=%.6f", to_s);
     // In the time base and at the frame rate the recorder's encoder has (1/fps, fps), which its stream header carries;
-    // settb only restamps the frames, where an fps filter can drop the last one. A recording made from the screen's
-    // RGB (NVENC and AMF take its BGRA textures as they are) is encoded from BGRA too.
-    bool rgb = a.space == AVCOL_SPC_RGB;
+    // settb only restamps the frames, where an fps filter can drop the last one.
     snprintf(graph + len, sizeof graph - len, ",setpts=PTS-STARTPTS,settb=1/%d,format=%s[v]", fps,
-             rgb ? "bgra" : w->cfg.rec_vendor == VENDOR_QSV ? "nv12" : "yuv420p");
+             w->cfg.rec_vendor == VENDOR_QSV ? "nv12" : "yuv420p");
     MediaJob &j = w->job;
     media_job_reset(&j);
     media_add_input(&j, list, true);

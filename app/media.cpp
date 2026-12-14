@@ -546,6 +546,12 @@ static bool media_queue_frame(MediaGraph *g, MediaGIn *gi, AVFrame *f)
         av_channel_layout_uninit(&f->ch_layout);
         av_channel_layout_default(&f->ch_layout, n);
     }
+    // A picture's colours its stream leaves unnamed are the ones its file's header names
+    if (f->width) {
+        const AVCodecParameters *cp = r->in[gi->in].fmt->streams[gi->stream]->codecpar;
+        if (f->colorspace == AVCOL_SPC_UNSPECIFIED) f->colorspace = cp->color_space;
+        if (f->color_range == AVCOL_RANGE_UNSPECIFIED) f->color_range = cp->color_range;
+    }
     AVFrame *mine = av_frame_alloc();
     if (!mine) { media_fail(r, "out of memory"); return false; }
     av_frame_move_ref(mine, f);
@@ -721,8 +727,14 @@ static bool media_link_source(MediaGraph *g, MediaGIn *gi, AVFilterContext *to, 
         i32 fmt = f ? f->format : gi->dec->pix_fmt;
         AVRational sar = f ? f->sample_aspect_ratio : gi->dec->sample_aspect_ratio;
         AVRational fr = gi->dec->framerate;
-        snprintf(args, sizeof args, "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d", w, h, fmt,
-                 st->time_base.num, st->time_base.den, sar.num ? sar.num : 1, sar.den ? sar.den : 1);
+        // and its colours, which the graph's pictures and so the encoders take on (a YUV stream that says it's RGB
+        // says nothing)
+        i32 space = f ? f->colorspace : gi->dec->colorspace, range = f ? f->color_range : gi->dec->color_range;
+        const AVPixFmtDescriptor *pd = av_pix_fmt_desc_get((AVPixelFormat)fmt);
+        if (space == AVCOL_SPC_RGB && pd && !(pd->flags & AV_PIX_FMT_FLAG_RGB)) space = AVCOL_SPC_UNSPECIFIED;
+        snprintf(args, sizeof args,
+                 "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d:colorspace=%d:range=%d", w, h, fmt,
+                 st->time_base.num, st->time_base.den, sar.num ? sar.num : 1, sar.den ? sar.den : 1, space, range);
         if (fr.num > 0 && fr.den > 0) {
             size_t l = strlen(args);
             snprintf(args + l, sizeof args - l, ":frame_rate=%d/%d", fr.num, fr.den);
@@ -859,6 +871,15 @@ static bool media_open_encoder(MediaGraph *g, MediaGOut *go)
         e->framerate = o.fps > 0 ? AVRational{o.fps, 1} : av_buffersink_get_frame_rate(s);
         e->color_range = av_buffersink_get_color_range(s);
         e->colorspace = av_buffersink_get_colorspace(s);
+        // Primaries and transfer from the first video read, which the graph doesn't change: MP4 writes its colours
+        // only with all of them
+        for (i32 i = 0; i < g->gin_count; i++) {
+            const AVCodecContext *d = g->gin[i].dec;
+            if (!d || d->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+            e->color_primaries = d->color_primaries;
+            e->color_trc = d->color_trc;
+            break;
+        }
         if (AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(s)) e->hw_frames_ctx = av_buffer_ref(hw);
         if (o.key_secs > 0) {
             f64 fps = e->framerate.num > 0 && e->framerate.den > 0 ? av_q2d(e->framerate) : 60.0;

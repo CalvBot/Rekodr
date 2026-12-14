@@ -3753,8 +3753,9 @@ TEST(test_capture_run)
     }
 }
 
-// The middle pixel of a file's first picture, as Y, Cb, Cr (decoded as 4:2:0).
-static bool pv_test_pixel(const Path &file, i32 *y, i32 *cb, i32 *cr)
+// The middle pixel of a file's first picture, as Y, Cb, Cr (decoded as 4:2:0), and the colours the decoded picture
+// says it has: the H.264 stream's own, where it names them.
+static bool pv_test_pixel(const Path &file, i32 *y, i32 *cb, i32 *cr, i32 *range = 0, i32 *space = 0)
 {
     char u8[MAX_PATH * 3];
     wide_to_utf8(file.s, u8, sizeof u8);
@@ -3779,6 +3780,8 @@ static bool pv_test_pixel(const Path &file, i32 *y, i32 *cb, i32 *cr)
             *y = f->data[0][(f->height / 2) * f->linesize[0] + f->width / 2];
             *cb = f->data[1][(f->height / 4) * f->linesize[1] + f->width / 4];
             *cr = f->data[2][(f->height / 4) * f->linesize[2] + f->width / 4];
+            if (range) *range = f->color_range;
+            if (space) *space = f->colorspace;
             ok = true;
         }
     }
@@ -3790,8 +3793,8 @@ static bool pv_test_pixel(const Path &file, i32 *y, i32 *cb, i32 *cr)
 }
 
 // The previews' colours. A BGRA picture of one colour on the GPU, as a capture hands it over, becomes BT.709 limited
-// range in the buffer's preview. NVENC's own master of it is 4:2:0 BT.601 at limited range, tagged as RGB at full
-// range; a clip preview made from that master comes out the same as the buffer's.
+// range in the buffer's preview. NVENC's own master of it is 4:2:0 BT.601 at limited range; a clip preview made from
+// that master comes out the same as the buffer's.
 TEST(test_preview_colours)
 {
     if (!capture_probe(VENDOR_NVENC, "h264")) {
@@ -3828,13 +3831,13 @@ TEST(test_preview_colours)
         Path run = {};
         swprintf(run.s, MAX_PATH, L"%srekodr-test-pvcolour-%u-%d", temp, GetCurrentProcessId(), b);
         SHCreateDirectoryExW(0, run.s, 0);
-        // The master, as cap_encoder opens it: tagged with the BGRA frame's colours
+        // The master, as cap_encoder opens it (cap_colours)
         const AVCodec *nv = avcodec_find_encoder_by_name("h264_nvenc");
         AVCodecContext *m = avcodec_alloc_context3(nv);
         m->width = W, m->height = H, m->pix_fmt = AV_PIX_FMT_D3D11, m->hw_frames_ctx = av_buffer_ref(pool);
         m->time_base = {1, 30}, m->framerate = {30, 1}, m->max_b_frames = 0;
         m->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-        m->color_range = AVCOL_RANGE_JPEG, m->colorspace = AVCOL_SPC_RGB;
+        m->color_range = AVCOL_RANGE_MPEG, m->colorspace = AVCOL_SPC_BT470BG;
         m->color_primaries = AVCOL_PRI_BT709, m->color_trc = AVCOL_TRC_IEC61966_2_1;
         T(avcodec_open2(m, nv, 0) >= 0);
         PvFile mf;
@@ -3884,6 +3887,119 @@ TEST(test_preview_colours)
     }
     av_frame_free(&sw);
     av_buffer_unref(&dev);
+}
+
+// Y, Cb, Cr of an sRGB colour in BT.709 (hd) or BT.601, at full or limited range.
+static void test_yuv_of(i32 r, i32 g, i32 b, bool hd, bool full, i32 *y, i32 *cb, i32 *cr)
+{
+    f64 kr = hd ? 0.2126 : 0.299, kb = hd ? 0.0722 : 0.114;
+    f64 l = kr * r + (1 - kr - kb) * g + kb * b;
+    f64 ys = full ? 1.0 : 219.0 / 255, cs = full ? 1.0 : 224.0 / 255;
+    *y = (i32)lround((full ? 0 : 16) + ys * l);
+    *cb = (i32)lround(128 + cs * (b - l) / (2 * (1 - kb)));
+    *cr = (i32)lround(128 + cs * (r - l) / (2 * (1 - kr)));
+}
+
+// A master of one colour, made as the recorder makes one: the screen's BGRA (tagged as gfxcapture tags it) on the GPU
+// of D3D11 adapter `adapter` (-1: the default one), then `filter` (capture_filter's), then cap_encoder's `encoder`.
+// False when that GPU can't run it.
+static bool test_colour_master(const char *encoder, const char *filter, i32 adapter, const Path &file)
+{
+    Capture c = {};
+    CapRun r = {};
+    t_media_lines = cap_line; // a GPU that can't run it says so on its own lines, which aren't the test's
+    t_media_lines_ctx = &c;
+    char a[8];
+    snprintf(a, sizeof a, "%d", adapter);
+    bool ok = adapter < 0 || av_hwdevice_ctx_create(&r.device, AV_HWDEVICE_TYPE_D3D11VA, a, 0, 0) >= 0;
+    char graph[384];
+    snprintf(graph, sizeof graph,
+             "color=c=0xC86432:s=1280x720:r=30:d=0.2,format=bgra,"
+             "setparams=range=pc:colorspace=gbr:color_primaries=bt709:color_trc=iec61966-2-1,hwupload%s",
+             filter);
+    ok = ok && cap_graph(&c, &r, graph, true) && cap_pull(&c, &r) && cap_encoder(&c, &r, encoder, 0, 30, true, r.frame);
+    PvFile out = {};
+    ok = ok && pv_file_open(&out, file, "matroska", r.enc);
+    for (i64 n = 0; ok; n++) {
+        r.frame->pts = n;
+        ok = avcodec_send_frame(r.enc, r.frame) >= 0;
+        av_frame_unref(r.frame);
+        while (ok && avcodec_receive_packet(r.enc, r.pkt) >= 0) ok = pv_file_write(&out, r.pkt, r.enc->time_base);
+        if (ok && !cap_pull(&c, &r)) break;
+    }
+    ok = ok && r.closed && avcodec_send_frame(r.enc, 0) >= 0;
+    while (ok && avcodec_receive_packet(r.enc, r.pkt) >= 0) ok = pv_file_write(&out, r.pkt, r.enc->time_base);
+    ok = pv_file_close(&out, ok) && ok;
+    cap_run_free(&r);
+    t_media_lines = 0;
+    return ok;
+}
+
+// The matrix a file's tags name, BT.601's two names counted as one; -1 when they name no YUV matrix.
+static i32 test_yuv_matrix(i32 space)
+{
+    if (space == AVCOL_SPC_BT470BG || space == AVCOL_SPC_SMPTE170M) return AVCOL_SPC_BT470BG;
+    return space == AVCOL_SPC_BT709 ? AVCOL_SPC_BT709 : -1;
+}
+
+// A file's tags, in its header and in its H.264 stream, name the colours its picture of (200, 100, 50) decodes to, as
+// a player decodes it (AMF's stream leaves the matrix out, for the header to name). `what` names the file in the
+// lines printed.
+static void test_colours_true(const Path &file, const char *what)
+{
+    StreamHead h = {};
+    i32 y = 0, cb = 0, cr = 0, range = 0, space = 0, wy, wcb, wcr;
+    T(stream_head(file, &h) && pv_test_pixel(file, &y, &cb, &cr, &range, &space));
+    test_yuv_of(200, 100, 50, h.space == AVCOL_SPC_BT709, h.range == AVCOL_RANGE_JPEG, &wy, &wcb, &wcr);
+    printf("test_master_colours: %s: header range %d matrix %d, stream range %d matrix %d, %d %d %d (want %d %d %d)\n",
+           what, h.range, h.space, range, space, y, cb, cr, wy, wcb, wcr);
+    T(test_yuv_matrix(h.space) >= 0 &&
+      (space == AVCOL_SPC_UNSPECIFIED || test_yuv_matrix(h.space) == test_yuv_matrix(space)));
+    T(h.range != AVCOL_RANGE_UNSPECIFIED && h.range == range);
+    T(abs(y - wy) <= 2 && abs(cb - wcb) <= 2 && abs(cr - wcr) <= 2);
+}
+
+// Each way the recorder makes a master tags it with the colours it is coded in, the same in the file's header as in
+// the H.264 stream. Every encoder this PC has, on whichever of its GPUs runs it, at the screen's size and scaled. A
+// re-encode of a master and a copy of its stream into MP4, as a Share makes them, carry the colours on.
+TEST(test_master_colours)
+{
+    media_init();
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path file = {}, share = {};
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-mastercolour-%u.mkv", temp, GetCurrentProcessId());
+    swprintf(share.s, MAX_PATH, L"%srekodr-test-mastercolour-%u.mp4", temp, GetCurrentProcessId());
+    i32 made = 0;
+    for (i32 v = 0; v < VENDOR_COUNT; v++)
+        for (i32 scaled = 0; scaled < 2; scaled++) {
+            char filter[160], what[64];
+            capture_filter_scaled(v, scaled ? 960 : 0, scaled ? 540 : 0, filter, sizeof filter);
+            const char *enc = encoder_name(v, "h264");
+            i32 adapter = -1;
+            while (adapter < 4 && !test_colour_master(enc, filter, adapter, file)) adapter++;
+            if (adapter == 4) continue;
+            made++;
+            snprintf(what, sizeof what, "%s%s", enc, scaled ? " scaled" : "");
+            test_colours_true(file, what);
+            for (i32 copy = 0; copy < 2; copy++) {
+                MediaJob j;
+                media_job_reset(&j);
+                media_add_input(&j, file, false);
+                if (!copy) j.graph = "[0:v]scale=640:360,format=yuv420p[v]";
+                MediaOut *o = media_add_output(&j, copy ? "0:v" : "v", copy != 0);
+                if (!copy) str_set(o->encoder, "libx264"), str_set(o->opts, "preset=ultrafast");
+                o->is_default = true;
+                j.out_path = share;
+                str_set(j.out_format, "mp4");
+                T(media_run(&j) == 0);
+                snprintf(what, sizeof what, "%s%s, %s", enc, scaled ? " scaled" : "", copy ? "copied" : "re-encoded");
+                test_colours_true(share, what);
+                DeleteFileW(share.s);
+            }
+            DeleteFileW(file.s);
+        }
+    T(made >= 2);
 }
 
 // A clip's preview: 540 lines at the clip's frame rate up to 60, its timing, and its audio streams copied as they are

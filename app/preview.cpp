@@ -241,14 +241,9 @@ static bool pv_scale(PvScaler *s, const AVFrame *in, AVFrame *out)
     return ok;
 }
 
-// How a YUV frame's colours are coded: BT.709 or BT.601, full range or limited. One tagged with the RGB matrix is
-// one of our recorder's masters: NVENC turns the captured BGRA into BT.601 at limited range, whatever the tags say.
+// How a YUV frame's colours are coded: BT.709 or BT.601, full range or limited.
 static void pv_yuv_colours(const AVFrame *f, bool *hd, bool *full)
 {
-    if (f->colorspace == AVCOL_SPC_RGB) {
-        *hd = *full = false;
-        return;
-    }
     *hd = f->colorspace == AVCOL_SPC_BT709 || (f->colorspace == AVCOL_SPC_UNSPECIFIED && f->height >= 720);
     *full = f->color_range == AVCOL_RANGE_JPEG;
 }
