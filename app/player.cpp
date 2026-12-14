@@ -464,10 +464,18 @@ static DWORD WINAPI pscrub_thread(void *)
 
         ScrubAnswer ans;
         u8 *px = 0;
+        f64 t0 = scrub_ms();
         if (!scrub_ask(&g_scrub, a, &ans, &px)) {
             DEV_LOG("player %d: no scrub picture at %.3f s: %s", id, a.at, ans.err);
             continue;
         }
+        g_pscrub_ask_ms += scrub_ms() - t0;
+        g_pscrub_took.open += ans.took.open;
+        g_pscrub_took.decode += ans.took.decode;
+        g_pscrub_took.down += ans.took.down;
+        g_pscrub_took.scale += ans.took.scale;
+        g_pscrub_took.decoded += ans.took.decoded;
+        g_pscrub_took_n++;
         AcquireSRWLockExclusive(&g_pscrub.lock);
         free(g_pscrub.px);
         g_pscrub.px = px;

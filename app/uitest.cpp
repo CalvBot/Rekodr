@@ -172,11 +172,19 @@ static void uit_rendered()
     g_uit.hash = h;
 }
 
+static void uit_scrub_presented(i64 now);
+
+// The editor's scrub asks answered so far (player.cpp adds to them), their round trips and the worker's parts
+static ScrubTimes g_pscrub_took;
+static i32        g_pscrub_took_n;
+static f64        g_pscrub_ask_ms;
+
 // After Present: when it was shown, and how long since the frame before
 static void uit_presented()
 {
     if (!g_uit.on) return;
     i64 now = clock_qpc();
+    uit_scrub_presented(now);
     if (g_uit_time.on && g_uit_time.in_t) {
         if (g_uit_time.first_t < 0) g_uit_time.first_t = now;
         if (g_uit_time.change_t < 0) g_uit_time.change_t = now;
@@ -372,18 +380,38 @@ static void uit_measure_report(const char *what)
 // the release the exact frame at the playhead showed.
 static struct {
     bool on, down, player; // the editor's player, else the Timeline's preview
-    u64  t_down, t_up, last_draw, first_ms, max_draw_gap, exact_ms; // exact_ms: 1 + the time, 0 not yet
-    i64  key;
-    i32  frames;
+    u64  t_down, t_up, first_ms, max_draw_gap, exact_ms; // exact_ms: 1 + the time, 0 not yet
+    i64  key, last_draw;   // last_draw: QPC
+    i32  frames, draws, late; // late: draws more than 20 ms after the one before
+    f64  draw_ms;          // all the time between draws, for the average
+    char longest[320];     // where the frame before the longest gap spent its time (frame_parts_text)
 } g_uit_scrub;
+
+// After Present, while dragging: how long since the frame before, and where a frame's time went when it was the
+// longest yet
+static void uit_scrub_presented(i64 now)
+{
+    if (!g_uit_scrub.on || !g_uit_scrub.down) {
+        g_uit_scrub.last_draw = 0;
+        return;
+    }
+    if (g_uit_scrub.last_draw) {
+        f64 gap = uit_ms(now - g_uit_scrub.last_draw);
+        g_uit_scrub.draws++;
+        g_uit_scrub.draw_ms += gap;
+        if (gap > 20) g_uit_scrub.late++;
+        if ((u64)gap > g_uit_scrub.max_draw_gap) {
+            g_uit_scrub.max_draw_gap = (u64)gap;
+            frame_parts_text(g_uit_scrub.longest, sizeof g_uit_scrub.longest);
+        }
+    }
+    g_uit_scrub.last_draw = now;
+}
 
 static void uit_scrub_frame()
 {
     if (!g_uit_scrub.on) return;
     u64 ms = GetTickCount64();
-    if (g_uit_scrub.down && g_uit_scrub.last_draw && ms - g_uit_scrub.last_draw > g_uit_scrub.max_draw_gap)
-        g_uit_scrub.max_draw_gap = ms - g_uit_scrub.last_draw;
-    g_uit_scrub.last_draw = ms;
     const UitSeen &s = g_uit_seen_last;
     i64 key = g_uit_scrub.player ? (i64)s.picture : s.frame_key;
     if (g_uit_scrub.down && key && key != g_uit_scrub.key) {
@@ -407,6 +435,20 @@ static void uit_scrub_report(const char *what, i32 drag_ms)
     log_line("uitest: %s: %d frames while dragging (%.1f /s), the first %llu ms after the press, the window drawn at "
              "least every %llu ms, the exact frame %llu ms after the release",
              what, g_uit_scrub.frames, fps, g_uit_scrub.first_ms, g_uit_scrub.max_draw_gap, exact);
+    if (g_uit_scrub.player && g_pscrub_took_n) {
+        f64 n = g_pscrub_took_n;
+        log_line("uitest: %s: %d asks, each %.1f ms there and back: open %.1f, decode %.1f (%.1f frames), down %.1f, "
+                 "scale %.1f", what, g_pscrub_took_n, g_pscrub_ask_ms / n, g_pscrub_took.open / n,
+                 g_pscrub_took.decode / n, g_pscrub_took.decoded / n, g_pscrub_took.down / n,
+                 g_pscrub_took.scale / n);
+    }
+    g_pscrub_took = {};
+    g_pscrub_took_n = 0;
+    g_pscrub_ask_ms = 0;
+    if (g_uit_scrub.draws)
+        log_line("uitest: %s: %d draws, %.1f ms apart on average, %d more than 20 ms apart; the frame before the "
+                 "longest gap: %s", what, g_uit_scrub.draws, g_uit_scrub.draw_ms / g_uit_scrub.draws,
+                 g_uit_scrub.late, g_uit_scrub.longest);
     if (drag_ms) {
         snprintf(line, sizeof line, "%s: 3 or more new frames a second while dragging (%.1f)", what, fps);
         uit_check(fps >= 3, line);
