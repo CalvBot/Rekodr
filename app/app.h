@@ -401,7 +401,7 @@ struct Config {
     // Timeline: the rows shown, |-separated: "Clips", "Sessions", and layers by name (Clips|Sessions)
     char timeline_show[512];
     bool front_window;      // the Front window layer is recorded (on)
-    bool input_busy;        // the Busy layer is recorded: how many keys and mouse moves a second, never which (off)
+    bool input_busy;        // the Activity layer is recorded: keys and mouse moves a second, never which (off)
     char plugins_off[512];  // plugin folders switched off, |-separated
     char am_open[512];      // Auto markers: the rows shown open, |-separated: game keys, plugin:<folder>, ach, other
     AmPluginTicks am_plugin[AM_PLUGIN_TICKS]; // plugins' event ticks, newest last
@@ -704,6 +704,8 @@ struct LayerSet { // owns its samples: layer_set_free
     i32   count;
     Layer layers[LAYER_MAX];
 };
+// The Activity layer (busy.cpp): its name in files and timeline_show, and its label, whatever a file says
+static const char BUSY_LAYER[] = "Busy", BUSY_LABEL[] = "Activity";
 static void layers_prune(i64 before_us); // drops what is older than the buffer; main thread
 static i32  layer_register(const char *name, LayerKind kind, const char *label, const char *unit, f64 lo, f64 hi);
 static bool layer_hold(i32 id, i64 t_us, const char *text); // a Text or Spans line until the next one

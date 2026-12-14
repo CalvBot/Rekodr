@@ -1,11 +1,10 @@
-// busy.cpp: the Busy layer, how busy the player's hands are, a value a second for the timeline's busy bar. Raw
+// busy.cpp: the Activity layer, how busy the player's hands are, a value a second for the timeline's busy bar. Raw
 // Input brings every key, mouse button, wheel notch and mouse move to a window of its own, from any app; each
 // second's count is all that is kept, never which key. Recorded while Config.input_busy is on (off by default).
 //
 // A second's value: each key or button pressed (a held key's repeats don't count), each wheel notch, and each tenth
 // of the second in which the mouse moved. So 0 is nobody there, and a still mouse with hands off the keys is too.
 
-static const char BUSY_LAYER[] = "Busy";
 static const f64 BUSY_HI = 12; // the value the bar's colours top out at
 struct BusyCount {
     i32 presses;
@@ -125,6 +124,6 @@ static void busy_apply()
         return;
     }
     if (g_busy.thread) return;
-    g_busy.layer = layer_register(BUSY_LAYER, LAYER_VALUE, "Busy", "/s", 0, BUSY_HI);
+    g_busy.layer = layer_register(BUSY_LAYER, LAYER_VALUE, BUSY_LABEL, "/s", 0, BUSY_HI);
     if (g_busy.layer >= 0) g_busy.thread = CreateThread(0, 0, busy_thread, 0, 0, 0);
 }

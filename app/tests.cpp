@@ -11020,6 +11020,62 @@ TEST(test_layers_held)
     test_remove_dir(dir);
 }
 
+// The Activity layer: kept as "Busy", shown as "Activity" whatever label its file has, and the file left as it is.
+// Spans named "Busy/away" or labelled "AFK", in the store or a clip's file, are never read.
+TEST(test_layers_activity)
+{
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-activity-%u", tmp, GetCurrentProcessId());
+    CreateDirectoryW(dir.s, 0);
+    auto put = [&](const Path &p, const char *text) {
+        FILE *f = _wfopen(p.s, L"wb");
+        if (f) fputs(text, f), fclose(f);
+    };
+    auto first_line = [&](const Path &p, char *out, i32 cap) {
+        out[0] = 0;
+        FILE *f = _wfopen(p.s, L"rb");
+        if (f) fgets(out, cap, f), fclose(f);
+    };
+    const char busy_head[] = "value\tBusy\tBusy\t/s\t0\t12\n";
+    Path busy = layer_file(dir, BUSY_LAYER);
+    put(busy, "value\tBusy\tBusy\t/s\t0\t12\n1000000000000\t0\t4\t0\t\n");
+    put(layer_file(dir, "Busy/away"), "spans\tBusy/away\tAFK\t\t0\t0\n1000000000000\t1000060000000\t0\t0\tAFK\n");
+    put(layer_file(dir, "p/idle"), "spans\tp/idle\tAFK\t\t0\t0\n1000000000000\t1000060000000\t0\t0\tAFK\n");
+    put(layer_file(dir, "Front window"),
+        "spans\tFront window\tFront window\t\t0\t0\n1000000000000\t1000060000000\t0\t0\tTerminal\n");
+    auto fresh_store = [&]() {
+        for (i32 k = 0; k < g_layers.set.count; k++) layer_free_samples(&g_layers.set.layers[k]);
+        g_layers = {};
+        g_layers.dir = dir;
+    };
+    fresh_store();
+    Layer heads[LAYER_MAX];
+    i32 n = layers_heads(heads, LAYER_MAX);
+    const Layer *b = test_layer_named(g_layers.set, BUSY_LAYER);
+    T(n == 2 && b && !strcmp(b->label, "Activity") && b->count == 1 && test_layer_named(g_layers.set, "Front window"));
+    T(!test_layer_named(g_layers.set, "Busy/away") && !test_layer_named(g_layers.set, "p/idle"));
+    for (i32 i = 0; i < n; i++) T(strcmp(heads[i].label, "AFK") && strcmp(heads[i].label, "Busy"));
+    // Registered as busy_apply does: the same layer, and its file not rewritten
+    T(layer_register(BUSY_LAYER, LAYER_VALUE, BUSY_LABEL, "/s", 0, BUSY_HI) >= 0 && g_layers.set.count == 2);
+    char line[128];
+    first_line(busy, line, sizeof line);
+    T(!strcmp(line, busy_head));
+    // A clip's layers file with both: Activity read, AFK left out
+    Path clip = path_join(dir, L"clip.layers.txt");
+    put(clip, "piece = 1000000000000 1000060000000 0\n"
+              "layer = value | Busy | Busy | /s | 0 | 12\nv = 1000000000000 4\n"
+              "layer = spans | Busy/away | AFK |  | 0 | 0\ns = 1000000000000 1000060000000 AFK\n");
+    LayerSet set;
+    T(layers_read(clip, &set) && set.count == 1 && !strcmp(set.layers[0].name, BUSY_LAYER) &&
+      !strcmp(set.layers[0].label, "Activity") && set.layers[0].count == 1);
+    layer_set_free(&set);
+    fresh_store();
+    g_layers.dir = {};
+    test_remove_dir(dir);
+}
+
 // Plugins: plugin.txt read and refused, and the lines a plugin sends kept or dropped
 TEST(test_plugins)
 {

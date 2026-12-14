@@ -71,6 +71,18 @@ static void layer_word_set(char *out, i32 cap, const char *in)
 
 static bool layer_has_lines(u8 kind) { return kind == LAYER_TEXT || kind == LAYER_SPANS; }
 
+// A layer's head as a file gives it: its label, the Activity layer's always BUSY_LABEL
+static void layer_label_read(Layer *l, const char *label)
+{
+    layer_word_set(l->label, sizeof l->label, !strcmp(l->name, BUSY_LAYER) ? BUSY_LABEL : label);
+}
+
+// A layer a file holds that is never read, so it never shows: Spans named "Busy/away" or labelled "AFK"
+static bool layer_left_out(i32 kind, const char *name, const char *label)
+{
+    return kind == LAYER_SPANS && (!strcmp(name, "Busy/away") || !strcmp(label, "AFK"));
+}
+
 // When sample i ends: its own end, or for one still held the next sample's start, else `open_end`.
 static i64 layer_end_of(const Layer &l, i32 i, i64 open_end)
 {
@@ -259,11 +271,12 @@ static void layer_load_file(const Path &dir, LayerSet *set, const Path &file)
         line[strcspn(line, "\r\n")] = 0;
         char *fld[6];
         i32 kind = layer_fields(line, fld, 6) == 6 ? layer_kind_named(fld[0]) : -1;
-        if (kind >= 0 && layer_name_ok(fld[1]) && !wcscmp(layer_file(dir, fld[1]).s, file.s)) {
+        if (kind >= 0 && layer_name_ok(fld[1]) && !wcscmp(layer_file(dir, fld[1]).s, file.s) &&
+            !layer_left_out(kind, fld[1], fld[2])) {
             l = &set->layers[set->count++];
             *l = {};
             str_set(l->name, fld[1]);
-            layer_word_set(l->label, sizeof l->label, fld[2]);
+            layer_label_read(l, fld[2]);
             layer_word_set(l->unit, sizeof l->unit, fld[3]);
             l->lo = strtod(fld[4], 0), l->hi = strtod(fld[5], 0);
             l->kind = (u8)kind;
@@ -717,11 +730,11 @@ static bool layers_read_raw(const Path &file, LayerSet *set, Piece *pieces, i32 
             if (n != 6 || set->count == LAYER_MAX) continue;
             for (i32 i = 0; i < n; i++) fld[i] = trim(fld[i]);
             i32 kind = layer_kind_named(fld[0]);
-            if (kind < 0 || !layer_name_ok(fld[1])) continue;
+            if (kind < 0 || !layer_name_ok(fld[1]) || layer_left_out(kind, fld[1], fld[2])) continue;
             l = &set->layers[set->count++];
             *l = {};
             str_set(l->name, fld[1]);
-            layer_word_set(l->label, sizeof l->label, fld[2][0] ? fld[2] : fld[1]);
+            layer_label_read(l, fld[2][0] ? fld[2] : fld[1]);
             layer_word_set(l->unit, sizeof l->unit, fld[3]);
             l->lo = strtod(fld[4], 0), l->hi = strtod(fld[5], 0);
             l->kind = (u8)kind;

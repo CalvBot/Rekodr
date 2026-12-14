@@ -4146,7 +4146,7 @@ static u32 tl_busy_colour(f64 v)
     return out;
 }
 
-// The Busy layer as a bar filling the band, each column the busiest second in it. A column with no second of its
+// The Activity layer as a bar filling the band, each column the busiest second in it. A column with no second of its
 // own (not recorded then) is left empty. Returns the value under `mouse_x` in `*hover` (NAN when none there).
 static void tl_draw_busy(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, f64 *hover)
 {
