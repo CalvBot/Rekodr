@@ -6219,7 +6219,7 @@ TEST(test_mic_tracks)
     w->buf.stream_count = 3, w->stream_count = 3;
     w->cfg.mic_sound_count = 2;
     w->cfg.mic_sounds[1] = mic_sound_default("{dev}.{rode}");
-    w->cfg.mic_sounds[1].clean = false;
+    w->cfg.mic_sounds[1].clean = w->cfg.mic_sounds[1].steady = false;
     w->cfg.mic_sounds[1].bands[2] = 4;
     make_tracks(w);
     T(w->track_count == 4 && w->stream_track[1] == 1 && w->stream_track[2] == 3);
@@ -6346,9 +6346,18 @@ TEST(test_mic_chain)
     char chain[512];
     MicSound s = mic_sound_default("x");
     mic_chain(s, chain, sizeof chain);
-    T(!strcmp(chain, MIC_CLEAN));
+    char want[512];
+    snprintf(want, sizeof want, "%s,%s,%s", MIC_CLEAN, MIC_LEVEL, MIC_LIMIT);
+    T(!strcmp(chain, want));
     T(mic_preset_of(s) == 0 && !mic_sound_plain(s));
-    s.clean = false;
+    // Steady with a gain and the compressor: the gain moves the level it holds, the limiter is last
+    s.clean = false, s.gain_db = -3, s.comp = true;
+    mic_chain(s, chain, sizeof chain);
+    snprintf(want, sizeof want, "%s,volume=-3.0dB,%s,%s", MIC_LEVEL, MIC_COMPRESS, MIC_LIMIT);
+    T(!strcmp(chain, want));
+    s.gain_db = 0, s.comp = false;
+    T(!mic_sound_plain(s));
+    s.steady = false;
     T(mic_sound_plain(s));
     mic_chain(s, chain, sizeof chain);
     T(!strcmp(chain, "anull"));
@@ -6371,7 +6380,8 @@ TEST(test_mic_chain)
 
     MicSound list[2] = {mic_sound_default("{a}"), mic_sound_default("{b}")};
     list[1].gain_db = 5;
-    T(mic_sound_get(list, 2, "{B}").gain_db == 5 && mic_sound_get(list, 2, "{c}").clean && !mic_sound_get(list, 2, "{c}").comp);
+    MicSound c = mic_sound_get(list, 2, "{c}");
+    T(mic_sound_get(list, 2, "{B}").gain_db == 5 && c.clean && !c.comp && c.steady);
     i32 n = 2;
     T(mic_sound_edit(list, &n, 2, "{a}") == &list[0] && n == 2 && !mic_sound_edit(list, &n, 2, "{c}"));
 }
@@ -6385,7 +6395,7 @@ TEST(test_mic_eq_ffmpeg)
         return;
     }
     MicSound s = mic_sound_default(0);
-    s.clean = false;
+    s.clean = s.steady = false;
     s.bands[0] = -8, s.bands[2] = 6, s.bands[3] = -3, s.bands[4] = 5, s.gain_db = 1.5f;
     char chain[512];
     mic_chain(s, chain, sizeof chain);
@@ -6415,6 +6425,52 @@ TEST(test_mic_eq_ffmpeg)
         if (fabs(got - want) > 0.5) printf("test_mic_eq_ffmpeg: %g Hz got %.2f dB, curve %.2f dB\n", hz, got, want);
         T(fabs(got - want) <= 0.5);
     }
+}
+
+// Steady: a quiet voice and a loud one, 23.5 dB apart, come out within 2.5 dB of each other, the loud one at about
+// -18 dBFS RMS, with no peak over -1 dBFS. Tones stand in for them; the second half of each is measured, once the
+// levelling has settled.
+TEST(test_mic_steady_ffmpeg)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_mic_steady_ffmpeg", "no ffmpeg");
+        return;
+    }
+    MicSound s = mic_sound_default(0);
+    s.clean = false;
+    char chain[512];
+    mic_chain(s, chain, sizeof chain);
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static const f32 amps[] = {0.06f, 0.9f}; // -27.5 and -4 dBFS RMS
+    f64 got[2] = {};
+    for (i32 k = 0; k < 2; k++) {
+        f32 amp = amps[k];
+        Path out = {};
+        swprintf(out.s, MAX_PATH, L"%srekodr-test-steady-%u.f32", temp, GetCurrentProcessId());
+        char src[128];
+        snprintf(src, sizeof src, "sine=frequency=300:sample_rate=48000:duration=12,volume=%g", amp * 8); // sine at 1/8
+        const char *gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", src,
+                             "-af", chain, "-f", "f32le", "-ac", "1"};
+        wchar_t args[2048] = {};
+        arg_list(args, COUNT(args), gen, COUNT(gen));
+        cmd_arg(args, COUNT(args), out.s);
+        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+        i64 len = 0;
+        f32 *pcm = (f32 *)read_file(out.s, &len);
+        i64 n = pcm ? len / 4 : 0, from = n / 2;
+        f64 sum = 0, peak = 0;
+        for (i64 i = from; i < n; i++) sum += (f64)pcm[i] * pcm[i], peak = fmax(peak, fabs(pcm[i]));
+        free(pcm);
+        DeleteFileW(out.s);
+        f64 rms = n > from ? 20 * log10(sqrt(sum / (f64)(n - from)) + 1e-12) : -999;
+        got[k] = rms;
+        T(peak <= 0.9);
+    }
+    bool level = fabs(got[1] + 18) <= 1.5 && fabs(got[0] - got[1]) <= 2.5;
+    if (!level) printf("test_mic_steady_ffmpeg: quiet %.2f, loud %.2f dBFS RMS out\n", got[0], got[1]);
+    T(level);
 }
 
 // The Sound panel's Test on the made-up voice (a test never opens a mic): Before is written, After is Before through
@@ -6452,7 +6508,7 @@ TEST(test_mic_test)
     Path dir = {};
     swprintf(dir.s, MAX_PATH, L"%srekodr-test-mic-%u", temp, GetCurrentProcessId());
     MicSound s = mic_sound_default(0);
-    s.clean = false, s.gain_db = 3;
+    s.clean = s.steady = false, s.gain_db = 3;
     MicTest &t = g_mic_test;
     t.fast = true;
     auto wait = [&] {
@@ -6564,6 +6620,7 @@ TEST(test_settings_round_trip)
     a.mic_sound_count = 1;
     a.mic_sounds[0] = mic_sound_default("{0.0.1.00000000}.{a}");
     a.mic_sounds[0].comp = true, a.mic_sounds[0].gain_db = -2.5f, a.mic_sounds[0].bands[1] = 3, a.mic_sounds[0].bands[4] = -12;
+    a.mic_sounds[0].steady = false;
 
     str_set(a.link_uploaders, "mine"); // one uploader on
     a.rust_binds = (1u << RUST_BIND_DEATH) | (1u << RUST_BIND_SPACE);

@@ -1175,17 +1175,18 @@ static void config_set_rest(Config *c, const char *key, char *value)
             str_set(d->id, f[3]);
         }
     } else if (!strcmp(key, "mic_sound")) {
-        // mic_sound = {0.0.1.00000000}.{...} | clean | comp | gain dB | 5 bands in dB
-        char *f[9] = {};
-        if (split_fields(value, f, 9) == 9 && f[0][0] && c->mic_sound_count < COUNT(c->mic_sounds)) {
+        // mic_sound = {0.0.1.00000000}.{...} | clean | comp | steady | gain dB | 5 bands in dB
+        char *f[10] = {};
+        if (split_fields(value, f, 10) == 10 && f[0][0] && c->mic_sound_count < COUNT(c->mic_sounds)) {
             MicSound *s = &c->mic_sounds[c->mic_sound_count++];
             *s = {};
             str_set(s->id, f[0]);
             s->clean = atoi(f[1]) != 0;
             s->comp = atoi(f[2]) != 0;
+            s->steady = atoi(f[3]) != 0;
             auto db = [](const char *v) { f32 x = (f32)atof(v); return x < -12 ? -12.0f : x > 12 ? 12.0f : x; };
-            s->gain_db = db(f[3]);
-            for (i32 b = 0; b < MIC_BANDS; b++) s->bands[b] = db(f[4 + b]);
+            s->gain_db = db(f[4]);
+            for (i32 b = 0; b < MIC_BANDS; b++) s->bands[b] = db(f[5 + b]);
         }
     } else if (!strcmp(key, "folder")) {
         // folder = ignored | C:\Users\me\AppData\Local\VoiceStreams\*\clips-off
@@ -1452,10 +1453,12 @@ static bool config_save(const Config &c, const Paths &paths)
     for (i32 i = 0; i < c.input_count; i++)
         fprintf(f, "mic_device = %s | %s | %s | %s\n", c.inputs[i].on ? "on" : "off", c.inputs[i].stereo ? "stereo" : "mono",
                 c.inputs[i].name, c.inputs[i].id);
-    fprintf(f, "\n# mic_sound = endpoint id | clean | compress | gain dB | EQ dB at 100, 300, 1k, 3k, 8k Hz\n");
+    fprintf(f, "\n# mic_sound = endpoint id | clean | compress | steady | gain dB | EQ dB at 100, 300, 1k, 3k, "
+               "8k Hz\n");
     for (i32 i = 0; i < c.mic_sound_count; i++) {
         const MicSound &s = c.mic_sounds[i];
-        fprintf(f, "mic_sound = %s | %d | %d | %g", s.id, s.clean ? 1 : 0, s.comp ? 1 : 0, s.gain_db);
+        fprintf(f, "mic_sound = %s | %d | %d | %d | %g", s.id, s.clean ? 1 : 0, s.comp ? 1 : 0, s.steady ? 1 : 0,
+                s.gain_db);
         for (i32 b = 0; b < MIC_BANDS; b++) fprintf(f, " | %g", s.bands[b]);
         fprintf(f, "\n");
     }

@@ -2,8 +2,8 @@
 // that mic's track when a clip saves, and the same chain's EQ curve for the panel to draw.
 //
 // The chain: Clean (rumble cut, then the steady noise floor taken down), the EQ (a low shelf, three peaks, a high
-// shelf), the gain, then a gentle compressor. The EQ is RBJ biquads, as ffmpeg's lowshelf, equalizer and highshelf
-// are, so mic_curve_db() is what the filters do.
+// shelf), Steady's levelling, the gain, a gentle compressor, then Steady's limiter. The EQ is RBJ biquads, as
+// ffmpeg's lowshelf, equalizer and highshelf are, so mic_curve_db() is what the filters do.
 
 static const f32 MIC_BAND_HZ[MIC_BANDS] = {100, 300, 1000, 3000, 8000};
 static const f32 MIC_BAND_Q[MIC_BANDS] = {0.707f, 1, 1, 1, 0.707f};
@@ -12,6 +12,12 @@ static const f32 MIC_DB_MAX = 12; // each band and the gain go from -12 to +12 d
 // The Mic's cleaning: rumble below a voice cut, then the steady noise floor (fans, hiss, hum), which afftdn learns
 // as it goes, taken down by 12 dB. Speech and short sounds are left as they are.
 static const char MIC_CLEAN[] = "highpass=f=80,afftdn=nr=12:nf=-45:tn=1";
+// Steady: the voice brought to about -18 dBFS RMS while talking (near -20 LUFS) and held there, its gain following
+// the voice over about 5 s (250 ms frames, a 21-frame window) so it never pumps on a word. At most about +20 dB (its
+// limit is eased in), so a long pause lifts the room by no more than that; a voice already loud is brought down.
+static const char MIC_LEVEL[] = "dynaudnorm=f=250:g=21:p=0.9:m=15:r=0.126";
+// Steady's limiter: shouting peaks held under -1 dBFS.
+static const char MIC_LIMIT[] = "alimiter=limit=0.891:attack=5:release=80:level=disabled";
 // Gentle: about 3:1 over -20 dB, a little made up after.
 static const char MIC_COMPRESS[] = "acompressor=threshold=0.1:ratio=3:attack=10:release=150:makeup=1.5";
 
@@ -23,12 +29,13 @@ static const MicPreset MIC_PRESETS[] = {
     {"Bright", {0, 0, 0, 3, 5}},
 };
 
-// A mic nobody has set: cleaned, nothing else.
+// A mic nobody has set: cleaned and kept steady, nothing else.
 static MicSound mic_sound_default(const char *id)
 {
     MicSound s = {};
     if (id) str_set(s.id, id);
     s.clean = true;
+    s.steady = true;
     return s;
 }
 
@@ -64,7 +71,7 @@ static i32 mic_preset_of(const MicSound &s)
 // Whether the chain leaves the mic as it was recorded.
 static bool mic_sound_plain(const MicSound &s)
 {
-    if (s.clean || s.comp || fabsf(s.gain_db) >= 0.05f) return false;
+    if (s.clean || s.comp || s.steady || fabsf(s.gain_db) >= 0.05f) return false;
     for (i32 b = 0; b < MIC_BANDS; b++)
         if (fabsf(s.bands[b]) >= 0.05f) return false;
     return true;
@@ -86,8 +93,10 @@ static i32 mic_chain(const MicSound &s, char *out, i32 cap)
         const char *kind = b == 0 ? "lowshelf" : b == MIC_BANDS - 1 ? "highshelf" : "equalizer";
         add("%s=f=%g:t=q:w=%g:g=%.1f", kind, MIC_BAND_HZ[b], MIC_BAND_Q[b], s.bands[b]);
     }
+    if (s.steady) add("%s", MIC_LEVEL);
     if (fabsf(s.gain_db) >= 0.05f) add("volume=%.1fdB", s.gain_db);
     if (s.comp) add("%s", MIC_COMPRESS);
+    if (s.steady) add("%s", MIC_LIMIT);
     if (!n) add("anull");
     return n;
 }
@@ -117,7 +126,7 @@ static f64 biquad_db(i32 kind, f64 f0, f64 q, f64 gain_db, f64 hz, f64 rate = 48
     return 10 * log10((nr * nr + ni * ni) / (dr * dr + di * di));
 }
 
-// What the EQ and gain do to a tone at `hz`, in dB (Clean and the compressor aside).
+// What the EQ and gain do to a tone at `hz`, in dB (Clean, Steady and the compressor aside).
 static f32 mic_curve_db(const MicSound &s, f32 hz)
 {
     f64 db = s.gain_db;

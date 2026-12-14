@@ -139,7 +139,8 @@ struct MicSound {
     char id[128];
     bool clean;            // fans, hiss and hum taken out (on)
     bool comp;             // a gentle compressor (off)
-    f32  gain_db;          // -12..12
+    bool steady;           // levelled to one spoken-voice loudness, with a limiter (on)
+    f32  gain_db;          // -12..12, on top of the levelling
     f32  bands[MIC_BANDS]; // the EQ, -12..12 dB at MIC_BAND_HZ
 };
 

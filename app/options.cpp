@@ -2652,6 +2652,19 @@ static void mic_sound_popup()
     changed |= mic_eq_draw(&s, w, dp(180), &eq_done);
     done |= eq_done;
 
+    // Steady: the name, its switch
+    {
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        f32 fh = ImGui::GetFrameHeight();
+        const char *name = "Keep my mic at a steady volume";
+        f32 ty = floorf(a.y + (fh - g_font->FontSize) / 2);
+        opt_text_at(ImGui::GetWindowDrawList(), g_font, ImVec2(a.x, ty), COL_TEXT, name, a.x + w);
+        f32 nw = g_font->CalcTextSizeA(g_font->FontSize, FLT_MAX, 0, name).x;
+        ImGui::SetCursorScreenPos(ImVec2(a.x + nw + dp(16), a.y));
+        if (kit_toggle("##steady", &s.steady)) changed = done = true;
+        ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + fh + dp(10)));
+    }
+
     // Gain: the name, a slider across the rest, the value
     {
         ImVec2 a = ImGui::GetCursorScreenPos();
