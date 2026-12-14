@@ -4734,6 +4734,18 @@ static f32 tl_top_min(f32 fh, f32 s)
     return floorf(h > 160 * s ? h : 160 * s);
 }
 
+// The preview area's width in a top `avail_w` wide and `top_h` tall, with `gap` before the save panel right of it:
+// the picture's 16:9 width, narrower when the panel would be under `panel_min`. The panel takes at most half: past
+// that the preview's area takes the rest, so the gap's centre is on the middle of `avail_w`.
+static f32 tl_preview_area_w(f32 avail_w, f32 top_h, f32 gap, f32 panel_min)
+{
+    f32 pv_w = floorf(top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H);
+    if (pv_w > avail_w - gap - panel_min) pv_w = floorf(avail_w - gap - panel_min);
+    f32 panel_max = floorf((avail_w - gap) / 2);
+    if (avail_w - gap - pv_w > panel_max) pv_w = avail_w - gap - panel_max;
+    return pv_w < 0 ? 0 : pv_w;
+}
+
 // The preview, top left, top_h tall in an area avail.x wide: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
@@ -5910,12 +5922,9 @@ static void screen_timeline()
     dl->PopClipRect();
 
     // The preview on the left, 16:9 at the top's height; the save panel fills the rest of the width, as tall, up to
-    // half the width. Past that the preview's area takes the rest, the picture centred in it.
-    const f32 panel_min = 260 * s;
-    f32 pv_w = floorf(top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H);
-    if (pv_w > avail.x - gap - panel_min) pv_w = floorf(avail.x - gap - panel_min);
-    if (avail.x - gap - pv_w > floorf(avail.x / 2)) pv_w = avail.x - gap - floorf(avail.x / 2);
-    if (pv_w < 0) pv_w = 0;
+    // half the width. Past that the preview's area takes the rest, the picture centred in it, and the gap between
+    // them is centred under the splitter's bar.
+    f32 pv_w = tl_preview_area_w(avail.x, top_h, gap, 260 * s);
     tl_preview(dl, top, ImVec2(pv_w, avail.y), top_h, play);
     f32 pic_w = ImMin(top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H, pv_w);
     f32 pv_h = floorf(pic_w * (f32)TL_FRAME_H / (f32)TL_FRAME_W), pv_y = top.y + floorf((top_h - pv_h) / 2);

@@ -4469,6 +4469,23 @@ TEST(test_timeline_top_min)
     T(tl_top_min(4, 1) == 160);                 // never under the old least
 }
 
+// With the save panel at its half-width cap (a short top), the gap between the preview and the panel is centred on
+// the window, on the same x as the splitter's bar; under the cap the preview is the picture's 16:9 width
+TEST(test_timeline_top_split)
+{
+    const f32 widths[] = {1280, 1920, 2578, 2579};
+    const f32 scales[] = {1, 1.5f};
+    for (f32 s : scales)
+        for (f32 win_w : widths) {
+            f32 left = 24 * s, avail = win_w - 2 * left, gap = 12 * s; // the screen's gutters and the Timeline's gap
+            f32 pv_w = tl_preview_area_w(avail, 160 * s, gap, 260 * s);
+            f32 gap_mid = left + pv_w + gap / 2, bar_mid = left + avail / 2;
+            T(fabsf(gap_mid - win_w / 2) <= 0.5f && fabsf(bar_mid - win_w / 2) <= 0.5f);
+            f32 top_h = floorf(avail * 0.6f * 9 / 16);
+            T(tl_preview_area_w(avail, top_h, gap, 260 * s) == floorf(top_h * 16 / 9));
+        }
+}
+
 // One clip per selection: a clip saved from exactly the selection, unedited, is used again; one saved where it only
 // reaches, or edited since, is asked about; one elsewhere, or gone, isn't.
 TEST(test_clip_per_selection)
