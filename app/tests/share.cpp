@@ -355,6 +355,7 @@ TEST(test_share_cancel)
     DeleteFileW(sxcu.s);
     RemoveDirectoryW(dir.s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s); // the Shares' times
     RemoveDirectoryW(g_app.paths.config_dir.s);
     T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
     g_r2.count = 0;
@@ -614,6 +615,7 @@ TEST(test_share_link_update)
     r2_net_fake = 0;
     g_net = {};
     DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s); // the Shares' times
     RemoveDirectoryW(g_app.paths.config_dir.s);
     T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
     memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
