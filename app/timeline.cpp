@@ -4874,6 +4874,7 @@ static void screen_timeline()
         static f32 grab_dy;
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + top_h));
         ImGui::InvisibleButton("##split_top", ImVec2(avail.x, gap));
+        uit_item("##split_top");
         bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
         if (ImGui::IsItemActivated()) grab_dy = io.MousePos.y - (top.y + top_h);
         if (ImGui::IsItemActive() && ImGui::IsMousePosValid() && avail.y > 0) {
@@ -4919,6 +4920,7 @@ static void screen_timeline()
         f32 ex = origin.x + label_w;
         ImGui::SetCursorScreenPos(ImVec2(ex - 7 * s, y_tracks));
         ImGui::InvisibleButton("##split_names", ImVec2(7 * s, y_bottom - y_tracks));
+        uit_item("##split_names");
         bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
         if (ImGui::IsItemActivated()) grab_dx = io.MousePos.x - ex;
         if (ImGui::IsItemActive() && ImGui::IsMousePosValid()) {

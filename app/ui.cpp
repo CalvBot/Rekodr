@@ -1067,6 +1067,7 @@ static bool kit_button(const char *label, KitKind kind = KIT_SECONDARY, ImVec2 s
     if (bold) ImGui::PushFont(g_font_bold);
     if (!enabled) ImGui::BeginDisabled();
     bool clicked = ImGui::Button(label, size) && !kit_closed_here(ImGui::GetItemID());
+    uit_item(label);
     if (!enabled) ImGui::EndDisabled();
     if (bg == COL_PANEL2 && bg_a > 0 && (ImGui::GetCurrentWindow()->RootWindow->Flags & ImGuiWindowFlags_Popup))
         kit_outline_item();
@@ -1148,6 +1149,7 @@ static bool kit_icon_button(const char *icon, const char *id, KitKind kind = KIT
     ImVec2 a = ImGui::GetCursorScreenPos();
     if (!enabled) ImGui::BeginDisabled();
     bool clicked = ImGui::InvisibleButton(id, ImVec2(size, size)) && !kit_closed_here(ImGui::GetItemID());
+    uit_item(id);
     if (!enabled) ImGui::EndDisabled();
     if (tip) kit_tip(tip, tip_keys);
     if (clicked && enabled) dev_click("button", id);
@@ -1191,6 +1193,7 @@ static i32 kit_split_button(const char *label, const char *id, KitKind kind, ImV
         if (!on[i]) ImGui::BeginDisabled();
         bool clicked = ImGui::InvisibleButton(i ? "##arrow" : "##main", ImVec2(i ? aw : split - a.x, h)) &&
                        !kit_closed_here(ImGui::GetItemID());
+        uit_item(id, i ? " arrow" : "");
         bool right = on[1] && ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
         if (!on[i]) ImGui::EndDisabled();
         if (const char *t = i ? arrow_tip : tip) kit_tip(t);
@@ -1392,6 +1395,7 @@ static bool kit_segmented(const char *id, const char *const *labels, i32 n, i32 
         ImGui::SetCursorScreenPos(p);
         ImGui::PushID(i);
         bool clicked = ImGui::InvisibleButton("##seg", ImVec2(item_w, h - 2 * pad));
+        uit_item(labels[i]);
         bool hot = ImGui::IsItemHovered();
         ImGui::PopID();
         if (clicked && *sel != i) {
@@ -1516,6 +1520,7 @@ static bool kit_chip(const char *id_label, bool active, const char *count = 0, f
     ImVec2 a = ImGui::GetCursorScreenPos();
     ImGui::BeginDisabled(!enabled);
     bool clicked = ImGui::InvisibleButton(id_label, ImVec2(w, h));
+    uit_item(id_label);
     ImGui::EndDisabled();
     if (clicked) dev_click("chip", id_label, active ? "(was on)" : "");
     bool hot = enabled && ImGui::IsItemHovered();
@@ -1566,6 +1571,7 @@ static bool kit_toggle(const char *id, bool *v, u32 knob = COL_WHITE)
     a.y += (fh - h) / 2;
     ImGui::SetCursorScreenPos(ImVec2(a.x, a.y - (fh - h) / 2));
     bool clicked = ImGui::InvisibleButton(id, ImVec2(w, fh));
+    uit_item(id);
     if (clicked) {
         *v = !*v;
         dev_click("switch", id, *v ? "on" : "off");
@@ -1585,6 +1591,7 @@ static bool kit_search(const char *id, char *buf, i32 cap, const char *hint, f32
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(kit_px(36), ImGui::GetStyle().FramePadding.y));
     ImGui::SetNextItemWidth(w);
     bool changed = ImGui::InputTextWithHint(id, hint, buf, cap);
+    uit_item(id);
     ImGui::PopStyleVar();
     f32 fh = ImGui::GetFrameHeight(); // the field's, so before the icon font (a taller one) is pushed
     ImGui::PushFont(g_font_icon);
@@ -1890,6 +1897,7 @@ static bool kit_switch(const char *id, const char *const *labels, f32 w, f32 h, 
 {
     ImVec2 a = ImGui::GetCursorScreenPos();
     bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h)) && !kit_closed_here(ImGui::GetItemID());
+    uit_item(id);
     if (clicked) dev_click("switch", labels[second ? 0 : 1]);
     bool hot = ImGui::IsItemHovered();
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -2723,6 +2731,7 @@ static bool top_tab(const char *icon, const char *label, bool active, f32 h)
     f32 padx = kit_px(12), w = slot + ts.x + 2 * padx;
     ImVec2 a = ImGui::GetCursorScreenPos();
     bool clicked = ImGui::InvisibleButton(label, ImVec2(w, h));
+    uit_item(label);
     if (clicked) dev_click("tab", label);
     bool hot = ImGui::IsItemHovered();
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -3348,7 +3357,11 @@ rendered:
         // frames stop soon after a click, so the fade would wait for the mouse to move.
         GImGui->DimBgRatio = ImGui::GetTopMostAndVisiblePopupModal() ? 1.0f : 0.0f;
         ImGui::Render();
-        if (ui_fonts_tick()) return; // characters it lacked are in the atlas now: draw the frame again
+        if (ui_fonts_tick()) { // characters it lacked are in the atlas now: draw the frame again
+            uit_font_load();
+            return;
+        }
+        uit_rendered();
         const ImVec4 bg = rgb(COL_BG);
         const f32 clear[4] = {bg.x, bg.y, bg.z, 1};
         g_gpu.context->OMSetRenderTargets(1, &g_gpu.target, 0);
@@ -3358,6 +3371,7 @@ rendered:
     {
         FRAME_PART("present");
         g_gpu.swapchain->Present(1, 0);
+        uit_presented();
         gpu_release_done();
     }
     g.DebugLogBuf.clear(); // already in our log (imgui_debug_print); don't let it grow

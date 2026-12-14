@@ -2297,6 +2297,7 @@ static bool lib_menu_item_app(ID3D11ShaderResourceView *icon, const char *label)
     char id[96];
     snprintf(id, sizeof id, "##%s", label);
     bool clicked = ImGui::Selectable(id, false, 0, ImVec2(w, h));
+    uit_item(label);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + kit_px(2));
     if (clicked) dev_click("menu", label);
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -2318,6 +2319,7 @@ static bool lib_game_item(const char *game, const char *label, i32 count, bool a
     ImGui::PushID(label); // rows that share an ID stack (All, the folders, New folder) differ by their label
     bool clicked = ImGui::InvisibleButton("##game", ImVec2(w, h));
     ImGui::PopID();
+    uit_item(label);
     bool hot = ImGui::IsItemHovered();
     if (collapsed) kit_tip(label);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + kit_px(2)); // rows 2 apart
@@ -2371,6 +2373,7 @@ static bool lib_pill(const char *id, const char *label, f32 w, bool on, ID3D11Sh
     f32 h = ImGui::GetFrameHeight(), round = h / 2;
     ImVec2 a = ImGui::GetCursorScreenPos(), z(a.x + w, a.y + h);
     bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h)) && !kit_closed_here(ImGui::GetItemID());
+    uit_item(id);
     if (clicked) dev_click("pill", label);
     bool hot = ImGui::IsItemHovered();
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -5553,6 +5556,7 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     lib_shown_name(it.name, it.kind == LIB_SESSIONS, shown, sizeof shown);
     ImGui::SetNextItemAllowOverlap(); // the Share button sits on it
     bool pressed = ImGui::InvisibleButton("card", ImVec2(w, renaming ? thumb_h : thumb_h + meta_h));
+    uit_card(ImGui::GetItemRectMin(), ImVec2(ImGui::GetItemRectMax().x, t1.y));
     if (ImGui::IsItemHovered() && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !renaming) lib_rename_start(it);
     // A click plays it; a drag carries it to a folder in the list on the left.
     ImGuiIO &io = ImGui::GetIO();
@@ -7060,6 +7064,11 @@ static void lib_side_list(f32 fh, f32 switch_w)
         if (lib_game_item(c == 0 || none || custom ? 0 : name, name, c == 0 ? lib.range_count : lib.game_items[c - 1], active,
                           side_w - kit_px(12), collapsed, glyph, c > 0 && lib_favourite_find("games", name) >= 0))
             pick = c;
+        if (g_uit.on) { // the rows by place too: "game 0" is All games
+            char row[16];
+            snprintf(row, sizeof row, "game %d", o);
+            uit_target(row, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        }
         if (c > 0 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
             str_set(game_target, name);
             game_menu = true;
@@ -7270,6 +7279,8 @@ static f32 lib_grid(f32 full_w, f32 fh)
     ImGui::SetCursorScreenPos(ImVec2(g0.x - edge, g0.y));
     ImGui::BeginChild("##grid", ImVec2(edge + full_w + bar_w, grid_h), 0,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+    ImVec2 grid_at = ImGui::GetWindowPos();
+    uit_target("grid", grid_at, ImVec2(grid_at.x + edge + full_w, grid_at.y + grid_h));
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (!popup && !ctrl && io.MouseWheel != 0 &&
         (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || (lib_unsaved_over && !io.KeyShift)))

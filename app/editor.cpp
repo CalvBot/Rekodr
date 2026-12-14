@@ -1656,6 +1656,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
     // another place in the order.
     ImGui::SetCursorScreenPos(ImVec2(bx0, ruler_y));
     ImGui::InvisibleButton("##scrub", ImVec2(bw, ruler_h + video_h), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    uit_item("editor scrub");
     bool scrub_hot = ImGui::IsItemHovered();
     f64 mouse_t = t_of(mx);
     bool on_ruler = my >= ruler_y && my < video_y;
@@ -3409,6 +3410,7 @@ static void screen_editor()
         f32 sx = pos.x + main_w;
         ImGui::SetCursorScreenPos(ImVec2(sx, body_y));
         ImGui::InvisibleButton("##split_side", ImVec2(gap, top_h));
+        uit_item("##split_side");
         bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
         if (ImGui::IsItemActivated()) grab_dx = io.MousePos.x - sx;
         if (ImGui::IsItemActive() && ImGui::IsMousePosValid()) {
@@ -3429,6 +3431,7 @@ static void screen_editor()
         f32 sy = body_y + top_h;
         ImGui::SetCursorScreenPos(ImVec2(h0.x, sy));
         ImGui::InvisibleButton("##split_editor", ImVec2(avail.x, split));
+        uit_item("##split_editor");
         bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
         if (ImGui::IsItemActivated()) grab_dy = io.MousePos.y - sy;
         if (ImGui::IsItemActive() && ImGui::IsMousePosValid() && body_h > 0) {

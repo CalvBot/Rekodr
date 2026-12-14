@@ -4,21 +4,60 @@
 // "uitest: ok <what>" or "uitest: FAIL <what>", then "uitest: done <script>: <n> ok, <m> failed". uitest.ps1 starts a
 // copy over a copy of the buffer, runs the scripts and reads the log.
 //
-// The drawing code names what a script clicks (uit_target: a menu item by its label, the Timeline's "Video" name
-// and Play, and the video row to drag on) and counts what it shows (g_uit_seen: the colour strip, the video row's
-// frames, the preview's source and its frame), while a script runs.
+// The drawing code names what a script clicks (uit_target, uit_item: the kit's buttons, switches, pills and menu
+// items by their labels, the list rows by their names, the Library's cards as "card 0", "card 1"... in the order
+// drawn, the splitters, the Timeline's video row to drag on) and counts what it shows (g_uit_seen: the colour strip,
+// the video row's frames, the preview's source and its frame), while a script runs.
+//
+// An input step given a name is timed, up to the UIT_SETTLE after it: how long from the input to the first frame
+// that looks different, how long until it stops changing, and how smooth the frames were meanwhile. The log line is
+// "uitest: time <name>: first <ms> ms, settled <ms> ms, <n> frames, <n> slow, longest <ms> ms, most work <ms> ms".
+// A frame "looks different" when what ImGui draws changed: its vertices or its textures; a video texture's new
+// picture alone doesn't count.
 
-enum UitOp : u8 { UIT_CLICK, UIT_RCLICK, UIT_DRAG, UIT_WAIT, UIT_DO, UIT_END };
+enum UitOp : u8 { UIT_CLICK, UIT_RCLICK, UIT_DCLICK, UIT_DRAG, UIT_SCRUB_DRAG, UIT_WHEEL, UIT_TYPE, UIT_KEY,
+                  UIT_SETTLE, UIT_WAIT, UIT_DO, UIT_END };
 
 struct UitStep {
     UitOp       op;
-    const char *target; // UIT_CLICK, UIT_RCLICK, UIT_DRAG: the target clicked or dragged on
+    const char *target; // the target clicked, dragged or wheeled over
     bool (*until)();    // UIT_WAIT: what should come
-    const char *what;   // UIT_WAIT: the check's name in the log
-    i32         ms;     // UIT_WAIT: how long it may take; UIT_DRAG: how long the drag takes (0: a click)
+    const char *what;   // UIT_WAIT: the check's name in the log; an input step: its timing's name (0: untimed)
+    i32         ms;     // UIT_WAIT, UIT_SETTLE: how long it may take; UIT_SCRUB_DRAG: the drag's length (0: a click)
     void (*run)();      // UIT_DO: what's done
-    f64 from_s, to_s;   // UIT_DRAG on the Timeline: from and to, in seconds before the newest footage
+    f32         dx, dy; // UIT_DRAG: how far; UIT_WHEEL: the wheel each frame (dy)
+    i32         frames; // UIT_DRAG, UIT_WHEEL: over how many frames
+    const char *text;   // UIT_TYPE: what's typed, "\n" as Enter
+    ImGuiKey    key;    // UIT_KEY, with Ctrl when `dx` is 1
+    f64 from_s, to_s;   // UIT_SCRUB_DRAG on the Timeline: from and to, in seconds before the newest footage
 };
+
+static constexpr UitStep uit_click(const char *t, const char *timed = 0) { return {UIT_CLICK, t, 0, timed}; }
+static constexpr UitStep uit_rclick(const char *t, const char *timed = 0) { return {UIT_RCLICK, t, 0, timed}; }
+static constexpr UitStep uit_dclick(const char *t, const char *timed = 0) { return {UIT_DCLICK, t, 0, timed}; }
+static constexpr UitStep uit_drag(const char *t, f32 dx, f32 dy, i32 frames, const char *timed = 0)
+{
+    return {UIT_DRAG, t, 0, timed, 0, 0, dx, dy, frames};
+}
+static constexpr UitStep uit_scrub_drag(const char *t, i32 ms, f64 from_s, f64 to_s)
+{
+    return {UIT_SCRUB_DRAG, t, 0, 0, ms, 0, 0, 0, 0, 0, ImGuiKey_None, from_s, to_s};
+}
+static constexpr UitStep uit_wheel(const char *t, f32 per_frame, i32 frames, const char *timed)
+{
+    return {UIT_WHEEL, t, 0, timed, 0, 0, 0, per_frame, frames};
+}
+static constexpr UitStep uit_type(const char *text, const char *timed = 0)
+{
+    return {UIT_TYPE, 0, 0, timed, 0, 0, 0, 0, 0, text};
+}
+static constexpr UitStep uit_key(ImGuiKey k, const char *timed = 0, bool ctrl = false)
+{
+    return {UIT_KEY, 0, 0, timed, 0, 0, ctrl ? 1.f : 0.f, 0, 0, 0, k};
+}
+static constexpr UitStep uit_settle(i32 ms = 3000) { return {UIT_SETTLE, 0, 0, 0, ms}; }
+static constexpr UitStep uit_wait(bool (*until)(), const char *what, i32 ms) { return {UIT_WAIT, 0, until, what, ms}; }
+static constexpr UitStep uit_do(void (*run)()) { return {UIT_DO, 0, 0, 0, 0, run}; }
 
 struct UitTarget {
     char   name[48];
@@ -44,14 +83,133 @@ static struct {
     i32            step, ok, failed;
     u64            step_ms;
     u32            frame;
-    UitTarget      targets[32];
+    UitTarget      targets[256];
     i32            target_count;
-    i32            press;  // a click under way: the frames left of it (move, down, up)
-    i32            button; // its button
-    ImVec2         at;     // where
-    i32            drag;   // a drag under way: 1 the mouse at its start, 2 down, 3 moving, 4 up
+    i32            cards;   // the Library's cards drawn this frame, for their names
+    i32            in_at;   // an input step under way: the frames of it done
+    i32            in_len;  // and all it takes
+    i32            button;  // a click's button
+    ImVec2         at;      // where it's at
+    i64            frame_t; // QPC when this frame started
+    i64            shown_t; // QPC when the last frame was shown
+    u64            hash;    // what the last frame drew
+    i32            drag;    // a Timeline drag under way: 1 the mouse at its start, 2 down, 3 moving, 4 up
     u64            drag_t0;
 } g_uit;
+
+// A timed input, from its first input to its UIT_SETTLE
+static const f64 UIT_SLOW_MS = 25, UIT_STILL_MS = 400;
+static struct {
+    bool on;
+    char name[64];
+    u64  before;           // what the frame before the input drew
+    i64  in_t, first_t, change_t;
+    i32  frames, slow;
+    f64  longest_ms, work_ms;
+    i32  font_loads;       // frames drawn again because the fonts lacked characters
+    char longest[320];     // where the longest frame's time went (frame_parts_text)
+} g_uit_time;
+
+static f64 uit_ms(i64 qpc)
+{
+    static i64 freq;
+    if (!freq) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        freq = f.QuadPart;
+    }
+    return qpc * 1000.0 / freq;
+}
+
+static void uit_time_start(const char *name)
+{
+    if (!name) return;
+    g_uit_time = {};
+    g_uit_time.on = true;
+    str_set(g_uit_time.name, name);
+    g_uit_time.before = g_uit.hash;
+    g_uit_time.in_t = clock_qpc();
+}
+
+// What ImGui is about to draw, as one number
+static u64 uit_draw_hash()
+{
+    ImDrawData *d = ImGui::GetDrawData();
+    if (!d) return 0;
+    u64 h = 14695981039346656037ull;
+    for (ImDrawList *l : d->CmdLists) {
+        const u64 *w = (const u64 *)l->VtxBuffer.Data;
+        size_t n = (size_t)l->VtxBuffer.Size * sizeof(ImDrawVert) / 8;
+        for (size_t i = 0; i < n; i++) h = (h ^ w[i]) * 1099511628211ull;
+        for (const ImDrawCmd &c : l->CmdBuffer)
+            h = (h ^ (u64)(uintptr_t)c.GetTexID() ^ (u64)c.ElemCount << 40) * 1099511628211ull;
+    }
+    return h;
+}
+
+// The fonts lacked characters this frame, so it's drawn again
+static void uit_font_load()
+{
+    if (g_uit.on && g_uit_time.on) g_uit_time.font_loads++;
+}
+
+// After ImGui::Render, before Present: this frame's work, and whether it looks different
+static void uit_rendered()
+{
+    if (!g_uit.on) return;
+    i64 now = clock_qpc();
+    u64 h = uit_draw_hash();
+    if (g_uit_time.on && g_uit_time.in_t) {
+        f64 work = uit_ms(now - g_uit.frame_t);
+        if (work > g_uit_time.work_ms) g_uit_time.work_ms = work;
+        if (!g_uit_time.first_t && h != g_uit_time.before) g_uit_time.first_t = -1; // stamped once it's shown
+        if (h != g_uit.hash) g_uit_time.change_t = -1;
+    }
+    g_uit.hash = h;
+}
+
+// After Present: when it was shown, and how long since the frame before
+static void uit_presented()
+{
+    if (!g_uit.on) return;
+    i64 now = clock_qpc();
+    if (g_uit_time.on && g_uit_time.in_t) {
+        if (g_uit_time.first_t < 0) g_uit_time.first_t = now;
+        if (g_uit_time.change_t < 0) g_uit_time.change_t = now;
+        if (g_uit.shown_t) {
+            f64 gap = uit_ms(now - g_uit.shown_t);
+            g_uit_time.frames++;
+            if (gap > UIT_SLOW_MS) g_uit_time.slow++;
+            if (gap > g_uit_time.longest_ms) {
+                g_uit_time.longest_ms = gap;
+                if (gap > UIT_SLOW_MS) frame_parts_text(g_uit_time.longest, sizeof g_uit_time.longest);
+            }
+        }
+    }
+    g_uit.shown_t = now;
+}
+
+// UIT_SETTLE: true once the timed input stopped changing what's drawn for UIT_STILL_MS (or never changed it)
+static bool uit_time_settled(bool timed_out)
+{
+    if (!g_uit_time.on) return true;
+    i64 now = clock_qpc();
+    f64 since = uit_ms(now - (g_uit_time.change_t > 0 ? g_uit_time.change_t : g_uit_time.in_t));
+    if (since < UIT_STILL_MS && !timed_out) return false;
+    char first[32], settled[48];
+    if (g_uit_time.first_t > 0) snprintf(first, sizeof first, "%.0f ms", uit_ms(g_uit_time.first_t - g_uit_time.in_t));
+    else str_set(first, "no change");
+    if (timed_out) str_set(settled, "still changing");
+    else if (g_uit_time.change_t > 0)
+        snprintf(settled, sizeof settled, "%.0f ms", uit_ms(g_uit_time.change_t - g_uit_time.in_t));
+    else str_set(settled, "0 ms");
+    log_line("uitest: time %s: first %s, settled %s, %d frames, %d slow, longest %.0f ms, most work %.0f ms%s%s%s",
+             g_uit_time.name, first, settled, g_uit_time.frames, g_uit_time.slow, g_uit_time.longest_ms,
+             g_uit_time.work_ms, g_uit_time.font_loads ? ", fonts loaded again" : "",
+             g_uit_time.longest[0] ? "; the longest: " : "", g_uit_time.longest);
+    g_uit_time.on = false;
+    return true;
+}
 
 // Names what's drawn from a to z, for a script to click
 static void uit_target(const char *name, ImVec2 a, ImVec2 z)
@@ -64,6 +222,27 @@ static void uit_target(const char *name, ImVec2 a, ImVec2 z)
     if (!t) return;
     str_set(t->name, name);
     t->a = a, t->z = z, t->frame = g_uit.frame;
+}
+
+// Names the item just drawn by its label, as dev_click writes it: "##play" is "play", an icon before it dropped
+static void uit_item(const char *label, const char *suffix = "")
+{
+    if (!g_uit.on || !label) return;
+    while ((u8)label[0] == 0xEE || (u8)label[0] == 0xEF || label[0] == ' ') label += (u8)label[0] == ' ' ? 1 : 3;
+    const char *hash = strstr(label, "##");
+    char name[48];
+    if (hash == label) snprintf(name, sizeof name, "%s%s", label + 2, suffix);
+    else snprintf(name, sizeof name, "%.*s%s", hash ? (int)(hash - label) : (int)strlen(label), label, suffix);
+    uit_target(name, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+}
+
+// A Library card, by the order the cards are drawn in this frame
+static void uit_card(ImVec2 a, ImVec2 z)
+{
+    if (!g_uit.on) return;
+    char name[16];
+    snprintf(name, sizeof name, "card %d", g_uit.cards++);
+    uit_target(name, a, z);
 }
 
 // The target drawn in the last frame, or 0
@@ -273,13 +452,13 @@ static const UitStep UIT_PLAY[] = {
 static const UitStep UIT_SCRUB[] = {
     {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
     {UIT_DO, 0, 0, 0, 0, uit_scrub_view},
-    {UIT_DRAG, "Video row", 0, 0, 2000, 0, 280, 40},
+    uit_scrub_drag("Video row", 2000, 280, 40),
     {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a fast drag", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_fast_report},
-    {UIT_DRAG, "Video row", 0, 0, 4000, 0, 150, 140},
+    uit_scrub_drag("Video row", 4000, 150, 140),
     {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a slow drag", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_slow_report},
-    {UIT_DRAG, "Video row", 0, 0, 0, 0, 100.7, 100.7},
+    uit_scrub_drag("Video row", 0, 100.7, 100.7),
     {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_click_report},
     {UIT_CLICK, "Play"},
@@ -326,6 +505,150 @@ static const UitStep UIT_VIDEO_STYLE_KEPT[] = {
     {UIT_END},
 };
 
+// ---------------------------------------------------------------------------------------------------------------
+// Responsiveness: each script times the main interactions of one part of the app (see the top of this file).
+
+static void lib_set_view(LibView v); // library.cpp
+
+static void uit_show_library()
+{
+    g_app.ui.screen = SCREEN_LIBRARY;
+    if (g_app.library.view != LIB_CLIPS) lib_set_view(LIB_CLIPS);
+}
+static bool uit_library_ready() { return g_app.ui.screen == SCREEN_LIBRARY && uit_find("card 0"); }
+static bool uit_editor_ready()
+{
+    const Player &p = g_app.editor.player;
+    return g_app.ui.screen == SCREEN_EDITOR && p.loaded && p.frame_ready;
+}
+static bool uit_menu_open() { return uit_find("Rename") != 0; }
+
+// The window this much bigger or smaller, timed as `name`; it keeps its place and never takes focus
+static void uit_resize(i32 dw, i32 dh, const char *name)
+{
+    RECT r;
+    if (!GetWindowRect(g_app.ui.hwnd, &r)) return;
+    uit_time_start(name);
+    SetWindowPos(g_app.ui.hwnd, 0, 0, 0, r.right - r.left + dw, r.bottom - r.top + dh,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+static void uit_shrink() { uit_resize(-400, -200, "window smaller"); }
+static void uit_grow() { uit_resize(400, 200, "window bigger"); }
+
+// A selection of 20 s near the newest footage, for the save panel
+static void uit_select()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx || !tl.idx->seg_count) return;
+    tl.follow = false;
+    tl.view_span_us = 5 * 60 * 1000000LL;
+    tl.view_end_us = tl.idx->newest_us + 10 * 1000000LL;
+    tl.sel_in = tl.idx->newest_us - 60 * 1000000LL;
+    tl.sel_out = tl.sel_in + 20 * 1000000LL;
+}
+
+static const UitStep UIT_PAGES[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_click("Timeline", "page Library -> Timeline (first)"), uit_settle(),
+    uit_click("Options", "page Timeline -> Options (first)"), uit_settle(),
+    uit_click("Library", "page Options -> Library"), uit_settle(),
+    uit_click("Timeline", "page Library -> Timeline"), uit_settle(),
+    uit_click("Options", "page Timeline -> Options"), uit_settle(),
+    uit_click("Library", "page Options -> Library (again)"), uit_settle(),
+    {UIT_END},
+};
+
+static const UitStep UIT_LIBRARY[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_click("view", "Library: Sessions"), uit_settle(),
+    uit_click("view", "Library: Clips"), uit_settle(),
+    uit_click("range", "Library: the date list opens"), uit_settle(),
+    uit_click("This week", "Library: This week"), uit_settle(),
+    uit_click("range"), uit_settle(),
+    uit_click("All time", "Library: All time"), uit_settle(),
+    uit_click("sort", "Library: the order list opens"), uit_settle(),
+    uit_click("Oldest", "Library: Oldest first"), uit_settle(),
+    uit_click("sort"), uit_settle(),
+    uit_click("Newest", "Library: Newest first"), uit_settle(),
+    uit_click("game 1", "Library: the first game"), uit_settle(),
+    uit_click("game 0", "Library: All games"), uit_settle(),
+    uit_click("search"), uit_settle(),
+    uit_type("a", "Library: search, 1st letter"), uit_settle(),
+    uit_type("p", "Library: search, 2nd letter"), uit_settle(),
+    uit_type("e", "Library: search, 3rd letter"), uit_settle(),
+    uit_key(ImGuiKey_A, 0, true), uit_key(ImGuiKey_Backspace, "Library: search cleared"), uit_settle(),
+    uit_key(ImGuiKey_Escape), uit_settle(),
+    uit_wheel("grid", -1, 40, "Library: scroll down"), uit_settle(),
+    uit_wheel("grid", 1, 40, "Library: scroll up"), uit_settle(),
+    {UIT_END},
+};
+
+static const UitStep UIT_MENUS[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_rclick("card 0", "Library: a card's menu opens"), uit_settle(),
+    uit_wait(uit_menu_open, "a right-click on a card opens its menu", 3000),
+    uit_key(ImGuiKey_Escape, "Library: the menu closes"), uit_settle(),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Rename", "Library: Rename starts"), uit_settle(),
+    uit_type("uitest rename\n", "Library: a name typed and kept"), uit_settle(),
+    uit_rclick("game 1", "Library: a game's menu"), uit_settle(),
+    uit_key(ImGuiKey_Escape), uit_settle(),
+    {UIT_END},
+};
+
+static const UitStep UIT_EDITOR[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Edit", "Editor: opens from a card"), uit_settle(15000),
+    uit_wait(uit_editor_ready, "the editor shows the clip", 15000),
+    uit_drag("editor scrub", 400, 0, 60, "Editor: scrub forward, 1 s drag"), uit_settle(),
+    uit_drag("editor scrub", -400, 0, 15, "Editor: scrub back, fast drag"), uit_settle(),
+    uit_click("editor scrub", "Editor: a click mid-clip"), uit_settle(),
+    uit_click("play", "Editor: Play"), uit_settle(2000),
+    uit_click("play", "Editor: Pause"), uit_settle(),
+    uit_drag("split_side", -150, 0, 30, "Editor: the side splitter"), uit_settle(),
+    uit_drag("split_side", 150, 0, 30), uit_settle(),
+    uit_drag("split_editor", 0, -100, 30, "Editor: the timeline splitter"), uit_settle(),
+    uit_drag("split_editor", 0, 100, 30), uit_settle(),
+    uit_click("back", "Editor: back to the Library"), uit_settle(),
+    {UIT_END},
+};
+
+static const UitStep UIT_SAVE_PANEL[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000),
+    uit_do(uit_select),
+    uit_settle(),
+    uit_click("tlsave arrow", "Timeline: the Save menu opens"), uit_settle(),
+    uit_key(ImGuiKey_Escape), uit_settle(),
+    uit_click("tlsave", "Timeline: Save"), uit_settle(20000),
+    uit_drag("split_top", 0, 120, 30, "Timeline: the top splitter"), uit_settle(),
+    uit_drag("split_top", 0, -120, 30), uit_settle(),
+    uit_drag("split_names", 80, 0, 30, "Timeline: the names splitter"), uit_settle(),
+    uit_drag("split_names", -80, 0, 30), uit_settle(),
+    {UIT_END},
+};
+
+static const UitStep UIT_OPTIONS[] = {
+    uit_click("Options", "page -> Options"), uit_settle(),
+    uit_click("Recording", "Options: Recording"), uit_settle(),
+    uit_click("Hotkeys", "Options: Hotkeys"), uit_settle(),
+    uit_click("Integrations", "Options: Integrations"), uit_settle(),
+    uit_click("Auto markers", "Options: Auto markers"), uit_settle(),
+    uit_click("General", "Options: General"), uit_settle(),
+    uit_click("Apps", "Options: Apps"), uit_settle(),
+    uit_do(uit_shrink), uit_settle(),
+    uit_do(uit_grow), uit_settle(),
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -334,6 +657,12 @@ static const struct {
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
     {"play", UIT_PLAY},
     {"scrub", UIT_SCRUB},
+    {"pages", UIT_PAGES},
+    {"library", UIT_LIBRARY},
+    {"menus", UIT_MENUS},
+    {"editor", UIT_EDITOR},
+    {"save-panel", UIT_SAVE_PANEL},
+    {"options", UIT_OPTIONS},
 };
 
 // `uitest <script>`: starts it, in a test copy only
@@ -354,26 +683,86 @@ static void uit_start(const char *name)
     log_line("uitest: no script %s", name);
 }
 
+// One frame of the input step under way. A click is the mouse there, the button down, then up, a frame each (a
+// double click twice); its timing starts at the press that does it: the release for the left button, the press for
+// the right. A drag: there, down, moved a little each frame, up. The wheel: there, then a turn each frame. Typing:
+// a character each frame. A key: down, then up.
+static void uit_input(const UitStep &s)
+{
+    ImGuiIO &io = ImGui::GetIO();
+    i32 f = g_uit.in_at++;
+    switch (s.op) {
+    case UIT_CLICK:
+    case UIT_RCLICK:
+    case UIT_DCLICK:
+        if (f == 0) io.AddMousePosEvent(g_uit.at.x, g_uit.at.y);
+        else io.AddMouseButtonEvent(g_uit.button, f % 2 == 1);
+        if (f == (s.op == UIT_RCLICK ? 1 : s.op == UIT_DCLICK ? 3 : 2)) uit_time_start(s.what);
+        break;
+    case UIT_DRAG:
+        if (f == 0) io.AddMousePosEvent(g_uit.at.x, g_uit.at.y);
+        else if (f == 1) io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        else if (f < g_uit.in_len - 1) {
+            f32 k = (f32)(f - 1) / s.frames;
+            io.AddMousePosEvent(floorf(g_uit.at.x + s.dx * k), floorf(g_uit.at.y + s.dy * k));
+            if (f == 2) uit_time_start(s.what);
+        } else io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        break;
+    case UIT_WHEEL:
+        if (f == 0) io.AddMousePosEvent(g_uit.at.x, g_uit.at.y);
+        else {
+            io.AddMouseWheelEvent(0, s.dy);
+            if (f == 1) uit_time_start(s.what);
+        }
+        break;
+    case UIT_TYPE:
+        if (f == 0) uit_time_start(s.what);
+        if (s.text[f] == '\n') {
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+        } else io.AddInputCharacter((u8)s.text[f]);
+        break;
+    case UIT_KEY:
+        if (f == 0) {
+            uit_time_start(s.what);
+            if (s.dx == 1) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            io.AddKeyEvent(s.key, true);
+        } else {
+            io.AddKeyEvent(s.key, false);
+            if (s.dx == 1) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        }
+        break;
+    default: break;
+    }
+    if (g_uit.in_at == g_uit.in_len) {
+        g_uit.in_len = 0;
+        uit_next();
+    }
+}
+
 // Each frame, between the window's input and ImGui's frame: the script's next move. Frames keep coming while it
-// runs.
+// runs. A frame drawn inside a step (the window resized draws as it goes) only counts.
 static void uit_frame()
 {
+    static bool in_step;
     if (!g_uit.on) return;
+    g_uit.frame_t = clock_qpc();
+    if (in_step) return;
     g_uit.frame++;
+    g_uit.cards = 0;
     g_uit_seen_last = g_uit_seen;
     g_uit_seen = {};
     uit_measure_frame();
     uit_scrub_frame();
     ui_wake(2);
-    ImGuiIO &io = ImGui::GetIO();
-    if (g_uit.press) { // a click: the mouse there, the button down, then up, a frame each
-        if (g_uit.press == 3) io.AddMousePosEvent(g_uit.at.x, g_uit.at.y);
-        else io.AddMouseButtonEvent(g_uit.button, g_uit.press == 2);
-        if (--g_uit.press == 0) uit_next();
+    ImGui::GetIO().ConfigInputTextCursorBlink = false; // a blinking caret never settles
+    const UitStep &s = g_uit.steps[g_uit.step];
+    if (g_uit.in_len) {
+        uit_input(s);
         return;
     }
-    const UitStep &s = g_uit.steps[g_uit.step];
     u64 waited = GetTickCount64() - g_uit.step_ms;
+    ImGuiIO &io = ImGui::GetIO();
     if (g_uit.drag) { // a drag on the Timeline, from_s to to_s before the newest footage over s.ms: a move a frame
         const UitTarget *t = uit_find(s.target);
         const Timeline &tl = g_app.timeline;
@@ -412,17 +801,25 @@ static void uit_frame()
     switch (s.op) {
     case UIT_CLICK:
     case UIT_RCLICK:
+    case UIT_DCLICK:
+    case UIT_DRAG:
+    case UIT_WHEEL:
         if (const UitTarget *t = uit_find(s.target)) {
             g_uit.at = ImVec2(floorf((t->a.x + t->z.x) / 2), floorf((t->a.y + t->z.y) / 2));
             g_uit.button = s.op == UIT_RCLICK ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
-            g_uit.press = 3;
+            g_uit.in_at = 0;
+            g_uit.in_len = s.op == UIT_DCLICK  ? 5
+                           : s.op == UIT_DRAG  ? s.frames + 3
+                           : s.op == UIT_WHEEL ? s.frames + 1
+                                               : 3;
+            uit_input(s);
         } else if (waited > 5000) {
-            snprintf(what, sizeof what, "%s is there to click", s.target);
+            snprintf(what, sizeof what, "%s is there", s.target);
             uit_check(false, what);
             uit_next();
         }
         break;
-    case UIT_DRAG:
+    case UIT_SCRUB_DRAG:
         if (uit_find(s.target)) {
             g_uit.drag = 1;
         } else if (waited > 5000) {
@@ -430,6 +827,15 @@ static void uit_frame()
             uit_check(false, what);
             uit_next();
         }
+        break;
+    case UIT_TYPE:
+    case UIT_KEY:
+        g_uit.in_at = 0;
+        g_uit.in_len = s.op == UIT_TYPE ? (i32)strlen(s.text) : 2;
+        uit_input(s);
+        break;
+    case UIT_SETTLE:
+        if (uit_time_settled(waited > (u64)s.ms)) uit_next();
         break;
     case UIT_WAIT:
         if (s.until()) {
@@ -441,7 +847,9 @@ static void uit_frame()
         }
         break;
     case UIT_DO:
+        in_step = true;
         s.run();
+        in_step = false;
         uit_next();
         break;
     case UIT_END:
