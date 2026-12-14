@@ -959,6 +959,7 @@ static void tl_share_menu()
 }
 
 static i64 tl_on_frame(i64 t);
+static void tl_pin_hold(i64 old_end, i64 old_span);
 
 // Share's too-big menu's Trim for the clip saved as `path` (UTF-8) from the footage shown: the In/Out over its
 // first `secs` seconds, to slide and Share from. False when that footage isn't shown here.
@@ -975,7 +976,11 @@ static bool tl_trim_saved(const char *path, i32 secs)
         tl.sel_in = a;
         tl.sel_out = z;
         tl.follow = false;
-        if (a < tl.view_end_us - tl.view_span_us || z > tl.view_end_us) tl.view_end_us = z + tl.view_span_us / 8;
+        if (a < tl.view_end_us - tl.view_span_us || z > tl.view_end_us) {
+            i64 old_end = tl.view_end_us;
+            tl.view_end_us = z + tl.view_span_us / 8;
+            tl_pin_hold(old_end, tl.view_span_us);
+        }
         log_line("timeline: In/Out set to the first %d s of %s, to fit a file", secs, path);
         return true;
     }
@@ -2003,16 +2008,52 @@ static void tl_live_set(bool on, i64 now)
     log_line("timeline: live %s", on ? "on" : "off");
 }
 
+// Moving the view to show In and Out only zooms: Pin active keeps the lanes of the view it moved from (a to z), until
+// the view moves another way (end and span: the view it moved to).
+static struct TlPinHold {
+    i64 a, z, end, span;
+} g_tl_pin_hold;
+
+// After the view moved to show In and Out, from the view that ended at old_end, old_span long. Moved again with
+// nothing else between, it keeps the lanes held already.
+static void tl_pin_hold(i64 old_end, i64 old_span)
+{
+    const Timeline &tl = g_app.timeline;
+    TlPinHold &h = g_tl_pin_hold;
+    if (!(h.span && h.end == old_end && h.span == old_span)) {
+        h.a = old_end - old_span;
+        h.z = old_end;
+    }
+    h.end = tl.view_end_us;
+    h.span = tl.view_span_us;
+}
+
+// The range Pin active looks for sound in: the view (a to z), or the one held while the view is still where In and
+// Out put it
+static void tl_pin_range(i64 *a, i64 *z)
+{
+    const Timeline &tl = g_app.timeline;
+    TlPinHold &h = g_tl_pin_hold;
+    if (h.span && tl.view_end_us == h.end && tl.view_span_us == h.span) {
+        *a = h.a;
+        *z = h.z;
+    } else {
+        h = {};
+    }
+}
+
 // The view on the selection, with 8% of the view free before In and after Out
 static void tl_zoom_to_sel(i64 now)
 {
     Timeline &tl = g_app.timeline;
+    i64 old_end = tl.view_end_us, old_span = tl.view_span_us;
     i64 span = tl.sel_out - tl.sel_in;
     tl.follow = false;
     tl.view_span_us = span * 100 / 84;
     if (tl.view_span_us < TL_MIN_SPAN) tl.view_span_us = TL_MIN_SPAN;
     tl.view_end_us = tl.sel_out + (tl.view_span_us - span) / 2;
     tl_clamp_view(now);
+    tl_pin_hold(old_end, old_span);
 }
 
 // The view on the whole buffer, zoomed all the way out
@@ -3924,8 +3965,8 @@ static const i32 TL_LANES = 4;
 
 // Pin active (timeline_pin): only the sound lanes with sound in the view show, in their own order (Mic, Game,
 // Communication, Apps); the rest have no lane and no name. Any lane counts: the mic, a game, an app, a voice. Made
-// every frame from the view alone (In and Out don't count), so lanes come and go at once as the view zooms or
-// scrolls. pos[k]: lane k's place, -1 = hidden.
+// every frame from the view alone (In and Out don't count, nor the view moving to show them: tl_pin_range), so
+// lanes come and go at once as the view zooms or scrolls. pos[k]: lane k's place, -1 = hidden.
 static const f32 TL_PIN_LEVEL = 0.02f; // the loudest peak a lane needs in the view to have sound
 static i8 g_tl_pin_pos[64];
 
@@ -4565,7 +4606,9 @@ static void screen_timeline()
     i8 row_lane[COUNT(tl.rows)];
     for (i32 r = 0; r < tl.row_count; r++) row_lane[r] = (i8)(summed ? tl_row_group(tl.rows[r]) : r);
     if (lanes > COUNT(g_tl_pin_pos)) lanes = COUNT(g_tl_pin_pos);
-    i32 shown = tl_pin_update(b, row_lane, lanes, c.start, c.start + c.span, now); // the lanes with a place
+    i64 pin_a = c.start, pin_z = c.start + c.span;
+    tl_pin_range(&pin_a, &pin_z);
+    i32 shown = tl_pin_update(b, row_lane, lanes, pin_a, pin_z, now); // the lanes with a place
     // As tall as fits, or the height picked with Shift+wheel over the tracks
     f32 line_h = floorf((y_bottom - y_snd) / (shown < TL_LANES ? TL_LANES : shown));
     if (line_h > line_max) line_h = line_max;

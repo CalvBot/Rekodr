@@ -3885,6 +3885,51 @@ TEST(test_timeline_fit)
     tl.sel_in = in, tl.sel_out = out, tl.follow = follow;
 }
 
+// In and Out leave Pin active's lanes alone: the view zoomed to them still looks for sound where the view was, and
+// moving the view another way (a pan) looks in the view again. The zoom out to the whole buffer is such a move.
+TEST(test_tl_pin_keeps_on_zoom_to_sel)
+{
+    static BufferIdx b;
+    b = {};
+    Timeline &tl = g_app.timeline;
+    BufferIdx *idx = tl.idx;
+    i64 span = tl.view_span_us, end = tl.view_end_us, in = tl.sel_in, out = tl.sel_out;
+    bool follow = tl.follow;
+    i64 t0 = 1000 * TL_SEC, now = t0 + 3600 * TL_SEC;
+    b.oldest_us = t0, b.newest_us = now;
+    tl.idx = &b;
+    tl.follow = false;
+    g_tl_pin_hold = {};
+    tl.view_span_us = 600 * TL_SEC;
+    tl.view_end_us = t0 + 1500 * TL_SEC;
+    i64 a = 0, z = 0;
+    auto range = [&]() {
+        a = tl.view_end_us - tl.view_span_us, z = tl.view_end_us;
+        tl_pin_range(&a, &z);
+    };
+    range();
+    T(a == t0 + 900 * TL_SEC && z == t0 + 1500 * TL_SEC); // no In/Out zoom: the view
+    tl.sel_in = t0 + 1000 * TL_SEC;
+    tl.sel_out = t0 + 1010 * TL_SEC;
+    tl_zoom_to_sel(now);
+    T(tl.view_span_us < 600 * TL_SEC);
+    range();
+    T(a == t0 + 900 * TL_SEC && z == t0 + 1500 * TL_SEC); // zoomed to In/Out: still the view before
+    tl.sel_in = t0 + 1001 * TL_SEC;
+    tl_zoom_to_sel(now);
+    range();
+    T(a == t0 + 900 * TL_SEC && z == t0 + 1500 * TL_SEC); // zoomed again: still the first view
+    tl.view_end_us += TL_SEC; // a pan
+    range();
+    T(a == tl.view_end_us - tl.view_span_us && z == tl.view_end_us && !g_tl_pin_hold.span);
+    tl_zoom_all(b, now);
+    range();
+    T(a == tl.view_end_us - tl.view_span_us && z == tl.view_end_us);
+    g_tl_pin_hold = {};
+    tl.idx = idx, tl.view_span_us = span, tl.view_end_us = end;
+    tl.sel_in = in, tl.sel_out = out, tl.follow = follow;
+}
+
 // Play skips a short gap without video (a capture restart) but not a long one, such as audio recorded while the
 // video capture failed: there it says no video was recorded instead of jumping to footage hours later.
 TEST(test_play_gap)
