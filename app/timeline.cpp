@@ -576,6 +576,47 @@ static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exa
     return key;
 }
 
+// Whether the preview pane asks for the exact frame at the playhead: not while the playhead is dragged, when its
+// segment's keyframe, which reads much quicker, shows instead.
+static bool tl_preview_exact()
+{
+    const Timeline &tl = g_app.timeline;
+    return !(tl.drag == TL_DRAG_SEEK && tl.dragged);
+}
+
+// Asks for the preview pane's frame at `t` in `b`, the index of `dir`, and returns its key: the exact frame, or while
+// the playhead is dragged its segment's keyframe, and once that's in and nothing else is being read, the exact
+// frame after all, so a slow drag shows exact frames.
+static i64 tl_preview_want(const BufferIdx &b, const Path &dir, i64 t)
+{
+    const Timeline &tl = g_app.timeline;
+    bool exact = tl_preview_exact();
+    i64 key = tl_want_frame_in(b, dir, t, exact);
+    if (!exact && key && tl_frame_find(key) && !tl.pending_key) key = tl_want_frame_in(b, dir, t, true);
+    return key;
+}
+
+// The frame the preview pane shows for the playhead at `t`, having asked for `want_key` (0: none): that one once
+// it's cached; while it's on its way, the cached frame nearest `t` (the video row's keyframes are cached too, so a
+// drag shows the nearest of those at once); while Play gets ready (`busy`), the last one shown.
+static TimelineFrame *tl_frame_pick(i64 want_key, i64 t, bool busy)
+{
+    Timeline &tl = g_app.timeline;
+    TimelineFrame *f = tl_frame_find(want_key);
+    if (!f && want_key && !busy) {
+        i64 best = INT64_MAX;
+        for (i32 i = 0; i < COUNT(tl.frames); i++) {
+            if (!tl.frames[i].key) continue;
+            i64 d = tl.frames[i].key / 2 - t;
+            if (d < 0) d = -d;
+            if (d < best) best = d, f = &tl.frames[i];
+        }
+    }
+    if (f) tl.shown_key = f->key;
+    else if (want_key || busy) f = tl_frame_find(tl.shown_key);
+    return f;
+}
+
 // The frame at `t` in the Timeline's own index.
 static i64 tl_want_frame(i64 t, bool exact)
 {
@@ -4748,17 +4789,11 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
         dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
     } else {
-        // The exact frame at the playhead, wherever the mouse is; while the playhead is dragged, its segment's
-        // keyframe, which reads much quicker, and the exact frame once it's let go. While Play gets ready the last
-        // frame stays.
+        // The frame at the playhead, wherever the mouse is (tl_preview_exact, tl_frame_pick)
         bool busy_play = tl.play.job || pl.open;
-        bool scrub = tl.drag == TL_DRAG_SEEK && tl.dragged;
         i64 want_t = play;
-        i64 want_key = b.seg_count && want_t && !busy_play ? tl_want_frame(want_t, !scrub) : 0;
-        TimelineFrame *frame = tl_frame_find(want_key);
-        if (frame) tl.shown_key = frame->key;
-        else if (want_key || busy_play) // the last one shown, until the new one is ready
-            frame = tl_frame_find(tl.shown_key);
+        i64 want_key = b.seg_count && want_t && !busy_play ? tl_preview_want(b, tl.idx_dir, want_t) : 0;
+        TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
         if (frame) dl->AddImageRounded((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1, col32(0xffffff), pr);
         if (frame) g_uit_seen.preview = 1;
         char when[16], msg[200] = "";

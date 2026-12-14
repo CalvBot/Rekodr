@@ -2076,6 +2076,180 @@ TEST(test_export_media)
     T(RemoveDirectoryW(root.s));
 }
 
+// Timeline scrubbing, measured. The playhead is dragged as the preview pane sees it: each 60 Hz tick asks for the
+// frame at the playhead as the preview pane does (tl_preview_want), takes what the preview worker
+// answered (as tl_take_preview does, with no texture) and picks the frame shown (tl_frame_pick). The footage is
+// REKODR_SCRUB_DIR when set (a buffer folder: a read-only copy of real footage), else generated 1280x720 60 fps
+// segments of 2 s, a keyframe each, as the recorder makes them.
+static f64 scrub_ms()
+{
+    LARGE_INTEGER c, f;
+    QueryPerformanceCounter(&c);
+    QueryPerformanceFrequency(&f);
+    return (f64)c.QuadPart * 1000.0 / (f64)f.QuadPart;
+}
+
+static void scrub_take()
+{
+    Timeline &tl = g_app.timeline;
+    AcquireSRWLockExclusive(&g_tl.lock);
+    bool have = g_tl.result_ready, ok = g_tl.result_ok;
+    i64 key = g_tl.result_key;
+    g_tl.result_ready = false;
+    ReleaseSRWLockExclusive(&g_tl.lock);
+    if (!have) return;
+    if (key == tl.pending_key) tl.pending_key = 0;
+    if (ok) tl_frame_store(key, 0);
+    else tl.failed_key = key;
+}
+
+// An empty cache, nothing asked for and the worker idle
+static void scrub_reset()
+{
+    Timeline &tl = g_app.timeline;
+    for (f64 until = scrub_ms() + 10000; tl.pending_key && scrub_ms() < until; Sleep(2)) scrub_take();
+    for (i32 i = 0; i < COUNT(tl.frames); i++) tl.frames[i] = {};
+    tl.shown_key = tl.pending_key = tl.failed_key = 0;
+    tl.drag = TL_DRAG_NONE;
+    tl.dragged = false;
+}
+
+// How long until the exact frame at `t` shows, the playhead still; -1 when it doesn't within 10 s
+static f64 scrub_settle(const BufferIdx &b, const Path &dir, i64 t)
+{
+    f64 t0 = scrub_ms();
+    while (scrub_ms() - t0 < 10000) {
+        i64 want = tl_preview_want(b, dir, t);
+        scrub_take();
+        TimelineFrame *f = tl_frame_pick(want, t, false);
+        if (want && f && f->key == want) return scrub_ms() - t0;
+        Sleep(1);
+    }
+    return -1;
+}
+
+struct ScrubDrag {
+    f64 fps;     // new frames shown a second
+    f64 apart_s; // how far the frame shown was from the playhead, on average (seconds of footage)
+    f64 exact_ms; // from letting go to the exact frame
+};
+
+// A drag from `a` to `z` over `ms`, the playhead moving evenly, asking as the preview pane does (tl_preview_want);
+// `keyframes` false asks for exact frames all along
+static ScrubDrag scrub_drag(const BufferIdx &b, const Path &dir, i64 a, i64 z, f64 ms, bool keyframes)
+{
+    Timeline &tl = g_app.timeline;
+    scrub_reset();
+    tl.drag = TL_DRAG_SEEK;
+    tl.dragged = true;
+    i64 last = 0;
+    i32 changes = 0, ticks = 0;
+    f64 apart = 0, t0 = scrub_ms();
+    for (i32 tick = 0;; tick++) {
+        f64 at = t0 + tick * (1000.0 / 60);
+        while (scrub_ms() < at) Sleep(1);
+        f64 el = scrub_ms() - t0;
+        if (el > ms) break;
+        i64 t = a + (i64)((f64)(z - a) * el / ms);
+        i64 want = keyframes ? tl_preview_want(b, dir, t) : tl_want_frame_in(b, dir, t, true);
+        scrub_take();
+        TimelineFrame *f = tl_frame_pick(want, t, false);
+        if (f && f->key != last) changes++, last = f->key;
+        if (f) apart += fabs((f64)(f->key / 2 - t)) / 1e6, ticks++;
+    }
+    ScrubDrag d = {};
+    d.fps = changes / (ms / 1000);
+    d.apart_s = ticks ? apart / ticks : -1;
+    tl.drag = TL_DRAG_NONE;
+    tl.dragged = false;
+    d.exact_ms = scrub_settle(b, dir, z);
+    return d;
+}
+TEST(test_timeline_scrub)
+{
+    Path dir = {};
+    wchar_t env[MAX_PATH];
+    bool real = GetEnvironmentVariableW(L"REKODR_SCRUB_DIR", env, MAX_PATH) > 0;
+    Path root = {};
+    if (real) {
+        wcscpy(dir.s, env);
+    } else {
+        Path ffmpeg;
+        if (!test_ffmpeg(&ffmpeg)) {
+            test_skip("test_timeline_scrub", "no ffmpeg.exe");
+            return;
+        }
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        swprintf(root.s, MAX_PATH, L"%srekodr-test-scrub-%u", temp, GetCurrentProcessId());
+        dir = root;
+        Path run = path_join(path_join(root, L"video"), L"20260101_120000_000");
+        SHCreateDirectoryExW(0, run.s, 0);
+        FILE *f = _wfopen(path_join(run, L"anchor.txt").s, L"wb");
+        if (f) fputs("1767268800000000", f), fclose(f);
+        wchar_t args[4096] = {};
+        static const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                                          "testsrc2=size=1280x720:rate=60:duration=40", "-c:v", "libx264", "-preset",
+                                          "ultrafast", "-g", "120", "-bf", "0", "-pix_fmt", "yuv420p", "-f",
+                                          "segment", "-segment_time", "2", "-segment_format", "matroska",
+                                          "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
+        arg_list(args, COUNT(args), vid, COUNT(vid));
+        cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+        cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+        T(proc_run(ffmpeg.s, args, 120000, 0, 0) == 0);
+    }
+    BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+    T(buffer_read(dir, b) && b->seg_count >= 20);
+    if (b->seg_count >= 20) {
+        // A fast drag over up to 2 minutes of footage in 2 s, a slow one over 8 s in 4 s, from a run's start
+        const VideoSeg &s0 = b->segs[0];
+        i32 last = 0;
+        while (last + 1 < b->seg_count && b->segs[last + 1].run == s0.run && last < 60) last++;
+        i64 a = s0.start_us + TL_SEC / 2, z = b->segs[last].end_us - TL_SEC / 2;
+        ScrubDrag fast[2], slow[2];
+        for (i32 k = 0; k < 2; k++) {
+            fast[k] = scrub_drag(*b, dir, a, z, 2000, k == 1);
+            slow[k] = scrub_drag(*b, dir, a, a + 8 * TL_SEC, 4000, k == 1);
+        }
+        // Clicks part way into a segment, the playhead still: the exact frame, from a cold cache
+        f64 click[8];
+        i32 nc = 0;
+        for (i32 i = 2; i < b->seg_count && nc < COUNT(click); i += 2) {
+            scrub_reset();
+            const VideoSeg &s = b->segs[i];
+            click[nc++] = scrub_settle(*b, dir, s.start_us + (s.end_us - s.start_us) * (3 + nc % 5) / 8);
+        }
+        for (i32 i = 1; i < nc; i++) // in order, for the median
+            for (i32 j = i; j > 0 && click[j] < click[j - 1]; j--) {
+                f64 x = click[j];
+                click[j] = click[j - 1], click[j - 1] = x;
+            }
+        printf("scrub (%s footage, %d segments):\n", real ? "real" : "generated", b->seg_count);
+        for (i32 k = 0; k < 2; k++)
+            printf("  %-34s fast drag %5.1f frames/s, %5.1f s apart, exact %4.0f ms after; slow drag %5.1f "
+                   "frames/s, %4.1f s apart, exact %4.0f ms after\n",
+                   k ? "as the preview asks:" : "exact frames all along:", fast[k].fps, fast[k].apart_s,
+                   fast[k].exact_ms, slow[k].fps, slow[k].apart_s, slow[k].exact_ms);
+        printf("  click part way into a segment: exact frame in %.0f ms (median of %d, %.0f-%.0f)\n",
+               nc ? click[nc / 2] : -1, nc, nc ? click[0] : -1, nc ? click[nc - 1] : -1);
+        for (i32 k = 0; k < 2; k++) T(fast[k].exact_ms >= 0 && slow[k].exact_ms >= 0);
+        T(slow[1].fps > 0); // keyframes show while dragging
+        T(nc > 0 && click[0] >= 0);
+    }
+    scrub_reset();
+    free(b);
+    if (root.s[0]) {
+        SHFILEOPSTRUCTW op = {};
+        static wchar_t from[MAX_PATH + 2];
+        memset(from, 0, sizeof from);
+        wcscpy(from, root.s);
+        op.wFunc = FO_DELETE;
+        op.pFrom = from;
+        op.fFlags = FOF_NO_UI;
+        SHFileOperationW(&op);
+    }
+}
+
 // The recorder restarting can begin a run a second before the last one stopped. A save over both is one piece: the
 // earlier run is cut where the later one starts, and the sound of every stream carries on across the join. A run
 // after a gap is the next piece, and the sound goes on to the end of it.
