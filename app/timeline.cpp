@@ -4380,6 +4380,16 @@ static void tl_view_flip()
     log_line("timeline: simple %s", cfg.timeline_simple ? "on" : "off");
 }
 
+// The video row's style, kept: each segment's most prominent colour, or the footage's frames
+static void tl_video_style(bool colours)
+{
+    Config &cfg = g_app.config;
+    if (cfg.timeline_colours == colours) return;
+    cfg.timeline_colours = colours;
+    config_save(cfg, g_app.paths);
+    log_line("timeline: video row %s", colours ? "colours" : "thumbnails");
+}
+
 // Pin active: only the lanes with sound in the view show
 static void tl_pin_flip()
 {
@@ -4419,6 +4429,15 @@ static void tl_menus()
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("##rowsmenu")) {
         tl_rows_items();
+        ImGui::EndPopup();
+    }
+    kit_popup_style_pop();
+
+    // The video row's style: the footage's frames, or each segment's most prominent colour
+    kit_popup_style_push(6);
+    if (ImGui::BeginPopup("##videomenu")) {
+        if (kit_menu_item(cfg.timeline_colours ? "" : ICON_CHECK, "Thumbnails")) tl_video_style(false);
+        if (kit_menu_item(cfg.timeline_colours ? ICON_CHECK : "", "Prominent colours")) tl_video_style(true);
         ImGui::EndPopup();
     }
     kit_popup_style_pop();
@@ -5301,15 +5320,12 @@ static void screen_timeline()
         }
         ImGui::PopFont();
         if (!narrow) dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)), col32(COL_DIM), "Video");
-        // A click on its icon and name switches the row between frames and colours
+        // A right-click on its icon and name opens the row's style menu: frames or colours
         if (tl.drag == TL_DRAG_NONE) {
             f32 bw = narrow ? label_w - 20 * s : 22 * s + ImGui::CalcTextSize("Video").x;
             ImGui::SetCursorScreenPos(ImVec2(narrow ? origin.x + 8 * s : tx, y_video));
-            if (ImGui::InvisibleButton("##videocolours", ImVec2(bw, video_h))) {
-                g_app.config.timeline_colours = !g_app.config.timeline_colours;
-                config_save(g_app.config, g_app.paths);
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (ImGui::InvisibleButton("##videostyle", ImVec2(bw, video_h), ImGuiButtonFlags_MouseButtonRight))
+                ImGui::OpenPopup("##videomenu");
         }
     }
     dl->PushClipRect(ImVec2(origin.x, y_snd), ImVec2(c.x0, y_bottom), true);

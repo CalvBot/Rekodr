@@ -5573,6 +5573,31 @@ TEST(test_mic_test)
     t.fast = false;
 }
 
+// The video row's menu: Thumbnails or Prominent colours, kept in the settings, so a restart shows the same
+TEST(test_tl_video_style)
+{
+    static Paths paths;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(paths.config_dir.s, MAX_PATH, L"%srekodr-tests-vs-%lu", temp, GetCurrentProcessId());
+    paths.local_dir = paths.config_dir;
+    paths.settings = path_join(paths.config_dir, L"settings.txt");
+    CreateDirectoryW(paths.config_dir.s, 0);
+    Paths keep = g_app.paths;
+    bool was = g_app.config.timeline_colours;
+    g_app.paths = paths;
+    static Config back;
+    g_app.config.timeline_colours = false;
+    tl_video_style(true);
+    T(g_app.config.timeline_colours && config_load(&back, paths) && back.timeline_colours);
+    tl_video_style(false);
+    T(!g_app.config.timeline_colours && config_load(&back, paths) && !back.timeline_colours);
+    g_app.paths = keep;
+    g_app.config.timeline_colours = was;
+    DeleteFileW(paths.settings.s);
+    RemoveDirectoryW(paths.config_dir.s);
+}
+
 // What is saved comes back the same.
 TEST(test_settings_round_trip)
 {
