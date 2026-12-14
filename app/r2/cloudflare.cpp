@@ -490,6 +490,29 @@ static u32 r2_cf(const char *method, const char *path, const char *bearer, const
     return s;
 }
 
+// The custom domains on the clip pages' Worker (R2_WORKER_NAME), up to `max`: their ids and hostnames. -1 when they
+// couldn't be read (`status`, Cloudflare's answer in `resp`).
+static i32 r2_worker_domains(const R2Conf &c, const char *token, char (*ids)[72], char (*hosts)[256], i32 max,
+                             u32 *status, char *resp, i32 cap)
+{
+    char path[200];
+    snprintf(path, sizeof path, "/accounts/%s/workers/domains?service=%s", c.account, R2_WORKER_NAME);
+    *status = r2_cf("GET", path, token, 0, resp, cap);
+    if (!r2_ok(*status)) return -1;
+    i64 len = (i64)strlen(resp);
+    i32 n = 0;
+    for (i32 i = 0; i < 100 && n < max; i++) {
+        char p[48], service[64];
+        snprintf(p, sizeof p, "result[%d].id", i);
+        if (!json_path(resp, len, p, ids[n], sizeof ids[n])) break;
+        snprintf(p, sizeof p, "result[%d].hostname", i);
+        if (!json_path(resp, len, p, hosts[n], sizeof hosts[n])) hosts[n][0] = 0;
+        snprintf(p, sizeof p, "result[%d].service", i);
+        if (json_path(resp, len, p, service, sizeof service) && !strcmp(service, R2_WORKER_NAME)) n++;
+    }
+    return n;
+}
+
 // Gives the account's workers.dev subdomain `name`: makes it, or moves the one it has, with every Worker on it. A move
 // needs allow-rename (as wrangler sends it); without it Cloudflare answers 409.
 static u32 r2_subdomain_put(const char *account, const char *bearer, const char *name, char *resp, i32 cap)

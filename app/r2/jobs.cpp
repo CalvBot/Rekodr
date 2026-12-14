@@ -430,6 +430,8 @@ static bool r2_remove_planned(const R2Conf &c, const i32 *plan, i32 n, const cha
     return all;
 }
 
+static bool r2_upload_class_ok(const R2Conf &c, char *err, i32 cap); // account.cpp: the bucket isn't on IA
+
 // The upload step of a job, then the cleanup, while holding the bucket's upload lock. With `keep` the new cut goes
 // into the playing link t.key in place: the clip first, so a failed upload leaves the link as it was, then its
 // picture, small copy and page; nothing of the link is deleted on a failure or a late cancel.
@@ -473,8 +475,9 @@ static void r2_upload_held(const R2Task &t)
     i32 plan[R2_MAX_SHARES];
 
     // Room first, from the bucket's real size: the oldest links go until this one, its small copy, page and
-    // picture fit, and the bucket is listed again to see that they did. Nothing goes up while the space isn't known
-    // or a delete failed. Uploads run one at a time on this thread, so two can't both count the same room.
+    // picture fit, and the bucket is listed again to see that they did. Nothing goes up while the space isn't known,
+    // a delete failed or the bucket is on Infrequent Access (r2_upload_class_ok). Uploads run one at a time on this
+    // thread, so two can't both count the same room.
     r2_abort_stale(t.conf, now_us());
     i64 folder = r2_bucket_bytes(t.conf);
     bool with_page = t.keep ? before.page_w > 0 : t.page; // a link kept stays a page or a file
@@ -490,6 +493,7 @@ static void r2_upload_held(const R2Task &t)
     else if (clear < 0)
         str_set(err, "The clip is bigger than the free space on your Cloudflare");
     ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!err[0]) r2_upload_class_ok(t.conf, err, sizeof err);
     if (!err[0] && clear > 0) {
         if (!r2_remove_planned(t.conf, plan, clear)) str_set(err, "Couldn't make room in the bucket: try again");
         else if (!r2_fits(r2_bucket_bytes(t.conf), incoming, cap))
@@ -722,7 +726,7 @@ static void r2_upload_first(const R2Task &t)
     char key[R2_KEY_MAX], err[256] = "";
     i32 plan[R2_MAX_SHARES];
 
-    // Room for the clip to come too, as r2_upload_held makes it
+    // Room for the clip to come too, as r2_upload_held makes it, in a bucket that isn't on Infrequent Access
     r2_abort_stale(t.conf, now_us());
     i64 folder = r2_bucket_bytes(t.conf);
     i64 incoming = t.coming + social_bytes + R2_PAGE_ROOM;
@@ -735,6 +739,7 @@ static void r2_upload_first(const R2Task &t)
     else if (folder < 0) str_set(err, "Couldn't read how full the bucket is: try again");
     else if (clear < 0) str_set(err, "The clip is bigger than the free space on your Cloudflare");
     ReleaseSRWLockExclusive(&g_r2.lock);
+    if (!err[0]) r2_upload_class_ok(t.conf, err, sizeof err);
     if (!err[0] && clear > 0) {
         if (!r2_remove_planned(t.conf, plan, clear)) str_set(err, "Couldn't make room in the bucket: try again");
         else if (!r2_fits(r2_bucket_bytes(t.conf), incoming, cap))

@@ -17,7 +17,7 @@
 
 import PLAYER from './player.txt';
 
-const WORKER_VERSION = '1.2.0';     // this code's version (x.y.z, as the update feed's), for /_check
+const WORKER_VERSION = '1.2.1';     // this code's version (x.y.z, as the update feed's), for /_check
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
@@ -33,7 +33,7 @@ const DAY_CAP = 90000;              // requests in a UTC day before the Worker r
                                     // at 80,000 for the whole account, when it runs)
 const COUNT_SAVE = 25;              // the day's count is saved every this many requests
 const WATCH = 600;                  // seconds after a clip's upload that Discord's fetches of it are noted
-const NOTE_MAX = 8;                 // notes kept per file, and the most one copy of the Worker writes per file
+const NOTE_MAX = 8;                 // notes a file takes, and the most one copy of the Worker writes per file
 
 const PAGE = /^\/([A-Za-z0-9]{16})(?:\/(clip\.mp4|social\.mp4|thumb\.jpg))?$/;
 const TEST = /^\/(test-[A-Za-z0-9]{1,64}\.txt)$/; // setup's check, never kept
@@ -148,8 +148,11 @@ async function file(env, path, type) {
 // Discord's fetches of a clip just uploaded, for the app to see whether its card could load: each one adds a line
 // "<unix ms> <what it found>" to rekodr/<id>/discord-<page|clip|social|thumb>.txt, the page's HTTP status, or a
 // file's "there <bytes>" or "missing" as the bucket had it then. Only Discordbot's requests, only while the clip
-// (rekodr/<id>/clip.mp4) is under WATCH seconds old, and at most NOTE_MAX lines a file per copy of the Worker; the
-// app reads and deletes them (r2_run_discord).
+// (rekodr/<id>/clip.mp4) is under WATCH seconds old, and at most NOTE_MAX lines a file: once it has them, it isn't
+// written again, whichever copy of the Worker answers, so requests that only claim to be Discord's cost at most
+// NOTE_MAX writes a file. Each copy also stops asking after NOTE_MAX. Notes are written as Standard storage, the
+// only class with R2's free tier, whatever the bucket's default is. The app reads and deletes them
+// (r2_run_discord).
 const noted = new Map();
 async function noteDiscord(env, id, what, status, at) {
   const k = `${id}/${what}`, n = noted.get(k) || 0;
@@ -164,9 +167,10 @@ async function noteDiscord(env, id, what, status, at) {
   }
   const key = `rekodr/${id}/discord-${what.replace(/\..*/, '')}.txt`;
   const old = await env.BUCKET.get(key);
-  const lines = (old ? await old.text() : '').split('\n').filter(Boolean).slice(1 - NOTE_MAX);
+  const lines = (old ? await old.text() : '').split('\n').filter(Boolean);
+  if (lines.length >= NOTE_MAX) return;
   lines.push(`${at} ${status}`);
-  await env.BUCKET.put(key, lines.join('\n') + '\n');
+  await env.BUCKET.put(key, lines.join('\n') + '\n', { storageClass: 'Standard' });
 }
 
 // S3's encoding of a URL part: everything but letters, digits and -._~ as %XX.

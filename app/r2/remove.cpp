@@ -235,22 +235,14 @@ static bool r2_rm_worker(const R2Conf &c, const char *token)
         r2_rm_left("The Worker %s: it isn't bound to the bucket %s", R2_WORKER_NAME, c.bucket);
         return true;
     }
-    snprintf(path, sizeof path, "/accounts/%s/workers/domains?service=%s", c.account, R2_WORKER_NAME);
-    s = r2_cf("GET", path, token, 0, resp, sizeof resp);
-    if (!r2_ok(s)) return r2_rm_stop(s, resp, "reading the Worker's domains");
-    i64 len = (i64)strlen(resp);
-    for (i32 i = 0; i < 100; i++) {
-        char p[48], id[72], host[256], service[64];
-        snprintf(p, sizeof p, "result[%d].id", i);
-        if (!json_path(resp, len, p, id, sizeof id)) break;
-        snprintf(p, sizeof p, "result[%d].hostname", i);
-        if (!json_path(resp, len, p, host, sizeof host)) host[0] = 0;
-        snprintf(p, sizeof p, "result[%d].service", i);
-        if (!json_path(resp, len, p, service, sizeof service) || strcmp(service, R2_WORKER_NAME)) continue;
-        snprintf(path, sizeof path, "/accounts/%s/workers/domains/%s", c.account, id);
+    static char ids[100][72], hosts[100][256];
+    i32 n = r2_worker_domains(c, token, ids, hosts, 100, &s, resp, sizeof resp);
+    if (n < 0) return r2_rm_stop(s, resp, "reading the Worker's domains");
+    for (i32 i = 0; i < n; i++) {
+        snprintf(path, sizeof path, "/accounts/%s/workers/domains/%s", c.account, ids[i]);
         u32 d = r2_cf("DELETE", path, token, 0, ans, sizeof ans);
-        if (r2_ok(d) || d == 404) log_line("r2: removed the domain %s from the Worker", host);
-        else r2_rm_left("The domain %s on the Worker: Cloudflare answered %u", host, d);
+        if (r2_ok(d) || d == 404) log_line("r2: removed the domain %s from the Worker", hosts[i]);
+        else r2_rm_left("The domain %s on the Worker: Cloudflare answered %u", hosts[i], d);
     }
     snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s?force=true", c.account, R2_WORKER_NAME);
     s = r2_cf("DELETE", path, token, 0, ans, sizeof ans);

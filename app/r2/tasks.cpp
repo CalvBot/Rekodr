@@ -4,9 +4,29 @@
 // The worker thread and its tasks: the cost guard and usage, the Worker's redeploys, pausing, the pages' re-stamps
 // (titles, emoji, markers), the sign-in's thread, the queue, and r2_stop
 
+// Takes the custom domains the player added to the clip pages' Worker off it: they would keep serving past the
+// day's cap, and on Workers Paid each of those requests is billed. Each one taken off is logged; the player can add
+// it again in Cloudflare.
+static void r2_domains_off(const R2Conf &c, const char *token)
+{
+    static char ids[100][72], hosts[100][256], resp[1 << 16];
+    char path[200], ans[2048];
+    u32 s;
+    i32 n = r2_worker_domains(c, token, ids, hosts, 100, &s, resp, sizeof resp);
+    if (n < 0) log_line("r2: couldn't read the clip pages' Worker's domains (%u)", s);
+    for (i32 i = 0; i < n; i++) {
+        snprintf(path, sizeof path, "/accounts/%s/workers/domains/%s", c.account, ids[i]);
+        u32 d = r2_cf("DELETE", path, token, 0, ans, sizeof ans);
+        if (r2_ok(d) || d == 404) log_line("r2: took the domain %s off the clip pages' Worker for the day's requests",
+                                           hosts[i]);
+        else log_line("r2: couldn't take the domain %s off the clip pages' Worker (%u)", hosts[i], d);
+    }
+}
+
 // Turns the Worker's address off while every Worker of the account together has made R2_PAGES_PAUSE requests this
-// UTC day (`requests`, -1 not known), and on again once a new day's count is below it. Cloudflare is asked only when
-// that differs from what was last set, and once after the start or a setup.
+// UTC day (`requests`, -1 not known), and on again once a new day's count is below it; custom domains on the Worker
+// are taken off with it (r2_domains_off). Cloudflare is asked only when that differs from what was last set, and
+// once after the start or a setup.
 static void r2_pages_guard(const R2Task &t, i64 requests, i64 ours)
 {
     if (requests < 0) return;
@@ -15,6 +35,7 @@ static void r2_pages_guard(const R2Task &t, i64 requests, i64 ours)
     i8 was = g_r2.pages;
     ReleaseSRWLockShared(&g_r2.lock);
     if (was == (off ? -1 : 1)) return;
+    if (off) r2_domains_off(t.conf, t.token);
     char path[160], resp[2048];
     snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/subdomain", t.conf.account, R2_WORKER_NAME);
     u32 s = r2_cf("POST", path, t.token, off ? "{\"enabled\":false,\"previews_enabled\":false}" :
@@ -186,10 +207,11 @@ static void r2_run_usage(const R2Task &t)
         if (r2_count_deployed(t.conf) != (plan == 0 ? 1 : 0)) r2_worker_recount(t.conf);
     }
 
-    // The account's name, asked once a run, with the sign-in when there is one: a bucket's own token may not be
-    // allowed to read it
+    // The bucket's storage class and rules with the billing (r2_bucket_ia), and the account's name, asked once a
+    // run, with the sign-in when there is one: a bucket's own token may not be allowed to read them
     char bearer[2048];
     if (!t.oauth || !r2_oauth_access(bearer, sizeof bearer)) str_set(bearer, t.token);
+    if (bill) r2_bucket_ia(t.conf, bearer);
     static bool name_asked;
     AcquireSRWLockShared(&g_r2.lock);
     bool named = g_r2.status.who[0] != 0;

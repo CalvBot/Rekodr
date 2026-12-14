@@ -634,16 +634,26 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         }
     }
 
-    // Unfinished uploads aborted after a day (R2_LIFECYCLE), unless the player has rules of their own on it
+    // The bucket's rules: setup stops when they can't be read, as one could move files to Infrequent Access.
+    // Unfinished uploads are aborted after a day (R2_LIFECYCLE), unless the player has rules of their own on it.
     snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/lifecycle", c->account, c->bucket);
     s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
-    if (r2_ok(s) && r2_names_ia(resp)) {
+    if (!r2_ok(s)) {
+        r2_cf_fail(s, resp, "reading the bucket's rules");
+        return false;
+    }
+    if (r2_names_ia(resp)) {
         r2_set_status(R2_SETUP_FAILED, "The bucket %s has a rule that moves files to Infrequent Access, which has no "
                       "free tier: remove it or pick another", c->bucket);
         return false;
     }
-    if (r2_ok(s) && r2_lifecycle_put(resp)) s = r2_cf("PUT", path, bearer, R2_LIFECYCLE, resp, sizeof resp);
-    if (!r2_ok(s)) log_line("r2: couldn't set the bucket's rule for unfinished uploads (%u)", s);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.ia = false;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (r2_lifecycle_put(resp)) {
+        s = r2_cf("PUT", path, bearer, R2_LIFECYCLE, resp, sizeof resp);
+        if (!r2_ok(s)) log_line("r2: couldn't set the bucket's rule for unfinished uploads (%u)", s);
+    }
 
     // The bucket stays private: its files are only reached through the Worker's signed links
     snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/domains/managed", c->account, c->bucket);
@@ -738,6 +748,50 @@ static void r2_revoke(const char *refresh, const char *token_id)
     SecureZeroMemory(&o, sizeof o);
     SecureZeroMemory(g_r2.access, sizeof g_r2.access);
     g_r2.access_until_us = 0;
+}
+
+// Reads whether the bucket stores or moves files as Infrequent Access (r2_ia_from) with `bearer`, and keeps a known
+// answer in g_r2.ia: links stop while it does and go again once it doesn't. The player can change either in
+// Cloudflare at any time, so it's read at setup (there by r2_names_ia), with the daily billing read and before each
+// upload.
+static i32 r2_bucket_ia(const R2Conf &c, const char *bearer)
+{
+    static char bucket[8192], rules[1 << 15];
+    char path[200];
+    snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s", c.account, c.bucket);
+    u32 bs = r2_cf("GET", path, bearer, 0, bucket, sizeof bucket);
+    snprintf(path, sizeof path, "/accounts/%s/r2/buckets/%s/lifecycle", c.account, c.bucket);
+    u32 rs = r2_cf("GET", path, bearer, 0, rules, sizeof rules);
+    i32 ia = r2_ia_from(bs, bucket, rs, rules);
+    if (ia < 0) {
+        log_line("r2: couldn't read the bucket's storage class and rules (%u, %u)", bs, rs);
+        return ia;
+    }
+    AcquireSRWLockExclusive(&g_r2.lock);
+    bool was = g_r2.ia;
+    g_r2.ia = ia == 1;
+    if (was != g_r2.ia) g_r2.gen++;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (was != (ia == 1)) {
+        log_line("r2: the bucket %s %s Infrequent Access: links %s", c.bucket,
+                 ia == 1 ? "stores or moves files as" : "doesn't use", ia == 1 ? "stop" : "go");
+        r2_post(R2_EV_USAGE, 0);
+    }
+    return ia;
+}
+
+// Before an upload: the bucket read again for Infrequent Access (r2_bucket_ia) with the sign-in, which can read its
+// settings where the bucket's own token can't. False, with why in `err`, when it does or the sign-in couldn't read
+// it. Without a sign-in nothing is read here; the billing stop still holds.
+static bool r2_upload_class_ok(const R2Conf &c, char *err, i32 cap)
+{
+    char bearer[2048];
+    if (!r2_signed_in() || !r2_oauth_access(bearer, sizeof bearer)) return true;
+    i32 ia = r2_bucket_ia(c, bearer);
+    SecureZeroMemory(bearer, sizeof bearer);
+    if (ia == 1) snprintf(err, cap, "%s", R2_IA_STOP);
+    else if (ia < 0) snprintf(err, cap, "Couldn't check your bucket's storage class: try again");
+    return ia == 0;
 }
 
 // Sets the account's budget alert with the bucket's token (Notifications Write, Billing Read), unless it's there:

@@ -662,6 +662,14 @@ static const char R2_LIFECYCLE[] =
 // operations by the million, so one write there costs dollars.
 static bool r2_names_ia(const char *resp) { return strstr(resp, "\"InfrequentAccess\"") != 0; }
 
+// From Cloudflare's answers about the bucket (`bucket`, status `bs`) and its lifecycle rules (`rules`, `rs`): 1 the
+// bucket stores or moves files as Infrequent Access, 0 it doesn't, -1 not known (one of them wasn't read).
+static i32 r2_ia_from(u32 bs, const char *bucket, u32 rs, const char *rules)
+{
+    if ((r2_ok(bs) && r2_names_ia(bucket)) || (r2_ok(rs) && r2_names_ia(rules))) return 1;
+    return r2_ok(bs) && r2_ok(rs) ? 0 : -1;
+}
+
 // Whether to put R2_LIFECYCLE on the bucket, from its rules (Cloudflare's answer to GET .../lifecycle). A PUT
 // replaces them all, so only when there are none or just Cloudflare's default; never over the player's own rules,
 // and not again once Rekodr's is there.

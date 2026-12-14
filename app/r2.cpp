@@ -283,6 +283,7 @@ static struct {
     f64      read_rate;  // the account's reads a second between the last two analytics reads, 0 unknown
     i64      billing_us; // when Billable Usage was last read, 0 = never
     bool     charged;    // it showed R2 charges of R2_CHARGE_STOP or more
+    bool     ia;         // the bucket stores or moves files as Infrequent Access (r2_bucket_ia): links stop
     bool     workers_paid; // the subscriptions read with it show Workers Paid (r2_parse_workers_paid)
     i8       pages;      // the Worker's address: 1 on, -1 turned off for the day's requests (r2_pages_guard), 0 not
                          // known since the start or the last setup
@@ -381,20 +382,26 @@ static f64 r2_cost_for(i64 bytes)
 }
 
 // Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows R2 charges of a cent or
-// more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the month's reads aren't known (`fresh`,
-// r2_usage_fresh), its account is near them (r2_read_cap), or the clip pages' address is off for the day's Worker
-// requests (`pages_off`, r2_pages_pause), or Cloudflare turned the key away or the bucket is gone (`lost`, r2_lose).
-// 0 when it can. Such a link fails with the reason; it never goes to an uploader instead.
+// more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the bucket stores or moves files as Infrequent
+// Access (`ia`, r2_bucket_ia), the month's reads aren't known (`fresh`, r2_usage_fresh), its account is near them
+// (r2_read_cap) or near the month's free writes (`writes`, r2_writes_capped), or the clip pages' address is off for
+// the day's Worker requests (`pages_off`, r2_pages_pause), or Cloudflare turned the key away or the bucket is gone
+// (`lost`, r2_lose). 0 when it can. Such a link fails with the reason; it never goes to an uploader instead.
 static const char R2_SIGN_IN_AGAIN[] = "Sign in to Cloudflare again in Options: Rekodr's key or bucket stopped working";
+static const char R2_IA_STOP[] =
+    "Links are stopped: your bucket stores or moves files as Infrequent Access, which has no free tier. Change that "
+    "in Cloudflare";
 static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool pages_off = false,
-                              bool lost = false)
+                              bool lost = false, bool ia = false, bool writes = false)
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
     if (lost) return R2_SIGN_IN_AGAIN;
     if (charged) return "Links are stopped: Cloudflare shows R2 charges of $0.01 or more in the last 31 days. See Billing";
+    if (ia) return R2_IA_STOP;
     if (!billed) return "Links wait until Rekodr has read your Cloudflare billing: if this stays, set up again in Options";
     if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
     if (capped) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free reads";
+    if (writes) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free writes";
     if (pages_off)
         return "Links wait until 00:00 UTC: your Cloudflare Workers have nearly used the day's free requests";
     return 0;
@@ -433,6 +440,10 @@ static i64 r2_day(i64 us)
 // free reads are counted per account and per UTC month. Links pause at 90% of the cap: Cloudflare's analytics trail
 // by some minutes, and a busy link keeps being read until the next read of them (r2_usage_every).
 static bool r2_capped(i64 reads, i64 cap) { return reads >= 0 && reads >= cap - cap / 10; }
+
+// Whether the account's writes (Class A) this month are at 90% of R2's free million: uploads wait for the next
+// month. Links already up keep playing, as reads.
+static bool r2_writes_capped(i64 writes) { return writes >= 0 && writes >= (i64)(R2_FREE_A * 0.9); }
 
 // How often the analytics are asked: every R2_USAGE_EVERY_US, every R2_USAGE_NEAR_US once the month's reads are past
 // half of `cap`, and sooner while they climb fast: at a third of the time the last `rate` (reads a second) takes to

@@ -13,11 +13,12 @@ static const char *r2_bucket_refuses()
     i64 now = now_us();
     bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
     bool fresh = r2_usage_fresh(g_r2.usage_us, now), billed = r2_billing_fresh(g_r2.billing_us, now);
-    bool charged = g_r2.charged, pages_off = g_r2.pages < 0;
+    bool charged = g_r2.charged, pages_off = g_r2.pages < 0, ia = g_r2.ia;
+    bool writes = g_r2.usage_us && r2_writes_capped(g_r2.fetched.account_writes);
     ReleaseSRWLockShared(&g_r2.lock);
     if (r2_removing()) return "Rekodr is being removed from your Cloudflare";
     return r2_refuses(keys, capped, fresh, billed, charged, pages_off,
-                      r2_lost(g_app.config.r2_account, g_app.config.r2_bucket));
+                      r2_lost(g_app.config.r2_account, g_app.config.r2_bucket), ia, writes);
 }
 
 // Share's host rule for a link with no host given (share.cpp): where it goes and the copy's sizes, else why not.
@@ -658,7 +659,7 @@ static void r2_on_event(const Event &e)
 
 // Queues a pause (how: 1 by hand, 2 too many reads in a day, 3 the month's reads) or a resume (how: 1 by hand, 0
 // automatic). Nothing resumes while the account is near the month's reads (r2_capped), Cloudflare's billing shows
-// R2 charges of a cent or more, or either isn't known.
+// R2 charges of a cent or more, or either isn't known, or the bucket stores or moves files as Infrequent Access.
 static void r2_move(const char *key, bool pause, u8 how)
 {
     static R2Task t;
@@ -671,7 +672,7 @@ static void r2_move(const char *key, bool pause, u8 how)
     i32 i = r2_find_locked(key);
     i64 now = now_us();
     bool capped = !r2_usage_fresh(g_r2.usage_us, now) || !r2_billing_fresh(g_r2.billing_us, now) || g_r2.charged ||
-                  r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
+                  g_r2.ia || r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
     bool go = i >= 0 && r2_in_bucket(g_r2.shares[i]) && !g_r2.shares[i].moving &&
               (g_r2.shares[i].paused != 0) != pause && (pause || !capped);
     if (!pause && capped) log_line("r2: %s stays paused: the month's reads or the billing say no, or aren't known", key);
@@ -696,9 +697,9 @@ static void r2_pause(const char *key) { r2_move(key, true, 1); }
 
 static void r2_resume(const char *key) { r2_move(key, false, 1); }
 
-// After new reads came: pauses links read too often and, near the month's cap or with R2 charges that stop
-// links, every link, busiest first; brings back the ones whose reason has passed. What doesn't fit the task
-// queue is done at the next read.
+// After new reads came: pauses links read too often and, near the month's cap, with R2 charges that stop links or
+// with the bucket on Infrequent Access, every link, busiest first; brings back the ones whose reason has passed.
+// What doesn't fit the task queue is done at the next read.
 static void r2_auto_pause()
 {
     struct Act { char key[R2_KEY_MAX]; i32 a; i64 month; };
@@ -708,7 +709,7 @@ static void r2_auto_pause()
     i32 n = 0;
     i64 today = r2_day(now_us());
     AcquireSRWLockShared(&g_r2.lock);
-    bool capped = (g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, c.r2_read_cap)) || g_r2.charged;
+    bool capped = (g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, c.r2_read_cap)) || g_r2.charged || g_r2.ia;
     for (i32 i = 0; i < g_r2.count; i++) {
         const R2Share &s = g_r2.shares[i];
         i32 a = r2_auto_action(s, c.r2_read_rate, capped, today);

@@ -23,7 +23,8 @@ function T(ok, what) {
   }
 }
 
-// R2's binding as the Worker uses it: get, and the object's size, etag, body and text.
+// R2's binding as the Worker uses it: get, and the object's size, etag, body and text. Each put is counted in
+// files.puts, with its storage class.
 function bucket(files) {
   return {
     async get(key) {
@@ -35,8 +36,9 @@ function bucket(files) {
       const bytes = files[key];
       return bytes ? { key, size: bytes.length, uploaded: new Date(files.uploaded?.[key] ?? Date.now()) } : null;
     },
-    async put(key, text) {
+    async put(key, text, opts) {
       files[key] = enc(text);
+      (files.puts ??= []).push({ key, storageClass: opts?.storageClass });
     },
   };
 }
@@ -215,6 +217,13 @@ T(/^\d+ missing\n\d+ there 5\n$/.test(note('social')), 'a later fetch adds a lin
 const NOTE_MAX = +/const NOTE_MAX = (\d+);/.exec(src)[1];
 for (let i = 0; i < NOTE_MAX + 3; i++) await noteOf(`/${id}/social.mp4`, bot);
 T(note('social').split('\n').length - 1 === NOTE_MAX, 'notes are capped');
+T(files.puts.length && files.puts.every(p => p.storageClass === 'Standard'), 'notes are written as Standard');
+// A file with NOTE_MAX lines isn't written again, whichever copy of the Worker answers (this one hasn't noted it)
+const full = Array.from({ length: NOTE_MAX }, (_, i) => `${i} there 4`).join('\n') + '\n';
+files[`rekodr/${id}/discord-thumb.txt`] = enc(full);
+const puts = files.puts.length;
+await noteOf(`/${id}/thumb.jpg`, bot);
+T(files.puts.length === puts && note('thumb') === full, 'a full note file is never written again');
 files.uploaded = { 'rekodr/Japanese00000000/clip.mp4': Date.now() - 3600000 };
 files['rekodr/Japanese00000000/clip.mp4'] = enc('old');
 await noteOf('/Japanese00000000', bot);

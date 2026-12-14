@@ -295,6 +295,22 @@ TEST(test_r2)
       strstr(r2_refuses(true, false, false, true, false), "read your Cloudflare usage"));
     T(r2_refuses(true, false, true, false, false) &&
       strstr(r2_refuses(true, false, true, false, false), "read your Cloudflare billing"));
+    // A bucket on Infrequent Access stops links, after charges; the month's writes near the free million wait
+    T(r2_refuses(true, false, true, true, false, false, false, true) == R2_IA_STOP);
+    T(strstr(r2_refuses(true, false, true, true, true, false, false, true), "R2 charges"));
+    T(strstr(r2_refuses(true, false, true, true, false, false, false, false, true), "month's free writes"));
+    T(!r2_writes_capped(-1) && !r2_writes_capped(899999) && r2_writes_capped(900000));
+    // Infrequent Access from Cloudflare's answers about the bucket and its rules: either names it, or it's unknown
+    // when one of them wasn't read
+    const char *std_bucket = "{\"result\":{\"name\":\"clips\",\"storage_class\":\"Standard\"}}";
+    const char *ia_bucket = "{\"result\":{\"name\":\"clips\",\"storage_class\":\"InfrequentAccess\"}}";
+    const char *no_rules = "{\"result\":{\"rules\":[]}}";
+    const char *ia_rules = "{\"result\":{\"rules\":[{\"id\":\"cold\",\"storageClassTransitions\":[{\"condition\":"
+                           "{\"type\":\"Age\",\"maxAge\":2592000},\"storageClass\":\"InfrequentAccess\"}]}]}}";
+    T(r2_ia_from(200, std_bucket, 200, no_rules) == 0);
+    T(r2_ia_from(200, ia_bucket, 200, no_rules) == 1 && r2_ia_from(200, std_bucket, 200, ia_rules) == 1);
+    T(r2_ia_from(200, std_bucket, 403, "") == -1 && r2_ia_from(0, "", 200, no_rules) == -1);
+    T(r2_ia_from(403, "", 200, ia_rules) == 1);
     // A key Cloudflare turned away or a gone bucket: one action, ahead of billing, charges and reads
     T(r2_refuses(true, false, false, false, true, false, true) == R2_SIGN_IN_AGAIN);
     T(strstr(R2_SIGN_IN_AGAIN, "Sign in to Cloudflare again"));
@@ -962,9 +978,9 @@ TEST(test_r2)
 
 // The cost guards: the Worker's address goes off at R2_PAGES_PAUSE requests a day and on again below it, asking
 // Cloudflare only on a change; Billable Usage with a cent of R2 charges stops links, and without them lets them go
-static i32 g_guard_calls;
+static i32 g_guard_calls, g_guard_ia, g_guard_dels; // g_guard_ia: 0 Standard, 1 the bucket IA, 2 an IA rule, -1 404
 static u32 g_guard_status;
-static char g_guard_body[128], g_guard_bill[512];
+static char g_guard_body[128], g_guard_bill[512], g_guard_del[200];
 TEST(test_r2_cost_guard)
 {
     R2Task t = {};
@@ -986,11 +1002,27 @@ TEST(test_r2_cost_guard)
         if (strstr(where, "/billable-usage?from=")) return snprintf(resp, cap, "%s", g_guard_bill), 200;
         if (strstr(where, "/subscriptions"))
             return snprintf(resp, cap, "{\"result\":[{\"rate_plan\":{\"id\":\"workers_paid\"}}]}"), 200;
+        if (strstr(where, "/workers/domains?service=rekodr"))
+            return snprintf(resp, cap, "{\"result\":[{\"id\":\"d1\",\"hostname\":\"clips.example\",\"service\":"
+                            "\"rekodr\"},{\"id\":\"d2\",\"hostname\":\"shop.example\",\"service\":\"shop\"}]}"), 200;
+        if (strstr(where, "/workers/domains/") && !strcmp(method, "DELETE")) {
+            g_guard_dels++;
+            str_set(g_guard_del, strstr(where, "/workers/domains/"));
+            return snprintf(resp, cap, "{\"success\":true}"), 200;
+        }
+        if (g_guard_ia >= 0 && strstr(where, "/r2/buckets/clips/lifecycle"))
+            return snprintf(resp, cap, "{\"result\":{\"rules\":[%s]}}", g_guard_ia == 2 ?
+                            "{\"id\":\"cold\",\"storageClassTransitions\":[{\"storageClass\":\"InfrequentAccess\"}]}"
+                            : ""), 200;
+        if (g_guard_ia >= 0 && !strcmp(strstr(where, "/client/v4") ? strstr(where, "/client/v4") + 10 : where,
+                                       "/accounts/0123abcd/r2/buckets/clips"))
+            return snprintf(resp, cap, "{\"result\":{\"name\":\"clips\",\"storage_class\":\"%s\"}}",
+                            g_guard_ia == 1 ? "InfrequentAccess" : "Standard"), 200;
         snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"no route\"}]}");
         return 404;
     };
     i8 keep_pages = g_r2.pages;
-    bool keep_charged = g_r2.charged, keep_paid = g_r2.workers_paid;
+    bool keep_charged = g_r2.charged, keep_paid = g_r2.workers_paid, keep_ia = g_r2.ia;
     i64 keep_billing = g_r2.billing_us;
     R2Fetched keep_fetched = g_r2.fetched;
 
@@ -1004,10 +1036,13 @@ TEST(test_r2_cost_guard)
     T(g_guard_calls == 1 && strstr(g_guard_body, "\"enabled\":true") && g_r2.pages == 1);
     r2_pages_guard(t, R2_PAGES_PAUSE - 1, 90);
     T(g_guard_calls == 1);
+    g_guard_dels = 0;
     r2_pages_guard(t, R2_PAGES_PAUSE, 90);
     T(g_guard_calls == 2 && strstr(g_guard_body, "\"enabled\":false") && g_r2.pages == -1);
+    // with it, the player's domain on the clip pages' Worker is taken off; another Worker's stays
+    T(g_guard_dels == 1 && !strcmp(g_guard_del, "/workers/domains/d1"));
     r2_pages_guard(t, R2_PAGES_PAUSE + 5, 90);
-    T(g_guard_calls == 2);
+    T(g_guard_calls == 2 && g_guard_dels == 1);
     // A failed turn-on after a turn-off is asked again with the next read
     g_guard_status = 500;
     r2_pages_guard(t, 10, 5);
@@ -1049,11 +1084,24 @@ TEST(test_r2_cost_guard)
     r2_run_usage(t);
     T(!g_r2.charged);
 
+    // The bucket's storage class and rules are read again with the billing: Infrequent Access stops links until it
+    // goes; an answer that can't be read changes nothing
+    g_r2.ia = false;
+    const i32 classes[] = {1, 2, -1, 0};
+    for (i32 ia : classes) {
+        g_guard_ia = ia;
+        g_r2.billing_us = 0;
+        r2_run_usage(t);
+        T(g_r2.ia == (ia != 0));
+    }
+
     r2_api_fake = 0;
     DeleteFileW(path_join(g_app.paths.config_dir, L"count.txt").s);
     g_r2.pages = keep_pages;
     g_r2.charged = keep_charged;
     g_r2.workers_paid = keep_paid;
+    g_r2.ia = keep_ia;
+    g_guard_ia = 0;
     g_r2.billing_us = keep_billing;
     g_r2.fetched = keep_fetched;
 }
