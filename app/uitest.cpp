@@ -5,18 +5,19 @@
 // copy over a copy of the buffer, runs the scripts and reads the log.
 //
 // The drawing code names what a script clicks (uit_target: a menu item by its label, the Timeline's "Video" name
-// and Play) and counts what it shows (g_uit_seen: the colour strip, the video row's frames, the preview's source),
-// while a script runs.
+// and Play, and the video row to drag on) and counts what it shows (g_uit_seen: the colour strip, the video row's
+// frames, the preview's source and its frame), while a script runs.
 
-enum UitOp : u8 { UIT_CLICK, UIT_RCLICK, UIT_WAIT, UIT_DO, UIT_END };
+enum UitOp : u8 { UIT_CLICK, UIT_RCLICK, UIT_DRAG, UIT_WAIT, UIT_DO, UIT_END };
 
 struct UitStep {
     UitOp       op;
-    const char *target; // UIT_CLICK, UIT_RCLICK: the target clicked
+    const char *target; // UIT_CLICK, UIT_RCLICK, UIT_DRAG: the target clicked or dragged on
     bool (*until)();    // UIT_WAIT: what should come
     const char *what;   // UIT_WAIT: the check's name in the log
-    i32         ms;     // UIT_WAIT: how long it may take
+    i32         ms;     // UIT_WAIT: how long it may take; UIT_DRAG: how long the drag takes (0: a click)
     void (*run)();      // UIT_DO: what's done
+    f64 from_s, to_s;   // UIT_DRAG on the Timeline: from and to, in seconds before the newest footage
 };
 
 struct UitTarget {
@@ -31,6 +32,8 @@ struct UitSeen {
     i32 thumbs;        // the Timeline's video row: frames drawn
     u8  preview;       // the Timeline's preview showed: 0 nothing, 1 a still frame, 2 the playing video, 3 live
     u32 player_frames; // the playing video's frames shown so far, with preview 2
+    i64 frame_key;     // the still frame's key (tl_frame_store: odd for an exact frame), 0 with none
+    i64 want_key;      // the key the preview asked for
 };
 static UitSeen g_uit_seen, g_uit_seen_last;
 
@@ -46,6 +49,8 @@ static struct {
     i32            press;  // a click under way: the frames left of it (move, down, up)
     i32            button; // its button
     ImVec2         at;     // where
+    i32            drag;   // a drag under way: 1 the mouse at its start, 2 down, 3 moving, 4 up
+    u64            drag_t0;
 } g_uit;
 
 // Names what's drawn from a to z, for a script to click
@@ -159,6 +164,73 @@ static void uit_measure_report(const char *what)
     }
 }
 
+// A playhead drag or click on the Timeline, measured from the press: the still frames shown while the mouse was
+// down (each new one counted), the first of them, the longest the window went without drawing, and how long after
+// the release the exact frame at the playhead showed.
+static struct {
+    bool on, down;
+    u64  t_down, t_up, last_draw, first_ms, max_draw_gap, exact_ms; // exact_ms: 1 + the time, 0 not yet
+    i64  key;
+    i32  frames;
+} g_uit_scrub;
+
+static void uit_scrub_frame()
+{
+    if (!g_uit_scrub.on) return;
+    u64 ms = GetTickCount64();
+    if (g_uit_scrub.down && g_uit_scrub.last_draw && ms - g_uit_scrub.last_draw > g_uit_scrub.max_draw_gap)
+        g_uit_scrub.max_draw_gap = ms - g_uit_scrub.last_draw;
+    g_uit_scrub.last_draw = ms;
+    i64 key = g_uit_seen_last.frame_key;
+    if (g_uit_scrub.down && key && key != g_uit_scrub.key) {
+        g_uit_scrub.frames++;
+        if (!g_uit_scrub.first_ms) g_uit_scrub.first_ms = ms - g_uit_scrub.t_down;
+    }
+    g_uit_scrub.key = key;
+    if (!g_uit_scrub.down && g_uit_scrub.t_up && !g_uit_scrub.exact_ms && (key & 1) &&
+        key == g_uit_seen_last.want_key)
+        g_uit_scrub.exact_ms = ms - g_uit_scrub.t_up + 1;
+}
+
+static bool uit_scrub_exact() { return g_uit_scrub.exact_ms > 0; }
+
+// The checks of the drag or click just made: `drag_ms` long (0: a click), named `what`
+static void uit_scrub_report(const char *what, i32 drag_ms)
+{
+    char line[160];
+    f64 fps = drag_ms ? g_uit_scrub.frames * 1000.0 / drag_ms : 0;
+    u64 exact = g_uit_scrub.exact_ms ? g_uit_scrub.exact_ms - 1 : 0;
+    log_line("uitest: %s: %d frames while dragging (%.1f /s), the first %llu ms after the press, the window drawn at "
+             "least every %llu ms, the exact frame %llu ms after the release",
+             what, g_uit_scrub.frames, fps, g_uit_scrub.first_ms, g_uit_scrub.max_draw_gap, exact);
+    if (drag_ms) {
+        snprintf(line, sizeof line, "%s: 3 or more new frames a second while dragging (%.1f)", what, fps);
+        uit_check(fps >= 3, line);
+        snprintf(line, sizeof line, "%s: the first new frame within 500 ms of the press (%llu)", what,
+                 g_uit_scrub.first_ms);
+        uit_check(g_uit_scrub.first_ms && g_uit_scrub.first_ms <= 500, line);
+        snprintf(line, sizeof line, "%s: the window drew at least every 100 ms while dragging (%llu)", what,
+                 g_uit_scrub.max_draw_gap);
+        uit_check(g_uit_scrub.max_draw_gap <= 100, line);
+    }
+    snprintf(line, sizeof line, "%s: the exact frame within 1000 ms of the release (%llu)", what, exact);
+    uit_check(g_uit_scrub.exact_ms && exact <= 1000, line);
+    g_uit_scrub = {};
+}
+
+// The view on the newest 5 minutes, still
+static void uit_scrub_view()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx || !tl.idx->seg_count) return;
+    tl.follow = false;
+    tl.view_span_us = 5 * 60 * 1000000LL;
+    tl.view_end_us = tl.idx->newest_us;
+}
+static void uit_fast_report() { uit_scrub_report("a fast drag (4 minutes in 2 s)", 2000); }
+static void uit_slow_report() { uit_scrub_report("a slow drag (10 s in 4 s)", 4000); }
+static void uit_click_report() { uit_scrub_report("a click part way into a segment", 0); }
+
 // The playhead a minute before the newest footage, still, with it in view
 static void uit_play_place()
 {
@@ -182,6 +254,7 @@ static void uit_play_jump()
     g_uit_play.target_us = g_app.timeline.playhead_us;
 }
 static void uit_jump_report() { uit_measure_report("a click 20 s on while playing"); }
+static void uit_scrub_play_report() { uit_measure_report("Play after scrubbing"); }
 
 static const UitStep UIT_PLAY[] = {
     {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
@@ -193,6 +266,26 @@ static const UitStep UIT_PLAY[] = {
     {UIT_DO, 0, 0, 0, 0, uit_play_jump},
     {UIT_WAIT, 0, uit_measure_done, "the jump was measured", 30000},
     {UIT_DO, 0, 0, 0, 0, uit_jump_report},
+    {UIT_END},
+};
+
+// Playhead drags on the video row, fast and slow, and a click, each to its exact frame; then Play
+static const UitStep UIT_SCRUB[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_scrub_view},
+    {UIT_DRAG, "Video row", 0, 0, 2000, 0, 280, 40},
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a fast drag", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_fast_report},
+    {UIT_DRAG, "Video row", 0, 0, 4000, 0, 150, 140},
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a slow drag", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_slow_report},
+    {UIT_DRAG, "Video row", 0, 0, 0, 0, 100.7, 100.7},
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_click_report},
+    {UIT_CLICK, "Play"},
+    {UIT_DO, 0, 0, 0, 0, uit_measure_start},
+    {UIT_WAIT, 0, uit_measure_done, "Play after scrubbing was measured", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_scrub_play_report},
     {UIT_END},
 };
 
@@ -240,6 +333,7 @@ static const struct {
     {"video-style", UIT_VIDEO_STYLE},
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
     {"play", UIT_PLAY},
+    {"scrub", UIT_SCRUB},
 };
 
 // `uitest <script>`: starts it, in a test copy only
@@ -269,6 +363,7 @@ static void uit_frame()
     g_uit_seen_last = g_uit_seen;
     g_uit_seen = {};
     uit_measure_frame();
+    uit_scrub_frame();
     ui_wake(2);
     ImGuiIO &io = ImGui::GetIO();
     if (g_uit.press) { // a click: the mouse there, the button down, then up, a frame each
@@ -279,6 +374,40 @@ static void uit_frame()
     }
     const UitStep &s = g_uit.steps[g_uit.step];
     u64 waited = GetTickCount64() - g_uit.step_ms;
+    if (g_uit.drag) { // a drag on the Timeline, from_s to to_s before the newest footage over s.ms: a move a frame
+        const UitTarget *t = uit_find(s.target);
+        const Timeline &tl = g_app.timeline;
+        if (!t || !tl.idx) {
+            uit_check(false, "the drag's target stayed there");
+            g_uit.drag = 0;
+            uit_next();
+            return;
+        }
+        u64 ms = GetTickCount64();
+        f64 k = g_uit.drag < 3 ? 0 : g_uit.drag == 4 || !s.ms ? 1 : ImMin((f64)(ms - g_uit.drag_t0) / s.ms, 1.0);
+        f64 sec = s.from_s + (s.to_s - s.from_s) * k;
+        i64 start = tl.view_end_us - tl.view_span_us, at = tl.idx->newest_us - (i64)(sec * 1000000);
+        f32 x = t->a.x + (f32)((f64)(at - start) / (f64)tl.view_span_us * (t->z.x - t->a.x));
+        io.AddMousePosEvent(x, floorf((t->a.y + t->z.y) / 2));
+        if (g_uit.drag == 1) {
+            g_uit.drag = 2;
+        } else if (g_uit.drag == 2) {
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            g_uit_scrub = {};
+            g_uit_scrub.on = g_uit_scrub.down = true;
+            g_uit_scrub.t_down = g_uit.drag_t0 = ms;
+            g_uit.drag = 3;
+        } else if (g_uit.drag == 3) {
+            if (k >= 1) g_uit.drag = 4;
+        } else {
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            g_uit_scrub.down = false;
+            g_uit_scrub.t_up = ms;
+            g_uit.drag = 0;
+            uit_next();
+        }
+        return;
+    }
     char what[96];
     switch (s.op) {
     case UIT_CLICK:
@@ -289,6 +418,15 @@ static void uit_frame()
             g_uit.press = 3;
         } else if (waited > 5000) {
             snprintf(what, sizeof what, "%s is there to click", s.target);
+            uit_check(false, what);
+            uit_next();
+        }
+        break;
+    case UIT_DRAG:
+        if (uit_find(s.target)) {
+            g_uit.drag = 1;
+        } else if (waited > 5000) {
+            snprintf(what, sizeof what, "%s is there to drag", s.target);
             uit_check(false, what);
             uit_next();
         }

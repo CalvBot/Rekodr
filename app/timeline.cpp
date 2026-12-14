@@ -4796,6 +4796,8 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
         if (frame) dl->AddImageRounded((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1, col32(0xffffff), pr);
         if (frame) g_uit_seen.preview = 1;
+        g_uit_seen.frame_key = frame ? frame->key : 0;
+        g_uit_seen.want_key = want_key;
         char when[16], msg[200] = "";
         if (pl.error[0]) str_set(msg, "This stretch couldn't be played");
         else if (!b.seg_count) str_set(msg, "No footage");
@@ -5127,6 +5129,7 @@ static void screen_timeline()
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
     bool bar_hovered = ImGui::IsItemHovered();
+    uit_target("Video row", ImVec2(c.x0, y_video), ImVec2(c.x1, y_video + video_h));
     ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
     f32 mx = io.MousePos.x < c.x0 ? c.x0 : io.MousePos.x > c.x1 ? c.x1 : io.MousePos.x;
     i64 mouse_t = tl_t(c, mx);
