@@ -1032,7 +1032,8 @@ static void setup_share_link(ImDrawList *dl, ImVec2 a, ImVec2 b)
 // carries on. Once a sign-in's setup is past R2, the name window asks for the links' name; Use this name finishes the
 // setup and the rest goes on in the background (r2_setup_background). A sign-in's setup that ended without it
 // finishes too once the name window is done. Setup never signs out (Options does): already set up, the card has
-// Continue. Returns the y under the cards.
+// Continue. Under the links card's button, the beta notice (r2_beta_note); both cards keep its room, so their feet
+// line up. Returns the y under the cards.
 static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 {
     f32 sh = g_font_small->FontSize, bh = g_font_bold->FontSize, fh = ImGui::GetFrameHeight();
@@ -1059,7 +1060,7 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     f32 raw_h = g_font_small->CalcTextSizeA(sh, FLT_MAX, rw, raw).y;
     f32 free_h = g_font_small->CalcTextSizeA(sh, FLT_MAX, rw, free_say).y;
     f32 say_h = fmaxf(raw_h, free_h), say_y = pad + bh + dp(8);
-    f32 head_h = say_y + say_h + dp(16), foot_h = dp(14) + fh + pad;
+    f32 beta_h = r2_beta_h(rw), head_h = say_y + say_h + dp(16), foot_h = dp(14) + fh + dp(12) + beta_h + pad;
     f32 floor_y = ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - dp(28);
     f32 title_h = g_font_title->FontSize + dp(20);
     f32 box_h = fminf(floor_y - y - title_h - head_h - foot_h, setup_share_link_h(rw));
@@ -1118,6 +1119,7 @@ static f32 setup_page_sharing(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     if (r2_ready() && st.state == R2_SETUP_IDLE) {
         if (kit_button("Continue##setupwithlinks", KIT_PRIMARY, ImVec2(bw, 0))) setup_finish("finished");
     } else r2_account_button("setup", "Sign in with Cloudflare", bw, true, true);
+    r2_beta_note(dl, ImVec2(ra.x + pad, foot_y + fh + dp(12)), rw);
     // The card not in focus is greyed, at once: the files card, or the links card while the files card is hovered
     {
         ImVec2 d0 = hot_l ? ra : la, d1 = hot_l ? rb : lb;

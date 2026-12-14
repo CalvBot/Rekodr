@@ -49,6 +49,18 @@ struct AsRealCopy {
     ~AsRealCopy() { t_real_capture = keep; }
 };
 
+// The window's caption: name and version for a release; a dev build adds "dev" and its commit, or "dev" alone
+TEST(test_window_title)
+{
+    wchar_t t[64];
+    ui_window_title(t, COUNT(t), true, "9edefa9");
+    T(!wcscmp(t, L"" APP_NAME L" " REKODR_VERSION));
+    ui_window_title(t, COUNT(t), false, "9edefa9");
+    T(!wcscmp(t, L"" APP_NAME L" " REKODR_VERSION L" dev 9edefa9"));
+    ui_window_title(t, COUNT(t), false, "");
+    T(!wcscmp(t, L"" APP_NAME L" " REKODR_VERSION L" dev"));
+}
+
 // The game picker's rows, and which picks are custom games or may be told to the art service
 TEST(test_game_pick)
 {

@@ -17,6 +17,10 @@ if "%REKODR_SERVICE_KEY%"=="" (echo error: no service key: set REKODR_SERVICE_KE
 set FLAGS=%FLAGS% /DREKODR_SERVICE_KEY=\"%REKODR_SERVICE_KEY%\"
 rem release.yml sets REKODR_RELEASE=1: only that build updates itself. Every other build is a dev build.
 if "%REKODR_RELEASE%"=="1" set FLAGS=%FLAGS% /DREKODR_RELEASE
+rem The short commit, which a dev build's window title names (ui_window_title); empty when git can't say.
+set COMMIT=
+for /f %%c in ('git rev-parse --short HEAD 2^>nul') do set COMMIT=%%c
+set FLAGS=%FLAGS% /DREKODR_COMMIT=\"%COMMIT%\"
 rem Delay-loaded, so the setup starts without them and the exe finds them in its version folder (install.cpp).
 set LIBS=%LIBS% delayimp.lib /ignore:4199
 for %%f in ("%REKODR_FFMPEG%\bin\*.dll") do call set "LIBS=%%LIBS%% /DELAYLOAD:%%~nxf"

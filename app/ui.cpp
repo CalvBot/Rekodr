@@ -690,6 +690,19 @@ static void ui_caption_colors(HWND hwnd)
     DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &edge, sizeof edge);
 }
 
+// The window's caption: the name and version, "Rekodr 0.3.1". A dev build (no REKODR_RELEASE) adds "dev" and the
+// short commit it was built from, "Rekodr 0.3.1 dev 9edefa9", or just "dev" when `commit` is empty. Windows draws
+// the caption in one font and colour, so the version can't be dimmer or smaller than the name.
+static void ui_window_title(wchar_t *out, i32 cap, bool release, const char *commit)
+{
+    if (release) swprintf(out, cap, L"%hs %hs", APP_NAME, REKODR_VERSION);
+    else swprintf(out, cap, L"%hs %hs dev%hs%hs", APP_NAME, REKODR_VERSION, commit[0] ? " " : "", commit);
+}
+
+#ifndef REKODR_COMMIT
+#define REKODR_COMMIT "" // build.bat passes the short commit; a build without git has none
+#endif
+
 static bool ui_init()
 {
     HINSTANCE inst = GetModuleHandleW(0);
@@ -716,7 +729,9 @@ static bool ui_init()
     i32 w = ImMin((i32)(1280 * scale), (i32)(work.right - work.left)), h = ImMin((i32)(800 * scale), (i32)(work.bottom - work.top));
     i32 x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
     live_place(work, &x, &y, &w, &h);
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"" APP_NAME, WS_OVERLAPPEDWINDOW, x, y, w, h, 0, 0, inst, 0);
+    wchar_t title[64];
+    ui_window_title(title, COUNT(title), UPDATE_RELEASE_BUILD, REKODR_COMMIT);
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPEDWINDOW, x, y, w, h, 0, 0, inst, 0);
     if (!hwnd) return false;
     ui_caption_colors(hwnd);
     g_app.ui.hwnd = hwnd;

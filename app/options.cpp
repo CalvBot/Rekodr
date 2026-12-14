@@ -4609,6 +4609,24 @@ static void r2_button_logo(const char *words)
                 col32(COL_BG), words);
 }
 
+// Cloudflare links' beta notice: a "Beta" tag, and its line beside it in small dim text, wrapped in `w` from `p`.
+// Shown on the Cloudflare card in Options and under setup's sign-in, where links are turned on, and nowhere else.
+static const char R2_BETA_LINE[] = "Cloudflare links are in beta. " APP_NAME " is built to keep you within Cloudflare's "
+                                   "free tier, so sharing should cost you nothing. While we're still testing, we can't "
+                                   "promise that a bug won't cause a charge on your Cloudflare account.";
+static f32 r2_beta_text_w(f32 w) { return fmaxf(dp(80), w - opt_pill_w("Beta") - dp(8)); }
+static f32 r2_beta_h(f32 w)
+{
+    f32 sh = g_font_small->FontSize;
+    return fmaxf(dp(18), g_font_small->CalcTextSizeA(sh, FLT_MAX, r2_beta_text_w(w), R2_BETA_LINE).y);
+}
+static void r2_beta_note(ImDrawList *dl, ImVec2 p, f32 w)
+{
+    f32 sh = g_font_small->FontSize, tw = r2_beta_text_w(w);
+    opt_pill(dl, ImVec2(p.x, p.y + floorf(sh / 2) + dp(1)), "Beta", 0x3a2e14, COL_WARN);
+    dl->AddText(g_font_small, sh, ImVec2(p.x + w - tw, p.y), col32(COL_DIM), R2_BETA_LINE, 0, tw);
+}
+
 // The account's one button, `w` wide at the cursor: signs in (`sign_in` its words, straight to Cloudflare's page in
 // the browser, with the budget alert; `logo` puts Cloudflare's mark before them), Cancel while the browser is out
 // (a tab closed before the sign-in ends never comes back), or signs out. `where` names the screen in the log. In
@@ -4834,9 +4852,10 @@ static bool opt_storage_head(const char *id, LinkHost host, const char *name, co
     return shown;
 }
 
-// Cloudflare: the player's own R2 storage bucket. Signed out, its card is the sign-in button alone. Signed in, the
-// head has Set up again, Remove from Cloudflare and Sign out (Cancel while the browser is out), and the card opens
-// to the space, the month's reads, today's page requests, clip page updates and, last, the Advanced rows.
+// Cloudflare: the player's own R2 storage bucket. Signed out, its card is the sign-in button and the beta notice under
+// it. Signed in, the head has Set up again, Remove from Cloudflare and Sign out (Cancel while the browser is out), and
+// the card opens to the space, the month's reads, today's page requests, clip page updates and, last, the Advanced
+// rows.
 // The links' name, rekodr.<name>.workers.dev, and Change link name, which opens the address window as a change
 // (r2_address_change_open), which says what a new name stops. Links on a domain of the player's own have no such
 // name: the button is off.
@@ -4898,6 +4917,13 @@ static void opt_storage_cloudflare()
     ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - mw, y));
     r2_account_button("options", "Sign in with Cloudflare", mw);
     opt_row_end();
+    // The beta notice, under the head whether the card is open or closed, so opening it moves nothing
+    {
+        f32 nw = g_card.w - 2 * dp(OPT_PAD), nh = r2_beta_h(nw);
+        opt_row_begin(0, 0, 0, nh + dp(24));
+        r2_beta_note(ImGui::GetWindowDrawList(), ImVec2(g_row.x0, g_row.y + dp(12)), g_row.x1 - g_row.x0);
+        opt_row_end();
+    }
     if (rows) {
         opt_space_row();
         opt_reads_row();
