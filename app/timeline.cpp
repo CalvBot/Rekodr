@@ -1554,6 +1554,7 @@ static void tl_play_stop()
     player_close(&tl.player);
     player_close(&tl.ahead);
     tl.row_play[0] = 0;
+    tl.jump_us = 0;
     tl_piece_drop(tl.play);
     tl_piece_drop(tl.next);
     tl_piece_drop(tl.rest);
@@ -1863,13 +1864,20 @@ static void tl_play_update()
             tl.play_set_us = tl.playhead_us;
         } else if (!p.paused && tl.ahead.open && tl.ahead.loaded && !tl.next.job && next_pos >= 0 &&
                    tl.playhead_us < tl.next.to) {
-            // Into the next piece, open ahead: it plays from there at once instead of a new piece being built
-            i64 at = tl.playhead_us;
-            tl.play = tl.next;
-            tl.next = {};
-            tl_play_open();
-            player_seek(&tl.player, next_pos);
-            tl.playhead_us = tl.play_set_us = at;
+            // Into the next piece, open ahead: it seeks there, paused, while this one plays on, and takes over with
+            // its frame there, instead of a new piece being built
+            if (tl.jump_us != tl.playhead_us) {
+                player_seek(&tl.ahead, next_pos);
+                tl.jump_us = tl.playhead_us;
+            } else if (!tl.ahead.seeking && !tl.ahead.has_seek) {
+                i64 at = tl.jump_us;
+                tl.jump_us = 0;
+                tl.play = tl.next;
+                tl.next = {};
+                tl_play_open();
+                tl.playhead_us = tl.play_set_us = at;
+            }
+            return;
         } else {
             bool was_playing = !p.paused;
             i64 at = tl.playhead_us;

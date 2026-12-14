@@ -89,9 +89,10 @@ static void uit_next()
 static const u64 UIT_MEASURE_MS = 12000;
 static struct {
     bool on, shown;
-    u64  t0, first_ms, last_ms, max_gap;
+    u64  t0, first_ms, last_ms, max_gap, there_ms;
     u32  frames;
     i32  gaps, switches;
+    i64  target_us; // a jump: where to; there_ms is when the playing video got there
 } g_uit_play;
 
 static void uit_measure_start()
@@ -118,6 +119,10 @@ static void uit_measure_frame()
         }
         g_uit_play.frames = s.player_frames;
         g_uit_play.last_ms = ms;
+        const Timeline &tl = g_app.timeline;
+        if (g_uit_play.target_us && !g_uit_play.there_ms && !tl.jump_us && tl.playhead_us >= g_uit_play.target_us &&
+            tl.playhead_us < g_uit_play.target_us + 2 * 1000000LL)
+            g_uit_play.there_ms = ms - g_uit_play.t0;
     } else if (g_uit_play.shown && s.preview != 2) {
         g_uit_play.switches++;
     }
@@ -147,6 +152,11 @@ static void uit_measure_report(const char *what)
     uit_check(g_uit_play.max_gap <= 150, line);
     snprintf(line, sizeof line, "%s: no switch away from the video (%d frames)", what, g_uit_play.switches);
     uit_check(!g_uit_play.switches, line);
+    if (g_uit_play.target_us) {
+        snprintf(line, sizeof line, "%s: the video is at the new spot within 1000 ms (%llu)", what,
+                 g_uit_play.there_ms);
+        uit_check(g_uit_play.there_ms && g_uit_play.there_ms <= 1000, line);
+    }
 }
 
 // The playhead a minute before the newest footage, still, with it in view
@@ -169,6 +179,7 @@ static void uit_play_jump()
 {
     g_app.timeline.playhead_us += 20 * 1000000LL;
     uit_measure_start();
+    g_uit_play.target_us = g_app.timeline.playhead_us;
 }
 static void uit_jump_report() { uit_measure_report("a click 20 s on while playing"); }
 
@@ -185,6 +196,16 @@ static const UitStep UIT_PLAY[] = {
     {UIT_END},
 };
 
+// The view on the newest 2 minutes, where the video row shows frames
+static void uit_view_close()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx || !tl.idx->seg_count) return;
+    tl.follow = false;
+    tl.view_span_us = 120 * 1000000LL;
+    tl.view_end_us = tl.idx->newest_us;
+}
+
 // The video row's style menu: each pick shows, and the last (colours) is kept for uitest video-style-kept
 static bool uit_colours_shown() { return g_app.config.timeline_colours && g_uit_seen_last.colour_steps > 0; }
 static bool uit_thumbs_shown() { return !g_app.config.timeline_colours && g_uit_seen_last.thumbs > 0; }
@@ -192,6 +213,8 @@ static bool uit_colours_kept() { return g_app.config.timeline_colours; }
 static bool uit_video_menu_open() { return uit_find("Prominent colours") && uit_find("Thumbnails"); }
 
 static const UitStep UIT_VIDEO_STYLE[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
     {UIT_RCLICK, "Video"},
     {UIT_WAIT, 0, uit_video_menu_open, "a right-click on Video opens Thumbnails / Prominent colours", 3000},
     {UIT_CLICK, "Prominent colours"},

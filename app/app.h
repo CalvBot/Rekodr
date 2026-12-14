@@ -1267,6 +1267,7 @@ struct Timeline {
     PlayPiece     rest;            // built ahead at a playhead left still, for Play to take
     i64           play_end;        // Play stops here: the selection's end when it started in it
     i64           play_set_us;     // the playhead as playing last left it, so a click elsewhere can be told apart
+    i64           jump_us;         // a click while playing into the next piece: where it's seeking to (0: none)
     i64           rest_us;         // the playhead as last seen while not playing
     u64           rest_since;      // GetTickCount64 when it got there
     bool          rest_tried;      // its piece was built (or couldn't be): not again until it moves
