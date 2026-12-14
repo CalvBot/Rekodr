@@ -221,6 +221,20 @@ static f32 g_dpi_scale = 1;
 #define ICON_COLOR     "\xEE\x9E\x90" // E790 palette
 #define ICON_NEW_FOLDER "\xEE\xA3\xB4" // E8F4 folder with a plus
 
+// Every icon above, and the drive icons drawn by code point: all in the first atlas, so none is added later, which
+// would build the atlas and the renderer's objects again in the middle of a click (ui_icons_seed)
+static const char *const UI_ICONS[] = {
+    ICON_LIBRARY, ICON_TIMELINE, ICON_SETTINGS, ICON_PLAY, ICON_PAUSE, ICON_RECORD, ICON_SEARCH, ICON_SAVE,
+    ICON_EDIT, ICON_DELETE, ICON_SHARE, ICON_FOLDER, ICON_RENAME, ICON_CLOSE, ICON_LEFT, ICON_RIGHT, ICON_DOWN,
+    ICON_CHEVRON_UP, ICON_CLOCK, ICON_BACK, ICON_FORWARD, ICON_ZOOM_IN, ICON_ZOOM_OUT, ICON_ADD, ICON_MUTE,
+    ICON_VOLUME, ICON_MORE, ICON_COPY, ICON_GAME, ICON_MIC, ICON_CHECK, ICON_KEYBOARD, ICON_LINK, ICON_VIDEO,
+    ICON_WEBCAM, ICON_WARNING, ICON_APPS, ICON_SLIDERS, ICON_STAR, ICON_UNDO, ICON_WINDOW, ICON_MONITOR, ICON_CHAT,
+    ICON_PERSON, ICON_TAG, ICON_FONT, ICON_STAR_FILL, ICON_COMMENT, ICON_START, ICON_NEXT, ICON_BACK10, ICON_FWD30,
+    ICON_SOLO, ICON_PIN, ICON_REFRESH, ICON_INFO, ICON_GLOBE, ICON_SERVER, ICON_UPLOAD, ICON_OPEN, ICON_VIEW,
+    ICON_FILE, ICON_SIMPLE, ICON_ADVANCED, ICON_PASTE, ICON_SELECT_ALL, ICON_COLOR, ICON_NEW_FOLDER, "\xEE\xA2\x8E",
+    "\xEE\xB6\xA2"
+};
+
 static const char *g_help_jump; // a section's title: Help opens scrolled to it (Options' info icons)
 
 // The kinds of sound track, in the order their lanes go, and how each is shown wherever tracks are: the Timeline,
@@ -419,8 +433,29 @@ static void ui_ranges_add(ImVector<ImWchar> &r, ImWchar c)
     r.push_back(0);
 }
 
+// UI_ICONS into the ranges of the font files that have them, as ui_fonts_tick adds a character found missing. Once:
+// the ranges are kept through every later build.
+static void ui_icons_seed()
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    for (const char *icon : UI_ICONS) {
+        unsigned int c = 0;
+        ImTextCharFromUtf8(&c, icon, 0);
+        if (c >= 0x20000) continue;
+        g_glyph_seen[c >> 3] |= (u8)(1 << (c & 7));
+        for (UiFontFile &f : g_font_files)
+            if (ui_font_file_open(f) && stbtt_FindGlyphIndex(&f.info, (int)c)) {
+                ui_ranges_add(f.ranges, (ImWchar)c);
+                break;
+            }
+    }
+}
+
 static void ui_load_fonts(f32 scale)
 {
+    ui_icons_seed();
     i64 t0 = qpc_100ns();
     g_fonts_building = true;
     ImGuiIO &io = ImGui::GetIO();
