@@ -405,8 +405,9 @@ static f64 ed_duration()
 static Path ed_shown()
 {
     Path out;
-    if (!g_app.config.preview_master && preview_clip(g_app.editor.path, true, &out)) return out;
-    return g_app.editor.path;
+    bool preview = !g_app.config.preview_master && preview_clip(g_app.editor.path, true, &out);
+    log_line("editor: showing %s", preview ? "the clip's preview copy" : "the clip itself");
+    return preview ? out : g_app.editor.path;
 }
 
 // EV_PREVIEW: the preview copy of `media` (UTF-8) was built

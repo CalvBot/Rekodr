@@ -420,7 +420,7 @@ static bool step_update(Player *p)
 // go; the scrub's picture stays up until the engine's frame from there is in.
 static const i32 PSCRUB_W = 1280, PSCRUB_H = 720;
 static const f32 PSCRUB_NEAR = 0.1f;   // a picture kept this close will do while the drag goes on
-static const f64 PSCRUB_SETTLE = 1.0;  // the longest the scrub's picture waits for the engine after it's let go
+static const f64 PSCRUB_SETTLE = 1.0;  // the longest a near picture waits for the engine after it's let go
 
 struct PlayerScrub {
     ID3D11Texture2D          *tex;
@@ -431,6 +431,7 @@ struct PlayerScrub {
     bool                      settling; // let go
     f64                       settle_since;
     u32                       pictures; // scrub pictures shown so far
+    bool                      exact;    // the one shown is the frame at the playhead (asked for on letting go)
 };
 
 // The thread that asks for the players' scrub pictures, the newest ask first; answers wait for player_update.
@@ -445,6 +446,7 @@ static struct {
     u8                *px; // the answer, from malloc; 0 with none
     u8                 px_id;
     u32                px_gen;
+    bool               px_exact;
     i32                w, h;
 } g_pscrub;
 
@@ -471,13 +473,16 @@ static DWORD WINAPI pscrub_thread(void *)
         g_pscrub.px = px;
         g_pscrub.px_id = id;
         g_pscrub.px_gen = gen;
+        g_pscrub.px_exact = a.near_s == 0;
         g_pscrub.w = ans.w;
         g_pscrub.h = ans.h;
         ReleaseSRWLockExclusive(&g_pscrub.lock);
+        lib_wake_post(); // shown at once, not at the window's next draw
     }
 }
 
-static void pscrub_want(Player *p, f64 t)
+// Asks for the picture at `t`: while dragging, one kept nearby will do; `exact` (let go) wants the frame itself.
+static void pscrub_want(Player *p, f64 t, bool exact)
 {
     if (!p->scrub) p->scrub = (PlayerScrub *)calloc(1, sizeof *p->scrub);
     if (!p->scrub) return;
@@ -486,7 +491,7 @@ static void pscrub_want(Player *p, f64 t)
     ScrubAsk a = {};
     a.file = p->path;
     a.at = t;
-    a.near_s = PSCRUB_NEAR;
+    a.near_s = exact ? 0 : PSCRUB_NEAR;
     a.max_w = PSCRUB_W;
     a.max_h = PSCRUB_H;
     a.hw = 1;
@@ -508,6 +513,7 @@ static void pscrub_update(Player *p, bool engine_frame)
     AcquireSRWLockExclusive(&g_pscrub.lock);
     u8 *px = 0;
     i32 w = g_pscrub.w, h = g_pscrub.h;
+    bool exact = g_pscrub.px_exact;
     if (g_pscrub.px && g_pscrub.px_id == p->id && g_pscrub.px_gen == p->gen) {
         px = g_pscrub.px;
         g_pscrub.px = 0;
@@ -524,6 +530,7 @@ static void pscrub_update(Player *p, bool engine_frame)
         if (s->tex) {
             g_gpu.context->UpdateSubresource(s->tex, 0, 0, px, (UINT)w * 4, 0);
             s->shown = true;
+            s->exact = exact;
             s->pictures++;
         }
         free(px);
@@ -535,7 +542,8 @@ static void pscrub_update(Player *p, bool engine_frame)
     }
     if (s->settling) {
         bool seeking = p->seeking || p->has_seek || p->engine->IsSeeking();
-        if ((!seeking && engine_frame) || now - s->settle_since > PSCRUB_SETTLE) s->active = s->shown = false;
+        bool waited = !s->exact && now - s->settle_since > PSCRUB_SETTLE; // an exact one stays till the engine's
+        if ((!seeking && engine_frame) || waited) s->active = s->shown = false;
     }
 }
 
@@ -654,9 +662,11 @@ static void player_seek(Player *p, f64 t)
     p->clock_from = t;
     p->clock_moved = false;
     if (p->scrubbing && p->loaded) {
-        pscrub_want(p, t);
+        pscrub_want(p, t, false);
         if (p->paused) return; // the engine moves once it's let go
     }
+    // Let go: the scrub worker's exact frame shows until the engine's seek (which can take a second) lands
+    if (p->loaded && p->paused && p->scrub && p->scrub->active) pscrub_want(p, t, true);
     if (!p->loaded || p->engine->IsSeeking()) { // one at a time, the newest wins
         if (!p->loaded) p->start_at = t;
         else { p->has_seek = true; p->seek_to = t; }
@@ -978,7 +988,8 @@ static void player_draw(const Player &p, ImVec2 a, ImVec2 b, ImVec2 uv0 = ImVec2
         dl->AddImage((ImTextureID)(intptr_t)pic, a, b, uv0, uv1);
         bool scrub = p.scrub && p.scrub->shown && pic == p.scrub->srv;
         g_uit_seen.picture = scrub ? (1ull << 32) + p.scrub->pictures : p.frames;
-        g_uit_seen.settled = !scrub && !p.seeking && !p.has_seek && !(p.scrub && p.scrub->active);
+        g_uit_seen.settled = scrub ? p.scrub->exact && !p.scrubbing
+                                   : !p.seeking && !p.has_seek && !(p.scrub && p.scrub->active);
     }
     if (p.step && uv1.x > uv0.x && uv1.y > uv0.y) { // the size the whole picture is drawn at, for its frames
         p.step->view_w = (i32)((b.x - a.x) / (uv1.x - uv0.x));
