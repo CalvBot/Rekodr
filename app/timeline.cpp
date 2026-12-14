@@ -1832,6 +1832,7 @@ static void tl_play_update()
         return;
     }
     player_update(&p);
+    if (tl.ahead.open) player_update(&tl.ahead); // the next piece's first frame, ready for the switch
     if (!p.loaded) return;
     // The log: when the first frame played, and each stall, a gap between new frames while playing
     u64 ms = GetTickCount64();
@@ -1877,16 +1878,27 @@ static void tl_play_update()
         tl.playhead_us = tl.play_set_us = tl.play_end;
         return;
     }
-    // At the end of a piece, the next one once it's built; none means the end (of the selection, the footage, or a
-    // build that failed).
-    if (p.ended && p.autoplay) {
-        if (tl.next.path.s[0]) {
-            player_close(&p);
-            DeleteFileW(tl.play.path.s);
-            tl.play = tl.next;
-            tl.next = {};
-            tl_play_open();
-        } else if (!tl.next.job) p.autoplay = false;
+    // The next piece takes over where it starts, once its first frame is up in the second player; a piece's file runs
+    // on to the end of its last segment, so the next one takes over late (from where this one got to) only when it
+    // wasn't ready in time. No next piece at the end means the end (of the selection, the footage, or a build that
+    // failed).
+    bool running = !p.paused || (p.ended && p.autoplay);
+    bool ready = tl.ahead.open && tl.ahead.frame_ready && !tl.ahead.seeking && !tl.ahead.has_seek;
+    if (tl.next.path.s[0] && running && ((tl.playhead_us >= tl.next.at && ready) || p.ended)) {
+        i64 wall = tl.playhead_us;
+        player_close(&p);
+        DeleteFileW(tl.play.path.s);
+        tl.play = tl.next;
+        tl.next = {};
+        tl_play_open();
+        f64 pos = tl_piece_pos(tl.play, wall);
+        if (pos >= 0 && fabs(pos - tl.player.pos) > 0.05) {
+            player_seek(&tl.player, pos);
+            tl.playhead_us = tl.play_set_us = wall;
+        }
+        log_line("timeline: next piece %.0f ms past its start", (f64)(wall - tl.play.at) / 1e3);
+    } else if (p.ended && p.autoplay && !tl.next.path.s[0] && !tl.next.job) {
+        p.autoplay = false;
     }
 }
 
