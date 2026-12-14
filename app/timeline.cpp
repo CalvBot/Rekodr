@@ -129,18 +129,44 @@ static DWORD WINAPI tl_index_thread(void *)
     }
 }
 
-// One frame, fitted and letterboxed on black to TL_FRAME_W x TL_FRAME_H BGRA, read by an export worker.
-static bool tl_extract(const TlPreviewReq &r, u8 *px)
+// Frames read, decoded on the GPU and on the CPU, for the tests
+static volatile LONG g_tl_frames_gpu, g_tl_frames_cpu;
+// The preview thread's asks, for the tests: their round trips and where the worker's time went, summed
+static ScrubTimes g_tl_took;
+static i32        g_tl_took_n;
+static f64        g_tl_ask_ms;
+
+// One frame, fitted and letterboxed on black to TL_FRAME_W x TL_FRAME_H BGRA, read by the scrub worker of `link`,
+// on the GPU with `hw`.
+static bool tl_extract(const TlPreviewReq &r, u8 *px, ScrubLink *link, bool hw)
 {
+    ScrubAsk a = {};
+    a.file = r.file;
+    a.at = r.exact ? r.offset : 0;
+    a.max_w = TL_FRAME_W;
+    a.max_h = TL_FRAME_H;
+    a.hw = hw;
+    ScrubAnswer ans;
     u8 *f = 0;
-    i32 w = 0, h = 0;
-    char err[256];
-    if (!export_frame(r.file, r.exact ? r.offset : 0, TL_FRAME_W, TL_FRAME_H, &f, &w, &h, err, sizeof err)) {
+    f64 t0 = scrub_ms();
+    bool asked = scrub_ask(link, a, &ans, &f);
+    InterlockedIncrement(ans.gpu ? &g_tl_frames_gpu : &g_tl_frames_cpu);
+    if (asked && link == &g_scrub) { // the preview thread's alone
+        g_tl_ask_ms += scrub_ms() - t0;
+        g_tl_took.open += ans.took.open;
+        g_tl_took.decode += ans.took.decode;
+        g_tl_took.down += ans.took.down;
+        g_tl_took.scale += ans.took.scale;
+        g_tl_took.decoded += ans.took.decoded;
+        g_tl_took_n++;
+    }
+    if (!asked) {
         char f8[MAX_PATH * 3];
         wide_to_utf8(r.file.s, f8, sizeof f8);
-        log_line("timeline: no preview frame from %s at %.3f s: %s", f8, r.offset, err);
+        log_line("timeline: no preview frame from %s at %.3f s: %s", f8, r.offset, ans.err);
         return false;
     }
+    i32 w = ans.w, h = ans.h;
     for (i32 i = 0; i < TL_FRAME_W * TL_FRAME_H; i++) ((u32 *)px)[i] = 0xff000000;
     i32 x0 = (TL_FRAME_W - w) / 2, y0 = (TL_FRAME_H - h) / 2;
     for (i32 y = 0; y < h; y++)
@@ -160,7 +186,7 @@ static DWORD WINAPI tl_preview_thread(void *)
         g_tl.preview_want = false;
         ReleaseSRWLockExclusive(&g_tl.lock);
 
-        bool ok = tl_extract(req, px);
+        bool ok = tl_extract(req, px, &g_scrub, true);
         AcquireSRWLockExclusive(&g_tl.lock);
         if (ok) memcpy(g_tl.result_px, px, TL_FRAME_BYTES);
         g_tl.result_ok = ok;
@@ -174,9 +200,13 @@ static DWORD WINAPI tl_preview_thread(void *)
     }
 }
 
-// TL_BATCH_THREADS of these read the batch's keyframes, each with its own export worker.
-static DWORD WINAPI tl_batch_thread(void *)
+// TL_BATCH_THREADS of these read the batch's keyframes, each with its own scrub worker. A keyframe is one frame of
+// a file not read before, quicker on the CPU than with a GPU decoder set up for it.
+static ScrubLink g_tl_batch_scrub[TL_BATCH_THREADS];
+
+static DWORD WINAPI tl_batch_thread(void *arg)
 {
+    ScrubLink *link = &g_tl_batch_scrub[(intptr_t)arg];
     TlPreviewReq req;
     for (;;) {
         AcquireSRWLockExclusive(&g_tl.lock);
@@ -187,7 +217,7 @@ static DWORD WINAPI tl_batch_thread(void *)
         ReleaseSRWLockExclusive(&g_tl.lock);
 
         u8 *px = (u8 *)malloc(TL_FRAME_BYTES);
-        if (px && !tl_extract(req, px)) {
+        if (px && !tl_extract(req, px, link, false)) {
             free(px);
             px = 0;
         }
@@ -544,16 +574,22 @@ static const BufferIdx *tl_index_of(const Path &dir)
     return sessions_away_index(dir);
 }
 
+// Exact frames to the frame, at 60 a second
+static const i64 TL_EXACT_US = 1000000 / 60;
+
 // Asks for the frame at `t` in `b`, the index of `dir`, unless it's cached or already asked for. Returns its key, 0
-// if there's no footage there.
+// if there's no footage there. A segment with a preview copy is read from it, and always exactly: its keyframes are
+// close together.
 static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exact)
 {
     Timeline &tl = g_app.timeline;
     i32 s = tl_seg_at(b, t);
     if (s < 0) return 0;
     const VideoSeg &seg = b.segs[s];
-    // Exact frames to a tenth of a second: closer than that isn't worth another read.
-    i64 shown_t = exact ? t / 100000 * 100000 : seg.start_us;
+    bool preview = false;
+    Path file = preview_for(tl_seg_file(b, dir, seg), &preview);
+    exact |= preview;
+    i64 shown_t = exact ? t / TL_EXACT_US * TL_EXACT_US : seg.start_us;
     if (shown_t < seg.start_us) shown_t = seg.start_us;
     i64 key = tl_frame_key(shown_t, exact);
     TimelineFrame *f = tl_frame_find(key);
@@ -567,7 +603,7 @@ static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exa
     g_tl.req.key = key;
     g_tl.req.exact = exact;
     g_tl.req.offset = (f64)(shown_t - seg.start_us) / 1e6;
-    g_tl.req.file = tl_seg_file(b, dir, seg);
+    g_tl.req.file = file;
     g_tl.preview_want = true;
     WakeConditionVariable(&g_tl.preview_wake);
     ReleaseSRWLockExclusive(&g_tl.lock);
@@ -1214,14 +1250,15 @@ static void timeline_keyframes(const i64 *ts, i32 n)
         TlPreviewReq &r = g_tl.batch_q[g_tl.batch_n++];
         r = {};
         r.key = keys[i];
-        r.file = tl_seg_file(b, tl.idx_dir, b.segs[segs[i]]);
+        r.file = preview_for(tl_seg_file(b, tl.idx_dir, b.segs[segs[i]])); // the same first frame, quicker read
         g_tl_batch_asked[g_tl_batch_asked_n++] = keys[i];
         added++;
     }
     if (added) WakeAllConditionVariable(&g_tl.batch_wake);
     ReleaseSRWLockExclusive(&g_tl.lock);
     if (added && !g_tl.batch_threads[0])
-        for (i32 i = 0; i < TL_BATCH_THREADS; i++) g_tl.batch_threads[i] = thread_start(tl_batch_thread, 0);
+        for (i32 i = 0; i < TL_BATCH_THREADS; i++)
+            g_tl.batch_threads[i] = thread_start(tl_batch_thread, (void *)(intptr_t)i);
 }
 
 // Main thread, once a second.
@@ -5201,7 +5238,8 @@ static void screen_timeline()
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
     bool bar_hovered = ImGui::IsItemHovered();
-    uit_target("Video row", ImVec2(c.x0, y_video), ImVec2(c.x1, y_video + video_h));
+    uit_target("Video row", ImVec2(c.x0, y_video), ImVec2(c.x1, y_video + video_h),
+               (f64)(b.newest_us - c.start) / 1e6, (f64)(b.newest_us - c.start - c.span) / 1e6); // s before now
     ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
     f32 mx = io.MousePos.x < c.x0 ? c.x0 : io.MousePos.x > c.x1 ? c.x1 : io.MousePos.x;
     i64 mouse_t = tl_t(c, mx);

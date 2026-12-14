@@ -22,22 +22,24 @@ static i32 g_failed, g_checked;
     } while (0)
 
 // A test: TEST(test_name) { ... } in place of a function. main runs them in the order they are defined, the files
-// tests.cpp includes counted where their #include is.
+// tests.cpp includes counted where their #include is; with REKODR_TESTS set ("test_a,test_b"), only those.
 static void (*g_tests[256])();
+static const char *g_test_names[256];
 static i32 g_test_count;
 struct TestAdd {
-    TestAdd(void (*fn)())
+    TestAdd(void (*fn)(), const char *name)
     {
         if (g_test_count == COUNT(g_tests)) {
             printf("FAILED: more tests than g_tests holds\n");
             exit(1);
         }
+        g_test_names[g_test_count] = name;
         g_tests[g_test_count++] = fn;
     }
 };
 #define TEST(name) \
     static void name(); \
-    static TestAdd name##_add(name); \
+    static TestAdd name##_add(name, #name); \
     static void name()
 
 // The tests run as a test copy (REKODR_HOME), which records only its test picture: while one of these lives, this
@@ -1607,18 +1609,26 @@ TEST(test_media)
       p.streams[1].channels == 2 && !strcmp(p.streams[1].title, "Mix"));
     T(!media_probe(path_join(root, L"none.mp4"), &p, err, sizeof err) && err[0]);
 
-    // A frame from the middle, fitted to half size; past the end, the last one
-    u8 *px = 0;
-    i32 w = 0, h = 0;
-    T(media_frame(clip, 1.5, 80, 80, &px, &w, &h, err, sizeof err) && w == 80 && h == 45);
+    // A frame from the middle, fitted to half size: the one showing then; past the end, the last one
+    static ScrubState ss;
+    ScrubAsk sa = {};
+    ScrubAnswer ans;
+    sa.file = clip;
+    sa.at = 1.5;
+    sa.max_w = sa.max_h = 80;
+    const ScrubShot *shot = scrub_frame(&ss, sa, &ans);
+    T(shot && ans.ok && ans.w == 80 && ans.h == 45 && ans.t <= 1.5 + 0.001 && ans.t > 1.5 - 1.0 / 30);
     u32 sum = 0;
-    for (i32 k = 0; px && k < w * h * 4; k++) sum += px[k];
+    for (i32 k = 0; shot && k < shot->w * shot->h * 4; k++) sum += shot->px[k];
     T(sum > 0);
-    free(px);
-    T(media_frame(clip, 60, 0, 0, &px, &w, &h, err, sizeof err) && w == 160 && h == 90);
-    free(px);
+    sa.at = 60;
+    sa.max_w = sa.max_h = 0;
+    shot = scrub_frame(&ss, sa, &ans);
+    T(shot && ans.w == 160 && ans.h == 90 && ans.t > 2.9);
+    sa.file = path_join(root, L"none.mp4");
+    T(!scrub_frame(&ss, sa, &ans) && !ans.ok && ans.err[0]);
 
-    // The frames before a time, for stepping back: the last is the one at it, as media_frame reads it, one frame
+    // The frames before a time, for stepping back: the last is the one at it, as scrub_frame gives it, one frame
     // apart, the oldest first however the ring turned; near the start, from the first frame
     MediaFrames fs;
     T(media_frames(clip, 1.5, 80, 80, 10, &fs, err, sizeof err) && fs.n == 10 && fs.w == 80 && fs.h == 45);
@@ -1627,10 +1637,32 @@ TEST(test_media)
     bool spaced = true;
     for (i32 k = 1; k < fs.n; k++) spaced &= fabs(media_frames_t(fs, k) - media_frames_t(fs, k - 1) - 1.0 / 30) < 0.002;
     T(spaced);
-    T(media_frame(clip, last, 80, 80, &px, &w, &h, err, sizeof err) && w == 80 && h == 45 &&
-      !memcmp(px, media_frames_at(fs, fs.n - 1), (size_t)w * h * 4));
-    free(px);
     media_frames_free(&fs);
+
+    // Scrubbing on (decoded on from where it was), back (a seek), to a frame kept on the way, and between two
+    // files: each the frame media_frames gives as the one at that time
+    sa.max_w = sa.max_h = 80;
+    const f64 scrub_ts[] = {0.4, 0.5, 1.2, 2.9, 1.0, 0.6, 0.0, 1.21};
+    bool all_same = true;
+    for (f64 at : scrub_ts) {
+        sa.file = clip;
+        sa.at = at;
+        shot = scrub_frame(&ss, sa, &ans);
+        bool same = shot && media_frames(clip, at, 80, 80, 1, &fs, err, sizeof err) && fs.n == 1 &&
+                    fabs(media_frames_t(fs, 0) - ans.t) < 0.001 && fs.w == shot->w && fs.h == shot->h;
+        i64 diff = 0; // the two scale differently (bilinear, bicubic): about 2 a channel
+        for (i32 k = 0; same && k < shot->w * shot->h * 4; k++) diff += abs(shot->px[k] - media_frames_at(fs, 0)[k]);
+        same = same && diff < (i64)shot->w * shot->h * 4 * 4;
+        if (!same) printf("  scrub_frame at %.2f gave %.3f\n", at, ans.t);
+        all_same &= same;
+        media_frames_free(&fs);
+    }
+    T(all_same);
+    // A picture kept nearby will do when asked so: one before the frame at 1.29 (1.267), none decoded
+    sa.at = 1.29;
+    sa.near_s = 0.1f;
+    T(scrub_frame(&ss, sa, &ans) && ans.t > 1.19 && ans.t < 1.25);
+    scrub_free(&ss);
     T(media_frames(clip, 0.1, 0, 0, 10, &fs, err, sizeof err) && fs.n == 4 && media_frames_t(fs, 0) == 0 &&
       fs.w == 160);
     media_frames_free(&fs);
@@ -1957,11 +1989,24 @@ TEST(test_export_media)
     T(p.chapter_count == 2 && p.chapters[0].start == 0 && !strcmp(p.chapters[0].title, "Start") &&
       fabs(p.chapters[1].start - 1.5) < 0.01 && !strcmp(p.chapters[1].title, "Kill"));
     T(!export_probe(path_join(root, L"none.mp4"), &p, err, sizeof err) && err[0]);
+    // Frames from one scrub worker: a file it can't read fails that ask only
+    static ScrubLink link;
+    ScrubAsk sa = {};
+    ScrubAnswer ans;
     u8 *px = 0;
-    i32 w = 0, h = 0;
-    T(export_frame(clip, 1.5, 80, 80, &px, &w, &h, err, sizeof err) && w == 80 && h == 45 && px);
+    sa.file = clip;
+    sa.at = 1.5;
+    sa.max_w = sa.max_h = 80;
+    T(scrub_ask(&link, sa, &ans, &px) && ans.w == 80 && ans.h == 45 && px);
     free(px);
-    T(!export_frame(path_join(root, L"none.mp4"), 0, 0, 0, &px, &w, &h, err, sizeof err) && !px && err[0]);
+    DWORD scrub_pid = link.proc.process ? GetProcessId(link.proc.process) : 0;
+    sa.file = path_join(root, L"none.mp4");
+    T(!scrub_ask(&link, sa, &ans, &px) && !px && ans.err[0]);
+    sa.file = clip;
+    sa.at = 0.5;
+    T(scrub_ask(&link, sa, &ans, &px) && ans.w == 80 && px && scrub_pid &&
+      GetProcessId(link.proc.process) == scrub_pid);
+    free(px);
     MediaFrames fs, ws;
     T(export_frames(clip, 2.0, 80, 80, 12, &ws, err, sizeof err) && ws.n == 12 && ws.first == 0);
     T(media_frames(clip, 2.0, 80, 80, 12, &fs, err, sizeof err) && fs.n == 12);
@@ -2014,8 +2059,11 @@ TEST(test_export_media)
     tr.exact = true;
     tr.offset = 1;
     static u8 tpx[TL_FRAME_BYTES];
-    T(tl_extract(tr, tpx) && ((u32 *)tpx)[0] == 0xff000000 &&
+    T(tl_extract(tr, tpx, &link, false) && ((u32 *)tpx)[0] == 0xff000000 &&
       ((u32 *)tpx)[TL_FRAME_H / 2 * TL_FRAME_W + TL_FRAME_W / 2] != 0xff000000);
+    AcquireSRWLockExclusive(&link.lock); // the worker lets go of the clip
+    scrub_link_close(&link);
+    ReleaseSRWLockExclusive(&link.lock);
 
     // Sound down the pipe as the waveform reads it: 1 s from 1 s in, padded past the end, two tracks side by side
     media_job_reset(&j);
@@ -2076,18 +2124,12 @@ TEST(test_export_media)
     T(RemoveDirectoryW(root.s));
 }
 
-// Timeline scrubbing, measured. The playhead is dragged as the preview pane sees it: each 60 Hz tick asks for the
-// frame at the playhead as the preview pane does (tl_preview_want), takes what the preview worker
-// answered (as tl_take_preview does, with no texture) and picks the frame shown (tl_frame_pick). The footage is
-// REKODR_SCRUB_DIR when set (a buffer folder: a read-only copy of real footage), else generated 1280x720 60 fps
-// segments of 2 s, a keyframe each, as the recorder makes them.
-static f64 scrub_ms()
-{
-    LARGE_INTEGER c, f;
-    QueryPerformanceCounter(&c);
-    QueryPerformanceFrequency(&f);
-    return (f64)c.QuadPart * 1000.0 / (f64)f.QuadPart;
-}
+// Timeline scrubbing, measured. The playhead is dragged as the preview pane sees it: each tick, 240 a second so a
+// fast screen's rate is reached, asks for the frame at the playhead as the preview pane does (tl_preview_want),
+// takes what the preview worker answered (as tl_take_preview does, with no texture) and picks the frame shown
+// (tl_frame_pick). The footage is REKODR_SCRUB_DIR when set (a buffer folder: a read-only copy of real footage),
+// else generated 1280x720 60 fps segments of 2 s, a keyframe each, as the recorder makes them, with their preview
+// copies. Measured from the masters (preview_master on), then from the preview copies where there are any.
 
 static void scrub_take()
 {
@@ -2132,6 +2174,10 @@ struct ScrubDrag {
     f64 fps;     // new frames shown a second
     f64 apart_s; // how far the frame shown was from the playhead, on average (seconds of footage)
     f64 exact_ms; // from letting go to the exact frame
+    f64 ask_ms;   // the preview thread's asks while dragging, on average: the round trip, and the worker's parts
+    ScrubTimes took;
+    f64 decoded;
+    f64 answers; // a second
 };
 
 // A drag from `a` to `z` over `ms`, the playhead moving evenly, asking as the preview pane does (tl_preview_want);
@@ -2144,9 +2190,12 @@ static ScrubDrag scrub_drag(const BufferIdx &b, const Path &dir, i64 a, i64 z, f
     tl.dragged = true;
     i64 last = 0;
     i32 changes = 0, ticks = 0;
+    g_tl_took = {};
+    g_tl_took_n = 0;
+    g_tl_ask_ms = 0;
     f64 apart = 0, t0 = scrub_ms();
     for (i32 tick = 0;; tick++) {
-        f64 at = t0 + tick * (1000.0 / 60);
+        f64 at = t0 + tick * (1000.0 / 240);
         while (scrub_ms() < at) Sleep(1);
         f64 el = scrub_ms() - t0;
         if (el > ms) break;
@@ -2160,6 +2209,13 @@ static ScrubDrag scrub_drag(const BufferIdx &b, const Path &dir, i64 a, i64 z, f
     ScrubDrag d = {};
     d.fps = changes / (ms / 1000);
     d.apart_s = ticks ? apart / ticks : -1;
+    if (f64 n = g_tl_took_n) {
+        d.ask_ms = g_tl_ask_ms / n;
+        d.took = {(f32)(g_tl_took.open / n), (f32)(g_tl_took.decode / n), (f32)(g_tl_took.down / n),
+                  (f32)(g_tl_took.scale / n), 0};
+        d.decoded = g_tl_took.decoded / n;
+        d.answers = n / (ms / 1000);
+    }
     tl.drag = TL_DRAG_NONE;
     tl.dragged = false;
     d.exact_ms = scrub_settle(b, dir, z);
@@ -2167,6 +2223,7 @@ static ScrubDrag scrub_drag(const BufferIdx &b, const Path &dir, i64 a, i64 z, f
 }
 TEST(test_timeline_scrub)
 {
+    timeBeginPeriod(1); // the drags tick at 240 Hz, as a fast monitor draws: Sleep(1) is 15.6 ms without this
     Path dir = {};
     wchar_t env[MAX_PATH];
     bool real = GetEnvironmentVariableW(L"REKODR_SCRUB_DIR", env, MAX_PATH) > 0;
@@ -2177,6 +2234,7 @@ TEST(test_timeline_scrub)
         Path ffmpeg;
         if (!test_ffmpeg(&ffmpeg)) {
             test_skip("test_timeline_scrub", "no ffmpeg.exe");
+            timeEndPeriod(1);
             return;
         }
         wchar_t temp[MAX_PATH];
@@ -2197,6 +2255,15 @@ TEST(test_timeline_scrub)
         cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
         cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
         T(proc_run(ffmpeg.s, args, 120000, 0, 0) == 0);
+        // Their preview copies, cut at the same frames: 540p, a keyframe every 6 frames
+        static const char *const pre[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                                          "testsrc2=size=1280x720:rate=60:duration=40", "-vf", "scale=-2:540",
+                                          "-c:v", "libx264", "-preset", "ultrafast", "-g", "6", "-bf", "0",
+                                          "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2",
+                                          "-segment_format", "matroska", "-reset_timestamps", "0"};
+        arg_list(args, COUNT(args), pre, COUNT(pre));
+        cmd_arg(args, COUNT(args), path_join(run, L"p_%05d.mkv").s);
+        T(proc_run(ffmpeg.s, args, 120000, 0, 0) == 0);
     }
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     T(buffer_read(dir, b) && b->seg_count >= 20);
@@ -2206,35 +2273,53 @@ TEST(test_timeline_scrub)
         i32 last = 0;
         while (last + 1 < b->seg_count && b->segs[last + 1].run == s0.run && last < 60) last++;
         i64 a = s0.start_us + TL_SEC / 2, z = b->segs[last].end_us - TL_SEC / 2;
-        ScrubDrag fast[2], slow[2];
-        for (i32 k = 0; k < 2; k++) {
+        // From the masters, exact frames all along and as the preview asks; then from the preview copies
+        const char *const names[] = {"masters, exact frames all along:", "masters, as the preview asks:",
+                                     "preview copies:"};
+        bool previews = path_exists(preview_path(tl_seg_file(*b, dir, s0)).s);
+        ScrubDrag fast[3] = {}, slow[3] = {};
+        f64 click_ms[2] = {-1, -1};
+        printf("scrub (%s footage, %d segments):\n", real ? "real" : "generated", b->seg_count);
+        for (i32 k = 0; k < (previews ? 3 : 2); k++) {
+            g_app.config.preview_master = k < 2;
+            g_tl_frames_gpu = g_tl_frames_cpu = 0;
             fast[k] = scrub_drag(*b, dir, a, z, 2000, k == 1);
             slow[k] = scrub_drag(*b, dir, a, a + 8 * TL_SEC, 4000, k == 1);
-        }
-        // Clicks part way into a segment, the playhead still: the exact frame, from a cold cache
-        f64 click[8];
-        i32 nc = 0;
-        for (i32 i = 2; i < b->seg_count && nc < COUNT(click); i += 2) {
-            scrub_reset();
-            const VideoSeg &s = b->segs[i];
-            click[nc++] = scrub_settle(*b, dir, s.start_us + (s.end_us - s.start_us) * (3 + nc % 5) / 8);
-        }
-        for (i32 i = 1; i < nc; i++) // in order, for the median
-            for (i32 j = i; j > 0 && click[j] < click[j - 1]; j--) {
-                f64 x = click[j];
-                click[j] = click[j - 1], click[j - 1] = x;
-            }
-        printf("scrub (%s footage, %d segments):\n", real ? "real" : "generated", b->seg_count);
-        for (i32 k = 0; k < 2; k++)
             printf("  %-34s fast drag %5.1f frames/s, %5.1f s apart, exact %4.0f ms after; slow drag %5.1f "
                    "frames/s, %4.1f s apart, exact %4.0f ms after\n",
-                   k ? "as the preview asks:" : "exact frames all along:", fast[k].fps, fast[k].apart_s,
-                   fast[k].exact_ms, slow[k].fps, slow[k].apart_s, slow[k].exact_ms);
-        printf("  click part way into a segment: exact frame in %.0f ms (median of %d, %.0f-%.0f)\n",
-               nc ? click[nc / 2] : -1, nc, nc ? click[0] : -1, nc ? click[nc - 1] : -1);
-        for (i32 k = 0; k < 2; k++) T(fast[k].exact_ms >= 0 && slow[k].exact_ms >= 0);
+                   names[k], fast[k].fps, fast[k].apart_s, fast[k].exact_ms, slow[k].fps, slow[k].apart_s,
+                   slow[k].exact_ms);
+            printf("  %-34s %ld frames decoded on the GPU, %ld on the CPU\n", "", g_tl_frames_gpu, g_tl_frames_cpu);
+            const ScrubDrag *both[] = {&fast[k], &slow[k]};
+            for (const ScrubDrag *d : both)
+                printf("  %-34s %s drag: %.0f answers/s, an ask: %.1f ms (open %.1f, decode %.1f for %.1f frames, "
+                       "from the GPU %.1f, scale %.1f)\n",
+                       "", d == &fast[k] ? "fast" : "slow", d->answers, d->ask_ms, d->took.open, d->took.decode,
+                       d->decoded, d->took.down, d->took.scale);
+            T(fast[k].exact_ms >= 0 && slow[k].exact_ms >= 0);
+            if (k == 0) continue;
+            // Clicks part way into a segment, the playhead still: the exact frame, from a cold cache
+            f64 click[8];
+            i32 nc = 0;
+            for (i32 i = 2; i < b->seg_count && nc < COUNT(click); i += 2) {
+                scrub_reset();
+                const VideoSeg &s = b->segs[i];
+                click[nc++] = scrub_settle(*b, dir, s.start_us + (s.end_us - s.start_us) * (3 + nc % 5) / 8);
+            }
+            for (i32 i = 1; i < nc; i++) // in order, for the median
+                for (i32 j = i; j > 0 && click[j] < click[j - 1]; j--) {
+                    f64 x = click[j];
+                    click[j] = click[j - 1], click[j - 1] = x;
+                }
+            click_ms[k - 1] = nc ? click[nc / 2] : -1;
+            printf("  %-34s click part way into a segment: exact frame in %.0f ms (median of %d, %.0f-%.0f)\n", "",
+                   click_ms[k - 1], nc, nc ? click[0] : -1, nc ? click[nc - 1] : -1);
+            T(nc > 0 && click[0] >= 0);
+        }
+        g_app.config.preview_master = false;
         T(slow[1].fps > 0); // keyframes show while dragging
-        T(nc > 0 && click[0] >= 0);
+        T(real || previews);
+        if (previews) T(fast[2].fps > fast[0].fps); // a fast drag shows more from the preview copies
     }
     scrub_reset();
     free(b);
@@ -2248,6 +2333,7 @@ TEST(test_timeline_scrub)
         op.fFlags = FOF_NO_UI;
         SHFileOperationW(&op);
     }
+    timeEndPeriod(1);
 }
 
 // The recorder restarting can begin a run a second before the last one stopped. A save over both is one piece: the
@@ -13729,7 +13815,20 @@ int main()
     if (!strncmp(command, "record", 6)) return record_main(command + 6);
     remove_old_test_files();
     test_real_folders_guarded();
-    for (i32 i = 0; i < g_test_count; i++) g_tests[i]();
+    char only[1024] = {};
+    GetEnvironmentVariableA("REKODR_TESTS", only, sizeof only);
+    for (i32 i = 0; i < g_test_count; i++) {
+        if (only[0]) {
+            const char *at = strstr(only, g_test_names[i]);
+            size_t n = strlen(g_test_names[i]);
+            bool listed = false;
+            for (; at && !listed; at = strstr(at + 1, g_test_names[i]))
+                listed = (at == only || at[-1] == ',') && (at[n] == ',' || !at[n]);
+            if (!listed) continue;
+        }
+        g_tests[i]();
+    }
+    if (only[0]) printf("only %s (REKODR_TESTS)\n", only);
     test_real_folders_guarded();
     g_failed += g_tg_blocked;
     if (g_tg_blocked) printf("%ld changes to a real Rekodr's folders were refused (BLOCKED above)\n", g_tg_blocked);

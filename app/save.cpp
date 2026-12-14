@@ -1393,13 +1393,20 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     FILE *f = _wfopen(path_join(work, L"video.txt").s, L"wb");
     if (!f) { snprintf(out, out_cap, "couldn't write the save's work files"); return SAVE_EV_FAILED; }
     Path video_dir = path_join(w->cfg.buffer_dir, L"video");
+    auto seg_file = [&](i32 i) {
+        wchar_t run[64], name[32];
+        utf8_to_wide(b.runs[b.segs[i].run].name, run, COUNT(run));
+        utf8_to_wide(b.segs[i].name, name, COUNT(name));
+        return path_join(path_join(video_dir, run), name);
+    };
+    // Play's pieces are made of the preview copies (the same timing, far lighter to play) when every segment has
+    // one: concat wants one format throughout
+    bool previews = preview && !g_app.config.preview_master;
+    for (i32 i = first; previews && i < end; i++) previews = path_exists(preview_path(seg_file(i)).s);
     for (i32 i = first; i < end; i++) {
         const VideoSeg &s = b.segs[i];
-        wchar_t run[64], name[32];
-        utf8_to_wide(b.runs[s.run].name, run, COUNT(run));
-        utf8_to_wide(s.name, name, COUNT(name));
         // Segments keep the run's timestamps; in and out points let concat line them up end to end.
-        concat_line(f, path_join(path_join(video_dir, run), name).s);
+        concat_line(f, previews ? preview_path(seg_file(i)).s : seg_file(i).s);
         fprintf(f, "inpoint %.6f\noutpoint %.6f\n", s.inpoint, s.outpoint);
     }
     fclose(f);

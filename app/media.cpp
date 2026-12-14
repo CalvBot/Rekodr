@@ -127,6 +127,22 @@ static void media_av_log(void *avcl, int level, const char *fmt, va_list vl)
     else log_line("ffmpeg: %s", line);
 }
 
+// How a YUV frame's colours are coded: BT.709 or BT.601, full range or limited.
+static void media_yuv_colours(const AVFrame *f, bool *hd, bool *full)
+{
+    *hd = f->colorspace == AVCOL_SPC_BT709 || (f->colorspace == AVCOL_SPC_UNSPECIFIED && f->height >= 720);
+    *full = f->color_range == AVCOL_RANGE_JPEG;
+}
+
+// `sws` (to RGB) reads frames like `f` by the colours they're really coded in (media_yuv_colours)
+static void media_sws_colours(SwsContext *sws, const AVFrame *f)
+{
+    bool hd, full;
+    media_yuv_colours(f, &hd, &full);
+    sws_setColorspaceDetails(sws, sws_getCoefficients(hd ? SWS_CS_ITU709 : SWS_CS_ITU601), full,
+                             sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
+}
+
 static void media_init()
 {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
@@ -1672,117 +1688,471 @@ static bool media_probe(const Path &path, MediaProbe *out, char *err, i32 err_ca
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// One frame: the picture at `at_s` seconds (the first at or after it), fitted inside max_w x max_h (0 = as it is),
-// as top-down BGRA in `*pixels` (free() it). False with `err` if there's none.
+// Scrubbing and stills, in a long-lived export worker (EXPORT_SCRUB): one frame per ask. A few decoders stay open,
+// each where it last stopped, so a drag that moves on decodes only the frames in between. The pictures it gave, and
+// one every SCRUB_CHECKPOINT seconds of what it decoded on the way, are kept to give again at once. The frame "at" a
+// time is the one showing then: the last at or before it; the first frame before the start, the last past the end.
+// Times are seconds from the file's start.
 
-static bool media_frame(const Path &path, f64 at_s, i32 max_w, i32 max_h, u8 **pixels, i32 *w, i32 *h, char *err,
-                        i32 err_cap)
+static const i32 SCRUB_DECODERS = 2, SCRUB_SHOTS = 96;
+static const i64 SCRUB_SHOT_BYTES = 64ll << 20;
+static const f64 SCRUB_CHECKPOINT = 0.2;
+// Decoding on is quicker than a seek this close, keyframe or not; with no index, as far as one buffer segment
+static const f64 SCRUB_WALK = 0.3, SCRUB_WALK_BLIND = 2.5;
+
+struct ScrubAsk {
+    Path file;
+    f64  at;
+    f32  near_s;       // a picture kept this close to `at` will do; 0: only the frame at it
+    i32  max_w, max_h; // fitted inside; 0 = as it is
+    u8   hw;           // decoded on the GPU (D3D11VA) where it can be
+};
+
+// Where an answer's time went, in ms (for the tests)
+struct ScrubTimes {
+    f32 open, decode, down, scale; // opening the file, decoding, copying from the GPU, scaling to BGRA
+    i32 decoded;                   // frames decoded
+};
+
+struct ScrubAnswer {
+    u8         ok;
+    u8         gpu; // the frame was decoded on the GPU
+    i32        w, h; // the BGRA pixels that follow
+    f64        t;    // the time of the frame given
+    ScrubTimes took;
+    char       err[256];
+};
+
+// A file being read. A short one (a buffer segment, a preview copy) is read whole when it opens, its video packets
+// kept, so a seek is picking the keyframe before a time; a longer one is read as it's decoded, seeking in the file.
+struct ScrubDec {
+    Path             path;
+    bool             open;
+    AVFormatContext *f; // a longer file's; 0 for a short one
+    AVCodecContext  *dec;
+    i32              vs;
+    AVPacket       **pk; // a short file's video packets, and the next to decode
+    i32              pk_n, pk_cap, next;
+    f64              start_s, tb;
+    bool             fresh, eof; // just opened, at the start; the decoder was told the file ended
+    AVFrame         *best;       // the last frame decoded at or before the last ask
+    AVFrame         *ahead;      // the frame decoded after it
+    u64              used;
+};
+
+static const i64 SCRUB_WHOLE_BYTES = 32ll << 20; // files this small are read whole
+
+struct ScrubShot {
+    u64 file; // fnv64 of the path
+    i32 max_w, max_h;
+    f64 t, end; // it shows from t to end
+    i32 w, h;
+    u8 *px;
+    u64 used;
+    bool gpu; // decoded on the GPU
+};
+
+struct ScrubState {
+    ScrubDec     dec[SCRUB_DECODERS];
+    ScrubShot    shot[SCRUB_SHOTS];
+    i64          shot_bytes;
+    u64          clock;
+    AVBufferRef *hw_device;
+    bool         hw_tried;
+    AVPacket    *pkt;
+    AVFrame     *sw; // a GPU frame copied down
+    SwsContext  *sws;
+    struct PvShrink *shrink; // the GPU's shrink of D3D11 frames (preview.cpp), 0 until one is kept
+    bool         no_shrink;  // the GPU couldn't: they're copied down whole
+    ScrubTimes   took;       // this ask's
+};
+
+struct PvShrink;
+static PvShrink *pv_shrink_new();                                          // preview.cpp
+static void pv_shrink_free(PvShrink *k);                                   // preview.cpp
+static bool pv_shrink(PvShrink *k, const AVFrame *in, i32 w, i32 h, u8 *bgra); // preview.cpp
+
+static f64 scrub_ms()
 {
-    media_init();
-    *pixels = 0;
-    *w = *h = 0;
-    err[0] = 0;
+    LARGE_INTEGER c, f;
+    QueryPerformanceCounter(&c);
+    QueryPerformanceFrequency(&f);
+    return (f64)c.QuadPart * 1000.0 / (f64)f.QuadPart;
+}
+
+// The file `d` read let go of, its packets and frames freed; its decoder too unless `keep` (it's returned then)
+static AVCodecContext *scrub_dec_drop(ScrubDec *d, bool keep)
+{
+    av_frame_free(&d->best);
+    av_frame_free(&d->ahead);
+    for (i32 i = 0; i < d->pk_n; i++) av_packet_free(&d->pk[i]);
+    free(d->pk);
+    avformat_close_input(&d->f);
+    AVCodecContext *dec = d->dec;
+    if (!keep) avcodec_free_context(&dec);
+    *d = {};
+    return dec;
+}
+
+static void scrub_dec_close(ScrubDec *d) { scrub_dec_drop(d, false); }
+
+static void scrub_free(ScrubState *s)
+{
+    for (ScrubDec &d : s->dec) scrub_dec_close(&d);
+    for (ScrubShot &k : s->shot) free(k.px);
+    pv_shrink_free(s->shrink);
+    free(s->shrink);
+    av_buffer_unref(&s->hw_device);
+    av_packet_free(&s->pkt);
+    av_frame_free(&s->sw);
+    sws_freeContext(s->sws);
+    *s = {};
+}
+
+static f64 scrub_t(const ScrubDec *d, const AVFrame *fr)
+{
+    i64 pts = fr->best_effort_timestamp != AV_NOPTS_VALUE ? fr->best_effort_timestamp : fr->pts;
+    return pts == AV_NOPTS_VALUE ? -1 : pts * d->tb - d->start_s;
+}
+
+// A small file's video packets read into `d` and the file closed; its time starts at its first packet
+static void scrub_read_whole(ScrubDec *d)
+{
+    AVPacket *k = av_packet_alloc();
+    f64 first = 1e300;
+    while (k && av_read_frame(d->f, k) >= 0) {
+        i64 ts = k->pts != AV_NOPTS_VALUE ? k->pts : k->dts;
+        if (ts != AV_NOPTS_VALUE) first = ImMin(first, ts * av_q2d(d->f->streams[k->stream_index]->time_base));
+        if (k->stream_index != d->vs) {
+            av_packet_unref(k);
+            continue;
+        }
+        if (d->pk_n == d->pk_cap) {
+            i32 cap = d->pk_cap ? d->pk_cap * 2 : 256;
+            AVPacket **grown = (AVPacket **)realloc(d->pk, cap * sizeof *grown);
+            if (!grown) break;
+            d->pk = grown, d->pk_cap = cap;
+        }
+        d->pk[d->pk_n++] = k;
+        k = av_packet_alloc();
+    }
+    av_packet_free(&k);
+    avformat_close_input(&d->f);
+    d->start_s = first < 1e300 ? first : 0;
+}
+
+// Opens `path` in `d`, in place of what it had. The decoder it had goes on with the new file when its video is
+// coded the same (one run's segments are): a GPU decoder takes ~35 ms to set up, a short file ~1 ms to read.
+static bool scrub_open(ScrubState *s, ScrubDec *d, const Path &path, bool hw, char *err, i32 err_cap)
+{
+    AVCodecContext *had = scrub_dec_drop(d, true);
     char p[MAX_PATH * 3], b[AV_ERROR_MAX_STRING_SIZE];
     wide_to_utf8(path.s, p, sizeof p);
-    AVFormatContext *f = 0;
-    AVCodecContext *dec = 0;
-    AVPacket *pkt = av_packet_alloc();
-    AVFrame *fr = av_frame_alloc();
-    SwsContext *sws = 0;
-    bool ok = false;
-    int vs = -1;
-    int e = avformat_open_input(&f, p, 0, 0);
-    if (e < 0 || avformat_find_stream_info(f, 0) < 0) {
-        snprintf(err, err_cap, "%s", e < 0 ? media_err(e, b) : "unreadable");
-        goto done;
+    d->path = path;
+    d->open = true;
+    int e = avformat_open_input(&d->f, p, 0, 0);
+    // A small file of video alone (a buffer segment, its preview copy) is read whole, so it needs no probing (which
+    // decodes a frame: ~30 ms at 1440p) when its header says how its video is coded, as Matroska's does; its time
+    // starts at its first packet's. A file with sound is probed: its start allows for the sound encoder's priming.
+    i64 size = e < 0 ? 0 : avio_size(d->f->pb);
+    bool whole = size > 0 && size <= SCRUB_WHOLE_BYTES;
+    for (u32 i = 0; whole && i < d->f->nb_streams; i++)
+        whole = d->f->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
+    if (e >= 0 && !whole && avformat_find_stream_info(d->f, 0) < 0) e = AVERROR_INVALIDDATA;
+    if (e < 0) {
+        snprintf(err, err_cap, "%s", e == AVERROR_INVALIDDATA ? "unreadable" : media_err(e, b));
+        avcodec_free_context(&had);
+        return false;
     }
-    vs = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
-    if (vs < 0) {
+    d->vs = av_find_best_stream(d->f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+    if (d->vs >= 0 && whole && !d->f->streams[d->vs]->codecpar->width) { // the header doesn't say: probed after all
+        whole = avformat_find_stream_info(d->f, 0) >= 0;
+        d->vs = whole ? av_find_best_stream(d->f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0) : -1;
+    }
+    if (d->vs < 0) {
         snprintf(err, err_cap, "no picture");
-        goto done;
+        avcodec_free_context(&had);
+        return false;
     }
-    {
-        AVStream *st = f->streams[vs];
-        const AVCodec *c = avcodec_find_decoder(st->codecpar->codec_id);
-        dec = c ? avcodec_alloc_context3(c) : 0;
-        // Rekodr's footage is 1440p RGB H.264, about 11 ms a frame on one thread, and a frame 1.5 s into its segment
-        // decodes ~90 frames: on every core that's ~4x quicker. The worker runs below normal priority, so a game
-        // still comes first.
-        if (dec) dec->thread_count = 0;
-        if (!dec || avcodec_parameters_to_context(dec, st->codecpar) < 0 || avcodec_open2(dec, c, 0) < 0) {
-            snprintf(err, err_cap, "no decoder for %s", avcodec_get_name(st->codecpar->codec_id));
-            goto done;
+    for (u32 i = 0; !whole && i < d->f->nb_streams; i++)
+        if ((i32)i != d->vs) d->f->streams[i]->discard = AVDISCARD_ALL;
+    AVStream *st = d->f->streams[d->vs];
+    const AVCodecParameters *par = st->codecpar;
+    d->tb = av_q2d(st->time_base);
+    d->start_s = d->f->start_time != AV_NOPTS_VALUE ? d->f->start_time / 1e6 : 0;
+    d->fresh = true;
+    // A preview copy (540 lines) decodes quicker on the CPU than on the GPU, frame by frame: slices on every core,
+    // no frames held back as frame threading does.
+    bool lite = par->height <= 720;
+    if (lite) hw = false;
+    if (hw && !s->hw_tried) {
+        s->hw_tried = true;
+        if (av_hwdevice_ctx_create(&s->hw_device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0)
+            log_line("scrub: no D3D11 decoding here; decoding on the CPU");
+    }
+    hw = hw && s->hw_device;
+    if (had && had->codec_id == par->codec_id && had->width == par->width && had->height == par->height &&
+        (had->hw_device_ctx != 0) == hw && had->extradata_size == par->extradata_size &&
+        (!par->extradata_size || !memcmp(had->extradata, par->extradata, par->extradata_size))) {
+        d->dec = had;
+        avcodec_flush_buffers(d->dec);
+        d->dec->pkt_timebase = st->time_base;
+        if (whole) scrub_read_whole(d);
+        return true;
+    }
+    avcodec_free_context(&had);
+    const AVCodec *c = avcodec_find_decoder(par->codec_id);
+    d->dec = c ? avcodec_alloc_context3(c) : 0;
+    if (!d->dec || avcodec_parameters_to_context(d->dec, par) < 0) {
+        snprintf(err, err_cap, "no decoder for %s", avcodec_get_name(par->codec_id));
+        return false;
+    }
+    d->dec->pkt_timebase = st->time_base;
+    if (hw) {
+        d->dec->hw_device_ctx = av_buffer_ref(s->hw_device);
+        d->dec->get_format = media_hw_format; // the CPU for what the GPU can't decode
+        d->dec->extra_hw_frames = 2;          // best and ahead are held
+    }
+    // The GPU decodes a frame at a time: frame threading would hold frames back. On the CPU, Rekodr's 1440p footage
+    // is about 11 ms a frame on one thread, ~4x quicker on every core; the worker runs below normal priority, so a
+    // game still comes first.
+    d->dec->thread_count = hw ? 1 : 0;
+    if (lite) d->dec->thread_type = FF_THREAD_SLICE;
+    if (avcodec_open2(d->dec, c, 0) < 0) {
+        snprintf(err, err_cap, "no decoder for %s", avcodec_get_name(par->codec_id));
+        return false;
+    }
+    if (whole) scrub_read_whole(d);
+    return true;
+}
+
+// The next frame decoded, from av_frame_alloc. False at the end.
+static bool scrub_next(ScrubState *s, ScrubDec *d, AVFrame **out)
+{
+    AVFrame *fr = av_frame_alloc();
+    while (fr) {
+        int e = avcodec_receive_frame(d->dec, fr);
+        if (e >= 0) {
+            s->took.decoded++;
+            d->fresh = false;
+            *out = fr;
+            return true;
         }
-        i64 start = f->start_time != AV_NOPTS_VALUE ? f->start_time : 0;
-        i64 at = start + (i64)(at_s * 1e6);
-        if (at_s > 0) avformat_seek_file(f, -1, INT64_MIN, at, at, 0);
-        i64 want = av_rescale_q(at, AV_TIME_BASE_Q, st->time_base);
-        // The last frame stands in when the time is past the end
-        bool got = false, flushed = false, any = false;
-        while (!got) {
-            if (!flushed) {
-                e = av_read_frame(f, pkt);
-                if (e < 0) {
-                    avcodec_send_packet(dec, 0);
-                    flushed = true;
-                } else {
-                    if (pkt->stream_index == vs) avcodec_send_packet(dec, pkt);
-                    av_packet_unref(pkt);
-                }
+        if (e != AVERROR(EAGAIN) || d->eof) break;
+        if (!d->f) {
+            if (d->next < d->pk_n) avcodec_send_packet(d->dec, d->pk[d->next++]);
+            else avcodec_send_packet(d->dec, 0), d->eof = true;
+            continue;
+        }
+        if (av_read_frame(d->f, s->pkt) < 0) {
+            avcodec_send_packet(d->dec, 0);
+            d->eof = true;
+            continue;
+        }
+        if (s->pkt->stream_index == d->vs) avcodec_send_packet(d->dec, s->pkt);
+        av_packet_unref(s->pkt);
+    }
+    av_frame_free(&fr);
+    return false;
+}
+
+// To the keyframe at or before `at` (the first, for a time before it).
+// The packet of a short file's last keyframe at or before `at` (the first packet, for a time before them all)
+static i32 scrub_key_before(const ScrubDec *d, f64 at)
+{
+    i32 k = 0;
+    for (i32 i = 0; i < d->pk_n; i++) {
+        const AVPacket *p = d->pk[i];
+        i64 ts = p->pts != AV_NOPTS_VALUE ? p->pts : p->dts;
+        if (ts != AV_NOPTS_VALUE && ts * d->tb - d->start_s > at + 0.0005) break;
+        if (p->flags & AV_PKT_FLAG_KEY) k = i;
+    }
+    return k;
+}
+
+static void scrub_seek(ScrubDec *d, f64 at)
+{
+    i64 ts = (i64)floor((d->start_s + (at > 0 ? at : 0)) / d->tb);
+    if (!d->f) d->next = scrub_key_before(d, at);
+    else if (avformat_seek_file(d->f, d->vs, INT64_MIN, ts, ts, 0) < 0)
+        avformat_seek_file(d->f, d->vs, INT64_MIN, ts, INT64_MAX, 0);
+    avcodec_flush_buffers(d->dec);
+    av_frame_free(&d->best);
+    av_frame_free(&d->ahead);
+    d->fresh = d->eof = false;
+}
+
+// Whether `d` gets to `at` by decoding on from where it is: it isn't past it, and no keyframe lies between that a
+// seek would start nearer from.
+static bool scrub_walks(const ScrubDec *d, f64 at)
+{
+    if (d->best && scrub_t(d, d->best) > at) return false;
+    const AVFrame *last = d->ahead ? d->ahead : d->best;
+    if (!last && !d->fresh) return false;
+    f64 cur = last ? scrub_t(d, last) : 0;
+    if (!d->f) { // no keyframe between: a seek would start no nearer
+        const AVPacket *k = d->pk_n ? d->pk[scrub_key_before(d, at)] : 0;
+        i64 ts = k ? (k->pts != AV_NOPTS_VALUE ? k->pts : k->dts) : AV_NOPTS_VALUE;
+        return ts == AV_NOPTS_VALUE || ts * d->tb - d->start_s <= cur + 0.0005;
+    }
+    if (at - cur < SCRUB_WALK) return true;
+    AVStream *st = d->f->streams[d->vs];
+    const AVIndexEntry *k =
+        avformat_index_get_entry_from_timestamp(st, (i64)floor((d->start_s + at) / d->tb), AVSEEK_FLAG_BACKWARD);
+    if (!k) return at - cur < SCRUB_WALK_BLIND;
+    return k->timestamp * d->tb - d->start_s <= cur + 0.0005;
+}
+
+// Keeps frame `fr` of `d`, showing from its time to `end`, scaled for `a`, in place of the least recently used once
+// the shots are full. 0 if it can't be converted.
+static ScrubShot *scrub_keep(ScrubState *s, u64 file, const ScrubAsk &a, const ScrubDec *d, AVFrame *fr, f64 end,
+                             char *err, i32 err_cap)
+{
+    f64 t = scrub_t(d, fr);
+    for (ScrubShot &k : s->shot)
+        if (k.px && k.file == file && k.max_w == a.max_w && k.max_h == a.max_h && fabs(k.t - t) < 0.0005) {
+            if (end > k.end) k.end = end;
+            k.used = ++s->clock;
+            return &k;
+        }
+    i32 sw = fr->width, sh = fr->height, dw = sw, dh = sh;
+    if (a.max_w > 0 && a.max_h > 0 && (sw > a.max_w || sh > a.max_h)) {
+        if ((i64)sw * a.max_h > (i64)sh * a.max_w) dw = a.max_w, dh = (i32)((i64)sh * a.max_w / sw);
+        else dh = a.max_h, dw = (i32)((i64)sw * a.max_h / sh);
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+    }
+    i64 bytes = (i64)dw * dh * 4;
+    u8 *px = (u8 *)malloc((size_t)bytes);
+    if (!px) {
+        snprintf(err, err_cap, "couldn't convert the picture");
+        return 0;
+    }
+    f64 t0 = scrub_ms();
+    bool gpu = fr->format == AV_PIX_FMT_D3D11;
+    if (gpu && !s->no_shrink && !s->shrink) s->shrink = pv_shrink_new();
+    if (gpu && !s->no_shrink && s->shrink && pv_shrink(s->shrink, fr, dw, dh, px)) {
+        s->took.down += (f32)(scrub_ms() - t0);
+    } else {
+        if (gpu && !s->no_shrink) {
+            s->no_shrink = true;
+            log_line("scrub: the GPU can't shrink the frames; they're copied down whole");
+        }
+        const AVFrame *src = fr;
+        if (gpu) {
+            av_frame_unref(s->sw);
+            if (av_hwframe_transfer_data(s->sw, fr, 0) < 0) {
+                free(px);
+                snprintf(err, err_cap, "couldn't copy the picture from the GPU");
+                return 0;
             }
-            for (;;) {
-                AVFrame *next = av_frame_alloc();
-                e = next ? avcodec_receive_frame(dec, next) : AVERROR(ENOMEM);
-                if (e < 0) {
-                    av_frame_free(&next);
-                    break;
-                }
-                av_frame_unref(fr);
-                av_frame_move_ref(fr, next);
-                av_frame_free(&next);
-                any = true;
-                if (fr->best_effort_timestamp == AV_NOPTS_VALUE || fr->best_effort_timestamp >= want) {
-                    got = true;
-                    break;
-                }
-            }
-            if (flushed && !got) {
-                got = any;
-                break;
-            }
+            src = s->sw;
         }
-        if (!got) {
-            snprintf(err, err_cap, "no frame at %.3f s", at_s);
-            goto done;
-        }
-        i32 sw = fr->width, sh = fr->height, dw = sw, dh = sh;
-        if (max_w > 0 && max_h > 0 && (sw > max_w || sh > max_h)) {
-            if ((i64)sw * max_h > (i64)sh * max_w) dw = max_w, dh = (i32)((i64)sh * max_w / sw);
-            else dh = max_h, dw = (i32)((i64)sw * max_h / sh);
-            if (dw < 1) dw = 1;
-            if (dh < 1) dh = 1;
-        }
-        sws = sws_getContext(sw, sh, (AVPixelFormat)fr->format, dw, dh, AV_PIX_FMT_BGRA, SWS_BICUBIC, 0, 0, 0);
-        u8 *px = sws ? (u8 *)malloc((size_t)dw * dh * 4) : 0;
-        if (!px) {
+        f64 t1 = scrub_ms();
+        s->took.down += (f32)(t1 - t0);
+        s->sws = sws_getCachedContext(s->sws, sw, sh, (AVPixelFormat)src->format, dw, dh, AV_PIX_FMT_BGRA,
+                                      SWS_BILINEAR, 0, 0, 0);
+        if (!s->sws) {
+            free(px);
             snprintf(err, err_cap, "couldn't convert the picture");
-            goto done;
+            return 0;
         }
         u8 *dst[1] = {px};
         int stride[1] = {dw * 4};
-        sws_scale(sws, fr->data, fr->linesize, 0, sh, dst, stride);
-        *pixels = px;
-        *w = dw;
-        *h = dh;
-        ok = true;
+        media_sws_colours(s->sws, fr);
+        sws_scale(s->sws, src->data, src->linesize, 0, sh, dst, stride);
+        s->took.scale += (f32)(scrub_ms() - t1);
     }
-done:
-    sws_freeContext(sws);
-    av_frame_free(&fr);
-    av_packet_free(&pkt);
-    avcodec_free_context(&dec);
-    avformat_close_input(&f);
-    return ok;
+    ScrubShot *slot = 0;
+    for (;;) { // a free slot with room, else the oldest let go
+        ScrubShot *old = 0;
+        for (ScrubShot &k : s->shot) {
+            if (!k.px && !slot) slot = &k;
+            if (k.px && (!old || k.used < old->used)) old = &k;
+        }
+        if (slot && s->shot_bytes + bytes <= SCRUB_SHOT_BYTES) break;
+        if (!old) break;
+        s->shot_bytes -= (i64)old->w * old->h * 4;
+        free(old->px);
+        *old = {};
+    }
+    if (!slot) {
+        free(px);
+        snprintf(err, err_cap, "no room for the picture");
+        return 0;
+    }
+    *slot = {file, a.max_w, a.max_h, t, end, dw, dh, px, ++s->clock, fr->format == AV_PIX_FMT_D3D11};
+    s->shot_bytes += bytes;
+    return slot;
+}
+
+// The frame at a.at: kept, or decoded. 0 with ans->err if there's none.
+static const ScrubShot *scrub_frame(ScrubState *s, const ScrubAsk &a, ScrubAnswer *ans)
+{
+    media_init();
+    *ans = {};
+    s->took = {};
+    f64 t0 = scrub_ms();
+    if (!s->pkt) s->pkt = av_packet_alloc();
+    if (!s->sw) s->sw = av_frame_alloc();
+    u64 file = fnv64(a.file.s, wcslen(a.file.s) * sizeof(wchar_t));
+    ScrubShot *hit = 0;
+    f64 off = 1e9;
+    for (ScrubShot &k : s->shot) {
+        if (!k.px || k.file != file || k.max_w != a.max_w || k.max_h != a.max_h) continue;
+        f64 o = a.at < k.t ? k.t - a.at : a.at < k.end ? 0 : a.at - k.t;
+        if (o < off && (o == 0 || o <= a.near_s)) hit = &k, off = o;
+    }
+    if (hit) {
+        hit->used = ++s->clock;
+        *ans = {1, hit->gpu, hit->w, hit->h, hit->t};
+        return hit;
+    }
+
+    ScrubDec *d = 0;
+    for (ScrubDec &x : s->dec)
+        if (x.open && !_wcsicmp(x.path.s, a.file.s)) d = &x;
+    if (!d) {
+        for (ScrubDec &x : s->dec)
+            if (!d || x.used < d->used) d = &x;
+        f64 o0 = scrub_ms();
+        bool opened = scrub_open(s, d, a.file, a.hw != 0, ans->err, sizeof ans->err);
+        s->took.open = (f32)(scrub_ms() - o0);
+        if (!opened) {
+            scrub_dec_close(d);
+            return 0;
+        }
+    }
+    d->used = ++s->clock;
+    if (!scrub_walks(d, a.at)) scrub_seek(d, a.at);
+    // On to the frame at a.at, keeping one each SCRUB_CHECKPOINT seconds on the way
+    for (;;) {
+        if (d->ahead) {
+            f64 t = scrub_t(d, d->ahead);
+            if (t > a.at + 0.0005) break;
+            if (d->best && floor(t / SCRUB_CHECKPOINT) != floor(scrub_t(d, d->best) / SCRUB_CHECKPOINT) &&
+                a.at - t > SCRUB_CHECKPOINT / 2)
+                scrub_keep(s, file, a, d, d->ahead, t + 0.001, ans->err, sizeof ans->err);
+            av_frame_free(&d->best);
+            d->best = d->ahead;
+            d->ahead = 0;
+        }
+        AVFrame *n = 0;
+        if (!scrub_next(s, d, &n)) break;
+        d->ahead = n;
+    }
+    AVFrame *fr = d->best ? d->best : d->ahead;
+    if (!fr) {
+        snprintf(ans->err, sizeof ans->err, "no frame at %.3f s", a.at);
+        return 0;
+    }
+    f64 end = fr == d->best && d->ahead ? scrub_t(d, d->ahead) : d->eof ? 1e18 : scrub_t(d, fr) + 0.001;
+    ScrubShot *k = scrub_keep(s, file, a, d, fr, end, ans->err, sizeof ans->err);
+    if (!k) return 0;
+    *ans = {1, k->gpu, k->w, k->h, k->t};
+    ans->took = s->took;
+    ans->took.decode = (f32)(scrub_ms() - t0) - s->took.open - s->took.down - s->took.scale;
+    return k;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1886,6 +2256,7 @@ static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap)
         snprintf(err, err_cap, "couldn't convert the picture");
         goto done;
     }
+    media_sws_colours(sws, fr);
     {
         u8 *dst[1] = {px};
         int stride[1] = {CW * 4};
@@ -2010,6 +2381,7 @@ static bool media_frames(const Path &path, f64 at_s, i32 max_w, i32 max_h, i32 m
                             media_frames_free(out);
                             goto done;
                         }
+                        media_sws_colours(sws, fr);
                     }
                     i32 slot = (out->first + out->n) % out->cap;
                     if (out->n == out->cap) out->first = (out->first + 1) % out->cap;

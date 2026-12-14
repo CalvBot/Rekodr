@@ -415,9 +415,152 @@ static bool step_update(Player *p)
     return false;
 }
 
+// Scrubbing: while a scrub bar or playhead is held, the picture comes from the scrub worker (export.cpp's g_scrub,
+// shared with the Timeline) instead of from the engine seeking. A paused engine seeks once, exactly, when it's let
+// go; the scrub's picture stays up until the engine's frame from there is in.
+static const i32 PSCRUB_W = 1280, PSCRUB_H = 720;
+static const f32 PSCRUB_NEAR = 0.1f;   // a picture kept this close will do while the drag goes on
+static const f64 PSCRUB_SETTLE = 1.0;  // the longest the scrub's picture waits for the engine after it's let go
+
+struct PlayerScrub {
+    ID3D11Texture2D          *tex;
+    ID3D11ShaderResourceView *srv;
+    i32                       tex_w, tex_h;
+    bool                      shown;    // its picture is on show in place of the engine's
+    bool                      active;   // held, or let go and waiting for the engine's frame
+    bool                      settling; // let go
+    f64                       settle_since;
+    u32                       pictures; // scrub pictures shown so far
+};
+
+// The thread that asks for the players' scrub pictures, the newest ask first; answers wait for player_update.
+static struct {
+    SRWLOCK            lock;
+    CONDITION_VARIABLE wake;
+    HANDLE             thread;
+    bool               want;
+    ScrubAsk           ask;
+    u8                 id;
+    u32                gen;
+    u8                *px; // the answer, from malloc; 0 with none
+    u8                 px_id;
+    u32                px_gen;
+    i32                w, h;
+} g_pscrub;
+
+static DWORD WINAPI pscrub_thread(void *)
+{
+    static ScrubAsk a;
+    for (;;) {
+        AcquireSRWLockExclusive(&g_pscrub.lock);
+        while (!g_pscrub.want) SleepConditionVariableSRW(&g_pscrub.wake, &g_pscrub.lock, INFINITE, 0);
+        a = g_pscrub.ask;
+        u8 id = g_pscrub.id;
+        u32 gen = g_pscrub.gen;
+        g_pscrub.want = false;
+        ReleaseSRWLockExclusive(&g_pscrub.lock);
+
+        ScrubAnswer ans;
+        u8 *px = 0;
+        if (!scrub_ask(&g_scrub, a, &ans, &px)) {
+            DEV_LOG("player %d: no scrub picture at %.3f s: %s", id, a.at, ans.err);
+            continue;
+        }
+        AcquireSRWLockExclusive(&g_pscrub.lock);
+        free(g_pscrub.px);
+        g_pscrub.px = px;
+        g_pscrub.px_id = id;
+        g_pscrub.px_gen = gen;
+        g_pscrub.w = ans.w;
+        g_pscrub.h = ans.h;
+        ReleaseSRWLockExclusive(&g_pscrub.lock);
+    }
+}
+
+static void pscrub_want(Player *p, f64 t)
+{
+    if (!p->scrub) p->scrub = (PlayerScrub *)calloc(1, sizeof *p->scrub);
+    if (!p->scrub) return;
+    p->scrub->active = true;
+    p->scrub->settling = false;
+    ScrubAsk a = {};
+    a.file = p->path;
+    a.at = t;
+    a.near_s = PSCRUB_NEAR;
+    a.max_w = PSCRUB_W;
+    a.max_h = PSCRUB_H;
+    a.hw = 1;
+    AcquireSRWLockExclusive(&g_pscrub.lock);
+    g_pscrub.ask = a;
+    g_pscrub.id = p->id;
+    g_pscrub.gen = p->gen;
+    g_pscrub.want = true;
+    WakeConditionVariable(&g_pscrub.wake);
+    if (!g_pscrub.thread) g_pscrub.thread = thread_start(pscrub_thread, 0);
+    ReleaseSRWLockExclusive(&g_pscrub.lock);
+}
+
+// Each frame: shows a picture that's back, and once let go, hands back to the engine when its frame is in.
+static void pscrub_update(Player *p, bool engine_frame)
+{
+    PlayerScrub *s = p->scrub;
+    if (!s || !s->active) return;
+    AcquireSRWLockExclusive(&g_pscrub.lock);
+    u8 *px = 0;
+    i32 w = g_pscrub.w, h = g_pscrub.h;
+    if (g_pscrub.px && g_pscrub.px_id == p->id && g_pscrub.px_gen == p->gen) {
+        px = g_pscrub.px;
+        g_pscrub.px = 0;
+    }
+    ReleaseSRWLockExclusive(&g_pscrub.lock);
+    if (px) {
+        if (!s->tex || s->tex_w != w || s->tex_h != h) {
+            gpu_release(s->srv);
+            gpu_release(s->tex);
+            s->srv = 0;
+            s->tex = 0;
+            if (gpu_texture_bgra(w, h, false, &s->tex, &s->srv)) s->tex_w = w, s->tex_h = h;
+        }
+        if (s->tex) {
+            g_gpu.context->UpdateSubresource(s->tex, 0, 0, px, (UINT)w * 4, 0);
+            s->shown = true;
+            s->pictures++;
+        }
+        free(px);
+    }
+    f64 now = ImGui::GetTime();
+    if (!p->scrubbing && !s->settling) {
+        s->settling = true;
+        s->settle_since = now;
+    }
+    if (s->settling) {
+        bool seeking = p->seeking || p->has_seek || p->engine->IsSeeking();
+        if ((!seeking && engine_frame) || now - s->settle_since > PSCRUB_SETTLE) s->active = s->shown = false;
+    }
+}
+
+static void pscrub_free(Player *p)
+{
+    PlayerScrub *s = p->scrub;
+    if (!s) return;
+    gpu_release(s->srv);
+    gpu_release(s->tex);
+    free(s);
+    p->scrub = 0;
+}
+
+// The picture on show: the scrub's, a held step back, or the engine's; 0 with none yet.
+static ID3D11ShaderResourceView *player_picture(const Player &p)
+{
+    if (p.scrub && p.scrub->shown && p.scrub->srv) return p.scrub->srv;
+    if (step_shown(p) && p.step->srv) return p.step->srv;
+    return p.srv && p.frame_ready ? p.srv : 0;
+}
+
 static void player_close(Player *p)
 {
     step_free(p);
+    pscrub_free(p);
     if (!p->open && !p->engine) return;
     player_clear_tracks(p);
     if (p->engine_ex) p->engine_ex->Release();
@@ -510,6 +653,10 @@ static void player_seek(Player *p, f64 t)
     p->ended = false;
     p->clock_from = t;
     p->clock_moved = false;
+    if (p->scrubbing && p->loaded) {
+        pscrub_want(p, t);
+        if (p->paused) return; // the engine moves once it's let go
+    }
     if (!p->loaded || p->engine->IsSeeking()) { // one at a time, the newest wins
         if (!p->loaded) p->start_at = t;
         else { p->has_seek = true; p->seek_to = t; }
@@ -789,6 +936,7 @@ static void player_update(Player *p)
             }
         }
         LONGLONG pts = 0;
+        bool engine_frame = false;
         if (p->tex && p->engine->OnVideoStreamTick(&pts) == S_OK) {
             MFVideoNormalizedRect src = {0, 0, 1, 1};
             RECT dst = {0, 0, (LONG)p->width, (LONG)p->height};
@@ -796,9 +944,11 @@ static void player_update(Player *p)
             if (SUCCEEDED(p->engine->TransferVideoFrame(p->tex, &src, &dst, &border))) {
                 p->frame_ready = true;
                 p->frames++;
+                engine_frame = true;
             }
         }
-        bool waits = step_update(p);
+        pscrub_update(p, engine_frame);
+        bool waits = step_update(p) || (p->scrub && p->scrub->active);
         want = !p->error[0] && (!p->paused || p->seeking || p->has_seek || !p->frame_ready || !p->loaded || waits);
     }
     u32 bit = 1u << p->id;
@@ -824,9 +974,12 @@ static void player_draw(const Player &p, ImVec2 a, ImVec2 b, ImVec2 uv0 = ImVec2
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 255));
-    bool held = step_shown(p) && p.step->srv;
-    if (held) dl->AddImage((ImTextureID)(intptr_t)p.step->srv, a, b, uv0, uv1);
-    else if (p.srv && p.frame_ready) dl->AddImage((ImTextureID)(intptr_t)p.srv, a, b, uv0, uv1);
+    if (ID3D11ShaderResourceView *pic = player_picture(p)) {
+        dl->AddImage((ImTextureID)(intptr_t)pic, a, b, uv0, uv1);
+        bool scrub = p.scrub && p.scrub->shown && pic == p.scrub->srv;
+        g_uit_seen.picture = scrub ? (1ull << 32) + p.scrub->pictures : p.frames;
+        g_uit_seen.settled = !scrub && !p.seeking && !p.has_seek && !(p.scrub && p.scrub->active);
+    }
     if (p.step && uv1.x > uv0.x && uv1.y > uv0.y) { // the size the whole picture is drawn at, for its frames
         p.step->view_w = (i32)((b.x - a.x) / (uv1.x - uv0.x));
         p.step->view_h = (i32)((b.y - a.y) / (uv1.y - uv0.y));

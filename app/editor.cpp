@@ -400,6 +400,24 @@ static f64 ed_duration()
     return ed.player.duration > 0 ? ed.player.duration : ed.item.info.duration;
 }
 
+// The file the editor's player shows: the clip's preview copy once there is one (asked to be built when there
+// isn't), else the clip
+static Path ed_shown()
+{
+    Path out;
+    if (!g_app.config.preview_master && preview_clip(g_app.editor.path, true, &out)) return out;
+    return g_app.editor.path;
+}
+
+// EV_PREVIEW: the preview copy of `media` (UTF-8) was built
+static void editor_preview_built(const char *media)
+{
+    Editor &ed = g_app.editor;
+    wchar_t w[MAX_PATH * 2];
+    utf8_to_wide(media, w, COUNT(w));
+    if (ed.open && !_wcsicmp(w, ed.path.s) && !g_app.config.preview_master) ed.preview_built = true;
+}
+
 // The trim in and out: the first piece's start and end.
 static f64 ed_in()
 {
@@ -697,7 +715,8 @@ static void editor_open(const LibItem &item)
     ed.result_error = false;
     str_set(ed.out_name, ed.item.name);
     ed.player.id = 1;
-    player_open(&ed.player, ed.path, ed_in(), false);
+    ed.preview_built = false;
+    player_open(&ed.player, ed_shown(), ed_in(), false);
     editor_refresh_shares();
     // The waveforms of the tracks the timeline shows, read from the clip's .wave or measured into it in the background.
     wave_close(&ed.wave);
@@ -1464,9 +1483,10 @@ static void ed_draw_picture(const Player &p, ImVec2 a, ImVec2 b)
         if (fabs(v - 1) > 0.001) any = true;
         eqv[c] = (f32)color_eq(c, v);
     }
-    if (any && p.srv && p.frame_ready && color_shader_ready()) {
+    ID3D11ShaderResourceView *shown = player_picture(p);
+    if (any && shown && color_shader_ready()) {
         dl->AddCallback(color_shader_on, eqv, sizeof eqv);
-        dl->AddImage((ImTextureID)(intptr_t)p.srv, a, b);
+        dl->AddImage((ImTextureID)(intptr_t)shown, a, b);
         dl->AddCallback(ImDrawCallback_ResetRenderState, 0);
     }
     // Fades to black over it (a crossfade shows as a cut: one video plays at a time)
@@ -1660,6 +1680,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
     ImGui::InvisibleButton("##scrub", ImVec2(bw, ruler_h + video_h), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     uit_item("editor scrub");
     bool scrub_hot = ImGui::IsItemHovered();
+    uit_target("Editor video", ImVec2(bx0, video_y), ImVec2(bx0 + bw, video_y + video_h), t_of(bx0), t_of(bx0 + bw));
     f64 mouse_t = t_of(mx);
     bool on_ruler = my >= ruler_y && my < video_y;
     f32 grab = wa_grab();
@@ -3134,7 +3155,13 @@ static void screen_editor()
     if (!p.open) { // closed while the window was hidden
         p.id = 1;
         ed.tracks_ready = false;
-        player_open(&p, ed.path, ed_in(), false);
+        player_open(&p, ed_shown(), ed_in(), false);
+    }
+    if (ed.preview_built && p.loaded && p.paused && !p.scrubbing && !p.seeking && !p.has_seek) {
+        ed.preview_built = false; // onto the preview copy, where it was
+        f64 at = p.pos;
+        ed.tracks_ready = false;
+        player_open(&p, ed_shown(), at, false);
     }
     // Simple plays the sound with the picture (on an engine per track when there's more than one); Advanced always
     // has an engine per track, each moved to its own item (adv_update).

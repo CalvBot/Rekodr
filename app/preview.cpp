@@ -241,22 +241,90 @@ static bool pv_scale(PvScaler *s, const AVFrame *in, AVFrame *out)
     return ok;
 }
 
-// How a YUV frame's colours are coded: BT.709 or BT.601, full range or limited.
-static void pv_yuv_colours(const AVFrame *f, bool *hd, bool *full)
-{
-    *hd = f->colorspace == AVCOL_SPC_BT709 || (f->colorspace == AVCOL_SPC_UNSPECIFIED && f->height >= 720);
-    *full = f->color_range == AVCOL_RANGE_JPEG;
-}
-
 // The video processor's colour space for frames like `f`, textures of `fmt`.
 static DXGI_COLOR_SPACE_TYPE pv_in_colours(const AVFrame *f, DXGI_FORMAT fmt)
 {
     if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_R8G8B8A8_UNORM)
         return DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
     bool hd, full;
-    pv_yuv_colours(f, &hd, &full);
+    media_yuv_colours(f, &hd, &full);
     if (hd) return full ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
     return full ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The scrub worker's shrink (media.cpp): a decoded D3D11 frame scaled and turned to BGRA by the video processor, and
+// only that small picture copied down, where copying the whole frame down and scaling it on the CPU takes far longer.
+
+struct PvShrink {
+    PvScaler                        s; // its vp, from the frames to BGRA at out_w x out_h, and the input views
+    ID3D11Texture2D                *out, *staging;
+    ID3D11VideoProcessorOutputView *out_view;
+    DXGI_COLOR_SPACE_TYPE           cs;
+};
+
+static PvShrink *pv_shrink_new() { return (PvShrink *)calloc(1, sizeof(PvShrink)); }
+
+static void pv_shrink_free(PvShrink *k)
+{
+    if (!k) return;
+    if (k->out_view) k->out_view->Release();
+    if (k->staging) k->staging->Release();
+    if (k->out) k->out->Release();
+    pv_scaler_free(&k->s);
+    *k = {};
+}
+
+// `in`, a D3D11 frame, as w x h BGRA pixels in `bgra`. False if the GPU can't: the caller copies it down instead.
+static bool pv_shrink(PvShrink *k, const AVFrame *in, i32 w, i32 h, u8 *bgra)
+{
+    AVHWFramesContext *fc = in->hw_frames_ctx ? (AVHWFramesContext *)in->hw_frames_ctx->data : 0;
+    if (!fc) return false;
+    AVD3D11VADeviceContext *hw = (AVD3D11VADeviceContext *)fc->device_ctx->hwctx;
+    DXGI_FORMAT fmt = fc->sw_format == AV_PIX_FMT_NV12 ? DXGI_FORMAT_NV12 : fc->sw_format == AV_PIX_FMT_P010 ?
+                                                                                DXGI_FORMAT_P010 : DXGI_FORMAT_UNKNOWN;
+    if (fmt == DXGI_FORMAT_UNKNOWN) return false;
+    DXGI_COLOR_SPACE_TYPE cs = pv_in_colours(in, fmt);
+    if (k->s.hw != hw || k->s.in_w != in->width || k->s.in_h != in->height || k->s.in_fmt != fmt ||
+        k->s.out_w != w || k->s.out_h != h || k->cs != cs) {
+        pv_shrink_free(k);
+        k->cs = cs;
+        k->s.hw = hw;
+        k->s.in_w = in->width, k->s.in_h = in->height, k->s.out_w = w, k->s.out_h = h, k->s.in_fmt = fmt;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)w, td.Height = (UINT)h, td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM, td.SampleDesc.Count = 1, td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        D3D11_TEXTURE2D_DESC sd = td;
+        sd.Usage = D3D11_USAGE_STAGING, sd.BindFlags = 0, sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC od = {D3D11_VPOV_DIMENSION_TEXTURE2D};
+        if (FAILED(hw->device->QueryInterface(IID_PPV_ARGS(&k->s.vdev))) ||
+            FAILED(hw->device_context->QueryInterface(IID_PPV_ARGS(&k->s.vctx))) ||
+            !pv_vp_make(&k->s, in->width, in->height, fmt, cs, w, h, DXGI_FORMAT_B8G8R8A8_UNORM,
+                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, &k->s.en, &k->s.vp) ||
+            FAILED(hw->device->CreateTexture2D(&td, 0, &k->out)) ||
+            FAILED(hw->device->CreateTexture2D(&sd, 0, &k->staging)) ||
+            FAILED(k->s.vdev->CreateVideoProcessorOutputView(k->out, k->s.en, &od, &k->out_view))) {
+            pv_shrink_free(k);
+            return false;
+        }
+    }
+    hw->lock(hw->lock_ctx);
+    ID3D11VideoProcessorInputView *iv = pv_in_view(&k->s, (ID3D11Texture2D *)in->data[0], (UINT)(intptr_t)in->data[1]);
+    D3D11_VIDEO_PROCESSOR_STREAM st = {};
+    st.Enable = TRUE;
+    st.pInputSurface = iv;
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    bool ok = iv && SUCCEEDED(k->s.vctx->VideoProcessorBlt(k->s.vp, k->out_view, 0, 1, &st));
+    if (ok) hw->device_context->CopyResource(k->staging, k->out);
+    ok = ok && SUCCEEDED(hw->device_context->Map(k->staging, 0, D3D11_MAP_READ, 0, &m));
+    if (ok) {
+        for (i32 y = 0; y < h; y++)
+            memcpy(bgra + (size_t)y * w * 4, (u8 *)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4);
+        hw->device_context->Unmap(k->staging, 0);
+    }
+    hw->unlock(hw->lock_ctx);
+    return ok;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -392,7 +460,7 @@ static bool pv_enc_send(PvEnc *p, const AVFrame *f, i64 pts, bool key)
             if (!p->sws) return false;
             p->sws_w = f->width, p->sws_h = f->height, p->sws_fmt = f->format;
             bool hd, full;
-            pv_yuv_colours(f, &hd, &full);
+            media_yuv_colours(f, &hd, &full);
             sws_setColorspaceDetails(p->sws, sws_getCoefficients(hd ? SWS_CS_ITU709 : SWS_CS_ITU601), full,
                                      sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
         }
@@ -850,7 +918,11 @@ static void preview_after_save(const char *path)
     preview_clip(media, true, &out);
 }
 
+static void editor_preview_built(const char *media); // editor.cpp
+
 static void preview_on_event(const Event &e)
 {
-    if (e.a == PREVIEW_BUILT) ui_wake(3);
+    if (e.a != PREVIEW_BUILT) return;
+    editor_preview_built(e.text);
+    ui_wake(3);
 }

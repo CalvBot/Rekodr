@@ -29,7 +29,7 @@ struct UitStep {
     i32         frames; // UIT_DRAG, UIT_WHEEL: over how many frames
     const char *text;   // UIT_TYPE: what's typed, "\n" as Enter
     ImGuiKey    key;    // UIT_KEY, with Ctrl when `dx` is 1
-    f64 from_s, to_s;   // UIT_SCRUB_DRAG on the Timeline: from and to, in seconds before the newest footage
+    f64 from_s, to_s;   // UIT_SCRUB_DRAG: from and to, in the target's time (UitTarget's t_a, t_z)
 };
 
 static constexpr UitStep uit_click(const char *t, const char *timed = 0) { return {UIT_CLICK, t, 0, timed}; }
@@ -62,6 +62,7 @@ static constexpr UitStep uit_do(void (*run)()) { return {UIT_DO, 0, 0, 0, 0, run
 struct UitTarget {
     char   name[48];
     ImVec2 a, z;
+    f64    t_a, t_z; // a target dragged on: the time at its left and right edges
     u32    frame;
 };
 
@@ -74,6 +75,8 @@ struct UitSeen {
     i64 frame_key;     // the still frame's key (tl_frame_store: odd for an exact frame), 0 with none
     i64 want_key;      // the key the preview asked for
     bool dimmed;       // the still frame is dimmed, as while Play gets ready
+    u64 picture;       // a player's picture: its scrub picture's number (above 1 << 32) or the engine's frames
+    bool settled;      // and that's the engine's, at rest where it was put
 };
 static UitSeen g_uit_seen, g_uit_seen_last;
 
@@ -212,8 +215,8 @@ static bool uit_time_settled(bool timed_out)
     return true;
 }
 
-// Names what's drawn from a to z, for a script to click
-static void uit_target(const char *name, ImVec2 a, ImVec2 z)
+// Names what's drawn from a to z, for a script to click, or drag on from time t_a at a to t_z at z
+static void uit_target(const char *name, ImVec2 a, ImVec2 z, f64 t_a = 0, f64 t_z = 0)
 {
     if (!g_uit.on) return;
     UitTarget *t = 0;
@@ -222,7 +225,7 @@ static void uit_target(const char *name, ImVec2 a, ImVec2 z)
     if (!t && g_uit.target_count < COUNT(g_uit.targets)) t = &g_uit.targets[g_uit.target_count++];
     if (!t) return;
     str_set(t->name, name);
-    t->a = a, t->z = z, t->frame = g_uit.frame;
+    t->a = a, t->z = z, t->t_a = t_a, t->t_z = t_z, t->frame = g_uit.frame;
 }
 
 // Names the item just drawn by its label, as dev_click writes it: "##play" is "play", an icon before it dropped
@@ -302,7 +305,12 @@ static void uit_measure_frame()
         } else {
             u64 gap = ms - g_uit_play.last_ms;
             if (gap > g_uit_play.max_gap) g_uit_play.max_gap = gap;
-            if (gap > 100) g_uit_play.gaps++;
+            if (gap > 100) {
+                g_uit_play.gaps++;
+                const Timeline &tl = g_app.timeline;
+                log_line("uitest: a gap of %llu ms, %llu ms in: building the next piece %d, reading a still %d", gap,
+                         ms - g_uit_play.t0, tl.next.job != 0, tl.pending_key != 0);
+            }
         }
         g_uit_play.frames = s.player_frames;
         g_uit_play.last_ms = ms;
@@ -363,7 +371,7 @@ static void uit_measure_report(const char *what)
 // down (each new one counted), the first of them, the longest the window went without drawing, and how long after
 // the release the exact frame at the playhead showed.
 static struct {
-    bool on, down;
+    bool on, down, player; // the editor's player, else the Timeline's preview
     u64  t_down, t_up, last_draw, first_ms, max_draw_gap, exact_ms; // exact_ms: 1 + the time, 0 not yet
     i64  key;
     i32  frames;
@@ -376,14 +384,15 @@ static void uit_scrub_frame()
     if (g_uit_scrub.down && g_uit_scrub.last_draw && ms - g_uit_scrub.last_draw > g_uit_scrub.max_draw_gap)
         g_uit_scrub.max_draw_gap = ms - g_uit_scrub.last_draw;
     g_uit_scrub.last_draw = ms;
-    i64 key = g_uit_seen_last.frame_key;
+    const UitSeen &s = g_uit_seen_last;
+    i64 key = g_uit_scrub.player ? (i64)s.picture : s.frame_key;
     if (g_uit_scrub.down && key && key != g_uit_scrub.key) {
         g_uit_scrub.frames++;
         if (!g_uit_scrub.first_ms) g_uit_scrub.first_ms = ms - g_uit_scrub.t_down;
     }
     g_uit_scrub.key = key;
-    if (!g_uit_scrub.down && g_uit_scrub.t_up && !g_uit_scrub.exact_ms && (key & 1) &&
-        key == g_uit_seen_last.want_key)
+    bool exact = g_uit_scrub.player ? s.picture && s.settled : (key & 1) && key == s.want_key;
+    if (!g_uit_scrub.down && g_uit_scrub.t_up && !g_uit_scrub.exact_ms && exact)
         g_uit_scrub.exact_ms = ms - g_uit_scrub.t_up + 1;
 }
 
@@ -425,6 +434,32 @@ static void uit_scrub_view()
 static void uit_fast_report() { uit_scrub_report("a fast drag (4 minutes in 2 s)", 2000); }
 static void uit_slow_report() { uit_scrub_report("a slow drag (10 s in 4 s)", 4000); }
 static void uit_click_report() { uit_scrub_report("a click part way into a segment", 0); }
+
+// The editor on a clip of 2 minutes or more (uitest.ps1 makes one), loaded
+static bool uit_edit_scrub_ready()
+{
+    const Editor &ed = g_app.editor;
+    return g_app.ui.screen == SCREEN_EDITOR && ed.open && ed.player.loaded && ed.player.frame_ready &&
+           ed.player.duration >= 120 && uit_find("Editor video");
+}
+static void uit_ed_fast_report() { uit_scrub_report("the editor: a fast drag (110 s in 2 s)", 2000); }
+static void uit_ed_slow_report() { uit_scrub_report("the editor: a slow drag (10 s in 4 s)", 4000); }
+static void uit_ed_click_report() { uit_scrub_report("the editor: a click", 0); }
+
+// The same in the editor, on its video row: the picture while dragging, then the engine's frame once let go
+static const UitStep UIT_EDIT_SCRUB[] = {
+    {UIT_WAIT, 0, uit_edit_scrub_ready, "the editor has the clip open", 30000},
+    uit_scrub_drag("Editor video", 2000, 5, 115),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a fast drag in the editor", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_ed_fast_report},
+    uit_scrub_drag("Editor video", 4000, 40, 50),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a slow drag in the editor", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_ed_slow_report},
+    uit_scrub_drag("Editor video", 0, 70.3, 70.3),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click in the editor", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_ed_click_report},
+    {UIT_END},
+};
 
 // The playhead a minute before the newest footage, still, with it in view
 static void uit_play_place()
@@ -700,6 +735,7 @@ static const struct {
     {"editor", UIT_EDITOR},
     {"save-panel", UIT_SAVE_PANEL},
     {"options", UIT_OPTIONS},
+    {"edit-scrub", UIT_EDIT_SCRUB},
 };
 
 // `uitest <script>`: starts it, in a test copy only
@@ -800,10 +836,9 @@ static void uit_frame()
     }
     u64 waited = GetTickCount64() - g_uit.step_ms;
     ImGuiIO &io = ImGui::GetIO();
-    if (g_uit.drag) { // a drag on the Timeline, from_s to to_s before the newest footage over s.ms: a move a frame
+    if (g_uit.drag) { // a scrub drag from from_s to to_s on the target's time, over s.ms: a move a frame
         const UitTarget *t = uit_find(s.target);
-        const Timeline &tl = g_app.timeline;
-        if (!t || !tl.idx) {
+        if (!t || t->t_z == t->t_a) {
             uit_check(false, "the drag's target stayed there");
             g_uit.drag = 0;
             uit_next();
@@ -812,8 +847,7 @@ static void uit_frame()
         u64 ms = GetTickCount64();
         f64 k = g_uit.drag < 3 ? 0 : g_uit.drag == 4 || !s.ms ? 1 : ImMin((f64)(ms - g_uit.drag_t0) / s.ms, 1.0);
         f64 sec = s.from_s + (s.to_s - s.from_s) * k;
-        i64 start = tl.view_end_us - tl.view_span_us, at = tl.idx->newest_us - (i64)(sec * 1000000);
-        f32 x = t->a.x + (f32)((f64)(at - start) / (f64)tl.view_span_us * (t->z.x - t->a.x));
+        f32 x = t->a.x + (f32)((sec - t->t_a) / (t->t_z - t->t_a) * (t->z.x - t->a.x));
         io.AddMousePosEvent(x, floorf((t->a.y + t->z.y) / 2));
         if (g_uit.drag == 1) {
             g_uit.drag = 2;
@@ -821,6 +855,7 @@ static void uit_frame()
             io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
             g_uit_scrub = {};
             g_uit_scrub.on = g_uit_scrub.down = true;
+            g_uit_scrub.player = strcmp(s.target, "Video row") != 0;
             g_uit_scrub.t_down = g_uit.drag_t0 = ms;
             g_uit.drag = 3;
         } else if (g_uit.drag == 3) {

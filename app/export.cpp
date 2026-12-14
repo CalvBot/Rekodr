@@ -1,4 +1,5 @@
-// The export worker: `rekodr.exe export`, a short-lived process for one edit, share, probe, frame or picture.
+// The export worker: `rekodr.exe export`, a short-lived process for one edit, share, probe or picture, or a
+// long-lived one for scrubbing and stills.
 //
 // Main starts it with the job on its stdin and reads its answer on its stdout pipe; its exit code is the job's, 0
 // when done. A crash or a kill ends only that export, which fails cleanly in main. The worker runs below normal
@@ -10,13 +11,13 @@
 //                 lines: "progress <out_us> <speed>" and, if it failed, "error <why>". A job whose output is
 //                 "pipe:1" (EXPORT_PIPE) writes the file itself to stdout instead, for main to read as it comes.
 //   EXPORT_PROBE  a Path. The answer: ok (u8), the MediaProbe, the error (EXPORT_ERR bytes).
-//   EXPORT_FRAME  a Path, at (f64), max_w and max_h (i32). The answer: ok (u8), w and h (i32), the error
-//                 (EXPORT_ERR bytes), then w * h BGRA pixels.
 //   EXPORT_FRAMES a Path, at (f64), max_w, max_h and max_n (i32): media_frames. The answer: ok (u8), n, w and h
 //                 (i32), the error (EXPORT_ERR bytes), then n frames, the oldest first, each its time (f64) and
 //                 w * h BGRA pixels.
 //   EXPORT_COLOURS n (i32) and n Paths: media_colour of each. The answer, as each is read: 4 bytes, blue, green, red
 //                 and 1 if read (0 if not).
+//   EXPORT_SCRUB  nothing more: then ScrubAsks, one at a time, for as long as main keeps stdin open. Each answer is a
+//                 ScrubAnswer, then w * h BGRA pixels if it's ok (media.cpp's scrub_frame).
 
 #pragma comment(lib, "pdh.lib")
 
@@ -26,7 +27,7 @@ static const f64 EXPORT_GPU_BUSY = 50;
 static const i32 EXPORT_ERR = 256;
 static const wchar_t EXPORT_PIPE[] = L"pipe:1";
 
-enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAME, EXPORT_FRAMES, EXPORT_COLOURS };
+enum ExportKind : u32 { EXPORT_MEDIA = 1, EXPORT_PROBE, EXPORT_FRAMES, EXPORT_COLOURS, EXPORT_SCRUB };
 
 enum ExportFlags : u32 {
     EXPORT_QUEUE = 1, // wait for the export turn
@@ -37,8 +38,10 @@ struct ExportHead {
     u32 kind, flags;
 };
 
-// Starts an export worker and sends it the job: `head`, then `n` parts. The worker's answer comes on p->out.
-static bool export_send(ExportHead head, const void *const *parts, const i32 *sizes, i32 n, Proc *p)
+// Starts an export worker and sends it the job: `head`, then `n` parts. The worker's answer comes on p->out. Its
+// stdin is closed after, unless `keep_in`.
+static bool export_send(ExportHead head, const void *const *parts, const i32 *sizes, i32 n, Proc *p,
+                        bool keep_in = false)
 {
     wchar_t self[MAX_PATH];
     if (!GetModuleFileNameW(0, self, COUNT(self))) return false;
@@ -47,7 +50,7 @@ static bool export_send(ExportHead head, const void *const *parts, const i32 *si
     bool ok = WriteFile(p->in, &head, sizeof head, &wrote, 0) && wrote == sizeof head;
     for (i32 i = 0; ok && i < n; i++)
         ok = WriteFile(p->in, parts[i], (DWORD)sizes[i], &wrote, 0) && wrote == (DWORD)sizes[i];
-    proc_close_stdin(p);
+    if (!keep_in) proc_close_stdin(p);
     if (!ok) {
         proc_kill(p);
         proc_close(p);
@@ -221,46 +224,6 @@ static bool export_probe(const Path &path, MediaProbe *out, char *err, i32 err_c
     return ok;
 }
 
-// media_frame in an export worker, waiting at most 30 s.
-static bool export_frame(const Path &path, f64 at_s, i32 max_w, i32 max_h, u8 **pixels, i32 *w, i32 *h, char *err,
-                         i32 err_cap)
-{
-    *pixels = 0;
-    *w = *h = 0;
-    err[0] = 0;
-    Proc p;
-    const void *parts[] = {&path, &at_s, &max_w, &max_h};
-    i32 sizes[] = {(i32)sizeof path, (i32)sizeof at_s, (i32)sizeof max_w, (i32)sizeof max_h};
-    if (!export_send({EXPORT_FRAME, 0}, parts, sizes, 4, &p)) {
-        snprintf(err, err_cap, "couldn't start the export worker");
-        return false;
-    }
-    u8 *a;
-    i64 n;
-    export_answer(p, 30000, &a, &n);
-    const i64 head = 1 + 2 * sizeof(i32) + EXPORT_ERR;
-    bool ok = false;
-    if (n >= head) {
-        i32 fw, fh;
-        memcpy(&fw, a + 1, sizeof fw);
-        memcpy(&fh, a + 1 + sizeof fw, sizeof fh);
-        snprintf(err, err_cap, "%s", (const char *)a + 1 + 2 * sizeof(i32));
-        if (a[0] && fw > 0 && fh > 0 && n == head + (i64)fw * fh * 4) {
-            *pixels = (u8 *)malloc((size_t)fw * fh * 4);
-            if (*pixels) {
-                memcpy(*pixels, a + head, (size_t)fw * fh * 4);
-                *w = fw;
-                *h = fh;
-                ok = true;
-            }
-        }
-    } else {
-        snprintf(err, err_cap, "the frame read stopped");
-    }
-    free(a);
-    return ok;
-}
-
 static bool export_read(HANDLE from, void *b, i64 n);
 
 // media_frames in an export worker, read as it comes. There is no time limit: the worker ends once it has read up
@@ -323,6 +286,104 @@ static bool export_colours(const Path *files, i32 n, u32 *out)
     if (proc_wait(&p, 1000) < 0) proc_kill(&p);
     proc_close(&p);
     return got == n;
+}
+
+// A long-lived scrub worker (EXPORT_SCRUB) and the lock its users take turns on. It starts on the first ask, ends
+// after SCRUB_IDLE_MS without one, starts again when it has died, and is killed if an ask takes SCRUB_STUCK_MS.
+struct ScrubLink {
+    SRWLOCK     lock;
+    Proc        proc;
+    u64         last_ms;         // when the last ask ended
+    volatile u64 asked_ms;       // when the ask under way was sent, 0 with none
+    volatile bool killed;        // the janitor ended it in an ask
+};
+
+static const u32 SCRUB_IDLE_MS = 30000, SCRUB_STUCK_MS = 15000;
+
+// The Timeline's stills and every player's scrubbing share this one
+static ScrubLink g_scrub;
+
+static struct {
+    SRWLOCK    lock;
+    ScrubLink *links[8];
+    i32        n;
+    HANDLE     thread;
+} g_scrub_links;
+
+static void scrub_link_close(ScrubLink *l)
+{
+    if (!l->proc.process) return;
+    proc_close_stdin(&l->proc); // the worker ends at the end of its stdin
+    if (proc_wait(&l->proc, 2000) < 0) proc_kill(&l->proc);
+    proc_close(&l->proc);
+}
+
+static DWORD WINAPI scrub_janitor(void *)
+{
+    for (;;) {
+        Sleep(2000);
+        u64 now = GetTickCount64();
+        AcquireSRWLockShared(&g_scrub_links.lock);
+        for (i32 i = 0; i < g_scrub_links.n; i++) {
+            ScrubLink *l = g_scrub_links.links[i];
+            if (TryAcquireSRWLockExclusive(&l->lock)) {
+                if (l->proc.process && now - l->last_ms > SCRUB_IDLE_MS) scrub_link_close(l);
+                ReleaseSRWLockExclusive(&l->lock);
+            } else {
+                u64 asked = l->asked_ms;
+                if (asked && now - asked > SCRUB_STUCK_MS) { // the asker holds the lock and the handle open
+                    l->killed = true;
+                    proc_kill(&l->proc);
+                }
+            }
+        }
+        ReleaseSRWLockShared(&g_scrub_links.lock);
+    }
+}
+
+// Asks `l`'s worker for a frame, waiting for the answer: its pixels in *px from malloc (free() them). False with
+// ans->err if there's no frame.
+static bool scrub_ask(ScrubLink *l, const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
+{
+    *px = 0;
+    *ans = {};
+    AcquireSRWLockExclusive(&g_scrub_links.lock);
+    bool known = false;
+    for (i32 i = 0; i < g_scrub_links.n; i++) known |= g_scrub_links.links[i] == l;
+    if (!known && g_scrub_links.n < COUNT(g_scrub_links.links)) g_scrub_links.links[g_scrub_links.n++] = l;
+    if (!g_scrub_links.thread) g_scrub_links.thread = thread_start(scrub_janitor, 0);
+    ReleaseSRWLockExclusive(&g_scrub_links.lock);
+
+    AcquireSRWLockExclusive(&l->lock);
+    bool answered = false;
+    l->killed = false;
+    for (i32 tries = 0; tries < 2 && !answered && !l->killed; tries++) {
+        if (!l->proc.process && !export_send({EXPORT_SCRUB, 0}, 0, 0, 0, &l->proc, true)) break;
+        l->asked_ms = GetTickCount64();
+        DWORD wrote = 0;
+        answered = WriteFile(l->proc.in, &a, sizeof a, &wrote, 0) && wrote == sizeof a &&
+                   export_read(l->proc.out, ans, sizeof *ans);
+        if (answered && ans->ok) {
+            i64 n = (i64)ans->w * ans->h * 4;
+            *px = n > 0 ? (u8 *)malloc((size_t)n) : 0;
+            answered = *px && export_read(l->proc.out, *px, n);
+        }
+        l->asked_ms = 0;
+        if (!answered) { // it died, or was ended: a new one, once
+            free(*px);
+            *px = 0;
+            proc_kill(&l->proc);
+            proc_close(&l->proc);
+        }
+    }
+    l->last_ms = GetTickCount64();
+    ReleaseSRWLockExclusive(&l->lock);
+    if (!answered) {
+        *ans = {};
+        snprintf(ans->err, sizeof ans->err, "the scrub worker stopped");
+    }
+    ans->err[sizeof ans->err - 1] = 0;
+    return answered && ans->ok;
 }
 
 static bool export_past(void *deadline) { return GetTickCount64() > *(u64 *)deadline; }
@@ -566,30 +627,6 @@ static i32 export_probe_job(DWORD id)
     return ok ? 0 : 1;
 }
 
-static i32 export_frame_job(DWORD id)
-{
-    static Path path;
-    f64 at = 0;
-    i32 max_w = 0, max_h = 0, w = 0, h = 0;
-    char err[EXPORT_ERR] = {};
-    if (!export_get(&path, sizeof path) || !export_get(&at, sizeof at) || !export_get(&max_w, sizeof max_w) ||
-        !export_get(&max_h, sizeof max_h))
-        return -1;
-    u8 *px = 0;
-    u8 ok = media_frame(path, at, max_w, max_h, &px, &w, &h, err, sizeof err);
-    if (!ok) {
-        log_line("export %lu: frame of %ls at %.3f failed: %s", id, path.s, at, err);
-        w = h = 0;
-    }
-    export_put(&ok, 1);
-    export_put(&w, sizeof w);
-    export_put(&h, sizeof h);
-    export_put(err, sizeof err);
-    if (ok) export_put(px, (i64)w * h * 4);
-    free(px);
-    return ok ? 0 : 1;
-}
-
 static i32 export_frames_job(DWORD id)
 {
     static Path path;
@@ -636,6 +673,31 @@ static i32 export_colours_job(DWORD id)
     return 0;
 }
 
+// Scrubbing: asks answered one by one until main closes stdin.
+static i32 export_scrub_job(DWORD id)
+{
+    static ScrubState s;
+    static ScrubAsk a;
+    u32 n = 0, failed = 0;
+    u64 busy_ms = 0;
+    while (export_get(&a, sizeof a)) {
+        u64 t0 = GetTickCount64();
+        ScrubAnswer ans;
+        const ScrubShot *k = scrub_frame(&s, a, &ans);
+        busy_ms += GetTickCount64() - t0;
+        n++;
+        if (!k) {
+            failed++;
+            log_line("export %lu: scrub of %ls at %.3f failed: %s", id, a.file.s, a.at, ans.err);
+        }
+        export_put(&ans, sizeof ans);
+        if (k) export_put(k->px, (i64)k->w * k->h * 4);
+    }
+    log_line("export %lu: scrub: %u frames (%u failed), %llu ms busy", id, n, failed, busy_ms);
+    scrub_free(&s);
+    return 0;
+}
+
 // The worker: reads the job, waits for its turn if it's queued, runs it and answers.
 static i32 export_work()
 {
@@ -647,7 +709,7 @@ static i32 export_work()
     SetUnhandledExceptionFilter(export_on_crash);
     DWORD id = GetCurrentProcessId();
     ExportHead head = {};
-    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_COLOURS) {
+    if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_SCRUB) {
         log_line("export %lu: the job is incomplete", id);
         return -1;
     }
@@ -663,15 +725,15 @@ static i32 export_work()
         if (turn) WaitForSingleObject(turn, INFINITE);
     }
     u64 started = GetTickCount64();
-    static const char *kinds[] = {"", "media", "probe", "frame", "frames", "colours"};
+    static const char *kinds[] = {"", "media", "probe", "frames", "colours", "scrub"};
     log_line("export %lu: %s, flags %u, waited %llu ms for the turn", id, kinds[head.kind], head.flags,
              started - asked);
     switch (head.kind) {
     case EXPORT_MEDIA: return export_media_job(id, started);
     case EXPORT_PROBE: return export_probe_job(id);
-    case EXPORT_FRAME: return export_frame_job(id);
     case EXPORT_FRAMES: return export_frames_job(id);
-    default: return export_colours_job(id);
+    case EXPORT_COLOURS: return export_colours_job(id);
+    default: return export_scrub_job(id);
     }
 }
 

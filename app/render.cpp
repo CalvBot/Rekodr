@@ -280,7 +280,7 @@ static bool render_swap_editor(const LibItem &it, const Path &made)
         ed.path = lib_item_path(ed.item);
     }
     ed.tracks_ready = false;
-    player_open(&ed.player, ed.path, at, false);
+    player_open(&ed.player, ed_shown(), at, false);
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(ed.item.info, tracks, MEDIA_MAX_TRACKS);
     ed.wave = wave_open(ed.path, lib_wave_path(ed.item), ed.item.info.duration, ed.item.info.track_count, tracks, n,

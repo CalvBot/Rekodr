@@ -14,6 +14,29 @@ static i64 filetime_to_us(FILETIME ft)
 
 static i64 secs_to_us(f64 s) { return (i64)(s * 1e6 + (s >= 0 ? 0.5 : -0.5)); }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Preview copies (preview.cpp): the Timeline and the editor show these, saving, exporting and sharing the masters.
+// The hidden setting preview_master shows the masters instead.
+
+// A buffer segment's preview copy, whether or not it's there yet: p_NNNNN.mkv beside v_NNNNN.mkv
+static Path preview_path(const Path &seg)
+{
+    Path p = seg;
+    wchar_t *name = wcsrchr(p.s, L'\\');
+    name = name ? name + 1 : p.s;
+    if (name[0] == L'v' && name[1] == L'_') name[0] = L'p';
+    return p;
+}
+
+// The file to show for the buffer segment `seg`: its preview copy once there is one, else `seg`
+static Path preview_for(const Path &seg, bool *is_preview = 0)
+{
+    Path p = preview_path(seg);
+    bool got = !g_app.config.preview_master && wcscmp(p.s, seg.s) && path_exists(p.s);
+    if (is_preview) *is_preview = got;
+    return got ? p : seg;
+}
+
 // Makes room for `need` entries in a heap array, doubling it. False (logged once) when memory runs out; the
 // entries that don't fit are left out.
 template <typename T> static bool buf_grow(T *&p, i32 &cap, i32 need)

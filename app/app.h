@@ -330,6 +330,7 @@ struct Config {
     bool worker_reports; // a clip pages' Worker update that fails its checks is reported (workerupd.cpp); off
     i32  clip_updates;   // CLIP_UPDATES_AUTO or CLIP_UPDATES_WITH_APP: how the clip pages' Worker is updated
     bool test_record;    // a test copy (REKODR_HOME) records video only with this on (off); sound never
+    bool preview_master; // hidden, off: the Timeline and editor show the full-quality master, not its preview copy
     bool auto_update;    // fetch and verify new versions (update.cpp); the top bar then offers the restart
     char sgdb_key[72];   // the player's own SteamGridDB key, for art the art service doesn't hand out; settings.txt only
     Str64 art_service;   // host of the art service gamedb.cpp asks for the art Discord and Steam don't have; "" = none
@@ -977,6 +978,7 @@ struct Player {
     f64               stop_at, loop_from; // editor: playing stops at the trim's end; 0 = the whole file
     char              error[256];
     struct StepCache *step; // the library's: decoded frames for stepping back (player.cpp), 0 until paused
+    struct PlayerScrub *scrub; // the scrub worker's picture while scrubbing (player.cpp), 0 until scrubbed
 };
 
 enum LibView : u8 { LIB_CLIPS, LIB_SESSIONS };
@@ -1111,6 +1113,7 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     i32        aim_key;
     f64        aim_mx, aim_my, aim_kx, aim_ky;
     bool       tracks_ready;    // the player's per-track engines are set up for this file
+    bool       preview_built;   // the clip's preview copy was just built: the player moves onto it once paused
     f32        heard[MEDIA_MAX_TRACKS]; // the volume each track's engine was last given
     bool       heard_set;       // heard holds something (cleared when engines change)
     char       pending[MAX_PATH * 3]; // a file to open once the library's scan has it (Timeline's "Save and edit")
