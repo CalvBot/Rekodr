@@ -4515,6 +4515,22 @@ TEST(test_timeline_top_split)
         }
 }
 
+// The preview's black area is rounded only where every corner lies in a black bar at least the radius wide; with
+// the footage at or near its edges it is square, so no rounded corner shows half beside the square footage
+TEST(test_timeline_preview_corners)
+{
+    const f32 r = 10;
+    ImVec2 a0(0, 0), a1(1000, 400);
+    T(tl_preview_round(a0, a1, a0, a1, r) == 0);                                   // footage fills the area
+    T(tl_preview_round(a0, a1, ImVec2(145, 0), ImVec2(855, 400), r) == r);          // bars left and right
+    T(tl_preview_round(a0, a1, ImVec2(0, 50), ImVec2(1000, 350), r) == r);          // bars above and below
+    T(tl_preview_round(a0, a1, ImVec2(4, 0), ImVec2(996, 400), r) == 0);            // bars thinner than the corner
+    T(tl_preview_round(a0, a1, ImVec2(10, 0), ImVec2(990, 400), r) == r);           // bars just the corner's width
+    T(tl_preview_round(a0, a1, ImVec2(10, 0), ImVec2(991, 400), r) == 0);           // one side a pixel short: square
+    T(tl_preview_round(a0, a1, ImVec2(3, 3), ImVec2(997, 397), r) == 0);            // a thin edge all round
+    T(tl_preview_round(a0, a1, ImVec2(3, 20), ImVec2(997, 380), r) == r);           // wide bars above and below
+}
+
 // One clip per selection: a clip saved from exactly the selection, unedited, is used again; one saved where it only
 // reaches, or edited since, is asked about; one elsewhere, or gone, isn't.
 TEST(test_clip_per_selection)

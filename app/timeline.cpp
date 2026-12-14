@@ -4774,6 +4774,15 @@ static f32 tl_preview_area_w(f32 avail_w, f32 top_h, f32 gap, f32 panel_min)
     return pv_w < 0 ? 0 : pv_w;
 }
 
+// The corner radius of the preview's black area a0..a1 with the footage f0..f1 drawn square on it: `r` when the
+// footage keeps at least `r` from both ends of one axis, so every rounded corner lies wholly in a black bar; else 0,
+// a square area, so no rounded corner shows half beside the footage.
+static f32 tl_preview_round(ImVec2 a0, ImVec2 a1, ImVec2 f0, ImVec2 f1, f32 r)
+{
+    f32 bar_x = ImMin(f0.x - a0.x, a1.x - f1.x), bar_y = ImMin(f0.y - a0.y, a1.y - f1.y);
+    return bar_x >= r || bar_y >= r ? r : 0;
+}
+
 // The preview, top left, top_h tall in an area avail.x wide: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
@@ -4822,7 +4831,11 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         uv0 = ImVec2(pv_u, pv_v);
         uv1 = ImVec2(pv_u + w, pv_v + w);
     }
-    dl->AddRectFilled(ImVec2(top.x, p0.y), ImVec2(top.x + avail.x, p1.y), col32(0x000000), pr);
+    // The black area behind the footage, drawn once the footage's place is known; the footage is always square
+    ImVec2 a0(top.x, p0.y), a1(top.x + avail.x, p1.y);
+    auto ground = [&](ImVec2 f0, ImVec2 f1) {
+        dl->AddRectFilled(a0, a1, col32(0x000000), tl_preview_round(a0, a1, f0, f1, pr));
+    };
     Player &pl = tl.player;
     bool playing_view = pl.open && pl.frame_ready && !pl.error[0];
     // Live: the recorder's picture of now, about 30 a second
@@ -4832,14 +4845,16 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     if (playing_view) {
         ImVec2 v0, v1;
         player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
+        ground(v0, v1);
         dl->AddImage((ImTextureID)(intptr_t)pl.srv, v0, v1, uv0, uv1);
         g_uit_seen.preview = 2;
         g_uit_seen.player_frames = pl.frames;
     } else if (live_pic && lw > 0 && lh > 0) {
         g_uit_seen.preview = 3;
         f32 k = ImMin(pw / (f32)lw, ph / (f32)lh), fw = floorf(lw * k), fh2 = floorf(lh * k);
-        ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
-        dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
+        ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2)), v1(v0.x + fw, v0.y + fh2);
+        ground(v0, v1);
+        dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, v1, uv0, uv1);
     } else {
         // The frame at the playhead, wherever the mouse is (tl_preview_exact, tl_frame_pick); while Play gets ready,
         // the last one shown, dimmed, but while it builds again at a spot clicked as it played, that spot's frame.
@@ -4847,7 +4862,8 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         i64 want_t = play;
         i64 want_key = b.seg_count && want_t && !busy_play ? tl_preview_want(b, tl.idx_dir, want_t) : 0;
         TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
-        if (frame) dl->AddImageRounded((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1, col32(0xffffff), pr);
+        ground(p0, p1);
+        if (frame) dl->AddImage((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1);
         if (frame) g_uit_seen.preview = 1;
         g_uit_seen.dimmed = busy_play;
         g_uit_seen.frame_key = frame ? frame->key : 0;
@@ -4866,7 +4882,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
             ImVec2 at(floorf((p0.x + p1.x - sz.x) / 2), floorf((p0.y + p1.y - sz.y) / 2));
             dl->AddText(at, col32(COL_DIM), msg);
         }
-        if (busy_play) dl->AddRectFilled(p0, p1, col32(0x000000, 0.45f), pr);
+        if (busy_play) dl->AddRectFilled(p0, p1, col32(0x000000, 0.45f));
     }
 }
 
