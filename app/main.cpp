@@ -510,6 +510,8 @@ static const Command COMMANDS[] = {
     // session-save <id>: an unsaved session saved, as its Save does
     {"session-save", false, [](const char *, char *arg) { sessions_save((u32)strtoul(arg, 0, 10)); }},
     {"pause", false, command_pause},
+    // uitest <script>: a scripted UI test, in a test copy only (uitest.cpp)
+    {"uitest", false, [](const char *, char *arg) { uit_start(arg); }},
     {"resume", false, command_pause},
     {"toggle", false, command_pause},
     // mark [<colour>] [<note>] | mark ask: a marker at this moment

@@ -2678,6 +2678,7 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
         if (kz >= steps) kz = steps - 1;
         for (i64 k = ka; k <= kz; k++) {
             if (!sum[k][3]) continue;
+            g_uit_seen.colour_steps++;
             f32 xs = tl_x(c, t0 + k * step), xm = tl_x(c, t0 + k * step + step / 2), xe = tl_x(c, t0 + (k + 1) * step);
             ImU32 ck = colour((i32)k);
             if (k == 0 || !sum[k - 1][3]) dl->AddRectFilled(ImVec2(xs, y), ImVec2(xm, y + h), ck);
@@ -5326,6 +5327,7 @@ static void screen_timeline()
             ImGui::SetCursorScreenPos(ImVec2(narrow ? origin.x + 8 * s : tx, y_video));
             if (ImGui::InvisibleButton("##videostyle", ImVec2(bw, video_h), ImGuiButtonFlags_MouseButtonRight))
                 ImGui::OpenPopup("##videomenu");
+            uit_target("Video", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         }
     }
     dl->PushClipRect(ImVec2(origin.x, y_snd), ImVec2(c.x0, y_bottom), true);
@@ -5475,7 +5477,7 @@ static void screen_timeline()
                 ImVec2 a(floorf(xa), y), z(floorf(xb), y + h);
                 ID3D11ShaderResourceView *pic = tl_thumb(t);
                 dl->PushClipRect(a, z, true);
-                if (pic) dl->AddImage((ImTextureID)pic, a, ImVec2(a.x + thumb_w, z.y));
+                if (pic) dl->AddImage((ImTextureID)pic, a, ImVec2(a.x + thumb_w, z.y)), g_uit_seen.thumbs++;
                 dl->PopClipRect();
                 dl->AddLine(ImVec2(a.x + 0.5f, y), ImVec2(a.x + 0.5f, y + h), col32(TL_COL_LANE, 0.8f));
             }

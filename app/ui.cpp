@@ -239,6 +239,8 @@ static void ui_wake(i32 frames = 3)
     if (g_app.ui.frames_left < frames) g_app.ui.frames_left = frames;
 }
 
+#include "uitest.cpp"
+
 static void gpu_create_target()
 {
     ID3D11Texture2D *back = 0;
@@ -1841,6 +1843,7 @@ static bool kit_menu_item(const char *icon, const char *label, bool danger = fal
     char id[64];
     snprintf(id, sizeof id, "##%s", label);
     bool clicked = ImGui::Selectable(id, false, 0, ImVec2(w, h));
+    uit_target(label, a, ImVec2(a.x + w, a.y + h));
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + kit_px(2)); // rows 2 apart
     if (clicked) dev_click("menu", label);
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -3250,6 +3253,7 @@ static void ui_frame()
         FRAME_PART("new frame");
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        uit_frame();
         ImGui::NewFrame();
     }
     ui_popups_click_through();
