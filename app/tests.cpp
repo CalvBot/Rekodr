@@ -4140,6 +4140,30 @@ TEST(test_capture_opts)
 // The bar's time box: typed digits (or colon-split fields) fill the seconds, minutes and hours from the right on
 // both clocks, a missing hour or am/pm is kept, the time as shown reads back, a clock time lands on its day, and In
 // can't be set at or after Out (nor Out at or before In) while the playhead is kept on footage
+// Play building again at a spot clicked while it played: Space (or the Play button) keeps it playing until its first
+// frame plays, and the preview isn't dimmed meanwhile; once it plays, or when the build failed, Space toggles again.
+TEST(test_timeline_play_rebuild)
+{
+    Timeline &tl = g_app.timeline;
+    tl.play = {};
+    tl.rest = {};
+    tl.play.job = 77; // a build under way, never asked of the save worker here
+    tl.play_jump = true;
+    tl.play_shown = false;
+    T(tl_play_rebuilding());
+    tl_play_toggle();
+    T(tl.play.job == 77 && tl.play_jump && !tl.rest.job); // not paused: the build wasn't set aside as the rest piece
+    tl.play_shown = true; // its first frame played
+    T(!tl_play_rebuilding());
+    tl.play_shown = false;
+    tl.play.job = 0; // the build failed
+    T(!tl_play_rebuilding());
+    tl.play.job = 77;
+    tl.play_jump = false; // Play pressed, not a click while playing
+    T(!tl_play_rebuilding());
+    tl.play = {};
+}
+
 TEST(test_timeline_time_box)
 {
     KitClock c;

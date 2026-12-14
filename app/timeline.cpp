@@ -1596,6 +1596,7 @@ static void tl_play_stop()
     player_close(&tl.ahead);
     tl.row_play[0] = 0;
     tl.jump_us = 0;
+    tl.play_jump = false;
     tl_piece_drop(tl.play);
     tl_piece_drop(tl.next);
     tl_piece_drop(tl.rest);
@@ -1714,11 +1715,20 @@ static void tl_play_render(i64 at)
     if (r > 0) tl.playhead_us = tl.play_set_us = tl.play.at;
 }
 
+// Whether Play is building again at a spot clicked while it played, until that piece's first frame plays: it keeps
+// playing whatever Play or Pause says meanwhile, and the preview shows the clicked spot's frame.
+static bool tl_play_rebuilding()
+{
+    const Timeline &tl = g_app.timeline;
+    return tl.play_jump && !tl.play_shown && (tl.play.job || tl.player.open);
+}
+
 // Play or Pause.
 static void tl_play_toggle()
 {
     Timeline &tl = g_app.timeline;
     Player &p = tl.player;
+    if (tl_play_rebuilding()) return; // it shows a still frame, but plays on
     if (tl.row_play[0]) { // a save from the save panel: pause and play it
         if (!p.paused && !p.ended) player_pause(&p);
         else {
@@ -1923,8 +1933,10 @@ static void tl_play_update()
             bool was_playing = !p.paused;
             i64 at = tl.playhead_us;
             tl_play_stop(); // the still frame shows there instead
-            if (was_playing) tl_play_render(at);
-            else tl.playhead_us = at;
+            if (was_playing) {
+                tl_play_render(at);
+                tl.play_jump = tl.play.job != 0;
+            } else tl.playhead_us = at;
         }
         return;
     }
@@ -4789,13 +4801,15 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
         dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
     } else {
-        // The frame at the playhead, wherever the mouse is (tl_preview_exact, tl_frame_pick)
-        bool busy_play = tl.play.job || pl.open;
+        // The frame at the playhead, wherever the mouse is (tl_preview_exact, tl_frame_pick); while Play gets ready,
+        // the last one shown, dimmed, but while it builds again at a spot clicked as it played, that spot's frame.
+        bool busy_play = (tl.play.job || pl.open) && !tl_play_rebuilding();
         i64 want_t = play;
         i64 want_key = b.seg_count && want_t && !busy_play ? tl_preview_want(b, tl.idx_dir, want_t) : 0;
         TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
         if (frame) dl->AddImageRounded((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1, col32(0xffffff), pr);
         if (frame) g_uit_seen.preview = 1;
+        g_uit_seen.dimmed = busy_play;
         g_uit_seen.frame_key = frame ? frame->key : 0;
         g_uit_seen.want_key = want_key;
         char when[16], msg[200] = "";

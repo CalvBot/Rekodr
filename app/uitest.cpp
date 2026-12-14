@@ -73,6 +73,7 @@ struct UitSeen {
     u32 player_frames; // the playing video's frames shown so far, with preview 2
     i64 frame_key;     // the still frame's key (tl_frame_store: odd for an exact frame), 0 with none
     i64 want_key;      // the key the preview asked for
+    bool dimmed;       // the still frame is dimmed, as while Play gets ready
 };
 static UitSeen g_uit_seen, g_uit_seen_last;
 
@@ -276,7 +277,9 @@ static struct {
     u64  t0, first_ms, last_ms, max_gap, there_ms;
     u32  frames;
     i32  gaps, switches;
-    i64  target_us; // a jump: where to; there_ms is when the playing video got there
+    i64  target_us;  // a jump: where to; there_ms is when the playing video got there
+    bool past_built; // the jump is past the pieces built: still_ms is when that spot's frame showed, undimmed
+    u64  still_ms;
 } g_uit_play;
 
 static void uit_measure_start()
@@ -310,6 +313,10 @@ static void uit_measure_frame()
     } else if (g_uit_play.shown && s.preview != 2) {
         g_uit_play.switches++;
     }
+    i64 apart = s.frame_key / 2 - g_uit_play.target_us; // a frame key is its time, twice (tl_frame_key)
+    if (g_uit_play.past_built && !g_uit_play.still_ms && !g_uit_play.shown && s.preview == 1 && !s.dimmed &&
+        apart > -3 * 1000000LL && apart < 3 * 1000000LL)
+        g_uit_play.still_ms = ms - g_uit_play.t0 + 1;
 }
 
 static bool uit_measure_done()
@@ -340,6 +347,15 @@ static void uit_measure_report(const char *what)
         snprintf(line, sizeof line, "%s: the video is at the new spot within 1000 ms (%llu)", what,
                  g_uit_play.there_ms);
         uit_check(g_uit_play.there_ms && g_uit_play.there_ms <= 1000, line);
+    }
+    if (g_uit_play.past_built) {
+        u64 still = g_uit_play.still_ms ? g_uit_play.still_ms - 1 : 0;
+        snprintf(line, sizeof line, "%s: the clicked spot's frame shows, not dimmed, within 300 ms (%llu)", what,
+                 still);
+        uit_check(g_uit_play.still_ms && still <= 300, line);
+        const Player &p = g_app.timeline.player;
+        snprintf(line, sizeof line, "%s: still playing after Space while it was built", what);
+        uit_check(p.open && !p.paused, line);
     }
 }
 
@@ -433,6 +449,22 @@ static void uit_play_jump()
     g_uit_play.target_us = g_app.timeline.playhead_us;
 }
 static void uit_jump_report() { uit_measure_report("a click 20 s on while playing"); }
+// While playing, the playhead moved two and a half minutes back, past the pieces built, as a click there does: a new
+// piece is built, and Space, pressed meanwhile, doesn't pause it
+static void uit_play_far_jump()
+{
+    Timeline &tl = g_app.timeline;
+    tl.playhead_us = tl.idx->newest_us - 150 * 1000000LL;
+    uit_measure_start();
+    g_uit_play.target_us = tl.playhead_us;
+    g_uit_play.past_built = true;
+}
+static void uit_far_space_check()
+{
+    uit_check(g_app.timeline.play_jump && !g_app.timeline.play_shown,
+              "Space was pressed while the clicked spot's piece was built");
+}
+static void uit_far_jump_report() { uit_measure_report("a click 150 s back while playing, then Space"); }
 static void uit_scrub_play_report() { uit_measure_report("Play after scrubbing"); }
 
 static const UitStep UIT_PLAY[] = {
@@ -445,6 +477,11 @@ static const UitStep UIT_PLAY[] = {
     {UIT_DO, 0, 0, 0, 0, uit_play_jump},
     {UIT_WAIT, 0, uit_measure_done, "the jump was measured", 30000},
     {UIT_DO, 0, 0, 0, 0, uit_jump_report},
+    {UIT_DO, 0, 0, 0, 0, uit_play_far_jump},
+    uit_key(ImGuiKey_Space),
+    {UIT_DO, 0, 0, 0, 0, uit_far_space_check},
+    {UIT_WAIT, 0, uit_measure_done, "the jump back was measured", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_far_jump_report},
     {UIT_END},
 };
 
