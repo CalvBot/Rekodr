@@ -1857,9 +1857,19 @@ static void tl_play_update()
         // Within the piece, the file plays it: a file a moment shorter than its map seeks to its end, not rebuilt.
         f64 pos = tl_piece_pos(tl.play, tl.playhead_us);
         bool in = tl.playhead_us >= tl.play.at && tl.playhead_us < tl.play.to;
+        f64 next_pos = tl_piece_pos(tl.next, tl.playhead_us);
         if (pos >= 0 && (pos < p.duration || in)) {
             player_seek(&p, ImMin(pos, ImMax(p.duration - 0.1, 0.0)));
             tl.play_set_us = tl.playhead_us;
+        } else if (!p.paused && tl.ahead.open && tl.ahead.loaded && !tl.next.job && next_pos >= 0 &&
+                   tl.playhead_us < tl.next.to) {
+            // Into the next piece, open ahead: it plays from there at once instead of a new piece being built
+            i64 at = tl.playhead_us;
+            tl.play = tl.next;
+            tl.next = {};
+            tl_play_open();
+            player_seek(&tl.player, next_pos);
+            tl.playhead_us = tl.play_set_us = at;
         } else {
             bool was_playing = !p.paused;
             i64 at = tl.playhead_us;
