@@ -2451,7 +2451,7 @@ static void tl_runs_take(const BufferIdx &b)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The video row's colour strip: each segment's average colour (its first keyframe's, media_colour), drawn as a
+// The video row's colour strip: each segment's most prominent colour (its first keyframe's, media_colour), drawn as a
 // gradient on the time grid. Colours are kept in colours.bin in each run's folder, 4 bytes a segment by its number
 // (v_00012.mkv's at 48), so they go with the run. While the strip is drawn, one idle export worker reads
 // EXPORT_COLOURS_MAX segments at a time that have none yet: those in view first, newest first, then the rest of the

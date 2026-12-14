@@ -1537,6 +1537,23 @@ TEST(test_save_seams)
 // track, and a cancelled job and a broken graph both leave no file.
 static bool media_test_stop(void *) { return true; }
 
+// The colour strip's colour: a small vivid part beats a larger grey one, and plain grey stays grey
+TEST(test_media_prominent)
+{
+    static u8 px[100 * 4];
+    for (i32 i = 0; i < 100; i++) {
+        u8 *c = px + i * 4;
+        bool red = i < 30; // 30 vivid red pixels, 70 mid grey
+        c[0] = red ? 20 : 128, c[1] = red ? 30 : 128, c[2] = red ? 220 : 128, c[3] = 255;
+    }
+    u8 bgr[3];
+    media_prominent(px, 100, bgr);
+    T(bgr[2] > 200 && bgr[0] < 40 && bgr[1] < 40);
+    for (i32 i = 0; i < 100; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = 128;
+    media_prominent(px, 100, bgr);
+    T(bgr[0] == 128 && bgr[1] == 128 && bgr[2] == 128);
+}
+
 TEST(test_media)
 {
     wchar_t temp[MAX_PATH];

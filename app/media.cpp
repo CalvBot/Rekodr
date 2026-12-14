@@ -1755,8 +1755,44 @@ done:
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The average colour of a file's first picture, for the Timeline's colour strip: its first keyframe decoded on one
-// thread without the deblocking filter, shrunk to 32x18 and averaged. bgr gets blue, green and red.
+// The most prominent colour of `n` BGRA pixels, saturated colours counting for more: each pixel goes in one of 8x8x8
+// colour boxes, weighted 0.02 plus its chroma squared (chroma: max - min channel, 0 to 1), so a grey or dark pixel
+// counts for next to nothing beside a vivid one. The box whose weight with its neighbours' is largest wins, and bgr gets the weighted
+// mean of the pixels in it.
+static void media_prominent(const u8 *px, i32 n, u8 bgr[3])
+{
+    enum { Q = 8 };
+    static f32 w[Q * Q * Q], sum[Q * Q * Q][3];
+    memset(w, 0, sizeof w);
+    memset(sum, 0, sizeof sum);
+    for (i32 i = 0; i < n; i++) {
+        const u8 *c = px + i * 4;
+        u8 hi = ImMax(c[0], ImMax(c[1], c[2])), lo = ImMin(c[0], ImMin(c[1], c[2]));
+        f32 chroma = (hi - lo) / 255.f, wt = 0.02f + chroma * chroma;
+        i32 box = (c[0] * Q / 256) * Q * Q + (c[1] * Q / 256) * Q + c[2] * Q / 256;
+        w[box] += wt;
+        for (i32 k = 0; k < 3; k++) sum[box][k] += wt * c[k];
+    }
+    i32 best = -1;
+    f32 best_w = 0;
+    for (i32 b = 0; b < Q * Q * Q; b++) {
+        if (w[b] <= 0) continue;
+        i32 x = b / (Q * Q), y = b / Q % Q, z = b % Q;
+        f32 around = 0;
+        for (i32 dx = -1; dx <= 1; dx++)
+            for (i32 dy = -1; dy <= 1; dy++)
+                for (i32 dz = -1; dz <= 1; dz++) {
+                    i32 X = x + dx, Y = y + dy, Z = z + dz;
+                    if (X >= 0 && X < Q && Y >= 0 && Y < Q && Z >= 0 && Z < Q) around += w[(X * Q + Y) * Q + Z];
+                }
+        if (around > best_w) best_w = around, best = b;
+    }
+    for (i32 k = 0; k < 3; k++) bgr[k] = best < 0 ? 0 : (u8)(sum[best][k] / w[best] + 0.5f);
+}
+
+// The most prominent colour of a file's first picture, for the Timeline's colour strip: its first keyframe decoded
+// on one thread without the deblocking filter, shrunk to 32x18, and its most prominent colour (media_prominent).
+// bgr gets blue, green and red.
 static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap)
 {
     media_init();
@@ -1823,10 +1859,7 @@ static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap)
         u8 *dst[1] = {px};
         int stride[1] = {CW * 4};
         sws_scale(sws, fr->data, fr->linesize, 0, fr->height, dst, stride);
-        u32 sum[3] = {};
-        for (i32 i = 0; i < CW * CH; i++)
-            for (i32 k = 0; k < 3; k++) sum[k] += px[i * 4 + k];
-        for (i32 k = 0; k < 3; k++) bgr[k] = (u8)((sum[k] + CW * CH / 2) / (CW * CH));
+        media_prominent(px, CW * CH, bgr);
         ok = true;
     }
 done:
