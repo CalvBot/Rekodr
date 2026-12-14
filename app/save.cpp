@@ -4180,7 +4180,10 @@ static void save_on_event(const Event &e)
         log_line("save %u: saved %s", id, e.text);
         saved_add(v->kind, v->from_us, v->to_us, e.text);
         if (v->kind == SAVE_CLIP) render_saved_clip(*v);
-        if (v->kind == SAVE_CLIP || v->kind == SAVE_SESSION || v->kind == SAVE_KEEP) wave_after_save(e.text);
+        if (v->kind == SAVE_CLIP || v->kind == SAVE_SESSION || v->kind == SAVE_KEEP) {
+            wave_after_save(e.text);
+            preview_after_save(e.text);
+        }
         pipe_saved(v->kind, true, e.text, v);
         if (v->quiet) break;
         if (v->kind == SAVE_SESSION) sound_event(SOUND_SESSION_SAVED);

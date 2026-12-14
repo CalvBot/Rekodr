@@ -171,7 +171,7 @@ static void read_run(const Path &video_dir, BufferIdx *b, i32 i, BufferScratch *
     VideoRun *r = &b->runs[i];
     Path run_dir = sub_dir(video_dir, r->name);
     list_stamp(run_dir, &r->list_written_us, &r->list_bytes);
-    list_media(run_dir, L"*.mkv", s);
+    list_media(run_dir, L"v_*.mkv", s); // not the previews (preview.cpp)
     s->line_count = list_read(run_dir, s->lines, s->line_cap);
     if (r->list_written_us > b->video_written_us) b->video_written_us = r->list_written_us;
     r->first_seg = b->seg_count;

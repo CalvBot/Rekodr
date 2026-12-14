@@ -843,6 +843,11 @@ struct CapRun {
     i64              anchor_us; // the shared clock's time of frame 0
     bool             swap;      // the change's encoder waits for the next segment (cap_put)
     bool             closed;    // the capture ended: its window closed, or its monitor's capture item did
+    PvCapture        pv;        // the segments' previews (preview.cpp)
+    f64              enc_ms;    // time spent encoding the master since the last report, and its frames
+    i64              enc_frames;
+    u64              report_tick;
+    i64              report_drops;
 };
 
 static void cap_run_free(CapRun *r)
@@ -1051,6 +1056,26 @@ static bool cap_renew(Capture *c, CapRun *r, const char *graph)
     return true;
 }
 
+// Once a minute, the encoders' load: each one's time per frame (on this thread), the GPU encoder's busy share
+// (NVIDIA's), and the capture's frames the frame rate had no room for.
+static void cap_report(Capture *c, CapRun *r)
+{
+    u64 now = GetTickCount64();
+    if (!r->report_tick) r->report_tick = now;
+    if (now - r->report_tick < 60000) return;
+    i32 load = gpu_encoder_load();
+    char gpu[32] = "";
+    if (load >= 0) snprintf(gpu, sizeof gpu, ", GPU encoder %d%% busy", load);
+    log_line("recorder: the last minute: master %lld frames, %.2f ms each, %lld dropped; preview %lld frames, %.2f ms "
+             "each, %lld failed%s",
+             r->enc_frames, r->enc_frames ? r->enc_ms / r->enc_frames : 0.0, c->drops - r->report_drops,
+             r->pv.ms_frames, r->pv.ms_frames ? r->pv.ms / r->pv.ms_frames : 0.0, r->pv.failed, gpu);
+    r->report_tick = now;
+    r->report_drops = c->drops;
+    r->enc_ms = r->pv.ms = 0;
+    r->enc_frames = r->pv.ms_frames = r->pv.failed = 0;
+}
+
 // Frame `f` into slot `slot`. A change's encoder (r->swap) takes over at the first slot of a segment, a keyframe
 // either way: what the old encoder holds goes into the segment ending there, and the segment muxer makes the next
 // segment's file with the new encoder's header (it copies the stream's parameters into each file it starts). A frame
@@ -1071,7 +1096,13 @@ static bool cap_put(Capture *c, CapRun *r, AVFrame *f, i64 slot)
         !cap_own(c, r, f))
         return false;
     f->pts = slot;
-    return cap_encode(c, r, f);
+    i64 t0 = qpc_100ns();
+    if (!cap_encode(c, r, f)) return false;
+    r->enc_ms += (qpc_100ns() - t0) / 1e4;
+    r->enc_frames++;
+    pv_cap_put(&r->pv, c->run_dir, c->spec.fps, (i64)c->spec.fps * SEGMENT_SECS, c->spec.encoder, f, slot);
+    cap_report(c, r);
+    return true;
 }
 
 // Captures until asked to stop or something fails. Frames go out at a steady frame rate: a gap since the last frame
@@ -1207,6 +1238,7 @@ static bool cap_drop_one_frame_tail(const Path &run_dir)
             wchar_t wname[64];
             utf8_to_wide(last.name, wname, COUNT(wname));
             DeleteFileW(path_join(run_dir, wname).s);
+            pv_delete(run_dir, atoi(last.name + 2));
         } else {
             DeleteFileW(tmp.s);
         }
@@ -1240,12 +1272,14 @@ static DWORD WINAPI capture_thread(void *arg)
     if (r.header) {
         // What the encoder still holds, then the last segment closed and listed
         if (ok) ok = cap_encode(c, &r, 0);
+        pv_cap_end(&r.pv);
         int e = av_write_trailer(r.oc);
         if (ok && e < 0) ok = cap_fail(c, "closing the segment", e);
         if (e >= 0 && cap_drop_one_frame_tail(c->run_dir)) cap_remove_run(c->run_dir);
     } else {
         cap_remove_run(c->run_dir); // stopped or failed before its first frame was written
     }
+    pv_cap_end(&r.pv); // a run that failed before its segments
     cap_run_free(&r);
     t_media_lines = 0;
     c->code = ok ? 0 : 1;

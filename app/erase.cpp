@@ -97,6 +97,7 @@ static bool erase_pass(const EraseJob &j, BufferIdx *b, EraseDone *done, i32 *do
         if (DeleteFileW(p.s)) {
             (*videos)++;
             changed = true;
+            if (v.name[0] == 'v' && v.name[1] == '_') pv_delete(path_join(video, run), atoi(v.name + 2));
         } else {
             log_line("erase: couldn't delete %s\\%s (%d)", b->runs[v.run].name, v.name, (int)GetLastError());
         }

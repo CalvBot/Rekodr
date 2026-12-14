@@ -19,8 +19,9 @@ struct PruneFile {
     i64  start_us, end_us;
     i64  size;
     i32  dir;
-    i32  num;    // v_<num>.mkv / a_<num>.mka
+    i32  num;    // v_<num>.mkv / a_<num>.mka, or p_<num>.mkv (a preview: its master's times)
     bool listed; // finished for certain
+    bool preview;
 };
 
 struct Pruner {
@@ -36,10 +37,12 @@ struct Pruner {
 
 static Pruner g_prune;
 
-// "v_00012.mkv" -> 12, or -1 when it isn't one of ours. Only names that match are ever deleted.
+// "v_00012.mkv" -> 12 (and a preview's "p_00012.mkv"), or -1 when it isn't one of ours. Only names that match are
+// ever deleted.
 static i32 media_num(const char *name, bool video)
 {
-    if (name[0] != (video ? 'v' : 'a') || name[1] != '_' || !isdigit((u8)name[2])) return -1;
+    if (name[0] != (video ? 'v' : 'a') && !(video && name[0] == 'p')) return -1;
+    if (name[1] != '_' || !isdigit((u8)name[2])) return -1;
     char *end = 0;
     long n = strtol(name + 2, &end, 10);
     if (strcmp(end, video ? ".mkv" : ".mka")) return -1;
@@ -121,6 +124,7 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
         *pf = {};
         pf->dir = di;
         pf->num = num;
+        pf->preview = f.cFileName[0] == L'p';
         pf->size = ((i64)f.nFileSizeHigh << 32) | f.nFileSizeLow;
         const ListLine *e = origin ? list_find(num) : 0;
         if (e) {
@@ -247,7 +251,7 @@ static void prune_pass()
         if (!f->listed && (d->current || f->end_us > settled)) continue; // may be the segment being written
         Path dir = prune_dir_path(s, *d);
         wchar_t name[32];
-        swprintf(name, COUNT(name), d->video ? L"v_%05d.mkv" : L"a_%05d.mka", f->num);
+        swprintf(name, COUNT(name), !d->video ? L"a_%05d.mka" : f->preview ? L"p_%05d.mkv" : L"v_%05d.mkv", f->num);
         Path p = path_join(dir, name);
         if (DeleteFileW(p.s)) {
             freed += f->size;
@@ -290,7 +294,8 @@ static void prune_pass()
         const PruneFile &f = g_prune.files[i];
         if (f.size < 0) continue;
         bytes += f.size;
-        if (f.listed && g_prune.dirs[f.dir].video && !g_prune.dirs[f.dir].cam && (!oldest || f.start_us < oldest))
+        if (f.listed && !f.preview && g_prune.dirs[f.dir].video && !g_prune.dirs[f.dir].cam &&
+            (!oldest || f.start_us < oldest))
             oldest = f.start_us;
     }
     if (g_prune.passes++ % 120 == 0) { // at start, then hourly

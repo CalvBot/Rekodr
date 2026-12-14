@@ -3524,6 +3524,58 @@ TEST(test_capture_failure_lines)
 // when asked, it closes and lists its last segment. On the CPU encoder, and on each GPU encoder this PC has, its
 // frames uploaded to the GPU as a screen capture's are (so the renewed capture's frames are copied into the
 // encoder's own). The encoders' captures run side by side, each in its own run folder.
+// What a test reads from a preview (or its master): the video stream's shape and colours, its first time, its frames
+// and the longest run between keyframes; its audio streams' titles.
+struct PvProbe {
+    i32  w, h, frames, max_key_gap, audio;
+    bool yuv420, bt709, limited, key_first;
+    f64  first_s;
+    char titles[4][64];
+};
+
+static bool pv_test_probe(const Path &file, PvProbe *q)
+{
+    *q = {};
+    char u8[MAX_PATH * 3];
+    wide_to_utf8(file.s, u8, sizeof u8);
+    AVFormatContext *in = 0;
+    if (avformat_open_input(&in, u8, 0, 0) < 0) return false;
+    bool ok = avformat_find_stream_info(in, 0) >= 0;
+    i32 vs = ok ? av_find_best_stream(in, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0) : -1;
+    if (vs >= 0) {
+        const AVCodecParameters *c = in->streams[vs]->codecpar;
+        q->w = c->width, q->h = c->height;
+        q->yuv420 = c->format == AV_PIX_FMT_YUV420P;
+        q->bt709 = c->color_space == AVCOL_SPC_BT709;
+        q->limited = c->color_range == AVCOL_RANGE_MPEG;
+        for (u32 i = 0; i < in->nb_streams; i++) {
+            if (in->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+            const AVDictionaryEntry *t = av_dict_get(in->streams[i]->metadata, "title", 0, 0);
+            if (!t) t = av_dict_get(in->streams[i]->metadata, "handler_name", 0, 0);
+            if (q->audio < 4) snprintf(q->titles[q->audio], sizeof q->titles[0], "%s", t ? t->value : "");
+            q->audio++;
+        }
+        AVPacket *pkt = av_packet_alloc();
+        i32 since_key = 0;
+        while (pkt && av_read_frame(in, pkt) >= 0) {
+            if (pkt->stream_index == vs) {
+                bool key = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
+                if (!q->frames) {
+                    q->key_first = key;
+                    q->first_s = pkt->pts * av_q2d(in->streams[vs]->time_base);
+                }
+                since_key = key ? 1 : since_key + 1;
+                if (since_key > q->max_key_gap) q->max_key_gap = since_key;
+                q->frames++;
+            }
+            av_packet_unref(pkt);
+        }
+        av_packet_free(&pkt);
+    }
+    avformat_close_input(&in);
+    return ok && vs >= 0;
+}
+
 TEST(test_capture_run)
 {
     wchar_t temp[MAX_PATH];
@@ -3640,6 +3692,23 @@ TEST(test_capture_run)
         char err[256];
         T(media_probe(path_join(run_dir[v], L"v_00000.mkv"), &p, err, sizeof err) && p.stream_count == 1 &&
           !strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 1280 && fabs(p.duration - 2) < 0.1);
+        // Each segment has its preview, renamed into place: 960x540 4:2:0, BT.709 limited range, the master's first
+        // time and frames, a keyframe first and every 0.1 s (3 frames at 30 fps)
+        for (i32 n = 0; n < listed; n++) {
+            wchar_t vn[32], pn[32];
+            swprintf(vn, COUNT(vn), L"v_%05d.mkv", n);
+            swprintf(pn, COUNT(pn), L"p_%05d.mkv", n);
+            PvProbe mq, pq;
+            T(pv_test_probe(path_join(run_dir[v], vn), &mq) && pv_test_probe(path_join(run_dir[v], pn), &pq));
+            T(pq.w == 960 && pq.h == 540 && pq.yuv420 && pq.bt709 && pq.limited && pq.audio == 0);
+            T(pq.key_first && pq.max_key_gap <= 3);
+            T(pq.frames == mq.frames && fabs(pq.first_s - mq.first_s) < 0.002);
+        }
+        {
+            wchar_t pn[32];
+            swprintf(pn, COUNT(pn), L"p_%05d.mkv.part", listed - 1);
+            T(GetFileAttributesW(path_join(run_dir[v], pn).s) == INVALID_FILE_ATTRIBUTES);
+        }
         capture_release(c);
         Path pattern = path_join(run_dir[v], L"*");
         WIN32_FIND_DATAW fd;
@@ -3652,6 +3721,181 @@ TEST(test_capture_run)
             FindClose(h);
         }
         T(RemoveDirectoryW(run_dir[v].s));
+    }
+}
+
+// The middle pixel of a file's first picture, as Y, Cb, Cr (decoded as 4:2:0).
+static bool pv_test_pixel(const Path &file, i32 *y, i32 *cb, i32 *cr)
+{
+    char u8[MAX_PATH * 3];
+    wide_to_utf8(file.s, u8, sizeof u8);
+    AVFormatContext *in = 0;
+    if (avformat_open_input(&in, u8, 0, 0) < 0) return false;
+    bool ok = false;
+    const AVCodec *codec = 0;
+    i32 vs = -1;
+    if (avformat_find_stream_info(in, 0) >= 0) vs = av_find_best_stream(in, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
+    AVCodecContext *dec = vs >= 0 ? avcodec_alloc_context3(codec) : 0;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *f = av_frame_alloc();
+    if (dec && avcodec_parameters_to_context(dec, in->streams[vs]->codecpar) >= 0 &&
+        avcodec_open2(dec, codec, 0) >= 0) {
+        bool got = false;
+        while (!got && av_read_frame(in, pkt) >= 0) {
+            if (pkt->stream_index == vs && avcodec_send_packet(dec, pkt) >= 0) got = avcodec_receive_frame(dec, f) >= 0;
+            av_packet_unref(pkt);
+        }
+        if (!got && avcodec_send_packet(dec, 0) >= 0) got = avcodec_receive_frame(dec, f) >= 0;
+        if (got && (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P)) {
+            *y = f->data[0][(f->height / 2) * f->linesize[0] + f->width / 2];
+            *cb = f->data[1][(f->height / 4) * f->linesize[1] + f->width / 4];
+            *cr = f->data[2][(f->height / 4) * f->linesize[2] + f->width / 4];
+            ok = true;
+        }
+    }
+    av_frame_free(&f);
+    av_packet_free(&pkt);
+    avcodec_free_context(&dec);
+    avformat_close_input(&in);
+    return ok;
+}
+
+// The previews' colours. A BGRA picture of one colour on the GPU, as a capture hands it over, becomes BT.709 limited
+// range in the buffer's preview. NVENC's own master of it is 4:2:0 BT.601 at limited range, tagged as RGB at full
+// range; a clip preview made from that master comes out the same as the buffer's.
+TEST(test_preview_colours)
+{
+    if (!capture_probe(VENDOR_NVENC, "h264")) {
+        test_skip("test_preview_colours", "no NVENC");
+        return;
+    }
+    media_init();
+    const i32 R = 200, G = 100, B = 50, W = 1280, H = 720;
+    f64 yl = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+    i32 want_y = (i32)lround(16 + 219 * yl / 255), want_cb = (i32)lround(128 + 224 * (B - yl) / 1.8556 / 255),
+        want_cr = (i32)lround(128 + 224 * (R - yl) / 1.5748 / 255);
+    f64 ys = 0.299 * R + 0.587 * G + 0.114 * B;
+    i32 sd_y = (i32)lround(16 + 219 * ys / 255), sd_cb = (i32)lround(128 + 224 * (B - ys) / 1.772 / 255),
+        sd_cr = (i32)lround(128 + 224 * (R - ys) / 1.402 / 255);
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    AVBufferRef *dev = 0;
+    T(av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) >= 0);
+    AVFrame *sw = av_frame_alloc();
+    sw->format = AV_PIX_FMT_BGRA, sw->width = W, sw->height = H;
+    T(av_frame_get_buffer(sw, 0) >= 0);
+    for (i32 y = 0; y < H; y++)
+        for (i32 x = 0; x < W; x++) {
+            u8 *px = sw->data[0] + y * sw->linesize[0] + x * 4;
+            px[0] = B, px[1] = G, px[2] = R, px[3] = 255;
+        }
+    static const UINT binds[2] = {D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0};
+    for (i32 b = 0; b < 2; b++) {
+        AVBufferRef *pool = av_hwframe_ctx_alloc(dev);
+        AVHWFramesContext *fc = (AVHWFramesContext *)pool->data;
+        fc->format = AV_PIX_FMT_D3D11, fc->sw_format = AV_PIX_FMT_BGRA, fc->width = W, fc->height = H;
+        ((AVD3D11VAFramesContext *)fc->hwctx)->BindFlags = binds[b];
+        T(av_hwframe_ctx_init(pool) >= 0);
+        Path run = {};
+        swprintf(run.s, MAX_PATH, L"%srekodr-test-pvcolour-%u-%d", temp, GetCurrentProcessId(), b);
+        SHCreateDirectoryExW(0, run.s, 0);
+        // The master, as cap_encoder opens it: tagged with the BGRA frame's colours
+        const AVCodec *nv = avcodec_find_encoder_by_name("h264_nvenc");
+        AVCodecContext *m = avcodec_alloc_context3(nv);
+        m->width = W, m->height = H, m->pix_fmt = AV_PIX_FMT_D3D11, m->hw_frames_ctx = av_buffer_ref(pool);
+        m->time_base = {1, 30}, m->framerate = {30, 1}, m->max_b_frames = 0;
+        m->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        m->color_range = AVCOL_RANGE_JPEG, m->colorspace = AVCOL_SPC_RGB;
+        m->color_primaries = AVCOL_PRI_BT709, m->color_trc = AVCOL_TRC_IEC61966_2_1;
+        T(avcodec_open2(m, nv, 0) >= 0);
+        PvFile mf;
+        T(pv_file_open(&mf, path_join(run, L"master.mkv"), "matroska", m));
+        PvCapture pc = {};
+        AVPacket *pkt = av_packet_alloc();
+        for (i64 slot = 0; slot < 10; slot++) {
+            AVFrame *hf = av_frame_alloc();
+            T(av_hwframe_get_buffer(pool, hf, 0) >= 0 && av_hwframe_transfer_data(hf, sw, 0) >= 0);
+            hf->colorspace = AVCOL_SPC_RGB, hf->color_range = AVCOL_RANGE_JPEG;
+            hf->pts = slot;
+            T(avcodec_send_frame(m, hf) >= 0);
+            pv_cap_put(&pc, run, 30, 60, "h264_nvenc", hf, slot);
+            av_frame_free(&hf);
+            while (avcodec_receive_packet(m, pkt) >= 0) {
+                T(pv_file_write(&mf, pkt, m->time_base));
+                av_packet_unref(pkt);
+            }
+        }
+        avcodec_send_frame(m, 0);
+        while (avcodec_receive_packet(m, pkt) >= 0) {
+            T(pv_file_write(&mf, pkt, m->time_base));
+            av_packet_unref(pkt);
+        }
+        av_packet_free(&pkt);
+        T(pv_file_close(&mf, true));
+        avcodec_free_context(&m);
+        T(pc.on && !pc.off);
+        pv_cap_end(&pc);
+        i32 y = 0, cb = 0, cr = 0;
+        T(pv_test_pixel(path_join(run, L"p_00000.mkv"), &y, &cb, &cr));
+        printf("test_preview_colours: binds %u: buffer preview %d %d %d (want %d %d %d)\n", binds[b], y, cb, cr,
+               want_y, want_cb, want_cr);
+        T(abs(y - want_y) <= 3 && abs(cb - want_cb) <= 3 && abs(cr - want_cr) <= 3);
+        T(pv_test_pixel(path_join(run, L"master.mkv"), &y, &cb, &cr));
+        printf("test_preview_colours: master %d %d %d (BT.601 limited range: %d %d %d)\n", y, cb, cr, sd_y, sd_cb,
+               sd_cr);
+        T(abs(y - sd_y) <= 3 && abs(cb - sd_cb) <= 3 && abs(cr - sd_cr) <= 3);
+        T(pv_build_file(path_join(run, L"master.mkv"), path_join(run, L"clip.mp4")));
+        T(pv_test_pixel(path_join(run, L"clip.mp4"), &y, &cb, &cr));
+        printf("test_preview_colours: clip preview %d %d %d\n", y, cb, cr);
+        T(abs(y - want_y) <= 3 && abs(cb - want_cb) <= 3 && abs(cr - want_cr) <= 3);
+        static const wchar_t *const made[] = {L"p_00000.mkv", L"master.mkv", L"clip.mp4"};
+        for (const wchar_t *n : made) DeleteFileW(path_join(run, n).s);
+        T(RemoveDirectoryW(run.s));
+        av_buffer_unref(&pool);
+    }
+    av_frame_free(&sw);
+    av_buffer_unref(&dev);
+}
+
+// A clip's preview: 540 lines at the clip's frame rate up to 60, its timing, and its audio streams copied as they are
+// with their titles.
+TEST(test_preview_clip)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_preview_clip", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static const struct { const char *rate; i32 secs, want; } cases[] = {{"60", 3, 180}, {"120", 2, 120}};
+    for (const auto &k : cases) {
+        Path clip = {}, out = {};
+        swprintf(clip.s, MAX_PATH, L"%srekodr-test-pvclip-%u-%hs.mkv", temp, GetCurrentProcessId(), k.rate);
+        swprintf(out.s, MAX_PATH, L"%s.preview.mp4", clip.s);
+        char src[96], secs[8];
+        snprintf(src, sizeof src, "testsrc2=size=1280x720:rate=%s:duration=%d", k.rate, k.secs);
+        snprintf(secs, sizeof secs, "%d", k.secs);
+        const char *gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", src, "-f",
+                             "lavfi", "-i", "sine=f=440", "-f", "lavfi", "-i", "sine=f=880", "-map", "0", "-map", "1",
+                             "-map", "2", "-t", secs, "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2",
+                             "-pix_fmt", "yuv420p", "-c:a", "aac", "-metadata:s:a:0", "title=Game",
+                             "-metadata:s:a:1", "title=Mic"};
+        wchar_t args[2048] = {};
+        arg_list(args, COUNT(args), gen, COUNT(gen));
+        cmd_arg(args, COUNT(args), clip.s);
+        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+        T(pv_build_file(clip, out));
+        PvProbe cq, pq;
+        T(pv_test_probe(clip, &cq) && pv_test_probe(out, &pq));
+        T(pq.w == 960 && pq.h == 540 && pq.yuv420 && pq.bt709 && pq.limited && pq.key_first);
+        T(pq.max_key_gap <= 6 && abs(pq.frames - k.want) <= 2 && fabs(pq.first_s - cq.first_s) < 0.002);
+        T(pq.audio == 2 && !strcmp(pq.titles[0], "Game") && !strcmp(pq.titles[1], "Mic"));
+        Path part = {};
+        swprintf(part.s, MAX_PATH, L"%s.part", out.s);
+        T(GetFileAttributesW(part.s) == INVALID_FILE_ATTRIBUTES);
+        DeleteFileW(clip.s);
+        DeleteFileW(out.s);
     }
 }
 

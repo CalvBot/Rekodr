@@ -118,6 +118,7 @@ void imgui_debug_print(const char *fmt, ...)
 #include "mcpack.cpp"
 #include "storeids.cpp"
 #include "livepic.cpp"
+#include "preview.cpp"
 #include "buflist.cpp"
 #include "recorder.cpp"
 #include "voicestreams.cpp"
