@@ -2731,19 +2731,48 @@ TEST(test_backup)
     SHFileOperationW(&op);
 }
 
+// The perf object of the daily stats: percentiles and bands, and an object that's small and has only numbers, on/off,
+// fixed choices and hardware model names: no path, no user name. Its hardware part is this PC's.
+TEST(test_perf_report)
+{
+    i32 v[] = {50, 10, 40, 20, 30};
+    T(perf_pct(v, 5, 50) == 30 && perf_pct(v, 5, 95) == 50 && perf_pct(v, 1, 95) == 50 && perf_pct(v, 0, 50) == -1);
+    static const f64 b[] = {10, 20};
+    static const char *const names[] = {"a", "b", "c"};
+    T(!strcmp(perf_band(5, b, names, 2), "a") && !strcmp(perf_band(10, b, names, 2), "b") &&
+      !strcmp(perf_band(99, b, names, 2), "c"));
+    static PerfState st;
+    st = {};
+    st.counts[PERF_SAVES_HOTKEY] = 2;
+    st.counts[PERF_HANGS] = 1;
+    st.v[PERF_SAVE_SHORT][0] = 1200, st.v[PERF_SAVE_SHORT][1] = 2400, st.n[PERF_SAVE_SHORT] = 2;
+    st.v[PERF_UPLOAD][0] = 300, st.n[PERF_UPLOAD] = 1; // 30 MB/s
+    st.v[PERF_CLIP_S][0] = 45, st.n[PERF_CLIP_S] = 1;
+    static char out[3072];
+    perf_json(st, out, sizeof out);
+    T(out[0] == '{' && out[strlen(out) - 1] == '}' && strlen(out) < 1500);
+    T(strstr(out, "\"chroma\":\"420\"") && strstr(out, "\"saves_hotkey\":2") && strstr(out, "\"hangs\":1") &&
+      strstr(out, "\"save_short_ms\":[1200,2400,2]") && strstr(out, "\"play_ms\":[-1,-1,0]") &&
+      strstr(out, "\"upload_mbs\":\"20-50\"") && strstr(out, "\"clip_s\":\"30-60\"") && strstr(out, "\"cpu\":\"") &&
+      strstr(out, "\"monitors\":["));
+    char user[128] = "";
+    GetEnvironmentVariableA("USERNAME", user, sizeof user);
+    T(!strchr(out, '\\') && (!user[0] || !strstr(out, user)));
+}
+
 // Telemetry: the report and feedback bodies are the JSON the service takes, and feedback is cut to its limit.
 TEST(test_telemetry)
 {
     static char out[8192];
     StatCounts c = {3, 1, 2, 4, 5};
-    tel_stats_json(c, 0, 0, out, sizeof out);
+    tel_stats_json(c, 0, 0, "", out, sizeof out);
     T(strstr(out, "\"version\":\"" REKODR_VERSION "\"") && strstr(out, "\"clips\":3,\"saves\":1,\"shares\":2,\"links\":4,\"strain\":5,\"games\":[]}"));
     // With sharing set up, the clip page Worker's version
     {
         char account[sizeof g_app.config.r2_account];
         str_set(account, g_app.config.r2_account);
         str_set(g_app.config.r2_account, "0123456789abcdef");
-        tel_stats_json(c, 0, 0, out, sizeof out);
+        tel_stats_json(c, 0, 0, "", out, sizeof out);
         str_set(g_app.config.r2_account, account);
         T(strstr(out, "\"games\":[],\"worker\":\"") && !strstr(out, "0123456789abcdef"));
     }
@@ -2757,7 +2786,7 @@ TEST(test_telemetry)
     games[3] = {"d3", 5400, 4};
     i32 n = tel_games_pick(games, 4, picked);
     T(n == 3 && !strcmp(picked[0].key, "d3") && !strcmp(picked[1].key, "d1") && !strcmp(picked[2].key, "s9"));
-    tel_stats_json(c, picked, n, out, sizeof out);
+    tel_stats_json(c, picked, n, "", out, sizeof out);
     T(strstr(out, "\"games\":[{\"key\":\"d3\",\"minutes\":90,\"clips\":4},{\"key\":\"d1\",\"minutes\":15,\"clips\":0},"
                   "{\"key\":\"s9\",\"minutes\":0,\"clips\":2}]}"));
     for (i32 i = 0; i < TEL_GAMES; i++) {

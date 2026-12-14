@@ -856,8 +856,10 @@ static void setup_page_development(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pa
     Config &c = g_app.config;
     y = setup_page_head(dl, x0, x1, y, "Help development?",
                         "We learn how " APP_NAME " runs on PCs like yours. Once a day: the version, Windows build, "
-                        "encoder, FPS and resolution, slow-PC warnings, and how much it gets used in each game. We also "
-                        "read your settings, to make better defaults. Never your clips, files or paths.", true);
+                        "encoder, FPS and resolution, your PC's parts (CPU, graphics card, RAM, monitors), how fast "
+                        "saves, shares and the Timeline are, slow-PC warnings and crashes, and how much it gets used in "
+                        "each game. We also read your settings, to make better defaults. Never your clips, names, files "
+                        "or paths.", true);
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
     static const char *const titles[] = {"Sure, send", "No thanks"};
     static const char *const subs[] = {0, 0};

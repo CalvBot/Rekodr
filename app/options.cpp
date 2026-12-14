@@ -6920,7 +6920,7 @@ static void opt_general_privacy(Config &c)
     }
     ImGui::BeginDisabled(!c.game_lookup);
     opt_wrap();
-    if (opt_row_toggle("Send usage stats", "Once a day: version, Windows build, encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time and clips. Your settings when they change, at most weekly: values only, for folders, keys and hotkeys only whether you changed them. No paths or files",
+    if (opt_row_toggle("Send usage stats", "Once a day: version, Windows build, encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time and clips. How it runs: your CPU, graphics card, RAM and monitors (models and sizes), load and lost frames while recording, start, save, share and upload times, crashes, and which features you use. Your settings when they change, at most weekly: values only, for folders, keys and hotkeys only whether you changed them. No names, paths or files",
                        "##stats", &c.send_stats)) {
         log_line("options: usage stats %s", c.send_stats ? "on" : "off");
         options_apply(0);

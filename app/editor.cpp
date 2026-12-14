@@ -666,6 +666,7 @@ static void editor_open(const LibItem &item)
     ed_update_link();
     player_close(&ed.player);
     adv_cam_close();
+    perf_count(PERF_EDITOR);
     ed.open = true;
     ed.pending[0] = 0;
     ed.pending_job = 0;

@@ -44,6 +44,7 @@ static void r2_upload_log(u32 job, const char *key, i64 bytes, i64 up_us, i64 ou
 {
     i64 end = now_us();
     f64 secs = (f64)(end - up_us) / 1e6;
+    perf_upload(bytes, secs);
     if (out_us)
         log_line("r2: job %u: %lld bytes in %.1f s; the link went out %.2f s before the end", job, bytes, secs,
                  (f64)(end - out_us) / 1e6);

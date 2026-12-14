@@ -990,6 +990,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             u64 t0 = GetTickCount64();
             ui_frame();
             u64 took = GetTickCount64() - t0;
+            static bool first_drawn;
+            if (!first_drawn) { // the start's time to the window's first frame; a start in the tray isn't timed
+                first_drawn = true;
+                if (t0 + took - g_started_ms < 60000) perf_sample(PERF_START, (i64)(t0 + took - g_started_ms));
+            }
             if (took > 200) {
                 char parts[600];
                 frame_parts_text(parts, sizeof parts);

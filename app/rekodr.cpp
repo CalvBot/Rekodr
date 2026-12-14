@@ -112,6 +112,7 @@ void imgui_debug_print(const char *fmt, ...)
 #include "sounds.cpp"
 #include "diag.cpp"
 #include "proc.cpp"
+#include "perf.cpp"
 #include "media.cpp"
 #include "export.cpp"
 #include "gamedb.cpp"

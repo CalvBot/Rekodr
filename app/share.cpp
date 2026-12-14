@@ -500,6 +500,7 @@ static void share_log_end(const ShareJob &j);
 // Ends a job: the result goes on the clipboard, with the done sound, and is kept for next time.
 static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
 {
+    if (!j.quiet) perf_share_ended(j.v.id, j.v.kind, ok, j.cancelled);
     j.v.state = ok ? SHARE_DONE : SHARE_FAILED;
     j.v.verb[0] = 0;
     j.v.progress = ok ? 1.0f : 0;
@@ -774,6 +775,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     ShareJob &j = *jp;
     j = {};
     j.v.id = ++g_share.next_id;
+    perf_share_started(j.v.id);
     j.v.kind = kind == SHARE_LINK ? SHARE_LINK : SHARE_AS_IS;
     j.v.state = SHARE_MAKING;
     str_set(j.name, name && name[0] ? name : "clip");
@@ -914,6 +916,7 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
     ShareJob &j = *jp;
     j = {};
     j.v.id = ++g_share.next_id;
+    perf_share_started(j.v.id);
     j.v.kind = link ? SHARE_LINK : SHARE_AS_IS;
     j.v.state = SHARE_MAKING;
     str_set(j.name, "clip");

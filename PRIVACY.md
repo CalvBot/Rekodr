@@ -31,11 +31,17 @@ How to turn it off: Options > General > Privacy > "Look up games online". Off, R
 
 ## Send usage stats
 
-What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time while recording (to the nearest 15 minutes) and clips. Your settings when they change, at most weekly: values only, and for folders, keys and hotkeys only whether you changed them. No paths or files.
+What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps and height, counts of clips, saves, shares, links and slow-PC warnings, and per game the play time while recording (to the nearest 15 minutes) and clips. With it, how Rekodr runs on your PC, as numbers and fixed choices only:
+- your PC: the CPU's model, cores and threads, RAM, the graphics card's model, maker, driver version and memory, each monitor's size, refresh rate, HDR and colour depth, and whether the buffer is on an NVMe, SSD or hard drive with how much free space (as a range like 100-500 GB);
+- recording: how it captures (Windows Graphics Capture or Desktop Duplication), the encoder, whether it fell back to the CPU, and the GPU encoder's and CPU's load and the frames lost, sampled every 5 minutes while recording;
+- speed: start to first frame, the Timeline's Play to its first frame, how long saves (by length) and Shares took, each as a middle and a slow (95th percentile) time, and the upload speed as a range;
+- problems: crashes, freezes, failed saves and Shares;
+- use: saves made with a hotkey or from Rekodr's window, editor opens, Shares as files or links, your Max size setting, the usual clip length as a range, and the buffer's length.
+Never names, paths, window titles, games' or clips' names, accounts or links. Your settings when they change, at most weekly: values only, and for folders, keys and hotkeys only whether you changed them. No paths or files.
 
 Where it goes: Rekodr's service.
 
-How long it is kept: each report is added into totals per day (settings per week) and is not kept by itself, so no row is one person's. The day's totals are deleted after 90 days. The per-game totals of play time and clips for each day, and the weekly settings totals, are kept.
+How long it is kept: each report is added into totals per day (settings per week) and is not kept by itself, so no row is one person's. The day's totals are deleted after 90 days. The "how Rekodr runs" part is kept as one row per report, with no address, account or id that ties it to you or to your other reports, and deleted after 90 days. The per-game totals of play time and clips for each day, and the weekly settings totals, are kept.
 
 How to turn it off: No thanks on the setup's "Help development?" page, or Options > General > Privacy > "Send usage stats".
 

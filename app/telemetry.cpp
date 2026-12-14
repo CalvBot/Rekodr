@@ -150,6 +150,9 @@ static TelGame *tel_game(const char *key)
 // A save that finished: a clip, a session or a Keep, or a share copy.
 static void telemetry_on_save(const Event &e)
 {
+    if (e.a == SAVE_EV_STARTED || e.a == SAVE_EV_DONE || e.a == SAVE_EV_FAILED)
+        if (const SaveJobView *pv = save_view((u32)(e.b & 0xffffffff)))
+            perf_on_save(e.a == SAVE_EV_STARTED ? 0 : e.a == SAVE_EV_DONE ? 1 : 2, *pv);
     if (e.a != SAVE_EV_DONE) return;
     const SaveJobView *v = save_view((u32)(e.b & 0xffffffff));
     if (!v) return;
@@ -207,8 +210,9 @@ static i32 tel_games_pick(const TelGame *games, i32 n, TelGame *out)
 
 static void wu_running(char out[32]);
 
-// The report's JSON, with the counts in c and the games in games.
-static void tel_stats_json(const StatCounts &c, const TelGame *games, i32 game_count, char *out, i32 cap)
+// The report's JSON, with the counts in c, the games in games and perf's object (perf.cpp; "" for none).
+static void tel_stats_json(const StatCounts &c, const TelGame *games, i32 game_count, const char *perf, char *out,
+                           i32 cap)
 {
     const Config &cfg = g_app.config;
     char win[32], enc[80];
@@ -226,7 +230,8 @@ static void tel_stats_json(const StatCounts &c, const TelGame *games, i32 game_c
     }
     char worker[32] = "";
     if (cfg.r2_account[0]) wu_running(worker);
-    if (k < cap) snprintf(out + k, cap - k, worker[0] ? "],\"worker\":\"%s\"}" : "]}", worker);
+    if (k < cap) k += snprintf(out + k, cap - k, worker[0] ? "],\"worker\":\"%s\"" : "]", worker);
+    if (k < cap) snprintf(out + k, cap - k, perf[0] ? ",\"perf\":%s}" : "}", perf);
 }
 
 // The settings report's "settings" object, from c, with d the defaults: SETTINGS_SENT's names only, each a plain
@@ -675,6 +680,7 @@ static void telemetry_tick()
     const Config &c = g_app.config;
     if (!c.setup_done) return; // nothing is counted or sent before the player has answered the setup's questions
     if (!g_tel.loaded) tel_load();
+    if (c.send_stats) perf_tick();
     crash_tick(tel_unix_now());
 
     bool strained = g_app.recorder.strain.s[0] != 0;
@@ -732,6 +738,7 @@ static void telemetry_tick()
             g_tel.game_count = kept;
             g_tel.sent = now;
             tel_save();
+            perf_sent();
         } else g_tel.next_try = now + 3600;
         InterlockedExchange(&g_tel.stats_busy, 0);
         return;
@@ -739,8 +746,10 @@ static void telemetry_tick()
     if (busy || !c.send_stats || !c.game_lookup || !g_gamedb.service[0] || now - g_tel.sent < STATS_EVERY_S || now < g_tel.next_try) return;
     g_tel.sending = g_tel.counts;
     g_tel.games_sending_count = tel_games_pick(g_tel.games, g_tel.game_count, g_tel.games_sending);
-    char *json = (char *)malloc(4096);
-    tel_stats_json(g_tel.sending, g_tel.games_sending, g_tel.games_sending_count, json, 4096);
+    static char perf[3072];
+    perf_report(perf, sizeof perf);
+    char *json = (char *)malloc(8192);
+    tel_stats_json(g_tel.sending, g_tel.games_sending, g_tel.games_sending_count, perf, json, 8192);
     InterlockedExchange(&g_tel.stats_busy, 1);
     g_tel.stats_thread = thread_start(tel_stats_thread, json);
 }
@@ -835,4 +844,5 @@ static void telemetry_stop()
     HANDLE both[] = {g_tel.stats_thread, g_tel.fb_thread, g_tel.settings_thread};
     for (HANDLE h : both)
         if (h) WaitForSingleObject(h, 5000);
+    perf_stop();
 }

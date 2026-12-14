@@ -1922,6 +1922,7 @@ static void tl_play_update()
         if (!tl.play_shown && running) {
             tl.play_shown = true;
             log_line("timeline: playing %llu ms after Play", ms - tl.play_asked);
+            perf_sample(PERF_PLAY, (i64)(ms - tl.play_asked));
         } else if (running && tl.play_shown && ms - tl.play_frame_ms > TL_PLAY_STALL_MS && tl.play_stalls < 50) {
             tl.play_stalls++;
             log_line("timeline: stall of %llu ms at %.2f s of a %.0f s piece%s", ms - tl.play_frame_ms, p.pos,
