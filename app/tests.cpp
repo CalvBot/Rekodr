@@ -2042,14 +2042,14 @@ TEST(test_export_media)
         Path card = lib_cache_file(root, lt.key, L".card.jpg");
         for (i32 pass = 0; pass < 2; pass++) { // made, then read back
             i32 cw = 0, ch = 0;
-            u32 *cp = wic ? lib_card_frame(wic, lt, root, &cw, &ch) : 0;
-            T(cp && cw == 320 && ch == 180 && !lib_dark(cp, cw, ch, cw) && path_exists(card.s));
+            u32 *cp = wic ? lib_card_frame(wic, &link, lt, root, &cw, &ch) : 0;
+            T(cp && cw == 160 && ch == 90 && !lib_dark(cp, cw, ch, cw) && path_exists(card.s));
             if (cp) HeapFree(GetProcessHeap(), 0, cp);
         }
         lt.path = path_join(root, L"none.mp4");
         lt.key = 0x5678;
         i32 cw = 0, ch = 0;
-        T(!(wic && lib_card_frame(wic, lt, root, &cw, &ch)) &&
+        T(!(wic && lib_card_frame(wic, &link, lt, root, &cw, &ch)) &&
           !path_exists(lib_cache_file(root, lt.key, L".card.jpg").s));
         DeleteFileW(card.s);
         if (wic) wic->Release();

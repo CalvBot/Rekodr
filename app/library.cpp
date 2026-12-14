@@ -867,6 +867,48 @@ done:
     return pixels;
 }
 
+// Writes w x h BGRA pixels to `path` as a JPEG of WIC's `quality` (0 to 1). False, and no file, if it fails.
+static bool wic_save_jpeg(IWICImagingFactory *wic, const u32 *px, i32 w, i32 h, f32 quality, const wchar_t *path)
+{
+    IWICBitmap *bmp = 0;
+    IWICFormatConverter *conv = 0;
+    IWICStream *stream = 0;
+    IWICBitmapEncoder *enc = 0;
+    IWICBitmapFrameEncode *frame = 0;
+    IPropertyBag2 *props = 0;
+    bool ok = false;
+    if (FAILED(wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppBGRA, w * 4, w * h * 4, (BYTE *)px, &bmp)))
+        goto done;
+    if (FAILED(wic->CreateFormatConverter(&conv)) ||
+        FAILED(conv->Initialize(bmp, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, 0, 0,
+                                WICBitmapPaletteTypeCustom)))
+        goto done;
+    if (FAILED(wic->CreateStream(&stream)) || FAILED(stream->InitializeFromFilename(path, GENERIC_WRITE))) goto done;
+    if (FAILED(wic->CreateEncoder(GUID_ContainerFormatJpeg, 0, &enc)) ||
+        FAILED(enc->Initialize(stream, WICBitmapEncoderNoCache)) || FAILED(enc->CreateNewFrame(&frame, &props)))
+        goto done;
+    {
+        PROPBAG2 opt = {};
+        opt.pstrName = (LPOLESTR)L"ImageQuality";
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_R4;
+        v.fltVal = quality;
+        props->Write(1, &opt, &v);
+    }
+    ok = SUCCEEDED(frame->Initialize(props)) && SUCCEEDED(frame->SetSize(w, h)) &&
+         SUCCEEDED(frame->WriteSource(conv, 0)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit());
+done:
+    if (props) props->Release();
+    if (frame) frame->Release();
+    if (enc) enc->Release();
+    if (stream) stream->Release();
+    if (conv) conv->Release();
+    if (bmp) bmp->Release();
+    if (!ok) DeleteFileW(path);
+    return ok;
+}
+
 static void lib_mark_failed(const Path &p)
 {
     HANDLE f = CreateFileW(p.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
@@ -923,25 +965,47 @@ static bool lib_dark(const u32 *px, i32 w, i32 h, i32 stride)
 }
 
 // A card's picture while its file has no strip yet: one frame, at the strip's frame `poster` or the next of them
-// that isn't near black, read straight from the file (a fraction of a second, where a strip takes seconds) and kept
-// as <key>.card.jpg. The strip itself is made when something needs it (hover-scrub, the editors).
-static u32 *lib_card_frame(IWICImagingFactory *wic, const LibTask &t, const Path &cache, i32 *w, i32 *h)
+// that isn't near black, 320 wide, read straight from the file by `link`'s scrub worker (a fraction of a second,
+// where a strip takes seconds) and kept as <key>.card.jpg. The strip itself is made when something needs it
+// (hover-scrub, the editors).
+static u32 *lib_card_frame(IWICImagingFactory *wic, ScrubLink *link, const LibTask &t, const Path &cache, i32 *w,
+                           i32 *h)
 {
     Path card = lib_cache_file(cache, t.key, L".card.jpg");
     if (path_exists(card.s)) return wic_load(wic, card.s, w, h);
     if (t.duration <= 0) return 0;
-    Path tmp = {};
-    swprintf(tmp.s, MAX_PATH, L"%s.%lu.tmp.jpg", card.s, GetCurrentThreadId());
     u32 *px = 0;
     for (i32 k = 0; k < 4; k++) {
         i32 f = (t.poster + k) % LIB_STRIP_FRAMES;
-        i64 at = (i64)(t.duration * 1e6 * f / LIB_STRIP_FRAMES);
-        if (!export_jpeg(t.path, f ? at : MEDIA_NONE, 0, false, "scale=320:-2:flags=bilinear", 6, 30000, tmp)) break;
+        ScrubAsk a = {};
+        a.file = t.path;
+        a.at = t.duration * f / (f64)LIB_STRIP_FRAMES;
+        a.max_w = 320;
+        a.max_h = 320 * 4;
+        ScrubAnswer ans;
+        u8 *got = 0;
+        if (!scrub_ask(link, a, &ans, &got)) {
+            char f8[MAX_PATH * 3];
+            wide_to_utf8(t.path.s, f8, sizeof f8);
+            log_line("library: no card picture from %s: %s", f8, ans.err);
+            free(got);
+            break;
+        }
         if (px) HeapFree(GetProcessHeap(), 0, px);
-        px = wic_load(wic, tmp.s, w, h);
+        size_t n = (size_t)ans.w * ans.h * 4;
+        px = (u32 *)HeapAlloc(GetProcessHeap(), 0, n);
+        if (px) memcpy(px, got, n);
+        free(got);
+        *w = ans.w;
+        *h = ans.h;
         if (!px || !lib_dark(px, *w, *h, *w)) break;
     }
-    if (!(px && MoveFileExW(tmp.s, card.s, MOVEFILE_REPLACE_EXISTING))) DeleteFileW(tmp.s);
+    if (px) {
+        Path tmp = {};
+        swprintf(tmp.s, MAX_PATH, L"%s.%lu.tmp.jpg", card.s, GetCurrentThreadId());
+        if (!(wic_save_jpeg(wic, px, *w, *h, 0.85f, tmp.s) && MoveFileExW(tmp.s, card.s, MOVEFILE_REPLACE_EXISTING)))
+            DeleteFileW(tmp.s);
+    }
     return px;
 }
 
@@ -969,7 +1033,7 @@ static void lib_add_result(const LibResult &r)
     event_post(e);
 }
 
-static void lib_picture(IWICImagingFactory *wic, const LibTask &t, const Path &cache)
+static void lib_picture(IWICImagingFactory *wic, ScrubLink *link, const LibTask &t, const Path &cache)
 {
     LibResult r = {};
     r.key = t.key;
@@ -979,7 +1043,7 @@ static void lib_picture(IWICImagingFactory *wic, const LibTask &t, const Path &c
     i32 w = 0, h = 0;
     u32 *px = 0;
     if (!r.strip && !path_exists(jpg.s)) {
-        px = wic ? lib_card_frame(wic, t, cache, &w, &h) : 0;
+        px = wic ? lib_card_frame(wic, link, t, cache, &w, &h) : 0;
         r.pixels = px;
         r.w = w;
         r.h = h;
@@ -1044,6 +1108,9 @@ static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Pat
     lib_add_result(r);
 }
 
+// Each library thread's own scrub worker, for card pictures
+static ScrubLink g_lib_scrub[COUNT(g_lib.threads)];
+
 static DWORD WINAPI lib_thread(void *arg)
 {
     i32 me = (i32)(intptr_t)arg;
@@ -1103,7 +1170,7 @@ static DWORD WINAPI lib_thread(void *arg)
         } else if (t.kind == LT_POSTER) {
             lib_poster_read(wic, t, cache);
         } else {
-            lib_picture(wic, t, cache);
+            lib_picture(wic, &g_lib_scrub[me], t, cache);
             AcquireSRWLockExclusive(&g_lib.lock);
             g_lib.drawing[me] = 0;
             ReleaseSRWLockExclusive(&g_lib.lock);
