@@ -1678,6 +1678,10 @@ static bool media_frame(const Path &path, f64 at_s, i32 max_w, i32 max_h, u8 **p
         AVStream *st = f->streams[vs];
         const AVCodec *c = avcodec_find_decoder(st->codecpar->codec_id);
         dec = c ? avcodec_alloc_context3(c) : 0;
+        // Rekodr's footage is 1440p RGB H.264, about 11 ms a frame on one thread, and a frame 1.5 s into its segment
+        // decodes ~90 frames: on every core that's ~4x quicker. The worker runs below normal priority, so a game
+        // still comes first.
+        if (dec) dec->thread_count = 0;
         if (!dec || avcodec_parameters_to_context(dec, st->codecpar) < 0 || avcodec_open2(dec, c, 0) < 0) {
             snprintf(err, err_cap, "no decoder for %s", avcodec_get_name(st->codecpar->codec_id));
             goto done;
