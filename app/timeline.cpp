@@ -4722,7 +4722,10 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         ImVec2 v0, v1;
         player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
         dl->AddImage((ImTextureID)(intptr_t)pl.srv, v0, v1, uv0, uv1);
+        g_uit_seen.preview = 2;
+        g_uit_seen.player_frames = pl.frames;
     } else if (live_pic && lw > 0 && lh > 0) {
+        g_uit_seen.preview = 3;
         f32 k = ImMin(pw / (f32)lw, ph / (f32)lh), fw = floorf(lw * k), fh2 = floorf(lh * k);
         ImVec2 v0(floorf(p0.x + (pw - fw) / 2), floorf(p0.y + (ph - fh2) / 2));
         dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, ImVec2(v0.x + fw, v0.y + fh2), uv0, uv1);
@@ -4736,6 +4739,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         else if (want_key || busy_play) // the last one shown, until the new one is ready
             frame = tl_frame_find(tl.shown_key);
         if (frame) dl->AddImageRounded((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1, col32(0xffffff), pr);
+        if (frame) g_uit_seen.preview = 1;
         char when[16], msg[200] = "";
         if (pl.error[0]) str_set(msg, "This stretch couldn't be played");
         else if (!b.seg_count) str_set(msg, "No footage");
@@ -5858,6 +5862,7 @@ static void screen_timeline()
         ImGui::SetCursorScreenPos(ImVec2(x, ty));
         kit_next_tip(active ? "Pause" : "Play", "Space");
         if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0)) tl_play_toggle();
+        uit_target("Play", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         x += fh + 12 * s;
         // A time in the bar (the playhead's, In, Out), showing `shown`: a click turns it into a box to type a time in,
         // in its place. True while the box is there, so the caller leaves the text out.
