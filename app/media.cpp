@@ -56,6 +56,8 @@ struct MediaJob {
     bool        below_normal;   // its threads give way to everything else on the PC
     // Polled about every 50 ms from the calling thread: true stops the job
     bool      (*cancelled)(void *ctx);
+    // Polled with `cancelled`: while true the job waits, its encoders idle (0 = never)
+    bool      (*hold)(void *ctx);
     // About every 100 ms: how far the output has got and how fast (1 = real time)
     void      (*progress)(void *ctx, i64 out_us, f64 speed);
     void       *ctx;
@@ -1447,6 +1449,10 @@ static i32 media_run(MediaJob *j)
             last_poll = now;
             ReleaseSRWLockExclusive(&r->lock);
             if (j->cancelled && j->cancelled(j->ctx)) cancelled = true;
+            while (!cancelled && j->hold && j->hold(j->ctx)) {
+                Sleep(50);
+                if (j->cancelled && j->cancelled(j->ctx)) cancelled = true;
+            }
             if (j->progress && header && now - last_report >= 100) {
                 last_report = now;
                 f64 secs = (now - started) / 1000.0;

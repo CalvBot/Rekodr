@@ -699,6 +699,8 @@ static void tl_share_poll()
 {
     Timeline &tl = g_app.timeline;
     tl_share_clip_poll();
+    if ((tl.share_step == TL_SHARE_SAVING || tl.share_step == TL_SHARE_READING) && share_presses() != tl.share_presses)
+        return tl_share_end(false, "Cancelled"); // a newer Share was pressed: its clip goes on saving
     if (tl.share_step == TL_SHARE_SAVING) {
         SaveJobView *v = save_view(tl.share_save);
         if (v && v->state < SAVE_DONE) return;
@@ -714,7 +716,7 @@ static void tl_share_poll()
             return tl_share_end(true, "Copied, ready to paste");
         }
         tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, tl.share_lib_key, tl.share_host,
-                              tl.share_run_h, tl_share_kind());
+                              tl.share_run_h, tl_share_kind(), "timeline");
         if (!tl.share) return tl_share_end(false, "Share is busy: try again in a moment");
         tl.share_step = TL_SHARE_RUNNING;
     } else if (tl.share_step == TL_SHARE_RUNNING) {
@@ -730,6 +732,29 @@ static void tl_share_poll()
 
 static bool tl_save(SaveKind kind, bool edit);
 static bool tl_has_video(const BufferIdx &b, i64 a, i64 z);
+
+// A Share pressed in the Timeline for [a, z] (to `host`, as `pick`): the newest press wins. The same Share running
+// already is left to run (false). Another running here stops (its copy and upload); a clip saved for it goes on
+// saving, as every save finishes. Any other Share running elsewhere is cancelled too (share_press).
+static bool tl_share_replace(i64 a, i64 z, const char *host, u8 pick)
+{
+    Timeline &tl = g_app.timeline;
+    u64 key = fnv64(&a, sizeof a);
+    key = fnv64(&z, sizeof z, key);
+    key = fnv64(host ? host : "", host ? strlen(host) : 0, key);
+    key = fnv64(&pick, sizeof pick, key);
+    key = fnv64(&g_app.config.share_height, sizeof g_app.config.share_height, key);
+    if (tl_sharing() && key == tl.share_key) return false;
+    if (tl_sharing()) {
+        log_line("timeline: its Share is replaced by a newer one");
+        tl.share_clip = 0;
+        tl_share_end(false, "Cancelled");
+    }
+    share_press(key);
+    tl.share_key = key;
+    tl.share_presses = share_presses();
+    return true;
+}
 
 // Stops a running Share at whichever step it's on. A read already under way finishes on its own and is ignored.
 static void tl_share_cancel()
@@ -912,7 +937,9 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
 static void tl_clip_act(u8 act, const char *host = 0, u8 pick = SHARE_PICK_RULE)
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || tl_sharing() || tl.ask_act) return;
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || (tl_sharing() && act != TL_ACT_SHARE) || tl.ask_act)
+        return;
+    if (act == TL_ACT_SHARE && !tl_share_replace(tl.sel_in, tl.sel_out, host, pick)) return;
     if (act == TL_ACT_SHARE) tl.share_pick = pick;
     saved_load();
     bool exact;
@@ -3111,7 +3138,7 @@ static void tl_row_saving(const TlSaveRow &row, f32 w);
 static bool tl_share_row(const TlSaveRow &row, const char *host, u8 pick)
 {
     Timeline &tl = g_app.timeline;
-    if (tl_sharing() || !row.job) return false;
+    if (!row.job || !tl_share_replace(row.a, row.z, host, pick)) return false;
     tl.share_pick = pick;
     MediaInfo m = tl_share_guess();
     m.duration = (f64)(row.z - row.a) / 1e6;

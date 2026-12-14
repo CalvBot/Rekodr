@@ -5329,15 +5329,15 @@ TEST(test_session_change_game)
     g_app.config = keep;
 }
 
-// A Share's or a link's copy of the buffer goes in the copy lane, beside a clip's save in the other; an edit's goes
-// with the clips. Cancelling takes a queued job out of its own lane. No worker runs: the requests are only read.
+// Share's and links' copies go in the share lane, of the buffer or of a file, beside a clip's save in the other.
+// Cancelling takes a queued job out of its own lane. No worker runs: the requests are only read.
 TEST(test_save_lanes)
 {
     save_stop();
     static Saving keep_saving;
     keep_saving = g_app.saving;
-    g_save_q.thread = g_copy_q.thread = GetCurrentThread(); // pseudo handles: save_queue starts no worker
-    g_save_q.count = g_copy_q.count = 0;
+    g_save_q.thread = g_share_q.thread = GetCurrentThread(); // pseudo handles: save_queue starts no worker
+    g_save_q.count = g_share_q.count = 0;
     i64 t = 1000000000000ll;
     static EditJob e;
     e = {};
@@ -5345,13 +5345,205 @@ TEST(test_save_lanes)
     u32 clip = save_range(t, t + 5000000, SAVE_CLIP, "");
     e.src.s[0] = L'x';
     u32 edit = save_edit(SAVE_SHARE, e);
-    T(copy && clip && edit && g_copy_q.count == 1 && g_copy_q.items[0].id == copy && g_save_q.count == 2 &&
-      g_save_q.items[0].id == clip && g_save_q.items[1].id == edit);
+    e.src.s[0] = L'x';
+    u32 keep = save_edit(SAVE_KEEP, e);
+    T(copy && clip && edit && keep && g_share_q.count == 2 && g_share_q.items[0].id == copy &&
+      g_share_q.items[1].id == edit && g_save_q.count == 2 && g_save_q.items[0].id == clip &&
+      g_save_q.items[1].id == keep);
     save_cancel(copy);
-    T(g_copy_q.count == 0 && g_save_q.count == 2 && save_view(copy)->state == SAVE_CANCELLED);
-    g_save_q.count = g_copy_q.count = 0;
-    g_save_q.thread = g_copy_q.thread = 0;
+    T(g_share_q.count == 1 && g_save_q.count == 2 && save_view(copy)->state == SAVE_CANCELLED);
+    g_save_q.count = g_share_q.count = 0;
+    g_save_q.thread = g_share_q.thread = 0;
     g_app.saving = keep_saving;
+}
+
+// Share has the GPU's encoder first: a save lane job encoding on the GPU is held while the share lane runs one, and
+// carries on after; a cancel ends a hold. Only a GPU encoder's job gets the hold (save_media sets it).
+TEST(test_save_held_for_share)
+{
+    static SaveWork keep_work;
+    keep_work = g_save_work;
+    g_save_work.req = {};
+    g_save_work.req.id = 777;
+    bool stops[2] = {g_save_q.stop, g_share_q.stop};
+    g_save_q.stop = g_share_q.stop = false;
+    InterlockedExchange(&g_share_busy, 0);
+    T(!save_media_hold(&g_save_work) && !g_save_held);
+    InterlockedExchange(&g_share_busy, 1);
+    T(save_media_hold(&g_save_work) && g_save_held);
+    InterlockedExchange(&g_share_busy, 0);
+    T(!save_media_hold(&g_save_work) && !g_save_held);
+    static MediaJob j;
+    media_job_reset(&j);
+    str_set(media_add_output(&j, "vout", false)->encoder, "libx264");
+    media_add_output(&j, "1:a", true);
+    T(!media_gpu_out(j));
+    str_set(media_add_output(&j, "vcam", false)->encoder, "h264_nvenc");
+    T(media_gpu_out(j) == &j.out[2]);
+    // What a job did to the video, for Share's log
+    g_save_work.method[0] = 0;
+    edit_encoder(&j.out[0], VENDOR_CPU, 5000);
+    save_method_note(&g_save_work, j);
+    T(!strcmp(g_save_work.method, "re-encode libx264 medium"));
+    media_job_reset(&j);
+    media_add_output(&j, "0:v", true);
+    g_save_work.method[0] = 0;
+    save_method_note(&g_save_work, j);
+    T(!strcmp(g_save_work.method, "stream copy"));
+    g_save_work = keep_work;
+    g_save_q.stop = stops[0], g_share_q.stop = stops[1];
+}
+
+// Share's timings, measured, only with REKODR_SHARE_BENCH set to a clip (a copy of real footage): the Share is that
+// clip squeezed to a third of its size with no sound. REKODR_SHARE_BENCH_SAVE is the save run beside it (a Keep's
+// re-encode at constant quality on the GPU), else the same clip. Each is timed as Share made it before (p6 in two
+// passes, picked by how busy the GPU is with the save running on) and now (p1 in one pass, the save held).
+static f64 bench_encode(const Path &src, const Path &out, u8 vendor, i32 kbps, bool fast, i64 *bytes)
+{
+    static MediaJob j;
+    media_job_reset(&j);
+    media_add_input(&j, src, false);
+    j.graph = "[0:v]null[vout]";
+    edit_encoder(media_add_output(&j, "vout", false), vendor, kbps, fast);
+    j.out_path = out;
+    str_set(j.out_format, "mp4");
+    u64 t0 = GetTickCount64();
+    i32 code = media_run(&j);
+    f64 s = (GetTickCount64() - t0) / 1000.0;
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    *bytes = GetFileAttributesExW(out.s, GetFileExInfoStandard, &fa)
+                 ? (i64)(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) : 0;
+    DeleteFileW(out.s);
+    return code == 0 ? s : -1;
+}
+
+struct BenchSave {
+    Path          src, out;
+    f64           secs;
+    volatile LONG done;
+};
+
+static DWORD WINAPI bench_save_thread(void *arg)
+{
+    BenchSave *b = (BenchSave *)arg;
+    SaveWork *w = &g_save_work;
+    w->req = {};
+    w->req.id = 900001;
+    w->req.kind = SAVE_KEEP;
+    media_job_reset(&w->job);
+    media_add_input(&w->job, b->src, false);
+    w->job.graph = "[0:v]null[vout]";
+    edit_encoder(media_add_output(&w->job, "vout", false), VENDOR_NVENC, 0);
+    w->job.out_path = b->out;
+    str_set(w->job.out_format, "mp4");
+    char err[256];
+    u64 t0 = GetTickCount64();
+    i32 code = save_media(w, err, sizeof err);
+    b->secs = code == 0 ? (GetTickCount64() - t0) / 1000.0 : -1;
+    DeleteFileW(b->out.s);
+    InterlockedExchange(&b->done, 1);
+    return 0;
+}
+
+TEST(test_share_bench)
+{
+    wchar_t clip[MAX_PATH], save_src[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"REKODR_SHARE_BENCH", clip, MAX_PATH)) return;
+    if (!GetEnvironmentVariableW(L"REKODR_SHARE_BENCH_SAVE", save_src, MAX_PATH)) wcscpy(save_src, clip);
+    static SaveWork keep_work;
+    keep_work = g_save_work;
+    bool stops[2] = {g_save_q.stop, g_share_q.stop};
+    g_save_q.stop = g_share_q.stop = false;
+    Path src = {}, out = {};
+    wcscpy(src.s, clip);
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(out.s, MAX_PATH, L"%srekodr-bench-share-%u.mp4", temp, GetCurrentProcessId());
+    static MediaProbe p;
+    char err[256];
+    T(media_probe(src, &p, err, sizeof err) && p.duration > 1);
+    i64 src_bytes = 0;
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (GetFileAttributesExW(src.s, GetFileExInfoStandard, &fa))
+        src_bytes = (i64)(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow);
+    i64 limit = src_bytes / 3;
+    i32 kbps = (i32)(limit * (1 - SHARE_MARGIN) * 8 * 0.98 / 1000 / p.duration);
+    printf("share bench: %.1f s clip, %.1f MB, squeezed to %.1f MB at %d kbps\n", p.duration, src_bytes / SHARE_MIB,
+           limit / SHARE_MIB, kbps);
+    // A squeezed Share alone
+    i64 b6 = 0, b1 = 0;
+    f64 s6 = bench_encode(src, out, VENDOR_NVENC, kbps, false, &b6);
+    f64 s1 = bench_encode(src, out, VENDOR_NVENC, kbps, true, &b1);
+    printf("  squeezed alone: p6 two passes %.1f s (%.1f MB), p1 one pass %.1f s (%.1f MB)\n", s6, b6 / SHARE_MIB, s1,
+           b1 / SHARE_MIB);
+    T(s6 > 0 && s1 > 0 && b1 <= limit);
+    // A squeezed Share pressed while a save re-encodes on the GPU: before, and now
+    for (i32 now = 0; now < 2; now++) {
+        static BenchSave bs;
+        bs = {};
+        wcscpy(bs.src.s, save_src);
+        swprintf(bs.out.s, MAX_PATH, L"%srekodr-bench-save-%u.mp4", temp, GetCurrentProcessId());
+        HANDLE th = CreateThread(0, 0, bench_save_thread, &bs, 0, 0);
+        Sleep(2000); // the save is encoding
+        u64 t0 = GetTickCount64();
+        if (now) {
+            InterlockedExchange(&g_share_busy, 1);
+            share_lane_wait_held();
+        }
+        f64 load = gpu_encode_load();
+        u8 vendor = load >= EXPORT_GPU_BUSY ? VENDOR_CPU : VENDOR_NVENC;
+        i64 bytes = 0;
+        f64 enc = bench_encode(src, out, vendor, kbps, now == 1, &bytes);
+        f64 share_s = (GetTickCount64() - t0) / 1000.0;
+        InterlockedExchange(&g_share_busy, 0);
+        WaitForSingleObject(th, INFINITE);
+        CloseHandle(th);
+        printf("  during a save, %s: GPU encoder %.0f%% busy -> %s, share %.1f s (encode %.1f s, %.1f MB), "
+               "save %.1f s\n",
+               now ? "now (save held)" : "before", load, vendor == VENDOR_CPU ? "CPU" : "NVENC", share_s, enc,
+               bytes / SHARE_MIB, bs.secs);
+        T(enc > 0 && bs.secs > 0 && bs.done);
+    }
+    g_save_work = keep_work;
+    g_save_q.stop = stops[0], g_share_q.stop = stops[1];
+}
+
+// A Share squeezed under its max size takes NVENC's fastest preset in one pass; any other sized copy two passes of
+// p6, and a constant quality p5.
+TEST(test_share_fast_preset)
+{
+    MediaOut o = {};
+    edit_encoder(&o, VENDOR_NVENC, 6000, true);
+    T(!strcmp(o.encoder, "h264_nvenc") && strstr(o.opts, "preset=p1") && !strstr(o.opts, "multipass") &&
+      strstr(o.opts, "rc=cbr b=6000k"));
+    edit_encoder(&o, VENDOR_NVENC, 6000);
+    T(strstr(o.opts, "preset=p6") && strstr(o.opts, "multipass=fullres"));
+    edit_encoder(&o, VENDOR_NVENC, 0, true);
+    T(strstr(o.opts, "preset=p5 rc=vbr"));
+    edit_encoder(&o, VENDOR_CPU, 6000, true);
+    T(strstr(o.opts, "preset=medium"));
+}
+
+// The newest Share pressed wins: one running for the same press is that Share; any other running is cancelled,
+// marked replaced, with no sound and nothing on the clipboard; an edit's quiet link update runs on.
+TEST(test_share_press)
+{
+    static ShareJob keep[COUNT(g_share.jobs)];
+    memcpy(keep, g_share.jobs, sizeof keep);
+    u32 keep_next = g_share.next_id;
+    memset(g_share.jobs, 0, sizeof g_share.jobs);
+    ShareJob &a = g_share.jobs[0], &q = g_share.jobs[1], &d = g_share.jobs[2];
+    a.v.id = 1, a.v.state = SHARE_MAKING, a.press = 11, a.started_ms = GetTickCount64();
+    q.v.id = 2, q.v.state = SHARE_UPLOADING, q.press = 22, q.quiet = true;
+    d.v.id = 3, d.v.state = SHARE_DONE, d.press = 33;
+    u32 n = share_presses();
+    T(share_press(11) == 1 && share_presses() == n && a.v.state == SHARE_MAKING);
+    T(share_press(44) == 0 && share_presses() == n + 1);
+    T(a.v.state == SHARE_FAILED && a.v.replaced && a.cancelled && !strcmp(a.v.error, "Cancelled"));
+    T(q.v.state == SHARE_UPLOADING && !q.v.replaced && d.v.state == SHARE_DONE && !d.v.replaced);
+    T(share_press(11) == 0); // a press for what was replaced is a new Share
+    memcpy(g_share.jobs, keep, sizeof keep);
+    g_share.next_id = keep_next;
 }
 
 // The layers are kept back to the buffer's oldest footage, or further for a session whose footage is in another

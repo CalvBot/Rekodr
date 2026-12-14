@@ -847,6 +847,7 @@ struct ShareJobView {
     char       path[MAX_PATH * 3]; // the file (UTF-8), for a link the copy uploaded
     char       url[512];       // a link's address
     char       error[256];
+    bool       replaced;       // cancelled by a newer Share (share_press): nothing was given out for it
 };
 
 // Starts Share for the file at `path`. `edit` 0 shares the whole file; the editor passes its own record. `name` is
@@ -855,9 +856,11 @@ struct ShareJobView {
 // A link made before on the same host for the same clip and edit is given again; a bucket link of the clip that
 // plays gets the clip as it is now and is given again. `quiet` only updates such a link, with nothing on the
 // clipboard. Returns the job, 0 when it couldn't start (share_job(0).error doesn't exist: the caller says "busy,
-// try again") or, quiet, when there is nothing to update.
+// try again") or, quiet, when there is nothing to update. `from` names where it was pressed, for the log. The newest
+// press wins: a Share still running for anything else is cancelled (share_press).
 static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
-                       const char *name, const char *game, u64 lib_key, const char *host = 0, bool quiet = false);
+                       const char *name, const char *game, u64 lib_key, const char *host = 0, bool quiet = false,
+                       const char *from = "");
 static ShareJobView share_job(u32 id);
 static void share_cancel(u32 id);
 
@@ -888,12 +891,15 @@ struct SaveJobView {
     i64       from_us, to_us;
     bool      trimmed;   // from_us was moved later because the buffer didn't reach back that far
     bool      quiet;     // EditJob.quiet: ends with no sound or popup
+    bool      announce;  // a hotkey or the pipe saved it: it plays its sound as it's saved (one from Rekodr's window
+                         // doesn't: the player is looking)
     bool      source;    // a clip kept as recorded, whatever its game's save height (the timeline's saves)
     f32       progress;  // 0..1 while running
     char      name[256]; // the name asked for; empty = named after the game played most
     char      path[512]; // the output file once known (UTF-8)
     char      game[96];  // the game played most in it, once known; empty for none or when it isn't known
     char      game_exe[64]; // that game's exe (lower case), for its own choices (how Clip saved shows)
+    char      method[96];   // what it did to the video, once it ends: "stream copy", "re-encode h264_nvenc p1", ...
     char      error[512];
 };
 
@@ -1248,6 +1254,8 @@ struct Timeline {
     u32           share_for;        // the save whose row's Share button shows the running Share, 0 = none
     bool          share_own;        // the Share started its clip's save: cancelling the Share cancels the save too
     u64           share_started_ms; // GetTickCount64 when the running Share started, for its time in the log
+    u64           share_key;        // what the running Share was pressed for (tl_share_replace)
+    u32           share_presses;    // share_presses() then: a newer press anywhere drops a Share still waiting
     char          share_line[160];  // what it's doing, or how it ended
     // A clip already saved where the selection is (tl_clip_act): asked about, then replaced once the new one is saved
     u8            ask_act;          // TL_ACT_* waiting on "Save and replace" or "Save as new"; 0 = none

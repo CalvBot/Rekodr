@@ -465,10 +465,16 @@ struct ShareJob {
     i32  height;
     bool as_is; // a file picked as File (SHARE_FILE)
     char host[64];
+    // For the log (share_log_end) and share_press
+    u64  press;      // what was pressed: the clip or range, the kind and the host
+    u64  started_ms; // GetTickCount64 at the press
+    u64  out_ms;     // when it went on the clipboard (a link early, before its upload ended), 0 = not yet
+    u32  saves_from; // the saves queued after it started are its copies (g_app.saving.next_id at the press)
 };
 static struct {
     ShareJob jobs[16];
     u32      next_id;
+    u32      presses; // Shares pressed so far (share_press)
 } g_share;
 
 static bool share_holds_save(u32 id)
@@ -489,6 +495,8 @@ static ShareJob *share_new_job()
     return pick;
 }
 
+static void share_log_end(const ShareJob &j);
+
 // Ends a job: the result goes on the clipboard, with the done sound, and is kept for next time.
 static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
 {
@@ -497,10 +505,11 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
     j.v.progress = ok ? 1.0f : 0;
     if (!ok) {
         str_set(j.v.error, error);
-        log_line("share %u: failed: %s", j.v.id, error);
+        share_log_end(j);
         if (!j.cancelled && !j.quiet) sound_event(SOUND_FAILED);
         return;
     }
+    if (!j.out_ms) j.out_ms = GetTickCount64();
     if (j.v.kind == SHARE_LINK) {
         str_set(j.v.url, what);
         if (j.handed || j.quiet) { // on the clipboard already, or not for it
@@ -519,6 +528,7 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
     if (!j.v.reused && j.hash) share_made_add(j.hash, j.lib_key, j.source, what); // a buffer's: once its clip is saved
     else if (j.v.kind != SHARE_LINK) telemetry_shared(); // a made file is counted as its save ends
     log_line("share %u: %s %s", j.v.id, j.v.reused ? "gave again" : "made", what);
+    share_log_end(j);
 }
 
 // Follows the saves and links under way. On EV_SAVE and EV_R2, and whenever a job is looked at.
@@ -551,6 +561,7 @@ static void share_poll()
             else {
                 if (r.early && !j.handed && !j.quiet) { // ready to paste as the last bytes go (r2_early_due)
                     j.handed = true;
+                    j.out_ms = GetTickCount64();
                     str_set(j.v.url, r.url); // the view shows the link as given
                     ImGui::SetClipboardText(r.url);
                     sound_event(SOUND_SHARE_READY);
@@ -632,19 +643,117 @@ static bool share_refused(ShareJob &j, const ShareDecision &d, bool link, bool a
     return false;
 }
 
+// A Share pressed, `press` saying what (the clip or range, the kind, the host): the newest press wins. A Share still
+// running for the same press is that Share: its id. Any other Share running (not an edit's quiet update) is
+// cancelled at once, its copy and upload stopped and its files deleted, with nothing on the clipboard
+// (ShareJobView.replaced). 0 when this press starts a new one.
+static u32 share_press(u64 press)
+{
+    for (const ShareJob &j : g_share.jobs)
+        if (j.v.id && j.v.state < SHARE_DONE && !j.quiet && !j.cancelled && j.press == press) return j.v.id;
+    for (ShareJob &j : g_share.jobs) {
+        if (!j.v.id || j.v.state >= SHARE_DONE || j.quiet || j.cancelled) continue;
+        log_line("share %u: replaced by a newer Share", j.v.id);
+        j.v.replaced = true;
+        share_cancel(j.v.id);
+    }
+    g_share.presses++;
+    return 0;
+}
+
+// Shares pressed so far: a caller that waits before it starts its Share (the Timeline's, for a clip still saving)
+// keeps it, and drops its Share if a newer one was pressed meanwhile.
+static u32 share_presses() { return g_share.presses; }
+
+// Share's first log line for a press: where, what, the settings in force and what it decided, and why.
+static void share_log_press(const ShareJob &j, const char *from, const char *what, const MediaInfo &m, i64 bytes,
+                            const EditRecord *edit, const ShareDecision &d, bool link, bool as_is, const char *host,
+                            i32 days)
+{
+    const Config &c = g_app.config;
+    f64 secs = share_seconds(m, edit);
+    i32 w, h;
+    share_size_of(m, edit, &w, &h);
+    char size[24] = "?", max[24], reco[24];
+    if (bytes > 0) share_size_text(bytes, size, sizeof size);
+    share_size_text(d.max_bytes, max, sizeof max);
+    share_size_text(d.reco_bytes, reco, sizeof reco);
+    i32 floor_pc = (i32)(share_floor(c.share_min_quality) * 100 + 0.5);
+    char decided[160];
+    if (host) snprintf(decided, sizeof decided, "a link to %s, as picked", d.host_label);
+    else if (link && d.kind != SHARE_LINK) snprintf(decided, sizeof decided, "a link, as picked, %s", d.host_label);
+    else if (as_is) snprintf(decided, sizeof decided, "a file at its recommended size, as picked");
+    else if (d.kind == SHARE_AS_IS) snprintf(decided, sizeof decided, "under %s -> a file as is", max);
+    else if (d.kind == SHARE_SQUEEZED)
+        snprintf(decided, sizeof decided, "over %s, fits at the floor %d%% -> squeezed to %s", max, floor_pc, max);
+    else if (d.link_ok) snprintf(decided, sizeof decided, "over %s even at the floor %d%% -> a link, %s", max, floor_pc,
+                                 d.host_label);
+    else snprintf(decided, sizeof decided, "over %s even at the floor %d%%, and no host for a link", max, floor_pc);
+    char link_days[24];
+    link_days_text(days >= 0 ? days : c.share_link_days, link_days, sizeof link_days);
+    log_line("share %u: pressed in %s: %s, %.1f s, %dx%d %.0f fps, %.0f kbps, %s | max %.0f MB, floor %d%%, Share size "
+             "%d, bucket %s, uploaders [%s], social copy %.0f MB, links last %s, %.0f kbps recommended | %s, "
+             "recommended %s: %s",
+             j.v.id, from && from[0] ? from : "?", what, secs, w, h, m.fps,
+             bytes > 0 && secs > 0 ? bytes / 125.0 / secs : 0,
+             size, c.share_max_mb, floor_pc, c.share_height, share_hosts().bucket ? "on" : "off", c.link_uploaders,
+             c.social_copy_mb, link_days, share_reco_kbps(w, h, m.fps), link ? "link" : "file", reco, decided);
+}
+
+// Share's last log line for a job: how it ended, what it gave and its size, how long to the clipboard and to done,
+// and what its copies did to the video (SaveJobView.method).
+static void share_log_end(const ShareJob &j)
+{
+    u64 now = GetTickCount64();
+    f64 took = j.started_ms ? (now - j.started_ms) / 1000.0 : 0;
+    if (j.v.state == SHARE_FAILED) {
+        const char *how = j.v.replaced ? "replaced" : j.cancelled ? "cancelled" : "failed";
+        log_line("share %u: %s after %.1f s%s%s", j.v.id, how, took, j.cancelled ? "" : ": ",
+                 j.cancelled ? "" : j.v.error);
+        return;
+    }
+    char methods[400] = "";
+    i32 n = 0;
+    for (i32 i = 0; i < COUNT(g_app.saving.jobs); i++) {
+        const SaveJobView &s = g_app.saving.jobs[i];
+        if (!s.id || s.id <= j.saves_from || (s.kind != SAVE_SHARE && s.kind != SAVE_LINK) || !s.method[0]) continue;
+        n += snprintf(methods + n, sizeof methods - n, "%ssave %u %s", n ? ", " : "", s.id, s.method);
+        if (n >= (i32)sizeof methods) break;
+    }
+    i64 bytes = 0;
+    if (j.v.kind != SHARE_LINK) {
+        wchar_t w[MAX_PATH];
+        utf8_to_wide(j.v.path, w, MAX_PATH);
+        WIN32_FILE_ATTRIBUTE_DATA fa = {};
+        if (GetFileAttributesExW(w, GetFileExInfoStandard, &fa))
+            bytes = (i64)(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow);
+    }
+    char size[24] = "";
+    if (bytes) share_size_text(bytes, size, sizeof size);
+    static const char *kinds[] = {"file as is", "file squeezed", "link", "file"};
+    log_line("share %u: done: %s%s%s%s, on the clipboard after %.1f s, done after %.1f s; %s", j.v.id,
+             j.v.reused ? "given again, " : "", j.v.kind < COUNT(kinds) ? kinds[j.v.kind] : "?", size[0] ? " " : "",
+             size, j.out_ms && j.started_ms ? (j.out_ms - j.started_ms) / 1000.0 : took, took,
+             methods[0] ? methods : j.v.reused ? "nothing made" : "no copy");
+}
+
 // Starts a Share. A clip with a ready link (share_ready_link) gets that link on the clipboard at once, whatever the
 // kind, unless a host is picked. A link Share of a clip whose bucket link plays but was made from it as it was
 // before puts the clip as it is now into that link (one update at a time per clip) and gives that link. `quiet`
 // (share_update_link) does only that update, with nothing on the clipboard; with no playing link it does nothing.
 static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, const EditRecord *edit,
-                       const char *name, const char *game, u64 lib_key, const char *host, bool quiet)
+                       const char *name, const char *game, u64 lib_key, const char *host, bool quiet, const char *from)
 {
     if (host && !host[0]) host = 0;
     if (host) kind = SHARE_LINK;
     bool as_is = kind == SHARE_FILE;
+    u64 source = share_source_hash(path, edit);
+    u64 press = fnv64(&kind, sizeof kind, source);
+    press = fnv64(host ? host : "", host ? strlen(host) : 0, press);
+    if (!quiet)
+        if (u32 same = share_press(press)) return same;
     i32 days = quiet ? -1 : g_share_link_days;
     if (!quiet) g_share_link_days = -1;
-    u64 source = share_source_hash(path, edit);
     char playing[R2_KEY_MAX] = "";
     bool to_bucket = kind == SHARE_LINK && (!host || !_stricmp(host, "bucket") || !_stricmp(host, "r2"));
     char ready[512];
@@ -671,8 +780,20 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     j.lib_key = lib_key;
     j.source = source;
     j.quiet = quiet;
+    j.press = press;
+    j.started_ms = GetTickCount64();
+    j.saves_from = g_app.saving.next_id;
     j.update = playing[0] != 0;
     if (j.update) host = "bucket";
+    if (!quiet) {
+        WIN32_FILE_ATTRIBUTE_DATA fa = {};
+        i64 bytes = GetFileAttributesExW(path, GetFileExInfoStandard, &fa)
+                        ? (i64)(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) : 0;
+        char what[MAX_PATH * 3 + 32];
+        snprintf(what, sizeof what, "%s%s", j.name, edit ? " (edited)" : "");
+        share_log_press(j, from, what, m, bytes, edit, host ? share_decide_host(m, edit, host) : share_decide(m, edit),
+                        kind == SHARE_LINK, as_is, host, days);
+    }
     if (is_ready) {
         j.v.kind = SHARE_LINK;
         j.v.reused = true;
@@ -773,12 +894,19 @@ static bool share_range_takes(const MediaInfo &m, const char *host, i32 height, 
 // (0: Share's rule), at most `height` tall (0: as recorded); `kind` SHARE_LINK or SHARE_FILE as picked, else Share's
 // rule. `m` is what the selection would be as a file (tl_share_guess). The job's id, 0 if Share is busy.
 static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaInfo &m, const char *host, i32 height,
-                             ShareKind kind)
+                             ShareKind kind, const char *pressed_in = "timeline")
 {
     if (host && !host[0]) host = 0;
     const EditRecord *edit = share_sized(m, height);
     bool as_is = !host && kind == SHARE_FILE;
     bool link = host || kind == SHARE_LINK || (!as_is && share_decide(m, edit).kind == SHARE_LINK);
+    u64 press = fnv64(&from, sizeof from);
+    press = fnv64(&to, sizeof to, press);
+    press = fnv64(buffer.s, wcslen(buffer.s) * sizeof(wchar_t), press);
+    press = fnv64(&height, sizeof height, press);
+    press = fnv64(&kind, sizeof kind, press);
+    press = fnv64(host ? host : "", host ? strlen(host) : 0, press);
+    if (u32 same = share_press(press)) return same;
     i32 days = g_share_link_days;
     g_share_link_days = -1;
     ShareJob *jp = share_new_job();
@@ -792,7 +920,11 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
     j.height = height;
     j.as_is = as_is;
     str_set(j.host, host ? host : "");
+    j.press = press;
+    j.started_ms = GetTickCount64();
+    j.saves_from = g_app.saving.next_id;
     ShareDecision d = host ? share_decide_host(m, edit, host) : share_decide(m, edit);
+    share_log_press(j, pressed_in, "the footage (not saved yet)", m, 0, edit, d, link, as_is, host, days);
     if (share_refused(j, d, link, as_is)) return j.v.id;
     ShareAims a = share_aims(link, L"", m, edit, host, as_is);
     j.squeezed = a.squeezed;
@@ -934,7 +1066,7 @@ static void share_clip_over(const MediaInfo &m, i32 height, char *out, i32 cap)
 }
 
 static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game, u64 lib_key, const char *host,
-                      i32 height = 0, ShareKind want = SHARE_AS_IS)
+                      i32 height = 0, ShareKind want = SHARE_AS_IS, const char *from = "")
 {
     static EditRecord sized;
     sized = {};
@@ -945,7 +1077,8 @@ static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game,
     const char *slash = strrchr(name, '\\');
     if (slash) memmove(name, slash + 1, strlen(slash));
     if (char *dot = strrchr(name, '.')) *dot = 0;
-    return share_start(kind, file, m, height > 0 && height < m.height ? &sized : 0, name, game, lib_key, host);
+    return share_start(kind, file, m, height > 0 && height < m.height ? &sized : 0, name, game, lib_key, host, false,
+                       from);
 }
 
 // The line for a clip's Share that's done. A file's Share also refreshes the editor's list of shares.

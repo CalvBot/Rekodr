@@ -3468,7 +3468,8 @@ static u32 lib_share_now(const LibItem &it, ShareKind kind, const char *host = 0
     }
     static EditRecord rec;
     Path path = lib_item_path(it);
-    u32 id = share_start(kind, path.s, it.info, lib_share_edit(it, height, &rec), name, it.info.game, it.key, host);
+    u32 id = share_start(kind, path.s, it.info, lib_share_edit(it, height, &rec), name, it.info.game, it.key, host,
+                         false, g_app.ui.screen == SCREEN_TIMELINE ? "timeline" : "library");
     if (!id) {
         lib_note(true, "Share is busy: try again in a moment");
         return 0;
@@ -3538,6 +3539,7 @@ static void lib_uploads_poll()
         if (u.share) {
             ShareJobView j = share_job(u.id);
             if (!j.id) lib_note(true, "Couldn't share %s", u.name);
+            else if (j.state == SHARE_FAILED && j.replaced) {} // a newer Share took over: it says how that went
             else if (j.state == SHARE_FAILED) lib_note(true, "Couldn't share %s: %s", u.name, j.error);
             else if (j.state == SHARE_DONE && j.error[0]) lib_note(true, "%s: %s", u.name, j.error);
             else if (j.state == SHARE_DONE && j.kind == SHARE_LINK) lib_note_link(u.name);

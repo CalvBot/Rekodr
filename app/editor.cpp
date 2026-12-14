@@ -892,7 +892,8 @@ static void ed_share(ShareKind kind, const char *host)
     if (!lib_shares(ed.item)) return;
     ed_save_record();
     const char *title = ed.out_name[0] ? ed.out_name : ed.item.name;
-    ed.share_job = share_start(kind, ed.path.s, ed_share_info(), &ed.edit, title, ed.item.info.game, ed.item.key, host);
+    ed.share_job = share_start(kind, ed.path.s, ed_share_info(), &ed.edit, title, ed.item.info.game, ed.item.key, host,
+                               false, "editor");
     ed.result_path[0] = ed.result_url[0] = 0;
     if (!ed.share_job) {
         str_set(ed.result, "Share is busy: try again in a moment.");
@@ -938,7 +939,7 @@ static void ed_too_big_pick(u8 pick, const ShareTooBig &t)
         ed_save_record();
         const char *title = ed.out_name[0] ? ed.out_name : ed.item.name;
         ed.share_job = share_start(SHARE_AS_IS, ed.path.s, ed_share_info(), &lower, title, ed.item.info.game,
-                                   ed.item.key);
+                                   ed.item.key, 0, false, "editor");
         if (!ed.share_job) {
             str_set(ed.result, "Share is busy: try again in a moment.");
             ed.result_error = true;

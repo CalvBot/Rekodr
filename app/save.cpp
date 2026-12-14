@@ -19,6 +19,7 @@ enum SaveEventKind : i64 {
     SAVE_EV_PATH,     // text: the file it's writing
     SAVE_EV_GAME,     // text: the game played most in it ("" for none)
     SAVE_EV_GAME_EXE, // text: that game's exe ("" for none)
+    SAVE_EV_METHOD,   // text: what it did to the video (SaveWork.method), as it ends
     SAVE_EV_PROGRESS, // value: progress in 1/1000
     SAVE_EV_DONE,     // text: the file saved
     SAVE_EV_FAILED,   // text: why
@@ -89,10 +90,15 @@ struct SaveQueue {
     HANDLE             thread;
 };
 
-// Two lanes, each with its own worker: copies of the buffer for a Share or a link (save_range_copy) go in g_copy_q,
-// so a share is made while a clip is still saving; every other job goes in g_save_q.
-static SaveQueue g_save_q, g_copy_q;
-static SaveQueue *const g_save_lanes[] = {&g_save_q, &g_copy_q};
+// Two lanes, each with its own worker, one job at a time in each: Share's and links' copies (SAVE_SHARE, SAVE_LINK)
+// go in g_share_q, every other job in g_save_q, so a share is made while a clip is still saving. Share has the GPU's
+// video encoder first: while the share lane runs a job, a save encoding on the GPU is held (save_media_hold) and
+// carries on once the share lane is done.
+static SaveQueue g_save_q, g_share_q;
+static SaveQueue *const g_save_lanes[] = {&g_save_q, &g_share_q};
+static volatile LONG g_share_busy; // the share lane runs a job
+static volatile LONG g_save_gpu;   // the save lane runs a job encoding on the GPU
+static volatile LONG g_save_held;  // and it is held for the share lane
 
 // ---------------------------------------------------------------------------------------------------------------
 // Worker side. A lane's worker keeps its data in its own SaveWork; the rest are plain statics of g_save_q's worker.
@@ -151,9 +157,10 @@ struct SaveWork {
     MediaProbe   probe;             // copy_plan's probe of the footage
     i32          smart_ends;        // save_run's last smart cut: how many ends it encoded (0 = none)
     i32          smart_frames[2];   // and the frames in each (first, last)
+    char         method[96];        // what its media work did to the video (save_method_note), for Share's log
 };
 
-static SaveWork g_save_work, g_copy_work;
+static SaveWork g_save_work, g_share_work;
 
 static void save_post(i64 kind, u32 id, i64 value, const char *text)
 {
@@ -758,24 +765,85 @@ static void save_media_progress(void *ctx, i64 out_us, f64 speed)
     save_post(SAVE_EV_PROGRESS, w->req.id, w->ff_span ? w->ff_from + permille * w->ff_span / 1000 : permille, 0);
 }
 
+// The video output `j` encodes on a GPU (NVENC, AMF or QSV), 0 for none
+static const MediaOut *media_gpu_out(const MediaJob &j)
+{
+    for (i32 i = 0; i < j.out_count; i++) {
+        const char *e = j.out[i].encoder;
+        if (strstr(e, "_nvenc") || strstr(e, "_amf") || strstr(e, "_qsv")) return &j.out[i];
+    }
+    return 0;
+}
+
+// Polled while a save lane job encodes on the GPU: true holds it, while the share lane runs a job. Logs when a hold
+// starts and how long it lasted.
+static bool save_media_hold(void *ctx)
+{
+    SaveWork *w = (SaveWork *)ctx;
+    static u64 held_at;
+    bool hold = g_share_busy && !save_cancelled(w->req.id);
+    if (hold && !g_save_held) {
+        held_at = GetTickCount64();
+        log_line("save %u: held for a Share, which has the GPU's encoder first", w->req.id);
+    } else if (!hold && g_save_held) {
+        log_line("save %u: carries on after %.1f s held for a Share", w->req.id, (GetTickCount64() - held_at) / 1000.0);
+    }
+    InterlockedExchange(&g_save_held, hold);
+    return hold;
+}
+
+// For the share lane, before it picks an encoder by how busy the GPU is: a save encoding on the GPU is held first
+// (save_media_hold), up to a second, so its use isn't counted against the share.
+static void share_lane_wait_held()
+{
+    for (i32 i = 0; i < 20 && g_save_gpu && !g_save_held; i++) Sleep(50);
+}
+
+// What a job's media work did to the video, for Share's log line (SaveWork.method): "stream copy", or "re-encode"
+// with the encoder and its preset.
+static void save_method_note(SaveWork *w, const MediaJob &j)
+{
+    for (i32 i = 0; i < j.out_count; i++) {
+        const MediaOut &o = j.out[i];
+        if (!strstr(o.encoder, "264") && !strstr(o.encoder, "hevc") && !strstr(o.encoder, "av1")) continue;
+        const char *p = strstr(o.opts, "preset=");
+        char preset[24] = "";
+        if (p) sscanf(p + 7, "%23s", preset);
+        snprintf(w->method, sizeof w->method, "re-encode %s%s%s", o.encoder, preset[0] ? " " : "", preset);
+        return;
+    }
+    if (!w->method[0]) str_set(w->method, "stream copy");
+}
+
 // Runs w->job, reporting progress: Keep, Share, a link's copy and a render of a file in an export worker
 // (export.cpp), which gives way to recording; a save or a copy of the buffer in this process. 0, -2 if cancelled,
-// else -1 with `error`.
+// else -1 with `error`. A save lane job encoding on the GPU is held while the share lane runs one (save_media_hold).
 static i32 save_media(SaveWork *w, char *error, i32 error_cap)
 {
     MediaJob &j = w->job;
     j.ctx = w;
     j.cancelled = save_media_cancelled;
     j.progress = save_media_progress;
+    bool share_lane = w == &g_share_work;
+    bool gpu = !share_lane && media_gpu_out(j);
+    j.hold = gpu ? save_media_hold : 0;
+    if (gpu) InterlockedExchange(&g_save_gpu, 1);
     // A preview may be built while the playhead rests and a render whenever an edit settles, so they give way to
     // everything else on the PC
     j.below_normal = w->req.kind == SAVE_PREVIEW || w->req.kind == SAVE_RENDER;
     str_set(w->ff_speed, "?");
     w->ff_last_permille = -1;
+    save_method_note(w, j);
     SaveKind kind = w->req.kind;
     bool exported = w->req.edit.src.s[0] &&
                     (kind == SAVE_KEEP || kind == SAVE_SHARE || kind == SAVE_LINK || kind == SAVE_RENDER);
-    i32 code = exported ? export_media(&j, EXPORT_QUEUE) : media_run(&j);
+    // The export turn keeps the save lane's exports one at a time; the share lane is one at a time already and
+    // doesn't wait behind a save
+    i32 code = exported ? export_media(&j, share_lane ? 0 : EXPORT_QUEUE) : media_run(&j);
+    if (gpu) {
+        InterlockedExchange(&g_save_gpu, 0);
+        InterlockedExchange(&g_save_held, 0);
+    }
     w->ff_first_ms = j.first_ms;
     w->ff_ms = j.ran_ms;
     error[0] = 0;
@@ -784,7 +852,7 @@ static i32 save_media(SaveWork *w, char *error, i32 error_cap)
 }
 
 // Encoder settings for H.264 on `vendor`: a target bitrate for Share, else a constant quality for Keep (below).
-static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps);
+static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps, bool fast = false);
 
 // Deletes the work folders (save-<number>) left by saves cut short by a crash or a restart. Only while no save is
 // queued or running, as the folder could be its own; false when one is, to be tried again later.
@@ -1469,7 +1537,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         j.graph = w->graph;
         MediaOut *o = media_add_output(&j, enc ? "vout" : "0:v", !enc);
         o->is_default = true; // players show the game; the webcam is there for editors
-        if (enc && copy) edit_encoder(o, plan.vendor, plan.video_kbps);
+        if (enc && copy) edit_encoder(o, plan.vendor, plan.video_kbps, req.kind == SAVE_SHARE && plan.limit > 0);
         else if (enc) edit_encoder(o, w->cfg.vendor, 0);
         else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
         if (cam) {
@@ -2813,8 +2881,9 @@ static bool share_rate(f64 seconds, i32 audio, i64 aim, i64 limit, f64 src_video
 }
 
 // Output `o` as H.264 from `vendor`'s encoder: at `kbps`, or at a constant quality when 0. Every re-encode gets a
-// keyframe every SEGMENT_SECS, as the buffer has, so its clips seek and scrub as quickly as a stream copy.
-static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps)
+// keyframe every SEGMENT_SECS, as the buffer has, so its clips seek and scrub as quickly as a stream copy. `fast`
+// (a Share squeezed under its max size) takes NVENC's fastest preset in one pass: about twice as fast as p6 with two.
+static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps, bool fast)
 {
     char *opts = o->opts;
     i32 cap = sizeof o->opts;
@@ -2824,7 +2893,11 @@ static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps)
     case VENDOR_NVENC:
         // For a size, constant bitrate with a one-second buffer: Compress for Discord measured it landing 0-2% over
         // what's asked at 1440p60, where variable bitrate landed anywhere from 21% under to 58% over.
-        if (kbps) snprintf(opts, cap, "preset=p6 tune=hq multipass=fullres rc=cbr b=%dk maxrate=%dk bufsize=%dk", kbps, kbps, kbps);
+        if (kbps && fast)
+            snprintf(opts, cap, "preset=p1 tune=hq rc=cbr b=%dk maxrate=%dk bufsize=%dk", kbps, kbps, kbps);
+        else if (kbps)
+            snprintf(opts, cap, "preset=p6 tune=hq multipass=fullres rc=cbr b=%dk maxrate=%dk bufsize=%dk", kbps, kbps,
+                     kbps);
         else snprintf(opts, cap, "preset=p5 rc=vbr cq=19 b=0");
         return;
     case VENDOR_AMF: snprintf(opts, cap, kbps ? "quality=quality rc=vbr_peak" : "quality=quality rc=cqp qp_i=19 qp_p=19"); break;
@@ -2923,6 +2996,7 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
     *p = {};
     p->vendor = w->cfg.vendor;
     if (p->vendor != VENDOR_CPU) {
+        if (w == &g_share_work) share_lane_wait_held();
         f64 load = gpu_encode_load();
         if (load >= EXPORT_GPU_BUSY) {
             log_line("save %u: the GPU's video encoder is %.0f%% busy, so it's made on the CPU", req.id, load);
@@ -3198,6 +3272,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     // Recording wins: with the GPUs' video encoders busy, a re-encode is made on the CPU
     u8 vendor = w->cfg.vendor;
     if (reencode && vendor != VENDOR_CPU) {
+        if (w == &g_share_work) share_lane_wait_held();
         f64 load = gpu_encode_load();
         if (load >= EXPORT_GPU_BUSY) {
             log_line("save %u: the GPU's video encoder is %.0f%% busy, so it's made on the CPU", req.id, load);
@@ -3365,7 +3440,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         MediaOut *vo;
         if (reencode) {
             vo = media_add_output(&mj, j.end_card > 0 ? "vend" : fit_w ? "vfit" : pic, false);
-            edit_encoder(vo, vendor, sized ? video_kbps : fit_kbps);
+            edit_encoder(vo, vendor, sized ? video_kbps : fit_kbps, sized && share && limit > 0);
         } else {
             vo = media_add_output(&mj, "0:v:0", true);
         }
@@ -3484,7 +3559,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
 static DWORD WINAPI save_thread(void *arg)
 {
     SaveQueue &q = *(SaveQueue *)arg;
-    SaveWork *w = &q == &g_copy_q ? &g_copy_work : &g_save_work;
+    SaveWork *w = &q == &g_share_q ? &g_share_work : &g_save_work;
     for (;;) {
         AcquireSRWLockExclusive(&q.lock);
         while (!q.count && !q.stop) SleepConditionVariableSRW(&q.wake, &q.lock, INFINITE, 0);
@@ -3502,11 +3577,21 @@ static DWORD WINAPI save_thread(void *arg)
         q.running = true;
         ReleaseSRWLockExclusive(&q.lock);
 
+        bool share_lane = &q == &g_share_q;
+        if (share_lane) InterlockedExchange(&g_share_busy, 1);
         save_post(SAVE_EV_STARTED, w->req.id, 0, 0);
         char out[512];
         u64 started = GetTickCount64();
+        w->method[0] = 0;
         i64 result = save_run(w, out, sizeof out);
+        if (share_lane) InterlockedExchange(&g_share_busy, 0);
         if (result == SAVE_EV_DONE) log_line("save %u: took %.1f s", w->req.id, (GetTickCount64() - started) / 1000.0);
+        if (w->smart_ends) {
+            char m[96];
+            snprintf(m, sizeof m, "smart cut (%d end%s, %s)", w->smart_ends, w->smart_ends > 1 ? "s" : "", w->method);
+            str_set(w->method, m);
+        }
+        save_post(SAVE_EV_METHOD, w->req.id, 0, w->method);
         AcquireSRWLockExclusive(&q.lock);
         q.running = false;
         q.running_id = 0;
@@ -3582,8 +3667,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     sv.jobs_running++;
 
     const Config &c = g_app.config;
-    bool copy_lane = (kind == SAVE_SHARE || kind == SAVE_LINK) && edit && !edit->src.s[0];
-    SaveQueue &q = copy_lane ? g_copy_q : g_save_q;
+    SaveQueue &q = kind == SAVE_SHARE || kind == SAVE_LINK ? g_share_q : g_save_q;
     AcquireSRWLockExclusive(&q.lock);
     CHECK(q.count < COUNT(q.items), "a free job slot means room in the queue; found %d queued", q.count);
     SaveRequest *r = &q.items[q.count++];
@@ -3896,6 +3980,7 @@ static void save_last(i64 secs)
     u32 id = save_range(from, to, SAVE_CLIP, "");
     if (!id) return;
     save_view(id)->trimmed = trimmed;
+    save_view(id)->announce = true;
     log_line("save %u: last %lld s queued", id, secs);
 }
 
@@ -3921,6 +4006,7 @@ static void save_exact(i64 from_us, i64 to_us, const char *name = "")
         return;
     }
     save_view(id)->trimmed = trimmed;
+    save_view(id)->announce = true;
     SYSTEMTIME a = local_time(from_us), b = local_time(to_us);
     log_line("save %u: range %02d:%02d:%02d.%03d to %02d:%02d:%02d.%03d queued%s", id, a.wHour, a.wMinute, a.wSecond,
              a.wMilliseconds, b.wHour, b.wMinute, b.wSecond, b.wMilliseconds,
@@ -4170,6 +4256,7 @@ static void save_on_event(const Event &e)
     case SAVE_EV_PATH: str_set(v->path, e.text); break;
     case SAVE_EV_GAME: str_set(v->game, e.text); break;
     case SAVE_EV_GAME_EXE: str_set(v->game_exe, e.text); break;
+    case SAVE_EV_METHOD: str_set(v->method, e.text); break;
     case SAVE_EV_PROGRESS: v->progress = (f32)value / 1000.0f; break;
     case SAVE_EV_DONE:
         v->state = SAVE_DONE;
@@ -4186,8 +4273,7 @@ static void save_on_event(const Event &e)
         }
         pipe_saved(v->kind, true, e.text, v);
         if (v->quiet) break;
-        if (v->kind == SAVE_SESSION) sound_event(SOUND_SESSION_SAVED);
-        else if (save_announced(v->kind)) sound_event(SOUND_CLIP_SAVED);
+        if (v->announce) sound_event(v->kind == SAVE_SESSION ? SOUND_SESSION_SAVED : SOUND_CLIP_SAVED);
         toast_saved(v->kind, e.text, v->game, v->game_exe);
         break;
     case SAVE_EV_FAILED:

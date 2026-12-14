@@ -66,6 +66,23 @@ static bool export_media_start(const MediaJob *j, u32 flags, Proc *p)
     return export_send({EXPORT_MEDIA, flags}, parts, sizes, 3, p);
 }
 
+// Suspends (or resumes) every thread of process `pid`: an export held for a Share (MediaJob.hold) waits so.
+static void export_suspend(DWORD pid, bool suspend)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 te = {sizeof te};
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid) continue;
+        HANDLE t = OpenThread(THREAD_SUSPEND_RESUME, FALSE, te.th32ThreadID);
+        if (!t) continue;
+        if (suspend) SuspendThread(t);
+        else ResumeThread(t);
+        CloseHandle(t);
+    }
+    CloseHandle(snap);
+}
+
 // media_run in an export worker: the same answer (0, -2 if j->cancelled said so, else -1 with j->error), the same
 // callbacks, and j->first_ms and j->ran_ms as main saw them. A crashed or killed worker fails the job, and an output
 // it left behind is removed.
@@ -82,8 +99,14 @@ static i32 export_media(MediaJob *j, u32 flags)
     char line[1200];
     i32 n = 0;
     bool cancelled = false;
-    // Polled rather than a blocking read, so a cancel is seen within 50 ms even while the worker is quiet
+    // Polled rather than a blocking read, so a cancel is seen within 50 ms even while the worker is quiet. While
+    // j->hold says so the worker is suspended.
     for (;;) {
+        if (j->hold && j->hold(j->ctx)) {
+            export_suspend(p.pid, true);
+            while (j->hold(j->ctx) && !(j->cancelled && j->cancelled(j->ctx))) Sleep(50);
+            export_suspend(p.pid, false);
+        }
         DWORD avail = 0;
         if (!PeekNamedPipe(p.out, 0, 0, 0, &avail, 0)) break; // the worker ended
         if (avail == 0) {
@@ -513,6 +536,7 @@ static i32 export_media_job(DWORD id, u64 started)
     j.graph = graph_n ? graph : 0;
     bool piped = !wcscmp(j.out_path.s, EXPORT_PIPE);
     j.cancelled = 0;
+    j.hold = 0;
     j.progress = piped ? 0 : export_progress; // a piped job's stdout is the file
     j.ctx = 0;
     const wchar_t *slash = wcsrchr(j.out_path.s, L'\\');

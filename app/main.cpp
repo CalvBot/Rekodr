@@ -468,7 +468,8 @@ static const Command COMMANDS[] = {
          MediaInfo m = {};
          char game[64] = "";
          if (!lib_probe(file, &m, game, sizeof game)) log_line("share: couldn't read %s", arg);
-         else if (!share_clip(file.s, m, game, 0, 0)) log_line("share: every share job is busy");
+         else if (!share_clip(file.s, m, game, 0, 0, 0, SHARE_AS_IS, "the pipe"))
+             log_line("share: every share job is busy");
      }},
     // open-in <name>: the editor's clip in the video editor whose name starts so, while the editor is open
     {"open-in", true,
@@ -504,8 +505,9 @@ static const Command COMMANDS[] = {
     {"session", false,
      [](const char *, char *arg) {
          i64 from_us, to_us;
-         if (parse_range_us(arg, &from_us, &to_us) > 0) save_range(from_us, to_us, SAVE_SESSION, "");
-         else log_line("session: \"%s\" isn't a range (try session <from> <to> in Unix seconds)", arg);
+         if (parse_range_us(arg, &from_us, &to_us) <= 0)
+             return log_line("session: \"%s\" isn't a range (try session <from> <to> in Unix seconds)", arg);
+         if (u32 id = save_range(from_us, to_us, SAVE_SESSION, "")) save_view(id)->announce = true;
      }},
     // session-save <id>: an unsaved session saved, as its Save does
     {"session-save", false, [](const char *, char *arg) { sessions_save((u32)strtoul(arg, 0, 10)); }},

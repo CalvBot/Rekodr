@@ -681,7 +681,7 @@ static void toast_share_start(Toast &t, const MediaInfo &m, const char *game, u6
     wchar_t w[MAX_PATH];
     utf8_to_wide(t.path, w, MAX_PATH);
     share_clip_over(m, 0, t.share_over, sizeof t.share_over);
-    t.share = share_clip(w, m, game, lib_key, 0);
+    t.share = share_clip(w, m, game, lib_key, 0, 0, SHARE_AS_IS, "the Clip saved popup");
     if (!t.share) {
         toast_share_end(t, false, "Share is busy: try again in a moment");
         return;
