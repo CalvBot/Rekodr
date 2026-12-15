@@ -922,6 +922,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                  GetCurrentProcessId(), g_dev ? ", detailed log on" : "", g_after_crash ? ", restarted after a crash" : "");
     }
     update_cleanup(); // the copy an install or update moved aside
+    parts_sweep();    // what a crash left half-written
     install_forget_old_name();
     diag_watchdog_start();
     backup_init();

@@ -1139,6 +1139,73 @@ static void tl_relink_poll()
                       key);
 }
 
+// Links cut off between their small copy and their clip by a crash or a kill (r2_coming_list), once the bucket is
+// set up after the start, one at a time: a link that plays, of a clip still there, and the newest playing link of
+// its library card gets the clip put in place (share_update_link). Any other is deleted from the bucket and the
+// history (r2_delete); one not in the history any more is only taken off the list.
+static void tl_coming_poll()
+{
+    static bool listed;
+    static char keys[16][R2_KEY_MAX], key[R2_KEY_MAX];
+    static i32 count, next;
+    static u64 lib_key;
+    static ShareProbe probe;
+    if (!listed) {
+        if (!r2_ready()) return;
+        listed = true;
+        count = r2_coming_list(keys, COUNT(keys));
+    }
+    if (key[0]) { // its clip is being read
+        i32 read = share_probe_done(&probe);
+        if (!read) return;
+        char path[MAX_PATH * 3], playing[R2_KEY_MAX] = "";
+        wide_to_utf8(probe.file.s, path, sizeof path);
+        bool still = r2_playing_link(lib_key, playing, sizeof playing) && !strcmp(playing, key);
+        if (read > 0 && still) {
+            static EditRecord e;
+            bool edited = tl_clip_edit(path, &e);
+            char name[MAX_PATH * 3];
+            const char *slash = strrchr(path, '\\');
+            str_set(name, slash ? slash + 1 : path);
+            if (char *dot = strrchr(name, '.')) *dot = 0;
+            if (share_update_link(probe.file.s, probe.m, edited ? &e : 0, name, probe.game, lib_key)) {
+                log_line("link %s: cut off before its clip went up: the clip goes into it now", key);
+                r2_coming_note(key, false);
+            } else log_line("link %s: cut off before its clip went up: Share is busy, it's tried at the next start",
+                            key);
+        } else {
+            log_line("link %s: cut off before its clip went up, and %s: deleted", key,
+                     read < 0 ? "its clip couldn't be read" : "it isn't its clip's link any more");
+            r2_delete(key);
+            r2_coming_note(key, false);
+        }
+        key[0] = 0;
+    }
+    while (next < count && !key[0]) {
+        const char *k = keys[next++];
+        static R2Share s;
+        i32 st = r2_coming_state(k, &s);
+        if (!st) {
+            r2_coming_note(k, false);
+            continue;
+        }
+        wchar_t w[MAX_PATH];
+        utf8_to_wide(s.path, w, MAX_PATH);
+        char playing[R2_KEY_MAX] = "";
+        bool newest = s.lib_key && r2_playing_link(s.lib_key, playing, sizeof playing) && !strcmp(playing, k);
+        if (st == 2 && newest && path_is_file(w) && share_probe_start(&probe, w)) {
+            str_set(key, k);
+            lib_key = s.lib_key;
+            return;
+        }
+        log_line("link %s: cut off before its clip went up, and it %s: deleted", k,
+                 st != 2 ? "doesn't play any more" : !newest ? "isn't its clip's newest link"
+                                                       : "has no clip to finish it with");
+        r2_delete(k);
+        r2_coming_note(k, false);
+    }
+}
+
 static void tl_ren_later_poll();
 
 static void tl_check_job()
@@ -1147,6 +1214,7 @@ static void tl_check_job()
     tl_ren_later_poll();
     tl_share_poll();
     tl_relink_poll();
+    tl_coming_poll();
     if (tl.replace_path[0]) {
         SaveJobView *v = save_view(tl.replace_job);
         if (!v || v->state >= SAVE_DONE) {

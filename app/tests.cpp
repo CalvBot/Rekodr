@@ -14124,6 +14124,102 @@ TEST(test_worker_releases)
 
 // No test reaches a real Rekodr's folders: the test copy's folders and settings are outside them, and a change in
 // one of them is refused (testguard.h)
+// The .part files a save or a Share was writing are listed while they're written; at the next start the ones still
+// listed (a crash or a kill left them) are deleted, and nothing that wasn't listed or isn't a .part
+TEST(test_parts_sweep)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-parts-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(root.s, 0);
+    g_app.paths.local_dir = root;
+    Path dead = path_join(root, L"Clip.mp4.part"), ended = path_join(root, L"Ended.mp4.part");
+    Path other = path_join(root, L"other.part"), own = path_join(root, L"notes.txt");
+    const Path *made[] = {&dead, &ended, &other, &own};
+    for (const Path *p : made) write_whole_file(p->s, "x");
+    {
+        PartNote a(dead);
+        parts_note(own, true); // listed, but not a .part
+        { PartNote b(ended); } // its job ended
+        T(path_exists(path_join(root, L"parts.txt").s));
+        a.part = {}; // the process dies with it listed: its destructor never takes it off
+    }
+    parts_sweep();
+    T(!path_exists(dead.s) && path_exists(ended.s) && path_exists(other.s) && path_exists(own.s));
+    T(!path_exists(path_join(root, L"parts.txt").s));
+    parts_sweep(); // nothing listed: nothing happens
+    T(path_exists(ended.s));
+    for (const Path *p : made) DeleteFileW(p->s);
+    RemoveDirectoryW(root.s);
+    T(!path_exists(root.s)); // nothing else was left
+    g_app.paths = keep;
+}
+
+// A run cut off by a crash leaves its last segment written but not in list.csv: the next run lists it, from where
+// the list ends to its last whole frame
+TEST(test_dead_tail_listed)
+{
+    Path ffmpeg;
+    if (!test_ffmpeg(&ffmpeg)) return test_skip("test_dead_tail_listed", "no ffmpeg.exe");
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-tail-%lu", temp, GetCurrentProcessId());
+    Path video = path_join(root, L"video"), run = path_join(video, L"20260101-000000");
+    SHCreateDirectoryExW(0, run.s, 0);
+    write_whole_file(path_join(run, L"anchor.txt").s, "1700000000000000 30");
+    wchar_t args[4096] = {};
+    static const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                                      "testsrc=size=64x64:rate=30:duration=6", "-c:v", "libx264", "-g", "30", "-bf",
+                                      "0", "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2",
+                                      "-segment_format", "matroska", "-reset_timestamps", "0", "-segment_list_type",
+                                      "csv", "-segment_list"};
+    arg_list(args, COUNT(args), vid, COUNT(vid));
+    cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+    T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    // The crash: the list without its last line, and the last segment cut short
+    Path list = path_join(run, L"list.csv"), last = path_join(run, L"v_00002.mkv");
+    write_whole_file(list.s, "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,4.000000\n");
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    T(GetFileAttributesExW(last.s, GetFileExInfoStandard, &fa));
+    HANDLE h = CreateFileW(last.s, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    LARGE_INTEGER cut = {};
+    cut.QuadPart = (i64)fa.nFileSizeLow * 3 / 4;
+    SetFilePointerEx(h, cut, 0, FILE_BEGIN);
+    SetEndOfFile(h);
+    CloseHandle(h);
+
+    cap_list_dead_tail(video, L"20260101-000100");
+    ListLine l = {};
+    T(list_last(run, &l) && l.num == 2);
+    T(fabs(l.start - 4.0) < 0.001 && l.end > 4.5 && l.end < 6.0 + 0.001);
+    char *text = read_file(list.s, 0);
+    T(text && !strncmp(text, "v_00000.mkv,0.000000,2.000000\nv_00001.mkv,2.000000,4.000000\nv_00002.mkv,", 72));
+    free(text);
+    remove_tree(root);
+}
+
+// The buffer's drive full: told apart from an encoder failing, in the player's words, with the drive named
+TEST(test_disk_full_text)
+{
+    static Capture c;
+    c = {};
+    T(!rec_out_of_space(c));
+    str_set(c.recent[0], "[segment @ 0000020] Failed to write: No space left on device");
+    c.recent_n = 1;
+    T(rec_out_of_space(c));
+    c = {};
+    str_set(c.error, "There is not enough space on the disk.");
+    T(rec_out_of_space(c));
+    char text[MAX_PATH * 3 + 64];
+    rec_full_text(Path{L"C:\\Windows"}, text, sizeof text);
+    T(!strcmp(text, "Disk full: recording stopped, free space on C:"));
+    T(rec_free_bytes(Path{L"C:\\Windows"}) > 0);
+}
+
 static void test_real_folders_guarded()
 {
     T(g_tg_root_count >= 5);

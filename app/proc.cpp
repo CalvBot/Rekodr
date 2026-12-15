@@ -140,7 +140,9 @@ static bool proc_start(const wchar_t *exe, const wchar_t *args, u32 flags, Proc 
         *p = {};
         return false;
     }
-    if (g_job) AssignProcessToJobObject(g_job, pi.hProcess);
+    if (g_job && !AssignProcessToJobObject(g_job, pi.hProcess))
+        log_line("couldn't put process %lu in Rekodr's job (%lu): it may outlive Rekodr", pi.dwProcessId,
+                 GetLastError());
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     p->process = pi.hProcess;

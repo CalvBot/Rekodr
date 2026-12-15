@@ -1244,6 +1244,95 @@ static bool cap_run(Capture *c, CapRun *r)
     }
 }
 
+// The first and last whole video frame's times (seconds, as the run counts them) in a segment that was cut off
+// mid-write: its packets are read until the file stops making sense, and the last one read is left out, as it may
+// be cut short. False if there are fewer than two.
+static bool cap_seg_span(const Path &file, f64 *first, f64 *last)
+{
+    char p8[MAX_PATH * 3];
+    wide_to_utf8(file.s, p8, sizeof p8);
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, p8, 0, 0) < 0) return false;
+    i32 vs = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+    AVPacket *k = av_packet_alloc();
+    f64 lo = 1e300, hi = -1e300, prev = -1e300, tb = vs >= 0 ? av_q2d(f->streams[vs]->time_base) : 0;
+    i32 n = 0;
+    while (vs >= 0 && k && av_read_frame(f, k) >= 0) {
+        if (k->stream_index == vs && k->pts != AV_NOPTS_VALUE) {
+            f64 t = k->pts * tb;
+            if (n) hi = ImMax(hi, prev); // the one before this: whole
+            lo = ImMin(lo, t);
+            prev = t;
+            n++;
+        }
+        av_packet_unref(k);
+    }
+    av_packet_free(&k);
+    avformat_close_input(&f);
+    *first = lo, *last = hi;
+    return n >= 2 && hi >= lo;
+}
+
+// A recorder that was killed leaves its run's last segment unlisted: the segment muxer lists one only when it ends.
+// What's whole in it (most of it: clusters are flushed every second) is listed, from the listed segment's end to
+// its last whole frame's end, so saves and the Timeline have the seconds before the crash. The newest run other
+// than `new_run` is looked at, once a recorder: its own runs end with their trailers, which list the last segment.
+static void cap_list_dead_tail(const Path &video_dir, const wchar_t *new_run)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(video_dir, L"*").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    wchar_t newest[64] = {};
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+        if (!wcscmp(fd.cFileName, new_run) || wcslen(fd.cFileName) >= COUNT(newest)) continue;
+        if (wcscmp(fd.cFileName, newest) > 0) wcscpy_s(newest, fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (!newest[0]) return;
+    Path run_dir = path_join(video_dir, newest);
+    i32 fps = 0;
+    if (!run_anchor(run_dir, &fps) || fps <= 0) return;
+    ListLine last = {};
+    bool listed = list_last(run_dir, &last);
+    u32 num = listed ? last.num + 1 : 0;
+    wchar_t name[32];
+    swprintf(name, COUNT(name), L"v_%05u.mkv", num);
+    Path seg = path_join(run_dir, name);
+    if (!path_is_file(seg.s)) return; // a new recorder: the one that wrote it is gone
+    f64 first, end;
+    char n8[64];
+    wide_to_utf8(name, n8, sizeof n8);
+    if (!cap_seg_span(seg, &first, &end)) {
+        log_line("recorder: %ls\\%s, left unlisted by a crash, has no whole frames", newest, n8);
+        return;
+    }
+    end += 1.0 / fps;
+    f64 start = listed ? last.end : first;
+    if (listed && fabs(first - last.end) > 0.5) { // not where the run left off: left alone
+        log_line("recorder: %ls\\%s, left unlisted by a crash, starts at %.3f s, not at %.3f s", newest, n8, first,
+                 last.end);
+        return;
+    }
+    if (end - start < 0.05) return;
+    Path list = path_join(run_dir, L"list.csv");
+    char *text = read_file(list.s, 0);
+    size_t had = text ? strlen(text) : 0;
+    char *out = (char *)malloc(had + 128);
+    if (out) {
+        memcpy(out, text ? text : "", had);
+        if (had && out[had - 1] != '\n') out[had++] = '\n';
+        snprintf(out + had, 128, "%s,%.6f,%.6f\n", n8, start, end);
+        Path tmp = path_join(run_dir, L"list.csv.tmp");
+        if (write_whole_file(tmp.s, out) && MoveFileExW(tmp.s, list.s, MOVEFILE_REPLACE_EXISTING))
+            log_line("recorder: %ls\\%s, left unlisted by a crash, listed: %.3f to %.3f s", newest, n8, start, end);
+        else
+            DeleteFileW(tmp.s);
+    }
+    free(out);
+    free(text);
+}
+
 // A stop just after a keyframe leaves a last segment of one frame, listed with the same start and end. It's
 // unlisted and deleted: the segment before it ends the run. True when it was the run's only segment: the run is
 // nothing but that frame.
@@ -1470,6 +1559,40 @@ static const char *rec_why(const Capture &r)
 {
     const char *e = rec_error(r);
     return e ? e : "no error from FFmpeg";
+}
+
+// The buffer's drive is full: under REC_FULL_BYTES free stops recording, and it starts again at REC_ROOM_BYTES.
+static const i64 REC_FULL_BYTES = 64ll << 20, REC_ROOM_BYTES = 256ll << 20;
+
+// Free bytes on the drive `dir` is on, -1 when that can't be read
+static i64 rec_free_bytes(const Path &dir)
+{
+    ULARGE_INTEGER f = {};
+    return GetDiskFreeSpaceExW(dir.s, &f, 0, 0) ? (i64)f.QuadPart : -1;
+}
+
+// Whether the capture ended for want of space: FFmpeg's or Windows' words for it in its error lines
+static bool rec_out_of_space(const Capture &r)
+{
+    auto full = [](const char *t) { return strstr(t, "No space left") || strstr(t, "not enough space"); };
+    if (full(r.error)) return true;
+    i32 from = r.recent_n > REC_RECENT ? r.recent_n - REC_RECENT : 0;
+    for (i32 i = from; i < r.recent_n; i++)
+        if (full(r.recent[i % REC_RECENT])) return true;
+    return false;
+}
+
+// What the recorder says while the buffer's drive is full: "Disk full: recording stopped, free space on D:"
+static void rec_full_text(const Path &dir, char *out, i32 cap)
+{
+    wchar_t vol[MAX_PATH];
+    if (!GetVolumePathNameW(dir.s, vol, MAX_PATH)) wcscpy_s(vol, dir.s);
+    size_t n = wcslen(vol);
+    if (n == 3 && vol[1] == L':') vol[2] = 0; // a drive's root as "D:"
+    else if (n > 1 && vol[n - 1] == L'\\') vol[n - 1] = 0;
+    char v8[MAX_PATH * 3];
+    wide_to_utf8(vol, v8, sizeof v8);
+    snprintf(out, cap, "Disk full: recording stopped, free space on %s", v8);
 }
 
 // Writes the capture's last error lines from FFmpeg to the log. Once per kind of failure: a capture failing the same
@@ -1733,6 +1856,17 @@ static DWORD WINAPI recorder_thread(void *)
         rec_post(REC_ERROR, 0, msg);
         healthy = false;
     };
+    // The buffer's drive full: said once, whatever was wrong before, and nothing starts until there's room again
+    bool full = false, tail_listed = false;
+    auto told_full = [&](const Path &dir) {
+        if (full) return;
+        char msg[MAX_PATH * 3 + 64];
+        rec_full_text(dir, msg, sizeof msg);
+        log_line("recorder: %s (%lld MB free)", msg, (long long)(rec_free_bytes(dir) >> 20));
+        rec_post(REC_ERROR, 0, msg);
+        healthy = false;
+        full = true;
+    };
 
     while (!rec_stopping()) {
         rec_beat();
@@ -1804,6 +1938,15 @@ static DWORD WINAPI recorder_thread(void *)
             str_set(last_encoder, name);
         }
 
+        i64 room = rec_free_bytes(s.buffer_dir);
+        if (room >= 0 && room < (full ? REC_ROOM_BYTES : REC_FULL_BYTES)) {
+            told_full(s.buffer_dir);
+            rec_sleep(5000, true);
+            continue;
+        }
+        if (full) log_line("recorder: %lld MB free on the buffer's drive again: recording", (long long)(room >> 20));
+        full = false;
+
         // A new run, and a new anchor for the shared clock, which stamps the run's anchor.txt
         clock_anchor();
         wchar_t run[64];
@@ -1824,6 +1967,10 @@ static DWORD WINAPI recorder_thread(void *)
             last_capture = s.capture;
             wgc_fails = 0;
             dxgi_fails = 0;
+        }
+        if (!tail_listed) { // once, at the recorder's first run: the run before it is the one a crash may have cut
+            tail_listed = true;
+            cap_list_dead_tail(video_dir, run);
         }
         bool wgc = use_wgc(s);
         capture_spec(&spec, vendor, s, wgc);
@@ -2168,9 +2315,11 @@ static DWORD WINAPI recorder_thread(void *)
         }
 
         bool captured = cap->frames > 0 || cap->segment_tick;
+        i64 room_after = rec_free_bytes(s.buffer_dir);
+        bool no_room = code > 0 && (rec_out_of_space(*cap) || (room_after >= 0 && room_after < REC_ROOM_BYTES));
         if (vendor != VENDOR_CPU && !on_cpu &&
-            rec_gpu_failed(&gpu_fails, code > 0 && !frozen && !renewed && rec_error(*cap), captured, lived,
-                           screen_locked()) &&
+            rec_gpu_failed(&gpu_fails, code > 0 && !no_room && !frozen && !renewed && rec_error(*cap), captured,
+                           lived, screen_locked()) &&
             (snap.works & (1 << VENDOR_CPU))) {
             on_cpu = true;
             str_set(cpu_for.s, s.encoder.s);
@@ -2182,7 +2331,11 @@ static DWORD WINAPI recorder_thread(void *)
             rec_post(REC_CPU_FALLBACK, 0, why);
             backoff = 2000;
         }
-        if (frozen || renewed) {
+        if (no_room) { // not the encoder's fault: recording waits for room (the check before a run)
+            told_full(s.buffer_dir);
+            backoff = 2000;
+            rec_sleep(5000, true);
+        } else if (frozen || renewed) {
             backoff = 2000;
         } else if (code >= 0 && s.hwnd && !IsWindow((HWND)(intptr_t)s.hwnd)) {
             // The game's window closed: nothing is recorded until main asks for another (rec_window_plan)

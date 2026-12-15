@@ -751,6 +751,75 @@ static Path work_file(const Path &dir, const wchar_t *fmt, i32 n)
     return path_join(dir, name);
 }
 
+// The half-written files saves and exports are writing (their "<name>.mp4.part"), one path a line (UTF-8) in
+// <local_dir>\parts.txt: a path is listed before the file is written and taken off when its job ends. What's
+// still listed at the next start was left by a crash, and parts_sweep deletes it, so a dead .part never holds
+// a name ("(2)") or sits in a folder for good. Only these files are deleted, never another program's .part.
+static SRWLOCK g_parts_lock = SRWLOCK_INIT;
+
+static void parts_note(const Path &part, bool add)
+{
+    char p8[MAX_PATH * 3];
+    wide_to_utf8(part.s, p8, sizeof p8);
+    Path list = path_join(g_app.paths.local_dir, L"parts.txt");
+    AcquireSRWLockExclusive(&g_parts_lock);
+    char *text = read_file(list.s, 0);
+    size_t cap = (text ? strlen(text) : 0) + strlen(p8) + 4;
+    char *out = (char *)malloc(cap);
+    if (out) {
+        size_t n = 0;
+        for (char *line = text, *next; line && *line; line = next) {
+            next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            size_t len = strlen(line);
+            if (len && line[len - 1] == '\r') line[--len] = 0;
+            if (!len || !_stricmp(line, p8)) continue;
+            memcpy(out + n, line, len);
+            n += len;
+            out[n++] = '\n';
+        }
+        if (add) n += (size_t)snprintf(out + n, cap - n, "%s\n", p8);
+        out[n] = 0;
+        Path tmp = path_join(g_app.paths.local_dir, L"parts.txt.tmp");
+        if (!n) DeleteFileW(list.s);
+        else if (!write_whole_file(tmp.s, out) || !MoveFileExW(tmp.s, list.s, MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(tmp.s);
+            log_line("save: couldn't note %s in parts.txt", p8);
+        }
+    }
+    free(out);
+    free(text);
+    ReleaseSRWLockExclusive(&g_parts_lock);
+}
+
+// Listed while it's alive: the .part a job writes
+struct PartNote {
+    Path part;
+    PartNote(const Path &p) : part(p) { parts_note(part, true); }
+    ~PartNote() { parts_note(part, false); }
+};
+
+// At the start, before any save: the .part files a crash left are deleted, and the list with them.
+static void parts_sweep()
+{
+    Path list = path_join(g_app.paths.local_dir, L"parts.txt");
+    char *text = read_file(list.s, 0);
+    for (char *line = text, *next; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        size_t len = strlen(line);
+        if (len && line[len - 1] == '\r') line[--len] = 0;
+        Path p = {};
+        utf8_to_wide(line, p.s, MAX_PATH);
+        size_t wn = wcslen(p.s);
+        if (wn < 5 || _wcsicmp(p.s + wn - 5, L".part") || !path_exists(p.s)) continue;
+        if (DeleteFileW(p.s)) log_line("save: deleted %s, left half-written when Rekodr stopped", line);
+        else log_line("save: couldn't delete %s, left half-written (%d)", line, (int)GetLastError());
+    }
+    free(text);
+    DeleteFileW(list.s);
+}
+
 static bool save_media_cancelled(void *ctx) { return save_cancelled(((SaveWork *)ctx)->req.id); }
 
 static void save_media_progress(void *ctx, i64 out_us, f64 speed)
@@ -1381,6 +1450,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         swprintf(part_path.s, MAX_PATH, L"%s.part", final_path.s);
         if (!path_exists(final_path.s) && !path_exists(part_path.s)) break;
     }
+    PartNote noted(part_path);
     char final8[MAX_PATH * 3];
     wide_to_utf8(final_path.s, final8, sizeof final8);
     save_post(SAVE_EV_PATH, req.id, 0, final8);
@@ -3250,6 +3320,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         swprintf(part_path.s, MAX_PATH, L"%s.part", final_path.s);
         if (!path_exists(final_path.s) && !path_exists(part_path.s)) break;
     }
+    PartNote noted(part_path);
     char final8[MAX_PATH * 3];
     wide_to_utf8(final_path.s, final8, sizeof final8);
     save_post(SAVE_EV_PATH, req.id, 0, final8);

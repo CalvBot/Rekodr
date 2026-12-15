@@ -3194,6 +3194,7 @@ static void options_recording()
     else if (rec.recording && rec.cpu_fallback.s[0])
         snprintf(status, sizeof status, "GPU encoder failed: %s; recording on the CPU this run", rec.cpu_fallback.s);
     else if (rec.recording) snprintf(status, sizeof status, "Recording with %s", rec.encoder_used.s);
+    else if (starts_with(rec.last_error.s, "Disk full")) snprintf(status, sizeof status, "%s", rec.last_error.s);
     else if (rec.last_error.s[0]) snprintf(status, sizeof status, "Not recording: %s", rec.last_error.s);
     else snprintf(status, sizeof status, "Starting");
     opt_warn(q.why[Q_ENCODER]);

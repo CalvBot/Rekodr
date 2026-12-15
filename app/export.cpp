@@ -699,6 +699,49 @@ static i32 export_scrub_job(DWORD id)
 }
 
 // The worker: reads the job, waits for its turn if it's queued, runs it and answers.
+// The worker ends with Rekodr: main's job object (proc.cpp) kills it, and should the worker not be in the job
+// (assigning it failed), this thread ends it once the process that started it is gone.
+static DWORD WINAPI export_parent_watch(void *parent)
+{
+    WaitForSingleObject((HANDLE)parent, INFINITE);
+    log_line("export %lu: Rekodr ended: stopping", GetCurrentProcessId());
+    log_flush();
+    TerminateProcess(GetCurrentProcess(), 1);
+    return 0;
+}
+
+static void export_watch_parent()
+{
+    DWORD self = GetCurrentProcessId(), parent_id = 0;
+    // ntdll's process information: PROCESS_BASIC_INFORMATION's last field is the parent's id
+    struct BasicInfo {
+        LONG      exit;
+        void     *peb;
+        ULONG_PTR affinity;
+        LONG      priority;
+        ULONG_PTR id, parent;
+    } bi = {};
+    typedef LONG(WINAPI * QueryFn)(HANDLE, ULONG, void *, ULONG, ULONG *);
+    QueryFn query = (QueryFn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    if (query && query(GetCurrentProcess(), 0, &bi, sizeof bi, 0) >= 0) parent_id = (DWORD)bi.parent;
+    HANDLE parent = parent_id ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parent_id) : 0;
+    // A process id is used again once its process is gone: the parent started before this worker, or it's gone
+    FILETIME pc, me, x1, x2, x3;
+    if (parent && GetProcessTimes(parent, &pc, &x1, &x2, &x3) && GetProcessTimes(GetCurrentProcess(), &me, &x1, &x2,
+                                                                                  &x3) &&
+        CompareFileTime(&pc, &me) > 0) {
+        CloseHandle(parent);
+        parent = 0;
+    }
+    if (!parent) {
+        log_line("export %lu: Rekodr is gone already: stopping", self);
+        log_flush();
+        TerminateProcess(GetCurrentProcess(), 1);
+    }
+    HANDLE th = CreateThread(0, 0, export_parent_watch, parent, 0, 0);
+    if (th) CloseHandle(th);
+}
+
 static i32 export_work()
 {
     // A crash ends the worker quietly, with no Windows dialog; main fails the export. Its children inherit this.
@@ -707,6 +750,7 @@ static i32 export_work()
     g_app.paths.local_dir = local_dir_from_env();
     export_log_init();
     SetUnhandledExceptionFilter(export_on_crash);
+    export_watch_parent();
     DWORD id = GetCurrentProcessId();
     ExportHead head = {};
     if (!export_get(&head, sizeof head) || head.kind < EXPORT_MEDIA || head.kind > EXPORT_SCRUB) {

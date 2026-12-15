@@ -1209,7 +1209,15 @@ static void recorder_on_event(const Event &e)
         r.encoder_used.s[0] = 0;
         r.run.s[0] = 0;
         break;
-    case REC_ERROR: str_set(r.last_error.s, e.text); break;
+    case REC_ERROR:
+        // The buffer's drive full: a toast too when Rekodr's window isn't in front, once each time it fills
+        if (starts_with(e.text, "Disk full") && !starts_with(r.last_error.s, "Disk full") &&
+            !(g_app.ui.shown && GetForegroundWindow() == g_app.ui.hwnd)) {
+            const char *line = strchr(e.text, ':');
+            toast_notice("Disk full", line ? line + 2 : e.text, true);
+        }
+        str_set(r.last_error.s, e.text);
+        break;
     case REC_STRAIN: str_set(r.strain.s, e.text); break;
     case REC_CPU_FALLBACK:
         str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given");

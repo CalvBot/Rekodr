@@ -625,3 +625,93 @@ TEST(test_share_link_update)
     g_r2.usage_us = keep_usage;
     g_app.paths = keep;
 }
+
+// A link is listed as still to finish from its small copy's page until part 2 ends, however part 2 ends, so a start
+// after a crash finds only links cut off between the two (tl_coming_poll)
+TEST(test_share_link_coming)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-coming-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    g_app.paths.local_dir = g_app.paths.config_dir;
+    static R2Share keep_shares[R2_MAX_SHARES];
+    memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
+    i32 keep_count = g_r2.count;
+    bool keep_loaded = g_r2.loaded;
+    g_r2.loaded = true;
+    g_r2.count = 0;
+
+    static char keys[4][R2_KEY_MAX];
+    T(r2_coming_list(keys, 4) == 0);
+    r2_coming_note("rekodr/a/clip.mp4", true);
+    r2_coming_note("rekodr/b/clip.mp4", true);
+    r2_coming_note("rekodr/a/clip.mp4", true); // listed once
+    T(r2_coming_list(keys, 4) == 2 && !strcmp(keys[0], "rekodr/b/clip.mp4") && !strcmp(keys[1], "rekodr/a/clip.mp4"));
+    r2_coming_note("rekodr/b/clip.mp4", false);
+    T(r2_coming_list(keys, 4) == 1 && !strcmp(keys[0], "rekodr/a/clip.mp4"));
+
+    // What a start finds of it: playing, not playing, or gone from the history
+    g_r2.count = 1;
+    R2Share &s = g_r2.shares[0];
+    s = {};
+    str_set(s.key, "rekodr/a/clip.mp4");
+    s.host = HOST_R2;
+    s.version = 1;
+    s.uploaded_us = now_us();
+    s.expires_us = now_us() + 86400ll * 1000000;
+    static R2Share got;
+    T(r2_coming_state("rekodr/a/clip.mp4", &got) == 2 && !strcmp(got.key, "rekodr/a/clip.mp4"));
+    s.paused = 1;
+    T(r2_coming_state("rekodr/a/clip.mp4", &got) == 1);
+    s.paused = 0;
+    T(r2_coming_state("rekodr/z/clip.mp4", &got) == 0);
+
+    // Part 2 puts the clip in: the link is off the list, and the list's file is gone
+    auto run_rest = [&](bool fail) {
+        r2_coming_note("rekodr/a/clip.mp4", true);
+        Path file = path_join(g_app.paths.config_dir, L"copy.mp4");
+        FILE *f = _wfopen(file.s, L"wb");
+        for (i32 i = 0; f && i < 1000; i++) fputc('x', f);
+        if (f) fclose(f);
+        i32 slot = r2_new_job();
+        u32 id = g_r2.jobs[slot].id;
+        g_r2.jobs[slot].state = R2_UPLOADING;
+        str_set(g_r2.work[slot].key, "rekodr/a/clip.mp4");
+        str_set(g_r2.work[slot].title, "clip");
+        g_r2.work[slot].src = file;
+        R2Task t = {};
+        t.kind = R2_T_UPLOAD;
+        t.part = 2;
+        t.conf = {"acct", "key", "secret", "bucket", "https://clips.example"};
+        t.slot = slot;
+        t.file = file;
+        g_net = {};
+        g_net.job = id;
+        if (fail) {
+            g_net.fail_on = "PUT";
+            g_net.fail_status = 500;
+        }
+        r2_net_fake = net_fake;
+        r2_run_upload(t);
+        return r2_job(id).state;
+    };
+    T(run_rest(false) == R2_DONE && r2_coming_list(keys, 4) == 0);
+    T(GetFileAttributesW(path_join(g_app.paths.config_dir, L"links-coming.txt").s) == INVALID_FILE_ATTRIBUTES);
+    // and so does a part 2 that fails
+    g_r2.count = 1;
+    T(run_rest(true) == R2_FAILED && r2_coming_list(keys, 4) == 0);
+
+    r2_net_fake = 0;
+    g_net = {};
+    g_r2.discord_count = 0;
+    DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
+    g_r2.count = keep_count;
+    g_r2.loaded = keep_loaded;
+    g_app.paths = keep;
+}

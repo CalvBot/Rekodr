@@ -359,6 +359,19 @@ static bool r2_playing_link(u64 lib_key, char *key, i32 cap)
     return found;
 }
 
+// A link listed as still to finish (r2_coming_list): 0 not in the history, 1 there but not playing (paused, removed
+// or past its time), 2 playing, with its share in *out.
+static i32 r2_coming_state(const char *key, R2Share *out)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    i32 at = r2_find_locked(key);
+    i32 st = at < 0 ? 0 : g_r2.shares[at].host == HOST_R2 && r2_share_live(g_r2.shares[at]) ? 2 : 1;
+    if (at >= 0) *out = g_r2.shares[at];
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    return st;
+}
+
 // The clip `old_key` was replaced by the one at `path` (UTF-8), library card `new_key`: its bucket links that play
 // move to it, so deleting the old clip leaves them. Returns how many moved.
 static i32 r2_relink(u64 old_key, u64 new_key, const char *path)

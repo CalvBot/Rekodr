@@ -807,8 +807,10 @@ static void r2_upload_first(const R2Task &t)
     str_set(g_r2.work[t.slot].key, key);
     g_r2.work[t.slot].out_us = now_us();
     ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_coming_note(key, true); // until part 2 ends; a start that finds it listed finishes the link or removes it
     if (!r2_put_page(t.conf, page, false)) { // no page, no link: a card would be cached
         r2_undo(t.conf, key, "");
+        r2_coming_note(key, false);
         r2_job_end(job, false, "", "The link's page didn't upload: try again");
         return;
     }
@@ -832,6 +834,10 @@ static void r2_upload_rest(const R2Task &t)
     i64 out_us = g_r2.work[t.slot].out_us;
     bool there = r2_find_locked(key) >= 0;
     ReleaseSRWLockShared(&g_r2.lock);
+    struct Ended { // however part 2 ends, the link isn't one still to finish (r2_coming_note)
+        const char *key;
+        ~Ended() { r2_coming_note(key, false); }
+    } ended = {key};
     if (!on) { // part 1 failed: the job has ended
         if (t.file.s[0]) DeleteFileW(t.file.s);
         return;

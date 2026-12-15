@@ -2872,6 +2872,7 @@ static void top_bar(f32 h)
     const char *status = rec.paused                 ? "Off"
                          : waiting                  ? "Waiting for a game"
                          : rec.recording            ? "Recording"
+                         : starts_with(rec.last_error.s, "Disk full") ? "Disk full - see Options"
                          : rec.last_error.s[0]      ? "Not recording - see Options"
                                                     : "Starting";
     ImGui::PushFont(g_font_bold);

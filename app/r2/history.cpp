@@ -114,6 +114,74 @@ static i32 r2_find_locked(const char *key)
     return -1;
 }
 
+// Links whose clip is still to go up after their small copy and page (r2_upload_first): <config_dir>\links-coming.txt,
+// one key a line. A key still listed at the start was cut off by a crash or a kill (tl_coming_poll).
+static SRWLOCK g_r2_coming_lock = SRWLOCK_INIT;
+
+static Path r2_coming_file() { return path_join(g_app.paths.config_dir, L"links-coming.txt"); }
+
+// The keys listed, at most `max`; returns how many.
+static i32 r2_coming_list(char (*keys)[R2_KEY_MAX], i32 max)
+{
+    AcquireSRWLockShared(&g_r2_coming_lock);
+    i64 len = 0;
+    char *text = read_file(r2_coming_file().s, &len);
+    ReleaseSRWLockShared(&g_r2_coming_lock);
+    i32 n = 0;
+    for (char *line = text, *next; line && *line && n < max; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char *cr = strchr(line, '\r');
+        if (cr) *cr = 0;
+        if (line[0] && strlen(line) < R2_KEY_MAX) str_set(keys[n++], line);
+    }
+    free(text);
+    return n;
+}
+
+// Lists `key` (add) or takes it off; the file goes when nothing is left in it.
+static void r2_coming_note(const char *key, bool add)
+{
+    if (!key || !key[0]) return;
+    static char keys[R2_MAX_SHARES][R2_KEY_MAX];
+    AcquireSRWLockExclusive(&g_r2_coming_lock);
+    Path file = r2_coming_file();
+    i64 len = 0;
+    char *text = read_file(file.s, &len);
+    i32 n = 0;
+    bool had = false;
+    for (char *line = text, *next; line && *line && n < R2_MAX_SHARES - 1; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char *cr = strchr(line, '\r');
+        if (cr) *cr = 0;
+        if (!line[0] || strlen(line) >= R2_KEY_MAX) continue;
+        if (!strcmp(line, key)) {
+            had = true;
+            continue;
+        }
+        str_set(keys[n++], line);
+    }
+    free(text);
+    if (add) str_set(keys[n++], key);
+    if (add || had) {
+        if (!n) DeleteFileW(file.s);
+        else {
+            Path tmp = file;
+            wcscat_s(tmp.s, MAX_PATH, L".tmp");
+            FILE *f = _wfopen(tmp.s, L"wb");
+            bool ok = f != 0;
+            for (i32 i = 0; f && i < n; i++) ok = fprintf(f, "%s\n", keys[i]) > 0 && ok;
+            if (f && fclose(f)) ok = false;
+            if (!ok || !MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) {
+                DeleteFileW(tmp.s);
+                log_line("r2: couldn't note %s in links-coming.txt", key);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_r2_coming_lock);
+}
+
 // The share a name in the bucket belongs to: its file (where it is now), and with a page, the page and picture.
 static i32 r2_find_object_locked(const char *name)
 {
