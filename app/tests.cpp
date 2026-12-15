@@ -5158,7 +5158,8 @@ static bool test_colour_master(const char *encoder, const char *filter, i32 adap
     ok = ok && pv_file_open(&out, file, "matroska", r.enc);
     for (i64 n = 0; ok; n++) {
         r.frame->pts = n;
-        ok = avcodec_send_frame(r.enc, r.frame) >= 0;
+        AVFrame *f = cap_nv12(&r, r.frame); // as cap_encode gives it
+        ok = f && avcodec_send_frame(r.enc, f) >= 0;
         av_frame_unref(r.frame);
         while (ok && avcodec_receive_packet(r.enc, r.pkt) >= 0) ok = pv_file_write(&out, r.pkt, r.enc->time_base);
         if (ok && !cap_pull(&c, &r)) break;

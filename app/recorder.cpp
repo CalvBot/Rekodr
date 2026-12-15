@@ -998,6 +998,11 @@ struct CapRun {
     bool             swap;      // the change's encoder waits for the next segment (cap_put)
     bool             closed;    // the capture ended: its window closed, or its monitor's capture item did
     PvCapture        pv;        // the segments' previews (preview.cpp)
+    // AMF's H.264 fails on BGRA textures (AMF error 18 at every size): for it each frame is turned into NV12 on the
+    // GPU first, by the video processor (preview.cpp's scaler), into a pool of the encoder's own
+    PvScaler         nv12;
+    AVBufferRef     *nv12_pool;
+    AVFrame         *nv12_frame;
     f64              enc_ms;    // time spent encoding the master since the last report, and its frames
     i64              enc_frames;
     u64              report_tick;
@@ -1014,7 +1019,57 @@ static void cap_run_free(CapRun *r)
     av_frame_free(&r->last);
     av_frame_free(&r->own);
     av_packet_free(&r->pkt);
+    pv_scaler_free(&r->nv12);
+    av_buffer_unref(&r->nv12_pool);
+    av_frame_free(&r->nv12_frame);
     av_buffer_unref(&r->device);
+}
+
+// Whether the encoder `name` gets frames like `like` through cap_nv12: AMF's H.264 given BGRA textures
+static bool cap_needs_nv12(const char *name, const AVFrame *like)
+{
+    if (strcmp(name, "h264_amf") || !like || like->format != AV_PIX_FMT_D3D11 || !like->hw_frames_ctx) return false;
+    AVPixelFormat sw = ((AVHWFramesContext *)like->hw_frames_ctx->data)->sw_format;
+    return sw == AV_PIX_FMT_BGRA || sw == AV_PIX_FMT_RGBA;
+}
+
+// The video processor and an NV12 pool, on the frames' own device, for frames like `like`, the same size. False if
+// the GPU can't.
+static bool cap_nv12_open(CapRun *r, const AVFrame *like)
+{
+    pv_scaler_free(&r->nv12);
+    av_buffer_unref(&r->nv12_pool);
+    AVHWFramesContext *src = (AVHWFramesContext *)like->hw_frames_ctx->data;
+    AVD3D11VADeviceContext *hw = (AVD3D11VADeviceContext *)src->device_ctx->hwctx;
+    D3D11_TEXTURE2D_DESC td;
+    ((ID3D11Texture2D *)like->data[0])->GetDesc(&td);
+    if (!pv_scaler_open(&r->nv12, hw, like->width, like->height, td.Format, pv_in_colours(like, td.Format),
+                        like->width, like->height))
+        return false;
+    r->nv12_pool = av_hwframe_ctx_alloc(src->device_ref);
+    if (!r->nv12_pool) return false;
+    AVHWFramesContext *fc = (AVHWFramesContext *)r->nv12_pool->data;
+    fc->format = AV_PIX_FMT_D3D11;
+    fc->sw_format = AV_PIX_FMT_NV12;
+    fc->width = like->width, fc->height = like->height;
+    ((AVD3D11VAFramesContext *)fc->hwctx)->BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (av_hwframe_ctx_init(r->nv12_pool) < 0) return av_buffer_unref(&r->nv12_pool), false;
+    if (!r->nv12_frame) r->nv12_frame = av_frame_alloc();
+    return r->nv12_frame != 0;
+}
+
+// The frame to give the encoder for `f`: `f` itself, or with cap_nv12 its NV12 copy, coded as the scaler makes it
+// (BT.709 at limited range). 0 if that failed.
+static AVFrame *cap_nv12(CapRun *r, AVFrame *f)
+{
+    if (!r->nv12_pool || !f) return f;
+    AVFrame *o = r->nv12_frame;
+    av_frame_unref(o);
+    if (av_hwframe_get_buffer(r->nv12_pool, o, 0) < 0 || !pv_scale(&r->nv12, f, o)) return 0;
+    av_frame_copy_props(o, f);
+    o->colorspace = AVCOL_SPC_BT709, o->color_primaries = AVCOL_PRI_BT709, o->color_trc = AVCOL_TRC_BT709;
+    o->color_range = AVCOL_RANGE_MPEG;
+    return o;
 }
 
 // The graph from its text, ending in a sink. Every filter gets the D3D11 device before it starts (hwupload wants it
@@ -1101,11 +1156,20 @@ static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *
     e->width = av_buffersink_get_w(r->sink);
     e->height = av_buffersink_get_h(r->sink);
     e->pix_fmt = (AVPixelFormat)av_buffersink_get_format(r->sink);
-    if (AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(r->sink)) e->hw_frames_ctx = av_buffer_ref(hw);
+    bool nv12 = cap_needs_nv12(name, like);
+    pv_scaler_free(&r->nv12);
+    av_buffer_unref(&r->nv12_pool);
+    if (nv12 && !cap_nv12_open(r, like)) return cap_fail(c, "the GPU's video processor for AMF", AVERROR(ENOSYS));
+    if (nv12) e->hw_frames_ctx = av_buffer_ref(r->nv12_pool);
+    else if (AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(r->sink)) e->hw_frames_ctx = av_buffer_ref(hw);
     e->sample_aspect_ratio = AVRational{1, 1};
     e->time_base = AVRational{1, fps};
     e->framerate = AVRational{fps, 1};
     cap_colours(e, like);
+    if (nv12) { // as cap_nv12 makes them
+        e->colorspace = AVCOL_SPC_BT709, e->color_primaries = AVCOL_PRI_BT709, e->color_trc = AVCOL_TRC_BT709;
+        e->color_range = AVCOL_RANGE_MPEG;
+    }
     if (global_header) e->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     AVDictionary *d = 0;
     for (i32 i = 0; opts && i < opts->n; i++) av_dict_set(&d, opts->o[i].k, opts->o[i].v, 0);
@@ -1136,7 +1200,9 @@ static bool cap_write(Capture *c, CapRun *r)
 
 static bool cap_encode(Capture *c, CapRun *r, AVFrame *f)
 {
-    int e = avcodec_send_frame(r->enc, f);
+    AVFrame *g = cap_nv12(r, f);
+    if (f && !g) return cap_fail(c, "turning the frame into NV12", AVERROR_EXTERNAL);
+    int e = avcodec_send_frame(r->enc, g);
     if (e < 0) return cap_fail(c, "encoding", e);
     c->frame_tick = (i64)GetTickCount64();
     return cap_write(c, r);
@@ -1176,6 +1242,7 @@ static bool cap_open_file(Capture *c, CapRun *r)
 // copied into the encoder's own frames: the encoders take only textures from the pool they were opened with.
 static bool cap_own(Capture *c, CapRun *r, AVFrame *f)
 {
+    if (r->nv12_pool) return true; // the encoder gets cap_nv12's copy of it, made from any frame
     AVHWFramesContext *src = (AVHWFramesContext *)f->hw_frames_ctx->data;
     if (src->format != AV_PIX_FMT_D3D11) return cap_fail(c, "the renewed capture's frames", AVERROR(ENOSYS));
     if (!r->own && !(r->own = av_frame_alloc())) return cap_fail(c, "copying the frame", AVERROR(ENOMEM));
@@ -1707,7 +1774,8 @@ static bool capture_probe(i32 vendor, const char *codec, i32 adapter)
               cap_encoder(&c, &r, encoder_name(vendor, codec), 0, 30, false, r.frame);
     if (ok) {
         r.frame->pts = 0;
-        ok = avcodec_send_frame(r.enc, r.frame) >= 0 && avcodec_send_frame(r.enc, 0) >= 0 &&
+        AVFrame *f = cap_nv12(&r, r.frame);
+        ok = f && avcodec_send_frame(r.enc, f) >= 0 && avcodec_send_frame(r.enc, 0) >= 0 &&
              avcodec_receive_packet(r.enc, r.pkt) >= 0;
     }
     if (ok && !strcmp(codec, "av1")) ok = probe_gpu_decodes(r.device, r.enc, r.pkt);
@@ -2099,7 +2167,8 @@ static DWORD WINAPI recorder_thread(void *)
             on_cpu = false;
             gpu_fails = 0;
         }
-        i32 vendor = s.test_source ? VENDOR_CPU : pick_vendor(s, snap.works, on_cpu);
+        // The test picture goes to the CPU, but under REKODR_TEST_GPU to the GPU's encoder, as the screen would
+        i32 vendor = s.test_source && !test_gpu("") ? VENDOR_CPU : pick_vendor(s, snap.works, on_cpu);
         if (vendor < 0) {
             char msg[128];
             snprintf(msg, sizeof msg, "no working %s encoder found (see the encoders line in the log)", s.codec.s);
