@@ -9,7 +9,8 @@
 //   by a worker after a save, or when first asked for (preview_clip). It has the file's audio streams as they are
 //   (the editor's player plays it with its sound).
 // Frames that are D3D11 textures are scaled and converted on the GPU (the D3D11 video processor) and go to the GPU's
-// encoder (NVENC or AMF) as textures; frames in memory go through swscale, to the GPU's encoder or libx264.
+// encoder (NVENC or AMF) as textures; frames in memory go through swscale, to the GPU's encoder or libx264. A file's
+// GPU frames that neither GPU encoder takes (an Intel GPU's) are copied into memory for libx264.
 
 #define PREVIEW_H       540
 #define PREVIEW_MAX_FPS 60
@@ -689,14 +690,6 @@ static void pv_delete(const Path &run_dir, i32 num)
 
 static volatile LONG g_pv_stop; // the app is closing: the build in hand gives up
 
-// Decoded frames on the GPU when it can.
-static AVPixelFormat pv_get_format(AVCodecContext *, const AVPixelFormat *fmts)
-{
-    for (const AVPixelFormat *f = fmts; *f != AV_PIX_FMT_NONE; f++)
-        if (*f == AV_PIX_FMT_D3D11) return *f;
-    return fmts[0];
-}
-
 // The preview of `src` into `dst`, at most `fps` frames a second. False if it couldn't be made.
 static bool pv_build_file(const Path &src, const Path &dst, i32 max_fps = PREVIEW_MAX_FPS)
 {
@@ -707,10 +700,11 @@ static bool pv_build_file(const Path &src, const Path &dst, i32 max_fps = PREVIE
     AVCodecContext *dec = 0;
     AVBufferRef *dev = 0;
     AVPacket *pkt = av_packet_alloc();
-    AVFrame *fr = av_frame_alloc();
+    AVFrame *fr = av_frame_alloc(), *mem = av_frame_alloc();
     PvEnc enc = {};
     PvFile out = {};
     bool ok = false, opened = false;
+    bool to_memory = false; // GPU frames copied into memory first: no GPU encoder here takes them
     i64 frames = 0, next_keep = INT64_MIN, keep_gap = 0;
     i32 vs = -1;
     AVPacket *early[256]; // audio read before the first frame opened the file
@@ -721,14 +715,26 @@ static bool pv_build_file(const Path &src, const Path &dst, i32 max_fps = PREVIE
         i64 pts = f->best_effort_timestamp != AV_NOPTS_VALUE ? f->best_effort_timestamp : f->pts;
         if (pts == AV_NOPTS_VALUE || pts < next_keep) return true;
         next_keep = pts + keep_gap;
+        AVRational rate = in->streams[vs]->avg_frame_rate;
+        if (rate.num <= 0 || rate.den <= 0) rate = {60, 1};
+        if (av_q2d(rate) > max_fps) rate = {max_fps, 1};
+        // GPU frames go to NVENC, else AMF; where neither opens (an Intel GPU, say) they're copied into memory for
+        // libx264. Frames in memory go to NVENC, else libx264 (pv_enc_open).
+        if (!opened && !pv_enc_open(&enc, PV_NVENC, f, tb, rate, why, sizeof why)) {
+            if (f->format != AV_PIX_FMT_D3D11) return false;
+            if (!pv_enc_open(&enc, PV_AMF, f, tb, rate, why, sizeof why)) {
+                log_line("preview: no GPU encoder takes the decoded frames (%s): copying them to the CPU's", why);
+                to_memory = true;
+            }
+        }
+        if (to_memory) {
+            av_frame_unref(mem);
+            if (av_hwframe_transfer_data(mem, f, 0) < 0 || av_frame_copy_props(mem, f) < 0)
+                return snprintf(why, sizeof why, "copying a frame from the GPU"), false;
+            f = mem;
+        }
         if (!opened) {
-            AVRational rate = in->streams[vs]->avg_frame_rate;
-            if (rate.num <= 0 || rate.den <= 0) rate = {60, 1};
-            if (av_q2d(rate) > max_fps) rate = {max_fps, 1};
-            PvFamily fam = avcodec_find_encoder_by_name("h264_nvenc") ? PV_NVENC : PV_AMF;
-            if (!pv_enc_open(&enc, fam, f, tb, rate, why, sizeof why) &&
-                (f->format == AV_PIX_FMT_D3D11 || !pv_enc_open(&enc, PV_X264, f, tb, rate, why, sizeof why)))
-                return false;
+            if (to_memory && !pv_enc_open(&enc, PV_X264, f, tb, rate, why, sizeof why)) return false;
             if (!pv_file_open(&out, dst, "mp4", enc.enc, in)) return snprintf(why, sizeof why, "the file"), false;
             opened = true;
             for (i32 i = 0; i < early_n; i++) {
@@ -760,7 +766,7 @@ static bool pv_build_file(const Path &src, const Path &dst, i32 max_fps = PREVIE
             if (!good) return false;
         }
     };
-    if (!pkt || !fr) goto done;
+    if (!pkt || !fr || !mem) goto done;
     if (avformat_open_input(&in, u8, 0, 0) < 0 || avformat_find_stream_info(in, 0) < 0) {
         snprintf(why, sizeof why, "it can't be read");
         goto done;
@@ -781,7 +787,7 @@ static bool pv_build_file(const Path &src, const Path &dst, i32 max_fps = PREVIE
         dec->pkt_timebase = tb;
         if (dev) {
             dec->hw_device_ctx = av_buffer_ref(dev);
-            dec->get_format = pv_get_format;
+            dec->get_format = media_hw_format;
         } else {
             dec->thread_count = 0;
         }
@@ -836,6 +842,7 @@ done:
     avformat_close_input(&in);
     av_packet_free(&pkt);
     av_frame_free(&fr);
+    av_frame_free(&mem);
     f64 secs = (qpc_100ns() - t0) / 1e7;
     if (ok) log_line("preview: built for %s, %lld frames in %.1f s", u8, frames, secs);
     else log_line("preview: couldn't build one for %s: %s", u8, why[0] ? why : "it failed");
