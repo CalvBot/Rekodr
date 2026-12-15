@@ -7823,7 +7823,7 @@ TEST(test_tl_video_row_h)
     T(tl_video_row_h(true) == TL_GAME_ROW_H && tl_video_row_h(false) == 36);
 }
 
-// The video row's menu: Thumbnails or Prominent colours, kept in the settings, so a restart shows the same
+// The video row's menu: Thumbnails or Colours, kept in the settings, so a restart shows the same
 TEST(test_tl_video_style)
 {
     static Paths paths;

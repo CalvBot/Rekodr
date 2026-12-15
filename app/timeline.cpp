@@ -5953,7 +5953,7 @@ static void tl_menus()
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("##videomenu")) {
         if (kit_menu_item(cfg.timeline_colours ? "" : ICON_CHECK, "Thumbnails")) tl_video_style(false);
-        if (kit_menu_item(cfg.timeline_colours ? ICON_CHECK : "", "Prominent colours")) tl_video_style(true);
+        if (kit_menu_item(cfg.timeline_colours ? ICON_CHECK : "", "Colours")) tl_video_style(true);
         ImGui::EndPopup();
     }
     kit_popup_style_pop();
@@ -6951,6 +6951,13 @@ static void screen_timeline()
     auto row_tip = [&](f32 y0, f32 h, const char *name) {
         if (narrow) kit_tip_rect(ImVec2(origin.x, y0), ImVec2(c.x0 - 7 * s, y0 + h), name);
     };
+    // The Video row's name opens its style menu (frames or colours): lit while hovered, with a chevron at its right
+    f32 vx0 = narrow ? origin.x + 8 * s : tx, vx1 = narrow ? origin.x + label_w - 12 * s : c.x0 - 16 * s;
+    bool video_hot = tl.drag == TL_DRAG_NONE && ImGui::IsWindowHovered() &&
+                     ImGui::IsMouseHoveringRect(ImVec2(vx0, y_video), ImVec2(vx1, y_video + video_h));
+    if (video_hot)
+        dl->AddRectFilled(ImVec2(vx0 - 4 * s, y_video + 1 * s), ImVec2(vx1, y_video + video_h - 1 * s),
+                          col32(COL_HOVER), 4 * s);
     {
         ImGui::PushFont(g_font_small);
         f32 sh = ImGui::GetTextLineHeight();
@@ -6977,13 +6984,20 @@ static void screen_timeline()
             row_tip(y, row_h, l.label);
         }
         ImGui::PopFont();
-        if (!narrow) dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)), col32(COL_DIM), "Video");
-        // A right-click on its icon and name opens the row's style menu: frames or colours
+        if (!narrow) {
+            dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)),
+                        col32(video_hot ? COL_TEXT : COL_DIM), "Video");
+            f32 csz = floorf(ImMin(20 * s, video_h - 2 * s));
+            kit_icon_at(dl, ImVec2(vx1 - csz / 2, y_video + video_h / 2), col32(video_hot ? COL_TEXT : COL_FAINT),
+                        ICON_DOWN, 14 * s);
+        }
         if (tl.drag == TL_DRAG_NONE) {
-            f32 bw = narrow ? label_w - 20 * s : 22 * s + ImGui::CalcTextSize("Video").x;
-            ImGui::SetCursorScreenPos(ImVec2(narrow ? origin.x + 8 * s : tx, y_video));
-            if (ImGui::InvisibleButton("##videostyle", ImVec2(bw, video_h), ImGuiButtonFlags_MouseButtonRight))
+            ImGui::SetCursorScreenPos(ImVec2(vx0, y_video));
+            if (ImGui::InvisibleButton("##videostyle", ImVec2(vx1 - vx0, video_h),
+                                       ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight))
                 ImGui::OpenPopup("##videomenu");
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            kit_tip("Thumbnails or Colours: click or right-click");
             uit_target("Video", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         }
     }

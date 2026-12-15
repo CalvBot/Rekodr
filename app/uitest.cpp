@@ -993,21 +993,21 @@ static const UitStep UIT_LIVE[] = {
 static bool uit_colours_shown() { return g_app.config.timeline_colours && g_uit_seen_last.colour_steps > 0; }
 static bool uit_thumbs_shown() { return !g_app.config.timeline_colours && g_uit_seen_last.thumbs > 0; }
 static bool uit_colours_kept() { return g_app.config.timeline_colours; }
-static bool uit_video_menu_open() { return uit_find("Prominent colours") && uit_find("Thumbnails"); }
+static bool uit_video_menu_open() { return uit_find("Colours") && uit_find("Thumbnails"); }
 
 static const UitStep UIT_VIDEO_STYLE[] = {
     {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
     {UIT_DO, 0, 0, 0, 0, uit_view_close},
     {UIT_RCLICK, "Video"},
-    {UIT_WAIT, 0, uit_video_menu_open, "a right-click on Video opens Thumbnails / Prominent colours", 3000},
-    {UIT_CLICK, "Prominent colours"},
-    {UIT_WAIT, 0, uit_colours_shown, "Prominent colours shows the colour strip", 60000},
+    {UIT_WAIT, 0, uit_video_menu_open, "a right-click on Video opens Thumbnails / Colours", 3000},
+    {UIT_CLICK, "Colours"},
+    {UIT_WAIT, 0, uit_colours_shown, "Colours shows the colour strip", 60000},
     {UIT_RCLICK, "Video"},
     {UIT_CLICK, "Thumbnails"},
     {UIT_WAIT, 0, uit_thumbs_shown, "Thumbnails shows frames", 30000},
     {UIT_RCLICK, "Video"},
-    {UIT_CLICK, "Prominent colours"},
-    {UIT_WAIT, 0, uit_colours_shown, "Prominent colours shows the colour strip again", 60000},
+    {UIT_CLICK, "Colours"},
+    {UIT_WAIT, 0, uit_colours_shown, "Colours shows the colour strip again", 60000},
     {UIT_END},
 };
 // The video row as its style shows it, on the newest 2 minutes: for a screenshot of either style
@@ -1095,7 +1095,7 @@ static const UitStep UIT_MIC_MENU[] = {
     {UIT_END},
 };
 static const UitStep UIT_VIDEO_STYLE_KEPT[] = {
-    {UIT_WAIT, 0, uit_colours_kept, "Prominent colours is still picked after a restart", 3000},
+    {UIT_WAIT, 0, uit_colours_kept, "Colours is still picked after a restart", 3000},
     {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows after a restart", 60000},
     {UIT_END},
 };
@@ -1522,6 +1522,21 @@ static const UitStep UIT_SHOTS[] = {
     {UIT_END},
 };
 
+// For shots of the Video row's name: the mouse resting on it (a wheel of nothing moves it there), then its menu open,
+// each held 2 s
+static const UitStep UIT_VIDEO_HOVER[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_WAIT, 0, uit_row_shown, "the video row shows its colours or frames", 60000},
+    {UIT_WAIT, 0, uit_held, "held at rest", 5000},
+    uit_wheel("Video", 0, 1, 0),
+    {UIT_WAIT, 0, uit_held, "held with the mouse on Video", 5000},
+    {UIT_RCLICK, "Video"},
+    {UIT_WAIT, 0, uit_video_menu_open, "a right-click on Video opens Thumbnails / Colours", 3000},
+    {UIT_WAIT, 0, uit_held, "held with the menu open", 5000},
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -1548,6 +1563,7 @@ static const struct {
     {"edit-scrub", UIT_EDIT_SCRUB},
     {"repeat", UIT_REPEAT},
     {"shots", UIT_SHOTS},
+    {"video-hover", UIT_VIDEO_HOVER},
     {"frame-step", UIT_FRAME_STEP},
     {"redraw", UIT_REDRAW},
 };
