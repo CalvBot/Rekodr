@@ -433,6 +433,7 @@ static DWORD WINAPI media_copy_thread(void *arg)
 struct MediaGIn { // an input stream the graph reads
     i32              in, stream;
     AVCodecContext  *dec;
+    AVRational       rate;   // its frame rate, from the file (an AV1 decoder forgets it when the stream has none)
     AVFilterContext *src[8]; // the sources fed from it, one per label naming it
     i32              src_count;
     AVFrame        **q;      // decoded frames waiting for the graph, a ring
@@ -497,11 +498,48 @@ static enum AVPixelFormat media_hw_format(AVCodecContext *, const enum AVPixelFo
     return fmts[0];
 }
 
+// Whether a GPU's video device decodes AV1 (Main profile, 8-bit NV12)
+static bool media_video_av1(ID3D11VideoDevice *vd)
+{
+    static const GUID AV1_MAIN = {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};
+    if (!vd) return false;
+    for (UINT i = 0, n = vd->GetVideoDecoderProfileCount(); i < n; i++) {
+        GUID g;
+        BOOL ok = FALSE;
+        if (SUCCEEDED(vd->GetVideoDecoderProfile(i, &g)) && IsEqualGUID(g, AV1_MAIN))
+            return SUCCEEDED(vd->CheckVideoDecoderFormat(&g, DXGI_FORMAT_NV12, &ok)) && ok;
+    }
+    return false;
+}
+
+// Whether the GPU behind `dev` (a D3D11VA device) decodes AV1
+static bool media_gpu_av1(AVBufferRef *dev)
+{
+    if (!dev) return false;
+    AVD3D11VADeviceContext *hw = (AVD3D11VADeviceContext *)((AVHWDeviceContext *)dev->data)->hwctx;
+    return hw && media_video_av1(hw->video_device);
+}
+
+// The decoder for `id`, decoding on the GPU behind `dev` (0 = the CPU). AV1 takes FFmpeg's own decoder where that GPU
+// decodes AV1, since dav1d (FFmpeg's pick) decodes only on the CPU; elsewhere dav1d.
+static const AVCodec *media_decoder(enum AVCodecID id, AVBufferRef *dev)
+{
+    if (id == AV_CODEC_ID_AV1 && media_gpu_av1(dev))
+        if (const AVCodec *c = avcodec_find_decoder_by_name("av1")) return c;
+    return avcodec_find_decoder(id);
+}
+
 static bool media_open_decoder(MediaGraph *g, MediaGIn *gi)
 {
     MediaRun *r = g->r;
     AVStream *st = r->in[gi->in].fmt->streams[gi->stream];
-    const AVCodec *codec = avcodec_find_decoder(st->codecpar->codec_id);
+    const MediaIn &mi = r->job->in[gi->in];
+    bool hw = mi.hw && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
+    if (hw && av_hwdevice_ctx_create(&gi->hw_device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0) {
+        log_line("media: input %d: no D3D11 decoding here; decoding on the CPU", gi->in);
+        hw = false;
+    }
+    const AVCodec *codec = media_decoder(st->codecpar->codec_id, hw ? gi->hw_device : 0);
     if (!codec) {
         media_fail(r, "input %d stream %d: no decoder for %s", gi->in, gi->stream, avcodec_get_name(st->codecpar->codec_id));
         return false;
@@ -509,15 +547,10 @@ static bool media_open_decoder(MediaGraph *g, MediaGIn *gi)
     gi->dec = avcodec_alloc_context3(codec);
     if (!gi->dec || avcodec_parameters_to_context(gi->dec, st->codecpar) < 0) { media_fail(r, "out of memory"); return false; }
     gi->dec->pkt_timebase = st->time_base;
-    gi->dec->framerate = av_guess_frame_rate(r->in[gi->in].fmt, st, 0);
-    const MediaIn &mi = r->job->in[gi->in];
-    if (mi.hw && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
-        if (av_hwdevice_ctx_create(&gi->hw_device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) >= 0) {
-            gi->dec->hw_device_ctx = av_buffer_ref(gi->hw_device);
-            gi->dec->get_format = media_hw_format;
-        } else {
-            log_line("media: input %d: no D3D11 decoding here; decoding on the CPU", gi->in);
-        }
+    gi->dec->framerate = gi->rate = av_guess_frame_rate(r->in[gi->in].fmt, st, 0);
+    if (hw) {
+        gi->dec->hw_device_ctx = av_buffer_ref(gi->hw_device);
+        gi->dec->get_format = media_hw_format;
     }
     AVDictionary *opts = 0;
     if (mi.skip_manual) av_dict_set(&opts, "flags2", "+skip_manual", 0);
@@ -742,7 +775,7 @@ static bool media_link_source(MediaGraph *g, MediaGIn *gi, AVFilterContext *to, 
         i32 w = f ? f->width : gi->dec->width, h = f ? f->height : gi->dec->height;
         i32 fmt = f ? f->format : gi->dec->pix_fmt;
         AVRational sar = f ? f->sample_aspect_ratio : gi->dec->sample_aspect_ratio;
-        AVRational fr = gi->dec->framerate;
+        AVRational fr = gi->dec->framerate.num > 0 && gi->dec->framerate.den > 0 ? gi->dec->framerate : gi->rate;
         // and its colours, which the graph's pictures and so the encoders take on (a YUV stream that says it's RGB
         // says nothing)
         i32 space = f ? f->colorspace : gi->dec->colorspace, range = f ? f->color_range : gi->dec->color_range;
@@ -1901,7 +1934,7 @@ static bool scrub_open(ScrubState *s, ScrubDec *d, const Path &path, bool hw, ch
         return true;
     }
     avcodec_free_context(&had);
-    const AVCodec *c = avcodec_find_decoder(par->codec_id);
+    const AVCodec *c = media_decoder(par->codec_id, hw ? s->hw_device : 0);
     d->dec = c ? avcodec_alloc_context3(c) : 0;
     if (!d->dec || avcodec_parameters_to_context(d->dec, par) < 0) {
         snprintf(err, err_cap, "no decoder for %s", avcodec_get_name(par->codec_id));

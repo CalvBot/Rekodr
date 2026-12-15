@@ -752,10 +752,12 @@ static bool pv_build_file(const Path &src, const Path &dst, i32 max_fps = PREVIE
         }
         tb = in->streams[vs]->time_base;
         keep_gap = av_rescale_q(1, AVRational{1, max_fps}, tb) * 9 / 10; // a frame's worth at max_fps, with slack
+        if (av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0) dev = 0;
+        codec = media_decoder(codec->id, dev);
         dec = avcodec_alloc_context3(codec);
         if (!dec || avcodec_parameters_to_context(dec, in->streams[vs]->codecpar) < 0) goto done;
         dec->pkt_timebase = tb;
-        if (av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) >= 0) {
+        if (dev) {
             dec->hw_device_ctx = av_buffer_ref(dev);
             dec->get_format = pv_get_format;
         } else {

@@ -1342,6 +1342,108 @@ TEST(test_erase)
     T(SHFileOperationW(&op) == 0);
 }
 
+// Saves from AV1 footage (NVENC): a clip smart cut on its frames, its ends encoded with av1_nvenc and its stream
+// header the recording's; a clip encoded whole; and a Share's copy at its own size, which is H.264, encoded whole.
+TEST(test_save_av1)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg) || !capture_probe(VENDOR_NVENC, "av1")) {
+        test_skip("test_save_av1", "no AV1 recording here");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-av1save-%u", temp, GetCurrentProcessId());
+    Path run = path_join(path_join(root, L"video"), L"run1");
+    SHCreateDirectoryExW(0, run.s, 0);
+    const i64 t0 = 1700000000000000ll;
+    FILE *af = _wfopen(path_join(run, L"anchor.txt").s, L"wb");
+    if (af) fprintf(af, "%lld 30", t0), fclose(af);
+    wchar_t args[4096] = {};
+    static const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                                      "testsrc2=size=320x180:rate=30:duration=20", "-c:v", "av1_nvenc", "-g", "60",
+                                      "-bf", "0", "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2",
+                                      "-segment_format", "matroska", "-reset_timestamps", "0", "-segment_list_type",
+                                      "csv", "-segment_list"};
+    arg_list(args, COUNT(args), vid, COUNT(vid));
+    cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+    T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    // Frames in a file's video, by FFmpeg
+    auto frames = [&](const char *file) {
+        Path list = path_join(root, L"frames.txt");
+        wchar_t c[2048] = {};
+        static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"};
+        arg_list(c, COUNT(c), head, COUNT(head));
+        cmd_arg8(c, COUNT(c), file);
+        static const char *const tail[] = {"-map", "0:v:0", "-fps_mode", "passthrough", "-f", "framecrc"};
+        arg_list(c, COUNT(c), tail, COUNT(tail));
+        cmd_arg(c, COUNT(c), list.s);
+        if (proc_run(ffmpeg.s, c, 60000, 0, 0) != 0) return -1;
+        i32 n = 0;
+        char line[512];
+        FILE *f = _wfopen(list.s, L"rb");
+        while (f && fgets(line, sizeof line, f))
+            if (line[0] != '#') n++;
+        if (f) fclose(f);
+        DeleteFileW(list.s);
+        return n;
+    };
+    SaveWork *w = &g_save_work;
+    auto setup = [&](u32 id, SaveKind kind) {
+        memset(w, 0, sizeof *w);
+        w->req.audio = CLIP_AUDIO_DEFAULT;
+        w->cfg.buffer_dir = root;
+        w->cfg.work_dir = path_join(root, L"work");
+        w->cfg.play_dir = path_join(root, L"play");
+        w->cfg.save_dir = path_join(root, L"saved");
+        CreateDirectoryW(w->cfg.work_dir.s, 0);
+        str_set(w->cfg.codec, "av1");
+        w->cfg.vendor = VENDOR_NVENC;
+        str_set(w->cfg.rec_encoder, "av1_nvenc");
+        str_set(w->cfg.rec_opts, "g=60 bf=0");
+        w->cfg.rec_vendor = VENDOR_NVENC;
+        w->req.id = id;
+        w->req.kind = kind;
+        w->req.from_us = t0 + 3300000;
+        w->req.to_us = t0 + 15700000;
+        w->req.exact = true;
+    };
+    static MediaProbe p;
+    char out[1024], err[256];
+    // 3.3 s to 15.7 s: 372 frames at 30 fps
+    setup(90, SAVE_CLIP);
+    T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+    T(w->smart_ends == 2);
+    {
+        Path made;
+        utf8_to_wide(out, made.s, MAX_PATH);
+        T(media_probe(made, &p, err, sizeof err) && p.stream_count >= 1 && !strcmp(p.streams[0].codec, "av1"));
+    }
+    T(frames(out) == 372);
+    setup(91, SAVE_PREVIEW);
+    T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+    T(w->smart_ends == 0 && frames(out) == 372); // the last frame too: AV1's decoders forget the frame rate
+    setup(92, SAVE_SHARE);
+    w->req.edit.out_dir = path_join(root, L"share");
+    str_set(w->req.edit.stem, "as-is");
+    w->req.edit.aim_bytes = 50000000;
+    T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+    Path made = path_join(w->req.edit.out_dir, L"as-is.mp4");
+    T(media_probe(made, &p, err, sizeof err) && p.stream_count >= 1);
+    T(!strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 320 && p.streams[0].height == 180);
+    T(fabs(p.duration - 12.4) < 0.1);
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    T(SHFileOperationW(&op) == 0);
+}
+
 // A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
 // where it was recorded to the end of the clip. An exact save starts and ends on its frames, the sound with it. A
 // Share's copy of the buffer is made from it too.
@@ -2247,6 +2349,54 @@ static ScrubDrag scrub_drag(const BufferIdx &b, const Path &dir, i64 a, i64 z, f
     d.exact_ms = scrub_settle(b, dir, z);
     return d;
 }
+// AV1 decodes on the GPU wherever the GPU decodes it (FFmpeg's own av1 decoder), on dav1d elsewhere. An AV1 master
+// opens for the scrub on the GPU and gives D3D11 frames.
+TEST(test_av1_gpu_decode)
+{
+    const AVCodec *cpu = media_decoder(AV_CODEC_ID_AV1, 0);
+    T(cpu && strcmp(cpu->name, "av1"));
+    AVBufferRef *dev = 0;
+    if (av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0) {
+        test_skip("test_av1_gpu_decode", "no D3D11 device");
+        return;
+    }
+    T(!strcmp(media_decoder(AV_CODEC_ID_H264, dev)->name, "h264"));
+    bool gpu = media_gpu_av1(dev);
+    T(!strcmp(media_decoder(AV_CODEC_ID_AV1, dev)->name, gpu ? "av1" : cpu->name));
+    bool records = capture_probe(VENDOR_NVENC, "av1");
+    av_buffer_unref(&dev);
+    Path ffmpeg;
+    if (!records || !test_ffmpeg(&ffmpeg)) {
+        test_skip("test_av1_gpu_decode", "no AV1 recording here");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path file;
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-av1-%u.mkv", temp, GetCurrentProcessId());
+    wchar_t args[2048] = {};
+    static const char *const a[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+                                    "testsrc2=size=1920x1080:rate=60:duration=1", "-c:v", "av1_nvenc", "-g", "120",
+                                    "-bf", "0", "-pix_fmt", "yuv420p"};
+    arg_list(args, COUNT(args), a, COUNT(a));
+    cmd_arg(args, COUNT(args), file.s);
+    T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    static ScrubState st;
+    st = {};
+    st.pkt = av_packet_alloc();
+    char err[256] = "";
+    ScrubDec *d = &st.dec[0];
+    T(scrub_open(&st, d, file, true, err, sizeof err));
+    AVFrame *fr = 0;
+    if (d->dec) {
+        T(!strcmp(d->dec->codec->name, "av1"));
+        T(scrub_next(&st, d, &fr) && fr && fr->format == AV_PIX_FMT_D3D11);
+    }
+    av_frame_free(&fr);
+    scrub_free(&st);
+    DeleteFileW(file.s);
+}
+
 TEST(test_timeline_scrub)
 {
     timeBeginPeriod(1); // the drags tick at 240 Hz, as a fast monitor draws: Sleep(1) is 15.6 ms without this
