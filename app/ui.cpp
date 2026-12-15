@@ -727,6 +727,30 @@ static bool rightmost_monitor(RECT *work, HMONITOR *mon)
     return true;
 }
 
+// The work area of the main monitor, the one games run on: the fastest (highest refresh rate), then Windows' primary,
+// then the largest. Windows' primary isn't always the gaming monitor. looklib.ps1's [LookScreen]::Main picks the same.
+static bool main_monitor(RECT *work, HMONITOR *mon)
+{
+    struct Best { RECT work; HMONITOR mon; u64 score; } best = {{}, 0, 0};
+    EnumDisplayMonitors(0, 0, [](HMONITOR m, HDC, LPRECT, LPARAM p) -> BOOL {
+        MONITORINFOEXW mi = {};
+        mi.cbSize = sizeof mi;
+        if (!GetMonitorInfoW(m, &mi)) return TRUE;
+        DEVMODEW dm = {};
+        dm.dmSize = sizeof dm;
+        u64 hz = EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) ? dm.dmDisplayFrequency : 0;
+        u64 area = (u64)(mi.rcMonitor.right - mi.rcMonitor.left) * (u64)(mi.rcMonitor.bottom - mi.rcMonitor.top);
+        u64 score = (hz << 40) | ((u64)(mi.dwFlags & MONITORINFOF_PRIMARY) << 39) | area;
+        Best *b = (Best *)p;
+        if (score >= b->score) *b = {mi.rcWork, m, score};
+        return TRUE;
+    }, (LPARAM)&best);
+    if (!best.mon) return false;
+    *work = best.work;
+    *mon = best.mon;
+    return true;
+}
+
 // Windows' title bar in the app's own colours, so it reads as part of the window even with "Show accent colour on
 // title bars" on
 static void ui_caption_colors(HWND hwnd)
@@ -766,14 +790,18 @@ static bool ui_init()
     wc.lpszClassName = L"rekodr.window";
     RegisterClassExW(&wc);
 
-    // Centered on the main monitor, sized for it. A test copy (REKODR_HOME) starts on the rightmost monitor instead,
-    // away from the user's work, unless it's the dev window on the main one. The dev window opens where it was.
+    // Centered on Windows' primary monitor, sized for it. A test copy (REKODR_HOME) starts on the rightmost monitor
+    // instead, away from the user's work, unless it's the dev window on the main one or REKODR_MONITOR=main asks for
+    // the main monitor (main_monitor: the fastest, for a test of how fast it draws). The dev window opens where it was.
     f32 scale = GetDpiForSystem() / 96.f;
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     HMONITOR mon;
     UINT dx, dy;
-    if (is_test_copy() && !live_main() && rightmost_monitor(&work, &mon) &&
+    char want[8];
+    bool on_main = live_main() || (GetEnvironmentVariableA("REKODR_MONITOR", want, sizeof want) == 4 &&
+                                   !strcmp(want, "main"));
+    if (is_test_copy() && (on_main ? main_monitor(&work, &mon) : rightmost_monitor(&work, &mon)) &&
         GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy) == S_OK)
         scale = dx / 96.f;
     i32 w = ImMin((i32)(1280 * scale), (i32)(work.right - work.left)), h = ImMin((i32)(800 * scale), (i32)(work.bottom - work.top));
