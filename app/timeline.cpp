@@ -2330,8 +2330,19 @@ static i64 tl_utc_offset(i64 now)
     return (t - 116444736000000000LL) / 10 - now;
 }
 
-// Whether the ruler step starting at `t` has a band behind it: the even steps of local time (UTC + `off`)
+// The faint bands behind the tracks: every other TL_BAND_US of local time, so zooming only stretches them
+static const i64 TL_BAND_US = 10 * TL_SEC;
+
+// Whether the band starting at `t` is a lit one: the even steps of local time (UTC + `off`)
 static bool tl_band_on(i64 t, i64 step, i64 off) { return ((t + off) / step) % 2 == 0; }
+
+// How much the bands stand apart when each is `band_px` wide (`s` the UI scale): fully at 24 px and wider, then
+// easing (smoothstep) to none at 8 px, where they're one even tint
+static f32 tl_band_fade(f32 band_px, f32 s)
+{
+    f32 u = ImClamp((band_px - 8 * s) / (16 * s), 0.f, 1.f);
+    return u * u * (3 - 2 * u);
+}
 
 static u32 tl_game_colour(const char *exe)
 {
@@ -6903,17 +6914,21 @@ static void screen_timeline()
         return mark_icon[i] && a < bx + icon_r + 2 * s + stack_of(i) * stack_off && z > bx - icon_r - 2 * s;
     };
 
-    // Ruler, ticks on round local times, and every other step a faint band through the tracks. A tick or label a marker's icon
-    // would touch isn't drawn on the ruler.
+    // Ruler, ticks on round local times. Behind the tracks, every other TL_BAND_US a faint band; zoomed out they fade
+    // to one even tint of half their strength. A tick or label a marker's icon would touch isn't drawn on the ruler.
     {
         i64 step = tl_tick_step(c.px_per_us, 96 * s);
         i64 off = tl_utc_offset(now);
         ImGui::PushFont(g_font_small);
         f32 sh = ImGui::GetTextLineHeight();
-        for (i64 t = ((c.start + off) / step) * step - off; t < view_end; t += step) {
-            if (!tl_band_on(t, step, off)) continue;
-            f32 xa = ImMax(floorf(tl_x(c, t)), c.x0), xb = ImMin(floorf(tl_x(c, t + step)), c.x1);
-            if (xb > xa) dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(0xffffff, 0.035f));
+        const f32 band_a = 0.035f;
+        f32 k = tl_band_fade((f32)(TL_BAND_US * c.px_per_us), s);
+        if (k < 1)
+            dl->AddRectFilled(ImVec2(c.x0, y_tracks), ImVec2(c.x1, y_bottom), col32(0xffffff, band_a / 2 * (1 - k)));
+        for (i64 t = ((c.start + off) / TL_BAND_US) * TL_BAND_US - off; k > 0 && t < view_end; t += TL_BAND_US) {
+            if (!tl_band_on(t, TL_BAND_US, off)) continue;
+            f32 xa = ImMax(floorf(tl_x(c, t)), c.x0), xb = ImMin(floorf(tl_x(c, t + TL_BAND_US)), c.x1);
+            if (xb > xa) dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(0xffffff, band_a * k));
         }
         f32 pill_x = pill_t ? tl_x(c, pill_t) : -1e9f, pill_half = ImGui::CalcTextSize(g_app.config.clock_24h ? "00:00:00" : "00:00:00 pm").x / 2 + 10 * s;
         for (i64 t = ((c.start + off) / step + 1) * step - off; t < view_end; t += step) {

@@ -6224,6 +6224,17 @@ TEST(test_playback)
         i64 M = 60 * TL_SEC, off = 3600 * TL_SEC; // UTC+1
         T(tl_band_on(0 * M - off, 5 * M, off) && !tl_band_on(5 * M - off, 5 * M, off) && tl_band_on(10 * M - off, 5 * M, off));
         T(tl_band_on(60 * M - off, 60 * M, off) != tl_band_on(120 * M - off, 60 * M, off));
+        // Zoomed out they fade smoothly to one even tint: whole at 24 px a band, gone at 8 px
+        T(tl_band_fade(24, 1) == 1 && tl_band_fade(40, 1) == 1 && tl_band_fade(8, 1) == 0 && tl_band_fade(2, 1) == 0);
+        T(tl_band_fade(16, 1) > 0.4f && tl_band_fade(16, 1) < 0.6f);
+        T(tl_band_fade(48, 2) == 1 && tl_band_fade(16, 2) == 0);
+        f32 last = 0;
+        bool rising = true;
+        for (f32 px = 8; px <= 24; px += 0.5f) {
+            rising = rising && tl_band_fade(px, 1) >= last;
+            last = tl_band_fade(px, 1);
+        }
+        T(rising);
     }
     // Advanced's item keys: found by what they are, erased with the rest moved up
     {
