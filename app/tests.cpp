@@ -8548,6 +8548,25 @@ TEST(test_lanes)
 }
 
 // Pieces: their length, output time and source time both ways, and one whole piece stored as none.
+// The colour row's wipes: chained one after another, but none starts more than TL_COL_WIPE_AHEAD_MS after its
+// colour came, so a big batch never queues behind the colours or wraps the ring while wipes still run
+TEST(test_colour_wipes)
+{
+    memset(g_tl_col_wipe, 0, sizeof g_tl_col_wipe);
+    g_tl_col_wipe_at = 0;
+    g_tl_col_wipe_end = 0;
+    u64 tick = 100000;
+    i32 added = 0;
+    for (i32 i = 0; i < 500; i++) added += tl_col_wipe_add(i * TL_SEC, (i + 1) * TL_SEC, tick, 20);
+    T(added == (i32)(TL_COL_WIPE_AHEAD_MS / 20) + 1 && added < COUNT(g_tl_col_wipe));
+    for (auto &w : g_tl_col_wipe) T(!w.ms || w.from <= tick + TL_COL_WIPE_AHEAD_MS);
+    // Once the time has caught up, wipes are taken again
+    T(tl_col_wipe_add(0, TL_SEC, tick + 2000, 20) && g_tl_col_wipe_end == tick + 2020);
+    memset(g_tl_col_wipe, 0, sizeof g_tl_col_wipe);
+    g_tl_col_wipe_at = 0;
+    g_tl_col_wipe_end = 0;
+}
+
 TEST(test_pieces)
 {
     static EditRecord e;
