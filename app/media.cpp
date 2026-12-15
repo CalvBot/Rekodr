@@ -2635,9 +2635,11 @@ static bool spool_frame(const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
     f64 t0 = scrub_ms();
     AcquireSRWLockExclusive(&g_spool.lock); // the cache size can change between asks; a smaller one frees as it fills
     g_spool.cap_bytes = (i64)(a.cache_mb ? a.cache_mb : SCRUB_CACHE_DEFAULT_MB) << 20;
-    if (g_spool.light != (a.light != 0))
+    if (g_spool.light != (a.light != 0)) { // the idle decoders wait again, now with light mode's closing timer
         log_line("scrub pool: %s", a.light ? "one decoder while a game runs" : "all decoders");
-    g_spool.light = a.light != 0;
+        g_spool.light = a.light != 0;
+        WakeAllConditionVariable(&g_spool.work);
+    }
     ReleaseSRWLockExclusive(&g_spool.lock);
     if (!g_spool.n) {
         media_init();
