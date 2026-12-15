@@ -655,7 +655,7 @@ static void ui_unfocused_modifiers(HWND hwnd, UINT msg)
 
 static void tl_zoom_key_message(UINT msg, WPARAM wp, LPARAM lp); // timeline.cpp
 // A press of the \ key (tl_zoom_key_message): 1 as it types \, 2 with Shift added, for the Timeline or the editor,
-// whichever is shown; each takes it in its frame
+// whichever is shown; each takes it in its frame, and what's left is dropped as the frame's screen is done
 static i32 g_tl_backslash;
 
 static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -3430,6 +3430,7 @@ static void ui_frame()
     case SCREEN_EDITOR: { FRAME_PART("editor screen"); screen_editor(); } break;
     case SCREEN_OPTIONS: { FRAME_PART("options screen"); screen_options(); } break;
     }
+    g_tl_backslash = 0; // a \ press the screen didn't take (it returned early) doesn't wait for a later one
     share_too_big_draw(); // library.cpp: Share's ways out for a clip too big for a file, under its Share button
     library_hover_end_frame(); // the Library cards' preview stops once no card has the mouse
     ImGui::EndChild();

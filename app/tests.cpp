@@ -5835,6 +5835,21 @@ TEST(test_editor_zoom_keys)
     ed.player.pos = 1; // near the start: kept in the clip
     ed_zoom_key(2);
     T(ed.view_from == 0 && ed.view_span == ED_CLOSE_S);
+    // Advanced, its sequence longer than the file: the whole sequence, and close around its playhead
+    static EditRecord keep;
+    keep = ed.edit;
+    f64 adv_u = ed.adv_u;
+    ed.edit.mode = EDIT_ADVANCED;
+    ed.edit.item_count = 1;
+    ed.edit.items[0] = {};
+    ed.edit.items[0].start = 100, ed.edit.items[0].from = 0, ed.edit.items[0].to = 100, ed.edit.items[0].id = 1;
+    ed.adv_u = 150;
+    g_ed_fit_back = {};
+    ed_zoom_key(1);
+    T(adv_on() && ed.view_from == 0 && ed.view_span == 200);
+    ed_zoom_key(2);
+    T(ed.view_span == ED_CLOSE_S && fabs(ed.view_from - (150 - ED_CLOSE_S / 2)) < 1e-9);
+    ed.edit = keep, ed.adv_u = adv_u;
     ed.player.duration = dur, ed.player.pos = pos, ed.view_from = from, ed.view_span = span;
     g_ed_fit_back = {};
 }
