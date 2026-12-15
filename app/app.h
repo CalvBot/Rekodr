@@ -1243,11 +1243,13 @@ struct Timeline {
     i64           pv_rest_t;  // the playhead's last time in the preview, and since when it's been there (s, scrub_ms)
     f64           pv_rest_since;
     // The dev readout by the source switch: the drag under way or the last one, and the last full-resolution frame
-    f64           drag_since;  // ImGui time the drag began, 0 when not dragging
-    i32           drag_frames; // new frames shown during it
+    f64           drag_since;   // ImGui time the drag began, 0 when not dragging
+    f64           drag_last_at; // and when it last showed a new frame
+    i32           drag_frames;  // new frames shown during it
     i64           drag_last_key;
-    f32           drag_fps;
-    i32           sharp_ms;    // from coming to rest to the full-resolution frame, 0 none yet
+    f32           drag_fps[2];  // the last drag's new frames a second on each source (decoders, scrub copies), 0 none
+    f64           sharp_from;   // scrub_ms when the playhead came to rest or the source switched
+    i32           sharp_ms;     // from then to the full-resolution frame, 0 none yet
     // The save panel: its tab (0 Clip, 1 Session) and each tab's name box, which follows the name template until
     // something is typed in it
     u8            save_tab;

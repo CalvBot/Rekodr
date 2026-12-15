@@ -649,7 +649,7 @@ static void tl_take_sharp()
             gpu_release(tl.sharp.srv);
             tl.sharp = {key, srv, 0};
             tl.sharp_w = w, tl.sharp_h = h;
-            tl.sharp_ms = (i32)(scrub_ms() - tl.pv_rest_since * 1000);
+            tl.sharp_ms = (i32)(scrub_ms() - tl.sharp_from);
             g_tl_sharp_ms_sum += ms;
             g_tl_sharp_n++;
             DEV_LOG("timeline: full-resolution frame %dx%d in %.0f ms", w, h, ms);
@@ -2802,8 +2802,8 @@ static void tl_source_set(bool copies)
     g_app.config.dev_scrub_copies = copies;
     config_save(g_app.config, g_app.paths);
     tl_frames_drop();
-    tl.drag_fps = 0;
     tl.sharp_ms = 0;
+    tl.sharp_from = scrub_ms();
     log_line("timeline: scrubbing from %s", copies ? "the scrub copies" : "the full recording (decoders)");
     ui_wake();
 }
@@ -5880,9 +5880,9 @@ static void tl_drag_ahead(const BufferIdx &b, i64 t)
     timeline_keyframes(ts, n);
 }
 
-// Dev: the source switch over the preview's top left (F9 flips it too), with how scrubbing went: new frames a
-// second in the drag under way or the last one, and the time from coming to rest to the full-resolution frame. On
-// the scrub copies, footage with none says so (the full recording shows there).
+// Dev: the source switch over the preview's top left (F9 flips it too), with how scrubbing went on the source shown:
+// new frames a second in the drag under way or the last one, and the time from coming to rest (or the switch) to the
+// full-resolution frame. On the scrub copies, footage with none says so (the full recording shows there).
 static void tl_source_switch(ImDrawList *dl, ImVec2 p0, const BufferIdx &b, i64 play)
 {
     Timeline &tl = g_app.timeline;
@@ -5893,7 +5893,8 @@ static void tl_source_switch(ImDrawList *dl, ImVec2 p0, const BufferIdx &b, i64 
     ImGui::SetCursorScreenPos(at);
     if (kit_segmented("##scrubsource", labels, 2, &sel)) tl_source_set(sel == 1);
     char line[96];
-    i32 n = snprintf(line, sizeof line, "%.0f fps", tl.drag_fps);
+    f32 fps = tl.drag_fps[sel];
+    i32 n = fps > 0 ? snprintf(line, sizeof line, "%.0f fps", fps) : snprintf(line, sizeof line, "no drag yet");
     if (tl.sharp_ms > 0) n += snprintf(line + n, sizeof line - n, ", sharp in %d ms", tl.sharp_ms);
     if (sel == 1 && b.seg_count && play) { // the segment at the playhead has a copy? Looked up once per segment
         static i32 seg = -2;
@@ -6007,7 +6008,8 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         // and shows once it's in.
         bool busy_play = pl.open;
         i64 want_t = play;
-        if (want_t != tl.pv_rest_t) tl.pv_rest_t = want_t, tl.pv_rest_since = scrub_ms() / 1000;
+        if (want_t != tl.pv_rest_t)
+            tl.pv_rest_t = want_t, tl.pv_rest_since = scrub_ms() / 1000, tl.sharp_from = scrub_ms();
         bool resting = !tl_dragging() || scrub_ms() / 1000 - tl.pv_rest_since >= TL_REST_S;
         if (!resting) ui_wake(1); // held still, it comes to rest without the mouse moving
         if (tl_dragging() && !scrub_copies_shown() && b.seg_count && !busy_play) tl_drag_ahead(b, want_t);
@@ -6018,10 +6020,13 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         ground(p0, p1);
         if (frame || sharp) dl->AddImage((ImTextureID)(intptr_t)(sharp ? tl.sharp.srv : frame->srv), p0, p1, uv0, uv1);
         if (tl_dragging()) { // new frames shown while dragging, for the dev readout
-            if (!tl.drag_since) tl.drag_since = ImGui::GetTime(), tl.drag_frames = 0, tl.drag_last_key = 0;
-            if (frame && frame->key != tl.drag_last_key) tl.drag_frames++, tl.drag_last_key = frame->key;
-            f64 d = ImGui::GetTime() - tl.drag_since;
-            if (d > 0.25) tl.drag_fps = (f32)(tl.drag_frames / d);
+            f64 now = ImGui::GetTime();
+            if (!tl.drag_since) tl.drag_since = tl.drag_last_at = now, tl.drag_frames = 0, tl.drag_last_key = 0;
+            if (frame && frame->key != tl.drag_last_key)
+                tl.drag_frames++, tl.drag_last_key = frame->key, tl.drag_last_at = now;
+            f64 d = tl.drag_last_at - tl.drag_since; // to its last new frame: a hold before letting go doesn't count
+            if (d > 0.25 && tl.drag_frames > 1)
+                tl.drag_fps[scrub_copies_shown()] = (f32)((tl.drag_frames - 1) / d);
         } else tl.drag_since = 0;
         g_uit_seen.sharp = sharp ? (u32)tl.sharp_w : 0;
         if (frame) g_uit_seen.preview = 1;
