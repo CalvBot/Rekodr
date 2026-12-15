@@ -266,6 +266,10 @@ static void layer_write_file(const LayerWrite &w)
         log_line("layers: couldn't replace %s (%d)", w.name, (int)GetLastError());
 }
 
+// The recorder writes no layer files: main owns them. Its store only reads them (for its own saves); what it would
+// write is dropped.
+static bool g_layers_read_only;
+
 // Writes the queue to disk, oldest first, with the lock let go. Call it after letting go of the lock: when it
 // returns, what this thread queued is on disk, written by it or by the thread that was writing when it came.
 static void layers_flush(LayerStore *ls)
@@ -277,7 +281,7 @@ static void layers_flush(LayerStore *ls)
         if (w && !(ls->first = w->next)) ls->last = 0;
         ReleaseSRWLockExclusive(&ls->lock);
         if (!w) break;
-        layer_write_file(*w);
+        if (!g_layers_read_only) layer_write_file(*w);
         free(w->text);
         free(w);
     }

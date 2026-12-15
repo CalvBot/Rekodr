@@ -12827,6 +12827,21 @@ TEST(test_layers_held)
     front = layer_register("test front", LAYER_SPANS, 0, 0, 0, 0);
     l = &g_layers.set.layers[front];
     T(l->count == 3 && l->s[0].end_us == T0 + 30 * S && l->s[2].end_us == T0 + 4000 * S);
+    // The recorder's store: it reads the files but writes none, so main's stay as main wrote them
+    T(layer_hold(front, T0 + 9500 * S, "Terminal"));
+    fresh_store();
+    g_layers_read_only = true;
+    front = layer_register("test front", LAYER_SPANS, 0, 0, 0, 0);
+    l = &g_layers.set.layers[front];
+    T(l->count == 4 && l->s[3].end_us == T0 + 9500 * S); // ended (seen before it began), only in its memory
+    T(layer_hold(front, T0 + 9600 * S, "Browser"));
+    layers_close_held(T0 + 9700 * S);
+    layers_seen(T0 + 9800 * S);
+    g_layers_read_only = false;
+    fresh_store();
+    front = layer_register("test front", LAYER_SPANS, 0, 0, 0, 0);
+    l = &g_layers.set.layers[front];
+    T(l->count == 4 && l->s[3].end_us == T0 + 9500 * S); // nothing the recorder did is in the files
     fresh_store();
     g_layers.dir = {};
     test_remove_dir(dir);

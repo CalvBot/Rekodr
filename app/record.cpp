@@ -636,6 +636,7 @@ static int record_main(const char *args)
 
     paths_init(&g_app.paths);
     proc_init(); // its children (a save's export workers) end with it
+    g_layers_read_only = true; // main writes the layer files (keep_set, for one, would end held lines)
     log_open(g_app.paths.local_dir, L"record");
     diag_init();
     SetUnhandledExceptionFilter(rr_on_crash);
