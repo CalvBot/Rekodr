@@ -23,8 +23,8 @@
 // A marker is made only while Auto markers and the event's tick are on; its colour is the event's (AM_EVENT_COLOURS).
 // A line that doesn't read, names an unknown id, code or event, or is over PLUGIN_LINE_MAX bytes is dropped; the
 // first of each kind is logged. A Value layer keeps at most one value per PLUGIN_VALUE_US. stderr goes to the log,
-// after the folder name. Plugins run in Rekodr's job object, so they end with it. One that ends by itself is started
-// again after 1, 4 and 16 s; after that it stays off until Rekodr starts again.
+// after the folder name. Plugins run in the recorder's job object, so they end with it. One that ends by itself is
+// started again after 1, 4 and 16 s; after that it stays off until Rekodr starts again.
 
 enum { PLUGIN_MAX = 8, PLUGIN_LAYERS = 4, PLUGIN_CODES = 32, PLUGIN_ID_MAX = 13, PLUGIN_FOLDER_MAX = AM_PLUGIN_FOLDER,
        PLUGIN_LINE_MAX = 512, PLUGIN_RESTARTS = 3, PLUGIN_LATE_MS = 600000 };
@@ -291,7 +291,7 @@ static bool plugin_register(Plugin *p)
 
 static void marker_detail_event(char (&d)[256], u32 event, const char *detail); // markers.cpp
 
-// `<event> [<note>] [@-<ms>]` from the plugin, arrived at `t_us`: a marker to the main thread (EV_MARKER).
+// `<event> [<note>] [@-<ms>]` from the plugin, arrived at `t_us`: a marker, which the recorder sends main (EV_MARKER).
 static PluginDrop plugin_event(Plugin *p, const char *s, i64 t_us)
 {
     size_t len = strcspn(s, " ");
@@ -450,6 +450,18 @@ static void plugins_scan()
     FindClose(find);
 }
 
+// Main's copy of a plugin's state, as the recorder running it says (record.cpp's "plug"), for Options.
+static void plugin_state_told(const char *folder, PluginState state, const char *why)
+{
+    for (i32 i = 0; i < g_plugins.count; i++) {
+        Plugin &p = g_plugins.p[i];
+        if (strcmp(p.folder, folder)) continue;
+        p.state = state;
+        str_set(p.why, why);
+        event_post(Event{}); // wakes the window: Options shows it
+    }
+}
+
 // Waits for the plugin's readers to finish (its pipes end with it) and closes everything.
 static void plugin_reap(Plugin *p)
 {
@@ -496,7 +508,7 @@ static u32 plugin_ticks(Config *c, const Plugin *p)
     return t ? t->events & p->events : p->events;
 }
 
-// Starts and stops plugins as they're switched and as games come and go; main thread, once a second.
+// Starts and stops plugins as they're switched and as games come and go; the recorder's thread, once a second.
 static void plugins_tick()
 {
     if (!g_plugins.scanned) plugins_scan();

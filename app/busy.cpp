@@ -163,21 +163,25 @@ static DWORD WINAPI busy_thread(void *)
     return 0;
 }
 
-// At startup and when its switch changes. Main thread.
+static void busy_stop()
+{
+    g_busy.on = false;
+    if (!g_busy.thread) return;
+    if (g_busy.hwnd) PostMessageW(g_busy.hwnd, WM_CLOSE, 0, 0);
+    WaitForSingleObject(g_busy.thread, 3000);
+    CloseHandle(g_busy.thread);
+    g_busy.thread = 0;
+}
+
+// At the recorder's start and when config.ini changes (rr_reread): counting while its switch is on.
 static void busy_apply()
 {
-    bool want = g_app.config.input_busy;
-    g_busy.on = want;
     g_busy.step_ms = busy_step_fit(g_app.config.busy_step_ms);
-    if (!want) {
-        if (g_busy.thread) {
-            if (g_busy.hwnd) PostMessageW(g_busy.hwnd, WM_CLOSE, 0, 0);
-            WaitForSingleObject(g_busy.thread, 3000);
-            CloseHandle(g_busy.thread);
-            g_busy.thread = 0;
-        }
+    if (!g_app.config.input_busy) {
+        busy_stop();
         return;
     }
+    g_busy.on = true;
     if (g_busy.thread) return;
     g_busy.layer = layer_register(BUSY_LAYER, LAYER_VALUE, BUSY_LABEL, "/s", 0, BUSY_HI, LAYER_THIN);
     if (g_busy.layer >= 0) g_busy.thread = CreateThread(0, 0, busy_thread, 0, 0, 0);

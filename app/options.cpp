@@ -15,6 +15,7 @@ enum : u32 {
     APPLY_RECORDER = 1, // recorder_settings_changed: capture, encoder, buffer folder and limits
     APPLY_AUDIO = 2,    // audio_config_changed: app categories, names, the mic
     APPLY_HOTKEYS = 4,  // the recorder takes the hotkeys again, as config.ini has them
+    APPLY_BACKGROUND = 8, // the recorder reads config.ini again: Activity, plugins, their markers
 };
 
 // The Apps tabs: not sorted yet, recorded (as a game, an app or chat), never recorded, and the folder rules.
@@ -34,6 +35,7 @@ static void options_apply(u32 what)
         recorder_hotkeys(true);
         recorder_config_changed();
     }
+    if (what & APPLY_BACKGROUND) recorder_config_changed();
     ui_wake();
 }
 
@@ -5612,7 +5614,7 @@ static void options_automarks()
 
     ImGui::EndDisabled();
 
-    if (marks || ach) options_apply(0);
+    if (marks || ach) options_apply(marks ? APPLY_BACKGROUND : 0);
     if (marks) automarks_apply();
     if (ach) achievements_apply();
 }
@@ -5778,8 +5780,7 @@ static void options_integrations()
         log_line("options: activity %s", c.input_busy ? "on" : "off");
         if (c.input_busy && !word_list_has(c.timeline_show, BUSY_LAYER))
             word_list_toggle(c.timeline_show, sizeof c.timeline_show, BUSY_LAYER);
-        options_apply(0);
-        busy_apply();
+        options_apply(APPLY_BACKGROUND);
     }
     {
         // How fine the Activity bar is: a value each step. Greyed while Activity is off, so nothing below moves.
@@ -5793,8 +5794,7 @@ static void options_integrations()
         if (kit_segmented("##busystep", steps, COUNT(steps), &sel, seg_w)) {
             c.busy_step_ms = BUSY_STEPS_MS[sel];
             log_line("options: activity a value each %d ms", c.busy_step_ms);
-            options_apply(0);
-            busy_apply();
+            options_apply(APPLY_BACKGROUND);
         }
         ImGui::EndDisabled();
         opt_row_end();
@@ -5822,7 +5822,7 @@ static void options_integrations()
         if (kit_toggle("##plugon", &on)) {
             word_list_toggle(c.plugins_off, sizeof c.plugins_off, p.folder);
             log_line("options: plugin %s %s", p.folder, on ? "on" : "off");
-            options_apply(0);
+            options_apply(APPLY_BACKGROUND);
         }
         ImGui::EndDisabled();
         opt_row_end();

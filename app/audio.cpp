@@ -46,7 +46,8 @@ enum AudioEventKind : u8 {
     AE_HEARD,   // b = us, text = "exe	path": an app played sound (added to Config.apps as new if it isn't known)
     AE_GAME,    // text = "exe	path" of the game being played, empty on the desktop
     AE_WINDOW,  // b = the game window to record (an HWND), 0 = the monitor
-    AE_FRONT,   // b = us, text = the display name of the app in front, empty for none or Rekodr itself
+    AE_FRONT,   // b = us, text = the display name of the app in front, empty for none or Rekodr itself (the
+                // recorder's own: audio_front_on)
     AE_RESET,   // main lost or made again its link to the recorder: the streams it knew of are gone
 };
 
@@ -1504,7 +1505,7 @@ static void audio_stop()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Main thread: what the recorder's watcher tells
+// Main thread: Config changed
 
 static void recorder_config_changed(); // record.cpp
 
@@ -1518,8 +1519,11 @@ static void audio_config_changed()
     recorder_config_changed();
 }
 
-// The Front window layer, held by main from the watcher's AE_FRONT
-static const i64 AUDIO_STALL_US = 10000000; // main's tick not run for this long: the PC slept or Rekodr stalled
+// ---------------------------------------------------------------------------------------------------------------
+// The recorder's thread: the layer store (layers.cpp) is written here
+
+// The Front window layer, held from the watcher's AE_FRONT
+static const i64 AUDIO_STALL_US = 10000000; // the tick not run for this long: the PC slept or Rekodr stalled
 struct AudioFront {
     i32  layer;      // the layer's id + 1, 0 until registered
     LONG closed;     // layers_closed() when its line was last held
@@ -1527,7 +1531,7 @@ struct AudioFront {
     bool told;       // the watcher has told a label
     bool held;       // its line was held, and stays held until layers_closed() or keep_offs() moves
     char label[64];  // the app in front, as last told
-    i64  looked_us;  // main's last tick
+    i64  looked_us;  // the last tick
     i64  seen_us;    // layers_seen last written
 };
 static AudioFront g_front;
@@ -1541,7 +1545,7 @@ static void audio_front_hold(i64 at)
     g_front.held = layer_hold(g_front.layer - 1, at, g_front.label);
 }
 
-// Once a second on the main thread: not run for a while (the PC slept, or Rekodr stalled), what was held ends where
+// Once a second: not run for a while (the PC slept, or Rekodr stalled), what was held ends where
 // it was last seen; every 2 s the layers are told they are watched (layers_seen); a Front window line that was
 // ended (layers_closed) while recording stayed on is held afresh. One ended by recording going off is held again
 // by the watcher's AE_FRONT when it comes on.
@@ -1556,6 +1560,20 @@ static void audio_front_tick()
     }
     if (g_front.told && layers_closed() != g_front.closed && keep_offs() == g_front.offs) audio_front_hold(now);
 }
+
+// The watcher's AE_FRONT: the app in front's line, unless it is the line held already.
+static void audio_front_on(const Event &e)
+{
+    if (g_front.held && !strcmp(g_front.label, e.text) && layers_closed() == g_front.closed &&
+        keep_offs() == g_front.offs)
+        return;
+    str_set(g_front.label, e.text);
+    g_front.told = true;
+    audio_front_hold(e.b);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Main thread: what the recorder's watcher tells
 
 // Whether a program is part of Windows: under the Windows folder (System32, SystemApps, ImmersiveControlPanel and
 // the rest), in one of Windows' own packages in WindowsApps (published by Microsoft Windows: "_cw5n1h2txyewy"), or
@@ -1686,15 +1704,6 @@ static void audio_on_event(const Event &e)
     case AE_WINDOW:
         a.window = (u64)e.b;
         recorder_settings_changed(); // a new capture, of that window or of the monitor
-        break;
-    case AE_FRONT:
-        // The line held already (told again when the link to the recorder is made again): it goes on
-        if (g_front.held && !strcmp(g_front.label, e.text) && layers_closed() == g_front.closed &&
-            keep_offs() == g_front.offs)
-            break;
-        str_set(g_front.label, e.text);
-        g_front.told = true;
-        audio_front_hold(e.b);
         break;
     case AE_RESET: a.stream_count = 0; break;
     default: break;

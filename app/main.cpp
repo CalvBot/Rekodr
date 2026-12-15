@@ -613,7 +613,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TIMER_TICK) {
             buffer_follow_tick();
-            audio_front_tick();
+            layers_pickup();
             bm_tick();
             ob_tick();
             sessions_tick();
@@ -623,7 +623,6 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             telemetry_tick();
             render_tick();
             webcam_tick();
-            plugins_tick();
             pipe_publish();
         }
         return 0;
@@ -657,15 +656,6 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         tray_update(hwnd, true);
         return 0;
     }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-// Sleep and the end of the Windows session are told only to top-level windows: a hidden one of its own hears them,
-// and the layers' held lines (the program in front) end then, not where Rekodr next starts.
-static LRESULT power_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
-{
-    if ((msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND) || msg == WM_QUERYENDSESSION || (msg == WM_ENDSESSION && wp))
-        layers_close_held(now_us());
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -830,6 +820,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     paths_init(&g_app.paths);
     proc_init();
+    g_layers_read_only = true; // the recorder writes the layers; main reads them (layers_pickup)
     diag_init();
     SetUnhandledExceptionFilter(on_crash);
     // The C runtime's own fatal errors (abort, a bad argument to a CRT function, a pure virtual call) would end
@@ -881,14 +872,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     RegisterClassExW(&wc);
     g_app.msg_hwnd = CreateWindowExW(0, MSG_CLASS, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, 0, inst, 0);
     CHECK(g_app.msg_hwnd, "the message window couldn't be created (%d)", (int)GetLastError());
-    WNDCLASSEXW pc = {sizeof pc};
-    pc.lpfnWndProc = diag_wndproc<power_wndproc_body>;
-    pc.hInstance = inst;
-    pc.lpszClassName = L"rekodr.power";
-    RegisterClassExW(&pc);
-    if (!CreateWindowExW(WS_EX_TOOLWINDOW, pc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, 0, 0, inst, 0))
-        log_line("main: the power window couldn't be created (%d); sleep and shutdown aren't heard",
-                 (int)GetLastError());
 
     if (!ui_init()) log_line("main: the window couldn't be created; Rekodr keeps recording without it");
     tray_init(g_app.msg_hwnd);
@@ -902,7 +885,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     workerupd_start();
     automarks_apply();
     achievements_apply();
-    busy_apply();
+    plugins_scan(); // for Options: the recorder runs them and says how they are
     webcam_start();
     if (g_app.ui.setup_open) ui_show(SCREEN_LIBRARY);
     if (command[0]) run_command(command);
@@ -979,7 +962,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     update_stop();
     backup_stop();
     telemetry_stop();
-    layers_close_held(now_us());
     recorder_stop();
     save_stop();
     tray_remove(g_app.msg_hwnd);

@@ -8,15 +8,20 @@
 //   its own.
 // - Main talks to it over a named pipe, a line per message:
 //     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> |
-//                        keys 0|1 | out <line> | quit
+//                        keys 0|1 | out <line> | prune <us> | quit
 //     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n> |
-//                        do <command> | clients <streamdeck> <all> | au <a> <b> <text> | wait 0|1
+//                        do <command> | clients <streamdeck> <all> | au <a> <b> <text> | wait 0|1 |
+//                        mk <us> <colour> <note> | plug <state> <tab> <folder> <tab> <why>
 //   Footage never goes over it: both read the buffer's files.
 // - The recorder runs audio.cpp's watcher: it records the apps' sound and the mic, writes activity.tsv and
 //   focus.tsv, follows the game in front and makes its recording settings and the Games only pause from it and
 //   config.ini. Main says "config" when it wrote config.ini, the step-down, and the player's own pause. The
 //   watcher's events go to main ("au"), with Games only's waiting ("wait"); a main that connects first hears the
-//   streams, the game, the window and the app in front as they are, and the apps heard while it was down.
+//   streams, the game and the window as they are, and the apps heard while it was down.
+// - The recorder writes the layers (layers.cpp): the Front window from its watcher, Activity (busy.cpp) and the
+//   plugins' (plugins.cpp, which run as its children), with seen.txt and the held lines' ends. Main reads the files
+//   as they grow (layers_pickup), says how far back they are kept ("prune": its sessions decide it), and hears the
+//   plugins' states ("plug") and their markers ("mk") while it is there.
 // - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
 //   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one; while its video is
 //   still being written (the run's list grows) it waits, up to 60 s. Before ending one it writes a dump of it
@@ -198,7 +203,9 @@ struct RecRole {
     LONG    told_wait;    // Games only's waiting as main was last told, -1 = not yet
     Event   streams[32];  // the watcher's streams (AE_STARTED), for a main that connects
     i32     stream_count;
-    Event   game, window, front; // its newest AE_GAME, AE_WINDOW and AE_FRONT (kind 0: none yet)
+    Event   game, window;  // its newest AE_GAME and AE_WINDOW (kind 0: none yet)
+    u8      plug_told[PLUGIN_MAX]; // each plugin's state as main was last told, 0xff = not yet
+    char    plug_why[PLUGIN_MAX][96];
     Event   heard[32];    // AE_HEARD while main was down, one per app
     i32     heard_count;
     SRWLOCK state_lock;
@@ -317,6 +324,9 @@ static void rr_command(char *line)
     } else if (!strcmp(line, "keys")) {
         InterlockedExchange(&g_rr.keys_off, atoi(arg) == 0);
         SendMessageTimeoutW(g_app.msg_hwnd, WM_APP_KEYS, 0, 0, SMTO_ABORTIFHUNG, 5000, &done);
+    } else if (!strcmp(line, "prune")) { // the layers older than this go (the buffer's oldest, or a session's)
+        i64 before = _atoi64(arg);
+        if (before > 0) layers_prune(before);
     } else if (!strcmp(line, "out")) { // a line main made for the pipe's clients
         char text[2100];
         snprintf(text, sizeof text, "%s\n", arg);
@@ -519,6 +529,7 @@ static void rr_reread()
     audio_watch_config(g_app.config);
     rr_follow_settings();
     rr_hotkeys();
+    busy_apply();
 }
 
 static void rr_follow_start()
@@ -590,7 +601,7 @@ static void rr_audio_event(const Event &e)
         break;
     case AE_GAME: g_rr.game = e; break;
     case AE_WINDOW: g_rr.window = e; break;
-    case AE_FRONT: g_rr.front = e; break;
+    case AE_FRONT: audio_front_on(e); return; // the recorder's own: main reads the layer's file
     case AE_HEARD:
         if (g_rr.au_live) break;
         {
@@ -609,11 +620,12 @@ static void rr_audio_event(const Event &e)
 }
 
 // Main connected: it hears what the watcher knows, as if it had heard every event: its streams, the window, the game
-// (no new process: main knew of none), the app in front (held from now) and the apps heard while it was down.
+// (no new process: main knew of none) and the apps heard while it was down.
 static void rr_audio_replay()
 {
     g_rr.au_live = true;
     g_rr.told_wait = -1;
+    memset(g_rr.plug_told, 0xff, sizeof g_rr.plug_told);
     rr_tell_wait();
     Event e = {};
     e.kind = EV_AUDIO;
@@ -626,14 +638,57 @@ static void rr_audio_replay()
         e.b &= ~(1ll << 32);
         ok = rr_au_send(e);
     }
-    if (ok && g_rr.front.kind) {
-        e = g_rr.front;
-        e.b = now_us();
-        ok = rr_au_send(e);
-    }
     for (i32 i = 0; i < g_rr.heard_count && ok; i++) ok = rr_au_send(g_rr.heard[i]);
     if (ok) g_rr.heard_count = 0;
     g_rr.au_live = ok;
+}
+
+// Tells main the plugins' states that changed, for Options (all of them after it connected).
+static void rr_tell_plugins()
+{
+    if (!g_rr.au_live) return;
+    for (i32 i = 0; i < g_plugins.count && i < PLUGIN_MAX; i++) {
+        const Plugin &p = g_plugins.p[i];
+        if (g_rr.plug_told[i] == (u8)p.state && !strcmp(g_rr.plug_why[i], p.why)) continue;
+        char line[256];
+        snprintf(line, sizeof line, "plug %d\t%s\t%s", (int)p.state, p.folder, p.why);
+        if (!link_send(&g_rr.link, line)) return;
+        g_rr.plug_told[i] = (u8)p.state;
+        str_set(g_rr.plug_why[i], p.why);
+    }
+}
+
+// A plugin's marker (EV_MARKER) to main, which keeps the markers; dropped while main is down.
+static void rr_marker(const Event &e)
+{
+    if (!g_rr.au_live) return;
+    static char line[700];
+    char text[512];
+    str_set(text, e.text);
+    rec_flat(text);
+    snprintf(line, sizeof line, "mk %lld %lld %s", (long long)e.a, (long long)e.b, text);
+    link_send(&g_rr.link, line);
+}
+
+// Once a second: the Front window's line, seen.txt and the plugins
+static void rr_tick()
+{
+    static u64 last;
+    u64 ms = GetTickCount64();
+    if (ms - last < 1000) return;
+    last = ms;
+    audio_front_tick();
+    plugins_tick();
+    rr_tell_plugins();
+}
+
+// Sleep and the end of the Windows session are told only to top-level windows: a hidden one hears them, and the
+// layers' held lines end then, not where the recorder next starts.
+static LRESULT rr_power_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if ((msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND) || msg == WM_QUERYENDSESSION || (msg == WM_ENDSESSION && wp))
+        layers_close_held(now_us());
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 // A hotkey's action or a pipe client's command: main runs it while it is up. While it is down the recorder runs a
@@ -739,8 +794,7 @@ static int record_main(const char *args)
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0; // one is running: main finds it
 
     paths_init(&g_app.paths);
-    proc_init(); // its children (a save's export workers) end with it
-    g_layers_read_only = true; // main writes the layer files (keep_set, for one, would end held lines)
+    proc_init(); // its children (a save's export workers, the plugins) end with it
     log_open(g_app.paths.local_dir, L"record");
     diag_init();
     SetUnhandledExceptionFilter(rr_on_crash);
@@ -770,6 +824,17 @@ static int record_main(const char *args)
     RegisterClassExW(&wc);
     g_app.msg_hwnd = CreateWindowExW(0, cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, 0, wc.hInstance, 0);
     CHECK(g_app.msg_hwnd, "the recorder's message window couldn't be created (%d)", (int)GetLastError());
+    {
+        WNDCLASSEXW pc = {sizeof pc};
+        pc.lpfnWndProc = diag_wndproc<rr_power_proc>;
+        pc.hInstance = wc.hInstance;
+        wchar_t pcls[64];
+        swprintf(pcls, COUNT(pcls), L"%s.power", cls);
+        pc.lpszClassName = pcls;
+        RegisterClassExW(&pc);
+        if (!CreateWindowExW(WS_EX_TOOLWINDOW, pcls, L"", WS_POPUP, 0, 0, 0, 0, 0, 0, wc.hInstance, 0))
+            log_line("recorder: the power window couldn't be created (%d); sleep isn't heard", (int)GetLastError());
+    }
 
     g_rec.wake = CreateEventW(0, FALSE, FALSE, 0);
     g_rec.stop = CreateEventW(0, TRUE, FALSE, 0);
@@ -779,6 +844,7 @@ static int record_main(const char *args)
     link_init(&g_rr.link);
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     rr_follow_start();
+    busy_apply();
     rr_start_workers();
     pipe_start();
     HANDLE pipe = thread_start(rr_pipe_thread, 0);
@@ -814,10 +880,13 @@ static int record_main(const char *args)
                 rr_audio_event(e);
             } else if (e.kind == EV_COMMAND) {
                 rr_run(e.text);
+            } else if (e.kind == EV_MARKER) {
+                rr_marker(e);
             }
         }
         rr_follow_pause(); // the player's pause, or Games only waiting, as the watcher last looked
         rr_tell_wait();
+        rr_tick();
         if (!g_rr.main_up) pipe_publish(); // the pipe's state, while main isn't there to make it
         rr_tell_clients();
     }
@@ -834,6 +903,8 @@ static int record_main(const char *args)
     WaitForSingleObject(pipe, 2000);
     WaitForSingleObject(beat, 2000);
     if (!is_test_copy()) hotkeys_clear(g_app.msg_hwnd);
+    busy_stop();
+    layers_close_held(now_us());
     log_flush();
     ReleaseMutex(single);
     return 0;
@@ -861,6 +932,7 @@ struct Supervisor {
     volatile i64 flush_us;  // a save waits for the video up to this time: the recorder is asked to write it now
     volatile LONG config_serial; // bumped when config.ini changes (recorder_config_changed): the recorder reads it
     volatile LONG keys_off;      // Options is taking a hotkey's keys: the recorder drops the hotkeys meanwhile
+    volatile i64 prune_us;       // the layers older than this go (sessions_layers_from)
 };
 static Supervisor g_sup;
 
@@ -873,7 +945,7 @@ static void sup_push(bool reset)
 {
     static LONG sent_config, sent_step, sent_hold, sent_keys_off;
     static i32 sent_paused;
-    static i64 sent_flush;
+    static i64 sent_flush, sent_prune;
     LONG config = InterlockedCompareExchange(&g_sup.config_serial, 0, 0);
     LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
     LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
@@ -895,6 +967,9 @@ static void sup_push(bool reset)
     if (flush != sent_flush && link_send(&g_sup.link, line)) sent_flush = flush;
     snprintf(line, sizeof line, "keys %d", keys_off ? 0 : 1);
     if ((reset || keys_off != sent_keys_off) && link_send(&g_sup.link, line)) sent_keys_off = keys_off;
+    i64 prune = InterlockedCompareExchange64(&g_sup.prune_us, 0, 0);
+    snprintf(line, sizeof line, "prune %lld", (long long)prune);
+    if (prune && (reset || prune != sent_prune) && link_send(&g_sup.link, line)) sent_prune = prune;
 }
 
 static void sup_post(i64 sub, i64 b, const char *text)
@@ -971,6 +1046,22 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
         event_post(e);
     } else if (!strncmp(line, "wait ", 5)) { // Games only, waiting for a game
         keep_set(KEEP_WAITING, atoi(line + 5) != 0);
+    } else if (!strncmp(line, "mk ", 3)) { // a plugin's marker
+        char *p = line + 3, *end;
+        Event e = {};
+        e.kind = EV_MARKER;
+        e.a = _strtoi64(p, &end, 10);
+        e.b = _strtoi64(end, &end, 10);
+        if (*end == ' ') end++;
+        str_set(e.text, end);
+        event_post(e);
+    } else if (!strncmp(line, "plug ", 5)) { // a plugin's state, for Options
+        char *folder = strchr(line + 5, '\t'), *why = folder ? strchr(folder + 1, '\t') : 0;
+        if (why) {
+            *folder++ = 0;
+            *why++ = 0;
+            plugin_state_told(folder, (PluginState)atoi(line + 5), why);
+        }
     } else if (!strncmp(line, "do ", 3)) { // a hotkey's action or a pipe client's command
         event_post_text(EV_COMMAND, line + 3);
     } else if (!strncmp(line, "clients ", 8)) {
@@ -1472,7 +1563,8 @@ static void recorder_on_event(const Event &e)
     case REC_PACE: quality_pace(GetTickCount64(), e.text); break;
     case REC_BUFFER:
         r.oldest_us = e.b;
-        layers_prune(sessions_layers_from(e.b));
+        InterlockedExchange64(&g_sup.prune_us, sessions_layers_from(e.b)); // the recorder prunes the files
+        layers_prune(g_sup.prune_us);
         sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);
         break;
     case REC_STEPDOWN:

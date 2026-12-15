@@ -12857,21 +12857,72 @@ TEST(test_layers_held)
     front = layer_register("test front", LAYER_SPANS, 0, 0, 0, 0);
     l = &g_layers.set.layers[front];
     T(l->count == 3 && l->s[0].end_us == T0 + 30 * S && l->s[2].end_us == T0 + 4000 * S);
-    // The recorder's store: it reads the files but writes none, so main's stay as main wrote them
+    // Main's store: it reads the files and writes none. A line held in them stays held: the recorder ends it.
     T(layer_hold(front, T0 + 9500 * S, "Terminal"));
     fresh_store();
+    g_layer_seen_count = 0;
     g_layers_read_only = true;
     front = layer_register("test front", LAYER_SPANS, 0, 0, 0, 0);
     l = &g_layers.set.layers[front];
-    T(l->count == 4 && l->s[3].end_us == T0 + 9500 * S); // ended (seen before it began), only in its memory
-    T(layer_hold(front, T0 + 9600 * S, "Browser"));
-    layers_close_held(T0 + 9700 * S);
-    layers_seen(T0 + 9800 * S);
-    g_layers_read_only = false;
+    T(l->count == 4 && l->s[3].end_us == 0);
+    Path file = layer_file(dir, "test front");
+    auto fsize = [](const Path &f) {
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        return GetFileAttributesExW(f.s, GetFileExInfoStandard, &a) ? (i64)a.nFileSizeHigh << 32 | a.nFileSizeLow : -1;
+    };
+    i64 size_before = fsize(file);
+    T(layer_hold(front, T0 + 9550 * S, "Mine") && l->count == 5);
+    layers_close_held(T0 + 9560 * S);
+    layers_seen(T0 + 9570 * S);
+    T(fsize(file) == size_before && layers_seen_read(dir) == T0 + 9000 * S); // nothing written
+    // What the recorder adds is picked up; a line it is still writing waits until it is whole
     fresh_store();
+    g_layer_seen_count = 0;
     front = layer_register("test front", LAYER_SPANS, 0, 0, 0, 0);
     l = &g_layers.set.layers[front];
-    T(l->count == 4 && l->s[3].end_us == T0 + 9500 * S); // nothing the recorder did is in the files
+    T(l->count == 4);
+    auto add = [&](const char *text) {
+        FILE *f = _wfopen(file.s, L"ab");
+        fputs(text, f);
+        fclose(f);
+    };
+    char more[160];
+    snprintf(more, sizeof more, "%lld\t0\t0\t0\tBrowser\n%lld\t0\t0\t0\tHal", (long long)(T0 + 9600 * S),
+             (long long)(T0 + 9700 * S));
+    add(more);
+    layers_pickup();
+    T(l->count == 5 && !strcmp(l->s[4].text, "Browser"));
+    add("f\n");
+    layers_pickup();
+    T(l->count == 6 && !strcmp(l->s[5].text, "Half"));
+    layers_pickup();
+    T(l->count == 6); // nothing new
+    // Written whole again (its held line ended, or pruned): read whole, in the same place
+    {
+        Path tmp = file;
+        wcscat_s(tmp.s, L".tmp");
+        FILE *f = _wfopen(tmp.s, L"wb");
+        fprintf(f, "spans\ttest front\ttest front\t\t0\t0\tmedium\n%lld\t%lld\t0\t0\tBrowser\n",
+                (long long)(T0 + 9600 * S), (long long)(T0 + 9800 * S));
+        fclose(f);
+        T(MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING));
+    }
+    layers_pickup();
+    l = &g_layers.set.layers[front];
+    T(l->count == 1 && l->s[0].end_us == T0 + 9800 * S && !strcmp(l->name, "test front"));
+    // A new layer's file is read too
+    {
+        Path other = layer_file(dir, "test new");
+        FILE *f = _wfopen(other.s, L"wb");
+        fprintf(f, "value\ttest new\ttest new\t\t0\t0\tmedium\n%lld\t0\t5\t0\t\n", (long long)(T0 + 9900 * S));
+        fclose(f);
+    }
+    i32 before = g_layers.set.count;
+    layers_pickup();
+    T(g_layers.set.count == before + 1 && !strcmp(g_layers.set.layers[before].name, "test new") &&
+      g_layers.set.layers[before].s[0].value == 5);
+    g_layers_read_only = false;
+    g_layer_seen_count = 0;
     fresh_store();
     g_layers.dir = {};
     test_remove_dir(dir);
@@ -14272,7 +14323,7 @@ TEST(test_recorder_commands)
         keep_set(KEEP_WAITING, false);
         g_rr.au_live = false;
         g_rr.stream_count = g_rr.heard_count = 0;
-        g_rr.game = g_rr.window = g_rr.front = {};
+        g_rr.game = g_rr.window = {};
         g_rr.main_up = false;
         auto ev = [](i64 a, i64 b, const char *t) {
             Event e = {};
@@ -14290,7 +14341,6 @@ TEST(test_recorder_commands)
         rr_audio_event(ev(AE_HEARD, 300, "a.exe\tC:\\a.exe"));
         rr_audio_event(ev(AE_WINDOW, 0, ""));
         rr_audio_event(ev(AE_GAME, 42 | (1ll << 32) | (1ll << 33), "g.exe\tC:\\g.exe"));
-        rr_audio_event(ev(AE_FRONT, 7, "G"));
         T(!heard(far_end[0], text, sizeof text)[0]);
         T(g_rr.stream_count == 1 && g_rr.heard_count == 2);
         g_rr.main_up = true;
@@ -14298,15 +14348,12 @@ TEST(test_recorder_commands)
         rr_audio_replay();
         char want[1024];
         snprintf(want, sizeof want,
-                 "wait 0\nau %d 0 \nau %d %lld a.exe\tC:\\a.exe\nau %d 0 \nau %d %lld g.exe\tC:\\g.exe\nau %d ",
+                 "wait 0\nau %d 0 \nau %d %lld a.exe\tC:\\a.exe\nau %d 0 \nau %d %lld g.exe\tC:\\g.exe\n"
+                 "au %d 300 a.exe\tC:\\a.exe\nau %d 200 c.exe\tC:\\c.exe\n",
                  AE_RESET, AE_STARTED, 5 | ((long long)AUDIO_APP << 32), AE_WINDOW, AE_GAME,
-                 42 | (1ll << 33), AE_FRONT);
+                 42 | (1ll << 33), AE_HEARD, AE_HEARD);
         heard(far_end[0], text, sizeof text);
         T(!strncmp(text, want, strlen(want)));
-        char *front = text + strlen(want);
-        T(_atoi64(front) > 7 && strstr(front, " G\n")); // held from when main connected
-        snprintf(want, sizeof want, "au %d 300 a.exe\tC:\\a.exe\nau %d 200 c.exe\tC:\\c.exe\n", AE_HEARD, AE_HEARD);
-        T(strstr(front, want) != 0);
         T(g_rr.au_live && g_rr.heard_count == 0);
         // Live: sent at once, nothing queued; the waiting goes first
         keep_set(KEEP_WAITING, true);
@@ -14334,8 +14381,8 @@ TEST(test_recorder_commands)
         str_set(line, "wait 0");
         sup_line(line, &beat, &moved);
         T(keep_on());
-        // A reset empties main's streams; the app in front is kept, held only with the Front window layer on, and
-        // the same app told again while its line is held is not held twice
+        // A reset empties main's streams. The recorder holds the app in front only with the Front window layer on,
+        // and the same app told again while its line is held is not held twice
         Audio keep_audio = g_app.audio;
         AudioFront keep_front = g_front;
         g_app.audio.stream_count = 2;
@@ -14346,12 +14393,12 @@ TEST(test_recorder_commands)
         str_set(g_front.label, "Game");
         g_front.closed = layers_closed();
         g_front.offs = keep_offs();
-        audio_on_event(ev(AE_FRONT, 8, "Game"));
+        audio_front_on(ev(AE_FRONT, 8, "Game"));
         T(!g_front.told);
         g_front.held = false;
         bool fw = g_app.config.front_window;
         g_app.config.front_window = false;
-        audio_on_event(ev(AE_FRONT, 9, "Game"));
+        audio_front_on(ev(AE_FRONT, 9, "Game"));
         T(g_front.told && !strcmp(g_front.label, "Game") && !g_front.layer);
         g_app.config.front_window = fw;
         // Recording going off is counted, so a line it ended waits for the watcher's fresh AE_FRONT
