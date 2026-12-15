@@ -7613,6 +7613,7 @@ TEST(test_settings_round_trip)
     a.timeline_live = false; // on by default
     a.timeline_colours = false; // on by default
     a.scrub_copy = true; // off by default
+    a.scrub_cache_mb = 1024;
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
     a.timeline_top = 0.4f;
@@ -7790,6 +7791,7 @@ TEST(test_settings_round_trip)
     T(!b.timeline_live);
     T(!b.timeline_colours);
     T(b.scrub_copy);
+    T(b.scrub_cache_mb == 1024);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);
     T(b.timeline_names == 220);

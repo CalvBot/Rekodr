@@ -321,6 +321,7 @@ static void config_defaults(Config *c, const Paths &paths)
     str_set(c->r2_bucket, "rekodr");
     c->r2_read_cap = 8000000;  // under R2's free 10 million Class B requests a month
     c->backup_cap_gb = -1;
+    c->scrub_cache_mb = SCRUB_CACHE_DEFAULT_MB;
     c->r2_read_rate = 1000000;
     c->wave_keep_days = 30;
     c->wave_ms = 1;
@@ -1025,6 +1026,11 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "bitrate_mbps")) real(&c->bitrate_mbps);
     else if (!strcmp(key, "draw_mouse")) boolean(&c->draw_mouse);
     else if (!strcmp(key, "scrub_copy")) boolean(&c->scrub_copy);
+    else if (!strcmp(key, "scrub_cache_mb")) {
+        u32 v = (u32)atoi(value);
+        for (u32 m : SCRUB_CACHE_MB)
+            if (m == v) c->scrub_cache_mb = v;
+    }
     else if (!strcmp(key, "capture")) str_set(c->capture.s, value);
     else if (!strcmp(key, "window_capture")) boolean(&c->window_capture);
     else if (!strcmp(key, "record_mode")) c->record_mode = !strcmp(value, "games") ? RECORD_GAMES : RECORD_ALL;
@@ -1346,6 +1352,7 @@ static bool config_save(const Config &c, const Paths &paths)
             c.output_idx, c.fps, c.height, c.codec.s, c.encoder.s, c.bitrate_mbps, c.desktop_bitrate_mbps);
     boolean("draw_mouse", c.draw_mouse);
     boolean("scrub_copy", c.scrub_copy);
+    fprintf(f, "scrub_cache_mb = %u\n", c.scrub_cache_mb);
     fprintf(f, "capture = %s\n", c.capture.s);
     boolean("window_capture", c.window_capture);
     fprintf(f, "preset = %s\nrate_control = %s\ncq = %d\npeak_factor = %g\n", c.preset.s, c.rate_control.s, c.cq,

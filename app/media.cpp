@@ -1741,6 +1741,7 @@ struct ScrubAsk {
     u8   hw;           // decoded on the GPU (D3D11VA) where it can be
     u8   pool;         // answered by the decoder pool (spool_frame): the full recording is shown
     u8   list;         // answered with what the worker holds at max_w x max_h (ScrubKept after the answer), no frame
+    u32  cache_mb;     // the decoder pool's frame cache (scrub_cache_mb); scrub_ask fills it in
 };
 
 // A stretch of a file whose frame a scrub worker holds: the fnv64 of the file's path, and from t to end, in seconds
@@ -2206,8 +2207,8 @@ static const ScrubShot *scrub_frame(ScrubState *s, const ScrubAsk &a, ScrubAnswe
 // the nearest picture ready after REKODR_SCRUB_WAIT ms (10 by default); the decoders go on toward their targets
 // meanwhile, so later asks find more ready. An exact ask (near_s 0) waits for its frame.
 
-static const i32 SPOOL_MAX = 16, SPOOL_SHOTS = 256;
-static const i64 SPOOL_SHOT_BYTES = 256ll << 20;
+// SPOOL_SHOTS slots hold up to the scrub_cache_mb of the last ask; at the largest step, 2 GB of 640x360 frames
+static const i32 SPOOL_MAX = 16, SPOOL_SHOTS = 2560;
 
 struct SpoolDec {
     ScrubState conv; // its decoding scratch and GPU shrink; the GPU device is the pool's
@@ -2228,7 +2229,7 @@ static struct {
     i32                n, wait_ms;
     SpoolDec           dec[SPOOL_MAX];
     ScrubShot          shot[SPOOL_SHOTS];
-    i64                shot_bytes;
+    i64                shot_bytes, cap_bytes;
     u64                clock;
     AVBufferRef       *hw_device;
     Path               file;
@@ -2393,7 +2394,7 @@ static void spool_keep(SpoolDec *p, u64 key, i32 max_w, i32 max_h, AVFrame *fr, 
             if (!k.px && !slot) slot = &k;
             if (k.px && (!old || k.used < old->used)) old = &k;
         }
-        if (slot && g_spool.shot_bytes + bytes <= SPOOL_SHOT_BYTES) break;
+        if (slot && g_spool.shot_bytes + bytes <= g_spool.cap_bytes) break;
         if (!old) break;
         g_spool.shot_bytes -= (i64)old->w * old->h * 4;
         free(old->px);
@@ -2615,6 +2616,9 @@ static bool spool_frame(const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
     *ans = {};
     *px = 0;
     f64 t0 = scrub_ms();
+    AcquireSRWLockExclusive(&g_spool.lock); // the cache size can change between asks; a smaller one frees as it fills
+    g_spool.cap_bytes = (i64)(a.cache_mb ? a.cache_mb : SCRUB_CACHE_DEFAULT_MB) << 20;
+    ReleaseSRWLockExclusive(&g_spool.lock);
     if (!g_spool.n) {
         media_init();
         char v[16] = {};

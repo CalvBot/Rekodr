@@ -343,10 +343,12 @@ static DWORD WINAPI scrub_janitor(void *)
 
 // Asks `l`'s worker for a frame, waiting for the answer: its pixels in *px from malloc (free() them). False with
 // ans->err if there's no frame.
-static bool scrub_ask(ScrubLink *l, const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
+static bool scrub_ask(ScrubLink *l, const ScrubAsk &asked, ScrubAnswer *ans, u8 **px)
 {
     *px = 0;
     *ans = {};
+    ScrubAsk a = asked;
+    a.cache_mb = g_app.config.scrub_cache_mb;
     AcquireSRWLockExclusive(&g_scrub_links.lock);
     bool known = false;
     for (i32 i = 0; i < g_scrub_links.n; i++) known |= g_scrub_links.links[i] == l;

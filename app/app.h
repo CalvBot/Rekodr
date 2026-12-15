@@ -258,6 +258,10 @@ struct AmPluginTicks { char folder[AM_PLUGIN_FOLDER]; u32 events; };
 enum { EDITOR_VEGAS, EDITOR_CAPCUT, EDITOR_KINDS, EDITORS_ADDED = 4 };
 static const char *const EDITOR_IDS[EDITOR_KINDS] = {"vegas", "capcut"};
 
+// The steps of the decoder pool's frame cache (scrub_cache_mb), in MB; SCRUB_CACHE_DEFAULT_MB unless set
+static const u32 SCRUB_CACHE_MB[] = {128, 256, 512, 1024, 2048};
+static const u32 SCRUB_CACHE_DEFAULT_MB = 256;
+
 struct Config {
     Path save_dir;     // <Videos>\Rekodr, holding Clips, Sessions and Data (save_clips_dir and the rest)
     Path buffer_dir;   // the rolling buffer, the folder in use (config_buffer_follow)
@@ -297,6 +301,7 @@ struct Config {
     f32   desktop_bitrate_mbps; // while no game is
     bool  draw_mouse;
     bool  scrub_copy; // the buffer's segments get a light preview copy each (p_NNNNN.mkv) for smooth scrubbing
+    u32   scrub_cache_mb; // the decoder pool's frame cache, one of SCRUB_CACHE_MB
     Str64 capture;    // "auto" | "wgc" (Windows Graphics Capture) | "dxgi" (Desktop Duplication)
     bool  window_capture; // record the window of the game last in front, not the whole monitor; a game's own
                           // setting (RecOverride.window) wins

@@ -3113,6 +3113,25 @@ static void options_recording()
         log_line("options: scrub copy %s", c.scrub_copy ? "on" : "off");
         options_apply(APPLY_RECORDER);
     }
+    {
+        // The decoder pool's frame cache: frames scrubbed past stay, so going back over them is instant. The hint
+        // counts frames at the Timeline's size (TL_FRAME_BYTES).
+        static const char *steps[] = {"128 MB", "256 MB", "512 MB", "1 GB", "2 GB"};
+        i32 sel = 1;
+        for (i32 k = 0; k < COUNT(SCRUB_CACHE_MB); k++)
+            if (SCRUB_CACHE_MB[k] == c.scrub_cache_mb) sel = k;
+        i32 frames = (i32)(((i64)SCRUB_CACHE_MB[sel] << 20) / TL_FRAME_BYTES);
+        char sub[96];
+        snprintf(sub, sizeof sub, "About %d frames kept for scrubbing back over", frames);
+        f32 seg_w = dp(64);
+        opt_row_begin("Frame cache", sub, COUNT(steps) * seg_w + 2 * kit_px(3));
+        if (kit_segmented("##scrubcache", steps, COUNT(steps), &sel, seg_w)) {
+            c.scrub_cache_mb = SCRUB_CACHE_MB[sel];
+            log_line("options: frame cache %u MB", c.scrub_cache_mb);
+            options_apply(0);
+        }
+        opt_row_end();
+    }
     if (opt_row_toggle("Capture game windows", "Records the window of the game you are in, not the whole screen. Each game can set its own.",
                        "##wincap", &c.window_capture)) {
         log_line("options: capture window %s by default", c.window_capture ? "on" : "off");
