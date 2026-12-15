@@ -2972,12 +2972,12 @@ static ID3D11ShaderResourceView *tl_grain()
             seed = seed * 1664525u + 1013904223u;
             v[r][x] = (f32)(seed >> 8) / (f32)(1 << 24) - 0.5f; // -0.5 .. 0.5
         }
-    const i32 R = 10; // the smear's reach, texels each way, wrapping
+    const i32 R = 2; // the smear's reach, texels each way, wrapping: short streaks, crisp scene changes
     for (i32 r = 0; r < TL_GRAIN_H; r++) {
         for (i32 x = 0; x < TL_GRAIN_W; x++) {
             f32 sum = 0;
             for (i32 d = -R; d <= R; d++) sum += v[r][(x + d + TL_GRAIN_W) % TL_GRAIN_W];
-            blurred[x] = sum / (2 * R + 1) * 4.5f; // back to about -0.5 .. 0.5
+            blurred[x] = sum / sqrtf(2 * R + 1); // back to about -0.5 .. 0.5
         }
         for (i32 x = 0; x < TL_GRAIN_W; x++) {
             f32 g = blurred[x] + v[r][x] * 0.35f; // and a little fine grain on top
