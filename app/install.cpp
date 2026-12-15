@@ -1349,6 +1349,23 @@ static void install_log_stop()
     ReleaseSRWLockExclusive(&g_log_file_lock);
 }
 
+// Deletes the logs in the settings and local folders as they are now, after install_log_stop: the list made at the
+// start (install_items) misses a log this process began itself, in a folder that had none.
+static void install_delete_logs(const Paths &paths, void (*del)(const wchar_t *))
+{
+    const Path *dirs[] = {&paths.config_dir, &paths.local_dir};
+    for (const Path *dir : dirs) {
+        WIN32_FIND_DATAW fd;
+        HANDLE f = FindFirstFileW(path_join(*dir, L"*.log").s, &fd);
+        if (f == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && install_is_log(fd.cFileName))
+                del(path_join(*dir, fd.cFileName).s);
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+}
+
 // Copies a path into a PowerShell single-quoted string, ' doubled.
 static void install_ps_quote(wchar_t *out, i32 cap, const wchar_t *path)
 {
@@ -1427,6 +1444,7 @@ static void uninstall_do(void *ctx)
     if (!j.keep[PART_BUFFER]) install_old_buffers_delete(j.old, j.old_n);
     install_log_stop(); // the log is a cache too
     install_delete_parts(j.items, j.n, j.keep, j.c->buffer_dir, install_delete_now);
+    install_delete_logs(*j.paths, install_delete_now);
     install_tidy(*j.paths, *j.c);
     DeleteFileW(p.old_exe.s);
     setup_versions_tidy(p.dir.s, "", false);

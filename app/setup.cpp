@@ -149,8 +149,9 @@ static void setup_finish(const char *how)
     g_app.ui.setup_open = false;
     g_setup_page = SETUP_WELCOME;
     options_apply(0);
-    log_line("setup %s: look-up %s, game detection %s, own key %s, usage stats %s, crash reports %s, tooltips %s, "
-             "cloudflare %s", how, c.game_lookup ? "on" : "off", c.art_service.s[0] ? c.art_service.s : "off",
+    log_line("setup %s: online names (Discord's list) %s, game detection %s, own key %s, usage stats %s, "
+             "crash reports %s, tooltips %s, cloudflare %s",
+             how, c.game_lookup ? "on" : "off", c.art_service.s[0] ? c.art_service.s : "off",
              c.sgdb_key[0] ? "set" : "none", c.send_stats ? "on" : "off", c.send_crashes ? "on" : "off",
              c.tooltips ? "on" : "off", r2_set_up() ? "set up" : "none");
 }

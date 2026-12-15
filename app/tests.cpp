@@ -14582,6 +14582,14 @@ TEST(test_uninstall_parts)
     install_delete_parts(items, n, buffer_only, c.buffer_dir, record_now);
     T(!was_now(c.buffer_dir) && !was_now(layers) && was_now(thumbs));
 
+    // The logs as they are once logging stops, a log begun after the list was made too; nothing else
+    Path late = path_join(paths.config_dir, L"late.log");
+    put_file(late, "1");
+    g_now_n = 0;
+    install_delete_logs(paths, record_now);
+    T(g_now_n == 2 && was_now(late) && was_now(log));
+    DeleteFileW(late.s);
+
     // A buffer kept inside a cache folder stays; all beside it goes
     Path inner = path_join(thumbs, L"buffer");
     CreateDirectoryW(inner.s, 0);
