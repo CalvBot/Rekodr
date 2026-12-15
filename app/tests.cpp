@@ -2566,6 +2566,161 @@ TEST(test_av1_gpu_decode)
     DeleteFileW(file.s);
 }
 
+// Play from made footage, on the tests' clock: a run of 1080p segments (masters on the GPU, two with their 540p
+// preview copies, so the picture goes master, copy, master), a 3 s gap, then a run of 540p segments, and a tone
+// across both in the recorder's 10 s sound segments. Every frame shows once and in turn, the gap is skipped, the
+// tone runs on unbroken across the sound's segments, and the picture stays with the sound. Then a segment of
+// garbage and a cut-short one: the rest still plays to the end.
+static bool play_test_run(const Path &ffmpeg, const Path &run, i32 w, i32 h, i32 secs, const char *anchor)
+{
+    SHCreateDirectoryExW(0, run.s, 0);
+    FILE *f = _wfopen(path_join(run, L"anchor.txt").s, L"wb");
+    if (f) fputs(anchor, f), fclose(f);
+    char src[128];
+    snprintf(src, sizeof src, "testsrc2=size=%dx%d:rate=60:duration=%d", w, h, secs);
+    wchar_t args[4096] = {};
+    const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", src, "-c:v",
+                               "libx264", "-preset", "ultrafast", "-g", "120", "-bf", "0", "-pix_fmt", "yuv420p",
+                               "-f", "segment", "-segment_time", "2", "-segment_format", "matroska",
+                               "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
+    arg_list(args, COUNT(args), vid, COUNT(vid));
+    cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+    cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+    if (proc_run(ffmpeg.s, args, 120000, 0, 0) != 0) return false;
+    if (h <= 540) return true;
+    const char *const pre[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", src, "-vf",
+                               "scale=-2:540", "-c:v", "libx264", "-preset", "ultrafast", "-g", "6", "-bf", "0",
+                               "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2", "-segment_format",
+                               "matroska", "-reset_timestamps", "0"};
+    args[0] = 0;
+    arg_list(args, COUNT(args), pre, COUNT(pre));
+    cmd_arg(args, COUNT(args), path_join(run, L"p_%05d.mkv").s);
+    return proc_run(ffmpeg.s, args, 120000, 0, 0) == 0;
+}
+
+struct PlayTestRun {
+    i32 frames, repeats, skips, jumps; // pictures shown; shown twice in a row, frames passed over, gaps jumped
+    f64 worst_av_ms;                  // the picture's furthest from the sound
+    i32 breaks;                       // samples where the tone breaks (jumps further than it moves)
+    i32 quiet_blocks;                 // 60ths of a second with no tone in them
+    bool ended;
+};
+
+// Plays `l` from `from` to its end on the tests' clock, a 60th of a second at a time
+static PlayTestRun play_test_play(const PlayList &l, i64 from)
+{
+    PlayTestRun r = {};
+    Play *p = play_open(l, 0, true);
+    if (!p) return r;
+    play_seek(p, from);
+    static f32 pcm[800 * 2];
+    i64 last = -1;
+    f32 prev = 0;
+    for (i32 step = 0; step < 60 * 120; step++) {
+        play_test_pull(p, pcm, 800);
+        bool ended = false;
+        i64 pos = play_pos(p, &ended);
+        if (ended) {
+            r.ended = true;
+            break;
+        }
+        i64 t = play_test_shown(p);
+        if (t >= 0) {
+            f64 av = fabs((f64)(pos - t)) / 1000;
+            if (av > r.worst_av_ms) r.worst_av_ms = av;
+            if (t == last) r.repeats++;
+            else if (last >= 0 && t - last >= 1000000) r.jumps++;
+            else if (last >= 0 && t - last > 2 * 16667) r.skips++;
+            if (t != last) r.frames++;
+            last = t;
+        }
+        // The tone: no break, no hole (the first block holds the limiter's lookahead)
+        f32 peak = 0;
+        for (i32 i = 0; i < 800; i++) {
+            f32 x = pcm[i * 2];
+            if (fabsf(x) > peak) peak = fabsf(x);
+            if (step && fabs((f64)x - prev) > 0.03) r.breaks++;
+            prev = x;
+        }
+        if (step && peak < 0.05f) r.quiet_blocks++;
+    }
+    play_free(p);
+    return r;
+}
+
+TEST(test_play_engine)
+{
+    Path ffmpeg;
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_play_engine", "no ffmpeg.exe");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-play-%u", temp, GetCurrentProcessId());
+    const i64 t0 = 1767268800000000ll;
+    char a1[32], a2[32], meta[160];
+    snprintf(a1, sizeof a1, "%lld", t0);
+    snprintf(a2, sizeof a2, "%lld", t0 + 15000000); // 12 s of the first run, then 3 s of nothing
+    Path run1 = path_join(path_join(root, L"video"), L"20260101_120000_000");
+    Path run2 = path_join(path_join(root, L"video"), L"20260101_120015_000");
+    Path stream = path_join(path_join(root, L"audio"), L"s1_app_0");
+    T(play_test_run(ffmpeg, run1, 1920, 1080, 12, a1));
+    T(play_test_run(ffmpeg, run2, 960, 540, 4, a2));
+    for (i32 k = 0; k < 6; k++) { // preview copies for segments 2 and 3 only
+        if (k == 2 || k == 3) continue;
+        wchar_t name[32];
+        swprintf(name, 32, L"p_%05d.mkv", k);
+        DeleteFileW(path_join(run1, name).s);
+    }
+    SHCreateDirectoryExW(0, stream.s, 0);
+    snprintf(meta, sizeof meta, "{\"kind\":\"app\",\"exe\":\"tone.exe\",\"pid\":1,\"start_us\":%lld}", t0);
+    FILE *f = _wfopen(path_join(stream, L"meta.json").s, L"wb");
+    if (f) fputs(meta, f), fclose(f);
+    T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=20:sample_rate=48000", stream));
+
+    bool keep_master = g_app.config.preview_master;
+    g_app.config.preview_master = false;
+    BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+    T(buffer_read(root, b) && b->seg_count == 8 && b->stream_count == 1);
+    static PlayList l;
+    play_list_buffer(&l, *b, root, b->oldest_us, b->newest_us);
+    printf("play list: %d video clips, %d lanes, %d sound clips\n", l.vn, l.lane_n, l.an);
+    T(l.vn == 8 && l.lane_n == 1 && l.an >= 2);
+    T(l.vn == 8 && l.names[l.vclips[2].name] == 'p' && l.names[l.vclips[0].name] == 'v');
+    PlayTestRun r = play_test_play(l, b->oldest_us);
+    printf("play: %d frames, %d repeats, %d skipped, %d gaps jumped; picture at most %.1f ms from the sound; "
+           "%d breaks in the tone, %d quiet blocks\n",
+           r.frames, r.repeats, r.skips, r.jumps, r.worst_av_ms, r.breaks, r.quiet_blocks);
+    T(r.ended);
+    T(r.frames >= 16 * 60 - 2 && r.repeats == 0 && r.skips == 0 && r.jumps == 1);
+    T(r.worst_av_ms < 20);
+    T(r.quiet_blocks == 0);
+    T(r.breaks <= 1); // the gap's jump in the tone
+
+    // Garbage in segment 4, segment 5 cut to half: the rest plays, and play goes on to the end
+    f = _wfopen(path_join(run1, L"v_00004.mkv").s, L"wb");
+    if (f) fputs("not a video at all", f), fclose(f);
+    i64 len = 0;
+    char *half = read_file(path_join(run1, L"v_00005.mkv").s, &len);
+    f = _wfopen(path_join(run1, L"v_00005.mkv").s, L"wb");
+    if (f && half) fwrite(half, 1, (size_t)(len / 2), f);
+    if (f) fclose(f);
+    free(half);
+    PlayTestRun bad = play_test_play(l, b->oldest_us);
+    printf("play, a broken segment and a short one: %d frames, %d repeats, ended %d\n", bad.frames, bad.repeats,
+           bad.ended);
+    T(bad.ended && bad.frames >= 12 * 60 - 2 && bad.frames < r.frames);
+    T(bad.quiet_blocks == 0);
+
+    play_list_free(&l);
+    buffer_idx_free(b);
+    free(b);
+    g_app.config.preview_master = keep_master;
+    remove_tree(root);
+}
+
 TEST(test_timeline_scrub)
 {
     timeBeginPeriod(1); // the drags tick at 240 Hz, as a fast monitor draws: Sleep(1) is 15.6 ms without this

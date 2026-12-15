@@ -2262,6 +2262,7 @@ static bool gpu_texture_bgra(i32 w, i32 h, bool target, ID3D11Texture2D **tex, I
 #include "appicons.cpp"
 #include "editors.cpp"
 #include "sessions.cpp"
+#include "play.cpp"
 #include "player.cpp"
 #include "library.cpp"
 #include "wave.cpp"
@@ -3445,7 +3446,9 @@ rendered:
         const f32 clear[4] = {bg.x, bg.y, bg.z, 1};
         g_gpu.context->OMSetRenderTargets(1, &g_gpu.target, 0);
         g_gpu.context->ClearRenderTargetView(g_gpu.target, clear);
+        play_render_begin();
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        play_render_end();
     }
     {
         FRAME_PART("present");

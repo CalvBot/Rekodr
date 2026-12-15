@@ -71,6 +71,7 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_d3d11va.h>
 #include <libswscale/swscale.h>
+#include <libswresample/swresample.h>
 #include <libavdevice/avdevice.h>
 #pragma warning(pop)
 }
