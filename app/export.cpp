@@ -14,8 +14,9 @@
 //   EXPORT_FRAMES a Path, at (f64), max_w, max_h and max_n (i32): media_frames. The answer: ok (u8), n, w and h
 //                 (i32), the error (EXPORT_ERR bytes), then n frames, the oldest first, each its time (f64) and
 //                 w * h BGRA pixels.
-//   EXPORT_COLOURS n (i32) and n Paths: media_colour of each. The answer, as each is read: 4 bytes, blue, green, red
-//                 and 1 if read, 2 if the file has no picture to give, 0 if it couldn't be read now.
+//   EXPORT_COLOURS n (i32) and n Paths: media_colour of each. The answer, as each is read: 8 bytes, the prominent
+//                 colour's blue, green, red and 1 if read, 2 if the file has no picture to give, 0 if it couldn't be
+//                 read now; then the average colour's blue, green, red and 0.
 //   EXPORT_SCRUB  nothing more: then ScrubAsks, one at a time, for as long as main keeps stdin open. Each answer is a
 //                 ScrubAnswer, then w * h BGRA pixels if it's ok (media.cpp's scrub_frame).
 
@@ -275,21 +276,25 @@ static const i32 EXPORT_COLOURS_MAX = 64;
 // export_colours' answer for a file with no picture to give (0: one that couldn't be read now)
 static const u32 EXPORT_COLOUR_NONE = 0x01000000;
 
-static bool export_colours(const Path *files, i32 n, u32 *out, void (*each)(i32 i, u32 c, void *ctx) = 0,
-                           void *ctx = 0)
+// The colours of `n` files (EXPORT_COLOURS), each as it's read to `each` and into out: its prominent colour
+// (0xff000000 | 0xRRGGBB, EXPORT_COLOUR_NONE or 0) and its average (0xff000000 | 0xRRGGBB, or 0).
+static bool export_colours(const Path *files, i32 n, u32 (*out)[2],
+                           void (*each)(i32 i, u32 prom, u32 avg, void *ctx) = 0, void *ctx = 0)
 {
-    memset(out, 0, sizeof(u32) * n);
+    memset(out, 0, sizeof(u32) * 2 * n);
     Proc p;
     const void *parts[] = {&n, files};
     i32 sizes[] = {(i32)sizeof n, (i32)sizeof(Path) * n};
     if (n < 1 || n > EXPORT_COLOURS_MAX || !export_send({EXPORT_COLOURS, EXPORT_IDLE}, parts, sizes, 2, &p))
         return false;
     i32 got = 0;
-    u8 c[4];
-    for (; got < n && export_read(p.out, c, 4); got++) {
-        if (c[3] == 1) out[got] = 0xff000000u | (u32)c[2] << 16 | (u32)c[1] << 8 | c[0];
-        else if (c[3] == 2) out[got] = EXPORT_COLOUR_NONE;
-        if (each) each(got, out[got], ctx);
+    u8 c[8];
+    for (; got < n && export_read(p.out, c, 8); got++) {
+        if (c[3] == 1) {
+            out[got][0] = 0xff000000u | (u32)c[2] << 16 | (u32)c[1] << 8 | c[0];
+            out[got][1] = 0xff000000u | (u32)c[6] << 16 | (u32)c[5] << 8 | c[4];
+        } else if (c[3] == 2) out[got][0] = EXPORT_COLOUR_NONE;
+        if (each) each(got, out[got][0], out[got][1], ctx);
     }
     if (proc_wait(&p, 1000) < 0) proc_kill(&p);
     proc_close(&p);
@@ -704,13 +709,13 @@ static i32 export_colours_job(DWORD id)
     u64 started = GetTickCount64();
     i32 read = 0;
     for (i32 i = 0; i < n; i++) {
-        u8 c[4] = {};
+        u8 c[8] = {};
         char err[EXPORT_ERR];
         bool none;
-        c[3] = media_colour(files[i], c, err, sizeof err, &none) ? 1 : none ? 2 : 0;
+        c[3] = media_colour(files[i], c, c + 4, err, sizeof err, &none) ? 1 : none ? 2 : 0;
         if (c[3] != 1) log_line("export %lu: colour of %ls failed: %s", id, files[i].s, err);
         read += c[3] == 1;
-        export_put(c, 4);
+        export_put(c, 8);
     }
     log_line("export %lu: %d of %d colours in %llu ms", id, read, n, GetTickCount64() - started);
     return 0;

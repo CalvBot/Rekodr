@@ -2030,9 +2030,19 @@ TEST(test_save_seams)
 // track, and a cancelled job and a broken graph both leave no file.
 static bool media_test_stop(void *) { return true; }
 
-// The colour strip's colour: a small vivid part beats a larger grey one, the most saturated of the leading colours
-// wins, and plain grey stays grey (lifted)
-TEST(test_media_prominent)
+// The colour strip's colour as drawn (g_tl_look's defaults): a small vivid part beats a larger grey one, the most
+// saturated of the leading colours wins, and plain grey stays grey (lifted)
+static void test_look(const u8 *px, i32 n, u8 bgr[3])
+{
+    u8 prom[3], avg[3];
+    media_colours(px, n, prom, avg);
+    f32 p[3], a[3], o[3];
+    for (i32 k = 0; k < 3; k++) p[k] = prom[k], a[k] = avg[k];
+    media_col_look(p, a, g_tl_look.prominent, g_tl_look.sat_lift, g_tl_look.dark_lift, o);
+    for (i32 k = 0; k < 3; k++) bgr[k] = (u8)(o[k] + 0.5f);
+}
+
+TEST(test_media_colours)
 {
     static u8 px[100 * 4];
     for (i32 i = 0; i < 100; i++) {
@@ -2041,10 +2051,10 @@ TEST(test_media_prominent)
         c[0] = red ? 20 : 128, c[1] = red ? 30 : 128, c[2] = red ? 220 : 128, c[3] = 255;
     }
     u8 bgr[3];
-    media_prominent(px, 100, bgr);
-    T(bgr[2] > 200 && bgr[0] < 40 && bgr[1] < 40);
+    test_look(px, 100, bgr);
+    T(bgr[2] > bgr[1] + 60 && bgr[2] > bgr[0] + 60); // red leads, mixed with the grey
     for (i32 i = 0; i < 100; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = 128;
-    media_prominent(px, 100, bgr);
+    test_look(px, 100, bgr);
     T(bgr[0] == bgr[1] && bgr[1] == bgr[2] && bgr[0] > 128);
     // 60 dull blue against 40 vivid green: the green, the more saturated of the two leading colours
     for (i32 i = 0; i < 100; i++) {
@@ -2052,8 +2062,15 @@ TEST(test_media_prominent)
         bool green = i < 40;
         c[0] = green ? 30 : 140, c[1] = green ? 200 : 110, c[2] = green ? 40 : 100, c[3] = 255;
     }
-    media_prominent(px, 100, bgr);
+    test_look(px, 100, bgr);
     T(bgr[1] > bgr[0] && bgr[1] > bgr[2]);
+    // The average stays the plain average, and the mix follows the prominent share
+    u8 prom[3], avg[3];
+    media_colours(px, 100, prom, avg);
+    T(avg[1] == (u8)((40 * 200 + 60 * 110) / 100.0 + 0.5) && prom[1] > avg[1]);
+    f32 p[3] = {prom[0], prom[1], prom[2]}, a[3] = {avg[0], avg[1], avg[2]}, o[3];
+    media_col_look(p, a, 0, 1, 0, o);
+    T(fabsf(o[1] - a[1]) < 1);
 }
 
 TEST(test_media)
@@ -8788,13 +8805,13 @@ TEST(test_colour_file)
     Path old_dir = path_join(root, L"old"), new_dir = path_join(root, L"new");
     CreateDirectoryW(old_dir.s, 0), CreateDirectoryW(new_dir.s, 0);
     {
-        u32 old_file[3] = {0xff112233u, 0xff445566u, 0xff778899u}; // no stamp: another pick's
+        u32 old_file[3] = {0x434c0004u, 0xff445566u, 0xff778899u}; // another pick's stamp
         FILE *f = _wfopen(path_join(old_dir, L"colours.bin").s, L"wb");
         fwrite(old_file, 4, 3, f);
         fclose(f);
-        u32 new_file[4] = {TL_COL_FILE, 0xff102030u, TL_COL_NONE, 0x00abcdefu};
+        u32 new_file[7] = {TL_COL_FILE, 0xff102030u, 0xff405060u, TL_COL_NONE, 0, 0x00abcdefu, 0x00123456u};
         f = _wfopen(path_join(new_dir, L"colours.bin").s, L"wb");
-        fwrite(new_file, 4, 4, f);
+        fwrite(new_file, 4, 7, f);
         fclose(f);
     }
     i32 keep_n = g_tl_col_run_n;
@@ -8804,18 +8821,19 @@ TEST(test_colour_file)
     FILE *f = _wfopen(path_join(old_dir, L"colours.bin").s, L"rb");
     T(f && fread(stamp, 4, 2, f) == 1 && stamp[0] == TL_COL_FILE);
     if (f) fclose(f);
-    T(n >= 0 && g_tl_col_runs[n].n == 3 && g_tl_col_runs[n].c[0] == 0xff102030u &&
-      g_tl_col_runs[n].c[1] == TL_COL_NONE && g_tl_col_runs[n].c[2] == 0);
+    T(n >= 0 && g_tl_col_runs[n].n == 3 && g_tl_col_runs[n].c[0][0] == 0xff102030u &&
+      g_tl_col_runs[n].c[0][1] == 0xff405060u && g_tl_col_runs[n].c[1][0] == TL_COL_NONE &&
+      g_tl_col_runs[n].c[2][0] == 0 && g_tl_col_runs[n].c[2][1] == 0);
     // An answer that couldn't be read now isn't kept; one with no picture to give is
     g_tl_colw.bins[0] = g_tl_colw.bins[1] = path_join(new_dir, L"colours.bin");
     g_tl_colw.num[0] = 5, g_tl_colw.num[1] = 6;
-    tl_col_write(0, 0);
-    tl_col_write(1, TL_COL_NONE);
-    u32 back[8] = {};
+    tl_col_write(0, 0, 0);
+    tl_col_write(1, TL_COL_NONE, 0);
+    u32 back[15] = {};
     f = _wfopen(path_join(new_dir, L"colours.bin").s, L"rb");
-    size_t nb = f ? fread(back, 4, 8, f) : 0;
+    size_t nb = f ? fread(back, 4, 15, f) : 0;
     if (f) fclose(f);
-    T(nb == 8 && back[6] == 0 && back[7] == TL_COL_NONE);
+    T(nb == 15 && back[1 + 5 * 2] == 0 && back[1 + 6 * 2] == TL_COL_NONE);
     for (i32 i = keep_n; i < g_tl_col_run_n; i++) free(g_tl_col_runs[i].c);
     g_tl_col_run_n = keep_n;
     remove_tree(root);

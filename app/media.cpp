@@ -2742,25 +2742,28 @@ static void media_sat_val(const f32 c[3], f32 *sat, f32 *val)
     *sat = hi > 0 ? (hi - lo) / hi : 0;
 }
 
-// The most prominent colour of `n` BGRA pixels, saturated colours counting for more: each pixel goes in one of 8x8x8
-// colour boxes, weighted 0.02 plus its chroma squared (chroma: max - min channel, 0 to 1), so a grey or dark pixel
-// counts for next to nothing beside a vivid one. Of the four boxes leading by their weight with their neighbours'
-// (down to a quarter of the first's), the most saturated wins, and its pixels' weighted mean is taken with its
-// saturation half again and its darks lifted.
-static void media_prominent(const u8 *px, i32 n, u8 bgr[3])
+// The colour strip's colours of `n` BGRA pixels, blue, green and red: the most prominent colour, and the plain
+// average of them all. The most prominent: saturated colours count for more, each pixel going in one of 8x8x8 colour
+// boxes, weighted 0.02 plus its chroma squared (chroma: max - min channel, 0 to 1), so a grey or dark pixel counts
+// for next to nothing beside a vivid one. Of the four boxes leading by their weight with their neighbours' (down to a
+// quarter of the first's), the most saturated wins, and its pixels' weighted mean is taken. They're mixed and lifted
+// as they're drawn (media_col_look).
+static void media_colours(const u8 *px, i32 n, u8 prom[3], u8 avg[3])
 {
     enum { Q = 8 };
     static f32 w[Q * Q * Q], sum[Q * Q * Q][3], around[Q * Q * Q];
     memset(w, 0, sizeof w);
     memset(sum, 0, sizeof sum);
+    f64 all[3] = {};
     for (i32 i = 0; i < n; i++) {
         const u8 *c = px + i * 4;
         u8 hi = ImMax(c[0], ImMax(c[1], c[2])), lo = ImMin(c[0], ImMin(c[1], c[2]));
         f32 chroma = (hi - lo) / 255.f, wt = 0.02f + chroma * chroma;
         i32 box = (c[0] * Q / 256) * Q * Q + (c[1] * Q / 256) * Q + c[2] * Q / 256;
         w[box] += wt;
-        for (i32 k = 0; k < 3; k++) sum[box][k] += wt * c[k];
+        for (i32 k = 0; k < 3; k++) sum[box][k] += wt * c[k], all[k] += c[k];
     }
+    for (i32 k = 0; k < 3; k++) avg[k] = n ? (u8)(all[k] / n + 0.5) : 0;
     f32 best_w = 0;
     for (i32 b = 0; b < Q * Q * Q; b++) {
         around[b] = 0;
@@ -2792,26 +2795,31 @@ static void media_prominent(const u8 *px, i32 n, u8 bgr[3])
         media_sat_val(c, &sat, &val);
         if (sat * sqrtf(val) > most) most = sat * sqrtf(val), best = top[k];
     }
-    if (best < 0) {
-        bgr[0] = bgr[1] = bgr[2] = 0;
-        return;
-    }
-    f32 out[3], sat, val;
-    for (i32 k = 0; k < 3; k++) out[k] = sum[best][k] / w[best];
+    for (i32 k = 0; k < 3; k++) prom[k] = best < 0 ? 0 : (u8)ImClamp(sum[best][k] / w[best] + 0.5f, 0.f, 255.f);
+}
+
+// The colour drawn from a picture's prominent and average colours (media_colours; any channel order, out in the
+// same): `prominent` of the first mixed with the rest of the second, its saturation times `sat_lift` (up to full)
+// and its brightness lifted from `dark_lift` up, so a dark game doesn't go grey.
+static void media_col_look(const f32 prom[3], const f32 avg[3], f32 prominent, f32 sat_lift, f32 dark_lift,
+                           f32 out[3])
+{
+    for (i32 k = 0; k < 3; k++) out[k] = prominent * prom[k] + (1 - prominent) * avg[k];
+    f32 sat, val;
     media_sat_val(out, &sat, &val);
-    f32 hi = val * 255.f, nsat = ImMin(1.f, sat * 1.5f), nhi = 255.f * (0.3f + 0.7f * val);
+    f32 hi = val * 255.f, nsat = ImMin(1.f, sat * sat_lift), nhi = 255.f * (dark_lift + (1 - dark_lift) * val);
     for (i32 k = 0; k < 3; k++) {
         f32 f = hi > 0 ? out[k] / hi : 0; // the channel against the brightest: 1 - sat for the lowest
         f32 nf = 1 - (1 - f) * (sat > 0 ? nsat / sat : 0);
-        bgr[k] = (u8)ImClamp(nhi * ImClamp(nf, 0.f, 1.f) + 0.5f, 0.f, 255.f);
+        out[k] = ImClamp(nhi * ImClamp(nf, 0.f, 1.f), 0.f, 255.f);
     }
 }
 
-// The most prominent colour of a file's first picture, for the Timeline's colour strip: its first keyframe decoded
-// on one thread without the deblocking filter, shrunk to 32x18, and its most prominent colour (media_prominent).
-// bgr gets blue, green and red. *none is set when the file opened but has no picture to give (no video, or no frame
+// The colours of a file's first picture, for the Timeline's colour strip: its first keyframe decoded on one thread
+// without the deblocking filter, shrunk to 32x18, and its prominent and average colours (media_colours), blue, green
+// and red. *none is set when the file opened but has no picture to give (no video, or no frame
 // in it): a lasting answer, unlike a file that couldn't be opened, which may be locked or short of memory for now.
-static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap, bool *none)
+static bool media_colour(const Path &path, u8 prom[3], u8 avg[3], char *err, i32 err_cap, bool *none)
 {
     media_init();
     err[0] = 0;
@@ -2881,7 +2889,7 @@ static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap, bo
         u8 *dst[1] = {px};
         int stride[1] = {CW * 4};
         sws_scale(sws, fr->data, fr->linesize, 0, fr->height, dst, stride);
-        media_prominent(px, CW * CH, bgr);
+        media_colours(px, CW * CH, prom, avg);
         ok = true;
     }
 done:

@@ -450,29 +450,46 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
     ui_wake(4);
 }
 
+// How the colour row and the bands behind the tracks are drawn: read every frame, so a change shows at once. The
+// colours are kept as read (prominent and average, media_colours) and these make what's drawn of them.
+struct TlLook {
+    f32 prominent = 0.5f;    // the prominent colour's share in its mix with the plain average, 0 to 1
+    f32 sat_lift = 1.25f;    // the mix's saturation times this (up to full), 1 to 2
+    f32 dark_lift = 0.15f;   // its brightness lifted from this up, so a dark game doesn't go grey, 0 to 0.5
+    f32 blur_s = 2.0f;       // the colours blurred along the footage, this many seconds either side, 0 to 10
+    f32 grain = 1.0f;        // the grain's strength, 0 (none) to 3
+    f32 grain_ms = 8.6f;     // a grain texel's length of footage in ms, 1 to 50 (about 2 px at the closest zoom)
+    f32 grain_fade = 12.0f;  // zoomed out this many halvings past the grain's finest, it has faded to even, 1 to 12
+    f32 border = 0.2f;       // the colour row's outline's opacity, 0 to 1
+    f32 band = 0.035f;       // the lit bands' opacity behind the tracks (every other 10 s), 0 to 0.15
+    f32 band_fade_px = 8.0f; // bands this narrow (px at 100%) are one even tint; full at three times it, 2 to 40
+};
+static TlLook g_tl_look;
+
 // The recorder's live picture (livepic.cpp), w x h; asking for it is what makes the recorder copy frames, so the
 // Timeline asks only while it's live and on screen. 0 when none came in the last second.
-// The live picture's colour over the last seconds, for the colour strip's newest part: eased (a 0.4 s time constant)
-// so a busy picture doesn't flicker, kept every 100 ms
+// The live picture's colours over the last seconds, for the colour strip's newest part: eased (a 0.4 s time
+// constant) so a busy picture doesn't flicker, kept every 100 ms
 struct TlLiveCol {
-    i64 t; // now_us() when taken
-    f32 rgb[3];
+    i64 t;       // now_us() when taken
+    f32 rgb[3];  // its prominent colour, red, green and blue
+    f32 avg[3];  // and its average
 };
 enum { TL_LIVE_COLS = 256 };
 static TlLiveCol g_tl_lc[TL_LIVE_COLS];
 static i32       g_tl_lc_at, g_tl_lc_n; // the next slot, and how many are kept
 static TlLiveCol g_tl_lc_now;           // the eased colour now
 
-static void tl_live_col_sample(u32 col)
+static void tl_live_col_sample(const u8 prom_bgr[3], const u8 avg_bgr[3])
 {
     i64 t = now_us();
-    f32 in[3] = {(f32)(col & 0xff), (f32)((col >> 8) & 0xff), (f32)((col >> 16) & 0xff)};
-    if (!g_tl_lc_now.t || t - g_tl_lc_now.t > 2 * TL_SEC) {
-        memcpy(g_tl_lc_now.rgb, in, sizeof in);
-    } else {
-        f32 k = 1 - expf(-(f32)(t - g_tl_lc_now.t) / 400000.0f);
-        for (i32 i = 0; i < 3; i++) g_tl_lc_now.rgb[i] += (in[i] - g_tl_lc_now.rgb[i]) * k;
-    }
+    f32 in[6] = {(f32)prom_bgr[2], (f32)prom_bgr[1], (f32)prom_bgr[0],
+                 (f32)avg_bgr[2],  (f32)avg_bgr[1],  (f32)avg_bgr[0]};
+    f32 *now6[6] = {&g_tl_lc_now.rgb[0], &g_tl_lc_now.rgb[1], &g_tl_lc_now.rgb[2],
+                    &g_tl_lc_now.avg[0], &g_tl_lc_now.avg[1], &g_tl_lc_now.avg[2]};
+    bool fresh = !g_tl_lc_now.t || t - g_tl_lc_now.t > 2 * TL_SEC;
+    f32 k = fresh ? 1 : 1 - expf(-(f32)(t - g_tl_lc_now.t) / 400000.0f);
+    for (i32 i = 0; i < 6; i++) *now6[i] += (in[i] - *now6[i]) * k;
     g_tl_lc_now.t = t;
     i32 last = (g_tl_lc_at + TL_LIVE_COLS - 1) % TL_LIVE_COLS;
     if (g_tl_lc_n && t - g_tl_lc[last].t < 100000) return;
@@ -513,14 +530,14 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
         MemoryBarrier();
         if (g_live->seq - seq < 2) { // else the recorder came round to this buffer while it was read
             for (i32 i = 0; i < pw * ph; i++) px[i] |= 0xff000000u; // opaque, whatever the capture's alpha says
-            // Its most prominent colour, from a 32 x 18 grid of it, as a segment's is read (media_colour), for the
-            // colour strip's newest seconds
+            // Its colours, from a 32 x 18 grid of it, as a segment's are read (media_colour), for the colour strip's
+            // newest seconds
             static u32 grid[32 * 18];
             for (i32 gy = 0; gy < 18; gy++)
                 for (i32 gx = 0; gx < 32; gx++) grid[gy * 32 + gx] = px[(gy * ph / 18) * pw + gx * pw / 32]; // BGRA
-            u8 bgr[3];
-            media_prominent((const u8 *)grid, 32 * 18, bgr);
-            tl_live_col_sample(IM_COL32(bgr[2], bgr[1], bgr[0], 255));
+            u8 prom[3], avg[3];
+            media_colours((const u8 *)grid, 32 * 18, prom, avg);
+            tl_live_col_sample(prom, avg);
             if (!tex || pw != tw || ph != th) {
                 gpu_release(srv);
                 gpu_release(tex);
@@ -2347,11 +2364,12 @@ static const i64 TL_BAND_US = 10 * TL_SEC;
 // Whether the band starting at `t` is a lit one: the even steps of local time (UTC + `off`)
 static bool tl_band_on(i64 t, i64 step, i64 off) { return ((t + off) / step) % 2 == 0; }
 
-// How much the bands stand apart when each is `band_px` wide (`s` the UI scale): fully at 24 px and wider, then
-// easing (smoothstep) to none at 8 px, where they're one even tint
-static f32 tl_band_fade(f32 band_px, f32 s)
+// How much the bands stand apart when each is `band_px` wide (`s` the UI scale): fully at three times `fade_px` and
+// wider, then easing (smoothstep) to none at `fade_px` (g_tl_look.band_fade_px), where they're one even tint
+static f32 tl_band_fade(f32 band_px, f32 s, f32 fade_px = 8)
 {
-    f32 u = ImClamp((band_px - 8 * s) / (16 * s), 0.f, 1.f);
+    fade_px = ImMax(fade_px, 1.f);
+    f32 u = ImClamp((band_px - fade_px * s) / (2 * fade_px * s), 0.f, 1.f);
     return u * u * (3 - 2 * u);
 }
 
@@ -3091,12 +3109,12 @@ static void tl_runs_take(const BufferIdx &b)
 // only as one continuous fill (tl_fill_*).
 
 static const u32 TL_COL_NONE = EXPORT_COLOUR_NONE; // a segment with no picture to give: kept, so not asked again
-static const u32 TL_COL_FILE = 0x434c0004;  // colours.bin's first 4 bytes: the colour pick (media_prominent) made it
+static const u32 TL_COL_FILE = 0x434c0005;  // colours.bin's first 4 bytes: how its colours were read (media_colours)
 
 struct TlColRun {
-    Path dir; // the run's folder
-    u32 *c;   // by segment number: 0 not read yet, TL_COL_NONE, else 0xff000000 | 0xRRGGBB
-    i32  n;
+    Path dir;      // the run's folder
+    u32 (*c)[2];   // by segment number: its prominent colour (0 not read yet, TL_COL_NONE, else 0xff000000 |
+    i32  n;        // 0xRRGGBB) and its average
 };
 
 // Shared with the colour worker, under g_tl.lock
@@ -3107,7 +3125,7 @@ struct TlColShared {
     i32                n;
     Path               files[EXPORT_COLOURS_MAX], bins[EXPORT_COLOURS_MAX];
     i32                num[EXPORT_COLOURS_MAX];
-    u32                out[EXPORT_COLOURS_MAX];
+    u32                out[EXPORT_COLOURS_MAX][2]; // prominent and average (export_colours)
     bool               have[EXPORT_COLOURS_MAX]; // answers in out so far
     bool               ok;
 };
@@ -3116,7 +3134,8 @@ static TlColShared g_tl_colw;
 // Main thread only
 static TlColRun *g_tl_col_runs;
 static i32       g_tl_col_run_n;
-static u32      *g_tl_seg_col;               // tl.idx's segments' colours, by index (0 when there's none yet)
+static u32      *g_tl_seg_col;               // tl.idx's segments' prominent colours, by index (0 when none yet)
+static u32      *g_tl_seg_avg;               // and their average colours
 static i32      *g_tl_seg_num;               // and their numbers
 static i32       g_tl_col_asked[EXPORT_COLOURS_MAX]; // the asked segments' runs (in g_tl_col_runs)
 static i64       g_tl_col_asked_us[EXPORT_COLOURS_MAX]; // and their starts
@@ -3204,9 +3223,10 @@ static u64       g_tl_col_wait_until;        // after a worker that failed
 
 // Answer `i` into its run's colours.bin, unless it couldn't be read now (0): that one is asked for again when Rekodr
 // next starts
-static void tl_col_write(i32 i, u32 c)
+static void tl_col_write(i32 i, u32 c, u32 avg)
 {
     if (!c) return;
+    u32 both[2] = {c, avg};
     AcquireSRWLockShared(&g_tl.lock);
     Path bin = g_tl_colw.bins[i];
     i32 num = g_tl_colw.num[i];
@@ -3217,18 +3237,19 @@ static void tl_col_write(i32 i, u32 c)
         DWORD wrote;
         if (GetLastError() != ERROR_ALREADY_EXISTS) WriteFile(h, &TL_COL_FILE, 4, &wrote, 0); // made here
         LARGE_INTEGER at;
-        at.QuadPart = 4 + (i64)num * 4;
-        if (num >= 0 && SetFilePointerEx(h, at, 0, FILE_BEGIN)) WriteFile(h, &c, 4, &wrote, 0);
+        at.QuadPart = 4 + (i64)num * 8;
+        if (num >= 0 && SetFilePointerEx(h, at, 0, FILE_BEGIN)) WriteFile(h, both, 8, &wrote, 0);
         CloseHandle(h);
     }
 }
 
 // Each answer as the worker gives it: written to colours.bin (tl_col_write), then handed to main
-static void tl_col_answer(i32 i, u32 c, void *)
+static void tl_col_answer(i32 i, u32 c, u32 avg, void *)
 {
-    tl_col_write(i, c);
+    tl_col_write(i, c, avg);
     AcquireSRWLockExclusive(&g_tl.lock);
-    g_tl_colw.out[i] = c ? c : TL_COL_NONE; // either way not asked for again while Rekodr runs
+    g_tl_colw.out[i][0] = c ? c : TL_COL_NONE; // either way not asked for again while Rekodr runs
+    g_tl_colw.out[i][1] = avg;
     g_tl_colw.have[i] = true;
     ReleaseSRWLockExclusive(&g_tl.lock);
     ui_wake();
@@ -3240,10 +3261,13 @@ struct TlColHalf {
     Path files[EXPORT_COLOURS_MAX];
     i32  index[EXPORT_COLOURS_MAX];
     i32  n;
-    u32  out[EXPORT_COLOURS_MAX];
+    u32  out[EXPORT_COLOURS_MAX][2];
     bool ok;
 };
-static void tl_col_half_answer(i32 i, u32 c, void *ctx) { tl_col_answer(((TlColHalf *)ctx)->index[i], c, 0); }
+static void tl_col_half_answer(i32 i, u32 c, u32 avg, void *ctx)
+{
+    tl_col_answer(((TlColHalf *)ctx)->index[i], c, avg, 0);
+}
 static DWORD WINAPI tl_col_half_thread(void *arg)
 {
     TlColHalf *h = (TlColHalf *)arg;
@@ -3255,7 +3279,6 @@ static DWORD WINAPI tl_col_thread(void *)
 {
     static Path files[EXPORT_COLOURS_MAX], bins[EXPORT_COLOURS_MAX];
     i32 num[EXPORT_COLOURS_MAX];
-    u32 out[EXPORT_COLOURS_MAX];
     for (;;) {
         AcquireSRWLockExclusive(&g_tl.lock);
         while (!g_tl_colw.want) SleepConditionVariableSRW(&g_tl_colw.wake, &g_tl.lock, INFINITE, 0);
@@ -3303,12 +3326,12 @@ static i32 tl_col_run(const Path &dir)
     DWORD got = 0;
     GetFileSizeEx(h, &size);
     bool ours = ReadFile(h, &stamp, 4, &got, 0) && got == 4 && stamp == TL_COL_FILE;
-    if (ours && size.QuadPart >= 8 && size.QuadPart < (64 << 20)) {
-        r.n = (i32)((size.QuadPart - 4) / 4);
-        r.c = (u32 *)calloc(r.n, 4);
-        if (!r.c || !ReadFile(h, r.c, (DWORD)r.n * 4, &got, 0)) r.n = 0;
+    if (ours && size.QuadPart >= 12 && size.QuadPart < (64 << 20)) {
+        r.n = (i32)((size.QuadPart - 4) / 8);
+        r.c = (u32(*)[2])calloc(r.n, 8);
+        if (!r.c || !ReadFile(h, r.c, (DWORD)r.n * 8, &got, 0)) r.n = 0;
         for (i32 i = 0; i < r.n; i++)
-            if (r.c[i] != TL_COL_NONE && (r.c[i] >> 24) != 0xff) r.c[i] = 0;
+            if (r.c[i][0] != TL_COL_NONE && (r.c[i][0] >> 24) != 0xff) r.c[i][0] = r.c[i][1] = 0;
     }
     if (!ours) { // another pick's: emptied, so the run is read again
         LARGE_INTEGER zero = {};
@@ -3319,28 +3342,34 @@ static i32 tl_col_run(const Path &dir)
     return g_tl_col_run_n++;
 }
 
-static void tl_col_set(TlColRun &r, i32 num, u32 c)
+static void tl_col_set(TlColRun &r, i32 num, u32 c, u32 avg)
 {
     if (num < 0) return;
     if (num >= r.n) {
         i32 n = num + 1024;
-        u32 *grown = (u32 *)realloc(r.c, sizeof(u32) * n);
+        u32(*grown)[2] = (u32(*)[2])realloc(r.c, 8 * (size_t)n);
         if (!grown) return;
-        memset(grown + r.n, 0, sizeof(u32) * (n - r.n));
+        memset(grown + r.n, 0, 8 * (size_t)(n - r.n));
         r.c = grown;
         r.n = n;
     }
-    r.c[num] = c;
+    r.c[num][0] = c, r.c[num][1] = avg;
 }
 
-// Fills g_tl_seg_col for `b`, read from `dir`
+// Fills g_tl_seg_col and g_tl_seg_avg for `b`, read from `dir`
 static void tl_colours_take(const BufferIdx &b, const Path &dir)
 {
     free(g_tl_seg_col);
+    free(g_tl_seg_avg);
     free(g_tl_seg_num);
     g_tl_seg_col = (u32 *)calloc(b.seg_count ? b.seg_count : 1, sizeof(u32));
+    g_tl_seg_avg = (u32 *)calloc(b.seg_count ? b.seg_count : 1, sizeof(u32));
     g_tl_seg_num = (i32 *)calloc(b.seg_count ? b.seg_count : 1, sizeof(i32));
-    if (!g_tl_seg_col || !g_tl_seg_num) return;
+    if (!g_tl_seg_col || !g_tl_seg_avg || !g_tl_seg_num) {
+        free(g_tl_seg_col), free(g_tl_seg_avg), free(g_tl_seg_num);
+        g_tl_seg_col = g_tl_seg_avg = 0, g_tl_seg_num = 0;
+        return;
+    }
     for (i32 k = 0; k < b.run_count; k++) {
         const VideoRun &run = b.runs[k];
         wchar_t name[64];
@@ -3350,7 +3379,8 @@ static void tl_colours_take(const BufferIdx &b, const Path &dir)
             const char *d = b.segs[i].name;
             while (*d && (*d < '0' || *d > '9')) d++;
             i32 num = g_tl_seg_num[i] = *d ? atoi(d) : -1;
-            if (ri >= 0 && num >= 0 && num < g_tl_col_runs[ri].n) g_tl_seg_col[i] = g_tl_col_runs[ri].c[num];
+            if (ri >= 0 && num >= 0 && num < g_tl_col_runs[ri].n)
+                g_tl_seg_col[i] = g_tl_col_runs[ri].c[num][0], g_tl_seg_avg[i] = g_tl_col_runs[ri].c[num][1];
         }
     }
 }
@@ -3365,25 +3395,26 @@ static void tl_colours_want(const TlCanvas &c)
         AcquireSRWLockExclusive(&g_tl.lock);
         bool done = g_tl_colw.done, ok = g_tl_colw.ok;
         bool have[EXPORT_COLOURS_MAX];
-        u32 out[EXPORT_COLOURS_MAX];
+        u32 out[EXPORT_COLOURS_MAX][2];
         memcpy(have, g_tl_colw.have, sizeof(bool) * g_tl_col_asked_n);
-        memcpy(out, g_tl_colw.out, sizeof(u32) * g_tl_col_asked_n);
+        memcpy(out, g_tl_colw.out, sizeof(out[0]) * g_tl_col_asked_n);
         if (done) g_tl_colw.done = false;
         ReleaseSRWLockExclusive(&g_tl.lock);
         u64 tick = GetTickCount64();
-        // The live colours stand in for the newest segments: theirs fade over them (tl_draw_live_colours)
+        // The live colours stand in for the newest segments: theirs fade over them (tl_draw_colours)
         i64 live_from = g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n) % TL_LIVE_COLS].t : INT64_MAX;
         for (i32 i = 0; i < g_tl_col_asked_n; i++) { // each as it comes
             if (!have[i] || g_tl_col_taken[i]) continue;
             g_tl_col_taken[i] = true;
-            tl_col_set(g_tl_col_runs[g_tl_col_asked[i]], g_tl_colw.num[i], out[i]);
+            tl_col_set(g_tl_col_runs[g_tl_col_asked[i]], g_tl_colw.num[i], out[i][0], out[i][1]);
             i32 k = g_tl_col_pick[i];
-            if (k < b.seg_count && b.segs[k].start_us == g_tl_col_asked_us[i]) g_tl_seg_col[k] = out[i];
+            if (k < b.seg_count && b.segs[k].start_us == g_tl_col_asked_us[i])
+                g_tl_seg_col[k] = out[i][0], g_tl_seg_avg[k] = out[i][1];
             g_tl_col_came[g_tl_col_came_at] = {g_tl_col_asked_us[i], tick};
             g_tl_col_came_at = (g_tl_col_came_at + 1) % COUNT(g_tl_col_came);
             i64 a = g_tl_col_asked_us[i], z = g_tl_col_asked_end[i];
             bool seen = z > c.start && a < c.start + c.span && z <= live_from;
-            if (seen && (out[i] >> 24) == 0xff) tl_fill_add(a, z); // else shown at once: not seen coming in
+            if (seen && (out[i][0] >> 24) == 0xff) tl_fill_add(a, z); // else shown at once: not seen coming in
         }
         if (!done) return;
         u64 took = GetTickCount64() - g_tl_col_asked_ms;
@@ -3429,6 +3460,8 @@ static void tl_colours_want(const TlCanvas &c)
 }
 
 static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
+// Footage whose colour isn't in yet: opaque and neutral, so no other row shows through
+static const u32 TL_COL_EMPTY = 0x2a2a2c;
 
 // The Video row's bar and colour strip, a scaled pixel in from the row's top and bottom: on whole pixels, so the
 // bar, the colours and their outline share their top and bottom edges at any scale
@@ -3439,20 +3472,19 @@ static void tl_video_strip(f32 row_y, f32 row_h, f32 scale, f32 *y, f32 *h)
 }
 
 // The colour row is a picture of the footage: every size in it is a length of footage, so zooming only stretches it
-// and scrolling only moves it, like magnifying a printed strip. Two stages, each its own constant:
-// 1. the colours, blurred along the footage: at each moment the average colour of the footage TL_COL_BLUR_US either
-//    side of it;
-// 2. fine grain over them: brightness that varies, fixed to the footage's time, a texel TL_GRAIN_TEXEL_US long (about
-//    2 px at the closest zoom, TL_MIN_SPAN across a track about 2300 px wide).
+// and scrolling only moves it, like magnifying a printed strip. Two stages, each set in g_tl_look:
+// 1. the colours, blurred along the footage: at each moment the average colour of the footage blur_s either side of
+//    it;
+// 2. fine grain over them: brightness that varies, fixed to the footage's time, a texel grain_ms long (8.6 ms is
+//    about 2 px at the closest zoom, TL_MIN_SPAN across a track about 2300 px wide).
 // Zoomed out, finer than a pixel and a half, both are drawn from averages made beforehand (the colours sampled at
 // twice, four times... the spacing, the noise from its coarser levels, faded from one level to the next), so nothing
 // shimmers: from far away the noise evens out, as it would on paper.
-static const i64 TL_COL_BLUR_US = 2 * TL_SEC;
-static const i64 TL_GRAIN_TEXEL_US = 8600;
 static const i64 TL_COL_SAMPLE_US = 250000; // the colours' finest spacing
 
 // The noise: TL_GRAIN_W texels across (repeating), TL_GRAIN_H rows, and its levels, each half as many texels across,
-// each texel the average of two of the level before. Each texel light (white) or dark (black) with a little opacity.
+// each texel the average of two of the level before. Each texel light (white) or dark (black) with a little opacity,
+// three times what's drawn at g_tl_look.grain 1.
 // Made once, the same every time (a fixed seed).
 enum { TL_GRAIN_W = 4096, TL_GRAIN_H = 24, TL_GRAIN_LEVELS = 12 };
 static ID3D11ShaderResourceView *tl_grain(i32 level)
@@ -3476,7 +3508,7 @@ static ID3D11ShaderResourceView *tl_grain(i32 level)
                     for (i32 x = 0; x < w; x++) g[r][x] = (g[r][2 * x] + g[r][2 * x + 1]) / 2;
             for (i32 r = 0; r < TL_GRAIN_H; r++)
                 for (i32 x = 0; x < w; x++) {
-                    u32 a = (u32)ImMin(fabsf(g[r][x]) * 0.32f * 255, 64.0f);
+                    u32 a = (u32)ImMin(fabsf(g[r][x]) * 0.96f * 255, 192.0f);
                     px[r * w + x] = (a << 24) | (g[r][x] > 0 ? 0xffffffu : 0);
                 }
             if (gpu_texture_bgra(w, TL_GRAIN_H, &tex[l], &srv[l]))
@@ -3487,15 +3519,21 @@ static ID3D11ShaderResourceView *tl_grain(i32 level)
 }
 
 // The noise over [a, z) of the strip, y to y + h: a tile per TL_GRAIN_W texels of footage, from a multiple of it (the
-// sampler doesn't wrap), at the finest level whose texels are a pixel and a half or more wide, faded into the next.
+// sampler doesn't wrap), at the finest level whose texels are a pixel and a half or more wide, faded into the next,
+// and as strong as g_tl_look.grain.
 static void tl_draw_grain(const TlCanvas &c, i64 a, i64 z, f32 y, f32 h, ImU32 tint)
 {
-    f64 texel_px = (f64)TL_GRAIN_TEXEL_US * c.px_per_us;
+    const TlLook &look = g_tl_look;
+    i64 texel_us = ImMax((i64)(look.grain_ms * 1000), (i64)100);
+    f64 texel_px = (f64)texel_us * c.px_per_us;
     f64 lf = texel_px >= 1.5 ? 0 : log2(1.5 / texel_px);
     i32 l0 = (i32)lf;
     f32 f = (f32)(lf - l0);
-    f32 fade = (f32)ImClamp(TL_GRAIN_LEVELS - lf, 0.0, 1.0); // past the coarsest level it's even: it fades out
-    i64 period = TL_GRAIN_TEXEL_US * TL_GRAIN_W, va = ImMax(a, c.start), vz = ImMin(z, c.start + c.span);
+    // Zoomed out past grain_fade levels it's even: it fades out
+    f32 fade = (f32)ImClamp(ImMin((f64)look.grain_fade, (f64)TL_GRAIN_LEVELS) - lf, 0.0, 1.0);
+    fade *= ImClamp(look.grain / 3, 0.f, 1.f); // the texture is three times grain 1
+    if (fade <= 0) return;
+    i64 period = texel_us * TL_GRAIN_W, va = ImMax(a, c.start), vz = ImMin(z, c.start + c.span);
     for (i32 k = 0; k < 2; k++) {
         i32 l = l0 + k;
         f32 share = k ? f : 1 - f;
@@ -3528,14 +3566,37 @@ static void tl_clip_rounded(ImDrawList *dl, f32 xa, f32 xz, f32 y, f32 h, f32 r,
 }
 static const f32 TL_BAR_ROUND = 2; // the footage bar's and the colour border's rounding (tl_span, tl_draw_colours)
 
+// The live picture's colours (g_tl_lc) over [a, z), each weighted by how much of it it covers times `wt`, added to
+// the sums: each sample stands for the time up to the next, the last up to now.
+static void tl_live_col_add(i64 a, i64 z, f64 wt, f64 prom[3], f64 avg[3], f64 *w)
+{
+    for (i32 k = 0; k < g_tl_lc_n; k++) {
+        const TlLiveCol &v = g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n + k) % TL_LIVE_COLS];
+        i64 va = v.t, vz = k + 1 < g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n + k + 1) % TL_LIVE_COLS].t
+                                             : INT64_MAX;
+        if (vz <= a) continue;
+        if (va >= z) break;
+        f64 o = (f64)(ImMin(z, vz) - ImMax(a, va)) * wt;
+        if (o <= 0) continue;
+        for (i32 c = 0; c < 3; c++) prom[c] += o * v.rgb[c], avg[c] += o * v.avg[c];
+        *w += o;
+    }
+}
+
 // The strip over the video row's footage, y to y + h: the colours blurred along the footage (stage 1) at fixed
-// moments, joined by gradients. Footage with no colour yet leaves the bar showing, as does a colour still hidden by
-// its wipe (tl_col_hidden). Over the colours the noise (tl_draw_grain); over all of it each run's thin border in the
-// footage's blue, with the colours kept inside its rounded corners.
-static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
+// moments, joined by gradients. While recording, the newest footage whose colour isn't read yet takes the live
+// picture's colours (tl_live_col_add) in the same blur, up to now, and a segment's colour that comes in fades over
+// them in TL_COL_FADE_MS. Footage with no colour yet leaves the bar showing, as does a colour still hidden by its
+// wipe (tl_col_hidden). Over the colours the noise (tl_draw_grain); over all of it each run's faint outline, with the
+// colours kept inside its rounded corners.
+static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
 {
     if (!g_tl_seg_col) return;
     const BufferIdx &b = *g_app.timeline.idx;
+    i64 live_from = 0;
+    bool live = tl_live_footage(b, now, &live_from);
+    i64 lc_from = g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n) % TL_LIVE_COLS].t : INT64_MAX;
+    u64 tick = GetTickCount64();
     { // The fill moves on, at most TL_FILL_PX_S on screen a second, and waits at a segment still being read
         u64 tick = GetTickCount64();
         u64 dt = g_tl_fill.tick ? ImMin(tick - g_tl_fill.tick, (u64)100) : 0;
@@ -3551,7 +3612,7 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
         tl_fill_step((i64)(dt / 1000.0 * TL_FILL_PX_S / c.px_per_us), pending);
     }
     // Stage 1 at fixed moments of the footage: every TL_COL_SAMPLE_US, doubled while closer than 2 px. Each the average
-    // colour of the coloured footage within TL_COL_BLUR_US of it, and half the spacing more (what it stands for).
+    // colour of the coloured footage within blur_s of it, and half the spacing more (what it stands for).
     enum { SAMPLES = 4096 };
     static ImU32 col[SAMPLES];
     static bool has[SAMPLES];
@@ -3560,30 +3621,52 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
     i64 t0 = (c.start / sp - 1) * sp, end = c.start + c.span + sp;
     i32 ns = (i32)((end - t0) / sp) + 1;
     if (ns > SAMPLES) ns = SAMPLES;
-    i64 reach = TL_COL_BLUR_US + sp / 2;
+    const TlLook &look = g_tl_look;
+    i64 reach = (i64)(look.blur_s * TL_SEC) + sp / 2;
     i32 seg0 = tl_seg_after(b, t0 - reach);
     for (i32 k = 0; k < ns; k++) {
         i64 t = t0 + k * sp, wa = t - reach, wz = t + reach;
-        f64 r = 0, g = 0, bl = 0, w = 0;
+        f64 pr[3] = {}, av[3] = {}, w = 0; // red, green and blue
         while (seg0 >= 0 && seg0 < b.seg_count && b.segs[seg0].end_us <= wa) seg0++;
         for (i32 i = seg0; i >= 0 && i < b.seg_count && b.segs[i].start_us < wz; i++) {
             u32 cv = g_tl_seg_col[i];
-            if ((cv >> 24) != 0xff) continue;
-            f64 o = (f64)(ImMin(wz, b.segs[i].end_us) - ImMax(wa, b.segs[i].start_us));
-            if (o <= 0) continue;
-            r += o * ((cv >> 16) & 0xff), g += o * ((cv >> 8) & 0xff), bl += o * (cv & 0xff), w += o;
+            i64 sa = ImMax(wa, b.segs[i].start_us), sz = ImMin(wz, b.segs[i].end_us);
+            if (sz <= sa) continue;
+            f64 own = (cv >> 24) == 0xff ? 1 : 0; // its own colour's share, the live colours' the rest
+            if (own > 0 && b.segs[i].end_us > lc_from) {
+                u64 came = tl_col_came(b.segs[i].start_us);
+                if (came && tick - came < TL_COL_FADE_MS) own = (f64)(tick - came) / TL_COL_FADE_MS, ui_wake();
+            }
+            if (own > 0) {
+                f64 o = (f64)(sz - sa) * own;
+                u32 ca = g_tl_seg_avg[i];
+                for (i32 ch = 0; ch < 3; ch++)
+                    pr[ch] += o * ((cv >> (16 - 8 * ch)) & 0xff), av[ch] += o * ((ca >> (16 - 8 * ch)) & 0xff);
+                w += o;
+            }
+            if (own < 1 && b.segs[i].end_us > lc_from) tl_live_col_add(sa, sz, 1 - own, pr, av, &w);
         }
+        if (live && wz > live_from) tl_live_col_add(ImMax(wa, live_from), ImMin(wz, now), 1, pr, av, &w);
         has[k] = w > 0;
-        if (has[k]) col[k] = IM_COL32((i32)(r / w + 0.5), (i32)(g / w + 0.5), (i32)(bl / w + 0.5), 255);
+        if (has[k]) {
+            f32 p3[3], a3[3], o3[3];
+            for (i32 ch = 0; ch < 3; ch++) p3[ch] = (f32)(pr[ch] / w), a3[ch] = (f32)(av[ch] / w);
+            media_col_look(p3, a3, look.prominent, look.sat_lift, look.dark_lift, o3);
+            col[k] = IM_COL32((i32)(o3[0] + 0.5f), (i32)(o3[1] + 0.5f), (i32)(o3[2] + 0.5f), 255);
+        }
     }
     ImDrawList *dl = c.dl;
     // Clipped to the footage, so a gap stays empty; runs closer than a pixel are drawn as one
     i64 view_end = c.start + c.span;
     i32 i = tl_span_after(g_tl_foot, g_tl_foot_count, c.start);
-    while (i < g_tl_foot_count && g_tl_foot[i].a < view_end) {
-        i64 a = g_tl_foot[i].a, z = g_tl_foot[i].z;
-        for (i++; i < g_tl_foot_count && g_tl_foot[i].a < view_end && tl_x(c, g_tl_foot[i].a) - tl_x(c, z) < 1; i++)
+    bool live_drawn = !live || live_from >= view_end;
+    while ((i < g_tl_foot_count && g_tl_foot[i].a < view_end) || !live_drawn) {
+        i64 a, z;
+        if (i < g_tl_foot_count && g_tl_foot[i].a < view_end) a = g_tl_foot[i].a, z = g_tl_foot[i++].z;
+        else a = live_from, z = now, live_drawn = true; // the footage still being recorded
+        for (; i < g_tl_foot_count && g_tl_foot[i].a < view_end && tl_x(c, g_tl_foot[i].a) - tl_x(c, z) < 1; i++)
             z = g_tl_foot[i].z;
+        if (!live_drawn && tl_x(c, live_from) - tl_x(c, z) < 1) z = now, live_drawn = true;
         f32 xa = ImMax(tl_x(c, a), c.x0), xz = ImMin(tl_x(c, z), c.x1);
         if (xz - xa < 0.5f) continue;
         i64 ka = (a - t0) / sp - 1, kz = (z - t0) / sp + 1;
@@ -3624,55 +3707,7 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
         // A faint white outline, as the app's other neutral edges
         f32 bw = floorf(ImMax(1.0f, kit_px(1)));
         dl->AddRect(ImVec2(floorf(xa) + bw / 2, y + bw / 2), ImVec2(ceilf(xz) - bw / 2, y + h - bw / 2),
-                    col32(COL_WHITE, 0.2f), TL_BAR_ROUND, 0, bw);
-    }
-}
-
-// The colour strip's newest part, whose segments' colours aren't read yet: the live picture's colour as it was at
-// each moment (tl_live_col_sample), up to now while recording. A segment whose colour came in fades over to it.
-static void tl_draw_live_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
-{
-    if (!g_tl_seg_col || !g_tl_lc_n) return;
-    const BufferIdx &b = *g_app.timeline.idx;
-    const TlLiveCol &first = g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n) % TL_LIVE_COLS];
-    ImDrawList *dl = c.dl;
-    u64 tick = GetTickCount64();
-    auto col = [&](const TlLiveCol &v, f32 alpha) {
-        return IM_COL32((i32)v.rgb[2], (i32)v.rgb[1], (i32)v.rgb[0], (i32)(alpha * 255));
-    };
-    auto cover = [&](i64 a, i64 z, f32 alpha) { // [a, z) from the samples, the first's colour before it
-        f32 xa = ImMax(tl_x(c, a), c.x0), xz = ImMin(tl_x(c, z), c.x1);
-        if (xz - xa < 0.5f) return;
-        // Its end at now is the footage bar's rounded end
-        tl_clip_rounded(dl, floorf(xa), ceilf(xz), y, h, TL_BAR_ROUND, false, z >= now && xz < c.x1, [&] {
-            f32 x = xa;
-            ImU32 prev = col(first, alpha);
-            for (i32 k = 0; k <= g_tl_lc_n && x < xz; k++) {
-                const TlLiveCol &v = k < g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n + k) % TL_LIVE_COLS]
-                                                   : g_tl_lc_now;
-                f32 xv = k < g_tl_lc_n ? tl_x(c, v.t) : xz;
-                ImU32 cv = col(v, alpha);
-                if (xv > x) {
-                    dl->AddRectFilledMultiColor(ImVec2(x, y), ImVec2(xv, y + h), prev, cv, cv, prev);
-                    x = xv;
-                }
-                prev = cv;
-            }
-            if (x < xz) dl->AddRectFilled(ImVec2(x, y), ImVec2(xz, y + h), prev);
-            tl_draw_grain(c, a, z, y, h, IM_COL32(255, 255, 255, (i32)(alpha * 255))); // as tl_draw_colours has it
-        });
-    };
-    i64 from;
-    if (tl_live_footage(b, now, &from)) cover(from, now, 1);
-    for (i32 i = b.seg_count - 1; i >= 0 && b.segs[i].end_us > first.t; i--) {
-        f32 alpha = 1;
-        if ((g_tl_seg_col[i] >> 24) == 0xff) {
-            u64 came = tl_col_came(b.segs[i].start_us);
-            if (!came || tick - came >= TL_COL_FADE_MS) continue;
-            alpha = 1 - (f32)(tick - came) / TL_COL_FADE_MS;
-            ui_wake();
-        }
-        cover(b.segs[i].start_us, b.segs[i].end_us, alpha);
+                    col32(COL_WHITE, look.border), TL_BAR_ROUND, 0, bw);
     }
 }
 
@@ -5413,8 +5448,9 @@ static void tl_drawn_free()
     g_tl_foot = g_tl_snd = 0;
     g_tl_snd_first = 0;
     free(g_tl_seg_col);
+    free(g_tl_seg_avg);
     free(g_tl_seg_num);
-    g_tl_seg_col = 0;
+    g_tl_seg_col = g_tl_seg_avg = 0;
     g_tl_seg_num = 0;
     g_tl_foot_count = g_tl_snd_streams = 0;
     g_tl_peak_io.gen++; // reads under way are dropped
@@ -7140,8 +7176,8 @@ static void screen_timeline()
         i64 off = tl_utc_offset(now);
         ImGui::PushFont(g_font_small);
         f32 sh = ImGui::GetTextLineHeight();
-        const f32 band_a = 0.035f;
-        f32 k = tl_band_fade((f32)(TL_BAND_US * c.px_per_us), s);
+        const f32 band_a = g_tl_look.band;
+        f32 k = tl_band_fade((f32)(TL_BAND_US * c.px_per_us), s, g_tl_look.band_fade_px);
         if (k < 1)
             dl->AddRectFilled(ImVec2(c.x0, y_tracks), ImVec2(c.x1, y_bottom), col32(0xffffff, band_a / 2 * (1 - k)));
         for (i64 t = ((c.start + off) / TL_BAND_US) * TL_BAND_US - off; k > 0 && t < view_end; t += TL_BAND_US) {
@@ -7178,7 +7214,7 @@ static void screen_timeline()
         tl_video_strip(y_video, video_h, s, &y, &h);
         TlRun run = {};
         // With the colour strip on, footage whose colour isn't in yet is a faint, neutral strip the fill covers
-        ImU32 col = g_app.config.timeline_colours ? col32(COL_TEXT, 0.07f) : col32(TL_COL_VIDEO, 0.9f);
+        ImU32 col = g_app.config.timeline_colours ? col32(TL_COL_EMPTY) : col32(TL_COL_VIDEO, 0.9f);
         for (i32 i = tl_span_after(g_tl_foot, g_tl_foot_count, c.start); i < g_tl_foot_count && g_tl_foot[i].a < view_end; i++)
             tl_run_add(c, &run, g_tl_foot[i].a, g_tl_foot[i].z, y, h, col);
         // The footage still being recorded, up to now (tl_live_footage)
@@ -7193,8 +7229,7 @@ static void screen_timeline()
         i64 step = tl_thumb_step((i64)((f64)thumb_w / c.px_per_us));
         if (g_app.config.timeline_colours) {
             tl_colours_want(c);
-            tl_draw_colours(c, y, h);
-            tl_draw_live_colours(c, y, h, now);
+            tl_draw_colours(c, y, h, now);
         } else if (step) {
             dl->PushClipRect(ImVec2(c.x0, y), ImVec2(c.x1, y + h), true);
             for (i64 t = (c.start / step) * step; t < view_end; t += step) {
