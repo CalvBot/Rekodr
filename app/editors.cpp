@@ -1,8 +1,8 @@
 // Open with: video editors a clip opens in the way Explorer's Open with opens it, the editor started with the
 // video as its one argument. Nothing is ever rendered for it: the editor gets the original file, and a clip with an
-// edit gets the edit as an FCP7 XML beside it (edit_export_xml), the original referred to whole: Cutter opens the XML
-// (its Import XML Timeline), VEGAS Pro starts with the file and the XML is shown in Explorer for File > Import.
-// Cutter, VEGAS Pro and CapCut are found where they install, unless
+// edit gets the edit as an FCP7 XML beside it (edit_export_xml), the original referred to whole: the first editor in EDITORS
+// opens the XML itself (its XML timeline import), VEGAS Pro starts with the file and the XML is shown in Explorer for File > Import.
+// The editors in EDITORS are found where they install, unless
 // the player picked the exe in Options; exes the player added open the same way. Each is shown with its exe's own
 // icon, and only the ones found are listed. DaVinci Resolve is listed first when it's found. It takes no file on
 // its command line: from the editor it gets the edit's XML instead (ed_open_in), and the Library leaves it out.
@@ -280,8 +280,8 @@ static bool open_with_start(const Path &exe, const char *name, const Path &file,
     return true;
 }
 
-// Starts editor i with the clip, never rendering it: the original file, and with an edit the edit's XML (Cutter
-// opens it; VEGAS Pro starts with the file and the XML is shown in Explorer; others get the file alone). Says what
+// Starts editor i with the clip, never rendering it: the original file, and with an edit the edit's XML (an
+// editor that imports XML opens it; VEGAS Pro starts with the file and the XML is shown in Explorer; others get the file alone). Says what
 // happened in msg.
 static bool open_with(i32 i, const LibItem &item, char *msg, i32 cap)
 {
