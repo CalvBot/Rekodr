@@ -7129,10 +7129,10 @@ TEST(test_mic_test)
     t.fast = false;
 }
 
-// The video row is thinner with the colour strip than with frames, and still tall enough for its name
+// With the colour strip the video row is as tall as the game row; with frames it's taller
 TEST(test_tl_video_row_h)
 {
-    T(tl_video_row_h(true) < tl_video_row_h(false) && tl_video_row_h(true) >= 18 && tl_video_row_h(false) == 36);
+    T(tl_video_row_h(true) == TL_GAME_ROW_H && tl_video_row_h(false) == 36);
 }
 
 // The video row's menu: Thumbnails or Prominent colours, kept in the settings, so a restart shows the same
@@ -7182,7 +7182,7 @@ TEST(test_settings_round_trip)
     str_set(a.clip_names, "{game} {hh}-{mm}");
     str_set(a.session_names, "{game} session {MM}-{DD}");
     a.timeline_live = false; // on by default
-    a.timeline_colours = true;
+    a.timeline_colours = false; // on by default
     a.scrub_copy = false; // on by default
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
@@ -7357,7 +7357,7 @@ TEST(test_settings_round_trip)
     T(b.clock_24h == a.clock_24h);
     T(!strcmp(b.clip_names, a.clip_names) && !strcmp(b.session_names, a.session_names));
     T(!b.timeline_live);
-    T(b.timeline_colours);
+    T(!b.timeline_colours);
     T(!b.scrub_copy);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);

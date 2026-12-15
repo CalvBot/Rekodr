@@ -326,6 +326,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->voice_mono = true;
     c->clip_audio = CLIP_AUDIO_DEFAULT;
     c->timeline_live = true;
+    c->timeline_colours = true;
     c->clock_24h = true;
     c->accent = ACCENT_DEFAULT;
     c->card_width = 270;

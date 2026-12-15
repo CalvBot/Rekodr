@@ -5033,9 +5033,11 @@ static void tl_view_flip()
     log_line("timeline: simple %s", cfg.timeline_simple ? "on" : "off");
 }
 
-// The video row's height, unscaled: tall enough for frames to show, or, with the colour strip, only as tall as its
-// colours and its name need
-static f32 tl_video_row_h(bool colours) { return colours ? 20.0f : 36.0f; }
+// The game row's height, unscaled
+static const f32 TL_GAME_ROW_H = 22.0f;
+
+// The video row's height, unscaled: tall enough for frames to show, or, with the colour strip, the game row's height
+static f32 tl_video_row_h(bool colours) { return colours ? TL_GAME_ROW_H : 36.0f; }
 
 // The video row's style, kept: each segment's most prominent colour, or the footage's frames
 static void tl_video_style(bool colours)
@@ -5483,7 +5485,7 @@ static void screen_timeline()
     // a splitter (dragged, double-click for the default), kept as a share of the height.
     Config &cfg = g_app.config;
     const f32 gap = 12 * s;
-    const f32 pad_r = 14 * s, ruler_h = wa_ruler_h(), saved_h = 9 * s, game_h = 22 * s;
+    const f32 pad_r = 14 * s, ruler_h = wa_ruler_h(), saved_h = 9 * s, game_h = TL_GAME_ROW_H * s;
     const f32 video_h = tl_video_row_h(cfg.timeline_colours) * s;
     const f32 zoom_bar_h = wa_viewbar_h(), zoom_bar_room = zoom_bar_h + 6 * s;
     const f32 line_max = 40 * s, line_min = 20 * s; // a sound lane: as tall as fits, between these
