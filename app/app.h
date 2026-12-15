@@ -333,8 +333,7 @@ struct Config {
     bool worker_reports; // a clip pages' Worker update that fails its checks is reported (workerupd.cpp); off
     i32  clip_updates;   // CLIP_UPDATES_AUTO or CLIP_UPDATES_WITH_APP: how the clip pages' Worker is updated
     bool test_record;    // a test copy (REKODR_HOME) records video only with this on (off); sound never
-    bool preview_master; // dev, off: the Timeline and editor show the full-quality master, not its preview copy, and
-                         // scrub it with the decoder pool (spool_frame)
+    bool dev_scrub_copies; // dev, off: the scrub copies are shown even with scrub_copy off (scrub_copies_shown)
     bool auto_update;    // fetch and verify new versions (update.cpp); the top bar then offers the restart
     char sgdb_key[72];   // the player's own SteamGridDB key, for art the art service doesn't hand out; settings.txt only
     Str64 art_service;   // host of the art service gamedb.cpp asks for the art Discord and Steam don't have; "" = none
@@ -444,6 +443,7 @@ static inline Path save_source_dir(const Path &root, i32 year)
 static inline Path save_sessions_dir(const Path &root, i32 year)
 { Path p; swprintf(p.s, MAX_PATH, L"%s\\Sessions\\%d", root.s, year); return p; }
 static inline Path save_data_dir(const Path &root) { return path_join(root, L"Data"); }
+
 
 // ---------------------------------------------------------------------------------------------------------------
 // Live state
@@ -956,6 +956,10 @@ struct Paths {
 struct Player {
     bool              open;
     Path              path;
+    Path              full; // the full-resolution file when `path` is a lighter copy of it: at rest its frame shows
+    mutable i32       view_w, view_h; // the size the whole picture was last drawn at, in pixels (player_draw)
+    f64               rest_pos, rest_since; // where it was last still, and since when (ImGui time)
+    bool              rest_asked;           // the full-resolution frame there was asked for
     // Which player (0 library, 1 editor, 2 timeline, 3 card preview, 4 the editor's webcam)
     u8                id;
     u32               gen; // bumped on every open, so answers about a closed file are dropped
@@ -1226,6 +1230,13 @@ struct Timeline {
     char          game_pick[64]; // the game the next save is filed under, picked here; empty = the one played most
     char          game_pick_exe[64]; // its exe, when known
     i64           pending_key, failed_key, shown_key;
+    // The preview's frame at rest in full resolution (tl_sharp_want): drawn in place of the small frame keyed `key`
+    TimelineFrame sharp;
+    i32           sharp_w, sharp_h; // its size: the preview's size in pixels when it was asked for
+    i64           sharp_asked;      // the key asked for and not in yet, 0 none
+    i32           sharp_ask_w, sharp_ask_h;
+    i64           pv_rest_t;  // the playhead's last time in the preview, and since when it's been there (s, scrub_ms)
+    f64           pv_rest_since;
     // The save panel: its tab (0 Clip, 1 Session) and each tab's name box, which follows the name template until
     // something is typed in it
     u8            save_tab;
@@ -1408,6 +1419,10 @@ struct App {
 };
 
 static App g_app;
+// Whether the Timeline, the editor and Play show the preview copies (buffer segments' scrub copies, clips' preview
+// copies) where they're there. Otherwise they show the full recording and scrub it with the decoder pool
+// (spool_frame), copies or not.
+static inline bool scrub_copies_shown() { return g_app.config.scrub_copy || g_app.config.dev_scrub_copies; }
 
 // activity.tsv is appended by the audio watcher and rewritten by the pruner, on different threads; both hold this.
 static SRWLOCK g_activity_lock = SRWLOCK_INIT;

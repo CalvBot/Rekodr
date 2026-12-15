@@ -2430,7 +2430,7 @@ TEST(test_export_media)
 // takes what the preview worker answered (as tl_take_preview does, with no texture) and picks the frame shown
 // (tl_frame_pick). The footage is REKODR_SCRUB_DIR when set (a buffer folder: a read-only copy of real footage),
 // else generated 1280x720 60 fps segments of 2 s, a keyframe each, as the recorder makes them, with their preview
-// copies. Measured from the masters (preview_master on), then from the preview copies where there are any.
+// copies. Measured from the masters (the decoder pool), then from the preview copies where there are any.
 
 static void scrub_take()
 {
@@ -2916,8 +2916,8 @@ TEST(test_play_av1)
     FILE *f = _wfopen(path_join(stream, L"meta.json").s, L"wb");
     if (f) fputs(meta, f), fclose(f);
     T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=10:sample_rate=48000", stream));
-    bool keep_master = g_app.config.preview_master;
-    g_app.config.preview_master = false;
+    bool keep_copies = g_app.config.dev_scrub_copies;
+    g_app.config.dev_scrub_copies = true; // the preview copies where there are any
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     T(buffer_read(root, b) && b->seg_count == 4);
     static PlayList l;
@@ -2930,7 +2930,7 @@ TEST(test_play_av1)
     play_list_free(&l);
     buffer_idx_free(b);
     free(b);
-    g_app.config.preview_master = keep_master;
+    g_app.config.dev_scrub_copies = keep_copies;
     remove_tree(root);
 }
 
@@ -2994,7 +2994,7 @@ TEST(test_timeline_scrub)
         f64 click_ms[2] = {-1, -1};
         printf("scrub (%s footage, %d segments):\n", real ? "real" : "generated", b->seg_count);
         for (i32 k = 0; k < (previews ? 3 : 2); k++) {
-            g_app.config.preview_master = k < 2;
+            g_app.config.dev_scrub_copies = k == 2;
             g_tl_frames_gpu = g_tl_frames_cpu = 0;
             fast[k] = scrub_drag(*b, dir, a, z, 2000, k == 1);
             slow[k] = scrub_drag(*b, dir, a, a + 8 * TL_SEC, 4000, k == 1);
@@ -3029,7 +3029,7 @@ TEST(test_timeline_scrub)
                    click_ms[k - 1], nc, nc ? click[0] : -1, nc ? click[nc - 1] : -1);
             T(nc > 0 && click[0] >= 0);
         }
-        g_app.config.preview_master = false;
+        g_app.config.dev_scrub_copies = false;
         T(slow[1].fps > 0); // keyframes show while dragging
         T(real || previews);
         if (previews) T(fast[2].fps > fast[0].fps); // a fast drag shows more from the preview copies
@@ -7612,7 +7612,7 @@ TEST(test_settings_round_trip)
     str_set(a.session_names, "{game} session {MM}-{DD}");
     a.timeline_live = false; // on by default
     a.timeline_colours = false; // on by default
-    a.scrub_copy = false; // on by default
+    a.scrub_copy = true; // off by default
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
     a.timeline_top = 0.4f;
@@ -7789,7 +7789,7 @@ TEST(test_settings_round_trip)
     T(!strcmp(b.clip_names, a.clip_names) && !strcmp(b.session_names, a.session_names));
     T(!b.timeline_live);
     T(!b.timeline_colours);
-    T(!b.scrub_copy);
+    T(b.scrub_copy);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);
     T(b.timeline_names == 220);

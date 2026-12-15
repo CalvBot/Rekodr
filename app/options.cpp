@@ -3108,16 +3108,19 @@ static void options_recording()
         log_line("options: mouse %s", c.draw_mouse ? "shown" : "hidden");
         options_apply(APPLY_RECORDER);
     }
-    if (opt_row_toggle("Record a scrub copy for smooth timeline scrubbing", "Uses about a quarter more disk space",
+    if (opt_row_toggle("Record a scrub copy", "About 26% more disk space; faster scrubbing on slower graphics cards",
                        "##scrubcopy", &c.scrub_copy)) {
         log_line("options: scrub copy %s", c.scrub_copy ? "on" : "off");
+        tl_frames_drop();
         options_apply(APPLY_RECORDER);
     }
-    // TODO: dev, for comparing the two ways to scrub on the same footage; goes once one is picked
-    if (opt_row_toggle("Dev: scrub from the full recording (decoder pool)",
-                       "Off: from the scrub copies. Switches at once; an open clip switches when it's opened again",
-                       "##scrubpool", &c.preview_master)) {
-        log_line("options: scrub from %s", c.preview_master ? "the full recording (decoder pool)" : "the scrub copies");
+    // TODO: dev, for comparing the two ways to scrub on the same footage
+    if (!c.scrub_copy && opt_row_toggle("Dev: scrub from the scrub copies",
+                                        "Off: from the full recording (decoder pool). Switches at once; an open clip "
+                                        "switches when it's opened again",
+                                        "##scrubpool", &c.dev_scrub_copies)) {
+        log_line("options: scrub from %s",
+                 c.dev_scrub_copies ? "the scrub copies" : "the full recording (decoder pool)");
         tl_frames_drop();
         options_apply(0);
     }

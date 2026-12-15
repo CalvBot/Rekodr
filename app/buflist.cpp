@@ -16,7 +16,7 @@ static i64 secs_to_us(f64 s) { return (i64)(s * 1e6 + (s >= 0 ? 0.5 : -0.5)); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Preview copies (preview.cpp): the Timeline and the editor show these, saving, exporting and sharing the masters.
-// The hidden setting preview_master shows the masters instead.
+// Unless scrub_copies_shown(), they show the masters instead.
 
 // A buffer segment's preview copy, whether or not it's there yet: p_NNNNN.mkv beside v_NNNNN.mkv
 static Path preview_path(const Path &seg)
@@ -32,7 +32,7 @@ static Path preview_path(const Path &seg)
 static Path preview_for(const Path &seg, bool *is_preview = 0)
 {
     Path p = preview_path(seg);
-    bool got = !g_app.config.preview_master && wcscmp(p.s, seg.s) && path_exists(p.s);
+    bool got = scrub_copies_shown() && wcscmp(p.s, seg.s) && path_exists(p.s);
     if (is_preview) *is_preview = got;
     return got ? p : seg;
 }

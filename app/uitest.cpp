@@ -82,8 +82,11 @@ struct UitSeen {
     i64 foot_end;      // the Timeline's video row: where the footage drawn ends (now_us clock), 0 with none
     i64 live_play;     // its playhead as drawn while live (no playhead put), 0 otherwise
     i64 drawn_at;      // now_us() when the Timeline drew
+    u32 sharp;         // the Timeline's preview shows its full-resolution frame at rest: its width; 0 the small one
 };
 static UitSeen g_uit_seen, g_uit_seen_last;
+static f64     g_tl_sharp_ms_sum; // the Timeline's full-resolution frames at rest: their time, summed
+static i32     g_tl_sharp_n;
 
 static struct {
     bool           on;
@@ -183,6 +186,8 @@ static void uit_scrub_presented(i64 now);
 static ScrubTimes g_pscrub_took;
 static i32        g_pscrub_took_n;
 static f64        g_pscrub_ask_ms;
+static f64        g_prest_ms_sum; // the players' full-resolution frames at rest (prest_update): their time, summed
+static i32        g_prest_n;
 
 // After Present: when it was shown, and how long since the frame before
 static void uit_presented()
@@ -399,6 +404,9 @@ static void uit_measure_report(const char *what)
 static struct {
     bool on, down, player; // the editor's player, else the Timeline's preview
     u64  t_down, t_up, first_ms, max_draw_gap, exact_ms; // exact_ms: 1 + the time, 0 not yet
+    u64  sharp_ms;         // 1 + the time from the release to the full-resolution frame, 0 not yet
+    u32  sharp_w;          // its width
+    i64  exact_key;        // the exact frame's key: the full-resolution frame shows the same one
     i64  key, last_draw;   // last_draw: QPC
     i32  frames, draws, late; // late: draws more than 20 ms after the one before
     f64  draw_ms;          // all the time between draws, for the average
@@ -438,11 +446,19 @@ static void uit_scrub_frame()
     }
     g_uit_scrub.key = key;
     bool exact = g_uit_scrub.player ? s.picture && s.settled : (key & 1) && key == s.want_key;
-    if (!g_uit_scrub.down && g_uit_scrub.t_up && !g_uit_scrub.exact_ms && exact)
+    if (!g_uit_scrub.down && g_uit_scrub.t_up && !g_uit_scrub.exact_ms && exact) {
         g_uit_scrub.exact_ms = ms - g_uit_scrub.t_up + 1;
+        g_uit_scrub.exact_key = key;
+    }
+    if (!g_uit_scrub.player && !g_uit_scrub.down && g_uit_scrub.t_up && !g_uit_scrub.sharp_ms && s.sharp && exact) {
+        g_uit_scrub.sharp_ms = ms - g_uit_scrub.t_up + 1;
+        g_uit_scrub.sharp_w = s.sharp;
+        if (key != g_uit_scrub.exact_key) g_uit_scrub.exact_key = -1; // another frame: a jump
+    }
 }
 
 static bool uit_scrub_exact() { return g_uit_scrub.exact_ms > 0; }
+static bool uit_scrub_sharp() { return g_uit_scrub.sharp_ms > 0; }
 
 // The checks of the drag or click just made: `drag_ms` long (0: a click), named `what`
 static void uit_scrub_report(const char *what, i32 drag_ms)
@@ -460,6 +476,15 @@ static void uit_scrub_report(const char *what, i32 drag_ms)
                  g_pscrub_took.decode / n, g_pscrub_took.decoded / n, g_pscrub_took.down / n,
                  g_pscrub_took.scale / n);
     }
+    if (g_uit_scrub.player && g_prest_n) {
+        log_line("uitest: %s: the full-resolution frame at rest %d times, %.0f ms after coming to rest on average",
+                 what, g_prest_n, g_prest_ms_sum / g_prest_n);
+        snprintf(line, sizeof line, "%s: the full-resolution frame at rest within 1000 ms (%.0f)", what,
+                 g_prest_ms_sum / g_prest_n);
+        uit_check(g_prest_ms_sum / g_prest_n <= 1000, line);
+    }
+    g_prest_ms_sum = 0;
+    g_prest_n = 0;
     g_pscrub_took = {};
     g_pscrub_took_n = 0;
     g_pscrub_ask_ms = 0;
@@ -479,6 +504,15 @@ static void uit_scrub_report(const char *what, i32 drag_ms)
     }
     snprintf(line, sizeof line, "%s: the exact frame within 1000 ms of the release (%llu)", what, exact);
     uit_check(g_uit_scrub.exact_ms && exact <= 1000, line);
+    if (g_uit_scrub.sharp_ms) {
+        u64 sharp = g_uit_scrub.sharp_ms - 1;
+        log_line("uitest: %s: the full-resolution frame (%u wide) %llu ms after the release, %llu after the exact "
+                 "one; %.0f ms an ask on average over %d", what, g_uit_scrub.sharp_w, sharp, sharp - exact,
+                 g_tl_sharp_n ? g_tl_sharp_ms_sum / g_tl_sharp_n : 0.0, g_tl_sharp_n);
+        snprintf(line, sizeof line, "%s: the full-resolution frame is the exact one, within 1000 ms (%llu)", what,
+                 sharp);
+        uit_check(g_uit_scrub.exact_key > 0 && sharp <= 1000, line);
+    }
     g_uit_scrub = {};
 }
 
@@ -494,6 +528,8 @@ static void uit_scrub_view()
 static void uit_fast_report() { uit_scrub_report("a fast drag (4 minutes in 2 s)", 2000); }
 static void uit_slow_report() { uit_scrub_report("a slow drag (10 s in 4 s)", 4000); }
 static void uit_click_report() { uit_scrub_report("a click part way into a segment", 0); }
+static void uit_sharp_report() { uit_scrub_report("a click with a big preview", 0); }
+static void uit_scrub_grow();
 
 // The editor on a clip of 2 minutes or more (uitest.ps1 makes one), loaded
 static bool uit_edit_scrub_ready()
@@ -652,6 +688,11 @@ static const UitStep UIT_SCRUB[] = {
     uit_scrub_drag("Video row", 0, 100.7, 100.7),
     {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_click_report},
+    {UIT_DO, 0, 0, 0, 0, uit_scrub_grow},
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline drew at the new size", 5000},
+    uit_scrub_drag("Video row", 0, 90.3, 90.3),
+    {UIT_WAIT, 0, uit_scrub_sharp, "the full-resolution frame shows after a click", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_sharp_report},
     {UIT_CLICK, "Play"},
     {UIT_DO, 0, 0, 0, 0, uit_measure_start},
     {UIT_WAIT, 0, uit_measure_done, "Play after scrubbing was measured", 30000},
@@ -983,6 +1024,8 @@ static void uit_resize(i32 dw, i32 dh, const char *name)
 }
 static void uit_shrink() { uit_resize(-400, -200, "window smaller"); }
 static void uit_grow() { uit_resize(400, 200, "window bigger"); }
+// The window big enough that the preview is bigger than its small frames (TL_FRAME_W)
+static void uit_scrub_grow() { uit_resize(600, 260, "window bigger"); }
 
 // A selection of 20 s near the newest footage, for the save panel
 static void uit_select()

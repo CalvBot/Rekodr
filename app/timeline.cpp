@@ -33,6 +33,7 @@ static const i64 TL_DEFAULT_SPAN = 3600 * TL_SEC;
 struct TlPreviewReq {
     i64  key;
     bool exact;  // the frame at `offset`; otherwise the segment's first keyframe, which is much quicker
+    f32  near_s; // not exact, from the full recording: the nearest picture the decoder pool has ready to `offset`
     f64  offset; // seconds into the segment file
     Path file;
 };
@@ -65,6 +66,17 @@ struct TlShared {
     i32                batch_n;
     TlBatchDone        batch_done[TL_BATCH_MAX];
     i32                batch_done_n;
+    // The full-resolution frame at rest (tl_sharp_thread): the newest ask, and the answer to the one before
+    HANDLE             sharp_thread; // started on first use; main thread only
+    CONDITION_VARIABLE sharp_wake;
+    bool               sharp_want;
+    TlPreviewReq       sharp_req;
+    i32                sharp_req_w, sharp_req_h;
+    bool               sharp_ready;
+    i64                sharp_key;
+    u8                *sharp_px; // sharp_w x sharp_h BGRA from malloc, letterboxed; 0 when no frame was read
+    i32                sharp_w, sharp_h;
+    f64                sharp_ms; // from the ask to the answer
 };
 
 static TlShared g_tl;
@@ -143,11 +155,15 @@ static bool tl_extract(const TlPreviewReq &r, u8 *px, ScrubLink *link, bool hw)
 {
     ScrubAsk a = {};
     a.file = r.file;
-    a.at = r.exact ? r.offset : 0;
+    a.at = r.exact || r.near_s > 0 ? r.offset : 0;
+    a.near_s = r.near_s;
     a.max_w = TL_FRAME_W;
     a.max_h = TL_FRAME_H;
-    a.hw = hw;
-    a.pool = g_app.config.preview_master;
+    // A segment's keyframe alone is one frame of a file not read before: quicker on the CPU, and not worth moving
+    // the decoder pool to a new file for
+    bool key = !r.exact && r.near_s == 0;
+    a.hw = hw && !key;
+    a.pool = !scrub_copies_shown() && !key;
     ScrubAnswer ans;
     u8 *f = 0;
     f64 t0 = scrub_ms();
@@ -194,6 +210,65 @@ static DWORD WINAPI tl_preview_thread(void *)
         g_tl.result_ok = ok;
         g_tl.result_key = req.key;
         g_tl.result_ready = true;
+        ReleaseSRWLockExclusive(&g_tl.lock);
+        Event e = {};
+        e.kind = EV_TIMELINE;
+        e.a = TL_EV_PREVIEW;
+        event_post(e);
+    }
+}
+
+// The preview's frame at rest, from the full recording at the preview's size in pixels, on the GPU, by a scrub
+// worker of its own, so it's read while the preview thread reads the small exact frame. An answer to an ask that a
+// newer one has replaced is dropped.
+static ScrubLink g_tl_sharp_scrub;
+
+static DWORD WINAPI tl_sharp_thread(void *)
+{
+    static TlPreviewReq r;
+    for (;;) {
+        AcquireSRWLockExclusive(&g_tl.lock);
+        while (!g_tl.sharp_want) SleepConditionVariableSRW(&g_tl.sharp_wake, &g_tl.lock, INFINITE, 0);
+        r = g_tl.sharp_req;
+        i32 cw = g_tl.sharp_req_w, ch = g_tl.sharp_req_h;
+        g_tl.sharp_want = false;
+        ReleaseSRWLockExclusive(&g_tl.lock);
+
+        f64 t0 = scrub_ms();
+        ScrubAsk a = {};
+        a.file = r.file;
+        a.at = r.offset;
+        a.max_w = cw;
+        a.max_h = ch;
+        a.hw = 1;
+        ScrubAnswer ans;
+        u8 *f = 0, *px = 0;
+        if (scrub_ask(&g_tl_sharp_scrub, a, &ans, &f)) {
+            px = (u8 *)malloc((size_t)cw * ch * 4);
+            if (px) {
+                for (i32 i = 0; i < cw * ch; i++) ((u32 *)px)[i] = 0xff000000;
+                i32 x0 = (cw - ans.w) / 2, y0 = (ch - ans.h) / 2;
+                for (i32 y = 0; y < ans.h; y++)
+                    memcpy(px + ((size_t)(y0 + y) * cw + x0) * 4, f + (size_t)y * ans.w * 4, (size_t)ans.w * 4);
+            }
+            free(f);
+        } else {
+            DEV_LOG("timeline: no full-resolution frame at %.3f s: %s", r.offset, ans.err);
+        }
+        f64 ms = scrub_ms() - t0;
+        AcquireSRWLockExclusive(&g_tl.lock);
+        if (g_tl.sharp_want) { // moved on meanwhile
+            ReleaseSRWLockExclusive(&g_tl.lock);
+            free(px);
+            continue;
+        }
+        free(g_tl.sharp_px);
+        g_tl.sharp_px = px;
+        g_tl.sharp_key = r.key;
+        g_tl.sharp_w = cw;
+        g_tl.sharp_h = ch;
+        g_tl.sharp_ms = ms;
+        g_tl.sharp_ready = true;
         ReleaseSRWLockExclusive(&g_tl.lock);
         Event e = {};
         e.kind = EV_TIMELINE;
@@ -458,6 +533,9 @@ static void tl_frames_drop()
         tl.frames[i] = {};
     }
     tl.pending_key = tl.shown_key = tl.failed_key = 0;
+    gpu_release(tl.sharp.srv);
+    tl.sharp = {};
+    tl.sharp_asked = 0;
     // The batch's queued keyframes are dropped; those being read come back and are let go
     AcquireSRWLockExclusive(&g_tl.lock);
     for (i32 i = 0; i < g_tl.batch_n; i++) tl_batch_unask(g_tl.batch_q[i].key);
@@ -550,10 +628,41 @@ static void tl_take_batch()
     }
 }
 
+// Takes the full-resolution frame at rest when it's the one still wanted
+static void tl_take_sharp()
+{
+    Timeline &tl = g_app.timeline;
+    AcquireSRWLockExclusive(&g_tl.lock);
+    bool have = g_tl.sharp_ready;
+    u8 *px = g_tl.sharp_px;
+    i64 key = g_tl.sharp_key;
+    i32 w = g_tl.sharp_w, h = g_tl.sharp_h;
+    f64 ms = g_tl.sharp_ms;
+    g_tl.sharp_px = 0;
+    g_tl.sharp_ready = false;
+    ReleaseSRWLockExclusive(&g_tl.lock);
+    if (!have) return;
+    if (key == tl.sharp_asked) {
+        tl.sharp_asked = 0;
+        ID3D11ShaderResourceView *srv = px ? gpu_texture((const u32 *)px, w, h) : 0;
+        if (srv) {
+            gpu_release(tl.sharp.srv);
+            tl.sharp = {key, srv, 0};
+            tl.sharp_w = w, tl.sharp_h = h;
+            g_tl_sharp_ms_sum += ms;
+            g_tl_sharp_n++;
+            DEV_LOG("timeline: full-resolution frame %dx%d in %.0f ms", w, h, ms);
+            ui_wake();
+        }
+    }
+    free(px);
+}
+
 static void tl_take_preview()
 {
     Timeline &tl = g_app.timeline;
     tl_take_batch();
+    tl_take_sharp();
     AcquireSRWLockExclusive(&g_tl.lock);
     bool have = g_tl.result_ready, ok = g_tl.result_ok;
     i64 key = g_tl.result_key;
@@ -630,7 +739,12 @@ static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exa
     bool preview = false;
     Path file = preview_for(tl_seg_file(b, dir, seg), &preview);
     exact |= preview;
-    i64 shown_t = exact ? t / TL_EXACT_US * TL_EXACT_US : seg.start_us;
+    // From the full recording a drag within one segment asks the decoder pool for the nearest picture it has ready
+    // to `t`, and it goes on decoding toward `t` meanwhile; a drag across segments shows each one's keyframe
+    static i32 last_seg = -1;
+    bool nearest = !exact && !scrub_copies_shown() && s == last_seg;
+    last_seg = s;
+    i64 shown_t = exact || nearest ? t / TL_EXACT_US * TL_EXACT_US : seg.start_us;
     if (shown_t < seg.start_us) shown_t = seg.start_us;
     i64 key = tl_frame_key(shown_t, exact);
     TimelineFrame *f = tl_frame_find(key);
@@ -643,6 +757,7 @@ static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exa
     AcquireSRWLockExclusive(&g_tl.lock);
     g_tl.req.key = key;
     g_tl.req.exact = exact;
+    g_tl.req.near_s = nearest ? 0.1f : 0;
     g_tl.req.offset = (f64)(shown_t - seg.start_us) / 1e6;
     g_tl.req.file = file;
     g_tl.preview_want = true;
@@ -653,12 +768,47 @@ static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exa
     return key;
 }
 
-// Whether the preview pane asks for the exact frame at the playhead: not while the playhead is dragged, when its
-// segment's keyframe, which reads much quicker, shows instead.
+// A dragged playhead held still this long is at rest: the exact frame, then the full-resolution one
+static const f64 TL_REST_S = 0.15;
+
+static bool tl_dragging() { return g_app.timeline.drag == TL_DRAG_SEEK && g_app.timeline.dragged; }
+
+// Whether the preview pane asks for the exact frame at the playhead: not while the playhead is dragged and moving,
+// when its segment's keyframe (or from the full recording, the nearest picture ready) shows instead.
 static bool tl_preview_exact()
 {
     const Timeline &tl = g_app.timeline;
-    return !(tl.drag == TL_DRAG_SEEK && tl.dragged);
+    return !tl_dragging() || scrub_ms() / 1000 - tl.pv_rest_since >= TL_REST_S;
+}
+
+// Asks for the frame shown at rest, `key` (exact), from the full recording in `b`, the index of `dir`, at w x h
+// pixels: the preview's size. Not when the small frame is as big.
+static void tl_sharp_want(const BufferIdx &b, const Path &dir, i64 key, i32 w, i32 h)
+{
+    Timeline &tl = g_app.timeline;
+    w = ImMin(w, 3840) & ~1, h = ImMin(h, 2160) & ~1;
+    if (w <= TL_FRAME_W || h <= TL_FRAME_H) return;
+    if (tl.sharp.key == key && tl.sharp_w == w && tl.sharp_h == h) return;
+    if (tl.sharp_asked == key && tl.sharp_ask_w == w && tl.sharp_ask_h == h) return;
+    i64 t = key / 2;
+    i32 s = tl_seg_at(b, t);
+    if (s < 0) return;
+    const VideoSeg &seg = b.segs[s];
+    AcquireSRWLockExclusive(&g_tl.lock);
+    g_tl.sharp_req = {};
+    g_tl.sharp_req.key = key;
+    g_tl.sharp_req.exact = true;
+    g_tl.sharp_req.offset = (f64)(t - seg.start_us) / 1e6;
+    g_tl.sharp_req.file = tl_seg_file(b, dir, seg);
+    g_tl.sharp_req_w = w;
+    g_tl.sharp_req_h = h;
+    g_tl.sharp_want = true;
+    WakeConditionVariable(&g_tl.sharp_wake);
+    ReleaseSRWLockExclusive(&g_tl.lock);
+    if (!g_tl.sharp_thread) g_tl.sharp_thread = thread_start(tl_sharp_thread, 0);
+    tl.sharp_asked = key;
+    tl.sharp_ask_w = w;
+    tl.sharp_ask_h = h;
 }
 
 // Asks for the preview pane's frame at `t` in `b`, the index of `dir`, and returns its key: the exact frame, or while
@@ -5778,12 +5928,20 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     } else {
         // The frame at the playhead, wherever the mouse is (tl_preview_exact, tl_frame_pick); while a save from the
         // save panel opens, the last one shown, dimmed.
+        // At rest, the same frame from the full recording at the preview's size is asked for alongside the exact one
+        // and shows once it's in.
         bool busy_play = pl.open;
         i64 want_t = play;
+        if (want_t != tl.pv_rest_t) tl.pv_rest_t = want_t, tl.pv_rest_since = scrub_ms() / 1000;
+        bool resting = !tl_dragging() || scrub_ms() / 1000 - tl.pv_rest_since >= TL_REST_S;
+        if (!resting) ui_wake(1); // held still, it comes to rest without the mouse moving
         i64 want_key = b.seg_count && want_t && !busy_play ? tl_preview_want(b, tl.idx_dir, want_t) : 0;
         TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
+        if ((want_key & 1) && resting) tl_sharp_want(b, tl.idx_dir, want_key, (i32)pw, (i32)ph);
+        bool sharp = resting && (want_key & 1) && tl.sharp.srv && tl.sharp.key == want_key;
         ground(p0, p1);
-        if (frame) dl->AddImage((ImTextureID)(intptr_t)frame->srv, p0, p1, uv0, uv1);
+        if (frame || sharp) dl->AddImage((ImTextureID)(intptr_t)(sharp ? tl.sharp.srv : frame->srv), p0, p1, uv0, uv1);
+        g_uit_seen.sharp = sharp ? (u32)tl.sharp_w : 0;
         if (frame) g_uit_seen.preview = 1;
         g_uit_seen.dimmed = busy_play;
         g_uit_seen.frame_key = frame ? frame->key : 0;

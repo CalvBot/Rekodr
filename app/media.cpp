@@ -1739,7 +1739,7 @@ struct ScrubAsk {
     f32  near_s;       // a picture kept this close to `at` will do; 0: only the frame at it
     i32  max_w, max_h; // fitted inside; 0 = as it is
     u8   hw;           // decoded on the GPU (D3D11VA) where it can be
-    u8   pool;         // answered by the decoder pool (spool_frame): the dev setting preview_master
+    u8   pool;         // answered by the decoder pool (spool_frame): the full recording is shown
     u8   list;         // answered with what the worker holds at max_w x max_h (ScrubKept after the answer), no frame
 };
 
@@ -2199,9 +2199,8 @@ static const ScrubShot *scrub_frame(ScrubState *s, const ScrubAsk &a, ScrubAnswe
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// TODO: dev, for asks with `pool` (the dev setting preview_master) or with REKODR_SCRUB_POOL set: compared with the
-// preview copies, then one way stays. A pool of decoders, each on a thread of its
-// own with its own place in the file. An ask goes to the decoder that gets there soonest: one already behind it with
+// For asks with `pool` (the full recording is shown, not its scrub copy) or with REKODR_SCRUB_POOL set. A pool of
+// decoders, each on a thread of its own with its own place in the file. An ask goes to the decoder that gets there soonest: one already behind it with
 // no keyframe between, else an idle one (it seeks), else the one given work longest ago. Each decoder keeps the
 // keyframe it seeks to and a checkpoint every SCRUB_CHECKPOINT on its way. While dragging (near_s > 0) the answer is
 // the nearest picture ready after REKODR_SCRUB_WAIT ms (10 by default); the decoders go on toward their targets
