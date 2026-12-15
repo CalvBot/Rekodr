@@ -51,6 +51,56 @@ struct AsRealCopy {
     ~AsRealCopy() { t_real_capture = keep; }
 };
 
+// Ends a test home's Windows credentials (rekodr-<its hash>/..., as r2/s3.cpp and gamedb.cpp name them): each one
+// there is deleted, and each is a failure, as a test home must leave none behind (`say` prints which). Returns how
+// many there were.
+static i32 test_home_creds_end(const wchar_t *home, bool say = true)
+{
+    wchar_t filter[32];
+    swprintf(filter, COUNT(filter), L"rekodr-%08x/*", home_hash(home));
+    DWORD n = 0;
+    PCREDENTIALW *creds = 0;
+    if (!CredEnumerateW(filter, 0, &n, &creds)) return 0;
+    for (DWORD i = 0; i < n; i++) {
+        g_failed++;
+        if (say) printf("FAILED: the test home %ls left the credential %ls\n", home, creds[i]->TargetName);
+        CredDeleteW(creds[i]->TargetName, creds[i]->Type, 0);
+    }
+    CredFree(creds);
+    return (i32)n;
+}
+
+// test_home_creds_end finds and deletes what a test home left, and only that home's
+TEST(test_home_creds_left)
+{
+    wchar_t temp[MAX_PATH], home[MAX_PATH], other[MAX_PATH], target[64], other_target[64];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(home, MAX_PATH, L"%srekodr-test-creds-%lu", temp, GetCurrentProcessId());
+    swprintf(other, MAX_PATH, L"%s-other", home);
+    swprintf(target, COUNT(target), L"rekodr-%08x/r2", home_hash(home));
+    swprintf(other_target, COUNT(other_target), L"rekodr-%08x/r2", home_hash(other));
+    char blob[] = "not a key";
+    CREDENTIALW cred = {};
+    cred.Type = CRED_TYPE_GENERIC;
+    cred.CredentialBlobSize = (DWORD)strlen(blob);
+    cred.CredentialBlob = (LPBYTE)blob;
+    cred.Persist = CRED_PERSIST_SESSION;
+    cred.UserName = (wchar_t *)L"rekodr";
+    cred.TargetName = target;
+    T(CredWriteW(&cred, 0));
+    cred.TargetName = other_target;
+    T(CredWriteW(&cred, 0));
+    i32 failed = g_failed;
+    T(test_home_creds_end(home, false) == 1 && g_failed == failed + 1);
+    g_failed = failed;
+    PCREDENTIALW left = 0;
+    T(!CredReadW(target, CRED_TYPE_GENERIC, 0, &left));
+    T(CredReadW(other_target, CRED_TYPE_GENERIC, 0, &left));
+    if (left) CredFree(left);
+    CredDeleteW(other_target, CRED_TYPE_GENERIC, 0);
+    T(test_home_creds_end(home) == 0 && test_home_creds_end(other) == 0 && g_failed == failed);
+}
+
 // The window's caption: name and version for a release; a dev build adds "dev" and its commit, or "dev" alone
 TEST(test_window_title)
 {
@@ -1084,6 +1134,7 @@ TEST(test_export_worker)
     DeleteFileW(log.s);
     RemoveDirectoryW(local.s);
     RemoveDirectoryW(home);
+    test_home_creds_end(home);
     SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
 }
 
@@ -10639,6 +10690,7 @@ TEST(test_r2_remove)
     g_r2.loaded = false;
     memcpy(g_r2.access, keep_access, sizeof keep_access);
     g_r2.access_until_us = keep_until;
+    test_home_creds_end(home);
     SetEnvironmentVariableW(L"REKODR_HOME", had_home ? keep_home : 0);
     g_app.paths = keep;
 }
@@ -15319,6 +15371,7 @@ TEST(test_recorder_crash)
     g_rec.detected = false;
     g_app.paths = saved_paths;
     g_app.config = saved_config;
+    test_home_creds_end(home);
     SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
     SHFILEOPSTRUCTW op = {};
     wchar_t dbl[MAX_PATH + 1] = {};
@@ -16104,6 +16157,7 @@ TEST(test_http)
     T(update_get(url, 0, 5, ub, 0, 0) == -1 && strstr(g_update.error, "sent too much"));
     snprintf(url, sizeof url, "http://127.0.0.1:%u/missing", (unsigned)w.port);
     T(update_get(url, 0, sizeof ub, ub, 0, 0) == -1 && strstr(g_update.error, "answered 404"));
+    test_home_creds_end(temp);
     SetEnvironmentVariableW(L"REKODR_HOME", had_home ? home : 0);
     // Nothing listening: no answer
     q.port = 1;
@@ -16477,6 +16531,7 @@ int main()
         Path own = {};
         wcscpy_s(own.s, own_home);
         remove_tree(own);
+        test_home_creds_end(own_home);
     }
     if (g_skipped) printf("%d tests skipped\n", g_skipped);
     if (g_skipped && GetEnvironmentVariableW(L"REKODR_NO_SKIP", 0, 0)) {

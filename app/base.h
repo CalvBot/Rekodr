@@ -269,14 +269,20 @@ static u64 fnv64(const void *data, size_t n, u64 h = 14695981039346656037ull)
     return h;
 }
 
+// A home's short name: FNV-1a over its path, lowered, never 0.
+static u32 home_hash(const wchar_t *home)
+{
+    u32 h = 2166136261u;
+    for (const wchar_t *c = home; *c; c++) h = (h ^ (u32)towlower(*c)) * 16777619u;
+    return h ? h : 1;
+}
+
 // A short name for REKODR_HOME, so a test copy's mutex, window class and pipe are its own. 0 = not a test copy.
 static u32 test_home_hash()
 {
     wchar_t home[MAX_PATH] = {};
     if (!GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) || !home[0]) return 0;
-    u32 h = 2166136261u;
-    for (wchar_t *c = home; *c; c++) h = (h ^ (u32)towlower(*c)) * 16777619u;
-    return h ? h : 1;
+    return home_hash(home);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
