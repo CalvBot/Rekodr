@@ -12651,7 +12651,7 @@ TEST(test_layers_activity)
         FILE *f = _wfopen(p.s, L"rb");
         if (f) fgets(out, cap, f), fclose(f);
     };
-    const char busy_head[] = "value\tBusy\tBusy\t/s\t0\t12\tthin\n";
+    const char busy_head[] = "value\tBusy\tBusy\t/s\t0\t12\n";
     Path busy = layer_file(dir, BUSY_LAYER);
     put(busy, "value\tBusy\tBusy\t/s\t0\t12\n1000000000000\t0\t4\t0\t\n");
     put(layer_file(dir, "Busy/away"), "spans\tBusy/away\tAFK\t\t0\t0\n1000000000000\t1000060000000\t0\t0\tAFK\n");
@@ -12671,15 +12671,24 @@ TEST(test_layers_activity)
     T(b->height == LAYER_THIN && test_layer_named(g_layers.set, "Front window")->height == LAYER_MEDIUM); // unsaid
     T(!test_layer_named(g_layers.set, "Busy/away") && !test_layer_named(g_layers.set, "p/idle"));
     for (i32 i = 0; i < n; i++) T(strcmp(heads[i].label, "AFK") && strcmp(heads[i].label, "Busy"));
-    // Registered as busy_apply does: the same layer, thin, its head written with the height and its samples kept
+    // Registered as busy_apply does: the same layer, already thin, so its file not rewritten
     T(layer_register(BUSY_LAYER, LAYER_VALUE, BUSY_LABEL, "/s", 0, BUSY_HI, LAYER_THIN) >= 0 && g_layers.set.count == 2);
     char line[128];
     first_line(busy, line, sizeof line);
     T(!strcmp(line, busy_head));
+    // Another height for it is written into its head, after the range
+    T(layer_register(BUSY_LAYER, LAYER_VALUE, BUSY_LABEL, "/s", 0, BUSY_HI, LAYER_LARGE) >= 0);
+    first_line(busy, line, sizeof line);
+    T(!strcmp(line, "value\tBusy\tActivity\t/s\t0\t12\tlarge\n"));
     fresh_store();
     n = layers_heads(heads, LAYER_MAX);
     b = test_layer_named(g_layers.set, BUSY_LAYER);
-    T(b && b->height == LAYER_THIN && b->count == 1 && b->s[0].value == 4);
+    T(b && b->height == LAYER_THIN && b->count == 1 && b->s[0].value == 4); // the Activity layer always thin
+    fresh_store();
+    T(layer_register("p/heart", LAYER_VALUE, "Heart", "bpm", 50, 190, LAYER_LARGE) >= 0);
+    fresh_store();
+    n = layers_heads(heads, LAYER_MAX);
+    T(test_layer_named(g_layers.set, "p/heart") && test_layer_named(g_layers.set, "p/heart")->height == LAYER_LARGE);
     // A clip's layers file with both: Activity read, AFK left out
     Path clip = path_join(dir, L"clip.layers.txt");
     put(clip, "piece = 1000000000000 1000060000000 0\n"
