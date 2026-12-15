@@ -103,11 +103,14 @@ static bool proc_start(const wchar_t *exe, const wchar_t *args, u32 flags, Proc 
         for (i32 i = 0; i < inherit_count; i++) seen |= inherit[i] == h;
         if (!seen) inherit[inherit_count++] = h;
     }
+    // The child starts in the job, so no moment exists in which Rekodr's end could leave it running outside it
+    i32 attr_count = g_job ? 2 : 1;
     SIZE_T attr_size = 0;
-    InitializeProcThreadAttributeList(0, 1, 0, &attr_size);
+    InitializeProcThreadAttributeList(0, attr_count, 0, &attr_size);
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, attr_size);
-    InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size);
+    InitializeProcThreadAttributeList(attrs, attr_count, 0, &attr_size);
     UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, inherit_count * sizeof(HANDLE), 0, 0);
+    if (g_job) UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &g_job, sizeof g_job, 0, 0);
 
     STARTUPINFOEXW si = {};
     si.StartupInfo.cb = sizeof si;
@@ -117,9 +120,8 @@ static bool proc_start(const wchar_t *exe, const wchar_t *args, u32 flags, Proc 
     si.StartupInfo.hStdError = err_w;
     si.lpAttributeList = attrs;
     PROCESS_INFORMATION pi = {};
-    // Started suspended and put in the job before it runs, so it can't outlive Rekodr even briefly.
-    BOOL ok = CreateProcessW(0, cmd, 0, 0, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
-                             0, 0, &si.StartupInfo, &pi);
+    BOOL ok = CreateProcessW(0, cmd, 0, 0, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, 0, 0,
+                             &si.StartupInfo, &pi);
     DWORD error = GetLastError();
     ReleaseSRWLockExclusive(&cmd_lock);
     DeleteProcThreadAttributeList(attrs);
@@ -140,10 +142,6 @@ static bool proc_start(const wchar_t *exe, const wchar_t *args, u32 flags, Proc 
         *p = {};
         return false;
     }
-    if (g_job && !AssignProcessToJobObject(g_job, pi.hProcess))
-        log_line("couldn't put process %lu in Rekodr's job (%lu): it may outlive Rekodr", pi.dwProcessId,
-                 GetLastError());
-    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     p->process = pi.hProcess;
     p->pid = pi.dwProcessId;
