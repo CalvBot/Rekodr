@@ -297,6 +297,32 @@ TEST(test_capture_allowed)
     T(!rr_wants_test_source("") && video_source_allowed("gfxcapture=hmonitor=7"));
 }
 
+// REKODR_BENCH_SCREEN=1 lets a test copy record a monitor only with REKODR_TEST set too (tests.exe runs with
+// REKODR_HOME), and never a window or a camera; without it, or with any other value, only the test picture.
+TEST(test_bench_screen)
+{
+    wchar_t had_test[64] = {};
+    bool test_set = GetEnvironmentVariableW(L"REKODR_TEST", had_test, COUNT(had_test)) != 0;
+    static Config c;
+    config_defaults(&c, g_app.paths);
+    auto screen_ok = [] { return video_source_allowed("gfxcapture=hmonitor=7") && video_source_allowed("ddagrab=0"); };
+    SetEnvironmentVariableW(L"REKODR_BENCH_SCREEN", 0);
+    SetEnvironmentVariableW(L"REKODR_TEST", L"1");
+    T(is_test_copy() && !bench_screen() && test_picture_only() && !screen_ok() && !capture_allowed(c));
+    SetEnvironmentVariableW(L"REKODR_BENCH_SCREEN", L"2");
+    T(!bench_screen() && !screen_ok());
+    SetEnvironmentVariableW(L"REKODR_BENCH_SCREEN", L"1");
+    SetEnvironmentVariableW(L"REKODR_TEST", 0);
+    T(!bench_screen() && test_picture_only() && !screen_ok() && !capture_allowed(c));
+    SetEnvironmentVariableW(L"REKODR_TEST", L"1");
+    T(bench_screen() && !test_picture_only() && screen_ok() && capture_allowed(c) && !rr_wants_test_source(""));
+    T(!video_source_allowed("gfxcapture=hwnd=5") && !video_source_allowed("dshow") &&
+      video_source_allowed("testsrc2=size=64x64"));
+    SetEnvironmentVariableW(L"REKODR_BENCH_SCREEN", 0);
+    SetEnvironmentVariableW(L"REKODR_TEST", test_set ? had_test : 0);
+    T(!bench_screen() && test_picture_only());
+}
+
 static bool remove_tree(const Path &dir);
 
 // A recorder whose beat stands still is waited for while its video is still being written (its newest run's list

@@ -246,7 +246,7 @@ static void rr_start_workers()
     if (g_rr.records && g_rr.test_source) log_line("recorder: recording a test picture");
     if (g_rr.records) g_rec.recorder_thread = thread_start(recorder_thread, 0);
     else log_line("test copy: nothing is recorded (test_record = true records video)");
-    if (capture_allowed(g_app.config) && !g_rr.test_source) cam_worker_start(); // a test picture: no camera
+    if (capture_allowed(g_app.config) && !g_rr.test_source && !is_test_copy()) cam_worker_start(); // never a test copy
     g_rec.prune_thread = thread_start(prune_thread, 0);
 }
 

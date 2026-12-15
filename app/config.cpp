@@ -30,8 +30,18 @@ static bool test_copy_owns(const wchar_t *path)
 // test copy's.
 static thread_local bool t_real_capture;
 
-// Whether a test copy's capture rules hold on this thread: only its test picture, no screen, window or camera.
-static bool test_picture_only() { return is_test_copy() && !t_real_capture; }
+// A test copy started with REKODR_HOME, REKODR_TEST and REKODR_BENCH_SCREEN=1 records the screen as the real Rekodr
+// does (into its own home), for measuring what recording costs a game. Nothing else turns it on.
+static bool bench_screen()
+{
+    wchar_t v[8] = {};
+    return is_test_copy() && GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) &&
+           GetEnvironmentVariableW(L"REKODR_BENCH_SCREEN", v, COUNT(v)) == 1 && v[0] == L'1';
+}
+
+// Whether a test copy's capture rules hold on this thread: only its test picture, no screen, window or camera
+// (the screen with bench_screen).
+static bool test_picture_only() { return is_test_copy() && !t_real_capture && !bench_screen(); }
 
 // Whether Rekodr records video at all: a test copy only with `test_record = true`, and then only a made-up picture
 // (video_source_allowed). A test copy never records sound, whatever its settings (audio_client_open). Game detection
@@ -39,10 +49,14 @@ static bool test_picture_only() { return is_test_copy() && !t_real_capture; }
 static bool capture_allowed(const Config &c) { return !test_picture_only() || c.test_record; }
 
 // Whether video may come from `source` (an FFmpeg filter graph or input format): in a test copy (REKODR_HOME) only a
-// made-up picture (testsrc, testsrc2, color), whatever its flags or settings; never the screen, a window or a camera.
+// made-up picture (testsrc, testsrc2, color), whatever its flags or settings; never a window or a camera, and a
+// monitor only with bench_screen.
 static bool video_source_allowed(const char *source)
 {
-    return !test_picture_only() || !strncmp(source, "testsrc", 7) || !strncmp(source, "color=", 6);
+    if (!strncmp(source, "testsrc", 7) || !strncmp(source, "color=", 6)) return true;
+    if (bench_screen() && !t_real_capture)
+        return !strncmp(source, "gfxcapture=hmonitor=", 20) || !strncmp(source, "ddagrab", 7);
+    return !test_picture_only();
 }
 
 // The local folder (Paths.local_dir) from the environment alone, for a process that doesn't run paths_init.
