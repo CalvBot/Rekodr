@@ -7,9 +7,12 @@
 //   ended. At start main reattaches to a recorder that is already running, or ends one of another build and starts
 //   its own.
 // - Main talks to it over a named pipe, a line per message:
-//     main -> recorder   set <RecSettings as hex> | detect | detected <works> | pause 0|1 | hold <n> | quit
+//     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> | quit
 //     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n>
 //   Footage never goes over it: both read the buffer's files.
+// - The recorder follows the game in front itself (audio.cpp's watcher, without sound or layers) and makes its
+//   recording settings and the Games only pause from it and config.ini. Main says "config" when it wrote
+//   config.ini, the step-down, and the player's own pause.
 // - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
 //   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one; while its video is
 //   still being written (the run's list grows) it waits, up to 60 s. Before ending one it writes a dump of it
@@ -180,8 +183,8 @@ struct RecRole {
     bool    detecting;    // detect_thread was started
     bool    main_seen;    // main has connected at least once
     bool    hotkeys;      // the recorder holds the save hotkeys (main is down)
-    bool    user_paused;  // the player has recording paused, as main last said
-    bool    following;    // main is down: the recorder follows the game in front itself (rr_follow_start)
+    bool    main_up;      // main is connected
+    volatile LONG step;   // the step-down main says (SUP_STEP_*), 0 = as set
     SRWLOCK state_lock;
     Event   state[REC_STEPDOWN + 1]; // the newest event of each kind that tells a state, for a main that connects
     bool    has[REC_STEPDOWN + 1];
@@ -190,6 +193,7 @@ static RecRole g_rr;
 
 #define WM_APP_MAIN_GONE (WM_APP + 2)
 #define WM_APP_MAIN_BACK (WM_APP + 3)
+#define WM_APP_CONFIG    (WM_APP + 4) // main wrote config.ini, or the step-down changed: the recorder reads it again
 
 // A state event as main should hear it when it connects: the encoders found, recording (or not), what's wrong, the
 // strain, the CPU fallback and the buffer's size.
@@ -257,19 +261,12 @@ static void rr_command(char *line)
     char *arg = strchr(line, ' ');
     if (arg) *arg++ = 0;
     else arg = line + strlen(line);
-    if (!strcmp(line, "set")) {
-        static RecSettings s;
-        if (!hex_get(arg, &s, sizeof s)) {
-            log_line("recorder: settings from main that don't read");
-            return;
-        }
-        if (g_rr.test_source) s.test_source = true;
-        AcquireSRWLockExclusive(&g_rec.lock);
-        g_rec.settings = s;
-        g_rec.generation++;
-        ReleaseSRWLockExclusive(&g_rec.lock);
-        SetEvent(g_rec.wake);
-        rr_start_workers();
+    DWORD_PTR done;
+    if (!strcmp(line, "config")) { // read before the next line, so a buffer move's hold ends on the new folder
+        SendMessageTimeoutW(g_app.msg_hwnd, WM_APP_CONFIG, 0, 0, SMTO_ABORTIFHUNG, 5000, &done);
+    } else if (!strcmp(line, "step")) {
+        InterlockedExchange(&g_rr.step, atol(arg));
+        SendMessageTimeoutW(g_app.msg_hwnd, WM_APP_CONFIG, 0, 0, SMTO_ABORTIFHUNG, 5000, &done);
     } else if (!strcmp(line, "detect")) {
         if (!g_rr.detecting) CloseHandle(thread_start(detect_thread, 0)); // not waited for
         g_rr.detecting = true;
@@ -289,17 +286,9 @@ static void rr_command(char *line)
         e.b = packed;
         rr_apply(e);
         rr_keep_state(e);
-    } else if (!strcmp(line, "pause")) {
-        // "pause <paused> <the player's own pause>": paused also covers Games only waiting for a game
-        char *user = strchr(arg, ' ');
-        g_rr.user_paused = user && atoi(user + 1) != 0;
-        bool p = atoi(arg) != 0;
-        g_app.recorder.paused = p;
-        AcquireSRWLockExclusive(&g_rec.lock);
-        bool changed = g_rec.paused != p;
-        g_rec.paused = p;
-        ReleaseSRWLockExclusive(&g_rec.lock);
-        if (changed) SetEvent(g_rec.wake);
+    } else if (!strcmp(line, "pause")) { // the player's own pause; the recorder's loop follows it
+        keep_set(KEEP_PAUSED, atoi(arg) != 0);
+        PostMessageW(g_app.msg_hwnd, WM_NULL, 0, 0);
     } else if (!strcmp(line, "hold")) {
         LONG n = atol(arg);
         if (InterlockedExchange(&g_buffer_hold, n) != n) SetEvent(g_rec.wake);
@@ -425,15 +414,42 @@ static DWORD WINAPI rr_beat_thread(void *)
     return 0;
 }
 
-// While main is down the recorder follows the game in front itself: audio.cpp's watcher runs here without sound or
-// layers (AudioWatch.follow_only) and tells, as it tells main, which game is played and which window to capture.
-// From them come the recording settings, as main makes them (rec_settings_from), and the pause: the player's own
-// as main last said, or in Games only no game in front.
+// `s` stepped down to `step` (SUP_STEP_*), for a recorder that keeps dying. `works` is the codec's encoders whose test
+// encode worked (a bit per vendor).
+static void rec_step_down(RecSettings *s, LONG step, u8 works)
+{
+    if (step >= SUP_STEP_DXGI) {
+        s->capture = CAPTURE_DXGI;
+        s->hwnd = 0;
+    }
+    if (step >= SUP_STEP_ENCODER) {
+        // The first GPU vendor whose test encode worked other than the one that kept failing, else the CPU
+        i32 now = pick_vendor(*s, works), other = VENDOR_CPU;
+        for (i32 v = 0; v < VENDOR_CPU; v++)
+            if (v != now && (works & (1 << v))) { other = v; break; }
+        str_set(s->encoder.s, VENDOR_KEYS[step >= SUP_STEP_CPU ? VENDOR_CPU : other]);
+    }
+    if (step >= SUP_STEP_CPU && (s->height > 720 || (!s->height && s->hmonitor))) {
+        i32 mw, mh, hz;
+        u64 hmon;
+        if (monitor_mode(s->output_idx, &mw, &mh, &hz, &hmon) && mh > 720) {
+            s->height = 720;
+            s->width = (i32)(((i64)mw * 720 / mh + 1) & ~1);
+        }
+    }
+}
+
+// The recorder follows the game in front itself, from its start: audio.cpp's watcher runs here without sound or
+// layers (AudioWatch.follow_only) and tells which game is played and which window to capture. From them and
+// config.ini come the recording settings (rec_settings_from, stepped down as main says: rec_step_down) and the
+// pause: the player's own, as main last said, or in Games only no game in front. Main only says when config.ini
+// changed ("config"), the step-down ("step"), the player's pause ("pause") and a buffer move's hold ("hold").
 static void rr_follow_settings()
 {
     RecSettings s = rec_settings_from(g_app.config, g_app.audio.game.s, g_app.audio.window);
-    if (g_rr.test_source) s.test_source = true;
     AcquireSRWLockExclusive(&g_rec.lock);
+    rec_step_down(&s, InterlockedCompareExchange(&g_rr.step, 0, 0), g_rec.works[codec_index(s.codec.s)]);
+    if (g_rr.test_source) s.test_source = true;
     g_rec.settings = s;
     g_rec.generation++;
     ReleaseSRWLockExclusive(&g_rec.lock);
@@ -450,32 +466,27 @@ static void rr_follow_pause()
     g_rec.paused = p;
     ReleaseSRWLockExclusive(&g_rec.lock);
     SetEvent(g_rec.wake);
-    if (p) webcam_stop_alone();
-    log_line("recorder: %s while main is down", p ? "paused" : "recording");
+    if (p && !g_rr.main_up) webcam_stop_alone(); // main's webcam want, while main is there
+    log_line(p ? "recorder: paused" : "recorder: recording");
+}
+
+// config.ini again, as main wrote it, with the buffer's own drive check (config_buffer_follow): the watcher's copy
+// and the recording settings follow it
+static void rr_reread()
+{
+    config_load(&g_app.config, g_app.paths);
+    config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
+    audio_config_changed();
+    rr_follow_settings();
 }
 
 static void rr_follow_start()
 {
-    g_app.audio.game = {};
-    g_app.audio.window = 0;
-    keep_set(KEEP_PAUSED, g_rr.user_paused);
     keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES); // until the watcher first looks
     rr_follow_pause();
     rr_follow_settings();
-    // Main's webcam want isn't followed: in Games only the camera stops until main is back
-    if (g_app.config.record_mode == RECORD_GAMES) webcam_stop_alone();
-    memset(&g_aw, 0, sizeof g_aw); // its last run's state, if main was gone before
     g_aw.follow_only = true;
     audio_start();
-    g_rr.following = true;
-    log_line("recorder: main is gone: the recorder follows the game in front until main is back");
-}
-
-static void rr_follow_stop()
-{
-    if (!g_rr.following) return;
-    audio_stop();
-    g_rr.following = false;
 }
 
 static void rr_follow_event(const Event &e)
@@ -483,7 +494,7 @@ static void rr_follow_event(const Event &e)
     if (e.a == AE_GAME) {
         char path[MAX_PATH];
         split_exe_path(e.text, &g_app.audio.game, path, sizeof path);
-        if (g_app.audio.game.s[0]) log_named("recorder: playing %s while main is down", g_app.audio.game.s);
+        if (g_app.audio.game.s[0]) log_named("recorder: playing %s", g_app.audio.game.s);
     } else if (e.a == AE_WINDOW) {
         g_app.audio.window = (u64)e.b;
     } else {
@@ -511,19 +522,21 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_APP_EVENT: return 0; // drained by the loop
     case WM_HOTKEY: rr_hotkey((i32)wp - 1); return 0;
+    case WM_APP_CONFIG: rr_reread(); return 0;
     case WM_APP_MAIN_GONE:
-        // The settings as main last wrote them: hotkeys, sounds, the save folder
-        config_load(&g_app.config, g_app.paths);
-        rr_follow_start();
+        g_rr.main_up = false;
+        // The settings as main last wrote them: hotkeys, sounds, the save folder. Main's webcam want isn't
+        // followed: in Games only the camera stops until main is back.
+        rr_reread();
+        if (g_app.config.record_mode == RECORD_GAMES) webcam_stop_alone();
         if (!is_test_copy()) {
-            hotkeys_apply(g_app.config, hwnd, "");
+            hotkeys_apply(g_app.config, hwnd, g_app.audio.game.s);
             g_rr.hotkeys = true;
             log_line("recorder: holds the save hotkeys until main is back");
         }
         return 0;
     case WM_APP_MAIN_BACK:
-        if (g_rr.following) log_line("recorder: main is back and follows the game again");
-        rr_follow_stop(); // main sends the pause and the settings as it connects
+        g_rr.main_up = true;
         if (g_rr.hotkeys) {
             hotkeys_clear(hwnd);
             g_rr.hotkeys = false;
@@ -607,6 +620,9 @@ static int record_main(const char *args)
     g_rr.stop = CreateEventW(0, TRUE, FALSE, 0);
     CHECK(g_rec.wake && g_rec.stop && g_rec.detect_done && g_rr.stop, "CreateEvent failed (%d)", (int)GetLastError());
     link_init(&g_rr.link);
+    config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
+    rr_follow_start();
+    rr_start_workers();
     HANDLE pipe = thread_start(rr_pipe_thread, 0);
     HANDLE beat = thread_start(rr_beat_thread, 0);
 
@@ -634,11 +650,11 @@ static int record_main(const char *args)
                 save_on_event(e);
             } else if (e.kind == EV_LOG) {
                 log_line("%s", e.text);
-            } else if (e.kind == EV_AUDIO && g_rr.following) {
+            } else if (e.kind == EV_AUDIO) {
                 rr_follow_event(e);
             }
         }
-        if (g_rr.following) rr_follow_pause(); // Games only waiting, as the watcher last looked
+        rr_follow_pause(); // the player's pause, or Games only waiting, as the watcher last looked
     }
 
     log_line("recorder: quitting");
@@ -651,7 +667,7 @@ static int record_main(const char *args)
     WaitForSingleObject(pipe, 2000);
     WaitForSingleObject(beat, 2000);
     if (g_rr.hotkeys) hotkeys_clear(g_app.msg_hwnd);
-    rr_follow_stop();
+    audio_stop();
     log_flush();
     ReleaseMutex(single);
     return 0;
@@ -677,104 +693,37 @@ struct Supervisor {
     char     gap_why[64];
     bool     recording;
     volatile i64 flush_us;  // a save waits for the video up to this time: the recorder is asked to write it now
+    volatile LONG config_serial; // bumped when config.ini changes (recorder_config_changed): the recorder reads it
 };
 static Supervisor g_sup;
 
 static bool rec_captures() { return g_rec.recorder_thread || InterlockedCompareExchange(&g_sup.captures, 0, 0); }
 
-// The settings as the recorder gets them: stepped down when it keeps dying.
-static RecSettings sup_settings(u32 *generation, bool *paused)
-{
-    AcquireSRWLockShared(&g_rec.lock);
-    RecSettings s = g_rec.settings;
-    *generation = g_rec.generation;
-    *paused = g_rec.paused;
-    u8 works = g_rec.works[codec_index(s.codec.s)];
-    ReleaseSRWLockShared(&g_rec.lock);
-    LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
-    if (step >= SUP_STEP_DXGI) {
-        s.capture = CAPTURE_DXGI;
-        s.hwnd = 0;
-    }
-    if (step >= SUP_STEP_ENCODER) {
-        // The first GPU vendor whose test encode worked other than the one that kept failing, else the CPU
-        i32 now = pick_vendor(s, works), other = VENDOR_CPU;
-        for (i32 v = 0; v < VENDOR_CPU; v++)
-            if (v != now && (works & (1 << v))) { other = v; break; }
-        str_set(s.encoder.s, VENDOR_KEYS[step >= SUP_STEP_CPU ? VENDOR_CPU : other]);
-    }
-    if (step >= SUP_STEP_CPU && (s.height > 720 || (!s.height && s.hmonitor))) {
-        i32 mw, mh, hz;
-        u64 hmon;
-        if (monitor_mode(s.output_idx, &mw, &mh, &hz, &hmon) && mh > 720) {
-            s.height = 720;
-            s.width = (i32)(((i64)mw * 720 / mh + 1) & ~1);
-        }
-    }
-    s.test_source = g_sup.test_source;
-    return s;
-}
-
-// Sends what changed since the last call (everything after `reset`).
-// The order of a push's lines, those not 0: a pause goes before new settings, so the recorder never starts a
-// capture on settings meant for a pause, and new settings go before an unpause, so it starts on them.
-static i32 sup_lines(const char *set, const char *pause, const char *hold, bool pausing, const char *out[3])
-{
-    i32 n = 0;
-    if (pausing && pause) out[n++] = pause;
-    if (set) out[n++] = set;
-    if (!pausing && pause) out[n++] = pause;
-    if (hold) out[n++] = hold;
-    return n;
-}
-
+// What main tells the recorder, the lines that changed since the last call (all of them after `reset`): config.ini
+// changed (recorder_config_changed), the step-down, the player's own pause, a buffer move's hold, and a save's
+// flush.
 static void sup_push(bool reset)
 {
-    static u32 sent_generation;
-    static LONG sent_step, sent_hold;
-    static i32 sent_paused, sent_user;
-    u32 generation;
-    bool paused;
-    RecSettings s = sup_settings(&generation, &paused);
-    i32 p = paused || !keep_on() ? 1 : 0;
+    static LONG sent_config, sent_step, sent_hold;
+    static i32 sent_paused;
+    static i64 sent_flush;
+    LONG config = InterlockedCompareExchange(&g_sup.config_serial, 0, 0);
     LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
     LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
-    static char text[sizeof(RecSettings) * 2 + 8];
-    char pause_line[32], hold_line[32];
-    const char *set = 0, *pause = 0, *hold_send = 0;
-    if (reset || generation != sent_generation || step != sent_step) {
-        memcpy(text, "set ", 4);
-        hex_put(&s, sizeof s, text + 4);
-        set = text;
-    }
-    if (reset || p != sent_paused || (paused ? 1 : 0) != sent_user) {
-        snprintf(pause_line, sizeof pause_line, "pause %d %d", p, paused ? 1 : 0);
-        pause = pause_line;
-    }
-    if (reset || hold != sent_hold) {
-        snprintf(hold_line, sizeof hold_line, "hold %ld", hold);
-        hold_send = hold_line;
-    }
-    static i64 sent_flush;
+    AcquireSRWLockShared(&g_rec.lock);
+    i32 paused = g_rec.paused ? 1 : 0;
+    ReleaseSRWLockShared(&g_rec.lock);
     i64 flush = InterlockedCompareExchange64(&g_sup.flush_us, 0, 0);
-    if (flush != sent_flush) {
-        char flush_line[40];
-        snprintf(flush_line, sizeof flush_line, "flush %lld", (long long)flush);
-        if (link_send(&g_sup.link, flush_line)) sent_flush = flush;
-    }
-    const char *lines[3];
-    i32 n = sup_lines(set, pause, hold_send, p != 0, lines);
-    for (i32 i = 0; i < n; i++) {
-        if (!link_send(&g_sup.link, lines[i])) break;
-        if (lines[i] == set) {
-            sent_generation = generation;
-            sent_step = step;
-        } else if (lines[i] == pause) {
-            sent_paused = p;
-        } else {
-            sent_hold = hold;
-        }
-    }
+    char line[48];
+    if ((reset || config != sent_config) && link_send(&g_sup.link, "config")) sent_config = config;
+    snprintf(line, sizeof line, "step %ld", step);
+    if ((reset || step != sent_step) && link_send(&g_sup.link, line)) sent_step = step;
+    snprintf(line, sizeof line, "pause %d", paused);
+    if ((reset || paused != sent_paused) && link_send(&g_sup.link, line)) sent_paused = paused;
+    snprintf(line, sizeof line, "hold %ld", hold);
+    if ((reset || hold != sent_hold) && link_send(&g_sup.link, line)) sent_hold = hold;
+    snprintf(line, sizeof line, "flush %lld", (long long)flush);
+    if (flush != sent_flush && link_send(&g_sup.link, line)) sent_flush = flush;
 }
 
 static void sup_post(i64 sub, i64 b, const char *text)
@@ -1128,12 +1077,7 @@ static DWORD WINAPI sup_thread(void *)
         i64 packed = 0;
         for (i32 c = 0; c < CODEC_COUNT; c++) packed |= (i64)g_rec.works[c] << (8 * c);
         ReleaseSRWLockShared(&g_rec.lock);
-        // Reattached to a recorder that went on alone, following the game in front itself: main's own watcher looks
-        // first, so the pause and settings sent are what the recorder already follows and its run goes on
-        for (u64 until = GetTickCount64() + 5000; !started && !InterlockedCompareExchange(&g_audio_looked, 0, 0) &&
-                                                  !sup_stopping() && GetTickCount64() < until;)
-            Sleep(50);
-        // Settings first, so the capture knows its folder before detection lets it start
+        // What it follows from main first, so the capture knows its folder before detection lets it start
         sup_push(true);
         if (detected) snprintf(line, sizeof line, "detected %lld", (long long)packed);
         else str_set(line, "detect");
@@ -1244,10 +1188,19 @@ static void recorder_set_paused(bool paused)
     keep_set(KEEP_PAUSED, paused);
 }
 
-// Call after changing Config, and when the game being played changes: the recorder gets the new settings once they've
-// held for 1.5 s. Another window, the mouse or the encoder's options (a game's own too) are taken in place and the
-// run goes on; another codec, encoder, frame rate, picture size, capture method or buffer folder starts a new run.
+// Call when the game being played changes: main's own copy of the recording settings (the recorder follows the game
+// itself).
 static void recorder_settings_changed() { sup_settings_set(true); }
+
+// Call after config.ini was written with changed recording settings, or after the buffer's drive came or went: the
+// recorder reads it again and takes the new settings once they've held for 1.5 s. Another window, the mouse or the
+// encoder's options (a game's own too) are taken in place and the run goes on; another codec, encoder, frame rate,
+// picture size, capture method or buffer folder starts a new run.
+static void recorder_config_changed()
+{
+    sup_settings_set(true);
+    InterlockedIncrement(&g_sup.config_serial);
+}
 
 // Options changed the recording settings: a step-down for a recorder that kept dying ends.
 static void recorder_stepdown_reset()

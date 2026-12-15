@@ -2443,6 +2443,7 @@ static void recorder_stop();
 static void recorder_wake();
 static void recorder_set_paused(bool paused);
 static void recorder_settings_changed();
+static void recorder_config_changed();
 static void recorder_stepdown_reset();
 static void recorder_on_event(const Event &e);
 static bool rec_captures();

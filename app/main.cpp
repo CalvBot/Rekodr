@@ -654,7 +654,7 @@ static void handle_event(const Event &e)
 static void buffer_follow_tick()
 {
     if (!config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present)) return;
-    recorder_settings_changed();
+    recorder_config_changed();
     audio_config_changed();
 }
 

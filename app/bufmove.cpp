@@ -544,7 +544,7 @@ static void bm_switch(const Path &to)
     c.buffer_dir = to;
     c.buffer_want = {};
     config_save(c, g_app.paths);
-    recorder_settings_changed();
+    recorder_config_changed();
     audio_config_changed();
     webcam_tick(); // the webcam has the new folder before the hold ends
     bm_hold_end();
@@ -584,7 +584,7 @@ static void bm_pick(const Path &to)
         c.buffer_dir = to;
         c.buffer_want = {};
         config_save(c, g_app.paths);
-        recorder_settings_changed();
+        recorder_config_changed();
         audio_config_changed();
         sessions_away_restart(); // the folder left is checked and shown as another folder now
         return;

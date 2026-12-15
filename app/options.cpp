@@ -27,7 +27,7 @@ static void options_apply(u32 what)
     config_save(g_app.config, g_app.paths);
     if (what & APPLY_RECORDER) {
         recorder_stepdown_reset();
-        recorder_settings_changed();
+        recorder_config_changed();
     }
     if (what & APPLY_AUDIO) audio_config_changed();
     if ((what & APPLY_HOTKEYS) && !is_test_copy()) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s);

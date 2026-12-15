@@ -949,7 +949,7 @@ struct AudioWatch {
     i32           front_layer;   // the Front window layer's id + 1, 0 until registered
     LONG          front_closed;  // layers_closed() when the Front window line was last held
     i64           looked_us;     // when the front window was last looked at
-    bool          follow_only;   // the recorder's watcher while main is down: games and windows, no sound or layers
+    bool          follow_only;   // the recorder's watcher: games and windows, no sound or layers
     HWND          window;        // the game window being recorded, 0 = the monitor
     Str64         window_exe;    // whose it is
     char          window_path[MAX_PATH];
@@ -958,10 +958,6 @@ struct AudioWatch {
 };
 
 static AudioWatch g_aw;
-
-// 1 once the main thread has heard the watcher's first look at the game in front (AE_GAME), and with it set the
-// recording settings and the Games only wait from it
-static volatile LONG g_audio_looked;
 
 static void procs_snapshot(AudioProcList *list)
 {
@@ -1652,7 +1648,6 @@ static void audio_on_event(const Event &e)
         // And its own hotkeys, unless Options is taking a hotkey's keys (they're all off meanwhile)
         if (!is_test_copy() && !g_app.options.capture_slot) hotkeys_apply(g_app.config, g_app.msg_hwnd, a.game.s);
         sessions_on_game(kept ? exe.s : "");
-        InterlockedExchange(&g_audio_looked, 1); // the settings for it are set: a reattach may send them
         break;
     }
     case AE_WINDOW:

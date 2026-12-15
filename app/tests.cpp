@@ -5427,17 +5427,6 @@ TEST(test_capmem)
     T(m.n == CAPMEM_MAX && capmem_find(m, "g0.exe") < 0 && capmem_find(m, "new.exe") >= 0 && capmem_find(m, "g1.exe") >= 0);
 }
 
-// A push to the recorder sends a pause before new settings, and new settings before an unpause
-TEST(test_sup_lines)
-{
-    const char *out[3];
-    T(sup_lines("set", "pause 1", "hold 0", true, out) == 3 && !strcmp(out[0], "pause 1") && !strcmp(out[1], "set") &&
-      !strcmp(out[2], "hold 0"));
-    T(sup_lines("set", "pause 0", 0, false, out) == 2 && !strcmp(out[0], "set") && !strcmp(out[1], "pause 0"));
-    T(sup_lines(0, "pause 1", 0, true, out) == 1 && !strcmp(out[0], "pause 1"));
-    T(sup_lines("set", 0, 0, true, out) == 1 && !strcmp(out[0], "set"));
-}
-
 // The encoder's options: each vendor's names for the rate control, and the player's own, written as for the command
 // line, last.
 TEST(test_capture_opts)
@@ -13890,21 +13879,24 @@ TEST(test_recorder_stepdown)
     g_rec.settings.capture = CAPTURE_AUTO;
     g_rec.works[0] = (u8)(1 << VENDOR_NVENC | 1 << VENDOR_AMF | 1 << VENDOR_CPU);
     ReleaseSRWLockExclusive(&g_rec.lock);
-    u32 gen;
-    bool paused;
+    auto stepped = [] {
+        RecSettings s = g_rec.settings;
+        rec_step_down(&s, g_sup.stepdown, g_rec.works[0]);
+        return s;
+    };
     T(sup_died("ended", 0) == 1000 && sup_died("ended", 0) == 5000);
     T(g_sup.stepdown == 0);
     T(sup_died("ended", 0) == 30000 && g_sup.stepdown == SUP_STEP_DXGI);
-    T(sup_settings(&gen, &paused).capture == CAPTURE_DXGI);
+    T(stepped().capture == CAPTURE_DXGI);
     T(sup_died("ended", 0) == 120000 && g_sup.stepdown == SUP_STEP_DXGI); // the count starts again after a step
     sup_died("ended", 0);
     sup_died("ended", 0);
-    RecSettings s = sup_settings(&gen, &paused);
+    RecSettings s = stepped();
     T(g_sup.stepdown == SUP_STEP_ENCODER && !strcmp(s.encoder.s, "amf")); // the first GPU after the one in use
     // A recorder that ran calmly starts the backoff over
     T(sup_died("ended", SUP_CALM_MS) == 1000);
     recorder_stepdown_reset();
-    T(g_sup.stepdown == 0 && sup_settings(&gen, &paused).capture == CAPTURE_AUTO);
+    T(g_sup.stepdown == 0 && stepped().capture == CAPTURE_AUTO);
     Event e;
     while (event_take(&e)) {}
     g_sup = {};
@@ -14011,28 +14003,30 @@ static bool test_stream_spans(const char *file, f64 v[2], f64 (*a)[2], i32 cap, 
     return video;
 }
 
-// Main gone: the recorder follows the game in front itself. With games only it pauses at once, until its watcher
-// sees a game; the player's own pause, as main last said it, holds in either mode; a game seen gets its own
-// recording settings and, with games only, recording on. Main back: the recorder's watcher stops.
-TEST(test_main_gone_follows)
+// The recorder follows the game in front itself, with main there or not: config.ini read again when main says so,
+// the player's own pause from main's "pause" line, and with Games only a pause until a game is seen. A game seen
+// gets its own recording settings; a step-down from main's "step" line applies on top. Main gone: the same, and in
+// Games only the webcam's want goes off.
+TEST(test_recorder_follows)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
     Paths keep_paths = g_app.paths;
     static Config keep_config;
     keep_config = g_app.config;
-    bool keep_paused = g_rec.paused, keep_rp = g_app.recorder.paused, keep_user = g_rr.user_paused;
+    bool keep_paused = g_rec.paused, keep_rp = g_app.recorder.paused, keep_up = g_rr.main_up;
     AcquireSRWLockShared(&g_rec.lock);
     static RecSettings keep_settings;
     keep_settings = g_rec.settings;
     ReleaseSRWLockShared(&g_rec.lock);
     Str64 keep_game = g_app.audio.game;
     u64 keep_window = g_app.audio.window;
-    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-gone-%lu", temp, GetCurrentProcessId());
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-follow-%lu", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.config_dir.s, 0);
     g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.txt");
-    for (i32 run = 0; run < 3; run++) { // games only, everything, everything with the player's pause
-        bool games = run == 0, user = run == 2;
+    // Games only, everything, everything with the player's pause; each with main there and with main gone
+    for (i32 run = 0; run < 6; run++) {
+        bool games = run % 3 == 0, user = run % 3 == 2, gone = run >= 3;
         g_app.config = keep_config;
         g_app.config.record_mode = games ? RECORD_GAMES : RECORD_ALL;
         g_app.config.fps = 60;
@@ -14042,12 +14036,22 @@ TEST(test_main_gone_follows)
         a->category = CAT_GAME;
         a->rec.fps = 24;
         T(config_save(g_app.config, g_app.paths));
-        g_rec.paused = false;
-        g_app.recorder.paused = false;
-        g_rr.user_paused = user;
-        rr_wndproc_body(0, WM_APP_MAIN_GONE, 0, 0);
-        T(g_rr.following);
+        g_app.config = keep_config; // what's read below comes from config.ini
+        g_app.audio.game = {};
+        g_app.audio.window = 0;
+        g_rr.step = 0;
+        g_rr.main_up = !gone;
+        keep_set(KEEP_WAITING, games); // the watcher hasn't looked yet
+        char pause_line[16];
+        snprintf(pause_line, sizeof pause_line, "pause %d", user ? 1 : 0);
+        rr_command(pause_line);
+        rr_wndproc_body(0, gone ? WM_APP_MAIN_GONE : WM_APP_CONFIG, 0, 0);
+        T(g_app.config.record_mode == (games ? RECORD_GAMES : RECORD_ALL) && g_app.config.fps == 60);
+        rr_follow_pause();
         T(g_rec.paused == (games || user) && g_app.recorder.paused == (games || user));
+        AcquireSRWLockShared(&g_rec.lock);
+        T(g_rec.settings.fps == 60 && !g_rec.settings.game);
+        ReleaseSRWLockShared(&g_rec.lock);
         // The watcher sees the test game in front
         keep_set(KEEP_WAITING, false);
         Event e = {};
@@ -14060,12 +14064,20 @@ TEST(test_main_gone_follows)
         ReleaseSRWLockShared(&g_rec.lock);
         T(s.game && !strcmp(s.game_exe.s, "rekodr-test-game.exe") && s.fps == 24);
         T(g_rec.paused == user);
-        rr_wndproc_body(0, WM_APP_MAIN_BACK, 0, 0);
-        T(!g_rr.following && !g_aw.thread);
+        // A step-down from main
+        g_rr.step = SUP_STEP_DXGI;
+        rr_wndproc_body(0, WM_APP_CONFIG, 0, 0);
+        AcquireSRWLockShared(&g_rec.lock);
+        T(g_rec.settings.capture == CAPTURE_DXGI && g_rec.settings.fps == 24);
+        ReleaseSRWLockShared(&g_rec.lock);
+        if (gone) {
+            rr_wndproc_body(0, WM_APP_MAIN_BACK, 0, 0);
+            T(g_rr.main_up);
+        }
     }
+    g_rr.step = 0;
     keep_set(KEEP_WAITING, false);
     keep_set(KEEP_PAUSED, false);
-    memset(&g_aw, 0, sizeof g_aw);
     DeleteFileW(g_app.paths.settings.s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     T(!path_exists(g_app.paths.config_dir.s)); // nothing else was left in it
@@ -14074,11 +14086,12 @@ TEST(test_main_gone_follows)
     g_rec.paused = keep_paused;
     ReleaseSRWLockExclusive(&g_rec.lock);
     g_app.recorder.paused = keep_rp;
-    g_rr.user_paused = keep_user;
+    g_rr.main_up = keep_up;
     g_app.audio.game = keep_game;
     g_app.audio.window = keep_window;
     g_app.config = keep_config;
     g_app.paths = keep_paths;
+    audio_config_changed();
 }
 
 TEST(test_recorder_crash)
