@@ -1537,6 +1537,30 @@ static const UitStep UIT_VIDEO_HOVER[] = {
     {UIT_END},
 };
 
+// The play bar's sound: at rest, the mouse on the speaker, a click on it mutes, M unmutes, and the wheel over the
+// slider turns it down, each held 2 s for shots
+static bool uit_tl_muted() { return g_app.config.timeline_muted; }
+static bool uit_tl_unmuted() { return !g_app.config.timeline_muted; }
+static bool uit_tl_quieter() { return g_app.config.timeline_volume < 0.9f; }
+static const UitStep UIT_TIMELINE_SOUND[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_WAIT, 0, uit_row_shown, "the video row shows its colours or frames", 60000},
+    {UIT_WAIT, 0, uit_tl_unmuted, "the sound starts on", 1000},
+    {UIT_WAIT, 0, uit_held, "held at rest", 5000},
+    uit_wheel("Sound", 0, 1, 0),
+    {UIT_WAIT, 0, uit_held, "held with the mouse on the speaker", 5000},
+    {UIT_CLICK, "Sound"},
+    {UIT_WAIT, 0, uit_tl_muted, "a click on the speaker mutes", 3000},
+    {UIT_WAIT, 0, uit_held, "held muted", 5000},
+    uit_key(ImGuiKey_M),
+    {UIT_WAIT, 0, uit_tl_unmuted, "M unmutes", 3000},
+    uit_wheel("Volume", -1, 3, 0),
+    {UIT_WAIT, 0, uit_tl_quieter, "the wheel over the slider turns it down", 3000},
+    {UIT_WAIT, 0, uit_held, "held turned down", 5000},
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -1564,6 +1588,7 @@ static const struct {
     {"repeat", UIT_REPEAT},
     {"shots", UIT_SHOTS},
     {"video-hover", UIT_VIDEO_HOVER},
+    {"timeline-sound", UIT_TIMELINE_SOUND},
     {"frame-step", UIT_FRAME_STEP},
     {"redraw", UIT_REDRAW},
 };

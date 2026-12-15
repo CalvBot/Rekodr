@@ -2674,6 +2674,7 @@ static void help_window()
             {"[Shift]+drag an end of it", "Zoom around the playhead"},
             {"Wheel over the names", "Scroll the sound tracks"},
             {"Click a sound track's name", "Mute or unmute it"},
+            {"[M]", "Mute or unmute the Timeline's sound"},
             {"[Alt]+click a sound track's name", "Solo it, or take its solo off; several can be soloed"},
             {"[Alt]+double-click a track's name", "Hear every track again"},
             {"[Shift]+wheel over the tracks", "Taller or shorter tracks"},

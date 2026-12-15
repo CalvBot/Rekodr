@@ -1841,6 +1841,8 @@ static void tl_erase_dialog()
 static i64 tl_playhead();
 static i64 tl_newest_frame();
 static f32 tl_stream_gain(const Timeline &tl, i32 s);
+// The play bar's volume, 0 while muted: every stream Play hears is at this
+static f32 tl_volume() { return g_app.config.timeline_muted ? 0 : g_app.config.timeline_volume; }
 static bool tl_stream_fx(const Timeline &tl, i32 s);
 
 static const i64 TL_PLAY_BACK = 60 * TL_SEC, TL_PLAY_SPAN = 30 * 60 * TL_SEC;
@@ -1881,7 +1883,7 @@ static void tl_play_list(PlayList *l, i64 from, i64 to)
     play_list_buffer(l, b, tl.idx_dir, from, to);
     for (i32 s = 0; s < l->lane_n; s++) {
         PlayLaneDef &d = l->lanes[s];
-        d.gain = tl_stream_gain(tl, s);
+        d.gain = tl_stream_gain(tl, s) * tl_volume();
         d.fx = tl_stream_fx(tl, s);
         if (d.fx) d.sound = mic_sound_get(c.mic_sounds, c.mic_sound_count, b.streams[s].device);
         tl.eng_fx[s] = d.fx;
@@ -2104,7 +2106,7 @@ static const char *tl_mic_pick(const BufferIdx &b)
 }
 
 // How loud the Timeline plays buffer stream s (its index in tl.idx->streams): 1 or 0, from its row's mute and solo
-// and, for a mic, which one is picked (tl_mic_pick). Play's sound comes from here alone.
+// and, for a mic, which one is picked (tl_mic_pick). Play hears it at this times tl_volume.
 static f32 tl_stream_gain(const Timeline &tl, i32 s)
 {
     if (!tl.idx || s < 0 || s >= tl.idx->stream_count || s >= COUNT(tl.stream_row)) return 0;
@@ -2146,7 +2148,22 @@ static void tl_play_sound_changed()
         }
         return;
     }
-    for (i32 s = 0; s < tl.eng_lanes; s++) play_lane_gain(tl.eng, s, tl_stream_gain(tl, s));
+    for (i32 s = 0; s < tl.eng_lanes; s++) play_lane_gain(tl.eng, s, tl_stream_gain(tl, s) * tl_volume());
+}
+
+// The play bar's volume or mute changed: Play takes it at once (a save previewed, as the bar is drawn). `save` writes
+// it to the settings, left for the end of a drag.
+static void tl_volume_changed(bool save)
+{
+    tl_play_sound_changed();
+    if (save) config_save(g_app.config, g_app.paths);
+}
+
+static void tl_mute_toggle()
+{
+    g_app.config.timeline_muted = !g_app.config.timeline_muted;
+    log_line("timeline: sound %s", g_app.config.timeline_muted ? "muted" : "on");
+    tl_volume_changed(true);
 }
 
 // Mutes sound lane k, or turns it back on, in Play at once
@@ -2969,6 +2986,7 @@ static void tl_keys(i64 now)
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) tl_zoom(0.5, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) tl_zoom(2, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) tl_live_set(tl.playhead_us != 0, now);
+    if (ImGui::IsKeyPressed(ImGuiKey_M, false)) tl_mute_toggle();
     if (backslash == 1) tl_fit_toggle(*tl.idx, now);
     if (backslash == 2) tl_zoom_playhead(tl_playhead(), now);
 }
@@ -7751,6 +7769,31 @@ static void screen_timeline()
         ImGui::PushStyleColor(ImGuiCol_Text, col32(live ? COL_TEXT : COL_DIM));
         ImGui::TextUnformatted("Live");
         ImGui::PopStyleColor();
+        // The sound: the speaker mutes, the slider (the wheel over it too) sets how loud Play is. Both are the
+        // Library player's.
+        {
+            Config &cfg = g_app.config;
+            f32 vx = ImGui::GetItemRectMax().x + 18 * s, vol_w = kit_px(96);
+            ImGui::SetCursorScreenPos(ImVec2(vx, ty));
+            kit_next_tip(cfg.timeline_muted ? "Unmute" : "Mute", "M");
+            bool silent = cfg.timeline_muted || cfg.timeline_volume <= 0;
+            if (kit_icon_button(silent ? ICON_MUTE : ICON_VOLUME, "##tlmute", KIT_GHOST)) tl_mute_toggle();
+            uit_target("Sound", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            ImGui::SetCursorScreenPos(ImVec2(vx + fh, ty));
+            bool moved = kit_slider("##tlvolume", &cfg.timeline_volume, 0, 1, vol_w, fh);
+            uit_target("Volume", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            f32 wheel = ImGui::IsItemHovered() ? ImGui::GetIO().MouseWheel : 0;
+            if (wheel != 0) {
+                f32 v = cfg.timeline_volume + wheel * 0.05f;
+                cfg.timeline_volume = v < 0 ? 0 : v > 1 ? 1 : v;
+                moved = true;
+            }
+            if (moved) {
+                cfg.timeline_muted = false;
+                tl_volume_changed(!ImGui::IsItemActive()); // a drag is saved when it ends
+            } else if (ImGui::IsItemDeactivated()) config_save(cfg, g_app.paths);
+            if (tl.player.open && tl.player.gain[0] != tl_volume()) player_gain(&tl.player, 0, tl_volume());
+        }
 
         // The save panel. Its top row: tabs Clip and Session, the name box, the game. Under it the selection's length
         // and size, and Save; then what was saved from this footage with its order and filter, down to the bottom. A

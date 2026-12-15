@@ -8306,6 +8306,8 @@ TEST(test_settings_round_trip)
     a.accent = 0x0a1b2c;         // a colour with leading zeros
     a.timeline_top = 0.4f;
     a.timeline_names = 220;
+    a.timeline_volume = 0.35f;
+    a.timeline_muted = true;
     a.editor_top = 0.6f;
     a.editor_lane = 60;
     a.editor_zoom_view = 1;
@@ -8483,6 +8485,7 @@ TEST(test_settings_round_trip)
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);
     T(b.timeline_names == 220);
+    T(b.timeline_volume == 0.35f && b.timeline_muted);
     T(b.editor_top == 0.6f);
     T(b.editor_lane == 60);
     T(b.editor_zoom_view == 1);
