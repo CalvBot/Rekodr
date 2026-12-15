@@ -1743,7 +1743,7 @@ static void recorder_on_event(const Event &e)
     case REC_STARTED: {
         r.recording = true;
         r.vendor = (u8)e.b;
-        if (e.b != VENDOR_CPU) {
+        if (!(e.b & 0x100)) { // started as set: no encoder gave way
             r.cpu_fallback.s[0] = 0;
             r.cpu_chip = false;
         }

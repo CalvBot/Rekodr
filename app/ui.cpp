@@ -3038,10 +3038,11 @@ static void top_bar(f32 h)
         dl->AddText(ImVec2(cx + kit_px(10), floorf(cy + (ch - ls.y) / 2)), col32(COL_WARN), label);
     }
 
-    // The GPU encoder kept failing, so recording moved to the CPU: a chip until opened, which shows the encoder
-    // setting, or dismissed with a right click. It comes back whenever a later run falls back again.
+    // An encoder gave way (it kept failing, or the one forced in Options failed its test), so recording moved to the
+    // next one: a chip until opened, which shows the encoder setting, or dismissed with a right click. It comes back
+    // whenever a later run falls back again.
     if (rec.cpu_chip) {
-        static const char label[] = ICON_WARNING "  Recording on the CPU";
+        static const char label[] = ICON_WARNING "  Encoder changed";
         ImVec2 ls = ImGui::CalcTextSize(label);
         f32 cw = ls.x + kit_px(20), cx = chip_r - cw;
         chip_r = cx - kit_px(8);
@@ -3050,8 +3051,8 @@ static void top_bar(f32 h)
                                                                          ImGuiButtonFlags_MouseButtonRight);
         bool hot = ImGui::IsItemHovered();
         char tip[400];
-        snprintf(tip, sizeof tip, "The GPU encoder kept failing (%s), so recording moved to the CPU, which costs "
-                 "game frames. Click for the encoder setting; right-click to dismiss.", rec.cpu_fallback.s);
+        snprintf(tip, sizeof tip, "Recording moved to another encoder: %s. Click for the encoder setting; right-click "
+                 "to dismiss.", rec.cpu_fallback.s);
         kit_tip(tip);
         if (open) {
             if (!ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {

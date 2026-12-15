@@ -3234,7 +3234,7 @@ static void options_recording()
     if (rec.paused) snprintf(status, sizeof status, "Off");
     else if (keep_waiting()) snprintf(status, sizeof status, "Waiting for a game");
     else if (rec.recording && rec.cpu_fallback.s[0])
-        snprintf(status, sizeof status, "GPU encoder failed: %s; recording on the CPU this run", rec.cpu_fallback.s);
+        snprintf(status, sizeof status, "Encoder changed this run: %s", rec.cpu_fallback.s);
     else if (rec.recording) snprintf(status, sizeof status, "Recording with %s", rec.encoder_used.s);
     else if (starts_with(rec.last_error.s, "Disk full")) snprintf(status, sizeof status, "%s", rec.last_error.s);
     else if (rec.last_error.s[0]) snprintf(status, sizeof status, "Not recording: %s", rec.last_error.s);

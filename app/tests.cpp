@@ -7032,10 +7032,36 @@ TEST(test_tl_zoom_live)
     tl.view_end_us = end, tl.view_span_us = span;
 }
 
-// The GPU encoder falls back to the CPU after three failed runs in a row whose capture worked. A locked screen,
-// a capture that never got the screen or a run past a minute doesn't count, and a run that lasted clears the count.
+// The GPU encoder gives way after three failed runs in a row whose capture worked or whose encoder failed. A locked
+// screen, a capture that never got the screen or a run past a minute doesn't count, and a run that lasted clears the
+// count. The next encoder is another GPU's family that works, then the CPU; a forced one that failed its test encode,
+// or kept failing, gives way the same way.
 TEST(test_gpu_fallback)
 {
+    {
+        RecSettings rs = {};
+        const u8 nv = 1 << VENDOR_NVENC, amf = 1 << VENDOR_AMF, cpu = 1 << VENDOR_CPU;
+        bool gave = true;
+        str_set(rs.encoder.s, "auto");
+        T(pick_vendor(rs, nv | cpu, 0, &gave) == VENDOR_NVENC && !gave); // as it always was while NVENC works
+        T(pick_vendor(rs, nv | cpu, nv) == VENDOR_CPU);
+        T(pick_vendor(rs, nv | amf | cpu, nv) == VENDOR_AMF);
+        T(pick_vendor(rs, nv | amf | cpu, nv | amf) == VENDOR_CPU);
+        T(pick_vendor(rs, nv, nv) == -1);
+        str_set(rs.encoder.s, VENDOR_KEYS[VENDOR_NVENC]);
+        T(pick_vendor(rs, nv | cpu, 0, &gave) == VENDOR_NVENC && !gave); // forced, and it works
+        T(pick_vendor(rs, cpu, 0, &gave) == VENDOR_CPU && gave);         // forced, but its test encode failed
+        T(pick_vendor(rs, nv | cpu, nv, &gave) == VENDOR_CPU && gave);   // forced, but it kept failing
+        str_set(rs.encoder.s, VENDOR_KEYS[VENDOR_AMF]);
+        T(pick_vendor(rs, nv | cpu, 0, &gave) == VENDOR_NVENC && gave);
+        // What counts as the encoder's fault
+        T(rec_encoder_fault("h264_nvenc: Generic error in an external library", "h264_nvenc"));
+        T(rec_encoder_fault("encoding: Generic error in an external library", "h264_amf"));
+        T(rec_encoder_fault("turning the frame into NV12: Generic error", "h264_amf"));
+        T(!rec_encoder_fault("capturing: I/O error", "h264_nvenc"));
+        T(!rec_encoder_fault("writing: No space", "h264_nvenc"));
+        T(!rec_encoder_fault("h264_nvencx: no", "h264_nvenc") && !rec_encoder_fault(0, "h264_nvenc"));
+    }
     i32 n = 0;
     T(!rec_gpu_failed(&n, true, true, 5000, false) && n == 1);
     T(!rec_gpu_failed(&n, true, true, 5000, true) && n == 1);   // locked
@@ -7200,6 +7226,7 @@ TEST(test_gpu_fallbacks_forced)
         u64 t0 = GetTickCount64();
         while (c && capture_code(c) < 0 && GetTickCount64() - t0 < 15000) Sleep(50);
         T(c && capture_code(c) == 1 && c->frames >= 30 && rec_error(*c));
+        T(c && rec_encoder_fault(rec_error(*c), "h264_nvenc")); // it counts as the encoder's fault
         i32 fails = 0;
         if (c) T(!rec_gpu_failed(&fails, true, c->frames > 0, GetTickCount64() - t0, false) && fails == 1);
         if (c) {

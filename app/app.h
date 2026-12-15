@@ -519,8 +519,8 @@ struct Recorder {
     i64    recording_since_us;
     Str256 last_error;         // why it isn't recording; empty while healthy
     Str256 strain;             // recording, but the PC can't keep up (with a tip); empty while it can
-    Str256 cpu_fallback;       // the GPU encoder kept failing, so this run records on the CPU: ffmpeg's reason,
-                               // shown by the encoder setting until a run starts on the GPU again
+    Str256 cpu_fallback;       // an encoder gave way this run (kept failing, or forced and failed its test): why, and
+                               // the one used now; shown by the encoder setting until a run starts as set again
     bool   cpu_chip;           // the top-bar chip for it, until the player opens or dismisses it
     bool   encoders_known;     // the test encodes have finished
     u8     encoders_ok[CODEC_COUNT]; // per codec (h264, hevc, av1): a bit per Vendor whose test encode worked
