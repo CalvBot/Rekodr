@@ -904,12 +904,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (store_folders_update(&g_app.config)) config_save(g_app.config, g_app.paths);
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     bm_known_add(g_app.config.buffer_want.s[0] ? g_app.config.buffer_want : g_app.config.buffer_dir);
+    startup_at_setup(g_app.config, app_packaged() || install_is_self());
     // The top bar offers What's new for versions after seen_version. A first start, or going back to an older
     // version, has nothing new to show.
-    // The first start (a new install, or after Reset all settings) turns Start with Windows on, so the first-run
-    // setup's switch starts on: a package's startup task, or the installed exe's Run value. A copy run from anywhere
-    // else is left alone.
-    if (!g_app.config.seen_version[0] && (app_packaged() || install_is_self())) startup_set(true);
     if (!g_app.config.seen_version[0] || version_cmp(REKODR_VERSION, g_app.config.seen_version) < 0) {
         str_set(g_app.config.seen_version, REKODR_VERSION);
         config_save(g_app.config, g_app.paths);

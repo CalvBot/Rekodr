@@ -14307,6 +14307,27 @@ TEST(test_settings_search)
 }
 
 // Only the setup's file name installs: an installed or updated copy is rekodr.exe and starts as the program
+// A start at the first-run setup turns Start with Windows on, also over settings a Reset left with seen_version
+// set (a reinstall over them); a finished setup or a copy that isn't installed is left as it is.
+TEST(test_startup_at_setup)
+{
+    bool was = g_startup_test_on;
+    static Config c;
+    c = Config{};
+    str_set(c.seen_version, REKODR_VERSION);
+    c.setup_done = false;
+    g_startup_test_on = false;
+    startup_at_setup(c, true);
+    T(g_startup_test_on);
+    g_startup_test_on = false;
+    startup_at_setup(c, false);
+    T(!g_startup_test_on);
+    c.setup_done = true;
+    startup_at_setup(c, true);
+    T(!g_startup_test_on);
+    g_startup_test_on = was;
+}
+
 TEST(test_setup_name)
 {
     T(install_is_setup_name(L"C:\\Users\\me\\Downloads\\rekodr-setup.exe"));

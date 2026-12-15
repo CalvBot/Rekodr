@@ -41,9 +41,9 @@ static void options_apply(u32 what)
 
 // ---------------------------------------------------------------------------------------------------------------
 // Start with Windows: a "Rekodr" value under HKCU\...\Run, or the package's startup task when packaged (package.cpp).
-// The first start of the installed exe sets the Run value, and a package's turns its task on (main.cpp), so the
-// first-run setup's switch starts on; the player answers there. A test copy leaves both alone and keeps the switch
-// in g_startup_test_on.
+// A start of the installed exe at the first-run setup sets the Run value, and a package's turns its task on
+// (startup_at_setup), so the setup's switch starts on; the player answers there. A test copy leaves both alone and
+// keeps the switch in g_startup_test_on.
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -104,6 +104,13 @@ static void startup_set(bool on)
     }
     if (r == ERROR_SUCCESS) log_line("start with Windows %s", on ? "on" : "off");
     else log_line("start with Windows: updating the Run key failed (%d)", (int)r);
+}
+
+// A start at the first-run setup (a new install, after Reset all settings, or a reinstall over settings kept from
+// one) turns Start with Windows on, for the installed exe or a package. A copy run from anywhere else is left alone.
+static void startup_at_setup(const Config &c, bool installed)
+{
+    if (!c.setup_done && installed) startup_set(true);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
