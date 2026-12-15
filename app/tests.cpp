@@ -1294,6 +1294,74 @@ TEST(test_wave_backfill)
     SHFileOperationW(&op);
 }
 
+// A steady tone across six 10 s segment joins: decoded one file after another, as saves and Play do, the samples
+// carry on smoothly at every join, and the waveform built from them is as level there as anywhere.
+TEST(test_wave_joins)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_wave_joins", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-joins-%u", temp, GetCurrentProcessId());
+    Path stream = path_join(path_join(root, L"audio"), L"s1");
+    SHCreateDirectoryExW(0, stream.s, 0);
+    T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=70:sample_rate=48000", stream));
+    // The samples, each one's size: from one to the next it changes at most 2 pi 440 / 48000 of the tone's height
+    TlWaveDec d = {};
+    d.per = 1;
+    d.cap = 70 * AUDIO_RATE;
+    d.peak = (f32 *)calloc((size_t)d.cap, sizeof(f32));
+    d.pkt = av_packet_alloc();
+    d.fr = av_frame_alloc();
+    for (i32 n = 0; n < 7 && d.peak; n++) {
+        wchar_t name[32];
+        swprintf(name, COUNT(name), L"a_%05d.mka", n);
+        tl_wave_dec_file(&d, path_join(stream, name), n ? -1 : tl_wave_seg_at(0, 0));
+    }
+    if (d.dec && avcodec_send_packet(d.dec, 0) >= 0) tl_wave_dec_take(&d);
+    T(d.end > 69 * AUDIO_RATE);
+    f32 top = 0, jump = 0;
+    for (i64 i = AUDIO_RATE; d.peak && i < 69 * AUDIO_RATE; i++) {
+        top = d.peak[i] > top ? d.peak[i] : top;
+        f32 j = fabsf(d.peak[i + 1] - d.peak[i]);
+        jump = j > jump ? j : jump;
+    }
+    T(top > 0.05f && jump < top * 2 * 3.1416f * 440 / AUDIO_RATE * 2);
+    avcodec_free_context(&d.dec);
+    av_frame_free(&d.fr);
+    av_packet_free(&d.pkt);
+    free(d.peak);
+    // The waveform: every value from 1 s to 69 s within a few steps of the rest
+    TlWaveStream ws = {};
+    str_set(ws.dir, "s1");
+    ws.start_us = 1700000000000000ll;
+    bool whole = false;
+    T(tl_wave_stream(root, ws, false, 0, 0, 1, &whole));
+    WaveChunk c;
+    static u8 l0[71000];
+    T(wave_chunk_open(wave_chunk_path(stream, 0), false, &c) && c.values >= 69900 && c.values <= 71000 &&
+      wave_chunk_level(&c, 0, 0, c.values, l0) == c.values);
+    wave_chunk_shut(&c);
+    u8 lo = 255, hi = 0;
+    for (i32 v = 1000; v < 69000; v++) {
+        lo = l0[v] < lo ? l0[v] : lo;
+        hi = l0[v] > hi ? l0[v] : hi;
+    }
+    T(hi > 50 && hi - lo <= 4);
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+}
+
 // Delete footage (erase.cpp): video segments over the stretch go, sound over it is silenced exactly, the rest stays.
 TEST(test_erase)
 {

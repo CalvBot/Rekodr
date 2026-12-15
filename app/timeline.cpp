@@ -4221,85 +4221,125 @@ struct TlWaveSeen {
     bool whole; // every chunk it can have is there
 };
 
-// Sound segment `path` decoded into chunk values `v` (n of them, `per` frames each) from frame `at` of the chunk.
-// The stream's first segment starts after its encoder's priming. False if it can't be read.
-static bool tl_wave_decode(const Path &path, bool first, i64 at, i64 per, u8 *v, i64 n, i64 *end_value)
+// A stream's sound segments decoded one after another through one decoder, as a save reads them: a file decoded
+// on its own starts cold, and its first milliseconds come out louder than the sound was.
+struct TlWaveDec {
+    AVCodecContext *dec;
+    AVPacket       *pkt;
+    AVFrame        *fr;
+    i64             pos;   // the stream's sample the next one decoded is
+    i64             base;  // the chunk's first sample
+    i64             per;   // samples a value
+    f32            *peak;  // each value's loudest sample so far
+    i64             cap;   // values in a chunk
+    i64             end;   // values reached
+};
+
+static void tl_wave_dec_take(TlWaveDec *d)
+{
+    while (avcodec_receive_frame(d->dec, d->fr) >= 0) {
+        const AVFrame *x = d->fr;
+        i32 ch = x->ch_layout.nb_channels;
+        bool planar = av_sample_fmt_is_planar((AVSampleFormat)x->format);
+        bool flt = x->format == AV_SAMPLE_FMT_FLT || x->format == AV_SAMPLE_FMT_FLTP;
+        for (i32 i = 0; flt && i < x->nb_samples; i++) {
+            i64 v = (d->pos + i - d->base) / d->per;
+            if (d->pos + i < d->base || v >= d->cap) continue;
+            f32 m = 0;
+            for (i32 k = 0; k < ch && k < 2; k++) {
+                f32 s = fabsf(planar ? ((const f32 *)x->extended_data[k])[i] : ((const f32 *)x->data[0])[i * ch + k]);
+                m = s > m ? s : m;
+            }
+            if (m > d->peak[v]) d->peak[v] = m;
+            if (v + 1 > d->end) d->end = v + 1;
+        }
+        d->pos += x->nb_samples;
+        av_frame_unref(d->fr);
+    }
+}
+
+// Decodes segment `path` on from where the last one ended. With `at` >= 0 the decoder starts afresh there (the
+// stream's sample of the file's first one): nothing before it was decoded, or the file before is missing.
+static void tl_wave_dec_file(TlWaveDec *d, const Path &path, i64 at)
 {
     char p[MAX_PATH * 3];
     wide_to_utf8(path.s, p, sizeof p);
     AVFormatContext *f = 0;
-    AVCodecContext *dec = 0;
-    AVPacket *pkt = av_packet_alloc();
-    AVFrame *fr = av_frame_alloc();
-    bool ok = pkt && fr && avformat_open_input(&f, p, 0, 0) >= 0 && avformat_find_stream_info(f, 0) >= 0;
-    i32 as = ok ? av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, 0, 0) : -1;
-    const AVCodec *c = as >= 0 ? avcodec_find_decoder(f->streams[as]->codecpar->codec_id) : 0;
-    dec = c ? avcodec_alloc_context3(c) : 0;
-    AVDictionary *opts = 0;
-    av_dict_set(&opts, "flags2", "+skip_manual", 0); // a later segment's codec delay is no priming (audio.cpp)
-    ok = dec && avcodec_parameters_to_context(dec, f->streams[as]->codecpar) >= 0 && avcodec_open2(dec, c, &opts) >= 0;
-    av_dict_free(&opts);
-    i64 skip = ok && first ? f->streams[as]->codecpar->initial_padding : 0, pos = at;
-    float peak = 0;
-    auto take = [&](AVFrame *x) {
-        i32 ch = x->ch_layout.nb_channels;
-        bool planar = av_sample_fmt_is_planar((AVSampleFormat)x->format);
-        if (x->format != AV_SAMPLE_FMT_FLT && x->format != AV_SAMPLE_FMT_FLTP) return;
-        for (i32 i = 0; i < x->nb_samples; i++) {
-            if (skip > 0) { skip--; continue; }
-            float m = 0;
-            for (i32 k = 0; k < ch && k < 2; k++) {
-                float s = planar ? ((const float *)x->extended_data[k])[i] : ((const float *)x->data[0])[i * ch + k];
-                s = fabsf(s);
-                m = s > m ? s : m;
-            }
-            peak = m > peak ? m : peak;
-            if (++pos % per) continue;
-            i64 value = pos / per - 1;
-            if (value >= 0 && value < n) v[value] = (u8)(sqrtf(peak > 1 ? 1 : peak) * 255 + 0.5f);
-            if (value + 1 > *end_value) *end_value = value + 1;
-            peak = 0;
-        }
-    };
-    while (ok && av_read_frame(f, pkt) >= 0) {
-        if (pkt->stream_index == as && avcodec_send_packet(dec, pkt) >= 0)
-            while (avcodec_receive_frame(dec, fr) >= 0) take(fr);
-        av_packet_unref(pkt);
+    if (avformat_open_input(&f, p, 0, 0) < 0) return;
+    i32 as = avformat_find_stream_info(f, 0) >= 0 ? av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, 0, 0) : -1;
+    if (as >= 0 && !d->dec) {
+        const AVCodec *c = avcodec_find_decoder(f->streams[as]->codecpar->codec_id);
+        d->dec = c ? avcodec_alloc_context3(c) : 0;
+        AVDictionary *opts = 0;
+        av_dict_set(&opts, "flags2", "+skip_manual", 0); // the priming is placed, not skipped (opus_seg_first_us)
+        if (d->dec && (avcodec_parameters_to_context(d->dec, f->streams[as]->codecpar) < 0 ||
+                       avcodec_open2(d->dec, c, &opts) < 0))
+            avcodec_free_context(&d->dec);
+        av_dict_free(&opts);
     }
-    if (ok && avcodec_send_packet(dec, 0) >= 0)
-        while (avcodec_receive_frame(dec, fr) >= 0) take(fr);
-    avcodec_free_context(&dec);
+    if (as >= 0 && d->dec) {
+        if (at >= 0) {
+            avcodec_flush_buffers(d->dec);
+            d->pos = at;
+        }
+        while (av_read_frame(f, d->pkt) >= 0) {
+            if (d->pkt->stream_index == as && avcodec_send_packet(d->dec, d->pkt) >= 0) tl_wave_dec_take(d);
+            av_packet_unref(d->pkt);
+        }
+    }
     avformat_close_input(&f);
-    av_frame_free(&fr);
-    av_packet_free(&pkt);
-    return ok;
 }
 
-// Builds stream `dir`'s chunk k from its sound segments `nums` (n of them, all in the chunk), finished: its levels
-// and header as wave_chunk_close leaves them. Written under another name, then put in place.
-static bool tl_wave_build(const Path &dir, i64 start_us, i64 k, const i32 *nums, i32 n, i32 ms)
+// The stream's sample where segment `num`'s first decoded one plays, from where list.csv says it starts (`listed`,
+// in us; -1 when it isn't listed: 10 s a segment)
+static i64 tl_wave_seg_at(i32 num, i64 listed)
 {
-    i64 per = AUDIO_RATE / 1000 * ms, cap = wave_buf_values(ms), end = 0;
+    if (listed < 0) listed = num * TL_AUDIO_SEG_FRAMES * 1000000 / AUDIO_RATE;
+    return opus_seg_first_us(listed) * AUDIO_RATE / 1000000;
+}
+
+// Builds stream `dir`'s chunk k from its sound segments `nums` (n of them, in order, all in the chunk; listed[num]
+// where list.csv starts each, -1 unknown), finished: its levels and header as wave_chunk_close leaves them. The
+// segment before the chunk is decoded first when it's there, so the chunk's first one doesn't start cold. Written
+// under another name, then put in place.
+static bool tl_wave_build(const Path &dir, i64 start_us, i64 k, const i32 *nums, i32 n, i32 ms, const i64 *listed)
+{
+    TlWaveDec d = {};
+    d.per = AUDIO_RATE / 1000 * ms;
+    d.cap = wave_buf_values(ms);
+    d.base = k * WAVE_CHUNK_SEGS * TL_AUDIO_SEG_FRAMES;
     i64 size[WAVE_MAX_LEVELS], at[WAVE_MAX_LEVELS], bytes;
-    i32 levels = wave_layout(cap, size, at, &bytes);
+    i32 levels = wave_layout(d.cap, size, at, &bytes);
     u8 *t = (u8 *)calloc((size_t)bytes, 1);
-    if (!t) return false;
-    for (i32 i = 0; i < n; i++) {
+    d.peak = (f32 *)calloc((size_t)d.cap, sizeof(f32));
+    d.pkt = av_packet_alloc();
+    d.fr = av_frame_alloc();
+    bool ok = t && d.peak && d.pkt && d.fr && n > 0;
+    auto seg = [&](i32 num) {
         wchar_t name[32];
-        swprintf(name, COUNT(name), L"a_%05d.mka", nums[i]);
-        i64 at_frame = (nums[i] - k * WAVE_CHUNK_SEGS) * TL_AUDIO_SEG_FRAMES;
-        tl_wave_decode(path_join(dir, name), nums[i] == 0, at_frame, per, t,
-                       cap, &end);
+        swprintf(name, COUNT(name), L"a_%05d.mka", num);
+        return path_join(dir, name);
+    };
+    i32 prev = -1;
+    if (ok && nums[0] > 0 && path_exists(seg(nums[0] - 1).s)) {
+        tl_wave_dec_file(&d, seg(nums[0] - 1), tl_wave_seg_at(nums[0] - 1, listed[nums[0] - 1]));
+        prev = nums[0] - 1;
     }
-    bool ok = end > 0;
+    for (i32 i = 0; ok && i < n; i++) {
+        tl_wave_dec_file(&d, seg(nums[i]), prev == nums[i] - 1 ? -1 : tl_wave_seg_at(nums[i], listed[nums[i]]));
+        prev = nums[i];
+    }
+    if (ok && d.dec && avcodec_send_packet(d.dec, 0) >= 0) tl_wave_dec_take(&d);
+    ok = ok && d.end > 0;
     if (ok) {
-        levels = wave_layout(end, size, at, &bytes); // the finest stays where it is; the levels above go after it
+        for (i64 v = 0; v < d.end; v++) t[v] = (u8)(sqrtf(d.peak[v] > 1 ? 1 : d.peak[v]) * 255 + 0.5f);
+        levels = wave_layout(d.end, size, at, &bytes); // the finest stays where it is; the levels above go after it
         wave_build_levels(t, size, at, levels);
         Path part = path_join(dir, L"w_build.part");
         HANDLE h = CreateFileW(part.s, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
         ok = h != INVALID_HANDLE_VALUE;
         if (ok) {
-            ok = wave_head_write(h, ms, 1, levels, start_us + k * WAVE_BUF_CHUNK_US, end) &&
+            ok = wave_head_write(h, ms, 1, levels, start_us + k * WAVE_BUF_CHUNK_US, d.end) &&
                  wave_file_io(h, true, sizeof(WaveHead), t, bytes);
             CloseHandle(h);
         }
@@ -4307,6 +4347,10 @@ static bool tl_wave_build(const Path &dir, i64 start_us, i64 k, const i32 *nums,
         ok = ok && MoveFileExW(part.s, wave_chunk_path(dir, k).s, 0);
         if (!ok) DeleteFileW(part.s);
     }
+    avcodec_free_context(&d.dec);
+    av_frame_free(&d.fr);
+    av_packet_free(&d.pkt);
+    free(d.peak);
     free(t);
     return ok;
 }
@@ -4329,6 +4373,21 @@ static bool tl_wave_stream(const Path &buffer, const TlWaveStream &w, bool view,
         if (num >= 0 && num < COUNT(nums) && n < COUNT(nums)) nums[n++] = num, newest = num > newest ? num : newest;
     } while (FindNextFileW(f, &fd));
     FindClose(f);
+    // Where list.csv starts each segment ("a_00012.mka,120.001000,130.001000")
+    static i64 listed[1 << 16];
+    for (i64 &l : listed) l = -1;
+    i64 len = 0;
+    char *list = read_file(path_join(dir, L"list.csv").s, &len);
+    for (char *line = list; line && *line;) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        i32 num = -1;
+        f64 from = 0;
+        if (sscanf(line, "a_%d.mka,%lf", &num, &from) == 2 && num >= 0 && num < COUNT(listed))
+            listed[num] = (i64)llround(from * 1000000);
+        line = next;
+    }
+    free(list);
     memset(has_chunk, 0, sizeof has_chunk);
     f = FindFirstFileW(path_join(dir, L"w_*.wave").s, &fd);
     if (f != INVALID_HANDLE_VALUE) {
@@ -4358,7 +4417,12 @@ static bool tl_wave_stream(const Path &buffer, const TlWaveStream &w, bool view,
     i32 m = 0;
     for (i32 i = 0; i < n && m < WAVE_CHUNK_SEGS; i++)
         if (nums[i] / WAVE_CHUNK_SEGS == pick) in[m++] = nums[i];
-    return tl_wave_build(dir, w.start_us, pick, in, m, ms);
+    for (i32 i = 1; i < m; i++) // in order: they're decoded one after another
+        for (i32 j = i; j > 0 && in[j] < in[j - 1]; j--) {
+            i32 x = in[j];
+            in[j] = in[j - 1], in[j - 1] = x;
+        }
+    return tl_wave_build(dir, w.start_us, pick, in, m, ms, listed);
 }
 
 static DWORD WINAPI tl_wave_thread(void *)
