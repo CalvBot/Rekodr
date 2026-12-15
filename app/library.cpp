@@ -5771,7 +5771,7 @@ static bool lib_track_row(i32 t, const char *title, bool ticked, f32 w)
         const char *g = KIND_LOOK[kind].icon;
         ImVec2 gs = g_font_icon->CalcTextSizeA(g_font_icon->FontSize, FLT_MAX, 0, g);
         dl->AddText(g_font_icon, g_font_icon->FontSize, ImVec2(floorf(ix + (is - gs.x) / 2), floorf(a.y + (h - gs.y) / 2)),
-                    col32(KIND_LOOK[kind].rgb), g);
+                    col32(kind_rgb(kind)), g);
     }
     f32 tx = ix + is + kit_px(10);
     text_clipped(dl, ImVec2(tx, floorf(a.y + (h - ImGui::GetTextLineHeight()) / 2)), a.x + w - kit_px(10) - tx,

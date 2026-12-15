@@ -332,6 +332,7 @@ static bool config_buffer_follow(Config *c, const Path &def, bool (*present)(con
     return true;
 }
 
+static u32 row_default(i32 row);
 static void config_defaults(Config *c, const Paths &paths)
 {
     *c = {};
@@ -418,6 +419,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->timeline_volume = 1;
     c->clock_24h = true;
     c->accent = ACCENT_DEFAULT;
+    for (i32 i = 0; i < ROW_COLOURS; i++) c->row_colour[i] = row_default(i);
     c->card_width = 270;
     // One hotkey, on keys no other clip tool (NVIDIA, AMD, Steam, Game Bar and others) or common game binding uses.
     str_set(c->hotkeys[0].keys.s, "Alt+F6");
@@ -988,6 +990,59 @@ static i32 accent_step(u32 c)
 // Colour c as an accent: the nearest hue, at teal's lightness and chroma
 static u32 accent_lock(u32 c) { return accent_at_step(accent_step(c)); }
 
+// A Timeline row's colour of hue `hue` (degrees): the accent's lightness, `shade` 0.08 lighter a step (darker below
+// 0), at three quarters of its chroma, so the rows are calmer than the accent; given up until the screen can show it.
+static u32 row_at(f64 hue, i32 shade = 0)
+{
+    f64 base[3];
+    rgb_oklab(ACCENT_DEFAULT, base);
+    f64 chroma = sqrt(base[1] * base[1] + base[2] * base[2]) * 0.75, h = hue * 3.14159265358979 / 180;
+    u32 out = 0x808080;
+    for (f64 ch = chroma; ch > 0.001; ch *= 0.98)
+        if (oklab_rgb(base[0] + shade * 0.08, ch * cos(h), ch * sin(h), &out)) break;
+    return out;
+}
+
+// Row colour `row`'s default (ROW_DEFAULT_HUES)
+static u32 row_default(i32 row) { return row_at(ROW_DEFAULT_HUES[row]); }
+
+// Colour c as a row colour: its hue in ACCENT_STEP degree steps, at the rows' lightness and chroma
+static u32 row_lock(u32 c)
+{
+    c &= 0xffffff;
+    f64 h = floor(rgb_hue(c) / ACCENT_STEP + 0.5) * ACCENT_STEP;
+    // A row colour already (a hue the screen showed with less chroma can read a step off): kept as it is
+    for (i32 d = -1; d <= 1; d++) {
+        f64 hd = fmod(h + d * ACCENT_STEP + 360, 360);
+        if (row_at(hd) == c) return c;
+    }
+    return row_at(fmod(h, 360));
+}
+
+// Row colour `row` (RowColour) of the Config, `shade` steps lighter or darker (-2 to 2). Worked out again when the
+// setting changes.
+static u32 row_shade(i32 row, i32 shade = 0)
+{
+    static u32 from[ROW_COLOURS], shades[ROW_COLOURS][5];
+    u32 c = g_app.config.row_colour[row];
+    if (shade < -2) shade = -2;
+    if (shade > 2) shade = 2;
+    if (from[row] != (c | 0x1000000)) {
+        from[row] = c | 0x1000000;
+        f64 h = rgb_hue(c);
+        for (i32 k = -2; k <= 2; k++) shades[row][k + 2] = k ? row_at(h, k) : c;
+    }
+    return shades[row][shade + 2];
+}
+
+// The shade of row colour `row` for a name (a game's exe, a data layer's label): the same name, the same shade
+static u32 row_named(i32 row, const char *name)
+{
+    u32 h = 2166136261u;
+    for (const char *p = name; *p; p++) h = (h ^ (u8)*p) * 16777619u;
+    return row_shade(row, (i32)(h % 5) - 2);
+}
+
 // Auto-marker events as words: "kill,multi,death"; "" = none. Words a game doesn't have are dropped by `only`.
 static u32 am_events_parse(const char *s, u32 only)
 {
@@ -1062,6 +1117,15 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "buffer_by_size")) boolean(&c->buffer_by_size);
     else if (!strcmp(key, "buffer_size_own")) boolean(&c->buffer_size_own);
     else if (!strcmp(key, "desktop_bitrate_mbps")) real(&c->desktop_bitrate_mbps);
+    else if (!strcmp(key, "row_colours")) { // six hex colours, comma-separated, each taken as its hue (row_lock)
+        const char *p = value;
+        for (i32 i = 0; i < ROW_COLOURS && *p; i++) {
+            const char *end = strchr(p, ',');
+            size_t n = end ? (size_t)(end - p) : strlen(p);
+            if (n == 6 && strspn(p, "0123456789abcdefABCDEF") >= 6) c->row_colour[i] = row_lock((u32)strtoul(p, 0, 16));
+            p += n + (end ? 1 : 0);
+        }
+    }
     else if (!strcmp(key, "accent")) { // six hex digits, "00897b", taken as its hue (accent_lock); anything else
                                          // keeps the default
         bool hex = strlen(value) == 6;
@@ -1547,6 +1611,9 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "primary_mic = %s\ntimeline_mic = %s\n", c.primary_mic, c.timeline_mic);
     boolean("dev_log", c.dev_log);
     fprintf(f, "accent = %06x\ncard_width = %d\ngames_collapsed = %d\n", c.accent, c.card_width, c.games_collapsed ? 1 : 0);
+    fprintf(f, "row_colours = ");
+    for (i32 i = 0; i < ROW_COLOURS; i++) fprintf(f, "%s%06x", i ? "," : "", c.row_colour[i]);
+    fprintf(f, "\n");
     fprintf(f, "unsaved_collapsed = %d\nside_folders = %d\n", c.unsaved_collapsed ? 1 : 0, c.side_folders ? 1 : 0);
     fprintf(f, "timeline_lane = %d\n", c.timeline_lane);
     fprintf(f, "timeline_top = %g\ntimeline_names = %d\ntimeline_simple = %d\n", c.timeline_top, c.timeline_names,

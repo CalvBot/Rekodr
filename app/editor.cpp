@@ -2094,9 +2094,9 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
         bool muted = s >= 0 && ed.edit.muted[s];
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(bx0 - gap, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersLeft);
         dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersRight);
-        u32 kind_rgb = s >= 0 ? KIND_LOOK[ed_track_kind(row.name, s)].rgb : 0;
+        u32 kind_col = s >= 0 ? kind_rgb(ed_track_kind(row.name, s)) : 0;
         if (s >= 0) // the kind of track, as a strip down the gutter's left edge
-            dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_rgb, muted ? 70 : 220), round,
+            dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_col, muted ? 70 : 220), round,
                               ImDrawFlags_RoundCornersLeft);
 
         ImGui::PushID(l);
@@ -2187,7 +2187,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
                 f32 g = (f32)vol_heard(ed.edit, s, tm), e = pk * g / 2;
                 f32 hh = sqrtf(e < 1 ? e : 1) * reach;
                 if (hh < 0.5f) continue;
-                u32 col = ed_rgba(kind_rgb, s == EDIT_MASTER ? (kept ? 64 : 24) : (kept ? 110 : 34));
+                u32 col = ed_rgba(kind_col, s == EDIT_MASTER ? (kept ? 64 : 24) : (kept ? 110 : 34));
                 dl->AddRectFilled(ImVec2(x, y1 - hh), ImVec2(x + step, y1), col);
             }
         }

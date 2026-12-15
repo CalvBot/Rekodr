@@ -240,11 +240,23 @@ static const char *g_help_jump; // a section's title: Help opens scrolled to it 
 // The kinds of sound track, in the order their lanes go, and how each is shown wherever tracks are: the Timeline,
 // the editor, and the app categories in Options.
 enum TrackKind : u8 { KIND_MIC, KIND_GAME, KIND_CHAT, KIND_APP, KIND_MIX, KIND_COUNT };
-struct TrackKindLook { const char *name, *icon; u32 rgb; };
+struct TrackKindLook { const char *name, *icon; };
 static const TrackKindLook KIND_LOOK[KIND_COUNT] = {
-    {"Mic", ICON_MIC, 0xf06fa0}, {"Game", ICON_GAME, 0x3fbf74}, {"Chat", ICON_CHAT, 0xb07cff},
-    {"Apps", ICON_APPS, 0x5b9cff}, {"Mix", ICON_VOLUME, 0xf2f2f2},
+    {"Mic", ICON_MIC}, {"Game", ICON_GAME}, {"Chat", ICON_CHAT}, {"Apps", ICON_APPS}, {"Mix", ICON_VOLUME},
 };
+
+// A kind of sound's colour: the Mic row's colour for the mic; the game and app sound rows' colour for the rest, the
+// game's as it is, chat a shade lighter and other apps a shade darker; the mix white.
+static u32 kind_rgb(i32 kind)
+{
+    switch (kind) {
+    case KIND_MIC: return row_shade(ROW_MIC);
+    case KIND_GAME: return row_shade(ROW_SOUND);
+    case KIND_CHAT: return row_shade(ROW_SOUND, 1);
+    case KIND_APP: return row_shade(ROW_SOUND, -1);
+    default: return 0xf2f2f2;
+    }
+}
 
 static void library_window_shown(bool shown); // library.cpp: rescans when shown, frees players and textures when hidden
 

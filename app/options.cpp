@@ -877,8 +877,11 @@ static void ago_text(i64 us, char *out, i32 cap)
 
 // Each category has a colour and a short name, used for its button on every app row and its filter chip.
 static const char *CATEGORY_LABELS[] = {"New", "App", "Game", "Chat", "Excluded"};
-static const u32 CATEGORY_COLOURS[] = {COL_WARN, KIND_LOOK[KIND_APP].rgb, KIND_LOOK[KIND_GAME].rgb,
-                                       KIND_LOOK[KIND_CHAT].rgb, 0x969696};
+static u32 category_colour(i32 cat)
+{
+    static const i32 kinds[] = {-1, KIND_APP, KIND_GAME, KIND_CHAT};
+    return cat == 0 ? COL_WARN : cat < 4 ? kind_rgb(kinds[cat]) : 0x969696;
+}
 
 // The name an app gets when it has none of its own: "Overwatch" for overwatch.exe (as audio_display_name).
 static void default_app_name(const char *exe, char *out, i32 cap)
@@ -1045,7 +1048,7 @@ static void app_icon_draw(ImDrawList *dl, ImVec2 a, f32 size, const AppInfo &inf
         dl->AddImage((ImTextureID)srv, a, ImVec2(a.x + size, a.y + size));
         return;
     }
-    u32 col = CATEGORY_COLOURS[info.category];
+    u32 col = category_colour(info.category);
     dl->AddRectFilled(a, ImVec2(a.x + size, a.y + size), col32(col, 0.18f), dp(8));
     char letter[8];
     ui_first_letter(name, letter);
@@ -1717,7 +1720,7 @@ static bool cat_pills_draw(AppCategory own, AppCategory inherited, f32 x, f32 y,
         bool clicked = ImGui::InvisibleButton("##cat", ImVec2(w, h));
         ImGui::PopID();
         bool hot = ImGui::IsItemHovered(), on = own == cat, via = !on && own == CAT_NONE && inherited == cat;
-        u32 col = CATEGORY_COLOURS[cat];
+        u32 col = category_colour(cat);
         if (on) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), col32(col, 0.2f), h / 2);
         else if (hot) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), col32(COL_PANEL2), h / 2);
         if (on || via) dl->AddRect(p, ImVec2(p.x + w, p.y + h), col32(col, on ? 0.7f : 0.45f), h / 2, 0, dp(1));
@@ -1871,7 +1874,7 @@ static void folders_rows(i32 rows, f32 rh, i32 *open_popup)
         bool hot = opt_row_hover();
         f32 cy = opt_row_frame_y();
         ImVec2 ia(x0, floorf(g_row.y + (rh - is) / 2));
-        u32 col = CATEGORY_COLOURS[f.category];
+        u32 col = category_colour(f.category);
         dl->AddRectFilled(ia, ImVec2(ia.x + is, ia.y + is), col32(col, 0.18f), dp(8));
         ImGui::PushFont(g_font_icon);
         ImVec2 gs = ImGui::CalcTextSize(ICON_FOLDER);
@@ -6178,86 +6181,126 @@ static void opt_old_buffer_rows()
     opt_old_buffer_dialogs();
 }
 
-// The accent colour, a hue alone (accent_lock): a bar of the hues across the control column, then the colour in a box
-// as hex (what's typed is taken as its hue) and a button back to the default, which stays put and is only greyed
-// while the default is in use. The app takes the colour as it changes; it is saved when the mouse lets go.
-static void opt_accent_row()
+// A colour that is a hue alone, at a lightness and chroma of its kind (the accent's, or the Timeline rows'): a bar of
+// the hues across the control column, then the colour in a box as hex (what's typed is taken as its hue) and a button
+// back to the default, which stays put and is only greyed while the default is in use. `at` gives hue step k's colour,
+// `step_of` a colour's step, `lock` a colour as one of its kind; `slot` keeps each row's typing apart. Returns 1 while
+// the colour changes, 2 when the change is done (the mouse let go), for saving it.
+enum { OPT_HUE_SLOTS = 1 + ROW_COLOURS };
+static i32 opt_hue_row(const char *label, const char *note, const char *id, i32 slot, u32 *value, u32 def,
+                       u32 (*at)(i32), i32 (*step_of)(u32), u32 (*lock)(u32))
 {
-    Config &c = g_app.config;
     f32 fh = ImGui::GetFrameHeight(), box_w = dp(112), gap = dp(8), cw = opt_wide_w();
-    opt_row_begin("Accent colour", 0, cw);
-    static bool unsaved;
+    opt_row_begin(label, note, cw);
+    static bool unsaved[OPT_HUE_SLOTS], editing[OPT_HUE_SLOTS];
+    static char typed[OPT_HUE_SLOTS][8];
     bool changed = false;
     f32 y = opt_row_frame_y(), x0 = g_row.x1 - cw, bx = g_row.x1 - fh - gap - box_w, bar_w = bx - gap * 2 - x0;
+    char bid[48];
 
-    // The bar: every hue at the accent's lightness (accent_at_step), teal at the left end; a press or drag on it picks
-    // the hue under the mouse
-    static u32 hues[ACCENT_HUES];
-    if (!hues[0])
-        for (i32 k = 0; k < ACCENT_HUES; k++) hues[k] = accent_at_step(k);
+    // The bar: every hue of the kind; a press or drag on it picks the hue under the mouse
+    static u32 hues[2][ACCENT_HUES];
+    static u32 (*made_by[2])(i32);
+    i32 kind = at == made_by[0] || !made_by[0] ? 0 : 1;
+    if (made_by[kind] != at) {
+        made_by[kind] = at;
+        for (i32 k = 0; k < ACCENT_HUES; k++) hues[kind][k] = at(k);
+    }
+    const u32 *h = hues[kind];
     f32 th = dp(10), r = th / 2, knob_r = dp(9), gx0 = x0 + knob_r, gx1 = x0 + bar_w - knob_r, cy = y + fh / 2;
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
-    ImGui::InvisibleButton("##accentbar", ImVec2(bar_w, fh));
+    snprintf(bid, sizeof bid, "##%sbar", id);
+    ImGui::InvisibleButton(bid, ImVec2(bar_w, fh));
     if (ImGui::IsItemActive()) {
         f32 t = (ImGui::GetIO().MousePos.x - gx0) / (gx1 - gx0);
         i32 k = (i32)floorf(fminf(fmaxf(t, 0), 1) * (ACCENT_HUES - 1) + 0.5f);
-        if (hues[k] != c.accent) {
-            c.accent = hues[k];
+        if (h[k] != *value) {
+            *value = h[k];
             changed = true;
         }
     }
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled(ImVec2(gx0, cy), r, col32(hues[0]), 16);
-    dl->AddCircleFilled(ImVec2(gx1, cy), r, col32(hues[ACCENT_HUES - 1]), 16);
+    dl->AddCircleFilled(ImVec2(gx0, cy), r, col32(h[0]), 16);
+    dl->AddCircleFilled(ImVec2(gx1, cy), r, col32(h[ACCENT_HUES - 1]), 16);
     for (i32 k = 0; k < ACCENT_HUES - 1; k++) {
         f32 xa = floorf(gx0 + (gx1 - gx0) * k / (ACCENT_HUES - 1)), xb = floorf(gx0 + (gx1 - gx0) * (k + 1) / (ACCENT_HUES - 1));
-        u32 ca = col32(hues[k]), cb = col32(hues[k + 1]);
+        u32 ca = col32(h[k]), cb = col32(h[k + 1]);
         dl->AddRectFilledMultiColor(ImVec2(xa, cy - r), ImVec2(xb + 1, cy + r), ca, cb, cb, ca);
     }
-    ImVec2 knob(gx0 + (gx1 - gx0) * accent_step(c.accent) / (f32)(ACCENT_HUES - 1), cy);
-    dl->AddCircleFilled(knob, knob_r, col32(c.accent), 24);
+    ImVec2 knob(gx0 + (gx1 - gx0) * step_of(*value) / (f32)(ACCENT_HUES - 1), cy);
+    dl->AddCircleFilled(knob, knob_r, col32(*value), 24);
     dl->AddCircle(knob, knob_r, col32(0xffffff), 24, dp(2));
 
     // The box: a dot of the colour, then its hex; what's typed applies once it is six digits
     f32 dot = dp(7);
-    static char typed[8];
-    static bool editing;
-    if (!editing) snprintf(typed, sizeof typed, "%06x", c.accent);
+    if (!editing[slot]) snprintf(typed[slot], sizeof typed[slot], "%06x", *value);
     ImGui::SetCursorScreenPos(ImVec2(bx, y));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(dp(10) + 2 * dot + dp(8), ImGui::GetStyle().FramePadding.y));
     ImGui::SetNextItemWidth(box_w);
-    bool typed_now = ImGui::InputText("##accenthex", typed, sizeof typed,
+    snprintf(bid, sizeof bid, "##%shex", id);
+    bool typed_now = ImGui::InputText(bid, typed[slot], sizeof typed[slot],
                                       ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_AutoSelectAll);
-    editing = ImGui::IsItemActive(); // left half-typed, it shows the colour in use again
+    editing[slot] = ImGui::IsItemActive(); // left half-typed, it shows the colour in use again
     ImGui::PopStyleVar();
     ImVec2 dc(bx + dp(10) + dot, y + fh / 2);
-    dl->AddCircleFilled(dc, dot, col32(c.accent));
+    dl->AddCircleFilled(dc, dot, col32(*value));
     dl->AddCircle(dc, dot, col32(0xffffff, 0.15f), 0, dp(1));
-    if (typed_now && strlen(typed) == 6) {
-        u32 v = accent_lock((u32)strtoul(typed, 0, 16));
-        if (v != c.accent) {
-            c.accent = v;
+    if (typed_now && strlen(typed[slot]) == 6) {
+        u32 v = lock((u32)strtoul(typed[slot], 0, 16));
+        if (v != *value) {
+            *value = v;
             changed = true;
         }
     }
 
     ImGui::SetCursorScreenPos(ImVec2(bx + box_w + gap, y));
     kit_next_tip("Default colour");
-    if (kit_icon_button(ICON_UNDO, "##accentreset", KIT_GHOST, c.accent != ACCENT_DEFAULT)) {
-        c.accent = ACCENT_DEFAULT;
+    snprintf(bid, sizeof bid, "##%sreset", id);
+    if (kit_icon_button(ICON_UNDO, bid, KIT_GHOST, *value != def)) {
+        *value = def;
         changed = true;
     }
     opt_row_end();
 
-    if (changed) {
-        ui_apply_accent(c.accent);
-        unsaved = true;
+    if (changed) unsaved[slot] = true;
+    if (unsaved[slot] && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !editing[slot]) {
+        unsaved[slot] = false;
+        return 2;
     }
-    if (unsaved && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !editing) {
-        unsaved = false;
+    return changed ? 1 : 0;
+}
+
+// The accent colour: the app takes it as it changes; it is saved when the change is done
+static void opt_accent_row()
+{
+    Config &c = g_app.config;
+    i32 r = opt_hue_row("Accent colour", 0, "accent", 0, &c.accent, ACCENT_DEFAULT, accent_at_step, accent_step,
+                        accent_lock);
+    if (r) ui_apply_accent(c.accent);
+    if (r == 2) {
         log_line("options: accent %06x", c.accent);
         options_apply(0);
         r2_repage_all(); // the links' pages take it too
+    }
+}
+
+// The Timeline's row colours (RowColour), each a hue at the rows' calm lightness (row_lock): the Timeline and the
+// editors take them as they change; saved when the change is done
+static u32 row_at_step(i32 k) { return row_at(k * ACCENT_STEP); }
+static i32 row_step_of(u32 c) { return (i32)floor(rgb_hue(c) / ACCENT_STEP + 0.5) % ACCENT_HUES; }
+static void opt_row_colours()
+{
+    Config &c = g_app.config;
+    for (i32 i = 0; i < ROW_COLOURS; i++) {
+        char id[16];
+        snprintf(id, sizeof id, "rowcol%d", i);
+        i32 r = opt_hue_row(ROW_LABELS[i], 0, id, 1 + i, &c.row_colour[i], row_default(i), row_at_step, row_step_of,
+                            row_lock);
+        if (r) ui_wake();
+        if (r == 2) {
+            log_line("options: %s colour %06x", ROW_LABELS[i], c.row_colour[i]);
+            options_apply(0);
+        }
     }
 }
 
@@ -6836,6 +6879,10 @@ static void opt_general_look(Config &c)
         options_apply(0);
     }
     opt_row_end();
+    opt_card_end();
+    opt_section("TIMELINE COLOURS");
+    opt_card_begin();
+    opt_row_colours();
     opt_card_end();
     opt_sounds_card(c);
 }

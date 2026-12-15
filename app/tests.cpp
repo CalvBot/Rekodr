@@ -8304,6 +8304,7 @@ TEST(test_settings_round_trip)
     a.scrub_cache_mb = 1024;
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
+    a.row_colour[ROW_TEXT] = row_lock(0x10c0a0); // one row colour changed, the rest as they were
     a.timeline_top = 0.4f;
     a.timeline_names = 220;
     a.timeline_volume = 0.35f;
@@ -8393,8 +8394,33 @@ TEST(test_settings_round_trip)
         str_set(acc, "FFe066");
         config_set(&e, "accent", acc);
         T(e.accent == accent_lock(0xffe066) && e.accent != 0xffe066);
+        // The Timeline's row colours: the defaults are row colours already, six hex colours are taken as their hues,
+        // and a bad one leaves that row as it was
+        bool rows_steady = true;
+        for (i32 i = 0; i < ROW_COLOURS; i++) rows_steady = rows_steady && e.row_colour[i] == row_default(i) &&
+                                                            row_lock(row_default(i)) == row_default(i);
+        T(rows_steady);
+        char rows[96];
+        str_set(rows, "ff0000,zzzzzz,00ff00");
+        config_set(&e, "row_colours", rows);
+        T(e.row_colour[0] == row_lock(0xff0000) && e.row_colour[1] == row_default(1) &&
+          e.row_colour[2] == row_lock(0x00ff00) && e.row_colour[3] == row_default(3));
+        // Shades of a row are lighter or darker of its hue; the kinds of sound take the rows' colours
+        static Config keep;
+        keep = g_app.config;
+        for (i32 i = 0; i < ROW_COLOURS; i++) g_app.config.row_colour[i] = row_default(i);
+        f64 l0[3], l1[3], l2[3];
+        rgb_oklab(row_shade(ROW_GAME, -1), l0), rgb_oklab(row_shade(ROW_GAME), l1);
+        rgb_oklab(row_shade(ROW_GAME, 1), l2);
+        T(l0[0] < l1[0] && l1[0] < l2[0] && fabs(rgb_hue(row_shade(ROW_GAME, 1)) - rgb_hue(row_default(ROW_GAME))) < 3);
+        T(kind_rgb(KIND_MIC) == row_default(ROW_MIC) && kind_rgb(KIND_GAME) == row_default(ROW_SOUND) &&
+          kind_rgb(KIND_CHAT) == row_shade(ROW_SOUND, 1) && kind_rgb(KIND_APP) == row_shade(ROW_SOUND, -1));
+        g_app.config.row_colour[ROW_MIC] = row_lock(0x00a0ff); // a setting changed: its colour follows
+        T(kind_rgb(KIND_MIC) == row_lock(0x00a0ff));
+        g_app.config = keep;
     }
     T(b.accent == accent_lock(0x0a1b2c));
+    T(b.row_colour[ROW_TEXT] == row_lock(0x10c0a0) && b.row_colour[ROW_GAME] == row_default(ROW_GAME));
     T(b.bitrate_mbps == 42.5f && b.fps == 120 && b.buffer_by_size && b.dev_log && !strcmp(b.codec.s, "hevc"));
     T(b.hotkey_count == 1 && !strcmp(b.hotkeys[0].keys.s, "Alt+F7") && !strcmp(b.hotkeys[0].action.s, "save 30s"));
     {

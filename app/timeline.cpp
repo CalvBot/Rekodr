@@ -2402,13 +2402,7 @@ static f32 tl_band_fade(f32 band_px, f32 s, f32 fade_px = 8)
     return u * u * (3 - 2 * u);
 }
 
-static u32 tl_game_colour(const char *exe)
-{
-    static const u32 cols[] = {0x7a5cff, 0x2fa9a0, 0xd08a2e, 0xc9475d, 0x5b8f3a, 0x3d7fd1, 0xb05cc0, 0x8f7a4a};
-    u32 h = 2166136261u;
-    for (const char *c = exe; *c; c++) h = (h ^ (u8)*c) * 16777619u;
-    return cols[h % COUNT(cols)];
-}
+static u32 tl_game_colour(const char *exe) { return row_named(ROW_GAME, exe); }
 
 
 static i64 tl_max_span(const BufferIdx &b, i64 now)
@@ -3491,6 +3485,7 @@ static void tl_colours_want(const TlCanvas &c)
 static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
 // Footage whose colour isn't in yet: opaque and neutral, so no other row shows through
 static const u32 TL_COL_EMPTY = 0x2a2a2c;
+static const u32 TL_COL_SOUND_LANE = 0x1c1c1f; // the sound rows' ground: lighter, so the rows don't read as murky
 
 // The Video row's bar and colour strip, a scaled pixel in from the row's top and bottom: on whole pixels, so the
 // bar, the colours and their outline share their top and bottom edges at any scale
@@ -5689,14 +5684,14 @@ static i32 tl_data_runs(const Layer &l, const TlCanvas &c, i64 open_end, i64 col
 }
 
 // Stretches drawn as named blocks. Returns the one under `mouse_x`, or -1.
-static i32 tl_draw_runs(const TlCanvas &c, const LayerRun *runs, i32 n, f32 y, f32 h, f32 s, f32 mouse_x)
+static i32 tl_draw_runs(const TlCanvas &c, const LayerRun *runs, i32 n, f32 y, f32 h, f32 s, f32 mouse_x, i32 row)
 {
     i32 hit = -1;
     ImGui::PushFont(g_font_small);
     for (i32 i = 0; i < n; i++) {
         f32 xa = ImMax(tl_x(c, runs[i].a), c.x0), xb = ImMin(tl_x(c, runs[i].z), c.x1);
         if (mouse_x >= xa && mouse_x < xb) hit = i;
-        tl_span(c, runs[i].a, runs[i].z, y, h, col32(tl_game_colour(runs[i].label), hit == i ? 1.0f : 0.85f));
+        tl_span(c, runs[i].a, runs[i].z, y, h, col32(row_named(row, runs[i].label), hit == i ? 1.0f : 0.85f));
         text_clipped(c.dl, ImVec2(xa + 5 * s, floorf(y + (h - ImGui::GetTextLineHeight()) / 2)), xb - xa - 10 * s,
                     col32(0xffffff), runs[i].label);
     }
@@ -6632,7 +6627,7 @@ static void screen_timeline()
     auto lane_icon = [&](i32 k) { return KIND_LOOK[summed ? k : tl.rows[k].kind].icon; };
     auto lane_name = [&](i32 k) { return summed ? KIND_LOOK[k].name : (const char *)tl.rows[k].name; };
     auto lane_col = [&](i32 k) { // a lane that doesn't play (muted, or another is soloed) in grey, dimmer
-        u32 c = KIND_LOOK[summed ? k : tl.rows[k].kind].rgb;
+        u32 c = kind_rgb(summed ? k : tl.rows[k].kind);
         if (tl_lane_heard(k, summed)) return c;
         u32 l = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10 * 6 / 10;
         return (l << 16) | (l << 8) | l;
@@ -7185,7 +7180,7 @@ static void screen_timeline()
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
         f32 y = y_lanes + g_tl_pin_pos[k] * line_h;
-        dl->AddRectFilled(ImVec2(c.x0, y + lane_in), ImVec2(c.x1, y + line_h - lane_in), col32(TL_COL_LANE),
+        dl->AddRectFilled(ImVec2(c.x0, y + lane_in), ImVec2(c.x1, y + line_h - lane_in), col32(TL_COL_SOUND_LANE),
                           ImMin(lane_r, (line_h - 2 * lane_in) / 2));
     }
     dl->PopClipRect();
@@ -7244,7 +7239,7 @@ static void screen_timeline()
         tl_video_strip(y_video, video_h, s, &y, &h);
         TlRun run = {};
         // With the colour strip on, footage whose colour isn't in yet is a faint, neutral strip the fill covers
-        ImU32 col = g_app.config.timeline_colours ? col32(TL_COL_EMPTY) : col32(TL_COL_VIDEO, 0.9f);
+        ImU32 col = g_app.config.timeline_colours ? col32(TL_COL_EMPTY) : col32(row_shade(ROW_VIDEO), 0.9f);
         for (i32 i = tl_span_after(g_tl_foot, g_tl_foot_count, c.start); i < g_tl_foot_count && g_tl_foot[i].a < view_end; i++)
             tl_run_add(c, &run, g_tl_foot[i].a, g_tl_foot[i].z, y, h, col);
         // The footage still being recorded, up to now (tl_live_footage)
@@ -7380,7 +7375,7 @@ static void screen_timeline()
         } else {
             static LayerRun runs[TL_RUNS_MAX];
             i32 n = tl_data_runs(*l, c, now, tl_col_us(c), runs, COUNT(runs));
-            i32 hit = tl_draw_runs(c, runs, n, y, h, s, mouse_x);
+            i32 hit = tl_draw_runs(c, runs, n, y, h, s, mouse_x, l->kind == LAYER_TEXT ? ROW_TEXT : ROW_DATA);
             if (hit >= 0) {
                 char len[32];
                 tl_length(runs[hit].z - runs[hit].a, len, sizeof len);
@@ -7522,7 +7517,7 @@ static void screen_timeline()
     for (i32 i = 0; i < span_count;) {
         i32 k = spans[i].k;
         f32 y = y_lanes + g_tl_pin_pos[k] * line_h + bar_in, h = line_h - 2 * bar_in;
-        ImU32 col = col32(lane_col(k), 0.16f);
+        ImU32 col = col32(lane_col(k), 0.3f);
         auto cover = [&](i64 ta, i64 tz) {
             f32 xa = ImMax(tl_x(c, ta), c.x0), xb = ImMin(tl_x(c, tz), c.x1);
             if (xb <= xa) return;
@@ -7552,7 +7547,11 @@ static void screen_timeline()
         if (g_tl_pin_pos[k] < 0) continue;
         f32 floor_y = y_lanes + (g_tl_pin_pos[k] + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
         if (floor_y < y_snd || floor_y - most > y_bottom) continue;
-        ImU32 col = col32(lane_col(k), 0.9f);
+        // A third of the way to white, so it stands out from the lighter bar under it
+        u32 lc = lane_col(k);
+        u32 lit = 0;
+        for (i32 ch = 16; ch >= 0; ch -= 8) lit = lit << 8 | (((lc >> ch) & 255) * 2 + 255) / 3;
+        ImU32 col = col32(lit, 0.95f);
         // The line on top of the stretch being written: the rising part, or 24 px zoomed out, fading back
         // from the edge
         f32 x_edge = lane_edge[k] ? tl_x(c, lane_edge[k]) : 0;
