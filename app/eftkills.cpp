@@ -19,8 +19,8 @@
 // and the log's other markers (raid start and end, quests, groups), each at its line's time, unless a marker with the
 // same note is already within EK_SAME of it; that one only gets the log's colour and the keys of its detail it
 // lacks. What has been done is kept in <local_dir>\eftkills.tsv. It runs on a
-// thread of its own at low priority, started from the auto markers worker (eftkills_poll); only the game's logs and
-// Rekodr's own buffer are read.
+// thread of its own at low priority, started from main's tick (eftkills_poll); only the game's logs and Rekodr's own
+// buffer are read.
 
 static const i64 EK_EVERY = 30000000;        // how often the logs are looked at
 static const i64 EK_SETTLE = 60000000;       // how long after its kill list a raid is read
@@ -905,7 +905,7 @@ static DWORD WINAPI ek_thread(void *arg)
     return 0;
 }
 
-// From the auto markers worker: every EK_EVERY while Tarkov's markers are on, a pass on a thread of its own unless the
+// Main's tick, once a second: every EK_EVERY while Tarkov's markers are on, a pass on a thread of its own unless the
 // last is still going.
 static void eftkills_poll()
 {

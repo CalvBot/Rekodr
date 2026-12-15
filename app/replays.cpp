@@ -459,7 +459,7 @@ static bool fn_log_owner(const char *log, char (&out)[40])
 // ---------------------------------------------------------------------------------------------------------------
 // The watcher. On the auto markers worker (replays_poll, from am_logs_poll), every REPLAYS_EVERY while Fortnite's
 // or Siege's markers are on: each replay finished at least REPLAYS_SETTLE ago and newer than REPLAYS_KEEP is read
-// once, and its marks go to the main thread as EV_MARKER events (a = when, b = colour, text = note). The replays
+// once, and its marks go to the recorder's thread as EV_MARKER events (a = when, b = colour, text = note). The replays
 // read are kept in <local_dir>\replays.tsv (a key of the path, size and time it was written, and that time), so a
 // restart doesn't mark them again.
 
@@ -469,7 +469,7 @@ static const i64 REPLAYS_KEEP = 30ll * 86400 * 1000000;
 enum { REPLAYS_SEEN_MAX = 4096 };
 
 static struct {
-    wchar_t fn_dir[MAX_PATH]; // Fortnite's Demos folder; "" while off or not installed (main thread sets it)
+    wchar_t fn_dir[MAX_PATH]; // Fortnite's Demos folder; "" while off or not installed (the apply thread sets it)
     wchar_t r6_dir[MAX_PATH]; // Siege's MatchReplay folder; the same
     bool loaded;
     SeenEntry seen[REPLAYS_SEEN_MAX];
@@ -536,7 +536,7 @@ static void replay_close(ReplayFile *rf)
     *rf = {INVALID_HANDLE_VALUE, 0, 0, 0};
 }
 
-// Sends the marks the game's events ask for to the main thread; none from while recording was off (keep.cpp).
+// Sends the marks the game's events ask for to the recorder's thread; none from while recording was off (keep.cpp).
 static void replays_post(i32 game, const ReplayMark *m, i32 n, u32 events)
 {
     for (i32 i = 0; i < n; i++) {

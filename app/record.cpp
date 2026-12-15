@@ -8,10 +8,11 @@
 //   its own.
 // - Main talks to it over a named pipe, a line per message:
 //     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> |
-//                        keys 0|1 | out <line> | prune <us> | mark <arg> | marker <op> <marker's line> | quit
+//                        keys 0|1 | out <line> | prune <us> | run <command> | marker <op> <marker's line> | quit
 //     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n> |
 //                        do <command> | clients <streamdeck> <all> | au <a> <b> <text> | wait 0|1 |
-//                        plug <state> <tab> <folder> <tab> <why>
+//                        plug <state> <tab> <folder> <tab> <why> | am <state> ... |
+//                        rustbind <i> <show> <tab> <key> <tab> <line>
 //   Footage never goes over it: both read the buffer's files.
 // - The recorder runs audio.cpp's watcher: it records the apps' sound and the mic, writes activity.tsv and
 //   focus.tsv, follows the game in front and makes its recording settings and the Games only pause from it and
@@ -23,8 +24,11 @@
 //   as they grow (layers_pickup), says how far back they are kept ("prune": its sessions decide it), and hears the
 //   plugins' states ("plug") while it is there.
 // - The recorder writes markers.tsv (markers.cpp): it runs the `mark` command, from a hotkey, a pipe client or main
-//   ("mark", the command line's), shows its toast and keeps the plugins' markers. Main's own changes go to it as
+//   ("run", the command line's), shows its toast and keeps the plugins' markers. Main's own changes go to it as
 //   "marker" lines, kept until a recorder takes them; main reads the file again when it changes (markers_pickup).
+// - The recorder listens to the games for Auto markers (automarks.cpp, with replays, Rust and Star Citizen) and to
+//   Steam's achievements, and tells main each game's state ("am") and Rust's binds ("rustbind") for Options. Main
+//   reads Tarkov's kill list itself (eftkills.cpp), from the buffer's video.
 // - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
 //   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one; while its video is
 //   still being written (the run's list grows) it waits, up to 60 s. Before ending one it writes a dump of it
@@ -209,6 +213,10 @@ struct RecRole {
     Event   game, window;  // its newest AE_GAME and AE_WINDOW (kind 0: none yet)
     u8      plug_told[PLUGIN_MAX]; // each plugin's state as main was last told, 0xff = not yet
     char    plug_why[PLUGIN_MAX][96];
+    LONG    am_told[AMG_COUNT];    // each game's Auto markers state as main was last told
+    bool    am_told_any;           // false: main hasn't been told them yet
+    RustBindView rust_told[RUST_BIND_COUNT];
+    bool    rust_told_any;
     Event   heard[32];    // AE_HEARD while main was down, one per app
     i32     heard_count;
     SRWLOCK state_lock;
@@ -330,10 +338,10 @@ static void rr_command(char *line)
     } else if (!strcmp(line, "prune")) { // the layers older than this go (the buffer's oldest, or a session's)
         i64 before = _atoi64(arg);
         if (before > 0) layers_prune(before);
-    } else if (!strcmp(line, "mark")) { // the command line's, through main: run on the recorder's loop (its toast)
+    } else if (!strcmp(line, "run")) { // a command line's command the recorder runs (rr_run), on its loop
         Event e = {};
         e.kind = EV_COMMAND;
-        snprintf(e.text, sizeof e.text, "mark %s", arg);
+        str_set(e.text, arg);
         event_post(e);
     } else if (!strcmp(line, "marker")) { // a change main made to its markers
         markers_apply(arg);
@@ -540,6 +548,8 @@ static void rr_reread()
     rr_follow_settings();
     rr_hotkeys();
     busy_apply();
+    automarks_apply();
+    achievements_apply();
 }
 
 static void rr_follow_start()
@@ -636,6 +646,7 @@ static void rr_audio_replay()
     g_rr.au_live = true;
     g_rr.told_wait = -1;
     memset(g_rr.plug_told, 0xff, sizeof g_rr.plug_told);
+    g_rr.am_told_any = g_rr.rust_told_any = false;
     rr_tell_wait();
     Event e = {};
     e.kind = EV_AUDIO;
@@ -668,6 +679,38 @@ static void rr_tell_plugins()
     }
 }
 
+// Each game's Auto markers state and Rust's binds, for Options: what changed since main was last told.
+static void rr_tell_am()
+{
+    if (!g_rr.au_live) return;
+    LONG st[AMG_COUNT];
+    bool changed = !g_rr.am_told_any;
+    for (i32 g = 0; g < AMG_COUNT; g++) {
+        st[g] = InterlockedCompareExchange(&g_am.state[g], 0, 0);
+        changed |= st[g] != g_rr.am_told[g];
+    }
+    if (changed) {
+        char line[16 + AMG_COUNT * 4];
+        i32 n = snprintf(line, sizeof line, "am");
+        for (i32 g = 0; g < AMG_COUNT && n < (i32)sizeof line; g++)
+            n += snprintf(line + n, sizeof line - n, " %ld", st[g]);
+        if (!link_send(&g_rr.link, line)) return;
+        memcpy(g_rr.am_told, st, sizeof st);
+        g_rr.am_told_any = true;
+    }
+    for (i32 i = 0; i < RUST_BIND_COUNT; i++) {
+        RustBindView v;
+        rust_bind_view(i, &v);
+        const RustBindView &t = g_rr.rust_told[i];
+        if (g_rr.rust_told_any && v.show == t.show && !strcmp(v.key, t.key) && !strcmp(v.line, t.line)) continue;
+        char line[256];
+        snprintf(line, sizeof line, "rustbind %d %d\t%s\t%s", i, v.show, v.key, v.line);
+        if (!link_send(&g_rr.link, line)) return;
+        g_rr.rust_told[i] = v;
+    }
+    g_rr.rust_told_any = true;
+}
+
 // A plugin's marker (EV_MARKER): kept here, main up or not. Its text is the note, and a tab and the detail when it
 // has one.
 static void rr_marker(const Event &e)
@@ -689,6 +732,7 @@ static void rr_tick()
     audio_front_tick();
     plugins_tick();
     rr_tell_plugins();
+    rr_tell_am();
 }
 
 // Sleep and the end of the Windows session are told only to top-level windows: a hidden one hears them, and the
@@ -701,7 +745,8 @@ static LRESULT rr_power_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// A hotkey's action or a pipe client's command: the recorder runs `mark` itself; main runs the rest while it is up.
+// A hotkey's action or a pipe client's command: the recorder runs `mark` and `gsi-dump` itself; main runs the rest
+// while it is up.
 // While it is down the recorder runs a save itself and drops anything else.
 static void rr_run(const char *command)
 {
@@ -713,6 +758,10 @@ static void rr_run(const char *command)
     else arg = cmd + strlen(cmd);
     if (!strcmp(cmd, "mark")) {
         marker_command(trim(arg));
+        return;
+    }
+    if (!strcmp(cmd, "gsi-dump")) {
+        automarks_gsi_dump();
         return;
     }
     char line[1100];
@@ -859,6 +908,8 @@ static int record_main(const char *args)
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     rr_follow_start();
     busy_apply();
+    automarks_apply();
+    achievements_apply();
     rr_start_workers();
     pipe_start();
     HANDLE pipe = thread_start(rr_pipe_thread, 0);
@@ -892,6 +943,8 @@ static int record_main(const char *args)
             } else if (e.kind == EV_AUDIO) {
                 rr_follow_event(e);
                 rr_audio_event(e);
+            } else if (e.kind == EV_AUTOMARKS) {
+                rr_tell_am();
             } else if (e.kind == EV_COMMAND) {
                 rr_run(e.text);
             } else if (e.kind == EV_MARKER) {
@@ -918,6 +971,8 @@ static int record_main(const char *args)
     WaitForSingleObject(beat, 2000);
     if (!is_test_copy()) hotkeys_clear(g_app.msg_hwnd);
     busy_stop();
+    automarks_stop();
+    achievements_stop();
     layers_close_held(now_us());
     log_flush();
     ReleaseMutex(single);
@@ -973,19 +1028,25 @@ static void sup_marker_tell(const char *line)
     ReleaseSRWLockExclusive(&g_sup_tell.lock);
 }
 
-// The `mark` command, from the command line: the recorder runs it, and its toast may come to the front. While no
-// recorder is there, main makes a plain one itself, told to the recorder when one comes (`ask` is dropped). Main
-// thread.
-static void recorder_mark(const char *arg)
+// A command line's command the recorder runs (rr_run): sent to it, and a toast it shows may come to the front.
+// False when no recorder is there. Main thread.
+static bool recorder_run(const char *command)
 {
     char line[1100];
-    snprintf(line, sizeof line, "mark %s", arg);
+    snprintf(line, sizeof line, "run %s", command);
     AllowSetForegroundWindow(g_sup.pid);
-    if (link_send(&g_sup.link, line)) return;
-    if (!strcmp(arg, "ask") || !keep_on()) {
-        log_line("markers: \"%s\" dropped: the recorder is down", line);
-        return;
-    }
+    if (link_send(&g_sup.link, line)) return true;
+    log_line("recorder: \"%s\" not sent: the recorder is down", command);
+    return false;
+}
+
+// The `mark` command, from the command line: the recorder runs it. While no recorder is there, main makes a plain
+// one itself, told to the recorder when one comes (`ask` is dropped: its toast is the recorder's). Main thread.
+static void recorder_mark(const char *arg)
+{
+    char command[1100];
+    snprintf(command, sizeof command, "mark %s", arg);
+    if (recorder_run(command) || !strcmp(arg, "ask") || !keep_on()) return;
     u8 colour;
     char note[256];
     marker_args(arg, &colour, note);
@@ -1119,6 +1180,27 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
         event_post(e);
     } else if (!strncmp(line, "wait ", 5)) { // Games only, waiting for a game
         keep_set(KEEP_WAITING, atoi(line + 5) != 0);
+    } else if (!strncmp(line, "am ", 3)) { // each game's Auto markers state, for Options
+        char *p = line + 3;
+        for (i32 g = 0; g < AMG_COUNT; g++) InterlockedExchange(&g_am.state[g], strtol(p, &p, 10));
+        Event e = {};
+        e.kind = EV_AUTOMARKS;
+        event_post(e);
+    } else if (!strncmp(line, "rustbind ", 9)) { // a Rust bind's state, for Options
+        char *p = line + 9;
+        i32 i = (i32)strtol(p, &p, 10);
+        RustBindView v = {};
+        v.show = (i32)strtol(p, &p, 10);
+        char *f[2] = {};
+        if (*p == '\t' && i >= 0 && i < RUST_BIND_COUNT) {
+            i32 nf = split_tabs(p + 1, f, 2);
+            str_set(v.key, f[0]);
+            str_set(v.line, nf == 2 ? f[1] : "");
+            AcquireSRWLockExclusive(&g_rust_lock);
+            g_rust_view[i] = v;
+            ReleaseSRWLockExclusive(&g_rust_lock);
+            event_post(Event{}); // Options shows it
+        }
     } else if (!strncmp(line, "plug ", 5)) { // a plugin's state, for Options
         char *folder = strchr(line + 5, '\t'), *why = folder ? strchr(folder + 1, '\t') : 0;
         if (why) {

@@ -45,8 +45,8 @@ struct RustMark {
 };
 
 static struct {
-    wchar_t dir[MAX_PATH]; // the game's folder; "" while off or not installed (main thread sets it)
-    u32 want;              // the binds asked for, 1 << RUST_BIND_* (main thread sets it)
+    wchar_t dir[MAX_PATH]; // the game's folder; "" while off or not installed (the apply thread sets it)
+    u32 want;              // the binds asked for, 1 << RUST_BIND_* (the apply thread sets it)
     u16 press_vk;          // the key pressed after a death, 0 for none (rust_binds_sync sets it)
     bool loaded;
     SeenEntry seen[RUST_SEEN_MAX];
@@ -486,7 +486,7 @@ static bool rust_cfg_write(const wchar_t *path, const char *text)
 
 // Brings keys.cfg in line with the binds asked for (g_rust.want): adds each one on, and takes out each one off that
 // Rekodr added, unless Rust runs, when the change waits. Sets the binds' state and the key pressed after a death. From
-// the worker every RUST_EVERY, and from Options when a bind is turned on or off.
+// the worker every RUST_EVERY, and from the apply thread when a bind is turned on or off. The recorder.
 static void rust_binds_sync()
 {
     AcquireSRWLockExclusive(&g_rust_lock);
@@ -551,7 +551,7 @@ static void rust_binds_sync()
     ReleaseSRWLockExclusive(&g_rust_lock);
 }
 
-// A bind's state, for Options. Main thread.
+// A bind's state, for Options: the recorder's own, or as it told main ("rustbind").
 static void rust_bind_view(i32 bind, RustBindView *v)
 {
     AcquireSRWLockShared(&g_rust_lock);

@@ -14515,7 +14515,7 @@ TEST(test_recorder_commands)
         T(!strcmp(heard(far_end[1], text, sizeof text), "marker add 1\t\tone\nmarker colour 1\tred\t\n"));
         T(g_sup_tell.count == 0);
         recorder_mark("red");
-        T(!strcmp(heard(far_end[1], text, sizeof text), "mark red\n"));
+        T(!strcmp(heard(far_end[1], text, sizeof text), "run mark red\n"));
         // With no recorder, main makes a plain mark itself and it waits in the queue; `ask` is dropped
         KeepState keep_before = g_keep;
         g_keep = {};
@@ -14539,6 +14539,42 @@ TEST(test_recorder_commands)
         g_app.config.sounds[SOUND_MARKER].on = sound;
         g_markers.loaded = loaded, g_markers.count = count;
         g_keep = keep_before;
+    }
+    // The recorder tells main each game's Auto markers state and Rust's binds, for Options: all when main comes,
+    // then only what changed
+    {
+        LONG states[AMG_COUNT];
+        for (i32 g = 0; g < AMG_COUNT; g++) states[g] = g_am.state[g], g_am.state[g] = AM_OFF;
+        RustBindView views[RUST_BIND_COUNT];
+        memcpy(views, g_rust_view, sizeof views);
+        bool live = g_rr.au_live;
+        g_rr.au_live = true;
+        g_rr.am_told_any = g_rr.rust_told_any = false;
+        g_am.state[AMG_CS2] = AM_READY;
+        rr_tell_am();
+        const char *h = heard(far_end[0], text, sizeof text);
+        T(!strncmp(h, "am ", 3) && strstr(h, "\nrustbind 0 ") && strstr(h, "\nrustbind 1 "));
+        rr_tell_am();
+        T(!heard(far_end[0], text, sizeof text)[0]);
+        g_am.state[AMG_CS2] = AM_NOT_FOUND;
+        rr_tell_am();
+        h = heard(far_end[0], text, sizeof text);
+        T(!strncmp(h, "am ", 3) && !strstr(h, "rustbind"));
+        char am[256];
+        str_set(am, h);
+        am[strcspn(am, "\n")] = 0;
+        for (i32 g = 0; g < AMG_COUNT; g++) g_am.state[g] = AM_OFF;
+        sup_line(am, &beat, &moved);
+        T(g_am.state[AMG_CS2] == AM_NOT_FOUND && g_am.state[AMG_DOTA2] == AM_OFF);
+        char bind[128] = "rustbind 1 2\tf15\tbind f15 \"x\"";
+        sup_line(bind, &beat, &moved);
+        RustBindView v;
+        rust_bind_view(1, &v);
+        T(v.show == 2 && !strcmp(v.key, "f15") && !strcmp(v.line, "bind f15 \"x\""));
+        for (Event e; event_take(&e);) {}
+        memcpy(g_rust_view, views, sizeof views);
+        for (i32 g = 0; g < AMG_COUNT; g++) g_am.state[g] = states[g];
+        g_rr.au_live = live;
     }
     const char *state = "{\"type\":\"state\",\"paused\":false}\n";
     pipe_send(state);

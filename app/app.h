@@ -1485,7 +1485,6 @@ struct RustBindView {
 };
 static void rust_binds_sync();                        // rustlog.cpp
 static void rust_bind_view(i32 bind, RustBindView *v); // rustlog.cpp
-static void achievements_apply(); // achievements.cpp
 
 // Webcam (webcam.cpp). A saved clip carries the webcam as its second video stream, titled CAM_STREAM_TITLE.
 #define CAM_STREAM_TITLE "Webcam"

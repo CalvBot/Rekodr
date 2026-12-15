@@ -34,7 +34,9 @@
 //
 // Only what the player did counts: kills, deaths and objectives of the player themself, rounds and matches their
 // team won.
-// Markers go in at the moment Rekodr hears of them. Everything runs on one worker thread.
+// Markers go in at the moment Rekodr hears of them. Everything runs on one worker thread, in the recorder, so games
+// are heard while main is down. Main only reads Tarkov's kill list (eftkills.cpp, g_am_in_main) and shows the
+// states the recorder tells it.
 
 static const u16 AM_GSI_PORT = 29771;
 
@@ -122,7 +124,7 @@ static void seen_write(const Path &file, const SeenEntry *s, i32 n)
     fclose(f);
 }
 
-// A marker at `t` (microseconds) to the main thread, for the games read after the fact (replays, Rust, Tarkov).
+// A marker at `t` (microseconds) to the recorder's thread, for the games read after the fact (replays, Rust, Tarkov).
 static void am_post_late(i64 t, u32 event, u8 colour, const char *note, const char *detail)
 {
     Event e = {};
@@ -1847,6 +1849,7 @@ static struct {
     i64 last_start[AMG_COUNT];       // the last marker of each that starts a band (span=), for an amend with a detail
     i64 last_end[AMG_COUNT];         // the last marker of each that ends one (span_end=)
 } g_am;
+static bool g_am_in_main; // main: the switches set only what Tarkov's kill list reads; no game is listened to
 
 // Nothing while recording is off (keep.cpp).
 static void am_put(const AutoMark *marks, i32 n, i32 game)
@@ -2151,7 +2154,6 @@ static void am_logs_poll()
     replays_poll();
     rust_poll();
     sc_poll();
-    eftkills_poll();
 }
 
 // Once a second: iRacing's and Assetto Corsa Competizione's shared memory, while the sim has it open.
@@ -2451,6 +2453,12 @@ static void automarks_apply_now()
 {
     const Config &c = g_app.config;
     for (i32 g = 0; g < AMG_COUNT; g++) g_am.events[g] = c.auto_marks && c.auto_marks_on[g] ? c.auto_marks_events[g] : 0;
+    if (g_am_in_main) {
+        wchar_t ed[MAX_PATH] = L"";
+        if (g_am.events[AMG_TARKOV]) eft_dir(ed);
+        eftkills_apply(ed);
+        return;
+    }
     bool any_gsi = false;
     for (i32 i = 0; i < COUNT(AM_GSI); i++) any_gsi |= g_am.events[AM_GSI[i].game] != 0;
     if (any_gsi) am_gsi_token();
@@ -2512,7 +2520,6 @@ static void automarks_apply_now()
     wchar_t ed[MAX_PATH] = L"";
     if (g_am.events[AMG_TARKOV]) eft_dir(ed);
     wcscpy_s(g_am.eft_dir, ed);
-    eftkills_apply(ed);
     InterlockedExchange(&g_am.state[AMG_TARKOV], !g_am.events[AMG_TARKOV] ? AM_OFF : ed[0] ? AM_READY : AM_NOT_FOUND);
     str_set(g_am.wt_me, c.wt_name);
     InterlockedExchange(&g_am.state[AMG_WAR_THUNDER], g_am.events[AMG_WAR_THUNDER] ? AM_READY : AM_OFF);
@@ -2558,7 +2565,8 @@ static DWORD WINAPI am_apply_thread(void *)
     return 0;
 }
 
-// At startup and when a switch changes: the apply thread looks at the switches again. Main thread.
+// At startup and when a switch changes: the apply thread looks at the switches again. The recorder's thread, and
+// main's for Tarkov's kill list.
 static void automarks_apply()
 {
     InterlockedExchange(&g_am_apply.again, 1);

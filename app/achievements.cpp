@@ -315,7 +315,7 @@ static DWORD WINAPI ach_thread(void *)
     return 0;
 }
 
-// At startup and when the switch changes. Main thread.
+// At startup and when the switch changes. The recorder's thread.
 static void achievements_apply()
 {
     g_ach.on = g_app.config.auto_marks && g_app.config.ach_marks;

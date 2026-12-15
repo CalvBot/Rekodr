@@ -15,7 +15,7 @@ enum : u32 {
     APPLY_RECORDER = 1, // recorder_settings_changed: capture, encoder, buffer folder and limits
     APPLY_AUDIO = 2,    // audio_config_changed: app categories, names, the mic
     APPLY_HOTKEYS = 4,  // the recorder takes the hotkeys again, as config.ini has them
-    APPLY_BACKGROUND = 8, // the recorder reads config.ini again: Activity, plugins, their markers
+    APPLY_BACKGROUND = 8, // the recorder reads config.ini again: Activity, plugins, Auto markers, achievements
 };
 
 // The Apps tabs: not sorted yet, recorded (as a game, an app or chat), never recorded, and the folder rules.
@@ -5614,9 +5614,8 @@ static void options_automarks()
 
     ImGui::EndDisabled();
 
-    if (marks || ach) options_apply(marks ? APPLY_BACKGROUND : 0);
-    if (marks) automarks_apply();
-    if (ach) achievements_apply();
+    if (marks || ach) options_apply(APPLY_BACKGROUND); // the recorder listens to the games
+    if (marks) automarks_apply();                       // Tarkov's kill list
 }
 
 static void options_integrations()

@@ -526,7 +526,7 @@ static const Command COMMANDS[] = {
     {"show", false, [](const char *, char *arg) { show_page(arg); }},
     // as Options' Sign out: the key at Cloudflare deleted, the account forgotten
     {"sign-out", false, [](const char *, char *) { r2_sign_out(); }},
-    {"gsi-dump", false, [](const char *, char *) { automarks_gsi_dump(); }},
+    {"gsi-dump", false, [](const char *, char *) { recorder_run("gsi-dump"); }},
     // as Options' Install keys, with what it found in the log
     {"streamdeck-install", false,
      [](const char *, char *) {
@@ -615,6 +615,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             buffer_follow_tick();
             layers_pickup();
             markers_pickup();
+            eftkills_poll();
             bm_tick();
             ob_tick();
             sessions_tick();
@@ -823,6 +824,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     proc_init();
     g_layers_read_only = true; // the recorder writes the layers; main reads them (layers_pickup)
     g_markers_tell = sup_marker_tell; // and markers.tsv (markers_pickup)
+    g_am_in_main = true;              // and listens to the games for Auto markers
     diag_init();
     SetUnhandledExceptionFilter(on_crash);
     // The C runtime's own fatal errors (abort, a bad argument to a CRT function, a pure virtual call) would end
@@ -885,8 +887,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (g_app.config.auto_update) update_start();
     gamedb_start(g_app.config.game_lookup);
     workerupd_start();
-    automarks_apply();
-    achievements_apply();
+    automarks_apply(); // only what Tarkov's kill list reads: the recorder listens to the games
     plugins_scan(); // for Options: the recorder runs them and says how they are
     webcam_start();
     if (g_app.ui.setup_open) ui_show(SCREEN_LIBRARY);
@@ -955,7 +956,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     log_line("main: quitting");
     library_stop();
     automarks_stop();
-    achievements_stop();
     webcam_stop();
     sessions_stop();
     workerupd_stop();
