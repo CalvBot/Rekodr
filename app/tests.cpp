@@ -5409,6 +5409,66 @@ static void test_colours_true(const Path &file, const char *what)
 // Each way the recorder makes a master tags it with the colours it is coded in, the same in the file's header as in
 // the H.264 stream. Every encoder this PC has, on whichever of its GPUs runs it, at the screen's size and scaled. A
 // re-encode of a master and a copy of its stream into MP4, as a Share makes them, carry the colours on.
+// Monitors on every GPU: the first GPU's outputs come first, in its own order, so a PC with one GPU numbers its
+// monitors as it always has; a monitor's GPU and output index there go into the capture (ddagrab counts per GPU).
+// A second GPU's own encoders are tested there: on a PC with an AMD GPU beside the first, AMF's H.264 works on it.
+TEST(test_monitors_every_gpu)
+{
+    HMONITOR first[16];
+    i32 nf = 0;
+    IDXGIFactory1 *factory = 0;
+    T(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
+    IDXGIAdapter1 *a0 = 0;
+    if (factory->EnumAdapters1(0, &a0) == S_OK) {
+        IDXGIOutput *out = 0;
+        for (UINT o = 0; nf < 16 && a0->EnumOutputs(o, &out) == S_OK; o++) {
+            DXGI_OUTPUT_DESC d = {};
+            out->GetDesc(&d);
+            out->Release();
+            first[nf++] = d.Monitor;
+        }
+        a0->Release();
+    }
+    i32 n = 0;
+    bool order = true;
+    monitors_each([&](i32 adapter, i32 output, const DXGI_OUTPUT_DESC &d) {
+        if (n < nf) order = order && adapter == 0 && output == n && d.Monitor == first[n];
+        n++;
+        return true;
+    });
+    T(order && n >= nf);
+    for (i32 i = 0; i < n; i++) {
+        i32 w, h, hz, adapter = -1, output = -1;
+        u64 hmon;
+        T(monitor_mode(i, &w, &h, &hz, &hmon, &adapter, &output) && hmon && adapter >= 0 && output >= 0);
+        if (i < nf) T(adapter == 0 && output == i && hmon == (u64)(uintptr_t)first[i]);
+    }
+    i32 w, h, hz;
+    u64 hmon;
+    T(!monitor_mode(n, &w, &h, &hz, &hmon));
+    // The capture runs on the monitor's GPU, and ddagrab counts its outputs there
+    RecSettings rs = {};
+    rs.fps = 60;
+    str_set(rs.codec.s, "h264");
+    rs.output_idx = 3, rs.dxgi_output = 1, rs.gpu = 2;
+    CapSpec spec;
+    capture_spec(&spec, VENDOR_CPU, rs, false);
+    T(spec.gpu == 2 && (spec.test || strstr(spec.graph, "ddagrab=output_idx=1:")));
+    // A second AMD GPU's own encoders
+    IDXGIAdapter1 *a1 = 0;
+    if (factory->EnumAdapters1(1, &a1) == S_OK) {
+        DXGI_ADAPTER_DESC1 d = {};
+        a1->GetDesc1(&d);
+        a1->Release();
+        if (d.VendorId == 0x1002) {
+            u8 works = works_on_gpu(1, "h264");
+            T((works & (1 << VENDOR_AMF)) && (works & (1 << VENDOR_CPU)));
+            printf("test_monitors_every_gpu: GPU 1 (AMD) records H.264 with AMF\n");
+        }
+    }
+    factory->Release();
+}
+
 TEST(test_master_colours)
 {
     media_init();

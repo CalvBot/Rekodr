@@ -103,31 +103,57 @@ static void capture_filter_scaled(i32 vendor, i32 w, i32 h, char *out, i32 cap)
 // A monitor's refresh rate as Windows reports it, in whole Hz: 59.94 Hz reports as 59, so it counts as 60.
 static i32 display_hz(DWORD reported) { return reported > 1 && (reported + 1) % 10 == 0 ? (i32)reported + 1 : (i32)reported; }
 
-// A monitor's size in pixels, refresh rate and HMONITOR (gfxcapture's hmonitor), by its index on the first GPU (as
-// ddagrab's output_idx counts). False if it isn't there.
-static bool monitor_mode(i32 idx, i32 *w, i32 *h, i32 *hz, u64 *hmon)
+// The monitors on every GPU, in one list: the first GPU's outputs first (as ddagrab's output_idx counts them, so a PC
+// with one GPU numbers them as it always has), then each other GPU's, software adapters and a monitor already listed
+// left out. `visit` gets each one's DXGI adapter, its output index on that adapter and its description, and stops
+// the walk by returning false.
+template <class F> static void monitors_each(F visit)
 {
-    *w = *h = *hz = 0;
-    *hmon = 0;
     IDXGIFactory1 *factory = 0;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
+    HMONITOR seen[32];
+    i32 seen_n = 0;
+    bool go = true;
     IDXGIAdapter1 *adapter = 0;
-    IDXGIOutput *out = 0;
-    if (SUCCEEDED(factory->EnumAdapters1(0, &adapter))) {
-        if (adapter->EnumOutputs((UINT)idx, &out) == S_OK) {
+    for (UINT a = 0; go && a < 8 && factory->EnumAdapters1(a, &adapter) == S_OK; a++) {
+        DXGI_ADAPTER_DESC1 ad = {};
+        adapter->GetDesc1(&ad);
+        IDXGIOutput *out = 0;
+        for (UINT o = 0; go && !(ad.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && adapter->EnumOutputs(o, &out) == S_OK; o++) {
             DXGI_OUTPUT_DESC d = {};
             out->GetDesc(&d);
-            *hmon = (u64)(uintptr_t)d.Monitor;
-            *w = d.DesktopCoordinates.right - d.DesktopCoordinates.left;
-            *h = d.DesktopCoordinates.bottom - d.DesktopCoordinates.top;
-            DEVMODEW mode = {};
-            mode.dmSize = sizeof mode;
-            if (EnumDisplaySettingsW(d.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) *hz = display_hz(mode.dmDisplayFrequency);
             out->Release();
+            bool again = false;
+            for (i32 k = 0; k < seen_n && !again; k++) again = seen[k] == d.Monitor;
+            if (again) continue;
+            if (seen_n < COUNT(seen)) seen[seen_n++] = d.Monitor;
+            go = visit((i32)a, (i32)o, d);
         }
         adapter->Release();
     }
     factory->Release();
+}
+
+// A monitor's size in pixels, refresh rate and HMONITOR (gfxcapture's hmonitor), by its index in monitors_each's
+// list, and the GPU it's on: its DXGI adapter and its output index there (ddagrab's output_idx on that GPU). False
+// if it isn't there.
+static bool monitor_mode(i32 idx, i32 *w, i32 *h, i32 *hz, u64 *hmon, i32 *adapter = 0, i32 *output = 0)
+{
+    *w = *h = *hz = 0;
+    *hmon = 0;
+    i32 at = 0;
+    monitors_each([&](i32 a, i32 o, const DXGI_OUTPUT_DESC &d) {
+        if (at++ != idx) return true;
+        *hmon = (u64)(uintptr_t)d.Monitor;
+        *w = d.DesktopCoordinates.right - d.DesktopCoordinates.left;
+        *h = d.DesktopCoordinates.bottom - d.DesktopCoordinates.top;
+        DEVMODEW mode = {};
+        mode.dmSize = sizeof mode;
+        if (EnumDisplaySettingsW(d.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) *hz = display_hz(mode.dmDisplayFrequency);
+        if (adapter) *adapter = a;
+        if (output) *output = o;
+        return false;
+    });
     return *w > 0;
 }
 
@@ -144,6 +170,8 @@ struct RecSettings {
     i32   output_idx;
     i32   fps;           // never above the monitor's refresh rate
     u64   hmonitor;      // output_idx's monitor, for Windows Graphics Capture
+    i32   gpu;           // the DXGI adapter it's on, plus 1, when that isn't the first GPU: captured and encoded there
+    i32   dxgi_output;   // its output index on that GPU (ddagrab's output_idx)
     u64   hwnd;          // a game's window to record instead of the monitor (Windows Graphics Capture only); 0 = none
     i32   capture;       // CAPTURE_*
     bool  game;          // a game is being played: its screen should keep changing (the frozen-frame check)
@@ -437,8 +465,12 @@ static RecSettings rec_settings_from(const Config &c, const char *game, u64 wind
     s.bitrate_mbps = rate > 0 ? rate : 20;
     // Recording above what the monitor shows only makes bigger files: a 4K setting on a 1440p screen records
     // 1440p, and 120 fps on a 60 Hz screen records 60.
-    i32 mw, mh, hz;
-    if (monitor_mode(s.output_idx, &mw, &mh, &hz, &s.hmonitor)) {
+    i32 mw, mh, hz, adapter = 0;
+    s.dxgi_output = s.output_idx;
+    if (monitor_mode(s.output_idx, &mw, &mh, &hz, &s.hmonitor, &adapter, &s.dxgi_output)) {
+        s.gpu = adapter ? adapter + 1 : 0;
+        i32 pretend = 0; // a test copy can pretend its monitor is on another GPU (REKODR_TEST_GPU=monitor-adapter=N)
+        if (test_gpu("monitor-adapter", &pretend)) s.gpu = pretend ? pretend + 1 : 0;
         if (hz > 0 && s.fps > hz) s.fps = hz;
         if (want_h > 0 && want_h < mh) {
             s.height = want_h & ~1;
@@ -651,6 +683,7 @@ struct CapSpec {
     EncOpts opts;
     i32     fps;
     bool    test; // a test picture, nothing captured: no GPU device unless it's uploaded to one
+    i32     gpu;  // the DXGI adapter plus 1 the capture and encoder run on; 0 the default device (gpu_device_new)
 };
 
 // Whether the capture's filters run on a GPU device: a test picture only when it's uploaded there
@@ -666,6 +699,7 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
     memset(c, 0, sizeof *c);
     c->fps = s.fps;
     c->test = s.test_source || test_picture_only(); // a test copy records the test picture, whatever it was asked
+    c->gpu = s.gpu;
     if (c->test && vendor != VENDOR_CPU && test_gpu("")) {
         // A test copy under REKODR_TEST_GPU: the test picture reaches the GPU's encoder as the screen does
         snprintf(c->graph, sizeof c->graph, "testsrc2=size=1280x720:rate=%d,realtime,format=bgra,hwupload%s", s.fps,
@@ -682,7 +716,7 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
     } else {
         char filter[160];
         capture_filter_scaled(vendor, s.width, s.height, filter, sizeof filter);
-        snprintf(c->graph, sizeof c->graph, "ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d%s", s.output_idx, s.fps,
+        snprintf(c->graph, sizeof c->graph, "ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d%s", s.dxgi_output, s.fps,
                  s.draw_mouse ? 1 : 0, filter);
     }
     str_set(c->encoder, encoder_name(vendor, s.codec.s));
@@ -720,6 +754,31 @@ static DWORD WINAPI detect_codec_thread(void *arg)
     for (i32 v = 0; v < VENDOR_COUNT; v++)
         if (probe_vendor_offered(v, CODECS[j->codec]) && capture_probe(v, CODECS[j->codec])) j->works |= (u8)(1 << v);
     return 0;
+}
+
+// The vendors whose test encode passes on DXGI adapter `adapter` for `codec`: tested the first time a monitor on
+// that GPU is recorded, then kept. The CPU's needs no GPU.
+static void detect_summary(const u8 *works, char *out, i32 cap);
+static u8 works_on_gpu(i32 adapter, const char *codec)
+{
+    static u16 cache[8][CODEC_COUNT]; // works, with 0x100 once tested
+    i32 c = codec_index(codec);
+    if (adapter < 0 || adapter >= 8) return 1 << VENDOR_CPU;
+    if (!(cache[adapter][c] & 0x100)) {
+        u8 works = 0;
+        for (i32 v = 0; v < VENDOR_COUNT; v++)
+            if (probe_vendor_offered(v, codec) && capture_probe(v, codec, v == VENDOR_CPU ? -1 : adapter))
+                works |= (u8)(1 << v);
+        cache[adapter][c] = (u16)(0x100 | works);
+        u8 all[CODEC_COUNT] = {};
+        all[c] = works;
+        char summary[256];
+        detect_summary(all, summary, sizeof summary);
+        char *part = strstr(summary, codec), *more = part ? strstr(part, " - ") : 0;
+        if (more) *more = 0; // only this format was tested
+        log_line("recorder: encoders on GPU %d: %s", adapter, part ? part : summary);
+    }
+    return (u8)(cache[adapter][c] & 0xff);
 }
 
 // "h264 nvenc, cpu - hevc nvenc, cpu - av1 none"
@@ -1087,6 +1146,12 @@ static bool cap_graph(Capture *c, CapRun *r, const char *text, bool gpu)
 {
     if (!video_source_allowed(text)) return cap_fail(c, "a test copy records only its test picture", AVERROR(EPERM));
     int e = 0;
+    if (gpu && !r->device && c->spec.gpu > 0) {
+        char idx[12];
+        snprintf(idx, sizeof idx, "%d", c->spec.gpu - 1);
+        if ((e = av_hwdevice_ctx_create(&r->device, AV_HWDEVICE_TYPE_D3D11VA, idx, 0, 0)) < 0)
+            return cap_fail(c, "the GPU the monitor is on (it can't be opened to record from)", e);
+    }
     if (gpu && !r->device && (e = gpu_device_new(&r->device)) < 0)
         return cap_fail(c, "the GPU device", e);
     r->graph = avfilter_graph_alloc();
@@ -2190,7 +2255,9 @@ static DWORD WINAPI recorder_thread(void *)
             gpu_fails = 0;
         }
         // The test picture goes to the CPU, but under REKODR_TEST_GPU to the GPU's encoder, as the screen would
-        i32 vendor = s.test_source && !test_gpu("") ? VENDOR_CPU : pick_vendor(s, snap.works, on_cpu);
+        // A monitor on another GPU is recorded with that GPU's encoders (tested there once)
+        u8 works = s.gpu > 0 ? works_on_gpu(s.gpu - 1, s.codec.s) : snap.works;
+        i32 vendor = s.test_source && !test_gpu("") ? VENDOR_CPU : pick_vendor(s, works, on_cpu);
         if (vendor < 0) {
             char msg[128];
             snprintf(msg, sizeof msg, "no working %s encoder found (see the encoders line in the log)", s.codec.s);

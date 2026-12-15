@@ -128,7 +128,7 @@ static void startup_choose(bool on)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Monitors, in ddagrab's output_idx order (the outputs of the first GPU), with the names Display settings shows.
+// Monitors on every GPU, in monitors_each's order (the first GPU's first), with the names Display settings shows.
 
 // Each listed monitor's place on the desktop, by output index, for the popups' monitor map
 static RECT g_monitor_rect[16];
@@ -144,45 +144,37 @@ static void options_list_monitors()
     UINT32 np = COUNT(paths), nm = COUNT(modes);
     if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths, &nm, modes, 0) != ERROR_SUCCESS) np = 0;
 
-    IDXGIFactory1 *factory = 0;
-    IDXGIAdapter1 *adapter = 0;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
-    if (SUCCEEDED(factory->EnumAdapters1(0, &adapter))) {
-        IDXGIOutput *out = 0;
-        for (UINT i = 0; o.monitor_count < COUNT(o.monitors) && adapter->EnumOutputs(i, &out) == S_OK; i++) {
-            DXGI_OUTPUT_DESC d = {};
-            out->GetDesc(&d);
-            out->Release();
-            g_monitor_rect[o.monitor_count] = d.DesktopCoordinates;
-            MonitorInfo *m = &o.monitors[o.monitor_count++];
-            *m = {};
-            m->width = d.DesktopCoordinates.right - d.DesktopCoordinates.left;
-            m->height = d.DesktopCoordinates.bottom - d.DesktopCoordinates.top;
-            m->primary = d.DesktopCoordinates.left == 0 && d.DesktopCoordinates.top == 0;
-            DEVMODEW mode = {};
-            mode.dmSize = sizeof mode;
-            if (EnumDisplaySettingsW(d.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) m->hz = display_hz(mode.dmDisplayFrequency);
-            wide_to_utf8(d.DeviceName[0] == '\\' ? d.DeviceName + 4 : d.DeviceName, m->name, sizeof m->name);
-            for (UINT32 k = 0; k < np; k++) {
-                DISPLAYCONFIG_SOURCE_DEVICE_NAME src = {};
-                src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-                src.header.size = sizeof src;
-                src.header.adapterId = paths[k].sourceInfo.adapterId;
-                src.header.id = paths[k].sourceInfo.id;
-                DISPLAYCONFIG_TARGET_DEVICE_NAME tgt = {};
-                tgt.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
-                tgt.header.size = sizeof tgt;
-                tgt.header.adapterId = paths[k].targetInfo.adapterId;
-                tgt.header.id = paths[k].targetInfo.id;
-                if (DisplayConfigGetDeviceInfo(&src.header) || DisplayConfigGetDeviceInfo(&tgt.header)) continue;
-                if (_wcsicmp(src.viewGdiDeviceName, d.DeviceName) || !tgt.monitorFriendlyDeviceName[0]) continue;
-                wide_to_utf8(tgt.monitorFriendlyDeviceName, m->name, sizeof m->name);
-                break;
-            }
+    monitors_each([&](i32, i32, const DXGI_OUTPUT_DESC &d) {
+        if (o.monitor_count >= COUNT(o.monitors)) return false;
+        g_monitor_rect[o.monitor_count] = d.DesktopCoordinates;
+        MonitorInfo *m = &o.monitors[o.monitor_count++];
+        *m = {};
+        m->width = d.DesktopCoordinates.right - d.DesktopCoordinates.left;
+        m->height = d.DesktopCoordinates.bottom - d.DesktopCoordinates.top;
+        m->primary = d.DesktopCoordinates.left == 0 && d.DesktopCoordinates.top == 0;
+        DEVMODEW mode = {};
+        mode.dmSize = sizeof mode;
+        if (EnumDisplaySettingsW(d.DeviceName, ENUM_CURRENT_SETTINGS, &mode))
+            m->hz = display_hz(mode.dmDisplayFrequency);
+        wide_to_utf8(d.DeviceName[0] == '\\' ? d.DeviceName + 4 : d.DeviceName, m->name, sizeof m->name);
+        for (UINT32 k = 0; k < np; k++) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME src = {};
+            src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            src.header.size = sizeof src;
+            src.header.adapterId = paths[k].sourceInfo.adapterId;
+            src.header.id = paths[k].sourceInfo.id;
+            DISPLAYCONFIG_TARGET_DEVICE_NAME tgt = {};
+            tgt.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            tgt.header.size = sizeof tgt;
+            tgt.header.adapterId = paths[k].targetInfo.adapterId;
+            tgt.header.id = paths[k].targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&src.header) || DisplayConfigGetDeviceInfo(&tgt.header)) continue;
+            if (_wcsicmp(src.viewGdiDeviceName, d.DeviceName) || !tgt.monitorFriendlyDeviceName[0]) continue;
+            wide_to_utf8(tgt.monitorFriendlyDeviceName, m->name, sizeof m->name);
+            break;
         }
-        adapter->Release();
-    }
-    factory->Release();
+        return true;
+    });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
