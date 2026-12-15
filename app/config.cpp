@@ -1006,18 +1006,18 @@ static u32 row_at(f64 hue, i32 shade = 0)
 // Row colour `row`'s default (ROW_DEFAULT_HUES)
 static u32 row_default(i32 row) { return row_at(ROW_DEFAULT_HUES[row]); }
 
-// Colour c as a row colour: its hue in ACCENT_STEP degree steps, at the rows' lightness and chroma
-static u32 row_lock(u32 c)
+// The hue step (ACCENT_STEP degrees) of colour c as a row colour. A row colour already is found as made: one the
+// screen showed with less chroma can read several steps off its hue.
+static i32 row_step(u32 c)
 {
     c &= 0xffffff;
-    f64 h = floor(rgb_hue(c) / ACCENT_STEP + 0.5) * ACCENT_STEP;
-    // A row colour already (a hue the screen showed with less chroma can read a step off): kept as it is
-    for (i32 d = -1; d <= 1; d++) {
-        f64 hd = fmod(h + d * ACCENT_STEP + 360, 360);
-        if (row_at(hd) == c) return c;
-    }
-    return row_at(fmod(h, 360));
+    for (i32 i = 0; i < ACCENT_HUES; i++)
+        if (row_at(i * ACCENT_STEP) == c) return i;
+    return (i32)floor(rgb_hue(c) / ACCENT_STEP + 0.5) % ACCENT_HUES;
 }
+
+// Colour c as a row colour: its hue step at the rows' lightness and chroma
+static u32 row_lock(u32 c) { return row_at(row_step(c) * ACCENT_STEP); }
 
 // Row colour `row` (RowColour) of the Config, `shade` steps lighter or darker (-2 to 2). Worked out again when the
 // setting changes.

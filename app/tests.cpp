@@ -8415,6 +8415,7 @@ TEST(test_settings_round_trip)
         T(l0[0] < l1[0] && l1[0] < l2[0] && fabs(rgb_hue(row_shade(ROW_GAME, 1)) - rgb_hue(row_default(ROW_GAME))) < 3);
         T(kind_rgb(KIND_MIC) == row_default(ROW_MIC) && kind_rgb(KIND_GAME) == row_default(ROW_SOUND) &&
           kind_rgb(KIND_CHAT) == row_shade(ROW_SOUND, 1) && kind_rgb(KIND_APP) == row_shade(ROW_SOUND, -1));
+        for (i32 i = 0; i < ROW_COLOURS; i++) T(row_step(row_default(i)) * ACCENT_STEP == ROW_DEFAULT_HUES[i]);
         g_app.config.row_colour[ROW_MIC] = row_lock(0x00a0ff); // a setting changed: its colour follows
         T(kind_rgb(KIND_MIC) == row_lock(0x00a0ff));
         g_app.config = keep;

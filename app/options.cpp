@@ -6287,14 +6287,13 @@ static void opt_accent_row()
 // The Timeline's row colours (RowColour), each a hue at the rows' calm lightness (row_lock): the Timeline and the
 // editors take them as they change; saved when the change is done
 static u32 row_at_step(i32 k) { return row_at(k * ACCENT_STEP); }
-static i32 row_step_of(u32 c) { return (i32)floor(rgb_hue(c) / ACCENT_STEP + 0.5) % ACCENT_HUES; }
 static void opt_row_colours()
 {
     Config &c = g_app.config;
     for (i32 i = 0; i < ROW_COLOURS; i++) {
         char id[16];
         snprintf(id, sizeof id, "rowcol%d", i);
-        i32 r = opt_hue_row(ROW_LABELS[i], 0, id, 1 + i, &c.row_colour[i], row_default(i), row_at_step, row_step_of,
+        i32 r = opt_hue_row(ROW_LABELS[i], 0, id, 1 + i, &c.row_colour[i], row_default(i), row_at_step, row_step,
                             row_lock);
         if (r) ui_wake();
         if (r == 2) {
