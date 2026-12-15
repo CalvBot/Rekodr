@@ -491,7 +491,9 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
     if (!g_live && !live_attach(true)) return 0;
     u64 now = GetTickCount64();
     InterlockedExchange64(&g_live->want_tick, (LONG64)now);
-    ui_wake(2);
+    // The next frame when the recorder may have put the next picture: half its period on, so none waits long
+    i64 due = now_us() + LP_EVERY_MS * 500;
+    if (!g_app.ui.frame_due || due < g_app.ui.frame_due) g_app.ui.frame_due = due;
     if (now - (u64)g_live->put_tick > 1000) return 0;
     i64 seq = g_live->seq;
     LONG cur = g_live->cur;
