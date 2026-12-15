@@ -5136,9 +5136,10 @@ static void test_yuv_of(i32 r, i32 g, i32 b, bool hd, bool full, i32 *y, i32 *cb
 }
 
 // A master of one colour, made as the recorder makes one: the screen's BGRA (tagged as gfxcapture tags it) on the GPU
-// of D3D11 adapter `adapter` (-1: the default one), then `filter` (capture_filter's), then cap_encoder's `encoder`.
-// False when that GPU can't run it.
-static bool test_colour_master(const char *encoder, const char *filter, i32 adapter, const Path &file)
+// of D3D11 adapter `adapter` (-1: the default one), then `filter` (capture_filter's), then cap_encoder's `encoder`,
+// at `size`. False when that GPU can't run it.
+static bool test_colour_master(const char *encoder, const char *filter, i32 adapter, const Path &file,
+                               const char *size = "1280x720")
 {
     Capture c = {};
     CapRun r = {};
@@ -5149,9 +5150,9 @@ static bool test_colour_master(const char *encoder, const char *filter, i32 adap
     bool ok = adapter < 0 || av_hwdevice_ctx_create(&r.device, AV_HWDEVICE_TYPE_D3D11VA, a, 0, 0) >= 0;
     char graph[384];
     snprintf(graph, sizeof graph,
-             "color=c=0xC86432:s=1280x720:r=30:d=0.2,format=bgra,"
+             "color=c=0xC86432:s=%s:r=30:d=0.2,format=bgra,"
              "setparams=range=pc:colorspace=gbr:color_primaries=bt709:color_trc=iec61966-2-1,hwupload%s",
-             filter);
+             size, filter);
     ok = ok && cap_graph(&c, &r, graph, true) && cap_pull(&c, &r) && cap_encoder(&c, &r, encoder, 0, 30, true, r.frame);
     PvFile out = {};
     ok = ok && pv_file_open(&out, file, "matroska", r.enc);
@@ -6601,6 +6602,197 @@ TEST(test_gpu_fallback)
     cap_line(r, "[segment @ 0000020b83f42440] More than 1000 frames duplicated");
     T(!rec_error(*r) && !strcmp(rec_why(*r), "no error from FFmpeg"));
     delete r;
+}
+
+// REKODR_TEST_GPU for the length of a scope, then unset
+struct TestGpuEnv {
+    TestGpuEnv(const wchar_t *v) { SetEnvironmentVariableW(L"REKODR_TEST_GPU", v); }
+    ~TestGpuEnv() { SetEnvironmentVariableW(L"REKODR_TEST_GPU", 0); }
+};
+
+// REKODR_TEST_GPU names whole words, "adapter" with its number, and only counts in a test copy with REKODR_TEST.
+TEST(test_gpu_switches)
+{
+    SetEnvironmentVariableW(L"REKODR_TEST_GPU", 0);
+    T(!test_gpu("") && !test_gpu("nvenc") && !test_gpu_encoder_missing("h264_nvenc"));
+    {
+        TestGpuEnv e(L"nvenc, av1decode,adapter=2,amf-run");
+        i32 n = -1;
+        T(test_gpu("") && test_gpu("nvenc") && test_gpu("av1decode") && !test_gpu("amf") && !test_gpu("gpudecode"));
+        T(test_gpu("adapter", &n) && n == 2 && !test_gpu("adapt") && !test_gpu("nvenc-run"));
+        T(test_gpu_encoder_missing("h264_nvenc") && test_gpu_encoder_missing("av1_nvenc"));
+        T(!test_gpu_encoder_missing("h264_amf") && test_gpu_encoder_breaks("hevc_amf") && !test_gpu_encoder_breaks("hevc_nvenc"));
+        T(!test_gpu_encoder_missing("libx264") && !test_gpu_encoder_breaks("libx264") && !test_gpu_encoder_missing("aac"));
+        wchar_t had[64] = {};
+        GetEnvironmentVariableW(L"REKODR_TEST", had, COUNT(had));
+        SetEnvironmentVariableW(L"REKODR_TEST", 0);
+        T(!test_gpu("") && !test_gpu("nvenc"));
+        SetEnvironmentVariableW(L"REKODR_TEST", had[0] ? had : L"1");
+    }
+    T(!test_gpu(""));
+}
+
+// A master of (200, 100, 50) at `size`, coded by libx264 as the CPU's recording codes it
+static bool test_gpu_master(const Path &file, const char *size)
+{
+    char filter[160];
+    capture_filter_scaled(VENDOR_CPU, 0, 0, filter, sizeof filter);
+    return test_colour_master("libx264", filter, -1, file, size);
+}
+
+// A clip preview of `master` is made, and shows (200, 100, 50) in BT.709 at limited range.
+static void test_gpu_preview_true(const Path &master, const Path &preview, const char *what)
+{
+    i32 y = 0, cb = 0, cr = 0, wy, wcb, wcr;
+    test_yuv_of(200, 100, 50, true, false, &wy, &wcb, &wcr);
+    T(pv_build_file(master, preview) && pv_test_pixel(preview, &y, &cb, &cr));
+    printf("test_gpu: %s: clip preview %d %d %d (want %d %d %d)\n", what, y, cb, cr, wy, wcb, wcr);
+    T(abs(y - wy) <= 3 && abs(cb - wcb) <= 3 && abs(cr - wcr) <= 3);
+    DeleteFileW(preview.s);
+}
+
+// The first frame the scrub decodes of `file` (asked to decode on the GPU), and whether it's a D3D11 texture
+static bool test_gpu_scrub_frame(const Path &file, bool *gpu)
+{
+    static ScrubState st;
+    st = {};
+    st.pkt = av_packet_alloc();
+    char err[256] = "";
+    ScrubDec *d = &st.dec[0];
+    AVFrame *fr = 0;
+    bool ok = scrub_open(&st, d, file, true, err, sizeof err) && scrub_next(&st, d, &fr) && fr;
+    *gpu = ok && fr->format == AV_PIX_FMT_D3D11;
+    av_frame_free(&fr);
+    scrub_free(&st);
+    return ok;
+}
+
+// Each GPU fallback, forced through REKODR_TEST_GPU on a PC whose GPU has it all. A missing NVENC fails its test
+// encode, so the detection and recording pick the next that works; a clip preview of frames decoded on a GPU whose
+// encoders don't open copies them to libx264, in the right colours; with no GPU decoding the scrub gets frames in
+// memory and AV1 isn't offered; with no AV1 decoding AV1 goes to dav1d and isn't offered either; an encoder that
+// fails a second into each recording fails it with an error after frames were written, which counts towards the CPU.
+TEST(test_gpu_fallbacks_forced)
+{
+    media_init();
+    if (!capture_probe(VENDOR_NVENC, "h264")) {
+        test_skip("test_gpu_fallbacks_forced", "no NVENC");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path master = {}, preview = {};
+    swprintf(master.s, MAX_PATH, L"%srekodr-test-gpufb-%u.mkv", temp, GetCurrentProcessId());
+    swprintf(preview.s, MAX_PATH, L"%srekodr-test-gpufb-%u.mp4", temp, GetCurrentProcessId());
+    T(test_gpu_master(master, "1920x1080"));
+    bool gpu = false;
+    T(test_gpu_scrub_frame(master, &gpu) && gpu); // decoded on the GPU when nothing is forced
+    {
+        TestGpuEnv e(L"nvenc");
+        T(!capture_probe(VENDOR_NVENC, "h264") && capture_probe(VENDOR_CPU, "h264"));
+        DetectJob j = {0, 0};
+        detect_codec_thread(&j);
+        RecSettings rs = {};
+        str_set(rs.encoder.s, "auto");
+        T(!(j.works & (1 << VENDOR_NVENC)) && (j.works & (1 << VENDOR_CPU)));
+        i32 v = pick_vendor(rs, j.works);
+        T(v >= 0 && v != VENDOR_NVENC);
+        test_gpu_preview_true(master, preview, "no NVENC");
+    }
+    {
+        TestGpuEnv e(L"gpudecode");
+        T(test_gpu_scrub_frame(master, &gpu) && !gpu);
+        T(!capture_probe(VENDOR_NVENC, "av1"));
+        test_gpu_preview_true(master, preview, "no GPU decoding");
+    }
+    {
+        TestGpuEnv e(L"av1decode");
+        AVBufferRef *dev = 0;
+        T(gpu_device_new(&dev) >= 0);
+        T(!media_gpu_av1(dev) && strcmp(media_decoder(AV_CODEC_ID_AV1, dev)->name, "av1"));
+        av_buffer_unref(&dev);
+        T(!capture_probe(VENDOR_NVENC, "av1"));
+    }
+    DeleteFileW(master.s);
+    {
+        TestGpuEnv e(L"nvenc-run");
+        T(capture_probe(VENDOR_NVENC, "h264"));
+        Path run = {};
+        swprintf(run.s, MAX_PATH, L"%srekodr-test-gpufb-run-%u", temp, GetCurrentProcessId());
+        SHCreateDirectoryExW(0, run.s, 0);
+        RecSettings rs = {};
+        rs.fps = 30;
+        rs.bitrate_mbps = 4;
+        rs.peak_factor = 2;
+        str_set(rs.codec.s, "h264");
+        str_set(rs.preset.s, "p1");
+        str_set(rs.rate_control.s, "vbr");
+        rs.test_source = true;
+        static CapSpec spec;
+        capture_spec(&spec, VENDOR_NVENC, rs, false);
+        T(strstr(spec.graph, ",hwupload") && !strcmp(spec.encoder, "h264_nvenc")); // the test picture as a texture
+        Capture *c = capture_start(spec, run, -1, 0, false);
+        T(c != 0);
+        u64 t0 = GetTickCount64();
+        while (c && capture_code(c) < 0 && GetTickCount64() - t0 < 15000) Sleep(50);
+        T(c && capture_code(c) == 1 && c->frames >= 30 && rec_error(*c));
+        i32 fails = 0;
+        if (c) T(!rec_gpu_failed(&fails, true, c->frames > 0, GetTickCount64() - t0, false) && fails == 1);
+        if (c) {
+            if (capture_code(c) < 0) capture_stop(c, 0, true, 5000);
+            capture_release(c);
+        }
+        T(remove_tree(run));
+    }
+}
+
+// A GPU other than the first: with REKODR_TEST_GPU adapter=N Rekodr's test encodes, the scrub's decoding and clip
+// previews run on it. Here an AMD or Intel GPU next to the first: its own encoder passes the test encode (AMF or
+// Quick Sync), it decodes the scrub's H.264, and a clip preview made on it has the right colours.
+TEST(test_gpu_second_adapter)
+{
+    media_init();
+    IDXGIFactory1 *factory = 0;
+    i32 found = -1, family = -1;
+    char name[64] = "";
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        IDXGIAdapter1 *a = 0;
+        u32 first = 0;
+        for (UINT i = 0; found < 0 && factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+            DXGI_ADAPTER_DESC1 d = {};
+            a->GetDesc1(&d);
+            if (!i) first = d.VendorId;
+            i32 v = gpu_vendor_encoder(d.VendorId);
+            if (i && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && v >= 0 && d.VendorId != first) {
+                found = (i32)i, family = v;
+                perf_model(d.Description, name, sizeof name);
+            }
+            a->Release();
+        }
+        factory->Release();
+    }
+    if (found < 0) {
+        test_skip("test_gpu_second_adapter", "no second GPU of another vendor");
+        return;
+    }
+    wchar_t temp[MAX_PATH], env[32];
+    GetTempPathW(MAX_PATH, temp);
+    Path master = {}, preview = {};
+    swprintf(master.s, MAX_PATH, L"%srekodr-test-gpu2-%u.mkv", temp, GetCurrentProcessId());
+    swprintf(preview.s, MAX_PATH, L"%srekodr-test-gpu2-%u.mp4", temp, GetCurrentProcessId());
+    T(test_gpu_master(master, "1920x1080"));
+    swprintf(env, COUNT(env), L"adapter=%d", found);
+    {
+        TestGpuEnv e(env);
+        bool enc = capture_probe(family, "h264");
+        printf("test_gpu_second_adapter: GPU %d %s: %s H.264 test encode %s\n", found, name, VENDOR_KEYS[family],
+               enc ? "passed" : "failed");
+        T(enc && !capture_probe(family == VENDOR_NVENC ? VENDOR_AMF : VENDOR_NVENC, "h264"));
+        bool gpu = false;
+        T(test_gpu_scrub_frame(master, &gpu) && gpu);
+        test_gpu_preview_true(master, preview, name);
+    }
+    DeleteFileW(master.s);
 }
 
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new

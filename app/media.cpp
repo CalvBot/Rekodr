@@ -491,26 +491,49 @@ static MediaGIn *media_gin(MediaGraph *g, i32 in, i32 stream)
     return 0;
 }
 
+// A D3D11 device for FFmpeg on the first GPU (DXGI adapter 0), where Rekodr records, decodes and makes previews; on
+// adapter N with a test copy's REKODR_TEST_GPU adapter=N.
+static int gpu_device_new(AVBufferRef **dev)
+{
+    i32 n = 0;
+    char idx[12] = "";
+    if (test_gpu("adapter", &n)) snprintf(idx, sizeof idx, "%d", n);
+    return av_hwdevice_ctx_create(dev, AV_HWDEVICE_TYPE_D3D11VA, idx[0] ? idx : 0, 0, 0);
+}
+
+// Decoded frames as D3D11 textures where the GPU decodes them, else in memory: the CPU decodes then. FFmpeg asks
+// again, without it, when the GPU format it was given fails to start (a profile that GPU doesn't decode).
 static enum AVPixelFormat media_hw_format(AVCodecContext *, const enum AVPixelFormat *fmts)
 {
-    for (const enum AVPixelFormat *f = fmts; *f != AV_PIX_FMT_NONE; f++)
+    bool gpu = !test_gpu("gpudecode");
+    for (const enum AVPixelFormat *f = fmts; gpu && *f != AV_PIX_FMT_NONE; f++)
         if (*f == AV_PIX_FMT_D3D11) return *f;
+    for (const enum AVPixelFormat *f = fmts; *f != AV_PIX_FMT_NONE; f++) {
+        const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(*f);
+        if (d && !(d->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *f;
+    }
     return fmts[0];
 }
 
-// Whether a GPU's video device decodes AV1 (Main profile, 8-bit NV12)
-static bool media_video_av1(ID3D11VideoDevice *vd)
+static const GUID DECODE_H264 = {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+static const GUID DECODE_HEVC = {0x5b11d51b, 0x2f4c, 0x4452, {0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}};
+static const GUID DECODE_AV1 = {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};
+
+// Whether a GPU's video device decodes `profile` (one of the above, 8-bit 4:2:0) into NV12
+static bool media_video_decodes(ID3D11VideoDevice *vd, const GUID &profile)
 {
-    static const GUID AV1_MAIN = {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};
-    if (!vd) return false;
+    if (!vd || test_gpu("gpudecode")) return false;
     for (UINT i = 0, n = vd->GetVideoDecoderProfileCount(); i < n; i++) {
         GUID g;
         BOOL ok = FALSE;
-        if (SUCCEEDED(vd->GetVideoDecoderProfile(i, &g)) && IsEqualGUID(g, AV1_MAIN))
+        if (SUCCEEDED(vd->GetVideoDecoderProfile(i, &g)) && IsEqualGUID(g, profile))
             return SUCCEEDED(vd->CheckVideoDecoderFormat(&g, DXGI_FORMAT_NV12, &ok)) && ok;
     }
     return false;
 }
+
+// Whether a GPU's video device decodes AV1 (Main profile, 8-bit NV12)
+static bool media_video_av1(ID3D11VideoDevice *vd) { return !test_gpu("av1decode") && media_video_decodes(vd, DECODE_AV1); }
 
 // Whether the GPU behind `dev` (a D3D11VA device) decodes AV1
 static bool media_gpu_av1(AVBufferRef *dev)
@@ -535,7 +558,7 @@ static bool media_open_decoder(MediaGraph *g, MediaGIn *gi)
     AVStream *st = r->in[gi->in].fmt->streams[gi->stream];
     const MediaIn &mi = r->job->in[gi->in];
     bool hw = mi.hw && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
-    if (hw && av_hwdevice_ctx_create(&gi->hw_device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0) {
+    if (hw && gpu_device_new(&gi->hw_device) < 0) {
         log_line("media: input %d: no D3D11 decoding here; decoding on the CPU", gi->in);
         hw = false;
     }
@@ -857,7 +880,7 @@ static bool media_link_sink(MediaGraph *g, MediaGOut *go, AVFilterContext *from,
 {
     MediaRun *r = g->r;
     const MediaOut &o = r->job->out[go->out];
-    const AVCodec *c = avcodec_find_encoder_by_name(o.encoder);
+    const AVCodec *c = test_gpu_encoder_missing(o.encoder) ? 0 : avcodec_find_encoder_by_name(o.encoder);
     if (!c) {
         media_fail(r, "no encoder %s", o.encoder);
         return false;
@@ -1932,7 +1955,7 @@ static bool scrub_open(ScrubState *s, ScrubDec *d, const Path &path, bool hw, ch
     if (lite) hw = false;
     if (hw && !s->hw_tried) {
         s->hw_tried = true;
-        if (av_hwdevice_ctx_create(&s->hw_device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0)
+        if (gpu_device_new(&s->hw_device) < 0)
             log_line("scrub: no D3D11 decoding here; decoding on the CPU");
     }
     hw = hw && s->hw_device;
@@ -2647,7 +2670,7 @@ static bool spool_frame(const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
         g_spool.wait_ms = GetEnvironmentVariableA("REKODR_SCRUB_WAIT", v, sizeof v) ? atoi(v) : 10;
         g_spool.stale_s = GetEnvironmentVariableA("REKODR_SCRUB_STALE", v, sizeof v) ? atof(v) : 1.0;
         g_spool.keys_s = GetEnvironmentVariableA("REKODR_SCRUB_KEYS", v, sizeof v) ? atof(v) : 1e9;
-        if (av_hwdevice_ctx_create(&g_spool.hw_device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0)
+        if (gpu_device_new(&g_spool.hw_device) < 0)
             log_line("scrub pool: no D3D11 decoding here; decoding on the CPU");
         char pv[16] = {};
         GetEnvironmentVariableA("REKODR_SCRUB_POOL", pv, sizeof pv);

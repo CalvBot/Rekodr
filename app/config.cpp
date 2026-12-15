@@ -57,6 +57,61 @@ static u32 test_sound_pid()
     return (u32)wcstoul(v, 0, 10);
 }
 
+// A test copy started with REKODR_HOME, REKODR_TEST and REKODR_TEST_GPU acts as if parts of its GPUs were missing,
+// so each fallback can be tried on a PC that has them. REKODR_TEST_GPU is a comma list of:
+//   nvenc, amf, qsv       that encoder is missing: its test encode fails, and so does every open of it
+//   nvenc-run, amf-run, qsv-run   that encoder passes its test encode, then fails each recording a second in
+//   gpudecode             nothing decodes on the GPU: every decoder gives frames in memory
+//   av1decode             no GPU decodes AV1
+//   adapter=N             FFmpeg's D3D11 work (test encodes, recording, decoding, previews) runs on DXGI adapter N
+// With it set, the test picture goes to a GPU encoder as the screen does, as a texture. Nothing else turns it on.
+// `what` "" asks whether it's set at all; a `value` takes the number after "=".
+static bool test_gpu(const char *what, i32 *value = 0)
+{
+    char v[256] = {};
+    if (!is_test_copy() || !GetEnvironmentVariableW(L"REKODR_TEST", 0, 0)) return false;
+    DWORD n = GetEnvironmentVariableA("REKODR_TEST_GPU", v, sizeof v);
+    if (!n || n >= sizeof v) return false;
+    if (!what[0]) return true;
+    size_t len = strlen(what);
+    for (char *p = v; p && *p;) {
+        char *end = strchr(p, ',');
+        if (end) *end++ = 0;
+        while (*p == ' ') p++;
+        if (!strncmp(p, what, len) && (!p[len] || p[len] == ' ' || (value && p[len] == '='))) {
+            if (value) *value = p[len] == '=' ? atoi(p + len + 1) : 0;
+            return true;
+        }
+        p = end;
+    }
+    return false;
+}
+
+// The REKODR_TEST_GPU key of a GPU encoder's FFmpeg name ("h264_amf" -> "amf"); 0 for the CPU's.
+static const char *test_gpu_encoder_key(const char *encoder)
+{
+    static const char *const keys[3] = {"nvenc", "amf", "qsv"};
+    const char *u = strrchr(encoder, '_');
+    for (const char *k : keys)
+        if (u && !strcmp(u + 1, k)) return k;
+    return 0;
+}
+
+// Whether REKODR_TEST_GPU makes `encoder` (an FFmpeg name) missing, or makes it fail a second into each recording
+static bool test_gpu_encoder_missing(const char *encoder)
+{
+    const char *k = test_gpu_encoder_key(encoder);
+    return k && test_gpu(k);
+}
+
+static bool test_gpu_encoder_breaks(const char *encoder)
+{
+    const char *k = test_gpu_encoder_key(encoder);
+    char run[16];
+    snprintf(run, sizeof run, "%s-run", k ? k : "");
+    return k && test_gpu(run);
+}
+
 // Whether a test copy's capture rules hold on this thread: only its test picture, no screen, window or camera
 // (the screen with bench_screen).
 static bool test_picture_only() { return is_test_copy() && !t_real_capture && !bench_screen(); }

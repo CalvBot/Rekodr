@@ -65,6 +65,12 @@ static const char *encoder_name(i32 vendor, const char *codec)
     return names[vendor][codec_index(codec)];
 }
 
+// The encoder family of a GPU by its PCI vendor id; -1 for none
+static i32 gpu_vendor_encoder(u32 id)
+{
+    return id == 0x10de ? VENDOR_NVENC : id == 0x1002 ? VENDOR_AMF : id == 0x8086 ? VENDOR_QSV : -1;
+}
+
 // What goes after ddagrab in the capture graph. NVENC and AMF take its D3D11 textures as they are; QSV maps them
 // to its own surfaces (its encoders want NV12, which its VPP makes in BT.601 at limited range, as NVENC does); the
 // CPU needs them in memory.
@@ -644,8 +650,11 @@ struct CapSpec {
     char    encoder[32];
     EncOpts opts;
     i32     fps;
-    bool    test; // a test picture, nothing captured: no GPU device
+    bool    test; // a test picture, nothing captured: no GPU device unless it's uploaded to one
 };
+
+// Whether the capture's filters run on a GPU device: a test picture only when it's uploaded there
+static bool cap_on_gpu(const CapSpec &s) { return !s.test || strstr(s.graph, ",hwupload"); }
 
 // Windows Graphics Capture (gfxcapture, `wgc`) is the default: Desktop Duplication (ddagrab) can keep running while
 // handing out the same frame forever. gfxcapture scales on the GPU, and it only delivers a frame when the screen
@@ -657,7 +666,11 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
     memset(c, 0, sizeof *c);
     c->fps = s.fps;
     c->test = s.test_source || test_picture_only(); // a test copy records the test picture, whatever it was asked
-    if (c->test) {
+    if (c->test && vendor != VENDOR_CPU && test_gpu("")) {
+        // A test copy under REKODR_TEST_GPU: the test picture reaches the GPU's encoder as the screen does
+        snprintf(c->graph, sizeof c->graph, "testsrc2=size=1280x720:rate=%d,realtime,format=bgra,hwupload%s", s.fps,
+                 capture_filter(vendor));
+    } else if (c->test) {
         snprintf(c->graph, sizeof c->graph, "testsrc2=size=1280x720:rate=%d,realtime,format=yuv420p", s.fps);
     } else if (wgc) {
         char size[64] = "";
@@ -684,7 +697,7 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
 // ---------------------------------------------------------------------------------------------------------------
 // Encoder detection
 
-static bool capture_probe(i32 vendor, const char *codec);
+static bool capture_probe(i32 vendor, const char *codec, i32 adapter = -1);
 
 // AV1 is offered only on NVENC (RTX 40 and newer; the test encode fails on older cards): AMD's and Intel's AV1 and
 // the CPU's aren't tried yet.
@@ -919,7 +932,7 @@ static bool cap_graph(Capture *c, CapRun *r, const char *text, bool gpu)
 {
     if (!video_source_allowed(text)) return cap_fail(c, "a test copy records only its test picture", AVERROR(EPERM));
     int e = 0;
-    if (gpu && !r->device && (e = av_hwdevice_ctx_create(&r->device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0)) < 0)
+    if (gpu && !r->device && (e = gpu_device_new(&r->device)) < 0)
         return cap_fail(c, "the GPU device", e);
     r->graph = avfilter_graph_alloc();
     if (!r->graph) return cap_fail(c, "the capture", AVERROR(ENOMEM));
@@ -990,7 +1003,7 @@ static void cap_colours(AVCodecContext *e, const AVFrame *like)
 static bool cap_encoder(Capture *c, CapRun *r, const char *name, const EncOpts *opts, i32 fps, bool global_header,
                         const AVFrame *like)
 {
-    const AVCodec *codec = avcodec_find_encoder_by_name(name);
+    const AVCodec *codec = test_gpu_encoder_missing(name) ? 0 : avcodec_find_encoder_by_name(name);
     if (!codec) return cap_fail(c, name, AVERROR_ENCODER_NOT_FOUND);
     AVCodecContext *e = r->enc = avcodec_alloc_context3(codec);
     if (!e) return cap_fail(c, name, AVERROR(ENOMEM));
@@ -1113,7 +1126,7 @@ static bool cap_renew(Capture *c, CapRun *r, const char *graph)
 {
     avfilter_graph_free(&r->graph);
     r->sink = 0;
-    if (!cap_graph(c, r, graph, !c->spec.test) || !cap_pull(c, r)) return false;
+    if (!cap_graph(c, r, graph, cap_on_gpu(c->spec)) || !cap_pull(c, r)) return false;
     AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(r->sink);
     AVPixelFormat sw = hw ? ((AVHWFramesContext *)hw->data)->sw_format : AV_PIX_FMT_NONE;
     AVPixelFormat enc_sw = r->enc->hw_frames_ctx ? ((AVHWFramesContext *)r->enc->hw_frames_ctx->data)->sw_format : AV_PIX_FMT_NONE;
@@ -1190,11 +1203,12 @@ static bool cap_put(Capture *c, CapRun *r, AVFrame *f, i64 slot)
 static bool cap_run(Capture *c, CapRun *r)
 {
     CapSpec &s = c->spec;
-    if (!cap_graph(c, r, s.graph, !s.test)) return false;
+    if (!cap_graph(c, r, s.graph, cap_on_gpu(s))) return false;
     if (!cap_pull(c, r)) return false;
     if (c->stop) return true; // a frame that came after the stop was asked for isn't written: nor is the run
     r->anchor_us = c->anchor_us = cap_anchor(c->run_dir, s.fps);
     if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true, r->frame) || !cap_open_file(c, r)) return false;
+    i64 break_at = test_gpu_encoder_breaks(s.encoder) ? s.fps : -1; // REKODR_TEST_GPU's "<encoder>-run"
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
     i64 first = r->frame->pts, base = 0, last_slot = -1;
     for (;;) {
@@ -1215,6 +1229,7 @@ static bool cap_run(Capture *c, CapRun *r)
             if (av_frame_ref(r->last, r->frame) < 0) return cap_fail(c, "the capture", AVERROR(ENOMEM));
             c->frames++;
             last_slot = slot;
+            if (break_at >= 0 && c->frames >= break_at) return cap_fail(c, "encoding", AVERROR_EXTERNAL);
         }
         av_frame_unref(r->frame);
         if (c->stop) return true;
@@ -1581,8 +1596,9 @@ static bool probe_gpu_decodes(AVBufferRef *dev, const AVCodecContext *enc, const
 
 // One small frame through the path a recording takes: uploaded to a D3D11 device (the captures' frames are BGRA
 // textures there), mapped like capture_filter does, then encoded. So a second GPU that can't take the captured
-// frames (an AMD iGPU next to an NVIDIA card) counts as missing.
-static bool capture_probe(i32 vendor, const char *codec)
+// frames (an AMD iGPU next to an NVIDIA card) counts as missing. On the GPU Rekodr records with, or on DXGI adapter
+// `adapter` (System info's look at each GPU).
+static bool capture_probe(i32 vendor, const char *codec, i32 adapter)
 {
     Capture c = {};
     media_init();
@@ -1592,7 +1608,11 @@ static bool capture_probe(i32 vendor, const char *codec)
     if (vendor == VENDOR_CPU) snprintf(graph, sizeof graph, "color=s=256x256:r=30:d=0.1,format=yuv420p");
     else snprintf(graph, sizeof graph, "color=s=256x256:r=30:d=0.1,format=bgra,hwupload%s", capture_filter(vendor));
     CapRun r = {};
-    bool ok = cap_graph(&c, &r, graph, vendor != VENDOR_CPU) && cap_pull(&c, &r) &&
+    char idx[12];
+    snprintf(idx, sizeof idx, "%d", adapter);
+    bool ok = (adapter < 0 || vendor == VENDOR_CPU ||
+               av_hwdevice_ctx_create(&r.device, AV_HWDEVICE_TYPE_D3D11VA, idx, 0, 0) >= 0) &&
+              cap_graph(&c, &r, graph, vendor != VENDOR_CPU) && cap_pull(&c, &r) &&
               cap_encoder(&c, &r, encoder_name(vendor, codec), 0, 30, false, r.frame);
     if (ok) {
         r.frame->pts = 0;

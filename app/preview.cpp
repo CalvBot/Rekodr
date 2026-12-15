@@ -415,8 +415,11 @@ static bool pv_enc_open(PvEnc *p, PvFamily fam, const AVFrame *like, AVRational 
         PvFamily f = tries ? PV_X264 : fam;
         if (tries && (p->gpu || fam == PV_X264)) break;
         const char *name = f == PV_NVENC ? "h264_nvenc" : f == PV_AMF ? "h264_amf" : "libx264";
-        const AVCodec *codec = avcodec_find_encoder_by_name(name);
-        if (!codec) continue;
+        const AVCodec *codec = test_gpu_encoder_missing(name) ? 0 : avcodec_find_encoder_by_name(name);
+        if (!codec) {
+            snprintf(why, why_cap, "no %s", name);
+            continue;
+        }
         AVCodecContext *e = p->enc = avcodec_alloc_context3(codec);
         if (!e) break;
         e->width = p->w, e->height = p->h;
@@ -780,7 +783,7 @@ static bool pv_build_file(const Path &src, const Path &dst, i32 max_fps = PREVIE
         }
         tb = in->streams[vs]->time_base;
         keep_gap = av_rescale_q(1, AVRational{1, max_fps}, tb) * 9 / 10; // a frame's worth at max_fps, with slack
-        if (av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0) dev = 0;
+        if (gpu_device_new(&dev) < 0) dev = 0;
         codec = media_decoder(codec->id, dev);
         dec = avcodec_alloc_context3(codec);
         if (!dec || avcodec_parameters_to_context(dec, in->streams[vs]->codecpar) < 0) goto done;
