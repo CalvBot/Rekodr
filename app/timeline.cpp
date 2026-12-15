@@ -753,6 +753,8 @@ static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exa
         return key;
     }
     if (key == tl.pending_key || key == tl.failed_key) return key;
+    // Dragged across segments of the full recording, the keyframes come from the batch workers (tl_drag_ahead)
+    if (!exact && !nearest && !scrub_copies_shown() && tl.drag == TL_DRAG_SEEK && tl.dragged) return key;
 
     AcquireSRWLockExclusive(&g_tl.lock);
     g_tl.req.key = key;
@@ -5838,6 +5840,29 @@ static f32 tl_preview_round(ImVec2 a0, ImVec2 a1, ImVec2 f0, ImVec2 f1, f32 r)
     return bar_x >= r || bar_y >= r ? r : 0;
 }
 
+static void timeline_keyframes(const i64 *ts, i32 n);
+
+// While the playhead is dragged across segments of the full recording: the keyframes of the segment at `t` and of
+// the next ones the way it's going, as far apart as it moves a frame, read by the batch workers at once
+static void tl_drag_ahead(const BufferIdx &b, i64 t)
+{
+    static i64 last_t;
+    static i32 dir = 1;
+    i32 s = tl_seg_at(b, t), was = tl_seg_at(b, last_t);
+    if (t != last_t && last_t) dir = t > last_t ? 1 : -1;
+    i32 step = s >= 0 && was >= 0 ? ImMax(1, abs(s - was)) : 1;
+    last_t = t;
+    if (s < 0) return;
+    i64 ts[8];
+    i32 n = 0;
+    for (i32 i = 0; i < COUNT(ts); i++) {
+        i32 k = s + dir * i * step;
+        if (k < 0 || k >= b.seg_count) break;
+        ts[n++] = b.segs[k].start_us;
+    }
+    timeline_keyframes(ts, n);
+}
+
 // The preview, top left, top_h tall in an area avail.x wide: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
@@ -5935,6 +5960,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         if (want_t != tl.pv_rest_t) tl.pv_rest_t = want_t, tl.pv_rest_since = scrub_ms() / 1000;
         bool resting = !tl_dragging() || scrub_ms() / 1000 - tl.pv_rest_since >= TL_REST_S;
         if (!resting) ui_wake(1); // held still, it comes to rest without the mouse moving
+        if (tl_dragging() && !scrub_copies_shown() && b.seg_count && !busy_play) tl_drag_ahead(b, want_t);
         i64 want_key = b.seg_count && want_t && !busy_play ? tl_preview_want(b, tl.idx_dir, want_t) : 0;
         TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
         if ((want_key & 1) && resting) tl_sharp_want(b, tl.idx_dir, want_key, (i32)pw, (i32)ph);

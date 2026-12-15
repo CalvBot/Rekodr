@@ -2694,8 +2694,8 @@ TEST(test_play_engine)
     if (f) fputs(meta, f), fclose(f);
     T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=20:sample_rate=48000", stream));
 
-    bool keep_master = g_app.config.preview_master;
-    g_app.config.preview_master = false;
+    bool keep_copies = g_app.config.dev_scrub_copies;
+    g_app.config.dev_scrub_copies = true; // the preview copies where there are any
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     T(buffer_read(root, b) && b->seg_count == 8 && b->stream_count == 1);
     static PlayList l;
@@ -2746,7 +2746,7 @@ TEST(test_play_engine)
     play_list_free(&l);
     buffer_idx_free(b);
     free(b);
-    g_app.config.preview_master = keep_master;
+    g_app.config.dev_scrub_copies = keep_copies;
     remove_tree(root);
 }
 
