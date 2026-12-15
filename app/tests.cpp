@@ -6747,7 +6747,7 @@ TEST(test_gpu_fallbacks_forced)
 }
 
 // A GPU other than the first: with REKODR_TEST_GPU adapter=N Rekodr's test encodes, the scrub's decoding and clip
-// previews run on it. Here an AMD or Intel GPU next to the first: its own encoder passes the test encode (AMF or
+// previews run on it. Here an AMD or Intel GPU next to the first: its own encoder passes HEVC's test encode (AMF or
 // Quick Sync), it decodes the scrub's H.264, and a clip preview made on it has the right colours.
 TEST(test_gpu_second_adapter)
 {
@@ -6784,10 +6784,11 @@ TEST(test_gpu_second_adapter)
     swprintf(env, COUNT(env), L"adapter=%d", found);
     {
         TestGpuEnv e(env);
-        bool enc = capture_probe(family, "h264");
-        printf("test_gpu_second_adapter: GPU %d %s: %s H.264 test encode %s\n", found, name, VENDOR_KEYS[family],
-               enc ? "passed" : "failed");
-        T(enc && !capture_probe(family == VENDOR_NVENC ? VENDOR_AMF : VENDOR_NVENC, "h264"));
+        // HEVC: AMF's H.264 fails on the screen's BGRA textures on some AMD GPUs (printed, not checked)
+        bool h264 = capture_probe(family, "h264"), hevc = capture_probe(family, "hevc");
+        printf("test_gpu_second_adapter: GPU %d %s: %s test encodes: H.264 %s, HEVC %s\n", found, name,
+               VENDOR_KEYS[family], h264 ? "passed" : "failed", hevc ? "passed" : "failed");
+        T(hevc && !capture_probe(family == VENDOR_NVENC ? VENDOR_AMF : VENDOR_NVENC, "hevc"));
         bool gpu = false;
         T(test_gpu_scrub_frame(master, &gpu) && gpu);
         test_gpu_preview_true(master, preview, name);
