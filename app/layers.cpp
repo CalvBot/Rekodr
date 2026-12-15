@@ -377,6 +377,7 @@ struct LayerFileSeen {
     u64      id;                    // its file index: another when it was written whole again
     i64      size, read_to;         // its size, and the bytes read in whole lines
     FILETIME written;
+    bool     there;                 // found by this pickup's walk
 };
 static LayerFileSeen g_layer_seen[LAYER_MAX];
 static i32 g_layer_seen_count;
@@ -446,8 +447,9 @@ static void layer_seen_reload(LayerStore *ls, LayerSet *into, const Path &dir, c
 
 // Main's store, when the recorder writes the files (g_layers_read_only): what was written since it last looked.
 // A file that only grew has its new lines read; one written whole again (a held line ended, a prune, a new label)
-// or new is read whole. No file is opened when none changed, and the UI isn't woken: the Timeline slices the store
-// again as it draws. Main thread, once a second.
+// or new is read whole. A file that went away frees its slot and empties its layer, which keeps its index. No file is
+// opened when none changed, and the UI isn't woken: the Timeline slices the store again as it draws. Main thread,
+// once a second.
 static void layers_pickup()
 {
     if (!g_layers_read_only) return;
@@ -456,12 +458,14 @@ static void layers_pickup()
     Path dir = ls->dir;
     WIN32_FIND_DATAW fd;
     HANDLE find = FindFirstFileExW(path_join(dir, L"*.tsv").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0, 0);
-    if (find == INVALID_HANDLE_VALUE) return;
-    do {
+    if (find == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_NOT_FOUND) return;
+    for (i32 i = 0; i < g_layer_seen_count; i++) g_layer_seen[i].there = false;
+    if (find != INVALID_HANDLE_VALUE) do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         i64 size = (i64)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
         LayerFileSeen *seen = layer_seen_of(fd.cFileName);
         if (!seen) continue;
+        seen->there = true;
         if (seen->id && size == seen->size && !CompareFileTime(&fd.ftLastWriteTime, &seen->written)) continue;
         Path file = path_join(dir, fd.cFileName);
         u64 id = 0;
@@ -493,7 +497,13 @@ static void layers_pickup()
         Layer *l = 0;
         for (i32 k = 0; k < ls->set.count && !l; k++)
             if (!strcmp(ls->set.layers[k].name, seen->layer)) l = &ls->set.layers[k];
-        for (char *line = text; l && *line;) {
+        if (!l) { // not in the set: the lines aren't passed over, the file is read whole
+            ReleaseSRWLockExclusive(&ls->lock);
+            free(text);
+            layer_seen_reload(ls, 0, dir, fd.cFileName);
+            continue;
+        }
+        for (char *line = text; *line;) {
             char *nl = strchr(line, '\n');
             *nl = 0;
             if (nl > line && nl[-1] == '\r') nl[-1] = 0;
@@ -514,7 +524,19 @@ static void layers_pickup()
         seen->written = written;
         if (got != (size_t)want) seen->written = {}; // looked again next time
     } while (FindNextFileW(find, &fd));
-    FindClose(find);
+    if (find != INVALID_HANDLE_VALUE) FindClose(find);
+    for (i32 i = 0; i < g_layer_seen_count;) {
+        LayerFileSeen &gone = g_layer_seen[i];
+        if (gone.there) {
+            i++;
+            continue;
+        }
+        AcquireSRWLockExclusive(&ls->lock);
+        for (i32 k = 0; k < ls->set.count; k++)
+            if (gone.layer[0] && !strcmp(ls->set.layers[k].name, gone.layer)) layer_free_samples(&ls->set.layers[k]);
+        ReleaseSRWLockExclusive(&ls->lock);
+        gone = g_layer_seen[--g_layer_seen_count];
+    }
 }
 
 // A line still held when the files were last written was held by a Rekodr that has stopped: it ends where that

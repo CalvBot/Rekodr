@@ -12921,6 +12921,24 @@ TEST(test_layers_held)
     layers_pickup();
     T(g_layers.set.count == before + 1 && !strcmp(g_layers.set.layers[before].name, "test new") &&
       g_layers.set.layers[before].s[0].value == 5);
+    // A file that grew for a layer not in the set (it was full) is read whole: no line is passed over
+    Path other = layer_file(dir, "test new");
+    layer_free_samples(&g_layers.set.layers[before]);
+    g_layers.set.count = before;
+    {
+        FILE *f = _wfopen(other.s, L"ab");
+        fprintf(f, "%lld\t0\t6\t0\t\n", (long long)(T0 + 9950 * S));
+        fclose(f);
+    }
+    layers_pickup();
+    T(g_layers.set.count == before + 1 && g_layers.set.layers[before].count == 2 &&
+      g_layers.set.layers[before].s[1].value == 6);
+    // A file that went away frees its slot and empties its layer, which keeps its place
+    i32 slots = g_layer_seen_count;
+    T(DeleteFileW(other.s));
+    layers_pickup();
+    T(g_layer_seen_count == slots - 1 && g_layers.set.count == before + 1 && g_layers.set.layers[before].count == 0);
+    T(g_layers.set.layers[front].count == 1);
     g_layers_read_only = false;
     g_layer_seen_count = 0;
     fresh_store();
