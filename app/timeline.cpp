@@ -3482,7 +3482,7 @@ static void tl_colours_want(const TlCanvas &c)
     if (!g_tl_colw.thread) g_tl_colw.thread = thread_start(tl_col_thread, 0);
 }
 
-static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
+static const u32 TL_COL_LANE = 0x121212;
 // Footage whose colour isn't in yet: opaque and neutral, so no other row shows through
 static const u32 TL_COL_EMPTY = 0x2a2a2c;
 static const u32 TL_COL_SOUND_LANE = 0x1c1c1f; // the sound rows' ground: lighter, so the rows don't read as murky
