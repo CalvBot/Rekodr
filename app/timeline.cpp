@@ -3432,9 +3432,10 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
                 if (k < hn) from = ImMax(from, hz[k]);
             }
         });
+        // A faint white outline, as the app's other neutral edges
         f32 bw = floorf(ImMax(1.0f, kit_px(1)));
         dl->AddRect(ImVec2(floorf(xa) + bw / 2, floorf(y) + bw / 2), ImVec2(ceilf(xz) - bw / 2, floorf(y + h) - bw / 2),
-                    col32(TL_COL_VIDEO), TL_BAR_ROUND, 0, bw);
+                    col32(COL_WHITE, 0.2f), TL_BAR_ROUND, 0, bw);
     }
 }
 
