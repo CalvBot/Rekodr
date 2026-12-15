@@ -37,6 +37,14 @@
 // Markers go in at the moment Rekodr hears of them. Everything runs on one worker thread.
 
 static const u16 AM_GSI_PORT = 29771;
+
+// The port a Rekodr listens on for games: AM_GSI_PORT for the real one; a test copy (REKODR_HOME, `home` its hash)
+// one of its own from 29800 up, so it never holds the real one's port and two test copies rarely share one.
+static u16 am_gsi_port_for(u32 home)
+{
+    return home ? (u16)(29800 + home % 1000) : AM_GSI_PORT;
+}
+static u16 am_gsi_port() { return am_gsi_port_for(test_home_hash()); }
 static const wchar_t AM_GSI_CFG[] = L"gamestate_integration_rekodr.cfg";
 
 // A Game State Integration game: its Steam app, its folder under steamapps\common, the folder in it for the cfg
@@ -1325,7 +1333,7 @@ static i32 gsi_cfg_text(const AmGsi &g, const char *token, char *out, i32 cap)
                      "    }\n"
                      "    \"data\"\n"
                      "    {\n",
-                     AM_GSI_PORT, token);
+                     am_gsi_port(), token);
     for (const char *const *d = g.data; *d && n < cap; d++) n += snprintf(out + n, cap - n, "        \"%s\" \"1\"\n", *d);
     if (n < cap) n += snprintf(out + n, cap - n, "    }\n}\n");
     return n < cap ? n : cap - 1;
@@ -2264,7 +2272,7 @@ static DWORD WINAPI am_thread(void *)
             ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             sockaddr_in a = {};
             a.sin_family = AF_INET;
-            a.sin_port = htons(AM_GSI_PORT);
+            a.sin_port = htons(am_gsi_port());
             a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             BOOL excl = TRUE;
             if (ls != INVALID_SOCKET) setsockopt(ls, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&excl, sizeof excl);
@@ -2274,16 +2282,16 @@ static DWORD WINAPI am_thread(void *)
                 am_gsi_state(AM_PORT_BUSY);
                 if (!busy_said) {
                     char owner[MAX_PATH * 3 + 64];
-                    am_port_owner(AM_GSI_PORT, false, owner, sizeof owner);
+                    am_port_owner(am_gsi_port(), false, owner, sizeof owner);
                     log_line("markers: port %u is taken%s; games can't reach " APP_NAME ", trying again every 10 s",
-                             AM_GSI_PORT, owner);
+                             am_gsi_port(), owner);
                 }
                 busy_said = true;
                 gsi_retry = now_us() + 10000000;
             } else {
                 am_gsi_state(AM_READY);
                 busy_said = false;
-                log_line("markers: listening for games on port %u", AM_GSI_PORT);
+                log_line("markers: listening for games on port %u", am_gsi_port());
             }
         }
         if (!g_am.gsi_on && ls != INVALID_SOCKET) {

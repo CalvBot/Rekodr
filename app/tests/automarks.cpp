@@ -160,9 +160,18 @@ TEST(test_automarks)
     am_events_text(AM_KILL | AM_WIN, words, sizeof words);
     T(!strcmp(words, "kill,win") && am_events_parse(words, AM_GAMES[AMG_CS2].events) == (AM_KILL | AM_WIN));
 
-    char cfg[2048];
+    // The real Rekodr listens on 29771; a test copy on a port of its own, never that one
+    T(am_gsi_port_for(0) == 29771);
+    for (u32 h = 1; h < 5000; h += 7) {
+        u16 port = am_gsi_port_for(h);
+        T(port != 29771 && port >= 29800 && port < 30800);
+    }
+    T(test_home_hash() && am_gsi_port() == am_gsi_port_for(test_home_hash()) && am_gsi_port() != 29771);
+
+    char cfg[2048], uri[64];
+    snprintf(uri, sizeof uri, "\"uri\"       \"http://127.0.0.1:%u/\"", am_gsi_port());
     gsi_cfg_text(AM_GSI[0], "abc123", cfg, sizeof cfg);
-    T(strstr(cfg, "\"uri\"       \"http://127.0.0.1:29771/\"") && strstr(cfg, "\"token\" \"abc123\"") && strstr(cfg, "\"player_match_stats\" \"1\"") && strstr(cfg, "\"player_weapons\" \"1\"") && strstr(cfg, "\"heartbeat\" \"5.0\"") &&
+    T(strstr(cfg, uri) && strstr(cfg, "\"token\" \"abc123\"") && strstr(cfg, "\"player_match_stats\" \"1\"") && strstr(cfg, "\"player_weapons\" \"1\"") && strstr(cfg, "\"heartbeat\" \"5.0\"") &&
       !strcmp(cfg + strlen(cfg) - 8, "    }\n}\n"));
     gsi_cfg_text(AM_GSI[1], "abc123", cfg, sizeof cfg);
     T(AM_GSI[1].game == AMG_DOTA2 && strstr(cfg, "\"player\" \"1\"") && !strstr(cfg, "\"round\""));
