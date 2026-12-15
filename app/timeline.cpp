@@ -1554,8 +1554,20 @@ static void timeline_keyframes(const i64 *ts, i32 n)
 }
 
 // Main thread, once a second.
+// When the wheel last moved the play bar's volume, 0 once that is saved: the setting is written once the wheel has
+// rested half a second, or at quit, not on every notch.
+static i64 g_tl_volume_wheel_us;
+
+static void timeline_volume_flush(bool now)
+{
+    if (!g_tl_volume_wheel_us || (!now && now_us() - g_tl_volume_wheel_us < 500000)) return;
+    g_tl_volume_wheel_us = 0;
+    config_save(g_app.config, g_app.paths);
+}
+
 static void timeline_tick()
 {
+    timeline_volume_flush(false);
     Timeline &tl = g_app.timeline;
     tl_check_job();
     buffer_cache_trim();
@@ -7780,15 +7792,18 @@ static void screen_timeline()
             if (kit_icon_button(silent ? ICON_MUTE : ICON_VOLUME, "##tlmute", KIT_GHOST)) tl_mute_toggle();
             uit_target("Sound", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             ImGui::SetCursorScreenPos(ImVec2(vx + fh, ty));
-            bool moved = kit_slider("##tlvolume", &cfg.timeline_volume, 0, 1, vol_w, fh);
+            // Dimmed while muted
+            bool moved = kit_slider("##tlvolume", &cfg.timeline_volume, 0, 1, vol_w, fh, -1e9f, true,
+                                    cfg.timeline_muted ? COL_FAINT : COL_ACCENT);
             uit_target("Volume", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             f32 wheel = ImGui::IsItemHovered() ? ImGui::GetIO().MouseWheel : 0;
             if (wheel != 0) {
                 f32 v = cfg.timeline_volume + wheel * 0.05f;
                 cfg.timeline_volume = v < 0 ? 0 : v > 1 ? 1 : v;
-                moved = true;
-            }
-            if (moved) {
+                cfg.timeline_muted = false;
+                g_tl_volume_wheel_us = now_us(); // saved once the wheel rests
+                tl_volume_changed(false);
+            } else if (moved) {
                 cfg.timeline_muted = false;
                 tl_volume_changed(!ImGui::IsItemActive()); // a drag is saved when it ends
             } else if (ImGui::IsItemDeactivated()) config_save(cfg, g_app.paths);

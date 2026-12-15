@@ -657,9 +657,14 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         char exe[MAX_PATH], parent_exe[MAX_PATH], from[MAX_PATH * 2 + 96];
         proc_image_path(pid, exe, sizeof exe);
         proc_image_path(parent, parent_exe, sizeof parent_exe);
+        char started[MAX_PATH + 64];
+        if (!parent) str_set(started, "started by a process that has ended");
+        else if (!parent_exe[0])
+            snprintf(started, sizeof started, "started by pid %u, which has ended or can't be opened", parent);
+        else snprintf(started, sizeof started, "started by pid %u %s", parent, parent_exe);
         if (!pid) str_set(from, "WM_COPYDATA from a sender that didn't give its process id");
-        else snprintf(from, sizeof from, "WM_COPYDATA from pid %u %s, started by pid %u %s", pid, exe[0] ? exe : "?",
-                      parent, parent_exe[0] ? parent_exe : "?");
+        else snprintf(from, sizeof from, "WM_COPYDATA from pid %u %s, %s", pid, exe[0] ? exe : "(its exe unknown)",
+                      started);
         run_command(text, from);
         return TRUE;
     }
@@ -1016,6 +1021,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     g_main_running = false;
     live_save(true);
+    timeline_volume_flush(true);
     log_line("main: quitting");
     library_stop();
     automarks_stop();
