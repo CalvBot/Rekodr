@@ -1001,6 +1001,7 @@ struct CapRun {
     // AMF's H.264 fails on BGRA textures (AMF error 18 at every size): for it each frame is turned into NV12 on the
     // GPU first, by the video processor (preview.cpp's scaler), into a pool of the encoder's own
     PvScaler         nv12;
+    DXGI_FORMAT      nv12_in;   // the texture format the scaler was opened for
     AVBufferRef     *nv12_pool;
     AVFrame         *nv12_frame;
     f64              enc_ms;    // time spent encoding the master since the last report, and its frames
@@ -1033,19 +1034,27 @@ static bool cap_needs_nv12(const char *name, const AVFrame *like)
     return sw == AV_PIX_FMT_BGRA || sw == AV_PIX_FMT_RGBA;
 }
 
-// The video processor and an NV12 pool, on the frames' own device, for frames like `like`, the same size. False if
-// the GPU can't.
-static bool cap_nv12_open(CapRun *r, const AVFrame *like)
+// The video processor, on the frames' own device, for frames like `like` into NV12 the same size. False if the GPU
+// can't.
+static bool cap_nv12_scaler(CapRun *r, const AVFrame *like)
 {
     pv_scaler_free(&r->nv12);
-    av_buffer_unref(&r->nv12_pool);
     AVHWFramesContext *src = (AVHWFramesContext *)like->hw_frames_ctx->data;
     AVD3D11VADeviceContext *hw = (AVD3D11VADeviceContext *)src->device_ctx->hwctx;
     D3D11_TEXTURE2D_DESC td;
     ((ID3D11Texture2D *)like->data[0])->GetDesc(&td);
-    if (!pv_scaler_open(&r->nv12, hw, like->width, like->height, td.Format, pv_in_colours(like, td.Format),
-                        like->width, like->height))
-        return false;
+    r->nv12_in = td.Format;
+    return pv_scaler_open(&r->nv12, hw, like->width, like->height, td.Format, pv_in_colours(like, td.Format),
+                          like->width, like->height);
+}
+
+// The video processor (cap_nv12_scaler) and an NV12 pool, on the frames' own device, for frames like `like`, the
+// same size. False if the GPU can't.
+static bool cap_nv12_open(CapRun *r, const AVFrame *like)
+{
+    av_buffer_unref(&r->nv12_pool);
+    if (!cap_nv12_scaler(r, like)) return false;
+    AVHWFramesContext *src = (AVHWFramesContext *)like->hw_frames_ctx->data;
     r->nv12_pool = av_hwframe_ctx_alloc(src->device_ref);
     if (!r->nv12_pool) return false;
     AVHWFramesContext *fc = (AVHWFramesContext *)r->nv12_pool->data;
@@ -1279,12 +1288,25 @@ static void graph_set_monitor(char *graph, size_t size, u64 hmon)
 }
 
 // The capture built again from `graph` on the same device, its first frame in r->frame. The encoder and the segments
-// go on, so the new frames must be the same size and kind.
+// go on, so the new frames must be the same size and kind. With cap_nv12 they must be the same size and on the GPU:
+// the encoder keeps its NV12 pool, and the video processor is opened again when their texture format changed (HDR
+// turned on or off).
 static bool cap_renew(Capture *c, CapRun *r, const char *graph)
 {
     avfilter_graph_free(&r->graph);
     r->sink = 0;
     if (!cap_graph(c, r, graph, cap_on_gpu(c->spec)) || !cap_pull(c, r)) return false;
+    if (r->nv12_pool) {
+        const AVFrame *f = r->frame;
+        if (f->width != r->enc->width || f->height != r->enc->height || f->format != AV_PIX_FMT_D3D11 ||
+            !f->hw_frames_ctx)
+            return cap_fail(c, "the renewed capture", AVERROR(EINVAL));
+        D3D11_TEXTURE2D_DESC td;
+        ((ID3D11Texture2D *)f->data[0])->GetDesc(&td);
+        if (td.Format != r->nv12_in && !cap_nv12_scaler(r, f))
+            return cap_fail(c, "the renewed capture's video processor", AVERROR(ENOSYS));
+        return true;
+    }
     AVBufferRef *hw = av_buffersink_get_hw_frames_ctx(r->sink);
     AVPixelFormat sw = hw ? ((AVHWFramesContext *)hw->data)->sw_format : AV_PIX_FMT_NONE;
     AVPixelFormat enc_sw = r->enc->hw_frames_ctx ? ((AVHWFramesContext *)r->enc->hw_frames_ctx->data)->sw_format : AV_PIX_FMT_NONE;
