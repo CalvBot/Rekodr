@@ -1617,6 +1617,151 @@ TEST(test_save_av1)
     T(SHFileOperationW(&op) == 0);
 }
 
+// AV1 saves at their edges: a smart cut whose ends land on a keyframe or one frame past it, a clip inside one segment,
+// a smart cut while the recorder records H.264 over AV1 footage, and saves across the switch from H.264 to AV1 footage
+// and across a size change, which are made one H.264 stream at the larger size first (save_join). Each case prints
+// what it made: every frame there, one size throughout, and the codec and size its header says.
+TEST(test_save_av1_edges)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg) || !capture_probe(VENDOR_NVENC, "av1")) {
+        test_skip("test_save_av1_edges", "no AV1 recording here");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-av1edges-%u", temp, GetCurrentProcessId());
+    const i64 t0 = 1700000000000000ll;
+    // Three runs of 10 s back to back, 2 s segments, a keyframe every 60 frames: H.264 320x180, AV1 320x180,
+    // AV1 640x360
+    struct RunDef { const wchar_t *name; const char *codec, *size; i64 start; };
+    static const RunDef runs[] = {{L"run1", "h264_nvenc", "320x180", t0},
+                                  {L"run2", "av1_nvenc", "320x180", t0 + 10000000},
+                                  {L"run3", "av1_nvenc", "640x360", t0 + 20000000}};
+    for (const RunDef &r : runs) {
+        Path run = path_join(path_join(root, L"video"), r.name);
+        SHCreateDirectoryExW(0, run.s, 0);
+        FILE *af = _wfopen(path_join(run, L"anchor.txt").s, L"wb");
+        if (af) fprintf(af, "%lld 30", r.start), fclose(af);
+        char src[128];
+        snprintf(src, sizeof src, "testsrc2=size=%s:rate=30:duration=10", r.size);
+        wchar_t args[4096] = {};
+        const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", src,
+                                   "-c:v", r.codec, "-g", "60", "-bf", "0", "-pix_fmt", "yuv420p", "-f", "segment",
+                                   "-segment_time", "2", "-segment_format", "matroska", "-reset_timestamps", "0",
+                                   "-segment_list_type", "csv", "-segment_list"};
+        arg_list(args, COUNT(args), vid, COUNT(vid));
+        cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
+        cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
+        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
+    }
+    // Frames in a file's video, and whether FFmpeg decodes it without an error
+    // How many of a file's decoded frames are another size from its first, by showinfo's "s:WxH"
+    auto resized = [&](const char *file) {
+        static char said[1 << 20];
+        wchar_t c[2048] = {};
+        static const char *const head[] = {"-hide_banner", "-nostdin", "-i"};
+        arg_list(c, COUNT(c), head, COUNT(head));
+        cmd_arg8(c, COUNT(c), file);
+        static const char *const tail[] = {"-map", "0:v:0", "-vf", "showinfo", "-f", "null", "-"};
+        arg_list(c, COUNT(c), tail, COUNT(tail));
+        if (proc_run(ffmpeg.s, c, 60000, said, sizeof said) != 0) return -1;
+        char first[32] = {};
+        i32 other = 0;
+        for (const char *at = strstr(said, " s:"); at; at = strstr(at + 3, " s:")) {
+            char size[32] = {};
+            sscanf(at + 3, "%31s", size);
+            if (!first[0]) str_set(first, size);
+            else if (strcmp(first, size)) other++;
+        }
+        return other;
+    };
+    auto frames = [&](const char *file, bool *clean) {
+        Path list = path_join(root, L"frames.txt");
+        static char said[4096];
+        wchar_t c[2048] = {};
+        static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"};
+        arg_list(c, COUNT(c), head, COUNT(head));
+        cmd_arg8(c, COUNT(c), file);
+        static const char *const tail[] = {"-map", "0:v:0", "-fps_mode", "passthrough", "-f", "framecrc"};
+        arg_list(c, COUNT(c), tail, COUNT(tail));
+        cmd_arg(c, COUNT(c), list.s);
+        i32 rc = proc_run(ffmpeg.s, c, 60000, said, sizeof said);
+        i32 n = 0;
+        char line[512];
+        FILE *f = _wfopen(list.s, L"rb");
+        while (f && fgets(line, sizeof line, f))
+            if (line[0] != '#') n++;
+        if (f) fclose(f);
+        DeleteFileW(list.s);
+        *clean = rc == 0 && !said[0];
+        return n;
+    };
+    SaveWork *w = &g_save_work;
+    auto setup = [&](u32 id, i64 from, i64 to, const char *rec_encoder) {
+        memset(w, 0, sizeof *w);
+        w->req.audio = CLIP_AUDIO_DEFAULT;
+        w->cfg.buffer_dir = root;
+        w->cfg.work_dir = path_join(root, L"work");
+        w->cfg.save_dir = path_join(root, L"saved");
+        CreateDirectoryW(w->cfg.work_dir.s, 0);
+        str_set(w->cfg.codec, "av1");
+        w->cfg.vendor = VENDOR_NVENC;
+        str_set(w->cfg.rec_encoder, rec_encoder);
+        str_set(w->cfg.rec_opts, "g=60 bf=0");
+        w->cfg.rec_vendor = VENDOR_NVENC;
+        w->req.id = id;
+        w->req.kind = SAVE_CLIP;
+        w->req.from_us = t0 + from;
+        w->req.to_us = t0 + to;
+        w->req.exact = true;
+    };
+    struct Case { const char *what; i64 from, to; const char *enc; i32 want; const char *codec; i32 w; bool exact; };
+    static const Case cases[] = {
+        {"ends on keyframes (12 s to 16 s)", 12000000, 16000000, "av1_nvenc", 120, "av1", 320, true},
+        {"ends a frame past keyframes", 12033334, 16033334, "av1_nvenc", 120, "av1", 320, true},
+        {"inside one segment (12.5 s to 13.5 s)", 12500000, 13500000, "av1_nvenc", 30, "h264", 320, true},
+        {"AV1 footage, recorder on H.264 (11.3 s to 17.7 s)", 11300000, 17700000, "h264_nvenc", 192, "h264", 320, true},
+        {"across H.264 to AV1 (7.3 s to 13.7 s)", 7300000, 13700000, "av1_nvenc", 192, "h264", 320, true},
+        {"across 320x180 to 640x360 (17.3 s to 23.7 s)", 17300000, 23700000, "av1_nvenc", 192, "h264", 640, true},
+        {"all three runs, as recorded (0 s to 30 s)", 0, 30000000, "av1_nvenc", 900, "h264", 640, false},
+    };
+    static MediaProbe p;
+    char out[1024], err[256];
+    u32 id = 300;
+    for (const Case &k : cases) {
+        setup(id++, k.from, k.to, k.enc);
+        w->req.exact = k.exact;
+        u64 t = GetTickCount64();
+        i64 ev = save_run(w, out, sizeof out);
+        u64 ms = GetTickCount64() - t;
+        if (ev != SAVE_EV_DONE) {
+            printf("av1 edge: %s: failed (%s), %llu ms\n", k.what, out, ms);
+            T(ev == SAVE_EV_DONE);
+            continue;
+        }
+        Path made;
+        utf8_to_wide(out, made.s, MAX_PATH);
+        bool probed = media_probe(made, &p, err, sizeof err) && p.stream_count >= 1;
+        bool clean = false;
+        i32 n = frames(out, &clean), other = resized(out);
+        printf("av1 edge: %s: %s %dx%d, %d frames (want %d, %d of another size), %s, smart ends %d, %llu ms\n", k.what,
+               probed ? p.streams[0].codec : "?", probed ? p.streams[0].width : 0, probed ? p.streams[0].height : 0,
+               n, k.want, other, clean ? "decodes clean" : "decode errors", w->smart_ends, ms);
+        T(probed && clean && n == k.want && !other);
+        T(probed && !strcmp(p.streams[0].codec, k.codec) && p.streams[0].width == k.w);
+    }
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    T(SHFileOperationW(&op) == 0);
+}
+
 // A save over the recorder's 10 s Opus segments: the sound runs on across each join, sample for sample, and stays
 // where it was recorded to the end of the clip. An exact save starts and ends on its frames, the sound with it. A
 // Share's copy of the buffer is made from it too.

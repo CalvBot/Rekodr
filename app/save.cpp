@@ -29,6 +29,7 @@ enum SaveEventKind : i64 {
 static const i64 SEGMENT_US = 2000000; // video segment length
 static void recorder_flush(i64 to_us); // record.cpp
 static const i32 CAM_SAVE_GROUPS = 32;  // stretches of webcam footage one save takes; any after them stay black
+static const i32 JOIN_GROUPS = 32;      // stretches of one stream header a save joins (save_join); more fail it
 
 // What the worker needs from Config and Paths, copied on the main thread with every job.
 struct SaveSettings {
@@ -969,6 +970,8 @@ static void remove_work_files(const Path &dir, i32 streams)
     DeleteFileW(path_join(dir, L"cam.mkv").s);
     for (i32 i = 0; i < CAM_SAVE_GROUPS; i++) DeleteFileW(work_file(dir, L"cam%d.txt", i).s);
     DeleteFileW(path_join(dir, L"smart.txt").s);
+    DeleteFileW(path_join(dir, L"join.mkv").s);
+    for (i32 i = 0; i < JOIN_GROUPS; i++) DeleteFileW(work_file(dir, L"join%d.txt", i).s);
     for (i32 i = 0; i < 2; i++) {
         DeleteFileW(work_file(dir, L"end%d.txt", i).s);
         DeleteFileW(work_file(dir, L"end%d.mkv", i).s);
@@ -1271,6 +1274,132 @@ static i32 save_cam(SaveWork *w, const Path &work, i64 total_us)
     return 1;
 }
 
+// Footage whose stream header changes inside the save (the codec, the size, or the parameter sets) can't be joined
+// as recorded: FFmpeg's concat reads every segment as the first one's stream. Such a save's video is first made one
+// H.264 stream, <work>\join.mkv: each stretch of one header fitted into the largest size (black bars where its shape
+// differs), at the highest frame rate, cut to the clip (`head` and `tail` us off its ends) so the save copies it, and
+// video.txt then lists it alone. 0 = one header, nothing to do; 1 = made; -2 = cancelled; -1 = it failed (`out`).
+static i32 save_join(SaveWork *w, i32 first, i32 end, i64 head, i64 tail, i64 segs_total, const Path &work,
+                     char *out, i32 out_cap)
+{
+    const BufferIdx &b = w->buf;
+    Path video_dir = path_join(w->cfg.buffer_dir, L"video");
+    auto seg_file = [&](i32 i) {
+        wchar_t run[64], name[32];
+        utf8_to_wide(b.runs[b.segs[i].run].name, run, COUNT(run));
+        utf8_to_wide(b.segs[i].name, name, COUNT(name));
+        return path_join(path_join(video_dir, run), name);
+    };
+    // A group starts where a run starts with a header unlike the group's before it
+    struct Group { i32 from, to, w, h, fps; } groups[JOIN_GROUPS];
+    static StreamHead heads[2];
+    i32 n = 0;
+    for (i32 i = first; i < end; i++) {
+        if (i > first && b.segs[i].run == b.segs[i - 1].run) {
+            groups[n - 1].to = i + 1;
+            continue;
+        }
+        StreamHead &h = heads[n ? 1 : 0];
+        if (!stream_head(seg_file(i), &h)) {
+            if (!n) return 0; // unreadable: left to the save as it is
+            groups[n - 1].to = i + 1;
+            continue;
+        }
+        i32 fps = b.runs[b.segs[i].run].fps > 0 ? b.runs[b.segs[i].run].fps : w->cfg.rec_fps;
+        if (n && stream_heads_same(heads[0], h)) {
+            groups[n - 1].to = i + 1;
+            if (fps > groups[n - 1].fps) groups[n - 1].fps = fps;
+            continue;
+        }
+        if (n == JOIN_GROUPS) {
+            snprintf(out, out_cap, "the footage changes size or format more than %d times in this stretch",
+                     JOIN_GROUPS);
+            return -1;
+        }
+        if (n) heads[0] = h;
+        groups[n++] = {i, i + 1, h.w, h.h, fps};
+    }
+    if (n < 2) return 0;
+
+    i32 jw = 0, jh = 0, jfps = 0;
+    for (i32 k = 0; k < n; k++) {
+        if ((i64)groups[k].w * groups[k].h > (i64)jw * jh) jw = groups[k].w, jh = groups[k].h;
+        if (groups[k].fps > jfps) jfps = groups[k].fps;
+    }
+    jw &= ~1;
+    jh &= ~1;
+    if (jw < 16 || jh < 16 || jfps <= 0) {
+        snprintf(out, out_cap, "the footage's size or frame rate isn't known");
+        return -1;
+    }
+    for (i32 k = 0; k < n; k++) {
+        FILE *f = _wfopen(work_file(work, L"join%d.txt", k).s, L"wb");
+        if (!f) {
+            snprintf(out, out_cap, "couldn't write the save's work files");
+            return -1;
+        }
+        for (i32 i = groups[k].from; i < groups[k].to; i++) {
+            concat_line(f, seg_file(i).s);
+            fprintf(f, "inpoint %.6f\noutpoint %.6f\n", b.segs[i].inpoint, b.segs[i].outpoint);
+        }
+        fclose(f);
+    }
+    const char *pf = w->cfg.vendor == VENDOR_QSV ? "nv12" : "yuv420p";
+    w->graph_len = 0;
+    w->graph_full = false;
+    for (i32 k = 0; k < n; k++) {
+        graph_add(w, "[%d:v]setpts=PTS-STARTPTS,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:-1:-1,"
+                  "setsar=1", k, jw, jh, jw, jh);
+        if (groups[k].fps != jfps) graph_add(w, ",fps=%d", jfps);
+        graph_add(w, ",format=%s[p%d];\n", pf, k);
+    }
+    for (i32 k = 0; k < n; k++) graph_add(w, "[p%d]", k);
+    // Matroska keeps times to the millisecond, so the trim reaches 2 ms early to keep the frame it lands on
+    graph_add(w, "concat=n=%d:v=1:a=0,settb=1/%d,trim=start=%.6f", n, jfps, (f64)(head ? head - 2000 : 0) / 1e6);
+    if (tail) graph_add(w, ":end=%.6f", (f64)(segs_total - tail - 2000) / 1e6);
+    graph_add(w, ",setpts=PTS-STARTPTS[v]\n");
+    if (w->graph_full) {
+        snprintf(out, out_cap, "the video graph is too big");
+        return -1;
+    }
+    MediaJob &j = w->job;
+    media_job_reset(&j);
+    for (i32 k = 0; k < n; k++) media_add_input(&j, work_file(work, L"join%d.txt", k), true);
+    j.graph = w->graph;
+    MediaOut *o = media_add_output(&j, "v", false);
+    edit_encoder(o, w->cfg.vendor, 0);
+    o->fps = jfps;
+    o->is_default = true;
+    Path made = path_join(work, L"join.mkv");
+    j.out_path = made;
+    str_set(j.out_format, "matroska");
+    j.total_us = segs_total - head - tail;
+    // The join is the first half of the save's progress
+    i32 base = w->ff_span ? w->ff_from : 0, room = w->ff_span ? w->ff_span : 1000;
+    w->ff_from = base;
+    w->ff_span = room / 2;
+    char err[512];
+    i32 code = save_media(w, err, sizeof err);
+    w->ff_from = base + room / 2;
+    w->ff_span = room - room / 2;
+    for (i32 k = 0; k < n; k++) DeleteFileW(work_file(work, L"join%d.txt", k).s);
+    if (code == -2) return -2;
+    if (code) {
+        snprintf(out, out_cap, "%s", err[0] ? err : "ffmpeg failed");
+        return -1;
+    }
+    FILE *f = _wfopen(path_join(work, L"video.txt").s, L"wb");
+    if (!f) {
+        snprintf(out, out_cap, "couldn't write the save's work files");
+        return -1;
+    }
+    concat_line(f, made.s);
+    fclose(f);
+    log_line("save %u: the footage changes size or format %d times; made one %dx%d %d fps stream first, %.1f s",
+             w->req.id, n - 1, jw, jh, jfps, (f64)w->ff_ms / 1000);
+    return 1;
+}
+
 // A Share's or a link's copy made from the buffer's footage itself (save_range_copy): its encoder, bitrates and
 // picture size, from copy_plan.
 struct CopyPlan {
@@ -1469,6 +1598,17 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         fprintf(f, "inpoint %.6f\noutpoint %.6f\n", s.inpoint, s.outpoint);
     }
     fclose(f);
+    // Footage that changes size or format inside the save is made one stream first, already cut to the clip
+    i32 joined = save_join(w, first, end, head, tail, segs_total, work, out, out_cap);
+    if (joined == -2 || joined == -1) {
+        remove_work_files(work, 0);
+        return joined == -2 ? SAVE_EV_CANCELLED : SAVE_EV_FAILED;
+    }
+    if (joined == 1) {
+        head = tail = 0;
+        segs_total = total_us;
+        cut = false;
+    }
     Path audio_dir = path_join(w->cfg.buffer_dir, L"audio");
     for (i32 i = 0; i < w->stream_count; i++) {
         const AudioStreamInfo &st = b.streams[w->streams[i]];
@@ -1539,7 +1679,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         utf8_to_wide(b.runs[b.segs[first].run].name, run, COUNT(run));
         utf8_to_wide(b.segs[first].name, name, COUNT(name));
         f64 src_kbps = segs_total > 0 ? bytes * 8 / 1000.0 / (segs_total / 1e6) : 0;
-        if (!copy_plan(w, path_join(path_join(video_dir, run), name), total_us / 1e6, src_kbps, &plan, out, out_cap)) {
+        Path from = joined == 1 ? path_join(work, L"join.mkv") : path_join(path_join(video_dir, run), name);
+        if (!copy_plan(w, from, total_us / 1e6, src_kbps, &plan, out, out_cap)) {
             remove_work_files(work, w->stream_count);
             return SAVE_EV_FAILED;
         }
