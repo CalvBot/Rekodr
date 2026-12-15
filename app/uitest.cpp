@@ -1306,6 +1306,128 @@ static const UitStep UIT_FRAME_STEP[] = {
 };
 #undef UIT_STEP
 
+// For measuring what each Timeline state costs to draw (0304): each held 20 s while the copy records its test
+// picture, frames coming only as the app asks for them. Each state's frames, time and CPU go to the log, with
+// the wall clock, so GPU and power samples taken outside can be matched to it.
+static i64 g_uit_free_due; // while set, a wait draws only the app's own frames and one at this time
+static struct {
+    const char *name;
+    i64 t0, unix0;
+    u64 frame0, ui0, proc0;
+} g_uit_rd;
+static u64 uit_cpu_100ns(HANDLE h, bool thread)
+{
+    FILETIME c, e, k, u;
+    if (!(thread ? GetThreadTimes(h, &c, &e, &k, &u) : GetProcessTimes(h, &c, &e, &k, &u))) return 0;
+    return ((u64)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((u64)u.dwHighDateTime << 32 | u.dwLowDateTime);
+}
+static i64 uit_unix_ms()
+{
+    FILETIME f;
+    GetSystemTimePreciseAsFileTime(&f);
+    return (i64)(((u64)f.dwHighDateTime << 32 | f.dwLowDateTime) / 10000 - 11644473600000ULL);
+}
+static void uit_rd_mark(const char *next)
+{
+    i64 t = now_us(), unix_ms = uit_unix_ms();
+    u64 ui = uit_cpu_100ns(GetCurrentThread(), true), proc = uit_cpu_100ns(GetCurrentProcess(), false);
+    if (g_uit_rd.name) {
+        f64 ms = (t - g_uit_rd.t0) / 1000.0;
+        u64 frames = g_uit.frame - g_uit_rd.frame0;
+        log_line("uitest: redraw: %s: %.0f ms, %llu frames, %.1f a second, UI thread %.1f%%, process %.1f%% "
+                 "(of one core), unix ms %lld-%lld", g_uit_rd.name, ms, frames, frames * 1000.0 / ms,
+                 (ui - g_uit_rd.ui0) / 100.0 / ms, (proc - g_uit_rd.proc0) / 100.0 / ms, g_uit_rd.unix0, unix_ms);
+    }
+    g_uit_rd = {next, t, unix_ms, g_uit.frame, ui, proc};
+}
+static bool uit_rd_held()
+{
+    i64 end = g_uit_rd.t0 + 20 * 1000000LL;
+    g_uit_free_due = now_us() < end ? end : 0;
+    return !g_uit_free_due;
+}
+// Idle: Live off, the view still on 5 minutes ending a minute back, the playhead in it
+static void uit_rd_idle()
+{
+    Timeline &tl = g_app.timeline;
+    tl_live_to(false, now_us());
+    tl.playhead_us = tl.idx->newest_us - 120 * 1000000LL;
+    tl.view_span_us = 5 * 60 * 1000000LL;
+    tl.view_end_us = tl.idx->newest_us - 60 * 1000000LL;
+    uit_rd_mark("idle");
+}
+// Eases: the same view zoomed between 1 and 3 minutes every 0.5 s
+static i64 g_uit_rd_next;
+static void uit_rd_eases_start() { g_uit_rd_next = now_us(); uit_rd_mark("eases (a zoom every 0.5 s)"); }
+static bool uit_rd_eases()
+{
+    Timeline &tl = g_app.timeline;
+    i64 now = now_us(), end = g_uit_rd.t0 + 20 * 1000000LL;
+    if (now >= end) {
+        g_uit_free_due = 0;
+        return true;
+    }
+    if (now >= g_uit_rd_next) {
+        i64 mid = tl.view_end_us - tl.view_span_us / 2;
+        tl.view_span_us = tl.view_span_us == 60 * 1000000LL ? 180 * 1000000LL : 60 * 1000000LL;
+        tl.view_end_us = mid + tl.view_span_us / 2;
+        g_uit_rd_next += 500000;
+    }
+    g_uit_free_due = ImMin(g_uit_rd_next, end);
+    return false;
+}
+// Live on 20 s, following now
+static void uit_rd_live()
+{
+    Timeline &tl = g_app.timeline;
+    tl.view_span_us = 20 * 1000000LL;
+    tl_live_to(true, now_us());
+    uit_rd_mark("Live, following now on 20 s");
+}
+// Live off there: the view holds still and the recording goes on past its right edge
+static void uit_rd_live_off()
+{
+    tl_live_to(false, now_us());
+    uit_rd_mark("Live off on 20 s, the view still");
+}
+static void uit_rd_play_place()
+{
+    uit_rd_mark(0);
+    uit_play_place();
+}
+static void uit_rd_play() { uit_rd_mark("Play on 5 minutes"); }
+static void uit_rd_scrub()
+{
+    tl_play_stop();
+    uit_scrub_view();
+    uit_rd_mark("scrubbing (drags back and forth on 5 minutes)");
+}
+static void uit_rd_end() { uit_rd_mark(0); }
+static const UitStep UIT_REDRAW[] = {
+    {UIT_WAIT, 0, uit_recording, "the test copy records and the Timeline has its footage", 30000},
+    {UIT_WAIT, 0, uit_recorded, "8 s of the test picture recorded", 12000},
+    {UIT_DO, 0, 0, 0, 0, uit_rd_idle},
+    {UIT_WAIT, 0, uit_rd_held, "idle held 20 s", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_rd_eases_start},
+    {UIT_WAIT, 0, uit_rd_eases, "eases for 20 s", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_rd_live},
+    {UIT_WAIT, 0, uit_rd_held, "Live held 20 s", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_rd_live_off},
+    {UIT_WAIT, 0, uit_rd_held, "Live off held 20 s", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_rd_play_place},
+    {UIT_WAIT, 0, uit_parked, "Play is parked at the playhead", 5000},
+    {UIT_CLICK, "Play"},
+    {UIT_DO, 0, 0, 0, 0, uit_rd_play},
+    {UIT_WAIT, 0, uit_rd_held, "Play held 20 s", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_rd_scrub},
+    uit_scrub_drag("Video row", 2500, 280, 200), uit_scrub_drag("Video row", 2500, 200, 280),
+    uit_scrub_drag("Video row", 2500, 280, 200), uit_scrub_drag("Video row", 2500, 200, 280),
+    uit_scrub_drag("Video row", 2500, 280, 200), uit_scrub_drag("Video row", 2500, 200, 280),
+    uit_scrub_drag("Video row", 2500, 280, 200), uit_scrub_drag("Video row", 2500, 200, 280),
+    {UIT_DO, 0, 0, 0, 0, uit_rd_end},
+    {UIT_END},
+};
+
 // For shots and clips of the Timeline's source switch: each side held 2 s around a slow drag, then Options >
 // Recording, where the Frame cache row shows
 static f64 g_uit_hold_at;
@@ -1367,6 +1489,7 @@ static const struct {
     {"repeat", UIT_REPEAT},
     {"shots", UIT_SHOTS},
     {"frame-step", UIT_FRAME_STEP},
+    {"redraw", UIT_REDRAW},
 };
 
 // `uitest <script>`: starts it, in a test copy only
@@ -1465,7 +1588,9 @@ static void uit_frame()
     // frames), and at least every 50 ms for the script's waits
     // While the live edge is measured, only the Timeline's own timed frames come (the edge's pixel steps), and one a
     // second at least for the wait
-    if ((g_uit_play.on || g_uit_live.on) && g_uit.steps[g_uit.step].op == UIT_WAIT) {
+    if (g_uit_free_due && g_uit.steps[g_uit.step].op == UIT_WAIT) {
+        if (!g_app.ui.frame_due || g_uit_free_due < g_app.ui.frame_due) g_app.ui.frame_due = g_uit_free_due;
+    } else if ((g_uit_play.on || g_uit_live.on) && g_uit.steps[g_uit.step].op == UIT_WAIT) {
         i64 due = now_us() + (g_uit_live.on ? 1000000 : 50000);
         if (!g_app.ui.frame_due || due < g_app.ui.frame_due) g_app.ui.frame_due = due;
     } else ui_wake(2);
