@@ -642,8 +642,23 @@ static void ui_set_scale(f32 scale)
 
 static void ui_frame();
 
+// Windows sends the wheel and the mouse to the window under the pointer even when another window has the focus, but
+// Alt, Ctrl and Shift only to the focused one, so without this Alt+wheel over an unfocused Rekodr scrolls instead of
+// zooming. While Rekodr isn't in front, the modifiers come from the keyboard itself on each wheel turn and mouse move,
+// which also lets go of one released elsewhere.
+static void ui_unfocused_modifiers(HWND hwnd, UINT msg)
+{
+    if (msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL && msg != WM_MOUSEMOVE) return;
+    if (!ImGui::GetCurrentContext() || GetForegroundWindow() == hwnd) return;
+    ImGuiIO &io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
+    io.AddKeyEvent(ImGuiMod_Shift, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+    io.AddKeyEvent(ImGuiMod_Alt, (GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+}
+
 static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    ui_unfocused_modifiers(hwnd, msg);
     if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) {
         ui_wake();
         return 1;
