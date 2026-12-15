@@ -653,9 +653,12 @@ static void ui_unfocused_modifiers(HWND hwnd, UINT msg)
     io.AddKeyEvent(ImGuiMod_Alt, (GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
 }
 
+static void tl_zoom_key_message(UINT msg, WPARAM wp, LPARAM lp); // timeline.cpp
+
 static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     ui_unfocused_modifiers(hwnd, msg);
+    tl_zoom_key_message(msg, wp, lp);
     if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) {
         ui_wake();
         return 1;
@@ -2679,6 +2682,8 @@ static void help_window()
             {"Right-click Save clip", "Share it (at a lower size too), or save and edit it"},
             {"[Delete]", "Delete the selected footage for good (asks first)"},
             {"[+] / [-]", "Zoom in / out"},
+            {"[\\]", "The whole recording; again, back to the view before"},
+            {"[Shift]+[\\]", "Zoom in close around the playhead"},
             {"[Home]", "Live on / off"},
         };
         static const HelpRow sharing[] = {

@@ -811,6 +811,65 @@ static const UitStep UIT_BANDS[] = {
     {UIT_END},
 };
 
+// The zoom keys, pressed as the window's key messages press them, 3 s apart: \ out to the whole buffer and back,
+// Shift+\ in around the playhead, then \ out and back to that close view. Each way back lands on the view it left.
+static void tl_zoom_key(i32 k); // timeline.cpp
+static u64 g_uit_zk_t0;
+static i32 g_uit_zk_n;
+static i64 g_uit_zk_end, g_uit_zk_span;
+static void uit_zk_start()
+{
+    Timeline &tl = g_app.timeline;
+    i64 newest = tl.idx->seg_count ? tl.idx->segs[tl.idx->seg_count - 1].end_us : now_us();
+    tl.follow = false;
+    tl.playhead_us = newest - 150 * 1000000LL; // out of view
+    tl.view_span_us = 120 * 1000000LL;
+    tl.view_end_us = newest - 10 * 1000000LL;
+    g_uit_zk_t0 = GetTickCount64() + 2000;
+    g_uit_zk_n = 0;
+}
+static bool uit_zk_back_to(const char *what)
+{
+    const Timeline &tl = g_app.timeline;
+    bool ok = tl.view_end_us == g_uit_zk_end && tl.view_span_us == g_uit_zk_span;
+    if (!ok)
+        log_line("uitest: the view ends %.3f s after the one left and is %.3f s long, not %.3f s",
+                 (tl.view_end_us - g_uit_zk_end) / 1e6, tl.view_span_us / 1e6, g_uit_zk_span / 1e6);
+    uit_check(ok, what);
+    return ok;
+}
+// One step every 0.5 s or 3 s, by the schedule: a press, or a look at where it went
+static bool uit_zk_pressed()
+{
+    static const i32 at_ms[] = {0, 3000, 3500, 6000, 6500, 9000, 12000, 12500, 15500};
+    if (g_uit_zk_n >= (i32)COUNT(at_ms)) return true;
+    if (GetTickCount64() < g_uit_zk_t0 + (u64)at_ms[g_uit_zk_n]) return false;
+    Timeline &tl = g_app.timeline;
+    switch (g_uit_zk_n++) {
+    case 0: // \: out to the whole buffer, from the view kept to come back to
+    case 5:
+        g_uit_zk_end = tl.view_end_us, g_uit_zk_span = tl.view_span_us;
+        tl_zoom_key(1);
+        break;
+    case 1: // \ again: back
+    case 6: tl_zoom_key(1); break;
+    case 2: uit_zk_back_to("\\ went back to the view before the whole buffer"); break;
+    case 3: tl_zoom_key(2); break; // Shift+\.
+    case 4:
+        uit_check(tl.view_span_us < 60 * 1000000LL && tl.view_end_us - tl.view_span_us / 2 == tl.playhead_us,
+                  "Shift+\\ zoomed in around the playhead");
+        break;
+    case 7: uit_zk_back_to("\\ went back to the close view"); break;
+    default: break;
+    }
+    return false;
+}
+static const UitStep UIT_ZOOM_KEYS[] = {
+    {UIT_DO, 0, 0, 0, 0, uit_zk_start},
+    {UIT_WAIT, 0, uit_zk_pressed, "the zoom keys pressed", 20000},
+    {UIT_END},
+};
+
 // Ready to scrub: the row on, a stretch scrubbed twice, and the row covers what was scrubbed
 static f64 tl_ready_seconds(i32 *count);
 static u64 tl_ready_asked();
@@ -1478,6 +1537,7 @@ static const struct {
     {"scrub", UIT_SCRUB},
     {"live-waves", UIT_LIVE_WAVES},
     {"bands", UIT_BANDS},
+    {"zoom-keys", UIT_ZOOM_KEYS},
     {"ready", UIT_READY},
     {"pages", UIT_PAGES},
     {"library", UIT_LIBRARY},

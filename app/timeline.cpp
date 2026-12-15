@@ -2508,6 +2508,83 @@ static void tl_fit_press(const BufferIdx &b, bool has_sel, i64 now)
     g_tl_fitted = has_sel && !g_tl_fitted;
 }
 
+// The \ key: the whole buffer, and pressed again the view it left, as it was. Any other zoom or pan in between
+// forgets that view, so the next press shows the whole buffer again.
+static struct TlFitBack {
+    bool back;                 // the next press goes back to `end` and `span`
+    i64  end, span;            // the view before the whole buffer
+    bool follow;
+    i64  fit_end, fit_span;    // the whole buffer's view, to see whether it was left
+    bool fit_follow;
+} g_tl_fit_back;
+
+// Whether the view is still the one shown at end and span (one following now moves with it). Rounding as the view
+// is kept in the buffer moves it by a few us, far under a pixel: that still counts as the same view.
+static bool tl_view_still(i64 end, i64 span, bool follow)
+{
+    const Timeline &tl = g_app.timeline;
+    i64 slack = span / 4096 + 1;
+    return llabs(tl.view_span_us - span) <= slack && tl.follow == follow &&
+           (follow || llabs(tl.view_end_us - end) <= slack);
+}
+
+static void tl_fit_toggle(const BufferIdx &b, i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    TlFitBack &f = g_tl_fit_back;
+    if (f.back && tl_view_still(f.fit_end, f.fit_span, f.fit_follow)) {
+        tl.view_end_us = f.end;
+        tl.view_span_us = f.span;
+        tl.follow = f.follow;
+        tl_clamp_view(now);
+        f.back = false;
+        log_line("timeline: zoom key: back to the view before");
+        return;
+    }
+    f = {true, tl.view_end_us, tl.view_span_us, tl.follow};
+    tl_zoom_all(b, now);
+    log_line("timeline: zoom key: the whole buffer");
+    f.fit_end = tl.view_end_us, f.fit_span = tl.view_span_us, f.fit_follow = tl.follow;
+}
+
+// Shift+\: this much in view, around the playhead, wherever it is. A view at Live keeps following.
+static const i64 TL_CLOSE_SPAN = 15 * TL_SEC;
+
+static void tl_zoom_playhead(i64 at, i64 now)
+{
+    Timeline &tl = g_app.timeline;
+    tl.view_span_us = TL_CLOSE_SPAN;
+    tl.view_end_us = at + TL_CLOSE_SPAN / 2;
+    tl.follow = false;
+    tl_clamp_view(now);
+    g_tl_fit_back.back = false;
+    log_line("timeline: zoom key: close around the playhead");
+}
+
+// The \ key, wherever it is on this keyboard layout (VkKeyScan), from the window's messages: 1 pressed as it types
+// \, 2 with Shift added. Windows sends keys only to the window with the focus, so these work only then.
+static i32 g_tl_backslash;
+
+// A press of \ (1) or Shift+\ (2), for the next frame
+static void tl_zoom_key(i32 k)
+{
+    g_tl_backslash = k;
+    ui_wake();
+}
+
+static void tl_zoom_key_message(UINT msg, WPARAM wp, LPARAM lp)
+{
+    if ((msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN) || (lp & (1 << 30))) return; // a held key's repeats aren't presses
+    if (g_app.ui.screen != SCREEN_TIMELINE) return;
+    SHORT scan = VkKeyScanW(L'\\');
+    if (scan == -1 || (WPARAM)(scan & 0xff) != wp) return;
+    i32 needs = (scan >> 8) & 7; // what typing \ takes: 1 Shift, 2 Ctrl, 4 Alt (Ctrl+Alt: AltGr)
+    bool shift = GetKeyState(VK_SHIFT) < 0, ctrl = GetKeyState(VK_CONTROL) < 0, alt = GetKeyState(VK_MENU) < 0;
+    if (ctrl != ((needs & 2) != 0) || alt != ((needs & 4) != 0)) return;
+    if (shift == ((needs & 1) != 0)) tl_zoom_key(1);
+    else if (shift) tl_zoom_key(2);
+}
+
 static i64 replay_local_us(const SYSTEMTIME &local); // replays.cpp
 
 // A time in the bar being typed: the playhead's, In or Out. `base` is the time it started from, whose day
@@ -2834,7 +2911,12 @@ static void tl_keys(i64 now)
 {
     Timeline &tl = g_app.timeline;
     ImGuiIO &io = ImGui::GetIO();
-    if (io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
+    i32 backslash = g_tl_backslash; // taken each frame, so a press while typing or in a popup is dropped
+    g_tl_backslash = 0;
+    if (io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        if (backslash) log_line("timeline: zoom key dropped (%s)", io.WantTextInput ? "typing" : "a popup is open");
+        return;
+    }
     // Keyboard navigation would act on these too (Enter pressing the focused button), so the timeline owns them.
     static const ImGuiKey owned[] = {ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_UpArrow, ImGuiKey_DownArrow,
                                      ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_Space};
@@ -2870,6 +2952,8 @@ static void tl_keys(i64 now)
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) tl_zoom(0.5, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) tl_zoom(2, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) tl_live_set(tl.playhead_us != 0, now);
+    if (backslash == 1) tl_fit_toggle(*tl.idx, now);
+    if (backslash == 2) tl_zoom_playhead(tl_playhead(), now);
 }
 
 // The ruler's tick step: the smallest that leaves `min_px` between labels.

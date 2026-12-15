@@ -5676,6 +5676,67 @@ TEST(test_timeline_fit)
     tl.sel_in = in, tl.sel_out = out, tl.follow = follow;
 }
 
+// \ shows the whole buffer and, pressed again, the view before it exactly; a zoom or pan in between makes the next
+// press show the whole buffer again. Shift+\ shows 15 s around the playhead, even one out of view.
+TEST(test_timeline_fit_toggle)
+{
+    static BufferIdx b;
+    b = {};
+    Timeline &tl = g_app.timeline;
+    BufferIdx *idx = tl.idx;
+    i64 span = tl.view_span_us, end = tl.view_end_us, play = tl.playhead_us;
+    bool follow = tl.follow;
+    i64 t0 = 1000 * TL_SEC, now = t0 + 3600 * TL_SEC, all = 3600 * TL_SEC * 30 / 28;
+    b.oldest_us = t0, b.newest_us = now;
+    tl.idx = &b;
+    g_tl_fit_back = {};
+    tl.playhead_us = t0 + 600 * TL_SEC;
+    tl.follow = false;
+    tl.view_span_us = 90 * TL_SEC;
+    tl.view_end_us = t0 + 700 * TL_SEC;
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == all && !tl.follow);
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == 90 * TL_SEC && tl.view_end_us == t0 + 700 * TL_SEC && !tl.follow); // exactly as it was
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == all);
+    tl.view_end_us += 1; // moved a us as the view is kept in the buffer: still the whole buffer's view
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == 90 * TL_SEC && tl.view_end_us == t0 + 700 * TL_SEC);
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == all);
+    tl_zoom(0.5, tl.view_end_us - tl.view_span_us / 2, now); // a zoom in between
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == all); // the whole buffer again, not the view before
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == all / 2); // back to the zoomed view it left
+
+    // A view following now goes back to following
+    tl.playhead_us = 0;
+    tl.follow = true;
+    tl.view_span_us = 20 * TL_SEC;
+    tl_clamp_view(now);
+    tl_fit_toggle(b, now);
+    tl_fit_toggle(b, now);
+    T(tl.follow && tl.view_span_us == 20 * TL_SEC && tl.view_end_us == now + 20 * TL_SEC / 30);
+
+    // Shift+\, with the playhead out of view: centred on it
+    tl.playhead_us = t0 + 100 * TL_SEC;
+    tl_fit_toggle(b, now);
+    tl_zoom_playhead(tl.playhead_us, now);
+    T(tl.view_span_us == 15 * TL_SEC && !tl.follow);
+    T(tl.view_end_us - tl.view_span_us / 2 == tl.playhead_us);
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == all); // the zoom in forgot the view to go back to
+    // At Live, it keeps following now
+    tl.playhead_us = 0;
+    tl_zoom_playhead(now, now);
+    T(tl.follow && tl.view_span_us == 15 * TL_SEC);
+
+    g_tl_fit_back = {};
+    tl.idx = idx, tl.view_span_us = span, tl.view_end_us = end, tl.playhead_us = play, tl.follow = follow;
+}
+
 // In and Out leave Pin active's lanes alone: the view zoomed to them still looks for sound where the view was, and
 // moving the view another way (a pan) looks in the view again. The zoom out to the whole buffer is such a move.
 TEST(test_tl_pin_keeps_on_zoom_to_sel)
