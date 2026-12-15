@@ -3090,7 +3090,7 @@ static void tl_runs_take(const BufferIdx &b)
 // the pixels to decode). Each colour is taken as it comes. Those that come in for footage in view show
 // only as one continuous fill (tl_fill_*).
 
-static const u32 TL_COL_NONE = 0x01000000; // a segment that gave no colour: kept, so not asked for again
+static const u32 TL_COL_NONE = EXPORT_COLOUR_NONE; // a segment with no picture to give: kept, so not asked again
 static const u32 TL_COL_FILE = 0x434c0004;  // colours.bin's first 4 bytes: the colour pick (media_prominent) made it
 
 struct TlColRun {
@@ -3202,10 +3202,11 @@ static bool      g_tl_col_taken[EXPORT_COLOURS_MAX]; // answers taken so far
 static u64       g_tl_col_asked_ms;          // when the batch was asked for
 static u64       g_tl_col_wait_until;        // after a worker that failed
 
-// Each answer as the worker gives it: written to colours.bin, then handed to main
-static void tl_col_answer(i32 i, u32 c, void *)
+// Answer `i` into its run's colours.bin, unless it couldn't be read now (0): that one is asked for again when Rekodr
+// next starts
+static void tl_col_write(i32 i, u32 c)
 {
-    if (!c) c = TL_COL_NONE;
+    if (!c) return;
     AcquireSRWLockShared(&g_tl.lock);
     Path bin = g_tl_colw.bins[i];
     i32 num = g_tl_colw.num[i];
@@ -3220,8 +3221,14 @@ static void tl_col_answer(i32 i, u32 c, void *)
         if (num >= 0 && SetFilePointerEx(h, at, 0, FILE_BEGIN)) WriteFile(h, &c, 4, &wrote, 0);
         CloseHandle(h);
     }
+}
+
+// Each answer as the worker gives it: written to colours.bin (tl_col_write), then handed to main
+static void tl_col_answer(i32 i, u32 c, void *)
+{
+    tl_col_write(i, c);
     AcquireSRWLockExclusive(&g_tl.lock);
-    g_tl_colw.out[i] = c;
+    g_tl_colw.out[i] = c ? c : TL_COL_NONE; // either way not asked for again while Rekodr runs
     g_tl_colw.have[i] = true;
     ReleaseSRWLockExclusive(&g_tl.lock);
     ui_wake();

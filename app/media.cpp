@@ -2788,11 +2788,13 @@ static void media_prominent(const u8 *px, i32 n, u8 bgr[3])
 
 // The most prominent colour of a file's first picture, for the Timeline's colour strip: its first keyframe decoded
 // on one thread without the deblocking filter, shrunk to 32x18, and its most prominent colour (media_prominent).
-// bgr gets blue, green and red.
-static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap)
+// bgr gets blue, green and red. *none is set when the file opened but has no picture to give (no video, or no frame
+// in it): a lasting answer, unlike a file that couldn't be opened, which may be locked or short of memory for now.
+static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap, bool *none)
 {
     media_init();
     err[0] = 0;
+    *none = false;
     char p[MAX_PATH * 3], b[AV_ERROR_MAX_STRING_SIZE];
     wide_to_utf8(path.s, p, sizeof p);
     AVFormatContext *f = 0;
@@ -2812,6 +2814,7 @@ static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap)
     vs = av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
     if (vs < 0) {
         snprintf(err, err_cap, "no picture");
+        *none = true;
         goto done;
     }
     {
@@ -2844,6 +2847,7 @@ static bool media_colour(const Path &path, u8 bgr[3], char *err, i32 err_cap)
     }
     if (!got) {
         snprintf(err, err_cap, "no frame");
+        *none = true;
         goto done;
     }
     sws = sws_getContext(fr->width, fr->height, (AVPixelFormat)fr->format, CW, CH, AV_PIX_FMT_BGRA, SWS_AREA, 0, 0, 0);

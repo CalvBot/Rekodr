@@ -15,7 +15,7 @@
 //                 (i32), the error (EXPORT_ERR bytes), then n frames, the oldest first, each its time (f64) and
 //                 w * h BGRA pixels.
 //   EXPORT_COLOURS n (i32) and n Paths: media_colour of each. The answer, as each is read: 4 bytes, blue, green, red
-//                 and 1 if read (0 if not).
+//                 and 1 if read, 2 if the file has no picture to give, 0 if it couldn't be read now.
 //   EXPORT_SCRUB  nothing more: then ScrubAsks, one at a time, for as long as main keeps stdin open. Each answer is a
 //                 ScrubAnswer, then w * h BGRA pixels if it's ok (media.cpp's scrub_frame).
 
@@ -272,6 +272,9 @@ static bool export_frames(const Path &path, f64 at_s, i32 max_w, i32 max_h, i32 
 // it couldn't read, else 0xff000000 | the colour as 0xRRGGBB; `each` (when given) gets each one as it comes, in order.
 // False if the worker stopped before the end.
 static const i32 EXPORT_COLOURS_MAX = 64;
+// export_colours' answer for a file with no picture to give (0: one that couldn't be read now)
+static const u32 EXPORT_COLOUR_NONE = 0x01000000;
+
 static bool export_colours(const Path *files, i32 n, u32 *out, void (*each)(i32 i, u32 c, void *ctx) = 0,
                            void *ctx = 0)
 {
@@ -284,7 +287,8 @@ static bool export_colours(const Path *files, i32 n, u32 *out, void (*each)(i32 
     i32 got = 0;
     u8 c[4];
     for (; got < n && export_read(p.out, c, 4); got++) {
-        if (c[3]) out[got] = 0xff000000u | (u32)c[2] << 16 | (u32)c[1] << 8 | c[0];
+        if (c[3] == 1) out[got] = 0xff000000u | (u32)c[2] << 16 | (u32)c[1] << 8 | c[0];
+        else if (c[3] == 2) out[got] = EXPORT_COLOUR_NONE;
         if (each) each(got, out[got], ctx);
     }
     if (proc_wait(&p, 1000) < 0) proc_kill(&p);
@@ -701,9 +705,10 @@ static i32 export_colours_job(DWORD id)
     for (i32 i = 0; i < n; i++) {
         u8 c[4] = {};
         char err[EXPORT_ERR];
-        c[3] = media_colour(files[i], c, err, sizeof err);
-        if (!c[3]) log_line("export %lu: colour of %ls failed: %s", id, files[i].s, err);
-        read += c[3];
+        bool none;
+        c[3] = media_colour(files[i], c, err, sizeof err, &none) ? 1 : none ? 2 : 0;
+        if (c[3] != 1) log_line("export %lu: colour of %ls failed: %s", id, files[i].s, err);
+        read += c[3] == 1;
         export_put(c, 4);
     }
     log_line("export %lu: %d of %d colours in %llu ms", id, read, n, GetTickCount64() - started);

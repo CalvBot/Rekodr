@@ -8695,6 +8695,16 @@ TEST(test_colour_file)
     if (f) fclose(f);
     T(n >= 0 && g_tl_col_runs[n].n == 3 && g_tl_col_runs[n].c[0] == 0xff102030u &&
       g_tl_col_runs[n].c[1] == TL_COL_NONE && g_tl_col_runs[n].c[2] == 0);
+    // An answer that couldn't be read now isn't kept; one with no picture to give is
+    g_tl_colw.bins[0] = g_tl_colw.bins[1] = path_join(new_dir, L"colours.bin");
+    g_tl_colw.num[0] = 5, g_tl_colw.num[1] = 6;
+    tl_col_write(0, 0);
+    tl_col_write(1, TL_COL_NONE);
+    u32 back[8] = {};
+    f = _wfopen(path_join(new_dir, L"colours.bin").s, L"rb");
+    size_t nb = f ? fread(back, 4, 8, f) : 0;
+    if (f) fclose(f);
+    T(nb == 8 && back[6] == 0 && back[7] == TL_COL_NONE);
     for (i32 i = keep_n; i < g_tl_col_run_n; i++) free(g_tl_col_runs[i].c);
     g_tl_col_run_n = keep_n;
     remove_tree(root);
