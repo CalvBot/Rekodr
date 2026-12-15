@@ -726,6 +726,7 @@ extern "C" const PIMAGE_TLS_CALLBACK g_main_tls_callback = main_tls_callback;
 
 static LONG WINAPI on_crash(EXCEPTION_POINTERS *info)
 {
+    g_main_running = false; // the crash's own lines say how it ended
     u32 code = (u32)info->ExceptionRecord->ExceptionCode;
     log_line("main: crashed (0x%08x at %p) on thread %lu", code, info->ExceptionRecord->ExceptionAddress,
              GetCurrentThreadId());

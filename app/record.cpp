@@ -450,8 +450,9 @@ static DWORD WINAPI rr_pipe_thread(void *)
         DisconnectNamedPipe(h);
         link_close(&g_rr.link);
         DWORD code = STILL_ACTIVE;
-        if (main_proc) {
-            WaitForSingleObject(main_proc, 2000);
+        if (main_proc) { // a main that's going is gone within moments; one that stays (it reconnects) holds it 0.5 s
+            HANDLE w[2] = {main_proc, g_rr.stop};
+            WaitForMultipleObjects(2, w, FALSE, 500);
             if (!GetExitCodeProcess(main_proc, &code)) code = STILL_ACTIVE;
             CloseHandle(main_proc);
         }
