@@ -18,6 +18,7 @@ enum TimelineEventKind : i64 {
     TL_EV_INDEX,   // b = how long the read took, ms
     TL_EV_PREVIEW, // a frame (or a failure) is waiting in g_tl
     TL_EV_PEAKS,   // waveform reads are waiting in g_tl_peak_io
+    TL_EV_WAVES,   // waveform chunks were built for streams that had none (g_tl_wavew.built)
 };
 
 enum { TL_ERASE_NONE, TL_ERASE_RUNNING, TL_ERASE_DONE, TL_ERASE_FAILED }; // Timeline::erase_step
@@ -664,12 +665,14 @@ static i64 tl_want_frame(i64 t, bool exact)
 // Main thread: events, the tick, saving
 
 static void tl_peaks_take();
+static void tl_waves_take();
 
 static void timeline_on_event(const Event &e)
 {
     if (e.a == TL_EV_INDEX) tl_take_index(e.b);
     else if (e.a == TL_EV_PREVIEW) tl_take_preview();
     else if (e.a == TL_EV_PEAKS) tl_peaks_take();
+    else if (e.a == TL_EV_WAVES) tl_waves_take();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4115,6 +4118,299 @@ static void tl_peak_sums_take(const BufferIdx &b)
     g_tl_sum_count = b.stream_count;
 }
 
+// Waveform chunks a stream lacks (footage recorded without them) are built from its sound, a_<n>.mka, on a thread
+// of its own at low priority while the Timeline is shown: the streams in view first, then the rest, each newest
+// chunk first. A chunk whose last segment may still be written (the newest of a stream being recorded) waits until
+// it isn't. A stream found whole isn't looked at again until Rekodr starts, one being recorded each 30 s. The
+// caches of a stream that got a chunk are read again.
+enum { TL_WAVE_STREAMS = 2048, TL_WAVE_BUILT = 64 };
+static const i64 TL_AUDIO_SEG_FRAMES = 10 * AUDIO_RATE; // a sound segment: 10 s
+
+struct TlWaveStream {
+    char dir[128];
+    i64  start_us;
+    bool open;    // being recorded
+    bool in_view;
+};
+static struct {
+    SRWLOCK            lock;
+    CONDITION_VARIABLE wake;
+    HANDLE             thread;
+    Path               buffer;
+    TlWaveStream       want[TL_WAVE_STREAMS]; // the main thread's latest list, in the order to look
+    i32                want_n;
+    i64                view_a, view_z;
+    i32                wave_ms;
+    bool               fresh;                 // the list changed since the thread took it
+    char               built[TL_WAVE_BUILT][128]; // streams that got a chunk, for the main thread
+    i32                built_n;
+} g_tl_wavew;
+
+// The worker's own record of each stream looked at
+struct TlWaveSeen {
+    char dir[128];
+    u64  tick;  // when last looked at
+    bool whole; // every chunk it can have is there
+};
+
+// Sound segment `path` decoded into chunk values `v` (n of them, `per` frames each) from frame `at` of the chunk.
+// The stream's first segment starts after its encoder's priming. False if it can't be read.
+static bool tl_wave_decode(const Path &path, bool first, i64 at, i64 per, u8 *v, i64 n, i64 *end_value)
+{
+    char p[MAX_PATH * 3];
+    wide_to_utf8(path.s, p, sizeof p);
+    AVFormatContext *f = 0;
+    AVCodecContext *dec = 0;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *fr = av_frame_alloc();
+    bool ok = pkt && fr && avformat_open_input(&f, p, 0, 0) >= 0 && avformat_find_stream_info(f, 0) >= 0;
+    i32 as = ok ? av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, 0, 0) : -1;
+    const AVCodec *c = as >= 0 ? avcodec_find_decoder(f->streams[as]->codecpar->codec_id) : 0;
+    dec = c ? avcodec_alloc_context3(c) : 0;
+    AVDictionary *opts = 0;
+    av_dict_set(&opts, "flags2", "+skip_manual", 0); // a later segment's codec delay is no priming (audio.cpp)
+    ok = dec && avcodec_parameters_to_context(dec, f->streams[as]->codecpar) >= 0 && avcodec_open2(dec, c, &opts) >= 0;
+    av_dict_free(&opts);
+    i64 skip = ok && first ? f->streams[as]->codecpar->initial_padding : 0, pos = at;
+    float peak = 0;
+    auto take = [&](AVFrame *x) {
+        i32 ch = x->ch_layout.nb_channels;
+        bool planar = av_sample_fmt_is_planar((AVSampleFormat)x->format);
+        if (x->format != AV_SAMPLE_FMT_FLT && x->format != AV_SAMPLE_FMT_FLTP) return;
+        for (i32 i = 0; i < x->nb_samples; i++) {
+            if (skip > 0) { skip--; continue; }
+            float m = 0;
+            for (i32 k = 0; k < ch && k < 2; k++) {
+                float s = planar ? ((const float *)x->extended_data[k])[i] : ((const float *)x->data[0])[i * ch + k];
+                s = fabsf(s);
+                m = s > m ? s : m;
+            }
+            peak = m > peak ? m : peak;
+            if (++pos % per) continue;
+            i64 value = pos / per - 1;
+            if (value >= 0 && value < n) v[value] = (u8)(sqrtf(peak > 1 ? 1 : peak) * 255 + 0.5f);
+            if (value + 1 > *end_value) *end_value = value + 1;
+            peak = 0;
+        }
+    };
+    while (ok && av_read_frame(f, pkt) >= 0) {
+        if (pkt->stream_index == as && avcodec_send_packet(dec, pkt) >= 0)
+            while (avcodec_receive_frame(dec, fr) >= 0) take(fr);
+        av_packet_unref(pkt);
+    }
+    if (ok && avcodec_send_packet(dec, 0) >= 0)
+        while (avcodec_receive_frame(dec, fr) >= 0) take(fr);
+    avcodec_free_context(&dec);
+    avformat_close_input(&f);
+    av_frame_free(&fr);
+    av_packet_free(&pkt);
+    return ok;
+}
+
+// Builds stream `dir`'s chunk k from its sound segments `nums` (n of them, all in the chunk), finished: its levels
+// and header as wave_chunk_close leaves them. Written under another name, then put in place.
+static bool tl_wave_build(const Path &dir, i64 start_us, i64 k, const i32 *nums, i32 n, i32 ms)
+{
+    i64 per = AUDIO_RATE / 1000 * ms, cap = wave_buf_values(ms), end = 0;
+    i64 size[WAVE_MAX_LEVELS], at[WAVE_MAX_LEVELS], bytes;
+    i32 levels = wave_layout(cap, size, at, &bytes);
+    u8 *t = (u8 *)calloc((size_t)bytes, 1);
+    if (!t) return false;
+    for (i32 i = 0; i < n; i++) {
+        wchar_t name[32];
+        swprintf(name, COUNT(name), L"a_%05d.mka", nums[i]);
+        i64 at_frame = (nums[i] - k * WAVE_CHUNK_SEGS) * TL_AUDIO_SEG_FRAMES;
+        tl_wave_decode(path_join(dir, name), nums[i] == 0, at_frame, per, t,
+                       cap, &end);
+    }
+    bool ok = end > 0;
+    if (ok) {
+        levels = wave_layout(end, size, at, &bytes); // the finest stays where it is; the levels above go after it
+        wave_build_levels(t, size, at, levels);
+        Path part = path_join(dir, L"w_build.part");
+        HANDLE h = CreateFileW(part.s, GENERIC_READ | GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        ok = h != INVALID_HANDLE_VALUE;
+        if (ok) {
+            ok = wave_head_write(h, ms, 1, levels, start_us + k * WAVE_BUF_CHUNK_US, end) &&
+                 wave_file_io(h, true, sizeof(WaveHead), t, bytes);
+            CloseHandle(h);
+        }
+        // Never over a chunk that appeared meanwhile (one being recorded)
+        ok = ok && MoveFileExW(part.s, wave_chunk_path(dir, k).s, 0);
+        if (!ok) DeleteFileW(part.s);
+    }
+    free(t);
+    return ok;
+}
+
+// One stream looked at: builds its newest missing chunk, those in [view_a, view_z) first with `view`. True when
+// it built one; *whole when it has every chunk it can have.
+static bool tl_wave_stream(const Path &buffer, const TlWaveStream &w, bool view, i64 view_a, i64 view_z, i32 ms,
+                           bool *whole)
+{
+    *whole = false;
+    Path dir = tl_stream_dir(buffer, w.dir);
+    static i32 nums[1 << 16];
+    static u8 has_chunk[(1 << 16) / WAVE_CHUNK_SEGS + 1];
+    i32 n = 0, newest = -1;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW(path_join(dir, L"a_*.mka").s, &fd);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    do {
+        i32 num = _wtoi(fd.cFileName + 2);
+        if (num >= 0 && num < COUNT(nums) && n < COUNT(nums)) nums[n++] = num, newest = num > newest ? num : newest;
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+    memset(has_chunk, 0, sizeof has_chunk);
+    f = FindFirstFileW(path_join(dir, L"w_*.wave").s, &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            i64 k = _wtoi64(fd.cFileName + 2);
+            if (k >= 0 && k < COUNT(has_chunk)) has_chunk[k] = 1;
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+    i64 last_k = newest < 0 ? -1 : newest / WAVE_CHUNK_SEGS;
+    i64 pick = -1;
+    bool missing = false;
+    for (i64 k = last_k; k >= 0; k--) {
+        if (has_chunk[k] || (w.open && k == last_k)) continue;
+        bool any = false;
+        for (i32 i = 0; i < n && !any; i++) any = nums[i] / WAVE_CHUNK_SEGS == k;
+        if (!any) continue;
+        missing = true;
+        i64 a = w.start_us + k * WAVE_BUF_CHUNK_US, z = a + WAVE_BUF_CHUNK_US;
+        if (view && (z <= view_a || a >= view_z)) continue;
+        pick = k;
+        break;
+    }
+    *whole = !missing && !w.open;
+    if (pick < 0) return false;
+    static i32 in[WAVE_CHUNK_SEGS];
+    i32 m = 0;
+    for (i32 i = 0; i < n && m < WAVE_CHUNK_SEGS; i++)
+        if (nums[i] / WAVE_CHUNK_SEGS == pick) in[m++] = nums[i];
+    return tl_wave_build(dir, w.start_us, pick, in, m, ms);
+}
+
+static DWORD WINAPI tl_wave_thread(void *)
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    static TlWaveStream list[TL_WAVE_STREAMS];
+    static TlWaveSeen seen[TL_WAVE_STREAMS];
+    static Path buffer;
+    i32 seen_n = 0;
+    for (;;) {
+        AcquireSRWLockExclusive(&g_tl_wavew.lock);
+        if (!g_tl_wavew.fresh) SleepConditionVariableSRW(&g_tl_wavew.wake, &g_tl_wavew.lock, 30000, 0);
+        g_tl_wavew.fresh = false;
+        i32 n = g_tl_wavew.want_n;
+        memcpy(list, g_tl_wavew.want, sizeof list[0] * n);
+        i64 va = g_tl_wavew.view_a, vz = g_tl_wavew.view_z;
+        i32 ms = g_tl_wavew.wave_ms;
+        if (_wcsicmp(buffer.s, g_tl_wavew.buffer.s)) buffer = g_tl_wavew.buffer, seen_n = 0;
+        ReleaseSRWLockExclusive(&g_tl_wavew.lock);
+        // In view first, then the rest; a chunk at a time, so a new list is taken up soon
+        bool built = false;
+        for (i32 pass = 0; pass < 2 && !built; pass++)
+            for (i32 i = 0; i < n && !built; i++) {
+                const TlWaveStream &w = list[i];
+                if (pass == 0 && !w.in_view) continue;
+                TlWaveSeen *s = 0;
+                for (i32 j = 0; j < seen_n && !s; j++)
+                    if (!strcmp(seen[j].dir, w.dir)) s = &seen[j];
+                if (!s && seen_n < COUNT(seen)) s = &seen[seen_n++], *s = {}, str_set(s->dir, w.dir);
+                u64 now = GetTickCount64();
+                if (s && (s->whole || (s->tick && pass == 1 && now - s->tick < 30000))) continue;
+                bool whole = false;
+                built = tl_wave_stream(buffer, w, pass == 0, va, vz, ms, &whole);
+                if (s && pass == 1) s->tick = now, s->whole = whole;
+                if (!built) continue;
+                if (s) s->tick = 0; // more of it, maybe
+                AcquireSRWLockExclusive(&g_tl_wavew.lock);
+                if (g_tl_wavew.built_n < TL_WAVE_BUILT) str_set(g_tl_wavew.built[g_tl_wavew.built_n++], w.dir);
+                g_tl_wavew.fresh = true; // look again at once
+                ReleaseSRWLockExclusive(&g_tl_wavew.lock);
+                Event e = {};
+                e.kind = EV_TIMELINE;
+                e.a = TL_EV_WAVES;
+                event_post(e);
+            }
+    }
+}
+
+// The streams of the index drawn, for the worker: those reaching into the view first, each set newest first. Sent
+// when the index or the view's place changed, at most twice a second.
+static void tl_waves_want(const BufferIdx &b, const Path &buffer, i64 view_a, i64 view_z, i64 now)
+{
+    static const BufferIdx *sent_b;
+    static i64 sent_a, sent_z;
+    static u64 sent_tick;
+    u64 tick = GetTickCount64();
+    if (&b == sent_b && sent_a == view_a && sent_z == view_z && tick - sent_tick < 30000) return;
+    if (tick - sent_tick < 500) return;
+    sent_b = &b, sent_a = view_a, sent_z = view_z, sent_tick = tick;
+    if (!g_tl_wavew.thread) {
+        InitializeSRWLock(&g_tl_wavew.lock);
+        InitializeConditionVariable(&g_tl_wavew.wake);
+    }
+    AcquireSRWLockExclusive(&g_tl_wavew.lock);
+    i32 n = 0;
+    for (i32 pass = 0; pass < 2; pass++)
+        for (i32 st = b.stream_count - 1; st >= 0 && n < TL_WAVE_STREAMS; st--) {
+            const AudioStreamInfo &info = b.streams[st];
+            if (!info.seg_count) continue;
+            const AudioSeg &last = b.audio_segs[info.first_seg + info.seg_count - 1];
+            i64 end = last.open ? now : last.end_us;
+            bool in_view = end > view_a && info.start_us < view_z;
+            if (in_view != (pass == 0)) continue;
+            TlWaveStream &w = g_tl_wavew.want[n++];
+            str_set(w.dir, info.dir);
+            w.start_us = info.start_us;
+            w.open = last.open;
+            w.in_view = in_view;
+        }
+    g_tl_wavew.want_n = n;
+    g_tl_wavew.view_a = view_a;
+    g_tl_wavew.view_z = view_z;
+    g_tl_wavew.wave_ms = wave_ms_valid(g_app.config.wave_ms);
+    g_tl_wavew.buffer = buffer;
+    g_tl_wavew.fresh = true;
+    WakeConditionVariable(&g_tl_wavew.wake);
+    ReleaseSRWLockExclusive(&g_tl_wavew.lock);
+    if (!g_tl_wavew.thread) g_tl_wavew.thread = thread_start(tl_wave_thread, 0);
+}
+
+// Streams that got a chunk: their waveforms are read again, from the start
+static void tl_waves_take()
+{
+    char built[TL_WAVE_BUILT][128];
+    i32 n = 0;
+    AcquireSRWLockExclusive(&g_tl_wavew.lock);
+    n = g_tl_wavew.built_n;
+    memcpy(built, g_tl_wavew.built, sizeof built[0] * n);
+    g_tl_wavew.built_n = 0;
+    ReleaseSRWLockExclusive(&g_tl_wavew.lock);
+    if (!n) return;
+    g_tl_peak_io.gen++; // a read under way may be from before the chunk
+    for (i32 i = 0; i < n; i++) {
+        for (TlPeaks &q : g_tl_peaks)
+            if (q.dir[0] && !strcmp(q.dir, built[i])) free(q.v), q = {};
+        for (TlFine &q : g_tl_fine)
+            if (q.dir[0] && !strcmp(q.dir, built[i])) free(q.v), q = {};
+        for (i32 k = 0; k < g_tl_sum_count; k++) {
+            TlPeakSum &q = g_tl_sums[k];
+            if (strcmp(q.dir, built[i])) continue;
+            free(q.c1);
+            free(q.c2);
+            q.c1 = q.c2 = 0;
+            q.count = q.cap = 0;
+            q.read_tick = 0;
+        }
+    }
+    ui_wake(2);
+}
+
 // Footage was deleted (erase.cpp, which makes the next buffer read a whole one): the frames and waveforms are read
 // again.
 static void timeline_on_erase(const Event &e)
@@ -5838,6 +6134,7 @@ static void screen_timeline()
     // Sound: when each app had a stream open, faintly, and over it the loudest of the lane's apps at each moment
     g_tl_peaks_frame++;
     g_tl_sum_reads = 0;
+    tl_waves_want(b, tl.idx_dir, c.start, view_end, now);
     // A column per screen pixel
     enum { TL_WAVE_COLUMNS = 8192 };
     static f32 lane_peak[COUNT(tl.rows)][TL_WAVE_COLUMNS];
@@ -5981,6 +6278,7 @@ static void screen_timeline()
             const f32 *cv = lane_cov[k][i];
             if (hh < 1 * s || cv[1] <= cv[0]) continue;
             dl->AddRectFilled(ImVec2(cv[0], floor_y - hh), ImVec2(cv[1], floor_y), col);
+            g_uit_seen.wave_cols++;
         }
     }
 

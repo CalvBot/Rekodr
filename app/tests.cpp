@@ -1217,6 +1217,83 @@ TEST(test_buffer_wave)
     SHFileOperationW(&op);
 }
 
+// A stream with sound but no waveform chunks gets them built from its segments: in view first, then newest first,
+// never the chunk a stream being recorded still writes, never over a chunk that is there.
+TEST(test_wave_backfill)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_wave_backfill", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-backfill-%u", temp, GetCurrentProcessId());
+    Path stream = path_join(path_join(root, L"audio"), L"s1");
+    SHCreateDirectoryExW(0, stream.s, 0);
+    // 25 s: silent but for a tone at half scale from 12 s to 12.5 s
+    T(test_audio_stream(ffmpeg, "aevalsrc='if(between(t,12,12.5),0.5*sin(2*PI*440*t),0)':d=25:s=48000", stream));
+    const i64 t0 = 1700000000000000ll;
+    TlWaveStream ws = {};
+    str_set(ws.dir, "s1");
+    ws.start_us = t0;
+    bool whole = true;
+    // Being recorded, its only chunk is still being written
+    ws.open = true;
+    T(!tl_wave_stream(root, ws, false, 0, 0, 1, &whole) && !whole && !path_exists(wave_chunk_path(stream, 0).s));
+    ws.open = false;
+    T(tl_wave_stream(root, ws, false, 0, 0, 1, &whole) && !whole);
+    T(!tl_wave_stream(root, ws, false, 0, 0, 1, &whole) && whole);
+    WaveChunk c;
+    T(wave_chunk_open(wave_chunk_path(stream, 0), false, &c) && !c.open && c.ms == 1 && c.start_us == t0 &&
+      c.values >= 24990 && c.values <= 25040);
+    static u8 l0[25000];
+    u8 l9[64] = {};
+    T(wave_chunk_level(&c, 0, 0, c.values, l0) == c.values && wave_chunk_level(&c, 9, 0, 64, l9) > 0);
+    // ffmpeg spreads the mono tone over two channels at -3 dB
+    u8 loud = (u8)(sqrtf(0.5f * 0.7071f) * 255 + 0.5f), quiet = 0, tone = 255, top = 0;
+    for (i64 i = 0; i < c.values; i++) {
+        if (i < 11990 || i >= 12520) quiet = l0[i] > quiet ? l0[i] : quiet;
+        if (i >= 12010 && i < 12490) tone = l0[i] < tone ? l0[i] : tone;
+    }
+    for (u8 v : l9) top = v > top ? v : top;
+    T(quiet < 20 && tone > loud - 30 && tone < loud + 30 && l9[12000 / 512] == top && top >= tone);
+    wave_chunk_shut(&c);
+    i32 n = 0;
+    u8 *pk = tl_peaks_read(root, "s1", 0, &n);
+    T(pk && n == (i32)((c.values + 63) / 64) && pk[12200 / 64] > loud - 30 && pk[5000 / 64] < 20);
+    free(pk);
+
+    // Two chunks missing (the second's segment copied in at 10 min): the one in view, then the newest
+    CopyFileW(path_join(stream, L"a_00001.mka").s, path_join(stream, L"a_00061.mka").s, FALSE);
+    DeleteFileW(wave_chunk_path(stream, 0).s);
+    T(!tl_wave_stream(root, ws, true, t0 + WAVE_BUF_CHUNK_US * 3, t0 + WAVE_BUF_CHUNK_US * 4, 1, &whole));
+    T(tl_wave_stream(root, ws, true, t0 + 5000000, t0 + 6000000, 1, &whole));
+    T(path_exists(wave_chunk_path(stream, 0).s) && !path_exists(wave_chunk_path(stream, 1).s));
+    DeleteFileW(wave_chunk_path(stream, 0).s);
+    T(tl_wave_stream(root, ws, false, 0, 0, 5, &whole));
+    T(wave_chunk_open(wave_chunk_path(stream, 1), false, &c) && !c.open && c.ms == 5 &&
+      c.start_us == t0 + WAVE_BUF_CHUNK_US && c.values > 3990 && c.values <= 4010);
+    wave_chunk_shut(&c);
+    T(!path_exists(wave_chunk_path(stream, 0).s));
+    T(tl_wave_stream(root, ws, false, 0, 0, 5, &whole) && path_exists(wave_chunk_path(stream, 0).s));
+    T(!tl_wave_stream(root, ws, false, 0, 0, 5, &whole) && whole);
+    // Nothing left under another name
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW(path_join(stream, L"*.part").s, &fd);
+    T(f == INVALID_HANDLE_VALUE);
+    if (f != INVALID_HANDLE_VALUE) FindClose(f);
+    SHFILEOPSTRUCTW op = {};
+    static wchar_t from[MAX_PATH + 2];
+    memset(from, 0, sizeof from);
+    wcscpy(from, root.s);
+    op.wFunc = FO_DELETE;
+    op.pFrom = from;
+    op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+}
+
 // Delete footage (erase.cpp): video segments over the stretch go, sound over it is silenced exactly, the rest stays.
 TEST(test_erase)
 {

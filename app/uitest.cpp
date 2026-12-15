@@ -70,6 +70,7 @@ struct UitTarget {
 struct UitSeen {
     i32 colour_steps;  // the Timeline's colour strip: steps drawn with a colour
     i32 thumbs;        // the Timeline's video row: frames drawn
+    i32 wave_cols;     // the Timeline's waveform: columns drawn
     u8  preview;       // the Timeline's preview showed: 0 nothing, 1 a still frame, 2 the playing video, 3 live
     u32 player_frames; // the playing video's frames shown so far, with preview 2
     i64 frame_key;     // the still frame's key (tl_frame_store: odd for an exact frame), 0 with none
@@ -627,6 +628,29 @@ static const UitStep UIT_VIDEO_ROW[] = {
     {UIT_WAIT, 0, uit_row_shown, "the video row shows its colours or frames", 60000},
     {UIT_END},
 };
+// The waveform of footage whose chunks were taken away (uitest.ps1 leaves the copy's streams only their sound): the
+// Timeline builds chunks for what's in view and draws them
+static bool uit_waves_built()
+{
+    const Timeline &tl = g_app.timeline;
+    if (!tl.idx || g_uit_seen_last.wave_cols <= 0) return false;
+    for (i32 st = 0; st < tl.idx->stream_count; st++) {
+        wchar_t wdir[128];
+        utf8_to_wide(tl.idx->streams[st].dir, wdir, COUNT(wdir));
+        WIN32_FIND_DATAW fd;
+        HANDLE f = FindFirstFileW(path_join(path_join(path_join(tl.idx_dir, L"audio"), wdir), L"w_*.wave").s, &fd);
+        if (f == INVALID_HANDLE_VALUE) continue;
+        FindClose(f);
+        return true;
+    }
+    return false;
+}
+static const UitStep UIT_WAVES[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_WAIT, 0, uit_waves_built, "waveform chunks are built from the sound and drawn", 60000},
+    {UIT_END},
+};
 static const UitStep UIT_VIDEO_STYLE_KEPT[] = {
     {UIT_WAIT, 0, uit_colours_kept, "Prominent colours is still picked after a restart", 3000},
     {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows after a restart", 60000},
@@ -784,6 +808,7 @@ static const struct {
     {"video-style", UIT_VIDEO_STYLE},
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
     {"video-row", UIT_VIDEO_ROW},
+    {"waves", UIT_WAVES},
     {"play", UIT_PLAY},
     {"scrub", UIT_SCRUB},
     {"pages", UIT_PAGES},
