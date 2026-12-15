@@ -17,24 +17,27 @@
 //       line says the range it saved (us since 1970), so a client can match it to what it asked for; trimmed means
 //       the buffer didn't reach back to the start asked for.
 //
-// One thread waits for clients and each client has a thread reading its commands, which go to the main thread as
-// EV_COMMAND events. Lines are written by the main thread (and the first state line by the accepting thread), all
-// under the lock; a client that doesn't read is dropped rather than waited for.
+// The recorder (record.cpp) serves it, so it is there while main is down. One thread waits for clients and each
+// client has a thread reading its commands, which go to the recorder's thread as EV_COMMAND events; the recorder
+// hands them to main while main is up (record.cpp rr_run). Main makes the state and saved lines and sends them to
+// the recorder ("out"), which writes them to the clients; while main is down the recorder makes its own. Lines are
+// written under the lock; a client that doesn't read is dropped rather than waited for.
 
 struct PipeServer {
     SRWLOCK lock;        // clients and state
     HANDLE  clients[8];  // 0 = free
     char    names[8][32]; // what each client said it is ("streamdeck"); "" = it hasn't
     HANDLE  stop;        // set when Rekodr quits
-    HANDLE  thread;      // the accepting thread
+    HANDLE  thread;      // the accepting thread (the recorder's; main has none)
     HANDLE  write_done;  // for overlapped writes (one at a time, under the lock)
     wchar_t name[64];
-    char    state[2048]; // the last state line, sent to each client as it connects
+    char    state[2048]; // the last state line, sent to each client as it connects (main: sent to the recorder)
+    volatile LONG seen_keys, seen_all; // main: the clients the recorder last told of, Stream Deck and all
 };
 static PipeServer g_pipe;
 
-// Call with the lock held. A client that can't take the line within a quarter of a second is disconnected (its
-// reading thread then closes it).
+// Call with the lock held. A client that has gone, or can't take the line within a quarter of a second, is
+// disconnected (its reading thread then closes it).
 static void pipe_write(HANDLE h, const char *text)
 {
     OVERLAPPED ov = {};
@@ -42,29 +45,53 @@ static void pipe_write(HANDLE h, const char *text)
     ResetEvent(ov.hEvent);
     DWORD n = 0;
     if (WriteFile(h, text, (DWORD)strlen(text), &n, &ov)) return;
-    if (GetLastError() == ERROR_IO_PENDING && WaitForSingleObject(ov.hEvent, 250) == WAIT_OBJECT_0) return;
-    CancelIoEx(h, &ov);
-    GetOverlappedResult(h, &ov, &n, TRUE);
+    if (GetLastError() == ERROR_IO_PENDING) { // only a write under way is waited for: a failed one never ends
+        if (WaitForSingleObject(ov.hEvent, 250) == WAIT_OBJECT_0) return;
+        CancelIoEx(h, &ov);
+        GetOverlappedResult(h, &ov, &n, TRUE);
+    }
     DisconnectNamedPipe(h);
 }
 
-// Sends one line (ending in \n) to every client.
+static bool recorder_pipe_out(const char *line); // record.cpp
+
+// Sends one line (ending in \n) to every client: from the recorder straight, from main through the recorder. A state
+// line goes only when it differs from the last one.
 static void pipe_send(const char *line)
 {
-    if (!g_pipe.thread) return;
+    static const char STATE[] = "{\"type\":\"state\"";
+    bool state = !strncmp(line, STATE, sizeof STATE - 1);
     AcquireSRWLockExclusive(&g_pipe.lock);
-    for (i32 i = 0; i < COUNT(g_pipe.clients); i++)
-        if (g_pipe.clients[i]) pipe_write(g_pipe.clients[i], line);
+    if (state && !strcmp(line, g_pipe.state)) {
+        ReleaseSRWLockExclusive(&g_pipe.lock);
+        return;
+    }
+    bool sent = true;
+    if (g_pipe.thread) {
+        for (i32 i = 0; i < COUNT(g_pipe.clients); i++)
+            if (g_pipe.clients[i]) pipe_write(g_pipe.clients[i], line);
+    } else {
+        sent = recorder_pipe_out(line);
+    }
+    if (state && sent) str_set(g_pipe.state, line);
+    ReleaseSRWLockExclusive(&g_pipe.lock);
+}
+
+// Main: the recorder connected again, so the state goes to it again
+static void pipe_state_resend()
+{
+    AcquireSRWLockExclusive(&g_pipe.lock);
+    g_pipe.state[0] = 0;
     ReleaseSRWLockExclusive(&g_pipe.lock);
 }
 
 static const char *backup_state_name(); // backup.cpp
 
-// Main thread: sends the state if it has changed since it was last sent. Called once a second and after every
-// command and event. strain: the PC can't keep up while recording; backup: off, waiting, running, ok or failed.
+// Sends the state if it has changed since it was last sent: main's, once a second and after every command and
+// event; the recorder's own while main is down. strain: the PC can't keep up while recording; backup: off, waiting,
+// running, ok or failed.
 static void pipe_publish()
 {
-    if (!g_pipe.thread) return;
     const Recorder &r = g_app.recorder;
     char name[128] = "", game[256], error[600], exe[MAX_PATH * 3], exe_json[MAX_PATH * 6], line[2048];
     wchar_t self[MAX_PATH];
@@ -80,14 +107,7 @@ static void pipe_publish()
              r.paused ? "true" : "false", r.recording ? "true" : "false", game, r.oldest_us,
              g_app.saving.jobs_running, error, r.strain.s[0] && r.recording ? "true" : "false", backup_state_name(),
              g_app.config.accent & 0xffffff, exe_json);
-    AcquireSRWLockExclusive(&g_pipe.lock);
-    bool changed = strcmp(line, g_pipe.state) != 0;
-    if (changed) {
-        str_set(g_pipe.state, line);
-        for (i32 i = 0; i < COUNT(g_pipe.clients); i++)
-            if (g_pipe.clients[i]) pipe_write(g_pipe.clients[i], line);
-    }
-    ReleaseSRWLockExclusive(&g_pipe.lock);
+    pipe_send(line);
 }
 
 // A save kind's name in the pipe's "saved" lines; 0 for one that isn't a saved file (a link's copy, a render).
@@ -104,7 +124,7 @@ static const char *pipe_kind_name(SaveKind kind)
     return 0;
 }
 
-// Main thread: a save has finished.
+// A save has finished (main's thread, or the recorder's for its own saves).
 // v is the job, or 0 for a clip that failed before it was queued.
 static void pipe_saved(SaveKind kind, bool ok, const char *file_or_error, const SaveJobView *v = 0)
 {
@@ -155,7 +175,7 @@ static DWORD WINAPI pipe_client_thread(void *arg)
                 AcquireSRWLockExclusive(&g_pipe.lock);
                 str_set(g_pipe.names[slot], trim(line + 6));
                 ReleaseSRWLockExclusive(&g_pipe.lock);
-                event_post(Event{}); // wakes the window: Integrations shows who is connected
+                event_post(Event{}); // wakes the recorder's loop: it tells main who is connected
                 continue;
             }
             event_post_text(EV_COMMAND, line);
@@ -170,7 +190,7 @@ static DWORD WINAPI pipe_client_thread(void *arg)
     g_pipe.names[slot][0] = 0;
     CloseHandle(h);
     ReleaseSRWLockExclusive(&g_pipe.lock);
-    event_post(Event{}); // wakes the window: Integrations shows who is connected
+    event_post(Event{}); // wakes the recorder's loop: it tells main who is connected
     DEV_LOG("pipe: a client left");
     return 0;
 }
@@ -227,9 +247,11 @@ static DWORD WINAPI pipe_accept_thread(void *)
     return 0;
 }
 
-// How many clients are connected that said they are `name` (0 = any client).
+// How many clients are connected that said they are `name` (0 = any client). Main knows only what the recorder
+// last told it: the Stream Deck's and all.
 static i32 pipe_clients(const char *name)
 {
+    if (!g_pipe.thread) return name ? g_pipe.seen_keys : g_pipe.seen_all;
     i32 n = 0;
     AcquireSRWLockShared(&g_pipe.lock);
     for (i32 i = 0; i < COUNT(g_pipe.clients); i++)
@@ -239,14 +261,49 @@ static i32 pipe_clients(const char *name)
 }
 
 // A test copy (REKODR_HOME) has a pipe of its own, named after its home, so it never answers for the real one.
+static void pipe_name(wchar_t *out, i32 cap)
+{
+    if (u32 h = test_home_hash()) swprintf(out, cap, L"\\\\.\\pipe\\rekodr-test-%08x", h);
+    else swprintf(out, cap, L"\\\\.\\pipe\\rekodr");
+}
+
+// FlushFileBuffers on the pipe in pipe_tell: it returns once the recorder has read the line
+static DWORD WINAPI pipe_tell_flush(void *h)
+{
+    FlushFileBuffers((HANDLE)h);
+    return 0;
+}
+
+// `rekodr.exe <command>` while main isn't running: the command goes to the recorder's pipe, and the pipe is closed
+// once the recorder has read it (up to 5 s), as a client gone before then can lose it. False when there is none to
+// take it.
+static bool pipe_tell(const char *command)
+{
+    wchar_t name[64];
+    pipe_name(name, COUNT(name));
+    HANDLE h = CreateFileW(name, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(name, 1000))
+        h = CreateFileW(name, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char line[1024];
+    i32 len = snprintf(line, sizeof line, "%s\n", command);
+    DWORD wrote = 0;
+    bool ok = len < (i32)sizeof line && WriteFile(h, line, (DWORD)len, &wrote, 0) && wrote == (DWORD)len;
+    if (ok) {
+        HANDLE t = CreateThread(0, 0, pipe_tell_flush, h, 0, 0);
+        if (t && WaitForSingleObject(t, 5000) != WAIT_OBJECT_0) {
+            CancelSynchronousIo(t);
+            WaitForSingleObject(t, 1000);
+        }
+        if (t) CloseHandle(t);
+    }
+    CloseHandle(h);
+    return ok;
+}
+
 static void pipe_start()
 {
-    InitializeSRWLock(&g_pipe.lock);
-    if (u32 h = test_home_hash()) {
-        swprintf(g_pipe.name, COUNT(g_pipe.name), L"\\\\.\\pipe\\rekodr-test-%08x", h);
-    } else {
-        wcscpy_s(g_pipe.name, L"\\\\.\\pipe\\rekodr");
-    }
+    pipe_name(g_pipe.name, COUNT(g_pipe.name));
     g_pipe.stop = CreateEventW(0, TRUE, FALSE, 0);
     g_pipe.write_done = CreateEventW(0, TRUE, FALSE, 0);
     g_pipe.thread = thread_start(pipe_accept_thread, 0);

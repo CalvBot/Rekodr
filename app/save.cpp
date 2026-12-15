@@ -4229,6 +4229,23 @@ static void save_exact(i64 from_us, i64 to_us, const char *name = "")
              trimmed ? " (the buffer starts later, so from there)" : "");
 }
 
+// The "save" command: save [<length>] (the last 30 s when none is given) or save <from> <to> in Unix seconds.
+static void save_command(char *arg)
+{
+    i64 from_us, to_us;
+    i32 range = parse_range_us(arg, &from_us, &to_us);
+    if (range > 0) {
+        save_exact(from_us, to_us);
+    } else if (range < 0) {
+        log_line("save: \"%s\" isn't a range (try save <from> <to> in Unix seconds)", arg);
+        pipe_saved(SAVE_CLIP, false, "that isn't a range (try save <from> <to> in Unix seconds)");
+    } else {
+        i64 secs = parse_length_secs(*arg ? arg : "30s");
+        if (secs <= 0) log_line("save: \"%s\" isn't a length (try 30s, 2m, 1h)", arg);
+        else save_last(secs);
+    }
+}
+
 // Cancels a queued or running job. A cancelled save leaves no file behind.
 static void save_cancel(u32 id)
 {

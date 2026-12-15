@@ -10,7 +10,8 @@ rekodr.exe save 30s
 ```
 
 If Rekodr is running, the command goes to it and `rekodr.exe` exits at once. If it isn't running, Rekodr starts and
-then runs the command.
+then runs the command. If only its recorder is running (the window's process crashed), `save` still goes to the
+recorder and is saved.
 
 ## Commands
 
@@ -38,7 +39,8 @@ then runs the command.
 ## The pipe
 
 The pipe is `\\.\pipe\rekodr`. Only programs on this PC can reach it; nothing listens on a network port. Up to 8
-programs can be connected at once.
+programs can be connected at once. The recorder serves it, so a connection stays up while the window's process is
+down. Meanwhile saves still work; the other commands are dropped.
 
 Send commands as lines of text, one per line, ending in `\n`. A program may first send `hello <name>`;
 Options > Integrations then shows it as connected.

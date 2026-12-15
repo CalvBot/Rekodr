@@ -266,12 +266,12 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 
 ## Architecture
 
-**Roles of one exe, plus ffmpeg.** `rekodr.exe` is main: the window, tray, hotkeys and library. It starts
-`rekodr.exe record`, the recorder, which runs the screen capture, the webcam, the encoder detection and the buffer's
-pruning in a process of its own (`app/record.cpp`). The recorder keeps recording when main crashes, and main
-reattaches to it when it starts again; main restarts a recorder that dies or stops responding, and notes the
-stretch without video in the buffer's gaps.tsv. They talk over a named pipe and share the webcam's state and
-picture in a named mapping; footage stays in the buffer's files, which both read.
+**Roles of one exe, plus ffmpeg.** `rekodr.exe` is main: the window, tray and library. It starts
+`rekodr.exe record`, the recorder, which runs the screen capture, the webcam, the encoder detection, the buffer's
+pruning, the hotkeys and the pipe in a process of its own (`app/record.cpp`). The recorder keeps recording when
+main crashes, and main reattaches to it when it starts again; main restarts a recorder that dies or stops
+responding, and notes the stretch without video in the buffer's gaps.tsv. They talk over a named pipe and share
+the webcam's state and picture in a named mapping; footage stays in the buffer's files, which both read.
 Saves run FFmpeg's libraries inside main (`media.cpp`): one runner that demuxes, decodes, filters, encodes and
 muxes, with the video copy and the sound mix on threads of their own, so a save takes about as long as its video
 copy. The recorder captures the screen and encodes the sound with the same libraries; each role ties its children
@@ -304,8 +304,8 @@ struct App {
 ```
 
 **Threads:**
-- **Main:** the message loop (tray, hotkeys, commands from a second launch, worker events), plus the window, which
-  is drawn only while shown.
+- **Main:** the message loop (tray, commands from a second launch and from the recorder, worker events), plus the
+  window, which is drawn only while shown.
 - **Recorder:** in the recorder role, starts a capture on a thread of its own and a new one when it ends, and
   watches its counters for a stall, a frozen picture or an encoder that can't keep up.
 - **Audio:** one per stream, encoding its Opus in-process.
@@ -322,8 +322,10 @@ struct App {
 clips and for buffer segments. Scrubbing uses thumbnail strips.
 
 **Outside control:** `rekodr.exe <command>` (`save 90s`, `timeline`, `open`, `pause`, `quit`; [SCRIPTING.md](SCRIPTING.md) lists them all) finds the running
-copy, hands it the command as a `WM_COPYDATA` message and exits. With no running copy, it starts Rekodr. Hotkeys
-use `RegisterHotKey`.
+copy, hands it the command as a `WM_COPYDATA` message and exits. With no running copy, it starts Rekodr; a `save`
+goes to the recorder's pipe instead while the recorder runs on its own. The recorder holds the hotkeys
+(`RegisterHotKey`, a mouse hook and XInput for buttons) and serves the pipe. While main is up it hands their
+commands to main; while main is down it runs the saves itself, and the other commands are dropped.
 
 Programs that also show Rekodr's state use the named pipe `\\.\pipe\rekodr` (`app/pipe.cpp`): the same commands
 go in, a line each, and Rekodr sends back its state (recording, paused, the game, how far back the buffer goes)

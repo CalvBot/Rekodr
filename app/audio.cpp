@@ -1522,8 +1522,6 @@ static void audio_stop()
     g_aw.thread = 0;
 }
 
-static void hotkeys_apply(const Config &c, HWND hwnd, const char *game); // hotkeys.cpp
-
 // Whether a program is part of Windows: under the Windows folder (System32, SystemApps, ImmersiveControlPanel and
 // the rest), in one of Windows' own packages in WindowsApps (published by Microsoft Windows: "_cw5n1h2txyewy"), or
 // the WebView2 runtime (msedgewebview2.exe, wherever it is installed: apps' web pages play sound through it).
@@ -1647,8 +1645,6 @@ static void audio_on_event(const Event &e)
             }
         }
         recorder_settings_changed(); // a game can have its own recording settings
-        // And its own hotkeys, unless Options is taking a hotkey's keys (they're all off meanwhile)
-        if (!is_test_copy() && !g_app.options.capture_slot) hotkeys_apply(g_app.config, g_app.msg_hwnd, a.game.s);
         sessions_on_game(kept ? exe.s : "");
         break;
     }

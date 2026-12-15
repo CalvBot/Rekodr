@@ -14,7 +14,7 @@
 enum : u32 {
     APPLY_RECORDER = 1, // recorder_settings_changed: capture, encoder, buffer folder and limits
     APPLY_AUDIO = 2,    // audio_config_changed: app categories, names, the mic
-    APPLY_HOTKEYS = 4,  // hotkeys_apply
+    APPLY_HOTKEYS = 4,  // the recorder takes the hotkeys again, as config.ini has them
 };
 
 // The Apps tabs: not sorted yet, recorded (as a game, an app or chat), never recorded, and the folder rules.
@@ -30,7 +30,10 @@ static void options_apply(u32 what)
         recorder_config_changed();
     }
     if (what & APPLY_AUDIO) audio_config_changed();
-    if ((what & APPLY_HOTKEYS) && !is_test_copy()) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s);
+    if (what & APPLY_HOTKEYS) {
+        recorder_hotkeys(true);
+        recorder_config_changed();
+    }
     ui_wake();
 }
 
@@ -2212,7 +2215,7 @@ static void capture_start(i32 i, bool added)
     g_capture_pad = 0;
     g_capture_pad_up = false;
     // Our own hotkeys would fire on the keys being pressed (RegisterHotKey takes them before the window does).
-    if (!is_test_copy()) hotkeys_clear(g_app.msg_hwnd);
+    recorder_hotkeys(false);
     // Nothing keeps the keyboard focus, so Enter or Space set the hotkey rather than press a button.
     ImGui::SetWindowFocus(0);
 }

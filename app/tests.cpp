@@ -14094,6 +14094,169 @@ TEST(test_recorder_follows)
     audio_config_changed();
 }
 
+// The recorder's hotkeys and the pipe's commands: main runs them while it is up ("do"); while it is down the
+// recorder runs only the saves. Main's side: "do" becomes a command, "clients" is what Integrations shows, "keys"
+// goes out with the rest, and a state line for the clients goes to the recorder once until it reconnects.
+TEST(test_recorder_commands)
+{
+    static Config keep_config;
+    keep_config = g_app.config;
+    bool keep_up = g_rr.main_up;
+    RecLink keep_rr = g_rr.link, keep_sup = g_sup.link;
+    // Two pipes stand in for the link: the recorder's end to main and main's end to the recorder
+    wchar_t names[2][64];
+    HANDLE far_end[2] = {};
+    RecLink *links[2] = {&g_rr.link, &g_sup.link};
+    for (i32 i = 0; i < 2; i++) {
+        swprintf(names[i], 64, L"\\\\.\\pipe\\rekodr-tests-commands-%lu-%d", GetCurrentProcessId(), i);
+        RecLink *l = links[i];
+        *l = {};
+        link_init(l);
+        l->h = CreateNamedPipeW(names[i], PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_WAIT, 1,
+                                65536, 65536, 0, 0);
+        far_end[i] = CreateFileW(names[i], GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+        T(l->h != INVALID_HANDLE_VALUE && far_end[i] != INVALID_HANDLE_VALUE);
+    }
+    // What came out of a link since the last look
+    auto heard = [](HANDLE h, char *out, i32 cap) {
+        i32 n = 0;
+        out[0] = 0;
+        for (i32 tries = 0; tries < 20; tries++) {
+            DWORD avail = 0;
+            if (!PeekNamedPipe(h, 0, 0, 0, &avail, 0)) break;
+            if (!avail) {
+                if (n) break;
+                Sleep(10);
+                continue;
+            }
+            DWORD got = 0;
+            if (!ReadFile(h, out + n, (DWORD)((i32)avail < cap - 1 - n ? (i32)avail : cap - 1 - n), &got, 0)) break;
+            n += (i32)got;
+            out[n] = 0;
+        }
+        return out;
+    };
+    char text[4096];
+    HWND hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0);
+    T(hwnd != 0);
+    g_app.config.hotkey_count = 3;
+    g_app.config.hotkeys[0] = {};
+    str_set(g_app.config.hotkeys[0].keys.s, "Alt+F7");
+    str_set(g_app.config.hotkeys[0].action.s, "save 20s");
+    g_app.config.hotkeys[1] = {};
+    str_set(g_app.config.hotkeys[1].keys.s, "Ctrl+Alt+Shift+F23");
+    str_set(g_app.config.hotkeys[1].action.s, "save 30s");
+    str_set(g_app.config.hotkeys[1].hold.s, "mark");
+    g_app.config.hotkeys[2] = {};
+    str_set(g_app.config.hotkeys[2].keys.s, "Alt+F9");
+    str_set(g_app.config.hotkeys[2].action.s, "timeline");
+
+    // Main up: a tap, the timeline key and a client's command go to main as they are
+    g_rr.main_up = true;
+    rr_wndproc_body(hwnd, WM_HOTKEY, 1, 0);
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do save 20s\n"));
+    rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do quick\n"));
+    rr_run("mark red");
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do mark red\n"));
+    // A key with a hold action waits for its timer; let go (its keys aren't down), it is a tap
+    rr_wndproc_body(hwnd, WM_HOTKEY, 2, 0);
+    T(!heard(far_end[0], text, sizeof text)[0]);
+    rr_wndproc_body(hwnd, WM_HOTKEY, 1, 0); // another press while that one is told apart: dropped
+    rr_wndproc_body(hwnd, WM_TIMER, TIMER_HOLD, 0);
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do save 30s\n"));
+    T(g_hotkey_hold.index < 0);
+
+    // Main down: nothing goes to main; anything but a save is dropped (a save that isn't one is only logged)
+    g_rr.main_up = false;
+    rr_run("mark red");
+    rr_run("save nope");
+    rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
+    T(!heard(far_end[0], text, sizeof text)[0]);
+
+    // Who is on the pipe: told once main is up, again only when it changes
+    g_rr.told_keys = g_rr.told_all = -1;
+    rr_tell_clients();
+    T(!heard(far_end[0], text, sizeof text)[0]);
+    g_rr.main_up = true;
+    rr_tell_clients();
+    T(!strcmp(heard(far_end[0], text, sizeof text), "clients 0 0\n"));
+    rr_tell_clients();
+    T(!heard(far_end[0], text, sizeof text)[0]);
+
+    // Main drops the hotkeys while Options takes one's keys, and the recorder follows
+    char keys_line[16] = "keys 0";
+    rr_command(keys_line);
+    T(g_rr.keys_off == 1);
+    str_set(keys_line, "keys 1");
+    rr_command(keys_line);
+    T(g_rr.keys_off == 0);
+
+    // Main's side
+    char line[64] = "do save 20s";
+    LONG beat = 0;
+    u64 moved = 0;
+    sup_line(line, &beat, &moved);
+    bool found = false;
+    for (Event e; event_take(&e);)
+        found |= e.kind == EV_COMMAND && !strcmp(e.text, "save 20s");
+    T(found);
+    str_set(line, "clients 1 3");
+    sup_line(line, &beat, &moved);
+    T(pipe_clients("streamdeck") == 1 && pipe_clients(0) == 3);
+    recorder_hotkeys(false);
+    sup_push(true);
+    T(strstr(heard(far_end[1], text, sizeof text), "keys 0\n") != 0);
+    recorder_hotkeys(true);
+    sup_push(false);
+    T(!strcmp(heard(far_end[1], text, sizeof text), "keys 1\n"));
+    const char *state = "{\"type\":\"state\",\"paused\":false}\n";
+    pipe_send(state);
+    T(!strcmp(heard(far_end[1], text, sizeof text), "out {\"type\":\"state\",\"paused\":false}\n"));
+    pipe_send(state); // the same state again: not sent
+    T(!heard(far_end[1], text, sizeof text)[0]);
+    pipe_state_resend();
+    pipe_send(state);
+    T(!strcmp(heard(far_end[1], text, sizeof text), "out {\"type\":\"state\",\"paused\":false}\n"));
+    pipe_send("{\"type\":\"saved\",\"ok\":true}\n");
+    T(!strcmp(heard(far_end[1], text, sizeof text), "out {\"type\":\"saved\",\"ok\":true}\n"));
+
+    // A pipe client that has gone: the write to it fails at once, and the client is let go without a wait
+    {
+        bool had_event = g_pipe.write_done != 0;
+        if (!had_event) g_pipe.write_done = CreateEventW(0, TRUE, FALSE, 0);
+        wchar_t gone_name[64];
+        swprintf(gone_name, 64, L"\\\\.\\pipe\\rekodr-tests-gone-%lu", GetCurrentProcessId());
+        HANDLE srv = CreateNamedPipeW(gone_name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_WAIT,
+                                      1, 8192, 8192, 0, 0);
+        HANDLE cli = CreateFileW(gone_name, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+        T(srv != INVALID_HANDLE_VALUE && cli != INVALID_HANDLE_VALUE);
+        CloseHandle(cli);
+        u64 t0 = GetTickCount64();
+        pipe_write(srv, "{\"type\":\"saved\"}\n");
+        T(GetTickCount64() - t0 < 1000);
+        CloseHandle(srv);
+        if (!had_event) {
+            CloseHandle(g_pipe.write_done);
+            g_pipe.write_done = 0;
+        }
+    }
+
+    pipe_state_resend();
+    g_pipe.seen_keys = g_pipe.seen_all = 0;
+    for (i32 i = 0; i < 2; i++) {
+        CloseHandle(far_end[i]);
+        link_close(links[i]);
+        CloseHandle(links[i]->rd_ev);
+        CloseHandle(links[i]->wr_ev);
+    }
+    g_rr.link = keep_rr;
+    g_sup.link = keep_sup;
+    DestroyWindow(hwnd);
+    g_rr.main_up = keep_up;
+    g_app.config = keep_config;
+}
+
 TEST(test_recorder_crash)
 {
     Path ffmpeg = {};

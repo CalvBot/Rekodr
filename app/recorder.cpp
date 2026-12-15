@@ -34,7 +34,6 @@ enum RecEvent : i64 {
     REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
     REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops" (quality.cpp)
     REC_CPU_FALLBACK, // text: why the GPU encoder kept failing; recording moved to the CPU
-    REC_ATTACHED,     // main's own (record.cpp): main is connected to a recorder, new or already running
     REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
 };
 
@@ -2444,6 +2443,7 @@ static void recorder_wake();
 static void recorder_set_paused(bool paused);
 static void recorder_settings_changed();
 static void recorder_config_changed();
+static void recorder_hotkeys(bool on);
 static void recorder_stepdown_reset();
 static void recorder_on_event(const Event &e);
 static bool rec_captures();

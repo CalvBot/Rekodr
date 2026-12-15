@@ -15,7 +15,6 @@
 static const wchar_t *MSG_CLASS = L"rekodr.msg";
 
 #define TIMER_TICK 1 // once a second on the main thread, for anything that checks the clock
-#define TIMER_HOLD 2 // while a hotkey with a hold action is down: tap or hold
 
 // `show <page>`'s pages, tried in this order: a page with `prefix` takes any name that starts with its own. `run`
 // returns false when the page can't be shown now (a card's menu with no cards), and the next pages are tried.
@@ -487,20 +486,7 @@ static const Command COMMANDS[] = {
          }
      }},
     // save [<length>] | save <from> <to> in Unix seconds
-    {"save", false,
-     [](const char *, char *arg) {
-         i64 from_us, to_us;
-         i32 range = parse_range_us(arg, &from_us, &to_us);
-         if (range > 0) save_exact(from_us, to_us);
-         else if (range < 0) {
-             log_line("save: \"%s\" isn't a range (try save <from> <to> in Unix seconds)", arg);
-             pipe_saved(SAVE_CLIP, false, "that isn't a range (try save <from> <to> in Unix seconds)");
-         } else {
-             i64 secs = parse_length_secs(*arg ? arg : "30s");
-             if (secs <= 0) log_line("save: \"%s\" isn't a length (try 30s, 2m, 1h)", arg);
-             else save_last(secs);
-         }
-     }},
+    {"save", false, [](const char *, char *arg) { save_command(arg); }},
     // session <from> <to> in Unix seconds: saved as a session
     {"session", false,
      [](const char *, char *arg) {
@@ -580,42 +566,6 @@ static void run_command(const char *text)
     pipe_publish();
 }
 
-static void hotkey_run(const char *action)
-{
-    run_command(!strcmp(action, "timeline") ? "quick" : action); // from a game: quick save
-}
-
-// The hotkey whose keys are down, while it's not yet known whether it's a tap or a hold.
-static struct { i32 index = -1; u64 since; HotkeyKeys keys; } g_hotkey_hold;
-
-static void hotkey_pressed(HWND hwnd, i32 i)
-{
-    const Hotkey &h = g_app.config.hotkeys[i];
-    if (g_hotkey_hold.index >= 0) return; // still telling the last press apart
-    if (!h.hold.s[0] || !hotkey_parse(h.keys.s, &g_hotkey_hold.keys)) {
-        hotkey_run(h.action.s);
-        return;
-    }
-    g_hotkey_hold.index = i;
-    g_hotkey_hold.since = GetTickCount64();
-    SetTimer(hwnd, TIMER_HOLD, 15, 0);
-}
-
-static void hotkey_hold_tick(HWND hwnd)
-{
-    i32 i = g_hotkey_hold.index;
-    HoldVerdict v = i < 0 || i >= g_app.config.hotkey_count
-                        ? HOLD_TAP
-                        : hotkey_hold_verdict(hotkey_down(g_hotkey_hold.keys), GetTickCount64() - g_hotkey_hold.since);
-    if (v == HOLD_WAIT) return;
-    KillTimer(hwnd, TIMER_HOLD);
-    g_hotkey_hold.index = -1;
-    if (i < 0 || i >= g_app.config.hotkey_count) return;
-    const Hotkey &h = g_app.config.hotkeys[i];
-    log_line("main: hotkey %s %s", h.keys.s, v == HOLD_HELD ? "held" : "tapped");
-    hotkey_run(v == HOLD_HELD ? h.hold.s : h.action.s);
-}
-
 static void handle_event(const Event &e)
 {
     switch (e.kind) {
@@ -676,7 +626,6 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             plugins_tick();
             pipe_publish();
         }
-        if (wp == TIMER_HOLD) hotkey_hold_tick(hwnd);
         return 0;
     case WM_APP_EVENT: {
         Event e;
@@ -690,12 +639,6 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         memcpy(text, cd->lpData, cd->cbData < sizeof text - 1 ? cd->cbData : sizeof text - 1);
         run_command(text);
         return TRUE;
-    }
-    case WM_HOTKEY: {
-        i32 i = (i32)wp - 1;
-        DEV_LOG("main: hotkey %d", i);
-        if (i >= 0 && i < g_app.config.hotkey_count) hotkey_pressed(hwnd, i);
-        return 0;
     }
     case WM_APP_TRAY:
         switch (LOWORD(lp)) {
@@ -872,6 +815,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     if (!command_starts_app(command)) {
         if (!strncmp(command, "save", 4) && (!command[4] || command[4] == ' ')) {
+            if (pipe_tell(command)) { // the recorder is still running: it saves
+                CloseHandle(single);
+                return 0;
+            }
             paths_init(&g_app.paths);
             config_load(&g_app.config, g_app.paths);
             const SoundPick &p = g_app.config.sounds[SOUND_FAILED];
@@ -946,8 +893,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (!ui_init()) log_line("main: the window couldn't be created; Rekodr keeps recording without it");
     tray_init(g_app.msg_hwnd);
     SetTimer(g_app.msg_hwnd, TIMER_TICK, 1000, 0);
-    // Test copies (REKODR_HOME) leave the hotkeys to the real Rekodr.
-    if (!test_home_hash()) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s);
     // Games only starts waiting; the watcher finds the game in front within 2 s (keep.cpp)
     keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES);
     recorder_start();
@@ -956,7 +901,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (g_app.config.auto_update) update_start();
     gamedb_start(g_app.config.game_lookup);
     workerupd_start();
-    pipe_start();
     automarks_apply();
     achievements_apply();
     busy_apply();
@@ -1026,7 +970,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     live_save(true);
     log_line("main: quitting");
     audio_stop(); // first, so no stream starts while the rest stops
-    pipe_stop();
     library_stop();
     automarks_stop();
     achievements_stop();

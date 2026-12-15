@@ -7,8 +7,10 @@
 //   ended. At start main reattaches to a recorder that is already running, or ends one of another build and starts
 //   its own.
 // - Main talks to it over a named pipe, a line per message:
-//     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> | quit
-//     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n>
+//     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> |
+//                        keys 0|1 | out <line> | quit
+//     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n> |
+//                        do <command> | clients <streamdeck> <all>
 //   Footage never goes over it: both read the buffer's files.
 // - The recorder follows the game in front itself (audio.cpp's watcher, without sound, layers or the activity and
 //   focus lines, which main's watcher writes) and makes its recording settings and the Games only pause from it
@@ -23,8 +25,11 @@
 //   with one toast, until the recording settings change or Rekodr starts again.
 // - The stretch with no video between a recorder dying and the next one recording goes in <buffer>\gaps.tsv, a
 //   line each: "from_us<TAB>to_us<TAB>why".
-// - While main is down the recorder holds the hotkeys that save, and saves itself (save.cpp) with the sound and the
-//   toast. It lets them go when main connects again.
+// - The recorder holds the hotkeys (hotkeys.cpp, the game's own included) and serves the pipe Stream Deck keys and
+//   other programs use (pipe.cpp). A hotkey's action or a client's command goes to main ("do") while main is up;
+//   while it is down the recorder runs the saves itself (save.cpp, with the sound and the toast) and drops the
+//   rest. Main drops the hotkeys while Options takes a hotkey's keys ("keys 0"), sends its state and saved lines
+//   for the clients ("out") and hears who is connected ("clients").
 // Its log is record.log and its dumps record-crash-*.dmp and record-hang-*.dmp, beside main's in the local folder.
 
 static const u32 SUP_SILENT_MS = 5000;   // a recorder that long without a beat is stuck
@@ -182,9 +187,10 @@ struct RecRole {
     bool    started;      // the workers run (after the first settings)
     bool    detecting;    // detect_thread was started
     bool    main_seen;    // main has connected at least once
-    bool    hotkeys;      // the recorder holds the save hotkeys (main is down)
     bool    main_up;      // main is connected
     volatile LONG step;   // the step-down main says (SUP_STEP_*), 0 = as set
+    volatile LONG keys_off;           // main said "keys 0": Options is taking a hotkey's keys
+    volatile LONG told_keys, told_all; // the pipe's clients as main was last told, -1 = not yet
     SRWLOCK state_lock;
     Event   state[REC_STEPDOWN + 1]; // the newest event of each kind that tells a state, for a main that connects
     bool    has[REC_STEPDOWN + 1];
@@ -194,6 +200,7 @@ static RecRole g_rr;
 #define WM_APP_MAIN_GONE (WM_APP + 2)
 #define WM_APP_MAIN_BACK (WM_APP + 3)
 #define WM_APP_CONFIG    (WM_APP + 4) // main wrote config.ini, or the step-down changed: the recorder reads it again
+#define WM_APP_KEYS      (WM_APP + 5) // main said "keys": the hotkeys are taken or dropped
 
 // A state event as main should hear it when it connects: the encoders found, recording (or not), what's wrong, the
 // strain, the CPU fallback and the buffer's size.
@@ -221,7 +228,8 @@ static void rr_send_event(const Event &e)
     link_send(&g_rr.link, line);
 }
 
-// What the recorder's own saves check (save_last): recording, the error, the buffer's oldest footage, the encoders.
+// What the recorder's own saves check (save_last) and its own pipe state says: recording, the error, the strain, the
+// buffer's oldest footage, the encoders.
 static void rr_apply(const Event &e)
 {
     Recorder &r = g_app.recorder;
@@ -233,6 +241,7 @@ static void rr_apply(const Event &e)
     case REC_STARTED: r.recording = true; break;
     case REC_STOPPED: r.recording = false; break;
     case REC_ERROR: str_set(r.last_error.s, e.text); break;
+    case REC_STRAIN: str_set(r.strain.s, e.text); break;
     case REC_BUFFER: r.oldest_us = e.b; break;
     default: break;
     }
@@ -295,6 +304,13 @@ static void rr_command(char *line)
     } else if (!strcmp(line, "flush")) {
         InterlockedExchange64(&g_rec_flush_us, _atoi64(arg));
         SetEvent(g_rec.wake);
+    } else if (!strcmp(line, "keys")) {
+        InterlockedExchange(&g_rr.keys_off, atoi(arg) == 0);
+        SendMessageTimeoutW(g_app.msg_hwnd, WM_APP_KEYS, 0, 0, SMTO_ABORTIFHUNG, 5000, &done);
+    } else if (!strcmp(line, "out")) { // a line main made for the pipe's clients
+        char text[2100];
+        snprintf(text, sizeof text, "%s\n", arg);
+        pipe_send(text);
     } else if (!strcmp(line, "quit")) {
         log_line("recorder: main says quit");
         SetEvent(g_rr.stop);
@@ -335,7 +351,6 @@ static DWORD WINAPI rr_pipe_thread(void *)
             CloseHandle(h);
             continue;
         }
-        // Main is back: the save hotkeys are its again, before it tries to take them
         DWORD_PTR done;
         SendMessageTimeoutW(g_app.msg_hwnd, WM_APP_MAIN_BACK, 0, 0, SMTO_ABORTIFHUNG, 2000, &done);
         g_rr.link.h = h;
@@ -352,6 +367,8 @@ static DWORD WINAPI rr_pipe_thread(void *)
         ReleaseSRWLockShared(&g_rr.state_lock);
         for (i32 i = 0; i < COUNT(state); i++)
             if (has[i]) rr_send_event(state[i]);
+        InterlockedExchange(&g_rr.told_keys, -1); // the recorder's loop tells it who is on the pipe
+        PostMessageW(g_app.msg_hwnd, WM_NULL, 0, 0);
         g_rr.main_seen = true;
         log_line("recorder: main connected");
         static char line[40000];
@@ -455,7 +472,15 @@ static void rr_follow_settings()
     g_rec.generation++;
     ReleaseSRWLockExclusive(&g_rec.lock);
     SetEvent(g_rec.wake);
-    if (g_rr.hotkeys) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s); // the game's own save keys
+}
+
+// The hotkeys that work while the game in front is played, unless main said to drop them. A test copy leaves them
+// to the real Rekodr.
+static void rr_hotkeys()
+{
+    if (is_test_copy()) return;
+    if (InterlockedCompareExchange(&g_rr.keys_off, 0, 0)) hotkeys_clear(g_app.msg_hwnd);
+    else hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s);
 }
 
 static void rr_follow_pause()
@@ -479,6 +504,7 @@ static void rr_reread()
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     audio_config_changed();
     rr_follow_settings();
+    rr_hotkeys();
 }
 
 static void rr_follow_start()
@@ -486,6 +512,7 @@ static void rr_follow_start()
     keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES); // until the watcher first looks
     rr_follow_pause();
     rr_follow_settings();
+    rr_hotkeys();
     g_aw.follow_only = true;
     audio_start();
 }
@@ -496,6 +523,7 @@ static void rr_follow_event(const Event &e)
         char path[MAX_PATH];
         split_exe_path(e.text, &g_app.audio.game, path, sizeof path);
         if (g_app.audio.game.s[0]) log_named("recorder: playing %s", g_app.audio.game.s);
+        rr_hotkeys(); // a game can have hotkeys of its own
     } else if (e.a == AE_WINDOW) {
         g_app.audio.window = (u64)e.b;
     } else {
@@ -505,44 +533,66 @@ static void rr_follow_event(const Event &e)
     rr_follow_pause();
 }
 
-// The save hotkeys, while main is down: a tap of one runs its save; any other action waits for main.
-static void rr_hotkey(i32 i)
+// A hotkey's action or a pipe client's command: main runs it while it is up. While it is down the recorder runs a
+// save itself and drops anything else.
+static void rr_run(const char *command)
 {
-    if (i < 0 || i >= g_app.config.hotkey_count) return;
-    char action[64];
-    str_set(action, g_app.config.hotkeys[i].action.s);
-    if (strncmp(action, "save", 4) || (action[4] && action[4] != ' ')) return;
-    const char *arg = trim(action + 4);
-    i64 secs = parse_length_secs(*arg ? arg : "30s");
-    log_line("recorder: hotkey %s while main is down: save %lld s", g_app.config.hotkeys[i].keys.s, secs);
-    if (secs > 0) save_last(secs);
+    if (!command || !command[0]) return;
+    char line[1100];
+    snprintf(line, sizeof line, "do %s", command);
+    if (g_rr.main_up && link_send(&g_rr.link, line)) return;
+    char cmd[1024];
+    str_set(cmd, command);
+    char *arg = strchr(cmd, ' ');
+    if (arg) *arg++ = 0;
+    else arg = cmd + strlen(cmd);
+    if (strcmp(cmd, "save")) {
+        log_line("recorder: \"%s\" dropped: it needs main, which is down", command);
+        return;
+    }
+    log_line("recorder: \"%s\" while main is down", command);
+    save_command(trim(arg));
+}
+
+// A hotkey's action: "timeline" from a game is the quick save.
+static void rr_hotkey_run(const char *action)
+{
+    if (action) rr_run(!strcmp(action, "timeline") ? "quick" : action);
+}
+
+// Tells main who is on the pipe when that changed: Options > Integrations shows it.
+static void rr_tell_clients()
+{
+    if (!g_rr.main_up) return;
+    LONG keys = pipe_clients("streamdeck"), all = pipe_clients(0);
+    if (keys == g_rr.told_keys && all == g_rr.told_all) return;
+    char line[48];
+    snprintf(line, sizeof line, "clients %ld %ld", keys, all);
+    if (!link_send(&g_rr.link, line)) return;
+    InterlockedExchange(&g_rr.told_keys, keys);
+    InterlockedExchange(&g_rr.told_all, all);
 }
 
 static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_APP_EVENT: return 0; // drained by the loop
-    case WM_HOTKEY: rr_hotkey((i32)wp - 1); return 0;
+    case WM_HOTKEY: rr_hotkey_run(hotkey_pressed(hwnd, g_app.config, (i32)wp - 1)); return 0;
+    case WM_TIMER:
+        if (wp == TIMER_HOLD) rr_hotkey_run(hotkey_hold_tick(hwnd, g_app.config));
+        return 0;
     case WM_APP_CONFIG: rr_reread(); return 0;
+    case WM_APP_KEYS: rr_hotkeys(); return 0;
     case WM_APP_MAIN_GONE:
         g_rr.main_up = false;
-        // The settings as main last wrote them: hotkeys, sounds, the save folder. Main's webcam want isn't
-        // followed: in Games only the camera stops until main is back.
+        // The settings as main last wrote them: hotkeys, sounds, the save folder, with every hotkey taken again
+        // (Options may have been taking one's keys). Main's webcam want isn't followed: in Games only the camera
+        // stops until main is back.
+        InterlockedExchange(&g_rr.keys_off, 0);
         rr_reread();
         if (g_app.config.record_mode == RECORD_GAMES) webcam_stop_alone();
-        if (!is_test_copy()) {
-            hotkeys_apply(g_app.config, hwnd, g_app.audio.game.s);
-            g_rr.hotkeys = true;
-            log_line("recorder: holds the save hotkeys until main is back");
-        }
         return 0;
-    case WM_APP_MAIN_BACK:
-        g_rr.main_up = true;
-        if (g_rr.hotkeys) {
-            hotkeys_clear(hwnd);
-            g_rr.hotkeys = false;
-        }
-        return 0;
+    case WM_APP_MAIN_BACK: g_rr.main_up = true; return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -585,6 +635,7 @@ static int record_main(const char *args)
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0; // one is running: main finds it
 
     paths_init(&g_app.paths);
+    proc_init(); // its children (a save's export workers) end with it
     log_open(g_app.paths.local_dir, L"record");
     diag_init();
     SetUnhandledExceptionFilter(rr_on_crash);
@@ -624,11 +675,12 @@ static int record_main(const char *args)
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     rr_follow_start();
     rr_start_workers();
+    pipe_start();
     HANDLE pipe = thread_start(rr_pipe_thread, 0);
     HANDLE beat = thread_start(rr_beat_thread, 0);
 
     // Until main says quit: events from the workers go to main (and the ones that tell a state are kept for a main
-    // that connects later); the recorder's own saves are followed here.
+    // that connects later); the recorder's own saves and the pipe's commands are followed here.
     MSG msg;
     while (WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
         diag_beat();
@@ -653,9 +705,13 @@ static int record_main(const char *args)
                 log_line("%s", e.text);
             } else if (e.kind == EV_AUDIO) {
                 rr_follow_event(e);
+            } else if (e.kind == EV_COMMAND) {
+                rr_run(e.text);
             }
         }
         rr_follow_pause(); // the player's pause, or Games only waiting, as the watcher last looked
+        if (!g_rr.main_up) pipe_publish(); // the pipe's state, while main isn't there to make it
+        rr_tell_clients();
     }
 
     log_line("recorder: quitting");
@@ -665,9 +721,10 @@ static int record_main(const char *args)
     if (g_rec.prune_thread) WaitForSingleObject(g_rec.prune_thread, 5000);
     cam_worker_stop();
     save_stop();
+    pipe_stop();
     WaitForSingleObject(pipe, 2000);
     WaitForSingleObject(beat, 2000);
-    if (g_rr.hotkeys) hotkeys_clear(g_app.msg_hwnd);
+    if (!is_test_copy()) hotkeys_clear(g_app.msg_hwnd);
     audio_stop();
     log_flush();
     ReleaseMutex(single);
@@ -695,6 +752,7 @@ struct Supervisor {
     bool     recording;
     volatile i64 flush_us;  // a save waits for the video up to this time: the recorder is asked to write it now
     volatile LONG config_serial; // bumped when config.ini changes (recorder_config_changed): the recorder reads it
+    volatile LONG keys_off;      // Options is taking a hotkey's keys: the recorder drops the hotkeys meanwhile
 };
 static Supervisor g_sup;
 
@@ -705,7 +763,7 @@ static bool rec_captures() { return g_rec.recorder_thread || InterlockedCompareE
 // flush.
 static void sup_push(bool reset)
 {
-    static LONG sent_config, sent_step, sent_hold;
+    static LONG sent_config, sent_step, sent_hold, sent_keys_off;
     static i32 sent_paused;
     static i64 sent_flush;
     LONG config = InterlockedCompareExchange(&g_sup.config_serial, 0, 0);
@@ -715,6 +773,8 @@ static void sup_push(bool reset)
     i32 paused = g_rec.paused ? 1 : 0;
     ReleaseSRWLockShared(&g_rec.lock);
     i64 flush = InterlockedCompareExchange64(&g_sup.flush_us, 0, 0);
+    LONG keys_off = InterlockedCompareExchange(&g_sup.keys_off, 0, 0);
+    if (reset) pipe_state_resend();
     char line[48];
     if ((reset || config != sent_config) && link_send(&g_sup.link, "config")) sent_config = config;
     snprintf(line, sizeof line, "step %ld", step);
@@ -725,6 +785,8 @@ static void sup_push(bool reset)
     if ((reset || hold != sent_hold) && link_send(&g_sup.link, line)) sent_hold = hold;
     snprintf(line, sizeof line, "flush %lld", (long long)flush);
     if (flush != sent_flush && link_send(&g_sup.link, line)) sent_flush = flush;
+    snprintf(line, sizeof line, "keys %d", keys_off ? 0 : 1);
+    if ((reset || keys_off != sent_keys_off) && link_send(&g_sup.link, line)) sent_keys_off = keys_off;
 }
 
 static void sup_post(i64 sub, i64 b, const char *text)
@@ -790,6 +852,14 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
         if (a == REC_STARTED) g_sup.recording = true;
         else if (a == REC_STOPPED) g_sup.recording = false;
         sup_post(a, b, end);
+    } else if (!strncmp(line, "do ", 3)) { // a hotkey's action or a pipe client's command
+        event_post_text(EV_COMMAND, line + 3);
+    } else if (!strncmp(line, "clients ", 8)) {
+        long keys = 0, all = 0;
+        sscanf_s(line + 8, "%ld %ld", &keys, &all);
+        InterlockedExchange(&g_pipe.seen_keys, keys);
+        InterlockedExchange(&g_pipe.seen_all, all);
+        event_post(Event{}); // wakes the window: Integrations shows who is connected
     }
 }
 
@@ -1072,7 +1142,6 @@ static DWORD WINAPI sup_thread(void *)
         InterlockedExchange(&g_sup.captures, captures);
         log_line(started ? "recorder started (pid %lu)" : "reattached to the recorder (pid %lu)", pid);
         g_sup.recording = false;
-        sup_post(REC_ATTACHED, 0, "");
         AcquireSRWLockShared(&g_rec.lock);
         bool detected = g_rec.detected;
         i64 packed = 0;
@@ -1134,6 +1203,8 @@ static DWORD WINAPI sup_thread(void *)
             break;
         }
         link_close(&g_sup.link);
+        InterlockedExchange(&g_pipe.seen_keys, 0); // its pipe went with it
+        InterlockedExchange(&g_pipe.seen_all, 0);
         wait = sup_died(why, GetTickCount64() - began);
     }
     return 0;
@@ -1203,6 +1274,19 @@ static void recorder_config_changed()
     InterlockedIncrement(&g_sup.config_serial);
 }
 
+// Options takes a hotkey's keys (false) and is done (true): the recorder drops the hotkeys and takes them again.
+static void recorder_hotkeys(bool on) { InterlockedExchange(&g_sup.keys_off, on ? 0 : 1); }
+
+// A line (ending in \n) main made for the pipe's clients, which the recorder serves. False when it couldn't go.
+static bool recorder_pipe_out(const char *line)
+{
+    if (!g_sup.link.h) return false;
+    char text[2100];
+    i32 len = snprintf(text, sizeof text, "out %s", line);
+    if (len > 0 && len < (i32)sizeof text && text[len - 1] == '\n') text[len - 1] = 0;
+    return link_send(&g_sup.link, text);
+}
+
 // Options changed the recording settings: a step-down for a recorder that kept dying ends.
 static void recorder_stepdown_reset()
 {
@@ -1267,10 +1351,6 @@ static void recorder_on_event(const Event &e)
         r.oldest_us = e.b;
         layers_prune(sessions_layers_from(e.b));
         sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);
-        break;
-    case REC_ATTACHED:
-        // A recorder left running by a main that crashed held the save hotkeys until now
-        if (!is_test_copy()) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s);
         break;
     case REC_STEPDOWN:
         if (!g_sup.told_stepdown) {
