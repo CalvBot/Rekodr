@@ -4,8 +4,8 @@
 // change settles (a slider let go, a key pressed), so it's there next time the file is opened. Keep and Share go
 // through the save queue (save.cpp, edit_run); a finished Share is put on the clipboard as a file.
 //
-// The preview plays the video muted and each edited audio track on its own audio-only engine (player.cpp), so
-// mutes and volumes are heard as they're set (up to 100%: the engine can't go louder).
+// The preview plays the clip with each audio track at its own volume (player.cpp), so mutes and volumes are heard
+// as they're set.
 
 // The tracks that can be edited: in Rekodr's files the first track is a Mix of the others, so it's left out
 // (Keep and Share rebuild it), and so are a mic's raw track and the extra mics, which Keep writes as they are.
@@ -467,14 +467,6 @@ static f64 ed_key_time(f64 t, f64 at, f32 px_per_s, bool catches)
 }
 
 // Track t's volume as last handed to its engine, kept when it changed: false when it hasn't, which is most frames
-static bool ed_hear(i32 t, f32 v)
-{
-    Editor &ed = g_app.editor;
-    if (ed.heard_set && fabsf(v - ed.heard[t]) < 0.002f) return false;
-    ed.heard[t] = v;
-    return true;
-}
-
 // The next stop for a jump: `u` in place of *best when it's nearer `at` going `dir`, more than `eps` past it
 static void ed_stop_take(f64 *best, f64 u, f64 at, i32 dir, f64 eps)
 {
@@ -599,7 +591,6 @@ static void ed_apply_volumes()
         if (ed.solo >= 0 && t != ed.solo) g[t] = 0;
     }
     for (i32 t = 0; t < p.audio_count; t++) player_gain(&p, t, g[t]);
-    ed.heard_set = true;
 }
 
 static void ed_save_record()
@@ -1151,7 +1142,6 @@ static void ed_undo(bool redo)
     ed.edit = from[--*from_n];
     ed.settled = ed.edit;
     ed.dirty = true;
-    ed.heard_set = false;
     ed.play_piece = -1;
     ed_sel_clear();
     if (was_adv != adv_on()) { // Undo went back across Simple / Advanced
@@ -3240,19 +3230,10 @@ static void screen_editor()
         ed.tracks_ready = false;
         player_open(&p, ed_shown(), at, false);
     }
-    // Simple plays each track with the picture at its volume; Advanced has an engine per track, each moved to its
-    // own item (adv_update), and the player's own sound silent.
+    // Simple plays the file; Advanced its sequence, made on the next adv_update
     if (p.loaded && !ed.tracks_ready) {
-        i32 tracks[MEDIA_MAX_TRACKS];
-        i32 n = ed_tracks(ed.item.info, tracks, PLAYER_MAX_TRACK_ENGINES);
-        bool adv = adv_on();
-        p.tracks_free = adv;
-        if (adv && n >= 1 && p.audio_count >= 1) {
-            player_set_tracks(&p, tracks, n);
-            for (i32 t = 0; t < p.audio_count; t++) player_gain(&p, t, 0);
-        } else player_clear_tracks(&p);
+        if (!adv_on()) player_sequence(&p, 0, 0);
         adv_resync();
-        ed.heard_set = false;
         ed_apply_volumes();
         ed.tracks_ready = true;
     }
@@ -3269,9 +3250,6 @@ static void screen_editor()
         player_update(&p);
         ed_follow_pieces();
     }
-    // Every half second Advanced's volumes are handed over again, for a track engine that's only just loaded.
-    static u64 heard_at;
-    if (GetTickCount64() - heard_at > 500) { heard_at = GetTickCount64(); ed.heard_set = false; }
     if (ed.tracks_ready) ed_apply_volumes();
     // While the waveforms are measured, what's on screen goes first (each chunk measured wakes the window).
     if (ed.wave && !ed.wave->state && !adv_on()) {

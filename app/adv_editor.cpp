@@ -1,16 +1,16 @@
 // Advanced editing (included from editor.cpp): the sequence's playback, its timeline of items on tracks, and the side
-// panel's controls. An Advanced edit's playhead (adv_u) is on the sequence: while a picture item plays it follows the
-// picture's engine, over a gap it follows the clock and the picture is black. Each audio track's engine plays the item
-// under the playhead on its own track, so a track moved apart from the picture is heard where it was put.
+// panel's controls. An Advanced edit's playhead (adv_u) is on the sequence, which the player plays on its engine: the
+// picture's items on its video, each track's items on that track's lane, the clock running on over gaps (where the
+// picture is black), so a track moved apart from the picture is heard where it was put.
 
 enum AdvDrag : u8 { ADV_DRAG_NONE, ADV_DRAG_SEEK, ADV_DRAG_MOVE, ADV_DRAG_TRIM_IN, ADV_DRAG_TRIM_OUT, ADV_DRAG_KEY };
 
-// Every engine is put in place again on the next update.
+// The player and the webcam are put at the playhead again on the next update.
 static void adv_resync()
 {
     Editor &ed = g_app.editor;
-    ed.adv_vitem = ed.adv_citem = -2;
-    for (i32 i = 0; i < PLAYER_MAX_TRACK_ENGINES; i++) ed.adv_titem[i] = -2;
+    ed.adv_place = true;
+    ed.adv_citem = -2;
 }
 
 static void adv_seek(f64 u)
@@ -18,7 +18,6 @@ static void adv_seek(f64 u)
     Editor &ed = g_app.editor;
     f64 len = adv_len(ed.edit);
     ed.adv_u = u < 0 ? 0 : u > len ? len : u;
-    ed.adv_clock = ImGui::GetTime();
     adv_resync();
     ui_wake(6);
 }
@@ -28,8 +27,6 @@ static void adv_toggle()
     Editor &ed = g_app.editor;
     if (!ed.adv_playing && ed.adv_u >= adv_len(ed.edit) - 0.05) adv_seek(0);
     ed.adv_playing = !ed.adv_playing;
-    ed.adv_clock = ImGui::GetTime();
-    adv_resync();
     ui_wake();
 }
 
@@ -40,85 +37,71 @@ static f64 adv_src(const EditItem &it, f64 u)
     return s < it.from ? it.from : s > it.to ? it.to : s;
 }
 
-// Each frame: the playhead moved on, and every engine on the item under it, playing or not.
+// What of the items the sequence's play list is made from: where each is, from where in the file, on which track
+static u64 adv_items_sig(const EditRecord &e)
+{
+    u64 h = 1469598103934665603ull;
+    auto mix = [&](const void *v, size_t n) {
+        for (size_t i = 0; i < n; i++) h = (h ^ ((const u8 *)v)[i]) * 1099511628211ull;
+    };
+    mix(&e.item_count, sizeof e.item_count);
+    for (i32 i = 0; i < e.item_count; i++) {
+        const EditItem &it = e.items[i];
+        mix(&it.start, sizeof it.start), mix(&it.from, sizeof it.from), mix(&it.to, sizeof it.to);
+        mix(&it.track, sizeof it.track);
+    }
+    return h;
+}
+
+// Each frame: the sequence on the player (made again when the items change), the player at the playhead when it
+// was moved, playing or not, and the playhead following the player while it plays.
 static void adv_update()
 {
     Editor &ed = g_app.editor;
     Player &p = ed.player;
     const EditRecord &e = ed.edit;
-    f64 now = ImGui::GetTime(), len = adv_len(e);
+    f64 len = adv_len(e);
     p.loop_from = 0, p.stop_at = 0;
-    if (!p.loaded) {
-        ed.adv_clock = now;
-        return;
+    if (!p.loaded) return;
+    u64 sig = adv_items_sig(e);
+    if (!p.seq || sig != ed.adv_sig) {
+        player_sequence(&p, e.items, e.item_count);
+        ed.adv_sig = sig;
+        ed.adv_place = true;
+    }
+    if (ed.adv_place) {
+        player_seq_seek(&p, ed.adv_u);
+        ed.adv_place = false;
     }
     if (ed.adv_playing) {
-        i32 v = ed.adv_vitem >= 0 && ed.adv_vitem < e.item_count ? ed.adv_vitem : -1;
-        if (v < 0) {
-            ed.adv_u += (now - ed.adv_clock) * (p.rate > 0 ? p.rate : 1); // a gap: the clock
-        } else if (!p.paused && !p.seeking && p.pos >= e.items[v].from - 0.05 &&
-                   p.pos <= e.items[v].to + 0.25) {
-            ed.adv_u = e.items[v].start + (p.pos - e.items[v].from); // the picture's engine
-        } // else held while the picture gets to its place
-        if (ed.adv_u >= len) {
-            ed.adv_u = len;
+        if (p.paused && !p.ended) player_play(&p);
+        if (!p.seeking) ed.adv_u = p.seq_pos;
+        if (ed.adv_u >= len || p.ended) {
+            ed.adv_u = ImMin(ed.adv_u, len);
             ed.adv_playing = false;
         }
         ui_wake(2);
-    }
-    ed.adv_clock = now;
-    f64 u = ed.adv_u;
-
-    // The picture: on to the next item (no seek where it carries straight on in the file), paused over a gap
-    i32 v = item_at(e, 0, u);
-    if (v >= 0) {
-        f64 s = adv_src(e.items[v], u);
-        bool moved = v != ed.adv_vitem;
-        bool carries = moved && ed.adv_vitem >= 0 && ed.adv_playing && sync_carries(p.pos, s);
-        if (moved && !carries) player_seek(&p, s);
-        if (ed.adv_playing && p.paused && !p.seeking) player_play(&p);
-        if (!ed.adv_playing && !p.paused) player_pause(&p);
     } else if (!p.paused) {
         player_pause(&p);
     }
-    ed.adv_vitem = v;
-
-    // The sound: each track's engine on its own item, moved back when it drifts once it has settled
-    for (i32 i = 0; i < p.track_engine_count; i++) {
-        i32 a = item_at(e, 1 + p.track_of_engine[i], u);
-        if (a >= 0) {
-            f64 s = adv_src(e.items[a], u), at = player_track_pos(p, i);
-            bool placed = p.track_synced[i] >= 0;
-            bool moved = a != ed.adv_titem[i] || !placed;
-            bool carries = moved && placed && ed.adv_titem[i] >= 0 && ed.adv_playing && at >= 0 && sync_carries(at, s);
-            bool drift = !moved && ed.adv_playing && at >= 0 && sync_drifted(at, s, p.track_synced[i], now);
-            if ((moved && !carries) || drift) player_track_seek(&p, i, s);
-            player_track_run(&p, i, ed.adv_playing);
-        } else {
-            player_track_run(&p, i, false);
-        }
-        ed.adv_titem[i] = a;
-    }
 }
 
-// Each track's engine at its item's volume and fades where the playhead is; silent over a gap, muted or not solo.
+// Each track at its item's volume and fades where the playhead is; silent over a gap, muted or not solo.
 static void adv_apply_volumes()
 {
     Editor &ed = g_app.editor;
     Player &p = ed.player;
     const EditRecord &e = ed.edit;
     f64 dur = ed_duration();
-    for (i32 i = 0; i < p.track_engine_count; i++) {
-        i32 t = p.track_of_engine[i];
+    for (i32 t = 0; t < p.audio_count && t < MEDIA_MAX_TRACKS; t++) {
         i32 a = item_at(e, 1 + t, ed.adv_u);
         f32 v = 0;
         if (a >= 0 && !e.muted[t] && (ed.solo < 0 || ed.solo == t)) {
             f64 s = adv_src(e.items[a], ed.adv_u);
             v = (f32)(item_level_at(e, e.items[a].id, IKEY_VOLUME, s) * item_fade_gain(e, dur, a, s));
         }
-        if (ed_hear(t, v)) player_track_volume(&p, t, v, v <= 0);
+        player_gain(&p, t, v);
     }
-    ed.heard_set = true;
 }
 
 // ---- Selecting and changing items ----
@@ -180,7 +163,6 @@ static void adv_changed()
     adv_sel_tidy();
     ed.adv_key = -1;
     ed.dirty = true;
-    ed.heard_set = false;
     adv_resync();
 }
 
@@ -323,7 +305,6 @@ static void adv_delete_key()
     ikey_erase(&ed.edit, ed.adv_key);
     ed.adv_key = -1;
     ed.dirty = true;
-    ed.heard_set = false;
 }
 
 static void adv_set_ease(i32 ease)
@@ -332,7 +313,6 @@ static void adv_set_ease(i32 ease)
     if (!adv_key_ok()) return;
     ed.edit.ikeys[ed.adv_key].ease = (u8)ease;
     ed.dirty = true;
-    ed.heard_set = false;
 }
 
 // The grabbed key moved by the drag so far (dt seconds, dfrac of its lane's height) from where it was when the drag
@@ -360,7 +340,6 @@ static void adv_drag_key(f64 dt, f64 dfrac, f32 px_per_s, f32 vh, bool time_only
     ikey_add(&ed.edit, q);
     ed.adv_key = ikey_find(ed.edit, q);
     ed.dirty = true;
-    ed.heard_set = false;
 }
 
 // The picture item under the playhead, -1 over a gap.
@@ -386,7 +365,6 @@ static void adv_set_mode(bool to_adv, bool sure)
     ed_settle();
     ed.dirty = true;
     ed.tracks_ready = false;
-    ed.heard_set = false;
     ed.play_piece = -1;
     ed.adv_sel_count = 0;
     ed.adv_key = -1;
@@ -863,7 +841,6 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
             hit = adv_key_at(e, add_i, add_what, s);
             if (hit >= 0) e.ikeys[hit].v = ln_snap(add_l, ln_v_of(add_l, my, ay0, ay1), vh);
             ed.dirty = true;
-            ed.heard_set = false;
         }
         ed.drag_from = e;
         if (hit >= 0) {
@@ -1036,7 +1013,6 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
             if (kit_icon_button(muted ? ICON_MUTE : ICON_VOLUME, "##mute", KIT_GHOST, true, muted)) {
                 e.muted[t] = !muted;
                 ed.dirty = true;
-                ed.heard_set = false;
                 muted = !muted;
             }
             bool solo = ed.solo == t;
@@ -1044,7 +1020,6 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
             kit_next_tip(solo ? "Hear every track" : "Hear only this track");
             if (kit_icon_button(ICON_SOLO, "##solo", KIT_GHOST, true, solo)) {
                 ed.solo = solo ? -1 : t;
-                ed.heard_set = false;
             }
             nx = gx + 2 * fh + kit_px(8);
         } else {
@@ -1170,7 +1145,6 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
             } else {
                 ed.adv_key = adv_key_at(e, pic_now, what, s_now);
                 ed.dirty = true;
-                ed.heard_set = false;
             }
         }
         ImGui::PopID();
@@ -1278,7 +1252,6 @@ static void adv_edit_panel(f32 w)
             if (k >= 0) {
                 e.ikeys[k].v = v;
                 ed.dirty = true;
-                ed.heard_set = false;
             }
         }
         ImGui::SameLine(0, 0);
@@ -1375,7 +1348,6 @@ static void adv_edit_panel(f32 w)
                     (field == 0 ? it.fade_in : field == 1 ? it.fade_out : it.cross) = v;
                 }
                 ed.dirty = true;
-                ed.heard_set = false;
             }
             ImGui::SameLine(0, 0);
             char lt[16];

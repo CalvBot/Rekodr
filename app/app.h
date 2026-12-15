@@ -950,7 +950,6 @@ struct Paths {
 
 // player.cpp: one file played by play.cpp's engine, its picture a texture the UI's device draws. The library and
 // the editor each have one; only one is open at a time.
-enum { PLAYER_MAX_TRACK_ENGINES = 8 };
 
 struct Player {
     bool              open;
@@ -962,12 +961,8 @@ struct Player {
     struct PlayerProbe *probe; // the file being read for what's in it, on a thread of its own (player.cpp)
     struct Play      *eng;    // play.cpp's, once the file is read
     f32               gain[MEDIA_MAX_TRACKS]; // each audio track's volume (1 = as recorded); the first is 1 at open
-    // Advanced plays each audio track on its own audio-only Media Engine, each moved to its own item
-    IMFMediaEngine   *track_engine[PLAYER_MAX_TRACK_ENGINES];
-    i32               track_of_engine[PLAYER_MAX_TRACK_ENGINES]; // the audio track each one plays
-    i32               track_engine_count;
-    f64               track_synced[PLAYER_MAX_TRACK_ENGINES]; // ImGui time each was last started or moved
-    bool              tracks_free; // Advanced: the track engines are moved by the editor
+    bool              seq;     // an Advanced edit's sequence plays (player_sequence)
+    f64               seq_pos; // where on it, seconds
     ID3D11ShaderResourceView *srv; // the engine's picture on show (the engine's own)
     u32               width, height; // the video's own size, 0 until it's loaded
     bool              loaded, frame_ready, autoplay;
@@ -1119,8 +1114,6 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     f64        aim_mx, aim_my, aim_kx, aim_ky;
     bool       tracks_ready;    // the player's sound is set up for this file (Advanced: its per-track engines)
     bool       preview_built;   // the clip's preview copy was just built: the player moves onto it once paused
-    f32        heard[MEDIA_MAX_TRACKS]; // the volume each track's engine was last given
-    bool       heard_set;       // heard holds something (cleared when engines change)
     char       pending[MAX_PATH * 3]; // a file to open once the library's scan has it (Timeline's "Save and edit")
     u64        pending_since;   // GetTickCount64 when it was asked for
     u32        pending_job;     // a save whose file opens once it's written (Edit on a Timeline row still saving)
@@ -1157,9 +1150,8 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     // by the clock over a gap
     f64        adv_u;
     bool       adv_playing;
-    f64        adv_clock;       // ImGui time adv_u was last moved on
-    i32        adv_vitem;       // the item the picture's engine is on, -1 none, -2 to be moved there again
-    i32        adv_titem[PLAYER_MAX_TRACK_ENGINES]; // the same for each track engine
+    bool       adv_place;       // the player goes to adv_u on the next update
+    u64        adv_sig;         // adv_items_sig of the items the player's sequence was made from
     u16        adv_sel[EDIT_MAX_ITEMS]; // the selected items' ids
     i32        adv_sel_count;
     u8         adv_drag;        // what the mouse is doing on the Advanced timeline (ADV_DRAG_*)
@@ -1171,7 +1163,7 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     // The webcam layer (adv_editor.cpp): the clip's webcam stream copied to a file of its own, shown by its own engine
     Player     cam;
     struct CamCopy *cam_copy;
-    i32        adv_citem;       // the item the webcam's engine is on, as adv_vitem
+    i32        adv_citem;       // the item the webcam's player is on, -1 none, -2 to be put there again
     f64        cam_synced;      // ImGui time the webcam's engine was last moved
     f32        cam_k[4];        // the kept frame on screen as last drawn (x0 y0 x1 y1), which the webcam is placed in
     bool       cam_hot;         // the mouse is on the webcam in the picture, or dragging it

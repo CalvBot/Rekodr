@@ -60,6 +60,8 @@ struct PlayList {
     i32         an, acap;
     PlayLaneDef lanes[PLAY_LANES];
     i32         lane_n;
+    bool        gaps; // its gaps play (an edit's sequence): the clock runs on over them; it ends at its last clip's
+                      // end
 };
 
 static void play_list_free(PlayList *l)
@@ -959,7 +961,7 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
             L->joins = play_clip_joins(p->list, p->list.lanes[li], L->clip);
             ReleaseSRWLockShared(&p->lock);
             L->next_t = at_t;
-            i64 skip = (i64)llround((at_t - c.at_us) / PLAY_US);
+            i64 skip = (i64)llround((at_t - c.at_us) / PLAY_US + c.from_s * PLAY_RATE);
             // Far into a file that isn't joined to others: found by a seek in it, not decoded from its start
             if (!joined && skip > 2 * PLAY_RATE && !play_lane_seek(L, skip / (f64)PLAY_RATE, &skip)) {
                 L->dry_at = c.at_us, L->dry_until = now_us() + 250000;
@@ -993,7 +995,9 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
             const PlayLaneDef &d = p->list.lanes[li];
             i32 k = L->clip + 1;
             bool on = L->joins; // the same decoder goes on into the next file
-            bool join = on || (k < d.first + d.n && fabs(p->list.aclips[k].at_us - L->next_t) < 2000);
+            // A clip from further into its file is found from the top, by the time
+            bool join = on || (k < d.first + d.n && fabs(p->list.aclips[k].at_us - L->next_t) < 2000 &&
+                               p->list.aclips[k].from_s == 0);
             PlayClip c = join ? p->list.aclips[k] : PlayClip{};
             Path path = join ? play_clip_path(p->list, c) : Path{};
             bool joins = join && play_clip_joins(p->list, d, k);
@@ -1078,7 +1082,7 @@ static DWORD WINAPI play_feed_thread(void *arg)
             t = play_time_at(p, fed);
             const PlayList &l = p->list;
             if (p->end_S == INT64_MAX) {
-                if (l.vn) {
+                if (l.vn && !l.gaps) {
                     i32 i = play_clip_at(l.vclips, l.vn, (i64)t);
                     if (i == l.vn) {
                         p->end_S = fed;
@@ -1371,6 +1375,17 @@ static DWORD WINAPI play_out_thread(void *arg)
 
 static void play_show(Play *p);
 
+// Where a list with no picture, or whose gaps play, ends: its last clip's end (under the lock)
+static void play_end_t(Play *p)
+{
+    const PlayList &l = p->list;
+    p->end_t = 0;
+    for (i32 i = 0; i < l.an; i++)
+        if (l.aclips[i].end_us < INT64_MAX / 8 && l.aclips[i].end_us > p->end_t) p->end_t = (f64)l.aclips[i].end_us;
+    for (i32 i = 0; l.gaps && i < l.vn; i++)
+        if (l.vclips[i].end_us > p->end_t) p->end_t = (f64)l.vclips[i].end_us;
+}
+
 // A Play of `l`, its picture opened on `ui` (the window's device; 0: none shown). Parked nowhere until play_seek.
 // `manual`: no sound device; play_test_pull takes the sound. Any thread may make one; it is drawn once play_show is
 // called on the window's (play_open does both).
@@ -1384,8 +1399,7 @@ static Play *play_create(const PlayList &l, ID3D11Device *ui, bool manual = fals
     p->rate = 1;
     p->cur = -1;
     p->end_S = INT64_MAX;
-    for (i32 i = 0; i < l.an; i++)
-        if (l.aclips[i].end_us < INT64_MAX / 8 && l.aclips[i].end_us > p->end_t) p->end_t = (f64)l.aclips[i].end_us;
+    play_end_t(p);
     p->lane_n = l.lane_n;
     for (i32 i = 0; i < p->lane_n; i++) {
         PlayLane *L = &p->lanes[i];
@@ -1502,13 +1516,14 @@ static void play_free_later(Play *p)
     if (!QueueUserWorkItem(play_free_work, p, WT_EXECUTELONGFUNCTION)) play_free(p);
 }
 
-// Parks at list time t: its picture and sound decoded there, ready for Play
-static void play_seek(Play *p, i64 t)
+// Parks at list time t: its picture and sound decoded there, ready for Play. `carry`: frames decoded for where it
+// was may be kept (play_carry); not after the list changed under them.
+static void play_seek(Play *p, i64 t, bool carry = true)
 {
     AcquireSRWLockExclusive(&p->lock);
     u32 old = p->gen;
     p->gen++;
-    play_carry(p, old, t);
+    play_carry(p, carry ? old : 0, t);
     p->seek_t = (f64)t;
     p->seek_S = p->written;
     p->base_S = p->clock_S = p->written;
@@ -1575,6 +1590,37 @@ static void play_set_list(Play *p, const PlayList &l)
     ReleaseSRWLockExclusive(&p->lock);
     play_list_free(&copy);
     SetEvent(p->v_wake);
+}
+
+// The list replaced by `l`, with the same lanes (an edit changed): play goes on from where it is, on the new list.
+// False, with nothing changed, when the lanes differ.
+static bool play_relist(Play *p, const PlayList &l)
+{
+    if (l.lane_n != p->lane_n) return false;
+    i64 t = play_pos(p);
+    PlayList copy = {};
+    play_list_copy(&copy, l);
+    AcquireSRWLockExclusive(&p->lock);
+    play_list_free(&p->list);
+    p->list = copy;
+    p->list_serial++;
+    play_end_t(p);
+    bool parked = p->gen != 0;
+    ReleaseSRWLockExclusive(&p->lock);
+    if (parked) play_seek(p, t, false);
+    return true;
+}
+
+// The video file time (seconds) of list time t: false in a gap in the picture
+static bool play_source(Play *p, i64 t, f64 *s)
+{
+    AcquireSRWLockShared(&p->lock);
+    const PlayList &l = p->list;
+    i32 i = play_clip_at(l.vclips, l.vn, t);
+    bool in = i < l.vn && l.vclips[i].at_us <= t;
+    if (in) *s = l.vclips[i].from_s + (t - l.vclips[i].at_us) / 1e6;
+    ReleaseSRWLockShared(&p->lock);
+    return in;
 }
 
 // The picture to show now (0 when there is none yet), its size, and when the next is due (now_us time; 0: none

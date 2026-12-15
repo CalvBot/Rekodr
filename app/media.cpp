@@ -2805,7 +2805,7 @@ done:
 // ---------------------------------------------------------------------------------------------------------------
 // The frames just before a time, for stepping back through a paused video (player.cpp): up to max_n frames, the
 // last one the frame showing at `at_s` seconds, each fitted inside max_w x max_h as top-down BGRA. Times are from
-// the file's start, as Media Foundation gives them. They are kept as a ring: frame i is media_frames_at(m, i), the
+// the file's start, as the player counts them. They are kept as a ring: frame i is media_frames_at(m, i), the
 // oldest first.
 
 struct MediaFrames {

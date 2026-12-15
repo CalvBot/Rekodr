@@ -17,8 +17,6 @@
 #include <dxgi1_4.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
-#include <mfapi.h>
-#include <mfmediaengine.h>
 #include <wincodec.h>
 #include <winhttp.h>
 #include <bcrypt.h>

@@ -11,7 +11,7 @@ enum EventKind : u8 {
     EV_RECORDER,
     EV_AUDIO,
     EV_SAVE,
-    EV_LIBRARY, // library.cpp and player.cpp: scans, thumbnails, Media Foundation events
+    EV_LIBRARY, // library.cpp and player.cpp: scans, thumbnails, workers with something to show
     EV_TIMELINE,
     EV_GAMEDB,  // gamedb.cpp: the games list was loaded (b: how many), or art that was asked for has arrived
     EV_R2,      // r2.cpp: a link job or the bucket test moved on

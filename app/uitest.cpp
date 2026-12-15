@@ -506,6 +506,54 @@ static void uit_ed_fast_report() { uit_scrub_report("the editor: a fast drag (11
 static void uit_ed_slow_report() { uit_scrub_report("the editor: a slow drag (10 s in 4 s)", 4000); }
 static void uit_ed_click_report() { uit_scrub_report("the editor: a click", 0); }
 
+static void adv_set_mode(bool to_adv, bool sure); // adv_editor.cpp
+static void adv_toggle();
+
+// Advanced playing its sequence: the playhead and the picture go on with the clock
+static struct {
+    u64 t0;
+    f64 u0;
+    u32 frames0;
+} g_uit_adv;
+
+static void uit_adv_play()
+{
+    Editor &ed = g_app.editor;
+    adv_set_mode(true, true);
+    ed.adv_u = 10;
+    ed.adv_place = true;
+    if (!ed.adv_playing) adv_toggle();
+    g_uit_adv.t0 = 0;
+}
+
+// 3 s since the Advanced playhead first moved
+static bool uit_adv_played()
+{
+    Editor &ed = g_app.editor;
+    u64 ms = GetTickCount64();
+    if (!g_uit_adv.t0) {
+        if (!ed.player.seq || ed.adv_u <= 10.001 || ed.player.seeking) return false;
+        g_uit_adv = {ms, ed.adv_u, ed.player.frames};
+        return false;
+    }
+    return ms - g_uit_adv.t0 >= 3000;
+}
+
+static void uit_adv_report()
+{
+    Editor &ed = g_app.editor;
+    f64 secs = (GetTickCount64() - g_uit_adv.t0) / 1000.0;
+    f64 moved = ed.adv_u - g_uit_adv.u0, fps = (ed.player.frames - g_uit_adv.frames0) / secs;
+    log_line("uitest: Advanced: the playhead went %.2f s in %.2f s, %.1f frames a second", moved, secs, fps);
+    char line[160];
+    snprintf(line, sizeof line, "Advanced: the playhead keeps time with the clock (%.2f s in %.2f s)", moved, secs);
+    uit_check(fabs(moved - secs) < 0.25, line);
+    snprintf(line, sizeof line, "Advanced: 50 or more pictures a second (%.1f)", fps);
+    uit_check(fps >= 50, line);
+    if (ed.adv_playing) adv_toggle();
+    adv_set_mode(false, true);
+}
+
 // The same in the editor, on its video row: the picture while dragging, then the engine's frame once let go
 static const UitStep UIT_EDIT_SCRUB[] = {
     {UIT_WAIT, 0, uit_edit_scrub_ready, "the editor has the clip open", 30000},
@@ -518,6 +566,9 @@ static const UitStep UIT_EDIT_SCRUB[] = {
     uit_scrub_drag("Editor video", 0, 70.3, 70.3),
     {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click in the editor", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_ed_click_report},
+    {UIT_DO, 0, 0, 0, 0, uit_adv_play},
+    {UIT_WAIT, 0, uit_adv_played, "Advanced plays its sequence for 3 s", 10000},
+    {UIT_DO, 0, 0, 0, 0, uit_adv_report},
     {UIT_END},
 };
 

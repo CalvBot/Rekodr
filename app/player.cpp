@@ -1,16 +1,13 @@
 // The video player the library and the editor share: one file played by play.cpp's engine (the picture decoded on
 // the GPU into a texture the window draws, every audio track a lane of its own with its own volume), drawn as an
 // ImGui image. The file is read for what's in it on a thread of its own first (PlayerProbe), so opening a long
-// recording never holds the window.
-//
-// Advanced plays each audio track on its own audio-only Media Engine, each moved to its own item (player_set_tracks);
-// Media Foundation calls PlayerNotify on its own threads, which only posts EV_LIBRARY events for the main thread.
+// recording never holds the window. An Advanced edit plays its sequence on the same engine (player_sequence): the
+// picture's items on the video lane, each track's items on its lane.
 
 // EV_LIBRARY sub-kinds (`a`), shared with library.cpp.
 enum LibEventKind : i64 {
     LIB_EV_SCANNED, // b: scan gen; the scan worker has published new items
     LIB_EV_RESULTS, // thumbnails or strips are ready to upload
-    LIB_EV_MEDIA,   // b: (tag << 32) | MF_MEDIA_ENGINE_EVENT; text: "<param1> <param2>"
     LIB_EV_DELETED, // b: (how many were to go << 32) | how many went; a Delete of the selection has finished
     LIB_EV_WAKE,    // a worker has something to show: frames for stepping back (step_landed), the webcam's copy
 };
@@ -24,7 +21,7 @@ static void lib_wake_post()
     event_post(e);
 }
 
-// An engine following another clock (a track's sound, Advanced's items): one under SYNC_CARRY from where the next
+// A player following another clock (the webcam under Advanced's items): one under SYNC_CARRY from where the next
 // item starts carries on with no seek; one SYNC_DRIFT off is moved back, but only SYNC_SETTLE s after it was last
 // moved, since a seek in a long file takes a while and judging it again straight after only seeks it again.
 static const f64 SYNC_CARRY = 0.08, SYNC_DRIFT = 0.15, SYNC_SETTLE = 1.0;
@@ -35,119 +32,6 @@ static bool sync_carries(f64 at, f64 want) { return fabs(at - want) < SYNC_CARRY
 static bool sync_drifted(f64 at, f64 want, f64 moved, f64 now)
 {
     return now - moved > SYNC_SETTLE && fabs(at - want) > SYNC_DRIFT;
-}
-
-struct MediaFoundation {
-    bool                        started, failed;
-    IMFMediaEngineClassFactory *factory;
-};
-
-static MediaFoundation g_mf;
-
-// Media Foundation wants a COM object to call back. This is the one place with a base class, because COM's vtable
-// needs it. Each engine has its own, freed when the engine lets go of it, so an engine shutting down on another
-// thread (engine_free) still posts events with its own tag, which the main thread drops as stale.
-struct PlayerNotify : IMFMediaEngineNotify {
-    volatile LONG refs = 1;
-    u32 tag = 0; // player id, engine slot and the player's gen, so stale events can be told apart
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **out) override
-    {
-        if (riid == __uuidof(IMFMediaEngineNotify) || riid == __uuidof(IUnknown)) {
-            *out = (IMFMediaEngineNotify *)this;
-            return S_OK;
-        }
-        *out = 0;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
-    ULONG STDMETHODCALLTYPE Release() override
-    {
-        LONG n = InterlockedDecrement(&refs);
-        if (!n) delete this;
-        return (ULONG)n;
-    }
-    HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR param1, DWORD param2) override
-    {
-        if (event == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE) { // the engine waits on this
-            SetEvent((HANDLE)param1);
-            return S_OK;
-        }
-        if (event != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) return S_OK; // the one the main thread acts on
-        Event e = {};
-        e.kind = EV_LIBRARY;
-        e.a = LIB_EV_MEDIA;
-        e.b = ((i64)tag << 32) | (i64)event;
-        snprintf(e.text, sizeof e.text, "%llu %u", (unsigned long long)param1, (u32)param2);
-        event_post(e);
-        return S_OK;
-    }
-};
-
-static u32 player_tag(const Player &p, i32 slot) { return (p.id & 15) | ((u32)slot << 4) | ((p.gen & 0xffffff) << 8); }
-
-static bool mf_init()
-{
-    if (g_mf.started) return !g_mf.failed;
-    g_mf.started = true;
-    g_mf.failed = true;
-    HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
-    if (FAILED(hr)) { log_line("player: MFStartup failed (0x%08x)", (u32)hr); return false; }
-    hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&g_mf.factory));
-    if (FAILED(hr)) { log_line("player: no Media Engine (0x%08x)", (u32)hr); return false; }
-    g_mf.failed = false;
-    log_line("player: Media Foundation ready");
-    return true;
-}
-
-// An audio-only engine on the player's file, for track engine `slot` (1 on)
-static IMFMediaEngine *player_engine(Player *p, i32 slot)
-{
-    if (!mf_init()) return 0;
-    PlayerNotify *n = new PlayerNotify;
-    n->tag = player_tag(*p, slot);
-    IMFAttributes *attr = 0;
-    MFCreateAttributes(&attr, 1);
-    attr->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, (IMFMediaEngineNotify *)n);
-    IMFMediaEngine *e = 0;
-    HRESULT hr = g_mf.factory->CreateInstance(MF_MEDIA_ENGINE_AUDIOONLY, attr, &e);
-    attr->Release();
-    n->Release();
-    if (FAILED(hr)) {
-        log_line("player: couldn't create a media engine (0x%08x)", (u32)hr);
-        return 0;
-    }
-    BSTR url = SysAllocString(p->path.s);
-    e->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
-    hr = e->SetSource(url);
-    SysFreeString(url);
-    if (FAILED(hr)) log_line("player: SetSource failed (0x%08x)", (u32)hr);
-    return e;
-}
-
-// Shutdown waits for a file still opening to give up, which can take seconds on a long recording, so it runs on a
-// pool thread.
-static DWORD WINAPI engine_free_work(void *arg)
-{
-    IMFMediaEngine *e = (IMFMediaEngine *)arg;
-    CoInitializeEx(0, COINIT_MULTITHREADED);
-    e->Shutdown();
-    e->Release();
-    CoUninitialize();
-    return 0;
-}
-
-static void engine_free(IMFMediaEngine **e)
-{
-    if (!*e) return;
-    if (!QueueUserWorkItem(engine_free_work, *e, WT_EXECUTEDEFAULT)) engine_free_work(*e);
-    *e = 0;
-}
-
-static void player_clear_tracks(Player *p)
-{
-    for (i32 i = 0; i < p->track_engine_count; i++) engine_free(&p->track_engine[i]);
-    p->track_engine_count = 0;
 }
 
 // Stepping back. The engine goes back only by a seek, which decodes from the keyframe before (one every 2 s in
@@ -546,6 +430,69 @@ static ID3D11ShaderResourceView *player_picture(const Player &p)
     return p.srv && p.frame_ready ? p.srv : 0;
 }
 
+// The file at `path` as a play list on its own time: its video (with `video`), and `audio` lanes, one for each of
+// its audio streams at gain[i], or for an Advanced sequence (items != 0) each track's items on its lane (the picture's
+// on track 0, audio stream i's on track 1 + i). The file's directory and name go in the list.
+static void player_list_file(PlayList *l, const Path &path, f64 duration, bool video, i32 audio, const f32 *gain,
+                             const EditItem *items = 0, i32 item_n = 0)
+{
+    play_list_free(l);
+    Path dir = path;
+    wchar_t *slash = wcsrchr(dir.s, L'\\');
+    char name[MAX_PATH * 3];
+    wide_to_utf8(slash ? slash + 1 : path.s, name, sizeof name);
+    if (slash) *slash = 0;
+    i32 d = play_list_dir(l, dir);
+    i64 end = duration > 0 ? (i64)llround(duration * 1e6) : 24ll * 3600 * 1000000;
+    // Track `track`'s items as clips: where several overlap, the one that started last plays (as item_at says)
+    auto track_clips = [&](i32 track, bool v) {
+        f64 b[2 * EDIT_MAX_ITEMS];
+        i32 nb = 0;
+        for (i32 i = 0; i < item_n; i++)
+            if (items[i].track == track)
+                b[nb++] = items[i].start, b[nb++] = items[i].start + (items[i].to - items[i].from);
+        qsort(b, nb, sizeof(f64), [](const void *x, const void *y) -> int {
+            f64 a = *(const f64 *)x, c = *(const f64 *)y;
+            return a < c ? -1 : a > c;
+        });
+        i32 last = -1;
+        for (i32 k = 0; k + 1 < nb; k++) {
+            f64 a = b[k], z = b[k + 1];
+            if (z - a < 1e-6) continue;
+            i32 w = -1;
+            f64 mid = (a + z) / 2;
+            for (i32 i = 0; i < item_n; i++) {
+                const EditItem &it = items[i];
+                if (it.track == track && mid >= it.start && mid < it.start + (it.to - it.from) &&
+                    (w < 0 || it.start > items[w].start))
+                    w = i;
+            }
+            if (w < 0) continue;
+            PlayClip *arr = v ? l->vclips : l->aclips;
+            i32 n = v ? l->vn : l->an;
+            if (w == last && n && arr[n - 1].end_us == (i64)llround(a * 1e6)) { // the same item goes on
+                arr[n - 1].end_us = (i64)llround(z * 1e6);
+                continue;
+            }
+            f64 from = items[w].from + (a - items[w].start);
+            if (v) play_list_video(l, d, name, (i64)llround(a * 1e6), (i64)llround(z * 1e6), from);
+            else play_list_audio(l, d, name, (i64)llround(a * 1e6), (i64)llround(z * 1e6), from);
+            last = w;
+        }
+    };
+    l->gaps = items != 0;
+    if (video) {
+        if (items) track_clips(0, true);
+        else play_list_video(l, d, name, 0, end);
+    }
+    for (i32 a = 0; a < audio; a++) {
+        if (play_list_lane(l, gain[a]) < 0) break;
+        l->lanes[l->lane_n - 1].stream = a;
+        if (items) track_clips(1 + a, false);
+        else play_list_audio(l, d, name, 0, end);
+    }
+}
+
 // The file read for what's in it and its play list (the video, and each audio track a lane) made into an engine,
 // on a thread of its own, since that takes a while (a decode device of its own). If the player lets it go first, the
 // thread frees it.
@@ -579,19 +526,7 @@ static DWORD WINAPI player_probe_thread(void *arg)
     free(m);
     if (r->ok) {
         PlayList l = {};
-        Path dir = r->path;
-        wchar_t *slash = wcsrchr(dir.s, L'\\');
-        char name[MAX_PATH * 3];
-        wide_to_utf8(slash ? slash + 1 : r->path.s, name, sizeof name);
-        if (slash) *slash = 0;
-        i32 d = play_list_dir(&l, dir);
-        i64 end = r->duration > 0 ? (i64)llround(r->duration * 1e6) : 24ll * 3600 * 1000000;
-        if (r->w) play_list_video(&l, d, name, 0, end);
-        for (i32 a = 0; r->sound && a < r->audio; a++) {
-            if (play_list_lane(&l, r->gain[a]) < 0) break;
-            l.lanes[l.lane_n - 1].stream = a;
-            play_list_audio(&l, d, name, 0, end);
-        }
+        player_list_file(&l, r->path, r->duration, r->w > 0, r->sound ? r->audio : 0, r->gain);
         r->eng = play_create(l, g_gpu.device);
         play_list_free(&l);
         if (r->eng && r->rate != 1) play_set_rate(r->eng, r->rate);
@@ -622,7 +557,6 @@ static void player_close(Player *p)
     pscrub_free(p);
     player_probe_let_go(p);
     if (!p->open) return;
-    player_clear_tracks(p);
     play_free_later(p->eng);
     g_app.ui.animating &= ~(1u << p->id);
     u8 id = p->id;
@@ -732,34 +666,6 @@ static void player_seek(Player *p, f64 t)
     ui_wake(6);
 }
 
-// With tracks_free: track engine i to source time t, and playing or not.
-static void player_track_seek(Player *p, i32 i, f64 t)
-{
-    if (i < 0 || i >= p->track_engine_count || !p->track_engine[i]) return;
-    p->track_engine[i]->SetCurrentTime(t < 0 ? 0 : t);
-    p->track_synced[i] = ImGui::GetTime();
-    ui_wake(6);
-}
-
-static void player_track_run(Player *p, i32 i, bool run)
-{
-    if (i < 0 || i >= p->track_engine_count || !p->track_engine[i]) return;
-    IMFMediaEngine *te = p->track_engine[i];
-    if (te->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_METADATA) return;
-    bool paused = te->IsPaused() != FALSE;
-    if (run && paused) te->Play();
-    if (!run && !paused) te->Pause();
-}
-
-// Where track engine i is in the file, -1 when it can't be told yet (loading or seeking).
-static f64 player_track_pos(const Player &p, i32 i)
-{
-    if (i < 0 || i >= p.track_engine_count || !p.track_engine[i]) return -1;
-    IMFMediaEngine *te = p.track_engine[i];
-    if (te->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA || te->IsSeeking()) return -1;
-    return te->GetCurrentTime();
-}
-
 static void player_play(Player *p)
 {
     p->autoplay = true;
@@ -770,7 +676,9 @@ static void player_play(Player *p)
         step_drop(p->step);
     }
     // The editor plays its trimmed range: from outside it, start again at its start.
-    if (p->stop_at > 0 && (p->pos >= p->stop_at - 0.02 || p->pos < p->loop_from - 0.02)) player_seek(p, p->loop_from);
+    bool outside = p->stop_at > 0 && (p->pos >= p->stop_at - 0.02 || p->pos < p->loop_from - 0.02);
+    if (p->seq) { // the sequence starts again where the editor puts it
+    } else if (outside) player_seek(p, p->loop_from);
     else if (p->ended || (p->duration > 0 && p->pos >= p->duration - 0.02)) player_seek(p, p->loop_from);
     play_run(p->eng, true);
     p->paused = false;
@@ -838,76 +746,35 @@ static void player_toggle(Player *p)
     else player_pause(p);
 }
 
-// Playback speed (1 = normal), for the picture, the sound and every track engine.
+// Playback speed (1 = normal)
 static void player_set_rate(Player *p, f32 rate)
 {
     p->rate = rate;
     if (p->eng) play_set_rate(p->eng, rate > 0 ? rate : 1);
-    for (i32 i = 0; i < p->track_engine_count; i++)
-        if (p->track_engine[i]) p->track_engine[i]->SetPlaybackRate(rate);
 }
 
-// Advanced: each of `tracks` gets its own audio-only engine, which the editor moves to its items. Called once the
-// file is read (p->loaded).
-static void player_set_tracks(Player *p, const i32 *tracks, i32 n)
+// An Advanced edit's `items` played as its sequence from here on (p->seq_pos is where on it, p->pos the picture's
+// time in the file); with none, the file again. Called again whenever the items change.
+static void player_sequence(Player *p, const EditItem *items, i32 item_n)
 {
-    player_clear_tracks(p);
-    for (i32 i = 0; i < n && i < PLAYER_MAX_TRACK_ENGINES; i++) {
-        p->track_engine[i] = player_engine(p, 1 + i);
-        p->track_of_engine[i] = tracks[i];
-        p->track_engine_count = i + 1;
-    }
+    if (!p->eng || (!items && !p->seq)) return;
+    PlayList l = {};
+    player_list_file(&l, p->path, p->duration, p->width > 0, p->sound ? p->audio_count : 0, p->gain, items, item_n);
+    if (!items) l.gaps = false;
+    if (play_relist(p->eng, l)) p->seq = items != 0;
+    play_list_free(&l);
+    p->seeking = true;
 }
 
-static void player_track_volume(Player *p, i32 track, f32 volume, bool muted)
+// To sequence time u (seconds)
+static void player_seq_seek(Player *p, f64 u)
 {
-    for (i32 i = 0; i < p->track_engine_count; i++) {
-        if (p->track_of_engine[i] != track || !p->track_engine[i]) continue;
-        p->track_engine[i]->SetVolume(volume < 1 ? volume : 1); // the engine can't go louder than recorded
-        p->track_engine[i]->SetMuted(muted);
-    }
-}
-
-// Plays only audio track `track` (counted among the file's audio streams) on `e`
-static void engine_pick_audio(IMFMediaEngine *e, i32 track)
-{
-    IMFMediaEngineEx *ex = 0;
-    if (FAILED(e->QueryInterface(IID_PPV_ARGS(&ex)))) return;
-    DWORD n = 0;
-    ex->GetNumberOfStreams(&n);
-    i32 a = 0;
-    for (DWORD i = 0; i < n; i++) {
-        PROPVARIANT v;
-        PropVariantInit(&v);
-        bool audio = SUCCEEDED(ex->GetStreamAttribute(i, MF_MT_MAJOR_TYPE, &v)) && v.vt == VT_CLSID && v.puuid &&
-                     *v.puuid == MFMediaType_Audio;
-        PropVariantClear(&v);
-        if (audio) ex->SetStreamSelection(i, a++ == track);
-    }
-    ex->ApplyStreamSelections();
-    ex->Release();
-}
-
-// A track engine's event: once its file is read, it plays its track, for the editor to put in place
-static void player_on_media(const Event &e)
-{
-    u32 tag = (u32)(e.b >> 32);
-    u32 event = (u32)(e.b & 0xffffffff);
-    u8 id = tag & 15;
-    i32 slot = (tag >> 4) & 15;
-    Timeline &tl = g_app.timeline;
-    Player *p = id == 0             ? &g_app.library.player
-                : id == 1           ? &g_app.editor.player
-                : id == 2           ? &tl.player
-                : id == 3           ? &g_app.library.hover
-                                    : &g_app.editor.cam;
-    if (!p->open || ((tag >> 8) & 0xffffff) != (p->gen & 0xffffff) || slot < 1) return;
-    i32 i = slot - 1;
-    if (i >= p->track_engine_count || !p->track_engine[i] || event != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) return;
-    IMFMediaEngine *te = p->track_engine[i];
-    engine_pick_audio(te, p->track_of_engine[i]);
-    if (p->rate > 0) te->SetPlaybackRate(p->rate);
-    p->track_synced[i] = -1;
+    if (!p->eng) return;
+    p->seq_pos = u < 0 ? 0 : u;
+    p->ended = false;
+    play_seek(p->eng, (i64)llround(p->seq_pos * 1e6));
+    p->seeking = true;
+    ui_wake(6);
 }
 
 // Every frame the player is on screen: the file read, the clock, the picture, the editor's range.
@@ -919,12 +786,16 @@ static void player_update(Player *p)
     if (p->open && p->probe && p->probe->state == 1) player_start(p);
     if (p->open && p->eng) {
         bool ended = false;
-        f64 pos = play_pos(p->eng, &ended) / 1e6;
-        if (!p->scrubbing && !step_shown(*p)) p->pos = pos;
+        i64 t = play_pos(p->eng, &ended);
+        f64 pos = t / 1e6;
+        if (p->seq) { // the picture's time where there's a picture; held over a gap
+            p->seq_pos = pos;
+            play_source(p->eng, t, &p->pos);
+        } else if (!p->scrubbing && !step_shown(*p)) p->pos = pos;
         if (p->duration > 0 && p->pos > p->duration) p->pos = p->duration;
         p->ended = ended;
         if (ended && !p->paused) player_pause(p); // stopped at the end, so Play shows
-        if (p->stop_at > 0 && !p->paused && p->pos >= p->stop_at) {
+        if (!p->seq && p->stop_at > 0 && !p->paused && p->pos >= p->stop_at) {
             player_pause(p);
             player_seek(p, p->stop_at);
         }

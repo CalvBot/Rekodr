@@ -2866,6 +2866,45 @@ TEST(test_play_clip)
         T(llabs(at - 10000000) < 17000 && on - at > 16000 && on - at < 17500 && back == at);
         play_free(p);
     }
+    // An Advanced sequence: the picture from 5 s in the file for 2 s, a 1 s gap, then from 20 s for 1 s; the tone's
+    // track from 10 s for all 4 s. The clock runs on over the gap, the picture's file time follows the items, and
+    // it ends at the sequence's end.
+    {
+        EditItem items[3] = {};
+        items[0].start = 0, items[0].from = 5, items[0].to = 7, items[0].track = 0, items[0].id = 1;
+        items[1].start = 3, items[1].from = 20, items[1].to = 21, items[1].track = 0, items[1].id = 2;
+        items[2].start = 0, items[2].from = 10, items[2].to = 14, items[2].track = 2, items[2].id = 3;
+        f32 gain[2] = {0, 1};
+        static PlayList q;
+        player_list_file(&q, path_join(root, L"clip.mp4"), 30, true, 2, gain, items, 3);
+        T(q.gaps && q.vn == 2 && q.lane_n == 2 && q.lanes[0].n == 0 && q.lanes[1].n == 1);
+        Play *sp = play_open(q, 0, true);
+        T(sp != 0);
+        if (sp) {
+            play_seek(sp, 0);
+            i32 quiet = 0, in_gap = 0, steps = 0;
+            f64 src1 = -1, src35 = -1;
+            bool ended = false;
+            for (; steps < 60 * 6 && !ended; steps++) {
+                play_test_pull(sp, pcm, 800);
+                i64 pos = play_pos(sp, &ended);
+                i64 t = play_test_shown(sp);
+                if (pos > 2050000 && pos < 2950000 && t >= 2000000 && t < 3000000) in_gap++;
+                if (llabs(pos - 1000000) < 9000) play_source(sp, pos, &src1);
+                if (llabs(pos - 3500000) < 9000) play_source(sp, pos, &src35);
+                f32 peak = 0;
+                for (i32 i = 0; i < 800; i++) peak = ImMax(peak, fabsf(pcm[i * 2]));
+                if (steps >= 6 && !ended && peak < 0.05f) quiet++;
+            }
+            printf("play sequence: ended %d after %.2f s, source %.3f s at 1 s and %.3f s at 3.5 s, %d quiet blocks\n",
+                   ended, steps / 60.0, src1, src35, quiet);
+            T(ended && steps >= 4 * 60 - 3 && steps <= 4 * 60 + 3);
+            T(fabs(src1 - 6) < 0.02 && fabs(src35 - 20.5) < 0.02);
+            T(in_gap == 0 && quiet == 0);
+            play_free(sp);
+        }
+        play_list_free(&q);
+    }
     play_list_free(&l);
     remove_tree(root);
 }
