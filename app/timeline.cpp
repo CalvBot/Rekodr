@@ -2930,9 +2930,50 @@ static void tl_colours_want(const TlCanvas &c)
     if (!g_tl_colw.thread) g_tl_colw.thread = thread_start(tl_col_thread, 0);
 }
 
+static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
+
+// The colour strip's grain: fine noise smeared along the rows only, so over the colours it reads as soft horizontal
+// streaks. Made once, the same every time (a fixed seed): each texel light (white) or dark (black) with a little
+// opacity. TL_GRAIN_W texels across, wrapping.
+enum { TL_GRAIN_W = 256, TL_GRAIN_H = 24 };
+static ID3D11ShaderResourceView *tl_grain()
+{
+    static ID3D11Texture2D *tex;
+    static ID3D11ShaderResourceView *srv;
+    static bool tried;
+    if (tried) return srv;
+    tried = true;
+    static f32 v[TL_GRAIN_H][TL_GRAIN_W], blurred[TL_GRAIN_W];
+    static u32 px[TL_GRAIN_H * TL_GRAIN_W];
+    u32 seed = 0x2545f491u;
+    for (i32 r = 0; r < TL_GRAIN_H; r++)
+        for (i32 x = 0; x < TL_GRAIN_W; x++) {
+            seed = seed * 1664525u + 1013904223u;
+            v[r][x] = (f32)(seed >> 8) / (f32)(1 << 24) - 0.5f; // -0.5 .. 0.5
+        }
+    const i32 R = 10; // the smear's reach, texels each way, wrapping
+    for (i32 r = 0; r < TL_GRAIN_H; r++) {
+        for (i32 x = 0; x < TL_GRAIN_W; x++) {
+            f32 sum = 0;
+            for (i32 d = -R; d <= R; d++) sum += v[r][(x + d + TL_GRAIN_W) % TL_GRAIN_W];
+            blurred[x] = sum / (2 * R + 1) * 4.5f; // back to about -0.5 .. 0.5
+        }
+        for (i32 x = 0; x < TL_GRAIN_W; x++) {
+            f32 g = blurred[x] + v[r][x] * 0.35f; // and a little fine grain on top
+            u32 a = (u32)ImMin(fabsf(g) * 0.32f * 255, 64.0f);
+            px[r * TL_GRAIN_W + x] = (a << 24) | (g > 0 ? 0xffffffu : 0);
+        }
+    }
+    if (gpu_texture_bgra(TL_GRAIN_W, TL_GRAIN_H, false, &tex, &srv))
+        g_gpu.context->UpdateSubresource(tex, 0, 0, px, TL_GRAIN_W * 4, 0);
+    return srv;
+}
+
 // The strip over the video row's footage, y to y + h: the view cut into steps of the time grid (2 s doubled until a
 // step is 3 px or more), each the average of the segments it touches, joined by gradients from step to step. A
-// step with no colour yet leaves the footage's bar showing.
+// step with no colour yet leaves the footage's bar showing. Over the colours the grain (tl_grain), held to the
+// footage's time at the step's scale, so it moves with the footage and changes only where the steps do; over all of
+// it each run's thin border in the footage's blue.
 static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
 {
     if (!g_tl_seg_col) return;
@@ -2988,7 +3029,18 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
                 dl->AddRectFilled(ImVec2(xm, y), ImVec2(xe, y + h), ck);
             }
         }
+        // Two texels a step: each a pixel and a half or more, so the grain never shimmers. A tile per grain's width of
+        // time, from a multiple of it, as the sampler doesn't wrap.
+        if (ID3D11ShaderResourceView *grain = tl_grain()) {
+            i64 period = step * TL_GRAIN_W / 2;
+            i64 va = ImMax(a, c.start), vz = ImMin(z, view_end);
+            for (i64 t = va - ((va % period) + period) % period; t < vz; t += period)
+                dl->AddImage((ImTextureID)grain, ImVec2(tl_x(c, t), y), ImVec2(tl_x(c, t + period), y + h));
+        }
         dl->PopClipRect();
+        f32 bw = floorf(ImMax(1.0f, kit_px(1)));
+        dl->AddRect(ImVec2(floorf(xa) + bw / 2, floorf(y) + bw / 2), ImVec2(ceilf(xz) - bw / 2, floorf(y + h) - bw / 2),
+                    col32(TL_COL_VIDEO), 2, 0, bw);
     }
 }
 
@@ -3018,7 +3070,6 @@ static TlLabelFit tl_label_fit(f32 xa, f32 xb, f32 isz, f32 s, bool has_icon)
 
 #define TL_ICON_DOWN "\xEE\x9C\x8D" // E70D chevron down
 
-static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
 
 // Something saved from the buffer, as the Saved row draws it
 struct TlSaved {
