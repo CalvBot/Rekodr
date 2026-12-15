@@ -108,6 +108,9 @@ static bool update_take(HttpRequest &q, const void *data, DWORD n)
     return true;
 }
 
+// Tests: update_get takes this test copy for the real Rekodr, which fetches only https addresses
+static bool g_update_as_real;
+
 // GETs a URL, sending `headers` (CRLF-separated, or 0) as well. With `file` the body streams there (at most `max`
 // bytes, hashed into `hash`); otherwise it goes into `body` (at most max - 1 bytes, 0-terminated). Returns the body's
 // length, or -1 after update_fail.
@@ -116,7 +119,8 @@ static i64 update_get(const char *url, const wchar_t *headers, i64 max, char *bo
 {
     HttpRequest q = {};
     wchar_t host[256], path[3072];
-    if (!http_url_split(url, q, host, COUNT(host), path, COUNT(path)) || (q.plain && !is_test_copy()))
+    bool plain_ok = is_test_copy() && !g_update_as_real;
+    if (!http_url_split(url, q, host, COUNT(host), path, COUNT(path)) || (q.plain && !plain_ok))
         return update_fail("not an https address: %s", url), -1;
     UpdateGot g = {0, max, body, file, hash, 0};
     q.method = L"GET";

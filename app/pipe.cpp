@@ -279,6 +279,7 @@ static DWORD WINAPI pipe_tell_flush(void *h)
 // take it.
 static bool pipe_tell(const char *command)
 {
+    if (test_without_home()) return false;
     wchar_t name[64];
     pipe_name(name, COUNT(name));
     HANDLE h = CreateFileW(name, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);

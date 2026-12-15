@@ -278,12 +278,22 @@ static u32 home_hash(const wchar_t *home)
 }
 
 // A short name for REKODR_HOME, so a test copy's mutex, window class and pipe are its own. 0 = not a test copy.
+// Once a process has had a home it stays a test copy: with REKODR_HOME emptied later it keeps the last home's name,
+// so it never names the real Rekodr's mutex, window class or pipe.
 static u32 test_home_hash()
 {
+    static volatile LONG64 seen; // the last home's hash, 0 before one
     wchar_t home[MAX_PATH] = {};
-    if (!GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) || !home[0]) return 0;
-    return home_hash(home);
+    if (!GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) || !home[0])
+        return (u32)InterlockedCompareExchange64(&seen, 0, 0);
+    u32 h = home_hash(home);
+    InterlockedExchange64(&seen, h);
+    return h;
 }
+
+// A process tests.exe started (REKODR_TEST) with no home: it would be the real Rekodr, so it starts, sends and quits
+// nothing.
+static bool test_without_home() { return GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) && !test_home_hash(); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Time. Everything recorded is placed on the wall clock in microseconds since 1970 (UTC), like the buffer's files.

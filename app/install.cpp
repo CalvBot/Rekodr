@@ -417,6 +417,7 @@ static bool install_shortcut(const InstallPlace &p)
 // go. False if it's still running.
 static bool install_quit_running(const wchar_t *msg_class, ULONG_PTR copydata_command)
 {
+    if (test_without_home()) return false;
     HWND other = FindWindowExW(HWND_MESSAGE, 0, msg_class, 0);
     if (!other) return true;
     DWORD pid = 0;

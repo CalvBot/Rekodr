@@ -770,6 +770,7 @@ static bool command_starts_app(const char *command)
 // Sends the command to a running copy. Returns false if there isn't one.
 static bool send_to_running(const char *command)
 {
+    if (test_without_home()) return false;
     HWND other = FindWindowExW(HWND_MESSAGE, 0, MSG_CLASS, 0);
     if (!other) return false;
     DWORD pid = 0;
@@ -784,7 +785,7 @@ static bool send_to_running(const char *command)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
     // Started from tests.exe (REKODR_TEST) without a test home: it would be the real Rekodr, so it doesn't start
-    if (GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) && !test_home_hash()) return 1;
+    if (test_without_home()) return 1;
     setup_dll_dir();
     CoInitializeEx(0, COINIT_APARTMENTTHREADED);
     InitializeSRWLock(&g_log_lock);

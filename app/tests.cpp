@@ -16150,8 +16150,9 @@ TEST(test_http)
     snprintf(url, sizeof url, "http://127.0.0.1:%u/ok", (unsigned)w.port);
     wchar_t home[MAX_PATH] = {};
     DWORD had_home = GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH);
-    SetEnvironmentVariableW(L"REKODR_HOME", 0);
+    g_update_as_real = true;
     T(update_get(url, 0, sizeof ub, ub, 0, 0) == -1 && strstr(g_update.error, "not an https address"));
+    g_update_as_real = false;
     SetEnvironmentVariableW(L"REKODR_HOME", temp);
     T(update_get(url, 0, sizeof ub, ub, 0, 0) == 5 && !strcmp(ub, "hello"));
     T(update_get(url, 0, 5, ub, 0, 0) == -1 && strstr(g_update.error, "sent too much"));
@@ -16450,6 +16451,23 @@ static void test_real_folders_guarded()
     g_tg_blocked = blocked;
 }
 
+// A test copy whose REKODR_HOME is emptied stays one: the real Rekodr's pipe, mutex and window class are never named,
+// and nothing is sent to a running Rekodr
+TEST(test_home_stays)
+{
+    wchar_t home[MAX_PATH] = {};
+    T(GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) > 0);
+    u32 h = test_home_hash();
+    T(h != 0);
+    SetEnvironmentVariableW(L"REKODR_HOME", 0);
+    wchar_t pipe[64];
+    pipe_name(pipe, COUNT(pipe));
+    T(test_home_hash() == h && is_test_copy() && !test_without_home());
+    T(wcscmp(pipe, L"\\\\.\\pipe\\rekodr") != 0);
+    SetEnvironmentVariableW(L"REKODR_HOME", home);
+    T(test_home_hash() == h);
+}
+
 // A process tests.exe starts (REKODR_TEST) that has no home ends at once, before it opens anything: it would be the
 // real Rekodr. Started here with its own environment, so this one keeps its home.
 TEST(test_child_without_home)
@@ -16499,6 +16517,14 @@ int main()
         GetTempPathW(MAX_PATH, temp);
         swprintf(own_home, MAX_PATH, L"%srekodr-test-home-%lu", temp, GetCurrentProcessId());
         SetEnvironmentVariableW(L"REKODR_HOME", own_home);
+    }
+    { // never the real Rekodr's names: its pipe, its window class's (main.cpp) and its mutex's are hashed off the home
+        wchar_t pipe[64];
+        pipe_name(pipe, COUNT(pipe));
+        if (!test_home_hash() || !wcscmp(pipe, L"\\\\.\\pipe\\rekodr")) {
+            printf("tests.exe: no test home, so it would name the real Rekodr's pipe and window; not run\n");
+            return 1;
+        }
     }
     char command[1024];
     command_from_args(command, sizeof command);
