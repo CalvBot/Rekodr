@@ -257,22 +257,60 @@ static HANDLE thread_start(DWORD (WINAPI *fn)(void *), void *arg)
     return t;
 }
 
-// Calls `f(entry)` for each running process, until it returns false.
+struct ProcEntry {
+    u32            pid, parent;
+    const wchar_t *exe; // the file name, "" for the idle process
+};
+
+// Calls `f(entry)` for each running process, until it returns false. One NtQuerySystemInformation into a buffer
+// kept for the next look (a Toolhelp snapshot of the same takes about four times as long, and the audio watcher and
+// the markers' worker look every second or two). One thread at a time: `f` mustn't call it again.
+static SRWLOCK g_procs_lock = SRWLOCK_INIT;
+
 template <typename F> static void process_each(F f)
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    PROCESSENTRY32W e = {sizeof e};
-    for (BOOL ok = Process32FirstW(snap, &e); ok && f(e); ok = Process32NextW(snap, &e)) {}
-    CloseHandle(snap);
+    typedef LONG(NTAPI * QueryFn)(ULONG, void *, ULONG, ULONG *);
+    static QueryFn query =
+        (QueryFn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
+    static u8 *buf;
+    static ULONG cap;
+    const ULONG PROCESS_INFORMATION = 5; // SystemProcessInformation
+    const LONG LENGTH_MISMATCH = (LONG)0xC0000004;
+    if (!query) return;
+    AcquireSRWLockExclusive(&g_procs_lock);
+    ULONG got = 0;
+    LONG st = LENGTH_MISMATCH;
+    for (i32 i = 0; i < 4; i++) {
+        if (buf) st = query(PROCESS_INFORMATION, buf, cap, &got);
+        if (st != LENGTH_MISMATCH) break;
+        ULONG want = (got > cap ? got : cap) + (256 << 10); // room for the processes started meanwhile
+        u8 *more = (u8 *)realloc(buf, want);
+        if (!more) break;
+        buf = more, cap = want;
+    }
+    // Each SYSTEM_PROCESS_INFORMATION (x64): the next one's offset at 0, the image name (a UNICODE_STRING: its
+    // length in bytes at 56, its characters at 64), the process's id at 80 and its parent's at 88
+    for (u8 *p = buf; st >= 0;) {
+        const wchar_t *name = *(const wchar_t **)(p + 64);
+        wchar_t exe[MAX_PATH];
+        u32 n = name ? *(u16 *)(p + 56) / 2 : 0;
+        if (n >= MAX_PATH) n = MAX_PATH - 1;
+        if (n) memcpy(exe, name, n * 2);
+        exe[n] = 0;
+        ProcEntry e = {(u32)(uintptr_t)*(HANDLE *)(p + 80), (u32)(uintptr_t)*(HANDLE *)(p + 88), exe};
+        ULONG next = *(ULONG *)p;
+        if (!f(e) || !next) break;
+        p += next;
+    }
+    ReleaseSRWLockExclusive(&g_procs_lock);
 }
 
 // The id of a running process named `exe_name` (case ignored), 0 if none runs.
 static DWORD process_find(const wchar_t *exe_name)
 {
     DWORD pid = 0;
-    process_each([&](const PROCESSENTRY32W &e) {
-        if (!_wcsicmp(e.szExeFile, exe_name)) pid = e.th32ProcessID;
+    process_each([&](const ProcEntry &e) {
+        if (!_wcsicmp(e.exe, exe_name)) pid = e.pid;
         return !pid;
     });
     return pid;

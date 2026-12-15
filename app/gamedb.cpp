@@ -848,8 +848,8 @@ static DWORD process_find(const char *exe, DWORD *parent_pid = 0)
     enum { MAX = 16 };
     DWORD pids[MAX], ppids[MAX];
     i32 n = 0;
-    process_each([&](const PROCESSENTRY32W &pe) {
-        if (!_wcsicmp(pe.szExeFile, want)) pids[n] = pe.th32ProcessID, ppids[n++] = pe.th32ParentProcessID;
+    process_each([&](const ProcEntry &pe) {
+        if (!_wcsicmp(pe.exe, want)) pids[n] = pe.pid, ppids[n++] = pe.parent;
         return n < MAX;
     });
     i32 at = n ? 0 : -1;
@@ -905,9 +905,9 @@ static bool process_facts(const char *exe, char *cmdline, i32 cmd_cap, char *tit
     if (!pid) return false;
     process_title(pid, title, title_cap);
     if (parent && ppid)
-        process_each([&](const PROCESSENTRY32W &pe) {
-            if (pe.th32ProcessID != ppid) return true;
-            wide_to_utf8(pe.szExeFile, parent, parent_cap);
+        process_each([&](const ProcEntry &pe) {
+            if (pe.pid != ppid) return true;
+            wide_to_utf8(pe.exe, parent, parent_cap);
             return false;
         });
 

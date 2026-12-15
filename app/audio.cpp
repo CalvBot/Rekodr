@@ -960,12 +960,12 @@ static AudioWatch g_aw;
 static void procs_snapshot(AudioProcList *list)
 {
     list->count = 0;
-    process_each([&](const PROCESSENTRY32W &e) {
+    process_each([&](const ProcEntry &e) {
         AudioProc *p = &list->items[list->count++];
-        p->pid = e.th32ProcessID;
-        p->parent = e.th32ParentProcessID;
+        p->pid = e.pid;
+        p->parent = e.parent;
         wchar_t lower[MAX_PATH];
-        wcscpy(lower, e.szExeFile);
+        wcscpy_s(lower, e.exe);
         CharLowerBuffW(lower, (DWORD)wcslen(lower));
         char exe[MAX_PATH * 3];
         wide_to_utf8(lower, exe, sizeof exe);

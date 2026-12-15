@@ -496,7 +496,11 @@ static void rust_binds_sync()
     swprintf(path, MAX_PATH, L"%s\\cfg\\keys.cfg", dir);
     u32 want = g_rust.want, ours = g_rust_ours;
     char *text = dir[0] ? read_file(path, 0) : 0;
-    bool running = text && rust_running();
+    i32 run = -1; // whether Rust runs: looked up (a process list) only when a bind needs it
+    auto running = [&] {
+        if (run < 0) run = text && rust_running();
+        return run == 1;
+    };
     RustBindView view[RUST_BIND_COUNT];
     u32 changed = 0;
     u16 vk = 0;
@@ -509,7 +513,7 @@ static void rust_binds_sync()
         if (text) found = i == RUST_BIND_DEATH ? rust_death_key(text, key) : rust_bind_find(text, own).found;
         bool on = want & bit, mine = !_stricmp(key, own);
         if (on && !found && text) ours |= bit; // asked for now, so Rekodr's to take out, pasted or written
-        if (text && !running && on != found && (on || ((ours & bit) && mine))) {
+        if (text && on != found && (on || ((ours & bit) && mine)) && !running()) {
             if (char *next = rust_cfg_set(text, key, on)) {
                 free(text);
                 text = next;
@@ -519,10 +523,10 @@ static void rust_binds_sync()
         }
         if (!on && !found) ours &= ~bit;
         RustBindView &v = view[i];
-        v.show = on ? (found ? RUST_SHOW_BOUND : running ? RUST_SHOW_PENDING : RUST_SHOW_NOT_BOUND)
+        v.show = on ? (found ? RUST_SHOW_BOUND : running() ? RUST_SHOW_PENDING : RUST_SHOW_NOT_BOUND)
                     : (found && (ours & bit) && mine) ? RUST_SHOW_UNBIND : RUST_SHOW_OFF;
         str_set(v.key, key);
-        if (i == RUST_BIND_DEATH && on && (found || running)) vk = rust_key_vk(key);
+        if (i == RUST_BIND_DEATH && on && (found || running())) vk = rust_key_vk(key);
     }
     if (changed && !rust_cfg_write(path, text)) {
         log_line("markers: Rust: keys.cfg not written (%lu)", GetLastError());

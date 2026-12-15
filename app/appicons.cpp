@@ -9,9 +9,9 @@ static bool app_find_path(const char *exe, Path *out)
     out->s[0] = 0;
     wchar_t want[MAX_PATH];
     utf8_to_wide(exe, want, MAX_PATH);
-    process_each([&](const PROCESSENTRY32W &e) {
-        if (_wcsicmp(e.szExeFile, want)) return true;
-        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
+    process_each([&](const ProcEntry &e) {
+        if (_wcsicmp(e.exe, want)) return true;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.pid);
         if (!p) return true; // elevated, or gone
         DWORD len = MAX_PATH;
         if (!QueryFullProcessImageNameW(p, 0, out->s, &len)) out->s[0] = 0;
