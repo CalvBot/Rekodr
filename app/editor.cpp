@@ -1257,6 +1257,43 @@ static void ed_view_zoom(f64 factor, f64 at)
     ed_view_clamp();
 }
 
+// The \ key: the whole clip, and pressed again the view it left, as it was. Any other zoom or pan in between
+// forgets that view, so the next press shows the whole clip again. Shift+\: ED_CLOSE_S around the playhead, as close
+// as the Timeline's.
+static const f64 ED_CLOSE_S = 15;
+
+static struct {
+    bool back;                // the next press goes back to `from` and `span`
+    f64  from, span;          // the view before the whole clip
+    f64  fit_from, fit_span;  // the whole clip's view, to see whether it was left
+} g_ed_fit_back;
+
+static void ed_zoom_key(i32 k)
+{
+    Editor &ed = g_app.editor;
+    auto &f = g_ed_fit_back;
+    if (k == 2) {
+        ed.view_span = ED_CLOSE_S;
+        ed.view_from = ed_play_u() - ED_CLOSE_S / 2;
+        ed_view_clamp();
+        f.back = false;
+        log_line("editor: zoom key: close around the playhead");
+        return;
+    }
+    if (f.back && fabs(ed.view_from - f.fit_from) < 1e-6 && fabs(ed.view_span - f.fit_span) < 1e-6) {
+        ed.view_from = f.from, ed.view_span = f.span;
+        ed_view_clamp();
+        f.back = false;
+        log_line("editor: zoom key: back to the view before");
+        return;
+    }
+    f.back = true, f.from = ed.view_from, f.span = ed.view_span;
+    ed.view_from = 0, ed.view_span = ed_axis_len();
+    ed_view_clamp();
+    f.fit_from = ed.view_from, f.fit_span = ed.view_span;
+    log_line("editor: zoom key: the whole clip");
+}
+
 static f32 ed_lane_h()
 {
     i32 v = g_app.config.editor_lane;
@@ -3548,6 +3585,9 @@ static void screen_editor()
 
     // Keys (never while typing or with a menu open).
     bool keys_free = !io.WantTextInput && !ImGui::IsPopupOpen((const char *)0, ImGuiPopupFlags_AnyPopupId);
+    i32 backslash = g_tl_backslash; // taken each frame, so a press while typing or in a popup is dropped
+    g_tl_backslash = 0;
+    if (backslash && keys_free) ed_zoom_key(backslash);
     if (keys_free && adv_on()) {
         adv_keys(&back);
     } else if (keys_free) {

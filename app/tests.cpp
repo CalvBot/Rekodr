@@ -5813,6 +5813,32 @@ TEST(test_timeline_fit_toggle)
     tl.idx = idx, tl.view_span_us = span, tl.view_end_us = end, tl.playhead_us = play, tl.follow = follow;
 }
 
+// The editor's \ key: the whole clip, then back to the view before; Shift+\ close around the playhead
+TEST(test_editor_zoom_keys)
+{
+    Editor &ed = g_app.editor;
+    f64 dur = ed.player.duration, pos = ed.player.pos, from = ed.view_from, span = ed.view_span;
+    T(!adv_on() && !ed_joined());
+    ed.player.duration = 120, ed.player.pos = 60;
+    ed.view_from = 30, ed.view_span = 10;
+    g_ed_fit_back = {};
+    ed_zoom_key(1);
+    T(ed.view_from == 0 && ed.view_span == 120);
+    ed_zoom_key(1);
+    T(ed.view_from == 30 && ed.view_span == 10);
+    ed_zoom_key(1);
+    ed.view_from = 5; // panned: the next press shows the whole clip again
+    ed_zoom_key(1);
+    T(ed.view_from == 0 && ed.view_span == 120);
+    ed_zoom_key(2);
+    T(ed.view_span == ED_CLOSE_S && fabs(ed.view_from - (60 - ED_CLOSE_S / 2)) < 1e-9);
+    ed.player.pos = 1; // near the start: kept in the clip
+    ed_zoom_key(2);
+    T(ed.view_from == 0 && ed.view_span == ED_CLOSE_S);
+    ed.player.duration = dur, ed.player.pos = pos, ed.view_from = from, ed.view_span = span;
+    g_ed_fit_back = {};
+}
+
 // In and Out leave Pin active's lanes alone: the view zoomed to them still looks for sound where the view was, and
 // moving the view another way (a pan) looks in the view again. The zoom out to the whole buffer is such a move.
 TEST(test_tl_pin_keeps_on_zoom_to_sel)

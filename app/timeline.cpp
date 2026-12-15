@@ -2579,9 +2579,8 @@ static void tl_zoom_playhead(i64 at, i64 now)
     log_line("timeline: zoom key: close around the playhead");
 }
 
-// The \ key, wherever it is on this keyboard layout (VkKeyScan), from the window's messages: 1 pressed as it types
-// \, 2 with Shift added. Windows sends keys only to the window with the focus, so these work only then.
-static i32 g_tl_backslash;
+// The \ key, wherever it is on this keyboard layout (VkKeyScan), from the window's messages (g_tl_backslash).
+// Windows sends keys only to the window with the focus, so these work only then.
 
 // A press of \ (1) or Shift+\ (2), for the next frame
 static void tl_zoom_key(i32 k)
@@ -2593,7 +2592,7 @@ static void tl_zoom_key(i32 k)
 static void tl_zoom_key_message(UINT msg, WPARAM wp, LPARAM lp)
 {
     if ((msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN) || (lp & (1 << 30))) return; // a held key's repeats aren't presses
-    if (g_app.ui.screen != SCREEN_TIMELINE) return;
+    if (g_app.ui.screen != SCREEN_TIMELINE && g_app.ui.screen != SCREEN_EDITOR) return;
     SHORT scan = VkKeyScanW(L'\\');
     if (scan == -1 || (WPARAM)(scan & 0xff) != wp) return;
     i32 needs = (scan >> 8) & 7; // what typing \ takes: 1 Shift, 2 Ctrl, 4 Alt (Ctrl+Alt: AltGr)
