@@ -3567,13 +3567,15 @@ static void tl_clip_rounded(ImDrawList *dl, f32 xa, f32 xz, f32 y, f32 h, f32 r,
 static const f32 TL_BAR_ROUND = 2; // the footage bar's and the colour border's rounding (tl_span, tl_draw_colours)
 
 // The live picture's colours (g_tl_lc) over [a, z), each weighted by how much of it it covers times `wt`, added to
-// the sums: each sample stands for the time up to the next, the last up to now.
+// the sums: each sample stands for the time up to the next, the last for TL_LIVE_COL_HOLD_US at most, so footage
+// left unread after Live was off doesn't take a stale colour.
+static const i64 TL_LIVE_COL_HOLD_US = 2 * TL_SEC;
 static void tl_live_col_add(i64 a, i64 z, f64 wt, f64 prom[3], f64 avg[3], f64 *w)
 {
     for (i32 k = 0; k < g_tl_lc_n; k++) {
         const TlLiveCol &v = g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n + k) % TL_LIVE_COLS];
         i64 va = v.t, vz = k + 1 < g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n + k + 1) % TL_LIVE_COLS].t
-                                             : INT64_MAX;
+                                             : v.t + TL_LIVE_COL_HOLD_US;
         if (vz <= a) continue;
         if (va >= z) break;
         f64 o = (f64)(ImMin(z, vz) - ImMax(a, va)) * wt;
@@ -3598,7 +3600,6 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
     i64 lc_from = g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n) % TL_LIVE_COLS].t : INT64_MAX;
     u64 tick = GetTickCount64();
     { // The fill moves on, at most TL_FILL_PX_S on screen a second, and waits at a segment still being read
-        u64 tick = GetTickCount64();
         u64 dt = g_tl_fill.tick ? ImMin(tick - g_tl_fill.tick, (u64)100) : 0;
         g_tl_fill.tick = tick;
         auto pending = [&](i64 a, i64 z) {
