@@ -1590,7 +1590,8 @@ TEST(test_save_av1)
     made = path_join(w->req.edit.out_dir, L"link.mp4");
     T(media_probe(made, &p, err, sizeof err) && p.stream_count >= 1 && !strcmp(p.streams[0].codec, "h264"));
     // Share and a link of the saved AV1 clip: both H.264
-    for (SaveKind kind : {SAVE_SHARE, SAVE_LINK}) {
+    static const SaveKind kinds[] = {SAVE_SHARE, SAVE_LINK};
+    for (SaveKind kind : kinds) {
         setup(kind == SAVE_SHARE ? 94 : 95, kind);
         EditJob &e = w->req.edit;
         e.src = clip;
