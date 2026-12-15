@@ -260,6 +260,7 @@ struct PvShrink {
     PvScaler                        s; // its vp, from the frames to BGRA at out_w x out_h, and the input views
     ID3D11Texture2D                *out, *staging;
     ID3D11VideoProcessorOutputView *out_view;
+    ID3D11Query                    *done; // passed once the GPU has the small picture
     DXGI_COLOR_SPACE_TYPE           cs;
 };
 
@@ -269,6 +270,7 @@ static void pv_shrink_free(PvShrink *k)
 {
     if (!k) return;
     if (k->out_view) k->out_view->Release();
+    if (k->done) k->done->Release();
     if (k->staging) k->staging->Release();
     if (k->out) k->out->Release();
     pv_scaler_free(&k->s);
@@ -276,7 +278,9 @@ static void pv_shrink_free(PvShrink *k)
 }
 
 // `in`, a D3D11 frame, as w x h BGRA pixels in `bgra`. False if the GPU can't: the caller copies it down instead.
-static bool pv_shrink(PvShrink *k, const AVFrame *in, i32 w, i32 h, u8 *bgra)
+// *wait_ms gets the time spent waiting for the GPU to finish its work up to the picture (the frames decoded before
+// it, which the GPU may still be decoding); the rest is the copy.
+static bool pv_shrink(PvShrink *k, const AVFrame *in, i32 w, i32 h, u8 *bgra, f32 *wait_ms)
 {
     AVHWFramesContext *fc = in->hw_frames_ctx ? (AVHWFramesContext *)in->hw_frames_ctx->data : 0;
     if (!fc) return false;
@@ -298,12 +302,14 @@ static bool pv_shrink(PvShrink *k, const AVFrame *in, i32 w, i32 h, u8 *bgra)
         D3D11_TEXTURE2D_DESC sd = td;
         sd.Usage = D3D11_USAGE_STAGING, sd.BindFlags = 0, sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC od = {D3D11_VPOV_DIMENSION_TEXTURE2D};
+        D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT};
         if (FAILED(hw->device->QueryInterface(IID_PPV_ARGS(&k->s.vdev))) ||
             FAILED(hw->device_context->QueryInterface(IID_PPV_ARGS(&k->s.vctx))) ||
             !pv_vp_make(&k->s, in->width, in->height, fmt, cs, w, h, DXGI_FORMAT_B8G8R8A8_UNORM,
                         DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, &k->s.en, &k->s.vp) ||
             FAILED(hw->device->CreateTexture2D(&td, 0, &k->out)) ||
             FAILED(hw->device->CreateTexture2D(&sd, 0, &k->staging)) ||
+            FAILED(hw->device->CreateQuery(&qd, &k->done)) ||
             FAILED(k->s.vdev->CreateVideoProcessorOutputView(k->out, k->s.en, &od, &k->out_view))) {
             pv_shrink_free(k);
             return false;
@@ -316,7 +322,23 @@ static bool pv_shrink(PvShrink *k, const AVFrame *in, i32 w, i32 h, u8 *bgra)
     st.pInputSurface = iv;
     D3D11_MAPPED_SUBRESOURCE m = {};
     bool ok = iv && SUCCEEDED(k->s.vctx->VideoProcessorBlt(k->s.vp, k->out_view, 0, 1, &st));
-    if (ok) hw->device_context->CopyResource(k->staging, k->out);
+    if (ok) {
+        hw->device_context->CopyResource(k->staging, k->out);
+        hw->device_context->End(k->done);
+        hw->device_context->Flush();
+    }
+    hw->unlock(hw->lock_ctx);
+    // The device is let go while the GPU works, so other decoders on it go on
+    f64 w0 = scrub_ms();
+    for (bool passed = !ok; !passed;) {
+        hw->lock(hw->lock_ctx);
+        HRESULT r = hw->device_context->GetData(k->done, 0, 0, 0);
+        hw->unlock(hw->lock_ctx);
+        passed = r != S_FALSE;
+        if (!passed) Sleep(0);
+    }
+    if (wait_ms) *wait_ms += (f32)(scrub_ms() - w0);
+    hw->lock(hw->lock_ctx);
     ok = ok && SUCCEEDED(hw->device_context->Map(k->staging, 0, D3D11_MAP_READ, 0, &m));
     if (ok) {
         for (i32 y = 0; y < h; y++)

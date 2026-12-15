@@ -680,9 +680,21 @@ static i32 export_scrub_job(DWORD id)
     static ScrubAsk a;
     u32 n = 0, failed = 0;
     u64 busy_ms = 0;
+    bool pool = spool_count() > 0;
     while (export_get(&a, sizeof a)) {
         u64 t0 = GetTickCount64();
         ScrubAnswer ans;
+        if (pool || a.pool) {
+            u8 *px = 0;
+            bool got = spool_frame(a, &ans, &px);
+            busy_ms += GetTickCount64() - t0;
+            n++;
+            if (!got) failed++;
+            export_put(&ans, sizeof ans);
+            if (got) export_put(px, (i64)ans.w * ans.h * 4);
+            free(px);
+            continue;
+        }
         const ScrubShot *k = scrub_frame(&s, a, &ans);
         busy_ms += GetTickCount64() - t0;
         n++;
@@ -694,6 +706,10 @@ static i32 export_scrub_job(DWORD id)
         if (k) export_put(k->px, (i64)k->w * k->h * 4);
     }
     log_line("export %lu: scrub: %u frames (%u failed), %llu ms busy", id, n, failed, busy_ms);
+    if (g_spool.n)
+        log_line("export %lu: scrub pool: %u walks, %u seeks, %u taken from other work, %u dropped, %d closed idle, "
+                 "%d held back by the cap or the GPU's load", id, g_spool.walks, g_spool.seeks, g_spool.retargets,
+                 g_spool.cancels, g_spool.closes, g_spool.held);
     scrub_free(&s);
     return 0;
 }

@@ -147,6 +147,7 @@ static bool tl_extract(const TlPreviewReq &r, u8 *px, ScrubLink *link, bool hw)
     a.max_w = TL_FRAME_W;
     a.max_h = TL_FRAME_H;
     a.hw = hw;
+    a.pool = g_app.config.preview_master;
     ScrubAnswer ans;
     u8 *f = 0;
     f64 t0 = scrub_ms();

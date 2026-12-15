@@ -503,6 +503,7 @@ static void pscrub_want(Player *p, f64 t, bool exact)
     a.max_w = PSCRUB_W;
     a.max_h = PSCRUB_H;
     a.hw = 1;
+    a.pool = g_app.config.preview_master;
     AcquireSRWLockExclusive(&g_pscrub.lock);
     g_pscrub.ask = a;
     g_pscrub.id = p->id;

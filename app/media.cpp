@@ -1739,12 +1739,14 @@ struct ScrubAsk {
     f32  near_s;       // a picture kept this close to `at` will do; 0: only the frame at it
     i32  max_w, max_h; // fitted inside; 0 = as it is
     u8   hw;           // decoded on the GPU (D3D11VA) where it can be
+    u8   pool;         // answered by the decoder pool (spool_frame): the dev setting preview_master
 };
 
 // Where an answer's time went, in ms (for the tests)
 struct ScrubTimes {
     f32 open, decode, down, scale; // opening the file, decoding, copying from the GPU, scaling to BGRA
     i32 decoded;                   // frames decoded
+    f32 gpu_wait;                  // of down: waiting for the GPU to finish decoding up to the frame
 };
 
 struct ScrubAnswer {
@@ -1803,7 +1805,7 @@ struct ScrubState {
 struct PvShrink;
 static PvShrink *pv_shrink_new();                                          // preview.cpp
 static void pv_shrink_free(PvShrink *k);                                   // preview.cpp
-static bool pv_shrink(PvShrink *k, const AVFrame *in, i32 w, i32 h, u8 *bgra); // preview.cpp
+static bool pv_shrink(PvShrink *k, const AVFrame *in, i32 w, i32 h, u8 *bgra, f32 *wait_ms); // preview.cpp
 
 static f64 scrub_ms()
 {
@@ -2064,7 +2066,7 @@ static ScrubShot *scrub_keep(ScrubState *s, u64 file, const ScrubAsk &a, const S
     f64 t0 = scrub_ms();
     bool gpu = fr->format == AV_PIX_FMT_D3D11;
     if (gpu && !s->no_shrink && !s->shrink) s->shrink = pv_shrink_new();
-    if (gpu && !s->no_shrink && s->shrink && pv_shrink(s->shrink, fr, dw, dh, px)) {
+    if (gpu && !s->no_shrink && s->shrink && pv_shrink(s->shrink, fr, dw, dh, px, &s->took.gpu_wait)) {
         s->took.down += (f32)(scrub_ms() - t0);
     } else {
         if (gpu && !s->no_shrink) {
@@ -2186,6 +2188,500 @@ static const ScrubShot *scrub_frame(ScrubState *s, const ScrubAsk &a, ScrubAnswe
     ans->took = s->took;
     ans->took.decode = (f32)(scrub_ms() - t0) - s->took.open - s->took.down - s->took.scale;
     return k;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// TODO: dev, for asks with `pool` (the dev setting preview_master) or with REKODR_SCRUB_POOL set: compared with the
+// preview copies, then one way stays. A pool of decoders, each on a thread of its
+// own with its own place in the file. An ask goes to the decoder that gets there soonest: one already behind it with
+// no keyframe between, else an idle one (it seeks), else the one given work longest ago. Each decoder keeps the
+// keyframe it seeks to and a checkpoint every SCRUB_CHECKPOINT on its way. While dragging (near_s > 0) the answer is
+// the nearest picture ready after REKODR_SCRUB_WAIT ms (10 by default); the decoders go on toward their targets
+// meanwhile, so later asks find more ready. An exact ask (near_s 0) waits for its frame.
+
+static const i32 SPOOL_MAX = 16, SPOOL_SHOTS = 256;
+static const i64 SPOOL_SHOT_BYTES = 256ll << 20;
+
+struct SpoolDec {
+    ScrubState conv; // its decoding scratch and GPU shrink; the GPU device is the pool's
+    ScrubDec   d;
+    // under the pool's lock:
+    bool has;    // a target to decode to
+    u64  gen;    // bumped with each new target
+    f64  target;
+    f64  pos;    // the time of its last decoded frame, -1 with none
+    u64  given;  // when it was last given a target (the pool's clock)
+    bool opened; // it has a decoder open
+    bool drag;   // the target is a drag's (near), not an exact ask's
+};
+
+static struct {
+    SRWLOCK            lock;
+    CONDITION_VARIABLE work, ready;
+    i32                n, wait_ms;
+    SpoolDec           dec[SPOOL_MAX];
+    ScrubShot          shot[SPOOL_SHOTS];
+    i64                shot_bytes;
+    u64                clock;
+    AVBufferRef       *hw_device;
+    Path               file;
+    u64                file_key;
+    i32                max_w, max_h;
+    AVFormatContext   *index; // the file opened for its keyframe index
+    i32                index_vs;
+    f64                index_start, index_tb;
+    u32                seeks, walks, retargets, cancels;
+    f64                open_ms; // decoders opened, and the time it took
+    u32                opens;
+    f64                stale_s; // a decoder's target this far from the newest ask is dropped
+    f64                keys_s;  // REKODR_SCRUB_KEYS: a drag ask this far past the keyframe gets the keyframe alone
+    bool               dynamic;
+    i32                cap, live, most, closes, held; // the dynamic pool's cap, decoders open now and at most
+    u64                parked; // the clock when the fixed pool was parked: those targets are never dropped
+} g_spool;
+
+// REKODR_SCRUB_POOL: a number for that many decoders, all opened at once and parked spread over the file; "dyn" (or
+// unset, for asks with `pool`) for a dynamic pool, which opens one only when an ask needs a decoder at a new spot,
+// closes one idle for SPOOL_IDLE_MS, and stops opening more at spool_cap's count or while the GPU's decoder is
+// SPOOL_BUSY % busy.
+static const u32 SPOOL_IDLE_MS = 5000;
+static const i32 SPOOL_BUSY = 90;
+
+static i32 spool_count()
+{
+    char v[16] = {};
+    if (!GetEnvironmentVariableA("REKODR_SCRUB_POOL", v, sizeof v)) return 0;
+    if (!strcmp(v, "dyn")) return SPOOL_MAX;
+    i32 n = atoi(v);
+    return n < 0 ? 0 : n > SPOOL_MAX ? SPOOL_MAX : n;
+}
+
+// The GPU decoder's load (NVML, NVIDIA only): percent busy over its last sample period; -1 when it can't be read
+typedef int (*SpoolNvmlInit)();
+typedef int (*SpoolNvmlHandle)(unsigned, void **);
+typedef int (*SpoolNvmlUtil)(void *, unsigned *, unsigned *);
+static i32 spool_decoder_load()
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    static SpoolNvmlUtil util;
+    static void *dev;
+    InitOnceExecuteOnce(&once, [](PINIT_ONCE, PVOID, PVOID *) -> BOOL {
+        HMODULE m = LoadLibraryExW(L"nvml.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!m) return TRUE;
+        SpoolNvmlInit init = (SpoolNvmlInit)(void *)GetProcAddress(m, "nvmlInit_v2");
+        SpoolNvmlHandle handle = (SpoolNvmlHandle)(void *)GetProcAddress(m, "nvmlDeviceGetHandleByIndex_v2");
+        SpoolNvmlUtil u = (SpoolNvmlUtil)(void *)GetProcAddress(m, "nvmlDeviceGetDecoderUtilization");
+        if (init && handle && u && init() == 0 && handle(0, &dev) == 0) util = u;
+        return TRUE;
+    }, 0, 0);
+    unsigned pct = 0, period = 0;
+    return util && util(dev, &pct, &period) == 0 ? (i32)pct : -1;
+}
+
+// How many decoders the machine takes: no more than its CPU threads (each decoder is a thread), nor than fit in a
+// quarter of the GPU memory free now at SPOOL_DEC_MB each, nor SPOOL_MAX
+static const i64 SPOOL_DEC_MB = 120;
+static i32 spool_cap(AVBufferRef *hw)
+{
+    i32 cap = ImMin((i32)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), SPOOL_MAX);
+    if (!hw) return ImMin(cap, 2);
+    AVD3D11VADeviceContext *dc = (AVD3D11VADeviceContext *)((AVHWDeviceContext *)hw->data)->hwctx;
+    IDXGIDevice *xd = 0;
+    IDXGIAdapter *ad = 0;
+    IDXGIAdapter3 *a3 = 0;
+    if (SUCCEEDED(dc->device->QueryInterface(IID_PPV_ARGS(&xd))) && SUCCEEDED(xd->GetAdapter(&ad)) &&
+        SUCCEEDED(ad->QueryInterface(IID_PPV_ARGS(&a3)))) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO mi = {};
+        if (SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi)) &&
+            mi.Budget > mi.CurrentUsage) {
+            i64 fit = (i64)((mi.Budget - mi.CurrentUsage) / 4 / (SPOOL_DEC_MB << 20));
+            cap = (i32)ImMax((i64)1, ImMin((i64)cap, fit));
+        }
+    }
+    if (a3) a3->Release();
+    if (ad) ad->Release();
+    if (xd) xd->Release();
+    return cap;
+}
+
+// fr as BGRA fitted in max_w x max_h, with s's shrink or scaler; 0 if it can't be converted
+static u8 *spool_convert(ScrubState *s, AVFrame *fr, i32 max_w, i32 max_h, i32 *w, i32 *h)
+{
+    i32 sw = fr->width, sh = fr->height, dw = sw, dh = sh;
+    if (max_w > 0 && max_h > 0 && (sw > max_w || sh > max_h)) {
+        if ((i64)sw * max_h > (i64)sh * max_w) dw = max_w, dh = (i32)((i64)sh * max_w / sw);
+        else dh = max_h, dw = (i32)((i64)sw * max_h / sh);
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+    }
+    u8 *px = (u8 *)malloc((size_t)dw * dh * 4);
+    if (!px) return 0;
+    f64 t0 = scrub_ms();
+    bool gpu = fr->format == AV_PIX_FMT_D3D11;
+    if (gpu && !s->shrink) s->shrink = pv_shrink_new();
+    if (gpu && s->shrink && pv_shrink(s->shrink, fr, dw, dh, px, &s->took.gpu_wait)) {
+        s->took.down += (f32)(scrub_ms() - t0);
+    } else {
+        const AVFrame *src = fr;
+        if (gpu) {
+            av_frame_unref(s->sw);
+            if (av_hwframe_transfer_data(s->sw, fr, 0) < 0) {
+                free(px);
+                return 0;
+            }
+            src = s->sw;
+        }
+        s->sws = sws_getCachedContext(s->sws, sw, sh, (AVPixelFormat)src->format, dw, dh, AV_PIX_FMT_BGRA,
+                                      SWS_BILINEAR, 0, 0, 0);
+        if (!s->sws) {
+            free(px);
+            return 0;
+        }
+        u8 *dst[1] = {px};
+        int stride[1] = {dw * 4};
+        media_sws_colours(s->sws, fr);
+        sws_scale(s->sws, src->data, src->linesize, 0, sh, dst, stride);
+        s->took.down += (f32)(scrub_ms() - t0);
+    }
+    *w = dw, *h = dh;
+    return px;
+}
+
+// Keeps fr, showing from its time to `end`, in place of the least recently used once full; wakes the asker
+static void spool_keep(SpoolDec *p, u64 key, i32 max_w, i32 max_h, AVFrame *fr, f64 end)
+{
+    f64 t = scrub_t(&p->d, fr);
+    i32 w, h;
+    u8 *px = spool_convert(&p->conv, fr, max_w, max_h, &w, &h);
+    if (!px) return;
+    i64 bytes = (i64)w * h * 4;
+    AcquireSRWLockExclusive(&g_spool.lock);
+    ScrubShot *slot = 0;
+    for (ScrubShot &k : g_spool.shot)
+        if (k.px && k.file == key && k.max_w == max_w && k.max_h == max_h && fabs(k.t - t) < 0.0005) {
+            if (end > k.end) k.end = end;
+            k.used = ++g_spool.clock;
+            free(px);
+            px = 0;
+            break;
+        }
+    while (px) {
+        ScrubShot *old = 0;
+        for (ScrubShot &k : g_spool.shot) {
+            if (!k.px && !slot) slot = &k;
+            if (k.px && (!old || k.used < old->used)) old = &k;
+        }
+        if (slot && g_spool.shot_bytes + bytes <= SPOOL_SHOT_BYTES) break;
+        if (!old) break;
+        g_spool.shot_bytes -= (i64)old->w * old->h * 4;
+        free(old->px);
+        *old = {};
+        if (!slot) slot = old;
+    }
+    if (px && slot) {
+        *slot = {key, max_w, max_h, t, end, w, h, px, ++g_spool.clock, fr->format == AV_PIX_FMT_D3D11};
+        g_spool.shot_bytes += bytes;
+    } else free(px);
+    WakeAllConditionVariable(&g_spool.ready);
+    ReleaseSRWLockExclusive(&g_spool.lock);
+}
+
+static void spool_pos(SpoolDec *p, f64 t)
+{
+    AcquireSRWLockExclusive(&g_spool.lock);
+    p->pos = t;
+    ReleaseSRWLockExclusive(&g_spool.lock);
+}
+
+static f64 spool_key_before(f64 at);
+
+static DWORD WINAPI spool_thread(void *arg)
+{
+    SpoolDec *p = (SpoolDec *)arg;
+    media_init();
+    for (;;) {
+        AcquireSRWLockExclusive(&g_spool.lock);
+        while (!p->has) {
+            BOOL woke = SleepConditionVariableSRW(&g_spool.work, &g_spool.lock,
+                                                  g_spool.dynamic && p->opened ? SPOOL_IDLE_MS : INFINITE, 0);
+            if (!woke && !p->has && p->opened) { // idle too long: closed
+                p->opened = false;
+                p->pos = -1;
+                g_spool.live--;
+                g_spool.closes++;
+                ReleaseSRWLockExclusive(&g_spool.lock);
+                scrub_dec_close(&p->d);
+                AcquireSRWLockExclusive(&g_spool.lock);
+            }
+        }
+        f64 at = p->target;
+        bool drag = p->drag;
+        u64 gen = p->gen, key = g_spool.file_key;
+        Path file = g_spool.file;
+        i32 mw = g_spool.max_w, mh = g_spool.max_h;
+        ReleaseSRWLockExclusive(&g_spool.lock);
+        char err[256] = {};
+        bool ok = true, seeked = false, reached = false;
+        if (!p->d.open || _wcsicmp(p->d.path.s, file.s)) {
+            f64 o0 = scrub_ms();
+            ok = scrub_open(&p->conv, &p->d, file, true, err, sizeof err);
+            AcquireSRWLockExclusive(&g_spool.lock);
+            g_spool.open_ms += scrub_ms() - o0;
+            g_spool.opens++;
+            if (ok && !p->opened) {
+                p->opened = true;
+                g_spool.live++;
+                g_spool.most = ImMax(g_spool.most, g_spool.live);
+            }
+            ReleaseSRWLockExclusive(&g_spool.lock);
+            if (!ok) {
+                log_line("scrub pool: couldn't open %ls: %s", file.s, err);
+                scrub_dec_close(&p->d);
+            }
+            seeked = true;
+        }
+        bool key_only = false;
+        if (ok && !scrub_walks(&p->d, at)) {
+            scrub_seek(&p->d, at);
+            seeked = true;
+            AcquireSRWLockShared(&g_spool.lock);
+            key_only = drag && at - spool_key_before(at) > g_spool.keys_s;
+            ReleaseSRWLockShared(&g_spool.lock);
+        }
+        while (ok) {
+            AcquireSRWLockShared(&g_spool.lock);
+            u64 g = p->gen;
+            f64 t2 = p->target;
+            bool has = p->has;
+            ReleaseSRWLockShared(&g_spool.lock);
+            if (g != gen) { // dropped; or a new target: on toward it when it's ahead with no keyframe between
+                if (!has || !scrub_walks(&p->d, t2)) break;
+                at = t2, gen = g;
+            }
+            if (p->d.ahead) {
+                f64 t = scrub_t(&p->d, p->d.ahead);
+                if (t > at + 0.0005) {
+                    reached = true;
+                    break;
+                }
+                bool cp = !p->d.best ||
+                          floor(t / SCRUB_CHECKPOINT) != floor(scrub_t(&p->d, p->d.best) / SCRUB_CHECKPOINT);
+                if (seeked || (cp && at - t > SCRUB_CHECKPOINT / 2)) spool_keep(p, key, mw, mh, p->d.ahead, t + 0.001);
+                seeked = false;
+                if (key_only) { // the keyframe will do; the decoder stays there
+                    av_frame_free(&p->d.best);
+                    p->d.best = p->d.ahead;
+                    p->d.ahead = 0;
+                    spool_pos(p, t);
+                    break;
+                }
+                av_frame_free(&p->d.best);
+                p->d.best = p->d.ahead;
+                p->d.ahead = 0;
+                spool_pos(p, t);
+            }
+            AVFrame *n = 0;
+            if (!scrub_next(&p->conv, &p->d, &n)) {
+                reached = true; // the end: the last frame is the one
+                break;
+            }
+            p->d.ahead = n;
+        }
+        AVFrame *fr = p->d.best ? p->d.best : p->d.ahead;
+        if (ok && reached && fr) {
+            f64 end = fr == p->d.best && p->d.ahead ? scrub_t(&p->d, p->d.ahead) : p->d.eof ? 1e18 :
+                                                                                       scrub_t(&p->d, fr) + 0.001;
+            spool_keep(p, key, mw, mh, fr, end);
+        }
+        AcquireSRWLockExclusive(&g_spool.lock);
+        if (p->gen == gen || !ok) p->has = false;
+        WakeAllConditionVariable(&g_spool.ready);
+        ReleaseSRWLockExclusive(&g_spool.lock);
+    }
+}
+
+// The time of the keyframe at or before `at`, from the file's index; at - 1 when it can't say
+static f64 spool_key_before(f64 at)
+{
+    if (!g_spool.index || g_spool.index_vs < 0) return at - 1;
+    AVStream *st = g_spool.index->streams[g_spool.index_vs];
+    const AVIndexEntry *k = avformat_index_get_entry_from_timestamp(
+        st, (i64)floor((g_spool.index_start + at) / g_spool.index_tb), AVSEEK_FLAG_BACKWARD);
+    return k ? k->timestamp * g_spool.index_tb - g_spool.index_start : at - 1;
+}
+
+// A decoder given `at`, under the lock. The others' work far from it is dropped; all of it for an exact ask, which
+// then has the GPU's decoding to itself.
+static void spool_send(f64 at, bool exact)
+{
+    f64 kt = spool_key_before(at);
+    SpoolDec *pick = 0;
+    f64 best = 1e18;
+    for (i32 i = 0; i < g_spool.n; i++) { // one behind it, no keyframe between
+        SpoolDec &p = g_spool.dec[i];
+        f64 w = p.has ? ImMax(p.target, p.pos) : p.pos;
+        if (w < 0 || w > at + 0.0005 || kt > w + 0.0005 || at - w > SCRUB_WALK_BLIND) continue;
+        if (at - w < best) best = at - w, pick = &p;
+    }
+    if (pick) g_spool.walks++;
+    for (i32 i = 0; !pick && i < g_spool.n; i++) { // an idle open one, the longest idle
+        SpoolDec &p = g_spool.dec[i];
+        if (!p.has && p.opened && (!pick || p.given < pick->given)) pick = &p;
+    }
+    // A new one: in the dynamic pool only below the cap and while the GPU's decoder has room
+    bool room = !g_spool.dynamic || (g_spool.live < g_spool.cap && spool_decoder_load() < SPOOL_BUSY);
+    if (g_spool.dynamic && !pick && !room) g_spool.held++;
+    for (i32 i = 0; !pick && room && i < g_spool.n; i++)
+        if (!g_spool.dec[i].has && !g_spool.dec[i].opened) pick = &g_spool.dec[i];
+    for (i32 i = 0; !pick && i < g_spool.n; i++) { // an idle one, even unopened (the fixed pool)
+        SpoolDec &p = g_spool.dec[i];
+        if (!p.has && (!g_spool.dynamic || p.opened) && (!pick || p.given < pick->given)) pick = &p;
+    }
+    if (!pick) { // the one given work longest ago
+        for (i32 i = 0; i < g_spool.n; i++)
+            if ((!g_spool.dynamic || g_spool.dec[i].opened || g_spool.dec[i].has) &&
+                (!pick || g_spool.dec[i].given < pick->given))
+                pick = &g_spool.dec[i];
+        if (!pick) pick = &g_spool.dec[0];
+        g_spool.retargets++;
+    } else if (best == 1e18) g_spool.seeks++;
+    pick->target = at;
+    pick->drag = !exact;
+    pick->has = true;
+    pick->gen++;
+    pick->given = ++g_spool.clock;
+    for (i32 i = 0; i < g_spool.n; i++) {
+        SpoolDec &p = g_spool.dec[i];
+        if (&p == pick || !p.has || p.given <= g_spool.parked || (!exact && fabs(p.target - at) <= g_spool.stale_s))
+            continue;
+        p.has = false;
+        p.gen++;
+        g_spool.cancels++;
+    }
+    WakeAllConditionVariable(&g_spool.work);
+}
+
+// The kept picture for `a`: the frame at it, or with near_s one that near; 0 with none
+static ScrubShot *spool_hit(const ScrubAsk &a)
+{
+    ScrubShot *hit = 0;
+    f64 off = 1e9;
+    for (ScrubShot &k : g_spool.shot) {
+        if (!k.px || k.file != g_spool.file_key || k.max_w != a.max_w || k.max_h != a.max_h) continue;
+        f64 o = a.at < k.t ? k.t - a.at : a.at < k.end ? 0 : a.at - k.t;
+        if (o < off && (o == 0 || o <= a.near_s)) hit = &k, off = o;
+    }
+    return hit;
+}
+
+// The nearest kept picture to `at`: at or before it first
+static ScrubShot *spool_nearest(const ScrubAsk &a)
+{
+    ScrubShot *before = 0, *after = 0;
+    for (ScrubShot &k : g_spool.shot) {
+        if (!k.px || k.file != g_spool.file_key || k.max_w != a.max_w || k.max_h != a.max_h) continue;
+        if (k.t <= a.at + 0.0005) {
+            if (!before || k.t > before->t) before = &k;
+        } else if (!after || k.t < after->t) after = &k;
+    }
+    return before ? before : after;
+}
+
+// An ask answered from the pool: its pixels in *px from malloc. False with ans->err if there's no frame.
+static bool spool_frame(const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
+{
+    *ans = {};
+    *px = 0;
+    f64 t0 = scrub_ms();
+    if (!g_spool.n) {
+        media_init();
+        char v[16] = {};
+        g_spool.wait_ms = GetEnvironmentVariableA("REKODR_SCRUB_WAIT", v, sizeof v) ? atoi(v) : 10;
+        g_spool.stale_s = GetEnvironmentVariableA("REKODR_SCRUB_STALE", v, sizeof v) ? atof(v) : 1.0;
+        g_spool.keys_s = GetEnvironmentVariableA("REKODR_SCRUB_KEYS", v, sizeof v) ? atof(v) : 1e9;
+        if (av_hwdevice_ctx_create(&g_spool.hw_device, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0)
+            log_line("scrub pool: no D3D11 decoding here; decoding on the CPU");
+        char pv[16] = {};
+        GetEnvironmentVariableA("REKODR_SCRUB_POOL", pv, sizeof pv);
+        g_spool.dynamic = !pv[0] || !strcmp(pv, "dyn");
+        g_spool.n = g_spool.dynamic ? SPOOL_MAX : spool_count();
+        g_spool.cap = g_spool.dynamic ? spool_cap(g_spool.hw_device) : g_spool.n;
+        for (i32 i = 0; i < g_spool.n; i++) {
+            SpoolDec &p = g_spool.dec[i];
+            p.pos = -1;
+            p.conv.hw_tried = true;
+            p.conv.hw_device = g_spool.hw_device ? av_buffer_ref(g_spool.hw_device) : 0;
+            p.conv.pkt = av_packet_alloc();
+            p.conv.sw = av_frame_alloc();
+            HANDLE th = thread_start(spool_thread, &p);
+            if (th) CloseHandle(th);
+        }
+        log_line("scrub pool: %s %d decoders, answers after %d ms while dragging", g_spool.dynamic ? "up to" : "",
+                 g_spool.cap, g_spool.wait_ms);
+    }
+    AcquireSRWLockExclusive(&g_spool.lock);
+    if (_wcsicmp(g_spool.file.s, a.file.s) || g_spool.max_w != a.max_w || g_spool.max_h != a.max_h) {
+        g_spool.file = a.file;
+        g_spool.file_key = fnv64(a.file.s, wcslen(a.file.s) * sizeof(wchar_t));
+        g_spool.max_w = a.max_w, g_spool.max_h = a.max_h;
+        avformat_close_input(&g_spool.index);
+        char p8[MAX_PATH * 3];
+        wide_to_utf8(a.file.s, p8, sizeof p8);
+        g_spool.index_vs = -1;
+        if (avformat_open_input(&g_spool.index, p8, 0, 0) >= 0) {
+            g_spool.index_vs = av_find_best_stream(g_spool.index, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0);
+            if (g_spool.index_vs >= 0) {
+                g_spool.index_tb = av_q2d(g_spool.index->streams[g_spool.index_vs]->time_base);
+                g_spool.index_start = g_spool.index->start_time != AV_NOPTS_VALUE ? g_spool.index->start_time / 1e6 : 0;
+            }
+        }
+        for (i32 i = 0; i < g_spool.n; i++) g_spool.dec[i].pos = -1; // they open it when given work
+        f64 dur = 0;
+        if (g_spool.index_vs >= 0) {
+            const AVStream *vst = g_spool.index->streams[g_spool.index_vs];
+            dur = vst->duration > 0 ? vst->duration * g_spool.index_tb : 0;
+        }
+        for (i32 i = 0; !g_spool.dynamic && dur > 0 && i < g_spool.n; i++) { // the fixed pool parks them spread out
+            SpoolDec &p = g_spool.dec[i];
+            p.target = dur * (i + 0.5) / g_spool.n;
+            p.has = true;
+            p.gen++;
+            p.given = ++g_spool.clock;
+            g_spool.parked = g_spool.clock;
+        }
+        WakeAllConditionVariable(&g_spool.work);
+    }
+    ScrubShot *hit = spool_hit(a);
+    if (!hit) {
+        spool_send(a.at, a.near_s == 0);
+        f64 until = scrub_ms() + (a.near_s > 0 ? g_spool.wait_ms : 5000);
+        for (f64 now = scrub_ms(); !(hit = spool_hit(a)) && now < until; now = scrub_ms())
+            SleepConditionVariableSRW(&g_spool.ready, &g_spool.lock, (DWORD)ceil(until - now), 0);
+        if (!hit && a.near_s > 0) {
+            for (f64 until2 = scrub_ms() + 2000; !(hit = spool_nearest(a)) && scrub_ms() < until2;)
+                SleepConditionVariableSRW(&g_spool.ready, &g_spool.lock, 50, 0);
+        }
+    }
+    if (hit) {
+        hit->used = ++g_spool.clock;
+        size_t n = (size_t)hit->w * hit->h * 4;
+        *px = (u8 *)malloc(n);
+        if (*px) memcpy(*px, hit->px, n);
+        *ans = {1, hit->gpu, hit->w, hit->h, hit->t};
+    }
+    ReleaseSRWLockExclusive(&g_spool.lock);
+    ans->took.decode = (f32)(scrub_ms() - t0);
+    AcquireSRWLockShared(&g_spool.lock); // for the bench: the decoders opened so far, and the time each took
+    ans->took.scale = (f32)g_spool.opens;
+    ans->took.open = g_spool.opens ? (f32)(g_spool.open_ms / g_spool.opens) : 0;
+    ans->took.gpu_wait = (f32)(g_spool.most * 1000 + g_spool.cap); // most open at once, and the cap
+    ReleaseSRWLockShared(&g_spool.lock);
+    if (!*px) {
+        ans->ok = 0;
+        snprintf(ans->err, sizeof ans->err, "no frame at %.3f s", a.at);
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

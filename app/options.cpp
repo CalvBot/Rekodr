@@ -3113,6 +3113,14 @@ static void options_recording()
         log_line("options: scrub copy %s", c.scrub_copy ? "on" : "off");
         options_apply(APPLY_RECORDER);
     }
+    // TODO: dev, for comparing the two ways to scrub on the same footage; goes once one is picked
+    if (opt_row_toggle("Dev: scrub from the full recording (decoder pool)",
+                       "Off: from the scrub copies. Switches at once; an open clip switches when it's opened again",
+                       "##scrubpool", &c.preview_master)) {
+        log_line("options: scrub from %s", c.preview_master ? "the full recording (decoder pool)" : "the scrub copies");
+        tl_frames_drop();
+        options_apply(0);
+    }
     if (opt_row_toggle("Capture game windows", "Records the window of the game you are in, not the whole screen. Each game can set its own.",
                        "##wincap", &c.window_capture)) {
         log_line("options: capture window %s by default", c.window_capture ? "on" : "off");

@@ -2660,6 +2660,203 @@ TEST(test_timeline_scrub)
 // The recorder restarting can begin a run a second before the last one stopped. A save over both is one piece: the
 // earlier run is cut where the later one starts, and the sound of every stream carries on across the join. A run
 // after a gap is the next piece, and the sound goes on to the end of it.
+// TODO: prototype bench. The editor's scrubbing of one file (REKODR_SCRUB_FILE; skipped without), as the editor's
+// player asks: the playhead moves 240 times a second, and a thread asks the scrub worker for the newest playhead's
+// picture (1280x720, near 0.1 s) as soon as the last answer is in, as pscrub_thread does. A fast drag over 110 s in
+// 2 s, a slow one over 10 s in 4 s, then the exact frame after letting go; and clicks, the exact frame at each.
+
+static struct {
+    SRWLOCK            lock;
+    CONDITION_VARIABLE wake;
+    bool               want, quit, asking;
+    ScrubAsk           ask;
+    f64                playhead;
+    i32                answers, pictures;
+    f64                last_t, apart;
+    bool               exact_in;
+    f64                exact_got_ms;
+    f64                ask_ms;
+    ScrubTimes         took, last;
+    HANDLE             thread;
+} g_pb;
+static ScrubLink g_pb_link;
+
+static DWORD WINAPI pb_thread(void *)
+{
+    for (;;) {
+        AcquireSRWLockExclusive(&g_pb.lock);
+        while (!g_pb.want && !g_pb.quit) SleepConditionVariableSRW(&g_pb.wake, &g_pb.lock, INFINITE, 0);
+        if (g_pb.quit) {
+            ReleaseSRWLockExclusive(&g_pb.lock);
+            return 0;
+        }
+        ScrubAsk a = g_pb.ask;
+        g_pb.want = false;
+        g_pb.asking = true;
+        ReleaseSRWLockExclusive(&g_pb.lock);
+        ScrubAnswer ans;
+        u8 *px = 0;
+        f64 t0 = scrub_ms();
+        bool ok = scrub_ask(&g_pb_link, a, &ans, &px);
+        f64 t1 = scrub_ms();
+        free(px);
+        AcquireSRWLockExclusive(&g_pb.lock);
+        g_pb.asking = false;
+        if (ok) {
+            g_pb.answers++;
+            if (fabs(ans.t - g_pb.last_t) > 0.0005) g_pb.pictures++;
+            g_pb.last_t = ans.t;
+            g_pb.apart += fabs(ans.t - g_pb.playhead);
+            g_pb.ask_ms += t1 - t0;
+            g_pb.took.decode += ans.took.decode;
+            g_pb.took.down += ans.took.down;
+            g_pb.took.gpu_wait += ans.took.gpu_wait;
+            g_pb.took.scale += ans.took.scale;
+            g_pb.took.open += ans.took.open;
+            g_pb.took.decoded += ans.took.decoded;
+            g_pb.last = ans.took;
+            if (a.near_s == 0) g_pb.exact_in = true, g_pb.exact_got_ms = t1;
+        }
+        ReleaseSRWLockExclusive(&g_pb.lock);
+    }
+}
+
+static void pb_want(const Path &file, f64 at, bool exact)
+{
+    AcquireSRWLockExclusive(&g_pb.lock);
+    g_pb.ask = {};
+    g_pb.ask.file = file;
+    g_pb.ask.at = at;
+    g_pb.ask.near_s = exact ? 0 : 0.1f;
+    g_pb.ask.max_w = 1280;
+    g_pb.ask.max_h = 720;
+    g_pb.ask.hw = 1;
+    g_pb.playhead = at;
+    g_pb.want = true;
+    if (exact) g_pb.exact_in = false;
+    WakeConditionVariable(&g_pb.wake);
+    ReleaseSRWLockExclusive(&g_pb.lock);
+}
+
+// Waits for the asks under way to end
+static void pb_idle()
+{
+    for (;;) {
+        Sleep(20);
+        AcquireSRWLockShared(&g_pb.lock);
+        bool idle = !g_pb.want && !g_pb.asking;
+        ReleaseSRWLockShared(&g_pb.lock);
+        if (idle) return;
+    }
+}
+
+static void pb_drag(const Path &file, const char *name, f64 a, f64 z, f64 ms)
+{
+    pb_idle();
+    AcquireSRWLockExclusive(&g_pb.lock);
+    g_pb.answers = g_pb.pictures = 0;
+    g_pb.apart = g_pb.ask_ms = 0;
+    g_pb.took = {};
+    g_pb.last_t = -1;
+    ReleaseSRWLockExclusive(&g_pb.lock);
+    f64 t0 = scrub_ms();
+    for (i32 tick = 0;; tick++) {
+        f64 at = t0 + tick * (1000.0 / 240);
+        while (scrub_ms() < at) Sleep(1);
+        f64 el = scrub_ms() - t0;
+        if (el > ms) break;
+        pb_want(file, a + (z - a) * el / ms, false);
+    }
+    AcquireSRWLockExclusive(&g_pb.lock);
+    i32 n = g_pb.answers, pics = g_pb.pictures;
+    f64 apart = g_pb.apart, ask = g_pb.ask_ms;
+    ScrubTimes tk = g_pb.took;
+    ReleaseSRWLockExclusive(&g_pb.lock);
+    f64 let_go = scrub_ms();
+    pb_want(file, z, true);
+    f64 exact = -1;
+    while (scrub_ms() - let_go < 10000) {
+        AcquireSRWLockShared(&g_pb.lock);
+        bool in = g_pb.exact_in;
+        f64 got = g_pb.exact_got_ms;
+        ReleaseSRWLockShared(&g_pb.lock);
+        if (in) {
+            exact = got - let_go;
+            break;
+        }
+        Sleep(1);
+    }
+    f64 k = n ? n : 1;
+    printf("  %-10s %5.1f new pictures/s (%5.1f answers/s), %.2f s from the playhead; exact %4.0f ms after; an ask "
+           "%5.1f ms (decode %5.1f for %4.1f frames, shrink+copy %5.1f of which GPU wait %5.1f)\n",
+           name, pics / (ms / 1000), n / (ms / 1000), apart / k, exact, ask / k, tk.decode / k, tk.decoded / k,
+           tk.down / k, tk.gpu_wait / k);
+}
+
+TEST(test_player_scrub_bench)
+{
+    wchar_t env[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"REKODR_SCRUB_FILE", env, MAX_PATH)) {
+        test_skip("test_player_scrub_bench", "no REKODR_SCRUB_FILE");
+        return;
+    }
+    timeBeginPeriod(1);
+    Path file = {};
+    wcscpy(file.s, env);
+    static MediaProbe p;
+    char err[256];
+    T(export_probe(file, &p, err, sizeof err));
+    f64 dur = p.duration;
+    char pool[16] = "off";
+    GetEnvironmentVariableA("REKODR_SCRUB_POOL", pool, sizeof pool);
+    printf("player scrub bench: %.0f s, %dx%d, pool %s\n", dur, p.streams[0].width, p.streams[0].height, pool);
+    if (!g_pb.thread) g_pb.thread = thread_start(pb_thread, 0);
+    // Cold: the worker started and the file opened by a click part way in, as after everything was let go
+    f64 c0 = scrub_ms();
+    pb_want(file, dur * 0.43 + 0.7, true);
+    pb_idle();
+    printf("  cold click exact frame in %.0f ms (worker started, decoder opened)\n", g_pb.exact_got_ms - c0);
+    f64 fa = 5, fz = ImMin(115.0, dur - 5);
+    pb_drag(file, "fast drag", fa, fz, 2000);
+    f64 sa = ImMin(30.0, dur / 3), sz = sa + 10;
+    pb_drag(file, "slow drag", sa, sz, 4000);
+    // Clicks at spots not yet seen, part way between keyframes
+    f64 click[8];
+    i32 nc = 0;
+    for (i32 i = 0; i < 8; i++) {
+        pb_idle();
+        f64 at = dur * (i + 0.37) / 8.3 + 0.7;
+        f64 t0 = scrub_ms();
+        pb_want(file, at, true);
+        for (;;) {
+            AcquireSRWLockShared(&g_pb.lock);
+            bool in = g_pb.exact_in;
+            f64 got = g_pb.exact_got_ms;
+            ReleaseSRWLockShared(&g_pb.lock);
+            if (in) {
+                click[nc++] = got - t0;
+                break;
+            }
+            if (scrub_ms() - t0 > 10000) break;
+            Sleep(1);
+        }
+    }
+    for (i32 i = 1; i < nc; i++)
+        for (i32 j = i; j > 0 && click[j] < click[j - 1]; j--) {
+            f64 x = click[j];
+            click[j] = click[j - 1], click[j - 1] = x;
+        }
+    printf("  clicks     exact frame in %.0f ms (median of %d, %.0f-%.0f)\n", nc ? click[nc / 2] : -1, nc,
+           nc ? click[0] : -1, nc ? click[nc - 1] : -1);
+    T(nc == 8);
+    pb_idle();
+    if (pool[0] != 'o')
+        printf("  decoders   %.0f opened, %.1f ms each; at most %d open at once (cap %d)\n", g_pb.last.scale,
+               g_pb.last.open, (i32)g_pb.last.gpu_wait / 1000, (i32)g_pb.last.gpu_wait % 1000);
+    scrub_link_close(&g_pb_link);
+    timeEndPeriod(1);
+}
+
 TEST(test_save_overlap)
 {
     Path ffmpeg = {};
