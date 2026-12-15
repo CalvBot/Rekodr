@@ -1020,7 +1020,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "record_mode")) c->record_mode = !strcmp(value, "games") ? RECORD_GAMES : RECORD_ALL;
     else if (!strcmp(key, "encoder_args")) str_set(c->encoder_args, value);
     else if (!strcmp(key, "resolve")) path(&c->resolve);
-    else if (!strncmp(key, "open_with_", 10) && strcmp(key + 10, "added")) {
+    else if (!strncmp(key, "open_with_", 10) && strcmp(key + 10, "added") && strcmp(key + 10, "xml")) {
         for (i32 k = 0; k < EDITOR_KINDS; k++)
             if (!strcmp(key + 10, EDITOR_IDS[k])) path(&c->editors[k]);
     }
