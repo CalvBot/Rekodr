@@ -605,7 +605,6 @@ static void buffer_follow_tick()
 {
     if (!config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present)) return;
     recorder_config_changed();
-    audio_config_changed();
 }
 
 static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -614,6 +613,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TIMER_TICK) {
             buffer_follow_tick();
+            audio_front_tick();
             bm_tick();
             ob_tick();
             sessions_tick();
@@ -893,10 +893,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (!ui_init()) log_line("main: the window couldn't be created; Rekodr keeps recording without it");
     tray_init(g_app.msg_hwnd);
     SetTimer(g_app.msg_hwnd, TIMER_TICK, 1000, 0);
-    // Games only starts waiting; the watcher finds the game in front within 2 s (keep.cpp)
+    // Games only starts waiting; the recorder's watcher finds the game in front within 2 s and says (keep.cpp)
     keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES);
     recorder_start();
-    audio_start();
     bm_start(); // a buffer move Rekodr was closed in the middle of carries on; one in the fallback goes home
     if (g_app.config.auto_update) update_start();
     gamedb_start(g_app.config.game_lookup);
@@ -969,7 +968,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     live_save(true);
     log_line("main: quitting");
-    audio_stop(); // first, so no stream starts while the rest stops
     library_stop();
     automarks_stop();
     achievements_stop();

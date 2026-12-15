@@ -38,7 +38,6 @@
 static const i64 AUDIO_LINGER_US = 30000000; // a stream closes once its app has been quiet this long
 static const i64 AUDIO_GAP_US    = 20000;    // pad gaps longer than this with silence...
 static const i64 AUDIO_LATE_US   = 40000;    // ...and trim audio arriving later than this, keeping the stream on time
-static const i64 AUDIO_STALL_US  = 10000000; // the front window not looked at for this long: the PC slept or Rekodr stalled
 
 enum AudioEventKind : u8 {
     AE_NONE,
@@ -47,6 +46,8 @@ enum AudioEventKind : u8 {
     AE_HEARD,   // b = us, text = "exe	path": an app played sound (added to Config.apps as new if it isn't known)
     AE_GAME,    // text = "exe	path" of the game being played, empty on the desktop
     AE_WINDOW,  // b = the game window to record (an HWND), 0 = the monitor
+    AE_FRONT,   // b = us, text = the display name of the app in front, empty for none or Rekodr itself
+    AE_RESET,   // main lost or made again its link to the recorder: the streams it knew of are gone
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -946,10 +947,6 @@ struct AudioWatch {
     Path          activity_file;
     Str64         focus;         // the program in front, as last written to focus.tsv
     Path          focus_file;
-    i32           front_layer;   // the Front window layer's id + 1, 0 until registered
-    LONG          front_closed;  // layers_closed() when the Front window line was last held
-    i64           looked_us;     // when the front window was last looked at
-    bool          follow_only;   // the recorder's watcher: games and windows, no sound, layers, activity or focus lines
     HWND          window;        // the game window being recorded, 0 = the monitor
     Str64         window_exe;    // whose it is
     char          window_path[MAX_PATH];
@@ -1287,10 +1284,11 @@ static bool audio_waiting(const Config &cfg, bool game_front, bool game_window)
 
 // Every 2 s: the game whose window is in front, else the last one played if it's still running, else any running
 // game (the first by name), else the desktop. Changes are appended to activity.tsv. What is in front, whatever it
-// is, goes to focus.tsv the same way. And the window to record is kept up: the last game in front that has
-// "capture window" on, for as long as that window is there and not minimised. While recording is off (keep.cpp)
-// the game and the window are still worked out, for its settings and hotkeys, but nothing is written or logged;
-// when it comes on, both files get a fresh line and the main thread hears of the game afresh.
+// is, goes to focus.tsv the same way, and to main as AE_FRONT for the Front window layer. And the window to record
+// is kept up: the last game in front that has "capture window" on, for as long as that window is there and not
+// minimised. While recording is off (keep.cpp) the game and the window are still worked out, for its settings and
+// hotkeys, but nothing is written or logged; when it comes on, both files get a fresh line and the recorder's
+// thread hears of the game afresh.
 static void audio_tick_activity()
 {
     const Config &cfg = g_aw.config;
@@ -1302,14 +1300,6 @@ static void audio_tick_activity()
     const AudioProc *front = fg_pid ? procs_find(g_aw.procs, fg_pid) : 0;
     char front_path[MAX_PATH] = "";
     if (fg_pid) proc_image_path(fg_pid, front_path, sizeof front_path);
-
-    // Not looked for a while (the PC slept, or Rekodr stalled): what was held ends where it was last seen
-    i64 now = now_us();
-    if (!g_aw.follow_only) {
-        if (g_aw.looked_us && now - g_aw.looked_us > AUDIO_STALL_US) layers_close_held(g_aw.looked_us);
-        layers_seen(now);
-    }
-    g_aw.looked_us = now;
 
     // The window to record
     bool window_changed = false;
@@ -1349,25 +1339,21 @@ static void audio_tick_activity()
         str_set(focus.s, name ? name + 1 : front_path);
         for (char *p = focus.s; *p; p++) *p = (char)tolower((u8)*p);
         Path file = path_join(cfg.buffer_dir, L"focus.tsv");
-        bool closed = layers_closed() != g_aw.front_closed; // its line was ended: hold it afresh
         if (went_off) {
-            if (!g_aw.follow_only) buffer_log_append(file, ""); // what was in front ends here
-        } else if (kept && (fresh || !str_eq(focus.s, g_aw.focus.s) || wcscmp(file.s, g_aw.focus_file.s) || closed)) {
-            if (!g_aw.follow_only) {
-                SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
-                buffer_log_append(file, focus.s);
-            }
+            buffer_log_append(file, ""); // what was in front ends here
+        } else if (kept && (fresh || !str_eq(focus.s, g_aw.focus.s) || wcscmp(file.s, g_aw.focus_file.s))) {
+            SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
+            buffer_log_append(file, focus.s);
             g_aw.focus = focus;
             g_aw.focus_file = file;
-            // The Front window layer: the app's display name, never its window title; Rekodr itself and nothing
-            // in front are a gap
-            if (cfg.front_window && !g_aw.follow_only) {
-                if (!g_aw.front_layer) g_aw.front_layer = layer_register("Front window", LAYER_SPANS, 0, 0, 0, 0) + 1;
-                char label[64] = "";
-                if (focus.s[0] && fg_pid != GetCurrentProcessId()) audio_display_name(cfg, focus.s, label, sizeof label);
-                g_aw.front_closed = layers_closed();
-                layer_hold(g_aw.front_layer - 1, now, label);
-            }
+            // For main's Front window layer: the app's display name, never its window title; Rekodr itself and
+            // nothing in front are a gap
+            Event e = {};
+            e.kind = EV_AUDIO;
+            e.a = AE_FRONT;
+            e.b = now_us();
+            if (focus.s[0] && !starts_with(focus.s, "rekodr")) audio_display_name(cfg, focus.s, e.text, sizeof e.text);
+            event_post(e);
         }
     }
 
@@ -1423,12 +1409,12 @@ static void audio_tick_activity()
     if (fresh && g_aw.run_unkept) new_run = true, g_aw.run_unkept = false;
 
     Path file = path_join(cfg.buffer_dir, L"activity.tsv");
-    if (went_off && !g_aw.follow_only) buffer_log_append(file, ""); // the game played ends here
+    if (went_off) buffer_log_append(file, ""); // the game played ends here
     // A fresh line on start, when recording comes on (and when the buffer moves) so the file always says what was on
     if (g_aw.activity_started && !fresh && !new_run && str_eq(game.s, g_aw.game.s) && !wcscmp(file.s, g_aw.activity_file.s))
         return;
 
-    if (kept && !g_aw.follow_only) {
+    if (kept) {
         SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
         buffer_log_append(file, game.s);
         if (g_aw.activity_started) {
@@ -1475,10 +1461,8 @@ static DWORD WINAPI audio_watch_thread(void *)
         bool paused = !keep_on() || hold; // recording off: no app audio, no mic
         if (paused && !was_paused) workers_stop_all();
         if (hold) InterlockedExchange(&g_aw_held, hold);
-        // None after quitting, nor in a test copy unless it was started to record sound, nor in the recorder's
-        // watcher (follow_only)
-        if (!paused && (!is_test_copy() || test_sound()) && !g_aw.follow_only &&
-            WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
+        // None after quitting, nor in a test copy unless it was started to record sound
+        if (!paused && (!is_test_copy() || test_sound()) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
             audio_tick_streams();
         was_paused = paused;
         if (WaitForSingleObject(g_aw.stop_event, hold ? 100 : 1000) != WAIT_TIMEOUT) break;
@@ -1489,24 +1473,21 @@ static DWORD WINAPI audio_watch_thread(void *)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Main thread
+// The recorder's thread: the watcher runs in the recorder (record.cpp), which hands its events on to main.
 
-// Hands the watcher a copy of the settings. Call it whenever Config changes (Options does; so does a new app heard).
-static void audio_config_changed()
+// Hands the watcher a copy of the settings.
+static void audio_watch_config(const Config &config)
 {
     AcquireSRWLockExclusive(&g_aw.lock);
-    memcpy(&g_aw.pending, &g_app.config, sizeof g_aw.pending);
+    memcpy(&g_aw.pending, &config, sizeof g_aw.pending);
     InterlockedExchange(&g_aw.pending_set, 1);
     ReleaseSRWLockExclusive(&g_aw.lock);
-    Audio &a = g_app.audio;
-    for (i32 i = 0; i < a.stream_count; i++)
-        a.streams[i].track = audio_track(g_app.config, a.streams[i].kind, a.streams[i].exe.s, a.streams[i].path);
 }
 
 static void audio_start()
 {
     InitializeSRWLock(&g_aw.lock);
-    audio_config_changed();
+    audio_watch_config(g_app.config);
     g_aw.stop_event = CreateEventW(0, TRUE, FALSE, 0);
     g_aw.thread = thread_start(audio_watch_thread, 0);
 }
@@ -1520,6 +1501,60 @@ static void audio_stop()
     CloseHandle(g_aw.thread);
     CloseHandle(g_aw.stop_event);
     g_aw.thread = 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Main thread: what the recorder's watcher tells
+
+static void recorder_config_changed(); // record.cpp
+
+// Call whenever Config changes and was saved (Options does; so does a new app heard): the streams' tracks follow it
+// and the recorder's watcher reads config.ini again.
+static void audio_config_changed()
+{
+    Audio &a = g_app.audio;
+    for (i32 i = 0; i < a.stream_count; i++)
+        a.streams[i].track = audio_track(g_app.config, a.streams[i].kind, a.streams[i].exe.s, a.streams[i].path);
+    recorder_config_changed();
+}
+
+// The Front window layer, held by main from the watcher's AE_FRONT
+static const i64 AUDIO_STALL_US = 10000000; // main's tick not run for this long: the PC slept or Rekodr stalled
+struct AudioFront {
+    i32  layer;      // the layer's id + 1, 0 until registered
+    LONG closed;     // layers_closed() when its line was last held
+    LONG offs;       // keep_offs() then
+    bool told;       // the watcher has told a label
+    bool held;       // its line was held, and stays held until layers_closed() or keep_offs() moves
+    char label[64];  // the app in front, as last told
+    i64  looked_us;  // main's last tick
+    i64  seen_us;    // layers_seen last written
+};
+static AudioFront g_front;
+
+static void audio_front_hold(i64 at)
+{
+    if (!g_app.config.front_window || !keep_on()) return;
+    if (!g_front.layer) g_front.layer = layer_register("Front window", LAYER_SPANS, 0, 0, 0, 0) + 1;
+    g_front.closed = layers_closed();
+    g_front.offs = keep_offs();
+    g_front.held = layer_hold(g_front.layer - 1, at, g_front.label);
+}
+
+// Once a second on the main thread: not run for a while (the PC slept, or Rekodr stalled), what was held ends where
+// it was last seen; every 2 s the layers are told they are watched (layers_seen); a Front window line that was
+// ended (layers_closed) while recording stayed on is held afresh. One ended by recording going off is held again
+// by the watcher's AE_FRONT when it comes on.
+static void audio_front_tick()
+{
+    i64 now = now_us();
+    if (g_front.looked_us && now - g_front.looked_us > AUDIO_STALL_US) layers_close_held(g_front.looked_us);
+    g_front.looked_us = now;
+    if (now - g_front.seen_us >= 2000000) {
+        layers_seen(now);
+        g_front.seen_us = now;
+    }
+    if (g_front.told && layers_closed() != g_front.closed && keep_offs() == g_front.offs) audio_front_hold(now);
 }
 
 // Whether a program is part of Windows: under the Windows folder (System32, SystemApps, ImmersiveControlPanel and
@@ -1602,14 +1637,11 @@ static void audio_on_event(const Event &e)
         // A launcher or chat app: sorted by FIRST_APPS. Else a known game: its name, and sorted.
         bool named = (g_app.config.app_count != before && first_app_sort(app)) ||
                      ((moved || g_app.config.app_count != before) && gamedb_name_app(app));
-        if (g_app.config.app_count != before) {
-            log_line("audio: new app heard: %s", exe.s);
-            audio_config_changed();
-        } else if (moved) {
-            audio_config_changed(); // the watcher detects games by it
-        }
-        if (named && !moved && g_app.config.app_count == before) audio_config_changed();
-        if (moved || named) config_save(g_app.config, g_app.paths); // folder rules decide by it, so keep it
+        bool added = g_app.config.app_count != before;
+        if (added) log_line("audio: new app heard: %s", exe.s);
+        if (!added && !moved && !named) break;
+        config_save(g_app.config, g_app.paths); // folder rules decide by where it runs from, so keep it
+        audio_config_changed();                 // the watcher detects games by it
         break;
     }
     case AE_GAME: {
@@ -1631,8 +1663,8 @@ static void audio_on_event(const Event &e)
                 exe_description(app->path, app->desc.s, sizeof app->desc.s);
                 if (!first_app_sort(app)) gamedb_name_app(app);
                 log_line("audio: new app in front: %s", exe.s);
-                audio_config_changed();
                 config_save(g_app.config, g_app.paths);
+                audio_config_changed();
             }
         } else if (kept) {
             // An exe several games share (javaw.exe) is whichever one is running now, so ask while it is. In a new
@@ -1641,7 +1673,10 @@ static void audio_on_event(const Event &e)
                 AppInfo *app = &g_app.config.apps[i];
                 if (!str_eq(app->exe.s, exe.s)) continue;
                 if ((e.b >> 32) & 1) gamedb_new_run(app);
-                if (gamedb_name_app(app)) config_save(g_app.config, g_app.paths);
+                if (gamedb_name_app(app)) {
+                    config_save(g_app.config, g_app.paths);
+                    audio_config_changed();
+                }
             }
         }
         recorder_settings_changed(); // a game can have its own recording settings
@@ -1652,6 +1687,16 @@ static void audio_on_event(const Event &e)
         a.window = (u64)e.b;
         recorder_settings_changed(); // a new capture, of that window or of the monitor
         break;
+    case AE_FRONT:
+        // The line held already (told again when the link to the recorder is made again): it goes on
+        if (g_front.held && !strcmp(g_front.label, e.text) && layers_closed() == g_front.closed &&
+            keep_offs() == g_front.offs)
+            break;
+        str_set(g_front.label, e.text);
+        g_front.told = true;
+        audio_front_hold(e.b);
+        break;
+    case AE_RESET: a.stream_count = 0; break;
     default: break;
     }
 }

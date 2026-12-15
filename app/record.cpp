@@ -10,11 +10,13 @@
 //     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> |
 //                        keys 0|1 | out <line> | quit
 //     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n> |
-//                        do <command> | clients <streamdeck> <all>
+//                        do <command> | clients <streamdeck> <all> | au <a> <b> <text> | wait 0|1
 //   Footage never goes over it: both read the buffer's files.
-// - The recorder follows the game in front itself (audio.cpp's watcher, without sound, layers or the activity and
-//   focus lines, which main's watcher writes) and makes its recording settings and the Games only pause from it
-//   and config.ini. Main says "config" when it wrote config.ini, the step-down, and the player's own pause.
+// - The recorder runs audio.cpp's watcher: it records the apps' sound and the mic, writes activity.tsv and
+//   focus.tsv, follows the game in front and makes its recording settings and the Games only pause from it and
+//   config.ini. Main says "config" when it wrote config.ini, the step-down, and the player's own pause. The
+//   watcher's events go to main ("au"), with Games only's waiting ("wait"); a main that connects first hears the
+//   streams, the game, the window and the app in front as they are, and the apps heard while it was down.
 // - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
 //   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one; while its video is
 //   still being written (the run's list grows) it waits, up to 60 s. Before ending one it writes a dump of it
@@ -191,6 +193,14 @@ struct RecRole {
     volatile LONG step;   // the step-down main says (SUP_STEP_*), 0 = as set
     volatile LONG keys_off;           // main said "keys 0": Options is taking a hotkey's keys
     volatile LONG told_keys, told_all; // the pipe's clients as main was last told, -1 = not yet
+    volatile LONG au_reset; // main connected: it hears the watcher's state afresh (rr_audio_replay)
+    bool    au_live;      // main has the watcher's state and hears its events
+    LONG    told_wait;    // Games only's waiting as main was last told, -1 = not yet
+    Event   streams[32];  // the watcher's streams (AE_STARTED), for a main that connects
+    i32     stream_count;
+    Event   game, window, front; // its newest AE_GAME, AE_WINDOW and AE_FRONT (kind 0: none yet)
+    Event   heard[32];    // AE_HEARD while main was down, one per app
+    i32     heard_count;
     SRWLOCK state_lock;
     Event   state[REC_STEPDOWN + 1]; // the newest event of each kind that tells a state, for a main that connects
     bool    has[REC_STEPDOWN + 1];
@@ -368,6 +378,7 @@ static DWORD WINAPI rr_pipe_thread(void *)
         for (i32 i = 0; i < COUNT(state); i++)
             if (has[i]) rr_send_event(state[i]);
         InterlockedExchange(&g_rr.told_keys, -1); // the recorder's loop tells it who is on the pipe
+        InterlockedExchange(&g_rr.au_reset, 1);   // and what the watcher knows
         PostMessageW(g_app.msg_hwnd, WM_NULL, 0, 0);
         g_rr.main_seen = true;
         log_line("recorder: main connected");
@@ -387,8 +398,12 @@ static DWORD WINAPI rr_pipe_thread(void *)
     return 0;
 }
 
-// The hold this recorder has reached: the capture's (rec), once the webcam's worker, when it runs, has reached it too
-static LONG rr_held(LONG rec, bool cam_worker, LONG cam) { return !cam_worker || cam == rec ? rec : 0; }
+// The hold this recorder has reached: the capture's (rec), once the watcher (aw) and the webcam's worker, when it
+// runs, have reached it too
+static LONG rr_held(LONG rec, LONG aw, bool cam_worker, LONG cam)
+{
+    return aw == rec && (!cam_worker || cam == rec) ? rec : 0;
+}
 
 // Every 100 ms: the hold the capture and the webcam have reached; every second the beat, which this thread moves on
 // itself while nothing captures.
@@ -413,8 +428,8 @@ static DWORD WINAPI rr_beat_thread(void *)
             diag_log_thread_stack(g_rec.recorder_thread);
             log_flush();
         }
-        LONG held = rr_held(InterlockedCompareExchange(&g_rec_held, 0, 0), g_camh.thread != 0,
-                            InterlockedCompareExchange(&g_cam_held, 0, 0));
+        LONG held = rr_held(InterlockedCompareExchange(&g_rec_held, 0, 0), InterlockedCompareExchange(&g_aw_held, 0, 0),
+                            g_camh.thread != 0, InterlockedCompareExchange(&g_cam_held, 0, 0));
         if (held != told_held && g_rr.link.h) {
             char line[32];
             snprintf(line, sizeof line, "held %ld", held);
@@ -456,12 +471,11 @@ static void rec_step_down(RecSettings *s, LONG step, u8 works)
     }
 }
 
-// The recorder follows the game in front itself, from its start: audio.cpp's watcher runs here without sound,
-// layers or activity and focus lines (AudioWatch.follow_only) and tells which game is played and which window to
-// capture. From them and config.ini come the recording settings (rec_settings_from, stepped down as main says:
-// rec_step_down) and the pause: the player's own, as main last said, or in Games only no game in front. Main only
-// says when config.ini changed ("config"), the step-down ("step"), the player's pause ("pause") and a buffer
-// move's hold ("hold").
+// The recorder follows the game in front itself, from its start: audio.cpp's watcher runs here and tells which
+// game is played and which window to capture. From them and config.ini come the recording settings
+// (rec_settings_from, stepped down as main says: rec_step_down) and the pause: the player's own, as main last said,
+// or in Games only no game in front. Main only says when config.ini changed ("config"), the step-down ("step"), the
+// player's pause ("pause") and a buffer move's hold ("hold").
 static void rr_follow_settings()
 {
     RecSettings s = rec_settings_from(g_app.config, g_app.audio.game.s, g_app.audio.window);
@@ -502,7 +516,7 @@ static void rr_reread()
 {
     config_load(&g_app.config, g_app.paths);
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
-    audio_config_changed();
+    audio_watch_config(g_app.config);
     rr_follow_settings();
     rr_hotkeys();
 }
@@ -513,7 +527,6 @@ static void rr_follow_start()
     rr_follow_pause();
     rr_follow_settings();
     rr_hotkeys();
-    g_aw.follow_only = true;
     audio_start();
 }
 
@@ -522,7 +535,6 @@ static void rr_follow_event(const Event &e)
     if (e.a == AE_GAME) {
         char path[MAX_PATH];
         split_exe_path(e.text, &g_app.audio.game, path, sizeof path);
-        if (g_app.audio.game.s[0]) log_named("recorder: playing %s", g_app.audio.game.s);
         rr_hotkeys(); // a game can have hotkeys of its own
     } else if (e.a == AE_WINDOW) {
         g_app.audio.window = (u64)e.b;
@@ -531,6 +543,97 @@ static void rr_follow_event(const Event &e)
     }
     rr_follow_settings();
     rr_follow_pause();
+}
+
+// Tells main Games only's waiting when it changed (keep.cpp's KEEP_WAITING, which the watcher sets).
+static void rr_tell_wait()
+{
+    if (!g_rr.au_live) return;
+    LONG w = (InterlockedCompareExchange(&g_keep.off, 0, 0) & KEEP_WAITING) ? 1 : 0;
+    if (w == g_rr.told_wait) return;
+    char line[16];
+    snprintf(line, sizeof line, "wait %ld", w);
+    if (link_send(&g_rr.link, line)) g_rr.told_wait = w;
+}
+
+static bool rr_au_send(const Event &e)
+{
+    static char line[700];
+    char text[512];
+    str_set(text, e.text);
+    rec_flat(text);
+    snprintf(line, sizeof line, "au %lld %lld %s", (long long)e.a, (long long)e.b, text);
+    return link_send(&g_rr.link, line);
+}
+
+// The exe an AE_HEARD is about: its text up to the tab
+static bool rr_heard_same(const Event &a, const Event &b)
+{
+    size_t n = strcspn(a.text, "\t");
+    return n == strcspn(b.text, "\t") && !strncmp(a.text, b.text, n);
+}
+
+// A watcher event: kept for a main that connects later, and sent to main while it is there.
+static void rr_audio_event(const Event &e)
+{
+    switch (e.a) {
+    case AE_STARTED:
+        if (g_rr.stream_count < COUNT(g_rr.streams)) g_rr.streams[g_rr.stream_count++] = e;
+        break;
+    case AE_STOPPED:
+        for (i32 i = 0; i < g_rr.stream_count; i++) {
+            if ((u32)g_rr.streams[i].b != (u32)e.b) continue;
+            memmove(&g_rr.streams[i], &g_rr.streams[i + 1], (g_rr.stream_count - i - 1) * sizeof g_rr.streams[0]);
+            g_rr.stream_count--;
+            break;
+        }
+        break;
+    case AE_GAME: g_rr.game = e; break;
+    case AE_WINDOW: g_rr.window = e; break;
+    case AE_FRONT: g_rr.front = e; break;
+    case AE_HEARD:
+        if (g_rr.au_live) break;
+        {
+            i32 i = 0;
+            while (i < g_rr.heard_count && !rr_heard_same(g_rr.heard[i], e)) i++;
+            if (i == COUNT(g_rr.heard)) break; // full: main hears that app the next time it plays
+            g_rr.heard[i] = e;
+            if (i == g_rr.heard_count) g_rr.heard_count++;
+        }
+        break;
+    default: break;
+    }
+    if (!g_rr.au_live) return;
+    rr_tell_wait(); // first: an AE_GAME is kept only if main knows recording is on
+    if (!rr_au_send(e)) g_rr.au_live = false;
+}
+
+// Main connected: it hears what the watcher knows, as if it had heard every event: its streams, the window, the game
+// (no new process: main knew of none), the app in front (held from now) and the apps heard while it was down.
+static void rr_audio_replay()
+{
+    g_rr.au_live = true;
+    g_rr.told_wait = -1;
+    rr_tell_wait();
+    Event e = {};
+    e.kind = EV_AUDIO;
+    e.a = AE_RESET;
+    bool ok = rr_au_send(e);
+    for (i32 i = 0; i < g_rr.stream_count && ok; i++) ok = rr_au_send(g_rr.streams[i]);
+    if (ok && g_rr.window.kind) ok = rr_au_send(g_rr.window);
+    if (ok && g_rr.game.kind) {
+        e = g_rr.game;
+        e.b &= ~(1ll << 32);
+        ok = rr_au_send(e);
+    }
+    if (ok && g_rr.front.kind) {
+        e = g_rr.front;
+        e.b = now_us();
+        ok = rr_au_send(e);
+    }
+    for (i32 i = 0; i < g_rr.heard_count && ok; i++) ok = rr_au_send(g_rr.heard[i]);
+    if (ok) g_rr.heard_count = 0;
+    g_rr.au_live = ok;
 }
 
 // A hotkey's action or a pipe client's command: main runs it while it is up. While it is down the recorder runs a
@@ -585,6 +688,7 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_KEYS: rr_hotkeys(); return 0;
     case WM_APP_MAIN_GONE:
         g_rr.main_up = false;
+        g_rr.au_live = false;
         // The settings as main last wrote them: hotkeys, sounds, the save folder, with every hotkey taken again
         // (Options may have been taking one's keys). Main's webcam want isn't followed: in Games only the camera
         // stops until main is back.
@@ -694,6 +798,7 @@ static int record_main(const char *args)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if (g_rr.main_up && InterlockedExchange(&g_rr.au_reset, 0)) rr_audio_replay();
         Event e;
         while (event_take(&e)) {
             if (e.kind == EV_RECORDER) {
@@ -706,16 +811,19 @@ static int record_main(const char *args)
                 log_line("%s", e.text);
             } else if (e.kind == EV_AUDIO) {
                 rr_follow_event(e);
+                rr_audio_event(e);
             } else if (e.kind == EV_COMMAND) {
                 rr_run(e.text);
             }
         }
         rr_follow_pause(); // the player's pause, or Games only waiting, as the watcher last looked
+        rr_tell_wait();
         if (!g_rr.main_up) pipe_publish(); // the pipe's state, while main isn't there to make it
         rr_tell_clients();
     }
 
     log_line("recorder: quitting");
+    audio_stop(); // first, so no stream starts while the rest stops
     SetEvent(g_rec.stop);
     if (g_rec.recorder_thread && WaitForSingleObject(g_rec.recorder_thread, 10000) != WAIT_OBJECT_0)
         log_line("recorder: thread didn't stop in time");
@@ -726,7 +834,6 @@ static int record_main(const char *args)
     WaitForSingleObject(pipe, 2000);
     WaitForSingleObject(beat, 2000);
     if (!is_test_copy()) hotkeys_clear(g_app.msg_hwnd);
-    audio_stop();
     log_flush();
     ReleaseMutex(single);
     return 0;
@@ -853,6 +960,17 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
         if (a == REC_STARTED) g_sup.recording = true;
         else if (a == REC_STOPPED) g_sup.recording = false;
         sup_post(a, b, end);
+    } else if (!strncmp(line, "au ", 3)) { // the watcher's event (audio.cpp)
+        char *p = line + 3, *end;
+        Event e = {};
+        e.kind = EV_AUDIO;
+        e.a = _strtoi64(p, &end, 10);
+        e.b = _strtoi64(end, &end, 10);
+        if (*end == ' ') end++;
+        str_set(e.text, end);
+        event_post(e);
+    } else if (!strncmp(line, "wait ", 5)) { // Games only, waiting for a game
+        keep_set(KEEP_WAITING, atoi(line + 5) != 0);
     } else if (!strncmp(line, "do ", 3)) { // a hotkey's action or a pipe client's command
         event_post_text(EV_COMMAND, line + 3);
     } else if (!strncmp(line, "clients ", 8)) {
@@ -1206,6 +1324,10 @@ static DWORD WINAPI sup_thread(void *)
         link_close(&g_sup.link);
         InterlockedExchange(&g_pipe.seen_keys, 0); // its pipe went with it
         InterlockedExchange(&g_pipe.seen_all, 0);
+        Event reset = {};
+        reset.kind = EV_AUDIO;
+        reset.a = AE_RESET; // its streams went with it
+        event_post(reset);
         wait = sup_died(why, GetTickCount64() - began);
     }
     return 0;

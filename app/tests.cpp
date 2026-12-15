@@ -14236,6 +14236,103 @@ TEST(test_recorder_commands)
     pipe_send("{\"type\":\"saved\",\"ok\":true}\n");
     T(!strcmp(heard(far_end[1], text, sizeof text), "out {\"type\":\"saved\",\"ok\":true}\n"));
 
+    // The watcher's events: kept while main is down (an app heard once per exe), told afresh when it connects,
+    // then sent as they come, with Games only's waiting before them
+    {
+        keep_set(KEEP_WAITING, false);
+        g_rr.au_live = false;
+        g_rr.stream_count = g_rr.heard_count = 0;
+        g_rr.game = g_rr.window = g_rr.front = {};
+        g_rr.main_up = false;
+        auto ev = [](i64 a, i64 b, const char *t) {
+            Event e = {};
+            e.kind = EV_AUDIO;
+            e.a = a;
+            e.b = b;
+            str_set(e.text, t);
+            return e;
+        };
+        rr_audio_event(ev(AE_STARTED, 5 | ((i64)AUDIO_APP << 32), "a.exe\tC:\\a.exe"));
+        rr_audio_event(ev(AE_STARTED, 6 | ((i64)AUDIO_APP << 32), "b.exe\tC:\\b.exe"));
+        rr_audio_event(ev(AE_STOPPED, 6, ""));
+        rr_audio_event(ev(AE_HEARD, 100, "a.exe\tC:\\a.exe"));
+        rr_audio_event(ev(AE_HEARD, 200, "c.exe\tC:\\c.exe"));
+        rr_audio_event(ev(AE_HEARD, 300, "a.exe\tC:\\a.exe"));
+        rr_audio_event(ev(AE_WINDOW, 0, ""));
+        rr_audio_event(ev(AE_GAME, 42 | (1ll << 32) | (1ll << 33), "g.exe\tC:\\g.exe"));
+        rr_audio_event(ev(AE_FRONT, 7, "G"));
+        T(!heard(far_end[0], text, sizeof text)[0]);
+        T(g_rr.stream_count == 1 && g_rr.heard_count == 2);
+        g_rr.main_up = true;
+        g_rr.au_reset = 0; // the pipe thread says when main connects
+        rr_audio_replay();
+        char want[1024];
+        snprintf(want, sizeof want,
+                 "wait 0\nau %d 0 \nau %d %lld a.exe\tC:\\a.exe\nau %d 0 \nau %d %lld g.exe\tC:\\g.exe\nau %d ",
+                 AE_RESET, AE_STARTED, 5 | ((long long)AUDIO_APP << 32), AE_WINDOW, AE_GAME,
+                 42 | (1ll << 33), AE_FRONT);
+        heard(far_end[0], text, sizeof text);
+        T(!strncmp(text, want, strlen(want)));
+        char *front = text + strlen(want);
+        T(_atoi64(front) > 7 && strstr(front, " G\n")); // held from when main connected
+        snprintf(want, sizeof want, "au %d 300 a.exe\tC:\\a.exe\nau %d 200 c.exe\tC:\\c.exe\n", AE_HEARD, AE_HEARD);
+        T(strstr(front, want) != 0);
+        T(g_rr.au_live && g_rr.heard_count == 0);
+        // Live: sent at once, nothing queued; the waiting goes first
+        keep_set(KEEP_WAITING, true);
+        rr_audio_event(ev(AE_HEARD, 400, "d.exe\tC:\\d.exe"));
+        snprintf(want, sizeof want, "wait 1\nau %d 400 d.exe\tC:\\d.exe\n", AE_HEARD);
+        T(!strcmp(heard(far_end[0], text, sizeof text), want));
+        T(g_rr.heard_count == 0);
+        keep_set(KEEP_WAITING, false);
+        rr_tell_wait();
+        T(!strcmp(heard(far_end[0], text, sizeof text), "wait 0\n"));
+        rr_wndproc_body(hwnd, WM_APP_MAIN_GONE, 0, 0);
+        T(!g_rr.au_live);
+        g_rr.main_up = true;
+
+        // Main's side: "au" is the watcher's event, "wait" Games only's waiting
+        for (Event drop; event_take(&drop);) {}
+        snprintf(line, sizeof line, "au %d 123 a.exe\tC:\\a.exe", AE_HEARD);
+        sup_line(line, &beat, &moved);
+        Event got = {};
+        T(event_take(&got) && got.kind == EV_AUDIO && got.a == AE_HEARD && got.b == 123 &&
+          !strcmp(got.text, "a.exe\tC:\\a.exe"));
+        str_set(line, "wait 1");
+        sup_line(line, &beat, &moved);
+        T(keep_waiting());
+        str_set(line, "wait 0");
+        sup_line(line, &beat, &moved);
+        T(keep_on());
+        // A reset empties main's streams; the app in front is kept, held only with the Front window layer on, and
+        // the same app told again while its line is held is not held twice
+        Audio keep_audio = g_app.audio;
+        AudioFront keep_front = g_front;
+        g_app.audio.stream_count = 2;
+        audio_on_event(ev(AE_RESET, 0, ""));
+        T(g_app.audio.stream_count == 0);
+        g_front = {};
+        g_front.held = true;
+        str_set(g_front.label, "Game");
+        g_front.closed = layers_closed();
+        g_front.offs = keep_offs();
+        audio_on_event(ev(AE_FRONT, 8, "Game"));
+        T(!g_front.told);
+        g_front.held = false;
+        bool fw = g_app.config.front_window;
+        g_app.config.front_window = false;
+        audio_on_event(ev(AE_FRONT, 9, "Game"));
+        T(g_front.told && !strcmp(g_front.label, "Game") && !g_front.layer);
+        g_app.config.front_window = fw;
+        // Recording going off is counted, so a line it ended waits for the watcher's fresh AE_FRONT
+        LONG offs = keep_offs();
+        keep_set(KEEP_PAUSED, true);
+        keep_set(KEEP_PAUSED, false);
+        T(keep_offs() == offs + 1);
+        g_app.audio = keep_audio;
+        g_front = keep_front;
+    }
+
     // A pipe client that has gone: the write to it fails at once, and the client is let go without a wait
     {
         bool had_event = g_pipe.write_done != 0;
@@ -14662,17 +14759,6 @@ TEST(test_buffer_folder)
     RemoveDirectoryW(root.s);
 }
 
-// Stands in for the audio watch thread: says it stopped for every hold
-static volatile LONG g_test_aw_stop;
-static DWORD WINAPI test_aw_stand_in(void *)
-{
-    while (!g_test_aw_stop) {
-        InterlockedExchange(&g_aw_held, InterlockedCompareExchange(&g_buffer_hold, 0, 0));
-        Sleep(10);
-    }
-    return 0;
-}
-
 // Old buffers: buffers.txt remembers every folder the buffer has been in. The scan lists folders that hold footage
 // and aren't the buffer, once each, with the size of the buffer's own files. Deleting one removes only those files,
 // then the folder when it's empty, and drops its sessions; the buffer itself is never deleted. Picking a folder
@@ -14942,8 +15028,6 @@ TEST(test_buffer_move)
     T(order.n == 8);
     T(!wcscmp(order.seen[2], L"video\\run1\\list.csv") && !wcscmp(order.seen[4], L"audio\\s_mic_0\\list.csv"));
 
-    g_test_aw_stop = 0;
-    HANDLE aw = CreateThread(0, 0, test_aw_stand_in, 0, 0, 0);
     HANDLE rec_thread = g_rec.recorder_thread;
     g_rec.recorder_thread = 0;
 
@@ -15023,16 +15107,14 @@ TEST(test_buffer_move)
     T(bm_after_sizing(false, 12 * gb, 10 * gb) == BM_COPY && bm_after_sizing(false, -1, 10 * gb) == BM_COPY);
     T(bm_after_sizing(false, 11 * gb, 10 * gb) == BM_IDLE);
 
-    // The webcam writes nothing in a hold, and the recorder's hold waits for its worker
+    // The webcam writes nothing in a hold, and the recorder's hold waits for the watcher and the webcam's worker
     CamWant w = {};
     w.record = true;
     wcscpy_s(w.buffer_dir.s, L"C:\\b");
     T(cam_records(true, w, 0) && !cam_records(true, w, 4) && !cam_records(false, w, 0));
-    T(rr_held(4, false, 0) == 4 && rr_held(4, true, 4) == 4 && rr_held(4, true, 0) == 0);
+    T(rr_held(4, 4, false, 0) == 4 && rr_held(4, 4, true, 4) == 4 && rr_held(4, 4, true, 0) == 0);
+    T(rr_held(4, 3, false, 0) == 0 && rr_held(4, 0, true, 4) == 0);
 
-    g_test_aw_stop = 1;
-    WaitForSingleObject(aw, INFINITE);
-    CloseHandle(aw);
     g_rec.recorder_thread = rec_thread;
     g_bm = {};
     g_bm.phase = BM_IDLE;

@@ -13,6 +13,7 @@ enum KeepWhy : LONG {
 struct KeepState {
     SRWLOCK       lock;
     volatile LONG off; // KeepWhy bits
+    volatile LONG offs; // how many times it went off
     // This run's stretches while off, oldest first, in memory only: a marker made late for a moment in one (a
     // match's replay read afterwards) is dropped too. The last one's `to` is 0 while it lasts.
     struct { i64 from, to; } stretches[64];
@@ -27,6 +28,9 @@ static bool keep_on() { return InterlockedCompareExchange(&g_keep.off, 0, 0) == 
 
 // The player turned recording off.
 static bool keep_paused() { return (InterlockedCompareExchange(&g_keep.off, 0, 0) & KEEP_PAUSED) != 0; }
+
+// How many times recording went off: a source whose held line was ended while this stayed the same holds it again.
+static LONG keep_offs() { return InterlockedCompareExchange(&g_keep.offs, 0, 0); }
 
 // Games only, waiting for a game (and not stopped by the player).
 static bool keep_waiting() { return InterlockedCompareExchange(&g_keep.off, 0, 0) == KEEP_WAITING; }
@@ -50,6 +54,7 @@ static void keep_set(KeepWhy why, bool set)
     LONG before = g_keep.off, after = set ? before | why : before & ~why;
     i64 now = now_us();
     if (!before && after) {
+        InterlockedIncrement(&g_keep.offs);
         if (g_keep.count == COUNT(g_keep.stretches)) {
             memmove(g_keep.stretches, g_keep.stretches + 1, (g_keep.count - 1) * sizeof g_keep.stretches[0]);
             g_keep.count--;
