@@ -22,7 +22,9 @@
 
 static const i32 PLAY_LANES = 24, PLAY_SLOTS = 6;
 static const i32 PLAY_RATE = 48000;
-static const i32 PLAY_RING = PLAY_RATE * 4;  // each lane's ring, in frames (stereo float)
+// Each lane's ring, in frames (stereo float): room for what the mic's effects hold back (Steady's levelling looks
+// about 5 s ahead) and the lead after it
+static const i32 PLAY_RING = PLAY_RATE * 12;
 static const i32 PLAY_LEAD = PLAY_RATE / 4;  // the feed keeps this much decoded ahead of what is heard
 static const i32 PLAY_BLOCK = 960;           // the feed's step, 20 ms
 static const i32 PLAY_RAMP = PLAY_RATE / 100; // a gain change eases over 10 ms
@@ -1214,6 +1216,9 @@ static DWORD WINAPI play_out_thread(void *arg)
         i64 ready = p->lane_n ? INT64_MAX : p->fed;
         for (i32 i = 0; i < p->lane_n; i++) ready = ImMin(ready, p->lanes[i].ready);
         if (p->end_S != INT64_MAX) ready = INT64_MAX;
+        // The clock starts once the picture there is decoded too, so a seek's sound doesn't run on ahead of it
+        bool pic = !p->list.vn || p->v_end_gen == p->gen || p->cur_gen == p->gen;
+        for (i32 i = 0; i < p->q_n && !pic; i++) pic = p->slots[p->q[i]].gen == p->gen;
         i64 written = p->written;
         ReleaseSRWLockExclusive(&p->lock);
         if (!gen) continue;
@@ -1258,7 +1263,7 @@ static DWORD WINAPI play_out_thread(void *arg)
             }
             pad += (u32)room;
         }
-        if (run && !o.started && (pad >= frames / 2 || ready == INT64_MAX)) {
+        if (run && !o.started && pic && (pad >= frames / 2 || ready == INT64_MAX)) {
             if (dev) o.started = SUCCEEDED(o.ac->Start());
             else o.started = true, o.fake_qpc = play_qpc100();
         } else if (!run && o.started) {

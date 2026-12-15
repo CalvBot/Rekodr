@@ -2699,6 +2699,21 @@ TEST(test_play_engine)
     T(r.quiet_blocks == 0);
     T(r.breaks <= 1); // the gap's jump in the tone
 
+    // The tone as a mic with every effect on: Steady's levelling holds seconds back, and the lane still plays the
+    // tone through to the end
+    {
+        static PlayList m;
+        play_list_buffer(&m, *b, root, b->oldest_us, b->newest_us);
+        m.lanes[0].fx = true;
+        m.lanes[0].sound = {};
+        m.lanes[0].sound.clean = m.lanes[0].sound.steady = m.lanes[0].sound.comp = true;
+        PlayTestRun fx = play_test_play(m, b->oldest_us);
+        printf("play, the tone through the mic's effects: %d frames, ended %d, %d quiet blocks\n", fx.frames, fx.ended,
+               fx.quiet_blocks);
+        T(fx.ended && fx.frames >= 16 * 60 - 2 && fx.quiet_blocks < 60); // the levelling eases in over its first second
+        play_list_free(&m);
+    }
+
     // Garbage in segment 4, segment 5 cut to half: the rest plays, and play goes on to the end
     f = _wfopen(path_join(run1, L"v_00004.mkv").s, L"wb");
     if (f) fputs("not a video at all", f), fclose(f);
