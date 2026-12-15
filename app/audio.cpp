@@ -949,6 +949,7 @@ struct AudioWatch {
     i32           front_layer;   // the Front window layer's id + 1, 0 until registered
     LONG          front_closed;  // layers_closed() when the Front window line was last held
     i64           looked_us;     // when the front window was last looked at
+    bool          follow_only;   // the recorder's watcher while main is down: games and windows, no sound or layers
     HWND          window;        // the game window being recorded, 0 = the monitor
     Str64         window_exe;    // whose it is
     char          window_path[MAX_PATH];
@@ -957,6 +958,10 @@ struct AudioWatch {
 };
 
 static AudioWatch g_aw;
+
+// 1 once the main thread has heard the watcher's first look at the game in front (AE_GAME), and with it set the
+// recording settings and the Games only wait from it
+static volatile LONG g_audio_looked;
 
 static void procs_snapshot(AudioProcList *list)
 {
@@ -1304,9 +1309,11 @@ static void audio_tick_activity()
 
     // Not looked for a while (the PC slept, or Rekodr stalled): what was held ends where it was last seen
     i64 now = now_us();
-    if (g_aw.looked_us && now - g_aw.looked_us > AUDIO_STALL_US) layers_close_held(g_aw.looked_us);
+    if (!g_aw.follow_only) {
+        if (g_aw.looked_us && now - g_aw.looked_us > AUDIO_STALL_US) layers_close_held(g_aw.looked_us);
+        layers_seen(now);
+    }
     g_aw.looked_us = now;
-    layers_seen(now);
 
     // The window to record
     bool window_changed = false;
@@ -1356,7 +1363,7 @@ static void audio_tick_activity()
             g_aw.focus_file = file;
             // The Front window layer: the app's display name, never its window title; Rekodr itself and nothing
             // in front are a gap
-            if (cfg.front_window) {
+            if (cfg.front_window && !g_aw.follow_only) {
                 if (!g_aw.front_layer) g_aw.front_layer = layer_register("Front window", LAYER_SPANS, 0, 0, 0, 0) + 1;
                 char label[64] = "";
                 if (focus.s[0] && fg_pid != GetCurrentProcessId()) audio_display_name(cfg, focus.s, label, sizeof label);
@@ -1470,8 +1477,10 @@ static DWORD WINAPI audio_watch_thread(void *)
         bool paused = !keep_on() || hold; // recording off: no app audio, no mic
         if (paused && !was_paused) workers_stop_all();
         if (hold) InterlockedExchange(&g_aw_held, hold);
-        // None after quitting, nor in a test copy unless it was started to record sound
-        if (!paused && (!is_test_copy() || test_sound()) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
+        // None after quitting, nor in a test copy unless it was started to record sound, nor in the recorder's
+        // watcher (follow_only)
+        if (!paused && (!is_test_copy() || test_sound()) && !g_aw.follow_only &&
+            WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
             audio_tick_streams();
         was_paused = paused;
         if (WaitForSingleObject(g_aw.stop_event, hold ? 100 : 1000) != WAIT_TIMEOUT) break;
@@ -1643,6 +1652,7 @@ static void audio_on_event(const Event &e)
         // And its own hotkeys, unless Options is taking a hotkey's keys (they're all off meanwhile)
         if (!is_test_copy() && !g_app.options.capture_slot) hotkeys_apply(g_app.config, g_app.msg_hwnd, a.game.s);
         sessions_on_game(kept ? exe.s : "");
+        InterlockedExchange(&g_audio_looked, 1); // the settings for it are set: a reattach may send them
         break;
     }
     case AE_WINDOW:

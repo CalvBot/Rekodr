@@ -13834,33 +13834,72 @@ static bool test_stream_spans(const char *file, f64 v[2], f64 (*a)[2], i32 cap, 
     return video;
 }
 
-// Main gone: with games only, the recorder pauses itself (video and the webcam), since only main sees which game
-// is in front; with everything recorded, it goes on
-TEST(test_main_gone_pauses)
+// Main gone: the recorder follows the game in front itself. With games only it pauses at once, until its watcher
+// sees a game; the player's own pause, as main last said it, holds in either mode; a game seen gets its own
+// recording settings and, with games only, recording on. Main back: the recorder's watcher stops.
+TEST(test_main_gone_follows)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
     Paths keep_paths = g_app.paths;
     static Config keep_config;
     keep_config = g_app.config;
-    bool keep_paused = g_rec.paused, keep_rp = g_app.recorder.paused;
+    bool keep_paused = g_rec.paused, keep_rp = g_app.recorder.paused, keep_user = g_rr.user_paused;
+    AcquireSRWLockShared(&g_rec.lock);
+    static RecSettings keep_settings;
+    keep_settings = g_rec.settings;
+    ReleaseSRWLockShared(&g_rec.lock);
+    Str64 keep_game = g_app.audio.game;
+    u64 keep_window = g_app.audio.window;
     swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-gone-%lu", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.config_dir.s, 0);
     g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.txt");
-    for (i32 games = 0; games < 2; games++) {
+    for (i32 run = 0; run < 3; run++) { // games only, everything, everything with the player's pause
+        bool games = run == 0, user = run == 2;
         g_app.config = keep_config;
         g_app.config.record_mode = games ? RECORD_GAMES : RECORD_ALL;
+        g_app.config.fps = 60;
+        AppInfo *a = config_app(&g_app.config, "rekodr-test-game.exe");
+        T(a != 0);
+        if (!a) break;
+        a->category = CAT_GAME;
+        a->rec.fps = 24;
         T(config_save(g_app.config, g_app.paths));
         g_rec.paused = false;
         g_app.recorder.paused = false;
+        g_rr.user_paused = user;
         rr_wndproc_body(0, WM_APP_MAIN_GONE, 0, 0);
-        T(g_rec.paused == (games == 1) && g_app.recorder.paused == (games == 1));
+        T(g_rr.following);
+        T(g_rec.paused == (games || user) && g_app.recorder.paused == (games || user));
+        // The watcher sees the test game in front
+        keep_set(KEEP_WAITING, false);
+        Event e = {};
+        e.kind = EV_AUDIO;
+        e.a = AE_GAME;
+        str_set(e.text, "rekodr-test-game.exe\tC:\\games\\rekodr-test-game.exe");
+        rr_follow_event(e);
+        AcquireSRWLockShared(&g_rec.lock);
+        RecSettings s = g_rec.settings;
+        ReleaseSRWLockShared(&g_rec.lock);
+        T(s.game && !strcmp(s.game_exe.s, "rekodr-test-game.exe") && s.fps == 24);
+        T(g_rec.paused == user);
+        rr_wndproc_body(0, WM_APP_MAIN_BACK, 0, 0);
+        T(!g_rr.following && !g_aw.thread);
     }
+    keep_set(KEEP_WAITING, false);
+    keep_set(KEEP_PAUSED, false);
+    memset(&g_aw, 0, sizeof g_aw);
     DeleteFileW(g_app.paths.settings.s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     T(!path_exists(g_app.paths.config_dir.s)); // nothing else was left in it
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings = keep_settings;
     g_rec.paused = keep_paused;
+    ReleaseSRWLockExclusive(&g_rec.lock);
     g_app.recorder.paused = keep_rp;
+    g_rr.user_paused = keep_user;
+    g_app.audio.game = keep_game;
+    g_app.audio.window = keep_window;
     g_app.config = keep_config;
     g_app.paths = keep_paths;
 }

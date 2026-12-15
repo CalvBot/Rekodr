@@ -180,6 +180,8 @@ struct RecRole {
     bool    detecting;    // detect_thread was started
     bool    main_seen;    // main has connected at least once
     bool    hotkeys;      // the recorder holds the save hotkeys (main is down)
+    bool    user_paused;  // the player has recording paused, as main last said
+    bool    following;    // main is down: the recorder follows the game in front itself (rr_follow_start)
     SRWLOCK state_lock;
     Event   state[REC_STEPDOWN + 1]; // the newest event of each kind that tells a state, for a main that connects
     bool    has[REC_STEPDOWN + 1];
@@ -288,6 +290,9 @@ static void rr_command(char *line)
         rr_apply(e);
         rr_keep_state(e);
     } else if (!strcmp(line, "pause")) {
+        // "pause <paused> <the player's own pause>": paused also covers Games only waiting for a game
+        char *user = strchr(arg, ' ');
+        g_rr.user_paused = user && atoi(user + 1) != 0;
         bool p = atoi(arg) != 0;
         g_app.recorder.paused = p;
         AcquireSRWLockExclusive(&g_rec.lock);
@@ -420,6 +425,74 @@ static DWORD WINAPI rr_beat_thread(void *)
     return 0;
 }
 
+// While main is down the recorder follows the game in front itself: audio.cpp's watcher runs here without sound or
+// layers (AudioWatch.follow_only) and tells, as it tells main, which game is played and which window to capture.
+// From them come the recording settings, as main makes them (rec_settings_from), and the pause: the player's own
+// as main last said, or in Games only no game in front.
+static void rr_follow_settings()
+{
+    RecSettings s = rec_settings_from(g_app.config, g_app.audio.game.s, g_app.audio.window);
+    if (g_rr.test_source) s.test_source = true;
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.settings = s;
+    g_rec.generation++;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    SetEvent(g_rec.wake);
+    if (g_rr.hotkeys) hotkeys_apply(g_app.config, g_app.msg_hwnd, g_app.audio.game.s); // the game's own save keys
+}
+
+static void rr_follow_pause()
+{
+    bool p = !keep_on();
+    if (p == g_app.recorder.paused) return;
+    g_app.recorder.paused = p;
+    AcquireSRWLockExclusive(&g_rec.lock);
+    g_rec.paused = p;
+    ReleaseSRWLockExclusive(&g_rec.lock);
+    SetEvent(g_rec.wake);
+    if (p) webcam_stop_alone();
+    log_line("recorder: %s while main is down", p ? "paused" : "recording");
+}
+
+static void rr_follow_start()
+{
+    g_app.audio.game = {};
+    g_app.audio.window = 0;
+    keep_set(KEEP_PAUSED, g_rr.user_paused);
+    keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES); // until the watcher first looks
+    rr_follow_pause();
+    rr_follow_settings();
+    // Main's webcam want isn't followed: in Games only the camera stops until main is back
+    if (g_app.config.record_mode == RECORD_GAMES) webcam_stop_alone();
+    memset(&g_aw, 0, sizeof g_aw); // its last run's state, if main was gone before
+    g_aw.follow_only = true;
+    audio_start();
+    g_rr.following = true;
+    log_line("recorder: main is gone: the recorder follows the game in front until main is back");
+}
+
+static void rr_follow_stop()
+{
+    if (!g_rr.following) return;
+    audio_stop();
+    g_rr.following = false;
+}
+
+static void rr_follow_event(const Event &e)
+{
+    if (e.a == AE_GAME) {
+        char path[MAX_PATH];
+        split_exe_path(e.text, &g_app.audio.game, path, sizeof path);
+        if (g_app.audio.game.s[0]) log_named("recorder: playing %s while main is down", g_app.audio.game.s);
+    } else if (e.a == AE_WINDOW) {
+        g_app.audio.window = (u64)e.b;
+    } else {
+        return;
+    }
+    rr_follow_settings();
+    rr_follow_pause();
+}
+
 // The save hotkeys, while main is down: a tap of one runs its save; any other action waits for main.
 static void rr_hotkey(i32 i)
 {
@@ -441,17 +514,7 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_MAIN_GONE:
         // The settings as main last wrote them: hotkeys, sounds, the save folder
         config_load(&g_app.config, g_app.paths);
-        // Games only: main is what sees which game is in front, so without it nothing is recorded, never the
-        // desktop; main sends the pause again when it's back
-        if (g_app.config.record_mode == RECORD_GAMES) {
-            g_app.recorder.paused = true;
-            AcquireSRWLockExclusive(&g_rec.lock);
-            g_rec.paused = true;
-            ReleaseSRWLockExclusive(&g_rec.lock);
-            SetEvent(g_rec.wake);
-            webcam_stop_alone();
-            log_line("recorder: main is gone and Rekodr records games only: paused until main is back");
-        }
+        rr_follow_start();
         if (!is_test_copy()) {
             hotkeys_apply(g_app.config, hwnd, "");
             g_rr.hotkeys = true;
@@ -459,6 +522,8 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_APP_MAIN_BACK:
+        if (g_rr.following) log_line("recorder: main is back and follows the game again");
+        rr_follow_stop(); // main sends the pause and the settings as it connects
         if (g_rr.hotkeys) {
             hotkeys_clear(hwnd);
             g_rr.hotkeys = false;
@@ -569,8 +634,11 @@ static int record_main(const char *args)
                 save_on_event(e);
             } else if (e.kind == EV_LOG) {
                 log_line("%s", e.text);
+            } else if (e.kind == EV_AUDIO && g_rr.following) {
+                rr_follow_event(e);
             }
         }
+        if (g_rr.following) rr_follow_pause(); // Games only waiting, as the watcher last looked
     }
 
     log_line("recorder: quitting");
@@ -583,6 +651,7 @@ static int record_main(const char *args)
     WaitForSingleObject(pipe, 2000);
     WaitForSingleObject(beat, 2000);
     if (g_rr.hotkeys) hotkeys_clear(g_app.msg_hwnd);
+    rr_follow_stop();
     log_flush();
     ReleaseMutex(single);
     return 0;
@@ -663,7 +732,7 @@ static void sup_push(bool reset)
 {
     static u32 sent_generation;
     static LONG sent_step, sent_hold;
-    static i32 sent_paused;
+    static i32 sent_paused, sent_user;
     u32 generation;
     bool paused;
     RecSettings s = sup_settings(&generation, &paused);
@@ -678,8 +747,8 @@ static void sup_push(bool reset)
         hex_put(&s, sizeof s, text + 4);
         set = text;
     }
-    if (reset || p != sent_paused) {
-        snprintf(pause_line, sizeof pause_line, "pause %d", p);
+    if (reset || p != sent_paused || (paused ? 1 : 0) != sent_user) {
+        snprintf(pause_line, sizeof pause_line, "pause %d %d", p, paused ? 1 : 0);
         pause = pause_line;
     }
     if (reset || hold != sent_hold) {
@@ -1059,6 +1128,11 @@ static DWORD WINAPI sup_thread(void *)
         i64 packed = 0;
         for (i32 c = 0; c < CODEC_COUNT; c++) packed |= (i64)g_rec.works[c] << (8 * c);
         ReleaseSRWLockShared(&g_rec.lock);
+        // Reattached to a recorder that went on alone, following the game in front itself: main's own watcher looks
+        // first, so the pause and settings sent are what the recorder already follows and its run goes on
+        for (u64 until = GetTickCount64() + 5000; !started && !InterlockedCompareExchange(&g_audio_looked, 0, 0) &&
+                                                  !sup_stopping() && GetTickCount64() < until;)
+            Sleep(50);
         // Settings first, so the capture knows its folder before detection lets it start
         sup_push(true);
         if (detected) snprintf(line, sizeof line, "detected %lld", (long long)packed);
