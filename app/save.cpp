@@ -3709,7 +3709,7 @@ static bool save_job_held(u32 id)
     if (r2_holds_save(id) || share_holds_save(id)) return true;
     if (id == g_app.editor.keep_job || id == g_app.editor.share_job) return true;
     const Timeline &tl = g_app.timeline;
-    if (id == tl.job || id == tl.play.job || id == tl.next.job || id == tl.rest.job || id == tl.share_for) return true;
+    if (id == tl.job || id == tl.share_for) return true;
     const Sessions &ss = g_app.sessions;
     for (i32 i = 0; i < COUNT(ss.items); i++)
         if (ss.items[i].state == SES_SAVING && ss.items[i].job == id) return true;

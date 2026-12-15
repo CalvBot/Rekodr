@@ -1183,17 +1183,7 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     f64        cam_drag_x, cam_drag_y, cam_drag_w; // the webcam's place then
 };
 // timeline.cpp: the buffer and a range to save. Times are wall-clock us; 0 = not set.
-// A stretch of the buffer built for the Timeline's Play. Its file is its segments end to end, so gaps in recording
-// are skipped; `segs` holds them as the save tidies them (segs_tidy), so the file's times map to the wall clock even
-// where runs overlap.
-static const i32 TL_PIECE_SEGS = 96;
-struct PlayPiece {
-    u32  job;        // its build; 0 once done, or none
-    Path path;       // the finished file, deleted when done with
-    i64  at, to;     // built from here (where it starts playing) to here
-    i32  seg_count;
-    struct { i64 start_us, end_us; } segs[TL_PIECE_SEGS]; // wall clock
-};
+struct Play; // play.cpp
 
 struct TimelineRow {   // one audio row: every stream of one exe (or the mic)
     char exe[64];
@@ -1284,27 +1274,23 @@ struct Timeline {
     u64           relink_key;       // the clip that took them, read (relink probe) to put it into them; 0 none
     char          note[160];        // the status line's word on a selection already saved, until the next save
     bool          note_warn;        // it says something went wrong
-    // Play (timeline.cpp): the buffer built a piece at a time with its sound mixed (SAVE_PREVIEW) and played here.
-    // The playing piece's player and the next piece's, opened paused once built so the switch to it is at once. Ids 2
-    // and 5, swapped with them.
+    // Play (timeline.cpp): the buffer played by a Play (play.cpp) parked at the playhead; a save from the save
+    // panel's lists plays in `player` (id 2).
     Player        player;
-    Player        ahead;
-    PlayPiece     play;            // the piece playing, or being built to play now
-    PlayPiece     next;            // the one after it, built while it plays
-    PlayPiece     rest;            // built ahead at a playhead left still, for Play to take
+    Play         *eng;
+    bool          playing;         // eng's clock runs
+    i64           eng_from, eng_to; // the stretch eng's list covers
+    i64           eng_newest;      // the index's newest footage when that list was made
+    i32           eng_lanes;       // its lanes
+    bool          eng_fx[24];      // which of them run a mic's effects (PLAY_LANES)
+    i64           parked_us;       // the playhead eng was last parked for (0: none)
     i64           play_end;        // Play stops here: the selection's end when it started in it
     i64           play_set_us;     // the playhead as playing last left it, so a click elsewhere can be told apart
-    i64           jump_us;         // a click while playing into the next piece: where it's seeking to (0: none)
-    bool          play_jump;       // `play` is built for a click while playing elsewhere (tl_play_rebuilding)
     i64           rest_us;         // the playhead as last seen while not playing
     u64           rest_since;      // GetTickCount64 when it got there
-    bool          rest_tried;      // its piece was built (or couldn't be): not again until it moves
-    u64           play_asked;      // GetTickCount64 when Play was pressed, so a short wait shows no "Getting it ready"
-    // For the log: whether this Play's first frame showed, when the last new frame did, and the stalls logged
-    bool          play_shown;
-    u32           play_frames;
-    u64           play_frame_ms;
-    i32           play_stalls;
+    u64           play_asked;      // GetTickCount64 when Play was pressed
+    bool          play_shown;      // this Play's first new frame showed (logged)
+    u32           play_frames;     // eng's pictures shown when Play was pressed
     char          play_error[160];
     char          row_play[512];   // a save from the save panel's lists shown in the preview (UTF-8); empty = none
 };

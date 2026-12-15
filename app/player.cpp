@@ -848,7 +848,7 @@ static void player_on_media(const Event &e)
     Timeline &tl = g_app.timeline;
     Player *p = id == 0             ? &g_app.library.player
                 : id == 1           ? &g_app.editor.player
-                : id == 2 || id == 5 ? (tl.player.id == id ? &tl.player : &tl.ahead)
+                : id == 2           ? &tl.player
                 : id == 3           ? &g_app.library.hover
                                     : &g_app.editor.cam;
     if (!p->open || ((tag >> 8) & 0xffffff) != (p->gen & 0xffffff)) return;

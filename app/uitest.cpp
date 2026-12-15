@@ -73,6 +73,7 @@ struct UitSeen {
     i32 wave_cols;     // the Timeline's waveform: columns drawn
     u8  preview;       // the Timeline's preview showed: 0 nothing, 1 a still frame, 2 the playing video, 3 live
     u32 player_frames; // the playing video's frames shown so far, with preview 2
+    i64 av_us;         // Play's sound ahead of its picture shown, us
     i64 frame_key;     // the still frame's key (tl_frame_store: odd for an exact frame), 0 with none
     i64 want_key;      // the key the preview asked for
     bool dimmed;       // the still frame is dimmed, as while Play gets ready
@@ -286,15 +287,15 @@ static void uit_next()
 // Play, measured from a press (uit_measure_start) for UIT_MEASURE_MS of playing: how long until the playing video
 // shows, the longest gap between its new frames, the gaps over 100 ms, and the frames drawn after it showed that
 // weren't the playing video (a still frame or nothing: a visible switch).
-static const u64 UIT_MEASURE_MS = 12000;
+static const u64 UIT_MEASURE_MS = 12000, UIT_MEASURE_LONG_MS = 130000;
 static struct {
     bool on, shown;
-    u64  t0, first_ms, last_ms, max_gap, there_ms;
+    u64  t0, first_ms, last_ms, max_gap, there_ms, len_ms;
     u32  frames, first_frames;
     i32  gaps, switches, draws; // draws: the window's frames drawn since the video showed
     i64  target_us;  // a jump: where to; there_ms is when the playing video got there
-    bool past_built; // the jump is past the pieces built: still_ms is when that spot's frame showed, undimmed
-    u64  still_ms;
+    u64  first_max;  // the first frame within this, ms
+    i64  worst_av;   // the sound furthest ahead of (or behind) the picture, us
 } g_uit_play;
 
 static void uit_measure_start()
@@ -302,6 +303,21 @@ static void uit_measure_start()
     g_uit_play = {};
     g_uit_play.on = true;
     g_uit_play.t0 = GetTickCount64();
+    g_uit_play.len_ms = UIT_MEASURE_MS;
+    g_uit_play.first_max = 1000;
+}
+
+// Play from a playhead it was parked at: the first new frame within 150 ms
+static void uit_measure_quick_start()
+{
+    uit_measure_start();
+    g_uit_play.first_max = 150;
+}
+
+static void uit_measure_long_start()
+{
+    uit_measure_start();
+    g_uit_play.len_ms = UIT_MEASURE_LONG_MS;
 }
 
 // Each frame while measuring: what the last frame drawn showed
@@ -322,29 +338,26 @@ static void uit_measure_frame()
             if (gap > 100) {
                 g_uit_play.gaps++;
                 const Timeline &tl = g_app.timeline;
-                log_line("uitest: a gap of %llu ms, %llu ms in: building the next piece %d, reading a still %d", gap,
-                         ms - g_uit_play.t0, tl.next.job != 0, tl.pending_key != 0);
+                log_line("uitest: a gap of %llu ms, %llu ms in: reading a still %d", gap, ms - g_uit_play.t0,
+                         tl.pending_key != 0);
             }
         }
         g_uit_play.frames = s.player_frames;
         g_uit_play.last_ms = ms;
+        if (_abs64(s.av_us) > _abs64(g_uit_play.worst_av)) g_uit_play.worst_av = s.av_us;
         const Timeline &tl = g_app.timeline;
-        if (g_uit_play.target_us && !g_uit_play.there_ms && !tl.jump_us && tl.playhead_us >= g_uit_play.target_us &&
+        if (g_uit_play.target_us && !g_uit_play.there_ms && tl.playhead_us >= g_uit_play.target_us &&
             tl.playhead_us < g_uit_play.target_us + 2 * 1000000LL)
             g_uit_play.there_ms = ms - g_uit_play.t0;
     } else if (g_uit_play.shown && s.preview != 2) {
         g_uit_play.switches++;
     }
-    i64 apart = s.frame_key / 2 - g_uit_play.target_us; // a frame key is its time, twice (tl_frame_key)
-    if (g_uit_play.past_built && !g_uit_play.still_ms && !g_uit_play.shown && s.preview == 1 && !s.dimmed &&
-        apart > -3 * 1000000LL && apart < 3 * 1000000LL)
-        g_uit_play.still_ms = ms - g_uit_play.t0 + 1;
 }
 
 static bool uit_measure_done()
 {
     u64 ms = GetTickCount64() - g_uit_play.t0;
-    return g_uit_play.shown ? ms >= g_uit_play.first_ms + UIT_MEASURE_MS : ms >= 5000;
+    return g_uit_play.shown ? ms >= g_uit_play.first_ms + g_uit_play.len_ms : ms >= 5000;
 }
 
 // The measure's checks, `what` naming the Play measured
@@ -363,8 +376,12 @@ static void uit_measure_report(const char *what)
              what, g_uit_play.first_ms, g_uit_play.max_gap, g_uit_play.gaps, g_uit_play.switches,
              secs > 0 ? g_uit_play.draws / secs : 0.0,
              secs > 0 ? (g_uit_play.frames - g_uit_play.first_frames) / secs : 0.0);
-    snprintf(line, sizeof line, "%s: first frame within 1000 ms (%llu)", what, g_uit_play.first_ms);
-    uit_check(g_uit_play.first_ms <= 1000, line);
+    snprintf(line, sizeof line, "%s: first frame within %llu ms (%llu)", what, g_uit_play.first_max,
+             g_uit_play.first_ms);
+    uit_check(g_uit_play.first_ms <= g_uit_play.first_max, line);
+    snprintf(line, sizeof line, "%s: the picture within 50 ms of the sound (%.1f ms)", what,
+             g_uit_play.worst_av / 1000.0);
+    uit_check(_abs64(g_uit_play.worst_av) <= 50000, line);
     snprintf(line, sizeof line, "%s: no gap over 150 ms (%llu)", what, g_uit_play.max_gap);
     uit_check(g_uit_play.max_gap <= 150, line);
     snprintf(line, sizeof line, "%s: no switch away from the video (%d frames)", what, g_uit_play.switches);
@@ -373,15 +390,6 @@ static void uit_measure_report(const char *what)
         snprintf(line, sizeof line, "%s: the video is at the new spot within 1000 ms (%llu)", what,
                  g_uit_play.there_ms);
         uit_check(g_uit_play.there_ms && g_uit_play.there_ms <= 1000, line);
-    }
-    if (g_uit_play.past_built) {
-        u64 still = g_uit_play.still_ms ? g_uit_play.still_ms - 1 : 0;
-        snprintf(line, sizeof line, "%s: the clicked spot's frame shows, not dimmed, within 300 ms (%llu)", what,
-                 still);
-        uit_check(g_uit_play.still_ms && still <= 300, line);
-        const Player &p = g_app.timeline.player;
-        snprintf(line, sizeof line, "%s: still playing after Space while it was built", what);
-        uit_check(p.open && !p.paused, line);
     }
 }
 
@@ -526,6 +534,7 @@ static void uit_play_place()
     tl.view_span_us = 5 * 60 * 1000000LL;
     tl.view_end_us = tl.idx->newest_us + 10 * 1000000LL;
 }
+static bool uit_parked() { return g_app.timeline.parked_us == g_app.timeline.playhead_us; }
 static bool uit_timeline_ready() { return g_app.timeline.idx && g_app.timeline.idx->seg_count > 0; }
 static void uit_play_report() { uit_measure_report("Play"); }
 // While playing, the playhead moved 20 s on, as a click there does: Play goes on from there
@@ -536,39 +545,46 @@ static void uit_play_jump()
     g_uit_play.target_us = g_app.timeline.playhead_us;
 }
 static void uit_jump_report() { uit_measure_report("a click 20 s on while playing"); }
-// While playing, the playhead moved two and a half minutes back, past the pieces built, as a click there does: a new
-// piece is built, and Space, pressed meanwhile, doesn't pause it
+// While playing, the playhead moved two and a half minutes back, as a click there does
 static void uit_play_far_jump()
 {
     Timeline &tl = g_app.timeline;
     tl.playhead_us = tl.idx->newest_us - 150 * 1000000LL;
     uit_measure_start();
     g_uit_play.target_us = tl.playhead_us;
-    g_uit_play.past_built = true;
 }
-static void uit_far_space_check()
+static void uit_far_jump_report() { uit_measure_report("a click 150 s back while playing"); }
+static void tl_play_stop(); // timeline.cpp
+// Paused, the playhead put 3 minutes back and left still (parked there), then Play for over 2 minutes
+static void uit_play_long_place()
 {
-    uit_check(g_app.timeline.play_jump && !g_app.timeline.play_shown,
-              "Space was pressed while the clicked spot's piece was built");
+    Timeline &tl = g_app.timeline;
+    tl_play_stop();
+    tl.playhead_us = tl.idx->newest_us - 180 * 1000000LL;
 }
-static void uit_far_jump_report() { uit_measure_report("a click 150 s back while playing, then Space"); }
+static void uit_long_report() { uit_measure_report("Play for over 2 minutes"); }
 static void uit_scrub_play_report() { uit_measure_report("Play after scrubbing"); }
 
 static const UitStep UIT_PLAY[] = {
     {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
     {UIT_DO, 0, 0, 0, 0, uit_play_place},
+    {UIT_WAIT, 0, uit_parked, "Play is parked at the playhead", 5000},
     {UIT_CLICK, "Play"},
-    {UIT_DO, 0, 0, 0, 0, uit_measure_start},
+    {UIT_DO, 0, 0, 0, 0, uit_measure_quick_start},
     {UIT_WAIT, 0, uit_measure_done, "Play was measured", 30000},
     {UIT_DO, 0, 0, 0, 0, uit_play_report},
     {UIT_DO, 0, 0, 0, 0, uit_play_jump},
     {UIT_WAIT, 0, uit_measure_done, "the jump was measured", 30000},
     {UIT_DO, 0, 0, 0, 0, uit_jump_report},
     {UIT_DO, 0, 0, 0, 0, uit_play_far_jump},
-    uit_key(ImGuiKey_Space),
-    {UIT_DO, 0, 0, 0, 0, uit_far_space_check},
     {UIT_WAIT, 0, uit_measure_done, "the jump back was measured", 30000},
     {UIT_DO, 0, 0, 0, 0, uit_far_jump_report},
+    {UIT_DO, 0, 0, 0, 0, uit_play_long_place},
+    {UIT_WAIT, 0, uit_parked, "Play is parked at the playhead", 5000},
+    {UIT_CLICK, "Play"},
+    {UIT_DO, 0, 0, 0, 0, uit_measure_long_start},
+    {UIT_WAIT, 0, uit_measure_done, "the long Play was measured", 160000},
+    {UIT_DO, 0, 0, 0, 0, uit_long_report},
     {UIT_END},
 };
 

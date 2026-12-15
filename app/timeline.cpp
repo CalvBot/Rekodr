@@ -341,7 +341,7 @@ static void tl_take_index(i64 ms)
 }
 
 static void tl_play_stop();
-static void tl_play_sweep();
+static void tl_play_close();
 static void adv_cam_sweep(); // adv_editor.cpp
 static void tl_frames_drop();
 
@@ -353,6 +353,7 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
     Timeline &tl = g_app.timeline;
     if (to_us <= from_us) return;
     tl_play_stop();
+    tl_play_close(); // its list is of the folder shown
     tl.folder = _wcsicmp(folder.s, g_app.config.buffer_dir.s) ? folder : Path{};
     if (tl.idx && _wcsicmp(tl.idx_dir.s, tl.folder.s[0] ? tl.folder.s : g_app.config.buffer_dir.s)) {
         tl.loaded = false; // the other folder's index: none drawn until it's read
@@ -443,6 +444,7 @@ static void tl_release()
 {
     Timeline &tl = g_app.timeline;
     tl_play_stop();
+    tl_play_close();
     tl_frames_drop();
     if (!tl.idx) return;
     AcquireSRWLockExclusive(&g_tl.lock);
@@ -1363,7 +1365,7 @@ static void timeline_tick()
             tl_ask_index();
         }
     }
-    if (!started || (shown && !was_shown)) tl_play_sweep();
+    if (!started || (shown && !was_shown)) adv_cam_sweep();
     if (!work_swept) work_swept = save_sweep_work();
     started = true;
     was_shown = shown;
@@ -1603,7 +1605,8 @@ static void tl_erase_dialog()
     bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape) || !has_sel;
     if (b == 1 && has_sel) {
         Path posters = path_join(path_join(g_app.paths.local_dir, L"thumbs"), L"posters");
-        tl_play_stop(); // its pieces are made from this footage
+        tl_play_stop();
+        tl_play_close(); // it reads this footage
         if (erase_start(g_app.config.buffer_dir, posters, tl.sel_in, tl.sel_out)) {
             log_line("timeline: deleting %s", range);
             tl.erase_step = TL_ERASE_RUNNING;
@@ -1622,105 +1625,18 @@ static void tl_erase_dialog()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Play: the buffer's segments have no sound of their own and are 2 s each, so Play builds a piece of the buffer with
-// its sound mixed into one track (a SAVE_PREVIEW) and plays that. The first piece is 4 s, so it starts soon; while a
-// piece plays the next one, three times as long up to a minute, is built and opened paused in a second player, so
-// the switch to it is at once. A playhead left still for a moment has its first piece built ahead, given up as soon
-// as it moves, so Play can start at once. The log has each Play's timings and every stall over TL_PLAY_STALL_MS.
+// Play: the buffer played straight from its segments by a Play (play.cpp). It stays parked at the playhead, its
+// picture and sound decoded there and the sound device open, so Play only starts its clock. Its list is a stretch of
+// the buffer from a little before the playhead, made again as play nears its end, as the newest footage comes in
+// while it plays up to it, and when the sound's streams change.
 
 static i64 tl_playhead();
 static i64 tl_newest_frame();
-
-static const i64 TL_PLAY_FIRST = 4 * TL_SEC, TL_PLAY_CHUNK = 60 * TL_SEC;
-static const u64 TL_PLAY_STALL_MS = 150;
-static const u64 TL_PLAY_REST_MS = 750;
-// How long Play waits for its piece before the status line says it's getting it ready
-static const u64 TL_PLAY_QUIET_MS = 600;
-
-// Deletes preview files, finished or half written, left in the playback cache, except the ones in use; and the
-// editor's webcam copies (adv_cam_sweep).
-static void tl_play_sweep()
-{
-    adv_cam_sweep();
-    Timeline &tl = g_app.timeline;
-    const Path &dir = g_app.config.play_dir;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(path_join(dir, L"preview-*").s, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        Path f = path_join(dir, fd.cFileName);
-        const Path *used[] = {&tl.play.path, &tl.next.path, &tl.rest.path};
-        bool keep = false;
-        for (const Path *u : used) keep |= u->s[0] && !_wcsicmp(f.s, u->s);
-        if (!keep) DeleteFileW(f.s);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-}
-
-// Gives up a piece: its build cancelled, its file deleted.
-static void tl_piece_drop(PlayPiece &pc)
-{
-    if (pc.job) save_cancel(pc.job);
-    if (pc.path.s[0]) DeleteFileW(pc.path.s);
-    pc = {};
-}
-
-// Maps the file a save from `at` to `to` makes: the segments the save picks (segs_pick), tidied as it tidies them.
-// A stretch with more segments than a piece holds ends sooner. False when that leaves under a second or none.
-static bool tl_piece_map(PlayPiece &pc, const BufferIdx &b, i64 at, i64 to)
-{
-    i32 first, end = segs_pick(b, at, to, &first);
-    if (end - first > TL_PIECE_SEGS) {
-        to = b.segs[first + TL_PIECE_SEGS - 1].start_us;
-        end = segs_pick(b, at, to, &first);
-        if (end - first > TL_PIECE_SEGS || to - at < TL_SEC) return false;
-    }
-    VideoSeg segs[TL_PIECE_SEGS];
-    memcpy(segs, b.segs + first, (size_t)(end - first) * sizeof *segs);
-    SegsTidy t = {};
-    i32 n = segs_tidy(segs, 0, end - first, &t);
-    if (!n) return false;
-    for (i32 i = 0; i < n; i++) pc.segs[i].start_us = segs[i].start_us, pc.segs[i].end_us = segs[i].end_us;
-    pc.seg_count = n;
-    pc.at = at, pc.to = to;
-    return true;
-}
-
 static f32 tl_stream_gain(const Timeline &tl, i32 s);
 static bool tl_stream_fx(const Timeline &tl, i32 s);
 
-// Starts building a piece from `at` (the footage after it when it's in a gap), at most `len` long and not past `end`
-// or the newest footage. 1 when started, 0 when it couldn't be queued, -1 when there's under a second of footage.
-static i32 tl_piece_build(PlayPiece &pc, i64 at, i64 len, i64 end)
-{
-    const BufferIdx &b = *g_app.timeline.idx;
-    pc = {};
-    i32 first = tl_seg_after(b, at);
-    if (first >= b.seg_count) return -1;
-    if (at < b.segs[first].start_us) at = b.segs[first].start_us;
-    i64 to = ImMin(at + len, ImMin(end, b.newest_us));
-    if (to - at < TL_SEC || !tl_piece_map(pc, b, at, to)) {
-        pc = {};
-        return -1;
-    }
-    // The streams Play doesn't hear, by folder: the save reads the buffer's index again
-    const Timeline &tl = g_app.timeline;
-    static char leave_out[sizeof(SaveRequest::leave_out)];
-    leave_out[0] = 0;
-    bool plain = false;
-    for (i32 s = 0; s < b.stream_count; s++) {
-        if (b.streams[s].mic && tl_stream_gain(tl, s) > 0) plain = !tl_stream_fx(tl, s);
-        if (tl_stream_gain(tl, s) > 0 || !b.streams[s].seg_count) continue;
-        if (leave_out[0]) strncat_s(leave_out, "|", _TRUNCATE);
-        strncat_s(leave_out, b.streams[s].dir, _TRUNCATE);
-    }
-    pc.job = save_range(pc.at, pc.to, SAVE_PREVIEW, "", &tl.idx_dir, 0, false, leave_out, 0, 0, plain);
-    if (!pc.job) {
-        pc = {};
-        return 0;
-    }
-    return 1;
-}
+static const i64 TL_PLAY_BACK = 60 * TL_SEC, TL_PLAY_SPAN = 30 * 60 * TL_SEC;
+static const u64 TL_PLAY_REST_MS = 120; // a playhead left still this long is parked at
 
 // True when there's video at `at` or within a short gap after it (a capture restart). Play never jumps across a
 // longer stretch without video, such as audio recorded while video capture failed.
@@ -1747,46 +1663,80 @@ static i64 tl_play_end(i64 at)
     return tl.sel_in && at >= tl.sel_in && at < tl.sel_out ? tl.sel_out : INT64_MAX / 2;
 }
 
-// Stops playing and every build, and deletes their files.
+// The buffer from `from` to `to` as Play's list: a lane per stream, heard as tl_stream_gain says, a mic's with its
+// sound unless it's picked raw
+static void tl_play_list(PlayList *l, i64 from, i64 to)
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    const Config &c = g_app.config;
+    play_list_buffer(l, b, tl.idx_dir, from, to);
+    for (i32 s = 0; s < l->lane_n; s++) {
+        PlayLaneDef &d = l->lanes[s];
+        d.gain = tl_stream_gain(tl, s);
+        d.fx = tl_stream_fx(tl, s);
+        if (d.fx) d.sound = mic_sound_get(c.mic_sounds, c.mic_sound_count, b.streams[s].device);
+        tl.eng_fx[s] = d.fx;
+    }
+}
+
+// Lets go of the Play: nothing decoded, the sound device closed
+static void tl_play_close()
+{
+    Timeline &tl = g_app.timeline;
+    play_free(tl.eng);
+    tl.eng = 0;
+    tl.playing = false;
+    tl.parked_us = 0;
+}
+
+// The Play's list made again around `at` (opened when there's none, or the lanes changed)
+static void tl_play_relist(i64 at)
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    static PlayList l;
+    tl.eng_from = at - TL_PLAY_BACK, tl.eng_to = at + TL_PLAY_SPAN;
+    tl_play_list(&l, tl.eng_from, tl.eng_to);
+    tl.eng_newest = b.newest_us;
+    if (tl.eng && l.lane_n == tl.eng_lanes) {
+        play_set_list(tl.eng, l);
+    } else {
+        bool was = tl.playing;
+        tl_play_close();
+        tl.eng = play_open(l, g_gpu.device);
+        tl.eng_lanes = l.lane_n;
+        if (tl.eng && was) {
+            play_seek(tl.eng, at);
+            play_run(tl.eng, true);
+            tl.playing = true;
+        }
+    }
+    play_list_free(&l);
+}
+
+// Parks the Play at `at` (it plays on from there when it was playing); `asked` is the playhead it is parked for
+static void tl_play_park(i64 at, i64 asked)
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.eng || at < tl.eng_from || at > tl.eng_to - 10 * TL_SEC || tl.idx->stream_count != tl.eng_lanes)
+        tl_play_relist(at);
+    if (!tl.eng) return;
+    play_seek(tl.eng, at);
+    tl.parked_us = asked;
+}
+
+// Pauses Play, and closes a save from the save panel shown in the preview
 static void tl_play_stop()
 {
     Timeline &tl = g_app.timeline;
-    bool had = tl.player.open || tl.ahead.open || tl.play.job || tl.play.path.s[0] || tl.next.job ||
-               tl.next.path.s[0] || tl.rest.job || tl.rest.path.s[0];
     player_close(&tl.player);
-    player_close(&tl.ahead);
     tl.row_play[0] = 0;
-    tl.jump_us = 0;
-    tl.play_jump = false;
-    tl_piece_drop(tl.play);
-    tl_piece_drop(tl.next);
-    tl_piece_drop(tl.rest);
-    if (had) tl_play_sweep();
-}
-
-// Where `pc`'s file at `pos` seconds is on the wall clock: its segments end to end.
-static i64 tl_piece_wall(const PlayPiece &pc, f64 pos)
-{
-    i64 left = (i64)(pos * 1e6);
-    for (i32 i = 0; i < pc.seg_count; i++) {
-        i64 len = pc.segs[i].end_us - pc.segs[i].start_us;
-        if (left < len) return pc.segs[i].start_us + left;
-        left -= len;
+    if (tl.eng && tl.playing) {
+        play_run(tl.eng, false);
+        tl.playing = false;
+        tl.playhead_us = tl.play_set_us = tl.parked_us = play_pos(tl.eng);
     }
-    return pc.to;
-}
-
-// The other way: the file's time at `t`, the next footage when `t` is in a gap; -1 when the file doesn't reach it.
-static f64 tl_piece_pos(const PlayPiece &pc, i64 t)
-{
-    if (!pc.seg_count || t < pc.segs[0].start_us) return -1;
-    i64 acc = 0;
-    for (i32 i = 0; i < pc.seg_count; i++) {
-        if (t < pc.segs[i].start_us) return (f64)acc / 1e6;
-        if (t < pc.segs[i].end_us) return (f64)(acc + t - pc.segs[i].start_us) / 1e6;
-        acc += pc.segs[i].end_us - pc.segs[i].start_us;
-    }
-    return -1;
 }
 
 // Whether the status line still shows the timeline's save: a save that Play took the line from shows while it runs,
@@ -1799,7 +1749,7 @@ static bool tl_job_shown(const SaveJobView *v, bool played)
 
 // A new preview takes the status line: the last save's or share's outcome (a cancelled share's "Cancelled", say)
 // goes, and when it's Play (`played`), a save still running goes when it ends (tl_job_shown), unless something still
-// follows that save. A piece built ahead at a resting playhead isn't Play.
+// follows that save.
 static void tl_status_drop(bool played)
 {
     Timeline &tl = g_app.timeline;
@@ -1811,77 +1761,33 @@ static void tl_status_drop(bool played)
     else if (played) tl.job_played = true;
 }
 
-// The piece after `pc`: three times its length, up to a minute.
-static i64 tl_next_len(const PlayPiece &pc)
-{
-    return ImMin(TL_PLAY_CHUNK, 3 * (pc.to - pc.at));
-}
-
-// Opens the built tl.next in the second player, paused where it starts, for tl_play_open to swap in.
-static void tl_ahead_open()
-{
-    Timeline &tl = g_app.timeline;
-    tl.ahead.id = tl.player.id == 5 ? 2 : 5;
-    f64 pos = tl_piece_pos(tl.next, tl.next.at);
-    player_open(&tl.ahead, tl.next.path, pos > 0 ? pos : 0, false);
-}
-
-// Plays the finished piece in tl.play from where it was asked, and starts building the one after it.
-static void tl_play_open()
+// Plays from the playhead at `at`
+static void tl_play_start(i64 at)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
-    tl_status_drop(true); // a save finished while this was built: its "Saved" doesn't come back over the playing video
-    if (tl.ahead.open && !_wcsicmp(tl.ahead.path.s, tl.play.path.s)) { // opened ahead: it plays at once
-        Player old = tl.player;
-        tl.player = tl.ahead;
-        tl.ahead = old;
-        player_close(&tl.ahead);
-        player_play(&tl.player);
-        log_line("timeline: next piece, %s", tl.player.loaded ? "loaded ahead" : "still loading");
-    } else {
-        player_close(&tl.ahead);
-        if (tl.player.id != 5) tl.player.id = 2;
-        f64 pos = tl_piece_pos(tl.play, tl.play.at);
-        player_open(&tl.player, tl.play.path, pos > 0 ? pos : 0, true);
-    }
-    tl.play_frames = tl.player.frames;
-    tl.play_frame_ms = GetTickCount64();
-    tl.playhead_us = tl.play_set_us = tl.play.at;
-    tl_piece_drop(tl.next);
-    if (tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC && tl_video_near(tl.play.to))
-        tl_piece_build(tl.next, tl.play.to, tl_next_len(tl.play), tl.play_end);
-}
-
-// Plays from `at`: builds its first piece.
-static void tl_play_render(i64 at)
-{
-    Timeline &tl = g_app.timeline;
-    const BufferIdx &b = *tl.idx;
-    tl_play_stop();
+    player_close(&tl.player);
+    tl.row_play[0] = 0;
     tl_status_drop(true);
     tl.play_error[0] = 0;
-    tl.play_asked = GetTickCount64();
-    tl.play_shown = false;
-    tl.play_stalls = 0;
     if (!b.seg_count) return;
-    at = tl_play_from(at);
-    if (!tl_video_near(at)) {
+    i64 from = tl_play_from(at);
+    if (!tl_video_near(from)) {
         str_set(tl.play_error, "No video was recorded here");
         return;
     }
-    tl.play_end = tl_play_end(at);
-    i32 r = tl_piece_build(tl.play, at, TL_PLAY_FIRST, tl.play_end);
-    if (r == 0) str_set(tl.play_error, "Couldn't start the preview");
-    if (r > 0) tl.playhead_us = tl.play_set_us = tl.play.at;
-}
-
-// Whether Play is building again at a spot clicked while it played, until that piece's first frame plays: it keeps
-// playing whatever Play or Pause says meanwhile, and the preview shows the clicked spot's frame.
-static bool tl_play_rebuilding()
-{
-    const Timeline &tl = g_app.timeline;
-    return tl.play_jump && !tl.play_shown && (tl.play.job || tl.player.open);
+    if (!tl.eng || tl.parked_us != at) tl_play_park(from, at);
+    if (!tl.eng) {
+        str_set(tl.play_error, "Couldn't start the preview");
+        return;
+    }
+    tl.play_end = tl_play_end(from);
+    tl.play_asked = GetTickCount64();
+    tl.play_shown = false;
+    tl.play_frames = play_frames(tl.eng);
+    play_run(tl.eng, true);
+    tl.playing = true;
+    tl.playhead_us = tl.play_set_us = play_pos(tl.eng);
 }
 
 // Play or Pause.
@@ -1889,7 +1795,6 @@ static void tl_play_toggle()
 {
     Timeline &tl = g_app.timeline;
     Player &p = tl.player;
-    if (tl_play_rebuilding()) return; // it shows a still frame, but plays on
     if (tl.row_play[0]) { // a save from the save panel: pause and play it
         if (!p.paused && !p.ended) player_pause(&p);
         else {
@@ -1898,49 +1803,8 @@ static void tl_play_toggle()
         }
         return;
     }
-    if (tl.play.job) { // still building: Pause keeps it as the resting playhead's piece, so Play starts it at once
-        PlayPiece r = tl.play;
-        tl.play = {};
-        tl_play_stop();
-        tl.rest = r;
-        tl.rest_us = tl.playhead_us;
-        tl.rest_since = GetTickCount64();
-        tl.rest_tried = true;
-        return;
-    }
-    if (p.open && !p.paused) {
-        player_pause(&p);
-        return;
-    }
-    i64 at = tl_playhead();
-    f64 pos = p.open && p.loaded ? tl_piece_pos(tl.play, at) : -1;
-    if (pos >= 0 && pos < p.duration - 0.2) { // the file has it: carry on from there
-        if (fabs(pos - p.pos) > 0.3) player_seek(&p, pos);
-        tl.play_end = tl_play_end(at); // from the selection's end, on past it
-        const BufferIdx &b = *tl.idx;
-        if (!tl.next.job && !tl.next.path.s[0] && tl.play.to < ImMin(tl.play_end, b.newest_us) - 2 * TL_SEC &&
-            tl_video_near(tl.play.to))
-            tl_piece_build(tl.next, tl.play.to, tl_next_len(tl.play), tl.play_end);
-        player_play(&p);
-        return;
-    }
-    // The piece built while the playhead rested here: play it, or as soon as it's done
-    if ((tl.rest.job || tl.rest.path.s[0]) && tl.rest_us == tl.playhead_us) {
-        PlayPiece r = tl.rest;
-        tl.rest = {};
-        tl_play_stop();
-        tl.play = r;
-        tl.play_error[0] = 0;
-        tl.play_asked = GetTickCount64();
-        tl.play_shown = false;
-        tl.play_stalls = 0;
-        tl_status_drop(true);
-        tl.play_end = tl_play_end(r.at);
-        tl.playhead_us = tl.play_set_us = r.at;
-        if (!r.job) tl_play_open();
-        return;
-    }
-    tl_play_render(at);
+    if (tl.playing) tl_play_stop();
+    else tl_play_start(tl_playhead());
 }
 
 // Plays the selection: from its start, stopping at its end.
@@ -1948,8 +1812,9 @@ static void tl_play_selection()
 {
     Timeline &tl = g_app.timeline;
     if (!tl.sel_in || tl.sel_out <= tl.sel_in) return;
+    tl_play_stop();
     tl.playhead_us = tl.sel_in;
-    tl_play_render(tl.sel_in);
+    tl_play_start(tl.sel_in);
 }
 
 // Whether sound lane k is muted: its row, or summed (lane k is kind k), every row of that kind.
@@ -2052,18 +1917,31 @@ static bool tl_stream_fx(const Timeline &tl, i32 s)
     return strcmp(tl_mic_pick(*tl.idx), "raw") != 0;
 }
 
-// The sound changed: the pieces built so far have the old, so a playing one carries on from the playhead with the
-// new, and a paused or resting one is built again when it plays.
+// The sound changed (a mute, a solo, the mic picked): Play's lanes take their gains at once; a mic's effects
+// going on or off opens it again, as a lane's effects are set when it opens
 static void tl_play_sound_changed()
 {
     Timeline &tl = g_app.timeline;
-    bool playing = (tl.player.open && !tl.player.paused) || tl.play.job;
-    i64 at = tl_playhead();
-    tl_play_stop();
-    if (playing) tl_play_render(at);
+    if (!tl.eng || tl.idx->stream_count != tl.eng_lanes) return;
+    bool fx = false;
+    for (i32 s = 0; s < tl.eng_lanes; s++) fx = fx || tl_stream_fx(tl, s) != tl.eng_fx[s];
+    if (fx) { // opened again, its lanes made with the new effects
+        bool was = tl.playing;
+        i64 at = was ? play_pos(tl.eng) : tl_playhead();
+        tl_play_close();
+        tl_play_relist(at);
+        if (tl.eng && was) {
+            play_seek(tl.eng, at);
+            play_run(tl.eng, true);
+            tl.playing = true;
+            tl.play_set_us = tl.playhead_us = at;
+        }
+        return;
+    }
+    for (i32 s = 0; s < tl.eng_lanes; s++) play_lane_gain(tl.eng, s, tl_stream_gain(tl, s));
 }
 
-// Mutes sound lane k, or turns it back on
+// Mutes sound lane k, or turns it back on, in Play at once
 static void tl_lane_mute_toggle(i32 k, bool summed)
 {
     Timeline &tl = g_app.timeline;
@@ -2146,159 +2024,63 @@ static void tl_mic_set(const char *pick)
     tl_play_sound_changed();
 }
 
-// Every frame: take the builds that finished, keep the playhead on the playing video, go on to the next piece at the
-// end of one, and build ahead at a resting playhead.
+// Every frame: the playhead on what is playing, Play on from a playhead moved while it plays, the list made again
+// ahead of where it plays, and the Play parked at a playhead left still.
 static void tl_play_update()
 {
     Timeline &tl = g_app.timeline;
     Player &p = tl.player;
-    char why[160] = "";
-    // 1 = just done (its path set), -1 = failed or cancelled (why says), 0 = still building or none
-    auto settle = [&](PlayPiece &pc) {
-        if (!pc.job) return 0;
-        SaveJobView *v = save_view(pc.job);
-        if (v && v->state < SAVE_DONE) return 0;
-        pc.job = 0;
-        if (v && v->state == SAVE_DONE) {
-            utf8_to_wide(v->path, pc.path.s, MAX_PATH);
-            return 1;
-        }
-        str_set(why, v && v->state == SAVE_FAILED ? v->error : "The preview stopped");
-        pc = {};
-        return -1;
-    };
     if (tl.row_play[0]) { // a save from the save panel: until the playhead is moved, or it's closed
         if (!p.open || tl.playhead_us != tl.play_set_us) tl_play_stop();
         else player_update(&p);
         return;
     }
-    i32 r = settle(tl.play);
-    if (r < 0) str_set(tl.play_error, why);
-    if (r > 0) {
-        log_line("timeline: %.0f s piece built %llu ms after Play", (f64)(tl.play.to - tl.play.at) / 1e6,
-                 GetTickCount64() - tl.play_asked);
-        tl_play_open();
+    const BufferIdx &b = *tl.idx;
+    if (!b.seg_count) {
+        tl_play_close();
         return;
     }
-    r = settle(tl.next);
-    if (r < 0) str_set(tl.play_error, why);
-    if (r > 0 && tl.player.open) tl_ahead_open();
-    settle(tl.rest);
-    if (tl.play.job) return;
-
-    if (!p.open) {
-        // A playhead left still: its first piece built ahead, one at a time, given up as soon as the playhead moves.
-        // Not at the live edge, which moves on.
-        u64 ms = GetTickCount64();
-        if (tl.playhead_us != tl.rest_us) {
-            tl.play_error[0] = 0; // it was about the spot the playhead left
-            tl_piece_drop(tl.rest);
-            tl.rest_us = tl.playhead_us;
-            tl.rest_since = ms;
-            tl.rest_tried = false;
-        } else if (tl.drag != TL_DRAG_NONE) {
-            tl.rest_since = ms; // a drag that hasn't moved the playhead (yet) keeps what's built, and waits to build
-        } else if (!tl.rest_tried && ms - tl.rest_since >= TL_PLAY_REST_MS) {
-            tl.rest_tried = true;
-            const BufferIdx &b = *tl.idx;
-            if (b.seg_count && tl.playhead_us && tl.playhead_us < b.newest_us - TL_SEC) {
-                i64 at = tl_play_from(tl.playhead_us);
-                if (tl_video_near(at)) {
-                    tl_status_drop(false);
-                    tl_piece_build(tl.rest, at, TL_PLAY_FIRST, tl_play_end(at));
-                }
-            }
-        }
-        return;
-    }
-    player_update(&p);
-    if (tl.ahead.open) player_update(&tl.ahead); // the next piece's first frame, ready for the switch
-    if (!p.loaded) return;
-    // The log: when the first frame played, and each stall, a gap between new frames while playing
     u64 ms = GetTickCount64();
-    if (p.frames != tl.play_frames) {
-        bool running = !p.paused && !p.seeking && !p.has_seek;
-        if (!tl.play_shown && running) {
+    if (tl.playing) {
+        if (tl.playhead_us != tl.play_set_us) { // moved by hand: plays on from there
+            i64 at = tl.playhead_us, from = tl_play_from(at);
+            tl.play_end = tl_play_end(from);
+            tl_play_park(from, at);
+            tl.playhead_us = tl.play_set_us = from;
+            return;
+        }
+        bool ended = false;
+        i64 pos = play_pos(tl.eng, &ended);
+        if (!tl.play_shown && play_frames(tl.eng) > tl.play_frames + 1) {
             tl.play_shown = true;
             log_line("timeline: playing %llu ms after Play", ms - tl.play_asked);
             perf_sample(PERF_PLAY, (i64)(ms - tl.play_asked));
-        } else if (running && tl.play_shown && ms - tl.play_frame_ms > TL_PLAY_STALL_MS && tl.play_stalls < 50) {
-            tl.play_stalls++;
-            log_line("timeline: stall of %llu ms at %.2f s of a %.0f s piece%s", ms - tl.play_frame_ms, p.pos,
-                     p.duration, tl.next.job ? ", the next one building" : "");
         }
-        tl.play_frames = p.frames;
-        tl.play_frame_ms = ms;
-    } else if (p.paused || p.seeking) {
-        tl.play_frame_ms = ms;
-    }
-    if (tl.playhead_us != tl.play_set_us) { // moved by hand
-        // Within the piece, the file plays it: a file a moment shorter than its map seeks to its end, not rebuilt.
-        f64 pos = tl_piece_pos(tl.play, tl.playhead_us);
-        bool in = tl.playhead_us >= tl.play.at && tl.playhead_us < tl.play.to;
-        f64 next_pos = tl_piece_pos(tl.next, tl.playhead_us);
-        if (pos >= 0 && (pos < p.duration || in)) {
-            player_seek(&p, ImMin(pos, ImMax(p.duration - 0.1, 0.0)));
-            tl.play_set_us = tl.playhead_us;
-        } else if (!p.paused && tl.ahead.open && tl.ahead.loaded && !tl.next.job && next_pos >= 0 &&
-                   tl.playhead_us < tl.next.to) {
-            // Into the next piece, open ahead: it seeks there, paused, while this one plays on, and takes over with
-            // its frame there, instead of a new piece being built
-            if (tl.jump_us != tl.playhead_us) {
-                player_seek(&tl.ahead, next_pos);
-                tl.jump_us = tl.playhead_us;
-            } else if (!tl.ahead.seeking && !tl.ahead.has_seek) {
-                i64 at = tl.jump_us;
-                tl.jump_us = 0;
-                tl.play = tl.next;
-                tl.next = {};
-                tl_play_open();
-                tl.playhead_us = tl.play_set_us = at;
-            }
+        if (pos >= tl.play_end || ended) { // Play that started in the selection pauses on its end's frame
+            play_run(tl.eng, false);
+            tl.playing = false;
+            if (pos > tl.play_end) pos = tl.play_end;
+            tl_play_park(pos, pos);
+            tl.playhead_us = tl.play_set_us = pos;
             return;
-        } else {
-            bool was_playing = !p.paused;
-            i64 at = tl.playhead_us;
-            tl_play_stop(); // the still frame shows there instead
-            if (was_playing) {
-                tl_play_render(at);
-                tl.play_jump = tl.play.job != 0;
-            } else tl.playhead_us = at;
         }
+        tl.playhead_us = tl.play_set_us = pos;
+        // The list made again: near its end, or as new footage comes in while it plays near the newest
+        if (pos > tl.eng_to - 60 * TL_SEC || (b.newest_us > tl.eng_newest && pos > tl.eng_newest - 60 * TL_SEC))
+            tl_play_relist(pos);
         return;
     }
-    tl.playhead_us = tl.play_set_us = tl_piece_wall(tl.play, p.pos);
-    // Play that started in the selection pauses on its end's frame
-    if (!p.paused && tl.playhead_us >= tl.play_end) {
-        player_pause(&p);
-        f64 end = tl_piece_pos(tl.play, tl.play_end);
-        if (end >= 0) player_seek(&p, end);
-        player_close(&tl.ahead);
-        tl_piece_drop(tl.next);
-        tl.playhead_us = tl.play_set_us = tl.play_end;
+    // A playhead left still is parked at, not at the live edge, which moves on
+    if (tl.playhead_us != tl.rest_us || tl.drag != TL_DRAG_NONE) {
+        if (tl.playhead_us != tl.rest_us) tl.play_error[0] = 0; // it was about the spot the playhead left
+        tl.rest_us = tl.playhead_us;
+        tl.rest_since = ms;
         return;
     }
-    // The next piece takes over where it starts, once its first frame is up in the second player; a piece's file runs
-    // on to the end of its last segment, so the next one takes over late (from where this one got to) only when it
-    // wasn't ready in time. No next piece at the end means the end (of the selection, the footage, or a build that
-    // failed).
-    bool running = !p.paused || (p.ended && p.autoplay);
-    bool ready = tl.ahead.open && tl.ahead.frame_ready && !tl.ahead.seeking && !tl.ahead.has_seek;
-    if (tl.next.path.s[0] && running && ((tl.playhead_us >= tl.next.at && ready) || p.ended)) {
-        i64 wall = tl.playhead_us;
-        player_close(&p);
-        DeleteFileW(tl.play.path.s);
-        tl.play = tl.next;
-        tl.next = {};
-        tl_play_open();
-        f64 pos = tl_piece_pos(tl.play, wall);
-        if (pos >= 0 && fabs(pos - tl.player.pos) > 0.05) {
-            player_seek(&tl.player, pos);
-            tl.playhead_us = tl.play_set_us = wall;
-        }
-        log_line("timeline: next piece %.0f ms past its start", (f64)(wall - tl.play.at) / 1e3);
-    } else if (p.ended && p.autoplay && !tl.next.path.s[0] && !tl.next.job) {
-        p.autoplay = false;
+    if (tl.playhead_us && tl.parked_us != tl.playhead_us && ms - tl.rest_since >= TL_PLAY_REST_MS) {
+        i64 from = tl_play_from(tl.playhead_us);
+        if (tl_video_near(from)) tl_play_park(from, tl.playhead_us);
+        else tl.parked_us = tl.playhead_us;
     }
 }
 
@@ -2683,7 +2465,7 @@ static void tl_ease(f32 w)
     f64 px = w > 1 ? (f64)w : 1;
     bool moving = tl_ease_view(&tl.shown_end, &tl.shown_span, tl.view_end_us, tl.view_span_us, k, px);
     i64 play = tl_playhead();
-    bool playing = (tl.player.open && !tl.player.paused) || tl.play.job;
+    bool playing = (tl.player.open && !tl.player.paused) || tl.playing;
     // Live: the playhead is the edge moving with the clock, drawn where it is
     if (!play || !tl.shown_play || playing || !tl.playhead_us || (tl.drag != TL_DRAG_NONE && tl.dragged)) {
         tl.shown_play = play;
@@ -2832,7 +2614,7 @@ static void tl_keys(i64 now)
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl_erase_ok()) tl.erase_ask = true;
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) { // with an in and out: in to out, carrying on inside them
         i64 at = tl_playhead();
-        bool playing = tl.play.job || (tl.player.open && !tl.player.paused);
+        bool playing = tl.playing || (tl.player.open && !tl.player.paused);
         if (has_sel && !playing && !tl.row_play[0] && (at < tl.sel_in || at >= tl.sel_out)) tl_play_selection();
         else tl_play_toggle();
     }
@@ -5724,6 +5506,11 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     };
     Player &pl = tl.player;
     bool playing_view = pl.open && pl.frame_ready && !pl.error[0];
+    // Play's picture while it plays (at rest, the still frame at the playhead shows)
+    i32 ew = 0, eh = 0;
+    i64 due = 0;
+    ID3D11ShaderResourceView *eng_pic = tl.eng && tl.playing && !pl.open ? play_picture(tl.eng, &ew, &eh, &due) : 0;
+    if (due && (!g_app.ui.frame_due || due < g_app.ui.frame_due)) g_app.ui.frame_due = due;
     // Live: the recorder's picture of now, about 30 a second
     i32 lw = 0, lh = 0;
     // Live, or the playhead on the footage still being recorded (tl_live_footage): the capture's newest picture
@@ -5731,8 +5518,14 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     bool on_live = !tl.playhead_us ||
                    (tl_live_footage(b, now_us(), &live_from) && tl.playhead_us >= live_from);
     ID3D11ShaderResourceView *live_pic =
-        !playing_view && on_live && !tl.play.job && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
-    if (playing_view) {
+        !playing_view && !eng_pic && on_live && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
+    if (eng_pic) {
+        ground(p0, p1);
+        dl->AddImage((ImTextureID)(intptr_t)eng_pic, p0, p1, uv0, uv1);
+        g_uit_seen.preview = 2;
+        g_uit_seen.player_frames = play_frames(tl.eng);
+        g_uit_seen.av_us = tl.playing ? play_pos(tl.eng) - play_shown_t(tl.eng) : 0;
+    } else if (playing_view) {
         ImVec2 v0, v1;
         player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
         ground(v0, v1);
@@ -5746,9 +5539,9 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         ground(v0, v1);
         dl->AddImage((ImTextureID)(intptr_t)live_pic, v0, v1, uv0, uv1);
     } else {
-        // The frame at the playhead, wherever the mouse is (tl_preview_exact, tl_frame_pick); while Play gets ready,
-        // the last one shown, dimmed, but while it builds again at a spot clicked as it played, that spot's frame.
-        bool busy_play = (tl.play.job || pl.open) && !tl_play_rebuilding();
+        // The frame at the playhead, wherever the mouse is (tl_preview_exact, tl_frame_pick); while a save from the
+        // save panel opens, the last one shown, dimmed.
+        bool busy_play = pl.open;
         i64 want_t = play;
         i64 want_key = b.seg_count && want_t && !busy_play ? tl_preview_want(b, tl.idx_dir, want_t) : 0;
         TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
@@ -6233,7 +6026,7 @@ static void screen_timeline()
             tl.marker_pick = 0;
             play_saved_at = 0;
             tl_play_stop();
-            tl_play_render(tl.playhead_us);
+            tl_play_start(tl.playhead_us);
         }
         if (click && (tl.drag == TL_DRAG_SEEK || tl.drag == TL_DRAG_NEW)) tl.marker_pick = 0;
         // A Shift drag held at any length: let go under a second, its loose end goes on to make one, the clicked
@@ -6971,7 +6764,7 @@ static void screen_timeline()
         f32 ty = y_tools, x = top.x, mid = floorf(ty + (fh - ImGui::GetFontSize()) / 2);
         const char *clock_w = g_app.config.clock_24h ? "00:00:00.000" : "00:00:00.000 pm";
 
-        bool active = tl.play.job || (pl.open && !pl.paused);
+        bool active = tl.playing || (pl.open && !pl.paused);
         ImGui::SetCursorScreenPos(ImVec2(x, ty));
         kit_next_tip(active ? "Pause" : "Play", "Space");
         if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0)) tl_play_toggle();
@@ -7180,7 +6973,7 @@ static void screen_timeline()
             else if (g_tl_edit.armed) g_tl_edit.what = TL_EDIT_NONE; // Esc or a click away
         }
 
-        // What's going on, along the bottom of the save panel: Play getting ready, or how the last save here ended. A
+        // What's going on, along the bottom of the save panel: why Play can't, or how the last save here ended. A
         // running save shows on its row and a share on its row's Share, not here.
         f32 sx = panel_a.x + ppad, sy = panel_z.y - ppad - fh, sz = panel_z.x - ppad - fh - 6 * s - sx;
         char status[600] = "";
@@ -7188,14 +6981,7 @@ static void screen_timeline()
         const char *icon = 0;
         SaveJobView *v = save_view(tl.job);
         if (!tl_sharing() && !tl.job_edit && !tl_job_shown(v, tl.job_played)) v = 0, tl.job = 0;
-        u32 building = tl.play.job ? tl.play.job : pl.open && pl.ended ? tl.next.job : 0; // waited for
-        if (building && GetTickCount64() - tl.play_asked < TL_PLAY_QUIET_MS) {
-            // nothing yet: most pieces are ready by then, and the line doesn't flash
-        } else if (building) {
-            SaveJobView *pv = save_view(building);
-            if (pv && pv->state == SAVE_RUNNING) snprintf(status, sizeof status, "Getting it ready  %d%%", (int)(pv->progress * 100));
-            else str_set(status, "Waiting for a save to finish");
-        } else if (tl.play_error[0]) {
+        if (tl.play_error[0]) {
             str_set(status, tl.play_error);
             ink = COL_WARN;
         } else if (pl.error[0]) {
