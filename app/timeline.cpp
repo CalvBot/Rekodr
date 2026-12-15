@@ -2325,6 +2325,93 @@ static void tl_zoom(f64 factor, i64 around, i64 now)
     tl_clamp_view(now);
 }
 
+// The view as drawn takes the real one: for what follows the mouse, which never eases
+static void tl_view_snap()
+{
+    Timeline &tl = g_app.timeline;
+    tl.shown_end = tl.view_end_us;
+    tl.shown_span = tl.view_span_us;
+}
+
+// The view stops where it is drawn, for a drag that takes it from there
+static void tl_view_hold()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.shown_span) return;
+    tl.view_end_us = tl.shown_end;
+    tl.view_span_us = tl.shown_span;
+}
+
+// Before the view is drawn: when the Timeline wasn't drawn last frame, the view and playhead show as they are
+static void tl_ease_begin()
+{
+    Timeline &tl = g_app.timeline;
+    if (tl.shown_span && tl.shown_frame == ImGui::GetFrameCount() - 1) return;
+    tl_view_snap();
+    tl.shown_play = tl_playhead();
+    tl.shown_last_end = tl.view_end_us;
+    tl.shown_last_span = tl.view_span_us;
+    tl.shown_last_follow = tl.follow;
+}
+
+// One frame's step of the view drawn (end, span) toward (to_end, to_span), `k` of the way. A zoom keeps the time it
+// zooms around in its place and changes the span by even ratios, so a minute-to-a-day Fit passes through the zooms
+// between; a move whose still point lies far outside the view goes evenly. Lands when under half a pixel off, `w`
+// pixels across. False once landed.
+static bool tl_ease_view(i64 *end, i64 *span, i64 to_end, i64 to_span, f64 k, f64 w)
+{
+    f64 s0 = (f64)*span, s1 = (f64)to_span, a0 = (f64)(*end - *span), a1 = (f64)(to_end - to_span);
+    f64 px_us = w / s1;
+    if (fabs(a1 - a0) * px_us < 0.5 && fabs((f64)(to_end - *end)) * px_us < 0.5) {
+        *end = to_end, *span = to_span;
+        return false;
+    }
+    f64 f = s0 != s1 ? (a1 - a0) / (s0 - s1) : 1e9; // where the still point sits across the view
+    f64 s, a;
+    if (fabs(f - 0.5) <= 1.5) {
+        s = exp(log(s0) + (log(s1) - log(s0)) * k);
+        a = a0 + f * s0 - f * s;
+    } else {
+        s = s0 + (s1 - s0) * k;
+        a = a0 + (a1 - a0) * k;
+    }
+    *span = (i64)s;
+    *end = (i64)(a + s);
+    return true;
+}
+
+// After this frame's input: the view and the playhead as drawn ease toward the real ones, a fast ease-out (about
+// 75 ms to 95%). Wheel ticks move the real view, so they stack. A view following now moves with it, unless it just
+// started following or its span changed. The playhead doesn't ease while it plays or a drag moves it. `w`: the
+// bars' width in pixels.
+static void tl_ease(f32 w)
+{
+    Timeline &tl = g_app.timeline;
+    const f64 TAU = 0.025;
+    tl.shown_frame = ImGui::GetFrameCount();
+    f32 dt = ImGui::GetIO().DeltaTime;
+    if (dt > 1 / 50.f) dt = 1 / 50.f; // the first frame after a quiet wait eases from where it was
+    f64 k = 1 - exp(-(f64)dt / TAU);
+    if (tl.follow && tl.shown_last_follow && tl.view_span_us == tl.shown_last_span)
+        tl.shown_end += tl.view_end_us - tl.shown_last_end;
+    tl.shown_last_end = tl.view_end_us;
+    tl.shown_last_span = tl.view_span_us;
+    tl.shown_last_follow = tl.follow;
+    f64 px = w > 1 ? (f64)w : 1;
+    bool moving = tl_ease_view(&tl.shown_end, &tl.shown_span, tl.view_end_us, tl.view_span_us, k, px);
+    i64 play = tl_playhead();
+    bool playing = (tl.player.open && !tl.player.paused) || tl.play.job;
+    if (!play || !tl.shown_play || playing || (tl.drag != TL_DRAG_NONE && tl.dragged)) {
+        tl.shown_play = play;
+    } else {
+        f64 d = (f64)(play - tl.shown_play);
+        i64 step = (i64)(d * k);
+        if (fabs(d) * px / (f64)tl.shown_span < 0.5 || !step) tl.shown_play = play;
+        else tl.shown_play += step, moving = true;
+    }
+    if (moving) ui_wake(2);
+}
+
 // Keeps the selection on footage times, at least a second long.
 // Keeps the in and out on the footage and, unless any_length (a Shift drag still held), at least a second apart
 static void tl_clamp_selection(bool any_length = false)
@@ -4652,8 +4739,8 @@ static void tl_zoom_bar(ImDrawList *dl, const TlCanvas &c, f32 y_zoom, f32 zoom_
     auto bt = [&](f32 x) { return lo + (i64)((f64)(x - bx0) / bw * whole); };
     // The window is drawn at least wide enough for its two grips
     auto window = [&](f32 *wa, f32 *wb) {
-        *wa = bx(tl.view_end_us - tl.view_span_us);
-        *wb = bx(tl.view_end_us);
+        *wa = bx(tl.shown_end - tl.shown_span);
+        *wb = bx(tl.shown_end);
         if (*wb - *wa < 14 * s) {
             f32 m = (*wa + *wb) / 2;
             *wa = m - 7 * s;
@@ -4670,6 +4757,7 @@ static void tl_zoom_bar(ImDrawList *dl, const TlCanvas &c, f32 y_zoom, f32 zoom_
         held_lo = lo;
         held_hi = hi;
         grab = over;
+        tl_view_hold();
         grab_span = tl.view_span_us;
         grab_start = tl.view_end_us - tl.view_span_us;
         grab_end = tl.view_end_us;
@@ -4678,6 +4766,7 @@ static void tl_zoom_bar(ImDrawList *dl, const TlCanvas &c, f32 y_zoom, f32 zoom_
         if (!grab) { // beside the window: it comes here and is held
             tl.view_end_us = bt(mx) + grab_span / 2;
             tl_clamp_view(now);
+            tl_view_snap();
             grab = 3;
         }
         grab_off = bt(mx) - (grab == 2 ? tl.view_end_us : tl.view_end_us - tl.view_span_us);
@@ -4703,13 +4792,14 @@ static void tl_zoom_bar(ImDrawList *dl, const TlCanvas &c, f32 y_zoom, f32 zoom_
         }
         tl.follow = false;
         tl_clamp_view(now);
+        tl_view_snap();
     }
     if (ImGui::IsItemDeactivated()) grab = 0;
     if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) tl_zoom_all(b, now);
     if ((hot && !active && (over == 1 || over == 2)) || (active && (grab == 1 || grab == 2)))
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    wa_draw_viewbar(dl, bx0, bx0 + bw, y_zoom, bx(tl.view_end_us - tl.view_span_us), bx(tl.view_end_us), hot,
-                    has_sel ? bx(tl.sel_in) : 0, has_sel ? bx(tl.sel_out) : 0, bx(tl_playhead()));
+    wa_draw_viewbar(dl, bx0, bx0 + bw, y_zoom, bx(tl.shown_end - tl.shown_span), bx(tl.shown_end), hot,
+                    has_sel ? bx(tl.sel_in) : 0, has_sel ? bx(tl.sel_out) : 0, bx(tl.shown_play));
 }
 
 // A marker's whole note, with its time and a copy button on the top line. The note wraps at a reading width; a
@@ -5050,11 +5140,12 @@ static void screen_timeline()
         names_hot = hot;
     }
     c.x0 = origin.x + label_w;
-    auto set_view = [&]() {
-        c.span = tl.view_span_us;
-        c.start = tl.view_end_us - tl.view_span_us;
+    auto set_view = [&]() { // the view as drawn
+        c.span = tl.shown_span;
+        c.start = tl.shown_end - tl.shown_span;
         c.px_per_us = (f64)(c.x1 - c.x0) / (f64)c.span;
     };
+    tl_ease_begin();
     set_view();
 
     // The sound lanes share what's left below the video, scrolled when there are more than fit
@@ -5326,6 +5417,10 @@ static void screen_timeline()
         else if (mark_hit >= 0) tl.drag = TL_DRAG_MARK;
         else if (on_band) tl.drag = TL_DRAG_RANGE;
         else tl.drag = TL_DRAG_SEEK;
+        if (tl.drag == TL_DRAG_PAN) {
+            tl_view_hold();
+            tl.drag_view_end = tl.view_end_us;
+        }
         if (tl.drag == TL_DRAG_SEEK) tl.playhead_us = on_footage(mouse_t);
         if (tl.drag == TL_DRAG_MARK) tl.playhead_us = marks[mark_hit].t_us;
     }
@@ -5338,6 +5433,7 @@ static void screen_timeline()
             tl.follow = false;
             tl.view_end_us = tl.drag_view_end - (i64)((f64)(io.MousePos.x - tl.drag_x) / c.px_per_us);
             tl_clamp_view(now);
+            tl_view_snap();
         } else if (tl.drag == TL_DRAG_SEEK) {
             tl.playhead_us = on_footage(mouse_t);
         } else if (tl.drag == TL_DRAG_NEW && tl.dragged) {
@@ -5449,6 +5545,7 @@ static void screen_timeline()
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     else if (bar_hovered && (saved_hit >= 0 || mark_hit >= 0 || (io.KeyShift && game_z > game_a)))
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    tl_ease(c.x1 - c.x0);
     set_view(); // the view may have moved: draw it where it is now
     tl.hovering = bar_hovered && tl.drag == TL_DRAG_NONE && b.seg_count > 0;
     tl.hover_us = tl_t(c, mx);
@@ -5964,7 +6061,7 @@ static void screen_timeline()
     }
 
     // The playhead (where the preview comes from)
-    i64 play = tl_playhead();
+    i64 play = tl.shown_play;
     if (play) wa_draw_playhead(dl, tl_x(c, play), y_tracks, y_bottom, tl.playhead_us ? COL_TEXT : COL_RED);
     // The time under the mouse, or at the edge being dragged, on the ruler
     {

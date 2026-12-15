@@ -4681,6 +4681,32 @@ TEST(test_tl_pin_keeps_on_zoom_to_sel)
     tl.sel_in = in, tl.sel_out = out, tl.follow = follow;
 }
 
+// The Timeline's view eases: a zoom keeps the time it zooms around in place and changes the span by even ratios,
+// a minute-to-a-day zoom passes through the zooms between, a pan goes evenly, and each lands on the view it goes to.
+TEST(test_timeline_ease)
+{
+    const i64 M = 60 * TL_SEC;
+    const f64 W = 1000;
+    // Zooming out 2x around the time 1/4 across (end 100 min, span 10: around 92.5 min)
+    i64 end = 100 * M, span = 10 * M;
+    i64 to_span = 20 * M, to_end = 92 * M + 30 * TL_SEC + to_span * 3 / 4;
+    T(tl_ease_view(&end, &span, to_end, to_span, 0.5, W));
+    T(llabs(span - (i64)(10 * M * sqrt(2.0))) <= 2);
+    T(llabs(end - span + span / 4 - (92 * M + 30 * TL_SEC)) <= 2);
+    // A minute to a day around the right edge: a fifth of the way in ratio after one step of 0.2
+    end = 100 * M, span = M;
+    T(tl_ease_view(&end, &span, 100 * M, 1440 * M, 0.2, W));
+    T(span > 2 * M && span < 1440 * M / 10 && llabs(end - 100 * M) <= 2);
+    // A pan goes evenly
+    end = 100 * M, span = 10 * M;
+    T(tl_ease_view(&end, &span, 160 * M, 10 * M, 0.25, W));
+    T(end == 115 * M && span == 10 * M);
+    // Each lands, then stays
+    for (i32 i = 0; i < 200 && tl_ease_view(&end, &span, 160 * M, 30 * M, 0.3, W); i++) {}
+    T(end == 160 * M && span == 30 * M);
+    T(!tl_ease_view(&end, &span, 160 * M, 30 * M, 0.3, W));
+}
+
 // Play skips a short gap without video (a capture restart) but not a long one, such as audio recorded while the
 // video capture failed: there it says no video was recorded instead of jumping to footage hours later.
 TEST(test_play_gap)

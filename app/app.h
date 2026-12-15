@@ -1214,6 +1214,10 @@ struct Timeline {
     u32           ticks;        // 1 s ticks while shown, for the 3 s refresh
     i64           view_end_us, view_span_us;
     bool          follow;       // the right edge stays at now; a pan turns it off, going live or panning back on
+    i64           shown_end, shown_span, shown_play; // the view and playhead as drawn, easing to the real ones
+    i64           shown_last_end, shown_last_span;   // the view the ease went toward last frame
+    bool          shown_last_follow;                 // and whether it followed now
+    i32           shown_frame;  // the ImGui frame the ease last ran in
     i64           sel_in, sel_out;
     i64           playhead_us;  // 0 = live: the newest footage (the Live switch, Home)
     i64           marker_pick;  // the marker clicked on (its time), its note shown; 0 = none
