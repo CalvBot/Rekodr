@@ -6,7 +6,7 @@ enum { LP_W = 1280, LP_H = 720, LP_FIT_W = 960, LP_FIT_H = 540, LP_EVERY_MS = 30
 
 struct LiveShared {
     volatile LONG64 want_tick; // when the Timeline last asked (GetTickCount64); copied only while it's recent
-    volatile LONG64 put_tick;  // when the recorder last put a picture
+    volatile LONG64 put_us;    // when the recorder last put a picture, on the shared clock (now_us)
     volatile LONG64 seq;       // counts pictures
     volatile LONG   cur;       // the buffer holding the newest; the recorder fills the other
     i32 w[2], h[2];
@@ -50,7 +50,7 @@ static void live_publish(LONG next, i32 w, i32 h)
     MemoryBarrier();
     InterlockedExchange(&g_live->cur, next);
     InterlockedIncrement64(&g_live->seq);
-    InterlockedExchange64(&g_live->put_tick, (LONG64)GetTickCount64());
+    InterlockedExchange64(&g_live->put_us, (LONG64)now_us());
 }
 
 // The recorder's side. A frame on the GPU is copied into a texture with smaller levels, the largest level that fits

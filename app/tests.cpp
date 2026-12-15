@@ -6335,6 +6335,17 @@ TEST(test_gpu_release)
 
 // The live picture: a frame from memory is copied only while the Timeline asks, fitted into 960x540, and not
 // again within LP_EVERY_MS.
+// The live picture draws when the recorder's next picture is due, quickly while one is late, slowly after a second
+TEST(test_live_picture_due)
+{
+    i64 put = 50000000;
+    T(tl_live_due(put + 1000, put) == put + 32000); // on time: the next picture's time
+    T(tl_live_due(put + 31000, put) == put + 32000);
+    T(tl_live_due(put + 40000, put) == put + 40000 + 15000); // late: every half period
+    T(tl_live_due(put + 900000, put) == put + 900000 + 15000);
+    T(tl_live_due(put + 1500000, put) == put + 1500000 + 100000); // none for a second: every 100 ms
+}
+
 TEST(test_live_picture)
 {
     T(live_attach(false));

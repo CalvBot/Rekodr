@@ -481,6 +481,16 @@ static void tl_live_col_sample(u32 col)
     if (g_tl_lc_n < TL_LIVE_COLS) g_tl_lc_n++;
 }
 
+// When the window draws next for the live picture, at `t` with the recorder's last picture put at `put`: when the
+// next is due, a period after it and 2 ms for the copy, so each frame drawn for it has a new one; while one is late,
+// every half period, and with none for a second (the picture still, or recording paused), every 100 ms.
+static i64 tl_live_due(i64 t, i64 put)
+{
+    i64 due = put + LP_EVERY_MS * 1000 + 2000;
+    if (due > t) return due;
+    return t + (t - put > 1000000 ? 100000 : LP_EVERY_MS * 500);
+}
+
 static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
 {
     static ID3D11Texture2D *tex;
@@ -491,10 +501,9 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
     if (!g_live && !live_attach(true)) return 0;
     u64 now = GetTickCount64();
     InterlockedExchange64(&g_live->want_tick, (LONG64)now);
-    // The next frame when the recorder may have put the next picture: half its period on, so none waits long
-    i64 due = now_us() + LP_EVERY_MS * 500;
+    i64 t = now_us(), put = g_live->put_us, due = tl_live_due(t, put);
     if (!g_app.ui.frame_due || due < g_app.ui.frame_due) g_app.ui.frame_due = due;
-    if (now - (u64)g_live->put_tick > 1000) return 0;
+    if (t - put > 1000000) return 0;
     i64 seq = g_live->seq;
     LONG cur = g_live->cur;
     MemoryBarrier();
