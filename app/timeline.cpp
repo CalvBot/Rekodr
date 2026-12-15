@@ -2978,8 +2978,9 @@ static void tl_runs_take(const BufferIdx &b)
 // The video row's colour strip: each segment's most prominent colour (its first keyframe's, media_colour), drawn as a
 // gradient on the time grid. Colours are kept in colours.bin in each run's folder, 4 bytes a segment by its number
 // (v_00012.mkv's at 48), so they go with the run. While the strip is drawn, one idle export worker reads
-// EXPORT_COLOURS_MAX segments at a time that have none yet: those in view first, newest first, then the rest of the
-// buffer from the newest back.
+// EXPORT_COLOURS_MAX segments at a time that have none yet: those in view first, oldest first, then the rest of the
+// buffer from the newest back. Colours that come in for segments in view are wiped in one after another, each from
+// its start to its end, so the strip fills from left to right instead of in blocks (tl_col_hidden).
 
 static const u32 TL_COL_NONE = 0x01000000; // a segment that gave no colour; asked for again only when Rekodr starts
 
@@ -3009,12 +3010,47 @@ static u32      *g_tl_seg_col;               // tl.idx's segments' colours, by i
 static i32      *g_tl_seg_num;               // and their numbers
 static i32       g_tl_col_asked[EXPORT_COLOURS_MAX]; // the asked segments' runs (in g_tl_col_runs)
 static i64       g_tl_col_asked_us[EXPORT_COLOURS_MAX]; // and their starts
+static i64       g_tl_col_asked_end[EXPORT_COLOURS_MAX]; // and ends
+static const u64 TL_COL_WIPE_MS = 600;       // a batch of colours in view is wiped in over about this long
 static const u64 TL_COL_FADE_MS = 300;       // a newest segment's colour fades in over the live colours this long
 static struct {
     i64 start_us; // the segment's start
     u64 tick;     // when its colour came
 } g_tl_col_came[64];
 static i32 g_tl_col_came_at;
+// Segments in view whose colour is being wiped in: from `from` (GetTickCount64) for `ms`, start to end
+static struct {
+    i64 start_us, end_us;
+    u64 from, ms;
+} g_tl_col_wipe[128];
+static i32 g_tl_col_wipe_at;
+static u64 g_tl_col_wipe_end; // when the last wipe asked for ends: the next starts then
+
+// The part of [a, z) still hidden by the wipes, as spans in time order, those that touch (within 50 ms) joined (at
+// most `cap`). Wakes the next frame while any is moving.
+static i32 tl_col_hidden(i64 a, i64 z, i64 *ha, i64 *hz, i32 cap)
+{
+    u64 tick = GetTickCount64();
+    i32 n = 0;
+    for (auto &w : g_tl_col_wipe) {
+        if (!w.ms || tick >= w.from + w.ms || w.end_us <= a || w.start_us >= z) continue;
+        f64 f = tick <= w.from ? 0 : (f64)(tick - w.from) / (f64)w.ms;
+        i64 from = w.start_us + (i64)((w.end_us - w.start_us) * f);
+        if (n < cap) ha[n] = from, hz[n] = w.end_us, n++;
+        ui_wake();
+    }
+    for (i32 i = 1; i < n; i++) // by start
+        for (i32 j = i; j > 0 && ha[j] < ha[j - 1]; j--) {
+            i64 t = ha[j]; ha[j] = ha[j - 1]; ha[j - 1] = t;
+            t = hz[j]; hz[j] = hz[j - 1]; hz[j - 1] = t;
+        }
+    i32 m = 0;
+    for (i32 i = 0; i < n; i++) {
+        if (m && ha[i] - hz[m - 1] <= 50000) hz[m - 1] = ImMax(hz[m - 1], hz[i]);
+        else ha[m] = ha[i], hz[m] = hz[i], m++;
+    }
+    return m;
+}
 
 // When the colour of the segment starting at `start_us` came in, 0 if not lately
 static u64 tl_col_came(i64 start_us)
@@ -3136,10 +3172,20 @@ static void tl_colours_want(const TlCanvas &c)
         g_tl_colw.done = false;
         ReleaseSRWLockExclusive(&g_tl.lock);
         if (!done) return;
+        u64 tick = GetTickCount64();
+        // The live colours stand in for the newest segments: theirs fade over them (tl_draw_live_colours)
+        i64 live_from = g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n) % TL_LIVE_COLS].t : INT64_MAX;
+        u64 per = ImClamp((u64)(TL_COL_WIPE_MS / ImMax(g_tl_col_asked_n, 1)), (u64)20, (u64)80);
         for (i32 i = 0; ok && i < g_tl_col_asked_n; i++) {
             tl_col_set(g_tl_col_runs[g_tl_col_asked[i]], g_tl_colw.num[i], g_tl_colw.out[i]);
-            g_tl_col_came[g_tl_col_came_at] = {g_tl_col_asked_us[i], GetTickCount64()};
+            g_tl_col_came[g_tl_col_came_at] = {g_tl_col_asked_us[i], tick};
             g_tl_col_came_at = (g_tl_col_came_at + 1) % COUNT(g_tl_col_came);
+            i64 a = g_tl_col_asked_us[i], z = g_tl_col_asked_end[i];
+            if (z <= c.start || a >= c.start + c.span || z > live_from) continue; // not seen arriving: at once
+            u64 from = ImMax(tick, g_tl_col_wipe_end);
+            g_tl_col_wipe[g_tl_col_wipe_at] = {a, z, from, per};
+            g_tl_col_wipe_at = (g_tl_col_wipe_at + 1) % COUNT(g_tl_col_wipe);
+            g_tl_col_wipe_end = from + per;
         }
         g_tl_col_asked_n = 0;
         if (!ok) g_tl_col_wait_until = GetTickCount64() + 10000;
@@ -3149,7 +3195,7 @@ static void tl_colours_want(const TlCanvas &c)
     i32 pick[EXPORT_COLOURS_MAX], n = 0;
     i32 first = tl_seg_after(b, c.start), last = tl_seg_after(b, c.start + c.span);
     if (last >= b.seg_count || b.segs[last].start_us >= c.start + c.span) last--;
-    for (i32 i = last; i >= first && i >= 0 && n < EXPORT_COLOURS_MAX; i--)
+    for (i32 i = ImMax(first, 0); i <= last && i < b.seg_count && n < EXPORT_COLOURS_MAX; i++)
         if (!g_tl_seg_col[i]) pick[n++] = i;
     for (i32 i = b.seg_count - 1; i >= 0 && n < EXPORT_COLOURS_MAX; i--)
         if (!g_tl_seg_col[i] && (i < first || i > last)) pick[n++] = i;
@@ -3165,6 +3211,7 @@ static void tl_colours_want(const TlCanvas &c)
         g_tl_colw.num[k] = g_tl_seg_num[pick[k]];
         g_tl_col_asked[k] = tl_col_run(dir);
         g_tl_col_asked_us[k] = seg.start_us;
+        g_tl_col_asked_end[k] = seg.end_us;
         g_tl_seg_col[pick[k]] = TL_COL_NONE; // asked: not again until it's back
     }
     g_tl_colw.n = g_tl_col_asked_n = n;
@@ -3177,9 +3224,13 @@ static void tl_colours_want(const TlCanvas &c)
 
 static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
 
-// The colour strip's grain: fine noise smeared along the rows only, so over the colours it reads as soft horizontal
-// streaks. Made once, the same every time (a fixed seed): each texel light (white) or dark (black) with a little
-// opacity. TL_GRAIN_W texels across, wrapping.
+// The colour row's horizontal blur, in screen pixels at 100% (DPI-scaled): how wide a change of colour from one step
+// to the next is drawn, and about how long the grain's streaks are
+static const f32 TL_COL_BLUR_PX = 3;
+
+// The colour strip's grain: noise with a little opacity, each texel light (white) or dark (black). Made once, the same
+// every time (a fixed seed). TL_GRAIN_W texels across, wrapping; drawn with each texel about TL_COL_BLUR_PX wide,
+// whose smoothing between texels makes the short streaks.
 enum { TL_GRAIN_W = 256, TL_GRAIN_H = 24 };
 static ID3D11ShaderResourceView *tl_grain()
 {
@@ -3188,37 +3239,61 @@ static ID3D11ShaderResourceView *tl_grain()
     static bool tried;
     if (tried) return srv;
     tried = true;
-    static f32 v[TL_GRAIN_H][TL_GRAIN_W], blurred[TL_GRAIN_W];
     static u32 px[TL_GRAIN_H * TL_GRAIN_W];
     u32 seed = 0x2545f491u;
     for (i32 r = 0; r < TL_GRAIN_H; r++)
         for (i32 x = 0; x < TL_GRAIN_W; x++) {
             seed = seed * 1664525u + 1013904223u;
-            v[r][x] = (f32)(seed >> 8) / (f32)(1 << 24) - 0.5f; // -0.5 .. 0.5
-        }
-    const i32 R = 2; // the smear's reach, texels each way, wrapping: short streaks, crisp scene changes
-    for (i32 r = 0; r < TL_GRAIN_H; r++) {
-        for (i32 x = 0; x < TL_GRAIN_W; x++) {
-            f32 sum = 0;
-            for (i32 d = -R; d <= R; d++) sum += v[r][(x + d + TL_GRAIN_W) % TL_GRAIN_W];
-            blurred[x] = sum / sqrtf(2 * R + 1); // back to about -0.5 .. 0.5
-        }
-        for (i32 x = 0; x < TL_GRAIN_W; x++) {
-            f32 g = blurred[x] + v[r][x] * 0.35f; // and a little fine grain on top
+            f32 g = ((f32)(seed >> 8) / (f32)(1 << 24) - 0.5f) * 1.1f; // about -0.55 .. 0.55
             u32 a = (u32)ImMin(fabsf(g) * 0.32f * 255, 64.0f);
             px[r * TL_GRAIN_W + x] = (a << 24) | (g > 0 ? 0xffffffu : 0);
         }
-    }
     if (gpu_texture_bgra(TL_GRAIN_W, TL_GRAIN_H, &tex, &srv))
         g_gpu.context->UpdateSubresource(tex, 0, 0, px, TL_GRAIN_W * 4, 0);
     return srv;
 }
 
+// The grain over [a, z) of the strip, y to y + h. A texel is a power-of-two number of milliseconds about
+// TL_COL_BLUR_PX wide on screen (2/3 to 4/3 of it), held to the footage's time, so it moves with the footage and
+// changes only when the zoom crosses a power of two. A tile per grain's width of time, from a multiple of it, as the
+// sampler doesn't wrap.
+static void tl_draw_grain(const TlCanvas &c, i64 a, i64 z, f32 y, f32 h, ImU32 tint)
+{
+    ID3D11ShaderResourceView *grain = tl_grain();
+    if (!grain) return;
+    f64 want = kit_px(TL_COL_BLUR_PX) * 2 / 3;
+    i64 texel = 1000;
+    while ((f64)texel * c.px_per_us < want) texel *= 2;
+    i64 period = texel * TL_GRAIN_W, va = ImMax(a, c.start), vz = ImMin(z, c.start + c.span);
+    for (i64 t = va - ((va % period) + period) % period; t < vz; t += period)
+        c.dl->AddImage((ImTextureID)grain, ImVec2(tl_x(c, t), y), ImVec2(tl_x(c, t + period), y + h), ImVec2(0, 0),
+                       ImVec2(1, 1), tint);
+}
+
+// Calls `draw` under clip rects that cover [xa, xz] x [y, y + h] but for a square of r at each rounded corner (the
+// left end's with round_l, the right's with round_r), so what it draws keeps inside the footage bar's rounded ends
+// (tl_span) and the colour strip's border; the bar shows in those corners. Each rect is clipped to the one current.
+template <class F>
+static void tl_clip_rounded(ImDrawList *dl, f32 xa, f32 xz, f32 y, f32 h, f32 r, bool round_l, bool round_r, F draw)
+{
+    auto clip = [&](f32 x0, f32 y0, f32 x1, f32 y1) {
+        if (x1 <= x0 || y1 <= y0) return;
+        dl->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y1), true);
+        draw();
+        dl->PopClipRect();
+    };
+    f32 l = round_l ? ImMin(r, (xz - xa) / 2) : 0, rr = round_r ? ImMin(r, (xz - xa) / 2) : 0;
+    clip(xa + l, y, xz - rr, y + h);
+    clip(xa, y + r, xa + l, y + h - r);
+    clip(xz - rr, y + r, xz, y + h - r);
+}
+static const f32 TL_BAR_ROUND = 2; // the footage bar's and the colour border's rounding (tl_span, tl_draw_colours)
+
 // The strip over the video row's footage, y to y + h: the view cut into steps of the time grid (2 s doubled until a
-// step is 3 px or more), each the average of the segments it touches, joined by gradients from step to step. A
-// step with no colour yet leaves the footage's bar showing. Over the colours the grain (tl_grain), held to the
-// footage's time at the step's scale, so it moves with the footage and changes only where the steps do; over all of
-// it each run's thin border in the footage's blue.
+// step is 3 px or more), each the average of the segments it touches, solid, with a change to the next step's colour
+// TL_COL_BLUR_PX wide. A step with no colour yet leaves the footage's bar showing, as does a colour still hidden by
+// its wipe (tl_col_hidden). Over the colours the grain (tl_draw_grain); over all of it each run's thin border in the
+// footage's blue, with the colours kept inside its rounded corners.
 static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
 {
     if (!g_tl_seg_col) return;
@@ -3247,6 +3322,7 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
         return IM_COL32(sum[k][2] / n, sum[k][1] / n, sum[k][0] / n, 255);
     };
     ImDrawList *dl = c.dl;
+    f32 half_blur = kit_px(TL_COL_BLUR_PX) / 2;
     // Clipped to the footage, so a gap stays empty; runs closer than a pixel are drawn as one
     i64 view_end = c.start + c.span;
     i32 i = tl_span_after(g_tl_foot, g_tl_foot_count, c.start);
@@ -3256,36 +3332,43 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
             z = g_tl_foot[i].z;
         f32 xa = ImMax(tl_x(c, a), c.x0), xz = ImMin(tl_x(c, z), c.x1);
         if (xz - xa < 0.5f) continue;
-        dl->PushClipRect(ImVec2(floorf(xa), y), ImVec2(ceilf(xz), y + h), true);
         i64 ka = (a - t0) / step, kz = (z - t0) / step + 1;
         if (ka < 0) ka = 0;
         if (kz >= steps) kz = steps - 1;
-        for (i64 k = ka; k <= kz; k++) {
-            if (!sum[k][3]) continue;
-            g_uit_seen.colour_steps++;
-            f32 xs = tl_x(c, t0 + k * step), xm = tl_x(c, t0 + k * step + step / 2), xe = tl_x(c, t0 + (k + 1) * step);
-            ImU32 ck = colour((i32)k);
-            if (k == 0 || !sum[k - 1][3]) dl->AddRectFilled(ImVec2(xs, y), ImVec2(xm, y + h), ck);
-            if (k + 1 < steps && sum[k + 1][3]) {
-                f32 xn = tl_x(c, t0 + (k + 1) * step + step / 2);
-                ImU32 cn = colour((i32)k + 1);
-                dl->AddRectFilledMultiColor(ImVec2(xm, y), ImVec2(xn, y + h), ck, cn, cn, ck);
-            } else {
-                dl->AddRectFilled(ImVec2(xm, y), ImVec2(xe, y + h), ck);
+        auto content = [&] {
+            for (i64 k = ka; k <= kz; k++) {
+                if (!sum[k][3]) continue;
+                g_uit_seen.colour_steps++;
+                f32 xs = tl_x(c, t0 + k * step), xe = tl_x(c, t0 + (k + 1) * step);
+                f32 hb = ImMin(half_blur, (xe - xs) / 2);
+                bool before = k > 0 && sum[k - 1][3], after = k + 1 < steps && sum[k + 1][3];
+                ImU32 ck = colour((i32)k);
+                dl->AddRectFilled(ImVec2(before ? xs + hb : xs, y), ImVec2(after ? xe - hb : xe, y + h), ck);
+                if (after) {
+                    ImU32 cn = colour((i32)k + 1);
+                    dl->AddRectFilledMultiColor(ImVec2(xe - hb, y), ImVec2(xe + hb, y + h), ck, cn, cn, ck);
+                }
             }
-        }
-        // Two texels a step: each a pixel and a half or more, so the grain never shimmers. A tile per grain's width of
-        // time, from a multiple of it, as the sampler doesn't wrap.
-        if (ID3D11ShaderResourceView *grain = tl_grain()) {
-            i64 period = step * TL_GRAIN_W / 2;
-            i64 va = ImMax(a, c.start), vz = ImMin(z, view_end);
-            for (i64 t = va - ((va % period) + period) % period; t < vz; t += period)
-                dl->AddImage((ImTextureID)grain, ImVec2(tl_x(c, t), y), ImVec2(tl_x(c, t + period), y + h));
-        }
-        dl->PopClipRect();
+            tl_draw_grain(c, a, z, y, h, IM_COL32_WHITE);
+        };
+        // The colours still hidden by their wipe are left out: the rest is drawn a stretch at a time
+        static i64 ha[COUNT(g_tl_col_wipe)], hz[COUNT(g_tl_col_wipe)];
+        i32 hn = tl_col_hidden(a, z, ha, hz, COUNT(ha));
+        tl_clip_rounded(dl, floorf(xa), ceilf(xz), y, h, TL_BAR_ROUND, true, true, [&] {
+            i64 from = a;
+            for (i32 k = 0; k <= hn; k++) {
+                i64 to = k < hn ? ha[k] : z;
+                if (to > from) {
+                    dl->PushClipRect(ImVec2(floorf(tl_x(c, from)), y), ImVec2(ceilf(tl_x(c, to)), y + h), true);
+                    content();
+                    dl->PopClipRect();
+                }
+                if (k < hn) from = ImMax(from, hz[k]);
+            }
+        });
         f32 bw = floorf(ImMax(1.0f, kit_px(1)));
         dl->AddRect(ImVec2(floorf(xa) + bw / 2, floorf(y) + bw / 2), ImVec2(ceilf(xz) - bw / 2, floorf(y + h) - bw / 2),
-                    col32(TL_COL_VIDEO), 2, 0, bw);
+                    col32(TL_COL_VIDEO), TL_BAR_ROUND, 0, bw);
     }
 }
 
@@ -3304,31 +3387,24 @@ static void tl_draw_live_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
     auto cover = [&](i64 a, i64 z, f32 alpha) { // [a, z) from the samples, the first's colour before it
         f32 xa = ImMax(tl_x(c, a), c.x0), xz = ImMin(tl_x(c, z), c.x1);
         if (xz - xa < 0.5f) return;
-        dl->PushClipRect(ImVec2(floorf(xa), y), ImVec2(ceilf(xz), y + h), true);
-        f32 x = xa;
-        ImU32 prev = col(first, alpha);
-        for (i32 k = 0; k <= g_tl_lc_n && x < xz; k++) {
-            const TlLiveCol &v = k < g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n + k) % TL_LIVE_COLS]
-                                               : g_tl_lc_now;
-            f32 xv = k < g_tl_lc_n ? tl_x(c, v.t) : xz;
-            ImU32 cv = col(v, alpha);
-            if (xv > x) {
-                dl->AddRectFilledMultiColor(ImVec2(x, y), ImVec2(xv, y + h), prev, cv, cv, prev);
-                x = xv;
+        // Its end at now is the footage bar's rounded end
+        tl_clip_rounded(dl, floorf(xa), ceilf(xz), y, h, TL_BAR_ROUND, false, z >= now && xz < c.x1, [&] {
+            f32 x = xa;
+            ImU32 prev = col(first, alpha);
+            for (i32 k = 0; k <= g_tl_lc_n && x < xz; k++) {
+                const TlLiveCol &v = k < g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n + k) % TL_LIVE_COLS]
+                                                   : g_tl_lc_now;
+                f32 xv = k < g_tl_lc_n ? tl_x(c, v.t) : xz;
+                ImU32 cv = col(v, alpha);
+                if (xv > x) {
+                    dl->AddRectFilledMultiColor(ImVec2(x, y), ImVec2(xv, y + h), prev, cv, cv, prev);
+                    x = xv;
+                }
+                prev = cv;
             }
-            prev = cv;
-        }
-        if (x < xz) dl->AddRectFilled(ImVec2(x, y), ImVec2(xz, y + h), prev);
-        if (ID3D11ShaderResourceView *grain = tl_grain()) { // the grain tl_draw_colours puts over the rest
-            i64 step = 2 * TL_SEC;
-            while ((f64)step * c.px_per_us < 3) step *= 2;
-            i64 period = step * TL_GRAIN_W / 2, va = ImMax(a, c.start), vz = ImMin(z, c.start + c.span);
-            ImU32 tint = IM_COL32(255, 255, 255, (i32)(alpha * 255));
-            for (i64 t = va - ((va % period) + period) % period; t < vz; t += period)
-                dl->AddImage((ImTextureID)grain, ImVec2(tl_x(c, t), y), ImVec2(tl_x(c, t + period), y + h),
-                             ImVec2(0, 0), ImVec2(1, 1), tint);
-        }
-        dl->PopClipRect();
+            if (x < xz) dl->AddRectFilled(ImVec2(x, y), ImVec2(xz, y + h), prev);
+            tl_draw_grain(c, a, z, y, h, IM_COL32(255, 255, 255, (i32)(alpha * 255))); // as tl_draw_colours has it
+        });
     };
     i64 from;
     if (tl_live_footage(b, now, &from)) cover(from, now, 1);
@@ -6840,9 +6916,16 @@ static void screen_timeline()
                 f32 xa = tl_x(c, t), xb = ImMin(tl_x(c, end), xa + thumb_w);
                 ImVec2 a(floorf(xa), y), z(floorf(xb), y + h);
                 ID3D11ShaderResourceView *pic = tl_thumb(t);
-                dl->PushClipRect(a, z, true);
-                if (pic) dl->AddImage((ImTextureID)pic, a, ImVec2(a.x + thumb_w, z.y)), g_uit_seen.thumbs++;
-                dl->PopClipRect();
+                // Kept inside the footage bar's rounded ends where it starts or stops with the footage
+                i64 run_a = b.segs[sg].start_us;
+                for (i32 k = sg - 1; k >= 0 && run_a - b.segs[k].end_us <= 50000; k--) run_a = b.segs[k].start_us;
+                bool at_start = tl_x(c, run_a) >= a.x - 0.5f, at_end = tl_x(c, end) <= xa + thumb_w;
+                if (pic) {
+                    tl_clip_rounded(dl, a.x, z.x, y, h, TL_BAR_ROUND, at_start, at_end, [&] {
+                        dl->AddImage((ImTextureID)pic, a, ImVec2(a.x + thumb_w, z.y));
+                    });
+                    g_uit_seen.thumbs++;
+                }
                 dl->AddLine(ImVec2(a.x + 0.5f, y), ImVec2(a.x + 0.5f, y + h), col32(TL_COL_LANE, 0.8f));
             }
             dl->PopClipRect();
