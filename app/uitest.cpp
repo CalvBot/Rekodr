@@ -78,6 +78,9 @@ struct UitSeen {
     bool dimmed;       // the still frame is dimmed, as while Play gets ready
     u64 picture;       // a player's picture: its scrub picture's number (above 1 << 32) or the engine's frames
     bool settled;      // and that's the engine's, at rest where it was put
+    i64 foot_end;      // the Timeline's video row: where the footage drawn ends (now_us clock), 0 with none
+    i64 live_play;     // its playhead as drawn while live (no playhead put), 0 otherwise
+    i64 drawn_at;      // now_us() when the Timeline drew
 };
 static UitSeen g_uit_seen, g_uit_seen_last;
 
@@ -599,6 +602,70 @@ static void uit_view_close()
     tl.view_end_us = tl.idx->newest_us;
 }
 
+// The live edge, measured for UIT_LIVE_MS of frames: how far the footage drawn and the live playhead trail now, and
+// the footage's biggest jump forward from one frame to the next
+static const u64 UIT_LIVE_MS = 10000;
+static struct {
+    bool on;
+    u64  t0;
+    i32  frames;
+    i64  foot_lag, play_lag, step, last_end;
+} g_uit_live;
+
+static void uit_live_frame()
+{
+    const UitSeen &s = g_uit_seen_last;
+    if (!g_uit_live.on || !s.drawn_at || !s.foot_end) return;
+    g_uit_live.frames++;
+    g_uit_live.foot_lag = ImMax(g_uit_live.foot_lag, s.drawn_at - s.foot_end);
+    if (s.live_play) g_uit_live.play_lag = ImMax(g_uit_live.play_lag, s.drawn_at - s.live_play);
+    if (g_uit_live.last_end) g_uit_live.step = ImMax(g_uit_live.step, s.foot_end - g_uit_live.last_end);
+    g_uit_live.last_end = s.foot_end;
+}
+
+// Live, on the newest 30 s, following now
+static void uit_live_on()
+{
+    Timeline &tl = g_app.timeline;
+    tl.playhead_us = 0;
+    tl.follow = true;
+    tl.view_span_us = 30 * 1000000LL;
+    tl.view_end_us = now_us();
+}
+static bool uit_recording()
+{
+    return g_app.recorder.recording && g_app.timeline.idx && g_app.timeline.idx->seg_count > 1;
+}
+static void uit_live_start()
+{
+    g_uit_live = {};
+    g_uit_live.on = true;
+    g_uit_live.t0 = GetTickCount64();
+}
+static bool uit_live_done() { return GetTickCount64() - g_uit_live.t0 >= UIT_LIVE_MS; }
+static void uit_live_report()
+{
+    g_uit_live.on = false;
+    log_line("uitest: live edge: %d frames in %llu ms, footage trails now by %lld ms at most, the playhead by %lld ms, "
+             "the footage's biggest step %lld ms", g_uit_live.frames, UIT_LIVE_MS, g_uit_live.foot_lag / 1000,
+             g_uit_live.play_lag / 1000, g_uit_live.step / 1000);
+    char line[160];
+    snprintf(line, sizeof line, "the footage reaches now, within 100 ms (%lld)", g_uit_live.foot_lag / 1000);
+    uit_check(g_uit_live.foot_lag <= 100000, line);
+    snprintf(line, sizeof line, "the live playhead is at now, within 50 ms (%lld)", g_uit_live.play_lag / 1000);
+    uit_check(g_uit_live.play_lag <= 50000, line);
+    snprintf(line, sizeof line, "the footage grows in steps of 100 ms at most (%lld)", g_uit_live.step / 1000);
+    uit_check(g_uit_live.step <= 100000, line);
+}
+static const UitStep UIT_LIVE[] = {
+    {UIT_WAIT, 0, uit_recording, "the test copy records and the Timeline has its footage", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_live_on},
+    {UIT_DO, 0, 0, 0, 0, uit_live_start},
+    {UIT_WAIT, 0, uit_live_done, "the live edge was measured", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_live_report},
+    {UIT_END},
+};
+
 // The video row's style menu: each pick shows, and the last (colours) is kept for uitest video-style-kept
 static bool uit_colours_shown() { return g_app.config.timeline_colours && g_uit_seen_last.colour_steps > 0; }
 static bool uit_thumbs_shown() { return !g_app.config.timeline_colours && g_uit_seen_last.thumbs > 0; }
@@ -807,6 +874,7 @@ static const struct {
 } UIT_SCRIPTS[] = {
     {"video-style", UIT_VIDEO_STYLE},
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
+    {"live-edge", UIT_LIVE},
     {"video-row", UIT_VIDEO_ROW},
     {"waves", UIT_WAVES},
     {"play", UIT_PLAY},
@@ -909,11 +977,14 @@ static void uit_frame()
     g_uit_seen_last = g_uit_seen;
     g_uit_seen = {};
     uit_measure_frame();
+    uit_live_frame();
     uit_scrub_frame();
     // While Play is measured the window draws as it would without a script (a playing video draws at its own
     // frames), and at least every 50 ms for the script's waits
-    if (g_uit_play.on && g_uit.steps[g_uit.step].op == UIT_WAIT) {
-        i64 due = now_us() + 50000;
+    // While the live edge is measured, only the Timeline's own timed frames come (the edge's pixel steps), and one a
+    // second at least for the wait
+    if ((g_uit_play.on || g_uit_live.on) && g_uit.steps[g_uit.step].op == UIT_WAIT) {
+        i64 due = now_us() + (g_uit_live.on ? 1000000 : 50000);
         if (!g_app.ui.frame_due || due < g_app.ui.frame_due) g_app.ui.frame_due = due;
     } else ui_wake(2);
     ImGui::GetIO().ConfigInputTextCursorBlink = false; // a blinking caret never settles

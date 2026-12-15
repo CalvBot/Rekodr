@@ -406,7 +406,8 @@ static void writer_peaks(AudioWriter *w, const u8 *bytes, u32 n)
         w->peak = 0;
         if (w->wave == INVALID_HANDLE_VALUE) continue;
         w->pending[w->pending_count++] = (u8)(sqrtf(v) * 255 + 0.5f);
-        if (w->pending_count == 1000 / w->wave_ms) writer_wave_flush(w);
+        // A fifth of a second at a time, so the Timeline's live edge shows the sound as it comes (TL_GROW_READ_MS)
+        if (w->pending_count >= ImMax(1, 200 / w->wave_ms)) writer_wave_flush(w);
     }
 }
 

@@ -376,6 +376,8 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
 
 // The recorder's live picture (livepic.cpp), w x h; asking for it is what makes the recorder copy frames, so the
 // Timeline asks only while it's live and on screen. 0 when none came in the last second.
+static u32 g_tl_live_col; // the newest live picture's average colour (an ImU32), 0 before one came
+
 static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
 {
     static ID3D11Texture2D *tex;
@@ -397,6 +399,14 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
         MemoryBarrier();
         if (g_live->seq - seq < 2) { // else the recorder came round to this buffer while it was read
             for (i32 i = 0; i < pw * ph; i++) px[i] |= 0xff000000u; // opaque, whatever the capture's alpha says
+            // Its average colour, from a 32 x 18 grid of it, for the colour strip's newest seconds
+            u32 sum[3] = {};
+            for (i32 gy = 0; gy < 18; gy++)
+                for (i32 gx = 0; gx < 32; gx++) {
+                    u32 v = px[(gy * ph / 18) * pw + gx * pw / 32]; // BGRA
+                    sum[0] += v & 0xff, sum[1] += (v >> 8) & 0xff, sum[2] += (v >> 16) & 0xff;
+                }
+            g_tl_live_col = IM_COL32(sum[2] / 576, sum[1] / 576, sum[0] / 576, 255);
             if (!tex || pw != tw || ph != th) {
                 gpu_release(srv);
                 gpu_release(tex);
@@ -1368,7 +1378,7 @@ static void timeline_tick()
         return;
     }
     if (tl.ticks++ % 3 == 0) tl_ask_index();
-    ui_wake(); // the now edge and a view that follows now move with the clock
+    ui_wake(); // the clock's text; the now edge asks for its own frames as it moves (ui.frame_due)
 }
 
 // Whether any video was recorded between a and z: a range that falls in a gap has nothing to save.
@@ -1619,6 +1629,7 @@ static void tl_erase_dialog()
 // as it moves, so Play can start at once. The log has each Play's timings and every stall over TL_PLAY_STALL_MS.
 
 static i64 tl_playhead();
+static i64 tl_newest_frame();
 
 static const i64 TL_PLAY_FIRST = 4 * TL_SEC, TL_PLAY_CHUNK = 60 * TL_SEC;
 static const u64 TL_PLAY_STALL_MS = 150;
@@ -2185,6 +2196,21 @@ static i64 tl_max_span(const BufferIdx &b, i64 now)
     return have > TL_DAY ? have : TL_DAY;
 }
 
+// The footage still being recorded past the index's newest segment: from that segment's end (`from`) to now. The
+// segment being written and the next index read only add it in 2 s steps, so while the recorder records and the
+// newest segment ended under TL_LIVE_SLACK ago, the Timeline draws the footage up to now, the capture's newest
+// picture standing in for its frames (livepic.cpp). False otherwise, and for another folder's footage.
+static const i64 TL_LIVE_SLACK = 8 * TL_SEC;
+static bool tl_live_footage(const BufferIdx &b, i64 now, i64 *from)
+{
+    const Recorder &r = g_app.recorder;
+    if (!r.recording || r.paused || !b.seg_count || g_app.timeline.folder.s[0]) return false;
+    i64 end = b.segs[b.seg_count - 1].end_us;
+    if (now <= end || now - end > TL_LIVE_SLACK) return false;
+    *from = end;
+    return true;
+}
+
 // Keeps the view within the buffer. A view following now keeps its right edge there. Going live starts following,
 // and while live, so does a pan or zoom that reaches the now edge; never when not live.
 static void tl_clamp_view(i64 now)
@@ -2212,7 +2238,7 @@ static void tl_live_to(bool on, i64 now)
         tl_play_stop();
         tl.playhead_us = 0;
     } else if (!tl.playhead_us) {
-        i64 t = tl_playhead();
+        i64 t = tl_newest_frame(); // a frame that's there, not the edge still being recorded
         tl.playhead_us = t ? t : now;
     }
     tl.follow = on;
@@ -2344,9 +2370,12 @@ static i64 tl_clock_us(const KitClock &c, i64 base, i64 lo, i64 hi)
     return best;
 }
 
-// A time kept on the footage, for the playhead: a click on the tracks and Go to time alike
+// A time kept on the footage, for the playhead: a click on the tracks and Go to time alike. The footage still being
+// recorded (tl_live_footage) counts, up to now, where the capture's newest picture shows.
 static i64 tl_on_footage(const BufferIdx &b, i64 t)
 {
+    i64 now = now_us(), from;
+    if (t >= b.newest_us && tl_live_footage(b, now, &from)) return t < now ? t : now - 1;
     return t >= b.newest_us ? b.newest_us - 1 : t < b.oldest_us ? b.oldest_us : t;
 }
 
@@ -2473,7 +2502,8 @@ static void tl_ease(f32 w)
     bool moving = tl_ease_view(&tl.shown_end, &tl.shown_span, tl.view_end_us, tl.view_span_us, k, px);
     i64 play = tl_playhead();
     bool playing = (tl.player.open && !tl.player.paused) || tl.play.job;
-    if (!play || !tl.shown_play || playing || (tl.drag != TL_DRAG_NONE && tl.dragged)) {
+    // Live: the playhead is the edge moving with the clock, drawn where it is
+    if (!play || !tl.shown_play || playing || !tl.playhead_us || (tl.drag != TL_DRAG_NONE && tl.dragged)) {
         tl.shown_play = play;
     } else {
         f64 d = (f64)(play - tl.shown_play);
@@ -2546,12 +2576,21 @@ static void tl_set_edge(bool in, i64 t)
     tl_clamp_selection();
 }
 
+// The newest footage's first frame (its keyframe), 0 with none
+static i64 tl_newest_frame()
+{
+    const BufferIdx &b = *g_app.timeline.idx;
+    return b.seg_count ? b.segs[b.seg_count - 1].start_us : 0;
+}
+
+// The playhead: where it was put, or with none (Live) the live edge: now while the footage is being recorded
+// (tl_live_footage), else the newest footage's first frame
 static i64 tl_playhead()
 {
     Timeline &tl = g_app.timeline;
     if (tl.playhead_us) return tl.playhead_us;
-    const BufferIdx &b = *tl.idx;
-    return b.seg_count ? b.segs[b.seg_count - 1].start_us : 0; // the newest footage, at its keyframe
+    i64 now = now_us(), from;
+    return tl_live_footage(*tl.idx, now, &from) ? now : tl_newest_frame();
 }
 
 // The timeline hotkey, pressed in a game: the last 2 minutes following now, the last 30 s picked (or the selection
@@ -3729,6 +3768,9 @@ enum {
     TL_FINE_MAX = 64,
 };
 static_assert(WAVE_BUF_CHUNK_US % TL_PEAK_US == 0, "a chunk is a whole number of peaks");
+// A stream still being written is read again this often, as its peaks come (audio.cpp flushes them as often)
+static const u64 TL_GROW_READ_MS = 200;
+
 struct TlPeaks {
     char dir[128];
     u8  *v;
@@ -3960,7 +4002,7 @@ static const TlPeaks *tl_peaks(const AudioStreamInfo &info, bool growing)
         free(p->v);
         *p = {};
         str_set(p->dir, info.dir);
-    } else if (p->read_tick && (!growing || tick - p->read_tick < 1000)) {
+    } else if (p->read_tick && (!growing || tick - p->read_tick < TL_GROW_READ_MS)) {
         p->used = g_tl_peaks_frame;
         return p;
     }
@@ -3986,7 +4028,7 @@ static const TlFine *tl_fine(const AudioStreamInfo &info, i32 chunk, i32 level, 
         str_set(p->dir, info.dir);
         p->chunk = chunk;
         p->level = level;
-    } else if (p->read_tick && (!growing || tick - p->read_tick < 1000)) {
+    } else if (p->read_tick && (!growing || tick - p->read_tick < TL_GROW_READ_MS)) {
         p->used = g_tl_peaks_frame;
         return p;
     }
@@ -4069,7 +4111,7 @@ static const TlPeakSum *tl_peak_sum(i32 st, bool growing)
     if (st >= g_tl_sum_count) return 0;
     TlPeakSum *p = &g_tl_sums[st];
     u64 tick = GetTickCount64();
-    if (p->read_tick && (!growing || tick - p->read_tick < 1000)) return p;
+    if (p->read_tick && (!growing || tick - p->read_tick < TL_GROW_READ_MS)) return p;
     if (!p->read_tick && g_tl_sum_reads++ >= 64) {
         ui_wake(2);
         return 0;
@@ -5402,8 +5444,12 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     bool playing_view = pl.open && pl.frame_ready && !pl.error[0];
     // Live: the recorder's picture of now, about 30 a second
     i32 lw = 0, lh = 0;
+    // Live, or the playhead on the footage still being recorded (tl_live_footage): the capture's newest picture
+    i64 live_from = 0;
+    bool on_live = !tl.playhead_us ||
+                   (tl_live_footage(b, now_us(), &live_from) && tl.playhead_us >= live_from);
     ID3D11ShaderResourceView *live_pic =
-        !playing_view && !tl.playhead_us && !tl.play.job && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
+        !playing_view && on_live && !tl.play.job && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
     if (playing_view) {
         ImVec2 v0, v1;
         player_fit(pl, p0, ImVec2(pw, ph), &v0, &v1);
@@ -6165,7 +6211,14 @@ static void screen_timeline()
         ImU32 col = col32(TL_COL_VIDEO, 0.9f);
         for (i32 i = tl_span_after(g_tl_foot, g_tl_foot_count, c.start); i < g_tl_foot_count && g_tl_foot[i].a < view_end; i++)
             tl_run_add(c, &run, g_tl_foot[i].a, g_tl_foot[i].z, y, h, col);
+        // The footage still being recorded, up to now (tl_live_footage)
+        i64 live_from = 0;
+        bool live = tl_live_footage(b, now, &live_from) && live_from < view_end;
+        if (live) tl_run_add(c, &run, live_from, now, y, h, col);
         if (run.a) tl_span(c, run.a, run.z, y, h, col);
+        g_uit_seen.foot_end = live ? now : g_tl_foot_count ? g_tl_foot[g_tl_foot_count - 1].z : 0;
+        g_uit_seen.live_play = tl.playhead_us ? 0 : tl.shown_play;
+        g_uit_seen.drawn_at = now;
         f32 thumb_w = floorf(h * (f32)TL_FRAME_W / (f32)TL_FRAME_H);
         i64 step = tl_thumb_step((i64)((f64)thumb_w / c.px_per_us));
         if (g_app.config.timeline_colours) {
@@ -6189,6 +6242,33 @@ static void screen_timeline()
             }
             dl->PopClipRect();
         }
+        // Over the footage still being recorded, the capture's newest picture: its colour on the strip, or it in each
+        // frame's place no segment has yet
+        f32 lxa = live ? ImMax(tl_x(c, live_from), c.x0) : 0, lxb = live ? ImMin(tl_x(c, now), c.x1) : 0;
+        if (live && lxb > lxa) {
+            i32 lw, lh;
+            ID3D11ShaderResourceView *lp = tl_live_picture(&lw, &lh);
+            dl->PushClipRect(ImVec2(floorf(lxa), y), ImVec2(ceilf(lxb), y + h), true);
+            if (g_app.config.timeline_colours) {
+                if (g_tl_live_col) dl->AddRectFilled(ImVec2(lxa, y), ImVec2(lxb, y + h), g_tl_live_col);
+            } else if (step && lp) {
+                for (i64 t = (live_from / step) * step; t < now; t += step) {
+                    if (tl_seg_at(b, t) >= 0) continue; // its own frame is drawn above
+                    f32 xa = floorf(tl_x(c, t));
+                    dl->AddImage((ImTextureID)lp, ImVec2(xa, y), ImVec2(xa + thumb_w, y + h));
+                    dl->AddLine(ImVec2(xa + 0.5f, y), ImVec2(xa + 0.5f, y + h), col32(TL_COL_LANE, 0.8f));
+                }
+            }
+            dl->PopClipRect();
+        }
+    }
+
+    // The now edge on screen moves with the clock: the next frame is drawn when it has moved a pixel (at least 16 ms
+    // apart, at most the tick's second), so zoomed in it grows smoothly and zoomed out it costs next to nothing
+    if (now >= c.start && now <= view_end + (i64)(1 / c.px_per_us)) {
+        i64 per_px = (i64)(1 / c.px_per_us), due = now + ImClamp(per_px, (i64)16000, (i64)1000000);
+        Ui &ui = g_app.ui;
+        if (!ui.frame_due || due < ui.frame_due) ui.frame_due = due;
     }
 
     // The game being played, a band each in the game's colour with its icon and name. Bands may overlap.
