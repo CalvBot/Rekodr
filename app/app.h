@@ -181,12 +181,12 @@ struct Hotkey {
 static const char ART_SERVICE_HOST[] = "api.rekodr.app";
 #define ART_SERVICE_SIG_HEADER L"x-signature"
 static const u32 ACCENT_DEFAULT = 0x00897b; // the accent until Options picks another: teal
-// The Timeline's row colours, set in Options > General > Look: each a hue at the rows' calm lightness and chroma
-// (row_lock). Rows one colour covers (each game, each label of a data layer, the kinds of sound) are told apart by
-// lighter and darker shades of it (row_shade).
+// The Timeline's row colours, set in Options > General > Timeline colours as a hue at the rows' calm lightness and
+// chroma (row_lock), or as any colour in settings.txt. Rows one colour covers (each game, each label of a data layer,
+// the kinds of sound) are told apart by lighter and darker shades of it (row_shade).
 enum RowColour : u8 { ROW_GAME, ROW_VIDEO, ROW_MIC, ROW_SOUND, ROW_TEXT, ROW_DATA, ROW_COLOURS };
 static const i32 ROW_DEFAULT_HUES[ROW_COLOURS] = {300, 254, 0, 150, 320, 204}; // OKLCH degrees, on the 2 degree steps
-static const u32 ROW_GROUND_DEFAULT = 0x1c1c1f; // the sound rows' ground (Config.row_ground)
+static const u32 ROW_GROUND_DEFAULT = 0x1c1c1f; // the sound rows' ground (Config.row_ground), set in settings.txt
 static const char *const ROW_LABELS[ROW_COLOURS] = {"Game row", "Video row", "Mic row", "Game and app sound rows",
                                                     "Text layers", "Other data layers"};
 
@@ -409,7 +409,7 @@ struct Config {
 
     // Look
     u32 row_colour[ROW_COLOURS]; // the Timeline's rows, 0xRRGGBB (RowColour)
-    u32 row_ground;              // the ground of the Timeline's sound rows, 0xRRGGBB
+    u32 row_ground;              // the ground of the Timeline's sound rows, 0xRRGGBB, set in settings.txt only
     u32 accent;     // the accent colour, 0xRRGGBB: the app's, the edge of Discord cards and the clip page's
     bool games_collapsed; // Library: the games list as a rail of icons
     bool unsaved_collapsed; // Library: the unsaved sessions row folded to its heading

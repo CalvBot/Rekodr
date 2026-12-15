@@ -1068,7 +1068,9 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
                     f64 sm = (s0 + s1) / 2;
                     f32 g = (f32)(item_level_at(e, it.id, IKEY_VOLUME, sm) * item_fade_gain(e, dur, idx[k], sm));
                     f32 en = pk * g / 2, hh = sqrtf(en < 1 ? en : 1) * reach;
-                    if (hh >= 0.5f) dl->AddRectFilled(ImVec2(x, b.y - hh), ImVec2(x + step, b.y), ed_rgba(kind_col, muted ? 40 : 150));
+                    if (hh >= 0.5f)
+                        dl->AddRectFilled(ImVec2(x, b.y - hh), ImVec2(x + step, b.y),
+                                          ed_rgba(kind_col, muted ? 40 : 150));
                 }
             }
             if (t >= 0) { // the volume, as the render moves it
