@@ -15,6 +15,9 @@
 // or out of date after a crash).
 
 
+static volatile i64 g_ses_rec_since_us; // when the recorder main connected to started (record.cpp), 0 until known
+static bool g_ses_wait_recorder;        // main runs a recorder: the first load waits to know it (sessions_tick)
+
 static i64 sessions_gap_us()
 {
     f32 m = g_app.config.session_gap_min;
@@ -274,6 +277,38 @@ static i64 sessions_layers_from(i64 oldest)
         if (s.state != SES_FREE && s.start_us < oldest && _wcsicmp(s.buffer.s, g_app.config.buffer_dir.s))
             oldest = s.start_us;
     return oldest;
+}
+
+// The recorder's sessions_layers_from: main writes sessions.txt, so the recorder reads it, again only when it was
+// written since, and takes the starts of the sessions in another folder than the buffer. The recorder's thread.
+static i64 sessions_file_layers_from(i64 oldest)
+{
+    static i64 size = -1, from_file = INT64_MAX;
+    static FILETIME written;
+    static char was_buffer[MAX_PATH * 3];
+    Path file = path_join(g_app.paths.local_dir, L"sessions.txt");
+    WIN32_FILE_ATTRIBUTE_DATA a = {};
+    i64 now_size = GetFileAttributesExW(file.s, GetFileExInfoStandard, &a) ? (i64)a.nFileSizeHigh << 32 | a.nFileSizeLow
+                                                                          : -2;
+    char buffer[MAX_PATH * 3];
+    wide_to_utf8(g_app.config.buffer_dir.s, buffer, sizeof buffer);
+    if (now_size != size || CompareFileTime(&a.ftLastWriteTime, &written) || strcmp(buffer, was_buffer)) {
+        size = now_size, written = a.ftLastWriteTime, from_file = INT64_MAX;
+        str_set(was_buffer, buffer);
+        FILE *f = _wfopen(file.s, L"rb");
+        char line[2048];
+        while (f && fgets(line, sizeof line, f)) {
+            size_t len = strlen(line);
+            while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+            char *fl[14];
+            if (split_tabs(line, fl, COUNT(fl)) != 14 || strcmp(fl[0], "session") || !_stricmp(fl[13], buffer))
+                continue;
+            i64 start = strtoll(fl[4], 0, 10);
+            if (start > 0 && start < from_file) from_file = start;
+        }
+        if (f) fclose(f);
+    }
+    return from_file < oldest ? from_file : oldest;
 }
 
 // Sessions whose footage is in a folder that isn't the buffer (the buffer setting changed without it). Nothing trims
@@ -622,15 +657,19 @@ static SessionGuess g_guess[256];
 static void sessions_replay(i64 alive_until)
 {
     Sessions &ss = g_app.sessions;
+    const i64 main_seen_until = alive_until; // sessions.txt's last write: a main decided what ended before it
     // This run's own lines are watched live.
     FILETIME created, x, k, u;
     GetProcessTimes(GetCurrentProcess(), &created, &x, &k, &u);
     i64 cutoff = filetime_to_us(created);
-    // Rekodr (and the recorder with it) ran at least until the last video it wrote.
+    // Rekodr (and the recorder with it) ran at least until the last video it wrote. A recorder that started before
+    // this main and still runs watched from its start until now.
     i64 video_end = 0, written = 0;
     if (buffer_video_newest_end(g_app.config.buffer_dir, &video_end, &written) && video_end < cutoff &&
         video_end > alive_until)
         alive_until = video_end;
+    i64 rec_since = InterlockedCompareExchange64(&g_ses_rec_since_us, 0, 0);
+    if (rec_since && rec_since < cutoff && alive_until < cutoff) alive_until = cutoff;
 
     i64 gap = sessions_gap_us(), min = sessions_min_us();
     i32 n = 0;
@@ -676,11 +715,14 @@ static void sessions_replay(i64 alive_until)
     if (alive_until < last_t) alive_until = last_t;
 
     i64 now = now_us();
-    i32 added = 0;
+    i32 added = 0, asked = 0;
     for (i32 i = 0; i < n; i++) {
         SessionGuess &g = g_guess[i];
         if (g.open && prev[0] && !strcmp(g.exe, prev)) g.end_us = alive_until; // still on when Rekodr stopped
         bool still_open = g.open && now - g.end_us <= gap;
+        // The recorder watched it end while main was down: it ended as it would have with main there
+        bool ended_watched =
+            !still_open && rec_since && rec_since <= g.end_us + gap && g.end_us + gap > main_seen_until;
         if (!still_open && g.end_us - g.start_us < min) continue;
         Session *known = 0;
         for (i32 j = 0; j < COUNT(ss.items) && !known; j++) {
@@ -701,11 +743,17 @@ static void sessions_replay(i64 alive_until)
         sessions_game_name(g.exe, name);
         Session *s = session_new(g.exe, name, g.start_us, g.end_us);
         if (!s) break;
-        // One that ended while Rekodr wasn't watching isn't asked about now; it waits under unsaved sessions.
-        if (!still_open) s->state = SES_NOT_SAVED;
         added++;
+        if (still_open) continue;
+        // One that ended while nothing watched isn't asked about now; it waits under unsaved sessions. One the
+        // recorder watched end is asked about, or saved, as if main had seen it: once, as sessions.txt keeps it.
+        s->state = SES_NOT_SAVED;
+        if (!ended_watched) continue;
+        log_line("session %u (%s): ended while main was down", s->id, s->name);
+        session_end(s);
+        asked++;
     }
-    if (added) log_line("sessions: %d found in activity.tsv", added);
+    if (added) log_line("sessions: %d found in activity.tsv, %d of them ended while main was down", added, asked);
 }
 
 static void sessions_load()
@@ -853,6 +901,12 @@ static void sessions_prompt()
 static void sessions_tick()
 {
     Sessions &ss = g_app.sessions;
+    // The first load waits (10 s at most) for the recorder to be known: whether it watched while main was down
+    static u64 first;
+    if (!first) first = GetTickCount64();
+    if (!ss.loaded && g_ses_wait_recorder && !InterlockedCompareExchange64(&g_ses_rec_since_us, 0, 0) &&
+        GetTickCount64() - first < 10000)
+        return;
     if (!ss.loaded) sessions_load();
     i64 now = now_us();
     // While recording is off nothing is played (keep.cpp): turned off by the player, the open sessions have ended

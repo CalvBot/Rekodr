@@ -8,7 +8,7 @@
 //   its own.
 // - Main talks to it over a named pipe, a line per message:
 //     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> |
-//                        keys 0|1 | out <line> | prune <us> | run <command> | marker <op> <marker's line> | quit
+//                        keys 0|1 | out <line> | run <command> | marker <op> <marker's line> | quit
 //     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n> |
 //                        do <command> | clients <streamdeck> <all> | au <a> <b> <text> | wait 0|1 |
 //                        plug <state> <tab> <folder> <tab> <why> | am <state> ... |
@@ -21,8 +21,9 @@
 //   streams, the game and the window as they are, and the apps heard while it was down.
 // - The recorder writes the layers (layers.cpp): the Front window from its watcher, Activity (busy.cpp) and the
 //   plugins' (plugins.cpp, which run as its children), with seen.txt and the held lines' ends. Main reads the files
-//   as they grow (layers_pickup), says how far back they are kept ("prune": its sessions decide it), and hears the
-//   plugins' states ("plug") while it is there.
+//   as they grow (layers_pickup) and hears the plugins' states ("plug") while it is there. The recorder keeps the
+//   layers back to the buffer's oldest, or to the start of a session in another folder (sessions.txt, which main
+//   writes and the recorder reads).
 // - The recorder writes markers.tsv (markers.cpp): it runs the `mark` command, from a hotkey, a pipe client or main
 //   ("run", the command line's), shows its toast and keeps the plugins' markers. Main's own changes go to it as
 //   "marker" lines, kept until a recorder takes them; main reads the file again when it changes (markers_pickup).
@@ -256,8 +257,10 @@ static void rr_send_event(const Event &e)
     link_send(&g_rr.link, line);
 }
 
+static i64 sessions_file_layers_from(i64 oldest); // sessions.cpp
+
 // What the recorder's own saves check (save_last) and its own pipe state says: recording, the error, the strain, the
-// buffer's oldest footage, the encoders.
+// buffer's oldest footage, the encoders. The buffer's oldest also prunes the layers.
 static void rr_apply(const Event &e)
 {
     Recorder &r = g_app.recorder;
@@ -270,7 +273,10 @@ static void rr_apply(const Event &e)
     case REC_STOPPED: r.recording = false; break;
     case REC_ERROR: str_set(r.last_error.s, e.text); break;
     case REC_STRAIN: str_set(r.strain.s, e.text); break;
-    case REC_BUFFER: r.oldest_us = e.b; break;
+    case REC_BUFFER: // the layers older than the buffer's oldest go, or than a session's start in another folder
+        r.oldest_us = e.b;
+        if (!g_layers_read_only) layers_prune(sessions_file_layers_from(e.b));
+        break;
     default: break;
     }
 }
@@ -335,9 +341,6 @@ static void rr_command(char *line)
     } else if (!strcmp(line, "keys")) {
         InterlockedExchange(&g_rr.keys_off, atoi(arg) == 0);
         SendMessageTimeoutW(g_app.msg_hwnd, WM_APP_KEYS, 0, 0, SMTO_ABORTIFHUNG, 5000, &done);
-    } else if (!strcmp(line, "prune")) { // the layers older than this go (the buffer's oldest, or a session's)
-        i64 before = _atoi64(arg);
-        if (before > 0) layers_prune(before);
     } else if (!strcmp(line, "run")) { // a command line's command the recorder runs (rr_run), on its loop
         Event e = {};
         e.kind = EV_COMMAND;
@@ -703,8 +706,12 @@ static void rr_tell_am()
         rust_bind_view(i, &v);
         const RustBindView &t = g_rr.rust_told[i];
         if (g_rr.rust_told_any && v.show == t.show && !strcmp(v.key, t.key) && !strcmp(v.line, t.line)) continue;
+        char text[sizeof v.line];
+        str_set(text, v.line);
+        for (char *c = text; *c; c++)
+            if (*c == '\t') *c = ' '; // the line's fields are split at tabs
         char line[256];
-        snprintf(line, sizeof line, "rustbind %d %d\t%s\t%s", i, v.show, v.key, v.line);
+        snprintf(line, sizeof line, "rustbind %d %d\t%s\t%s", i, v.show, v.key, text);
         if (!link_send(&g_rr.link, line)) return;
         g_rr.rust_told[i] = v;
     }
@@ -1001,7 +1008,6 @@ struct Supervisor {
     volatile i64 flush_us;  // a save waits for the video up to this time: the recorder is asked to write it now
     volatile LONG config_serial; // bumped when config.ini changes (recorder_config_changed): the recorder reads it
     volatile LONG keys_off;      // Options is taking a hotkey's keys: the recorder drops the hotkeys meanwhile
-    volatile i64 prune_us;       // the layers older than this go (sessions_layers_from)
 };
 static Supervisor g_sup;
 
@@ -1065,7 +1071,7 @@ static void sup_push(bool reset)
 {
     static LONG sent_config, sent_step, sent_hold, sent_keys_off;
     static i32 sent_paused;
-    static i64 sent_flush, sent_prune;
+    static i64 sent_flush;
     LONG config = InterlockedCompareExchange(&g_sup.config_serial, 0, 0);
     LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
     LONG hold = InterlockedCompareExchange(&g_buffer_hold, 0, 0);
@@ -1087,9 +1093,6 @@ static void sup_push(bool reset)
     if (flush != sent_flush && link_send(&g_sup.link, line)) sent_flush = flush;
     snprintf(line, sizeof line, "keys %d", keys_off ? 0 : 1);
     if ((reset || keys_off != sent_keys_off) && link_send(&g_sup.link, line)) sent_keys_off = keys_off;
-    i64 prune = InterlockedCompareExchange64(&g_sup.prune_us, 0, 0);
-    snprintf(line, sizeof line, "prune %lld", (long long)prune);
-    if (prune && (reset || prune != sent_prune) && link_send(&g_sup.link, line)) sent_prune = prune;
     for (;;) {
         char tell[1100];
         AcquireSRWLockShared(&g_sup_tell.lock);
@@ -1496,6 +1499,9 @@ static DWORD WINAPI sup_thread(void *)
             continue;
         }
         InterlockedExchange(&g_sup.captures, captures);
+        FILETIME made = {}, x, k, u;
+        if (g_sup.process && GetProcessTimes(g_sup.process, &made, &x, &k, &u))
+            InterlockedCompareExchange64(&g_ses_rec_since_us, filetime_to_us(made), 0); // the first one
         log_line(started ? "recorder started (pid %lu)" : "reattached to the recorder (pid %lu)", pid);
         g_sup.recording = false;
         AcquireSRWLockShared(&g_rec.lock);
@@ -1581,6 +1587,7 @@ static void sup_settings_set(bool bump)
 
 static void recorder_start()
 {
+    g_ses_wait_recorder = true;
     if (!g_sup.test_source && is_test_copy()) {
         wchar_t v[8] = {};
         g_sup.test_source = GetEnvironmentVariableW(L"REKODR_TEST_SOURCE", v, COUNT(v)) && v[0] && wcscmp(v, L"0");
@@ -1709,8 +1716,7 @@ static void recorder_on_event(const Event &e)
     case REC_PACE: quality_pace(GetTickCount64(), e.text); break;
     case REC_BUFFER:
         r.oldest_us = e.b;
-        InterlockedExchange64(&g_sup.prune_us, sessions_layers_from(e.b)); // the recorder prunes the files
-        layers_prune(g_sup.prune_us);
+        layers_prune(sessions_layers_from(e.b)); // main's copy; the recorder prunes the files
         sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);
         break;
     case REC_STEPDOWN:

@@ -7099,6 +7099,83 @@ TEST(test_sessions_layers_from)
     g_app.config = keep;
 }
 
+// A session that ended while main was down, with the recorder watching, is asked about at main's start as if main
+// had seen it end, and only once: sessions.txt keeps it. One that ended while nothing watched (or before this
+// recorder started) waits under unsaved sessions. The recorder reads sessions.txt for how far back the layers go.
+TEST(test_sessions_ended_while_main_down)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static Config keep_config;
+    keep_config = g_app.config;
+    Paths keep_paths = g_app.paths;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-sesdown-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    g_app.config.buffer_dir = g_app.paths.local_dir;
+    g_app.config.session_gap_min = 1;
+    g_app.config.session_min_length_min = 0;
+    g_app.config.app_count = 1;
+    g_app.config.apps[0] = {};
+    str_set(g_app.config.apps[0].exe.s, "game.exe");
+    g_app.config.apps[0].category = CAT_GAME;
+    g_app.config.apps[0].session_mode = SESSION_ASK;
+    FILETIME created, x, k, u;
+    GetProcessTimes(GetCurrentProcess(), &created, &x, &k, &u);
+    const i64 M = 60000000, base = filetime_to_us(created) - 60 * M;
+    {
+        FILE *f = _wfopen(path_join(g_app.config.buffer_dir, L"activity.tsv").s, L"wb");
+        fprintf(f, "%lld\tgame.exe\n%lld\t\n", (long long)base, (long long)(base + 10 * M));
+        fclose(f);
+    }
+    Sessions &ss = g_app.sessions;
+    auto load = [&](i64 rec_since) {
+        memset(&ss, 0, sizeof ss);
+        g_ses_rec_since_us = rec_since;
+        sessions_load();
+        for (Session &s : ss.items)
+            if (s.state != SES_FREE) return &s;
+        return (Session *)0;
+    };
+    Session *s = load(0); // nothing watched
+    T(s && s->state == SES_NOT_SAVED && s->start_us == base && s->end_us == base + 10 * M);
+    s = load(base + 30 * M); // the recorder started after it ended
+    T(s && s->state == SES_NOT_SAVED);
+    s = load(base - M); // the recorder watched it end
+    T(s && s->state == SES_ASKING && !s->asked);
+    s->asked = true; // the toast asked; no answer
+    sessions_not_now();
+    T(s->state == SES_NOT_SAVED);
+    sessions_stop(); // sessions.txt written
+    s = load(base - M); // main starts again: known, not asked again
+    T(s && s->state == SES_NOT_SAVED);
+    {
+        // Not in sessions.txt any more, but a main was up after it ended: it was decided then
+        memset(&ss, 0, sizeof ss);
+        ss.loaded = ss.dirty = true;
+        sessions_stop();
+        Session *again = load(base - M);
+        T(again && again->state == SES_NOT_SAVED);
+        s = again;
+    }
+    i32 n = 0;
+    for (const Session &one : ss.items) n += one.state != SES_FREE;
+    T(n == 1);
+    // The recorder's cutoff: a session in another folder than the buffer keeps the layers from its start
+    T(sessions_file_layers_from(base + 50 * M) == base + 50 * M);
+    s->buffer = {};
+    wcscpy_s(s->buffer.s, L"D:\\Old buffer");
+    ss.dirty = true;
+    sessions_stop();
+    T(sessions_file_layers_from(base + 50 * M) == base && sessions_file_layers_from(base - M) == base - M);
+    memset(&ss, 0, sizeof ss);
+    g_ses_rec_since_us = 0;
+    DeleteFileW(path_join(g_app.paths.local_dir, L"sessions.txt").s);
+    DeleteFileW(path_join(g_app.paths.local_dir, L"activity.tsv").s);
+    RemoveDirectoryW(g_app.paths.local_dir.s);
+    g_app.paths = keep_paths;
+    g_app.config = keep_config;
+}
+
 // A java named as one game and then as another ends the first game's session instead of renaming it; a name found
 // out later for the same game (a modpack's) is taken by the open session.
 TEST(test_sessions_other_game)
