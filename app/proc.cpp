@@ -316,6 +316,18 @@ static DWORD process_find(const wchar_t *exe_name)
     return pid;
 }
 
+// The id of the process that started process `pid`, 0 if `pid` doesn't run. That one may be gone, and its id
+// taken by another since.
+static u32 process_parent(u32 pid)
+{
+    u32 parent = 0;
+    process_each([&](const ProcEntry &e) {
+        if (e.pid == pid) parent = e.parent;
+        return e.pid != pid;
+    });
+    return parent;
+}
+
 // ShellExecute's "open" on a thread of its own, so a click never waits on Explorer or the shell, which can take
 // seconds. `make_dir` makes the folder `file` first. A failure is logged.
 struct ShellOpen { wchar_t file[MAX_PATH * 2], args[MAX_PATH * 2]; bool make_dir; };

@@ -14958,23 +14958,33 @@ TEST(test_recorder_commands)
     // Main up: a tap, the timeline key and a client's command go to main as they are
     g_rr.main_up = true;
     rr_wndproc_body(hwnd, WM_HOTKEY, 1, 0);
-    T(!strcmp(heard(far_end[0], text, sizeof text), "do save 20s\n"));
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do hotkey\tsave 20s\n"));
     rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
-    T(!strcmp(heard(far_end[0], text, sizeof text), "do quick\n"));
-    rr_run("open");
-    T(!strcmp(heard(far_end[0], text, sizeof text), "do open\n"));
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do hotkey\tquick\n"));
+    Event from_pipe = {};
+    from_pipe.kind = EV_COMMAND;
+    from_pipe.a = CMD_FROM_PIPE;
+    str_set(from_pipe.text, "streamdeck\topen");
+    rr_command_event(from_pipe);
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do pipe:streamdeck\topen\n"));
+    Event from_line = {};
+    from_line.kind = EV_COMMAND;
+    from_line.a = CMD_FROM_MAIN_LINE;
+    str_set(from_line.text, "save 10s");
+    rr_command_event(from_line);
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do command-line\tsave 10s\n"));
     // A key with a hold action waits for its timer; let go (its keys aren't down), it is a tap
     rr_wndproc_body(hwnd, WM_HOTKEY, 2, 0);
     T(!heard(far_end[0], text, sizeof text)[0]);
     rr_wndproc_body(hwnd, WM_HOTKEY, 1, 0); // another press while that one is told apart: dropped
     rr_wndproc_body(hwnd, WM_TIMER, TIMER_HOLD, 0);
-    T(!strcmp(heard(far_end[0], text, sizeof text), "do save 30s\n"));
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do hotkey\tsave 30s\n"));
     T(g_hotkey_hold.index < 0);
 
     // Main down: nothing goes to main; anything but a save is dropped (a save that isn't one is only logged)
     g_rr.main_up = false;
-    rr_run("open");
-    rr_run("save nope");
+    rr_run("open", "hotkey");
+    rr_run("save nope", "hotkey");
     rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
     T(!heard(far_end[0], text, sizeof text)[0]);
 
@@ -14997,13 +15007,13 @@ TEST(test_recorder_commands)
     T(g_rr.keys_off == 0);
 
     // Main's side
-    char line[64] = "do save 20s";
+    char line[64] = "do hotkey\tsave 20s";
     LONG beat = 0;
     u64 moved = 0;
     sup_line(line, &beat, &moved);
     bool found = false;
     for (Event e; event_take(&e);)
-        found |= e.kind == EV_COMMAND && !strcmp(e.text, "save 20s");
+        found |= e.kind == EV_COMMAND && e.a == CMD_FROM_RECORDER && !strcmp(e.text, "hotkey\tsave 20s");
     T(found);
     str_set(line, "clients 1 3");
     sup_line(line, &beat, &moved);

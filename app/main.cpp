@@ -546,8 +546,8 @@ static const Command COMMANDS[] = {
      }},
 };
 
-// Run on the main thread for every command, whatever it came from.
-static void run_command(const char *text)
+// Run on the main thread for every command, whatever it came from; `from` says what that was, for the log.
+static void run_command(const char *text, const char *from)
 {
     char cmd[512];
     str_set(cmd, text);
@@ -555,7 +555,7 @@ static void run_command(const char *text)
     if (arg) *arg++ = 0;
     else arg = cmd + strlen(cmd);
     arg = trim(arg);
-    DEV_LOG("main: command \"%s\"", text);
+    log_line("main: command \"%s\" (%s)", text, from);
     const Command *c = 0;
     for (const Command &k : COMMANDS)
         if (!strcmp(cmd, k.name) && (*arg || !k.needs_arg)) {
@@ -567,10 +567,23 @@ static void run_command(const char *text)
     pipe_publish();
 }
 
+// An EV_COMMAND: from this window's controls, or from the recorder ("<from>\t<command>").
+static void command_event(const Event &e)
+{
+    const char *tab = e.a == CMD_FROM_RECORDER ? strchr(e.text, '\t') : 0;
+    if (!tab) {
+        run_command(e.text, e.a == CMD_FROM_RECORDER ? "the recorder" : "the window");
+        return;
+    }
+    char from[64];
+    snprintf(from, sizeof from, "the recorder: %.*s", (int)(tab - e.text), e.text);
+    run_command(tab + 1, from);
+}
+
 static void handle_event(const Event &e)
 {
     switch (e.kind) {
-    case EV_COMMAND: run_command(e.text); break;
+    case EV_COMMAND: command_event(e); break;
     case EV_LOG: log_line("%s", e.text); break;
     case EV_RECORDER: recorder_on_event(e); break;
     case EV_AUDIO: audio_on_event(e); break;
@@ -639,17 +652,25 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (cd->dwData != COPYDATA_COMMAND || cd->cbData == 0 || cd->cbData > 4096) return FALSE;
         char text[1024] = {};
         memcpy(text, cd->lpData, cd->cbData < sizeof text - 1 ? cd->cbData : sizeof text - 1);
-        run_command(text);
+        // The sender puts its process id in wp (send_to_running, install_quit_running); anyone else may not
+        u32 pid = (u32)wp, parent = pid ? process_parent(pid) : 0;
+        char exe[MAX_PATH], parent_exe[MAX_PATH], from[MAX_PATH * 2 + 96];
+        proc_image_path(pid, exe, sizeof exe);
+        proc_image_path(parent, parent_exe, sizeof parent_exe);
+        if (!pid) str_set(from, "WM_COPYDATA from a sender that didn't give its process id");
+        else snprintf(from, sizeof from, "WM_COPYDATA from pid %u %s, started by pid %u %s", pid, exe[0] ? exe : "?",
+                      parent, parent_exe[0] ? parent_exe : "?");
+        run_command(text, from);
         return TRUE;
     }
     case WM_APP_TRAY:
         switch (LOWORD(lp)) {
         case NIN_SELECT:
-        case NIN_KEYSELECT: run_command("open"); break;
+        case NIN_KEYSELECT: run_command("open", "tray icon"); break;
         case WM_CONTEXTMENU: {
             char command[64];
             tray_menu(hwnd, command, sizeof command);
-            if (command[0]) run_command(command);
+            if (command[0]) run_command(command, "tray menu");
             break;
         }
         }
@@ -779,7 +800,8 @@ static bool send_to_running(const char *command)
     const char *text = *command ? command : "open";
     COPYDATASTRUCT cd = {COPYDATA_COMMAND, (DWORD)strlen(text), (void *)text};
     DWORD_PTR result = 0;
-    return SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 5000, &result) != 0;
+    return SendMessageTimeoutW(other, WM_COPYDATA, GetCurrentProcessId(), (LPARAM)&cd, SMTO_ABORTIFHUNG, 5000,
+                               &result) != 0;
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
@@ -924,7 +946,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     plugins_scan(); // for Options: the recorder runs them and says how they are
     webcam_start();
     if (g_app.ui.setup_open) ui_show(SCREEN_LIBRARY);
-    if (command[0]) run_command(command);
+    if (command[0]) run_command(command, "command line");
     live_start();
 
     // The main loop. While the window is hidden or idle it sleeps in GetMessage; it only draws while shown, for a

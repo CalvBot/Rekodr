@@ -5,7 +5,7 @@
 
 enum EventKind : u8 {
     EV_NONE,
-    EV_COMMAND, // text: a command line from a second launch, a hotkey or the tray ("save 30s", "open" ...)
+    EV_COMMAND, // text: a command ("save 30s", "open" ...); a: where it came from (CommandFrom)
     EV_LOG,     // text: a message to show in the status line
     // One kind per module; `a` is the module's own sub-kind and the module's *_on_event handles it.
     EV_RECORDER,
@@ -19,6 +19,16 @@ enum EventKind : u8 {
     EV_MARKER,  // replays.cpp: a marker from a game's replay (a = when, b = colour, text = note [tab detail])
     EV_AUTOMARKS, // automarks.cpp: the switches were applied; Options shows each game's state again
     EV_PREVIEW,   // preview.cpp: a file's preview was built (a: PREVIEW_BUILT) or couldn't be (text: the file)
+};
+
+// Where an EV_COMMAND came from, for the log. Main gets CMD_FROM_WINDOW (its own window's controls) and
+// CMD_FROM_RECORDER (text: "<from>\t<command>", the recorder's own words for the source). The recorder gets
+// CMD_FROM_PIPE (b: the client's slot) and CMD_FROM_MAIN_LINE (main's command line, for the recorder to run).
+enum CommandFrom : u8 {
+    CMD_FROM_WINDOW,
+    CMD_FROM_RECORDER,
+    CMD_FROM_PIPE,
+    CMD_FROM_MAIN_LINE,
 };
 
 struct Event {

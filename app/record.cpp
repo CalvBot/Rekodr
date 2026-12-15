@@ -344,6 +344,7 @@ static void rr_command(char *line)
     } else if (!strcmp(line, "run")) { // a command line's command the recorder runs (rr_run), on its loop
         Event e = {};
         e.kind = EV_COMMAND;
+        e.a = CMD_FROM_MAIN_LINE;
         str_set(e.text, arg);
         event_post(e);
     } else if (!strcmp(line, "marker")) { // a change main made to its markers
@@ -789,9 +790,9 @@ static LRESULT rr_power_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 // A hotkey's action or a pipe client's command: the recorder runs `mark` and `gsi-dump` itself; main runs the rest
-// while it is up.
+// while it is up, told `from` (one word: "hotkey", "pipe:<client>", "command-line") for its log.
 // While it is down the recorder runs a save itself and drops anything else.
-static void rr_run(const char *command)
+static void rr_run(const char *command, const char *from)
 {
     if (!command || !command[0]) return;
     char cmd[1024];
@@ -808,20 +809,37 @@ static void rr_run(const char *command)
         return;
     }
     char line[1100];
-    snprintf(line, sizeof line, "do %s", command);
+    snprintf(line, sizeof line, "do %s\t%s", from, command);
     if (g_rr.main_up && link_send(&g_rr.link, line)) return;
     if (strcmp(cmd, "save")) {
-        log_line("recorder: \"%s\" dropped: it needs main, which is down", command);
+        log_line("recorder: \"%s\" (%s) dropped: it needs main, which is down", command, from);
         return;
     }
-    log_line("recorder: \"%s\" while main is down", command);
+    log_line("recorder: \"%s\" (%s) while main is down", command, from);
     save_command(trim(arg));
 }
 
 // A hotkey's action: "timeline" from a game is the quick save.
 static void rr_hotkey_run(const char *action)
 {
-    if (action) rr_run(!strcmp(action, "timeline") ? "quick" : action);
+    if (action) rr_run(!strcmp(action, "timeline") ? "quick" : action, "hotkey");
+}
+
+// A command on the recorder's queue: a pipe client's ("<client>\t<command>") or main's command line's.
+static void rr_command_event(const Event &e)
+{
+    if (e.a != CMD_FROM_PIPE) {
+        rr_run(e.text, "command-line");
+        return;
+    }
+    char from[48] = "pipe:";
+    const char *tab = strchr(e.text, '\t');
+    if (!tab) return;
+    i32 n = (i32)(tab - e.text);
+    if (n > (i32)sizeof from - 6) n = (i32)sizeof from - 6;
+    memcpy(from + 5, e.text, (size_t)n);
+    from[5 + n] = 0;
+    rr_run(tab + 1, from);
 }
 
 // Tells main who is on the pipe when that changed: Options > Integrations shows it.
@@ -989,7 +1007,7 @@ static int record_main(const char *args)
             } else if (e.kind == EV_AUTOMARKS) {
                 rr_tell_am();
             } else if (e.kind == EV_COMMAND) {
-                rr_run(e.text);
+                rr_command_event(e);
             } else if (e.kind == EV_MARKER) {
                 rr_marker(e);
             }
@@ -1247,8 +1265,12 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
             *why++ = 0;
             plugin_state_told(folder, (PluginState)atoi(line + 5), why);
         }
-    } else if (!strncmp(line, "do ", 3)) { // a hotkey's action or a pipe client's command
-        event_post_text(EV_COMMAND, line + 3);
+    } else if (!strncmp(line, "do ", 3)) { // a hotkey's action or a pipe client's command: "do <from>\t<command>"
+        Event e = {};
+        e.kind = EV_COMMAND;
+        e.a = CMD_FROM_RECORDER;
+        str_set(e.text, line + 3);
+        event_post(e);
     } else if (!strncmp(line, "clients ", 8)) {
         long keys = 0, all = 0;
         sscanf_s(line + 8, "%ld %ld", &keys, &all);

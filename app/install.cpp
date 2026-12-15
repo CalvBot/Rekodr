@@ -426,7 +426,8 @@ static bool install_quit_running(const wchar_t *msg_class, ULONG_PTR copydata_co
     static const char quit[] = "quit";
     COPYDATASTRUCT cd = {copydata_command, (DWORD)strlen(quit), (void *)quit};
     DWORD_PTR result = 0;
-    SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 5000, &result);
+    // wp: this process's id, for its log
+    SendMessageTimeoutW(other, WM_COPYDATA, GetCurrentProcessId(), (LPARAM)&cd, SMTO_ABORTIFHUNG, 5000, &result);
     bool gone = !proc || WaitForSingleObject(proc, 10000) == WAIT_OBJECT_0;
     if (proc) CloseHandle(proc);
     log_line("install: asked the running Rekodr (pid %lu) to quit: %s", pid, gone ? "it has" : "it's still running");

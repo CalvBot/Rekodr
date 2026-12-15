@@ -178,7 +178,18 @@ static DWORD WINAPI pipe_client_thread(void *arg)
                 event_post(Event{}); // wakes the recorder's loop: it tells main who is connected
                 continue;
             }
-            event_post_text(EV_COMMAND, line);
+            // "<client's name>\t<command>", for the log; the name as one word
+            char name[32];
+            AcquireSRWLockExclusive(&g_pipe.lock);
+            str_set(name, g_pipe.names[slot][0] ? g_pipe.names[slot] : "unnamed");
+            ReleaseSRWLockExclusive(&g_pipe.lock);
+            for (char *t = name; *t; t++)
+                if (*t == ' ' || *t == '\t') *t = '_';
+            Event e = {};
+            e.kind = EV_COMMAND;
+            e.a = CMD_FROM_PIPE;
+            snprintf(e.text, sizeof e.text, "%s\t%s", name, line);
+            event_post(e);
         }
         used = (i32)(buf + used - start);
         memmove(buf, start, (size_t)used);
