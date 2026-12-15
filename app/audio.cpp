@@ -406,8 +406,8 @@ static void writer_peaks(AudioWriter *w, const u8 *bytes, u32 n)
         w->peak = 0;
         if (w->wave == INVALID_HANDLE_VALUE) continue;
         w->pending[w->pending_count++] = (u8)(sqrtf(v) * 255 + 0.5f);
-        // A fifth of a second at a time, so the Timeline's live edge shows the sound as it comes (TL_GROW_READ_MS)
-        if (w->pending_count >= ImMax(1, 200 / w->wave_ms)) writer_wave_flush(w);
+        // A twentieth of a second at a time, so the Timeline's live edge shows the sound as it comes (TL_GROW_READ_MS)
+        if (w->pending_count >= ImMax(1, 50 / w->wave_ms)) writer_wave_flush(w);
     }
 }
 
@@ -624,7 +624,7 @@ static volatile LONG g_audio_clients; // opened since start
 static HRESULT audio_client_open(IMMDevice *dev, u32 pid, IAudioClient **out)
 {
     *out = 0;
-    if (is_test_copy()) return E_ACCESSDENIED;
+    if (is_test_copy() && !test_sound()) return E_ACCESSDENIED;
     HRESULT hr = dev ? dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, 0, (void **)out)
                      : activate_process_loopback_now(pid, out);
     if (SUCCEEDED(hr)) InterlockedIncrement(&g_audio_clients);
@@ -1470,8 +1470,8 @@ static DWORD WINAPI audio_watch_thread(void *)
         bool paused = !keep_on() || hold; // recording off: no app audio, no mic
         if (paused && !was_paused) workers_stop_all();
         if (hold) InterlockedExchange(&g_aw_held, hold);
-        // None after quitting, nor ever in a test copy
-        if (!paused && !is_test_copy() && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
+        // None after quitting, nor in a test copy unless it was started to record sound
+        if (!paused && (!is_test_copy() || test_sound()) && WaitForSingleObject(g_aw.stop_event, 0) == WAIT_TIMEOUT)
             audio_tick_streams();
         was_paused = paused;
         if (WaitForSingleObject(g_aw.stop_event, hold ? 100 : 1000) != WAIT_TIMEOUT) break;

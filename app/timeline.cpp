@@ -3915,7 +3915,10 @@ enum {
 };
 static_assert(WAVE_BUF_CHUNK_US % TL_PEAK_US == 0, "a chunk is a whole number of peaks");
 // A stream still being written is read again this often, as its peaks come (audio.cpp flushes them as often)
-static const u64 TL_GROW_READ_MS = 200;
+static const u64 TL_GROW_READ_MS = 50;
+// A stream still being written is drawn up to this long before now, so its edge moves on with the clock instead of
+// jumping as each flush is read; its peaks are in by then.
+static const i64 TL_WAVE_LIVE_US = 150000;
 
 struct TlPeaks {
     char dir[128];
@@ -3925,6 +3928,8 @@ struct TlPeaks {
     u32  used;       // the frame it was last drawn in
 };
 static TlPeaks g_tl_peaks[TL_PEAKS_MAX];
+static i64 g_tl_wave_end, g_tl_wave_now; // where the waveform drawn last ends, and its now, for the tests
+static i64 tl_wave_drawn_end(i64 *now) { *now = g_tl_wave_now; return g_tl_wave_end; }
 static u32 g_tl_peaks_frame;
 
 struct TlPeakSum {
@@ -6664,7 +6669,7 @@ static void screen_timeline()
         const AudioStreamInfo &info = b.streams[st];
         if (!info.seg_count) continue;
         const AudioSeg &last = b.audio_segs[info.first_seg + info.seg_count - 1];
-        i64 st_end = last.open ? now : last.end_us;
+        i64 st_end = last.open ? now - TL_WAVE_LIVE_US : last.end_us;
         if (st_end < c.start || info.start_us > view_end) continue;
         // Only the columns the stream is in
         i32 i0 = (i32)ImClamp((tl_x(c, info.start_us) - c.x0) / wstep, 0.f, (f32)columns);
@@ -6787,6 +6792,8 @@ static void screen_timeline()
         }
     }
     // The waveform stands on the lane's floor
+    g_tl_wave_end = 0;
+    g_tl_wave_now = now;
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
         f32 floor_y = y_lanes + (g_tl_pin_pos[k] + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
@@ -6799,6 +6806,7 @@ static void screen_timeline()
             if (hh < 1 * s || cv[1] <= cv[0]) continue;
             dl->AddRectFilled(ImVec2(cv[0], floor_y - hh), ImVec2(cv[1], floor_y), col);
             g_uit_seen.wave_cols++;
+            g_tl_wave_end = ImMax(g_tl_wave_end, tl_t(c, cv[1]));
         }
     }
 

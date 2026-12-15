@@ -659,6 +659,71 @@ static const UitStep UIT_SCRUB[] = {
     {UIT_END},
 };
 
+// The sound rows' live edge while the copy records sound (REKODR_TEST_SOUND): how far the waveform drawn trails now,
+// and its biggest step forward from one frame to the next
+static i64 tl_wave_drawn_end(i64 *now);
+static bool uit_recording();
+static struct {
+    bool on;
+    u64  t0;
+    i32  frames, drawn;
+    i64  lag, lag_sum, step, last_end;
+} g_uit_lw;
+static void uit_lw_frame()
+{
+    if (!g_uit_lw.on) return;
+    i64 now, end = tl_wave_drawn_end(&now);
+    g_uit_lw.frames++;
+    if (!end) return;
+    g_uit_lw.drawn++;
+    g_uit_lw.lag = ImMax(g_uit_lw.lag, now - end);
+    g_uit_lw.lag_sum += now - end;
+    if (g_uit_lw.last_end && end - g_uit_lw.last_end > g_uit_lw.step) g_uit_lw.step = end - g_uit_lw.last_end;
+    g_uit_lw.last_end = end;
+}
+static void uit_lw_on()
+{
+    Timeline &tl = g_app.timeline;
+    tl.playhead_us = 0;
+    tl.follow = true;
+    tl.view_span_us = 20 * 1000000LL;
+    tl.view_end_us = now_us();
+}
+static bool uit_lw_sound()
+{
+    const Timeline &tl = g_app.timeline;
+    if (!uit_recording()) return false;
+    for (i32 st = 0; st < tl.idx->stream_count; st++) {
+        const AudioStreamInfo &info = tl.idx->streams[st];
+        if (info.seg_count && tl.idx->audio_segs[info.first_seg + info.seg_count - 1].open) return true;
+    }
+    return false;
+}
+static void uit_lw_start() { g_uit_lw = {}; g_uit_lw.on = true; g_uit_lw.t0 = GetTickCount64(); }
+static bool uit_lw_done() { return GetTickCount64() - g_uit_lw.t0 >= 15000; }
+static void uit_lw_report()
+{
+    g_uit_lw.on = false;
+    i64 mean = g_uit_lw.drawn ? g_uit_lw.lag_sum / g_uit_lw.drawn : 0;
+    log_line("uitest: live waves: %d frames, %d with a waveform, it trails now by %lld ms on average and %lld ms at "
+             "most, its biggest step %lld ms", g_uit_lw.frames, g_uit_lw.drawn, mean / 1000, g_uit_lw.lag / 1000,
+             g_uit_lw.step / 1000);
+    char line[160];
+    snprintf(line, sizeof line, "the waveform reaches now, within 250 ms (%lld)", g_uit_lw.lag / 1000);
+    uit_check(g_uit_lw.drawn > 0 && g_uit_lw.lag <= 250000, line);
+    snprintf(line, sizeof line, "the waveform grows in steps of 100 ms at most (%lld)", g_uit_lw.step / 1000);
+    uit_check(g_uit_lw.drawn > 0 && g_uit_lw.step <= 100000, line);
+}
+static const UitStep UIT_LIVE_WAVES[] = {
+    {UIT_WAIT, 0, uit_lw_sound, "the test copy records sound and the Timeline has it", 40000},
+    {UIT_DO, 0, 0, 0, 0, uit_lw_on},
+    {UIT_SETTLE, 0, 0, 0, 3000},
+    {UIT_DO, 0, 0, 0, 0, uit_lw_start},
+    {UIT_WAIT, 0, uit_lw_done, "15 s of the sound rows at Live were measured", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_lw_report},
+    {UIT_END},
+};
+
 // The view on the newest 2 minutes, where the video row shows frames
 static void uit_view_close()
 {
@@ -1001,6 +1066,7 @@ static const struct {
     {"mic-menu", UIT_MIC_MENU},
     {"play", UIT_PLAY},
     {"scrub", UIT_SCRUB},
+    {"live-waves", UIT_LIVE_WAVES},
     {"pages", UIT_PAGES},
     {"library", UIT_LIBRARY},
     {"menus", UIT_MENUS},
@@ -1100,6 +1166,7 @@ static void uit_frame()
     g_uit_seen = {};
     uit_measure_frame();
     uit_live_frame();
+    uit_lw_frame();
     uit_scrub_frame();
     // While Play is measured the window draws as it would without a script (a playing video draws at its own
     // frames), and at least every 50 ms for the script's waits

@@ -39,13 +39,22 @@ static bool bench_screen()
            GetEnvironmentVariableW(L"REKODR_BENCH_SCREEN", v, COUNT(v)) == 1 && v[0] == L'1';
 }
 
+// A test copy started with REKODR_HOME, REKODR_TEST and REKODR_TEST_SOUND=1 records sound as the real Rekodr does
+// (apps and the mic, into its own home), for testing the sound rows live. Nothing else turns it on.
+static bool test_sound()
+{
+    wchar_t v[8] = {};
+    return is_test_copy() && GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) &&
+           GetEnvironmentVariableW(L"REKODR_TEST_SOUND", v, COUNT(v)) == 1 && v[0] == L'1';
+}
+
 // Whether a test copy's capture rules hold on this thread: only its test picture, no screen, window or camera
 // (the screen with bench_screen).
 static bool test_picture_only() { return is_test_copy() && !t_real_capture && !bench_screen(); }
 
 // Whether Rekodr records video at all: a test copy only with `test_record = true`, and then only a made-up picture
-// (video_source_allowed). A test copy never records sound, whatever its settings (audio_client_open). Game detection
-// and the rest still run.
+// (video_source_allowed). A test copy records no sound, whatever its settings, unless started with test_sound
+// (audio_client_open). Game detection and the rest still run.
 static bool capture_allowed(const Config &c) { return !test_picture_only() || c.test_record; }
 
 // Whether video may come from `source` (an FFmpeg filter graph or input format): in a test copy (REKODR_HOME) only a
