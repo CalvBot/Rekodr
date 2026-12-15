@@ -7215,8 +7215,9 @@ static void sysinfo_text(char *out, i32 cap)
     if (r.encoders_known) detect_summary(r.encoders_ok, works, sizeof works);
     i32 adapter = 0;
     test_gpu("adapter", &adapter);
-    i32 n = snprintf(out, cap, "%s %s%s%s, Windows %lu.%lu.%lu\n%s", APP_NAME, REKODR_VERSION,
-                     UPDATE_RELEASE_BUILD ? "" : " dev build ", UPDATE_RELEASE_BUILD ? "" : REKODR_COMMIT,
+    const char *commit = UPDATE_RELEASE_BUILD ? "" : REKODR_COMMIT;
+    i32 n = snprintf(out, cap, "%s %s%s%s%s, Windows %lu.%lu.%lu\n%s", APP_NAME, REKODR_VERSION,
+                     UPDATE_RELEASE_BUILD ? "" : " dev build", commit[0] ? " " : "", commit,
                      os.dwMajorVersion, os.dwMinorVersion, os.dwBuildNumber, g_sysinfo.gpus);
     if (n < 0 || n >= cap) return;
     snprintf(out + n, cap - n, "Records, decodes and makes previews on GPU %d\nEncoders that passed at start: %s\n%s%s%s\n",
