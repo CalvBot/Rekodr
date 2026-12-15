@@ -5635,6 +5635,12 @@ TEST(test_timeline_solo_mic)
     T(!strcmp(gains(), "11000") && tl_lane_soloed(KIND_MIC, true));
     tl_lane_solo_toggle(KIND_MIC, true);
     T(!tl.solo[0]);
+    // Two soloed, then every solo off at once: the chat's mute is back
+    tl_lane_solo_toggle(game_row, false);
+    tl_lane_solo_toggle(mic_row, false);
+    T(tl_lane_heard(game_row, false) && tl_lane_heard(mic_row, false) && !tl_lane_heard(chat_row, false));
+    tl_solo_clear();
+    T(!strcmp(gains(), "11010") && !tl.solo[0] && tl_lane_muted(chat_row, false));
     tl.muted[0] = tl.solo[0] = 0;
     tl.idx = was_idx;
     if (was_idx) tl_make_rows();

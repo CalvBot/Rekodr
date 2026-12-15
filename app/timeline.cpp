@@ -377,7 +377,34 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
 
 // The recorder's live picture (livepic.cpp), w x h; asking for it is what makes the recorder copy frames, so the
 // Timeline asks only while it's live and on screen. 0 when none came in the last second.
-static u32 g_tl_live_col; // the newest live picture's average colour (an ImU32), 0 before one came
+// The live picture's colour over the last seconds, for the colour strip's newest part: eased (a 0.4 s time constant)
+// so a busy picture doesn't flicker, kept every 100 ms
+struct TlLiveCol {
+    i64 t; // now_us() when taken
+    f32 rgb[3];
+};
+enum { TL_LIVE_COLS = 256 };
+static TlLiveCol g_tl_lc[TL_LIVE_COLS];
+static i32       g_tl_lc_at, g_tl_lc_n; // the next slot, and how many are kept
+static TlLiveCol g_tl_lc_now;           // the eased colour now
+
+static void tl_live_col_sample(u32 col)
+{
+    i64 t = now_us();
+    f32 in[3] = {(f32)(col & 0xff), (f32)((col >> 8) & 0xff), (f32)((col >> 16) & 0xff)};
+    if (!g_tl_lc_now.t || t - g_tl_lc_now.t > 2 * TL_SEC) {
+        memcpy(g_tl_lc_now.rgb, in, sizeof in);
+    } else {
+        f32 k = 1 - expf(-(f32)(t - g_tl_lc_now.t) / 400000.0f);
+        for (i32 i = 0; i < 3; i++) g_tl_lc_now.rgb[i] += (in[i] - g_tl_lc_now.rgb[i]) * k;
+    }
+    g_tl_lc_now.t = t;
+    i32 last = (g_tl_lc_at + TL_LIVE_COLS - 1) % TL_LIVE_COLS;
+    if (g_tl_lc_n && t - g_tl_lc[last].t < 100000) return;
+    g_tl_lc[g_tl_lc_at] = g_tl_lc_now;
+    g_tl_lc_at = (g_tl_lc_at + 1) % TL_LIVE_COLS;
+    if (g_tl_lc_n < TL_LIVE_COLS) g_tl_lc_n++;
+}
 
 static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
 {
@@ -407,7 +434,7 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
                     u32 v = px[(gy * ph / 18) * pw + gx * pw / 32]; // BGRA
                     sum[0] += v & 0xff, sum[1] += (v >> 8) & 0xff, sum[2] += (v >> 16) & 0xff;
                 }
-            g_tl_live_col = IM_COL32(sum[2] / 576, sum[1] / 576, sum[0] / 576, 255);
+            tl_live_col_sample(IM_COL32(sum[2] / 576, sum[1] / 576, sum[0] / 576, 255));
             if (!tex || pw != tw || ph != th) {
                 gpu_release(srv);
                 gpu_release(tex);
@@ -1952,6 +1979,15 @@ static void tl_lane_mute_toggle(i32 k, bool summed)
     tl_play_sound_changed();
 }
 
+// Takes every solo off: every row plays again, as its mute says.
+static void tl_solo_clear()
+{
+    Timeline &tl = g_app.timeline;
+    tl.solo[0] = 0;
+    log_line("timeline: solo off");
+    tl_play_sound_changed();
+}
+
 // Solos sound lane k, or takes its solo off. Mutes stay as they are and count again once nothing is soloed.
 static void tl_lane_solo_toggle(i32 k, bool summed)
 {
@@ -2803,6 +2839,21 @@ static i32       g_tl_col_run_n;
 static u32      *g_tl_seg_col;               // tl.idx's segments' colours, by index (0 when there's none yet)
 static i32      *g_tl_seg_num;               // and their numbers
 static i32       g_tl_col_asked[EXPORT_COLOURS_MAX]; // the asked segments' runs (in g_tl_col_runs)
+static i64       g_tl_col_asked_us[EXPORT_COLOURS_MAX]; // and their starts
+static const u64 TL_COL_FADE_MS = 300;       // a newest segment's colour fades in over the live colours this long
+static struct {
+    i64 start_us; // the segment's start
+    u64 tick;     // when its colour came
+} g_tl_col_came[64];
+static i32 g_tl_col_came_at;
+
+// When the colour of the segment starting at `start_us` came in, 0 if not lately
+static u64 tl_col_came(i64 start_us)
+{
+    for (auto &e : g_tl_col_came)
+        if (e.start_us == start_us) return e.tick;
+    return 0;
+}
 static i32       g_tl_col_asked_n;
 static u64       g_tl_col_wait_until;        // after a worker that failed
 
@@ -2916,8 +2967,11 @@ static void tl_colours_want(const TlCanvas &c)
         g_tl_colw.done = false;
         ReleaseSRWLockExclusive(&g_tl.lock);
         if (!done) return;
-        for (i32 i = 0; ok && i < g_tl_col_asked_n; i++)
+        for (i32 i = 0; ok && i < g_tl_col_asked_n; i++) {
             tl_col_set(g_tl_col_runs[g_tl_col_asked[i]], g_tl_colw.num[i], g_tl_colw.out[i]);
+            g_tl_col_came[g_tl_col_came_at] = {g_tl_col_asked_us[i], GetTickCount64()};
+            g_tl_col_came_at = (g_tl_col_came_at + 1) % COUNT(g_tl_col_came);
+        }
         g_tl_col_asked_n = 0;
         if (!ok) g_tl_col_wait_until = GetTickCount64() + 10000;
         tl_colours_take(b, tl.idx_dir);
@@ -2941,6 +2995,7 @@ static void tl_colours_want(const TlCanvas &c)
         g_tl_colw.bins[k] = path_join(dir, L"colours.bin");
         g_tl_colw.num[k] = g_tl_seg_num[pick[k]];
         g_tl_col_asked[k] = tl_col_run(dir);
+        g_tl_col_asked_us[k] = seg.start_us;
         g_tl_seg_col[pick[k]] = TL_COL_NONE; // asked: not again until it's back
     }
     g_tl_colw.n = g_tl_col_asked_n = n;
@@ -3062,6 +3117,52 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
         f32 bw = floorf(ImMax(1.0f, kit_px(1)));
         dl->AddRect(ImVec2(floorf(xa) + bw / 2, floorf(y) + bw / 2), ImVec2(ceilf(xz) - bw / 2, floorf(y + h) - bw / 2),
                     col32(TL_COL_VIDEO), 2, 0, bw);
+    }
+}
+
+// The colour strip's newest part, whose segments' colours aren't read yet: the live picture's colour as it was at
+// each moment (tl_live_col_sample), up to now while recording. A segment whose colour came in fades over to it.
+static void tl_draw_live_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
+{
+    if (!g_tl_seg_col || !g_tl_lc_n) return;
+    const BufferIdx &b = *g_app.timeline.idx;
+    const TlLiveCol &first = g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n) % TL_LIVE_COLS];
+    ImDrawList *dl = c.dl;
+    u64 tick = GetTickCount64();
+    auto col = [&](const TlLiveCol &v, f32 alpha) {
+        return IM_COL32((i32)v.rgb[2], (i32)v.rgb[1], (i32)v.rgb[0], (i32)(alpha * 255));
+    };
+    auto cover = [&](i64 a, i64 z, f32 alpha) { // [a, z) from the samples, the first's colour before it
+        f32 xa = ImMax(tl_x(c, a), c.x0), xz = ImMin(tl_x(c, z), c.x1);
+        if (xz - xa < 0.5f) return;
+        dl->PushClipRect(ImVec2(floorf(xa), y), ImVec2(ceilf(xz), y + h), true);
+        f32 x = xa;
+        ImU32 prev = col(first, alpha);
+        for (i32 k = 0; k <= g_tl_lc_n && x < xz; k++) {
+            const TlLiveCol &v = k < g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n + k) % TL_LIVE_COLS]
+                                               : g_tl_lc_now;
+            f32 xv = k < g_tl_lc_n ? tl_x(c, v.t) : xz;
+            ImU32 cv = col(v, alpha);
+            if (xv > x) {
+                dl->AddRectFilledMultiColor(ImVec2(x, y), ImVec2(xv, y + h), prev, cv, cv, prev);
+                x = xv;
+            }
+            prev = cv;
+        }
+        if (x < xz) dl->AddRectFilled(ImVec2(x, y), ImVec2(xz, y + h), prev);
+        dl->PopClipRect();
+    };
+    i64 from;
+    if (tl_live_footage(b, now, &from)) cover(from, now, 1);
+    for (i32 i = b.seg_count - 1; i >= 0 && b.segs[i].end_us > first.t; i--) {
+        f32 alpha = 1;
+        if ((g_tl_seg_col[i] >> 24) == 0xff) {
+            u64 came = tl_col_came(b.segs[i].start_us);
+            if (!came || tick - came >= TL_COL_FADE_MS) continue;
+            alpha = 1 - (f32)(tick - came) / TL_COL_FADE_MS;
+            ui_wake();
+        }
+        cover(b.segs[i].start_us, b.segs[i].end_us, alpha);
     }
 }
 
@@ -6243,7 +6344,7 @@ static void screen_timeline()
             char who[64], id[24];
             if (voicestreams_person(tl.rows[k].exe, who, sizeof who, id, sizeof id)) sym = ICON_PERSON;
         }
-        bool muted = tl_lane_muted(k, summed), quiet = !tl_lane_heard(k, summed), soloed = tl_lane_soloed(k, summed);
+        bool quiet = !tl_lane_heard(k, summed);
         bool mic = summed ? k == KIND_MIC : tl.rows[k].kind == KIND_MIC;
         f32 isz = floorf(ImMin(16 * s, line_h - 4 * s));
         if (srv) {
@@ -6257,9 +6358,9 @@ static void screen_timeline()
                         col32(COL_FAINT, quiet ? 0.5f : 1), sym);
             ImGui::PopFont();
         }
-        // At the names' right edge, solo (shown under the mouse, or while on) and on the mic's lane, which mic plays
+        // At the names' right edge, on the mic's lane, which mic plays
         f32 csz = floorf(ImMin(20 * s, line_h - 2 * s)), cy = floorf(y + (line_h - csz) / 2);
-        f32 ctl_w = narrow ? 0 : csz * (mic ? 2 : 1) + 4 * s, text_w = name_w - 22 * s - ctl_w;
+        f32 ctl_w = narrow || !mic ? 0 : csz + 4 * s, text_w = name_w - 22 * s - ctl_w;
         // The mic's lane says which mic plays when it isn't the main one with its sound
         char mic_name[160];
         const char *name = lane_name(k);
@@ -6281,14 +6382,10 @@ static void screen_timeline()
             nw = ImMin(ImGui::CalcTextSize(name).x, text_w);
             text_clipped(dl, ImVec2(tx + 22 * s, ny), text_w, col32(quiet ? COL_FAINT : COL_DIM), name);
             if (compact) ImGui::PopFont();
-            if (muted && nw > 0) {
-                f32 ly = floorf(ny + nh / 2);
-                dl->AddLine(ImVec2(tx + 22 * s, ly), ImVec2(tx + 22 * s + nw, ly), col32(COL_FAINT),
-                            ImMax(floorf(1 * s), 1.0f));
-            }
         }
         // A click on the icon and name (narrow, the icon's place) mutes the lane while the timeline plays, or turns
-        // it back on; with Alt it solos the lane. A right-click on the mic's picks which mic plays.
+        // it back on. Alt+click solos it or takes its solo off, so several can be soloed; Alt+double-click takes
+        // every solo off. A right-click on the mic's picks which mic plays.
         f32 by0 = ImMax(y, y_snd), by1 = ImMin(y + line_h, y_bottom), bw = 22 * s + ImMax(nw, 0.0f);
         f32 bx = narrow ? origin.x + 8 * s : tx;
         if (narrow) bw = label_w - 20 * s;
@@ -6299,22 +6396,25 @@ static void screen_timeline()
                                        ImGuiButtonFlags_MouseButtonRight)) {
                 if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
                     if (mic) ImGui::OpenPopup("##micmenu");
-                } else if (ImGui::GetIO().KeyAlt) tl_lane_solo_toggle(k, summed);
-                else tl_lane_mute_toggle(k, summed);
+                } else if (ImGui::GetIO().KeyAlt && ImGui::GetIO().MouseClickedLastCount[0] == 2) {
+                    tl_solo_clear();
+                } else if (ImGui::GetIO().KeyAlt) {
+                    tl_lane_solo_toggle(k, summed);
+                } else {
+                    tl_lane_mute_toggle(k, summed);
+                }
             }
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            if (narrow) kit_tip(lane_name(k));
-            bool over = ImGui::IsMouseHoveringRect(ImVec2(origin.x, by0), ImVec2(c.x0, by1));
+            {
+                char tip[256];
+                snprintf(tip, sizeof tip, "%s%sClick: mute\nAlt+click: solo, several at once\nAlt+double-click: "
+                         "hear every row", narrow ? lane_name(k) : "", narrow ? "\n" : "");
+                kit_tip(tip);
+            }
             f32 cx = c.x0 - 16 * s - csz;
             if (!narrow && cy >= y_snd && cy + csz <= y_bottom) {
-                if (soloed || over) {
-                    ImGui::SetCursorScreenPos(ImVec2(cx, cy));
-                    kit_next_tip(soloed ? "Hear every row" : "Hear only this row", "Alt+click");
-                    if (kit_icon_button(ICON_SOLO, "##lanesolo", KIT_GHOST, true, soloed, csz))
-                        tl_lane_solo_toggle(k, summed);
-                }
                 if (mic) {
-                    ImGui::SetCursorScreenPos(ImVec2(cx - csz - 4 * s, cy));
+                    ImGui::SetCursorScreenPos(ImVec2(cx, cy));
                     kit_next_tip("Which mic plays");
                     if (kit_icon_button(ICON_DOWN, "##micpick", KIT_GHOST, true, false, csz))
                         ImGui::OpenPopup("##micmenu");
@@ -6415,6 +6515,7 @@ static void screen_timeline()
         if (g_app.config.timeline_colours) {
             tl_colours_want(c);
             tl_draw_colours(c, y, h);
+            tl_draw_live_colours(c, y, h, now);
         } else if (step) {
             dl->PushClipRect(ImVec2(c.x0, y), ImVec2(c.x1, y + h), true);
             for (i64 t = (c.start / step) * step; t < view_end; t += step) {
@@ -6440,9 +6541,7 @@ static void screen_timeline()
             i32 lw, lh;
             ID3D11ShaderResourceView *lp = tl_live_picture(&lw, &lh);
             dl->PushClipRect(ImVec2(floorf(lxa), y), ImVec2(ceilf(lxb), y + h), true);
-            if (g_app.config.timeline_colours) {
-                if (g_tl_live_col) dl->AddRectFilled(ImVec2(lxa, y), ImVec2(lxb, y + h), g_tl_live_col);
-            } else if (step && lp) {
+            if (!g_app.config.timeline_colours && step && lp) {
                 for (i64 t = (live_from / step) * step; t < now; t += step) {
                     if (tl_seg_at(b, t) >= 0) continue; // its own frame is drawn above
                     f32 xa = floorf(tl_x(c, t));
