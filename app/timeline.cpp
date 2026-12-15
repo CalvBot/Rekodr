@@ -427,14 +427,14 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
         MemoryBarrier();
         if (g_live->seq - seq < 2) { // else the recorder came round to this buffer while it was read
             for (i32 i = 0; i < pw * ph; i++) px[i] |= 0xff000000u; // opaque, whatever the capture's alpha says
-            // Its average colour, from a 32 x 18 grid of it, for the colour strip's newest seconds
-            u32 sum[3] = {};
+            // Its most prominent colour, from a 32 x 18 grid of it, as a segment's is read (media_colour), for the
+            // colour strip's newest seconds
+            static u32 grid[32 * 18];
             for (i32 gy = 0; gy < 18; gy++)
-                for (i32 gx = 0; gx < 32; gx++) {
-                    u32 v = px[(gy * ph / 18) * pw + gx * pw / 32]; // BGRA
-                    sum[0] += v & 0xff, sum[1] += (v >> 8) & 0xff, sum[2] += (v >> 16) & 0xff;
-                }
-            tl_live_col_sample(IM_COL32(sum[2] / 576, sum[1] / 576, sum[0] / 576, 255));
+                for (i32 gx = 0; gx < 32; gx++) grid[gy * 32 + gx] = px[(gy * ph / 18) * pw + gx * pw / 32]; // BGRA
+            u8 bgr[3];
+            media_prominent((const u8 *)grid, 32 * 18, bgr);
+            tl_live_col_sample(IM_COL32(bgr[2], bgr[1], bgr[0], 255));
             if (!tex || pw != tw || ph != th) {
                 gpu_release(srv);
                 gpu_release(tex);
@@ -3150,6 +3150,15 @@ static void tl_draw_live_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
             prev = cv;
         }
         if (x < xz) dl->AddRectFilled(ImVec2(x, y), ImVec2(xz, y + h), prev);
+        if (ID3D11ShaderResourceView *grain = tl_grain()) { // the grain tl_draw_colours puts over the rest
+            i64 step = 2 * TL_SEC;
+            while ((f64)step * c.px_per_us < 3) step *= 2;
+            i64 period = step * TL_GRAIN_W / 2, va = ImMax(a, c.start), vz = ImMin(z, c.start + c.span);
+            ImU32 tint = IM_COL32(255, 255, 255, (i32)(alpha * 255));
+            for (i64 t = va - ((va % period) + period) % period; t < vz; t += period)
+                dl->AddImage((ImTextureID)grain, ImVec2(tl_x(c, t), y), ImVec2(tl_x(c, t + period), y + h),
+                             ImVec2(0, 0), ImVec2(1, 1), tint);
+        }
         dl->PopClipRect();
     };
     i64 from;
