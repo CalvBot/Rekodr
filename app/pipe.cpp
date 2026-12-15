@@ -90,19 +90,33 @@ static void pipe_publish()
     ReleaseSRWLockExclusive(&g_pipe.lock);
 }
 
+// A save kind's name in the pipe's "saved" lines; 0 for one that isn't a saved file (a link's copy, a render).
+static const char *pipe_kind_name(SaveKind kind)
+{
+    switch (kind) {
+    case SAVE_CLIP: return "clip";
+    case SAVE_SESSION: return "session";
+    case SAVE_KEEP: return "keep";
+    case SAVE_SHARE: return "share";
+    case SAVE_LINK:
+    case SAVE_RENDER: return 0;
+    }
+    return 0;
+}
+
 // Main thread: a save has finished.
 // v is the job, or 0 for a clip that failed before it was queued.
 static void pipe_saved(SaveKind kind, bool ok, const char *file_or_error, const SaveJobView *v = 0)
 {
-    if (kind == SAVE_LINK) return; // not a saved file
-    static const char *const kinds[] = {"clip", "session", "keep", "share"};
+    const char *name = pipe_kind_name(kind);
+    if (!name) return;
     char text[1100], range[128] = "", line[1400];
     json_escape(file_or_error, text, sizeof text);
     if (kind == SAVE_CLIP && v)
         snprintf(range, sizeof range, ",\"from_us\":%lld,\"to_us\":%lld,\"trimmed\":%s", v->from_us, v->to_us,
                  v->trimmed ? "true" : "false");
     snprintf(line, sizeof line, "{\"type\":\"saved\",\"ok\":%s,\"kind\":\"%s\",\"%s\":\"%s\"%s}\n", ok ? "true" : "false",
-             kinds[kind], ok ? "file" : "error", text, range);
+             name, ok ? "file" : "error", text, range);
     pipe_send(line);
 }
 

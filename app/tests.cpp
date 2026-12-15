@@ -6617,6 +6617,15 @@ TEST(test_save_lanes)
     g_app.saving = keep_saving;
 }
 
+// The pipe's "saved" lines name every kind of saved file, and none for a link's copy or a render
+TEST(test_pipe_kind_names)
+{
+    T(!strcmp(pipe_kind_name(SAVE_CLIP), "clip") && !strcmp(pipe_kind_name(SAVE_SESSION), "session"));
+    T(!strcmp(pipe_kind_name(SAVE_KEEP), "keep") && !strcmp(pipe_kind_name(SAVE_SHARE), "share"));
+    T(!pipe_kind_name(SAVE_LINK) && !pipe_kind_name(SAVE_RENDER));
+    T(!pipe_kind_name((SaveKind)(SAVE_RENDER + 1))); // a kind with no case
+}
+
 // Share has the GPU's encoder first: a save lane job encoding on the GPU is held while the share lane runs one, and
 // carries on after; a cancel ends a hold. Only a GPU encoder's job gets the hold (save_media sets it).
 TEST(test_save_held_for_share)
