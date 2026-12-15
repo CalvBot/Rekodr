@@ -5317,10 +5317,10 @@ static void lib_card_picture(const LibItem &it, ImVec2 t0, ImVec2 t1, LibThumb *
         if (!hp.open && !renaming && it.info.duration > 0) {
             if (now - lib.hover_since >= 0.5) {
                 hp.id = 3;
-                if (player_open(&hp, lib_item_path(it), frac * it.info.duration, true)) hp.engine->SetMuted(TRUE);
+                player_open(&hp, lib_item_path(it), frac * it.info.duration, true, false);
             } else ui_wake(2);
         }
-        live = hp.open && hp.loaded && hp.frame_ready && hp.srv && !hp.paused && !hp.seeking && !hp.has_seek;
+        live = hp.open && hp.loaded && hp.frame_ready && hp.srv && !hp.paused && !hp.seeking;
     }
     bool scrub = over && !live && lib_want_strip(it);
     if (live) {
@@ -6132,27 +6132,15 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
         g_lib_muted = false;
         vol_changed = true;
     }
-    if (p.engine && p.loaded && (tracks_changed || g_lib_sound_gen != p.gen)) {
-        // The Mix or one track plays on the video's engine; several each get their own engine, mixed by Windows.
+    if (p.loaded && (tracks_changed || vol_changed || g_lib_sound_gen != p.gen || g_lib_volume_gen != p.gen)) {
+        // The Mix, or the tracks picked, each at the volume
         i32 list[MEDIA_MAX_TRACKS];
         i32 n = lib_sound_plan(has_mix, tracks, p.sound_mask, list);
-        if (n <= 1) {
-            player_clear_tracks(&p);
-            player_set_sound(&p, n == 1 ? list[0] : 0);
-        } else player_set_tracks(&p, list, n);
-        g_lib_sound_gen = p.gen;
-        vol_changed = true;
-    }
-    if (p.engine && p.loaded && (vol_changed || g_lib_volume_gen != p.gen)) {
-        if (p.track_engine_count) {
-            p.engine->SetMuted(true);
-            for (i32 i = 0; i < p.track_engine_count; i++)
-                player_track_volume(&p, p.track_of_engine[i], g_lib_volume, g_lib_muted);
-        } else {
-            p.engine->SetVolume(g_lib_volume);
-            p.engine->SetMuted(g_lib_muted);
-        }
-        g_lib_volume_gen = p.gen;
+        if (n <= 0) list[0] = 0, n = 1;
+        f32 v = g_lib_muted ? 0 : g_lib_volume, g[MEDIA_MAX_TRACKS] = {};
+        for (i32 i = 0; i < n; i++) g[list[i]] = v;
+        for (i32 t = 0; t < p.audio_count; t++) player_gain(&p, t, g[t]);
+        g_lib_sound_gen = g_lib_volume_gen = p.gen;
     }
 }
 

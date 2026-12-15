@@ -411,7 +411,7 @@ static ID3D11ShaderResourceView *tl_live_picture(i32 *w, i32 *h)
             if (!tex || pw != tw || ph != th) {
                 gpu_release(srv);
                 gpu_release(tex);
-                gpu_texture_bgra(pw, ph, false, &tex, &srv);
+                gpu_texture_bgra(pw, ph, &tex, &srv);
                 tw = pw, th = ph;
             }
             if (tex) g_gpu.context->UpdateSubresource(tex, 0, 0, px, (UINT)pw * 4, 0);
@@ -2964,7 +2964,7 @@ static ID3D11ShaderResourceView *tl_grain()
             px[r * TL_GRAIN_W + x] = (a << 24) | (g > 0 ? 0xffffffu : 0);
         }
     }
-    if (gpu_texture_bgra(TL_GRAIN_W, TL_GRAIN_H, false, &tex, &srv))
+    if (gpu_texture_bgra(TL_GRAIN_W, TL_GRAIN_H, &tex, &srv))
         g_gpu.context->UpdateSubresource(tex, 0, 0, px, TL_GRAIN_W * 4, 0);
     return srv;
 }

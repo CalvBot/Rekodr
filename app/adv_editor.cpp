@@ -56,7 +56,7 @@ static void adv_update()
         i32 v = ed.adv_vitem >= 0 && ed.adv_vitem < e.item_count ? ed.adv_vitem : -1;
         if (v < 0) {
             ed.adv_u += (now - ed.adv_clock) * (p.rate > 0 ? p.rate : 1); // a gap: the clock
-        } else if (!p.paused && !p.seeking && !p.has_seek && p.pos >= e.items[v].from - 0.05 &&
+        } else if (!p.paused && !p.seeking && p.pos >= e.items[v].from - 0.05 &&
                    p.pos <= e.items[v].to + 0.25) {
             ed.adv_u = e.items[v].start + (p.pos - e.items[v].from); // the picture's engine
         } // else held while the picture gets to its place
@@ -76,7 +76,7 @@ static void adv_update()
         bool moved = v != ed.adv_vitem;
         bool carries = moved && ed.adv_vitem >= 0 && ed.adv_playing && sync_carries(p.pos, s);
         if (moved && !carries) player_seek(&p, s);
-        if (ed.adv_playing && p.paused && !p.seeking && !p.has_seek) player_play(&p);
+        if (ed.adv_playing && p.paused && !p.seeking) player_play(&p);
         if (!ed.adv_playing && !p.paused) player_pause(&p);
     } else if (!p.paused) {
         player_pause(&p);
@@ -532,7 +532,7 @@ static void adv_cam_update()
     if (!c.open) {
         if (ed.cam_copy && ed.cam_copy->state == CAM_COPIED) {
             c.id = 4;
-            if (player_open(&c, ed.cam_copy->dst, 0, false)) c.engine->SetMuted(TRUE);
+            player_open(&c, ed.cam_copy->dst, 0, false, false);
             ed.adv_citem = -2;
         }
         return;
@@ -546,7 +546,7 @@ static void adv_cam_update()
         bool moved = k != ed.adv_citem;
         bool carries = moved && ed.adv_citem >= 0 && ed.adv_playing && sync_carries(c.pos, s);
         // Playing, it's moved back once it has settled and drifted; held, it shows the frame at the playhead
-        bool off = ed.adv_playing ? !c.seeking && !c.has_seek && sync_drifted(c.pos, s, ed.cam_synced, now)
+        bool off = ed.adv_playing ? !c.seeking && sync_drifted(c.pos, s, ed.cam_synced, now)
                                   : fabs(c.pos - s) > 0.005;
         if ((moved && !carries) || (!moved && off)) {
             player_seek(&c, s);
@@ -554,7 +554,7 @@ static void adv_cam_update()
         }
         f32 rate = ed.player.rate > 0 ? ed.player.rate : 1;
         if (c.rate != rate) player_set_rate(&c, rate);
-        if (ed.adv_playing && c.paused && !c.seeking && !c.has_seek) player_play(&c);
+        if (ed.adv_playing && c.paused && !c.seeking) player_play(&c);
         if (!ed.adv_playing && !c.paused) player_pause(&c);
     } else if (!c.paused) {
         player_pause(&c);

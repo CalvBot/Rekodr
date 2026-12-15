@@ -585,25 +585,20 @@ static void ed_apply_volumes()
 {
     Editor &ed = g_app.editor;
     Player &p = ed.player;
-    if (!p.engine) return;
+    if (!p.loaded) return;
     if (adv_on()) return adv_apply_volumes();
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(ed.item.info, tracks, MEDIA_MAX_TRACKS);
-    // At the playhead: each track's volume times the whole mix's (the engines can't go past 100%). Only what's
-    // changed is handed over, since this runs every frame while playing.
+    // At the playhead: each track's volume times the whole mix's; the tracks not in the edit (the Mix beside its
+    // parts) silent
     f64 master = vol_heard(ed.edit, EDIT_MASTER, p.pos) * fade_gain(ed.edit, ed_duration(), ed_play_piece(), p.pos);
+    f32 g[MEDIA_MAX_TRACKS] = {};
     for (i32 i = 0; i < n; i++) {
         i32 t = tracks[i];
-        f32 v = (f32)(vol_heard(ed.edit, t, p.pos) * master);
-        if (ed.solo >= 0 && t != ed.solo) v = 0;
-        if (!ed_hear(t, v)) continue;
-        if (p.track_engine_count) {
-            player_track_volume(&p, t, v, v <= 0);
-        } else if (n == 1) {
-            p.engine->SetVolume(v < 1 ? v : 1);
-            p.engine->SetMuted(v <= 0);
-        }
+        g[t] = (f32)(vol_heard(ed.edit, t, p.pos) * master);
+        if (ed.solo >= 0 && t != ed.solo) g[t] = 0;
     }
+    for (i32 t = 0; t < p.audio_count; t++) player_gain(&p, t, g[t]);
     ed.heard_set = true;
 }
 
@@ -1204,7 +1199,7 @@ static void ed_follow_pieces()
     f64 dur = ed_duration(), pos = p.pos, u;
     i32 np = pieces_of(ed.edit, dur, pc), cur = ed.play_piece;
     if (cur >= np) cur = -1;
-    bool playing = !p.paused && !p.scrubbing && !p.has_seek && !p.seeking;
+    bool playing = !p.paused && !p.scrubbing && !p.seeking;
     if (playing && cur >= 0 && pos >= pc[cur].to - 0.02 && pos < pc[cur].to + 0.25) {
         if (cur + 1 < np) {
             if (fabs(pc[cur + 1].from - pc[cur].to) > 0.02) player_seek(&p, pc[cur + 1].from);
@@ -3239,21 +3234,23 @@ static void screen_editor()
         ed.tracks_ready = false;
         player_open(&p, ed_shown(), ed_in(), false);
     }
-    if (ed.preview_built && p.loaded && p.paused && !p.scrubbing && !p.seeking && !p.has_seek) {
+    if (ed.preview_built && p.loaded && p.paused && !p.scrubbing && !p.seeking) {
         ed.preview_built = false; // onto the preview copy, where it was
         f64 at = p.pos;
         ed.tracks_ready = false;
         player_open(&p, ed_shown(), at, false);
     }
-    // Simple plays the sound with the picture (on an engine per track when there's more than one); Advanced always
-    // has an engine per track, each moved to its own item (adv_update).
+    // Simple plays each track with the picture at its volume; Advanced has an engine per track, each moved to its
+    // own item (adv_update), and the player's own sound silent.
     if (p.loaded && !ed.tracks_ready) {
         i32 tracks[MEDIA_MAX_TRACKS];
         i32 n = ed_tracks(ed.item.info, tracks, PLAYER_MAX_TRACK_ENGINES);
         bool adv = adv_on();
         p.tracks_free = adv;
-        if (adv ? n >= 1 && p.audio_count >= 1 : n > 1 && p.audio_count > 1) player_set_tracks(&p, tracks, n);
-        else if (p.track_engine_count) player_set_tracks(&p, tracks, 0);
+        if (adv && n >= 1 && p.audio_count >= 1) {
+            player_set_tracks(&p, tracks, n);
+            for (i32 t = 0; t < p.audio_count; t++) player_gain(&p, t, 0);
+        } else player_clear_tracks(&p);
         adv_resync();
         ed.heard_set = false;
         ed_apply_volumes();
@@ -3272,7 +3269,7 @@ static void screen_editor()
         player_update(&p);
         ed_follow_pieces();
     }
-    // Every half second everything is handed over again, for a track engine that's only just loaded.
+    // Every half second Advanced's volumes are handed over again, for a track engine that's only just loaded.
     static u64 heard_at;
     if (GetTickCount64() - heard_at > 500) { heard_at = GetTickCount64(); ed.heard_set = false; }
     if (ed.tracks_ready) ed_apply_volumes();

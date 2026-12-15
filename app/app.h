@@ -941,47 +941,37 @@ struct Paths {
 
 // Screens, one struct each, owned by the file of the same name (included from ui.cpp).
 
-// player.cpp: one video through Media Foundation's Media Engine into a texture on the UI's device. The library and
+// player.cpp: one file played by play.cpp's engine, its picture a texture the UI's device draws. The library and
 // the editor each have one; only one is open at a time.
 enum { PLAYER_MAX_TRACK_ENGINES = 8 };
 
 struct Player {
     bool              open;
     Path              path;
-    // Which player (0 library, 1 editor, 2 and 5 timeline, 3 card preview, 4 the editor's webcam): media events carry it
+    // Which player (0 library, 1 editor, 2 timeline, 3 card preview, 4 the editor's webcam)
     u8                id;
-    u32               gen; // bumped on every open, so events from a closed file are dropped
-    IMFMediaEngine   *engine;
-    IMFMediaEngineEx *engine_ex;
-    // The editor plays each audio track on its own audio-only engine, so each has its own volume. The main engine
-    // is muted then.
+    u32               gen; // bumped on every open, so answers about a closed file are dropped
+    bool              sound;  // its sound is played (the card preview and the webcam play none)
+    struct PlayerProbe *probe; // the file being read for what's in it, on a thread of its own (player.cpp)
+    struct Play      *eng;    // play.cpp's, once the file is read
+    f32               gain[MEDIA_MAX_TRACKS]; // each audio track's volume (1 = as recorded); the first is 1 at open
+    // Advanced plays each audio track on its own audio-only Media Engine, each moved to its own item
     IMFMediaEngine   *track_engine[PLAYER_MAX_TRACK_ENGINES];
     i32               track_of_engine[PLAYER_MAX_TRACK_ENGINES]; // the audio track each one plays
     i32               track_engine_count;
     f64               track_synced[PLAYER_MAX_TRACK_ENGINES]; // ImGui time each was last started or moved
-    bool              tracks_free; // the track engines don't follow the video: the editor moves each (Advanced)
-    // The video's time when it was last started or moved. Track engines that follow it wait until its clock has left
-    // that time (clock_moved): the picture's engine takes a moment to preroll or seek, and sound started at once runs
-    // ahead of it.
-    f64               clock_from;
-    bool              clock_moved;
-    ID3D11Texture2D          *tex;
-    ID3D11ShaderResourceView *srv;
+    bool              tracks_free; // Advanced: the track engines are moved by the editor
+    ID3D11ShaderResourceView *srv; // the engine's picture on show (the engine's own)
     u32               width, height; // the video's own size, 0 until it's loaded
     bool              loaded, frame_ready, autoplay;
     u32               frames; // frames shown since it opened
-    i64               frame_pts; // the engine's last frame's time (100 ns), -1 after a seek
-    f64               frame_dt;  // seconds between the engine's last two frames, 0 until two came in a row
     f64               duration, pos;
-    bool              paused, ended, seeking;
-    f64               start_at;  // seek here once loaded
-    bool              scrubbing; // the scrub bar is held: seeks are approximate until it's let go
-    bool              has_seek;  // a seek waits for the one before it to finish
-    f64               seek_to;
-    i32               audio_stream[MEDIA_MAX_TRACKS]; // the engine's stream index of each audio track
+    bool              paused, ended, seeking; // seeking: the picture where it was moved to isn't in yet
+    f64               start_at;  // where it starts once loaded
+    bool              scrubbing; // the scrub bar is held: the scrub worker's pictures show until it's let go
     i32               audio_count;
-    i32               sound;              // the audio track heard (the library's Sound choice)
-    u32               sound_mask;         // library: the audio tracks heard, one bit each; 0 = just `sound`
+    i32               sound_track;        // the audio track heard (the library's Sound choice)
+    u32               sound_mask;         // library: the audio tracks heard, one bit each; 0 = just `sound_track`
     f32               rate;               // playback speed; 0 = normal
     f64               stop_at, loop_from; // editor: playing stops at the trim's end; 0 = the whole file
     char              error[256];
@@ -1120,7 +1110,7 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     bool       aiming;          // dragging the picture aims the zoom
     i32        aim_key;
     f64        aim_mx, aim_my, aim_kx, aim_ky;
-    bool       tracks_ready;    // the player's per-track engines are set up for this file
+    bool       tracks_ready;    // the player's sound is set up for this file (Advanced: its per-track engines)
     bool       preview_built;   // the clip's preview copy was just built: the player moves onto it once paused
     f32        heard[MEDIA_MAX_TRACKS]; // the volume each track's engine was last given
     bool       heard_set;       // heard holds something (cleared when engines change)

@@ -2736,6 +2736,104 @@ TEST(test_play_engine)
     remove_tree(root);
 }
 
+// A saved clip as the Library plays it: one file, each audio stream a lane
+TEST(test_play_clip)
+{
+    Path ffmpeg;
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_play_clip", "no ffmpeg.exe");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-play-clip-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    // 30 s at 60 fps, a keyframe every 2 s; the first audio stream silent, the second a tone
+    wchar_t args[4096] = {};
+    static const char *const mk[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
+                                     "testsrc2=size=640x360:rate=60:duration=30", "-f", "lavfi", "-i",
+                                     "anullsrc=r=48000:cl=stereo", "-f", "lavfi", "-i",
+                                     "sine=frequency=440:sample_rate=48000:duration=30", "-map", "0", "-map", "1",
+                                     "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-g", "120", "-bf", "0",
+                                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-t", "30"};
+    arg_list(args, COUNT(args), mk, COUNT(mk));
+    cmd_arg(args, COUNT(args), path_join(root, L"clip.mp4").s);
+    T(proc_run(ffmpeg.s, args, 120000, 0, 0) == 0);
+    static PlayList l;
+    i32 d = play_list_dir(&l, root);
+    const i64 end = 30000000;
+    play_list_video(&l, d, "clip.mp4", 0, end);
+    for (i32 a = 0; a < 2; a++) {
+        play_list_lane(&l, a == 1 ? 1.f : 0.f);
+        l.lanes[a].stream = a;
+        play_list_audio(&l, d, "clip.mp4", 0, end);
+    }
+    static f32 pcm[800 * 2];
+    // Plays `secs` from `from` (a 60th of a second at a time): the picture's furthest from the sound, the blocks
+    // with no tone (after the first few, which hold the start), and where the clock and the picture got to
+    struct Run {
+        f64 worst_av_ms;
+        i32 quiet, frames;
+        i64 pos, shown, first;
+    };
+    auto run = [&](Play *p, i64 from, f64 secs) {
+        Run r = {};
+        play_seek(p, from);
+        i64 last = -1;
+        for (i32 step = 0; step < (i32)(secs * 60); step++) {
+            play_test_pull(p, pcm, 800);
+            r.pos = play_pos(p);
+            i64 t = play_test_shown(p);
+            if (t >= 0) {
+                if (!step) r.first = t;
+                f64 av = fabs((f64)(r.pos - t)) / 1000;
+                if (av > r.worst_av_ms) r.worst_av_ms = av;
+                if (t != last) r.frames++;
+                last = t, r.shown = t;
+            }
+            f32 peak = 0;
+            for (i32 i = 0; i < 800; i++) peak = ImMax(peak, fabsf(pcm[i * 2]));
+            if (step >= 6 && peak < 0.05f) r.quiet++;
+        }
+        return r;
+    };
+    Play *p = play_open(l, 0, true);
+    T(p != 0);
+    if (p) {
+        // Far into the file: the sound found by a seek in it, the tone heard from there, the picture with it
+        Run late = run(p, 20000000, 3);
+        printf("play clip from 20 s: first frame %.3f s, %d frames, at most %.1f ms off, %d quiet blocks\n",
+               late.first / 1e6, late.frames, late.worst_av_ms, late.quiet);
+        T(llabs(late.first - 20000000) < 17000 && late.frames >= 3 * 60 - 2);
+        T(late.worst_av_ms < 20 && late.quiet == 0);
+        // The silent stream only: nothing heard
+        play_lane_gain(p, 0, 1), play_lane_gain(p, 1, 0);
+        Run quiet = run(p, 5000000, 1);
+        T(quiet.quiet >= 60 - 6 - 1);
+        play_lane_gain(p, 0, 0), play_lane_gain(p, 1, 1);
+        // Twice the speed: 2 s of list time in a second, the tone still heard, the picture with the sound
+        play_set_rate(p, 2);
+        Run fast = run(p, 5000000, 1);
+        printf("play clip at 2x: 1 s played to %.3f s, picture %.3f s, at most %.1f ms off, %d quiet blocks\n",
+               fast.pos / 1e6, fast.shown / 1e6, fast.worst_av_ms, fast.quiet);
+        T(llabs(fast.pos - 7000000) < 60000 && fast.worst_av_ms < 40 && fast.quiet <= 2);
+        play_set_rate(p, 1);
+        // A step on and a step back from where it stands: each the frame next to it
+        play_seek(p, 10000000);
+        i64 at = play_test_shown(p);
+        play_seek(p, at + 16667);
+        i64 on = play_test_shown(p);
+        play_seek(p, on - 16667);
+        i64 back = play_test_shown(p);
+        printf("play clip steps: at %lld, on %lld, back %lld\n", at, on, back);
+        T(llabs(at - 10000000) < 17000 && on - at > 16000 && on - at < 17500 && back == at);
+        play_free(p);
+    }
+    play_list_free(&l);
+    remove_tree(root);
+}
+
 TEST(test_timeline_scrub)
 {
     timeBeginPeriod(1); // the drags tick at 240 Hz, as a fast monitor draws: Sleep(1) is 15.6 ms without this

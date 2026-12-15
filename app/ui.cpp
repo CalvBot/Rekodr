@@ -266,10 +266,7 @@ static void gpu_create_target()
 static bool gpu_init(HWND hwnd)
 {
     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
-    // Video support lets the player's Media Foundation decode straight into textures on this device; without it the
-    // window still works, but nothing plays.
-    HRESULT hr = D3D11CreateDevice(0, D3D_DRIVER_TYPE_HARDWARE, 0,
-                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels, 1,
+    HRESULT hr = D3D11CreateDevice(0, D3D_DRIVER_TYPE_HARDWARE, 0, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1,
                                    D3D11_SDK_VERSION, &g_gpu.device, 0, &g_gpu.context);
     if (FAILED(hr))
         hr = D3D11CreateDevice(0, D3D_DRIVER_TYPE_HARDWARE, 0, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1,
@@ -2231,9 +2228,9 @@ static ID3D11ShaderResourceView *gpu_texture(const u32 *pixels, i32 w, i32 h)
     return srv;
 }
 
-// A BGRA texture to fill again and again (UpdateSubresource), and its view; `target`: the media engine draws into
-// it too. False, with both 0, if either can't be made.
-static bool gpu_texture_bgra(i32 w, i32 h, bool target, ID3D11Texture2D **tex, ID3D11ShaderResourceView **srv)
+// A BGRA texture to fill again and again (UpdateSubresource), and its view. False, with both 0, if either can't be
+// made.
+static bool gpu_texture_bgra(i32 w, i32 h, ID3D11Texture2D **tex, ID3D11ShaderResourceView **srv)
 {
     *tex = 0;
     *srv = 0;
@@ -2246,7 +2243,7 @@ static bool gpu_texture_bgra(i32 w, i32 h, bool target, ID3D11Texture2D **tex, I
     d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     d.SampleDesc.Count = 1;
     d.Usage = D3D11_USAGE_DEFAULT;
-    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (target ? D3D11_BIND_RENDER_TARGET : 0);
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     if (FAILED(g_gpu.device->CreateTexture2D(&d, 0, tex))) return false;
     if (FAILED(g_gpu.device->CreateShaderResourceView(*tex, 0, srv))) {
         (*tex)->Release();

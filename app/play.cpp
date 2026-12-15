@@ -43,6 +43,8 @@ struct PlayClip {
 struct PlayLaneDef {
     i32       first, n; // its clips in PlayList::aclips
     f32       gain;
+    i32       stream;   // which of its files' audio streams it plays, counted among them; -1: the main one
+    bool      joined;   // its files carry on from each other (the buffer's segments): nothing skipped at their starts
     bool      fx;       // the mic's effects (sound) are run on it
     MicSound  sound;
 };
@@ -110,7 +112,7 @@ static i32 play_list_lane(PlayList *l, f32 gain = 1)
     if (l->lane_n == PLAY_LANES) return -1;
     PlayLaneDef &d = l->lanes[l->lane_n];
     d = {};
-    d.first = l->an, d.gain = gain;
+    d.first = l->an, d.gain = gain, d.stream = -1;
     return l->lane_n++;
 }
 
@@ -192,6 +194,7 @@ static void play_list_buffer(PlayList *l, const BufferIdx &b, const Path &buffer
         utf8_to_wide(st.dir, wdir, 128);
         i32 dir = play_list_dir(l, path_join(audio, wdir));
         if (play_list_lane(l) < 0) break;
+        l->lanes[l->lane_n - 1].joined = true;
         for (i32 i = st.first_seg; i < st.first_seg + st.seg_count; i++) {
             const AudioSeg &a = b.audio_segs[i];
             i64 at = st.start_us + opus_seg_first_us(a.start_us - st.start_us);
@@ -243,8 +246,10 @@ struct PlayLane {
     i64              clip_at, clip_end;
     bool             joins;     // the clip runs on into the next: one decoder reads both files, end to end
     f64              next_t;    // the list time of the clip's next sample
+    bool             joined;    // PlayLaneDef::joined
     f32             *pcm;       // decoded, 48 kHz stereo float
     i32              pcm_n, pcm_at;
+    f64              pcm_t;     // the file time of pcm's first sample, seconds from the stream's start; -1 unknown
     i64              dry_at, dry_until; // the open clip at dry_at ran dry: not read again before dry_until
     AVFilterGraph   *graph;     // the mic's effects
     AVFilterContext *src, *sink;
@@ -295,6 +300,7 @@ struct Play {
     volatile i32 quit;
     bool         manual; // no output thread: play_test_pull takes the sound, and the clock is what it took
     f64          end_t;  // the list's end, for a list with no picture
+    f64          rate;   // the speed: list time played in a second (under the lock; changed by a seek)
     // Where it plays, under the lock
     u32          gen;    // counts seeks; 0 until the first
     f64          seek_t;
@@ -317,6 +323,10 @@ struct Play {
     i32            q[PLAY_SLOTS]; // slots ahead of the one shown, in time order
     i32            q_n, cur;
     u32            cur_gen, v_end_gen; // the gen of the picture shown; the gen whose pictures have all come
+    i64            v_last_t;           // the list time of the picture thread's newest decoded frame,
+    u32            v_last_gen;         // and the seek it was for
+    u8             carry;              // how the picture thread goes on after seek carry_gen: 1 from the frames kept,
+    u32            carry_gen;          // 2 decoding on to it with no seek; 0 a seek in the file
     u32            shown_n; // pictures shown, counted
     // The sound
     PlayLane       lanes[PLAY_LANES];
@@ -341,7 +351,7 @@ static f64 play_time_at(const Play *p, i64 S)
 {
     i32 i = p->anchor_n - 1;
     while (i > 0 && p->anchors[i].S > S) i--;
-    return p->anchors[i].t + (f64)(S - p->anchors[i].S) * PLAY_US;
+    return p->anchors[i].t + (f64)(S - p->anchors[i].S) * PLAY_US * p->rate;
 }
 
 static void play_anchor_add(Play *p, i64 S, f64 t)
@@ -580,7 +590,17 @@ static DWORD WINAPI play_video_thread(void *arg)
         bool room = play_slot_free(p) >= 0;
         i32 vn = p->list.vn;
         ReleaseSRWLockShared(&p->lock);
-        if (g != gen) {
+        AcquireSRWLockShared(&p->lock);
+        u8 carry = p->carry_gen == g ? p->carry : 0;
+        ReleaseSRWLockShared(&p->lock);
+        if (g != gen && gen && carry) { // on from where the decoder is
+            gen = g;
+            if (carry == 2) { // on to the time; the newest frame decoded (held while seeking) shows if it's the one
+                target = (i64)st;
+                seeking = true;
+                if (pend) av_frame_free(&held), held = pend, held_t = pend_t, pend = 0;
+            } else av_frame_free(&held);
+        } else if (g != gen) {
             gen = g;
             av_frame_free(&held);
             av_frame_free(&pend);
@@ -623,10 +643,11 @@ static DWORD WINAPI play_video_thread(void *arg)
         if (!over) {
             f64 ft = scrub_t(v.d, fr);
             t = c.at_us + (i64)llround((ft - c.from_s) * 1e6);
-            AcquireSRWLockShared(&p->lock);
+            AcquireSRWLockExclusive(&p->lock);
             i64 limit = c.end_us;
             if (ci + 1 < p->list.vn && p->list.vclips[ci + 1].at_us < limit) limit = p->list.vclips[ci + 1].at_us;
-            ReleaseSRWLockShared(&p->lock);
+            if (p->gen == gen) p->v_last_t = t, p->v_last_gen = gen;
+            ReleaseSRWLockExclusive(&p->lock);
             if (ft < 0 || t < c.at_us - 500) { // before the clip
                 av_frame_free(&fr);
                 continue;
@@ -736,13 +757,15 @@ static void play_lane_graph_free(PlayLane *L)
     L->src = L->sink = 0;
 }
 
-// The lane's effects graph, from 48 kHz stereo float through `chain` back to it; its first sample plays at S0
-static bool play_lane_graph(PlayLane *L, const MicSound &sound, i64 S0)
+// The lane's graph, from 48 kHz stereo float through the mic's effects (`fx`) and the speed back to it; its first
+// sample plays at S0
+static bool play_lane_graph(PlayLane *L, const MicSound *fx, f64 rate, i64 S0)
 {
     play_lane_graph_free(L);
-    char chain[2048], spec[2300];
-    mic_chain(sound, chain, sizeof chain);
-    snprintf(spec, sizeof spec, "%s,aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo", chain);
+    char chain[2048] = "anull", tempo[48] = "", spec[2400];
+    if (fx) mic_chain(*fx, chain, sizeof chain);
+    if (rate != 1) snprintf(tempo, sizeof tempo, ",atempo=%.4f", rate);
+    snprintf(spec, sizeof spec, "%s%s,aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo", chain, tempo);
     L->graph = avfilter_graph_alloc();
     if (!L->graph) return false;
     L->graph->nb_threads = 1;
@@ -760,29 +783,40 @@ static bool play_lane_graph(PlayLane *L, const MicSound &sound, i64 S0)
     avfilter_inout_free(&ins);
     avfilter_inout_free(&outs);
     if (!ok) {
-        log_line("play: the mic's effects can't run (%s); the lane plays without them", spec);
+        log_line("play: the lane's graph can't run (%s); the lane plays without it", spec);
         play_lane_graph_free(L);
     }
     L->in_k = 0, L->S0 = S0;
     return ok;
 }
 
-static bool play_lane_open(PlayLane *L, const Path &path)
+// The file's audio stream that `stream` counts to (among its audio streams), or its main one for -1; -1 when none
+static i32 play_audio_stream(AVFormatContext *f, i32 stream)
+{
+    if (stream < 0) return av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, 0, 0);
+    for (u32 i = 0; i < f->nb_streams; i++)
+        if (f->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && !stream--) return (i32)i;
+    return -1;
+}
+
+static bool play_lane_open(PlayLane *L, const Path &path, i32 stream, bool joined)
 {
     play_lane_close(L);
     char u[MAX_PATH * 3];
     wide_to_utf8(path.s, u, sizeof u);
     const AVCodec *c = 0;
     bool ok = avformat_open_input(&L->f, u, 0, 0) >= 0 && avformat_find_stream_info(L->f, 0) >= 0 &&
-              (L->as = av_find_best_stream(L->f, AVMEDIA_TYPE_AUDIO, -1, -1, &c, 0)) >= 0 && c &&
+              (L->as = play_audio_stream(L->f, stream)) >= 0 &&
+              (c = avcodec_find_decoder(L->f->streams[L->as]->codecpar->codec_id)) &&
               (L->dec = avcodec_alloc_context3(c)) &&
               avcodec_parameters_to_context(L->dec, L->f->streams[L->as]->codecpar) >= 0;
     if (ok) {
         L->dec->thread_count = 1;
         L->dec->pkt_timebase = L->f->streams[L->as]->time_base;
-        // Nothing skipped at a file's start: a buffer segment's first sample is where its priming plays, and the
-        // next file a decoder goes on into carries on from it (as saves decode them)
-        L->dec->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
+        // Joined files skip nothing at their starts: a buffer segment's first sample is where its priming plays, and
+        // the next file a decoder goes on into carries on from it (as saves decode them)
+        if (joined) L->dec->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
+        L->joined = joined;
         AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
         ok = avcodec_open2(L->dec, c, 0) >= 0 &&
              swr_alloc_set_opts2(&L->swr, &stereo, AV_SAMPLE_FMT_FLT, PLAY_RATE, &L->dec->ch_layout,
@@ -833,6 +867,10 @@ static bool play_lane_decode(PlayLane *L)
     for (;;) {
         int e = avcodec_receive_frame(L->dec, L->fr);
         if (e >= 0) {
+            AVStream *st = L->f->streams[L->as];
+            i64 ts = L->fr->best_effort_timestamp;
+            i64 start = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
+            L->pcm_t = ts != AV_NOPTS_VALUE ? (ts - start) * av_q2d(st->time_base) : -1;
             i32 in = L->fr->nb_samples;
             i32 cap = PLAY_PCM;
             u8 *out = (u8 *)L->pcm;
@@ -865,9 +903,26 @@ static bool play_lane_decode(PlayLane *L)
     }
 }
 
+// The lane's open file moved to `s` seconds in (from its stream's start), its decoded sound from there in pcm and
+// `*skip` set to the samples of it before `s`. False when it can't be.
+static bool play_lane_seek(PlayLane *L, f64 s, i64 *skip)
+{
+    AVStream *st = L->f->streams[L->as];
+    i64 start = st->start_time != AV_NOPTS_VALUE ? st->start_time : 0;
+    i64 ts = start + av_rescale_q((i64)((s - 0.5) * 1e6), AVRational{1, 1000000}, st->time_base);
+    if (av_seek_frame(L->f, L->as, ts, AVSEEK_FLAG_BACKWARD) < 0) return false;
+    avcodec_flush_buffers(L->dec);
+    swr_close(L->swr);
+    if (swr_init(L->swr) < 0) return false;
+    L->eof = false;
+    if (!play_lane_decode(L) || L->pcm_t < 0) return false;
+    i64 k = (i64)llround((s - L->pcm_t) * PLAY_RATE);
+    *skip = k > 0 ? k : 0;
+    return true;
+}
+
 // Lane `li`'s sound from list time t, n samples, into `out` (stereo). The clip open plays on while the time runs
 // on from it; a clip that ends where the next starts (within 2 ms) goes straight on into it, sample for sample.
-// TODO: a seek far into a long file decodes from its start; seek in the file for library clips.
 static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
 {
     i32 done = 0;
@@ -880,6 +935,8 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
             i32 k = play_clip_at(p->list.aclips + d.first, d.n, (i64)(at_t + PLAY_US));
             PlayClip c = k < d.n ? p->list.aclips[d.first + k] : PlayClip{};
             Path path = k < d.n ? play_clip_path(p->list, c) : Path{};
+            i32 stream = d.stream;
+            bool joined = d.joined;
             ReleaseSRWLockShared(&p->lock);
             // Silent up to the next clip, or to the end of one that can't be read (an open one is tried again)
             i32 gap = n - done;
@@ -890,7 +947,7 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
             }
             bool dry = k < d.n && c.at_us == L->dry_at && now_us() < L->dry_until;
             bool open_ended = c.end_us >= INT64_MAX / 8;
-            if (k == d.n || c.at_us > at_t + PLAY_US / 2 || dry || !play_lane_open(L, path)) {
+            if (k == d.n || c.at_us > at_t + PLAY_US / 2 || dry || !play_lane_open(L, path, stream, joined)) {
                 if (k < d.n && !dry && c.at_us <= at_t + PLAY_US / 2) // unreadable
                     L->dry_at = c.at_us, L->dry_until = open_ended ? now_us() + 250000 : INT64_MAX;
                 memset(out + done * 2, 0, sizeof(f32) * 2 * gap);
@@ -903,6 +960,12 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
             ReleaseSRWLockShared(&p->lock);
             L->next_t = at_t;
             i64 skip = (i64)llround((at_t - c.at_us) / PLAY_US);
+            // Far into a file that isn't joined to others: found by a seek in it, not decoded from its start
+            if (!joined && skip > 2 * PLAY_RATE && !play_lane_seek(L, skip / (f64)PLAY_RATE, &skip)) {
+                L->dry_at = c.at_us, L->dry_until = now_us() + 250000;
+                play_lane_close(L);
+                continue;
+            }
             while (skip > 0) {
                 if (L->pcm_at == L->pcm_n && !play_lane_decode(L)) break;
                 i32 k2 = L->pcm_n - L->pcm_at;
@@ -934,9 +997,10 @@ static void play_lane_read(Play *p, PlayLane *L, i32 li, f64 t, i32 n, f32 *out)
             PlayClip c = join ? p->list.aclips[k] : PlayClip{};
             Path path = join ? play_clip_path(p->list, c) : Path{};
             bool joins = join && play_clip_joins(p->list, d, k);
+            i32 stream = d.stream;
             ReleaseSRWLockShared(&p->lock);
             f64 nt = L->next_t;
-            if (join && ((on && play_lane_next_file(L, path)) || play_lane_open(L, path))) {
+            if (join && ((on && play_lane_next_file(L, path)) || play_lane_open(L, path, stream, L->joined))) {
                 L->clip = k, L->clip_at = c.at_us, L->clip_end = c.end_us, L->joins = joins;
                 L->next_t = nt;
             } else {
@@ -971,13 +1035,17 @@ static void play_ring_put(PlayLane *L, i64 S, const f32 *in, i32 n)
     }
 }
 
+// The lanes started again at output sample S: their graphs where they have effects or the speed isn't 1
 static void play_lanes_reset(Play *p, i64 S)
 {
     for (i32 i = 0; i < p->lane_n; i++) {
         PlayLane *L = &p->lanes[i];
+        const PlayLaneDef &d = p->list.lanes[i];
         play_lane_close(L);
         L->next_t = 0, L->dry_at = 0;
-        if (L->graph) play_lane_graph(L, p->list.lanes[i].sound, S);
+        bool fx = d.fx && !mic_sound_plain(d.sound);
+        if (fx || p->rate != 1) play_lane_graph(L, fx ? &d.sound : 0, p->rate, S);
+        else play_lane_graph_free(L);
     }
 }
 
@@ -985,7 +1053,8 @@ static DWORD WINAPI play_feed_thread(void *arg)
 {
     Play *p = (Play *)arg;
     static const i32 B = PLAY_BLOCK;
-    f32 *buf = (f32 *)malloc(sizeof(f32) * 2 * B);
+    static const i32 B_IN = B * 2 + 2; // a block's list time at the fastest speed, in samples
+    f32 *buf = (f32 *)malloc(sizeof(f32) * 2 * B_IN);
     AVFrame *in = av_frame_alloc(), *got = av_frame_alloc();
     if (!buf || !in || !got) return 0;
     u32 gen = 0;
@@ -1004,7 +1073,7 @@ static DWORD WINAPI play_feed_thread(void *arg)
             need = short_one;
         }
         f64 t = 0;
-        i32 n = B;
+        i32 n = B, n_in = B;
         if (need) {
             t = play_time_at(p, fed);
             const PlayList &l = p->list;
@@ -1020,7 +1089,7 @@ static DWORD WINAPI play_feed_thread(void *arg)
                         }
                         i64 e = l.vclips[i].end_us;
                         if (i + 1 == l.vn || l.vclips[i + 1].at_us > e + PLAY_GAP_US) {
-                            i64 g = (i64)ceil((e - t) / PLAY_US);
+                            i64 g = (i64)ceil((e - t) / (PLAY_US * p->rate));
                             if (g < n) n = (i32)(g < 1 ? 1 : g);
                         }
                     }
@@ -1028,6 +1097,8 @@ static DWORD WINAPI play_feed_thread(void *arg)
                     p->end_S = fed;
                 }
             }
+            n_in = (i32)llround((play_time_at(p, fed + n) - t) / PLAY_US);
+            n_in = n_in < 1 ? 1 : n_in > B_IN ? B_IN : n_in;
         }
         ReleaseSRWLockExclusive(&p->lock);
         if (!need) {
@@ -1037,19 +1108,20 @@ static DWORD WINAPI play_feed_thread(void *arg)
         i64 ready[PLAY_LANES];
         for (i32 li = 0; li < p->lane_n; li++) {
             PlayLane *L = &p->lanes[li];
-            play_lane_read(p, L, li, t, n, buf);
+            memset(buf, 0, sizeof(f32) * 2 * B_IN);
+            play_lane_read(p, L, li, t, n_in, buf);
             ready[li] = fed + n;
             if (!L->graph) {
                 play_ring_put(L, fed, buf, n);
                 continue;
             }
             av_frame_unref(in);
-            in->format = AV_SAMPLE_FMT_FLT, in->sample_rate = PLAY_RATE, in->nb_samples = n;
+            in->format = AV_SAMPLE_FMT_FLT, in->sample_rate = PLAY_RATE, in->nb_samples = n_in;
             av_channel_layout_default(&in->ch_layout, 2);
             in->pts = L->in_k;
-            L->in_k += n;
+            L->in_k += n_in;
             if (av_frame_get_buffer(in, 0) < 0) continue;
-            memcpy(in->data[0], buf, sizeof(f32) * 2 * n);
+            memcpy(in->data[0], buf, sizeof(f32) * 2 * n_in);
             av_buffersrc_add_frame(L->src, in);
             AVRational tb = av_buffersink_get_time_base(L->sink);
             i64 top = L->S0;
@@ -1199,8 +1271,9 @@ static DWORD WINAPI play_out_thread(void *arg)
     Play *p = (Play *)arg;
     CoInitializeEx(0, COINIT_MULTITHREADED);
     PlayOut &o = p->out;
-    bool dev = play_out_open(&o);
-    if (!dev) log_line("play: no sound device; a timer keeps the time");
+    // A list with no sound keeps its time by a timer, with no device opened for it
+    bool dev = p->lane_n && play_out_open(&o);
+    if (!dev && p->lane_n) log_line("play: no sound device; a timer keeps the time");
     f32 *buf = (f32 *)malloc(sizeof(f32) * 2 * PLAY_RATE);
     u32 gen = 0;
     while (!p->quit && buf) {
@@ -1296,15 +1369,19 @@ static DWORD WINAPI play_out_thread(void *arg)
 // ---------------------------------------------------------------------------------------------------------------
 // What the window and the tests call
 
+static void play_show(Play *p);
+
 // A Play of `l`, its picture opened on `ui` (the window's device; 0: none shown). Parked nowhere until play_seek.
-// `manual`: no sound device; play_test_pull takes the sound.
-static Play *play_open(const PlayList &l, ID3D11Device *ui, bool manual = false)
+// `manual`: no sound device; play_test_pull takes the sound. Any thread may make one; it is drawn once play_show is
+// called on the window's (play_open does both).
+static Play *play_create(const PlayList &l, ID3D11Device *ui, bool manual = false)
 {
     Play *p = (Play *)calloc(1, sizeof(Play));
     if (!p) return 0;
     InitializeSRWLock(&p->lock);
     play_list_copy(&p->list, l);
     p->manual = manual;
+    p->rate = 1;
     p->cur = -1;
     p->end_S = INT64_MAX;
     for (i32 i = 0; i < l.an; i++)
@@ -1315,7 +1392,6 @@ static Play *play_open(const PlayList &l, ID3D11Device *ui, bool manual = false)
         L->clip = -1;
         L->gain = L->mix_gain = L->ramp_to = l.lanes[i].gain;
         L->ring = (f32 *)calloc((size_t)PLAY_RING * 2, sizeof(f32));
-        if (l.lanes[i].fx && !mic_sound_plain(l.lanes[i].sound)) play_lane_graph(L, l.lanes[i].sound, 0);
     }
     if (ui) {
         p->ui = ui;
@@ -1328,11 +1404,23 @@ static Play *play_open(const PlayList &l, ID3D11Device *ui, bool manual = false)
     p->thread[0] = CreateThread(0, 0, play_video_thread, p, 0, 0);
     p->thread[1] = CreateThread(0, 0, play_feed_thread, p, 0, 0);
     if (!manual) p->thread[2] = CreateThread(0, 0, play_out_thread, p, 0, 0);
+    return p;
+}
+
+// The window's drawing holds its pictures from the decode device (play_render_begin)
+static void play_show(Play *p)
+{
     for (i32 i = 0; i < COUNT(g_plays); i++)
         if (!g_plays[i]) {
             g_plays[i] = p;
             break;
         }
+}
+
+static Play *play_open(const PlayList &l, ID3D11Device *ui, bool manual = false)
+{
+    Play *p = play_create(l, ui, manual);
+    if (p) play_show(p);
     return p;
 }
 
@@ -1372,11 +1460,55 @@ static void play_free(Play *p)
     free(p);
 }
 
+// After a seek to t (under the lock): the frames decoded for the seek before that are at and after t are kept, with
+// the frame showing at t, and the picture thread goes on from them; or, with t a little past its newest frame, it
+// decodes on to t. Either needs no seek in the file, so a step or a short move on is quick.
+static void play_carry(Play *p, u32 old, i64 t)
+{
+    p->carry = 0;
+    p->carry_gen = p->gen;
+    if (!old) return;
+    i32 f[PLAY_SLOTS + 1], n = 0; // the old seek's frames, in time order
+    if (p->cur >= 0 && p->cur_gen == old) f[n++] = p->cur;
+    for (i32 i = 0; i < p->q_n; i++)
+        if (p->slots[p->q[i]].gen == old) f[n++] = p->q[i];
+    i32 at = -1;
+    for (i32 i = 0; i < n; i++)
+        if (p->slots[f[i]].t <= t + 500) at = i;
+    bool ended = p->v_end_gen == old;
+    // Covered: a frame shows at t and the next is decoded too (or there are no more)
+    if (at >= 0 && (at + 1 < n || (ended && t - p->slots[f[at]].t < 100000))) {
+        for (i32 i = at; i < n; i++) p->slots[f[i]].gen = p->gen;
+        if (f[at] == p->cur) p->cur_gen = p->gen;
+        if (ended) p->v_end_gen = p->gen;
+        p->carry = 1;
+    } else if (!ended && p->v_last_gen == old && t > p->v_last_t && t - p->v_last_t < 1000000) {
+        p->carry = 2;
+    }
+}
+
+static DWORD WINAPI play_free_work(void *arg)
+{
+    play_free((Play *)arg);
+    return 0;
+}
+
+// As play_free, its threads let go of on a pool thread so the window doesn't wait for them
+static void play_free_later(Play *p)
+{
+    if (!p) return;
+    for (i32 i = 0; i < COUNT(g_plays); i++)
+        if (g_plays[i] == p) g_plays[i] = 0;
+    if (!QueueUserWorkItem(play_free_work, p, WT_EXECUTELONGFUNCTION)) play_free(p);
+}
+
 // Parks at list time t: its picture and sound decoded there, ready for Play
 static void play_seek(Play *p, i64 t)
 {
     AcquireSRWLockExclusive(&p->lock);
+    u32 old = p->gen;
     p->gen++;
+    play_carry(p, old, t);
     p->seek_t = (f64)t;
     p->seek_S = p->written;
     p->base_S = p->clock_S = p->written;
@@ -1411,6 +1543,18 @@ static i64 play_pos(Play *p, bool *ended = 0)
     return t;
 }
 
+// The speed (list time played in a second); play goes on from where it is
+static void play_set_rate(Play *p, f64 rate)
+{
+    i64 t = play_pos(p);
+    AcquireSRWLockExclusive(&p->lock);
+    bool same = p->rate == rate;
+    p->rate = rate;
+    bool parked = p->gen != 0;
+    ReleaseSRWLockExclusive(&p->lock);
+    if (!same && parked) play_seek(p, t);
+}
+
 static void play_lane_gain(Play *p, i32 lane, f32 gain)
 {
     if (lane >= 0 && lane < p->lane_n) p->lanes[lane].gain = gain;
@@ -1434,8 +1578,9 @@ static void play_set_list(Play *p, const PlayList &l)
 }
 
 // The picture to show now (0 when there is none yet), its size, and when the next is due (now_us time; 0: none
-// waiting). The window draws it between play_render_begin and play_render_end.
-static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_us = 0)
+// waiting); with `keep`, the one before a seek shows until the seek's own is in. The window draws it between
+// play_render_begin and play_render_end.
+static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_us = 0, bool keep = false)
 {
     AcquireSRWLockExclusive(&p->lock);
     i64 S = play_heard(p);
@@ -1452,10 +1597,10 @@ static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_
     }
     if (due_us) *due_us = 0;
     if (due_us && p->running) { // the next picture's time; with none decoded yet, soon again
-        f64 ahead = p->q_n ? p->slots[p->q[0]].t - pos : 5000;
+        f64 ahead = p->q_n ? (p->slots[p->q[0]].t - pos) / p->rate : 5000;
         *due_us = now_us() + (ahead > 0 ? (i64)ahead : 0);
     }
-    i32 c = p->cur_gen == p->gen ? p->cur : -1; // a picture from before a seek is not shown
+    i32 c = p->cur_gen == p->gen || keep ? p->cur : -1; // a picture from before a seek shows only if kept
     ReleaseSRWLockExclusive(&p->lock);
     if (moved) SetEvent(p->v_wake);
     if (c < 0 || !p->ui1) return 0;
@@ -1499,6 +1644,15 @@ static bool play_running(Play *p)
     bool on = p->running;
     ReleaseSRWLockShared(&p->lock);
     return on;
+}
+
+// Whether the picture where it was last moved to is in (or there is none to come)
+static bool play_settled(Play *p)
+{
+    AcquireSRWLockShared(&p->lock);
+    bool ok = p->gen && (p->cur_gen == p->gen || p->v_end_gen == p->gen);
+    ReleaseSRWLockShared(&p->lock);
+    return ok;
 }
 
 // Around the window's drawing: the pictures shown are held from the decode device meanwhile

@@ -1,15 +1,10 @@
-// The video player the library and the editor share: one file through Media Foundation into a texture on the UI's
-// D3D11 device, drawn as an ImGui image.
+// The video player the library and the editor share: one file played by play.cpp's engine (the picture decoded on
+// the GPU into a texture the window draws, every audio track a lane of its own with its own volume), drawn as an
+// ImGui image. The file is read for what's in it on a thread of its own first (PlayerProbe), so opening a long
+// recording never holds the window.
 //
-// Why the Media Engine (IMFMediaEngine in frame-server mode) and not a Source Reader: the engine does the audio
-// output, the A/V clock and seeking itself, and still decodes on the GPU straight into a texture through the DXGI
-// device manager. A Source Reader hands over decoded frames and samples, and we'd have to write the WASAPI
-// renderer, the clock and the frame pacing. The engine's one limit is that it plays one audio track at a time and
-// can't make it louder than recorded; the editor works round the first by playing each track on its own
-// audio-only engine (see player_set_tracks), and the second is fine for a preview.
-//
-// Media Foundation calls PlayerNotify on its own threads; that only posts EV_LIBRARY events, and everything else
-// happens on the main thread (player_on_media, player_update).
+// Advanced plays each audio track on its own audio-only Media Engine, each moved to its own item (player_set_tracks);
+// Media Foundation calls PlayerNotify on its own threads, which only posts EV_LIBRARY events for the main thread.
 
 // EV_LIBRARY sub-kinds (`a`), shared with library.cpp.
 enum LibEventKind : i64 {
@@ -44,8 +39,6 @@ static bool sync_drifted(f64 at, f64 want, f64 moved, f64 now)
 
 struct MediaFoundation {
     bool                        started, failed;
-    IMFDXGIDeviceManager       *dxgi;
-    UINT                        token;
     IMFMediaEngineClassFactory *factory;
 };
 
@@ -80,17 +73,7 @@ struct PlayerNotify : IMFMediaEngineNotify {
             SetEvent((HANDLE)param1);
             return S_OK;
         }
-        // Only what the main thread acts on: TIMEUPDATE and PROGRESS come many times a second.
-        switch (event) {
-        case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA:
-        case MF_MEDIA_ENGINE_EVENT_ERROR:
-        case MF_MEDIA_ENGINE_EVENT_ENDED:
-        case MF_MEDIA_ENGINE_EVENT_SEEKED:
-        case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:
-        case MF_MEDIA_ENGINE_EVENT_PLAYING:
-        case MF_MEDIA_ENGINE_EVENT_PAUSE: break;
-        default: return S_OK;
-        }
+        if (event != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) return S_OK; // the one the main thread acts on
         Event e = {};
         e.kind = EV_LIBRARY;
         e.a = LIB_EV_MEDIA;
@@ -110,15 +93,6 @@ static bool mf_init()
     g_mf.failed = true;
     HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     if (FAILED(hr)) { log_line("player: MFStartup failed (0x%08x)", (u32)hr); return false; }
-    // Media Foundation decodes on the UI's device from its own threads, so the device's context must lock.
-    ID3D11Multithread *mt = 0;
-    if (SUCCEEDED(g_gpu.context->QueryInterface(IID_PPV_ARGS(&mt)))) {
-        mt->SetMultithreadProtected(TRUE);
-        mt->Release();
-    }
-    hr = MFCreateDXGIDeviceManager(&g_mf.token, &g_mf.dxgi);
-    if (SUCCEEDED(hr)) hr = g_mf.dxgi->ResetDevice(g_gpu.device, g_mf.token);
-    if (FAILED(hr)) { log_line("player: the DXGI device manager failed (0x%08x)", (u32)hr); return false; }
     hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&g_mf.factory));
     if (FAILED(hr)) { log_line("player: no Media Engine (0x%08x)", (u32)hr); return false; }
     g_mf.failed = false;
@@ -126,19 +100,17 @@ static bool mf_init()
     return true;
 }
 
-static IMFMediaEngine *player_engine(Player *p, i32 slot, bool audio_only)
+// An audio-only engine on the player's file, for track engine `slot` (1 on)
+static IMFMediaEngine *player_engine(Player *p, i32 slot)
 {
+    if (!mf_init()) return 0;
     PlayerNotify *n = new PlayerNotify;
     n->tag = player_tag(*p, slot);
     IMFAttributes *attr = 0;
-    MFCreateAttributes(&attr, 3);
+    MFCreateAttributes(&attr, 1);
     attr->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, (IMFMediaEngineNotify *)n);
-    if (!audio_only) {
-        attr->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, g_mf.dxgi);
-        attr->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
-    }
     IMFMediaEngine *e = 0;
-    HRESULT hr = g_mf.factory->CreateInstance(audio_only ? MF_MEDIA_ENGINE_AUDIOONLY : 0, attr, &e);
+    HRESULT hr = g_mf.factory->CreateInstance(MF_MEDIA_ENGINE_AUDIOONLY, attr, &e);
     attr->Release();
     n->Release();
     if (FAILED(hr)) {
@@ -178,8 +150,8 @@ static void player_clear_tracks(Player *p)
     p->track_engine_count = 0;
 }
 
-// Stepping back. The engine goes back only by an exact seek, which decodes from the keyframe before (one every 2 s
-// in Rekodr's footage) and takes up to half a second. So once the library's player has stood paused a moment, an
+// Stepping back. The engine goes back only by a seek, which decodes from the keyframe before (one every 2 s in
+// Rekodr's footage) and takes up to half a second. So once the library's player has stood paused a moment, an
 // export worker decodes the frames just before where it stands (export_frames), and they are kept here. A step back
 // shows the one before from them at once, in place of the engine's picture, and the engine stays where it is until
 // it plays or moves. When the steps near the oldest frame held, the ones before it are fetched and held in front of
@@ -325,7 +297,7 @@ static void step_show(Player *p, i32 i)
         gpu_release(s->tex);
         s->srv = 0;
         s->tex = 0;
-        if (!gpu_texture_bgra(w, h, false, &s->tex, &s->srv)) return;
+        if (!gpu_texture_bgra(w, h, &s->tex, &s->srv)) return;
         s->tex_w = w;
         s->tex_h = h;
     }
@@ -392,7 +364,7 @@ static bool step_update(Player *p)
 {
     if (p->id != 0 || !p->loaded || !p->frame_ready || !p->width) return false;
     f64 now = ImGui::GetTime();
-    bool still = p->paused && !p->seeking && !p->has_seek && !p->scrubbing && !p->engine->IsSeeking();
+    bool still = p->paused && !p->seeking && !p->scrubbing;
     if (!p->step) {
         if (!still) return false;
         p->step = (StepCache *)calloc(1, sizeof *p->step);
@@ -416,8 +388,8 @@ static bool step_update(Player *p)
 }
 
 // Scrubbing: while a scrub bar or playhead is held, the picture comes from the scrub worker (export.cpp's g_scrub,
-// shared with the Timeline) instead of from the engine seeking. A paused engine seeks once, exactly, when it's let
-// go; the scrub's picture stays up until the engine's frame from there is in.
+// shared with the Timeline) instead of from the engine seeking. A paused engine seeks once when it's let go; the
+// scrub's picture stays up until the engine's frame from there is in.
 static const i32 PSCRUB_W = 1280, PSCRUB_H = 720;
 static const f32 PSCRUB_NEAR = 0.1f;   // a picture kept this close will do while the drag goes on
 static const f64 PSCRUB_SETTLE = 1.0;  // the longest a near picture waits for the engine after it's let go
@@ -534,7 +506,7 @@ static void pscrub_update(Player *p, bool engine_frame)
             gpu_release(s->tex);
             s->srv = 0;
             s->tex = 0;
-            if (gpu_texture_bgra(w, h, false, &s->tex, &s->srv)) s->tex_w = w, s->tex_h = h;
+            if (gpu_texture_bgra(w, h, &s->tex, &s->srv)) s->tex_w = w, s->tex_h = h;
         }
         if (s->tex) {
             g_gpu.context->UpdateSubresource(s->tex, 0, 0, px, (UINT)w * 4, 0);
@@ -550,7 +522,7 @@ static void pscrub_update(Player *p, bool engine_frame)
         s->settle_since = now;
     }
     if (s->settling) {
-        bool seeking = p->seeking || p->has_seek || p->engine->IsSeeking();
+        bool seeking = p->seeking;
         bool waited = !s->exact && now - s->settle_since > PSCRUB_SETTLE; // an exact one stays till the engine's
         if ((!seeking && engine_frame) || waited) s->active = s->shown = false;
     }
@@ -574,27 +546,95 @@ static ID3D11ShaderResourceView *player_picture(const Player &p)
     return p.srv && p.frame_ready ? p.srv : 0;
 }
 
+// The file read for what's in it and its play list (the video, and each audio track a lane) made into an engine,
+// on a thread of its own, since that takes a while (a decode device of its own). If the player lets it go first, the
+// thread frees it.
+struct PlayerProbe {
+    Path          path;
+    bool          sound;
+    f32           gain[MEDIA_MAX_TRACKS];
+    f64           rate;
+    bool          ok;
+    char          err[256];
+    f64           duration;
+    i32           w, h;   // the video's; 0 with none
+    i32           audio;  // audio streams
+    Play         *eng;
+    volatile LONG state;  // 0 working, 1 done, 2 let go
+};
+
+static DWORD WINAPI player_probe_thread(void *arg)
+{
+    PlayerProbe *r = (PlayerProbe *)arg;
+    MediaProbe *m = (MediaProbe *)calloc(1, sizeof *m);
+    if (m && media_probe(r->path, m, r->err, sizeof r->err)) {
+        r->ok = true;
+        r->duration = m->duration > 0 ? m->duration : 0;
+        for (i32 i = 0; i < m->stream_count; i++) {
+            const MediaStreamInfo &st = m->streams[i];
+            if (st.type == 'v' && !st.cover && !r->w) r->w = st.width, r->h = st.height;
+            if (st.type == 'a' && r->audio < MEDIA_MAX_TRACKS) r->audio++;
+        }
+    } else if (!m) str_set(r->err, "out of memory");
+    free(m);
+    if (r->ok) {
+        PlayList l = {};
+        Path dir = r->path;
+        wchar_t *slash = wcsrchr(dir.s, L'\\');
+        char name[MAX_PATH * 3];
+        wide_to_utf8(slash ? slash + 1 : r->path.s, name, sizeof name);
+        if (slash) *slash = 0;
+        i32 d = play_list_dir(&l, dir);
+        i64 end = r->duration > 0 ? (i64)llround(r->duration * 1e6) : 24ll * 3600 * 1000000;
+        if (r->w) play_list_video(&l, d, name, 0, end);
+        for (i32 a = 0; r->sound && a < r->audio; a++) {
+            if (play_list_lane(&l, r->gain[a]) < 0) break;
+            l.lanes[l.lane_n - 1].stream = a;
+            play_list_audio(&l, d, name, 0, end);
+        }
+        r->eng = play_create(l, g_gpu.device);
+        play_list_free(&l);
+        if (r->eng && r->rate != 1) play_set_rate(r->eng, r->rate);
+        if (!r->eng) r->ok = false, str_set(r->err, "the player couldn't start");
+    }
+    if (InterlockedCompareExchange(&r->state, 1, 0) == 2) {
+        play_free(r->eng);
+        free(r);
+        return 0;
+    }
+    lib_wake_post();
+    return 0;
+}
+
+static void player_probe_let_go(Player *p)
+{
+    PlayerProbe *r = p->probe;
+    p->probe = 0;
+    if (r && InterlockedCompareExchange(&r->state, 2, 0) == 1) {
+        play_free_later(r->eng);
+        free(r);
+    }
+}
+
 static void player_close(Player *p)
 {
     step_free(p);
     pscrub_free(p);
-    if (!p->open && !p->engine) return;
+    player_probe_let_go(p);
+    if (!p->open) return;
     player_clear_tracks(p);
-    if (p->engine_ex) p->engine_ex->Release();
-    engine_free(&p->engine);
-    gpu_release(p->srv);
-    gpu_release(p->tex);
+    play_free_later(p->eng);
     g_app.ui.animating &= ~(1u << p->id);
     u8 id = p->id;
     u32 gen = p->gen;
     *p = {};
     p->id = id;
-    p->gen = gen + 1; // late events from this file are dropped
+    p->gen = gen + 1;
 }
 
-// Opens `path` and starts at `start` seconds; plays at once if `autoplay`. Returns false (with p->error) if Media
-// Foundation isn't there.
-static bool player_open(Player *p, const Path &path, f64 start, bool autoplay)
+// Opens `path` and starts at `start` seconds; plays at once if `autoplay`. `sound`: its audio tracks are played (the
+// first at full volume, the rest silent until player_gain says otherwise). False with p->error when it can't start.
+static bool player_open(Player *p, const Path &path, f64 start, bool autoplay, bool sound = true)
 {
     player_close(p);
     p->gen++;
@@ -603,17 +643,25 @@ static bool player_open(Player *p, const Path &path, f64 start, bool autoplay)
     p->start_at = start;
     p->autoplay = autoplay;
     p->paused = true;
-    p->sound = 0;
-    if (!mf_init()) {
-        str_set(p->error, "Media Foundation isn't available, so this can't play here.");
-        return false;
-    }
-    p->engine = player_engine(p, 0, false);
-    if (!p->engine) {
+    p->sound = sound;
+    p->gain[0] = 1;
+    PlayerProbe *r = (PlayerProbe *)calloc(1, sizeof *r);
+    if (!r) {
         str_set(p->error, "Couldn't start the video player.");
         return false;
     }
-    p->engine->QueryInterface(IID_PPV_ARGS(&p->engine_ex));
+    r->path = path;
+    r->sound = sound;
+    memcpy(r->gain, p->gain, sizeof r->gain);
+    r->rate = p->rate > 0 ? p->rate : 1;
+    HANDLE th = CreateThread(0, 0, player_probe_thread, r, 0, 0);
+    if (!th) {
+        free(r);
+        str_set(p->error, "Couldn't start the video player.");
+        return false;
+    }
+    CloseHandle(th);
+    p->probe = r;
     char p8[MAX_PATH * 3];
     wide_to_utf8(path.s, p8, sizeof p8);
     log_line("player %d: open %s at %.2f s", p->id, p8, start);
@@ -621,76 +669,66 @@ static bool player_open(Player *p, const Path &path, f64 start, bool autoplay)
     return true;
 }
 
-// Which of the engine's streams are audio, in order. The MP4s Rekodr writes have the video first.
-static void player_find_audio(Player *p)
+static void player_play(Player *p);
+
+// The file read and its engine made: parked where it starts. Gains and the speed set meanwhile are handed on.
+static void player_start(Player *p)
 {
-    p->audio_count = 0;
-    if (!p->engine_ex) return;
-    DWORD n = 0;
-    p->engine_ex->GetNumberOfStreams(&n);
-    bool typed = false;
-    for (DWORD i = 0; i < n && p->audio_count < MEDIA_MAX_TRACKS; i++) {
-        PROPVARIANT v;
-        PropVariantInit(&v);
-        if (SUCCEEDED(p->engine_ex->GetStreamAttribute(i, MF_MT_MAJOR_TYPE, &v)) && v.vt == VT_CLSID && v.puuid) {
-            typed = true;
-            if (*v.puuid == MFMediaType_Audio) p->audio_stream[p->audio_count++] = (i32)i;
-        }
-        PropVariantClear(&v);
+    PlayerProbe *r = p->probe;
+    p->probe = 0;
+    if (!r->ok) {
+        snprintf(p->error, sizeof p->error, "This file couldn't be played (%s).", r->err);
+        log_line("player %d: can't play: %s", p->id, r->err);
+        free(r);
+        return;
     }
-    if (!typed)
-        for (DWORD i = 1; i < n && p->audio_count < MEDIA_MAX_TRACKS; i++) p->audio_stream[p->audio_count++] = (i32)i;
+    p->duration = r->duration;
+    p->width = (u32)r->w, p->height = (u32)r->h;
+    p->audio_count = r->audio;
+    p->eng = r->eng;
+    free(r);
+    play_show(p->eng);
+    for (i32 a = 0; a < p->audio_count; a++) play_lane_gain(p->eng, a, p->gain[a]);
+    play_set_rate(p->eng, p->rate > 0 ? p->rate : 1);
+    p->loaded = true;
+    f64 t = p->start_at > 0 ? p->start_at : 0;
+    p->start_at = 0;
+    p->pos = t;
+    play_seek(p->eng, (i64)llround(t * 1e6));
+    p->seeking = true;
+    log_line("player %d: %ux%u, %.2f s, %d audio streams", p->id, p->width, p->height, p->duration, p->audio_count);
+    if (p->autoplay) player_play(p);
 }
 
-// Plays only audio track `track` on `e` (0 = the first, which is the Mix in Rekodr's files).
-static void engine_pick_audio(IMFMediaEngine *e, const Player &p, i32 track)
+// Audio track `track`'s volume: 1 as recorded, louder above it
+static void player_gain(Player *p, i32 track, f32 v)
 {
-    IMFMediaEngineEx *ex = 0;
-    if (FAILED(e->QueryInterface(IID_PPV_ARGS(&ex)))) return;
-    for (i32 i = 0; i < p.audio_count; i++) ex->SetStreamSelection(p.audio_stream[i], i == track);
-    ex->ApplyStreamSelections();
-    ex->Release();
-}
-
-static void player_set_sound(Player *p, i32 track)
-{
-    if (track < 0 || track >= p->audio_count) track = 0;
-    p->sound = track;
-    if (p->engine && p->loaded && p->audio_count > 1) engine_pick_audio(p->engine, *p, track);
+    if (track < 0 || track >= MEDIA_MAX_TRACKS) return;
+    p->gain[track] = v;
+    if (p->eng) play_lane_gain(p->eng, track, v);
 }
 
 static void player_seek(Player *p, f64 t)
 {
-    if (!p->engine) return;
+    if (!p->open) return;
     if (p->step) p->step->shown = -1;
     f64 end = p->duration > 0 ? p->duration : t;
     if (t > end) t = end;
     if (t < 0) t = 0;
     p->pos = t;
     p->ended = false;
-    p->clock_from = t;
-    p->clock_moved = false;
-    p->frame_pts = -1;
     if (p->scrubbing && p->loaded) {
         pscrub_want(p, t, false);
         if (p->paused) return; // the engine moves once it's let go
     }
-    // Let go: the scrub worker's exact frame shows until the engine's seek (which can take a second) lands
+    // Let go: the scrub worker's exact frame shows until the engine's picture from there is in
     if (p->loaded && p->paused && p->scrub && p->scrub->active) pscrub_want(p, t, true);
-    if (!p->loaded || p->engine->IsSeeking()) { // one at a time, the newest wins
-        if (!p->loaded) p->start_at = t;
-        else { p->has_seek = true; p->seek_to = t; }
+    if (!p->eng) {
+        p->start_at = t;
         return;
     }
-    p->has_seek = false;
+    play_seek(p->eng, (i64)llround(t * 1e6));
     p->seeking = true;
-    if (p->scrubbing && p->engine_ex) p->engine_ex->SetCurrentTimeEx(t, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE);
-    else p->engine->SetCurrentTime(t);
-    for (i32 i = 0; i < p->track_engine_count && !p->tracks_free; i++)
-        if (p->track_engine[i]) {
-            p->track_engine[i]->SetCurrentTime(t);
-            p->track_synced[i] = ImGui::GetTime();
-        }
     ui_wake(6);
 }
 
@@ -724,9 +762,8 @@ static f64 player_track_pos(const Player &p, i32 i)
 
 static void player_play(Player *p)
 {
-    if (!p->engine) return;
     p->autoplay = true;
-    if (!p->loaded) return;
+    if (!p->eng) return;
     if (p->step) { // the engine goes on from the frame on show; the frames held are let go
         if (p->step->shown >= 0) player_seek(p, p->pos);
         step_let_go(p->step);
@@ -735,26 +772,24 @@ static void player_play(Player *p)
     // The editor plays its trimmed range: from outside it, start again at its start.
     if (p->stop_at > 0 && (p->pos >= p->stop_at - 0.02 || p->pos < p->loop_from - 0.02)) player_seek(p, p->loop_from);
     else if (p->ended || (p->duration > 0 && p->pos >= p->duration - 0.02)) player_seek(p, p->loop_from);
-    p->engine->Play();
+    play_run(p->eng, true);
     p->paused = false;
-    p->clock_from = p->pos;
-    p->clock_moved = false;
     ui_wake();
 }
 
 static void player_pause(Player *p)
 {
     p->autoplay = false;
-    if (!p->engine) return;
-    p->engine->Pause();
+    if (!p->eng) return;
+    play_run(p->eng, false);
     p->paused = true;
     ui_wake();
 }
 
-// Pauses and steps one frame (dir 1 forward, -1 back). Forward is the engine's FrameStep, which decodes just the
-// next frame (about 11 ms). Back is from the frames held (step_back), or while there are none, an exact seek: the
+// Pauses and steps one frame (dir 1 forward, -1 back). Forward is a move to the next frame, which the engine has
+// decoded already where it stands. Back is from the frames held (step_back), or while there are none, a seek: the
 // engine decodes from the keyframe before it (one every 2 s in Rekodr's footage) up to the frame, so it takes
-// longer the further the frame is past its keyframe. FrameStep can't go back.
+// longer the further the frame is past its keyframe.
 static void player_step(Player *p, i32 dir, f64 fps)
 {
     player_pause(p);
@@ -768,21 +803,20 @@ static void player_step(Player *p, i32 dir, f64 fps)
             return;
         }
     }
-    if (dir > 0 && s && s->shown >= 0) {
+    if (dir > 0 && s && s->shown >= 0 && p->eng) {
         // On through the frames held, then back to the engine's picture where it is
         i32 i = s->shown + 1;
         i32 n = step_n(*s);
         f64 dt = step_dt(*s), next = i < n ? step_t(*s, i) : step_t(*s, s->shown) + dt;
-        f64 e = p->engine->GetCurrentTime();
+        f64 e = play_pos(p->eng) / 1e6;
         if (i < n && next < e - 0.5 * dt) {
             step_show(p, i);
             // Near the last frame held, the engine goes out of sight to the frame after it, to be there in time
             f64 after = step_t(*s, n - 1) + dt;
-            if (n - i <= STEP_AHEAD && fabs(after - e) >= 0.5 * dt && !p->seeking && !p->has_seek &&
-                !p->engine->IsSeeking()) {
+            if (n - i <= STEP_AHEAD && fabs(after - e) >= 0.5 * dt && !p->seeking) {
                 p->seeking = true;
                 s->ahead = after;
-                p->engine->SetCurrentTime(after);
+                play_seek(p->eng, (i64)llround(after * 1e6));
             }
         } else if (p->seeking && fabs(next - s->ahead) < 0.5 * dt) {
             // the engine isn't there yet: the step waits on the last frame held
@@ -793,12 +827,9 @@ static void player_step(Player *p, i32 dir, f64 fps)
         } else player_seek(p, next);
         return;
     }
-    if (dir > 0 && p->engine_ex && p->loaded && !p->has_seek && !p->engine->IsSeeking() && !p->ended) {
-        p->engine_ex->FrameStep(TRUE);
-        ui_wake(6);
-        return;
-    }
-    player_seek(p, p->pos + dir / (fps > 1 ? fps : 60));
+    // From the frame on show, so a frame rate that isn't quite the file's doesn't land on the same frame again
+    i64 shown = p->eng && !p->seeking ? play_shown_t(p->eng) : 0;
+    player_seek(p, (shown > 0 ? shown / 1e6 : p->pos) + dir / (fps > 1 ? fps : 60));
 }
 
 static void player_toggle(Player *p)
@@ -807,24 +838,22 @@ static void player_toggle(Player *p)
     else player_pause(p);
 }
 
-// Playback speed (1 = normal), for the video and every track engine.
+// Playback speed (1 = normal), for the picture, the sound and every track engine.
 static void player_set_rate(Player *p, f32 rate)
 {
     p->rate = rate;
-    if (p->engine) p->engine->SetPlaybackRate(rate);
+    if (p->eng) play_set_rate(p->eng, rate > 0 ? rate : 1);
     for (i32 i = 0; i < p->track_engine_count; i++)
         if (p->track_engine[i]) p->track_engine[i]->SetPlaybackRate(rate);
 }
 
-// The editor: each of `tracks` gets its own audio-only engine, so each has its own volume; the video's engine is
-// muted. Called once the video's audio streams are known (p->loaded).
+// Advanced: each of `tracks` gets its own audio-only engine, which the editor moves to its items. Called once the
+// file is read (p->loaded).
 static void player_set_tracks(Player *p, const i32 *tracks, i32 n)
 {
     player_clear_tracks(p);
-    if (!p->engine) return;
-    p->engine->SetMuted(n > 0);
     for (i32 i = 0; i < n && i < PLAYER_MAX_TRACK_ENGINES; i++) {
-        p->track_engine[i] = player_engine(p, 1 + i, true);
+        p->track_engine[i] = player_engine(p, 1 + i);
         p->track_of_engine[i] = tracks[i];
         p->track_engine_count = i + 1;
     }
@@ -839,6 +868,27 @@ static void player_track_volume(Player *p, i32 track, f32 volume, bool muted)
     }
 }
 
+// Plays only audio track `track` (counted among the file's audio streams) on `e`
+static void engine_pick_audio(IMFMediaEngine *e, i32 track)
+{
+    IMFMediaEngineEx *ex = 0;
+    if (FAILED(e->QueryInterface(IID_PPV_ARGS(&ex)))) return;
+    DWORD n = 0;
+    ex->GetNumberOfStreams(&n);
+    i32 a = 0;
+    for (DWORD i = 0; i < n; i++) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        bool audio = SUCCEEDED(ex->GetStreamAttribute(i, MF_MT_MAJOR_TYPE, &v)) && v.vt == VT_CLSID && v.puuid &&
+                     *v.puuid == MFMediaType_Audio;
+        PropVariantClear(&v);
+        if (audio) ex->SetStreamSelection(i, a++ == track);
+    }
+    ex->ApplyStreamSelections();
+    ex->Release();
+}
+
+// A track engine's event: once its file is read, it plays its track, for the editor to put in place
 static void player_on_media(const Event &e)
 {
     u32 tag = (u32)(e.b >> 32);
@@ -851,141 +901,52 @@ static void player_on_media(const Event &e)
                 : id == 2           ? &tl.player
                 : id == 3           ? &g_app.library.hover
                                     : &g_app.editor.cam;
-    if (!p->open || ((tag >> 8) & 0xffffff) != (p->gen & 0xffffff)) return;
-
-    if (slot > 0) { // a track engine
-        i32 i = slot - 1;
-        if (i >= p->track_engine_count || !p->track_engine[i]) return;
-        IMFMediaEngine *te = p->track_engine[i];
-        if (event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) {
-            engine_pick_audio(te, *p, p->track_of_engine[i]);
-            if (p->rate > 0) te->SetPlaybackRate(p->rate);
-            if (p->tracks_free) p->track_synced[i] = -1; // for the editor to put in place
-            else te->SetCurrentTime(p->pos); // player_update starts it with the picture
-        }
-        return;
-    }
-    switch (event) {
-    case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA: {
-        DWORD w = 0, h = 0;
-        p->engine->GetNativeVideoSize(&w, &h);
-        p->duration = p->engine->GetDuration();
-        if (!(p->duration > 0)) p->duration = 0;
-        if (w && h) {
-            gpu_texture_bgra((i32)w, (i32)h, true, &p->tex, &p->srv);
-            p->width = w;
-            p->height = h;
-        }
-        player_find_audio(p);
-        p->loaded = true;
-        if (p->audio_count > 1) engine_pick_audio(p->engine, *p, p->sound);
-        if (p->start_at > 0.01) {
-            f64 t = p->start_at;
-            p->start_at = 0;
-            player_seek(p, t);
-        }
-        if (p->autoplay) player_play(p);
-        log_line("player %d: %ux%u, %.2f s, %d audio streams", p->id, w, h, p->duration, p->audio_count);
-        break;
-    }
-    case MF_MEDIA_ENGINE_EVENT_ERROR: {
-        unsigned long long code = 0;
-        u32 hr = 0;
-        sscanf_s(e.text, "%llu %u", &code, &hr);
-        snprintf(p->error, sizeof p->error, "This file couldn't be played (Media Foundation error %llu, 0x%08x).", code,
-                 hr);
-        log_line("player %d: error %llu (0x%08x)", p->id, code, hr);
-        break;
-    }
-    case MF_MEDIA_ENGINE_EVENT_ENDED: p->ended = true; break;
-    case MF_MEDIA_ENGINE_EVENT_SEEKED:
-        p->seeking = false;
-        if (p->has_seek) player_seek(p, p->seek_to);
-        ui_wake(6);
-        break;
-    default: break;
-    }
+    if (!p->open || ((tag >> 8) & 0xffffff) != (p->gen & 0xffffff) || slot < 1) return;
+    i32 i = slot - 1;
+    if (i >= p->track_engine_count || !p->track_engine[i] || event != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) return;
+    IMFMediaEngine *te = p->track_engine[i];
+    engine_pick_audio(te, p->track_of_engine[i]);
+    if (p->rate > 0) te->SetPlaybackRate(p->rate);
+    p->track_synced[i] = -1;
 }
 
-// Every frame the player is on screen: the newest frame into the texture, the clock, the editor's range.
+// Every frame the player is on screen: the file read, the clock, the picture, the editor's range.
 static void player_update(Player *p)
 {
     FRAME_PART("player_update");
     Ui &ui = g_app.ui;
     bool want = false;
-    if (p->open && p->engine) {
-        if (p->loaded) {
-            if (!p->scrubbing && !p->has_seek && !p->engine->IsSeeking() && !step_shown(*p))
-                p->pos = p->engine->GetCurrentTime();
-            // An audio stream longer than the video runs the clock past the duration; the end is the end.
-            if (p->duration > 0 && p->pos > p->duration) p->pos = p->duration;
-            p->ended = p->engine->IsEnded() != FALSE;
-            // At the end the engine reports neither paused nor playing; it's stopped, so Play shows.
-            p->paused = p->engine->IsPaused() != FALSE || p->ended;
-            if (p->has_seek && !p->engine->IsSeeking()) player_seek(p, p->seek_to);
-            if (p->stop_at > 0 && !p->paused && p->pos >= p->stop_at) {
-                player_pause(p);
-                player_seek(p, p->stop_at);
-            }
-            if (!p->clock_moved && !p->paused && !p->engine->IsSeeking() && fabs(p->pos - p->clock_from) > 0.001)
-                p->clock_moved = true;
-            // The track engines follow the video, playing once its clock runs, from where it is; one that has
-            // drifted is moved back once settled (sync_drifted)
-            f64 now = ImGui::GetTime();
-            bool run = !p->paused && p->clock_moved;
-            for (i32 i = 0; i < p->track_engine_count && !p->tracks_free; i++) {
-                IMFMediaEngine *te = p->track_engine[i];
-                if (!te || te->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_METADATA) continue;
-                bool tp = te->IsPaused() != FALSE;
-                if (!run && !tp) te->Pause();
-                if (run && tp) {
-                    if (!te->IsSeeking() && fabs(te->GetCurrentTime() - p->pos) > SYNC_DRIFT)
-                        te->SetCurrentTime(p->pos);
-                    te->Play();
-                    p->track_synced[i] = now;
-                }
-                if (!run || p->engine->IsSeeking() || te->IsSeeking() ||
-                    te->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA)
-                    continue;
-                f64 at = te->GetCurrentTime();
-                if (sync_drifted(at, p->pos, p->track_synced[i], now)) {
-                    DEV_LOG("player %d: track engine %d off by %.0f ms; moving it", p->id, i, (at - p->pos) * 1000);
-                    te->SetCurrentTime(p->pos);
-                    p->track_synced[i] = now;
-                }
-            }
+    if (p->open && p->probe && p->probe->state == 1) player_start(p);
+    if (p->open && p->eng) {
+        bool ended = false;
+        f64 pos = play_pos(p->eng, &ended) / 1e6;
+        if (!p->scrubbing && !step_shown(*p)) p->pos = pos;
+        if (p->duration > 0 && p->pos > p->duration) p->pos = p->duration;
+        p->ended = ended;
+        if (ended && !p->paused) player_pause(p); // stopped at the end, so Play shows
+        if (p->stop_at > 0 && !p->paused && p->pos >= p->stop_at) {
+            player_pause(p);
+            player_seek(p, p->stop_at);
         }
-        LONGLONG pts = 0;
-        bool engine_frame = false;
-        if (p->tex && p->engine->OnVideoStreamTick(&pts) == S_OK) {
-            MFVideoNormalizedRect src = {0, 0, 1, 1};
-            RECT dst = {0, 0, (LONG)p->width, (LONG)p->height};
-            MFARGB border = {0, 0, 0, 255};
-            if (SUCCEEDED(p->engine->TransferVideoFrame(p->tex, &src, &dst, &border))) {
-                p->frame_ready = true;
-                p->frames++;
-                engine_frame = true;
-                f64 dt = (pts - p->frame_pts) / 1e7;
-                if (p->frame_pts >= 0 && dt >= 1.0 / 480 && dt <= 0.25) p->frame_dt = dt;
-                p->frame_pts = pts;
-            }
+        i32 w = 0, h = 0;
+        i64 due = 0;
+        ID3D11ShaderResourceView *pic = play_picture(p->eng, &w, &h, &due, true);
+        bool settled = play_settled(p->eng);
+        p->seeking = !settled;
+        if (pic) {
+            p->srv = pic;
+            p->frame_ready = true;
+            if (w && h && !p->width) p->width = (u32)w, p->height = (u32)h;
         }
-        pscrub_update(p, engine_frame);
+        p->frames = play_frames(p->eng);
+        pscrub_update(p, settled && pic);
         bool waits = step_update(p) || (p->scrub && p->scrub->active);
-        bool busy = p->seeking || p->has_seek || !p->frame_ready || !p->loaded || waits || p->engine->IsSeeking();
-        // Playing steadily, the picture changes only when the engine has its next frame: the window draws then
-        // (ui.frame_due) instead of every vsync. Its time is the last frame's plus the gap between frames, at the
-        // playing speed, and 2 ms more; a frame not in yet by then is looked for again 3 ms later.
-        bool paced = !p->paused && !busy && p->frame_dt > 0 && p->frame_pts >= 0;
-        want = !p->error[0] && (busy || (!p->paused && !paced));
-        if (!p->error[0] && paced) {
-            f64 rate = p->rate > 0 ? p->rate : 1;
-            f64 wait = ((p->frame_pts / 1e7 + p->frame_dt) - p->engine->GetCurrentTime()) / rate;
-            if (wait > p->frame_dt / rate) wait = p->frame_dt / rate;
-            if (wait < 0.003) wait = 0.003;
-            i64 due = now_us() + (i64)(wait * 1e6) + 2000;
-            if (!ui.frame_due || due < ui.frame_due) ui.frame_due = due;
-        }
+        bool busy = p->seeking || !p->frame_ready || waits;
+        // Playing, the window draws when the next picture is due (ui.frame_due) instead of every vsync
+        want = !p->error[0] && (busy || (!p->paused && !due));
+        if (!p->error[0] && !p->paused && due && (!ui.frame_due || due < ui.frame_due)) ui.frame_due = due;
+    } else if (p->open && p->probe) {
+        want = true; // Loading...
     }
     u32 bit = 1u << p->id;
     if (want) ui.animating |= bit;
@@ -1014,8 +975,7 @@ static void player_draw(const Player &p, ImVec2 a, ImVec2 b, ImVec2 uv0 = ImVec2
         dl->AddImage((ImTextureID)(intptr_t)pic, a, b, uv0, uv1);
         bool scrub = p.scrub && p.scrub->shown && pic == p.scrub->srv;
         g_uit_seen.picture = scrub ? (1ull << 32) + p.scrub->pictures : p.frames;
-        g_uit_seen.settled = scrub ? p.scrub->exact && !p.scrubbing
-                                   : !p.seeking && !p.has_seek && !(p.scrub && p.scrub->active);
+        g_uit_seen.settled = scrub ? p.scrub->exact && !p.scrubbing : !p.seeking && !(p.scrub && p.scrub->active);
     }
     if (p.step && uv1.x > uv0.x && uv1.y > uv0.y) { // the size the whole picture is drawn at, for its frames
         p.step->view_w = (i32)((b.x - a.x) / (uv1.x - uv0.x));
@@ -1033,17 +993,30 @@ static void player_draw(const Player &p, ImVec2 a, ImVec2 b, ImVec2 uv0 = ImVec2
 static bool player_copy_frame(const Player &p)
 {
     // A frame held for stepping back is on show in place of the engine's
-    ID3D11Texture2D *src = step_shown(p) && p.step->tex ? p.step->tex : p.frame_ready ? p.tex : 0;
+    ID3D11Resource *src = 0;
+    bool held = step_shown(p) && p.step->tex;
+    if (held) src = p.step->tex, src->AddRef();
+    else if (p.frame_ready && p.srv) p.srv->GetResource(&src);
     if (!src) return false;
+    ID3D11Texture2D *tex = 0;
+    src->QueryInterface(IID_PPV_ARGS(&tex));
+    src->Release();
+    if (!tex) return false;
     D3D11_TEXTURE2D_DESC d;
-    src->GetDesc(&d);
+    tex->GetDesc(&d);
     d.Usage = D3D11_USAGE_STAGING;
     d.BindFlags = 0;
     d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     d.MiscFlags = 0;
     ID3D11Texture2D *st = 0;
-    if (FAILED(g_gpu.device->CreateTexture2D(&d, 0, &st))) return false;
-    g_gpu.context->CopyResource(st, src);
+    if (FAILED(g_gpu.device->CreateTexture2D(&d, 0, &st))) {
+        tex->Release();
+        return false;
+    }
+    if (!held) play_render_begin(); // the engine's picture is held from its decoder meanwhile
+    g_gpu.context->CopyResource(st, tex);
+    if (!held) play_render_end();
+    tex->Release();
     HGLOBAL mem = 0;
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(g_gpu.context->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
