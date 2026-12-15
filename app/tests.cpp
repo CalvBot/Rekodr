@@ -6536,6 +6536,12 @@ TEST(test_mic_test)
     t.fast = false;
 }
 
+// The video row is thinner with the colour strip than with frames, and still tall enough for its name
+TEST(test_tl_video_row_h)
+{
+    T(tl_video_row_h(true) < tl_video_row_h(false) && tl_video_row_h(true) >= 18 && tl_video_row_h(false) == 36);
+}
+
 // The video row's menu: Thumbnails or Prominent colours, kept in the settings, so a restart shows the same
 TEST(test_tl_video_style)
 {

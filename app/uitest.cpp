@@ -613,6 +613,14 @@ static const UitStep UIT_VIDEO_STYLE[] = {
     {UIT_WAIT, 0, uit_colours_shown, "Prominent colours shows the colour strip again", 60000},
     {UIT_END},
 };
+// The video row as its style shows it, on the newest 2 minutes: for a screenshot of either style
+static bool uit_row_shown() { return uit_colours_shown() || uit_thumbs_shown(); }
+static const UitStep UIT_VIDEO_ROW[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_WAIT, 0, uit_row_shown, "the video row shows its colours or frames", 60000},
+    {UIT_END},
+};
 static const UitStep UIT_VIDEO_STYLE_KEPT[] = {
     {UIT_WAIT, 0, uit_colours_kept, "Prominent colours is still picked after a restart", 3000},
     {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows after a restart", 60000},
@@ -769,6 +777,7 @@ static const struct {
 } UIT_SCRIPTS[] = {
     {"video-style", UIT_VIDEO_STYLE},
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
+    {"video-row", UIT_VIDEO_ROW},
     {"play", UIT_PLAY},
     {"scrub", UIT_SCRUB},
     {"pages", UIT_PAGES},
