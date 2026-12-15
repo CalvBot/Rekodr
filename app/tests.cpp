@@ -8394,8 +8394,8 @@ TEST(test_settings_round_trip)
         str_set(acc, "FFe066");
         config_set(&e, "accent", acc);
         T(e.accent == accent_lock(0xffe066) && e.accent != 0xffe066);
-        // The Timeline's row colours: the defaults are row colours already, six hex colours are taken as their hues,
-        // and a bad one leaves that row as it was
+        // The Timeline's row colours: the defaults are row colours already, six hex colours are taken as they are,
+        // and a bad one leaves that row as it was; the sound rows' ground likewise
         bool rows_steady = true;
         for (i32 i = 0; i < ROW_COLOURS; i++) rows_steady = rows_steady && e.row_colour[i] == row_default(i) &&
                                                             row_lock(row_default(i)) == row_default(i);
@@ -8403,8 +8403,14 @@ TEST(test_settings_round_trip)
         char rows[96];
         str_set(rows, "ff0000,zzzzzz,00ff00");
         config_set(&e, "row_colours", rows);
-        T(e.row_colour[0] == row_lock(0xff0000) && e.row_colour[1] == row_default(1) &&
-          e.row_colour[2] == row_lock(0x00ff00) && e.row_colour[3] == row_default(3));
+        T(e.row_colour[0] == 0xff0000 && e.row_colour[1] == row_default(1) && e.row_colour[2] == 0x00ff00 &&
+          e.row_colour[3] == row_default(3));
+        T(e.row_ground == ROW_GROUND_DEFAULT);
+        str_set(rows, "2a2a30");
+        config_set(&e, "row_ground", rows);
+        str_set(rows, "nope");
+        config_set(&e, "row_ground", rows);
+        T(e.row_ground == 0x2a2a30);
         // Shades of a row are lighter or darker of its hue; the kinds of sound take the rows' colours
         static Config keep;
         keep = g_app.config;
@@ -8413,6 +8419,10 @@ TEST(test_settings_round_trip)
         rgb_oklab(row_shade(ROW_GAME, -1), l0), rgb_oklab(row_shade(ROW_GAME), l1);
         rgb_oklab(row_shade(ROW_GAME, 1), l2);
         T(l0[0] < l1[0] && l1[0] < l2[0] && fabs(rgb_hue(row_shade(ROW_GAME, 1)) - rgb_hue(row_default(ROW_GAME))) < 3);
+        g_app.config.row_colour[ROW_DATA] = 0x808080; // a grey row's shades stay grey
+        u32 g = row_shade(ROW_DATA, 2);
+        i32 r = (g >> 16) & 255, gr = (g >> 8) & 255, bl = g & 255;
+        T(g != 0x808080 && abs(r - gr) <= 2 && abs(gr - bl) <= 2 && abs(r - bl) <= 2);
         T(kind_rgb(KIND_MIC) == row_default(ROW_MIC) && kind_rgb(KIND_GAME) == row_default(ROW_SOUND) &&
           kind_rgb(KIND_CHAT) == row_shade(ROW_SOUND, 1) && kind_rgb(KIND_APP) == row_shade(ROW_SOUND, -1));
         for (i32 i = 0; i < ROW_COLOURS; i++) T(row_step(row_default(i)) * ACCENT_STEP == ROW_DEFAULT_HUES[i]);

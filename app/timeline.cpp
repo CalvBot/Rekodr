@@ -3485,7 +3485,6 @@ static void tl_colours_want(const TlCanvas &c)
 static const u32 TL_COL_LANE = 0x121212;
 // Footage whose colour isn't in yet: opaque and neutral, so no other row shows through
 static const u32 TL_COL_EMPTY = 0x2a2a2c;
-static const u32 TL_COL_SOUND_LANE = 0x1c1c1f; // the sound rows' ground: lighter, so the rows don't read as murky
 
 // The Video row's bar and colour strip, a scaled pixel in from the row's top and bottom: on whole pixels, so the
 // bar, the colours and their outline share their top and bottom edges at any scale
@@ -7180,7 +7179,7 @@ static void screen_timeline()
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
         f32 y = y_lanes + g_tl_pin_pos[k] * line_h;
-        dl->AddRectFilled(ImVec2(c.x0, y + lane_in), ImVec2(c.x1, y + line_h - lane_in), col32(TL_COL_SOUND_LANE),
+        dl->AddRectFilled(ImVec2(c.x0, y + lane_in), ImVec2(c.x1, y + line_h - lane_in), col32(g_app.config.row_ground),
                           ImMin(lane_r, (line_h - 2 * lane_in) / 2));
     }
     dl->PopClipRect();

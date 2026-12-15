@@ -420,6 +420,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->clock_24h = true;
     c->accent = ACCENT_DEFAULT;
     for (i32 i = 0; i < ROW_COLOURS; i++) c->row_colour[i] = row_default(i);
+    c->row_ground = ROW_GROUND_DEFAULT;
     c->card_width = 270;
     // One hotkey, on keys no other clip tool (NVIDIA, AMD, Steam, Game Bar and others) or common game binding uses.
     str_set(c->hotkeys[0].keys.s, "Alt+F6");
@@ -1019,6 +1020,18 @@ static i32 row_step(u32 c)
 // Colour c as a row colour: its hue step at the rows' lightness and chroma
 static u32 row_lock(u32 c) { return row_at(row_step(c) * ACCENT_STEP); }
 
+// Colour c `shade` steps of 0.08 lighter (darker below 0), its hue and chroma kept, the chroma given up until the
+// screen can show it
+static u32 rgb_shade(u32 c, i32 shade)
+{
+    f64 lab[3];
+    rgb_oklab(c, lab);
+    u32 out = c;
+    for (f64 k = 1; k > 0.001; k *= 0.98)
+        if (oklab_rgb(lab[0] + shade * 0.08, lab[1] * k, lab[2] * k, &out)) break;
+    return out;
+}
+
 // Row colour `row` (RowColour) of the Config, `shade` steps lighter or darker (-2 to 2). Worked out again when the
 // setting changes.
 static u32 row_shade(i32 row, i32 shade = 0)
@@ -1029,8 +1042,7 @@ static u32 row_shade(i32 row, i32 shade = 0)
     if (shade > 2) shade = 2;
     if (from[row] != (c | 0x1000000)) {
         from[row] = c | 0x1000000;
-        f64 h = rgb_hue(c);
-        for (i32 k = -2; k <= 2; k++) shades[row][k + 2] = k ? row_at(h, k) : c;
+        for (i32 k = -2; k <= 2; k++) shades[row][k + 2] = k ? rgb_shade(c, k) : c;
     }
     return shades[row][shade + 2];
 }
@@ -1117,12 +1129,16 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "buffer_by_size")) boolean(&c->buffer_by_size);
     else if (!strcmp(key, "buffer_size_own")) boolean(&c->buffer_size_own);
     else if (!strcmp(key, "desktop_bitrate_mbps")) real(&c->desktop_bitrate_mbps);
-    else if (!strcmp(key, "row_colours")) { // six hex colours, comma-separated, each taken as its hue (row_lock)
+    else if (!strcmp(key, "row_ground")) {
+        if (strlen(value) == 6 && strspn(value, "0123456789abcdefABCDEF") == 6)
+            c->row_ground = (u32)strtoul(value, 0, 16);
+    }
+    else if (!strcmp(key, "row_colours")) { // six hex colours, comma-separated, each taken as it is
         const char *p = value;
         for (i32 i = 0; i < ROW_COLOURS && *p; i++) {
             const char *end = strchr(p, ',');
             size_t n = end ? (size_t)(end - p) : strlen(p);
-            if (n == 6 && strspn(p, "0123456789abcdefABCDEF") >= 6) c->row_colour[i] = row_lock((u32)strtoul(p, 0, 16));
+            if (n == 6 && strspn(p, "0123456789abcdefABCDEF") >= 6) c->row_colour[i] = (u32)strtoul(p, 0, 16);
             p += n + (end ? 1 : 0);
         }
     }
@@ -1611,6 +1627,7 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "primary_mic = %s\ntimeline_mic = %s\n", c.primary_mic, c.timeline_mic);
     boolean("dev_log", c.dev_log);
     fprintf(f, "accent = %06x\ncard_width = %d\ngames_collapsed = %d\n", c.accent, c.card_width, c.games_collapsed ? 1 : 0);
+    fprintf(f, "row_ground = %06x\n", c.row_ground);
     fprintf(f, "row_colours = ");
     for (i32 i = 0; i < ROW_COLOURS; i++) fprintf(f, "%s%06x", i ? "," : "", c.row_colour[i]);
     fprintf(f, "\n");
