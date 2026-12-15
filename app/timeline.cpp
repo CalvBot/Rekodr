@@ -1562,7 +1562,7 @@ static void timeline_tick()
         return;
     }
     if (tl.ticks++ % 3 == 0) tl_ask_index();
-    ui_wake(); // the clock's text; the now edge asks for its own frames as it moves (ui.frame_due)
+    ui_wake(1); // one frame for the clock's text; the now edge asks for its own frames as it moves (ui.frame_due)
 }
 
 // Whether any video was recorded between a and z: a range that falls in a gap has nothing to save.
