@@ -1265,6 +1265,47 @@ static const UitStep UIT_REPEAT[] = {
     {UIT_END},
 };
 
+// For a clip of frame stepping: the copy records its test picture (uitest.ps1 -Scripts frame-step) for a few
+// seconds, then Live goes off with the playhead 4 s back in a 3 s view, and period and comma each step 8 frames
+static void tl_live_to(bool on, i64 now);
+static bool uit_held();
+static f64 g_uit_wait_at;
+static bool uit_waited(f64 s)
+{
+    f64 now = ImGui::GetTime();
+    if (!g_uit_wait_at) g_uit_wait_at = now;
+    if (now - g_uit_wait_at < s) return false;
+    g_uit_wait_at = 0;
+    return true;
+}
+static bool uit_recorded() { return uit_waited(8); }
+static bool uit_step_held() { return uit_waited(0.5); }
+static void uit_step_park()
+{
+    Timeline &tl = g_app.timeline;
+    if (!tl.idx || !tl.idx->seg_count) return;
+    i64 now = now_us();
+    tl_live_to(false, now);
+    tl.playhead_us = tl.idx->newest_us - 4 * 1000000LL;
+    tl.view_span_us = 3 * 1000000LL;
+    tl.view_end_us = tl.playhead_us + tl.view_span_us / 2;
+}
+#define UIT_STEP(k) uit_key(k), {UIT_WAIT, 0, uit_step_held, "held on the frame", 3000}
+static const UitStep UIT_FRAME_STEP[] = {
+    {UIT_WAIT, 0, uit_recording, "the test copy records and the Timeline has its footage", 30000},
+    {UIT_WAIT, 0, uit_recorded, "8 s of the test picture recorded", 12000},
+    {UIT_DO, 0, 0, 0, 0, uit_step_park},
+    {UIT_WAIT, 0, uit_held, "held, Live off", 5000},
+    UIT_STEP(ImGuiKey_Period), UIT_STEP(ImGuiKey_Period), UIT_STEP(ImGuiKey_Period), UIT_STEP(ImGuiKey_Period),
+    UIT_STEP(ImGuiKey_Period), UIT_STEP(ImGuiKey_Period), UIT_STEP(ImGuiKey_Period), UIT_STEP(ImGuiKey_Period),
+    {UIT_WAIT, 0, uit_held, "held after period", 5000},
+    UIT_STEP(ImGuiKey_Comma), UIT_STEP(ImGuiKey_Comma), UIT_STEP(ImGuiKey_Comma), UIT_STEP(ImGuiKey_Comma),
+    UIT_STEP(ImGuiKey_Comma), UIT_STEP(ImGuiKey_Comma), UIT_STEP(ImGuiKey_Comma), UIT_STEP(ImGuiKey_Comma),
+    {UIT_WAIT, 0, uit_held, "held after comma", 5000},
+    {UIT_END},
+};
+#undef UIT_STEP
+
 // For shots and clips of the Timeline's source switch: each side held 2 s around a slow drag, then Options >
 // Recording, where the Frame cache row shows
 static f64 g_uit_hold_at;
@@ -1325,6 +1366,7 @@ static const struct {
     {"edit-scrub", UIT_EDIT_SCRUB},
     {"repeat", UIT_REPEAT},
     {"shots", UIT_SHOTS},
+    {"frame-step", UIT_FRAME_STEP},
 };
 
 // `uitest <script>`: starts it, in a test copy only
