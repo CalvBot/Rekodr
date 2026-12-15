@@ -2473,12 +2473,14 @@ static DWORD WINAPI spool_thread(void *arg)
         }
         while (ok) {
             AcquireSRWLockShared(&g_spool.lock);
-            u64 g = p->gen;
+            u64 g = p->gen, fk = g_spool.file_key;
             f64 t2 = p->target;
             bool has = p->has;
             ReleaseSRWLockShared(&g_spool.lock);
-            if (g != gen) { // dropped; or a new target: on toward it when it's ahead with no keyframe between
-                if (!has || !scrub_walks(&p->d, t2)) break;
+            // Dropped; or a new target: on toward it when it's ahead in the same file with no keyframe between. A
+            // target in another file starts over there: walking on in this one would never reach it.
+            if (g != gen) {
+                if (!has || fk != key || !scrub_walks(&p->d, t2)) break;
                 at = t2, gen = g;
             }
             if (p->d.ahead) {
