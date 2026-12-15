@@ -800,7 +800,7 @@ static void editor_on_save_event(const Event &e)
     Editor &ed = g_app.editor;
     u32 id = (u32)(e.b & 0xffffffff);
     const SaveJobView *job = save_view(id);
-    if (e.a == SAVE_EV_DONE && !(job && (job->kind == SAVE_PREVIEW || job->kind == SAVE_LINK)))
+    if (e.a == SAVE_EV_DONE && !(job && job->kind == SAVE_LINK))
         library_rescan(); // a new clip, session or Keep
     if (!id || id != ed.keep_job) return;
     const char *name = strrchr(e.text, '\\');
@@ -3225,10 +3225,8 @@ static void screen_editor()
         player_open(&p, ed_shown(), ed_in(), false);
     }
     if (ed.preview_built && p.loaded && p.paused && !p.scrubbing && !p.seeking) {
-        ed.preview_built = false; // onto the preview copy, where it was
-        f64 at = p.pos;
-        ed.tracks_ready = false;
-        player_open(&p, ed_shown(), at, false);
+        ed.preview_built = false;
+        player_switch(&p, ed_shown()); // onto the preview copy, where it was
     }
     // Simple plays the file; Advanced its sequence, made on the next adv_update
     if (p.loaded && !ed.tracks_ready) {

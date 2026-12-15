@@ -1542,7 +1542,6 @@ TEST(test_save_av1)
         w->req.audio = CLIP_AUDIO_DEFAULT;
         w->cfg.buffer_dir = root;
         w->cfg.work_dir = path_join(root, L"work");
-        w->cfg.play_dir = path_join(root, L"play");
         w->cfg.save_dir = path_join(root, L"saved");
         CreateDirectoryW(w->cfg.work_dir.s, 0);
         str_set(w->cfg.codec, "av1");
@@ -1570,9 +1569,12 @@ TEST(test_save_av1)
     T(frames(out) == 372);
     Path clip;
     utf8_to_wide(out, clip.s, MAX_PATH);
-    setup(91, SAVE_PREVIEW);
+    // Encoded whole (no recorder's encoder for a smart cut): the last frame too, though AV1's decoders forget the
+    // frame rate
+    setup(91, SAVE_CLIP);
+    w->cfg.rec_encoder[0] = 0;
     T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
-    T(w->smart_ends == 0 && frames(out) == 372); // the last frame too: AV1's decoders forget the frame rate
+    T(w->smart_ends == 0 && frames(out) == 372);
     setup(92, SAVE_SHARE);
     w->req.edit.out_dir = path_join(root, L"share");
     str_set(w->req.edit.stem, "as-is");
@@ -1698,11 +1700,11 @@ TEST(test_save_seams)
         w->req.audio = CLIP_AUDIO_DEFAULT;
         w->cfg.buffer_dir = root;
         w->cfg.work_dir = path_join(root, L"work");
-        w->cfg.play_dir = path_join(root, L"play");
         str_set(w->cfg.codec, "h264");
         CreateDirectoryW(w->cfg.work_dir.s, 0);
         w->req.id = 77;
-        w->req.kind = sv.smart ? SAVE_CLIP : SAVE_PREVIEW;
+        w->req.kind = SAVE_CLIP;
+        w->req.audio.main_only = !sv.smart; // the Mix alone
         w->req.from_us = t0 + sv.from;
         w->req.to_us = t0 + sv.to;
         w->req.exact = sv.exact;
@@ -1771,29 +1773,6 @@ TEST(test_save_seams)
         T(off_lags == 0 && weak == 0);
         free(got);
     }
-    // A Timeline preview that leaves the stream out (Play doesn't hear it, tl_stream_gain): its sound is silent
-    {
-        memset(w, 0, sizeof *w);
-        w->req.audio = CLIP_AUDIO_DEFAULT;
-        w->cfg.buffer_dir = root;
-        w->cfg.work_dir = path_join(root, L"work");
-        w->cfg.play_dir = path_join(root, L"play");
-        str_set(w->cfg.codec, "h264");
-        w->cfg.vendor = VENDOR_CPU;
-        w->req.id = 79;
-        w->req.kind = SAVE_PREVIEW;
-        w->req.from_us = t0 + 3000000;
-        w->req.to_us = t0 + 13000000;
-        str_set(w->req.leave_out, "s0|s1_game_0");
-        char out[1024];
-        T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
-        i32 n = 0;
-        f32 *got = decode(out, false, &n);
-        f32 top = 0;
-        for (i32 i = 0; got && i < n; i++) top = fabsf(got[i]) > top ? fabsf(got[i]) : top;
-        T(got && n > 48000 && top < 0.001f);
-        free(got);
-    }
     // A Share's copy of the buffer itself (save_range_copy): cut on the frame, the picture at the height asked for,
     // the Mix alone, in its folder under its stem, under the size it must fit
     {
@@ -1801,7 +1780,6 @@ TEST(test_save_seams)
         w->req.audio = CLIP_AUDIO_DEFAULT;
         w->cfg.buffer_dir = root;
         w->cfg.work_dir = path_join(root, L"work");
-        w->cfg.play_dir = path_join(root, L"play");
         str_set(w->cfg.codec, "h264");
         w->cfg.vendor = VENDOR_CPU;
         w->req.id = 78;
@@ -3329,11 +3307,12 @@ TEST(test_save_overlap)
     w->req.audio = CLIP_AUDIO_DEFAULT;
     w->cfg.buffer_dir = root;
     w->cfg.work_dir = path_join(root, L"work");
-    w->cfg.play_dir = path_join(root, L"play");
     str_set(w->cfg.codec, "h264");
     CreateDirectoryW(w->cfg.work_dir.s, 0);
+    w->cfg.save_dir = path_join(root, L"saved");
     w->req.id = 78;
-    w->req.kind = SAVE_PREVIEW;
+    w->req.kind = SAVE_CLIP;
+    w->req.audio.main_only = true; // the Mix alone
     w->req.from_us = t0 + 1000000;
     w->req.to_us = t0 + 47500000;
     char out[1024];
@@ -5994,7 +5973,7 @@ TEST(test_timeline_rows)
     sv.jobs[3].id = 7, sv.jobs[3].kind = SAVE_CLIP, sv.jobs[3].state = SAVE_RUNNING;
     sv.jobs[3].from_us = t0 + 70 * TL_SEC, sv.jobs[3].to_us = t0 + 80 * TL_SEC;
     sv.jobs[5] = sv.jobs[3];
-    sv.jobs[5].id = 8, sv.jobs[5].kind = SAVE_PREVIEW; // Play's pieces aren't listed
+    sv.jobs[5].id = 8, sv.jobs[5].kind = SAVE_LINK; // a link's copy isn't listed
 
     g_app.config.timeline_rows_by_time = false;
     tl_rows_make(b);

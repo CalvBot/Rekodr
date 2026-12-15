@@ -262,7 +262,7 @@ struct Config {
     Path save_dir;     // <Videos>\Rekodr, holding Clips, Sessions and Data (save_clips_dir and the rest)
     Path buffer_dir;   // the rolling buffer, the folder in use (config_buffer_follow)
     Path buffer_want;  // the Buffer folder setting while its drive is missing; empty while buffer_dir is it
-    Path play_dir;     // the Timeline's Play files (preview-*.mp4); the local folder unless moved to a faster drive
+    Path play_dir;     // the Advanced editor's webcam copies (cam-*.mp4); the local folder unless moved elsewhere
     bool backup_on;       // keep a copy of clips in backup_dir (backup.cpp)
     Path backup_dir;      // another drive or a NAS folder; "" = none chosen
     bool backup_sessions; // sessions too, not only clips
@@ -603,7 +603,6 @@ enum SaveKind : u8 {
     SAVE_SESSION, // a range of the buffer into Sessions\<year>
     SAVE_KEEP,    // the editor's Keep: an edit of a saved file, at full quality, into Clips\<year>
     SAVE_SHARE,   // the editor's Share: a small copy with one stereo mix, into the share folder
-    SAVE_PREVIEW, // a stretch of the buffer into the local folder, for the timeline's Play; not a saved file
     SAVE_LINK,    // a copy for a link: H.264 with the Mix only, played from the start while it loads, into the link folder
     SAVE_RENDER,  // an edited clip's playable copy, made as Keep makes it, into Data\Rendering (render.cpp)
 };

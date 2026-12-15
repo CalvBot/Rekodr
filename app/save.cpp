@@ -35,7 +35,6 @@ struct SaveSettings {
     Path    buffer_dir; // the job's own (SaveRequest.buffer_dir)
     Path    save_dir;
     Path    work_dir; // temp lists and graphs (under local_dir, so test copies keep to REKODR_HOME)
-    Path    play_dir; // previews (Config::play_dir)
     char    clip_names[128], session_names[128];
     char    codec[64];
     u8      vendor; // the H.264 encoder Keep and Share use when they re-encode (Vendor)
@@ -69,8 +68,6 @@ struct SaveRequest {
     Path     buffer_dir; // the buffer folder it reads: a session's own, else the recorder's
     ClipAudio audio;     // a save of the buffer: what its Mix takes and which tracks it keeps
     bool     exact;     // a clip cut on from_us and to_us (the video encoded), not on the segments around them
-    char     leave_out[8192]; // a preview: the sound streams the Timeline doesn't play (their dirs), |-separated
-    bool     mic_plain; // a preview: the mics as recorded, without their sound (micfx.cpp)
     char     stem[256]; // a clip or session's file name typed by hand (no extension); empty = the name template
     char     game_exe[64]; // the exe of the game `name` names, when known; empty = found from the games played in it
 };
@@ -584,8 +581,7 @@ static void make_tracks(SaveWork *w)
     for (i32 t = 0; t < w->track_count; t++) {
         Track &tr = w->tracks[t];
         u8 part = tr.mic ? (tr.extra ? MIX_EXTRA_MICS : MIX_MIC) : tr.chat ? MIX_CHAT : tr.game ? MIX_GAMES : MIX_APPS;
-        // A preview's Mix takes every mic: the Timeline left out the ones it doesn't play
-        tr.in_mix = (w->req.audio.mix & part) != 0 || (tr.mic && w->req.kind == SAVE_PREVIEW);
+        tr.in_mix = (w->req.audio.mix & part) != 0;
     }
     // The raw tracks, each after its mic
     for (i32 t = 0; w->cfg.mic_raw && t < w->track_count && w->track_count < (i32)COUNT(w->tracks); t++) {
@@ -621,7 +617,7 @@ static void make_tracks(SaveWork *w)
 // recorder keeps sample n at n / 48000 s from the stream's start). Each stretch of it is trimmed and delayed to its
 // place in the file.
 // Each mic track gets its sound (micfx.cpp) before anything takes it; its raw track is the mic before that.
-// `mix_only` (a preview, or "Main track only"): the Mix and nothing else, so no track is written on its own.
+// `mix_only` (a copy, or "Main track only"): the Mix and nothing else, so no track is written on its own.
 static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
 {
     w->graph_len = 0;
@@ -677,7 +673,7 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
             if (w->stream_track[i] == t) inputs += w->stream_parts[i];
         MicSound sound = {};
         if (w->tracks[t].mic) sound = track_sound(w, w->tracks[t]);
-        bool processed = w->tracks[t].mic && inputs && !mic_sound_plain(sound) && !w->req.mic_plain;
+        bool processed = w->tracks[t].mic && inputs && !mic_sound_plain(sound);
         bool raw = !mix_only && t + 1 < w->track_count && w->tracks[t + 1].raw && w->tracks[t + 1].raw_of == t;
         bool mix_raw = processed && w->tracks[t].in_mix && w->req.audio.mic_raw; // the Mix takes it before its sound
         char lab[16];
@@ -905,9 +901,8 @@ static i32 save_media(SaveWork *w, char *error, i32 error_cap)
     bool gpu = !share_lane && media_gpu_out(j);
     j.hold = gpu ? save_media_hold : 0;
     if (gpu) InterlockedExchange(&g_save_gpu, 1);
-    // A preview may be built while the playhead rests and a render whenever an edit settles, so they give way to
-    // everything else on the PC
-    j.below_normal = w->req.kind == SAVE_PREVIEW || w->req.kind == SAVE_RENDER;
+    // A render may be made whenever an edit settles, so it gives way to everything else on the PC
+    j.below_normal = w->req.kind == SAVE_RENDER;
     str_set(w->ff_speed, "?");
     w->ff_last_permille = -1;
     save_method_note(w, j);
@@ -1313,7 +1308,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     // (the CPU's) takes a few seconds more, so the wait is 12.5 s at most.
     u64 t_start = GetTickCount64(); // each stage is timed, logged when the save ends
     u64 deadline = t_start + 12500;
-    for (bool wait = req.kind != SAVE_PREVIEW, asked = false; wait;) { // a preview takes what's there
+    for (bool wait = true, asked = false; wait;) {
         i64 end = 0, written = 0;
         bool known = buffer_video_newest_end(w->cfg.buffer_dir, &end, &written);
         bool live = req.recording || (known && now_us() - written < SEGMENT_US + 3000000);
@@ -1326,7 +1321,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
 
     // The webcam's newest segment, when it's still recording, gets a moment more to cover `to` too. (A copy has no
     // webcam.)
-    for (bool wait = req.kind != SAVE_PREVIEW && !copy; wait;) {
+    for (bool wait = !copy; wait;) {
         buffer_read_cam(w->cfg.buffer_dir, &g_save_cam);
         const BufferIdx &c = g_save_cam;
         i64 end = c.seg_count ? c.segs[c.seg_count - 1].end_us : 0;
@@ -1372,7 +1367,6 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     w->stream_count = 0;
     for (i32 s = 0; s < b.stream_count; s++) {
         if (!b.streams[s].seg_count) continue;
-        if (req.leave_out[0] && word_list_has(req.leave_out, b.streams[s].dir)) continue;
         i64 start, stop;
         stream_span(b, s, &start, &stop);
         if (start >= clip_end || stop <= clip_start) continue;
@@ -1422,13 +1416,11 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
 
     // <save_dir>\Clips\<year>\<name>.mp4 or <save_dir>\Sessions\<year>\<name>.mp4, the name from the template in
     // Options with the game as {game}. The year is the year the footage starts in.
-    // A preview goes in the playback cache as preview-<id>.mp4, a copy in its job's folder under its stem (else the
-    // template's name).
+    // A copy goes in its job's folder under its stem (else the template's name).
     SYSTEMTIME t = local_time(clip_start);
-    bool session = req.kind == SAVE_SESSION, preview = req.kind == SAVE_PREVIEW;
+    bool session = req.kind == SAVE_SESSION;
     Path dir = {};
-    if (preview) dir = w->cfg.play_dir;
-    else if (copy) dir = req.edit.out_dir;
+    if (copy) dir = req.edit.out_dir;
     else dir = session ? save_sessions_dir(w->cfg.save_dir, t.wYear) : save_clips_dir(w->cfg.save_dir, t.wYear);
     int made = SHCreateDirectoryExW(0, dir.s, 0);
     if (made != ERROR_SUCCESS && made != ERROR_ALREADY_EXISTS && made != ERROR_FILE_EXISTS) {
@@ -1438,8 +1430,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         return SAVE_EV_FAILED;
     }
     char stem[400];
-    if (preview) snprintf(stem, sizeof stem, "preview-%u", req.id);
-    else if (copy && req.edit.stem[0]) str_set(stem, req.edit.stem);
+    if (copy && req.edit.stem[0]) str_set(stem, req.edit.stem);
     else if (!copy && req.stem[0]) str_set(stem, req.stem);
     else save_name_expand(session ? w->cfg.session_names : w->cfg.clip_names, game, clip_start, stem, sizeof stem);
     wchar_t wstem[400];
@@ -1471,14 +1462,10 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         utf8_to_wide(b.segs[i].name, name, COUNT(name));
         return path_join(path_join(video_dir, run), name);
     };
-    // Play's pieces are made of the preview copies (the same timing, far lighter to play) when every segment has
-    // one: concat wants one format throughout
-    bool previews = preview && !g_app.config.preview_master;
-    for (i32 i = first; previews && i < end; i++) previews = path_exists(preview_path(seg_file(i)).s);
     for (i32 i = first; i < end; i++) {
         const VideoSeg &s = b.segs[i];
         // Segments keep the run's timestamps; in and out points let concat line them up end to end.
-        concat_line(f, previews ? preview_path(seg_file(i)).s : seg_file(i).s);
+        concat_line(f, seg_file(i).s);
         fprintf(f, "inpoint %.6f\noutpoint %.6f\n", s.inpoint, s.outpoint);
     }
     fclose(f);
@@ -1529,8 +1516,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             prev = e.exe;
         }
     }
-    if (preview) chapter_count = 0; // nothing to jump between while it plays
-    else chapter_count = chapters_text(w->pieces, w->piece_count, total_us, chapters, chapter_count, game, chapter_meta,
+    chapter_count = chapters_text(w->pieces, w->piece_count, total_us, chapters, chapter_count, game, chapter_meta,
                                   sizeof w->chapter_meta);
     if (chapter_count) {
         f = _wfopen(path_join(work, L"chapters.txt").s, L"wb");
@@ -1539,7 +1525,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     }
 
     // The webcam goes beside the game as a second video stream, made first in a pass of its own (not in a copy).
-    i32 cam = preview || copy ? 0 : save_cam(w, work, total_us);
+    i32 cam = copy ? 0 : save_cam(w, work, total_us);
     if (cam == -2) {
         remove_work_files(work, w->stream_count);
         return SAVE_EV_CANCELLED;
@@ -1565,7 +1551,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     f64 as_recorded = segs_total > 0 ? bytes * ((f64)total_us / segs_total) + plan.audio_bytes : 0;
     bool as_is = copy && !plan.fit_w && req.edit.end_card <= 0 && plan.h264 && (!fits || as_recorded <= fits);
     bool smart = false;
-    if (cut && !preview && (!copy || as_is)) {
+    if (cut && (!copy || as_is)) {
         i32 sc = smart_cut(w, first, end, head, tail, work);
         if (sc == -2) {
             remove_work_files(work, w->stream_count);
@@ -1574,8 +1560,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         smart = sc == 0;
     }
     if (cut && !smart) as_is = false;
-    // A preview is only played here, a copy has the Mix alone, and "Main track only" keeps the Mix alone
-    bool mix_only = preview || copy || req.audio.main_only;
+    // A copy has the Mix alone, and "Main track only" keeps the Mix alone
+    bool mix_only = copy || req.audio.main_only;
     make_graph(w, total_us, mix_only);
     // The video from the frame at from_us up to the one at to_us. Matroska keeps times to the millisecond, so the
     // trim reaches 2 ms early to keep the frame it lands on.
@@ -1679,7 +1665,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
         snprintf(out, out_cap, "%s", final8);
         result = SAVE_EV_DONE;
-        if (!preview && !copy) save_layers(w, clip_start, clip_end, final_path);
+        if (!copy) save_layers(w, clip_start, clip_end, final_path);
     } else {
         DeleteFileW(part_path.s);
         if (code == -2) {
@@ -3725,8 +3711,8 @@ static void save_cancel(u32 id);
 // it takes the whole segments around them and the video is copied. A `stem` typed by hand names the file instead
 // of the name template. `game_exe` is the exe of the game `name` names, when the caller knows it.
 static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
-                      const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0,
-                      const char *stem = 0, const char *game_exe = 0, bool mic_plain = false)
+                      const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false, const char *stem = 0,
+                      const char *game_exe = 0)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -3772,8 +3758,6 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     r->queued_ms = GetTickCount64();
     r->audio = audio ? *audio : c.clip_audio;
     r->exact = exact;
-    if (leave_out) str_set(r->leave_out, leave_out);
-    r->mic_plain = mic_plain;
     if (stem) {
         str_set(r->stem, stem);
         clean_name(r->stem);
@@ -3783,7 +3767,6 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     SaveSettings *s = &q.settings;
     s->save_dir = c.save_dir;
     s->work_dir = g_app.paths.local_dir;
-    s->play_dir = c.play_dir;
     str_set(s->clip_names, c.clip_names);
     str_set(s->session_names, c.session_names);
     str_set(s->codec, c.codec.s);
@@ -3824,14 +3807,14 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
 }
 
 static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0,
-                      const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0, const char *stem = 0,
-                      const char *game_exe = 0, bool mic_plain = false)
+                      const ClipAudio *audio = 0, bool exact = false, const char *stem = 0,
+                      const char *game_exe = 0)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out, stem, game_exe, mic_plain);
+    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, stem, game_exe);
 }
 
 // Queues a Share's (SAVE_SHARE) or a link's (SAVE_LINK) copy of [from_us, to_us] of the buffer (the recorder's, or
@@ -4325,9 +4308,9 @@ static void render_on_save(u32 id, i64 what, const char *text); // render.cpp
 static void render_saved_clip(const SaveJobView &v);
 static void wave_after_save(const char *path); // wave.cpp
 
-// Whether a finished save of `kind` says Clip saved (sound and popup). A preview and a link aren't saved files, and a
+// Whether a finished save of `kind` says Clip saved (sound and popup). A link isn't a saved file, and a
 // Share's copy says Share ready when Share ends instead.
-static bool save_announced(SaveKind kind) { return kind != SAVE_PREVIEW && kind != SAVE_LINK && kind != SAVE_SHARE; }
+static bool save_announced(SaveKind kind) { return kind != SAVE_LINK && kind != SAVE_SHARE; }
 
 static void save_on_event(const Event &e)
 {
@@ -4354,7 +4337,7 @@ static void save_on_event(const Event &e)
         v->state = SAVE_DONE;
         v->progress = 1;
         str_set(v->path, e.text);
-        if (v->kind != SAVE_PREVIEW && v->kind != SAVE_LINK) str_set(g_app.saving.last_saved, e.text);
+        if (v->kind != SAVE_LINK) str_set(g_app.saving.last_saved, e.text);
         g_app.saving.jobs_running--;
         log_line("save %u: saved %s", id, e.text);
         saved_add(v->kind, v->from_us, v->to_us, e.text);
@@ -4375,7 +4358,7 @@ static void save_on_event(const Event &e)
         log_line("save %u: failed: %s", id, e.text);
         pipe_saved(v->kind, false, e.text, v);
         if (v->quiet) break;
-        if (v->kind != SAVE_PREVIEW && v->kind != SAVE_LINK) sound_event(SOUND_FAILED);
+        if (v->kind != SAVE_LINK) sound_event(SOUND_FAILED);
         toast_save_failed(v->kind, e.text);
         break;
     case SAVE_EV_CANCELLED:

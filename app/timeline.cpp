@@ -1472,7 +1472,7 @@ static bool tl_save(SaveKind kind, bool edit)
         id = sessions_save_range(*tl.idx, tl.sel_in, tl.sel_out, tl.game_pick, &tl.idx_dir,
                                  tl.session_typed ? tl.session_name : 0, tl.game_pick_exe);
     else
-        id = save_range(tl.sel_in, tl.sel_out, kind, tl.game_pick, &tl.idx_dir, 0, true, 0,
+        id = save_range(tl.sel_in, tl.sel_out, kind, tl.game_pick, &tl.idx_dir, 0, true,
                         tl.clip_typed ? tl.clip_name : 0, tl.game_pick_exe);
     if (!id) return false;
     tl_name_reset(kind);

@@ -179,7 +179,7 @@ static u64 perf_since(u64 (*t)[2], i32 n, u64 id)
 // whether a hotkey (or the tray, Stream Deck, a command) or Rekodr's window (a source save) asked for it
 static void perf_on_save(i64 ev, const SaveJobView &v)
 {
-    if (v.kind == SAVE_PREVIEW || v.quiet) return; // the Timeline's Play pieces and the editor's own renders
+    if (v.quiet) return; // the editor's own renders
     if (ev == 0) { // SAVE_EV_STARTED
         perf_mark(g_perf.save_started, COUNT(g_perf.save_started), v.id);
         return;

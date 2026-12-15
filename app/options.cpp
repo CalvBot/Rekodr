@@ -6902,8 +6902,8 @@ static void opt_general_folders(Config &c)
     }
     opt_buffer_row(c);
     opt_old_buffer_rows();
-    if (opt_row_folder("Playback cache", "Where the Timeline builds what it plays; a fast drive starts sooner", "play",
-                       &c.play_dir, app_folder_in))
+    if (opt_row_folder("Playback cache", "Where the editor keeps its webcam copies; a fast drive starts sooner",
+                       "play", &c.play_dir, app_folder_in))
         options_apply(0);
     opt_watch_rows(c);
     {

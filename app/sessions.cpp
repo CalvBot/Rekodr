@@ -186,7 +186,7 @@ static bool session_save(Session *s)
     // changed by hand (Change game) is another game, found by its name.
     // It keeps every track, its Mix takes every kind of sound, and its mics go in as Clip audio says (raw or not).
     ClipAudio all = {MIX_ALL, g_app.config.clip_audio.mic_raw, false};
-    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer, &all, false, 0, s->stem,
+    u32 job = save_range(s->start_us, s->end_us, SAVE_SESSION, s->name, &s->buffer, &all, false, s->stem,
                          s->picked ? "" : s->exe);
     if (!job) {
         log_line("session %u (%s): couldn't queue the save", s->id, s->name);

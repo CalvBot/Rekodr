@@ -368,7 +368,7 @@ TEST(test_share_cancel)
 TEST(test_share_says_ready)
 {
     T(save_announced(SAVE_CLIP) && save_announced(SAVE_KEEP));
-    T(!save_announced(SAVE_SHARE) && !save_announced(SAVE_LINK) && !save_announced(SAVE_PREVIEW));
+    T(!save_announced(SAVE_SHARE) && !save_announced(SAVE_LINK));
     Toast t = {TOAST_SAVED};
     T(!toast_has_second(t));
     str_set(t.path, "C:\Clips\a.mp4");

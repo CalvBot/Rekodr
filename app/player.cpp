@@ -766,6 +766,25 @@ static void player_sequence(Player *p, const EditItem *items, i32 item_n)
     p->seeking = true;
 }
 
+// Plays `path`, a file with the same timing and tracks as the one playing (a clip's preview copy), from where it is,
+// on the same engine. A sequence is listed again on it by the editor's next adv_update.
+static void player_switch(Player *p, const Path &path)
+{
+    if (!p->eng) return;
+    PlayList l = {};
+    player_list_file(&l, path, p->duration, p->width > 0, p->sound ? p->audio_count : 0, p->gain);
+    bool ok = play_relist(p->eng, l);
+    play_list_free(&l);
+    if (!ok) return;
+    step_free(p); // frames of the other file
+    p->path = path;
+    p->seq = false;
+    p->seeking = true;
+    char p8[MAX_PATH * 3];
+    wide_to_utf8(path.s, p8, sizeof p8);
+    log_line("player %d: on %s", p->id, p8);
+}
+
 // To sequence time u (seconds)
 static void player_seq_seek(Player *p, f64 u)
 {
