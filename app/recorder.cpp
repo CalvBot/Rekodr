@@ -821,6 +821,97 @@ static DWORD WINAPI detect_thread(void *)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// System info: each GPU Windows has, its driver and monitors, and which formats it encodes and decodes for Rekodr,
+// as text for a bug report (Options > General > Developer). Each GPU's own encoder gets the detection's test encode
+// on that GPU; its decoding is what its video device lists. Runs on a worker of its own, when asked.
+
+static const char *const CODEC_LABELS[CODEC_COUNT] = {"H.264", "HEVC", "AV1"};
+
+static const char *gpu_vendor_name(u32 id)
+{
+    return id == 0x10de ? "NVIDIA" : id == 0x1002 ? "AMD" : id == 0x8086 ? "Intel" : id == 0x1414 ? "Microsoft" : "other";
+}
+
+// Lines for each GPU:
+//   GPU 0: NVIDIA GeForce RTX 4070 Ti (NVIDIA 10de:2782), driver 32.0.16.2124, 11994 MB, 3 monitors
+//     encodes: H.264, HEVC, AV1 (NVENC) - decodes: H.264, HEVC, AV1
+static void sysinfo_gpus(char *out, i32 cap)
+{
+    i32 n = 0;
+    out[0] = 0;
+    IDXGIFactory1 *factory = 0;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        snprintf(out, cap, "GPUs: Windows didn't list them\n");
+        return;
+    }
+    IDXGIAdapter1 *a = 0;
+    for (UINT i = 0; i < 8 && n < cap - 1 && factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+        DXGI_ADAPTER_DESC1 d = {};
+        a->GetDesc1(&d);
+        char name[64], driver[32];
+        perf_model(d.Description, name, sizeof name);
+        adapter_driver(a, driver, sizeof driver);
+        i32 monitors = 0;
+        for (IDXGIOutput *o = 0; a->EnumOutputs((UINT)monitors, &o) == S_OK; monitors++) o->Release();
+        bool soft = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+        n += snprintf(out + n, cap - n, "GPU %u: %s (%s %04x:%04x), driver %s, %llu MB, %d monitor%s%s\n", i, name,
+                      gpu_vendor_name(d.VendorId), d.VendorId, d.DeviceId, driver[0] ? driver : "unknown",
+                      (unsigned long long)(d.DedicatedVideoMemory >> 20), monitors, monitors == 1 ? "" : "s",
+                      soft ? ", Windows' software renderer" : "");
+        if (n > cap - 1) n = cap - 1;
+        if (soft) {
+            a->Release();
+            continue;
+        }
+        char enc[64] = "", dec[64] = "";
+        i32 v = gpu_vendor_encoder(d.VendorId);
+        for (i32 c = 0; v >= 0 && c < CODEC_COUNT; c++)
+            if (capture_probe(v, CODECS[c], (i32)i))
+                snprintf(enc + strlen(enc), sizeof enc - strlen(enc), "%s%s", enc[0] ? ", " : "", CODEC_LABELS[c]);
+        ID3D11Device *dev = 0;
+        ID3D11VideoDevice *vd = 0;
+        if (SUCCEEDED(D3D11CreateDevice(a, D3D_DRIVER_TYPE_UNKNOWN, 0, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, 0, 0,
+                                        D3D11_SDK_VERSION, &dev, 0, 0)) &&
+            SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&vd)))) {
+            const GUID *profiles[CODEC_COUNT] = {&DECODE_H264, &DECODE_HEVC, &DECODE_AV1};
+            for (i32 c = 0; c < CODEC_COUNT; c++)
+                if (c == 2 ? media_video_av1(vd) : media_video_decodes(vd, *profiles[c]))
+                    snprintf(dec + strlen(dec), sizeof dec - strlen(dec), "%s%s", dec[0] ? ", " : "", CODEC_LABELS[c]);
+        }
+        if (vd) vd->Release();
+        if (dev) dev->Release();
+        a->Release();
+        static const char *const families[VENDOR_COUNT] = {"NVENC", "AMF", "Quick Sync", "CPU"};
+        n += snprintf(out + n, cap - n, "  encodes: %s%s%s%s - decodes: %s\n", enc[0] ? enc : "none", v >= 0 ? " (" : "",
+                      v >= 0 ? families[v] : "", v >= 0 ? ")" : "", dec[0] ? dec : "none");
+        if (n > cap - 1) n = cap - 1;
+    }
+    factory->Release();
+}
+
+// The look at each GPU, on a worker: idle, looking, then done with its text in `gpus`
+enum { SYSINFO_IDLE, SYSINFO_LOOKING, SYSINFO_DONE };
+static struct {
+    volatile LONG state;
+    char          gpus[4096];
+} g_sysinfo;
+
+static DWORD WINAPI sysinfo_thread(void *)
+{
+    sysinfo_gpus(g_sysinfo.gpus, sizeof g_sysinfo.gpus);
+    InterlockedExchange(&g_sysinfo.state, SYSINFO_DONE);
+    return 0;
+}
+
+static void sysinfo_start()
+{
+    if (InterlockedCompareExchange(&g_sysinfo.state, SYSINFO_LOOKING, SYSINFO_IDLE) != SYSINFO_IDLE) return;
+    HANDLE t = thread_start(sysinfo_thread, 0);
+    if (t) CloseHandle(t);
+    else InterlockedExchange(&g_sysinfo.state, SYSINFO_IDLE);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The capture: FFmpeg's libraries on a thread of its own, from the capture filters through the encoder to 2 s
 // Matroska segments (FFmpeg's segment muxer, which lists each finished one in list.csv). Clusters of up to 1 s are
 // flushed as they're made, so the segment being written can be read up to its last second.

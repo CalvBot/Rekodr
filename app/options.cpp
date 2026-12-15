@@ -7202,6 +7202,28 @@ static void opt_general_startup()
     opt_card_end();
 }
 
+// The system info a bug report wants: Rekodr's version, Windows', each GPU (sysinfo_gpus, done), and what Rekodr
+// records with now.
+static void sysinfo_text(char *out, i32 cap)
+{
+    typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW *);
+    OSVERSIONINFOW os = {sizeof os};
+    RtlGetVersionFn get = (RtlGetVersionFn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    if (get) get(&os);
+    const Recorder &r = g_app.recorder;
+    char works[256] = "not tested yet";
+    if (r.encoders_known) detect_summary(r.encoders_ok, works, sizeof works);
+    i32 adapter = 0;
+    test_gpu("adapter", &adapter);
+    i32 n = snprintf(out, cap, "%s %s%s%s, Windows %lu.%lu.%lu\n%s", APP_NAME, REKODR_VERSION,
+                     UPDATE_RELEASE_BUILD ? "" : " dev build ", UPDATE_RELEASE_BUILD ? "" : REKODR_COMMIT,
+                     os.dwMajorVersion, os.dwMinorVersion, os.dwBuildNumber, g_sysinfo.gpus);
+    if (n < 0 || n >= cap) return;
+    snprintf(out + n, cap - n, "Records, decodes and makes previews on GPU %d\nEncoders that passed at start: %s\n%s%s%s\n",
+             adapter, works, r.recording ? "Recording with " : "Not recording", r.recording ? r.encoder_used.s : "",
+             r.cpu_fallback.s[0] ? " (the GPU encoder failed, so the CPU's)" : "");
+}
+
 static void opt_general_developer(Config &c)
 {
     opt_section("DEVELOPER");
@@ -7218,6 +7240,29 @@ static void opt_general_developer(Config &c)
         Path log = {};
         wcscpy_s(log.s, g_log_path);
         reveal_file(log);
+    }
+    opt_row_end();
+    // System info onto the clipboard once the look at each GPU (a worker's) is done. The button keeps its size.
+    static u64 copied_at;
+    u64 now = GetTickCount64();
+    LONG st = g_sysinfo.state;
+    if (st == SYSINFO_DONE) {
+        static char text[6144];
+        sysinfo_text(text, sizeof text);
+        ImGui::SetClipboardText(text);
+        log_line("options: system info copied");
+        copied_at = now;
+        InterlockedExchange(&g_sysinfo.state, SYSINFO_IDLE);
+        st = SYSINFO_IDLE;
+    }
+    bool copied = copied_at && now - copied_at < 2000;
+    if (st == SYSINFO_LOOKING || copied) ui_wake(2);
+    f32 sw = text_w(g_font, "Copying") + dp(32);
+    opt_row_begin("System info", "Each GPU, its driver and what it records and plays, for a bug report", sw);
+    const char *label = st == SYSINFO_LOOKING ? "Copying##sysinfo" : copied ? "Copied##sysinfo" : "Copy##sysinfo";
+    if (kit_button(label, KIT_SECONDARY, ImVec2(sw, 0), st == SYSINFO_IDLE)) {
+        dev_click("system info", "copy");
+        sysinfo_start();
     }
     opt_row_end();
     opt_card_end();

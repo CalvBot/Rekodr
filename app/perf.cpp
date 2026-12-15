@@ -304,6 +304,16 @@ static void perf_reports(i64 since, i32 *crashes, i32 *hangs)
     FindClose(h);
 }
 
+// A GPU's driver version as Windows shows it ("32.0.16.2124"); empty when it doesn't say
+static void adapter_driver(IDXGIAdapter1 *a, char *out, i32 cap)
+{
+    LARGE_INTEGER umd;
+    out[0] = 0;
+    if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
+        snprintf(out, cap, "%u.%u.%u.%u", (u32)(umd.HighPart >> 16), (u32)(umd.HighPart & 0xffff),
+                 (u32)(umd.LowPart >> 16), (u32)(umd.LowPart & 0xffff));
+}
+
 // A model name as sent: printable ASCII only, runs of spaces as one, at most 63 characters
 static void perf_model(const wchar_t *w, char *out, i32 cap)
 {
@@ -368,10 +378,7 @@ static i32 perf_hw_json(char *out, i32 cap, i32 k)
                 vendor = d.VendorId == 0x10de ? "nvidia" : d.VendorId == 0x1002 ? "amd"
                          : d.VendorId == 0x8086 ? "intel" : "other";
                 vram_gb = (i32)((d.DedicatedVideoMemory + (512ull << 20)) >> 30);
-                LARGE_INTEGER umd;
-                if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
-                    snprintf(driver, sizeof driver, "%u.%u.%u.%u", (u32)(umd.HighPart >> 16),
-                             (u32)(umd.HighPart & 0xffff), (u32)(umd.LowPart >> 16), (u32)(umd.LowPart & 0xffff));
+                adapter_driver(a, driver, sizeof driver);
             }
             IDXGIOutput *o = 0;
             for (UINT j = 0; a->EnumOutputs(j, &o) != DXGI_ERROR_NOT_FOUND && mon_n < 6; j++) {

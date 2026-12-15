@@ -6795,6 +6795,21 @@ TEST(test_gpu_second_adapter)
     DeleteFileW(master.s);
 }
 
+// System info lists every GPU Windows has, with its vendor, driver and what it encodes and decodes; ASCII only.
+TEST(test_sysinfo)
+{
+    static char gpus[4096], text[6144];
+    sysinfo_gpus(gpus, sizeof gpus);
+    str_set(g_sysinfo.gpus, gpus);
+    sysinfo_text(text, sizeof text);
+    printf("test_sysinfo:\n%s", text);
+    T(starts_with(text, APP_NAME " ") && strstr(text, ", Windows ") && strstr(text, "\nGPU 0: ") &&
+      strstr(text, ", driver ") && strstr(text, "  encodes: ") && strstr(text, " - decodes: ") &&
+      strstr(text, "Encoders that passed at start: "));
+    for (const char *c = text; *c; c++) T((u8)*c < 128);
+    g_sysinfo.gpus[0] = 0;
+}
+
 // While recording is off (keep.cpp) nothing about what the player does is kept: no timeline lines, sessions, new
 // apps, lookups, markers or log lines naming an app, and that holds afterwards for moments in the off stretch. Games
 // only, with no game in front, records nothing.
