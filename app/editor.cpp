@@ -2659,7 +2659,7 @@ static void ed_export_xml_show()
     ed.result_error = false;
 }
 
-// Open in for DaVinci Resolve, which takes the XML (OpenWith.xml): not on its command line, so it starts bare and the
+// Open in for DaVinci Resolve, which takes the XML (OpenWith.resolve): not on its command line, so it starts bare and the
 // XML is shown in Explorer, with where to import it.
 static void ed_open_in(i32 i)
 {
@@ -2897,7 +2897,7 @@ static void ed_edit_tab(f32 w)
     for (i32 i = 0; i < nw; i++) {
         if ((i + 1) % per_row) ImGui::SameLine(0, sp);
         if (!open_with_button(i, sq)) continue;
-        if (g_open_with[i].xml) ed_open_in(i);
+        if (g_open_with[i].resolve) ed_open_in(i);
         else {
             ed_save_record();
             ed.result_error = !open_with(i, ed.item, ed.result, sizeof ed.result);

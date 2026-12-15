@@ -4633,7 +4633,7 @@ static void lib_item_menu(LibRenameFn *rename_start = 0)
         if (kit_menu_item(ICON_EDIT, "Edit")) editor_open(it);
         if (kit_menu_item(ICON_VIDEO, "Open in the default player")) shell_open(path.s);
         for (i32 i = 0; i < open_with_count(); i++) { // the video editors that take a clip (editors.cpp)
-            if (g_open_with[i].xml) continue;
+            if (g_open_with[i].resolve) continue;
             char label[96], msg[160];
             snprintf(label, sizeof label, "Open in %s", g_open_with[i].name);
             if (!lib_menu_item_app(open_with_icon(g_open_with[i]), label)) continue;

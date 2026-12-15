@@ -1,7 +1,8 @@
 // Open with: video editors a clip opens in the way Explorer's Open with opens it, the editor started with the
 // video as its one argument. Nothing is ever rendered for it: the editor gets the original file, and a clip with an
-// edit gets the edit as an FCP7 XML beside it (edit_export_xml), the original referred to whole: the first editor in EDITORS
-// opens the XML itself (its XML timeline import), VEGAS Pro starts with the file and the XML is shown in Explorer for File > Import.
+// edit gets the edit as an FCP7 XML beside it (edit_export_xml), the original referred to whole: an editor the player
+// added and set to take the XML is started with the XML, VEGAS Pro starts with the file and the XML is shown in Explorer
+// for File > Import.
 // The editors in EDITORS are found where they install, unless
 // the player picked the exe in Options; exes the player added open the same way. Each is shown with its exe's own
 // icon, and only the ones found are listed. DaVinci Resolve is listed first when it's found. It takes no file on
@@ -17,7 +18,6 @@ struct EditorKind {
     bool           bare;   // ignores a file on its command line: started without one, the clip shown in Explorer
 };
 static const EditorKind EDITOR_KIND[EDITOR_KINDS] = {
-    {"Cutter", L"Cutter Video Editor", L"Cutter.exe", L"%ProgramFiles%\\CutterVideoEditor", false},
     {"VEGAS Pro", L"VEGAS Pro", L"vegas*.exe", L"%ProgramFiles%\\VEGAS\\VEGAS Pro *", false},
     {"CapCut", L"CapCut", L"CapCut.exe", L"%LOCALAPPDATA%\\CapCut\\Apps", true},
 };
@@ -26,7 +26,8 @@ struct OpenWith {
     char name[64];
     Path exe;
     i32  kind;  // EDITOR_KIND's, or -1 for one the player added
-    bool xml;   // DaVinci Resolve, which takes the editor's XML
+    bool resolve; // DaVinci Resolve, which takes the editor's XML
+    bool xml;     // one the player added that is started with an edited clip's XML (Config.editors_xml)
     i32  added; // its slot in Config.editors_added
     ID3D11ShaderResourceView *icon;
     bool icon_tried;
@@ -211,7 +212,7 @@ static void open_with_find()
     OpenWith r = {};
     if (editor_exe(&r.exe)) {
         str_set(r.name, "DaVinci Resolve");
-        r.kind = -1, r.xml = true;
+        r.kind = -1, r.resolve = true;
         g_open_with[g_open_with_count++] = r;
     }
     for (i32 k = 0; k < EDITOR_KINDS; k++) {
@@ -225,7 +226,7 @@ static void open_with_find()
         const Path &p = g_app.config.editors_added[a];
         if (!p.s[0] || !path_is_file(p.s)) continue;
         OpenWith o = {};
-        o.exe = p, o.kind = -1, o.added = a;
+        o.exe = p, o.kind = -1, o.added = a, o.xml = (g_app.config.editors_xml >> a) & 1;
         char u[MAX_PATH * 3];
         wide_to_utf8(p.s, u, sizeof u);
         exe_description(u, o.name, sizeof o.name);
@@ -281,7 +282,7 @@ static bool open_with_start(const Path &exe, const char *name, const Path &file,
 }
 
 // Starts editor i with the clip, never rendering it: the original file, and with an edit the edit's XML (an
-// editor that imports XML opens it; VEGAS Pro starts with the file and the XML is shown in Explorer; others get the file alone). Says what
+// editor set to take the XML is started with it; VEGAS Pro starts with the file and the XML is shown in Explorer; others get the file alone). Says what
 // happened in msg.
 static bool open_with(i32 i, const LibItem &item, char *msg, i32 cap)
 {
@@ -293,14 +294,14 @@ static bool open_with(i32 i, const LibItem &item, char *msg, i32 cap)
     EditRecord rec;
     edit_read(lib_edit_path(*it), &rec);
     bool edited = !edit_is_default(rec);
-    if (!edited || (o.kind != EDITOR_CUTTER && o.kind != EDITOR_VEGAS))
+    if (!edited || (!o.xml && o.kind != EDITOR_VEGAS))
         return open_with_start(o.exe, o.name, file, msg, cap);
     Path xml;
     if (!edit_export_xml(*it, file, rec, it->info.duration, &xml)) {
         log_line("open with: the edit's XML couldn't be written; %s gets the file", o.name);
         return open_with_start(o.exe, o.name, file, msg, cap);
     }
-    if (o.kind == EDITOR_CUTTER) return open_with_start(o.exe, o.name, xml, msg, cap);
+    if (o.xml) return open_with_start(o.exe, o.name, xml, msg, cap);
     if (!open_with_start(o.exe, o.name, file, msg, cap)) return false;
     reveal_file(xml);
     snprintf(msg, cap, "Opened %s. File > Import the XML shown in Explorer for the edit", o.name);

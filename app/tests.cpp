@@ -7620,9 +7620,10 @@ TEST(test_settings_round_trip)
 
     str_set(a.link_uploaders, "mine"); // one uploader on
     a.rust_binds = (1u << RUST_BIND_DEATH) | (1u << RUST_BIND_SPACE);
-    wcscpy_s(a.editors[1].s, L"D:\\VEGAS\\vegas220.exe");
+    wcscpy_s(a.editors[0].s, L"D:\\VEGAS\\vegas220.exe");
     wcscpy_s(a.editors_added[0].s, L"C:\\Tools\\one.exe");
     wcscpy_s(a.editors_added[2].s, L"C:\\Tools\\two (x).exe");
+    a.editors_xml = 1u << 2; // two takes the XML
     wcscpy_s(a.buffer_dir.s, L"C:\\buf");
     wcscpy_s(a.buffer_want.s, L"G:\\usb buffer"); // its drive missing: the setting is what's saved
     a.buffer_size_own = true;
@@ -7632,9 +7633,10 @@ TEST(test_settings_round_trip)
     a.buffer_dir = b.buffer_dir, a.buffer_want = {};
     T(b.rust_binds == a.rust_binds);
     // Open with: a picked editor, and the added exes packed together in their order
-    T(!b.editors[0].s[0] && !wcscmp(b.editors[1].s, L"D:\\VEGAS\\vegas220.exe") && !b.editors[2].s[0]);
+    T(!wcscmp(b.editors[0].s, L"D:\\VEGAS\\vegas220.exe") && !b.editors[1].s[0]);
     T(!wcscmp(b.editors_added[0].s, L"C:\\Tools\\one.exe") && !wcscmp(b.editors_added[1].s, L"C:\\Tools\\two (x).exe") &&
       !b.editors_added[2].s[0]);
+    T(b.editors_xml == 1u << 1); // two's mark moved with it
     T(!strcmp(b.link_uploaders, "mine"));
     {
         // An empty bucket name reads as the default
@@ -12855,12 +12857,12 @@ TEST(test_social_preview)
 TEST(test_open_with_find)
 {
     T(name_fits(L"vegas220.exe", L"vegas*.exe") && name_fits(L"VEGAS.EXE", L"vegas*.exe") && !name_fits(L"vegas.dll", L"vegas*.exe"));
-    T(name_fits(L"Cutter.exe", L"Cutter.exe") && !name_fits(L"Cutter2.exe", L"Cutter.exe"));
+    T(name_fits(L"Cut.exe", L"cut.exe") && !name_fits(L"cut2.exe", L"cut.exe"));
     T(name_version(L"VEGAS Pro 22.0") == 22000 && name_version(L"VEGAS Pro 9.0") == 9000 && name_version(L"vegas220.exe") == 220000);
     T(name_version(L"CapCut") == 0);
     // CapCut, which ignores a file argument, is started without one, wherever it is; the others get the file
     T(editor_bare(L"C:\\Users\\a\\AppData\\Local\\CapCut\\Apps\\9.9.0\\CapCut.exe") && editor_bare(L"D:\\capcut.exe"));
-    T(!editor_bare(L"C:\\Program Files\\CutterVideoEditor\\Cutter.exe") && !editor_bare(L"vegas220.exe"));
+    T(!editor_bare(L"C:\\Program Files\\Cut\\cut.exe") && !editor_bare(L"vegas220.exe"));
     wchar_t tmp[MAX_PATH], root[MAX_PATH], d[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     swprintf(root, MAX_PATH, L"%srekodr open with %u", tmp, GetCurrentProcessId());
@@ -12884,7 +12886,7 @@ TEST(test_open_with_find)
     T(editor_in_dir(k, &exe) && wcsstr(exe.s, L"VEGAS Pro 22.0\\vegas.exe"));
     swprintf(d, MAX_PATH, L"%s\\VEGAS Pro 9.0", root);
     T(exe_in(d, L"vegas*.exe", &exe) && !wcsstr(exe.s, L"unins"));
-    T(!exe_in(d, L"Cutter.exe", &exe));
+    T(!exe_in(d, L"cut.exe", &exe));
     for (const wchar_t *v : dirs) {
         const wchar_t *files[] = {L"vegas.exe", L"vegas_unins.exe"};
         for (const wchar_t *fn : files) {

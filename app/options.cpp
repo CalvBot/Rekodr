@@ -5669,7 +5669,7 @@ static void options_integrations()
         opt_row_end();
         for (i32 i = 0; i < g_open_with_count; i++) {
             OpenWith &o = g_open_with[i];
-            if (o.xml && o.kind < 0) continue; // Resolve, on its own row above
+            if (o.resolve) continue; // on its own row above
             ImGui::PushID(i);
             wide_to_utf8(o.exe.s, shown, sizeof shown);
             opt_row_begin(o.name, shown, ib);
@@ -5728,8 +5728,17 @@ static void options_integrations()
                 changed = true;
             }
             if (found && kit_menu_item(ICON_FOLDER, "Show in folder")) reveal_file(exe);
+            if (o && o->kind < 0) {
+                u8 bit = (u8)(1u << o->added);
+                if (kit_menu_item((c.editors_xml & bit) ? ICON_CHECK : "", "Give it an edit as XML")) {
+                    c.editors_xml ^= bit;
+                    log_line("options: %s gets %s", o->name, (c.editors_xml & bit) ? "an edit as XML" : "the video");
+                    changed = true;
+                }
+            }
             if (o && o->kind < 0 && kit_menu_item(ICON_CLOSE, "Remove")) {
                 c.editors_added[o->added].s[0] = 0;
+                c.editors_xml &= (u8)~(1u << o->added);
                 log_line("options: %s taken off Open with", o->name);
                 changed = true;
             }

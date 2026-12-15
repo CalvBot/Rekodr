@@ -1024,6 +1024,11 @@ static void config_set(Config *c, const char *key, char *value)
         for (i32 k = 0; k < EDITOR_KINDS; k++)
             if (!strcmp(key + 10, EDITOR_IDS[k])) path(&c->editors[k]);
     }
+    else if (!strcmp(key, "open_with_xml")) { // 1 or 0 for each of open_with_added's exes, in its order
+        c->editors_xml = 0;
+        for (i32 a = 0; a < EDITORS_ADDED && value[a]; a++)
+            if (value[a] == '1') c->editors_xml |= (u8)(1u << a);
+    }
     else if (!strcmp(key, "open_with_added")) { // exes split by |
         memset(c->editors_added, 0, sizeof c->editors_added);
         const char *from = value;
@@ -1344,12 +1349,14 @@ static bool config_save(const Config &c, const Paths &paths)
         path(key, c.editors[k]);
     }
     fputs("open_with_added = ", f);
+    char xml[EDITORS_ADDED + 1] = "";
     for (i32 a = 0, n = 0; a < EDITORS_ADDED; a++) {
         if (!c.editors_added[a].s[0]) continue;
         wide_to_utf8(c.editors_added[a].s, u, sizeof u);
+        xml[n] = (c.editors_xml >> a) & 1 ? '1' : '0';
         fprintf(f, "%s%s", n++ ? "|" : "", u);
     }
-    fputs("\n", f);
+    fprintf(f, "\nopen_with_xml = %s\n", xml);
     fprintf(f, "\n");
     boolean("mic", c.mic);
     fprintf(f, "\nsession_gap_min = %g\nsession_min_length_min = %g\nshare_keep_days = %g\n", c.session_gap_min,
