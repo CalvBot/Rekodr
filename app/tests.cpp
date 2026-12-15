@@ -1775,6 +1775,7 @@ TEST(test_save_seams)
         T(v.type == 'v' && !strcmp(v.codec, "h264") && v.width == 32 && v.height == 32);
         T(a.type == 'a' && !strcmp(a.codec, "aac") && a.channels == 2 && !strcmp(a.title, "Mix"));
         T(fabs(p.duration - 25.4) < 0.1);
+        T(strstr(w->graph, "[loud]") && strstr(w->graph, SHARE_FADE_IN)); // the sound starts with its short fade in
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
         T(GetFileAttributesExW(made.s, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0 &&
           fa.nFileSizeLow <= 1000000 * 0.97);

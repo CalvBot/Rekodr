@@ -3041,6 +3041,10 @@ static void link_fit_size(i32 w, i32 h, i32 max_h, i32 *fw, i32 *fh, i32 max_w =
 #define END_CARD_FONT "C\\:/Windows/Fonts/segoeui.ttf"
 static const f32 END_CARD_S = 1.5f;
 
+// Share and Link's sound starts with a fade in this short: too short to hear as a fade, it keeps the cut into the
+// game's sound from ticking, which the loudness raise (loudnorm, often +20 dB and more on a quiet mix) makes heard
+#define SHARE_FADE_IN "afade=t=in:d=0.015"
+
 // How loud Share and Link make the mix (loudnorm): integrated loudness in LUFS and the true peak in dBTP, the level
 // streaming sites and chat apps play at.
 enum { LOUD_LUFS = -14 };
@@ -3125,7 +3129,8 @@ static bool copy_plan(SaveWork *w, const Path &seg, f64 seconds, f64 src_kbps, C
 static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to, bool video)
 {
     if (!video) {
-        graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000[loud]", LOUD_LUFS, LOUD_PEAK);
+        graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_FADE_IN "[loud]", LOUD_LUFS,
+                  LOUD_PEAK);
         return;
     }
     const char *fmt = p.vendor == VENDOR_QSV ? "nv12" : "yuv420p";
@@ -3142,7 +3147,7 @@ static void copy_graph(SaveWork *w, const CopyPlan &p, f64 from, f64 to, bool vi
                      ":fontcolor=0xd6d9de:fontsize=%d:x=(w-text_w)/2:y=(h-text_h)/2,setsar=1[card];\n"
                      "[vpic][card]concat=n=2:v=1:a=0[vout]",
                   cw, ch, p.fps > 0 ? p.fps : 60.0, card, fmt, END_CARD_FONT, END_CARD_TEXT, ch / 18 > 8 ? ch / 18 : 8);
-    graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000[loud]", LOUD_LUFS, LOUD_PEAK);
+    graph_add(w, ";\n[mix]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_FADE_IN "[loud]", LOUD_LUFS, LOUD_PEAK);
 }
 
 // Where each stretch of the source lands in the output: an Advanced edit's main track items, else the pieces end to
@@ -3489,7 +3494,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         if (loud_from) {
             i32 end = w->graph_len;
             while (end > 0 && (w->graph[end - 1] == '\n' || w->graph[end - 1] == ' ')) end--;
-            graph_add(w, "%s[%s]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000[loud];\n",
+            graph_add(w, "%s[%s]loudnorm=I=%d:TP=%.1f:LRA=11,aresample=48000," SHARE_FADE_IN "[loud];\n",
                       end > 0 && w->graph[end - 1] != ';' ? ";\n" : "", loud_from, LOUD_LUFS, LOUD_PEAK);
         }
         if (j.end_card > 0) { // the card after the finished picture, as [vend]; the sound just ends before it
