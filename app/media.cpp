@@ -2426,9 +2426,9 @@ static DWORD WINAPI spool_thread(void *arg)
     media_init();
     for (;;) {
         AcquireSRWLockExclusive(&g_spool.lock);
-        while (!p->has) {
-            BOOL woke = SleepConditionVariableSRW(&g_spool.work, &g_spool.lock,
-                                                  g_spool.dynamic && p->opened ? SPOOL_IDLE_MS : INFINITE, 0);
+        while (!p->has) { // idle in the dynamic pool, or in light mode (any pool), it closes after SPOOL_IDLE_MS
+            bool closes = (g_spool.dynamic || g_spool.light) && p->opened;
+            BOOL woke = SleepConditionVariableSRW(&g_spool.work, &g_spool.lock, closes ? SPOOL_IDLE_MS : INFINITE, 0);
             if (!woke && !p->has && p->opened) { // idle too long: closed
                 p->opened = false;
                 p->pos = -1;
@@ -2544,7 +2544,8 @@ static void spool_send(f64 at, bool exact)
     f64 kt = spool_key_before(at);
     SpoolDec *pick = 0;
     f64 best = 1e18;
-    if (g_spool.light) { // the first decoder takes every ask and the others' targets are dropped; idle, they close
+    if (g_spool.light) { // the first decoder takes every ask and the others' targets are dropped; idle, they close,
+                         // the fixed pool's too (spool_thread)
         pick = &g_spool.dec[0];
         pick->target = at;
         pick->drag = !exact;
