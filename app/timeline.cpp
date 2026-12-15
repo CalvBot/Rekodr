@@ -2892,7 +2892,7 @@ static void tl_frame_step(i32 dir)
     }
 }
 
-// Dev: which source the Timeline reads, the full recording with the decoder pool or the scrub copies
+// The benchmark build: which source the Timeline reads, the full recording with the decoder pool or the scrub copies
 // (scrub_copies_shown). It only changes what's read: no copy is made or waited for. The Timeline and the players'
 // scrubbing switch at once; the editor's picture when a clip is opened again.
 static void tl_source_set(bool copies)
@@ -2923,7 +2923,7 @@ static void tl_keys(i64 now)
     ImGuiID owner = ImGui::GetID("timeline keys");
     for (ImGuiKey k : owned) ImGui::SetKeyOwner(k, owner);
 
-    if (!UPDATE_RELEASE_BUILD && ImGui::IsKeyPressed(ImGuiKey_F9, false)) tl_source_set(!scrub_copies_shown());
+    if (SCRUB_BENCH_BUILD && ImGui::IsKeyPressed(ImGuiKey_F9, false)) tl_source_set(!scrub_copies_shown());
     i64 step = io.KeyShift ? 10 * TL_SEC : TL_SEC;
     if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) tl_move_selection(-step);
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) tl_move_selection(step);
@@ -6225,9 +6225,10 @@ static void tl_drag_ahead(const BufferIdx &b, i64 t)
     timeline_keyframes(ts, n);
 }
 
-// Dev: the source switch over the preview's top left (F9 flips it too), with how scrubbing went on the source shown:
-// new frames a second in the drag under way or the last one, and the time from coming to rest (or the switch) to the
-// full-resolution frame. On the scrub copies, footage with none says so (the full recording shows there).
+// The benchmark build: the source switch over the preview's top left (F9 flips it too), with how scrubbing went
+// on the source shown: new frames a second in the drag under way or the last one, and the time from coming to rest
+// (or the switch) to the full-resolution frame. On the scrub copies, footage with none says so (the full recording
+// shows there).
 static void tl_source_switch(ImDrawList *dl, ImVec2 p0, const BufferIdx &b, i64 play)
 {
     Timeline &tl = g_app.timeline;
@@ -6394,7 +6395,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         }
         if (busy_play) dl->AddRectFilled(p0, p1, col32(0x000000, 0.45f));
     }
-    if (!UPDATE_RELEASE_BUILD) tl_source_switch(dl, p0, b, play);
+    if (SCRUB_BENCH_BUILD) tl_source_switch(dl, p0, b, play);
 }
 
 static void screen_timeline()

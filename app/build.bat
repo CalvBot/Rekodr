@@ -17,6 +17,8 @@ if "%REKODR_SERVICE_KEY%"=="" (echo error: no service key: set REKODR_SERVICE_KE
 set FLAGS=%FLAGS% /DREKODR_SERVICE_KEY=\"%REKODR_SERVICE_KEY%\"
 rem release.yml sets REKODR_RELEASE=1: only that build updates itself. Every other build is a dev build.
 if "%REKODR_RELEASE%"=="1" set FLAGS=%FLAGS% /DREKODR_RELEASE
+rem REKODR_SCRUB_BENCH=1: the scrub benchmark's build, with the Timeline's scrub source switch (app.h).
+if "%REKODR_SCRUB_BENCH%"=="1" set FLAGS=%FLAGS% /DREKODR_SCRUB_BENCH
 rem The short commit, which a dev build's window title names (ui_window_title); empty when git can't say.
 set COMMIT=
 for /f %%c in ('git rev-parse --short HEAD 2^>nul') do set COMMIT=%%c

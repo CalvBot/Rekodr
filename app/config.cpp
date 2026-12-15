@@ -1095,7 +1095,7 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "worker_reports")) boolean(&c->worker_reports);
     else if (!strcmp(key, "clip_updates")) c->clip_updates = !strcmp(value, "app") ? 1 : 0;
     else if (!strcmp(key, "test_record")) boolean(&c->test_record);
-    else if (!strcmp(key, "dev_scrub_copies")) boolean(&c->dev_scrub_copies);
+    else if (!strcmp(key, "dev_scrub_copies")) boolean(&c->dev_scrub_copies), c->dev_scrub_copies &= SCRUB_BENCH_BUILD;
     else if (!strcmp(key, "dev_scrub_light")) boolean(&c->dev_scrub_light);
     else if (!strcmp(key, "auto_update")) boolean(&c->auto_update);
     else if (!strcmp(key, "tooltips")) boolean(&c->tooltips);

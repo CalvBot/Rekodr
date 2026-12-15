@@ -1433,9 +1433,17 @@ struct App {
 };
 
 static App g_app;
+// The scrub benchmark's build (build.bat with REKODR_SCRUB_BENCH=1) has the Timeline's Decoders | Scrub copies switch,
+// its F9 key and its readout of how scrubbing went. Every other build scrubs with the decoder pool.
+#ifdef REKODR_SCRUB_BENCH
+static const bool SCRUB_BENCH_BUILD = true;
+#else
+static const bool SCRUB_BENCH_BUILD = false;
+#endif
 // Whether the Timeline, the editor and Play show the preview copies (buffer segments' scrub copies, clips' preview
-// copies) where they're there: the dev switch on the Timeline (F9). Otherwise they show the full recording and
-// scrub it with the decoder pool (spool_frame). Recording the copies (scrub_copy) doesn't change which.
+// copies) where they're there: the benchmark build's switch (dev_scrub_copies, read only in that build). Otherwise
+// they show the full recording and scrub it with the decoder pool (spool_frame). Recording the copies (scrub_copy)
+// doesn't change which.
 static inline bool scrub_copies_shown() { return g_app.config.dev_scrub_copies; }
 // With dev_scrub_light, while a game runs (played or not in front): the decoder pool decodes on one decoder
 // (ScrubAsk.light) and the Timeline shows no full-resolution frame at rest, so the game keeps more of the GPU.
