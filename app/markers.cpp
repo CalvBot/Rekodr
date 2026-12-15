@@ -27,6 +27,8 @@ struct Markers {
 };
 static Markers g_markers;
 static void (*g_markers_tell)(const char *line); // main: its changes go to the recorder, which writes the file
+static volatile LONG   g_markers_unsent;         // main: changes told and not yet sent to a recorder
+static volatile LONG64 g_markers_settle_ms;      // main: GetTickCount64 until which the last one sent may be unwritten
 
 // The colour a word names, 0 if it names none.
 static u8 marker_colour_named(const char *word, size_t len)
@@ -370,10 +372,14 @@ static void markers_apply(char *text)
 }
 
 // Main: markers.tsv read again when the recorder has written it since. Its copy changes, and the UI is woken, only
-// when what it holds differs. Main thread, once a second.
+// when what it holds differs. Not while a change of main's own is on its way: the file may not have it yet. Main
+// thread, once a second.
 static void markers_pickup()
 {
     if (!g_markers_tell) return;
+    if (InterlockedCompareExchange(&g_markers_unsent, 0, 0) ||
+        GetTickCount64() < (u64)InterlockedCompareExchange64(&g_markers_settle_ms, 0, 0))
+        return;
     i64 size;
     FILETIME written;
     markers_file_stat(&size, &written);
@@ -382,6 +388,7 @@ static void markers_pickup()
     ReleaseSRWLockShared(&g_markers.lock);
     if (same) return;
     Markers *read = (Markers *)calloc(1, sizeof *read);
+    if (!read) return;
     markers_read(read);
     AcquireSRWLockExclusive(&g_markers.lock);
     g_markers.loaded = true;

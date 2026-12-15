@@ -966,19 +966,33 @@ static void sup_marker_tell(const char *line)
         log_line("markers: a change dropped, the recorder took none of the last %d", SUP_TELL_MAX);
         g_sup_tell.from = (g_sup_tell.from + 1) % SUP_TELL_MAX;
         g_sup_tell.count--;
+        InterlockedDecrement(&g_markers_unsent);
     }
     str_set(g_sup_tell.lines[(g_sup_tell.from + g_sup_tell.count++) % SUP_TELL_MAX], line);
+    InterlockedIncrement(&g_markers_unsent);
     ReleaseSRWLockExclusive(&g_sup_tell.lock);
 }
 
-// The `mark` command, from the command line: the recorder runs it, and its toast may come to the front. Main
+// The `mark` command, from the command line: the recorder runs it, and its toast may come to the front. While no
+// recorder is there, main makes a plain one itself, told to the recorder when one comes (`ask` is dropped). Main
 // thread.
 static void recorder_mark(const char *arg)
 {
     char line[1100];
     snprintf(line, sizeof line, "mark %s", arg);
     AllowSetForegroundWindow(g_sup.pid);
-    if (!link_send(&g_sup.link, line)) log_line("markers: \"%s\" dropped: the recorder is down", line);
+    if (link_send(&g_sup.link, line)) return;
+    if (!strcmp(arg, "ask") || !keep_on()) {
+        log_line("markers: \"%s\" dropped: the recorder is down", line);
+        return;
+    }
+    u8 colour;
+    char note[256];
+    marker_args(arg, &colour, note);
+    markers_add(now_us(), colour, note);
+    sound_event(SOUND_MARKER);
+    log_line("markers: %s%s%s, while the recorder is down", MARKER_COLOURS[colour].name, colour && note[0] ? ", " : "",
+             note[0] ? note : colour ? "" : "plain");
 }
 
 static bool rec_captures() { return g_rec.recorder_thread || InterlockedCompareExchange(&g_sup.captures, 0, 0); }
@@ -1026,6 +1040,8 @@ static void sup_push(bool reset)
         g_sup_tell.from = (g_sup_tell.from + 1) % SUP_TELL_MAX;
         g_sup_tell.count--;
         ReleaseSRWLockExclusive(&g_sup_tell.lock);
+        InterlockedExchange64(&g_markers_settle_ms, (LONG64)GetTickCount64() + 2000); // the recorder writes it then
+        InterlockedDecrement(&g_markers_unsent);
     }
 }
 

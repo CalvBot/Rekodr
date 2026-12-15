@@ -10837,6 +10837,7 @@ TEST(test_markers_recorder_writes)
     T(!strcmp(got[1].note, "hotkey"));
     // Main reads the file again once it was written: not before, and the UI is woken only for a difference
     g_markers_tell = [](const char *) {};
+    g_markers_unsent = 0, g_markers_settle_ms = 0;
     fresh();
     T(markers_in(T0 - 1, T0 + 9000000, got, 4) == 2);
     g_app.ui.frames_left = 0;
@@ -10856,6 +10857,26 @@ TEST(test_markers_recorder_writes)
     g_app.ui.frames_left = 0;
     markers_pickup();
     T(g_app.ui.frames_left == 0); // read, nothing new
+    // A change of main's own on its way isn't lost to a file written without it: not read until it was sent and the
+    // recorder had time to write it
+    T(markers_add(T0 + 8000000, 0, "pending") == T0 + 8000000);
+    g_markers_unsent = 1; // queued (sup_marker_tell)
+    {
+        Path tmp = file;
+        wcscat_s(tmp.s, L".tmp");
+        FILE *f = _wfopen(tmp.s, L"wb");
+        fprintf(f, "%lld\tred\tlater\n", (long long)(T0 + 7000000));
+        fclose(f);
+        T(MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING));
+    }
+    markers_pickup();
+    T(markers_in(T0 + 8000000, T0 + 8000000, got, 4) == 1); // still queued
+    g_markers_unsent = 0, g_markers_settle_ms = (i64)GetTickCount64() + 60000;
+    markers_pickup();
+    T(markers_in(T0 + 8000000, T0 + 8000000, got, 4) == 1); // sent, the recorder may not have written it yet
+    g_markers_settle_ms = 0;
+    markers_pickup();
+    T(markers_in(T0 - 1, T0 + 9000000, got, 4) == 1 && !strcmp(got[0].note, "later")); // the file is what counts
     g_markers_tell = 0;
     fresh();
     g_markers.loaded = true;
@@ -14495,6 +14516,29 @@ TEST(test_recorder_commands)
         T(g_sup_tell.count == 0);
         recorder_mark("red");
         T(!strcmp(heard(far_end[1], text, sizeof text), "mark red\n"));
+        // With no recorder, main makes a plain mark itself and it waits in the queue; `ask` is dropped
+        KeepState keep_before = g_keep;
+        g_keep = {};
+        bool loaded = g_markers.loaded;
+        i32 count = g_markers.count;
+        g_markers.loaded = true;
+        g_markers_tell = sup_marker_tell;
+        bool sound = g_app.config.sounds[SOUND_MARKER].on;
+        g_app.config.sounds[SOUND_MARKER].on = false;
+        g_sup.link.h = 0;
+        recorder_mark("blue while away");
+        recorder_mark("ask");
+        g_sup.link.h = h;
+        T(g_sup_tell.count == 1 && strstr(g_sup_tell.lines[g_sup_tell.from], "\tblue\twhile away") &&
+          !strncmp(g_sup_tell.lines[g_sup_tell.from], "marker add ", 11));
+        sup_push(false);
+        T(strstr(heard(far_end[1], text, sizeof text), "\tblue\twhile away\n") && g_sup_tell.count == 0);
+        T(g_markers_unsent == 0 && g_markers_settle_ms > (i64)GetTickCount64());
+        g_markers_tell = 0;
+        g_markers_settle_ms = 0;
+        g_app.config.sounds[SOUND_MARKER].on = sound;
+        g_markers.loaded = loaded, g_markers.count = count;
+        g_keep = keep_before;
     }
     const char *state = "{\"type\":\"state\",\"paused\":false}\n";
     pipe_send(state);
