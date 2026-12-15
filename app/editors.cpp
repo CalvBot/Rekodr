@@ -1,7 +1,8 @@
 // Open with: video editors a clip opens in the way Explorer's Open with opens it, the editor started with the
-// video as its one argument. A clip with an edit sends its playable copy (Clips\, render.cpp); when that isn't made
-// from the edit as it is now, it's rendered first (render_ask), with its progress on the editor's button, and the
-// editor starts when it's done. Cutter, VEGAS Pro and CapCut are found where they install, unless
+// video as its one argument. Nothing is ever rendered for it: the editor gets the original file, and a clip with an
+// edit gets the edit as an FCP7 XML beside it (edit_export_xml), the original referred to whole: Cutter opens the XML
+// (its Import XML Timeline), VEGAS Pro starts with the file and the XML is shown in Explorer for File > Import.
+// Cutter, VEGAS Pro and CapCut are found where they install, unless
 // the player picked the exe in Options; exes the player added open the same way. Each is shown with its exe's own
 // icon, and only the ones found are listed. DaVinci Resolve is listed first when it's found. It takes no file on
 // its command line: from the editor it gets the edit's XML instead (ed_open_in), and the Library leaves it out.
@@ -34,12 +35,9 @@ static OpenWith g_open_with[1 + EDITOR_KINDS + EDITORS_ADDED];
 static i32 g_open_with_count;
 static bool g_open_with_found;
 
-static bool render_current(const LibItem &it); // render.cpp
-static bool render_ask(const LibItem &it, const Path &exe, const char *name);
-static f32  render_ask_progress(u64 key, const Path &exe);
 static Path lib_item_path(const LibItem &it);  // library.cpp
-static Path lib_playable_path(const LibItem &it);
 static Path lib_edit_path(const LibItem &it);
+static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out);
 static void edit_read(const Path &file, EditRecord *e); // editor.cpp
 static bool edit_is_default(const EditRecord &e);
 
@@ -282,29 +280,35 @@ static bool open_with_start(const Path &exe, const char *name, const Path &file,
     return true;
 }
 
-// Starts editor i with the clip: the original when it has no edit (or it's another app's video), else its playable
-// copy, which is rendered first when it isn't made from the edit as it is now. Says what happened in msg.
+// Starts editor i with the clip, never rendering it: the original file, and with an edit the edit's XML (Cutter
+// opens it; VEGAS Pro starts with the file and the XML is shown in Explorer; others get the file alone). Says what
+// happened in msg.
 static bool open_with(i32 i, const LibItem &item, char *msg, i32 cap)
 {
     OpenWith &o = g_open_with[i];
     const LibItem *it = &item;
-    for (i32 k = 0; k < g_app.library.item_count; k++) // the library's, which knows whether it's rendered now
+    for (i32 k = 0; k < g_app.library.item_count; k++) // the library's, which knows where its file is now
         if (g_app.library.items[k].key == item.key) { it = &g_app.library.items[k]; break; }
+    Path file = lib_item_path(*it);
     EditRecord rec;
     edit_read(lib_edit_path(*it), &rec);
-    if (it->dir || edit_is_default(rec)) return open_with_start(o.exe, o.name, lib_item_path(*it), msg, cap);
-    if (render_current(*it)) return open_with_start(o.exe, o.name, lib_playable_path(*it), msg, cap);
-    if (!render_ask(*it, o.exe, o.name)) {
-        snprintf(msg, cap, "Couldn't start making the edited copy, so nothing went to %s", o.name);
-        return false;
+    bool edited = !edit_is_default(rec);
+    if (!edited || (o.kind != EDITOR_CUTTER && o.kind != EDITOR_VEGAS))
+        return open_with_start(o.exe, o.name, file, msg, cap);
+    Path xml;
+    if (!edit_export_xml(*it, file, rec, it->info.duration, &xml)) {
+        log_line("open with: the edit's XML couldn't be written; %s gets the file", o.name);
+        return open_with_start(o.exe, o.name, file, msg, cap);
     }
-    snprintf(msg, cap, "Making the edited copy for %s", o.name);
+    if (o.kind == EDITOR_CUTTER) return open_with_start(o.exe, o.name, xml, msg, cap);
+    if (!open_with_start(o.exe, o.name, file, msg, cap)) return false;
+    reveal_file(xml);
+    snprintf(msg, cap, "Opened %s. File > Import the XML shown in Explorer for the edit", o.name);
     return true;
 }
 
-// An editor's square button: its icon, or a tile with its first letter while it has none. While clip `key`'s edited
-// copy is being made for it, the icon dims and a bar along its foot fills.
-static bool open_with_button(i32 i, f32 size, u64 key)
+// An editor's square button: its icon, or a tile with its first letter while it has none.
+static bool open_with_button(i32 i, f32 size)
 {
     OpenWith &o = g_open_with[i];
     char id[32];
@@ -317,24 +321,13 @@ static bool open_with_button(i32 i, f32 size, u64 key)
     ImVec2 z(a.x + size, a.y + size);
     dl->AddRectFilled(a, z, col32(hot ? COL_HOVER : COL_PANEL2, held ? 0.8f : 1), kit_px(6));
     f32 pad = floorf(size * 0.18f);
-    f32 making = render_ask_progress(key, o.exe);
-    f32 ink = making >= 0 ? 0.35f : 1;
     if (ID3D11ShaderResourceView *icon = open_with_icon(o))
-        dl->AddImage((ImTextureID)(intptr_t)icon, ImVec2(a.x + pad, a.y + pad), ImVec2(z.x - pad, z.y - pad),
-                     ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, (int)(255 * ink)));
+        dl->AddImage((ImTextureID)(intptr_t)icon, ImVec2(a.x + pad, a.y + pad), ImVec2(z.x - pad, z.y - pad));
     else {
         char letter[8];
         ui_first_letter(o.name, letter);
         ImVec2 ls = ImGui::CalcTextSize(letter);
-        dl->AddText(ImVec2(floorf(a.x + (size - ls.x) / 2), floorf(a.y + (size - ls.y) / 2)), col32(COL_TEXT, ink),
-                    letter);
-    }
-    if (making >= 0) {
-        f32 m = kit_px(5), h = kit_px(3);
-        ImVec2 b0(a.x + m, z.y - m - h), b1(z.x - m, z.y - m);
-        dl->AddRectFilled(b0, b1, col32(COL_TEXT, 0.15f), h);
-        if (making > 0) dl->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * making, b1.y), col32(COL_ACCENT), h);
-        ui_wake();
+        dl->AddText(ImVec2(floorf(a.x + (size - ls.x) / 2), floorf(a.y + (size - ls.y) / 2)), col32(COL_TEXT), letter);
     }
     if (clicked) dev_click("button", o.name);
     return clicked;

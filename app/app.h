@@ -255,7 +255,7 @@ enum { AM_PLUGIN_TICKS = 16, AM_PLUGIN_FOLDER = 18 };
 struct AmPluginTicks { char folder[AM_PLUGIN_FOLDER]; u32 events; };
 
 // Open with's editors (editors.cpp), by their ids in settings.txt, and how many other exes the player may add
-enum { EDITOR_KINDS = 3, EDITORS_ADDED = 4 };
+enum { EDITOR_CUTTER, EDITOR_VEGAS, EDITOR_CAPCUT, EDITOR_KINDS, EDITORS_ADDED = 4 };
 static const char *const EDITOR_IDS[EDITOR_KINDS] = {"Cutter", "vegas", "capcut"};
 
 struct Config {

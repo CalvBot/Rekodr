@@ -2254,8 +2254,9 @@ static void ed_caption(const char *label)
 // A Simple edit is its pieces one after another, each a clip on every track; an Advanced edit is its items, each a
 // clip on its own track where it was put. The video track has the zoom as Basic Motion keys, and each recorded
 // track (the Mix left out) its volume as Audio Levels keys (a Simple edit's times the whole mix's); muted tracks are
-// turned off. Eased curves are written as keys a fifth of a second apart. Key times count frames from the start of
-// the file.
+// turned off. Each of Rekodr's keys is one key there (xml_keys), eased (FCPCurve) or straight (FCPLinear) as the move
+// from it is, with one more at each end of a clip. Key times count frames from the start of the file, which is
+// referred to whole, so a clip can be trimmed out past its in and out.
 // Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
 // its cut; a fade dissolves to or from black (end-black, start-black).
 // A stereo track is a linked pair of channel tracks marked Stereo (one stereo track once in Premiere), a mono Mic or
@@ -2286,14 +2287,66 @@ static void xml_pathurl(FILE *f, const char *path)
     }
 }
 
-// The times a curve is written at over a clip, a fifth of a second apart (wider on long clips).
-static i32 xml_samples(f64 from, f64 to, f64 *at, i32 cap)
+// A key of a curve as the XML has it: when, and whether the move from it to the next is eased (FCPCurve) or straight
+// (FCPLinear)
+struct XmlKey {
+    f64  t;
+    bool curve;
+};
+// Keys at times t[0..n) with eases e[0..n), in order: one source of a curve (a track's volume, the zoom)
+struct XmlKeySrc {
+    const f64 *t;
+    const u8  *e;
+    i32        n;
+    i32        stride; // bytes from one key to the next, the same for t and e
+};
+static f64 xks_t(const XmlKeySrc &s, i32 i) { return *(const f64 *)((const u8 *)s.t + (size_t)i * s.stride); }
+static u8 xks_e(const XmlKeySrc &s, i32 i) { return *((const u8 *)s.e + (size_t)i * s.stride); }
+
+// Whether the move under way at `t` in source s is eased: false before the first key, after the last and on a hold
+static bool xml_eased_at(const XmlKeySrc &s, f64 t)
 {
-    f64 step = (to - from) / (cap - 1) > 0.2 ? (to - from) / (cap - 1) : 0.2;
+    for (i32 i = 0; i + 1 < s.n; i++)
+        if (t >= xks_t(s, i) && t < xks_t(s, i + 1)) {
+            u8 from = xks_e(s, i), to = xks_e(s, i + 1);
+            return from != EASE_HOLD && (ease_slow_leaving(from) || ease_slow_arriving(to));
+        }
+    return false;
+}
+
+// The keys a clip's curve is written as, from source time `from` to `to`: one at each end and one at each key of the
+// sources between them, so each of Rekodr's keys is one key there and the editor eases between them as Rekodr does.
+// A hold also gets a key one frame (1/rate) before the key it holds until. Returns how many.
+static i32 xml_keys(const XmlKeySrc *src, i32 ns, f64 from, f64 to, f64 rate, XmlKey *out, i32 cap)
+{
+    f64 frame = 1 / rate;
+    f64 at[512];
     i32 n = 0;
-    for (f64 t = from; t < to && n < cap - 1; t += step) at[n++] = t;
+    at[n++] = from;
+    for (i32 s = 0; s < ns; s++)
+        for (i32 i = 0; i < src[s].n && n < COUNT(at) - 2; i++) {
+            f64 t = xks_t(src[s], i);
+            if (t > from && t < to) at[n++] = t;
+            if (i && xks_e(src[s], i - 1) == EASE_HOLD && t - frame > from && t - frame < to) at[n++] = t - frame;
+        }
     at[n++] = to;
-    return n;
+    qsort(at, n, sizeof at[0], [](const void *a, const void *b) {
+        f64 d = *(const f64 *)a - *(const f64 *)b;
+        return d < 0 ? -1 : d > 0 ? 1 : 0;
+    });
+    i32 k = 0;
+    for (i32 i = 0; i < n && k < cap; i++) {
+        if (k && at[i] - out[k - 1].t < frame / 2) continue; // the same frame
+        bool curve = false;
+        for (i32 s = 0; s < ns; s++) curve |= xml_eased_at(src[s], at[i]);
+        out[k++] = {at[i], curve};
+    }
+    return k;
+}
+
+static void xml_interp(FILE *f, bool curve)
+{
+    fprintf(f, "<interpolation><name>%s</name></interpolation>", curve ? "FCPCurve" : "FCPLinear");
 }
 
 static void xml_rate(FILE *f, i32 fps, bool ntsc)
@@ -2311,11 +2364,9 @@ struct XmlClip {
 enum { XML_MAX_CLIPS = EDIT_MAX_ITEMS > EDIT_MAX_PIECES ? EDIT_MAX_ITEMS : EDIT_MAX_PIECES };
 
 // Writes <video name>.xml next to the video.
-static bool ed_export_xml(Path *out)
+static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
 {
-    Editor &ed = g_app.editor;
-    const MediaInfo &m = ed.item.info;
-    const EditRecord &e = ed.edit;
+    const MediaInfo &m = item.info;
     bool adv = e.mode == EDIT_ADVANCED;
     i32 fps = m.fps > 1 ? (i32)(m.fps + 0.5) : 60;
     bool ntsc = m.fps > 1 && fabs(m.fps - fps * 1000.0 / 1001) < fabs(m.fps - fps);
@@ -2334,8 +2385,8 @@ static bool ed_export_xml(Path *out)
     i64 seq_len = 0;
     if (!adv) {
         EditPiece pc[EDIT_MAX_PIECES];
-        i32 np = pieces_of(e, ed_duration(), pc);
-        Transitions tr = transitions_of(e, pc, np, ed_duration());
+        i32 np = pieces_of(e, duration, pc);
+        Transitions tr = transitions_of(e, pc, np, duration);
         for (i32 i = 0; i < np; i++) {
             XmlClip &c = clips[0][i];
             c = clip(seq_len, pc[i].from, pc[i].to, i);
@@ -2353,7 +2404,7 @@ static bool ed_export_xml(Path *out)
         for (i32 tk = 0; tk <= m.track_count && tk <= MEDIA_MAX_TRACKS; tk++) {
             i32 idx[EDIT_MAX_ITEMS], n = track_items(e, tk, idx);
             ItemFades fd[EDIT_MAX_ITEMS];
-            track_fades(e, ed_duration(), idx, n, fd);
+            track_fades(e, duration, idx, n, fd);
             for (i32 k = 0; k < n; k++) {
                 const EditItem &it = e.items[idx[k]];
                 XmlClip &c = clips[tk][k];
@@ -2376,13 +2427,29 @@ static bool ed_export_xml(Path *out)
         return adv ? item_level_at(e, e.items[c.src].id, IKEY_VOLUME, s) : vol_at(e, t, s) * vol_at(e, EDIT_MASTER, s);
     };
     bool master_keys = e.vol_count[EDIT_MASTER] > 0;
+    // The keys a clip's zoom and volume are written with (xml_keys)
+    static ZoomKey zk[EDIT_MAX_ITEM_KEYS];
+    static VolKey vk[EDIT_MAX_ITEM_KEYS];
+    static XmlKey xk[600];
+    auto zoom_keys = [&](const XmlClip &c) {
+        XmlKeySrc z = {&e.keys[0].t, &e.keys[0].ease, e.key_count, (i32)sizeof e.keys[0]};
+        if (adv) z = {&zk[0].t, &zk[0].ease, item_zooms(e, e.items[c.src].id, zk), (i32)sizeof zk[0]};
+        return xml_keys(&z, 1, c.from, c.to, rate, xk, COUNT(xk));
+    };
+    auto level_keys = [&](const XmlClip &c, i32 t) {
+        XmlKeySrc v[2] = {{&e.vol[t][0].t, &e.vol[t][0].ease, e.vol_count[t], (i32)sizeof e.vol[t][0]},
+                          {&e.vol[EDIT_MASTER][0].t, &e.vol[EDIT_MASTER][0].ease, e.vol_count[EDIT_MASTER],
+                           (i32)sizeof e.vol[EDIT_MASTER][0]}};
+        if (adv) v[0] = {&vk[0].t, &vk[0].ease, item_levels(e, e.items[c.src].id, IKEY_VOLUME, vk), (i32)sizeof vk[0]};
+        return xml_keys(v, adv ? 1 : 2, c.from, c.to, rate, xk, COUNT(xk));
+    };
 
-    *out = ed.path;
-    if (ed.item.dir) { // another app's clip: its folder is left alone, the XML goes in Rekodr's Data folder
+    *out = path;
+    if (item.dir) { // another app's clip: its folder is left alone, the XML goes in Rekodr's Data folder
         Path data = save_data_dir(g_app.config.save_dir);
         CreateDirectoryW(data.s, 0);
-        const wchar_t *base = wcsrchr(ed.path.s, L'\\');
-        *out = path_join(data, base ? base + 1 : ed.path.s);
+        const wchar_t *base = wcsrchr(path.s, L'\\');
+        *out = path_join(data, base ? base + 1 : path.s);
     }
     wchar_t *dot = wcsrchr(out->s, L'.');
     if (!dot || dot < wcsrchr(out->s, L'\\')) return false;
@@ -2390,11 +2457,10 @@ static bool ed_export_xml(Path *out)
     FILE *f = _wfopen(out->s, L"wb");
     if (!f) return false;
     char src[MAX_PATH * 3], file_name[MAX_PATH * 3];
-    wide_to_utf8(ed.path.s, src, sizeof src);
+    wide_to_utf8(path.s, src, sizeof src);
     const char *slash = strrchr(src, '\\');
     str_set(file_name, slash ? slash + 1 : src);
     i64 file_len = fr(m.duration);
-    static f64 at[2000];
     // A transition from `s` to `t` frames on the sequence, as a dissolve aligned `align`.
     auto trans_item = [&](i64 s, i64 t, const char *align, bool audio) {
         if (t <= s) return;
@@ -2419,7 +2485,7 @@ static bool ed_export_xml(Path *out)
     };
 
     fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\">\n<sequence id=\"sequence-1\">\n<name>", f);
-    xml_text(f, ed.item.name);
+    xml_text(f, item.name);
     fprintf(f, "</name>\n<duration>%lld</duration>", seq_len);
     xml_rate(f, fps, ntsc);
     fputs("<timecode>", f);
@@ -2467,29 +2533,33 @@ static bool ed_export_xml(Path *out)
         clip_head(1 + k, c, true, 0);
         if (adv ? item_keys(c, IKEY_ZOOM) : e.key_count > 0) {
             // Scale in percent; Center moves the picture's middle, in fractions of the frame from the middle
-            i32 na = xml_samples(c.from, c.to, at, COUNT(at));
+            i32 na = zoom_keys(c);
             fputs("<filter><effect><name>Basic Motion</name><effectid>basic</effectid><effectcategory>motion</effectcategory>"
                   "<effecttype>motion</effecttype><mediatype>video</mediatype>\n"
                   "<parameter><parameterid>scale</parameterid><name>Scale</name><valuemin>0</valuemin><valuemax>1000</valuemax>"
                   "<value>100</value>\n", f);
             for (i32 q = 0; q < na; q++) {
                 f64 z, x, y;
-                zoom_of(c, at[q], &z, &x, &y);
-                fprintf(f, "<keyframe><when>%lld</when><value>%.2f</value></keyframe>\n", fr(at[q]), z * 100);
+                zoom_of(c, xk[q].t, &z, &x, &y);
+                fprintf(f, "<keyframe><when>%lld</when><value>%.2f</value>", fr(xk[q].t), z * 100);
+                xml_interp(f, xk[q].curve);
+                fputs("</keyframe>\n", f);
             }
             fputs("</parameter>\n<parameter><parameterid>center</parameterid><name>Center</name>"
                   "<value><horiz>0</horiz><vert>0</vert></value>\n", f);
             for (i32 q = 0; q < na; q++) {
                 f64 z, x, y;
-                zoom_of(c, at[q], &z, &x, &y);
+                zoom_of(c, xk[q].t, &z, &x, &y);
                 // The kept square of the frame, held inside it as the picture shows it
                 f32 w = (f32)(1 / z), ox = (f32)(x - w / 2), oy = (f32)(y - w / 2);
                 ox = ox < 0 ? 0 : ox > 1 - w ? 1 - w : ox;
                 oy = oy < 0 ? 0 : oy > 1 - w ? 1 - w : oy;
                 f64 s = w > 0.001f ? 1.0 / w : 1;
                 f64 cx = (0.5 - (ox + (ox + w)) / 2) * s, cy = (0.5 - (oy + (oy + w)) / 2) * s;
-                fprintf(f, "<keyframe><when>%lld</when><value><horiz>%.4f</horiz><vert>%.4f</vert></value></keyframe>\n",
-                        fr(at[q]), cx, cy);
+                fprintf(f, "<keyframe><when>%lld</when><value><horiz>%.4f</horiz><vert>%.4f</vert></value>",
+                        fr(xk[q].t), cx, cy);
+                xml_interp(f, xk[q].curve);
+                fputs("</keyframe>\n", f);
             }
             fputs("</parameter></effect></filter>\n", f);
         }
@@ -2535,9 +2605,13 @@ static bool ed_export_xml(Path *out)
                       "<parameterid>level</parameterid><name>Level</name><valuemin>0</valuemin><valuemax>3.98109</valuemax>", f);
                 fprintf(f, "<value>%.4f</value>\n", level_of(c, t, c.from));
                 if (adv ? item_keys(c, IKEY_VOLUME) : e.vol_count[t] || master_keys) {
-                    i32 na = xml_samples(c.from, c.to, at, COUNT(at));
-                    for (i32 q = 0; q < na; q++)
-                        fprintf(f, "<keyframe><when>%lld</when><value>%.4f</value></keyframe>\n", fr(at[q]), level_of(c, t, at[q]));
+                    i32 na = level_keys(c, t);
+                    for (i32 q = 0; q < na; q++) {
+                        fprintf(f, "<keyframe><when>%lld</when><value>%.4f</value>", fr(xk[q].t),
+                                level_of(c, t, xk[q].t));
+                        xml_interp(f, xk[q].curve);
+                        fputs("</keyframe>\n", f);
+                    }
                 }
                 fputs("</parameter></effect></filter>\n</clipitem>\n", f);
             }
@@ -2551,6 +2625,13 @@ static bool ed_export_xml(Path *out)
     bool ok = !ferror(f);
     fclose(f);
     return ok;
+}
+
+// The editor's edit as XML (edit_export_xml)
+static bool ed_export_xml(Path *out)
+{
+    Editor &ed = g_app.editor;
+    return edit_export_xml(ed.item, ed.path, ed.edit, ed_duration(), out);
 }
 
 // Export XML: writes the edit's XML (next to the video, or in Data for another app's clip) and shows it selected in
@@ -2820,7 +2901,7 @@ static void ed_edit_tab(f32 w)
     if (ed_xml_tile(sq)) ed_export_xml_show();
     for (i32 i = 0; i < nw; i++) {
         if ((i + 1) % per_row) ImGui::SameLine(0, sp);
-        if (!open_with_button(i, sq, ed.item.key)) continue;
+        if (!open_with_button(i, sq)) continue;
         if (g_open_with[i].xml) ed_open_in(i);
         else {
             ed_save_record();

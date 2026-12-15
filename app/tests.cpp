@@ -12305,6 +12305,27 @@ TEST(test_open_with_find)
     RemoveDirectoryW(root);
 }
 
+// The keys a curve goes to the XML as: each end, each key between, a hold's key one frame before the next, and
+// whether the move from each is eased
+TEST(test_xml_keys)
+{
+    static const VolKey k[] = {{2, 1, EASE_SMOOTH}, {4, 2, EASE_HOLD}, {6, 1, EASE_LINEAR}, {8, 0, EASE_LINEAR}};
+    XmlKeySrc s = {&k[0].t, &k[0].ease, 4, (i32)sizeof k[0]};
+    XmlKey out[16];
+    i32 n = xml_keys(&s, 1, 1, 7, 10, out, 16);
+    T(n == 6);
+    T(out[0].t == 1 && !out[0].curve);                      // before the first key: nothing moves
+    T(out[1].t == 2 && out[1].curve);                       // smooth into the hold's key
+    T(out[2].t == 4 && !out[2].curve);                      // the hold
+    T(fabs(out[3].t - 5.9) < 1e-9 && !out[3].curve);        // the hold's last frame, then the jump
+    T(out[4].t == 6 && !out[4].curve);                      // the key after the hold, straight on to 8 s
+    T(out[5].t == 7 && !out[5].curve);                      // the end
+    n = xml_keys(&s, 1, 2.5, 3.5, 10, out, 16);             // inside one eased move: its two ends only
+    T(n == 2 && out[0].curve);
+    XmlKeySrc none = {&k[0].t, &k[0].ease, 0, (i32)sizeof k[0]};
+    T(xml_keys(&none, 1, 0, 3, 10, out, 16) == 2);
+}
+
 TEST(test_edit_xml)
 {
     Editor &ed = g_app.editor;
@@ -12361,6 +12382,18 @@ TEST(test_edit_xml)
     T(strstr(text, "<numOutputChannels>2</numOutputChannels>") && strstr(text, "<numchannels>2</numchannels>"));
     T(strstr(text, "<width>1920</width><height>1080</height>"));
     T(strstr(text, "<effectid>basic</effectid>") && strstr(text, "<value>200.00</value>")); // the zoom, in percent
+    {
+        // One key per Rekodr key and one at each end of the piece (1, 2, 4 and 9 s), never sampled: the move from
+        // the key at 2 s into the smooth one at 4 s is eased (FCPCurve), the rest straight
+        const char *scale = strstr(text, "<parameterid>scale</parameterid>");
+        const char *scale_end = scale ? strstr(scale, "</parameter>") : 0;
+        i32 keys = 0, curves = 0;
+        for (const char *p = scale; p && p < scale_end && (p = strstr(p, "<keyframe>")) && p < scale_end; p++) keys++;
+        for (const char *p = scale; p && p < scale_end && (p = strstr(p, "FCPCurve")) && p < scale_end; p++) curves++;
+        T(keys == 4 && curves == 1);
+        T(strstr(text, "<when>120</when><value>100.00</value><interpolation><name>FCPCurve</name></interpolation>"));
+        T(strstr(text, "<when>240</when><value>200.00</value><interpolation><name>FCPLinear</name></interpolation>"));
+    }
     i32 tracks = 0, disabled = 0;
     for (const char *p = text; (p = strstr(p, "<sourcetrack>")); p++) tracks++;
     for (const char *p = text; (p = strstr(p, "<enabled>FALSE</enabled>")); p++) disabled++;
