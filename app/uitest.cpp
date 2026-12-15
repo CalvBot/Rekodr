@@ -712,9 +712,33 @@ static bool uit_waves_built()
     }
     return false;
 }
+// While chunks arrive, frame by frame: the waveform's columns drawn never fall below half the most drawn so far
+static struct {
+    i64 t0;
+    i32 top, frames, dips, low;
+} g_uit_blink;
+static bool uit_blink_watch()
+{
+    i32 w = g_uit_seen_last.wave_cols;
+    if (!g_uit_blink.t0 && w > 0) g_uit_blink = {now_us(), w, 0, 0, w};
+    if (!g_uit_blink.t0) return false;
+    g_uit_blink.frames++;
+    if (w > g_uit_blink.top) g_uit_blink.top = w;
+    if (w * 2 < g_uit_blink.top) g_uit_blink.dips++;
+    if (w < g_uit_blink.low || g_uit_blink.low <= 0) g_uit_blink.low = w;
+    return now_us() - g_uit_blink.t0 > 8000000;
+}
+static void uit_blink_report()
+{
+    log_line("uitest: waves: %d frames over 8 s, %d to %d columns, %d frames under half the most", g_uit_blink.frames,
+             g_uit_blink.low, g_uit_blink.top, g_uit_blink.dips);
+    uit_check(g_uit_blink.frames > 0 && g_uit_blink.dips == 0, "the waveform never blinks while chunks arrive");
+}
 static const UitStep UIT_WAVES[] = {
     {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
     {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_WAIT, 0, uit_blink_watch, "the waveform was watched for 8 s from its first columns", 60000},
+    {UIT_DO, 0, 0, 0, 0, uit_blink_report},
     {UIT_WAIT, 0, uit_waves_built, "waveform chunks are built from the sound and drawn", 60000},
     {UIT_END},
 };
