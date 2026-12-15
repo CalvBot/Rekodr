@@ -4164,6 +4164,19 @@ static const u64 TL_GROW_READ_MS = 50;
 // A stream still being written is drawn up to this long before now, so its edge moves on with the clock instead of
 // jumping as each flush is read; its peaks are in by then.
 static const i64 TL_WAVE_LIVE_US = 150000;
+// At that edge the newest stretch also rises from the lane's floor, each moment of it over this long (ease out),
+// and a faint line runs along its top while it's being written
+static const f64 TL_WAVE_RISE_US = 200000;
+
+// How far the moment `t` of a stream whose drawn edge is `edge` has risen, 0..1
+static f32 tl_wave_rise(i64 edge, i64 t)
+{
+    f64 u = (f64)(edge - t) / TL_WAVE_RISE_US;
+    if (u >= 1) return 1;
+    if (u <= 0) return 0;
+    f64 r = 1 - u;
+    return (f32)(1 - r * r * r);
+}
 
 struct TlPeaks {
     char dir[128];
@@ -7057,6 +7070,9 @@ static void screen_timeline()
     if (columns > TL_WAVE_COLUMNS) columns = TL_WAVE_COLUMNS;
     memset(lane_peak, 0, lanes * sizeof lane_peak[0]);
     memset(lane_cov, 0, lanes * sizeof lane_cov[0]);
+    // Where each lane's stream being written has its edge, for the line along its newest stretch; 0 = none
+    static i64 lane_edge[COUNT(tl.rows)];
+    memset(lane_edge, 0, lanes * sizeof lane_edge[0]);
     dl->PushClipRect(ImVec2(c.x0 - 6 * s, y_snd - 4 * s), ImVec2(c.x1 + 6 * s, y_bottom), true);
     for (i32 st = 0; st < b.stream_count && st < COUNT(tl.stream_row); st++) {
         if (tl.stream_row[st] < 0) continue;
@@ -7072,8 +7088,10 @@ static void screen_timeline()
         if (k >= lanes || g_tl_pin_pos[k] < 0) continue;
         // A chunk just built grows in from the lane's floor
         bool growing = tl_wave_growing(info.dir);
+        if (last.open && st_end > lane_edge[k]) lane_edge[k] = st_end;
         auto grow = [&](i64 t) {
-            return growing ? tl_wave_grow(info.dir, (i32)((t - info.start_us) / WAVE_BUF_CHUNK_US)) : 1.0f;
+            f32 g = growing ? tl_wave_grow(info.dir, (i32)((t - info.start_us) / WAVE_BUF_CHUNK_US)) : 1.0f;
+            return last.open ? g * tl_wave_rise(st_end, t) : g;
         };
         // A wide view reads the stream's summary, a close one its peaks, a closer one a finer level of its chunks
         f64 col_us = (f64)wstep / c.px_per_us;
@@ -7193,12 +7211,20 @@ static void screen_timeline()
         f32 floor_y = y_lanes + (g_tl_pin_pos[k] + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
         if (floor_y < y_snd || floor_y - most > y_bottom) continue;
         ImU32 col = col32(lane_col(k), 0.9f);
+        // The line on top of the stretch being written: the rising part, or 24 px zoomed out, fading back
+        // from the edge
+        f32 x_edge = lane_edge[k] ? tl_x(c, lane_edge[k]) : 0;
+        f32 line_w = lane_edge[k] ? ImMax(x_edge - tl_x(c, lane_edge[k] - (i64)TL_WAVE_RISE_US), 24 * s) : 0;
         for (i32 i = 0; i < columns; i++) {
             // Columns touch, and sound too quiet to rise a pixel draws nothing
             f32 hh = lane_peak[k][i] * most;
             const f32 *cv = lane_cov[k][i];
             if (hh < 1 * s || cv[1] <= cv[0]) continue;
             dl->AddRectFilled(ImVec2(cv[0], floor_y - hh), ImVec2(cv[1], floor_y), col);
+            f32 back = x_edge - cv[1];
+            if (line_w > 0 && back > -wstep && back < line_w)
+                dl->AddRectFilled(ImVec2(cv[0], floor_y - hh), ImVec2(cv[1], floor_y - hh + 1 * s),
+                                  col32(COL_TEXT, 0.6f * (1 - ImMax(back, 0.f) / line_w)));
             g_uit_seen.wave_cols++;
             g_tl_wave_end = ImMax(g_tl_wave_end, tl_t(c, cv[1]));
         }
