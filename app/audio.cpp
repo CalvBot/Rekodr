@@ -1302,6 +1302,11 @@ static void audio_tick_activity()
     DWORD fg_pid = 0;
     HWND fg = GetForegroundWindow();
     if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+    if (const char *stand_in = test_front_exe()) { // a test copy's stand-in for the program in front
+        fg = 0, fg_pid = 0;
+        for (i32 i = 0; i < g_aw.procs.count && !fg_pid; i++)
+            if (!_stricmp(g_aw.procs.items[i].exe.s, stand_in)) fg_pid = g_aw.procs.items[i].pid;
+    }
     const AudioProc *front = fg_pid ? procs_find(g_aw.procs, fg_pid) : 0;
     char front_path[MAX_PATH] = "";
     if (fg_pid) proc_image_path(fg_pid, front_path, sizeof front_path);

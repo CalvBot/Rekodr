@@ -112,6 +112,18 @@ static bool test_gpu_encoder_breaks(const char *encoder)
     return k && test_gpu(run);
 }
 
+// With REKODR_TEST_FRONT=<exe name>, a test copy's watcher takes that program, while it runs, as the one in front,
+// whatever window has the focus: a live test of Games only switches what's "in front" by starting and ending a
+// program, never by taking the focus. 0 when it isn't set.
+static const char *test_front_exe()
+{
+    static char exe[64];
+    wchar_t v[64] = {};
+    if (!is_test_copy() || !GetEnvironmentVariableW(L"REKODR_TEST_FRONT", v, COUNT(v))) return 0;
+    WideCharToMultiByte(CP_UTF8, 0, v, -1, exe, sizeof exe, 0, 0);
+    return exe;
+}
+
 // Whether a test copy's capture rules hold on this thread: only its test picture, no screen, window or camera
 // (the screen with bench_screen).
 static bool test_picture_only() { return is_test_copy() && !t_real_capture && !bench_screen(); }
