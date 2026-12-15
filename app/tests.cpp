@@ -5660,6 +5660,12 @@ TEST(test_playback)
     T(tl_tick_step(1.0 / TL_SEC * 100, 50) == TL_SEC);      // 100 px a second: every second
     T(tl_tick_step(1.0 / TL_SEC * 3, 50) == 30 * TL_SEC);   // 3 px a second: every 30 s
     T(tl_tick_step(1e-12, 50) == 86400 * TL_SEC);           // the widest: a day
+    // Ruler bands: every other step of local time, so they alternate and keep their place across zooms
+    {
+        i64 M = 60 * TL_SEC, off = 3600 * TL_SEC; // UTC+1
+        T(tl_band_on(0 * M - off, 5 * M, off) && !tl_band_on(5 * M - off, 5 * M, off) && tl_band_on(10 * M - off, 5 * M, off));
+        T(tl_band_on(60 * M - off, 60 * M, off) != tl_band_on(120 * M - off, 60 * M, off));
+    }
     // Advanced's item keys: found by what they are, erased with the rest moved up
     {
         EditRecord *er = (EditRecord *)calloc(1, sizeof(EditRecord));

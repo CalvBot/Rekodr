@@ -2180,6 +2180,9 @@ static i64 tl_utc_offset(i64 now)
     return (t - 116444736000000000LL) / 10 - now;
 }
 
+// Whether the ruler step starting at `t` has a band behind it: the even steps of local time (UTC + `off`)
+static bool tl_band_on(i64 t, i64 step, i64 off) { return ((t + off) / step) % 2 == 0; }
+
 static u32 tl_game_colour(const char *exe)
 {
     static const u32 cols[] = {0x7a5cff, 0x2fa9a0, 0xd08a2e, 0xc9475d, 0x5b8f3a, 0x3d7fd1, 0xb05cc0, 0x8f7a4a};
@@ -6173,20 +6176,24 @@ static void screen_timeline()
         return mark_icon[i] && a < bx + icon_r + 2 * s + stack_of(i) * stack_off && z > bx - icon_r - 2 * s;
     };
 
-    // Ruler, ticks on round local times, and their lines faintly through the tracks. A tick or label a marker's icon
+    // Ruler, ticks on round local times, and every other step a faint band through the tracks. A tick or label a marker's icon
     // would touch isn't drawn on the ruler.
     {
         i64 step = tl_tick_step(c.px_per_us, 96 * s);
         i64 off = tl_utc_offset(now);
         ImGui::PushFont(g_font_small);
         f32 sh = ImGui::GetTextLineHeight();
+        for (i64 t = ((c.start + off) / step) * step - off; t < view_end; t += step) {
+            if (!tl_band_on(t, step, off)) continue;
+            f32 xa = ImMax(floorf(tl_x(c, t)), c.x0), xb = ImMin(floorf(tl_x(c, t + step)), c.x1);
+            if (xb > xa) dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(0xffffff, 0.035f));
+        }
         f32 pill_x = pill_t ? tl_x(c, pill_t) : -1e9f, pill_half = ImGui::CalcTextSize(g_app.config.clock_24h ? "00:00:00" : "00:00:00 pm").x / 2 + 10 * s;
         for (i64 t = ((c.start + off) / step + 1) * step - off; t < view_end; t += step) {
             f32 x = floorf(tl_x(c, t)) + 0.5f;
             bool under = false; // an icon's tick isn't drawn
             for (i32 i = 0; i < mark_count && !under; i++) under = icon_near(i, x, x);
             if (!under) dl->AddLine(ImVec2(x, y_ruler + ruler_h - 7 * s), ImVec2(x, y_ruler + ruler_h), col32(COL_FAINT));
-            dl->AddLine(ImVec2(x, y_tracks), ImVec2(x, y_bottom), col32(COL_LINE, 0.55f));
             char label[16];
             SYSTEMTIME lt = local_time(t);
             if (step >= 3600 * TL_SEC && lt.wHour == 0 && lt.wMinute == 0)
