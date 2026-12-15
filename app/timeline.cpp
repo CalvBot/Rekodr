@@ -796,12 +796,12 @@ static bool tl_preview_exact()
 }
 
 // Asks for the frame shown at rest, `key` (exact), from the full recording in `b`, the index of `dir`, at w x h
-// pixels: the preview's size. Not when the small frame is as big.
+// pixels: the preview's size. Not when the small frame is as big, nor while scrub_light.
 static void tl_sharp_want(const BufferIdx &b, const Path &dir, i64 key, i32 w, i32 h)
 {
     Timeline &tl = g_app.timeline;
     w = ImMin(w, 3840) & ~1, h = ImMin(h, 2160) & ~1;
-    if (w <= TL_FRAME_W || h <= TL_FRAME_H) return;
+    if (w <= TL_FRAME_W || h <= TL_FRAME_H || scrub_light()) return;
     if (tl.sharp.key == key && tl.sharp_w == w && tl.sharp_h == h) return;
     if (tl.sharp_asked == key && tl.sharp_ask_w == w && tl.sharp_ask_h == h) return;
     i64 t = key / 2;

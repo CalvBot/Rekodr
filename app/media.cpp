@@ -1742,6 +1742,7 @@ struct ScrubAsk {
     u8   pool;         // answered by the decoder pool (spool_frame): the full recording is shown
     u8   list;         // answered with what the worker holds at max_w x max_h (ScrubKept after the answer), no frame
     u32  cache_mb;     // the decoder pool's frame cache (scrub_cache_mb); scrub_ask fills it in
+    u8   light;        // the decoder pool decodes on one decoder (scrub_light); scrub_ask fills it in
 };
 
 // A stretch of a file whose frame a scrub worker holds: the fnv64 of the file's path, and from t to end, in seconds
@@ -2246,6 +2247,7 @@ static struct {
     bool               dynamic;
     i32                cap, live, most, closes, held; // the dynamic pool's cap, decoders open now and at most
     u64                parked; // the clock when the fixed pool was parked: those targets are never dropped
+    bool               light;  // the last ask's ScrubAsk.light: only the first decoder is given work
 } g_spool;
 
 // What a scrub worker holds at max_w x max_h, from its own cache and the pool's: each shot's file and stretch, for
@@ -2542,6 +2544,18 @@ static void spool_send(f64 at, bool exact)
     f64 kt = spool_key_before(at);
     SpoolDec *pick = 0;
     f64 best = 1e18;
+    if (g_spool.light) { // the first decoder takes every ask and the others' targets are dropped; idle, they close
+        pick = &g_spool.dec[0];
+        pick->target = at;
+        pick->drag = !exact;
+        pick->has = true;
+        pick->gen++;
+        pick->given = ++g_spool.clock;
+        for (i32 i = 1; i < g_spool.n; i++)
+            if (g_spool.dec[i].has) g_spool.dec[i].has = false, g_spool.dec[i].gen++, g_spool.cancels++;
+        WakeAllConditionVariable(&g_spool.work);
+        return;
+    }
     for (i32 i = 0; i < g_spool.n; i++) { // one behind it, no keyframe between
         SpoolDec &p = g_spool.dec[i];
         f64 w = p.has ? ImMax(p.target, p.pos) : p.pos;
@@ -2620,6 +2634,9 @@ static bool spool_frame(const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
     f64 t0 = scrub_ms();
     AcquireSRWLockExclusive(&g_spool.lock); // the cache size can change between asks; a smaller one frees as it fills
     g_spool.cap_bytes = (i64)(a.cache_mb ? a.cache_mb : SCRUB_CACHE_DEFAULT_MB) << 20;
+    if (g_spool.light != (a.light != 0))
+        log_line("scrub pool: %s", a.light ? "one decoder while a game runs" : "all decoders");
+    g_spool.light = a.light != 0;
     ReleaseSRWLockExclusive(&g_spool.lock);
     if (!g_spool.n) {
         media_init();
@@ -2669,7 +2686,8 @@ static bool spool_frame(const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
             const AVStream *vst = g_spool.index->streams[g_spool.index_vs];
             dur = vst->duration > 0 ? vst->duration * g_spool.index_tb : 0;
         }
-        for (i32 i = 0; !g_spool.dynamic && dur > 0 && i < g_spool.n; i++) { // the fixed pool parks them spread out
+        // the fixed pool parks them spread out, unless one decoder is to do the work
+        for (i32 i = 0; !g_spool.dynamic && !g_spool.light && dur > 0 && i < g_spool.n; i++) {
             SpoolDec &p = g_spool.dec[i];
             p.target = dur * (i + 0.5) / g_spool.n;
             p.has = true;

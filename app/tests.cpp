@@ -3121,6 +3121,40 @@ TEST(test_play_av1)
     remove_tree(root);
 }
 
+// dev_scrub_light: only while a game runs; then every pool ask goes to the first decoder and the others' are dropped
+TEST(test_scrub_light)
+{
+    bool keep = g_app.config.dev_scrub_light;
+    Str64 game = g_app.audio.game;
+    g_app.config.dev_scrub_light = false;
+    str_set(g_app.audio.game.s, "game.exe");
+    T(!scrub_light());
+    g_app.config.dev_scrub_light = true;
+    T(scrub_light());
+    g_app.audio.game.s[0] = 0;
+    T(!scrub_light());
+    g_app.config.dev_scrub_light = keep;
+    g_app.audio.game = game;
+
+    if (g_spool.n) return; // a pool already runs in this process: its threads would take the asks
+    AcquireSRWLockExclusive(&g_spool.lock);
+    g_spool.n = 3;
+    g_spool.light = true;
+    g_spool.dec[1].has = true, g_spool.dec[1].target = 9;
+    g_spool.dec[2].opened = true;
+    u32 cancels = g_spool.cancels;
+    spool_send(5, false);
+    T(g_spool.dec[0].has && g_spool.dec[0].target == 5 && g_spool.dec[0].drag);
+    T(!g_spool.dec[1].has && !g_spool.dec[2].has && g_spool.cancels == cancels + 1);
+    spool_send(7, true);
+    T(g_spool.dec[0].target == 7 && !g_spool.dec[0].drag && !g_spool.dec[2].has);
+    for (i32 i = 0; i < 3; i++) g_spool.dec[i] = {};
+    g_spool.n = 0;
+    g_spool.light = false;
+    g_spool.cancels = cancels;
+    ReleaseSRWLockExclusive(&g_spool.lock);
+}
+
 TEST(test_timeline_scrub)
 {
     timeBeginPeriod(1); // the drags tick at 240 Hz, as a fast monitor draws: Sleep(1) is 15.6 ms without this

@@ -339,6 +339,7 @@ struct Config {
     i32  clip_updates;   // CLIP_UPDATES_AUTO or CLIP_UPDATES_WITH_APP: how the clip pages' Worker is updated
     bool test_record;    // a test copy (REKODR_HOME) records video only with this on (off); sound never
     bool dev_scrub_copies; // dev, off: the scrub copies are shown, not the full recording (scrub_copies_shown)
+    bool dev_scrub_light;  // dev, off: while a game runs, scrubbing is lighter on the GPU (scrub_light)
     bool auto_update;    // fetch and verify new versions (update.cpp); the top bar then offers the restart
     char sgdb_key[72];   // the player's own SteamGridDB key, for art the art service doesn't hand out; settings.txt only
     Str64 art_service;   // host of the art service gamedb.cpp asks for the art Discord and Steam don't have; "" = none
@@ -1436,6 +1437,9 @@ static App g_app;
 // copies) where they're there: the dev switch on the Timeline (F9). Otherwise they show the full recording and
 // scrub it with the decoder pool (spool_frame). Recording the copies (scrub_copy) doesn't change which.
 static inline bool scrub_copies_shown() { return g_app.config.dev_scrub_copies; }
+// With dev_scrub_light, while a game runs (played or not in front): the decoder pool decodes on one decoder
+// (ScrubAsk.light) and the Timeline shows no full-resolution frame at rest, so the game keeps more of the GPU.
+static inline bool scrub_light() { return g_app.config.dev_scrub_light && g_app.audio.game.s[0]; }
 
 // activity.tsv is appended by the audio watcher and rewritten by the pruner, on different threads; both hold this.
 static SRWLOCK g_activity_lock = SRWLOCK_INIT;

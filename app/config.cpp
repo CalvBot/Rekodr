@@ -1096,6 +1096,7 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "clip_updates")) c->clip_updates = !strcmp(value, "app") ? 1 : 0;
     else if (!strcmp(key, "test_record")) boolean(&c->test_record);
     else if (!strcmp(key, "dev_scrub_copies")) boolean(&c->dev_scrub_copies);
+    else if (!strcmp(key, "dev_scrub_light")) boolean(&c->dev_scrub_light);
     else if (!strcmp(key, "auto_update")) boolean(&c->auto_update);
     else if (!strcmp(key, "tooltips")) boolean(&c->tooltips);
     else if (!strcmp(key, "seen_version")) str_set(c->seen_version, value);
@@ -1398,6 +1399,7 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "clip_updates = %s\n", c.clip_updates == 1 ? "app" : "auto");
     if (c.test_record) boolean("test_record", c.test_record);
     if (c.dev_scrub_copies) boolean("dev_scrub_copies", c.dev_scrub_copies);
+    if (c.dev_scrub_light) boolean("dev_scrub_light", c.dev_scrub_light);
     boolean("auto_update", c.auto_update);
     boolean("tooltips", c.tooltips);
     fprintf(f, "seen_version = %s\n", c.seen_version);

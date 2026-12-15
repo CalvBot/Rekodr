@@ -357,6 +357,7 @@ static bool scrub_ask(ScrubLink *l, const ScrubAsk &asked, ScrubAnswer *ans, u8 
     *ans = {};
     ScrubAsk a = asked;
     a.cache_mb = g_app.config.scrub_cache_mb;
+    a.light = scrub_light();
     AcquireSRWLockExclusive(&g_scrub_links.lock);
     bool known = false;
     for (i32 i = 0; i < g_scrub_links.n; i++) known |= g_scrub_links.links[i] == l;
