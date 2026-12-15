@@ -1265,6 +1265,41 @@ static const UitStep UIT_REPEAT[] = {
     {UIT_END},
 };
 
+// For shots and clips of the Timeline's source switch: each side held 2 s around a slow drag, then Options >
+// Recording, where the Frame cache row shows
+static f64 g_uit_hold_at;
+static bool uit_held()
+{
+    f64 now = ImGui::GetTime();
+    if (!g_uit_hold_at) g_uit_hold_at = now;
+    if (now - g_uit_hold_at < 2) return false;
+    g_uit_hold_at = 0;
+    return true;
+}
+static const UitStep UIT_SHOTS[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_scrub_grow},
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline drew at the new size", 5000},
+    uit_scrub_drag("Video row", 3000, 150, 140),
+    {UIT_WAIT, 0, uit_held, "held at rest", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_source_note},
+    uit_key(ImGuiKey_F9),
+    {UIT_WAIT, 0, uit_source_flipped, "F9 switched to the scrub copies", 5000},
+    {UIT_WAIT, 0, uit_held, "held on the scrub copies", 5000},
+    uit_scrub_drag("Video row", 3000, 120, 110),
+    {UIT_WAIT, 0, uit_held, "held at rest", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_source_note},
+    uit_key(ImGuiKey_F9),
+    {UIT_WAIT, 0, uit_source_flipped, "F9 switched back to decoders", 5000},
+    {UIT_WAIT, 0, uit_held, "held on decoders", 5000},
+    uit_scrub_drag("Video row", 3000, 80, 70),
+    {UIT_WAIT, 0, uit_held, "held at rest", 5000},
+    uit_click("Options", "page -> Options"), uit_settle(),
+    uit_click("Recording", "Options: Recording"), uit_settle(),
+    {UIT_WAIT, 0, uit_held, "held on Options", 5000},
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -1289,6 +1324,7 @@ static const struct {
     {"options", UIT_OPTIONS},
     {"edit-scrub", UIT_EDIT_SCRUB},
     {"repeat", UIT_REPEAT},
+    {"shots", UIT_SHOTS},
 };
 
 // `uitest <script>`: starts it, in a test copy only
