@@ -269,9 +269,11 @@ static bool export_frames(const Path &path, f64 at_s, i32 max_w, i32 max_h, i32 
 }
 
 // media_colour of each of `n` files (at most EXPORT_COLOURS_MAX) in one idle export worker. out[i] is 0 for a file
-// it couldn't read, else 0xff000000 | the colour as 0xRRGGBB. False if the worker stopped before the end.
+// it couldn't read, else 0xff000000 | the colour as 0xRRGGBB; `each` (when given) gets each one as it comes, in order.
+// False if the worker stopped before the end.
 static const i32 EXPORT_COLOURS_MAX = 64;
-static bool export_colours(const Path *files, i32 n, u32 *out)
+static bool export_colours(const Path *files, i32 n, u32 *out, void (*each)(i32 i, u32 c, void *ctx) = 0,
+                           void *ctx = 0)
 {
     memset(out, 0, sizeof(u32) * n);
     Proc p;
@@ -281,8 +283,10 @@ static bool export_colours(const Path *files, i32 n, u32 *out)
         return false;
     i32 got = 0;
     u8 c[4];
-    for (; got < n && export_read(p.out, c, 4); got++)
+    for (; got < n && export_read(p.out, c, 4); got++) {
         if (c[3]) out[got] = 0xff000000u | (u32)c[2] << 16 | (u32)c[1] << 8 | c[0];
+        if (each) each(got, out[got], ctx);
+    }
     if (proc_wait(&p, 1000) < 0) proc_kill(&p);
     proc_close(&p);
     return got == n;

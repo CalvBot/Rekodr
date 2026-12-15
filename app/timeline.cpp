@@ -3001,8 +3001,9 @@ static void tl_runs_take(const BufferIdx &b)
 // gradient on the time grid. Colours are kept in colours.bin in each run's folder, 4 bytes a segment by its number
 // (v_00012.mkv's at 48), so they go with the run. While the strip is drawn, one idle export worker reads
 // EXPORT_COLOURS_MAX segments at a time that have none yet: those in view first, oldest first, then the rest of the
-// buffer from the newest back. Colours that come in for segments in view are wiped in one after another, each from
-// its start to its end, so the strip fills from left to right instead of in blocks (tl_col_hidden).
+// buffer from the newest back, by two idle workers side by side; each from its scrub copy where it has one (a
+// quarter of the pixels to decode). Each colour is taken as it comes. Those that come in for footage in view show
+// only as one continuous fill (tl_fill_*).
 
 static const u32 TL_COL_NONE = 0x01000000; // a segment that gave no colour; asked for again only when Rekodr starts
 
@@ -3021,6 +3022,7 @@ struct TlColShared {
     Path               files[EXPORT_COLOURS_MAX], bins[EXPORT_COLOURS_MAX];
     i32                num[EXPORT_COLOURS_MAX];
     u32                out[EXPORT_COLOURS_MAX];
+    bool               have[EXPORT_COLOURS_MAX]; // answers in out so far
     bool               ok;
 };
 static TlColShared g_tl_colw;
@@ -3033,57 +3035,71 @@ static i32      *g_tl_seg_num;               // and their numbers
 static i32       g_tl_col_asked[EXPORT_COLOURS_MAX]; // the asked segments' runs (in g_tl_col_runs)
 static i64       g_tl_col_asked_us[EXPORT_COLOURS_MAX]; // and their starts
 static i64       g_tl_col_asked_end[EXPORT_COLOURS_MAX]; // and ends
-static const u64 TL_COL_WIPE_MS = 600;       // a batch of colours in view is wiped in over about this long
 static const u64 TL_COL_FADE_MS = 300;       // a newest segment's colour fades in over the live colours this long
 static struct {
     i64 start_us; // the segment's start
     u64 tick;     // when its colour came
 } g_tl_col_came[64];
 static i32 g_tl_col_came_at;
-// Segments in view whose colour is being wiped in: from `from` (GetTickCount64) for `ms`, start to end
-static struct {
-    i64 start_us, end_us;
-    u64 from, ms;
-} g_tl_col_wipe[128];
-static i32 g_tl_col_wipe_at;
-static u64 g_tl_col_wipe_end; // when the last wipe asked for ends: the next starts then
-static const u64 TL_COL_WIPE_AHEAD_MS = 1000; // no wipe starts later than this after its colour came
 
-// Wipes [a, z) in after the wipes asked for already, over `ms`; false (it shows at once) when that would start more
-// than TL_COL_WIPE_AHEAD_MS after `tick`, so the wipes never fall behind the colours or wrap the ring while running
-static bool tl_col_wipe_add(i64 a, i64 z, u64 tick, u64 ms)
+// The fill: colours that came in for footage in view show as one continuous run from where the fill stands
+// (g_tl_fill.at). It moves on, at most TL_FILL_PX_S screen pixels a second, over footage whose colour has come in,
+// and waits at the first segment whose colour is still being read; one that came in further on waits, hidden, until
+// the fill reaches it. With nothing waiting, there is no fill.
+static const f32 TL_FILL_PX_S = 1500;
+static const i64 TL_FILL_GAP_US = 50000; // footage closer than this counts as one run
+static struct {
+    struct { i64 a, z; } wait[512]; // came in, not reached yet, by start
+    i32 n;
+    i64 at;      // where the fill stands, 0 with none
+    u64 tick;    // when it last moved
+} g_tl_fill;
+
+// A colour came in for footage [a, z) on show: it waits for the fill
+static void tl_fill_add(i64 a, i64 z)
 {
-    u64 from = ImMax(tick, g_tl_col_wipe_end);
-    if (from > tick + TL_COL_WIPE_AHEAD_MS) return false;
-    g_tl_col_wipe[g_tl_col_wipe_at] = {a, z, from, ms};
-    g_tl_col_wipe_at = (g_tl_col_wipe_at + 1) % COUNT(g_tl_col_wipe);
-    g_tl_col_wipe_end = from + ms;
-    return true;
+    auto &f = g_tl_fill;
+    if (f.n == COUNT(f.wait)) return; // shown at once
+    i32 k = f.n++;
+    while (k > 0 && f.wait[k - 1].a > a) f.wait[k] = f.wait[k - 1], k--;
+    f.wait[k] = {a, z};
+    if (f.n == 1 || a < f.at) f.at = a; // the first to wait starts the fill
 }
 
-// The part of [a, z) still hidden by the wipes, as spans in time order, those that touch (within 50 ms) joined (at
-// most `cap`). Wakes the next frame while any is moving.
+// The fill moved on by `budget_us` of footage: over what waits at it, and across stretches where `pending(a, z)`
+// says no colour is still being read (already shown, or no footage); it stops at one that is.
+template <class P> static void tl_fill_step(i64 budget_us, P pending)
+{
+    auto &f = g_tl_fill;
+    while (f.n && budget_us > 0) {
+        if (f.at >= f.wait[0].z) { // reached its end: shown
+            memmove(f.wait, f.wait + 1, (f.n - 1) * sizeof f.wait[0]);
+            f.n--;
+            continue;
+        }
+        if (f.wait[0].a > f.at + TL_FILL_GAP_US) { // a stretch before the next: crossed at once unless one is pending
+            if (pending(f.at, f.wait[0].a)) return;
+            f.at = f.wait[0].a;
+            continue;
+        }
+        i64 step = ImMin(budget_us, f.wait[0].z - f.at);
+        f.at += step, budget_us -= step;
+    }
+    if (!f.n) f.at = 0;
+}
+
+// The part of [a, z) the fill hasn't reached, as spans by time (at most `cap`). Wakes the next frame while any waits.
 static i32 tl_col_hidden(i64 a, i64 z, i64 *ha, i64 *hz, i32 cap)
 {
-    u64 tick = GetTickCount64();
-    i32 n = 0;
-    for (auto &w : g_tl_col_wipe) {
-        if (!w.ms || tick >= w.from + w.ms || w.end_us <= a || w.start_us >= z) continue;
-        f64 f = tick <= w.from ? 0 : (f64)(tick - w.from) / (f64)w.ms;
-        i64 from = w.start_us + (i64)((w.end_us - w.start_us) * f);
-        if (n < cap) ha[n] = from, hz[n] = w.end_us, n++;
-        ui_wake();
-    }
-    for (i32 i = 1; i < n; i++) // by start
-        for (i32 j = i; j > 0 && ha[j] < ha[j - 1]; j--) {
-            i64 t = ha[j]; ha[j] = ha[j - 1]; ha[j - 1] = t;
-            t = hz[j]; hz[j] = hz[j - 1]; hz[j - 1] = t;
-        }
+    auto &f = g_tl_fill;
     i32 m = 0;
-    for (i32 i = 0; i < n; i++) {
-        if (m && ha[i] - hz[m - 1] <= 50000) hz[m - 1] = ImMax(hz[m - 1], hz[i]);
-        else ha[m] = ha[i], hz[m] = hz[i], m++;
+    for (i32 i = 0; i < f.n; i++) {
+        i64 from = ImMax(f.wait[i].a, f.at), to = f.wait[i].z;
+        if (to <= from || to <= a || from >= z) continue;
+        if (m && from - hz[m - 1] <= TL_FILL_GAP_US) hz[m - 1] = ImMax(hz[m - 1], to);
+        else if (m < cap) ha[m] = from, hz[m] = to, m++;
     }
+    if (f.n) ui_wake();
     return m;
 }
 
@@ -3095,7 +3111,52 @@ static u64 tl_col_came(i64 start_us)
     return 0;
 }
 static i32       g_tl_col_asked_n;
+static i32       g_tl_col_pick[EXPORT_COLOURS_MAX]; // the asked segments' indexes in tl.idx
+static bool      g_tl_col_taken[EXPORT_COLOURS_MAX]; // answers taken so far
+static u64       g_tl_col_asked_ms;          // when the batch was asked for
 static u64       g_tl_col_wait_until;        // after a worker that failed
+
+// Each answer as the worker gives it: written to colours.bin, then handed to main
+static void tl_col_answer(i32 i, u32 c, void *)
+{
+    if (c && c != TL_COL_NONE) {
+        AcquireSRWLockShared(&g_tl.lock);
+        Path bin = g_tl_colw.bins[i];
+        i32 num = g_tl_colw.num[i];
+        ReleaseSRWLockShared(&g_tl.lock);
+        HANDLE h = CreateFileW(bin.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                               OPEN_ALWAYS, 0, 0);
+        if (h != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER at;
+            at.QuadPart = (i64)num * 4;
+            DWORD wrote;
+            if (SetFilePointerEx(h, at, 0, FILE_BEGIN)) WriteFile(h, &c, 4, &wrote, 0);
+            CloseHandle(h);
+        }
+    }
+    AcquireSRWLockExclusive(&g_tl.lock);
+    g_tl_colw.out[i] = c ? c : TL_COL_NONE;
+    g_tl_colw.have[i] = true;
+    ReleaseSRWLockExclusive(&g_tl.lock);
+    ui_wake();
+}
+
+// A batch is read by two idle workers side by side, each every other segment, so the colours still come in close to
+// time order. Each worker's answers go to tl_col_answer by the batch's index.
+struct TlColHalf {
+    Path files[EXPORT_COLOURS_MAX];
+    i32  index[EXPORT_COLOURS_MAX];
+    i32  n;
+    u32  out[EXPORT_COLOURS_MAX];
+    bool ok;
+};
+static void tl_col_half_answer(i32 i, u32 c, void *ctx) { tl_col_answer(((TlColHalf *)ctx)->index[i], c, 0); }
+static DWORD WINAPI tl_col_half_thread(void *arg)
+{
+    TlColHalf *h = (TlColHalf *)arg;
+    h->ok = !h->n || export_colours(h->files, h->n, h->out, tl_col_half_answer, h);
+    return 0;
+}
 
 static DWORD WINAPI tl_col_thread(void *)
 {
@@ -3112,21 +3173,18 @@ static DWORD WINAPI tl_col_thread(void *)
         memcpy(num, g_tl_colw.num, sizeof(i32) * n);
         ReleaseSRWLockExclusive(&g_tl.lock);
 
-        bool ok = export_colours(files, n, out);
-        for (i32 i = 0; ok && i < n; i++) {
-            if (!out[i]) out[i] = TL_COL_NONE;
-            if (out[i] == TL_COL_NONE) continue; // tried again next time
-            HANDLE h = CreateFileW(bins[i].s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
-                                   OPEN_ALWAYS, 0, 0);
-            if (h == INVALID_HANDLE_VALUE) continue;
-            LARGE_INTEGER at;
-            at.QuadPart = (i64)num[i] * 4;
-            DWORD wrote;
-            if (SetFilePointerEx(h, at, 0, FILE_BEGIN)) WriteFile(h, &out[i], 4, &wrote, 0);
-            CloseHandle(h);
+        static TlColHalf half[2];
+        half[0].n = half[1].n = 0;
+        for (i32 i = 0; i < n; i++) {
+            TlColHalf &h = half[i & 1];
+            h.files[h.n] = files[i], h.index[h.n++] = i;
         }
+        HANDLE second = thread_start(tl_col_half_thread, &half[1]);
+        tl_col_half_thread(&half[0]);
+        if (second) WaitForSingleObject(second, INFINITE), CloseHandle(second);
+        else half[1].ok = false;
+        bool ok = half[0].ok && half[1].ok;
         AcquireSRWLockExclusive(&g_tl.lock);
-        memcpy(g_tl_colw.out, out, sizeof(u32) * n);
         g_tl_colw.ok = ok;
         g_tl_colw.done = true;
         ReleaseSRWLockExclusive(&g_tl.lock);
@@ -3204,21 +3262,31 @@ static void tl_colours_want(const TlCanvas &c)
     if (g_tl_col_asked_n) {
         AcquireSRWLockExclusive(&g_tl.lock);
         bool done = g_tl_colw.done, ok = g_tl_colw.ok;
-        g_tl_colw.done = false;
+        bool have[EXPORT_COLOURS_MAX];
+        u32 out[EXPORT_COLOURS_MAX];
+        memcpy(have, g_tl_colw.have, sizeof(bool) * g_tl_col_asked_n);
+        memcpy(out, g_tl_colw.out, sizeof(u32) * g_tl_col_asked_n);
+        if (done) g_tl_colw.done = false;
         ReleaseSRWLockExclusive(&g_tl.lock);
-        if (!done) return;
         u64 tick = GetTickCount64();
         // The live colours stand in for the newest segments: theirs fade over them (tl_draw_live_colours)
         i64 live_from = g_tl_lc_n ? g_tl_lc[(g_tl_lc_at + TL_LIVE_COLS - g_tl_lc_n) % TL_LIVE_COLS].t : INT64_MAX;
-        u64 per = ImClamp((u64)(TL_COL_WIPE_MS / ImMax(g_tl_col_asked_n, 1)), (u64)20, (u64)80);
-        for (i32 i = 0; ok && i < g_tl_col_asked_n; i++) {
-            tl_col_set(g_tl_col_runs[g_tl_col_asked[i]], g_tl_colw.num[i], g_tl_colw.out[i]);
+        for (i32 i = 0; i < g_tl_col_asked_n; i++) { // each as it comes
+            if (!have[i] || g_tl_col_taken[i]) continue;
+            g_tl_col_taken[i] = true;
+            tl_col_set(g_tl_col_runs[g_tl_col_asked[i]], g_tl_colw.num[i], out[i]);
+            i32 k = g_tl_col_pick[i];
+            if (k < b.seg_count && b.segs[k].start_us == g_tl_col_asked_us[i]) g_tl_seg_col[k] = out[i];
             g_tl_col_came[g_tl_col_came_at] = {g_tl_col_asked_us[i], tick};
             g_tl_col_came_at = (g_tl_col_came_at + 1) % COUNT(g_tl_col_came);
             i64 a = g_tl_col_asked_us[i], z = g_tl_col_asked_end[i];
-            if (z <= c.start || a >= c.start + c.span || z > live_from) continue; // not seen arriving: at once
-            tl_col_wipe_add(a, z, tick, per);
+            bool seen = z > c.start && a < c.start + c.span && z <= live_from;
+            if (seen && (out[i] >> 24) == 0xff) tl_fill_add(a, z); // else shown at once: not seen coming in
         }
+        if (!done) return;
+        u64 took = GetTickCount64() - g_tl_col_asked_ms;
+        log_line("timeline: %d colours in %llu ms (%.1f a second)", g_tl_col_asked_n, took,
+                 took ? g_tl_col_asked_n * 1000.0 / took : 0.0);
         g_tl_col_asked_n = 0;
         if (!ok) g_tl_col_wait_until = GetTickCount64() + 10000;
         tl_colours_take(b, tl.idx_dir);
@@ -3235,7 +3303,8 @@ static void tl_colours_want(const TlCanvas &c)
     AcquireSRWLockExclusive(&g_tl.lock);
     for (i32 k = 0; k < n; k++) {
         const VideoSeg &seg = b.segs[pick[k]];
-        g_tl_colw.files[k] = tl_seg_file(b, tl.idx_dir, seg);
+        g_tl_colw.files[k] = preview_for(tl_seg_file(b, tl.idx_dir, seg)); // its scrub copy where it has one
+        g_tl_col_pick[k] = pick[k];
         wchar_t name[64];
         utf8_to_wide(b.runs[seg.run].name, name, COUNT(name));
         Path dir = path_join(path_join(tl.idx_dir, L"video"), name);
@@ -3247,6 +3316,9 @@ static void tl_colours_want(const TlCanvas &c)
         g_tl_seg_col[pick[k]] = TL_COL_NONE; // asked: not again until it's back
     }
     g_tl_colw.n = g_tl_col_asked_n = n;
+    memset(g_tl_colw.have, 0, sizeof g_tl_colw.have);
+    memset(g_tl_col_taken, 0, sizeof g_tl_col_taken);
+    g_tl_col_asked_ms = GetTickCount64();
     g_tl_colw.want = true;
     g_tl_colw.done = false;
     WakeConditionVariable(&g_tl_colw.wake);
@@ -3364,6 +3436,20 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
 {
     if (!g_tl_seg_col) return;
     const BufferIdx &b = *g_app.timeline.idx;
+    { // The fill moves on, at most TL_FILL_PX_S on screen a second, and waits at a segment still being read
+        u64 tick = GetTickCount64();
+        u64 dt = g_tl_fill.tick ? ImMin(tick - g_tl_fill.tick, (u64)100) : 0;
+        g_tl_fill.tick = tick;
+        auto pending = [&](i64 a, i64 z) {
+            for (i32 k = ImMax(tl_seg_after(b, a), 0); k < b.seg_count && b.segs[k].start_us < z; k++) {
+                if (!g_tl_seg_col[k]) return true; // not asked yet
+                for (i32 i = 0; i < g_tl_col_asked_n; i++)
+                    if (!g_tl_col_taken[i] && g_tl_col_asked_us[i] == b.segs[k].start_us) return true; // being read
+            }
+            return false;
+        };
+        tl_fill_step((i64)(dt / 1000.0 * TL_FILL_PX_S / c.px_per_us), pending);
+    }
     // Stage 1 at fixed moments of the footage: every TL_COL_SAMPLE_US, doubled while closer than 2 px. Each the average
     // colour of the coloured footage within TL_COL_BLUR_US of it, and half the spacing more (what it stands for).
     enum { SAMPLES = 4096 };
@@ -3417,15 +3503,18 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
             }
             tl_draw_grain(c, a, z, y, h, IM_COL32_WHITE);
         };
-        // The colours still hidden by their wipe are left out: the rest is drawn a stretch at a time
-        static i64 ha[COUNT(g_tl_col_wipe)], hz[COUNT(g_tl_col_wipe)];
+        // The colours the fill hasn't reached are left out: the rest is drawn a stretch at a time, each edge on a
+        // whole pixel shared with the next stretch, so no seam shows where they meet
+        static i64 ha[COUNT(g_tl_fill.wait)], hz[COUNT(g_tl_fill.wait)];
         i32 hn = tl_col_hidden(a, z, ha, hz, COUNT(ha));
         tl_clip_rounded(dl, floorf(xa), ceilf(xz), y, h, TL_BAR_ROUND, true, true, [&] {
             i64 from = a;
             for (i32 k = 0; k <= hn; k++) {
                 i64 to = k < hn ? ha[k] : z;
                 if (to > from) {
-                    dl->PushClipRect(ImVec2(floorf(tl_x(c, from)), y), ImVec2(ceilf(tl_x(c, to)), y + h), true);
+                    f32 cx0 = from == a ? floorf(tl_x(c, from)) : roundf(tl_x(c, from));
+                    f32 cx1 = to == z ? ceilf(tl_x(c, to)) : roundf(tl_x(c, to));
+                    dl->PushClipRect(ImVec2(cx0, y), ImVec2(cx1, y + h), true);
                     content();
                     dl->PopClipRect();
                 }
@@ -6972,7 +7061,8 @@ static void screen_timeline()
     {
         f32 y = y_video + 1 * s, h = video_h - 2 * s;
         TlRun run = {};
-        ImU32 col = col32(TL_COL_VIDEO, 0.9f);
+        // With the colour strip on, footage whose colour isn't in yet is a faint, neutral strip the fill covers
+        ImU32 col = g_app.config.timeline_colours ? col32(COL_TEXT, 0.07f) : col32(TL_COL_VIDEO, 0.9f);
         for (i32 i = tl_span_after(g_tl_foot, g_tl_foot_count, c.start); i < g_tl_foot_count && g_tl_foot[i].a < view_end; i++)
             tl_run_add(c, &run, g_tl_foot[i].a, g_tl_foot[i].z, y, h, col);
         // The footage still being recorded, up to now (tl_live_footage)

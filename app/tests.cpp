@@ -8578,23 +8578,41 @@ TEST(test_lanes)
 }
 
 // Pieces: their length, output time and source time both ways, and one whole piece stored as none.
-// The colour row's wipes: chained one after another, but none starts more than TL_COL_WIPE_AHEAD_MS after its
-// colour came, so a big batch never queues behind the colours or wraps the ring while wipes still run
-TEST(test_colour_wipes)
+// The colour row's fill: colours that come in show as one run from where the fill stands, in time order. One that came
+// in further on waits until the fill reaches it, the fill waits at a segment still being read, and crosses a stretch
+// that has none at once.
+TEST(test_colour_fill)
 {
-    memset(g_tl_col_wipe, 0, sizeof g_tl_col_wipe);
-    g_tl_col_wipe_at = 0;
-    g_tl_col_wipe_end = 0;
-    u64 tick = 100000;
-    i32 added = 0;
-    for (i32 i = 0; i < 500; i++) added += tl_col_wipe_add(i * TL_SEC, (i + 1) * TL_SEC, tick, 20);
-    T(added == (i32)(TL_COL_WIPE_AHEAD_MS / 20) + 1 && added < COUNT(g_tl_col_wipe));
-    for (auto &w : g_tl_col_wipe) T(!w.ms || w.from <= tick + TL_COL_WIPE_AHEAD_MS);
-    // Once the time has caught up, wipes are taken again
-    T(tl_col_wipe_add(0, TL_SEC, tick + 2000, 20) && g_tl_col_wipe_end == tick + 2020);
-    memset(g_tl_col_wipe, 0, sizeof g_tl_col_wipe);
-    g_tl_col_wipe_at = 0;
-    g_tl_col_wipe_end = 0;
+    g_tl_fill = {};
+    i64 reading_a = -1, reading_z = -1; // a stretch with a segment still being read
+    auto pending = [&](i64 a, i64 z) { return a < reading_z && z > reading_a; };
+    i64 ha[8], hz[8];
+    // Out of order: 10-12 s came in before 0-2 s; the fill starts at the earliest and holds 10-12 hidden
+    tl_fill_add(10 * TL_SEC, 12 * TL_SEC);
+    tl_fill_add(0, 2 * TL_SEC);
+    T(g_tl_fill.at == 0 && g_tl_fill.n == 2);
+    T(tl_col_hidden(0, 20 * TL_SEC, ha, hz, 8) == 2 && ha[0] == 0 && ha[1] == 10 * TL_SEC);
+    tl_fill_step(TL_SEC, pending);
+    T(g_tl_fill.at == TL_SEC && tl_col_hidden(0, 20 * TL_SEC, ha, hz, 8) == 2 && ha[0] == TL_SEC);
+    // 2-10 s is still being read: the fill waits at 2 s however long it's given
+    reading_a = 4 * TL_SEC, reading_z = 6 * TL_SEC;
+    tl_fill_step(30 * TL_SEC, pending);
+    T(g_tl_fill.at == 2 * TL_SEC && g_tl_fill.n == 1 && tl_col_hidden(0, 20 * TL_SEC, ha, hz, 8) == 1 &&
+      ha[0] == 10 * TL_SEC);
+    // Read: 2-10 s comes in, then the fill runs on through it and 10-12 s, and ends
+    reading_a = reading_z = -1;
+    tl_fill_add(2 * TL_SEC, 10 * TL_SEC);
+    tl_fill_step(5 * TL_SEC, pending);
+    T(g_tl_fill.at == 7 * TL_SEC && tl_col_hidden(0, 20 * TL_SEC, ha, hz, 8) == 1 && ha[0] == 7 * TL_SEC &&
+      hz[0] == 12 * TL_SEC); // touching spans as one
+    tl_fill_step(30 * TL_SEC, pending);
+    T(!g_tl_fill.n && !g_tl_fill.at && !tl_col_hidden(0, 20 * TL_SEC, ha, hz, 8));
+    // Nothing pending between: a gap is crossed at once
+    tl_fill_add(0, TL_SEC);
+    tl_fill_add(5 * TL_SEC, 6 * TL_SEC);
+    tl_fill_step(TL_SEC + 1, pending);
+    T(g_tl_fill.at == 5 * TL_SEC + 1);
+    g_tl_fill = {};
 }
 
 TEST(test_pieces)
