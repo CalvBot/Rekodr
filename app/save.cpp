@@ -69,7 +69,8 @@ struct SaveRequest {
     Path     buffer_dir; // the buffer folder it reads: a session's own, else the recorder's
     ClipAudio audio;     // a save of the buffer: what its Mix takes and which tracks it keeps
     bool     exact;     // a clip cut on from_us and to_us (the video encoded), not on the segments around them
-    char     leave_out[1024]; // a preview: the sound rows muted on the timeline (exe, or "mic"), |-separated
+    char     leave_out[8192]; // a preview: the sound streams the Timeline doesn't play (their dirs), |-separated
+    bool     mic_plain; // a preview: the mics as recorded, without their sound (micfx.cpp)
     char     stem[256]; // a clip or session's file name typed by hand (no extension); empty = the name template
     char     game_exe[64]; // the exe of the game `name` names, when known; empty = found from the games played in it
 };
@@ -583,7 +584,8 @@ static void make_tracks(SaveWork *w)
     for (i32 t = 0; t < w->track_count; t++) {
         Track &tr = w->tracks[t];
         u8 part = tr.mic ? (tr.extra ? MIX_EXTRA_MICS : MIX_MIC) : tr.chat ? MIX_CHAT : tr.game ? MIX_GAMES : MIX_APPS;
-        tr.in_mix = (w->req.audio.mix & part) != 0;
+        // A preview's Mix takes every mic: the Timeline left out the ones it doesn't play
+        tr.in_mix = (w->req.audio.mix & part) != 0 || (tr.mic && w->req.kind == SAVE_PREVIEW);
     }
     // The raw tracks, each after its mic
     for (i32 t = 0; w->cfg.mic_raw && t < w->track_count && w->track_count < (i32)COUNT(w->tracks); t++) {
@@ -675,7 +677,7 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
             if (w->stream_track[i] == t) inputs += w->stream_parts[i];
         MicSound sound = {};
         if (w->tracks[t].mic) sound = track_sound(w, w->tracks[t]);
-        bool processed = w->tracks[t].mic && inputs && !mic_sound_plain(sound);
+        bool processed = w->tracks[t].mic && inputs && !mic_sound_plain(sound) && !w->req.mic_plain;
         bool raw = !mix_only && t + 1 < w->track_count && w->tracks[t + 1].raw && w->tracks[t + 1].raw_of == t;
         bool mix_raw = processed && w->tracks[t].in_mix && w->req.audio.mic_raw; // the Mix takes it before its sound
         char lab[16];
@@ -1370,7 +1372,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     w->stream_count = 0;
     for (i32 s = 0; s < b.stream_count; s++) {
         if (!b.streams[s].seg_count) continue;
-        if (req.leave_out[0] && word_list_has(req.leave_out, b.streams[s].mic ? "mic" : b.streams[s].exe)) continue;
+        if (req.leave_out[0] && word_list_has(req.leave_out, b.streams[s].dir)) continue;
         i64 start, stop;
         stream_span(b, s, &start, &stop);
         if (start >= clip_end || stop <= clip_start) continue;
@@ -3724,7 +3726,7 @@ static void save_cancel(u32 id);
 // of the name template. `game_exe` is the exe of the game `name` names, when the caller knows it.
 static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, const EditJob *edit,
                       const Path *buffer = 0, const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0,
-                      const char *stem = 0, const char *game_exe = 0)
+                      const char *stem = 0, const char *game_exe = 0, bool mic_plain = false)
 {
     Saving &sv = g_app.saving;
     // Anything else goes before a render: one under way stops and is made again later (render.cpp)
@@ -3771,6 +3773,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     r->audio = audio ? *audio : c.clip_audio;
     r->exact = exact;
     if (leave_out) str_set(r->leave_out, leave_out);
+    r->mic_plain = mic_plain;
     if (stem) {
         str_set(r->stem, stem);
         clean_name(r->stem);
@@ -3822,13 +3825,13 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
 
 static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, const Path *buffer = 0,
                       const ClipAudio *audio = 0, bool exact = false, const char *leave_out = 0, const char *stem = 0,
-                      const char *game_exe = 0)
+                      const char *game_exe = 0, bool mic_plain = false)
 {
     if (to_us <= from_us) {
         log_line("save: empty range");
         return 0;
     }
-    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out, stem, game_exe);
+    return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, leave_out, stem, game_exe, mic_plain);
 }
 
 // Queues a Share's (SAVE_SHARE) or a link's (SAVE_LINK) copy of [from_us, to_us] of the buffer (the recorder's, or

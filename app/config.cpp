@@ -1145,6 +1145,7 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "clip_mix_mic")) c->clip_audio.mic_raw = !strcmp(value, "raw");
     else if (!strcmp(key, "clip_tracks")) c->clip_audio.main_only = !strcmp(value, "main");
     else if (!strcmp(key, "primary_mic")) str_set(c->primary_mic, value);
+    else if (!strcmp(key, "timeline_mic")) str_set(c->timeline_mic, value);
     else if (!strcmp(key, "dev_log")) boolean(&c->dev_log);
     else if (!strcmp(key, "hotkey")) {
         // hotkey = Alt+F7 | save 30s | save 3m (held) | game.exe (only in it)
@@ -1434,7 +1435,7 @@ static bool config_save(const Config &c, const Paths &paths)
         fprintf(f, "clip_mix = %s\nclip_mix_mic = %s\nclip_tracks = %s\n", mix, c.clip_audio.mic_raw ? "raw" : "effects",
                 c.clip_audio.main_only ? "main" : "all");
     }
-    fprintf(f, "primary_mic = %s\n", c.primary_mic);
+    fprintf(f, "primary_mic = %s\ntimeline_mic = %s\n", c.primary_mic, c.timeline_mic);
     boolean("dev_log", c.dev_log);
     fprintf(f, "accent = %06x\ncard_width = %d\ngames_collapsed = %d\n", c.accent, c.card_width, c.games_collapsed ? 1 : 0);
     fprintf(f, "unsaved_collapsed = %d\nside_folders = %d\n", c.unsaved_collapsed ? 1 : 0, c.side_folders ? 1 : 0);

@@ -24,6 +24,7 @@ struct LiveState {
     f32  tl_lanes;
     char tl_folder[MAX_PATH * 3];   // a reviewed session's folder; empty = the buffer
     char tl_muted[1024];            // the rows left out of Play (Timeline::muted)
+    char tl_solo[1024];             // the rows soloed (Timeline::solo)
     char ed_path[MAX_PATH * 3];     // the file the editor has open (UTF-8); empty = none
     i32  ed_tab, ed_solo;
     f64  ed_from, ed_span, ed_pos, ed_adv;
@@ -51,7 +52,8 @@ static const LiveField LIVE_FIELDS[] = {
     LIVE_F("tl_in", LV_I64, tl_in), LIVE_F("tl_out", LV_I64, tl_out), LIVE_F("tl_play", LV_I64, tl_play),
     LIVE_F("tl_marker", LV_I64, tl_marker), LIVE_F("tl_follow", LV_BOOL, tl_follow),
     LIVE_F("tl_lanes", LV_F32, tl_lanes), LIVE_F("tl_folder", LV_STR, tl_folder),
-    LIVE_F("tl_muted", LV_STR, tl_muted), LIVE_F("ed_path", LV_STR, ed_path), LIVE_F("ed_tab", LV_I32, ed_tab),
+    LIVE_F("tl_muted", LV_STR, tl_muted), LIVE_F("tl_solo", LV_STR, tl_solo),
+    LIVE_F("ed_path", LV_STR, ed_path), LIVE_F("ed_tab", LV_I32, ed_tab),
     LIVE_F("ed_solo", LV_I32, ed_solo),
     LIVE_F("ed_from", LV_F64, ed_from), LIVE_F("ed_span", LV_F64, ed_span), LIVE_F("ed_pos", LV_F64, ed_pos),
     LIVE_F("ed_adv", LV_F64, ed_adv), LIVE_F("ed_lanes", LV_F32, ed_lanes),
@@ -231,6 +233,7 @@ static void live_timeline()
     tl.marker_pick = s.tl_marker;
     tl.lane_scroll = s.tl_lanes;
     str_set(tl.muted, s.tl_muted);
+    str_set(tl.solo, s.tl_solo);
     g_livestate.waiting &= ~LIVE_TIMELINE;
 }
 
@@ -375,6 +378,7 @@ static void live_capture(LiveState *s)
         s->tl_follow = g_livestate.want.tl_follow;
         s->tl_lanes = g_livestate.want.tl_lanes;
         str_set(s->tl_muted, g_livestate.want.tl_muted);
+        str_set(s->tl_solo, g_livestate.want.tl_solo);
     } else {
         s->tl_end = tl.view_end_us;
         s->tl_span = tl.view_span_us;
@@ -385,6 +389,7 @@ static void live_capture(LiveState *s)
         s->tl_follow = tl.follow;
         s->tl_lanes = tl.lane_scroll;
         str_set(s->tl_muted, tl.muted);
+        str_set(s->tl_solo, tl.solo);
     }
     wide_to_utf8(tl.folder.s, s->tl_folder, COUNT(s->tl_folder));
     const Editor &ed = g_app.editor;

@@ -742,6 +742,35 @@ static const UitStep UIT_WAVES[] = {
     {UIT_WAIT, 0, uit_waves_built, "waveform chunks are built from the sound and drawn", 60000},
     {UIT_END},
 };
+// Solo on a game's row (an app's when there's no game), and the mic's menu open: for screenshots of each
+static void tl_lane_solo_toggle(i32 k, bool summed); // timeline.cpp
+static bool uit_solo_on() { return g_app.timeline.solo[0] != 0; }
+static void uit_solo_game()
+{
+    const Timeline &tl = g_app.timeline;
+    bool summed = g_app.config.timeline_simple;
+    i32 pick = -1;
+    for (i32 r = 0; r < tl.row_count && pick < 0; r++)
+        if (tl.rows[r].kind == KIND_GAME) pick = r;
+    for (i32 r = 0; r < tl.row_count && pick < 0; r++)
+        if (tl.rows[r].kind == KIND_APP) pick = r;
+    if (pick >= 0) tl_lane_solo_toggle(summed ? tl.rows[pick].kind : pick, summed);
+}
+static bool uit_mic_menu_open() { return uit_find("With effects") && uit_find("Raw"); }
+static const UitStep UIT_SOLO[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_DO, 0, 0, 0, 0, uit_solo_game},
+    {UIT_WAIT, 0, uit_solo_on, "a row is soloed", 3000},
+    {UIT_END},
+};
+static const UitStep UIT_MIC_MENU[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_CLICK, "micpick"},
+    {UIT_WAIT, 0, uit_mic_menu_open, "the mic's menu lists With effects and Raw", 3000},
+    {UIT_END},
+};
 static const UitStep UIT_VIDEO_STYLE_KEPT[] = {
     {UIT_WAIT, 0, uit_colours_kept, "Prominent colours is still picked after a restart", 3000},
     {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows after a restart", 60000},
@@ -901,6 +930,8 @@ static const struct {
     {"live-edge", UIT_LIVE},
     {"video-row", UIT_VIDEO_ROW},
     {"waves", UIT_WAVES},
+    {"solo", UIT_SOLO},
+    {"mic-menu", UIT_MIC_MENU},
     {"play", UIT_PLAY},
     {"scrub", UIT_SCRUB},
     {"pages", UIT_PAGES},

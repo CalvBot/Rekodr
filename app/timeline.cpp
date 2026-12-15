@@ -1686,6 +1686,9 @@ static bool tl_piece_map(PlayPiece &pc, const BufferIdx &b, i64 at, i64 to)
     return true;
 }
 
+static f32 tl_stream_gain(const Timeline &tl, i32 s);
+static bool tl_stream_fx(const Timeline &tl, i32 s);
+
 // Starts building a piece from `at` (the footage after it when it's in a gap), at most `len` long and not past `end`
 // or the newest footage. 1 when started, 0 when it couldn't be queued, -1 when there's under a second of footage.
 static i32 tl_piece_build(PlayPiece &pc, i64 at, i64 len, i64 end)
@@ -1700,7 +1703,18 @@ static i32 tl_piece_build(PlayPiece &pc, i64 at, i64 len, i64 end)
         pc = {};
         return -1;
     }
-    pc.job = save_range(pc.at, pc.to, SAVE_PREVIEW, "", &g_app.timeline.idx_dir, 0, false, g_app.timeline.muted);
+    // The streams Play doesn't hear, by folder: the save reads the buffer's index again
+    const Timeline &tl = g_app.timeline;
+    static char leave_out[sizeof(SaveRequest::leave_out)];
+    leave_out[0] = 0;
+    bool plain = false;
+    for (i32 s = 0; s < b.stream_count; s++) {
+        if (b.streams[s].mic && tl_stream_gain(tl, s) > 0) plain = !tl_stream_fx(tl, s);
+        if (tl_stream_gain(tl, s) > 0 || !b.streams[s].seg_count) continue;
+        if (leave_out[0]) strncat_s(leave_out, "|", _TRUNCATE);
+        strncat_s(leave_out, b.streams[s].dir, _TRUNCATE);
+    }
+    pc.job = save_range(pc.at, pc.to, SAVE_PREVIEW, "", &tl.idx_dir, 0, false, leave_out, 0, 0, plain);
     if (!pc.job) {
         pc = {};
         return 0;
@@ -1952,8 +1966,104 @@ static bool tl_lane_muted(i32 k, bool summed)
     return any;
 }
 
-// Mutes sound lane k, or turns it back on. The pieces built so far have the old sound, so a playing one carries on
-// from the playhead with the new, and a paused or resting one is built again when it plays.
+// Whether sound lane k is soloed: its row, or summed, every row of that kind.
+static bool tl_lane_soloed(i32 k, bool summed)
+{
+    const Timeline &tl = g_app.timeline;
+    if (!summed) return k < tl.row_count && word_list_has(tl.solo, tl.rows[k].exe);
+    bool any = false;
+    for (i32 r = 0; r < tl.row_count; r++) {
+        if (tl.rows[r].kind != k) continue;
+        if (!word_list_has(tl.solo, tl.rows[r].exe)) return false;
+        any = true;
+    }
+    return any;
+}
+
+// Whether row r plays: while any row is soloed, the soloed ones (muted or not); otherwise the ones not muted
+static bool tl_row_heard(const Timeline &tl, i32 r)
+{
+    return tl.solo[0] ? word_list_has(tl.solo, tl.rows[r].exe) : !word_list_has(tl.muted, tl.rows[r].exe);
+}
+
+// Whether any row of sound lane k plays
+static bool tl_lane_heard(i32 k, bool summed)
+{
+    const Timeline &tl = g_app.timeline;
+    if (!summed) return k < tl.row_count && tl_row_heard(tl, k);
+    for (i32 r = 0; r < tl.row_count; r++)
+        if (tl.rows[r].kind == k && tl_row_heard(tl, r)) return true;
+    return false;
+}
+
+// The main mic's endpoint id in buffer index b ("" for Windows' default input), as a save picks it: the one set
+// (Config.primary_mic) when it's there, else the default input, else the first mic. False with no mic at all.
+static bool tl_mic_main(const BufferIdx &b, char *out, i32 cap)
+{
+    const char *set = g_app.config.primary_mic;
+    i32 first = -1;
+    bool fallback = false;
+    for (i32 s = 0; s < b.stream_count; s++) {
+        const AudioStreamInfo &st = b.streams[s];
+        if (!st.mic || !st.seg_count) continue;
+        if (set[0] && !strcmp(st.path, set)) {
+            strcpy_s(out, cap, st.path);
+            return true;
+        }
+        if (!st.path[0]) fallback = true;
+        if (first < 0) first = s;
+    }
+    if (first < 0) return false;
+    strcpy_s(out, cap, fallback ? "" : b.streams[first].path);
+    return true;
+}
+
+// The mic the Timeline plays (Config.timeline_mic) as it applies to buffer index b: "" the main mic with its sound,
+// "raw" the main mic as recorded, else an added input's endpoint id. A mic the buffer doesn't have plays the main
+// one with its sound.
+static const char *tl_mic_pick(const BufferIdx &b)
+{
+    const char *pick = g_app.config.timeline_mic;
+    if (!pick[0] || !strcmp(pick, "raw")) return pick;
+    for (i32 s = 0; s < b.stream_count; s++)
+        if (b.streams[s].mic && b.streams[s].seg_count && !strcmp(b.streams[s].path, pick)) return pick;
+    return "";
+}
+
+// How loud the Timeline plays buffer stream s (its index in tl.idx->streams): 1 or 0, from its row's mute and solo
+// and, for a mic, which one is picked (tl_mic_pick). Play's sound comes from here alone.
+static f32 tl_stream_gain(const Timeline &tl, i32 s)
+{
+    if (!tl.idx || s < 0 || s >= tl.idx->stream_count || s >= COUNT(tl.stream_row)) return 0;
+    i32 r = tl.stream_row[s];
+    if (r < 0 || r >= tl.row_count || !tl_row_heard(tl, r)) return 0;
+    const AudioStreamInfo &st = tl.idx->streams[s];
+    if (!st.mic) return 1;
+    const char *pick = tl_mic_pick(*tl.idx);
+    if (pick[0] && strcmp(pick, "raw")) return !strcmp(st.path, pick) ? 1.0f : 0.0f;
+    char main[128];
+    return tl_mic_main(*tl.idx, main, sizeof main) && !strcmp(st.path, main) ? 1.0f : 0.0f;
+}
+
+// Whether buffer stream s, a mic, plays with its sound (micfx.cpp): every mic but the main one picked raw
+static bool tl_stream_fx(const Timeline &tl, i32 s)
+{
+    if (!tl.idx || s < 0 || s >= tl.idx->stream_count || !tl.idx->streams[s].mic) return false;
+    return strcmp(tl_mic_pick(*tl.idx), "raw") != 0;
+}
+
+// The sound changed: the pieces built so far have the old, so a playing one carries on from the playhead with the
+// new, and a paused or resting one is built again when it plays.
+static void tl_play_sound_changed()
+{
+    Timeline &tl = g_app.timeline;
+    bool playing = (tl.player.open && !tl.player.paused) || tl.play.job;
+    i64 at = tl_playhead();
+    tl_play_stop();
+    if (playing) tl_play_render(at);
+}
+
+// Mutes sound lane k, or turns it back on
 static void tl_lane_mute_toggle(i32 k, bool summed)
 {
     Timeline &tl = g_app.timeline;
@@ -1961,10 +2071,79 @@ static void tl_lane_mute_toggle(i32 k, bool summed)
     for (i32 r = 0; r < tl.row_count; r++)
         if ((summed ? tl.rows[r].kind == k : r == k) && word_list_has(tl.muted, tl.rows[r].exe) != to)
             word_list_toggle(tl.muted, sizeof tl.muted, tl.rows[r].exe);
-    bool playing = (tl.player.open && !tl.player.paused) || tl.play.job;
-    i64 at = tl_playhead();
-    tl_play_stop();
-    if (playing) tl_play_render(at);
+    tl_play_sound_changed();
+}
+
+// Solos sound lane k, or takes its solo off. Mutes stay as they are and count again once nothing is soloed.
+static void tl_lane_solo_toggle(i32 k, bool summed)
+{
+    Timeline &tl = g_app.timeline;
+    bool to = !tl_lane_soloed(k, summed);
+    for (i32 r = 0; r < tl.row_count; r++)
+        if ((summed ? tl.rows[r].kind == k : r == k) && word_list_has(tl.solo, tl.rows[r].exe) != to)
+            word_list_toggle(tl.solo, sizeof tl.solo, tl.rows[r].exe);
+    log_line("timeline: solo %s", tl.solo[0] ? tl.solo : "off");
+    tl_play_sound_changed();
+}
+
+static void tl_mic_set(const char *pick);
+
+// The mic lane's menu: the main mic with its sound, as recorded, then each other mic by name. One with no sound in
+// the work area is greyed.
+static void tl_mic_menu()
+{
+    Timeline &tl = g_app.timeline;
+    kit_popup_style_push(6);
+    if (tl.idx && ImGui::BeginPopup("##micmenu")) {
+        const BufferIdx &b = *tl.idx;
+        const Config &cfg = g_app.config;
+        const char *pick = tl_mic_pick(b);
+        char main[128] = "";
+        bool has_main = tl_mic_main(b, main, sizeof main);
+        i64 a = tl.view_end_us - tl.view_span_us, z = tl.view_end_us;
+        auto here = [&](const char *path) { // a stream of that mic reaches into the work area
+            for (i32 s = 0; s < b.stream_count; s++) {
+                if (!b.streams[s].mic || !b.streams[s].seg_count || strcmp(b.streams[s].path, path)) continue;
+                i64 from, to;
+                stream_span(b, s, &from, &to);
+                if (from < z && to > a) return true;
+            }
+            return false;
+        };
+        bool main_here = has_main && here(main);
+        ImGui::BeginDisabled(!main_here);
+        if (kit_menu_item(!pick[0] ? ICON_CHECK : "", "With effects")) tl_mic_set("");
+        if (kit_menu_item(!strcmp(pick, "raw") ? ICON_CHECK : "", "Raw")) tl_mic_set("raw");
+        ImGui::EndDisabled();
+        for (i32 s = 0; s < b.stream_count; s++) {
+            const AudioStreamInfo &st = b.streams[s];
+            if (!st.mic || !st.seg_count || (has_main && !strcmp(st.path, main))) continue;
+            bool seen = false; // one item a mic, at its first stream
+            for (i32 e = 0; e < s && !seen; e++)
+                seen = b.streams[e].mic && b.streams[e].seg_count && !strcmp(b.streams[e].path, st.path);
+            if (seen) continue;
+            const InputDevice *d = config_input(cfg.inputs, cfg.input_count, st.path);
+            char name[96];
+            input_short_name(d ? d->name : st.exe, name, sizeof name);
+            ImGui::PushID(s);
+            ImGui::BeginDisabled(!here(st.path));
+            if (kit_menu_item(!strcmp(pick, st.path) ? ICON_CHECK : "", name)) tl_mic_set(st.path);
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndPopup();
+    }
+    kit_popup_style_pop();
+}
+
+// Picks the mic the Timeline plays (Config.timeline_mic), kept in the settings
+static void tl_mic_set(const char *pick)
+{
+    if (!strcmp(g_app.config.timeline_mic, pick)) return;
+    str_set(g_app.config.timeline_mic, pick);
+    config_save(g_app.config, g_app.paths);
+    log_line("timeline: plays the mic %s", pick[0] ? pick : "with its sound");
+    tl_play_sound_changed();
 }
 
 // Every frame: take the builds that finished, keep the playhead on the playing video, go on to the next piece at the
@@ -5762,9 +5941,9 @@ static void screen_timeline()
     // Summed, lane k is the kind k (KIND_MIC to KIND_APP); otherwise row k
     auto lane_icon = [&](i32 k) { return KIND_LOOK[summed ? k : tl.rows[k].kind].icon; };
     auto lane_name = [&](i32 k) { return summed ? KIND_LOOK[k].name : (const char *)tl.rows[k].name; };
-    auto lane_col = [&](i32 k) { // a muted lane in grey, dimmer
+    auto lane_col = [&](i32 k) { // a lane that doesn't play (muted, or another is soloed) in grey, dimmer
         u32 c = KIND_LOOK[summed ? k : tl.rows[k].kind].rgb;
-        if (!tl_lane_muted(k, summed)) return c;
+        if (tl_lane_heard(k, summed)) return c;
         u32 l = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10 * 6 / 10;
         return (l << 16) | (l << 8) | l;
     };
@@ -6200,26 +6379,43 @@ static void screen_timeline()
             char who[64], id[24];
             if (voicestreams_person(tl.rows[k].exe, who, sizeof who, id, sizeof id)) sym = ICON_PERSON;
         }
-        bool muted = tl_lane_muted(k, summed);
+        bool muted = tl_lane_muted(k, summed), quiet = !tl_lane_heard(k, summed), soloed = tl_lane_soloed(k, summed);
+        bool mic = summed ? k == KIND_MIC : tl.rows[k].kind == KIND_MIC;
         f32 isz = floorf(ImMin(16 * s, line_h - 4 * s));
         if (srv) {
             ImVec2 ia(icon_x(isz), floorf(y + (line_h - isz) / 2));
             dl->AddImage((ImTextureID)srv, ia, ImVec2(ia.x + isz, ia.y + isz), ImVec2(0, 0), ImVec2(1, 1),
-                         col32(0xffffff, muted ? 0.3f : 1));
+                         col32(0xffffff, quiet ? 0.3f : 1));
         } else {
             ImGui::PushFont(g_font_small);
             f32 sh = ImGui::GetTextLineHeight();
             dl->AddText(ImVec2(icon_x(ImGui::CalcTextSize(sym).x), floorf(y + (line_h - sh) / 2)),
-                        col32(COL_FAINT, muted ? 0.5f : 1), sym);
+                        col32(COL_FAINT, quiet ? 0.5f : 1), sym);
             ImGui::PopFont();
+        }
+        // At the names' right edge, solo (shown under the mouse, or while on) and on the mic's lane, which mic plays
+        f32 csz = floorf(ImMin(20 * s, line_h - 2 * s)), cy = floorf(y + (line_h - csz) / 2);
+        f32 ctl_w = narrow ? 0 : csz * (mic ? 2 : 1) + 4 * s, text_w = name_w - 22 * s - ctl_w;
+        // The mic's lane says which mic plays when it isn't the main one with its sound
+        char mic_name[160];
+        const char *name = lane_name(k);
+        if (mic && tl.idx) {
+            const char *pick = tl_mic_pick(*tl.idx);
+            if (!strcmp(pick, "raw")) {
+                snprintf(mic_name, sizeof mic_name, "%s%s", name, MIC_RAW_SUFFIX);
+                name = mic_name;
+            } else if (pick[0]) {
+                const InputDevice *d = config_input(cfg.inputs, cfg.input_count, pick);
+                input_short_name(d ? d->name : pick, mic_name, sizeof mic_name);
+                name = mic_name;
+            }
         }
         f32 nw = 0;
         if (!narrow) {
             if (compact) ImGui::PushFont(g_font_small);
             f32 nh = ImGui::GetTextLineHeight(), ny = floorf(y + (line_h - nh) / 2);
-            nw = ImMin(ImGui::CalcTextSize(lane_name(k)).x, name_w - 22 * s);
-            text_clipped(dl, ImVec2(tx + 22 * s, ny), name_w - 22 * s, col32(muted ? COL_FAINT : COL_DIM),
-                         lane_name(k));
+            nw = ImMin(ImGui::CalcTextSize(name).x, text_w);
+            text_clipped(dl, ImVec2(tx + 22 * s, ny), text_w, col32(quiet ? COL_FAINT : COL_DIM), name);
             if (compact) ImGui::PopFont();
             if (muted && nw > 0) {
                 f32 ly = floorf(ny + nh / 2);
@@ -6228,16 +6424,39 @@ static void screen_timeline()
             }
         }
         // A click on the icon and name (narrow, the icon's place) mutes the lane while the timeline plays, or turns
-        // it back on
+        // it back on; with Alt it solos the lane. A right-click on the mic's picks which mic plays.
         f32 by0 = ImMax(y, y_snd), by1 = ImMin(y + line_h, y_bottom), bw = 22 * s + ImMax(nw, 0.0f);
         f32 bx = narrow ? origin.x + 8 * s : tx;
         if (narrow) bw = label_w - 20 * s;
         if (by1 - by0 >= 1 && tl.drag == TL_DRAG_NONE) {
             ImGui::SetCursorScreenPos(ImVec2(bx, by0));
             ImGui::PushID(k);
-            if (ImGui::InvisibleButton("##lanemute", ImVec2(bw, by1 - by0))) tl_lane_mute_toggle(k, summed);
+            if (ImGui::InvisibleButton("##lanemute", ImVec2(bw, by1 - by0), ImGuiButtonFlags_MouseButtonLeft |
+                                       ImGuiButtonFlags_MouseButtonRight)) {
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                    if (mic) ImGui::OpenPopup("##micmenu");
+                } else if (ImGui::GetIO().KeyAlt) tl_lane_solo_toggle(k, summed);
+                else tl_lane_mute_toggle(k, summed);
+            }
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (narrow) kit_tip(lane_name(k));
+            bool over = ImGui::IsMouseHoveringRect(ImVec2(origin.x, by0), ImVec2(c.x0, by1));
+            f32 cx = c.x0 - 16 * s - csz;
+            if (!narrow && cy >= y_snd && cy + csz <= y_bottom) {
+                if (soloed || over) {
+                    ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+                    kit_next_tip(soloed ? "Hear every row" : "Hear only this row", "Alt+click");
+                    if (kit_icon_button(ICON_SOLO, "##lanesolo", KIT_GHOST, true, soloed, csz))
+                        tl_lane_solo_toggle(k, summed);
+                }
+                if (mic) {
+                    ImGui::SetCursorScreenPos(ImVec2(cx - csz - 4 * s, cy));
+                    kit_next_tip("Which mic plays");
+                    if (kit_icon_button(ICON_DOWN, "##micpick", KIT_GHOST, true, false, csz))
+                        ImGui::OpenPopup("##micmenu");
+                }
+            }
+            if (mic) tl_mic_menu();
             ImGui::PopID();
         }
     }

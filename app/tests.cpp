@@ -1745,6 +1745,29 @@ TEST(test_save_seams)
         T(off_lags == 0 && weak == 0);
         free(got);
     }
+    // A Timeline preview that leaves the stream out (Play doesn't hear it, tl_stream_gain): its sound is silent
+    {
+        memset(w, 0, sizeof *w);
+        w->req.audio = CLIP_AUDIO_DEFAULT;
+        w->cfg.buffer_dir = root;
+        w->cfg.work_dir = path_join(root, L"work");
+        w->cfg.play_dir = path_join(root, L"play");
+        str_set(w->cfg.codec, "h264");
+        w->cfg.vendor = VENDOR_CPU;
+        w->req.id = 79;
+        w->req.kind = SAVE_PREVIEW;
+        w->req.from_us = t0 + 3000000;
+        w->req.to_us = t0 + 13000000;
+        str_set(w->req.leave_out, "s0|s1_game_0");
+        char out[1024];
+        T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        i32 n = 0;
+        f32 *got = decode(out, false, &n);
+        f32 top = 0;
+        for (i32 i = 0; got && i < n; i++) top = fabsf(got[i]) > top ? fabsf(got[i]) : top;
+        T(got && n > 48000 && top < 0.001f);
+        free(got);
+    }
     // A Share's copy of the buffer itself (save_range_copy): cut on the frame, the picture at the height asked for,
     // the Mix alone, in its folder under its stem, under the size it must fit
     {
@@ -5202,6 +5225,81 @@ TEST(test_tl_pin_keeps_on_zoom_to_sel)
 
 // The Timeline's view eases: a zoom keeps the time it zooms around in place and changes the span by even ratios,
 // a minute-to-a-day zoom passes through the zooms between, a pan goes evenly, and each lands on the view it goes to.
+// What Play hears of each buffer stream (tl_stream_gain, tl_stream_fx): mutes, solos (a soloed row plays even when
+// muted; mutes count again once nothing is soloed) and the mic picked.
+TEST(test_timeline_solo_mic)
+{
+    Timeline &tl = g_app.timeline;
+    Config &cfg = g_app.config;
+    BufferIdx *was_idx = tl.idx;
+    char was_mic[128], was_primary[128];
+    str_set(was_mic, cfg.timeline_mic);
+    str_set(was_primary, cfg.primary_mic);
+    BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+    if (!b) return;
+    b->stream_cap = 8;
+    b->streams = (AudioStreamInfo *)calloc(b->stream_cap, sizeof(AudioStreamInfo));
+    if (!b->streams) return free(b);
+    // The default mic twice (a restart), an added mic, a game and a chat app
+    const char *exes[] = {"mic", "mic", "headset", "game.exe", "discord.exe"};
+    const char *paths[] = {"", "", "{ep-headset}", "C:\\g\\game.exe", "C:\\d\\discord.exe"};
+    for (i32 i = 0; i < COUNT(exes); i++) {
+        AudioStreamInfo &st = b->streams[b->stream_count++];
+        snprintf(st.dir, sizeof st.dir, "s%d", i);
+        str_set(st.exe, exes[i]);
+        str_set(st.path, paths[i]);
+        st.mic = i < 3;
+        st.seg_count = 1;
+    }
+    tl.idx = b;
+    tl_make_rows();
+    tl.muted[0] = tl.solo[0] = 0;
+    cfg.primary_mic[0] = cfg.timeline_mic[0] = 0;
+    auto gains = [&]() { // "11010": streams 0, 1 and 3 play
+        static char out[8];
+        for (i32 i = 0; i < b->stream_count; i++) out[i] = tl_stream_gain(tl, i) > 0 ? '1' : '0';
+        out[b->stream_count] = 0;
+        return (const char *)out;
+    };
+    i32 mic_row = tl.stream_row[0], game_row = tl.stream_row[3], chat_row = tl.stream_row[4];
+    T(mic_row >= 0 && tl.stream_row[2] == mic_row && game_row >= 0 && chat_row >= 0 && game_row != chat_row);
+    // The main mic with its sound; the added one is another version of the mic, not heard
+    T(!strcmp(gains(), "11011") && tl_stream_fx(tl, 0) && !tl_stream_fx(tl, 3));
+    str_set(cfg.timeline_mic, "raw");
+    T(!strcmp(gains(), "11011") && !tl_stream_fx(tl, 0));
+    str_set(cfg.timeline_mic, "{ep-headset}");
+    T(!strcmp(gains(), "00111") && tl_stream_fx(tl, 2));
+    str_set(cfg.timeline_mic, "{ep-gone}"); // a mic the buffer doesn't have: the main one
+    T(!strcmp(gains(), "11011") && tl_stream_fx(tl, 0));
+    cfg.timeline_mic[0] = 0;
+    str_set(cfg.primary_mic, "{ep-headset}"); // the main mic is the one set
+    T(!strcmp(gains(), "00111"));
+    cfg.primary_mic[0] = 0;
+    // Mute the chat, solo the game: only the game; solo the chat too: both; take both solos off: the chat's mute is back
+    tl_lane_mute_toggle(chat_row, false);
+    T(!strcmp(gains(), "11010") && tl_lane_heard(mic_row, false) && !tl_lane_heard(chat_row, false));
+    tl_lane_solo_toggle(game_row, false);
+    T(!strcmp(gains(), "00010") && tl_lane_soloed(game_row, false) && !tl_lane_heard(mic_row, false));
+    tl_lane_solo_toggle(chat_row, false);
+    T(!strcmp(gains(), "00011") && tl_lane_muted(chat_row, false));
+    tl_lane_solo_toggle(game_row, false);
+    tl_lane_solo_toggle(chat_row, false);
+    T(!strcmp(gains(), "11010") && !tl.solo[0] && tl_lane_muted(chat_row, false));
+    // Summed, the mic's lane is every mic row
+    tl_lane_solo_toggle(KIND_MIC, true);
+    T(!strcmp(gains(), "11000") && tl_lane_soloed(KIND_MIC, true));
+    tl_lane_solo_toggle(KIND_MIC, true);
+    T(!tl.solo[0]);
+    tl.muted[0] = tl.solo[0] = 0;
+    tl.idx = was_idx;
+    if (was_idx) tl_make_rows();
+    else tl.row_count = 0;
+    str_set(cfg.timeline_mic, was_mic);
+    str_set(cfg.primary_mic, was_primary);
+    free(b->streams);
+    free(b);
+}
+
 TEST(test_timeline_ease)
 {
     const i64 M = 60 * TL_SEC;

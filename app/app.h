@@ -357,6 +357,8 @@ struct Config {
     bool timeline_rows_by_time; // the save panel lists its saves newest in the timeline first, not newest saved
     bool timeline_rows_in_view; // the save panel lists only the saves whose footage is in the timeline's view
     bool timeline_colours; // the Timeline's video row shows the footage's colours rather than frames
+    char timeline_mic[128]; // the mic the Timeline plays: "" the main mic with its sound, "raw" the main mic as
+                            // recorded, else an added input's endpoint id (tl_mic_pick)
     bool render_edits;   // an edited clip's file in Clips is its edit rendered, the original in Source (on)
     i32  save_h;         // the height a clip is kept at (SAVE_HEIGHTS), unless its game has its own; 0 = as recorded
     f32 share_max_mb;    // the biggest file Share makes, in MiB as Discord counts (20)
@@ -1237,6 +1239,7 @@ struct Timeline {
     i32           row_count;
     i16           stream_row[16384]; // the row of each idx->streams entry, -1 = none
     char          muted[1024];       // the rows muted (exe, or "mic"), |-separated: left out of Play only, never saved
+    char          solo[1024];        // the rows soloed, the same way: while any is, only they play (tl_stream_gain)
     TimelineFrame frames[48]; // the preview and the frames along the video row
     u32           frame_clock;
     char          game_pick[64]; // the game the next save is filed under, picked here; empty = the one played most
