@@ -2657,6 +2657,7 @@ static void help_window()
             {"Drag the selection's band or ends", "Move them; the playhead follows"},
             {"[Shift]+drag an end", "Catch where sound, video, a game or a save starts or ends"},
             {"[Space]", "Play or pause; with a start and end, from the start to the end"},
+            {"[,] / [.]", "Step one frame"},
             {"[Esc]", "Clear the start and end"},
             {"Mouse wheel", "Pan earlier or later"},
             {"[Alt]+wheel", "Zoom around the mouse"},

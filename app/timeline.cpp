@@ -2585,6 +2585,25 @@ static void tl_quick_done()
     PostMessageW(g_app.ui.hwnd, WM_CLOSE, 0, 0);
 }
 
+// Steps the playhead one frame of the footage there (60 fps when its run doesn't say), pausing Play.
+static void tl_frame_step(i32 dir)
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    if (!b.seg_count) return;
+    tl_play_stop();
+    i64 at = tl_on_frame(tl_playhead());
+    i32 i = tl_seg_after(b, at);
+    if (i >= b.seg_count) i = b.seg_count - 1;
+    i32 fps = b.runs[b.segs[i].run].fps;
+    i64 t = tl_on_footage(b, tl_on_frame(at + dir * (i64)(1e6 / (fps > 0 ? fps : 60) + 0.5)));
+    tl.playhead_us = t;
+    if (t < tl.view_end_us - tl.view_span_us || t > tl.view_end_us) { // out of sight: brought to the middle
+        tl.follow = false;
+        tl.view_end_us = t + tl.view_span_us / 2;
+    }
+}
+
 static void tl_keys(i64 now)
 {
     Timeline &tl = g_app.timeline;
@@ -2618,6 +2637,8 @@ static void tl_keys(i64 now)
         if (has_sel && !playing && !tl.row_play[0] && (at < tl.sel_in || at >= tl.sel_out)) tl_play_selection();
         else tl_play_toggle();
     }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Comma)) tl_frame_step(-1);
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Period)) tl_frame_step(1);
     i64 centre = tl.view_end_us - tl.view_span_us / 2;
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) tl_zoom(0.5, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) tl_zoom(2, centre, now);
