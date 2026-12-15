@@ -8,10 +8,10 @@
 //   its own.
 // - Main talks to it over a named pipe, a line per message:
 //     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> |
-//                        keys 0|1 | out <line> | prune <us> | quit
+//                        keys 0|1 | out <line> | prune <us> | mark <arg> | marker <op> <marker's line> | quit
 //     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n> |
 //                        do <command> | clients <streamdeck> <all> | au <a> <b> <text> | wait 0|1 |
-//                        mk <us> <colour> <note> | plug <state> <tab> <folder> <tab> <why>
+//                        plug <state> <tab> <folder> <tab> <why>
 //   Footage never goes over it: both read the buffer's files.
 // - The recorder runs audio.cpp's watcher: it records the apps' sound and the mic, writes activity.tsv and
 //   focus.tsv, follows the game in front and makes its recording settings and the Games only pause from it and
@@ -21,7 +21,10 @@
 // - The recorder writes the layers (layers.cpp): the Front window from its watcher, Activity (busy.cpp) and the
 //   plugins' (plugins.cpp, which run as its children), with seen.txt and the held lines' ends. Main reads the files
 //   as they grow (layers_pickup), says how far back they are kept ("prune": its sessions decide it), and hears the
-//   plugins' states ("plug") and their markers ("mk") while it is there.
+//   plugins' states ("plug") while it is there.
+// - The recorder writes markers.tsv (markers.cpp): it runs the `mark` command, from a hotkey, a pipe client or main
+//   ("mark", the command line's), shows its toast and keeps the plugins' markers. Main's own changes go to it as
+//   "marker" lines, kept until a recorder takes them; main reads the file again when it changes (markers_pickup).
 // - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
 //   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one; while its video is
 //   still being written (the run's list grows) it waits, up to 60 s. Before ending one it writes a dump of it
@@ -327,6 +330,13 @@ static void rr_command(char *line)
     } else if (!strcmp(line, "prune")) { // the layers older than this go (the buffer's oldest, or a session's)
         i64 before = _atoi64(arg);
         if (before > 0) layers_prune(before);
+    } else if (!strcmp(line, "mark")) { // the command line's, through main: run on the recorder's loop (its toast)
+        Event e = {};
+        e.kind = EV_COMMAND;
+        snprintf(e.text, sizeof e.text, "mark %s", arg);
+        event_post(e);
+    } else if (!strcmp(line, "marker")) { // a change main made to its markers
+        markers_apply(arg);
     } else if (!strcmp(line, "out")) { // a line main made for the pipe's clients
         char text[2100];
         snprintf(text, sizeof text, "%s\n", arg);
@@ -658,16 +668,15 @@ static void rr_tell_plugins()
     }
 }
 
-// A plugin's marker (EV_MARKER) to main, which keeps the markers; dropped while main is down.
+// A plugin's marker (EV_MARKER): kept here, main up or not. Its text is the note, and a tab and the detail when it
+// has one.
 static void rr_marker(const Event &e)
 {
-    if (!g_rr.au_live) return;
-    static char line[700];
-    char text[512];
-    str_set(text, e.text);
-    rec_flat(text);
-    snprintf(line, sizeof line, "mk %lld %lld %s", (long long)e.a, (long long)e.b, text);
-    link_send(&g_rr.link, line);
+    char note[sizeof e.text];
+    str_set(note, e.text);
+    char *tab = strchr(note, '\t');
+    if (tab) *tab++ = 0;
+    markers_add_late(e.a, (u8)e.b, note, tab);
 }
 
 // Once a second: the Front window's line, seen.txt and the plugins
@@ -692,19 +701,23 @@ static LRESULT rr_power_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// A hotkey's action or a pipe client's command: main runs it while it is up. While it is down the recorder runs a
-// save itself and drops anything else.
+// A hotkey's action or a pipe client's command: the recorder runs `mark` itself; main runs the rest while it is up.
+// While it is down the recorder runs a save itself and drops anything else.
 static void rr_run(const char *command)
 {
     if (!command || !command[0]) return;
-    char line[1100];
-    snprintf(line, sizeof line, "do %s", command);
-    if (g_rr.main_up && link_send(&g_rr.link, line)) return;
     char cmd[1024];
     str_set(cmd, command);
     char *arg = strchr(cmd, ' ');
     if (arg) *arg++ = 0;
     else arg = cmd + strlen(cmd);
+    if (!strcmp(cmd, "mark")) {
+        marker_command(trim(arg));
+        return;
+    }
+    char line[1100];
+    snprintf(line, sizeof line, "do %s", command);
+    if (g_rr.main_up && link_send(&g_rr.link, line)) return;
     if (strcmp(cmd, "save")) {
         log_line("recorder: \"%s\" dropped: it needs main, which is down", command);
         return;
@@ -937,6 +950,37 @@ struct Supervisor {
 };
 static Supervisor g_sup;
 
+// Main's marker changes for the recorder (markers_changed_locked), oldest first, kept until one takes them
+enum { SUP_TELL_MAX = 64 };
+static struct {
+    SRWLOCK lock;
+    i32     from, count;
+    char    lines[SUP_TELL_MAX][1100];
+} g_sup_tell;
+
+// g_markers_tell in main. Any thread.
+static void sup_marker_tell(const char *line)
+{
+    AcquireSRWLockExclusive(&g_sup_tell.lock);
+    if (g_sup_tell.count == SUP_TELL_MAX) {
+        log_line("markers: a change dropped, the recorder took none of the last %d", SUP_TELL_MAX);
+        g_sup_tell.from = (g_sup_tell.from + 1) % SUP_TELL_MAX;
+        g_sup_tell.count--;
+    }
+    str_set(g_sup_tell.lines[(g_sup_tell.from + g_sup_tell.count++) % SUP_TELL_MAX], line);
+    ReleaseSRWLockExclusive(&g_sup_tell.lock);
+}
+
+// The `mark` command, from the command line: the recorder runs it, and its toast may come to the front. Main
+// thread.
+static void recorder_mark(const char *arg)
+{
+    char line[1100];
+    snprintf(line, sizeof line, "mark %s", arg);
+    AllowSetForegroundWindow(g_sup.pid);
+    if (!link_send(&g_sup.link, line)) log_line("markers: \"%s\" dropped: the recorder is down", line);
+}
+
 static bool rec_captures() { return g_rec.recorder_thread || InterlockedCompareExchange(&g_sup.captures, 0, 0); }
 
 // What main tells the recorder, the lines that changed since the last call (all of them after `reset`): config.ini
@@ -971,6 +1015,18 @@ static void sup_push(bool reset)
     i64 prune = InterlockedCompareExchange64(&g_sup.prune_us, 0, 0);
     snprintf(line, sizeof line, "prune %lld", (long long)prune);
     if (prune && (reset || prune != sent_prune) && link_send(&g_sup.link, line)) sent_prune = prune;
+    for (;;) {
+        char tell[1100];
+        AcquireSRWLockShared(&g_sup_tell.lock);
+        bool any = g_sup_tell.count > 0;
+        if (any) str_set(tell, g_sup_tell.lines[g_sup_tell.from]);
+        ReleaseSRWLockShared(&g_sup_tell.lock);
+        if (!any || !link_send(&g_sup.link, tell)) break;
+        AcquireSRWLockExclusive(&g_sup_tell.lock); // only this thread takes them, so the first is still this one
+        g_sup_tell.from = (g_sup_tell.from + 1) % SUP_TELL_MAX;
+        g_sup_tell.count--;
+        ReleaseSRWLockExclusive(&g_sup_tell.lock);
+    }
 }
 
 static void sup_post(i64 sub, i64 b, const char *text)
@@ -1047,15 +1103,6 @@ static void sup_line(char *line, LONG *beat, u64 *beat_moved)
         event_post(e);
     } else if (!strncmp(line, "wait ", 5)) { // Games only, waiting for a game
         keep_set(KEEP_WAITING, atoi(line + 5) != 0);
-    } else if (!strncmp(line, "mk ", 3)) { // a plugin's marker
-        char *p = line + 3, *end;
-        Event e = {};
-        e.kind = EV_MARKER;
-        e.a = _strtoi64(p, &end, 10);
-        e.b = _strtoi64(end, &end, 10);
-        if (*end == ' ') end++;
-        str_set(e.text, end);
-        event_post(e);
     } else if (!strncmp(line, "plug ", 5)) { // a plugin's state, for Options
         char *folder = strchr(line + 5, '\t'), *why = folder ? strchr(folder + 1, '\t') : 0;
         if (why) {

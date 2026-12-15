@@ -291,7 +291,7 @@ static bool plugin_register(Plugin *p)
 
 static void marker_detail_event(char (&d)[256], u32 event, const char *detail); // markers.cpp
 
-// `<event> [<note>] [@-<ms>]` from the plugin, arrived at `t_us`: a marker, which the recorder sends main (EV_MARKER).
+// `<event> [<note>] [@-<ms>]` from the plugin, arrived at `t_us`: a marker (EV_MARKER), kept by the recorder.
 static PluginDrop plugin_event(Plugin *p, const char *s, i64 t_us)
 {
     size_t len = strcspn(s, " ");

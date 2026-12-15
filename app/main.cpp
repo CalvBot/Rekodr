@@ -502,8 +502,8 @@ static const Command COMMANDS[] = {
     {"uitest", false, [](const char *, char *arg) { uit_start(arg); }},
     {"resume", false, command_pause},
     {"toggle", false, command_pause},
-    // mark [<colour>] [<note>] | mark ask: a marker at this moment
-    {"mark", false, [](const char *, char *arg) { marker_command(arg); }},
+    // mark [<colour>] [<note>] | mark ask: a marker at this moment, made by the recorder
+    {"mark", false, [](const char *, char *arg) { recorder_mark(arg); }},
     // this year's clips folder, else the save folder, in Explorer
     {"folder", false,
      [](const char *, char *) {
@@ -614,6 +614,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == TIMER_TICK) {
             buffer_follow_tick();
             layers_pickup();
+            markers_pickup();
             bm_tick();
             ob_tick();
             sessions_tick();
@@ -821,6 +822,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     paths_init(&g_app.paths);
     proc_init();
     g_layers_read_only = true; // the recorder writes the layers; main reads them (layers_pickup)
+    g_markers_tell = sup_marker_tell; // and markers.tsv (markers_pickup)
     diag_init();
     SetUnhandledExceptionFilter(on_crash);
     // The C runtime's own fatal errors (abort, a bad argument to a CRT function, a pure virtual call) would end

@@ -10786,6 +10786,84 @@ TEST(test_markers)
     T(ms.count == MARKER_MAX && ms.items[0].t_us == 1000 && ms.items[MARKER_MAX - 1].t_us == 1000 + MARKER_MAX - 1); // the oldest went
 }
 
+// markers.tsv has one writer, the recorder. Main changes its own copy and tells each change as a line, which the
+// recorder makes in the file; main reads the file again only when it was written since, and wakes the UI only when
+// what it holds differs.
+static char g_test_told[8][1100];
+static i32 g_test_told_n;
+TEST(test_markers_recorder_writes)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path local_before = g_app.paths.local_dir;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-markers-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    Path file = path_join(g_app.paths.local_dir, L"markers.tsv");
+    g_keep = {};
+    auto fresh = [] {
+        g_markers.loaded = false, g_markers.count = 0;
+        g_markers.file_size = 0, g_markers.file_written = {};
+    };
+    auto fsize = [&] {
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        return GetFileAttributesExW(file.s, GetFileExInfoStandard, &a) ? (i64)a.nFileSizeLow : -1;
+    };
+    const i64 T0 = 1765000000000000;
+    // Main: changes are its own and told, the file isn't touched
+    fresh();
+    g_markers_tell = [](const char *line) {
+        if (g_test_told_n < 8) str_set(g_test_told[g_test_told_n++], line);
+    };
+    g_test_told_n = 0;
+    T(markers_add(T0, 1, "mine") == T0 && fsize() == -1);
+    markers_detail_put(T0, "killer", "A;b");
+    markers_colour_set(T0, 4);
+    markers_set(T0, 4, "renamed");
+    T(g_test_told_n == 4 && !strncmp(g_test_told[0], "marker add ", 11));
+    T(!strncmp(g_test_told[1], "marker detail ", 14));
+    T(!strncmp(g_test_told[2], "marker colour ", 14) && !strncmp(g_test_told[3], "marker set ", 11));
+    T(g_markers.count == 1 && g_markers.items[0].colour == 4 && !strcmp(g_markers.items[0].note, "renamed"));
+    // The recorder makes them in the file, in order, with what it made itself meanwhile kept
+    g_markers_tell = 0;
+    fresh();
+    T(markers_add(T0 + 5000000, 2, "hotkey") == T0 + 5000000);
+    for (i32 i = 0; i < g_test_told_n; i++) markers_apply(g_test_told[i] + 7);
+    fresh();
+    Marker got[4];
+    T(markers_in(T0 - 1, T0 + 9000000, got, 4) == 2);
+    T(got[0].t_us == T0 && got[0].colour == 4 && !strcmp(got[0].note, "renamed"));
+    char v[64];
+    T(marker_detail_get(got[0].detail, "killer", v, sizeof v) && !strcmp(v, "A;b"));
+    T(!strcmp(got[1].note, "hotkey"));
+    // Main reads the file again once it was written: not before, and the UI is woken only for a difference
+    g_markers_tell = [](const char *) {};
+    fresh();
+    T(markers_in(T0 - 1, T0 + 9000000, got, 4) == 2);
+    g_app.ui.frames_left = 0;
+    markers_pickup();
+    T(g_app.ui.frames_left == 0);
+    {
+        Path tmp = file;
+        wcscat_s(tmp.s, L".tmp");
+        FILE *f = _wfopen(tmp.s, L"wb");
+        fprintf(f, "%lld\tgreen\trenamed\tkiller=A%%3Bb\n%lld\tred\tlater\n", (long long)T0,
+                (long long)(T0 + 7000000));
+        fclose(f);
+        T(MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING));
+    }
+    markers_pickup();
+    T(g_app.ui.frames_left > 0 && markers_in(T0 - 1, T0 + 9000000, got, 4) == 2 && !strcmp(got[1].note, "later"));
+    g_app.ui.frames_left = 0;
+    markers_pickup();
+    T(g_app.ui.frames_left == 0); // read, nothing new
+    g_markers_tell = 0;
+    fresh();
+    g_markers.loaded = true;
+    DeleteFileW(file.s);
+    RemoveDirectoryW(g_app.paths.local_dir.s);
+    g_app.paths.local_dir = local_before;
+}
+
 // Auto markers finds a game by an exe Apps heard, or a part of its path, and a game whose every app is Ignored in
 // Apps is left out.
 TEST(test_am_pc)
@@ -14350,8 +14428,8 @@ TEST(test_recorder_commands)
     T(!strcmp(heard(far_end[0], text, sizeof text), "do save 20s\n"));
     rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
     T(!strcmp(heard(far_end[0], text, sizeof text), "do quick\n"));
-    rr_run("mark red");
-    T(!strcmp(heard(far_end[0], text, sizeof text), "do mark red\n"));
+    rr_run("open");
+    T(!strcmp(heard(far_end[0], text, sizeof text), "do open\n"));
     // A key with a hold action waits for its timer; let go (its keys aren't down), it is a tap
     rr_wndproc_body(hwnd, WM_HOTKEY, 2, 0);
     T(!heard(far_end[0], text, sizeof text)[0]);
@@ -14362,7 +14440,7 @@ TEST(test_recorder_commands)
 
     // Main down: nothing goes to main; anything but a save is dropped (a save that isn't one is only logged)
     g_rr.main_up = false;
-    rr_run("mark red");
+    rr_run("open");
     rr_run("save nope");
     rr_wndproc_body(hwnd, WM_HOTKEY, 3, 0);
     T(!heard(far_end[0], text, sizeof text)[0]);
@@ -14403,6 +14481,21 @@ TEST(test_recorder_commands)
     recorder_hotkeys(true);
     sup_push(false);
     T(!strcmp(heard(far_end[1], text, sizeof text), "keys 1\n"));
+    // Main's marker changes go in order, and wait while no recorder takes them; the command line's mark goes as is
+    {
+        HANDLE h = g_sup.link.h;
+        g_sup.link.h = 0;
+        sup_marker_tell("marker add 1\t\tone");
+        sup_marker_tell("marker colour 1\tred\t");
+        sup_push(false);
+        g_sup.link.h = h;
+        T(!heard(far_end[1], text, sizeof text)[0] && g_sup_tell.count == 2);
+        sup_push(false);
+        T(!strcmp(heard(far_end[1], text, sizeof text), "marker add 1\t\tone\nmarker colour 1\tred\t\n"));
+        T(g_sup_tell.count == 0);
+        recorder_mark("red");
+        T(!strcmp(heard(far_end[1], text, sizeof text), "mark red\n"));
+    }
     const char *state = "{\"type\":\"state\",\"paused\":false}\n";
     pipe_send(state);
     T(!strcmp(heard(far_end[1], text, sizeof text), "out {\"type\":\"state\",\"paused\":false}\n"));

@@ -268,8 +268,8 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
 
 **Roles of one exe, plus ffmpeg.** `rekodr.exe` is main: the window, tray and library. It starts `rekodr.exe
 record`, the recorder, which runs the screen capture, the apps' sound and the mic, the webcam, the encoder
-detection, the buffer's pruning, the hotkeys, the pipe and the layers (the Front window, Activity and the plugins)
-in a process of its own (`app/record.cpp`). The recorder keeps recording when main crashes, and main reattaches to
+detection, the buffer's pruning, the hotkeys, the pipe, the layers (the Front window, Activity and the plugins) and
+the markers with their toast in a process of its own (`app/record.cpp`). The recorder keeps recording when main crashes, and main reattaches to
 it when it starts again; main restarts a recorder that dies or stops responding, and notes the stretch without
 video in the buffer's gaps.tsv. They talk over a named pipe and share the webcam's state and picture in a named
 mapping; footage stays in the buffer's files, which both read.

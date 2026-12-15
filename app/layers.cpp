@@ -458,7 +458,8 @@ static void layers_pickup()
     Path dir = ls->dir;
     WIN32_FIND_DATAW fd;
     HANDLE find = FindFirstFileExW(path_join(dir, L"*.tsv").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0, 0);
-    if (find == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_NOT_FOUND) return;
+    DWORD err = find == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    if (err && err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return; // no folder: no files
     for (i32 i = 0; i < g_layer_seen_count; i++) g_layer_seen[i].there = false;
     if (find != INVALID_HANDLE_VALUE) do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
@@ -497,10 +498,11 @@ static void layers_pickup()
         Layer *l = 0;
         for (i32 k = 0; k < ls->set.count && !l; k++)
             if (!strcmp(ls->set.layers[k].name, seen->layer)) l = &ls->set.layers[k];
-        if (!l) { // not in the set: the lines aren't passed over, the file is read whole
+        if (!l) { // not in the set: the lines aren't passed over, the file is read whole when there is room for it
+            bool room = ls->set.count < LAYER_MAX;
             ReleaseSRWLockExclusive(&ls->lock);
             free(text);
-            layer_seen_reload(ls, 0, dir, fd.cFileName);
+            if (room) layer_seen_reload(ls, 0, dir, fd.cFileName);
             continue;
         }
         for (char *line = text; *line;) {

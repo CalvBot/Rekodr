@@ -11,15 +11,22 @@
 // They are kept in <local>\markers.tsv, a line each of <time in us> <tab> <colour's name> <tab> <note>, and
 // <tab> <detail> when it has one (marker_detail_add), oldest first, the newest MARKER_MAX of them. markers_in gives
 // the ones in a stretch of time, for the timeline to draw and for a save to write into the file as chapters.
+//
+// The recorder writes markers.tsv: it runs the `mark` command and its toast, and keeps plugins' markers, main up or
+// not. Main changes its own copy and tells the recorder each change as a line (g_markers_tell, "marker <op> <line>",
+// markers_apply), and reads the file again when the recorder has written it (markers_pickup).
 
 enum { MARKER_MAX = 2048 };
 struct Markers {
-    SRWLOCK lock;
-    bool    loaded;
-    i32     count;
-    Marker  items[MARKER_MAX]; // oldest first
+    SRWLOCK  lock;
+    bool     loaded;
+    i32      count;
+    Marker   items[MARKER_MAX]; // oldest first
+    i64      file_size;         // markers.tsv as last read (main)
+    FILETIME file_written;
 };
 static Markers g_markers;
+static void (*g_markers_tell)(const char *line); // main: its changes go to the recorder, which writes the file
 
 // The colour a word names, 0 if it names none.
 static u8 marker_colour_named(const char *word, size_t len)
@@ -169,17 +176,38 @@ static i32 markers_range(const Markers *ms, i64 from, i64 to, Marker *out, i32 c
     return n;
 }
 
-static void markers_load_locked()
+// markers.tsv's size and when it was written; false when it isn't there.
+static bool markers_file_stat(i64 *size, FILETIME *written)
 {
-    if (g_markers.loaded) return;
-    g_markers.loaded = true;
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(path_join(g_app.paths.local_dir, L"markers.tsv").s, GetFileExInfoStandard, &a)) {
+        *size = -1, *written = {};
+        return false;
+    }
+    *size = (i64)a.nFileSizeHigh << 32 | a.nFileSizeLow;
+    *written = a.ftLastWriteTime;
+    return true;
+}
+
+// Reads markers.tsv into ms, noting its size and time first, so a write meanwhile is read again.
+static void markers_read(Markers *ms)
+{
+    ms->count = 0;
+    markers_file_stat(&ms->file_size, &ms->file_written);
     FILE *f = _wfopen(path_join(g_app.paths.local_dir, L"markers.tsv").s, L"rb");
     if (!f) return;
     char line[1024];
     Marker m;
     while (fgets(line, sizeof line, f))
-        if (marker_from_line(line, &m)) markers_insert(&g_markers, m);
+        if (marker_from_line(line, &m)) markers_insert(ms, m);
     fclose(f);
+}
+
+static void markers_load_locked()
+{
+    if (g_markers.loaded) return;
+    g_markers.loaded = true;
+    markers_read(&g_markers);
 }
 
 // Writes markers.tsv whole, through a temp file. Called with the lock held.
@@ -198,6 +226,21 @@ static void markers_write_locked()
     if (!MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) log_line("markers: couldn't replace markers.tsv (%d)", (int)GetLastError());
 }
 
+// A change made: written (the recorder), or told to the recorder as "marker <op> <m's line>" (main). Lock held.
+static void markers_changed_locked(const char *op, const Marker &m)
+{
+    if (!g_markers_tell) {
+        markers_write_locked();
+        return;
+    }
+    char line[1100];
+    i32 n = snprintf(line, sizeof line, "marker %s ", op);
+    i32 len = marker_line(m, line + n, (i32)sizeof line - n);
+    if (len <= 0 || n + len >= (i32)sizeof line) return;
+    line[n + len - 1] = 0; // its newline
+    g_markers_tell(line);
+}
+
 // A new marker, with its detail if it has one. Returns its time, which is how it is named afterwards; 0 when
 // recording was off at t_us and nothing is kept (keep.cpp).
 static i64 markers_add(i64 t_us, u8 colour, const char *note, const char *detail = 0)
@@ -210,10 +253,10 @@ static i64 markers_add(i64 t_us, u8 colour, const char *note, const char *detail
     marker_detail_set(m.detail, detail);
     AcquireSRWLockExclusive(&g_markers.lock);
     markers_load_locked();
-    i64 id = markers_insert(&g_markers, m);
-    markers_write_locked();
+    m.t_us = markers_insert(&g_markers, m);
+    markers_changed_locked("add", m);
     ReleaseSRWLockExclusive(&g_markers.lock);
-    return id;
+    return m.t_us;
 }
 
 // Gives the marker made at t_us a colour and a note.
@@ -226,7 +269,9 @@ static void markers_set(i64 t_us, u8 colour, const char *note)
         if (m.t_us != t_us) continue;
         m.colour = colour < COUNT(MARKER_COLOURS) ? colour : 0;
         marker_note_set(m.note, note);
-        markers_write_locked();
+        Marker told = m;
+        told.detail[0] = 0;
+        markers_changed_locked("set", told);
         break;
     }
     ReleaseSRWLockExclusive(&g_markers.lock);
@@ -243,7 +288,10 @@ static void markers_detail_put(i64 t_us, const char *key, const char *value)
         if (m.t_us != t_us) continue;
         if (!marker_detail_get(m.detail, key, have, sizeof have)) {
             marker_detail_add(m.detail, key, value);
-            markers_write_locked();
+            Marker told = {};
+            told.t_us = t_us;
+            marker_detail_add(told.detail, key, value);
+            markers_changed_locked("detail", told);
         }
         break;
     }
@@ -259,7 +307,12 @@ static void markers_colour_set(i64 t_us, u8 colour)
         Marker &m = g_markers.items[i];
         if (m.t_us != t_us) continue;
         u8 c = colour < COUNT(MARKER_COLOURS) ? colour : 0;
-        if (m.colour != c) m.colour = c, markers_write_locked();
+        if (m.colour != c) {
+            m.colour = c;
+            Marker told = {};
+            told.t_us = t_us, told.colour = c;
+            markers_changed_locked("colour", told);
+        }
         break;
     }
     ReleaseSRWLockExclusive(&g_markers.lock);
@@ -292,9 +345,64 @@ static i32 markers_in(i64 from, i64 to, Marker *out, i32 cap)
     return n;
 }
 
+// A change main told (markers_changed_locked), made here: "<op> <marker's line>". The recorder's link thread.
+static void markers_apply(char *text)
+{
+    char *line = strchr(text, ' ');
+    Marker m;
+    if (!line || !marker_from_line(line + 1, &m)) return;
+    *line = 0;
+    if (!strcmp(text, "add")) {
+        AcquireSRWLockExclusive(&g_markers.lock);
+        markers_load_locked();
+        markers_insert(&g_markers, m);
+        markers_write_locked();
+        ReleaseSRWLockExclusive(&g_markers.lock);
+    } else if (!strcmp(text, "set")) {
+        markers_set(m.t_us, m.colour, m.note);
+    } else if (!strcmp(text, "colour")) {
+        markers_colour_set(m.t_us, m.colour);
+    } else if (!strcmp(text, "detail")) {
+        char k[64], v[256];
+        for (const char *at = m.detail; marker_detail_next(&at, k, sizeof k, v, sizeof v);)
+            markers_detail_put(m.t_us, k, v);
+    }
+}
+
+// Main: markers.tsv read again when the recorder has written it since. Its copy changes, and the UI is woken, only
+// when what it holds differs. Main thread, once a second.
+static void markers_pickup()
+{
+    if (!g_markers_tell) return;
+    i64 size;
+    FILETIME written;
+    markers_file_stat(&size, &written);
+    AcquireSRWLockShared(&g_markers.lock);
+    bool same = g_markers.loaded && size == g_markers.file_size && !CompareFileTime(&written, &g_markers.file_written);
+    ReleaseSRWLockShared(&g_markers.lock);
+    if (same) return;
+    Markers *read = (Markers *)calloc(1, sizeof *read);
+    markers_read(read);
+    AcquireSRWLockExclusive(&g_markers.lock);
+    g_markers.loaded = true;
+    bool differs = read->count != g_markers.count;
+    for (i32 i = 0; i < read->count && !differs; i++) {
+        const Marker &x = read->items[i], &y = g_markers.items[i];
+        differs = x.t_us != y.t_us || x.colour != y.colour || strcmp(x.note, y.note) || strcmp(x.detail, y.detail);
+    }
+    if (differs) {
+        g_markers.count = read->count;
+        memcpy(g_markers.items, read->items, (size_t)read->count * sizeof read->items[0]);
+    }
+    g_markers.file_size = read->file_size, g_markers.file_written = read->file_written;
+    ReleaseSRWLockExclusive(&g_markers.lock);
+    free(read);
+    if (differs) ui_wake();
+}
+
 static void toast_marker(i64 t_us); // toast.cpp
 
-// The `mark` command. Main thread.
+// The `mark` command. The recorder's thread.
 static void marker_command(const char *arg)
 {
     i64 t = now_us();
