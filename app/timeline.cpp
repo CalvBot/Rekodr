@@ -450,18 +450,18 @@ static void timeline_review(i64 from_us, i64 to_us, const char *name, const Path
     ui_wake(4);
 }
 
-// How the colour row and the bands behind the tracks are drawn: read every frame, so a change shows at once. The
-// colours are kept as read (prominent and average, media_colours) and these make what's drawn of them.
+// How the colour row and the bands behind the tracks are drawn. The colours are kept as read (prominent and
+// average, media_colours) and these make what's drawn of them.
 struct TlLook {
-    f32 prominent = 0.5f;    // the prominent colour's share in its mix with the plain average, 0 to 1
-    f32 sat_lift = 1.25f;    // the mix's saturation times this (up to full), 1 to 2
-    f32 dark_lift = 0.15f;   // its brightness lifted from this up, so a dark game doesn't go grey, 0 to 0.5
-    f32 blur_s = 2.0f;       // the colours blurred along the footage, this many seconds either side, 0 to 10
+    f32 prominent = 0.40f;   // the prominent colour's share in its mix with the plain average, 0 to 1
+    f32 sat_lift = 1.10f;    // the mix's saturation times this (up to full), 1 to 2
+    f32 dark_lift = 0.10f;   // its brightness lifted from this up, so a dark game doesn't go grey, 0 to 0.5
+    f32 blur_s = 1.16f;      // the colours blurred along the footage, this many seconds either side, 0 to 10
     f32 grain = 1.0f;        // the grain's strength, 0 (none) to 3
     f32 grain_ms = 8.6f;     // a grain texel's length of footage in ms, 1 to 50 (about 2 px at the closest zoom)
     f32 grain_fade = 12.0f;  // zoomed out this many halvings past the grain's finest, it has faded to even, 1 to 12
-    f32 border = 0.2f;       // the colour row's outline's opacity, 0 to 1
-    f32 band = 0.035f;       // the lit bands' opacity behind the tracks (every other 10 s), 0 to 0.15
+    f32 border = 0.38f;      // the colour row's outline's opacity, 0 to 1
+    f32 band = 0.0148f;      // the lit bands' opacity behind the tracks (every other 10 s), 0 to 0.15
     f32 band_fade_px = 8.0f; // bands this narrow (px at 100%) are one even tint; full at three times it, 2 to 40
 };
 static TlLook g_tl_look;
