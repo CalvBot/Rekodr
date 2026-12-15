@@ -4226,6 +4226,55 @@ TEST(test_capture_one_frame_tail)
 
 // A capture stopped before its first frame writes nothing, and its run folder goes: the picture here starts 1 s in,
 // and the stop is asked for at once.
+// The scrub copy switch: off from the start, a run writes its segments and no preview copies; turned off during a
+// run, the segments finished before keep theirs and none come after
+TEST(test_capture_scrub_copy)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    RecSettings rs = {};
+    rs.test_source = true;
+    rs.fps = 30;
+    rs.bitrate_mbps = 4;
+    rs.peak_factor = 2;
+    str_set(rs.codec.s, "h264");
+    str_set(rs.preset.s, "p1");
+    str_set(rs.rate_control.s, "vbr");
+    static CapSpec spec;
+    capture_spec(&spec, VENDOR_CPU, rs, false);
+    snprintf(spec.graph, sizeof spec.graph, "testsrc2=size=320x240:rate=30,realtime,format=yuv420p");
+    auto has = [](const Path &dir, const wchar_t *fmt, i32 n) {
+        wchar_t name[32];
+        swprintf(name, COUNT(name), fmt, n);
+        return GetFileAttributesW(path_join(dir, name).s) != INVALID_FILE_ATTRIBUTES;
+    };
+    for (i32 pass = 0; pass < 2; pass++) { // 0: off from the start, 1: on, then off after the first segments
+        Path run_dir = {};
+        swprintf(run_dir.s, MAX_PATH, L"%srekodr-test-scrub-%u-%d", temp, GetCurrentProcessId(), pass);
+        SHCreateDirectoryExW(0, run_dir.s, 0);
+        Capture *c = capture_start(spec, run_dir, -1, 0, pass == 1);
+        T(c != 0);
+        if (!c) continue;
+        u64 t0 = GetTickCount64();
+        if (pass == 1) {
+            while (capture_code(c) < 0 && c->out_us < 4300000 && GetTickCount64() - t0 < 20000) Sleep(20);
+            InterlockedExchange(&c->no_scrub, 1);
+        }
+        while (capture_code(c) < 0 && c->out_us < 8500000 && GetTickCount64() - t0 < 30000) Sleep(20);
+        capture_stop(c, 0, true, 5000);
+        T(capture_code(c) == 0);
+        T(has(run_dir, L"v_%05d.mkv", 0) && has(run_dir, L"v_%05d.mkv", 3));
+        if (pass == 0) {
+            for (i32 n = 0; n < 6; n++) T(!has(run_dir, L"p_%05d.mkv", n) && !has(run_dir, L"p_%05d.mkv.part", n));
+        } else {
+            T(has(run_dir, L"p_%05d.mkv", 0) && has(run_dir, L"p_%05d.mkv", 1)); // finished before it was turned off
+            for (i32 n = 3; n < 6; n++) T(!has(run_dir, L"p_%05d.mkv", n) && !has(run_dir, L"p_%05d.mkv.part", n));
+        }
+        capture_release(c);
+        remove_tree(run_dir);
+    }
+}
+
 TEST(test_capture_stop_first)
 {
     wchar_t temp[MAX_PATH];
@@ -6590,6 +6639,7 @@ TEST(test_settings_round_trip)
     str_set(a.session_names, "{game} session {MM}-{DD}");
     a.timeline_live = false; // on by default
     a.timeline_colours = true;
+    a.scrub_copy = false; // on by default
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
     a.timeline_top = 0.4f;
@@ -6764,6 +6814,7 @@ TEST(test_settings_round_trip)
     T(!strcmp(b.clip_names, a.clip_names) && !strcmp(b.session_names, a.session_names));
     T(!b.timeline_live);
     T(b.timeline_colours);
+    T(!b.scrub_copy);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);
     T(b.timeline_names == 220);

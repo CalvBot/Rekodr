@@ -3108,6 +3108,11 @@ static void options_recording()
         log_line("options: mouse %s", c.draw_mouse ? "shown" : "hidden");
         options_apply(APPLY_RECORDER);
     }
+    if (opt_row_toggle("Record a scrub copy for smooth timeline scrubbing", "Uses about a quarter more disk space",
+                       "##scrubcopy", &c.scrub_copy)) {
+        log_line("options: scrub copy %s", c.scrub_copy ? "on" : "off");
+        options_apply(APPLY_RECORDER);
+    }
     if (opt_row_toggle("Capture game windows", "Records the window of the game you are in, not the whole screen. Each game can set its own.",
                        "##wincap", &c.window_capture)) {
         log_line("options: capture window %s by default", c.window_capture ? "on" : "off");

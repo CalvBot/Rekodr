@@ -296,6 +296,7 @@ struct Config {
     f32   bitrate_mbps;         // while a game is played (each game can have its own)
     f32   desktop_bitrate_mbps; // while no game is
     bool  draw_mouse;
+    bool  scrub_copy; // the buffer's segments get a light preview copy each (p_NNNNN.mkv) for smooth scrubbing
     Str64 capture;    // "auto" | "wgc" (Windows Graphics Capture) | "dxgi" (Desktop Duplication)
     bool  window_capture; // record the window of the game last in front, not the whole monitor; a game's own
                           // setting (RecOverride.window) wins
