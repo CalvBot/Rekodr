@@ -441,6 +441,17 @@ static LRESULT rr_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_MAIN_GONE:
         // The settings as main last wrote them: hotkeys, sounds, the save folder
         config_load(&g_app.config, g_app.paths);
+        // Games only: main is what sees which game is in front, so without it nothing is recorded, never the
+        // desktop; main sends the pause again when it's back
+        if (g_app.config.record_mode == RECORD_GAMES) {
+            g_app.recorder.paused = true;
+            AcquireSRWLockExclusive(&g_rec.lock);
+            g_rec.paused = true;
+            ReleaseSRWLockExclusive(&g_rec.lock);
+            SetEvent(g_rec.wake);
+            webcam_stop_alone();
+            log_line("recorder: main is gone and Rekodr records games only: paused until main is back");
+        }
         if (!is_test_copy()) {
             hotkeys_apply(g_app.config, hwnd, "");
             g_rr.hotkeys = true;

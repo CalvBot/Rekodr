@@ -567,6 +567,17 @@ static void webcam_tick()
     if (changed) SetEvent(g_camh.wake);
 }
 
+// The camera stops recording until the next webcam_tick: main is gone and Rekodr records games only (record.cpp)
+static void webcam_stop_alone()
+{
+    if (!g_cam) return;
+    cam_lock();
+    bool changed = g_cam->want.record;
+    g_cam->want.record = false;
+    cam_unlock();
+    if (changed) SetEvent(g_camh.wake);
+}
+
 // The cameras found; false until they've been looked for.
 static bool webcam_devices(char (*out)[128], i32 cap, i32 *n)
 {

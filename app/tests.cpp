@@ -13009,6 +13009,37 @@ static bool test_stream_spans(const char *file, f64 v[2], f64 (*a)[2], i32 cap, 
     return video;
 }
 
+// Main gone: with games only, the recorder pauses itself (video and the webcam), since only main sees which game
+// is in front; with everything recorded, it goes on
+TEST(test_main_gone_pauses)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep_paths = g_app.paths;
+    static Config keep_config;
+    keep_config = g_app.config;
+    bool keep_paused = g_rec.paused, keep_rp = g_app.recorder.paused;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-gone-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.txt");
+    for (i32 games = 0; games < 2; games++) {
+        g_app.config = keep_config;
+        g_app.config.record_mode = games ? RECORD_GAMES : RECORD_ALL;
+        T(config_save(g_app.config, g_app.paths));
+        g_rec.paused = false;
+        g_app.recorder.paused = false;
+        rr_wndproc_body(0, WM_APP_MAIN_GONE, 0, 0);
+        T(g_rec.paused == (games == 1) && g_app.recorder.paused == (games == 1));
+    }
+    DeleteFileW(g_app.paths.settings.s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    T(!path_exists(g_app.paths.config_dir.s)); // nothing else was left in it
+    g_rec.paused = keep_paused;
+    g_app.recorder.paused = keep_rp;
+    g_app.config = keep_config;
+    g_app.paths = keep_paths;
+}
+
 TEST(test_recorder_crash)
 {
     Path ffmpeg = {};
