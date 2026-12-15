@@ -3249,20 +3249,22 @@ static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
 // and scrolling only moves it, like magnifying a printed strip. Three stages, each its own constant:
 // 1. the colours, blurred along the footage: at each moment the average colour of the footage TL_COL_BLUR_US either
 //    side of it;
-// 2. noise over them: brightness that varies, a texel TL_GRAIN_TEXEL_US of footage, fixed to the footage's time;
-// 3. the noise smeared along the footage into short streaks, TL_GRAIN_STREAK_TEXELS texels either side.
+// 2. noise over them: brightness that varies, fixed to the footage's time;
+// 3. the noise smeared along the footage into short streaks TL_GRAIN_STREAK_US long: about 10 px at the closest zoom
+//    (TL_MIN_SPAN across a track about 2300 px wide), smaller at every other.
 // Zoomed out, finer than a pixel and a half, both are drawn from averages made beforehand (the colours sampled at
 // twice, four times... the spacing, the noise from its coarser levels, faded from one level to the next), so nothing
 // shimmers: from far away the noise evens out, as it would on paper.
 static const i64 TL_COL_BLUR_US = 2 * TL_SEC;
-static const i64 TL_GRAIN_TEXEL_US = 500000;
-static const i32 TL_GRAIN_STREAK_TEXELS = 2;
+static const i64 TL_GRAIN_STREAK_US = 43000;
+static const i32 TL_GRAIN_STREAK_TEXELS = 2; // either side: a streak is 2 * this + 1 texels
+static const i64 TL_GRAIN_TEXEL_US = TL_GRAIN_STREAK_US / (2 * TL_GRAIN_STREAK_TEXELS + 1);
 static const i64 TL_COL_SAMPLE_US = 250000; // the colours' finest spacing
 
 // The noise: TL_GRAIN_W texels across (repeating), TL_GRAIN_H rows, and its levels, each half as many texels across,
 // each texel the average of two of the level before. Each texel light (white) or dark (black) with a little opacity.
 // Made once, the same every time (a fixed seed).
-enum { TL_GRAIN_W = 1024, TL_GRAIN_H = 24, TL_GRAIN_LEVELS = 8 };
+enum { TL_GRAIN_W = 4096, TL_GRAIN_H = 24, TL_GRAIN_LEVELS = 12 };
 static ID3D11ShaderResourceView *tl_grain(i32 level)
 {
     static ID3D11Texture2D *tex[TL_GRAIN_LEVELS];
@@ -3309,6 +3311,7 @@ static void tl_draw_grain(const TlCanvas &c, i64 a, i64 z, f32 y, f32 h, ImU32 t
     f64 lf = texel_px >= 1.5 ? 0 : log2(1.5 / texel_px);
     i32 l0 = (i32)lf;
     f32 f = (f32)(lf - l0);
+    f32 fade = (f32)ImClamp(TL_GRAIN_LEVELS - lf, 0.0, 1.0); // past the coarsest level it's even: it fades out
     i64 period = TL_GRAIN_TEXEL_US * TL_GRAIN_W, va = ImMax(a, c.start), vz = ImMin(z, c.start + c.span);
     for (i32 k = 0; k < 2; k++) {
         i32 l = l0 + k;
@@ -3316,7 +3319,7 @@ static void tl_draw_grain(const TlCanvas &c, i64 a, i64 z, f32 y, f32 h, ImU32 t
         if (l >= TL_GRAIN_LEVELS || share <= 0.001f) continue;
         ID3D11ShaderResourceView *grain = tl_grain(l);
         if (!grain) continue;
-        ImU32 tk = (tint & 0x00ffffff) | ((ImU32)((tint >> 24) * share) << 24);
+        ImU32 tk = (tint & 0x00ffffff) | ((ImU32)((tint >> 24) * share * fade) << 24);
         for (i64 t = va - ((va % period) + period) % period; t < vz; t += period)
             c.dl->AddImage((ImTextureID)grain, ImVec2(tl_x(c, t), y), ImVec2(tl_x(c, t + period), y + h), ImVec2(0, 0),
                            ImVec2(1, 1), tk);
