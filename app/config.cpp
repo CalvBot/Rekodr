@@ -48,6 +48,15 @@ static bool test_sound()
            GetEnvironmentVariableW(L"REKODR_TEST_SOUND", v, COUNT(v)) == 1 && v[0] == L'1';
 }
 
+// With REKODR_TEST_SOUND_PID=<pid> too, that copy records the sound of that one process only: no other app and no
+// mic, so a live test hears only a player it started. 0 when it isn't set.
+static u32 test_sound_pid()
+{
+    wchar_t v[16] = {};
+    if (!test_sound() || !GetEnvironmentVariableW(L"REKODR_TEST_SOUND_PID", v, COUNT(v))) return 0;
+    return (u32)wcstoul(v, 0, 10);
+}
+
 // Whether a test copy's capture rules hold on this thread: only its test picture, no screen, window or camera
 // (the screen with bench_screen).
 static bool test_picture_only() { return is_test_copy() && !t_real_capture && !bench_screen(); }
