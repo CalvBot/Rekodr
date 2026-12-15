@@ -3234,61 +3234,81 @@ static void tl_colours_want(const TlCanvas &c)
 
 static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
 
-// The colour row is drawn in three stages, each with its own constant:
-// 1. the colours, blurred along the footage: each step of the time grid takes the average of the steps up to
-//    TL_COL_FOOTAGE_BLUR_STEPS each side (the first grain's smear, 10 texels each way at 2 texels a step), so the blur
-//    widens as you zoom in;
-// 2. noise over them (tl_grain), its texels TL_GRAIN_MIN_PX or more wide, held to the footage's time;
-// 3. a horizontal blur of TL_COL_STREAK_PX screen pixels (DPI-scaled) at every zoom over the noise, which smears it
-//    into short streaks: the noise drawn that many times a pixel apart, each a share of it. (Over the colours it would
-//    change nothing that shows: they're smooth already.)
-static const i32 TL_COL_FOOTAGE_BLUR_STEPS = 5;
-static const f32 TL_GRAIN_MIN_PX = 1.5f;
-static const i32 TL_COL_STREAK_PX = 3;
+// The colour row is a picture of the footage: every size in it is a length of footage, so zooming only stretches it
+// and scrolling only moves it, like magnifying a printed strip. Three stages, each its own constant:
+// 1. the colours, blurred along the footage: at each moment the average colour of the footage TL_COL_BLUR_US either
+//    side of it;
+// 2. noise over them: brightness that varies, a texel TL_GRAIN_TEXEL_US of footage, fixed to the footage's time;
+// 3. the noise smeared along the footage into short streaks, TL_GRAIN_STREAK_TEXELS texels either side.
+// Zoomed out, finer than a pixel and a half, both are drawn from averages made beforehand (the colours sampled at
+// twice, four times... the spacing, the noise from its coarser levels, faded from one level to the next), so nothing
+// shimmers: from far away the noise evens out, as it would on paper.
+static const i64 TL_COL_BLUR_US = 2 * TL_SEC;
+static const i64 TL_GRAIN_TEXEL_US = 500000;
+static const i32 TL_GRAIN_STREAK_TEXELS = 2;
+static const i64 TL_COL_SAMPLE_US = 250000; // the colours' finest spacing
 
-// The colour strip's noise: each texel light (white) or dark (black) with a little opacity. Made once, the same every
-// time (a fixed seed). TL_GRAIN_W texels across, wrapping.
-enum { TL_GRAIN_W = 256, TL_GRAIN_H = 24 };
-static ID3D11ShaderResourceView *tl_grain()
+// The noise: TL_GRAIN_W texels across (repeating), TL_GRAIN_H rows, and its levels, each half as many texels across,
+// each texel the average of two of the level before. Each texel light (white) or dark (black) with a little opacity.
+// Made once, the same every time (a fixed seed).
+enum { TL_GRAIN_W = 1024, TL_GRAIN_H = 24, TL_GRAIN_LEVELS = 8 };
+static ID3D11ShaderResourceView *tl_grain(i32 level)
 {
-    static ID3D11Texture2D *tex;
-    static ID3D11ShaderResourceView *srv;
+    static ID3D11Texture2D *tex[TL_GRAIN_LEVELS];
+    static ID3D11ShaderResourceView *srv[TL_GRAIN_LEVELS];
     static bool tried;
-    if (tried) return srv;
-    tried = true;
-    static u32 px[TL_GRAIN_H * TL_GRAIN_W];
-    u32 seed = 0x2545f491u;
-    for (i32 r = 0; r < TL_GRAIN_H; r++)
-        for (i32 x = 0; x < TL_GRAIN_W; x++) {
-            seed = seed * 1664525u + 1013904223u;
-            f32 g = ((f32)(seed >> 8) / (f32)(1 << 24) - 0.5f) * 1.6f; // about -0.8 .. 0.8: stage 3 evens it out
-            u32 a = (u32)ImMin(fabsf(g) * 0.32f * 255, 64.0f);
-            px[r * TL_GRAIN_W + x] = (a << 24) | (g > 0 ? 0xffffffu : 0);
+    if (!tried) {
+        tried = true;
+        static f32 v[TL_GRAIN_H][TL_GRAIN_W], g[TL_GRAIN_H][TL_GRAIN_W];
+        static u32 px[TL_GRAIN_H * TL_GRAIN_W];
+        u32 seed = 0x2545f491u;
+        for (i32 r = 0; r < TL_GRAIN_H; r++)
+            for (i32 x = 0; x < TL_GRAIN_W; x++) {
+                seed = seed * 1664525u + 1013904223u;
+                v[r][x] = (f32)(seed >> 8) / (f32)(1 << 24) - 0.5f; // -0.5 .. 0.5
+            }
+        const i32 R = TL_GRAIN_STREAK_TEXELS;
+        for (i32 r = 0; r < TL_GRAIN_H; r++)
+            for (i32 x = 0; x < TL_GRAIN_W; x++) {
+                f32 sum = 0;
+                for (i32 d = -R; d <= R; d++) sum += v[r][(x + d + TL_GRAIN_W) % TL_GRAIN_W];
+                g[r][x] = sum / sqrtf(2 * R + 1) + v[r][x] * 0.35f; // streaks, and a little fine grain on top
+            }
+        for (i32 l = 0, w = TL_GRAIN_W; l < TL_GRAIN_LEVELS; l++, w /= 2) {
+            if (l)
+                for (i32 r = 0; r < TL_GRAIN_H; r++)
+                    for (i32 x = 0; x < w; x++) g[r][x] = (g[r][2 * x] + g[r][2 * x + 1]) / 2;
+            for (i32 r = 0; r < TL_GRAIN_H; r++)
+                for (i32 x = 0; x < w; x++) {
+                    u32 a = (u32)ImMin(fabsf(g[r][x]) * 0.32f * 255, 64.0f);
+                    px[r * w + x] = (a << 24) | (g[r][x] > 0 ? 0xffffffu : 0);
+                }
+            if (gpu_texture_bgra(w, TL_GRAIN_H, &tex[l], &srv[l]))
+                g_gpu.context->UpdateSubresource(tex[l], 0, 0, px, w * 4, 0);
         }
-    if (gpu_texture_bgra(TL_GRAIN_W, TL_GRAIN_H, &tex, &srv))
-        g_gpu.context->UpdateSubresource(tex, 0, 0, px, TL_GRAIN_W * 4, 0);
-    return srv;
+    }
+    return srv[level];
 }
 
-// Stages 2 and 3 over [a, z) of the strip, y to y + h: the noise, a texel a power-of-two number of milliseconds
-// TL_GRAIN_MIN_PX to twice that wide on screen, held to the footage's time so it moves with the footage and changes
-// only when the zoom crosses a power of two; drawn TL_COL_STREAK_PX times a pixel apart, each a share of it, which
-// blurs it that many pixels across. A tile per grain's width of time, from a multiple of it, as the sampler doesn't
-// wrap.
+// The noise over [a, z) of the strip, y to y + h: a tile per TL_GRAIN_W texels of footage, from a multiple of it (the
+// sampler doesn't wrap), at the finest level whose texels are a pixel and a half or more wide, faded into the next.
 static void tl_draw_grain(const TlCanvas &c, i64 a, i64 z, f32 y, f32 h, ImU32 tint)
 {
-    ID3D11ShaderResourceView *grain = tl_grain();
-    if (!grain) return;
-    i64 texel = 1000;
-    while ((f64)texel * c.px_per_us < kit_px(TL_GRAIN_MIN_PX)) texel *= 2;
-    i32 taps = ImMax((i32)(kit_px((f32)TL_COL_STREAK_PX) + 0.5f), 1);
-    ImU32 each = (tint & 0x00ffffff) | ((ImU32)((tint >> 24) / sqrtf((f32)taps)) << 24); // the blur keeps its weight
-    i64 period = texel * TL_GRAIN_W, va = ImMax(a, c.start), vz = ImMin(z, c.start + c.span);
-    for (i32 k = 0; k < taps; k++) {
-        f32 dx = k - (taps - 1) / 2.0f;
+    f64 texel_px = (f64)TL_GRAIN_TEXEL_US * c.px_per_us;
+    f64 lf = texel_px >= 1.5 ? 0 : log2(1.5 / texel_px);
+    i32 l0 = (i32)lf;
+    f32 f = (f32)(lf - l0);
+    i64 period = TL_GRAIN_TEXEL_US * TL_GRAIN_W, va = ImMax(a, c.start), vz = ImMin(z, c.start + c.span);
+    for (i32 k = 0; k < 2; k++) {
+        i32 l = l0 + k;
+        f32 share = k ? f : 1 - f;
+        if (l >= TL_GRAIN_LEVELS || share <= 0.001f) continue;
+        ID3D11ShaderResourceView *grain = tl_grain(l);
+        if (!grain) continue;
+        ImU32 tk = (tint & 0x00ffffff) | ((ImU32)((tint >> 24) * share) << 24);
         for (i64 t = va - ((va % period) + period) % period; t < vz; t += period)
-            c.dl->AddImage((ImTextureID)grain, ImVec2(tl_x(c, t) + dx, y), ImVec2(tl_x(c, t + period) + dx, y + h),
-                           ImVec2(0, 0), ImVec2(1, 1), each);
+            c.dl->AddImage((ImTextureID)grain, ImVec2(tl_x(c, t), y), ImVec2(tl_x(c, t + period), y + h), ImVec2(0, 0),
+                           ImVec2(1, 1), tk);
     }
 }
 
@@ -3311,50 +3331,40 @@ static void tl_clip_rounded(ImDrawList *dl, f32 xa, f32 xz, f32 y, f32 h, f32 r,
 }
 static const f32 TL_BAR_ROUND = 2; // the footage bar's and the colour border's rounding (tl_span, tl_draw_colours)
 
-// The strip over the video row's footage, y to y + h: the view cut into steps of the time grid (2 s doubled until a
-// step is 3 px or more), each the average of the segments it touches, blurred along the footage (stage 1) and joined
-// by gradients from step to step. A step with no colour yet leaves the footage's bar showing, as does a colour still
-// hidden by its wipe (tl_col_hidden). Over the colours the noise and its blur (tl_draw_grain); over all of it each
-// run's thin border in the footage's blue, with the colours kept inside its rounded corners.
+// The strip over the video row's footage, y to y + h: the colours blurred along the footage (stage 1) at fixed
+// moments, joined by gradients. Footage with no colour yet leaves the bar showing, as does a colour still hidden by
+// its wipe (tl_col_hidden). Over the colours the noise (tl_draw_grain); over all of it each run's thin border in the
+// footage's blue, with the colours kept inside its rounded corners.
 static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
 {
     if (!g_tl_seg_col) return;
     const BufferIdx &b = *g_app.timeline.idx;
-    enum { STEPS = 4096 };
-    static u32 sum[STEPS][4]; // blue, green, red, count
-    i64 step = 2 * TL_SEC;
-    while ((f64)step * c.px_per_us < 3) step *= 2;
-    i64 t0 = (c.start / step - 1) * step, end = c.start + c.span + step;
-    i32 steps = (i32)((end - t0) / step) + 1;
-    if (steps > STEPS) steps = STEPS;
-    memset(sum, 0, sizeof(sum[0]) * steps);
-    for (i32 i = tl_seg_after(b, t0); i >= 0 && i < b.seg_count && b.segs[i].start_us < end; i++) {
-        u32 col = g_tl_seg_col[i];
-        if ((col >> 24) != 0xff) continue;
-        i64 ka = (b.segs[i].start_us - t0) / step, kz = (b.segs[i].end_us - 1 - t0) / step;
-        for (i64 k = ka < 0 ? 0 : ka; k <= kz && k < steps; k++) {
-            sum[k][0] += col & 0xff;
-            sum[k][1] += (col >> 8) & 0xff;
-            sum[k][2] += (col >> 16) & 0xff;
-            sum[k][3]++;
+    // Stage 1 at fixed moments of the footage: every TL_COL_SAMPLE_US, doubled while closer than 2 px. Each the average
+    // colour of the coloured footage within TL_COL_BLUR_US of it, and half the spacing more (what it stands for).
+    enum { SAMPLES = 4096 };
+    static ImU32 col[SAMPLES];
+    static bool has[SAMPLES];
+    i64 sp = TL_COL_SAMPLE_US;
+    while ((f64)sp * c.px_per_us < 2) sp *= 2;
+    i64 t0 = (c.start / sp - 1) * sp, end = c.start + c.span + sp;
+    i32 ns = (i32)((end - t0) / sp) + 1;
+    if (ns > SAMPLES) ns = SAMPLES;
+    i64 reach = TL_COL_BLUR_US + sp / 2;
+    i32 seg0 = tl_seg_after(b, t0 - reach);
+    for (i32 k = 0; k < ns; k++) {
+        i64 t = t0 + k * sp, wa = t - reach, wz = t + reach;
+        f64 r = 0, g = 0, bl = 0, w = 0;
+        while (seg0 >= 0 && seg0 < b.seg_count && b.segs[seg0].end_us <= wa) seg0++;
+        for (i32 i = seg0; i >= 0 && i < b.seg_count && b.segs[i].start_us < wz; i++) {
+            u32 cv = g_tl_seg_col[i];
+            if ((cv >> 24) != 0xff) continue;
+            f64 o = (f64)(ImMin(wz, b.segs[i].end_us) - ImMax(wa, b.segs[i].start_us));
+            if (o <= 0) continue;
+            r += o * ((cv >> 16) & 0xff), g += o * ((cv >> 8) & 0xff), bl += o * (cv & 0xff), w += o;
         }
+        has[k] = w > 0;
+        if (has[k]) col[k] = IM_COL32((i32)(r / w + 0.5), (i32)(g / w + 0.5), (i32)(bl / w + 0.5), 255);
     }
-    // Stage 1: each step the average of the steps with a colour around it, up to the first without one
-    static ImU32 blurred[STEPS];
-    for (i32 k = 0; k < steps; k++) {
-        if (!sum[k][3]) continue;
-        f32 r = 0, g = 0, bl = 0;
-        i32 n = 0;
-        for (i32 dir = -1; dir <= 1; dir += 2)
-            for (i32 d = dir < 0 ? 0 : 1; d <= TL_COL_FOOTAGE_BLUR_STEPS; d++) {
-                i32 j = k + dir * d;
-                if (j < 0 || j >= steps || !sum[j][3]) break;
-                u32 m = sum[j][3];
-                r += (f32)sum[j][2] / m, g += (f32)sum[j][1] / m, bl += (f32)sum[j][0] / m, n++;
-            }
-        blurred[k] = IM_COL32((i32)(r / n + 0.5f), (i32)(g / n + 0.5f), (i32)(bl / n + 0.5f), 255);
-    }
-    auto colour = [&](i32 k) -> ImU32 { return blurred[k]; };
     ImDrawList *dl = c.dl;
     // Clipped to the footage, so a gap stays empty; runs closer than a pixel are drawn as one
     i64 view_end = c.start + c.span;
@@ -3365,24 +3375,20 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
             z = g_tl_foot[i].z;
         f32 xa = ImMax(tl_x(c, a), c.x0), xz = ImMin(tl_x(c, z), c.x1);
         if (xz - xa < 0.5f) continue;
-        i64 ka = (a - t0) / step, kz = (z - t0) / step + 1;
+        i64 ka = (a - t0) / sp - 1, kz = (z - t0) / sp + 1;
         if (ka < 0) ka = 0;
-        if (kz >= steps) kz = steps - 1;
+        if (kz >= ns) kz = ns - 1;
         auto content = [&] {
+            // From sample to sample a gradient; a sample with no colour on one side leaves half a spacing of its own
             for (i64 k = ka; k <= kz; k++) {
-                if (!sum[k][3]) continue;
+                if (!has[k]) continue;
                 g_uit_seen.colour_steps++;
-                f32 xs = tl_x(c, t0 + k * step), xm = tl_x(c, t0 + k * step + step / 2);
-                f32 xe = tl_x(c, t0 + (k + 1) * step);
-                ImU32 ck = colour((i32)k);
-                if (k == 0 || !sum[k - 1][3]) dl->AddRectFilled(ImVec2(xs, y), ImVec2(xm, y + h), ck);
-                if (k + 1 < steps && sum[k + 1][3]) {
-                    f32 xn = tl_x(c, t0 + (k + 1) * step + step / 2);
-                    ImU32 cn = colour((i32)k + 1);
-                    dl->AddRectFilledMultiColor(ImVec2(xm, y), ImVec2(xn, y + h), ck, cn, cn, ck);
-                } else {
-                    dl->AddRectFilled(ImVec2(xm, y), ImVec2(xe, y + h), ck);
-                }
+                f32 xk = tl_x(c, t0 + k * sp), half = (f32)(sp / 2 * c.px_per_us);
+                if (k == 0 || !has[k - 1]) dl->AddRectFilled(ImVec2(xk - half, y), ImVec2(xk, y + h), col[k]);
+                if (k + 1 < ns && has[k + 1])
+                    dl->AddRectFilledMultiColor(ImVec2(xk, y), ImVec2(tl_x(c, t0 + (k + 1) * sp), y + h), col[k],
+                                                col[k + 1], col[k + 1], col[k]);
+                else dl->AddRectFilled(ImVec2(xk, y), ImVec2(xk + half, y + h), col[k]);
             }
             tl_draw_grain(c, a, z, y, h, IM_COL32_WHITE);
         };
