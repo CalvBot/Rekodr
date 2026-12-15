@@ -261,10 +261,11 @@ static i32 pipe_clients(const char *name)
 }
 
 // A test copy (REKODR_HOME) has a pipe of its own, named after its home, so it never answers for the real one.
+static const wchar_t REAL_PIPE[] = L"\\\\.\\pipe\\rekodr";
 static void pipe_name(wchar_t *out, i32 cap)
 {
     if (u32 h = test_home_hash()) swprintf(out, cap, L"\\\\.\\pipe\\rekodr-test-%08x", h);
-    else swprintf(out, cap, L"\\\\.\\pipe\\rekodr");
+    else swprintf(out, cap, L"%s", REAL_PIPE);
 }
 
 // FlushFileBuffers on the pipe in pipe_tell: it returns once the recorder has read the line

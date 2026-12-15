@@ -295,6 +295,16 @@ static u32 test_home_hash()
 // nothing.
 static bool test_without_home() { return GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) && !test_home_hash(); }
 
+// Called where the real Rekodr's folders would be taken: a process tests.exe marked (REKODR_TEST) whose REKODR_HOME is
+// empty now stops there rather than read or write them.
+static void test_home_needed()
+{
+    wchar_t home[4];
+    if (!GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) || GetEnvironmentVariableW(L"REKODR_HOME", home, 4)) return;
+    fprintf(stderr, "a test process without REKODR_HOME would use the real Rekodr's folders: stopped\n");
+    ExitProcess(3);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Time. Everything recorded is placed on the wall clock in microseconds since 1970 (UTC), like the buffer's files.
 //

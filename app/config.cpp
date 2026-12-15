@@ -152,6 +152,7 @@ static Path local_dir_from_env()
     if (GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) && home[0]) {
         swprintf(p.s, MAX_PATH, L"%s\\local", home);
     } else {
+        test_home_needed();
         wchar_t *local = 0;
         SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, 0, &local);
         swprintf(p.s, MAX_PATH, L"%s\\" APP_NAME, local ? local : L".");
@@ -169,6 +170,7 @@ static void paths_init(Paths *p)
         swprintf(p->share_dir.s, MAX_PATH, L"%s\\share", home);
         swprintf(p->link_dir.s, MAX_PATH, L"%s\\link", home);
     } else {
+        test_home_needed();
         wchar_t *roaming = 0;
         SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, 0, &roaming);
         swprintf(p->config_dir.s, MAX_PATH, L"%s\\" APP_NAME, roaming ? roaming : L".");

@@ -16463,7 +16463,7 @@ TEST(test_home_stays)
     wchar_t pipe[64];
     pipe_name(pipe, COUNT(pipe));
     T(test_home_hash() == h && is_test_copy() && !test_without_home());
-    T(wcscmp(pipe, L"\\\\.\\pipe\\rekodr") != 0);
+    T(wcscmp(pipe, REAL_PIPE) != 0);
     SetEnvironmentVariableW(L"REKODR_HOME", home);
     T(test_home_hash() == h);
 }
@@ -16521,7 +16521,7 @@ int main()
     { // never the real Rekodr's names: its pipe, its window class's (main.cpp) and its mutex's are hashed off the home
         wchar_t pipe[64];
         pipe_name(pipe, COUNT(pipe));
-        if (!test_home_hash() || !wcscmp(pipe, L"\\\\.\\pipe\\rekodr")) {
+        if (!test_home_hash() || !wcscmp(pipe, REAL_PIPE)) {
             printf("tests.exe: no test home, so it would name the real Rekodr's pipe and window; not run\n");
             return 1;
         }
