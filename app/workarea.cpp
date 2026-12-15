@@ -66,13 +66,19 @@ static void wa_draw_inout(ImDrawList *dl, f32 xa, f32 xb, f32 y_ruler, f32 y_tra
     }
 }
 
-// The playhead: a line down from y_tracks, with a triangle over it; white, or red while the Timeline is live
-static void wa_draw_playhead(ImDrawList *dl, f32 x, f32 y_tracks, f32 y_bottom, u32 rgb = COL_TEXT)
+// The playhead: a line down from y_tracks with a head over it, a tab coming to a point on the line; in the accent, or
+// red while the Timeline is live. Everything sits on whole pixels: the line one pixel wide (two from 175% scale), in
+// the pixel column under x, and the head centred on it, so it stays sharp and doesn't shimmer as it moves.
+static void wa_draw_playhead(ImDrawList *dl, f32 x, f32 y_tracks, f32 y_bottom, u32 rgb = COL_ACCENT)
 {
-    f32 s = kit_px(1), hy = y_tracks - 4 * s;
+    f32 s = kit_px(1);
     ImU32 col = col32(rgb);
-    dl->AddLine(ImVec2(x, hy), ImVec2(x, y_bottom), col, 1.5f * s);
-    dl->AddTriangleFilled(ImVec2(x - 5 * s, hy - 7 * s), ImVec2(x + 5 * s, hy - 7 * s), ImVec2(x, hy), col);
+    f32 lw = s >= 1.75f ? 2 : 1, left = floorf(x - (lw - 1) / 2), mid = left + lw / 2;
+    f32 tip = floorf(y_tracks - 3 * s), body = tip - floorf(4 * s), top = body - floorf(7 * s);
+    f32 hw = floorf(5 * s) + lw / 2;
+    dl->AddRectFilled(ImVec2(left, tip), ImVec2(left + lw, floorf(y_bottom)), col);
+    dl->AddRectFilled(ImVec2(mid - hw, top), ImVec2(mid + hw, body), col, floorf(2 * s), ImDrawFlags_RoundCornersTop);
+    dl->AddTriangleFilled(ImVec2(mid - hw, body), ImVec2(mid + hw, body), ImVec2(mid, tip + 1), col);
 }
 
 // Shift on an end of the work area: both ends scale around the playhead p, the other end moving in proportion, so the

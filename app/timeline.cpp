@@ -6749,15 +6749,31 @@ static void screen_timeline()
         if (picked) dl->AddPolyline(d, 4, col32(COL_TEXT), ImDrawFlags_Closed, 1.5f * s);
     }
 
-    // The playhead (where the preview comes from)
+    // Soft edges: the rows fade into the card at a side with more footage past it (none at the buffer's start, none
+    // with the now edge in view), as a list fades at its scrolled ends. Under the playhead; clicks go through.
+    {
+        f32 fw = floorf(32 * s);
+        ImU32 solid = col32(COL_PANEL), clear = col32(COL_PANEL, 0);
+        bool more_before = b.seg_count && b.oldest_us < c.start, more_after = now > view_end;
+        if (more_before)
+            dl->AddRectFilledMultiColor(ImVec2(c.x0, y_tracks), ImVec2(c.x0 + fw, y_bottom), solid, clear, clear,
+                                        solid);
+        if (more_after)
+            dl->AddRectFilledMultiColor(ImVec2(c.x1 - fw, y_tracks), ImVec2(c.x1, y_bottom), clear, solid, solid,
+                                        clear);
+    }
+    // The line under the mouse, then the playhead (where the preview comes from) over every row and it
+    if (pill_t && tl.hovering) {
+        f32 x = floorf(tl_x(c, pill_t)) + 0.5f;
+        dl->AddLine(ImVec2(x, y_tracks), ImVec2(x, y_bottom), col32(COL_TEXT, 0.3f));
+    }
     i64 play = tl.shown_play;
-    if (play) wa_draw_playhead(dl, tl_x(c, play), y_tracks, y_bottom, tl.playhead_us ? COL_TEXT : COL_RED);
+    if (play) wa_draw_playhead(dl, tl_x(c, play), y_tracks, y_bottom, tl.playhead_us ? COL_ACCENT : COL_RED);
     // The time under the mouse, or at the edge being dragged, on the ruler
     {
         i64 t = pill_t;
         if (t) {
             f32 x = tl_x(c, t);
-            if (tl.hovering) dl->AddLine(ImVec2(x, y_tracks), ImVec2(x, y_bottom), col32(COL_TEXT, 0.3f));
             char when[200];
             tl_clock(t, true, when, sizeof when);
             if (mark_hit >= 0 && bar_hovered) {
