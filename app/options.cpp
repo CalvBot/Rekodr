@@ -4338,14 +4338,15 @@ static void r2_activate_button(const char *where, const R2Status &st, f32 w)
     }
 }
 
-// `show cloudflare-r2-<how>` and `setup-sharing-r2-<how>`: signed in, R2 off on the account; with on, in a test copy,
-// an account whose R2 is on at the first check (r2_off_fake_on); with waiting, a sign-in waiting for Cloudflare's
-// page in the browser; with starting, a Worker whose address doesn't answer yet. In a test copy, made-up states for
-// screenshots too: failed (the sign-in), offline, cferror (Cloudflare refused a step), busy, scope (no token scope).
+// `show cloudflare-r2-<how>` and `setup-sharing-r2-<how>`, in a test copy only, made-up states for screenshots:
+// signed in, R2 off on the account; with on, an account whose R2 is on at the first check (r2_off_fake_on); with
+// waiting, a sign-in waiting for Cloudflare's page in the browser; with starting, a Worker whose address doesn't
+// answer yet; failed (the sign-in), offline, cferror (Cloudflare refused a step), busy, scope (no token scope).
 static void r2_off_show(const char *how)
 {
-    if (is_test_copy() && (!strcmp(how, "failed") || !strcmp(how, "offline") || !strcmp(how, "cferror") ||
-                           !strcmp(how, "busy") || !strcmp(how, "scope"))) {
+    if (!is_test_copy()) return;
+    if (!strcmp(how, "failed") || !strcmp(how, "offline") || !strcmp(how, "cferror") || !strcmp(how, "busy") ||
+        !strcmp(how, "scope")) {
         bool in = !strcmp(how, "cferror") || !strcmp(how, "busy");
         if (in) r2_signed_in_fake();
         if (!strcmp(how, "failed"))
@@ -4356,7 +4357,7 @@ static void r2_off_show(const char *how)
                                                "Internal server error");
         else if (!strcmp(how, "busy")) r2_status_set_now(R2_SETUP_BUSY, "Making a key for the bucket...");
         else r2_status_set_now(R2_SETUP_NO_TOKEN_SCOPE, R2_NEED_TOKENS_WRITE);
-    } else if (!strcmp(how, "on") && is_test_copy()) r2_off_fake_on();
+    } else if (!strcmp(how, "on")) r2_off_fake_on();
     else if (!strcmp(how, "waiting")) r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
     else if (!strcmp(how, "starting")) r2_status_set_now(R2_SETUP_STARTING, "Starting up your clip page...");
     else r2_status_set_now(R2_SETUP_R2_OFF, "R2 isn't activated on your account yet");
