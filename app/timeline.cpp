@@ -649,6 +649,7 @@ static void tl_take_sharp()
             gpu_release(tl.sharp.srv);
             tl.sharp = {key, srv, 0};
             tl.sharp_w = w, tl.sharp_h = h;
+            tl.sharp_ms = (i32)(scrub_ms() - tl.pv_rest_since * 1000);
             g_tl_sharp_ms_sum += ms;
             g_tl_sharp_n++;
             DEV_LOG("timeline: full-resolution frame %dx%d in %.0f ms", w, h, ms);
@@ -2792,6 +2793,21 @@ static void tl_frame_step(i32 dir)
     }
 }
 
+// Dev: which source the Timeline reads, the full recording with the decoder pool or the scrub copies
+// (scrub_copies_shown). It only changes what's read: no copy is made or waited for. The Timeline and the players'
+// scrubbing switch at once; the editor's picture when a clip is opened again.
+static void tl_source_set(bool copies)
+{
+    Timeline &tl = g_app.timeline;
+    g_app.config.dev_scrub_copies = copies;
+    config_save(g_app.config, g_app.paths);
+    tl_frames_drop();
+    tl.drag_fps = 0;
+    tl.sharp_ms = 0;
+    log_line("timeline: scrubbing from %s", copies ? "the scrub copies" : "the full recording (decoders)");
+    ui_wake();
+}
+
 static void tl_keys(i64 now)
 {
     Timeline &tl = g_app.timeline;
@@ -2803,6 +2819,7 @@ static void tl_keys(i64 now)
     ImGuiID owner = ImGui::GetID("timeline keys");
     for (ImGuiKey k : owned) ImGui::SetKeyOwner(k, owner);
 
+    if (!UPDATE_RELEASE_BUILD && ImGui::IsKeyPressed(ImGuiKey_F9, false)) tl_source_set(!scrub_copies_shown());
     i64 step = io.KeyShift ? 10 * TL_SEC : TL_SEC;
     if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) tl_move_selection(-step);
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) tl_move_selection(step);
@@ -5863,6 +5880,38 @@ static void tl_drag_ahead(const BufferIdx &b, i64 t)
     timeline_keyframes(ts, n);
 }
 
+// Dev: the source switch over the preview's top left (F9 flips it too), with how scrubbing went: new frames a
+// second in the drag under way or the last one, and the time from coming to rest to the full-resolution frame. On
+// the scrub copies, footage with none says so (the full recording shows there).
+static void tl_source_switch(ImDrawList *dl, ImVec2 p0, const BufferIdx &b, i64 play)
+{
+    Timeline &tl = g_app.timeline;
+    f32 s = g_dpi_scale;
+    static const char *const labels[] = {"Decoders", "Scrub copies"};
+    i32 sel = scrub_copies_shown() ? 1 : 0;
+    ImVec2 at(p0.x + 8 * s, p0.y + 8 * s);
+    ImGui::SetCursorScreenPos(at);
+    if (kit_segmented("##scrubsource", labels, 2, &sel)) tl_source_set(sel == 1);
+    char line[96];
+    i32 n = snprintf(line, sizeof line, "%.0f fps", tl.drag_fps);
+    if (tl.sharp_ms > 0) n += snprintf(line + n, sizeof line - n, ", sharp in %d ms", tl.sharp_ms);
+    if (sel == 1 && b.seg_count && play) { // the segment at the playhead has a copy? Looked up once per segment
+        static i32 seg = -2;
+        static bool has;
+        i32 at_seg = tl_seg_at(b, play);
+        if (at_seg != seg) {
+            seg = at_seg;
+            has = at_seg >= 0 && path_exists(preview_path(tl_seg_file(b, tl.idx_dir, b.segs[at_seg])).s);
+        }
+        if (at_seg >= 0 && !has) snprintf(line + n, sizeof line - n, ", no scrub copy here");
+    }
+    ImVec2 ts = ImGui::CalcTextSize(line);
+    ImVec2 t0(at.x, at.y + ImGui::GetFrameHeight() + 4 * s);
+    dl->AddRectFilled(ImVec2(t0.x - 4 * s, t0.y - 2 * s), ImVec2(t0.x + ts.x + 4 * s, t0.y + ts.y + 2 * s),
+                      col32(0x000000, 0.6f), 4 * s);
+    dl->AddText(t0, col32(COL_TEXT), line);
+}
+
 // The preview, top left, top_h tall in an area avail.x wide: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
@@ -5884,6 +5933,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     ImVec2 uv0, uv1;
     {
         ImGui::SetCursorScreenPos(p0);
+        ImGui::SetNextItemAllowOverlap(); // the dev source switch on top of it
         ImGui::InvisibleButton("##preview", ImVec2(pw > 1 ? pw : 1, ph > 1 ? ph : 1),
                                ImGuiButtonFlags_MouseButtonMiddle);
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
@@ -5967,6 +6017,12 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         bool sharp = resting && (want_key & 1) && tl.sharp.srv && tl.sharp.key == want_key;
         ground(p0, p1);
         if (frame || sharp) dl->AddImage((ImTextureID)(intptr_t)(sharp ? tl.sharp.srv : frame->srv), p0, p1, uv0, uv1);
+        if (tl_dragging()) { // new frames shown while dragging, for the dev readout
+            if (!tl.drag_since) tl.drag_since = ImGui::GetTime(), tl.drag_frames = 0, tl.drag_last_key = 0;
+            if (frame && frame->key != tl.drag_last_key) tl.drag_frames++, tl.drag_last_key = frame->key;
+            f64 d = ImGui::GetTime() - tl.drag_since;
+            if (d > 0.25) tl.drag_fps = (f32)(tl.drag_frames / d);
+        } else tl.drag_since = 0;
         g_uit_seen.sharp = sharp ? (u32)tl.sharp_w : 0;
         if (frame) g_uit_seen.preview = 1;
         g_uit_seen.dimmed = busy_play;
@@ -5988,6 +6044,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         }
         if (busy_play) dl->AddRectFilled(p0, p1, col32(0x000000, 0.45f));
     }
+    if (!UPDATE_RELEASE_BUILD) tl_source_switch(dl, p0, b, play);
 }
 
 static void screen_timeline()

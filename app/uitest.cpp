@@ -529,6 +529,16 @@ static void uit_fast_report() { uit_scrub_report("a fast drag (4 minutes in 2 s)
 static void uit_slow_report() { uit_scrub_report("a slow drag (10 s in 4 s)", 4000); }
 static void uit_click_report() { uit_scrub_report("a click part way into a segment", 0); }
 static void uit_sharp_report() { uit_scrub_report("a click with a big preview", 0); }
+// F9 flips the Timeline's source (dev builds): it reads the scrub copies, then the full recording again, and a
+// frame shows each time
+static bool g_uit_source_was;
+static void uit_source_note() { g_uit_source_was = scrub_copies_shown(); }
+static bool uit_source_flipped() { return scrub_copies_shown() != g_uit_source_was && g_uit_seen_last.frame_key; }
+static void uit_source_report()
+{
+    log_line("uitest: F9: scrubbing from %s, the frame %lld", scrub_copies_shown() ? "the scrub copies" : "decoders",
+             g_uit_seen_last.frame_key);
+}
 static void uit_scrub_grow();
 
 // The editor on a clip of 2 minutes or more (uitest.ps1 makes one), loaded
@@ -693,6 +703,14 @@ static const UitStep UIT_SCRUB[] = {
     uit_scrub_drag("Video row", 0, 90.3, 90.3),
     {UIT_WAIT, 0, uit_scrub_sharp, "the full-resolution frame shows after a click", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_sharp_report},
+    {UIT_DO, 0, 0, 0, 0, uit_source_note},
+    uit_key(ImGuiKey_F9),
+    {UIT_WAIT, 0, uit_source_flipped, "F9 switched the Timeline's source and a frame shows", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_source_report},
+    {UIT_DO, 0, 0, 0, 0, uit_source_note},
+    uit_key(ImGuiKey_F9),
+    {UIT_WAIT, 0, uit_source_flipped, "F9 switched it back and a frame shows", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_source_report},
     {UIT_CLICK, "Play"},
     {UIT_DO, 0, 0, 0, 0, uit_measure_start},
     {UIT_WAIT, 0, uit_measure_done, "Play after scrubbing was measured", 30000},
@@ -1141,6 +1159,84 @@ static const UitStep UIT_OPTIONS[] = {
     {UIT_END},
 };
 
+// Repeat scrubbing, measured: drags of 2 s back and forth over the same stretch of the 5-minute view, 5 passes each,
+// over 5, 15, 30 and 60 s stretches not visited before (the first pass is fresh ground), then clicks on fresh
+// ground. Each pass logs its new frames a second.
+static i32 g_uit_rep_stretch, g_uit_rep_pass;
+static const i32 UIT_REP_LEN[] = {5, 15, 30, 60};
+static void uit_repeat_next()
+{
+    g_uit_rep_stretch++;
+    g_uit_rep_pass = 0;
+}
+static void uit_repeat_report()
+{
+    i32 len = UIT_REP_LEN[ImClamp(g_uit_rep_stretch - 1, 0, 3)];
+    log_line("uitest: repeat %d s, pass %d: %.1f frames/s (%d frames), the first %llu ms after the press", len,
+             ++g_uit_rep_pass, g_uit_scrub.frames / 2.0, g_uit_scrub.frames, g_uit_scrub.first_ms);
+    g_uit_scrub = {};
+}
+static void uit_repeat_click_report() { uit_scrub_report("repeat: a click on fresh ground", 0); }
+
+static const UitStep UIT_REPEAT[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_scrub_view},
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_next},
+    uit_scrub_drag("Video row", 2000, 20, 25),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 25, 20),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 20, 25),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 25, 20),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 20, 25),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_next},
+    uit_scrub_drag("Video row", 2000, 50, 65),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 65, 50),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 50, 65),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 65, 50),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 50, 65),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_next},
+    uit_scrub_drag("Video row", 2000, 90, 120),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 120, 90),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 90, 120),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 120, 90),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 90, 120),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_next},
+    uit_scrub_drag("Video row", 2000, 150, 210),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 210, 150),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 150, 210),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 210, 150),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 2000, 150, 210),
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_report},
+    uit_scrub_drag("Video row", 0, 230.3, 230.3),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_click_report},
+    uit_scrub_drag("Video row", 0, 250.7, 250.7),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_click_report},
+    uit_scrub_drag("Video row", 0, 270.4, 270.4),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_repeat_click_report},
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -1163,6 +1259,7 @@ static const struct {
     {"save-panel", UIT_SAVE_PANEL},
     {"options", UIT_OPTIONS},
     {"edit-scrub", UIT_EDIT_SCRUB},
+    {"repeat", UIT_REPEAT},
 };
 
 // `uitest <script>`: starts it, in a test copy only

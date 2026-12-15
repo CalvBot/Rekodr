@@ -3111,18 +3111,7 @@ static void options_recording()
     if (opt_row_toggle("Record a scrub copy", "About 26% more disk space; faster scrubbing on slower graphics cards",
                        "##scrubcopy", &c.scrub_copy)) {
         log_line("options: scrub copy %s", c.scrub_copy ? "on" : "off");
-        tl_frames_drop();
         options_apply(APPLY_RECORDER);
-    }
-    // TODO: dev, for comparing the two ways to scrub on the same footage
-    if (!c.scrub_copy && opt_row_toggle("Dev: scrub from the scrub copies",
-                                        "Off: from the full recording (decoder pool). Switches at once; an open clip "
-                                        "switches when it's opened again",
-                                        "##scrubpool", &c.dev_scrub_copies)) {
-        log_line("options: scrub from %s",
-                 c.dev_scrub_copies ? "the scrub copies" : "the full recording (decoder pool)");
-        tl_frames_drop();
-        options_apply(0);
     }
     if (opt_row_toggle("Capture game windows", "Records the window of the game you are in, not the whole screen. Each game can set its own.",
                        "##wincap", &c.window_capture)) {
