@@ -3184,7 +3184,8 @@ static void options_recording()
     if (rec.encoders_known)
         for (i32 i = 0; i < CODEC_COUNT; i++)
             if (!rec.encoders_ok[i]) no_codec |= 1u << i;
-    if (no_codec & 4) codec_notes[2] = "needs an RTX 40 or 50"; // AV1: NVENC only, and only where the GPU decodes it
+    // AV1 only where this PC's test encode passed (NVENC, where the GPU also decodes it): the note says what was found
+    if (no_codec & 4) codec_notes[2] = "this PC's graphics can't record it";
     i32 codec = codec_index(c.codec.s);
     if (opt_row_combo("Format", 0, "##codec", codecs, codec_notes, CODEC_COUNT, &codec, wide, no_codec)) {
         str_set(c.codec.s, CODECS[codec]);
