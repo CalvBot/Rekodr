@@ -286,8 +286,8 @@ static const u64 UIT_MEASURE_MS = 12000;
 static struct {
     bool on, shown;
     u64  t0, first_ms, last_ms, max_gap, there_ms;
-    u32  frames;
-    i32  gaps, switches;
+    u32  frames, first_frames;
+    i32  gaps, switches, draws; // draws: the window's frames drawn since the video showed
     i64  target_us;  // a jump: where to; there_ms is when the playing video got there
     bool past_built; // the jump is past the pieces built: still_ms is when that spot's frame showed, undimmed
     u64  still_ms;
@@ -306,10 +306,12 @@ static void uit_measure_frame()
     if (!g_uit_play.on) return;
     u64 ms = GetTickCount64();
     const UitSeen &s = g_uit_seen_last;
+    if (g_uit_play.shown) g_uit_play.draws++;
     if (s.preview == 2 && s.player_frames != g_uit_play.frames) {
         if (!g_uit_play.shown) {
             g_uit_play.shown = true;
             g_uit_play.first_ms = ms - g_uit_play.t0;
+            g_uit_play.first_frames = s.player_frames;
         } else {
             u64 gap = ms - g_uit_play.last_ms;
             if (gap > g_uit_play.max_gap) g_uit_play.max_gap = gap;
@@ -351,8 +353,12 @@ static void uit_measure_report(const char *what)
         uit_check(false, line);
         return;
     }
-    log_line("uitest: %s: first frame %llu ms, longest gap %llu ms, %d gaps over 100 ms, %d frames not the video",
-             what, g_uit_play.first_ms, g_uit_play.max_gap, g_uit_play.gaps, g_uit_play.switches);
+    f64 secs = (GetTickCount64() - g_uit_play.t0 - g_uit_play.first_ms) / 1000.0; // since the video showed
+    log_line("uitest: %s: first frame %llu ms, longest gap %llu ms, %d gaps over 100 ms, %d frames not the video, "
+             "%.0f draws/s, %.1f video frames/s",
+             what, g_uit_play.first_ms, g_uit_play.max_gap, g_uit_play.gaps, g_uit_play.switches,
+             secs > 0 ? g_uit_play.draws / secs : 0.0,
+             secs > 0 ? (g_uit_play.frames - g_uit_play.first_frames) / secs : 0.0);
     snprintf(line, sizeof line, "%s: first frame within 1000 ms (%llu)", what, g_uit_play.first_ms);
     uit_check(g_uit_play.first_ms <= 1000, line);
     snprintf(line, sizeof line, "%s: no gap over 150 ms (%llu)", what, g_uit_play.max_gap);
@@ -865,7 +871,8 @@ static void uit_input(const UitStep &s)
 }
 
 // Each frame, between the window's input and ImGui's frame: the script's next move. Frames keep coming while it
-// runs. A frame drawn inside a step (the window resized draws as it goes) only counts.
+// runs (while Play is measured, at least every 50 ms). A frame drawn inside a step (the window resized draws as it
+// goes) only counts.
 static void uit_frame()
 {
     static bool in_step;
@@ -878,7 +885,12 @@ static void uit_frame()
     g_uit_seen = {};
     uit_measure_frame();
     uit_scrub_frame();
-    ui_wake(2);
+    // While Play is measured the window draws as it would without a script (a playing video draws at its own
+    // frames), and at least every 50 ms for the script's waits
+    if (g_uit_play.on && g_uit.steps[g_uit.step].op == UIT_WAIT) {
+        i64 due = now_us() + 50000;
+        if (!g_app.ui.frame_due || due < g_app.ui.frame_due) g_app.ui.frame_due = due;
+    } else ui_wake(2);
     ImGui::GetIO().ConfigInputTextCursorBlink = false; // a blinking caret never settles
     const UitStep &s = g_uit.steps[g_uit.step];
     if (g_uit.in_len) {

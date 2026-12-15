@@ -965,13 +965,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     live_start();
 
     // The main loop. While the window is hidden or idle it sleeps in GetMessage; it only draws while shown, for a
-    // few frames after input or a change, or continuously while something animates (Present waits for vsync).
+    // few frames after input or a change, continuously while something animates (Present waits for vsync), and
+    // when a playing video's next frame is due (ui.frame_due), waiting for it on a high-resolution timer.
     MSG msg;
+    HANDLE frame_timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     while (!g_app.quitting) {
         Ui &ui = g_app.ui;
-        bool draw = ui.shown && (ui.frames_left > 0 || ui.animating);
+        bool due = ui.frame_due && now_us() >= ui.frame_due;
+        bool draw = ui.shown && (ui.frames_left > 0 || ui.animating || due);
         diag_beat();
-        if (!draw) {
+        if (!draw && ui.shown && ui.frame_due && frame_timer) {
+            LARGE_INTEGER at;
+            i64 left = ui.frame_due - now_us(); // at most a frame's gap: the clock's anchor can move (clock_anchor)
+            if (left > 250000) left = 250000;
+            at.QuadPart = -10 * (left > 0 ? left : 1); // relative, in 100 ns
+            SetWaitableTimerEx(frame_timer, &at, 0, 0, 0, 0, 0);
+            g_diag.waiting = 1;
+            MsgWaitForMultipleObjectsEx(1, &frame_timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            diag_beat();
+            g_diag.waiting = 0;
+        } else if (!draw) {
             g_diag.waiting = 1; // idle, not stuck
             BOOL got = GetMessageW(&msg, 0, 0, 0);
             diag_beat();
@@ -986,8 +999,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             DispatchMessageW(&msg);
         }
         if (g_app.quitting) break;
-        if (ui.shown && (ui.frames_left > 0 || ui.animating)) {
+        due = ui.frame_due && now_us() >= ui.frame_due;
+        if (ui.shown && (ui.frames_left > 0 || ui.animating || due)) {
             u64 t0 = GetTickCount64();
+            ui.frame_due = 0; // the players that play on set it again
             ui_frame();
             u64 took = GetTickCount64() - t0;
             static bool first_drawn;

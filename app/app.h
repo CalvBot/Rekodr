@@ -462,6 +462,7 @@ struct Ui {
     bool   setup_open; // the first-run setup (setup.cpp) covers the window
     i32    frames_left; // frames still to draw after the last input or change (ImGui settles over a few)
     u32    animating;   // the players that move on their own, a bit per Player::id: keep drawing while any does
+    i64    frame_due;   // now_us() when a playing video's next frame is due: draw then; 0 = none
 };
 
 // livestate.cpp: the dev window (app\live.ps1, REKODR_LIVE) opens where the last one was
@@ -966,6 +967,8 @@ struct Player {
     u32               width, height; // the video's own size, 0 until it's loaded
     bool              loaded, frame_ready, autoplay;
     u32               frames; // frames shown since it opened
+    i64               frame_pts; // the engine's last frame's time (100 ns), -1 after a seek
+    f64               frame_dt;  // seconds between the engine's last two frames, 0 until two came in a row
     f64               duration, pos;
     bool              paused, ended, seeking;
     f64               start_at;  // seek here once loaded

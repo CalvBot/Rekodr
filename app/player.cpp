@@ -669,6 +669,7 @@ static void player_seek(Player *p, f64 t)
     p->ended = false;
     p->clock_from = t;
     p->clock_moved = false;
+    p->frame_pts = -1;
     if (p->scrubbing && p->loaded) {
         pscrub_want(p, t, false);
         if (p->paused) return; // the engine moves once it's let go
@@ -963,11 +964,27 @@ static void player_update(Player *p)
                 p->frame_ready = true;
                 p->frames++;
                 engine_frame = true;
+                f64 dt = (pts - p->frame_pts) / 1e7;
+                if (p->frame_pts >= 0 && dt >= 1.0 / 480 && dt <= 0.25) p->frame_dt = dt;
+                p->frame_pts = pts;
             }
         }
         pscrub_update(p, engine_frame);
         bool waits = step_update(p) || (p->scrub && p->scrub->active);
-        want = !p->error[0] && (!p->paused || p->seeking || p->has_seek || !p->frame_ready || !p->loaded || waits);
+        bool busy = p->seeking || p->has_seek || !p->frame_ready || !p->loaded || waits || p->engine->IsSeeking();
+        // Playing steadily, the picture changes only when the engine has its next frame: the window draws then
+        // (ui.frame_due) instead of every vsync. Its time is the last frame's plus the gap between frames, at the
+        // playing speed, and 2 ms more; a frame not in yet by then is looked for again 3 ms later.
+        bool paced = !p->paused && !busy && p->frame_dt > 0 && p->frame_pts >= 0;
+        want = !p->error[0] && (busy || (!p->paused && !paced));
+        if (!p->error[0] && paced) {
+            f64 rate = p->rate > 0 ? p->rate : 1;
+            f64 wait = ((p->frame_pts / 1e7 + p->frame_dt) - p->engine->GetCurrentTime()) / rate;
+            if (wait > p->frame_dt / rate) wait = p->frame_dt / rate;
+            if (wait < 0.003) wait = 0.003;
+            i64 due = now_us() + (i64)(wait * 1e6) + 2000;
+            if (!ui.frame_due || due < ui.frame_due) ui.frame_due = due;
+        }
     }
     u32 bit = 1u << p->id;
     if (want) ui.animating |= bit;
