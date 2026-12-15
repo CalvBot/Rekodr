@@ -3082,14 +3082,16 @@ static void tl_runs_take(const BufferIdx &b)
 
 // ---------------------------------------------------------------------------------------------------------------
 // The video row's colour strip: each segment's most prominent colour (its first keyframe's, media_colour), drawn as a
-// gradient on the time grid. Colours are kept in colours.bin in each run's folder, 4 bytes a segment by its number
-// (v_00012.mkv's at 48), so they go with the run. While the strip is drawn, one idle export worker reads
-// EXPORT_COLOURS_MAX segments at a time that have none yet: those in view first, oldest first, then the rest of the
-// buffer from the newest back, by two idle workers side by side; each from its scrub copy where it has one (a
-// quarter of the pixels to decode). Each colour is taken as it comes. Those that come in for footage in view show
+// gradient on the time grid. Colours are kept in colours.bin in each run's folder: TL_COL_FILE, then 4 bytes a segment
+// by its number (v_00012.mkv's at 52), so they go with the run and each is read once. A file made by another pick
+// is emptied the first time it's read, so its run is read again once. While the strip is drawn, EXPORT_COLOURS_MAX
+// segments at a time that have none yet are read: those in view first, oldest first, then the rest of the buffer from
+// the newest back, by two idle export workers side by side; each from its scrub copy where it has one (a quarter of
+// the pixels to decode). Each colour is taken as it comes. Those that come in for footage in view show
 // only as one continuous fill (tl_fill_*).
 
-static const u32 TL_COL_NONE = 0x01000000; // a segment that gave no colour; asked for again only when Rekodr starts
+static const u32 TL_COL_NONE = 0x01000000; // a segment that gave no colour: kept, so not asked for again
+static const u32 TL_COL_FILE = 0x434c0004;  // colours.bin's first 4 bytes: the colour pick (media_prominent) made it
 
 struct TlColRun {
     Path dir; // the run's folder
@@ -3203,23 +3205,23 @@ static u64       g_tl_col_wait_until;        // after a worker that failed
 // Each answer as the worker gives it: written to colours.bin, then handed to main
 static void tl_col_answer(i32 i, u32 c, void *)
 {
-    if (c && c != TL_COL_NONE) {
-        AcquireSRWLockShared(&g_tl.lock);
-        Path bin = g_tl_colw.bins[i];
-        i32 num = g_tl_colw.num[i];
-        ReleaseSRWLockShared(&g_tl.lock);
-        HANDLE h = CreateFileW(bin.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
-                               OPEN_ALWAYS, 0, 0);
-        if (h != INVALID_HANDLE_VALUE) {
-            LARGE_INTEGER at;
-            at.QuadPart = (i64)num * 4;
-            DWORD wrote;
-            if (SetFilePointerEx(h, at, 0, FILE_BEGIN)) WriteFile(h, &c, 4, &wrote, 0);
-            CloseHandle(h);
-        }
+    if (!c) c = TL_COL_NONE;
+    AcquireSRWLockShared(&g_tl.lock);
+    Path bin = g_tl_colw.bins[i];
+    i32 num = g_tl_colw.num[i];
+    ReleaseSRWLockShared(&g_tl.lock);
+    HANDLE h = CreateFileW(bin.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                           OPEN_ALWAYS, 0, 0);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD wrote;
+        if (GetLastError() != ERROR_ALREADY_EXISTS) WriteFile(h, &TL_COL_FILE, 4, &wrote, 0); // made here
+        LARGE_INTEGER at;
+        at.QuadPart = 4 + (i64)num * 4;
+        if (num >= 0 && SetFilePointerEx(h, at, 0, FILE_BEGIN)) WriteFile(h, &c, 4, &wrote, 0);
+        CloseHandle(h);
     }
     AcquireSRWLockExclusive(&g_tl.lock);
-    g_tl_colw.out[i] = c ? c : TL_COL_NONE;
+    g_tl_colw.out[i] = c;
     g_tl_colw.have[i] = true;
     ReleaseSRWLockExclusive(&g_tl.lock);
     ui_wake();
@@ -3275,7 +3277,7 @@ static DWORD WINAPI tl_col_thread(void *)
     }
 }
 
-// The run at `dir`, its colours.bin read the first time
+// The run at `dir`, its colours.bin read the first time (emptied when another pick made it)
 static i32 tl_col_run(const Path &dir)
 {
     for (i32 i = 0; i < g_tl_col_run_n; i++)
@@ -3286,18 +3288,27 @@ static i32 tl_col_run(const Path &dir)
     TlColRun &r = g_tl_col_runs[g_tl_col_run_n];
     r = {};
     r.dir = dir;
-    HANDLE h = CreateFileW(path_join(dir, L"colours.bin").s, GENERIC_READ,
+    HANDLE h = CreateFileW(path_join(dir, L"colours.bin").s, GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return g_tl_col_run_n++;
     LARGE_INTEGER size = {};
-    if (h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &size) && size.QuadPart >= 4 && size.QuadPart < (64 << 20)) {
-        r.n = (i32)(size.QuadPart / 4);
+    u32 stamp = 0;
+    DWORD got = 0;
+    GetFileSizeEx(h, &size);
+    bool ours = ReadFile(h, &stamp, 4, &got, 0) && got == 4 && stamp == TL_COL_FILE;
+    if (ours && size.QuadPart >= 8 && size.QuadPart < (64 << 20)) {
+        r.n = (i32)((size.QuadPart - 4) / 4);
         r.c = (u32 *)calloc(r.n, 4);
-        DWORD got = 0;
         if (!r.c || !ReadFile(h, r.c, (DWORD)r.n * 4, &got, 0)) r.n = 0;
         for (i32 i = 0; i < r.n; i++)
-            if (r.c[i] && (r.c[i] >> 24) != 0xff) r.c[i] = 0;
+            if (r.c[i] != TL_COL_NONE && (r.c[i] >> 24) != 0xff) r.c[i] = 0;
     }
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!ours) { // another pick's: emptied, so the run is read again
+        LARGE_INTEGER zero = {};
+        DWORD wrote;
+        if (SetFilePointerEx(h, zero, 0, FILE_BEGIN) && SetEndOfFile(h)) WriteFile(h, &TL_COL_FILE, 4, &wrote, 0);
+    }
+    CloseHandle(h);
     return g_tl_col_run_n++;
 }
 
@@ -3412,20 +3423,25 @@ static void tl_colours_want(const TlCanvas &c)
 
 static const u32 TL_COL_VIDEO = 0x5a7fbf, TL_COL_LANE = 0x121212;
 
+// The Video row's bar and colour strip, a scaled pixel in from the row's top and bottom: on whole pixels, so the
+// bar, the colours and their outline share their top and bottom edges at any scale
+static void tl_video_strip(f32 row_y, f32 row_h, f32 scale, f32 *y, f32 *h)
+{
+    *y = roundf(row_y + scale);
+    *h = roundf(row_y + row_h - scale) - *y;
+}
+
 // The colour row is a picture of the footage: every size in it is a length of footage, so zooming only stretches it
-// and scrolling only moves it, like magnifying a printed strip. Three stages, each its own constant:
+// and scrolling only moves it, like magnifying a printed strip. Two stages, each its own constant:
 // 1. the colours, blurred along the footage: at each moment the average colour of the footage TL_COL_BLUR_US either
 //    side of it;
-// 2. noise over them: brightness that varies, fixed to the footage's time;
-// 3. the noise smeared along the footage into short streaks TL_GRAIN_STREAK_US long: about 10 px at the closest zoom
-//    (TL_MIN_SPAN across a track about 2300 px wide), smaller at every other.
+// 2. fine grain over them: brightness that varies, fixed to the footage's time, a texel TL_GRAIN_TEXEL_US long (about
+//    2 px at the closest zoom, TL_MIN_SPAN across a track about 2300 px wide).
 // Zoomed out, finer than a pixel and a half, both are drawn from averages made beforehand (the colours sampled at
 // twice, four times... the spacing, the noise from its coarser levels, faded from one level to the next), so nothing
 // shimmers: from far away the noise evens out, as it would on paper.
 static const i64 TL_COL_BLUR_US = 2 * TL_SEC;
-static const i64 TL_GRAIN_STREAK_US = 43000;
-static const i32 TL_GRAIN_STREAK_TEXELS = 2; // either side: a streak is 2 * this + 1 texels
-static const i64 TL_GRAIN_TEXEL_US = TL_GRAIN_STREAK_US / (2 * TL_GRAIN_STREAK_TEXELS + 1);
+static const i64 TL_GRAIN_TEXEL_US = 8600;
 static const i64 TL_COL_SAMPLE_US = 250000; // the colours' finest spacing
 
 // The noise: TL_GRAIN_W texels across (repeating), TL_GRAIN_H rows, and its levels, each half as many texels across,
@@ -3439,20 +3455,13 @@ static ID3D11ShaderResourceView *tl_grain(i32 level)
     static bool tried;
     if (!tried) {
         tried = true;
-        static f32 v[TL_GRAIN_H][TL_GRAIN_W], g[TL_GRAIN_H][TL_GRAIN_W];
+        static f32 g[TL_GRAIN_H][TL_GRAIN_W];
         static u32 px[TL_GRAIN_H * TL_GRAIN_W];
         u32 seed = 0x2545f491u;
         for (i32 r = 0; r < TL_GRAIN_H; r++)
             for (i32 x = 0; x < TL_GRAIN_W; x++) {
                 seed = seed * 1664525u + 1013904223u;
-                v[r][x] = (f32)(seed >> 8) / (f32)(1 << 24) - 0.5f; // -0.5 .. 0.5
-            }
-        const i32 R = TL_GRAIN_STREAK_TEXELS;
-        for (i32 r = 0; r < TL_GRAIN_H; r++)
-            for (i32 x = 0; x < TL_GRAIN_W; x++) {
-                f32 sum = 0;
-                for (i32 d = -R; d <= R; d++) sum += v[r][(x + d + TL_GRAIN_W) % TL_GRAIN_W];
-                g[r][x] = sum / sqrtf(2 * R + 1) + v[r][x] * 0.35f; // streaks, and a little fine grain on top
+                g[r][x] = (f32)(seed >> 8) / (f32)(1 << 24) - 0.5f; // -0.5 .. 0.5
             }
         for (i32 l = 0, w = TL_GRAIN_W; l < TL_GRAIN_LEVELS; l++, w /= 2) {
             if (l)
@@ -3607,7 +3616,7 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h)
         });
         // A faint white outline, as the app's other neutral edges
         f32 bw = floorf(ImMax(1.0f, kit_px(1)));
-        dl->AddRect(ImVec2(floorf(xa) + bw / 2, floorf(y) + bw / 2), ImVec2(ceilf(xz) - bw / 2, floorf(y + h) - bw / 2),
+        dl->AddRect(ImVec2(floorf(xa) + bw / 2, y + bw / 2), ImVec2(ceilf(xz) - bw / 2, y + h - bw / 2),
                     col32(COL_WHITE, 0.2f), TL_BAR_ROUND, 0, bw);
     }
 }
@@ -7143,7 +7152,8 @@ static void screen_timeline()
     // zoomed in far enough, a frame every so often: each the keyframe at a step of the time grid, so a pan keeps the
     // same frames.
     {
-        f32 y = y_video + 1 * s, h = video_h - 2 * s;
+        f32 y, h;
+        tl_video_strip(y_video, video_h, s, &y, &h);
         TlRun run = {};
         // With the colour strip on, footage whose colour isn't in yet is a faint, neutral strip the fill covers
         ImU32 col = g_app.config.timeline_colours ? col32(COL_TEXT, 0.07f) : col32(TL_COL_VIDEO, 0.9f);

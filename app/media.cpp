@@ -2713,14 +2713,23 @@ static bool spool_frame(const ScrubAsk &a, ScrubAnswer *ans, u8 **px)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// A colour's saturation (max - min over max) and value (max), 0 to 1
+static void media_sat_val(const f32 c[3], f32 *sat, f32 *val)
+{
+    f32 hi = ImMax(c[0], ImMax(c[1], c[2])), lo = ImMin(c[0], ImMin(c[1], c[2]));
+    *val = hi / 255.f;
+    *sat = hi > 0 ? (hi - lo) / hi : 0;
+}
+
 // The most prominent colour of `n` BGRA pixels, saturated colours counting for more: each pixel goes in one of 8x8x8
 // colour boxes, weighted 0.02 plus its chroma squared (chroma: max - min channel, 0 to 1), so a grey or dark pixel
-// counts for next to nothing beside a vivid one. The box whose weight with its neighbours' is largest wins, and bgr gets the weighted
-// mean of the pixels in it.
+// counts for next to nothing beside a vivid one. Of the four boxes leading by their weight with their neighbours'
+// (down to a quarter of the first's), the most saturated wins, and its pixels' weighted mean is taken with its
+// saturation half again and its darks lifted.
 static void media_prominent(const u8 *px, i32 n, u8 bgr[3])
 {
     enum { Q = 8 };
-    static f32 w[Q * Q * Q], sum[Q * Q * Q][3];
+    static f32 w[Q * Q * Q], sum[Q * Q * Q][3], around[Q * Q * Q];
     memset(w, 0, sizeof w);
     memset(sum, 0, sizeof sum);
     for (i32 i = 0; i < n; i++) {
@@ -2731,21 +2740,50 @@ static void media_prominent(const u8 *px, i32 n, u8 bgr[3])
         w[box] += wt;
         for (i32 k = 0; k < 3; k++) sum[box][k] += wt * c[k];
     }
-    i32 best = -1;
     f32 best_w = 0;
     for (i32 b = 0; b < Q * Q * Q; b++) {
+        around[b] = 0;
         if (w[b] <= 0) continue;
         i32 x = b / (Q * Q), y = b / Q % Q, z = b % Q;
-        f32 around = 0;
         for (i32 dx = -1; dx <= 1; dx++)
             for (i32 dy = -1; dy <= 1; dy++)
                 for (i32 dz = -1; dz <= 1; dz++) {
                     i32 X = x + dx, Y = y + dy, Z = z + dz;
-                    if (X >= 0 && X < Q && Y >= 0 && Y < Q && Z >= 0 && Z < Q) around += w[(X * Q + Y) * Q + Z];
+                    if (X >= 0 && X < Q && Y >= 0 && Y < Q && Z >= 0 && Z < Q) around[b] += w[(X * Q + Y) * Q + Z];
                 }
-        if (around > best_w) best_w = around, best = b;
+        best_w = ImMax(best_w, around[b]);
     }
-    for (i32 k = 0; k < 3; k++) bgr[k] = best < 0 ? 0 : (u8)(sum[best][k] / w[best] + 0.5f);
+    f32 taken[4] = {};
+    i32 top[4] = {-1, -1, -1, -1};
+    for (i32 b = 0; b < Q * Q * Q; b++) {
+        if (w[b] <= 0 || around[b] < best_w / 4) continue;
+        for (i32 k = 0; k < 4; k++)
+            if (around[b] > taken[k]) {
+                for (i32 m = 3; m > k; m--) taken[m] = taken[m - 1], top[m] = top[m - 1];
+                taken[k] = around[b], top[k] = b;
+                break;
+            }
+    }
+    i32 best = -1;
+    f32 most = -1;
+    for (i32 k = 0; k < 4 && top[k] >= 0; k++) {
+        f32 c[3] = {sum[top[k]][0] / w[top[k]], sum[top[k]][1] / w[top[k]], sum[top[k]][2] / w[top[k]]}, sat, val;
+        media_sat_val(c, &sat, &val);
+        if (sat * sqrtf(val) > most) most = sat * sqrtf(val), best = top[k];
+    }
+    if (best < 0) {
+        bgr[0] = bgr[1] = bgr[2] = 0;
+        return;
+    }
+    f32 out[3], sat, val;
+    for (i32 k = 0; k < 3; k++) out[k] = sum[best][k] / w[best];
+    media_sat_val(out, &sat, &val);
+    f32 hi = val * 255.f, nsat = ImMin(1.f, sat * 1.5f), nhi = 255.f * (0.3f + 0.7f * val);
+    for (i32 k = 0; k < 3; k++) {
+        f32 f = hi > 0 ? out[k] / hi : 0; // the channel against the brightest: 1 - sat for the lowest
+        f32 nf = 1 - (1 - f) * (sat > 0 ? nsat / sat : 0);
+        bgr[k] = (u8)ImClamp(nhi * ImClamp(nf, 0.f, 1.f) + 0.5f, 0.f, 255.f);
+    }
 }
 
 // The most prominent colour of a file's first picture, for the Timeline's colour strip: its first keyframe decoded

@@ -2030,7 +2030,8 @@ TEST(test_save_seams)
 // track, and a cancelled job and a broken graph both leave no file.
 static bool media_test_stop(void *) { return true; }
 
-// The colour strip's colour: a small vivid part beats a larger grey one, and plain grey stays grey
+// The colour strip's colour: a small vivid part beats a larger grey one, the most saturated of the leading colours
+// wins, and plain grey stays grey (lifted)
 TEST(test_media_prominent)
 {
     static u8 px[100 * 4];
@@ -2044,7 +2045,15 @@ TEST(test_media_prominent)
     T(bgr[2] > 200 && bgr[0] < 40 && bgr[1] < 40);
     for (i32 i = 0; i < 100; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = 128;
     media_prominent(px, 100, bgr);
-    T(bgr[0] == 128 && bgr[1] == 128 && bgr[2] == 128);
+    T(bgr[0] == bgr[1] && bgr[1] == bgr[2] && bgr[0] > 128);
+    // 60 dull blue against 40 vivid green: the green, the more saturated of the two leading colours
+    for (i32 i = 0; i < 100; i++) {
+        u8 *c = px + i * 4;
+        bool green = i < 40;
+        c[0] = green ? 30 : 140, c[1] = green ? 200 : 110, c[2] = green ? 40 : 100, c[3] = 255;
+    }
+    media_prominent(px, 100, bgr);
+    T(bgr[1] > bgr[0] && bgr[1] > bgr[2]);
 }
 
 TEST(test_media)
@@ -8656,6 +8665,54 @@ TEST(test_lanes)
 // The colour row's fill: colours that come in show as one run from where the fill stands, in time order. One that came
 // in further on waits until the fill reaches it, the fill waits at a segment still being read, and crosses a stretch
 // that has none at once.
+// colours.bin: a file made by another pick is emptied when first read; one of this pick's keeps its colours and the
+// segments that gave none, so neither is read again
+TEST(test_colour_file)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-colours-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    Path old_dir = path_join(root, L"old"), new_dir = path_join(root, L"new");
+    CreateDirectoryW(old_dir.s, 0), CreateDirectoryW(new_dir.s, 0);
+    {
+        u32 old_file[3] = {0xff112233u, 0xff445566u, 0xff778899u}; // no stamp: another pick's
+        FILE *f = _wfopen(path_join(old_dir, L"colours.bin").s, L"wb");
+        fwrite(old_file, 4, 3, f);
+        fclose(f);
+        u32 new_file[4] = {TL_COL_FILE, 0xff102030u, TL_COL_NONE, 0x00abcdefu};
+        f = _wfopen(path_join(new_dir, L"colours.bin").s, L"wb");
+        fwrite(new_file, 4, 4, f);
+        fclose(f);
+    }
+    i32 keep_n = g_tl_col_run_n;
+    i32 o = tl_col_run(old_dir), n = tl_col_run(new_dir);
+    T(o >= 0 && g_tl_col_runs[o].n == 0);
+    u32 stamp[2] = {};
+    FILE *f = _wfopen(path_join(old_dir, L"colours.bin").s, L"rb");
+    T(f && fread(stamp, 4, 2, f) == 1 && stamp[0] == TL_COL_FILE);
+    if (f) fclose(f);
+    T(n >= 0 && g_tl_col_runs[n].n == 3 && g_tl_col_runs[n].c[0] == 0xff102030u &&
+      g_tl_col_runs[n].c[1] == TL_COL_NONE && g_tl_col_runs[n].c[2] == 0);
+    for (i32 i = keep_n; i < g_tl_col_run_n; i++) free(g_tl_col_runs[i].c);
+    g_tl_col_run_n = keep_n;
+    remove_tree(root);
+}
+
+// The Video row's strip sits on whole pixels at 100, 125 and 150%, the same gap above and below to a pixel
+TEST(test_video_strip)
+{
+    static const f32 scales[] = {1.0f, 1.25f, 1.5f};
+    for (f32 sc : scales)
+        for (f32 row_y = 100; row_y < 102; row_y += 0.25f) {
+            f32 y, h, row_h = roundf(32 * sc * 4) / 4;
+            tl_video_strip(row_y, row_h, sc, &y, &h);
+            f32 above = y - row_y, below = row_y + row_h - (y + h);
+            T(y == floorf(y) && h == floorf(h) && h > 0 && fabsf(above - below) <= 1.0f);
+        }
+}
+
 TEST(test_colour_fill)
 {
     g_tl_fill = {};
