@@ -715,6 +715,9 @@ struct LayerSet { // owns its samples: layer_set_free
     i32   count;
     Layer layers[LAYER_MAX];
 };
+// The Timeline's Ready to scrub row: its name in timeline_show. Not a layer: the scrub caches are asked.
+#define TL_READY "Ready"
+
 // The Activity layer (busy.cpp): its name in files and timeline_show, and its label, whatever a file says
 static const char BUSY_LAYER[] = "Busy", BUSY_LABEL[] = "Activity";
 static const i32 BUSY_STEPS_MS[] = {1000, 500, 250, 100}; // the Activity steps Options offers

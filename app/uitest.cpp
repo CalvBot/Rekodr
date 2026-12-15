@@ -724,6 +724,51 @@ static const UitStep UIT_LIVE_WAVES[] = {
     {UIT_END},
 };
 
+// Ready to scrub: the row on, a stretch scrubbed twice, and the row covers what was scrubbed
+static f64 tl_ready_seconds(i32 *count);
+static u64 tl_ready_asked();
+static i32 g_uit_ready_n;
+static f64 uit_ready_s() { return tl_ready_seconds(&g_uit_ready_n); }
+static f64 g_uit_ready_first;
+static void uit_ready_on()
+{
+    Config &cfg = g_app.config;
+    if (!word_list_has(cfg.timeline_show, TL_READY))
+        word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, TL_READY);
+    uit_scrub_view();
+}
+static bool uit_ready_filled() { return uit_ready_s() > 0; }
+static void uit_ready_first()
+{
+    g_uit_ready_first = uit_ready_s();
+    log_line("uitest: ready to scrub after one pass: %d stretches, %.2f s", g_uit_ready_n, g_uit_ready_first);
+}
+static u64 g_uit_ready_mark;
+static void uit_ready_mark() { g_uit_ready_mark = GetTickCount64(); }
+static bool uit_ready_polled() { return tl_ready_asked() > g_uit_ready_mark; }
+static void uit_ready_second()
+{
+    f64 v = uit_ready_s();
+    log_line("uitest: ready to scrub after two passes: %d stretches, %.2f s", g_uit_ready_n, v);
+    char line[120];
+    snprintf(line, sizeof line, "the row keeps what the first pass filled (%.2f s, then %.2f s)", g_uit_ready_first, v);
+    uit_check(v >= g_uit_ready_first * 0.9, line);
+}
+static const UitStep UIT_READY[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_ready_on},
+    uit_scrub_drag("Video row", 4000, 150, 140),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after the first pass", 5000},
+    {UIT_WAIT, 0, uit_ready_filled, "the Ready to scrub row fills after a pass", 3000},
+    {UIT_DO, 0, 0, 0, 0, uit_ready_first},
+    uit_scrub_drag("Video row", 4000, 150, 140),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after the second pass", 5000},
+    {UIT_DO, 0, 0, 0, 0, uit_ready_mark},
+    {UIT_WAIT, 0, uit_ready_polled, "the row asked the worker again", 3000},
+    {UIT_DO, 0, 0, 0, 0, uit_ready_second},
+    {UIT_END},
+};
+
 // The view on the newest 2 minutes, where the video row shows frames
 static void uit_view_close()
 {
@@ -1067,6 +1112,7 @@ static const struct {
     {"play", UIT_PLAY},
     {"scrub", UIT_SCRUB},
     {"live-waves", UIT_LIVE_WAVES},
+    {"ready", UIT_READY},
     {"pages", UIT_PAGES},
     {"library", UIT_LIBRARY},
     {"menus", UIT_MENUS},

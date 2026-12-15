@@ -1740,6 +1740,14 @@ struct ScrubAsk {
     i32  max_w, max_h; // fitted inside; 0 = as it is
     u8   hw;           // decoded on the GPU (D3D11VA) where it can be
     u8   pool;         // answered by the decoder pool (spool_frame): the dev setting preview_master
+    u8   list;         // answered with what the worker holds at max_w x max_h (ScrubKept after the answer), no frame
+};
+
+// A stretch of a file whose frame a scrub worker holds: the fnv64 of the file's path, and from t to end, in seconds
+// into the file (a ScrubShot's)
+struct ScrubKept {
+    u64 file;
+    f64 t, end;
 };
 
 // Where an answer's time went, in ms (for the tests)
@@ -2239,6 +2247,21 @@ static struct {
     i32                cap, live, most, closes, held; // the dynamic pool's cap, decoders open now and at most
     u64                parked; // the clock when the fixed pool was parked: those targets are never dropped
 } g_spool;
+
+// What a scrub worker holds at max_w x max_h, from its own cache and the pool's: each shot's file and stretch, for
+// the Timeline's Ready to scrub row (ScrubAsk.list). Returns how many.
+static i32 scrub_kept_list(const ScrubState *s, i32 max_w, i32 max_h, ScrubKept *out, i32 cap)
+{
+    i32 n = 0;
+    auto take = [&](const ScrubShot &k) {
+        if (n < cap && k.px && k.max_w == max_w && k.max_h == max_h && k.end > k.t) out[n++] = {k.file, k.t, k.end};
+    };
+    for (const ScrubShot &k : s->shot) take(k);
+    AcquireSRWLockShared(&g_spool.lock);
+    for (const ScrubShot &k : g_spool.shot) take(k);
+    ReleaseSRWLockShared(&g_spool.lock);
+    return n;
+}
 
 // REKODR_SCRUB_POOL: a number for that many decoders, all opened at once and parked spread over the file; "dyn" (or
 // unset, for asks with `pool`) for a dynamic pool, which opens one only when an ask needs a decoder at a new spot,
