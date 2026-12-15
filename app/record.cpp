@@ -10,9 +10,9 @@
 //     main -> recorder   config | step <n> | detect | detected <works> | pause 0|1 | hold <n> | flush <us> | quit
 //     recorder -> main   hi <pid> <captures 0|1> <build> | hb <beat> | ev <a> <b> <text> | held <n>
 //   Footage never goes over it: both read the buffer's files.
-// - The recorder follows the game in front itself (audio.cpp's watcher, without sound or layers) and makes its
-//   recording settings and the Games only pause from it and config.ini. Main says "config" when it wrote
-//   config.ini, the step-down, and the player's own pause.
+// - The recorder follows the game in front itself (audio.cpp's watcher, without sound, layers or the activity and
+//   focus lines, which main's watcher writes) and makes its recording settings and the Games only pause from it
+//   and config.ini. Main says "config" when it wrote config.ini, the step-down, and the player's own pause.
 // - The recorder says hb every second with a count its capture loop moves on (rec_beat). Main ends a recorder
 //   whose count has stood still for 5 s, or that stopped saying anything, and starts a new one; while its video is
 //   still being written (the run's list grows) it waits, up to 60 s. Before ending one it writes a dump of it
@@ -439,11 +439,12 @@ static void rec_step_down(RecSettings *s, LONG step, u8 works)
     }
 }
 
-// The recorder follows the game in front itself, from its start: audio.cpp's watcher runs here without sound or
-// layers (AudioWatch.follow_only) and tells which game is played and which window to capture. From them and
-// config.ini come the recording settings (rec_settings_from, stepped down as main says: rec_step_down) and the
-// pause: the player's own, as main last said, or in Games only no game in front. Main only says when config.ini
-// changed ("config"), the step-down ("step"), the player's pause ("pause") and a buffer move's hold ("hold").
+// The recorder follows the game in front itself, from its start: audio.cpp's watcher runs here without sound,
+// layers or activity and focus lines (AudioWatch.follow_only) and tells which game is played and which window to
+// capture. From them and config.ini come the recording settings (rec_settings_from, stepped down as main says:
+// rec_step_down) and the pause: the player's own, as main last said, or in Games only no game in front. Main only
+// says when config.ini changed ("config"), the step-down ("step"), the player's pause ("pause") and a buffer
+// move's hold ("hold").
 static void rr_follow_settings()
 {
     RecSettings s = rec_settings_from(g_app.config, g_app.audio.game.s, g_app.audio.window);

@@ -949,7 +949,7 @@ struct AudioWatch {
     i32           front_layer;   // the Front window layer's id + 1, 0 until registered
     LONG          front_closed;  // layers_closed() when the Front window line was last held
     i64           looked_us;     // when the front window was last looked at
-    bool          follow_only;   // the recorder's watcher: games and windows, no sound or layers
+    bool          follow_only;   // the recorder's watcher: games and windows, no sound, layers, activity or focus lines
     HWND          window;        // the game window being recorded, 0 = the monitor
     Str64         window_exe;    // whose it is
     char          window_path[MAX_PATH];
@@ -1351,10 +1351,12 @@ static void audio_tick_activity()
         Path file = path_join(cfg.buffer_dir, L"focus.tsv");
         bool closed = layers_closed() != g_aw.front_closed; // its line was ended: hold it afresh
         if (went_off) {
-            buffer_log_append(file, ""); // what was in front ends here
+            if (!g_aw.follow_only) buffer_log_append(file, ""); // what was in front ends here
         } else if (kept && (fresh || !str_eq(focus.s, g_aw.focus.s) || wcscmp(file.s, g_aw.focus_file.s) || closed)) {
-            SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
-            buffer_log_append(file, focus.s);
+            if (!g_aw.follow_only) {
+                SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
+                buffer_log_append(file, focus.s);
+            }
             g_aw.focus = focus;
             g_aw.focus_file = file;
             // The Front window layer: the app's display name, never its window title; Rekodr itself and nothing
@@ -1421,12 +1423,12 @@ static void audio_tick_activity()
     if (fresh && g_aw.run_unkept) new_run = true, g_aw.run_unkept = false;
 
     Path file = path_join(cfg.buffer_dir, L"activity.tsv");
-    if (went_off) buffer_log_append(file, ""); // the game played ends here
+    if (went_off && !g_aw.follow_only) buffer_log_append(file, ""); // the game played ends here
     // A fresh line on start, when recording comes on (and when the buffer moves) so the file always says what was on
     if (g_aw.activity_started && !fresh && !new_run && str_eq(game.s, g_aw.game.s) && !wcscmp(file.s, g_aw.activity_file.s))
         return;
 
-    if (kept) {
+    if (kept && !g_aw.follow_only) {
         SHCreateDirectoryExW(0, cfg.buffer_dir.s, 0);
         buffer_log_append(file, game.s);
         if (g_aw.activity_started) {
