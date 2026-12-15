@@ -1488,7 +1488,8 @@ TEST(test_erase)
 }
 
 // Saves from AV1 footage (NVENC): a clip smart cut on its frames, its ends encoded with av1_nvenc and its stream
-// header the recording's; a clip encoded whole; and a Share's copy at its own size, which is H.264, encoded whole.
+// header the recording's; a clip encoded whole; and a Share's or a link's copy, of the footage or of the saved clip,
+// which is always H.264.
 TEST(test_save_av1)
 {
     Path ffmpeg = {};
@@ -1567,6 +1568,8 @@ TEST(test_save_av1)
         T(media_probe(made, &p, err, sizeof err) && p.stream_count >= 1 && !strcmp(p.streams[0].codec, "av1"));
     }
     T(frames(out) == 372);
+    Path clip;
+    utf8_to_wide(out, clip.s, MAX_PATH);
     setup(91, SAVE_PREVIEW);
     T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
     T(w->smart_ends == 0 && frames(out) == 372); // the last frame too: AV1's decoders forget the frame rate
@@ -1579,6 +1582,28 @@ TEST(test_save_av1)
     T(media_probe(made, &p, err, sizeof err) && p.stream_count >= 1);
     T(!strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 320 && p.streams[0].height == 180);
     T(fabs(p.duration - 12.4) < 0.1);
+    // A link's copy of the footage, with no size to keep to: H.264 too, where a copy of H.264 footage stays as recorded
+    setup(93, SAVE_LINK);
+    w->req.edit.out_dir = path_join(root, L"share");
+    str_set(w->req.edit.stem, "link");
+    T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+    made = path_join(w->req.edit.out_dir, L"link.mp4");
+    T(media_probe(made, &p, err, sizeof err) && p.stream_count >= 1 && !strcmp(p.streams[0].codec, "h264"));
+    // Share and a link of the saved AV1 clip: both H.264
+    for (SaveKind kind : {SAVE_SHARE, SAVE_LINK}) {
+        setup(kind == SAVE_SHARE ? 94 : 95, kind);
+        EditJob &e = w->req.edit;
+        e.src = clip;
+        e.out_dir = path_join(root, L"share");
+        str_set(e.stem, kind == SAVE_SHARE ? "clip-share" : "clip-link");
+        if (kind == SAVE_SHARE) e.aim_bytes = 50000000;
+        char tagged[256];
+        T(lib_probe(clip, &e.info, tagged, sizeof tagged));
+        T(save_run(w, out, sizeof out) == SAVE_EV_DONE);
+        made = path_join(e.out_dir, kind == SAVE_SHARE ? L"clip-share.mp4" : L"clip-link.mp4");
+        T(media_probe(made, &p, err, sizeof err) && p.stream_count >= 1 && !strcmp(p.streams[0].codec, "h264"));
+        T(fabs(p.duration - 12.4) < 0.1);
+    }
     SHFILEOPSTRUCTW op = {};
     static wchar_t from[MAX_PATH + 2];
     memset(from, 0, sizeof from);
@@ -2518,10 +2543,14 @@ static ScrubDrag scrub_drag(const BufferIdx &b, const Path &dir, i64 a, i64 z, f
     d.exact_ms = scrub_settle(b, dir, z);
     return d;
 }
-// AV1 decodes on the GPU wherever the GPU decodes it (FFmpeg's own av1 decoder), on dav1d elsewhere. An AV1 master
-// opens for the scrub on the GPU and gives D3D11 frames.
+// AV1 decodes on the GPU wherever the GPU decodes it (FFmpeg's own av1 decoder), on dav1d elsewhere; it is offered
+// to record only on NVENC, and only where the GPU decodes the test encode's frame too. An AV1 master opens for the
+// scrub on the GPU and gives D3D11 frames.
 TEST(test_av1_gpu_decode)
 {
+    T(probe_vendor_offered(VENDOR_NVENC, "av1") && !probe_vendor_offered(VENDOR_AMF, "av1") &&
+      !probe_vendor_offered(VENDOR_QSV, "av1") && !probe_vendor_offered(VENDOR_CPU, "av1"));
+    for (i32 v = 0; v < VENDOR_COUNT; v++) T(probe_vendor_offered(v, "h264") && probe_vendor_offered(v, "hevc"));
     const AVCodec *cpu = media_decoder(AV_CODEC_ID_AV1, 0);
     T(cpu && strcmp(cpu->name, "av1"));
     AVBufferRef *dev = 0;
@@ -2533,6 +2562,7 @@ TEST(test_av1_gpu_decode)
     bool gpu = media_gpu_av1(dev);
     T(!strcmp(media_decoder(AV_CODEC_ID_AV1, dev)->name, gpu ? "av1" : cpu->name));
     bool records = capture_probe(VENDOR_NVENC, "av1");
+    T(!records || gpu); // offered only where it decodes on the GPU
     av_buffer_unref(&dev);
     Path ffmpeg;
     if (!records || !test_ffmpeg(&ffmpeg)) {
@@ -2571,7 +2601,11 @@ TEST(test_av1_gpu_decode)
 // across both in the recorder's 10 s sound segments. Every frame shows once and in turn, the gap is skipped, the
 // tone runs on unbroken across the sound's segments, and the picture stays with the sound. Then a segment of
 // garbage and a cut-short one: the rest still plays to the end.
-static bool play_test_run(const Path &ffmpeg, const Path &run, i32 w, i32 h, i32 secs, const char *anchor)
+
+// A run of `secs` of footage at w x h, 60 fps, 2 s segments, encoded with `enc` (libx264, or a GPU's encoder at its
+// fastest preset), and its 540p preview copies when it's taller than that
+static bool play_test_run(const Path &ffmpeg, const Path &run, i32 w, i32 h, i32 secs, const char *anchor,
+                          const char *enc = "libx264")
 {
     SHCreateDirectoryExW(0, run.s, 0);
     FILE *f = _wfopen(path_join(run, L"anchor.txt").s, L"wb");
@@ -2579,9 +2613,10 @@ static bool play_test_run(const Path &ffmpeg, const Path &run, i32 w, i32 h, i32
     char src[128];
     snprintf(src, sizeof src, "testsrc2=size=%dx%d:rate=60:duration=%d", w, h, secs);
     wchar_t args[4096] = {};
+    bool x264 = !strcmp(enc, "libx264");
     const char *const vid[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", src, "-c:v",
-                               "libx264", "-preset", "ultrafast", "-g", "120", "-bf", "0", "-pix_fmt", "yuv420p",
-                               "-f", "segment", "-segment_time", "2", "-segment_format", "matroska",
+                               enc, "-preset", x264 ? "ultrafast" : "p1", "-g", "120", "-bf", "0", "-pix_fmt",
+                               "yuv420p", "-f", "segment", "-segment_time", "2", "-segment_format", "matroska",
                                "-reset_timestamps", "0", "-segment_list_type", "csv", "-segment_list"};
     arg_list(args, COUNT(args), vid, COUNT(vid));
     cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
@@ -2831,6 +2866,53 @@ TEST(test_play_clip)
         play_free(p);
     }
     play_list_free(&l);
+    remove_tree(root);
+}
+
+// Play from AV1 masters (NVENC), decoded on the GPU as the scrub decodes them: every frame shows once and in turn, to
+// the last, with the picture beside the sound.
+TEST(test_play_av1)
+{
+    Path ffmpeg;
+    if (!test_ffmpeg(&ffmpeg) || !capture_probe(VENDOR_NVENC, "av1")) {
+        test_skip("test_play_av1", "no AV1 recording here");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-play-av1-%u", temp, GetCurrentProcessId());
+    const i64 t0 = 1767268800000000ll;
+    char a1[32], meta[160];
+    snprintf(a1, sizeof a1, "%lld", t0);
+    Path run = path_join(path_join(root, L"video"), L"20260101_120000_000");
+    Path stream = path_join(path_join(root, L"audio"), L"s1_app_0");
+    T(play_test_run(ffmpeg, run, 1920, 1080, 8, a1, "av1_nvenc"));
+    for (i32 k = 0; k < 4; k++) { // the masters alone
+        wchar_t name[32];
+        swprintf(name, 32, L"p_%05d.mkv", k);
+        DeleteFileW(path_join(run, name).s);
+    }
+    SHCreateDirectoryExW(0, stream.s, 0);
+    snprintf(meta, sizeof meta, "{\"kind\":\"app\",\"exe\":\"tone.exe\",\"pid\":1,\"start_us\":%lld}", t0);
+    FILE *f = _wfopen(path_join(stream, L"meta.json").s, L"wb");
+    if (f) fputs(meta, f), fclose(f);
+    T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=10:sample_rate=48000", stream));
+    bool keep_master = g_app.config.preview_master;
+    g_app.config.preview_master = false;
+    BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+    T(buffer_read(root, b) && b->seg_count == 4);
+    static PlayList l;
+    play_list_buffer(&l, *b, root, b->oldest_us, b->newest_us);
+    PlayTestRun r = play_test_play(l, b->oldest_us);
+    printf("play, AV1: %d frames, %d repeats, %d skipped; picture at most %.1f ms from the sound\n", r.frames,
+           r.repeats, r.skips, r.worst_av_ms);
+    T(r.ended && r.frames >= 8 * 60 - 2 && r.repeats == 0 && r.skips == 0);
+    T(r.worst_av_ms < 20);
+    play_list_free(&l);
+    buffer_idx_free(b);
+    free(b);
+    g_app.config.preview_master = keep_master;
     remove_tree(root);
 }
 

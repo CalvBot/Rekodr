@@ -687,6 +687,13 @@ static void capture_spec(CapSpec *c, i32 vendor, const RecSettings &s, bool wgc)
 
 static bool capture_probe(i32 vendor, const char *codec);
 
+// AV1 is offered only on NVENC (RTX 40 and newer; the test encode fails on older cards): AMD's and Intel's AV1 and
+// the CPU's aren't tried yet.
+static bool probe_vendor_offered(i32 vendor, const char *codec)
+{
+    return strcmp(codec, "av1") || vendor == VENDOR_NVENC;
+}
+
 struct DetectJob {
     i32 codec;
     u8  works;
@@ -699,7 +706,7 @@ static DWORD WINAPI detect_codec_thread(void *arg)
     DetectJob *j = (DetectJob *)arg;
     j->works = 0;
     for (i32 v = 0; v < VENDOR_COUNT; v++)
-        if (capture_probe(v, CODECS[j->codec])) j->works |= (u8)(1 << v);
+        if (probe_vendor_offered(v, CODECS[j->codec]) && capture_probe(v, CODECS[j->codec])) j->works |= (u8)(1 << v);
     return 0;
 }
 
@@ -721,11 +728,48 @@ static void detect_summary(const u8 *works, char *out, i32 cap)
     }
 }
 
+// Logs which GPUs decode AV1, each by its DXGI index ("0 NVIDIA GeForce RTX 4070 Ti yes, 1 AMD Radeon(TM) no").
+// Recording, the scrub and previews all run on the first GPU (adapter 0), so only its test decode decides; the
+// others are listed to show what a second GPU could do.
+static void detect_log_gpus_av1()
+{
+    IDXGIFactory1 *factory = 0;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
+    char line[512] = "";
+    IDXGIAdapter1 *a = 0;
+    for (UINT i = 0; i < 8 && factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
+        DXGI_ADAPTER_DESC1 d = {};
+        a->GetDesc1(&d);
+        bool yes = false;
+        ID3D11Device *dev = 0;
+        if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
+            SUCCEEDED(D3D11CreateDevice(a, D3D_DRIVER_TYPE_UNKNOWN, 0, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, 0, 0,
+                                        D3D11_SDK_VERSION, &dev, 0, 0))) {
+            ID3D11VideoDevice *vd = 0;
+            if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&vd)))) {
+                yes = media_video_av1(vd);
+                vd->Release();
+            }
+            dev->Release();
+        }
+        if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+            char name[128];
+            wide_to_utf8(d.Description, name, sizeof name);
+            size_t n = strlen(line);
+            snprintf(line + n, sizeof line - n, "%s%u %s %s", n ? ", " : "", i, name, yes ? "yes" : "no");
+        }
+        a->Release();
+    }
+    factory->Release();
+    log_line("recorder: AV1 decoding by GPU: %s", line[0] ? line : "no GPU");
+}
+
 // The encoders are tested at start. A GPU driver can still be loading when Windows starts Rekodr, so finding no GPU
 // encoder is retried 4 times, 30 s apart. The recorder thread switches over when a retry finds one.
 static DWORD WINAPI detect_thread(void *)
 {
     char last[256] = "";
+    detect_log_gpus_av1();
     for (i32 attempt = 0;;) {
         u8 works[CODEC_COUNT] = {};
         u64 took = GetTickCount64();
@@ -1514,6 +1558,28 @@ static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 pat
     }
 }
 
+// Whether `pkt`, the test encode's frame from `enc`, decodes on the GPU behind `dev` as the scrub and previews decode
+// it (media_decoder): AV1 is offered only where it plays back on the GPU too.
+static bool probe_gpu_decodes(AVBufferRef *dev, const AVCodecContext *enc, const AVPacket *pkt)
+{
+    const AVCodec *c = dev ? media_decoder(enc->codec_id, dev) : 0;
+    AVCodecContext *dec = c ? avcodec_alloc_context3(c) : 0;
+    AVCodecParameters *par = avcodec_parameters_alloc();
+    AVFrame *fr = av_frame_alloc();
+    bool ok = dec && par && fr && avcodec_parameters_from_context(par, enc) >= 0 &&
+              avcodec_parameters_to_context(dec, par) >= 0;
+    if (ok) {
+        dec->hw_device_ctx = av_buffer_ref(dev);
+        dec->get_format = media_hw_format;
+        ok = avcodec_open2(dec, c, 0) >= 0 && avcodec_send_packet(dec, pkt) >= 0 && avcodec_send_packet(dec, 0) >= 0 &&
+             avcodec_receive_frame(dec, fr) >= 0 && fr->format == AV_PIX_FMT_D3D11;
+    }
+    av_frame_free(&fr);
+    avcodec_parameters_free(&par);
+    avcodec_free_context(&dec);
+    return ok;
+}
+
 // One small frame through the path a recording takes: uploaded to a D3D11 device (the captures' frames are BGRA
 // textures there), mapped like capture_filter does, then encoded. So a second GPU that can't take the captured
 // frames (an AMD iGPU next to an NVIDIA card) counts as missing.
@@ -1534,6 +1600,7 @@ static bool capture_probe(i32 vendor, const char *codec)
         ok = avcodec_send_frame(r.enc, r.frame) >= 0 && avcodec_send_frame(r.enc, 0) >= 0 &&
              avcodec_receive_packet(r.enc, r.pkt) >= 0;
     }
+    if (ok && !strcmp(codec, "av1")) ok = probe_gpu_decodes(r.device, r.enc, r.pkt);
     cap_run_free(&r);
     t_media_lines = 0;
     return ok;
