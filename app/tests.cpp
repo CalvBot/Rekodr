@@ -991,6 +991,25 @@ static void export_drain(Proc *p, char *out, i32 cap)
     out[n] = 0;
 }
 
+// An export worker is in the kill-on-close job, so it ends with the process that started it, a force-kill too:
+// closing the job's handle is what the process's end does.
+TEST(test_export_worker_job)
+{
+    proc_init();
+    Proc p;
+    T(export_send({EXPORT_SCRUB, 0}, 0, 0, 0, &p, true)); // a scrub worker waits on stdin for as long as it's open
+    BOOL in_job = FALSE;
+    T(IsProcessInJob(p.process, g_job, &in_job) && in_job);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = {};
+    T(QueryInformationJobObject(g_job, JobObjectExtendedLimitInformation, &info, sizeof info, 0));
+    T(info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+    T(proc_wait(&p, 200) == -1);
+    CloseHandle(g_job);
+    T(proc_wait(&p, 5000) != -1);
+    proc_close(&p);
+    proc_init();
+}
+
 // The export worker runs a job; a queued job waits for the one running, and killing that one lets the next run.
 TEST(test_export_worker)
 {
