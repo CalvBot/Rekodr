@@ -540,6 +540,7 @@ static const Command COMMANDS[] = {
      }},
     {"quit", false,
      [](const char *, char *) {
+         log_line("main: told to quit");
          g_app.quitting = true;
          PostQuitMessage(0);
      }},
@@ -697,6 +698,32 @@ static void restart_after_crash()
     }
 }
 
+// The last word of a main that ends without "main: quitting". ExitProcess, called from anywhere (exit(), a library),
+// runs this on the way out; a kill or a crash doesn't, and the recorder logs main's exit code for those. Written
+// straight to the file without the log's locks: a thread ended in the middle of a line may hold them.
+static volatile bool g_main_running;
+static void NTAPI main_tls_callback(void *, DWORD reason, void *)
+{
+    if (reason != DLL_PROCESS_DETACH || !g_main_running || !g_log_path[0]) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char line[160];
+    int n = snprintf(line, sizeof line, "[%04d-%02d-%02d %02d:%02d:%02d.%03d] main: the process is ending without "
+                     "quitting: something called ExitProcess\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+                     t.wSecond, t.wMilliseconds);
+    HANDLE f = CreateFileW(g_log_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, 0);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD written;
+    WriteFile(f, line, (DWORD)n, &written, 0);
+    CloseHandle(f);
+}
+#pragma comment(linker, "/INCLUDE:_tls_used")
+#pragma comment(linker, "/INCLUDE:g_main_tls_callback")
+#pragma const_seg(".CRT$XLB")
+extern "C" const PIMAGE_TLS_CALLBACK g_main_tls_callback = main_tls_callback;
+#pragma const_seg()
+
 static LONG WINAPI on_crash(EXCEPTION_POINTERS *info)
 {
     u32 code = (u32)info->ExceptionRecord->ExceptionCode;
@@ -827,6 +854,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g_am_in_main = true;              // and listens to the games for Auto markers
     diag_init();
     SetUnhandledExceptionFilter(on_crash);
+    // Stack kept back for on_crash: after a stack overflow the handler runs on what's left of the stack, and with
+    // too little it overflows too and the process ends with no log line and no dump
+    ULONG guarantee = 64 * 1024;
+    SetThreadStackGuarantee(&guarantee);
     // The C runtime's own fatal errors (abort, a bad argument to a CRT function, a pure virtual call) would end
     // the process with no log line and no dump: turn them into a crash the handler sees.
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
@@ -897,6 +928,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     // The main loop. While the window is hidden or idle it sleeps in GetMessage; it only draws while shown, for a
     // few frames after input or a change, continuously while something animates (Present waits for vsync), and
     // when a playing video's next frame is due (ui.frame_due), waiting for it on a high-resolution timer.
+    g_main_running = true;
     MSG msg;
     HANDLE frame_timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     while (!g_app.quitting) {
@@ -919,12 +951,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             BOOL got = GetMessageW(&msg, 0, 0, 0);
             diag_beat();
             g_diag.waiting = 0;
-            if (got <= 0) break;
+            if (got <= 0) {
+                if (!g_app.quitting) log_line("main: %s", got ? "GetMessage failed" : "a quit message came");
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
         while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) g_app.quitting = true;
+            if (msg.message == WM_QUIT) {
+                if (!g_app.quitting) log_line("main: a quit message came");
+                g_app.quitting = true;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -952,6 +990,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         live_save(false);
     }
 
+    g_main_running = false;
     live_save(true);
     log_line("main: quitting");
     library_stop();

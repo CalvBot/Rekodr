@@ -359,6 +359,29 @@ static void rr_command(char *line)
     }
 }
 
+// How a process ended, from its exit code. A crash main's handler saw ends with the exception's code too; one that
+// left no log line or dump is named here all the same.
+static const char *exit_code_text(DWORD code)
+{
+    switch (code) {
+    case STILL_ACTIVE: return "still running, or not known";
+    case 0: return "it quit";
+    case 1: return "ended from outside (Task Manager, taskkill) or exited with 1";
+    case 0xFFFFFFFF: return "ended from outside (a script's kill) or exited with -1";
+    case 0xC0000005: return "access violation";
+    case 0xC00000FD: return "stack overflow";
+    case 0xC0000374: return "heap corruption";
+    case 0xC0000409: return "fail-fast: a security check or __fastfail";
+    case 0xC0000417: return "bad argument to a C runtime function";
+    case 0xC0000420: return "assertion failure";
+    case 0x80000003: return "breakpoint";
+    case 0x40010004: return "ended by a debugger or the end of the session";
+    case 0xC000013A: return "Ctrl+C or its console closed";
+    case 0xE06D7363: return "C++ exception nothing caught";
+    }
+    return "another code";
+}
+
 // Waits for main, reads its commands, and starts waiting again when it goes.
 static DWORD WINAPI rr_pipe_thread(void *)
 {
@@ -412,7 +435,12 @@ static DWORD WINAPI rr_pipe_thread(void *)
         InterlockedExchange(&g_rr.au_reset, 1);   // and what the watcher knows
         PostMessageW(g_app.msg_hwnd, WM_NULL, 0, 0);
         g_rr.main_seen = true;
-        log_line("recorder: main connected");
+        // Main's process, held so its exit code says how it ended once it has gone
+        ULONG main_pid = 0;
+        HANDLE main_proc = GetNamedPipeClientProcessId(h, &main_pid)
+                               ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, main_pid)
+                               : 0;
+        log_line("recorder: main connected (pid %lu)", main_pid);
         static char line[40000];
         while (WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
             i32 r = link_line(&g_rr.link, line, sizeof line, 500);
@@ -421,8 +449,15 @@ static DWORD WINAPI rr_pipe_thread(void *)
         }
         DisconnectNamedPipe(h);
         link_close(&g_rr.link);
+        DWORD code = STILL_ACTIVE;
+        if (main_proc) {
+            WaitForSingleObject(main_proc, 2000);
+            if (!GetExitCodeProcess(main_proc, &code)) code = STILL_ACTIVE;
+            CloseHandle(main_proc);
+        }
         if (WaitForSingleObject(g_rr.stop, 0) == WAIT_OBJECT_0) break;
-        log_line("recorder: main has gone: the recorder goes on recording");
+        log_line("recorder: main has gone (pid %lu, exit code 0x%08lx: %s): the recorder goes on recording", main_pid,
+                 code, exit_code_text(code));
         PostMessageW(g_app.msg_hwnd, WM_APP_MAIN_GONE, 0, 0);
     }
     CloseHandle(connected);
