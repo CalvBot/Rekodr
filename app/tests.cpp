@@ -12017,7 +12017,8 @@ TEST(test_label_fit)
     T(f.text_w <= 0);
 }
 
-// The Busy layer's count: presses (not a held key's repeats), buttons, wheel notches, and the tenths the mouse moved in
+// The Busy layer's count: presses (not a held key's repeats), buttons, wheel notches, and a tenth for each 10 ms the
+// mouse moved in, as a value per second whatever the step
 TEST(test_busy)
 {
     BusyCount b = {};
@@ -12037,21 +12038,100 @@ TEST(test_busy)
         in.data.mouse.lLastX = dx;
         busy_feed(&b, in, t_us);
     };
-    T(busy_take(&b) == 0);
+    const i64 S = 1000000;
+    T(busy_take(&b, S) == 0);
     key('W', false), key('W', false), key('W', false); // held: its repeats aren't presses
     key('A', false), key('W', true), key('W', false);
     key(0, false), key(255, false);
-    T(busy_take(&b) == 3);
+    T(busy_take(&b, S) == 3);
     key('A', true);
-    T(busy_take(&b) == 0);
+    T(busy_take(&b, S) == 0);
     mouse(RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN, 0, 0, 0);
     mouse(RI_MOUSE_LEFT_BUTTON_UP, 0, 0, 0);
     mouse(RI_MOUSE_WHEEL, (USHORT)(SHORT)(-3 * WHEEL_DELTA), 0, 0);
     mouse(RI_MOUSE_WHEEL, 30, 0, 0); // a fine wheel's part notch is one
-    T(busy_take(&b) == 6);
-    mouse(0, 0, 5, 1000000), mouse(0, 0, -2, 1050000), mouse(0, 0, 1, 1250000), mouse(0, 0, 0, 1500000);
-    T(busy_take(&b) == 2);
-    T(busy_take(&b) == 0);
+    T(busy_take(&b, S) == 6);
+    // The mouse: each 10 ms it moved in once, a still report not at all
+    mouse(0, 0, 5, S), mouse(0, 0, -2, S + 5000), mouse(0, 0, 1, S + 15000), mouse(0, 0, 0, S + 250000);
+    T(busy_take(&b, S) == 0.2);
+    T(busy_take(&b, S) == 0);
+    // Per second, whatever the step: one press in a quarter second is 4, in a tenth 10
+    key('Q', false), key('Q', true);
+    T(busy_take(&b, S / 4) == 4);
+    key('Q', false), key('Q', true);
+    T(busy_take(&b, S / 10) == 10);
+    // A mouse moving all the time is 10 a second at every step, and a tenth of the time 1
+    for (i64 t = 0; t < S; t += 1000) mouse(0, 0, 1, 2 * S + t);
+    T(busy_take(&b, S) == 10);
+    for (i64 t = 0; t < S / 10; t += 1000) mouse(0, 0, 1, 4 * S + t);
+    T(busy_take(&b, S / 10) == 10);
+    for (i64 t = 0; t < S; t += 100000) mouse(0, 0, 1, 6 * S + t);
+    T(busy_take(&b, S) == 1);
+    // A value is kept to a tenth: a late timer's odd span doesn't make long numbers
+    key('Q', false), key('Q', true);
+    T(busy_take(&b, 260000) == 3.8);
+    // The steps: the nearest offered
+    T(busy_step_fit(250) == 250 && busy_step_fit(1000) == 1000 && busy_step_fit(100) == 100 &&
+      busy_step_fit(300) == 250 && busy_step_fit(0) == 100 && busy_step_fit(60000) == 1000);
+}
+
+// The Activity bar's columns: each sample lasts until the next (or a step like the one before it, across a gap),
+// one column inside a sample shows it, a wide column the average over what it covers; samples 1 s apart and 0.1 s
+// apart alike
+TEST(test_busy_mean)
+{
+    const i64 S = 1000000, T0 = 1000 * S;
+    LayerSample s[64] = {};
+    auto at = [](LayerSample &x, i64 t, f64 v) { x = {}, x.t_us = t, x.value = v; };
+    // Seconds 0-3 at 1 s: 2, 4, 6, 8; then nothing until 10 s
+    for (i32 k = 0; k < 4; k++) at(s[k], T0 + k * S, 2 + 2 * k);
+    T(busy_sample_end(s, 4, 0) == T0 + S && busy_sample_end(s, 4, 3) == T0 + 4 * S);
+    i32 i = 0;
+    T(busy_mean(s, 4, &i, T0 + S / 4, T0 + S / 2) == 2);        // inside a sample: its value
+    T(busy_mean(s, 4, &i, T0 + S + S / 2, T0 + 2 * S) == 4);
+    i = 0;
+    T(busy_mean(s, 4, &i, T0, T0 + 4 * S) == 5);                 // over all four: their average
+    i = 0;
+    T(busy_mean(s, 4, &i, T0 + S / 2, T0 + 3 * S / 2) == 3);     // half of each
+    i = 0;
+    T(busy_mean(s, 4, &i, T0, T0 + 8 * S) == 5);                 // past the end: over what they cover
+    i = 0;
+    T(isnan(busy_mean(s, 4, &i, T0 + 5 * S, T0 + 6 * S)) && i == 4); // nothing recorded then
+    // A gap: the sample before it lasts as long as the one before that
+    at(s[4], T0 + 10 * S, 1);
+    T(busy_sample_end(s, 5, 3) == T0 + 4 * S && busy_sample_end(s, 5, 4) == T0 + 11 * S);
+    at(s[0], T0, 3);
+    T(busy_sample_end(s, 1, 0) == T0 + S); // alone: a second
+    // At 0.1 s: ten in a second, a column of the whole second is their average, one of 0.05 s the one it is in
+    for (i32 k = 0; k < 10; k++) at(s[k], T0 + k * S / 10, k < 5 ? 0 : 10);
+    i = 0;
+    T(busy_mean(s, 10, &i, T0, T0 + S) == 5);
+    T(busy_sample_end(s, 10, 9) == T0 + S);
+    i = 0;
+    T(busy_mean(s, 10, &i, T0 + 7 * S / 10, T0 + 7 * S / 10 + S / 20) == 10);
+    // Mixed: 1 s samples, then 0.25 s ones, the first's end the next one's start
+    at(s[0], T0, 4);
+    for (i32 k = 0; k < 4; k++) at(s[1 + k], T0 + S + k * S / 4, 8);
+    i = 0;
+    T(busy_mean(s, 5, &i, T0, T0 + 2 * S) == 6 && busy_sample_end(s, 5, 0) == T0 + S);
+}
+
+// Layer heights: the words, medium when unsaid, and the rows they stack into
+TEST(test_layer_heights)
+{
+    T(layer_height_named("thin") == LAYER_THIN && layer_height_named("medium") == LAYER_MEDIUM &&
+      layer_height_named("large") == LAYER_LARGE && layer_height_named("huge") == -1 && layer_height_named("") == -1);
+    Layer heads[3] = {};
+    T(heads[0].height == LAYER_MEDIUM); // a layer that doesn't say is medium
+    heads[0].height = LAYER_THIN, heads[2].height = LAYER_LARGE;
+    T(layer_row_px(LAYER_THIN) < layer_row_px(LAYER_MEDIUM) && layer_row_px(LAYER_MEDIUM) == 22 &&
+      layer_row_px(LAYER_MEDIUM) < layer_row_px(LAYER_LARGE));
+    f32 tops[4];
+    layer_row_tops(heads, 3, 2, tops);
+    T(tops[0] == 0 && tops[1] == 24 && tops[2] == 68 && tops[3] == 140);
+    T(layer_row_hit(tops, 3, 0) == 0 && layer_row_hit(tops, 3, 23.5f) == 0 && layer_row_hit(tops, 3, 24) == 1 &&
+      layer_row_hit(tops, 3, 67) == 1 && layer_row_hit(tops, 3, 68) == 2 && layer_row_hit(tops, 3, 500) == 2 &&
+      layer_row_hit(tops, 3, -5) == 0 && layer_row_hit(tops, 0, 3) == -1);
 }
 
 TEST(test_fn_replay)
@@ -12571,7 +12651,7 @@ TEST(test_layers_activity)
         FILE *f = _wfopen(p.s, L"rb");
         if (f) fgets(out, cap, f), fclose(f);
     };
-    const char busy_head[] = "value\tBusy\tBusy\t/s\t0\t12\n";
+    const char busy_head[] = "value\tBusy\tBusy\t/s\t0\t12\tthin\n";
     Path busy = layer_file(dir, BUSY_LAYER);
     put(busy, "value\tBusy\tBusy\t/s\t0\t12\n1000000000000\t0\t4\t0\t\n");
     put(layer_file(dir, "Busy/away"), "spans\tBusy/away\tAFK\t\t0\t0\n1000000000000\t1000060000000\t0\t0\tAFK\n");
@@ -12588,13 +12668,18 @@ TEST(test_layers_activity)
     i32 n = layers_heads(heads, LAYER_MAX);
     const Layer *b = test_layer_named(g_layers.set, BUSY_LAYER);
     T(n == 2 && b && !strcmp(b->label, "Activity") && b->count == 1 && test_layer_named(g_layers.set, "Front window"));
+    T(b->height == LAYER_THIN && test_layer_named(g_layers.set, "Front window")->height == LAYER_MEDIUM); // unsaid
     T(!test_layer_named(g_layers.set, "Busy/away") && !test_layer_named(g_layers.set, "p/idle"));
     for (i32 i = 0; i < n; i++) T(strcmp(heads[i].label, "AFK") && strcmp(heads[i].label, "Busy"));
-    // Registered as busy_apply does: the same layer, and its file not rewritten
-    T(layer_register(BUSY_LAYER, LAYER_VALUE, BUSY_LABEL, "/s", 0, BUSY_HI) >= 0 && g_layers.set.count == 2);
+    // Registered as busy_apply does: the same layer, thin, its head written with the height and its samples kept
+    T(layer_register(BUSY_LAYER, LAYER_VALUE, BUSY_LABEL, "/s", 0, BUSY_HI, LAYER_THIN) >= 0 && g_layers.set.count == 2);
     char line[128];
     first_line(busy, line, sizeof line);
     T(!strcmp(line, busy_head));
+    fresh_store();
+    n = layers_heads(heads, LAYER_MAX);
+    b = test_layer_named(g_layers.set, BUSY_LAYER);
+    T(b && b->height == LAYER_THIN && b->count == 1 && b->s[0].value == 4);
     // A clip's layers file with both: Activity read, AFK left out
     Path clip = path_join(dir, L"clip.layers.txt");
     put(clip, "piece = 1000000000000 1000060000000 0\n"
@@ -12638,9 +12723,10 @@ TEST(test_plugins)
     Plugin p;
     T(plugin_manifest_parse("heart", "# a test\r\nname = Heart\r\nexe = heart.exe\r\nrun = game\r\n"
                                      "layer = bpm | value | Heart rate | bpm | 50-190\r\n"
-                                     "layer = song | text\nlayer = app | spans | Window\n"
+                                     "layer = song | text large\nlayer = app | spans  thin | Window\n"
                                      "layer = keys | input | Keys | 0x57 65, 32\n", &p));
     T(!strcmp(p.name, "Heart") && !wcscmp(p.exe, L"heart.exe") && p.game_only && p.layer_count == 4);
+    T(p.layers[0].height == LAYER_MEDIUM && p.layers[1].height == LAYER_LARGE && p.layers[2].height == LAYER_THIN);
     T(p.layers[0].kind == LAYER_VALUE && !strcmp(p.layers[0].unit, "bpm") && p.layers[0].lo == 50 &&
       p.layers[0].hi == 190 && !strcmp(p.layers[0].label, "Heart rate"));
     T(p.layers[1].kind == LAYER_TEXT && !strcmp(p.layers[1].label, "song") && p.layers[2].kind == LAYER_SPANS);
@@ -12655,6 +12741,7 @@ TEST(test_plugins)
         "exe = x.exe\nrun = sometimes\nlayer = a | value\n",
         "exe = x.exe\nlayer = a b | value\n",                   // the id has a space
         "exe = x.exe\nlayer = a | sound\n",
+        "exe = x.exe\nlayer = a | value huge\n",                // not a height
         "exe = x.exe\nlayer = a | value | A | u | 9-3\n",       // the range runs backwards
         "exe = x.exe\nlayer = a | input | A\n",                 // no codes
         "exe = x.exe\nlayer = a | input | A | W\n",             // a code that isn't a number

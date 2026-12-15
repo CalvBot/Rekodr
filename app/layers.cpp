@@ -9,7 +9,7 @@
 // A source registers its layer by name with a label (and for a Value its unit and range), pushes samples as they
 // come, and may later replace a span of its own samples (a better transcript of the same minute, say). The store
 // keeps them for as long as the buffer keeps footage: <local>\layers\<hash of the name>.tsv, a line of
-// <kind> <tab> <name> <tab> <label> <tab> <unit> <tab> <lo> <tab> <hi>, then a line per sample of
+// <kind> <tab> <name> <tab> <label> <tab> <unit> <tab> <lo> <tab> <hi> <tab> <height>, then a line per sample of
 // <time in us> <tab> <end in us> <tab> <value> <tab> <code> <tab> <text>, oldest first.
 //
 // A save takes the clip's slice (layers_slice) and writes it, in the clip's own time, to
@@ -46,6 +46,39 @@ static i32 layer_kind_named(const char *word)
     for (i32 k = 0; k < LAYER_KINDS; k++)
         if (!strcmp(word, LAYER_KIND_NAMES[k])) return k;
     return -1;
+}
+
+static const char *const LAYER_HEIGHT_NAMES[LAYER_HEIGHTS] = {"medium", "thin", "large"};
+
+// A height by its word; -1 when it isn't one
+static i32 layer_height_named(const char *word)
+{
+    for (i32 k = 0; k < LAYER_HEIGHTS; k++)
+        if (!strcmp(word, LAYER_HEIGHT_NAMES[k])) return k;
+    return -1;
+}
+
+// A Timeline row's height in pixels at 100%: thin for a plain bar, medium for a line or named stretches, large for
+// a layer with detail to see
+static f32 layer_row_px(u8 height)
+{
+    return height == LAYER_THIN ? 12.0f : height == LAYER_LARGE ? 36.0f : 22.0f;
+}
+
+// The rows of `heads` stacked from 0 at scale `s`: the top of each in tops[0..n], tops[n] being where the last ends
+static void layer_row_tops(const Layer *heads, i32 n, f32 s, f32 *tops)
+{
+    tops[0] = 0;
+    for (i32 k = 0; k < n; k++) tops[k + 1] = tops[k] + layer_row_px(heads[k].height) * s;
+}
+
+// The row at `dy` below the first's top (tops from layer_row_tops), the nearest end one when outside; -1 with none
+static i32 layer_row_hit(const f32 *tops, i32 n, f32 dy)
+{
+    if (n <= 0) return -1;
+    i32 k = 0;
+    while (k < n - 1 && dy >= tops[k + 1]) k++;
+    return k;
 }
 
 // A name a layer can have: 1 to LAYER_NAME_MAX - 1 bytes of printable text, no tab or |, nothing around it.
@@ -201,8 +234,8 @@ static void layer_write_locked(LayerStore *ls, const Layer &l)
 {
     LayerWrite *w = layer_queue_locked(ls, layer_file(ls->dir, l.name), LW_REPLACE, l.name);
     char head[4 * LAYER_NAME_MAX + 128];
-    i32 n = snprintf(head, sizeof head, "%s\t%s\t%s\t%s\t%.9g\t%.9g\n", LAYER_KIND_NAMES[l.kind], l.name, l.label,
-                     l.unit, l.lo, l.hi);
+    i32 n = snprintf(head, sizeof head, "%s\t%s\t%s\t%s\t%.9g\t%.9g\t%s\n", LAYER_KIND_NAMES[l.kind], l.name,
+                     l.label, l.unit, l.lo, l.hi, LAYER_HEIGHT_NAMES[l.height < LAYER_HEIGHTS ? l.height : 0]);
     if (n < (i32)sizeof head) layer_write_add(w, head, n);
     layer_write_samples(w, l.s, l.count);
 }
@@ -269,8 +302,9 @@ static void layer_load_file(const Path &dir, LayerSet *set, const Path &file)
     Layer *l = 0;
     if (fgets(line, sizeof line, f) && set->count < LAYER_MAX) {
         line[strcspn(line, "\r\n")] = 0;
-        char *fld[6];
-        i32 kind = layer_fields(line, fld, 6) == 6 ? layer_kind_named(fld[0]) : -1;
+        char *fld[7];
+        i32 nf = layer_fields(line, fld, 7);
+        i32 kind = nf >= 6 ? layer_kind_named(fld[0]) : -1;
         if (kind >= 0 && layer_name_ok(fld[1]) && !wcscmp(layer_file(dir, fld[1]).s, file.s) &&
             !layer_left_out(kind, fld[1], fld[2])) {
             l = &set->layers[set->count++];
@@ -280,6 +314,8 @@ static void layer_load_file(const Path &dir, LayerSet *set, const Path &file)
             layer_word_set(l->unit, sizeof l->unit, fld[3]);
             l->lo = strtod(fld[4], 0), l->hi = strtod(fld[5], 0);
             l->kind = (u8)kind;
+            i32 height = !strcmp(l->name, BUSY_LAYER) ? LAYER_THIN : nf == 7 ? layer_height_named(fld[6]) : -1;
+            l->height = height >= 0 ? (u8)height : LAYER_MEDIUM; // the Activity layer always thin
         }
     }
     while (l && fgets(line, sizeof line, f)) {
@@ -369,17 +405,19 @@ static void layers_load(LayerStore *ls)
 // The source interface. Any thread.
 
 // A source's layer: the id to push to, the same one again for a name already registered with this kind (a source
-// carries on after a restart; a new label, unit or range replaces the old). The label is the name when empty.
-// -1 if the name won't do, it is taken by another kind, or there are LAYER_MAX.
-static i32 layer_register(const char *name, LayerKind kind, const char *label, const char *unit, f64 lo, f64 hi)
+// carries on after a restart; a new label, unit, range or height replaces the old). The label is the name when
+// empty. -1 if the name won't do, it is taken by another kind, or there are LAYER_MAX.
+static i32 layer_register(const char *name, LayerKind kind, const char *label, const char *unit, f64 lo, f64 hi,
+                          LayerHeight height)
 {
-    if (!layer_name_ok(name) || kind >= LAYER_KINDS) return -1;
+    if (!layer_name_ok(name) || kind >= LAYER_KINDS || height >= LAYER_HEIGHTS) return -1;
     Layer head = {};
     str_set(head.name, name);
     layer_word_set(head.label, sizeof head.label, label && *label ? label : name);
     layer_word_set(head.unit, sizeof head.unit, unit);
     if (kind == LAYER_VALUE && hi > lo) head.lo = lo, head.hi = hi;
     head.kind = (u8)kind;
+    head.height = (u8)height;
     LayerStore *ls = &g_layers;
     layers_load(ls);
     AcquireSRWLockExclusive(&ls->lock);
@@ -388,10 +426,11 @@ static i32 layer_register(const char *name, LayerKind kind, const char *label, c
         if (!strcmp(ls->set.layers[i].name, name)) id = ls->set.layers[i].kind == kind ? i : -2;
     if (id >= 0) {
         Layer &l = ls->set.layers[id];
-        if (strcmp(l.label, head.label) || strcmp(l.unit, head.unit) || l.lo != head.lo || l.hi != head.hi) {
+        if (strcmp(l.label, head.label) || strcmp(l.unit, head.unit) || l.lo != head.lo || l.hi != head.hi ||
+            l.height != head.height) {
             str_set(l.label, head.label);
             str_set(l.unit, head.unit);
-            l.lo = head.lo, l.hi = head.hi;
+            l.lo = head.lo, l.hi = head.hi, l.height = head.height;
             layer_write_locked(ls, l);
         }
     } else if (id == -1 && ls->set.count < LAYER_MAX) {

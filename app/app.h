@@ -408,7 +408,8 @@ struct Config {
     // Timeline: the rows shown, |-separated: "Clips", "Sessions", and layers by name (Clips|Sessions)
     char timeline_show[512];
     bool front_window;      // the Front window layer is recorded (on)
-    bool input_busy;        // the Activity layer is recorded: keys and mouse moves a second, never which (off)
+    bool input_busy;        // the Activity layer is recorded: keys and mouse moves per second, never which (off)
+    i32  busy_step_ms;      // the Activity layer's step: a value each this many ms, one of BUSY_STEPS_MS (250)
     char plugins_off[512];  // plugin folders switched off, |-separated
     char am_open[512];      // Auto markers: the rows shown open, |-separated: game keys, plugin:<folder>, ach, other
     AmPluginTicks am_plugin[AM_PLUGIN_TICKS]; // plugins' event ticks, newest last
@@ -692,6 +693,8 @@ struct ItemKey {
 // Spans are Text's shape (a start, an end, a label) drawn as a band of named stretches instead of captions.
 enum LayerKind : u8 { LAYER_VALUE, LAYER_TEXT, LAYER_INPUT, LAYER_SPANS, LAYER_KINDS };
 enum { LAYER_MAX = 16, LAYER_NAME_MAX = 32, LAYER_UNIT_MAX = 16, LAYER_TEXT_MAX = 512 };
+// How tall a layer's Timeline row is (layer_row_px). Medium when its source doesn't say.
+enum LayerHeight : u8 { LAYER_MEDIUM, LAYER_THIN, LAYER_LARGE, LAYER_HEIGHTS };
 struct LayerSample {
     i64   t_us;   // when: the wall clock in the buffer, the time into the video in a clip's layers
     i64   end_us; // Text, Spans: when it ends, on the same clock; 0 in the buffer = it holds until the next one
@@ -705,6 +708,7 @@ struct Layer {
     char         unit[LAYER_UNIT_MAX];  // Value: "bpm", or ""
     f64          lo, hi;                // Value: the range its colours run over; equal = taken from the samples
     u8           kind;                  // LayerKind
+    u8           height;                // LayerHeight
     i32          count, cap;
     LayerSample *s; // oldest first
 };
@@ -714,8 +718,10 @@ struct LayerSet { // owns its samples: layer_set_free
 };
 // The Activity layer (busy.cpp): its name in files and timeline_show, and its label, whatever a file says
 static const char BUSY_LAYER[] = "Busy", BUSY_LABEL[] = "Activity";
+static const i32 BUSY_STEPS_MS[] = {1000, 500, 250, 100}; // the Activity steps Options offers
 static void layers_prune(i64 before_us); // drops what is older than the buffer; main thread
-static i32  layer_register(const char *name, LayerKind kind, const char *label, const char *unit, f64 lo, f64 hi);
+static i32  layer_register(const char *name, LayerKind kind, const char *label, const char *unit, f64 lo, f64 hi,
+                           LayerHeight height = LAYER_MEDIUM);
 static bool layer_hold(i32 id, i64 t_us, const char *text); // a Text or Spans line until the next one
 static void layers_seen(i64 at);       // the sources are watching at `at`; held lines end there if Rekodr stops
 static void layers_close_held(i64 at); // ends every held line at `at` (sleep, session end, quitting, a stall)

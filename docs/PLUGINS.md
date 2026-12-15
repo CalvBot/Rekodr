@@ -16,7 +16,7 @@ One `key = value` per line. Lines starting with `#` are skipped.
 | `run` | `always` (the default) or `game`: only while a game is being played. |
 | `game` | Only while this game is being played, by its program's name, like `overwatch.exe`. |
 | `events` | The Auto markers events it sends, from: `kill multi death round win objective assist advancement level lap overtake incident goal save`. |
-| `layer` | `<id> \| <kind> \| <label> \| ...`, one per layer, up to 4. Kinds: `value` (adds `<unit> \| <lo>-<hi>`), `text`, `spans`, `input` (adds the key codes it may send). |
+| `layer` | `<id> \| <kind> [<height>] \| <label> \| ...`, one per layer, up to 4. Kinds: `value` (adds `<unit> \| <lo>-<hi>`), `text`, `spans`, `input` (adds the key codes it may send). The height of its row on the timeline: `thin`, `medium` (the default) or `large`, as in `hr \| value large \| Heart rate \| bpm \| 50-190`. |
 
 A plugin needs layers, events or both.
 

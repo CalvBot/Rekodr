@@ -4917,22 +4917,19 @@ static u32 tl_busy_colour(f64 v)
     return out;
 }
 
-// The Activity layer as a bar filling the band, each column the busiest second in it. A column with no second of its
-// own (not recorded then) is left empty. Returns the value under `mouse_x` in `*hover` (NAN when none there).
+// The Activity layer as a bar filling the band, each column its samples' average over it (busy_mean): zoomed in, a
+// sample spans columns and each shows it; zoomed out, a column evens out the many it holds. A column with no sample
+// in it (not recorded then) is left empty. Returns the value under `mouse_x` in `*hover` (NAN when none there).
 static void tl_draw_busy(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, f64 *hover)
 {
     *hover = NAN;
-    f32 wstep = floorf(2 * s) > 1 ? floorf(2 * s) : 1;
+    f32 wstep = floorf(2 * s) > 1 ? floorf(2 * s) : 1, in = h > 12 * s ? 2 * s : 1 * s;
     i32 i = 0;
     for (f32 x = c.x0; x < c.x1; x += wstep) {
-        i64 a = tl_t(c, x), z = tl_t(c, x + wstep);
-        while (i < l.count && l.s[i].t_us + TL_SEC <= a) i++;
-        f64 most = NAN;
-        for (i32 j = i; j < l.count && l.s[j].t_us < z; j++)
-            if (isnan(most) || l.s[j].value > most) most = l.s[j].value;
-        if (isnan(most)) continue;
-        c.dl->AddRectFilled(ImVec2(x, y + 2 * s), ImVec2(ImMin(x + wstep, c.x1), y + h - 2 * s), col32(tl_busy_colour(most)));
-        if (mouse_x >= x && mouse_x < x + wstep) *hover = most;
+        f64 v = busy_mean(l.s, l.count, &i, tl_t(c, x), tl_t(c, x + wstep));
+        if (isnan(v)) continue;
+        c.dl->AddRectFilled(ImVec2(x, y + in), ImVec2(ImMin(x + wstep, c.x1), y + h - in), col32(tl_busy_colour(v)));
+        if (mouse_x >= x && mouse_x < x + wstep) *hover = v;
     }
 }
 
@@ -5684,7 +5681,9 @@ static void screen_timeline()
     const f32 line_max = 40 * s, line_min = 20 * s; // a sound lane: as tall as fits, between these
     tl_data_rows(cfg);
     const i32 data_n = tl.quick ? 0 : g_tl_data.count;
-    const f32 data_row_h = 22 * s, data_h = data_n * data_row_h;
+    f32 data_top[LAYER_MAX + 1]; // each data row's top below the first's, by its layer's height
+    layer_row_tops(g_tl_data.heads, data_n, s, data_top);
+    const f32 data_h = data_top[data_n];
     const f32 min_tracks = 8 * s + zoom_bar_room + ruler_h + saved_h + game_h + video_h + data_h + 3 * s + TL_LANES * line_min + 10 * s;
     const f32 top_min = tl_top_min(fh, s); // the splitter stops where the save panel still shows a whole row
     auto top_height = [&]() {
@@ -5855,7 +5854,7 @@ static void screen_timeline()
     i32 data_hit = -1;
     if (data_n && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && io.MousePos.y >= y_data &&
         io.MousePos.y < y_data + data_h && io.MousePos.x >= c.x0 && io.MousePos.x <= c.x1)
-        data_hit = ImClamp((i32)((io.MousePos.y - y_data) / data_row_h), 0, data_n - 1);
+        data_hit = layer_row_hit(data_top, data_n, io.MousePos.y - y_data);
     static char data_open[LAYER_NAME_MAX]; // the row whose list is open
 
     // Markers in view, on the ruler. A click on one puts the playhead there and shows its note; a right click opens
@@ -6211,12 +6210,12 @@ static void screen_timeline()
         row_tip(y_video, video_h, "Video");
         for (i32 k = 0; k < data_n; k++) {
             const Layer &l = g_tl_data.heads[k];
-            f32 y = y_data + k * data_row_h;
-            glyph(y, data_row_h, l.kind == LAYER_SPANS ? ICON_WINDOW : l.kind == LAYER_TEXT ? ICON_CHAT : ICON_SLIDERS);
+            f32 y = y_data + data_top[k], row_h = data_top[k + 1] - data_top[k];
+            glyph(y, row_h, l.kind == LAYER_SPANS ? ICON_WINDOW : l.kind == LAYER_TEXT ? ICON_CHAT : ICON_SLIDERS);
             if (!narrow)
-                text_clipped(dl, ImVec2(tx + 22 * s, floorf(y + (data_row_h - sh) / 2)), name_w - 22 * s,
+                text_clipped(dl, ImVec2(tx + 22 * s, floorf(y + (row_h - sh) / 2)), name_w - 22 * s,
                              col32(COL_DIM), l.label);
-            row_tip(y, data_row_h, l.label);
+            row_tip(y, row_h, l.label);
         }
         ImGui::PopFont();
         if (!narrow) dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)), col32(COL_DIM), "Video");
@@ -6339,8 +6338,9 @@ static void screen_timeline()
     dl->AddRectFilled(ImVec2(c.x0, y_game), ImVec2(c.x1, y_game + game_h), col32(TL_COL_LANE), lane_r);
     dl->AddRectFilled(ImVec2(c.x0, y_video + 1 * s), ImVec2(c.x1, y_video + video_h - 1 * s), col32(TL_COL_LANE), lane_r);
     for (i32 k = 0; k < data_n; k++) {
-        f32 y = y_data + k * data_row_h;
-        dl->AddRectFilled(ImVec2(c.x0, y + 1 * s), ImVec2(c.x1, y + data_row_h - 1 * s), col32(TL_COL_LANE), lane_r);
+        f32 y = y_data + data_top[k], row_h = data_top[k + 1] - data_top[k];
+        dl->AddRectFilled(ImVec2(c.x0, y + 1 * s), ImVec2(c.x1, y + row_h - 1 * s), col32(TL_COL_LANE),
+                          ImMin(lane_r, row_h / 2 - 1 * s));
     }
     dl->PushClipRect(ImVec2(c.x0 - 6 * s, y_snd - 4 * s), ImVec2(c.x1 + 6 * s, y_bottom), true);
     for (i32 k = 0; k < lanes; k++) {
@@ -6506,7 +6506,7 @@ static void screen_timeline()
         const Layer &head = g_tl_data.heads[k];
         const Layer *l = tl_data_layer(head.name);
         if (!l) continue;
-        f32 y = y_data + k * data_row_h + 1 * s, h = data_row_h - 2 * s;
+        f32 y = y_data + data_top[k] + 1 * s, h = data_top[k + 1] - data_top[k] - 2 * s;
         f32 mouse_x = k == data_hit && bar_hovered ? io.MousePos.x : -1e9f;
         if (l->kind == LAYER_VALUE) {
             f64 v;

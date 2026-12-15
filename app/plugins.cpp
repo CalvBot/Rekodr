@@ -7,8 +7,9 @@
 //   game   = overwatch.exe                 only while this game is being played (overrides run)
 //   events = kill death win                the Auto markers events it sends (AM_EVENT_WORDS); it gets a row with a
 //                                          tick for each in Options > Auto markers
-//   layer  = <id> | <kind> | <label> | ... one per layer it sends, at most PLUGIN_LAYERS:
-//            value adds `<unit> | <lo>-<hi>`, input adds the codes it may send, text and spans add nothing
+//   layer  = <id> | <kind> [<height>] | <label> | ...   one per layer it sends, at most PLUGIN_LAYERS:
+//            value adds `<unit> | <lo>-<hi>`, input adds the codes it may send, text and spans add nothing;
+//            the height of its Timeline row is thin, medium or large (medium when left out)
 //
 // A plugin has layers, events or both. The layer's stored name is "<folder>/<id>". The program writes lines to its
 // stdout, each stamped when it arrives:
@@ -47,6 +48,7 @@ enum PluginState : u8 {
 struct PluginLayer {
     char      id[PLUGIN_ID_MAX];
     LayerKind kind;
+    LayerHeight height;
     char      label[LAYER_NAME_MAX];
     char      unit[LAYER_UNIT_MAX];
     f64       lo, hi;
@@ -138,7 +140,7 @@ static bool plugin_id_ok(const char *id)
     return true;
 }
 
-// Reads `<id> | <kind> | <label> | ...` into `l`.
+// Reads `<id> | <kind> [<height>] | <label> | ...` into `l`.
 static bool plugin_layer_parse(char *value, PluginLayer *l, char *why, i32 cap)
 {
     char *f[PLUGIN_CODES + 4];
@@ -154,9 +156,17 @@ static bool plugin_layer_parse(char *value, PluginLayer *l, char *why, i32 cap)
     l->layer = -1;
     if (!plugin_id_ok(f[0])) { snprintf(why, cap, "layer id \"%.16s\" isn't letters and digits", f[0]); return false; }
     str_set(l->id, f[0]);
+    char *height = n > 1 ? strchr(f[1], ' ') : 0;
+    if (height) {
+        *height = 0;
+        height = plugin_trim(height + 1);
+    }
     i32 kind = n > 1 ? layer_kind_named(f[1]) : -1;
     if (kind < 0) { snprintf(why, cap, "layer %s: no kind (value, text, spans or input)", l->id); return false; }
     l->kind = (LayerKind)kind;
+    i32 h = height ? layer_height_named(height) : LAYER_MEDIUM;
+    if (h < 0) { snprintf(why, cap, "layer %s: the height isn't thin, medium or large", l->id); return false; }
+    l->height = (LayerHeight)h;
     layer_word_set(l->label, sizeof l->label, n > 2 && f[2][0] ? f[2] : l->id);
     if (kind == LAYER_VALUE) {
         if (n > 3) layer_word_set(l->unit, sizeof l->unit, f[3]);
@@ -273,7 +283,7 @@ static bool plugin_register(Plugin *p)
         PluginLayer &l = p->layers[i];
         char name[LAYER_NAME_MAX];
         snprintf(name, sizeof name, "%s/%s", p->folder, l.id);
-        l.layer = layer_register(name, l.kind, l.label, l.unit, l.lo, l.hi);
+        l.layer = layer_register(name, l.kind, l.label, l.unit, l.lo, l.hi, l.height);
         ok &= l.layer >= 0;
     }
     return ok;

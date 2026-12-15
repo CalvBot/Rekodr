@@ -5766,6 +5766,24 @@ static void options_integrations()
         options_apply(0);
         busy_apply();
     }
+    {
+        // How fine the Activity bar is: a value each step. Greyed while Activity is off, so nothing below moves.
+        static const char *steps[] = {"1 s", "0.5 s", "0.25 s", "0.1 s"};
+        i32 sel = 0;
+        for (i32 k = 0; k < COUNT(BUSY_STEPS_MS); k++)
+            if (BUSY_STEPS_MS[k] == busy_step_fit(c.busy_step_ms)) sel = k;
+        f32 seg_w = dp(64);
+        opt_row_begin("Activity detail", "How often it takes a value", COUNT(steps) * seg_w + 2 * kit_px(3));
+        ImGui::BeginDisabled(!c.input_busy);
+        if (kit_segmented("##busystep", steps, COUNT(steps), &sel, seg_w)) {
+            c.busy_step_ms = BUSY_STEPS_MS[sel];
+            log_line("options: activity a value each %d ms", c.busy_step_ms);
+            options_apply(0);
+            busy_apply();
+        }
+        ImGui::EndDisabled();
+        opt_row_end();
+    }
     for (i32 i = 0; i < g_plugins.count; i++) {
         Plugin &p = g_plugins.p[i];
         char sub[160] = "";
