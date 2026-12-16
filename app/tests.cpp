@@ -6537,6 +6537,34 @@ TEST(test_timeline_rows)
     g_app.config.timeline_rows_in_view = in_view;
     g_app.timeline.view_end_us = view_end, g_app.timeline.view_span_us = view_span;
 
+    // A row's step and bar (tl_row_step): its save, then the Timeline's share of it once it's saved
+    {
+        Timeline &tl = g_app.timeline;
+        u8 step0 = tl.share_step;
+        u32 for0 = tl.share_for, save0 = tl.share_save;
+        char line[64];
+        f32 p;
+        TlSaveRow s = {};
+        s.job = 7;
+        sv.jobs[3].progress = 0.45f;
+        T(tl_row_step(s, line, sizeof line, &p) && !strcmp(line, "Saving clip 45%") && p > 0.44f && p < 0.46f);
+        sv.jobs[3].state = SAVE_QUEUED;
+        T(tl_row_step(s, line, sizeof line, &p) && !strcmp(line, "Waiting to save") && p == 0);
+        sv.jobs[3].state = SAVE_DONE;
+        str_set(sv.jobs[3].path, paths[0]);
+        TlSaveRow d = {};
+        str_set(d.path, paths[0]);
+        tl.share_step = TL_SHARE_NONE;
+        T(!tl_row_step(d, line, sizeof line, &p)); // nothing runs in it
+        tl.share_for = 7, tl.share_step = TL_SHARE_READING;
+        T(tl_row_step(d, line, sizeof line, &p) && !strcmp(line, "Making share copy"));
+        tl.share_step = TL_SHARE_SAVING, tl.share_save = 7;
+        T(tl_row_step(d, line, sizeof line, &p) && !strcmp(line, "Saving clip 100%") && p == 1);
+        d.path[0] = 0; // another saved row: not its share
+        T(!tl_row_step(d, line, sizeof line, &p));
+        tl.share_step = step0, tl.share_for = for0, tl.share_save = save0;
+    }
+
     g_app.config.timeline_rows_by_time = by_time;
     g_app.saving = was;
     g_tl_rows_of = 0;

@@ -5549,48 +5549,55 @@ static bool lib_card_line(const LibItem &it, f32 tx, f32 y, f32 tw, bool picking
     return pick;
 }
 
-// The card's Share button from s0 to s1: a click shares as the one-click rule picks (or cancels the share it runs),
-// a right-click opens the card's Share menu.
-static void lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1)
+// A card's Share button from s0 to s1: a grey square, lighter under the mouse, with `icon`, tinted as KIT_TINT
+// (share_ready_kind) or faint when `greyed`. `ring` 0..1 draws the Cancel ring at that progress in place of the
+// icon. Returns 1 for a click, 2 for a right-click.
+static i32 share_square(const char *id, ImVec2 s0, ImVec2 s1, const char *icon, KitKind kind, bool greyed, f32 ring,
+                        const char *tip)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImGui::SetCursorScreenPos(s0);
+    bool click = ImGui::InvisibleButton(id, ImVec2(s1.x - s0.x, s1.y - s0.y));
+    bool hot = ImGui::IsItemHovered(), held = hot && ImGui::IsItemActive();
+    bool menu = hot && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+    if (tip) kit_tip(tip);
+    f32 round = ImGui::GetStyle().FrameRounding;
+    dl->AddRectFilled(s0, s1, col32(hot && !greyed ? COL_HOVER : COL_PANEL2, held ? 0.8f : 1.f), round);
+    if (kind == KIT_TINT) dl->AddRectFilled(s0, s1, col32(COL_ACCENT, hot ? 0.3f : 0.2f), round);
+    ImVec2 c((s0.x + s1.x) / 2, (s0.y + s1.y) / 2);
+    if (ring >= 0) {
+        share_cancel_ring(dl, ImVec2(floorf(c.x), floorf(c.y)), kit_px(8), ring, COL_TEXT);
+        ui_wake();
+    } else kit_icon_at(dl, c, col32(greyed ? COL_FAINT : kind == KIT_TINT ? COL_ACCENT_HOVER : COL_TEXT), icon);
+    return click ? 1 : menu ? 2 : 0;
+}
+
+// The card's Share button from s0 to s1 (share_square): a click shares as the one-click rule picks, a right-click
+// opens the card's Share menu. While its share runs the button is its Cancel with the ring, or, `ring` false, greyed
+// and still, the caller showing the share and its Cancel.
+static void lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1, bool ring = true)
 {
     Library &lib = g_app.library;
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 sw = s1.x - s0.x, sh = s1.y - s0.y;
-    ImGui::PushID((const void *)(uintptr_t)it.key);
-    ImGui::SetCursorScreenPos(s0);
-    bool share = ImGui::InvisibleButton("##cardshare", ImVec2(sw, sh));
-    bool share_hot = ImGui::IsItemHovered(), share_held = share_hot && ImGui::IsItemActive();
-    bool share_menu = share_hot && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
     ShareJobView sj = g_lib_share_job && g_lib_share_job_key == it.key ? share_job(g_lib_share_job) : ShareJobView{};
-    bool share_running = sj.id && sj.state < SHARE_DONE; // the button is its Cancel
-    bool share_big = !share_running && lib_share_too_big(it); // greyed, its click says why
-    ClipShareState share_cs = lib_clip_state(it);
-    kit_tip(share_running ? "Cancel the share" : share_big ? "Too big for your connected hosts"
-                                                           : share_ready_tip(share_cs));
+    bool running = sj.id && sj.state < SHARE_DONE;
+    bool big = !running && lib_share_too_big(it); // greyed, its click says why
+    ClipShareState cs = lib_clip_state(it);
+    KitKind kind = running || big ? KIT_SECONDARY : share_ready_kind(cs, KIT_SECONDARY);
+    const char *tip = running ? (ring ? "Cancel the share" : 0) : big ? "Too big for your connected hosts"
+                                                                      : share_ready_tip(cs);
+    ImGui::PushID((const void *)(uintptr_t)it.key);
+    i32 b = share_square("##cardshare", s0, s1, big ? ICON_SHARE : share_ready_icon(cs), kind,
+                         big || (running && !ring), running && ring ? sj.progress : -1, tip);
     ImGui::PopID();
-    {
-        KitKind sk = share_running || share_big ? KIT_SECONDARY : share_ready_kind(share_cs, KIT_SECONDARY);
-        u32 sfill = share_hot && !share_big ? COL_HOVER : COL_PANEL2;
-        dl->AddRectFilled(s0, s1, col32(sfill, share_held ? 0.8f : 1.f), ImGui::GetStyle().FrameRounding);
-        if (sk == KIT_TINT)
-            dl->AddRectFilled(s0, s1, col32(COL_ACCENT, share_hot ? 0.3f : 0.2f), ImGui::GetStyle().FrameRounding);
-        if (share_running) {
-            share_cancel_ring(dl, ImVec2(floorf((s0.x + s1.x) / 2), floorf((s0.y + s1.y) / 2)), kit_px(8), sj.progress,
-                              COL_TEXT);
-            ui_wake();
-        } else {
-            const char *sicon = share_big ? ICON_SHARE : share_ready_icon(share_cs);
-            u32 ink = share_big ? COL_FAINT : sk == KIT_TINT ? COL_ACCENT_HOVER : COL_TEXT;
-            kit_icon_at(dl, ImVec2((s0.x + s1.x) / 2, (s0.y + s1.y) / 2), col32(ink), sicon);
+    if (running) {
+        if (b == 1 && ring) {
+            log_line("library: share %u cancelled", sj.id);
+            share_cancel(sj.id);
         }
-    }
-    if (share && share_running) {
-        log_line("library: share %u cancelled", sj.id);
-        share_cancel(sj.id);
-    } else if (share) {
+    } else if (b == 1) {
         dev_click("library", "card share");
         lib_share_decided(it);
-    } else if (share_menu && !lib_share_refused(it)) {
+    } else if (b == 2 && !lib_share_refused(it)) {
         dev_click("library", "card share menu");
         lib.target = it;
         g_card_share_open = true;

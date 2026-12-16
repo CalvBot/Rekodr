@@ -4186,8 +4186,6 @@ static bool tl_share_row(const TlSaveRow &row, const char *host, u8 pick)
 }
 
 
-// One row, `w` wide at the cursor: the picture with its length (a click shows it in the preview), the name (a
-// double-click renames it) over when it was saved and its size, Edit, and Share with its arrow.
 // Whether the Timeline's Share running, or just ended, belongs to `row`: started from it, or from the selection it
 // was saved from
 static bool tl_row_shares(const TlSaveRow &row)
@@ -4199,29 +4197,23 @@ static bool tl_row_shares(const TlSaveRow &row)
     return v && v->state == SAVE_DONE && !strcmp(v->path, row.path);
 }
 
-// A row's Share split, `w` wide at the cursor: a saved clip's (lib_share_split), or while the clip is saving, or the
-// Timeline's Share belongs to the row, one that starts and shows that Share (tl_share_row)
-static void tl_row_share(const TlSaveRow &row, f32 w)
+// A row's Share, the card's button from s0 to s1: a listed saved clip's is the card's own (lib_card_share), its
+// right-click the card's Share menu. A clip still saving has the same square: a click shares it as it saves
+// (tl_share_row), a right-click opens the pick menu (the Original file, a file, a link and its host), as there is no
+// file yet for the card's menu. While the row's share runs the square is greyed and still: the row's bar shows the
+// share and its X cancels it.
+static void tl_row_share(const TlSaveRow &row, ImVec2 s0, ImVec2 s1)
 {
-    bool mine = tl_row_shares(row);
-    if (!row.job && !mine) {
-        if (row.listed) lib_share_split("##share", row.it, w);
-        else {
-            kit_split_button(ICON_SHARE "  Share", "##share", KIT_SECONDARY, ImVec2(w, 0), false, false);
-            kit_outline_item();
-        }
+    bool running = tl_row_shares(row) && tl_sharing();
+    if (!row.job && !running) {
+        if (row.listed) lib_card_share(row.it, s0, s1, false);
+        else share_square("##share", s0, s1, ICON_SHARE, KIT_SECONDARY, true, -1, 0);
         return;
     }
-    ShareMenuState st = {};
-    st.progress = -1;
-    if (mine) st = tl_share_menu_state();
     ImGui::PushID("##share");
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    i32 sb = share_split(st, w);
-    if (sb == 1 && st.running) tl_share_cancel();
-    else if (sb == 1 && row.job) tl_share_row(row, 0, SHARE_PICK_RULE);
-    else if (sb == 2 && row.job) ImGui::OpenPopup("row_share");
-    kit_split_menu_next(a, w, "row_share");
+    i32 b = share_square("##square", s0, s1, ICON_SHARE, KIT_SECONDARY, running, -1, running ? 0 : "Share");
+    if (!running && b == 1) tl_share_row(row, 0, SHARE_PICK_RULE);
+    else if (!running && b == 2) ImGui::OpenPopup("row_share");
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("row_share")) {
         MediaInfo m = tl_share_guess();
@@ -4239,12 +4231,71 @@ static void tl_row_share(const TlSaveRow &row, f32 w)
     ImGui::PopID();
 }
 
+// What runs in `row`, for its line and bar: its save ("Saving clip"), then its share's step ("Making share copy",
+// "Uploading" and the like), the Timeline's or the Library's, with `progress` 0..1. False when nothing runs.
+static bool tl_row_step(const TlSaveRow &row, char *line, size_t n, f32 *progress)
+{
+    const Timeline &tl = g_app.timeline;
+    *progress = 0;
+    if (const SaveJobView *v = row.job ? save_view(row.job) : 0) {
+        if (v->state == SAVE_QUEUED) snprintf(line, n, "Waiting to save");
+        else {
+            *progress = v->state == SAVE_RUNNING ? v->progress : v->state == SAVE_DONE ? 1 : 0;
+            snprintf(line, n, "Saving clip %d%%", (int)(*progress * 100));
+        }
+        return true;
+    }
+    ShareJobView j = {};
+    if (tl_row_shares(row) && tl_sharing()) {
+        if (tl.share_step == TL_SHARE_SAVING) {
+            if (const SaveJobView *v = save_view(tl.share_save))
+                if (v->state == SAVE_RUNNING) *progress = v->progress;
+            snprintf(line, n, "Saving clip %d%%", (int)(*progress * 100));
+            return true;
+        }
+        if (tl.share_step == TL_SHARE_READING) {
+            snprintf(line, n, "Making share copy");
+            return true;
+        }
+        j = share_job(tl.share);
+    } else if (row.listed && g_lib_share_job && g_lib_share_job_key == row.it.key) j = share_job(g_lib_share_job);
+    if (!j.id || j.state >= SHARE_DONE) return false;
+    *progress = j.progress;
+    snprintf(line, n, "%s %d%%", j.verb[0] ? j.verb : "Sharing", (int)(*progress * 100));
+    return true;
+}
+
+// Cancels what runs in `row` (tl_row_step): its save and the share that waits for it or runs beside it
+static void tl_row_cancel(const TlSaveRow &row)
+{
+    if (tl_row_shares(row) && tl_sharing()) tl_share_cancel();
+    else if (!row.job && row.listed && g_lib_share_job && g_lib_share_job_key == row.it.key) {
+        log_line("timeline: share %u cancelled", g_lib_share_job);
+        share_cancel(g_lib_share_job);
+    }
+    if (const SaveJobView *v = row.job ? save_view(row.job) : 0) save_cancel(v->id);
+}
+
+// The thin bar along the bottom of a row from a to z, `progress` of it filled
+static void tl_row_bar(ImVec2 a, ImVec2 z, f32 progress)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 bh = kit_px(3), round = kit_px(8), bx0 = a.x + round, bx1 = z.x - round, y0 = z.y - bh - kit_px(2);
+    dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, z.y - kit_px(2)), col32(COL_PANEL), bh / 2);
+    if (progress > 0)
+        dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx0 + (bx1 - bx0) * progress, z.y - kit_px(2)), col32(COL_ACCENT),
+                          bh / 2);
+    ui_wake();
+}
+
+// One row, `w` wide at the cursor: the picture with its length (a click shows it in the preview), the name (a
+// double-click renames it) over when it was saved and its size, Edit, and Share (tl_row_share).
 static void tl_row_draw(const TlSaveRow &row, f32 w)
 {
     if (row.job) return tl_row_saving(row, w);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 pad = kit_px(5), th = kit_px(40), tw = floorf(th * 16 / 9), h = th + 2 * pad, fh = ImGui::GetFrameHeight();
-    f32 share_w = kit_px(104), gap = kit_px(6);
+    f32 gap = kit_px(6);
     ImVec2 a = ImGui::GetCursorScreenPos(), z(a.x + w, a.y + h);
     ImGui::PushID(row.path);
     dl->AddRectFilled(a, z, col32(COL_PANEL2), kit_px(8));
@@ -4276,8 +4327,16 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
     badge(dl, ImVec2(t1.x - kit_px(3), t1.y - kit_px(3)), true, true, len);
     ImGui::PopFont();
 
-    // Share (its arrow: the Share menu) on the right, Edit before it
-    f32 xs = z.x - pad - share_w, xe = xs - gap - fh, by = floorf(a.y + (h - fh) / 2);
+    // Share on the right, Edit before it, and while the row's share runs, the X that cancels it
+    f32 xs = z.x - pad - fh, xe = xs - gap - fh, xc = xe - gap - fh, by = floorf(a.y + (h - fh) / 2);
+    char step[64];
+    f32 progress;
+    bool runs = tl_row_step(row, step, sizeof step, &progress);
+    if (runs) {
+        ImGui::SetCursorScreenPos(ImVec2(xc, by));
+        kit_next_tip("Cancel");
+        if (kit_icon_button(ICON_CLOSE, "##cancel", KIT_GHOST)) tl_row_cancel(row);
+    }
     ImGui::SetCursorScreenPos(ImVec2(xe, by));
     kit_next_tip("Edit");
     if (kit_icon_button(ICON_EDIT, "##edit", KIT_SECONDARY)) {
@@ -4285,11 +4344,11 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
         ui_show(SCREEN_EDITOR);
         editor_open_file(row.path);
     }
-    ImGui::SetCursorScreenPos(ImVec2(xs, by));
-    if (!row.session) tl_row_share(row, share_w); // a session has no Share; its place stays empty
+    if (!row.session) tl_row_share(row, ImVec2(xs, by), ImVec2(xs + fh, by + fh)); // a session's place stays empty
 
-    // The name, renamed in place on a double-click, over when it was saved and its size
-    f32 nx = t1.x + kit_px(10), nw = xe - gap - nx;
+    // The name, renamed in place on a double-click, over when it was saved and its size, or the share's step while
+    // it runs, or for a moment how it went
+    f32 nx = t1.x + kit_px(10), nw = xc - gap - nx;
     f32 lh = g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize, ny = floorf(a.y + (h - lh) / 2);
     bool renaming = !strcmp(g_tl_ren_path, row.path);
     if (renaming) {
@@ -4325,12 +4384,22 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
         ImGui::PopFont();
     }
     char when[48], size[24], line[96];
-    fmt_when(row.saved_us, when, sizeof when);
-    fmt_size(row.size, size, sizeof size);
-    snprintf(line, sizeof line, "%s  %s", when, size);
+    u32 ink = COL_DIM;
+    ShareMenuState st = {};
+    if (!runs && tl_row_shares(row)) st = tl_share_menu_state();
+    if (runs) str_set(line, step);
+    else if (st.done) {
+        snprintf(line, sizeof line, "%s%s%s", st.line, st.error[0] ? ": " : "", st.error);
+        if (st.done < 0) ink = COL_RED;
+    } else {
+        fmt_when(row.saved_us, when, sizeof when);
+        fmt_size(row.size, size, sizeof size);
+        snprintf(line, sizeof line, "%s  %s", when, size);
+    }
     ImGui::PushFont(g_font_small);
-    text_clipped(dl, ImVec2(nx, ny + g_font_bold->FontSize + kit_px(2)), nw, col32(COL_DIM), line);
+    text_clipped(dl, ImVec2(nx, ny + g_font_bold->FontSize + kit_px(2)), nw, col32(ink), line);
     ImGui::PopFont();
+    if (runs) tl_row_bar(a, z, progress);
 
     // A right-click left of Share (whose own right-click is its menu): the Library's menu for the save
     if (row.listed && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(a, ImVec2(xs, z.y)) &&
@@ -4342,15 +4411,16 @@ static void tl_row_draw(const TlSaveRow &row, f32 w)
     ImGui::Dummy(ImVec2(w, h));
 }
 
-// A save still running, `w` wide at the cursor: a row like a saved one with its picture greyed, "Saving... NN%" under
-// its name, an X that cancels the save, and a thin bar along its bottom. Edit opens the editor, which shows the file
-// once it's written; a name typed (double-click) goes to the file then. Share shares it as it saves (tl_row_share).
+// A save still running, `w` wide at the cursor: a row like a saved one with its picture greyed, the step under its
+// name and a thin bar along its bottom (tl_row_step: the save, then a share started from the row), and an X that
+// cancels both. Edit opens the editor, which shows the file once it's written; a name typed (double-click) goes to
+// the file then. Share shares it as it saves (tl_row_share).
 static void tl_row_saving(const TlSaveRow &row, f32 w)
 {
     const SaveJobView *v = save_view(row.job);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 pad = kit_px(5), th = kit_px(40), tw = floorf(th * 16 / 9), h = th + 2 * pad, fh = ImGui::GetFrameHeight();
-    f32 share_w = kit_px(104), gap = kit_px(6), round = kit_px(8);
+    f32 gap = kit_px(6), round = kit_px(8);
     ImVec2 a = ImGui::GetCursorScreenPos(), z(a.x + w, a.y + h);
     ImGui::PushID((i32)row.job);
     dl->AddRectFilled(a, z, col32(COL_PANEL2), round);
@@ -4362,18 +4432,17 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
     badge(dl, ImVec2(t1.x - kit_px(3), t1.y - kit_px(3)), true, true, len);
     ImGui::PopFont();
 
-    f32 xs = z.x - pad - share_w, xe = xs - gap - fh, xc = xe - gap - fh, by = floorf(a.y + (h - fh) / 2);
+    f32 xs = z.x - pad - fh, xe = xs - gap - fh, xc = xe - gap - fh, by = floorf(a.y + (h - fh) / 2);
     ImGui::SetCursorScreenPos(ImVec2(xc, by));
-    kit_next_tip("Cancel the save");
-    if (kit_icon_button(ICON_CLOSE, "##cancel", KIT_GHOST) && v) save_cancel(v->id);
+    kit_next_tip("Cancel");
+    if (kit_icon_button(ICON_CLOSE, "##cancel", KIT_GHOST)) tl_row_cancel(row);
     ImGui::SetCursorScreenPos(ImVec2(xe, by));
     kit_next_tip("Edit");
     if (kit_icon_button(ICON_EDIT, "##edit", KIT_SECONDARY) && v) {
         log_line("timeline: editing job %u once it's saved", v->id);
         editor_open_job(v->id);
     }
-    ImGui::SetCursorScreenPos(ImVec2(xs, by));
-    if (!row.session) tl_row_share(row, share_w); // a session has no Share; its place stays empty
+    if (!row.session) tl_row_share(row, ImVec2(xs, by), ImVec2(xs + fh, by + fh)); // a session's place stays empty
 
     // Its name: one typed for it, the file's once the save knows it, else the one the name template gives
     char name[256], key[24];
@@ -4384,7 +4453,6 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
         else save_file_name(v ? v->game_exe : "", v ? v->name : "", row.a, row.session, name, sizeof name);
         if (char *dot = strrchr(name, '.')) *dot = 0;
     }
-    f32 progress = v && v->state == SAVE_RUNNING ? v->progress : 0;
     f32 nx = t1.x + kit_px(10), nw = xc - gap - nx;
     f32 lh = g_font_bold->FontSize + kit_px(2) + g_font_small->FontSize, ny = floorf(a.y + (h - lh) / 2);
     snprintf(key, sizeof key, "job:%u", row.job);
@@ -4418,18 +4486,13 @@ static void tl_row_saving(const TlSaveRow &row, f32 w)
         text_clipped(dl, ImVec2(nx, ny), nw, col32(COL_TEXT), name);
         ImGui::PopFont();
     }
-    char line[32];
-    if (v && v->state == SAVE_QUEUED) str_set(line, "Waiting to save");
-    else snprintf(line, sizeof line, "Saving... %d%%", (int)(progress * 100));
+    char line[64];
+    f32 progress;
+    tl_row_step(row, line, sizeof line, &progress);
     ImGui::PushFont(g_font_small);
     text_clipped(dl, ImVec2(nx, ny + g_font_bold->FontSize + kit_px(2)), nw, col32(COL_DIM), line);
     ImGui::PopFont();
-    f32 bh = kit_px(3), bx0 = a.x + round, bx1 = z.x - round;
-    dl->AddRectFilled(ImVec2(bx0, z.y - bh - kit_px(2)), ImVec2(bx1, z.y - kit_px(2)), col32(COL_PANEL), bh / 2);
-    if (progress > 0)
-        dl->AddRectFilled(ImVec2(bx0, z.y - bh - kit_px(2)), ImVec2(bx0 + (bx1 - bx0) * progress, z.y - kit_px(2)),
-                          col32(COL_ACCENT), bh / 2);
-    ui_wake();
+    tl_row_bar(a, z, progress);
 
     ImGui::PopID();
     ImGui::SetCursorScreenPos(a);
