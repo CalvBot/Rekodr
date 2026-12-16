@@ -432,6 +432,22 @@ TEST(test_diag_keep_newest)
     remove_tree(dir);
 }
 
+// A test copy run off screen (REKODR_MONITOR=off) has no tray icon; with the variable unset or "main" it has one
+TEST(test_tray_hidden_off_screen)
+{
+    char had[16] = {};
+    bool set = GetEnvironmentVariableA("REKODR_MONITOR", had, sizeof had) != 0;
+    SetEnvironmentVariableA("REKODR_MONITOR", "off");
+    T(is_test_copy() && tray_hidden());
+    SetEnvironmentVariableA("REKODR_MONITOR", "main");
+    T(!tray_hidden());
+    SetEnvironmentVariableA("REKODR_MONITOR", "offx");
+    T(!tray_hidden());
+    SetEnvironmentVariableA("REKODR_MONITOR", 0);
+    T(!tray_hidden());
+    SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
+}
+
 // REKODR_BENCH_SCREEN=1 lets a test copy record a monitor only with REKODR_TEST set too (tests.exe runs with
 // REKODR_HOME), and never a window or a camera; without it, or with any other value, only the test picture.
 TEST(test_bench_screen)
