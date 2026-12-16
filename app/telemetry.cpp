@@ -226,7 +226,13 @@ static bool report_send(const char *kind, const char *fields, bool toast)
     snprintf(j->body, cap, "{\"id\":\"%s\",\"version\":\"%s\",\"windows\":\"%s\",\"kind\":\"%s\"%s%s}", j->id,
              REKODR_VERSION, win, ek, fields[0] ? "," : "", fields);
     HANDLE h = thread_start(report_thread, j);
-    if (h) CloseHandle(h);
+    if (!h) {
+        free(j->body);
+        free(j);
+        InterlockedExchange(&g_report_busy, 0);
+        return false;
+    }
+    CloseHandle(h);
     return true;
 }
 
