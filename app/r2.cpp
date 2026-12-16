@@ -9,14 +9,14 @@
 //
 // A share runs in three steps:
 //   preparing  save_link (save.cpp) makes an H.264 copy with the Mix only, played from the start while it loads
-//   uploading  the copy goes to the bucket over R2's S3 API (signed with AWS Signature V4), in parts when large,
-//              or to an uploader as its .sxcu says; the copy is deleted after
+//   uploading  the copy goes to the bucket through the clip pages' Worker, with the upload key, in parts when
+//              large, or to an uploader as its .sxcu says; the copy is deleted after
 //   cleanup    R2 only: while the bucket holds more than the player's limit (its real total, everything in it,
 //              listed before and after each upload), the oldest clips are deleted from it; their
 //              history entries stay, marked removed, and can be shared again under the same name. Unfinished
 //              uploads in parts are aborted (r2_abort_stale, and the bucket's lifecycle rule after a day).
 //
-// The account, the token's id (the S3 access key), the bucket and the Worker's address are in settings.txt; the
+// The account, the token's id, the bucket and the Worker's address are in settings.txt; the
 // tokens only in Windows' Credential Manager. Setup takes a sign-in with Cloudflare.
 // History is <config_dir>\shares.tsv. Network work runs on one worker thread; the main thread owns the jobs'
 // steps and is told by EV_R2. Nothing here touches the clipboard: the UI copies the link.
@@ -162,7 +162,7 @@ static const i64 R2_BILLING_STALE_US = 3 * R2_BILLING_EVERY_US;
 static bool r2_billing_fresh(i64 billing_us, i64 now) { return billing_us && now - billing_us <= R2_BILLING_STALE_US; }
 static const i64 R2_GB = 1000000000;
 static const i64 R2_PART = 64ll << 20;       // multipart part size
-static const i64 R2_SINGLE_MAX = 100ll << 20; // larger files go up in parts
+static const i64 R2_SINGLE_MAX = 64ll << 20;  // larger files go up in parts (the Worker takes 96 MB at most)
 
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
                          R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET };

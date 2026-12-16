@@ -163,27 +163,18 @@ TEST(test_share_cancel)
     r2_run_cleanup(ct);
     T(net_count("DELETE rekodr/old/clip.mp4") == 1 && g_r2.shares[0].removed);
 
-    // New objects name the Standard storage class (the free tier's); parts, completes, lists and deletes don't
-    T(r2_writes_object("PUT", "") && r2_writes_object("POST", "uploads="));
-    T(!r2_writes_object("PUT", "partNumber=1&uploadId=u1") && !r2_writes_object("POST", "uploadId=u1"));
-    T(!r2_writes_object("GET", "") && !r2_writes_object("DELETE", ""));
-    // and the headers r2_send sends carry it, signed, on each of those: a PUT, a copy, an upload in parts begun
+    // Requests go to the Worker with the upload key, the file's type and the upload's whole size or condition
     {
-        R2Conf hc = {"acct", "key", "secret", "bucket", "https://clips.example"};
-        const char *host = "acct.r2.cloudflarestorage.com", *date = "20261216T120000Z";
-        char hd[1024];
-        auto standard = [&](const char *method, const char *query, const char *copy) {
-            r2_s3_headers(hc, method, host, "/bucket/rekodr/k/clip.mp4", query, date, "video/mp4", copy, 0, hd,
-                          sizeof hd);
-            const char *signed_list = strstr(hd, "SignedHeaders=");
-            bool sent = strstr(hd, "\r\nx-amz-storage-class: STANDARD") != 0;
-            bool sig = signed_list && strstr(signed_list, "x-amz-storage-class") != 0;
-            return sent && sig ? 1 : !sent && !sig ? 0 : -1;
-        };
-        T(standard("PUT", "", 0) == 1 && standard("POST", "uploads=", 0) == 1);
-        T(standard("PUT", "", "rekodr/old/clip.mp4") == 1 && strstr(hd, "x-amz-copy-source: /bucket/rekodr/old/"));
-        T(standard("PUT", "partNumber=1&uploadId=u1", 0) == 0 && standard("POST", "uploadId=u1", 0) == 0);
-        T(standard("GET", "", 0) == 0 && standard("DELETE", "", 0) == 0);
+        char hd[512];
+        r2_worker_headers("upkey", "video/mp4", "x-rekodr-size: 1000", hd, sizeof hd);
+        T(!strcmp(hd, "Authorization: Bearer upkey\r\nContent-Type: video/mp4\r\nx-rekodr-size: 1000"));
+        r2_worker_headers("upkey", 0, 0, hd, sizeof hd);
+        T(!strcmp(hd, "Authorization: Bearer upkey"));
+        wchar_t host[256];
+        T(r2_worker_host("https://rekodr.player.workers.dev", host, COUNT(host)) &&
+          !wcscmp(host, L"rekodr.player.workers.dev"));
+        T(r2_worker_host("https://clips.example/", host, COUNT(host)) && !wcscmp(host, L"clips.example"));
+        T(!r2_worker_host("http://clips.example", host, COUNT(host)) && !r2_worker_host("", host, COUNT(host)));
     }
 
     // The whole bucket is listed, not only Rekodr's folder: what else is in it counts against the space

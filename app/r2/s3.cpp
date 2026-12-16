@@ -2,8 +2,9 @@
 
 // ---------------------------------------------------------------------------------------------------------------
 // The API token and the sign-in's refresh token, in Windows' Credential Manager. A test copy (REKODR_HOME) keeps
-// its own. The API token is the one Rekodr made for the bucket at sign-in. The bucket's S3
-// keys come from it: the access key is the token's id, the secret the SHA-256 of the token (r2_token_secret).
+// its own. The API token is the one Rekodr made at sign-in; it reads the account's analytics and billing and can't
+// write to R2. Its id is settings' r2_access_key. The upload key the clip pages' Worker takes (its UPLOAD_KEY) is
+// the token's SHA-256 (r2_token_secret).
 
 static void r2_cred_target(wchar_t *out, i32 cap, bool signin)
 {
@@ -89,9 +90,9 @@ static bool r2_set_up()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// AWS Signature V4, which R2's S3 API takes (region "auto", service "s3").
+// The upload key, and Rekodr's space.
 
-// The bucket's S3 secret key for an API token: the token's SHA-256 in lower-case hex
+// The upload key for an API token: the token's SHA-256 in lower-case hex
 static void r2_token_secret(const char *token, char out[65])
 {
     u8 h[32];
@@ -134,52 +135,6 @@ static bool r2_conf(R2Conf *out)
     if (r2_token_get(token, sizeof token)) r2_token_secret(token, out->secret);
     SecureZeroMemory(token, sizeof token);
     return out->account[0] && out->access[0] && out->secret[0] && out->bucket[0] && out->public_url[0];
-}
-
-struct SigHeader {
-    const char *name, *value; // name in lower case; given sorted by name
-};
-
-// The Authorization header's value for a request. `uri` and `query` are as sent (already encoded, the query's
-// parameters sorted); `amz_date` is "YYYYMMDDTHHMMSSZ".
-static void sigv4_auth(const char *method, const char *uri, const char *query, const SigHeader *h, i32 n,
-                       const char *payload_hash, const char *access, const char *secret, const char *amz_date,
-                       const char *region, const char *service, char *out, i32 cap)
-{
-    static thread_local char canon[4096], to_sign[1024];
-    char signed_names[256] = "";
-    i32 len = snprintf(canon, sizeof canon, "%s\n%s\n%s\n", method, uri, query);
-    for (i32 i = 0; i < n; i++) {
-        len += snprintf(canon + len, sizeof canon - len, "%s:%s\n", h[i].name, h[i].value);
-        if (i) strncat(signed_names, ";", sizeof signed_names - strlen(signed_names) - 1);
-        strncat(signed_names, h[i].name, sizeof signed_names - strlen(signed_names) - 1);
-    }
-    snprintf(canon + len, sizeof canon - len, "\n%s\n%s", signed_names, payload_hash);
-
-    u8 hash[32];
-    char hash_hex[65];
-    sha256(canon, strlen(canon), hash);
-    hex_of(hash, 32, hash_hex);
-    char day[9], scope[128];
-    snprintf(day, sizeof day, "%.8s", amz_date);
-    snprintf(scope, sizeof scope, "%s/%s/%s/aws4_request", day, region, service);
-    snprintf(to_sign, sizeof to_sign, "AWS4-HMAC-SHA256\n%s\n%s\n%s", amz_date, scope, hash_hex);
-
-    char first[128];
-    snprintf(first, sizeof first, "AWS4%s", secret);
-    u8 k[32];
-    sha256(day, strlen(day), k, first, strlen(first));
-    sha256(region, strlen(region), k, k, 32);
-    sha256(service, strlen(service), k, k, 32);
-    sha256("aws4_request", 12, k, k, 32);
-    u8 sig[32];
-    char sig_hex[65];
-    sha256(to_sign, strlen(to_sign), sig, k, 32);
-    hex_of(sig, 32, sig_hex);
-    SecureZeroMemory(first, sizeof first);
-    SecureZeroMemory(k, sizeof k);
-    snprintf(out, cap, "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s", access, scope,
-             signed_names, sig_hex);
 }
 
 // Percent-encodes everything but A-Z a-z 0-9 - _ . ~ (S3's rule for query values).
@@ -276,45 +231,34 @@ static void r2_set_progress(u32 job, f32 p)
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
-// One signed request to <account>.r2.cloudflarestorage.com/<bucket>/<key>?<query>. Returns the status (0 = no
-// answer); the answer's body (cut at resp_cap) goes to resp and its ETag to etag.
-// Whether a request writes a new object (PutObject, CopyObject, CreateMultipartUpload): those name the Standard
-// storage class, the only one with R2's free tier, whatever the bucket's default is.
-static bool r2_writes_object(const char *method, const char *query)
+// A request's headers for the clip pages' Worker (clips/worker.js, /_s3/): the upload key as a bearer, the file's
+// type, and `more` (a condition, or an upload's whole size as x-rekodr-size).
+static void r2_worker_headers(const char *key, const char *content_type, const char *more, char *hdrs, i32 cap)
 {
-    return (!strcmp(method, "PUT") && !query[0]) || (!strcmp(method, "POST") && !strcmp(query, "uploads="));
+    snprintf(hdrs, cap, "Authorization: Bearer %s%s%s%s%s", key, content_type ? "\r\nContent-Type: " : "",
+             content_type ? content_type : "", more ? "\r\n" : "", more ? more : "");
 }
 
-// A request's headers, signed: CopyObject names its source in x-amz-copy-source, and every new object (a PUT, a
-// copy, an upload in parts begun) the Standard storage class, the one with R2's free tier, whatever the bucket's
-// default; both are signed with the rest (in name order). `date` is "YYYYMMDDTHHMMSSZ".
-static void r2_s3_headers(const R2Conf &c, const char *method, const char *host, const char *uri, const char *query,
-                          const char *date, const char *content_type, const char *copy_from, const char *cond,
-                          char *hdrs, i32 cap)
+// The host of the Worker's address (https://<host>), false when it isn't one.
+static bool r2_worker_host(const char *public_url, wchar_t *host, i32 cap)
 {
-    char auth[512], source[160] = "";
-    if (copy_from) snprintf(source, sizeof source, "/%s/%s", c.bucket, copy_from);
-    bool standard = r2_writes_object(method, query);
-    SigHeader h[5];
-    i32 nh = 0;
-    h[nh++] = {"host", host};
-    h[nh++] = {"x-amz-content-sha256", "UNSIGNED-PAYLOAD"};
-    if (copy_from) h[nh++] = {"x-amz-copy-source", source};
-    h[nh++] = {"x-amz-date", date};
-    if (standard) h[nh++] = {"x-amz-storage-class", "STANDARD"};
-    sigv4_auth(method, uri, query, h, nh, "UNSIGNED-PAYLOAD", c.access, c.secret, date, "auto", "s3", auth,
-               sizeof auth);
-    snprintf(hdrs, cap,
-             "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\nx-amz-date: %s\r\nAuthorization: %s%s%s%s%s%s%s%s", date, auth,
-             content_type ? "\r\nContent-Type: " : "", content_type ? content_type : "",
-             copy_from ? "\r\nx-amz-copy-source: " : "", source,
-             standard ? "\r\nx-amz-storage-class: STANDARD" : "", cond ? "\r\n" : "", cond ? cond : "");
-    SecureZeroMemory(auth, sizeof auth);
+    host[0] = 0;
+    if (!starts_with(public_url, "https://")) return false;
+    wchar_t url[256];
+    utf8_to_wide(public_url, url, COUNT(url));
+    URL_COMPONENTSW parts = {};
+    parts.dwStructSize = sizeof parts;
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = (DWORD)cap;
+    return WinHttpCrackUrl(url, 0, 0, &parts) && host[0];
 }
 
 static void r2_s3_check(const R2Conf &c, u32 status, const char *resp);
 static bool r2_ok(u32 status) { return status >= 200 && status < 300; }
 
+// One request to the bucket, through the clip pages' Worker: <worker>/_s3/<key>?<query>, in S3's shapes. The Worker
+// writes every file as Standard and keeps the bucket under its free tier (clips/worker.js). Returns the status (0 =
+// no answer); the answer's body (cut at resp_cap) goes to resp and its ETag to etag.
 static u32 r2_send(const R2Conf &c, const char *method, const char *key, const char *query, const R2Body &body,
                    const char *content_type, char *resp, i32 resp_cap, char *etag = 0, i32 etag_cap = 0,
                    R2Progress *prog = 0, const char *copy_from = 0, const char *cond = 0, HANDLE sink = 0)
@@ -332,22 +276,23 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
         }
         return s;
     }
-    char host[128], uri[256], date[20], hdrs[1024];
-    snprintf(host, sizeof host, "%s.r2.cloudflarestorage.com", c.account);
-    snprintf(uri, sizeof uri, "/%s/%s", c.bucket, key);
-    SYSTEMTIME t;
-    GetSystemTime(&t);
-    snprintf(date, sizeof date, "%04d%02d%02dT%02d%02d%02dZ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
-             t.wSecond);
-    r2_s3_headers(c, method, host, uri, query, date, content_type, copy_from, cond, hdrs, sizeof hdrs);
-
-    wchar_t whost[128], wmethod[16], wpath[1024], whdrs[1024];
-    char path[1024];
-    snprintf(path, sizeof path, "%s%s%s", uri, query[0] ? "?" : "", query);
-    utf8_to_wide(host, whost, COUNT(whost));
+    // TODO: a copy waits on pausing without a move (0447); the Worker takes no copies
+    if (copy_from) {
+        log_line("r2: copies inside the bucket aren't taken by the clip pages");
+        return 501;
+    }
+    wchar_t whost[256], wmethod[16], wpath[1200], whdrs[1024];
+    if (!r2_worker_host(c.public_url, whost, COUNT(whost))) {
+        log_line("r2: the clip pages' address isn't https://");
+        return 0;
+    }
+    char path[1200], hdrs[1024];
+    snprintf(path, sizeof path, "/_s3/%s%s%s", key, query[0] ? "?" : "", query);
+    r2_worker_headers(c.secret, content_type, cond, hdrs, sizeof hdrs);
     utf8_to_wide(method, wmethod, COUNT(wmethod));
     utf8_to_wide(path, wpath, COUNT(wpath));
     utf8_to_wide(hdrs, whdrs, COUNT(whdrs));
+    SecureZeroMemory(hdrs, sizeof hdrs);
 
     R2Http got = {{resp, resp_cap}, prog, sink};
     HttpRequest q = {};
@@ -364,22 +309,26 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
     q.etag = etag;
     q.etag_cap = etag_cap;
     u32 status = http_request(q);
+    SecureZeroMemory(whdrs, sizeof whdrs);
     if (!status) log_line("r2: %s %s: no answer (error %d)", method, path, (int)q.error);
     if (resp_cap) r2_s3_check(c, status, resp);
     return status;
 }
 
-// Why the bucket said no, for the player: R2's error code, or the status.
+// Why the bucket said no, for the player: the Worker's refusal, R2's error code, or the status.
 static void r2_why(u32 status, const char *resp, const R2Conf &c, char *out, i32 cap)
 {
     char code[64];
     r2_xml(resp, "Code", code, sizeof code);
-    if (!status) snprintf(out, cap, "Couldn't reach %s.r2.cloudflarestorage.com: check the account ID", c.account);
+    if (!status) snprintf(out, cap, "Couldn't reach your clip pages at %s", c.public_url);
+    else if (!strcmp(code, "RekodrBucketFull")) snprintf(out, cap, "The bucket's free space is full: try again");
+    else if (!strcmp(code, "RekodrDayFull"))
+        snprintf(out, cap, "Today's uploads reached their daily limit: try again after 00:00 UTC");
+    else if (!strcmp(code, "RekodrWritesFull")) snprintf(out, cap, "This month's free writes are used up");
+    else if (!strcmp(code, "RekodrTooBig")) snprintf(out, cap, "The file is too big for your clip pages");
     else if (!strcmp(code, "NoSuchBucket")) snprintf(out, cap, "There's no bucket named %s", c.bucket);
-    else if (!strcmp(code, "InvalidAccessKeyId") || !strcmp(code, "SignatureDoesNotMatch"))
-        snprintf(out, cap, "The bucket didn't take the keys: check the access key and secret");
-    else if (status == 401 || status == 403)
-        snprintf(out, cap, "The keys can't write to %s: give the token Object Read & Write", c.bucket);
+    else if (status == 404 && !code[0])
+        snprintf(out, cap, "Your clip pages don't know " APP_NAME "'s key: sign in again");
     else snprintf(out, cap, "The bucket answered %u%s%s", status, code[0] ? " " : "", code);
 }
 
@@ -440,14 +389,15 @@ static void r2_found_again()
     if (had) DeleteFileW(r2_lost_file().s);
 }
 
-// The bucket's answer to a request: one saying the bucket is gone or doesn't know the key marks it (r2_lose).
+// The bucket's answer to a request: one saying the bucket is gone, or the Worker's empty 404 for a key it doesn't
+// take, marks it (r2_lose).
 static void r2_s3_check(const R2Conf &c, u32 status, const char *resp)
 {
-    if (status != 403 && status != 404) return;
+    if (status != 404) return;
     char code[64];
     r2_xml(resp, "Code", code, sizeof code);
     if (!strcmp(code, "NoSuchBucket")) r2_lose(c, "the bucket is gone");
-    else if (!strcmp(code, "InvalidAccessKeyId")) r2_lose(c, "the bucket doesn't know Rekodr's key any more");
+    else if (!code[0]) r2_lose(c, "the clip pages don't take Rekodr's key");
 }
 
 static int r2_cmp_u64(const void *x, const void *y)
@@ -852,8 +802,10 @@ static bool r2_put_file(const R2Conf &c, const char *key, const Path &file, u32 
         if (!ok) r2_why(status, resp, c, err, cap);
     } else {
         u32 status = 0;
+        char whole[48];
+        snprintf(whole, sizeof whole, "x-rekodr-size: %lld", (long long)size.QuadPart);
         for (i32 attempt = 0;; attempt++) {
-            status = r2_send(c, "POST", key, "uploads=", R2Body{}, type, resp, sizeof resp);
+            status = r2_send(c, "POST", key, "uploads=", R2Body{}, type, resp, sizeof resp, 0, 0, 0, 0, whole);
             if (r2_ok(status) || !r2_retry_wait(job, attempt, key, status)) break;
         }
         char id[512], id_enc[1024];

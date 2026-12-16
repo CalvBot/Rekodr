@@ -11,18 +11,6 @@ TEST(test_r2)
         T(!strcmp(c.r2_account, "acct") && !strcmp(c.r2_bucket, "bucket"));
         T(!strcmp(c.r2_public_url, "https://clips.example"));
     }
-    // AWS's own example for Signature V4 (GET Object, S3 docs)
-    SigHeader h[] = {{"host", "examplebucket.s3.amazonaws.com"},
-                     {"range", "bytes=0-9"},
-                     {"x-amz-content-sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
-                     {"x-amz-date", "20130524T000000Z"}};
-    char auth[512];
-    sigv4_auth("GET", "/test.txt", "", h, COUNT(h), h[2].value, "AKIAIOSFODNN7EXAMPLE",
-               "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "20130524T000000Z", "us-east-1", "s3", auth, sizeof auth);
-    T(strstr(auth, "Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request") != 0);
-    T(strstr(auth, "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date") != 0);
-    T(strstr(auth, "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41") != 0);
-
     char enc[64];
     r2_uri_encode("a+b/c=d~e", enc, sizeof enc);
     T(!strcmp(enc, "a%2Bb%2Fc%3Dd~e"));
