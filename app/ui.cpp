@@ -804,7 +804,8 @@ static bool ui_init()
 
     // Centered on Windows' primary monitor, sized for it. A test copy (REKODR_HOME) starts on the rightmost monitor
     // instead, away from the user's work, unless it's the dev window on the main one or REKODR_MONITOR=main asks for
-    // the main monitor (main_monitor: the fastest, for a test of how fast it draws). The dev window opens where it was.
+    // the main monitor (main_monitor: the fastest, for a test of how fast it draws), or REKODR_MONITOR=off for a place
+    // past every monitor, drawn but seen by no one. The dev window opens where it was.
     f32 scale = GetDpiForSystem() / 96.f;
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -819,6 +820,8 @@ static bool ui_init()
     i32 w = ImMin((i32)(1280 * scale), (i32)(work.right - work.left)), h = ImMin((i32)(800 * scale), (i32)(work.bottom - work.top));
     i32 x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
     live_place(work, &x, &y, &w, &h);
+    if (is_test_copy() && GetEnvironmentVariableA("REKODR_MONITOR", want, sizeof want) == 3 && !strcmp(want, "off"))
+        x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 200; // past every monitor
     wchar_t title[64];
     ui_window_title(title, COUNT(title), UPDATE_RELEASE_BUILD, REKODR_COMMIT);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPEDWINDOW, x, y, w, h, 0, 0, inst, 0);
