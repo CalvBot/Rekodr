@@ -4621,6 +4621,80 @@ TEST(test_setup_code)
 }
 
 // Odd art: no game is picked at first, and a pick stays on its game when the list is made again in a new order.
+TEST(test_help_snapshot)
+{
+    // A help snapshot carries the setup, the log's end and the reports, with none of the player's names in it
+    static Config c;
+    config_defaults(&c, g_app.paths);
+    char user[128] = "";
+    const char *slash = 0;
+    char profile[MAX_PATH] = "";
+    GetEnvironmentVariableA("USERPROFILE", profile, sizeof profile);
+    for (const char *p = profile; *p; p++)
+        if (*p == '\\') slash = p + 1;
+    if (slash) str_set(user, slash);
+    T(user[0]);
+    swprintf(c.save_dir.s, COUNT(c.save_dir.s), L"%hs\\Videos\\Clips", profile);
+    str_set(c.sgdb_key, "abcdef0123456789abcdef0123456789");
+    str_set(c.r2_account, "0123456789abcdef0123456789abcdef");
+    str_set(c.r2_access_key, "AKIDHELPTEST0123456789");
+    str_set(c.r2_public_url, "https://clips.example-player.net");
+    c.fps = 120;
+    static char log[8192];
+    i32 lw = 0;
+    lw += snprintf(log + lw, sizeof log - lw, "old line that falls off\n");
+    for (i32 i = 0; i < HELP_LOG_LINES - 2; i++) lw += snprintf(log + lw, sizeof log - lw, "line %d\n", i);
+    lw += snprintf(log + lw, sizeof log - lw, "share: uploaded %s\\Videos\\Clips\\Ace round.mp4 to "
+                   "https://clips.example-player.net/rekodr/AbCdEfGh12345678/clip.mp4?X-Amz-Signature=deadbeef1234 "
+                   "from 203.0.113.5 key AKIDHELPTEST0123456789\r\n", profile);
+    lw += snprintf(log + lw, sizeof log - lw, "account 0123456789abcdef0123456789abcdef last line\n");
+    static char out[HELP_MAX];
+    i32 n = help_snapshot(c, log, out, sizeof out);
+    T(n > 0 && n < HELP_MAX && (i32)strlen(out) == n);
+    static ScrubKnown k0;
+    T(strstr(out, "Rekodr " REKODR_VERSION) && strstr(out, "\n[setup code]\n" REKODR_VERSION));
+    T(strstr(out, "\nshare: uploaded C:\\Users\\<user>\\Videos\\Clips\\<file>.mp4 to <url> from <ip> key <name>\n"));
+    T(strstr(out, "\nfps = 120\n") && strstr(out, "\nsgdb_key = <set>\n"));
+    char hk[64];
+    scrub_text("Ctrl+Shift+F10 | save 30s", k0, hk, sizeof hk);
+    T(!strcmp(hk, "Ctrl+Shift+F10 | save 30s"));
+    T(strstr(out, "\n[log, the last ") && !strstr(out, "old line that falls off") && strstr(out, "\nline 0\n"));
+    T(strstr(out, "<account> last line\n") && strstr(out, "\n[recent reports]\n"));
+    char lower[128];
+    str_set(lower, user);
+    _strlwr_s(lower);
+    static char low[HELP_MAX];
+    str_set(low, out);
+    _strlwr_s(low);
+    T(!strstr(low, lower) && !strstr(out, "Ace round") && !strstr(out, "deadbeef") && !strstr(out, "203.0.113.5"));
+    T(!strstr(out, "AKIDHELPTEST") && !strstr(out, "abcdef0123") && !strstr(out, "example-player"));
+    T(!strstr(out, "AbCdEfGh12345678") && !strstr(out, "0123456789abcdef"));
+    bool ascii = true;
+    for (const char *p = out; *p; p++) ascii &= (u8)*p < 0x80;
+    T(ascii);
+    // An audio device's owner
+    static ScrubKnown k;
+    memset(&k, 0, sizeof k);
+    char dn[256];
+    help_device_name("Headphones (Sam's AirPods Pro)", k, dn, sizeof dn);
+    T(!strcmp(dn, "Headphones (<name>'s AirPods Pro)"));
+    help_device_name("Sam\x92s Buds", k, dn, sizeof dn);
+    T(!strcmp(dn, "<name>'s Buds"));
+    // Copied as text: a test copy writes the file and leaves the clipboard alone
+    Path keep_config = g_app.paths.config_dir;
+    wchar_t home[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH);
+    swprintf(g_app.paths.config_dir.s, COUNT(g_app.paths.config_dir.s), L"%s\\help-test", home);
+    T(is_test_copy() && home[0] && text_copy(out, L"help-snapshot.txt"));
+    Path f = path_join(g_app.paths.config_dir, L"help-snapshot.txt");
+    char *copied = read_file(f.s, 0);
+    T(copied && !strcmp(copied, out));
+    free(copied);
+    DeleteFileW(f.s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    g_app.paths.config_dir = keep_config;
+}
+
 TEST(test_art_pick)
 {
     const char *keys[] = {"d1", "s2", "d3"};

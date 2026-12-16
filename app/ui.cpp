@@ -789,10 +789,6 @@ static void ui_window_title(wchar_t *out, i32 cap, bool release, const char *com
     else swprintf(out, cap, L"%hs %hs dev%hs%hs", APP_NAME, REKODR_VERSION, commit[0] ? " " : "", commit);
 }
 
-#ifndef REKODR_COMMIT
-#define REKODR_COMMIT "" // build.bat passes the short commit; a build without git has none
-#endif
-
 static bool ui_init()
 {
     HINSTANCE inst = GetModuleHandleW(0);

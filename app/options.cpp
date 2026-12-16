@@ -7470,8 +7470,8 @@ static void sysinfo_text(char *out, i32 cap)
              r.cpu_fallback.s[0] ? " (the GPU encoder failed, so the CPU's)" : "");
 }
 
-// Dev builds: a setup code pasted from Discord read back (setup_code_read), each line with its flag: '!' lines (out
-// of range, in conflict, another version) in amber. Load into a test copy starts one with its settings
+// Dev builds: a setup code pasted from Discord, or a help snapshot (help.cpp) with one in it, read back
+// (setup_code_read), each line with its flag: '!' lines (out of range, in conflict, another version) in amber. Load into a test copy starts one with its settings
 // (setup_code_load). A test copy reads the code from setup_code_file, never the clipboard.
 static char g_code_out[64 * 1024], g_code_note[MAX_PATH + 64];
 static char *g_code_in;
@@ -7483,7 +7483,9 @@ static void opt_code_paste()
     g_code_in = 0;
     if (is_test_copy()) g_code_in = read_file(setup_code_file().s, 0);
     else if (const char *t = ImGui::GetClipboardText()) g_code_in = _strdup(t);
-static Config d;
+    if (char *in = g_code_in ? strstr(g_code_in, "\n[setup code]\n") : 0) // a help snapshot: the code in it
+        memmove(g_code_in, in + 14, strlen(in + 14) + 1);
+    static Config d;
     config_defaults(&d, g_app.paths);
     if (!g_code_in || !setup_code_read(g_code_in, d, g_code_out, sizeof g_code_out))
         snprintf(g_code_out, sizeof g_code_out, "!That isn't a setup code\n");
@@ -7573,6 +7575,76 @@ static void opt_recent_reports()
     opt_row_end();
 }
 
+// What's included, for a help code: the snapshot's exact text (help_snapshot_now), and Copy as text
+static char *g_help_look;
+static bool g_help_look_open;
+
+static void opt_help_dialog()
+{
+    if (g_help_look_open) ImGui::OpenPopup("What's included");
+    g_help_look_open = false;
+    if (!kit_dialog_begin("What's included")) return;
+    f32 w = kit_px(720);
+    ImGui::BeginChild("##helptext", ImVec2(w, kit_px(420)));
+    ImGui::PushTextWrapPos(w - kit_px(16));
+    ImGui::TextUnformatted(g_help_look ? g_help_look : "");
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    i32 r = kit_dialog_buttons("Copy as text", KIT_SECONDARY);
+    if (r > 0 && g_help_look) {
+        dev_click("help code", "copy text");
+        text_copy(g_help_look, L"help-snapshot.txt");
+    }
+    if (r != 0 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    kit_dialog_end();
+}
+
+// Help code: the snapshot (help.cpp) sent to the service, its ID copied. With no service, or when it couldn't go,
+// the button copies the text instead. What's included under it shows the text. Both wait for the look at each GPU
+// (the system info's), like the setup code.
+static void opt_help_row(LONG st, bool *send_asked, bool *look_asked)
+{
+    static u64 sent_at;
+    static LONG seen;
+    u64 now = GetTickCount64();
+    LONG hs = g_help.state;
+    if (hs == 2 && seen != 2) {
+        clipboard_text(g_help.id);
+        sent_at = now;
+    }
+    seen = hs;
+    bool shown = sent_at && now - sent_at < 2000, as_text = !g_gamedb.service[0] || hs == 3;
+    if (shown || hs == 1 || *send_asked) ui_wake(2);
+    f32 bw = ImMax(text_w(g_font, "Copy as text"), text_w(g_font, "Sending")) + dp(32);
+    f32 sh = g_font_small->FontSize, nh = g_font->FontSize;
+    opt_row_begin(0, 0, bw, dp(52));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 ty = floorf(g_row.y + (g_row.h - nh - dp(3) - sh) / 2);
+    opt_text_at(dl, g_font, ImVec2(g_row.x0, ty), COL_TEXT, "Help code", g_row.x1 - bw - dp(20));
+    const char *sub = !g_gamedb.service[0] ? "The service is off: copy it as text. "
+                      : hs == 3            ? "It couldn't be sent: copy it as text. "
+                                           : "An ID for Discord, kept 30 days. No keys or names. ";
+    f32 sx = g_row.x0 + text_w(g_font_small, sub);
+    opt_text_at(dl, g_font_small, ImVec2(g_row.x0, ty + nh + dp(3)), COL_DIM, sub, sx);
+    if (opt_link_at("##helplook", ImVec2(sx, ty + nh + dp(3)), "What's included") && st == SYSINFO_IDLE) {
+        dev_click("help code", "what's included");
+        *look_asked = true;
+        sysinfo_start();
+    }
+    ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - bw, opt_row_frame_y()));
+    const char *label = *send_asked || hs == 1 ? "Sending##helpcode"
+                        : shown                ? "Copied##helpcode"
+                        : as_text              ? "Copy as text##helpcode"
+                                               : "Get code##helpcode";
+    if (kit_button(label, KIT_SECONDARY, ImVec2(bw, 0), st == SYSINFO_IDLE && hs != 1)) {
+        dev_click("help code", as_text ? "copy text" : "get");
+        *send_asked = true;
+        sent_at = 0;
+        sysinfo_start();
+    }
+    opt_row_end();
+}
+
 static void opt_general_troubleshooting(Config &c)
 {
     opt_section("TROUBLESHOOTING");
@@ -7580,7 +7652,7 @@ static void opt_general_troubleshooting(Config &c)
     // System info and the setup code are copied once the look at each GPU (a worker's) is done, for whichever asked.
     // The buttons keep their size.
     static u64 copied_at, code_at;
-    static bool info_asked, code_asked;
+    static bool info_asked, code_asked, help_asked, look_asked;
     static i32 code_len; // the last code's length; over SETUP_CODE_FITS it isn't copied
     u64 now = GetTickCount64();
     LONG st = g_sysinfo.state;
@@ -7599,16 +7671,31 @@ static void opt_general_troubleshooting(Config &c)
             log_line("options: setup code of %d characters%s", code_len, ok ? " copied" : ", not copied");
             code_at = now;
         }
-        info_asked = code_asked = false;
+        if (help_asked) {
+            if (!g_gamedb.service[0] || g_help.state == 3 || !help_send()) {
+                char *text = help_snapshot_now();
+                bool ok = text && text_copy(text, L"help-snapshot.txt");
+                log_line("options: help snapshot%s copied as text", ok ? "" : " not");
+                free(text);
+                InterlockedCompareExchange(&g_help.state, 0, 3);
+            }
+        }
+        if (look_asked) {
+            free(g_help_look);
+            g_help_look = help_snapshot_now();
+            g_help_look_open = true;
+        }
+        info_asked = code_asked = help_asked = look_asked = false;
         InterlockedExchange(&g_sysinfo.state, SYSINFO_IDLE);
         st = SYSINFO_IDLE;
     }
     bool copied = copied_at && now - copied_at < 2000, code_shown = code_at && now - code_at < 2000;
     bool too_long = code_len > SETUP_CODE_FITS || (code_at && code_len <= 0);
     if (st == SYSINFO_LOOKING || copied || code_shown) ui_wake(2);
+    opt_help_row(st, &help_asked, &look_asked);
     f32 cw = ImMax(text_w(g_font, "Too long"), text_w(g_font, "Copying")) + dp(32);
     opt_row_begin("Setup code",
-                  too_long ? "Too long for one message: send the log and System info instead"
+                  too_long ? "Too long for one message: send a help code instead"
                            : "Your settings as one line to paste in Discord when asking for help. No keys or names",
                   cw);
     const char *code_label = code_asked ? "Copying##setupcode" : too_long ? "Too long##setupcode"
@@ -7657,6 +7744,7 @@ static void opt_general_troubleshooting(Config &c)
     }
     opt_card_end();
     opt_code_dialog();
+    opt_help_dialog();
 }
 
 static void opt_general_feedback(Config &c)
