@@ -5643,6 +5643,19 @@ static void options_automarks()
     if (marks) automarks_apply();                       // Tarkov's kill list
 }
 
+// Options at the Activity switch: Integrations scrolled to it, its row lit for a moment (the Timeline's rows menu)
+static bool g_opt_show_activity;
+static f64  g_opt_activity_lit; // ImGui time it was asked for
+static const f64 OPT_LIT_S = 1.5;
+
+static void options_show_activity()
+{
+    g_app.options.tab = OPT_INTEGRATIONS;
+    ui_show(SCREEN_OPTIONS);
+    g_opt_show_activity = true;
+    g_opt_activity_lit = ImGui::GetTime();
+}
+
 static void options_integrations()
 {
     Config &c = g_app.config;
@@ -5799,6 +5812,19 @@ static void options_integrations()
         log_line("options: front window %s", c.front_window ? "on" : "off");
         options_apply(0);
     }
+    ImVec2 busy0 = ImGui::GetCursorScreenPos();
+    static f32 busy_h; // the row's height, from the frame before
+    if (g_opt_show_activity) { // asked for from the Timeline: scrolled to, once
+        ImGui::SetScrollHereY(0.3f);
+        g_opt_show_activity = false;
+    }
+    f64 lit = ImGui::GetTime() - g_opt_activity_lit;
+    if (g_opt_activity_lit > 0 && lit < OPT_LIT_S && busy_h > 0) { // the row lit in the accent behind it, fading out
+        ImVec2 busy1(busy0.x + ImGui::GetContentRegionAvail().x, busy0.y + busy_h);
+        ImGui::GetWindowDrawList()->AddRectFilled(busy0, busy1, col32(COL_ACCENT, 0.25f * (f32)(1 - lit / OPT_LIT_S)),
+                                                  kit_px(6));
+        ui_wake(2);
+    }
     if (opt_row_toggle(BUSY_LABEL, "How much your keys and mouse are used, as a bar on the timeline", "##busy",
                        &c.input_busy)) {
         log_line("options: activity %s", c.input_busy ? "on" : "off");
@@ -5806,6 +5832,7 @@ static void options_integrations()
             word_list_toggle(c.timeline_show, sizeof c.timeline_show, BUSY_LAYER);
         options_apply(APPLY_BACKGROUND);
     }
+    busy_h = ImGui::GetCursorScreenPos().y - busy0.y;
     {
         // How fine the Activity bar is: a value each step. Greyed while Activity is off, so nothing below moves.
         static const char *steps[] = {"1 s", "0.5 s", "0.25 s", "0.1 s"};

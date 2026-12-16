@@ -5891,6 +5891,28 @@ TEST(test_timeline_fit)
     tl.sel_in = in, tl.sel_out = out, tl.follow = follow;
 }
 
+// The Activity row shows only while Activity is recorded, whatever timeline_show says; then it follows it
+TEST(test_timeline_activity_row_needs_recording)
+{
+    static Config cfg;
+    cfg = {};
+    static Layer l;
+    l = {};
+    l.kind = LAYER_VALUE;
+    str_set(l.name, BUSY_LAYER);
+    word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, BUSY_LAYER);
+    cfg.input_busy = false;
+    T(!tl_data_shown(cfg, l));
+    cfg.input_busy = true;
+    T(tl_data_shown(cfg, l));
+    word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, BUSY_LAYER);
+    T(!tl_data_shown(cfg, l));
+    str_set(l.name, "Front window"); // other layers don't depend on it
+    word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, "Front window");
+    cfg.input_busy = false;
+    T(tl_data_shown(cfg, l));
+}
+
 // \ shows the whole buffer and, pressed again, the view before it exactly; a zoom or pan in between makes the next
 // press show the whole buffer again. Shift+\ shows 15 s around the playhead, even one out of view. Ctrl+\ shows In to
 // Out as the bar's button does and, again, the view before; with no In/Out it does nothing.

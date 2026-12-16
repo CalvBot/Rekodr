@@ -5634,8 +5634,11 @@ static void tl_drawn_free()
     g_tl_data.at_ms = 0;
 }
 
+// A layer's row: switched on in timeline_show, and Activity only while it's recorded (Options), whatever older
+// footage holds
 static bool tl_data_shown(const Config &cfg, const Layer &l)
 {
+    if (!strcmp(l.name, BUSY_LAYER) && !cfg.input_busy) return false;
     return l.kind != LAYER_INPUT && word_list_has(cfg.timeline_show, l.name);
 }
 
@@ -5756,8 +5759,8 @@ static u32 tl_busy_colour(f64 v)
 // The Activity layer as a bar filling the band, each column its samples' average over it (busy_mean): zoomed in, a
 // sample spans columns and each shows it; zoomed out, a column evens out the many it holds. A column with no sample
 // in it (not recorded then) is left empty. Returns the value under `mouse_x` in `*hover` (NAN when none there). With
-// nothing recorded in view the row is a faint dotted line, and `*empty` says why for the box by the mouse: recording
-// it is off (Options > Activity), or it was off or Rekodr wasn't running when this footage was recorded.
+// nothing recorded in view the row is a faint dotted line, and `*empty` says so for the box by the mouse (it shows
+// only while Activity is recorded: tl_data_shown).
 static void tl_draw_busy(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, f64 *hover,
                          const char **empty)
 {
@@ -5774,7 +5777,7 @@ static void tl_draw_busy(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s,
         if (mouse_x >= x && mouse_x < x + wstep) *hover = v;
     }
     if (any) return;
-    *empty = g_app.config.input_busy ? "no activity recorded here" : "off: turn it on in Options";
+    *empty = "no activity recorded here";
     f32 mid = floorf(y + h / 2), dot = ImMax(1.f, floorf(1 * s));
     for (f32 x = c.x0 + 2 * s; x < c.x1; x += 6 * s)
         c.dl->AddRectFilled(ImVec2(x, mid), ImVec2(ImMin(x + 2 * s, c.x1), mid + dot), col32(COL_FAINT));
@@ -6203,7 +6206,10 @@ static void tl_pin_flip()
     log_line("timeline: pin active %s", cfg.timeline_pin ? "on" : "off");
 }
 
-// The rows menu's items: which data rows the timeline shows, ticked when shown
+static void options_show_activity(); // options.cpp
+
+// The rows menu's items: which data rows the timeline shows, ticked when shown. Activity, while it isn't recorded,
+// is greyed out; a click on it opens Options at the switch that records it.
 static void tl_rows_items()
 {
     Config &cfg = g_app.config;
@@ -6219,8 +6225,22 @@ static void tl_rows_items()
     toggle("Sessions", "Sessions");
     Layer heads[LAYER_MAX];
     i32 n = layers_heads(heads, LAYER_MAX);
-    for (i32 i = 0; i < n; i++)
-        if (heads[i].kind != LAYER_INPUT) toggle(heads[i].name, heads[i].label);
+    for (i32 i = 0; i < n; i++) {
+        if (heads[i].kind == LAYER_INPUT) continue;
+        if (strcmp(heads[i].name, BUSY_LAYER) || cfg.input_busy) {
+            toggle(heads[i].name, heads[i].label);
+            continue;
+        }
+        ImGui::BeginDisabled();
+        kit_menu_item("", heads[i].label);
+        ImGui::EndDisabled();
+        kit_tip("Off in Options: click to turn it on there");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            log_line("timeline: row %s is off in Options: showing it there", heads[i].name);
+            ImGui::CloseCurrentPopup();
+            options_show_activity();
+        }
+    }
 }
 
 static void tl_menus()
