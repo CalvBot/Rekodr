@@ -8801,6 +8801,11 @@ TEST(test_fonts)
         T(!strcmp(ini, "O"));
         game_initials("  -the (last) of us", ini);
         T(!strcmp(ini, "TL"));
+        char dashed[32] = "Doom ";
+        ImTextCharToUtf8(dashed + strlen(dashed), 0x2013); // an en dash between words isn't one
+        strcat(dashed, " Eternal");
+        game_initials(dashed, ini);
+        T(!strcmp(ini, "DE"));
         game_initials(mir, ini); // a word in Cyrillic: its whole first letter
         T(strlen(ini) == 2 && !memcmp(ini, mir, 2));
         game_initials("", ini);
@@ -11479,6 +11484,10 @@ TEST(test_mcpack)
         T(!art_retried("ntestnone", true) && art_retried("ntestnone", false) && !art_none_unretried("ntestnone", fa));
         fa.nFileSizeLow = 300;
         T(!art_none_unretried("ntestother", fa));
+        // Once the list is full every game counts as asked again, so none is asked on every look
+        fa.nFileSizeLow = 2;
+        g_art_retried.count = COUNT(g_art_retried.ids);
+        T(art_retried("ntestfull", true) && !art_none_unretried("ntestfull", fa));
         g_art_retried.count = keep_retried;
     }
 

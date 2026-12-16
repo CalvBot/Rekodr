@@ -963,7 +963,9 @@ static void game_initials(const char *name, char out[16])
         unsigned int ch = 0;
         i32 len = ImTextCharFromUtf8(&ch, c, 0);
         if (len <= 0) break;
-        bool letter = ch >= 0x80 || isalnum((u8)*c);
+        // Letters and digits: any other character, but punctuation and spaces (U+00A0-00BF, U+2000-206F, U+3000-303F)
+        bool letter = ch < 0x80 ? isalnum((u8)*c) != 0
+                                : !(ch <= 0xbf || (ch >= 0x2000 && ch <= 0x206f) || (ch >= 0x3000 && ch <= 0x303f));
         if (letter && start) {
             for (i32 k = 0; k < len && n < 14; k++) out[n++] = len == 1 ? (char)toupper((u8)c[k]) : c[k];
             words++;

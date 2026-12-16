@@ -2426,15 +2426,16 @@ static i32 gamedb_want_at(const char *id, GameArt kind)
 
 // The games kept as having no pictures ("{}") that were asked about again this run. Each is asked again once a run,
 // however lately it was asked, so a game the service has learned of since gets its art without waiting a day.
-// With `mark`, `id` is being asked now. True if it was asked this run. Any thread.
+// With `mark`, `id` is being asked now. True if it was asked this run, and for every game once the list is full, so
+// none is asked again on every look. Any thread.
 static struct { SRWLOCK lock; char ids[256][48]; i32 count; } g_art_retried = {SRWLOCK_INIT};
 static bool art_retried(const char *id, bool mark)
 {
     AcquireSRWLockExclusive(&g_art_retried.lock);
     bool found = false;
     for (i32 i = 0; i < g_art_retried.count && !found; i++) found = !strcmp(g_art_retried.ids[i], id);
-    if (!found && mark && g_art_retried.count < COUNT(g_art_retried.ids))
-        str_set(g_art_retried.ids[g_art_retried.count++], id);
+    if (!found && g_art_retried.count >= COUNT(g_art_retried.ids)) found = true;
+    else if (!found && mark) str_set(g_art_retried.ids[g_art_retried.count++], id);
     ReleaseSRWLockExclusive(&g_art_retried.lock);
     return found;
 }
