@@ -715,3 +715,91 @@ TEST(test_share_link_coming)
     g_r2.loaded = keep_loaded;
     g_app.paths = keep;
 }
+
+// A bucket that stores or moves files as Infrequent Access (no free tier: a single write bills) stops an upload
+// after the room check and before anything is written to it; one whose class can't be read stops it too. A
+// Standard one lets it go.
+static i32 g_class_mode; // 0 Standard, 1 the bucket on IA, 2 an IA rule, 3 the bucket can't be read
+TEST(test_share_class_stop)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-class-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    g_r2.count = 0;
+    g_r2.loaded = false;
+    R2Fetched keep_fetched = g_r2.fetched;
+    i64 keep_usage = g_r2.usage_us;
+    i8 keep_signed = g_r2.signed_in;
+    char keep_access[sizeof g_r2.access];
+    memcpy(keep_access, g_r2.access, sizeof keep_access);
+    i64 keep_until = g_r2.access_until_us;
+    bool keep_ia = g_r2.ia;
+    g_r2.fetched = {};
+    g_r2.fetched.account_bytes = 0;
+    g_r2.usage_us = 1;
+    g_r2.signed_in = 1;
+    str_set(g_r2.access, "test-access");
+    g_r2.access_until_us = now_us() + 3600ll * 1000000;
+    r2_net_fake = net_fake;
+    r2_api_fake = [](const char *method, const char *where, const char *, char *resp, i32 cap) -> u32 {
+        const char *v4 = strstr(where, "/client/v4");
+        const char *path = v4 ? v4 + 10 : where;
+        if (!strcmp(method, "GET") && !strcmp(path, "/accounts/acct/r2/buckets/bucket/lifecycle"))
+            return snprintf(resp, cap, "{\"result\":{\"rules\":[%s]}}", g_class_mode == 2 ?
+                            "{\"id\":\"cold\",\"storageClassTransitions\":[{\"storageClass\":"
+                            "\"InfrequentAccess\"}]}" : ""), 200;
+        if (!strcmp(method, "GET") && !strcmp(path, "/accounts/acct/r2/buckets/bucket") && g_class_mode != 3)
+            return snprintf(resp, cap, "{\"result\":{\"name\":\"bucket\",\"storage_class\":\"%s\"}}",
+                            g_class_mode == 1 ? "InfrequentAccess" : "Standard"), 200;
+        snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"no route\"}]}");
+        return 404;
+    };
+    R2Conf conf = {"acct", "key", "secret", "bucket", "https://clips.example"};
+    Path file = path_join(g_app.paths.config_dir, L"copy.mp4");
+    for (i32 mode = 1; mode <= 4; mode++) {
+        g_class_mode = mode == 4 ? 0 : mode;
+        g_r2.ia = false;
+        HANDLE h = CreateFileW(file.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        DWORD wrote = 0;
+        WriteFile(h, "clip", 4, &wrote, 0);
+        CloseHandle(h);
+        R2Task t = {};
+        t.kind = R2_T_UPLOAD;
+        t.conf = conf;
+        t.file = file;
+        t.slot = r2_new_job();
+        u32 id = g_r2.jobs[t.slot].id;
+        g_net = {};
+        r2_run_upload(t);
+        R2Job r = r2_job(id);
+        if (mode == 4) { // Standard: the clip goes up
+            T(r.state == R2_DONE && net_count("PUT rekodr/") >= 1 && !g_r2.ia);
+            continue;
+        }
+        T(r.state == R2_FAILED && !r.url[0]);
+        T(mode == 3 ? strstr(r.error, "storage class") != 0 : !strcmp(r.error, R2_IA_STOP));
+        T(g_r2.ia == (mode != 3));
+        T(net_count("PUT rekodr/") == 0 && net_count("POST rekodr/") == 0); // nothing was written
+        T(!path_exists(file.s));
+    }
+
+    r2_net_fake = 0;
+    r2_api_fake = 0;
+    g_class_mode = 0;
+    g_r2.ia = keep_ia;
+    g_r2.signed_in = keep_signed;
+    memcpy(g_r2.access, keep_access, sizeof keep_access);
+    g_r2.access_until_us = keep_until;
+    g_r2.fetched = keep_fetched;
+    g_r2.usage_us = keep_usage;
+    DeleteFileW(file.s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    g_r2.count = 0;
+    g_r2.loaded = false;
+    g_app.paths = keep;
+}
