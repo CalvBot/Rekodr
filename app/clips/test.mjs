@@ -11,7 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), 'rekodr-worker-'));
 writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';") +
               '\nexport { presign };\n');
 const FORMAT = +/const FORMAT = (\d+);/.exec(src)[1];
-const { default: worker, presign, DayCount } = await import(pathToFileURL(join(dir, 'worker.mjs')).href);
+const { default: worker, presign, DayCount, Gate } = await import(pathToFileURL(join(dir, 'worker.mjs')).href);
 rmSync(dir, { recursive: true, force: true });
 
 let checks = 0, failed = 0;
@@ -251,6 +251,145 @@ await noteOf('/Japanese00000000', bot);
 await noteOf('/OldFormat0000000', bot);
 T(!files['rekodr/Japanese00000000/discord-page.txt'] && !files['rekodr/OldFormat0000000/discord-page.txt'],
   'an old clip or none is never noted');
+
+// The app's writes, through /_s3/ with its upload key: a made-up bucket with uploads in parts, and the Gate as a
+// Durable Object with its own storage. Every file goes in as Standard; the Gate says no before the bytes are sent.
+const wfiles = new Map(), wparts = new Map(), classes = [];
+let wn = 0;
+const wobj = (k, b) => ({ key: k, size: b.length, etag: `e${b.length}`, httpEtag: `"e${b.length}"`,
+                          uploaded: new Date(), body: new Blob([b]).stream() });
+const wbytes = async v => (typeof v === 'string' ? enc(v) : new Uint8Array(await new Response(v).arrayBuffer()));
+const wbucket = {
+  async head(k) { return wfiles.has(k) ? wobj(k, wfiles.get(k)) : null; },
+  async get(k) { return wfiles.has(k) ? wobj(k, wfiles.get(k)) : null; },
+  async put(k, v, o) {
+    classes.push(o?.storageClass);
+    const h = o?.onlyIf instanceof Headers ? o.onlyIf : new Headers();
+    if (h.get('If-None-Match') === '*' && wfiles.has(k)) return null;
+    if (h.has('If-Match') && (!wfiles.has(k) || `"e${wfiles.get(k).length}"` !== h.get('If-Match'))) return null;
+    const b = await wbytes(v);
+    wfiles.set(k, b);
+    return wobj(k, b);
+  },
+  async delete(k) { wfiles.delete(k); },
+  async list() { return { objects: [...wfiles].map(([k, b]) => wobj(k, b)), truncated: false }; },
+  async createMultipartUpload(k, o) {
+    classes.push(o?.storageClass);
+    const id = `u${++wn}`;
+    wparts.set(id, { k, parts: {} });
+    return { uploadId: id };
+  },
+  resumeMultipartUpload(k, id) {
+    return {
+      async uploadPart(p, body) {
+        wparts.get(id).parts[p] = await wbytes(body);
+        return { partNumber: p, etag: `p${p}` };
+      },
+      async complete(parts) {
+        const u = wparts.get(id), all = parts.map(p => u.parts[p.partNumber]);
+        const b = new Uint8Array(all.reduce((t, x) => t + x.length, 0));
+        let at = 0;
+        for (const x of all) b.set(x, (at += x.length) - x.length);
+        wfiles.set(k, b);
+        wparts.delete(id);
+        return wobj(k, b);
+      },
+      async abort() { wparts.delete(id); },
+    };
+  },
+};
+const gstore = new Map();
+const gstate = { storage: { get: async k => gstore.get(k),
+                            put: async (k, v) => void gstore.set(k, structuredClone(v)) },
+                 blockConcurrencyWhile: f => f() };
+const KEY = 'k'.repeat(64);
+const wenv = { ...env, BUCKET: wbucket, UPLOAD_KEY: KEY, CAP_BYTES: '1000' };
+let gate = new Gate(gstate, wenv);
+wenv.GATE = { idFromName: () => 'gate', get: () => ({ fetch: (u, i) => gate.fetch(new Request(u, i)) }) };
+const w = (method, path, headers = {}, body, key = KEY) => worker.fetch(new Request(host + path, {
+  method, body, duplex: 'half', headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...headers } }),
+  wenv, ctx);
+const put = (path, n, extra = {}) => w('PUT', path, { 'Content-Length': String(n), ...extra }, 'x'.repeat(n));
+
+// Without the key, or with another, or outside rekodr/: an empty 404, and nothing written
+for (const [what, r] of [['no key', await put('/_s3/rekodr/a.txt', 1, { Authorization: '' })],
+                         ['wrong key', await w('PUT', '/_s3/rekodr/a.txt', { 'Content-Length': '1' }, 'x',
+                                               'j'.repeat(64))],
+                         ['outside rekodr/', await put('/_s3/other/a.txt', 1)],
+                         ['up a folder', await put('/_s3/rekodr/../a.txt', 1)]])
+  T(r.status === 404 && (await r.text()) === '', `upload refused: ${what}`);
+T(wfiles.size === 0 && classes.length === 0, 'nothing written without the key');
+
+// A whole file: in, as Standard, while it fits; one that would pass the cap is refused before it's written
+let wr = await put('/_s3/rekodr/a.txt', 600);
+T(wr.status === 200 && wr.headers.get('ETag') === '"e600"' && wfiles.get('rekodr/a.txt').length === 600, 'a file');
+wr = await put('/_s3/rekodr/b.txt', 401);
+T(wr.status === 507 && (await wr.text()).includes('<Code>RekodrBucketFull</Code>') && !wfiles.has('rekodr/b.txt'),
+  'past the cap: refused, nothing written');
+T((await put('/_s3/rekodr/a.txt', 1000)).status === 200, 'a file replaced counts its old size out');
+T((await put('/_s3/rekodr/a.txt', 1001)).status === 507, 'never past the cap');
+// A body that isn't its Content-Length isn't kept
+wr = await w('PUT', '/_s3/rekodr/c.txt', { 'Content-Length': '5' }, 'x'.repeat(4));
+T(wr.status >= 400 && !wfiles.has('rekodr/c.txt'), 'a short body is dropped');
+T((await w('DELETE', '/_s3/rekodr/a.txt')).status === 204 && !wfiles.has('rekodr/a.txt') && gate.s.stored === 0,
+  'a delete gives its room back');
+
+// The upload lock: If-None-Match: * once, If-Match on its ETag
+T((await put('/_s3/.rekodr-lock', 3, { 'If-None-Match': '*' })).status === 200, 'lock taken');
+T((await put('/_s3/.rekodr-lock', 3, { 'If-None-Match': '*' })).status === 412, 'lock held');
+T((await put('/_s3/.rekodr-lock', 3, { 'If-Match': '"e9"' })).status === 412 &&
+  (await put('/_s3/.rekodr-lock', 3, { 'If-Match': '"e3"' })).status === 200, 'lock renewed on its ETag');
+wr = await w('GET', '/_s3/.rekodr-lock');
+T(wr.status === 200 && (await wr.text()) === 'xxx' && wr.headers.get('ETag') === '"e3"', 'lock read');
+
+// In parts: the whole size is asked for first, held as room, and no part may carry more than it
+wr = await w('POST', '/_s3/rekodr/v.mp4?uploads=', {});
+T(wr.status === 400, 'an upload in parts needs its size');
+wr = await w('POST', '/_s3/rekodr/v.mp4?uploads=', { 'x-rekodr-size': '998' });
+T(wr.status === 507, 'an upload in parts past the cap is refused at its start');
+wr = await w('POST', '/_s3/rekodr/v.mp4?uploads=', { 'x-rekodr-size': '600', 'Content-Type': 'video/mp4' });
+const up = /<UploadId>([^<]+)<\/UploadId>/.exec(await wr.text())?.[1];
+T(wr.status === 200 && up, 'an upload in parts begins');
+T((await w('POST', '/_s3/rekodr/w.mp4?uploads=', { 'x-rekodr-size': '500' })).status === 507,
+  "a second upload can't take room the first holds");
+const part = (n, len) => w('PUT', `/_s3/rekodr/v.mp4?partNumber=${n}&uploadId=${up}`,
+                           { 'Content-Length': String(len) }, 'v'.repeat(len));
+T((await part(1, 400)).headers.get('ETag') === '"p1"', 'a part');
+T((await part(2, 201)).status === 507, 'a part past the size it began with is refused');
+T((await part(2, 200)).status === 200, 'the last part');
+wr = await w('GET', '/_s3/?uploads=');
+T((await wr.text()).includes(`<UploadId>${up}</UploadId>`), 'unfinished uploads listed');
+wr = await w('POST', `/_s3/rekodr/v.mp4?uploadId=${up}`, {}, '<CompleteMultipartUpload><Part><PartNumber>1' +
+             '</PartNumber><ETag>"p1"</ETag></Part><Part><PartNumber>2</PartNumber><ETag>"p2"</ETag></Part>' +
+             '</CompleteMultipartUpload>');
+T(wr.status === 200 && wfiles.get('rekodr/v.mp4').length === 600 && gate.s.stored === 603 &&
+  !Object.keys(gate.s.open).length, 'finished: counted at its real size');
+wr = await w('POST', '/_s3/rekodr/x.mp4?uploads=', { 'x-rekodr-size': '10' });
+const up2 = /<UploadId>([^<]+)<\/UploadId>/.exec(await wr.text())[1];
+T((await w('DELETE', `/_s3/rekodr/x.mp4?uploadId=${up2}`)).status === 204 && !wparts.has(up2) &&
+  !gate.s.open[up2], 'an abort drops the parts and the room');
+T(classes.length && classes.every(c => c === 'Standard'), 'everything written as Standard');
+
+// The bucket's list, in ListObjectsV2's shape
+wr = await w('GET', '/_s3/?list-type=2');
+const listed = await wr.text();
+T(listed.includes('<Key>rekodr/v.mp4</Key><Size>600</Size>') && listed.includes('<IsTruncated>false</IsTruncated>'),
+  'the bucket listed');
+
+// Kept across a restart; the day's bytes and the month's writes have caps of their own
+gate = new Gate(gstate, wenv);
+T((await put('/_s3/rekodr/d.txt', 397)).status === 200 && (await put('/_s3/rekodr/e.txt', 1)).status === 507,
+  'the count survives a restart');
+const s0 = gstore.get('s');
+gstore.set('s', { ...s0, writes: +/const WRITES_CAP = (\d+);/.exec(src)[1] });
+gate = new Gate(gstate, wenv);
+T((await put('/_s3/rekodr/d.txt', 1)).status === 507, "the month's writes cap");
+gstore.set('s', { ...s0, dayBytes: 50e9 });
+gate = new Gate(gstate, wenv);
+T((await put('/_s3/rekodr/d.txt', 1)).status === 507, "the day's bytes cap");
+gstore.set('s', s0);
+gate = new Gate(gstate, { ...wenv, CAP_BYTES: '20000000000' });
+T(gate.cap() === 9.9e9 && new Gate(gstate, { ...wenv, CAP_BYTES: '' }).cap() === 0, 'the cap is never above 9.9 GB');
 
 console.log(`${checks} worker checks, ${failed} failed`);
 process.exit(failed ? 1 : 0);
