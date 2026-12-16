@@ -521,6 +521,14 @@ static const Command COMMANDS[] = {
     // session-save <id>: an unsaved session saved, as its Save does
     {"session-save", false, [](const char *, char *arg) { sessions_save((u32)strtoul(arg, 0, 10)); }},
     {"pause", false, command_pause},
+    // toast-png <file>: the open toast as a PNG, in a test copy only (toast.cpp)
+    {"toast-png", true,
+     [](const char *, char *arg) {
+         wchar_t w[MAX_PATH];
+         utf8_to_wide(trim(arg), w, COUNT(w));
+         if (!is_test_copy()) log_line("toast-png: only in a test copy");
+         else if (!toast_png(w)) log_line("toast-png: no toast open, or %s couldn't be written", trim(arg));
+     }},
     // uitest <script>: a scripted UI test, in a test copy only (uitest.cpp)
     {"uitest", false, [](const char *, char *arg) { uit_start(arg); }},
     {"resume", false, command_pause},

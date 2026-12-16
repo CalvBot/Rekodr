@@ -1316,7 +1316,7 @@ static void toast_marker(i64 t_us)
     if (!toast_monitor(&work, &corner, 0) || !toast_window(t)) return;
     if (t.open) toast_marker_close(true); // one being described already: it keeps what it has
     HWND front = GetForegroundWindow();
-    t.before = front == t.hwnd ? 0 : front;
+    t.before = front == t.hwnd || is_test_copy() ? 0 : front;
     t.marker = t_us;
     t.colour = 0;
     char when[64];
@@ -1326,7 +1326,76 @@ static void toast_marker(i64 t_us)
     SetWindowTextW(t.edit, L"");
     toast_place(t, work, corner);
     t.open = true;
-    ShowWindow(t.hwnd, SW_SHOW);
+    ShowWindow(t.hwnd, is_test_copy() ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (is_test_copy()) return; // a test copy never takes the keyboard
     SetForegroundWindow(t.hwnd);
     SetFocus(t.edit);
+}
+
+// `toast-png <file>`, in a test copy: the open toast (Clip saved first, then the marker's, then Session ended) as
+// it draws itself, written as a PNG. A toast past every monitor (off_screen) still draws into its own bitmap, which
+// PrintWindow can't read back (the pill is a layered window), so this draws it again into a bitmap of its own:
+// the pill with its alpha, the others opaque with their dial. False when no toast is open or the file can't be
+// written.
+static bool toast_png(const wchar_t *file)
+{
+    Toast *t = 0;
+    Toast *all[] = {&g_toast_saved, &g_toast_marker, &g_toast_session};
+    for (Toast *o : all)
+        if (!t && o->open && o->hwnd) t = o;
+    if (!t) return false;
+    RECT r;
+    if (t->pill ? !GetWindowRect(t->hwnd, &r) : !GetClientRect(t->hwnd, &r)) return false;
+    i32 w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return false;
+    HDC screen = GetDC(0);
+    u32 *px = 0;
+    HBITMAP bmp = 0;
+    if (t->pill) {
+        bmp = toast_pill_bitmap(*t, screen, w, h, &px);
+        for (i32 i = 0; bmp && i < w * h; i++) { // premultiplied there, straight in a PNG
+            u32 a = px[i] >> 24, c = px[i];
+            if (a && a < 255)
+                px[i] = a << 24 | (((c >> 16) & 0xff) * 255 / a) << 16 | (((c >> 8) & 0xff) * 255 / a) << 8 |
+                        (c & 0xff) * 255 / a;
+        }
+    } else {
+        BITMAPINFO bi = {};
+        bi.bmiHeader = {sizeof bi.bmiHeader, w, -h, 1, 32, BI_RGB};
+        bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, (void **)&px, 0, 0);
+        if (bmp) {
+            HDC dc = CreateCompatibleDC(screen);
+            HGDIOBJ old = SelectObject(dc, bmp);
+            RECT all = {0, 0, w, h};
+            toast_draw(*t, dc, dc, all);
+            if (toast_quiet(*t) && !t->brief && !toast_sharing(*t)) toast_draw_dial(*t, dc, dc);
+            GdiFlush();
+            SelectObject(dc, old);
+            DeleteDC(dc);
+            for (i32 i = 0; i < w * h; i++) px[i] |= 0xff000000; // GDI leaves the alpha 0
+        }
+    }
+    ReleaseDC(0, screen);
+    if (!bmp) return false;
+    IWICImagingFactory *wic = 0;
+    IWICStream *stream = 0;
+    IWICBitmapEncoder *enc = 0;
+    IWICBitmapFrameEncode *frame = 0;
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+              SUCCEEDED(wic->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(file, GENERIC_WRITE)) &&
+              SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, 0, &enc)) &&
+              SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+              SUCCEEDED(enc->CreateNewFrame(&frame, 0)) &&
+              SUCCEEDED(frame->Initialize(0)) && SUCCEEDED(frame->SetSize(w, h)) &&
+              SUCCEEDED(frame->SetPixelFormat(&fmt)) && IsEqualGUID(fmt, GUID_WICPixelFormat32bppBGRA) &&
+              SUCCEEDED(frame->WritePixels(h, w * 4, w * h * 4, (BYTE *)px)) && SUCCEEDED(frame->Commit()) &&
+              SUCCEEDED(enc->Commit());
+    if (frame) frame->Release();
+    if (enc) enc->Release();
+    if (stream) stream->Release();
+    if (wic) wic->Release();
+    DeleteObject(bmp);
+    log_line("toast-png: %s %ls (%dx%d%s)", ok ? "wrote" : "couldn't write", file, w, h, t->pill ? ", the pill" : "");
+    return ok;
 }

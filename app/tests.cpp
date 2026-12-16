@@ -476,6 +476,63 @@ TEST(test_off_screen_windows)
     SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
 }
 
+// The PNG toast-png writes: w x h, and how many of its pixels are opaque and how many aren't black
+static bool png_look(const wchar_t *file, UINT *w, UINT *h, i32 *opaque, i32 *lit)
+{
+    IWICImagingFactory *wic = 0;
+    IWICBitmapDecoder *dec = 0;
+    IWICBitmapFrameDecode *frame = 0;
+    IWICFormatConverter *conv = 0;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+              SUCCEEDED(wic->CreateDecoderFromFilename(file, 0, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &dec)) &&
+              SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(w, h)) &&
+              SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+              SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, 0, 0,
+                                         WICBitmapPaletteTypeCustom));
+    *opaque = *lit = 0;
+    if (ok) {
+        u32 *px = (u32 *)malloc((size_t)*w * *h * 4);
+        ok = px && SUCCEEDED(conv->CopyPixels(0, *w * 4, *w * *h * 4, (BYTE *)px));
+        for (UINT i = 0; ok && i < *w * *h; i++) *opaque += px[i] >> 24 == 255, *lit += (px[i] & 0xffffff) != 0;
+        free(px);
+    }
+    if (conv) conv->Release();
+    if (frame) frame->Release();
+    if (dec) dec->Release();
+    if (wic) wic->Release();
+    return ok;
+}
+
+// toast-png: an open toast past every monitor written as it draws, the whole Clip saved opaque with its picture,
+// the small pill with clear corners; none open writes nothing
+TEST(test_toast_png)
+{
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    char had[16] = {};
+    bool set = GetEnvironmentVariableA("REKODR_MONITOR", had, sizeof had) != 0;
+    SetEnvironmentVariableA("REKODR_MONITOR", "off");
+    wchar_t temp[MAX_PATH], png[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(png, MAX_PATH, L"%srekodr-test-toast-%u.png", temp, GetCurrentProcessId());
+    T(!toast_png(png) && GetFileAttributesW(png) == INVALID_FILE_ATTRIBUTES);
+    UINT w = 0, h = 0;
+    i32 opaque = 0, lit = 0;
+    toast_saved_show(SAVE_CLIP, "C:\\nowhere\\clip.mp4", false, "");
+    RECT r = {};
+    T(g_toast_saved.open && GetWindowRect(g_toast_saved.hwnd, &r) && !MonitorFromRect(&r, MONITOR_DEFAULTTONULL));
+    T(toast_png(png) && png_look(png, &w, &h, &opaque, &lit));
+    T(w > 100 && h > 40 && opaque == (i32)(w * h) && lit > (i32)(w * h) / 2);
+    toast_hide(g_toast_saved);
+    DeleteFileW(png);
+    toast_saved_show(SAVE_CLIP, "C:\\nowhere\\clip.mp4", true, "");
+    T(g_toast_saved.open && g_toast_saved.pill);
+    T(toast_png(png) && png_look(png, &w, &h, &opaque, &lit));
+    T(w > h && h > 10 && opaque < (i32)(w * h) && opaque > (i32)(w * h) / 2); // round ends: its corners clear
+    toast_hide(g_toast_saved);
+    DeleteFileW(png);
+    SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
+}
+
 // Report IDs: the version (with d from a dev build), a dash and six of the alphabet with no 0, O, 1 or I; the ones
 // sent are listed newest first, five kept, and read back after a restart
 TEST(test_report_ids)
