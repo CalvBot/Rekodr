@@ -6939,9 +6939,11 @@ static void screen_timeline()
             if (saved[i].session ? show_sessions : show_clips) saved[kept++] = saved[i];
         saved_count = kept;
     }
+    // Kept through a press that hasn't moved, so its release (a click) still knows the save
     i32 saved_hit = -1;
-    if (ImGui::IsWindowHovered() && io.MousePos.y >= y_saved - 2 * s && io.MousePos.y < y_saved + saved_h + 2 * s &&
-        io.MousePos.x >= c.x0 && io.MousePos.x <= c.x1 && tl.drag == TL_DRAG_NONE) {
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && io.MousePos.y >= y_saved - 2 * s &&
+        io.MousePos.y < y_saved + saved_h + 2 * s && io.MousePos.x >= c.x0 && io.MousePos.x <= c.x1 &&
+        (tl.drag == TL_DRAG_NONE || !tl.dragged)) {
         i64 t = tl_t(c, io.MousePos.x), slack = (i64)(3 * s / c.px_per_us); // tiny clips stay clickable
         for (i32 i = saved_count - 1; i >= 0 && saved_hit < 0; i--)
             if (t >= saved[i].a - slack && t <= saved[i].z + slack) saved_hit = i;
@@ -7252,7 +7254,7 @@ static void screen_timeline()
             ImGui::OpenPopup("##marknote");
         } else if (tl.drag == TL_DRAG_PAN && click && saved_hit >= 0) {
             i32 c = lib_find_file(saved[saved_hit].path); // the Library's menu, once it lists the save
-            if (c >= 0) lib_item_menu_open(g_app.library.items[c]);
+            if (c >= 0) lib_item_menu_open(g_app.library.items[c], true);
         } else if (tl.drag == TL_DRAG_PAN && click && has_sel && mouse_t >= tl.sel_in && mouse_t <= tl.sel_out) {
             ImGui::OpenPopup("##selmenu"); // a right click on the selection
         } else if (tl.drag == TL_DRAG_MARK && click && mark_hit >= 0 && mark_crowd[mark_hit] > 1) {

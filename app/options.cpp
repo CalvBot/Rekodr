@@ -3598,18 +3598,55 @@ static i32 opt_space_hit(const OptSpace &v, f32 x0, f32 w, i64 scale, f32 mx)
     return -1;
 }
 
-// A link's block was right-clicked: its confirm is for that link, even when the bar is read again under it.
+// A link's block was right-clicked: its menu is for that link, even when the bar is read again under it.
 static void opt_space_pick(i32 i)
 {
     g_space_menu = g_space.s[i];
-    dev_click("options", "space", "delete link");
+    dev_click("options", "space", "clip menu");
+}
+
+// A block's menu: Open in player and Show in Library (when the library has the clip), Copy link, and Delete link,
+// which opens the Share menu's confirm.
+static void opt_space_menu()
+{
+    const R2Share &s = g_space_menu;
+    bool del = false;
+    kit_popup_style_push(6);
+    if (ImGui::BeginPopup("space_clip_menu")) {
+        f32 w = kit_px(220);
+        bool have = lib_item_index(s.lib_key) >= 0;
+        ImGui::BeginDisabled(!have);
+        if (kit_menu_item(ICON_PLAY, "Open in player", false, w)) {
+            dev_click("options", "space", "open in player");
+            library_play_key(s.lib_key);
+        }
+        if (kit_menu_item(ICON_LIBRARY, "Show in Library", false, w)) {
+            dev_click("options", "space", "show in library");
+            library_reveal(s.lib_key);
+        }
+        ImGui::EndDisabled();
+        kit_menu_separator(w);
+        if (kit_menu_item(ICON_LINK, "Copy link", false, w)) {
+            dev_click("options", "space", "copy link");
+            ImGui::SetClipboardText(s.url);
+            lib_note_link(s.title);
+        }
+        if (kit_menu_item(ICON_DELETE, "Delete link...", true, w)) {
+            dev_click("options", "space", "delete link");
+            del = true;
+        }
+        ImGui::EndPopup();
+    }
+    kit_popup_style_pop();
+    if (del) ImGui::OpenPopup("space_link_delete");
 }
 
 // The bucket as a bar of Rekodr's space: a block per link, sized by its bytes, the oldest on the left. The
 // ones that go next are amber, and the ones over the space already are red and struck
 // through. Other files in the bucket are grey, at the end. Hovering a block names its clip and size in the line under
-// the name; right-clicking one opens the Share menu's Delete link confirm (lib_link_delete_menu). Otherwise the line
-// says how much of the free 10 GB the account's other buckets use, after an info icon.
+// the name; double-clicking one opens its clip in the Library's player, and right-clicking one opens its menu
+// (opt_space_menu). Otherwise the line says how much of the free 10 GB the account's other buckets use, after an
+// info icon.
 static void opt_space_row()
 {
     OptSpace &v = g_space;
@@ -3630,8 +3667,13 @@ static void opt_space_row()
     i32 hot = ready && over ? opt_space_hit(v, a.x, w, scale, ImGui::GetIO().MousePos.x) : -1;
     if (hot >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         opt_space_pick(hot);
-        ImGui::OpenPopup("space_link_delete");
+        ImGui::OpenPopup("space_clip_menu");
     }
+    if (hot >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        dev_click("options", "space", "open in player");
+        library_play_key(v.s[hot].lib_key);
+    }
+    opt_space_menu();
     lib_link_delete_menu("space_link_delete", g_space_menu);
     if (ready) {
         dl->PushClipRect(a, z, true);

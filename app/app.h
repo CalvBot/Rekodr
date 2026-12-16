@@ -918,6 +918,10 @@ static ClipShareState share_clip_state(u64 lib_key, const wchar_t *path, const M
 struct R2Share;
 // The clip's newest link that plays or is paused, for its menu row (r2_pause, r2_resume, r2_delete take its key).
 static bool share_clip_link(u64 lib_key, R2Share *out);
+// A clip by its library key, from another page (the Space bar, the Timeline's saves): opened in the Library's
+// player, or its card shown in the Library, scrolled to and selected. False when the library doesn't have it.
+static bool library_play_key(u64 key);
+static bool library_reveal(u64 key);
 // Deleting a clip: how many of its share files and links go with it, and in `cant` the links that stay up ("1
 // uploader link can't be removed and stays up"; "" for none). share_clip_delete deletes them; the clip is the caller's.
 static i32 share_clip_delete_preview(u64 lib_key, char *cant, i32 cap);
@@ -1062,6 +1066,7 @@ struct Library {
     LibView  view;
     f32      scroll, scroll_to;    // the grid: how far down it is, in pixels, and where it is gliding to
     bool     open_menu;            // a card asked for its menu (opened outside the grid's own window)
+    bool     menu_away;            // ...from another page: the menu starts with Open in player, Show in Library
     char     search[128];
     char     game[64];             // the game chip picked; empty = all
     char     folder[64];           // the folder picked (in this view); empty = all

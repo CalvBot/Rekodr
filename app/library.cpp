@@ -4530,11 +4530,12 @@ static bool g_card_pick_game; // "Pick a game" on a card was clicked: the picker
 // display name are typed where the name shows: `rename` starts that, the card's own field when it's 0.
 typedef void LibRenameFn(const LibItem &it, bool display_name);
 
-static void lib_item_menu_open(const LibItem &it)
+static void lib_item_menu_open(const LibItem &it, bool away = false)
 {
     Library &lib = g_app.library;
     lib.target = it;
     lib.open_menu = true;
+    lib.menu_away = away;
 }
 
 static void delete_modal();
@@ -4543,14 +4544,23 @@ static void lib_item_menu(LibRenameFn *rename_start = 0)
 {
     Library &lib = g_app.library;
     if (!rename_start) rename_start = lib_rename_start;
-    if (lib.open_menu) ImGui::OpenPopup("card_menu");
-    lib.open_menu = false;
+    static bool away;
+    if (lib.open_menu) {
+        ImGui::OpenPopup("card_menu");
+        away = lib.menu_away;
+    }
+    lib.open_menu = lib.menu_away = false;
     bool rename = false, display_name = false, del = false, folders = false, game = false, comment = false;
     bool tags = false, details = false;
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("card_menu")) {
         const LibItem &it = lib.target;
         Path path = lib_playable_path(it);
+        if (away) {
+            if (kit_menu_item(ICON_PLAY, "Open in player")) library_play_key(it.key);
+            if (kit_menu_item(ICON_LIBRARY, "Show in Library")) library_reveal(it.key);
+            ImGui::Separator();
+        }
         if (kit_menu_item(ICON_EDIT, "Edit")) editor_open(it);
         if (kit_menu_item(ICON_VIDEO, "Open in the default player")) shell_open(path.s);
         for (i32 i = 0; i < open_with_count(); i++) { // the video editors that take a clip (editors.cpp)
@@ -6248,6 +6258,49 @@ static void lib_set_view(LibView v)
     lib_refilter();
 }
 
+// The library's item with this key, -1 for none.
+static i32 lib_item_index(u64 key)
+{
+    const Library &lib = g_app.library;
+    for (i32 i = 0; key && i < lib.item_count; i++)
+        if (lib.items[i].key == key) return i;
+    return -1;
+}
+
+static bool library_play_key(u64 key)
+{
+    i32 i = lib_item_index(key);
+    if (i < 0) return false;
+    ui_show(SCREEN_LIBRARY);
+    library_play(g_app.library.items[i]);
+    return true;
+}
+
+// The card is waited for by lib_grid, which scrolls it into the middle and selects it alone.
+static u64 g_lib_reveal;
+
+static bool library_reveal(u64 key)
+{
+    Library &lib = g_app.library;
+    i32 i = lib_item_index(key);
+    if (i < 0) return false;
+    library_close_player();
+    lib_set_view(lib.items[i].kind);
+    bool shown = false;
+    for (i32 s = 0; s < lib.shown_count && !shown; s++) shown = lib.shown[s] == i;
+    if (!shown) { // what hides it goes: the game or folder picked, the date range, the search, where it's from
+        lib.game[0] = 0;
+        lib.folder[0] = 0;
+        lib.range = RANGE_ALL;
+        lib.search[0] = 0;
+        g_lib_from = LIB_FROM_ALL;
+        lib_refilter();
+    }
+    g_lib_reveal = key;
+    ui_show(SCREEN_LIBRARY);
+    return true;
+}
+
 // A local day number (local_day's) for a date.
 static i64 day_number(i32 y, i32 m, i32 d)
 {
@@ -7337,6 +7390,20 @@ static f32 lib_grid(f32 full_w, f32 fh)
     f32 card_h = day_h + thumb_h + lib_meta_h();
     i32 rows = (lib.shown_count + cols - 1) / cols;
     f32 content_h = rows * card_h, max_scroll = content_h > grid_h ? content_h - grid_h : 0;
+    if (g_lib_reveal) { // Show in Library: its card in the middle, selected alone
+        for (i32 s = 0; s < lib.shown_count; s++) {
+            if (lib.items[lib.shown[s]].key != g_lib_reveal) continue;
+            f32 to = (s / cols) * card_h - (grid_h - card_h) / 2;
+            lib.scroll_to = to < 0 ? 0 : to > max_scroll ? max_scroll : to;
+            lib_sel_track();
+            lib_sel_clear();
+            lib_sel_set(g_lib_reveal, true);
+            lib.select_anchor = g_lib_reveal;
+            log_line("library: shown from another page, card %d of %d", s + 1, lib.shown_count);
+            break;
+        }
+        g_lib_reveal = 0;
+    }
 
     bool popup = ImGui::IsPopupOpen((const char *)0, ImGuiPopupFlags_AnyPopupId);
     f32 bar_w = kit_px(14), edge = kit_px(4); // edge: room left of the first column for a selected card's outline
