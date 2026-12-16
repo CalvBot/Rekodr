@@ -14559,7 +14559,7 @@ TEST(test_startup_at_setup)
 
 // The Timeline's themes: each sets its four colours and is known by them again; the defaults are Softened's, one
 // colour of the player's own is no theme, and the other colours stay. Within a theme the categories read apart: a
-// hue 20 degrees from the others' (both with colour), or a lightness 0.12 apart; Monochrome's by lightness 0.08 apart.
+// hue 20 degrees from the others' (both with colour), or a lightness 0.12 apart.
 TEST(test_row_themes)
 {
     static Config c;
@@ -14572,11 +14572,11 @@ TEST(test_row_themes)
         T(c.row_colour[ROW_VIDEO] == row_default(ROW_VIDEO) && c.row_colour[ROW_DATA] == row_default(ROW_DATA));
         for (i32 u = 0; u < t; u++) T(strcmp(ROW_THEMES[t].name, ROW_THEMES[u].name));
     }
+    T(ROW_THEME_COUNT == 4);
     c.row_colour[ROW_GAME] ^= 1;
     T(row_theme_of(c) == -1);
     for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
         const RowTheme &th = ROW_THEMES[t];
-        bool mono = !strcmp(th.name, "Monochrome");
         f64 lch[ROW_CATEGORY_COUNT][3];
         for (i32 i = 0; i < ROW_CATEGORY_COUNT; i++) {
             f64 l[3];
@@ -14587,7 +14587,7 @@ TEST(test_row_themes)
             for (i32 j = i + 1; j < ROW_CATEGORY_COUNT; j++) {
                 f64 dl = fabs(lch[i][0] - lch[j][0]), dh = fabs(lch[i][2] - lch[j][2]);
                 if (dh > 180) dh = 360 - dh;
-                bool apart = mono ? dl >= 0.08 : (lch[i][1] >= 0.05 && lch[j][1] >= 0.05 && dh >= 20) || dl >= 0.12;
+                bool apart = (lch[i][1] >= 0.05 && lch[j][1] >= 0.05 && dh >= 20) || dl >= 0.12;
                 if (!apart) {
                     T(!"two colours of a theme too alike");
                     printf("  %s: categories %d and %d\n", th.name, i, j);

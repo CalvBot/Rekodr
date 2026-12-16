@@ -994,21 +994,16 @@ static u32 accent_lock(u32 c) { return accent_at_step(accent_step(c)); }
 static u32 row_default(i32 row) { return ROW_DEFAULTS[row]; }
 
 // The Timeline's themes (Options > General > Timeline colours): the four categories' colours, in ROW_CATEGORIES
-// order. Each has a hue of its own, or a clearly different lightness where hues are near; Monochrome's differ by
-// lightness alone. The Video row's border and the data layers keep theirs. Softened is the default.
+// order. Each has a hue of its own, or a clearly different lightness where hues are near. The Video row's border and
+// the data layers keep theirs. Softened is the default.
 enum { ROW_CATEGORY_COUNT = COUNT(ROW_CATEGORIES) };
 struct RowTheme {
     const char *name;
     u32         cat[ROW_CATEGORY_COUNT];
 };
 static const RowTheme ROW_THEMES[] = {
-    {"Monochrome", {0xbdbdbd, 0xeeeeee, 0x9a9a9a, 0x767676}},
     {"Softened", {0x6fd973, 0xf66262, 0x9062e0, 0x5bb6ff}},
-    {"Cool", {0x7986cb, 0x4dd0e1, 0x26a69a, 0xb39ddb}},
-    {"Warm", {0xf3a712, 0xe4572e, 0xa8c686, 0xc38d9e}},
     {"Pastel", {0xb5a8e8, 0xf4a6a6, 0x9fd8e6, 0xb8e0a8}},
-    {"Contrast", {0xffd400, 0xff4d4d, 0x00b3ff, 0x39e75f}},
-    {"Forest", {0x7fa650, 0xc96b3c, 0x3fa7a0, 0xe0b44c}},
     {"Ocean", {0x3d8bfd, 0xff8a65, 0x2ec4b6, 0xa0c4ff}},
     {"Neon", {0xb14aff, 0xff3d81, 0x00e5ff, 0xc6ff00}},
 };
