@@ -8449,15 +8449,25 @@ TEST(test_settings_round_trip)
         str_set(acc, "FFe066");
         config_set(&e, "accent", acc);
         T(e.accent == accent_lock(0xffe066) && e.accent != 0xffe066);
-        // The Timeline's row colours: hex colours are taken as they are, and a bad one leaves that row as it was
+        // The Timeline's row colours: ROW_COLOURS hex colours are taken as they are; a line with a bad colour or
+        // another count (the six of an older layout) is dropped
         bool rows_steady = true;
         for (i32 i = 0; i < ROW_COLOURS; i++) rows_steady = rows_steady && e.row_colour[i] == row_default(i);
         T(rows_steady);
         char rows[96];
-        str_set(rows, "ff0000,zzzzzz,00ff00");
+        str_set(rows, "ff0000,zzzzzz,00ff00,000001,000002,000003,000004");
         config_set(&e, "row_colours", rows);
-        T(e.row_colour[0] == 0xff0000 && e.row_colour[1] == row_default(1) && e.row_colour[2] == 0x00ff00 &&
-          e.row_colour[3] == row_default(3));
+        T(e.row_colour[0] == row_default(0) && e.row_colour[2] == row_default(2));
+        str_set(rows, "ff0000,111111,00ff00,000001,000002,000003");
+        config_set(&e, "row_colours", rows);
+        T(e.row_colour[0] == row_default(0) && e.row_colour[5] == row_default(5));
+        str_set(rows, "ff0000,111111,00ff00,000001,000002,000003,000004,000005");
+        config_set(&e, "row_colours", rows);
+        T(e.row_colour[0] == row_default(0));
+        str_set(rows, "ff0000,111111,00ff00,000001,000002,000003,000004");
+        config_set(&e, "row_colours", rows);
+        T(e.row_colour[0] == 0xff0000 && e.row_colour[2] == 0x00ff00 && e.row_colour[6] == 0x000004);
+        for (i32 i = 0; i < ROW_COLOURS; i++) e.row_colour[i] = row_default(i);
         // Shades of a row are lighter or darker of its hue; the kinds of sound take their categories' colours
         static Config keep;
         keep = g_app.config;
@@ -9996,7 +10006,8 @@ TEST(test_share_ready_edit)
         T(!link_length_parse("h") && !link_length_parse("3x") && !link_length_parse("3dd"));
         T(!link_length_parse("1.5d"));
         T(!link_length_parse("-2h") && !link_length_parse("99999999999h") && !link_length_parse("30 min"));
-        for (i32 h : {2, 72, 336, 4320, 8760}) {
+        static const i32 lengths[] = {2, 72, 336, 4320, 8760};
+        for (i32 h : lengths) {
             link_hours_text(h, t, sizeof t, true);
             T(link_length_parse(t) == h); // what the field shows reads back the same
         }

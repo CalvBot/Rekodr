@@ -1167,14 +1167,20 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "buffer_by_size")) boolean(&c->buffer_by_size);
     else if (!strcmp(key, "buffer_size_own")) boolean(&c->buffer_size_own);
     else if (!strcmp(key, "desktop_bitrate_mbps")) real(&c->desktop_bitrate_mbps);
-    else if (!strcmp(key, "row_colours")) { // hex colours in RowColour order, comma-separated, each taken as it is
+    else if (!strcmp(key, "row_colours")) { // ROW_COLOURS hex colours in RowColour order, comma-separated, each
+                                             // taken as it is; a line of any other count or a bad colour is dropped
+        u32 got[ROW_COLOURS];
         const char *p = value;
-        for (i32 i = 0; i < ROW_COLOURS && *p; i++) {
+        i32 n = 0;
+        for (; n < ROW_COLOURS && *p; n++) {
             const char *end = strchr(p, ',');
-            size_t n = end ? (size_t)(end - p) : strlen(p);
-            if (n == 6 && strspn(p, "0123456789abcdefABCDEF") >= 6) c->row_colour[i] = (u32)strtoul(p, 0, 16);
-            p += n + (end ? 1 : 0);
+            size_t len = end ? (size_t)(end - p) : strlen(p);
+            if (len != 6 || strspn(p, "0123456789abcdefABCDEF") < 6) break;
+            got[n] = (u32)strtoul(p, 0, 16);
+            p += len + (end ? 1 : 0);
         }
+        if (n == ROW_COLOURS && !*p)
+            for (i32 i = 0; i < ROW_COLOURS; i++) c->row_colour[i] = got[i];
     }
     else if (!strcmp(key, "accent")) { // six hex digits, "00897b", taken as its hue (accent_lock); anything else
                                          // keeps the default

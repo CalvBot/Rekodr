@@ -159,11 +159,11 @@ TEST(test_r2)
             e[i].host = HOST_R2;
         }
         i64 day = 86400ll * 1000000, t0 = 1700000000000000;
-        e[0].expires_us = r2_expiry(t0, 1);
-        e[1].expires_us = r2_expiry(t0, 7);
-        e[2].expires_us = r2_expiry(t0, 1);
+        e[0].expires_us = r2_expiry(t0, 24);
+        e[1].expires_us = r2_expiry(t0, 7 * 24);
+        e[2].expires_us = r2_expiry(t0, 24);
         e[2].removed = true;
-        e[3].expires_us = r2_expiry(t0, 1);
+        e[3].expires_us = r2_expiry(t0, 24);
         e[3].host = HOST_CUSTOM;
         T(r2_expiry(t0, 0) == 0 && e[0].expires_us == t0 + day && e[1].expires_us == t0 + 7 * day);
         T(r2_plan_expired(e, 4, t0 + day - 1, plan, 4) == 0 && r2_share_live(e[0], t0 + day - 1));
