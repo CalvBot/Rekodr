@@ -1549,6 +1549,34 @@ static const UitStep UIT_SHOTS[] = {
     {UIT_END},
 };
 
+// For shots of the rows menu with Activity not recorded: open, the mouse on the greyed Activity (its tooltip), held
+// 2 s; rows-menu-options then clicks it and ends while Options' Activity row is still lit (a third of a second in)
+static bool uit_activity_off() { return !g_app.config.input_busy; }
+static bool uit_options_shown() { return g_app.ui.screen == SCREEN_OPTIONS; }
+static f64 g_uit_lit_at;
+static void uit_lit_start() { g_uit_lit_at = ImGui::GetTime(); }
+static bool uit_lit_third() { return ImGui::GetTime() - g_uit_lit_at > 0.33; }
+static const UitStep UIT_ROWS_MENU[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_WAIT, 0, uit_activity_off, "Activity isn't recorded", 1000},
+    {UIT_CLICK, "rows"},
+    {UIT_WAIT, 0, uit_held, "held with the rows menu open", 5000},
+    uit_wheel("Activity", 0, 1, 0),
+    {UIT_WAIT, 0, uit_held, "held with the mouse on Activity", 5000},
+    {UIT_END},
+};
+static const UitStep UIT_ROWS_MENU_OPTIONS[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_WAIT, 0, uit_activity_off, "Activity isn't recorded", 1000},
+    {UIT_CLICK, "rows"},
+    {UIT_WAIT, 0, uit_held, "held with the rows menu open", 5000},
+    {UIT_CLICK, "Activity"},
+    {UIT_WAIT, 0, uit_options_shown, "a click on the greyed Activity opens Options", 3000},
+    {UIT_DO, 0, 0, 0, 0, uit_lit_start},
+    {UIT_WAIT, 0, uit_lit_third, "a third of a second into the highlight", 2000},
+    {UIT_END},
+};
+
 // For shots of the Video row's name: the mouse resting on it (a wheel of nothing moves it there), then its menu open,
 // each held 2 s
 static const UitStep UIT_VIDEO_HOVER[] = {
@@ -1668,6 +1696,8 @@ static const struct {
     {"repeat", UIT_REPEAT},
     {"shots", UIT_SHOTS},
     {"video-hover", UIT_VIDEO_HOVER},
+    {"rows-menu", UIT_ROWS_MENU},
+    {"rows-menu-options", UIT_ROWS_MENU_OPTIONS},
     {"timeline-sound", UIT_TIMELINE_SOUND},
     {"frame-step", UIT_FRAME_STEP},
     {"redraw", UIT_REDRAW},
