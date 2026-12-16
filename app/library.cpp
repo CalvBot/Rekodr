@@ -4084,8 +4084,8 @@ static f32 share_menu_link_hours(ImVec2 o, f32 y, f32 W, f32 ph)
         if (custom) link_hours_text(cur, typed, sizeof typed, true);
         else typed[0] = 0;
     }
-    // As wide as fits between the chips and the row's "LINK TO", from 48 px up to 112 px
-    f32 left = o.x + kit_px(4) + ImGui::CalcTextSize("LINK TO").x + kit_px(8);
+    // As wide as fits left of the chips, from 48 px up to 112 px
+    f32 left = o.x + kit_px(4);
     f32 bw = ImClamp(x - left, kit_px(48), kit_px(112));
     x -= bw;
     ImGui::SetCursorScreenPos(ImVec2(x, y));
@@ -4098,7 +4098,7 @@ static f32 share_menu_link_hours(ImVec2 o, f32 y, f32 W, f32 ph)
     ImGui::PushStyleColor(ImGuiCol_Border, col32(COL_WHITE, editing || custom ? 0.9f : 0.28f));
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, col32(COL_DIM));
     ImGui::SetNextItemWidth(bw);
-    bool enter = ImGui::InputTextWithHint("##lifelen", "e.g. 2h, 3d, 1w", typed, sizeof typed,
+    bool enter = ImGui::InputTextWithHint("##lifelen", "2h, 3d, 1w", typed, sizeof typed,
                                           ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
     kit_tip("Type a number and a letter: h hours, d days, w weeks, m months, y years. Minimum 1h. e.g. 2h, 3d, 1w, "
             "6m, 1y");
@@ -4138,8 +4138,8 @@ static f32 share_menu_hosts(ImVec2 o, f32 y, f32 W, const ShareDecision &d, cons
     if (ImGui::IsWindowAppearing()) g_share_link_hours = -1;
     ImGui::PushFont(g_font_small);
     f32 ph = bucket ? sfs + kit_px(8) : sfs + kit_px(4);
-    dl->AddText(ImVec2(o.x + kit_px(4), floorf(y + (ph - sfs) / 2) + (bucket ? 0 : kit_px(2))), col32(COL_DIM),
-                "LINK TO");
+    if (!bucket) // over the hosts; with a bucket, its link's length row stands there alone
+        dl->AddText(ImVec2(o.x + kit_px(4), floorf(y + (ph - sfs) / 2) + kit_px(2)), col32(COL_DIM), "LINK TO");
     f32 used = bucket ? share_menu_link_hours(o, y, W, ph) : ph;
     ImGui::PopFont();
     y += used + kit_px(4);
