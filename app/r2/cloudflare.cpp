@@ -557,9 +557,9 @@ struct R2WorkerPart {
 // The Worker's settings for an upload: its main module, the bucket bound as BUCKET, the account and bucket names,
 // CAP_BYTES (Rekodr's space, r2_space, which the Worker never lets the bucket pass), the Gate (the Durable Object
 // class Gate, which every write asks first) as GATE, and with `count` its day count (the class DayCount) as COUNT.
-// With `keys`, the upload key (c.secret) as a secret; without, the secret on it stays. `tag` is the Worker's migration tag on the account: any but R2_WORKER_TAG, and
-// the upload makes both classes (a Worker with another tag is refused by Cloudflare: Reinstall Worker deletes it
-// first). Returns the length, 0 if it didn't fit.
+// With `keys`, the upload key (c.secret) as a secret; without, the secret on it stays. `tag` is the Worker's
+// migration tag on the account: any but R2_WORKER_TAG, and the upload makes both classes (a Worker with another tag
+// is refused by Cloudflare: Reinstall Worker deletes it first). Returns the length, 0 if it didn't fit.
 static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool count, const char *tag, i64 cap_bytes,
                           char *out, i32 cap)
 {
