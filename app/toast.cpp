@@ -10,8 +10,9 @@
 // A ring round the Dismiss X counts it down. While the mouse is on one the count holds at full, and starts again from
 // full when the mouse leaves.
 // Clip saved: Edit opens the file in the editor. Share does what share_decide picks and stays up while it runs, its
-// line showing the step and percent over a thin bar, then what went on the clipboard; then it counts down again. A
-// link with no host fails with the way to one (sign in with Cloudflare).
+// line showing the step and percent over a thin bar and Cancel its one button, at the bottom left where Dismiss is
+// (no dial, no X); then what went on the clipboard, and it counts down again. A link with no host fails with the way
+// to one (sign in with Cloudflare).
 // Session ended: the game's icon, its name and length. Save saves it; Review opens it on the timeline, or the
 // Library's unsaved sessions when several are waiting. Closed or ignored, the sessions it asked about are unsaved.
 // The marker window takes the keyboard, and gives it back to the window that had it. Enter or Save keeps what was
@@ -108,6 +109,8 @@ static void toast_countdown(Toast &t, u32 life_ms)
 
 static COLORREF toast_rgb(u32 c) { return RGB((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff); }
 static i32 toast_px(const Toast &t, f32 v) { return (i32)(v * t.scale + 0.5f); }
+// A Share running on it: the bar and Cancel, nothing else in the button row
+static bool toast_sharing(const Toast &t) { return t.sharing == TSH_PROBING || t.sharing == TSH_RUNNING; }
 
 // At 100%
 static f32 toast_height(const Toast &t)
@@ -135,7 +138,7 @@ static RECT toast_rect(const Toast &t, i32 part)
     }
     if (part == TP_MAIN) return {w - pad - bw, row, w - pad, row + bh};
     if (part == TP_SECOND) return {w - pad - 2 * bw - gap, row, w - pad - bw - gap, row + bh};
-    if (part == TP_DISMISS) return {pad, row, pad + bh, row + bh};
+    if (part == TP_DISMISS) return {pad, row, pad + (toast_sharing(t) ? bw : bh), row + bh}; // Cancel: a button wide
     if (part > TP_COLOUR) {
         i32 d = toast_px(t, TOAST_DOT), x = pad + bh + toast_px(t, TOAST_GAP) + (part - TP_COLOUR - 1) * (d + toast_px(t, TOAST_DOT_GAP));
         i32 y = row + (bh - d) / 2;
@@ -152,6 +155,10 @@ static i32 toast_hit(const Toast &t, LPARAM lp)
     POINT p = {(i16)LOWORD(lp), (i16)HIWORD(lp)};
     if (t.brief) return TP_NONE;
     i32 parts[8], n = 0;
+    if (toast_sharing(t)) { // Cancel only
+        RECT r = toast_rect(t, TP_DISMISS);
+        return PtInRect(&r, p) ? TP_DISMISS : TP_NONE;
+    }
     parts[n++] = TP_MAIN;
     parts[n++] = TP_DISMISS;
     if (!toast_quiet(t))
@@ -432,52 +439,21 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
             Ellipse(big, c.left - grow, c.top - grow, c.right + grow + 1, c.bottom + grow + 1);
         }
     }
-    // The buttons, as the window's own: the main one in the accent (secondary while it's Share's Cancel), the other
-    // secondary
-    bool cancel = t.sharing == TSH_PROBING || t.sharing == TSH_RUNNING;
-    if (!t.brief && cancel) brush(t.hot == TP_MAIN ? COL_HOVER : COL_PANEL2);
-    else if (!t.brief) brush(t.hot == TP_MAIN && !t.sharing ? COL_ACCENT_HOVER : COL_ACCENT);
-    if (!t.brief) rounded(TP_MAIN, TOAST_BUTTON_ROUND);
-    i32 cancel_x = 0; // Cancel's label, right of its ring: an X in a ring filled to Share's percent
+    // The buttons, as the window's own: the main one in the accent, the other secondary. While a Share runs, only
+    // its Cancel, secondary, at the bottom left.
+    bool cancel = toast_sharing(t);
     if (!t.brief && cancel) {
-        RECT m = toast_rect(t, TP_MAIN);
-        SIZE ts = {};
-        HGDIOBJ of = SelectObject(dc, t.strong);
-        GetTextExtentPoint32W(dc, L"Cancel", 6, &ts);
-        SelectObject(dc, of);
-        i32 rr = toast_px(t, 7), gap = toast_px(t, 6);
-        i32 x0 = m.left + (m.right - m.left - 2 * rr - gap - ts.cx) / 2;
-        cancel_x = x0 + 2 * rr + gap;
-        i32 cx = (x0 + rr) * SS, cy = (m.top + m.bottom) / 2 * SS, R = rr * SS, th = toast_px(t, 2) * SS;
-        HGDIOBJ ob = SelectObject(big, GetStockObject(NULL_BRUSH));
-        HPEN track = CreatePen(PS_SOLID, th, toast_rgb(COL_FAINT));
-        HGDIOBJ op = SelectObject(big, track);
-        Ellipse(big, cx - R, cy - R, cx + R, cy + R);
-        HPEN arc = CreatePen(PS_SOLID, th, toast_rgb(COL_ACCENT));
-        if (t.share_pct > 0) {
-            SelectObject(big, arc);
-            SetArcDirection(big, AD_CLOCKWISE);
-            f32 a = 2 * 3.14159265f * (t.share_pct >= 100 ? 0.9999f : t.share_pct / 100.f);
-            Arc(big, cx - R, cy - R, cx + R, cy + R, cx, cy - R, cx + (i32)(R * sinf(a)), cy - (i32)(R * cosf(a)));
-        }
-        i32 lw = (i32)(1.5f * t.scale * SS + 0.5f), x = (i32)(R * 0.42f);
-        HPEN ink = CreatePen(PS_SOLID, lw, toast_rgb(COL_TEXT));
-        SelectObject(big, ink);
-        MoveToEx(big, cx - x, cy - x, 0);
-        LineTo(big, cx + x, cy + x);
-        MoveToEx(big, cx - x, cy + x, 0);
-        LineTo(big, cx + x, cy - x);
-        SelectObject(big, op);
-        SelectObject(big, ob);
-        DeleteObject(track);
-        DeleteObject(arc);
-        DeleteObject(ink);
+        brush(t.hot == TP_DISMISS ? COL_HOVER : COL_PANEL2);
+        rounded(TP_DISMISS, TOAST_BUTTON_ROUND);
+    } else if (!t.brief) {
+        brush(t.hot == TP_MAIN && !t.sharing ? COL_ACCENT_HOVER : COL_ACCENT);
+        rounded(TP_MAIN, TOAST_BUTTON_ROUND);
     }
-    if (quiet && !t.brief && !t.action[0] && toast_has_second(t)) {
+    if (quiet && !t.brief && !cancel && !t.action[0] && toast_has_second(t)) {
         brush(t.hot == TP_SECOND ? COL_HOVER : COL_PANEL2);
         rounded(TP_SECOND, TOAST_BUTTON_ROUND);
     }
-    if (t.hot == TP_DISMISS) { // a ghost button: only its X until the mouse is on it
+    if (t.hot == TP_DISMISS && !cancel) { // a ghost button: only its X until the mouse is on it
         brush(COL_HOVER);
         rounded(TP_DISMISS, TOAST_BUTTON_ROUND);
     }
@@ -493,7 +469,7 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
     SetTextColor(dc, session ? toast_rgb(COL_ACCENT) : saved && !t.failed ? toast_rgb(COL_ACCENT_INK) : RGB(255, 255, 255));
     RECT tile = toast_rect(t, TR_TILE);
     // Segoe MDL2: Cancel, Share (the share toast while it runs), CheckMark, Game, Flag
-    bool share_toast = saved && !t.path[0] && (t.sharing == TSH_PROBING || t.sharing == TSH_RUNNING);
+    bool share_toast = saved && !t.path[0] && cancel;
     const wchar_t glyph[] = {(wchar_t)(saved && t.failed ? 0xE711 : share_toast ? 0xE72D : saved ? 0xE73E
                                        : session ? 0xE7FC : 0xE7C1), 0};
     if (!(session && t.tile_px)) DrawTextW(dc, glyph, 1, &tile, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -509,7 +485,7 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
     SetTextColor(dc, toast_rgb(COL_DIM));
     RECT t2 = {tx, mid + toast_px(t, 3), right, tile.bottom + toast_px(t, 4)};
     DrawTextW(dc, t.line, -1, &t2, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    if (t.sharing == TSH_PROBING || t.sharing == TSH_RUNNING) { // Share's progress, a thin bar under the line
+    if (cancel) { // Share's progress, a thin bar under the line
         i32 y = tile.bottom + toast_px(t, 6), bh = toast_px(t, 3) > 2 ? toast_px(t, 3) : 2;
         RECT track = {tx, y, right, y + bh}, done = {tx, y, tx + (right - tx) * t.share_pct / 100, y + bh};
         HBRUSH b1 = CreateSolidBrush(toast_rgb(COL_HOVER)), b2 = CreateSolidBrush(toast_rgb(COL_ACCENT));
@@ -520,7 +496,7 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
     }
 
     RECT dismiss = toast_rect(t, TP_DISMISS);
-    if (!quiet) toast_draw_x(t, dc, dismiss); // a quiet toast's X goes in with its dial
+    if (!quiet && !cancel) toast_draw_x(t, dc, dismiss); // a quiet toast's X goes in with its dial
     if (t.brief) {
         SelectObject(dc, old_font);
         SelectObject(big, old_big);
@@ -532,16 +508,16 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
     RECT main = toast_rect(t, TP_MAIN);
     SelectObject(dc, t.strong);
     if (cancel) {
+        SelectObject(dc, t.font);
         SetTextColor(dc, toast_rgb(COL_TEXT));
-        main.left = cancel_x;
-        DrawTextW(dc, L"Cancel", -1, &main, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(dc, L"Cancel", -1, &dismiss, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
         SetTextColor(dc, toast_rgb(COL_ACCENT_INK));
         const wchar_t *main_label = !saved ? L"Save" : t.sharing == TSH_DONE ? L"Copied" : L"Share";
         if (t.action[0]) main_label = t.action;
         DrawTextW(dc, main_label, -1, &main, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    if (quiet && !t.action[0] && toast_has_second(t)) {
+    if (quiet && !cancel && !t.action[0] && toast_has_second(t)) {
         RECT second = toast_rect(t, TP_SECOND);
         SelectObject(dc, t.font);
         SetTextColor(dc, toast_rgb(COL_TEXT));
@@ -621,7 +597,7 @@ static void toast_paint(Toast &t)
         toast_draw(t, wdc, dc, r);
         t.dirty = false;
     }
-    bool dial = toast_quiet(t) && !t.brief;
+    bool dial = toast_quiet(t) && !t.brief && !toast_sharing(t);
     if (dial) {
         RECT d = toast_rect(t, TR_DIAL);
         ExcludeClipRect(wdc, d.left, d.top, d.right, d.bottom);
@@ -793,12 +769,12 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 toast_share(t);
                 return 0;
             }
-            if (k == TP_MAIN && t.sharing == TSH_RUNNING) { // Cancel: the poll then ends it as "Cancelled"
+            if (k == TP_DISMISS && t.sharing == TSH_RUNNING) { // Cancel: the poll then ends it as "Cancelled"
                 log_line("toast: share %u cancelled", t.share);
                 share_cancel(t.share);
                 return 0;
             }
-            if (k == TP_MAIN && t.sharing == TSH_PROBING) { // the probe's answer is left unread
+            if (k == TP_DISMISS && t.sharing == TSH_PROBING) { // the probe's answer is left unread
                 toast_share_end(t, false, "Cancelled");
                 return 0;
             }
