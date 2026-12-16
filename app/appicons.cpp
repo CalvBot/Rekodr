@@ -74,6 +74,8 @@ struct AppIcon {
     i32  pw, ph;
     bool tinted;       // the icon has a colour of its own (icon_tint_of): its OKLab hue as a unit vector in tint
     f32  tint[2];
+    u32  tint_key;     // the category colours tint_rgb was made for (tl_app_colour), 0 before
+    u32  tint_rgb[3];  // its bar, and the darker and lighter backings behind it
 };
 static AppIcon g_app_icons[192];
 static i32 g_app_icon_count;
@@ -410,8 +412,10 @@ static bool icon_take(AppIcon *slot)
     return false;
 }
 
-static ID3D11ShaderResourceView *app_icon(const char *exe)
+// *slot_out: the icon's slot, while it has a texture
+static ID3D11ShaderResourceView *app_icon(const char *exe, AppIcon **slot_out = 0)
 {
+    if (slot_out) *slot_out = 0;
     AppIcon *slot = 0;
     for (i32 i = 0; i < g_app_icon_count; i++)
         if (str_eq(g_app_icons[i].exe, exe)) { slot = &g_app_icons[i]; break; }
@@ -421,6 +425,7 @@ static ID3D11ShaderResourceView *app_icon(const char *exe)
         *slot = {};
         str_set(slot->exe, exe);
     }
+    if (slot_out && slot->srv) *slot_out = slot;
     if (icon_take(slot) || slot->srv || slot->tried) return slot->srv;
     IconJob j = {};
     j.slot = slot;
@@ -449,17 +454,23 @@ static i32 g_db_icon_count;
 static bool game_is_none(const char *name) { return !strcmp(name, GAME_DESKTOP) || !strcmp(name, GAME_NOT_OURS); }
 
 // With `ask` false only an icon already loaded is given: nothing is fetched or asked for. *coming is set while the
-// icon worker is reading its file.
-static ID3D11ShaderResourceView *game_db_icon(const char *name, bool ask = true, bool *coming = 0)
+// icon worker is reading its file. *slot_out: the icon's slot, while it has a texture.
+static ID3D11ShaderResourceView *game_db_icon(const char *name, bool ask = true, bool *coming = 0,
+                                              AppIcon **slot_out = 0)
 {
+    if (slot_out) *slot_out = 0;
     if (game_is_none(name) || game_is_custom(name)) return 0;
     if (!ask) {
         for (i32 i = 0; i < g_db_icon_count; i++)
-            if (str_eq(g_db_icons[i].exe, name)) return g_db_icons[i].srv;
+            if (str_eq(g_db_icons[i].exe, name)) {
+                if (slot_out && g_db_icons[i].srv) *slot_out = &g_db_icons[i];
+                return g_db_icons[i].srv;
+            }
         return 0;
     }
     AppIcon *slot = icon_slot(g_db_icons, &g_db_icon_count, COUNT(g_db_icons), name);
     if (!slot) return 0;
+    if (slot_out && slot->srv) *slot_out = slot;
     if (icon_take(slot)) {
         if (coming) *coming = true;
         return 0;
@@ -476,22 +487,6 @@ static ID3D11ShaderResourceView *game_db_icon(const char *name, bool ask = true,
     slot->tried = icon_ask(j);
     if (coming) *coming = slot->tried;
     return 0;
-}
-
-// The colour of the icon drawn as `icon` (icon_tint_of), from either list. False for a grey icon or none.
-static bool icon_tint(ID3D11ShaderResourceView *icon, f32 out[2])
-{
-    if (!icon) return false;
-    for (i32 l = 0; l < 2; l++) {
-        AppIcon *slots = l ? g_db_icons : g_app_icons;
-        i32 n = l ? g_db_icon_count : g_app_icon_count;
-        for (i32 i = 0; i < n; i++)
-            if (slots[i].srv == icon) {
-                out[0] = slots[i].tint[0], out[1] = slots[i].tint[1];
-                return slots[i].tinted;
-            }
-    }
-    return false;
 }
 
 // A game's cover from the games database, by the game's name, its size, and a blurred copy of it. Null if it has

@@ -6426,16 +6426,17 @@ static void opt_row_colours()
         log_line("options: icon colours %s", c.icon_colours ? "on" : "off");
         options_apply(0);
     }
-    if (c.icon_colours) {
-        i32 sel = c.icon_backing;
-        opt_row_begin("Behind the icon", 0, ICON_BACKINGS * dp(90) + (ICON_BACKINGS - 1) * kit_px(3));
-        if (kit_segmented("##iconback", ICON_BACKING_NAMES, ICON_BACKINGS, &sel, dp(90))) {
-            c.icon_backing = (u8)sel;
-            log_line("options: icon backing %s", ICON_BACKING_NAMES[sel]);
-            options_apply(0);
-        }
-        opt_row_end();
+    // Always there, greyed while the trial is off, so nothing below moves
+    i32 sel = c.icon_backing;
+    opt_row_begin("Behind the icon", 0, ICON_BACKINGS * dp(90) + (ICON_BACKINGS - 1) * kit_px(3));
+    ImGui::BeginDisabled(!c.icon_colours);
+    if (kit_segmented("##iconback", ICON_BACKING_NAMES, ICON_BACKINGS, &sel, dp(90))) {
+        c.icon_backing = (u8)sel;
+        log_line("options: icon backing %s", ICON_BACKING_NAMES[sel]);
+        options_apply(0);
     }
+    ImGui::EndDisabled();
+    opt_row_end();
 }
 
 // The monitor map's height, fixed so nothing moves whatever the monitors are
