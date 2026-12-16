@@ -4494,6 +4494,35 @@ TEST(test_gpu_report)
     g_gpur = keep;
 }
 
+// A game coming to the front: what plays keeps playing (the Timeline's play isn't stopped), and the decoder pool goes
+// quiet; when it leaves, the pool comes back
+TEST(test_game_front_keeps_playing)
+{
+    Timeline &tl = g_app.timeline;
+    char env[8] = {};
+    bool had = GetEnvironmentVariableA("REKODR_TEST_GAME_FRONT", env, sizeof env) > 0;
+    bool front = g_app.ui.game_front, quiet = g_scrub_quiet, range = tl.play_range;
+    static char row[sizeof tl.row_play];
+    str_set(row, tl.row_play);
+    g_app.ui.game_front = false;
+    tl.play_range = true;
+    str_set(tl.row_play, "save.mp4");
+    SetEnvironmentVariableA("REKODR_TEST_GAME_FRONT", "1");
+    Sleep(260); // the tick looks four times a second
+    ui_game_front_tick();
+    T(g_app.ui.game_front && g_scrub_quiet);
+    T(tl.play_range && !strcmp(tl.row_play, "save.mp4"));
+    SetEnvironmentVariableA("REKODR_TEST_GAME_FRONT", "0");
+    Sleep(260);
+    ui_game_front_tick();
+    T(!g_app.ui.game_front && !g_scrub_quiet);
+    SetEnvironmentVariableA("REKODR_TEST_GAME_FRONT", had ? env : 0);
+    g_app.ui.game_front = front;
+    g_scrub_quiet = quiet;
+    tl.play_range = range;
+    str_set(tl.row_play, row);
+}
+
 // Crash reports: a log line loses the player's folder, paths, links, quoted text and account IDs, and the lines
 // that carry names are left out; the body has the report's facts, those lines and the dump in base64.
 TEST(test_crash_reports)

@@ -3442,10 +3442,10 @@ static void ui_ground_over(ImDrawList *dl, ImVec2 r0, ImVec2 r1, f32 a0, f32 a1)
     }
 }
 
-// A game's window in front (game_window_in_front, looked at four times a second): the game comes first. What plays
-// pauses (the Timeline, the Library's player and its card preview, the editor), and nothing is decoded for show: the
-// Timeline asks for no frames, and the decoder pool's idle decoders close after SPOOL_QUIET_MS. Recording goes on.
-// Any other window in front, Rekodr's own too, changes nothing.
+// A game's window in front (game_window_in_front, looked at four times a second): the game comes first. What is
+// playing keeps playing, picture and sound; otherwise nothing is decoded for show: the Timeline asks for no frames, and
+// the decoder pool's idle decoders close after SPOOL_QUIET_MS. Recording goes on. Any other window in front, Rekodr's
+// own too, changes nothing.
 static void ui_game_front_tick()
 {
     static u64 at;
@@ -3456,23 +3456,13 @@ static void ui_game_front_tick()
     bool front = game_window_in_front(exe, sizeof exe);
     if (front == g_app.ui.game_front) return;
     g_app.ui.game_front = front;
-    log_line("ui: %s", front ? "a game is in front: playback paused, no decoding" : "no game in front: decoding again");
+    log_line("ui: %s", front ? "a game is in front: no decoding for show" : "no game in front: decoding again");
     if (front) log_line("ui: the game in front: %s", exe[0] ? exe : "(test)");
     g_scrub_quiet = front;
     AcquireSRWLockExclusive(&g_spool.lock); // the idle decoders wait again, with the quiet closing time
     WakeAllConditionVariable(&g_spool.work);
     ReleaseSRWLockExclusive(&g_spool.lock);
-    if (!front) {
-        ui_wake();
-        return;
-    }
-    Timeline &tl = g_app.timeline;
-    if (tl.playing) tl_play_stop();
-    Player *players[] = {&tl.player, &g_app.library.player, &g_app.library.hover, &g_app.editor.player,
-                         &g_app.editor.cam};
-    for (Player *p : players)
-        if (p->eng && !p->paused) player_pause(p);
-    if (g_app.editor.adv_playing) adv_toggle();
+    if (!front) ui_wake();
 }
 
 static void ui_frame()
