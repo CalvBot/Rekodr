@@ -6957,11 +6957,13 @@ static void screen_timeline()
     }
 
     dl->AddRectFilled(origin, card_z, col32(COL_PANEL), 10 * s);
-    { // the Library's grain on the card, clear of its round corners; the lanes drawn over it hide it on the footage
+    { // the Library's grain on the card around the lanes, never under them, and clear of the card's round corners
         f32 r = 10 * s;
-        ui_grain_over(dl, ImVec2(origin.x + r, origin.y), ImVec2(card_z.x - r, card_z.y));
-        ui_grain_over(dl, ImVec2(origin.x, origin.y + r), ImVec2(origin.x + r, card_z.y - r));
-        ui_grain_over(dl, ImVec2(card_z.x - r, origin.y + r), ImVec2(card_z.x, card_z.y - r));
+        ui_grain_over(dl, ImVec2(origin.x + r, origin.y), ImVec2(card_z.x - r, origin.y + r));
+        ui_grain_over(dl, ImVec2(origin.x, origin.y + r), ImVec2(card_z.x, y_tracks));
+        ui_grain_over(dl, ImVec2(origin.x, y_tracks), ImVec2(c.x0, y_bottom));
+        ui_grain_over(dl, ImVec2(c.x1, y_tracks), ImVec2(card_z.x, y_bottom));
+        ui_grain_over(dl, ImVec2(origin.x + r, y_bottom), ImVec2(card_z.x - r, card_z.y));
     }
     if (names_hot) {
         f32 x = floorf(c.x0 - 3 * s) + 0.5f;

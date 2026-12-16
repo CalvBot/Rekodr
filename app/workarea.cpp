@@ -31,30 +31,30 @@ static f32 wa_line_w() { return kit_px(1) >= 1.75f ? 2.0f : 1.0f; }
 static f32 wa_line_left(f32 x, f32 w) { return floorf(x - (w - 1) / 2); }
 
 // The work area bar: the whole, with the window on the work area (grips at its ends), the in and out faintly (sa >= sz
-// for none) and the playhead. Every edge is on a whole pixel.
+// for none) and the playhead. The bar's, the window's and the in and out's edges are on whole pixels.
 static void wa_draw_viewbar(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 wa, f32 wb, bool hot, f32 sa, f32 sz, f32 px)
 {
-    f32 s = kit_px(1), h = wa_viewbar_h(), r = h / 2, lw = wa_line_w();
+    f32 s = kit_px(1), h = wa_viewbar_h(), r = h / 2;
     x0 = floorf(x0), x1 = floorf(x1), y = floorf(y);
     f32 y1 = y + floorf(h);
     dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y1), col32(COL_PANEL2), r);
     if (sz > sa) {
         sa = floorf(ImClamp(sa, x0, x1));
         sz = floorf(ImClamp(sz, x0, x1));
-        dl->AddRectFilled(ImVec2(sa, y), ImVec2(ImMax(sz, sa + lw), y1), col32(WA_INOUT, 0.3f));
+        dl->AddRectFilled(ImVec2(sa, y), ImVec2(ImMax(sz, sa + 1 * s), y1), col32(COL_WHITE, 0.3f));
+    }
+    if (wb - wa < 14 * s) { // wide enough for its two grips
+        f32 m = (wa + wb) / 2;
+        wa = m - 7 * s;
+        wb = m + 7 * s;
     }
     wa = floorf(wa), wb = floorf(wb);
-    f32 least = floorf(14 * s);
-    if (wb - wa < least) { // wide enough for its two grips
-        wa = floorf((wa + wb - least) / 2);
-        wb = wa + least;
-    }
     dl->AddRectFilled(ImVec2(wa, y), ImVec2(wb, y1), hot ? col32(COL_TEXT, 0.55f) : col32(COL_DIM), r);
-    f32 in = floorf(4 * s), gy0 = y + floorf(2.5f * s), gy1 = y1 - floorf(2.5f * s);
-    f32 grips[2] = {wa + in, wb - in - lw}; // the same distance in from each end
-    for (f32 gx : grips) dl->AddRectFilled(ImVec2(gx, gy0), ImVec2(gx + lw, gy1), IM_COL32(255, 255, 255, 190));
-    px = wa_line_left(ImClamp(px, x0, x1), 2 * lw);
-    dl->AddRectFilled(ImVec2(px, y), ImVec2(px + 2 * lw, y1), IM_COL32(255, 255, 255, 230));
+    f32 grips[2] = {wa + 4 * s, wb - 4 * s};
+    for (f32 gx : grips)
+        dl->AddLine(ImVec2(floorf(gx) + 0.5f, y + 2.5f * s), ImVec2(floorf(gx) + 0.5f, y1 - 2.5f * s), IM_COL32(255, 255, 255, 190), 1.5f * s);
+    px = ImClamp(px, x0, x1);
+    dl->AddRectFilled(ImVec2(px - 1 * s, y), ImVec2(px + 1 * s, y1), IM_COL32(255, 255, 255, 230));
 }
 
 // Where the band of the in and out sits, on a ruler from y_ruler
