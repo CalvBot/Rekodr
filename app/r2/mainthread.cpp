@@ -1008,8 +1008,9 @@ static void r2_sign_in_cancel()
 
 // Opens Cloudflare's sign-in page in the browser and waits for it to come back to CF_OAUTH_REDIRECT. `alert` sets
 // the budget alert once signed in. With `wjobs` (R2_WJ_*) the sign-in is for the Worker's changes waiting
-// (r2_run_wjobs) and leaves the setup's status as it is.
-static void r2_sign_in(bool alert, u8 wjobs = 0)
+// (r2_run_wjobs) and leaves the setup's status as it is. With `reinstall` it sets up again and puts the Worker up
+// again (Reinstall Worker); the bucket, its clips and the links stay.
+static void r2_sign_in(bool alert, u8 wjobs = 0, bool reinstall = false)
 {
     r2_sign_in_cancel();
     AcquireSRWLockExclusive(&g_r2.lock);
@@ -1020,6 +1021,7 @@ static void r2_sign_in(bool alert, u8 wjobs = 0)
     r2_setup_task(&g_r2.signin.task, R2_T_SIGNIN);
     g_r2.signin.task.alert = alert;
     g_r2.signin.task.wjobs = wjobs;
+    g_r2.signin.task.reinstall = reinstall;
     base64(raw, 32, g_r2.signin.task.verifier, true);
     SecureZeroMemory(raw, sizeof raw);
     r2_random(g_r2.signin.state, 32);
@@ -1033,7 +1035,8 @@ static void r2_sign_in(bool alert, u8 wjobs = 0)
              CF_OAUTH_CLIENT_ID, redirect, scopes, g_r2.signin.state, challenge);
     InterlockedExchange(&g_r2.signin.cancel, 0);
     if (!wjobs) r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
-    log_line("r2: signing in with Cloudflare%s", wjobs ? " for the clip pages' Worker" : "");
+    log_line("r2: signing in with Cloudflare%s",
+             wjobs ? " for the clip pages' Worker" : reinstall ? " to reinstall the Worker" : "");
     g_r2.signin.thread = thread_start(r2_signin_thread, 0);
 }
 

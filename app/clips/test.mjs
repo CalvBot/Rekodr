@@ -11,7 +11,8 @@ const dir = mkdtempSync(join(tmpdir(), 'rekodr-worker-'));
 writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';") +
               '\nexport { presign };\n');
 const FORMAT = +/const FORMAT = (\d+);/.exec(src)[1];
-const { default: worker, presign, DayCount, Gate, dayAllowed } = await import(pathToFileURL(join(dir, 'worker.mjs')).href);
+const { default: worker, presign, DayCount, Gate, dayAllowed } =
+  await import(pathToFileURL(join(dir, 'worker.mjs')).href);
 rmSync(dir, { recursive: true, force: true });
 
 let checks = 0, failed = 0;
@@ -464,6 +465,28 @@ gate = new Gate(gstate, wenv);
 await gate.load();
 T(gate.s.dayStart === 5000 && gate.s.day === now.slice(0, 10), "a new day's share starts from the month so far");
 gstore.set('s', s1);
+gate = new Gate(gstate, wenv);
+
+// Only links the Gate wrote go for room: a link already in the bucket (an older Worker's) stays, and the write that
+// needs its room is refused
+wfiles.clear();
+gstore.clear();
+wtimes.clear();
+wfiles.set('rekodr/OlderLink000001/clip.mp4', new Uint8Array(600));
+gate = new Gate(gstate, wenv);
+wr = await put(`/_s3/rekodr/${L(8)}/clip.mp4`, 500);
+T(wr.status === 507 && (await wr.text()).includes('RekodrBucketFull') &&
+  wfiles.has('rekodr/OlderLink000001/clip.mp4'), "a link the Gate didn't write is never deleted");
+T((await put(`/_s3/rekodr/${L(8)}/clip.mp4`, 300)).status === 200 && gate.s.mine[L(8)] === 1,
+  'a link the Gate wrote is its own');
+wr = await put(`/_s3/rekodr/${L(9)}/clip.mp4`, 300);
+T(wr.status === 200 && (await wr.text()).includes(`<RekodrRemoved>${L(8)}</RekodrRemoved>`) &&
+  wfiles.has('rekodr/OlderLink000001/clip.mp4') && !gate.s.mine[L(8)], 'its own goes for room; the older one stays');
+// The day's listing forgets links that are gone
+wfiles.delete(`rekodr/${L(9)}/clip.mp4`);
+await gate.relist();
+T(!gate.s.mine[L(9)], 'a gone link is forgotten');
+gstore.clear();
 gate = new Gate(gstate, wenv);
 
 console.log(`${checks} worker checks, ${failed} failed`);

@@ -5017,6 +5017,54 @@ static void opt_r2_advanced_rows(const R2Status &st, bool in)
     r2_remove_popup();
 }
 
+// Reinstall Worker: a sign-in that sets up again and puts the clip pages' Worker up again (r2_sign_in with
+// reinstall). The bucket, its clips and the links stay; the confirm says so in one line.
+static void opt_reinstall_popup()
+{
+    ImGui::SetNextWindowSize(ImVec2(kit_px(520), 0));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!kit_modal_begin("r2 reinstall", 18)) return;
+    kit_heading("Reinstall Worker");
+    ImGui::Dummy(ImVec2(0, dp(4)));
+    f32 w = ImGui::GetContentRegionAvail().x, bw = dp(120);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
+    ImGui::TextUnformatted("Signs in to Cloudflare and puts the clip pages' Worker up again. Your bucket, clips and "
+                           "links stay.");
+    ImGui::PopStyleColor();
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, dp(14)));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - bw * 2 - dp(8));
+    if (kit_button("Cancel##r2re", KIT_SECONDARY, ImVec2(bw, 0))) {
+        dev_click("options", "r2 reinstall cancel");
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine(0, dp(8));
+    if (kit_button("Reinstall##r2re", KIT_PRIMARY, ImVec2(bw, 0))) {
+        log_line("options: R2 reinstall the Worker");
+        r2_sign_in(false, 0, true);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// The clip pages' Worker and its Reinstall Worker button (opt_reinstall_popup).
+static void opt_worker_row()
+{
+    R2Status st = r2_status();
+    const char *words = "Reinstall Worker";
+    f32 bw = text_w(g_font, words) + dp(32);
+    bool can = r2_ready() && st.state != R2_SETUP_BUSY && st.state != R2_SETUP_WAITING;
+    opt_row_begin("Clip pages' Worker", r2_ready() ? R2_WORKER_NAME : "Not set up", bw);
+    if (kit_button("Reinstall Worker##r2reinstall", KIT_SECONDARY, ImVec2(bw, 0), can)) {
+        dev_click("options", "r2 reinstall");
+        ImGui::OpenPopup("r2 reinstall");
+    }
+    kit_outline_item();
+    opt_reinstall_popup();
+    opt_row_end();
+}
+
 static void opt_storage_cloudflare()
 {
     Config &c = g_app.config;
@@ -5050,6 +5098,7 @@ static void opt_storage_cloudflare()
         opt_reads_row();
         opt_pages_row();
         opt_link_name_row();
+        opt_worker_row();
         // How the clip pages' Worker is updated (workerupd.cpp); it needs the service
         static const char *const items[] = {"Automatic", "Only with app updates"};
         static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",

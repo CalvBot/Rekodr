@@ -436,6 +436,70 @@ static void r2_pick_refused(u32 status, const char *resp, const char *want, cons
     r2_post(R2_EV_QUIET, R2_QUIET_NAME_REFUSED);
 }
 
+// Reinstall Worker (setup with t.reinstall): the Worker goes up again over the old one, which keeps the Gate's
+// counts. One without Worker API 1's migration tag (R2_WORKER_TAG) can't take the upload, so it is deleted first,
+// its Gate with it (the new one lists the bucket), and its custom domains are put back after. A Worker of that name
+// not bound to this bucket is the player's own and stays: the reinstall stops. False once the status says why.
+static bool r2_worker_ours(const char *resp, const char *bucket);
+struct R2Reinstall {
+    bool deleted;
+    i32  n;                          // custom domains the deleted Worker had
+    char hosts[16][256], zones[16][72];
+};
+static bool r2_reinstall_clear(const R2Conf &c, const char *bearer, R2Reinstall *re)
+{
+    static char resp[1 << 17];
+    char path[256], tag[64], ids[16][72];
+    if (!r2_worker_tag(c, bearer, tag, sizeof tag)) {
+        r2_set_status(R2_SETUP_FAILED, "Couldn't read your Workers: try again");
+        return false;
+    }
+    if (!strcmp(tag, R2_WORKER_TAG)) return true;
+    snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/settings", c.account, R2_WORKER_NAME);
+    u32 s = r2_cf("GET", path, bearer, 0, resp, sizeof resp);
+    if (s == 404) return true;
+    if (!r2_ok(s) || !r2_worker_ours(resp, c.bucket)) {
+        r2_set_status(R2_SETUP_FAILED, r2_ok(s) ? "The Worker %s isn't bound to the bucket %s: it's left as it is"
+                                                : "Couldn't read the Worker %s: try again", R2_WORKER_NAME, c.bucket);
+        return false;
+    }
+    r2_set_status(R2_SETUP_BUSY, "Taking down the old clip pages' Worker...");
+    re->n = r2_worker_domains(c, bearer, ids, re->hosts, 16, &s, resp, sizeof resp, re->zones);
+    if (re->n < 0) {
+        r2_set_status(R2_SETUP_FAILED, "Couldn't read the Worker's domains: try again");
+        return false;
+    }
+    snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s?force=true", c.account, R2_WORKER_NAME);
+    s = r2_cf("DELETE", path, bearer, 0, resp, sizeof resp);
+    if (!r2_ok(s) && s != 404) {
+        r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't take down the old Worker (%u): try again", s);
+        return false;
+    }
+    re->deleted = true;
+    log_line("r2: reinstall: the Worker on tag \"%s\" is deleted, with %d custom domain%s to put back", tag, re->n,
+             re->n == 1 ? "" : "s");
+    return true;
+}
+
+// Puts the deleted Worker's custom domains (r2_reinstall_clear) back on the new one; one that won't go back is
+// logged and named in the status.
+static void r2_reinstall_domains(const R2Conf &c, const char *bearer, const R2Reinstall &re)
+{
+    char path[160], body[512], resp[2048];
+    snprintf(path, sizeof path, "/accounts/%s/workers/domains", c.account);
+    for (i32 i = 0; i < re.n; i++) {
+        snprintf(body, sizeof body, "{\"hostname\":\"%s\",\"service\":\"%s\",\"zone_id\":\"%s\","
+                 "\"environment\":\"production\"}", re.hosts[i], R2_WORKER_NAME, re.zones[i]);
+        u32 s = r2_cf("PUT", path, bearer, body, resp, sizeof resp);
+        if (r2_ok(s)) log_line("r2: reinstall: the domain %s is back on the Worker", re.hosts[i]);
+        else {
+            log_line("r2: reinstall: the domain %s didn't go back (%u)", re.hosts[i], s);
+            r2_set_status(R2_SETUP_FAILED, "The Worker is back, but not on %s: add it again in Cloudflare",
+                          re.hosts[i]);
+        }
+    }
+}
+
 // Gives the account its workers.dev subdomain when it has none, then puts the app's own Worker on it with the bucket's
 // keys and turns on the Worker's address: Cloudflare takes no Worker on an account without a subdomain. Sets
 // c->public_url; false once the status says what went wrong. `token` is the sign-in's access token: Rekodr's own
@@ -736,7 +800,11 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     SecureZeroMemory(view, sizeof view);
     str_set(c->access, token_id);
     r2_token_secret(token, c->secret);
-    return r2_worker_setup(c, bearer);
+    R2Reinstall re = {};
+    if (t.reinstall && !r2_reinstall_clear(*c, bearer, &re)) return false;
+    bool ok = r2_worker_setup(c, bearer);
+    if (ok && re.deleted) r2_reinstall_domains(*c, bearer, re);
+    return ok;
 }
 
 static volatile LONG g_r2_off_checking; // an R2 check (r2_run_r2_check) is queued or running

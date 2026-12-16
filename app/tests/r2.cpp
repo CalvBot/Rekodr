@@ -63,16 +63,15 @@ TEST(test_r2)
         // without the day count (not Workers' free plan): the Gate alone
         T(r2_worker_meta(wc, "worker.js", false, false, R2_WORKER_TAG, 1, meta, sizeof meta) > 0 &&
           !strstr(meta, "DayCount") && strstr(meta, "\"class_name\":\"Gate\"}],\"keep_bindings\""));
-        // a Worker with no classes gets both; one with the day count's gets the Gate's
+        // a Worker without Worker API 1's tag gets both classes; one with it, none
         T(r2_worker_meta(wc, "worker.js", false, false, "", 1, meta, sizeof meta) > 0 &&
-          strstr(meta, "\"migrations\":{\"new_tag\":\"v2\",\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}}"));
-        T(r2_worker_meta(wc, "worker.js", false, true, "v1", 1, meta, sizeof meta) > 0 &&
-          strstr(meta, "\"migrations\":{\"old_tag\":\"v1\",\"new_tag\":\"v2\",\"new_sqlite_classes\":[\"Gate\"]}}"));
-        T(r2_worker_meta(wc, "worker.js", false, true, "v2", 1, meta, sizeof meta) > 0 && !strstr(meta, "migrations"));
-        // the Worker's migration tag in the account's list: v1 has the class, none or no Worker doesn't
+          strstr(meta, "\"migrations\":{\"new_tag\":\"api1\",\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}}"));
+        T(r2_worker_meta(wc, "worker.js", false, true, "api1", 1, meta, sizeof meta) > 0 && !strstr(meta, "migrations"));
+        // the Worker's migration tag in the account's list; none, or no Worker
         char tag[64];
         T(r2_parse_worker_tag("{\"result\":[{\"id\":\"site\",\"migration_tag\":\"x\"},{\"id\":\"rekodr\","
-                              "\"migration_tag\":\"v1\"}],\"success\":true}", tag, sizeof tag) && !strcmp(tag, "v1"));
+                              "\"migration_tag\":\"api1\"}],\"success\":true}", tag, sizeof tag) &&
+          !strcmp(tag, "api1"));
         T(r2_parse_worker_tag("{\"result\":[{\"id\":\"rekodr\"}]}", tag, sizeof tag) && !tag[0]);
         T(!r2_parse_worker_tag("{\"result\":[{\"id\":\"site\"}]}", tag, sizeof tag));
         T(!r2_parse_worker_tag("{\"result\":[]}", tag, sizeof tag));
@@ -1094,4 +1093,72 @@ TEST(test_r2_cost_guard)
     g_guard_ia = 0;
     g_r2.billing_us = keep_billing;
     g_r2.fetched = keep_fetched;
+}
+
+// Reinstall Worker (r2_reinstall_clear, r2_reinstall_domains): a Worker on Worker API 1's tag is deployed over and
+// keeps its Gate; one on another tag, bound to the bucket, is deleted and its custom domains put back; another
+// Worker of that name is the player's and stops the reinstall.
+static char g_re_tag[16];
+static bool g_re_bound;
+static char g_re_log[16][160];
+static i32 g_re_calls;
+static u32 re_api_fake(const char *method, const char *where, const char *body, char *resp, i32 cap)
+{
+    const char *path = strstr(where, "/client/v4");
+    path = path ? path + 10 : where;
+    if (g_re_calls < 16)
+        snprintf(g_re_log[g_re_calls++], sizeof g_re_log[0], "%s %s %s", method, path, body ? body : "");
+    auto is = [&](const char *m, const char *p) { return !strcmp(method, m) && !strcmp(path, p); };
+    if (is("GET", "/accounts/acct/workers/scripts"))
+        snprintf(resp, cap, "{\"result\":[{\"id\":\"rekodr\",\"migration_tag\":\"%s\"}],\"success\":true}", g_re_tag);
+    else if (is("GET", "/accounts/acct/workers/scripts/rekodr/settings"))
+        snprintf(resp, cap, "{\"result\":{\"bindings\":[{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":"
+                 "\"%s\"}]}}", g_re_bound ? "bucket" : "theirs");
+    else if (is("GET", "/accounts/acct/workers/domains?service=rekodr"))
+        snprintf(resp, cap, "{\"result\":[{\"id\":\"d1\",\"hostname\":\"clips.example\",\"service\":\"rekodr\","
+                 "\"zone_id\":\"z1\"}]}");
+    else if (is("DELETE", "/accounts/acct/workers/scripts/rekodr?force=true") ||
+             is("PUT", "/accounts/acct/workers/domains"))
+        snprintf(resp, cap, "{\"success\":true}");
+    else return 404;
+    return 200;
+}
+static i32 re_find(const char *start)
+{
+    for (i32 i = 0; i < g_re_calls; i++)
+        if (!strncmp(g_re_log[i], start, strlen(start))) return i;
+    return -1;
+}
+
+TEST(test_r2_reinstall)
+{
+    R2Conf c = {};
+    str_set(c.account, "acct");
+    str_set(c.bucket, "bucket");
+    r2_api_fake = re_api_fake;
+    R2Status keep = r2_status();
+    // On Worker API 1's tag: nothing deleted, the deploy goes over it
+    str_set(g_re_tag, R2_WORKER_TAG);
+    g_re_bound = true;
+    g_re_calls = 0;
+    R2Reinstall re = {};
+    T(r2_reinstall_clear(c, "bearer", &re) && !re.deleted && g_re_calls == 1);
+    // An older tag on Rekodr's Worker: deleted, its domain kept to put back
+    str_set(g_re_tag, "v1");
+    g_re_calls = 0;
+    re = {};
+    T(r2_reinstall_clear(c, "bearer", &re) && re.deleted && re.n == 1 && !strcmp(re.hosts[0], "clips.example") &&
+      !strcmp(re.zones[0], "z1") && re_find("DELETE /accounts/acct/workers/scripts/rekodr?force=true") >= 0);
+    g_re_calls = 0;
+    r2_reinstall_domains(c, "bearer", re);
+    T(g_re_calls == 1 && re_find("PUT /accounts/acct/workers/domains {\"hostname\":\"clips.example\",\"service\":"
+                                 "\"rekodr\",\"zone_id\":\"z1\",\"environment\":\"production\"}") == 0);
+    // A Worker of that name on another bucket: the player's, left as it is
+    g_re_bound = false;
+    g_re_calls = 0;
+    re = {};
+    T(!r2_reinstall_clear(c, "bearer", &re) && !re.deleted && re_find("DELETE") < 0 &&
+      strstr(r2_status().text, "isn't bound"));
+    r2_api_fake = 0;
+    r2_set_status(keep.state, "%s", keep.text);
 }

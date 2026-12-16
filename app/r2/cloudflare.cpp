@@ -516,10 +516,10 @@ static u32 r2_cf(const char *method, const char *path, const char *bearer, const
     return s;
 }
 
-// The custom domains on the clip pages' Worker (R2_WORKER_NAME), up to `max`: their ids and hostnames. -1 when they
-// couldn't be read (`status`, Cloudflare's answer in `resp`).
+// The custom domains on the clip pages' Worker (R2_WORKER_NAME), up to `max`: their ids and hostnames, and with
+// `zones` their zones' ids. -1 when they couldn't be read (`status`, Cloudflare's answer in `resp`).
 static i32 r2_worker_domains(const R2Conf &c, const char *token, char (*ids)[72], char (*hosts)[256], i32 max,
-                             u32 *status, char *resp, i32 cap)
+                             u32 *status, char *resp, i32 cap, char (*zones)[72] = 0)
 {
     char path[200];
     snprintf(path, sizeof path, "/accounts/%s/workers/domains?service=%s", c.account, R2_WORKER_NAME);
@@ -533,6 +533,8 @@ static i32 r2_worker_domains(const R2Conf &c, const char *token, char (*ids)[72]
         if (!json_path(resp, len, p, ids[n], sizeof ids[n])) break;
         snprintf(p, sizeof p, "result[%d].hostname", i);
         if (!json_path(resp, len, p, hosts[n], sizeof hosts[n])) hosts[n][0] = 0;
+        snprintf(p, sizeof p, "result[%d].zone_id", i);
+        if (zones && !json_path(resp, len, p, zones[n], sizeof zones[n])) zones[n][0] = 0;
         snprintf(p, sizeof p, "result[%d].service", i);
         if (json_path(resp, len, p, service, sizeof service) && !strcmp(service, R2_WORKER_NAME)) n++;
     }
@@ -561,8 +563,7 @@ static u32 r2_oauth_post(const char *what, const char *form, char *resp, i32 cap
 // The clip pages' Worker on the player's account, "rekodr" at https://rekodr.<their subdomain>.workers.dev
 
 static const char R2_WORKER_DATE[] = "2026-11-01"; // its compatibility date
-static const char R2_WORKER_TAG[] = "v2";          // its migration tag once DayCount's and Gate's classes are made
-static const char R2_WORKER_TAG_COUNT[] = "v1";    // the tag of a Worker with DayCount's class alone
+static const char R2_WORKER_TAG[] = "api1";       // its migration tag: Worker API 1, with DayCount's and Gate's classes
 enum { R2_WORKER_RES = 72 };                       // clips/worker.js in the exe (rekodr.rc)
 
 // One module of the Worker: its name, its type and its code.
@@ -575,9 +576,9 @@ struct R2WorkerPart {
 // CAP_BYTES (Rekodr's space, r2_space, which the Worker never lets the bucket pass), the Gate (the Durable Object
 // class Gate, which every write asks first) as GATE, and with `count` its day count (the class DayCount) as COUNT.
 // With `keys`, the secrets: the view links' S3 keys (c.view_id, c.view_secret) and the upload key (c.secret);
-// without, the secrets on it stay. `tag` is the Worker's migration tag ("" none, R2_WORKER_TAG_COUNT, or
-// R2_WORKER_TAG with both classes made), and the upload makes the classes it doesn't have yet. Returns the length, 0
-// if it didn't fit.
+// without, the secrets on it stay. `tag` is the Worker's migration tag on the account: any but R2_WORKER_TAG, and
+// the upload makes both classes (a Worker with another tag is refused by Cloudflare: Reinstall Worker deletes it
+// first). Returns the length, 0 if it didn't fit.
 static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool count, const char *tag, i64 cap_bytes,
                           char *out, i32 cap)
 {
@@ -599,14 +600,9 @@ static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool cou
                           c.view_id, c.view_secret, c.secret);
         else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]");
     }
-    if (n > 0 && n < cap && strcmp(tag, R2_WORKER_TAG)) {
-        if (!strcmp(tag, R2_WORKER_TAG_COUNT))
-            n += snprintf(out + n, cap - n, ",\"migrations\":{\"old_tag\":\"%s\",\"new_tag\":\"%s\","
-                          "\"new_sqlite_classes\":[\"Gate\"]}", R2_WORKER_TAG_COUNT, R2_WORKER_TAG);
-        else
-            n += snprintf(out + n, cap - n, ",\"migrations\":{\"new_tag\":\"%s\","
-                          "\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}", R2_WORKER_TAG);
-    }
+    if (n > 0 && n < cap && strcmp(tag, R2_WORKER_TAG))
+        n += snprintf(out + n, cap - n, ",\"migrations\":{\"new_tag\":\"%s\","
+                      "\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}", R2_WORKER_TAG);
     if (n > 0 && n < cap) n += snprintf(out + n, cap - n, "}");
     return n > 0 && n < cap ? n : 0;
 }
@@ -753,9 +749,9 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
 // (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
 // only on Workers' free plan (r2_workers_plan, read with `token`, else Rekodr's own, which reads billing): there,
 // going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan
-// that can't be read counts as paid. The upload makes the classes
-// the Worker doesn't have yet (r2_worker_tag); when the account's Worker list couldn't be read, the other tags are
-// tried after a refusal. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
+// that can't be read counts as paid. A Worker without R2_WORKER_TAG (r2_worker_tag) gets both classes made; when
+// the account's Worker list couldn't be read and that was refused, the upload is tried again as a Worker that has
+// them. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
 // take it. Blocking: any thread but the UI's; it takes no lock.
 static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
                              i32 why_cap)
@@ -771,11 +767,8 @@ static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerP
     char tag[64];
     bool known = r2_worker_tag(c, token, tag, sizeof tag);
     u32 s = r2_worker_put(c, token, parts, n, keys, count, tag, resp, sizeof resp);
-    // An unread list: each other tag is tried after a refusal
-    const char *guesses[] = {R2_WORKER_TAG_COUNT, R2_WORKER_TAG};
-    for (const char *g : guesses)
-        if (!known && s >= 400 && s < 500 && s != 401 && s != 403)
-            s = r2_worker_put(c, token, parts, n, keys, count, g, resp, sizeof resp);
+    if (!known && s >= 400 && s < 500 && s != 401 && s != 403) // an unread list: perhaps it has the classes
+        s = r2_worker_put(c, token, parts, n, keys, count, R2_WORKER_TAG, resp, sizeof resp);
     why[0] = 0;
     if (r2_ok(s)) {
         r2_count_mark(c, count);

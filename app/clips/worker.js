@@ -491,11 +491,12 @@ function pageHtml(d, base) {
 // started with, and the month's write calls. A write that would take the bucket past CAP_BYTES
 // (set by the app from what the account's other buckets hold, never above HARD_CAP) first makes room: the oldest
 // links (rekodr/<id>/, aged by their clip) are deleted whole until it fits, never the link being written or one
-// with an upload going on, and none at all when that still wouldn't be enough. The links deleted are named in the
-// answer (<RekodrRemoved>id,id</RekodrRemoved>), so the app marks them removed. A write past the month's
-// WRITES_CAP, past the day's share of it (dayAllowed), or one there's no room for, is refused. Room is taken
-// before the bytes are sent, so two uploads at once, from two PCs too, can't together pass the cap, and a part
-// can't carry more than its upload was started with.
+// with an upload going on, and none at all when that still wouldn't be enough. Only links the Gate wrote itself
+// can go: it keeps their ids, and anything else in the bucket stays whatever room it takes. The links deleted
+// are named in the answer (<RekodrRemoved>id,id</RekodrRemoved>), so the app marks them removed. A write past the
+// month's WRITES_CAP, past the day's share of it (dayAllowed), or one there's no room for, is refused. Room is
+// taken before the bytes are sent, so two uploads at once, from two PCs too, can't together pass the cap, and a
+// part can't carry more than its upload was started with.
 
 const HARD_CAP = 9.9e9;             // bytes: R2's free 10 GB (taken as 10^9, the smaller reading), less 0.1 GB for
                                     // object metadata and anything written since the Gate last listed the bucket
@@ -516,6 +517,7 @@ export function dayAllowed(line, start, now) {
 const PART_MAX = 96 * 1048576;      // the largest part or single file: under Workers' 100 MB request body
 const STALE = 6 * 3600 * 1000;      // ms after which an unfinished upload is dropped and its room given back
 const LOCK_KEY = '.rekodr-lock';
+const LINK = /^rekodr\/([A-Za-z0-9]{16})\//; // a link's files: rekodr/<id>/...
 const S3_PATH = /^\/_s3\/((?:rekodr\/(?!.*\.\.)[A-Za-z0-9._\/-]{1,200})|\.rekodr-lock)?$/;
 
 const xml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -711,7 +713,7 @@ export class Gate {
 
   async load() {
     if (!this.s) this.s = (await this.state.storage.get('s')) ||
-                          { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0 };
+                          { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0, mine: {} };
     const now = new Date().toISOString();
     if (this.s.month !== now.slice(0, 7)) Object.assign(this.s, { month: now.slice(0, 7), writes: 0 });
     if (this.s.day !== now.slice(0, 10)) Object.assign(this.s, { day: now.slice(0, 10), dayStart: this.s.writes });
@@ -724,17 +726,28 @@ export class Gate {
     if (this.s.listed !== this.s.day || this.s.stored < 0) await this.relist();
   }
 
-  // What the bucket holds, listed whole (each page a write call).
+  // What the bucket holds, listed whole (each page a write call). Links of the Gate's that are gone are forgotten.
   async relist() {
     let total = 0, cursor;
+    const seen = new Set();
     do {
       const r = await this.env.BUCKET.list({ limit: 1000, cursor });
       this.writes(1);
-      for (const o of r.objects) total += o.size;
+      for (const o of r.objects) {
+        total += o.size;
+        seen.add(LINK.exec(o.key)?.[1]);
+      }
       cursor = r.truncated ? r.cursor : undefined;
     } while (cursor);
     this.s.stored = total;
     this.s.listed = this.s.day;
+    for (const id of Object.keys(this.s.mine)) if (!seen.has(id)) delete this.s.mine[id];
+  }
+
+  // A file the Gate wrote: its link is one the Gate may delete for room.
+  own(key) {
+    const id = LINK.exec(key)?.[1];
+    if (id) this.s.mine[id] = 1;
   }
 
   save() { return this.state.storage.put('s', this.s); }
@@ -768,11 +781,10 @@ export class Gate {
     return { why: removed ? '' : 'room', removed: removed || [] };
   }
 
-  // Deletes the oldest links, whole, until `over` bytes are free: never the link `key` is in, nor one with an
-  // upload going on. The bucket is listed for it, which also counts it again. Returns the links' ids, or null (and
-  // deletes nothing) when the rest can't free that much.
+  // Deletes the oldest links the Gate wrote (own), whole, until `over` bytes are free: never the link `key` is in,
+  // nor one with an upload going on. The bucket is listed for it, which also counts it again. Returns the links'
+  // ids, or null (and deletes nothing) when the rest can't free that much.
   async clear(over, key) {
-    const LINK = /^rekodr\/([A-Za-z0-9]{16})\//;
     const busy = new Set([key, ...Object.values(this.s.open).map(u => u.key),
                           ...[...this.held.values()].map(h => h.key)].map(k => LINK.exec(k)?.[1]).filter(Boolean));
     const links = new Map();
@@ -783,7 +795,7 @@ export class Gate {
       for (const o of r.objects) {
         total += o.size;
         const id = LINK.exec(o.key)?.[1];
-        if (!id || busy.has(id)) continue;
+        if (!id || busy.has(id) || !this.s.mine[id]) continue;
         const l = links.get(id) || { keys: [], bytes: 0, at: Infinity, clip: 0 };
         l.keys.push(o.key);
         l.bytes += o.size;
@@ -807,7 +819,10 @@ export class Gate {
       freed += l.bytes;
     }
     if (freed < over) return null;
-    for (const [, l] of go) await this.env.BUCKET.delete(l.keys);
+    for (const [id, l] of go) {
+      await this.env.BUCKET.delete(l.keys);
+      delete this.s.mine[id];
+    }
     this.s.stored -= freed;
     return go.map(([id]) => id);
   }
@@ -847,7 +862,10 @@ export class Gate {
         const h = this.held.get(a.rid);
         if (!h) break;
         this.held.delete(a.rid);
-        if (a.size >= 0) s.stored += a.size - h.old;
+        if (a.size >= 0) {
+          s.stored += a.size - h.old;
+          this.own(h.key);
+        }
         break;
       }
       case 'delete': {
@@ -898,8 +916,10 @@ export class Gate {
         const u = s.open[a.id];
         if (!u) break;
         delete s.open[a.id];
-        if (a.size >= 0) s.stored += a.size - u.old;
-        else try { await B.resumeMultipartUpload(u.key, a.id).abort(); } catch {}
+        if (a.size >= 0) {
+          s.stored += a.size - u.old;
+          this.own(u.key);
+        } else try { await B.resumeMultipartUpload(u.key, a.id).abort(); } catch {}
         break;
       }
       case 'abort': {
