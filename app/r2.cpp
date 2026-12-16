@@ -306,6 +306,7 @@ static struct {
     char     lost[120];  // "<account>/<bucket>\n" that needs a new sign-in (r2_lose), "" none
     bool     lost_read;  // `lost` has been read from signin.txt
     char     access[2048]; // worker: the sign-in's access token, until access_until_us
+    char     key_old[65];  // worker: setup's SHA-256 of this PC's upload key before, which its join drops
     i64      access_until_us;
     bool     cleanup_waiting; // a cleanup found the space unknown (r2_may_clear_locked): it runs after the next usage
     i64      bucket_bytes; // everything in the bucket when last listed, 0 before
@@ -414,6 +415,10 @@ static const char R2_SIGN_IN_AGAIN[] = "Sign in to Cloudflare again in Options: 
 static const char R2_IA_STOP[] =
     "Links are stopped: your bucket stores or moves files as Infrequent Access, which has no free tier. Change that "
     "in Cloudflare";
+// The Worker API this app speaks, sent as Rekodr-Api on every call to the clip pages' Worker; a Worker past it
+// answers 426, and sharing says R2_UPDATE.
+static const i32 R2_API = 1;
+static const char R2_UPDATE[] = "Update " APP_NAME " to keep sharing";
 static const char R2_DAY_SHARE[] =
     "Sharing paused until 00:00 UTC to stay inside Cloudflare's free monthly allowance";
 static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool lost = false,

@@ -53,6 +53,9 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/_s3/')) return (await resting(env)) ? rest(request) : s3(request, env, url);
+    if (url.pathname === '/_join') return (await resting(env)) ? rest(request) : join(request, env);
+    const keysAt = KEYS_PATH.exec(url.pathname);
+    if (keysAt) return (await resting(env)) ? rest(request) : keys(request, env, keysAt[1]);
     if (request.method !== 'GET' && request.method !== 'HEAD')
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
     const cache = url.hostname.endsWith('.workers.dev') ? null : caches.default;
@@ -467,13 +470,23 @@ function pageHtml(d, base) {
 }
 
 // The app's way into the bucket. The Worker is the only thing that writes it: the app holds no bucket key, only
-// its upload key, and sends each change here as /_s3/<key> with that key as a bearer (Authorization: Bearer
-// <key>, compared with the secret UPLOAD_KEY). The requests are the few S3 calls the app makes, answered in S3's
+// its PC's upload key, and sends each change here as /_s3/<key> with that key as a bearer (Authorization: Bearer
+// <key>), and Rekodr-Api: <its API version>. The requests are the few S3 calls the app makes, answered in S3's
 // shapes: GET ?list-type=2 lists the bucket, GET ?uploads= its unfinished uploads, GET/PUT/DELETE a file, POST
 // ?uploads= starts an upload in parts (with x-rekodr-size, the file's whole size), PUT ?partNumber=&uploadId=
 // sends a part, POST ?uploadId= finishes one and DELETE ?uploadId= drops it. Every file is written as Standard
 // storage, the only class with R2's free tier. Only keys under rekodr/ and the app's upload lock are reachable.
-// A request without the key, or any other, gets an empty 404, like any unknown address.
+// A request without a key the Gate holds, or any other, gets an empty 404, like any unknown address; an app whose
+// API version is below API's gets 426 with the S3 error RekodrUpdate.
+//
+// Each PC has its own upload key, which the Gate keeps as its SHA-256 (keys, at most KEYS_MAX). A PC gets one from
+// POST /_join, sent with a Cloudflare sign-in's access token as the bearer and {name, old} as its body: the Worker
+// asks Cloudflare for its own account (GET /accounts/<ACCOUNT>) with that token, and only when Cloudflare shows it
+// answers {key, id} with a new random key; the key with SHA-256 `old` (the PC's key before) goes. GET /_keys
+// lists the keys ({keys: [{id, name, at, used, me}]}, `used` the last UTC day one was used) and DELETE
+// /_keys/<id> drops one, /_keys/me the caller's own, both with an upload key as the bearer. Their refusals are
+// those of /_s3/, with JSON {"update":"Rekodr"} for 426. A key not used for KEY_IDLE days goes, so a PC that
+// went without dropping its key (uninstalled offline) doesn't keep one.
 //
 // Each write first asks the Gate (a Durable Object, bound as GATE) for room. The Gate keeps what the bucket holds
 // (listed whole when it doesn't know, and again each UTC day), the unfinished uploads with the size each was
@@ -515,29 +528,85 @@ const s3err = (status, code) => new Response(`<?xml version="1.0" encoding="UTF-
 const XML = body => new Response('<?xml version="1.0" encoding="UTF-8"?>' + body,
                                  { headers: { 'Content-Type': 'application/xml' } });
 
-// Whether `request` carries the upload key: compared as SHA-256 digests, so the time taken says nothing of it.
-async function signed(request, env) {
-  const got = /^Bearer (\S{32,128})$/.exec(request.headers.get('Authorization') || '');
-  if (!got || !env.UPLOAD_KEY) return false;
-  const [a, b] = await Promise.all([got[1], env.UPLOAD_KEY].map(s => crypto.subtle.digest('SHA-256', te.encode(s))));
-  const x = new Uint8Array(a), y = new Uint8Array(b);
-  let d = 0;
-  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
-  return d === 0;
+const API = [1];                    // the app API versions this Worker takes (the last 3 at most)
+const KEYS_MAX = 16;                // upload keys, one a PC
+const KEY_IDLE = 90;                // days after which a key not used since is dropped (a PC gone without a word)
+const KEYS_PATH = /^\/_keys(?:\/([0-9a-f]{16}|me))?$/;
+
+const hexOf = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const sha = async t => hexOf(await crypto.subtle.digest('SHA-256', te.encode(t)));
+
+// Who is asking: the SHA-256 of the upload key in `request`'s bearer ('' when it carries none) and its app's API
+// version (Rekodr-Api). The Gate says whether it takes them.
+async function caller(request) {
+  const got = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get('Authorization') || '');
+  return { kh: got ? await sha(got[1]) : '', api: Number(request.headers.get('Rekodr-Api')) };
 }
 
-// Asks the Gate: `op` and its fields; answers its JSON ({ ok } or { ok: false, why }).
-async function gate(env, op, fields) {
+// Asks the Gate for `who` (caller): `op` and its fields; answers its JSON ({ ok } or { ok: false, why }).
+async function gate(env, op, fields, who) {
   const r = await env.GATE.get(env.GATE.idFromName('gate')).fetch('https://gate/', {
-    method: 'POST', body: JSON.stringify({ op, ...fields }) });
+    method: 'POST', body: JSON.stringify({ op, ...fields, kh: who.kh, api: who.api }) });
   return r.json();
 }
 
-// Why the Gate said no, as an S3 error the app shows (r2_why).
-const refused = g => s3err(g.why === 'busy' ? 503 : 507, { room: 'RekodrBucketFull',
-                                                           writes: 'RekodrWritesFull', today: 'RekodrDayShare',
-                                                           size: 'RekodrTooBig',
-                                                           busy: 'SlowDown' }[g.why] || 'RekodrRefused');
+// Why the Gate said no, as an S3 error the app shows (r2_why): an unknown key is an empty 404.
+const refused = g => g.why === 'key' ? new Response(null, { status: 404 }) : g.why === 'update' ?
+  s3err(426, 'RekodrUpdate') : s3err(g.why === 'busy' ? 503 : 507, { room: 'RekodrBucketFull',
+                                                                     writes: 'RekodrWritesFull',
+                                                                     today: 'RekodrDayShare', size: 'RekodrTooBig',
+                                                                     busy: 'SlowDown' }[g.why] || 'RekodrRefused');
+
+const jsonReply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: {
+  'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+// The Gate's refusals for /_join and /_keys
+const keyRefused = g => g.why === 'key' ? new Response(null, { status: 404 }) :
+  g.why === 'update' ? jsonReply({ update: 'Rekodr' }, 426) : jsonReply({ why: g.why || 'busy' }, 503);
+
+// POST /_join: a new upload key for a PC whose sign-in reaches this Worker's account.
+async function join(request, env) {
+  const none = new Response(null, { status: 404 });
+  const auth = request.headers.get('Authorization') || '';
+  if (request.method !== 'POST' || !env.GATE || !env.ACCOUNT || !/^Bearer [!-~]{20,4096}$/.test(auth) ||
+      Number(request.headers.get('Content-Length')) > 4096) return none;
+  let body;
+  try {
+    body = JSON.parse(await request.text());
+  } catch {
+    return none;
+  }
+  let mine = false;
+  try {
+    const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.ACCOUNT}`,
+                          { headers: { Authorization: auth } });
+    mine = r.ok && (await r.json()).success === true;
+  } catch {}
+  if (!mine) return none;
+  const api = Number(request.headers.get('Rekodr-Api'));
+  if (!(api >= API[0])) return jsonReply({ update: 'Rekodr' }, 426);
+  const name = (typeof body?.name === 'string' ? body.name : '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 64);
+  const old = typeof body?.old === 'string' && /^[0-9a-f]{64}$/.test(body.old) ? body.old : '';
+  const key = hexOf(crypto.getRandomValues(new Uint8Array(32)));
+  const kh = await sha(key);
+  const g = await gate(env, 'join', { name, old }, { kh, api });
+  return g.ok ? jsonReply({ key, id: kh.slice(0, 16) }) : jsonReply({ why: g.why }, 507);
+}
+
+// GET /_keys lists the upload keys; DELETE /_keys/<id|me> drops one.
+async function keys(request, env, which) {
+  if (!env.GATE) return new Response(null, { status: 404 });
+  const who = await caller(request);
+  if (!who.kh) return new Response(null, { status: 404 });
+  if (request.method === 'GET' && !which) {
+    const g = await gate(env, 'keys', {}, who);
+    return g.ok ? jsonReply({ keys: g.keys }) : keyRefused(g);
+  }
+  if (request.method === 'DELETE' && which) {
+    const g = await gate(env, 'drop', { id: which }, who);
+    return g.ok ? new Response(null, { status: 204 }) : keyRefused(g);
+  }
+  return new Response(null, { status: 404 });
+}
 
 const httpMeta = request => {
   const m = {};
@@ -549,16 +618,17 @@ const httpMeta = request => {
 
 async function s3(request, env, url) {
   const m = S3_PATH.exec(url.pathname);
-  if (!m || !env.GATE || !(await signed(request, env))) return new Response(null, { status: 404 });
+  const who = await caller(request);
+  if (!m || !env.GATE || !who.kh) return new Response(null, { status: 404 });
   const key = m[1] || '', q = url.searchParams, method = request.method;
   if (!key) {
-    if (method === 'GET' && q.get('list-type') === '2') return list(env, q.get('continuation-token') || '');
-    if (method === 'GET' && q.has('uploads')) return uploads(env);
+    if (method === 'GET' && q.get('list-type') === '2') return list(env, q.get('continuation-token') || '', who);
+    if (method === 'GET' && q.has('uploads')) return uploads(env, who);
     return new Response(null, { status: 404 });
   }
   const id = q.get('uploadId');
   if (method === 'GET' && !id) {
-    const g = await gate(env, 'read', {});
+    const g = await gate(env, 'read', {}, who);
     if (!g.ok) return refused(g);
     const obj = await env.BUCKET.get(key);
     if (!obj) return s3err(404, 'NoSuchKey');
@@ -566,19 +636,19 @@ async function s3(request, env, url) {
                                                'Content-Type': 'application/octet-stream' } });
   }
   if (method === 'DELETE' && !id) {
-    const g = await gate(env, 'delete', { key });
+    const g = await gate(env, 'delete', { key }, who);
     if (!g.ok) return refused(g);
     return new Response(null, { status: 204 });
   }
   if (method === 'DELETE') {
-    await gate(env, 'abort', { key, id });
-    return new Response(null, { status: 204 });
+    const g = await gate(env, 'abort', { key, id }, who);
+    return g.ok ? new Response(null, { status: 204 }) : refused(g);
   }
-  if (method === 'PUT' && !id) return putFile(request, env, key);
+  if (method === 'PUT' && !id) return putFile(request, env, key, who);
   if (method === 'POST' && q.has('uploads')) {
     const size = Number(request.headers.get('x-rekodr-size'));
     if (!Number.isSafeInteger(size) || size <= 0) return s3err(400, 'RekodrNoSize');
-    const g = await gate(env, 'start', { key, size, http: httpMeta(request) });
+    const g = await gate(env, 'start', { key, size, http: httpMeta(request) }, who);
     if (!g.ok) return refused(g);
     return XML(`<InitiateMultipartUploadResult><Key>${xml(key)}</Key><UploadId>${xml(g.id)}</UploadId>` +
                `${removedXml(g)}</InitiateMultipartUploadResult>`);
@@ -587,13 +657,13 @@ async function s3(request, env, url) {
     const part = Number(q.get('partNumber')), n = Number(request.headers.get('Content-Length'));
     if (!Number.isInteger(part) || part < 1 || part > 10000) return s3err(400, 'InvalidArgument');
     if (!Number.isSafeInteger(n) || n <= 0 || n > PART_MAX || !request.body) return s3err(400, 'RekodrTooBig');
-    const g = await gate(env, 'part', { key, id, part, n });
+    const g = await gate(env, 'part', { key, id, part, n }, who);
     if (!g.ok) return refused(g);
     let done;
     try {
       done = await env.BUCKET.resumeMultipartUpload(key, id).uploadPart(part, counted(request.body, n));
     } catch {
-      await gate(env, 'part-failed', { key, id, part });
+      await gate(env, 'part-failed', { key, id, part }, who);
       return s3err(500, 'InternalError');
     }
     return new Response(null, { headers: { ETag: `"${done.etag}"` } });
@@ -604,13 +674,13 @@ async function s3(request, env, url) {
     const PART = /<Part>\s*<PartNumber>(\d+)<\/PartNumber>\s*<ETag>"?([^<"]*)"?<\/ETag>\s*<\/Part>/g;
     const parts = [...text.matchAll(PART)]
       .map(p => ({ partNumber: Number(p[1]), etag: p[2] }));
-    const g = await gate(env, 'finish', { key, id, parts: parts.map(p => p.partNumber) });
+    const g = await gate(env, 'finish', { key, id, parts: parts.map(p => p.partNumber) }, who);
     if (!g.ok) return refused(g);
     try {
       const obj = await env.BUCKET.resumeMultipartUpload(key, id).complete(parts);
-      await gate(env, 'finished', { key, id, size: obj.size });
+      await gate(env, 'finished', { key, id, size: obj.size }, who);
     } catch {
-      await gate(env, 'finished', { key, id, size: -1 });
+      await gate(env, 'finished', { key, id, size: -1 }, who);
       return s3err(400, 'InvalidPart');
     }
     return XML(`<CompleteMultipartUploadResult><Key>${xml(key)}</Key></CompleteMultipartUploadResult>`);
@@ -638,10 +708,10 @@ function counted(body, n) {
 
 // A whole file at `key`, with its Content-Length; If-None-Match: * and If-Match: <etag> as S3 takes them (the
 // upload lock).
-async function putFile(request, env, key) {
+async function putFile(request, env, key, who) {
   const n = Number(request.headers.get('Content-Length'));
   if (!Number.isSafeInteger(n) || n < 0 || n > PART_MAX) return s3err(400, 'RekodrTooBig');
-  const g = await gate(env, 'put', { key, n });
+  const g = await gate(env, 'put', { key, n }, who);
   if (!g.ok) return refused(g);
   const opts = { storageClass: 'Standard', httpMetadata: httpMeta(request) };
   const cond = new Headers();
@@ -653,7 +723,7 @@ async function putFile(request, env, key) {
   } catch {
     obj = undefined;
   }
-  await gate(env, 'put-done', { key, rid: g.rid, size: obj ? obj.size : -1 });
+  await gate(env, 'put-done', { key, rid: g.rid, size: obj ? obj.size : -1 }, who);
   if (obj === undefined) return s3err(500, 'InternalError');
   if (!obj || !('etag' in obj)) return s3err(412, 'PreconditionFailed');
   if (!g.removed?.length) return new Response(null, { headers: { ETag: `"${obj.etag}"` } });
@@ -662,8 +732,8 @@ async function putFile(request, env, key) {
 }
 
 // One page of the bucket's files as ListObjectsV2 answers it.
-async function list(env, cursor) {
-  const g = await gate(env, 'list', {});
+async function list(env, cursor, who) {
+  const g = await gate(env, 'list', {}, who);
   if (!g.ok) return refused(g);
   const r = await env.BUCKET.list({ limit: 1000, cursor: cursor || undefined });
   let o = '<ListBucketResult>';
@@ -676,8 +746,9 @@ async function list(env, cursor) {
 }
 
 // The unfinished uploads, as ListMultipartUploads answers them, from the Gate (the binding can't list them).
-async function uploads(env) {
-  const g = await gate(env, 'uploads', {});
+async function uploads(env, who) {
+  const g = await gate(env, 'uploads', {}, who);
+  if (!g.ok) return refused(g);
   let o = '<ListMultipartUploadsResult>';
   for (const u of g.uploads || [])
     o += `<Upload><Key>${xml(u.key)}</Key><UploadId>${xml(u.id)}</UploadId>` +
@@ -702,10 +773,15 @@ export class Gate {
 
   async load() {
     if (!this.s) this.s = (await this.state.storage.get('s')) ||
-                          { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0, mine: {} };
+                          { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0, mine: {},
+                            keys: {} };
     const now = new Date().toISOString();
     if (this.s.month !== now.slice(0, 7)) Object.assign(this.s, { month: now.slice(0, 7), writes: 0 });
-    if (this.s.day !== now.slice(0, 10)) Object.assign(this.s, { day: now.slice(0, 10), dayStart: this.s.writes });
+    if (this.s.day !== now.slice(0, 10)) {
+      Object.assign(this.s, { day: now.slice(0, 10), dayStart: this.s.writes });
+      for (const [kh, k] of Object.entries(this.s.keys))
+        if (Date.parse(this.s.day) - Date.parse(k.used) > KEY_IDLE * 86400000) delete this.s.keys[kh];
+    }
     for (const [id, u] of Object.entries(this.s.open))
       if (Date.now() - u.at > STALE) {
         delete this.s.open[id];
@@ -826,7 +902,26 @@ export class Gate {
     await this.load();
     const s = this.s, B = this.env.BUCKET;
     let out = { ok: true };
+    if (a.op !== 'join') {
+      const k = s.keys[a.kh];
+      if (!k) return { ok: false, why: 'key' };
+      if (!(a.api >= API[0])) return { ok: false, why: 'update' };
+      k.used = s.day;
+    }
     switch (a.op) {
+      case 'join':
+        if (Object.keys(s.keys).length - (s.keys[a.old] ? 1 : 0) >= KEYS_MAX) return { ok: false, why: 'keys' };
+        delete s.keys[a.old];
+        s.keys[a.kh] = { name: a.name, at: Date.now(), used: s.day };
+        break;
+      case 'keys':
+        out = { ok: true, keys: Object.entries(s.keys).map(([kh, k]) => ({ id: kh.slice(0, 16), name: k.name, at: k.at,
+                                                                           used: k.used, me: kh === a.kh })) };
+        break;
+      case 'drop':
+        for (const kh of Object.keys(s.keys))
+          if (a.id === 'me' ? kh === a.kh : kh.startsWith(a.id)) delete s.keys[kh];
+        break;
       case 'read': case 'list':
         if (a.op === 'list') this.writes(1);
         if (s.writes > WRITES_CAP) out = { ok: false, why: 'writes' };

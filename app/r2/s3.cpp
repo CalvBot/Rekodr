@@ -1,24 +1,23 @@
 // Links, included by rekodr.cpp after r2.cpp, which says how they work.
 
 // ---------------------------------------------------------------------------------------------------------------
-// The API token and the sign-in's refresh token, in Windows' Credential Manager. A test copy (REKODR_HOME) keeps
-// its own. The API token is the one Rekodr made at sign-in; it reads the account's analytics and billing and can't
-// write to R2. Its id is settings' r2_access_key. The upload key the clip pages' Worker takes (its UPLOAD_KEY) is
-// the token's SHA-256 (r2_token_secret).
+// The API token, the sign-in's refresh token and this PC's upload key, in Windows' Credential Manager. A test copy
+// (REKODR_HOME) keeps its own. The API token is the one Rekodr made at sign-in; it reads the account's analytics and
+// billing and can't write to R2. Its id is settings' r2_access_key. The upload key is the one the clip pages'
+// Worker gave this PC when it joined (r2_join); the Worker keeps only its SHA-256.
 
-static void r2_cred_target(wchar_t *out, i32 cap, bool signin)
+static void r2_cred_target(wchar_t *out, i32 cap, const wchar_t *what)
 {
     u32 h = test_home_hash();
-    const wchar_t *what = signin ? L"r2-signin" : L"r2";
     if (h) swprintf(out, cap, L"rekodr-%08x/%ls", h, what);
     else swprintf(out, cap, L"rekodr/%ls", what);
 }
 
-static bool r2_token_get(char *out, i32 cap, bool signin = false)
+static bool r2_cred_get(const wchar_t *what, char *out, i32 cap)
 {
     out[0] = 0;
     wchar_t target[64];
-    r2_cred_target(target, COUNT(target), signin);
+    r2_cred_target(target, COUNT(target), what);
     CREDENTIALW *cred = 0;
     if (!CredReadW(target, CRED_TYPE_GENERIC, 0, &cred)) return false;
     i32 n = (i32)cred->CredentialBlobSize;
@@ -29,20 +28,14 @@ static bool r2_token_get(char *out, i32 cap, bool signin = false)
     return out[0] != 0;
 }
 
-// Stores the token; "" removes it.
-static void r2_token_store(const char *s, bool signin = false)
+// Stores `s` as `what`; "" removes it. False when it couldn't be stored.
+static bool r2_cred_put(const wchar_t *what, const char *s)
 {
     wchar_t target[64];
-    r2_cred_target(target, COUNT(target), signin);
-    i8 &cache = signin ? g_r2.signed_in : g_r2.has_token;
-    if (g_r2_stub) {
-        cache = s && s[0] ? 1 : -1;
-        return;
-    }
+    r2_cred_target(target, COUNT(target), what);
     if (!s || !s[0]) {
         CredDeleteW(target, CRED_TYPE_GENERIC, 0);
-        cache = -1;
-        return;
+        return true;
     }
     CREDENTIALW cred = {};
     cred.Type = CRED_TYPE_GENERIC;
@@ -51,8 +44,33 @@ static void r2_token_store(const char *s, bool signin = false)
     cred.CredentialBlob = (LPBYTE)s;
     cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
     cred.UserName = (wchar_t *)L"rekodr";
-    if (CredWriteW(&cred, 0)) cache = 1;
-    else log_line("r2: couldn't store the %s (%d)", signin ? "sign-in" : "API token", (int)GetLastError());
+    return CredWriteW(&cred, 0) != 0;
+}
+
+static bool r2_token_get(char *out, i32 cap, bool signin = false)
+{
+    return r2_cred_get(signin ? L"r2-signin" : L"r2", out, cap);
+}
+
+// Stores the token; "" removes it.
+static void r2_token_store(const char *s, bool signin = false)
+{
+    i8 &cache = signin ? g_r2.signed_in : g_r2.has_token;
+    if (g_r2_stub) {
+        cache = s && s[0] ? 1 : -1;
+        return;
+    }
+    if (!r2_cred_put(signin ? L"r2-signin" : L"r2", s))
+        log_line("r2: couldn't store the %s (%d)", signin ? "sign-in" : "API token", (int)GetLastError());
+    else cache = s && s[0] ? 1 : -1;
+}
+
+// This PC's upload key; "" removes it.
+static bool r2_key_get(char *out, i32 cap) { return r2_cred_get(L"r2-key", out, cap); }
+static void r2_key_store(const char *s)
+{
+    if (g_r2_stub) return;
+    if (!r2_cred_put(L"r2-key", s)) log_line("r2: couldn't store the upload key (%d)", (int)GetLastError());
 }
 
 static bool r2_has_token()
@@ -90,16 +108,7 @@ static bool r2_set_up()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The upload key, and Rekodr's space.
-
-// The upload key for an API token: the token's SHA-256 in lower-case hex
-static void r2_token_secret(const char *token, char out[65])
-{
-    u8 h[32];
-    out[0] = 0;
-    if (sha256(token, strlen(token), h)) hex_of(h, 32, out);
-    SecureZeroMemory(h, sizeof h);
-}
+// Rekodr's space.
 
 // Rekodr's space (r2_space), with the lock held
 static i64 r2_cap_locked() { return r2_space(r2_others_locked()); }
@@ -123,7 +132,9 @@ static i64 r2_others_now()
     return n;
 }
 
-static bool r2_conf(R2Conf *out)
+// The settings for the bucket's calls, with this PC's upload key; false when one is missing (`key` false: all but the
+// key).
+static bool r2_conf(R2Conf *out, bool key = true)
 {
     const Config &c = g_app.config;
     *out = {};
@@ -131,10 +142,8 @@ static bool r2_conf(R2Conf *out)
     str_set(out->access, c.r2_access_key);
     str_set(out->bucket, c.r2_bucket);
     str_set(out->public_url, c.r2_public_url);
-    char token[256];
-    if (r2_token_get(token, sizeof token)) r2_token_secret(token, out->secret);
-    SecureZeroMemory(token, sizeof token);
-    return out->account[0] && out->access[0] && out->secret[0] && out->bucket[0] && out->public_url[0];
+    r2_key_get(out->secret, sizeof out->secret);
+    return out->account[0] && out->access[0] && (out->secret[0] || !key) && out->bucket[0] && out->public_url[0];
 }
 
 // Percent-encodes everything but A-Z a-z 0-9 - _ . ~ (S3's rule for query values).
@@ -235,8 +244,9 @@ static void r2_set_progress(u32 job, f32 p)
 // type, and `more` (a condition, or an upload's whole size as x-rekodr-size).
 static void r2_worker_headers(const char *key, const char *content_type, const char *more, char *hdrs, i32 cap)
 {
-    snprintf(hdrs, cap, "Authorization: Bearer %s%s%s%s%s", key, content_type ? "\r\nContent-Type: " : "",
-             content_type ? content_type : "", more ? "\r\n" : "", more ? more : "");
+    snprintf(hdrs, cap, "Authorization: Bearer %s\r\nRekodr-Api: %d%s%s%s%s", key, R2_API,
+             content_type ? "\r\nContent-Type: " : "", content_type ? content_type : "", more ? "\r\n" : "",
+             more ? more : "");
 }
 
 // The host of the Worker's address (https://<host>), false when it isn't one.
@@ -324,6 +334,7 @@ static void r2_why(u32 status, const char *resp, const R2Conf &c, char *out, i32
     else if (!strcmp(code, "RekodrWritesFull")) snprintf(out, cap, "This month's free writes are used up");
     else if (!strcmp(code, "RekodrDayShare")) snprintf(out, cap, "%s", R2_DAY_SHARE);
     else if (!strcmp(code, "RekodrTooBig")) snprintf(out, cap, "The file is too big for your clip pages");
+    else if (!strcmp(code, "RekodrUpdate")) snprintf(out, cap, "%s", R2_UPDATE);
     else if (!strcmp(code, "NoSuchBucket")) snprintf(out, cap, "There's no bucket named %s", c.bucket);
     else if (status == 404 && !code[0])
         snprintf(out, cap, "Your clip pages don't know " APP_NAME "'s key: sign in again");

@@ -163,13 +163,15 @@ TEST(test_share_cancel)
     r2_run_cleanup(ct);
     T(net_count("DELETE rekodr/old/clip.mp4") == 1 && g_r2.shares[0].removed);
 
-    // Requests go to the Worker with the upload key, the file's type and the upload's whole size or condition
+    // Requests go to the Worker with the upload key, the app's API version, the file's type and the upload's whole
+    // size or condition
     {
         char hd[512];
         r2_worker_headers("upkey", "video/mp4", "x-rekodr-size: 1000", hd, sizeof hd);
-        T(!strcmp(hd, "Authorization: Bearer upkey\r\nContent-Type: video/mp4\r\nx-rekodr-size: 1000"));
+        T(!strcmp(hd, "Authorization: Bearer upkey\r\nRekodr-Api: 1\r\nContent-Type: video/mp4\r\n"
+                      "x-rekodr-size: 1000"));
         r2_worker_headers("upkey", 0, 0, hd, sizeof hd);
-        T(!strcmp(hd, "Authorization: Bearer upkey"));
+        T(!strcmp(hd, "Authorization: Bearer upkey\r\nRekodr-Api: 1"));
         wchar_t host[256];
         T(r2_worker_host("https://rekodr.player.workers.dev", host, COUNT(host)) &&
           !wcscmp(host, L"rekodr.player.workers.dev"));

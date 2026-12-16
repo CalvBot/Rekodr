@@ -751,7 +751,10 @@ static DWORD WINAPI r2_thread(void *)
         } break;
         case R2_T_SIGNIN: r2_run_signin(t); break;
         case R2_T_USAGE: r2_run_usage(t); break;
-        case R2_T_SIGNOUT: r2_revoke(t.token, t.conf.access); break;
+        case R2_T_SIGNOUT:
+            r2_key_drop_at(t.conf.public_url, t.conf.secret);
+            r2_revoke(t.token, t.conf.access);
+            break;
         case R2_T_PAUSE:
         case R2_T_RESUME: r2_run_move(t); break;
         case R2_T_CLEANUP: r2_run_cleanup(t); break;
@@ -778,7 +781,10 @@ static DWORD WINAPI r2_thread(void *)
         if (have) t = g_r2.tasks[i];
         ReleaseSRWLockExclusive(&g_r2.lock);
         if (!have) break;
-        if (t.kind == R2_T_SIGNOUT) r2_revoke(t.token, t.conf.access);
+        if (t.kind == R2_T_SIGNOUT) {
+            r2_key_drop_at(t.conf.public_url, t.conf.secret);
+            r2_revoke(t.token, t.conf.access);
+        }
         SecureZeroMemory(&t, sizeof t);
     }
     g_r2_quick = false;

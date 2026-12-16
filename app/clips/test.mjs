@@ -325,18 +325,29 @@ const gstore = new Map();
 const gstate = { storage: { get: async k => gstore.get(k),
                             put: async (k, v) => void gstore.set(k, structuredClone(v)) },
                  blockConcurrencyWhile: f => f() };
-const KEY = 'k'.repeat(64);
-const wenv = { ...env, BUCKET: wbucket, UPLOAD_KEY: KEY, CAP_BYTES: '1000' };
+const hexOf = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const sha = async t => hexOf(await crypto.subtle.digest('SHA-256', enc(t)));
+// A PC's upload key, already joined: the Gate's state starts with it (seed)
+const KEY = 'a'.repeat(64), KH = await sha(KEY);
+const seed = () => {
+  gstore.clear();
+  gstore.set('s', { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0, mine: {},
+                    keys: { [KH]: { name: 'PC one', at: 0, used: '' } } });
+};
+seed();
+const wenv = { ...env, BUCKET: wbucket, CAP_BYTES: '1000', ACCOUNT: 'acct' };
 let gate = new Gate(gstate, wenv);
 wenv.GATE = { idFromName: () => 'gate', get: () => ({ fetch: (u, i) => gate.fetch(new Request(u, i)) }) };
 const w = (method, path, headers = {}, body, key = KEY) => worker.fetch(new Request(host + path, {
-  method, body, duplex: 'half', headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...headers } }),
-  wenv, ctx);
+  method, body, duplex: 'half', headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), 'Rekodr-Api': '1',
+                                           ...headers } }), wenv, ctx);
 const put = (path, n, extra = {}) => w('PUT', path, { 'Content-Length': String(n), ...extra }, 'x'.repeat(n));
 
 // Without the key, or with another, or outside rekodr/: an empty 404, and nothing written
 for (const [what, r] of [['no key', await put('/_s3/rekodr/a.txt', 1, { Authorization: '' })],
                          ['wrong key', await w('PUT', '/_s3/rekodr/a.txt', { 'Content-Length': '1' }, 'x',
+                                               'b'.repeat(64))],
+                         ['not a key', await w('PUT', '/_s3/rekodr/a.txt', { 'Content-Length': '1' }, 'x',
                                                'j'.repeat(64))],
                          ['outside rekodr/', await put('/_s3/other/a.txt', 1)],
                          ['up a folder', await put('/_s3/rekodr/../a.txt', 1)]])
@@ -415,7 +426,7 @@ T(gate.cap() === 9.9e9 && new Gate(gstate, { ...wenv, CAP_BYTES: '' }).cap() ===
 // they're named in the answer. Never the link being written, one with an upload going on, or other files; nothing
 // goes when even that wouldn't be enough.
 wfiles.clear();
-gstore.clear();
+seed();
 gate = new Gate(gstate, wenv);
 const L = n => `Link${String(n).padStart(12, '0')}`;
 const link = async (n, bytes) => {
@@ -482,6 +493,7 @@ gate = new Gate(gstate, wenv);
 wfiles.clear();
 gstore.clear();
 wtimes.clear();
+seed();
 wfiles.set('rekodr/OlderLink000001/clip.mp4', new Uint8Array(600));
 gate = new Gate(gstate, wenv);
 wr = await put(`/_s3/rekodr/${L(8)}/clip.mp4`, 500);
@@ -496,6 +508,69 @@ T(wr.status === 200 && (await wr.text()).includes(`<RekodrRemoved>${L(8)}</Rekod
 wfiles.delete(`rekodr/${L(9)}/clip.mp4`);
 await gate.relist();
 T(!gate.s.mine[L(9)], 'a gone link is forgotten');
+
+// An app below the Worker's API: 426, once its key is known; an unknown key is still an empty 404
+wr = await w('GET', '/_s3/?list-type=2', { 'Rekodr-Api': '0' });
+T(wr.status === 426 && (await wr.text()).includes('<Code>RekodrUpdate</Code>'), 'an old app is told to update');
+wr = await w('GET', '/_s3/?list-type=2', { 'Rekodr-Api': '' });
+T(wr.status === 426, 'no API version is an old app');
+wr = await w('GET', '/_s3/?list-type=2', { 'Rekodr-Api': '0' }, undefined, 'b'.repeat(64));
+T(wr.status === 404 && (await wr.text()) === '', 'an unknown key with an old API: still 404');
+
+// Joining: a sign-in Cloudflare shows reaches the account gets a new key; any other, an empty 404
+const asked = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (u, i) => {
+  asked.push(String(u));
+  const ok = new Headers(i?.headers).get('Authorization') === 'Bearer good-signin-token-000';
+  return new Response(JSON.stringify({ success: ok }), { status: ok ? 200 : 403 });
+};
+const joinAs = (token, body, api = '1') => worker.fetch(new Request(`${host}/_join`, { method: 'POST',
+  headers: { Authorization: `Bearer ${token}`, 'Rekodr-Api': api }, body: JSON.stringify(body) }), wenv, ctx);
+wr = await joinAs('bad-signin-token-0000', { name: 'PC two' });
+T(wr.status === 404 && (await wr.text()) === '' && Object.keys(gate.s.keys).length === 1, 'a foreign sign-in: 404');
+T(asked[0] === 'https://api.cloudflare.com/client/v4/accounts/acct', "the sign-in is checked on the Worker's account");
+wr = await worker.fetch(new Request(`${host}/_join`, { method: 'GET' }), wenv, ctx);
+T(wr.status === 404, 'join is a POST');
+wr = await joinAs('good-signin-token-000', { name: 'PC two' }, '0');
+T(wr.status === 426 && (await wr.json()).update === 'Rekodr', 'an old app joining is told to update');
+wr = await joinAs('good-signin-token-000', { name: 'PC\u0007 two' });
+const two = await wr.json();
+T(wr.status === 200 && /^[0-9a-f]{64}$/.test(two.key) && two.id === (await sha(two.key)).slice(0, 16) &&
+  gate.s.keys[await sha(two.key)]?.name === 'PC two', 'joined: a new key, its name cleaned');
+T((await w('GET', '/_s3/?list-type=2', {}, undefined, two.key)).status === 200, 'the new key works');
+wr = await w('GET', '/_keys', {}, undefined, two.key);
+const listedKeys = (await wr.json()).keys;
+T(wr.status === 200 && listedKeys.length === 2 && listedKeys.find(k => k.me)?.id === two.id &&
+  listedKeys.some(k => k.name === 'PC one' && !k.me), 'the keys listed, the caller marked');
+// Joining again with the key before: that one goes
+wr = await joinAs('good-signin-token-000', { name: 'PC two', old: await sha(two.key) });
+const two2 = await wr.json();
+T(wr.status === 200 && (await w('GET', '/_s3/?list-type=2', {}, undefined, two.key)).status === 404 &&
+  Object.keys(gate.s.keys).length === 2, "a PC's key before goes when it joins again");
+// Dropping: its own, or another PC's by id
+T((await w('DELETE', '/_keys/me', {}, undefined, two2.key)).status === 204 &&
+  (await w('GET', '/_keys', {}, undefined, two2.key)).status === 404, 'a PC drops its own key');
+const three = await (await joinAs('good-signin-token-000', { name: 'PC three' })).json();
+T((await w('DELETE', `/_keys/${KH.slice(0, 16)}`, {}, undefined, three.key)).status === 204 &&
+  (await w('GET', '/_s3/?list-type=2')).status === 404 && Object.keys(gate.s.keys).length === 1,
+  "another PC's key dropped by its id");
+T((await w('GET', '/_keys', {}, undefined, '')).status === 404, 'keys listed only with a key');
+// At most KEYS_MAX keys
+const max = +/const KEYS_MAX = (\d+);/.exec(src)[1];
+for (let i = 1; i < max; i++) await joinAs('good-signin-token-000', { name: `PC ${i}` });
+wr = await joinAs('good-signin-token-000', { name: 'one too many' });
+T(wr.status === 507 && Object.keys(gate.s.keys).length === max, 'no more than KEYS_MAX keys');
+globalThis.fetch = realFetch;
+// A key not used for KEY_IDLE days goes at the next UTC day; one used inside them stays
+const idle = +/const KEY_IDLE = (\d+);/.exec(src)[1], dayAgo = n => new Date(Date.now() - n * 86400000)
+  .toISOString().slice(0, 10);
+gstore.set('s', { stored: -1, listed: '', open: {}, day: dayAgo(1), month: '', writes: 0, dayStart: 0, mine: {},
+                  keys: { [KH]: { name: 'PC one', at: 0, used: dayAgo(idle - 1) },
+                          ['c'.repeat(64)]: { name: 'gone PC', at: 0, used: dayAgo(idle + 2) } } });
+gate = new Gate(gstate, wenv);
+T((await w('GET', '/_keys')).status === 200 && gate.s.keys[KH] && !gate.s.keys['c'.repeat(64)],
+  'a key unused for KEY_IDLE days is dropped; a recent one stays');
 gstore.clear();
 gate = new Gate(gstate, wenv);
 

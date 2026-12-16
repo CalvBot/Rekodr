@@ -579,13 +579,14 @@ static void install_keep_text(const bool keep[PARTS], char *out, i32 cap)
     else snprintf(out, cap, "Your %s %s deleted.", g, verb(gone, ng));
 }
 
-// The done page's text.
-static void install_done_text(const bool keep[PARTS], char *out, i32 cap)
+// The done page's text; with `cloudflare` (sharing was set up), what became of it.
+static void install_done_text(const bool keep[PARTS], bool cloudflare, char *out, i32 cap)
 {
     install_keep_text(keep, out, cap);
     i32 len = (i32)strlen(out);
     snprintf(out + len, cap - len, " Your clips, sessions and footage are kept. Installing " APP_NAME " again picks up "
-             "what was kept.");
+             "what was kept.%s", cloudflare ? " Your shared links keep working. To remove everything from Cloudflare, "
+                                              "use Options > Cloudflare > Remove before uninstalling." : "");
 }
 
 static void install_size_text(const InstallView &v, i32 part, char *out, i32 cap)
@@ -1189,8 +1190,8 @@ static void install_delete_parts(const InstallItem *items, i32 n, const bool kee
 //   - every file and folder in the settings folder but the library's (install_library_file): settings.txt (with
 //     the first-run state), player.txt, the app list (custom_games.txt), Plugins, the bucket and Worker notes
 //   - the caches in the local folder (SETTINGS_CACHES) and the temp copies
-//   - the saved sign-ins: Cloudflare's is revoked first, then it, the bucket's token and the service key leave
-//     Credential Manager
+//   - the saved sign-ins: Cloudflare's is revoked first and the PC's upload key dropped at the clip pages' Worker,
+//     then they, the bucket's token and the service key leave Credential Manager
 //   - for uninstall, the Stream Deck plugin
 // Never the library's files, the buffer wherever it is, its layers, the save folder or the backup folder.
 
@@ -1218,10 +1219,11 @@ static i32 settings_items(const Paths &paths, Path *out, i32 cap)
     return n;
 }
 
-// The saved sign-ins: Cloudflare's is revoked (the bucket's token Rekodr made, then the sign-in) and deleted with
-// the bucket's token, and the service key is deleted.
+// The saved sign-ins: the PC's upload key is dropped at the clip pages' Worker, Cloudflare's sign-in is revoked (the
+// bucket's token Rekodr made, then the sign-in) and deleted with the bucket's token, and the service key is deleted.
 static void settings_sign_out(const Config &c)
 {
+    r2_key_drop(c.r2_public_url);
     static char refresh[2048];
     if (r2_token_get(refresh, sizeof refresh, true)) {
         r2_revoke(refresh, c.r2_access_key);
@@ -1453,6 +1455,7 @@ static void uninstall_do(void *ctx)
     install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", 0);
     install_reg_drop_apps(p);
     automarks_uninstall(); // the file put in Counter-Strike 2's folder
+    r2_key_drop(j.c->r2_public_url); // the PC's upload key, at the clip pages' Worker and here; the links stay
     log_line("install: uninstalled, deleting the caches%s%s", j.keep[PART_SETTINGS] ? "" : ", the settings",
              j.keep[PART_BUFFER] ? "" : ", the buffer");
     if (!j.keep[PART_SETTINGS]) settings_reset(*j.paths, *j.c, true, install_delete_now);
@@ -1540,7 +1543,7 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
         return 1;
     }
     char done[512];
-    install_done_text(v.keep, done, sizeof done);
+    install_done_text(v.keep, c.r2_account[0] != 0, done, sizeof done);
     install_say(win, v, p, APP_NAME " is uninstalled", done);
     if (j.self_installed) install_delete_self(p);
     return 0;

@@ -459,7 +459,7 @@ static bool r2_run_remove(const R2Task &t)
     char token[256];
     static char bearer[2048];
     str_set(token, t.token);
-    r2_token_secret(token, c.secret);
+    r2_key_get(c.secret, sizeof c.secret);
     bool ok = true;
     r2_rm_at((u8)from, 0, 0);
     log_line("r2: removing from Cloudflare from step %d (account %s, bucket %s)", from, c.account, c.bucket);

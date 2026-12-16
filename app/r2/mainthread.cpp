@@ -973,7 +973,7 @@ static void r2_warm_poll(i64 now, bool resume)
     static R2Task t;
     t = {};
     t.kind = R2_T_WARM;
-    if (!r2_conf(&t.conf) || !r2_queue(t)) {
+    if (!r2_conf(&t.conf, false) || !r2_queue(t)) {
         AcquireSRWLockExclusive(&g_r2.lock);
         g_r2.warm.running = false;
         ReleaseSRWLockExclusive(&g_r2.lock);
@@ -1055,9 +1055,9 @@ static void r2_wjob_sign_in()
     r2_sign_in(false, jobs);
 }
 
-// Forgets the setup: the settings it made, the tokens, and the usage read. A sign-in is revoked at Cloudflare, with
-// the bucket's token Rekodr made, so the Worker's links stop until the next sign-in gives it a new one: with the
-// refresh token, or the access token while it lasts.
+// Forgets the setup: the settings it made, the tokens, this PC's upload key and the usage read. A sign-in is revoked
+// at Cloudflare, with the token Rekodr made (with the refresh token, or the access token while it lasts), and the
+// PC's upload key is dropped at the Worker.
 static void r2_forget(bool revoke)
 {
     r2_sign_in_cancel();
@@ -1065,15 +1065,18 @@ static void r2_forget(bool revoke)
     static R2Task t;
     t = {};
     bool refresh = revoke && r2_token_get(t.token, sizeof t.token, true);
-    if (refresh || (revoke && c.r2_access_key[0] && now_us() < g_r2.access_until_us)) {
+    bool key = revoke && r2_key_get(t.conf.secret, sizeof t.conf.secret);
+    if (refresh || key || (revoke && c.r2_access_key[0] && now_us() < g_r2.access_until_us)) {
         t.kind = R2_T_SIGNOUT;
         str_set(t.conf.account, c.r2_account);
         str_set(t.conf.access, c.r2_access_key);
+        str_set(t.conf.public_url, c.r2_public_url);
         if (!r2_queue(t)) log_line("r2: too many tasks waiting; the sign-in wasn't revoked");
     }
     SecureZeroMemory(&t, sizeof t);
     r2_token_store("", true);
     r2_token_store("");
+    r2_key_store("");
     c.r2_account[0] = c.r2_access_key[0] = 0;
     c.r2_public_url[0] = 0;
     config_save(c, g_app.paths);

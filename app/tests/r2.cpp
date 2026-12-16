@@ -50,8 +50,7 @@ TEST(test_r2)
                         "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"clips\"},"
                         "{\"type\":\"plain_text\",\"name\":\"CAP_BYTES\",\"text\":\"9900000000\"},"
                         "{\"type\":\"durable_object_namespace\",\"name\":\"GATE\",\"class_name\":\"Gate\"},"
-                        "{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\",\"class_name\":\"DayCount\"},"
-                        "{\"type\":\"secret_text\",\"name\":\"UPLOAD_KEY\",\"text\":\"up1\"}]}"));
+                        "{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\",\"class_name\":\"DayCount\"}]}"));
         T(r2_worker_meta(wc, "worker.js", false, true, R2_WORKER_TAG, 1, meta, sizeof meta) > 0 &&
           !strstr(meta, "up1") &&
           strstr(meta, "\"class_name\":\"DayCount\"}],\"keep_bindings\":[\"secret_text\"]}"));
@@ -771,11 +770,6 @@ TEST(test_r2)
     char sk[R2_KEY_MAX];
     r2_social_key("rekodr/abcdefghijklmnop/clip.mp4", sk);
     T(!strcmp(sk, "rekodr/abcdefghijklmnop/social.mp4"));
-
-    // The bucket's S3 secret from an API token
-    char secret[65];
-    r2_token_secret("abc", secret);
-    T(!strcmp(secret, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
 
     // Cloudflare's answers
     char id[72], msg[128];

@@ -75,10 +75,117 @@ static void r2_warm_later()
     r2_warm_mark(true);
 }
 
-static void r2_run_probe(const R2Conf &c, bool fresh)
+// ---------------------------------------------------------------------------------------------------------------
+// This PC's upload key (clips/worker.js: /_join, /_keys)
+
+static bool r2_oauth_access(char *out, i32 cap);
+
+// The PC's name, as the Worker lists its key
+static void r2_pc_name(char *out, i32 cap)
+{
+    wchar_t w[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD n = COUNT(w);
+    if (!GetComputerNameW(w, &n)) n = 0;
+    w[n] = 0;
+    wide_to_utf8(w, out, cap);
+    if (!out[0]) snprintf(out, cap, "PC");
+}
+
+// Joins the clip pages' Worker at c->public_url with the sign-in's access token: the key it gives goes to c->secret
+// and Credential Manager, and the Worker drops the PC's key before (g_r2.key_old). Returns the status (0 = no
+// answer, 401 = no sign-in here); 200 only with a key.
+static u32 r2_join(R2Conf *c)
+{
+    wchar_t host[256];
+    if (!r2_worker_host(c->public_url, host, COUNT(host))) return 0;
+    static char bearer[2048], hdrs[2300];
+    if (!r2_oauth_access(bearer, sizeof bearer)) return 401;
+    char name[64], esc[160], body[320], resp[512], key[72] = "";
+    r2_pc_name(name, sizeof name);
+    json_escape(name, esc, sizeof esc);
+    AcquireSRWLockShared(&g_r2.lock);
+    snprintf(body, sizeof body, "{\"name\":\"%s\",\"old\":\"%s\"}", esc, g_r2.key_old);
+    ReleaseSRWLockShared(&g_r2.lock);
+    snprintf(hdrs, sizeof hdrs, "Authorization: Bearer %s\r\nRekodr-Api: %d\r\nContent-Type: application/json",
+             bearer, R2_API);
+    u32 s = r2_https(host, "POST", "/_join", hdrs, body, resp, sizeof resp);
+    SecureZeroMemory(hdrs, sizeof hdrs);
+    SecureZeroMemory(bearer, sizeof bearer);
+    if (s == 200 && (!json_path(resp, (i64)strlen(resp), "key", key, sizeof key) || strlen(key) != 64)) s = 502;
+    if (s == 200) {
+        r2_key_store(key);
+        str_set(c->secret, key);
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.key_old[0] = 0;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        log_line("r2: joined the clip pages' Worker");
+    } else log_line("r2: couldn't join the clip pages' Worker (%u)", s);
+    SecureZeroMemory(resp, sizeof resp);
+    SecureZeroMemory(key, sizeof key);
+    return s;
+}
+
+// Drops the upload key `key` at the Worker at `public_url` (DELETE /_keys/me).
+static void r2_key_drop_at(const char *public_url, const char *key)
+{
+    wchar_t host[256];
+    if (!key[0] || !r2_worker_host(public_url, host, COUNT(host))) return;
+    char hdrs[256], resp[256];
+    snprintf(hdrs, sizeof hdrs, "Authorization: Bearer %s\r\nRekodr-Api: %d", key, R2_API);
+    u32 s = r2_https(host, "DELETE", "/_keys/me", hdrs, 0, resp, sizeof resp);
+    SecureZeroMemory(hdrs, sizeof hdrs);
+    if (s != 204) log_line("r2: couldn't drop this PC's key at the clip pages' Worker (%u)", s);
+}
+
+// Drops this PC's upload key at the Worker at `public_url`, and here.
+static void r2_key_drop(const char *public_url)
+{
+    char key[72];
+    if (r2_key_get(key, sizeof key)) r2_key_drop_at(public_url, key);
+    SecureZeroMemory(key, sizeof key);
+    r2_key_store("");
+}
+
+// Setup: this PC's key goes, and its join (r2_join) asks the Worker to drop it.
+static void r2_key_renew()
+{
+    char key[72];
+    u8 h[32];
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.key_old[0] = 0;
+    if (r2_key_get(key, sizeof key) && sha256(key, strlen(key), h)) hex_of(h, 32, g_r2.key_old);
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    SecureZeroMemory(key, sizeof key);
+    r2_key_store("");
+}
+
+// Checks the setup: this PC joins the Worker when it has no key yet, then a test file goes up through the Worker
+// and is fetched back from its address.
+static void r2_run_probe(const R2Conf &conf, bool fresh)
 {
     bool silent = false; // the Worker's address gave no answer at all
+    R2Conf c = conf;
     char key[17], body[64], resp[2048], why[256];
+    if (!c.secret[0]) {
+        u32 j = 0;
+        for (i32 tries = fresh ? 10 : 1; tries > 0 && !g_r2.stop; tries--) {
+            j = r2_join(&c);
+            if (j == 200 || j == 401 || j == 426 || j == 507) break;
+            if (tries > 1 && !wait_unless(&g_r2.stop, 3000)) break;
+        }
+        if (!j) {
+            r2_warm_later();
+            return;
+        }
+        if (j != 200) {
+            if (j == 426) r2_set_status(R2_SETUP_FAILED, "%s", R2_UPDATE);
+            else if (j == 401) r2_set_status(R2_SETUP_FAILED, "Sign in to Cloudflare again to give this PC a key");
+            else if (j == 507) r2_set_status(R2_SETUP_FAILED, "Your clip pages have a key for too many PCs: drop one");
+            else r2_set_status(R2_SETUP_FAILED, "Your clip pages didn't give this PC a key (%u)", j);
+            r2_warm_mark(false);
+            return;
+        }
+    }
     r2_random(key, 16);
     snprintf(body, sizeof body, "rekodr %s", key);
     char name[64];
@@ -782,7 +889,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     r2_token_store(token);
     *fresh = true;
     str_set(c->access, token_id);
-    r2_token_secret(token, c->secret);
+    r2_key_renew();
     R2Reinstall re = {};
     if (t.reinstall && !r2_reinstall_clear(*c, bearer, &re)) return false;
     bool ok = r2_worker_setup(c, bearer);

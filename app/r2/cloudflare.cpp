@@ -557,7 +557,7 @@ struct R2WorkerPart {
 // The Worker's settings for an upload: its main module, the bucket bound as BUCKET, the account and bucket names,
 // CAP_BYTES (Rekodr's space, r2_space, which the Worker never lets the bucket pass), the Gate (the Durable Object
 // class Gate, which every write asks first) as GATE, and with `count` its day count (the class DayCount) as COUNT.
-// With `keys`, the upload key (c.secret) as a secret; without, the secret on it stays. `tag` is the Worker's
+// With `keys`, no secrets; without, the secrets on it stay. `tag` is the Worker's
 // migration tag on the account: any but R2_WORKER_TAG, and the upload makes both classes (a Worker with another tag
 // is refused by Cloudflare: Reinstall Worker deletes it first). Returns the length, 0 if it didn't fit.
 static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool count, const char *tag, i64 cap_bytes,
@@ -574,9 +574,7 @@ static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool cou
                      count ? ",{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\","
                              "\"class_name\":\"DayCount\"}" : "");
     if (n > 0 && n < cap) {
-        if (keys)
-            n += snprintf(out + n, cap - n, ",{\"type\":\"secret_text\",\"name\":\"UPLOAD_KEY\",\"text\":\"%s\"}]",
-                          c.secret);
+        if (keys) n += snprintf(out + n, cap - n, "]");
         else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]");
     }
     if (n > 0 && n < cap && strcmp(tag, R2_WORKER_TAG))
@@ -723,8 +721,8 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
 }
 
 // Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with `token`, the sign-in's
-// access token, and the settings in `c` (r2_conf). With `keys`, the upload key goes to it as a secret; without, the
-// one it has stays. The code can be any build of clips/worker.js: the app's own
+// access token, and the settings in `c` (r2_conf). With `keys`, it gets no secrets; without, the ones it has
+// stay. The code can be any build of clips/worker.js: the app's own
 // (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
 // only on Workers' free plan (r2_workers_plan, read with `token`, else Rekodr's own, which reads billing): there,
 // going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan

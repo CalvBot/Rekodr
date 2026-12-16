@@ -11517,6 +11517,7 @@ TEST(test_r2_warm)
     c = {};
     str_set(c.account, "acct");
     str_set(c.bucket, "rekodr");
+    str_set(c.secret, "k");
     // No answer at once: a connect to 0.0.0.0 fails straight away, one to a closed port here only after 2 s
     str_set(c.public_url, "https://0.0.0.0");
     g_r2.warm = {};
@@ -11560,6 +11561,51 @@ TEST(test_r2_warm)
     g_r2.address = keep_address;
     RemoveDirectoryW(g_app.paths.config_dir.s);
     g_app.paths = keep;
+}
+
+// This PC's upload key: joined with the sign-in (the key before named for the Worker to drop), and dropped
+static i32 join_calls;
+static char join_body[512];
+TEST(test_r2_join)
+{
+    join_calls = 0;
+    join_body[0] = 0;
+    r2_api_fake = [](const char *method, const char *where, const char *body, char *resp, i32 cap) -> u32 {
+        join_calls++;
+        if (!strcmp(method, "POST") && !strcmp(where, "rekodr.player.workers.dev/_join")) {
+            str_set(join_body, body ? body : "");
+            snprintf(resp, cap, "{\"key\":\"%064d\",\"id\":\"0123456789abcdef\"}", 7);
+            return 200;
+        }
+        if (!strcmp(method, "DELETE") && !strcmp(where, "rekodr.player.workers.dev/_keys/me")) return 204;
+        return 404;
+    };
+    char keep_access[2048];
+    str_set(keep_access, g_r2.access);
+    i64 keep_until = g_r2.access_until_us;
+    str_set(g_r2.access, "signin-access");
+    g_r2.access_until_us = now_us() + 3600ll * 1000000;
+    R2Conf c = {};
+    str_set(c.public_url, "https://rekodr.player.workers.dev");
+    r2_key_store("b");
+    r2_key_renew(); // setup: the key goes, its SHA-256 kept for the join
+    char got[72];
+    T(!r2_key_get(got, sizeof got) && !strcmp(g_r2.key_old,
+                                              "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"));
+    T(r2_join(&c) == 200 && strlen(c.secret) == 64 && r2_key_get(got, sizeof got) && !strcmp(got, c.secret));
+    T(strstr(join_body, "\"old\":\"3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d\"") &&
+      strstr(join_body, "\"name\":\"") && !g_r2.key_old[0]);
+    // Dropped at the Worker and here
+    i32 before = join_calls;
+    r2_key_drop(c.public_url);
+    T(join_calls == before + 1 && !r2_key_get(got, sizeof got));
+    // No sign-in: no join
+    g_r2.access[0] = 0;
+    g_r2.access_until_us = 0;
+    if (!r2_token_get(got, sizeof got, true)) T(r2_join(&c) == 401);
+    r2_api_fake = 0;
+    str_set(g_r2.access, keep_access);
+    g_r2.access_until_us = keep_until;
 }
 
 TEST(test_r2_address)
@@ -16141,10 +16187,13 @@ TEST(test_uninstall_parts)
     T(!strcmp(t, "Your settings and replay buffer are deleted."));
     install_keep_text(buffer_only, t, sizeof t);
     T(!strcmp(t, "Your replay buffer is kept; your settings are deleted."));
-    install_done_text(all, t, sizeof t);
+    install_done_text(all, false, t, sizeof t);
     T(!strcmp(t, "Your settings and replay buffer are kept. Your clips, sessions and footage are kept. Installing "
                  APP_NAME " again picks up what was kept."));
-    install_done_text(none, t, sizeof t);
+    install_done_text(all, true, t, sizeof t);
+    T(strstr(t, " again picks up what was kept. Your shared links keep working. To remove everything from "
+                "Cloudflare, use Options > Cloudflare > Remove before uninstalling.") != 0);
+    install_done_text(none, false, t, sizeof t);
     T(strstr(t, "Your settings and replay buffer are deleted. Your clips, sessions and footage are kept.") == t);
     static InstallView v;
     v = {};
