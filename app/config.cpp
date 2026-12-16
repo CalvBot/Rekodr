@@ -1499,16 +1499,9 @@ static bool config_load(Config *c, const Paths &paths)
     return true;
 }
 
-// Writes settings.txt (through a temp file, so a crash mid-write never leaves half a file).
-static bool config_save(const Config &c, const Paths &paths)
+// The settings as settings.txt has them, into f.
+static void config_write(const Config &c, FILE *f)
 {
-    Path tmp = paths.settings;
-    wcscat_s(tmp.s, L".tmp");
-    FILE *f = _wfopen(tmp.s, L"wb");
-    if (!f) {
-        log_line("couldn't write settings (%d)", (int)GetLastError());
-        return false;
-    }
     char u[MAX_PATH * 3];
     auto path = [&](const char *k, const Path &p) { wide_to_utf8(p.s, u, sizeof u); fprintf(f, "%s = %s\n", k, u); };
     auto boolean = [&](const char *k, bool b) { fprintf(f, "%s = %s\n", k, b ? "true" : "false"); };
@@ -1701,6 +1694,19 @@ static bool config_save(const Config &c, const Paths &paths)
         fprintf(f, "folder = %s | %s\n", category_name(c.folders[i].category), c.folders[i].path);
     fprintf(f, "\n# store_folder = path (a store's game folder, added as a folder rule once and never again)\n");
     for (i32 i = 0; i < c.store_seen_count; i++) fprintf(f, "store_folder = %s\n", c.store_seen[i]);
+}
+
+// Writes settings.txt (through a temp file, so a crash mid-write never leaves half a file).
+static bool config_save(const Config &c, const Paths &paths)
+{
+    Path tmp = paths.settings;
+    wcscat_s(tmp.s, L".tmp");
+    FILE *f = _wfopen(tmp.s, L"wb");
+    if (!f) {
+        log_line("couldn't write settings (%d)", (int)GetLastError());
+        return false;
+    }
+    config_write(c, f);
     bool ok = fclose(f) == 0;
     ok = ok && MoveFileExW(tmp.s, paths.settings.s, MOVEFILE_REPLACE_EXISTING);
     if (!ok) log_line("couldn't save settings (%d)", (int)GetLastError());

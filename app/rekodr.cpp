@@ -151,6 +151,8 @@ void imgui_debug_print(const char *fmt, ...)
 #include "backup.cpp"
 #include "bufmove.cpp"
 #include "telemetry.cpp"
+#include "scrub.cpp"
+#include "setupcode.cpp"
 #include "quality.cpp"
 #include "ui.cpp"
 #include "markers.cpp"

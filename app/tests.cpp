@@ -4480,6 +4480,146 @@ TEST(test_crash_reports)
     g_app.paths.local_dir = saved;
 }
 
+// Setup codes: deflate and its reading round-trip; SETUP_KEYS follows config_write; a code carries the changed
+// settings (secrets as <set>, the user name as <user>), the games and the state, reads back with each default and
+// the out-of-range ones marked, and loads into a test copy's settings without the marked ones or the service.
+TEST(test_setup_code)
+{
+    static u8 raw[70000], z[80000], back[70000];
+    for (i32 i = 0; i < (i32)sizeof raw; i++) raw[i] = (u8)(i % 7 == 0 ? i * 31 : "settings = value\n"[i % 17]);
+    static const i32 lens[] = {0, 1, 5, 300, (i32)sizeof raw};
+    for (i32 len : lens) {
+        i32 zn = setup_deflate(raw, len, z, sizeof z);
+        T(zn > 0 && setup_inflate(z, zn, back, sizeof back) == len && !memcmp(raw, back, len));
+    }
+    T(setup_inflate((const u8 *)"\xff\xff", 2, back, sizeof back) < 0);
+    // The keys, in config_write's order
+    static Config d, c;
+    config_defaults(&d, g_app.paths);
+    char *text = config_text(d);
+    T(text != 0);
+    i32 at = 0;
+    bool in_order = true;
+    for (const char *s = text; text && *s;) {
+        i32 len = (i32)strcspn(s, "\n");
+        const char *eq = (const char *)memchr(s, '=', len);
+        if (s[0] != '#' && eq && eq > s + 1) {
+            char key[80];
+            snprintf(key, sizeof key, "%.*s", (i32)(eq - 1 - s), s);
+            bool listed = setup_known_key(key);
+            if (listed) {
+                while (at < (i32)COUNT(SETUP_KEYS) && strcmp(SETUP_KEYS[at], key)) at++;
+                if (at == (i32)COUNT(SETUP_KEYS)) in_order = false;
+            }
+            if (!listed && !setup_not_setting(key) && strcmp(key, "app")) {
+                in_order = false;
+                log_line("setup code: %s isn't in SETUP_KEYS", key);
+            }
+        }
+        s += len + (s[len] == '\n');
+    }
+    T(in_order);
+    free(text);
+    // A code
+    static ScrubKnown k;
+    memset(&k, 0, sizeof k);
+    strcpy_s(k.user, "Someone");
+    { // the scrubber keeps what tells a setup apart and drops what names the player
+        char sc[512];
+        scrub_text("C:\\Program Files (x86)\\Steam\\steamapps\\common\\Steamworks Shared|C:\\Users\\Someone\\x", k, sc,
+                   sizeof sc);
+        T(!strcmp(sc, "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Steamworks Shared|C:\\Users\\<user>\\x"));
+        scrub_text("NVIDIA 10de:2782, driver 32.0.16.2124, from 192.168.0.67 encoder h264_nvenc id a8Fk29dLq0", k, sc,
+                   sizeof sc);
+        T(!strcmp(sc, "NVIDIA 10de:2782, driver 32.0.16.2124, from <ip> encoder h264_nvenc id <id>"));
+    }
+    c = d;
+    c.fps = 120;
+    c.cq = 60; // past Options' 51
+    wcscpy_s(c.save_dir.s, L"C:\\Users\\Someone\\Videos\\Clips");
+    strcpy_s(c.sgdb_key, "abcdef0123456789abcdef0123456789");
+    strcpy_s(c.r2_bucket, "rekodr-someone");
+    str_set(c.clip_names, "{game} {hh}-{mm}");
+    c.app_count = 0;
+    AppInfo &g = c.apps[c.app_count++];
+    g = {};
+    str_set(g.exe.s, "cs2.exe");
+    str_set(g.name.s, "Counter-Strike 2");
+    g.category = CAT_GAME;
+    g.rec.fps = 144;
+    AppInfo &ap = c.apps[c.app_count++];
+    ap = {};
+    str_set(ap.exe.s, "notepad.exe");
+    ap.category = CAT_APP;
+    static char code[8192], out[64 * 1024];
+    i32 n = setup_code_make(c, d,
+                            "gpu GPU 0: NVIDIA Test (NVIDIA 10de:1234), driver 1.2\n"
+                            "monitor 0 1920x1080 144 Hz, recorded\nrecording on\n",
+                            k, code, sizeof code);
+    char version[24];
+    setup_code_version(version, sizeof version);
+    T(n > 0 && n == (i32)strlen(code) && !strncmp(code, version, strlen(version)) && code[strlen(version)] == '-');
+    T(n < SETUP_CODE_FITS);
+    for (const char *p = code + strlen(version) + 1; *p; p++) T(isalnum((u8)*p) || *p == '-' || *p == '_');
+    T(setup_code_read(code, d, out, sizeof out));
+    T(strstr(out, " fps = 120 (default "));
+    T(strstr(out, "!cq = 60 (out of range: Options allows 0 to 51"));
+    T(strstr(out, " sgdb_key = <set> (default )"));
+    T(strstr(out, " r2_bucket = <set>"));
+    T(strstr(out, " save_dir = C:\\Users\\<user>\\Videos\\Clips"));
+    T(strstr(out, " clip_names = {game} {hh}-{mm}"));
+    T(strstr(out, " app: cs2.exe|game|ask|0|144|") && !strstr(out, "notepad.exe") && strstr(out, " apps known: 2"));
+    T(strstr(out, " gpu GPU 0: NVIDIA Test") && strstr(out, " monitor 0 1920x1080 144 Hz, recorded"));
+    T(!strstr(out, "Someone") && !strstr(out, "abcdef0123") && !strstr(out, "rekodr-someone"));
+    T(!strstr(out, " fps = 30") && !strstr(out, " tooltips =")); // what's at its default isn't in it
+    // A conflict: an encoder for a GPU the code doesn't list
+    c.cq = d.cq;
+    str_set(c.encoder.s, "h264_amf");
+    T(setup_code_make(c, d, "gpu GPU 0: NVIDIA Test\n", k, code, sizeof code) &&
+      setup_code_read(code, d, out, sizeof out) &&
+      strstr(out, "!encoder h264_amf needs an AMD GPU"));
+    // Loaded into a test copy
+    static char st[32 * 1024];
+    T(setup_code_settings(code, st, sizeof st));
+    T(strstr(st, "\nfps = 120\n") && strstr(st, "\nclip_names = {game} {hh}-{mm}\n") && !strstr(st, "<"));
+    T(strstr(st, "\napp = cs2.exe | cs2.exe | game | ask | 0 | 144 |"));
+    T(strstr(st, "\nart_service =\n") && strstr(st, "\nsend_stats = false\n") && strstr(st, "\nsetup_done = true\n"));
+    T(!strstr(st, "save_dir") && strstr(st, "\nwatch = none\n") && strstr(st, "\nsound_clip_saved = off\n") &&
+      strstr(st, "\ncam_on = false\n"));
+    // Copied: a test copy writes the file, in a folder of the test's home here, and leaves the clipboard alone
+    Path keep_config = g_app.paths.config_dir;
+    wchar_t home[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH);
+    swprintf(g_app.paths.config_dir.s, COUNT(g_app.paths.config_dir.s), L"%s\\setup-code-test", home);
+    T(is_test_copy() && home[0] && setup_code_copy(code));
+    char *copied = read_file(setup_code_file().s, 0);
+    T(copied && !strcmp(copied, code));
+    free(copied);
+    DeleteFileW(setup_code_file().s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    g_app.paths.config_dir = keep_config;
+    T(!setup_code_read("0.4.0-notacode!", d, out, sizeof out) && !setup_code_read("nothing", d, out, sizeof out));
+    // The length of a real setup's code: REKODR_SETUP_SAMPLE names a copy of a settings.txt (only read)
+    wchar_t sample[MAX_PATH];
+    if (GetEnvironmentVariableW(L"REKODR_SETUP_SAMPLE", sample, MAX_PATH)) {
+        static Paths p;
+        p = g_app.paths;
+        wcscpy_s(p.settings.s, sample);
+        static Config real;
+        if (config_load(&real, p)) {
+            static ScrubKnown rk;
+            setup_known(real, &rk);
+            i32 rn = setup_code_make(real, d,
+                                     "gpu GPU 0: NVIDIA GeForce RTX 4070 Ti (NVIDIA 10de:2782), driver 32.0.16.2124, "
+                                     "11994 MB, 3 monitors\nencoders H.264, HEVC, AV1 (NVENC)\n",
+                                     rk, code, sizeof code);
+            printf("setup code: a real setup's code is %d characters\n%s\n", rn, code);
+            setup_code_read(code, d, out, sizeof out);
+            printf("setup code read:\n%s", out);
+        }
+    }
+}
+
 // Odd art: no game is picked at first, and a pick stays on its game when the list is made again in a new order.
 TEST(test_art_pick)
 {
