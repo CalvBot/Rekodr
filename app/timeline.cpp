@@ -6294,13 +6294,16 @@ static void tl_menus()
 // The zoom bar at y (h tall) over the bars c.x0..c.x1: the whole buffer, with a window on the part shown. Drag the
 // window to pan, either end to zoom (with Shift around the playhead), beside it to bring it there; double-click
 // shows everything. Changes the view; `c` is as it was before.
-static void tl_zoom_bar(ImDrawList *dl, const TlCanvas &c, f32 y_zoom, f32 zoom_bar_h, i64 now)
+// What tl_zoom_bar leaves for tl_zoom_bar_draw: the frame, the bar's place, the times at its ends, and whether it's hot
+struct TlBarDraw { i32 frame; f32 x0, w, y; i64 lo; f64 whole; bool hot; };
+static TlBarDraw g_tl_bar;
+
+static void tl_zoom_bar(const TlCanvas &c, f32 y_zoom, f32 zoom_bar_h, i64 now)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
     ImGuiIO &io = ImGui::GetIO();
     f32 s = g_dpi_scale;
-    bool has_sel = tl.sel_in && tl.sel_out > tl.sel_in;
     static i32 grab;              // 1 the left end, 2 the right end, 3 the window
     static i64 grab_off, grab_span, held_lo, held_hi, grab_start, grab_end, grab_play;
     i64 lo = (b.oldest_us ? b.oldest_us : now - TL_DAY) - c.span / 30, hi = now + c.span / 30;
@@ -6375,7 +6378,18 @@ static void tl_zoom_bar(ImDrawList *dl, const TlCanvas &c, f32 y_zoom, f32 zoom_
     if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) tl_zoom_all(b, now);
     if ((hot && !active && (over == 1 || over == 2)) || (active && (grab == 1 || grab == 2)))
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    wa_draw_viewbar(dl, bx0, bx0 + bw, y_zoom, bx(tl.shown_end - tl.shown_span), bx(tl.shown_end), hot,
+    g_tl_bar = {ImGui::GetFrameCount(), bx0, bw, y_zoom, lo, whole, hot};
+}
+
+// The work area bar, drawn once the playhead and the in and out have this frame's mouse
+static void tl_zoom_bar_draw(ImDrawList *dl)
+{
+    Timeline &tl = g_app.timeline;
+    const TlBarDraw &d = g_tl_bar;
+    if (d.frame != ImGui::GetFrameCount()) return;
+    auto bx = [&](i64 t) { return d.x0 + (f32)((f64)(t - d.lo) / d.whole * d.w); };
+    bool has_sel = tl.sel_in && tl.sel_out > tl.sel_in;
+    wa_draw_viewbar(dl, d.x0, d.x0 + d.w, d.y, bx(tl.shown_end - tl.shown_span), bx(tl.shown_end), d.hot,
                     has_sel ? bx(tl.sel_in) : 0, has_sel ? bx(tl.sel_out) : 0, bx(tl.shown_play));
 }
 
@@ -6970,7 +6984,7 @@ static void screen_timeline()
         dl->AddLine(ImVec2(x, y_tracks), ImVec2(x, y_bottom), col32(COL_DIM), 1.5f * s);
     }
 
-    tl_zoom_bar(dl, c, y_zoom, zoom_bar_h, now);
+    tl_zoom_bar(c, y_zoom, zoom_bar_h, now);
     set_view();
 
     // --- Top left over the track names, a toggle: lit, every app has its own lane; off, the sound is in four lanes
@@ -7928,6 +7942,7 @@ static void screen_timeline()
     }
     // A dragged playhead goes where this frame's mouse put it, not where the frame began
     if (tl.drag != TL_DRAG_NONE && tl.dragged) tl.shown_play = tl_playhead();
+    tl_zoom_bar_draw(dl);
     i64 play = tl.shown_play;
     if (play) wa_draw_playhead(dl, tl_x(c, play), y_tracks, y_bottom, tl.playhead_us ? COL_ACCENT : COL_RED);
     // The time under the mouse, or at the edge being dragged, on the ruler
