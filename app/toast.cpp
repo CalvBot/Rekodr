@@ -778,6 +778,7 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 toast_share_end(t, false, "Cancelled");
                 return 0;
             }
+            if (toast_sharing(t)) return 0; // a click off Cancel leaves the share running and its toast up
             toast_hide(t);
             if (k == TP_SECOND) {
                 log_line("toast: edit %s", t.path);

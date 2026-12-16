@@ -3888,7 +3888,7 @@ static void share_label_name(const char *label, char *name, i32 name_cap)
 }
 
 // The Share row: what one click does, "Recommended: Your bucket" (or File) over its size; while a Share runs the
-// line is its step over a progress bar and the button its Cancel, then "Copied". Sets `result` to
+// line is its step over a progress bar, the share's one bar, and the button a plain Cancel, then "Copied". Sets `result` to
 // SHARE_MENU_SHARE or SHARE_MENU_CANCEL on a click. Returns the y under it.
 static f32 share_menu_share(ImVec2 o, f32 y, f32 W, const ShareDecision &d, const ShareMenuState &st, i32 *result)
 {
@@ -3913,13 +3913,12 @@ static f32 share_menu_share(ImVec2 o, f32 y, f32 W, const ShareDecision &d, cons
     dl->AddRectFilled(a, b, col32(COL_WHITE, hot ? 0.14f : 0.08f), r);
     // The pill, drawn as a button
     ImVec2 p0(b.x - pad - pill_w, floorf(a.y + (h - pill_h) / 2)), p1(b.x - pad, p0.y + pill_h);
-    if (st.running) { // Cancel: the X in its ring
+    if (st.running) { // Cancel, its progress on the bar under the line
         dl->AddRectFilled(p0, p1, col32(hot ? COL_HOVER : COL_PANEL2), pill_h / 2);
         ImGui::PushFont(g_font_bold);
         ImVec2 ts = ImGui::CalcTextSize("Cancel");
-        f32 rr = kit_px(8), tx = floorf(p0.x + (pill_w - 2 * rr - kit_px(6) - ts.x) / 2);
-        share_cancel_ring(dl, ImVec2(tx + rr, p0.y + pill_h / 2), rr, st.progress, COL_TEXT);
-        dl->AddText(ImVec2(tx + 2 * rr + kit_px(6), floorf(p0.y + (pill_h - ts.y) / 2)), col32(COL_TEXT), "Cancel");
+        dl->AddText(ImVec2(floorf(p0.x + (pill_w - ts.x) / 2), floorf(p0.y + (pill_h - ts.y) / 2)), col32(COL_TEXT),
+                    "Cancel");
         ImGui::PopFont();
     } else {
         dl->AddRectFilled(p0, p1, col32(can ? (hot ? 0xe6e6e6 : COL_WHITE) : COL_PANEL2), pill_h / 2);
