@@ -17,6 +17,10 @@
 // with a short "resting" reply until the next UTC day and doesn't read the bucket. The one other thing stored is
 // Discord's fetches of a clip in its first WATCH seconds (noteDiscord), which the app reads back and deletes.
 // The app writes the bucket only through this Worker (/_s3/, at the end), which keeps it under the free tier.
+// Every WATCH_EVERY minutes a Cron Trigger (watch) reads the account's R2 and Workers numbers and its billing with
+// CF_READ, a read-only token kept as a secret, and hands them to the Gate. The Gate stops uploads and views at the
+// first new charge (until the app resumes it), near the month's free reads or past today's share of them, and
+// /_status tells the app all of it, with the Gate's last decisions.
 
 import PLAYER from './player.txt';
 
@@ -56,6 +60,7 @@ export default {
     if (url.pathname === '/_join') return (await resting(env)) ? rest(request) : join(request, env);
     const keysAt = KEYS_PATH.exec(url.pathname);
     if (keysAt) return (await resting(env)) ? rest(request) : keys(request, env, keysAt[1]);
+    if (url.pathname === '/_status') return (await resting(env)) ? rest(request) : status(request, env, url);
     if (request.method !== 'GET' && request.method !== 'HEAD')
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
     const cache = url.hostname.endsWith('.workers.dev') ? null : caches.default;
@@ -83,8 +88,13 @@ export default {
     }
     if (name === 'state') return reply(request, await state(env, id));
     if (discord) ctx.waitUntil(noteDiscord(env, id, name, '', asked).catch(() => {}));
-    if (await paused(env, id)) return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+    if ((await paused(env, id)) || (await stopped(env)))
+      return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     return media(request, env, `rekodr/${id}/${name}`, url.searchParams.has('dl') && name !== 'thumb.jpg');
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(watch(env).catch(() => {}));
   },
 };
 
@@ -528,6 +538,8 @@ const s3err = (status, code) => new Response(`<?xml version="1.0" encoding="UTF-
 const XML = body => new Response('<?xml version="1.0" encoding="UTF-8"?>' + body,
                                  { headers: { 'Content-Type': 'application/xml' } });
 
+const INNER = new Set(['join', 'watch', 'state']); // Gate steps that come with no upload key
+const LOGGED = new Set(['join', 'drop', 'put', 'start', 'finished', 'delete', 'resume']); // kept in the Gate's log
 const API = [1];                    // the app API versions this Worker takes (the last 3 at most)
 const KEYS_MAX = 16;                // upload keys, one a PC
 const KEY_IDLE = 90;                // days after which a key not used since is dropped (a PC gone without a word)
@@ -555,6 +567,9 @@ const refused = g => g.why === 'key' ? new Response(null, { status: 404 }) : g.w
   s3err(426, 'RekodrUpdate') : s3err(g.why === 'busy' ? 503 : 507, { room: 'RekodrBucketFull',
                                                                      writes: 'RekodrWritesFull',
                                                                      today: 'RekodrDayShare', size: 'RekodrTooBig',
+                                                                     charged: 'RekodrCharged',
+                                                                     reads: 'RekodrReadsFull',
+                                                                     readsToday: 'RekodrDayShare',
                                                                      busy: 'SlowDown' }[g.why] || 'RekodrRefused');
 
 const jsonReply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: {
@@ -606,6 +621,150 @@ async function keys(request, env, which) {
     return g.ok ? new Response(null, { status: 204 }) : keyRefused(g);
   }
   return new Response(null, { status: 404 });
+}
+
+// GET /_status: what the Gate knows, for the app's Options and its sharing (statusOf); ?reads=<n> sets the
+// player's monthly reads limit. POST /_status {"resume":true} lifts a stop on charges, re-armed at today's amount.
+async function status(request, env, url) {
+  if (!env.GATE) return new Response(null, { status: 404 });
+  const who = await caller(request);
+  if (!who.kh) return new Response(null, { status: 404 });
+  let g;
+  if (request.method === 'GET')
+    g = await gate(env, 'status', { reads: Number(url.searchParams.get('reads')) || 0 }, who);
+  else if (request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {}
+    if (body?.resume !== true) return new Response(null, { status: 404 });
+    g = await gate(env, 'resume', {}, who);
+  } else return new Response(null, { status: 404 });
+  return g.ok ? jsonReply(g.status) : keyRefused(g);
+}
+
+// Whether views are stopped (the Gate's stop): each copy of the Worker keeps the answer PAUSED_HOLD seconds. A Gate
+// that can't be asked doesn't stop them.
+let stopSeen = { on: false, at: 0, gate: null };
+async function stopped(env) {
+  if (!env.GATE) return false;
+  if (stopSeen.gate === env.GATE && Date.now() - stopSeen.at < PAUSED_HOLD * 1000) return stopSeen.on;
+  let on = false;
+  try {
+    on = !!(await gate(env, 'state', {}, {})).stop;
+  } catch {}
+  stopSeen = { on, at: Date.now(), gate: env.GATE };
+  return on;
+}
+
+const WATCH_EVERY = 5;              // minutes between the cron's reads (the schedule the app sets: */5 * * * *)
+const BILL_EVERY = 3600 * 1000;     // ms between billing reads: Cloudflare makes it once a day
+const PLAN_EVERY = 86400 * 1000;    // ms between reads of the account's Workers plan
+const CHARGE_STOP = 0.01;           // dollars: a new charge this size stops sharing
+const READS_CAP = 9000000;          // the most the player's monthly reads limit may be: 90% of R2's free 10 million
+const READS_DEFAULT = 8000000;
+const LOG_MAX = 200;                // the Gate's decisions kept for /_status
+const CLASS_A = new Set(['ListBuckets', 'PutBucket', 'ListObjects', 'PutObject', 'CopyObject',
+  'CompleteMultipartUpload', 'CreateMultipartUpload', 'LifecycleStorageTierTransition', 'ListMultipartUploads',
+  'UploadPart', 'UploadPartCopy', 'ListParts', 'PutBucketEncryption', 'PutBucketCors',
+  'PutBucketLifecycleConfiguration']);
+const CLASS_B = new Set(['HeadBucket', 'HeadObject', 'GetObject', 'UsageSummary', 'GetBucketEncryption',
+  'GetBucketLocation', 'GetBucketCors', 'GetBucketLifecycleConfiguration']);
+const PLAYS_MAX = 500;              // files whose plays /_status gives
+
+// Cloudflare's API with the read-only token: the answer's JSON, or null.
+async function cfRead(env, method, path, body) {
+  const r = await fetch(`https://api.cloudflare.com/client/v4${path}`, { method, headers: {
+    Authorization: `Bearer ${env.CF_READ}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined });
+  return r.ok ? r.json() : null;
+}
+
+const WATCH_QUERY = 'query($a:string!,$b:string,$month:Time,$now:Time,$day:Time,$since:Time){viewer{accounts(' +
+  'filter:{accountTag:$a}){' +
+  'ops:r2OperationsAdaptiveGroups(limit:1000,filter:{datetime_geq:$month,datetime_leq:$now}){sum{requests} ' +
+  'dimensions{actionType}} ' +
+  'total:r2StorageAdaptiveGroups(limit:1000,filter:{datetime_geq:$month,datetime_leq:$now},orderBy:[datetime_DESC])' +
+  '{max{payloadSize metadataSize} dimensions{bucketName}} ' +
+  'workers:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:$day,datetime_leq:$now}){sum{requests} ' +
+  'dimensions{scriptName}} ' +
+  'month:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:$month,datetime_leq:$now,bucketName:$b,' +
+  'actionType:"GetObject"}){sum{requests} dimensions{objectName}} ' +
+  'today:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:$day,datetime_leq:$now,bucketName:$b,' +
+  'actionType:"GetObject"}){sum{requests} dimensions{objectName}} ' +
+  'day:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:$since,datetime_leq:$now,bucketName:$b,' +
+  'actionType:"GetObject"}){sum{requests} dimensions{objectName}}}}}';
+
+// The analytics answer to WATCH_QUERY: the account's R2 reads and writes this month, what all its buckets hold
+// (each bucket's newest count), the Workers' requests this UTC day (all, and this Worker's), and each of the
+// bucket's files' plays (this month, this UTC day, the last 24 hours). Null when it has no data.
+export function usageOf(j) {
+  const a = j?.data?.viewer?.accounts?.[0];
+  if (!a) return null;
+  const u = { reads: 0, writes: 0, bytes: 0, requests: 0, rekodr: 0, plays: {} };
+  for (const o of a.ops || []) {
+    const n = o.sum?.requests || 0, t = o.dimensions?.actionType;
+    if (CLASS_A.has(t)) u.writes += n;
+    else if (CLASS_B.has(t)) u.reads += n;
+  }
+  const buckets = new Set();
+  for (const t of a.total || []) {
+    const b = t.dimensions?.bucketName;
+    if (buckets.has(b)) continue;
+    buckets.add(b);
+    u.bytes += (t.max?.payloadSize || 0) + (t.max?.metadataSize || 0);
+  }
+  for (const w of a.workers || []) {
+    u.requests += w.sum?.requests || 0;
+    if (w.dimensions?.scriptName === 'rekodr') u.rekodr += w.sum?.requests || 0;
+  }
+  ['month', 'today', 'day'].forEach((list, i) => {
+    for (const p of a[list] || []) {
+      const k = p.dimensions?.objectName;
+      if (!LINK.test(k || '') || (!u.plays[k] && Object.keys(u.plays).length >= PLAYS_MAX)) continue;
+      (u.plays[k] ||= [0, 0, 0])[i] += p.sum?.requests || 0;
+    }
+  });
+  return u;
+}
+
+// Billable Usage rows: what was charged, summed, by product (ServiceFamilyName, ServiceName when it says more).
+// A row's BilledCost, its EffectiveCost when it has none.
+export function chargesOf(j) {
+  if (!Array.isArray(j?.result)) return null;
+  const items = {};
+  let amount = 0;
+  for (const r of j.result) {
+    const cost = Number(r.BilledCost ?? r.EffectiveCost) || 0;
+    if (cost <= 0) continue;
+    const what = String(r.ServiceName || r.ServiceFamilyName || 'Other').slice(0, 60);
+    items[what] = (items[what] || 0) + cost;
+    amount += cost;
+  }
+  return { amount, items };
+}
+
+// The cron's read: analytics every run; billing every BILL_EVERY and the Workers plan every PLAN_EVERY, when the
+// Gate says they're due. All of it goes to the Gate, which applies the stops.
+export async function watch(env) {
+  if (!env.GATE || !env.CF_READ || !env.ACCOUNT) return;
+  const now = new Date(), iso = now.toISOString();
+  const due = await gate(env, 'state', {}, {});
+  const seen = usageOf(await cfRead(env, 'POST', '/graphql', { query: WATCH_QUERY, variables: {
+    a: env.ACCOUNT, b: env.BUCKET_NAME || '', month: `${iso.slice(0, 7)}-01T00:00:00Z`, now: iso,
+    day: `${iso.slice(0, 10)}T00:00:00Z`, since: new Date(now - 86400000).toISOString() } }).catch(() => null));
+  let bill = null, paid = null;
+  if (Date.now() - (due.billAt || 0) >= BILL_EVERY) {
+    const from = new Date(now - 30 * 86400000).toISOString().slice(0, 10), to = iso.slice(0, 10);
+    bill = chargesOf(await cfRead(env, 'GET', `/accounts/${env.ACCOUNT}/billable-usage?from=${from}&to=${to}`)
+      .catch(() => null));
+  }
+  if (Date.now() - (due.planAt || 0) >= PLAN_EVERY) {
+    const subs = await cfRead(env, 'GET', `/accounts/${env.ACCOUNT}/subscriptions`).catch(() => null);
+    if (Array.isArray(subs?.result))
+      paid = subs.result.some(s => /^workers/.test(s.rate_plan?.id || '') && !/free/.test(s.rate_plan.id));
+  }
+  await gate(env, 'watch', { seen, bill, paid }, {});
 }
 
 const httpMeta = request => {
@@ -772,9 +931,10 @@ export class Gate {
   }
 
   async load() {
-    if (!this.s) this.s = (await this.state.storage.get('s')) ||
-                          { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0, mine: {},
-                            keys: {} };
+    if (!this.s) this.s = { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0, mine: {},
+                            keys: {}, seen: null, readsDay: '', readsStart: -1, readCap: READS_DEFAULT, bill: null,
+                            billAt: 0, paid: null, planAt: 0, stop: null, log: [],
+                            ...(await this.state.storage.get('s')) };
     const now = new Date().toISOString();
     if (this.s.month !== now.slice(0, 7)) Object.assign(this.s, { month: now.slice(0, 7), writes: 0 });
     if (this.s.day !== now.slice(0, 10)) {
@@ -822,6 +982,7 @@ export class Gate {
   // Why `calls` more write calls can't be made: 'writes' past the month's WRITES_CAP, 'today' past the day's share
   // of it (dayAllowed); '' when they can.
   over(calls) {
+    if (this.s.stop) return this.s.stop.why;
     const n = this.s.writes + calls;
     if (n > WRITES_CAP) return 'writes';
     return n > dayAllowed(WRITES_CAP, this.s.dayStart, Date.now()) ? 'today' : '';
@@ -898,17 +1059,85 @@ export class Gate {
     return new Response(JSON.stringify(out));
   }
 
+  // Why sharing stops now: 'charged', billing shows a charge of CHARGE_STOP or more past what it showed at the last
+  // resume; 'reads', the account's reads this month are at 90% of the player's limit; 'readsToday', past today's
+  // share of that (dayAllowed); 'writes', the account's writes (all its buckets) at WRITES_CAP. Logged when it
+  // changes.
+  restop() {
+    const s = this.s, line = s.readCap - Math.floor(s.readCap / 10);
+    let why = '';
+    if (s.bill && s.bill.amount >= s.bill.base + CHARGE_STOP - 1e-9) why = 'charged';
+    else if (s.seen && s.seen.reads >= line) why = 'reads';
+    else if (s.seen && s.readsDay === s.day && s.readsStart >= 0 &&
+             s.seen.reads >= dayAllowed(line, s.readsStart, Date.now())) why = 'readsToday';
+    else if (s.seen && s.seen.writes >= WRITES_CAP) why = 'writes';
+    if (why === (s.stop?.why || '')) return;
+    s.stop = why ? { why, at: Date.now(), amount: s.bill?.amount || 0, items: s.bill?.items || {} } : null;
+    this.log('stop', 0, !why, why || 'lifted');
+  }
+
+  log(op, n, ok, why) {
+    this.s.log.push({ t: Date.now(), op, n, ok, why });
+    if (this.s.log.length > LOG_MAX) this.s.log.splice(0, this.s.log.length - LOG_MAX);
+  }
+
+  // What /_status answers (status)
+  statusOf() {
+    const s = this.s, line = s.readCap - Math.floor(s.readCap / 10), now = Date.now(), u = s.seen;
+    return { api: API, version: WORKER_VERSION, watching: !!this.env.CF_READ, stored: s.stored, cap: this.cap(),
+             writes: s.writes, writesCap: WRITES_CAP, writesToday: dayAllowed(WRITES_CAP, s.dayStart, now),
+             reads: u ? u.reads : -1, readCap: s.readCap, readsLine: line,
+             readsToday: u && s.readsDay === s.day && s.readsStart >= 0 ? dayAllowed(line, s.readsStart, now) : -1,
+             accountWrites: u ? u.writes : -1, accountBytes: u ? u.bytes : -1, requests: u ? u.requests : -1,
+             rekodrRequests: u ? u.rekodr : -1, dayCap: DAY_CAP, seenAt: u ? u.at : 0, paid: s.paid, bill: s.bill,
+             stop: s.stop, plays: u ? u.plays : {}, log: s.log };
+  }
+
+  // Runs `a` (step), and logs it when it changes something or is refused
   async run(a) {
+    const out = await this.step(a);
+    if (LOGGED.has(a.op) || (!out.ok && out.why !== 'key')) {
+      this.log(a.op, a.size ?? a.n ?? 0, out.ok, out.why || '');
+      await this.save();
+    }
+    return out;
+  }
+
+  async step(a) {
     await this.load();
     const s = this.s, B = this.env.BUCKET;
     let out = { ok: true };
-    if (a.op !== 'join') {
+    if (!INNER.has(a.op)) {
       const k = s.keys[a.kh];
       if (!k) return { ok: false, why: 'key' };
       if (!(a.api >= API[0])) return { ok: false, why: 'update' };
       k.used = s.day;
     }
     switch (a.op) {
+      case 'state':
+        return { ok: true, stop: s.stop?.why || '', billAt: s.billAt, planAt: s.planAt };
+      case 'watch':
+        if (a.seen) {
+          s.seen = { ...a.seen, at: Date.now() };
+          if (s.readsDay !== s.day) Object.assign(s, { readsDay: s.day, readsStart: a.seen.reads });
+        }
+        if (a.bill) {
+          s.billAt = Date.now();
+          s.bill = { ...a.bill, at: s.billAt, base: s.bill ? Math.min(s.bill.base, a.bill.amount) : 0 };
+        }
+        if (a.paid !== null && a.paid !== undefined) Object.assign(s, { paid: a.paid, planAt: Date.now() });
+        this.restop();
+        break;
+      case 'status':
+        if (a.reads > 0) s.readCap = Math.max(1000000, Math.min(READS_CAP, Math.floor(a.reads)));
+        this.restop();
+        out = { ok: true, status: this.statusOf() };
+        break;
+      case 'resume':
+        if (s.stop?.why === 'charged') s.bill.base = s.bill.amount;
+        this.restop();
+        out = { ok: true, status: this.statusOf() };
+        break;
       case 'join':
         if (Object.keys(s.keys).length - (s.keys[a.old] ? 1 : 0) >= KEYS_MAX) return { ok: false, why: 'keys' };
         delete s.keys[a.old];

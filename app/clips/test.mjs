@@ -10,7 +10,7 @@ const src = readFileSync(join(here, 'worker.js'), 'utf8');
 const dir = mkdtempSync(join(tmpdir(), 'rekodr-worker-'));
 writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';"));
 const FORMAT = +/const FORMAT = (\d+);/.exec(src)[1];
-const { default: worker, DayCount, Gate, dayAllowed } =
+const { default: worker, DayCount, Gate, dayAllowed, usageOf, chargesOf, watch } =
   await import(pathToFileURL(join(dir, 'worker.mjs')).href);
 rmSync(dir, { recursive: true, force: true });
 
@@ -572,6 +572,84 @@ gstore.set('s', { stored: -1, listed: '', open: {}, day: dayAgo(1), month: '', w
 gate = new Gate(gstate, wenv);
 T((await w('GET', '/_keys')).status === 200 && gate.s.keys[KH] && !gate.s.keys['c'.repeat(64)],
   'a key unused for KEY_IDLE days is dropped; a recent one stays');
+gstore.clear();
+gate = new Gate(gstate, wenv);
+
+// The cron's read (watch): the account's numbers and billing go to the Gate, which stops at a new charge
+T(usageOf({ data: { viewer: { accounts: [{ ops: [{ sum: { requests: 5 }, dimensions: { actionType: 'GetObject' } },
+  { sum: { requests: 2 }, dimensions: { actionType: 'PutObject' } }, { sum: { requests: 9 },
+  dimensions: { actionType: 'DeleteObject' } }], total: [{ max: { payloadSize: 10, metadataSize: 1 },
+  dimensions: { bucketName: 'clips' } }, { max: { payloadSize: 99, metadataSize: 0 }, dimensions: { bucketName:
+  'clips' } }], workers: [{ sum: { requests: 7 }, dimensions: { scriptName: 'rekodr' } }, { sum: { requests: 3 },
+  dimensions: { scriptName: 'other' } }], month: [{ sum: { requests: 4 }, dimensions: { objectName:
+  'rekodr/Stream0000000000/clip.mp4' } }, { sum: { requests: 1 }, dimensions: { objectName: 'elsewhere.txt' } }],
+  today: [], day: [] }] } } })?.plays['rekodr/Stream0000000000/clip.mp4'][0] === 4, 'plays read by file');
+const u = usageOf({ data: { viewer: { accounts: [{ ops: [{ sum: { requests: 5 }, dimensions: { actionType:
+  'GetObject' } }, { sum: { requests: 2 }, dimensions: { actionType: 'PutObject' } }], total: [], workers: [{ sum:
+  { requests: 7 }, dimensions: { scriptName: 'rekodr' } }, { sum: { requests: 3 }, dimensions: { scriptName: 'x' } }]
+  }] } } });
+T(u.reads === 5 && u.writes === 2 && u.requests === 10 && u.rekodr === 7 && usageOf({}) === null,
+  'the account usage read: reads, writes, requests');
+const ch = chargesOf({ result: [{ ServiceFamilyName: 'R2', ServiceName: 'R2 Storage', BilledCost: '0.02' },
+  { ServiceFamilyName: 'Workers', EffectiveCost: 0.5 }, { ServiceFamilyName: 'R2', BilledCost: 0 }] });
+T(Math.abs(ch.amount - 0.52) < 1e-9 && ch.items['R2 Storage'] === 0.02 && ch.items.Workers === 0.5 &&
+  chargesOf({}) === null, 'charges summed by product');
+seed();
+gate = new Gate(gstate, wenv);
+let cf = { reads: 1000, amount: 0 };
+globalThis.fetch = async (u2, i) => {
+  const s = String(u2);
+  if (new Headers(i?.headers).get('Authorization') !== 'Bearer read-only') return new Response('{}', { status: 403 });
+  if (s.endsWith('/graphql')) return Response.json({ data: { viewer: { accounts: [{ ops: [{ sum: { requests:
+    cf.reads }, dimensions: { actionType: 'GetObject' } }], total: [], workers: [], month: [], today: [], day: [] }]
+  } } });
+  if (s.includes('/billable-usage?')) return Response.json({ result: cf.amount ? [{ ServiceFamilyName: 'R2',
+    BilledCost: cf.amount }] : [] });
+  if (s.endsWith('/subscriptions')) return Response.json({ result: [{ rate_plan: { id: 'workers_free' } }] });
+  return new Response('{}', { status: 404 });
+};
+const status = async () => (await w('GET', '/_status')).json();
+await watch(wenv);
+T(!gate.s?.seen, 'no read-only token: the cron reads nothing');
+wenv.CF_READ = 'read-only';
+await watch(wenv);
+let st = await status();
+T(st.reads === 1000 && st.readCap === 8000000 && st.paid === false && st.bill.amount === 0 && !st.stop &&
+  st.api[0] === 1 && st.watching, 'the cron read reaches /_status');
+T((await w('GET', '/_status', {}, undefined, '')).status === 404, '/_status only with a key');
+st = await (await w('GET', '/_status?reads=2000000')).json();
+T(st.readCap === 2000000 && st.readsLine === 1800000, "the player's reads limit is set from the app");
+gate.s.billAt = 0;
+cf.amount = 0.03;
+await watch(wenv);
+st = await status();
+T(st.stop?.why === 'charged' && Math.abs(st.stop.amount - 0.03) < 1e-9 && st.log.some(l => l.op === 'stop' &&
+  l.why === 'charged'), 'a charge stops sharing, and the log says so');
+T((await put('/_s3/rekodr/Charged000000000/a.txt', 1)).status === 507, 'stopped: no uploads');
+wenv.GATE = { ...wenv.GATE };
+await wbucket.put('rekodr/Charged000000000/clip.mp4', 'x');
+T((await worker.fetch(new Request(`${host}/Charged000000000/clip.mp4`), wenv, ctx)).status === 404,
+  'stopped: no views');
+T((await w('POST', '/_status', {}, '{"resume":false}')).status === 404, 'resume needs resume: true');
+st = await (await w('POST', '/_status', {}, '{"resume":true}')).json();
+T(!st.stop && Math.abs(st.bill.base - 0.03) < 1e-9 && st.log.some(l => l.op === 'resume'),
+  'resumed: re-armed at what billing shows');
+await watch(wenv);
+T(!(await status()).stop, 'the same charge again: no stop');
+gate.s.billAt = 0;
+cf.amount = 0.05;
+await watch(wenv);
+T((await status()).stop?.why === 'charged', 'a new charge after the resume stops again');
+gate.s.bill.base = 0.05;
+cf.reads = 1900000;
+await watch(wenv);
+T((await status()).stop?.why === 'reads', "near the player's monthly reads: stopped");
+cf.reads = 1000;
+await watch(wenv);
+T(!(await status()).stop && gate.s.log.length <= +/const LOG_MAX = (\d+);/.exec(src)[1],
+  'the reads fall back: the stop lifts');
+globalThis.fetch = realFetch;
+delete wenv.CF_READ;
 gstore.clear();
 gate = new Gate(gstate, wenv);
 
