@@ -785,6 +785,7 @@ static const UitStep UIT_LIVE_WAVES[] = {
 
 // The bands behind the tracks over a zoom: from 20 s in view out to 6 h and back in over 16 s, the view's end on the
 // newest footage, for a look at the bands stretching and fading (uitest.ps1 -Shots takes the window after)
+static i64 tl_max_span(const BufferIdx &b, i64 now); // timeline.cpp
 static u64 g_uit_bands_t0;
 static i64 g_uit_bands_end;
 static void uit_bands_start()
@@ -800,14 +801,15 @@ static bool uit_bands_zoomed()
     Timeline &tl = g_app.timeline;
     f64 u = (GetTickCount64() - g_uit_bands_t0) / 16000.0;
     f64 v = u < 0.5 ? u * 2 : u < 1 ? (1 - u) * 2 : 0; // out, then back in
-    tl.view_span_us = (i64)(20e6 * pow(6 * 3600 / 20.0, v));
+    f64 lo = 10e6, hi = (f64)tl_max_span(*tl.idx, now_us()); // fully in (TL_MIN_SPAN) to fully out
+    tl.view_span_us = (i64)(lo * pow(hi / lo, v));
     tl.view_end_us = g_uit_bands_end;
     return u >= 1;
 }
 static const UitStep UIT_BANDS[] = {
     {UIT_DO, 0, 0, 0, 0, uit_bands_start},
     {UIT_SETTLE, 0, 0, 0, 2000},
-    {UIT_WAIT, 0, uit_bands_zoomed, "zoomed out to 6 h and back in", 20000},
+    {UIT_WAIT, 0, uit_bands_zoomed, "zoomed fully out and back in", 20000},
     {UIT_END},
 };
 

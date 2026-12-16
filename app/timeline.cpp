@@ -461,7 +461,7 @@ struct TlLook {
     f32 grain_ms = 8.6f;     // a grain texel's length of footage in ms, 1 to 50 (about 2 px at the closest zoom)
     f32 grain_fade = 12.0f;  // zoomed out this many halvings past the grain's finest, it has faded to even, 1 to 12
     f32 border = 0.38f;      // the colour row's outline's opacity, 0 to 1
-    f32 band = 0.0148f;      // the lit bands' opacity behind the tracks (every other 10 s), 0 to 0.15
+    f32 band = 0.0148f;      // the lit bands' opacity behind the tracks (every other step of a tier), 0 to 0.15
     f32 band_fade_px = 8.0f; // bands this narrow (px at 100%) are one even tint; full at three times it, 2 to 40
 };
 static TlLook g_tl_look;
@@ -2430,8 +2430,10 @@ static i64 tl_utc_offset(i64 now)
     return (t - 116444736000000000LL) / 10 - now;
 }
 
-// The faint bands behind the tracks: every other TL_BAND_US of local time, so zooming only stretches them
-static const i64 TL_BAND_US = 10 * TL_SEC;
+// The faint bands behind the tracks: every other step of local time, so zooming only stretches them. Tiers of steps,
+// the finest first; the one shown is the finest whose bands are wide enough.
+static const i64 TL_BAND_TIERS[] = {5 * TL_SEC, 60 * TL_SEC, 600 * TL_SEC, 3600 * TL_SEC};
+enum { TL_BAND_TIER_N = COUNT(TL_BAND_TIERS) };
 
 // Whether the band starting at `t` is a lit one: the even steps of local time (UTC + `off`)
 static bool tl_band_on(i64 t, i64 step, i64 off) { return ((t + off) / step) % 2 == 0; }
@@ -2445,6 +2447,19 @@ static f32 tl_band_fade(f32 band_px, f32 s, f32 fade_px = 8)
     return u * u * (3 - 2 * u);
 }
 
+// How strongly each tier's bands show at `px_per_us` (w, one per tier), and the even tint's share, returned: a tier
+// narrowing past what tl_band_fade keeps hands its share on to the next tier up, and the top tier's to the tint, so
+// the shares always add up to one and the tiers crossfade. The tiers are at least 6x apart, so at most two show.
+static f32 tl_band_weights(f64 px_per_us, f32 s, f32 fade_px, f32 w[TL_BAND_TIER_N])
+{
+    f32 left = 1;
+    for (i32 i = 0; i < TL_BAND_TIER_N; i++) {
+        f32 k = tl_band_fade((f32)(TL_BAND_TIERS[i] * px_per_us), s, fade_px);
+        w[i] = left * k;
+        left -= w[i];
+    }
+    return left;
+}
 
 static i64 tl_max_span(const BufferIdx &b, i64 now)
 {
@@ -7249,21 +7264,27 @@ static void screen_timeline()
         return mark_icon[i] && a < bx + icon_r + 2 * s + stack_of(i) * stack_off && z > bx - icon_r - 2 * s;
     };
 
-    // Ruler, ticks on round local times. Behind the tracks, every other TL_BAND_US a faint band; zoomed out they fade
-    // to one even tint of half their strength. A tick or label a marker's icon would touch isn't drawn on the ruler.
+    // Ruler, ticks on round local times. Behind the tracks, every other step of local time a faint band, its tier the
+    // finest wide enough, crossfading to the next as they narrow; past the top tier one even tint of half their
+    // strength. A tick or label a marker's icon would touch isn't drawn on the ruler.
     {
         i64 step = tl_tick_step(c.px_per_us, 96 * s);
         i64 off = tl_utc_offset(now);
         ImGui::PushFont(g_font_small);
         f32 sh = ImGui::GetTextLineHeight();
         const f32 band_a = g_tl_look.band;
-        f32 k = tl_band_fade((f32)(TL_BAND_US * c.px_per_us), s, g_tl_look.band_fade_px);
-        if (k < 1)
-            dl->AddRectFilled(ImVec2(c.x0, y_tracks), ImVec2(c.x1, y_bottom), col32(0xffffff, band_a / 2 * (1 - k)));
-        for (i64 t = ((c.start + off) / TL_BAND_US) * TL_BAND_US - off; k > 0 && t < view_end; t += TL_BAND_US) {
-            if (!tl_band_on(t, TL_BAND_US, off)) continue;
-            f32 xa = ImMax(floorf(tl_x(c, t)), c.x0), xb = ImMin(floorf(tl_x(c, t + TL_BAND_US)), c.x1);
-            if (xb > xa) dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(0xffffff, band_a * k));
+        f32 bw[TL_BAND_TIER_N];
+        f32 even = tl_band_weights(c.px_per_us, s, g_tl_look.band_fade_px, bw);
+        if (even > 0)
+            dl->AddRectFilled(ImVec2(c.x0, y_tracks), ImVec2(c.x1, y_bottom), col32(0xffffff, band_a / 2 * even));
+        for (i32 i = 0; i < TL_BAND_TIER_N; i++) {
+            i64 bs = TL_BAND_TIERS[i];
+            for (i64 t = ((c.start + off) / bs) * bs - off; bw[i] > 0 && t < view_end; t += bs) {
+                if (!tl_band_on(t, bs, off)) continue;
+                f32 xa = ImMax(floorf(tl_x(c, t)), c.x0), xb = ImMin(floorf(tl_x(c, t + bs)), c.x1);
+                if (xb > xa)
+                    dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(0xffffff, band_a * bw[i]));
+            }
         }
         f32 pill_x = pill_t ? tl_x(c, pill_t) : -1e9f, pill_half = ImGui::CalcTextSize(g_app.config.clock_24h ? "00:00:00" : "00:00:00 pm").x / 2 + 10 * s;
         for (i64 t = ((c.start + off) / step + 1) * step - off; t < view_end; t += step) {

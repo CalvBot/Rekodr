@@ -6615,6 +6615,29 @@ TEST(test_playback)
             last = tl_band_fade(px, 1);
         }
         T(rising);
+        // Tiers: the 5 s bands close in, 1 min then 10 min then 1 h as it zooms out, then the even tint; the shares
+        // always add up to one, at most two tiers show, and each hand-over is smooth
+        f32 w[TL_BAND_TIER_N];
+        T(tl_band_weights(30.0 / TL_SEC, 1, 8, w) == 0 && w[0] == 1); // 30 px a second: 150 px 5 s bands
+        T(tl_band_weights(1.0 / TL_SEC, 1, 8, w) == 0 && w[0] == 0 && w[1] == 1); // 5 px a 5 s band: 1 min
+        tl_band_weights(1.0 / (600 * TL_SEC), 1, 8, w); // 1 px each 10 min: 10 min bands are 1 px, 1 h 6 px
+        T(w[0] == 0 && w[1] == 0 && w[2] == 0);
+        T(tl_band_weights(1e-12, 1, 8, w) == 1); // a day across a few pixels: the tint alone
+        bool sums = true, two = true, smooth = true;
+        f32 prev[TL_BAND_TIER_N + 1] = {};
+        for (i32 n = 0; n <= 400; n++) {
+            f64 ppu = 100.0 / TL_SEC * pow(10.0, -n / 50.0); // 100 px a second down to 1 px each 10^6 s
+            f32 even = tl_band_weights(ppu, 1, 8, w), sum = even;
+            i32 on = 0;
+            for (i32 i = 0; i < TL_BAND_TIER_N; i++) sum += w[i], on += w[i] > 0;
+            sums = sums && fabsf(sum - 1) < 1e-5f;
+            two = two && on <= 2;
+            for (i32 i = 0; n && i < TL_BAND_TIER_N; i++) smooth = smooth && fabsf(w[i] - prev[i]) < 0.2f;
+            smooth = smooth && (!n || fabsf(even - prev[TL_BAND_TIER_N]) < 0.2f);
+            for (i32 i = 0; i < TL_BAND_TIER_N; i++) prev[i] = w[i];
+            prev[TL_BAND_TIER_N] = even;
+        }
+        T(sums && two && smooth);
     }
     // Advanced's item keys: found by what they are, erased with the rest moved up
     {
