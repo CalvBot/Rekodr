@@ -832,6 +832,12 @@ static const UitStep UIT_HEAD[] = {
     uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_head_start), uit_settle(2500),
     uit_wait(uit_held, "held for a shot", 5000), {UIT_END},
 };
+// "head-drag": the same view, then the playhead dragged slowly across it on the video row, over the In and the
+// Out, for a recording mid-drag
+static const UitStep UIT_HEAD_DRAG[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_head_start), uit_settle(2500),
+    uit_scrub_drag("Video row", 6000, 55, 10), uit_settle(1000), {UIT_END},
+};
 
 // Tooltips, each held for a shot (uitest.ps1 -Shots): on the Timeline with an In and Out set ("tip-<target>"), and
 // in the editor on its 2-minute clip ("edit-tip-<target>"; edit-tip-split in Advanced)
@@ -1665,7 +1671,7 @@ static const struct {
     {"timeline-sound", UIT_TIMELINE_SOUND},
     {"frame-step", UIT_FRAME_STEP},
     {"redraw", UIT_REDRAW},
-    {"head-in", UIT_HEAD}, {"head-out", UIT_HEAD}, {"head-mid", UIT_HEAD},
+    {"head-in", UIT_HEAD}, {"head-out", UIT_HEAD}, {"head-mid", UIT_HEAD}, {"head-drag", UIT_HEAD_DRAG},
     {"tip-fit", UIT_TIP_FIT}, {"tip-in", UIT_TIP_IN}, {"tip-clear", UIT_TIP_CLEAR},
     {"edit-tip-play", UIT_TIP_ED_PLAY}, {"edit-tip-zoom", UIT_TIP_ED_ZOOM}, {"edit-tip-split", UIT_TIP_ED_SPLIT},
 };
