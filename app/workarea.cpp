@@ -30,7 +30,7 @@ static void wa_draw_viewbar(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 wa, f32 w
     if (sz > sa) {
         sa = ImClamp(sa, x0, x1);
         sz = ImClamp(sz, x0, x1);
-        dl->AddRectFilled(ImVec2(sa, y), ImVec2(ImMax(sz, sa + 1 * s), y1), col32(COL_ACCENT, 0.35f));
+        dl->AddRectFilled(ImVec2(sa, y), ImVec2(ImMax(sz, sa + 1 * s), y1), col32(COL_WHITE, 0.3f));
     }
     if (wb - wa < 14 * s) { // wide enough for its two grips
         f32 m = (wa + wb) / 2;
@@ -49,20 +49,21 @@ static void wa_draw_viewbar(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 wa, f32 w
 static f32 wa_band_y(f32 y_ruler) { return y_ruler + wa_ruler_h() - kit_px(6); }
 
 // The in and out: a tint over the tracks between them, a band along the ruler's foot, and a handle on each end, lit
-// while held or under the mouse. The tint and the ends' lines run from y_tracks to y_bottom.
+// while held or under the mouse. All in white, so the playhead is the one thing in the accent. The tint and the ends'
+// lines run from y_tracks to y_bottom.
 static void wa_draw_inout(ImDrawList *dl, f32 xa, f32 xb, f32 y_ruler, f32 y_tracks, f32 y_bottom, bool hot_in, bool hot_out)
 {
     f32 s = kit_px(1), y_band = wa_band_y(y_ruler);
-    dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(COL_ACCENT, 0.12f));
-    dl->AddRectFilled(ImVec2(xa, y_band), ImVec2(xb, y_band + 4 * s), col32(COL_ACCENT, 0.85f));
+    dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(COL_WHITE, 0.07f));
+    dl->AddRectFilled(ImVec2(xa, y_band), ImVec2(xb, y_band + 4 * s), col32(COL_WHITE, 0.85f));
     for (i32 k = 0; k < 2; k++) {
         f32 x = k ? xb : xa;
-        ImU32 col = col32((k ? hot_out : hot_in) ? COL_ACCENT_HOVER : COL_ACCENT);
+        ImU32 col = col32((k ? hot_out : hot_in) ? COL_WHITE : COL_TEXT);
         dl->AddLine(ImVec2(x, y_band), ImVec2(x, y_bottom), col, 2 * s);
         f32 hw = 5 * s, hy = y_band + 2 * s;
         dl->AddRectFilled(ImVec2(x - hw, hy - 11 * s), ImVec2(x + hw, hy + 11 * s), col, 4 * s);
-        dl->AddLine(ImVec2(x - 1.5f * s, hy - 5 * s), ImVec2(x - 1.5f * s, hy + 5 * s), col32(0xffffff, 0.8f), 1);
-        dl->AddLine(ImVec2(x + 1.5f * s, hy - 5 * s), ImVec2(x + 1.5f * s, hy + 5 * s), col32(0xffffff, 0.8f), 1);
+        dl->AddLine(ImVec2(x - 1.5f * s, hy - 5 * s), ImVec2(x - 1.5f * s, hy + 5 * s), col32(0x000000, 0.45f), 1);
+        dl->AddLine(ImVec2(x + 1.5f * s, hy - 5 * s), ImVec2(x + 1.5f * s, hy + 5 * s), col32(0x000000, 0.45f), 1);
     }
 }
 

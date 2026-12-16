@@ -813,6 +813,55 @@ static const UitStep UIT_BANDS[] = {
     {UIT_END},
 };
 
+// For shots of the playhead against the In and Out (wa_draw_playhead, wa_draw_inout): "head-<in|out|mid>" puts it
+// on the In, on the Out or between them, 60 s in view on the newest footage, held 2 s
+static bool uit_held();
+static void uit_head_start()
+{
+    Timeline &tl = g_app.timeline;
+    const char *at = g_uit.script + 5;
+    i64 newest = tl.idx->segs[tl.idx->seg_count - 1].end_us;
+    tl.follow = false;
+    tl.view_span_us = 60 * 1000000LL;
+    tl.view_end_us = newest - 5 * 1000000LL;
+    tl.sel_in = newest - 45 * 1000000LL;
+    tl.sel_out = newest - 20 * 1000000LL;
+    tl.playhead_us = !strcmp(at, "in") ? tl.sel_in : !strcmp(at, "out") ? tl.sel_out : (tl.sel_in + tl.sel_out) / 2;
+}
+static const UitStep UIT_HEAD[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_head_start), uit_settle(2500),
+    uit_wait(uit_held, "held for a shot", 5000), {UIT_END},
+};
+
+// Tooltips, each held for a shot (uitest.ps1 -Shots): on the Timeline with an In and Out set ("tip-<target>"), and
+// in the editor on its 2-minute clip ("edit-tip-<target>"; edit-tip-split in Advanced)
+static void uit_select();
+static void uit_tip_adv() { adv_set_mode(true, true); }
+static const UitStep UIT_TIP_FIT[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_select), uit_settle(),
+    uit_wheel("fit_sel", 0, 1, 0), uit_wait(uit_held, "held with its tooltip", 5000), {UIT_END},
+};
+static const UitStep UIT_TIP_IN[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_select), uit_settle(),
+    uit_wheel("In time", 0, 1, 0), uit_wait(uit_held, "held with its tooltip", 5000), {UIT_END},
+};
+static const UitStep UIT_TIP_CLEAR[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_select), uit_settle(),
+    uit_wheel("clear", 0, 1, 0), uit_wait(uit_held, "held with its tooltip", 5000), {UIT_END},
+};
+static const UitStep UIT_TIP_ED_PLAY[] = {
+    uit_wait(uit_edit_scrub_ready, "the editor has the clip open", 30000), uit_settle(),
+    uit_wheel("play", 0, 1, 0), uit_wait(uit_held, "held with its tooltip", 5000), {UIT_END},
+};
+static const UitStep UIT_TIP_ED_ZOOM[] = {
+    uit_wait(uit_edit_scrub_ready, "the editor has the clip open", 30000), uit_settle(),
+    uit_wheel("view_in", 0, 1, 0), uit_wait(uit_held, "held with its tooltip", 5000), {UIT_END},
+};
+static const UitStep UIT_TIP_ED_SPLIT[] = {
+    uit_wait(uit_edit_scrub_ready, "the editor has the clip open", 30000), uit_do(uit_tip_adv), uit_settle(),
+    uit_wheel("Split", 0, 1, 0), uit_wait(uit_held, "held with its tooltip", 5000), {UIT_END},
+};
+
 // The zoom keys, pressed as the window's key messages press them, 3 s apart: \ out to the whole buffer and back,
 // Shift+\ in around the playhead, then \ out and back to that close view, then Ctrl+\ to an In and Out set around
 // the playhead and back. Each way back lands on the view it left.
@@ -1662,6 +1711,9 @@ static const struct {
     {"timeline-sound", UIT_TIMELINE_SOUND},
     {"frame-step", UIT_FRAME_STEP},
     {"redraw", UIT_REDRAW},
+    {"head-in", UIT_HEAD}, {"head-out", UIT_HEAD}, {"head-mid", UIT_HEAD},
+    {"tip-fit", UIT_TIP_FIT}, {"tip-in", UIT_TIP_IN}, {"tip-clear", UIT_TIP_CLEAR},
+    {"edit-tip-play", UIT_TIP_ED_PLAY}, {"edit-tip-zoom", UIT_TIP_ED_ZOOM}, {"edit-tip-split", UIT_TIP_ED_SPLIT},
 };
 
 // `uitest <script>`: starts it, in a test copy only

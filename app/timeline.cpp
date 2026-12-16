@@ -8043,6 +8043,7 @@ static void screen_timeline()
             ImGui::SetCursorScreenPos(ImVec2(at - 6 * s, ty));
             ImGui::PushID(what);
             bool click = ImGui::InvisibleButton("##time", ImVec2(w + 12 * s, fh)) && on;
+            uit_item(what == TL_EDIT_IN ? "In time" : what == TL_EDIT_OUT ? "Out time" : "Playhead time");
             if (g_tl_time_show && what == TL_EDIT_IN && on) click = true, g_tl_time_show = false;
             ImGui::PopID();
             if (!on) return false;
