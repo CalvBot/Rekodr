@@ -402,37 +402,6 @@ static bool scrub_ask(ScrubLink *l, const ScrubAsk &asked, ScrubAnswer *ans, u8 
     return answered && ans->ok;
 }
 
-// What `l`'s worker holds at max_w x max_h (ScrubAsk.list), into out: how many, or -1 when no worker runs (none is
-// started for this) or it didn't answer.
-static i32 scrub_kept(ScrubLink *l, i32 max_w, i32 max_h, ScrubKept *out, i32 cap)
-{
-    if (!TryAcquireSRWLockExclusive(&l->lock)) return -1; // asked for a frame right now: next time
-    i32 n = -1;
-    if (l->proc.process) {
-        ScrubAsk a = {};
-        a.max_w = max_w, a.max_h = max_h, a.list = 1;
-        ScrubAnswer ans = {};
-        DWORD wrote = 0;
-        l->asked_ms = GetTickCount64();
-        if (WriteFile(l->proc.in, &a, sizeof a, &wrote, 0) && wrote == sizeof a &&
-            export_read(l->proc.out, &ans, sizeof ans) && ans.ok && ans.w >= 0) {
-            static ScrubKept all[256];
-            i32 got = ImMin(ans.w, (i32)COUNT(all));
-            if (ans.w <= (i32)COUNT(all) && (!got || export_read(l->proc.out, all, (i64)got * (i64)sizeof all[0]))) {
-                n = ImMin(got, cap);
-                memcpy(out, all, (size_t)n * sizeof *out);
-            }
-        }
-        l->asked_ms = 0;
-        if (n < 0) { // it died: the next frame's ask starts another
-            proc_kill(&l->proc);
-            proc_close(&l->proc);
-        }
-    }
-    ReleaseSRWLockExclusive(&l->lock);
-    return n;
-}
-
 static bool export_past(void *deadline) { return GetTickCount64() > *(u64 *)deadline; }
 
 // One JPEG at `jpg` from the video of `src`: the first picture the filter chain `vf` ("" for none) gives from what is
@@ -732,15 +701,6 @@ static i32 export_scrub_job(DWORD id)
     while (export_get(&a, sizeof a)) {
         u64 t0 = GetTickCount64();
         ScrubAnswer ans;
-        if (a.list) { // what's held, no frame
-            static ScrubKept kept[256];
-            ans = {};
-            ans.ok = 1;
-            ans.w = scrub_kept_list(&s, a.max_w, a.max_h, kept, COUNT(kept));
-            export_put(&ans, sizeof ans);
-            if (ans.w) export_put(kept, (i64)ans.w * (i64)sizeof kept[0]);
-            continue;
-        }
         if (pool || a.pool) {
             u8 *px = 0;
             bool got = spool_frame(a, &ans, &px);

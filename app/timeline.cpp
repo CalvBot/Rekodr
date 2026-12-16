@@ -5588,7 +5588,7 @@ static f32 tl_peak_in(const TlPeaks &p, i64 start_us, i64 a, i64 z)
 // a dot at each peak. Spans and Text are named stretches, one colour per name. Input layers aren't drawn.
 
 struct TlData {
-    Layer   heads[LAYER_MAX + 1]; // the rows, in the order registered, then Ready to scrub
+    Layer   heads[LAYER_MAX]; // the rows, in the order registered
     i32     count;
     LayerSet set;             // a slice of the view, taken again as it moves
     i64     from, to;
@@ -5634,59 +5634,7 @@ static void tl_data_rows(const Config &cfg)
     g_tl_data.count = 0;
     for (i32 i = 0; i < n; i++)
         if (tl_data_shown(cfg, all[i])) g_tl_data.heads[g_tl_data.count++] = all[i];
-    if (word_list_has(cfg.timeline_show, TL_READY)) {
-        Layer &r = g_tl_data.heads[g_tl_data.count++];
-        r = {};
-        snprintf(r.name, sizeof r.name, "%s", TL_READY);
-        snprintf(r.label, sizeof r.label, "Ready to scrub");
-        r.kind = LAYER_SPANS;
-        r.height = LAYER_THIN;
-    }
 }
-
-// Ready to scrub: the stretches whose frames the scrub worker and the Timeline's own cache hold, asked for at most
-// every half second while the row is drawn
-enum { TL_READY_MAX = 512 };
-static struct { i64 a[TL_READY_MAX], z[TL_READY_MAX]; i32 count; u64 at_ms; } g_tl_ready;
-
-static void tl_ready_add(i64 a, i64 z)
-{
-    if (g_tl_ready.count < TL_READY_MAX) g_tl_ready.a[g_tl_ready.count] = a, g_tl_ready.z[g_tl_ready.count++] = z;
-}
-
-static void tl_ready_poll(const BufferIdx &b, const Path &dir, i64 from, i64 to)
-{
-    u64 ms = GetTickCount64();
-    if (g_tl_ready.at_ms && ms - g_tl_ready.at_ms < 500) return;
-    g_tl_ready.at_ms = ms;
-    static ScrubKept kept[256];
-    i32 n = scrub_kept(&g_scrub, TL_FRAME_W, TL_FRAME_H, kept, COUNT(kept));
-    if (n < 0) return; // the worker is busy: keep the last answer
-    g_tl_ready.count = 0;
-    // The worker knows files by their path's hash: the shown segments', master and preview copy
-    for (i32 i = tl_seg_after(b, from); n > 0 && i < b.seg_count && b.segs[i].start_us < to; i++) {
-        const VideoSeg &seg = b.segs[i];
-        Path master = tl_seg_file(b, dir, seg), copy = preview_path(master);
-        u64 hm = fnv64(master.s, wcslen(master.s) * sizeof(wchar_t));
-        u64 hc = fnv64(copy.s, wcslen(copy.s) * sizeof(wchar_t));
-        for (i32 k = 0; k < n; k++)
-            if (kept[k].file == hm || kept[k].file == hc)
-                tl_ready_add(seg.start_us + (i64)(kept[k].t * 1e6), seg.start_us + (i64)(kept[k].end * 1e6));
-    }
-    const Timeline &tl = g_app.timeline;
-    for (const TimelineFrame &f : tl.frames)
-        if (f.key && f.srv) tl_ready_add(f.key / 2, f.key / 2 + TL_EXACT_US);
-}
-
-// What the row holds, for the tests: its stretches' seconds and count, and when it last asked
-static f64 tl_ready_seconds(i32 *count)
-{
-    i64 us = 0;
-    for (i32 i = 0; i < g_tl_ready.count; i++) us += g_tl_ready.z[i] - g_tl_ready.a[i];
-    *count = g_tl_ready.count;
-    return us / 1e6;
-}
-static u64 tl_ready_asked() { return g_tl_ready.at_ms; }
 
 // The view's samples, sliced again when the view has moved a little or half a second has gone by
 static void tl_data_slice(i64 from, i64 to)
@@ -6262,7 +6210,6 @@ static void tl_rows_items()
     };
     toggle("Clips", "Clips");
     toggle("Sessions", "Sessions");
-    toggle(TL_READY, "Ready to scrub");
     Layer heads[LAYER_MAX];
     i32 n = layers_heads(heads, LAYER_MAX);
     for (i32 i = 0; i < n; i++)
@@ -7628,18 +7575,6 @@ static void screen_timeline()
     for (i32 k = 0; k < data_n; k++) {
         const Layer &head = g_tl_data.heads[k];
         f32 y = y_data + data_top[k] + 1 * s, h = data_top[k + 1] - data_top[k] - 2 * s;
-        if (!strcmp(head.name, TL_READY)) {
-            tl_ready_poll(b, tl.idx_dir, c.start, view_end);
-            f32 rh = floorf(h / 3), ry = floorf(y + (h - rh) / 2);
-            ImU32 col = col32(COL_TEXT, 0.18f);
-            for (i32 i = 0; i < g_tl_ready.count; i++) {
-                f32 x0 = tl_x(c, g_tl_ready.a[i]), x1 = tl_x(c, g_tl_ready.z[i]);
-                if (x1 < c.x0 || x0 > c.x1) continue;
-                if (x1 - x0 < 1) x1 = x0 + 1;
-                dl->AddRectFilled(ImVec2(floorf(x0), ry), ImVec2(ceilf(x1), ry + rh), col);
-            }
-            continue;
-        }
         const Layer *l = tl_data_layer(head.name);
         if (!l) continue;
         f32 mouse_x = k == data_hit && bar_hovered ? io.MousePos.x : -1e9f;
