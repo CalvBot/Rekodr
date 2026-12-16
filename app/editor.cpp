@@ -3125,7 +3125,7 @@ static void ed_share_tab(f32 w)
     share_size_text(d.max_bytes, max_s, sizeof max_s);
 
     // Keep: the title row with its buttons beside it. Keep small makes Share's file into Clips, kept for good.
-    f32 head_h = ed_card_head_h(), bw = kit_px(120), gap = kit_px(12);
+    f32 head_h = ed_card_head_h(), gap = kit_px(12);
     f32 keep_row = head_h > fh ? head_h : fh;
     i32 clip_h = ed.item.info.height;
     {
@@ -3170,29 +3170,18 @@ static void ed_share_tab(f32 w)
         bool can = (d.kind == SHARE_LINK ? d.link_ok : d.file_ok) || d.too_big;
         ImVec2 top = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + (keep_row - head_h) / 2));
-        ed_card_head(ICON_SHARE, "Share", can ? d.why : d.link_why, iw - bw - gap, can ? 0 : col32(0xff8a92));
-        ImGui::SetCursorScreenPos(ImVec2(top.x + iw - bw, top.y + (keep_row - fh) / 2));
-        // Its arrow, or a right-click, opens the Share menu. A running Share turns the button into its Cancel: the X
-        // in a ring filled to the percent, on the plain button so the accent ring shows. Then how it went.
+        ed_card_head(ICON_SHARE, "Share", can ? d.why : d.link_why, iw - fh - gap, can ? 0 : col32(0xff8a92));
+        // The Share button (share_square): a click shares as the rule picks, a right-click opens the Share menu.
+        // A running Share turns it into its Cancel, the X in a ring filled to the percent.
+        ImVec2 s0(top.x + iw - fh, top.y + (keep_row - fh) / 2), s1(s0.x + fh, s0.y + fh);
         ShareJobView j = ed.share_job ? share_job(ed.share_job) : ShareJobView{};
         ShareMenuState js = share_menu_state(j);
-        char label[48];
-        if (js.running) str_set(label, " ");
-        else if (js.done) str_set(label, js.line);
         ClipShareState cs = share_clip_state(ed.item.key, ed.path.s, ed_share_info(), &ed.edit);
-        if (!js.running && !js.done && !sharing && cs.link_ready) str_set(label, ICON_LINK "  Copy link");
-        else if (!js.running && !js.done && !sharing) snprintf(label, sizeof label, "%s  Share", share_ready_icon(cs));
-        else if (!js.running && !js.done) str_set(label, "Sharing...");
-        ImVec2 share_at = ImGui::GetCursorScreenPos();
-        KitKind kind = js.running ? KIT_SECONDARY : js.done || sharing ? KIT_PRIMARY : share_ready_kind(cs, KIT_PRIMARY);
-        i32 sb = kit_split_button(label, "##edshare", kind, ImVec2(bw, 0),
-                                  js.running || (!sharing && (can || cs.link_ready)), true, -1,
-                                  js.running ? "Cancel the share" : share_ready_tip(cs), "More share options");
-        if (js.running) {
-            share_cancel_ring(ImGui::GetWindowDrawList(), ImVec2(floorf(share_at.x + (bw - fh) / 2), floorf(share_at.y + fh / 2)),
-                              kit_px(8), js.progress, COL_TEXT);
-            ui_wake();
-        }
+        bool off = !js.running && (sharing || !(can || cs.link_ready));
+        KitKind kind = js.running || off ? KIT_SECONDARY : share_ready_kind(cs, KIT_SECONDARY);
+        i32 sb = share_square("##edshare", s0, s1, share_ready_icon(cs), kind, off, js.running ? js.progress : -1,
+                              js.running ? "Cancel the share" : share_ready_tip(cs));
+        if (off && sb == 1) sb = 0;
         if (sb == 1 && js.running) {
             log_line("editor: share %u cancelled", ed.share_job);
             share_cancel(ed.share_job);

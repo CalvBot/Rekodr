@@ -3478,12 +3478,13 @@ static const char *share_ready_icon(const ClipShareState &cs)
     return cs.link_ready ? ICON_LINK : cs.file ? ICON_FILE : ICON_SHARE;
 }
 
-// The Share button's tip: what one click does.
+// The Share button's tip: what a click does, then the options a right-click opens, beside SHARE_TIP_KEYS
+static const char *const SHARE_TIP_KEYS = "Click\nRight-click";
 static const char *share_ready_tip(const ClipShareState &cs)
 {
-    return cs.link_ready ? "Copy the link. Right-click for more options"
-           : cs.file     ? "Copy the file. Right-click for more options"
-                         : "Share. Right-click for more options";
+    return cs.link_ready ? "Copy the link\nShare options"
+           : cs.file     ? "Copy the file\nShare options"
+                         : "Share\nShare options";
 }
 
 // What deleting cards takes with it, as the Delete dialog's line: their share copies and links, and the links that
@@ -4514,91 +4515,6 @@ static void share_too_big_draw()
     else if (pick == TOO_BIG_ANYWAY) lib_share_now(it, SHARE_FILE, 0, t.height);
 }
 
-// A card shared as the Share menu's pick (share_pick_menu) at the Share size: a link (to `host`, "" Share's host),
-// a file, or its own file on the clipboard.
-static void lib_share_as(const LibItem &it, u8 pick, const char *host)
-{
-    const char *name = it.display_name[0] ? it.display_name : it.name;
-    if (pick == SHARE_PICK_ORIGINAL) {
-        Path p = lib_item_path(it);
-        if (!clipboard_copy_file(p.s)) return lib_note(true, "Couldn't copy %s", name);
-        sound_event(SOUND_SHARE_READY);
-        lib_note(false, "Copied %s, ready to paste", name);
-        log_line("library: %s copied as it is", name);
-        return;
-    }
-    i32 h = share_height_for(it.info.height);
-    if (pick == SHARE_PICK_FILE) lib_share_now(it, SHARE_FILE, 0, h);
-    else if (!lib_share_refused(it)) lib_share_item(it, SHARE_LINK, host[0] ? host : 0, h);
-}
-
-// The Share split button of a card (the timeline's clips and sessions), `w` wide at the cursor under the ImGui id
-// `id`: the button shares it by Share's rule at the Share size; the arrow (or a right-click) opens share_pick_menu
-// under it, where a pick shares it that way at once. While its Share runs the button is its Cancel, with the step
-// and a bar, then says how it went.
-// A Share split button `w` wide at the cursor, in the state `st` (share_menu_state): Share, a click cancelling it
-// while a share runs, with a thin line of its progress just under the button, the share's one bar. Outlined,
-// as a secondary button on a panel is. Returns kit_split_button's 1 (main) or 2 (arrow); the menu the arrow opens
-// goes at kit_split_menu_next.
-static i32 share_split(const ShareMenuState &st, f32 w)
-{
-    char label[112];
-    if (st.done) str_set(label, st.line);
-    else str_set(label, ICON_SHARE "  Share");
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    KitKind kind = st.done < 0 ? KIT_DANGER : KIT_SECONDARY;
-    const char *tip = st.running ? "Cancel the share" : st.done < 0 ? st.error : 0;
-    i32 sb = kit_split_button(label, "##split", kind, ImVec2(w, 0), true, !st.running, -1, tip);
-    kit_outline_item();
-    if (st.running) {
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        f32 y = a.y + ImGui::GetFrameHeight() + kit_px(2), bh = kit_px(2);
-        f32 x0 = a.x + kit_px(8), x1 = a.x + w - kit_px(8);
-        f32 p = st.progress < 0 ? 0 : st.progress > 1 ? 1 : st.progress;
-        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + bh), col32(COL_WHITE, 0.15f), bh);
-        if (p > 0) dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * p, y + bh), col32(COL_ACCENT), bh);
-    }
-    return sb;
-}
-
-static void lib_share_split(const char *id, const LibItem &it, f32 w)
-{
-    ShareJobView j = {};
-    if (g_lib_share_job && g_lib_share_job_key == it.key) j = share_job(g_lib_share_job);
-    ShareMenuState st = share_menu_state(j);
-    ImGui::PushID(id);
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    i32 sb = share_split(st, w);
-    if (sb == 1 && st.running) {
-        log_line("library: share %u cancelled", g_lib_share_job);
-        share_cancel(g_lib_share_job);
-    } else if (sb == 1) lib_share_decided(it, share_height_for(it.info.height));
-    else if (sb == 2) ImGui::OpenPopup("share_pick");
-    kit_split_menu_next(a, w, "share_pick");
-    kit_popup_style_push(6);
-    if (ImGui::BeginPopup("share_pick")) {
-        static u64 key;
-        static EditRecord rec;
-        static const EditRecord *edit;
-        static i32 height;
-        i32 h = share_height_for(it.info.height);
-        if (ImGui::IsWindowAppearing() || key != it.key || height != h) {
-            key = it.key;
-            height = h;
-            edit = lib_share_edit(it, h, &rec);
-        }
-        char host[64];
-        u8 pick = share_pick_menu(it.info, edit, it.info.height, it.key, host);
-        if (pick) {
-            lib_share_as(it, pick, host);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-    kit_popup_style_pop();
-    ImGui::PopID();
-}
-
 static bool g_card_pick_game; // "Pick a game" on a card was clicked: the picker opens for lib.target
 
 // A clip's or session's right-click menu, the same wherever it's opened: lib_item_menu_open asks for it, and
@@ -5549,9 +5465,11 @@ static bool lib_card_line(const LibItem &it, f32 tx, f32 y, f32 tw, bool picking
     return pick;
 }
 
-// A card's Share button from s0 to s1: a grey square, lighter under the mouse, with `icon`, tinted as KIT_TINT
-// (share_ready_kind) or faint when `greyed`. `ring` 0..1 draws the Cancel ring at that progress in place of the
-// icon. Returns 1 for a click, 2 for a right-click.
+// The Share button, the same wherever there is one (cards, the player, the editor, the Timeline's saves): a grey
+// square from s0 to s1, lighter under the mouse, with `icon`, tinted as KIT_TINT (share_ready_kind) or faint when
+// `greyed`. `ring` 0..1 draws the Cancel ring at that progress in place of the icon. `tip` is two lines, a click's
+// and a right-click's (SHARE_TIP_KEYS), or one line without keys. A click shares, a right-click opens the Share
+// options; there is no arrow. Returns 1 for a click, 2 for a right-click.
 static i32 share_square(const char *id, ImVec2 s0, ImVec2 s1, const char *icon, KitKind kind, bool greyed, f32 ring,
                         const char *tip)
 {
@@ -5560,7 +5478,7 @@ static i32 share_square(const char *id, ImVec2 s0, ImVec2 s1, const char *icon, 
     bool click = ImGui::InvisibleButton(id, ImVec2(s1.x - s0.x, s1.y - s0.y));
     bool hot = ImGui::IsItemHovered(), held = hot && ImGui::IsItemActive();
     bool menu = hot && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-    if (tip) kit_tip(tip);
+    if (tip) kit_tip(tip, strchr(tip, '\n') ? SHARE_TIP_KEYS : 0);
     f32 round = ImGui::GetStyle().FrameRounding;
     dl->AddRectFilled(s0, s1, col32(hot && !greyed ? COL_HOVER : COL_PANEL2, held ? 0.8f : 1.f), round);
     if (kind == KIT_TINT) dl->AddRectFilled(s0, s1, col32(COL_ACCENT, hot ? 0.3f : 0.2f), round);
@@ -5572,12 +5490,11 @@ static i32 share_square(const char *id, ImVec2 s0, ImVec2 s1, const char *icon, 
     return click ? 1 : menu ? 2 : 0;
 }
 
-// The card's Share button from s0 to s1 (share_square): a click shares as the one-click rule picks, a right-click
-// opens the card's Share menu. While its share runs the button is its Cancel with the ring, or, `ring` false, greyed
-// and still, the caller showing the share and its Cancel.
-static void lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1, bool ring = true)
+// The Share button of `it` from s0 to s1 (share_square): a click shares as the one-click rule picks; true for a
+// right-click, where the caller opens its Share menu. While its share runs the button is its Cancel with the ring,
+// or, `ring` false, greyed and still, the caller showing the share and its Cancel.
+static bool lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1, bool ring = true)
 {
-    Library &lib = g_app.library;
     ShareJobView sj = g_lib_share_job && g_lib_share_job_key == it.key ? share_job(g_lib_share_job) : ShareJobView{};
     bool running = sj.id && sj.state < SHARE_DONE;
     bool big = !running && lib_share_too_big(it); // greyed, its click says why
@@ -5599,9 +5516,17 @@ static void lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1, bool ring = 
         lib_share_decided(it);
     } else if (b == 2 && !lib_share_refused(it)) {
         dev_click("library", "card share menu");
-        lib.target = it;
-        g_card_share_open = true;
+        return true;
     }
+    return false;
+}
+
+// lib_card_share on a card, its right-click opening the card's Share menu (lib_item_menu draws it)
+static void lib_card_share_menu(const LibItem &it, ImVec2 s0, ImVec2 s1, bool ring = true)
+{
+    if (!lib_card_share(it, s0, s1, ring)) return;
+    g_app.library.target = it;
+    g_card_share_open = true;
 }
 
 // One card: its period above it (on the first card of one, lib_period), the picture, the name and one dim line.
@@ -5668,7 +5593,7 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     ImGui::PopFont();
     ImVec2 p0, p1;
     bool pick = lib_card_line(it, tx, y, tw, picking, over, &p0, &p1);
-    if (lib_shares(it)) lib_card_share(it, s0, s1); // a session's slot stays empty
+    if (lib_shares(it)) lib_card_share_menu(it, s0, s1); // a session's slot stays empty
     if (clicked) {
         ImVec2 c = io.MouseClickedPos[0];
         bool on_box = c.x >= b0.x - kit_px(4) && c.x < b1.x + kit_px(4) && c.y >= b0.y - kit_px(4) && c.y < b1.y + kit_px(4);
@@ -5984,26 +5909,15 @@ static bool lib_player_actions(ImVec2 h0, f32 full_w, f32 fh, f32 head_h, f32 ac
 {
     Library &lib = g_app.library;
     ImGui::SetCursorScreenPos(ImVec2(h0.x + full_w - acts_w, h0.y + (head_h - fh) / 2));
-    // Share does what share_decide picks; the arrow beside it, or a right-click on Share, opens the Share menu
-    // (lib_share_menu), under the icons and right-aligned.
-    // A session's two places stay empty.
+    // Share, the cards' button (lib_card_share): its right-click opens the Share menu (lib_share_menu), under the
+    // icons and right-aligned. A session's place stays empty.
     ImVec2 share_at = ImGui::GetCursorScreenPos();
     if (lib_shares(lib.playing)) {
-        ClipShareState share_cs = lib_clip_state(lib.playing);
-        kit_next_tip(share_ready_tip(share_cs));
-        if (kit_icon_button(share_ready_icon(share_cs), "##share", share_ready_kind(share_cs, KIT_GHOST)))
-            lib_share_decided(lib.playing);
-        bool share_right = ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-        ImGui::SameLine(0, gap);
-        kit_next_tip("More share options");
-        if ((kit_icon_button(ICON_DOWN, "##sharemenu", KIT_GHOST) || share_right || g_lib_share_ask) &&
-            !lib_share_refused(lib.playing))
-            ImGui::OpenPopup("share_menu");
-    } else {
-        ImGui::Dummy(ImVec2(fh, fh));
-        ImGui::SameLine(0, gap);
-        ImGui::Dummy(ImVec2(fh, fh));
+        bool menu = lib_card_share(lib.playing, share_at, ImVec2(share_at.x + fh, share_at.y + fh));
+        if (menu || (g_lib_share_ask && !lib_share_refused(lib.playing))) ImGui::OpenPopup("share_menu");
+        ImGui::SetCursorScreenPos(share_at);
     }
+    ImGui::Dummy(ImVec2(fh, fh));
     g_lib_share_ask = false;
     ImGui::SameLine(0, gap);
     kit_next_tip("Edit");
@@ -6275,7 +6189,7 @@ static void lib_player_view()
     // "Add a comment"; a click opens it whole), and the actions as icons on the right.
     ImVec2 h0 = ImGui::GetCursorScreenPos();
     f32 fs = g_font_small->FontSize, text_h = g_font_big->FontSize + kit_px(3) + fs;
-    f32 head_h = fmaxf(fh, text_h), gap = kit_px(2), acts_w = 4 * fh + 3 * gap;
+    f32 head_h = fmaxf(fh, text_h), gap = kit_px(2), acts_w = 3 * fh + 2 * gap;
     ImGui::SetCursorScreenPos(ImVec2(h0.x, h0.y + (head_h - fh) / 2));
     bool close = kit_icon_button(ICON_BACK, "##back", KIT_GHOST);
     kit_tip("Back to the library", "Esc");

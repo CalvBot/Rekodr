@@ -4206,12 +4206,13 @@ static void tl_row_share(const TlSaveRow &row, ImVec2 s0, ImVec2 s1)
 {
     bool running = tl_row_shares(row) && tl_sharing();
     if (!row.job && !running) {
-        if (row.listed) lib_card_share(row.it, s0, s1, false);
+        if (row.listed) lib_card_share_menu(row.it, s0, s1, false);
         else share_square("##share", s0, s1, ICON_SHARE, KIT_SECONDARY, true, -1, 0);
         return;
     }
     ImGui::PushID("##share");
-    i32 b = share_square("##square", s0, s1, ICON_SHARE, KIT_SECONDARY, running, -1, running ? 0 : "Share");
+    const char *tip = running ? 0 : "Share\nShare options";
+    i32 b = share_square("##square", s0, s1, ICON_SHARE, KIT_SECONDARY, running, -1, tip);
     if (!running && b == 1) tl_share_row(row, 0, SHARE_PICK_RULE);
     else if (!running && b == 2) ImGui::OpenPopup("row_share");
     kit_popup_style_push(6);
