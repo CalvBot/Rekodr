@@ -388,6 +388,7 @@ static void tl_runs_take(const BufferIdx &b);
 static void tl_colours_take(const BufferIdx &b, const Path &dir);
 static void tl_peak_sums_take(const BufferIdx &b);
 static void tl_drawn_free();
+static void ui_grain_over(ImDrawList *dl, ImVec2 a0, ImVec2 a1); // ui.cpp
 
 static void tl_take_index(i64 ms)
 {
@@ -6956,6 +6957,12 @@ static void screen_timeline()
     }
 
     dl->AddRectFilled(origin, card_z, col32(COL_PANEL), 10 * s);
+    { // the Library's grain on the card, clear of its round corners; the lanes drawn over it hide it on the footage
+        f32 r = 10 * s;
+        ui_grain_over(dl, ImVec2(origin.x + r, origin.y), ImVec2(card_z.x - r, card_z.y));
+        ui_grain_over(dl, ImVec2(origin.x, origin.y + r), ImVec2(origin.x + r, card_z.y - r));
+        ui_grain_over(dl, ImVec2(card_z.x - r, origin.y + r), ImVec2(card_z.x, card_z.y - r));
+    }
     if (names_hot) {
         f32 x = floorf(c.x0 - 3 * s) + 0.5f;
         dl->AddLine(ImVec2(x, y_tracks), ImVec2(x, y_bottom), col32(COL_DIM), 1.5f * s);
@@ -7917,6 +7924,8 @@ static void screen_timeline()
         f32 x = floorf(tl_x(c, pill_t)) + 0.5f;
         dl->AddLine(ImVec2(x, y_tracks), ImVec2(x, y_bottom), col32(COL_TEXT, 0.3f));
     }
+    // A dragged playhead goes where this frame's mouse put it, not where the frame began
+    if (tl.drag != TL_DRAG_NONE && tl.dragged) tl.shown_play = tl_playhead();
     i64 play = tl.shown_play;
     if (play) wa_draw_playhead(dl, tl_x(c, play), y_tracks, y_bottom, tl.playhead_us ? COL_ACCENT : COL_RED);
     // The time under the mouse, or at the edge being dragged, on the ruler

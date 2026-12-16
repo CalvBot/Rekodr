@@ -3188,6 +3188,24 @@ static ID3D11ShaderResourceView *art_grain_texture()
     return srv;
 }
 
+// The grain alone over a0..a1, at the Library's strength and tiled from the window's corner as there, so it stays
+// put on the screen while anything over or under it moves. None with Flat look.
+static void ui_grain_over(ImDrawList *dl, ImVec2 a0, ImVec2 a1)
+{
+    if (g_app.config.flat_look || g_art_look.grain <= 0 || a1.x <= a0.x || a1.y <= a0.y) return;
+    ID3D11ShaderResourceView *grain = art_grain_texture();
+    if (!grain) return;
+    ImVec2 o = ImGui::GetMainViewport()->WorkPos;
+    const f32 tile = (f32)ART_GRAIN, ox = floorf(o.x), oy = floorf(o.y);
+    ImU32 gc = col32(COL_WHITE, g_art_look.grain);
+    dl->PushClipRect(a0, a1, true);
+    for (f32 y = oy + floorf((a0.y - oy) / tile) * tile; y < a1.y; y += tile)
+        for (f32 x = ox + floorf((a0.x - ox) / tile) * tile; x < a1.x; x += tile)
+            dl->AddImage((ImTextureID)(intptr_t)grain, ImVec2(x, y), ImVec2(x + tile, y + tile), ImVec2(0, 0),
+                         ImVec2(1, 1), gc);
+    dl->PopClipRect();
+}
+
 static bool ui_reduced_motion()
 {
     BOOL animate = TRUE;

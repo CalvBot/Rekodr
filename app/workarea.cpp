@@ -21,49 +21,67 @@ static void wa_pill(ImDrawList *dl, f32 x, f32 y, f32 lo, f32 hi, const char *te
     dl->AddText(ImVec2(floorf(a + px), floorf(y + py)), fg, text);
 }
 
+// The colour of the in and out, and of them lit
+static const u32 WA_INOUT = 0xd6d6d6, WA_INOUT_HOT = COL_WHITE;
+
+// A line's width at this scale, in whole pixels: one, two from 175%
+static f32 wa_line_w() { return kit_px(1) >= 1.75f ? 2.0f : 1.0f; }
+
+// The first pixel column of a line w wide drawn on x; the playhead and the in and out all sit by it
+static f32 wa_line_left(f32 x, f32 w) { return floorf(x - (w - 1) / 2); }
+
 // The work area bar: the whole, with the window on the work area (grips at its ends), the in and out faintly (sa >= sz
-// for none) and the playhead.
+// for none) and the playhead. Every edge is on a whole pixel.
 static void wa_draw_viewbar(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 wa, f32 wb, bool hot, f32 sa, f32 sz, f32 px)
 {
-    f32 s = kit_px(1), h = wa_viewbar_h(), r = h / 2, y1 = y + h;
+    f32 s = kit_px(1), h = wa_viewbar_h(), r = h / 2, lw = wa_line_w();
+    x0 = floorf(x0), x1 = floorf(x1), y = floorf(y);
+    f32 y1 = y + floorf(h);
     dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y1), col32(COL_PANEL2), r);
     if (sz > sa) {
-        sa = ImClamp(sa, x0, x1);
-        sz = ImClamp(sz, x0, x1);
-        dl->AddRectFilled(ImVec2(sa, y), ImVec2(ImMax(sz, sa + 1 * s), y1), col32(COL_WHITE, 0.3f));
+        sa = floorf(ImClamp(sa, x0, x1));
+        sz = floorf(ImClamp(sz, x0, x1));
+        dl->AddRectFilled(ImVec2(sa, y), ImVec2(ImMax(sz, sa + lw), y1), col32(WA_INOUT, 0.3f));
     }
-    if (wb - wa < 14 * s) { // wide enough for its two grips
-        f32 m = (wa + wb) / 2;
-        wa = m - 7 * s;
-        wb = m + 7 * s;
+    wa = floorf(wa), wb = floorf(wb);
+    f32 least = floorf(14 * s);
+    if (wb - wa < least) { // wide enough for its two grips
+        wa = floorf((wa + wb - least) / 2);
+        wb = wa + least;
     }
     dl->AddRectFilled(ImVec2(wa, y), ImVec2(wb, y1), hot ? col32(COL_TEXT, 0.55f) : col32(COL_DIM), r);
-    f32 grips[2] = {wa + 4 * s, wb - 4 * s};
-    for (f32 gx : grips)
-        dl->AddLine(ImVec2(floorf(gx) + 0.5f, y + 2.5f * s), ImVec2(floorf(gx) + 0.5f, y1 - 2.5f * s), IM_COL32(255, 255, 255, 190), 1.5f * s);
-    px = ImClamp(px, x0, x1);
-    dl->AddRectFilled(ImVec2(px - 1 * s, y), ImVec2(px + 1 * s, y1), IM_COL32(255, 255, 255, 230));
+    f32 in = floorf(4 * s), gy0 = y + floorf(2.5f * s), gy1 = y1 - floorf(2.5f * s);
+    f32 grips[2] = {wa + in, wb - in - lw}; // the same distance in from each end
+    for (f32 gx : grips) dl->AddRectFilled(ImVec2(gx, gy0), ImVec2(gx + lw, gy1), IM_COL32(255, 255, 255, 190));
+    px = wa_line_left(ImClamp(px, x0, x1), 2 * lw);
+    dl->AddRectFilled(ImVec2(px, y), ImVec2(px + 2 * lw, y1), IM_COL32(255, 255, 255, 230));
 }
 
 // Where the band of the in and out sits, on a ruler from y_ruler
-static f32 wa_band_y(f32 y_ruler) { return y_ruler + wa_ruler_h() - kit_px(6); }
+static f32 wa_band_y(f32 y_ruler) { return floorf(y_ruler + wa_ruler_h() - kit_px(6)); }
 
 // The in and out: a tint over the tracks between them, a band along the ruler's foot, and a handle on each end, lit
-// while held or under the mouse. All in white, so the playhead is the one thing in the accent. The tint and the ends'
-// lines run from y_tracks to y_bottom.
+// while held or under the mouse. In light grey, so the playhead is the one thing in the accent. The tint and the ends'
+// lines run from y_tracks to y_bottom. Everything sits on whole pixels: each end's line in the pixel columns under
+// its x, the handle centred on it, its two grips one line wide at the same distance either side.
 static void wa_draw_inout(ImDrawList *dl, f32 xa, f32 xb, f32 y_ruler, f32 y_tracks, f32 y_bottom, bool hot_in, bool hot_out)
 {
-    f32 s = kit_px(1), y_band = wa_band_y(y_ruler);
-    dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(COL_WHITE, 0.07f));
-    dl->AddRectFilled(ImVec2(xa, y_band), ImVec2(xb, y_band + 4 * s), col32(COL_WHITE, 0.85f));
+    f32 s = kit_px(1), y_band = wa_band_y(y_ruler), lw = ImMax(wa_line_w(), floorf(2 * s)), gw = wa_line_w();
+    f32 la = wa_line_left(xa, lw), lb = wa_line_left(xb, lw);
+    f32 yt = floorf(y_tracks), yb = floorf(y_bottom);
+    dl->AddRectFilled(ImVec2(la, yt), ImVec2(lb + lw, yb), col32(COL_WHITE, 0.07f));
+    dl->AddRectFilled(ImVec2(la, y_band), ImVec2(lb + lw, y_band + floorf(4 * s)), col32(WA_INOUT));
+    f32 hw = floorf(5 * s), hy = y_band + floorf(2 * s), hh = floorf(11 * s), gh = floorf(5 * s);
+    f32 gap = floorf(1.5f * s); // between the line's columns and each grip
     for (i32 k = 0; k < 2; k++) {
-        f32 x = k ? xb : xa;
-        ImU32 col = col32((k ? hot_out : hot_in) ? COL_WHITE : COL_TEXT);
-        dl->AddLine(ImVec2(x, y_band), ImVec2(x, y_bottom), col, 2 * s);
-        f32 hw = 5 * s, hy = y_band + 2 * s;
-        dl->AddRectFilled(ImVec2(x - hw, hy - 11 * s), ImVec2(x + hw, hy + 11 * s), col, 4 * s);
-        dl->AddLine(ImVec2(x - 1.5f * s, hy - 5 * s), ImVec2(x - 1.5f * s, hy + 5 * s), col32(0x000000, 0.45f), 1);
-        dl->AddLine(ImVec2(x + 1.5f * s, hy - 5 * s), ImVec2(x + 1.5f * s, hy + 5 * s), col32(0x000000, 0.45f), 1);
+        f32 left = k ? lb : la;
+        ImU32 col = col32((k ? hot_out : hot_in) ? WA_INOUT_HOT : WA_INOUT);
+        dl->AddRectFilled(ImVec2(left, y_band), ImVec2(left + lw, yb), col);
+        dl->AddRectFilled(ImVec2(left - hw, hy - hh), ImVec2(left + lw + hw, hy + hh), col, floorf(4 * s));
+        ImU32 grip = col32(0x000000, 0.45f);
+        f32 ga = left - gap - gw, gb = left + lw + gap;
+        dl->AddRectFilled(ImVec2(ga, hy - gh), ImVec2(ga + gw, hy + gh), grip);
+        dl->AddRectFilled(ImVec2(gb, hy - gh), ImVec2(gb + gw, hy + gh), grip);
     }
 }
 
@@ -74,7 +92,7 @@ static void wa_draw_playhead(ImDrawList *dl, f32 x, f32 y_tracks, f32 y_bottom, 
 {
     f32 s = kit_px(1);
     ImU32 col = col32(rgb);
-    f32 lw = s >= 1.75f ? 2 : 1, left = floorf(x - (lw - 1) / 2), mid = left + lw / 2;
+    f32 lw = wa_line_w(), left = wa_line_left(x, lw), mid = left + lw / 2;
     f32 tip = floorf(y_tracks - 3 * s), body = tip - floorf(4 * s), top = body - floorf(7 * s);
     f32 hw = floorf(5 * s) + lw / 2;
     dl->AddRectFilled(ImVec2(left, tip), ImVec2(left + lw, floorf(y_bottom)), col);
