@@ -532,6 +532,54 @@ static void share_end(ShareJob &j, bool ok, const char *what, const char *error)
     share_log_end(j);
 }
 
+// A test copy only (show share-demo): a made-up link Share, for screenshots of a running Share. share_poll steps
+// it on a timer: compressing for 4 s, uploading for 8 s, then done with a made-up link. It saves nothing, uploads
+// nothing and puts nothing on the clipboard; Cancel ends it as any Share's.
+static struct {
+    u32 id;
+    u64 start_ms;
+} g_share_demo;
+
+static void share_demo_step(ShareJob &j)
+{
+    f32 s = (f32)(GetTickCount64() - g_share_demo.start_ms) / 1000;
+    if (s < 4) {
+        j.v.state = SHARE_MAKING;
+        str_set(j.v.verb, "Compressing for upload");
+        j.v.progress = s / 4;
+    } else if (s < 12) {
+        j.v.state = SHARE_UPLOADING;
+        str_set(j.v.verb, "Uploading");
+        j.v.progress = (s - 4) / 8;
+    } else {
+        j.v.state = SHARE_DONE;
+        j.v.verb[0] = 0;
+        j.v.progress = 1;
+        str_set(j.v.url, "https://rekodr.demo.workers.dev/Demo0000Demo0000");
+        j.out_ms = GetTickCount64();
+    }
+}
+
+static u32 share_demo_start(const char *name, u64 lib_key)
+{
+    if (!is_test_copy()) return 0;
+    ShareJob *jp = share_new_job();
+    if (!jp) return 0;
+    ShareJob &j = *jp;
+    j = {};
+    j.v.id = ++g_share.next_id;
+    j.v.kind = SHARE_LINK;
+    j.v.state = SHARE_MAKING;
+    str_set(j.v.verb, "Compressing for upload");
+    str_set(j.name, name && name[0] ? name : "clip");
+    j.lib_key = lib_key;
+    j.started_ms = GetTickCount64();
+    g_share_demo.id = j.v.id;
+    g_share_demo.start_ms = j.started_ms;
+    log_line("share %u: share-demo started", j.v.id);
+    return j.v.id;
+}
+
 // Follows the saves and links under way. On EV_SAVE and EV_R2, and whenever a job is looked at.
 static void share_poll()
 {
@@ -554,7 +602,8 @@ static void share_poll()
             else if (s->state == SAVE_FAILED) share_end(j, false, "", s->error);
             else if (s->state == SAVE_CANCELLED) share_end(j, false, "", "Cancelled");
             else j.v.progress = s->progress;
-        } else if (j.r2) {
+        } else if (j.v.id == g_share_demo.id) share_demo_step(j);
+        else if (j.r2) {
             R2Job r = r2_job(j.r2);
             if (!r.id) share_end(j, false, "", "The link was lost");
             else if (r.state == R2_DONE) share_end(j, true, r.url, "");

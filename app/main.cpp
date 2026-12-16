@@ -321,6 +321,21 @@ static const ShowPage SHOW_PAGES[] = {
     {"cloudflare", false, show_cloudflare},
     {"cloudflare-r2-", true, show_cloudflare},
     {"cloudflare-demo", false, show_cloudflare_demo},
+    // A test copy only: a made-up link Share of the newest clip runs (share_demo_start), shown as a running Share
+    // is: its card's ring, the Timeline row's bar and the share toast, through its steps, for screenshots
+    {"share-demo", false,
+     [](char *) {
+         Library &lib = g_app.library;
+         if (!is_test_copy() || lib.shown_count <= 0) return false;
+         const LibItem &it = lib.items[lib.shown[0]];
+         const char *name = it.display_name[0] ? it.display_name : it.name;
+         u32 id = share_demo_start(name, it.key);
+         if (!id) return false;
+         lib_upload_add(id, name, true);
+         g_lib_share_job = id;
+         g_lib_share_job_key = it.key;
+         return true;
+     }},
     // cloudflare-demo with Change link name's window open over it
     {"cloudflare-demo-link-name", false,
      [](char *arg) {
@@ -408,7 +423,7 @@ static void show_page(char *arg)
             log_line("show: no page \"%s\" (clips, sessions, player, share-menu, timeline, timeline-at, edit, share, "
                      "game, list, list-collapsed, delete, delete-folder, comment, tags, session-toast, saved-toast, "
                      "note, free-links, help, news, privacy, folders, cloudflare, cloudflare-demo, "
-                     "cloudflare-demo-link-name, rust, audio, apps, "
+                     "cloudflare-demo-link-name, share-demo, rust, audio, apps, "
                      "recording, hotkeys, hotkey-games, integrations, auto-markers, general, art-games, search "
                      "<words>, game-settings, setup, setup-key, setup-key-hover, setup-folder, "
                      "setup-folder-drives-<n>, setup-detection, setup-development, setup-sharing, "
