@@ -1257,41 +1257,108 @@ static void ed_view_zoom(f64 factor, f64 at)
     ed_view_clamp();
 }
 
-// The \ key: the whole clip, and pressed again the view it left, as it was. Any other zoom or pan in between
-// forgets that view, so the next press shows the whole clip again. Shift+\: ED_CLOSE_S around the playhead, as close
-// as the Timeline's.
+// The zoom keys' glide: the view eases to where a key sends it, as the Timeline's does (a fast ease-out, the span
+// changing by even ratios around the time that stays put). Any other change to the view on the way stops it there.
+static struct {
+    bool on;
+    f64  from, span;          // where it goes
+    f64  at_from, at_span;    // the view it set last, to see whether something else moved it
+} g_ed_glide;
+
+// Where the view is going: the glide's end while it moves, else the view
+static void ed_view_goal(f64 *from, f64 *span)
+{
+    const Editor &ed = g_app.editor;
+    bool gliding = g_ed_glide.on && ed.view_from == g_ed_glide.at_from && ed.view_span == g_ed_glide.at_span;
+    *from = gliding ? g_ed_glide.from : ed.view_from;
+    *span = gliding ? g_ed_glide.span : ed.view_span;
+}
+
+// Glides the view to `from` and `span`, kept in the clip
+static void ed_view_go(f64 from, f64 span)
+{
+    Editor &ed = g_app.editor;
+    f64 f0 = ed.view_from, s0 = ed.view_span;
+    ed.view_from = from, ed.view_span = span;
+    ed_view_clamp();
+    g_ed_glide = {true, ed.view_from, ed.view_span, f0, s0};
+    ed.view_from = f0, ed.view_span = s0;
+    ui_wake();
+}
+
+// The glide's step for a frame `dt` s after the last; `land` puts the view where it goes at once.
+static void ed_glide_step(f32 dt, bool land = false)
+{
+    Editor &ed = g_app.editor;
+    auto &g = g_ed_glide;
+    if (!g.on) return;
+    if (ed.view_from != g.at_from || ed.view_span != g.at_span) { // moved another way
+        g.on = false;
+        return;
+    }
+    if (dt > 1 / 50.f) dt = 1 / 50.f; // the first frame after a quiet wait eases from where it was
+    f64 k = land ? 1 : 1 - exp(-(f64)dt / 0.025);
+    f64 a0 = ed.view_from, s0 = ed.view_span, a1 = g.from, s1 = g.span;
+    f64 f = s0 != s1 ? (a1 - a0) / (s0 - s1) : 1e9; // where the still point sits across the view
+    f64 s = s0 + (s1 - s0) * k, a = a0 + (a1 - a0) * k;
+    if (fabs(f - 0.5) <= 1.5 && k < 1) {
+        s = exp(log(s0) + (log(s1) - log(s0)) * k);
+        a = a0 + f * s0 - f * s;
+    }
+    if (k >= 1 || (fabs(a1 - a) < s1 * 1e-4 && fabs(s1 - s) < s1 * 1e-4)) { // under half a pixel on any screen
+        a = a1, s = s1;
+        g.on = false;
+    } else {
+        ui_wake(2);
+    }
+    ed.view_from = g.at_from = a;
+    ed.view_span = g.at_span = s;
+}
+
+// The \ key: the whole clip, and pressed again the view it left, as it was. Ctrl+\: the in and out with a margin, as
+// the Timeline's, and pressed again back the same way; nothing with no in and out, or with several pieces or in
+// Advanced, which have none. Any other zoom or pan in between forgets that view, so the next press zooms again.
+// Shift+\: ED_CLOSE_S around the playhead, as close as the Timeline's. Each glides there.
 static const f64 ED_CLOSE_S = 15;
 
 static struct {
-    bool back;                // the next press goes back to `from` and `span`
-    f64  from, span;          // the view before the whole clip
-    f64  fit_from, fit_span;  // the whole clip's view, to see whether it was left
+    bool back;                // the next press of `key` goes back to `from` and `span`
+    i32  key;                 // 1 for \, 3 for Ctrl+\ (the key it zoomed with)
+    f64  from, span;          // the view before
+    f64  fit_from, fit_span;  // the view it zoomed to, to see whether it was left
 } g_ed_fit_back;
 
 static void ed_zoom_key(i32 k)
 {
     Editor &ed = g_app.editor;
     auto &f = g_ed_fit_back;
+    f64 from, span;
+    ed_view_goal(&from, &span);
     if (k == 2) {
-        ed.view_span = ED_CLOSE_S;
-        ed.view_from = ed_play_u() - ED_CLOSE_S / 2;
-        ed_view_clamp();
+        ed_view_go(ed_play_u() - ED_CLOSE_S / 2, ED_CLOSE_S);
         f.back = false;
         log_line("editor: zoom key: close around the playhead");
         return;
     }
-    if (f.back && fabs(ed.view_from - f.fit_from) < 1e-6 && fabs(ed.view_span - f.fit_span) < 1e-6) {
-        ed.view_from = f.from, ed.view_span = f.span;
-        ed_view_clamp();
+    if (f.back && f.key == k && fabs(from - f.fit_from) < 1e-6 && fabs(span - f.fit_span) < 1e-6) {
+        ed_view_go(f.from, f.span);
         f.back = false;
         log_line("editor: zoom key: back to the view before");
         return;
     }
-    f.back = true, f.from = ed.view_from, f.span = ed.view_span;
-    ed.view_from = 0, ed.view_span = ed_axis_len();
-    ed_view_clamp();
-    f.fit_from = ed.view_from, f.fit_span = ed.view_span;
-    log_line("editor: zoom key: the whole clip");
+    if (k == 3) {
+        if (adv_on() || ed.edit.piece_count != 1) {
+            log_line("editor: zoom key: Ctrl+\\ with no in and out");
+            return;
+        }
+        f64 a = ed_in(), z = ed_out(), w = (z - a) * 100 / 84; // 8% of the view free before In and after Out
+        ed_view_go(a - (w - (z - a)) / 2, w);
+        log_line("editor: zoom key: in to out");
+    } else {
+        ed_view_go(0, ed_axis_len());
+        log_line("editor: zoom key: the whole clip");
+    }
+    f = {true, k, from, span, g_ed_glide.from, g_ed_glide.span};
 }
 
 static f32 ed_lane_h()
@@ -3579,6 +3646,7 @@ static void screen_editor()
     }
 
     // The timeline, across the whole width.
+    ed_glide_step(io.DeltaTime);
     f32 tl_y = body_y + top_h + split;
     if (adv_on()) adv_timeline(ImVec2(h0.x, tl_y), avail.x, body_y + body_h - tl_y);
     else ed_timeline(ImVec2(h0.x, tl_y), avail.x, body_y + body_h - tl_y);

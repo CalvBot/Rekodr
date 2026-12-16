@@ -666,8 +666,9 @@ static void ui_unfocused_modifiers(HWND hwnd, UINT msg)
 }
 
 static void tl_zoom_key_message(UINT msg, WPARAM wp, LPARAM lp); // timeline.cpp
-// A press of the \ key (tl_zoom_key_message): 1 as it types \, 2 with Shift added, for the Timeline or the editor,
-// whichever is shown; each takes it in its frame, and what's left is dropped as the frame's screen is done
+// A press of the \ key (tl_zoom_key_message): 1 as it types \, 2 with Shift added, 3 with Ctrl added, for the
+// Timeline or the editor, whichever is shown; each takes it in its frame, and what's left is dropped as the
+// frame's screen is done
 static i32 g_tl_backslash;
 
 static LRESULT ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -2659,6 +2660,7 @@ static void help_window()
             {"[+] / [-]", "Zoom in / out"},
             {"[\\]", "The whole clip; again, back to the view before"},
             {"[Shift]+[\\]", "Zoom in close around the playhead"},
+            {"[Ctrl]+[\\]", "Zoom to the in and out; again, back to the view before"},
             {"Drag the work area bar", "Pan; drag its ends to zoom, double-click for all"},
             {"[Shift]+drag an end of it", "Zoom around the playhead"},
             {"Wheel over the track names", "Scroll the sound tracks"},
@@ -2702,6 +2704,7 @@ static void help_window()
             {"[+] / [-]", "Zoom in / out"},
             {"[\\]", "The whole recording; again, back to the view before"},
             {"[Shift]+[\\]", "Zoom in close around the playhead"},
+            {"[Ctrl]+[\\]", "Zoom to the start and end; again, back to the view before"},
             {"[Home]", "Live on / off"},
         };
         static const HelpRow sharing[] = {

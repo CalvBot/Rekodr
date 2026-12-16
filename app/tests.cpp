@@ -5892,7 +5892,8 @@ TEST(test_timeline_fit)
 }
 
 // \ shows the whole buffer and, pressed again, the view before it exactly; a zoom or pan in between makes the next
-// press show the whole buffer again. Shift+\ shows 15 s around the playhead, even one out of view.
+// press show the whole buffer again. Shift+\ shows 15 s around the playhead, even one out of view. Ctrl+\ shows In to
+// Out as the bar's button does and, again, the view before; with no In/Out it does nothing.
 TEST(test_timeline_fit_toggle)
 {
     static BufferIdx b;
@@ -5926,6 +5927,26 @@ TEST(test_timeline_fit_toggle)
     tl_fit_toggle(b, now);
     T(tl.view_span_us == all / 2); // back to the zoomed view it left
 
+    // Ctrl+\: In to Out with 8% free either side, and back; \ from there zooms out and back to In to Out
+    i64 in = tl.sel_in, out = tl.sel_out;
+    bool fitted = g_tl_fitted;
+    tl.sel_in = tl.sel_out = 0;
+    i64 e0 = tl.view_end_us, s0 = tl.view_span_us;
+    tl_fit_toggle(b, now, 3);
+    T(tl.view_end_us == e0 && tl.view_span_us == s0 && !g_tl_fit_back.back); // no In/Out: nothing
+    tl.sel_in = t0 + 1000 * TL_SEC, tl.sel_out = t0 + 1042 * TL_SEC;
+    tl_fit_toggle(b, now, 3);
+    T(tl.view_span_us == 50 * TL_SEC && tl.view_end_us == t0 + 1046 * TL_SEC && !tl.follow && g_tl_fitted);
+    tl_fit_toggle(b, now, 3);
+    T(tl.view_end_us == e0 && tl.view_span_us == s0 && !g_tl_fitted);
+    tl_fit_toggle(b, now, 3);
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == all);
+    tl_fit_toggle(b, now);
+    T(tl.view_span_us == 50 * TL_SEC && tl.view_end_us == t0 + 1046 * TL_SEC);
+    tl.sel_in = in, tl.sel_out = out, g_tl_fitted = fitted;
+    g_tl_pin_hold = {};
+
     // A view following now goes back to following
     tl.playhead_us = 0;
     tl.follow = true;
@@ -5952,7 +5973,9 @@ TEST(test_timeline_fit_toggle)
     tl.idx = idx, tl.view_span_us = span, tl.view_end_us = end, tl.playhead_us = play, tl.follow = follow;
 }
 
-// The editor's \ key: the whole clip, then back to the view before; Shift+\ close around the playhead
+// The editor's \ key: the whole clip, then back to the view before; Shift+\ close around the playhead; Ctrl+\ the
+// in and out, then back. Each glides there (ed_glide_step lands it at once here), and a press on the way acts on
+// where the view is going.
 TEST(test_editor_zoom_keys)
 {
     Editor &ed = g_app.editor;
@@ -5961,6 +5984,11 @@ TEST(test_editor_zoom_keys)
     ed.player.duration = 120, ed.player.pos = 60;
     ed.view_from = 30, ed.view_span = 10;
     g_ed_fit_back = {};
+    g_ed_glide = {};
+    auto ed_zoom_key = [](i32 k) {
+        ::ed_zoom_key(k);
+        ed_glide_step(0, true);
+    };
     ed_zoom_key(1);
     T(ed.view_from == 0 && ed.view_span == 120);
     ed_zoom_key(1);
@@ -5974,6 +6002,30 @@ TEST(test_editor_zoom_keys)
     ed.player.pos = 1; // near the start: kept in the clip
     ed_zoom_key(2);
     T(ed.view_from == 0 && ed.view_span == ED_CLOSE_S);
+    // Ctrl+\: nothing without an in and out; with them, 8% of the view free either side, and back
+    static EditRecord trim;
+    trim = ed.edit;
+    ed.edit.piece_count = 0;
+    ed_zoom_key(3);
+    T(ed.view_from == 0 && ed.view_span == ED_CLOSE_S && !g_ed_fit_back.back);
+    ed_set_trim(40, 82);
+    ed_zoom_key(3);
+    T(fabs(ed.view_span - 50) < 1e-9 && fabs(ed.view_from - 36) < 1e-9);
+    ed_zoom_key(3);
+    T(ed.view_from == 0 && ed.view_span == ED_CLOSE_S);
+    // The glide: half way the view is between, and a press then goes back from where it was going
+    ::ed_zoom_key(3);
+    ed_glide_step(1 / 60.f);
+    T(g_ed_glide.on && ed.view_span > ED_CLOSE_S && ed.view_span < 50);
+    ::ed_zoom_key(3);
+    T(g_ed_glide.from == 0 && g_ed_glide.span == ED_CLOSE_S);
+    ed_glide_step(0, true);
+    T(ed.view_from == 0 && ed.view_span == ED_CLOSE_S && !g_ed_glide.on);
+    ::ed_zoom_key(1);
+    ed.view_from = 3; // moved another way on the way: the glide stops there
+    ed_glide_step(1 / 60.f);
+    T(!g_ed_glide.on && ed.view_from == 3);
+    ed.edit = trim;
     // Advanced, its sequence longer than the file: the whole sequence, and close around its playhead
     static EditRecord keep;
     keep = ed.edit;
@@ -5988,9 +6040,12 @@ TEST(test_editor_zoom_keys)
     T(adv_on() && ed.view_from == 0 && ed.view_span == 200);
     ed_zoom_key(2);
     T(ed.view_span == ED_CLOSE_S && fabs(ed.view_from - (150 - ED_CLOSE_S / 2)) < 1e-9);
+    ed_zoom_key(3); // no in and out in Advanced
+    T(ed.view_span == ED_CLOSE_S && !g_ed_fit_back.back);
     ed.edit = keep, ed.adv_u = adv_u;
     ed.player.duration = dur, ed.player.pos = pos, ed.view_from = from, ed.view_span = span;
     g_ed_fit_back = {};
+    g_ed_glide = {};
 }
 
 // In and Out leave Pin active's lanes alone: the view zoomed to them still looks for sound where the view was, and

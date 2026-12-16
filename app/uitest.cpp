@@ -812,7 +812,8 @@ static const UitStep UIT_BANDS[] = {
 };
 
 // The zoom keys, pressed as the window's key messages press them, 3 s apart: \ out to the whole buffer and back,
-// Shift+\ in around the playhead, then \ out and back to that close view. Each way back lands on the view it left.
+// Shift+\ in around the playhead, then \ out and back to that close view, then Ctrl+\ to an In and Out set around
+// the playhead and back. Each way back lands on the view it left.
 static void tl_zoom_key(i32 k); // timeline.cpp
 static u64 g_uit_zk_t0;
 static i32 g_uit_zk_n;
@@ -841,7 +842,7 @@ static bool uit_zk_back_to(const char *what)
 // One step every 0.5 s or 3 s, by the schedule: a press, or a look at where it went
 static bool uit_zk_pressed()
 {
-    static const i32 at_ms[] = {0, 3000, 3500, 6000, 6500, 9000, 12000, 12500, 15500};
+    static const i32 at_ms[] = {0, 3000, 3500, 6000, 6500, 9000, 12000, 12500, 15500, 16000, 19000, 19500, 22500};
     if (g_uit_zk_n >= (i32)COUNT(at_ms)) return true;
     if (GetTickCount64() < g_uit_zk_t0 + (u64)at_ms[g_uit_zk_n]) return false;
     Timeline &tl = g_app.timeline;
@@ -860,13 +861,27 @@ static bool uit_zk_pressed()
                   "Shift+\\ zoomed in around the playhead");
         break;
     case 7: uit_zk_back_to("\\ went back to the close view"); break;
+    case 8: // Ctrl+\: In to Out, 42 s around the playhead
+        tl.sel_in = tl.playhead_us - 21 * 1000000LL, tl.sel_out = tl.playhead_us + 21 * 1000000LL;
+        g_uit_zk_end = tl.view_end_us, g_uit_zk_span = tl.view_span_us;
+        tl_zoom_key(3);
+        break;
+    case 9:
+        uit_check(tl.view_span_us == 50 * 1000000LL && tl.view_end_us == tl.sel_out + 4 * 1000000LL,
+                  "Ctrl+\\ zoomed to In and Out with a margin");
+        break;
+    case 10: tl_zoom_key(3); break;
+    case 11:
+        uit_zk_back_to("Ctrl+\\ went back to the view before");
+        tl.sel_in = tl.sel_out = 0;
+        break;
     default: break;
     }
     return false;
 }
 static const UitStep UIT_ZOOM_KEYS[] = {
     {UIT_DO, 0, 0, 0, 0, uit_zk_start},
-    {UIT_WAIT, 0, uit_zk_pressed, "the zoom keys pressed", 20000},
+    {UIT_WAIT, 0, uit_zk_pressed, "the zoom keys pressed", 30000},
     {UIT_END},
 };
 

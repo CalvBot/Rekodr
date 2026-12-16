@@ -2590,10 +2590,11 @@ static void tl_fit_press(const BufferIdx &b, bool has_sel, i64 now)
     g_tl_fitted = has_sel && !g_tl_fitted;
 }
 
-// The \ key: the whole buffer, and pressed again the view it left, as it was. Any other zoom or pan in between
-// forgets that view, so the next press shows the whole buffer again.
+// The \ key: the whole buffer, and pressed again the view it left, as it was. Ctrl+\ does the same with In to Out.
+// Any other zoom or pan in between forgets that view, so the next press zooms again.
 static struct TlFitBack {
-    bool back;                 // the next press goes back to `end` and `span`
+    bool back;                 // the next press of `key` goes back to `end` and `span`
+    i32  key;                  // 1 for \, 3 for Ctrl+\ (the key it zoomed with)
     i64  end, span;            // the view before the whole buffer
     bool follow;
     i64  fit_end, fit_span;    // the whole buffer's view, to see whether it was left
@@ -2610,22 +2611,34 @@ static bool tl_view_still(i64 end, i64 span, bool follow)
            (follow || llabs(tl.view_end_us - end) <= slack);
 }
 
-static void tl_fit_toggle(const BufferIdx &b, i64 now)
+// \ (key 1): the whole buffer; Ctrl+\ (key 3): In to Out, as the bar's zoom button does, or nothing without them
+static void tl_fit_toggle(const BufferIdx &b, i64 now, i32 key = 1)
 {
     Timeline &tl = g_app.timeline;
     TlFitBack &f = g_tl_fit_back;
-    if (f.back && tl_view_still(f.fit_end, f.fit_span, f.fit_follow)) {
+    if (f.back && f.key == key && tl_view_still(f.fit_end, f.fit_span, f.fit_follow)) {
         tl.view_end_us = f.end;
         tl.view_span_us = f.span;
         tl.follow = f.follow;
         tl_clamp_view(now);
         f.back = false;
+        if (key == 3) g_tl_fitted = false;
         log_line("timeline: zoom key: back to the view before");
         return;
     }
-    f = {true, tl.view_end_us, tl.view_span_us, tl.follow};
-    tl_zoom_all(b, now);
-    log_line("timeline: zoom key: the whole buffer");
+    if (key == 3 && !(tl.sel_in && tl.sel_out > tl.sel_in)) {
+        log_line("timeline: zoom key: Ctrl+\\ with no In/Out");
+        return;
+    }
+    f = {true, key, tl.view_end_us, tl.view_span_us, tl.follow};
+    if (key == 3) {
+        tl_zoom_to_sel(now);
+        g_tl_fitted = true; // the bar's button shows the whole buffer next, as after its own zoom to In/Out
+        log_line("timeline: zoom key: In to Out");
+    } else {
+        tl_zoom_all(b, now);
+        log_line("timeline: zoom key: the whole buffer");
+    }
     f.fit_end = tl.view_end_us, f.fit_span = tl.view_span_us, f.fit_follow = tl.follow;
 }
 
@@ -2644,9 +2657,10 @@ static void tl_zoom_playhead(i64 at, i64 now)
 }
 
 // The \ key, wherever it is on this keyboard layout (VkKeyScan), from the window's messages (g_tl_backslash).
-// Windows sends keys only to the window with the focus, so these work only then.
+// Windows sends keys only to the window with the focus, so these work only then. Where typing \ takes AltGr
+// (Ctrl+Alt), Ctrl+\ can't be told from \ and there is none.
 
-// A press of \ (1) or Shift+\ (2), for the next frame
+// A press of \ (1), Shift+\ (2) or Ctrl+\ (3), for the next frame
 static void tl_zoom_key(i32 k)
 {
     g_tl_backslash = k;
@@ -2661,9 +2675,11 @@ static void tl_zoom_key_message(UINT msg, WPARAM wp, LPARAM lp)
     if (scan == -1 || (WPARAM)(scan & 0xff) != wp) return;
     i32 needs = (scan >> 8) & 7; // what typing \ takes: 1 Shift, 2 Ctrl, 4 Alt (Ctrl+Alt: AltGr)
     bool shift = GetKeyState(VK_SHIFT) < 0, ctrl = GetKeyState(VK_CONTROL) < 0, alt = GetKeyState(VK_MENU) < 0;
-    if (ctrl != ((needs & 2) != 0) || alt != ((needs & 4) != 0)) return;
-    if (shift == ((needs & 1) != 0)) tl_zoom_key(1);
-    else if (shift) tl_zoom_key(2);
+    bool need_shift = needs & 1, need_ctrl = needs & 2;
+    if (alt != ((needs & 4) != 0) || (need_ctrl && !ctrl) || (need_shift && !shift)) return;
+    bool more_ctrl = ctrl && !need_ctrl, more_shift = shift && !need_shift;
+    if (more_ctrl && more_shift) return;
+    tl_zoom_key(more_ctrl ? 3 : more_shift ? 2 : 1);
 }
 
 static i64 replay_local_us(const SYSTEMTIME &local); // replays.cpp
@@ -3032,7 +3048,7 @@ static void tl_keys(i64 now)
     if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) tl_zoom(2, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) tl_live_set(tl.playhead_us != 0, now);
     if (ImGui::IsKeyPressed(ImGuiKey_M, false)) tl_mute_toggle();
-    if (backslash == 1) tl_fit_toggle(*tl.idx, now);
+    if (backslash == 1 || backslash == 3) tl_fit_toggle(*tl.idx, now, backslash);
     if (backslash == 2) tl_zoom_playhead(tl_playhead(), now);
 }
 
@@ -7967,7 +7983,7 @@ static void screen_timeline()
         f32 x_fit = x_in - 6 * s - ImGui::CalcTextSize("In").x - 12 * s - fh;
         bool all_next = tl_fit_next_all(has_sel);
         ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
-        kit_next_tip(all_next ? "Show the whole timeline" : "Zoom to In/Out");
+        kit_next_tip(all_next ? "Show the whole timeline" : "Zoom to In/Out", all_next ? "\\" : "Ctrl+\\");
         if (kit_icon_button(all_next ? ICON_ZOOM_ALL : ICON_ZOOM_SEL, "##fit_sel")) tl_fit_press(b, has_sel, now);
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
         kit_next_tip("Clear the selection");
