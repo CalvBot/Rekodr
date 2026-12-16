@@ -1128,7 +1128,7 @@ static bool tl_clip_edit(const char *path, EditRecord *e)
     utf8_to_wide(file ? file + 1 : path, stem, COUNT(stem));
     if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
     Path ef = {};
-    swprintf(ef.s, MAX_PATH, L"%s\\%s.edit.txt", save_data_dir(g_app.config.save_dir).s, stem);
+    swprintf(ef.s, MAX_PATH, L"%s\\%s.rkdr", save_data_dir(g_app.config.save_dir).s, stem);
     *e = {};
     if (!path_is_file(ef.s)) return false;
     edit_read(ef, e);

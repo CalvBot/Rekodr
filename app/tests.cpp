@@ -4029,7 +4029,7 @@ TEST(test_watch_scan)
         other.dir = g_lib.items[obs].dir;
         Path e_own = lib_edit_path(own), e_sp = lib_edit_path(g_lib.items[sp]), e_other = lib_edit_path(other);
         T(wcscmp(e_own.s, e_sp.s) && wcscmp(e_sp.s, e_other.s) && wcscmp(e_own.s, e_other.s));
-        T(wcsstr(e_sp.s, L"\\sp.") && !wcscmp(e_sp.s + wcslen(e_sp.s) - 9, L".edit.txt"));
+        T(wcsstr(e_sp.s, L"\\sp.") && !wcscmp(e_sp.s + wcslen(e_sp.s) - 5, L".rkdr"));
     }
     g_lib.item_count = 0;
     { // the watch thread sees a file added in a watched folder, then closes its watches at the end
@@ -4182,7 +4182,7 @@ TEST(test_backup_plan)
             if (!wcscmp(e.rel, rel)) return e;
         return f[0];
     };
-    file(0, L"Data\\a.edit.txt", BK_DATA, 0, 50, true, false);
+    file(0, L"Data\\a.rkdr", BK_DATA, 0, 50, true, false);
     file(1, L"Clips\\new", BK_CLIP, 10, 1, true, false);
     file(2, L"Clips\\old", BK_CLIP, 10, 9, true, true);
     file(3, L"Sessions\\new", BK_SESSION, 30, 2, true, true);
@@ -4197,7 +4197,7 @@ TEST(test_backup_plan)
     // Room for all: only the clip gone 30 days goes, and the fresh session waits
     T(backup_plan(f, 8, 100 * GB, now, true) == 85 * GB);
     T(f[0].kind == BK_DATA && f[1].kind == BK_CLIP && f[1].written > f[2].written);
-    T(at(L"Data\\a.edit.txt").act == BK_COPY && at(L"Clips\\new").act == BK_COPY && at(L"Clips\\old").act == BK_KEEP);
+    T(at(L"Data\\a.rkdr").act == BK_COPY && at(L"Clips\\new").act == BK_COPY && at(L"Clips\\old").act == BK_KEEP);
     T(at(L"Clips\\gone").act == BK_KEEP && at(L"Clips\\long gone").act == BK_DROP);
     T(at(L"Sessions\\old").act == BK_KEEP && at(L"Sessions\\fresh").act == BK_SKIP);
     // Less room: the oldest session, then the other, then the oldest clip; Data stays
@@ -4205,7 +4205,7 @@ TEST(test_backup_plan)
       at(L"Sessions\\new").act == BK_KEEP);
     T(backup_plan(f, 8, 30 * GB, now, true) == 25 * GB && at(L"Sessions\\new").act == BK_DROP);
     T(backup_plan(f, 8, 20 * GB, now, true) == 20 * GB && at(L"Clips\\gone").act == BK_DROP &&
-      at(L"Clips\\old").act == BK_KEEP && at(L"Data\\a.edit.txt").act == BK_COPY);
+      at(L"Clips\\old").act == BK_KEEP && at(L"Data\\a.rkdr").act == BK_COPY);
     T(backup_plan(f, 8, 5 * GB, now, true) == 0 && at(L"Clips\\new").act == BK_SKIP && at(L"Clips\\old").act == BK_DROP);
     // Sessions not wanted: one only at the save folder isn't copied; one at the backup stays, however long gone
     BackupFile &sn = at(L"Sessions\\new");
@@ -4259,7 +4259,7 @@ TEST(test_backup)
     put(clips, L"c.mp4", "c", 3600);
     put(save_source_dir(from, 2026), L"d.mp4", "d", 3600);
     put(save_data_dir(from), L"a.session.txt", "r", 3600);
-    put(save_data_dir(from), L"c.edit.txt", "e", 3600);
+    put(save_data_dir(from), L"c.rkdr", "e", 3600);
     put(bses, L"old.mp4", "o", 7200);     // a session the save folder let go
     put(bclips, L"gone.mp4", "g", 7200);  // a clip deleted from the save folder
 
@@ -4740,6 +4740,80 @@ TEST(test_setup_code)
             printf("setup code read:\n%s", out);
         }
     }
+}
+
+// Edit files: an edit is written as <name>.rkdr whose first line is "rkdr 1"; a file without that line reads as no
+// edit. Each old <name>.edit.txt in the Data folder becomes a .rkdr once, the old file deleted: its edit kept, one with
+// nothing in it gone, and a .rkdr already there left as it is.
+TEST(test_edit_rkdr)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path data = {};
+    swprintf(data.s, MAX_PATH, L"%srekodr-test-rkdr-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, data.s, 0);
+    auto put = [&](const wchar_t *name, const char *text) {
+        if (FILE *f = _wfopen(path_join(data, name).s, L"wb")) {
+            fputs(text, f);
+            fclose(f);
+        }
+    };
+    auto first_line = [&](const wchar_t *name, char *out, i32 cap) {
+        out[0] = 0;
+        if (FILE *f = _wfopen(path_join(data, name).s, L"rb")) {
+            if (fgets(out, cap, f)) trim(out);
+            fclose(f);
+        }
+    };
+    static EditRecord e, r;
+    e = {};
+    e.height = 720;
+    Path fresh = path_join(data, L"New.rkdr");
+    edit_write(fresh, e);
+    char line[64];
+    first_line(L"New.rkdr", line, sizeof line);
+    T(!strcmp(line, "rkdr 1"));
+    edit_read(fresh, &r);
+    T(r.height == 720);
+    put(L"Bare.rkdr", "height = 720\n");
+    edit_read(path_join(data, L"Bare.rkdr"), &r);
+    T(r.height == 0); // no "rkdr 1" line: no edit
+    put(L"Later.rkdr", "rkdr 2\nheight = 720\n");
+    edit_read(path_join(data, L"Later.rkdr"), &r);
+    T(r.height == 0);
+
+    put(L"Clip A.edit.txt", "# Rekodr edit\npiece = 1.000 4.000\npiece = 6.000 9.000 x 0.500\nheight = 720\n");
+    put(L"Other.0123456789abcdef.edit.txt", "mode = advanced\nitem = 1 0 0.000 2.000 5.000 0 0 0 0 0 0 0\n");
+    put(L"Empty.edit.txt", "# Rekodr edit\n");
+    put(L"Both.edit.txt", "height = 1080\n");
+    edit_write(path_join(data, L"Both.rkdr"), e);
+    T(edit_files_migrate(data) == 4);
+    T(!path_exists(path_join(data, L"Clip A.edit.txt").s) && !path_exists(path_join(data, L"Empty.edit.txt").s) &&
+      !path_exists(path_join(data, L"Other.0123456789abcdef.edit.txt").s) &&
+      !path_exists(path_join(data, L"Both.edit.txt").s));
+    first_line(L"Clip A.rkdr", line, sizeof line);
+    T(!strcmp(line, "rkdr 1"));
+    edit_read(path_join(data, L"Clip A.rkdr"), &r);
+    T(r.piece_count == 2 && r.pieces[0].from == 1 && r.pieces[1].to == 9 && r.pieces[1].trans == TRANS_CROSS &&
+      r.height == 720);
+    edit_read(path_join(data, L"Other.0123456789abcdef.rkdr"), &r);
+    T(r.mode == EDIT_ADVANCED && r.item_count == 1 && r.items[0].to == 5);
+    T(!path_exists(path_join(data, L"Empty.rkdr").s)); // nothing to keep
+    edit_read(path_join(data, L"Both.rkdr"), &r);
+    T(r.height == 720); // the .rkdr there stays
+    T(edit_files_migrate(data) == 0);
+
+    // The library's paths follow: the edit, and the render note and waveform beside it
+    LibItem it = {};
+    str_set(it.name, "Clip A");
+    T(!wcscmp(wcsrchr(lib_edit_path(it).s, L'\\'), L"\\Clip A.rkdr") &&
+      !wcscmp(wcsrchr(lib_render_note_path(it).s, L'\\'), L"\\Clip A.render.txt") &&
+      !wcscmp(wcsrchr(lib_wave_path(it).s, L'\\'), L"\\Clip A.wave"));
+
+    const wchar_t *names[] = {L"New.rkdr", L"Bare.rkdr", L"Later.rkdr", L"Clip A.rkdr",
+                              L"Other.0123456789abcdef.rkdr", L"Both.rkdr"};
+    for (const wchar_t *n : names) DeleteFileW(path_join(data, n).s);
+    T(RemoveDirectoryW(data.s));
 }
 
 TEST(test_help_snapshot)
@@ -6949,7 +7023,7 @@ TEST(test_clip_per_selection)
     Path data = save_data_dir(g_app.config.save_dir), clips = path_join(g_app.config.save_dir, L"Clips");
     SHCreateDirectoryExW(0, data.s, 0);
     SHCreateDirectoryExW(0, clips.s, 0);
-    Path clip = path_join(clips, L"Clip 1.mp4"), edit = path_join(data, L"Clip 1.edit.txt");
+    Path clip = path_join(clips, L"Clip 1.mp4"), edit = path_join(data, L"Clip 1.rkdr");
     FILE *f = _wfopen(clip.s, L"wb");
     if (f) fclose(f);
     char clip8[MAX_PATH * 3];
@@ -9568,14 +9642,14 @@ TEST(test_save_height)
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
     Path file = {};
-    swprintf(file.s, MAX_PATH, L"%srekodr-test-h-%u.edit.txt", temp, GetCurrentProcessId());
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-h-%u.rkdr", temp, GetCurrentProcessId());
     e.height = 480;
     edit_write(file, e);
     static EditRecord r;
     edit_read(file, &r);
     T(r.height == 480);
     FILE *f = _wfopen(file.s, L"wb");
-    if (f) { fputs("height = 900\n", f); fclose(f); }
+    if (f) { fputs("rkdr 1\nheight = 900\n", f); fclose(f); }
     edit_read(file, &r);
     T(r.height == 0); // not a height clips are kept at
     DeleteFileW(file.s);
@@ -9585,7 +9659,7 @@ TEST(test_save_height)
     Path keep = g_app.config.save_dir;
     i32 keep_h = g_app.config.save_h;
     swprintf(g_app.config.save_dir.s, MAX_PATH, L"%srekodr-test-saveh-%u", temp, GetCurrentProcessId());
-    Path data = save_data_dir(g_app.config.save_dir), edit = path_join(data, L"Clip 2.edit.txt");
+    Path data = save_data_dir(g_app.config.save_dir), edit = path_join(data, L"Clip 2.rkdr");
     static SaveJobView saved;
     saved = {};
     saved.kind = SAVE_CLIP;
@@ -10258,7 +10332,7 @@ TEST(test_edit_volumes)
     wchar_t dir[MAX_PATH];
     GetTempPathW(MAX_PATH, dir);
     Path file = {};
-    swprintf(file.s, MAX_PATH, L"%srekodr-test-%u.edit.txt", dir, GetCurrentProcessId());
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-%u.rkdr", dir, GetCurrentProcessId());
     edit_write(file, e);
     static EditRecord r;
     edit_read(file, &r);
@@ -13615,7 +13689,7 @@ TEST(test_edit_advanced)
     wchar_t dir[MAX_PATH];
     GetTempPathW(MAX_PATH, dir);
     Path file = {};
-    swprintf(file.s, MAX_PATH, L"%srekodr-test-adv-%u.edit.txt", dir, GetCurrentProcessId());
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-adv-%u.rkdr", dir, GetCurrentProcessId());
     edit_write(file, a);
     static EditRecord r;
     edit_read(file, &r);
@@ -13804,7 +13878,7 @@ TEST(test_cam_layer)
     wchar_t dir[MAX_PATH];
     GetTempPathW(MAX_PATH, dir);
     Path file = {};
-    swprintf(file.s, MAX_PATH, L"%srekodr-test-cam-%u.edit.txt", dir, GetCurrentProcessId());
+    swprintf(file.s, MAX_PATH, L"%srekodr-test-cam-%u.rkdr", dir, GetCurrentProcessId());
     b = a;
     cam_place(&b.items[cam[1]], 0.3, 0.4, 0.33, 1920, 1080, 1280, 720);
     edit_write(file, b);
@@ -14353,7 +14427,7 @@ TEST(test_layers)
     e.pieces[0] = {10, 30};
     e.piece_count = 1;
     T(!edit_is_default(e));
-    Path ef = path_join(data, L"Test clip.edit.txt");
+    Path ef = path_join(data, L"Test clip.rkdr");
     edit_write(ef, e);
     edit_read(ef, &er);
     T(er.layer_on_count == 3 && !strcmp(er.layer_on[1], "test words") && er.piece_count == 1);

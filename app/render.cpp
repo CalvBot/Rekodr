@@ -288,7 +288,7 @@ static void render_saved_clip(const SaveJobView &v)
     swprintf(stem, COUNT(stem), L"%s", name ? name + 1 : file);
     if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
     Path edit = {};
-    swprintf(edit.s, MAX_PATH, L"%s\\%s.edit.txt", save_data_dir(g_app.config.save_dir).s, stem);
+    swprintf(edit.s, MAX_PATH, L"%s\\%s.rkdr", save_data_dir(g_app.config.save_dir).s, stem);
     EditRecord rec;
     edit_read(edit, &rec);
     rec.height = h;

@@ -1,6 +1,6 @@
 // Editor: trim, zoom and colour keyframes and track volumes for one saved clip or session, then Keep or Share.
 //
-// An edit never touches the original. It's a small text file, Data\<name>.edit.txt, written whenever a
+// An edit never touches the original. It's a small text file, Data\<name>.rkdr, written whenever a
 // change settles (a slider let go, a key pressed), so it's there next time the file is opened. Keep and Share go
 // through the save queue (save.cpp, edit_run); a finished Share is put on the clipboard as a file.
 //
@@ -42,12 +42,25 @@ static void edit_write_layers(FILE *f, const EditRecord &e)
     for (i32 i = 0; i < e.layer_on_count; i++) fprintf(f, "layer = %s\n", e.layer_on[i]);
 }
 
-static void edit_read(const Path &file, EditRecord *e)
+// An edit file (.rkdr) is plain text: its first line names the format and its version, EDIT_FORMAT, then a
+// "key = value" line for each piece, key, volume and item (edit_write).
+static const char EDIT_FORMAT[] = "rkdr 1";
+
+// Reads `file` into e. A file whose first line isn't EDIT_FORMAT gives an empty edit, unless `bare` (a file from
+// before the format had a name, which edit_files_migrate reads once).
+static void edit_parse(const Path &file, EditRecord *e, bool bare)
 {
     *e = {};
     FILE *f = _wfopen(file.s, L"rb");
     if (!f) return;
     char line[256];
+    if (!bare) {
+        if (!fgets(line, sizeof line, f) || strcmp(trim(line), EDIT_FORMAT)) {
+            log_line("editor: an edit file isn't %s: left as it is", EDIT_FORMAT);
+            fclose(f);
+            return;
+        }
+    }
     while (fgets(line, sizeof line, f)) {
         char *eq = strchr(line, '=');
         if (!eq) continue;
@@ -159,6 +172,8 @@ static void edit_read(const Path &file, EditRecord *e)
     fclose(f);
 }
 
+static void edit_read(const Path &file, EditRecord *e) { edit_parse(file, e, false); }
+
 static void edit_write(const Path &file, const EditRecord &e)
 {
     if (edit_is_default(e)) { // nothing to remember
@@ -176,6 +191,7 @@ static void edit_write(const Path &file, const EditRecord &e)
         log_line("editor: couldn't write the edit");
         return;
     }
+    fprintf(f, "%s\n", EDIT_FORMAT);
     if (e.mode == EDIT_ADVANCED) {
         fprintf(f, "mode = advanced\n"
                    "# Rekodr edit, Advanced: items (id track start from to link, then fade in, fade out and crossfade\n"
@@ -232,6 +248,30 @@ static void edit_write(const Path &file, const EditRecord &e)
     if (e.height) fprintf(f, "height = %d\n", e.height);
     fclose(f);
     MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING);
+}
+
+// Each <name>.edit.txt in the Data folder `data` rewritten as <name>.rkdr, and the old file deleted. The library
+// runs it before each scan, so everything that looks for an edit finds the .rkdr. How many were rewritten.
+static i32 edit_files_migrate(const Path &data)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(data, L"*.edit.txt").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    i32 n = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        Path old = path_join(data, fd.cFileName), to = old;
+        wcscpy(to.s + wcslen(to.s) - 9, L".rkdr"); // over ".edit.txt"
+        static EditRecord e;
+        if (!path_exists(to.s)) {
+            edit_parse(old, &e, true);
+            edit_write(to, e);
+        }
+        if (DeleteFileW(old.s)) n++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (n) log_line("editor: %d edit files are .rkdr now", n);
+    return n;
 }
 
 // The zoom at `t`: eased between keys with smoothstep, the same curve the render uses.

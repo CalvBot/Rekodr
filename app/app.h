@@ -752,7 +752,7 @@ static void layers_seen(i64 at);       // the sources are watching at `at`; held
 static void layers_close_held(i64 at); // ends every held line at `at` (sleep, session end, quitting, a stall)
 static LONG layers_closed();           // changes each time held lines are ended: hold a fresh one
 
-// An edit never changes the original: it's this small record, kept in Data\<video name>.edit.txt.
+// An edit never changes the original: it's this small record, kept in Data\<video name>.rkdr (editor.cpp).
 // A Simple edit is the pieces, keys and volumes; an Advanced one is the items and their keys, with muted[] per audio
 // track and the rest empty.
 struct EditRecord {

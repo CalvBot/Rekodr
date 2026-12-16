@@ -740,6 +740,8 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
     }
 }
 
+static i32 edit_files_migrate(const Path &data); // editor.cpp
+
 static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &names,
                      const Path &buffer_dir, const Path *watch, i32 watch_count)
 {
@@ -749,6 +751,7 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
     memset(seen, 0, sizeof seen);
     lib_overrides_load();
     lib_names_load();
+    edit_files_migrate(save_data_dir(save_dir));
     // The year folders of Clips, then of Sessions
     for (i32 top = 0; top < 2; top++) {
         WIN32_FIND_DATAW fd;
@@ -1259,7 +1262,7 @@ static void library_rescan()
 static Path lib_item_path(const LibItem &it) { return lib_file_path(g_app.config.save_dir, it); }
 static Path lib_playable_path(const LibItem &it) { return lib_playable_file(g_app.config.save_dir, it); }
 
-// Where an item's edit is kept: <save_dir>\Data\<name>.edit.txt, or <name>.<hash>.edit.txt for another app's clip,
+// Where an item's edit is kept: <save_dir>\Data\<name>.rkdr, or <name>.<hash>.rkdr for another app's clip,
 // the hash of its full path in lower case, so two of those with one name, or one with the name of a Rekodr clip,
 // each have their own.
 static Path lib_edit_path(const LibItem &it)
@@ -1269,13 +1272,13 @@ static Path lib_edit_path(const LibItem &it)
     utf8_to_wide(it.name, name, COUNT(name));
     Path data = save_data_dir(g_app.config.save_dir);
     if (!it.dir) {
-        swprintf(p.s, MAX_PATH, L"%s\\%s.edit.txt", data.s, name);
+        swprintf(p.s, MAX_PATH, L"%s\\%s.rkdr", data.s, name);
         return p;
     }
     Path file = lib_item_path(it);
     for (wchar_t *c = file.s; *c; c++) *c = towlower(*c);
     u64 h = fnv64(file.s, wcslen(file.s) * sizeof(wchar_t));
-    swprintf(p.s, MAX_PATH, L"%s\\%s.%016llx.edit.txt", data.s, name, (unsigned long long)h);
+    swprintf(p.s, MAX_PATH, L"%s\\%s.%016llx.rkdr", data.s, name, (unsigned long long)h);
     return p;
 }
 
@@ -1283,7 +1286,7 @@ static Path lib_edit_path(const LibItem &it)
 static Path lib_render_note_path(const LibItem &it)
 {
     Path p = lib_edit_path(it);
-    wcscpy(wcsrchr(p.s, L'.') - 5, L".render.txt"); // over ".edit.txt"
+    wcscpy(wcsrchr(p.s, L'.'), L".render.txt"); // over ".rkdr"
     return p;
 }
 
@@ -1291,7 +1294,7 @@ static Path lib_render_note_path(const LibItem &it)
 static Path lib_wave_path(const LibItem &it)
 {
     Path p = lib_edit_path(it);
-    wcscpy(wcsrchr(p.s, L'.') - 5, L".wave"); // over ".edit.txt"
+    wcscpy(wcsrchr(p.s, L'.'), L".wave"); // over ".rkdr"
     return p;
 }
 

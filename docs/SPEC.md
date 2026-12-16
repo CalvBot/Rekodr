@@ -71,9 +71,10 @@ Keep a whole session from start to finish.
   the picture, volume on audio. Items made together are linked and move together. Empty time plays as black and
   silence. Turning a Simple edit Advanced makes each piece a linked set, splits the keys at the cuts, and puts each
   track's volume times the Mix's into its audio keys. Going back to Simple joins the items back into pieces; when
-  that would lose something (a gap, an unlinked move, keys that differ per item) it asks first. The edit file's
-  first line is `mode = advanced`. Keep, Share and Link render it with the same graph: each track's items cut out,
-  keyed and faded, then joined with xfade or concat; Keep writes every track as edited and a mix of the unmuted ones.
+  that would lose something (a gap, an unlinked move, keys that differ per item) it asks first. The edit file
+  (`Data\<name>.rkdr`, plain text whose first line is `rkdr 1`) then says `mode = advanced`. Keep, Share and Link
+  render it with the same graph: each track's items cut out, keyed and faded, then joined with xfade or concat; Keep
+  writes every track as edited and a mix of the unmuted ones.
 - **Advanced editing:** the timeline has a row per track with its items. A click selects an item with the items
   linked to it (Alt: the one alone; Ctrl or Shift: add to the selection). An item's body drags to move it and its
   edges drag to trim it, linked items with it; Shift catches the playhead and other items' edges. S splits the
