@@ -947,15 +947,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     SetTimer(g_app.msg_hwnd, TIMER_TICK, 1000, 0);
     // Games only starts waiting; the recorder's watcher finds the game in front within 2 s and says (keep.cpp)
     keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES);
-    recorder_start();
+    if (g_app.config.setup_done) recording_begin();
+    else log_line("main: nothing is recorded until the first-run setup is done");
     bm_start(); // a buffer move Rekodr was closed in the middle of carries on; one in the fallback goes home
     if (g_app.config.auto_update) update_start();
     gamedb_start(g_app.config.game_lookup);
     workerupd_start();
     automarks_apply(); // only what Tarkov's kill list reads: the recorder listens to the games
     plugins_scan(); // for Options: the recorder runs them and says how they are
-    webcam_start();
-    if (g_app.ui.setup_open) ui_show(SCREEN_LIBRARY);
+    if (g_app.ui.setup_open) {
+        g_setup_page = ImClamp(g_app.config.setup_page, 0, (i32)SETUP_PAGES - 1);
+        ui_show(SCREEN_LIBRARY);
+    }
     if (command[0]) run_command(command, "command line");
     live_start();
 

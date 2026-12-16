@@ -8541,6 +8541,8 @@ TEST(test_settings_round_trip)
     a.timeline_live = false; // on by default
     a.timeline_colours = false; // on by default
     a.start_with_windows = false; // on by default
+    a.setup_done = false;
+    a.setup_page = 3; // a setup left on its fourth page
     a.scrub_copy = true; // off by default
     a.scrub_cache_mb = 1024;
     a.voice_mono = false;        // the default is on
@@ -8758,6 +8760,14 @@ TEST(test_settings_round_trip)
     }
     T(b.clock_24h == a.clock_24h);
     T(!b.start_with_windows);
+    T(!b.setup_done && b.setup_page == 3);
+    { // once the setup is done, its page isn't kept
+        static Config d, e;
+        d = a;
+        d.setup_done = true;
+        T(config_save(d, paths) && config_load(&e, paths) && e.setup_done && e.setup_page == 0);
+        T(config_save(a, paths));
+    }
     T(!strcmp(b.clip_names, a.clip_names) && !strcmp(b.session_names, a.session_names));
     T(!b.timeline_live);
     T(!b.timeline_colours);

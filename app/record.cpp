@@ -1659,6 +1659,13 @@ static void recorder_start()
     g_sup.thread = thread_start(sup_thread, 0);
 }
 
+static void recording_begin()
+{
+    if (g_sup.thread) return;
+    recorder_start();
+    webcam_start();
+}
+
 // Quitting: the recorder finishes its segment and ends.
 static void recorder_stop()
 {

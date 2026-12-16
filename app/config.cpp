@@ -1271,6 +1271,7 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "seen_version")) str_set(c->seen_version, value);
     else if (!strcmp(key, "flat_look")) boolean(&c->flat_look);
     else if (!strcmp(key, "setup_done")) boolean(&c->setup_done);
+    else if (!strcmp(key, "setup_page")) c->setup_page = atoi(value);
     else if (!strcmp(key, "sgdb_key")) str_set(c->sgdb_key, value);
     else if (!strcmp(key, "art_service")) str_set(c->art_service.s, value);
     else if (!strcmp(key, "r2_account")) str_set(c->r2_account, value);
@@ -1578,6 +1579,7 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "seen_version = %s\n", c.seen_version);
     boolean("flat_look", c.flat_look);
     boolean("setup_done", c.setup_done);
+    if (!c.setup_done) fprintf(f, "setup_page = %d\n", c.setup_page);
     if (c.sgdb_key[0]) fprintf(f, "sgdb_key = %s\n", c.sgdb_key);
     if (strcmp(c.art_service.s, ART_SERVICE_HOST)) fprintf(f, "art_service = %s\n", c.art_service.s); // once changed
     fprintf(f, "r2_account = %s\nr2_access_key = %s\nr2_bucket = %s\nr2_public_url = %s\n",

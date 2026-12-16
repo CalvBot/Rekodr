@@ -146,9 +146,11 @@ static void setup_finish(const char *how)
     Config &c = g_app.config;
     setup_key_listen_end();
     c.setup_done = true;
+    c.setup_page = 0;
     g_app.ui.setup_open = false;
     g_setup_page = SETUP_WELCOME;
     options_apply(0);
+    recording_begin();
     log_line("setup %s: online names (Discord's list) %s, game detection %s, own key %s, usage stats %s, "
              "crash reports %s, tooltips %s, cloudflare %s",
              how, c.game_lookup ? "on" : "off", c.art_service.s[0] ? c.art_service.s : "off",
@@ -1158,6 +1160,11 @@ static void setup_window()
     f32 y = top.y + dp(28), bottom = y;
     if (g_setup_key_listen && g_setup_page != SETUP_WELCOME) setup_key_listen_end();
     i32 page = g_setup_page, vtx0 = dl->VtxBuffer.Size;
+    Config &cfg = g_app.config;
+    if (!cfg.setup_done && cfg.setup_page != page) { // a setup closed part-way opens here at the next start
+        cfg.setup_page = page;
+        config_save(cfg, g_app.paths);
+    }
     switch (page) {
     case SETUP_WELCOME: setup_page_welcome(dl, x0, x1, y); break;
     case SETUP_FOLDER: setup_page_folder(dl, x0, x1, y); break;

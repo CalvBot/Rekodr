@@ -2640,6 +2640,8 @@ static DWORD WINAPI recorder_thread(void *)
 // Main's side is in record.cpp: main starts the recorder role and hands it settings over a pipe.
 
 static void recorder_start();
+// The recorder and the webcam, once the first-run setup is done: at start, or as the setup ends
+static void recording_begin();
 static void recorder_stop();
 static void recorder_wake();
 static void recorder_set_paused(bool paused);
