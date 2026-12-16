@@ -7249,11 +7249,8 @@ static void screen_timeline()
         };
         glyph(y_video, video_h, ICON_VIDEO);
         glyph(y_game, game_h, ICON_GAME);
-        if (narrow) glyph(y_saved, saved_h, ICON_SAVE);
-        else {
-            dl->AddText(ImVec2(tx + 22 * s, floorf(y_game + (game_h - sh) / 2)), col32(COL_DIM), "Game");
-            dl->AddText(ImVec2(tx + 22 * s, floorf(y_saved + (saved_h - sh) / 2)), col32(COL_DIM), "Saved");
-        }
+        glyph(y_saved, saved_h, ICON_SAVE); // the saves' row has its icon only, no word beside its clips
+        if (!narrow) dl->AddText(ImVec2(tx + 22 * s, floorf(y_game + (game_h - sh) / 2)), col32(COL_DIM), "Game");
         row_tip(y_saved, saved_h, "Saved");
         row_tip(y_game, game_h, "Game");
         row_tip(y_video, video_h, "Video");
