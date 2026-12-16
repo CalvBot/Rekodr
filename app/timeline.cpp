@@ -5793,7 +5793,7 @@ static i32 tl_data_runs(const Layer &l, const TlCanvas &c, i64 open_end, i64 col
 // held between TL_APP_CHROMA_MIN and _MAX so a vivid icon still reads as its colour and none glows. An icon with
 // less chroma than TL_APP_GREY_BELOW, or none, gives a neutral grey at the same lightness.
 enum TlAppRow { TL_APP_GAME, TL_APP_FRONT };
-static const f64 TL_APP_L[2] = {0.58, 0.68};
+static const f64 TL_APP_L[2] = {0.42, 0.54};
 static const f64 TL_APP_CHROMA_MIN = 0.07, TL_APP_CHROMA_MAX = 0.15, TL_APP_GREY_BELOW = 0.035;
 static const f64 TL_APP_HOVER_L = 0.05; // a hovered Front window block, this much lighter
 
