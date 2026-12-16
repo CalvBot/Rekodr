@@ -1139,7 +1139,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
                 fabs(e.ikeys[k].t - s_now) < ed_key_tol())
                 here = k;
         ImGui::SetCursorScreenPos(ImVec2(gx + fh + kit_px(2), by));
-        kit_next_tip(here >= 0 ? "Delete this key" : "Add a key at the playhead");
+        kit_next_tip(here >= 0 ? "Delete this key" : "Add a key at the playhead", here >= 0 ? "Del or Backspace" : 0);
         if (kit_icon_button(here >= 0 ? ICON_DELETE : ICON_ADD, "##key", KIT_GHOST, pic_now >= 0)) {
             if (here >= 0) {
                 ed.adv_key = here;
@@ -1369,16 +1369,16 @@ static void adv_edit_panel(f32 w)
     {
         f32 sp = ImGui::GetStyle().ItemSpacing.x, bw3 = (w - 2 * sp) / 3;
         i32 idx[EDIT_MAX_ITEMS];
-        kit_next_tip("Split at the playhead", "S");
         if (kit_button("Split", KIT_GHOST, ImVec2(bw3, 0), adv_targets(u, idx) > 0)) adv_split(u);
+        kit_tip("Split at the playhead", "S");
         ImGui::SameLine();
         bool linked = adv_sel_linked();
         if (kit_button(linked ? ICON_LINK "  Unlink" : ICON_LINK "  Link", KIT_GHOST, ImVec2(bw3, 0),
                        linked ? ed.adv_sel_count > 0 : ed.adv_sel_count > 1))
             adv_link_selected(!linked);
         ImGui::SameLine();
-        kit_next_tip("Delete the selected items", "Del");
         if (kit_button(ICON_DELETE "  Delete", KIT_GHOST, ImVec2(bw3, 0), ed.adv_sel_count > 0)) adv_delete_selected();
+        kit_tip("Delete the selected items", "Del or Backspace");
     }
     ImGui::Dummy(ImVec2(1, kit_px(8)));
 }

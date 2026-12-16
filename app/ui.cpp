@@ -1412,8 +1412,10 @@ static f32 kit_keycap(ImDrawList *dl, f32 x, f32 y, const char *s, const char *e
     return cw;
 }
 
-// A tooltip for the item just drawn: what it does and, if it has one, its key ("Space", "Ctrl+F") as caps. Shown only
-// with Options > General > Tooltips on; that switch is the one place tooltips are turned off.
+// A tooltip for the item just drawn: what it does and, if it has one, its key ("Space", "Ctrl+F") as caps, with
+// " or " between alternatives ("Shift+Left or J"). A line break in both gives a row each: "Zoom in\nZoom out" with
+// "+\n-"; a row with no key has an empty line. Shown only with Options > General > Tooltips on; that switch is the
+// one place tooltips are turned off.
 static void kit_tip_show(const char *what, const char *keys);
 
 static void kit_tip(const char *what, const char *keys)
@@ -1441,30 +1443,59 @@ static void kit_tip_rect(ImVec2 a, ImVec2 b, const char *what, bool always = fal
 
 static void kit_tip_show(const char *what, const char *keys)
 {
+    // A row per line of `what`, its keys the same line of `keys` ("" for none), lined up in a column after the
+    // widest; " or " between alternatives, drawn as a dim "or" between their caps
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kit_px(10), kit_px(7)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, kit_px(7));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, rgb(COL_PANEL2));
     if (ImGui::BeginTooltip()) {
         ImGui::PushFont(g_font_small);
-        f32 cap_h = ImGui::GetTextLineHeight() + kit_px(8);
+        f32 cap_h = ImGui::GetTextLineHeight() + kit_px(8), or_w = ImGui::CalcTextSize("or").x;
         ImGui::PopFont();
+        ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 a = ImGui::GetCursorScreenPos();
-        f32 th = ImGui::GetTextLineHeight(), h = keys ? fmaxf(th, cap_h) : th;
-        ImGui::SetCursorScreenPos(ImVec2(a.x, a.y + floorf((h - th) / 2)));
-        ImGui::TextUnformatted(what);
-        f32 x = a.x + ImGui::CalcTextSize(what).x + kit_px(10);
-        if (keys) {
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            for (const char *p = keys; *p;) {
-                const char *q = p;
-                while (*q && !(*q == '+' && q > p)) q++; // "Ctrl++" is Ctrl and +
-                x += kit_keycap(dl, x, a.y, p, q) + kit_px(3);
-                p = *q ? q + 1 : q;
-            }
+        f32 th = ImGui::GetTextLineHeight(), h = keys ? fmaxf(th, cap_h) : th, gap = kit_px(3);
+        auto line_end = [](const char *p) { return p + strcspn(p, "\n"); };
+        f32 text_w = 0;
+        i32 rows = 0;
+        for (const char *p = what;; p = line_end(p) + 1) {
+            text_w = fmaxf(text_w, ImGui::CalcTextSize(p, line_end(p)).x);
+            rows++;
+            if (!*line_end(p)) break;
         }
-        ImGui::SetCursorScreenPos(a);
-        ImGui::Dummy(ImVec2(x - a.x - (keys ? kit_px(3) : kit_px(10)), h));
+        f32 kx = a.x + text_w + kit_px(10), right = a.x + text_w;
+        const char *k = keys;
+        i32 r = 0;
+        for (const char *p = what;; p = line_end(p) + 1, r++) {
+            f32 y = a.y + r * (h + gap);
+            dl->AddText(ImVec2(a.x, y + floorf((h - th) / 2)), ImGui::GetColorU32(ImGuiCol_Text), p, line_end(p));
+            if (k) {
+                const char *ke = line_end(k), *alt = k;
+                f32 x = kx;
+                while (alt < ke) {
+                    const char *ae = alt; // this alternative's end: " or " or the line's
+                    while (ae < ke && !(ae + 4 <= ke && !strncmp(ae, " or ", 4))) ae++;
+                    for (const char *c = alt; c < ae;) {
+                        const char *q = c;
+                        while (q < ae && !(*q == '+' && q > c)) q++; // "Ctrl++" is Ctrl and +
+                        x += kit_keycap(dl, x, y, c, q) + kit_px(3);
+                        c = q < ae ? q + 1 : q;
+                    }
+                    if (ae >= ke) break;
+                    ImGui::PushFont(g_font_small);
+                    dl->AddText(ImVec2(x + kit_px(2), y + floorf((cap_h - ImGui::GetTextLineHeight()) / 2)),
+                                col32(COL_DIM), "or");
+                    ImGui::PopFont();
+                    x += or_w + kit_px(7);
+                    alt = ae + 4;
+                }
+                right = fmaxf(right, x - kit_px(3));
+                k = *ke ? ke + 1 : ke;
+            }
+            if (!*line_end(p)) break;
+        }
+        ImGui::Dummy(ImVec2(right - a.x, rows * h + (rows - 1) * gap));
         ImGui::EndTooltip();
     }
     ImGui::PopStyleColor();

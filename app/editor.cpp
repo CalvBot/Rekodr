@@ -2197,7 +2197,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
         }
         i32 here = ln_key_at(ed.edit, l, p.pos);
         ImGui::SetCursorScreenPos(ImVec2(gx + 2 * (fh + kit_px(2)), by));
-        kit_next_tip(here >= 0 ? "Delete this key" : "Add a key at the playhead");
+        kit_next_tip(here >= 0 ? "Delete this key" : "Add a key at the playhead", here >= 0 ? "Del or Backspace" : "K");
         if (kit_icon_button(here >= 0 ? ICON_DELETE : ICON_ADD, "##key", KIT_GHOST, here >= 0 || ln_count(ed.edit, l) < ln_cap(l))) {
             if (here >= 0) {
                 ln_erase(ed.edit, l, here, &ed.sel[l]);
@@ -3517,7 +3517,8 @@ static void screen_editor()
     f32 pad = kit_px(8), y = r0.y + (bar_h - fh) / 2;
     ImGui::SetCursorScreenPos(ImVec2(r0.x + pad, y));
     bool stopped = adv_on() ? !ed.adv_playing : p.paused;
-    kit_next_tip(stopped ? "Play" : "Pause", "Space");
+    kit_next_tip(stopped ? "Play\nStep a frame\nTo the next key or cut" : "Pause\nStep a frame\nTo the next key or cut",
+                 "Space\n, or .\nLeft or Right");
     if (kit_icon_button(stopped ? ICON_PLAY : ICON_PAUSE, "##play", KIT_PRIMARY)) ed_toggle();
     f64 dur = ed_duration(), alen = ed_axis_len();
     char t1[32];
@@ -3532,10 +3533,14 @@ static void screen_editor()
     bool zoom_fits = zoom_r + kit_px(6) <= x_clear;
     if (zoom_fits) {
         ImGui::SetCursorScreenPos(ImVec2(x, y));
-        kit_next_tip("Zoom out", "-");
+        kit_next_tip("Zoom out\nWhole clip, again: back\nZoom to in and out\nClose around the playhead"
+                     "\nZoom around the mouse\nZoom around the playhead",
+                     "-\n\\\nCtrl+\\\nShift+\\\nAlt+Wheel\nAlt+Shift+Wheel");
         if (kit_icon_button(ICON_ZOOM_OUT, "##view_out", KIT_GHOST, ed.view_span < alen)) ed_view_zoom(2, ed.view_from + ed.view_span / 2);
         ImGui::SameLine(0, kit_px(2));
-        kit_next_tip("Zoom in", "+");
+        kit_next_tip("Zoom in\nWhole clip, again: back\nZoom to in and out\nClose around the playhead"
+                     "\nZoom around the mouse\nZoom around the playhead",
+                     "+\n\\\nCtrl+\\\nShift+\\\nAlt+Wheel\nAlt+Shift+Wheel");
         if (kit_icon_button(ICON_ZOOM_IN, "##view_in", KIT_GHOST, ed.view_span > 0.51)) ed_view_zoom(0.5, ed.view_from + ed.view_span / 2);
     }
     {

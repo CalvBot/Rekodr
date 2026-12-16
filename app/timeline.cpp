@@ -7827,7 +7827,8 @@ static void screen_timeline()
         x += fh + 12 * s;
         // A time in the bar (the playhead's, In, Out), showing `shown`: a click turns it into a box to type a time in,
         // in its place. True while the box is there, so the caller leaves the text out.
-        auto time_slot = [&](i32 what, f32 at, f32 w, i64 value, bool on, const char *tip, const char *shown) {
+        auto time_slot = [&](i32 what, f32 at, f32 w, i64 value, bool on, const char *tip, const char *shown,
+                             const char *tip_keys = 0) {
             if (g_tl_edit.what == what) return true;
             ImGui::SetCursorScreenPos(ImVec2(at - 6 * s, ty));
             ImGui::PushID(what);
@@ -7835,7 +7836,7 @@ static void screen_timeline()
             if (g_tl_time_show && what == TL_EDIT_IN && on) click = true, g_tl_time_show = false;
             ImGui::PopID();
             if (!on) return false;
-            kit_tip(tip);
+            kit_tip(tip, tip_keys);
             if (ImGui::IsItemHovered())
                 dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), col32(COL_HOVER), 6 * s);
             if (!click) return false;
@@ -8004,10 +8005,15 @@ static void screen_timeline()
         f32 x_fit = x_in - 6 * s - ImGui::CalcTextSize("In").x - 12 * s - fh;
         bool all_next = tl_fit_next_all(has_sel);
         ImGui::SetCursorScreenPos(ImVec2(x_fit, ty));
-        kit_next_tip(all_next ? "Show the whole timeline" : "Zoom to In/Out", all_next ? "\\" : "Ctrl+\\");
+        kit_next_tip(all_next ? "Show the whole timeline\nZoom to In/Out\nClose around the playhead\nZoom in\nZoom out"
+                                "\nZoom around the mouse\nZoom around the playhead"
+                              : "Zoom to In/Out\nShow the whole timeline\nClose around the playhead\nZoom in\nZoom out"
+                                "\nZoom around the mouse\nZoom around the playhead",
+                     all_next ? "\\\nCtrl+\\\nShift+\\\n+\n-\nAlt+Wheel\nAlt+Shift+Wheel"
+                              : "Ctrl+\\\n\\\nShift+\\\n+\n-\nAlt+Wheel\nAlt+Shift+Wheel");
         if (kit_icon_button(all_next ? ICON_ZOOM_ALL : ICON_ZOOM_SEL, "##fit_sel")) tl_fit_press(b, has_sel, now);
         ImGui::SetCursorScreenPos(ImVec2(x_clear, ty));
-        kit_next_tip("Clear the selection");
+        kit_next_tip("Clear the selection", "Esc");
         if (kit_icon_button(ICON_CLOSE, "##clear", KIT_GHOST, has_sel)) tl.sel_in = tl.sel_out = 0;
         {
             char a[24] = "--:--:--.---", z[24] = "--:--:--.---";
@@ -8015,8 +8021,11 @@ static void screen_timeline()
                 tl_clock_ms(tl.sel_in, a, sizeof a);
                 tl_clock_ms(tl.sel_out, z, sizeof z);
             }
-            bool typing_in = time_slot(TL_EDIT_IN, x_in, time_w, tl.sel_in, has_sel, "Set In", a);
-            bool typing_out = time_slot(TL_EDIT_OUT, x_out, time_w, tl.sel_out, has_sel, "Set Out", z);
+            bool typing_in =
+                time_slot(TL_EDIT_IN, x_in, time_w, tl.sel_in, has_sel, "Set In\nIn at the playhead", a, "\nI or Q");
+            bool typing_out =
+                time_slot(TL_EDIT_OUT, x_out, time_w, tl.sel_out, has_sel, "Set Out\nOut at the playhead", z,
+                          "\nO or E");
             u32 ink = has_sel ? COL_TEXT : COL_FAINT;
             f32 lw = ImGui::CalcTextSize("In").x;
             dl->AddText(ImVec2(x_in - 6 * s - lw, mid), col32(COL_DIM), "In");
