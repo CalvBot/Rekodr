@@ -3095,6 +3095,8 @@ static void options_clip_audio(Config &c)
     }
 }
 
+static void opt_recording_sessions(Config &c); // below
+
 static void options_recording()
 {
     Config &c = g_app.config;
@@ -3415,6 +3417,7 @@ static void options_recording()
         }
     }
     opt_card_end();
+    opt_recording_sessions(c);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -4957,25 +4960,71 @@ static bool opt_storage_head(const char *id, LinkHost host, const char *name, co
 }
 
 // Cloudflare: the player's own R2 storage bucket. Signed out, its card is the sign-in button and the beta notice under
-// it. Signed in, the head has Set up again, Remove from Cloudflare and Sign out (Cancel while the browser is out), and
-// the card opens to the space, the month's reads, today's page requests, clip page updates and, last, the Advanced
-// rows.
-// The links' name, rekodr.<name>.workers.dev, and Change link name, which opens the address window as a change
-// (r2_address_change_open), which says what a new name stops. Links on a domain of the player's own have no such
-// name: the button is off.
+// it. Signed in, the head has Sign out (Cancel while the browser is out), and the card opens to the space, the
+// month's reads, today's page requests, the link name, clip page updates and, last, the Advanced rows: the reads
+// limit, links as pages or files, Change link name, Set up again and Remove Rekodr from Cloudflare.
+// The links' name, rekodr.<name>.workers.dev; changed in the Advanced rows
 static void opt_link_name_row()
 {
     const char *url = g_app.config.r2_public_url;
     bool named = r2_ready() && r2_link_name(url)[0];
-    const char *words = "Change link name";
+    opt_row_begin("Link name", named ? url + 8 : "Not set up", 0);
+    opt_row_end();
+}
+
+// The Advanced rows' buttons: a row with the button's words on its right. True when pressed.
+static bool opt_r2_button_row(const char *name, const char *sub, const char *words, const char *id, KitKind kind,
+                              bool enabled)
+{
     f32 bw = text_w(g_font, words) + dp(32);
-    opt_row_begin("Link name", named ? url + 8 : "Not set up", bw);
-    if (kit_button("Change link name##r2linkname", KIT_SECONDARY, ImVec2(bw, 0), named)) {
+    opt_row_begin(name, sub, bw);
+    char label[96];
+    snprintf(label, sizeof label, "%s%s", words, id);
+    bool pressed = kit_button(label, kind, ImVec2(bw, 0), enabled);
+    kit_outline_item();
+    opt_row_end();
+    return pressed;
+}
+
+// Cloudflare's Advanced rows, under the Advanced link
+static void opt_r2_advanced_rows(const R2Status &st, bool in)
+{
+    Config &c = g_app.config;
+    bool waiting = st.state == R2_SETUP_WAITING;
+    opt_read_cap_row();
+    // Links: a page that plays the clip, or the .mp4 itself (share_link_page)
+    static const char *const kinds[] = {"Clip pages", "Video files"};
+    static const char *const kind_notes[] = {"A link opens a page that plays the clip, with its card",
+                                             "A link is the .mp4 itself"};
+    i32 kind = c.share_link_page ? 0 : 1;
+    if (opt_row_combo("Links are", kind_notes[kind], "##r2linkkind", kinds, kind_notes, COUNT(kinds), &kind, dp(360))) {
+        c.share_link_page = kind == 0;
+        log_line("options: links are %s", c.share_link_page ? "clip pages" : "video files");
+        options_apply(0);
+    }
+    // The address window as a change, which says what a new name stops (r2_address_change_open). Links on a domain of
+    // the player's own have no such name: the button is off.
+    bool named = r2_ready() && r2_link_name(c.r2_public_url)[0];
+    if (opt_r2_button_row("Change link name", "Links made before stop working", "Change link name", "##r2linkname",
+                          KIT_SECONDARY, named)) {
         dev_click("options", "r2 change link name");
         r2_address_change_open();
     }
-    kit_outline_item();
-    opt_row_end();
+    if (opt_r2_button_row("Set up again", "Puts the bucket and the clip page's Worker back as Rekodr sets them up",
+                          "Set up again", "##r2again", KIT_SECONDARY,
+                          in && st.state != R2_SETUP_BUSY && st.state != R2_SETUP_NO_TOKEN_SCOPE && !waiting)) {
+        log_line("options: R2 set up again");
+        r2_setup_again();
+    }
+    R2RemoveState rs = r2_removal().state;
+    const char *rm = rs == R2_RM_NONE ? "Remove" : "Removing";
+    if (opt_r2_button_row("Remove Rekodr from Cloudflare", "Its bucket, Worker and keys, and every link", rm,
+                          "##r2remove", rs == R2_RM_STOPPED ? KIT_DANGER : KIT_SECONDARY,
+                          (in || rs != R2_RM_NONE) && (rs != R2_RM_NONE || (st.state != R2_SETUP_BUSY && !waiting)))) {
+        dev_click("options", "r2 remove");
+        ImGui::OpenPopup("r2 remove");
+    }
+    r2_remove_popup();
 }
 
 static void opt_storage_cloudflare()
@@ -4988,36 +5037,14 @@ static void opt_storage_cloudflare()
         g_opt_show_r2 = false;
     }
     R2Status st = r2_status();
-    bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
-    bool in = signed_in || has;
-    f32 fh = ImGui::GetFrameHeight(), gap = dp(8), ig = dp(4);
-    f32 mw = text_w(g_font_bold, "Sign in with Cloudflare") + dp(36), right = mw + gap + fh * 2 + ig;
+    bool in = r2_signed_in() || r2_has_token();
+    f32 mw = text_w(g_font_bold, "Sign in with Cloudflare") + dp(36), right = mw;
     char text[400];
     u32 col = r2_account_line(st, text, sizeof text);
     bool quiet = st.state == R2_SETUP_IDLE; // "Set up" or "Not set up": the card says that already
     bool rows = opt_storage_head("r2", HOST_R2, "Cloudflare", "https://developers.cloudflare.com/r2/pricing/",
                                  quiet ? 0 : text, col, in, &open, right);
-    f32 x = g_row.x1 - right, y = opt_row_frame_y();
-    if (in) {
-        ImGui::SetCursorScreenPos(ImVec2(x, y));
-        kit_next_tip("Set up again");
-        if (kit_icon_button(ICON_REFRESH, "##r2again", KIT_GHOST,
-                            st.state != R2_SETUP_BUSY && st.state != R2_SETUP_NO_TOKEN_SCOPE && !waiting)) {
-            log_line("options: R2 set up again");
-            r2_setup_again();
-        }
-    }
-    R2RemoveState rs = r2_removal().state;
-    if (in || rs != R2_RM_NONE) {
-        ImGui::SetCursorScreenPos(ImVec2(x + fh + ig, y));
-        kit_next_tip(rs == R2_RM_NONE ? "Remove Rekodr from Cloudflare" : "Removing Rekodr from Cloudflare");
-        if (kit_icon_button(ICON_DELETE, "##r2remove", rs == R2_RM_STOPPED ? KIT_DANGER : KIT_GHOST,
-                            rs != R2_RM_NONE || (st.state != R2_SETUP_BUSY && !waiting))) {
-            dev_click("options", "r2 remove");
-            ImGui::OpenPopup("r2 remove");
-        }
-    }
-    r2_remove_popup();
+    f32 y = opt_row_frame_y();
     ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - mw, y));
     r2_account_button("options", "Sign in with Cloudflare", mw);
     opt_row_end();
@@ -5061,7 +5088,7 @@ static void opt_storage_cloudflare()
                         col32(hot ? COL_TEXT : COL_DIM, 0.5f));
         }
         opt_row_end();
-        if (advanced) opt_read_cap_row();
+        if (advanced) opt_r2_advanced_rows(st, in);
     }
     opt_card_end();
 }
@@ -6909,7 +6936,7 @@ static void opt_watch_rows(Config &c)
     }
 }
 
-static bool g_opt_show_folders; // "show folders": General scrolled to its Folders
+static bool g_opt_show_folders; // "show folders": Storage scrolled to its Folders
 static bool g_opt_show_row_colours; // "show timeline-colours": General scrolled to its Timeline colours
 static bool g_opt_show_startup; // "show startup": General scrolled to its Startup
 static bool g_opt_show_reset;   // "show reset-settings": General's Startup with Reset all settings' confirm open
@@ -7085,7 +7112,7 @@ static void opt_general_look(Config &c)
     opt_sounds_card(c);
 }
 
-static void opt_general_sessions(Config &c)
+static void opt_recording_sessions(Config &c)
 {
     opt_section("SESSIONS");
     opt_card_begin();
@@ -7102,7 +7129,7 @@ static void opt_general_sessions(Config &c)
     opt_card_end();
 }
 
-static void opt_general_folders(Config &c)
+static void opt_storage_folders(Config &c)
 {
     if (g_opt_show_folders) { // "show folders": scrolled to here, once
         ImGui::SetScrollHereY(0);
@@ -7112,6 +7139,43 @@ static void opt_general_folders(Config &c)
     opt_card_begin();
     if (opt_row_folder("Save folder", "Clips and sessions, in a folder per year", "save", &c.save_dir, app_folder_in))
         options_apply(0);
+    opt_buffer_row(c);
+    opt_old_buffer_rows();
+    if (opt_row_folder("Playback cache", "Where the editor keeps its webcam copies; a fast drive starts sooner",
+                       "play", &c.play_dir, app_folder_in))
+        options_apply(0);
+    opt_watch_rows(c);
+    {
+        char held[32], sub[160];
+        bytes_text((i64)g_lib_folder_bytes, held, sizeof held);
+        snprintf(sub, sizeof sub, "The Library warns past this. They hold %s now; nothing is deleted. 0 = never", held);
+        if (opt_row_f32("Warn when clips pass", sub, "##folderwarn", &c.folder_warn_gb, 0, 100000, "GB")) {
+            log_line("options: warn past %g GB of clips", c.folder_warn_gb);
+            options_apply(0);
+        }
+    }
+    if (opt_row_f32("Keep share copies for",
+                    "Share's small copies go this long after they were last shared. Clips stay", "##share",
+                    &c.share_keep_days, 0.1, 365, "days")) {
+        log_line("options: share copies kept %g days", c.share_keep_days);
+        options_apply(0);
+    }
+    opt_copies_row();
+    opt_row_begin("Keep clips at",
+                  "Lower makes smaller files, once no game is played. A game can have its own, in Apps",
+                  kit_chip_row_w(SAVE_H_CHIPS + 1, COUNT(SAVE_H_CHIPS) - 1));
+    if (save_h_chips("keep", false, &c.save_h)) {
+        log_line("options: clips kept at %d (0 = as recorded)", c.save_h);
+        options_apply(0);
+    }
+    opt_row_end();
+    opt_card_end();
+}
+
+static void opt_storage_names(Config &c)
+{
+    opt_section("FILE NAMES");
+    opt_card_begin();
     // What clips and what sessions are named, each its own template: with what a save of the game in front would be
     // called now under the name, and a line of chips under the field that add the game, the date or the time to its
     // end (the last one puts the default back)
@@ -7159,66 +7223,6 @@ static void opt_general_folders(Config &c)
             library_rescan(); // names are read with the template
         }
         ImGui::PopID();
-    }
-    opt_buffer_row(c);
-    opt_old_buffer_rows();
-    if (opt_row_folder("Playback cache", "Where the editor keeps its webcam copies; a fast drive starts sooner",
-                       "play", &c.play_dir, app_folder_in))
-        options_apply(0);
-    opt_watch_rows(c);
-    {
-        char held[32], sub[160];
-        bytes_text((i64)g_lib_folder_bytes, held, sizeof held);
-        snprintf(sub, sizeof sub, "The Library warns past this. They hold %s now; nothing is deleted. 0 = never", held);
-        if (opt_row_f32("Warn when clips pass", sub, "##folderwarn", &c.folder_warn_gb, 0, 100000, "GB")) {
-            log_line("options: warn past %g GB of clips", c.folder_warn_gb);
-            options_apply(0);
-        }
-    }
-    if (opt_row_f32("Keep share copies for", "Share's small copies go this long after they were last shared. Clips stay", "##share", &c.share_keep_days, 0.1, 365, "days")) {
-        log_line("options: share copies kept %g days", c.share_keep_days);
-        options_apply(0);
-    }
-    opt_copies_row();
-    opt_row_begin("Keep clips at", "Lower makes smaller files, once no game is played. A game can have its own, in Apps",
-                  kit_chip_row_w(SAVE_H_CHIPS + 1, COUNT(SAVE_H_CHIPS) - 1));
-    if (save_h_chips("keep", false, &c.save_h)) {
-        log_line("options: clips kept at %d (0 = as recorded)", c.save_h);
-        options_apply(0);
-    }
-    opt_row_end();
-    opt_card_end();
-}
-
-static void opt_general_audio_previews(Config &c)
-{
-    // The editor's waveforms, cached so a file opens with them at once. Counted when the section comes into view
-    // and after a clear, not every frame.
-    opt_section("AUDIO PREVIEWS");
-    static i32 wave_files, wave_read_frame;
-    static u64 wave_bytes;
-    i32 wave_frame = ImGui::GetFrameCount();
-    if (!wave_read_frame || wave_frame - wave_read_frame > 1) wave_cache_stats(&wave_files, &wave_bytes);
-    wave_read_frame = wave_frame;
-    opt_card_begin();
-    {
-        char sub[96], size[24];
-        fmt_size(wave_bytes, size, sizeof size);
-        if (wave_files) snprintf(sub, sizeof sub, "Waveforms of %d file%s, %s", wave_files, wave_files == 1 ? "" : "s", size);
-        else str_set(sub, "None cached");
-        f32 cw = text_w(g_font, "Clear") + dp(32);
-        opt_row_begin("Cached waveforms", sub, cw);
-        if (kit_button("Clear##wavecache", KIT_SECONDARY, ImVec2(cw, 0), wave_files > 0)) {
-            i32 gone = wave_cache_clear(0);
-            log_line("options: cleared %d audio previews", gone);
-            wave_cache_stats(&wave_files, &wave_bytes);
-        }
-        opt_row_end();
-    }
-    if (opt_row_f32("Keep for", "Ones not opened in this long are deleted; 0 keeps them", "##wavekeep",
-                    &c.wave_keep_days, 0, 3650, "days")) {
-        log_line("options: audio previews kept %g days", c.wave_keep_days);
-        options_apply(0);
     }
     opt_card_end();
 }
@@ -7296,7 +7300,7 @@ static void opt_general_games(Config &c)
     opt_card_end();
 }
 
-static void opt_general_backup(Config &c)
+static void opt_storage_backup(Config &c)
 {
     // Backup: a copy of clips (and sessions) on another drive or a NAS (backup.cpp). The status line moves while it runs.
     opt_section("BACKUP");
@@ -7872,20 +7876,27 @@ static void opt_general_about(Config &c)
     opt_card_end(0);
 }
 
+// General: what is about the app itself. Where things are kept is Storage's.
 static void options_general()
 {
     Config &c = g_app.config;
     opt_general_look(c);
-    opt_general_sessions(c);
-    opt_general_folders(c);
-    opt_general_audio_previews(c);
     opt_general_privacy(c);
     opt_general_games(c);
-    opt_general_backup(c);
     opt_general_startup();
     opt_general_troubleshooting(c);
     opt_general_feedback(c);
     opt_general_about(c);
+}
+
+// Storage: where clips, sessions, the buffer and copies are kept and for how long, what saves are named, and the
+// backup
+static void options_storage()
+{
+    Config &c = g_app.config;
+    opt_storage_folders(c);
+    opt_storage_names(c);
+    opt_storage_backup(c);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -7897,7 +7908,7 @@ static void options_search(const char *const *names, const char *const *icons)
     s = {};
     s.on = true;
     s.q = g_app.options.find;
-    static const i32 pages[] = {OPT_RECORDING, OPT_HOTKEYS, OPT_INTEGRATIONS, OPT_AUTOMARKS, OPT_GENERAL};
+    static const i32 pages[] = {OPT_GENERAL, OPT_RECORDING, OPT_HOTKEYS, OPT_INTEGRATIONS, OPT_AUTOMARKS, OPT_STORAGE};
     for (i32 t : pages) {
         s.page = names[t];
         s.icon = icons[t];
@@ -7911,6 +7922,7 @@ static void options_search(const char *const *names, const char *const *icons)
         case OPT_INTEGRATIONS: options_integrations(); break;
         case OPT_AUTOMARKS: options_automarks(); break;
         case OPT_GENERAL: options_general(); break;
+        case OPT_STORAGE: options_storage(); break;
         default: break;
         }
         opt_show();
@@ -7946,9 +7958,11 @@ static void screen_options()
     // The sections down the left, like the Library's list: docked to the window's left edge from the top bar to the
     // bottom, a row each with its icon, the current one lit, Apps with how many apps wait to be sorted. The page
     // is right of it, in the screen's usual padding (the Options screen has none of its own, as the Library).
-    static const char *names[OPT_TAB_COUNT] = {"Apps", "Recording", "Hotkeys", "Integrations", "Auto markers", "General"};
-    static const char *icons[OPT_TAB_COUNT] = {ICON_APPS, ICON_VIDEO, ICON_KEYBOARD, ICON_LINK, ICON_PIN, ICON_SLIDERS};
-    if (o.tab < 0 || o.tab >= OPT_TAB_COUNT) o.tab = OPT_APPS;
+    static const char *names[OPT_TAB_COUNT] = {"General", "Apps", "Recording", "Hotkeys", "Integrations",
+                                               "Auto markers", "Storage"};
+    static const char *icons[OPT_TAB_COUNT] = {ICON_SLIDERS, ICON_APPS, ICON_VIDEO, ICON_KEYBOARD, ICON_LINK, ICON_PIN,
+                                               ICON_FOLDER};
+    if (o.tab < 0 || o.tab >= OPT_TAB_COUNT) o.tab = OPT_GENERAL;
     i32 new_apps = 0;
     for (i32 i = 0; i < g_app.config.app_count; i++) // as the New chip counts: not ones a folder rule sorts
         new_apps += app_category(g_app.config, g_app.config.apps[i]) == CAT_NONE;
@@ -8010,6 +8024,7 @@ static void screen_options()
     case OPT_INTEGRATIONS: options_integrations(); break;
     case OPT_AUTOMARKS: options_automarks(); break;
     case OPT_GENERAL: options_general(); break;
+    case OPT_STORAGE: options_storage(); break;
     default: break;
     }
     scrolls = ImGui::GetScrollMaxY() > 0;

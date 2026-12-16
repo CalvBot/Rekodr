@@ -713,6 +713,9 @@ static void wave_cache_stats(i32 *files, u64 *bytes)
     FindClose(f);
 }
 
+// Cached waveforms not opened in this long are deleted when the editor opens a file
+static const f64 WAVE_KEEP_DAYS = 30;
+
 // Deletes the audio previews in thumbs not used in `days` (all of them when days <= 0). Returns how many went.
 static i32 wave_cache_clear(f64 days)
 {

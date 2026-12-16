@@ -336,11 +336,11 @@ static const ShowPage SHOW_PAGES[] = {
          g_opt_show_rust = true;
          return true;
      }},
-    // General, scrolled to its Folders
+    // Storage, scrolled to its Folders
     {"folders", false,
      [](char *) {
          ui_show(SCREEN_OPTIONS);
-         g_app.options.tab = OPT_GENERAL;
+         g_app.options.tab = OPT_STORAGE;
          g_opt_show_folders = true;
          return true;
      }},
@@ -356,7 +356,7 @@ static const ShowPage SHOW_PAGES[] = {
     {"old-buffer", true,
      [](char *arg) {
          ui_show(SCREEN_OPTIONS);
-         g_app.options.tab = OPT_GENERAL;
+         g_app.options.tab = OPT_STORAGE;
          g_opt_show_folders = true;
          g_ob_show = !strcmp(arg, "old-buffer-delete") ? 2 : !strcmp(arg, "old-buffer-use") ? 3 : 1;
          return true;
@@ -394,8 +394,8 @@ static void show_page(char *arg)
             break;
         }
     if (!shown) {
-        static const char *const tabs[OPT_TAB_COUNT] = {"apps", "recording", "hotkeys", "integrations", "auto-markers",
-                                                        "general"};
+        static const char *const tabs[OPT_TAB_COUNT] = {"general", "apps", "recording", "hotkeys", "integrations",
+                                                        "auto-markers", "storage"};
         i32 t = -1;
         for (i32 i = 0; i < COUNT(tabs); i++)
             if (!strcmp(arg, tabs[i])) t = i;

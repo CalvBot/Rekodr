@@ -488,7 +488,6 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
     num("ach_rarer", c.ach_rarer);
     num("folder_warn_gb", c.folder_warn_gb);
     num("share_keep_days", c.share_keep_days);
-    num("wave_keep_days", c.wave_keep_days);
     num("card_width", c.card_width);
     num("mics_added", c.input_count);
     num("hotkeys", c.hotkey_count);

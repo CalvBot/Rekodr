@@ -401,7 +401,6 @@ struct Config {
     f32 folder_warn_gb;  // the Library warns once its clips and sessions hold more than this; 0 = never. Nothing
                          // is deleted (500)
     f32 share_keep_days; // share copies older than this are cleared from %TEMP%\Rekodr\share (7)
-    f32 wave_keep_days;  // audio previews (waveforms) not opened for this long are deleted, 0 = kept (30)
     i32 wave_ms;         // Waveform detail: a waveform value's span in ms, one of WAVE_MS_CHOICES (1)
 
     bool tooltips;     // hovering a control shows what it does and its key (asked in the first-run setup)
@@ -1396,7 +1395,7 @@ static void sessions_on_game(const char *exe); // audio.cpp tells sessions.cpp t
 // options.cpp: every setting. Lists are paged and their order is frozen while Options is open, so a row never
 // moves under the mouse after a click (sorting a new app doesn't send it to another page).
 enum OptionsTab : u8 {
-    OPT_APPS, OPT_RECORDING, OPT_HOTKEYS, OPT_INTEGRATIONS, OPT_AUTOMARKS, OPT_GENERAL,
+    OPT_GENERAL, OPT_APPS, OPT_RECORDING, OPT_HOTKEYS, OPT_INTEGRATIONS, OPT_AUTOMARKS, OPT_STORAGE,
     OPT_TAB_COUNT,
 };
 

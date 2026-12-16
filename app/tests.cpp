@@ -4319,7 +4319,7 @@ TEST(test_telemetry)
           strstr(out, "\"hotkey_changed\":false") && strstr(out, "\"save_dir_changed\":false") && strstr(out, "\"r2_set\":false,") && strstr(out, "\"uploaders_set\":false}"));
         i32 names = 0;
         for (const char *p = out; *p; p++) names += *p == ':';
-        T(names == 71);
+        T(names == 70);
         swprintf(s.save_dir.s, MAX_PATH, L"D:\\Secret Folder");
         str_set(s.hotkeys[0].keys.s, "Ctrl+F9");
         str_set(s.sgdb_key, "abcdef0123456789");

@@ -402,7 +402,6 @@ static void config_defaults(Config *c, const Paths &paths)
     c->backup_cap_gb = -1;
     c->scrub_cache_mb = SCRUB_CACHE_DEFAULT_MB;
     c->r2_read_rate = 1000000;
-    c->wave_keep_days = 30;
     c->wave_ms = 1;
     c->game_lookup = true;
     c->auto_update = true;
@@ -1243,7 +1242,6 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "session_min_length_min")) real(&c->session_min_length_min);
     else if (!strcmp(key, "share_keep_days")) real(&c->share_keep_days);
     else if (!strcmp(key, "folder_warn_gb")) real(&c->folder_warn_gb);
-    else if (!strcmp(key, "wave_keep_days")) real(&c->wave_keep_days);
     else if (!strcmp(key, "wave_ms")) c->wave_ms = atoi(value);
     else if (!strcmp(key, "game_lookup")) c->game_lookup = atoi(value) != 0;
     else if (!strcmp(key, "steam_type_check")) boolean(&c->steam_type_check);
@@ -1554,7 +1552,7 @@ static void config_write(const Config &c, FILE *f)
     boolean("mic", c.mic);
     fprintf(f, "\nsession_gap_min = %g\nsession_min_length_min = %g\nshare_keep_days = %g\n", c.session_gap_min,
             c.session_min_length_min, c.share_keep_days);
-    fprintf(f, "wave_keep_days = %g\nwave_ms = %d\n", c.wave_keep_days, c.wave_ms);
+    fprintf(f, "wave_ms = %d\n", c.wave_ms);
     fprintf(f, "folder_warn_gb = %g\n", c.folder_warn_gb);
     fprintf(f, "game_lookup = %d\n", c.game_lookup ? 1 : 0);
     boolean("steam_type_check", c.steam_type_check);

@@ -716,9 +716,9 @@ static void editor_open(const LibItem &item)
     editor_refresh_shares();
     // The waveforms of the tracks the timeline shows, read from the clip's .wave or measured into it in the background.
     wave_close(&ed.wave);
-    if (g_app.config.wave_keep_days > 0) {
-        i32 gone = wave_cache_clear(g_app.config.wave_keep_days);
-        if (gone) log_line("editor: deleted %d audio previews not opened in %g days", gone, g_app.config.wave_keep_days);
+    {
+        i32 gone = wave_cache_clear(WAVE_KEEP_DAYS);
+        if (gone) log_line("editor: deleted %d audio previews not opened in %g days", gone, WAVE_KEEP_DAYS);
     }
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(item.info, tracks, MEDIA_MAX_TRACKS);

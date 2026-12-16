@@ -7516,7 +7516,7 @@ static void lib_footer(ImVec2 g0, f32 grid_h, f32 full_w, f32 fh)
         ImGui::SetCursorScreenPos(w0);
         if (ImGui::InvisibleButton("##folderwarn", ImVec2(ww, fh))) {
             dev_click("library", "folder warning");
-            g_app.options.tab = OPT_GENERAL;
+            g_app.options.tab = OPT_STORAGE;
             ui_show(SCREEN_OPTIONS);
         }
         bool hot = ImGui::IsItemHovered();
