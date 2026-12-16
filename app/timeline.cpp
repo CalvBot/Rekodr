@@ -7276,10 +7276,9 @@ static void screen_timeline()
             dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - sh) / 2)),
                         col32(video_hot ? COL_TEXT : COL_DIM), "Video");
         ImGui::PopFont();
-        if (!narrow) {
-            f32 csz = floorf(ImMin(20 * s, video_h - 2 * s));
-            kit_icon_at(dl, ImVec2(vx1 - csz / 2, y_video + video_h / 2), col32(video_hot ? COL_TEXT : COL_FAINT),
-                        ICON_DOWN, 14 * s);
+        if (!narrow) { // as the Mic row's arrow (kit_icon_button): its size, place and ink
+            f32 csz = floorf(ImMin(20 * s, video_h - 2 * s)), cy = floorf(y_video + (video_h - csz) / 2);
+            kit_icon_at(dl, ImVec2(vx1 - csz / 2, cy + csz / 2), col32(video_hot ? COL_TEXT : 0xc8c8c8), ICON_DOWN);
         }
         if (tl.drag == TL_DRAG_NONE) {
             ImGui::SetCursorScreenPos(ImVec2(vx0, y_video));
