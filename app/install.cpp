@@ -5,7 +5,7 @@
 //       installed already; the player can type or pick another), quits a Rekodr that's running, unpacks its payload
 //       into <folder>\<version> and copies this exe there as rekodr.exe (see "The setup's payload" below), adds the
 //       Start menu shortcut and the Apps entry, and starts the installed copy. Start with Windows is asked by the
-//       first-run setup, not here: the installed copy's first start turns it on (main.cpp).
+//       first-run setup, not here: each start of the installed copy sets it from the settings (options.cpp).
 //   rekodr.exe uninstall (the Apps entry's uninstall command)
 //       quits Rekodr, removes everything the install added and deletes Rekodr's caches, logs and FFmpeg. Clips,
 //       sessions and footage are always kept. The player's settings are kept unless they tick "Also remove my

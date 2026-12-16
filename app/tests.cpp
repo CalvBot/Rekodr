@@ -8500,6 +8500,7 @@ TEST(test_settings_round_trip)
     str_set(a.session_names, "{game} session {MM}-{DD}");
     a.timeline_live = false; // on by default
     a.timeline_colours = false; // on by default
+    a.start_with_windows = false; // on by default
     a.scrub_copy = true; // off by default
     a.scrub_cache_mb = 1024;
     a.voice_mono = false;        // the default is on
@@ -8716,6 +8717,7 @@ TEST(test_settings_round_trip)
         T(strstr(spec.graph, "gfxcapture=hwnd=1234:") && strstr(spec.graph, ":width=2560:height=1440:resize_mode=scale_aspect"));
     }
     T(b.clock_24h == a.clock_24h);
+    T(!b.start_with_windows);
     T(!strcmp(b.clip_names, a.clip_names) && !strcmp(b.session_names, a.session_names));
     T(!b.timeline_live);
     T(!b.timeline_colours);
@@ -14625,24 +14627,32 @@ TEST(test_settings_search)
 }
 
 // Only the setup's file name installs: an installed or updated copy is rekodr.exe and starts as the program
-// A start at the first-run setup turns Start with Windows on, also over settings a Reset left with seen_version
-// set (a reinstall over them); a finished setup or a copy that isn't installed is left as it is.
-TEST(test_startup_at_setup)
+// Each start of the installed exe sets Start with Windows from the setting, also with the setup done (a reinstall
+// over settings an uninstall kept); it's on in new settings. A package's is turned on at the first-run setup only,
+// and a copy that isn't installed is left as it is.
+TEST(test_startup_at_start)
 {
     bool was = g_startup_test_on;
     static Config c;
+    static Paths paths;
     c = Config{};
-    str_set(c.seen_version, REKODR_VERSION);
-    c.setup_done = false;
-    g_startup_test_on = false;
-    startup_at_setup(c, true);
-    T(g_startup_test_on);
-    g_startup_test_on = false;
-    startup_at_setup(c, false);
-    T(!g_startup_test_on);
+    config_defaults(&c, paths);
+    T(c.start_with_windows);
     c.setup_done = true;
-    startup_at_setup(c, true);
+    g_startup_test_on = false;
+    startup_at_start(c, true, false);
+    T(g_startup_test_on);
+    c.start_with_windows = false;
+    startup_at_start(c, true, false);
     T(!g_startup_test_on);
+    c.start_with_windows = true;
+    startup_at_start(c, false, false);
+    T(!g_startup_test_on);
+    startup_at_start(c, false, true); // a package with its setup done: Windows' to say
+    T(!g_startup_test_on);
+    c.setup_done = false;
+    startup_at_start(c, false, true);
+    T(g_startup_test_on);
     g_startup_test_on = was;
 }
 

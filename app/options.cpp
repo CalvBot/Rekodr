@@ -41,9 +41,11 @@ static void options_apply(u32 what)
 
 // ---------------------------------------------------------------------------------------------------------------
 // Start with Windows: a "Rekodr" value under HKCU\...\Run, or the package's startup task when packaged (package.cpp).
-// A start of the installed exe at the first-run setup sets the Run value, and a package's turns its task on
-// (startup_at_setup), so the setup's switch starts on; the player answers there. A test copy leaves both alone and
-// keeps the switch in g_startup_test_on.
+// The choice is the start_with_windows setting (on by default), so an uninstall that keeps the settings keeps it:
+// each start of the installed exe sets or deletes the Run value to match (startup_at_start). A package's task is
+// turned on at the first-run setup and is Windows' after that. Windows' own switch for the Run value
+// (StartupApproved, Task Manager's Disabled) is left alone, so it still wins. A test copy leaves the Run value and
+// the task alone and keeps the switch in g_startup_test_on.
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -106,11 +108,23 @@ static void startup_set(bool on)
     else log_line("start with Windows: updating the Run key failed (%d)", (int)r);
 }
 
-// A start at the first-run setup (a new install, after Reset all settings, or a reinstall over settings kept from
-// one) turns Start with Windows on, for the installed exe or a package. A copy run from anywhere else is left alone.
-static void startup_at_setup(const Config &c, bool installed)
+// At each start: the installed exe's Run value follows start_with_windows; a package's task is turned on at the
+// first-run setup (a new install, or after Reset all settings). A copy run from anywhere else is left alone.
+static void startup_at_start(const Config &c, bool self_installed, bool packaged)
 {
-    if (!c.setup_done && installed) startup_set(true);
+    if (packaged) {
+        if (!c.setup_done) startup_set(true);
+    } else if (self_installed && startup_on() != c.start_with_windows) {
+        startup_set(c.start_with_windows);
+    }
+}
+
+// The player's choice, from the first-run setup or Options: kept in the settings and applied now
+static void startup_choose(bool on)
+{
+    g_app.config.start_with_windows = on;
+    config_save(g_app.config, g_app.paths);
+    startup_set(on);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -7350,7 +7364,7 @@ static void opt_general_startup()
     opt_card_begin();
     ImGui::BeginDisabled(locked);
     if (opt_row_toggle("Start with Windows", runs, "##startup", &on)) {
-        startup_set(on);
+        startup_choose(on);
         read_frame = 0; // read it again
     }
     ImGui::EndDisabled();

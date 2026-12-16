@@ -392,7 +392,7 @@ static void setup_page_welcome(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     if (!read_frame || frame - read_frame > 1) on = startup_on();
     read_frame = frame;
     if (setup_toggle_row(dl, x1 - half, x1, y, "Start with Windows", "##setupstartup", &on)) {
-        startup_set(on);
+        startup_choose(on);
         log_line("setup: start with Windows %s", on ? "on" : "off");
     }
 }

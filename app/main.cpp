@@ -912,7 +912,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (store_folders_update(&g_app.config)) config_save(g_app.config, g_app.paths);
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     bm_known_add(g_app.config.buffer_want.s[0] ? g_app.config.buffer_want : g_app.config.buffer_dir);
-    startup_at_setup(g_app.config, app_packaged() || install_is_self());
+    startup_at_start(g_app.config, install_is_self(), app_packaged());
     // The top bar offers What's new for versions after seen_version. A first start, or going back to an older
     // version, has nothing new to show.
     if (!g_app.config.seen_version[0] || version_cmp(REKODR_VERSION, g_app.config.seen_version) < 0) {

@@ -407,6 +407,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->game_lookup = true;
     c->auto_update = true;
     c->tooltips = true;
+    c->start_with_windows = true;
     c->send_stats = true; // on, the setup asks
     c->send_crashes = true;
     c->steam_type_check = true;
@@ -1266,6 +1267,7 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "dev_scrub_light")) boolean(&c->dev_scrub_light);
     else if (!strcmp(key, "auto_update")) boolean(&c->auto_update);
     else if (!strcmp(key, "tooltips")) boolean(&c->tooltips);
+    else if (!strcmp(key, "start_with_windows")) boolean(&c->start_with_windows);
     else if (!strcmp(key, "seen_version")) str_set(c->seen_version, value);
     else if (!strcmp(key, "flat_look")) boolean(&c->flat_look);
     else if (!strcmp(key, "setup_done")) boolean(&c->setup_done);
@@ -1572,6 +1574,7 @@ static bool config_save(const Config &c, const Paths &paths)
     if (c.dev_scrub_light) boolean("dev_scrub_light", c.dev_scrub_light);
     boolean("auto_update", c.auto_update);
     boolean("tooltips", c.tooltips);
+    boolean("start_with_windows", c.start_with_windows);
     fprintf(f, "seen_version = %s\n", c.seen_version);
     boolean("flat_look", c.flat_look);
     boolean("setup_done", c.setup_done);
