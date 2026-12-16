@@ -7278,6 +7278,10 @@ static void screen_timeline()
         ImGui::PopFont();
         if (!narrow) { // as the Mic row's arrow (kit_icon_button): its size, place and ink
             f32 csz = floorf(ImMin(20 * s, video_h - 2 * s)), cy = floorf(y_video + (video_h - csz) / 2);
+            ImVec2 a(vx1 - csz, cy), z(vx1, cy + csz);
+            if (video_hot && ImGui::IsMouseHoveringRect(a, z)) // its button's veil, fainter while pressed
+                dl->AddRectFilled(a, z, col32(COL_WHITE, ImGui::IsMouseDown(ImGuiMouseButton_Left) ? 0.064f : 0.08f),
+                                  csz / 2);
             kit_icon_at(dl, ImVec2(vx1 - csz / 2, cy + csz / 2), col32(video_hot ? COL_TEXT : 0xc8c8c8), ICON_DOWN);
         }
         if (tl.drag == TL_DRAG_NONE) {
