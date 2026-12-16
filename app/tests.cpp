@@ -448,6 +448,58 @@ TEST(test_tray_hidden_off_screen)
     SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
 }
 
+// Report IDs: the version (with d from a dev build), a dash and six of the alphabet with no 0, O, 1 or I; the ones
+// sent are listed newest first, five kept, and read back after a restart
+TEST(test_report_ids)
+{
+    char id[REPORT_ID_MAX], other[REPORT_ID_MAX];
+    report_id_make(id, sizeof id);
+    report_id_make(other, sizeof other);
+    T(report_id_valid(id) && report_id_valid(other) && strcmp(id, other));
+#ifdef REKODR_RELEASE
+    T(!strncmp(id, REKODR_VERSION "-", strlen(REKODR_VERSION) + 1));
+#else
+    T(!strncmp(id, REKODR_VERSION "d-", strlen(REKODR_VERSION) + 2));
+#endif
+    T(strlen(id) == strlen(REKODR_VERSION) + (id[strlen(REKODR_VERSION)] == 'd' ? 8 : 7));
+    T(!strpbrk(strchr(id, '-') + 1, "0O1I"));
+    T(report_id_valid("0.4.0-7F3K2Q") && report_id_valid("0.4.0d-7F3K2Q") && report_id_valid("1.10.2-ZZZZZZ"));
+    T(!report_id_valid("0.4.0-7F3K2") && !report_id_valid("0.4.0-7F3K2QQ") && !report_id_valid("0.4.0-7F0K2Q") &&
+      !report_id_valid("0.4.0-7f3k2q") && !report_id_valid("-7F3K2Q") && !report_id_valid("0.4.-7F3K2Q") &&
+      !report_id_valid("0.4.0x-7F3K2Q") && !report_id_valid(""));
+    // Recent reports in a folder of its own
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path keep_local = g_app.paths.local_dir;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-test-reports-%u", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    g_reports.loaded = false;
+    ReportRecent r[REPORT_RECENT];
+    T(report_recent(r, REPORT_RECENT) == 0);
+    char ids[7][REPORT_ID_MAX];
+    for (i32 i = 0; i < 7; i++) {
+        report_id_make(ids[i], sizeof ids[i]);
+        report_recent_add(ids[i], i % 2 ? "Idea" : "Bug", i == 6);
+    }
+    i32 n = report_recent(r, REPORT_RECENT);
+    T(n == REPORT_RECENT && !strcmp(r[0].id, ids[6]) && !strcmp(r[0].kind, "Bug") && !strcmp(r[4].id, ids[2]));
+    T(!strcmp(g_reports.toast, ids[6]));
+    g_reports.toast[0] = 0; // no toast from a test
+    g_reports.loaded = false; // a restart
+    n = report_recent(r, 2);
+    T(n == 2 && !strcmp(r[0].id, ids[6]) && !strcmp(r[1].id, ids[5]) && r[0].at > 0);
+    DeleteFileW(path_join(g_app.paths.local_dir, L"reports.txt").s);
+    RemoveDirectoryW(g_app.paths.local_dir.s);
+    g_app.paths.local_dir = keep_local;
+    g_reports.loaded = false;
+    // With no service a report doesn't start
+    char keep[sizeof g_gamedb.service];
+    str_set(keep, g_gamedb.service);
+    g_gamedb.service[0] = 0;
+    T(!report_send("gpu", "\"a\":1", false));
+    str_set(g_gamedb.service, keep);
+}
+
 // REKODR_BENCH_SCREEN=1 lets a test copy record a monitor only with REKODR_TEST set too (tests.exe runs with
 // REKODR_HOME), and never a window or a camera; without it, or with any other value, only the test picture.
 TEST(test_bench_screen)
@@ -4279,13 +4331,14 @@ TEST(test_telemetry)
           strstr(out, "\"r2_set\":true") && strstr(out, "\"bitrate_mbps\":35,") && !strstr(out, "codec"));
         T(!strstr(out, "Secret") && !strstr(out, "Ctrl") && !strstr(out, "abcdef") && !strstr(out, "\\"));
     }
-    tel_feedback_json(1, "  it \"works\"\n", out, sizeof out);
-    T(!strcmp(out, "{\"version\":\"" REKODR_VERSION "\",\"kind\":\"idea\",\"text\":\"it \\\"works\\\"\"}"));
+    tel_feedback_json("0.4.0-ABCDEF", 1, "  it \"works\"\n", out, sizeof out);
+    T(!strcmp(out, "{\"id\":\"0.4.0-ABCDEF\",\"version\":\"" REKODR_VERSION
+                   "\",\"kind\":\"idea\",\"text\":\"it \\\"works\\\"\"}"));
     static char longer[3000];
     memset(longer, 'a', sizeof longer - 1);
     ((u8 *)longer)[FB_TEXT_MAX - 1] = 0xc3; // a two-byte character across the limit is dropped whole
     ((u8 *)longer)[FB_TEXT_MAX] = 0xa9;
-    tel_feedback_json(0, longer, out, sizeof out);
+    tel_feedback_json("0.4.0-ABCDEF", 0, longer, out, sizeof out);
     const char *t = strstr(out, "\"text\":\"") + 8;
     T((i32)(strrchr(out, '"') - t) == FB_TEXT_MAX - 1);
     // Send waits a minute after a send
@@ -4295,11 +4348,12 @@ TEST(test_telemetry)
     T(feedback_wait_left(1000, 60999) > 0 && feedback_wait_left(1000, 61000) == 0);
     T(feedback_wait_left(5000, 1000) == 0);                        // a clock before the send
     // An art report: the game's key and name and the note, nothing about the player
-    tel_art_json("d123", "Game \"X\"", "  too dark\n", out, sizeof out);
-    T(!strcmp(out, "{\"version\":\"" REKODR_VERSION "\",\"key\":\"d123\",\"name\":\"Game \\\"X\\\"\",\"note\":\"too dark\"}"));
+    tel_art_json("0.4.0-ABCDEF", "d123", "Game \"X\"", "  too dark\n", out, sizeof out);
+    T(!strcmp(out, "{\"id\":\"0.4.0-ABCDEF\",\"version\":\"" REKODR_VERSION
+                   "\",\"key\":\"d123\",\"name\":\"Game \\\"X\\\"\",\"note\":\"too dark\"}"));
     memset(longer, 'b', 300);
     longer[300] = 0;
-    tel_art_json("s1", "G", longer, out, sizeof out);
+    tel_art_json("0.4.0-ABCDEF", "s1", "G", longer, out, sizeof out);
     t = strstr(out, "\"note\":\"") + 8;
     T((i32)(strrchr(out, '"') - t) == ART_NOTE_MAX);
 }
@@ -4336,15 +4390,16 @@ TEST(test_crash_reports)
     base64(ff, 2, out, true);
     T(!strcmp(out, "-_8"));
     // The body
-    char *b = crash_body("kind crash\ncode 0xc0000005\nwhere rekodr.exe+0x1a2b\nuptime 42\nlog\n"
+    char *b = crash_body("0.4.0-ABCDEF", "kind crash\ncode 0xc0000005\nwhere rekodr.exe+0x1a2b\nuptime 42\nlog\n"
                          "[2026-11-20 22:45:37.574 t1] library: x\ngame: \"Title\"\n", (const u8 *)"abc", 3, prof, "26300");
-    T(b && strstr(b, "\"version\":\"" REKODR_VERSION "\",\"windows\":\"26300\",\"kind\":\"crash\",\"code\":\"0xc0000005\","
+    T(b && strstr(b, "{\"id\":\"0.4.0-ABCDEF\",\"version\":\"" REKODR_VERSION
+                     "\",\"windows\":\"26300\",\"kind\":\"crash\",\"code\":\"0xc0000005\","
                      "\"where\":\"rekodr.exe+0x1a2b\",\"uptime\":42,\"log\":\"game: \\\"<text>\\\"\\u000a\",\"dump\":\"YWJj\"}"));
     free(b);
-    b = crash_body("kind hang\ncode 0x00000000\nwhere \nuptime 7\nlog\n", (const u8 *)"", 0, prof, "1");
+    b = crash_body("0.4.0-ABCDEF", "kind hang\ncode 0x00000000\nwhere \nuptime 7\nlog\n", (const u8 *)"", 0, prof, "1");
     T(b && strstr(b, "\"kind\":\"hang\"") && strstr(b, "\"where\":\"\",\"uptime\":7,\"log\":\"\",\"dump\":\"\"}"));
     free(b);
-    T(!crash_body("not a report", (const u8 *)"", 0, prof, "1"));
+    T(!crash_body("0.4.0-ABCDEF", "not a report", (const u8 *)"", 0, prof, "1"));
     // The log's last lines
     wchar_t temp[MAX_PATH], path[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);

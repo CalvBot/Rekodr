@@ -86,6 +86,7 @@ Sharing by link with your own Cloudflare account (Options > Sharing) works insid
 ## Only when you ask
 
 - Feedback goes to Rekodr's service when you press Send in Options > General > Feedback: what you write and Rekodr's version. A game art report sends the game, the name shown for it and your note. Both are deleted after 90 days.
+- Every report Rekodr sends (a crash report, feedback, a game art report) carries a short ID such as 0.4.0-7F3K2Q. Rekodr shows it when the report is sent and lists the last few in Options > General > Troubleshooting > Recent reports. Give it when you ask for help, so the report can be found; it says nothing about you.
 - Sharing a clip by link uploads it to the host you set up, such as your own Cloudflare R2 bucket.
 - A link to your Cloudflare bucket plays through a small Worker that Rekodr puts on your own Cloudflare account, on
   your workers.dev address or your own domain. Rekodr's service isn't part of it and doesn't see which clips are

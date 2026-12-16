@@ -7470,9 +7470,56 @@ static void sysinfo_text(char *out, i32 cap)
              r.cpu_fallback.s[0] ? " (the GPU encoder failed, so the CPU's)" : "");
 }
 
-static void opt_general_developer(Config &c)
+static void clipboard_text(const char *text); // toast.cpp
+
+// The reports sent lately (report_recent): the newest three, each its kind and day, its ID and Copy. The row keeps
+// the room of three, so nothing below moves when one is added.
+static void opt_recent_reports()
 {
-    opt_section("DEVELOPER");
+    enum { SHOWN = 3 };
+    ReportRecent r[SHOWN];
+    i32 n = report_recent(r, SHOWN);
+    f32 line_h = ImGui::GetFrameHeight() + dp(6), copy_w = text_w(g_font, "Copied") + dp(32);
+    f32 list_w = opt_wide_w();
+    opt_row_begin("Recent reports", n ? "An ID to give when asking for help" : "None sent yet", list_w,
+                  SHOWN * line_h + dp(16));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    f32 x0 = g_row.x1 - list_w, y0 = g_row.y + dp(8);
+    static char copied[REPORT_ID_MAX];
+    static u64 copied_at;
+    u64 now = GetTickCount64();
+    for (i32 i = 0; i < n; i++) {
+        f32 y = y0 + i * line_h, ty = floorf(y + (line_h - g_font->FontSize) / 2);
+        char when[32] = "";
+        FILETIME ft;
+        SYSTEMTIME st;
+        i64 w = r[i].at * 10000000ll + 116444736000000000ll;
+        ft.dwLowDateTime = (DWORD)w, ft.dwHighDateTime = (DWORD)(w >> 32);
+        FILETIME local;
+        if (FileTimeToLocalFileTime(&ft, &local) && FileTimeToSystemTime(&local, &st)) {
+            static const char *const MON[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            snprintf(when, sizeof when, "%s, %d %s", r[i].kind, st.wDay, MON[(st.wMonth + 11) % 12]);
+        }
+        opt_text_at(dl, g_font, ImVec2(x0, ty), COL_DIM, when, x0 + dp(150));
+        opt_text_at(dl, g_font, ImVec2(x0 + dp(160), ty), COL_TEXT, r[i].id, g_row.x1 - copy_w - dp(8));
+        ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - copy_w, floorf(y + (line_h - ImGui::GetFrameHeight()) / 2)));
+        bool just = copied_at && now - copied_at < 2000 && !strcmp(copied, r[i].id);
+        char label[48];
+        snprintf(label, sizeof label, "%s##report%d", just ? "Copied" : "Copy", i);
+        if (kit_button(label, KIT_SECONDARY, ImVec2(copy_w, 0))) {
+            clipboard_text(r[i].id);
+            str_set(copied, r[i].id);
+            copied_at = now;
+        }
+        if (just) ui_wake(2);
+    }
+    opt_row_end();
+}
+
+static void opt_general_troubleshooting(Config &c)
+{
+    opt_section("TROUBLESHOOTING");
     opt_card_begin();
     if (opt_row_toggle("Detailed log", "Every click, key, screen and event, for finding what went wrong",
                        "##devlog", &c.dev_log)) {
@@ -7511,6 +7558,7 @@ static void opt_general_developer(Config &c)
         sysinfo_start();
     }
     opt_row_end();
+    opt_recent_reports();
     opt_card_end();
 }
 
@@ -7650,7 +7698,7 @@ static void options_general()
     opt_general_games(c);
     opt_general_backup(c);
     opt_general_startup();
-    opt_general_developer(c);
+    opt_general_troubleshooting(c);
     opt_general_feedback(c);
     opt_general_about(c);
 }

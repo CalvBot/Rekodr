@@ -12,6 +12,9 @@
 //                 name shown and a short note.
 //   /v1/crash     after a crash or hang, the next start sends its report, while "Send crash reports" is on: see
 //                 crash_body for what's in it.
+//   /v1/report    any other report (report_send): its kind and its own fields.
+// Every report but the stats and settings carries an ID (report_id_make) the player can give when asking for help;
+// the service keeps the report under it. The ones sent are listed in Options (Recent reports, report_recent).
 // Nothing is sent until the first-run setup is finished or skipped. With "Look up games online" off, or no service (art_service empty, or another host with no key), none is sent. The version is REKODR_VERSION (version.h).
 
 struct StatCounts { i32 clips, saves, shares, links, strain; };
@@ -51,12 +54,12 @@ struct Telemetry {
     char fb_result[160]; // "Sent", or why not; read once fb_busy is 0
     bool fb_ok;
     bool fb_art;     // the last one sent was an art report
+    i32  fb_kind;    // and the feedback's kind (FEEDBACK_KINDS)
+    char fb_id[24];  // its report ID
     u64  fb_sent_ms; // GetTickCount64 when the last feedback went, for the wait after it (memory only); 0 = none yet
     u64  art_sent_ms; // the same for art reports
 };
 static Telemetry g_tel;
-
-static const i64 STATS_EVERY_S = 24 * 3600;
 
 static i64 tel_unix_now()
 {
@@ -64,6 +67,170 @@ static i64 tel_unix_now()
     GetSystemTimeAsFileTime(&now);
     return (((i64)now.dwHighDateTime << 32 | now.dwLowDateTime) - 116444736000000000ll) / 10000000;
 }
+
+// ---- Report IDs: "<version>-XXXXXX", or "<version>d-XXXXXX" from a dev build, the six from REPORT_ID_ALPHABET
+// (no 0, O, 1 or I), so it reads out and types back without a mistake. Made when the report is sent.
+static const char REPORT_ID_ALPHABET[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+enum { REPORT_ID_MAX = 24, REPORT_ID_RANDOM = 6, REPORT_RECENT = 5 };
+
+static void report_id_make(char *out, i32 cap)
+{
+    u8 r[REPORT_ID_RANDOM];
+    BCryptGenRandom(0, r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    char tail[REPORT_ID_RANDOM + 1];
+    for (i32 i = 0; i < REPORT_ID_RANDOM; i++) tail[i] = REPORT_ID_ALPHABET[r[i] & 31];
+    tail[REPORT_ID_RANDOM] = 0;
+#ifdef REKODR_RELEASE
+    snprintf(out, cap, "%s-%s", REKODR_VERSION, tail);
+#else
+    snprintf(out, cap, "%sd-%s", REKODR_VERSION, tail);
+#endif
+}
+
+// Whether `s` is a report ID: digits and dots, an optional d, a dash, then six of the alphabet.
+static bool report_id_valid(const char *s)
+{
+    const char *p = s;
+    while (*p && (isdigit((u8)*p) || *p == '.')) p++;
+    if (p == s || p[-1] == '.') return false;
+    if (*p == 'd') p++;
+    if (*p++ != '-') return false;
+    for (i32 i = 0; i < REPORT_ID_RANDOM; i++, p++)
+        if (!*p || !strchr(REPORT_ID_ALPHABET, *p)) return false;
+    return !*p && p - s < REPORT_ID_MAX;
+}
+
+// The reports sent lately, newest first, for Options > General > Troubleshooting: <local_dir>\reports.txt, a line
+// each, "id <tab> kind <tab> unix seconds". Written by the send threads, read by the window.
+struct ReportRecent { char id[REPORT_ID_MAX]; char kind[16]; i64 at; };
+static struct {
+    SRWLOCK      lock;
+    bool         loaded;
+    ReportRecent items[REPORT_RECENT];
+    i32          count;
+    char         toast[REPORT_ID_MAX]; // a report sent that the main thread shows a toast for; "" none
+    char         toast_kind[16];
+} g_reports;
+
+static Path report_recent_file() { return path_join(g_app.paths.local_dir, L"reports.txt"); }
+
+static void report_recent_load_locked()
+{
+    if (g_reports.loaded) return;
+    g_reports.loaded = true;
+    g_reports.count = 0;
+    FILE *f = _wfopen(report_recent_file().s, L"rb");
+    if (!f) return;
+    char line[128];
+    while (g_reports.count < REPORT_RECENT && fgets(line, sizeof line, f)) {
+        ReportRecent r = {};
+        long long at = 0;
+        if (sscanf(line, "%23[^\t]\t%15[^\t]\t%lld", r.id, r.kind, &at) != 3 || !report_id_valid(r.id)) continue;
+        r.at = at;
+        g_reports.items[g_reports.count++] = r;
+    }
+    fclose(f);
+}
+
+// A report that went: listed first in Recent reports; with `toast`, the main thread shows "Report sent - ID ..."
+// with Copy at its next tick. `kind` is what the list calls it ("Crash", "Bug", "Idea", "Game art", "Help").
+static void report_recent_add(const char *id, const char *kind, bool toast = true)
+{
+    AcquireSRWLockExclusive(&g_reports.lock);
+    report_recent_load_locked();
+    i32 n = g_reports.count < REPORT_RECENT ? g_reports.count : REPORT_RECENT - 1;
+    memmove(g_reports.items + 1, g_reports.items, n * sizeof g_reports.items[0]);
+    ReportRecent &r = g_reports.items[0];
+    r = {};
+    str_set(r.id, id);
+    str_set(r.kind, kind);
+    r.at = tel_unix_now();
+    g_reports.count = n + 1;
+    if (FILE *f = _wfopen(report_recent_file().s, L"wb")) {
+        for (i32 i = 0; i < g_reports.count; i++)
+            fprintf(f, "%s\t%s\t%lld\n", g_reports.items[i].id, g_reports.items[i].kind,
+                    (long long)g_reports.items[i].at);
+        fclose(f);
+    }
+    if (toast) {
+        str_set(g_reports.toast, id);
+        str_set(g_reports.toast_kind, kind);
+    }
+    ReleaseSRWLockExclusive(&g_reports.lock);
+    log_line("report: %s sent as %s", kind, id);
+}
+
+// A copy of the list, newest first; how many.
+static i32 report_recent(ReportRecent *out, i32 cap)
+{
+    AcquireSRWLockExclusive(&g_reports.lock);
+    report_recent_load_locked();
+    i32 n = g_reports.count < cap ? g_reports.count : cap;
+    memcpy(out, g_reports.items, n * sizeof out[0]);
+    ReleaseSRWLockExclusive(&g_reports.lock);
+    return n;
+}
+
+static void toast_notice_action(const char *title, const char *text, bool failed, const char *action, const char *url);
+
+// On the main thread: the toast for a report just sent, its Copy putting the ID on the clipboard.
+static void report_toast_tick()
+{
+    char id[REPORT_ID_MAX] = "", kind[16] = "";
+    AcquireSRWLockExclusive(&g_reports.lock);
+    str_set(id, g_reports.toast);
+    str_set(kind, g_reports.toast_kind);
+    g_reports.toast[0] = 0;
+    ReleaseSRWLockExclusive(&g_reports.lock);
+    if (!id[0]) return;
+    char line[64], copy[REPORT_ID_MAX + 8];
+    snprintf(line, sizeof line, "%s - ID %s", kind, id);
+    snprintf(copy, sizeof copy, "copy:%s", id);
+    toast_notice_action("Report sent", line, false, "Copy", copy);
+}
+
+// Any report but the stats, feedback and crashes: POST /v1/report {"id", "version", "windows", "kind", <fields>},
+// `fields` the inside of a JSON object (no braces, may be empty), on its own thread. Listed in Recent reports once
+// it went, with a toast when `toast`. The caller decides whether the player allows it; this checks only that
+// there's a service. False when it can't start: no service, or another still going.
+static u32 tel_post(const char *path, const char *json);
+static void windows_build(char *out, i32 cap); // recorder.cpp
+
+struct ReportJob { char *body; char id[REPORT_ID_MAX]; char kind[16]; bool toast; };
+static volatile LONG g_report_busy;
+
+static DWORD WINAPI report_thread(void *arg)
+{
+    ReportJob *j = (ReportJob *)arg;
+    u32 status = tel_post("/v1/report", j->body);
+    log_line("report %s (%s): the service answered %u", j->id, j->kind, status);
+    if (status == 200) report_recent_add(j->id, j->kind, j->toast);
+    free(j->body);
+    free(j);
+    InterlockedExchange(&g_report_busy, 0);
+    return 0;
+}
+
+static bool report_send(const char *kind, const char *fields, bool toast)
+{
+    if (!g_gamedb.service[0] || InterlockedCompareExchange(&g_report_busy, 1, 0)) return false;
+    ReportJob *j = (ReportJob *)calloc(1, sizeof *j);
+    report_id_make(j->id, sizeof j->id);
+    str_set(j->kind, kind);
+    j->toast = toast;
+    char win[32], ek[40];
+    windows_build(win, sizeof win);
+    json_escape(kind, ek, sizeof ek);
+    size_t cap = strlen(fields) + 256;
+    j->body = (char *)malloc(cap);
+    snprintf(j->body, cap, "{\"id\":\"%s\",\"version\":\"%s\",\"windows\":\"%s\",\"kind\":\"%s\"%s%s}", j->id,
+             REKODR_VERSION, win, ek, fields[0] ? "," : "", fields);
+    HANDLE h = thread_start(report_thread, j);
+    if (h) CloseHandle(h);
+    return true;
+}
+
+static const i64 STATS_EVERY_S = 24 * 3600;
 
 static Path tel_file() { return path_join(g_app.paths.local_dir, L"stats.txt"); }
 
@@ -524,7 +691,7 @@ static bool crash_scrub_line(const char *in, const char *profile, char *out, i32
 // The body for /v1/crash from a report's .txt (text) and .dmp (dump, n bytes): kind, code, where, uptime, version
 // and Windows build as fields, the scrubbed log lines as one string, the dump in base64. malloc'd; 0 if the .txt
 // isn't a report.
-static char *crash_body(const char *text, const u8 *dump, i64 n, const char *profile, const char *win)
+static char *crash_body(const char *id, const char *text, const u8 *dump, i64 n, const char *profile, const char *win)
 {
     char kind[16] = "", where[96] = "";
     unsigned code = 0;
@@ -543,8 +710,9 @@ static char *crash_body(const char *text, const u8 *dump, i64 n, const char *pro
     json_escape(kind, ek, sizeof ek);
     json_escape(where, ew, sizeof ew);
     json_escape(win, ewin, sizeof ewin);
-    i64 k = snprintf(out, cap, "{\"version\":\"%s\",\"windows\":\"%s\",\"kind\":\"%s\",\"code\":\"0x%08x\",\"where\":\"%s\","
-                     "\"uptime\":%lld,\"log\":\"", REKODR_VERSION, ewin, ek, code, ew, up);
+    i64 k = snprintf(out, cap,
+                     "{\"id\":\"%s\",\"version\":\"%s\",\"windows\":\"%s\",\"kind\":\"%s\",\"code\":\"0x%08x\","
+                     "\"where\":\"%s\",\"uptime\":%lld,\"log\":\"", id, REKODR_VERSION, ewin, ek, code, ew, up);
     char line[2200], clean[2400], esc[4800];
     for (const char *s = log; *s;) {
         const char *e = strchr(s, '\n');
@@ -604,6 +772,8 @@ static DWORD WINAPI crash_thread(void *)
 {
     i64 tn = 0, dn = 0;
     char *text = read_file(g_crash.txt.s, &tn);
+    char id[REPORT_ID_MAX];
+    report_id_make(id, sizeof id);
     u8 *dump = (u8 *)read_file(g_crash.dmp.s, &dn);
     char *body = 0;
     if (text && dump && dn <= CRASH_DUMP_MAX) {
@@ -611,10 +781,11 @@ static DWORD WINAPI crash_thread(void *)
         wchar_t wp[MAX_PATH];
         if (GetEnvironmentVariableW(L"USERPROFILE", wp, MAX_PATH)) wide_to_utf8(wp, profile, sizeof profile);
         windows_build(win, sizeof win);
-        body = crash_body(text, dump, dn, profile, win);
+        body = crash_body(id, text, dump, dn, profile, win);
     }
     u32 status = body ? tel_post("/v1/crash", body) : 0;
     log_line("crash report: %s, the service answered %u", body ? "sent" : "not readable", status);
+    if (status == 200) report_recent_add(id, text && strstr(text, "kind hang") == text ? "Freeze" : "Crash");
     free(text);
     free(dump);
     free(body);
@@ -674,6 +845,7 @@ static void telemetry_tick()
     if (!g_tel.loaded) tel_load();
     if (c.send_stats && !is_test_copy()) perf_tick();
     crash_tick(tel_unix_now());
+    report_toast_tick();
 
     bool strained = g_app.recorder.strain.s[0] != 0;
     if (strained && !g_tel.strained) tel_count(&StatCounts::strain);
@@ -750,7 +922,7 @@ static const char *const FEEDBACK_KINDS[] = {"bug", "idea"};
 enum { FB_TEXT_MAX = 2000 };
 
 // The feedback body: kind and text, the text cut to FB_TEXT_MAX bytes at a character's start.
-static void tel_feedback_json(i32 kind, const char *text, char *out, i32 cap)
+static void tel_feedback_json(const char *id, i32 kind, const char *text, char *out, i32 cap)
 {
     char cut[FB_TEXT_MAX + 1], esc[FB_TEXT_MAX * 2 + 1];
     size_t len = strlen(text), n = len < FB_TEXT_MAX ? len : FB_TEXT_MAX;
@@ -758,7 +930,8 @@ static void tel_feedback_json(i32 kind, const char *text, char *out, i32 cap)
     memcpy(cut, text, n);
     cut[n] = 0;
     json_escape(trim(cut), esc, sizeof esc);
-    snprintf(out, cap, "{\"version\":\"%s\",\"kind\":\"%s\",\"text\":\"%s\"}", REKODR_VERSION, FEEDBACK_KINDS[kind], esc);
+    snprintf(out, cap, "{\"id\":\"%s\",\"version\":\"%s\",\"kind\":\"%s\",\"text\":\"%s\"}", id, REKODR_VERSION,
+             FEEDBACK_KINDS[kind], esc);
 }
 
 // After a send, Send waits FEEDBACK_WAIT_MS. How much of the wait is left: 1 just sent, 0 = it may send again.
@@ -773,7 +946,7 @@ enum { ART_NOTE_MAX = 120 };
 
 // The art report body: the game's service key and shown name and the note, cut to ART_NOTE_MAX bytes at a
 // character's start.
-static void tel_art_json(const char *key, const char *name, const char *note, char *out, i32 cap)
+static void tel_art_json(const char *id, const char *key, const char *name, const char *note, char *out, i32 cap)
 {
     char cut[ART_NOTE_MAX + 1], esc_note[ART_NOTE_MAX * 2 + 1], esc_key[160], esc_name[260];
     size_t len = strlen(note), n = len < ART_NOTE_MAX ? len : ART_NOTE_MAX;
@@ -783,8 +956,8 @@ static void tel_art_json(const char *key, const char *name, const char *note, ch
     json_escape(trim(cut), esc_note, sizeof esc_note);
     json_escape(key, esc_key, sizeof esc_key);
     json_escape(name, esc_name, sizeof esc_name);
-    snprintf(out, cap, "{\"version\":\"%s\",\"key\":\"%s\",\"name\":\"%s\",\"note\":\"%s\"}", REKODR_VERSION,
-             esc_key, esc_name, esc_note);
+    snprintf(out, cap, "{\"id\":\"%s\",\"version\":\"%s\",\"key\":\"%s\",\"name\":\"%s\",\"note\":\"%s\"}", id,
+             REKODR_VERSION, esc_key, esc_name, esc_note);
 }
 
 static DWORD WINAPI tel_feedback_thread(void *)
@@ -792,7 +965,10 @@ static DWORD WINAPI tel_feedback_thread(void *)
     u32 status = tel_post(g_tel.fb_art ? "/v1/artreport" : "/v1/feedback", g_tel.fb_body);
     log_line("%s: sent, the service answered %u", g_tel.fb_art ? "art report" : "feedback", status);
     g_tel.fb_ok = status == 200;
-    if (status == 200) str_set(g_tel.fb_result, "Sent. Thank you");
+    if (status == 200) {
+        snprintf(g_tel.fb_result, sizeof g_tel.fb_result, "Sent. Thank you. ID %s", g_tel.fb_id);
+        report_recent_add(g_tel.fb_id, g_tel.fb_art ? "Game art" : g_tel.fb_kind ? "Idea" : "Bug");
+    }
     else if (status == 0) str_set(g_tel.fb_result, "Couldn't reach the service");
     else if (status == 429) str_set(g_tel.fb_result, "Sent too often. Try again in a minute");
     else snprintf(g_tel.fb_result, sizeof g_tel.fb_result, "The service turned it down (%u)", status);
@@ -818,7 +994,9 @@ static void tel_feedback_start(bool art)
 static bool feedback_send(i32 kind, const char *text)
 {
     if (g_tel.fb_busy || feedback_wait_left(g_tel.fb_sent_ms, GetTickCount64()) > 0) return false;
-    tel_feedback_json(kind, text, g_tel.fb_body, sizeof g_tel.fb_body);
+    report_id_make(g_tel.fb_id, sizeof g_tel.fb_id);
+    g_tel.fb_kind = kind;
+    tel_feedback_json(g_tel.fb_id, kind, text, g_tel.fb_body, sizeof g_tel.fb_body);
     tel_feedback_start(false);
     return true;
 }
@@ -826,7 +1004,8 @@ static bool feedback_send(i32 kind, const char *text)
 static bool art_report_send(const char *key, const char *name, const char *note)
 {
     if (g_tel.fb_busy || feedback_wait_left(g_tel.art_sent_ms, GetTickCount64()) > 0) return false;
-    tel_art_json(key, name, note, g_tel.fb_body, sizeof g_tel.fb_body);
+    report_id_make(g_tel.fb_id, sizeof g_tel.fb_id);
+    tel_art_json(g_tel.fb_id, key, name, note, g_tel.fb_body, sizeof g_tel.fb_body);
     tel_feedback_start(true);
     return true;
 }

@@ -895,8 +895,8 @@ static DWORD WINAPI detect_thread(void *)
 
 // ---------------------------------------------------------------------------------------------------------------
 // System info: each GPU Windows has, its driver and monitors, and which formats it encodes and decodes for Rekodr,
-// as text for a bug report (Options > General > Developer). Each GPU's own encoder gets the detection's test encode
-// on that GPU; its decoding is what its video device lists. Runs on a worker of its own, when asked.
+// as text for a bug report (Options > General > Troubleshooting). Each GPU's own encoder gets the detection's test
+// encode on that GPU; its decoding is what its video device lists. Runs on a worker of its own, when asked.
 
 static const char *const CODEC_LABELS[CODEC_COUNT] = {"H.264", "HEVC", "AV1"};
 

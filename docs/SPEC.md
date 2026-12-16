@@ -361,7 +361,7 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
   - Integrations: sharing, the link card, Stream Deck, video editors and other programs on the pipe
   - Auto markers: games' own event feeds and rare Steam achievements
   - General: look, popups, sounds, sessions, folders, audio previews, privacy, games, backup, startup,
-    developer, feedback and about
+    troubleshooting (with the recent report IDs), feedback and about
 - **Help (F1):** every shortcut and command. This is the only place shortcuts are explained.
 
 **UI rules:**

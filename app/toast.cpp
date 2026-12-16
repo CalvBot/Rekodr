@@ -28,6 +28,24 @@
 // at the right and faded out across the toast (art_fade, over g_art_look.toast_fade_end of its width). With no art,
 // or Flat look, they have the plain panel.
 
+// Puts UTF-8 text on the clipboard; a test copy never touches it.
+static void clipboard_text(const char *text)
+{
+    if (is_test_copy()) return log_line("toast: a test copy doesn't copy %s", text);
+    wchar_t w[256];
+    utf8_to_wide(text, w, COUNT(w));
+    size_t bytes = (wcslen(w) + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!mem) return;
+    memcpy(GlobalLock(mem), w, bytes);
+    GlobalUnlock(mem);
+    if (OpenClipboard(0)) {
+        EmptyClipboard();
+        if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        CloseClipboard();
+    } else GlobalFree(mem);
+}
+
 enum ToastKind { TOAST_SAVED, TOAST_MARKER, TOAST_SESSION };
 // The parts a click lands on: the buttons counted from the right, Dismiss at the left, then the marker's colours
 // (TP_COLOUR + 1..6)
@@ -760,9 +778,10 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP: {
         i32 k = toast_hit(t, lp);
-        if (saved && t.action[0]) { // a notice's button opens its page
+        if (saved && t.action[0]) { // a notice's button opens its page, or with "copy:" puts the rest on the clipboard
             toast_hide(t);
-            if (k == TP_MAIN) open_url(t.url);
+            if (k == TP_MAIN && !strncmp(t.url, "copy:", 5)) clipboard_text(t.url + 5);
+            else if (k == TP_MAIN) open_url(t.url);
         } else if (saved) {
             if (k == TP_MAIN && t.sharing == TSH_NONE) { // Share, in place
                 log_line("toast: share %s", t.path);
@@ -1169,7 +1188,7 @@ static void toast_share_watch()
 }
 
 // A notice: the title and the first line of `text`, `failed` in the failure colour; with an `action`, one button of
-// that name that opens `url`, else none.
+// that name that opens `url` (or, for "copy:<text>", copies the text), else none.
 static void toast_notice_action(const char *title, const char *text, bool failed, const char *action, const char *url)
 {
     Toast &t = g_toast_saved;
