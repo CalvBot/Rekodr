@@ -27,7 +27,8 @@ static const char *CODECS[CODEC_COUNT] = {"h264", "hevc", "av1"};
 // Event.a for EV_RECORDER
 enum RecEvent : i64 {
     REC_DETECTED = 1, // b: vendor bits per codec, codec i in byte i
-    REC_STARTED,      // b: vendor, + 0x100 when an encoder gave way; text: "<encoder>|<run>"
+    REC_STARTED,      // b: vendor, + 0x100 when an encoder gave way; text: "<encoder>|<run>|<wgc or dxgi>|<the
+                      // monitor's GPU, plus 1 when not the first, else 0>|<the encoder setting>"
     REC_STOPPED,      // the capture ended
     REC_ERROR,        // text: what's wrong; empty when healthy again
     REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes>"
@@ -2615,7 +2616,7 @@ static DWORD WINAPI recorder_thread(void *)
                 log_line(healthy ? "recording video" : "recording video again");
                 char text[160], run8[64];
                 wide_to_utf8(run, run8, sizeof run8);
-                snprintf(text, sizeof text, "%s|%s|%s", name, run8, wgc ? "wgc" : "dxgi");
+                snprintf(text, sizeof text, "%s|%s|%s|%d|%s", name, run8, wgc ? "wgc" : "dxgi", s.gpu, s.encoder.s);
                 rec_post(REC_STARTED, vendor | (gave_way || failed ? 0x100 : 0), text); // 0x100: an encoder gave way
                 if (!healthy) rec_post(REC_ERROR, 0, "");
                 announced = true;

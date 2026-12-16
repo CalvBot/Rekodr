@@ -4470,6 +4470,8 @@ static void wave_after_save(const char *path); // wave.cpp
 // Share's copy says Share ready when Share ends instead.
 static bool save_announced(SaveKind kind) { return kind != SAVE_LINK && kind != SAVE_SHARE; }
 
+static void gpu_report_saved(const char *path8); // gpureport.cpp
+
 static void save_on_event(const Event &e)
 {
     u32 id = (u32)(e.b & 0xffffffff);
@@ -4503,6 +4505,7 @@ static void save_on_event(const Event &e)
         if (v->kind == SAVE_CLIP || v->kind == SAVE_SESSION || v->kind == SAVE_KEEP) {
             wave_after_save(e.text);
             preview_after_save(e.text);
+            gpu_report_saved(e.text);
         }
         pipe_saved(v->kind, true, e.text, v);
         if (v->quiet) break;

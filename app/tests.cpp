@@ -4358,6 +4358,49 @@ TEST(test_telemetry)
     T((i32)(strrchr(out, '"') - t) == ART_NOTE_MAX);
 }
 
+// The GPU report: armed by a monitor on a second GPU or an encoder giving way, a minute of play counted, and its
+// fields and log line say what was used; nothing goes before a minute, and it goes once
+TEST(test_gpu_report)
+{
+    auto keep = g_gpur;
+    LONG state = g_sysinfo.state;
+    static char gpus[sizeof g_sysinfo.gpus];
+    str_set(gpus, g_sysinfo.gpus);
+    g_gpur = {};
+    g_sysinfo.state = SYSINFO_DONE;
+    str_set(g_sysinfo.gpus, "GPU 0: Intel(R) UHD Graphics (8086:9bc4), driver 31.0, 128 MB, 1 monitor\n"
+                            "GPU 1: NVIDIA GeForce RTX 3060 Laptop GPU (10de:2520), driver 32.0, 6000 MB, "
+                            "0 monitors\n");
+    T(gpu_report_gpus() == 2);
+    gpu_report_started("h264_nvenc", "wgc", 2, "auto", false);
+    T(g_gpur.armed && g_gpur.gpu == 2);
+    gpu_report_pace("10000|10000|598|2");
+    gpu_report_pace("10000|10000|600|0");
+    gpu_report_fallback("h264_amf failed 3 times (no device); recording with h264_nvenc");
+    T(g_gpur.gave_way && g_gpur.frames == 1198 && g_gpur.drops == 2);
+    static char json[4096], line[1024];
+    gpu_report_text(json, sizeof json, line, sizeof line);
+    T(strstr(json, "\"tag\":\"multi-GPU\"") && strstr(json, "\"monitor_gpu\":1") && strstr(json, "\"gpu_count\":2"));
+    T(strstr(json, "\"encoder\":\"h264_nvenc\"") && strstr(json, "\"gave_way\":true") && strstr(json, "\"fps\":59.9"));
+    T(strstr(json, "\"dropped\":2") && strstr(json, "\"first_save\":\"none yet\"") && !strchr(json, '\n'));
+    T(strstr(line, "2 GPUs, the recorded monitor on GPU 1, encoder h264_nvenc (picked), one gave way: h264_amf"));
+    gpu_report_tick(); // not a minute yet: nothing sent
+    T(!g_gpur.done);
+    g_gpur.started -= GPU_REPORT_LATEST_MS;
+    gpu_report_tick();
+    T(g_gpur.done);
+    // One GPU, the encoder as set and no fallback: nothing to report
+    g_gpur = {};
+    str_set(g_sysinfo.gpus, "GPU 0: NVIDIA GeForce RTX 4070 (10de:2786), driver 32.0, 12000 MB, 2 monitors\n");
+    gpu_report_started("h264_nvenc", "wgc", 0, "h264_nvenc", false);
+    g_gpur.started -= GPU_REPORT_LATEST_MS;
+    gpu_report_tick();
+    T(!g_gpur.armed && !g_gpur.done);
+    str_set(g_sysinfo.gpus, gpus);
+    g_sysinfo.state = state;
+    g_gpur = keep;
+}
+
 // Crash reports: a log line loses the player's folder, paths, links, quoted text and account IDs, and the lines
 // that carry names are left out; the body has the report's facts, those lines and the dump in base64.
 TEST(test_crash_reports)

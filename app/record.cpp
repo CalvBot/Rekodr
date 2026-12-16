@@ -1754,9 +1754,14 @@ static void recorder_on_event(const Event &e)
         if (bar) *bar++ = 0;
         char *bar2 = bar ? strchr(bar, '|') : 0;
         if (bar2) *bar2++ = 0;
+        char *bar3 = bar2 ? strchr(bar2, '|') : 0;
+        if (bar3) *bar3++ = 0;
+        char *bar4 = bar3 ? strchr(bar3, '|') : 0;
+        if (bar4) *bar4++ = 0;
         str_set(r.encoder_used.s, text);
         str_set(r.run.s, bar ? bar : "");
         r.wgc = bar2 && !strcmp(bar2, "wgc");
+        gpu_report_started(text, r.wgc ? "wgc" : "dxgi", bar3 ? atoi(bar3) : 0, bar4 ? bar4 : "", (e.b & 0x100) != 0);
         break;
     }
     case REC_STOPPED:
@@ -1777,8 +1782,12 @@ static void recorder_on_event(const Event &e)
     case REC_CPU_FALLBACK:
         str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given");
         r.cpu_chip = true;
+        gpu_report_fallback(r.cpu_fallback.s);
         break;
-    case REC_PACE: quality_pace(GetTickCount64(), e.text); break;
+    case REC_PACE:
+        quality_pace(GetTickCount64(), e.text);
+        gpu_report_pace(e.text);
+        break;
     case REC_BUFFER:
         r.oldest_us = e.b;
         layers_prune(sessions_layers_from(e.b)); // main's copy; the recorder prunes the files

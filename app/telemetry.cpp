@@ -838,6 +838,8 @@ static void crash_tick(i64 now)
 }
 
 // Once a second on the main thread: counts links and slow-PC warnings, and sends the day's report when one is due.
+static void gpu_report_tick(); // gpureport.cpp
+
 static void telemetry_tick()
 {
     const Config &c = g_app.config;
@@ -846,6 +848,7 @@ static void telemetry_tick()
     if (c.send_stats && !is_test_copy()) perf_tick();
     crash_tick(tel_unix_now());
     report_toast_tick();
+    gpu_report_tick();
 
     bool strained = g_app.recorder.strain.s[0] != 0;
     if (strained && !g_tel.strained) tel_count(&StatCounts::strain);

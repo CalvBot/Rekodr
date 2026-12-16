@@ -1,0 +1,139 @@
+// gpureport.cpp: one GPU report a run, the first time recording takes a two-GPU or fallback path: on a PC with more
+// than one GPU, on a monitor that isn't on the first GPU, or after an encoder gave way. What it holds, and the same
+// in one log line: each GPU with its driver and monitors (sysinfo_gpus), the GPU the recorded monitor is on, the
+// encoder used and why (as set, or picked), whether one gave way and why, the capture method, the frame rate made
+// against the one set and the frames dropped over its first minute of play, and whether the first save after it
+// opens and holds video. Nothing of the screen. Sent only with crash and problem reports on (Config.send_crashes),
+// as a "gpu" report (report_send); logged either way.
+
+static const u64 GPU_REPORT_WAIT_MS = 60000;  // the first minute after recording started
+static const u64 GPU_REPORT_LATEST_MS = 300000; // sent then without a save, if none came
+
+static struct {
+    bool armed, done;        // a path worth reporting is in use; the report went (or was logged) this run
+    bool gave_way;           // an encoder gave way
+    u64  started;            // GetTickCount64 when recording started (the run reported on)
+    i32  gpu;                // the DXGI adapter of the recorded monitor, plus 1 when it isn't the first; 0 the first
+    char encoder[64], setting[32], capture[8];
+    char why[400];           // REC_CPU_FALLBACK's reason
+    i64  wall_ms, frames, drops; // REC_PACE windows over the first minute
+    i32  save;               // the first save after it: 0 none yet, 1 opens with video, -1 doesn't
+} g_gpur;
+
+// GPUs Windows lists (sysinfo_gpus' "GPU n:" lines), 0 before the look is done
+static i32 gpu_report_gpus()
+{
+    if (g_sysinfo.state != SYSINFO_DONE) return 0;
+    i32 n = 0;
+    for (const char *p = g_sysinfo.gpus; (p = strstr(p, "GPU ")) != 0; p += 4)
+        if (p == g_sysinfo.gpus || p[-1] == '\n') n++;
+    return n;
+}
+
+// REC_STARTED: the encoder, run, capture, the recorded monitor's GPU and the encoder setting
+static void gpu_report_started(const char *encoder, const char *capture, i32 gpu, const char *setting, bool gave_way)
+{
+    if (g_gpur.done) return;
+    str_set(g_gpur.encoder, encoder);
+    str_set(g_gpur.capture, capture);
+    str_set(g_gpur.setting, setting);
+    g_gpur.gpu = gpu;
+    g_gpur.gave_way |= gave_way;
+    g_gpur.started = GetTickCount64();
+    g_gpur.wall_ms = g_gpur.frames = g_gpur.drops = 0;
+    sysinfo_start(); // the GPUs, once
+    if (gpu > 0 || g_gpur.gave_way) g_gpur.armed = true;
+}
+
+// REC_CPU_FALLBACK: why an encoder gave way
+static void gpu_report_fallback(const char *why)
+{
+    if (g_gpur.done) return;
+    str_set(g_gpur.why, why);
+    g_gpur.gave_way = g_gpur.armed = true;
+}
+
+// REC_PACE: a 10 s window of play, "wall_ms|video_ms|frames|drops"
+static void gpu_report_pace(const char *text)
+{
+    if (g_gpur.done || !g_gpur.started || GetTickCount64() - g_gpur.started > GPU_REPORT_WAIT_MS) return;
+    i64 wall, video, frames, drops;
+    if (sscanf(text, "%lld|%lld|%lld|%lld", &wall, &video, &frames, &drops) != 4) return;
+    g_gpur.wall_ms += wall, g_gpur.frames += frames, g_gpur.drops += drops;
+}
+
+// A clip or session saved: the first after recording started, looked at once
+static void gpu_report_saved(const char *path8)
+{
+    if (g_gpur.done || !g_gpur.started || g_gpur.save) return;
+    wchar_t w[MAX_PATH * 2];
+    utf8_to_wide(path8, w, COUNT(w));
+    Path p = {};
+    wcscpy_s(p.s, w);
+    static MediaProbe probe;
+    char err[128];
+    bool video = false;
+    if (media_probe(p, &probe, err, sizeof err) && probe.duration > 0)
+        for (i32 i = 0; i < probe.stream_count; i++) video |= probe.streams[i].type == 'v';
+    g_gpur.save = video ? 1 : -1;
+}
+
+// The report's fields (the inside of a JSON object) and its log line
+static void gpu_report_text(char *json, i32 json_cap, char *line, i32 line_cap)
+{
+    const Config &c = g_app.config;
+    i32 target = c.fps;
+    f64 fps = g_gpur.wall_ms > 0 ? g_gpur.frames * 1000.0 / g_gpur.wall_ms : -1;
+    const char *save = g_gpur.save > 0 ? "opens with video" : g_gpur.save < 0 ? "doesn't open" : "none yet";
+    char gpus[sizeof g_sysinfo.gpus], gpus_json[sizeof g_sysinfo.gpus * 2];
+    str_set(gpus, g_sysinfo.gpus);
+    i32 k = 0;
+    for (const char *s = gpus; *s && k < (i32)sizeof gpus_json - 3; s++) { // one string, lines joined by "; "
+        if (*s == '\n') {
+            if (s[1] && k < (i32)sizeof gpus_json - 3) gpus_json[k++] = ';', gpus_json[k++] = ' ';
+        } else if (*s == '"' || *s == '\\') {
+            gpus_json[k++] = '\\', gpus_json[k++] = *s;
+        } else if ((u8)*s >= 32) {
+            gpus_json[k++] = *s;
+        }
+    }
+    gpus_json[k] = 0;
+    char why[sizeof g_gpur.why * 2];
+    k = 0;
+    for (const char *s = g_gpur.why; *s && k < (i32)sizeof why - 3; s++) {
+        if (*s == '"' || *s == '\\') why[k++] = '\\';
+        if ((u8)*s >= 32) why[k++] = *s;
+    }
+    why[k] = 0;
+    snprintf(json, json_cap,
+             "\"tag\":\"multi-GPU\",\"gpus\":\"%s\",\"gpu_count\":%d,\"monitor_gpu\":%d,\"encoder\":\"%s\","
+             "\"encoder_setting\":\"%s\",\"gave_way\":%s,\"gave_way_why\":\"%s\",\"capture\":\"%s\",\"fps\":%.1f,"
+             "\"fps_target\":%d,\"dropped\":%lld,\"play_s\":%lld,\"first_save\":\"%s\"",
+             gpus_json, gpu_report_gpus(), g_gpur.gpu > 0 ? g_gpur.gpu - 1 : 0, g_gpur.encoder, g_gpur.setting,
+             g_gpur.gave_way ? "true" : "false", why, g_gpur.capture, fps, target, g_gpur.drops,
+             g_gpur.wall_ms / 1000, save);
+    snprintf(line, line_cap,
+             "gpu report: %d GPU%s, the recorded monitor on GPU %d, encoder %s (%s)%s%s, capture %s, %.1f of %d fps "
+             "and %lld dropped over %lld s of play, first save %s",
+             gpu_report_gpus(), gpu_report_gpus() == 1 ? "" : "s", g_gpur.gpu > 0 ? g_gpur.gpu - 1 : 0,
+             g_gpur.encoder, g_gpur.setting[0] && strcmp(g_gpur.setting, "auto") ? "as set" : "picked",
+             g_gpur.gave_way ? ", one gave way: " : "", g_gpur.gave_way ? (g_gpur.why[0] ? g_gpur.why : "?") : "",
+             g_gpur.capture, fps, target, g_gpur.drops, g_gpur.wall_ms / 1000, save);
+}
+
+// Each second (telemetry_tick): armed by a two-GPU PC too once its GPUs are known; sent a minute in, once the first
+// save is looked at, or after GPU_REPORT_LATEST_MS without one
+static void gpu_report_tick()
+{
+    if (g_gpur.done || !g_gpur.started) return;
+    if (g_sysinfo.state == SYSINFO_IDLE) sysinfo_start(); // looked at again after Copy system info took it
+    if (!g_gpur.armed && gpu_report_gpus() >= 2) g_gpur.armed = true;
+    if (!g_gpur.armed || g_sysinfo.state != SYSINFO_DONE) return;
+    u64 age = GetTickCount64() - g_gpur.started;
+    if (age < GPU_REPORT_WAIT_MS || (!g_gpur.save && age < GPU_REPORT_LATEST_MS)) return;
+    g_gpur.done = true;
+    static char json[4096], line[1024];
+    gpu_report_text(json, sizeof json, line, sizeof line);
+    log_line("%s", line);
+    if (g_app.config.send_crashes && !report_send("gpu", json, false)) log_line("gpu report: not sent now");
+}
