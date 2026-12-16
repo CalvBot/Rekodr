@@ -1187,6 +1187,7 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     // by the clock over a gap
     f64        adv_u;
     bool       adv_playing;
+    f64        range_to;        // Shift+Space plays the in to the out (Simple): it pauses here; 0 when not
     bool       adv_place;       // the player goes to adv_u on the next update
     u64        adv_sig;         // adv_items_sig of the items the player's sequence was made from
     u16        adv_sel[EDIT_MAX_ITEMS]; // the selected items' ids

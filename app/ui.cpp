@@ -2677,6 +2677,7 @@ static void help_window()
             {ICON_SIMPLE "  Simple", "Quick cuts: trim, zoom and sound keys"},
             {ICON_ADVANCED "  Advanced", "Several tracks from one clip; the clip stays in it"},
             {"[Space]", "Play / pause"},
+            {"[Shift]+[Space]", "Play the in to the out, pausing at the out"},
             {"[I] / [O]", "Trim start / end at the playhead"},
             {"Click or drag on the ruler or picture strip", "Move the playhead"},
             {"[Shift]+drag there", "Set a new in and out"},

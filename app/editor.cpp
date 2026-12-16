@@ -709,6 +709,7 @@ static void editor_open(const LibItem &item)
     ed.result[0] = 0;
     ed.result_path[0] = ed.result_url[0] = 0;
     ed.result_error = false;
+    ed.range_to = 0;
     str_set(ed.out_name, ed.item.name);
     ed.player.id = 1;
     ed.preview_built = false;
@@ -1183,6 +1184,38 @@ static void ed_toggle()
         (!piece_out(ed.edit, ed_duration(), p.pos, &u) || ed_play_u() >= ed_axis_len() - 0.05))
         ed_seek_u(0);
     player_toggle(&p);
+}
+
+// Shift+Space (Simple): the in to the out, from the playhead when it's inside them, else from the in, pausing at the
+// out, as the Timeline's In to Out. Playing, it pauses. With no in and out, or with pieces (which play in their order
+// already), it is Space.
+static void ed_play_range()
+{
+    Editor &ed = g_app.editor;
+    Player &p = ed.player;
+    if (!p.paused || adv_on() || ed.edit.piece_count != 1) return ed_toggle();
+    f64 a = ed_in(), z = ed_out();
+    if (p.pos < a || p.pos >= z - 0.02) player_seek(&p, a);
+    ed.range_to = z;
+    player_play(&p);
+    log_line("editor: plays the in to the out");
+}
+
+// While the in to the out plays: a pause at the out. Paused another way, it's over.
+static void ed_follow_range()
+{
+    Editor &ed = g_app.editor;
+    Player &p = ed.player;
+    if (ed.range_to <= 0) return;
+    if (p.paused || adv_on()) {
+        ed.range_to = 0;
+        return;
+    }
+    if (!p.seeking && p.pos >= ed.range_to - 0.02) {
+        player_pause(&p);
+        player_seek(&p, ed.range_to);
+        ed.range_to = 0;
+    }
 }
 
 // While the joined pieces play: at a piece's end, on to the next one's start (no seek when it carries straight on
@@ -3351,6 +3384,7 @@ static void screen_editor()
         p.stop_at = joined ? 0 : ed_out();
         player_update(&p);
         ed_follow_pieces();
+        ed_follow_range();
     }
     if (ed.tracks_ready) ed_apply_volumes();
     // While the waveforms are measured, what's on screen goes first (each chunk measured wakes the window).
@@ -3656,7 +3690,10 @@ static void screen_editor()
     } else if (keys_free) {
         bool ctrl = io.KeyCtrl;
         joined = ed_joined();
-        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) ed_toggle();
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+            if (io.KeyShift) ed_play_range();
+            else ed_toggle();
+        }
         if (!joined && !ctrl && ImGui::IsKeyPressed(ImGuiKey_I, false) && p.pos < ed_out() - 0.2) ed_set_trim(p.pos, ed_out());
         if (!joined && !ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false) && p.pos > ed_in() + 0.2) ed_set_trim(ed_in(), p.pos);
         if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) ed_add_key(p.pos);
