@@ -15196,6 +15196,13 @@ TEST(test_recorder_follows)
         ReleaseSRWLockShared(&g_rec.lock);
         T(s.game && !strcmp(s.game_exe.s, "rekodr-test-game.exe") && s.fps == 24);
         T(g_rec.paused == user);
+        // The game closes: the watcher waits again and Games only pauses, with main there or gone (no desktop)
+        keep_set(KEEP_WAITING, games);
+        rr_follow_pause();
+        T(g_rec.paused == (games || user) && g_app.recorder.paused == (games || user));
+        keep_set(KEEP_WAITING, false);
+        rr_follow_pause();
+        T(g_rec.paused == user);
         // A step-down from main
         g_rr.step = SUP_STEP_DXGI;
         rr_wndproc_body(0, WM_APP_CONFIG, 0, 0);
