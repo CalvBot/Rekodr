@@ -42,8 +42,6 @@ TEST(test_r2)
         str_set(wc.bucket, "clips");
         str_set(wc.access, "id1");
         str_set(wc.secret, "up1");
-        str_set(wc.view_id, "vid1");
-        str_set(wc.view_secret, "vsec1");
         char meta[2048];
         T(r2_worker_meta(wc, "worker.js", true, true, R2_WORKER_TAG, 9900000000ll, meta, sizeof meta) > 0);
         T(!strcmp(meta, "{\"main_module\":\"worker.js\",\"compatibility_date\":\"2026-11-01\",\"bindings\":["
@@ -53,11 +51,9 @@ TEST(test_r2)
                         "{\"type\":\"plain_text\",\"name\":\"CAP_BYTES\",\"text\":\"9900000000\"},"
                         "{\"type\":\"durable_object_namespace\",\"name\":\"GATE\",\"class_name\":\"Gate\"},"
                         "{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\",\"class_name\":\"DayCount\"},"
-                        "{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"vid1\"},"
-                        "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"vsec1\"},"
                         "{\"type\":\"secret_text\",\"name\":\"UPLOAD_KEY\",\"text\":\"up1\"}]}"));
         T(r2_worker_meta(wc, "worker.js", false, true, R2_WORKER_TAG, 1, meta, sizeof meta) > 0 &&
-          !strstr(meta, "up1") && !strstr(meta, "vsec1") &&
+          !strstr(meta, "up1") &&
           strstr(meta, "\"class_name\":\"DayCount\"}],\"keep_bindings\":[\"secret_text\"]}"));
         T(r2_worker_meta(wc, "worker.js", true, true, R2_WORKER_TAG, 1, meta, 64) == 0);
         // without the day count (not Workers' free plan): the Gate alone
@@ -66,7 +62,8 @@ TEST(test_r2)
         // a Worker without Worker API 1's tag gets both classes; one with it, none
         T(r2_worker_meta(wc, "worker.js", false, false, "", 1, meta, sizeof meta) > 0 &&
           strstr(meta, "\"migrations\":{\"new_tag\":\"api1\",\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}}"));
-        T(r2_worker_meta(wc, "worker.js", false, true, "api1", 1, meta, sizeof meta) > 0 && !strstr(meta, "migrations"));
+        T(r2_worker_meta(wc, "worker.js", false, true, "api1", 1, meta, sizeof meta) > 0 &&
+          !strstr(meta, "migrations"));
         // the Worker's migration tag in the account's list; none, or no Worker
         char tag[64];
         T(r2_parse_worker_tag("{\"result\":[{\"id\":\"site\",\"migration_tag\":\"x\"},{\"id\":\"rekodr\","
@@ -805,10 +802,10 @@ TEST(test_r2)
     char group[40];
     T(r2_parse_perm_group("{\"result\":[{\"id\":\"6a01\",\"name\":\"Workers R2 Storage Bucket Item Read\"},"
                           "{\"id\":\"2efd\",\"name\":\"Workers R2 Storage Bucket Item Write\",\"scopes\":[\"a\"]}]}",
-                          CF_PERM_BUCKET_READ.name, group, sizeof group));
+                          "Workers R2 Storage Bucket Item Read", group, sizeof group));
     T(!strcmp(group, "6a01"));
-    T(!r2_parse_perm_group("{\"result\":[{\"id\":\"2efd\",\"name\":\"Other\"}]}", CF_PERM_BUCKET_READ.name, group,
-                           sizeof group));
+    T(!r2_parse_perm_group("{\"result\":[{\"id\":\"2efd\",\"name\":\"Other\"}]}",
+                           "Workers R2 Storage Bucket Item Read", group, sizeof group));
     // Rekodr's own token: reading analytics and billing on the account, nothing else: no Workers, alerts or R2
     {
         char body[1024], acct[COUNT(CF_PERM_ACCOUNT)][40] = {"an", "bi"};
@@ -824,11 +821,6 @@ TEST(test_r2)
         T(!strcmp(body, "{\"name\":\"" APP_NAME " budget alert\",\"policies\":[{\"effect\":\"allow\","
                         "\"resources\":{\"com.cloudflare.api.account.acc1\":\"*\"},\"permission_groups\":["
                         "{\"id\":\"no\"},{\"id\":\"bi\"}]}]}"));
-        // The view links' token: reading the bucket's files, nothing else
-        r2_view_token_body(body, sizeof body, "acc1", "clips", "6a01");
-        T(!strcmp(body, "{\"name\":\"" APP_NAME " view links (clips)\",\"policies\":[{\"effect\":\"allow\","
-                        "\"resources\":{\"com.cloudflare.edge.r2.bucket.acc1_default_clips\":\"*\"},"
-                        "\"permission_groups\":[{\"id\":\"6a01\"}]}]}"));
     }
 
     // Usage: the latest storage count, and requests by class (DeleteObject is free)

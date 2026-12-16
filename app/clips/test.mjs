@@ -8,10 +8,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, 'worker.js'), 'utf8');
 const dir = mkdtempSync(join(tmpdir(), 'rekodr-worker-'));
-writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';") +
-              '\nexport { presign };\n');
+writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';"));
 const FORMAT = +/const FORMAT = (\d+);/.exec(src)[1];
-const { default: worker, presign, DayCount, Gate, dayAllowed } =
+const { default: worker, DayCount, Gate, dayAllowed } =
   await import(pathToFileURL(join(dir, 'worker.mjs')).href);
 rmSync(dir, { recursive: true, force: true });
 
@@ -24,14 +23,25 @@ function T(ok, what) {
   }
 }
 
-// R2's binding as the Worker uses it: get, and the object's size, etag, body and text. Each put is counted in
-// files.puts, with its storage class.
+// R2's binding as the Worker uses it: get (whole, or the byte range a Range header asks for), and the object's size,
+// etag, range, body and text. Each put is counted in files.puts, with its storage class.
 function bucket(files) {
   return {
-    async get(key) {
+    async get(key, opts) {
       const bytes = files[key];
-      return bytes ? { key, size: bytes.length, httpEtag: `"${key.length}"`, body: new Blob([bytes]).stream(),
-                       text: async () => new TextDecoder().decode(bytes) } : null;
+      if (!bytes) return null;
+      let range, part = bytes;
+      const m = /^bytes=(\d*)-(\d*)$/.exec(opts?.range?.get('Range') || '');
+      if (m && m[1] === '') {
+        range = { suffix: +m[2] };
+        part = bytes.slice(bytes.length - range.suffix);
+      } else if (m) {
+        const end = m[2] === '' ? bytes.length : Math.min(+m[2] + 1, bytes.length);
+        range = { offset: +m[1], length: end - +m[1] };
+        part = bytes.slice(range.offset, end);
+      }
+      return { key, size: bytes.length, httpEtag: `"${key.length}"`, range, body: new Blob([part]).stream(),
+               text: async () => new TextDecoder().decode(part) };
     },
     async head(key) {
       const bytes = files[key];
@@ -61,10 +71,13 @@ const files = {
   // A Japanese name with emoji, and text whose cap falls in the middle of an emoji
   'rekodr/Japanese00000000/page.json': pageData({ title: '\u30BC\u30EB\u30C0\u306E\u4F1D\u8AAC \u{1F3AE}',
     line: '\u539F\u795E \u{1F31F} \uD55C\uAD6D\uC5B4', name: '\u52DD'.repeat(199) + '\u{1F3AE}' }),
+  'rekodr/Stream0000000000/clip.mp4': enc('0123456789'),
+  'rekodr/Stream0000000000/social.mp4': enc('small'),
+  'rekodr/Stream0000000000/thumb.jpg': enc('jpg'),
   'rekodr/test-abc.txt': enc('rekodr setup test'),
   'other/secret.txt': enc('not served'),
 };
-const env = { BUCKET: bucket(files), ACCOUNT: 'acct', BUCKET_NAME: 'rekodr', S3_ID: 'key-id', S3_SECRET: 'secret' };
+const env = { BUCKET: bucket(files) };
 const ctx = { waitUntil() {} };
 const host = 'https://rekodr.player.workers.dev';
 const get = (path, headers = {}, method = 'GET') => worker.fetch(new Request(host + path, { method, headers }), env, ctx);
@@ -75,9 +88,9 @@ let body = await r.text();
 T(r.status === 200 && r.headers.get('Content-Type') === 'text/html; charset=utf-8', 'page answers');
 T(r.headers.get('Cache-Control') === 'no-store', 'no cache on workers.dev');
 T(r.headers.get('Content-Security-Policy').includes("script-src 'self' 'sha256-") &&
-  r.headers.get('Content-Security-Policy').includes("media-src 'self' https://acct.r2.cloudflarestorage.com;") &&
-  r.headers.get('Content-Security-Policy').includes("img-src 'self' https://acct.r2.cloudflarestorage.com data:"),
-  'page policy: its scripts, video and pictures from the bucket');
+  r.headers.get('Content-Security-Policy').includes("media-src 'self';") &&
+  r.headers.get('Content-Security-Policy').includes("img-src 'self' data:"),
+  'page policy: its scripts, video and pictures from this Worker');
 T(body.includes('<title>Big &lt;win&gt;</title>') && !body.includes('<win>'), 'title escaped');
 T(body.includes(`<meta property="og:video" content="${host}/${id}/social.mp4">`), 'card plays the small copy');
 T(body.includes(`<video src="${host}/${id}/clip.mp4"`) && body.includes('<script src="/player.js" defer>'), 'video');
@@ -121,7 +134,7 @@ for (const old of FORMAT >= 2 ? ['NewFormat0000000', 'OlderFormat00000'] : ['New
   body = await r.text();
   T(r.status === 200 && !body.includes('<script') && body.includes(`<video src="${host}/${old}/clip.mp4"`) &&
     !r.headers.get('Content-Security-Policy').includes('script-src') &&
-    r.headers.get('Content-Security-Policy').includes('media-src \'self\' https://acct.r2.cloudflarestorage.com'),
+    r.headers.get('Content-Security-Policy').includes("media-src 'self';"),
     `plain page for ${old}`);
 }
 T((await (await get('/NewFormat0000000')).text()).includes('<h1>Future &lt;b&gt;</h1>'), 'plain title escaped');
@@ -129,40 +142,37 @@ r = await get('/Paused0000000000');
 body = await r.text();
 T(r.status === 200 && !body.includes('<video') && body.includes("isn't playing"), 'paused page');
 
-// Signing as AWS's own example of a signed link does
-T(await presign({ host: 'examplebucket.s3.amazonaws.com', path: '/test.txt', region: 'us-east-1',
-                  id: 'AKIAIOSFODNN7EXAMPLE', secret: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
-                  time: Date.UTC(2013, 4, 24), expires: 86400 }) ===
-  'https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=' +
-  'AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400' +
-  '&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404',
-  "AWS's signed link");
-
-// Video and the picture: a redirect to a signed link to the bucket, made on the hour; a download asks for one
-const hour = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString().replace(/[-:]|\.\d{3}/g, '');
-for (const [name, method] of [['clip.mp4', 'GET'], ['social.mp4', 'GET'], ['thumb.jpg', 'GET'], ['clip.mp4', 'HEAD']]) {
-  r = await get(`/${id}/${name}?v=2`, {}, method);
-  const to = new URL(r.headers.get('Location') || 'x:');
-  T(r.status === 302 && r.body === null && to.origin === 'https://acct.r2.cloudflarestorage.com' &&
-    to.pathname === `/rekodr/rekodr/${id}/${name}` && to.searchParams.get('X-Amz-Date') === hour &&
-    to.searchParams.get('X-Amz-Expires') === '21600' && to.searchParams.get('X-Amz-Credential').startsWith('key-id/') &&
-    /^[0-9a-f]{64}$/.test(to.searchParams.get('X-Amz-Signature')) &&
-    !to.searchParams.has('response-content-disposition') &&
-    r.headers.get('Cache-Control') === 'private, max-age=3000', `${method} ${name} redirects to a signed link`);
+// Video and the picture stream from the bucket: whole, or the byte range asked for; a download says so
+const sid = 'Stream0000000000';
+for (const [name, type, bytes] of [['clip.mp4', 'video/mp4', '0123456789'], ['social.mp4', 'video/mp4', 'small'],
+                                   ['thumb.jpg', 'image/jpeg', 'jpg']]) {
+  r = await get(`/${sid}/${name}?v=2`);
+  T(r.status === 200 && await r.text() === bytes && r.headers.get('Content-Type') === type &&
+    r.headers.get('Content-Length') === String(bytes.length) && r.headers.get('Accept-Ranges') === 'bytes' &&
+    r.headers.get('Cache-Control') === 'private, max-age=60' && !r.headers.get('Content-Disposition') &&
+    !r.headers.get('Location'), `${name} streams whole`);
 }
-r = await get(`/${id}/clip.mp4?dl=1`);
-T(new URL(r.headers.get('Location')).searchParams.get('response-content-disposition') ===
-  'attachment; filename="clip.mp4"', 'a download');
-r = await worker.fetch(new Request(`${host}/${id}/clip.mp4`), { BUCKET: env.BUCKET }, ctx);
-T(r.status === 503 && !r.headers.get('Location'), 'no key, no link');
-r = await get(`/${id}/thumb.jpg?dl=1`);
-T(!new URL(r.headers.get('Location')).searchParams.has('response-content-disposition'), 'a picture is no download');
+r = await get(`/${sid}/clip.mp4`, { Range: 'bytes=2-5' });
+T(r.status === 206 && await r.text() === '2345' && r.headers.get('Content-Range') === 'bytes 2-5/10' &&
+  r.headers.get('Content-Length') === '4', 'a byte range');
+r = await get(`/${sid}/clip.mp4`, { Range: 'bytes=7-' });
+T(r.status === 206 && await r.text() === '789' && r.headers.get('Content-Range') === 'bytes 7-9/10', 'an open range');
+r = await get(`/${sid}/clip.mp4`, { Range: 'bytes=-2' });
+T(r.status === 206 && await r.text() === '89' && r.headers.get('Content-Range') === 'bytes 8-9/10', 'the last bytes');
+r = await get(`/${sid}/clip.mp4`, {}, 'HEAD');
+T(r.status === 200 && r.body === null && r.headers.get('Content-Length') === '10', 'HEAD');
+r = await get(`/${sid}/clip.mp4?dl=1`);
+T(r.headers.get('Content-Disposition') === 'attachment; filename="clip.mp4"', 'a download');
+r = await get(`/${sid}/thumb.jpg?dl=1`);
+T(!r.headers.get('Content-Disposition'), 'a picture is no download');
+r = await get(`/${id}/clip.mp4`);
+T(r.status === 404 && r.headers.get('Cache-Control') === 'no-store', 'a missing file');
 
 // A paused clip's files answer 404, not a link, while rekodr/<id>/paused is there
 files['rekodr/Paused0000000000/paused'] = enc('');
 for (const name of ['clip.mp4', 'social.mp4', 'thumb.jpg']) {
   r = await get(`/Paused0000000000/${name}`);
-  T(r.status === 404 && !r.headers.get('Location') && r.headers.get('Cache-Control') === 'no-store',
+  T(r.status === 404 && r.headers.get('Cache-Control') === 'no-store',
     `a paused clip's ${name} is refused`);
 }
 

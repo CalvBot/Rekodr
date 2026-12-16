@@ -2,8 +2,7 @@
 //   R2          the player's own Cloudflare R2 bucket, kept private, as rekodr/<random folder>/clip.mp4, so a link
 //               names no player, game or date and can't be guessed. Links are on the player's own Worker
 //               (clips/worker.js, put on their account at sign-in as "rekodr" on their workers.dev address): it
-//               builds each clip's page from the clip's data (page.json) and sends its files to signed links to
-//               the bucket.
+//               builds each clip's page from the clip's data (page.json) and streams its files from the bucket.
 //   uploaders   without a bucket, one of the player's own upload servers that's on (ShareX .sxcu files,
 //               link_uploaders), or one picked in Share's menu.
 //
@@ -182,7 +181,6 @@ enum { R2_WJE_ASKED, R2_WJE_DONE, R2_WJE_FAILED };
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
     char account[40], access[72], secret[96], bucket[64], public_url[256]; // public_url: the Worker's address
-    char view_id[72], view_secret[96]; // setup only: the view links' S3 keys, for the Worker; never kept
 };
 
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,

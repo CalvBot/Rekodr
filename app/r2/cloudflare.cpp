@@ -19,10 +19,7 @@ static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says
 
 // Permission groups (looked up by name, the id if that fails). Rekodr's own token, the one it keeps, only reads the
 // account's analytics and billing (the read guard and the charge stop): it can't change Workers or alerts and has
-// no right in R2. The view links' token reads the bucket's files, and only the Worker holds its S3 keys (S3_ID,
-// S3_SECRET), to sign view links. The budget alert is set and deleted with a token made for that step alone
-// (r2_alert_token).
-static const struct { const char *name, *id; } CF_PERM_BUCKET_READ = {"Workers R2 Storage Bucket Item Read", ""};
+// no right in R2. The budget alert is set and deleted with a token made for that step alone (r2_alert_token).
 static const struct { const char *name, *id; } CF_PERM_ACCOUNT[] = {
     {"Account Analytics Read", "b89a480218d04ceb98b4fe57ca29dc1f"},
     {"Billing Read", "7cf72faf220841aabcfdfab81c43c4f6"},
@@ -147,21 +144,6 @@ static void r2_alert_token_body(char *out, i32 cap, const char *account, const c
     for (i32 i = 0; i < (i32)COUNT(CF_PERM_ALERT); i++)
         k += snprintf(out + k, cap - k, "%s{\"id\":\"%s\"}", i ? "," : "", perm[i]);
     snprintf(out + k, cap - k, "]}]}");
-}
-
-// The view links' token's name, and the body that makes it: `read` (CF_PERM_BUCKET_READ's id) on the bucket alone.
-static void r2_view_token_name(const char *bucket, char *out, i32 cap)
-{
-    snprintf(out, cap, APP_NAME " view links (%s)", bucket);
-}
-static void r2_view_token_body(char *out, i32 cap, const char *account, const char *bucket, const char *read)
-{
-    char name[128];
-    r2_view_token_name(bucket, name, sizeof name);
-    snprintf(out, cap,
-             "{\"name\":\"%s\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
-             "{\"com.cloudflare.edge.r2.bucket.%s_default_%s\":\"*\"},\"permission_groups\":[{\"id\":\"%s\"}]}]}",
-             name, account, bucket, read);
 }
 
 // The budget alert a sign-in offers, found again by its name
@@ -575,8 +557,7 @@ struct R2WorkerPart {
 // The Worker's settings for an upload: its main module, the bucket bound as BUCKET, the account and bucket names,
 // CAP_BYTES (Rekodr's space, r2_space, which the Worker never lets the bucket pass), the Gate (the Durable Object
 // class Gate, which every write asks first) as GATE, and with `count` its day count (the class DayCount) as COUNT.
-// With `keys`, the secrets: the view links' S3 keys (c.view_id, c.view_secret) and the upload key (c.secret);
-// without, the secrets on it stay. `tag` is the Worker's migration tag on the account: any but R2_WORKER_TAG, and
+// With `keys`, the upload key (c.secret) as a secret; without, the secret on it stays. `tag` is the Worker's migration tag on the account: any but R2_WORKER_TAG, and
 // the upload makes both classes (a Worker with another tag is refused by Cloudflare: Reinstall Worker deletes it
 // first). Returns the length, 0 if it didn't fit.
 static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool count, const char *tag, i64 cap_bytes,
@@ -594,10 +575,8 @@ static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool cou
                              "\"class_name\":\"DayCount\"}" : "");
     if (n > 0 && n < cap) {
         if (keys)
-            n += snprintf(out + n, cap - n, ",{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"%s\"},"
-                          "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"%s\"},"
-                          "{\"type\":\"secret_text\",\"name\":\"UPLOAD_KEY\",\"text\":\"%s\"}]",
-                          c.view_id, c.view_secret, c.secret);
+            n += snprintf(out + n, cap - n, ",{\"type\":\"secret_text\",\"name\":\"UPLOAD_KEY\",\"text\":\"%s\"}]",
+                          c.secret);
         else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]");
     }
     if (n > 0 && n < cap && strcmp(tag, R2_WORKER_TAG))
@@ -744,8 +723,8 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
 }
 
 // Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with `token`, the sign-in's
-// access token, and the settings in `c` (r2_conf). With `keys`, the view links' S3 keys and the upload key go to it
-// as secrets; without, the ones it has stay. The code can be any build of clips/worker.js: the app's own
+// access token, and the settings in `c` (r2_conf). With `keys`, the upload key goes to it as a secret; without, the
+// one it has stays. The code can be any build of clips/worker.js: the app's own
 // (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
 // only on Workers' free plan (r2_workers_plan, read with `token`, else Rekodr's own, which reads billing): there,
 // going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan

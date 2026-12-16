@@ -4,15 +4,14 @@
 // the app's r2_page_data), with Rekodr's player (/player.js, the module player.txt the app uploads from
 // r2_player_js). No page or script from the bucket is ever passed on: every field of the data is checked and
 // escaped, and the page allows only this Worker's scripts. The clip, its small copy and its picture
-// (/<id>/clip.mp4, social.mp4, thumb.jpg) answer with a redirect to a signed link to rekodr/<id>/ in the bucket, so
-// a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. A paused
-// clip (the app leaves rekodr/<id>/paused beside its files) answers 404 for them instead, and its page doesn't play
-// it; a signed link given out before the pause works until it runs out. While
-// the clip is still uploading (the data's `coming`, its small copy up first), the page plays the small copy, says
-// so, and is kept nowhere; the player asks /<id>/state until the clip is there and switches to it where the viewer
-// is. When the clip didn't finish uploading (`lost`), the page plays the small copy and says that. Nothing
-// else in the bucket is reachable. The links are signed with the bucket's S3 keys (S3_ID and S3_SECRET, secrets the
-// app sets, with ACCOUNT and BUCKET_NAME). /_check names this code: its version and the formats it reads.
+// (/<id>/clip.mp4, social.mp4, thumb.jpg) are streamed from rekodr/<id>/ in the bucket through the binding, one
+// byte range at a time when the player seeks, so no bucket key exists anywhere and every read is a request here;
+// ?dl=1 makes the clip a download. A paused clip (the app leaves rekodr/<id>/paused beside its files) answers 404
+// for them instead, and its page doesn't play it. While the clip is still uploading (the data's `coming`, its small
+// copy up first), the page plays the small copy, says so, and is kept nowhere; the player asks /<id>/state until the
+// clip is there and switches to it where the viewer is. When the clip didn't finish uploading (`lost`), the page
+// plays the small copy and says that. Nothing else in the bucket is reachable. /_check names this code: its version
+// and the formats it reads.
 // On Workers' free plan, each request but /_check is counted for its UTC day in a Durable Object (DayCount, bound as
 // COUNT; the app binds it only there, as each count is a request); past DAY_CAP in a day, the Worker answers them
 // with a short "resting" reply until the next UTC day and doesn't read the bucket. The one other thing stored is
@@ -25,8 +24,7 @@ const WORKER_VERSION = '1.3.0';     // this code's version (x.y.z, as the update
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
-const SIGNED_FOR = 6 * 3600;        // seconds a signed link works; signed on the hour, so it has 5 to 6 hours left
-const REDIRECT_HOLD = 3000;         // seconds a browser may keep a redirect, well inside the link's time
+const MEDIA_HOLD = 60;              // seconds a browser may keep a clip's file, so a pause shows soon
 const DATA_MAX = 256 * 1024;        // the largest page data read
 const CARD_MAX = 3000;              // Discord's limit on a card's JSON
 const ACCENT_DEFAULT = 0x00897b;
@@ -43,15 +41,13 @@ const PAGE = /^\/([A-Za-z0-9]{16})(?:\/(clip\.mp4|social\.mp4|thumb\.jpg|state))
 const TEST = /^\/(test-[A-Za-z0-9]{1,64}\.txt)$/; // setup's check, never kept
 
 // The page's one inline script shows the plain page if the player never loads; the policy allows it by its hash.
-// Video and pictures come from the bucket's own address, where the redirects lead; the player asks this Worker for
-// /<id>/state.
+// Video and pictures come from this Worker too, and the player asks it for /<id>/state.
 const SHOW = "setTimeout(function(){document.documentElement.classList.remove('rk')},3000)";
 const policy = (env, full) => "default-src 'none'; " +
   (full ? "script-src 'self' 'sha256-IyhiAUmWUnbRHtAm1/KCGIzW8HH0tqHqNfXns1k6nnQ='; font-src data:; " +
           "connect-src 'self'; " : '') +
-  `style-src 'unsafe-inline'; img-src 'self' https://${bucketHost(env)}${full ? ' data: https://cdn.discordapp.com' : ''}; ` +
-  `media-src 'self' https://${bucketHost(env)}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
-const bucketHost = env => `${env.ACCOUNT}.r2.cloudflarestorage.com`;
+  `style-src 'unsafe-inline'; img-src 'self'${full ? ' data: https://cdn.discordapp.com' : ''}; ` +
+  "media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 export default {
   async fetch(request, env, ctx) {
@@ -84,15 +80,8 @@ export default {
     }
     if (name === 'state') return reply(request, await state(env, id));
     if (discord) ctx.waitUntil(noteDiscord(env, id, name, '', asked).catch(() => {}));
-    if (!env.S3_ID || !env.S3_SECRET || !env.ACCOUNT || !env.BUCKET_NAME) return new Response(null, { status: 503 });
     if (await paused(env, id)) return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
-    const dl = { 'response-content-disposition': 'attachment; filename="clip.mp4"' };
-    const extra = url.searchParams.has('dl') && name !== 'thumb.jpg' ? dl : {};
-    const to = await presign({ host: bucketHost(env), path: `/${env.BUCKET_NAME}/rekodr/${id}/${name}`, region: 'auto',
-                               id: env.S3_ID, secret: env.S3_SECRET, time: Math.floor(Date.now() / 3600000) * 3600000,
-                               expires: SIGNED_FOR, query: extra });
-    return new Response(null, { status: 302, headers: {
-      Location: to, 'Cache-Control': `private, max-age=${REDIRECT_HOLD}`, 'Referrer-Policy': 'no-referrer' } });
+    return media(request, env, `rekodr/${id}/${name}`, url.searchParams.has('dl') && name !== 'thumb.jpg');
   },
 };
 
@@ -194,30 +183,30 @@ async function noteDiscord(env, id, what, status, at) {
   await env.BUCKET.put(key, lines.join('\n') + '\n', { storageClass: 'Standard' });
 }
 
-// S3's encoding of a URL part: everything but letters, digits and -._~ as %XX.
-const s3enc = t => encodeURIComponent(t).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const te = new TextEncoder();
-async function hmac(key, text) {
-  const k = await crypto.subtle.importKey('raw', typeof key === 'string' ? te.encode(key) : key,
-                                          { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return crypto.subtle.sign('HMAC', k, te.encode(text));
-}
 
-// A signed GET link (AWS Signature Version 4, in the query) to `path` on `host`, made at `time` (ms) and working for
-// `expires` seconds, with `query`'s parameters too.
-async function presign({ host, path, region, id, secret, time, expires, query = {} }) {
-  const at = new Date(time).toISOString().replace(/[-:]|\.\d{3}/g, '');
-  const scope = `${at.slice(0, 8)}/${region}/s3/aws4_request`;
-  const params = { ...query, 'X-Amz-Algorithm': 'AWS4-HMAC-SHA256', 'X-Amz-Credential': `${id}/${scope}`,
-                   'X-Amz-Date': at, 'X-Amz-Expires': String(expires), 'X-Amz-SignedHeaders': 'host' };
-  const q = Object.keys(params).sort().map(k => `${s3enc(k)}=${s3enc(params[k])}`).join('&');
-  const uri = path.split('/').map(s3enc).join('/');
-  const request = `GET\n${uri}\n${q}\nhost:${host}\n\nhost\nUNSIGNED-PAYLOAD`;
-  const toSign = `AWS4-HMAC-SHA256\n${at}\n${scope}\n${hex(await crypto.subtle.digest('SHA-256', te.encode(request)))}`;
-  let key = await hmac('AWS4' + secret, at.slice(0, 8));
-  for (const part of [region, 's3', 'aws4_request']) key = await hmac(key, part);
-  return `https://${host}${uri}?${q}&X-Amz-Signature=${hex(await hmac(key, toSign))}`;
+// A clip's file at `key`, streamed from the bucket: the byte range a Range header asks for (206), else the whole
+// file. `dl` makes it a download.
+async function media(request, env, key, dl) {
+  const range = request.headers.has('Range');
+  const obj = request.method === 'HEAD' ? await env.BUCKET.head(key)
+    : await env.BUCKET.get(key, range ? { range: request.headers } : {});
+  if (!obj) return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  const headers = {
+    'Content-Type': key.endsWith('.jpg') ? 'image/jpeg' : 'video/mp4', 'Accept-Ranges': 'bytes', ETag: obj.httpEtag,
+    'Cache-Control': `private, max-age=${MEDIA_HOLD}`, 'X-Content-Type-Options': 'nosniff' };
+  if (dl) headers['Content-Disposition'] = 'attachment; filename="clip.mp4"';
+  const part = obj.range && obj.body ? obj.range : null;
+  if (part && (part.offset !== undefined || part.suffix !== undefined)) {
+    const start = part.suffix !== undefined ? Math.max(0, obj.size - part.suffix) : part.offset;
+    const length = part.suffix !== undefined ? obj.size - start
+      : part.length !== undefined ? part.length : obj.size - start;
+    headers['Content-Range'] = `bytes ${start}-${start + length - 1}/${obj.size}`;
+    headers['Content-Length'] = String(length);
+    return new Response(obj.body, { status: 206, headers });
+  }
+  headers['Content-Length'] = String(obj.size);
+  return new Response(obj.body || null, { headers });
 }
 
 function reply(request, res) {

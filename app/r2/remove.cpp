@@ -431,7 +431,7 @@ static bool r2_rm_alert_with(const R2Conf &c, const char *token)
 }
 
 // Rekodr's keys: the one in use (c.access), any other with the name Rekodr gives its own (r2_token_body), left by
-// an earlier sign-in, the view links' (r2_view_token_name), and a budget alert's one left by a step that stopped.
+// an earlier sign-in, and a budget alert's one left by a step that stopped.
 static bool r2_rm_keys(const R2Conf &c, const char *bearer)
 {
     char path[128], ans[2048], name[128];
@@ -442,8 +442,6 @@ static bool r2_rm_keys(const R2Conf &c, const char *bearer)
     }
     snprintf(name, sizeof name, APP_NAME " (%s)", c.bucket);
     bool all = r2_drop_tokens(bearer, name, c.access);
-    r2_view_token_name(c.bucket, name, sizeof name);
-    all = r2_drop_tokens(bearer, name, "") && all;
     all = r2_drop_tokens(bearer, APP_NAME " budget alert", "") && all;
     if (!all) log_line("r2: couldn't delete every older key of Rekodr's");
     return true;
