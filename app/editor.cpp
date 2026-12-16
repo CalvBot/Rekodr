@@ -919,11 +919,12 @@ static void ed_share(ShareKind kind, const char *host)
     }
 }
 
-// Share as `kind` (a link on `host` when one is picked); a link with no host opens Options where Cloudflare signs in
+// Share as `kind` (a link on `host` when one is picked); a link with no host says why at once
 static void ed_share_ask(ShareKind kind, const char *host = 0)
 {
     if (kind == SHARE_LINK && !links_any_host()) {
-        lib_open_sharing();
+        str_set(g_app.editor.result, share_link_why_none());
+        g_app.editor.result_error = true;
         return;
     }
     ed_share(kind, host);

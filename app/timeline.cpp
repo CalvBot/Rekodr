@@ -1287,7 +1287,7 @@ static void tl_share_menu()
     u8 pick = share_pick_menu(m, share_sized(m, g_app.config.share_height), m.height, 0, host);
     if (!pick) return;
     ImGui::CloseCurrentPopup();
-    if (pick == SHARE_PICK_LINK && !host[0] && !links_any_host()) return lib_open_sharing();
+    if (pick == SHARE_PICK_LINK && !host[0] && !links_any_host()) return lib_note(true, "%s", share_link_why_none());
     tl_clip_act(TL_ACT_SHARE, host[0] ? host : 0, pick);
 }
 
@@ -4199,24 +4199,33 @@ static bool tl_row_shares(const TlSaveRow &row)
     return v && v->state == SAVE_DONE && !strcmp(v->path, row.path);
 }
 
+static bool tl_row_step(const TlSaveRow &row, char *line, size_t n, f32 *progress);
+
 // A row's Share, the card's button from s0 to s1: a listed saved clip's is the card's own (lib_card_share), its
 // right-click the card's Share menu. A clip still saving has the same square: a click shares it as it saves
-// (tl_share_row), a right-click opens the pick menu (the Original file, a file, a link and its host), as there is no
-// file yet for the card's menu. While the row's share runs the square is greyed and still: the row's bar shows the
-// share and its X cancels it.
+// (tl_share_row), a right-click opens the pick menu (the Original file, a file, a link and its host) under it, as
+// there is no file yet for the card's menu. While the row's share runs the square is its Cancel, the ring filled as
+// the row's bar is.
 static void tl_row_share(const TlSaveRow &row, ImVec2 s0, ImVec2 s1)
 {
     bool running = tl_row_shares(row) && tl_sharing();
     if (!row.job && !running) {
-        if (row.listed) lib_card_share_menu(row.it, s0, s1, false);
+        if (row.listed) lib_card_share_menu(row.it, s0, s1);
         else share_square("##share", s0, s1, ICON_SHARE, KIT_SECONDARY, true, -1, 0);
         return;
     }
     ImGui::PushID("##share");
-    const char *tip = running ? 0 : "Share\nShare options";
-    i32 b = share_square("##square", s0, s1, ICON_SHARE, KIT_SECONDARY, running, -1, tip);
-    if (!running && b == 1) tl_share_row(row, 0, SHARE_PICK_RULE);
+    char line[96];
+    f32 progress = 0;
+    if (running) tl_row_step(row, line, sizeof line, &progress);
+    const char *tip = running ? "Cancel the share" : "Share\nShare options";
+    i32 b = share_square("##square", s0, s1, ICON_SHARE, KIT_SECONDARY, false, running ? progress : -1, tip);
+    if (running && b == 1) {
+        log_line("timeline: share of save %u cancelled from its row", row.job);
+        tl_share_cancel();
+    } else if (!running && b == 1) tl_share_row(row, 0, SHARE_PICK_RULE);
     else if (!running && b == 2) ImGui::OpenPopup("row_share");
+    kit_menu_under(s0, s1, "row_share");
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("row_share")) {
         MediaInfo m = tl_share_guess();
@@ -4225,7 +4234,7 @@ static void tl_row_share(const TlSaveRow &row, ImVec2 s0, ImVec2 s1)
         u8 pick = share_pick_menu(m, share_sized(m, g_app.config.share_height), m.height, 0, host);
         if (pick) {
             ImGui::CloseCurrentPopup();
-            if (pick == SHARE_PICK_LINK && !host[0] && !links_any_host()) lib_open_sharing(); // as tl_share_menu
+            if (pick == SHARE_PICK_LINK && !host[0] && !links_any_host()) lib_note(true, "%s", share_link_why_none());
             else tl_share_row(row, host[0] ? host : 0, pick);
         }
         ImGui::EndPopup();
@@ -4240,7 +4249,9 @@ static bool tl_row_step(const TlSaveRow &row, char *line, size_t n, f32 *progres
 {
     const Timeline &tl = g_app.timeline;
     *progress = 0;
-    if (const SaveJobView *v = row.job ? save_view(row.job) : 0) {
+    // A share made from the footage beside the save is what was pressed: it shows first, the save waiting for it
+    bool beside = tl_row_shares(row) && tl_sharing() && tl.share_step != TL_SHARE_SAVING;
+    if (const SaveJobView *v = row.job && !beside ? save_view(row.job) : 0) {
         if (v->state == SAVE_QUEUED) snprintf(line, n, "Waiting to save");
         else {
             *progress = v->state == SAVE_RUNNING ? v->progress : v->state == SAVE_DONE ? 1 : 0;
@@ -7978,6 +7989,7 @@ static void screen_timeline()
     tl_data_list(c, card_z.y + 4 * s, data_open, now);
 
     tl_menus();
+    lib_note_draw(false); // a Share's note, such as why a link can't be shared, where it was pressed
     tl_marker_note(mark_open, &mark_show_at, s, fh);
     if (!tl.loaded || !b.seg_count) {
         const char *msg = !tl.loaded ? "Reading the buffer..." : "Nothing recorded yet";

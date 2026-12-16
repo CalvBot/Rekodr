@@ -1364,6 +1364,21 @@ static void kit_split_menu_next(ImVec2 a, f32 w, const char *popup)
     ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0), ImVec2(FLT_MAX, FLT_MAX));
 }
 
+// Before BeginPopup(`popup`) of a Share button's menu: it opens under the button s0..s1 like a drop-down, its right
+// edge on the button's, a small gap between, or above the button when there's no room under it. The menu's size is
+// the one it had when last shown.
+static void kit_menu_under(ImVec2 s0, ImVec2 s1, const char *popup)
+{
+    char name[24];
+    snprintf(name, sizeof name, "##Popup_%08x", ImGui::GetID(popup));
+    ImGuiWindow *menu = ImGui::FindWindowByName(name);
+    ImVec2 size = menu ? menu->Size : ImVec2(0, 0);
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    f32 gap = kit_px(4), x = ImMax(vp->WorkPos.x, s1.x - size.x), y = s1.y + gap;
+    if (y + size.y > vp->WorkPos.y + vp->WorkSize.y && s0.y - gap - size.y >= vp->WorkPos.y) y = s0.y - gap - size.y;
+    ImGui::SetNextWindowPos(ImVec2(floorf(x), floorf(y)), ImGuiCond_Always);
+}
+
 // Is the key named [s, e) held right now? Names as the Help window writes them: Ctrl, Shift, Space, Page Up, Left,
 // F1, A, 5, + and so on.
 static bool kit_key_held(const char *s, const char *e)

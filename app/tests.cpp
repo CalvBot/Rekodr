@@ -10170,6 +10170,8 @@ TEST(test_share_ready_edit)
     lib_note(false, "Copied %s, ready to paste", "clip");
     T(!g_lib_note_link);
     g_lib_note[0] = 0;
+    // A link with nowhere to go says why where Share was pressed
+    if (!r2_signed_in()) T(!strcmp(share_link_why_none(), "Sign in to Cloudflare to share links"));
 
     g_made = {};
     memcpy(g_r2.shares, keep_shares, sizeof keep_shares);

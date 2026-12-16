@@ -3560,15 +3560,20 @@ static bool lib_share_refused(const LibItem &it)
     return true;
 }
 
-// Share on a card or in the player as `kind`, a link on `host` when one is picked. A link with no host opens Options
-// where Cloudflare signs in, or where Activate R2 is when the sign-in is waiting for R2. `height` as lib_share_now.
+// Why a link can't be shared when there's no host for one: Cloudflare not signed in, or R2 not turned on yet
+static const char *share_link_why_none()
+{
+    return r2_signed_in() && !r2_set_up() ? "R2 isn't turned on yet: turn it on to share links"
+                                          : "Sign in to Cloudflare to share links";
+}
+
+// Share on a card or in the player as `kind`, a link on `host` when one is picked. A link with no host says why at
+// once (share_link_why_none). `height` as lib_share_now.
 static void lib_share_item(const LibItem &it, ShareKind kind, const char *host = 0, i32 height = 0)
 {
     if (lib_share_refused(it)) return;
     if (kind == SHARE_LINK && !links_any_host()) {
-        lib_open_sharing();
-        if (r2_signed_in() && !r2_set_up()) lib_note(true, "R2 isn't turned on yet: turn it on to share links");
-        else lib_note(true, "Sign in with Cloudflare to share links");
+        lib_note(true, "%s", share_link_why_none());
         return;
     }
     lib_share_now(it, kind, host, height);
@@ -3661,9 +3666,10 @@ static void lib_upload_cancel(const LibUpload &u)
     lib_uploads_poll();
 }
 
-static void lib_note_draw()
+// The note, and with `uploads` the uploads under way in its place (the Library's; the Timeline's rows show their own)
+static void lib_note_draw(bool uploads = true)
 {
-    bool busy = g_lib_upload_count > 0;
+    bool busy = uploads && g_lib_upload_count > 0;
     if (!busy && (!g_lib_note[0] || now_us() - g_lib_note_us > 4000000)) return;
     ui_wake(); // until it goes
     char text[256], pct[16] = "";
@@ -3876,7 +3882,8 @@ static void open_url(const char *url); // setup.cpp
 static i32 render_copies(i64 *bytes);  // render.cpp
 static f32 render_progress(u64 key);   // render.cpp
 static bool render_waiting(u64 key);   // render.cpp
-static bool g_card_share_open; // a card's Share was right-clicked: its Share menu opens
+static bool g_card_share_open; // a card's Share was right-clicked: its Share menu opens under it
+static ImVec2 g_card_share_at[2]; // that Share button's corners
 
 enum ShareMenuPick { SHARE_MENU_NONE, SHARE_MENU_SHARE, SHARE_MENU_HOST, SHARE_MENU_EDIT, SHARE_MENU_CANCEL };
 
@@ -4582,6 +4589,7 @@ static void lib_item_menu(LibRenameFn *rename_start = 0)
     lib_details_dialog();
     if (g_card_share_open) ImGui::OpenPopup("card_share");
     g_card_share_open = false;
+    kit_menu_under(g_card_share_at[0], g_card_share_at[1], "card_share");
     lib_share_menu("card_share", lib.target);
     if (del) ImGui::OpenPopup("Delete");
     delete_modal();
@@ -5492,23 +5500,21 @@ static i32 share_square(const char *id, ImVec2 s0, ImVec2 s1, const char *icon, 
 }
 
 // The Share button of `it` from s0 to s1 (share_square): a click shares as the one-click rule picks; true for a
-// right-click, where the caller opens its Share menu. While its share runs the button is its Cancel with the ring,
-// or, `ring` false, greyed and still, the caller showing the share and its Cancel.
-static bool lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1, bool ring = true)
+// right-click, where the caller opens its Share menu. While its share runs the button is its Cancel with the ring.
+static bool lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1)
 {
     ShareJobView sj = g_lib_share_job && g_lib_share_job_key == it.key ? share_job(g_lib_share_job) : ShareJobView{};
     bool running = sj.id && sj.state < SHARE_DONE;
     bool big = !running && lib_share_too_big(it); // greyed, its click says why
     ClipShareState cs = lib_clip_state(it);
     KitKind kind = running || big ? KIT_SECONDARY : share_ready_kind(cs, KIT_SECONDARY);
-    const char *tip = running ? (ring ? "Cancel the share" : 0) : big ? "Too big for your connected hosts"
-                                                                      : share_ready_tip(cs);
+    const char *tip = running ? "Cancel the share" : big ? "Too big for your connected hosts" : share_ready_tip(cs);
     ImGui::PushID((const void *)(uintptr_t)it.key);
     i32 b = share_square("##cardshare", s0, s1, big ? ICON_SHARE : share_ready_icon(cs), kind,
-                         big || (running && !ring), running && ring ? sj.progress : -1, tip);
+                         big, running ? sj.progress : -1, tip);
     ImGui::PopID();
     if (running) {
-        if (b == 1 && ring) {
+        if (b == 1) {
             log_line("library: share %u cancelled", sj.id);
             share_cancel(sj.id);
         }
@@ -5523,11 +5529,12 @@ static bool lib_card_share(const LibItem &it, ImVec2 s0, ImVec2 s1, bool ring = 
 }
 
 // lib_card_share on a card, its right-click opening the card's Share menu (lib_item_menu draws it)
-static void lib_card_share_menu(const LibItem &it, ImVec2 s0, ImVec2 s1, bool ring = true)
+static void lib_card_share_menu(const LibItem &it, ImVec2 s0, ImVec2 s1)
 {
-    if (!lib_card_share(it, s0, s1, ring)) return;
+    if (!lib_card_share(it, s0, s1)) return;
     g_app.library.target = it;
     g_card_share_open = true;
+    g_card_share_at[0] = s0, g_card_share_at[1] = s1;
 }
 
 // One card: its period above it (on the first card of one, lib_period), the picture, the name and one dim line.
@@ -5910,8 +5917,8 @@ static bool lib_player_actions(ImVec2 h0, f32 full_w, f32 fh, f32 head_h, f32 ac
 {
     Library &lib = g_app.library;
     ImGui::SetCursorScreenPos(ImVec2(h0.x + full_w - acts_w, h0.y + (head_h - fh) / 2));
-    // Share, the cards' button (lib_card_share): its right-click opens the Share menu (lib_share_menu), under the
-    // icons and right-aligned. A session's place stays empty.
+    // Share, the cards' button (lib_card_share): its right-click opens the Share menu (lib_share_menu) under it
+    // (kit_menu_under). A session's place stays empty.
     ImVec2 share_at = ImGui::GetCursorScreenPos();
     if (lib_shares(lib.playing)) {
         bool menu = lib_card_share(lib.playing, share_at, ImVec2(share_at.x + fh, share_at.y + fh));
@@ -5926,7 +5933,7 @@ static bool lib_player_actions(ImVec2 h0, f32 full_w, f32 fh, f32 head_h, f32 ac
     ImGui::SameLine(0, gap);
     kit_next_tip("Show in folder");
     if (kit_icon_button(ICON_FOLDER, "##folder", KIT_GHOST)) show_in_folder(lib_playable_path(lib.playing).s);
-    ImGui::SetNextWindowPos(ImVec2(h0.x + full_w, share_at.y + fh + kit_px(4)), 0, ImVec2(1, 0));
+    kit_menu_under(share_at, ImVec2(share_at.x + fh, share_at.y + fh), "share_menu");
     lib_share_menu("share_menu", lib.playing);
     return edit;
 }
