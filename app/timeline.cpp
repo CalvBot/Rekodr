@@ -978,7 +978,7 @@ static void tl_share_poll()
             sound_event(SOUND_SHARE_READY);
             return tl_share_end(true, "Copied, ready to paste");
         }
-        tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, tl.share_lib_key, tl.share_host,
+        tl.share = share_clip(g_tl_probe.file.s, g_tl_probe.m, g_tl_probe.game, 0, tl.share_host,
                               tl.share_run_h, tl_share_kind(), "timeline");
         if (!tl.share) return tl_share_end(false, "Share is busy: try again in a moment");
         tl.share_step = TL_SHARE_RUNNING;
@@ -1034,22 +1034,20 @@ static void tl_share_cancel()
 }
 
 // Share the selection (host: a link there; 0 Share's rule), as tl.share_pick says: a copy made from the footage and
-// shared, then the selection saved as a clip; or, `from_clip` (a Save and replace, whose clip takes the old one's
-// links), for the Original file, or when share_range_takes says no, saved as a clip, then shared. False when it
-// can't start.
-static bool tl_share(const char *host, bool from_clip)
+// shared, then the selection saved as a clip; or, for the Original file, or when share_range_takes says no, saved as
+// a clip, then shared. False when it can't start.
+static bool tl_share(const char *host)
 {
     Timeline &tl = g_app.timeline;
     if (tl_sharing()) return false;
     MediaInfo m = tl_share_guess();
     i32 height = g_app.config.share_height;
     ShareKind kind = tl_share_kind();
-    if (from_clip || tl.share_pick == SHARE_PICK_ORIGINAL || !share_range_takes(m, host, height, kind)) {
+    if (tl.share_pick == SHARE_PICK_ORIGINAL || !share_range_takes(m, host, height, kind)) {
         if (!tl_save(SAVE_CLIP, false)) return false;
         tl.share_step = TL_SHARE_SAVING;
         tl.share_save = tl.share_for = tl.job;
         tl.share_own = true;
-        tl.share_lib_key = 0;
         str_set(tl.share_host, host ? host : "");
         tl.share_run_h = height;
         str_set(tl.share_line, "Saving the clip");
@@ -1071,7 +1069,6 @@ static bool tl_share(const char *host, bool from_clip)
     tl.share_clip_of = id;
     tl.share_own = true;
     tl.share_step = TL_SHARE_RUNNING;
-    tl.share_lib_key = 0;
     str_set(tl.share_host, host ? host : "");
     tl.share_run_h = height;
     str_set(tl.share_line, "Sharing");
@@ -1103,28 +1100,21 @@ static void tl_share_clip_poll()
 
 // ---------------------------------------------------------------------------------------------------------------
 // One clip per selection: Save clip, Save and edit and Share use a clip already saved from exactly the selection,
-// with no edit since, instead of saving it again. A clip saved where the selection only reaches, or edited since,
-// isn't saved over or copied without a word: "Save and replace" (the new clip, then the old one to the Recycle Bin)
-// or "Save as new" is asked first.
+// with no edit since and still there, instead of saving it again, even after the Timeline was closed (saved.tsv
+// keeps the ranges). Any other selection, In or Out moved included, saves a new clip and leaves the saved one as
+// it is.
 
 enum { TL_ACT_NONE, TL_ACT_SAVE, TL_ACT_EDIT, TL_ACT_SHARE };
 
-// The clip saved from the buffer that reaches into [a, z] and is still there, as saved.tsv has it: one from
-// exactly [a, z] (*exact), else the newest. Its index in `sv.saved`, or -1.
-static i32 tl_clip_saved_in(const Saving &sv, i64 a, i64 z, bool *exact)
+// The clip saved from the buffer from exactly [a, z], as saved.tsv has it and not marked gone: its index in
+// `sv.saved`, the newest such, or -1.
+static i32 tl_clip_saved_at(const Saving &sv, i64 a, i64 z)
 {
-    i32 best = -1;
-    *exact = false;
     for (i32 i = sv.saved_count - 1; i >= 0; i--) {
         const SavedRange &r = sv.saved[i];
-        if (r.gone || r.kind != SAVE_CLIP || r.to_us <= a || r.from_us >= z) continue;
-        if (r.from_us == a && r.to_us == z) {
-            *exact = true;
-            return i;
-        }
-        if (best < 0) best = i;
+        if (!r.gone && r.kind == SAVE_CLIP && r.from_us == a && r.to_us == z) return i;
     }
-    return best;
+    return -1;
 }
 
 static void edit_read(const Path &file, EditRecord *e); // editor.cpp
@@ -1155,18 +1145,25 @@ static bool tl_clip_edited(const char *path)
     return !edit_is_default(e);
 }
 
+// The clip tl_clip_act uses for [a, z] instead of saving it again: one saved from exactly that range, still there and
+// not edited since (UTF-8, in `sv`). 0 = a new clip is saved.
+static const char *tl_clip_reuse(const Saving &sv, i64 a, i64 z)
+{
+    i32 i = tl_clip_saved_at(sv, a, z);
+    if (i < 0) return 0;
+    const SavedRange &r = sv.saved[i];
+    wchar_t w[MAX_PATH * 2];
+    utf8_to_wide(r.path, w, COUNT(w));
+    return path_is_file(w) && !tl_clip_edited(r.path) ? r.path : 0;
+}
+
 static void tl_quick_done();
 
-// Starts `act` on a new clip of the selection; `replace` (UTF-8) goes to the Recycle Bin once it's saved.
-static void tl_clip_go(u8 act, const char *host, const char *replace)
+// Starts `act` on a new clip of the selection
+static void tl_clip_go(u8 act, const char *host)
 {
-    Timeline &tl = g_app.timeline;
-    bool ok = act == TL_ACT_SHARE ? tl_share(host, replace != 0) : tl_save(SAVE_CLIP, act == TL_ACT_EDIT);
-    if (!ok) return;
-    str_set(tl.replace_path, replace ? replace : "");
-    tl.replace_job = replace ? tl.job : 0;
-    if (replace) log_line("timeline: save %u replaces %s", tl.job, replace);
-    if (act == TL_ACT_SAVE) tl_quick_done();
+    bool ok = act == TL_ACT_SHARE ? tl_share(host) : tl_save(SAVE_CLIP, act == TL_ACT_EDIT);
+    if (ok && act == TL_ACT_SAVE) tl_quick_done();
 }
 
 // `act` on the clip already saved as `path` (UTF-8)
@@ -1181,7 +1178,6 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
     } else if (act == TL_ACT_SHARE) {
         str_set(tl.share_host, host ? host : "");
         tl.share_run_h = g_app.config.share_height;
-        tl.share_lib_key = 0;
         tl.erase_step = TL_ERASE_NONE;
         tl.share_started_ms = GetTickCount64();
         tl_share_read(path);
@@ -1200,50 +1196,12 @@ static void tl_clip_use(u8 act, const char *path, const char *host)
 static void tl_clip_act(u8 act, const char *host = 0, u8 pick = SHARE_PICK_RULE)
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || (tl_sharing() && act != TL_ACT_SHARE) || tl.ask_act)
-        return;
+    if (!tl.sel_in || tl.sel_out <= tl.sel_in || tl.job_edit || (tl_sharing() && act != TL_ACT_SHARE)) return;
     if (act == TL_ACT_SHARE && !tl_share_replace(tl.sel_in, tl.sel_out, host, pick)) return;
     if (act == TL_ACT_SHARE) tl.share_pick = pick;
     saved_load();
-    bool exact;
-    i32 i = tl_clip_saved_in(g_app.saving, tl.sel_in, tl.sel_out, &exact);
-    if (i >= 0) {
-        const SavedRange &r = g_app.saving.saved[i];
-        wchar_t w[MAX_PATH * 2];
-        utf8_to_wide(r.path, w, COUNT(w));
-        if (!path_is_file(w)) i = -1; // gone since saved_check last looked
-        else if (exact && !tl_clip_edited(r.path)) return tl_clip_use(act, r.path, host);
-    }
-    if (i < 0) return tl_clip_go(act, host, 0);
-    tl.ask_act = act;
-    str_set(tl.ask_host, host ? host : "");
-    str_set(tl.ask_path, g_app.saving.saved[i].path);
-    log_line("timeline: asking whether to replace %s", tl.ask_path);
-}
-
-// The question tl_clip_act asks: "Save and replace" the clip saved there, or "Save as new". Escape asks nothing more.
-static void tl_replace_dialog()
-{
-    Timeline &tl = g_app.timeline;
-    if (tl.ask_act && !ImGui::IsPopupOpen("Replace the clip")) ImGui::OpenPopup("Replace the clip");
-    if (!kit_dialog_begin("Replace the clip")) {
-        tl.ask_act = TL_ACT_NONE;
-        return;
-    }
-    const char *file = strrchr(tl.ask_path, '\\');
-    i32 b = kit_confirm("Replace the saved clip?", file ? file + 1 : tl.ask_path,
-                        "Save and replace puts the clip saved here in the Recycle Bin.", 0, 0, false,
-                        "Save and replace", KIT_PRIMARY, "Save as new");
-    if (b || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-        u8 act = tl.ask_act;
-        char host[64];
-        str_set(host, tl.ask_host);
-        tl.ask_act = TL_ACT_NONE;
-        ImGui::CloseCurrentPopup();
-        if (b) tl_clip_go(act, host[0] ? host : 0, b == 1 ? tl.ask_path : 0);
-        else tl_quick_done();
-    }
-    kit_dialog_end();
+    if (const char *path = tl_clip_reuse(g_app.saving, tl.sel_in, tl.sel_out)) return tl_clip_use(act, path, host);
+    tl_clip_go(act, host);
 }
 
 // The Share menu's state of the selection's Share: the save, the read and the share as one running step, then how
@@ -1321,48 +1279,6 @@ static bool tl_trim_saved(const char *path, i32 secs)
 }
 
 // After "Save and edit": open the editor once the file is there. A Share goes on a step.
-static bool library_delete_file(const char *path); // library.cpp
-static ShareProbe g_tl_relink_probe;
-
-// Save and replace: the old clip's links that play move to the new clip saved as `path` (UTF-8) before the old one
-// goes, and get the new clip once it's read (tl_relink_poll); the Share that saved it, if any, gives that link.
-static void tl_relink(const char *path)
-{
-    Timeline &tl = g_app.timeline;
-    u64 old_key = library_key_of(tl.replace_path), new_key = lib_file_key(path);
-    if (!old_key || !new_key || !r2_relink(old_key, new_key, path)) return;
-    log_line("timeline: %s took the links of the clip it replaced", path);
-    if (tl_sharing() && tl.job == tl.replace_job) tl.share_lib_key = new_key;
-    wchar_t w[MAX_PATH];
-    utf8_to_wide(path, w, MAX_PATH);
-    if (g_tl_relink_probe.state == 1 || !share_probe_start(&g_tl_relink_probe, w)) {
-        log_line("timeline: %s couldn't be read: its links keep the clip it replaced", path);
-        return;
-    }
-    tl.relink_key = new_key;
-}
-
-static void tl_relink_poll()
-{
-    Timeline &tl = g_app.timeline;
-    if (!tl.relink_key) return;
-    i32 read = share_probe_done(&g_tl_relink_probe);
-    if (!read) return;
-    u64 key = tl.relink_key;
-    tl.relink_key = 0;
-    char path[MAX_PATH * 3];
-    wide_to_utf8(g_tl_relink_probe.file.s, path, sizeof path);
-    if (read < 0) return log_line("timeline: %s couldn't be read: its links keep the clip it replaced", path);
-    static EditRecord e;
-    bool edited = tl_clip_edit(path, &e);
-    char name[MAX_PATH * 3];
-    const char *slash = strrchr(path, '\\');
-    str_set(name, slash ? slash + 1 : path);
-    if (char *dot = strrchr(name, '.')) *dot = 0;
-    share_update_link(g_tl_relink_probe.file.s, g_tl_relink_probe.m, edited ? &e : 0, name, g_tl_relink_probe.game,
-                      key);
-}
-
 // Links cut off between their small copy and their clip by a crash or a kill (r2_coming_list), once the bucket is
 // set up after the start, one at a time: a link that plays, of a clip still there, and the newest playing link of
 // its library card gets the clip put in place (share_update_link). Any other is deleted from the bucket and the
@@ -1437,17 +1353,7 @@ static void tl_check_job()
     Timeline &tl = g_app.timeline;
     tl_ren_later_poll();
     tl_share_poll();
-    tl_relink_poll();
     tl_coming_poll();
-    if (tl.replace_path[0]) {
-        SaveJobView *v = save_view(tl.replace_job);
-        if (!v || v->state >= SAVE_DONE) {
-            if (v && v->state == SAVE_DONE) tl_relink(v->path);
-            if (v && v->state == SAVE_DONE && !library_delete_file(tl.replace_path))
-                str_set(tl.note, "Saved as a new clip: the one saved there couldn't be replaced"), tl.note_warn = true;
-            tl.replace_path[0] = 0;
-        }
-    }
     if (!tl.job_edit) return;
     SaveJobView *v = save_view(tl.job);
     if (v && v->state < SAVE_DONE) return;
@@ -4148,7 +4054,6 @@ static bool tl_share_row(const TlSaveRow &row, const char *host, u8 pick)
     m.duration = (f64)(row.z - row.a) / 1e6;
     i32 height = g_app.config.share_height;
     ShareKind kind = tl_share_kind();
-    tl.share_lib_key = 0;
     str_set(tl.share_host, host ? host : "");
     tl.share_run_h = height;
     tl.share_own = false;
@@ -8217,7 +8122,6 @@ static void screen_timeline()
         kit_popup_style_pop();
         sp_y += fh + 12 * s;
         tl_erase_dialog();
-        tl_replace_dialog();
 
 
         // The selection: a button (its place kept while there's no selection) that zooms to it and, pressed again,

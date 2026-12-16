@@ -1305,14 +1305,6 @@ struct Timeline {
     u64           share_key;        // what the running Share was pressed for (tl_share_replace)
     u32           share_presses;    // share_presses() then: a newer press anywhere drops a Share still waiting
     char          share_line[160];  // what it's doing, or how it ended
-    // A clip already saved where the selection is (tl_clip_act): asked about, then replaced once the new one is saved
-    u8            ask_act;          // TL_ACT_* waiting on "Save and replace" or "Save as new"; 0 = none
-    char          ask_host[64];     // its Share's host
-    char          ask_path[512];    // the saved clip asked about (UTF-8)
-    char          replace_path[512]; // the clip that goes once `replace_job` is saved; empty = none
-    u32           replace_job;
-    u64           share_lib_key;    // the running Share's clip took the replaced one's links: its library card
-    u64           relink_key;       // the clip that took them, read (relink probe) to put it into them; 0 none
     char          note[160];        // the status line's word on a selection already saved, until the next save
     bool          note_warn;        // it says something went wrong
     // Play (timeline.cpp): the buffer played by a Play (play.cpp) parked at the playhead; a save from the save

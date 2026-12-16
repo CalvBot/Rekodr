@@ -6472,24 +6472,24 @@ TEST(test_timeline_preview_corners)
     T(tl_preview_round(a0, a1, ImVec2(3, 20), ImVec2(997, 380), r) == r);           // wide bars above and below
 }
 
-// One clip per selection: a clip saved from exactly the selection, unedited, is used again; one saved where it only
-// reaches, or edited since, is asked about; one elsewhere, or gone, isn't.
+// One clip per selection: a clip saved from exactly the selection, unedited and still there, is used again, even
+// after the Timeline was reopened (saved.tsv read back); any other selection, In or Out moved included, or a clip
+// edited or gone since, saves a new clip and leaves the saved one as it is, with nothing asked.
 TEST(test_clip_per_selection)
 {
     static Saving sv;
     sv = {};
-    i64 t0 = 5000 * TL_SEC;
+    i64 t0 = now_us() - 3600 * TL_SEC; // within the 30 days saved.tsv keeps
     SavedRange rs[] = {{t0, t0 + 10 * TL_SEC, SAVE_CLIP, false, "a"},
                        {t0 + 20 * TL_SEC, t0 + 30 * TL_SEC, SAVE_CLIP, false, "b"},
                        {t0, t0 + 60 * TL_SEC, SAVE_SESSION, false, "s"},
                        {t0 + 40 * TL_SEC, t0 + 50 * TL_SEC, SAVE_CLIP, true, "g"}};
     for (const SavedRange &r : rs) sv.saved[sv.saved_count++] = r;
-    bool exact;
-    T(tl_clip_saved_in(sv, t0, t0 + 10 * TL_SEC, &exact) == 0 && exact);
-    T(tl_clip_saved_in(sv, t0 + 2 * TL_SEC, t0 + 10 * TL_SEC, &exact) == 0 && !exact); // In moved
-    T(tl_clip_saved_in(sv, t0 + 5 * TL_SEC, t0 + 25 * TL_SEC, &exact) == 1 && !exact); // both: the newer
-    T(tl_clip_saved_in(sv, t0 + 10 * TL_SEC, t0 + 20 * TL_SEC, &exact) == -1); // between them: only the session
-    T(tl_clip_saved_in(sv, t0 + 40 * TL_SEC, t0 + 50 * TL_SEC, &exact) == -1); // its file has gone
+    T(tl_clip_saved_at(sv, t0, t0 + 10 * TL_SEC) == 0);
+    T(tl_clip_saved_at(sv, t0 + 2 * TL_SEC, t0 + 10 * TL_SEC) == -1); // In moved
+    T(tl_clip_saved_at(sv, t0 + 5 * TL_SEC, t0 + 25 * TL_SEC) == -1); // reaching into both
+    T(tl_clip_saved_at(sv, t0, t0 + 60 * TL_SEC) == -1);              // a session's range: not a clip
+    T(tl_clip_saved_at(sv, t0 + 40 * TL_SEC, t0 + 50 * TL_SEC) == -1); // its file has gone
 
     // Edited: anything but the height a clip is kept at
     wchar_t temp[MAX_PATH];
@@ -6513,35 +6513,51 @@ TEST(test_clip_per_selection)
     e.fade_in = 1;
     edit_write(edit, e);
     T(tl_clip_edited(clip8));
+    DeleteFileW(edit.s);
 
-    // The buttons: the same selection saved and unedited is used as it is; edited, it's asked about
-    Timeline &tl = g_app.timeline;
+    // The Timeline reopened: the ranges come back from saved.tsv, and the same range is used again
     static Saving was;
     was = g_app.saving;
-    static Timeline keep_tl;
-    keep_tl = tl;
+    Path keep_local = g_app.paths.local_dir;
+    g_app.paths.local_dir = g_app.config.save_dir;
     g_app.saving = {};
-    g_app.saving.saved_loaded = true;
     g_app.saving.saved[0] = {t0, t0 + 10 * TL_SEC, SAVE_CLIP, false, ""};
     str_set(g_app.saving.saved[0].path, clip8);
     g_app.saving.saved_count = 1;
-    tl.sel_in = t0, tl.sel_out = t0 + 10 * TL_SEC;
-    tl.job = 0, tl.job_edit = false, tl.share_step = TL_SHARE_NONE, tl.ask_act = TL_ACT_NONE, tl.quick = false;
-    DeleteFileW(edit.s);
-    tl_clip_act(TL_ACT_SAVE);
-    T(!tl.job && !tl.ask_act && strstr(tl.note, "Saved already as Clip 1.mp4"));
+    saved_write_all();
+    g_app.saving = {};
+    saved_load();
+    const char *again = tl_clip_reuse(g_app.saving, t0, t0 + 10 * TL_SEC);
+    T(again && !strcmp(again, clip8));
+    T(!tl_clip_reuse(g_app.saving, t0 + TL_SEC, t0 + 10 * TL_SEC));  // In moved: a new clip
+    T(!tl_clip_reuse(g_app.saving, t0, t0 + 11 * TL_SEC));           // Out moved: a new clip
     edit_write(edit, e);
-    tl_clip_act(TL_ACT_SAVE);
-    T(!tl.job && tl.ask_act == TL_ACT_SAVE && !strcmp(tl.ask_path, clip8));
-    tl.ask_act = TL_ACT_NONE;
-    tl.sel_in = t0 + TL_SEC; // In moved: asked too
-    tl_clip_act(TL_ACT_SHARE, "host");
-    T(tl.ask_act == TL_ACT_SHARE && !strcmp(tl.ask_host, "host") && tl.share_step == TL_SHARE_NONE);
-    g_app.saving = was;
-    tl = keep_tl;
-
+    T(!tl_clip_reuse(g_app.saving, t0, t0 + 10 * TL_SEC)); // edited since: a new clip
     DeleteFileW(edit.s);
+
+    // The buttons: Save of the same selection says it's saved already; with In moved, nothing is asked, the saved clip
+    // stays, and Save goes on to save a new clip
+    Timeline &tl = g_app.timeline;
+    static Timeline keep_tl;
+    keep_tl = tl;
+    tl.sel_in = t0, tl.sel_out = t0 + 10 * TL_SEC;
+    tl.job = 0, tl.job_edit = false, tl.share_step = TL_SHARE_NONE, tl.quick = false;
+    tl.note[0] = 0;
+    tl_clip_act(TL_ACT_SAVE);
+    T(!tl.job && strstr(tl.note, "Saved already as Clip 1.mp4"));
+    tl.note[0] = 0;
+    tl.sel_in = t0 + TL_SEC;
+    tl_clip_act(TL_ACT_SAVE);
+    T(!strstr(tl.note, "Saved already") && path_is_file(clip.s));
+
+    // Gone: the buffer is used again
     DeleteFileW(clip.s);
+    T(!tl_clip_reuse(g_app.saving, t0, t0 + 10 * TL_SEC));
+    tl = keep_tl;
+    g_app.saving = was;
+    DeleteFileW(path_join(g_app.paths.local_dir, L"saved.tsv").s);
+    g_app.paths.local_dir = keep_local;
+
     RemoveDirectoryW(data.s);
     RemoveDirectoryW(clips.s);
     RemoveDirectoryW(g_app.config.save_dir.s);

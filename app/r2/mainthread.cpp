@@ -372,27 +372,6 @@ static i32 r2_coming_state(const char *key, R2Share *out)
     return st;
 }
 
-// The clip `old_key` was replaced by the one at `path` (UTF-8), library card `new_key`: its bucket links that play
-// move to it, so deleting the old clip leaves them. Returns how many moved.
-static i32 r2_relink(u64 old_key, u64 new_key, const char *path)
-{
-    i32 n = 0;
-    i64 now = now_us();
-    AcquireSRWLockExclusive(&g_r2.lock);
-    r2_load_locked();
-    for (i32 i = 0; i < g_r2.count && old_key; i++) {
-        R2Share &s = g_r2.shares[i];
-        if (s.lib_key != old_key || s.host != HOST_R2 || !r2_share_live(s, now)) continue;
-        s.lib_key = new_key;
-        str_set(s.path, path);
-        n++;
-    }
-    if (n) r2_save_locked();
-    ReleaseSRWLockExclusive(&g_r2.lock);
-    if (n) r2_post(R2_EV_HISTORY, 0);
-    return n;
-}
-
 static bool r2_holds_save(u32 id)
 {
     for (i32 i = 0; i < COUNT(g_r2.work); i++)

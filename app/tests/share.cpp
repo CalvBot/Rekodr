@@ -576,7 +576,7 @@ TEST(test_share_link_update)
     r = update();
     T(r.state == R2_FAILED && g_net.n == 0 && g_r2.shares[0].version == 1);
 
-    // Save and replace: links that play move to the new clip; a paused one stays with the old clip, which deletes it
+    // The playing link of a clip: a paused one isn't
     link();
     g_r2.count = 2;
     g_r2.shares[1] = g_r2.shares[0];
@@ -584,9 +584,7 @@ TEST(test_share_link_update)
     g_r2.shares[1].paused = 1;
     char key[R2_KEY_MAX];
     T(r2_playing_link(5, key, sizeof key) && !strcmp(key, "rekodr/k/clip.mp4") && !r2_playing_link(9, key, sizeof key));
-    T(r2_relink(5, 9, "C:\\clips\\new.mp4") == 1);
-    T(g_r2.shares[0].lib_key == 9 && !strcmp(g_r2.shares[0].path, "C:\\clips\\new.mp4") && g_r2.shares[1].lib_key == 5);
-    T(r2_playing_link(9, key, sizeof key) && !strcmp(key, "rekodr/k/clip.mp4") && !r2_playing_link(5, key, sizeof key));
+    g_r2.shares[0].lib_key = 9; // the link that plays is clip.mp4's below
 
     // Share of a clip whose link plays gives that link, after its update under way; an edit's quiet update doesn't
     // take a Share's own over, and a Share of the clip as edited since stops the old update and starts its own

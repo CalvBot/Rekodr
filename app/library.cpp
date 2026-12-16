@@ -5050,8 +5050,6 @@ static void lib_sel_delete()
     if (lib_items_delete(idx, lib_sel_indices(idx))) lib_sel_clear();
 }
 
-// The timeline's "Save and replace": the clip saved as `path` (UTF-8, its original or its playable copy) goes to
-// the Recycle Bin as Delete sends it. False when the Library doesn't list it or another delete runs.
 // The listed item whose clip or playable copy is at `path` (UTF-8), -1 for none.
 static i32 lib_find_file(const char *path)
 {
@@ -5065,13 +5063,6 @@ static i32 lib_find_file(const char *path)
     return -1;
 }
 
-// The library card of the clip at `path` (UTF-8), 0 when it isn't listed.
-static u64 library_key_of(const char *path)
-{
-    i32 i = lib_find_file(path);
-    return i < 0 ? 0 : g_app.library.items[i].key;
-}
-
 // The card the library gives the file at `path` (UTF-8) once it lists it, from its size and time as the scan makes
 // it (a clash with another clip's adds its name; not looked for here). 0 when it can't be read.
 static u64 lib_file_key(const char *path)
@@ -5083,14 +5074,6 @@ static u64 lib_file_key(const char *path)
     u64 size = ((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
     i64 mtime_us = filetime_to_us(fa.ftLastWriteTime);
     return fnv64(&mtime_us, sizeof mtime_us, fnv64(&size, sizeof size));
-}
-
-static bool library_delete_file(const char *path)
-{
-    i32 i = lib_find_file(path);
-    if (i >= 0) return lib_items_delete(&i, 1);
-    log_line("library: %s isn't listed, so it stays", path);
-    return false;
 }
 
 // The selection's Delete dialog: "Delete 3 clips?" over the first names.
