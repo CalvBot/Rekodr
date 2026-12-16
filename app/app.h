@@ -481,6 +481,7 @@ enum Screen : u8 {
 struct Ui {
     HWND   hwnd;     // the main window; exists from startup, hidden until opened
     bool   shown;
+    bool   game_front; // a game's window is in front (game_window_in_front): nothing is decoded for show then
     Screen screen;
     bool   help_open;
     bool   help_close; // a command asked for the help to close

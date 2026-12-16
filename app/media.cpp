@@ -2270,6 +2270,10 @@ static struct {
 // closes one idle for SPOOL_IDLE_MS, and stops opening more at spool_cap's count or while the GPU's decoder is
 // SPOOL_BUSY % busy.
 static const u32 SPOOL_IDLE_MS = 5000;
+// While a game's window is in front (Ui.game_front): nothing is asked of the pool, and an idle decoder closes after
+// SPOOL_QUIET_MS, freeing its GPU memory, in any pool
+static volatile bool g_scrub_quiet;
+static const u32 SPOOL_QUIET_MS = 2000;
 static const i32 SPOOL_BUSY = 90;
 
 static i32 spool_count()
@@ -2426,9 +2430,11 @@ static DWORD WINAPI spool_thread(void *arg)
     media_init();
     for (;;) {
         AcquireSRWLockExclusive(&g_spool.lock);
-        while (!p->has) { // idle in the dynamic pool, or in light mode (any pool), it closes after SPOOL_IDLE_MS
-            bool closes = (g_spool.dynamic || g_spool.light) && p->opened;
-            BOOL woke = SleepConditionVariableSRW(&g_spool.work, &g_spool.lock, closes ? SPOOL_IDLE_MS : INFINITE, 0);
+        while (!p->has) { // idle in the dynamic pool, or in light mode (any pool), it closes after SPOOL_IDLE_MS;
+                          // with a game in front, in any pool after SPOOL_QUIET_MS
+            bool closes = (g_spool.dynamic || g_spool.light || g_scrub_quiet) && p->opened;
+            DWORD wait = !closes ? INFINITE : g_scrub_quiet ? SPOOL_QUIET_MS : SPOOL_IDLE_MS;
+            BOOL woke = SleepConditionVariableSRW(&g_spool.work, &g_spool.lock, wait, 0);
             if (!woke && !p->has && p->opened) { // idle too long: closed
                 p->opened = false;
                 p->pos = -1;

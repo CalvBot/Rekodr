@@ -1503,6 +1503,7 @@ static ID3D11ShaderResourceView *timeline_keyframe(i64 t, bool ask, const Path &
 static void timeline_keyframes(const i64 *ts, i32 n)
 {
     Timeline &tl = g_app.timeline;
+    if (g_app.ui.game_front) return; // a game in front: nothing decoded for show
     g_tl_used_at = GetTickCount64();
     if (!tl.idx) {
         tl_ask_index();
@@ -6704,7 +6705,7 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         // save panel opens, the last one shown, dimmed.
         // At rest, the same frame from the full recording at the preview's size is asked for alongside the exact one
         // and shows once it's in.
-        bool busy_play = pl.open;
+        bool busy_play = pl.open || g_app.ui.game_front; // a game in front: the frame shown stays, nothing is asked
         i64 want_t = play;
         if (want_t != tl.pv_rest_t)
             tl.pv_rest_t = want_t, tl.pv_rest_since = scrub_ms() / 1000, tl.sharp_from = scrub_ms();
@@ -6713,7 +6714,8 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         if (tl_dragging() && !scrub_copies_shown() && b.seg_count && !busy_play) tl_drag_ahead(b, want_t);
         i64 want_key = b.seg_count && want_t && !busy_play ? tl_preview_want(b, tl.idx_dir, want_t) : 0;
         TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
-        if ((want_key & 1) && resting) tl_sharp_want(b, tl.idx_dir, want_key, (i32)pw, (i32)ph);
+        if ((want_key & 1) && resting && !g_app.ui.game_front)
+            tl_sharp_want(b, tl.idx_dir, want_key, (i32)pw, (i32)ph);
         bool sharp = resting && (want_key & 1) && tl.sharp.srv && tl.sharp.key == want_key;
         ground(p0, p1);
         if (frame || sharp) dl->AddImage((ImTextureID)(intptr_t)(sharp ? tl.sharp.srv : frame->srv), p0, p1, uv0, uv1);
