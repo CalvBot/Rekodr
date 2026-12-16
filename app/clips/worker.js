@@ -473,10 +473,14 @@ function pageHtml(d, base) {
 //
 // Each write first asks the Gate (a Durable Object, bound as GATE) for room. The Gate keeps what the bucket holds
 // (listed whole when it doesn't know, and again each UTC day), the unfinished uploads with the size each was
-// started with, the day's bytes in and the month's write calls, and says no to a write that would take the bucket
-// past CAP_BYTES (set by the app from what the account's other buckets hold, never above HARD_CAP), the day past
-// DAY_BYTES, or the month past WRITES_CAP. Room is taken before the bytes are sent, so two uploads at once can't
-// together pass the cap, and a part can't carry more than its upload was started with.
+// started with, the day's bytes in and the month's write calls. A write that would take the bucket past CAP_BYTES
+// (set by the app from what the account's other buckets hold, never above HARD_CAP) first makes room: the oldest
+// links (rekodr/<id>/, aged by their clip) are deleted whole until it fits, never the link being written or one
+// with an upload going on, and none at all when that still wouldn't be enough. The links deleted are named in the
+// answer (<RekodrRemoved>id,id</RekodrRemoved>), so the app marks them removed. A write past the day's DAY_BYTES
+// or the month's WRITES_CAP, or one there's no room for, is refused. Room is taken before the bytes are sent, so
+// two uploads at once, from two PCs too, can't together pass the cap, and a part can't carry more than its upload
+// was started with.
 
 const HARD_CAP = 9.9e9;             // bytes: R2's free 10 GB (taken as 10^9, the smaller reading), less 0.1 GB for
                                     // object metadata and anything written since the Gate last listed the bucket
@@ -558,7 +562,7 @@ async function s3(request, env, url) {
     const g = await gate(env, 'start', { key, size, http: httpMeta(request) });
     if (!g.ok) return refused(g);
     return XML(`<InitiateMultipartUploadResult><Key>${xml(key)}</Key><UploadId>${xml(g.id)}</UploadId>` +
-               '</InitiateMultipartUploadResult>');
+               `${removedXml(g)}</InitiateMultipartUploadResult>`);
   }
   if (method === 'PUT' && q.has('partNumber')) {
     const part = Number(q.get('partNumber')), n = Number(request.headers.get('Content-Length'));
@@ -595,6 +599,9 @@ async function s3(request, env, url) {
   return new Response(null, { status: 404 });
 }
 
+// The links the Gate deleted to make room, for the app: "" when none.
+const removedXml = g => (g.removed?.length ? `<RekodrRemoved>${g.removed.join(',')}</RekodrRemoved>` : '');
+
 // A body that must be exactly `n` bytes: more or fewer fails the stream, so the part isn't stored.
 function counted(body, n) {
   let seen = 0;
@@ -630,7 +637,9 @@ async function putFile(request, env, key) {
   await gate(env, 'put-done', { key, rid: g.rid, size: obj ? obj.size : -1 });
   if (obj === undefined) return s3err(500, 'InternalError');
   if (!obj || !('etag' in obj)) return s3err(412, 'PreconditionFailed');
-  return new Response(null, { headers: { ETag: `"${obj.etag}"` } });
+  if (!g.removed?.length) return new Response(null, { headers: { ETag: `"${obj.etag}"` } });
+  return new Response(`<?xml version="1.0" encoding="UTF-8"?><PutObjectResult>${removedXml(g)}</PutObjectResult>`,
+                      { headers: { ETag: `"${obj.etag}"`, 'Content-Type': 'application/xml' } });
 }
 
 // One page of the bucket's files as ListObjectsV2 answers it.
@@ -712,12 +721,59 @@ export class Gate {
     return n;
   }
 
-  // Why `n` more bytes (in `calls` write calls) can't go in, replacing `old`; '' when they can.
-  why(n, old, calls) {
-    if (this.s.writes + calls > WRITES_CAP) return 'writes';
-    if (this.s.dayBytes + n > DAY_BYTES) return 'day';
-    if (this.used() - old + n > this.cap()) return 'room';
-    return '';
+  // Room for `n` more bytes at `key` (in `calls` write calls), replacing `old`: { why } when they can't go in, with
+  // `removed`, the links deleted to make room.
+  async room(key, n, old, calls) {
+    if (this.s.writes + calls > WRITES_CAP) return { why: 'writes', removed: [] };
+    if (this.s.dayBytes + n > DAY_BYTES) return { why: 'day', removed: [] };
+    const over = this.used() - old + n - this.cap();
+    if (over <= 0) return { why: '', removed: [] };
+    const removed = await this.clear(over, key);
+    return { why: removed ? '' : 'room', removed: removed || [] };
+  }
+
+  // Deletes the oldest links, whole, until `over` bytes are free: never the link `key` is in, nor one with an
+  // upload going on. The bucket is listed for it, which also counts it again. Returns the links' ids, or null (and
+  // deletes nothing) when the rest can't free that much.
+  async clear(over, key) {
+    const LINK = /^rekodr\/([A-Za-z0-9]{16})\//;
+    const busy = new Set([key, ...Object.values(this.s.open).map(u => u.key),
+                          ...[...this.held.values()].map(h => h.key)].map(k => LINK.exec(k)?.[1]).filter(Boolean));
+    const links = new Map();
+    let total = 0, cursor;
+    do {
+      const r = await this.env.BUCKET.list({ limit: 1000, cursor });
+      this.writes(1);
+      for (const o of r.objects) {
+        total += o.size;
+        const id = LINK.exec(o.key)?.[1];
+        if (!id || busy.has(id)) continue;
+        const l = links.get(id) || { keys: [], bytes: 0, at: Infinity, clip: 0 };
+        l.keys.push(o.key);
+        l.bytes += o.size;
+        const t = o.uploaded.getTime();
+        if (o.key.endsWith('/clip.mp4')) l.clip = t;
+        l.at = Math.min(l.at, t);
+        links.set(id, l);
+      }
+      cursor = r.truncated ? r.cursor : undefined;
+    } while (cursor);
+    over += total - this.s.stored; // what the count missed
+    this.s.stored = total;
+    this.s.listed = this.s.day;
+    if (over <= 0) return [];
+    const oldest = [...links].sort((x, y) => (x[1].clip || x[1].at) - (y[1].clip || y[1].at));
+    const go = [];
+    let freed = 0;
+    for (const [id, l] of oldest) {
+      if (freed >= over) break;
+      go.push([id, l]);
+      freed += l.bytes;
+    }
+    if (freed < over) return null;
+    for (const [, l] of go) await this.env.BUCKET.delete(l.keys);
+    this.s.stored -= freed;
+    return go.map(([id]) => id);
   }
 
   async fetch(request) {
@@ -740,13 +796,16 @@ export class Gate {
         break;
       case 'put': {
         const old = (await B.head(a.key))?.size || 0;
-        const why = this.why(a.n, old, 1);
-        if (why) return { ok: false, why };
+        const { why, removed } = await this.room(a.key, a.n, old, 1);
+        if (why) {
+          await this.save();
+          return { ok: false, why };
+        }
         const rid = ++this.rid;
         this.held.set(rid, { key: a.key, n: a.n, old });
         this.writes(1);
         s.dayBytes += a.n;
-        out = { ok: true, rid };
+        out = { ok: true, rid, removed };
         break;
       }
       case 'put-done': {
@@ -765,12 +824,15 @@ export class Gate {
       case 'start': {
         if (a.size > 10000 * PART_MAX) return { ok: false, why: 'size' };
         const old = (await B.head(a.key))?.size || 0;
-        const why = this.why(a.size, old, Math.ceil(a.size / PART_MAX) + 2);
-        if (why) return { ok: false, why };
+        const { why, removed } = await this.room(a.key, a.size, old, Math.ceil(a.size / PART_MAX) + 2);
+        if (why) {
+          await this.save();
+          return { ok: false, why };
+        }
         const u = await B.createMultipartUpload(a.key, { storageClass: 'Standard', httpMetadata: a.http });
         this.writes(1);
         s.open[u.uploadId] = { key: a.key, size: a.size, old, at: Date.now(), parts: {} };
-        out = { ok: true, id: u.uploadId };
+        out = { ok: true, id: u.uploadId, removed };
         break;
       }
       case 'part': {

@@ -547,6 +547,29 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
     return true;
 }
 
+// Deletes the sign-in's account's API tokens named `name`, but `keep` (an id); false when they couldn't be listed or
+// one wouldn't go, with what Cloudflare answered in the log.
+static bool r2_drop_tokens(const char *bearer, const char *name, const char *keep)
+{
+    static char resp[1 << 18];
+    char path[128], ans[2048];
+    u32 s = r2_cf("GET", "/user/tokens?per_page=100", bearer, 0, resp, sizeof resp);
+    if (!r2_ok(s)) return false;
+    i64 len = (i64)strlen(resp);
+    bool all = true;
+    for (i32 i = 0; i < 100; i++) {
+        char p[48], id[72], n[128];
+        snprintf(p, sizeof p, "result[%d].id", i);
+        if (!json_path(resp, len, p, id, sizeof id)) break;
+        snprintf(p, sizeof p, "result[%d].name", i);
+        if (!json_path(resp, len, p, n, sizeof n) || strcmp(n, name) || !strcmp(id, keep)) continue;
+        snprintf(path, sizeof path, "/user/tokens/%s", id);
+        s = r2_cf("DELETE", path, bearer, 0, ans, sizeof ans);
+        if (!r2_ok(s) && s != 404) all = false;
+    }
+    return all;
+}
+
 // The steps before the probe: the account, the bucket kept private, the bucket's own token and the clip pages'
 // Worker. Fills `c` (with its secret) and `token`; false once the status says what went wrong, with `refused` when
 // Cloudflare wouldn't make the bucket's token.
@@ -663,51 +686,54 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         return false;
     }
 
-    // The bucket's token made before, while it still works and can read the account's billing and its Workers
-    char token_id[72] = "";
-    if (t.token[0] && t.conf.access[0]) {
-        char id[72];
-        s = r2_cf("GET", "/user/tokens/verify", t.token, 0, resp, sizeof resp);
-        bool same = r2_ok(s) && r2_parse_verify(resp, id, sizeof id) && !strcmp(id, t.conf.access);
-        snprintf(path, sizeof path, "/accounts/%s/billable-usage/info", c->account);
-        same = same && r2_ok(r2_cf("GET", path, t.token, 0, resp, sizeof resp));
-        snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
-        s = same ? r2_cf("GET", path, t.token, 0, resp, sizeof resp) : 0;
-        if (same && (r2_ok(s) || s == 404)) {
-            snprintf(token, token_cap, "%s", t.token);
-            str_set(token_id, id);
-        }
+    // Rekodr's own token, made new at each sign-in (the one before goes): rights on the account, none in R2. Its
+    // SHA-256 is the upload key the Worker takes. Then the view links' token, read-only on the bucket's files: its
+    // S3 keys go to the Worker alone (r2_worker_setup) and aren't kept here.
+    r2_set_status(R2_SETUP_BUSY, "Making " APP_NAME "'s keys...");
+    if (t.conf.access[0]) {
+        snprintf(path, sizeof path, "/user/tokens/%s", t.conf.access);
+        r2_cf("DELETE", path, bearer, 0, resp, sizeof resp);
     }
-    if (!token[0]) {
-        r2_set_status(R2_SETUP_BUSY, "Making a key for the bucket...");
-        if (t.conf.access[0]) {
-            snprintf(path, sizeof path, "/user/tokens/%s", t.conf.access);
-            r2_cf("DELETE", path, bearer, 0, resp, sizeof resp);
-        }
-        char group[40] = "", acct[COUNT(CF_PERM_ACCOUNT)][40];
-        s = r2_cf("GET", "/user/tokens/permission_groups", bearer, 0, resp, sizeof resp);
-        if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_BUCKET_ITEMS.name, group, sizeof group))
-            str_set(group, CF_PERM_BUCKET_ITEMS.id);
-        for (i32 i = 0; i < (i32)COUNT(CF_PERM_ACCOUNT); i++)
-            if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_ACCOUNT[i].name, acct[i], sizeof acct[i]))
-                str_set(acct[i], CF_PERM_ACCOUNT[i].id);
-        r2_token_body(body, sizeof body, c->account, c->bucket, group, acct);
+    char own_name[128], view_name[128];
+    snprintf(own_name, sizeof own_name, APP_NAME " (%s)", c->bucket);
+    r2_view_token_name(c->bucket, view_name, sizeof view_name);
+    r2_drop_tokens(bearer, own_name, "");
+    r2_drop_tokens(bearer, view_name, "");
+    char token_id[72] = "", read[40] = "", acct[COUNT(CF_PERM_ACCOUNT)][40];
+    s = r2_cf("GET", "/user/tokens/permission_groups", bearer, 0, resp, sizeof resp);
+    for (i32 i = 0; i < (i32)COUNT(CF_PERM_ACCOUNT); i++)
+        if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_ACCOUNT[i].name, acct[i], sizeof acct[i]))
+            str_set(acct[i], CF_PERM_ACCOUNT[i].id);
+    if (r2_ok(s)) r2_parse_perm_group(resp, CF_PERM_BUCKET_READ.name, read, sizeof read);
+    if (!read[0]) {
+        r2_cf_fail(s, resp, "reading the rights a key can have");
+        return false;
+    }
+    char view[256] = "";
+    for (i32 k = 0; k < 2; k++) {
+        if (k) r2_view_token_body(body, sizeof body, c->account, c->bucket, read);
+        else r2_token_body(body, sizeof body, c->account, c->bucket, acct);
+        char *id = k ? c->view_id : token_id, *value = k ? view : token;
+        i32 id_cap = k ? (i32)sizeof c->view_id : (i32)sizeof token_id, value_cap = k ? (i32)sizeof view : token_cap;
         s = r2_cf("POST", "/user/tokens", bearer, body, resp, sizeof resp);
-        if (!r2_ok(s) || !r2_parse_new_token(resp, token_id, sizeof token_id, token, token_cap)) {
+        if (!r2_ok(s) || !r2_parse_new_token(resp, id, id_cap, value, value_cap)) {
             char msg[200];
             r2_cf_error(resp, msg, sizeof msg);
             SecureZeroMemory(resp, sizeof resp);
             *refused = true;
             if (s == 401 || s == 403) r2_set_status(R2_SETUP_NO_TOKEN_SCOPE, R2_NEED_TOKENS_WRITE);
             else
-                r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't let " APP_NAME " make a key for the bucket%s%s",
+                r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't let " APP_NAME " make its keys%s%s",
                               msg[0] ? ": " : "", msg);
+            SecureZeroMemory(view, sizeof view);
             return false;
         }
         SecureZeroMemory(resp, sizeof resp);
-        r2_token_store(token);
-        *fresh = true;
     }
+    r2_token_store(token);
+    *fresh = true;
+    r2_token_secret(view, c->view_secret);
+    SecureZeroMemory(view, sizeof view);
     str_set(c->access, token_id);
     r2_token_secret(token, c->secret);
     return r2_worker_setup(c, token, *fresh);

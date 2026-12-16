@@ -177,6 +177,25 @@ TEST(test_share_cancel)
         T(!r2_worker_host("http://clips.example", host, COUNT(host)) && !r2_worker_host("", host, COUNT(host)));
     }
 
+    // Links the Worker deleted to make room are marked removed; the others, and an answer naming none, change nothing
+    {
+        bool keep_loaded = g_r2.loaded;
+        g_r2.loaded = true;
+        g_r2.count = 2;
+        g_r2.shares[0] = {};
+        g_r2.shares[1] = {};
+        str_set(g_r2.shares[0].key, "rekodr/AAAAAAAAAAAAAAAA/clip.mp4");
+        str_set(g_r2.shares[1].key, "rekodr/BBBBBBBBBBBBBBBB/clip.mp4");
+        g_r2.shares[0].host = g_r2.shares[1].host = HOST_R2;
+        r2_worker_removed("<PutObjectResult></PutObjectResult>");
+        T(!g_r2.shares[0].removed && !g_r2.shares[1].removed);
+        r2_worker_removed("<PutObjectResult><RekodrRemoved>AAAAAAAAAAAAAAAA,CCCCCCCCCCCCCCCC</RekodrRemoved>"
+                          "</PutObjectResult>");
+        T(g_r2.shares[0].removed && !g_r2.shares[1].removed);
+        g_r2.count = 0;
+        g_r2.loaded = keep_loaded;
+    }
+
     // The whole bucket is listed, not only Rekodr's folder: what else is in it counts against the space
     g_net = {};
     T(r2_bucket_bytes(conf) == 0 && net_count("GET ?list-type=2") == 1 && !strstr(g_net.log[0], "prefix"));
@@ -327,7 +346,7 @@ TEST(test_share_cancel)
     T(g_net.lock_deletes == 0); // the lock is the other's now
     g_net.lock_lost = false;
     // Renewed before each part: three parts, three renewals past the take, and let go
-    r = upload(R2_SINGLE_MAX + R2_PART);
+    r = upload(R2_SINGLE_MAX + R2_PART + 1);
     T(r.state == R2_DONE && g_net.lock_puts == 4 && g_net.lock_deletes == 1);
     g_r2_renew_s = 60;
     // The bucket at 1 MB under the cap, then a 500 MB clip: the oldest link goes first, and only then the clip

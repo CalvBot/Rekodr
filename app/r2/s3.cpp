@@ -254,6 +254,7 @@ static bool r2_worker_host(const char *public_url, wchar_t *host, i32 cap)
 }
 
 static void r2_s3_check(const R2Conf &c, u32 status, const char *resp);
+static void r2_worker_removed(const char *resp);
 static bool r2_ok(u32 status) { return status >= 200 && status < 300; }
 
 // One request to the bucket, through the clip pages' Worker: <worker>/_s3/<key>?<query>, in S3's shapes. The Worker
@@ -270,6 +271,7 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
         u32 s = r2_net_fake(method, key, query, cond, prog, sink ? got : resp, sink ? sizeof got : resp_cap, etag,
                             etag_cap);
         if (resp_cap) r2_s3_check(c, s, resp);
+        if (resp_cap && r2_ok(s)) r2_worker_removed(resp);
         if (sink && r2_ok(s)) {
             DWORD wrote = 0, n = (DWORD)strlen(got);
             if (!WriteFile(sink, got, n, &wrote, 0) || wrote != n) s = 0;
@@ -312,6 +314,7 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
     SecureZeroMemory(whdrs, sizeof whdrs);
     if (!status) log_line("r2: %s %s: no answer (error %d)", method, path, (int)q.error);
     if (resp_cap) r2_s3_check(c, status, resp);
+    if (resp_cap && r2_ok(status)) r2_worker_removed(resp);
     return status;
 }
 
@@ -321,7 +324,8 @@ static void r2_why(u32 status, const char *resp, const R2Conf &c, char *out, i32
     char code[64];
     r2_xml(resp, "Code", code, sizeof code);
     if (!status) snprintf(out, cap, "Couldn't reach your clip pages at %s", c.public_url);
-    else if (!strcmp(code, "RekodrBucketFull")) snprintf(out, cap, "The bucket's free space is full: try again");
+    else if (!strcmp(code, "RekodrBucketFull"))
+        snprintf(out, cap, "Too big for the free space, even with older links deleted");
     else if (!strcmp(code, "RekodrDayFull"))
         snprintf(out, cap, "Today's uploads reached their daily limit: try again after 00:00 UTC");
     else if (!strcmp(code, "RekodrWritesFull")) snprintf(out, cap, "This month's free writes are used up");
@@ -436,6 +440,33 @@ static i32 r2_mark_missing(R2Share *shares, i32 count, const u64 *listed, i32 n,
         marked++;
     }
     return marked;
+}
+
+// The links the Worker deleted to make room for a write (<RekodrRemoved>id,id</RekodrRemoved> in its answer,
+// clips/worker.js): marked removed here, so the Library and cards show them gone, and logged.
+static void r2_worker_removed(const char *resp)
+{
+    char ids[2048];
+    if (!r2_xml(resp, "RekodrRemoved", ids, sizeof ids) || !ids[0]) return;
+    i32 marked = 0;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (char *id = ids; *id;) {
+        char *next = strchr(id, ',');
+        if (next) *next++ = 0;
+        char dir[64];
+        snprintf(dir, sizeof dir, "rekodr/%s/", id);
+        for (i32 i = 0; i < g_r2.count; i++)
+            if (r2_in_bucket(g_r2.shares[i]) && starts_with(r2_object_key(g_r2.shares[i]), dir)) {
+                r2_mark_gone(g_r2.shares[i]);
+                marked++;
+            }
+        log_line("r2: the clip pages deleted the link %s to make room", id);
+        id = next ? next : id + strlen(id);
+    }
+    if (marked) r2_save_locked();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (marked) r2_post(R2_EV_HISTORY, 0);
 }
 
 // The total size of everything in the bucket (ListObjectsV2), Rekodr's or not, -1 if it couldn't be listed. A full

@@ -413,34 +413,21 @@ static bool r2_rm_alert(const R2Conf &c, const char *token)
     return true;
 }
 
-// Rekodr's keys: the one in use (c.access), and any other with the name Rekodr gives the bucket's key
-// (r2_token_body), left by an earlier sign-in.
+// Rekodr's keys: the one in use (c.access), any other with the name Rekodr gives its own (r2_token_body), left by
+// an earlier sign-in, and the view links' (r2_view_token_name).
 static bool r2_rm_keys(const R2Conf &c, const char *bearer)
 {
-    static char resp[1 << 18];
-    char path[128], ans[2048], ours[128];
+    char path[128], ans[2048], name[128];
     if (c.access[0]) {
         snprintf(path, sizeof path, "/user/tokens/%s", c.access);
         u32 s = r2_cf("DELETE", path, bearer, 0, ans, sizeof ans);
         if (!r2_ok(s) && s != 404) return r2_rm_stop(s, ans, "deleting Rekodr's key");
     }
-    snprintf(ours, sizeof ours, APP_NAME " (%s)", c.bucket);
-    u32 s = r2_cf("GET", "/user/tokens?per_page=100", bearer, 0, resp, sizeof resp);
-    if (!r2_ok(s)) {
-        log_line("r2: couldn't list the account's keys (%u)", s);
-        return true;
-    }
-    i64 len = (i64)strlen(resp);
-    for (i32 i = 0; i < 100; i++) {
-        char p[48], id[72], name[128];
-        snprintf(p, sizeof p, "result[%d].id", i);
-        if (!json_path(resp, len, p, id, sizeof id)) break;
-        snprintf(p, sizeof p, "result[%d].name", i);
-        if (!json_path(resp, len, p, name, sizeof name) || strcmp(name, ours) || !strcmp(id, c.access)) continue;
-        snprintf(path, sizeof path, "/user/tokens/%s", id);
-        s = r2_cf("DELETE", path, bearer, 0, ans, sizeof ans);
-        if (!r2_ok(s) && s != 404) return r2_rm_stop(s, ans, "deleting an older key of Rekodr's");
-    }
+    snprintf(name, sizeof name, APP_NAME " (%s)", c.bucket);
+    bool all = r2_drop_tokens(bearer, name, c.access);
+    r2_view_token_name(c.bucket, name, sizeof name);
+    all = r2_drop_tokens(bearer, name, "") && all;
+    if (!all) log_line("r2: couldn't delete every older key of Rekodr's");
     return true;
 }
 

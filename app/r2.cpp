@@ -172,6 +172,7 @@ enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_REFUSED };
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
     char account[40], access[72], secret[96], bucket[64], public_url[256]; // public_url: the Worker's address
+    char view_id[72], view_secret[96]; // setup only: the view links' S3 keys, for the Worker; never kept
 };
 
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,

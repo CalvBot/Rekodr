@@ -17,11 +17,11 @@ static const wchar_t CF_DASH_HOST[] = L"dash.cloudflare.com";
 static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browser has to come back
 static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
 
-// Permission groups: what the bucket's own token gets (looked up by name, the id if that fails). It writes that one
-// bucket's files and, on the account, reads its analytics and billing (the read guard and the charge stop), sets the
-// budget alert and deploys the clip pages' Worker.
-static const struct { const char *name, *id; } CF_PERM_BUCKET_ITEMS = {"Workers R2 Storage Bucket Item Write",
-                                                                       "2efd5506f9c8494dacb1fa10a3e7d5b6"};
+// Permission groups (looked up by name, the id if that fails). Rekodr's own token, the one it keeps, reads the
+// account's analytics and billing (the read guard and the charge stop), sets the budget alert and deploys the clip
+// pages' Worker; it has no right in R2. The view links' token reads the bucket's files, and only the Worker holds
+// its S3 keys (S3_ID, S3_SECRET), to sign view links.
+static const struct { const char *name, *id; } CF_PERM_BUCKET_READ = {"Workers R2 Storage Bucket Item Read", ""};
 static const struct { const char *name, *id; } CF_PERM_ACCOUNT[] = {
     {"Account Analytics Read", "b89a480218d04ceb98b4fe57ca29dc1f"},
     {"Billing Read", "7cf72faf220841aabcfdfab81c43c4f6"},
@@ -123,19 +123,31 @@ static bool r2_parse_perm_group(const char *resp, const char *name, char *id, i3
     return false;
 }
 
-// The body that makes the bucket's own token: `items` (the bucket's files) on that bucket, `acct` (CF_PERM_ACCOUNT's
-// ids, in order) on the account.
-static void r2_token_body(char *out, i32 cap, const char *account, const char *bucket, const char *items,
-                          const char (*acct)[40])
+// The body that makes Rekodr's own token: `acct` (CF_PERM_ACCOUNT's ids, in order) on the account, named for the
+// bucket.
+static void r2_token_body(char *out, i32 cap, const char *account, const char *bucket, const char (*acct)[40])
 {
     i32 k = snprintf(out, cap,
                      "{\"name\":\"" APP_NAME " (%s)\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
-                     "{\"com.cloudflare.edge.r2.bucket.%s_default_%s\":\"*\"},\"permission_groups\":[{\"id\":\"%s\"}]},"
-                     "{\"effect\":\"allow\",\"resources\":{\"com.cloudflare.api.account.%s\":\"*\"},\"permission_groups\":[",
-                     bucket, account, bucket, items, account);
+                     "{\"com.cloudflare.api.account.%s\":\"*\"},\"permission_groups\":[", bucket, account);
     for (i32 i = 0; i < (i32)COUNT(CF_PERM_ACCOUNT); i++)
         k += snprintf(out + k, cap - k, "%s{\"id\":\"%s\"}", i ? "," : "", acct[i]);
     snprintf(out + k, cap - k, "]}]}");
+}
+
+// The view links' token's name, and the body that makes it: `read` (CF_PERM_BUCKET_READ's id) on the bucket alone.
+static void r2_view_token_name(const char *bucket, char *out, i32 cap)
+{
+    snprintf(out, cap, APP_NAME " view links (%s)", bucket);
+}
+static void r2_view_token_body(char *out, i32 cap, const char *account, const char *bucket, const char *read)
+{
+    char name[128];
+    r2_view_token_name(bucket, name, sizeof name);
+    snprintf(out, cap,
+             "{\"name\":\"%s\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
+             "{\"com.cloudflare.edge.r2.bucket.%s_default_%s\":\"*\"},\"permission_groups\":[{\"id\":\"%s\"}]}]}",
+             name, account, bucket, read);
 }
 
 // The budget alert a sign-in offers, found again by its name
@@ -535,7 +547,8 @@ static u32 r2_oauth_post(const char *what, const char *form, char *resp, i32 cap
 // The clip pages' Worker on the player's account, "rekodr" at https://rekodr.<their subdomain>.workers.dev
 
 static const char R2_WORKER_DATE[] = "2026-11-01"; // its compatibility date
-static const char R2_WORKER_TAG[] = "v1";          // its migration tag once its Durable Object class is made
+static const char R2_WORKER_TAG[] = "v2";          // its migration tag once DayCount's and Gate's classes are made
+static const char R2_WORKER_TAG_COUNT[] = "v1";    // the tag of a Worker with DayCount's class alone
 enum { R2_WORKER_RES = 72 };                       // clips/worker.js in the exe (rekodr.rc)
 
 // One module of the Worker: its name, its type and its code.
@@ -545,29 +558,41 @@ struct R2WorkerPart {
 };
 
 // The Worker's settings for an upload: its main module, the bucket bound as BUCKET, the account and bucket names,
-// with `count` its day count (the Durable Object class DayCount) as COUNT, and with `keys` the bucket's S3 keys
-// (c.access, c.secret) as secrets; without, the secrets on it stay. With `count` and `migrate`, the upload makes
-// DayCount's class (R2_WORKER_TAG), which a Worker that has it mustn't get again. Returns the length, 0 if it didn't
-// fit.
-static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool count, bool migrate, char *out, i32 cap)
+// CAP_BYTES (Rekodr's space, r2_space, which the Worker never lets the bucket pass), the Gate (the Durable Object
+// class Gate, which every write asks first) as GATE, and with `count` its day count (the class DayCount) as COUNT.
+// With `keys`, the secrets: the view links' S3 keys (c.view_id, c.view_secret) and the upload key (c.secret);
+// without, the secrets on it stay. `tag` is the Worker's migration tag ("" none, R2_WORKER_TAG_COUNT, or
+// R2_WORKER_TAG with both classes made), and the upload makes the classes it doesn't have yet. Returns the length, 0
+// if it didn't fit.
+static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool count, const char *tag, i64 cap_bytes,
+                          char *out, i32 cap)
 {
     i32 n = snprintf(out, cap,
                      "{\"main_module\":\"%s\",\"compatibility_date\":\"%s\",\"bindings\":["
                      "{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":\"%s\"},"
                      "{\"type\":\"plain_text\",\"name\":\"ACCOUNT\",\"text\":\"%s\"},"
-                     "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"%s\"}%s",
-                     main, R2_WORKER_DATE, c.bucket, c.account, c.bucket,
+                     "{\"type\":\"plain_text\",\"name\":\"BUCKET_NAME\",\"text\":\"%s\"},"
+                     "{\"type\":\"plain_text\",\"name\":\"CAP_BYTES\",\"text\":\"%lld\"},"
+                     "{\"type\":\"durable_object_namespace\",\"name\":\"GATE\",\"class_name\":\"Gate\"}%s",
+                     main, R2_WORKER_DATE, c.bucket, c.account, c.bucket, (long long)cap_bytes,
                      count ? ",{\"type\":\"durable_object_namespace\",\"name\":\"COUNT\","
                              "\"class_name\":\"DayCount\"}" : "");
     if (n > 0 && n < cap) {
         if (keys)
             n += snprintf(out + n, cap - n, ",{\"type\":\"secret_text\",\"name\":\"S3_ID\",\"text\":\"%s\"},"
-                          "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"%s\"}]", c.access, c.secret);
+                          "{\"type\":\"secret_text\",\"name\":\"S3_SECRET\",\"text\":\"%s\"},"
+                          "{\"type\":\"secret_text\",\"name\":\"UPLOAD_KEY\",\"text\":\"%s\"}]",
+                          c.view_id, c.view_secret, c.secret);
         else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]");
     }
-    if (n > 0 && n < cap && count && migrate)
-        n += snprintf(out + n, cap - n, ",\"migrations\":{\"new_tag\":\"%s\",\"new_sqlite_classes\":[\"DayCount\"]}",
-                      R2_WORKER_TAG);
+    if (n > 0 && n < cap && strcmp(tag, R2_WORKER_TAG)) {
+        if (!strcmp(tag, R2_WORKER_TAG_COUNT))
+            n += snprintf(out + n, cap - n, ",\"migrations\":{\"old_tag\":\"%s\",\"new_tag\":\"%s\","
+                          "\"new_sqlite_classes\":[\"Gate\"]}", R2_WORKER_TAG_COUNT, R2_WORKER_TAG);
+        else
+            n += snprintf(out + n, cap - n, ",\"migrations\":{\"new_tag\":\"%s\","
+                          "\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}", R2_WORKER_TAG);
+    }
     if (n > 0 && n < cap) n += snprintf(out + n, cap - n, "}");
     return n > 0 && n < cap ? n : 0;
 }
@@ -590,18 +615,20 @@ static bool r2_parse_worker_tag(const char *resp, char *tag, i32 cap)
     return false;
 }
 
-// Whether an upload must make DayCount's class: 1 yes (no Worker yet, or one without it), 0 no, -1 the list
+// The Worker's migration tag on the account ("" when there's no Worker or it has none); false when the list
 // couldn't be read.
-static i32 r2_worker_migrate(const R2Conf &c, const char *token)
+static bool r2_worker_tag(const R2Conf &c, const char *token, char *tag, i32 tag_cap)
 {
+    tag[0] = 0;
     i32 cap = 1 << 20;
-    char *resp = (char *)malloc((size_t)cap), path[160], tag[64];
-    if (!resp) return -1;
+    char *resp = (char *)malloc((size_t)cap), path[160];
+    if (!resp) return false;
     snprintf(path, sizeof path, "/accounts/%s/workers/scripts", c.account);
     u32 s = r2_cf("GET", path, token, 0, resp, cap);
-    i32 out = !r2_ok(s) ? -1 : r2_parse_worker_tag(resp, tag, sizeof tag) && !strcmp(tag, R2_WORKER_TAG) ? 0 : 1;
+    bool ok = r2_ok(s);
+    if (ok && !r2_parse_worker_tag(resp, tag, tag_cap)) tag[0] = 0;
     free(resp);
-    return out;
+    return ok;
 }
 
 // Uploads `parts` (the first is the main module) as the Worker. Returns the HTTP status; `resp` holds the answer.
@@ -662,8 +689,16 @@ static i32 r2_count_deployed(const R2Conf &c)
     return r2_file_holds(file, line) ? 0 : -1;
 }
 
+// The Worker's CAP_BYTES: Rekodr's space, or while the account's other buckets aren't read yet, the space it has
+// with any of them (R2_CAP_SHARED_GB). Rekodr itself keeps to its own, smaller, space until it reads them.
+static i64 r2_worker_cap()
+{
+    i64 others = r2_others_now();
+    return others < 0 ? (i64)(R2_CAP_SHARED_GB * (f64)R2_GB) : r2_space(others);
+}
+
 static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys,
-                         bool count, bool migrate, char *resp, i32 cap)
+                         bool count, const char *tag, char *resp, i32 cap)
 {
     resp[0] = 0;
     if (n < 1) return 0;
@@ -671,9 +706,9 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
     for (i32 i = 0; i < n; i++) size += parts[i].len + 256;
     char *body = (char *)malloc((size_t)size);
     if (!body) return 0;
-    char boundary[40] = "rekodr-", meta[1024], path[160], hdrs[2300];
+    char boundary[40] = "rekodr-", meta[2048], path[160], hdrs[2300];
     r2_random(boundary + 7, 24);
-    if (!r2_worker_meta(c, parts[0].name, keys, count, migrate, meta, sizeof meta)) {
+    if (!r2_worker_meta(c, parts[0].name, keys, count, tag, r2_worker_cap(), meta, sizeof meta)) {
         free(body);
         return 0;
     }
@@ -698,24 +733,28 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
     return s;
 }
 
-// Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with the bucket's token
-// (r2_token_get) and the settings in `c` (r2_conf). With `keys`, the bucket's S3 keys go to it as secrets; without,
-// the ones it has stay. The code can be any build of clips/worker.js: the app's own (r2_worker_bundled) or another;
-// it must export DayCount. The day count is bound only on Workers' free plan (r2_workers_plan): there, going past its
-// free requests costs nothing, where on Workers Paid each count would be a billed request; a plan that can't be read
-// counts as paid. The upload makes DayCount's class when the Worker doesn't have it (r2_worker_migrate); when the
-// account's Worker list couldn't be read, the other guess is tried after a refusal. Which way it went is noted
-// (r2_count_deployed). False with `why` when Cloudflare didn't take it. Blocking: any thread but the UI's; it takes
-// no lock.
+// Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with Rekodr's token
+// (r2_token_get) and the settings in `c` (r2_conf). With `keys`, the view links' S3 keys and the upload key go to it
+// as secrets; without, the ones it has stay. The code can be any build of clips/worker.js: the app's own
+// (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
+// only on Workers' free plan (r2_workers_plan): there, going past its free requests costs nothing, where on Workers
+// Paid each count would be a billed request; a plan that can't be read counts as paid. The upload makes the classes
+// the Worker doesn't have yet (r2_worker_tag); when the account's Worker list couldn't be read, the other tags are
+// tried after a refusal. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
+// take it. Blocking: any thread but the UI's; it takes no lock.
 static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
                              i32 why_cap)
 {
     static thread_local char resp[16384];
     bool count = r2_workers_plan(c, token) == 0;
-    i32 migrate = count ? r2_worker_migrate(c, token) : 0;
-    u32 s = r2_worker_put(c, token, parts, n, keys, count, migrate != 0, resp, sizeof resp);
-    if (migrate < 0 && s >= 400 && s < 500 && s != 401 && s != 403)
-        s = r2_worker_put(c, token, parts, n, keys, count, false, resp, sizeof resp);
+    char tag[64];
+    bool known = r2_worker_tag(c, token, tag, sizeof tag);
+    u32 s = r2_worker_put(c, token, parts, n, keys, count, tag, resp, sizeof resp);
+    // An unread list: each other tag is tried after a refusal
+    const char *guesses[] = {R2_WORKER_TAG_COUNT, R2_WORKER_TAG};
+    for (const char *g : guesses)
+        if (!known && s >= 400 && s < 500 && s != 401 && s != 403)
+            s = r2_worker_put(c, token, parts, n, keys, count, g, resp, sizeof resp);
     why[0] = 0;
     if (r2_ok(s)) {
         r2_count_mark(c, count);

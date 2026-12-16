@@ -256,8 +256,10 @@ T(!files['rekodr/Japanese00000000/discord-page.txt'] && !files['rekodr/OldFormat
 // Durable Object with its own storage. Every file goes in as Standard; the Gate says no before the bytes are sent.
 const wfiles = new Map(), wparts = new Map(), classes = [];
 let wn = 0;
+const wtimes = new Map(); // when each file went in
+let wclock = Date.UTC(2026, 11, 1);
 const wobj = (k, b) => ({ key: k, size: b.length, etag: `e${b.length}`, httpEtag: `"e${b.length}"`,
-                          uploaded: new Date(), body: new Blob([b]).stream() });
+                          uploaded: new Date(wtimes.get(k) ?? 0), body: new Blob([b]).stream() });
 const wbytes = async v => (typeof v === 'string' ? enc(v) : new Uint8Array(await new Response(v).arrayBuffer()));
 const wbucket = {
   async head(k) { return wfiles.has(k) ? wobj(k, wfiles.get(k)) : null; },
@@ -269,9 +271,10 @@ const wbucket = {
     if (h.has('If-Match') && (!wfiles.has(k) || `"e${wfiles.get(k).length}"` !== h.get('If-Match'))) return null;
     const b = await wbytes(v);
     wfiles.set(k, b);
+    wtimes.set(k, wclock += 1000);
     return wobj(k, b);
   },
-  async delete(k) { wfiles.delete(k); },
+  async delete(k) { for (const x of [k].flat()) wfiles.delete(x); },
   async list() { return { objects: [...wfiles].map(([k, b]) => wobj(k, b)), truncated: false }; },
   async createMultipartUpload(k, o) {
     classes.push(o?.storageClass);
@@ -291,6 +294,7 @@ const wbucket = {
         let at = 0;
         for (const x of all) b.set(x, (at += x.length) - x.length);
         wfiles.set(k, b);
+        wtimes.set(k, wclock += 1000);
         wparts.delete(id);
         return wobj(k, b);
       },
@@ -390,6 +394,52 @@ T((await put('/_s3/rekodr/d.txt', 1)).status === 507, "the day's bytes cap");
 gstore.set('s', s0);
 gate = new Gate(gstate, { ...wenv, CAP_BYTES: '20000000000' });
 T(gate.cap() === 9.9e9 && new Gate(gstate, { ...wenv, CAP_BYTES: '' }).cap() === 0, 'the cap is never above 9.9 GB');
+
+// Room made by the Worker: past the cap, the oldest links go whole (by their clip's age) until the write fits, and
+// they're named in the answer. Never the link being written, one with an upload going on, or other files; nothing
+// goes when even that wouldn't be enough.
+wfiles.clear();
+gstore.clear();
+gate = new Gate(gstate, wenv);
+const L = n => `Link${String(n).padStart(12, '0')}`;
+const link = async (n, bytes) => {
+  T((await put(`/_s3/rekodr/${L(n)}/clip.mp4`, bytes)).status === 200, `link ${n} in`);
+  T((await put(`/_s3/rekodr/${L(n)}/page.json`, 10)).status === 200, `link ${n} page in`);
+};
+await link(1, 290);
+await link(2, 290);
+await link(3, 290);
+T((await put('/_s3/rekodr/.made-by-rekodr', 20)).status === 200, 'a file of its own'); // 920 of 1000
+wr = await put(`/_s3/rekodr/${L(4)}/clip.mp4`, 300);
+T(wr.status === 200 && (await wr.text()).includes(`<RekodrRemoved>${L(1)}</RekodrRemoved>`) &&
+  ![...wfiles.keys()].some(k => k.includes(L(1))) && wfiles.has(`rekodr/${L(2)}/clip.mp4`) &&
+  wfiles.has('rekodr/.made-by-rekodr') && gate.s.stored === 920, 'the oldest link goes, whole, and is named');
+// An upload going on keeps its link; the next oldest goes instead
+wr = await w('POST', `/_s3/rekodr/${L(2)}/social.mp4?uploads=`, { 'x-rekodr-size': '10' });
+const up3 = /<UploadId>([^<]+)<\/UploadId>/.exec(await wr.text())[1];
+wr = await w('POST', `/_s3/rekodr/${L(5)}/clip.mp4?uploads=`, { 'x-rekodr-size': '300' });
+const body5 = await wr.text();
+T(wr.status === 200 && body5.includes(`<RekodrRemoved>${L(3)}</RekodrRemoved>`) &&
+  wfiles.has(`rekodr/${L(2)}/clip.mp4`) && !wfiles.has(`rekodr/${L(3)}/clip.mp4`),
+  'a link with an upload going on stays; the next oldest goes');
+await w('DELETE', `/_s3/rekodr/${L(2)}/social.mp4?uploadId=${up3}`);
+// The link being written keeps its own files: a new clip in place of its old one
+wr = await put(`/_s3/rekodr/${L(4)}/clip.mp4`, 400);
+T(wr.status === 200 && wfiles.get(`rekodr/${L(4)}/clip.mp4`).length === 400 && !wfiles.has(`rekodr/${L(2)}/clip.mp4`),
+  "a link's own old clip isn't counted twice, and it's never the one that goes");
+// More than can be freed: nothing goes and it's refused
+const before = wfiles.size;
+wr = await put(`/_s3/rekodr/${L(6)}/clip.mp4`, 990);
+T(wr.status === 507 && (await wr.text()).includes('RekodrBucketFull') && wfiles.size === before,
+  'no room even after every link: nothing deleted, refused');
+// The day's and month's caps refuse, and delete nothing
+const s1 = gstore.get('s');
+gstore.set('s', { ...s1, dayBytes: 50e9 });
+gate = new Gate(gstate, wenv);
+wr = await put(`/_s3/rekodr/${L(7)}/clip.mp4`, 900);
+T(wr.status === 507 && (await wr.text()).includes('RekodrDayFull') && wfiles.size === before, 'day cap: nothing goes');
+gstore.set('s', s1);
+gate = new Gate(gstate, wenv);
 
 console.log(`${checks} worker checks, ${failed} failed`);
 process.exit(failed ? 1 : 0);
