@@ -2426,22 +2426,84 @@ static void ed_caption(const char *label)
 
 #include "adv_editor.cpp"
 
-// The edit as a Final Cut Pro 7 XML (xmeml) sequence, which DaVinci Resolve and Premiere Pro import: Export XML,
-// and Open in for Resolve.
+// The edit as files other editors open as an editable timeline, both written from the same sequence (ExportSeq):
+// a Final Cut Pro 7 XML (xmeml, <video name>.xml), which Premiere Pro and DaVinci Resolve import (Export XML, and
+// Open in for Resolve), and an FCPXML (<video name>.fcpxml), which Resolve imports.
 // The rate is the file's: a whole timebase, marked NTSC when the file runs at timebase * 1000/1001 (59.94 is 60),
-// frames counted at the file's real rate. The sequence starts at timecode 00:00:00:00 and mixes to stereo.
+// frames counted at the file's real rate. The sequence starts at 00:00:00:00 and mixes to stereo.
 // A Simple edit is its pieces one after another, each a clip on every track; an Advanced edit is its items, each a
-// clip on its own track where it was put. The video track has the zoom as Basic Motion keys, and each recorded
-// track (the Mix left out) its volume as Audio Levels keys (a Simple edit's times the whole mix's); muted tracks are
-// turned off. Each of Rekodr's keys is one key there (xml_keys), eased (FCPCurve) or straight (FCPLinear) as the move
-// from it is, with one more at each end of a clip. Key times count frames from the start of the file, which is
-// referred to whole, so a clip can be trimmed out past its in and out.
-// Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
-// its cut; a fade dissolves to or from black (end-black, start-black).
-// A stereo track is a linked pair of channel tracks marked Stereo (one stereo track once in Premiere), a mono Mic or
-// chat one track marked Mono. Premiere numbers a file's audio by slot, each track taking as many slots as the widest
-// one has channels: with any stereo track, track t's channel c is slot 2t + c + 1.
-// TODO: colour in XML
+// clip on its own track where it was put. The picture has the zoom as keys, and each recorded track (the Mix left
+// out) its volume as keys (a Simple edit's times the whole mix's); muted tracks are turned off. Each of Rekodr's keys
+// is one key there (xml_keys), eased or straight as the move from it is, with one more at each end of a clip. Key
+// times count frames from the start of the file, which is referred to whole, so a clip can be trimmed out past its
+// in and out. The clips of one piece, or of one Advanced link, are linked.
+// Each sound track is one track of its own, a stereo one a single two-channel clip, named as its Timeline row is and
+// coloured as its kind (track_look). The clip's markers (clip_marks) are the sequence's, a ranged one with its length.
+
+// A marker as an export carries it: where it is in the video and how long it runs (0 for a moment), its colour (an
+// index into MARKER_COLOURS) and its name
+struct ClipMark {
+    f64  at, len;
+    u8   colour;
+    char name[256];
+};
+
+// A clip's markers in the video's time, in order: the buffer's markers in it and those added after it was saved,
+// placed by its layers file's pieces, and the stretches of its Spans layers (the Front window's left out) as ranged
+// markers. Markers kept on this PC only are left out. How many; none without a layers file.
+static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
+{
+    Path file = layers_video_path(g_app.config.save_dir, video);
+    static Piece pieces[512];
+    static Marker marks[1024];
+    i32 np = 0, nm = 0, n = 0;
+    if (!layers_file_marks(file, pieces, COUNT(pieces), &np, marks, COUNT(marks), &nm)) return 0;
+    for (i32 p = 0; p < np && nm < COUNT(marks); p++)
+        nm += markers_in(pieces[p].start_us, pieces[p].end_us, marks + nm, COUNT(marks) - nm);
+    for (i32 i = 0; i < nm && n < cap; i++) {
+        i64 t = file_time(pieces, np, marks[i].t_us);
+        bool twice = false;
+        for (i32 j = 0; j < i; j++) twice |= marks[j].t_us == marks[i].t_us;
+        if (t < 0 || twice || marker_local(marks[i].detail)) continue;
+        ClipMark &m = out[n++];
+        m = {t / 1e6, 0, marks[i].colour};
+        str_set(m.name, marks[i].note[0] ? marks[i].note : "Marker");
+    }
+    static LayerSet set;
+    if (layers_read(file, &set)) {
+        for (i32 k = 0; k < set.count; k++) {
+            const Layer &l = set.layers[k];
+            if (l.kind != LAYER_SPANS || !strcmp(l.name, "Front window")) continue;
+            for (i32 i = 0; i < l.count && n < cap; i++) {
+                const LayerSample &s = l.s[i];
+                if (!s.text || !s.text[0] || s.end_us <= s.t_us) continue;
+                ClipMark &m = out[n++];
+                m = {s.t_us / 1e6, (s.end_us - s.t_us) / 1e6, 0};
+                str_set(m.name, s.text);
+            }
+        }
+        layer_set_free(&set);
+    }
+    for (i32 i = 1; i < n; i++)
+        for (i32 j = i; j > 0 && out[j - 1].at > out[j].at; j--) {
+            ClipMark m = out[j];
+            out[j] = out[j - 1], out[j - 1] = m;
+        }
+    return n;
+}
+
+// A sound track as an export shows it: the name its Timeline row has, its kind's colour (Options' row colours) and
+// the nearest of the label colours an FCP 7 XML names
+static void track_look(const MediaInfo &m, i32 t, char *name, i32 cap, u32 *rgb, const char **label)
+{
+    const char *title = m.tracks[t];
+    TrackKind kind = ed_track_kind(title, t);
+    *rgb = kind_rgb(kind);
+    *label = kind == KIND_MIC ? "Rose" : kind == KIND_GAME ? "Forest" : kind == KIND_CHAT ? "Violet" : "Cerulean";
+    size_t n = strlen(title);
+    if (n > 7 && (!strcmp(title + n - 7, " (game)") || !strcmp(title + n - 7, " (chat)"))) n -= 7;
+    snprintf(name, cap, "%.*s", (int)n, title);
+}
 
 static void xml_text(FILE *f, const char *s)
 {
@@ -2454,10 +2516,10 @@ static void xml_text(FILE *f, const char *s)
     }
 }
 
-// file://localhost/C:/Clips/a%20b.mp4
-static void xml_pathurl(FILE *f, const char *path)
+// file://localhost/C:/Clips/a%20b.mp4, or file:///C:/... with `host` 0
+static void xml_pathurl(FILE *f, const char *path, bool host = true)
 {
-    fputs("file://localhost/", f);
+    fputs(host ? "file://localhost/" : "file:///", f);
     for (const u8 *p = (const u8 *)path; *p; p++) {
         u8 c = *p == '\\' ? '/' : *p;
         bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("/-_.~:", c);
@@ -2523,9 +2585,15 @@ static i32 xml_keys(const XmlKeySrc *src, i32 ns, f64 from, f64 to, f64 rate, Xm
     return k;
 }
 
-static void xml_interp(FILE *f, bool curve)
+// A key's interpolation, and its Bezier handles where the move into or out of it is eased: flat, a third of the move
+// long, in frames
+static void xml_interp(FILE *f, const XmlKey *k, i32 n, i32 q, f64 rate)
 {
-    fprintf(f, "<interpolation><name>%s</name></interpolation>", curve ? "FCPCurve" : "FCPLinear");
+    fprintf(f, "<interpolation><name>%s</name></interpolation>", k[q].curve ? "FCPCurve" : "FCPLinear");
+    if (q && k[q - 1].curve)
+        fprintf(f, "<inbez><horiz>%.3f</horiz><vert>0</vert></inbez>", (k[q].t - k[q - 1].t) * rate / 3);
+    if (q + 1 < n && k[q].curve)
+        fprintf(f, "<outbez><horiz>%.3f</horiz><vert>0</vert></outbez>", (k[q + 1].t - k[q].t) * rate / 3);
 }
 
 static void xml_rate(FILE *f, i32 fps, bool ntsc)
@@ -2540,44 +2608,59 @@ struct XmlClip {
     f64 from, to;
     i32 src;
 };
-enum { XML_MAX_CLIPS = EDIT_MAX_ITEMS > EDIT_MAX_PIECES ? EDIT_MAX_ITEMS : EDIT_MAX_PIECES };
+enum { XML_MAX_CLIPS = EDIT_MAX_ITEMS > EDIT_MAX_PIECES ? EDIT_MAX_ITEMS : EDIT_MAX_PIECES, EXPORT_MAX_MARKS = 256 };
 
-// Writes <video name>.xml next to the video.
-static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
+// The sequence both exports write: its clips ([0] the picture, [1 + t] sound track t), the sound tracks written, in
+// order, and the clip's markers
+struct ExportSeq {
+    const LibItem    *item;
+    const EditRecord *e;
+    Path              src;
+    bool              adv, ntsc;
+    i32               fps;
+    f64               rate;
+    XmlClip           clips[1 + MEDIA_MAX_TRACKS][XML_MAX_CLIPS];
+    i32               nc[1 + MEDIA_MAX_TRACKS];
+    i64               seq_len;
+    i32               tracks[MEDIA_MAX_TRACKS], nt;
+    ClipMark          marks[EXPORT_MAX_MARKS];
+    i32               nm;
+};
+
+static i64 xs_fr(const ExportSeq &s, f64 t) { return (i64)(t * s.rate + 0.5); }
+
+static void export_seq(ExportSeq *s, const LibItem &item, const Path &path, const EditRecord &e, f64 duration)
 {
     const MediaInfo &m = item.info;
-    bool adv = e.mode == EDIT_ADVANCED;
-    i32 fps = m.fps > 1 ? (i32)(m.fps + 0.5) : 60;
-    bool ntsc = m.fps > 1 && fabs(m.fps - fps * 1000.0 / 1001) < fabs(m.fps - fps);
-    f64 rate = ntsc ? fps * 1000.0 / 1001 : fps;
-    auto fr = [&](f64 t) { return (i64)(t * rate + 0.5); };
+    s->item = &item, s->e = &e, s->src = path;
+    s->adv = e.mode == EDIT_ADVANCED;
+    s->fps = m.fps > 1 ? (i32)(m.fps + 0.5) : 60;
+    s->ntsc = m.fps > 1 && fabs(m.fps - s->fps * 1000.0 / 1001) < fabs(m.fps - s->fps);
+    s->rate = s->ntsc ? s->fps * 1000.0 / 1001 : s->fps;
+    memset(s->nc, 0, sizeof s->nc);
+    s->seq_len = 0;
     auto clip = [&](i64 start, f64 from, f64 to, i32 src) {
         XmlClip c = {};
-        c.start = start, c.in = fr(from), c.out = fr(to), c.end = start + c.out - c.in;
+        c.start = start, c.in = xs_fr(*s, from), c.out = xs_fr(*s, to), c.end = start + c.out - c.in;
         c.from = from, c.to = to, c.src = src;
         return c;
     };
-
-    // The clips: [0] the picture, [1 + t] sound track t
-    static XmlClip clips[1 + MEDIA_MAX_TRACKS][XML_MAX_CLIPS];
-    i32 nc[1 + MEDIA_MAX_TRACKS] = {};
-    i64 seq_len = 0;
-    if (!adv) {
+    if (!s->adv) {
         EditPiece pc[EDIT_MAX_PIECES];
         i32 np = pieces_of(e, duration, pc);
         Transitions tr = transitions_of(e, pc, np, duration);
         for (i32 i = 0; i < np; i++) {
-            XmlClip &c = clips[0][i];
-            c = clip(seq_len, pc[i].from, pc[i].to, i);
-            seq_len = c.end;
-            if (!i) c.fade_in = fr(tr.fade_in);
-            if (i && tr.into[i] == TRANS_CROSS) c.cross_half = fr(tr.len[i] / 2);
-            if (i && tr.into[i] == TRANS_FADE) c.fade_in = clips[0][i - 1].fade_out = fr(tr.len[i] / 2);
+            XmlClip &c = s->clips[0][i];
+            c = clip(s->seq_len, pc[i].from, pc[i].to, i);
+            s->seq_len = c.end;
+            if (!i) c.fade_in = xs_fr(*s, tr.fade_in);
+            if (i && tr.into[i] == TRANS_CROSS) c.cross_half = xs_fr(*s, tr.len[i] / 2);
+            if (i && tr.into[i] == TRANS_FADE) c.fade_in = s->clips[0][i - 1].fade_out = xs_fr(*s, tr.len[i] / 2);
         }
-        if (np) clips[0][np - 1].fade_out = fr(tr.fade_out);
+        if (np) s->clips[0][np - 1].fade_out = xs_fr(*s, tr.fade_out);
         for (i32 t = 0; t <= m.track_count && t <= MEDIA_MAX_TRACKS; t++) {
-            nc[t] = np;
-            if (t) memcpy(clips[t], clips[0], np * sizeof **clips);
+            s->nc[t] = np;
+            if (t) memcpy(s->clips[t], s->clips[0], np * sizeof **s->clips);
         }
     } else {
         for (i32 tk = 0; tk <= m.track_count && tk <= MEDIA_MAX_TRACKS; tk++) {
@@ -2586,45 +2669,95 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
             track_fades(e, duration, idx, n, fd);
             for (i32 k = 0; k < n; k++) {
                 const EditItem &it = e.items[idx[k]];
-                XmlClip &c = clips[tk][k];
-                c = clip(fr(it.start), it.from, it.to, idx[k]);
-                c.fade_in = fr(fd[k].in), c.fade_out = fr(fd[k].out), c.cross_half = fr(fd[k].cross / 2);
-                seq_len = ImMax(seq_len, c.end);
+                XmlClip &c = s->clips[tk][k];
+                c = clip(xs_fr(*s, it.start), it.from, it.to, idx[k]);
+                c.fade_in = xs_fr(*s, fd[k].in), c.fade_out = xs_fr(*s, fd[k].out);
+                c.cross_half = xs_fr(*s, fd[k].cross / 2);
+                s->seq_len = ImMax(s->seq_len, c.end);
             }
-            nc[tk] = n;
+            s->nc[tk] = n;
         }
     }
-    auto item_keys = [&](const XmlClip &c, i32 what) {
-        i32 first;
-        return ikey_range(e, e.items[c.src].id, what, &first) > 0;
-    };
-    auto zoom_of = [&](const XmlClip &c, f64 s, f64 *z, f64 *x, f64 *y) {
-        if (adv) item_zoom_at(e, e.items[c.src].id, s, z, x, y);
-        else zoom_at(e, s, z, x, y);
-    };
-    auto level_of = [&](const XmlClip &c, i32 t, f64 s) {
-        return adv ? item_level_at(e, e.items[c.src].id, IKEY_VOLUME, s) : vol_at(e, t, s) * vol_at(e, EDIT_MASTER, s);
-    };
-    bool master_keys = e.vol_count[EDIT_MASTER] > 0;
-    // The keys a clip's zoom and volume are written with (xml_keys)
-    static ZoomKey zk[EDIT_MAX_ITEM_KEYS];
-    static VolKey vk[EDIT_MAX_ITEM_KEYS];
-    static XmlKey xk[600];
-    auto zoom_keys = [&](const XmlClip &c) {
-        XmlKeySrc z = {&e.keys[0].t, &e.keys[0].ease, e.key_count, (i32)sizeof e.keys[0]};
-        if (adv) z = {&zk[0].t, &zk[0].ease, item_zooms(e, e.items[c.src].id, zk), (i32)sizeof zk[0]};
-        return xml_keys(&z, 1, c.from, c.to, rate, xk, COUNT(xk));
-    };
-    auto level_keys = [&](const XmlClip &c, i32 t) {
-        XmlKeySrc v[2] = {{&e.vol[t][0].t, &e.vol[t][0].ease, e.vol_count[t], (i32)sizeof e.vol[t][0]},
-                          {&e.vol[EDIT_MASTER][0].t, &e.vol[EDIT_MASTER][0].ease, e.vol_count[EDIT_MASTER],
-                           (i32)sizeof e.vol[EDIT_MASTER][0]}};
-        if (adv) v[0] = {&vk[0].t, &vk[0].ease, item_levels(e, e.items[c.src].id, IKEY_VOLUME, vk), (i32)sizeof vk[0]};
-        return xml_keys(v, adv ? 1 : 2, c.from, c.to, rate, xk, COUNT(xk));
-    };
+    s->nt = ed_tracks(m, s->tracks, MEDIA_MAX_TRACKS);
+    s->nm = clip_marks(path, s->marks, EXPORT_MAX_MARKS);
+}
 
+// What links a clip to others: its piece in a Simple edit, its link (or itself alone) in an Advanced one
+static i32 xs_group(const ExportSeq &s, const XmlClip &c)
+{
+    if (!s.adv) return 1 + c.src;
+    const EditItem &it = s.e->items[c.src];
+    return it.link ? it.link : 0x10000 + it.id;
+}
+
+// Where a moment of the video is on the sequence, in frames: in the first picture clip that plays it; -1 if none does
+static i64 xs_seq_at(const ExportSeq &s, f64 t)
+{
+    for (i32 k = 0; k < s.nc[0]; k++) {
+        const XmlClip &c = s.clips[0][k];
+        if (t >= c.from && t < c.to) return c.start + xs_fr(s, t) - c.in;
+    }
+    return -1;
+}
+
+// Whether a clip has keys of its own for the zoom, or for track t's volume
+static bool xs_zoomed(const ExportSeq &s, const XmlClip &c)
+{
+    i32 first;
+    return s.adv ? ikey_range(*s.e, s.e->items[c.src].id, IKEY_ZOOM, &first) > 0 : s.e->key_count > 0;
+}
+static bool xs_levelled(const ExportSeq &s, const XmlClip &c, i32 t)
+{
+    i32 first;
+    return s.adv ? ikey_range(*s.e, s.e->items[c.src].id, IKEY_VOLUME, &first) > 0
+                 : s.e->vol_count[t] || s.e->vol_count[EDIT_MASTER];
+}
+static void xs_zoom(const ExportSeq &s, const XmlClip &c, f64 t, f64 *z, f64 *x, f64 *y)
+{
+    if (s.adv) item_zoom_at(*s.e, s.e->items[c.src].id, t, z, x, y);
+    else zoom_at(*s.e, t, z, x, y);
+}
+static f64 xs_level(const ExportSeq &s, const XmlClip &c, i32 t, f64 at)
+{
+    const EditRecord &e = *s.e;
+    return s.adv ? item_level_at(e, e.items[c.src].id, IKEY_VOLUME, at) : vol_at(e, t, at) * vol_at(e, EDIT_MASTER, at);
+}
+// The keys a clip's zoom, or track t's volume, is written with (xml_keys)
+static i32 xs_zoom_keys(const ExportSeq &s, const XmlClip &c, XmlKey *out, i32 cap)
+{
+    static ZoomKey zk[EDIT_MAX_ITEM_KEYS];
+    const EditRecord &e = *s.e;
+    XmlKeySrc z = {&e.keys[0].t, &e.keys[0].ease, e.key_count, (i32)sizeof e.keys[0]};
+    if (s.adv) z = {&zk[0].t, &zk[0].ease, item_zooms(e, e.items[c.src].id, zk), (i32)sizeof zk[0]};
+    return xml_keys(&z, 1, c.from, c.to, s.rate, out, cap);
+}
+static i32 xs_level_keys(const ExportSeq &s, const XmlClip &c, i32 t, XmlKey *out, i32 cap)
+{
+    static VolKey vk[EDIT_MAX_ITEM_KEYS];
+    const EditRecord &e = *s.e;
+    XmlKeySrc v[2] = {{&e.vol[t][0].t, &e.vol[t][0].ease, e.vol_count[t], (i32)sizeof e.vol[t][0]},
+                      {&e.vol[EDIT_MASTER][0].t, &e.vol[EDIT_MASTER][0].ease, e.vol_count[EDIT_MASTER],
+                       (i32)sizeof e.vol[EDIT_MASTER][0]}};
+    if (s.adv) v[0] = {&vk[0].t, &vk[0].ease, item_levels(e, e.items[c.src].id, IKEY_VOLUME, vk), (i32)sizeof vk[0]};
+    return xml_keys(v, s.adv ? 1 : 2, c.from, c.to, s.rate, out, cap);
+}
+// The kept part of the frame at a zoom, as the picture shows it: the scale, and how far the picture's middle moves,
+// in fractions of the frame from the middle
+static void xs_motion(f64 z, f64 x, f64 y, f64 *cx, f64 *cy)
+{
+    f32 w = (f32)(1 / z), ox = (f32)(x - w / 2), oy = (f32)(y - w / 2);
+    ox = ox < 0 ? 0 : ox > 1 - w ? 1 - w : ox;
+    oy = oy < 0 ? 0 : oy > 1 - w ? 1 - w : oy;
+    f64 sc = w > 0.001f ? 1.0 / w : 1;
+    *cx = (0.5 - (ox + (ox + w)) / 2) * sc, *cy = (0.5 - (oy + (oy + w)) / 2) * sc;
+}
+
+// Where an export of the video goes: beside it with extension `ext`, or for another app's clip, whose folder is left
+// alone, in Rekodr's Data folder. False if the name has no extension to swap.
+static bool export_path(const LibItem &item, const Path &path, const wchar_t *ext, Path *out)
+{
     *out = path;
-    if (item.dir) { // another app's clip: its folder is left alone, the XML goes in Rekodr's Data folder
+    if (item.dir) {
         Path data = save_data_dir(g_app.config.save_dir);
         CreateDirectoryW(data.s, 0);
         const wchar_t *base = wcsrchr(path.s, L'\\');
@@ -2632,20 +2765,38 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     }
     wchar_t *dot = wcsrchr(out->s, L'.');
     if (!dot || dot < wcsrchr(out->s, L'\\')) return false;
-    wcscpy_s(dot, MAX_PATH - (dot - out->s), L".xml");
+    wcscpy_s(dot, MAX_PATH - (dot - out->s), ext);
+    return true;
+}
+
+// Writes <video name>.xml next to the video: the FCP 7 XML.
+// Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
+// its cut; a fade dissolves to or from black (end-black, start-black). The zoom is Basic Motion's scale and center,
+// a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are the sequence's,
+// with Apple's <color>; each sound clip has its kind's label. Premiere numbers a file's audio by slot, each track
+// taking as many slots as the widest one has channels: with any stereo track, track t is slot 2t + 1.
+static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
+{
+    static ExportSeq s;
+    export_seq(&s, item, path, e, duration);
+    const MediaInfo &m = item.info;
+    i32 fps = s.fps;
+    bool ntsc = s.ntsc;
+    if (!export_path(item, path, L".xml", out)) return false;
     FILE *f = _wfopen(out->s, L"wb");
     if (!f) return false;
     char src[MAX_PATH * 3], file_name[MAX_PATH * 3];
     wide_to_utf8(path.s, src, sizeof src);
     const char *slash = strrchr(src, '\\');
     str_set(file_name, slash ? slash + 1 : src);
-    i64 file_len = fr(m.duration);
-    // A transition from `s` to `t` frames on the sequence, as a dissolve aligned `align`.
-    auto trans_item = [&](i64 s, i64 t, const char *align, bool audio) {
-        if (t <= s) return;
+    i64 file_len = xs_fr(s, m.duration);
+    static XmlKey xk[600];
+    // A transition from `a` to `b` frames on the sequence, as a dissolve aligned `align`.
+    auto trans_item = [&](i64 a, i64 b, const char *align, bool audio) {
+        if (b <= a) return;
         fputs("<transitionitem>", f);
         xml_rate(f, fps, ntsc);
-        fprintf(f, "<start>%lld</start><end>%lld</end><alignment>%s</alignment>", s, t, align);
+        fprintf(f, "<start>%lld</start><end>%lld</end><alignment>%s</alignment>", a, b, align);
         if (audio)
             fputs("<effect><name>Cross Fade (+3dB)</name><effectid>KGAudioTransCrossFade3dB</effectid>"
                   "<effecttype>transition</effecttype><mediatype>audio</mediatype></effect>", f);
@@ -2665,25 +2816,70 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
 
     fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\">\n<sequence id=\"sequence-1\">\n<name>", f);
     xml_text(f, item.name);
-    fprintf(f, "</name>\n<duration>%lld</duration>", seq_len);
+    fprintf(f, "</name>\n<duration>%lld</duration>", s.seq_len);
     xml_rate(f, fps, ntsc);
     fputs("<timecode>", f);
     xml_rate(f, fps, ntsc);
-    fputs("<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>", f);
-    fputs("\n<media>\n<video>\n<format><samplecharacteristics>", f);
+    fputs("<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>\n", f);
+    // The markers: a moment's out is -1
+    for (i32 i = 0; i < s.nm; i++) {
+        const ClipMark &mk = s.marks[i];
+        i64 a = xs_seq_at(s, mk.at);
+        if (a < 0) continue;
+        i64 z = mk.len > 0 ? xs_seq_at(s, mk.at + mk.len) : -1;
+        if (mk.len > 0 && z < 0) z = s.seq_len;
+        fputs("<marker><name>", f);
+        xml_text(f, mk.name);
+        fprintf(f, "</name><comment></comment><in>%lld</in><out>%lld</out>", a, z);
+        if (mk.colour) {
+            u32 rgb = MARKER_COLOURS[mk.colour].rgb;
+            fprintf(f, "<color><red>%u</red><green>%u</green><blue>%u</blue><alpha>255</alpha></color>",
+                    (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+        }
+        fputs("</marker>\n", f);
+    }
+    fputs("<media>\n<video>\n<format><samplecharacteristics>", f);
     xml_rate(f, fps, ntsc);
     fprintf(f, "<width>%d</width><height>%d</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format>\n",
             m.width, m.height);
-    // The file is written in full in the first clip, then referred to by its id
+
+    // Clip ids: the picture's first, then each sound track's in turn (base); slots as Premiere numbers them
     auto chans = [&](i32 t) { return m.channels[t] == 1 ? 1 : 2; };
+    i32 base[MEDIA_MAX_TRACKS + 1], slots = 1;
+    base[0] = 1 + s.nc[0];
+    for (i32 ti = 0; ti < s.nt; ti++) base[ti + 1] = base[ti] + s.nc[1 + s.tracks[ti]];
+    for (i32 t = 0; t < m.track_count; t++) slots = ImMax(slots, chans(t));
+    // The links of a clip: every clip of its group, itself too, when there are others
+    auto links = [&](const XmlClip &c) {
+        i32 g = xs_group(s, c), n = 0;
+        for (i32 pass = 0; pass < 2; pass++)
+            for (i32 tr = -1; tr < s.nt; tr++) {
+                const XmlClip *cs = s.clips[tr < 0 ? 0 : 1 + s.tracks[tr]];
+                i32 nc = s.nc[tr < 0 ? 0 : 1 + s.tracks[tr]];
+                for (i32 k = 0; k < nc; k++) {
+                    if (xs_group(s, cs[k]) != g) continue;
+                    if (!pass) {
+                        n++;
+                        continue;
+                    }
+                    if (n < 2) return;
+                    fprintf(f, "<link><linkclipref>clipitem-%d</linkclipref><mediatype>%s</mediatype><trackindex>%d"
+                            "</trackindex><clipindex>%d</clipindex></link>\n", tr < 0 ? 1 + k : base[tr] + k,
+                            tr < 0 ? "video" : "audio", tr < 0 ? 1 : tr + 1, k + 1);
+                }
+            }
+    };
+    // The file is written in full in the first clip, then referred to by its id
     bool file_done = false;
-    auto clip_head = [&](i32 id, const XmlClip &c, bool enabled, const char *channel_type) {
+    auto clip_head = [&](i32 id, const XmlClip &c, bool enabled, const char *channel_type, const char *name,
+                         const char *label) {
         fprintf(f, "<clipitem id=\"clipitem-%d\"%s%s%s>\n<name>", id, channel_type ? " premiereChannelType=\"" : "",
                 channel_type ? channel_type : "", channel_type ? "\"" : "");
-        xml_text(f, file_name);
+        xml_text(f, name);
         fprintf(f, "</name><enabled>%s</enabled><duration>%lld</duration>", enabled ? "TRUE" : "FALSE", file_len);
         xml_rate(f, fps, ntsc);
         fprintf(f, "<start>%lld</start><end>%lld</end><in>%lld</in><out>%lld</out>\n", c.start, c.end, c.in, c.out);
+        if (label) fprintf(f, "<labels><label2>%s</label2></labels>\n", label);
         if (file_done) {
             fputs("<file id=\"file-1\"/>\n", f);
             return;
@@ -2699,106 +2895,91 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
         xml_rate(f, fps, ntsc);
         fprintf(f, "<width>%d</width><height>%d</height></samplecharacteristics></video>", m.width, m.height);
         for (i32 t = 0; t < m.track_count; t++)
-            fprintf(f, "<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>"
-                    "<channelcount>%d</channelcount></audio>", chans(t));
+            fprintf(f, "<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate>"
+                    "</samplecharacteristics><channelcount>%d</channelcount><layout>%s</layout></audio>", chans(t),
+                    chans(t) == 2 ? "stereo" : "mono");
         fputs("</media></file>\n", f);
     };
 
     // The video
     fputs("<track>\n", f);
-    for (i32 k = 0; k < nc[0]; k++) {
-        const XmlClip &c = clips[0][k];
-        trans_before(clips[0], nc[0], k, false);
-        clip_head(1 + k, c, true, 0);
-        if (adv ? item_keys(c, IKEY_ZOOM) : e.key_count > 0) {
+    for (i32 k = 0; k < s.nc[0]; k++) {
+        const XmlClip &c = s.clips[0][k];
+        trans_before(s.clips[0], s.nc[0], k, false);
+        clip_head(1 + k, c, true, 0, file_name, 0);
+        links(c);
+        if (xs_zoomed(s, c)) {
             // Scale in percent; Center moves the picture's middle, in fractions of the frame from the middle
-            i32 na = zoom_keys(c);
+            i32 na = xs_zoom_keys(s, c, xk, COUNT(xk));
             fputs("<filter><effect><name>Basic Motion</name><effectid>basic</effectid><effectcategory>motion</effectcategory>"
                   "<effecttype>motion</effecttype><mediatype>video</mediatype>\n"
                   "<parameter><parameterid>scale</parameterid><name>Scale</name><valuemin>0</valuemin><valuemax>1000</valuemax>"
                   "<value>100</value>\n", f);
             for (i32 q = 0; q < na; q++) {
                 f64 z, x, y;
-                zoom_of(c, xk[q].t, &z, &x, &y);
-                fprintf(f, "<keyframe><when>%lld</when><value>%.2f</value>", fr(xk[q].t), z * 100);
-                xml_interp(f, xk[q].curve);
+                xs_zoom(s, c, xk[q].t, &z, &x, &y);
+                fprintf(f, "<keyframe><when>%lld</when><value>%.2f</value>", xs_fr(s, xk[q].t), z * 100);
+                xml_interp(f, xk, na, q, s.rate);
                 fputs("</keyframe>\n", f);
             }
             fputs("</parameter>\n<parameter><parameterid>center</parameterid><name>Center</name>"
                   "<value><horiz>0</horiz><vert>0</vert></value>\n", f);
             for (i32 q = 0; q < na; q++) {
-                f64 z, x, y;
-                zoom_of(c, xk[q].t, &z, &x, &y);
-                // The kept square of the frame, held inside it as the picture shows it
-                f32 w = (f32)(1 / z), ox = (f32)(x - w / 2), oy = (f32)(y - w / 2);
-                ox = ox < 0 ? 0 : ox > 1 - w ? 1 - w : ox;
-                oy = oy < 0 ? 0 : oy > 1 - w ? 1 - w : oy;
-                f64 s = w > 0.001f ? 1.0 / w : 1;
-                f64 cx = (0.5 - (ox + (ox + w)) / 2) * s, cy = (0.5 - (oy + (oy + w)) / 2) * s;
+                f64 z, x, y, cx, cy;
+                xs_zoom(s, c, xk[q].t, &z, &x, &y);
+                xs_motion(z, x, y, &cx, &cy);
                 fprintf(f, "<keyframe><when>%lld</when><value><horiz>%.4f</horiz><vert>%.4f</vert></value>",
-                        fr(xk[q].t), cx, cy);
-                xml_interp(f, xk[q].curve);
+                        xs_fr(s, xk[q].t), cx, cy);
+                xml_interp(f, xk, na, q, s.rate);
                 fputs("</keyframe>\n", f);
             }
             fputs("</parameter></effect></filter>\n", f);
         }
         fputs("</clipitem>\n", f);
     }
-    trans_before(clips[0], nc[0], nc[0], false);
+    trans_before(s.clips[0], s.nc[0], s.nc[0], false);
     fputs("</track>\n</video>\n<audio>\n", f);
     fputs("<numOutputChannels>2</numOutputChannels><format><samplecharacteristics><depth>16</depth><samplerate>48000"
           "</samplerate></samplecharacteristics></format>\n<outputs><group><index>1</index><numchannels>2</numchannels>"
           "<downmix>0</downmix><channel><index>1</index></channel><channel><index>2</index></channel></group></outputs>\n",
           f);
 
-    // The audio: each recorded track's channels, from the same file, a track each. The clips are numbered on from
-    // the video's, sequence track by sequence track (seq_base).
-    i32 tracks[MEDIA_MAX_TRACKS];
-    i32 nt = ed_tracks(m, tracks, MEDIA_MAX_TRACKS);
-    i32 seq_base[2 * MEDIA_MAX_TRACKS + 2] = {}, ns = 1, slots = 1;
-    seq_base[1] = 1 + nc[0];
-    for (i32 ti = 0; ti < nt; ti++)
-        for (i32 c = 0; c < chans(tracks[ti]); c++, ns++) seq_base[ns + 1] = seq_base[ns] + nc[1 + tracks[ti]];
-    for (i32 t = 0; t < m.track_count; t++) slots = ImMax(slots, chans(t));
-    i32 seq_track = 1;
-    for (i32 ti = 0; ti < nt; ti++) {
-        i32 t = tracks[ti], n = chans(t);
-        const XmlClip *cs = clips[1 + t];
-        i32 ncs = nc[1 + t];
-        for (i32 ch = 0; ch < n; ch++) {
-            fprintf(f, "<track premiereTrackType=\"%s\" currentExplodedTrackIndex=\"%d\" totalExplodedTrackCount=\"%d\">\n",
-                    n == 2 ? "Stereo" : "Mono", ch, n);
-            for (i32 k = 0; k < ncs; k++) {
-                const XmlClip &c = cs[k];
-                trans_before(cs, ncs, k, true);
-                bool on = !e.muted[t] && !e.muted[EDIT_MASTER];
-                clip_head(seq_base[seq_track + ch] + k, c, on, n == 2 ? "stereo" : "mono");
-                fprintf(f, "<sourcetrack><mediatype>audio</mediatype><trackindex>%d</trackindex></sourcetrack>\n", slots * t + ch + 1);
-                if (n == 2) // the pair stays together
-                    for (i32 l = 0; l < 2; l++)
-                        fprintf(f, "<link><linkclipref>clipitem-%d</linkclipref><mediatype>audio</mediatype><trackindex>%d</trackindex>"
-                                "<clipindex>%d</clipindex><groupindex>1</groupindex></link>\n", seq_base[seq_track + l] + k,
-                                seq_track + l, k + 1);
-                fputs("<filter><effect><name>Audio Levels</name><effectid>audiolevels</effectid><effectcategory>audiolevels"
-                      "</effectcategory><effecttype>audiolevels</effecttype><mediatype>audio</mediatype>\n<parameter>"
-                      "<parameterid>level</parameterid><name>Level</name><valuemin>0</valuemin><valuemax>3.98109</valuemax>", f);
-                fprintf(f, "<value>%.4f</value>\n", level_of(c, t, c.from));
-                if (adv ? item_keys(c, IKEY_VOLUME) : e.vol_count[t] || master_keys) {
-                    i32 na = level_keys(c, t);
-                    for (i32 q = 0; q < na; q++) {
-                        fprintf(f, "<keyframe><when>%lld</when><value>%.4f</value>", fr(xk[q].t),
-                                level_of(c, t, xk[q].t));
-                        xml_interp(f, xk[q].curve);
-                        fputs("</keyframe>\n", f);
-                    }
+    // The audio: each recorded track a track of its own, from the same file
+    for (i32 ti = 0; ti < s.nt; ti++) {
+        i32 t = s.tracks[ti], n = chans(t);
+        const XmlClip *cs = s.clips[1 + t];
+        i32 ncs = s.nc[1 + t];
+        char name[128];
+        u32 rgb;
+        const char *label;
+        track_look(m, t, name, sizeof name, &rgb, &label);
+        fprintf(f, "<track premiereTrackType=\"%s\">\n", n == 2 ? "Stereo" : "Mono");
+        for (i32 k = 0; k < ncs; k++) {
+            const XmlClip &c = cs[k];
+            trans_before(cs, ncs, k, true);
+            bool on = !e.muted[t] && !e.muted[EDIT_MASTER];
+            clip_head(base[ti] + k, c, on, n == 2 ? "stereo" : "mono", name, label);
+            fprintf(f, "<sourcetrack><mediatype>audio</mediatype><trackindex>%d</trackindex></sourcetrack>\n",
+                    slots * t + 1);
+            links(c);
+            fputs("<filter><effect><name>Audio Levels</name><effectid>audiolevels</effectid><effectcategory>audiolevels"
+                  "</effectcategory><effecttype>audiolevels</effecttype><mediatype>audio</mediatype>\n<parameter>"
+                  "<parameterid>level</parameterid><name>Level</name><valuemin>0</valuemin>"
+                  "<valuemax>3.98109</valuemax>", f);
+            fprintf(f, "<value>%.4f</value>\n", xs_level(s, c, t, c.from));
+            if (xs_levelled(s, c, t)) {
+                i32 na = xs_level_keys(s, c, t, xk, COUNT(xk));
+                for (i32 q = 0; q < na; q++) {
+                    fprintf(f, "<keyframe><when>%lld</when><value>%.4f</value>", xs_fr(s, xk[q].t),
+                            xs_level(s, c, t, xk[q].t));
+                    xml_interp(f, xk, na, q, s.rate);
+                    fputs("</keyframe>\n", f);
                 }
-                fputs("</parameter></effect></filter>\n</clipitem>\n", f);
             }
-            trans_before(cs, ncs, ncs, true);
-            if (n == 2) fprintf(f, "<outputchannelindex>%d</outputchannelindex>", ch + 1); // left, right
-            fputs("</track>\n", f);
+            fputs("</parameter></effect></filter>\n</clipitem>\n", f);
         }
-        seq_track += n;
+        trans_before(cs, ncs, ncs, true);
+        fputs("</track>\n", f);
     }
     fputs("</audio>\n</media>\n</sequence>\n</xmeml>\n", f);
     bool ok = !ferror(f);
@@ -2806,11 +2987,169 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     return ok;
 }
 
-// The editor's edit as XML (edit_export_xml)
+// A time in an FCPXML: frames as a rational number of seconds
+static void fcpx_time(FILE *f, const ExportSeq &s, i64 frames)
+{
+    if (s.ntsc) fprintf(f, "%lld/%ds", frames * 1001, s.fps * 1000);
+    else fprintf(f, "%lld/%ds", frames, s.fps);
+}
+
+// Writes <video name>.fcpxml next to the video: the same sequence as an FCPXML 1.10 project. Its spine is one gap
+// the sequence long, holding the markers (a ranged one with its duration; FCPXML has no marker colours) and every
+// clip as a connected clip at its place: the picture on lane 1, each sound track on a lane of its own below (-1,
+// -2, ...) with its track's channels and its kind as its role. The zoom is adjust-transform's scale and position, a
+// volume adjust-volume's amount in dB; keys are eased ("ease") or straight ("linear") as the XML's are.
+static bool edit_export_fcpxml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
+{
+    static ExportSeq s;
+    export_seq(&s, item, path, e, duration);
+    const MediaInfo &m = item.info;
+    if (!export_path(item, path, L".fcpxml", out)) return false;
+    FILE *f = _wfopen(out->s, L"wb");
+    if (!f) return false;
+    char src[MAX_PATH * 3], file_name[MAX_PATH * 3];
+    wide_to_utf8(path.s, src, sizeof src);
+    const char *slash = strrchr(src, '\\');
+    str_set(file_name, slash ? slash + 1 : src);
+    auto chans = [&](i32 t) { return m.channels[t] == 1 ? 1 : 2; };
+    i32 all_chans = 0;
+    for (i32 t = 0; t < m.track_count; t++) all_chans += chans(t);
+    static XmlKey xk[600];
+    auto when = [&](const char *attr, i64 frames) {
+        fprintf(f, " %s=\"", attr);
+        fcpx_time(f, s, frames);
+        fputc('"', f);
+    };
+
+    fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.10\">\n<resources>\n", f);
+    fputs("<format id=\"r1\"", f);
+    when("frameDuration", 1);
+    fprintf(f, " width=\"%d\" height=\"%d\"/>\n", m.width, m.height);
+    fputs("<asset id=\"r2\" name=\"", f);
+    xml_text(f, file_name);
+    fputs("\" start=\"0s\"", f);
+    when("duration", xs_fr(s, m.duration));
+    fprintf(f, " hasVideo=\"1\" format=\"r1\" hasAudio=\"1\" audioSources=\"%d\" audioChannels=\"%d\""
+               " audioRate=\"48000\">\n<media-rep kind=\"original-media\" src=\"", m.track_count, all_chans);
+    xml_pathurl(f, src, false);
+    fputs("\"/>\n</asset>\n</resources>\n<library>\n<event name=\"Rekodr\">\n<project name=\"", f);
+    xml_text(f, item.name);
+    fputs("\">\n<sequence format=\"r1\"", f);
+    when("duration", s.seq_len);
+    fputs(" tcStart=\"0s\" tcFormat=\"NDF\" audioLayout=\"stereo\" audioRate=\"48k\">\n<spine>\n"
+          "<gap name=\"Gap\" offset=\"0s\" start=\"0s\"", f);
+    when("duration", s.seq_len);
+    fputs(">\n", f);
+    // A clip's keys of one parameter: `value` writes a key's value
+    auto keys = [&](const char *param, i32 na, auto value) {
+        fprintf(f, "<param name=\"%s\"><keyframeAnimation>\n", param);
+        for (i32 q = 0; q < na; q++) {
+            fputs("<keyframe", f);
+            when("time", xs_fr(s, xk[q].t));
+            fputs(" value=\"", f);
+            value(xk[q].t);
+            fprintf(f, "\" interp=\"%s\"/>\n", xk[q].curve ? "ease" : "linear");
+        }
+        fputs("</keyframeAnimation></param>\n", f);
+    };
+    auto clip_head = [&](const XmlClip &c, i32 lane, const char *name, const char *enable, const char *role) {
+        fprintf(f, "<asset-clip ref=\"r2\" lane=\"%d\"", lane);
+        when("offset", c.start);
+        when("start", c.in);
+        when("duration", c.end - c.start);
+        fputs(" name=\"", f);
+        xml_text(f, name);
+        fprintf(f, "\" srcEnable=\"%s\"", enable);
+        if (role) {
+            fputs(" audioRole=\"", f);
+            xml_text(f, role);
+            fputc('"', f);
+        }
+        fputs(" tcFormat=\"NDF\">\n", f);
+    };
+
+    for (i32 k = 0; k < s.nc[0]; k++) {
+        const XmlClip &c = s.clips[0][k];
+        clip_head(c, 1, file_name, "video", 0);
+        if (xs_zoomed(s, c)) {
+            i32 na = xs_zoom_keys(s, c, xk, COUNT(xk));
+            fputs("<adjust-transform>\n", f);
+            keys("position", na, [&](f64 t) {
+                f64 z, x, y, cx, cy;
+                xs_zoom(s, c, t, &z, &x, &y);
+                xs_motion(z, x, y, &cx, &cy);
+                fprintf(f, "%.4f %.4f", cx * 100 * m.width / m.height, -cy * 100); // in percent of the height
+            });
+            keys("scale", na, [&](f64 t) {
+                f64 z, x, y;
+                xs_zoom(s, c, t, &z, &x, &y);
+                fprintf(f, "%.4f %.4f", z, z);
+            });
+            fputs("</adjust-transform>\n", f);
+        }
+        fputs("</asset-clip>\n", f);
+    }
+    i32 first_ch[MEDIA_MAX_TRACKS], ch = 1;
+    for (i32 t = 0; t < m.track_count; t++) first_ch[t] = ch, ch += chans(t);
+    for (i32 ti = 0; ti < s.nt; ti++) {
+        i32 t = s.tracks[ti];
+        char name[128], role[160];
+        u32 rgb;
+        const char *label;
+        track_look(m, t, name, sizeof name, &rgb, &label);
+        TrackKind kind = ed_track_kind(m.tracks[t], t);
+        const char *main_role = kind == KIND_MIC || kind == KIND_CHAT ? "dialogue"
+                                : kind == KIND_GAME                   ? "effects"
+                                                                      : "music";
+        snprintf(role, sizeof role, "%s.%s", main_role, name);
+        bool on = !e.muted[t] && !e.muted[EDIT_MASTER];
+        for (i32 k = 0; k < s.nc[1 + t]; k++) {
+            const XmlClip &c = s.clips[1 + t][k];
+            clip_head(c, -1 - ti, name, "audio", role);
+            fputs("<audio-channel-source srcCh=\"", f);
+            for (i32 q = 0; q < chans(t); q++) fprintf(f, "%s%d", q ? ", " : "", first_ch[t] + q);
+            fputs("\" role=\"", f);
+            xml_text(f, role);
+            fprintf(f, "\"%s/>\n", on ? "" : " enabled=\"0\"");
+            fputs("<adjust-volume", f);
+            f64 v0 = xs_level(s, c, t, c.from);
+            fprintf(f, " amount=\"%.2fdB\">\n", v0 > 1e-5 ? 20 * log10(v0) : -96.0);
+            if (xs_levelled(s, c, t)) {
+                i32 na = xs_level_keys(s, c, t, xk, COUNT(xk));
+                keys("amount", na, [&](f64 at) {
+                    f64 v = xs_level(s, c, t, at);
+                    fprintf(f, "%.2fdB", v > 1e-5 ? 20 * log10(v) : -96.0);
+                });
+            }
+            fputs("</adjust-volume>\n</asset-clip>\n", f);
+        }
+    }
+    for (i32 i = 0; i < s.nm; i++) {
+        const ClipMark &mk = s.marks[i];
+        i64 a = xs_seq_at(s, mk.at);
+        if (a < 0) continue;
+        i64 z = mk.len > 0 ? xs_seq_at(s, mk.at + mk.len) : a + 1;
+        if (z <= a) z = mk.len > 0 ? s.seq_len : a + 1;
+        fputs("<marker", f);
+        when("start", a);
+        when("duration", z - a);
+        fputs(" value=\"", f);
+        xml_text(f, mk.name);
+        fputs("\"/>\n", f);
+    }
+    fputs("</gap>\n</spine>\n</sequence>\n</project>\n</event>\n</library>\n</fcpxml>\n", f);
+    bool ok = !ferror(f);
+    fclose(f);
+    return ok;
+}
+
+// The editor's edit as XML and FCPXML, side by side (edit_export_xml, edit_export_fcpxml); `out` is the XML
 static bool ed_export_xml(Path *out)
 {
     Editor &ed = g_app.editor;
-    return edit_export_xml(ed.item, ed.path, ed.edit, ed_duration(), out);
+    Path fcpxml;
+    return edit_export_xml(ed.item, ed.path, ed.edit, ed_duration(), out) &&
+           edit_export_fcpxml(ed.item, ed.path, ed.edit, ed_duration(), &fcpxml);
 }
 
 // Export XML: writes the edit's XML (next to the video, or in Data for another app's clip) and shows it selected in

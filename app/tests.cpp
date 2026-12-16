@@ -13664,7 +13664,7 @@ static bool xml_balanced(const char *s)
 }
 
 // The editor's XML for Premiere Pro and DaVinci Resolve: well formed, the rate (NTSC or not), the file's URL, the
-// trim in frames, a track per recorded track with its output channel, a Simple and an Advanced edit
+// trim in frames, a track per recorded track (a stereo one a single clip), a Simple and an Advanced edit
 // Advanced edits: Simple to Advanced and back, the record on disk, settling overlaps, and the render's graph.
 TEST(test_edit_advanced)
 {
@@ -15214,6 +15214,15 @@ TEST(test_xml_keys)
     T(xml_keys(&none, 1, 0, 3, 10, out, 16) == 2);
 }
 
+// Deletes an export's XML and the FCPXML beside it
+static void drop_exports(const Path &xml)
+{
+    DeleteFileW(xml.s);
+    Path p = xml;
+    wcscpy_s(wcsrchr(p.s, L'.'), 8, L".fcpxml");
+    DeleteFileW(p.s);
+}
+
 TEST(test_edit_xml)
 {
     Editor &ed = g_app.editor;
@@ -15253,7 +15262,7 @@ TEST(test_edit_xml)
     size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
     if (f) fclose(f);
     text[n] = 0;
-    DeleteFileW(xml.s);
+    drop_exports(xml);
     T(n > 0 && wcsstr(xml.s, L".xml"));
     T(xml_balanced(text));
     T(strstr(text, "<name>rekodr test &amp; co</name>"));
@@ -15287,18 +15296,21 @@ TEST(test_edit_xml)
     for (const char *p = text; (p = strstr(p, "<sourcetrack>")); p++) tracks++;
     for (const char *p = text; (p = strstr(p, "<enabled>FALSE</enabled>")); p++) disabled++;
     i32 want[MEDIA_MAX_TRACKS];
-    T(tracks == 3 && ed_tracks(m, want, MEDIA_MAX_TRACKS) == 2);      // Mic and the game's two; the Mix left out
+    T(tracks == 2 && ed_tracks(m, want, MEDIA_MAX_TRACKS) == 2);      // Mic and the game; the Mix left out
     T(disabled == 1);                                                  // the muted Mic
-    // Two slots per track: Mix 1-2, Mic 3, the game 5-6 as a linked stereo pair
-    T(strstr(text, "premiereTrackType=\"Mono\" currentExplodedTrackIndex=\"0\" totalExplodedTrackCount=\"1\""));
-    T(strstr(text, "<trackindex>3</trackindex></sourcetrack>"));
-    T(strstr(text, "premiereTrackType=\"Stereo\" currentExplodedTrackIndex=\"1\" totalExplodedTrackCount=\"2\""));
-    T(strstr(text, "<trackindex>5</trackindex></sourcetrack>") && strstr(text, "<trackindex>6</trackindex></sourcetrack>"));
-    T(!strstr(text, "<trackindex>4</trackindex></sourcetrack>"));
+    // Two slots per track: Mix 1-2, Mic 3, the game 5-6 as one two-channel clip from slot 5
+    T(strstr(text, "<track premiereTrackType=\"Mono\">") && strstr(text, "<track premiereTrackType=\"Stereo\">"));
+    T(strstr(text, "<trackindex>3</trackindex></sourcetrack>") &&
+      strstr(text, "<trackindex>5</trackindex></sourcetrack>"));
+    T(!strstr(text, "<trackindex>4</trackindex></sourcetrack>") &&
+      !strstr(text, "<trackindex>6</trackindex></sourcetrack>"));
     T(strstr(text, "premiereChannelType=\"mono\"") && strstr(text, "premiereChannelType=\"stereo\""));
-    T(strstr(text, "<linkclipref>clipitem-4</linkclipref>"));
-    T(strstr(text, "<channelcount>1</channelcount>"));
-    T(strstr(text, "<outputchannelindex>1</outputchannelindex>") && strstr(text, "<outputchannelindex>2</outputchannelindex>"));
+    T(strstr(text, "<linkclipref>clipitem-3</linkclipref>") && !strstr(text, "clipitem-4")); // the piece's clips linked
+    T(strstr(text, "<channelcount>1</channelcount><layout>mono</layout>") &&
+      strstr(text, "<channelcount>2</channelcount><layout>stereo</layout>"));
+    // Each sound clip is named as its row and labelled as its kind
+    T(strstr(text, "<name>Mic</name>") && strstr(text, "<name>Overwatch</name>") &&
+      strstr(text, "<label2>Rose</label2>") && strstr(text, "<label2>Forest</label2>"));
 
     // Two pieces, the second first: each a clipitem one after the other on every track.
     e.pieces[0] = {6, 8};
@@ -15309,14 +15321,14 @@ TEST(test_edit_xml)
     n = f ? fread(text, 1, sizeof text - 1, f) : 0;
     if (f) fclose(f);
     text[n] = 0;
-    DeleteFileW(xml.s);
+    drop_exports(xml);
     T(xml_balanced(text));
     T(strstr(text, "<duration>240</duration>"));                      // 4 s at 60 fps
     T(strstr(text, "<start>0</start><end>120</end><in>360</in><out>480</out>"));
     T(strstr(text, "<start>120</start><end>240</end><in>60</in><out>180</out>"));
     i32 items = 0;
     for (const char *p = text; (p = strstr(p, "<clipitem ")); p++) items++;
-    T(items == 8);                                                     // video, Mic, the game's two; twice
+    T(items == 6);                                                     // video, Mic, the game; twice
     T(strstr(text, "<clipindex>2</clipindex>"));
 
     // A crossfade into the second piece and a fade in: transitionitems on every track (video, Mic, the game's two)
@@ -15328,16 +15340,16 @@ TEST(test_edit_xml)
     n = f ? fread(text, 1, sizeof text - 1, f) : 0;
     if (f) fclose(f);
     text[n] = 0;
-    DeleteFileW(xml.s);
+    drop_exports(xml);
     T(xml_balanced(text));
     T(strstr(text, "<start>90</start><end>150</end><alignment>center</alignment>"));
     T(strstr(text, "<start>0</start><end>30</end><alignment>start-black</alignment>"));
     i32 trans = 0;
     for (const char *p = text; (p = strstr(p, "<transitionitem>")); p++) trans++;
-    T(trans == 8);
+    T(trans == 6);
 
     // The same as an Advanced edit with the Mic's second item moved 5 s later: each item a clip where it was put, the
-    // sequence as long as the last one's end, a clip per item per channel track
+    // sequence as long as the last one's end, a clip per item
     edit_to_advanced(&e, m);
     i32 idx[EDIT_MAX_ITEMS], nv = track_items(e, 0, idx), nm = track_items(e, 2, idx), ng = track_items(e, 3, idx);
     track_items(e, 2, idx);
@@ -15348,7 +15360,7 @@ TEST(test_edit_xml)
     n = f ? fread(text, 1, sizeof text - 1, f) : 0;
     if (f) fclose(f);
     text[n] = 0;
-    DeleteFileW(xml.s);
+    drop_exports(xml);
     T(xml_balanced(text) && nv == 2 && nm == 2 && ng == 2);
     char want_s[96];
     f64 rate = 60000.0 / 1001;
@@ -15359,7 +15371,7 @@ TEST(test_edit_xml)
     T(strstr(text, want_s));
     items = 0;
     for (const char *p = text; (p = strstr(p, "<clipitem ")); p++) items++;
-    T(items == nv + nm + 2 * ng);
+    T(items == nv + nm + ng);
     T(strstr(text, "<effectid>basic</effectid>") && strstr(text, "<value>200.00</value>")); // the item's zoom keys
 
     // A file at 60 fps is plain 60
@@ -15369,12 +15381,109 @@ TEST(test_edit_xml)
     n = f ? fread(text, 1, sizeof text - 1, f) : 0;
     if (f) fclose(f);
     text[n] = 0;
-    DeleteFileW(xml.s);
+    drop_exports(xml);
     T(xml_balanced(text) && strstr(text, "<timebase>60</timebase><ntsc>FALSE</ntsc>") && !strstr(text, "<ntsc>TRUE"));
     ed = blank;
 
     // Premiere Pro is never looked for: Rekodr can't open a file in it, only write the XML it imports
     for (i32 k = 0; k < EDITOR_KINDS; k++) T(strcmp(EDITOR_KIND[k].name, "Premiere Pro"));
+}
+
+// The export's markers, links, keys and FCPXML, on an Advanced edit of a clip with a mono Mic and a stereo game:
+// the layers file's markers (each colour) and Spans stretch (ranged) on the sequence, the picture and the sound of
+// one link linked, eased keys with handles; the FCPXML with the same clips on lanes, keys and markers
+TEST(test_export_marks)
+{
+    Editor &ed = g_app.editor;
+    static const Editor blank = {};
+    ed = blank;
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    Path save_dir = {}, keep_save = g_app.config.save_dir;
+    swprintf(save_dir.s, MAX_PATH, L"%srekodr test export %u", tmp, GetCurrentProcessId());
+    g_app.config.save_dir = save_dir;
+    swprintf(ed.path.s, MAX_PATH, L"%s\\Clips\\2026\\Raid.mp4", save_dir.s);
+    str_set(ed.item.name, "Raid");
+    MediaInfo &m = ed.item.info;
+    m.duration = 40, m.width = 1920, m.height = 1080, m.fps = 60, m.track_count = 3;
+    str_set(m.tracks[0], "Mix"), str_set(m.tracks[1], "Mic"), str_set(m.tracks[2], "Escape from Tarkov (game)");
+    m.channels[0] = 2, m.channels[1] = 1, m.channels[2] = 2;
+    EditRecord &e = ed.edit;
+    e.mode = EDIT_ADVANCED;
+    e.items[0] = {0, 4, 34, 0, 0, 0, 1, 1, 0};
+    e.items[1] = {0, 4, 34, 0, 0, 0, 2, 1, 2};
+    e.items[2] = {0, 4, 34, 0, 0, 0, 3, 1, 3};
+    e.item_count = 3;
+    e.ikeys[0] = {8, 1, 0.5, 0.5, 1, IKEY_ZOOM, EASE_SMOOTH};
+    e.ikeys[1] = {14, 2, 0.3, 0.4, 1, IKEY_ZOOM, EASE_SMOOTH};
+    e.ikeys[2] = {6, 1, 0, 0, 3, IKEY_VOLUME, EASE_LINEAR};
+    e.ikeys[3] = {12, 0.3, 0, 0, 3, IKEY_VOLUME, EASE_OUT};
+    e.ikeys[4] = {20, 1, 0, 0, 3, IKEY_VOLUME, EASE_LINEAR};
+    e.ikey_count = 5;
+    const i64 T0 = 1797466200000000, S = 1000000;
+    Path layers = layers_video_path(save_dir, ed.path);
+    Path clips = {};
+    swprintf(clips.s, MAX_PATH, L"%s\\Clips\\2026", save_dir.s);
+    SHCreateDirectoryExW(0, save_data_dir(save_dir).s, 0);
+    SHCreateDirectoryExW(0, clips.s, 0);
+    FILE *f = _wfopen(layers.s, L"wb");
+    T(f);
+    if (f) {
+        fprintf(f, "piece = %lld %lld 0\nlayer = spans | eft/raid | Raid |  | 0 | 0\ns = %lld %lld Raid: Customs\n"
+                   "mark = %lld 1 Shot\nmark = %lld 4 Kill\n", T0, T0 + 40 * S, T0 + 6 * S, T0 + 30 * S, T0 + 9 * S,
+                T0 + 16 * S);
+        fclose(f);
+    }
+    ClipMark marks[8];
+    i32 nm = clip_marks(ed.path, marks, 8);
+    T(nm == 3 && marks[0].len == 24 && !strcmp(marks[0].name, "Raid: Customs") && marks[1].colour == 1 &&
+      marks[2].colour == 4 && marks[2].at == 16);
+
+    Path xml = {}, fx = {};
+    T(ed_export_xml(&xml));
+    static char text[1 << 20];
+    auto slurp = [&](const Path &p) {
+        FILE *r = _wfopen(p.s, L"rb");
+        size_t n = r ? fread(text, 1, sizeof text - 1, r) : 0;
+        if (r) fclose(r);
+        text[n] = 0;
+        return n;
+    };
+    // The XML: markers on the sequence (the clip starts 4 s in), the ranged one with its out, colours as RGB
+    T(slurp(xml) && xml_balanced(text));
+    T(strstr(text, "<marker><name>Raid: Customs</name><comment></comment><in>120</in><out>1560</out></marker>"));
+    T(strstr(text, "<name>Shot</name><comment></comment><in>300</in><out>-1</out><color><red>240</red><green>67</green>"
+                   "<blue>79</blue><alpha>255</alpha></color>"));
+    T(strstr(text, "<in>720</in><out>-1</out><color><red>63</red>"));
+    // The three items linked; the eased zoom has handles, the volume straight from 6 s then eased from 12 s
+    T(strstr(text, "<linkclipref>clipitem-1</linkclipref><mediatype>video</mediatype>") &&
+      strstr(text, "<linkclipref>clipitem-3</linkclipref><mediatype>audio</mediatype><trackindex>2</trackindex>"));
+    T(strstr(text, "<when>480</when><value>100.00</value><interpolation><name>FCPCurve</name></interpolation>"
+                   "<outbez><horiz>120.000</horiz><vert>0</vert></outbez>"));
+    T(strstr(text, "<when>360</when><value>1.0000</value><interpolation><name>FCPLinear</name></interpolation>"));
+    T(strstr(text, "<when>720</when><value>0.3000</value><interpolation><name>FCPCurve</name></interpolation>"));
+    T(strstr(text, "<name>Escape from Tarkov</name>") && strstr(text, "<label2>Forest</label2>"));
+    // The FCPXML beside it
+    fx = xml;
+    wcscpy_s(wcsrchr(fx.s, L'.'), 8, L".fcpxml");
+    T(slurp(fx) && xml_balanced(text) && strstr(text, "<fcpxml version=\"1.10\">"));
+    T(strstr(text, "frameDuration=\"1/60s\"") && strstr(text, "audioSources=\"3\" audioChannels=\"5\""));
+    T(strstr(text, "lane=\"1\" offset=\"0/60s\" start=\"240/60s\" duration=\"1800/60s\""));
+    T(strstr(text, "name=\"Mic\" srcEnable=\"audio\" audioRole=\"dialogue.Mic\"") && strstr(text, "srcCh=\"3\""));
+    T(strstr(text, "audioRole=\"effects.Escape from Tarkov\"") && strstr(text, "srcCh=\"4, 5\""));
+    T(strstr(text, "<keyframe time=\"720/60s\" value=\"-10.46dB\" interp=\"ease\"/>"));
+    T(strstr(text, "<keyframe time=\"360/60s\" value=\"0.00dB\" interp=\"linear\"/>"));
+    T(strstr(text, "<marker start=\"120/60s\" duration=\"1440/60s\" value=\"Raid: Customs\"/>"));
+    T(strstr(text, "<marker start=\"720/60s\" duration=\"1/60s\" value=\"Kill\"/>"));
+    drop_exports(xml);
+    DeleteFileW(layers.s);
+    RemoveDirectoryW(save_data_dir(save_dir).s);
+    RemoveDirectoryW(clips.s);
+    *wcsrchr(clips.s, L'\\') = 0;
+    RemoveDirectoryW(clips.s);
+    RemoveDirectoryW(save_dir.s);
+    g_app.config.save_dir = keep_save;
+    ed = blank;
 }
 
 // The settings search: every word somewhere in a row's texts, in any case
