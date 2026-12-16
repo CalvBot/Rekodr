@@ -498,8 +498,9 @@ static const char R2_PLAYER_HTML[] =
 // address ends in the time, #t=12.345 (without a new history entry); playing, it doesn't. A #t= in the address
 // (seconds, m:ss or h:mm:ss) opens the clip paused there. A paused link shows the name and says so.
 // While the clip is still uploading (u) the page plays its small copy and says so; one shorter than the clip has the
-// rest of the bar striped, up to the clip's length (c). The player asks the Worker's /<id>/state every 15 s (30 s
-// after 5 minutes, for 2 hours, only while the page is shown) and, once the clip is up, plays it from the same
+// rest of the bar striped, up to the clip's length (c). The player asks the Worker's /<id>/state every 15 s for 2
+// minutes, then twice as long between each up to every 2 minutes, for 30 minutes and only while the page is shown,
+// at most about 23 times (then it says to reload later); once the clip is up it plays it from the same
 // moment: the frame is held over the picture until the clip has it, and playing, speed and sound stay as they were.
 // A clip that didn't finish uploading (lo) plays its small copy and says so.
 // Each marker's icon comes from the player's sheet, a dot for one the sheet doesn't have. The volume and mute are
@@ -598,10 +599,13 @@ static const char R2_PLAYER_JS2[] =
     "v.addEventListener('seeked',function(){held=0;remark();function gone(){c.remove()}"
     "if(p){v.addEventListener('playing',gone,{once:true});v.play()}else gone()},{once:true});"
     "v.src=v.src.replace('/social.mp4','/clip.mp4');$('dl').href=v.src+(v.src.indexOf('?')<0?'?':'&')+'dl=1'}"
-    "function ask(){if(!D.u||Date.now()-asked>72e5)return;if(d.hidden)return setTimeout(ask,wait);"
+    "function ask(){if(!D.u)return;if(Date.now()-asked>18e5){up.textContent="
+    "'The full clip is taking a while: reload the page later to get it.';return}"
+    "if(d.hidden)return setTimeout(ask,wait);"
     "fetch(location.pathname+'/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():0})"
-    ".then(function(s){if(s&&s.lost){D.u=C=0;D.lo=1;line();remark()}else if(s&&!s.coming)swap();else{"
-    "if(Date.now()-asked>3e5)wait=3e4;setTimeout(ask,wait)}},function(){setTimeout(ask,wait)})}"
+    ".then(function(s){if(s&&s.lost){D.u=C=0;D.lo=1;line();remark()}else if(s&&!s.coming)swap();else again()},"
+    "again)}"
+    "function again(){if(Date.now()-asked>12e4)wait=Math.min(wait*2,12e4);setTimeout(ask,wait)}"
     "var asked=Date.now(),wait=15e3;if(D.u)setTimeout(ask,wait);"
     "if(v.readyState>0)v.dispatchEvent(new Event('loadedmetadata'));"
     "(function tick(){if(!v.paused)ui();requestAnimationFrame(tick)})();"
