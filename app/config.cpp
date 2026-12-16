@@ -420,7 +420,6 @@ static void config_defaults(Config *c, const Paths &paths)
     c->clock_24h = true;
     c->accent = ACCENT_DEFAULT;
     for (i32 i = 0; i < ROW_COLOURS; i++) c->row_colour[i] = row_default(i);
-    c->row_ground = ROW_GROUND_DEFAULT;
     c->card_width = 270;
     // One hotkey, on keys no other clip tool (NVIDIA, AMD, Steam, Game Bar and others) or common game binding uses.
     str_set(c->hotkeys[0].keys.s, "Alt+F6");
@@ -1007,51 +1006,51 @@ static u32 row_at(f64 hue, i32 shade = 0)
 // Row colour `row`'s default (ROW_DEFAULT_HUES)
 static u32 row_default(i32 row) { return row_at(ROW_DEFAULT_HUES[row]); }
 
-// The Timeline's themes (Options > General > Timeline colours): every row's colour (RowColour order) and the sound
-// rows' ground, a deep tone of the theme's own. Each row kind has a hue of its own, or a clearly different lightness
-// where hues are near; Monochrome's rows differ by lightness alone. None is the default.
+// The Timeline's themes (Options > General > Timeline colours): the four categories' colours, in ROW_CATEGORIES
+// order. Each has a hue of its own, or a clearly different lightness where hues are near; Monochrome's differ by
+// lightness alone. The Video row's border and the data layers keep theirs. None is the default.
+enum { ROW_CATEGORY_COUNT = COUNT(ROW_CATEGORIES) };
 struct RowTheme {
     const char *name;
-    u32         rows[ROW_COLOURS];
-    u32         ground;
+    u32         cat[ROW_CATEGORY_COUNT];
 };
 static const RowTheme ROW_THEMES[] = {
-    {"Monochrome", {0x646469, 0x7e7e84, 0xe4e4ea, 0x9a9aa0, 0xbcbcc2, 0x48484e}, 0x18181b},
-    {"Softened", {0x9a7fc0, 0x6f93c4, 0xd08a8a, 0x6fae8f, 0xc8a96a, 0x6aaab4}, 0x1c1c1f},
-    {"Cool", {0x4a86e0, 0x9a68e0, 0x3ac8d8, 0x3ab08a, 0xe070b0, 0xe8eef6}, 0x15233a},
-    {"Warm", {0xe0782e, 0xd8b040, 0xff8a9a, 0x5aa090, 0xb070c0, 0xfff4e4}, 0x2e1d12},
-    {"Pastel", {0xa99ae0, 0x9ac4e8, 0xf0a0b0, 0xa0dcb4, 0xf0d49a, 0xe8a8e0}, 0x241f33},
-    {"Contrast", {0xff3b5c, 0x1e90ff, 0xffd000, 0x00d26a, 0xff7a00, 0xc050ff}, 0x101010},
-    {"Forest", {0x7a9a3a, 0xd09a3a, 0xeee2b8, 0x3a9a8a, 0xb0583a, 0x7a8ad0}, 0x12261a},
-    {"Sunset", {0xf08a3a, 0xb04aa0, 0xffd070, 0x8a5ab8, 0xe8485a, 0x5a7ad0}, 0x2c1530},
-    {"Ocean", {0x2f6fd0, 0x3aa0a8, 0xa8e4ff, 0x2aa07a, 0x9a8ae0, 0xe0c890}, 0x0c1f33},
-    {"Neon", {0xa040f0, 0x00c8f0, 0xff3a9a, 0x30e070, 0xffd020, 0xff7a20}, 0x140c26},
+    {"Monochrome", {0xbdbdbd, 0xeeeeee, 0x9a9a9a, 0x767676}},
+    {"Softened", {0x9575cd, 0xe57373, 0x64b5f6, 0x81c784}},
+    {"Cool", {0x7986cb, 0x4dd0e1, 0x26a69a, 0xb39ddb}},
+    {"Warm", {0xf3a712, 0xe4572e, 0xa8c686, 0xc38d9e}},
+    {"Pastel", {0xb5a8e8, 0xf4a6a6, 0x9fd8e6, 0xb8e0a8}},
+    {"Contrast", {0xffd400, 0xff4d4d, 0x00b3ff, 0x39e75f}},
+    {"Forest", {0x7fa650, 0xc96b3c, 0x3fa7a0, 0xe0b44c}},
+    {"Sunset", {0xffb347, 0xff6f61, 0xb86bd6, 0xf78fb3}},
+    {"Ocean", {0x3d8bfd, 0xff8a65, 0x2ec4b6, 0xa0c4ff}},
+    {"Neon", {0xb14aff, 0xff3d81, 0x00e5ff, 0xc6ff00}},
 };
 enum { ROW_THEME_COUNT = COUNT(ROW_THEMES) };
 
-// Puts theme t's row colours and ground in c
+// Puts theme t's colours in c
 static void row_theme_set(Config *c, i32 t)
 {
-    for (i32 i = 0; i < ROW_COLOURS; i++) c->row_colour[i] = ROW_THEMES[t].rows[i];
-    c->row_ground = ROW_THEMES[t].ground;
+    for (i32 i = 0; i < ROW_CATEGORY_COUNT; i++) c->row_colour[ROW_CATEGORIES[i]] = ROW_THEMES[t].cat[i];
 }
 
-// The theme c's row colours and ground are, or -1 for the defaults or colours of the player's own
+// The theme c's colours are, or -1 for the defaults or colours of the player's own
 static i32 row_theme_of(const Config &c)
 {
     for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
-        bool same = c.row_ground == ROW_THEMES[t].ground;
-        for (i32 i = 0; i < ROW_COLOURS && same; i++) same = c.row_colour[i] == ROW_THEMES[t].rows[i];
+        bool same = true;
+        for (i32 i = 0; i < ROW_CATEGORY_COUNT && same; i++)
+            same = c.row_colour[ROW_CATEGORIES[i]] == ROW_THEMES[t].cat[i];
         if (same) return t;
     }
     return -1;
 }
 
-// Whether c's row colours and ground are the defaults (row_default, ROW_GROUND_DEFAULT)
+// Whether c's categories' colours are the defaults (row_default)
 static bool row_colours_default(const Config &c)
 {
-    bool same = c.row_ground == ROW_GROUND_DEFAULT;
-    for (i32 i = 0; i < ROW_COLOURS && same; i++) same = c.row_colour[i] == row_default(i);
+    bool same = true;
+    for (RowColour r : ROW_CATEGORIES) same = same && c.row_colour[r] == row_default(r);
     return same;
 }
 
@@ -1082,13 +1081,17 @@ static u32 row_shade(i32 row, i32 shade = 0)
     return shades[row][shade + 2];
 }
 
-// The shade of row colour `row` for a name (a game's exe, a data layer's label): the same name, the same shade
+// The shade of row colour `row` for a data layer's label: the same label, the same shade
 static u32 row_named(i32 row, const char *name)
 {
     u32 h = 2166136261u;
     for (const char *p = name; *p; p++) h = (h ^ (u8)*p) * 16777619u;
     return row_shade(row, (i32)(h % 5) - 2);
 }
+
+// How strongly a sound row is drawn in its category's colour, over the Timeline's bands so they show through: the
+// row's ground across the whole row, the body of what was recorded over it, and the waveform
+static const f32 ROW_GROUND_ALPHA = 0.12f, ROW_BODY_ALPHA = 0.30f, ROW_WAVE_ALPHA = 1;
 
 // Auto-marker events as words: "kill,multi,death"; "" = none. Words a game doesn't have are dropped by `only`.
 static u32 am_events_parse(const char *s, u32 only)
@@ -1164,11 +1167,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "buffer_by_size")) boolean(&c->buffer_by_size);
     else if (!strcmp(key, "buffer_size_own")) boolean(&c->buffer_size_own);
     else if (!strcmp(key, "desktop_bitrate_mbps")) real(&c->desktop_bitrate_mbps);
-    else if (!strcmp(key, "row_ground")) {
-        if (strlen(value) == 6 && strspn(value, "0123456789abcdefABCDEF") == 6)
-            c->row_ground = (u32)strtoul(value, 0, 16);
-    }
-    else if (!strcmp(key, "row_colours")) { // six hex colours, comma-separated, each taken as it is
+    else if (!strcmp(key, "row_colours")) { // hex colours in RowColour order, comma-separated, each taken as it is
         const char *p = value;
         for (i32 i = 0; i < ROW_COLOURS && *p; i++) {
             const char *end = strchr(p, ',');
@@ -1665,7 +1664,6 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "primary_mic = %s\ntimeline_mic = %s\n", c.primary_mic, c.timeline_mic);
     boolean("dev_log", c.dev_log);
     fprintf(f, "accent = %06x\ncard_width = %d\ngames_collapsed = %d\n", c.accent, c.card_width, c.games_collapsed ? 1 : 0);
-    fprintf(f, "row_ground = %06x\n", c.row_ground);
     fprintf(f, "row_colours = ");
     for (i32 i = 0; i < ROW_COLOURS; i++) fprintf(f, "%s%06x", i ? "," : "", c.row_colour[i]);
     fprintf(f, "\n");

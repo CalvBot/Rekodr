@@ -6356,9 +6356,9 @@ static void opt_accent_row()
     }
 }
 
-// The Timeline's themes (ROW_THEMES) as chips, two rows across the control column, each under a strip of its row
-// colours on its ground. A click sets every row and the ground at once. The dim line names the theme in use,
-// Default, or Custom when a colour is the player's own.
+// The Timeline's themes (ROW_THEMES) as chips, two rows across the control column, each under a strip of its four
+// categories' colours. A click sets them all at once. The dim line names the theme in use, Default, or Custom when a
+// colour is the player's own.
 static void opt_row_themes()
 {
     Config &c = g_app.config;
@@ -6372,13 +6372,13 @@ static void opt_row_themes()
     ImDrawList *dl = ImGui::GetWindowDrawList();
     for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
         f32 cx = x + (t % per) * (chip_w + gap), cy = y + (t / per) * (cell + gap);
-        // The strip: the ground, with the six row colours side by side on it
-        f32 pad = dp(2), seg = (chip_w - 2 * pad) / (f32)ROW_COLOURS;
-        dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + chip_w, cy + strip), col32(ROW_THEMES[t].ground), strip / 2);
-        for (i32 i = 0; i < ROW_COLOURS; i++) {
-            f32 sx = cx + pad + seg * i;
-            dl->AddRectFilled(ImVec2(floorf(sx + dp(1)), cy + pad), ImVec2(floorf(sx + seg - dp(1)), cy + strip - pad),
-                              col32(ROW_THEMES[t].rows[i]), dp(2));
+        // The strip: the four categories' colours side by side
+        i32 n = COUNT(ROW_CATEGORIES);
+        f32 seg = (chip_w + dp(2)) / n;
+        for (i32 i = 0; i < n; i++) {
+            f32 sx = cx + seg * i;
+            dl->AddRectFilled(ImVec2(floorf(sx), cy), ImVec2(floorf(sx + seg - dp(2)), cy + strip),
+                              col32(ROW_THEMES[t].cat[i]), dp(2));
         }
         ImGui::SetCursorScreenPos(ImVec2(cx, cy + strip + dp(4)));
         char label[48];
@@ -6393,13 +6393,13 @@ static void opt_row_themes()
     opt_row_end();
 }
 
-// The Timeline's row colours (RowColour), each any colour: the Timeline and the editors take them as they change;
-// saved when the change is done
+// The Timeline's four categories' colours (ROW_CATEGORIES), each any colour: the Timeline and the editors take them
+// as they change; saved when the change is done
 static void opt_row_colours()
 {
     Config &c = g_app.config;
     opt_row_themes();
-    for (i32 i = 0; i < ROW_COLOURS; i++) {
+    for (RowColour i : ROW_CATEGORIES) {
         char id[16];
         snprintf(id, sizeof id, "rowcol%d", i);
         i32 r = opt_hue_row(ROW_LABELS[i], 0, id, 1 + i, &c.row_colour[i], row_default(i));

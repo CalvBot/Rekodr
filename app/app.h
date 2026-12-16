@@ -181,14 +181,16 @@ struct Hotkey {
 static const char ART_SERVICE_HOST[] = "api.rekodr.app";
 #define ART_SERVICE_SIG_HEADER L"x-signature"
 static const u32 ACCENT_DEFAULT = 0x00897b; // the accent until Options picks another: teal
-// The Timeline's row colours, set in Options > General > Timeline colours, one by one or as a theme (ROW_THEMES).
-// Rows one colour covers (each game, each label of a data layer, the kinds of sound) are told apart by lighter and
-// darker shades of it (row_shade).
-enum RowColour : u8 { ROW_GAME, ROW_VIDEO, ROW_MIC, ROW_SOUND, ROW_TEXT, ROW_DATA, ROW_COLOURS };
-static const i32 ROW_DEFAULT_HUES[ROW_COLOURS] = {300, 254, 0, 150, 320, 204}; // OKLCH degrees, on the 2 degree steps
-static const u32 ROW_GROUND_DEFAULT = 0x1c1c1f; // the sound rows' ground (Config.row_ground), set by a theme
-static const char *const ROW_LABELS[ROW_COLOURS] = {"Game row", "Video row", "Mic row", "Game and app sound rows",
-                                                    "Text layers", "Other data layers"};
+// The Timeline's colours. Four are the categories of rows, set in Options > General > Timeline colours one by one or
+// as a theme (ROW_THEMES): Games (the game rows and game sound), Mic, Communication (voice and chat) and Apps (other
+// apps' sound). Every row of a category has its colour; a sound row is drawn in three strengths of it
+// (ROW_GROUND_ALPHA). The Video row's border and the data layers' bars have theirs too; the labels of a data layer
+// are told apart by lighter and darker shades of its colour (row_named).
+enum RowColour : u8 { ROW_GAME, ROW_VIDEO, ROW_MIC, ROW_CHAT, ROW_APP, ROW_TEXT, ROW_DATA, ROW_COLOURS };
+static const i32 ROW_DEFAULT_HUES[ROW_COLOURS] = {300, 254, 0, 150, 60, 320, 204}; // OKLCH degrees
+static const char *const ROW_LABELS[ROW_COLOURS] = {"Games", "Video row", "Mic", "Communication", "Apps", "Text layers",
+                                                    "Other data layers"};
+static const RowColour ROW_CATEGORIES[] = {ROW_GAME, ROW_MIC, ROW_CHAT, ROW_APP}; // the colours Options sets
 
 static const char SAVE_NAME_DEFAULT[] = "{game} {MM}-{DD} {hh}-{mm}";
 
@@ -409,7 +411,6 @@ struct Config {
 
     // Look
     u32 row_colour[ROW_COLOURS]; // the Timeline's rows, 0xRRGGBB (RowColour)
-    u32 row_ground;              // the ground of the Timeline's sound rows, 0xRRGGBB, set by a theme
     u32 accent;     // the accent colour, 0xRRGGBB: the app's, the edge of Discord cards and the clip page's
     bool games_collapsed; // Library: the games list as a rail of icons
     bool unsaved_collapsed; // Library: the unsaved sessions row folded to its heading

@@ -8449,8 +8449,7 @@ TEST(test_settings_round_trip)
         str_set(acc, "FFe066");
         config_set(&e, "accent", acc);
         T(e.accent == accent_lock(0xffe066) && e.accent != 0xffe066);
-        // The Timeline's row colours: six hex colours are taken as they are, and a bad one leaves that row as it
-        // was; the sound rows' ground likewise
+        // The Timeline's row colours: hex colours are taken as they are, and a bad one leaves that row as it was
         bool rows_steady = true;
         for (i32 i = 0; i < ROW_COLOURS; i++) rows_steady = rows_steady && e.row_colour[i] == row_default(i);
         T(rows_steady);
@@ -8459,13 +8458,7 @@ TEST(test_settings_round_trip)
         config_set(&e, "row_colours", rows);
         T(e.row_colour[0] == 0xff0000 && e.row_colour[1] == row_default(1) && e.row_colour[2] == 0x00ff00 &&
           e.row_colour[3] == row_default(3));
-        T(e.row_ground == ROW_GROUND_DEFAULT);
-        str_set(rows, "2a2a30");
-        config_set(&e, "row_ground", rows);
-        str_set(rows, "nope");
-        config_set(&e, "row_ground", rows);
-        T(e.row_ground == 0x2a2a30);
-        // Shades of a row are lighter or darker of its hue; the kinds of sound take the rows' colours
+        // Shades of a row are lighter or darker of its hue; the kinds of sound take their categories' colours
         static Config keep;
         keep = g_app.config;
         for (i32 i = 0; i < ROW_COLOURS; i++) g_app.config.row_colour[i] = row_default(i);
@@ -8477,8 +8470,9 @@ TEST(test_settings_round_trip)
         u32 g = row_shade(ROW_DATA, 2);
         i32 r = (g >> 16) & 255, gr = (g >> 8) & 255, bl = g & 255;
         T(g != 0x808080 && abs(r - gr) <= 2 && abs(gr - bl) <= 2 && abs(r - bl) <= 2);
-        T(kind_rgb(KIND_MIC) == row_default(ROW_MIC) && kind_rgb(KIND_GAME) == row_default(ROW_SOUND) &&
-          kind_rgb(KIND_CHAT) == row_shade(ROW_SOUND, 1) && kind_rgb(KIND_APP) == row_shade(ROW_SOUND, -1));
+        T(kind_rgb(KIND_MIC) == row_default(ROW_MIC) && kind_rgb(KIND_GAME) == row_default(ROW_GAME) &&
+          kind_rgb(KIND_CHAT) == row_default(ROW_CHAT) && kind_rgb(KIND_APP) == row_default(ROW_APP));
+        T(ROW_GROUND_ALPHA < ROW_BODY_ALPHA && ROW_BODY_ALPHA < ROW_WAVE_ALPHA); // ground, body, waveform
         g_app.config.row_colour[ROW_MIC] = 0x00a0ff; // a setting changed: its colour follows
         T(kind_rgb(KIND_MIC) == 0x00a0ff);
         g_app.config = keep;
@@ -14405,10 +14399,9 @@ TEST(test_startup_at_setup)
     g_startup_test_on = was;
 }
 
-// The Timeline's themes: each sets every row and the ground and is known by them again; the defaults and one colour
-// of the player's own are no theme. Within a theme each row kind reads apart: a hue 28 degrees from the others' (both
-// with colour), or a lightness 0.15 apart, and Monochrome's by lightness 0.08 apart. Every row stands clear of its
-// ground, the Mic row most of all.
+// The Timeline's themes: each sets its four colours and is known by them again; the defaults and one colour of the
+// player's own are no theme, and the other colours stay. Within a theme the categories read apart: a hue 20 degrees
+// from the others' (both with colour), or a lightness 0.12 apart; Monochrome's by lightness 0.08 apart.
 TEST(test_row_themes)
 {
     static Config c;
@@ -14416,7 +14409,8 @@ TEST(test_row_themes)
     T(row_theme_of(c) == -1 && row_colours_default(c));
     for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
         row_theme_set(&c, t);
-        T(row_theme_of(c) == t && c.row_ground == ROW_THEMES[t].ground && !row_colours_default(c));
+        T(row_theme_of(c) == t && !row_colours_default(c));
+        T(c.row_colour[ROW_VIDEO] == row_default(ROW_VIDEO) && c.row_colour[ROW_DATA] == row_default(ROW_DATA));
         for (i32 u = 0; u < t; u++) T(strcmp(ROW_THEMES[t].name, ROW_THEMES[u].name));
     }
     c.row_colour[ROW_GAME] ^= 1;
@@ -14424,25 +14418,20 @@ TEST(test_row_themes)
     for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
         const RowTheme &th = ROW_THEMES[t];
         bool mono = !strcmp(th.name, "Monochrome");
-        f64 lch[ROW_COLOURS][3], g[3];
-        rgb_oklab(th.ground, g);
-        for (i32 i = 0; i < ROW_COLOURS; i++) {
+        f64 lch[ROW_CATEGORY_COUNT][3];
+        for (i32 i = 0; i < ROW_CATEGORY_COUNT; i++) {
             f64 l[3];
-            rgb_oklab(th.rows[i], l);
-            lch[i][0] = l[0], lch[i][1] = sqrt(l[1] * l[1] + l[2] * l[2]), lch[i][2] = rgb_hue(th.rows[i]);
-            if (l[0] - g[0] < (i == ROW_MIC ? 0.45 : 0.18)) {
-                T(!"a row too near its ground");
-                printf("  %s: row %d\n", th.name, i);
-            }
+            rgb_oklab(th.cat[i], l);
+            lch[i][0] = l[0], lch[i][1] = sqrt(l[1] * l[1] + l[2] * l[2]), lch[i][2] = rgb_hue(th.cat[i]);
         }
-        for (i32 i = 0; i < ROW_COLOURS; i++)
-            for (i32 j = i + 1; j < ROW_COLOURS; j++) {
+        for (i32 i = 0; i < ROW_CATEGORY_COUNT; i++)
+            for (i32 j = i + 1; j < ROW_CATEGORY_COUNT; j++) {
                 f64 dl = fabs(lch[i][0] - lch[j][0]), dh = fabs(lch[i][2] - lch[j][2]);
                 if (dh > 180) dh = 360 - dh;
-                bool apart = mono ? dl >= 0.08 : (lch[i][1] >= 0.05 && lch[j][1] >= 0.05 && dh >= 28) || dl >= 0.15;
+                bool apart = mono ? dl >= 0.08 : (lch[i][1] >= 0.05 && lch[j][1] >= 0.05 && dh >= 20) || dl >= 0.12;
                 if (!apart) {
-                    T(!"two rows of a theme too alike");
-                    printf("  %s: rows %d and %d\n", th.name, i, j);
+                    T(!"two colours of a theme too alike");
+                    printf("  %s: categories %d and %d\n", th.name, i, j);
                 }
             }
     }

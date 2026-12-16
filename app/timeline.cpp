@@ -2426,8 +2426,6 @@ static f32 tl_band_fade(f32 band_px, f32 s, f32 fade_px = 8)
     return u * u * (3 - 2 * u);
 }
 
-static u32 tl_game_colour(const char *exe) { return row_named(ROW_GAME, exe); }
-
 
 static i64 tl_max_span(const BufferIdx &b, i64 now)
 {
@@ -7203,7 +7201,8 @@ static void screen_timeline()
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
         f32 y = y_lanes + g_tl_pin_pos[k] * line_h;
-        dl->AddRectFilled(ImVec2(c.x0, y + lane_in), ImVec2(c.x1, y + line_h - lane_in), col32(g_app.config.row_ground),
+        dl->AddRectFilled(ImVec2(c.x0, y + lane_in), ImVec2(c.x1, y + line_h - lane_in),
+                          col32(lane_col(k), ROW_GROUND_ALPHA),
                           ImMin(lane_r, (line_h - 2 * lane_in) / 2));
     }
     dl->PopClipRect();
@@ -7338,7 +7337,7 @@ static void screen_timeline()
             const ActivityEntry &e = b.activity[i];
             i64 end = i + 1 < b.activity_count ? b.activity[i + 1].us : now;
             if (!e.exe[0] || end < c.start || e.us > view_end) continue;
-            ImU32 gc = col32(tl_game_colour(e.exe), 0.9f);
+            ImU32 gc = col32(g_app.config.row_colour[ROW_GAME], 0.9f);
             char name[64];
             audio_display_name(g_app.config, e.exe, name, sizeof name);
             ID3D11ShaderResourceView *icon = game_db_icon(name);
@@ -7540,7 +7539,7 @@ static void screen_timeline()
     for (i32 i = 0; i < span_count;) {
         i32 k = spans[i].k;
         f32 y = y_lanes + g_tl_pin_pos[k] * line_h + bar_in, h = line_h - 2 * bar_in;
-        ImU32 col = col32(lane_col(k), 0.3f);
+        ImU32 col = col32(lane_col(k), ROW_BODY_ALPHA);
         auto cover = [&](i64 ta, i64 tz) {
             f32 xa = ImMax(tl_x(c, ta), c.x0), xb = ImMin(tl_x(c, tz), c.x1);
             if (xb <= xa) return;
@@ -7570,11 +7569,8 @@ static void screen_timeline()
         if (g_tl_pin_pos[k] < 0) continue;
         f32 floor_y = y_lanes + (g_tl_pin_pos[k] + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
         if (floor_y < y_snd || floor_y - most > y_bottom) continue;
-        // A third of the way to white, so it stands out from the lighter bar under it
-        u32 lc = lane_col(k);
-        u32 lit = 0;
-        for (i32 ch = 16; ch >= 0; ch -= 8) lit = lit << 8 | (((lc >> ch) & 255) * 2 + 255) / 3;
-        ImU32 col = col32(lit, 0.95f);
+        // The row's colour itself, the brightest of its tones
+        ImU32 col = col32(lane_col(k), ROW_WAVE_ALPHA);
         // The line on top of the stretch being written: the rising part, or 24 px zoomed out, fading back
         // from the edge
         f32 x_edge = lane_edge[k] ? tl_x(c, lane_edge[k]) : 0;
