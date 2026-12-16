@@ -359,7 +359,7 @@ static const ShowPage SHOW_PAGES[] = {
          g_opt_show_folders = true;
          return true;
      }},
-    // General, scrolled to its Timeline colours
+    // General, scrolled to Look's Theme row
     {"timeline-colours", false,
      [](char *) {
          ui_show(SCREEN_OPTIONS);

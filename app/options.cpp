@@ -3095,8 +3095,6 @@ static void options_clip_audio(Config &c)
     }
 }
 
-static void opt_recording_sessions(Config &c); // below
-
 static void options_recording()
 {
     Config &c = g_app.config;
@@ -3417,7 +3415,6 @@ static void options_recording()
         }
     }
     opt_card_end();
-    opt_recording_sessions(c);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -6930,7 +6927,7 @@ static void opt_watch_rows(Config &c)
 }
 
 static bool g_opt_show_folders; // "show folders": Storage scrolled to its Folders
-static bool g_opt_show_row_colours; // "show timeline-colours": General scrolled to its Timeline colours
+static bool g_opt_show_row_colours; // "show timeline-colours": General scrolled to Look's Theme row
 static bool g_opt_show_startup; // "show startup": General scrolled to its Startup
 static bool g_opt_show_reset;   // "show reset-settings": General's Startup with Reset all settings' confirm open
 
@@ -7093,19 +7090,16 @@ static void opt_general_look(Config &c)
         options_apply(0);
     }
     opt_row_end();
-    opt_card_end();
     if (g_opt_show_row_colours) { // "show timeline-colours": scrolled to here, once
         ImGui::SetScrollHereY(0);
         g_opt_show_row_colours = false;
     }
-    opt_section("TIMELINE COLOURS");
-    opt_card_begin();
     opt_row_colours();
     opt_card_end();
     opt_sounds_card(c);
 }
 
-static void opt_recording_sessions(Config &c)
+static void opt_general_sessions(Config &c)
 {
     opt_section("SESSIONS");
     opt_card_begin();
@@ -7875,6 +7869,7 @@ static void options_general()
 {
     Config &c = g_app.config;
     opt_general_look(c);
+    opt_general_sessions(c);
     opt_general_privacy(c);
     opt_general_games(c);
     opt_general_startup();
