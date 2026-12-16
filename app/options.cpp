@@ -7950,8 +7950,9 @@ static void screen_options()
     o.last_frame = frame;
 
     // The sections down the left, like the Library's list: docked to the window's left edge from the top bar to the
-    // bottom, a row each with its icon, the current one lit, Apps with how many apps wait to be sorted. The page
-    // is right of it, in the screen's usual padding (the Options screen has none of its own, as the Library).
+    // bottom, a row each with its icon, the current one lit, Apps with an accent pill of how many apps wait to be
+    // sorted (none at 0). The page is right of it, in the screen's usual padding (the Options screen has none of its
+    // own, as the Library).
     static const char *names[OPT_TAB_COUNT] = {"General", "Apps", "Recording", "Hotkeys", "Integrations",
                                                "Auto markers", "Storage"};
     static const char *icons[OPT_TAB_COUNT] = {ICON_SLIDERS, ICON_APPS, ICON_VIDEO, ICON_KEYBOARD, ICON_LINK, ICON_PIN,
@@ -7976,7 +7977,15 @@ static void screen_options()
     for (i32 t = 0; t < OPT_TAB_COUNT; t++) {
         ImGui::PushID(t);
         ImGui::BeginDisabled(o.capture_slot != 0 && o.tab != t); // finish setting the hotkey first
-        if (lib_game_item(0, names[t], t == OPT_APPS && new_apps ? new_apps : -1, !searching && o.tab == t, row_w, false, icons[t])) {
+        bool picked = lib_game_item(0, names[t], -1, !searching && o.tab == t, row_w, false, icons[t]);
+        if (t == OPT_APPS && new_apps) { // right-aligned on the row, as the Library's counts
+            char n[16];
+            snprintf(n, sizeof n, "%d", new_apps);
+            ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+            opt_pill(ImGui::GetWindowDrawList(), ImVec2(r1.x - kit_px(8) - opt_pill_w(n), floorf((r0.y + r1.y) / 2)), n,
+                     COL_ACCENT, COL_ACCENT_INK);
+        }
+        if (picked) {
             o.tab = t;
             o.find[0] = 0;
             dev_click("tab", names[t]);
