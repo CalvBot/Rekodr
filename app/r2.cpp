@@ -163,7 +163,9 @@ static const i64 R2_PART = 64ll << 20;       // multipart part size
 static const i64 R2_SINGLE_MAX = 64ll << 20;  // larger files go up in parts (the Worker takes 96 MB at most)
 
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
-                         R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET, R2_EV_WJOB };
+                         R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET, R2_EV_WJOB,
+                         R2_EV_SIGNIN };
+// R2_EV_SIGNIN: the join sign-in found no Worker to join; a full sign-in follows (id: its budget alert)
 // R2_EV_QUIET's id: what a background setup did; NAME_TAKEN, the name picked in setup was taken and another was used
 enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_REFUSED };
 
@@ -179,6 +181,14 @@ enum : u8 { R2_WJ_APP = 1, R2_WJ_RELEASE = 2, R2_WJ_RECOUNT = 4, R2_WJ_RENAME = 
 enum { R2_WJE_ASKED, R2_WJE_DONE, R2_WJE_FAILED };
 
 // What a network task needs of the settings, copied when the task is queued.
+// A PC whose upload key the clip pages' Worker holds (GET /_keys): its key's id, its name, the UTC day its key was
+// last used, and whether it is this PC
+struct R2Pc {
+    char id[17], name[65], used[11];
+    bool me;
+};
+enum { R2_PCS_MAX = 16 };
+
 struct R2Conf {
     char account[40], access[72], secret[96], bucket[64], public_url[256]; // public_url: the Worker's address
 };
@@ -186,7 +196,7 @@ struct R2Conf {
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
                         R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE, R2_T_ADDRESS,
-                        R2_T_R2CHECK, R2_T_WARM, R2_T_DISCORD };
+                        R2_T_R2CHECK, R2_T_WARM, R2_T_DISCORD, R2_T_KEYS };
 
 struct R2Task {
     R2TaskKind kind;
@@ -200,6 +210,7 @@ struct R2Task {
     bool       oauth;   // setup, usage: signed in with Cloudflare
     bool       alert;   // sign-in: set the account's budget alert (r2_budget_alert)
     bool       reinstall; // sign-in, setup: put the Worker up again (Reinstall Worker, r2_reinstall_clear)
+    bool       join;    // sign-in: the narrow one, Account Settings Read alone (r2_join_signin)
     bool       resume;  // setup, R2 check: carries on a sign-in that stopped at R2_SETUP_R2_OFF (r2_off_check)
     bool       quiet;   // R2 check: the one at start or on opening Options (r2_quiet_check), which says only what
                         // it set up
@@ -302,11 +313,15 @@ static struct {
     bool     ia;         // the bucket stores or moves files as Infrequent Access (r2_bucket_ia): links stop
     bool     workers_paid; // the subscriptions read with it show Workers Paid (r2_parse_workers_paid)
     i8       has_token; // 0 unknown, 1 yes, -1 no
+    i8       has_key;   // the same for this PC's upload key
     i8       signed_in; // the same for the sign-in's refresh token
     char     lost[120];  // "<account>/<bucket>\n" that needs a new sign-in (r2_lose), "" none
     bool     lost_read;  // `lost` has been read from signin.txt
     char     access[2048]; // worker: the sign-in's access token, until access_until_us
     char     key_old[65];  // worker: setup's SHA-256 of this PC's upload key before, which its join drops
+    R2Pc     pcs[R2_PCS_MAX]; // the PCs sharing (r2_run_keys), pc_count of them
+    i32      pc_count;
+    i8       pcs_state;    // 0 not read, 1 reading, 2 read, -1 couldn't be read
     i64      access_until_us;
     bool     cleanup_waiting; // a cleanup found the space unknown (r2_may_clear_locked): it runs after the next usage
     i64      bucket_bytes; // everything in the bucket when last listed, 0 before

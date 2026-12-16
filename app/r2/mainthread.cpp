@@ -612,6 +612,7 @@ static i32 r2_links_rebase()
 }
 
 static void r2_wjob_sign_in();
+static void r2_sign_in(bool alert, u8 wjobs = 0, bool reinstall = false, bool full = false);
 
 static void r2_on_event(const Event &e)
 {
@@ -656,6 +657,10 @@ static void r2_on_event(const Event &e)
             toast_notice_action("Couldn't set up Cloudflare sharing", st.text, true, st.fix[0] ? "Open Workers" : 0,
                                 st.fix);
         }
+        return;
+    }
+    if (e.a == R2_EV_SIGNIN) {
+        r2_sign_in(e.b != 0, 0, false, true);
         return;
     }
     if (e.a == R2_EV_SETUP) {
@@ -1009,8 +1014,10 @@ static void r2_sign_in_cancel()
 // Opens Cloudflare's sign-in page in the browser and waits for it to come back to CF_OAUTH_REDIRECT. `alert` sets
 // the budget alert once signed in. With `wjobs` (R2_WJ_*) the sign-in is for the Worker's changes waiting
 // (r2_run_wjobs) and leaves the setup's status as it is. With `reinstall` it sets up again and puts the Worker up
-// again (Reinstall Worker); the bucket, its clips and the links stay.
-static void r2_sign_in(bool alert, u8 wjobs = 0, bool reinstall = false)
+// again (Reinstall Worker); the bucket, its clips and the links stay. Any other asks for Account Settings Read
+// alone and joins Rekodr's Worker when the account has one (r2_join_signin); `full`, the one after that found
+// none, asks for all the scopes and sets up.
+static void r2_sign_in(bool alert, u8 wjobs, bool reinstall, bool full)
 {
     r2_sign_in_cancel();
     AcquireSRWLockExclusive(&g_r2.lock);
@@ -1022,13 +1029,14 @@ static void r2_sign_in(bool alert, u8 wjobs = 0, bool reinstall = false)
     g_r2.signin.task.alert = alert;
     g_r2.signin.task.wjobs = wjobs;
     g_r2.signin.task.reinstall = reinstall;
+    g_r2.signin.task.join = !wjobs && !reinstall && !full;
     base64(raw, 32, g_r2.signin.task.verifier, true);
     SecureZeroMemory(raw, sizeof raw);
     r2_random(g_r2.signin.state, 32);
     char challenge[44], redirect[128], scopes[256];
     r2_pkce_challenge(g_r2.signin.task.verifier, challenge);
     r2_uri_encode(CF_OAUTH_REDIRECT, redirect, sizeof redirect);
-    r2_uri_encode(CF_OAUTH_SCOPES, scopes, sizeof scopes);
+    r2_uri_encode(g_r2.signin.task.join ? CF_OAUTH_JOIN_SCOPE : CF_OAUTH_SCOPES, scopes, sizeof scopes);
     snprintf(g_r2.signin.url, sizeof g_r2.signin.url,
              "https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=%s&redirect_uri=%s&scope=%s"
              "&state=%s&code_challenge=%s&code_challenge_method=S256",
@@ -1036,7 +1044,8 @@ static void r2_sign_in(bool alert, u8 wjobs = 0, bool reinstall = false)
     InterlockedExchange(&g_r2.signin.cancel, 0);
     if (!wjobs) r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
     log_line("r2: signing in with Cloudflare%s",
-             wjobs ? " for the clip pages' Worker" : reinstall ? " to reinstall the Worker" : "");
+             wjobs ? " for the clip pages' Worker" : reinstall ? " to reinstall the Worker" :
+             g_r2.signin.task.join ? " to join" : "");
     g_r2.signin.thread = thread_start(r2_signin_thread, 0);
 }
 
@@ -1084,7 +1093,28 @@ static void r2_forget(bool revoke)
     g_r2.fetched = {};
     g_r2.usage_us = g_r2.usage_asked_us = 0;
     g_r2.status = {};
+    g_r2.pc_count = g_r2.pcs_state = 0;
     ReleaseSRWLockExclusive(&g_r2.lock);
+}
+
+// Reads the PCs sharing from the Worker (r2_run_keys); with `drop` (a key's id), that PC's key goes first. UI thread.
+static void r2_pcs_read(const char *drop = "")
+{
+    static R2Task t;
+    t = {};
+    t.kind = R2_T_KEYS;
+    str_set(t.key, drop);
+    if (r2_conf(&t.conf)) {
+        AcquireSRWLockExclusive(&g_r2.lock);
+        g_r2.pcs_state = 1;
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (!r2_queue(t)) {
+            AcquireSRWLockExclusive(&g_r2.lock);
+            g_r2.pcs_state = -1;
+            ReleaseSRWLockExclusive(&g_r2.lock);
+        }
+    }
+    SecureZeroMemory(&t, sizeof t);
 }
 
 // Signs out of Cloudflare.

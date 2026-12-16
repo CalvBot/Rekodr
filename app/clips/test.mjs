@@ -335,7 +335,7 @@ const seed = () => {
                     keys: { [KH]: { name: 'PC one', at: 0, used: '' } } });
 };
 seed();
-const wenv = { ...env, BUCKET: wbucket, CAP_BYTES: '1000', ACCOUNT: 'acct' };
+const wenv = { ...env, BUCKET: wbucket, CAP_BYTES: '1000', ACCOUNT: 'acct', BUCKET_NAME: 'clips' };
 let gate = new Gate(gstate, wenv);
 wenv.GATE = { idFromName: () => 'gate', get: () => ({ fetch: (u, i) => gate.fetch(new Request(u, i)) }) };
 const w = (method, path, headers = {}, body, key = KEY) => worker.fetch(new Request(host + path, {
@@ -537,7 +537,8 @@ T(wr.status === 426 && (await wr.json()).update === 'Rekodr', 'an old app joinin
 wr = await joinAs('good-signin-token-000', { name: 'PC\u0007 two' });
 const two = await wr.json();
 T(wr.status === 200 && /^[0-9a-f]{64}$/.test(two.key) && two.id === (await sha(two.key)).slice(0, 16) &&
-  gate.s.keys[await sha(two.key)]?.name === 'PC two', 'joined: a new key, its name cleaned');
+  gate.s.keys[await sha(two.key)]?.name === 'PC two' && two.bucket === 'clips',
+  'joined: a new key, its name cleaned, the bucket named');
 T((await w('GET', '/_s3/?list-type=2', {}, undefined, two.key)).status === 200, 'the new key works');
 wr = await w('GET', '/_keys', {}, undefined, two.key);
 const listedKeys = (await wr.json()).keys;

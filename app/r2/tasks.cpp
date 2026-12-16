@@ -767,6 +767,7 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_R2CHECK: r2_run_r2_check(t); break;
         case R2_T_WARM: r2_run_warm(t); break;
         case R2_T_DISCORD: r2_run_discord(t); break;
+        case R2_T_KEYS: r2_run_keys(t); break;
         }
         SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
         SecureZeroMemory(t.token, sizeof t.token);

@@ -589,7 +589,7 @@ async function join(request, env) {
   const key = hexOf(crypto.getRandomValues(new Uint8Array(32)));
   const kh = await sha(key);
   const g = await gate(env, 'join', { name, old }, { kh, api });
-  return g.ok ? jsonReply({ key, id: kh.slice(0, 16) }) : jsonReply({ why: g.why }, 507);
+  return g.ok ? jsonReply({ key, id: kh.slice(0, 16), bucket: env.BUCKET_NAME || '' }) : jsonReply({ why: g.why }, 507);
 }
 
 // GET /_keys lists the upload keys; DELETE /_keys/<id|me> drops one.

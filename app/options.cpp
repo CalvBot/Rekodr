@@ -4742,7 +4742,7 @@ static void r2_beta_note(ImDrawList *dl, ImVec2 p, f32 w)
 static void r2_account_button(const char *where, const char *sign_in, f32 w, bool logo = false, bool setup = false)
 {
     R2Status st = r2_status();
-    bool signed_in = r2_signed_in(), has = r2_has_token(), waiting = st.state == R2_SETUP_WAITING;
+    bool signed_in = r2_signed_in(), has = r2_has_token() || r2_has_key(), waiting = st.state == R2_SETUP_WAITING;
     char label[64];
     if (waiting) {
         bool cancel = kit_button("Cancel##r2main", KIT_SECONDARY, ImVec2(w, 0));
@@ -5065,6 +5065,44 @@ static void opt_worker_row()
     opt_row_end();
 }
 
+// The PCs sharing to this Cloudflare, one upload key each (the Worker's /_keys), read when the rows first show. Drop
+// takes another PC's key away: it can't share until it signs in again.
+static void opt_pcs_rows()
+{
+    if (!r2_ready()) return;
+    static R2Pc pcs[R2_PCS_MAX];
+    AcquireSRWLockShared(&g_r2.lock);
+    i8 state = g_r2.pcs_state;
+    i32 n = g_r2.pc_count;
+    memcpy(pcs, g_r2.pcs, sizeof pcs);
+    ReleaseSRWLockShared(&g_r2.lock);
+    if (!state) r2_pcs_read();
+    f32 bw = text_w(g_font, "Retry") + dp(32);
+    if (state != 2) {
+        opt_row_begin("PCs sharing", state < 0 ? "Couldn't read them" : "Reading...", bw);
+        if (state < 0 && kit_button("Retry##r2pcs", KIT_SECONDARY, ImVec2(bw, 0))) r2_pcs_read();
+        opt_row_end();
+        return;
+    }
+    for (i32 i = 0; i < n; i++) {
+        char sub[120];
+        if (pcs[i].me) snprintf(sub, sizeof sub, "%s, this PC", pcs[i].name);
+        else snprintf(sub, sizeof sub, "%s, last used %s", pcs[i].name, pcs[i].used[0] ? pcs[i].used : "never");
+        opt_row_begin(i ? "" : "PCs sharing", sub, bw);
+        if (!pcs[i].me) {
+            ImGui::PushID(i);
+            if (kit_button("Drop##r2pcdrop", KIT_SECONDARY, ImVec2(bw, 0))) {
+                dev_click("options", "r2 drop pc");
+                log_line("options: R2 drop the key of PC %s", pcs[i].id);
+                r2_pcs_read(pcs[i].id);
+            }
+            kit_outline_item();
+            ImGui::PopID();
+        }
+        opt_row_end();
+    }
+}
+
 static void opt_storage_cloudflare()
 {
     Config &c = g_app.config;
@@ -5075,7 +5113,7 @@ static void opt_storage_cloudflare()
         g_opt_show_r2 = false;
     }
     R2Status st = r2_status();
-    bool in = r2_signed_in() || r2_has_token();
+    bool in = r2_signed_in() || r2_has_token() || r2_has_key();
     f32 mw = text_w(g_font_bold, "Sign in with Cloudflare") + dp(36), right = mw;
     char text[400];
     u32 col = r2_account_line(st, text, sizeof text);
@@ -5099,6 +5137,7 @@ static void opt_storage_cloudflare()
         opt_pages_row();
         opt_link_name_row();
         opt_worker_row();
+        opt_pcs_rows();
         // How the clip pages' Worker is updated (workerupd.cpp); it needs the service
         static const char *const items[] = {"Automatic", "Only with app updates"};
         static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",

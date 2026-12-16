@@ -69,8 +69,22 @@ static void r2_token_store(const char *s, bool signin = false)
 static bool r2_key_get(char *out, i32 cap) { return r2_cred_get(L"r2-key", out, cap); }
 static void r2_key_store(const char *s)
 {
-    if (g_r2_stub) return;
+    if (g_r2_stub) {
+        g_r2.has_key = s && s[0] ? 1 : -1;
+        return;
+    }
     if (!r2_cred_put(L"r2-key", s)) log_line("r2: couldn't store the upload key (%d)", (int)GetLastError());
+    else g_r2.has_key = s && s[0] ? 1 : -1;
+}
+
+static bool r2_has_key()
+{
+    if (!g_r2.has_key) {
+        char s[96];
+        g_r2.has_key = r2_key_get(s, sizeof s) ? 1 : -1;
+        SecureZeroMemory(s, sizeof s);
+    }
+    return g_r2.has_key > 0;
 }
 
 static bool r2_has_token()
@@ -97,14 +111,14 @@ static bool r2_signed_in()
 static bool r2_ready()
 {
     const Config &c = g_app.config;
-    return c.r2_account[0] && c.r2_access_key[0] && c.r2_bucket[0] && c.r2_public_url[0] && r2_has_token();
+    return c.r2_account[0] && c.r2_bucket[0] && c.r2_public_url[0] && (r2_has_token() || r2_has_key());
 }
 
 // The bucket has been set up: Share's rule sends links there.
 static bool r2_set_up()
 {
     const Config &c = g_app.config;
-    return c.r2_account[0] && c.r2_access_key[0];
+    return c.r2_account[0] && (c.r2_access_key[0] || c.r2_public_url[0]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -143,7 +157,7 @@ static bool r2_conf(R2Conf *out, bool key = true)
     str_set(out->bucket, c.r2_bucket);
     str_set(out->public_url, c.r2_public_url);
     r2_key_get(out->secret, sizeof out->secret);
-    return out->account[0] && out->access[0] && (out->secret[0] || !key) && out->bucket[0] && out->public_url[0];
+    return out->account[0] && (out->secret[0] || !key) && out->bucket[0] && out->public_url[0];
 }
 
 // Percent-encodes everything but A-Z a-z 0-9 - _ . ~ (S3's rule for query values).

@@ -11566,6 +11566,7 @@ TEST(test_r2_warm)
 // This PC's upload key: joined with the sign-in (the key before named for the Worker to drop), and dropped
 static i32 join_calls;
 static char join_body[512];
+static bool join_dropped;
 TEST(test_r2_join)
 {
     join_calls = 0;
@@ -11578,6 +11579,16 @@ TEST(test_r2_join)
             return 200;
         }
         if (!strcmp(method, "DELETE") && !strcmp(where, "rekodr.player.workers.dev/_keys/me")) return 204;
+        if (!strcmp(method, "DELETE") && !strcmp(where, "rekodr.player.workers.dev/_keys/0123456789abcdef")) {
+            join_dropped = true;
+            return 204;
+        }
+        if (!strcmp(method, "GET") && !strcmp(where, "rekodr.player.workers.dev/_keys")) {
+            snprintf(resp, cap, "{\"keys\":[{\"id\":\"aaaaaaaaaaaaaaaa\",\"name\":\"Desk\",\"at\":1,\"used\":"
+                     "\"2026-12-16\",\"me\":true}%s]}", join_dropped ? "" : ",{\"id\":\"0123456789abcdef\",\"name\":"
+                     "\"Laptop\",\"at\":2,\"used\":\"2026-11-02\",\"me\":false}");
+            return 200;
+        }
         return 404;
     };
     char keep_access[2048];
@@ -11595,6 +11606,21 @@ TEST(test_r2_join)
     T(r2_join(&c) == 200 && strlen(c.secret) == 64 && r2_key_get(got, sizeof got) && !strcmp(got, c.secret));
     T(strstr(join_body, "\"old\":\"3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d\"") &&
       strstr(join_body, "\"name\":\"") && !g_r2.key_old[0]);
+    // The PCs sharing, read from the Worker; another PC's key dropped from here
+    join_dropped = false;
+    R2Task kt = {};
+    kt.kind = R2_T_KEYS;
+    kt.conf = c;
+    r2_run_keys(kt);
+    T(g_r2.pcs_state == 2 && g_r2.pc_count == 2 && g_r2.pcs[0].me && !strcmp(g_r2.pcs[0].name, "Desk") &&
+      !g_r2.pcs[1].me && !strcmp(g_r2.pcs[1].id, "0123456789abcdef") && !strcmp(g_r2.pcs[1].used, "2026-11-02"));
+    str_set(kt.key, "0123456789abcdef");
+    r2_run_keys(kt);
+    T(join_dropped && g_r2.pc_count == 1 && g_r2.pcs[0].me);
+    kt.conf.secret[0] = 0;
+    r2_run_keys(kt);
+    T(g_r2.pcs_state == -1 && g_r2.pc_count == 0); // no key here: nothing to read with
+    g_r2.pcs_state = 0;
     // Dropped at the Worker and here
     i32 before = join_calls;
     r2_key_drop(c.public_url);
@@ -11606,6 +11632,52 @@ TEST(test_r2_join)
     r2_api_fake = 0;
     str_set(g_r2.access, keep_access);
     g_r2.access_until_us = keep_until;
+}
+
+static bool join_sub_read; // the join sign-in's token reads the workers.dev address
+
+TEST(test_r2_join_signin)
+{
+    r2_api_fake = [](const char *method, const char *where, const char *body, char *resp, i32 cap) -> u32 {
+        (void)body;
+        if (!strcmp(method, "GET") && !strcmp(where, "api.cloudflare.com/client/v4/accounts?per_page=50")) {
+            snprintf(resp, cap, "{\"result\":[{\"id\":\"other\",\"name\":\"B\"},{\"id\":\"acct1\","
+                     "\"name\":\"A\"}],\"success\":true}");
+            return 200;
+        }
+        if (!strcmp(method, "GET") && !strcmp(where, "api.cloudflare.com/client/v4/accounts/acct1/workers/subdomain")) {
+            if (!join_sub_read) return 403;
+            snprintf(resp, cap, "{\"result\":{\"subdomain\":\"player\"},\"success\":true}");
+            return 200;
+        }
+        if (!strcmp(method, "POST") && !strcmp(where, "rekodr.player.workers.dev/_join")) {
+            snprintf(resp, cap, "{\"key\":\"%064d\",\"id\":\"0123456789abcdef\",\"bucket\":\"clips\"}", 9);
+            return 200;
+        }
+        return 404;
+    };
+    R2Task t = {};
+    t.kind = R2_T_SIGNIN;
+    t.join = true;
+    str_set(t.conf.account, "acct1");
+    // The token can't read where the Worker is: a full sign-in follows, nothing kept
+    join_sub_read = false;
+    char got[72];
+    r2_key_store("");
+    T(!r2_join_signin(t, "narrow-token") && !r2_key_get(got, sizeof got));
+    // It can: the PC joins, with the account, address and bucket the Worker names
+    join_sub_read = true;
+    T(r2_join_signin(t, "narrow-token") && r2_key_get(got, sizeof got) && strlen(got) == 64 && r2_has_key());
+    AcquireSRWLockShared(&g_r2.lock);
+    R2Conf f = g_r2.found;
+    ReleaseSRWLockShared(&g_r2.lock);
+    T(!strcmp(f.account, "acct1") && !strcmp(f.bucket, "clips") &&
+      !strcmp(f.public_url, "https://rekodr.player.workers.dev") && !f.secret[0]);
+    r2_key_store("");
+    T(!r2_has_key());
+    r2_api_fake = 0;
+    g_r2.found = {};
+    r2_set_status(R2_SETUP_IDLE, "");
 }
 
 TEST(test_r2_address)

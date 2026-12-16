@@ -91,16 +91,17 @@ static void r2_pc_name(char *out, i32 cap)
     if (!out[0]) snprintf(out, cap, "PC");
 }
 
-// Joins the clip pages' Worker at c->public_url with the sign-in's access token: the key it gives goes to c->secret
-// and Credential Manager, and the Worker drops the PC's key before (g_r2.key_old). Returns the status (0 = no
-// answer, 401 = no sign-in here); 200 only with a key.
-static u32 r2_join(R2Conf *c)
+// Joins the clip pages' Worker at c->public_url with `access`, else the sign-in's access token: the key it gives goes
+// to c->secret and Credential Manager, the bucket it names to an empty c->bucket, and the Worker drops the PC's key
+// before (g_r2.key_old). Returns the status (0 = no answer, 401 = no sign-in here); 200 only with a key.
+static u32 r2_join(R2Conf *c, const char *access = 0)
 {
     wchar_t host[256];
     if (!r2_worker_host(c->public_url, host, COUNT(host))) return 0;
     static char bearer[2048], hdrs[2300];
-    if (!r2_oauth_access(bearer, sizeof bearer)) return 401;
-    char name[64], esc[160], body[320], resp[512], key[72] = "";
+    if (access) str_set(bearer, access);
+    else if (!r2_oauth_access(bearer, sizeof bearer)) return 401;
+    char name[64], esc[160], body[320], resp[768], key[72] = "";
     r2_pc_name(name, sizeof name);
     json_escape(name, esc, sizeof esc);
     AcquireSRWLockShared(&g_r2.lock);
@@ -115,8 +116,10 @@ static u32 r2_join(R2Conf *c)
     if (s == 200) {
         r2_key_store(key);
         str_set(c->secret, key);
+        if (!c->bucket[0]) json_path(resp, (i64)strlen(resp), "bucket", c->bucket, sizeof c->bucket);
         AcquireSRWLockExclusive(&g_r2.lock);
         g_r2.key_old[0] = 0;
+        g_r2.pcs_state = 0; // the PCs sharing are read again
         ReleaseSRWLockExclusive(&g_r2.lock);
         log_line("r2: joined the clip pages' Worker");
     } else log_line("r2: couldn't join the clip pages' Worker (%u)", s);
@@ -146,13 +149,60 @@ static void r2_key_drop(const char *public_url)
     r2_key_store("");
 }
 
+// The PCs in a GET /_keys answer, up to `cap`; their count.
+static i32 r2_parse_pcs(const char *resp, R2Pc *out, i32 cap)
+{
+    i64 len = (i64)strlen(resp);
+    i32 n = 0;
+    for (i32 i = 0; i < 64 && n < cap; i++) {
+        char p[40], me[8];
+        R2Pc pc = {};
+        snprintf(p, sizeof p, "keys[%d].id", i);
+        if (!json_path(resp, len, p, pc.id, sizeof pc.id)) break;
+        snprintf(p, sizeof p, "keys[%d].name", i);
+        if (!json_path(resp, len, p, pc.name, sizeof pc.name)) str_set(pc.name, "PC");
+        snprintf(p, sizeof p, "keys[%d].used", i);
+        json_path(resp, len, p, pc.used, sizeof pc.used);
+        snprintf(p, sizeof p, "keys[%d].me", i);
+        pc.me = json_path(resp, len, p, me, sizeof me) && !strcmp(me, "true");
+        out[n++] = pc;
+    }
+    return n;
+}
+
+// The PCs sharing, read from the Worker into g_r2.pcs; with t.key (a key's id), that PC's key is dropped first.
+static void r2_run_keys(const R2Task &t)
+{
+    wchar_t host[256];
+    static char resp[16384];
+    char hdrs[256], path[64];
+    bool ok = t.conf.secret[0] && r2_worker_host(t.conf.public_url, host, COUNT(host));
+    snprintf(hdrs, sizeof hdrs, "Authorization: Bearer %s\r\nRekodr-Api: %d", t.conf.secret, R2_API);
+    if (ok && t.key[0]) {
+        snprintf(path, sizeof path, "/_keys/%.16s", t.key);
+        u32 s = r2_https(host, "DELETE", path, hdrs, 0, resp, sizeof resp);
+        if (s == 204) log_line("r2: dropped the key of PC %.16s", t.key);
+        else log_line("r2: couldn't drop the key of PC %.16s (%u)", t.key, s);
+    }
+    u32 s = ok ? r2_https(host, "GET", "/_keys", hdrs, 0, resp, sizeof resp) : 0;
+    SecureZeroMemory(hdrs, sizeof hdrs);
+    static R2Pc got[R2_PCS_MAX];
+    i32 n = s == 200 ? r2_parse_pcs(resp, got, R2_PCS_MAX) : 0;
+    if (s != 200) log_line("r2: couldn't read the PCs sharing (%u)", s);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    memcpy(g_r2.pcs, got, sizeof got);
+    g_r2.pc_count = n;
+    g_r2.pcs_state = s == 200 ? 2 : -1;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_post(R2_EV_STATUS, 0);
+}
+
 // Setup: this PC's key goes, and its join (r2_join) asks the Worker to drop it.
 static void r2_key_renew()
 {
     char key[72];
     u8 h[32];
-    AcquireSRWLockExclusive(&g_r2.lock);
-    g_r2.key_old[0] = 0;
+    AcquireSRWLockExclusive(&g_r2.lock); // with no key here, the one kept from before stays
     if (r2_key_get(key, sizeof key) && sha256(key, strlen(key), h)) hex_of(h, 32, g_r2.key_old);
     ReleaseSRWLockExclusive(&g_r2.lock);
     SecureZeroMemory(key, sizeof key);
@@ -1190,6 +1240,65 @@ static void r2_run_warm(const R2Task &t)
 static void r2_run_wjobs(const R2Task &t, const char *bearer); // tasks.cpp
 static void r2_wjob_failed(const char *why);                   // tasks.cpp
 
+static bool r2_subdomain_valid(const char *s);
+
+// The join sign-in: with `access`, a token that reads account settings alone, finds Rekodr's Worker on the
+// account's workers.dev address and joins it (/_join), then tests as setup does. Nothing in the account changes.
+// False when no account the sign-in reaches has a Worker of Rekodr's to join, or the token can't read where it is:
+// a full sign-in sets up then.
+static bool r2_join_signin(const R2Task &t, const char *access)
+{
+    static char resp[1 << 16];
+    r2_set_status(R2_SETUP_BUSY, "Checking your account...");
+    u32 s = r2_cf("GET", "/accounts?per_page=50", access, 0, resp, sizeof resp);
+    char ids[8][40], names[8][128];
+    i32 n = r2_ok(s) ? r2_parse_accounts(resp, ids, names, 8) : 0;
+    i32 order[8], m = 0; // the account set up before goes first
+    for (i32 i = 0; i < n; i++)
+        if (!strcmp(ids[i], t.conf.account)) order[m++] = i;
+    for (i32 i = 0; i < n; i++)
+        if (strcmp(ids[i], t.conf.account)) order[m++] = i;
+    for (i32 k = 0; k < m; k++) {
+        i32 i = order[k];
+        char path[160], sub[64] = "";
+        snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", ids[i]);
+        s = r2_cf("GET", path, access, 0, resp, sizeof resp);
+        if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.subdomain", sub, sizeof sub) ||
+            !r2_subdomain_valid(sub))
+            continue;
+        static R2Conf c;
+        c = {};
+        str_set(c.account, ids[i]);
+        snprintf(c.public_url, sizeof c.public_url, "https://%s.%s.workers.dev", R2_WORKER_NAME, sub);
+        r2_key_renew();
+        s = r2_join(&c, access);
+        if (s == 200 && c.bucket[0]) {
+            r2_set_who(names[i], ids[i]);
+            AcquireSRWLockExclusive(&g_r2.lock);
+            g_r2.found = c;
+            SecureZeroMemory(g_r2.found.secret, sizeof g_r2.found.secret);
+            ReleaseSRWLockExclusive(&g_r2.lock);
+            r2_post(R2_EV_SETUP, 0);
+            r2_set_status(R2_SETUP_BUSY, "Testing...");
+            r2_run_probe(c, false);
+            SecureZeroMemory(&c, sizeof c);
+            return true;
+        }
+        SecureZeroMemory(&c, sizeof c);
+        if (s == 426) {
+            r2_set_status(R2_SETUP_FAILED, R2_UPDATE);
+            return true;
+        }
+        if (s == 507) {
+            r2_set_status(R2_SETUP_FAILED, "This account has %d PCs sharing already: drop one in Options > Cloudflare "
+                          "on another PC", R2_PCS_MAX);
+            return true;
+        }
+    }
+    log_line("r2: no Worker to join (%d accounts); signing in to set up", n);
+    return false;
+}
+
 // Ends a sign-in made for one errand: its access token revoked at Cloudflare.
 static void r2_oauth_end(const char *access)
 {
@@ -1228,6 +1337,14 @@ static void r2_run_signin(const R2Task &t)
     } else if (t.wjobs) {
         r2_run_wjobs(t, o.access);
         r2_oauth_end(o.access);
+    } else if (ok && t.join) {
+        bool joined = r2_join_signin(t, o.access);
+        r2_oauth_end(o.access);
+        if (joined) r2_setup_end(false);
+        else {
+            r2_set_status(R2_SETUP_BUSY, "Cloudflare asks once more, to set up sharing...");
+            r2_post(R2_EV_SIGNIN, t.alert ? 1 : 0);
+        }
     } else if (!ok) {
         if (!s) r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
         else r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't finish the sign-in%s%s", o.error[0] ? ": " : "",

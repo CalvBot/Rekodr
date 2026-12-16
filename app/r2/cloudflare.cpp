@@ -13,6 +13,9 @@ enum { CF_OAUTH_PORT = 8977 };
 static const char CF_OAUTH_REDIRECT[] = "http://127.0.0.1:8977/oauth/callback";
 static const char CF_OAUTH_SCOPES[] =
     "account-settings.read workers-r2.write account-analytics.read user-api-tokens.write workers-scripts.edit";
+// A first sign-in asks for this one alone: it joins the account's Worker when Rekodr is there already (r2_join_signin)
+// and changes nothing in the account. The full scopes set up when it can't.
+static const char CF_OAUTH_JOIN_SCOPE[] = "account-settings.read";
 static const wchar_t CF_DASH_HOST[] = L"dash.cloudflare.com";
 static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browser has to come back
 static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
