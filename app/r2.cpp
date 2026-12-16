@@ -130,7 +130,8 @@ struct R2Usage {
     i64 usage_us;                // when those were fetched, 0 = never
     f64 month_cost;              // dollars this month at this rate, past the free allowances
     i64 account_reads;           // Class B requests to every bucket of the account this month, -1 until fetched
-    bool capped;                 // those are near r2_read_cap: R2 links are paused until the month ends
+    bool capped;                 // those are near r2_read_cap or past today's share of it: R2 links are paused
+    bool today;                  // by today's share (r2_day_allowed): until 00:00 UTC, not the month's end
     bool charged;                // Billable Usage shows R2 charges of R2_CHARGE_STOP or more: R2 links are stopped
     i64 worker_requests;         // requests to Rekodr's Worker this UTC day, -1 until fetched
     bool workers_paid;           // the account has Workers Paid: Workers' requests past its allowance are billed
@@ -295,6 +296,8 @@ static struct {
     i64      usage_us;   // when `fetched` came, 0 = never
     i64      usage_asked_us;
     f64      read_rate;  // the account's reads a second between the last two analytics reads, 0 unknown
+    i32      budget_day; // the UTC day (r2_utc_day) reads_start and writes_start are for, 0 none
+    i64      reads_start, writes_start; // the account's reads and writes this month at the day's first usage read
     i64      billing_us; // when Billable Usage was last read, 0 = never
     bool     charged;    // it showed R2 charges of R2_CHARGE_STOP or more
     bool     ia;         // the bucket stores or moves files as Infrequent Access (r2_bucket_ia): links stop
@@ -405,15 +408,17 @@ static f64 r2_cost_for(i64 bytes)
 // Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows R2 charges of a cent or
 // more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the bucket stores or moves files as Infrequent
 // Access (`ia`, r2_bucket_ia), the month's reads aren't known (`fresh`, r2_usage_fresh), its account is near them
-// (r2_read_cap) or near the month's free writes (`writes`, r2_writes_capped), or Cloudflare turned the key away or
-// the bucket is gone (`lost`, r2_lose). 0 when it can. Such a link fails with the reason; it never goes to an
-// uploader instead.
+// (r2_read_cap) or near the month's free writes (`writes`, r2_writes_capped), past today's share of either (`today`,
+// r2_day_allowed), or Cloudflare turned the key away or the bucket is gone (`lost`, r2_lose). 0 when it can. Such a
+// link fails with the reason; it never goes to an uploader instead.
 static const char R2_SIGN_IN_AGAIN[] = "Sign in to Cloudflare again in Options: Rekodr's key or bucket stopped working";
 static const char R2_IA_STOP[] =
     "Links are stopped: your bucket stores or moves files as Infrequent Access, which has no free tier. Change that "
     "in Cloudflare";
+static const char R2_DAY_SHARE[] =
+    "Sharing paused until 00:00 UTC to stay inside Cloudflare's free monthly allowance";
 static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool lost = false,
-                              bool ia = false, bool writes = false)
+                              bool ia = false, bool writes = false, bool today = false)
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
     if (lost) return R2_SIGN_IN_AGAIN;
@@ -423,6 +428,7 @@ static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, b
     if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
     if (capped) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free reads";
     if (writes) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free writes";
+    if (today) return R2_DAY_SHARE;
     return 0;
 }
 
@@ -460,6 +466,55 @@ static bool r2_capped(i64 reads, i64 cap) { return reads >= 0 && reads >= cap - 
 // Whether the account's writes (Class A) this month are at 90% of R2's free million: uploads wait for the next
 // month. Links already up keep playing, as reads.
 static bool r2_writes_capped(i64 writes) { return writes >= 0 && writes >= (i64)(R2_FREE_A * 0.9); }
+
+// The UTC day `us` (now_us's time) falls on, as yyyymmdd, with its day of the month and the month's days.
+static i32 r2_utc_day(i64 us, i32 *mday = 0, i32 *mdays = 0)
+{
+    i64 t = us * 10 + 116444736000000000LL;
+    FILETIME ft = {(DWORD)t, (DWORD)(t >> 32)};
+    SYSTEMTIME u = {};
+    FileTimeToSystemTime(&ft, &u);
+    static const i32 days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    bool leap = (u.wYear % 4 == 0 && u.wYear % 100 != 0) || u.wYear % 400 == 0;
+    if (mday) *mday = u.wDay;
+    if (mdays) *mdays = days[(u.wMonth + 11) % 12] + (u.wMonth == 2 && leap);
+    return u.wYear * 10000 + u.wMonth * 100 + u.wDay;
+}
+
+// The day's share of a month's allowance `line`, as the Worker's dayAllowed (clips/worker.js): `start` of it used
+// when the UTC day began, at `us`. What is left is spread over the days left in the UTC month, this one included; a
+// month on or under an even pace may use up to 3 days' shares today. The most that may be used by the end of today,
+// never above `line`: quiet days leave more for later, and the month can't run out early.
+static i64 r2_day_allowed(i64 line, i64 start, i64 us)
+{
+    i32 mday, mdays;
+    r2_utc_day(us, &mday, &mdays);
+    i64 left = line - start;
+    if (left <= 0) return line;
+    f64 share = (f64)left / (mdays - mday + 1), even = (f64)line * (mday - 1) / mdays;
+    i64 n = start + (i64)floor((f64)start <= even ? 3 * share : share);
+    return n < line ? n : line;
+}
+
+// Whether today's share of `line` is used: `used` this month, `start` of it when the day began (-1 unknown).
+static bool r2_day_out(i64 used, i64 start, i64 line, i64 us)
+{
+    return used >= 0 && start >= 0 && used >= r2_day_allowed(line, start, us);
+}
+
+// Today's share of the account's reads (of r2_capped's line) or writes (of r2_writes_capped's) is used, from the
+// analytics: the day's start is the first usage read the app made that UTC day. Under g_r2.lock.
+static bool r2_reads_day_out_locked(i64 now)
+{
+    i64 cap = g_app.config.r2_read_cap;
+    return g_r2.usage_us && g_r2.budget_day == r2_utc_day(now) &&
+           r2_day_out(g_r2.fetched.account_reads, g_r2.reads_start, cap - cap / 10, now);
+}
+static bool r2_writes_day_out_locked(i64 now)
+{
+    return g_r2.usage_us && g_r2.budget_day == r2_utc_day(now) &&
+           r2_day_out(g_r2.fetched.account_writes, g_r2.writes_start, (i64)(R2_FREE_A * 0.9), now);
+}
 
 // How often the analytics are asked: every R2_USAGE_EVERY_US, every R2_USAGE_NEAR_US once the month's reads are past
 // half of `cap`, and sooner while they climb fast: at a third of the time the last `rate` (reads a second) takes to

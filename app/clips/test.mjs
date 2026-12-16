@@ -11,7 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), 'rekodr-worker-'));
 writeFileSync(join(dir, 'worker.mjs'), src.replace("import PLAYER from './player.txt';", "const PLAYER = 'player';") +
               '\nexport { presign };\n');
 const FORMAT = +/const FORMAT = (\d+);/.exec(src)[1];
-const { default: worker, presign, DayCount, Gate } = await import(pathToFileURL(join(dir, 'worker.mjs')).href);
+const { default: worker, presign, DayCount, Gate, dayAllowed } = await import(pathToFileURL(join(dir, 'worker.mjs')).href);
 rmSync(dir, { recursive: true, force: true });
 
 let checks = 0, failed = 0;
@@ -444,6 +444,25 @@ gate = new Gate(gstate, wenv);
 wr = await put(`/_s3/rekodr/${L(7)}/clip.mp4`, 900);
 T(wr.status === 507 && (await wr.text()).includes('RekodrWritesFull') && wfiles.size === before,
   'writes cap: nothing goes');
+// The day's share of the month's writes: what's left over the days left, up to 3 shares on or under an even pace
+const may = d => Date.UTC(2027, 4, d, 12);
+T(dayAllowed(900000, 0, may(1)) === 87096, 'the 1st of a 31-day month: 3 shares of 900,000 / 31');
+T(dayAllowed(900000, 100000, may(11)) === 214285, 'a quiet month: 3 shares of what is left over 21 days');
+T(dayAllowed(900000, 400000, may(11)) === 423809, 'a busy month: one share of what is left over 21 days');
+T(dayAllowed(900000, 880000, may(31)) === 900000 && dayAllowed(900000, 900000, may(5)) === 900000,
+  'the last day may use the rest; never past the month');
+// Past today's share: refused as the day's, and nothing deleted
+const now = new Date().toISOString(), start = 899000, allowed = dayAllowed(900000, start, Date.now());
+gstore.set('s', { ...s1, month: now.slice(0, 7), day: now.slice(0, 10), writes: allowed, dayStart: start });
+gate = new Gate(gstate, wenv);
+wr = await put(`/_s3/rekodr/${L(7)}/clip.mp4`, 900);
+T(wr.status === 507 && (await wr.text()).includes(allowed < 900000 ? 'RekodrDayShare' : 'RekodrWritesFull') &&
+  wfiles.size === before, "past the day's share: nothing goes");
+// A new UTC day starts its share from the month's writes so far
+gstore.set('s', { ...s1, month: now.slice(0, 7), day: '2000-01-01', writes: 5000, dayStart: 0 });
+gate = new Gate(gstate, wenv);
+await gate.load();
+T(gate.s.dayStart === 5000 && gate.s.day === now.slice(0, 10), "a new day's share starts from the month so far");
 gstore.set('s', s1);
 gate = new Gate(gstate, wenv);
 

@@ -118,6 +118,11 @@ static void r2_run_usage(const R2Task &t)
                              ? (f64)(f.account_reads - was) / ((f64)(now - then) / 1e6) : 0;
         g_r2.fetched = f;
         g_r2.usage_us = now;
+        if (g_r2.budget_day != r2_utc_day(now)) { // the day's share starts from the month so far
+            g_r2.budget_day = r2_utc_day(now);
+            g_r2.reads_start = f.account_reads;
+            g_r2.writes_start = f.account_writes;
+        }
         r2_load_locked();
         for (i32 i = 0; i < g_r2.count; i++) {
             R2Share &sh = g_r2.shares[i];

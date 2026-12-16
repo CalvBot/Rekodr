@@ -293,6 +293,23 @@ TEST(test_r2)
     T(strstr(r2_refuses(true, false, true, true, true, false, true), "R2 charges"));
     T(strstr(r2_refuses(true, false, true, true, false, false, false, true), "month's free writes"));
     T(!r2_writes_capped(-1) && !r2_writes_capped(899999) && r2_writes_capped(900000));
+    // The day's share of a month's allowance, as the Worker's dayAllowed (clips/test.mjs has the same numbers): what's
+    // left over the days left, up to 3 shares on or under an even pace, never past the month
+    {
+        auto may = [](i32 d) { return ((i64)1809172800 + (i64)(d - 1) * 86400) * 1000000; }; // 2027-05-<d> 12:00 UTC
+        i32 mday = 0, mdays = 0;
+        T(r2_utc_day(may(31), &mday, &mdays) == 20270531 && mday == 31 && mdays == 31);
+        T(r2_utc_day(((i64)1835438400) * 1000000, &mday, &mdays) == 20280229 && mdays == 29); // a leap February
+        T(r2_day_allowed(900000, 0, may(1)) == 87096);
+        T(r2_day_allowed(900000, 100000, may(11)) == 214285);
+        T(r2_day_allowed(900000, 400000, may(11)) == 423809);
+        T(r2_day_allowed(900000, 880000, may(31)) == 900000 && r2_day_allowed(900000, 900000, may(5)) == 900000);
+        T(!r2_day_out(423808, 400000, 900000, may(11)) && r2_day_out(423809, 400000, 900000, may(11)));
+        T(!r2_day_out(-1, 400000, 900000, may(11)) && !r2_day_out(500000, -1, 900000, may(11)));
+        // past it, links wait for the day with the plain words, after the month's own stops
+        T(!strcmp(r2_refuses(true, false, true, true, false, false, false, false, true), R2_DAY_SHARE));
+        T(strstr(r2_refuses(true, true, true, true, false, false, false, false, true), "until the 1st"));
+    }
     // Infrequent Access from Cloudflare's answers about the bucket and its rules: either names it, or it's unknown
     // when one of them wasn't read
     const char *std_bucket = "{\"result\":{\"name\":\"clips\",\"storage_class\":\"Standard\"}}";
@@ -1026,6 +1043,8 @@ TEST(test_r2_cost_guard)
     i64 keep_billing = g_r2.billing_us;
     R2Fetched keep_fetched = g_r2.fetched;
     u8 keep_wjobs = g_r2.wjobs;
+    i32 keep_budget = g_r2.budget_day;
+    i64 keep_rs = g_r2.reads_start, keep_ws = g_r2.writes_start;
 
     // A usage read: Rekodr's Worker's requests are read, a cent of R2 charges stops links, and a Worker deployed with
     // its day count on an account with Workers Paid waits for a sign-in to deploy again
@@ -1033,6 +1052,7 @@ TEST(test_r2_cost_guard)
     g_guard_calls = g_guard_dels = 0;
     g_guard_status = 200;
     g_r2.wjobs = 0;
+    g_r2.budget_day = 0;
     g_r2.charged = false;
     g_r2.billing_us = 0;
     str_set(g_guard_bill, "{\"result\":[{\"ServiceFamilyName\":\"R2\",\"BilledCost\":0.00375},"
@@ -1040,6 +1060,9 @@ TEST(test_r2_cost_guard)
     r2_run_usage(t);
     T(g_guard_calls == 0 && g_guard_dels == 0 && g_r2.fetched.rekodr_requests == 80000);
     T(g_r2.charged && g_r2.billing_us && g_r2.workers_paid && g_r2.wjobs == R2_WJ_RECOUNT);
+    // the day's first read is where today's shares start
+    T(g_r2.budget_day == r2_utc_day(now_us()) && g_r2.reads_start == g_r2.fetched.account_reads &&
+      g_r2.writes_start == g_r2.fetched.account_writes);
     // Billing is read once a day: charges gone from it change nothing until then
     str_set(g_guard_bill, "{\"result\":[],\"success\":true}");
     r2_run_usage(t);
@@ -1062,6 +1085,9 @@ TEST(test_r2_cost_guard)
     r2_api_fake = 0;
     DeleteFileW(path_join(g_app.paths.config_dir, L"count.txt").s);
     g_r2.wjobs = keep_wjobs;
+    g_r2.budget_day = keep_budget;
+    g_r2.reads_start = keep_rs;
+    g_r2.writes_start = keep_ws;
     g_r2.charged = keep_charged;
     g_r2.workers_paid = keep_paid;
     g_r2.ia = keep_ia;

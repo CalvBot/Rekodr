@@ -322,6 +322,7 @@ static void r2_why(u32 status, const char *resp, const R2Conf &c, char *out, i32
     else if (!strcmp(code, "RekodrBucketFull"))
         snprintf(out, cap, "Too big for the free space, even with older links deleted");
     else if (!strcmp(code, "RekodrWritesFull")) snprintf(out, cap, "This month's free writes are used up");
+    else if (!strcmp(code, "RekodrDayShare")) snprintf(out, cap, "%s", R2_DAY_SHARE);
     else if (!strcmp(code, "RekodrTooBig")) snprintf(out, cap, "The file is too big for your clip pages");
     else if (!strcmp(code, "NoSuchBucket")) snprintf(out, cap, "There's no bucket named %s", c.bucket);
     else if (status == 404 && !code[0])

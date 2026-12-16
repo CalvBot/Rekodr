@@ -3746,8 +3746,9 @@ static void opt_reads_row()
     bool known = r2_ready() && u.account_reads >= 0;
     opt_row_begin("Reads this month",
                   u.charged ? "Links are stopped: Cloudflare shows R2 charges of $0.01 or more"
+                  : u.today  ? "Links are paused until 00:00 UTC: today's share of the month is used"
                   : u.capped ? "Links are paused until the 1st"
-                             : "Links pause near the limit, until the 1st",
+                             : "Links pause near the limit, or for the day past its share",
                   opt_wide_w());
     ImVec2 a, z;
     opt_bar_frame(&a, &z);

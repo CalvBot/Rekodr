@@ -493,13 +493,26 @@ function pageHtml(d, base) {
 // links (rekodr/<id>/, aged by their clip) are deleted whole until it fits, never the link being written or one
 // with an upload going on, and none at all when that still wouldn't be enough. The links deleted are named in the
 // answer (<RekodrRemoved>id,id</RekodrRemoved>), so the app marks them removed. A write past the month's
-// WRITES_CAP, or one there's no room for, is refused. Room is taken before the bytes are sent, so
-// two uploads at once, from two PCs too, can't together pass the cap, and a part can't carry more than its upload
-// was started with.
+// WRITES_CAP, past the day's share of it (dayAllowed), or one there's no room for, is refused. Room is taken
+// before the bytes are sent, so two uploads at once, from two PCs too, can't together pass the cap, and a part
+// can't carry more than its upload was started with.
 
 const HARD_CAP = 9.9e9;             // bytes: R2's free 10 GB (taken as 10^9, the smaller reading), less 0.1 GB for
                                     // object metadata and anything written since the Gate last listed the bucket
 const WRITES_CAP = 900000;          // write calls (R2's Class A) in a UTC month: 90% of the free million
+// The day's share of a month's allowance `line`, `start` of it used when the UTC day began, at time `now` (ms): what
+// is left spread over the days left in the UTC month, this one included. A month on or under an even pace may use
+// up to 3 days' shares today. Returns the most that may be used by the end of today, never above `line`.
+export function dayAllowed(line, start, now) {
+  const d = new Date(now), mday = d.getUTCDate();
+  const mdays = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  const left = line - start;
+  if (left <= 0) return line;
+  const share = left / (mdays - mday + 1);
+  const even = line * (mday - 1) / mdays;
+  return Math.min(line, start + Math.floor(start <= even ? 3 * share : share));
+}
+
 const PART_MAX = 96 * 1048576;      // the largest part or single file: under Workers' 100 MB request body
 const STALE = 6 * 3600 * 1000;      // ms after which an unfinished upload is dropped and its room given back
 const LOCK_KEY = '.rekodr-lock';
@@ -531,7 +544,8 @@ async function gate(env, op, fields) {
 
 // Why the Gate said no, as an S3 error the app shows (r2_why).
 const refused = g => s3err(g.why === 'busy' ? 503 : 507, { room: 'RekodrBucketFull',
-                                                           writes: 'RekodrWritesFull', size: 'RekodrTooBig',
+                                                           writes: 'RekodrWritesFull', today: 'RekodrDayShare',
+                                                           size: 'RekodrTooBig',
                                                            busy: 'SlowDown' }[g.why] || 'RekodrRefused');
 
 const httpMeta = request => {
@@ -697,10 +711,10 @@ export class Gate {
 
   async load() {
     if (!this.s) this.s = (await this.state.storage.get('s')) ||
-                          { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0 };
+                          { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0, dayStart: 0 };
     const now = new Date().toISOString();
-    if (this.s.day !== now.slice(0, 10)) Object.assign(this.s, { day: now.slice(0, 10) });
     if (this.s.month !== now.slice(0, 7)) Object.assign(this.s, { month: now.slice(0, 7), writes: 0 });
+    if (this.s.day !== now.slice(0, 10)) Object.assign(this.s, { day: now.slice(0, 10), dayStart: this.s.writes });
     for (const [id, u] of Object.entries(this.s.open))
       if (Date.now() - u.at > STALE) {
         delete this.s.open[id];
@@ -727,6 +741,14 @@ export class Gate {
 
   writes(n) { this.s.writes += n; }
 
+  // Why `calls` more write calls can't be made: 'writes' past the month's WRITES_CAP, 'today' past the day's share
+  // of it (dayAllowed); '' when they can.
+  over(calls) {
+    const n = this.s.writes + calls;
+    if (n > WRITES_CAP) return 'writes';
+    return n > dayAllowed(WRITES_CAP, this.s.dayStart, Date.now()) ? 'today' : '';
+  }
+
   // Bytes the bucket holds or has promised: its files, the unfinished uploads' sizes and the files being written.
   used() {
     let n = this.s.stored;
@@ -738,7 +760,8 @@ export class Gate {
   // Room for `n` more bytes at `key` (in `calls` write calls), replacing `old`: { why } when they can't go in, with
   // `removed`, the links deleted to make room.
   async room(key, n, old, calls) {
-    if (this.s.writes + calls > WRITES_CAP) return { why: 'writes', removed: [] };
+    const why = this.over(calls);
+    if (why) return { why, removed: [] };
     const over = this.used() - old + n - this.cap();
     if (over <= 0) return { why: '', removed: [] };
     const removed = await this.clear(over, key);
@@ -852,7 +875,8 @@ export class Gate {
         if (!u || u.key !== a.key) return { ok: false, why: 'size' };
         const sent = Object.entries(u.parts).reduce((t, [p, n]) => t + (Number(p) === a.part ? 0 : n), 0);
         if (sent + a.n > u.size) return { ok: false, why: 'size' };
-        if (s.writes + 1 > WRITES_CAP) return { ok: false, why: 'writes' };
+        const why = this.over(1);
+        if (why) return { ok: false, why };
         u.parts[a.part] = a.n;
         this.writes(1);
         break;
@@ -865,7 +889,8 @@ export class Gate {
       case 'finish': {
         const u = s.open[a.id];
         if (!u || u.key !== a.key) return { ok: false, why: 'size' };
-        if (s.writes + 1 > WRITES_CAP) return { ok: false, why: 'writes' };
+        const why = this.over(1);
+        if (why) return { ok: false, why };
         this.writes(1);
         break;
       }
