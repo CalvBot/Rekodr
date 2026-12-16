@@ -6632,34 +6632,36 @@ TEST(test_playback)
         i64 M = 60 * TL_SEC, off = 3600 * TL_SEC; // UTC+1
         T(tl_band_on(0 * M - off, 5 * M, off) && !tl_band_on(5 * M - off, 5 * M, off) && tl_band_on(10 * M - off, 5 * M, off));
         T(tl_band_on(60 * M - off, 60 * M, off) != tl_band_on(120 * M - off, 60 * M, off));
-        // Zoomed out they fade smoothly to one even tint: whole at 80 px a band, gone at 40 px
-        T(tl_band_fade(80, 1) == 1 && tl_band_fade(200, 1) == 1);
-        T(tl_band_fade(40, 1) == 0 && tl_band_fade(10, 1) == 0);
-        T(tl_band_fade(60, 1) > 0.4f && tl_band_fade(60, 1) < 0.6f);
-        T(tl_band_fade(160, 2) == 1 && tl_band_fade(80, 2) == 0);
+        // Zoomed out they fade smoothly to one even tint: whole at 160 px a band, gone at 100 px
+        const f32 G = g_tl_look.band_gone_px, F = g_tl_look.band_full_px;
+        T(G == 100 && F == 160);
+        T(tl_band_fade(160, 1, G, F) == 1 && tl_band_fade(400, 1, G, F) == 1);
+        T(tl_band_fade(100, 1, G, F) == 0 && tl_band_fade(20, 1, G, F) == 0);
+        T(tl_band_fade(130, 1, G, F) > 0.4f && tl_band_fade(130, 1, G, F) < 0.6f);
+        T(tl_band_fade(320, 2, G, F) == 1 && tl_band_fade(200, 2, G, F) == 0);
         f32 last = 0;
         bool rising = true;
-        for (f32 px = 40; px <= 80; px += 0.5f) {
-            rising = rising && tl_band_fade(px, 1) >= last;
-            last = tl_band_fade(px, 1);
+        for (f32 px = 100; px <= 160; px += 0.5f) {
+            rising = rising && tl_band_fade(px, 1, G, F) >= last;
+            last = tl_band_fade(px, 1, G, F);
         }
         T(rising);
         // Tiers: the 5 s bands close in, 1 min then 10 min then 1 h as it zooms out, then the even tint; the shares
-        // always add up to one, at most two tiers show, and each hand-over is smooth
+        // always add up to one, at most two tiers show, each hand-over is smooth, and no band under 100 px shows
         f32 w[TL_BAND_TIER_N];
-        T(tl_band_weights(30.0 / TL_SEC, 1, 40, w) == 0 && w[0] == 1); // 30 px a second: 150 px 5 s bands
-        T(tl_band_weights(2.0 / TL_SEC, 1, 40, w) == 0 && w[0] == 0 && w[1] == 1); // 10 px 5 s bands: 1 min, 120 px
-        tl_band_weights(1.0 / (60 * TL_SEC), 1, 40, w); // 1 px a minute: 10 min bands 10 px, 1 h 60 px, half shown
-        T(w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] > 0.4f && w[3] < 0.6f);
-        tl_band_weights(1.0 / (600 * TL_SEC), 1, 40, w); // 1 px each 10 min: 10 min bands are 1 px, 1 h 6 px
-        T(w[0] == 0 && w[1] == 0 && w[2] == 0);
-        T(tl_band_weights(1e-12, 1, 40, w) == 1); // a day across a few pixels: the tint alone
-        bool sums = true, two = true, smooth = true, narrow = true; // narrow: no band under 40 px shows
+        T(tl_band_weights(40.0 / TL_SEC, 1, G, F, w) == 0 && w[0] == 1); // 40 px a second: 200 px 5 s bands
+        T(tl_band_weights(4.0 / TL_SEC, 1, G, F, w) == 0 && w[0] == 0 && w[1] == 1); // 20 px 5 s bands: 1 min, 240 px
+        tl_band_weights(2.6 / (60 * TL_SEC), 1, G, F, w); // 2.6 px a minute: 10 min bands 26 px, 1 h 156 px, near full
+        T(w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] > 0.9f && w[3] < 1);
+        tl_band_weights(1.0 / (600 * TL_SEC), 1, G, F, w); // 1 px each 10 min: 1 h bands 6 px, all gone
+        T(w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0);
+        T(tl_band_weights(1e-12, 1, G, F, w) == 1); // a day across a few pixels: the tint alone
+        bool sums = true, two = true, smooth = true, narrow = true; // narrow: no band under 100 px shows
         f32 prev[TL_BAND_TIER_N + 1] = {};
         for (i32 n = 0; n <= 400; n++) {
             f64 ppu = 100.0 / TL_SEC * pow(10.0, -n / 50.0); // 100 px a second down to 1 px each 10^6 s
-            f32 even = tl_band_weights(ppu, 1, 40, w), sum = even;
-            for (i32 i = 0; i < TL_BAND_TIER_N; i++) narrow = narrow && (w[i] == 0 || TL_BAND_TIERS[i] * ppu > 40);
+            f32 even = tl_band_weights(ppu, 1, G, F, w), sum = even;
+            for (i32 i = 0; i < TL_BAND_TIER_N; i++) narrow = narrow && (w[i] == 0 || TL_BAND_TIERS[i] * ppu > G);
             i32 on = 0;
             for (i32 i = 0; i < TL_BAND_TIER_N; i++) sum += w[i], on += w[i] > 0;
             sums = sums && fabsf(sum - 1) < 1e-5f;

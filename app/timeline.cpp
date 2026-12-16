@@ -462,7 +462,9 @@ struct TlLook {
     f32 grain_fade = 12.0f;  // zoomed out this many halvings past the grain's finest, it has faded to even, 1 to 12
     f32 border = 0.38f;      // the colour row's outline's opacity, 0 to 1
     f32 band = 0.0148f;      // the lit bands' opacity behind the tracks (every other step of a tier), 0 to 0.15
-    f32 band_fade_px = 40.0f; // bands this narrow (px at 100%) are gone; full at twice it, so none is under 40 px
+    // A tier's bands (px at 100%): shown fully while this wide or wider, crossfading to the next tier up below it,
+    // gone under band_gone_px, so no band narrower than that shows
+    f32 band_full_px = 160.0f, band_gone_px = 100.0f;
 };
 static TlLook g_tl_look;
 
@@ -2438,23 +2440,22 @@ enum { TL_BAND_TIER_N = COUNT(TL_BAND_TIERS) };
 // Whether the band starting at `t` is a lit one: the even steps of local time (UTC + `off`)
 static bool tl_band_on(i64 t, i64 step, i64 off) { return ((t + off) / step) % 2 == 0; }
 
-// How much the bands stand apart when each is `band_px` wide (`s` the UI scale): fully at twice `fade_px` and wider,
-// then easing (smoothstep) to none at `fade_px` (g_tl_look.band_fade_px), where they're one even tint
-static f32 tl_band_fade(f32 band_px, f32 s, f32 fade_px = 40)
+// How much the bands stand apart when each is `band_px` wide (`s` the UI scale): fully at `full_px` and wider, then
+// easing (smoothstep) to none at `gone_px` (g_tl_look.band_full_px, band_gone_px)
+static f32 tl_band_fade(f32 band_px, f32 s, f32 gone_px, f32 full_px)
 {
-    fade_px = ImMax(fade_px, 1.f);
-    f32 u = ImClamp((band_px - fade_px * s) / (fade_px * s), 0.f, 1.f);
+    f32 u = ImClamp((band_px - gone_px * s) / ImMax((full_px - gone_px) * s, 1.f), 0.f, 1.f);
     return u * u * (3 - 2 * u);
 }
 
 // How strongly each tier's bands show at `px_per_us` (w, one per tier), and the even tint's share, returned: a tier
 // narrowing past what tl_band_fade keeps hands its share on to the next tier up, and the top tier's to the tint, so
 // the shares always add up to one and the tiers crossfade. The tiers are at least 6x apart, so at most two show.
-static f32 tl_band_weights(f64 px_per_us, f32 s, f32 fade_px, f32 w[TL_BAND_TIER_N])
+static f32 tl_band_weights(f64 px_per_us, f32 s, f32 gone_px, f32 full_px, f32 w[TL_BAND_TIER_N])
 {
     f32 left = 1;
     for (i32 i = 0; i < TL_BAND_TIER_N; i++) {
-        f32 k = tl_band_fade((f32)(TL_BAND_TIERS[i] * px_per_us), s, fade_px);
+        f32 k = tl_band_fade((f32)(TL_BAND_TIERS[i] * px_per_us), s, gone_px, full_px);
         w[i] = left * k;
         left -= w[i];
     }
@@ -7416,7 +7417,7 @@ static void screen_timeline()
         f32 sh = ImGui::GetTextLineHeight();
         const f32 band_a = g_tl_look.band;
         f32 bw[TL_BAND_TIER_N];
-        f32 even = tl_band_weights(c.px_per_us, s, g_tl_look.band_fade_px, bw);
+        f32 even = tl_band_weights(c.px_per_us, s, g_tl_look.band_gone_px, g_tl_look.band_full_px, bw);
         if (even > 0)
             dl->AddRectFilled(ImVec2(c.x0, y_tracks), ImVec2(c.x1, y_bottom), col32(0xffffff, band_a / 2 * even));
         for (i32 i = 0; i < TL_BAND_TIER_N; i++) {
