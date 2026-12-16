@@ -334,17 +334,22 @@ static bool g_r2_stub;
 // ---------------------------------------------------------------------------------------------------------------
 // Prices and limits
 
-// The free storage is the account's, shared with its other buckets. What Rekodr may store, in bytes: 9.5 of the free
-// 10 GB less what the other buckets hold (`others`, bytes); never paid space. R2 bills storage as the month's average
-// of each day's peak, rounded up to a whole GB past the free 10, so a day over doesn't bill by itself; the 0.5 GB
-// spare covers the other buckets' growth the analytics haven't shown yet and a page bigger than its room. While the account's total isn't known (`others` < 0) shares
-// are sized for 2 GB, but nothing uploads (r2_run_upload). Before each upload the whole bucket is listed for its real
-// size and the oldest links are deleted, and the deletes confirmed by listing again, until the upload fits.
-static const f64 R2_CAP_GB = 9.5, R2_UNREAD_GB = 2;
+// The free storage is the account's, shared with its other buckets. What Rekodr may store, in bytes, never paid
+// space: 9.9 of the free 10 GB while the account's other buckets hold nothing, else 9.5 GB less what they hold
+// (`others`, bytes), the spare 0.5 GB for their growth the analytics haven't shown yet. GB is 10^9 bytes here, the
+// smaller reading of Cloudflare's GB. R2 bills the month's average of each day's peak, so the bucket never goes over
+// even for a moment: before each upload the whole bucket is listed for its real size and the oldest links are
+// deleted, and the deletes confirmed by listing again, until the new file, its small copy, page and picture fit (a
+// link shared again counts its old file too, which stays until the new one is up). The 0.1 GB left covers the
+// objects' metadata, which listing doesn't show (at most 8 KB each), and a bucket made since the analytics were read.
+// While the account's total isn't known (`others` < 0) shares are sized for 2 GB, but nothing uploads
+// (r2_run_upload).
+static const f64 R2_CAP_ALONE_GB = 9.9, R2_CAP_SHARED_GB = 9.5, R2_UNREAD_GB = 2;
 static i64 r2_space(i64 others)
 {
     if (others < 0) return (i64)(R2_UNREAD_GB * (f64)R2_GB);
-    i64 room = (i64)(R2_CAP_GB * (f64)R2_GB) - others;
+    if (others == 0) return (i64)(R2_CAP_ALONE_GB * (f64)R2_GB);
+    i64 room = (i64)(R2_CAP_SHARED_GB * (f64)R2_GB) - others;
     return room > 0 ? room : 0;
 }
 

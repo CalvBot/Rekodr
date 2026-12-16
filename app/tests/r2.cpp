@@ -100,16 +100,16 @@ TEST(test_r2)
         }
     }
 
-    // Space: 9.5 of the free 10 GB less the other buckets, 2 GB when the account's total can't be read, nothing when
-    // the other buckets already hold it all; 0.5 GB always spare under the free 10 GB
+    // Space: 9.9 of the free 10 GB while the other buckets hold nothing, else 9.5 less what they hold; 2 GB when
+    // the account's total can't be read; nothing when the others fill it. Never past 9.9 GB with theirs.
+    T(r2_space(0) == 9900000000ll);
     T(r2_space(3 * R2_GB) == 6500000000ll);
-    T(r2_space(0) == 9500000000ll);
     T(r2_space(-1) == 2 * R2_GB);
     T(r2_space(12 * R2_GB) == 0 && r2_space(9500000000ll) == 0 && r2_space(10 * R2_GB) == 0);
     T(r2_space(1) == 9500000000ll - 1 && r2_space(R2_GB / 2) == 9 * R2_GB);
     for (i64 others = 0; others < 12 * R2_GB; others += R2_GB / 3)
-        T(!r2_space(others) || r2_space(others) + others <= 9500000000ll);
-    // What fits: the listing plus what's coming, at most the cap; an unread bucket fits nothing
+        T(r2_space(others) + others <= 9900000000ll &&
+          (!others || !r2_space(others) || r2_space(others) + others <= 9500000000ll));
     T(r2_fits(R2_GB, R2_GB, 2 * R2_GB) && !r2_fits(R2_GB, R2_GB + 1, 2 * R2_GB) && !r2_fits(-1, 0, 8 * R2_GB));
     T(r2_price_gb_in(2026) == 0.015 && r2_price_gb_in(2027) == 0.0185);
     T(fabs(r2_cost_for(100 * R2_GB) - 90 * r2_price_gb()) < 1e-9 && r2_cost_for(5 * R2_GB) == 0);
