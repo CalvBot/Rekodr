@@ -2,6 +2,5 @@
 *.h linguist-language=C++
 app/vendor/** linguist-vendored
 # The clip links' player, as the tests write it: byte for byte, no line-ending changes
-site/clips/src/player.txt -text
 # Git hooks run in sh: LF line endings always
 tools/hooks/* text eol=lf

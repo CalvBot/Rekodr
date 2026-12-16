@@ -947,7 +947,7 @@ static void setup_share_refused(ImDrawList *dl, ImVec2 a, ImVec2 b)
 }
 
 // The right card's picture: the same clip sent as a link, a chat message with the link and under it the embed as
-// Discord draws our clip link's card (card() in site/clips): a 4px bar in the accent, the clip's name in bold, the
+// Discord draws our clip link's card (card() in clips/worker.js): a 4px bar in the accent, the clip's name in bold, the
 // game's emoji and name, the 16:9 video with its play button at most 400 wide, and the icon + Rekodr line. The embed
 // is as wide as its video.
 // The embed's sizes: its padding (8 top, 16 right and bottom, 12 left of the bar's edge), its game icon, and the
