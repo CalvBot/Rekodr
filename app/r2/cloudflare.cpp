@@ -17,16 +17,19 @@ static const wchar_t CF_DASH_HOST[] = L"dash.cloudflare.com";
 static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browser has to come back
 static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
 
-// Permission groups (looked up by name, the id if that fails). Rekodr's own token, the one it keeps, reads the
-// account's analytics and billing (the read guard and the charge stop), sets the budget alert and deploys the clip
-// pages' Worker; it has no right in R2. The view links' token reads the bucket's files, and only the Worker holds
-// its S3 keys (S3_ID, S3_SECRET), to sign view links.
+// Permission groups (looked up by name, the id if that fails). Rekodr's own token, the one it keeps, only reads the
+// account's analytics and billing (the read guard and the charge stop): it can't change Workers or alerts and has
+// no right in R2. The view links' token reads the bucket's files, and only the Worker holds its S3 keys (S3_ID,
+// S3_SECRET), to sign view links. The budget alert is set and deleted with a token made for that step alone
+// (r2_alert_token).
 static const struct { const char *name, *id; } CF_PERM_BUCKET_READ = {"Workers R2 Storage Bucket Item Read", ""};
 static const struct { const char *name, *id; } CF_PERM_ACCOUNT[] = {
     {"Account Analytics Read", "b89a480218d04ceb98b4fe57ca29dc1f"},
     {"Billing Read", "7cf72faf220841aabcfdfab81c43c4f6"},
+};
+static const struct { const char *name, *id; } CF_PERM_ALERT[] = {
     {"Notifications Write", "c3c847c5802d4ce3ba00e3e97b3c8555"},
-    {"Workers Scripts Write", "e086da7e2179491d91ee5f35b3ca210a"},
+    {"Billing Read", "7cf72faf220841aabcfdfab81c43c4f6"},
 };
 
 // R2's error codes in Cloudflare's answers
@@ -132,6 +135,17 @@ static void r2_token_body(char *out, i32 cap, const char *account, const char *b
                      "{\"com.cloudflare.api.account.%s\":\"*\"},\"permission_groups\":[", bucket, account);
     for (i32 i = 0; i < (i32)COUNT(CF_PERM_ACCOUNT); i++)
         k += snprintf(out + k, cap - k, "%s{\"id\":\"%s\"}", i ? "," : "", acct[i]);
+    snprintf(out + k, cap - k, "]}]}");
+}
+
+// The body that makes the budget alert's token: `perm` (CF_PERM_ALERT's ids, in order) on the account.
+static void r2_alert_token_body(char *out, i32 cap, const char *account, const char (*perm)[40])
+{
+    i32 k = snprintf(out, cap,
+                     "{\"name\":\"" APP_NAME " budget alert\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
+                     "{\"com.cloudflare.api.account.%s\":\"*\"},\"permission_groups\":[", account);
+    for (i32 i = 0; i < (i32)COUNT(CF_PERM_ALERT); i++)
+        k += snprintf(out + k, cap - k, "%s{\"id\":\"%s\"}", i ? "," : "", perm[i]);
     snprintf(out + k, cap - k, "]}]}");
 }
 
@@ -733,12 +747,13 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
     return s;
 }
 
-// Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with Rekodr's token
-// (r2_token_get) and the settings in `c` (r2_conf). With `keys`, the view links' S3 keys and the upload key go to it
+// Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with `token`, the sign-in's
+// access token, and the settings in `c` (r2_conf). With `keys`, the view links' S3 keys and the upload key go to it
 // as secrets; without, the ones it has stay. The code can be any build of clips/worker.js: the app's own
 // (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
-// only on Workers' free plan (r2_workers_plan): there, going past its free requests costs nothing, where on Workers
-// Paid each count would be a billed request; a plan that can't be read counts as paid. The upload makes the classes
+// only on Workers' free plan (r2_workers_plan, read with `token`, else Rekodr's own, which reads billing): there,
+// going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan
+// that can't be read counts as paid. The upload makes the classes
 // the Worker doesn't have yet (r2_worker_tag); when the account's Worker list couldn't be read, the other tags are
 // tried after a refusal. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
 // take it. Blocking: any thread but the UI's; it takes no lock.
@@ -746,7 +761,13 @@ static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerP
                              i32 why_cap)
 {
     static thread_local char resp[16384];
-    bool count = r2_workers_plan(c, token) == 0;
+    i32 plan = r2_workers_plan(c, token);
+    if (plan < 0) {
+        static thread_local char own[256];
+        if (r2_token_get(own, sizeof own)) plan = r2_workers_plan(c, own);
+        SecureZeroMemory(own, sizeof own);
+    }
+    bool count = plan == 0;
     char tag[64];
     bool known = r2_worker_tag(c, token, tag, sizeof tag);
     u32 s = r2_worker_put(c, token, parts, n, keys, count, tag, resp, sizeof resp);

@@ -11014,7 +11014,7 @@ TEST(test_share_ready)
     T(r2_share_live(s, now));
 
     // A full listing: a link whose file isn't there is marked removed; one listed, one moving, one put up after
-    // the listing began and an uploader's are left alone. A paused link is looked for under its hidden name.
+    // the listing began and an uploader's are left alone. A paused link's file stays where it was.
     static R2Share sh[6];
     memset(sh, 0, sizeof sh);
     for (i32 i = 0; i < COUNT(sh); i++) {
@@ -11026,18 +11026,11 @@ TEST(test_share_ready)
     sh[3].uploaded_us = now + 1;
     sh[4].host = HOST_CUSTOM;
     sh[5].paused = 1;
-    str_set(sh[5].hidden, "rekodr/hidden5/clip.mp4");
     u64 listed[] = {fnv64(sh[0].key, strlen(sh[0].key)), fnv64(sh[5].key, strlen(sh[5].key))};
     qsort(listed, COUNT(listed), sizeof listed[0], r2_cmp_u64);
-    T(r2_mark_missing(sh, COUNT(sh), listed, COUNT(listed), now) == 2);
+    T(r2_mark_missing(sh, COUNT(sh), listed, COUNT(listed), now) == 1);
     T(!sh[0].removed && sh[1].removed && !sh[2].removed && !sh[3].removed && !sh[4].removed);
-    T(sh[5].removed && !sh[5].paused && !sh[5].hidden[0]); // its hidden name wasn't listed
-
-    // A pause or resume whose file isn't in the bucket: only S3's NoSuchKey counts, not a missing bucket or a refusal
-    T(r2_source_gone(404, "<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>"));
-    T(!r2_source_gone(404, "<Error><Code>NoSuchBucket</Code></Error>"));
-    T(!r2_source_gone(403, "<Error><Code>NoSuchKey</Code></Error>"));
-    T(!r2_source_gone(200, ""));
+    T(!sh[5].removed && sh[5].paused == 1); // listed under its own name
 
     // Through the made list and the history
     wchar_t temp[MAX_PATH];
@@ -11361,6 +11354,8 @@ static u32 rm_api_fake(const char *method, const char *where, const char *body, 
         snprintf(resp, cap, "{\"result\":[{\"id\":\"a1\",\"name\":\"%s\",\"description\":\"%s\"},{\"id\":\"a2\","
                  "\"name\":\"Default\",\"description\":\"$10\"},{\"id\":\"a3\",\"name\":\"%s\",\"description\":"
                  "\"My own\"}]}", R2_ALERT_NAME, R2_ALERT_DESC, R2_ALERT_NAME);
+    } else if (is("POST", "/user/tokens")) { // the budget alert's token, made for the alert step
+        snprintf(resp, cap, "{\"result\":{\"id\":\"alert\",\"value\":\"alert-token\"},\"success\":true}");
     } else if (is("GET", "/user/tokens?per_page=100")) {
         snprintf(resp, cap, "{\"result\":[{\"id\":\"key\",\"name\":\"Rekodr (bucket)\"},{\"id\":\"old\",\"name\":"
                  "\"Rekodr (bucket)\"},{\"id\":\"t2\",\"name\":\"rekodr-batch\"},{\"id\":\"t3\",\"name\":"
@@ -11456,18 +11451,18 @@ TEST(test_r2_worker_subdomain)
     // An account with no subdomain: it's made, then the Worker goes up and gets its address there
     g_wsub_calls = 0;
     g_wsub_refuse = false;
-    T(r2_worker_setup(&c, "token", true));
+    T(r2_worker_setup(&c, "token"));
     i32 made = wsub_find("PUT subdomain"), worker = wsub_find("PUT worker");
     T(wsub_find("GET subdomain") == 0 && made > 0 && worker > made && wsub_find("POST address") > worker);
     T(!strcmp(c.public_url, "https://rekodr.made1.workers.dev"));
 
-    // Cloudflare won't make one, even for a fresh key: no Worker, one try, and the status says to open Workers in
+    // Cloudflare won't make one: no Worker, one try, and the status says to open Workers in
     // the dashboard, links there, and the quiet check tries once more
     g_wsub_calls = 0;
     g_wsub_refuse = true;
     g_r2.retry = false;
     c.public_url[0] = 0;
-    T(!r2_worker_setup(&c, "token", false));
+    T(!r2_worker_setup(&c, "token"));
     T(wsub_find("PUT worker") < 0 && g_wsub_calls == 2 && g_r2.status.state == R2_SETUP_FAILED && g_r2.retry);
     T(strstr(g_r2.status.text, "workers.dev") &&
       !strcmp(g_r2.status.fix, "https://dash.cloudflare.com/acct/workers-and-pages"));
@@ -11635,7 +11630,6 @@ TEST(test_r2_address)
     r2_api_fake = addr_api_fake;
     static R2Task t;
     t = {};
-    t.kind = R2_T_ADDRESS;
     str_set(t.conf.account, "acct");
     str_set(t.key, "new-name");
     g_r2.address = {};
@@ -11651,6 +11645,26 @@ TEST(test_r2_address)
     r2_run_address(t); // the rename moves the account's name: it goes with allow-rename
     T(g_r2.address.state == R2_ADDR_IDLE && !g_r2.address.ask && !strcmp(g_r2.address.sub, "new-name") &&
       !g_r2.address.why[0] && !g_r2.address.want[0]);
+    // A rename waits for a sign-in: its run renames with the sign-in's token and clears the change
+    u8 keep_wjobs = g_r2.wjobs;
+    g_r2.address = {};
+    g_r2.address.state = R2_ADDR_SAVING;
+    str_set(g_r2.address.sub, "first-last");
+    g_r2.wjobs = R2_WJ_RENAME;
+    g_r2.wsigning = true;
+    str_set(g_r2.wname, "new-name");
+    r2_run_wjobs(t, "sign-in-token");
+    T(!g_r2.wjobs && !g_r2.wsigning && !g_r2.wwhy[0] && g_r2.address.state == R2_ADDR_IDLE &&
+      !strcmp(g_r2.address.sub, "new-name"));
+    // A sign-in for it that fails says why in the address window
+    g_r2.wjobs = R2_WJ_RENAME;
+    g_r2.wsigning = true;
+    g_r2.address.state = R2_ADDR_SAVING;
+    r2_wjob_failed("The sign-in was cancelled");
+    T(!g_r2.wjobs && !g_r2.wsigning && g_r2.address.state == R2_ADDR_FAILED &&
+      !strcmp(g_r2.address.why, "The sign-in was cancelled"));
+    g_r2.wjobs = keep_wjobs;
+    g_r2.wwhy[0] = 0;
 
     // A name picked in setup and refused: the window asks again, as Change link name with that name, saying why
     g_r2.address = {};
@@ -11812,7 +11826,7 @@ TEST(test_r2_remove)
     auto start = [&](bool save) {
         g_r2.removal = {};
         g_r2.removal_read = true;
-        r2_removing_mark(save ? R2_RM_SAVE : R2_RM_WORKER, save, false);
+        r2_removing_mark(save ? R2_RM_SAVE : R2_RM_FILES, save, false);
     };
 
     // A bucket Rekodr made: everything of Rekodr's goes, the bucket too, and a clip not on this PC is saved first
@@ -11835,6 +11849,7 @@ TEST(test_r2_remove)
     T(rm_calls("DELETE /accounts/acct/workers/domains/d1") == 1);
     T(!rm_calls("DELETE /accounts/acct/workers/domains/d2"));
     T(rm_calls("DELETE /accounts/acct/alerting/v3/policies/a1") == 1);
+    T(rm_calls("POST /user/tokens") == 1 && rm_calls("DELETE /user/tokens/alert") == 1); // its own token, then gone
     T(!rm_calls("DELETE /accounts/acct/alerting/v3/policies/a2"));
     T(!rm_calls("DELETE /accounts/acct/alerting/v3/policies/a3"));
     T(rm_calls("DELETE /user/tokens/key") == 1 && rm_calls("DELETE /user/tokens/old") == 1);

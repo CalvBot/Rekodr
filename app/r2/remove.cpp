@@ -166,7 +166,7 @@ static bool r2_rm_save(const R2Conf &c, const Path &dir)
     for (i32 i = 0; i < g_r2.count; i++) {
         const R2Share &s = g_r2.shares[i];
         if (!r2_in_bucket(s)) continue;
-        str_set(w[n].key, r2_object_key(s));
+        str_set(w[n].key, s.key);
         str_set(w[n].path, s.path);
         str_set(w[n].title, s.title);
         w[n++].up = s.uploaded_us;
@@ -195,7 +195,7 @@ static bool r2_rm_save(const R2Conf &c, const Path &dir)
             ok = r2_rm_fail(why);
             break;
         }
-        u32 s = r2_send(c, "GET", w[i].key, "", R2Body{}, 0, 0, 0, 0, 0, 0, 0, 0, f);
+        u32 s = r2_send(c, "GET", w[i].key, "", R2Body{}, 0, 0, 0, 0, 0, 0, 0, f);
         CloseHandle(f);
         if (r2_ok(s) && MoveFileExW(part.s, to.s, MOVEFILE_REPLACE_EXISTING)) continue;
         DeleteFileW(part.s);
@@ -388,13 +388,30 @@ static bool r2_rm_bucket(const R2Conf &c, const char *bearer, bool save, bool *m
     return true;
 }
 
-// The budget alert, found by its name and description both.
-static bool r2_rm_alert(const R2Conf &c, const char *token)
+// The budget alert, found by its name and description both, with a token made for it (r2_alert_token).
+static bool r2_rm_alert_with(const R2Conf &c, const char *token);
+static bool r2_rm_alert(const R2Conf &c, const char *bearer)
+{
+    char id[72], token[256];
+    if (!r2_alert_token(bearer, c.account, id, token, sizeof token))
+        return r2_rm_fail("Cloudflare didn't make the key that deletes the budget alert: try again");
+    bool ok = r2_rm_alert_with(c, token);
+    r2_alert_token_drop(bearer, id);
+    SecureZeroMemory(token, sizeof token);
+    return ok;
+}
+
+static bool r2_rm_alert_with(const R2Conf &c, const char *token)
 {
     static char resp[1 << 17];
     char path[200], ans[2048];
     snprintf(path, sizeof path, "/accounts/%s/alerting/v3/policies", c.account);
-    u32 s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+    u32 s = 0;
+    for (i32 i = 0, wait = 2000; i < 4 && !g_r2.stop; i++, wait *= 2) { // a token just made can take a moment
+        if (i && !wait_unless(&g_r2.stop, (u32)wait)) break;
+        s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+        if (s != 401 && s != 403) break;
+    }
     if (!r2_ok(s)) return r2_rm_stop(s, resp, "reading the account's alerts");
     i64 len = (i64)strlen(resp);
     for (i32 i = 0; i < 1000; i++) {
@@ -414,7 +431,7 @@ static bool r2_rm_alert(const R2Conf &c, const char *token)
 }
 
 // Rekodr's keys: the one in use (c.access), any other with the name Rekodr gives its own (r2_token_body), left by
-// an earlier sign-in, and the view links' (r2_view_token_name).
+// an earlier sign-in, the view links' (r2_view_token_name), and a budget alert's one left by a step that stopped.
 static bool r2_rm_keys(const R2Conf &c, const char *bearer)
 {
     char path[128], ans[2048], name[128];
@@ -427,6 +444,7 @@ static bool r2_rm_keys(const R2Conf &c, const char *bearer)
     bool all = r2_drop_tokens(bearer, name, c.access);
     r2_view_token_name(c.bucket, name, sizeof name);
     all = r2_drop_tokens(bearer, name, "") && all;
+    all = r2_drop_tokens(bearer, APP_NAME " budget alert", "") && all;
     if (!all) log_line("r2: couldn't delete every older key of Rekodr's");
     return true;
 }
@@ -460,10 +478,10 @@ static bool r2_run_remove(const R2Task &t)
         r2_rm_at((u8)step, 0, 0);
         switch (step) {
         case R2_RM_SAVE: ok = !save || r2_rm_save(c, t.file); break;
-        case R2_RM_WORKER: ok = r2_rm_worker(c, token); break;
+        case R2_RM_WORKER: ok = r2_rm_worker(c, bearer); break;
         case R2_RM_FILES: ok = r2_rm_files(c); break;
         case R2_RM_BUCKET: ok = r2_rm_bucket(c, bearer, save, &marked); break;
-        case R2_RM_ALERT: ok = r2_rm_alert(c, token); break;
+        case R2_RM_ALERT: ok = r2_rm_alert(c, bearer); break;
         case R2_RM_KEYS: ok = r2_rm_keys(c, bearer); break;
         }
     }

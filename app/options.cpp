@@ -3768,14 +3768,14 @@ static void opt_reads_row()
     opt_row_end();
 }
 
-// The clip pages' Worker requests today (UTC, every Worker of the account) as a bar of R2_PAGES_PAUSE, where r2.cpp
-// turns the pages' address off until the day ends; its dim line says so, or warns when the account has Workers Paid
+// The clip pages' Worker's requests today (UTC) as a bar of R2_WORKER_DAY_CAP, where the Worker rests until the day
+// ends; its dim line says so, or warns when the account has Workers Paid
 static void opt_pages_row()
 {
     R2Usage u = r2_usage();
-    bool known = r2_ready() && u.worker_requests >= 0;
+    bool known = r2_ready() && u.worker_requests >= 0, resting = known && u.worker_requests > R2_WORKER_DAY_CAP;
     opt_row_begin("Page requests today",
-                  u.pages_off ? "Clip pages are off until 00:00 UTC" :
+                  resting ? "Clip pages are resting until 00:00 UTC" :
                   u.workers_paid ? "Your account has Workers Paid: requests past its allowance are billed"
                                  : "Clip pages pause at the limit, until 00:00 UTC",
                   opt_wide_w());
@@ -3783,8 +3783,8 @@ static void opt_pages_row()
     opt_bar_frame(&a, &z);
     char got[24], cap[24], t[64];
     if (known) {
-        f32 f = fminf(1.f, (f32)((f64)u.worker_requests / R2_PAGES_PAUSE));
-        u32 col = u.pages_off ? COL_RED : f > 0.8f ? COL_WARN : COL_BLUE;
+        f32 f = fminf(1.f, (f32)((f64)u.worker_requests / R2_WORKER_DAY_CAP));
+        u32 col = resting ? COL_RED : f > 0.8f ? COL_WARN : COL_BLUE;
         if (f > 0)
             ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(a.x + fmaxf(dp(3), (z.x - a.x) * f), z.y), col32(col),
                                                       dp(3));
@@ -3793,7 +3793,7 @@ static void opt_pages_row()
     else if (u.worker_requests < 0) str_set(t, "Not read yet");
     else {
         r2_fmt_reads(u.worker_requests, got, sizeof got);
-        r2_fmt_reads(R2_PAGES_PAUSE, cap, sizeof cap);
+        r2_fmt_reads(R2_WORKER_DAY_CAP, cap, sizeof cap);
         snprintf(t, sizeof t, "%s of %s", got, cap);
     }
     opt_bar_value(z, t, COL_DIM);
@@ -4864,7 +4864,7 @@ static void r2_remove_popup()
                                             : "Removing...");
     ImGui::Dummy(ImVec2(0, dp(6)));
     static const struct { const char *icon, *what; } STEPS[R2_RM_STEPS] = {
-        {ICON_SAVE, "Saving clips to this PC"}, {ICON_SERVER, "Worker"}, {ICON_VIDEO, "Clips in the storage bucket"},
+        {ICON_SAVE, "Saving clips to this PC"}, {ICON_VIDEO, "Clips in the storage bucket"}, {ICON_SERVER, "Worker"},
         {ICON_FOLDER, "Storage bucket"}, {ICON_SLIDERS, "Budget alert"}, {ICON_LINK, "Key and sign-in"},
     };
     f32 rh = dp(34);

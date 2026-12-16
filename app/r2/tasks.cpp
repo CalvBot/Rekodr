@@ -1,86 +1,79 @@
 // Links, included by rekodr.cpp after r2.cpp, which says how they work.
 
 // ---------------------------------------------------------------------------------------------------------------
-// The worker thread and its tasks: the cost guard and usage, the Worker's redeploys, pausing, the pages' re-stamps
-// (titles, emoji, markers), the sign-in's thread, the queue, and r2_stop
+// The worker thread and its tasks: the cost guard and usage, the Worker's changes after a sign-in, pausing, the
+// pages' re-stamps (titles, emoji, markers), the sign-in's thread, the queue, and r2_stop
 
-// Takes the custom domains the player added to the clip pages' Worker off it: they would keep serving past the
-// day's cap, and on Workers Paid each of those requests is billed. Each one taken off is logged; the player can add
-// it again in Cloudflare.
-static void r2_domains_off(const R2Conf &c, const char *token)
-{
-    static char ids[100][72], hosts[100][256], resp[1 << 16];
-    char path[200], ans[2048];
-    u32 s;
-    i32 n = r2_worker_domains(c, token, ids, hosts, 100, &s, resp, sizeof resp);
-    if (n < 0) log_line("r2: couldn't read the clip pages' Worker's domains (%u)", s);
-    for (i32 i = 0; i < n; i++) {
-        snprintf(path, sizeof path, "/accounts/%s/workers/domains/%s", c.account, ids[i]);
-        u32 d = r2_cf("DELETE", path, token, 0, ans, sizeof ans);
-        if (r2_ok(d) || d == 404) log_line("r2: took the domain %s off the clip pages' Worker for the day's requests",
-                                           hosts[i]);
-        else log_line("r2: couldn't take the domain %s off the clip pages' Worker (%u)", hosts[i], d);
-    }
-}
+static bool worker_release_installed();                                                     // workerupd.cpp
+static bool worker_release_redeploy(const R2Conf &c, const char *bearer, char *why, i32 cap); // workerupd.cpp
+static bool worker_release_install(const char *bearer, char *why, i32 cap);                  // workerupd.cpp
 
-// Turns the Worker's address off while every Worker of the account together has made R2_PAGES_PAUSE requests this
-// UTC day (`requests`, -1 not known), and on again once a new day's count is below it; custom domains on the Worker
-// are taken off with it (r2_domains_off). Cloudflare is asked only when that differs from what was last set, and
-// once after the start or a setup.
-static void r2_pages_guard(const R2Task &t, i64 requests, i64 ours)
+// A change to the Worker waits for a sign-in (R2_WJ_*): noted, and asked for at once when it wasn't waiting yet.
+static void r2_wjob_ask(u8 job)
 {
-    if (requests < 0) return;
-    bool off = r2_pages_pause(requests);
-    AcquireSRWLockShared(&g_r2.lock);
-    i8 was = g_r2.pages;
-    ReleaseSRWLockShared(&g_r2.lock);
-    if (was == (off ? -1 : 1)) return;
-    if (off) r2_domains_off(t.conf, t.token);
-    char path[160], resp[2048];
-    snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/subdomain", t.conf.account, R2_WORKER_NAME);
-    u32 s = r2_cf("POST", path, t.token, off ? "{\"enabled\":false,\"previews_enabled\":false}" :
-                  "{\"enabled\":true,\"previews_enabled\":false}", resp, sizeof resp);
-    if (!r2_ok(s)) {
-        char msg[200] = "";
-        if (s) r2_cf_error(resp, msg, sizeof msg);
-        log_line("r2: couldn't turn the clip pages' address %s (%u): %s", off ? "off" : "on", s, msg);
-        // A failed turn-off, or turn-on after one, is tried again with the next usage read. A first turn-on that
-        // fails isn't: the address is on since the Worker went up, unless the Worker never did.
-        if (!off && was == 0) {
-            AcquireSRWLockExclusive(&g_r2.lock);
-            g_r2.pages = 1;
-            ReleaseSRWLockExclusive(&g_r2.lock);
-        }
-        return;
-    }
-    if (off || was < 0)
-        log_line("r2: the account's Workers made %lld requests today (UTC), %lld of them Rekodr's: clip pages %s",
-                 requests, ours, off ? "are off until 00:00 UTC" : "are back on");
     AcquireSRWLockExclusive(&g_r2.lock);
-    g_r2.pages = off ? -1 : 1;
-    g_r2.gen++;
+    bool asked = (g_r2.wjobs & job) != 0;
+    g_r2.wjobs |= job;
+    if (!asked) g_r2.wwhy[0] = 0;
     ReleaseSRWLockExclusive(&g_r2.lock);
-    r2_post(R2_EV_USAGE, 0);
+    if (asked) return;
+    log_line("r2: the clip pages' Worker needs a sign-in (%s)", job == R2_WJ_APP       ? "the app's update"
+                                                                : job == R2_WJ_RELEASE ? "a release"
+                                                                : job == R2_WJ_RECOUNT ? "the account's plan"
+                                                                                       : "a new name");
+    r2_post(R2_EV_WJOB, R2_WJE_ASKED);
 }
 
-static bool worker_release_installed();                                                    // workerupd.cpp
-static bool worker_release_redeploy(const R2Conf &c, const char *token, char *why, i32 cap); // workerupd.cpp
-
-// Deploys the code running on the Worker again, so its day count follows the account's plan (r2_worker_deploy
-// decides): the installed release (worker_release_installed) or the app's own.
-static void r2_worker_recount(const R2Conf &c)
+// Why the Worker's changes `jobs` need a sign-in, in a line for the player.
+static const char *r2_wjob_reason(u8 jobs)
 {
-    static char token[1024];
-    char why[300] = APP_NAME " has no key for the bucket";
+    if (jobs & R2_WJ_APP) return APP_NAME " was updated: sign in to Cloudflare once to update them too";
+    if (jobs & R2_WJ_RELEASE) return "A new version is out: sign in to Cloudflare once to put it up";
+    return "Your Cloudflare plan changed: sign in to Cloudflare once to set them up for it";
+}
+
+// The Worker changes waiting for a sign-in, and whether one is running for them.
+static u8 r2_wjobs(bool *signing)
+{
+    AcquireSRWLockShared(&g_r2.lock);
+    u8 jobs = g_r2.wjobs;
+    if (signing) *signing = g_r2.wsigning;
+    ReleaseSRWLockShared(&g_r2.lock);
+    return jobs;
+}
+
+// The sign-in for the Worker's changes ended without making them: `why` for the player. A rename shows it in the
+// address window.
+static void r2_wjob_failed(const char *why)
+{
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.wsigning = false;
+    str_set(g_r2.wwhy, why);
+    bool rename = (g_r2.wjobs & R2_WJ_RENAME) != 0;
+    if (rename) {
+        g_r2.wjobs &= (u8)~R2_WJ_RENAME;
+        g_r2.address.state = R2_ADDR_FAILED;
+        str_set(g_r2.address.why, why);
+        g_r2.address.retry = true;
+    }
+    bool others = g_r2.wjobs != 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    log_line("r2: the sign-in for the clip pages' Worker didn't make its changes: %s", why);
+    r2_post(others ? R2_EV_WJOB : R2_EV_STATUS, R2_WJE_FAILED);
+}
+
+// Deploys the code running on the Worker again with `bearer`, so its day count follows the account's plan
+// (r2_worker_deploy decides): the installed release (worker_release_installed) or the app's own.
+static bool r2_worker_recount(const R2Conf &c, const char *bearer, char *why, i32 cap)
+{
     R2WorkerPart parts[2];
     bool ok = false;
-    if (r2_token_get(token, sizeof token)) {
-        if (worker_release_installed()) ok = worker_release_redeploy(c, token, why, sizeof why);
-        else if (r2_worker_bundled(parts)) ok = r2_worker_deploy(c, token, parts, 2, false, why, sizeof why);
-    }
-    SecureZeroMemory(token, sizeof token);
+    if (worker_release_installed()) ok = worker_release_redeploy(c, bearer, why, cap);
+    else if (r2_worker_bundled(parts)) ok = r2_worker_deploy(c, bearer, parts, 2, false, why, cap);
+    else snprintf(why, cap, APP_NAME " is missing the clip pages' Worker: reinstall it");
     if (ok) log_line("r2: the clip pages' Worker deployed again for the account's plan");
     else log_line("r2: couldn't deploy the clip pages' Worker again for the account's plan: %s", why);
+    return ok;
 }
 
 // The bucket's storage and requests this month, from Cloudflare's analytics, read with the bucket's token (made at
@@ -147,7 +140,6 @@ static void r2_run_usage(const R2Task &t)
         g_r2.gen++;
         ReleaseSRWLockExclusive(&g_r2.lock);
         r2_post(R2_EV_USAGE, 0);
-        r2_pages_guard(t, f.worker_requests, f.rekodr_requests);
     } else if (r2_api_rejected(s, resp)) {
         r2_lose(t.conf, "Cloudflare turned the key away reading usage");
         return;
@@ -204,7 +196,7 @@ static void r2_run_usage(const R2Task &t)
         g_r2.gen++;
         ReleaseSRWLockExclusive(&g_r2.lock);
         r2_post(R2_EV_USAGE, 0);
-        if (r2_count_deployed(t.conf) != (plan == 0 ? 1 : 0)) r2_worker_recount(t.conf);
+        if (r2_count_deployed(t.conf) != (plan == 0 ? 1 : 0)) r2_wjob_ask(R2_WJ_RECOUNT);
     }
 
     // The bucket's storage class and rules with the billing (r2_bucket_ia), and the account's name, asked once a
@@ -229,74 +221,50 @@ static void r2_run_usage(const R2Task &t)
     SecureZeroMemory(bearer, sizeof bearer);
 }
 
-// Pauses or resumes a share by moving its file in the bucket: a server-side copy to the other name, then a delete
-// of the first. Paused, the file is under a new random name, so the link stops answering; a preview page's picture
-// moves with it, and the page is written again without the clip (paused) or with it. A file that isn't in the bucket
-// (deleted outside Rekodr, or a bucket set up again) marks the link removed, with no error.
+// Pauses or resumes a share. The file stays where it is: a pause puts its mark beside it (r2_paused_key), for which
+// the Worker answers 404 for the clip's files, and a resume deletes the mark. A preview page is written again without
+// the clip (paused) or with it.
 static void r2_run_move(const R2Task &t)
 {
     bool pause = t.kind == R2_T_PAUSE;
-    char from[R2_KEY_MAX] = "", to[R2_KEY_MAX] = "";
     R2Share share = {};
     AcquireSRWLockExclusive(&g_r2.lock);
     i32 i = r2_find_locked(t.key);
     bool go = i >= 0 && r2_in_bucket(g_r2.shares[i]) && (g_r2.shares[i].paused != 0) != pause;
     if (go) share = g_r2.shares[i];
-    if (go && pause) {
-        str_set(from, g_r2.shares[i].key);
-        r2_new_key(to);
-    } else if (go) {
-        str_set(from, g_r2.shares[i].hidden);
-        str_set(to, g_r2.shares[i].key);
-    }
     if (i >= 0 && !go) g_r2.shares[i].moving = false;
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (!go) {
         r2_post(R2_EV_HISTORY, 0);
         return;
     }
-    char resp[2048], why[256] = "";
-    u32 status = r2_send(t.conf, "PUT", to, "", R2Body{}, 0, resp, sizeof resp, 0, 0, 0, from);
-    bool ok = r2_ok(status) && !strstr(resp, "<Error>"); // a copy can fail with a 200 and an error body
-    bool gone = !ok && r2_source_gone(status, resp);
-    if (ok && !r2_delete_object(t.conf, from)) {
-        r2_delete_object(t.conf, to); // the first is still there: as it was
-        ok = false;
-        snprintf(why, sizeof why, "the token can't delete from %s", t.conf.bucket);
-    } else if (!ok) r2_why(status, resp, t.conf, why, sizeof why);
-    if (ok && share.social == 1) { // the small copy goes with the file
-        char from_s[R2_KEY_MAX], to_s[R2_KEY_MAX];
-        r2_social_key(from, from_s);
-        r2_social_key(to, to_s);
-        status = r2_send(t.conf, "PUT", to_s, "", R2Body{}, 0, resp, sizeof resp, 0, 0, 0, from_s);
-        if (r2_ok(status) && !strstr(resp, "<Error>")) r2_delete_object(t.conf, from_s);
-        else log_line("r2: couldn't move the small copy of %s (%u)", t.key, status);
+    char mark[R2_KEY_MAX], resp[2048], why[256] = "";
+    r2_paused_key(share.key, mark);
+    bool ok;
+    if (pause) {
+        u32 status = r2_send(t.conf, "PUT", mark, "", R2Body{}, "text/plain", resp, sizeof resp);
+        ok = r2_ok(status);
+        if (!ok) r2_why(status, resp, t.conf, why, sizeof why);
+    } else {
+        ok = r2_delete_object(t.conf, mark);
+        if (!ok) snprintf(why, sizeof why, "the mark beside the clip wasn't deleted");
     }
-    if (ok && share.page_w) { // the picture goes with the file; the page stops or starts playing it
-        char pic_from[R2_KEY_MAX], pic_to[R2_KEY_MAX];
-        r2_thumb_key(from, pic_from);
-        r2_thumb_key(to, pic_to);
-        status = r2_send(t.conf, "PUT", pic_to, "", R2Body{}, 0, resp, sizeof resp, 0, 0, 0, pic_from);
-        if (r2_ok(status) && !strstr(resp, "<Error>")) r2_delete_object(t.conf, pic_from);
-        if (!r2_put_page(t.conf, share, pause)) log_line("r2: couldn't rewrite the page of %s", t.key);
-    }
+    if (ok && share.page_w && !r2_put_page(t.conf, share, pause))
+        log_line("r2: couldn't rewrite the page of %s", t.key);
 
     AcquireSRWLockExclusive(&g_r2.lock);
     i = r2_find_locked(t.key);
     if (i >= 0) {
         R2Share &sh = g_r2.shares[i];
         sh.moving = false;
-        if (gone) r2_mark_gone(sh);
         if (ok) {
             sh.paused = pause ? t.pause : 0;
-            str_set(sh.hidden, pause ? to : "");
             if (t.pause == 2 || (!pause && t.pause == 1)) sh.pause_us = now_us();
         }
         r2_save_locked();
     }
     ReleaseSRWLockExclusive(&g_r2.lock);
-    if (gone) log_line("r2: %s isn't in the bucket, marked removed", t.key);
-    else if (ok)
+    if (ok)
         log_line("r2: %s %s%s", pause ? "paused" : "resumed", t.key,
                  !pause ? "" : t.pause == 2 ? " (too many reads in a day)" : t.pause == 3 ? " (the month's reads)" : "");
     else {
@@ -355,9 +323,9 @@ static bool r2_pages_stamp(char out[65])
     return ok;
 }
 
-// At start: the Worker made this copy's when the code deployed there is another (r2_worker_mark) and no release
-// from the feed stands in its place (worker_release_installed), keeping its secrets; and when the pages' data is
-// made another way than it was last written (r2_pages_stamp, kept in
+// At start: a sign-in is asked for (r2_wjob_ask) when the code deployed on the Worker is another than this copy's
+// (r2_worker_mark) and no release from the feed stands in its place (worker_release_installed); and when the pages'
+// data is made another way than it was last written (r2_pages_stamp, kept in
 // <config_dir>\pages.txt beside the bucket's name), every page's data written again, once.
 static void r2_run_worker(const R2Task &t)
 {
@@ -365,15 +333,8 @@ static void r2_run_worker(const R2Task &t)
     char line[256];
     Path wfile = path_join(g_app.paths.config_dir, L"worker.txt");
     if (!worker_release_installed() && r2_worker_bundled(parts) &&
-        r2_worker_line(t.conf, parts, 2, line, sizeof line) && !r2_file_holds(wfile, line)) {
-        static char token[256];
-        char why[300] = APP_NAME " has no key for the bucket";
-        if (r2_token_get(token, sizeof token) && r2_worker_deploy(t.conf, token, parts, 2, false, why, sizeof why)) {
-            r2_worker_mark(t.conf, parts, 2);
-            log_line("r2: the clip pages' Worker updated");
-        } else log_line("r2: couldn't update the clip pages' Worker: %s", why);
-        SecureZeroMemory(token, sizeof token);
-    }
+        r2_worker_line(t.conf, parts, 2, line, sizeof line) && !r2_file_holds(wfile, line))
+        r2_wjob_ask(R2_WJ_APP);
     bool pages = false;
     AcquireSRWLockShared(&g_r2.lock);
     for (i32 i = 0; i < g_r2.count && !pages; i++) pages = r2_in_bucket(g_r2.shares[i]) && g_r2.shares[i].page_w;
@@ -398,6 +359,52 @@ static void r2_run_worker(const R2Task &t)
     }
     if (!failed && !g_r2.stop && !write_whole_file(file.s, want)) log_line("r2: couldn't write pages.txt");
     log_line("r2: %d page(s) written again as pages are now made, %d failed", done, failed);
+}
+
+// The Worker's changes waiting for a sign-in (g_r2.wjobs), made with its access token `bearer`: a new name (the
+// address window says how it went), a release from the feed, the app's own Worker, and the count for the account's
+// plan. Each one made is cleared; one that failed stays, and its toast says why and can sign in again.
+static void r2_run_wjobs(const R2Task &t, const char *bearer)
+{
+    AcquireSRWLockShared(&g_r2.lock);
+    u8 jobs = g_r2.wjobs;
+    char name[64];
+    str_set(name, g_r2.wname);
+    ReleaseSRWLockShared(&g_r2.lock);
+    u8 done = 0;
+    char why[300] = "";
+    if (jobs & R2_WJ_RENAME) {
+        static R2Task a;
+        a = {};
+        a.conf = t.conf;
+        str_set(a.token, bearer);
+        str_set(a.key, name);
+        r2_run_address(a);
+        SecureZeroMemory(&a, sizeof a);
+        done |= R2_WJ_RENAME;
+    }
+    if ((jobs & R2_WJ_RELEASE) && worker_release_install(bearer, why, sizeof why)) done |= R2_WJ_RELEASE;
+    if ((jobs & R2_WJ_APP) && !why[0]) {
+        R2WorkerPart parts[2];
+        if (worker_release_installed()) done |= R2_WJ_APP;
+        else if (!r2_worker_bundled(parts)) snprintf(why, sizeof why, APP_NAME " is missing the clip pages' Worker");
+        else if (r2_worker_deploy(t.conf, bearer, parts, 2, false, why, sizeof why)) {
+            r2_worker_mark(t.conf, parts, 2);
+            log_line("r2: the clip pages' Worker updated");
+            done |= R2_WJ_APP | R2_WJ_RECOUNT; // the deploy counts for the plan as it is
+        }
+    }
+    if ((jobs & R2_WJ_RECOUNT) && !(done & R2_WJ_RECOUNT) && !why[0] &&
+        r2_worker_recount(t.conf, bearer, why, sizeof why))
+        done |= R2_WJ_RECOUNT;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.wjobs &= (u8)~done;
+    g_r2.wsigning = false;
+    str_set(g_r2.wwhy, why);
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (why[0]) r2_post(R2_EV_WJOB, R2_WJE_FAILED);
+    else if (done & (u8)~R2_WJ_RENAME) r2_post(R2_EV_WJOB, R2_WJE_DONE);
+    else r2_post(R2_EV_STATUS, 0);
 }
 
 // A clip renamed: its file moved from `from` to `to` (the same path for a new display name), and `title` the name its
@@ -596,6 +603,19 @@ static void r2_queue_kind(R2TaskKind kind)
 
 // The loopback listener: waits for the browser to come back from Cloudflare's sign-in page, answers it with a
 // page that says it can be closed, and queues the sign-in task with the code.
+// The sign-in thread's word on how it's going: the setup's status, or for the Worker's changes (R2Task.wjobs) only
+// a failure (r2_wjob_failed).
+static void r2_signin_say(R2SetupState state, const char *fmt, ...)
+{
+    char text[300];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    if (!g_r2.signin.task.wjobs) r2_set_status(state, "%s", text);
+    else if (state == R2_SETUP_FAILED) r2_wjob_failed(text);
+}
+
 static DWORD WINAPI r2_signin_thread(void *)
 {
     WSADATA wsa;
@@ -608,7 +628,7 @@ static DWORD WINAPI r2_signin_thread(void *)
     BOOL excl = TRUE;
     if (ls != INVALID_SOCKET) setsockopt(ls, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&excl, sizeof excl);
     if (ls == INVALID_SOCKET || bind(ls, (sockaddr *)&a, sizeof a) || listen(ls, 4)) {
-        r2_set_status(R2_SETUP_FAILED, "Another program is using port %d: close it and sign in again", CF_OAUTH_PORT);
+        r2_signin_say(R2_SETUP_FAILED, "Another program is using port %d: close it and sign in again", CF_OAUTH_PORT);
         if (ls != INVALID_SOCKET) closesocket(ls);
         WSACleanup();
         return 0;
@@ -621,14 +641,14 @@ static DWORD WINAPI r2_signin_thread(void *)
     bool hinted = false;
     while (!g_r2.signin.cancel && !g_r2.stop) {
         if (now_us() > deadline) {
-            r2_set_status(R2_SETUP_FAILED, "The sign-in took too long: try again");
+            r2_signin_say(R2_SETUP_FAILED, "The sign-in took too long: try again");
             break;
         }
         // Cloudflare shows its own error page for a sign-in it refuses before asking (a private client), and the
         // browser never comes back
         if (!hinted && now_us() - start > CF_SIGNIN_HINT_US && r2_status().state == R2_SETUP_WAITING) {
             hinted = true;
-            r2_set_status(R2_SETUP_WAITING, "No answer yet: Cloudflare's page may show an error");
+            r2_signin_say(R2_SETUP_WAITING, "No answer yet: Cloudflare's page may show an error");
         }
         fd_set fds;
         FD_ZERO(&fds);
@@ -659,14 +679,14 @@ static DWORD WINAPI r2_signin_thread(void *)
         closesocket(s);
         SecureZeroMemory(req, sizeof req);
         if (!ours) continue;
-        if (cb == R2_CB_REFUSED) r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't sign in: %s", code);
-        else if (cb == R2_CB_CANCELLED) r2_set_status(R2_SETUP_FAILED, "The sign-in was cancelled");
+        if (cb == R2_CB_REFUSED) r2_signin_say(R2_SETUP_FAILED, "Cloudflare didn't sign in: %s", code);
+        else if (cb == R2_CB_CANCELLED) r2_signin_say(R2_SETUP_FAILED, "The sign-in was cancelled");
         else {
             static R2Task t;
             t = g_r2.signin.task;
             str_set(t.code, code);
-            r2_set_status(R2_SETUP_BUSY, "Signing in...");
-            if (!r2_queue(t)) r2_set_status(R2_SETUP_FAILED, "Busy: try again in a moment");
+            r2_signin_say(R2_SETUP_BUSY, "Signing in...");
+            if (!r2_queue(t)) r2_signin_say(R2_SETUP_FAILED, "Busy: try again in a moment");
             SecureZeroMemory(&t, sizeof t);
         }
         SecureZeroMemory(code, sizeof code);
@@ -736,7 +756,6 @@ static DWORD WINAPI r2_thread(void *)
         case R2_T_RETITLE: r2_run_retitle(t); break;
         case R2_T_REEMOJI: r2_run_reemoji(t); break;
         case R2_T_REMOVE: r2_run_remove(t); break;
-        case R2_T_ADDRESS: r2_run_address(t); break;
         case R2_T_R2CHECK: r2_run_r2_check(t); break;
         case R2_T_WARM: r2_run_warm(t); break;
         case R2_T_DISCORD: r2_run_discord(t); break;

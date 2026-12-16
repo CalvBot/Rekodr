@@ -13,12 +13,12 @@ static const char *r2_bucket_refuses()
     i64 now = now_us();
     bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
     bool fresh = r2_usage_fresh(g_r2.usage_us, now), billed = r2_billing_fresh(g_r2.billing_us, now);
-    bool charged = g_r2.charged, pages_off = g_r2.pages < 0, ia = g_r2.ia;
+    bool charged = g_r2.charged, ia = g_r2.ia;
     bool writes = g_r2.usage_us && r2_writes_capped(g_r2.fetched.account_writes);
     ReleaseSRWLockShared(&g_r2.lock);
     if (r2_removing()) return "Rekodr is being removed from your Cloudflare";
-    return r2_refuses(keys, capped, fresh, billed, charged, pages_off,
-                      r2_lost(g_app.config.r2_account, g_app.config.r2_bucket), ia, writes);
+    bool lost = r2_lost(g_app.config.r2_account, g_app.config.r2_bucket);
+    return r2_refuses(keys, capped, fresh, billed, charged, lost, ia, writes);
 }
 
 // Share's host rule for a link with no host given (share.cpp): where it goes and the copy's sizes, else why not.
@@ -610,6 +610,8 @@ static i32 r2_links_rebase()
     return moved + made;
 }
 
+static void r2_wjob_sign_in();
+
 static void r2_on_event(const Event &e)
 {
     share_poll();
@@ -626,6 +628,20 @@ static void r2_on_event(const Event &e)
     }
     if (e.a == R2_EV_REMOVED) {
         r2_removed_here();
+        return;
+    }
+    if (e.a == R2_EV_WJOB) {
+        bool signing;
+        u8 jobs = r2_wjobs(&signing) & (u8)~R2_WJ_RENAME; // the address window speaks for a rename
+        if (e.b == R2_WJE_DONE) toast_notice("Clip pages updated", "Your clip pages are up to date", false);
+        else if (e.b == R2_WJE_FAILED && jobs) {
+            char why[200];
+            AcquireSRWLockShared(&g_r2.lock);
+            str_set(why, g_r2.wwhy);
+            ReleaseSRWLockShared(&g_r2.lock);
+            toast_notice_do("Couldn't update your clip pages", why, true, "Try again", r2_wjob_sign_in);
+        } else if (e.b == R2_WJE_ASKED && jobs && !signing)
+            toast_notice_do("Your clip pages need an update", r2_wjob_reason(jobs), false, "Sign in", r2_wjob_sign_in);
         return;
     }
     if (e.a == R2_EV_QUIET) {
@@ -986,8 +1002,9 @@ static void r2_sign_in_cancel()
 }
 
 // Opens Cloudflare's sign-in page in the browser and waits for it to come back to CF_OAUTH_REDIRECT. `alert` sets
-// the budget alert once signed in.
-static void r2_sign_in(bool alert)
+// the budget alert once signed in. With `wjobs` (R2_WJ_*) the sign-in is for the Worker's changes waiting
+// (r2_run_wjobs) and leaves the setup's status as it is.
+static void r2_sign_in(bool alert, u8 wjobs = 0)
 {
     r2_sign_in_cancel();
     AcquireSRWLockExclusive(&g_r2.lock);
@@ -997,6 +1014,7 @@ static void r2_sign_in(bool alert)
     BCryptGenRandom(0, raw, sizeof raw, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     r2_setup_task(&g_r2.signin.task, R2_T_SIGNIN);
     g_r2.signin.task.alert = alert;
+    g_r2.signin.task.wjobs = wjobs;
     base64(raw, 32, g_r2.signin.task.verifier, true);
     SecureZeroMemory(raw, sizeof raw);
     r2_random(g_r2.signin.state, 32);
@@ -1009,9 +1027,24 @@ static void r2_sign_in(bool alert)
              "&state=%s&code_challenge=%s&code_challenge_method=S256",
              CF_OAUTH_CLIENT_ID, redirect, scopes, g_r2.signin.state, challenge);
     InterlockedExchange(&g_r2.signin.cancel, 0);
-    r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
-    log_line("r2: signing in with Cloudflare");
+    if (!wjobs) r2_status_set_now(R2_SETUP_WAITING, "Waiting for Cloudflare in the browser...");
+    log_line("r2: signing in with Cloudflare%s", wjobs ? " for the clip pages' Worker" : "");
     g_r2.signin.thread = thread_start(r2_signin_thread, 0);
+}
+
+// Signs in for the Worker's changes waiting (r2_wjob_ask): the toast's and the top bar's Sign in. Not while a
+// sign-in is already waiting or Rekodr isn't set up. UI thread.
+static void r2_wjob_sign_in()
+{
+    bool signing;
+    u8 jobs = r2_wjobs(&signing);
+    if (!jobs || signing || !r2_ready()) return;
+    if (g_r2.signin.thread && WaitForSingleObject(g_r2.signin.thread, 0) == WAIT_TIMEOUT) return;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.wsigning = true;
+    g_r2.wwhy[0] = 0;
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_sign_in(false, jobs);
 }
 
 // Forgets the setup: the settings it made, the tokens, and the usage read. A sign-in is revoked at Cloudflare, with
@@ -1078,7 +1111,7 @@ static void r2_remove(bool save)
     if (running) return;
     if (r2_removing_step(0, 0) < 0) {
         log_line("r2: removing from Cloudflare%s", save ? ", saving the clips first" : "");
-        r2_removing_mark(save ? R2_RM_SAVE : R2_RM_WORKER, save, false);
+        r2_removing_mark(save ? R2_RM_SAVE : R2_RM_FILES, save, false);
     }
     r2_sign_in_cancel();
     static R2Task t;
@@ -1109,30 +1142,24 @@ static R2Address r2_address()
 
 static void r2_address_failed_now(const char *why);
 
-// Renames the account's workers.dev subdomain (r2_run_address).
+// Renames the account's workers.dev subdomain (r2_run_address) after a sign-in (r2_wjob_sign_in): Rekodr's own
+// token can't.
 static void r2_address_change(const char *name)
 {
-    static R2Task t;
-    r2_setup_task(&t, R2_T_ADDRESS);
-    str_set(t.key, name);
-    if (!t.token[0]) { // no key kept: nothing to rename with
-        log_line("r2: can't rename the workers.dev subdomain: no API token kept");
-        r2_address_failed_now("Couldn't save the name. Try again.");
+    bool signing;
+    r2_wjobs(&signing);
+    if (signing) {
+        r2_address_failed_now("A sign-in is waiting in your browser: finish it, then try again.");
         return;
     }
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.address.state = R2_ADDR_SAVING;
     g_r2.address.why[0] = 0;
+    str_set(g_r2.wname, name);
+    g_r2.wjobs |= R2_WJ_RENAME;
     ReleaseSRWLockExclusive(&g_r2.lock);
-    log_line("r2: renaming the workers.dev subdomain to %s", name);
-    if (!r2_queue(t)) {
-        AcquireSRWLockExclusive(&g_r2.lock);
-        g_r2.address.state = R2_ADDR_FAILED;
-        str_set(g_r2.address.why, "Busy: try again in a moment");
-        g_r2.address.retry = true;
-        ReleaseSRWLockExclusive(&g_r2.lock);
-    }
-    SecureZeroMemory(&t, sizeof t);
+    log_line("r2: renaming the workers.dev subdomain to %s, after a sign-in", name);
+    r2_wjob_sign_in();
 }
 
 // Done with the address window; `ask` shows it again (`show setup-sharing-address`), with `sample` as the subdomain
@@ -1276,8 +1303,7 @@ static R2Usage r2_usage()
     u.account_reads = u.usage_us ? g_r2.fetched.account_reads : -1;
     u.capped = r2_capped(u.account_reads, g_app.config.r2_read_cap);
     u.charged = g_r2.charged;
-    u.worker_requests = u.usage_us ? g_r2.fetched.worker_requests : -1;
-    u.pages_off = g_r2.pages < 0;
+    u.worker_requests = u.usage_us ? g_r2.fetched.rekodr_requests : -1;
     u.workers_paid = g_r2.workers_paid;
     u.limit_bytes = r2_cap_locked();
     u.other_bytes = r2_others_locked();

@@ -72,6 +72,7 @@ struct Toast {
     bool      failed;             // Save failed: a red tile with an X
     wchar_t   action[24];         // a notice's one button (toast_notice_action), "" for none
     char      url[200];           // and the page it opens
+    void    (*act)();             // or what it does (toast_notice_do)
     bool      pill;               // small Clip saved: a pill, drawn by toast_pill_paint (the window is layered)
     u8        sharing;            // Clip saved's Share: TSH_* below
     u32       share;              // its share_start job
@@ -778,9 +779,11 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP: {
         i32 k = toast_hit(t, lp);
-        if (saved && t.action[0]) { // a notice's button opens its page, or with "copy:" puts the rest on the clipboard
+        if (saved && t.action[0]) { // a notice's button runs its act, opens its page, or with "copy:" puts the
+                                    // rest on the clipboard
             toast_hide(t);
-            if (k == TP_MAIN && !strncmp(t.url, "copy:", 5)) clipboard_text(t.url + 5);
+            if (k == TP_MAIN && t.act) t.act();
+            else if (k == TP_MAIN && !strncmp(t.url, "copy:", 5)) clipboard_text(t.url + 5);
             else if (k == TP_MAIN) open_url(t.url);
         } else if (saved) {
             if (k == TP_MAIN && t.sharing == TSH_NONE) { // Share, in place
@@ -1207,6 +1210,7 @@ static void toast_notice_action(const char *title, const char *text, bool failed
     t.failed = failed;
     utf8_to_wide(t.brief ? "" : action, t.action, COUNT(t.action));
     str_set(t.url, t.brief ? "" : url);
+    t.act = 0;
     toast_set_pill(t, false);
     toast_set_art(t, "");
     t.sharing = TSH_NONE;
@@ -1219,6 +1223,13 @@ static void toast_notice_action(const char *title, const char *text, bool failed
     t.open = true;
     ShowWindow(t.hwnd, SW_SHOWNOACTIVATE);
     toast_countdown(t, failed ? TOAST_LIFE_FAILED : TOAST_LIFE_CLIP);
+}
+
+// A notice whose one button `action` calls `act` (UI thread).
+static void toast_notice_do(const char *title, const char *text, bool failed, const char *action, void (*act)())
+{
+    toast_notice_action(title, text, failed, action, "");
+    g_toast_saved.act = act;
 }
 
 static void toast_notice(const char *title, const char *text, bool failed)

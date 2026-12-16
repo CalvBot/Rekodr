@@ -21,6 +21,15 @@ static void r2_thumb_key(const char *key, char out[R2_KEY_MAX])
     snprintf(out, R2_KEY_MAX, "%s/thumb.jpg", dir);
 }
 
+// A paused share's mark beside its file: "rekodr/<id>/clip.mp4" -> "rekodr/<id>/paused". While it's there, the
+// Worker answers 404 for the clip's files (clips/worker.js).
+static void r2_paused_key(const char *key, char out[R2_KEY_MAX])
+{
+    char dir[R2_KEY_MAX];
+    r2_page_key(key, dir);
+    snprintf(out, R2_KEY_MAX, "%s/paused", dir);
+}
+
 // Chat apps play the video a page names only when their proxy can fetch all of it; Discord's has played 1 GB.
 // A page names a social copy of the clip, beside it in the bucket, when the clip is bigger than r2_social_bytes()
 // (social_copy_mb, Options' Card video size, 8 MB to SOCIAL_COPY_MAX_MB), over 1080p or 1920 wide, or over

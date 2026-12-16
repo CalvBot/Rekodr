@@ -2,7 +2,7 @@
 
 // ---------------------------------------------------------------------------------------------------------------
 // History: <config_dir>\shares.tsv, one share a line, oldest first:
-//   key  version  state  bytes  uploaded_us  lib_key  host  paused  hidden  pause_us  page_w  page_h  url
+//   key  version  state  bytes  uploaded_us  lib_key  host  paused  pause_us  page_w  page_h  url
 //   title  game  path  social  social_w  social_h  seconds  preview  marks
 // state: 0 plays, 1 removed, 2 lost (R2Share.lost).
 
@@ -19,9 +19,9 @@ static bool r2_history_write(const Path &file, const R2Share *s, i32 n)
     FILE *f = _wfopen(part.s, L"wb");
     if (!f) return false;
     for (i32 i = 0; i < n; i++) {
-        fprintf(f, "%s\t%d\t%d\t%lld\t%lld\t%llu\t%d\t%d\t%s\t%lld\t%d\t%d\t", s[i].key, s[i].version,
+        fprintf(f, "%s\t%d\t%d\t%lld\t%lld\t%llu\t%d\t%d\t%lld\t%d\t%d\t", s[i].key, s[i].version,
                 s[i].removed ? 1 : s[i].lost ? 2 : 0, s[i].bytes, s[i].uploaded_us, s[i].lib_key, (int)s[i].host,
-                (int)s[i].paused, s[i].hidden, s[i].pause_us, s[i].page_w, s[i].page_h);
+                (int)s[i].paused, s[i].pause_us, s[i].page_w, s[i].page_h);
         r2_tsv_field(f, s[i].url, false);
         r2_tsv_field(f, s[i].title, false);
         r2_tsv_field(f, s[i].game, false);
@@ -42,16 +42,16 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max)
     for (char *line = text; line && *line && n < max;) {
         char *next = strchr(line, '\n');
         if (next) *next++ = 0;
-        char *f[24] = {}; // a row has 23 fields: one with more or fewer is refused, never read shifted
+        char *f[23] = {}; // a row has 22 fields: one with more or fewer is refused, never read shifted
         i32 count = 0;
-        for (char *p = line; count < 24;) {
+        for (char *p = line; count < 23;) {
             f[count++] = p;
             char *tab = strchr(p, '\t');
             if (!tab) break;
             *tab = 0;
             p = tab + 1;
         }
-        if (count == 23 && strlen(f[0]) < R2_KEY_MAX && strlen(f[8]) < R2_KEY_MAX &&
+        if (count == 22 && strlen(f[0]) < R2_KEY_MAX &&
             atoi(f[6]) >= 0 && atoi(f[6]) < HOST_COUNT) {
             R2Share &s = out[n++];
             s = {};
@@ -64,26 +64,25 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max)
             s.lib_key = _strtoui64(f[5], 0, 10);
             s.host = (LinkHost)atoi(f[6]);
             s.paused = (u8)atoi(f[7]);
-            str_set(s.hidden, f[8]);
-            s.pause_us = _atoi64(f[9]);
-            if (s.paused > 3 || (s.paused && !s.hidden[0])) s.paused = 0;
-            s.page_w = atoi(f[10]);
-            s.page_h = atoi(f[11]);
+            s.pause_us = _atoi64(f[8]);
+            if (s.paused > 3) s.paused = 0;
+            s.page_w = atoi(f[9]);
+            s.page_h = atoi(f[10]);
             if (s.page_w <= 0 || s.page_h <= 0) s.page_w = s.page_h = 0;
-            str_set(s.url, f[12]);
-            str_set(s.title, f[13]);
-            str_set(s.game, f[14]);
-            str_set(s.path, f[15]);
-            s.social = (i8)atoi(f[16]);
-            s.social_w = atoi(f[17]);
-            s.social_h = atoi(f[18]);
-            s.seconds = (f32)atof(f[19]);
-            s.preview = (f32)atof(f[20]);
-            s.expires_us = _atoi64(f[21]);
+            str_set(s.url, f[11]);
+            str_set(s.title, f[12]);
+            str_set(s.game, f[13]);
+            str_set(s.path, f[14]);
+            s.social = (i8)atoi(f[15]);
+            s.social_w = atoi(f[16]);
+            s.social_h = atoi(f[17]);
+            s.seconds = (f32)atof(f[18]);
+            s.preview = (f32)atof(f[19]);
+            s.expires_us = _atoi64(f[20]);
             if (s.expires_us < 0) s.expires_us = 0;
-            char *cr = strchr(f[22], '\r');
+            char *cr = strchr(f[21], '\r');
             if (cr) *cr = 0;
-            str_set(s.marks, f[22]);
+            str_set(s.marks, f[21]);
             if (s.social < -1 || s.social > 1 || (s.social == 1 && (s.social_w <= 0 || s.social_h <= 0))) s.social = 0;
             s.plays_today = s.plays_month = s.plays_24h = s.views_month = -1;
         }
@@ -213,21 +212,24 @@ static void r2_coming_note(const char *key, bool add)
     ReleaseSRWLockExclusive(&g_r2_coming_lock);
 }
 
-// The share a name in the bucket belongs to: its file (where it is now), and with a page, the page and picture.
+// The share a name in the bucket belongs to: its file, its pause mark (r2_paused_key), and with a page, the page and
+// picture.
 static i32 r2_find_object_locked(const char *name)
 {
     for (i32 i = 0; i < g_r2.count; i++) {
         const R2Share &s = g_r2.shares[i];
-        if (!strcmp(s.key, name) || (s.paused && !strcmp(s.hidden, name))) return i;
+        if (!strcmp(s.key, name)) return i;
         char k[R2_KEY_MAX];
+        r2_paused_key(s.key, k);
+        if (!strcmp(k, name)) return i;
         if (s.social == 1) {
-            r2_social_key(r2_object_key(s), k);
+            r2_social_key(s.key, k);
             if (!strcmp(k, name)) return i;
         }
         if (!s.page_w) continue;
         r2_data_key(s.key, k);
         if (!strcmp(k, name)) return i;
-        r2_thumb_key(r2_object_key(s), k);
+        r2_thumb_key(s.key, k);
         if (!strcmp(k, name)) return i;
     }
     return -1;

@@ -74,7 +74,7 @@ TEST(test_share_cancel)
 
     // A share's set: the clip, its small copy, the picture and the page's data
     g_net = {};
-    T(r2_delete_share(conf, "rekodr/k/clip.mp4", "rekodr/k/clip.mp4", true, true));
+    T(r2_delete_share(conf, "rekodr/k/clip.mp4", true, true));
     T(net_count("DELETE rekodr/k/clip.mp4") == 1 && net_count("DELETE rekodr/k/social.mp4") == 1);
     T(net_count("DELETE rekodr/k/thumb.jpg") == 1 && net_count("DELETE rekodr/k/page.json") == 1);
     T(net_count("DELETE rekodr/k") == 4);
@@ -365,7 +365,6 @@ TEST(test_share_cancel)
     g_r2.fetched.account_reads = 9000000;
     old_link();
     g_r2.shares[0].paused = 3;
-    str_set(g_r2.shares[0].hidden, "rekodr/old/hidden.mp4");
     r2_resume("rekodr/old/clip.mp4");
     T(!g_r2.shares[0].moving && g_r2.shares[0].paused == 3 && g_net.n == 0);
     // Nor while Cloudflare's billing shows R2 charges of a cent or more, with the reads far from the cap
@@ -374,6 +373,24 @@ TEST(test_share_cancel)
     r2_resume("rekodr/old/clip.mp4");
     T(!g_r2.shares[0].moving && g_r2.shares[0].paused == 3 && g_net.n == 0);
     g_r2.charged = false;
+
+    // A pause leaves the file where it is and puts its mark beside it; a resume deletes the mark. Nothing is copied.
+    g_r2.fetched.account_reads = 0;
+    old_link();
+    R2Task mt = {};
+    mt.conf = conf;
+    mt.kind = R2_T_PAUSE;
+    mt.pause = 1;
+    str_set(mt.key, "rekodr/old/clip.mp4");
+    g_r2.shares[0].moving = true;
+    r2_run_move(mt);
+    T(net_count("PUT rekodr/old/paused") == 1 && g_net.n == 1 && g_r2.shares[0].paused == 1);
+    T(!g_r2.shares[0].moving && !strcmp(g_r2.shares[0].key, "rekodr/old/clip.mp4"));
+    g_net = {};
+    mt.kind = R2_T_RESUME;
+    g_r2.shares[0].moving = true;
+    r2_run_move(mt);
+    T(net_count("DELETE rekodr/old/paused") == 1 && g_net.n == 1 && !g_r2.shares[0].paused);
     g_r2.fetched = keep_fetched;
     g_r2.usage_us = keep_usage;
     g_r2.billing_us = keep_billing;

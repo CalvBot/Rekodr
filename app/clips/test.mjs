@@ -157,6 +157,14 @@ T(r.status === 503 && !r.headers.get('Location'), 'no key, no link');
 r = await get(`/${id}/thumb.jpg?dl=1`);
 T(!new URL(r.headers.get('Location')).searchParams.has('response-content-disposition'), 'a picture is no download');
 
+// A paused clip's files answer 404, not a link, while rekodr/<id>/paused is there
+files['rekodr/Paused0000000000/paused'] = enc('');
+for (const name of ['clip.mp4', 'social.mp4', 'thumb.jpg']) {
+  r = await get(`/Paused0000000000/${name}`);
+  T(r.status === 404 && !r.headers.get('Location') && r.headers.get('Cache-Control') === 'no-store',
+    `a paused clip's ${name} is refused`);
+}
+
 // Setup's check, through the binding
 r = await get('/test-abc.txt');
 T(r.status === 200 && await r.text() === 'rekodr setup test' && r.headers.get('Cache-Control') === 'no-store',
@@ -380,7 +388,7 @@ const listed = await wr.text();
 T(listed.includes('<Key>rekodr/v.mp4</Key><Size>600</Size>') && listed.includes('<IsTruncated>false</IsTruncated>'),
   'the bucket listed');
 
-// Kept across a restart; the day's bytes and the month's writes have caps of their own
+// Kept across a restart; the month's writes have a cap of their own
 gate = new Gate(gstate, wenv);
 T((await put('/_s3/rekodr/d.txt', 397)).status === 200 && (await put('/_s3/rekodr/e.txt', 1)).status === 507,
   'the count survives a restart');
@@ -388,9 +396,6 @@ const s0 = gstore.get('s');
 gstore.set('s', { ...s0, writes: +/const WRITES_CAP = (\d+);/.exec(src)[1] });
 gate = new Gate(gstate, wenv);
 T((await put('/_s3/rekodr/d.txt', 1)).status === 507, "the month's writes cap");
-gstore.set('s', { ...s0, dayBytes: 50e9 });
-gate = new Gate(gstate, wenv);
-T((await put('/_s3/rekodr/d.txt', 1)).status === 507, "the day's bytes cap");
 gstore.set('s', s0);
 gate = new Gate(gstate, { ...wenv, CAP_BYTES: '20000000000' });
 T(gate.cap() === 9.9e9 && new Gate(gstate, { ...wenv, CAP_BYTES: '' }).cap() === 0, 'the cap is never above 9.9 GB');
@@ -432,12 +437,13 @@ const before = wfiles.size;
 wr = await put(`/_s3/rekodr/${L(6)}/clip.mp4`, 990);
 T(wr.status === 507 && (await wr.text()).includes('RekodrBucketFull') && wfiles.size === before,
   'no room even after every link: nothing deleted, refused');
-// The day's and month's caps refuse, and delete nothing
+// The month's writes cap refuses, and deletes nothing
 const s1 = gstore.get('s');
-gstore.set('s', { ...s1, dayBytes: 50e9 });
+gstore.set('s', { ...s1, writes: +/const WRITES_CAP = (\d+);/.exec(src)[1] });
 gate = new Gate(gstate, wenv);
 wr = await put(`/_s3/rekodr/${L(7)}/clip.mp4`, 900);
-T(wr.status === 507 && (await wr.text()).includes('RekodrDayFull') && wfiles.size === before, 'day cap: nothing goes');
+T(wr.status === 507 && (await wr.text()).includes('RekodrWritesFull') && wfiles.size === before,
+  'writes cap: nothing goes');
 gstore.set('s', s1);
 gate = new Gate(gstate, wenv);
 

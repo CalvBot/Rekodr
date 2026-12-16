@@ -281,9 +281,7 @@ TEST(test_r2)
 
     // A bucket that can't take a link says why; the link isn't passed to a free host
     T(!r2_refuses(true, false, true, true, false));
-    T(r2_refuses(true, false, true, true, false, true) &&
-      strstr(r2_refuses(true, false, true, true, false, true), "until 00:00 UTC"));
-    T(strstr(r2_refuses(true, false, true, true, true, true), "R2 charges"));
+    T(strstr(r2_refuses(true, false, true, true, true), "R2 charges"));
     T(r2_refuses(false, false, true, true, false) && strstr(r2_refuses(false, false, true, true, false), "keys"));
     T(r2_refuses(true, true, true, true, false) && strstr(r2_refuses(true, true, true, true, false), "until the 1st"));
     T(r2_refuses(true, false, false, true, false) &&
@@ -291,9 +289,9 @@ TEST(test_r2)
     T(r2_refuses(true, false, true, false, false) &&
       strstr(r2_refuses(true, false, true, false, false), "read your Cloudflare billing"));
     // A bucket on Infrequent Access stops links, after charges; the month's writes near the free million wait
-    T(r2_refuses(true, false, true, true, false, false, false, true) == R2_IA_STOP);
-    T(strstr(r2_refuses(true, false, true, true, true, false, false, true), "R2 charges"));
-    T(strstr(r2_refuses(true, false, true, true, false, false, false, false, true), "month's free writes"));
+    T(r2_refuses(true, false, true, true, false, false, true) == R2_IA_STOP);
+    T(strstr(r2_refuses(true, false, true, true, true, false, true), "R2 charges"));
+    T(strstr(r2_refuses(true, false, true, true, false, false, false, true), "month's free writes"));
     T(!r2_writes_capped(-1) && !r2_writes_capped(899999) && r2_writes_capped(900000));
     // Infrequent Access from Cloudflare's answers about the bucket and its rules: either names it, or it's unknown
     // when one of them wasn't read
@@ -307,7 +305,7 @@ TEST(test_r2)
     T(r2_ia_from(200, std_bucket, 403, "") == -1 && r2_ia_from(0, "", 200, no_rules) == -1);
     T(r2_ia_from(403, "", 200, ia_rules) == 1);
     // A key Cloudflare turned away or a gone bucket: one action, ahead of billing, charges and reads
-    T(r2_refuses(true, false, false, false, true, false, true) == R2_SIGN_IN_AGAIN);
+    T(r2_refuses(true, false, false, false, true, true) == R2_SIGN_IN_AGAIN);
     T(strstr(R2_SIGN_IN_AGAIN, "Sign in to Cloudflare again"));
     T(r2_api_rejected(401, "") &&
       r2_api_rejected(403, "{\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}]}"));
@@ -475,7 +473,6 @@ TEST(test_r2)
     w[1].version = 1;
     w[1].host = HOST_CUSTOM;
     w[0].paused = 2;
-    str_set(w[0].hidden, "rekodr/qrstuvwxyzabcdef/clip.mp4");
     w[0].pause_us = 1795000000000000;
     w[0].page_w = 1920;
     w[0].page_h = 1080;
@@ -494,10 +491,9 @@ TEST(test_r2)
     T(r[0].uploaded_us == w[0].uploaded_us && !r[0].removed && r[0].lost && !r[1].lost && r[0].version == 2);
     T(r[0].lib_key == w[0].lib_key && r[1].removed && !strcmp(r[1].key, "def.mp4"));
     T(r[0].host == HOST_R2 && r[1].host == HOST_CUSTOM);
-    T(r[0].paused == 2 && !strcmp(r[0].hidden, w[0].hidden) && r[0].pause_us == w[0].pause_us && !r[1].paused);
+    T(r[0].paused == 2 && r[0].pause_us == w[0].pause_us && !r[1].paused);
     T(r[0].plays_today == -1 && r[0].plays_month == -1 && r[0].plays_24h == -1);
     T(r[0].page_w == 1920 && r[0].page_h == 1080 && !r[1].page_w && !r[1].page_h);
-    T(!strcmp(r2_object_key(r[0]), w[0].hidden) && !strcmp(r2_object_key(r[1]), "def.mp4"));
     T(r[0].social == 1 && r[0].social_w == 1280 && r[0].social_h == 720 && r[0].seconds == 125.5f);
     T(r[0].preview == 60 && !strcmp(r[0].marks, w[0].marks) && !r[1].marks[0]);
     T(r[1].social == -1 && !r[1].social_w);
@@ -797,14 +793,21 @@ TEST(test_r2)
     T(!strcmp(group, "6a01"));
     T(!r2_parse_perm_group("{\"result\":[{\"id\":\"2efd\",\"name\":\"Other\"}]}", CF_PERM_BUCKET_READ.name, group,
                            sizeof group));
-    // Rekodr's own token: analytics, billing, notifications and Workers on the account, nothing in R2
+    // Rekodr's own token: reading analytics and billing on the account, nothing else: no Workers, alerts or R2
     {
-        char body[1024], acct[COUNT(CF_PERM_ACCOUNT)][40] = {"an", "bi", "no", "wo"};
+        char body[1024], acct[COUNT(CF_PERM_ACCOUNT)][40] = {"an", "bi"};
         r2_token_body(body, sizeof body, "acc1", "clips", acct);
         T(!strcmp(body, "{\"name\":\"" APP_NAME " (clips)\",\"policies\":[{\"effect\":\"allow\",\"resources\":"
                         "{\"com.cloudflare.api.account.acc1\":\"*\"},\"permission_groups\":[{\"id\":\"an\"},"
-                        "{\"id\":\"bi\"},{\"id\":\"no\"},{\"id\":\"wo\"}]}]}"));
-        T(!strstr(body, "r2.bucket"));
+                        "{\"id\":\"bi\"}]}]}"));
+        T(!strstr(body, "r2.bucket") && COUNT(CF_PERM_ACCOUNT) == 2);
+        for (auto &g : CF_PERM_ACCOUNT) T(!strstr(g.name, "Write"));
+        // The budget alert's token, made for one step: notifications and billing on the account
+        char perm[COUNT(CF_PERM_ALERT)][40] = {"no", "bi"};
+        r2_alert_token_body(body, sizeof body, "acc1", perm);
+        T(!strcmp(body, "{\"name\":\"" APP_NAME " budget alert\",\"policies\":[{\"effect\":\"allow\","
+                        "\"resources\":{\"com.cloudflare.api.account.acc1\":\"*\"},\"permission_groups\":["
+                        "{\"id\":\"no\"},{\"id\":\"bi\"}]}]}"));
         // The view links' token: reading the bucket's files, nothing else
         r2_view_token_body(body, sizeof body, "acc1", "clips", "6a01");
         T(!strcmp(body, "{\"name\":\"" APP_NAME " view links (clips)\",\"policies\":[{\"effect\":\"allow\","
@@ -827,10 +830,9 @@ TEST(test_r2)
     T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"workers\":["
                      "{\"sum\":{\"requests\":500},\"dimensions\":{\"scriptName\":\"site\"}},"
                      "{\"sum\":{\"requests\":79000},\"dimensions\":{\"scriptName\":\"rekodr\"}}]}]}}}", &f));
-    T(f.worker_requests == 79500 && f.rekodr_requests == 79000 && !r2_pages_pause(f.worker_requests));
+    T(f.worker_requests == 79500 && f.rekodr_requests == 79000);
     T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"workers\":[]}]}}}", &f));
     T(f.worker_requests == 0 && f.rekodr_requests == 0);
-    T(r2_pages_pause(80000) && !r2_pages_pause(79999));
     // Workers Paid in the subscriptions: a workers rate plan that isn't free; R2's own paid plan isn't it
     T(!r2_parse_workers_paid("{\"result\":[{\"rate_plan\":{\"id\":\"teams_free\"}},"
                              "{\"rate_plan\":{\"id\":\"r2_paid\"}},"
@@ -975,8 +977,8 @@ TEST(test_r2)
     T(!strcmp(o.error, "invalid_grant"));
 }
 
-// The cost guards: the Worker's address goes off at R2_PAGES_PAUSE requests a day and on again below it, asking
-// Cloudflare only on a change; Billable Usage with a cent of R2 charges stops links, and without them lets them go
+// The cost guards: Billable Usage with a cent of R2 charges stops links, and without them lets them go. A usage read
+// never changes the Worker or its address: a Worker that doesn't count for the account's plan waits for a sign-in.
 static i32 g_guard_calls, g_guard_ia, g_guard_dels; // g_guard_ia: 0 Standard, 1 the bucket IA, 2 an IA rule, -1 404
 static u32 g_guard_status;
 static char g_guard_body[128], g_guard_bill[512], g_guard_del[200];
@@ -1020,65 +1022,28 @@ TEST(test_r2_cost_guard)
         snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"no route\"}]}");
         return 404;
     };
-    i8 keep_pages = g_r2.pages;
     bool keep_charged = g_r2.charged, keep_paid = g_r2.workers_paid, keep_ia = g_r2.ia;
     i64 keep_billing = g_r2.billing_us;
     R2Fetched keep_fetched = g_r2.fetched;
+    u8 keep_wjobs = g_r2.wjobs;
 
-    // Not known: nothing asked. The first read turns the address on, and the same side again asks nothing
-    g_guard_calls = 0;
+    // A usage read: Rekodr's Worker's requests are read, a cent of R2 charges stops links, and a Worker deployed with
+    // its day count on an account with Workers Paid waits for a sign-in to deploy again
+    r2_count_mark(t.conf, true);
+    g_guard_calls = g_guard_dels = 0;
     g_guard_status = 200;
-    g_r2.pages = 0;
-    r2_pages_guard(t, -1, 0);
-    T(g_guard_calls == 0 && g_r2.pages == 0);
-    r2_pages_guard(t, 100, 90);
-    T(g_guard_calls == 1 && strstr(g_guard_body, "\"enabled\":true") && g_r2.pages == 1);
-    r2_pages_guard(t, R2_PAGES_PAUSE - 1, 90);
-    T(g_guard_calls == 1);
-    g_guard_dels = 0;
-    r2_pages_guard(t, R2_PAGES_PAUSE, 90);
-    T(g_guard_calls == 2 && strstr(g_guard_body, "\"enabled\":false") && g_r2.pages == -1);
-    // with it, the player's domain on the clip pages' Worker is taken off; another Worker's stays
-    T(g_guard_dels == 1 && !strcmp(g_guard_del, "/workers/domains/d1"));
-    r2_pages_guard(t, R2_PAGES_PAUSE + 5, 90);
-    T(g_guard_calls == 2 && g_guard_dels == 1);
-    // A failed turn-on after a turn-off is asked again with the next read
-    g_guard_status = 500;
-    r2_pages_guard(t, 10, 5);
-    T(g_guard_calls == 3 && g_r2.pages == -1);
-    r2_pages_guard(t, 10, 5);
-    T(g_guard_calls == 4 && g_r2.pages == -1);
-    g_guard_status = 200;
-    r2_pages_guard(t, 10, 5);
-    T(g_guard_calls == 5 && g_r2.pages == 1);
-    // A failed turn-off is asked again too
-    g_guard_status = 500;
-    r2_pages_guard(t, R2_PAGES_PAUSE, 5);
-    T(g_guard_calls == 6 && g_r2.pages == 1);
-    r2_pages_guard(t, R2_PAGES_PAUSE, 5);
-    T(g_guard_calls == 7 && g_r2.pages == 1);
-    // A first turn-on that fails counts as on: the address is on since the Worker went up
-    g_r2.pages = 0;
-    r2_pages_guard(t, 10, 5);
-    T(g_guard_calls == 8 && g_r2.pages == 1);
-    r2_pages_guard(t, 10, 5);
-    T(g_guard_calls == 8);
-
-    // A usage read: the day's 80000 requests turn the address off, and a cent of R2 charges stops links
-    r2_count_mark(t.conf, false);
-    g_guard_status = 200;
-    g_r2.pages = 1;
+    g_r2.wjobs = 0;
     g_r2.charged = false;
     g_r2.billing_us = 0;
     str_set(g_guard_bill, "{\"result\":[{\"ServiceFamilyName\":\"R2\",\"BilledCost\":0.00375},"
                           "{\"ServiceFamilyName\":\"R2\",\"EffectiveCost\":0.00625}],\"success\":true}");
     r2_run_usage(t);
-    T(g_guard_calls == 9 && g_r2.pages == -1 && g_r2.fetched.worker_requests == 80000);
-    T(g_r2.charged && g_r2.billing_us && g_r2.workers_paid);
+    T(g_guard_calls == 0 && g_guard_dels == 0 && g_r2.fetched.rekodr_requests == 80000);
+    T(g_r2.charged && g_r2.billing_us && g_r2.workers_paid && g_r2.wjobs == R2_WJ_RECOUNT);
     // Billing is read once a day: charges gone from it change nothing until then
     str_set(g_guard_bill, "{\"result\":[],\"success\":true}");
     r2_run_usage(t);
-    T(g_r2.charged && g_guard_calls == 9);
+    T(g_r2.charged && g_guard_calls == 0);
     g_r2.billing_us = 0;
     r2_run_usage(t);
     T(!g_r2.charged);
@@ -1096,7 +1061,7 @@ TEST(test_r2_cost_guard)
 
     r2_api_fake = 0;
     DeleteFileW(path_join(g_app.paths.config_dir, L"count.txt").s);
-    g_r2.pages = keep_pages;
+    g_r2.wjobs = keep_wjobs;
     g_r2.charged = keep_charged;
     g_r2.workers_paid = keep_paid;
     g_r2.ia = keep_ia;

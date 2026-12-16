@@ -24,6 +24,8 @@
 // that came with the app, which r2.cpp deploys when the app changes; its checks only read the release, and one
 // flagged as a fix shows "A fix for your clip pages is available" with an Update button that installs it.
 //
+// Rekodr's own token can't deploy a Worker, so an install waits for a sign-in, which the app asks for at once
+// (r2_wjob_ask, R2_WJ_RELEASE); the sign-in fetches the release again and installs it (worker_release_install).
 // Installing deploys the release as the Worker (r2_worker_deploy, the bucket's keys kept) and checks it: /_check
 // answers with the release's version, and one playing clip page, when there is one, loads and looks like a clip
 // page. On a failure the last version that passed goes back (local_dir\worker\good.json, the release as it came,
@@ -74,7 +76,6 @@ struct WorkerRelease {
 struct WorkerUpd {
     HANDLE thread, wake;
     volatile LONG stop;
-    volatile LONG install; // the Update button: install the fix release now
     SRWLOCK lock;          // note and fix
     char note[200];        // the top bar's line after an install, until clicked away
     char fix[32];          // with app updates: a fix release's version, waiting for Update
@@ -466,20 +467,22 @@ static void wu_roll_back(const R2Conf &c, const char *token, const char *failed,
     wu_release_free(&good);
 }
 
-// Deploys and checks a release; on a failure puts the last good version back, never tries this one again here and
-// reports it. The feed's `json` is kept as good.json when it passes.
-static bool wu_install(const WorkerRelease &r, const char *json)
+// Deploys and checks a release with `token`, the sign-in's access token; on a failure puts the last good version
+// back, never tries this one again here and reports it. The feed's `json` is kept as good.json when it passes.
+// False with `why` when it didn't go up or failed its check.
+static bool wu_install(const WorkerRelease &r, const char *json, const char *token, char *why, i32 cap)
 {
     R2Conf c;
-    char token[1024], why[300], running[32];
-    if (!r2_ready() || !r2_conf(&c) || !c.public_url[0] || !r2_token_get(token, sizeof token)) return false;
+    char running[32];
+    if (!r2_ready() || !r2_conf(&c) || !c.public_url[0])
+        return snprintf(why, cap, "Cloudflare sharing isn't set up"), false;
     wu_running(running);
     R2WorkerPart parts[2];
     wu_parts(r, parts);
     log_line("worker: installing %s over %s", r.version, running);
     bool ok = false;
-    if (!wu_deploy(c, token, parts, why, sizeof why)) {
-        // Nothing changed on the account: the Worker running stays, and the next check tries again
+    if (!wu_deploy(c, token, parts, why, cap)) {
+        // Nothing changed on the account: the Worker running stays, and the next sign-in tries again
         log_line("worker: couldn't deploy %s: %s", r.version, why);
         wu_report(r.version, running, "deploy", 0);
     } else {
@@ -503,27 +506,35 @@ static bool wu_install(const WorkerRelease &r, const char *json)
             char back_to[32];
             wu_roll_back(c, token, r.version, back_to);
             wu_report(r.version, back_to, check, status);
+            snprintf(why, cap, "the new version failed its check, so %s went back", back_to[0] ? back_to : "nothing");
         }
     }
-    SecureZeroMemory(token, sizeof token);
     return ok;
 }
 
-// One check of the feed. `install`: the Update button asked for the fix release.
-static void wu_check_once(bool install)
+static void r2_wjob_ask(u8 job); // r2/tasks.cpp
+static void r2_wjob_sign_in();   // r2/mainthread.cpp
+
+// One check of the feed. A release to install waits for a sign-in (r2_wjob_ask) unless `bearer`, the sign-in's
+// access token, is given: then it's installed. `install`: the Update button asked for the fix release. False with
+// `why` only when a release was to be installed with `bearer` and didn't go up or failed its check.
+static bool wu_check_once(bool install, const char *bearer, char *why, i32 cap)
 {
     i64 len = 0;
     u32 status = 0;
     char *json = wu_fetch(&len, &status);
     if (!json) {
         if (status && status != 404) log_line("worker: the release feed answered %u", (unsigned)status);
-        return;
+        if (bearer) snprintf(why, cap, "Couldn't read the new version (%u): try again", (unsigned)status);
+        return !bearer;
     }
     u8 keys[2][64];
     wu_keys(keys);
-    char why[300], running[32];
+    char running[32], refused[300];
+    bool ok = true;
     WorkerRelease r;
-    if (!wu_parse(json, len, keys, &r, why, sizeof why)) log_line("worker: the release is refused: %s", why);
+    if (!wu_parse(json, len, keys, &r, refused, sizeof refused))
+        log_line("worker: the release is refused: %s", refused);
     else {
         wu_running(running);
         bool auto_on = g_app.config.clip_updates == CLIP_UPDATES_AUTO;
@@ -537,8 +548,10 @@ static void wu_check_once(bool install)
             log_line("worker: %s failed here before, so it isn't installed", r.version);
         } else if (auto_on && wu_stage_place() >= r.stage) {
             log_line("worker: %s is out to %d%% of players, not yet this PC", r.version, r.stage);
+        } else if ((auto_on || install) && bearer) {
+            ok = wu_install(r, json, bearer, why, cap);
         } else if (auto_on || install) {
-            wu_install(r, json);
+            r2_wjob_ask(R2_WJ_RELEASE);
         } else if (r.fix) {
             AcquireSRWLockExclusive(&g_wu.lock);
             str_set(g_wu.fix, r.version);
@@ -547,6 +560,7 @@ static void wu_check_once(bool install)
         wu_release_free(&r);
     }
     free(json);
+    return ok;
 }
 
 static DWORD WINAPI wu_thread(void *)
@@ -555,8 +569,8 @@ static DWORD WINAPI wu_thread(void *)
     while (!g_wu.stop) {
         WaitForSingleObject(g_wu.wake, wait);
         if (g_wu.stop) break;
-        bool install = InterlockedExchange(&g_wu.install, 0) != 0;
-        if (r2_ready()) wu_check_once(install);
+        char why[300];
+        if (r2_ready()) wu_check_once(false, 0, why, sizeof why);
         wait = 4 * 3600 * 1000;
     }
     return 0;
@@ -610,20 +624,29 @@ static bool workerupd_fix_waiting()
     return waiting;
 }
 
-// The Update button: the thread fetches the fix release again and installs it
+// The Update button: a sign-in, which fetches the fix release again and installs it (worker_release_install). UI
+// thread.
 static void workerupd_install_fix()
 {
     AcquireSRWLockExclusive(&g_wu.lock);
     g_wu.fix[0] = 0;
     ReleaseSRWLockExclusive(&g_wu.lock);
-    InterlockedExchange(&g_wu.install, 1);
-    SetEvent(g_wu.wake);
+    r2_wjob_ask(R2_WJ_RELEASE);
+    r2_wjob_sign_in();
 }
 
-// Deploys the installed release (good.json's, the version installed.txt names) again, for r2.cpp when the Worker's
-// day count must follow a change of the account's plan (r2_worker_recount). False with `why` when it isn't kept or
-// didn't deploy.
-static bool worker_release_redeploy(const R2Conf &c, const char *token, char *why, i32 cap)
+// For the sign-in of the Worker's changes (r2_run_wjobs): the feed read again and the newest release that qualifies
+// installed with `bearer`, the sign-in's access token. True when it went up or there was none to install.
+static bool worker_release_install(const char *bearer, char *why, i32 cap)
+{
+    why[0] = 0;
+    return wu_check_once(true, bearer, why, cap);
+}
+
+// Deploys the installed release (good.json's, the version installed.txt names) again with `bearer`, the sign-in's
+// access token, for r2.cpp when the Worker's day count must follow a change of the account's plan
+// (r2_worker_recount). False with `why` when it isn't kept or didn't deploy.
+static bool worker_release_redeploy(const R2Conf &c, const char *bearer, char *why, i32 cap)
 {
     why[0] = 0;
     u8 keys[2][64];
@@ -640,7 +663,7 @@ static bool worker_release_redeploy(const R2Conf &c, const char *token, char *wh
     if (ok) {
         R2WorkerPart parts[2];
         wu_parts(r, parts);
-        ok = wu_deploy(c, token, parts, why, cap);
+        ok = wu_deploy(c, bearer, parts, why, cap);
     }
     wu_release_free(&r);
     return ok;

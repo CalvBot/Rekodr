@@ -262,7 +262,7 @@ static bool r2_ok(u32 status) { return status >= 200 && status < 300; }
 // no answer); the answer's body (cut at resp_cap) goes to resp and its ETag to etag.
 static u32 r2_send(const R2Conf &c, const char *method, const char *key, const char *query, const R2Body &body,
                    const char *content_type, char *resp, i32 resp_cap, char *etag = 0, i32 etag_cap = 0,
-                   R2Progress *prog = 0, const char *copy_from = 0, const char *cond = 0, HANDLE sink = 0)
+                   R2Progress *prog = 0, const char *cond = 0, HANDLE sink = 0)
 {
     if (resp_cap) resp[0] = 0;
     if (etag_cap) etag[0] = 0;
@@ -277,11 +277,6 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
             if (!WriteFile(sink, got, n, &wrote, 0) || wrote != n) s = 0;
         }
         return s;
-    }
-    // TODO: a copy waits on pausing without a move (0447); the Worker takes no copies
-    if (copy_from) {
-        log_line("r2: copies inside the bucket aren't taken by the clip pages");
-        return 501;
     }
     wchar_t whost[256], wmethod[16], wpath[1200], whdrs[1024];
     if (!r2_worker_host(c.public_url, whost, COUNT(whost))) {
@@ -326,8 +321,6 @@ static void r2_why(u32 status, const char *resp, const R2Conf &c, char *out, i32
     if (!status) snprintf(out, cap, "Couldn't reach your clip pages at %s", c.public_url);
     else if (!strcmp(code, "RekodrBucketFull"))
         snprintf(out, cap, "Too big for the free space, even with older links deleted");
-    else if (!strcmp(code, "RekodrDayFull"))
-        snprintf(out, cap, "Today's uploads reached their daily limit: try again after 00:00 UTC");
     else if (!strcmp(code, "RekodrWritesFull")) snprintf(out, cap, "This month's free writes are used up");
     else if (!strcmp(code, "RekodrTooBig")) snprintf(out, cap, "The file is too big for your clip pages");
     else if (!strcmp(code, "NoSuchBucket")) snprintf(out, cap, "There's no bucket named %s", c.bucket);
@@ -342,6 +335,8 @@ static void r2_post(R2EventKind kind, i64 b);
 static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
 static void toast_notice_action(const char *title, const char *text, bool failed, const char *action,
                                 const char *url); // toast.cpp
+static void toast_notice_do(const char *title, const char *text, bool failed, const char *action,
+                            void (*act)()); // toast.cpp
 
 // Sign in again: Cloudflare turned the bucket's key away, or the bucket is gone. config_dir\signin.txt holds the
 // "<account>/<bucket>" it happened to, kept over restarts until a setup works (r2_set_status with R2_SETUP_OK).
@@ -415,13 +410,6 @@ static void r2_mark_gone(R2Share &s)
 {
     s.removed = true;
     s.paused = 0;
-    s.hidden[0] = 0;
-}
-
-// Whether a copy inside the bucket failed because its source isn't there (S3's NoSuchKey).
-static bool r2_source_gone(u32 status, const char *resp)
-{
-    return status == 404 && strstr(resp, "<Code>NoSuchKey</Code>");
 }
 
 // Marks removed each share the bucket should hold but a full listing didn't have: deleted outside Rekodr (the
@@ -433,8 +421,7 @@ static i32 r2_mark_missing(R2Share *shares, i32 count, const u64 *listed, i32 n,
     for (i32 i = 0; i < count; i++) {
         R2Share &s = shares[i];
         if (!r2_in_bucket(s) || s.moving || s.uploaded_us >= listed_from) continue;
-        const char *k = r2_object_key(s);
-        u64 h = fnv64(k, strlen(k));
+        u64 h = fnv64(s.key, strlen(s.key));
         if (bsearch(&h, listed, n, sizeof h, r2_cmp_u64)) continue;
         r2_mark_gone(s);
         marked++;
@@ -457,7 +444,7 @@ static void r2_worker_removed(const char *resp)
         char dir[64];
         snprintf(dir, sizeof dir, "rekodr/%s/", id);
         for (i32 i = 0; i < g_r2.count; i++)
-            if (r2_in_bucket(g_r2.shares[i]) && starts_with(r2_object_key(g_r2.shares[i]), dir)) {
+            if (r2_in_bucket(g_r2.shares[i]) && starts_with(g_r2.shares[i].key, dir)) {
                 r2_mark_gone(g_r2.shares[i]);
                 marked++;
             }
@@ -733,7 +720,7 @@ static bool r2_lock_put(const R2Conf &c, R2Lock *l, const char *cond, i64 now_s)
     char body[96], resp[1024], tag[128];
     i32 len = snprintf(body, sizeof body, "rekodr %s %lld\n", owner, now_s + R2_LEASE_S);
     u32 s = r2_send(c, "PUT", R2_LOCK_KEY, "", R2Body{body, 0, 0, len}, "text/plain", resp, sizeof resp, tag,
-                    sizeof tag, 0, 0, cond);
+                    sizeof tag, 0, cond);
     if (!r2_ok(s) || !tag[0]) {
         if (s != 412) log_line("r2: couldn't write the bucket's upload lock (%u)", s);
         return false;
@@ -836,7 +823,7 @@ static bool r2_put_file(const R2Conf &c, const char *key, const Path &file, u32 
         char whole[48];
         snprintf(whole, sizeof whole, "x-rekodr-size: %lld", (long long)size.QuadPart);
         for (i32 attempt = 0;; attempt++) {
-            status = r2_send(c, "POST", key, "uploads=", R2Body{}, type, resp, sizeof resp, 0, 0, 0, 0, whole);
+            status = r2_send(c, "POST", key, "uploads=", R2Body{}, type, resp, sizeof resp, 0, 0, 0, whole);
             if (r2_ok(status) || !r2_retry_wait(job, attempt, key, status)) break;
         }
         char id[512], id_enc[1024];

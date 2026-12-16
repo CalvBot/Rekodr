@@ -104,7 +104,6 @@ struct R2Share {
     LinkHost host;
     u8   paused;      // R2: 0 plays, 1 paused by hand, 2 too many reads in a day (r2_read_rate), 3 the account
                       // near its month's reads (r2_read_cap)
-    char hidden[R2_KEY_MAX]; // while paused: where the file is in the bucket instead, a new random name
     i64  pause_us;    // when it was paused for its reads, or resumed by hand (UTC us); 0 = never
     i32  page_w, page_h; // R2 with a preview page (share_link_page): the video's size; 0 = the link is the .mp4
     i8   social;      // what chat apps' cards play: 1 a small copy, "<the file's folder>/social.mp4" (r2_social_key);
@@ -133,8 +132,7 @@ struct R2Usage {
     i64 account_reads;           // Class B requests to every bucket of the account this month, -1 until fetched
     bool capped;                 // those are near r2_read_cap: R2 links are paused until the month ends
     bool charged;                // Billable Usage shows R2 charges of R2_CHARGE_STOP or more: R2 links are stopped
-    i64 worker_requests;         // requests to every Worker of the account this UTC day, -1 until fetched
-    bool pages_off;              // the Worker's address is off for those (r2_pages_pause) until the UTC day ends
+    i64 worker_requests;         // requests to Rekodr's Worker this UTC day, -1 until fetched
     bool workers_paid;           // the account has Workers Paid: Workers' requests past its allowance are billed
 };
 
@@ -165,9 +163,20 @@ static const i64 R2_PART = 64ll << 20;       // multipart part size
 static const i64 R2_SINGLE_MAX = 64ll << 20;  // larger files go up in parts (the Worker takes 96 MB at most)
 
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
-                         R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET };
+                         R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET, R2_EV_WJOB };
 // R2_EV_QUIET's id: what a background setup did; NAME_TAKEN, the name picked in setup was taken and another was used
 enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_REFUSED };
+
+// Changes to the clip pages' Worker wait for a sign-in: Rekodr's own token can't deploy a Worker or rename the
+// account's address, as a token that could would be able to write the bucket through a Worker of its own. Each
+// change waiting is a bit in g_r2.wjobs (r2_wjob_ask), and the app asks for the sign-in at once, with why (a toast
+// and a chip in the top bar, R2_EV_WJOB). That sign-in makes these changes with its access token and revokes it
+// (r2_run_wjobs). APP: the app's own Worker over a different one; RELEASE: a release from the feed
+// (workerupd.cpp); RECOUNT: the Worker again for the account's plan (r2_count_deployed); RENAME: the address to
+// g_r2.wname.
+enum : u8 { R2_WJ_APP = 1, R2_WJ_RELEASE = 2, R2_WJ_RECOUNT = 4, R2_WJ_RENAME = 8 };
+// R2_EV_WJOB's id: a change waits for the sign-in, or the sign-in's changes were made or failed (g_r2.wwhy)
+enum { R2_WJE_ASKED, R2_WJE_DONE, R2_WJE_FAILED };
 
 // What a network task needs of the settings, copied when the task is queued.
 struct R2Conf {
@@ -212,6 +221,7 @@ struct R2Task {
     i64        coming;  // upload part 1: the bytes the clip will take, for the room
     char       error[256]; // upload part 2 with no `file`: why the clip's copy wasn't made
     char       game[128]; // emoji: the game whose emoji changed, by name
+    u8         wjobs;   // sign-in: the Worker changes it's for (R2_WJ_*); 0 a setup's sign-in
 };
 
 // The clip links' address after a sign-in: rekodr.<subdomain>.workers.dev, which the player may rename
@@ -233,7 +243,8 @@ struct R2Address {
 };
 
 // Removing Rekodr from Cloudflare (r2_remove): its steps in order, and where it is.
-enum R2RemoveStep : u8 { R2_RM_SAVE, R2_RM_WORKER, R2_RM_FILES, R2_RM_BUCKET, R2_RM_ALERT, R2_RM_KEYS, R2_RM_STEPS };
+// The files go before the Worker: they're deleted through it.
+enum R2RemoveStep : u8 { R2_RM_SAVE, R2_RM_FILES, R2_RM_WORKER, R2_RM_BUCKET, R2_RM_ALERT, R2_RM_KEYS, R2_RM_STEPS };
 enum R2RemoveState : u8 { R2_RM_NONE, R2_RM_RUNNING, R2_RM_STOPPED, R2_RM_DONE };
 struct R2Removal {
     R2RemoveState state;
@@ -288,8 +299,6 @@ static struct {
     bool     charged;    // it showed R2 charges of R2_CHARGE_STOP or more
     bool     ia;         // the bucket stores or moves files as Infrequent Access (r2_bucket_ia): links stop
     bool     workers_paid; // the subscriptions read with it show Workers Paid (r2_parse_workers_paid)
-    i8       pages;      // the Worker's address: 1 on, -1 turned off for the day's requests (r2_pages_guard), 0 not
-                         // known since the start or the last setup
     i8       has_token; // 0 unknown, 1 yes, -1 no
     i8       signed_in; // the same for the sign-in's refresh token
     char     lost[120];  // "<account>/<bucket>\n" that needs a new sign-in (r2_lose), "" none
@@ -313,6 +322,10 @@ static struct {
     R2Removal removal;
     bool      removal_read; // removal has been read from removing.txt (r2_removal_load_locked)
     R2Address address;
+    u8        wjobs;        // the Worker changes waiting for a sign-in (R2_WJ_*)
+    bool      wsigning;     // a sign-in for them is waiting on the browser or running
+    char      wwhy[200];    // why the last one failed, "" when it didn't
+    char      wname[64];    // R2_WJ_RENAME: the new subdomain
     bool      r2_off_alert; // R2_SETUP_R2_OFF: the sign-in's alerts choice, for r2_off_check
     bool      background;   // setup's Sharing page moved on: the running setup ends in toasts (r2_setup_end)
     bool      retry;        // FAILED at the Worker: the quiet check sets up once more (r2_quiet_check)
@@ -392,15 +405,15 @@ static f64 r2_cost_for(i64 bytes)
 // Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows R2 charges of a cent or
 // more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the bucket stores or moves files as Infrequent
 // Access (`ia`, r2_bucket_ia), the month's reads aren't known (`fresh`, r2_usage_fresh), its account is near them
-// (r2_read_cap) or near the month's free writes (`writes`, r2_writes_capped), or the clip pages' address is off for
-// the day's Worker requests (`pages_off`, r2_pages_pause), or Cloudflare turned the key away or the bucket is gone
-// (`lost`, r2_lose). 0 when it can. Such a link fails with the reason; it never goes to an uploader instead.
+// (r2_read_cap) or near the month's free writes (`writes`, r2_writes_capped), or Cloudflare turned the key away or
+// the bucket is gone (`lost`, r2_lose). 0 when it can. Such a link fails with the reason; it never goes to an
+// uploader instead.
 static const char R2_SIGN_IN_AGAIN[] = "Sign in to Cloudflare again in Options: Rekodr's key or bucket stopped working";
 static const char R2_IA_STOP[] =
     "Links are stopped: your bucket stores or moves files as Infrequent Access, which has no free tier. Change that "
     "in Cloudflare";
-static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool pages_off = false,
-                              bool lost = false, bool ia = false, bool writes = false)
+static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, bool charged, bool lost = false,
+                              bool ia = false, bool writes = false)
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
     if (lost) return R2_SIGN_IN_AGAIN;
@@ -410,8 +423,6 @@ static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, b
     if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
     if (capped) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free reads";
     if (writes) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free writes";
-    if (pages_off)
-        return "Links wait until 00:00 UTC: your Cloudflare Workers have nearly used the day's free requests";
     return 0;
 }
 
@@ -429,9 +440,6 @@ static bool r2_share_live(const R2Share &s, i64 now)
     return s.host == HOST_R2 || now - s.uploaded_us < (i64)(g_app.config.share_keep_days * 86400.0 * 1e6);
 }
 static bool r2_share_live(const R2Share &s) { return r2_share_live(s, now_us()); }
-
-// Where the share's file is in the bucket: its own name, or the hidden one while paused.
-static const char *r2_object_key(const R2Share &s) { return s.paused ? s.hidden : s.key; }
 
 // The PC's local day a time falls on (days since 1601), for "the same day"; -1 for none.
 static i64 r2_day(i64 us)
@@ -469,12 +477,10 @@ static i64 r2_usage_every(i64 reads, i64 cap, f64 rate)
     return every;
 }
 
-// Workers' free requests are 100,000 a UTC day for every Worker of the account together; past them, every Worker
-// fails until the day ends. The clip pages' address is turned off at R2_PAGES_PAUSE (analytics trail by minutes), so
-// the player's other Workers keep working; the Worker also rests on its own past its DAY_CAP (clips/worker.js).
-static constexpr i64 R2_PAGES_PAUSE = 80000;
+// The requests in a UTC day past which the clip pages' Worker rests until the day ends: its DAY_CAP
+// (clips/worker.js), under Workers' free 100,000 a day for every Worker of the account together.
+static constexpr i64 R2_WORKER_DAY_CAP = 90000;
 static const char R2_WORKER_NAME[] = "rekodr"; // the clip pages' Worker (r2_worker_deploy)
-static bool r2_pages_pause(i64 requests) { return requests >= R2_PAGES_PAUSE; }
 
 // What the automatic pause does to a share: 0 nothing, -1 resume, 2 pause for its reads in the last 24 hours past
 // `rate` (0 = no limit), 3 pause while the account is `capped`. A link paused for its rate comes back the next day,

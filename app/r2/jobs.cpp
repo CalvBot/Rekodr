@@ -374,22 +374,25 @@ static bool r2_make_thumb(const Path &file, const Path &jpg, i32 *w, i32 *h)
     return true;
 }
 
-// Deletes what a share has in the bucket: the file at `at` (where it is now), its small copy beside it with
-// `social`, and with a page the picture beside it and the page's data. Only the file's delete decides;
-// the rest are tried once.
-static bool r2_delete_share(const R2Conf &c, const char *key, const char *at, bool page, bool social)
+// Deletes what a share has in the bucket: the file at `key`, its small copy beside it with `social`, with a page
+// the picture beside it and the page's data, and with `paused` its pause mark (r2_paused_key). Only the file's
+// delete decides; the rest are tried once.
+static bool r2_delete_share(const R2Conf &c, const char *key, bool page, bool social, bool paused = false)
 {
-    if (!r2_delete_object(c, at)) return false;
+    if (!r2_delete_object(c, key)) return false;
+    char k[R2_KEY_MAX];
     if (social) {
-        char k[R2_KEY_MAX];
-        r2_social_key(at, k);
+        r2_social_key(key, k);
         r2_delete_object(c, k);
     }
     if (page) {
-        char k[R2_KEY_MAX];
-        r2_thumb_key(at, k);
+        r2_thumb_key(key, k);
         r2_delete_object(c, k);
         r2_data_key(key, k);
+        r2_delete_object(c, k);
+    }
+    if (paused) {
+        r2_paused_key(key, k);
         r2_delete_object(c, k);
     }
     return true;
@@ -400,19 +403,18 @@ static bool r2_delete_share(const R2Conf &c, const char *key, const char *at, bo
 static bool r2_remove_planned(const R2Conf &c, const i32 *plan, i32 n, const char *why = "to stay under the limit")
 {
     static char gone[R2_MAX_SHARES][R2_KEY_MAX];
-    static char gone_at[R2_MAX_SHARES][R2_KEY_MAX]; // where each is in the bucket
-    static bool gone_page[R2_MAX_SHARES], gone_social[R2_MAX_SHARES];
+    static bool gone_page[R2_MAX_SHARES], gone_social[R2_MAX_SHARES], gone_paused[R2_MAX_SHARES];
     AcquireSRWLockShared(&g_r2.lock);
     for (i32 i = 0; i < n; i++) {
         str_set(gone[i], g_r2.shares[plan[i]].key);
-        str_set(gone_at[i], r2_object_key(g_r2.shares[plan[i]]));
         gone_page[i] = g_r2.shares[plan[i]].page_w > 0;
         gone_social[i] = g_r2.shares[plan[i]].social == 1;
+        gone_paused[i] = g_r2.shares[plan[i]].paused != 0;
     }
     ReleaseSRWLockShared(&g_r2.lock);
     bool all = true;
     for (i32 i = 0; i < n; i++) {
-        if (!r2_delete_share(c, gone[i], gone_at[i], gone_page[i], gone_social[i])) {
+        if (!r2_delete_share(c, gone[i], gone_page[i], gone_social[i], gone_paused[i])) {
             all = false;
             continue;
         }
@@ -421,7 +423,6 @@ static bool r2_remove_planned(const R2Conf &c, const i32 *plan, i32 n, const cha
         if (k >= 0) {
             g_r2.shares[k].removed = true;
             g_r2.shares[k].paused = 0;
-            g_r2.shares[k].hidden[0] = 0;
         }
         r2_save_locked();
         ReleaseSRWLockExclusive(&g_r2.lock);
@@ -546,7 +547,7 @@ static void r2_upload_held(const R2Task &t)
             log_line("r2: the small copy of %s didn't go up (%s): cards show the picture", key, why);
         } else if (!r2_cancelled(job)) { // a card without it would be cached as it is: no link instead
             log_line("r2: the small copy of %s didn't go up (%s): no link", key, why);
-            r2_delete_share(t.conf, key, key, true, false);
+            r2_delete_share(t.conf, key, true, false);
             snprintf(err, sizeof err, "The card's copy didn't upload: %s", why[0] ? why : "try again");
         }
     }
@@ -556,7 +557,7 @@ static void r2_upload_held(const R2Task &t)
         r2_delete_object(t.conf, social_key);
     }
     if (!err[0] && r2_cancelled(job) && !t.keep) { // in the bucket, but cancelled: it goes again, with what's beside it
-        r2_delete_share(t.conf, key, key, page_w > 0, social == 1);
+        r2_delete_share(t.conf, key, page_w > 0, social == 1);
         str_set(err, "Cancelled");
     }
     DeleteFileW(t.file.s);
@@ -586,7 +587,6 @@ static void r2_upload_held(const R2Task &t)
     s.version++;
     s.removed = s.lost = false;
     s.paused = 0;
-    s.hidden[0] = 0;
     s.host = HOST_R2;
     s.bytes = bytes + extra;
     s.uploaded_us = now_us();
@@ -771,7 +771,7 @@ static void r2_upload_first(const R2Task &t)
     DeleteFileW(t.social.s);
     if (!err[0] && r2_cancelled(job)) str_set(err, "Cancelled");
     if (err[0]) {
-        if (pic_up) r2_delete_share(t.conf, key, key, true, true);
+        if (pic_up) r2_delete_share(t.conf, key, true, true);
         r2_job_end(job, false, "", err);
         return;
     }

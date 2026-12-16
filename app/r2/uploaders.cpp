@@ -438,11 +438,10 @@ static void r2_run_delete(const R2Task &t)
     i32 i = r2_find_locked(t.key);
     bool remote = i >= 0 && r2_in_bucket(g_r2.shares[i]);
     bool page = i >= 0 && g_r2.shares[i].page_w > 0, social = i >= 0 && g_r2.shares[i].social == 1;
-    char at[R2_KEY_MAX] = "";
-    if (i >= 0) str_set(at, r2_object_key(g_r2.shares[i]));
+    bool paused = i >= 0 && g_r2.shares[i].paused != 0;
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (i < 0) return;
-    if (remote && !r2_delete_share(t.conf, t.key, at, page, social)) {
+    if (remote && !r2_delete_share(t.conf, t.key, page, social, paused)) {
         event_post_text(EV_LOG, "Couldn't delete the clip from the bucket");
         return;
     }

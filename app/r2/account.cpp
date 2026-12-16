@@ -438,9 +438,9 @@ static void r2_pick_refused(u32 status, const char *resp, const char *want, cons
 
 // Gives the account its workers.dev subdomain when it has none, then puts the app's own Worker on it with the bucket's
 // keys and turns on the Worker's address: Cloudflare takes no Worker on an account without a subdomain. Sets
-// c->public_url; false once the status says what went wrong. A key made a moment ago can take a few seconds before
-// Cloudflare takes it (`fresh`): it gets a few tries, each wait twice the last.
-static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
+// c->public_url; false once the status says what went wrong. `token` is the sign-in's access token: Rekodr's own
+// can't change Workers. A refusal gets a few tries, each wait twice the last.
+static bool r2_worker_setup(R2Conf *c, const char *token)
 {
     static char resp[16384];
     char path[256], why[300] = "";
@@ -470,7 +470,7 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
         r2_set_status(R2_SETUP_IDLE, "");
         return false;
     }
-    const i32 TRIES = fresh ? 4 : 1;
+    const i32 TRIES = 4;
     char sub[64] = "";
     snprintf(path, sizeof path, "/accounts/%s/workers/subdomain", c->account);
     u32 s = 0;
@@ -524,6 +524,9 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
         return false;
     }
     r2_worker_mark(*c, parts, 2);
+    AcquireSRWLockExclusive(&g_r2.lock);
+    g_r2.wjobs &= (u8)~(R2_WJ_APP | R2_WJ_RECOUNT); // the app's own Worker is up, counting for the plan as it is
+    ReleaseSRWLockExclusive(&g_r2.lock);
     // For the address window: the subdomain, and the account's other Workers it also names
     i32 others = -1, cap = 1 << 20;
     char *list = (char *)malloc((size_t)cap);
@@ -540,9 +543,6 @@ static bool r2_worker_setup(R2Conf *c, const char *token, bool fresh)
         r2_cf_fail(s, resp, "turning on the Worker's address");
         return false;
     }
-    AcquireSRWLockExclusive(&g_r2.lock);
-    g_r2.pages = 0; // on now, whatever the day's requests: the next usage read decides
-    ReleaseSRWLockExclusive(&g_r2.lock);
     snprintf(c->public_url, sizeof c->public_url, "https://%s.%s.workers.dev", R2_WORKER_NAME, sub);
     return true;
 }
@@ -736,7 +736,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     SecureZeroMemory(view, sizeof view);
     str_set(c->access, token_id);
     r2_token_secret(token, c->secret);
-    return r2_worker_setup(c, token, *fresh);
+    return r2_worker_setup(c, bearer);
 }
 
 static volatile LONG g_r2_off_checking; // an R2 check (r2_run_r2_check) is queued or running
@@ -820,33 +820,72 @@ static bool r2_upload_class_ok(const R2Conf &c, char *err, i32 cap)
     return ia == 0;
 }
 
-// Sets the account's budget alert with the bucket's token (Notifications Write, Billing Read), unless it's there:
-// Cloudflare emails the account's billing address if any charge appears. It stops nothing.
-static void r2_budget_alert(const char *account, const char *token)
+// A token for the account's alerts alone (CF_PERM_ALERT), made with the sign-in's `bearer` for one step and
+// deleted after it (r2_alert_token_drop): Rekodr's own token can't change alerts. False when Cloudflare didn't make
+// it, with its answer in the log.
+static bool r2_alert_token(const char *bearer, const char *account, char id[72], char *token, i32 cap)
+{
+    static char resp[1 << 18];
+    char body[1024], perm[COUNT(CF_PERM_ALERT)][40];
+    u32 s = r2_cf("GET", "/user/tokens/permission_groups", bearer, 0, resp, sizeof resp);
+    for (i32 i = 0; i < (i32)COUNT(CF_PERM_ALERT); i++)
+        if (!r2_ok(s) || !r2_parse_perm_group(resp, CF_PERM_ALERT[i].name, perm[i], sizeof perm[i]))
+            str_set(perm[i], CF_PERM_ALERT[i].id);
+    r2_alert_token_body(body, sizeof body, account, perm);
+    s = r2_cf("POST", "/user/tokens", bearer, body, resp, sizeof resp);
+    bool ok = r2_ok(s) && r2_parse_new_token(resp, id, 72, token, cap);
+    SecureZeroMemory(resp, sizeof resp);
+    if (!ok) log_line("r2: Cloudflare didn't make the token for the budget alert (%u)", s);
+    return ok;
+}
+
+static void r2_alert_token_drop(const char *bearer, const char *id)
+{
+    char path[128], resp[2048];
+    snprintf(path, sizeof path, "/user/tokens/%s", id);
+    u32 s = r2_cf("DELETE", path, bearer, 0, resp, sizeof resp);
+    if (!r2_ok(s) && s != 404) log_line("r2: couldn't delete the token for the budget alert (%u)", s);
+}
+
+// Sets the account's budget alert, unless it's there, with a token made for it (r2_alert_token): Cloudflare emails
+// the account's billing address if any charge appears. It stops nothing.
+static void r2_budget_alert(const char *account, const char *bearer)
 {
     static char resp[1 << 17];
-    char path[160], email[256] = "", body[1024];
+    char path[160], email[256] = "", body[1024], id[72], token[256];
+    if (!r2_alert_token(bearer, account, id, token, sizeof token)) return;
     snprintf(path, sizeof path, "/accounts/%s/alerting/v3/policies", account);
-    u32 s = r2_cf("GET", path, token, 0, resp, sizeof resp);
-    if (r2_ok(s) && r2_has_alert(resp)) return;
-    if (!r2_ok(s)) {
-        log_line("r2: couldn't list the account's alerts (%u)", s);
+    u32 s = 0;
+    for (i32 i = 0, wait = 2000; i < 4 && !g_r2.stop; i++, wait *= 2) { // a token just made can take a moment
+        if (i && !wait_unless(&g_r2.stop, (u32)wait)) break;
+        s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+        if (s != 401 && s != 403) break;
+    }
+    if (r2_ok(s) && r2_has_alert(resp)) {
+        r2_alert_token_drop(bearer, id);
+        SecureZeroMemory(token, sizeof token);
         return;
     }
-    snprintf(path, sizeof path, "/accounts/%s/billing/profile", account);
-    s = r2_cf("GET", path, token, 0, resp, sizeof resp);
-    if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.billing_email", email, sizeof email) || !email[0]) {
-        log_line("r2: no billing email for the budget alert (%u)", s);
-        return;
+    if (!r2_ok(s)) log_line("r2: couldn't list the account's alerts (%u)", s);
+    else {
+        snprintf(path, sizeof path, "/accounts/%s/billing/profile", account);
+        s = r2_cf("GET", path, token, 0, resp, sizeof resp);
+        if (!r2_ok(s) || !json_path(resp, (i64)strlen(resp), "result.billing_email", email, sizeof email) ||
+            !email[0])
+            log_line("r2: no billing email for the budget alert (%u)", s);
+        else {
+            r2_alert_body(body, sizeof body, email);
+            SecureZeroMemory(email, sizeof email);
+            snprintf(path, sizeof path, "/accounts/%s/alerting/v3/policies", account);
+            s = r2_cf("POST", path, token, body, resp, sizeof resp);
+            SecureZeroMemory(body, sizeof body);
+            char msg[200] = "";
+            if (!r2_ok(s)) r2_cf_error(resp, msg, sizeof msg);
+            log_line(r2_ok(s) ? "r2: budget alert set" : "r2: couldn't set the budget alert (%u): %s", s, msg);
+        }
     }
-    r2_alert_body(body, sizeof body, email);
-    SecureZeroMemory(email, sizeof email);
-    snprintf(path, sizeof path, "/accounts/%s/alerting/v3/policies", account);
-    s = r2_cf("POST", path, token, body, resp, sizeof resp);
-    SecureZeroMemory(body, sizeof body);
-    char msg[200] = "";
-    if (!r2_ok(s)) r2_cf_error(resp, msg, sizeof msg);
-    log_line(r2_ok(s) ? "r2: budget alert set" : "r2: couldn't set the budget alert (%u): %s", s, msg);
+    r2_alert_token_drop(bearer, id);
+    SecureZeroMemory(token, sizeof token);
 }
 
 // Setup, then the probe. When Cloudflare won't make the bucket's token, the sign-in is no use and is revoked. A
@@ -863,7 +902,7 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
         SecureZeroMemory(g_r2.found.secret, sizeof g_r2.found.secret);
         ReleaseSRWLockExclusive(&g_r2.lock);
         r2_post(R2_EV_SETUP, 0);
-        if (t.alert) r2_budget_alert(c.account, token);
+        if (t.alert) r2_budget_alert(c.account, bearer);
         r2_set_status(R2_SETUP_BUSY, "Testing...");
         r2_run_probe(c, fresh);
         if (made) r2_mark_bucket(c);
@@ -990,10 +1029,27 @@ static void r2_run_warm(const R2Task &t)
     ReleaseSRWLockExclusive(&g_r2.lock);
 }
 
-// Trades the browser's code for the sign-in's tokens, then sets up.
+static void r2_run_wjobs(const R2Task &t, const char *bearer); // tasks.cpp
+static void r2_wjob_failed(const char *why);                   // tasks.cpp
+
+// Ends a sign-in made for one errand: its access token revoked at Cloudflare.
+static void r2_oauth_end(const char *access)
+{
+    static char form[3072], enc[2560];
+    char resp[2048];
+    r2_uri_encode(access, enc, sizeof enc);
+    snprintf(form, sizeof form, "token=%s&token_type_hint=access_token&client_id=%s", enc, CF_OAUTH_CLIENT_ID);
+    u32 s = r2_oauth_post("revoke", form, resp, sizeof resp);
+    if (!r2_ok(s)) log_line("r2: couldn't end the sign-in (%u)", s);
+    SecureZeroMemory(form, sizeof form);
+    SecureZeroMemory(enc, sizeof enc);
+}
+
+// Trades the browser's code for the sign-in's tokens, then sets up; or for the Worker's changes (t.wjobs), makes
+// them (r2_run_wjobs) and ends the sign-in.
 static void r2_run_signin(const R2Task &t)
 {
-    r2_set_status(R2_SETUP_BUSY, "Signing in...");
+    if (!t.wjobs) r2_set_status(R2_SETUP_BUSY, "Signing in...");
     static char form[3072], code[1536], redirect[128], resp[16384];
     static R2OAuth o;
     r2_uri_encode(t.code, code, sizeof code);
@@ -1006,7 +1062,15 @@ static void r2_run_signin(const R2Task &t)
     SecureZeroMemory(form, sizeof form);
     SecureZeroMemory(code, sizeof code);
     SecureZeroMemory(resp, sizeof resp);
-    if (!ok) {
+    if (!ok && t.wjobs) {
+        char why[300];
+        if (!s) snprintf(why, sizeof why, "Couldn't reach Cloudflare");
+        else snprintf(why, sizeof why, "Cloudflare didn't finish the sign-in%s%s", o.error[0] ? ": " : "", o.error);
+        r2_wjob_failed(why);
+    } else if (t.wjobs) {
+        r2_run_wjobs(t, o.access);
+        r2_oauth_end(o.access);
+    } else if (!ok) {
         if (!s) r2_set_status(R2_SETUP_FAILED, "Couldn't reach Cloudflare");
         else r2_set_status(R2_SETUP_FAILED, "Cloudflare didn't finish the sign-in%s%s", o.error[0] ? ": " : "",
                            o.error);
@@ -1043,8 +1107,8 @@ static bool r2_address_why(u32 status, const char *resp, char *out, i32 cap)
     return !taken;
 }
 
-// Renames the account's workers.dev subdomain to t.key with the bucket's token, then turns the Worker's address on
-// again under it.
+// Renames the account's workers.dev subdomain to t.key with t.token, the sign-in's access token, then turns the
+// Worker's address on again under it.
 static void r2_run_address(const R2Task &t)
 {
     static char resp[16384];

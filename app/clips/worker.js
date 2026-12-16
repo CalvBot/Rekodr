@@ -5,7 +5,9 @@
 // r2_player_js). No page or script from the bucket is ever passed on: every field of the data is checked and
 // escaped, and the page allows only this Worker's scripts. The clip, its small copy and its picture
 // (/<id>/clip.mp4, social.mp4, thumb.jpg) answer with a redirect to a signed link to rekodr/<id>/ in the bucket, so
-// a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. While
+// a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. A paused
+// clip (the app leaves rekodr/<id>/paused beside its files) answers 404 for them instead, and its page doesn't play
+// it; a signed link given out before the pause works until it runs out. While
 // the clip is still uploading (the data's `coming`, its small copy up first), the page plays the small copy, says
 // so, and is kept nowhere; the player asks /<id>/state until the clip is there and switches to it where the viewer
 // is. When the clip didn't finish uploading (`lost`), the page plays the small copy and says that. Nothing
@@ -31,8 +33,8 @@ const ACCENT_DEFAULT = 0x00897b;
 const LOGO_EMOJI = '<:rekodr:1575548227070201897>';
 const HOME_URL = 'https://github.com/CalvBot/Rekodr';
 const DAY_CAP = 90000;              // requests in a UTC day before the Worker rests: under Workers' free 100,000 a
-                                    // day, which every Worker on the account shares (the app turns the address off
-                                    // at 80,000 for the whole account, when it runs)
+                                    // day, which every Worker on the account shares
+const PAUSED_HOLD = 60;             // seconds a copy of the Worker keeps what it read of a clip's pause
 const COUNT_SAVE = 25;              // the day's count is saved every this many requests
 const WATCH = 600;                  // seconds after a clip's upload that Discord's fetches of it are noted
 const NOTE_MAX = 8;                 // notes a file takes, and the most one copy of the Worker writes per file
@@ -83,6 +85,7 @@ export default {
     if (name === 'state') return reply(request, await state(env, id));
     if (discord) ctx.waitUntil(noteDiscord(env, id, name, '', asked).catch(() => {}));
     if (!env.S3_ID || !env.S3_SECRET || !env.ACCOUNT || !env.BUCKET_NAME) return new Response(null, { status: 503 });
+    if (await paused(env, id)) return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     const dl = { 'response-content-disposition': 'attachment; filename="clip.mp4"' };
     const extra = url.searchParams.has('dl') && name !== 'thumb.jpg' ? dl : {};
     const to = await presign({ host: bucketHost(env), path: `/${env.BUCKET_NAME}/rekodr/${id}/${name}`, region: 'auto',
@@ -92,6 +95,18 @@ export default {
       Location: to, 'Cache-Control': `private, max-age=${REDIRECT_HOLD}`, 'Referrer-Policy': 'no-referrer' } });
   },
 };
+
+// Whether a clip is paused: rekodr/<id>/paused is in the bucket. Each copy of the Worker keeps the answer
+// PAUSED_HOLD seconds, so a pause or resume shows within that.
+const pausedSeen = new Map();
+async function paused(env, id) {
+  const now = Date.now(), seen = pausedSeen.get(id);
+  if (seen && now - seen.at < PAUSED_HOLD * 1000) return seen.on;
+  const on = !!(await env.BUCKET.head(`rekodr/${id}/paused`));
+  if (pausedSeen.size > 1000) pausedSeen.clear();
+  pausedSeen.set(id, { on, at: now });
+  return on;
+}
 
 // Whether this request is past the day's cap: it counts it in DayCount. Once past, this copy of the Worker answers
 // the rest of the day without asking. Counting that fails lets the request through: Workers' own limit still holds.
@@ -473,18 +488,17 @@ function pageHtml(d, base) {
 //
 // Each write first asks the Gate (a Durable Object, bound as GATE) for room. The Gate keeps what the bucket holds
 // (listed whole when it doesn't know, and again each UTC day), the unfinished uploads with the size each was
-// started with, the day's bytes in and the month's write calls. A write that would take the bucket past CAP_BYTES
+// started with, and the month's write calls. A write that would take the bucket past CAP_BYTES
 // (set by the app from what the account's other buckets hold, never above HARD_CAP) first makes room: the oldest
 // links (rekodr/<id>/, aged by their clip) are deleted whole until it fits, never the link being written or one
 // with an upload going on, and none at all when that still wouldn't be enough. The links deleted are named in the
-// answer (<RekodrRemoved>id,id</RekodrRemoved>), so the app marks them removed. A write past the day's DAY_BYTES
-// or the month's WRITES_CAP, or one there's no room for, is refused. Room is taken before the bytes are sent, so
+// answer (<RekodrRemoved>id,id</RekodrRemoved>), so the app marks them removed. A write past the month's
+// WRITES_CAP, or one there's no room for, is refused. Room is taken before the bytes are sent, so
 // two uploads at once, from two PCs too, can't together pass the cap, and a part can't carry more than its upload
 // was started with.
 
 const HARD_CAP = 9.9e9;             // bytes: R2's free 10 GB (taken as 10^9, the smaller reading), less 0.1 GB for
                                     // object metadata and anything written since the Gate last listed the bucket
-const DAY_BYTES = 50e9;             // bytes sent in a UTC day
 const WRITES_CAP = 900000;          // write calls (R2's Class A) in a UTC month: 90% of the free million
 const PART_MAX = 96 * 1048576;      // the largest part or single file: under Workers' 100 MB request body
 const STALE = 6 * 3600 * 1000;      // ms after which an unfinished upload is dropped and its room given back
@@ -516,7 +530,7 @@ async function gate(env, op, fields) {
 }
 
 // Why the Gate said no, as an S3 error the app shows (r2_why).
-const refused = g => s3err(g.why === 'busy' ? 503 : 507, { room: 'RekodrBucketFull', day: 'RekodrDayFull',
+const refused = g => s3err(g.why === 'busy' ? 503 : 507, { room: 'RekodrBucketFull',
                                                            writes: 'RekodrWritesFull', size: 'RekodrTooBig',
                                                            busy: 'SlowDown' }[g.why] || 'RekodrRefused');
 
@@ -683,9 +697,9 @@ export class Gate {
 
   async load() {
     if (!this.s) this.s = (await this.state.storage.get('s')) ||
-                          { stored: -1, listed: '', open: {}, day: '', dayBytes: 0, month: '', writes: 0 };
+                          { stored: -1, listed: '', open: {}, day: '', month: '', writes: 0 };
     const now = new Date().toISOString();
-    if (this.s.day !== now.slice(0, 10)) Object.assign(this.s, { day: now.slice(0, 10), dayBytes: 0 });
+    if (this.s.day !== now.slice(0, 10)) Object.assign(this.s, { day: now.slice(0, 10) });
     if (this.s.month !== now.slice(0, 7)) Object.assign(this.s, { month: now.slice(0, 7), writes: 0 });
     for (const [id, u] of Object.entries(this.s.open))
       if (Date.now() - u.at > STALE) {
@@ -725,7 +739,6 @@ export class Gate {
   // `removed`, the links deleted to make room.
   async room(key, n, old, calls) {
     if (this.s.writes + calls > WRITES_CAP) return { why: 'writes', removed: [] };
-    if (this.s.dayBytes + n > DAY_BYTES) return { why: 'day', removed: [] };
     const over = this.used() - old + n - this.cap();
     if (over <= 0) return { why: '', removed: [] };
     const removed = await this.clear(over, key);
@@ -804,7 +817,6 @@ export class Gate {
         const rid = ++this.rid;
         this.held.set(rid, { key: a.key, n: a.n, old });
         this.writes(1);
-        s.dayBytes += a.n;
         out = { ok: true, rid, removed };
         break;
       }
@@ -841,10 +853,8 @@ export class Gate {
         const sent = Object.entries(u.parts).reduce((t, [p, n]) => t + (Number(p) === a.part ? 0 : n), 0);
         if (sent + a.n > u.size) return { ok: false, why: 'size' };
         if (s.writes + 1 > WRITES_CAP) return { ok: false, why: 'writes' };
-        if (s.dayBytes + a.n > DAY_BYTES) return { ok: false, why: 'day' };
         u.parts[a.part] = a.n;
         this.writes(1);
-        s.dayBytes += a.n;
         break;
       }
       case 'part-failed': {
