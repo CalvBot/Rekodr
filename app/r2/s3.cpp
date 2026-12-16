@@ -285,6 +285,33 @@ static bool r2_writes_object(const char *method, const char *query)
     return (!strcmp(method, "PUT") && !query[0]) || (!strcmp(method, "POST") && !strcmp(query, "uploads="));
 }
 
+// A request's headers, signed: CopyObject names its source in x-amz-copy-source, and every new object (a PUT, a
+// copy, an upload in parts begun) the Standard storage class, the one with R2's free tier, whatever the bucket's
+// default; both are signed with the rest (in name order). `date` is "YYYYMMDDTHHMMSSZ".
+static void r2_s3_headers(const R2Conf &c, const char *method, const char *host, const char *uri, const char *query,
+                          const char *date, const char *content_type, const char *copy_from, const char *cond,
+                          char *hdrs, i32 cap)
+{
+    char auth[512], source[160] = "";
+    if (copy_from) snprintf(source, sizeof source, "/%s/%s", c.bucket, copy_from);
+    bool standard = r2_writes_object(method, query);
+    SigHeader h[5];
+    i32 nh = 0;
+    h[nh++] = {"host", host};
+    h[nh++] = {"x-amz-content-sha256", "UNSIGNED-PAYLOAD"};
+    if (copy_from) h[nh++] = {"x-amz-copy-source", source};
+    h[nh++] = {"x-amz-date", date};
+    if (standard) h[nh++] = {"x-amz-storage-class", "STANDARD"};
+    sigv4_auth(method, uri, query, h, nh, "UNSIGNED-PAYLOAD", c.access, c.secret, date, "auto", "s3", auth,
+               sizeof auth);
+    snprintf(hdrs, cap,
+             "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\nx-amz-date: %s\r\nAuthorization: %s%s%s%s%s%s%s%s", date, auth,
+             content_type ? "\r\nContent-Type: " : "", content_type ? content_type : "",
+             copy_from ? "\r\nx-amz-copy-source: " : "", source,
+             standard ? "\r\nx-amz-storage-class: STANDARD" : "", cond ? "\r\n" : "", cond ? cond : "");
+    SecureZeroMemory(auth, sizeof auth);
+}
+
 static void r2_s3_check(const R2Conf &c, u32 status, const char *resp);
 static bool r2_ok(u32 status) { return status >= 200 && status < 300; }
 
@@ -305,32 +332,14 @@ static u32 r2_send(const R2Conf &c, const char *method, const char *key, const c
         }
         return s;
     }
-    char host[128], uri[256], date[20], auth[512], hdrs[1024];
+    char host[128], uri[256], date[20], hdrs[1024];
     snprintf(host, sizeof host, "%s.r2.cloudflarestorage.com", c.account);
     snprintf(uri, sizeof uri, "/%s/%s", c.bucket, key);
     SYSTEMTIME t;
     GetSystemTime(&t);
     snprintf(date, sizeof date, "%04d%02d%02dT%02d%02d%02dZ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
              t.wSecond);
-    // CopyObject names its source in x-amz-copy-source, and a new object its storage class, signed with the rest
-    // (in name order)
-    char source[160] = "";
-    if (copy_from) snprintf(source, sizeof source, "/%s/%s", c.bucket, copy_from);
-    bool standard = r2_writes_object(method, query);
-    SigHeader h[5];
-    i32 nh = 0;
-    h[nh++] = {"host", host};
-    h[nh++] = {"x-amz-content-sha256", "UNSIGNED-PAYLOAD"};
-    if (copy_from) h[nh++] = {"x-amz-copy-source", source};
-    h[nh++] = {"x-amz-date", date};
-    if (standard) h[nh++] = {"x-amz-storage-class", "STANDARD"};
-    sigv4_auth(method, uri, query, h, nh, "UNSIGNED-PAYLOAD", c.access, c.secret, date, "auto", "s3", auth,
-               sizeof auth);
-    snprintf(hdrs, sizeof hdrs,
-             "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\nx-amz-date: %s\r\nAuthorization: %s%s%s%s%s%s%s%s", date, auth,
-             content_type ? "\r\nContent-Type: " : "", content_type ? content_type : "",
-             copy_from ? "\r\nx-amz-copy-source: " : "", source,
-             standard ? "\r\nx-amz-storage-class: STANDARD" : "", cond ? "\r\n" : "", cond ? cond : "");
+    r2_s3_headers(c, method, host, uri, query, date, content_type, copy_from, cond, hdrs, sizeof hdrs);
 
     wchar_t whost[128], wmethod[16], wpath[1024], whdrs[1024];
     char path[1024];
