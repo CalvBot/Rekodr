@@ -1885,21 +1885,35 @@ static i64 tl_play_end(i64 at)
     return tl.sel_in && at >= tl.sel_in && at < tl.sel_out ? tl.sel_out : INT64_MAX / 2;
 }
 
-// The buffer from `from` to `to` as Play's list: a lane per stream, heard as tl_stream_gain says, a mic's with its
-// sound unless it's picked raw
+// The buffer from `from` to `to` as Play's list: a lane per stream with sound there, heard as tl_stream_gain says,
+// a mic's with its sound unless it's picked raw
 static void tl_play_list(PlayList *l, i64 from, i64 to)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
     const Config &c = g_app.config;
-    play_list_buffer(l, b, tl.idx_dir, from, to);
-    for (i32 s = 0; s < l->lane_n; s++) {
-        PlayLaneDef &d = l->lanes[s];
-        d.gain = tl_stream_gain(tl, s) * tl_volume();
-        d.fx = tl_stream_fx(tl, s);
-        if (d.fx) d.sound = mic_sound_get(c.mic_sounds, c.mic_sound_count, b.streams[s].device);
-        tl.eng_fx[s] = d.fx;
+    i32 left_out = play_list_buffer(l, b, tl.idx_dir, from, to);
+    if (left_out) log_line("timeline: %d sound streams have sound here past Play's %d lanes; they go unheard", left_out,
+                           l->lane_n);
+    for (i32 k = 0; k < l->lane_n; k++) {
+        PlayLaneDef &d = l->lanes[k];
+        d.gain = tl_stream_gain(tl, d.src) * tl_volume();
+        d.fx = tl_stream_fx(tl, d.src);
+        if (d.fx) d.sound = mic_sound_get(c.mic_sounds, c.mic_sound_count, b.streams[d.src].device);
     }
+}
+
+// The buffer stream Play's lane k plays, in the index as it is now (a read drops the oldest streams, moving the
+// rest); -1 once it's gone
+static i32 tl_eng_stream(i32 k)
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    i32 s = tl.eng_stream[k];
+    if (s >= 0 && s < b.stream_count && !strcmp(b.streams[s].dir, tl.eng_dir[k])) return s;
+    for (s = 0; s < b.stream_count; s++)
+        if (!strcmp(b.streams[s].dir, tl.eng_dir[k])) return tl.eng_stream[k] = s;
+    return -1;
 }
 
 // Lets go of the Play: nothing decoded, the sound device closed
@@ -1921,13 +1935,22 @@ static void tl_play_relist(i64 at)
     tl.eng_from = at - TL_PLAY_BACK, tl.eng_to = at + TL_PLAY_SPAN;
     tl_play_list(&l, tl.eng_from, tl.eng_to);
     tl.eng_newest = b.newest_us;
-    if (tl.eng && l.lane_n == tl.eng_lanes) {
+    tl.eng_streams = b.stream_count;
+    // The same streams on the same lanes take the new list as they play; other streams open it again
+    bool same = tl.eng && l.lane_n == tl.eng_lanes;
+    for (i32 k = 0; same && k < l.lane_n; k++) same = !strcmp(b.streams[l.lanes[k].src].dir, tl.eng_dir[k]);
+    if (same) {
         play_set_list(tl.eng, l);
     } else {
         bool was = tl.playing;
         tl_play_close();
         tl.eng = play_open(l, g_gpu.device);
         tl.eng_lanes = l.lane_n;
+        for (i32 k = 0; k < l.lane_n; k++) {
+            str_set(tl.eng_dir[k], b.streams[l.lanes[k].src].dir);
+            tl.eng_stream[k] = l.lanes[k].src;
+            tl.eng_fx[k] = l.lanes[k].fx;
+        }
         if (tl.eng && was) {
             play_seek(tl.eng, at);
             play_run(tl.eng, true);
@@ -1941,7 +1964,7 @@ static void tl_play_relist(i64 at)
 static void tl_play_park(i64 at, i64 asked)
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.eng || at < tl.eng_from || at > tl.eng_to - 10 * TL_SEC || tl.idx->stream_count != tl.eng_lanes)
+    if (!tl.eng || at < tl.eng_from || at > tl.eng_to - 10 * TL_SEC || tl.idx->stream_count != tl.eng_streams)
         tl_play_relist(at);
     if (!tl.eng) return;
     play_seek(tl.eng, at);
@@ -2144,9 +2167,9 @@ static bool tl_stream_fx(const Timeline &tl, i32 s)
 static void tl_play_sound_changed()
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.eng || tl.idx->stream_count != tl.eng_lanes) return;
+    if (!tl.eng) return;
     bool fx = false;
-    for (i32 s = 0; s < tl.eng_lanes; s++) fx = fx || tl_stream_fx(tl, s) != tl.eng_fx[s];
+    for (i32 k = 0; k < tl.eng_lanes; k++) fx = fx || tl_stream_fx(tl, tl_eng_stream(k)) != tl.eng_fx[k];
     if (fx) { // opened again, its lanes made with the new effects
         bool was = tl.playing;
         i64 at = was ? play_pos(tl.eng) : tl_playhead();
@@ -2160,7 +2183,8 @@ static void tl_play_sound_changed()
         }
         return;
     }
-    for (i32 s = 0; s < tl.eng_lanes; s++) play_lane_gain(tl.eng, s, tl_stream_gain(tl, s) * tl_volume());
+    for (i32 k = 0; k < tl.eng_lanes; k++)
+        play_lane_gain(tl.eng, k, tl_stream_gain(tl, tl_eng_stream(k)) * tl_volume());
 }
 
 // The play bar's volume or mute changed: Play takes it at once (a save previewed, as the bar is drawn). `save` writes

@@ -1309,8 +1309,11 @@ struct Timeline {
     bool          playing;         // eng's clock runs
     i64           eng_from, eng_to; // the stretch eng's list covers
     i64           eng_newest;      // the index's newest footage when that list was made
-    i32           eng_lanes;       // its lanes
+    i32           eng_lanes;       // its lanes, one per sound stream with sound in eng_from..eng_to
+    i32           eng_streams;     // the index's stream count when that list was made
     bool          eng_fx[24];      // which of them run a mic's effects (PLAY_LANES)
+    char          eng_dir[24][128]; // the stream each lane plays, by its folder (AudioStreamInfo::dir)
+    i32           eng_stream[24];  // where that stream was in the index last found (tl_eng_stream)
     i64           parked_us;       // the playhead eng was last parked for (0: none)
     i64           play_end;        // Play stops here: the selection's end when it started in it
     i64           play_set_us;     // the playhead as playing last left it, so a click elsewhere can be told apart

@@ -44,6 +44,7 @@ struct PlayLaneDef {
     i32       first, n; // its clips in PlayList::aclips
     f32       gain;
     i32       stream;   // which of its files' audio streams it plays, counted among them; -1: the main one
+    i32       src;      // play_list_buffer's: the buffer stream it plays (its index in BufferIdx::streams)
     bool      joined;   // its files carry on from each other (the buffer's segments): nothing skipped at their starts
     bool      fx;       // the mic's effects (sound) are run on it
     MicSound  sound;
@@ -162,8 +163,10 @@ static i32 play_clip_at(const PlayClip *clips, i32 n, i64 t)
 }
 
 // The buffer's footage from `from` to `to` as a play list: the video segments (their preview copies where there are
-// some, as the Timeline shows), and each audio stream a lane with gain 1, its segments where their first samples play.
-static void play_list_buffer(PlayList *l, const BufferIdx &b, const Path &buffer_dir, i64 from, i64 to)
+// some, as the Timeline shows), and a lane at gain 1 for each audio stream with sound in that stretch, up to PLAY_LANES
+// of them in the buffer's order, its segments where their first samples play. Returns how many more had sound and got
+// no lane.
+static i32 play_list_buffer(PlayList *l, const BufferIdx &b, const Path &buffer_dir, i64 from, i64 to)
 {
     play_list_free(l);
     Path video = path_join(buffer_dir, L"video"), audio = path_join(buffer_dir, L"audio");
@@ -190,21 +193,32 @@ static void play_list_buffer(PlayList *l, const BufferIdx &b, const Path &buffer
         i64 x = ((const PlayClip *)a)->at_us, y = ((const PlayClip *)b)->at_us;
         return x < y ? -1 : x > y;
     });
+    i32 left_out = 0;
     for (i32 s = 0; s < b.stream_count; s++) {
         const AudioStreamInfo &st = b.streams[s];
+        i32 i = st.first_seg, last = st.first_seg + st.seg_count;
+        auto seg_at = [&](const AudioSeg &a) { return st.start_us + opus_seg_first_us(a.start_us - st.start_us); };
+        auto seg_end = [](const AudioSeg &a) { return a.open ? INT64_MAX / 4 : a.end_us; };
+        while (i < last && seg_end(b.audio_segs[i]) <= from) i++;
+        if (i == last || seg_at(b.audio_segs[i]) >= to) continue; // no sound in the stretch: no lane
+        if (l->lane_n == PLAY_LANES) {
+            left_out++;
+            continue;
+        }
         wchar_t wdir[128];
         utf8_to_wide(st.dir, wdir, 128);
         i32 dir = play_list_dir(l, path_join(audio, wdir));
-        if (play_list_lane(l) < 0) break;
+        play_list_lane(l);
         l->lanes[l->lane_n - 1].joined = true;
-        for (i32 i = st.first_seg; i < st.first_seg + st.seg_count; i++) {
+        l->lanes[l->lane_n - 1].src = s;
+        for (; i < last; i++) {
             const AudioSeg &a = b.audio_segs[i];
-            i64 at = st.start_us + opus_seg_first_us(a.start_us - st.start_us);
-            i64 end = a.open ? INT64_MAX / 4 : a.end_us;
+            i64 at = seg_at(a), end = seg_end(a);
             if (end <= from || at >= to) continue;
             play_list_audio(l, dir, a.name, at, end);
         }
     }
+    return left_out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

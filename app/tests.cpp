@@ -2983,6 +2983,61 @@ TEST(test_play_engine)
         play_list_free(&m);
     }
 
+    // A buffer with more streams than Play has lanes, 30 of them an hour older than the tone: the tone's stretch gets
+    // a lane for the tone alone, and is heard; the old stretch fills the lanes and leaves the rest out
+    {
+        static const i32 OLD = 30;
+        BufferIdx big = *b;
+        big.streams = (AudioStreamInfo *)calloc(OLD + 1, sizeof(AudioStreamInfo));
+        big.audio_segs = (AudioSeg *)calloc(b->audio_seg_count + OLD, sizeof(AudioSeg));
+        memcpy(big.audio_segs, b->audio_segs, b->audio_seg_count * sizeof(AudioSeg));
+        i64 old_at = b->oldest_us - 3600 * TL_SEC;
+        for (i32 k = 0; k < OLD; k++) {
+            AudioStreamInfo &st = big.streams[k];
+            snprintf(st.dir, sizeof st.dir, "s%d_app_old", k);
+            str_set(st.exe, "old.exe");
+            st.start_us = old_at + k;
+            st.first_seg = b->audio_seg_count + k, st.seg_count = 1;
+            AudioSeg &a = big.audio_segs[st.first_seg];
+            a.start_us = st.start_us, a.end_us = st.start_us + 10 * TL_SEC;
+            str_set(a.name, "a_00000.mka");
+        }
+        big.streams[OLD] = b->streams[0];
+        big.stream_count = OLD + 1, big.audio_seg_count = b->audio_seg_count + OLD;
+        static PlayList w;
+        i32 left_out = play_list_buffer(&w, big, root, b->oldest_us, b->newest_us);
+        T(left_out == 0 && w.lane_n == 1 && w.lanes[0].src == OLD);
+        PlayTestRun heard = play_test_play(w, b->oldest_us);
+        printf("play, the tone among %d older streams: %d lanes, %d quiet blocks\n", OLD, w.lane_n,
+               heard.quiet_blocks);
+        T(heard.ended && heard.quiet_blocks == 0);
+        // Play moved to the old stretch: the lanes go to the old streams, as many as there are
+        left_out = play_list_buffer(&w, big, root, old_at, old_at + 20 * TL_SEC);
+        T(w.lane_n == 24 && left_out == OLD - 24 && w.lanes[0].src == 0 && w.lanes[23].src == 23);
+        // and back: the tone's lane again
+        left_out = play_list_buffer(&w, big, root, b->oldest_us, b->newest_us);
+        T(left_out == 0 && w.lane_n == 1 && w.lanes[0].src == OLD);
+        play_list_free(&w);
+
+        // A lane's stream is found by its folder once a read has dropped older streams, and is -1 once it's gone
+        Timeline &tl = g_app.timeline;
+        BufferIdx *was_idx = tl.idx;
+        tl.idx = &big;
+        str_set(tl.eng_dir[0], big.streams[OLD].dir);
+        tl.eng_stream[0] = OLD;
+        T(tl_eng_stream(0) == OLD);
+        BufferIdx pruned = big;
+        pruned.streams += 5, pruned.stream_count -= 5;
+        tl.idx = &pruned;
+        T(tl_eng_stream(0) == OLD - 5 && tl.eng_stream[0] == OLD - 5);
+        str_set(tl.eng_dir[0], big.streams[0].dir);
+        T(tl_eng_stream(0) == -1);
+        tl.idx = was_idx;
+        tl.eng_dir[0][0] = 0, tl.eng_stream[0] = 0;
+        free(big.streams);
+        free(big.audio_segs);
+    }
+
     // Garbage in segment 4, segment 5 cut to half: the rest plays, and play goes on to the end
     f = _wfopen(path_join(run1, L"v_00004.mkv").s, L"wb");
     if (f) fputs("not a video at all", f), fclose(f);
