@@ -462,7 +462,7 @@ struct TlLook {
     f32 grain_fade = 12.0f;  // zoomed out this many halvings past the grain's finest, it has faded to even, 1 to 12
     f32 border = 0.38f;      // the colour row's outline's opacity, 0 to 1
     f32 band = 0.0148f;      // the lit bands' opacity behind the tracks (every other step of a tier), 0 to 0.15
-    f32 band_fade_px = 8.0f; // bands this narrow (px at 100%) are one even tint; full at three times it, 2 to 40
+    f32 band_fade_px = 40.0f; // bands this narrow (px at 100%) are gone; full at twice it, so none is under 40 px
 };
 static TlLook g_tl_look;
 
@@ -2438,12 +2438,12 @@ enum { TL_BAND_TIER_N = COUNT(TL_BAND_TIERS) };
 // Whether the band starting at `t` is a lit one: the even steps of local time (UTC + `off`)
 static bool tl_band_on(i64 t, i64 step, i64 off) { return ((t + off) / step) % 2 == 0; }
 
-// How much the bands stand apart when each is `band_px` wide (`s` the UI scale): fully at three times `fade_px` and
-// wider, then easing (smoothstep) to none at `fade_px` (g_tl_look.band_fade_px), where they're one even tint
-static f32 tl_band_fade(f32 band_px, f32 s, f32 fade_px = 8)
+// How much the bands stand apart when each is `band_px` wide (`s` the UI scale): fully at twice `fade_px` and wider,
+// then easing (smoothstep) to none at `fade_px` (g_tl_look.band_fade_px), where they're one even tint
+static f32 tl_band_fade(f32 band_px, f32 s, f32 fade_px = 40)
 {
     fade_px = ImMax(fade_px, 1.f);
-    f32 u = ImClamp((band_px - fade_px * s) / (2 * fade_px * s), 0.f, 1.f);
+    f32 u = ImClamp((band_px - fade_px * s) / (fade_px * s), 0.f, 1.f);
     return u * u * (3 - 2 * u);
 }
 
