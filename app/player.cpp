@@ -1081,10 +1081,11 @@ static bool scrub_bar(const char *id, Player *p, f32 width, f32 height, f32 inse
         player_seek(p, p->pos); // the exact frame where it was let go
     }
     // The knob as drawn eases to the playhead after a jump (a click, a key), as the Timeline's does, about 75 ms to
-    // 95%. It follows a drag and playing 1:1, and shows where it is when the bar wasn't drawn last frame.
+    // 95%. It follows a drag and playing 1:1, and shows where it is when the bar wasn't drawn last frame or another
+    // file was opened.
     i32 fc = ImGui::GetFrameCount();
     bool dragged = held && ImGui::IsMouseDragging(ImGuiMouseButton_Left, kit_px(3));
-    if (dragged || !p->paused || p->shown_frame != fc - 1 || !(dur > 0)) {
+    if (dragged || !p->paused || p->shown_frame != fc - 1 || p->shown_gen != p->gen || !(dur > 0)) {
         p->shown_pos = p->pos;
     } else {
         f32 dt = ImGui::GetIO().DeltaTime;
@@ -1097,6 +1098,7 @@ static bool scrub_bar(const char *id, Player *p, f32 width, f32 height, f32 inse
         }
     }
     p->shown_frame = fc;
+    p->shown_gen = p->gen;
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 cy = floorf(a.y + height * 0.5f), th = kit_px(hot ? 6.f : 4.f);
     f32 frac = dur > 0 ? (f32)(p->shown_pos / dur) : 0;
