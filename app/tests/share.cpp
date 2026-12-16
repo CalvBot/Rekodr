@@ -852,6 +852,7 @@ TEST(test_share_links_rebase)
     swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-rebase-%lu", temp, GetCurrentProcessId());
     CreateDirectoryW(g_app.paths.config_dir.s, 0);
     g_app.paths.local_dir = g_app.paths.config_dir;
+    g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.txt"); // the name change saves the settings
     static R2Share keep_shares[R2_MAX_SHARES];
     memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
     i32 keep_count = g_r2.count;
