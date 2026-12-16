@@ -348,7 +348,7 @@ static void toast_notice(const char *title, const char *text, bool failed); // t
 static void toast_notice_action(const char *title, const char *text, bool failed, const char *action,
                                 const char *url); // toast.cpp
 static void toast_notice_do(const char *title, const char *text, bool failed, const char *action,
-                            void (*act)()); // toast.cpp
+                            void (*act)(), const char *second = 0); // toast.cpp
 
 // Sign in again: Cloudflare turned the bucket's key away, or the bucket is gone. config_dir\signin.txt holds the
 // "<account>/<bucket>" it happened to, kept over restarts until a setup works (r2_set_status with R2_SETUP_OK).

@@ -73,6 +73,7 @@ struct Toast {
     wchar_t   action[24];         // a notice's one button (toast_notice_action), "" for none
     char      url[200];           // and the page it opens
     void    (*act)();             // or what it does (toast_notice_do)
+    wchar_t   later[16];          // a notice's second button, which only puts it away (toast_notice_do), "" for none
     bool      pill;               // small Clip saved: a pill, drawn by toast_pill_paint (the window is layered)
     u8        sharing;            // Clip saved's Share: TSH_* below
     u32       share;              // its share_start job
@@ -166,8 +167,9 @@ static RECT toast_rect(const Toast &t, i32 part)
     return {};
 }
 
-// Clip saved has Edit and Session ended Review; the share toast (no file) has only Cancel
+// Clip saved has Edit and Session ended Review; the share toast (no file) has only Cancel; a notice has its `later`
 static bool toast_has_second(const Toast &t) { return t.kind != TOAST_SAVED || t.path[0]; }
+static bool toast_second(const Toast &t) { return t.later[0] || (!t.action[0] && toast_has_second(t)); }
 
 static i32 toast_hit(const Toast &t, LPARAM lp)
 {
@@ -182,7 +184,7 @@ static i32 toast_hit(const Toast &t, LPARAM lp)
     parts[n++] = TP_DISMISS;
     if (!toast_quiet(t))
         for (i32 k = 1; k <= 6; k++) parts[n++] = TP_COLOUR + k;
-    else if (!t.action[0] && toast_has_second(t)) parts[n++] = TP_SECOND; // a notice has its one button
+    else if (toast_second(t)) parts[n++] = TP_SECOND;
     for (i32 i = 0; i < n; i++) {
         RECT r = toast_rect(t, parts[i]);
         if (PtInRect(&r, p)) return parts[i];
@@ -468,7 +470,7 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
         brush(t.hot == TP_MAIN && !t.sharing ? COL_ACCENT_HOVER : COL_ACCENT);
         rounded(TP_MAIN, TOAST_BUTTON_ROUND);
     }
-    if (quiet && !t.brief && !cancel && !t.action[0] && toast_has_second(t)) {
+    if (quiet && !t.brief && !cancel && toast_second(t)) {
         brush(t.hot == TP_SECOND ? COL_HOVER : COL_PANEL2);
         rounded(TP_SECOND, TOAST_BUTTON_ROUND);
     }
@@ -536,11 +538,12 @@ static void toast_draw(Toast &t, HDC wdc, HDC dc, RECT r)
         if (t.action[0]) main_label = t.action;
         DrawTextW(dc, main_label, -1, &main, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    if (quiet && !cancel && !t.action[0] && toast_has_second(t)) {
+    if (quiet && !cancel && toast_second(t)) {
         RECT second = toast_rect(t, TP_SECOND);
         SelectObject(dc, t.font);
         SetTextColor(dc, toast_rgb(COL_TEXT));
-        DrawTextW(dc, saved ? L"Edit" : L"Review", -1, &second, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(dc, t.later[0] ? t.later : saved ? L"Edit" : L"Review", -1, &second,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
     SelectObject(dc, old_font);
     SelectObject(big, old_big);
@@ -802,7 +805,8 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             if (toast_sharing(t)) return 0; // a click off Cancel leaves the share running and its toast up
             toast_hide(t);
-            if (k == TP_SECOND) {
+            if (k == TP_SECOND && !t.path[0]) log_line("toast: %ls", t.later); // a notice's Later puts it away
+            else if (k == TP_SECOND) {
                 log_line("toast: edit %s", t.path);
                 ui_show(SCREEN_EDITOR);
                 editor_open_file(t.path);
@@ -1045,7 +1049,7 @@ static void toast_saved_show(SaveKind kind, const char *path, bool brief, const 
     str_set(t.path, path);
     t.brief = brief;
     t.failed = false;
-    t.action[0] = 0;
+    t.action[0] = t.later[0] = 0;
     toast_set_pill(t, brief);
     toast_set_art(t, brief ? "" : game);
     t.sharing = TSH_NONE; // one still running carries on, unseen
@@ -1181,7 +1185,7 @@ static void toast_share_watch()
     t.path[0] = 0;
     t.brief = style == TOAST_CLIP_SMALL;
     t.failed = false;
-    t.action[0] = 0;
+    t.action[0] = t.later[0] = 0;
     toast_set_pill(t, false);
     toast_set_art(t, "");
     utf8_to_wide("Sharing", t.title, COUNT(t.title));
@@ -1209,6 +1213,7 @@ static void toast_notice_action(const char *title, const char *text, bool failed
     t.brief = !action || !action[0];
     t.failed = failed;
     utf8_to_wide(t.brief ? "" : action, t.action, COUNT(t.action));
+    t.later[0] = 0;
     str_set(t.url, t.brief ? "" : url);
     t.act = 0;
     toast_set_pill(t, false);
@@ -1225,11 +1230,15 @@ static void toast_notice_action(const char *title, const char *text, bool failed
     toast_countdown(t, failed ? TOAST_LIFE_FAILED : TOAST_LIFE_CLIP);
 }
 
-// A notice whose one button `action` calls `act` (UI thread).
-static void toast_notice_do(const char *title, const char *text, bool failed, const char *action, void (*act)())
+// A notice whose button `action` calls `act`, and with `second` ("Later") a second button that puts it away (UI
+// thread).
+static void toast_notice_do(const char *title, const char *text, bool failed, const char *action, void (*act)(),
+                            const char *second)
 {
     toast_notice_action(title, text, failed, action, "");
     g_toast_saved.act = act;
+    utf8_to_wide(second ? second : "", g_toast_saved.later, COUNT(g_toast_saved.later));
+    toast_redraw(g_toast_saved);
 }
 
 static void toast_notice(const char *title, const char *text, bool failed)

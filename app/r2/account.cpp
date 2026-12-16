@@ -657,6 +657,9 @@ static void r2_reinstall_domains(const R2Conf &c, const char *bearer, const R2Re
     }
 }
 
+static bool worker_release_installed();                                                     // workerupd.cpp
+static bool worker_release_redeploy(const R2Conf &c, const char *bearer, char *why, i32 cap); // workerupd.cpp
+
 // Gives the account its workers.dev subdomain when it has none, then puts the app's own Worker on it with the bucket's
 // keys and turns on the Worker's address: Cloudflare takes no Worker on an account without a subdomain. Sets
 // c->public_url; false once the status says what went wrong. `token` is the sign-in's access token: Rekodr's own
@@ -942,6 +945,9 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     R2Reinstall re = {};
     if (t.reinstall && !r2_reinstall_clear(*c, bearer, &re)) return false;
     bool ok = r2_worker_setup(c, bearer);
+    char rwhy[300];
+    if (ok && t.reinstall && worker_release_installed() && !worker_release_redeploy(*c, bearer, rwhy, sizeof rwhy))
+        log_line("r2: the installed release didn't go up again (%s), so this copy's Worker stays", rwhy);
     if (ok && !r2_worker_watch(*c, bearer, token)) {
         r2_set_status(R2_SETUP_FAILED, "Couldn't give the clip pages their usage watch: try again");
         ok = false;

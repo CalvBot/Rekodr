@@ -3099,16 +3099,18 @@ static void top_bar(f32 h)
         dl->AddText(ImVec2(cx + kit_px(12), floorf(cy + (ch - ls.y) / 2)), col32(hot ? COL_TEXT : COL_DIM), label);
     }
 
-    // The clip pages: changes to their Worker waiting for a sign-in (r2_wjob_ask), whose click signs in, or while it
-    // runs what it waits for; else (workerupd.cpp) a fix waiting for Update, whose click installs it, or after an
-    // install its note, until clicked away
+    // The clip pages: changes to their Worker waiting for a sign-in (r2_wjob_ask), a release from the feed by its
+    // version and note, whose click signs in, or while it runs what it waits for; else (workerupd.cpp) a fix waiting
+    // for Update, whose click installs it, or after an install its note, until clicked away
     {
-        char label[240], note[200];
+        char label[240], note[200], ready[200];
         bool signing = false;
         u8 wjobs = r2_wjobs(&signing) & (u8)~R2_WJ_RENAME;
         bool fix = !wjobs && workerupd_fix_waiting();
         if (wjobs && signing)
             snprintf(label, sizeof label, "Updating your clip pages: finish signing in to Cloudflare");
+        else if (wjobs == R2_WJ_RELEASE && workerupd_ready(ready, sizeof ready))
+            snprintf(label, sizeof label, ICON_WARNING "  %s  |  Sign in", ready);
         else if (wjobs) snprintf(label, sizeof label, ICON_WARNING "  Your clip pages need an update  |  Sign in");
         else if (fix) snprintf(label, sizeof label, ICON_WARNING "  A fix for your clip pages is available  |  Update");
         else if (workerupd_note(note, sizeof note)) snprintf(label, sizeof label, "%s", note);

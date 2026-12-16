@@ -16,6 +16,9 @@ static const char CF_OAUTH_SCOPES[] =
 // A first sign-in asks for this one alone: it joins the account's Worker when Rekodr is there already (r2_join_signin)
 // and changes nothing in the account. The full scopes set up when it can't.
 static const char CF_OAUTH_JOIN_SCOPE[] = "account-settings.read";
+// The sign-in for the Worker's changes (r2_run_wjobs) asks for these alone: a deploy keeps the Worker's secrets and
+// the bucket's keys, and a new name is the workers.dev subdomain's.
+static const char CF_OAUTH_UPDATE_SCOPE[] = "account-settings.read workers-scripts.edit";
 static const wchar_t CF_DASH_HOST[] = L"dash.cloudflare.com";
 static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browser has to come back
 static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
@@ -626,16 +629,6 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
     return s;
 }
 
-// Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with `token`, the sign-in's
-// access token, and the settings in `c` (r2_conf). With `keys`, it gets no secrets; without, the ones it has
-// stay. The code can be any build of clips/worker.js: the app's own
-// (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
-// only on Workers' free plan (r2_workers_plan, read with `token`, else Rekodr's own, which reads billing): there,
-// going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan
-// that can't be read counts as paid. A Worker without R2_WORKER_TAG (r2_worker_tag) gets both classes made; when
-// the account's Worker list couldn't be read and that was refused, the upload is tried again as a Worker that has
-// them. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
-// take it. Blocking: any thread but the UI's; it takes no lock.
 // Gives the clip pages' Worker its cron's read-only token `cron` (the secret CF_READ) and its schedule, every 5
 // minutes (clips/worker.js watch), with `token`, the sign-in's. False when Cloudflare refuses either.
 static const char R2_WATCH_CRON[] = "*/5 * * * *";
@@ -655,6 +648,16 @@ static bool r2_worker_watch(const R2Conf &c, const char *token, const char *cron
     return r2_ok(r2_cf("PUT", path, token, body, resp, sizeof resp));
 }
 
+// Deploys `parts` (the first is the main module, "worker.js") as the player's Worker with `token`, the sign-in's
+// access token, and the settings in `c` (r2_conf). With `keys`, it gets no secrets; without, the ones it has
+// stay. The code can be any build of clips/worker.js: the app's own
+// (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
+// only on Workers' free plan (r2_workers_plan, read with `token`): there,
+// going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan
+// that can't be read counts as paid. A Worker without R2_WORKER_TAG (r2_worker_tag) gets both classes made; when
+// the account's Worker list couldn't be read and that was refused, the upload is tried again as a Worker that has
+// them. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
+// take it. Blocking: any thread but the UI's; it takes no lock.
 static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
                              i32 why_cap)
 {

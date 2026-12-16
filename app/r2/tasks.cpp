@@ -7,6 +7,10 @@
 static bool worker_release_installed();                                                     // workerupd.cpp
 static bool worker_release_redeploy(const R2Conf &c, const char *bearer, char *why, i32 cap); // workerupd.cpp
 static bool worker_release_install(const char *bearer, char *why, i32 cap);                  // workerupd.cpp
+static i32  r2_worker_answers(const R2Conf &c);                                            // below
+static bool workerupd_ready(char *out, i32 cap);                                            // workerupd.cpp
+static void wu_code_version(const char *js, i32 len, char out[32]);                         // workerupd.cpp
+static i32  update_compare(const char *a, const char *b);                                   // update.cpp
 
 // A change to the Worker waits for a sign-in (R2_WJ_*): noted, and asked for at once when it wasn't waiting yet.
 static void r2_wjob_ask(u8 job)
@@ -24,12 +28,15 @@ static void r2_wjob_ask(u8 job)
     r2_post(R2_EV_WJOB, R2_WJE_ASKED);
 }
 
-// Why the Worker's changes `jobs` need a sign-in, in a line for the player.
-static const char *r2_wjob_reason(u8 jobs)
+// Why the Worker's changes `jobs` need a sign-in, in a line for the player into `out`: a release from the feed
+// names its version and note (workerupd_ready).
+static const char *r2_wjob_reason(u8 jobs, char *out, i32 cap)
 {
-    if (jobs & R2_WJ_APP) return APP_NAME " was updated: sign in to Cloudflare once to update them too";
-    if (jobs & R2_WJ_RELEASE) return "A new version is out: sign in to Cloudflare once to put it up";
-    return "Your Cloudflare plan changed: sign in to Cloudflare once to set them up for it";
+    if (jobs & R2_WJ_APP) snprintf(out, cap, APP_NAME " was updated: sign in to Cloudflare once to update them too");
+    else if ((jobs & R2_WJ_RELEASE) && workerupd_ready(out, cap)) {}
+    else if (jobs & R2_WJ_RELEASE) snprintf(out, cap, "Worker update ready: sign in to Cloudflare once to put it up");
+    else snprintf(out, cap, "Your Cloudflare plan changed: sign in to Cloudflare once to set them up for it");
+    return out;
 }
 
 // The Worker changes waiting for a sign-in, and whether one is running for them.
@@ -125,12 +132,21 @@ static void r2_run_usage(const R2Task &t)
         }
         g_r2.gen++;
         ReleaseSRWLockExclusive(&g_r2.lock);
+        g_r2.worker_bad = false;
         r2_post(R2_EV_USAGE, stopped ? 1 : 0);
         if (st.paid >= 0 && r2_count_deployed(t.conf) != (st.paid == 0 ? 1 : 0)) r2_wjob_ask(R2_WJ_RECOUNT);
     } else if (s == 404 && !resp[0]) {
         r2_lose(t.conf, "the clip pages don't take this PC's key");
         return;
-    } else log_line("r2: couldn't read the clip pages' status (%u)", s);
+    } else {
+        log_line("r2: couldn't read the clip pages' status (%u)", s);
+        i32 answers = r2_worker_answers(t.conf);
+        if (answers >= 0 && g_r2.worker_bad != !answers) {
+            g_r2.worker_bad = !answers;
+            if (!answers) log_line("r2: the clip pages' address doesn't answer as the Worker");
+            r2_post(R2_EV_STATUS, 0);
+        }
+    }
 
     char bearer[2048];
     if (!t.oauth || !r2_oauth_access(bearer, sizeof bearer)) return;
@@ -257,8 +273,36 @@ static bool r2_pages_stamp(char out[65])
     return ok;
 }
 
+// True when the Worker answering at the clip pages runs a newer version (its /_check) than `js`, this copy's code:
+// another PC put it up, and this one doesn't take it back.
+static bool r2_worker_newer(const R2Conf &c, const char *js, i32 len)
+{
+    wchar_t host[256];
+    char resp[512], running[32], mine[32];
+    if (!r2_worker_host(c.public_url, host, COUNT(host))) return false;
+    u32 s = r2_https(host, "GET", "/_check", 0, 0, resp, sizeof resp);
+    wu_code_version(js, len, mine);
+    if (s != 200 || !json_path(resp, (i64)strlen(resp), "version", running, sizeof running) || !running[0] ||
+        !mine[0] || update_compare(running, mine) <= 0)
+        return false;
+    log_line("r2: the clip pages run %s, newer than this copy's %s, so it stays", running, mine);
+    return true;
+}
+
+// Whether the clip pages' address answers /_check as the Worker: 1 it does, 0 it answers otherwise, -1 no answer.
+static i32 r2_worker_answers(const R2Conf &c)
+{
+    wchar_t host[256];
+    char resp[512], what[16];
+    if (!r2_worker_host(c.public_url, host, COUNT(host))) return -1;
+    u32 s = r2_https(host, "GET", "/_check", 0, 0, resp, sizeof resp);
+    if (!s) return -1;
+    return s == 200 && json_path(resp, (i64)strlen(resp), "rekodr", what, sizeof what) && !strcmp(what, "clips");
+}
+
 // At start: a sign-in is asked for (r2_wjob_ask) when the code deployed on the Worker is another than this copy's
-// (r2_worker_mark) and no release from the feed stands in its place (worker_release_installed); and when the pages'
+// (r2_worker_mark), no release from the feed stands in its place (worker_release_installed) and the Worker running
+// isn't newer (r2_worker_newer); and when the pages'
 // data is made another way than it was last written (r2_pages_stamp, kept in
 // <config_dir>\pages.txt beside the bucket's name), every page's data written again, once.
 static void r2_run_worker(const R2Task &t)
@@ -267,7 +311,8 @@ static void r2_run_worker(const R2Task &t)
     char line[256];
     Path wfile = path_join(g_app.paths.config_dir, L"worker.txt");
     if (!worker_release_installed() && r2_worker_bundled(parts) &&
-        r2_worker_line(t.conf, parts, 2, line, sizeof line) && !r2_file_holds(wfile, line))
+        r2_worker_line(t.conf, parts, 2, line, sizeof line) && !r2_file_holds(wfile, line) &&
+        !r2_worker_newer(t.conf, parts[0].data, parts[0].len))
         r2_wjob_ask(R2_WJ_APP);
     bool pages = false;
     AcquireSRWLockShared(&g_r2.lock);

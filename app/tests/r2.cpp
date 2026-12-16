@@ -1013,3 +1013,57 @@ TEST(test_r2_reinstall)
     r2_api_fake = 0;
     r2_set_status(keep.state, "%s", keep.text);
 }
+
+// A Worker that runs a newer version than this copy's isn't taken back (r2_worker_newer), and the release waiting
+// for a sign-in names its version and note on the toast and the chip (r2_wjob_reason, workerupd_ready).
+static char g_newer_check[200];
+TEST(test_r2_worker_versions)
+{
+    R2Conf c = {};
+    str_set(c.public_url, "https://rekodr.newer.workers.dev");
+    r2_api_fake = [](const char *method, const char *where, const char *, char *resp, i32 cap) -> u32 {
+        if (strcmp(method, "GET") || strcmp(where, "rekodr.newer.workers.dev/_check")) return 502; // /_status too
+        if (!g_newer_check[0]) return 502;
+        snprintf(resp, cap, "%s", g_newer_check);
+        return 200;
+    };
+    static const char js[] = "const API = 1;\nconst WORKER_VERSION = '1.3.0';     // this code's version\n";
+    i32 n = (i32)sizeof js - 1;
+    str_set(g_newer_check, "{\"rekodr\":\"clips\",\"version\":\"1.4.0\",\"formats\":[2,3]}");
+    T(r2_worker_newer(c, js, n));
+    str_set(g_newer_check, "{\"rekodr\":\"clips\",\"version\":\"1.3.0\",\"formats\":[2,3]}");
+    T(!r2_worker_newer(c, js, n));
+    str_set(g_newer_check, "{\"rekodr\":\"clips\",\"version\":\"1.2.9\",\"formats\":[2,3]}");
+    T(!r2_worker_newer(c, js, n));
+    g_newer_check[0] = 0; // no answer: this copy's goes up as before
+    T(!r2_worker_newer(c, js, n));
+
+    // The address answers, but not as the Worker: Options' Worker row says so (g_r2.worker_bad) until /_status reads
+    R2Task t = {};
+    t.kind = R2_T_USAGE;
+    t.conf = c;
+    str_set(t.conf.secret, "k");
+    bool keep_bad = g_r2.worker_bad;
+    str_set(g_newer_check, "<html>not here</html>");
+    r2_run_usage(t);
+    T(g_r2.worker_bad);
+    str_set(g_newer_check, "{\"rekodr\":\"clips\",\"version\":\"1.3.0\",\"formats\":[2,3]}");
+    r2_run_usage(t);
+    T(!g_r2.worker_bad);
+    g_r2.worker_bad = keep_bad;
+    r2_api_fake = 0;
+
+    char why[240], keep[32], keep_note[128];
+    str_set(keep, g_wu.ready);
+    str_set(keep_note, g_wu.ready_note);
+    g_wu.ready[0] = 0;
+    T(starts_with(r2_wjob_reason(R2_WJ_RELEASE, why, sizeof why), "Worker update ready: sign in"));
+    str_set(g_wu.ready, "1.4.0");
+    str_set(g_wu.ready_note, "Faster clip pages");
+    T(!strcmp(r2_wjob_reason(R2_WJ_RELEASE, why, sizeof why), "Worker update ready: 1.4.0, Faster clip pages"));
+    T(starts_with(r2_wjob_reason(R2_WJ_APP | R2_WJ_RELEASE, why, sizeof why), APP_NAME " was updated"));
+    g_wu.ready_note[0] = 0;
+    T(!strcmp(r2_wjob_reason(R2_WJ_RELEASE, why, sizeof why), "Worker update ready: 1.4.0"));
+    str_set(g_wu.ready, keep);
+    str_set(g_wu.ready_note, keep_note);
+}

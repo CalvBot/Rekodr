@@ -640,8 +640,11 @@ static void r2_on_event(const Event &e)
             str_set(why, g_r2.wwhy);
             ReleaseSRWLockShared(&g_r2.lock);
             toast_notice_do("Couldn't update your clip pages", why, true, "Try again", r2_wjob_sign_in);
-        } else if (e.b == R2_WJE_ASKED && jobs && !signing)
-            toast_notice_do("Your clip pages need an update", r2_wjob_reason(jobs), false, "Sign in", r2_wjob_sign_in);
+        } else if (e.b == R2_WJE_ASKED && jobs && !signing) {
+            char why[240];
+            toast_notice_do("Your clip pages need an update", r2_wjob_reason(jobs, why, sizeof why), false, "Sign in",
+                            r2_wjob_sign_in, "Later");
+        }
         return;
     }
     if (e.a == R2_EV_QUIET) {
@@ -1042,7 +1045,8 @@ static void r2_sign_in(bool alert, u8 wjobs, bool reinstall, bool full)
     char challenge[44], redirect[128], scopes[256];
     r2_pkce_challenge(g_r2.signin.task.verifier, challenge);
     r2_uri_encode(CF_OAUTH_REDIRECT, redirect, sizeof redirect);
-    r2_uri_encode(g_r2.signin.task.join ? CF_OAUTH_JOIN_SCOPE : CF_OAUTH_SCOPES, scopes, sizeof scopes);
+    r2_uri_encode(g_r2.signin.task.join ? CF_OAUTH_JOIN_SCOPE : wjobs ? CF_OAUTH_UPDATE_SCOPE : CF_OAUTH_SCOPES, scopes,
+                  sizeof scopes);
     snprintf(g_r2.signin.url, sizeof g_r2.signin.url,
              "https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=%s&redirect_uri=%s&scope=%s"
              "&state=%s&code_challenge=%s&code_challenge_method=S256",

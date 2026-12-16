@@ -79,6 +79,8 @@ struct WorkerUpd {
     SRWLOCK lock;          // note and fix
     char note[200];        // the top bar's line after an install, until clicked away
     char fix[32];          // with app updates: a fix release's version, waiting for Update
+    char ready[32];        // the release waiting for a sign-in to go up (r2_wjob_ask), and its note
+    char ready_note[128];
 };
 static WorkerUpd g_wu;
 
@@ -551,10 +553,16 @@ static bool wu_check_once(bool install, const char *bearer, char *why, i32 cap)
         } else if ((auto_on || install) && bearer) {
             ok = wu_install(r, json, bearer, why, cap);
         } else if (auto_on || install) {
+            AcquireSRWLockExclusive(&g_wu.lock);
+            str_set(g_wu.ready, r.version);
+            str_set(g_wu.ready_note, r.note);
+            ReleaseSRWLockExclusive(&g_wu.lock);
             r2_wjob_ask(R2_WJ_RELEASE);
         } else if (r.fix) {
             AcquireSRWLockExclusive(&g_wu.lock);
             str_set(g_wu.fix, r.version);
+            str_set(g_wu.ready, r.version);
+            str_set(g_wu.ready_note, r.note);
             ReleaseSRWLockExclusive(&g_wu.lock);
         }
         wu_release_free(&r);
@@ -622,6 +630,18 @@ static bool workerupd_fix_waiting()
     bool waiting = g_wu.fix[0] != 0;
     ReleaseSRWLockShared(&g_wu.lock);
     return waiting;
+}
+
+// The release waiting for a sign-in, in a line for the player: "Worker update ready: <version>, <note>". False
+// when none is known.
+static bool workerupd_ready(char *out, i32 cap)
+{
+    AcquireSRWLockShared(&g_wu.lock);
+    bool known = g_wu.ready[0] != 0;
+    if (known && g_wu.ready_note[0]) snprintf(out, cap, "Worker update ready: %s, %s", g_wu.ready, g_wu.ready_note);
+    else if (known) snprintf(out, cap, "Worker update ready: %s", g_wu.ready);
+    ReleaseSRWLockShared(&g_wu.lock);
+    return known;
 }
 
 // The Update button: a sign-in, which fetches the fix release again and installs it (worker_release_install). UI

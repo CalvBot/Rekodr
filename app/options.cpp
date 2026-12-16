@@ -5067,13 +5067,15 @@ static void opt_reinstall_popup()
     ImGui::EndPopup();
 }
 
-// The clip pages' Worker and its Reinstall Worker button (opt_reinstall_popup).
+// The clip pages' Worker and its Reinstall Worker button (opt_reinstall_popup), with a line in amber when the Worker
+// isn't answering right (g_r2.worker_bad).
 static void opt_worker_row()
 {
     R2Status st = r2_status();
     const char *words = "Reinstall Worker";
     f32 bw = text_w(g_font, words) + dp(32);
     bool can = r2_ready() && st.state != R2_SETUP_BUSY && st.state != R2_SETUP_WAITING;
+    if (r2_ready() && g_r2.worker_bad) opt_warn("Your clip pages' Worker isn't answering right");
     opt_row_begin("Clip pages' Worker", r2_ready() ? R2_WORKER_NAME : "Not set up", bw);
     if (kit_button("Reinstall Worker##r2reinstall", KIT_SECONDARY, ImVec2(bw, 0), can)) {
         dev_click("options", "r2 reinstall");
