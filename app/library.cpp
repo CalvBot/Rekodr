@@ -4084,9 +4084,9 @@ static f32 share_menu_link_hours(ImVec2 o, f32 y, f32 W, f32 ph)
         if (custom) link_hours_text(cur, typed, sizeof typed, true);
         else typed[0] = 0;
     }
-    // As wide as fits between the chips and the row's "LINK TO", up to 112 px
+    // As wide as fits between the chips and the row's "LINK TO", from 48 px up to 112 px
     f32 left = o.x + kit_px(4) + ImGui::CalcTextSize("LINK TO").x + kit_px(8);
-    f32 bw = ImMin(kit_px(112), x - left);
+    f32 bw = ImClamp(x - left, kit_px(48), kit_px(112));
     x -= bw;
     ImGui::SetCursorScreenPos(ImVec2(x, y));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padx, (ph - sfs) / 2));
