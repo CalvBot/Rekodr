@@ -344,6 +344,14 @@ static const ShowPage SHOW_PAGES[] = {
          g_opt_show_folders = true;
          return true;
      }},
+    // General, scrolled to its Timeline colours
+    {"timeline-colours", false,
+     [](char *) {
+         ui_show(SCREEN_OPTIONS);
+         g_app.options.tab = OPT_GENERAL;
+         g_opt_show_row_colours = true;
+         return true;
+     }},
     // old-buffer[-delete|-use]: Folders, the first old buffer's Delete as a draft, or its confirm
     {"old-buffer", true,
      [](char *arg) {

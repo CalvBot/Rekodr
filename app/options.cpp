@@ -6188,55 +6188,119 @@ static void opt_old_buffer_rows()
     opt_old_buffer_dialogs();
 }
 
-// A colour that is a hue alone, at a lightness and chroma of its kind (the accent's, or the Timeline rows'): a bar of
-// the hues across the control column, then the colour in a box as hex (what's typed is taken as its hue) and a button
-// back to the default, which stays put and is only greyed while the default is in use. `at` gives hue step k's colour,
-// `step_of` a colour's step, `lock` a colour as one of its kind; `slot` keeps each row's typing apart. Returns 1 while
-// the colour changes, 2 when the change is done (the mouse let go), for saving it.
-enum { OPT_HUE_SLOTS = 1 + ROW_COLOURS };
-static i32 opt_hue_row(const char *label, const char *note, const char *id, i32 slot, u32 *value, u32 def,
-                       u32 (*at)(i32), i32 (*step_of)(u32), u32 (*lock)(u32))
+// A bar of colours across w from x0 at y, one frame high: `stops` blended evenly from end to end, and a knob of
+// colour `knob` at *t (0 to 1). A press or drag on it moves *t to the mouse. Returns true when *t changes.
+static bool opt_colour_bar(const char *bid, f32 x0, f32 y, f32 w, const u32 *stops, i32 n, f32 *t, u32 knob)
 {
-    f32 fh = ImGui::GetFrameHeight(), box_w = dp(112), gap = dp(8), cw = opt_wide_w();
-    opt_row_begin(label, note, cw);
-    static bool unsaved[OPT_HUE_SLOTS], editing[OPT_HUE_SLOTS];
-    static char typed[OPT_HUE_SLOTS][8];
+    f32 fh = ImGui::GetFrameHeight(), th = dp(10), r = th / 2, knob_r = dp(9), gx0 = x0 + knob_r, gx1 = x0 + w - knob_r;
+    f32 cy = y + fh / 2;
     bool changed = false;
-    f32 y = opt_row_frame_y(), x0 = g_row.x1 - cw, bx = g_row.x1 - fh - gap - box_w, bar_w = bx - gap * 2 - x0;
-    char bid[48];
-
-    // The bar: every hue of the kind; a press or drag on it picks the hue under the mouse
-    static u32 hues[2][ACCENT_HUES];
-    static u32 (*made_by[2])(i32);
-    i32 kind = at == made_by[0] || !made_by[0] ? 0 : 1;
-    if (made_by[kind] != at) {
-        made_by[kind] = at;
-        for (i32 k = 0; k < ACCENT_HUES; k++) hues[kind][k] = at(k);
-    }
-    const u32 *h = hues[kind];
-    f32 th = dp(10), r = th / 2, knob_r = dp(9), gx0 = x0 + knob_r, gx1 = x0 + bar_w - knob_r, cy = y + fh / 2;
     ImGui::SetCursorScreenPos(ImVec2(x0, y));
-    snprintf(bid, sizeof bid, "##%sbar", id);
-    ImGui::InvisibleButton(bid, ImVec2(bar_w, fh));
+    ImGui::InvisibleButton(bid, ImVec2(w, fh));
     if (ImGui::IsItemActive()) {
-        f32 t = (ImGui::GetIO().MousePos.x - gx0) / (gx1 - gx0);
-        i32 k = (i32)floorf(fminf(fmaxf(t, 0), 1) * (ACCENT_HUES - 1) + 0.5f);
-        if (h[k] != *value) {
-            *value = h[k];
+        f32 v = fminf(fmaxf((ImGui::GetIO().MousePos.x - gx0) / (gx1 - gx0), 0), 1);
+        if (v != *t) {
+            *t = v;
             changed = true;
         }
     }
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled(ImVec2(gx0, cy), r, col32(h[0]), 16);
-    dl->AddCircleFilled(ImVec2(gx1, cy), r, col32(h[ACCENT_HUES - 1]), 16);
-    for (i32 k = 0; k < ACCENT_HUES - 1; k++) {
-        f32 xa = floorf(gx0 + (gx1 - gx0) * k / (ACCENT_HUES - 1)), xb = floorf(gx0 + (gx1 - gx0) * (k + 1) / (ACCENT_HUES - 1));
-        u32 ca = col32(h[k]), cb = col32(h[k + 1]);
+    dl->AddCircleFilled(ImVec2(gx0, cy), r, col32(stops[0]), 16);
+    dl->AddCircleFilled(ImVec2(gx1, cy), r, col32(stops[n - 1]), 16);
+    for (i32 k = 0; k < n - 1; k++) {
+        f32 xa = floorf(gx0 + (gx1 - gx0) * k / (n - 1)), xb = floorf(gx0 + (gx1 - gx0) * (k + 1) / (n - 1));
+        u32 ca = col32(stops[k]), cb = col32(stops[k + 1]);
         dl->AddRectFilledMultiColor(ImVec2(xa, cy - r), ImVec2(xb + 1, cy + r), ca, cb, cb, ca);
     }
-    ImVec2 knob(gx0 + (gx1 - gx0) * step_of(*value) / (f32)(ACCENT_HUES - 1), cy);
-    dl->AddCircleFilled(knob, knob_r, col32(*value), 24);
-    dl->AddCircle(knob, knob_r, col32(0xffffff), 24, dp(2));
+    ImVec2 at(gx0 + (gx1 - gx0) * *t, cy);
+    dl->AddCircleFilled(at, knob_r, col32(knob), 24);
+    dl->AddCircle(at, knob_r, col32(0xffffff), 24, dp(2));
+    return changed;
+}
+
+// Colour h, s, v (each 0 to 1) as 0xRRGGBB
+static u32 opt_hsv(f32 h, f32 s, f32 v)
+{
+    f32 r, g, b;
+    ImGui::ColorConvertHSVtoRGB(h, s, v, r, g, b);
+    return (u32)(r * 255 + 0.5f) << 16 | (u32)(g * 255 + 0.5f) << 8 | (u32)(b * 255 + 0.5f);
+}
+
+// A colour row: the colour in a box as hex, and a button back to the default, which stays put and is only greyed
+// while the default is in use. With `at` (the accent) the colour is a hue alone, at a lightness and chroma of its
+// kind: one bar of the hues, `at` giving hue step k's colour, `step_of` a colour's step and `lock` a typed colour as
+// one of its kind. Without it (the Timeline's rows) the colour is any: bars of hue, saturation and brightness, one
+// under another, and what's typed is taken as it is. `slot` keeps each row's typing apart. Returns 1 while the
+// colour changes, 2 when the change is done (the mouse let go), for saving it.
+enum { OPT_HUE_SLOTS = 1 + ROW_COLOURS };
+static i32 opt_hue_row(const char *label, const char *note, const char *id, i32 slot, u32 *value, u32 def,
+                       u32 (*at)(i32) = 0, i32 (*step_of)(u32) = 0, u32 (*lock)(u32) = 0)
+{
+    f32 fh = ImGui::GetFrameHeight(), box_w = dp(112), gap = dp(8), cw = opt_wide_w();
+    opt_row_begin(label, note, cw, at ? 0 : 3 * fh + dp(20));
+    static bool unsaved[OPT_HUE_SLOTS], editing[OPT_HUE_SLOTS];
+    static char typed[OPT_HUE_SLOTS][8];
+    bool changed = false;
+    f32 y = at ? opt_row_frame_y() : g_row.y + dp(10), x0 = g_row.x1 - cw, bx = g_row.x1 - fh - gap - box_w;
+    f32 bar_w = bx - gap * 2 - x0;
+    char bid[48];
+    snprintf(bid, sizeof bid, "##%sbar", id);
+    if (at) {
+        // Every hue of the kind; the knob snaps to the nearest step
+        static u32 hues[ACCENT_HUES];
+        static u32 (*made_by)(i32);
+        if (made_by != at) {
+            made_by = at;
+            for (i32 k = 0; k < ACCENT_HUES; k++) hues[k] = at(k);
+        }
+        f32 t = step_of(*value) / (f32)(ACCENT_HUES - 1);
+        if (opt_colour_bar(bid, x0, y, bar_w, hues, ACCENT_HUES, &t, *value)) {
+            u32 v = hues[(i32)floorf(t * (ACCENT_HUES - 1) + 0.5f)];
+            if (v != *value) {
+                *value = v;
+                changed = true;
+            }
+        }
+    } else {
+        // Hue, saturation and brightness. A grey or black colour has no hue of its own, so the last one is kept
+        static f32 hsv[OPT_HUE_SLOTS][3];
+        static u32 from[OPT_HUE_SLOTS];
+        f32 *c = hsv[slot];
+        if (from[slot] != (*value | 0x1000000)) {
+            f32 h, sat, v;
+            u32 x = *value;
+            ImGui::ColorConvertRGBtoHSV((x >> 16 & 255) / 255.f, (x >> 8 & 255) / 255.f, (x & 255) / 255.f, h, sat, v);
+            if (sat > 0 && v > 0) c[0] = h;
+            if (v > 0) c[1] = sat;
+            c[2] = v;
+        }
+        enum { STOPS = 25 };
+        u32 stops[3][STOPS];
+        for (i32 k = 0; k < STOPS; k++) {
+            f32 t = k / (f32)(STOPS - 1);
+            stops[0][k] = opt_hsv(t, fmaxf(c[1], 0.5f), fmaxf(c[2], 0.6f)); // hues, always seen
+            stops[1][k] = opt_hsv(c[0], t, c[2]);
+            stops[2][k] = opt_hsv(c[0], c[1], t);
+        }
+        bool moved = false;
+        for (i32 b = 0; b < 3; b++) {
+            snprintf(bid, sizeof bid, "##%sbar%d", id, b);
+            f32 t = c[b];
+            if (opt_colour_bar(bid, x0, y + b * fh, bar_w, stops[b], STOPS, &t, *value)) {
+                c[b] = t;
+                moved = true;
+            }
+        }
+        if (moved) {
+            u32 v = opt_hsv(c[0] >= 1 ? 0 : c[0], c[1], c[2]);
+            if (v != *value) {
+                *value = v;
+                changed = true;
+            }
+        }
+        from[slot] = *value | 0x1000000;
+    }
+    ImDrawList *dl = ImGui::GetWindowDrawList();
 
     // The box: a dot of the colour, then its hex; what's typed applies once it is six digits
     f32 dot = dp(7);
@@ -6253,7 +6317,8 @@ static i32 opt_hue_row(const char *label, const char *note, const char *id, i32 
     dl->AddCircleFilled(dc, dot, col32(*value));
     dl->AddCircle(dc, dot, col32(0xffffff, 0.15f), 0, dp(1));
     if (typed_now && strlen(typed[slot]) == 6) {
-        u32 v = lock((u32)strtoul(typed[slot], 0, 16));
+        u32 v = (u32)strtoul(typed[slot], 0, 16);
+        if (lock) v = lock(v);
         if (v != *value) {
             *value = v;
             changed = true;
@@ -6291,17 +6356,53 @@ static void opt_accent_row()
     }
 }
 
-// The Timeline's row colours (RowColour), each a hue at the rows' calm lightness (row_lock): the Timeline and the
-// editors take them as they change; saved when the change is done
-static u32 row_at_step(i32 k) { return row_at(k * ACCENT_STEP); }
+// The Timeline's themes (ROW_THEMES) as chips, two rows across the control column, each under a strip of its row
+// colours on its ground. A click sets every row and the ground at once. The dim line names the theme in use,
+// Default, or Custom when a colour is the player's own.
+static void opt_row_themes()
+{
+    Config &c = g_app.config;
+    i32 per = (ROW_THEME_COUNT + 1) / 2, now = row_theme_of(c);
+    f32 cw = opt_wide_w(), gap = dp(6), fh = ImGui::GetFrameHeight(), strip = dp(8);
+    f32 chip_w = floorf((cw - (per - 1) * gap) / per);
+    f32 cell = strip + dp(4) + fh;
+    const char *name = now >= 0 ? ROW_THEMES[now].name : row_colours_default(c) ? "Default" : "Custom";
+    opt_row_begin("Theme", name, cw, 2 * cell + gap + dp(24));
+    f32 x = g_row.x1 - cw, y = g_row.y + dp(12);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
+        f32 cx = x + (t % per) * (chip_w + gap), cy = y + (t / per) * (cell + gap);
+        // The strip: the ground, with the six row colours side by side on it
+        f32 pad = dp(2), seg = (chip_w - 2 * pad) / (f32)ROW_COLOURS;
+        dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + chip_w, cy + strip), col32(ROW_THEMES[t].ground), strip / 2);
+        for (i32 i = 0; i < ROW_COLOURS; i++) {
+            f32 sx = cx + pad + seg * i;
+            dl->AddRectFilled(ImVec2(floorf(sx + dp(1)), cy + pad), ImVec2(floorf(sx + seg - dp(1)), cy + strip - pad),
+                              col32(ROW_THEMES[t].rows[i]), dp(2));
+        }
+        ImGui::SetCursorScreenPos(ImVec2(cx, cy + strip + dp(4)));
+        char label[48];
+        snprintf(label, sizeof label, "%s##rowtheme%d", ROW_THEMES[t].name, t);
+        if (kit_chip(label, now == t, 0, chip_w) && now != t) {
+            row_theme_set(&c, t);
+            log_line("options: timeline theme %s", ROW_THEMES[t].name);
+            ui_wake();
+            options_apply(0);
+        }
+    }
+    opt_row_end();
+}
+
+// The Timeline's row colours (RowColour), each any colour: the Timeline and the editors take them as they change;
+// saved when the change is done
 static void opt_row_colours()
 {
     Config &c = g_app.config;
+    opt_row_themes();
     for (i32 i = 0; i < ROW_COLOURS; i++) {
         char id[16];
         snprintf(id, sizeof id, "rowcol%d", i);
-        i32 r = opt_hue_row(ROW_LABELS[i], 0, id, 1 + i, &c.row_colour[i], row_default(i), row_at_step, row_step,
-                            row_lock);
+        i32 r = opt_hue_row(ROW_LABELS[i], 0, id, 1 + i, &c.row_colour[i], row_default(i));
         if (r) ui_wake();
         if (r == 2) {
             log_line("options: %s colour %06x", ROW_LABELS[i], c.row_colour[i]);
@@ -6723,6 +6824,7 @@ static void opt_watch_rows(Config &c)
 }
 
 static bool g_opt_show_folders; // "show folders": General scrolled to its Folders
+static bool g_opt_show_row_colours; // "show timeline-colours": General scrolled to its Timeline colours
 static bool g_opt_show_startup; // "show startup": General scrolled to its Startup
 static bool g_opt_show_reset;   // "show reset-settings": General's Startup with Reset all settings' confirm open
 
@@ -6886,6 +6988,10 @@ static void opt_general_look(Config &c)
     }
     opt_row_end();
     opt_card_end();
+    if (g_opt_show_row_colours) { // "show timeline-colours": scrolled to here, once
+        ImGui::SetScrollHereY(0);
+        g_opt_show_row_colours = false;
+    }
     opt_section("TIMELINE COLOURS");
     opt_card_begin();
     opt_row_colours();

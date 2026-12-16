@@ -1007,18 +1007,53 @@ static u32 row_at(f64 hue, i32 shade = 0)
 // Row colour `row`'s default (ROW_DEFAULT_HUES)
 static u32 row_default(i32 row) { return row_at(ROW_DEFAULT_HUES[row]); }
 
-// The hue step (ACCENT_STEP degrees) of colour c as a row colour. A row colour already is found as made: one the
-// screen showed with less chroma can read several steps off its hue.
-static i32 row_step(u32 c)
+// The Timeline's themes (Options > General > Timeline colours): every row's colour (RowColour order) and the sound
+// rows' ground, a deep tone of the theme's own. Each row kind has a hue of its own, or a clearly different lightness
+// where hues are near; Monochrome's rows differ by lightness alone. None is the default.
+struct RowTheme {
+    const char *name;
+    u32         rows[ROW_COLOURS];
+    u32         ground;
+};
+static const RowTheme ROW_THEMES[] = {
+    {"Monochrome", {0x646469, 0x7e7e84, 0xe4e4ea, 0x9a9aa0, 0xbcbcc2, 0x48484e}, 0x18181b},
+    {"Softened", {0x9a7fc0, 0x6f93c4, 0xd08a8a, 0x6fae8f, 0xc8a96a, 0x6aaab4}, 0x1c1c1f},
+    {"Cool", {0x4a86e0, 0x9a68e0, 0x3ac8d8, 0x3ab08a, 0xe070b0, 0xe8eef6}, 0x15233a},
+    {"Warm", {0xe0782e, 0xd8b040, 0xff8a9a, 0x5aa090, 0xb070c0, 0xfff4e4}, 0x2e1d12},
+    {"Pastel", {0xa99ae0, 0x9ac4e8, 0xf0a0b0, 0xa0dcb4, 0xf0d49a, 0xe8a8e0}, 0x241f33},
+    {"Contrast", {0xff3b5c, 0x1e90ff, 0xffd000, 0x00d26a, 0xff7a00, 0xc050ff}, 0x101010},
+    {"Forest", {0x7a9a3a, 0xd09a3a, 0xeee2b8, 0x3a9a8a, 0xb0583a, 0x7a8ad0}, 0x12261a},
+    {"Sunset", {0xf08a3a, 0xb04aa0, 0xffd070, 0x8a5ab8, 0xe8485a, 0x5a7ad0}, 0x2c1530},
+    {"Ocean", {0x2f6fd0, 0x3aa0a8, 0xa8e4ff, 0x2aa07a, 0x9a8ae0, 0xe0c890}, 0x0c1f33},
+    {"Neon", {0xa040f0, 0x00c8f0, 0xff3a9a, 0x30e070, 0xffd020, 0xff7a20}, 0x140c26},
+};
+enum { ROW_THEME_COUNT = COUNT(ROW_THEMES) };
+
+// Puts theme t's row colours and ground in c
+static void row_theme_set(Config *c, i32 t)
 {
-    c &= 0xffffff;
-    for (i32 i = 0; i < ACCENT_HUES; i++)
-        if (row_at(i * ACCENT_STEP) == c) return i;
-    return (i32)floor(rgb_hue(c) / ACCENT_STEP + 0.5) % ACCENT_HUES;
+    for (i32 i = 0; i < ROW_COLOURS; i++) c->row_colour[i] = ROW_THEMES[t].rows[i];
+    c->row_ground = ROW_THEMES[t].ground;
 }
 
-// Colour c as a row colour: its hue step at the rows' lightness and chroma
-static u32 row_lock(u32 c) { return row_at(row_step(c) * ACCENT_STEP); }
+// The theme c's row colours and ground are, or -1 for the defaults or colours of the player's own
+static i32 row_theme_of(const Config &c)
+{
+    for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
+        bool same = c.row_ground == ROW_THEMES[t].ground;
+        for (i32 i = 0; i < ROW_COLOURS && same; i++) same = c.row_colour[i] == ROW_THEMES[t].rows[i];
+        if (same) return t;
+    }
+    return -1;
+}
+
+// Whether c's row colours and ground are the defaults (row_default, ROW_GROUND_DEFAULT)
+static bool row_colours_default(const Config &c)
+{
+    bool same = c.row_ground == ROW_GROUND_DEFAULT;
+    for (i32 i = 0; i < ROW_COLOURS && same; i++) same = c.row_colour[i] == row_default(i);
+    return same;
+}
 
 // Colour c `shade` steps of 0.08 lighter (darker below 0), its hue and chroma kept, the chroma given up until the
 // screen can show it
