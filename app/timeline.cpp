@@ -4250,7 +4250,7 @@ static bool tl_row_step(const TlSaveRow &row, char *line, size_t n, f32 *progres
     if (tl_row_shares(row) && tl_sharing()) {
         if (tl.share_step == TL_SHARE_SAVING) {
             if (const SaveJobView *v = save_view(tl.share_save))
-                if (v->state == SAVE_RUNNING) *progress = v->progress;
+                *progress = v->state == SAVE_RUNNING ? v->progress : v->state == SAVE_DONE ? 1 : 0;
             snprintf(line, n, "Saving clip %d%%", (int)(*progress * 100));
             return true;
         }
