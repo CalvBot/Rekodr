@@ -678,6 +678,7 @@ static void r2_on_event(const Event &e)
     }
     if (e.a == R2_EV_USAGE) {
         if (e.b) toast_notice("Cloudflare sharing stopped", r2_bucket_refuses() ? r2_bucket_refuses() : "", true);
+        if (e.b) charge_event();
         r2_auto_pause();
         AcquireSRWLockExclusive(&g_r2.lock);
         bool run = g_r2.cleanup_waiting && r2_may_clear_locked();

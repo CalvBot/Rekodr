@@ -161,11 +161,9 @@ static i32 help_snapshot(const Config &c, const char *log_text, char *out, i32 c
     return w;
 }
 
-// This PC's snapshot now, the log read from its file; free it
-static char *help_snapshot_now()
+// The log's last 64 KB, read from its file (enough for 200 lines); free it. 0 when it can't be read.
+static char *help_log_tail()
 {
-    char *text = (char *)malloc(HELP_MAX);
-    if (!text) return 0;
     char *log = 0;
     if (g_log_path[0]) {
         HANDLE f = CreateFileW(g_log_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
@@ -173,7 +171,7 @@ static char *help_snapshot_now()
         if (f != INVALID_HANDLE_VALUE) {
             LARGE_INTEGER size = {};
             GetFileSizeEx(f, &size);
-            i64 want = size.QuadPart < 64 * 1024 ? size.QuadPart : 64 * 1024; // its end is enough for 200 lines
+            i64 want = size.QuadPart < 64 * 1024 ? size.QuadPart : 64 * 1024;
             LARGE_INTEGER at;
             at.QuadPart = size.QuadPart - want;
             SetFilePointerEx(f, at, 0, FILE_BEGIN);
@@ -184,6 +182,15 @@ static char *help_snapshot_now()
             CloseHandle(f);
         }
     }
+    return log;
+}
+
+// This PC's snapshot now, the log read from its file; free it
+static char *help_snapshot_now()
+{
+    char *text = (char *)malloc(HELP_MAX);
+    if (!text) return 0;
+    char *log = help_log_tail();
     help_snapshot(g_app.config, log, text, HELP_MAX);
     free(log);
     return text;

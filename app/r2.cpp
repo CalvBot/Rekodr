@@ -42,6 +42,8 @@ static bool marker_detail_get(const char *d, const char *key, char *out, i32 cap
 static void r2_resume(const char *key);
 static void r2_auto_pause();
 struct R2Usage;
+static void charge_keep(const char *resp, const char *why); // charge.cpp
+static void charge_event();
 static R2Usage r2_usage();
 
 enum R2State : u8 { R2_QUEUED, R2_PREPARING, R2_UPLOADING, R2_DONE, R2_FAILED };

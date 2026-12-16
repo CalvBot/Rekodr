@@ -49,6 +49,8 @@ How to turn it off: No thanks on the setup's "Help development?" page, or Option
 
 What is sent: after a crash or freeze, the next start sends where it stopped, the error code, how long Rekodr had run, its version, your Windows build and the log's last lines, without your folder names, window titles or links. Account ids are taken out too. A small memory dump of the moment goes with it: the call stacks, without the folders programs run from. At most one report a day.
 
+With sharing set up, the same switch sends one report when Cloudflare charges your account or one of Rekodr's limits stops sharing: what was charged and for what, your clip pages' counters, limits and last decisions, and Rekodr's sharing log lines from the 15 minutes before. Your bucket, links, clip names, files, keys and IP addresses are taken out, and the account id goes only as a scrambled code that can't be turned back into it. At most once per stop, two a day and eight a month. Options > Cloudflare says whether one was sent.
+
 Where it goes: Rekodr's service.
 
 How long it is kept: 30 days, then deleted.

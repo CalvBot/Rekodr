@@ -3745,9 +3745,10 @@ static void opt_stop_row()
     if (!r2_ready() || !u.charged) return;
     const char *words = "Resume sharing";
     f32 bw = text_w(g_font, words) + dp(32);
-    char sub[320];
+    char sub[420], said[96];
+    charge_said(said, sizeof said);
     snprintf(sub, sizeof sub, "Cloudflare billed $%.2f%s%s. " APP_NAME "'s limits stay on; sharing stops again at any "
-             "new charge", u.stop_amount, u.stop_items[0] ? ": " : "", u.stop_items);
+             "new charge%s%s", u.stop_amount, u.stop_items[0] ? ": " : "", u.stop_items, said[0] ? ". " : "", said);
     opt_row_begin("Sharing stopped", sub, bw);
     if (kit_button("Resume sharing##r2unstop", KIT_PRIMARY, ImVec2(bw, 0))) {
         dev_click("options", "r2 resume sharing");

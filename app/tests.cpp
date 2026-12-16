@@ -5033,6 +5033,121 @@ TEST(test_edit_rkdr)
     T(RemoveDirectoryW(data.s));
 }
 
+// Charge reports: the scrubber takes out the player's names, the account ID, links, paths, quotes, hosts, files,
+// addresses and anything like a key or token, and keeps counts, units and fixed words; the Worker's status keeps its
+// shape with "removed" as a count; the log keeps the r2: and share lines since the event, newest first to stay.
+TEST(test_charge_reports)
+{
+    static ScrubKnown k;
+    memset(&k, 0, sizeof k);
+    strcpy_s(k.account, "0123456789abcdef0123456789abcdef");
+    strcpy_s(k.user, "Someone");
+    scrub_known_add(&k, "rekodr-clips-ab12");
+    scrub_known_url(&k, "https://rekodr.sunnyfox.workers.dev");
+    scrub_known_key(&k, "rekodr/Ab3dEfGh1jKlMnOp/clip.mp4");
+    scrub_known_add(&k, "Best Clutch Ever");
+    scrub_known_path(&k, "D:\\Videos\\Rekodr\\Clips\\Best Clutch Ever.mp4");
+    char out[1024];
+    auto is = [&](const char *in, const char *want) {
+        scrub_text(in, k, out, sizeof out);
+        if (strcmp(out, want)) printf("scrub_text: \"%s\" gave \"%s\"\n", in, out);
+        return !strcmp(out, want);
+    };
+    T(is("r2: made the bucket rekodr-clips-ab12", "r2: made the bucket <name>"));
+    T(is("r2: links now at https://rekodr.sunnyfox.workers.dev", "r2: links now at <url>"));
+    T(is("r2: the workers.dev subdomain is now sunnyfox", "r2: the <name> subdomain is now <name>"));
+    T(is("r2: rekodr/Ab3dEfGh1jKlMnOp/clip.mp4 deleted: its share was cancelled",
+         "r2: <name> deleted: its share was cancelled"));
+    T(is("r2: removed rekodr/Zz9YyXx8WwVv7Uu6/clip.mp4 for room", "r2: removed <name> for room"));
+    T(is("r2: link Zz9YyXx8WwVv7Uu6 and QwErTyUiOpAsDfGh", "r2: link <id> and <id>"));
+    T(is("share 3: made Best Clutch Ever.mp4 (it went out early)", "share 3: made <name> (it went out early)"));
+    T(is("share: too big: Best Clutch Ever", "share: too big: <name>"));
+    T(is("share: too big: best clutch ever.", "share: too big: <name>."));
+    T(is("r2: account 0123456789abcdef0123456789abcdef ok", "r2: account <account> ok"));
+    T(is("r2: account fedcba9876543210fedcba9876543210 ok", "r2: account <id> ok"));
+    T(is("r2: from 203.0.113.7:443 and 2001:db8::1, 198.51.100.2", "r2: from <ip> and <ip>, <ip>"));
+    T(is("r2: sent X-Amz-Signature=deadbeefdeadbeef12 and abc.DEF_ghi-jkl+mno/pqr==",
+         "r2: sent <id> and <name>"));
+    T(is("r2: key eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln", "r2: key <name>"));
+    T(is("r2: token Kq9vT3xLm2Pz8Rw4Yb7Nc1Hd", "r2: token <id>"));
+    T(is("r2: picture C:\\Users\\Someone\\x.png not made: no ffmpeg",
+         "r2: picture C:\\Users\\<user>\\<file>.png not made: no ffmpeg"));
+    T(is("r2: the Worker on tag \"my tag\" is deleted", "r2: the Worker on tag \"<text>\" is deleted"));
+    T(is("r2: the domain clips.example.com is back", "r2: the domain <name> is back"));
+    T(is("r2: no billing email player@example.com", "r2: no billing email <name>"));
+    T(is("r2: user 76561198000000000 ok", "r2: user <id> ok"));
+    const char *kept[] = {"r2: job 12: 52428800 bytes in 3.5 s (14.3 MB/s)",
+                          "share 4: 1920x1080 60 fps, 8000 kbps, 1080p, 12.5MB, 0xc0000005",
+                          "r2: the bucket answered 403 RekodrDayShare", "r2: couldn't write count.txt",
+                          "r2: Worker 0.4.0, API 1, 3/5 checks"};
+    for (const char *line : kept) T(is(line, line));
+    T(is("r2: GET /_s3/rekodr/x: no answer (error 12002)", "r2: GET <name>: no answer (error 12002)"));
+    // The Worker's status
+    const char *st = "{\"paused\":\"charged\",\"api\":1,\"billing\":{\"cents\":12,\"currency\":\"USD\",\"items\":"
+                     "[{\"product\":\"R2 storage\",\"cents\":12}]},"
+                     "\"log\":[{\"t\":1765900000,\"op\":\"put\",\"ok\":false,"
+                     "\"why\":\"RekodrDayShare\",\"n\":5,\"removed\":[\"rekodr/Ab3dEfGh1jKlMnOp/clip.mp4\",\"x\"]}],"
+                     "\"bucket\":\"rekodr-clips-ab12\",\"ok\":true,\"none\":null,\"neg\":-1.5e3,"
+                     "\"plays\":[{\"k\":\"rekodr/Ab3dEfGh1jKlMnOp/clip.mp4\",\"m\":3,\"t\":1,\"d\":1},{\"k\":\"y\"}]}";
+    Json j = {st, st + strlen(st)};
+    char js[1024];
+    charge_json(&j, k, js, sizeof js);
+    T(!strcmp(js, "{\"paused\":\"charged\",\"api\":1,\"billing\":{\"cents\":12,\"currency\":\"USD\",\"items\":"
+                  "[{\"product\":\"R2 storage\",\"cents\":12}]},"
+                  "\"log\":[{\"t\":1765900000,\"op\":\"put\",\"ok\":false,"
+                  "\"why\":\"RekodrDayShare\",\"n\":5,\"removed\":2}],\"bucket\":\"<name>\",\"ok\":true,\"none\":null,"
+                  "\"neg\":-1.5e3,\"plays\":2}"));
+    // The log lines since the event
+    const char *tail = "[2026-12-16 16:59:59.999] r2: before it\n"
+                       "[2026-12-16 17:05:01.123 t44] r2: made the bucket rekodr-clips-ab12\r\n"
+                       "[2026-12-16 17:05:02.000] library: renamed Best Clutch Ever\n"
+                       "[2026-12-16 17:05:03.000] share 2: done\n";
+    char lines[512];
+    charge_lines(tail, "2026-12-16 17:00:00", k, lines, sizeof lines);
+    T(!strcmp(lines, "17:05:01.123 r2: made the bucket <name>\n17:05:03.000 share 2: done\n"));
+    charge_lines(tail, "2026-12-16 17:00:00", k, lines, 60);
+    T(!strcmp(lines, "17:05:03.000 share 2: done\n"));
+    // The account's hash
+    char h1[17], h2[17], h3[17];
+    charge_account_hash("salt-a", k.account, h1);
+    charge_account_hash("salt-a", k.account, h2);
+    charge_account_hash("salt-b", k.account, h3);
+    T(strlen(h1) == 16 && !strcmp(h1, h2) && strcmp(h1, h3) && !strstr(h1, "0123456789abcdef"));
+    // The body: the log fits the service's 24 KB, the newest lines kept
+    static char big[400 * 1024];
+    i32 bn = 0;
+    for (i32 i = 0; i < 5000; i++)
+        bn += snprintf(big + bn, sizeof big - bn, "[2026-12-16 17:%02d:%02d.000] r2: job %d: 100 bytes\n",
+                       10 + i / 600, i / 10 % 60, i);
+    char *b = charge_body("0.4.0-TEST01", "charged", st, (i64)strlen(st), big, "2026-12-16 17:00:00", k, h1, "26300", 90);
+    T(b && strstr(b, "{\"id\":\"0.4.0-TEST01\",") &&
+      strstr(b, "\"kind\":\"charge\",\"uptime\":90,\"log\":\"reason charged\\u000aaccount ") &&
+      strstr(b, h1) && strstr(b, "\\\"removed\\\":2") && strstr(b, "job 4999: 100 bytes") && !strstr(b, "job 0:") &&
+      !strstr(b, "0123456789abcdef0123") && !strstr(b, "rekodr-clips") && !strstr(b, "sunnyfox"));
+    if (b) { // the log, its escapes undone, is under the cap
+        const char *l = strstr(b, "\"log\":\"") + 7;
+        i32 len = 0;
+        for (const char *p = l; *p && !(p[0] == '"' && p[1] == '}'); p++, len++)
+            if (p[0] == '\\') p += p[1] == 'u' ? 5 : 1;
+        T(len <= CHARGE_LOG_MAX);
+    }
+    free(b);
+    b = charge_body("0.4.0-TEST02", "RekodrDayShare", "", 0, "", "2026-12-16 17:00:00", k, h1, "26300", 1);
+    T(b && strstr(b, "reason RekodrDayShare\\u000aaccount ") && strstr(b, "worker (no answer)"));
+    free(b);
+    // Once a stop, at most CHARGE_A_DAY a day and CHARGE_A_MONTH in 30 days
+    ChargeFile cf = {};
+    i64 now = 1765900000;
+    T(charge_may(cf, 111, now));
+    cf.stops[0] = 111, cf.sent[0] = now - 60, cf.n = 1;
+    T(!charge_may(cf, 111, now) && charge_may(cf, 222, now));
+    cf.stops[1] = 222, cf.sent[1] = now - 30, cf.n = 2;
+    T(!charge_may(cf, 333, now) && charge_may(cf, 333, now + 24 * 3600));
+    for (i32 i = 0; i < CHARGE_A_MONTH; i++) cf.stops[i] = 1000 + i, cf.sent[i] = now - (i + 2) * 24 * 3600;
+    cf.n = CHARGE_A_MONTH;
+    T(!charge_may(cf, 333, now) && charge_may(cf, 333, now + 40 * 24 * 3600));
+}
+
 TEST(test_help_snapshot)
 {
     // A help snapshot carries the setup, the log's end and the reports, with none of the player's names in it

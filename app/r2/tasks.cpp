@@ -105,6 +105,7 @@ static void r2_run_usage(const R2Task &t)
         i64 counts[3], now = now_us();
         AcquireSRWLockExclusive(&g_r2.lock);
         bool stopped = st.stop[0] && strcmp(st.stop, g_r2.stop_why);
+        if (stopped) charge_keep(resp, st.stop);
         if (strcmp(st.stop, g_r2.stop_why))
             log_line("r2: the clip pages %s%s", st.stop[0] ? "stop sharing: " : "share again", st.stop);
         g_r2.fetched = st.f;
