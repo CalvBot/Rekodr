@@ -1316,7 +1316,9 @@ struct Timeline {
     char          eng_dir[24][128]; // the stream each lane plays, by its folder (AudioStreamInfo::dir)
     i32           eng_stream[24];  // where that stream was in the index last found (tl_eng_stream)
     i64           parked_us;       // the playhead eng was last parked for (0: none)
-    i64           play_end;        // Play stops here: the selection's end when it started in it
+    i64           play_end;        // Play stops here: Out while playing In to Out (play_range), else no end
+    bool          play_range;      // playing In to Out (Shift+Space, Shift+click on Play): stops at Out
+    f32           range_dim;       // how far the view outside In-Out is dimmed, 0..1, easing with play_range
     i64           play_set_us;     // the playhead as playing last left it, so a click elsewhere can be told apart
     i64           rest_us;         // the playhead as last seen while not playing
     u64           rest_since;      // GetTickCount64 when it got there

@@ -3060,6 +3060,39 @@ TEST(test_play_engine)
     remove_tree(root);
 }
 
+// Plain Play goes on past Out; Play In to Out stops at Out from inside them, and from outside them is plain Play
+TEST(test_timeline_play_end)
+{
+    Timeline &tl = g_app.timeline;
+    i64 was_in = tl.sel_in, was_out = tl.sel_out;
+    bool was_range = tl.play_range;
+    tl.sel_in = 100 * TL_SEC, tl.sel_out = 200 * TL_SEC;
+    tl.play_range = false;
+    T(tl_play_end(150 * TL_SEC) == INT64_MAX / 2);
+    tl.play_range = true;
+    T(tl_play_end(100 * TL_SEC) == tl.sel_out && tl_play_end(150 * TL_SEC) == tl.sel_out && tl.play_range);
+    T(tl_play_end(250 * TL_SEC) == INT64_MAX / 2 && !tl.play_range);
+    tl.play_range = true;
+    tl.sel_in = tl.sel_out = 0;
+    T(tl_play_end(150 * TL_SEC) == INT64_MAX / 2 && !tl.play_range);
+    // A range play that ended leaves no range behind: a double-click on a saved bar inside In-Out (tl_play_stop,
+    // then tl_play_start) is plain Play, as is Play after Pause
+    tl.sel_in = 100 * TL_SEC, tl.sel_out = 200 * TL_SEC;
+    BufferIdx empty = {};
+    BufferIdx *was_idx = tl.idx;
+    tl.idx = &empty;
+    tl.play_range = true;
+    tl_play_stop();
+    T(!tl.play_range);
+    tl.play_range = true;
+    tl_play_start(150 * TL_SEC);
+    T(!tl.play_range && tl_play_end(150 * TL_SEC) == INT64_MAX / 2);
+    tl_play_start(150 * TL_SEC, true);
+    T(tl.play_range);
+    tl.idx = was_idx;
+    tl.sel_in = was_in, tl.sel_out = was_out, tl.play_range = was_range;
+}
+
 // A saved clip as the Library plays it: one file, each audio stream a lane
 TEST(test_play_clip)
 {

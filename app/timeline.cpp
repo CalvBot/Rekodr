@@ -1878,11 +1878,14 @@ static i64 tl_play_from(i64 at)
     return at < b.oldest_us && b.oldest_us - at <= TL_PLAY_GAP ? b.oldest_us : at;
 }
 
-// Where Play from `at` stops: the selection's end when `at` is in it, else wherever the footage ends.
+// Where Play from `at` stops: Out while playing In to Out from inside them, else wherever the footage ends. Play
+// from outside them is plain Play.
 static i64 tl_play_end(i64 at)
 {
-    const Timeline &tl = g_app.timeline;
-    return tl.sel_in && at >= tl.sel_in && at < tl.sel_out ? tl.sel_out : INT64_MAX / 2;
+    Timeline &tl = g_app.timeline;
+    if (tl.play_range && tl.sel_in && at >= tl.sel_in && at < tl.sel_out) return tl.sel_out;
+    tl.play_range = false;
+    return INT64_MAX / 2;
 }
 
 // The buffer from `from` to `to` as Play's list: a lane per stream with sound there, heard as tl_stream_gain says,
@@ -1977,6 +1980,7 @@ static void tl_play_stop()
     Timeline &tl = g_app.timeline;
     player_close(&tl.player);
     tl.row_play[0] = 0;
+    tl.play_range = false;
     if (tl.eng && tl.playing) {
         play_run(tl.eng, false);
         tl.playing = false;
@@ -2006,11 +2010,12 @@ static void tl_status_drop(bool played)
     else if (played) tl.job_played = true;
 }
 
-// Plays from the playhead at `at`
-static void tl_play_start(i64 at)
+// Plays from the playhead at `at`; `range`: In to Out (tl_play_range), else on past them
+static void tl_play_start(i64 at, bool range = false)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
+    tl.play_range = range;
     player_close(&tl.player);
     tl.row_play[0] = 0;
     tl_status_drop(true);
@@ -2052,14 +2057,27 @@ static void tl_play_toggle()
     else tl_play_start(tl_playhead());
 }
 
-// Plays the selection: from its start, stopping at its end.
-static void tl_play_selection()
+// Range play (Shift+Space, Shift+click on Play) zooms to In-Out as it starts. Off: the view stays as it is.
+static const bool TL_RANGE_ZOOM = true;
+static void tl_zoom_to_sel(i64 now);
+
+// Shift+Space and Shift+click on Play: plays In to Out, from the playhead when it's inside them, else from In, and
+// stops at Out. Pauses when playing; plain Play with no In and Out.
+static void tl_play_range(i64 now)
 {
     Timeline &tl = g_app.timeline;
-    if (!tl.sel_in || tl.sel_out <= tl.sel_in) return;
-    tl_play_stop();
-    tl.playhead_us = tl.sel_in;
-    tl_play_start(tl.sel_in);
+    bool playing = tl.playing || (tl.player.open && !tl.player.paused);
+    if (playing || tl.row_play[0] || !tl.sel_in || tl.sel_out <= tl.sel_in) return tl_play_toggle();
+    i64 at = tl_playhead();
+    if (at < tl.sel_in || at >= tl.sel_out) at = tl.sel_in;
+    tl.playhead_us = at;
+    tl_play_start(at, true);
+    if (!tl.playing) return;
+    log_line("timeline: plays In to Out");
+    // Zoomed to them unless they're in view already and fill a quarter of it
+    i64 view_start = tl.view_end_us - tl.view_span_us, span = tl.sel_out - tl.sel_in;
+    bool shown = !tl.follow && tl.sel_in >= view_start && tl.sel_out <= tl.view_end_us && span * 4 >= tl.view_span_us;
+    if (TL_RANGE_ZOOM && !shown) tl_zoom_to_sel(now);
 }
 
 // Whether sound lane k is muted: its row, or summed (lane k is kind k), every row of that kind.
@@ -2326,9 +2344,10 @@ static void tl_play_update()
             log_line("timeline: playing %llu ms after Play", ms - tl.play_asked);
             perf_sample(PERF_PLAY, (i64)(ms - tl.play_asked));
         }
-        if (pos >= tl.play_end || ended) { // Play that started in the selection pauses on its end's frame
+        if (pos >= tl.play_end || ended) { // Play In to Out pauses on Out's frame
             play_run(tl.eng, false);
             tl.playing = false;
+            tl.play_range = false;
             if (pos > tl.play_end) pos = tl.play_end;
             tl_play_park(pos, pos);
             tl.playhead_us = tl.play_set_us = pos;
@@ -3002,10 +3021,8 @@ static void tl_keys(i64 now)
         } else tl_quick_done();
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl_erase_ok()) tl.erase_ask = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) { // with an in and out: in to out, carrying on inside them
-        i64 at = tl_playhead();
-        bool playing = tl.playing || (tl.player.open && !tl.player.paused);
-        if (has_sel && !playing && !tl.row_play[0] && (at < tl.sel_in || at >= tl.sel_out)) tl_play_selection();
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) { // Shift: In to Out
+        if (io.KeyShift) tl_play_range(now);
         else tl_play_toggle();
     }
     if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Comma)) tl_frame_step(-1);
@@ -7599,6 +7616,19 @@ static void screen_timeline()
         dl->AddLine(ImVec2(x_now, y_tracks), ImVec2(x_now, y_bottom), col32(COL_FAINT), 1.5f * s);
     }
 
+    // Playing In to Out: the rows and the ruler outside them darken, easing in and out over 150 ms, under the
+    // handles and the playhead
+    {
+        f32 want = tl.playing && tl.play_range && has_sel ? 1.0f : 0.0f, step = ImGui::GetIO().DeltaTime / 0.15f;
+        tl.range_dim = want > tl.range_dim ? ImMin(want, tl.range_dim + step) : ImMax(want, tl.range_dim - step);
+        if (tl.range_dim > 0 && has_sel) {
+            ImU32 shade = col32(0x000000, 0.45f * tl.range_dim);
+            f32 xa = ImClamp(tl_x(c, tl.sel_in), c.x0, c.x1), xb = ImClamp(tl_x(c, tl.sel_out), c.x0, c.x1);
+            if (xa > c.x0) dl->AddRectFilled(ImVec2(c.x0, y_ruler), ImVec2(xa, y_bottom), shade);
+            if (xb < c.x1) dl->AddRectFilled(ImVec2(xb, y_ruler), ImVec2(c.x1, y_bottom), shade);
+        }
+        if (tl.range_dim > 0 && tl.range_dim < 1) ui_wake();
+    }
     // The selection: an accent tint, a band on the ruler, and a handle on each edge
     if (has_sel) {
         bool idle = bar_hovered && tl.drag == TL_DRAG_NONE;
@@ -7750,8 +7780,12 @@ static void screen_timeline()
 
         bool active = tl.playing || (pl.open && !pl.paused);
         ImGui::SetCursorScreenPos(ImVec2(x, ty));
-        kit_next_tip(active ? "Pause" : "Play", "Space");
-        if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0)) tl_play_toggle();
+        if (active) kit_next_tip("Pause", "Space");
+        else kit_next_tip("Play\nPlay In to Out", "Space\nShift+Space or Shift+Click");
+        if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0)) {
+            if (ImGui::GetIO().KeyShift) tl_play_range(now);
+            else tl_play_toggle();
+        }
         uit_target("Play", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         x += fh + 12 * s;
         // A time in the bar (the playhead's, In, Out), showing `shown`: a click turns it into a box to type a time in,
