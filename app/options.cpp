@@ -4994,16 +4994,6 @@ static void opt_r2_advanced_rows(const R2Status &st, bool in)
     Config &c = g_app.config;
     bool waiting = st.state == R2_SETUP_WAITING;
     opt_read_cap_row();
-    // Links: a page that plays the clip, or the .mp4 itself (share_link_page)
-    static const char *const kinds[] = {"Clip pages", "Video files"};
-    static const char *const kind_notes[] = {"A link opens a page that plays the clip, with its card",
-                                             "A link is the .mp4 itself"};
-    i32 kind = c.share_link_page ? 0 : 1;
-    if (opt_row_combo("Links are", kind_notes[kind], "##r2linkkind", kinds, kind_notes, COUNT(kinds), &kind, dp(360))) {
-        c.share_link_page = kind == 0;
-        log_line("options: links are %s", c.share_link_page ? "clip pages" : "video files");
-        options_apply(0);
-    }
     // The address window as a change, which says what a new name stops (r2_address_change_open). Links on a domain of
     // the player's own have no such name: the button is off.
     bool named = r2_ready() && r2_link_name(c.r2_public_url)[0];
