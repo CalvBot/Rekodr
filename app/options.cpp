@@ -3432,6 +3432,7 @@ static const char OPT_SGDB_KEY_URL[] = "https://www.steamgriddb.com/profile/pref
 // A file of one type ("Programs", "*.exe"), starting in start's folder. False when none was picked.
 static bool pick_file(const Path &start, Path *out, const wchar_t *kind, const wchar_t *spec)
 {
+    if (off_screen()) return log_line("off screen: no file picker"), false;
     IFileOpenDialog *d = 0;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
     COMDLG_FILTERSPEC types[] = {{kind, spec}};
@@ -5964,6 +5965,7 @@ static void options_integrations()
 // A folder picked in Windows' folder picker, opened over `owner` (Rekodr's window when none).
 static bool pick_folder(const Path &start, Path *out, HWND owner)
 {
+    if (off_screen()) return log_line("off screen: no folder picker"), false;
     IFileOpenDialog *d = 0;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return false;
     DWORD opts = 0;

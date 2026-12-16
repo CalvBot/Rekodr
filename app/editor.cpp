@@ -2805,7 +2805,7 @@ static void ed_open_in(i32 i)
     Path xml;
     const char *name;
     if (!ed_xml_out(&xml, &name)) return;
-    if ((INT_PTR)ShellExecuteW(0, L"open", o.exe.s, 0, 0, SW_SHOWNORMAL) <= 32) {
+    if (shell_execute(o.exe.s, 0, 0, SW_SHOWNORMAL) <= 32) {
         snprintf(ed.result, sizeof ed.result, "Saved %s, but %s didn't start", name, o.name);
         ed.result_error = true;
         return;
@@ -3081,7 +3081,7 @@ static void ed_file_actions(const char *path, f32 right, f32 y)
     }
     ImGui::SameLine(0, gap);
     kit_next_tip("Play");
-    if (kit_icon_button(ICON_PLAY, "##play", KIT_GHOST)) ShellExecuteW(0, L"open", w, 0, 0, SW_SHOWNORMAL);
+    if (kit_icon_button(ICON_PLAY, "##play", KIT_GHOST)) shell_execute(w, 0, 0, SW_SHOWNORMAL);
     ImGui::SameLine(0, gap);
     kit_next_tip("Show in folder");
     if (kit_icon_button(ICON_FOLDER, "##show", KIT_GHOST)) {
@@ -3109,7 +3109,7 @@ static void ed_link_actions(const char *url, f32 right, f32 y)
     if (kit_icon_button(ICON_LINK, "##open_link", KIT_GHOST)) {
         wchar_t w[512];
         utf8_to_wide(url, w, COUNT(w));
-        ShellExecuteW(0, L"open", w, 0, 0, SW_SHOWNORMAL);
+        shell_execute(w, 0, 0, SW_SHOWNORMAL);
     }
 }
 

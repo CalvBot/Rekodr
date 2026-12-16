@@ -820,8 +820,7 @@ static bool ui_init()
     i32 w = ImMin((i32)(1280 * scale), (i32)(work.right - work.left)), h = ImMin((i32)(800 * scale), (i32)(work.bottom - work.top));
     i32 x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
     live_place(work, &x, &y, &w, &h);
-    if (is_test_copy() && GetEnvironmentVariableA("REKODR_MONITOR", want, sizeof want) == 3 && !strcmp(want, "off"))
-        x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 200; // past every monitor
+    if (off_screen()) x = off_screen_area().left, y = off_screen_area().top;
     wchar_t title[64];
     ui_window_title(title, COUNT(title), UPDATE_RELEASE_BUILD, REKODR_COMMIT);
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPEDWINDOW, x, y, w, h, 0, 0, inst, 0);

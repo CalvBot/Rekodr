@@ -448,6 +448,34 @@ TEST(test_tray_hidden_off_screen)
     SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
 }
 
+// An off-screen test copy's windows and toasts go to a place no monitor shows, the toasts stacking there as in a
+// monitor's corner; with REKODR_MONITOR unset a test copy's toasts go on a monitor
+TEST(test_off_screen_windows)
+{
+    char had[16] = {};
+    bool set = GetEnvironmentVariableA("REKODR_MONITOR", had, sizeof had) != 0;
+    SetEnvironmentVariableA("REKODR_MONITOR", "off");
+    T(off_screen());
+    RECT area = off_screen_area();
+    T(area.right - area.left >= 1280 && area.bottom - area.top >= 800);
+    T(!MonitorFromRect(&area, MONITOR_DEFAULTTONULL)); // on no monitor
+    RECT work = {};
+    PopupCorner corner;
+    HMONITOR mon = (HMONITOR)1;
+    T(toast_monitor(&work, &corner, &mon) && !mon && EqualRect(&work, &area));
+    RECT up = {};
+    POINT at = toast_spot(work, CORNER_BR, 360, 120, 16, 0, 0);
+    up = {at.x, at.y, at.x + 360, at.y + 120};
+    T(!MonitorFromRect(&up, MONITOR_DEFAULTTONULL));
+    at = toast_spot(work, CORNER_BR, 360, 120, 16, &up, 1); // a second one stacks above it, still off screen
+    RECT second = {at.x, at.y, at.x + 360, at.y + 120};
+    T(second.bottom <= up.top && !MonitorFromRect(&second, MONITOR_DEFAULTTONULL));
+    SetEnvironmentVariableA("REKODR_MONITOR", 0);
+    T(!off_screen());
+    T(toast_monitor(&work, &corner, &mon) && mon && MonitorFromRect(&work, MONITOR_DEFAULTTONULL) == mon);
+    SetEnvironmentVariableA("REKODR_MONITOR", set ? had : 0);
+}
+
 // Report IDs: the version (with d from a dev build), a dash and six of the alphabet with no 0, O, 1 or I; the ones
 // sent are listed newest first, five kept, and read back after a restart
 TEST(test_report_ids)

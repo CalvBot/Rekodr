@@ -519,7 +519,7 @@ static const Command COMMANDS[] = {
          GetLocalTime(&t);
          Path dir = save_clips_dir(g_app.config.save_dir, t.wYear);
          if (GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) dir = g_app.config.save_dir;
-         ShellExecuteW(0, L"open", dir.s, 0, 0, SW_SHOWNORMAL);
+         shell_execute(dir.s, 0, 0, SW_SHOWNORMAL);
      }},
     // the detailed log on (`dev`) or off (`dev off`), kept in the settings
     {"dev", false,

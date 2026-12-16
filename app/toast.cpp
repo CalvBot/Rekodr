@@ -933,10 +933,17 @@ static HMONITOR popup_monitor_for(const Config &c, bool in_game, HMONITOR front,
 }
 
 // Where the toasts go now (popup_monitor_for, the game being the window in front). A test copy's go on the monitor
-// furthest right. `mon` (may be 0) is the monitor. False when there's none.
+// furthest right, an off-screen one's past every monitor (`mon` 0). `mon` (may be 0) is the monitor. False when
+// there's none.
 static bool toast_monitor(RECT *work, PopupCorner *corner, HMONITOR *mon)
 {
     HMONITOR m = 0;
+    if (off_screen()) {
+        *corner = g_app.config.popup_corner;
+        *work = off_screen_area();
+        if (mon) *mon = 0;
+        return true;
+    }
     if (is_test_copy()) {
         *corner = g_app.config.popup_corner;
         if (!rightmost_monitor(work, &m)) return false;

@@ -26,11 +26,7 @@ static bool g_tray_paused_shown;
 
 // A test copy run off screen (REKODR_MONITOR=off) has no tray icon, so nothing of it shows on the taskbar. The dev
 // window and other test copies keep theirs.
-static bool tray_hidden()
-{
-    char want[8];
-    return is_test_copy() && GetEnvironmentVariableA("REKODR_MONITOR", want, sizeof want) == 3 && !strcmp(want, "off");
-}
+static bool tray_hidden() { return off_screen(); }
 
 static void tray_update(HWND hwnd, bool add)
 {

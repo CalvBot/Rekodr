@@ -7,6 +7,34 @@
 // A test copy (REKODR_HOME) leaves the hotkeys and Windows' Run list to the real Rekodr.
 static bool is_test_copy() { return test_home_hash() != 0; }
 
+// A test copy run off screen (REKODR_MONITOR=off) shows nothing on the monitors: its window, toasts and installer
+// window go past every monitor (off_screen_area), it asks nothing in a message box, it has no tray icon, and what it
+// would open in another program (Explorer, a browser, a player or editor, a file picker) is logged, not opened.
+static bool off_screen()
+{
+    char want[8];
+    return is_test_copy() && GetEnvironmentVariableA("REKODR_MONITOR", want, sizeof want) == 3 && !strcmp(want, "off");
+}
+
+// A monitor-sized place past the right edge of every monitor, where an off-screen test copy's windows go: drawn
+// (a test can read them back), seen by no one
+static RECT off_screen_area()
+{
+    i32 x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 200;
+    i32 y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    return {x, y, x + 2560, y + 1440};
+}
+
+// ShellExecute's "open", but an off-screen test copy only logs it and answers as if it opened
+static INT_PTR shell_execute(const wchar_t *file, const wchar_t *args, const wchar_t *dir, int show)
+{
+    if (off_screen()) {
+        log_line("off screen: not opening %ls", file);
+        return 33;
+    }
+    return (INT_PTR)ShellExecuteW(0, L"open", file, args, dir, show);
+}
+
 // Whether this Rekodr may delete `path`: a test copy only inside its home or the temp folder, where its tests make
 // their folders (not %TEMP%\Rekodr, the real Rekodr's); the real Rekodr anywhere.
 static bool test_copy_owns(const wchar_t *path)

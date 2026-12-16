@@ -265,7 +265,7 @@ static bool open_with_start(const Path &exe, const char *name, const Path &file,
     if (wchar_t *slash = wcsrchr(dir, L'\\')) *slash = 0;
     char f8[MAX_PATH * 3];
     wide_to_utf8(file.s, f8, sizeof f8);
-    if ((INT_PTR)ShellExecuteW(0, L"open", exe.s, bare ? 0 : arg, dir, SW_SHOWNORMAL) <= 32) {
+    if (shell_execute(exe.s, bare ? 0 : arg, dir, SW_SHOWNORMAL) <= 32) {
         log_line("open with: %s didn't start (%d)", name, (int)GetLastError());
         snprintf(msg, cap, "%s didn't start", name);
         return false;

@@ -337,7 +337,7 @@ static DWORD WINAPI shell_open_thread(void *arg)
     ShellOpen *o = (ShellOpen *)arg;
     CoInitializeEx(0, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (o->make_dir) CreateDirectoryW(o->file, 0);
-    INT_PTR r = (INT_PTR)ShellExecuteW(0, L"open", o->file, o->args[0] ? o->args : 0, 0, SW_SHOWNORMAL);
+    INT_PTR r = shell_execute(o->file, o->args[0] ? o->args : 0, 0, SW_SHOWNORMAL);
     if (r <= 32) log_line("couldn't open %ls (%d)", o->file, (int)r);
     CoUninitialize();
     free(o);

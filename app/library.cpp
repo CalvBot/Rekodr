@@ -2034,6 +2034,10 @@ static DWORD WINAPI show_in_folder_thread(void *arg)
 
 static void show_in_folder(const wchar_t *path)
 {
+    if (off_screen()) {
+        log_line("off screen: not showing %ls in Explorer", path);
+        return;
+    }
     wchar_t *copy = _wcsdup(path);
     if (!copy) return;
     HANDLE t = CreateThread(0, 0, show_in_folder_thread, copy, 0, 0);
@@ -4761,7 +4765,8 @@ static bool lib_recycle(const LibItem &it)
     op.hwnd = g_app.ui.hwnd;
     op.wFunc = FO_DELETE;
     op.pFrom = from;
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT;
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | // off screen: no box if it can't be recycled
+                (off_screen() ? FOF_NOERRORUI : FOF_WANTNUKEWARNING);
     int r = SHFileOperationW(&op);
     bool ok = r == 0 && !op.fAnyOperationsAborted;
     log_line("library: %s %s the Recycle Bin (%d)", it.name, ok ? "went to" : "didn't go to", r);

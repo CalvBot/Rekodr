@@ -295,7 +295,7 @@ static bool streamdeck_copy_restart(const Path &src, const Path &sd, char *msg, 
         log_line("integrations: copying the Stream Deck plugin failed");
         return false;
     }
-    ShellExecuteW(0, L"open", sd.s, 0, 0, SW_SHOWMINNOACTIVE);
+    shell_execute(sd.s, 0, 0, SW_SHOWMINNOACTIVE);
     log_line("integrations: Stream Deck plugin copied in, Stream Deck restarted");
     snprintf(msg, cap, "Installed. Stream Deck restarted: drag the " APP_NAME " keys from its list");
     return true;
@@ -330,7 +330,7 @@ static bool streamdeck_install(char *msg, i32 cap)
         log_line("integrations: making the Stream Deck plugin file failed; copying it in");
         return streamdeck_copy_restart(src, sd, msg, cap);
     }
-    INT_PTR r = (INT_PTR)ShellExecuteW(0, L"open", file, 0, 0, SW_SHOWNORMAL);
+    INT_PTR r = shell_execute(file, 0, 0, SW_SHOWNORMAL);
     if (r <= 32) {
         log_line("integrations: opening the Stream Deck plugin file failed (%d); copying it in", (int)r);
         return streamdeck_copy_restart(src, sd, msg, cap);

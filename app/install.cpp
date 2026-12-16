@@ -342,6 +342,11 @@ static i32 install_box(const InstallPlace &p, const char *text, UINT flags)
         log_line("install: asked \"%s\", answered %ls", t, answer);
         return !_wcsicmp(answer, L"yes") ? IDYES : !_wcsicmp(answer, L"no") ? IDNO : !_wcsicmp(answer, L"cancel") ? IDCANCEL : IDOK;
     }
+    if (off_screen()) { // no box on the monitors: the answer that changes nothing
+        log_line("install: off screen, not asked \"%s\"", text);
+        UINT kind = flags & MB_TYPEMASK;
+        return kind == MB_OK ? IDOK : kind == MB_YESNO ? IDNO : IDCANCEL;
+    }
     wchar_t w[1024];
     utf8_to_wide(text, w, COUNT(w));
     return MessageBoxW(0, w, L"" APP_NAME, flags | MB_SETFOREGROUND);
@@ -736,7 +741,8 @@ static bool install_ui_open(const InstallPlace &p, const wchar_t *title, u32 acc
     RegisterClassExW(&wc);
     RECT work = {};
     HMONITOR mon = 0;
-    bool aside = p.test && rightmost_monitor(&work, &mon);
+    bool aside = p.test && (off_screen() || rightmost_monitor(&work, &mon));
+    if (off_screen()) work = off_screen_area(); // mon 0: drawn at 96 dpi
     if (!aside) {
         mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         MONITORINFO mi = {sizeof mi};
@@ -1245,7 +1251,7 @@ static void settings_streamdeck_remove(void (*del)(const wchar_t *))
     }
     del(dest.s);
     Path sd;
-    if (ran && streamdeck_exe(&sd)) ShellExecuteW(0, L"open", sd.s, 0, 0, SW_SHOWMINNOACTIVE);
+    if (ran && streamdeck_exe(&sd)) shell_execute(sd.s, 0, 0, SW_SHOWMINNOACTIVE);
 }
 
 // Deletes the settings with `del`, a buffer inside their folders aside.
