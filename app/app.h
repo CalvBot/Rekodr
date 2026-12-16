@@ -187,7 +187,8 @@ static const u32 ACCENT_DEFAULT = 0x00897b; // the accent until Options picks an
 // (ROW_GROUND_ALPHA). The Video row's border and the data layers' bars have theirs too; the labels of a data layer
 // are told apart by lighter and darker shades of its colour (row_named).
 enum RowColour : u8 { ROW_GAME, ROW_VIDEO, ROW_MIC, ROW_CHAT, ROW_APP, ROW_TEXT, ROW_DATA, ROW_COLOURS };
-static const i32 ROW_DEFAULT_HUES[ROW_COLOURS] = {300, 254, 0, 150, 60, 320, 204}; // OKLCH degrees
+// The defaults: the categories' are the Softened theme's
+static const u32 ROW_DEFAULTS[ROW_COLOURS] = {0x6fd973, 0x5678a2, 0xf66262, 0x9062e0, 0x5bb6ff, 0x8a6792, 0x36838b};
 static const char *const ROW_LABELS[ROW_COLOURS] = {"Games", "Video row", "Mic", "Communication", "Apps", "Text layers",
                                                     "Other data layers"};
 static const RowColour ROW_CATEGORIES[] = {ROW_GAME, ROW_MIC, ROW_CHAT, ROW_APP}; // the colours Options sets

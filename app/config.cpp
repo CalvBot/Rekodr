@@ -990,25 +990,12 @@ static i32 accent_step(u32 c)
 // Colour c as an accent: the nearest hue, at teal's lightness and chroma
 static u32 accent_lock(u32 c) { return accent_at_step(accent_step(c)); }
 
-// A Timeline row's colour of hue `hue` (degrees): the accent's lightness, `shade` 0.08 lighter a step (darker below
-// 0), at three quarters of its chroma, so the rows are calmer than the accent; given up until the screen can show it.
-static u32 row_at(f64 hue, i32 shade = 0)
-{
-    f64 base[3];
-    rgb_oklab(ACCENT_DEFAULT, base);
-    f64 chroma = sqrt(base[1] * base[1] + base[2] * base[2]) * 0.75, h = hue * 3.14159265358979 / 180;
-    u32 out = 0x808080;
-    for (f64 ch = chroma; ch > 0.001; ch *= 0.98)
-        if (oklab_rgb(base[0] + shade * 0.08, ch * cos(h), ch * sin(h), &out)) break;
-    return out;
-}
-
-// Row colour `row`'s default (ROW_DEFAULT_HUES)
-static u32 row_default(i32 row) { return row_at(ROW_DEFAULT_HUES[row]); }
+// Row colour `row`'s default (ROW_DEFAULTS)
+static u32 row_default(i32 row) { return ROW_DEFAULTS[row]; }
 
 // The Timeline's themes (Options > General > Timeline colours): the four categories' colours, in ROW_CATEGORIES
 // order. Each has a hue of its own, or a clearly different lightness where hues are near; Monochrome's differ by
-// lightness alone. The Video row's border and the data layers keep theirs. None is the default.
+// lightness alone. The Video row's border and the data layers keep theirs. Softened is the default.
 enum { ROW_CATEGORY_COUNT = COUNT(ROW_CATEGORIES) };
 struct RowTheme {
     const char *name;
@@ -1016,13 +1003,12 @@ struct RowTheme {
 };
 static const RowTheme ROW_THEMES[] = {
     {"Monochrome", {0xbdbdbd, 0xeeeeee, 0x9a9a9a, 0x767676}},
-    {"Softened", {0x9575cd, 0xe57373, 0x64b5f6, 0x81c784}},
+    {"Softened", {0x6fd973, 0xf66262, 0x9062e0, 0x5bb6ff}},
     {"Cool", {0x7986cb, 0x4dd0e1, 0x26a69a, 0xb39ddb}},
     {"Warm", {0xf3a712, 0xe4572e, 0xa8c686, 0xc38d9e}},
     {"Pastel", {0xb5a8e8, 0xf4a6a6, 0x9fd8e6, 0xb8e0a8}},
     {"Contrast", {0xffd400, 0xff4d4d, 0x00b3ff, 0x39e75f}},
     {"Forest", {0x7fa650, 0xc96b3c, 0x3fa7a0, 0xe0b44c}},
-    {"Sunset", {0xffb347, 0xff6f61, 0xb86bd6, 0xf78fb3}},
     {"Ocean", {0x3d8bfd, 0xff8a65, 0x2ec4b6, 0xa0c4ff}},
     {"Neon", {0xb14aff, 0xff3d81, 0x00e5ff, 0xc6ff00}},
 };
@@ -1034,7 +1020,7 @@ static void row_theme_set(Config *c, i32 t)
     for (i32 i = 0; i < ROW_CATEGORY_COUNT; i++) c->row_colour[ROW_CATEGORIES[i]] = ROW_THEMES[t].cat[i];
 }
 
-// The theme c's colours are, or -1 for the defaults or colours of the player's own
+// The theme c's colours are, or -1 for colours of the player's own
 static i32 row_theme_of(const Config &c)
 {
     for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
@@ -1044,14 +1030,6 @@ static i32 row_theme_of(const Config &c)
         if (same) return t;
     }
     return -1;
-}
-
-// Whether c's categories' colours are the defaults (row_default)
-static bool row_colours_default(const Config &c)
-{
-    bool same = true;
-    for (RowColour r : ROW_CATEGORIES) same = same && c.row_colour[r] == row_default(r);
-    return same;
 }
 
 // Colour c `shade` steps of 0.08 lighter (darker below 0), its hue and chroma kept, the chroma given up until the

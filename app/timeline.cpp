@@ -7309,15 +7309,6 @@ static void screen_timeline()
         dl->AddRectFilled(ImVec2(c.x0, y + 1 * s), ImVec2(c.x1, y + row_h - 1 * s), col32(TL_COL_LANE),
                           ImMin(lane_r, row_h / 2 - 1 * s));
     }
-    dl->PushClipRect(ImVec2(c.x0 - 6 * s, y_snd - 4 * s), ImVec2(c.x1 + 6 * s, y_bottom), true);
-    for (i32 k = 0; k < lanes; k++) {
-        if (g_tl_pin_pos[k] < 0) continue;
-        f32 y = y_lanes + g_tl_pin_pos[k] * line_h;
-        dl->AddRectFilled(ImVec2(c.x0, y + lane_in), ImVec2(c.x1, y + line_h - lane_in),
-                          col32(lane_col(k), ROW_GROUND_ALPHA),
-                          ImMin(lane_r, (line_h - 2 * lane_in) / 2));
-    }
-    dl->PopClipRect();
 
     // Which markers show their event's icon (evicons.cpp): a game's that stands alone or leads its crowd. A ruler
     // label or tick an icon or its stack would touch isn't drawn.
@@ -7656,6 +7647,13 @@ static void screen_timeline()
     });
     for (i32 i = 0; i < span_count;) {
         i32 k = spans[i].k;
+        // The row's ground, under its bars only: where nothing was recorded the Timeline's own background shows
+        f32 gy = y_lanes + g_tl_pin_pos[k] * line_h + lane_in, gh = line_h - 2 * lane_in;
+        ImU32 ground = col32(lane_col(k), ROW_GROUND_ALPHA);
+        TlRun gr = {};
+        for (i32 j = i; j < span_count && spans[j].k == k; j++)
+            tl_run_add(c, &gr, spans[j].a, spans[j].z, gy, gh, ground);
+        if (gr.a) tl_span(c, gr.a, gr.z, gy, gh, ground);
         f32 y = y_lanes + g_tl_pin_pos[k] * line_h + bar_in, h = line_h - 2 * bar_in;
         ImU32 col = col32(lane_col(k), ROW_BODY_ALPHA);
         auto cover = [&](i64 ta, i64 tz) {

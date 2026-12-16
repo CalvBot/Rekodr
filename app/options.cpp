@@ -6356,49 +6356,60 @@ static void opt_accent_row()
     }
 }
 
-// The Timeline's themes (ROW_THEMES) as chips, two rows across the control column, each under a strip of its four
-// categories' colours. A click sets them all at once. The dim line names the theme in use, Default, or Custom when a
-// colour is the player's own.
+// Whether the four colour pickers show: Custom pressed, or colours that are no theme
+static bool g_opt_row_custom;
+
+// The Timeline's themes (ROW_THEMES) and Custom as chips, two rows across the control column, each under a strip of
+// its four categories' colours (Custom's: the ones in use). A theme's click sets them all at once and hides the
+// pickers; Custom's shows them. The dim line names the theme in use, or Custom.
 static void opt_row_themes()
 {
     Config &c = g_app.config;
-    i32 per = (ROW_THEME_COUNT + 1) / 2, now = row_theme_of(c);
+    i32 now = row_theme_of(c), chips = ROW_THEME_COUNT + 1, per = (chips + 1) / 2;
+    bool custom = g_opt_row_custom || now < 0;
     f32 cw = opt_wide_w(), gap = dp(6), fh = ImGui::GetFrameHeight(), strip = dp(8);
     f32 chip_w = floorf((cw - (per - 1) * gap) / per);
     f32 cell = strip + dp(4) + fh;
-    const char *name = now >= 0 ? ROW_THEMES[now].name : row_colours_default(c) ? "Default" : "Custom";
-    opt_row_begin("Theme", name, cw, 2 * cell + gap + dp(24));
+    opt_row_begin("Theme", custom ? "Custom" : ROW_THEMES[now].name, cw, 2 * cell + gap + dp(24));
     f32 x = g_row.x1 - cw, y = g_row.y + dp(12);
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
+    for (i32 t = 0; t < chips; t++) {
+        bool is_custom = t == ROW_THEME_COUNT;
         f32 cx = x + (t % per) * (chip_w + gap), cy = y + (t / per) * (cell + gap);
         // The strip: the four categories' colours side by side
         i32 n = COUNT(ROW_CATEGORIES);
         f32 seg = (chip_w + dp(2)) / n;
         for (i32 i = 0; i < n; i++) {
             f32 sx = cx + seg * i;
-            dl->AddRectFilled(ImVec2(floorf(sx), cy), ImVec2(floorf(sx + seg - dp(2)), cy + strip),
-                              col32(ROW_THEMES[t].cat[i]), dp(2));
+            u32 rgb = is_custom ? c.row_colour[ROW_CATEGORIES[i]] : ROW_THEMES[t].cat[i];
+            dl->AddRectFilled(ImVec2(floorf(sx), cy), ImVec2(floorf(sx + seg - dp(2)), cy + strip), col32(rgb), dp(2));
         }
         ImGui::SetCursorScreenPos(ImVec2(cx, cy + strip + dp(4)));
         char label[48];
-        snprintf(label, sizeof label, "%s##rowtheme%d", ROW_THEMES[t].name, t);
-        if (kit_chip(label, now == t, 0, chip_w) && now != t) {
-            row_theme_set(&c, t);
-            log_line("options: timeline theme %s", ROW_THEMES[t].name);
+        snprintf(label, sizeof label, "%s##rowtheme%d", is_custom ? "Custom" : ROW_THEMES[t].name, t);
+        bool on = is_custom ? custom : !custom && now == t;
+        if (kit_chip(label, on, 0, chip_w) && !on) {
+            if (is_custom) {
+                g_opt_row_custom = true;
+            } else {
+                g_opt_row_custom = false;
+                row_theme_set(&c, t);
+                log_line("options: timeline theme %s", ROW_THEMES[t].name);
+                options_apply(0);
+            }
             ui_wake();
-            options_apply(0);
         }
     }
     opt_row_end();
 }
 
-// The Timeline's four categories' colours (ROW_CATEGORIES), each any colour: the Timeline and the editors take them
-// as they change; saved when the change is done
+// The Timeline's four categories' colours (ROW_CATEGORIES), each any colour under Custom: the Timeline and the
+// editors take them as they change; saved when the change is done
 static void opt_row_colours()
 {
     Config &c = g_app.config;
     opt_row_themes();
+    if (!g_opt_row_custom && row_theme_of(c) >= 0) return;
     for (RowColour i : ROW_CATEGORIES) {
         char id[16];
         snprintf(id, sizeof id, "rowcol%d", i);

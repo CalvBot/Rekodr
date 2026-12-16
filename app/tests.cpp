@@ -14549,22 +14549,23 @@ TEST(test_startup_at_setup)
     g_startup_test_on = was;
 }
 
-// The Timeline's themes: each sets its four colours and is known by them again; the defaults and one colour of the
-// player's own are no theme, and the other colours stay. Within a theme the categories read apart: a hue 20 degrees
-// from the others' (both with colour), or a lightness 0.12 apart; Monochrome's by lightness 0.08 apart.
+// The Timeline's themes: each sets its four colours and is known by them again; the defaults are Softened's, one
+// colour of the player's own is no theme, and the other colours stay. Within a theme the categories read apart: a
+// hue 20 degrees from the others' (both with colour), or a lightness 0.12 apart; Monochrome's by lightness 0.08 apart.
 TEST(test_row_themes)
 {
     static Config c;
     config_defaults(&c, g_app.paths);
-    T(row_theme_of(c) == -1 && row_colours_default(c));
+    i32 d = row_theme_of(c);
+    T(d >= 0 && !strcmp(ROW_THEMES[d].name, "Softened"));
     for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
         row_theme_set(&c, t);
-        T(row_theme_of(c) == t && !row_colours_default(c));
+        T(row_theme_of(c) == t);
         T(c.row_colour[ROW_VIDEO] == row_default(ROW_VIDEO) && c.row_colour[ROW_DATA] == row_default(ROW_DATA));
         for (i32 u = 0; u < t; u++) T(strcmp(ROW_THEMES[t].name, ROW_THEMES[u].name));
     }
     c.row_colour[ROW_GAME] ^= 1;
-    T(row_theme_of(c) == -1 && !row_colours_default(c));
+    T(row_theme_of(c) == -1);
     for (i32 t = 0; t < ROW_THEME_COUNT; t++) {
         const RowTheme &th = ROW_THEMES[t];
         bool mono = !strcmp(th.name, "Monochrome");
