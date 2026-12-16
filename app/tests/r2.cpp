@@ -108,8 +108,7 @@ TEST(test_r2)
     T(r2_space(12 * R2_GB) == 0 && r2_space(9500000000ll) == 0 && r2_space(10 * R2_GB) == 0);
     T(r2_space(1) == 9500000000ll - 1 && r2_space(R2_GB / 2) == 9 * R2_GB);
     for (i64 others = 0; others < 12 * R2_GB; others += R2_GB / 3)
-        T(r2_space(others) + others <= 9900000000ll &&
-          (!others || !r2_space(others) || r2_space(others) + others <= 9500000000ll));
+        T(!r2_space(others) || r2_space(others) + others <= (others ? 9500000000ll : 9900000000ll));
     T(r2_fits(R2_GB, R2_GB, 2 * R2_GB) && !r2_fits(R2_GB, R2_GB + 1, 2 * R2_GB) && !r2_fits(-1, 0, 8 * R2_GB));
     T(r2_price_gb_in(2026) == 0.015 && r2_price_gb_in(2027) == 0.0185);
     T(fabs(r2_cost_for(100 * R2_GB) - 90 * r2_price_gb()) < 1e-9 && r2_cost_for(5 * R2_GB) == 0);
