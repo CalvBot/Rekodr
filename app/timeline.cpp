@@ -6854,7 +6854,7 @@ static void screen_timeline()
         return (l << 16) | (l << 8) | l;
     };
     bool compact = line_h < 24 * s; // names in the small font
-    f32 lane_in = ImMax(floorf(1 * s), 1.0f), bar_in = lane_in; // rows 2 px apart
+    f32 lane_in = ImMax(floorf(1 * s), 1.0f); // rows 2 px apart
 
     // What's been saved from here: sessions under, clips over them. A click on one selects it.
     saved_check();
@@ -7728,15 +7728,13 @@ static void screen_timeline()
     });
     for (i32 i = 0; i < span_count;) {
         i32 k = spans[i].k;
-        // The row's ground, under its bars only: where nothing was recorded the Timeline's own background shows
+        // The row's ground across its recorded stretches: in a gap the Timeline's own background shows
         f32 gy = y_lanes + g_tl_pin_pos[k] * line_h + lane_in, gh = line_h - 2 * lane_in;
         ImU32 ground = col32(lane_col(k), ROW_GROUND_ALPHA);
         TlRun gr = {};
         for (i32 j = i; j < span_count && spans[j].k == k; j++)
             tl_run_add(c, &gr, spans[j].a, spans[j].z, gy, gh, ground);
         if (gr.a) tl_span(c, gr.a, gr.z, gy, gh, ground);
-        f32 y = y_lanes + g_tl_pin_pos[k] * line_h + bar_in, h = line_h - 2 * bar_in;
-        ImU32 col = col32(lane_col(k), ROW_BODY_ALPHA);
         auto cover = [&](i64 ta, i64 tz) {
             f32 xa = ImMax(tl_x(c, ta), c.x0), xb = ImMin(tl_x(c, tz), c.x1);
             if (xb <= xa) return;
@@ -7748,24 +7746,27 @@ static void screen_timeline()
                 else { cv[0] = ImMin(cv[0], ca); cv[1] = ImMax(cv[1], cz); }
             }
         };
-        TlRun run = {};
-        for (; i < span_count && spans[i].k == k; i++) {
-            TlRun was = run;
-            tl_run_add(c, &run, spans[i].a, spans[i].z, y, h, col);
-            if (was.a && run.a != was.a) cover(was.a, was.z); // the run before was drawn
-        }
-        if (run.a) {
-            tl_span(c, run.a, run.z, y, h, col);
-            cover(run.a, run.z);
-        }
+        for (; i < span_count && spans[i].k == k; i++) cover(spans[i].a, spans[i].z);
     }
-    // The waveform stands on the lane's floor
+    // Over the ground, the row's body where it has sound (a waveform at least a pixel high), gaps under 4 px
+    // bridged; the waveform stands on the lane's floor over both
     g_tl_wave_end = 0;
     g_tl_wave_now = now;
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
         f32 floor_y = y_lanes + (g_tl_pin_pos[k] + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
         if (floor_y < y_snd || floor_y - most > y_bottom) continue;
+        f32 by = y_lanes + g_tl_pin_pos[k] * line_h + lane_in, bh = line_h - 2 * lane_in;
+        ImU32 body = col32(lane_col(k), ROW_BODY_ALPHA);
+        f32 ba = 0, bz = -1;
+        for (i32 i = 0; i < columns; i++) {
+            const f32 *cv = lane_cov[k][i];
+            if (lane_peak[k][i] * most < 1 * s || cv[1] <= cv[0]) continue;
+            if (bz >= ba && cv[0] - bz < 4 * s) { bz = ImMax(bz, cv[1]); continue; }
+            if (bz >= ba) dl->AddRectFilled(ImVec2(ba, by), ImVec2(bz, by + bh), body, 2);
+            ba = cv[0], bz = cv[1];
+        }
+        if (bz >= ba) dl->AddRectFilled(ImVec2(ba, by), ImVec2(bz, by + bh), body, 2);
         // The row's colour itself, the brightest of its tones
         ImU32 col = col32(lane_col(k), ROW_WAVE_ALPHA);
         // The line on top of the stretch being written: the rising part, or 24 px zoomed out, fading back
