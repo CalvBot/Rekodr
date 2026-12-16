@@ -591,6 +591,25 @@ static void r2_address_apply(Config &c, const char *sub)
     snprintf(c.r2_public_url, sizeof c.r2_public_url, "https://%s.%s.workers.dev", R2_WORKER_NAME, sub);
 }
 
+static i32 share_made_rebase(const char *base);
+
+// Moves every saved link onto the links' address now (r2_url_rebase), when that is a workers.dev one: the links'
+// history and the made list, so Share gives the link on the new name at once with nothing uploaded again. After a
+// name change (R2_EV_ADDRESS), and once at the start for a change the saved links missed. Returns how many moved.
+static i32 r2_links_rebase()
+{
+    const char *base = g_app.config.r2_public_url;
+    i32 made = share_made_rebase(base), moved = 0;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    for (i32 i = 0; i < g_r2.count; i++)
+        if (r2_url_rebase(g_r2.shares[i].url, sizeof g_r2.shares[i].url, base)) moved++;
+    if (moved) r2_save_locked();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (moved || made) log_line("r2: %d link(s) and %d made link(s) moved to %s", moved, made, base);
+    return moved + made;
+}
+
 static void r2_on_event(const Event &e)
 {
     share_poll();
@@ -602,6 +621,7 @@ static void r2_on_event(const Event &e)
         r2_address_apply(g_app.config, sub);
         config_save(g_app.config, g_app.paths);
         log_line("r2: links now at %s", g_app.config.r2_public_url);
+        r2_links_rebase();
         return;
     }
     if (e.a == R2_EV_REMOVED) {
@@ -728,6 +748,11 @@ static void r2_tick()
     static i64 next, next_check, next_expiry;
     i64 now = now_us();
     r2_off_poll(now);
+    static bool rebased;
+    if (!rebased) {
+        rebased = true;
+        r2_links_rebase();
+    }
     if (!next_check) next_check = now + 120ll * 1000000;
     if (now < next) return;
     next = now + 60ll * 1000000;

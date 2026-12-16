@@ -109,6 +109,35 @@ static void r2_save_locked()
     if (!r2_history_write(r2_history_file(), g_r2.shares, g_r2.count)) log_line("r2: couldn't write shares.tsv");
 }
 
+// Whether `host` (its first `n` characters) is this app's Worker on a workers.dev address: rekodr.<name>.workers.dev
+static bool r2_dev_host(const char *host, i32 n)
+{
+    static const char dev[] = ".workers.dev";
+    i32 head = (i32)strlen(R2_WORKER_NAME), tail = (i32)strlen(dev);
+    return n > head + 1 + tail && !strncmp(host, R2_WORKER_NAME, head) && host[head] == '.' &&
+           !strncmp(host + n - tail, dev, tail);
+}
+
+// A link of this app's Worker on another workers.dev name than `base`'s (the links' address now, https://rekodr.
+// <name>.workers.dev) is moved onto `base`: https://rekodr.<old>.workers.dev/<rest> becomes <base>/<rest>, as the
+// Worker answers on the new name alone. The clip stays where it is in the bucket. False when `url` isn't such a link
+// or is on `base` already.
+static bool r2_url_rebase(char *url, i32 cap, const char *base)
+{
+    if (!starts_with(url, "https://") || !starts_with(base, "https://")) return false;
+    i32 blen = (i32)strlen(base);
+    while (blen > 0 && base[blen - 1] == '/') blen--;
+    const char *host = url + 8, *rest = strchr(host, '/');
+    i32 hlen = rest ? (i32)(rest - host) : (i32)strlen(host);
+    if (!r2_dev_host(host, hlen) || !r2_dev_host(base + 8, blen - 8)) return false;
+    if (hlen == blen - 8 && !strncmp(host, base + 8, hlen)) return false;
+    char out[1024];
+    i32 n = snprintf(out, sizeof out, "%.*s%s", blen, base, rest ? rest : "");
+    if (n < 0 || n >= cap || n >= (i32)sizeof out) return false;
+    memcpy(url, out, n + 1);
+    return true;
+}
+
 static i32 r2_find_locked(const char *key)
 {
     for (i32 i = 0; i < g_r2.count; i++)

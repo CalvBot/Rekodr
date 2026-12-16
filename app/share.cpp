@@ -313,8 +313,8 @@ static void share_made_drop(i32 i)
     g_made.gen++;
 }
 
-// Reads the list once, and drops files past share_keep_days and links that are gone.
-static void share_made_load()
+// Reads the list once.
+static void share_made_read()
 {
     if (!g_made.loaded) {
         g_made.loaded = true;
@@ -336,6 +336,12 @@ static void share_made_load()
         if (f) fclose(f);
         g_made.gen++;
     }
+}
+
+// Reads the list once, and drops files past share_keep_days and links that are gone.
+static void share_made_load()
+{
+    share_made_read();
     i64 oldest = now_us() - (i64)(g_app.config.share_keep_days * 86400.0 * 1e6);
     bool dropped = false;
     for (i32 i = g_made.count - 1; i >= 0; i--) {
@@ -344,6 +350,23 @@ static void share_made_load()
             share_made_drop(i), dropped = true;
     }
     if (dropped) share_made_save();
+}
+
+// Moves the made links onto the links' address `base` (r2_url_rebase), before any is looked up: one left on the old
+// name would read as gone. Returns how many moved.
+static i32 share_made_rebase(const char *base)
+{
+    share_made_read();
+    i32 n = 0;
+    for (i32 i = 0; i < g_made.count; i++) {
+        ShareMade &m = g_made.items[i];
+        if (share_is_link(m.what) && r2_url_rebase(m.what, sizeof m.what, base)) n++;
+    }
+    if (n) {
+        g_made.gen++;
+        share_made_save();
+    }
+    return n;
 }
 
 // Whether what was made is still there: the file kept, the link still playing.

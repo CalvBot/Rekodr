@@ -840,3 +840,103 @@ TEST(test_share_link_done_line)
     j.early = true;
     T(!strcmp(share_clip_done(j), "Full quality is up"));
 }
+
+// A link name change moves every saved link onto the new name: the links' history and the made list, so Share gives
+// the link on the new name with nothing uploaded again. Links elsewhere (another host, a file) stay as they are. A
+// change the saved links missed is caught at the start the same way.
+TEST(test_share_links_rebase)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-rebase-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    g_app.paths.local_dir = g_app.paths.config_dir;
+    static R2Share keep_shares[R2_MAX_SHARES];
+    memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
+    i32 keep_count = g_r2.count;
+    bool keep_loaded = g_r2.loaded;
+    R2Address keep_address = g_r2.address;
+    char keep_url[sizeof g_app.config.r2_public_url];
+    str_set(keep_url, g_app.config.r2_public_url);
+
+    // Our own url test first: only rekodr.<name>.workers.dev links move, and only onto such an address
+    char u[512];
+    str_set(u, "https://rekodr.old.workers.dev/AbCd1234AbCd1234?v=2");
+    T(r2_url_rebase(u, sizeof u, "https://rekodr.calvbot.workers.dev/") &&
+      !strcmp(u, "https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234?v=2"));
+    T(!r2_url_rebase(u, sizeof u, "https://rekodr.calvbot.workers.dev"));
+    str_set(u, "https://files.catbox.moe/abc.mp4");
+    T(!r2_url_rebase(u, sizeof u, "https://rekodr.calvbot.workers.dev"));
+    str_set(u, "https://other.old.workers.dev/x");
+    T(!r2_url_rebase(u, sizeof u, "https://rekodr.calvbot.workers.dev"));
+    str_set(u, "https://rekodr.old.workers.dev/x");
+    T(!r2_url_rebase(u, sizeof u, "https://clips.example") && !strcmp(u, "https://rekodr.old.workers.dev/x"));
+
+    auto setup = [&]() {
+        g_r2.loaded = true;
+        g_r2.count = 2;
+        R2Share &a = g_r2.shares[0];
+        a = {};
+        str_set(a.key, "rekodr/AbCd1234AbCd1234/clip.mp4");
+        str_set(a.url, "https://rekodr.old.workers.dev/AbCd1234AbCd1234");
+        a.host = HOST_R2;
+        a.version = 1;
+        a.lib_key = 5;
+        a.uploaded_us = now_us() - 1000000;
+        R2Share &b = g_r2.shares[1];
+        b = a;
+        str_set(b.key, "other/abc.mp4");
+        str_set(b.url, "https://files.catbox.moe/abc.mp4");
+        b.host = HOST_CUSTOM;
+        g_made = {};
+        g_made.loaded = true;
+        share_made_add(11, 5, 7, "https://rekodr.old.workers.dev/AbCd1234AbCd1234");
+        share_made_add(12, 5, 7, "C:\\Clips\\Share\\clip.mp4");
+        g_made = {}; // read back from the file, as at a start
+    };
+    auto check = [&]() {
+        T(!strcmp(g_r2.shares[0].url, "https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234"));
+        T(!strcmp(g_r2.shares[1].url, "https://files.catbox.moe/abc.mp4"));
+        static R2Share back[4];
+        T(r2_history_read(r2_history_file(), back, 4) == 2 &&
+          !strcmp(back[0].url, "https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234"));
+        T(r2_url_state("https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234") == R2_URL_LIVE);
+        g_made = {}; // the made list as saved: the link moved, the file as it was
+        share_made_read();
+        T(g_made.count == 2 && !strcmp(g_made.items[0].what, "https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234") &&
+          !strcmp(g_made.items[1].what, "C:\\Clips\\Share\\clip.mp4"));
+        char out[512] = "";
+        T(share_made_find(11, out, sizeof out) && !strcmp(out, "https://rekodr.calvbot.workers.dev/AbCd1234AbCd1234"));
+    };
+
+    // The name change itself
+    setup();
+    str_set(g_app.config.r2_public_url, "https://rekodr.old.workers.dev");
+    str_set(g_r2.address.sub, "calvbot");
+    Event e = {};
+    e.kind = EV_R2;
+    e.a = R2_EV_ADDRESS;
+    r2_on_event(e);
+    T(!strcmp(g_app.config.r2_public_url, "https://rekodr.calvbot.workers.dev"));
+    check();
+
+    // At a start, after a change the saved links missed; a second run moves nothing
+    setup();
+    T(r2_links_rebase() == 2);
+    check();
+    T(r2_links_rebase() == 0);
+
+    g_made = {};
+    DeleteFileW(share_made_path().s);
+    DeleteFileW(r2_history_file().s);
+    DeleteFileW(path_join(g_app.paths.config_dir, L"settings.txt").s);
+    RemoveDirectoryW(g_app.paths.config_dir.s);
+    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
+    g_r2.count = keep_count;
+    g_r2.loaded = keep_loaded;
+    g_r2.address = keep_address;
+    str_set(g_app.config.r2_public_url, keep_url);
+    g_app.paths = keep;
+}
