@@ -7,7 +7,8 @@
 // (/<id>/clip.mp4, social.mp4, thumb.jpg) answer with a redirect to a signed link to rekodr/<id>/ in the bucket, so
 // a view is one request here and the files come straight from the bucket; ?dl=1 makes the clip a download. While
 // the clip is still uploading (the data's `coming`, its small copy up first), the page plays the small copy, says
-// so, and is kept nowhere, so a reload gets the clip. Nothing
+// so, and is kept nowhere; the player asks /<id>/state until the clip is there and switches to it where the viewer
+// is. When the clip didn't finish uploading (`lost`), the page plays the small copy and says that. Nothing
 // else in the bucket is reachable. The links are signed with the bucket's S3 keys (S3_ID and S3_SECRET, secrets the
 // app sets, with ACCOUNT and BUCKET_NAME). /_check names this code: its version and the formats it reads.
 // On Workers' free plan, each request but /_check is counted for its UTC day in a Durable Object (DayCount, bound as
@@ -17,7 +18,7 @@
 
 import PLAYER from './player.txt';
 
-const WORKER_VERSION = '1.2.1';     // this code's version (x.y.z, as the update feed's), for /_check
+const WORKER_VERSION = '1.2.2';     // this code's version (x.y.z, as the update feed's), for /_check
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
@@ -35,14 +36,16 @@ const COUNT_SAVE = 25;              // the day's count is saved every this many 
 const WATCH = 600;                  // seconds after a clip's upload that Discord's fetches of it are noted
 const NOTE_MAX = 8;                 // notes a file takes, and the most one copy of the Worker writes per file
 
-const PAGE = /^\/([A-Za-z0-9]{16})(?:\/(clip\.mp4|social\.mp4|thumb\.jpg))?$/;
+const PAGE = /^\/([A-Za-z0-9]{16})(?:\/(clip\.mp4|social\.mp4|thumb\.jpg|state))?$/;
 const TEST = /^\/(test-[A-Za-z0-9]{1,64}\.txt)$/; // setup's check, never kept
 
 // The page's one inline script shows the plain page if the player never loads; the policy allows it by its hash.
-// Video and pictures come from the bucket's own address, where the redirects lead.
+// Video and pictures come from the bucket's own address, where the redirects lead; the player asks this Worker for
+// /<id>/state.
 const SHOW = "setTimeout(function(){document.documentElement.classList.remove('rk')},3000)";
 const policy = (env, full) => "default-src 'none'; " +
-  (full ? "script-src 'self' 'sha256-IyhiAUmWUnbRHtAm1/KCGIzW8HH0tqHqNfXns1k6nnQ='; font-src data:; " : '') +
+  (full ? "script-src 'self' 'sha256-IyhiAUmWUnbRHtAm1/KCGIzW8HH0tqHqNfXns1k6nnQ='; font-src data:; " +
+          "connect-src 'self'; " : '') +
   `style-src 'unsafe-inline'; img-src 'self' https://${bucketHost(env)}${full ? ' data: https://cdn.discordapp.com' : ''}; ` +
   `media-src 'self' https://${bucketHost(env)}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const bucketHost = env => `${env.ACCOUNT}.r2.cloudflarestorage.com`;
@@ -75,6 +78,7 @@ export default {
       if (discord) ctx.waitUntil(noteDiscord(env, id, 'page', String(res.status), asked).catch(() => {}));
       return reply(request, res);
     }
+    if (name === 'state') return reply(request, await state(env, id));
     if (discord) ctx.waitUntil(noteDiscord(env, id, name, '', asked).catch(() => {}));
     if (!env.S3_ID || !env.S3_SECRET || !env.ACCOUNT || !env.BUCKET_NAME) return new Response(null, { status: 503 });
     const dl = { 'response-content-disposition': 'attachment; filename="clip.mp4"' };
@@ -242,6 +246,22 @@ async function page(env, cache, ctx, path, base) {
   } });
 }
 
+// Whether a clip's file is still uploading (`coming`) or didn't finish (`lost`), from its data, never kept: what the
+// player of a page whose clip is coming asks until the clip is there.
+async function state(env, id) {
+  const obj = await env.BUCKET.get(`rekodr/${id}/page.json`);
+  if (!obj) return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  let d = 0;
+  if (obj.size <= DATA_MAX) {
+    try {
+      d = data(JSON.parse(await obj.text()));
+    } catch {}
+  } else obj.body.cancel();
+  if (!d) return new Response(null, { status: 502, headers: { 'Cache-Control': 'no-store' } });
+  return new Response(JSON.stringify({ coming: d.coming, lost: d.lost }), { headers: {
+    'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+}
+
 // The page for data in a format this Worker doesn't read in full: the clip and its title, or that it's paused.
 function plainHtml(d, base) {
   const q = d.version > 1 ? `?v=${d.version}` : '';
@@ -278,6 +298,8 @@ function data(raw) {
     social: int(raw.social, -1, 1, -1),
     paused: raw.paused === true,
     coming: raw.coming === true,
+    lost: raw.lost === true && raw.coming !== true,
+    len: num(raw.len, 1e6),
     buttons: raw.buttons === true,
     title: text(raw.title, 400) || 'Clip',
     name: text(raw.name, 200),
@@ -365,12 +387,14 @@ function card(d, u) {
 
 // The page (the app's r2_page_html): tags chat apps read for a card, Discord's own card, the accent, the player's
 // data and the clip in a plain <video> with the browser's controls while the player loads. Paused, it names the clip
-// and doesn't play it. While the clip is coming it plays the small copy, with a line saying so.
+// and doesn't play it. While the clip is coming, or when it didn't finish uploading, it plays the small copy, with a
+// line saying so; the player's data says which (u, lo) and, for a small copy shorter than the clip, the clip's
+// length (c).
 function pageHtml(d, base) {
   const q = d.version > 1 ? `?v=${d.version}` : '';
   const u = { page: base + q, video: `${base}/clip.mp4${q}`, image: `${base}/thumb.jpg${q}` };
   u.embed = d.social === 1 ? `${base}/social.mp4${q}` : d.social === 0 ? u.video : '';
-  const small = d.coming && d.social === 1;
+  const small = (d.coming || d.lost) && d.social === 1;
   const play = small ? u.embed : u.video;
   const accent = (d.accent || ACCENT_DEFAULT).toString(16).padStart(6, '0');
   const heading = d.name || d.title;
@@ -417,7 +441,9 @@ function pageHtml(d, base) {
   if (d.art) p += `,"bg":"${json(d.art, false)}"`;
   else if (!d.paused) p += `,"p":"${json(u.image, false)}"`;
   if (d.paused) p += ',"x":1';
-  else p += `,"pv":${d.preview},"m":[` +
+  else if (small && d.coming) p += `,"u":1${d.preview > 0 && d.len > d.preview ? `,"c":${d.len}` : ''}`;
+  else if (small) p += ',"lo":1';
+  if (!d.paused) p += `,"pv":${d.preview},"m":[` +
             d.marks.map(m => `[${m[0]},"${json(m[1], false)}","${m[2]}"]`).join(',') + ']';
   o += `<script id="rk-data" type="application/json">${p}}</script>\n</head><body>\n`;
   const sized = d.w > 0 && d.h > 0;
@@ -429,7 +455,7 @@ function pageHtml(d, base) {
   if (d.paused) o += "<p>This clip isn't playing right now.</p>\n";
   o += '</main>\n';
   if (small && !d.paused)
-    o += '<p style="opacity:.7;text-align:center">A smaller copy: the full clip is still uploading. ' +
-         'Reload in a minute.</p>\n';
+    o += `<p style="opacity:.7;text-align:center">A smaller copy: the full clip ${d.coming ? 'is still uploading'
+         : "didn't finish uploading"}.</p>\n`;
   return o + '</body></html>\n';
 }

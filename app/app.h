@@ -887,6 +887,7 @@ struct ShareJobView {
     char       url[512];       // a link's address
     char       error[256];
     bool       replaced;       // cancelled by a newer Share (share_press): nothing was given out for it
+    bool       early;          // a link given out before its clip was up (R2Job.early): it played the small copy
 };
 
 // Starts Share for the file at `path`. `edit` 0 shares the whole file; the editor passes its own record. `name` is

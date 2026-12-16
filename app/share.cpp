@@ -561,7 +561,7 @@ static void share_poll()
             else if (r.state == R2_FAILED) share_end(j, false, "", r.error);
             else {
                 if (r.early && !j.handed && !j.quiet) { // ready to paste: the card is up, the clip still to come
-                    j.handed = true;
+                    j.handed = j.v.early = true;
                     j.out_ms = GetTickCount64();
                     str_set(j.v.url, r.url); // the view shows the link as given
                     ImGui::SetClipboardText(r.url);
@@ -1141,10 +1141,11 @@ static u32 share_clip(const wchar_t *file, const MediaInfo &m, const char *game,
                        from);
 }
 
-// The line for a clip's Share that's done. A file's Share also refreshes the editor's list of shares.
+// The line for a clip's Share that's done: a link given out early (its sound came then) says its clip is up. A
+// file's Share also refreshes the editor's list of shares.
 static const char *share_clip_done(const ShareJobView &j)
 {
-    if (j.kind == SHARE_LINK) return "Link copied";
+    if (j.kind == SHARE_LINK) return j.early ? "Full quality is up" : "Link copied";
     editor_refresh_shares();
     return "Copied, ready to paste";
 }

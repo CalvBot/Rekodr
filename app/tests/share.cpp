@@ -685,7 +685,7 @@ TEST(test_share_link_coming)
     T(r2_coming_state("rekodr/z/clip.mp4", &got) == 0);
 
     // Part 2 puts the clip in: the link is off the list, and the list's file is gone
-    auto run_rest = [&](bool fail) {
+    auto run_rest = [&](i32 fail) { // 1 the clip's PUT fails, 2 it's cancelled
         r2_coming_note("rekodr/a/clip.mp4", true);
         Path file = path_join(g_app.paths.config_dir, L"copy.mp4");
         FILE *f = _wfopen(file.s, L"wb");
@@ -705,19 +705,30 @@ TEST(test_share_link_coming)
         t.file = file;
         g_net = {};
         g_net.job = id;
-        if (fail) {
+        if (fail == 1) {
             g_net.fail_on = "PUT";
             g_net.fail_status = 500;
-        }
+        } else if (fail == 2) g_net.cancel_on = "PUT";
         r2_net_fake = net_fake;
         r2_run_upload(t);
         return r2_job(id).state;
     };
-    T(run_rest(false) == R2_DONE && r2_coming_list(keys, 4) == 0);
+    T(run_rest(0) == R2_DONE && r2_coming_list(keys, 4) == 0);
     T(GetFileAttributesW(path_join(g_app.paths.config_dir, L"links-coming.txt").s) == INVALID_FILE_ATTRIBUTES);
-    // and so does a part 2 that fails
+    // and so does a part 2 that fails: the link stays on its small copy, its page says the clip didn't finish
     g_r2.count = 1;
-    T(run_rest(true) == R2_FAILED && r2_coming_list(keys, 4) == 0);
+    s.coming = true;
+    s.lost = false;
+    T(run_rest(1) == R2_FAILED && r2_coming_list(keys, 4) == 0);
+    T(g_r2.count == 1 && s.lost && !s.coming && !s.removed && !g_net.deleted);
+    bool paged = false;
+    for (i32 i = 0; i < g_net.n; i++) paged |= starts_with(g_net.log[i], "PUT ") && strstr(g_net.log[i], "page.json");
+    T(paged);
+    // a cancelled part 2 takes the link away
+    s.coming = true;
+    s.lost = false;
+    T(run_rest(2) == R2_FAILED && g_net.deleted && !s.lost);
+    s.lost = false;
 
     r2_net_fake = 0;
     g_net = {};
@@ -818,4 +829,14 @@ TEST(test_share_class_stop)
     g_r2.count = 0;
     g_r2.loaded = false;
     g_app.paths = keep;
+}
+
+// A link given out before its clip was up ends quietly, saying the clip is up; one given out at the end says copied
+TEST(test_share_link_done_line)
+{
+    ShareJobView j = {};
+    j.kind = SHARE_LINK;
+    T(!strcmp(share_clip_done(j), "Link copied"));
+    j.early = true;
+    T(!strcmp(share_clip_done(j), "Full quality is up"));
 }

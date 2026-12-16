@@ -255,9 +255,10 @@ static bool r2_put_page(const R2Conf &c, const R2Share &s, bool paused)
     if (art && (!s.game[0] || !gamedb_for_art(s.game, &g) || !gamedb_art(g, ART_HERO, &art_file) ||
                 !r2_icon_data(art_file, art, ICON_CAP, R2_ART_PX, true)))
         art[0] = 0;
+    bool p_short = copy && s.preview > 0 && s.seconds > s.preview;
     R2PageParts p = {title, s.page_w, s.page_h, copy ? s.social_w : s.page_w, copy ? s.social_h : s.page_h, tw, th,
-                     emoji, copy && s.preview > 0 && s.seconds > s.preview ? s.preview : 0, s.marks, icon,
-                     g_app.config.accent, art, s.coming};
+                     emoji, p_short ? s.preview : 0, s.marks, icon,
+                     g_app.config.accent, art, s.coming, s.coming && p_short ? (f64)s.seconds : 0, s.lost};
     static thread_local char data[262144];
     i32 n = r2_page_data(p, card, s.version, s.social, paused, data, sizeof data);
     free(icon);
@@ -583,7 +584,7 @@ static void r2_upload_held(const R2Task &t)
     }
     R2Share &s = g_r2.shares[at];
     s.version++;
-    s.removed = false;
+    s.removed = s.lost = false;
     s.paused = 0;
     s.hidden[0] = 0;
     s.host = HOST_R2;
@@ -820,7 +821,8 @@ static void r2_upload_first(const R2Task &t)
 }
 
 // Part 2 (R2Task.part): the clip into the link part 1 made, its picture and the page's markers from it, and the
-// page then plays it. With no file (its copy failed) or cancelled, the link goes.
+// page then plays it. Cancelled, the link goes; when the clip doesn't go up, the link stays on the small copy and its
+// page says the clip didn't finish uploading (R2Share.lost).
 static void r2_upload_rest(const R2Task &t)
 {
     char key[R2_KEY_MAX], title[256];
@@ -868,6 +870,23 @@ static void r2_upload_rest(const R2Task &t)
     }
     if (t.file.s[0]) DeleteFileW(t.file.s);
     if (!err[0] && r2_cancelled(job)) str_set(err, "Cancelled");
+    if (err[0] && there && strcmp(err, "Cancelled")) {
+        log_line("r2: job %u: the clip didn't go up (%s): the link stays on the small copy", job, err);
+        R2Share kept = {};
+        AcquireSRWLockExclusive(&g_r2.lock);
+        i32 at = r2_find_locked(key);
+        if (at >= 0) {
+            g_r2.shares[at].coming = false;
+            g_r2.shares[at].lost = true;
+            kept = g_r2.shares[at];
+            r2_save_locked();
+        }
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        if (at >= 0 && !r2_put_page(t.conf, kept, kept.paused != 0))
+            log_line("r2: job %u: the page still says the clip is coming", job);
+        r2_job_end(job, false, "", "The full clip didn't upload: the link plays the smaller copy");
+        return;
+    }
     if (err[0]) {
         if (there) r2_undo(t.conf, key, "");
         r2_job_end(job, false, "", err);

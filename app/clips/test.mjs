@@ -55,6 +55,8 @@ const files = {
   'rekodr/OlderFormat00000/page.json': enc(JSON.stringify({ format: Math.max(FORMAT - 2, 0), title: 'x' })),
   'rekodr/Paused0000000000/page.json': pageData({ paused: true }),
   'rekodr/Coming0000000000/page.json': pageData({ coming: true }),
+  'rekodr/ComingShort00000/page.json': pageData({ coming: true, preview: 60, len: 900 }),
+  'rekodr/Lost000000000000/page.json': pageData({ lost: true, preview: 60, len: 900 }),
   // A Japanese name with emoji, and text whose cap falls in the middle of an emoji
   'rekodr/Japanese00000000/page.json': pageData({ title: '\u30BC\u30EB\u30C0\u306E\u4F1D\u8AAC \u{1F3AE}',
     line: '\u539F\u795E \u{1F31F} \uD55C\uAD6D\uC5B4', name: '\u52DD'.repeat(199) + '\u{1F3AE}' }),
@@ -87,6 +89,25 @@ T(r.status === 200 && body.includes(`<video src="${host}/Coming0000000000/social
   body.includes('the full clip is still uploading') && r.headers.get('Cache-Control') === 'no-store' &&
   body.includes(`<meta property="og:video" content="${host}/Coming0000000000/social.mp4">`), 'clip coming');
 T(!(await (await get(`/${id}`)).text()).includes('still uploading'), 'no line once the clip is there');
+T(body.includes(',"u":1,') && !body.includes('"c":'), 'player told the whole clip plays while it comes');
+T(r.headers.get('Content-Security-Policy').includes("connect-src 'self';"), 'the player may ask for the state');
+r = await get('/ComingShort00000');
+body = await r.text();
+T(body.includes(',"u":1,"c":900,'), 'player told the clip is longer than its small copy');
+T(!body.includes('"c":') || !(await (await get(`/${id}`)).text()).includes('"c":'), 'no length once it is there');
+r = await get('/Lost000000000000');
+body = await r.text();
+T(r.status === 200 && body.includes(`<video src="${host}/Lost000000000000/social.mp4"`) &&
+  body.includes("the full clip didn't finish uploading") && body.includes(',"lo":1,') && !body.includes('"u":1'),
+  "clip that didn't finish: the small copy, said so");
+// The state the player asks for while the clip is coming: never kept
+for (const [clip, want] of [['Coming0000000000', '{"coming":true,"lost":false}'],
+                            [id, '{"coming":false,"lost":false}'],
+                            ['Lost000000000000', '{"coming":false,"lost":true}']]) {
+  r = await get(`/${clip}/state`);
+  T(r.status === 200 && await r.text() === want && r.headers.get('Cache-Control') === 'no-store', `state of ${clip}`);
+}
+T((await get('/Nothing000000000/state')).status === 404, 'no state for a clip that is not there');
 
 // Data with no format number is the format before this one: read in full
 r = await get('/OldFormat0000000');

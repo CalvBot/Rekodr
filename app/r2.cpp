@@ -97,6 +97,8 @@ struct R2Share {
     i64  bytes;       // size in the bucket
     i64  uploaded_us;
     bool removed;     // deleted from the bucket to make room; the entry stays so it can be shared again
+    bool lost;        // R2: the clip didn't finish uploading after its small copy (r2_upload_rest): the page plays
+                      // the small copy and says so
     i32  version;     // 1, then one more each time it's shared again; links past the first end in ?v=<version>
     u64  lib_key;     // the library item it was made from, 0 for an editor render
     LinkHost host;

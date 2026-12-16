@@ -475,6 +475,7 @@ TEST(test_r2)
     w[1] = {};
     str_set(w[1].key, "def.mp4");
     w[1].removed = true;
+    w[0].lost = true;
     w[1].version = 1;
     w[1].host = HOST_CUSTOM;
     w[0].paused = 2;
@@ -494,7 +495,7 @@ TEST(test_r2)
     T(r2_history_read(file, r, 4) == 2);
     T(!strcmp(r[0].key, w[0].key) && !strcmp(r[0].url, w[0].url) && !strcmp(r[0].title, "ace round"));
     T(!strcmp(r[0].game, "Valorant") && !strcmp(r[0].path, w[0].path) && r[0].bytes == w[0].bytes);
-    T(r[0].uploaded_us == w[0].uploaded_us && !r[0].removed && r[0].version == 2);
+    T(r[0].uploaded_us == w[0].uploaded_us && !r[0].removed && r[0].lost && !r[1].lost && r[0].version == 2);
     T(r[0].lib_key == w[0].lib_key && r[1].removed && !strcmp(r[1].key, "def.mp4"));
     T(r[0].host == HOST_R2 && r[1].host == HOST_CUSTOM);
     T(r[0].paused == 2 && !strcmp(r[0].hidden, w[0].hidden) && r[0].pause_us == w[0].pause_us && !r[1].paused);
@@ -664,6 +665,18 @@ TEST(test_r2)
         dn = r2_page_data(dp, dc, 1, -1, true, data, sizeof data);
         T(dn > 0 && strstr(data, "\"emoji\":\"\",") && starts_with(data, "{\"format\":1,\"version\":1,\"social\":-1,\"paused\":true,"));
         T(r2_page_data(dp, dc, 3, 1, false, data, 64) == 0);
+        // Coming with a small copy shorter than the clip: its length; one that didn't finish says so
+        dp.coming = true;
+        dp.len = 42;
+        T(r2_page_data(dp, dc, 1, 1, false, data, sizeof data) > 0 && strstr(data, "\"coming\":true,\"len\":42.000,") &&
+          !strstr(data, "lost"));
+        dp.len = 0;
+        T(r2_page_data(dp, dc, 1, 1, false, data, sizeof data) > 0 && !strstr(data, "\"len\""));
+        dp.coming = false;
+        dp.lost = true;
+        T(r2_page_data(dp, dc, 1, 1, false, data, sizeof data) > 0 && strstr(data, "\"lost\":true,") &&
+          !strstr(data, "coming"));
+        dp.lost = false;
         // The Worker reads this format in full
         char fw[64];
         snprintf(fw, sizeof fw, "\nconst FORMAT = %d;", R2_PAGE_FORMAT);

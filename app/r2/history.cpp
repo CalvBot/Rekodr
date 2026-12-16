@@ -2,8 +2,9 @@
 
 // ---------------------------------------------------------------------------------------------------------------
 // History: <config_dir>\shares.tsv, one share a line, oldest first:
-//   key  version  removed  bytes  uploaded_us  lib_key  host  paused  hidden  pause_us  page_w  page_h  url
+//   key  version  state  bytes  uploaded_us  lib_key  host  paused  hidden  pause_us  page_w  page_h  url
 //   title  game  path  social  social_w  social_h  seconds  preview  marks
+// state: 0 plays, 1 removed, 2 lost (R2Share.lost).
 
 static void r2_tsv_field(FILE *f, const char *s, bool last)
 {
@@ -19,7 +20,7 @@ static bool r2_history_write(const Path &file, const R2Share *s, i32 n)
     if (!f) return false;
     for (i32 i = 0; i < n; i++) {
         fprintf(f, "%s\t%d\t%d\t%lld\t%lld\t%llu\t%d\t%d\t%s\t%lld\t%d\t%d\t", s[i].key, s[i].version,
-                s[i].removed ? 1 : 0, s[i].bytes, s[i].uploaded_us, s[i].lib_key, (int)s[i].host,
+                s[i].removed ? 1 : s[i].lost ? 2 : 0, s[i].bytes, s[i].uploaded_us, s[i].lib_key, (int)s[i].host,
                 (int)s[i].paused, s[i].hidden, s[i].pause_us, s[i].page_w, s[i].page_h);
         r2_tsv_field(f, s[i].url, false);
         r2_tsv_field(f, s[i].title, false);
@@ -57,6 +58,7 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max)
             str_set(s.key, f[0]);
             s.version = atoi(f[1]);
             s.removed = f[2][0] == '1';
+            s.lost = f[2][0] == '2';
             s.bytes = _atoi64(f[3]);
             s.uploaded_us = _atoi64(f[4]);
             s.lib_key = _strtoui64(f[5], 0, 10);

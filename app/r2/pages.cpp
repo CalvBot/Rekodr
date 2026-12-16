@@ -289,6 +289,8 @@ struct R2PageParts {
     const char *art;     // the game's art for behind the page, as a data: address (r2_icon_data); "" or 0 = the
                          // clip's picture
     bool coming;         // the clip is still uploading: the page plays the small copy until it's there
+    f64 len;             // while coming with a small copy shorter than the clip (`preview`): the clip's length
+    bool lost;           // the clip didn't finish uploading: the page plays the small copy and says so
 };
 
 // A page marker's parts (r2_mark_entry): its time, its icon (`key`, "" for none or one that isn't a plain name) and
@@ -361,6 +363,9 @@ static const char R2_PLAYER_CSS[] =
     ".view.z{cursor:grab}.view.d{cursor:grabbing}"
     "video{display:block;width:100%;height:100%;max-width:none;object-fit:contain;transform-origin:0 0;"
     "background:#000}"
+    // The frame held over the picture while the clip takes the small copy's place
+    ".hold{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain;transform-origin:0 0;"
+    "pointer-events:none}#up{margin:0;color:var(--dim);font-size:13px}"
     // The picture's menu (a right-click on it)
     ".menu{position:fixed;z-index:5;min-width:150px;padding:4px;background:var(--raised);border-radius:8px;"
     "box-shadow:0 6px 24px #0009;display:grid}.menu[hidden]{display:none}"
@@ -369,9 +374,10 @@ static const char R2_PLAYER_CSS[] =
     ".ctrl{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:4px 10px 8px}"
     ".scrub{position:relative;height:20px;cursor:pointer;touch-action:none}"
     ".scrub>*{position:absolute;pointer-events:none}"
-    ".rail,.done{left:0;top:8px;height:4px;border-radius:2px;transition:height .1s,top .1s}"
+    ".rail,.done,.wait{left:0;top:8px;height:4px;border-radius:2px;transition:height .1s,top .1s}"
     ".rail{right:0;background:var(--hover)}.done{background:var(--accent)}"
-    ".scrub:hover .rail,.scrub:hover .done{top:7.5px;height:5px}"
+    ".wait{right:0;background:repeating-linear-gradient(135deg,var(--line) 0 4px,var(--panel) 4px 8px)}"
+    ".scrub:hover .rail,.scrub:hover .done,.scrub:hover .wait{top:7.5px;height:5px}"
     ".head{top:4px;width:12px;height:12px;margin-left:-6px;border-radius:50%;background:#fff}"
     ".scrub:hover .head{top:3px;width:14px;height:14px;margin-left:-7px}"
     "#tk{inset:0}.tick{position:absolute;top:5px;width:2px;height:10px;margin-left:-1px;background:var(--mark)}"
@@ -422,7 +428,8 @@ static const char R2_PLAYER_CSS[] =
     "p{margin:0;color:var(--dim)}"
     "@media(pointer:coarse){.lane{height:22px}.ev{top:0;width:22px;height:22px;margin-left:-11px}"
     ".ev svg{width:14px;height:14px}.lbl{height:22px;line-height:22px}.scrub{height:28px}"
-    ".rail,.done{top:12px}.scrub:hover .rail,.scrub:hover .done{top:11.5px}.head,.scrub:hover .head{top:7px;"
+    ".rail,.done,.wait{top:12px}.scrub:hover .rail,.scrub:hover .done,.scrub:hover .wait{top:11.5px}"
+    ".head,.scrub:hover .head{top:7px;"
     "width:14px;height:14px;margin-left:-7px}.tick{top:9px}.tick.pv{top:6px}.view{touch-action:pan-y}}"
     "@media(max-width:600px){body{padding:0 0 20px;place-items:start center}main{width:100%;gap:12px}"
     ".player{border-radius:0}.info{padding:0 16px;gap:12px}.via{margin-left:16px}h1{font-size:17px}"
@@ -446,7 +453,8 @@ static const char R2_PLAYER_HTML[] =
     "Copy frame</button><button id=\"mz\" type=\"button\" role=\"menuitem\">Reset zoom</button></div>"
     "<div class=\"ctrl\" id=\"ct\"><div class=\"lane\" id=\"ln\"><span class=\"lbl\" id=\"lb\" hidden></span></div>"
     "<div class=\"scrub\" id=\"sc\"><i class=\"rail\"></i>"
-    "<i class=\"done\" id=\"dn\"></i><span id=\"tk\"></span><i class=\"head\" id=\"hd\"></i></div>"
+    "<i class=\"done\" id=\"dn\"></i><i class=\"wait\" id=\"wt\" hidden></i><span id=\"tk\"></span>"
+    "<i class=\"head\" id=\"hd\"></i></div>"
     "<div class=\"row\">"
     "<button class=\"ic\" id=\"pb\" aria-label=\"Play\"><svg viewBox=\"0 0 24 24\"><path id=\"pi\" "
     "d=\"M7 4l13 8-13 8z\"/></svg></button>"
@@ -464,7 +472,8 @@ static const char R2_PLAYER_HTML[] =
     "<path d=\"M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z\"/></svg></button>"
     "</div></div></div>"
     "<div class=\"info\"><div><h1 id=\"ti\"></h1><div class=\"game\" id=\"gm\"></div>"
-    "<p id=\"ps\" hidden>This clip isn't playing right now.</p></div><div class=\"acts\" id=\"ac\">"
+    "<p id=\"ps\" hidden>This clip isn't playing right now.</p><p id=\"up\" hidden></p></div>"
+    "<div class=\"acts\" id=\"ac\">"
     "<a class=\"btn p ib\" id=\"dl\" download aria-label=\"Download\"><svg viewBox=\"0 0 24 24\" "
     "aria-hidden=\"true\"><path d=\"M11 3h2v10l4-4 1.4 1.4L12 16.8 5.6 10.4 7 9l4 4zM4 19h16v2H4z\"/></svg></a>"
     "<button class=\"btn ib\" id=\"cp\" type=\"button\" aria-label=\"Copy link\"><svg viewBox=\"0 0 24 24\" "
@@ -488,6 +497,11 @@ static const char R2_PLAYER_HTML[] =
 // and Reset zoom, and markers and the end of the cards' preview jump there. Paused, or after a step or a seek, the
 // address ends in the time, #t=12.345 (without a new history entry); playing, it doesn't. A #t= in the address
 // (seconds, m:ss or h:mm:ss) opens the clip paused there. A paused link shows the name and says so.
+// While the clip is still uploading (u) the page plays its small copy and says so; one shorter than the clip has the
+// rest of the bar striped, up to the clip's length (c). The player asks the Worker's /<id>/state every 15 s (30 s
+// after 5 minutes, for 2 hours, only while the page is shown) and, once the clip is up, plays it from the same
+// moment: the frame is held over the picture until the clip has it, and playing, speed and sound stay as they were.
+// A clip that didn't finish uploading (lo) plays its small copy and says so.
 // Each marker's icon comes from the player's sheet, a dot for one the sheet doesn't have. The volume and mute are
 // kept in the browser under one key, so every clip on the host opens at the last level.
 static const char R2_PLAYER_JS1[] =
@@ -510,12 +524,17 @@ static const char R2_PLAYER_JS1[] =
     "vw.style.aspectRatio=(v.getAttribute('width')||16)+'/'+(v.getAttribute('height')||9);"
     "$('dl').href=v.src+(v.src.indexOf('?')<0?'?':'&')+'dl=1';"
     "var CB={pv:+D.pv||0,m:(D.m||[]).map(function(m){return[m[0],m[1],$('ei-'+m[2])?m[2]:'dot']})};"
+    "var C=D.u&&+D.c||0,DL=0,held=0,first=1,up=$('up');"
+    "function line(){up.hidden=!D.u&&!D.lo;up.textContent=D.lo?'The full clip didn\\'t finish uploading.':C?"
+    "'The rest is still uploading: the page switches over by itself.':"
+    "'Full quality is still uploading: the page switches over by itself.'}line();"
     "if(!CB.m.length){ln.remove();ln=lb=null}"
     "function clock(s){s=Math.max(0,Math.floor(s));var h=Math.floor(s/3600),m=Math.floor(s/60)%60,r=s%60;"
     "return(h?h+':'+(m<10?'0':''):'')+m+':'+(r<10?'0':'')+r}"
     "v.controls=false;"
-    "function D2(){return isFinite(v.duration)&&v.duration>0?v.duration:0}"
-    "function ui(){var d=D2(),f=d?v.currentTime/d*100:0;$('dn').style.width=f+'%';$('hd').style.left=f+'%';"
+    "function D2(){var d=isFinite(v.duration)&&v.duration>0?v.duration:0;if(d)DL=d;else d=DL;return C>d?C:d}"
+    "function ui(){if(held)return;var d=D2(),f=d?v.currentTime/d*100:0;$('dn').style.width=f+'%';"
+    "$('hd').style.left=f+'%';"
     "$('tm').textContent=clock(v.currentTime)+' / '+clock(d);"
     "$('pi').setAttribute('d',v.paused?'M7 4l13 8-13 8z':'M6 4h4v16H6zM14 4h4v16h-4z');"
     "$('pb').setAttribute('aria-label',v.paused?'Play':'Pause');"
@@ -526,7 +545,8 @@ static const char R2_PLAYER_JS1[] =
     "function marks(){var d=D2(),tk=$('tk');if(!d||tk.childNodes.length)return;"
     "function add(t,pv){if(t<0||t>d)return;var i=document.createElement('i');"
     "i.className='tick'+(pv?' pv':'');i.style.left=t/d*100+'%';tk.appendChild(i);ticks.push(t);return i}"
-    "if(CB.pv>0&&CB.pv<d){add(CB.pv,1);var k=$('kw');k.hidden=false;"
+    "var wt=$('wt');wt.hidden=!C;if(C)wt.style.left=CB.pv/d*100+'%';"
+    "if(CB.pv>0&&CB.pv<d&&!C){add(CB.pv,1);var k=$('kw');k.hidden=!!(D.u||D.lo);"
     "k.textContent='Keep watching from '+clock(CB.pv);k.onclick=function(){go(CB.pv);v.play()}}"
     "CB.m.forEach(function(m){var i=add(m[0]);if(!i||!ln)return;var b=document.createElement('button'),"
     "e={t:m[0],b:b,i:i,l:m[1],x:0};b.className='ev';b.type='button';b.setAttribute('aria-label',m[1]);"
@@ -546,7 +566,9 @@ static const char R2_PLAYER_JS1[] =
     "if(o!=e&&o.x+r>l&&o.x-r<l+w)o.b.classList.add('un')});if(tap)quiet=setTimeout(hush,2500)}"
     "function hush(){clearTimeout(quiet);if(lb)lb.hidden=true;evs.forEach(function(e){"
     "e.b.classList.remove('on','un');e.i.classList.remove('on')})}"
-    "function go(t){v.currentTime=Math.min(D2()||t,Math.max(0,t));ui()}"
+    "function go(t){v.currentTime=Math.min(C?CB.pv:D2()||t,Math.max(0,t));ui()}"
+    // The markers and ticks again, for the clip once it plays
+    "function remark(){$('tk').innerHTML='';ticks=[];evs.forEach(function(e){e.b.remove()});evs=[];marks();ui()}"
     "function step(n){v.pause();go(Math.round(v.currentTime*fps+n)/fps)}"
     "function speed(n){si=Math.min(S.length-1,Math.max(0,si+n));v.playbackRate=S[si];"
     "$('sp').textContent=S[si]+'x'}"
@@ -566,8 +588,21 @@ static const char R2_PLAYER_JS2[] =
     "['play','pause','timeupdate','seeked','volumechange'].forEach(function(e){v.addEventListener(e,ui)});"
     "['play','pause','seeked'].forEach(function(e){v.addEventListener(e,where)});"
     "v.addEventListener('loadedmetadata',function(){marks();ui();"
-    "var h=/[#&]t=([0-9:.]+)/.exec(location.hash),t=0;if(h){h[1].split(':').forEach(function(p){"
-    "t=t*60+(+p||0)});go(t)}});"
+    "var h=/[#&]t=([0-9:.]+)/.exec(location.hash),t=0;if(h&&first){h[1].split(':').forEach(function(p){"
+    "t=t*60+(+p||0)});go(t)}first=0});"
+    // The clip is up: it takes the small copy's place where the viewer is
+    "function swap(){var t=v.currentTime,p=!v.paused,c=d.createElement('canvas');c.className='hold';"
+    "c.width=v.videoWidth||16;c.height=v.videoHeight||9;try{c.getContext('2d').drawImage(v,0,0)}catch(e){}"
+    "c.style.transform=v.style.transform;vw.insertBefore(c,v.nextSibling);D.u=C=0;held=1;line();"
+    "v.addEventListener('loadedmetadata',function(){v.currentTime=t},{once:true});"
+    "v.addEventListener('seeked',function(){held=0;remark();function gone(){c.remove()}"
+    "if(p){v.addEventListener('playing',gone,{once:true});v.play()}else gone()},{once:true});"
+    "v.src=v.src.replace('/social.mp4','/clip.mp4');$('dl').href=v.src+(v.src.indexOf('?')<0?'?':'&')+'dl=1'}"
+    "function ask(){if(!D.u||Date.now()-asked>72e5)return;if(d.hidden)return setTimeout(ask,wait);"
+    "fetch(location.pathname+'/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():0})"
+    ".then(function(s){if(s&&s.lost){D.u=C=0;D.lo=1;line();remark()}else if(s&&!s.coming)swap();else{"
+    "if(Date.now()-asked>3e5)wait=3e4;setTimeout(ask,wait)}},function(){setTimeout(ask,wait)})}"
+    "var asked=Date.now(),wait=15e3;if(D.u)setTimeout(ask,wait);"
     "if(v.readyState>0)v.dispatchEvent(new Event('loadedmetadata'));"
     "(function tick(){if(!v.paused)ui();requestAnimationFrame(tick)})();"
     "var drag=0;function at(e){var r=sc.getBoundingClientRect(),d=D2(),t=(e.clientX-r.left)/r.width*d;"
@@ -674,7 +709,7 @@ static const i32 R2_PAGE_FORMAT = 1;
 // A page's data for the clip pages' Worker, which builds the page and Discord's card from it (clips/worker.js reads
 // each field and makes the links from the page's address): its `format`, the clip's
 // `version`, `social` (R2Share.social: what cards play), whether it's `paused`, the page's parts (with `coming`
-// while the clip uploads) and the card's. All
+// while the clip uploads, and `len`, or `lost`) and the card's. All
 // ASCII. Returns the length, 0 if it didn't fit.
 static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version, i32 social, bool paused, char *out,
                         i32 cap)
@@ -692,6 +727,8 @@ static i32 r2_page_data(const R2PageParts &p, const EmbedCard &card, i32 version
     put("{\"format\":%d,\"version\":%d,\"social\":%d,\"paused\":%s,\"buttons\":%s,", R2_PAGE_FORMAT, version, social,
         paused ? "true" : "false", card.buttons ? "true" : "false");
     if (p.coming) put("\"coming\":true,");
+    if (p.coming && p.len > 0) put("\"len\":%.3f,", p.len);
+    if (p.lost && !p.coming) put("\"lost\":true,");
     text("title", p.title && p.title[0] ? p.title : "Clip");
     text("name", card.title);
     text("line", card.line);
