@@ -4138,19 +4138,26 @@ static void tl_row_share(const TlSaveRow &row, ImVec2 s0, ImVec2 s1)
     ImGui::PopID();
 }
 
-// What runs in `row`, for its line and bar: its save ("Saving clip"), then its share's step ("Making share copy",
-// "Uploading" and the like), the Timeline's or the Library's, with `progress` 0..1. False when nothing runs.
+// The row's line for a share job's step: "Uploading..." while it uploads, else "Making share copy..."
+static const char *tl_row_share_verb(const ShareJobView &j)
+{
+    return !strcmp(j.verb, "Uploading") ? "Uploading..." : "Making share copy...";
+}
+
+// What runs in `row`, for its line and bar, whatever is being worked on: its save ("Saving clip..."), or its share's
+// step ("Making share copy...", then "Uploading..."), the Timeline's or the Library's, with `progress` 0..1. A Share
+// pressed while the row saves runs first, the save held; once its link or file is ready the row is the save again,
+// carrying on where it was held. False when nothing runs.
 static bool tl_row_step(const TlSaveRow &row, char *line, size_t n, f32 *progress)
 {
     const Timeline &tl = g_app.timeline;
     *progress = 0;
-    // A share made from the footage beside the save is what was pressed: it shows first, the save waiting for it
     bool beside = tl_row_shares(row) && tl_sharing() && tl.share_step != TL_SHARE_SAVING;
     if (const SaveJobView *v = row.job && !beside ? save_view(row.job) : 0) {
         if (v->state == SAVE_QUEUED) snprintf(line, n, "Waiting to save");
         else {
             *progress = v->state == SAVE_RUNNING ? v->progress : v->state == SAVE_DONE ? 1 : 0;
-            snprintf(line, n, "Saving clip %d%%", (int)(*progress * 100));
+            snprintf(line, n, "Saving clip... %d%%", (int)(*progress * 100));
         }
         return true;
     }
@@ -4159,18 +4166,18 @@ static bool tl_row_step(const TlSaveRow &row, char *line, size_t n, f32 *progres
         if (tl.share_step == TL_SHARE_SAVING) {
             if (const SaveJobView *v = save_view(tl.share_save))
                 *progress = v->state == SAVE_RUNNING ? v->progress : v->state == SAVE_DONE ? 1 : 0;
-            snprintf(line, n, "Saving clip %d%%", (int)(*progress * 100));
+            snprintf(line, n, "Saving clip... %d%%", (int)(*progress * 100));
             return true;
         }
         if (tl.share_step == TL_SHARE_READING) {
-            snprintf(line, n, "Making share copy");
+            snprintf(line, n, "Making share copy...");
             return true;
         }
         j = share_job(tl.share);
     } else if (row.listed && g_lib_share_job && g_lib_share_job_key == row.it.key) j = share_job(g_lib_share_job);
     if (!j.id || j.state >= SHARE_DONE) return false;
     *progress = j.progress;
-    snprintf(line, n, "%s %d%%", j.verb[0] ? j.verb : "Sharing", (int)(*progress * 100));
+    snprintf(line, n, "%s %d%%", tl_row_share_verb(j), (int)(*progress * 100));
     return true;
 }
 

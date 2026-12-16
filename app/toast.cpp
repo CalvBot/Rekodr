@@ -1123,10 +1123,11 @@ static void toast_saved(SaveKind kind, const char *path, const char *game, const
     toast_saved_show(kind, path, style == TOAST_CLIP_SMALL, game);
 }
 
-// A Share running while Rekodr's window isn't in front: the share toast, Sharing with its step and percent over the
-// bar as Clip saved's own Share shows it, Cancel its one button, then Shared and what went on the clipboard. The Clip
-// saved popup's choice for the game in front says how: Small has no buttons, Off shows nothing. A job shows once, so
-// one dismissed stays away. On EV_SAVE and EV_R2, which every running Share sends.
+// A Share running while Rekodr's window isn't in front, over a game too: the share toast, Sharing with its step and
+// percent over the bar as Clip saved's own Share shows it, Cancel its one button, then Shared and what went on the
+// clipboard. The Clip saved popup's choice for the game in front says how: Small (or Off, as a Share was asked for)
+// has no buttons. A job shows once, so one dismissed stays away. On EV_SAVE and EV_R2, which every running Share
+// sends, and each tick, so a Share started with Rekodr in front shows as soon as another window is.
 static u32 g_toast_share_seen;
 
 static void toast_share_watch()
@@ -1141,7 +1142,7 @@ static void toast_share_watch()
     char exe[64];
     bool game = sessions_game_in_front(exe, sizeof exe);
     ToastClip style = toast_clip_style(g_app.config, game, exe);
-    if (style == TOAST_CLIP_OFF) return;
+    if (style == TOAST_CLIP_OFF) style = TOAST_CLIP_SMALL;
     RECT work;
     PopupCorner corner;
     HMONITOR mon = 0;

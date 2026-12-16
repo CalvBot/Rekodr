@@ -6734,7 +6734,29 @@ TEST(test_timeline_rows)
         TlSaveRow s = {};
         s.job = 7;
         sv.jobs[3].progress = 0.45f;
-        T(tl_row_step(s, line, sizeof line, &p) && !strcmp(line, "Saving clip 45%") && p > 0.44f && p < 0.46f);
+        T(tl_row_step(s, line, sizeof line, &p) && !strcmp(line, "Saving clip... 45%") && p > 0.44f && p < 0.46f);
+        // Share pressed while it saves: the share shows (its copy, then its upload), the save held; once the link
+        // is ready the row is the save again, where it was held
+        {
+            static ShareJob keep_jobs[COUNT(g_share.jobs)];
+            memcpy(keep_jobs, g_share.jobs, sizeof keep_jobs);
+            u32 share0 = tl.share;
+            memset(g_share.jobs, 0, sizeof g_share.jobs);
+            ShareJob &sj = g_share.jobs[0];
+            sj.v.id = 41, sj.v.state = SHARE_MAKING, sj.v.progress = 0.2f;
+            str_set(sj.v.verb, "Compressing for upload");
+            tl.share_for = 7, tl.share = 41, tl.share_step = TL_SHARE_RUNNING;
+            T(tl_row_step(s, line, sizeof line, &p) && !strcmp(line, "Making share copy... 20%") && p > 0.19f &&
+              p < 0.21f);
+            sj.v.state = SHARE_UPLOADING, sj.v.progress = 0.6f;
+            str_set(sj.v.verb, "Uploading");
+            T(tl_row_step(s, line, sizeof line, &p) && !strcmp(line, "Uploading... 60%"));
+            sj.v.state = SHARE_DONE;
+            tl.share_step = TL_SHARE_DONE;
+            T(tl_row_step(s, line, sizeof line, &p) && !strcmp(line, "Saving clip... 45%") && p > 0.44f);
+            memcpy(g_share.jobs, keep_jobs, sizeof keep_jobs);
+            tl.share = share0;
+        }
         sv.jobs[3].state = SAVE_QUEUED;
         T(tl_row_step(s, line, sizeof line, &p) && !strcmp(line, "Waiting to save") && p == 0);
         sv.jobs[3].state = SAVE_DONE;
@@ -6744,9 +6766,9 @@ TEST(test_timeline_rows)
         tl.share_step = TL_SHARE_NONE;
         T(!tl_row_step(d, line, sizeof line, &p)); // nothing runs in it
         tl.share_for = 7, tl.share_step = TL_SHARE_READING;
-        T(tl_row_step(d, line, sizeof line, &p) && !strcmp(line, "Making share copy"));
+        T(tl_row_step(d, line, sizeof line, &p) && !strcmp(line, "Making share copy..."));
         tl.share_step = TL_SHARE_SAVING, tl.share_save = 7;
-        T(tl_row_step(d, line, sizeof line, &p) && !strcmp(line, "Saving clip 100%") && p == 1);
+        T(tl_row_step(d, line, sizeof line, &p) && !strcmp(line, "Saving clip... 100%") && p == 1);
         d.path[0] = 0; // another saved row: not its share
         T(!tl_row_step(d, line, sizeof line, &p));
         tl.share_step = step0, tl.share_for = for0, tl.share_save = save0;
