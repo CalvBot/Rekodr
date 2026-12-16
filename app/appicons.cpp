@@ -72,10 +72,11 @@ struct AppIcon {
     volatile LONG job; // ICON_JOB_*: with the icon worker, or its pixels waiting for the main thread
     u32 *px;           // what the icon worker made (HeapAlloc'd), pw x ph; 0 when it found none
     i32  pw, ph;
-    bool tinted;       // the icon has a colour of its own (icon_tint_of): its OKLab hue as a unit vector in tint
-    f32  tint[2];
+    bool tinted;       // the icon has a colour of its own (icon_tint_of): its OKLab hue as a unit vector in tint,
+    f32  tint[3];      // and its chroma
     u32  tint_key;     // the category colours tint_rgb was made for (tl_app_colour), 0 before
-    u32  tint_rgb[3];  // its bar, and the darker and lighter backings behind it
+    u32  tint_rgb;     // its bar's colour
+    f32  tint_lift;    // its bar's strength, times (tl_warm_lift)
 };
 static AppIcon g_app_icons[192];
 static i32 g_app_icon_count;
@@ -351,14 +352,15 @@ static bool icon_ask(const IconJob &j)
     return asked;
 }
 
-// An icon's own colour, as an OKLab hue (a unit vector in out): its strongest hue by pixels weighted by their
-// chroma squared, so a little vivid colour outweighs a lot of muddy, with a fifth of a second strong hue mixed in when
-// there is one (60 degrees or more away, at least a quarter as strong). Transparent, near black, near white and grey
-// pixels don't count. False when under 8% of what shows has colour: a grey icon.
-static bool icon_tint_of(const u32 *px, i32 w, i32 h, f32 out[2])
+// An icon's own colour: its OKLab hue as a unit vector in out[0..1], and how vivid that hue is in the icon (its
+// mean chroma) in out[2]. Pixels count by their chroma, so vivid colour outweighs muddy; of the hues at least three
+// quarters as strong as the strongest, the most vivid is taken.
+// Transparent, dark (outlines and shadows), near white and near grey pixels don't count. False when under 8% of what
+// shows has colour: a grey icon.
+static bool icon_tint_of(const u32 *px, i32 w, i32 h, f32 out[3])
 {
     enum { BINS = 36 };
-    f64 bw[BINS] = {}, ba[BINS] = {}, bb[BINS] = {};
+    f64 bw[BINS] = {}, ba[BINS] = {}, bb[BINS] = {}, bc[BINS] = {};
     i32 seen = 0, coloured = 0;
     for (i32 i = 0; i < w * h; i++) {
         if ((px[i] >> 24) < 128) continue;
@@ -366,35 +368,32 @@ static bool icon_tint_of(const u32 *px, i32 w, i32 h, f32 out[2])
         f64 lab[3];
         rgb_oklab(px[i] & 0xffffff, lab);
         f64 ch = sqrt(lab[1] * lab[1] + lab[2] * lab[2]);
-        if (lab[0] < 0.2 || lab[0] > 0.95 || ch < 0.04) continue;
+        if (lab[0] < 0.3 || lab[0] > 0.95 || ch < 0.05) continue;
         coloured++;
+        f64 wt = ch;
         i32 k = ((i32)floor(atan2(lab[2], lab[1]) / (2 * 3.14159265358979) * BINS) + BINS) % BINS;
-        bw[k] += ch * ch;
-        ba[k] += ch * lab[1];
-        bb[k] += ch * lab[2];
+        bw[k] += wt;
+        ba[k] += wt * lab[1];
+        bb[k] += wt * lab[2];
+        bc[k] += wt * ch;
     }
     if (!seen || coloured < seen * 0.08) return false;
     // Each hue with its neighbours, so one hue split over two bins isn't beaten by a narrower one
     auto around = [&](const f64 *v, i32 k) { return v[(k + BINS - 1) % BINS] + v[k] + v[(k + 1) % BINS]; };
-    i32 first = 0, second = -1;
-    for (i32 k = 1; k < BINS; k++)
-        if (around(bw, k) > around(bw, first)) first = k;
+    f64 top = 0;
+    for (i32 k = 0; k < BINS; k++) top = ImMax(top, around(bw, k));
+    i32 pick = -1;
+    f64 vivid = 0;
     for (i32 k = 0; k < BINS; k++) {
-        i32 d = abs(k - first);
-        if (ImMin(d, BINS - d) < 6) continue;
-        if (second < 0 || around(bw, k) > around(bw, second)) second = k;
+        if (around(bw, k) < top * 0.75) continue;
+        f64 v = around(bc, k) / around(bw, k);
+        if (pick < 0 || v > vivid) pick = k, vivid = v;
     }
-    f64 a = around(ba, first), b = around(bb, first), n = sqrt(a * a + b * b);
+    f64 a = around(ba, pick), b = around(bb, pick), n = sqrt(a * a + b * b);
     if (n <= 0) return false;
-    a /= n, b /= n;
-    if (second >= 0 && around(bw, second) >= around(bw, first) * 0.25) {
-        f64 a2 = around(ba, second), b2 = around(bb, second), n2 = sqrt(a2 * a2 + b2 * b2);
-        if (n2 > 0) a += 0.2 * a2 / n2, b += 0.2 * b2 / n2;
-        n = sqrt(a * a + b * b);
-        a /= n, b /= n;
-    }
-    out[0] = (f32)a;
-    out[1] = (f32)b;
+    out[0] = (f32)(a / n);
+    out[1] = (f32)(b / n);
+    out[2] = (f32)vivid;
     return true;
 }
 
