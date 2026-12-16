@@ -3134,11 +3134,27 @@ static DWORD WINAPI gamedb_find_thread(void *)
     return 0;
 }
 
+// Whether a service host is on this PC: 127.0.0.1, localhost or [::1], with or without a scheme and a port.
+static bool service_host_local(const char *host)
+{
+    const char *h = host;
+    if (!_strnicmp(h, "http://", 7)) h += 7;
+    else if (!_strnicmp(h, "https://", 8)) h += 8;
+    size_t n = h[0] == '[' ? strcspn(h, "]") + 1 : strcspn(h, ":/");
+    return (n == 9 && (!_strnicmp(h, "127.0.0.1", 9) || !_strnicmp(h, "localhost", 9))) ||
+           (n == 5 && !strncmp(h, "[::1]", 5));
+}
+
 // Points the lookups and reports at another service host, or at none with "", while they run, signed with the key
-// service_key_for picks; a host with no key to sign with counts as none. Workers read the host without a lock, so
-// the key and the host are written in behind an empty first byte and the first byte goes in last.
+// service_key_for picks; a host with no key to sign with counts as none. A test copy only ever uses a service on
+// this PC, whatever its settings say. Workers read the host without a lock, so the key and the host are written in
+// behind an empty first byte and the first byte goes in last.
 static void gamedb_set_service(const char *want)
 {
+    if (want[0] && is_test_copy() && !service_host_local(want)) {
+        log_line("service: a test copy never uses %s, only a service on this PC", want);
+        want = "";
+    }
     char own[72];
     service_key_get(own, sizeof own);
     const char *key = service_key_for(want, own);

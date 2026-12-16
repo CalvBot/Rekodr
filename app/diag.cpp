@@ -118,6 +118,56 @@ static void diag_log_stack(HANDLE thread, CONTEXT ctx, bool from_snapshot)
     ReleaseSRWLockExclusive(&g_diag.sym_lock);
 }
 
+// Deletes all but the newest `keep` files in dir matching pattern, by when they were written. With twin set, each
+// deleted file's twin with that extension goes too (a report's .txt and its .dmp).
+static void diag_keep_newest(const Path &dir, const wchar_t *pattern, i32 keep, const wchar_t *twin = 0)
+{
+    struct Found { wchar_t name[MAX_PATH]; FILETIME t; };
+    Found *all = 0;
+    i32 n = 0, cap = 0;
+    WIN32_FIND_DATAW fd;
+    Path pat = path_join(dir, pattern);
+    HANDLE h = FindFirstFileW(pat.s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 16;
+            all = (Found *)realloc(all, cap * sizeof *all);
+        }
+        wcscpy_s(all[n].name, fd.cFileName);
+        all[n].t = fd.ftLastWriteTime;
+        n++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    for (i32 i = 1; i < n; i++) // newest first
+        for (i32 j = i; j > 0 && CompareFileTime(&all[j].t, &all[j - 1].t) > 0; j--) {
+            Found s = all[j];
+            all[j] = all[j - 1];
+            all[j - 1] = s;
+        }
+    for (i32 i = keep; i < n; i++) {
+        Path p = path_join(dir, all[i].name);
+        DeleteFileW(p.s);
+        if (!twin) continue;
+        wchar_t *dot = wcsrchr(p.s, L'.');
+        if (dot) *dot = 0;
+        wcscat_s(p.s, twin);
+        DeleteFileW(p.s);
+    }
+    free(all);
+}
+
+// How many full dumps (crash, hang, record-*, export-*) and crash report pairs are kept; older ones are deleted at
+// each start, whether or not crash reports are sent.
+static const i32 DIAG_KEEP = 3;
+
+static void diag_prune()
+{
+    diag_keep_newest(g_app.paths.local_dir, L"*.dmp", DIAG_KEEP);
+    diag_keep_newest(path_join(g_app.paths.local_dir, L"reports"), L"*.txt", DIAG_KEEP, L".dmp");
+}
+
 // A minidump in the local folder named <kind>-<date>-<time>.dmp: every thread's stack and the memory it points to. info is 0 for a dump that isn't a crash (a hang).
 static Path diag_dump(EXCEPTION_POINTERS *info, const wchar_t *kind)
 {

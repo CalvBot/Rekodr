@@ -361,6 +361,77 @@ TEST(test_capture_allowed)
     T(!rr_wants_test_source("") && video_source_allowed("gfxcapture=hmonitor=7"));
 }
 
+// A test copy uses only a service on this PC, whatever its settings say, and never sends stats or settings
+TEST(test_test_copy_local_service)
+{
+    T(service_host_local("127.0.0.1") && service_host_local("http://127.0.0.1:8787") &&
+      service_host_local("localhost:8787") && service_host_local("https://LOCALHOST/x") &&
+      service_host_local("[::1]:8787"));
+    T(!service_host_local(ART_SERVICE_HOST) && !service_host_local("127.0.0.1.example.org") &&
+      !service_host_local("localhost.example.org") && !service_host_local("http://10.0.0.1:8787") &&
+      !service_host_local("[::2]") && !service_host_local(""));
+    T(is_test_copy());
+    char keep[sizeof g_gamedb.service], keep_key[sizeof g_gamedb.service_key];
+    str_set(keep, g_gamedb.service);
+    str_set(keep_key, g_gamedb.service_key);
+    gamedb_set_service(ART_SERVICE_HOST);
+    T(!g_gamedb.service[0] && !g_gamedb.service_key[0]);
+    // Stats and settings stay off even with a service set and the settings asking for them
+    Config &c = g_app.config;
+    bool stats = c.send_stats, lookup = c.game_lookup;
+    c.send_stats = c.game_lookup = true;
+    str_set(g_gamedb.service, "127.0.0.1:9");
+    T(!tel_games_on());
+    c.send_stats = stats;
+    c.game_lookup = lookup;
+    str_set(g_gamedb.service_key, keep_key);
+    str_set(g_gamedb.service, keep);
+}
+
+static bool remove_tree(const Path &dir);
+
+// Only the newest few dumps and report pairs are kept: older ones, and a report's .dmp twin, are deleted
+TEST(test_diag_keep_newest)
+{
+    Path dir = path_join(g_app.paths.local_dir, L"test-diag-keep");
+    remove_tree(dir);
+    CreateDirectoryW(dir.s, 0);
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    auto make = [&](const wchar_t *name, i32 age_s) {
+        Path p = path_join(dir, name);
+        HANDLE h = CreateFileW(p.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        ULARGE_INTEGER u = {{now.dwLowDateTime, now.dwHighDateTime}};
+        u.QuadPart -= (u64)age_s * 10000000ull;
+        FILETIME ft = {u.LowPart, u.HighPart};
+        SetFileTime(h, 0, 0, &ft);
+        CloseHandle(h);
+    };
+    auto there = [&](const wchar_t *name) {
+        return GetFileAttributesW(path_join(dir, name).s) != INVALID_FILE_ATTRIBUTES;
+    };
+    make(L"crash-1.dmp", 50);
+    make(L"hang-2.dmp", 40);
+    make(L"record-hang-3.dmp", 30);
+    make(L"export-crash-4.dmp", 20);
+    make(L"crash-5.dmp", 10);
+    make(L"keep.txt", 60);
+    diag_keep_newest(dir, L"*.dmp", 3);
+    T(!there(L"crash-1.dmp") && !there(L"hang-2.dmp") && there(L"record-hang-3.dmp") &&
+      there(L"export-crash-4.dmp") && there(L"crash-5.dmp") && there(L"keep.txt"));
+    for (i32 i = 0; i < 5; i++) {
+        wchar_t n[32];
+        swprintf(n, 32, L"r%d.txt", i);
+        make(n, 100 - i * 10);
+        swprintf(n, 32, L"r%d.dmp", i);
+        make(n, 100 - i * 10);
+    }
+    diag_keep_newest(dir, L"r*.txt", 3, L".dmp");
+    T(!there(L"r0.txt") && !there(L"r0.dmp") && !there(L"r1.txt") && !there(L"r1.dmp"));
+    T(there(L"r2.txt") && there(L"r2.dmp") && there(L"r4.txt") && there(L"r4.dmp"));
+    remove_tree(dir);
+}
+
 // REKODR_BENCH_SCREEN=1 lets a test copy record a monitor only with REKODR_TEST set too (tests.exe runs with
 // REKODR_HOME), and never a window or a camera; without it, or with any other value, only the test picture.
 TEST(test_bench_screen)
@@ -11467,8 +11538,9 @@ TEST(test_mcpack)
         str_set(keep_key, g_gamedb.service_key);
         gamedb_set_service("api.example.org");
         T(!g_gamedb.service[0] && !g_gamedb.service_key[0] && tel_post("/v1/feedback", "{}") == 0);
+        // tests.exe is a test copy: Rekodr's own host is refused
         gamedb_set_service(ART_SERVICE_HOST);
-        T(!strcmp(g_gamedb.service, ART_SERVICE_HOST) && !strcmp(g_gamedb.service_key, ART_SERVICE_KEY));
+        T(!g_gamedb.service[0]);
         str_set(g_gamedb.service_key, keep_key);
         str_set(g_gamedb.service, keep);
     }

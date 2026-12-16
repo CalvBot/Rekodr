@@ -890,6 +890,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g_markers_tell = sup_marker_tell; // and markers.tsv (markers_pickup)
     g_am_in_main = true;              // and listens to the games for Auto markers
     diag_init();
+    diag_prune();
     SetUnhandledExceptionFilter(on_crash);
     // Stack kept back for on_crash: after a stack overflow the handler runs on what's left of the stack, and with
     // too little it overflows too and the process ends with no log line and no dump

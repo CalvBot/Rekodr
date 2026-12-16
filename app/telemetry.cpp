@@ -85,6 +85,7 @@ static void tel_save()
 static void tel_load()
 {
     g_tel.loaded = true;
+    if (is_test_copy()) log_line("stats: a test copy never sends usage stats or settings");
     g_tel.sent = tel_unix_now();
     Path p = tel_file();
     FILE *f = _wfopen(p.s, L"rb");
@@ -128,11 +129,12 @@ static void tel_count(i32 StatCounts::*field)
     tel_save();
 }
 
-// Whether play time and clips per game are counted: "Send usage stats" on, with a service to send them to.
+// Whether play time and clips per game are counted and stats and settings are sent: "Send usage stats" on, with a
+// service to send them to. A test copy never sends them, whatever its settings say.
 static bool tel_games_on()
 {
     const Config &c = g_app.config;
-    return c.send_stats && c.game_lookup && g_gamedb.service[0];
+    return c.send_stats && c.game_lookup && g_gamedb.service[0] && !is_test_copy();
 }
 
 // The game with the service key `key` in the counts, added when it isn't there; 0 when they're full.
@@ -407,9 +409,8 @@ static DWORD WINAPI tel_stats_thread(void *arg)
 }
 
 // Crash reports: the pairs diag.cpp leaves in <local_dir>\reports, sent to /v1/crash one at a time, the newest
-// first, at most one a day, while "Send crash reports" and "Look up games online" are on. The newest CRASH_KEEP wait;
-// older ones are deleted.
-static const i32 CRASH_KEEP = 3;
+// first, at most one a day, while "Send crash reports" and "Look up games online" are on. diag_prune keeps the
+// newest few.
 static const i64 CRASH_EVERY_S = 24 * 3600;
 static const i64 CRASH_DUMP_MAX = 512 * 1024; // a bigger dump isn't sent
 
@@ -594,15 +595,6 @@ static i32 crash_waiting(Path *out, i32 cap)
             all[j - 1] = t;
         }
     for (i32 i = 0; i < n && i < cap; i++) out[i] = all[i].base;
-    // Past CRASH_KEEP the older ones go
-    for (i32 i = CRASH_KEEP; i < n; i++) {
-        Path p = all[i].base;
-        wcscat_s(p.s, L".txt");
-        DeleteFileW(p.s);
-        p = all[i].base;
-        wcscat_s(p.s, L".dmp");
-        DeleteFileW(p.s);
-    }
     return n < cap ? n : cap;
 }
 
@@ -680,7 +672,7 @@ static void telemetry_tick()
     const Config &c = g_app.config;
     if (!c.setup_done) return; // nothing is counted or sent before the player has answered the setup's questions
     if (!g_tel.loaded) tel_load();
-    if (c.send_stats) perf_tick();
+    if (c.send_stats && !is_test_copy()) perf_tick();
     crash_tick(tel_unix_now());
 
     bool strained = g_app.recorder.strain.s[0] != 0;
@@ -743,7 +735,7 @@ static void telemetry_tick()
         InterlockedExchange(&g_tel.stats_busy, 0);
         return;
     }
-    if (busy || !c.send_stats || !c.game_lookup || !g_gamedb.service[0] || now - g_tel.sent < STATS_EVERY_S || now < g_tel.next_try) return;
+    if (busy || !tel_games_on() || now - g_tel.sent < STATS_EVERY_S || now < g_tel.next_try) return;
     g_tel.sending = g_tel.counts;
     g_tel.games_sending_count = tel_games_pick(g_tel.games, g_tel.game_count, g_tel.games_sending);
     static char perf[3072];
