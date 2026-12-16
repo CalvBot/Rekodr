@@ -417,7 +417,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->clip_audio = CLIP_AUDIO_DEFAULT;
     c->timeline_live = true;
     c->timeline_colours = true;
-    c->timeline_volume = 1;
+    c->play_volume = 1;
     c->clock_24h = true;
     c->accent = ACCENT_DEFAULT;
     for (i32 i = 0; i < ROW_COLOURS; i++) c->row_colour[i] = row_default(i);
@@ -1168,10 +1168,10 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "side_folders")) c->side_folders = atoi(value) != 0;
     else if (!strcmp(key, "timeline_top")) real(&c->timeline_top);
     else if (!strcmp(key, "timeline_names")) c->timeline_names = atoi(value);
-    else if (!strcmp(key, "timeline_volume")) {
-        real(&c->timeline_volume);
-        c->timeline_volume = c->timeline_volume < 0 ? 0 : c->timeline_volume > 1 ? 1 : c->timeline_volume;
-    } else if (!strcmp(key, "timeline_muted")) boolean(&c->timeline_muted);
+    else if (!strcmp(key, "play_volume")) {
+        real(&c->play_volume);
+        c->play_volume = c->play_volume < 0 ? 0 : c->play_volume > 1 ? 1 : c->play_volume;
+    } else if (!strcmp(key, "play_muted")) boolean(&c->play_muted);
     else if (!strcmp(key, "timeline_lane")) c->timeline_lane = atoi(value);
     else if (!strcmp(key, "timeline_simple")) c->timeline_simple = atoi(value) != 0;
     else if (!strcmp(key, "timeline_pin")) boolean(&c->timeline_pin);
@@ -1655,8 +1655,8 @@ static bool config_save(const Config &c, const Paths &paths)
     fprintf(f, "timeline_lane = %d\n", c.timeline_lane);
     fprintf(f, "timeline_top = %g\ntimeline_names = %d\ntimeline_simple = %d\n", c.timeline_top, c.timeline_names,
             c.timeline_simple ? 1 : 0);
-    fprintf(f, "timeline_volume = %g\n", c.timeline_volume);
-    boolean("timeline_muted", c.timeline_muted);
+    fprintf(f, "play_volume = %g\n", c.play_volume);
+    boolean("play_muted", c.play_muted);
     fprintf(f, "input_busy = %d\nbusy_step_ms = %d\n", c.input_busy ? 1 : 0, c.busy_step_ms);
     fprintf(f, "timeline_show = %s\nfront_window = %d\nplugins_off = %s\n", c.timeline_show, c.front_window ? 1 : 0,
             c.plugins_off);

@@ -1558,20 +1558,10 @@ static void timeline_keyframes(const i64 *ts, i32 n)
 }
 
 // Main thread, once a second.
-// When the wheel last moved the play bar's volume, 0 once that is saved: the setting is written once the wheel has
-// rested half a second, or at quit, not on every notch.
-static i64 g_tl_volume_wheel_us;
-
-static void timeline_volume_flush(bool now)
-{
-    if (!g_tl_volume_wheel_us || (!now && now_us() - g_tl_volume_wheel_us < 500000)) return;
-    g_tl_volume_wheel_us = 0;
-    config_save(g_app.config, g_app.paths);
-}
 
 static void timeline_tick()
 {
-    timeline_volume_flush(false);
+    play_volume_flush(false);
     Timeline &tl = g_app.timeline;
     tl_check_job();
     buffer_cache_trim();
@@ -1858,7 +1848,7 @@ static i64 tl_playhead();
 static i64 tl_newest_frame();
 static f32 tl_stream_gain(const Timeline &tl, i32 s);
 // The play bar's volume, 0 while muted: every stream Play hears is at this
-static f32 tl_volume() { return g_app.config.timeline_muted ? 0 : g_app.config.timeline_volume; }
+static f32 tl_volume() { return play_volume(); }
 static bool tl_stream_fx(const Timeline &tl, i32 s);
 
 static const i64 TL_PLAY_BACK = 60 * TL_SEC, TL_PLAY_SPAN = 30 * 60 * TL_SEC;
@@ -2219,9 +2209,8 @@ static void tl_volume_changed(bool save)
 
 static void tl_mute_toggle()
 {
-    g_app.config.timeline_muted = !g_app.config.timeline_muted;
-    log_line("timeline: sound %s", g_app.config.timeline_muted ? "muted" : "on");
-    tl_volume_changed(true);
+    play_mute_toggle();
+    tl_volume_changed(false);
 }
 
 // Mutes sound lane k, or turns it back on, in Play at once
@@ -8121,32 +8110,17 @@ static void screen_timeline()
         ImGui::PushStyleColor(ImGuiCol_Text, col32(live ? COL_TEXT : COL_DIM));
         ImGui::TextUnformatted("Live");
         ImGui::PopStyleColor();
-        // The sound: the speaker mutes, the slider (the wheel over it too) sets how loud Play is. Both are the
-        // Library player's.
+        // The sound: the playback volume every player shares (play_volume_control). A change made in the Library or
+        // the editor is heard here at once too.
         {
-            Config &cfg = g_app.config;
+            static f32 heard = -1;
             f32 vx = ImGui::GetItemRectMax().x + 18 * s, vol_w = kit_px(96);
             ImGui::SetCursorScreenPos(ImVec2(vx, ty));
-            kit_next_tip(cfg.timeline_muted ? "Unmute" : "Mute", "M");
-            bool silent = cfg.timeline_muted || cfg.timeline_volume <= 0;
-            if (kit_icon_button(silent ? ICON_MUTE : ICON_VOLUME, "##tlmute", KIT_GHOST)) tl_mute_toggle();
-            uit_target("Sound", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-            ImGui::SetCursorScreenPos(ImVec2(vx + fh, ty));
-            // Dimmed while muted
-            bool moved = kit_slider("##tlvolume", &cfg.timeline_volume, 0, 1, vol_w, fh, -1e9f, true,
-                                    cfg.timeline_muted ? COL_FAINT : COL_ACCENT);
-            uit_target("Volume", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-            f32 wheel = ImGui::IsItemHovered() ? ImGui::GetIO().MouseWheel : 0;
-            if (wheel != 0) {
-                f32 v = cfg.timeline_volume + wheel * 0.05f;
-                cfg.timeline_volume = v < 0 ? 0 : v > 1 ? 1 : v;
-                cfg.timeline_muted = false;
-                g_tl_volume_wheel_us = now_us(); // saved once the wheel rests
+            play_volume_control("tl", vol_w, fh);
+            if (heard != tl_volume()) {
+                heard = tl_volume();
                 tl_volume_changed(false);
-            } else if (moved) {
-                cfg.timeline_muted = false;
-                tl_volume_changed(!ImGui::IsItemActive()); // a drag is saved when it ends
-            } else if (ImGui::IsItemDeactivated()) config_save(cfg, g_app.paths);
+            }
             if (tl.player.open && tl.player.gain[0] != tl_volume()) player_gain(&tl.player, 0, tl_volume());
         }
 

@@ -100,7 +100,7 @@ static void adv_apply_volumes()
             f64 s = adv_src(e.items[a], ed.adv_u);
             v = (f32)(item_level_at(e, e.items[a].id, IKEY_VOLUME, s) * item_fade_gain(e, dur, a, s));
         }
-        player_gain(&p, t, v);
+        player_gain(&p, t, v * play_volume()); // the playback volume: listening only
     }
 }
 

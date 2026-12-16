@@ -1566,9 +1566,9 @@ static const UitStep UIT_VIDEO_HOVER[] = {
 
 // The play bar's sound: at rest, the mouse on the speaker, a click on it mutes, M unmutes, and the wheel over the
 // slider turns it down, each held 2 s for shots
-static bool uit_tl_muted() { return g_app.config.timeline_muted; }
-static bool uit_tl_unmuted() { return !g_app.config.timeline_muted; }
-static bool uit_tl_quieter() { return g_app.config.timeline_volume < 0.9f; }
+static bool uit_tl_muted() { return g_app.config.play_muted; }
+static bool uit_tl_unmuted() { return !g_app.config.play_muted; }
+static bool uit_tl_quieter() { return g_app.config.play_volume < 0.9f; }
 static const UitStep UIT_TIMELINE_SOUND[] = {
     {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
     {UIT_DO, 0, 0, 0, 0, uit_view_close},

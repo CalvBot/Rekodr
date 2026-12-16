@@ -596,7 +596,7 @@ static void ed_apply_volumes()
     f32 g[MEDIA_MAX_TRACKS] = {};
     for (i32 i = 0; i < n; i++) {
         i32 t = tracks[i];
-        g[t] = (f32)(vol_heard(ed.edit, t, p.pos) * master);
+        g[t] = (f32)(vol_heard(ed.edit, t, p.pos) * master) * play_volume(); // the playback volume: listening only
         if (ed.solo >= 0 && t != ed.solo) g[t] = 0;
     }
     for (i32 t = 0; t < p.audio_count; t++) player_gain(&p, t, g[t]);

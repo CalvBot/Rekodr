@@ -5623,10 +5623,9 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     }
 }
 
-// The library player's volume: one for every file, kept while Rekodr runs.
-static f32 g_lib_volume = 1;
-static bool g_lib_muted;
-static u32 g_lib_volume_gen = 0xffffffff; // the player gen it was last given to
+// The playback volume as last given to the player (play_volume), and the player gen it was given to
+static f32 g_lib_volume_heard = -1;
+static u32 g_lib_volume_gen = 0xffffffff;
 static u32 g_lib_sound_gen = 0xffffffff;  // the player gen its tracks were last picked for
 static bool g_lib_sound_show;              // `show sound`: the sound menu opens
 
@@ -6137,24 +6136,16 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
         x += sound_w + kit_px(12);
     }
     ImGui::SetCursorScreenPos(ImVec2(x, y));
-    bool vol_changed = false;
-    if (kit_icon_button(g_lib_muted || g_lib_volume <= 0 ? ICON_MUTE : ICON_VOLUME, "##mute", KIT_GHOST)) {
-        g_lib_muted = !g_lib_muted;
-        vol_changed = true;
-    }
-    kit_tip(g_lib_muted ? "Unmute" : "Mute", "M");
-    ImGui::SetCursorScreenPos(ImVec2(x + fh, y));
-    if (kit_slider("##volume", &g_lib_volume, 0, 1, vol_w, fh)) {
-        g_lib_muted = false;
-        vol_changed = true;
-    }
-    kit_tip("Volume\nMute", "\nM");
+    // The playback volume every player shares (play_volume_control): changed on the Timeline, heard here at once
+    play_volume_control("lib", vol_w, fh);
+    bool vol_changed = g_lib_volume_heard != play_volume();
     if (p.loaded && (tracks_changed || vol_changed || g_lib_sound_gen != p.gen || g_lib_volume_gen != p.gen)) {
         // The Mix, or the tracks picked, each at the volume
         i32 list[MEDIA_MAX_TRACKS];
         i32 n = lib_sound_plan(has_mix, tracks, p.sound_mask, list);
         if (n <= 0) list[0] = 0, n = 1;
-        f32 v = g_lib_muted ? 0 : g_lib_volume, g[MEDIA_MAX_TRACKS] = {};
+        f32 v = play_volume(), g[MEDIA_MAX_TRACKS] = {};
+        g_lib_volume_heard = v;
         for (i32 i = 0; i < n; i++) g[list[i]] = v;
         for (i32 t = 0; t < p.audio_count; t++) player_gain(&p, t, g[t]);
         g_lib_sound_gen = g_lib_volume_gen = p.gen;
@@ -6187,10 +6178,7 @@ static bool lib_player_keys(bool step_rate)
         if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) player_seek(&p, p.pos + (ImGui::GetIO().KeyShift ? 30 : 5));
         if (ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) lib_play_next(-1);
         if (ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) lib_play_next(1);
-        if (ImGui::IsKeyPressed(ImGuiKey_M, false)) {
-            g_lib_muted = !g_lib_muted;
-            g_lib_volume_gen--; // applied next frame
-        }
+        if (ImGui::IsKeyPressed(ImGuiKey_M, false)) play_mute_toggle(); // applied next frame
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) close = true;
     }
     return close;

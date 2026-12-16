@@ -1030,7 +1030,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     g_main_running = false;
     live_save(true);
-    timeline_volume_flush(true);
+    play_volume_flush(true);
     log_line("main: quitting");
     library_stop();
     automarks_stop();

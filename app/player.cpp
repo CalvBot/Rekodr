@@ -723,6 +723,66 @@ static void player_start(Player *p)
     if (p->autoplay) player_play(p);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The playback volume: one for the Timeline, the Library's player and the editor (Config.play_volume and
+// play_muted), so a change in one place is heard in the others at once. Listening only: never what's recorded or
+// saved. Saved once a drag ends, a click, or the wheel has rested half a second (play_volume_flush).
+
+static f32 play_volume() { return g_app.config.play_muted ? 0 : g_app.config.play_volume; }
+
+static i64 g_play_volume_wheel_us; // when the wheel last moved it, 0 once that is saved
+
+static void play_volume_flush(bool now)
+{
+    if (!g_play_volume_wheel_us || (!now && now_us() - g_play_volume_wheel_us < 500000)) return;
+    g_play_volume_wheel_us = 0;
+    config_save(g_app.config, g_app.paths);
+}
+
+static void play_mute_toggle()
+{
+    g_app.config.play_muted = !g_app.config.play_muted;
+    log_line("playback: sound %s", g_app.config.play_muted ? "muted" : "on");
+    config_save(g_app.config, g_app.paths);
+}
+
+// The speaker (mutes; muted, or at 0, it shows as silent) and the slider (dimmed while muted; the wheel over it
+// moves it 5% a notch), at the cursor, `h` high, the slider `w` wide. `id` makes the two unique. True when the
+// volume or mute changed this frame.
+static bool play_volume_control(const char *id, f32 w, f32 h)
+{
+    Config &cfg = g_app.config;
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    char bid[48], sid[48];
+    snprintf(bid, sizeof bid, "##%smute", id);
+    snprintf(sid, sizeof sid, "##%svolume", id);
+    bool changed = false;
+    kit_next_tip(cfg.play_muted ? "Unmute" : "Mute", "M");
+    if (kit_icon_button(cfg.play_muted || cfg.play_volume <= 0 ? ICON_MUTE : ICON_VOLUME, bid, KIT_GHOST)) {
+        play_mute_toggle();
+        changed = true;
+    }
+    uit_target("Sound", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    ImGui::SetCursorScreenPos(ImVec2(at.x + h, at.y));
+    bool moved = kit_slider(sid, &cfg.play_volume, 0, 1, w, h, -1e9f, true, cfg.play_muted ? COL_FAINT : COL_ACCENT);
+    uit_target("Volume", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    f32 wheel = ImGui::IsItemHovered() ? ImGui::GetIO().MouseWheel : 0;
+    if (wheel != 0) {
+        f32 v = cfg.play_volume + wheel * 0.05f;
+        cfg.play_volume = v < 0 ? 0 : v > 1 ? 1 : v;
+        cfg.play_muted = false;
+        g_play_volume_wheel_us = now_us(); // saved once the wheel rests
+        changed = true;
+    } else if (moved) {
+        cfg.play_muted = false;
+        changed = true;
+        if (!ImGui::IsItemActive()) config_save(cfg, g_app.paths);
+    } else if (ImGui::IsItemDeactivated()) {
+        config_save(cfg, g_app.paths); // a drag is saved when it ends
+    }
+    return changed;
+}
+
 // Audio track `track`'s volume: 1 as recorded, louder above it
 static void player_gain(Player *p, i32 track, f32 v)
 {

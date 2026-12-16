@@ -422,8 +422,9 @@ struct Config {
     i32 card_width; // Library cards: about how wide, in pixels at 100% (Ctrl + wheel over the grid changes it)
     f32 timeline_top;   // Timeline: the share of its height above the tracks (the splitter); 0 = the default
     i32 timeline_names; // Timeline: the track names' column, in pixels at 100% (its edge is dragged); 0 = the default
-    f32 timeline_volume; // Timeline: how loud Play is, 0..1 (the play bar's slider); never the recording or saves
-    bool timeline_muted; // Timeline: Play silent (the play bar's speaker, M)
+    f32 play_volume;     // how loud playback is everywhere (the Timeline, the Library's player, the editor), 0..1;
+                         // listening only, never the recording or saves
+    bool play_muted;     // playback silent (the speaker by the volume slider, M)
     i32 timeline_lane; // Timeline: a sound lane's height, in pixels at 100% (Shift+wheel); 0 = as tall as fits
     bool timeline_simple; // Timeline: the sound in four lanes (Mic, Game, Chat, Apps) instead of one per app
     bool timeline_pin;    // Timeline: Pin active, only the sound lanes with sound in the view show (on)
