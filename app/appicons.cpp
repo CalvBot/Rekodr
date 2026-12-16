@@ -72,11 +72,10 @@ struct AppIcon {
     volatile LONG job; // ICON_JOB_*: with the icon worker, or its pixels waiting for the main thread
     u32 *px;           // what the icon worker made (HeapAlloc'd), pw x ph; 0 when it found none
     i32  pw, ph;
-    bool tinted;       // the icon has a colour of its own (icon_tint_of): its OKLab hue as a unit vector in tint,
-    f32  tint[3];      // and its chroma
-    u32  tint_key;     // the category colours tint_rgb was made for (tl_app_colour), 0 before
-    u32  tint_rgb;     // its bar's colour
-    f32  tint_lift;    // its bar's strength, times (tl_warm_lift)
+    bool tinted;       // icon_tint_of found its colour: its OKLab hue as a unit vector in tint, and its chroma
+    f32  tint[3];
+    bool tint_made;    // tint_rgb is made (tl_app_colour)
+    u32  tint_rgb[2];  // its bar's colour on the Game row and on the Front window layer (TlAppRow)
 };
 static AppIcon g_app_icons[192];
 static i32 g_app_icon_count;
@@ -352,48 +351,26 @@ static bool icon_ask(const IconJob &j)
     return asked;
 }
 
-// An icon's own colour: its OKLab hue as a unit vector in out[0..1], and how vivid that hue is in the icon (its
-// mean chroma) in out[2]. Pixels count by their chroma, so vivid colour outweighs muddy; of the hues at least three
-// quarters as strong as the strongest, the most vivid is taken.
-// Transparent, dark (outlines and shadows), near white and near grey pixels don't count. False when under 8% of what
-// shows has colour: a grey icon.
+// An icon's own colour: the OKLab mean of its pixels, leaving out transparent ones and dark ones (L under 0.45:
+// outlines, shadows and dark grounds, which would drag the colour down). Its hue as a unit vector in out[0..1] and
+// its chroma in out[2]; a mostly white or grey icon comes out with little chroma. False when no pixel counts.
 static bool icon_tint_of(const u32 *px, i32 w, i32 h, f32 out[3])
 {
-    enum { BINS = 36 };
-    f64 bw[BINS] = {}, ba[BINS] = {}, bb[BINS] = {}, bc[BINS] = {};
-    i32 seen = 0, coloured = 0;
+    f64 sa = 0, sb = 0;
+    i32 n = 0;
     for (i32 i = 0; i < w * h; i++) {
         if ((px[i] >> 24) < 128) continue;
-        seen++;
         f64 lab[3];
         rgb_oklab(px[i] & 0xffffff, lab);
-        f64 ch = sqrt(lab[1] * lab[1] + lab[2] * lab[2]);
-        if (lab[0] < 0.3 || lab[0] > 0.95 || ch < 0.05) continue;
-        coloured++;
-        f64 wt = ch;
-        i32 k = ((i32)floor(atan2(lab[2], lab[1]) / (2 * 3.14159265358979) * BINS) + BINS) % BINS;
-        bw[k] += wt;
-        ba[k] += wt * lab[1];
-        bb[k] += wt * lab[2];
-        bc[k] += wt * ch;
+        if (lab[0] < 0.45) continue;
+        sa += lab[1], sb += lab[2], n++;
     }
-    if (!seen || coloured < seen * 0.08) return false;
-    // Each hue with its neighbours, so one hue split over two bins isn't beaten by a narrower one
-    auto around = [&](const f64 *v, i32 k) { return v[(k + BINS - 1) % BINS] + v[k] + v[(k + 1) % BINS]; };
-    f64 top = 0;
-    for (i32 k = 0; k < BINS; k++) top = ImMax(top, around(bw, k));
-    i32 pick = -1;
-    f64 vivid = 0;
-    for (i32 k = 0; k < BINS; k++) {
-        if (around(bw, k) < top * 0.75) continue;
-        f64 v = around(bc, k) / around(bw, k);
-        if (pick < 0 || v > vivid) pick = k, vivid = v;
-    }
-    f64 a = around(ba, pick), b = around(bb, pick), n = sqrt(a * a + b * b);
-    if (n <= 0) return false;
-    out[0] = (f32)(a / n);
-    out[1] = (f32)(b / n);
-    out[2] = (f32)vivid;
+    if (!n) return false;
+    sa /= n, sb /= n;
+    f64 ch = sqrt(sa * sa + sb * sb);
+    out[0] = ch > 0 ? (f32)(sa / ch) : 1;
+    out[1] = ch > 0 ? (f32)(sb / ch) : 0;
+    out[2] = (f32)ch;
     return true;
 }
 
@@ -403,7 +380,7 @@ static bool icon_take(AppIcon *slot)
     if (slot->job != ICON_JOB_DONE) return slot->job != 0;
     if (slot->px) {
         slot->tinted = icon_tint_of(slot->px, slot->pw, slot->ph, slot->tint);
-        slot->tint_key = 0; // a new icon in a slot used before: its colours are made again
+        slot->tint_made = false; // a new icon in a slot used before: its colours are made again
         slot->srv = gpu_texture(slot->px, slot->pw, slot->ph);
         HeapFree(GetProcessHeap(), 0, slot->px);
         slot->px = 0;

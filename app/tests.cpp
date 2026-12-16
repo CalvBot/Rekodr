@@ -14685,34 +14685,52 @@ TEST(test_row_themes)
     }
 }
 
-// An icon's own colour (icon_tint_of): an orange icon is orange; grey, or colour on under 8% of what shows, is none;
-// transparent pixels and a dark outline don't count; with a second strong hue the first still leads, and of two
-// about as strong the more vivid wins. Orange and yellow bars are drawn stronger, blue ones not. An app without a
-// colour is a neutral grey, the same grey each time, a little lighter or darker than another's.
+// An icon's own colour (icon_tint_of): an orange icon is orange; a grey one, or a fleck of colour on white, has too
+// little chroma (a grey bar); transparent pixels and a dark outline don't count, so orange in a dark outline is as
+// orange as without it. Bars: every hue at its row's OKLab lightness, the Front window layer's above the Game row's,
+// the hue kept, the chroma held in its range (a bright blurple still well coloured), and an icon of too little
+// chroma a neutral grey at the same lightness.
 TEST(test_icon_tint)
 {
     enum { N = 16 * 16 };
     static u32 px[N];
     f32 t[3];
     auto hue = [&]() { f64 h = atan2(t[1], t[0]) * 180 / 3.14159265358979; return h < 0 ? h + 360 : h; };
-    for (i32 i = 0; i < N; i++) px[i] = 0xffff8800u;
-    T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0xff8800)) < 6);
-    for (i32 i = 0; i < N; i++) px[i] = 0xff808080u;
-    T(!icon_tint_of(px, 16, 16, t));
-    for (i32 i = 0; i < N; i++) px[i] = i < 10 ? 0xff2060ffu : 0xffffffffu; // a fleck of blue on white
-    T(!icon_tint_of(px, 16, 16, t));
-    for (i32 i = 0; i < N; i++) px[i] = i < 64 ? 0xff2060ffu : 0x00ff0000u; // blue, the rest see-through red
-    T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0x2060ff)) < 6);
-    for (i32 i = 0; i < N; i++) px[i] = i < 170 ? 0xffffcc00u : 0xff2060ffu; // yellow, and some blue
-    T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0xffcc00)) < 25);
+    for (i32 i = 0; i < N; i++) px[i] = 0xffff6a1au;
+    T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0xff6a1a)) < 3);
+    f32 plain = t[2];
     for (i32 i = 0; i < N; i++) px[i] = i < 80 ? 0xffff6a1au : 0xff2a1a10u; // orange in a big dark-brown outline
-    T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0xff6a1a)) < 6);
-    for (i32 i = 0; i < N; i++) px[i] = i < 120 ? 0xffff6a1au : 0xff5a78a8u; // vivid orange, more muted blue
-    T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0xff6a1a)) < 6);
-    T(tl_warm_lift(0xff8800) > 1.5f && tl_warm_lift(0x2060ff) == 1 && tl_warm_lift(0x808080) == 1);
-    u32 g1 = tl_app_grey("first.exe"), g2 = tl_app_grey("second.exe"), g3 = tl_app_grey("third.exe");
-    auto grey = [](u32 c) { return (c >> 16 & 255) == (c >> 8 & 255) && (c >> 8 & 255) == (c & 255); };
-    T(grey(g1) && grey(g2) && grey(g3) && g1 == tl_app_grey("first.exe") && (g1 != g2 || g2 != g3));
+    T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0xff6a1a)) < 3 && fabs(t[2] - plain) < 0.001f);
+    for (i32 i = 0; i < N; i++) px[i] = 0xff808080u;
+    T(icon_tint_of(px, 16, 16, t) && t[2] < TL_APP_GREY_BELOW);
+    for (i32 i = 0; i < N; i++) px[i] = i < 10 ? 0xff2060ffu : 0xffffffffu; // a fleck of blue on white
+    T(icon_tint_of(px, 16, 16, t) && t[2] < TL_APP_GREY_BELOW);
+    for (i32 i = 0; i < N; i++) px[i] = i < 64 ? 0xff2060ffu : 0x00ff0000u; // blue, the rest see-through red
+    T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0x2060ff)) < 3);
+    for (i32 i = 0; i < N; i++) px[i] = 0xff101010u; // all dark: nothing counts
+    T(!icon_tint_of(px, 16, 16, t));
+    T(TL_APP_L[TL_APP_FRONT] > TL_APP_L[TL_APP_GAME]);
+    const u32 icons[] = {0xff8800, 0xffcc00, 0x2060ff, 0x5865f2, 0x20c040, 0xe02060, 0xa0a0a0};
+    for (u32 c : icons) {
+        f64 lab[3];
+        rgb_oklab(c, lab);
+        f64 ch = sqrt(lab[1] * lab[1] + lab[2] * lab[2]);
+        f32 tint[3] = {(f32)(lab[1] / ch), (f32)(lab[2] / ch), (f32)ch};
+        for (i32 r = 0; r < 2; r++) {
+            u32 bar = tl_app_tint_rgb(tint, (TlAppRow)r);
+            f64 b[3];
+            rgb_oklab(bar, b);
+            f64 bc = sqrt(b[1] * b[1] + b[2] * b[2]), dh = fabs(rgb_hue(bar) - rgb_hue(c));
+            if (dh > 180) dh = 360 - dh;
+            T(fabs(b[0] - TL_APP_L[r]) < 0.01 && bc <= TL_APP_CHROMA_MAX + 0.005);
+            if (ch < TL_APP_GREY_BELOW) T(bc < 0.005);
+            else T(dh < 4 && bc >= TL_APP_CHROMA_MIN - 0.005);
+            if (c == 0x5865f2) T(bc >= 0.12); // reads as blurple, not a dark violet
+        }
+    }
+    f32 dull[3] = {1, 0, 0.02f};
+    u32 g1 = tl_app_tint_rgb(dull, TL_APP_GAME), g2 = tl_app_tint_rgb(0, TL_APP_GAME);
+    T(g1 == g2 && (g1 >> 16 & 255) == (g1 & 255) && (g1 >> 8 & 255) == (g1 & 255));
 }
 
 TEST(test_setup_name)
