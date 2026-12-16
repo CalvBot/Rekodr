@@ -72,6 +72,8 @@ struct AppIcon {
     volatile LONG job; // ICON_JOB_*: with the icon worker, or its pixels waiting for the main thread
     u32 *px;           // what the icon worker made (HeapAlloc'd), pw x ph; 0 when it found none
     i32  pw, ph;
+    bool tinted;       // the icon has a colour of its own (icon_tint_of): its OKLab hue as a unit vector in tint
+    f32  tint[2];
 };
 static AppIcon g_app_icons[192];
 static i32 g_app_icon_count;
@@ -347,11 +349,59 @@ static bool icon_ask(const IconJob &j)
     return asked;
 }
 
+// An icon's own colour, as an OKLab hue (a unit vector in out): its strongest hue by pixels weighted by their
+// chroma squared, so a little vivid colour outweighs a lot of muddy, with a fifth of a second strong hue mixed in when
+// there is one (60 degrees or more away, at least a quarter as strong). Transparent, near black, near white and grey
+// pixels don't count. False when under 8% of what shows has colour: a grey icon.
+static bool icon_tint_of(const u32 *px, i32 w, i32 h, f32 out[2])
+{
+    enum { BINS = 36 };
+    f64 bw[BINS] = {}, ba[BINS] = {}, bb[BINS] = {};
+    i32 seen = 0, coloured = 0;
+    for (i32 i = 0; i < w * h; i++) {
+        if ((px[i] >> 24) < 128) continue;
+        seen++;
+        f64 lab[3];
+        rgb_oklab(px[i] & 0xffffff, lab);
+        f64 ch = sqrt(lab[1] * lab[1] + lab[2] * lab[2]);
+        if (lab[0] < 0.2 || lab[0] > 0.95 || ch < 0.04) continue;
+        coloured++;
+        i32 k = ((i32)floor(atan2(lab[2], lab[1]) / (2 * 3.14159265358979) * BINS) + BINS) % BINS;
+        bw[k] += ch * ch;
+        ba[k] += ch * lab[1];
+        bb[k] += ch * lab[2];
+    }
+    if (!seen || coloured < seen * 0.08) return false;
+    // Each hue with its neighbours, so one hue split over two bins isn't beaten by a narrower one
+    auto around = [&](const f64 *v, i32 k) { return v[(k + BINS - 1) % BINS] + v[k] + v[(k + 1) % BINS]; };
+    i32 first = 0, second = -1;
+    for (i32 k = 1; k < BINS; k++)
+        if (around(bw, k) > around(bw, first)) first = k;
+    for (i32 k = 0; k < BINS; k++) {
+        i32 d = abs(k - first);
+        if (ImMin(d, BINS - d) < 6) continue;
+        if (second < 0 || around(bw, k) > around(bw, second)) second = k;
+    }
+    f64 a = around(ba, first), b = around(bb, first), n = sqrt(a * a + b * b);
+    if (n <= 0) return false;
+    a /= n, b /= n;
+    if (second >= 0 && around(bw, second) >= around(bw, first) * 0.25) {
+        f64 a2 = around(ba, second), b2 = around(bb, second), n2 = sqrt(a2 * a2 + b2 * b2);
+        if (n2 > 0) a += 0.2 * a2 / n2, b += 0.2 * b2 / n2;
+        n = sqrt(a * a + b * b);
+        a /= n, b /= n;
+    }
+    out[0] = (f32)a;
+    out[1] = (f32)b;
+    return true;
+}
+
 // The slot's texture from what the worker made. True while the worker still has it.
 static bool icon_take(AppIcon *slot)
 {
     if (slot->job != ICON_JOB_DONE) return slot->job != 0;
     if (slot->px) {
+        slot->tinted = icon_tint_of(slot->px, slot->pw, slot->ph, slot->tint);
         slot->srv = gpu_texture(slot->px, slot->pw, slot->ph);
         HeapFree(GetProcessHeap(), 0, slot->px);
         slot->px = 0;
@@ -426,6 +476,22 @@ static ID3D11ShaderResourceView *game_db_icon(const char *name, bool ask = true,
     slot->tried = icon_ask(j);
     if (coming) *coming = slot->tried;
     return 0;
+}
+
+// The colour of the icon drawn as `icon` (icon_tint_of), from either list. False for a grey icon or none.
+static bool icon_tint(ID3D11ShaderResourceView *icon, f32 out[2])
+{
+    if (!icon) return false;
+    for (i32 l = 0; l < 2; l++) {
+        AppIcon *slots = l ? g_db_icons : g_app_icons;
+        i32 n = l ? g_db_icon_count : g_app_icon_count;
+        for (i32 i = 0; i < n; i++)
+            if (slots[i].srv == icon) {
+                out[0] = slots[i].tint[0], out[1] = slots[i].tint[1];
+                return slots[i].tinted;
+            }
+    }
+    return false;
 }
 
 // A game's cover from the games database, by the game's name, its size, and a blurred copy of it. Null if it has

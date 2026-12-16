@@ -6409,16 +6409,32 @@ static void opt_row_colours()
 {
     Config &c = g_app.config;
     opt_row_themes();
-    if (!g_opt_row_custom && row_theme_of(c) >= 0) return;
-    for (RowColour i : ROW_CATEGORIES) {
-        char id[16];
-        snprintf(id, sizeof id, "rowcol%d", i);
-        i32 r = opt_hue_row(ROW_LABELS[i], 0, id, 1 + i, &c.row_colour[i], row_default(i));
-        if (r) ui_wake();
-        if (r == 2) {
-            log_line("options: %s colour %06x", ROW_LABELS[i], c.row_colour[i]);
+    if (g_opt_row_custom || row_theme_of(c) < 0)
+        for (RowColour i : ROW_CATEGORIES) {
+            char id[16];
+            snprintf(id, sizeof id, "rowcol%d", i);
+            i32 r = opt_hue_row(ROW_LABELS[i], 0, id, 1 + i, &c.row_colour[i], row_default(i));
+            if (r) ui_wake();
+            if (r == 2) {
+                log_line("options: %s colour %06x", ROW_LABELS[i], c.row_colour[i]);
+                options_apply(0);
+            }
+        }
+    // A trial: the top Game row and the Front window layer in each app's icon colour, and what is behind the icon
+    if (opt_row_toggle("Game and app colours from icons", "A trial: the top Game row and the Front window layer",
+                       "##iconcol", &c.icon_colours)) {
+        log_line("options: icon colours %s", c.icon_colours ? "on" : "off");
+        options_apply(0);
+    }
+    if (c.icon_colours) {
+        i32 sel = c.icon_backing;
+        opt_row_begin("Behind the icon", 0, ICON_BACKINGS * dp(90) + (ICON_BACKINGS - 1) * kit_px(3));
+        if (kit_segmented("##iconback", ICON_BACKING_NAMES, ICON_BACKINGS, &sel, dp(90))) {
+            c.icon_backing = (u8)sel;
+            log_line("options: icon backing %s", ICON_BACKING_NAMES[sel]);
             options_apply(0);
         }
+        opt_row_end();
     }
 }
 

@@ -186,6 +186,9 @@ static const u32 ACCENT_DEFAULT = 0x00897b; // the accent until Options picks an
 // apps' sound). Every row of a category has its colour; a sound row is drawn in three strengths of it
 // (ROW_GROUND_ALPHA). The Video row's border and the data layers' bars have theirs too; the labels of a data layer
 // are told apart by lighter and darker shades of its colour (row_named).
+// What sits behind an app's icon on a bar in its own colour (icon_colours), so the icon stays clear
+enum IconBacking : u8 { ICON_BACK_DARKER, ICON_BACK_LIGHTER, ICON_BACK_OUTLINE, ICON_BACKINGS };
+static const char *const ICON_BACKING_NAMES[ICON_BACKINGS] = {"Darker", "Lighter", "Outline"};
 enum RowColour : u8 { ROW_GAME, ROW_VIDEO, ROW_MIC, ROW_CHAT, ROW_APP, ROW_TEXT, ROW_DATA, ROW_COLOURS };
 // The defaults: the categories' are the Softened theme's
 static const u32 ROW_DEFAULTS[ROW_COLOURS] = {0x6fd973, 0x5678a2, 0xf66262, 0x9062e0, 0x5bb6ff, 0x8a6792, 0x36838b};
@@ -374,6 +377,8 @@ struct Config {
     bool timeline_rows_by_time; // the save panel lists its saves newest in the timeline first, not newest saved
     bool timeline_rows_in_view; // the save panel lists only the saves whose footage is in the timeline's view
     bool timeline_colours; // the Timeline's video row shows the footage's colours rather than frames
+    bool icon_colours;     // a trial: the top Game row and the Front window layer in each app's icon colour (off)
+    u8   icon_backing;     // behind an icon on its colour (IconBacking)
     char timeline_mic[128]; // the mic the Timeline plays: "" the main mic with its sound, "raw" the main mic as
                             // recorded, else an added input's endpoint id (tl_mic_pick)
     bool render_edits;   // an edited clip's file in Clips is its edit rendered, the original in Source (on)
