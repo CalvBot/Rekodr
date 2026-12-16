@@ -5005,6 +5005,8 @@ static bool opt_r2_button_row(const char *name, const char *sub, const char *wor
     return pressed;
 }
 
+static void opt_pcs_rows(bool drop);
+
 // Cloudflare's Advanced rows, under the Advanced link
 static void opt_r2_advanced_rows(const R2Status &st, bool in)
 {
@@ -5025,6 +5027,13 @@ static void opt_r2_advanced_rows(const R2Status &st, bool in)
         log_line("options: R2 set up again");
         r2_setup_again();
     }
+    if (opt_r2_button_row("Reinstall Worker", "Puts the clip pages' Worker up again: the bucket, clips and links stay",
+                          "Reinstall", "##r2reinstall2", KIT_SECONDARY,
+                          r2_ready() && st.state != R2_SETUP_BUSY && !waiting)) {
+        dev_click("options", "r2 reinstall");
+        ImGui::OpenPopup("r2 reinstall");
+    }
+    opt_pcs_rows(true);
     R2RemoveState rs = r2_removal().state;
     const char *rm = rs == R2_RM_NONE ? "Remove" : "Removing";
     if (opt_r2_button_row("Remove Rekodr from Cloudflare", "Its bucket, Worker and keys, and every link", rm,
@@ -5067,28 +5076,24 @@ static void opt_reinstall_popup()
     ImGui::EndPopup();
 }
 
-// The clip pages' Worker and its Reinstall Worker button (opt_reinstall_popup), with a line in amber when the Worker
-// isn't answering right (g_r2.worker_bad).
+// The clip pages' Worker, in view only while it isn't answering right (g_r2.worker_bad): the line in amber, with
+// its Reinstall Worker button (opt_reinstall_popup).
 static void opt_worker_row()
 {
+    if (!r2_ready() || !g_r2.worker_bad) return;
     R2Status st = r2_status();
-    const char *words = "Reinstall Worker";
-    f32 bw = text_w(g_font, words) + dp(32);
-    bool can = r2_ready() && st.state != R2_SETUP_BUSY && st.state != R2_SETUP_WAITING;
-    if (r2_ready() && g_r2.worker_bad) opt_warn("Your clip pages' Worker isn't answering right");
-    opt_row_begin("Clip pages' Worker", r2_ready() ? R2_WORKER_NAME : "Not set up", bw);
-    if (kit_button("Reinstall Worker##r2reinstall", KIT_SECONDARY, ImVec2(bw, 0), can)) {
+    opt_warn("Your clip pages' Worker isn't answering right");
+    if (opt_r2_button_row("Clip pages' Worker", R2_WORKER_NAME, "Reinstall Worker", "##r2reinstall", KIT_SECONDARY,
+                          st.state != R2_SETUP_BUSY && st.state != R2_SETUP_WAITING)) {
         dev_click("options", "r2 reinstall");
         ImGui::OpenPopup("r2 reinstall");
     }
-    kit_outline_item();
-    opt_reinstall_popup();
-    opt_row_end();
 }
 
-// The PCs sharing to this Cloudflare, one upload key each (the Worker's /_keys), read when the rows first show. Drop
-// takes another PC's key away: it can't share until it signs in again.
-static void opt_pcs_rows()
+// The PCs sharing to this Cloudflare, one upload key each (the Worker's /_keys), read when the rows first show. With
+// `drop` (the Advanced rows), each other PC with its Drop button instead, which takes its key away: it can't share
+// until it signs in again.
+static void opt_pcs_rows(bool drop)
 {
     if (!r2_ready()) return;
     static R2Pc pcs[R2_PCS_MAX];
@@ -5099,28 +5104,32 @@ static void opt_pcs_rows()
     ReleaseSRWLockShared(&g_r2.lock);
     if (!state) r2_pcs_read();
     f32 bw = text_w(g_font, "Retry") + dp(32);
+    if (state != 2 && drop) return;
     if (state != 2) {
         opt_row_begin("PCs sharing", state < 0 ? "Couldn't read them" : "Reading...", bw);
         if (state < 0 && kit_button("Retry##r2pcs", KIT_SECONDARY, ImVec2(bw, 0))) r2_pcs_read();
         opt_row_end();
         return;
     }
+    bool first = true;
     for (i32 i = 0; i < n; i++) {
         char sub[120];
         if (pcs[i].me) snprintf(sub, sizeof sub, "%s, this PC", pcs[i].name);
         else snprintf(sub, sizeof sub, "%s, last used %s", pcs[i].name, pcs[i].used[0] ? pcs[i].used : "never");
-        opt_row_begin(i ? "" : "PCs sharing", sub, bw);
-        if (!pcs[i].me) {
-            ImGui::PushID(i);
-            if (kit_button("Drop##r2pcdrop", KIT_SECONDARY, ImVec2(bw, 0))) {
-                dev_click("options", "r2 drop pc");
-                log_line("options: R2 drop the key of PC %s", pcs[i].id);
-                r2_pcs_read(pcs[i].id);
-            }
-            kit_outline_item();
-            ImGui::PopID();
+        if (!drop) {
+            opt_row_begin(i ? "" : "PCs sharing", sub, 0);
+            opt_row_end();
+            continue;
         }
-        opt_row_end();
+        if (pcs[i].me) continue;
+        ImGui::PushID(i);
+        if (opt_r2_button_row(first ? "Drop a PC" : "", sub, "Drop", "##r2pcdrop", KIT_SECONDARY, true)) {
+            dev_click("options", "r2 drop pc");
+            log_line("options: R2 drop the key of PC %s", pcs[i].id);
+            r2_pcs_read(pcs[i].id);
+        }
+        ImGui::PopID();
+        first = false;
     }
 }
 
@@ -5159,7 +5168,7 @@ static void opt_storage_cloudflare()
         opt_pages_row();
         opt_link_name_row();
         opt_worker_row();
-        opt_pcs_rows();
+        opt_pcs_rows(false);
         // How the clip pages' Worker is updated (workerupd.cpp); it needs the service
         static const char *const items[] = {"Automatic", "Only with app updates"};
         static const char *const notes[] = {"Fixes and new looks as they come out, checked after each",
@@ -5189,6 +5198,7 @@ static void opt_storage_cloudflare()
         }
         opt_row_end();
         if (advanced) opt_r2_advanced_rows(st, in);
+        opt_reinstall_popup();
     }
     opt_card_end();
 }

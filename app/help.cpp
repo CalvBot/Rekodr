@@ -138,7 +138,6 @@ static i32 help_snapshot(const Config &c, const char *log_text, char *out, i32 c
         R2Usage u = r2_usage();
         if (u.charged) add("links stopped: Cloudflare shows R2 charges\n");
         if (u.capped) add("links paused: the account is near its month's reads\n");
-        if (u.pages_off) add("clip pages paused: the day's Worker requests are used up\n");
     } else add("not set up\n");
     add("\n[log, the last %d lines]\n", HELP_LOG_LINES);
     if (log_text) {
