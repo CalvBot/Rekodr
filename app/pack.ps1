@@ -44,7 +44,7 @@ if (-not $licenses) { throw "no FFmpeg licences in $Ffmpeg\licenses" }
 $files += @($licenses | ForEach-Object { @{ Name = "ffmpeg\licenses\" + $_.Name; Path = $_.FullName } })
 $files += @{ Name = "ffmpeg\BUILD.txt"; Path = Join-Path $Ffmpeg "BUILD.txt" }
 $tag = ((Get-Content (Join-Path $Ffmpeg "BUILD.txt") -TotalCount 1) -split ':')[0]
-$release = "https://github.com/CalvBot/Rekodr/releases"
+$release = "https://github.com/CalvBot/rekodr-deps/releases"
 $files += @{ Name = "ffmpeg\SOURCE.txt"; Data = [Text.Encoding]::ASCII.GetBytes((@(
     "Rekodr uses FFmpeg ($tag), licensed under the GPL; the licences of FFmpeg and of every library built into it"
     "are in licenses\. Their complete source code:"

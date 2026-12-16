@@ -4,7 +4,7 @@
 # deps\ffmpeg already holds the pinned bundle.
 $ErrorActionPreference = 'Stop'
 $Tag = 'ffmpeg-n9.1-r1'
-$Sha256 = '94bbca05e64ca53f2a30efa9634caf2568dbf118ad95b648e0644fe74f6408a0'
+$Sha256 = 'a749d9ef4eb03d4fa6865e5c90abef1e13755cd8a4165b9beaacae80257057de'
 
 $dest = Join-Path $PSScriptRoot 'deps\ffmpeg'
 $stamp = Join-Path $dest 'bundle.sha256'
@@ -16,7 +16,7 @@ if (-not $zip) {
     $zip = Join-Path $cache "$Tag.zip"
     if (-not (Test-Path $zip) -or (Get-FileHash -Algorithm SHA256 $zip).Hash -ne $Sha256) {
         New-Item -ItemType Directory -Force $cache | Out-Null
-        $url = "https://github.com/CalvBot/Rekodr/releases/download/$Tag/$Tag.zip"
+        $url = "https://github.com/CalvBot/rekodr-deps/releases/download/$Tag/$Tag.zip"
         Write-Host "ffmpeg: downloading $url"
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile "$zip.part"

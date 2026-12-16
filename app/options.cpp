@@ -7859,7 +7859,7 @@ static void opt_general_about(Config &c)
     snprintf(ffname, sizeof ffname, "FFmpeg %s", av_version_info());
     opt_row_begin(ffname, "Records and saves the video. Its libraries come with " APP_NAME ", under the GPL", src_w);
     if (kit_button("Source##ffsource", KIT_SECONDARY, ImVec2(src_w, 0)))
-        open_url("https://github.com/CalvBot/Rekodr/releases/tag/" FFMPEG_TAG);
+        open_url("https://github.com/CalvBot/rekodr-deps/releases/tag/" FFMPEG_TAG);
     opt_row_end();
     opt_card_end(0);
 }
