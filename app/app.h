@@ -993,6 +993,8 @@ struct Player {
     bool              loaded, frame_ready, autoplay;
     u32               frames; // frames shown since it opened
     f64               duration, pos;
+    f64               shown_pos;   // the scrub bar's knob as drawn, easing to `pos` after a jump
+    i32               shown_frame; // the ImGui frame it was last drawn in
     bool              paused, ended, seeking; // seeking: the picture where it was moved to isn't in yet
     f64               start_at;  // where it starts once loaded
     bool              scrubbing; // the scrub bar is held: the scrub worker's pictures show until it's let go

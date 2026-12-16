@@ -1576,6 +1576,59 @@ static const UitStep UIT_TIMELINE_SOUND[] = {
     {UIT_END},
 };
 
+// The Library's player: a clip played from its card, the side arrows (each held 2 s for shots), a click in the
+// middle pauses, then the seek bar's knob and the picture's zoom each ease after a jump.
+static bool lib_view_easing(); // library.cpp
+static u64 g_uit_lp_key;
+static bool uit_lp_open()
+{
+    const Player &p = g_app.library.player;
+    return p.open && p.loaded && p.frame_ready && uit_find("video");
+}
+static void uit_lp_mark() { g_uit_lp_key = g_app.library.playing.key; }
+static bool uit_lp_other() { return g_app.library.playing.key != g_uit_lp_key && uit_lp_open(); }
+static bool uit_lp_paused() { return g_app.library.player.paused; }
+static bool uit_lp_knob_moving() { return g_app.library.player.shown_pos != g_app.library.player.pos; }
+static bool uit_lp_knob_landed() { return g_app.library.player.shown_pos == g_app.library.player.pos; }
+static bool uit_lp_zoom_moving() { return lib_view_easing(); }
+static bool uit_lp_zoom_landed() { return !lib_view_easing(); }
+static const UitStep UIT_LIB_PLAYER[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_click("card 0"),
+    uit_wait(uit_lp_open, "a click on a card plays it", 20000),
+    uit_wait(uit_held, "held playing", 5000),
+    uit_wheel("nextside", 0, 1, 0),
+    uit_wait(uit_held, "held with the mouse on the right side", 5000),
+    uit_do(uit_lp_mark),
+    uit_click("nextside"),
+    uit_wait(uit_lp_other, "a click on the right side plays the next clip", 20000),
+    uit_wheel("prevside", 0, 1, 0),
+    uit_wait(uit_held, "held with the mouse on the left side", 5000),
+    uit_click("video"),
+    uit_wait(uit_lp_paused, "a click in the middle pauses", 3000),
+    uit_wait(uit_held, "held paused", 5000),
+    uit_key(ImGuiKey_RightArrow),
+    uit_wait(uit_lp_knob_moving, "the seek bar's knob eases after a jump", 1000),
+    uit_wait(uit_lp_knob_landed, "and lands on the playhead", 2000),
+    uit_key(ImGuiKey_Period), uit_settle(500),
+    uit_key(ImGuiKey_Period), uit_settle(500),
+    uit_wheel("video", 1, 3, 0),
+    uit_wait(uit_lp_zoom_moving, "the picture's zoom eases", 1000),
+    uit_wait(uit_lp_zoom_landed, "and lands", 2000),
+    uit_wait(uit_held, "held zoomed", 5000),
+    uit_rclick("video"), uit_settle(500),
+    uit_click("Reset zoom"),
+    uit_wait(uit_lp_zoom_moving, "Reset zoom eases out", 1000),
+    uit_wait(uit_lp_zoom_landed, "and lands on the whole picture", 2000),
+    uit_do(uit_lp_mark),
+    uit_click("prevside"),
+    uit_wait(uit_lp_other, "a click on the left side plays the clip before", 20000),
+    uit_wait(uit_held, "held back on the first clip", 5000),
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -1595,6 +1648,7 @@ static const struct {
     {"ready", UIT_READY},
     {"pages", UIT_PAGES},
     {"library", UIT_LIBRARY},
+    {"lib-player", UIT_LIB_PLAYER},
     {"menus", UIT_MENUS},
     {"editor", UIT_EDITOR},
     {"save-panel", UIT_SAVE_PANEL},

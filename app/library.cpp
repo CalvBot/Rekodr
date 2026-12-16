@@ -5701,6 +5701,55 @@ static void lib_view_reset()
     g_lib_view_cx = g_lib_view_cy = 0.5f;
 }
 
+// The zoom as drawn, easing to the real one (g_lib_view_*) as the Timeline's view does
+static f32 g_lib_shown_z = 1, g_lib_shown_cx = 0.5f, g_lib_shown_cy = 0.5f;
+
+static void lib_view_snap()
+{
+    g_lib_shown_z = g_lib_view_z;
+    g_lib_shown_cx = g_lib_view_cx;
+    g_lib_shown_cy = g_lib_view_cy;
+}
+
+// One frame's step of the zoom drawn toward the real one, a fast ease-out (about 75 ms to 95%). The part shown keeps
+// the point it zooms around in its place and changes size by even ratios; it lands when under half a pixel off, the
+// picture pw x ph pixels. Wheel ticks move the real zoom, so they stack.
+static bool lib_view_easing()
+{
+    return g_lib_shown_z != g_lib_view_z || g_lib_shown_cx != g_lib_view_cx || g_lib_shown_cy != g_lib_view_cy;
+}
+
+static void lib_view_ease(f32 pw, f32 ph)
+{
+    f32 dt = ImGui::GetIO().DeltaTime;
+    if (dt > 1 / 50.f) dt = 1 / 50.f; // the first frame after a quiet wait eases from where it was
+    f64 k = 1 - exp(-(f64)dt / 0.025);
+    f64 s0 = 1.0 / g_lib_shown_z, s1 = 1.0 / g_lib_view_z; // how much of the frame shows across
+    f64 a0[2] = {g_lib_shown_cx - s0 / 2, g_lib_shown_cy - s0 / 2};
+    f64 a1[2] = {g_lib_view_cx - s1 / 2, g_lib_view_cy - s1 / 2};
+    f64 px[2] = {pw > 1 ? pw : 1, ph > 1 ? ph : 1};
+    bool landed = fabs(s1 - s0) / s1 * fmax(px[0], px[1]) < 0.5;
+    for (i32 i = 0; i < 2; i++)
+        if (fabs(a1[i] - a0[i]) / s1 * px[i] >= 0.5) landed = false;
+    if (landed) {
+        lib_view_snap();
+        return;
+    }
+    // where the still point sits across the part shown, on each axis; a move with it far outside goes evenly
+    f64 f[2];
+    bool still = s0 != s1;
+    for (i32 i = 0; i < 2; i++) {
+        f[i] = still ? (a1[i] - a0[i]) / (s0 - s1) : 0;
+        if (fabs(f[i] - 0.5) > 1.5) still = false;
+    }
+    f64 sz = still ? exp(log(s0) + (log(s1) - log(s0)) * k) : s0 + (s1 - s0) * k, a[2];
+    for (i32 i = 0; i < 2; i++) a[i] = still ? a0[i] + f[i] * s0 - f[i] * sz : a0[i] + (a1[i] - a0[i]) * k;
+    g_lib_shown_z = (f32)(1 / sz);
+    g_lib_shown_cx = (f32)(a[0] + sz / 2);
+    g_lib_shown_cy = (f32)(a[1] + sz / 2);
+    ui_wake(2);
+}
+
 static TrackKind ed_track_kind(const char *title, i32 slot); // editor.cpp
 
 // What plays for the ticked tracks in `mask` (one bit per audio track, 0 = all ticked). The file's own tracks come
@@ -5970,14 +6019,35 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
     dl->AddRectFilled(pos, ImVec2(pos.x + area.x, pos.y + area.y), IM_COL32(0, 0, 0, 255), kit_px(10));
     ImVec2 a, b;
     player_fit(p, pos, area, &a, &b);
-    ImGui::InvisibleButton("video", area);
-    bool over_pic = ImGui::IsItemHovered();
     ImGuiIO &vio = ImGui::GetIO();
     if (g_lib_view_gen != p.gen) {
         lib_view_reset();
+        lib_view_snap();
         g_lib_view_gen = p.gen;
     }
     f32 pw = b.x - a.x, ph = b.y - a.y;
+    // Previous and next: a tall strip down each side of the area, before the picture's own button so it takes the
+    // clicks there; the middle plays and pauses. Only where there is one to go to.
+    i32 to_clip[2] = {lib_playing_next(-1), lib_playing_next(1)};
+    f32 strip_w = floorf(area.x * 0.15f);
+    i32 side_hot = -1, side_click = -1;
+    bool side_held = false;
+    for (i32 side = 0; side < 2; side++) {
+        if (to_clip[side] < 0) continue;
+        ImGui::SetCursorScreenPos(ImVec2(side ? pos.x + area.x - strip_w : pos.x, pos.y));
+        ImGui::InvisibleButton(side ? "##nextside" : "##prevside", ImVec2(strip_w, area.y));
+        uit_item(side ? "##nextside" : "##prevside");
+        if (ImGui::IsItemHovered()) side_hot = side;
+        if (ImGui::IsItemActive()) side_held = true;
+        if (ImGui::IsItemDeactivated() && !g_lib_view_pan && ImGui::IsItemHovered()) side_click = side;
+        if (ImGui::IsItemDeactivated()) g_lib_view_pan = false;
+        kit_tip(side ? "Next clip" : "Previous clip", side ? "Page Down" : "Page Up");
+    }
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::InvisibleButton("video", area);
+    uit_item("video");
+    bool over_pic = ImGui::IsItemHovered() || side_hot >= 0;
+    bool active = ImGui::IsItemActive() || side_held;
     if (over_pic && vio.MouseWheel != 0 && pw > 0 && ph > 0) {
         f32 hs = 0.5f / g_lib_view_z;
         f32 mx = ImClamp((vio.MousePos.x - a.x) / pw, 0.f, 1.f), vy = ImClamp((vio.MousePos.y - a.y) / ph, 0.f, 1.f);
@@ -5989,13 +6059,19 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
         g_lib_view_cy = fy + hs - vy * 2 * hs;
         lib_view_clamp();
     }
-    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, kit_px(4))) {
+    if (active && ImGui::IsMouseDragging(ImGuiMouseButton_Left, kit_px(4))) {
+        if (!g_lib_view_pan) { // a pan takes the zoom from where it's drawn and moves it 1:1
+            g_lib_view_z = g_lib_shown_z;
+            g_lib_view_cx = g_lib_shown_cx;
+            g_lib_view_cy = g_lib_shown_cy;
+        }
         g_lib_view_pan = true;
         if (g_lib_view_z > 1 && pw > 0 && ph > 0) {
             f32 hs = 0.5f / g_lib_view_z;
             g_lib_view_cx -= vio.MouseDelta.x / pw * 2 * hs;
             g_lib_view_cy -= vio.MouseDelta.y / ph * 2 * hs;
             lib_view_clamp();
+            lib_view_snap();
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
         }
     }
@@ -6003,8 +6079,19 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
         if (!g_lib_view_pan && over_pic) player_toggle(&p);
         g_lib_view_pan = false;
     }
-    f32 vhs = 0.5f / g_lib_view_z;
-    player_draw(p, a, b, ImVec2(g_lib_view_cx - vhs, g_lib_view_cy - vhs), ImVec2(g_lib_view_cx + vhs, g_lib_view_cy + vhs));
+    lib_view_ease(pw, ph);
+    f32 vhs = 0.5f / g_lib_shown_z;
+    ImVec2 uv0(g_lib_shown_cx - vhs, g_lib_shown_cy - vhs), uv1(g_lib_shown_cx + vhs, g_lib_shown_cy + vhs);
+    player_draw(p, a, b, uv0, uv1);
+    // The arrows: modest, faint at rest, clearer over their strip, at the middle of the area's sides
+    for (i32 side = 0; side < 2; side++) {
+        if (to_clip[side] < 0) continue;
+        f32 r = kit_px(22), cx = side ? pos.x + area.x - strip_w / 2 : pos.x + strip_w / 2, cy = pos.y + area.y / 2;
+        bool hot = side_hot == side;
+        dl->AddCircleFilled(ImVec2(cx, cy), r, IM_COL32(0, 0, 0, hot ? 150 : 70));
+        kit_icon_at(dl, ImVec2(cx, cy), IM_COL32(255, 255, 255, hot ? 235 : 90), side ? ICON_RIGHT : ICON_LEFT);
+    }
+    if (side_click >= 0) lib_play_next(side_click ? 1 : -1);
     if (g_lib_frame_ask && p.frame_ready) {
         g_lib_frame_ask = false;
         g_lib_view_z = 2;
@@ -6023,7 +6110,7 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
     kit_popup_style_pop();
 }
 
-// The controls' left end: previous, back, play, forward, next, the speed and the time. Returns whether the speed
+// The controls' left end: back, play, forward, the speed and the time. Returns whether the speed
 // chip was clicked.
 static bool lib_player_controls(ImVec2 r0, f32 fh)
 {
@@ -6032,33 +6119,26 @@ static bool lib_player_controls(ImVec2 r0, f32 fh)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 pad = 0, y = r0.y;
     ImGui::SetCursorScreenPos(ImVec2(r0.x + pad, y));
-    i32 prev_clip = lib_playing_next(-1), next_clip = lib_playing_next(1);
-    kit_next_tip("Previous clip", "Page Up");
-    if (kit_icon_button(ICON_START, "##prevclip", KIT_GHOST, prev_clip >= 0)) lib_play_next(-1);
-    ImGui::SameLine(0, kit_px(2));
-    kit_next_tip("Back 10 s", "Shift+Left");
+    kit_next_tip("Back 10 s\nBack 5 s", "Shift+Left\nLeft");
     if (kit_icon_button(ICON_BACK10, "##back10", KIT_GHOST)) player_seek(&p, p.pos - 10);
     ImGui::SameLine(0, kit_px(2));
     if (kit_icon_button(p.paused ? ICON_PLAY : ICON_PAUSE, "##play", KIT_GHOST)) player_toggle(&p);
-    kit_tip(p.paused ? "Play" : "Pause", "Space");
+    kit_tip(p.paused ? "Play\nStep a frame" : "Pause\nStep a frame", "Space\n, or .");
     ImGui::SameLine(0, kit_px(2));
-    kit_next_tip("Forward 30 s", "Shift+Right");
+    kit_next_tip("Forward 30 s\nForward 5 s", "Shift+Right\nRight");
     if (kit_icon_button(ICON_FWD30, "##fwd30", KIT_GHOST)) player_seek(&p, p.pos + 30);
-    ImGui::SameLine(0, kit_px(2));
-    kit_next_tip("Next clip", "Page Down");
-    if (kit_icon_button(ICON_NEXT, "##nextclip", KIT_GHOST, next_clip >= 0)) lib_play_next(1);
     // Speed: one chip that steps through the speeds.
     f32 rate = p.rate > 0 ? p.rate : 1;
     char rl[16];
     snprintf(rl, sizeof rl, "%gx##rate", rate);
     ImGui::SameLine(0, kit_px(2));
     bool step_rate = kit_button(rl, KIT_GHOST, ImVec2(kit_px(46), 0));
-    kit_tip("Speed", "Shift+. / Shift+,");
+    kit_tip("Speed", "Shift+. or Shift+,");
     char t1[32], t2[32], tm[80];
     fmt_time(p.pos, t1, sizeof t1);
     fmt_time(p.duration > 0 ? p.duration : lib.playing.info.duration, t2, sizeof t2);
     snprintf(tm, sizeof tm, "%s / %s", t1, t2);
-    f32 time_x = r0.x + pad + 5 * fh + kit_px(46) + 5 * kit_px(2) + kit_px(10);
+    f32 time_x = r0.x + pad + 3 * fh + kit_px(46) + 3 * kit_px(2) + kit_px(10);
     ImVec2 ts = ImGui::CalcTextSize(tm);
     dl->AddText(ImVec2(time_x, floorf(y + (fh - ts.y) / 2)), col32(COL_DIM), tm);
     return step_rate;
@@ -6129,6 +6209,7 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
         g_lib_muted = false;
         vol_changed = true;
     }
+    kit_tip("Volume\nMute", "\nM");
     if (p.loaded && (tracks_changed || vol_changed || g_lib_sound_gen != p.gen || g_lib_volume_gen != p.gen)) {
         // The Mix, or the tracks picked, each at the volume
         i32 list[MEDIA_MAX_TRACKS];

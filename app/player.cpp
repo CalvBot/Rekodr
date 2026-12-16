@@ -1080,9 +1080,26 @@ static bool scrub_bar(const char *id, Player *p, f32 width, f32 height, f32 inse
         p->scrubbing = false;
         player_seek(p, p->pos); // the exact frame where it was let go
     }
+    // The knob as drawn eases to the playhead after a jump (a click, a key), as the Timeline's does, about 75 ms to
+    // 95%. It follows a drag and playing 1:1, and shows where it is when the bar wasn't drawn last frame.
+    i32 fc = ImGui::GetFrameCount();
+    bool dragged = held && ImGui::IsMouseDragging(ImGuiMouseButton_Left, kit_px(3));
+    if (dragged || !p->paused || p->shown_frame != fc - 1 || !(dur > 0)) {
+        p->shown_pos = p->pos;
+    } else {
+        f32 dt = ImGui::GetIO().DeltaTime;
+        if (dt > 1 / 50.f) dt = 1 / 50.f; // the first frame after a quiet wait eases from where it was
+        f64 d = p->pos - p->shown_pos, k = 1 - exp(-(f64)dt / 0.025);
+        if (fabs(d) / dur * len < 0.5) p->shown_pos = p->pos;
+        else {
+            p->shown_pos += d * k;
+            ui_wake(2);
+        }
+    }
+    p->shown_frame = fc;
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 cy = floorf(a.y + height * 0.5f), th = kit_px(hot ? 6.f : 4.f);
-    f32 frac = dur > 0 ? (f32)(p->pos / dur) : 0;
+    f32 frac = dur > 0 ? (f32)(p->shown_pos / dur) : 0;
     if (frac > 1) frac = 1;
     f32 kx = x0 + len * frac;
     dl->AddRectFilled(ImVec2(x0, cy - th / 2), ImVec2(x1, cy + th / 2), col32(COL_HOVER), th);
