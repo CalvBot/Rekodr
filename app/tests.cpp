@@ -4742,7 +4742,6 @@ TEST(test_setup_code)
     }
 }
 
-// Odd art: no game is picked at first, and a pick stays on its game when the list is made again in a new order.
 TEST(test_help_snapshot)
 {
     // A help snapshot carries the setup, the log's end and the reports, with none of the player's names in it
@@ -4817,6 +4816,7 @@ TEST(test_help_snapshot)
     g_app.paths.config_dir = keep_config;
 }
 
+// Odd art: no game is picked at first, and a pick stays on its game when the list is made again in a new order.
 TEST(test_art_pick)
 {
     const char *keys[] = {"d1", "s2", "d3"};
