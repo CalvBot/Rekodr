@@ -6853,7 +6853,6 @@ static void screen_timeline()
         u32 l = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10 * 6 / 10;
         return (l << 16) | (l << 8) | l;
     };
-    bool compact = line_h < 24 * s; // names in the small font
     f32 lane_in = ImMax(floorf(1 * s), 1.0f); // rows 2 px apart
 
     // What's been saved from here: sessions under, clips over them. A click on one selects it.
@@ -7225,8 +7224,9 @@ static void screen_timeline()
     else if (tl.drag == TL_DRAG_SEEK) pill_t = tl.playhead_us;
     else if (tl.drag == TL_DRAG_NEW && tl.dragged) pill_t = mouse_frame;
 
-    // --- Track names on the left. A column too narrow for them shows each row's icon alone, centred, its name on
-    // hover (a tooltip, so it follows the Tooltips switch).
+    // --- Track names on the left, all in the small font whatever the row's height, centred and clipped to their row.
+    // A column too narrow for them shows each row's icon alone, centred, its name on hover (a tooltip, so it follows
+    // the Tooltips switch).
     f32 tx = origin.x + 18 * s, th = ImGui::GetTextLineHeight();
     f32 name_w = c.x0 - 16 * s - tx;
     bool narrow = label_w < 90 * s;
@@ -7258,15 +7258,19 @@ static void screen_timeline()
             const Layer &l = g_tl_data.heads[k];
             f32 y = y_data + data_top[k], row_h = data_top[k + 1] - data_top[k];
             glyph(y, row_h, l.kind == LAYER_SPANS ? ICON_WINDOW : l.kind == LAYER_TEXT ? ICON_CHAT : ICON_SLIDERS);
-            if (!narrow)
+            if (!narrow) {
+                dl->PushClipRect(ImVec2(origin.x, y), ImVec2(c.x0, y + row_h), true);
                 text_clipped(dl, ImVec2(tx + 22 * s, floorf(y + (row_h - sh) / 2)), name_w - 22 * s,
                              col32(COL_DIM), l.label);
+                dl->PopClipRect();
+            }
             row_tip(y, row_h, l.label);
         }
+        if (!narrow)
+            dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - sh) / 2)),
+                        col32(video_hot ? COL_TEXT : COL_DIM), "Video");
         ImGui::PopFont();
         if (!narrow) {
-            dl->AddText(ImVec2(tx + 22 * s, floorf(y_video + (video_h - th) / 2)),
-                        col32(video_hot ? COL_TEXT : COL_DIM), "Video");
             f32 csz = floorf(ImMin(20 * s, video_h - 2 * s));
             kit_icon_at(dl, ImVec2(vx1 - csz / 2, y_video + video_h / 2), col32(video_hot ? COL_TEXT : COL_FAINT),
                         ICON_DOWN, 14 * s);
@@ -7329,11 +7333,13 @@ static void screen_timeline()
         }
         f32 nw = 0;
         if (!narrow) {
-            if (compact) ImGui::PushFont(g_font_small);
+            ImGui::PushFont(g_font_small);
             f32 nh = ImGui::GetTextLineHeight(), ny = floorf(y + (line_h - nh) / 2);
             nw = ImMin(ImGui::CalcTextSize(name).x, text_w);
+            dl->PushClipRect(ImVec2(origin.x, ImMax(y, y_snd)), ImVec2(c.x0, ImMin(y + line_h, y_bottom)), true);
             text_clipped(dl, ImVec2(tx + 22 * s, ny), text_w, col32(quiet ? COL_FAINT : COL_DIM), name);
-            if (compact) ImGui::PopFont();
+            dl->PopClipRect();
+            ImGui::PopFont();
         }
         // A click on the icon and name (narrow, the icon's place) mutes the lane while the timeline plays, or turns
         // it back on. Alt+click solos it or takes its solo off, so several can be soloed; Alt+double-click takes
