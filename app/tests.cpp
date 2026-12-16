@@ -4387,7 +4387,8 @@ TEST(test_telemetry)
 }
 
 // The GPU report: armed by a monitor on a second GPU or an encoder giving way, a minute of play counted, and its
-// fields and log line say what was used; nothing goes before a minute, and it goes once
+// fields and log line say what was used; nothing goes before a minute, and it goes once. It keeps the one look at
+// each GPU, so Options using that look up doesn't make it start another.
 TEST(test_gpu_report)
 {
     auto keep = g_gpur;
@@ -4399,9 +4400,12 @@ TEST(test_gpu_report)
     str_set(g_sysinfo.gpus, "GPU 0: Intel(R) UHD Graphics (8086:9bc4), driver 31.0, 128 MB, 1 monitor\n"
                             "GPU 1: NVIDIA GeForce RTX 3060 Laptop GPU (10de:2520), driver 32.0, 6000 MB, "
                             "0 monitors\n");
-    T(gpu_report_gpus() == 2);
+    T(gpu_report_gpus() == 0); // no look taken yet
     gpu_report_started("h264_nvenc", "wgc", 2, "auto", false);
-    T(g_gpur.armed && g_gpur.gpu == 2);
+    T(g_gpur.armed && g_gpur.gpu == 2 && gpu_report_gpus() == 2);
+    g_sysinfo.state = SYSINFO_IDLE; // Copy system info used the look and let it go
+    gpu_report_tick();
+    T(g_sysinfo.state == SYSINFO_IDLE && gpu_report_gpus() == 2);
     gpu_report_pace("10000|10000|598|2");
     gpu_report_pace("10000|10000|600|0");
     gpu_report_fallback("h264_amf failed 3 times (no device); recording with h264_nvenc");
@@ -4417,11 +4421,15 @@ TEST(test_gpu_report)
     g_gpur.started -= GPU_REPORT_LATEST_MS;
     gpu_report_tick();
     T(g_gpur.done);
-    // One GPU, the encoder as set and no fallback: nothing to report
+    // One GPU and Windows' software renderer, the encoder as set and no fallback: nothing to report
     g_gpur = {};
-    str_set(g_sysinfo.gpus, "GPU 0: NVIDIA GeForce RTX 4070 (10de:2786), driver 32.0, 12000 MB, 2 monitors\n");
+    g_sysinfo.state = SYSINFO_DONE;
+    str_set(g_sysinfo.gpus, "GPU 0: NVIDIA GeForce RTX 4070 (10de:2786), driver 32.0, 12000 MB, 2 monitors\n"
+                            "GPU 1: Microsoft Basic Render Driver (Microsoft 1414:008c), driver unknown, 0 MB, "
+                            "0 monitors, Windows' software renderer\n");
     gpu_report_started("h264_nvenc", "wgc", 0, "h264_nvenc", false);
     g_gpur.started -= GPU_REPORT_LATEST_MS;
+    T(gpu_report_gpus() == 1);
     gpu_report_tick();
     T(!g_gpur.armed && !g_gpur.done);
     str_set(g_sysinfo.gpus, gpus);

@@ -18,15 +18,37 @@ static struct {
     char why[400];           // REC_CPU_FALLBACK's reason
     i64  wall_ms, frames, drops; // REC_PACE windows over the first minute
     i32  save;               // the first save after it: 0 none yet, 1 opens with video, -1 doesn't
+    bool have_gpus;          // `gpus` holds the run's one look at each GPU
+    char gpus[sizeof g_sysinfo.gpus];
 } g_gpur;
 
-// GPUs Windows lists (sysinfo_gpus' "GPU n:" lines), 0 before the look is done
+// The look at each GPU, taken once a run: started if none is under way, kept here when done. Options' buttons use
+// the same look and then let it go, so the report keeps its own copy and never asks for another.
+static void gpu_report_look()
+{
+    if (g_gpur.have_gpus) return;
+    if (g_sysinfo.state == SYSINFO_DONE) {
+        str_set(g_gpur.gpus, g_sysinfo.gpus);
+        g_gpur.have_gpus = true;
+    } else {
+        sysinfo_start();
+    }
+}
+
+// GPUs Windows lists (sysinfo_gpus' "GPU n:" lines), 0 before the look is done. Windows' software renderer, which
+// every PC lists, isn't one.
 static i32 gpu_report_gpus()
 {
-    if (g_sysinfo.state != SYSINFO_DONE) return 0;
+    if (!g_gpur.have_gpus) return 0;
     i32 n = 0;
-    for (const char *p = g_sysinfo.gpus; (p = strstr(p, "GPU ")) != 0; p += 4)
-        if (p == g_sysinfo.gpus || p[-1] == '\n') n++;
+    for (const char *p = g_gpur.gpus; *p;) {
+        const char *e = strchr(p, '\n');
+        i32 len = e ? (i32)(e - p) : (i32)strlen(p);
+        static const char soft[] = ", Windows' software renderer";
+        bool is_soft = len >= (i32)sizeof soft - 1 && !memcmp(p + len - (sizeof soft - 1), soft, sizeof soft - 1);
+        if (!strncmp(p, "GPU ", 4) && !is_soft) n++;
+        p += len + (e ? 1 : 0);
+    }
     return n;
 }
 
@@ -41,7 +63,7 @@ static void gpu_report_started(const char *encoder, const char *capture, i32 gpu
     g_gpur.gave_way |= gave_way;
     g_gpur.started = GetTickCount64();
     g_gpur.wall_ms = g_gpur.frames = g_gpur.drops = 0;
-    sysinfo_start(); // the GPUs, once
+    gpu_report_look();
     if (gpu > 0 || g_gpur.gave_way) g_gpur.armed = true;
 }
 
@@ -85,8 +107,8 @@ static void gpu_report_text(char *json, i32 json_cap, char *line, i32 line_cap)
     i32 target = c.fps;
     f64 fps = g_gpur.wall_ms > 0 ? g_gpur.frames * 1000.0 / g_gpur.wall_ms : -1;
     const char *save = g_gpur.save > 0 ? "opens with video" : g_gpur.save < 0 ? "doesn't open" : "none yet";
-    char gpus[sizeof g_sysinfo.gpus], gpus_json[sizeof g_sysinfo.gpus * 2];
-    str_set(gpus, g_sysinfo.gpus);
+    char gpus[sizeof g_gpur.gpus], gpus_json[sizeof g_gpur.gpus * 2];
+    str_set(gpus, g_gpur.gpus);
     i32 k = 0;
     for (const char *s = gpus; *s && k < (i32)sizeof gpus_json - 3; s++) { // one string, lines joined by "; "
         if (*s == '\n') {
@@ -126,9 +148,9 @@ static void gpu_report_text(char *json, i32 json_cap, char *line, i32 line_cap)
 static void gpu_report_tick()
 {
     if (g_gpur.done || !g_gpur.started) return;
-    if (g_sysinfo.state == SYSINFO_IDLE) sysinfo_start(); // looked at again after Copy system info took it
+    gpu_report_look();
     if (!g_gpur.armed && gpu_report_gpus() >= 2) g_gpur.armed = true;
-    if (!g_gpur.armed || g_sysinfo.state != SYSINFO_DONE) return;
+    if (!g_gpur.armed || !g_gpur.have_gpus) return;
     u64 age = GetTickCount64() - g_gpur.started;
     if (age < GPU_REPORT_WAIT_MS || (!g_gpur.save && age < GPU_REPORT_LATEST_MS)) return;
     g_gpur.done = true;

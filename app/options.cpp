@@ -482,7 +482,7 @@ static void opt_open_dir(Path dir)
 }
 
 // A small caption over a card: "VIDEO", "BUFFER".
-static bool opt_link_at(const char *id, ImVec2 at, const char *text);
+static bool opt_link_at(const char *id, ImVec2 at, const char *text, bool on = true);
 
 // A section's heading. With `link`, that link sits at the heading's right end, over the card's right edge; returns
 // whether it was clicked. While searching, the heading is drawn over the first row shown and the link isn't.
@@ -4113,17 +4113,18 @@ static void opt_read_cap_row()
     opt_row_end();
 }
 
-// A small underlined link in the dim small font at `at`; true when clicked.
-static bool opt_link_at(const char *id, ImVec2 at, const char *text)
+// A small underlined link in the dim small font at `at`; true when clicked. Greyed and not clickable unless `on`.
+static bool opt_link_at(const char *id, ImVec2 at, const char *text, bool on)
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 w = text_w(g_font_small, text), sh = g_font_small->FontSize;
     ImGui::SetCursorScreenPos(at);
-    bool clicked = ImGui::InvisibleButton(id, ImVec2(w, sh));
-    bool hot = ImGui::IsItemHovered();
+    bool clicked = ImGui::InvisibleButton(id, ImVec2(w, sh)) && on;
+    bool hot = on && ImGui::IsItemHovered();
     if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    opt_text_at(dl, g_font_small, at, hot ? COL_TEXT : COL_DIM, text, at.x + w + 1);
-    dl->AddLine(ImVec2(at.x, at.y + sh), ImVec2(at.x + w, at.y + sh), col32(hot ? COL_TEXT : COL_DIM, 0.5f));
+    u32 col = !on ? COL_FAINT : hot ? COL_TEXT : COL_DIM;
+    opt_text_at(dl, g_font_small, at, col, text, at.x + w + 1);
+    dl->AddLine(ImVec2(at.x, at.y + sh), ImVec2(at.x + w, at.y + sh), col32(col, 0.5f));
     return clicked;
 }
 
@@ -7632,7 +7633,7 @@ static void opt_help_row(LONG st, bool *send_asked, bool *look_asked)
                                            : "An ID for Discord, kept 30 days. No keys or names. ";
     f32 sx = g_row.x0 + text_w(g_font_small, sub);
     opt_text_at(dl, g_font_small, ImVec2(g_row.x0, ty + nh + dp(3)), COL_DIM, sub, sx);
-    if (opt_link_at("##helplook", ImVec2(sx, ty + nh + dp(3)), "What's included") && st == SYSINFO_IDLE) {
+    if (opt_link_at("##helplook", ImVec2(sx, ty + nh + dp(3)), "What's included", st != SYSINFO_LOOKING)) {
         dev_click("help code", "what's included");
         *look_asked = true;
         sysinfo_start();
@@ -7642,7 +7643,7 @@ static void opt_help_row(LONG st, bool *send_asked, bool *look_asked)
                         : shown                ? "Copied##helpcode"
                         : as_text              ? "Copy as text##helpcode"
                                                : "Get code##helpcode";
-    if (kit_button(label, KIT_SECONDARY, ImVec2(bw, 0), st == SYSINFO_IDLE && hs != 1)) {
+    if (kit_button(label, KIT_SECONDARY, ImVec2(bw, 0), st != SYSINFO_LOOKING && hs != 1)) {
         dev_click("help code", as_text ? "copy text" : "get");
         *send_asked = true;
         sent_at = 0;
@@ -7656,13 +7657,14 @@ static void opt_general_troubleshooting(Config &c)
     opt_section("TROUBLESHOOTING");
     opt_card_begin();
     // System info and the setup code are copied once the look at each GPU (a worker's) is done, for whichever asked.
-    // The buttons keep their size.
+    // A look already done (the GPU report's) is used as it is; one is let go only after a click used it. While one
+    // runs, the buttons and What's included are greyed. The buttons keep their size.
     static u64 copied_at, code_at;
     static bool info_asked, code_asked, help_asked, look_asked;
     static i32 code_len; // the last code's length; over SETUP_CODE_FITS it isn't copied
     u64 now = GetTickCount64();
     LONG st = g_sysinfo.state;
-    if (st == SYSINFO_DONE) {
+    if (st == SYSINFO_DONE && (info_asked || code_asked || help_asked || look_asked)) {
         if (info_asked) {
             static char text[6144];
             sysinfo_text(text, sizeof text);
@@ -7707,7 +7709,7 @@ static void opt_general_troubleshooting(Config &c)
     const char *code_label = code_asked ? "Copying##setupcode" : too_long ? "Too long##setupcode"
                              : code_shown                         ? "Copied##setupcode"
                                                                   : "Copy##setupcode";
-    if (kit_button(code_label, KIT_SECONDARY, ImVec2(cw, 0), st == SYSINFO_IDLE)) {
+    if (kit_button(code_label, KIT_SECONDARY, ImVec2(cw, 0), st != SYSINFO_LOOKING)) {
         dev_click("setup code", "copy");
         code_asked = true;
         code_at = 0;
@@ -7732,7 +7734,7 @@ static void opt_general_troubleshooting(Config &c)
     f32 sw = text_w(g_font, "Copying") + dp(32);
     opt_row_begin("System info", "Each GPU, its driver and what it records and plays, for a bug report", sw);
     const char *label = info_asked ? "Copying##sysinfo" : copied ? "Copied##sysinfo" : "Copy##sysinfo";
-    if (kit_button(label, KIT_SECONDARY, ImVec2(sw, 0), st == SYSINFO_IDLE)) {
+    if (kit_button(label, KIT_SECONDARY, ImVec2(sw, 0), st != SYSINFO_LOOKING)) {
         dev_click("system info", "copy");
         info_asked = true;
         sysinfo_start();
