@@ -5000,9 +5000,9 @@ TEST(test_discord_clip_tracks)
                          "0:all_copy"};
     for (const char *r : raw) str_set(m.tracks[m.track_count++], r);
     lib_discord_tracks(&m);
-    T(m.track_count == 4 && edit_has_mix(m) && !strcmp(m.tracks[1], "test_user (chat)"));
-    T(!strcmp(m.tracks[2], "222222222222222222 (chat)") && !strcmp(m.tracks[3], "Application"));
-    T(ed_track_kind(m.tracks[1], 1) == KIND_CHAT);
+    T(m.track_count == 4 && edit_has_mix(m) && !strcmp(m.tracks[1], "test_user"));
+    T(!strcmp(m.tracks[2], "222222222222222222") && !strcmp(m.tracks[3], "Application") && !strcmp(m.kinds, "xcca"));
+    T(ed_track_kind(m, 1) == KIND_CHAT && ed_track_kind(m, 3) == KIND_APP);
     MediaInfo again = m;
     lib_discord_tracks(&again); // as a cache written with these names is read: the same
     T(!memcmp(&again, &m, sizeof m));
@@ -8724,7 +8724,7 @@ TEST(test_quality)
 
 // Each mic track gets its device's sound before the Mix takes it; "<track> (raw)" is that mic as recorded, on its
 // own, in no Mix, and left out of the editor's tracks. Only the main mic is in the Mix; the others are
-// "<track> (extra)", on their own like the raw ones.
+// extra ones (kind e), on their own like the raw ones.
 TEST(test_mic_tracks)
 {
     static AudioStreamInfo st[3];
@@ -8790,7 +8790,9 @@ TEST(test_mic_tracks)
     w->cfg.mic_sounds[1].bands[2] = 4;
     make_tracks(w);
     T(w->track_count == 4 && w->stream_track[1] == 1 && w->stream_track[2] == 3);
-    T(!strcmp(w->tracks[1].title, "RODE AI-1 (extra)") && !strcmp(w->tracks[2].title, "RODE AI-1 (extra) (raw)") &&
+    T(!strcmp(w->tracks[1].title, "RODE AI-1") && !strcmp(w->tracks[2].title, "RODE AI-1 (raw)") &&
+      track_kind_letter(w->tracks[1]) == 'e' && track_kind_letter(w->tracks[2]) == 'r' &&
+      track_kind_letter(w->tracks[0]) == 'm' && track_kind_letter(w->tracks[3]) == 'a' &&
       w->tracks[2].raw && w->tracks[2].raw_of == 1 && w->tracks[1].extra && !w->tracks[0].extra);
     make_graph(w, 10000000, false);
     T(strstr(w->graph, "[u1]asplit=2[v1][r1];\n[v1]equalizer=f=1000:t=q:w=1:g=4.0[t1]") != 0);
@@ -8802,7 +8804,7 @@ TEST(test_mic_tracks)
     // The RODE as the main mic: the Mic is the extra one
     str_set(w->cfg.primary_mic, "{DEV}.{RODE}");
     make_tracks(w);
-    T(!strcmp(w->tracks[0].title, "Mic (extra)") && w->tracks[0].extra && !strcmp(w->tracks[1].title, "RODE AI-1"));
+    T(!strcmp(w->tracks[0].title, "Mic") && w->tracks[0].extra && !strcmp(w->tracks[1].title, "RODE AI-1"));
     make_graph(w, 10000000, false);
     T(strstr(w->graph, "[m1][m3]amix=inputs=2:") != 0 && strstr(w->graph, "[m0]") == 0);
 
@@ -8826,12 +8828,24 @@ TEST(test_mic_tracks)
     m = {};
     m.track_count = 5;
     str_set(m.tracks[0], "Mix"), str_set(m.tracks[1], "Mic"), str_set(m.tracks[2], "Mic (raw)");
-    str_set(m.tracks[3], "Game (game)"), str_set(m.tracks[4], "RODE AI-1 (raw)");
+    str_set(m.tracks[3], "Game"), str_set(m.tracks[4], "RODE AI-1 (raw)");
+    str_set(m.kinds, "xmrgr");
     i32 tracks[MEDIA_MAX_TRACKS];
     T(ed_tracks(m, tracks, MEDIA_MAX_TRACKS) == 2 && tracks[0] == 1 && tracks[1] == 3);
     T(track_is_spare(m, 2) && track_is_spare(m, 4) && !track_is_spare(m, 1));
-    str_set(m.tracks[4], "RODE AI-1 (extra)");
+    str_set(m.tracks[4], "RODE AI-1"), m.kinds[4] = 'e';
     T(track_is_spare(m, 4) && ed_tracks(m, tracks, MEDIA_MAX_TRACKS) == 2);
+    m.kinds[0] = 0; // a file that doesn't say: nothing is spare
+    T(!track_is_spare(m, 4) && !track_is_spare(m, 2));
+
+    // An edit's comment says the kinds of what it puts out
+    char c[128];
+    comment_with_kinds("rekodr; games=a.exe; kinds=xmrgr", "xmg", c, sizeof c);
+    T(!strcmp(c, "rekodr; games=a.exe; kinds=xmg"));
+    comment_with_kinds("rekodr; games=a.exe; kinds=xmrgr", "", c, sizeof c);
+    T(!strcmp(c, "rekodr; games=a.exe"));
+    comment_with_kinds("made elsewhere", "xm", c, sizeof c);
+    T(!strcmp(c, "made elsewhere"));
 }
 
 // Clip audio: the Mix takes the kinds of track picked, the mics in it before or after their sound, and "Main track
@@ -9846,12 +9860,15 @@ TEST(test_social_copy_size)
     g_app.config = keep;
 }
 
-// The editor's lanes: a track's kind from its title, and waveforms read only where a chunk is measured.
+// The editor's lanes: a track's kind as its file says, and waveforms read only where a chunk is measured.
 TEST(test_wave_chunks)
 {
-    T(ed_track_kind("sam (chat)", 2) == KIND_CHAT && ed_track_kind("Overwatch (game)", 3) == KIND_GAME);
-    T(ed_track_kind("Mic", 1) == KIND_MIC && ed_track_kind("Brave Browser", 4) == KIND_APP);
-    T(ed_track_kind("Mix", EDIT_MASTER) == KIND_MIX);
+    MediaInfo k = {};
+    k.track_count = 5;
+    str_set(k.kinds, "xmcga");
+    T(ed_track_kind(k, 2) == KIND_CHAT && ed_track_kind(k, 3) == KIND_GAME);
+    T(ed_track_kind(k, 1) == KIND_MIC && ed_track_kind(k, 4) == KIND_APP && ed_track_kind(k, 0) == KIND_MIX);
+    T(ed_track_kind(k, EDIT_MASTER) == KIND_MIX && ed_track_kind(k, 9) == KIND_APP);
 
     // 25 s of one track: three chunks (10, 10 and 5 s), the middle one measured, loud at 15 s.
     wchar_t temp[MAX_PATH];
@@ -15065,7 +15082,8 @@ TEST(test_edit_xml)
     m.track_count = 3;
     str_set(m.tracks[0], "Mix");
     str_set(m.tracks[1], "Mic");
-    str_set(m.tracks[2], "Overwatch (game)");
+    str_set(m.tracks[2], "Overwatch");
+    str_set(m.kinds, "xmg");
     m.channels[0] = 2;
     m.channels[1] = 1;
     m.channels[2] = 2;

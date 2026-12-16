@@ -1000,7 +1000,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
         if (r) ImGui::PushClipRect(ImVec2(o.x, area0), ImVec2(bx1, area1), true);
         bool muted = t >= 0 && e.muted[t];
         const char *name = t >= 0 ? ed.item.info.tracks[t] : r ? "Webcam" : "Picture";
-        u32 kind_col = t >= 0 ? kind_rgb(ed_track_kind(name, t)) : r ? 0xb48cff : 0x6aa7ff;
+        u32 kind_col = t >= 0 ? kind_rgb(ed_track_kind(ed.item.info, t)) : r ? 0xb48cff : 0x6aa7ff;
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(bx0 - gap, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersLeft);
         dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersRight);
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_col, muted ? 70 : 220), round,

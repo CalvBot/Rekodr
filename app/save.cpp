@@ -121,6 +121,12 @@ struct Track {
     i32  rank;    // position in time played (most first); INT32_MAX for apps
 };
 
+// A track's kind as a file's comment says it (MediaInfo.kinds)
+static char track_kind_letter(const Track &t)
+{
+    return t.raw ? 'r' : t.extra ? 'e' : t.mic ? 'm' : t.chat ? 'c' : t.game ? 'g' : 'a';
+}
+
 struct SavePart { i64 from, to, delay; }; // one stretch of a stream used in one piece: us into the stream, delay
 
 struct SaveWork {
@@ -494,9 +500,10 @@ static MicSound track_sound(const SaveWork *w, const Track &tr)
 
 // Mic (Windows' default input), then one track per other input, then per app: chat apps and people (in order of
 // first sound), games (the one played most first), then the rest in order of first sound. Every stream of one device
-// or exe goes on its track. The main mic is primary_mic, else the first mic heard; every other mic track is
-// "<title> (extra)". Which tracks the Mix takes is the save's ClipAudio.mix. With mic_raw, each mic track heard whose
-// sound changes it has "<title> (raw)" after it.
+// or exe goes on its track, titled as the Timeline's row for it ("Mic", the input's name, the app's or the person's).
+// The main mic is primary_mic, else the first mic heard; every other mic track is an extra one. Which tracks the Mix
+// takes is the save's ClipAudio.mix. With mic_raw, each mic track heard whose sound changes it has "<title> (raw)"
+// after it. What kind each track is goes in the file's comment (track_kind_letter).
 static void make_tracks(SaveWork *w)
 {
     w->track_count = 1;
@@ -539,7 +546,7 @@ static void make_tracks(SaveWork *w)
                 display_name(w->cfg, st.exe, name, sizeof name);
                 tr->mono = tr->chat && w->cfg.voice_mono;
             }
-            snprintf(tr->title, sizeof tr->title, tr->game ? "%s (game)" : tr->chat ? "%s (chat)" : "%s", name);
+            snprintf(tr->title, sizeof tr->title, "%s", name);
             tr->rank = INT32_MAX;
             for (i32 g = 0; g < w->game_count; g++)
                 if (!strcmp(w->games[g].exe, st.exe)) { tr->rank = g; break; }
@@ -576,8 +583,6 @@ static void make_tracks(SaveWork *w)
     for (i32 t = 0; t < w->track_count; t++) {
         if (!w->tracks[t].mic || t == main) continue;
         w->tracks[t].extra = true;
-        size_t n = strlen(w->tracks[t].title);
-        snprintf(w->tracks[t].title + n, sizeof w->tracks[t].title - n, "%s", MIC_EXTRA_SUFFIX);
     }
     for (i32 t = 0; t < w->track_count; t++) {
         Track &tr = w->tracks[t];
@@ -1769,7 +1774,12 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         media_meta(&j, "title", "%s - %d %.3s %d %s", game, t.wDay, month_name(t.wMonth), t.wYear, hm);
         media_meta(&j, "genre", "%s", game);
         media_meta(&j, "description", "%s", names[0] ? names : GAME_DESKTOP);
-        media_meta(&j, "comment", "rekodr; games=%s", exes);
+        char kinds[MEDIA_MAX_TRACKS + 2] = "x"; // the Mix, then each track
+        for (i32 i = 0; i < own_tracks && i + 1 < (i32)sizeof kinds - 1; i++) {
+            kinds[i + 1] = track_kind_letter(w->tracks[i]);
+            kinds[i + 2] = 0;
+        }
+        media_meta(&j, "comment", "rekodr; games=%s; kinds=%s", exes, kinds);
         j.faststart = true;
         str_set(j.out_format, "mp4");
         j.out_path = part_path;
@@ -1999,18 +2009,29 @@ static f64 fade_gain(const EditRecord &e, f64 dur, i32 i, f64 s)
 // Whether a file has the Rekodr layout: track 1 is a Mix of the tracks after it.
 static bool edit_has_mix(const MediaInfo &m) { return m.track_count >= 2 && !strcmp(m.tracks[0], "Mix"); }
 
-// Whether track t of a Rekodr file is a mic as recorded ("<mic> (raw)"): kept for other editors, never in a Mix or the
-// editor's tracks.
-static bool title_ends(const char *s, const char *end)
-{
-    size_t n = strlen(s), k = strlen(end);
-    return n > k && !strcmp(s + n - k, end);
-}
+// Track t's kind letter (MediaInfo.kinds), 0 when the file doesn't say
+static char media_kind(const MediaInfo &m, i32 t) { return t >= 0 && t < (i32)strlen(m.kinds) ? m.kinds[t] : 0; }
 
 // A track of a Rekodr file that's in no Mix: a mic as recorded, or a mic other than the main one.
 static bool track_is_spare(const MediaInfo &m, i32 t)
 {
-    return edit_has_mix(m) && (title_ends(m.tracks[t], MIC_RAW_SUFFIX) || title_ends(m.tracks[t], MIC_EXTRA_SUFFIX));
+    char k = media_kind(m, t);
+    return edit_has_mix(m) && (k == 'r' || k == 'e');
+}
+
+// A Rekodr file's comment with its kinds part saying `kinds` (none when it's ""), for an edit whose sound streams
+// aren't the source's
+static void comment_with_kinds(const char *comment, const char *kinds, char *out, i32 cap)
+{
+    snprintf(out, cap, "%s", comment);
+    if (char *k = strstr(out, "; kinds=")) {
+        const char *rest = strchr(k + 2, ';');
+        memmove(k, rest ? rest : k + strlen(k), strlen(rest ? rest : k + strlen(k)) + 1);
+    }
+    if (kinds[0] && starts_with(out, "rekodr")) {
+        size_t n = strlen(out);
+        snprintf(out + n, cap - n, "; kinds=%s", kinds);
+    }
 }
 
 // Eases (Ease in app.h): how far along (0..1) a value is, a fraction f of the way in time from one key to the next.
@@ -3670,28 +3691,39 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         }
         i32 akbps = sized && rate.audio_kbps ? rate.audio_kbps : 0;
         char label[16];
+        // The kinds of the sound streams put out, as the source says them (none when it doesn't)
+        char kinds[MEDIA_MAX_TRACKS + 2] = "";
+        i32 nk = 0;
+        auto kind = [&](char k) {
+            if (nk < MEDIA_MAX_TRACKS + 1) kinds[nk++] = k ? k : 'a', kinds[nk] = 0;
+        };
         if (seq) {
             for (i32 s = 0; s < ns; s++) {
                 snprintf(label, sizeof label, "o%d", s);
                 edit_audio_out(&mj, s == 0 && loud_from ? "loud" : label, akbps ? akbps : 192,
                                streams[s] < 0 ? "Mix" : m.tracks[streams[s]], s == 0);
+                kind(streams[s] < 0 ? 'x' : media_kind(m, streams[s]));
             }
         } else if (mixed) {
-            if (mix) edit_audio_out(&mj, loud_from ? "loud" : "a", akbps ? akbps : 192, 0, true);
+            if (mix) edit_audio_out(&mj, loud_from ? "loud" : "a", akbps ? akbps : 192, 0, true), kind('x');
         } else if (!touched) {
             for (i32 t = 0; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) { // as recorded; a sized link's at its rate
                 snprintf(label, sizeof label, "0:a:%d", t);
                 edit_audio_out(&mj, label, akbps, m.tracks[t], t == 0);
+                kind(media_kind(m, t));
             }
         } else {
             // The rebuilt Mix first, then the original tracks as recorded (a Rekodr file's old Mix is dropped); a
             // sized link's all at its rate.
             edit_audio_out(&mj, "a", akbps ? akbps : 192, "Mix", true);
+            kind('x');
             for (i32 t = edit_has_mix(m) ? 1 : 0; t < m.track_count && t < MEDIA_MAX_TRACKS; t++) {
                 snprintf(label, sizeof label, "0:a:%d", t);
                 edit_audio_out(&mj, label, akbps, m.tracks[t], false);
+                kind(media_kind(m, t));
             }
         }
+        if (!m.kinds[0]) kinds[0] = 0;
         // The source's tags (a Rekodr clip's game and title) carry over, the game as the Library files it now (a
         // game changed there after the save)
         if (probed) {
@@ -3699,7 +3731,9 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
             if (sp.title[0]) media_meta(&mj, "title", "%s", sp.title);
             if (sp.genre[0]) media_meta(&mj, "genre", "%s", filed ? m.game : sp.genre);
             if (sp.description[0]) media_meta(&mj, "description", "%s", sp.description);
-            if (sp.comment[0]) media_meta(&mj, "comment", "%s", sp.comment);
+            char comment[sizeof sp.comment + 48];
+            comment_with_kinds(sp.comment, kinds, comment, sizeof comment);
+            if (comment[0]) media_meta(&mj, "comment", "%s", comment);
         }
         mj.faststart = true;
         str_set(mj.out_format, "mp4");

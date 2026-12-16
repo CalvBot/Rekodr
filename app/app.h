@@ -146,9 +146,6 @@ struct MicSound {
 
 // The end of the title of a save's mic track as recorded, beside the processed one (Config.mic_raw): "Mic (raw)".
 static const char MIC_RAW_SUFFIX[] = " (raw)";
-// The end of the title of a save's track for a mic other than the main one (Config.primary_mic), which is on its own
-// track and in the Mix only with MIX_EXTRA_MICS: "RODE AI-1 (extra)".
-static const char MIC_EXTRA_SUFFIX[] = " (extra)";
 
 // What a save's main track (the Mix) takes, by the kind of each track.
 enum MixPart : u8 {
@@ -644,7 +641,11 @@ struct MediaInfo {
     i32  width, height;
     f64  fps;
     i32  track_count;                  // audio tracks
-    char tracks[MEDIA_MAX_TRACKS][32]; // their titles: "Mix", "Mic", "sam (chat)", "Overwatch (game)" ...
+    char tracks[MEDIA_MAX_TRACKS][32]; // their titles, as the Timeline's rows: "Mix", "Mic", "sam", "Overwatch" ...
+    // Each track's kind, one letter a track, from a Rekodr file's comment ("rekodr; ...; kinds=xmgc"): x the Mix,
+    // m the mic, e another mic (Config.primary_mic's other), r a mic as recorded, g a game, c chat, a an app. ""
+    // when the file doesn't say.
+    char kinds[MEDIA_MAX_TRACKS + 1];
     u8   channels[MEDIA_MAX_TRACKS];   // and channel counts: 1 for a mono Mic or chat, 2 for the rest
     char game[64];                     // what it's of: the tagged game, GAME_DESKTOP or GAME_NOT_OURS
     i32  cam_w, cam_h;                 // the webcam stream's size (CAM_STREAM_TITLE); 0 when there's none

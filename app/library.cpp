@@ -84,15 +84,16 @@ static void game_from_name(const char *tmpl, const char *name, char *out, i32 ca
 
 // A clip Discord saved names its audio tracks by who they are: "0:all" (the mix, always the first), "<user id>:voice"
 // for each person, "<id or 0>:application" for the shared app, and often "0:all_copy" (the mix again, always the
-// last). As the library keeps them: "0:all" is the Mix, each voice "<name> (chat)" (the name from VoiceStreams,
-// else the id), the app "Application", and the copy of the mix is left out, so nothing plays twice. Raw names in a
-// cache written before are taken the same way.
+// last). As the library keeps them: "0:all" is the Mix, each voice the person (the name from VoiceStreams, else
+// the id) as chat, the app "Application", and the copy of the mix is left out, so nothing plays twice.
 static void lib_discord_tracks(MediaInfo *m)
 {
     if (m->track_count < 2 || strcmp(m->tracks[0], "0:all")) return;
     str_set(m->tracks[0], "Mix");
+    m->kinds[0] = 'x';
     for (i32 t = 1; t < m->track_count; t++) {
         char *title = m->tracks[t], *colon = strchr(title, ':');
+        m->kinds[t] = 'a';
         if (!colon) continue;
         if (!strcmp(colon, ":all_copy")) {
             if (t == m->track_count - 1) m->track_count--;
@@ -102,9 +103,11 @@ static void lib_discord_tracks(MediaInfo *m)
             char id[24], name[64];
             snprintf(id, sizeof id, "%.*s", (int)(colon - title), title);
             if (!voicestreams_user_name(id, name, sizeof name)) str_set(name, id);
-            snprintf(title, 32, "%.24s (chat)", name);
+            snprintf(title, 32, "%.31s", name);
+            m->kinds[t] = 'c';
         }
     }
+    m->kinds[m->track_count] = 0;
 }
 
 // The probe cache: key = value lines next to the strip.
@@ -132,6 +135,7 @@ static bool lib_cache_read(const Path &cache, u64 key, MediaInfo *m, char *tagge
             m->channels[m->track_count] = (u8)ch;
             str_set(m->tracks[m->track_count++], title + (*title == ' '));
         }
+        else if (!strcmp(k, "kinds")) snprintf(m->kinds, sizeof m->kinds, "%s", v);
         else if (!strcmp(k, "cam")) cam = sscanf_s(v, "%d %d", &m->cam_w, &m->cam_h) == 2;
         else if (!strcmp(k, "duration")) { m->duration = atof(v); ok = true; }
     }
@@ -149,7 +153,7 @@ static void lib_cache_write(const Path &cache, u64 key, const MediaInfo &m, cons
     fprintf(f, "duration = %.3f\nwidth = %d\nheight = %d\nfps = %.3f\ntagged = %s\n", m.duration, m.width, m.height,
             m.fps, tagged);
     for (i32 t = 0; t < m.track_count; t++) fprintf(f, "track = %d %s\n", m.channels[t], m.tracks[t]);
-    fprintf(f, "cam = %d %d\n", m.cam_w, m.cam_h);
+    fprintf(f, "kinds = %s\ncam = %d %d\n", m.kinds, m.cam_w, m.cam_h);
     fclose(f);
     MoveFileExW(tmp.s, final_path.s, MOVEFILE_REPLACE_EXISTING);
 }
@@ -179,6 +183,12 @@ static bool lib_probe_info(const MediaProbe &p, MediaInfo *m, char *tagged, i32 
         }
     }
     if (starts_with(p.comment, "rekodr") && p.genre[0]) snprintf(tagged, tagged_cap, "%s", p.genre);
+    if (const char *k = starts_with(p.comment, "rekodr") ? strstr(p.comment, "; kinds=") : 0) {
+        k += 8;
+        i32 n = 0;
+        while (n < MEDIA_MAX_TRACKS && k[n] >= 'a' && k[n] <= 'z') n++;
+        if (n == m->track_count) snprintf(m->kinds, sizeof m->kinds, "%.*s", n, k); // else it isn't this file's
+    }
     lib_discord_tracks(m);
     return m->duration > 0;
 }
@@ -5687,7 +5697,7 @@ static void lib_view_ease(f32 pw, f32 ph)
     ui_wake(2);
 }
 
-static TrackKind ed_track_kind(const char *title, i32 slot); // editor.cpp
+static TrackKind ed_track_kind(const MediaInfo &m, i32 slot); // editor.cpp
 
 // What plays for the ticked tracks in `mask` (one bit per audio track, 0 = all ticked). The file's own tracks come
 // after its Mix when it has one: with all of them ticked the Mix plays (-1), else the ticked ones go in `out` and
@@ -5708,24 +5718,20 @@ static i32 lib_sound_plan(bool has_mix, i32 tracks, u32 mask, i32 *out)
 static ID3D11ShaderResourceView *lib_track_icon(const char *title, TrackKind kind)
 {
     if (kind == KIND_MIC || kind == KIND_MIX) return 0;
-    char base[128];
-    snprintf(base, sizeof base, "%s", title);
-    size_t n = strlen(base);
-    if (kind != KIND_APP && n >= 7) base[n - 7] = 0; // " (game)", " (chat)"
     if (kind == KIND_GAME)
-        if (ID3D11ShaderResourceView *srv = game_db_icon(base)) return srv;
+        if (ID3D11ShaderResourceView *srv = game_db_icon(title)) return srv;
     const Config &c = g_app.config;
     for (i32 i = 0; i < c.app_count; i++) {
         char dn[128];
         display_name_of(&c.apps[i], c.apps[i].exe.s, dn, sizeof dn);
-        if (strcmp(dn, base)) continue;
+        if (strcmp(dn, title)) continue;
         return app_icon(c.apps[i].exe.s);
     }
     return 0;
 }
 
 // A row of the sound menu: a tick box, the track's icon and its name. True when clicked; the menu stays open.
-static bool lib_track_row(i32 t, const char *title, bool ticked, f32 w)
+static bool lib_track_row(i32 t, const char *title, TrackKind kind, bool ticked, f32 w)
 {
     f32 h = kit_px(34), box = kit_px(16), is = kit_px(20);
     ImVec2 a = ImGui::GetCursorScreenPos();
@@ -5746,7 +5752,6 @@ static bool lib_track_row(i32 t, const char *title, bool ticked, f32 w)
         dl->AddRectFilled(b0, b1, col32(COL_BG), kit_px(4));
         dl->AddRect(b0, b1, col32(hot ? COL_DIM : COL_FAINT), kit_px(4), 0, kit_px(1.5f));
     }
-    TrackKind kind = ed_track_kind(title, t);
     f32 ix = b1.x + kit_px(12), iy = floorf(a.y + (h - is) / 2);
     if (ID3D11ShaderResourceView *srv = lib_track_icon(title, kind)) {
         dl->AddImageRounded((ImTextureID)srv, ImVec2(ix, iy), ImVec2(ix + is, iy + is), ImVec2(0, 0), ImVec2(1, 1),
@@ -6112,7 +6117,7 @@ static void lib_player_sound(f32 x0, f32 y, f32 full_w, f32 fh)
                 if (t < mi.track_count) snprintf(name, sizeof name, "%s", mi.tracks[t]);
                 else snprintf(name, sizeof name, "Track %d", t + 1);
                 u32 m = p.sound_mask ? p.sound_mask : all;
-                if (!lib_track_row(t, name, m >> t & 1, kit_px(240))) continue;
+                if (!lib_track_row(t, name, ed_track_kind(mi, t), m >> t & 1, kit_px(240))) continue;
                 m ^= 1u << t;
                 if (m & all) { // at least one stays on
                     p.sound_mask = (m & all) == all ? 0 : m & all;

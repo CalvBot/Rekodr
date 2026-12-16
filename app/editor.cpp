@@ -1505,15 +1505,18 @@ static void ed_drag_keys(f64 dt, f64 dfrac, f32 px_per_s, f32 vh, bool time_only
     ed.dirty = true;
 }
 
-// A sound lane's kind, by what its title says it is: chat, game, an app, or the mic; the master is the mix.
-static TrackKind ed_track_kind(const char *title, i32 slot)
+// A sound lane's kind, as its file says (MediaInfo.kinds): the mic, a game, chat, an app or the Mix; the master is
+// the mix. A track the file doesn't say is an app's.
+static TrackKind ed_track_kind(const MediaInfo &m, i32 slot)
 {
     if (slot == EDIT_MASTER) return KIND_MIX;
-    size_t n = strlen(title);
-    if (n >= 6 && !strcmp(title + n - 6, "(chat)")) return KIND_CHAT;
-    if (n >= 6 && !strcmp(title + n - 6, "(game)")) return KIND_GAME;
-    if (!strcmp(title, "Mic")) return KIND_MIC;
-    return KIND_APP;
+    switch (media_kind(m, slot)) {
+    case 'x': return KIND_MIX;
+    case 'm': case 'e': case 'r': return KIND_MIC;
+    case 'g': return KIND_GAME;
+    case 'c': return KIND_CHAT;
+    default: return KIND_APP;
+    }
 }
 
 static u32 ed_rgba(u32 rgb, i32 alpha) { return IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, alpha); }
@@ -2195,7 +2198,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
         bool muted = s >= 0 && ed.edit.muted[s];
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(bx0 - gap, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersLeft);
         dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersRight);
-        u32 kind_col = s >= 0 ? kind_rgb(ed_track_kind(row.name, s)) : 0;
+        u32 kind_col = s >= 0 ? kind_rgb(ed_track_kind(ed.item.info, s)) : 0;
         if (s >= 0) // the kind of track, as a strip down the gutter's left edge
             dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_col, muted ? 70 : 220), round,
                               ImDrawFlags_RoundCornersLeft);
