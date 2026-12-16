@@ -6853,7 +6853,7 @@ static void screen_timeline()
         u32 l = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10 * 6 / 10;
         return (l << 16) | (l << 8) | l;
     };
-    f32 lane_in = ImMax(floorf(1 * s), 1.0f); // rows 2 px apart
+    f32 lane_in = ImMax(floorf(1 * s), 1.0f), bar_in = lane_in; // rows 2 px apart
 
     // What's been saved from here: sessions under, clips over them. A click on one selects it.
     saved_check();
@@ -7400,6 +7400,52 @@ static void screen_timeline()
         dl->AddRectFilled(ImVec2(c.x0, y + 1 * s), ImVec2(c.x1, y + row_h - 1 * s), col32(TL_COL_LANE),
                           ImMin(lane_r, row_h / 2 - 1 * s));
     }
+    // Each lane's recorded stretches: every stream's segments in it (in Simple, every app of its kind), for its
+    // ground here and its bars further on
+    struct LaneSpan { i64 a, z; i32 k; };
+    static LaneSpan *spans;
+    static i32 spans_cap;
+    i32 span_count = 0;
+    for (i32 st = 0; st < b.stream_count && st < COUNT(tl.stream_row); st++) {
+        if (tl.stream_row[st] < 0) continue;
+        i32 k = row_lane[tl.stream_row[st]];
+        if (st >= g_tl_snd_streams) break;
+        if (k >= lanes || g_tl_pin_pos[k] < 0) continue;
+        for (i32 j = g_tl_snd_first[st]; j < g_tl_snd_first[st + 1]; j++) {
+            const TlSpan &r = g_tl_snd[j];
+            i64 e = tl_snd_end(r, now);
+            if (e < c.start || r.a > view_end) continue;
+            if (span_count == spans_cap) {
+                i32 cap = spans_cap ? spans_cap * 2 : 4096;
+                LaneSpan *grown = (LaneSpan *)realloc(spans, cap * sizeof *spans);
+                if (!grown) break;
+                spans = grown;
+                spans_cap = cap;
+            }
+            spans[span_count++] = {r.a, e, k};
+        }
+    }
+    qsort(spans, span_count, sizeof *spans, [](const void *x, const void *y) {
+        const LaneSpan &p = *(const LaneSpan *)x, &q = *(const LaneSpan *)y;
+        return p.k != q.k ? p.k - q.k : p.a < q.a ? -1 : p.a > q.a ? 1 : 0;
+    });
+    // Each sound row's ground, under its recorded stretches only: in a gap the Timeline's own background shows
+    dl->PushClipRect(ImVec2(c.x0 - 6 * s, y_snd - 4 * s), ImVec2(c.x1 + 6 * s, y_bottom), true);
+    for (i32 i = 0; i < span_count;) {
+        i32 k = spans[i].k;
+        f32 y = y_lanes + g_tl_pin_pos[k] * line_h;
+        while (i < span_count && spans[i].k == k) {
+            i64 a = spans[i].a, z = spans[i].z;
+            for (i++; i < span_count && spans[i].k == k && tl_x(c, spans[i].a) - tl_x(c, z) < 1; i++)
+                z = ImMax(z, spans[i].z);
+            f32 xa = ImMax(tl_x(c, a), c.x0), xb = ImMin(tl_x(c, z), c.x1);
+            if (xb - xa < 1) continue;
+            dl->AddRectFilled(ImVec2(xa, y + lane_in), ImVec2(xb, y + line_h - lane_in),
+                              col32(lane_col(k), ROW_GROUND_ALPHA),
+                              ImMin(lane_r, (line_h - 2 * lane_in) / 2));
+        }
+    }
+    dl->PopClipRect();
 
     // Which markers show their event's icon (evicons.cpp): a game's that stands alone or leads its crowd. A ruler
     // label or tick an icon or its stack would touch isn't drawn.
@@ -7702,45 +7748,12 @@ static void screen_timeline()
             }
         }
     }
-    // Each lane's bars: every stream's segments in it (in Simple, every app of its kind), merged so that where
-    // streams overlap the bar is drawn once. Each bar is also marked on the columns it covers, so the waveform stays
-    // inside the bars.
-    struct LaneSpan { i64 a, z; i32 k; };
-    static LaneSpan *spans;
-    static i32 spans_cap;
-    i32 span_count = 0;
-    for (i32 st = 0; st < b.stream_count && st < COUNT(tl.stream_row); st++) {
-        if (tl.stream_row[st] < 0) continue;
-        i32 k = row_lane[tl.stream_row[st]];
-        if (st >= g_tl_snd_streams) break;
-        if (k >= lanes || g_tl_pin_pos[k] < 0) continue;
-        for (i32 j = g_tl_snd_first[st]; j < g_tl_snd_first[st + 1]; j++) {
-            const TlSpan &r = g_tl_snd[j];
-            i64 e = tl_snd_end(r, now);
-            if (e < c.start || r.a > view_end) continue;
-            if (span_count == spans_cap) {
-                i32 cap = spans_cap ? spans_cap * 2 : 4096;
-                LaneSpan *grown = (LaneSpan *)realloc(spans, cap * sizeof *spans);
-                if (!grown) break;
-                spans = grown;
-                spans_cap = cap;
-            }
-            spans[span_count++] = {r.a, e, k};
-        }
-    }
-    qsort(spans, span_count, sizeof *spans, [](const void *x, const void *y) {
-        const LaneSpan &p = *(const LaneSpan *)x, &q = *(const LaneSpan *)y;
-        return p.k != q.k ? p.k - q.k : p.a < q.a ? -1 : p.a > q.a ? 1 : 0;
-    });
+    // Each lane's bars, merged so that where streams overlap the bar is drawn once. Each bar is also marked on the
+    // columns it covers, so the waveform stays inside the bars.
     for (i32 i = 0; i < span_count;) {
         i32 k = spans[i].k;
-        // The row's ground across its recorded stretches: in a gap the Timeline's own background shows
-        f32 gy = y_lanes + g_tl_pin_pos[k] * line_h + lane_in, gh = line_h - 2 * lane_in;
-        ImU32 ground = col32(lane_col(k), ROW_GROUND_ALPHA);
-        TlRun gr = {};
-        for (i32 j = i; j < span_count && spans[j].k == k; j++)
-            tl_run_add(c, &gr, spans[j].a, spans[j].z, gy, gh, ground);
-        if (gr.a) tl_span(c, gr.a, gr.z, gy, gh, ground);
+        f32 y = y_lanes + g_tl_pin_pos[k] * line_h + bar_in, h = line_h - 2 * bar_in;
+        ImU32 col = col32(lane_col(k), ROW_BODY_ALPHA);
         auto cover = [&](i64 ta, i64 tz) {
             f32 xa = ImMax(tl_x(c, ta), c.x0), xb = ImMin(tl_x(c, tz), c.x1);
             if (xb <= xa) return;
@@ -7752,27 +7765,24 @@ static void screen_timeline()
                 else { cv[0] = ImMin(cv[0], ca); cv[1] = ImMax(cv[1], cz); }
             }
         };
-        for (; i < span_count && spans[i].k == k; i++) cover(spans[i].a, spans[i].z);
+        TlRun run = {};
+        for (; i < span_count && spans[i].k == k; i++) {
+            TlRun was = run;
+            tl_run_add(c, &run, spans[i].a, spans[i].z, y, h, col);
+            if (was.a && run.a != was.a) cover(was.a, was.z); // the run before was drawn
+        }
+        if (run.a) {
+            tl_span(c, run.a, run.z, y, h, col);
+            cover(run.a, run.z);
+        }
     }
-    // Over the ground, the row's body where it has sound (a waveform at least a pixel high), gaps under 4 px
-    // bridged; the waveform stands on the lane's floor over both
+    // The waveform stands on the lane's floor
     g_tl_wave_end = 0;
     g_tl_wave_now = now;
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
         f32 floor_y = y_lanes + (g_tl_pin_pos[k] + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
         if (floor_y < y_snd || floor_y - most > y_bottom) continue;
-        f32 by = y_lanes + g_tl_pin_pos[k] * line_h + lane_in, bh = line_h - 2 * lane_in;
-        ImU32 body = col32(lane_col(k), ROW_BODY_ALPHA);
-        f32 ba = 0, bz = -1;
-        for (i32 i = 0; i < columns; i++) {
-            const f32 *cv = lane_cov[k][i];
-            if (lane_peak[k][i] * most < 1 * s || cv[1] <= cv[0]) continue;
-            if (bz >= ba && cv[0] - bz < 4 * s) { bz = ImMax(bz, cv[1]); continue; }
-            if (bz >= ba) dl->AddRectFilled(ImVec2(ba, by), ImVec2(bz, by + bh), body, 2);
-            ba = cv[0], bz = cv[1];
-        }
-        if (bz >= ba) dl->AddRectFilled(ImVec2(ba, by), ImVec2(bz, by + bh), body, 2);
         // The row's colour itself, the brightest of its tones
         ImU32 col = col32(lane_col(k), ROW_WAVE_ALPHA);
         // The line on top of the stretch being written: the rising part, or 24 px zoomed out, fading back
