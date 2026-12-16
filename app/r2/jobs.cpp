@@ -603,7 +603,7 @@ static void r2_upload_held(const R2Task &t)
     }
     s.seconds = t.seconds;
     s.preview = s.social == 1 ? t.preview : 0;
-    if (!t.keep || t.days >= 0) s.expires_us = r2_expiry(s.uploaded_us, t.days);
+    if (!t.keep || t.hours >= 0) s.expires_us = r2_expiry(s.uploaded_us, t.hours);
     str_set(s.marks, marks);
     R2Share page = s;
     if (page_w) {
@@ -795,7 +795,7 @@ static void r2_upload_first(const R2Task &t)
     s.social = 1;
     s.seconds = t.seconds;
     s.preview = t.preview;
-    s.expires_us = r2_expiry(s.uploaded_us, t.days);
+    s.expires_us = r2_expiry(s.uploaded_us, t.hours);
     str_set(s.marks, marks);
     s.coming = true;
     char page_key[R2_KEY_MAX];

@@ -149,22 +149,22 @@ static bool r2_share_on(const R2Share &s, const char *hosts)
 // uploader dropped gets a new link. `hosts` is where Share decided it goes, with the copy made for `aim` bytes and
 // at most `limit` (save_link); with hosts and no aim (the pipe's "link bucket ...") the copy is made for that host,
 // with no hosts Share's rule decides, once the file is probed. A link on the library card `lib_key` already made on
-// that host (any host when none is named) is given again. A bucket link lasts `days` (share_link_days when < 0);
-// one given again with `days` named lasts that long from now. With `update`, the key of a bucket link that plays,
-// the file goes into that link in place (r2_upload_held's `keep`): the same link, keeping its time unless `days` is
+// that host (any host when none is named) is given again. A bucket link lasts `hours` (share_link_hours when < 0);
+// one given again with `hours` named lasts that long from now. With `update`, the key of a bucket link that plays,
+// the file goes into that link in place (r2_upload_held's `keep`): the same link, keeping its time unless `hours` is
 // named. Follow the job with r2_job(id); EV_R2 says when it moves on. Returns the job id, 0 if every job slot is busy.
 static u32 r2_share_file(const wchar_t *path, const char *title, const char *game, u64 lib_key,
                          const MediaInfo *info = 0, const EditRecord *edit = 0, const char *hosts = 0, i64 aim = 0,
-                         i64 limit = 0, i32 days = -1, const char *update = 0)
+                         i64 limit = 0, i32 hours = -1, const char *update = 0)
 {
     i32 slot = r2_new_job();
     if (slot < 0) return 0;
     R2Work &w = g_r2.work[slot];
-    w.days = days < 0 ? g_app.config.share_link_days : days;
+    w.hours = hours < 0 ? g_app.config.share_link_hours : hours;
     if (update) {
         str_set(w.reuse, update);
         w.keep = true;
-        w.days = days;
+        w.hours = hours;
         hosts = "r2";
     } else if (lib_key && !edit) {
         AcquireSRWLockExclusive(&g_r2.lock);
@@ -176,8 +176,8 @@ static u32 r2_share_file(const wchar_t *path, const char *title, const char *gam
         if (found >= 0 && r2_share_live(g_r2.shares[found])) {
             str_set(url, g_r2.shares[found].url);
             R2Share &s = g_r2.shares[found];
-            if (days >= 0 && s.host == HOST_R2) {
-                s.expires_us = r2_expiry(now_us(), days);
+            if (hours >= 0 && s.host == HOST_R2) {
+                s.expires_us = r2_expiry(now_us(), hours);
                 r2_save_locked();
             }
         } else if (found >= 0 && g_r2.shares[found].paused && !g_r2.shares[found].removed &&
@@ -225,16 +225,16 @@ static u32 r2_share_file(const wchar_t *path, const char *title, const char *gam
 // A link to the copy save `save` makes (save_range_copy: the timeline's Share of the buffer before its clip is
 // saved): uploaded to `hosts` once the save is done, as made for `aim` and `limit`, and named after the copy, which
 // stands as its source until the clip is saved (r2_retitle). `info` is what the copy will be. A bucket link lasts
-// `days` (share_link_days when < 0). With `card`, the small copy's save made before it (save_social_range: `small_h`
+// `hours` (share_link_hours when < 0). With `card`, the small copy's save made before it (save_social_range: `small_h`
 // and `preview` as R2Work's social_h and preview), the small copy and the page go up first and the link goes out
 // then, the clip after (R2Task.part). Returns the job id, 0 if every job slot is busy.
-static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64 aim, i64 limit, i32 days = -1,
+static u32 r2_share_copy(u32 save, const MediaInfo &info, const char *hosts, i64 aim, i64 limit, i32 hours = -1,
                          u32 card = 0, i32 small_h = 0, f64 preview = 0)
 {
     i32 slot = r2_new_job();
     if (slot < 0) return 0;
     R2Work &w = g_r2.work[slot];
-    w.days = days < 0 ? g_app.config.share_link_days : days;
+    w.hours = hours < 0 ? g_app.config.share_link_hours : hours;
     if (!strcmp(hosts, "r2"))
         if (const char *why = r2_bucket_refuses()) return r2_fail_now(slot, why);
     str_set(w.hosts, hosts);
@@ -456,7 +456,7 @@ static void r2_copy_part(i32 slot, const SaveJobView &v)
         t.preview = (f32)w.preview;
         static const EditRecord none = {};
         t.seconds = (f32)share_seconds(w.info, memcmp(&w.edit, &none, sizeof none) ? &w.edit : 0);
-        t.days = w.days;
+        t.hours = w.hours;
         t.page = true;
         w.phase = 4;
         w.save = full;
@@ -555,7 +555,7 @@ static void r2_on_save_event(const Event &e)
     }
     r2_conf(&t.conf);
     t.kind = to_r2 ? R2_T_UPLOAD : R2_T_UPLOADER;
-    t.days = w.days;
+    t.hours = w.hours;
     t.keep = w.keep;
     str_set(t.replace, w.reuse);
     AcquireSRWLockShared(&g_r2.lock);

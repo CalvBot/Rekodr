@@ -601,27 +601,84 @@ static bool share_ready_link(u64 lib_key, u64 source, char *url, i32 cap)
     return false;
 }
 
-// How long the next bucket link lasts, as the Share menu picked it (share_link_days' values), -1 = not picked: the
+// How long the next bucket link lasts, as the Share menu picked it (share_link_hours' values), -1 = not picked: the
 // next share_start takes it and sets it back. A link given again with a length picked lasts that long from now.
-static i32 g_share_link_days = -1;
+static i32 g_share_link_hours = -1;
 
-// "Forever", "1 day", "1 week" or "<n> days"
-static void link_days_text(i32 days, char *s, i32 cap)
+// The hours each unit letter of a typed link length stands for: h hours, d days, w weeks, m months (30 days), y years
+// (365 days)
+static i32 link_unit_hours(char u)
 {
-    if (!days) snprintf(s, cap, "Forever");
-    else if (days == 1) snprintf(s, cap, "1 day");
-    else if (days == 7) snprintf(s, cap, "1 week");
-    else snprintf(s, cap, "%d days", days);
+    switch (u | 0x20) {
+    case 'h': return 1;
+    case 'd': return 24;
+    case 'w': return 168;
+    case 'm': return 720;
+    case 'y': return 8760;
+    }
+    return 0;
 }
 
-// The Share menu picked how long a link lasts: for the next share, and kept as the default (share_link_days).
-static void share_pick_link_days(i32 days)
+// A link length as typed in the Share menu: a whole number and a unit letter (link_unit_hours), any case, with spaces
+// around or between them allowed: "2h", "3 D", "1y". Returns its hours, or 0 when it can't be read, is under an hour
+// or over LINK_HOURS_MAX.
+static i32 link_length_parse(const char *s)
 {
-    g_share_link_days = days;
-    if (g_app.config.share_link_days == days) return;
-    g_app.config.share_link_days = days;
+    while (*s == ' ') s++;
+    i64 n = 0;
+    i32 digits = 0;
+    for (; *s >= '0' && *s <= '9' && digits < 9; s++, digits++) n = n * 10 + (*s - '0');
+    if (!digits) return 0;
+    while (*s == ' ') s++;
+    i32 unit = *s ? link_unit_hours(*s++) : 0;
+    while (*s == ' ') s++;
+    if (!unit || *s) return 0;
+    i64 h = n * unit;
+    return h >= 1 && h <= LINK_HOURS_MAX ? (i32)h : 0;
+}
+
+// A link length in its largest whole unit, short ("2h", "3d", "1w", "6m", "1y") or long ("2 hours", "1 week");
+// "Forever" for 0
+static void link_hours_text(i32 hours, char *s, i32 cap, bool short_form = false)
+{
+    static const char units[] = "ymwdh";
+    static const char *const names[] = {"year", "month", "week", "day", "hour"};
+    if (!hours) {
+        snprintf(s, cap, "Forever");
+        return;
+    }
+    i32 k = 0;
+    while (hours % link_unit_hours(units[k])) k++;
+    i32 n = hours / link_unit_hours(units[k]);
+    if (short_form) snprintf(s, cap, "%d%c", n, units[k]);
+    else snprintf(s, cap, "%d %s%s", n, names[k], n == 1 ? "" : "s");
+}
+
+// When a link made at `from_us` that lasts `hours` ends, for the Share menu: "Expires 18 Dec, 2:14 pm" (the year too
+// when it isn't this one), or "Never expires"
+static void link_expiry_text(i64 from_us, i32 hours, char *s, i32 cap)
+{
+    static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    if (!hours) {
+        snprintf(s, cap, "Never expires");
+        return;
+    }
+    SYSTEMTIME t = local_time(r2_expiry(from_us, hours)), now = local_time(from_us);
+    char hm[24], year[8] = "";
+    fmt_hm(t, hm, sizeof hm);
+    if (t.wYear != now.wYear) snprintf(year, sizeof year, " %d", t.wYear);
+    snprintf(s, cap, "Expires %d %s%s, %s", t.wDay, months[(t.wMonth + 11) % 12], year, hm);
+}
+
+// The Share menu picked how long a link lasts: for the next share, and kept as the default (share_link_hours).
+static void share_pick_link_hours(i32 hours)
+{
+    g_share_link_hours = hours;
+    if (g_app.config.share_link_hours == hours) return;
+    g_app.config.share_link_hours = hours;
     char s[24];
-    link_days_text(days, s, sizeof s);
+    link_hours_text(hours, s, sizeof s);
     log_line("share: bucket links last %s", s);
     config_save(g_app.config, g_app.paths);
 }
@@ -669,7 +726,7 @@ static u32 share_presses() { return g_share.presses; }
 // Share's first log line for a press: where, what, the settings in force and what it decided, and why.
 static void share_log_press(const ShareJob &j, const char *from, const char *what, const MediaInfo &m, i64 bytes,
                             const EditRecord *edit, const ShareDecision &d, bool link, bool as_is, const char *host,
-                            i32 days)
+                            i32 hours)
 {
     const Config &c = g_app.config;
     f64 secs = share_seconds(m, edit);
@@ -690,15 +747,15 @@ static void share_log_press(const ShareJob &j, const char *from, const char *wha
     else if (d.link_ok) snprintf(decided, sizeof decided, "over %s even at the floor %d%% -> a link, %s", max, floor_pc,
                                  d.host_label);
     else snprintf(decided, sizeof decided, "over %s even at the floor %d%%, and no host for a link", max, floor_pc);
-    char link_days[24];
-    link_days_text(days >= 0 ? days : c.share_link_days, link_days, sizeof link_days);
+    char link_len[24];
+    link_hours_text(hours >= 0 ? hours : c.share_link_hours, link_len, sizeof link_len);
     log_line("share %u: pressed in %s: %s, %.1f s, %dx%d %.0f fps, %.0f kbps, %s | max %.0f MB, floor %d%%, Share size "
              "%d, bucket %s, uploaders [%s], social copy %.0f MB, links last %s, %.0f kbps recommended | %s, "
              "recommended %s: %s",
              j.v.id, from && from[0] ? from : "?", what, secs, w, h, m.fps,
              bytes > 0 && secs > 0 ? bytes / 125.0 / secs : 0,
              size, c.share_max_mb, floor_pc, c.share_height, share_hosts().bucket ? "on" : "off", c.link_uploaders,
-             c.social_copy_mb, link_days, share_reco_kbps(w, h, m.fps), link ? "link" : "file", reco, decided);
+             c.social_copy_mb, link_len, share_reco_kbps(w, h, m.fps), link ? "link" : "file", reco, decided);
 }
 
 // Share's last log line for a job: how it ended, what it gave and its size, how long to the clipboard and to done,
@@ -753,8 +810,8 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     press = fnv64(host ? host : "", host ? strlen(host) : 0, press);
     if (!quiet)
         if (u32 same = share_press(press)) return same;
-    i32 days = quiet ? -1 : g_share_link_days;
-    if (!quiet) g_share_link_days = -1;
+    i32 hours = quiet ? -1 : g_share_link_hours;
+    if (!quiet) g_share_link_hours = -1;
     char playing[R2_KEY_MAX] = "";
     bool to_bucket = kind == SHARE_LINK && (!host || !_stricmp(host, "bucket") || !_stricmp(host, "r2"));
     char ready[512];
@@ -794,7 +851,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
         char what[MAX_PATH * 3 + 32];
         snprintf(what, sizeof what, "%s%s", j.name, edit ? " (edited)" : "");
         share_log_press(j, from, what, m, bytes, edit, host ? share_decide_host(m, edit, host) : share_decide(m, edit),
-                        kind == SHARE_LINK, as_is, host, days);
+                        kind == SHARE_LINK, as_is, host, hours);
     }
     if (is_ready) {
         j.v.kind = SHARE_LINK;
@@ -821,7 +878,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
     }
     str_set(j.v.verb, link ? "Compressing for upload" : j.squeezed ? "Compressing" : "Making share copy");
     if (link) {
-        j.r2 = r2_share_file(path, j.name, game, lib_key, &m, edit, a.hosts, a.aim, a.limit, days,
+        j.r2 = r2_share_file(path, j.name, game, lib_key, &m, edit, a.hosts, a.aim, a.limit, hours,
                              j.update ? playing : 0);
         if (!j.r2) {
             share_end(j, false, "", "Too many links are under way: try again in a moment");
@@ -909,8 +966,8 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
     press = fnv64(&kind, sizeof kind, press);
     press = fnv64(host ? host : "", host ? strlen(host) : 0, press);
     if (u32 same = share_press(press)) return same;
-    i32 days = g_share_link_days;
-    g_share_link_days = -1;
+    i32 hours = g_share_link_hours;
+    g_share_link_hours = -1;
     ShareJob *jp = share_new_job();
     if (!jp) return 0;
     ShareJob &j = *jp;
@@ -927,7 +984,7 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
     j.started_ms = GetTickCount64();
     j.saves_from = g_app.saving.next_id;
     ShareDecision d = host ? share_decide_host(m, edit, host) : share_decide(m, edit);
-    share_log_press(j, pressed_in, "the footage (not saved yet)", m, 0, edit, d, link, as_is, host, days);
+    share_log_press(j, pressed_in, "the footage (not saved yet)", m, 0, edit, d, link, as_is, host, hours);
     if (share_refused(j, d, link, as_is)) return j.v.id;
     ShareAims a = share_aims(link, L"", m, edit, host, as_is);
     j.squeezed = a.squeezed;
@@ -954,7 +1011,7 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
         return j.v.id;
     }
     if (link) {
-        j.r2 = r2_share_copy(j.copy, m, a.hosts, a.aim, a.limit, days, card, small_h, preview);
+        j.r2 = r2_share_copy(j.copy, m, a.hosts, a.aim, a.limit, hours, card, small_h, preview);
         if (!j.r2) {
             if (card) save_cancel(card);
             save_cancel(j.copy);

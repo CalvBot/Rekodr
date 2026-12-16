@@ -197,7 +197,7 @@ static const char GAME_DESKTOP[] = "Desktop";
 static const char GAME_NOT_OURS[] = "Other";
 
 enum { WATCH_MAX = 8 }; // other apps' folders the library shows (Config.watch_dirs)
-enum { LINK_DAYS_MAX = 90 }; // the most days a bucket link can last short of forever (Config.share_link_days)
+enum { LINK_HOURS_MAX = 10 * 8760 }; // the most hours a bucket link can last short of forever: 10 years
 enum { FOLDER_MAX = 128 }; // folder rules (Config.folders), and store folders added as rules (Config.store_seen)
 
 // Games that mark their events on the timeline (automarks.cpp). Each marks the AmEvent bits it has, saved as the
@@ -390,8 +390,8 @@ struct Config {
     u8   rust_binds;                   // the keys Rekodr binds in Rust to print its combat log: 1 << RUST_BIND_* bits
     bool ach_marks;       // a Steam achievement rarer than ach_rarer gets a marker (achievements.cpp; on)
     i32  ach_rarer;       // percent of players: 1, 5 (default), 10 or 100 (any)
-    i32  share_link_days; // how long a new bucket link lasts, in days: 0 forever (0), else 1 to LINK_DAYS_MAX; the
-                          // last length picked in the Share menu
+    i32  share_link_hours; // how long a new bucket link lasts, in hours: 0 forever (0), else 1 to LINK_HOURS_MAX;
+                           // the last length picked in the Share menu
     i32  share_height;    // the Share menu's Share size: 0 Source, else 1080, 720 or 480; the last picked (0)
     u8   embed_style;      // the look of a link's card, an index of the styles in r2/pages.cpp (embed_style_id); saved
                            // by its id ("classic")

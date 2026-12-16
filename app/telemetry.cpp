@@ -309,7 +309,7 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
     num("share_max_mb", c.share_max_mb);
     num("social_copy_mb", c.social_copy_mb);
     num("share_min_quality", c.share_min_quality);
-    num("share_link_days", c.share_link_days);
+    num("share_link_hours", c.share_link_hours);
     num("ach_rarer", c.ach_rarer);
     num("folder_warn_gb", c.folder_warn_gb);
     num("share_keep_days", c.share_keep_days);

@@ -9982,12 +9982,36 @@ TEST(test_share_ready_edit)
     // How long a link lasts, as the Share menu names it
     {
         char t[24];
-        link_days_text(0, t, sizeof t);
+        link_hours_text(0, t, sizeof t);
         T(!strcmp(t, "Forever"));
-        link_days_text(7, t, sizeof t);
+        link_hours_text(168, t, sizeof t);
         T(!strcmp(t, "1 week"));
-        link_days_text(12, t, sizeof t);
+        link_hours_text(12 * 24, t, sizeof t);
         T(!strcmp(t, "12 days"));
+        link_hours_text(2, t, sizeof t, true);
+        T(!strcmp(t, "2h"));
+        link_hours_text(6 * 720, t, sizeof t, true);
+        T(!strcmp(t, "6m"));
+        link_hours_text(8760, t, sizeof t, true);
+        T(!strcmp(t, "1y"));
+        // Typed lengths: a number and a unit letter, any case, spaces allowed; from 1h to LINK_HOURS_MAX
+        T(link_length_parse("2h") == 2 && link_length_parse("3d") == 72 && link_length_parse("2w") == 336);
+        T(link_length_parse("6m") == 6 * 720 && link_length_parse("1y") == 8760 && link_length_parse(" 3 D ") == 72);
+        T(link_length_parse("1H") == 1 && link_length_parse("10y") == LINK_HOURS_MAX);
+        T(!link_length_parse("0h") && !link_length_parse("11y") && !link_length_parse("") && !link_length_parse("3"));
+        T(!link_length_parse("h") && !link_length_parse("3x") && !link_length_parse("3dd"));
+        T(!link_length_parse("1.5d"));
+        T(!link_length_parse("-2h") && !link_length_parse("99999999999h") && !link_length_parse("30 min"));
+        for (i32 h : {2, 72, 336, 4320, 8760}) {
+            link_hours_text(h, t, sizeof t, true);
+            T(link_length_parse(t) == h); // what the field shows reads back the same
+        }
+        // When a link ends
+        link_expiry_text(now_us(), 0, t, sizeof t);
+        T(!strcmp(t, "Never expires"));
+        char e[48];
+        link_expiry_text(now_us(), 48, e, sizeof e);
+        T(!strncmp(e, "Expires ", 8) && strchr(e, ','));
     }
 
     // The library's note shows the link glyph only for a link that went on the clipboard
@@ -14323,25 +14347,25 @@ TEST(test_space_bar)
 
     // The Share menu's length: for the next share, and the default after it
     Paths keep_paths = g_app.paths;
-    i32 keep_days = g_app.config.share_link_days;
+    i32 keep_hours = g_app.config.share_link_hours;
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
-    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-days-%lu", temp, GetCurrentProcessId());
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-hours-%lu", temp, GetCurrentProcessId());
     g_app.paths.settings = path_join(g_app.paths.config_dir, L"settings.txt");
     CreateDirectoryW(g_app.paths.config_dir.s, 0);
-    g_app.config.share_link_days = 0;
-    share_pick_link_days(7);
-    T(g_share_link_days == 7 && g_app.config.share_link_days == 7);
+    g_app.config.share_link_hours = 0;
+    share_pick_link_hours(72);
+    T(g_share_link_hours == 72 && g_app.config.share_link_hours == 72);
     static Config read;
     read = {};
     config_defaults(&read, g_app.paths);
-    T(config_load(&read, g_app.paths) && read.share_link_days == 7);
-    g_share_link_days = -1;
+    T(config_load(&read, g_app.paths) && read.share_link_hours == 72);
+    g_share_link_hours = -1;
     DeleteFileW(path_join(g_app.paths.config_dir, L"settings.txt").s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES);
     g_app.paths = keep_paths;
-    g_app.config.share_link_days = keep_days;
+    g_app.config.share_link_hours = keep_hours;
 }
 
 TEST(test_settings_search)

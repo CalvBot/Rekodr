@@ -4045,15 +4045,17 @@ static f32 share_menu_link(ImVec2 o, f32 y, f32 W, u64 link_key)
     return y;
 }
 
-// How long a link to the bucket lasts, right-aligned in `W` on the LINK TO line at `y`, `ph` high: Forever, 1 week
-// and 1 day, and left of them a box for another number of days. Drawn in the small font.
-static void share_menu_link_days(ImVec2 o, f32 y, f32 W, f32 ph)
+// How long a link to the bucket lasts, right-aligned in `W` on the line at `y`, `ph` high: Forever, 1 week and 1 day,
+// and left of them a field for any other length, typed as a number and a unit letter (link_length_parse). Under them
+// a line, always there so nothing moves: when the link would end, or how to type a length the field can't read.
+// Drawn in the small font. Returns the height taken.
+static f32 share_menu_link_hours(ImVec2 o, f32 y, f32 W, f32 ph)
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     f32 sfs = g_font_small->FontSize;
     static const char *names[] = {"Forever", "1 week", "1 day"};
-    static const i32 days[] = {0, 7, 1};
-    i32 cur = g_share_link_days >= 0 ? g_share_link_days : g_app.config.share_link_days;
+    static const i32 hours[] = {0, 168, 24};
+    i32 cur = g_share_link_hours >= 0 ? g_share_link_hours : g_app.config.share_link_hours;
     f32 x = o.x + W, padx = kit_px(8);
     for (i32 i = 0; i < 3; i++) {
         f32 w = ImGui::CalcTextSize(names[i]).x + 2 * padx;
@@ -4063,62 +4065,62 @@ static void share_menu_link_days(ImVec2 o, f32 y, f32 W, f32 ph)
         ImGui::PushID(names[i]);
         bool clicked = ImGui::InvisibleButton("##life", ImVec2(w, ph));
         ImGui::PopID();
-        bool hot = ImGui::IsItemHovered(), on = cur == days[i];
+        bool hot = ImGui::IsItemHovered(), on = cur == hours[i];
         if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        kit_tip("How long a link to your bucket lasts");
         if (clicked) {
-            share_pick_link_days(days[i]);
+            share_pick_link_hours(hours[i]);
             dev_click("chip", names[i]);
         }
         dl->AddRectFilled(a, b, col32(COL_WHITE, on ? 1 : hot ? 0.14f : 0.06f), ph / 2);
         dl->AddText(ImVec2(a.x + padx, floorf(a.y + (ph - sfs) / 2)), col32(on ? COL_BG : COL_DIM), names[i]);
         x -= kit_px(4);
     }
-    // Left of them, a box for another number of days, filled and lit when the length is none of those
-    {
-        static char typed[8];
-        static bool editing;
-        bool custom = cur != 0 && cur != 1 && cur != 7, on = custom && !editing;
-        if (!editing) {
-            if (custom) snprintf(typed, sizeof typed, "%d", cur);
-            else typed[0] = 0;
-        }
-        f32 bw = kit_px(72);
-        x -= bw;
-        ImVec2 a(x, y);
-        ImGui::SetCursorScreenPos(a);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padx, (ph - sfs) / 2));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ph / 2);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, col32(COL_WHITE, on ? 1 : 0.06f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, col32(COL_WHITE, on ? 1 : 0.14f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, col32(COL_WHITE, 0.14f));
-        ImGui::PushStyleColor(ImGuiCol_Text, col32(on ? COL_BG : COL_TEXT));
-        ImGui::PushStyleColor(ImGuiCol_TextDisabled, col32(COL_DIM));
-        ImGui::SetNextItemWidth(bw);
-        ImGui::InputTextWithHint("##lifedays", "Days", typed, sizeof typed,
-                                 ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
-        editing = ImGui::IsItemActive();
-        if (ImGui::IsItemDeactivated()) {
-            i32 t = atoi(typed);
-            if (t >= 1) {
-                share_pick_link_days(t > LINK_DAYS_MAX ? LINK_DAYS_MAX : t);
-                dev_click("chip", "days");
-            }
-        }
-        ImGui::PopStyleColor(5);
-        ImGui::PopStyleVar(3);
-        if (typed[0]) {
-            const char *unit = atoi(typed) == 1 ? "day" : "days";
-            dl->AddText(ImVec2(a.x + bw - padx - ImGui::CalcTextSize(unit).x, floorf(a.y + (ph - sfs) / 2)),
-                        col32(on ? COL_BG : COL_DIM), unit);
-        }
-        x -= kit_px(4);
+    // The field: a box with a border, lit when the length is none of those; it shows that length, short ("3d")
+    static char typed[16];
+    static bool editing;
+    bool custom = cur != 0 && cur != 24 && cur != 168;
+    if (!editing) {
+        if (custom) link_hours_text(cur, typed, sizeof typed, true);
+        else typed[0] = 0;
     }
-    kit_tip_rect(ImVec2(x, y), ImVec2(o.x + W, y + ph), "How long a link to your bucket lasts");
+    f32 bw = kit_px(112);
+    x -= bw;
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padx, (ph - sfs) / 2));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ph / 2);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, col32(COL_WHITE, 0.04f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, col32(COL_WHITE, 0.08f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, col32(COL_WHITE, 0.08f));
+    ImGui::PushStyleColor(ImGuiCol_Border, col32(COL_WHITE, editing || custom ? 0.9f : 0.28f));
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, col32(COL_DIM));
+    ImGui::SetNextItemWidth(bw);
+    bool enter = ImGui::InputTextWithHint("##lifelen", "e.g. 2h, 3d, 1w", typed, sizeof typed,
+                                          ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
+    kit_tip("Type a number and a letter: h hours, d days, w weeks, m months, y years. Minimum 1h. e.g. 2h, 3d, 1w, "
+            "6m, 1y");
+    editing = ImGui::IsItemActive();
+    i32 want = link_length_parse(typed);
+    if ((enter || ImGui::IsItemDeactivated()) && want) {
+        share_pick_link_hours(want);
+        dev_click("chip", "custom length");
+    }
+    ImGui::PopStyleColor(5);
+    ImGui::PopStyleVar(3);
+
+    // The line under them: the end of the length being typed, or of the one picked; the hint for text it can't read
+    char line[64];
+    bool hint = editing && typed[0] && !want;
+    if (hint) snprintf(line, sizeof line, "e.g. 2h, 3d, 1w, 6m, 1y. From 1h up to 10y");
+    else link_expiry_text(now_us(), editing && want ? want : cur, line, sizeof line);
+    f32 ly = y + ph + kit_px(3);
+    dl->AddText(ImVec2(o.x + W - ImGui::CalcTextSize(line).x, ly), col32(COL_DIM), line);
+    return ph + kit_px(3) + sfs;
 }
 
 // Link to: a row per host with the clip's size against the host's cap ("35 MB of 10 GB" over a bar), greyed when it
-// can't, under the bucket link's length (share_menu_link_days). A host's click puts its name in `pick` and sets
+// can't, under the bucket link's length (share_menu_link_hours). A host's click puts its name in `pick` and sets
 // `result` to SHARE_MENU_HOST. Returns the y under it.
 static f32 share_menu_hosts(ImVec2 o, f32 y, f32 W, const ShareDecision &d, const MediaInfo &m, const EditRecord *edit,
                             const ShareMenuState &st, char (&pick)[64], i32 *result)
@@ -4131,16 +4133,14 @@ static f32 share_menu_hosts(ImVec2 o, f32 y, f32 W, const ShareDecision &d, cons
     i32 n = share_host_choices(m, edit, c, COUNT(c));
     bool bucket = false;
     for (i32 i = 0; i < n; i++) bucket |= c[i].host == HOST_R2;
-    if (ImGui::IsWindowAppearing()) g_share_link_days = -1;
+    if (ImGui::IsWindowAppearing()) g_share_link_hours = -1;
     ImGui::PushFont(g_font_small);
     f32 ph = bucket ? sfs + kit_px(8) : sfs + kit_px(4);
     dl->AddText(ImVec2(o.x + kit_px(4), floorf(y + (ph - sfs) / 2) + (bucket ? 0 : kit_px(2))), col32(COL_DIM),
                 "LINK TO");
-    if (bucket) {
-        share_menu_link_days(o, y, W, ph);
-    }
+    f32 used = bucket ? share_menu_link_hours(o, y, W, ph) : ph;
     ImGui::PopFont();
-    y += ph + kit_px(4);
+    y += used + kit_px(4);
     f32 h = kit_px(32), pad = kit_px(8), tile = kit_px(16), bar_w = kit_px(96), bar_h = kit_px(3);
     if (!n) {
         ImGui::SetCursorScreenPos(ImVec2(o.x, y));
@@ -4384,11 +4384,9 @@ static u8 share_pick_menu(const MediaInfo &m, const EditRecord *edit, i32 src_h,
     if (bucket) {
         ImGui::PushFont(g_font_small);
         f32 ph = ImGui::GetFontSize() + kit_px(8);
-        ImGui::GetWindowDrawList()->AddText(ImVec2(o.x + kit_px(10), floorf(y + kit_px(4))), col32(COL_DIM),
-                                            "LINK LASTS");
-        share_menu_link_days(o, y, W, ph);
+        f32 used = share_menu_link_hours(o, y, W, ph);
         ImGui::PopFont();
-        y += ph + kit_px(6);
+        y += used + kit_px(6);
     }
     y = share_menu_link(o, y, W, link_key);
     ImGui::SetCursorScreenPos(ImVec2(o.x, y));

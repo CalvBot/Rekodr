@@ -510,7 +510,7 @@ TEST(test_share_link_update)
         str_set(t.key, "rekodr/k/clip.mp4");
         str_set(t.replace, "rekodr/k/clip.mp4");
         t.keep = true;
-        t.days = -1;
+        t.hours = -1;
         make();
         r2_run_upload(t);
         return r2_job(id);

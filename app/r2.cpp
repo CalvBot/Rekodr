@@ -202,7 +202,7 @@ struct R2Task {
     i32        social_h; // upload: the small copy's height bound, 0 none needed, -1 none made
     f32        seconds; // upload: how long the clip plays
     f32        preview; // upload: the small copy is the clip's first this many seconds, 0 = all of it
-    i32        days;    // upload: how long the link lasts (share_link_days), 0 = forever
+    i32        hours;   // upload: how long the link lasts (share_link_hours), 0 = forever
     bool       keep;    // upload: puts a new cut in the playing link `key` in place; the link and its time stay
     u8         part;    // upload: 1 the small copy and the page first (r2_upload_first), 2 then the clip into that
                         // link (r2_upload_rest; no `file` when its copy failed); 0 all at once
@@ -261,7 +261,7 @@ struct R2Work {
     Path       full;       // while the small copy is made: the copy, made already
     i32        social_h;   // the small copy's height (r2_social_height)
     f64        preview;    // the small copy's preview length (save_social_copy), 0 = the whole clip
-    i32        days;       // how long the link lasts (share_link_days), 0 = forever
+    i32        hours;      // how long the link lasts (share_link_hours), 0 = forever
     bool       keep;       // `reuse` is a playing link that gets this cut in place (r2_share_file's `update`)
 };
 
@@ -528,8 +528,8 @@ static i32 r2_plan_expired(const R2Share *s, i32 n, i64 now, i32 *out, i32 cap)
     return count;
 }
 
-// The end of a link that lasts `days` from `from_us`: 0 (never) for 0 days.
-static i64 r2_expiry(i64 from_us, i32 days) { return days > 0 ? from_us + days * 86400ll * 1000000 : 0; }
+// The end of a link that lasts `hours` from `from_us`: 0 (never) for 0 hours.
+static i64 r2_expiry(i64 from_us, i32 hours) { return hours > 0 ? from_us + hours * 3600ll * 1000000 : 0; }
 
 // The bucket's links as the Space bar shows them, oldest first, into `out`, with goes[i] = 1 for those
 // r2_plan_cleanup clears to fit `limit` with `incoming` more bytes and what the folder holds that the history
