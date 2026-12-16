@@ -5911,6 +5911,24 @@ TEST(test_timeline_activity_row_needs_recording)
     word_list_toggle(cfg.timeline_show, sizeof cfg.timeline_show, "Front window");
     cfg.input_busy = false;
     T(tl_data_shown(cfg, l));
+
+    // The rows menu lists Activity greyed while it isn't recorded, with no Activity data at all too
+    static Layer heads[2];
+    heads[0] = l; // Front window
+    static TlRowItem items[4];
+    i32 n = tl_rows_list(cfg, heads, 1, items, COUNT(items));
+    T(n == 2 && !strcmp(items[0].name, "Front window") && !items[0].greyed);
+    T(!strcmp(items[1].name, BUSY_LAYER) && !strcmp(items[1].label, BUSY_LABEL) && items[1].greyed);
+    heads[1] = {};
+    heads[1].kind = LAYER_VALUE;
+    str_set(heads[1].name, BUSY_LAYER);
+    str_set(heads[1].label, BUSY_LABEL);
+    n = tl_rows_list(cfg, heads, 2, items, COUNT(items)); // with data: listed once, greyed
+    T(n == 2 && items[1].greyed);
+    cfg.input_busy = true; // recorded: as every layer, listed only with data, and not greyed
+    T(tl_rows_list(cfg, heads, 1, items, COUNT(items)) == 1);
+    n = tl_rows_list(cfg, heads, 2, items, COUNT(items));
+    T(n == 2 && !items[1].greyed);
 }
 
 // \ shows the whole buffer and, pressed again, the view before it exactly; a zoom or pan in between makes the next

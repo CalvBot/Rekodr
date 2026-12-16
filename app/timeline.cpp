@@ -6208,8 +6208,38 @@ static void tl_pin_flip()
 
 static void options_show_activity(); // options.cpp
 
-// The rows menu's items: which data rows the timeline shows, ticked when shown. Activity, while it isn't recorded,
-// is greyed out; a click on it opens Options at the switch that records it.
+// The rows menu's data rows: each layer head but the Input ones, by its name and label, greyed when it can't be
+// switched on here. Activity, while it isn't recorded, is listed greyed whether or not any footage has it, so it's
+// seen to be there; recorded, it's listed only with data, as every layer is.
+struct TlRowItem {
+    char name[LAYER_NAME_MAX], label[LAYER_NAME_MAX];
+    bool greyed;
+};
+
+static i32 tl_rows_list(const Config &cfg, const Layer *heads, i32 n, TlRowItem *out, i32 cap)
+{
+    i32 k = 0;
+    bool busy_listed = false;
+    for (i32 i = 0; i < n && k < cap; i++) {
+        if (heads[i].kind == LAYER_INPUT) continue;
+        bool busy = !strcmp(heads[i].name, BUSY_LAYER);
+        busy_listed |= busy;
+        out[k] = {};
+        str_set(out[k].name, heads[i].name);
+        str_set(out[k].label, heads[i].label);
+        out[k++].greyed = busy && !cfg.input_busy;
+    }
+    if (!cfg.input_busy && !busy_listed && k < cap) {
+        out[k] = {};
+        str_set(out[k].name, BUSY_LAYER);
+        str_set(out[k].label, BUSY_LABEL);
+        out[k++].greyed = true;
+    }
+    return k;
+}
+
+// The rows menu's items: which rows the timeline shows, ticked when shown. A greyed one (Activity while it isn't
+// recorded) opens Options at the switch that records it when clicked.
 static void tl_rows_items()
 {
     Config &cfg = g_app.config;
@@ -6223,20 +6253,20 @@ static void tl_rows_items()
     };
     toggle("Clips", "Clips");
     toggle("Sessions", "Sessions");
-    Layer heads[LAYER_MAX];
-    i32 n = layers_heads(heads, LAYER_MAX);
+    static Layer heads[LAYER_MAX];
+    static TlRowItem items[LAYER_MAX + 1];
+    i32 n = tl_rows_list(cfg, heads, layers_heads(heads, LAYER_MAX), items, COUNT(items));
     for (i32 i = 0; i < n; i++) {
-        if (heads[i].kind == LAYER_INPUT) continue;
-        if (strcmp(heads[i].name, BUSY_LAYER) || cfg.input_busy) {
-            toggle(heads[i].name, heads[i].label);
+        if (!items[i].greyed) {
+            toggle(items[i].name, items[i].label);
             continue;
         }
         ImGui::BeginDisabled();
-        kit_menu_item("", heads[i].label);
+        kit_menu_item("", items[i].label);
         ImGui::EndDisabled();
         kit_tip("Off in Options: click to turn it on there");
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            log_line("timeline: row %s is off in Options: showing it there", heads[i].name);
+            log_line("timeline: row %s is off in Options: showing it there", items[i].name);
             ImGui::CloseCurrentPopup();
             options_show_activity();
         }
