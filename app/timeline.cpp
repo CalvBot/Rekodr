@@ -5755,18 +5755,29 @@ static u32 tl_busy_colour(f64 v)
 
 // The Activity layer as a bar filling the band, each column its samples' average over it (busy_mean): zoomed in, a
 // sample spans columns and each shows it; zoomed out, a column evens out the many it holds. A column with no sample
-// in it (not recorded then) is left empty. Returns the value under `mouse_x` in `*hover` (NAN when none there).
-static void tl_draw_busy(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, f64 *hover)
+// in it (not recorded then) is left empty. Returns the value under `mouse_x` in `*hover` (NAN when none there). With
+// nothing recorded in view the row is a faint dotted line, and `*empty` says why for the box by the mouse: recording
+// it is off (Options > Activity), or it was off or Rekodr wasn't running when this footage was recorded.
+static void tl_draw_busy(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, f64 *hover,
+                         const char **empty)
 {
+    *empty = 0;
     *hover = NAN;
     f32 wstep = floorf(2 * s) > 1 ? floorf(2 * s) : 1, in = h > 12 * s ? 2 * s : 1 * s;
     i32 i = 0;
+    bool any = false;
     for (f32 x = c.x0; x < c.x1; x += wstep) {
         f64 v = busy_mean(l.s, l.count, &i, tl_t(c, x), tl_t(c, x + wstep));
         if (isnan(v)) continue;
+        any = true;
         c.dl->AddRectFilled(ImVec2(x, y + in), ImVec2(ImMin(x + wstep, c.x1), y + h - in), col32(tl_busy_colour(v)));
         if (mouse_x >= x && mouse_x < x + wstep) *hover = v;
     }
+    if (any) return;
+    *empty = g_app.config.input_busy ? "no activity recorded here" : "off: turn it on in Options";
+    f32 mid = floorf(y + h / 2), dot = ImMax(1.f, floorf(1 * s));
+    for (f32 x = c.x0 + 2 * s; x < c.x1; x += 6 * s)
+        c.dl->AddRectFilled(ImVec2(x, mid), ImVec2(ImMin(x + 2 * s, c.x1), mid + dot), col32(COL_FAINT));
 }
 
 // The stretches of a Spans or Text layer in view. Spans switches under LAYER_STEADY_US are left out. Drawn, they
@@ -7670,10 +7681,13 @@ static void screen_timeline()
         f32 mouse_x = k == data_hit && bar_hovered ? io.MousePos.x : -1e9f;
         if (l->kind == LAYER_VALUE) {
             f64 v;
-            if (!strcmp(l->name, BUSY_LAYER)) tl_draw_busy(c, *l, y, h, s, mouse_x, &v);
+            const char *empty = 0;
+            if (!strcmp(l->name, BUSY_LAYER)) tl_draw_busy(c, *l, y, h, s, mouse_x, &v, &empty);
             else tl_draw_value(c, *l, y, h, s, mouse_x, &v);
             if (!isnan(v)) {
                 snprintf(data_pin, sizeof data_pin, "%s  %.0f %s", head.label, v, head.unit);
+            } else if (empty && mouse_x > -1e8f) {
+                snprintf(data_pin, sizeof data_pin, "%s  %s", head.label, empty);
             }
         } else {
             static LayerRun runs[TL_RUNS_MAX];
