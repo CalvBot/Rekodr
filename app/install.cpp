@@ -1225,12 +1225,11 @@ static void settings_sign_out(const Config &c)
 {
     r2_key_drop(c.r2_public_url);
     static char refresh[2048];
-    if (r2_token_get(refresh, sizeof refresh, true)) {
+    if (r2_token_get(refresh, sizeof refresh)) {
         r2_revoke(refresh, c.r2_access_key);
         log_line("settings: signed out of Cloudflare");
     }
     SecureZeroMemory(refresh, sizeof refresh);
-    r2_token_store("", true);
     r2_token_store("");
     service_key_store("");
 }

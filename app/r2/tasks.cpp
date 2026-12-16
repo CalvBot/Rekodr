@@ -76,144 +76,73 @@ static bool r2_worker_recount(const R2Conf &c, const char *bearer, char *why, i3
     return ok;
 }
 
-// The bucket's storage and requests this month, from Cloudflare's analytics, read with the bucket's token (made at
-// sign-in), which lasts where the sign-in may not; and the account's name when it isn't known yet.
+// The Worker's /_status, with this PC's upload key and the player's reads limit (r2_read_cap), after lifting its stop
+// on a charge first for R2_T_UNSTOP (r2_sharing_resume): what the bucket holds,
+// the account's usage and billing as the Worker's cron last read them, why it stops sharing, and each file's plays.
+// A stop that wasn't there before is said in a toast (R2_EV_STOPPED). With the sign-in, the bucket's storage class
+// and rules (r2_bucket_ia) once a day, and the account's name when it isn't known.
 static void r2_run_usage(const R2Task &t)
 {
-    if (!t.token[0]) return;
-    SYSTEMTIME st;
-    GetSystemTime(&st);
-    char start[32], end[32], day[32], since[32], utc_day[32], body[4096];
-    snprintf(start, sizeof start, "%04d-%02d-01T00:00:00Z", st.wYear, st.wMonth);
-    snprintf(end, sizeof end, "%04d-%02d-%02dT%02d:%02d:%02dZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
-             st.wSecond);
-    snprintf(utc_day, sizeof utc_day, "%04d-%02d-%02dT00:00:00Z", st.wYear, st.wMonth, st.wDay);
-    SYSTEMTIME local, midnight;
-    GetLocalTime(&local);
-    local.wHour = local.wMinute = local.wSecond = local.wMilliseconds = 0;
-    if (!TzSpecificLocalTimeToSystemTime(0, &local, &midnight)) midnight = st;
-    snprintf(day, sizeof day, "%04d-%02d-%02dT%02d:%02d:%02dZ", midnight.wYear, midnight.wMonth, midnight.wDay,
-             midnight.wHour, midnight.wMinute, midnight.wSecond);
-    FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
-    ULARGE_INTEGER back = {{ft.dwLowDateTime, ft.dwHighDateTime}};
-    back.QuadPart -= 24ull * 3600 * 10000000;
-    ft = {back.LowPart, back.HighPart};
-    SYSTEMTIME ago;
-    FileTimeToSystemTime(&ft, &ago);
-    snprintf(since, sizeof since, "%04d-%02d-%02dT%02d:%02d:%02dZ", ago.wYear, ago.wMonth, ago.wDay, ago.wHour,
-             ago.wMinute, ago.wSecond);
-    r2_usage_query(t.conf.account, t.conf.bucket, start, end, day, since, utc_day, body, sizeof body);
-    static char resp[1 << 20];
-    u32 s = r2_cf("POST", "/graphql", t.token, body, resp, sizeof resp);
-    R2Fetched f;
-    if (r2_ok(s) && r2_parse_usage(resp, &f)) {
-        static char keys[R2_MAX_SHARES][R2_KEY_MAX];
-        static i64 counts[R2_MAX_SHARES];
+    wchar_t host[256];
+    if (!t.conf.secret[0] || !r2_worker_host(t.conf.public_url, host, COUNT(host))) return;
+    static char resp[1 << 17], hdrs[512];
+    char path[64];
+    snprintf(path, sizeof path, "/_status?reads=%d", g_app.config.r2_read_cap);
+    bool unstop = t.kind == R2_T_UNSTOP;
+    r2_worker_headers(t.conf.secret, unstop ? "application/json" : 0, 0, hdrs, sizeof hdrs);
+    u32 s = r2_https(host, unstop ? "POST" : "GET", path, hdrs, unstop ? "{\"resume\":true}" : 0, resp, sizeof resp);
+    SecureZeroMemory(hdrs, sizeof hdrs);
+    static R2StatusRead st;
+    if (s == 200 && r2_parse_status(resp, &st)) {
+        static char key[R2_KEY_MAX];
+        i64 counts[3], now = now_us();
         AcquireSRWLockExclusive(&g_r2.lock);
-        if (f.account_writes >= R2_FREE_A / 2 && g_r2.fetched.account_writes < R2_FREE_A / 2)
-            log_line("r2: the account has made %lld of its free 1M writes (Class A) this month", f.account_writes);
-        i64 was = g_r2.fetched.account_reads, then = g_r2.usage_us, now = now_us();
-        g_r2.read_rate = then && was >= 0 && f.account_reads >= was && now > then
-                             ? (f64)(f.account_reads - was) / ((f64)(now - then) / 1e6) : 0;
-        g_r2.fetched = f;
-        g_r2.usage_us = now;
-        if (g_r2.budget_day != r2_utc_day(now)) { // the day's share starts from the month so far
-            g_r2.budget_day = r2_utc_day(now);
-            g_r2.reads_start = f.account_reads;
-            g_r2.writes_start = f.account_writes;
-        }
+        bool stopped = st.stop[0] && strcmp(st.stop, g_r2.stop_why);
+        if (strcmp(st.stop, g_r2.stop_why))
+            log_line("r2: the clip pages %s%s", st.stop[0] ? "stop sharing: " : "share again", st.stop);
+        g_r2.fetched = st.f;
+        g_r2.usage_us = st.seen_age >= 0 ? now - st.seen_age * 1000 : 0;
+        g_r2.billing_us = st.bill_age >= 0 ? now - st.bill_age * 1000 : 0;
+        str_set(g_r2.stop_why, st.stop);
+        g_r2.stop_amount = st.amount;
+        str_set(g_r2.stop_items, st.items);
+        if (st.paid >= 0) g_r2.workers_paid = st.paid == 1;
         r2_load_locked();
         for (i32 i = 0; i < g_r2.count; i++) {
             R2Share &sh = g_r2.shares[i];
             sh.plays_today = sh.plays_month = sh.plays_24h = sh.host == HOST_R2 ? 0 : -1;
             sh.views_month = sh.host == HOST_R2 && sh.page_w ? 0 : -1;
         }
-        static const char *lists[] = {"month", "today", "day"};
-        for (i32 pass = 0; pass < 3; pass++) {
-            i32 n = r2_parse_plays(resp, lists[pass], keys, counts, R2_MAX_SHARES);
-            for (i32 i = 0; i < n; i++) {
-                i32 k = r2_find_object_locked(keys[i]);
-                if (k < 0) continue;
-                R2Share &sh = g_r2.shares[k];
-                (pass == 0 ? sh.plays_month : pass == 1 ? sh.plays_today : sh.plays_24h) += counts[i];
-                char page[R2_KEY_MAX];
-                if (pass == 0 && sh.views_month >= 0 && (r2_data_key(sh.key, page), !strcmp(page, keys[i])))
-                    sh.views_month += counts[i];
-            }
+        for (i32 n = 0; r2_status_play(resp, n, key, sizeof key, counts); n++) {
+            i32 k = r2_find_object_locked(key);
+            if (k < 0) continue;
+            R2Share &sh = g_r2.shares[k];
+            sh.plays_month += counts[0];
+            sh.plays_today += counts[1];
+            sh.plays_24h += counts[2];
+            char page[R2_KEY_MAX];
+            if (sh.views_month >= 0 && (r2_data_key(sh.key, page), !strcmp(page, key))) sh.views_month += counts[0];
         }
         g_r2.gen++;
         ReleaseSRWLockExclusive(&g_r2.lock);
-        r2_post(R2_EV_USAGE, 0);
-    } else if (r2_api_rejected(s, resp)) {
-        r2_lose(t.conf, "Cloudflare turned the key away reading usage");
+        r2_post(R2_EV_USAGE, stopped ? 1 : 0);
+        if (st.paid >= 0 && r2_count_deployed(t.conf) != (st.paid == 0 ? 1 : 0)) r2_wjob_ask(R2_WJ_RECOUNT);
+    } else if (s == 404 && !resp[0]) {
+        r2_lose(t.conf, "the clip pages don't take this PC's key");
         return;
-    } else {
-        char msg[200] = "";
-        if (s) r2_cf_error(resp, msg, sizeof msg);
-        if (!msg[0]) json_path(resp, (i64)strlen(resp), "errors[0].message", msg, sizeof msg);
-        log_line("r2: couldn't read the bucket's usage (%u): %s", s, msg);
-    }
+    } else log_line("r2: couldn't read the clip pages' status (%u)", s);
 
-    // Once a day, Billable Usage for the last 31 days (always back past the billing cycle's start). R2 charges of a
-    // cent or more in it, summed, stop new links and pauses every link (r2_auto_pause). Until it's read, no new links; a failed read is tried
-    // again with the next usage.
-    AcquireSRWLockShared(&g_r2.lock);
-    bool bill = now_us() - g_r2.billing_us >= R2_BILLING_EVERY_US;
-    ReleaseSRWLockShared(&g_r2.lock);
-    if (bill) {
-        char from[16], to[16], path[200];
-        snprintf(to, sizeof to, "%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
-        back.QuadPart -= 30ull * 24 * 3600 * 10000000;
-        ft = {back.LowPart, back.HighPart};
-        FileTimeToSystemTime(&ft, &ago);
-        snprintf(from, sizeof from, "%04d-%02d-%02d", ago.wYear, ago.wMonth, ago.wDay);
-        snprintf(path, sizeof path, "/accounts/%s/billable-usage?from=%s&to=%s", t.conf.account, from, to);
-        u32 bs = r2_cf("GET", path, t.token, 0, resp, sizeof resp);
-        if (r2_ok(bs)) {
-            f64 dollars = r2_parse_charges(resp);
-            bool charged = r2_charges_stop(dollars);
-            AcquireSRWLockExclusive(&g_r2.lock);
-            if (charged != g_r2.charged)
-                log_line("r2: Cloudflare's billing shows %.0f cents of R2 charges in 31 days: links %s",
-                         dollars * 100, charged ? "stop" : "go");
-            g_r2.charged = charged;
-            g_r2.billing_us = now_us();
-            g_r2.gen++;
-            ReleaseSRWLockExclusive(&g_r2.lock);
-            r2_post(R2_EV_USAGE, 0);
-        } else if (r2_api_rejected(bs, resp)) {
-            r2_lose(t.conf, "Cloudflare turned the key away reading billing");
-            return;
-        } else {
-            char msg[200] = "";
-            if (bs) r2_cf_error(resp, msg, sizeof msg);
-            log_line("r2: couldn't read the account's billing (%u): %s", bs, msg);
-        }
-        // With it, the account's Workers plan (r2_workers_plan), for Options' warning and the Worker's day count: a
-        // Worker deployed with a count that doesn't follow the plan is deployed again now
-        i32 plan = r2_workers_plan(t.conf, t.token);
-        AcquireSRWLockExclusive(&g_r2.lock);
-        if (plan >= 0 && (plan == 1) != g_r2.workers_paid)
-            log_line("r2: the account %s Workers Paid: Workers' requests past its allowance are %s", plan ? "has" :
-                     "doesn't have", plan ? "billed" : "refused");
-        if (plan >= 0) g_r2.workers_paid = plan == 1;
-        g_r2.gen++;
-        ReleaseSRWLockExclusive(&g_r2.lock);
-        r2_post(R2_EV_USAGE, 0);
-        if (r2_count_deployed(t.conf) != (plan == 0 ? 1 : 0)) r2_wjob_ask(R2_WJ_RECOUNT);
-    }
-
-    // The bucket's storage class and rules with the billing (r2_bucket_ia), and the account's name, asked once a
-    // run, with the sign-in when there is one: a bucket's own token may not be allowed to read them
     char bearer[2048];
-    if (!t.oauth || !r2_oauth_access(bearer, sizeof bearer)) str_set(bearer, t.token);
-    if (bill) r2_bucket_ia(t.conf, bearer);
+    if (!t.oauth || !r2_oauth_access(bearer, sizeof bearer)) return;
+    if (now_us() - g_r2.ia_us >= 24ll * 3600 * 1000000) {
+        g_r2.ia_us = now_us();
+        r2_bucket_ia(t.conf, bearer);
+    }
     static bool name_asked;
     AcquireSRWLockShared(&g_r2.lock);
     bool named = g_r2.status.who[0] != 0;
     ReleaseSRWLockShared(&g_r2.lock);
-    char path[96], name[128];
+    char name[128];
     snprintf(path, sizeof path, "/accounts/%s", t.conf.account);
     if (!named && !name_asked) {
         name_asked = true;
@@ -750,7 +679,7 @@ static DWORD WINAPI r2_thread(void *)
             if (t.resume) r2_setup_end(false);
         } break;
         case R2_T_SIGNIN: r2_run_signin(t); break;
-        case R2_T_USAGE: r2_run_usage(t); break;
+        case R2_T_USAGE: case R2_T_UNSTOP: r2_run_usage(t); break;
         case R2_T_SIGNOUT:
             r2_key_drop_at(t.conf.public_url, t.conf.secret);
             r2_revoke(t.token, t.conf.access);

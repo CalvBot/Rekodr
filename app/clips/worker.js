@@ -624,14 +624,21 @@ async function keys(request, env, which) {
 }
 
 // GET /_status: what the Gate knows, for the app's Options and its sharing (statusOf); ?reads=<n> sets the
-// player's monthly reads limit. POST /_status {"resume":true} lifts a stop on charges, re-armed at today's amount.
+// player's monthly reads limit. While the cron hasn't read anything yet (a Worker just set up), it reads once now.
+// POST /_status {"resume":true} lifts a stop on charges, re-armed at today's amount.
 async function status(request, env, url) {
   if (!env.GATE) return new Response(null, { status: 404 });
   const who = await caller(request);
   if (!who.kh) return new Response(null, { status: 404 });
   let g;
-  if (request.method === 'GET')
-    g = await gate(env, 'status', { reads: Number(url.searchParams.get('reads')) || 0 }, who);
+  const reads = Number(url.searchParams.get('reads')) || 0;
+  if (request.method === 'GET') {
+    g = await gate(env, 'status', { reads }, who);
+    if (g.ok && env.CF_READ && !g.status.seenAt) {
+      await watch(env).catch(() => {});
+      g = await gate(env, 'status', { reads }, who);
+    }
+  }
   else if (request.method === 'POST') {
     let body;
     try {
@@ -728,8 +735,8 @@ export function usageOf(j) {
   return u;
 }
 
-// Billable Usage rows: what was charged, summed, by product (ServiceFamilyName, ServiceName when it says more).
-// A row's BilledCost, its EffectiveCost when it has none.
+// Billable Usage rows: what was charged, summed, and by product (ServiceName, else ServiceFamilyName), largest
+// first. A row's BilledCost, its EffectiveCost when it has none.
 export function chargesOf(j) {
   if (!Array.isArray(j?.result)) return null;
   const items = {};
@@ -741,7 +748,8 @@ export function chargesOf(j) {
     items[what] = (items[what] || 0) + cost;
     amount += cost;
   }
-  return { amount, items };
+  return { amount, items: Object.entries(items).map(([what, cost]) => ({ what, cost })).sort((x, y) => y.cost - x.cost)
+    .slice(0, 8) };
 }
 
 // The cron's read: analytics every run; billing every BILL_EVERY and the Workers plan every PLAN_EVERY, when the
@@ -1072,7 +1080,7 @@ export class Gate {
              s.seen.reads >= dayAllowed(line, s.readsStart, Date.now())) why = 'readsToday';
     else if (s.seen && s.seen.writes >= WRITES_CAP) why = 'writes';
     if (why === (s.stop?.why || '')) return;
-    s.stop = why ? { why, at: Date.now(), amount: s.bill?.amount || 0, items: s.bill?.items || {} } : null;
+    s.stop = why ? { why, at: Date.now(), amount: s.bill?.amount || 0, items: s.bill?.items || [] } : null;
     this.log('stop', 0, !why, why || 'lifted');
   }
 
@@ -1089,8 +1097,10 @@ export class Gate {
              reads: u ? u.reads : -1, readCap: s.readCap, readsLine: line,
              readsToday: u && s.readsDay === s.day && s.readsStart >= 0 ? dayAllowed(line, s.readsStart, now) : -1,
              accountWrites: u ? u.writes : -1, accountBytes: u ? u.bytes : -1, requests: u ? u.requests : -1,
-             rekodrRequests: u ? u.rekodr : -1, dayCap: DAY_CAP, seenAt: u ? u.at : 0, paid: s.paid, bill: s.bill,
-             stop: s.stop, plays: u ? u.plays : {}, log: s.log };
+             rekodrRequests: u ? u.rekodr : -1, dayCap: DAY_CAP, seenAt: u ? u.at : 0, seenAge: u ? now - u.at : -1,
+             paid: s.paid === null ? -1 : s.paid ? 1 : 0, bill: s.bill, billAge: s.bill ? now - s.bill.at : -1,
+             stop: s.stop,
+             plays: Object.entries(u?.plays || {}).map(([k, [m, t, d]]) => ({ k, m, t, d })), log: s.log };
   }
 
   // Runs `a` (step), and logs it when it changes something or is refused

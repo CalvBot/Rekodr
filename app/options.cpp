@@ -3737,6 +3737,25 @@ static void opt_space_row()
     opt_row_end();
 }
 
+// While the Worker stops sharing for a charge: what was billed and for what, and Resume (r2_sharing_resume), which
+// re-arms the stop at what billing shows now. Every other limit stays on.
+static void opt_stop_row()
+{
+    R2Usage u = r2_usage();
+    if (!r2_ready() || !u.charged) return;
+    const char *words = "Resume sharing";
+    f32 bw = text_w(g_font, words) + dp(32);
+    char sub[320];
+    snprintf(sub, sizeof sub, "Cloudflare billed $%.2f%s%s. " APP_NAME "'s limits stay on; sharing stops again at any "
+             "new charge", u.stop_amount, u.stop_items[0] ? ": " : "", u.stop_items);
+    opt_row_begin("Sharing stopped", sub, bw);
+    if (kit_button("Resume sharing##r2unstop", KIT_PRIMARY, ImVec2(bw, 0))) {
+        dev_click("options", "r2 resume sharing");
+        r2_sharing_resume();
+    }
+    opt_row_end();
+}
+
 // The account's reads this month as a bar of r2_read_cap (r2.cpp pauses the links near it). Like every row of the
 // card it has its dim line: when the links pause, or why they are paused or stopped.
 static void opt_reads_row()
@@ -3745,7 +3764,7 @@ static void opt_reads_row()
     R2Usage u = r2_usage();
     bool known = r2_ready() && u.account_reads >= 0;
     opt_row_begin("Reads this month",
-                  u.charged ? "Links are stopped: Cloudflare shows R2 charges of $0.01 or more"
+                  u.charged ? "Links are stopped: Cloudflare billed a new charge"
                   : u.today  ? "Links are paused until 00:00 UTC: today's share of the month is used"
                   : u.capped ? "Links are paused until the 1st"
                              : "Links pause near the limit, or for the day past its share",
@@ -4742,7 +4761,7 @@ static void r2_beta_note(ImDrawList *dl, ImVec2 p, f32 w)
 static void r2_account_button(const char *where, const char *sign_in, f32 w, bool logo = false, bool setup = false)
 {
     R2Status st = r2_status();
-    bool signed_in = r2_signed_in(), has = r2_has_token() || r2_has_key(), waiting = st.state == R2_SETUP_WAITING;
+    bool signed_in = r2_signed_in(), has = r2_has_key(), waiting = st.state == R2_SETUP_WAITING;
     char label[64];
     if (waiting) {
         bool cancel = kit_button("Cancel##r2main", KIT_SECONDARY, ImVec2(w, 0));
@@ -5113,7 +5132,7 @@ static void opt_storage_cloudflare()
         g_opt_show_r2 = false;
     }
     R2Status st = r2_status();
-    bool in = r2_signed_in() || r2_has_token() || r2_has_key();
+    bool in = r2_signed_in() || r2_has_key();
     f32 mw = text_w(g_font_bold, "Sign in with Cloudflare") + dp(36), right = mw;
     char text[400];
     u32 col = r2_account_line(st, text, sizeof text);
@@ -5133,6 +5152,7 @@ static void opt_storage_cloudflare()
     }
     if (rows) {
         opt_space_row();
+        opt_stop_row();
         opt_reads_row();
         opt_pages_row();
         opt_link_name_row();

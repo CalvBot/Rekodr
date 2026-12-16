@@ -101,8 +101,8 @@ struct R2Share {
     i32  version;     // 1, then one more each time it's shared again; links past the first end in ?v=<version>
     u64  lib_key;     // the library item it was made from, 0 for an editor render
     LinkHost host;
-    u8   paused;      // R2: 0 plays, 1 paused by hand, 2 too many reads in a day (r2_read_rate), 3 the account
-                      // near its month's reads (r2_read_cap)
+    u8   paused;      // R2: 0 plays, 1 paused by hand, 2 too many reads in a day (r2_read_rate), 3 the bucket on
+                      // Infrequent Access
     i64  pause_us;    // when it was paused for its reads, or resumed by hand (UTC us); 0 = never
     i32  page_w, page_h; // R2 with a preview page (share_link_page): the video's size; 0 = the link is the .mp4
     i8   social;      // what chat apps' cards play: 1 a small copy, "<the file's folder>/social.mp4" (r2_social_key);
@@ -129,15 +129,19 @@ struct R2Usage {
     i64 usage_us;                // when those were fetched, 0 = never
     f64 month_cost;              // dollars this month at this rate, past the free allowances
     i64 account_reads;           // Class B requests to every bucket of the account this month, -1 until fetched
-    bool capped;                 // those are near r2_read_cap or past today's share of it: R2 links are paused
-    bool today;                  // by today's share (r2_day_allowed): until 00:00 UTC, not the month's end
-    bool charged;                // Billable Usage shows R2 charges of R2_CHARGE_STOP or more: R2 links are stopped
+    bool capped;                 // the Worker stops sharing near r2_read_cap or past today's share of it
+    bool today;                  // by today's share: until 00:00 UTC, not the month's end
+    bool charged;                // the Worker stops sharing for a charge past the last resume (r2_resume)
+    f64 stop_amount;             // with `charged`: what billing showed, and for what
+    char stop_items[200];
     i64 worker_requests;         // requests to Rekodr's Worker this UTC day, -1 until fetched
     bool workers_paid;           // the account has Workers Paid: Workers' requests past its allowance are billed
 };
 
-// What Cloudflare's analytics say about the bucket, the account's reads and storage (account_bytes, every bucket's),
-// and the requests this UTC day to every Worker of the account and to Rekodr's (-1 when the answer didn't have them)
+// What the Worker's /_status says (r2_parse_status): what the bucket holds and the writes the Worker made this
+// month (bytes, class_a); from its cron's read of Cloudflare's analytics, the account's reads and writes this month
+// (class_b is account_reads), what all its buckets hold (account_bytes), and the requests this UTC day to every
+// Worker of the account and to Rekodr's. -1 for what it didn't have.
 struct R2Fetched {
     i64 bytes, class_a, class_b, account_reads, account_writes, account_bytes;
     i64 worker_requests, rekodr_requests;
@@ -147,16 +151,15 @@ struct R2Fetched {
 // requests, each with a free amount a month
 static const f64 R2_FREE_GB = 10;
 static const f64 R2_FREE_A = 1e6, R2_PRICE_A = 4.50, R2_FREE_B = 1e7, R2_PRICE_B = 0.36;
-static const i64 R2_USAGE_EVERY_US = 900ll * 1000000;   // how often the analytics are asked
+static const i64 R2_USAGE_EVERY_US = 300ll * 1000000;   // how often the Worker's /_status is read
 static const i64 R2_USAGE_STALE_US = 3ll * 3600 * 1000000; // analytics older than this are as good as none
 
-// Whether the analytics read at `usage_us` (0 = never) still say how the month's reads stand at `now`.
+// Whether the Worker's read of the analytics at `usage_us` (0 = never) still says how the month stands at `now`.
 static bool r2_usage_fresh(i64 usage_us, i64 now) { return usage_us && now - usage_us <= R2_USAGE_STALE_US; }
 
-// Cloudflare's Billable Usage is read once a day (it trails by a day or two); a read older than 3 days, or none, is
-// as good as none.
-static const i64 R2_BILLING_EVERY_US = 24ll * 3600 * 1000000;
-static const i64 R2_BILLING_STALE_US = 3 * R2_BILLING_EVERY_US;
+// The Worker reads Cloudflare's Billable Usage hourly (it trails by a day or two); a read older than 3 days, or
+// none, is as good as none.
+static const i64 R2_BILLING_STALE_US = 3ll * 24 * 3600 * 1000000;
 static bool r2_billing_fresh(i64 billing_us, i64 now) { return billing_us && now - billing_us <= R2_BILLING_STALE_US; }
 static const i64 R2_GB = 1000000000;
 static const i64 R2_PART = 64ll << 20;       // multipart part size
@@ -165,6 +168,7 @@ static const i64 R2_SINGLE_MAX = 64ll << 20;  // larger files go up in parts (th
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
                          R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET, R2_EV_WJOB,
                          R2_EV_SIGNIN };
+// R2_EV_USAGE's id: 1 when the Worker has just stopped sharing (a toast says why)
 // R2_EV_SIGNIN: the join sign-in found no Worker to join; a full sign-in follows (id: its budget alert)
 // R2_EV_QUIET's id: what a background setup did; NAME_TAKEN, the name picked in setup was taken and another was used
 enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_REFUSED };
@@ -196,7 +200,7 @@ struct R2Conf {
 enum R2TaskKind : u8 { R2_T_PROBE, R2_T_UPLOAD, R2_T_UPLOADER, R2_T_DELETE, R2_T_SETUP, R2_T_SIGNIN, R2_T_USAGE,
                         R2_T_SIGNOUT, R2_T_PAUSE, R2_T_RESUME, R2_T_CLEANUP, R2_T_REPAGE,
                         R2_T_WORKER, R2_T_REMARK, R2_T_RETITLE, R2_T_REEMOJI, R2_T_REMOVE, R2_T_ADDRESS,
-                        R2_T_R2CHECK, R2_T_WARM, R2_T_DISCORD, R2_T_KEYS };
+                        R2_T_R2CHECK, R2_T_WARM, R2_T_DISCORD, R2_T_KEYS, R2_T_UNSTOP };
 
 struct R2Task {
     R2TaskKind kind;
@@ -305,15 +309,14 @@ static struct {
     R2Fetched fetched;
     i64      usage_us;   // when `fetched` came, 0 = never
     i64      usage_asked_us;
-    f64      read_rate;  // the account's reads a second between the last two analytics reads, 0 unknown
-    i32      budget_day; // the UTC day (r2_utc_day) reads_start and writes_start are for, 0 none
-    i64      reads_start, writes_start; // the account's reads and writes this month at the day's first usage read
-    i64      billing_us; // when Billable Usage was last read, 0 = never
-    bool     charged;    // it showed R2 charges of R2_CHARGE_STOP or more
+    i64      billing_us; // when the Worker last read Billable Usage, 0 = never
+    char     stop_why[16]; // why the Worker stops sharing (r2_stopped_locked), "" it doesn't
+    f64      stop_amount; // what billing showed when it stopped
+    char     stop_items[200]; // what was charged, for what: "R2 Storage $0.02, Workers $0.50"
     bool     ia;         // the bucket stores or moves files as Infrequent Access (r2_bucket_ia): links stop
-    bool     workers_paid; // the subscriptions read with it show Workers Paid (r2_parse_workers_paid)
-    i8       has_token; // 0 unknown, 1 yes, -1 no
-    i8       has_key;   // the same for this PC's upload key
+    i64      ia_us;      // when that was last read, 0 = never
+    bool     workers_paid; // the Worker's read of the subscriptions shows Workers Paid
+    i8       has_key;   // this PC's upload key: 0 unknown, 1 yes, -1 no
     i8       signed_in; // the same for the sign-in's refresh token
     char     lost[120];  // "<account>/<bucket>\n" that needs a new sign-in (r2_lose), "" none
     bool     lost_read;  // `lost` has been read from signin.txt
@@ -420,12 +423,12 @@ static f64 r2_cost_for(i64 bytes)
     return gb > 0 ? gb * r2_price_gb() : 0;
 }
 
-// Why the bucket can't take a link now: its keys can't be read, Cloudflare's billing shows R2 charges of a cent or
-// more (`charged`) or hasn't been read (`billed`, r2_billing_fresh), the bucket stores or moves files as Infrequent
-// Access (`ia`, r2_bucket_ia), the month's reads aren't known (`fresh`, r2_usage_fresh), its account is near them
-// (r2_read_cap) or near the month's free writes (`writes`, r2_writes_capped), past today's share of either (`today`,
-// r2_day_allowed), or Cloudflare turned the key away or the bucket is gone (`lost`, r2_lose). 0 when it can. Such a
-// link fails with the reason; it never goes to an uploader instead.
+// Why the bucket can't take a link now: its keys can't be read, the Worker has stopped sharing for a new charge
+// (`charged`) or hasn't read the billing (`billed`, r2_billing_fresh), the bucket stores or moves files as
+// Infrequent Access (`ia`, r2_bucket_ia), the Worker hasn't read the month's usage (`fresh`, r2_usage_fresh), or it
+// stops sharing near the month's reads (r2_read_cap) or writes (`writes`) or past today's share of the reads
+// (`today`), or the key was turned away or the bucket is gone (`lost`, r2_lose). 0 when it can. Such a link fails
+// with the reason; it never goes to an uploader instead.
 static const char R2_SIGN_IN_AGAIN[] = "Sign in to Cloudflare again in Options: Rekodr's key or bucket stopped working";
 static const char R2_IA_STOP[] =
     "Links are stopped: your bucket stores or moves files as Infrequent Access, which has no free tier. Change that "
@@ -441,10 +444,11 @@ static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, b
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
     if (lost) return R2_SIGN_IN_AGAIN;
-    if (charged) return "Links are stopped: Cloudflare shows R2 charges of $0.01 or more in the last 31 days. See Billing";
+    if (charged) return "Sharing is stopped: Cloudflare billed a new charge. Resume it in Options > Cloudflare";
     if (ia) return R2_IA_STOP;
-    if (!billed) return "Links wait until Rekodr has read your Cloudflare billing: if this stays, set up again in Options";
-    if (!fresh) return "Links wait until Rekodr has read your Cloudflare usage: try again in a minute";
+    if (!billed) return "Links wait until your clip pages have read your Cloudflare billing: if this stays, set up "
+                        "again in Options";
+    if (!fresh) return "Links wait until your clip pages have read your Cloudflare usage: try again in a minute";
     if (capped) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free reads";
     if (writes) return "Links wait until the 1st: your Cloudflare account has nearly used the month's free writes";
     if (today) return R2_DAY_SHARE;
@@ -477,79 +481,10 @@ static i64 r2_day(i64 us)
     return (i64)((((u64)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 864000000000ull);
 }
 
-// Whether the account's reads this month are near `cap` (r2_read_cap, at most 9 of R2's free 10 million). R2's
-// free reads are counted per account and per UTC month. Links pause at 90% of the cap: Cloudflare's analytics trail
-// by some minutes, and a busy link keeps being read until the next read of them (r2_usage_every).
-static bool r2_capped(i64 reads, i64 cap) { return reads >= 0 && reads >= cap - cap / 10; }
-
-// Whether the account's writes (Class A) this month are at 90% of R2's free million: uploads wait for the next
-// month. Links already up keep playing, as reads.
-static bool r2_writes_capped(i64 writes) { return writes >= 0 && writes >= (i64)(R2_FREE_A * 0.9); }
-
-// The UTC day `us` (now_us's time) falls on, as yyyymmdd, with its day of the month and the month's days.
-static i32 r2_utc_day(i64 us, i32 *mday = 0, i32 *mdays = 0)
-{
-    i64 t = us * 10 + 116444736000000000LL;
-    FILETIME ft = {(DWORD)t, (DWORD)(t >> 32)};
-    SYSTEMTIME u = {};
-    FileTimeToSystemTime(&ft, &u);
-    static const i32 days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    bool leap = (u.wYear % 4 == 0 && u.wYear % 100 != 0) || u.wYear % 400 == 0;
-    if (mday) *mday = u.wDay;
-    if (mdays) *mdays = days[(u.wMonth + 11) % 12] + (u.wMonth == 2 && leap);
-    return u.wYear * 10000 + u.wMonth * 100 + u.wDay;
-}
-
-// The day's share of a month's allowance `line`, as the Worker's dayAllowed (clips/worker.js): `start` of it used
-// when the UTC day began, at `us`. What is left is spread over the days left in the UTC month, this one included; a
-// month on or under an even pace may use up to 3 days' shares today. The most that may be used by the end of today,
-// never above `line`: quiet days leave more for later, and the month can't run out early.
-static i64 r2_day_allowed(i64 line, i64 start, i64 us)
-{
-    i32 mday, mdays;
-    r2_utc_day(us, &mday, &mdays);
-    i64 left = line - start;
-    if (left <= 0) return line;
-    f64 share = (f64)left / (mdays - mday + 1), even = (f64)line * (mday - 1) / mdays;
-    i64 n = start + (i64)floor((f64)start <= even ? 3 * share : share);
-    return n < line ? n : line;
-}
-
-// Whether today's share of `line` is used: `used` this month, `start` of it when the day began (-1 unknown).
-static bool r2_day_out(i64 used, i64 start, i64 line, i64 us)
-{
-    return used >= 0 && start >= 0 && used >= r2_day_allowed(line, start, us);
-}
-
-// Today's share of the account's reads (of r2_capped's line) or writes (of r2_writes_capped's) is used, from the
-// analytics: the day's start is the first usage read the app made that UTC day. Under g_r2.lock.
-static bool r2_reads_day_out_locked(i64 now)
-{
-    i64 cap = g_app.config.r2_read_cap;
-    return g_r2.usage_us && g_r2.budget_day == r2_utc_day(now) &&
-           r2_day_out(g_r2.fetched.account_reads, g_r2.reads_start, cap - cap / 10, now);
-}
-static bool r2_writes_day_out_locked(i64 now)
-{
-    return g_r2.usage_us && g_r2.budget_day == r2_utc_day(now) &&
-           r2_day_out(g_r2.fetched.account_writes, g_r2.writes_start, (i64)(R2_FREE_A * 0.9), now);
-}
-
-// How often the analytics are asked: every R2_USAGE_EVERY_US, every R2_USAGE_NEAR_US once the month's reads are past
-// half of `cap`, and sooner while they climb fast: at a third of the time the last `rate` (reads a second) takes to
-// reach the pause line, never more often than R2_USAGE_MIN_US. With analytics 15 minutes behind, a link read 2500
-// times a second is paused before the account's free 10 million at the default cap (tests.cpp's viral link).
-static const i64 R2_USAGE_NEAR_US = 120ll * 1000000;
-static const i64 R2_USAGE_MIN_US = 60ll * 1000000;
-static i64 r2_usage_every(i64 reads, i64 cap, f64 rate)
-{
-    i64 every = reads >= 0 && reads >= cap / 2 ? R2_USAGE_NEAR_US : R2_USAGE_EVERY_US;
-    if (reads >= 0 && rate > 0) {
-        f64 soon = (f64)(cap - cap / 10 - reads) / rate * 1e6 / 3;
-        if (soon < (f64)every) every = soon < (f64)R2_USAGE_MIN_US ? R2_USAGE_MIN_US : (i64)soon;
-    }
-    return every;
-}
+// Whether the Worker stops sharing for `why` (its Gate's stop, read with /_status, R2_T_USAGE): "charged" a charge
+// past the last resume, "reads" the account's reads near r2_read_cap, "readsToday" past today's share of them,
+// "writes" the account's month of writes. Under g_r2.lock.
+static bool r2_stopped_locked(const char *why) { return g_r2.usage_us && !strcmp(g_r2.stop_why, why); }
 
 // The requests in a UTC day past which the clip pages' Worker rests until the day ends: its DAY_CAP
 // (clips/worker.js), under Workers' free 100,000 a day for every Worker of the account together.
@@ -557,9 +492,9 @@ static constexpr i64 R2_WORKER_DAY_CAP = 90000;
 static const char R2_WORKER_NAME[] = "rekodr"; // the clip pages' Worker (r2_worker_deploy)
 
 // What the automatic pause does to a share: 0 nothing, -1 resume, 2 pause for its reads in the last 24 hours past
-// `rate` (0 = no limit), 3 pause while the account is `capped`. A link paused for its rate comes back the next day,
-// one paused for the cap when the month's reads are under it again (the 1st). One resumed by hand keeps playing for
-// the rest of that day unless the account is capped; a link paused by hand stays paused.
+// `rate` (0 = no limit), 3 pause while the bucket is `capped` (on Infrequent Access). A link paused for its rate
+// comes back the next day, one paused for the bucket when it's Standard again. One resumed by hand keeps playing for
+// the rest of that day unless the bucket is capped; a link paused by hand stays paused.
 static i32 r2_auto_action(const R2Share &s, i32 rate, bool capped, i64 today)
 {
     if (s.host != HOST_R2 || s.removed || s.moving || s.paused == 1) return 0;

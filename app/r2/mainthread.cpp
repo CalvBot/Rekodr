@@ -11,11 +11,9 @@ static const char *r2_bucket_refuses()
     SecureZeroMemory(&c, sizeof c);
     AcquireSRWLockShared(&g_r2.lock);
     i64 now = now_us();
-    bool capped = g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap);
+    bool capped = r2_stopped_locked("reads"), charged = r2_stopped_locked("charged");
     bool fresh = r2_usage_fresh(g_r2.usage_us, now), billed = r2_billing_fresh(g_r2.billing_us, now);
-    bool charged = g_r2.charged, ia = g_r2.ia;
-    bool writes = g_r2.usage_us && r2_writes_capped(g_r2.fetched.account_writes);
-    bool today = r2_reads_day_out_locked(now) || r2_writes_day_out_locked(now);
+    bool ia = g_r2.ia, writes = r2_stopped_locked("writes"), today = r2_stopped_locked("readsToday");
     ReleaseSRWLockShared(&g_r2.lock);
     if (r2_removing()) return "Rekodr is being removed from your Cloudflare";
     bool lost = r2_lost(g_app.config.r2_account, g_app.config.r2_bucket);
@@ -676,6 +674,7 @@ static void r2_on_event(const Event &e)
         return;
     }
     if (e.a == R2_EV_USAGE) {
+        if (e.b) toast_notice("Cloudflare sharing stopped", r2_bucket_refuses() ? r2_bucket_refuses() : "", true);
         r2_auto_pause();
         AcquireSRWLockExclusive(&g_r2.lock);
         bool run = g_r2.cleanup_waiting && r2_may_clear_locked();
@@ -692,8 +691,8 @@ static void r2_on_event(const Event &e)
 }
 
 // Queues a pause (how: 1 by hand, 2 too many reads in a day, 3 the month's reads) or a resume (how: 1 by hand, 0
-// automatic). Nothing resumes while the account is near the month's reads (r2_capped), Cloudflare's billing shows
-// R2 charges of a cent or more, or either isn't known, or the bucket stores or moves files as Infrequent Access.
+// automatic). Nothing resumes while the Worker stops sharing (r2_stopped_locked) or hasn't read the usage or the
+// billing, or the bucket stores or moves files as Infrequent Access.
 static void r2_move(const char *key, bool pause, u8 how)
 {
     static R2Task t;
@@ -705,14 +704,12 @@ static void r2_move(const char *key, bool pause, u8 how)
     r2_load_locked();
     i32 i = r2_find_locked(key);
     i64 now = now_us();
-    bool capped = !r2_usage_fresh(g_r2.usage_us, now) || !r2_billing_fresh(g_r2.billing_us, now) || g_r2.charged ||
-                  g_r2.ia || r2_capped(g_r2.fetched.account_reads, g_app.config.r2_read_cap) ||
-                  r2_reads_day_out_locked(now);
+    bool capped = !r2_usage_fresh(g_r2.usage_us, now) || !r2_billing_fresh(g_r2.billing_us, now) || g_r2.stop_why[0] ||
+                  g_r2.ia;
     bool go = i >= 0 && r2_in_bucket(g_r2.shares[i]) && !g_r2.shares[i].moving &&
               (g_r2.shares[i].paused != 0) != pause && (pause || !capped);
     if (!pause && capped)
-        log_line("r2: %s stays paused: the reads (the month's or today's share) or the billing say no, or aren't known",
-                 key);
+        log_line("r2: %s stays paused: the clip pages stop sharing, or haven't read the usage or billing", key);
     if (go) {
         g_r2.shares[i].moving = true;
         g_r2.gen++;
@@ -729,14 +726,25 @@ static void r2_move(const char *key, bool pause, u8 how)
     SecureZeroMemory(&t, sizeof t);
 }
 
+// Lifts the Worker's stop on a charge (POST /_status), re-armed at what billing shows now, and reads its status again.
+static void r2_sharing_resume()
+{
+    static R2Task t;
+    t = {};
+    t.kind = R2_T_UNSTOP;
+    if (!r2_conf(&t.conf) || !r2_queue(t)) log_line("r2: couldn't resume sharing now");
+    else log_line("r2: resuming sharing");
+    SecureZeroMemory(&t, sizeof t);
+}
+
 // Pauses an R2 link: it stops answering until resumed. The file stays in the bucket (and in its space).
 static void r2_pause(const char *key) { r2_move(key, true, 1); }
 
 static void r2_resume(const char *key) { r2_move(key, false, 1); }
 
-// After new reads came: pauses links read too often and, near the month's cap, with R2 charges that stop links or
-// with the bucket on Infrequent Access, every link, busiest first; brings back the ones whose reason has passed.
-// What doesn't fit the task queue is done at the next read.
+// After new reads came: pauses links read too often and, with the bucket on Infrequent Access, every link, busiest
+// first; brings back the ones whose reason has passed. The Worker's own stops need no pause here: it stops every
+// view itself. What doesn't fit the task queue is done at the next read.
 static void r2_auto_pause()
 {
     struct Act { char key[R2_KEY_MAX]; i32 a; i64 month; };
@@ -746,8 +754,7 @@ static void r2_auto_pause()
     i32 n = 0;
     i64 today = r2_day(now_us());
     AcquireSRWLockShared(&g_r2.lock);
-    bool capped = (g_r2.usage_us && r2_capped(g_r2.fetched.account_reads, c.r2_read_cap)) || g_r2.charged || g_r2.ia ||
-                  r2_reads_day_out_locked(now_us());
+    bool capped = g_r2.ia;
     for (i32 i = 0; i < g_r2.count; i++) {
         const R2Share &s = g_r2.shares[i];
         i32 a = r2_auto_action(s, c.r2_read_rate, capped, today);
@@ -836,14 +843,13 @@ static R2Status r2_status()
     return s;
 }
 
-// A setup task with the settings as they are now and the API token kept.
+// A setup task with the settings as they are now.
 static void r2_setup_task(R2Task *t, R2TaskKind kind)
 {
     *t = {};
     t->kind = kind;
     r2_conf(&t->conf);
     SecureZeroMemory(t->conf.secret, sizeof t->conf.secret);
-    r2_token_get(t->token, sizeof t->token);
     t->oauth = kind == R2_T_SIGNIN || r2_signed_in();
 }
 
@@ -1073,7 +1079,7 @@ static void r2_forget(bool revoke)
     Config &c = g_app.config;
     static R2Task t;
     t = {};
-    bool refresh = revoke && r2_token_get(t.token, sizeof t.token, true);
+    bool refresh = revoke && r2_token_get(t.token, sizeof t.token);
     bool key = revoke && r2_key_get(t.conf.secret, sizeof t.conf.secret);
     if (refresh || key || (revoke && c.r2_access_key[0] && now_us() < g_r2.access_until_us)) {
         t.kind = R2_T_SIGNOUT;
@@ -1083,7 +1089,6 @@ static void r2_forget(bool revoke)
         if (!r2_queue(t)) log_line("r2: too many tasks waiting; the sign-in wasn't revoked");
     }
     SecureZeroMemory(&t, sizeof t);
-    r2_token_store("", true);
     r2_token_store("");
     r2_key_store("");
     c.r2_account[0] = c.r2_access_key[0] = 0;
@@ -1092,6 +1097,7 @@ static void r2_forget(bool revoke)
     AcquireSRWLockExclusive(&g_r2.lock);
     g_r2.fetched = {};
     g_r2.usage_us = g_r2.usage_asked_us = 0;
+    g_r2.stop_why[0] = 0;
     g_r2.status = {};
     g_r2.pc_count = g_r2.pcs_state = 0;
     ReleaseSRWLockExclusive(&g_r2.lock);
@@ -1342,15 +1348,16 @@ static R2Usage r2_usage()
     u.class_a = u.usage_us ? g_r2.fetched.class_a : -1;
     u.class_b = u.usage_us ? g_r2.fetched.class_b : -1;
     u.account_reads = u.usage_us ? g_r2.fetched.account_reads : -1;
-    u.today = r2_reads_day_out_locked(now);
-    u.capped = r2_capped(u.account_reads, g_app.config.r2_read_cap) || u.today;
-    u.charged = g_r2.charged;
+    u.today = r2_stopped_locked("readsToday");
+    u.capped = r2_stopped_locked("reads") || u.today;
+    u.charged = r2_stopped_locked("charged");
+    u.stop_amount = g_r2.stop_amount;
+    str_set(u.stop_items, g_r2.stop_items);
     u.worker_requests = u.usage_us ? g_r2.fetched.rekodr_requests : -1;
     u.workers_paid = g_r2.workers_paid;
     u.limit_bytes = r2_cap_locked();
     u.other_bytes = r2_others_locked();
-    i64 every = r2_usage_every(u.account_reads, g_app.config.r2_read_cap, g_r2.read_rate);
-    if (r2_ready() && (!g_r2.usage_asked_us || now - g_r2.usage_asked_us > every)) {
+    if (r2_ready() && (!g_r2.usage_asked_us || now - g_r2.usage_asked_us > R2_USAGE_EVERY_US)) {
         g_r2.usage_asked_us = now;
         ask = true;
     }
@@ -1364,9 +1371,7 @@ static R2Usage r2_usage()
         t = {};
         t.kind = R2_T_USAGE;
         r2_conf(&t.conf);
-        SecureZeroMemory(t.conf.secret, sizeof t.conf.secret);
         t.oauth = r2_signed_in();
-        r2_token_get(t.token, sizeof t.token);
         r2_queue(t);
         SecureZeroMemory(&t, sizeof t);
     }

@@ -592,7 +592,7 @@ T(u.reads === 5 && u.writes === 2 && u.requests === 10 && u.rekodr === 7 && usag
   'the account usage read: reads, writes, requests');
 const ch = chargesOf({ result: [{ ServiceFamilyName: 'R2', ServiceName: 'R2 Storage', BilledCost: '0.02' },
   { ServiceFamilyName: 'Workers', EffectiveCost: 0.5 }, { ServiceFamilyName: 'R2', BilledCost: 0 }] });
-T(Math.abs(ch.amount - 0.52) < 1e-9 && ch.items['R2 Storage'] === 0.02 && ch.items.Workers === 0.5 &&
+T(Math.abs(ch.amount - 0.52) < 1e-9 && ch.items[0].what === 'Workers' && ch.items[1].cost === 0.02 &&
   chargesOf({}) === null, 'charges summed by product');
 seed();
 gate = new Gate(gstate, wenv);
@@ -612,9 +612,11 @@ const status = async () => (await w('GET', '/_status')).json();
 await watch(wenv);
 T(!gate.s?.seen, 'no read-only token: the cron reads nothing');
 wenv.CF_READ = 'read-only';
-await watch(wenv);
 let st = await status();
-T(st.reads === 1000 && st.readCap === 8000000 && st.paid === false && st.bill.amount === 0 && !st.stop &&
+T(st.reads === 1000 && st.seenAge >= 0 && st.billAge >= 0, "no read yet: /_status reads once itself");
+await watch(wenv);
+st = await status();
+T(st.reads === 1000 && st.readCap === 8000000 && st.paid === 0 && st.bill.amount === 0 && !st.stop &&
   st.api[0] === 1 && st.watching, 'the cron read reaches /_status');
 T((await w('GET', '/_status', {}, undefined, '')).status === 404, '/_status only with a key');
 st = await (await w('GET', '/_status?reads=2000000')).json();

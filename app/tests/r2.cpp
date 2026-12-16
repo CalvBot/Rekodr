@@ -203,59 +203,8 @@ TEST(test_r2)
     live.paused = 1;
     T(!r2_share_live(live));
 
-    // The month's cap: reached at 90%, never before the reads are known; the analytics asked more often past half of
-    // it, and sooner while the reads climb fast
-    T(!r2_capped(7199999, 8000000) && r2_capped(7200000, 8000000) && r2_capped(20000000, 8000000));
-    T(!r2_capped(-1, 8000000));
-    T(r2_usage_every(-1, 8000000, 0) == R2_USAGE_EVERY_US && r2_usage_every(3999999, 8000000, 0) == R2_USAGE_EVERY_US);
-    T(r2_usage_every(4000000, 8000000, 0) == R2_USAGE_NEAR_US && R2_USAGE_NEAR_US < R2_USAGE_EVERY_US);
-    T(r2_usage_every(1000000, 8000000, 1) == R2_USAGE_EVERY_US);           // slow: the usual 15 minutes
-    T(r2_usage_every(1000000, 8000000, 4000) == 6200000ll * 1000000 / 4000 / 3); // 1550 s to the line: a third
-    T(r2_usage_every(7000000, 8000000, 5000) == R2_USAGE_MIN_US);          // never more than once a minute
-    T(r2_usage_every(-1, 8000000, 5000) == R2_USAGE_EVERY_US);             // no count: no hurry worked out
-
-    // Stress: a link goes viral. It is read `rate` times a second from t = 0 on top of the account's `start` reads,
-    // Cloudflare's analytics show it `lag` seconds late, and Rekodr reads them whenever r2_usage_every says, the first
-    // time `phase` seconds in. Returns the account's real reads when the cap pauses every link. Reads of a paused
-    // link (404s) aren't counted here: links served through Rekodr's cache stop reaching the bucket.
-    auto viral = [](i64 start, i64 rate, i64 lag, i64 phase, i64 cap) -> i64 {
-        i64 t = phase, prev_t = -1, prev_seen = 0;
-        for (i32 i = 0; i < 1000000; i++) {
-            i64 seen = start + rate * (t > lag ? t - lag : 0);
-            if (r2_capped(seen, cap)) return start + rate * t;
-            f64 r = prev_t >= 0 && t > prev_t ? (f64)(seen - prev_seen) / (f64)(t - prev_t) : 0;
-            prev_t = t;
-            prev_seen = seen;
-            t += r2_usage_every(seen, cap, r) / 1000000;
-        }
-        return -1;
-    };
-    {
-        // With the analytics 15 minutes late, from any count and any moment between reads: up to 2500 reads a second
-        // (216 million a day) at the default cap, 1500 at the largest, paused inside the free 10 million
-        i64 worst = 0;
-        const i64 caps[] = {8000000, 9000000}, rates[] = {10, 100, 500, 1000, 1500, 2000, 2500};
-        for (i64 cap : caps)
-            for (i64 rate : rates) {
-                const i64 starts[] = {0, 3000000, 3900000, 6000000, cap - cap / 10 - 1};
-                for (i64 start : starts)
-                    for (i64 phase = 0; phase < R2_USAGE_EVERY_US / 1000000; phase += 60) {
-                        if (cap > 8000000 && rate > 1500) continue;
-                        i64 got = viral(start, rate, 900, phase, cap);
-                        if (got > worst) worst = got;
-                        T(got > 0 && got < R2_FREE_B);
-                    }
-            }
-        T(worst > 9000000); // the fastest links come close: the test means something
-        // Past that, the lag alone outruns the room left: 4000 a second for 15 minutes is 3.6 million reads
-        T(viral(6000000, 4000, 900, 0, 8000000) > R2_FREE_B);
-        // With analytics 5 minutes late, 5000 a second is still paused in time at the default cap
-        T(viral(3900000, 5000, 300, 0, 8000000) < R2_FREE_B);
-    }
-
-    // Stress: an account already at the cap (its other buckets' reads count too). Every live link pauses for it,
-    // busiest or not; ones paused by hand or for their own reads stay as they are, and none comes back until the
-    // month's reads are under it again.
+    // A bucket on Infrequent Access: every live link pauses for it, busiest or not; ones paused by hand or for their
+    // own reads stay as they are, and none comes back until it's Standard again.
     {
         R2Share links[6] = {};
         for (R2Share &s : links) s.host = HOST_R2;
@@ -266,17 +215,17 @@ TEST(test_r2)
         links[4].paused = 3;
         links[5].removed = true;
         i64 today = r2_day(now_us());
-        bool capped = r2_capped(7200000, 8000000);
+        bool capped = true;
         T(r2_auto_action(links[0], 50, capped, today) == 3 && r2_auto_action(links[1], 50, capped, today) == 3);
         T(r2_auto_action(links[2], 50, capped, today) == 0 && r2_auto_action(links[3], 50, capped, today) == 0);
         T(r2_auto_action(links[4], 50, capped, today) == 0 && r2_auto_action(links[5], 50, capped, today) == 0);
-        T(r2_auto_action(links[3], 50, capped, today + 1) == 0); // the next day, still under the cap's pause
-        T(r2_auto_action(links[4], 50, false, today) == -1);   // the 1st: the cap's pauses come back
+        T(r2_auto_action(links[3], 50, capped, today + 1) == 0); // the next day, still paused for it
+        T(r2_auto_action(links[4], 50, false, today) == -1);   // Standard again: they come back
     }
 
     // A bucket that can't take a link says why; the link isn't passed to a free host
     T(!r2_refuses(true, false, true, true, false));
-    T(strstr(r2_refuses(true, false, true, true, true), "R2 charges"));
+    T(strstr(r2_refuses(true, false, true, true, true), "new charge"));
     T(r2_refuses(false, false, true, true, false) && strstr(r2_refuses(false, false, true, true, false), "keys"));
     T(r2_refuses(true, true, true, true, false) && strstr(r2_refuses(true, true, true, true, false), "until the 1st"));
     T(r2_refuses(true, false, false, true, false) &&
@@ -285,26 +234,11 @@ TEST(test_r2)
       strstr(r2_refuses(true, false, true, false, false), "read your Cloudflare billing"));
     // A bucket on Infrequent Access stops links, after charges; the month's writes near the free million wait
     T(r2_refuses(true, false, true, true, false, false, true) == R2_IA_STOP);
-    T(strstr(r2_refuses(true, false, true, true, true, false, true), "R2 charges"));
+    T(strstr(r2_refuses(true, false, true, true, true, false, true), "new charge"));
     T(strstr(r2_refuses(true, false, true, true, false, false, false, true), "month's free writes"));
-    T(!r2_writes_capped(-1) && !r2_writes_capped(899999) && r2_writes_capped(900000));
-    // The day's share of a month's allowance, as the Worker's dayAllowed (clips/test.mjs has the same numbers): what's
-    // left over the days left, up to 3 shares on or under an even pace, never past the month
-    {
-        auto may = [](i32 d) { return ((i64)1809172800 + (i64)(d - 1) * 86400) * 1000000; }; // 2027-05-<d> 12:00 UTC
-        i32 mday = 0, mdays = 0;
-        T(r2_utc_day(may(31), &mday, &mdays) == 20270531 && mday == 31 && mdays == 31);
-        T(r2_utc_day(((i64)1835438400) * 1000000, &mday, &mdays) == 20280229 && mdays == 29); // a leap February
-        T(r2_day_allowed(900000, 0, may(1)) == 87096);
-        T(r2_day_allowed(900000, 100000, may(11)) == 214285);
-        T(r2_day_allowed(900000, 400000, may(11)) == 423809);
-        T(r2_day_allowed(900000, 880000, may(31)) == 900000 && r2_day_allowed(900000, 900000, may(5)) == 900000);
-        T(!r2_day_out(423808, 400000, 900000, may(11)) && r2_day_out(423809, 400000, 900000, may(11)));
-        T(!r2_day_out(-1, 400000, 900000, may(11)) && !r2_day_out(500000, -1, 900000, may(11)));
-        // past it, links wait for the day with the plain words, after the month's own stops
-        T(!strcmp(r2_refuses(true, false, true, true, false, false, false, false, true), R2_DAY_SHARE));
-        T(strstr(r2_refuses(true, true, true, true, false, false, false, false, true), "until the 1st"));
-    }
+    // Past today's share of the reads, links wait for the day with the plain words, after the month's own stops
+    T(!strcmp(r2_refuses(true, false, true, true, false, false, false, false, true), R2_DAY_SHARE));
+    T(strstr(r2_refuses(true, true, true, true, false, false, false, false, true), "until the 1st"));
     // Infrequent Access from Cloudflare's answers about the bucket and its rules: either names it, or it's unknown
     // when one of them wasn't read
     const char *std_bucket = "{\"result\":{\"name\":\"clips\",\"storage_class\":\"Standard\"}}";
@@ -319,20 +253,15 @@ TEST(test_r2)
     // A key Cloudflare turned away or a gone bucket: one action, ahead of billing, charges and reads
     T(r2_refuses(true, false, false, false, true, true) == R2_SIGN_IN_AGAIN);
     T(strstr(R2_SIGN_IN_AGAIN, "Sign in to Cloudflare again"));
-    T(r2_api_rejected(401, "") &&
-      r2_api_rejected(403, "{\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}]}"));
-    T(!r2_api_rejected(403, "{\"errors\":[{\"code\":7003,\"message\":\"Could not route\"}]}"));
-    T(!r2_api_rejected(500, "") && !r2_api_rejected(200, ""));
     T(r2_background(R2_T_USAGE) && r2_background(R2_T_WORKER) && r2_background(R2_T_REPAGE) &&
       r2_background(R2_T_CLEANUP));
     T(!r2_background(R2_T_UPLOAD) && !r2_background(R2_T_SETUP) && !r2_background(R2_T_SIGNIN) &&
       !r2_background(R2_T_PAUSE) && !r2_background(R2_T_DELETE));
-    T(r2_refuses(true, false, true, true, true) && strstr(r2_refuses(true, false, true, true, true), "$0.01 or more"));
-    T(strstr(r2_refuses(true, true, false, false, true), "R2 charges")); // charges say so over everything else
+    T(strstr(r2_refuses(true, true, false, false, true), "new charge")); // charges say so over everything else
     // Billing is known for 3 days after it's read, never before the first read
     {
         i64 now = 1795000000000000;
-        T(!r2_billing_fresh(0, now) && r2_billing_fresh(now - R2_BILLING_EVERY_US, now));
+        T(!r2_billing_fresh(0, now) && r2_billing_fresh(now - 24ll * 3600 * 1000000, now));
         T(r2_billing_fresh(now - R2_BILLING_STALE_US, now) && !r2_billing_fresh(now - R2_BILLING_STALE_US - 1, now));
     }
     // The budget alert: found by its name; a cent, by email, and the address escaped
@@ -345,24 +274,6 @@ TEST(test_r2)
         T(json_path(body, n, "alert_type", v, sizeof v) && !strcmp(v, "billing_budget_alert"));
         T(json_path(body, n, "filters.total_spend_dollars[0]", v, sizeof v) && !strcmp(v, "0.01"));
         T(json_path(body, n, "mechanisms.email[0].id", v, sizeof v) && !strcmp(v, "a\"b@example.com"));
-    }
-    // Billable Usage: the R2 rows' costs summed (rows as Cloudflare sends them); a cent or more stops links
-    {
-        const char *free_rows =
-            "{\"result\":[{\"ServiceFamilyName\":\"R2\",\"ServiceName\":\"R2 Data Storage (First 10GB-Month included)\","
-            "\"ConsumedQuantity\":0.0771698724,\"PricingQuantity\":0,\"CumulatedPricingQuantity\":0,\"ListCost\":0,"
-            "\"EffectiveCost\":0,\"BilledCost\":0,\"ChargeClass\":null},{\"ServiceFamilyName\":\"Workers\","
-            "\"PricingQuantity\":3,\"BilledCost\":0.3}],\"success\":true,\"errors\":[]}";
-        T(r2_parse_charges(free_rows) == 0 && r2_parse_charges("{\"result\":[],\"success\":true}") == 0);
-        // a fraction of a cent doesn't stop links; rows that reach a cent together do
-        f64 tiny = r2_parse_charges("{\"result\":[{\"ServiceFamilyName\":\"R2\",\"PricingQuantity\":0.002,"
-                                    "\"BilledCost\":0.000009}]}");
-        T(fabs(tiny - 0.000009) < 1e-12 && !r2_charges_stop(tiny));
-        f64 two = r2_parse_charges("{\"result\":[{\"ServiceFamilyName\":\"R2\",\"BilledCost\":0.00375},"
-                                   "{\"ServiceFamilyName\":\"Workers\",\"BilledCost\":5},"
-                                   "{\"ServiceFamilyName\":\"R2\",\"EffectiveCost\":0.00625}]}");
-        T(fabs(two - 0.01) < 1e-12 && r2_charges_stop(two) && !r2_charges_stop(0.00375));
-        T(r2_charges_stop(0.07) && !r2_charges_stop(0.0099));
     }
     // The month's reads are known for 3 hours after they're read, never before the first read
     {
@@ -817,25 +728,29 @@ TEST(test_r2)
                         "{\"id\":\"no\"},{\"id\":\"bi\"}]}]}"));
     }
 
-    // Usage: the latest storage count, and requests by class (DeleteObject is free)
-    R2Fetched f;
-    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[{\"max\":{\"payloadSize\":1000,\"metadataSize\":24}}],"
-                     "\"ops\":[{\"sum\":{\"requests\":7},\"dimensions\":{\"actionType\":\"PutObject\"}},"
-                     "{\"sum\":{\"requests\":3},\"dimensions\":{\"actionType\":\"ListObjects\"}},"
-                     "{\"sum\":{\"requests\":40},\"dimensions\":{\"actionType\":\"GetObject\"}},"
-                     "{\"sum\":{\"requests\":5},\"dimensions\":{\"actionType\":\"DeleteObject\"}}]}]}},\"errors\":null}",
-                     &f));
-    T(f.bytes == 1024 && f.class_a == 10 && f.class_b == 40);
-    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[]}]}},\"errors\":null}", &f));
-    T(f.bytes == 0 && f.class_a == 0 && f.class_b == 0 && f.worker_requests == -1 && f.rekodr_requests == -1);
-    // The Workers' requests today: every Worker's, and Rekodr's
-    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"workers\":["
-                     "{\"sum\":{\"requests\":500},\"dimensions\":{\"scriptName\":\"site\"}},"
-                     "{\"sum\":{\"requests\":79000},\"dimensions\":{\"scriptName\":\"rekodr\"}}]}]}}}", &f));
-    T(f.worker_requests == 79500 && f.rekodr_requests == 79000);
-    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"workers\":[]}]}}}", &f));
-    T(f.worker_requests == 0 && f.rekodr_requests == 0);
-    // Workers Paid in the subscriptions: a workers rate plan that isn't free; R2's own paid plan isn't it
+    // The Worker's /_status: its counts, how old its reads are, its stop and what was billed, and its plan
+    static R2StatusRead sr;
+    T(r2_parse_status("{\"api\":[1],\"stored\":1024,\"writes\":10,\"reads\":40,\"accountWrites\":7,\"accountBytes\":"
+                      "4005,\"requests\":79500,\"rekodrRequests\":79000,\"seenAge\":60000,\"billAge\":-1,\"paid\":0,"
+                      "\"stop\":{\"why\":\"charged\",\"amount\":0.031,\"items\":[{\"what\":\"R2 Storage\",\"cost\":"
+                      "0.021},{\"what\":\"Bad\\u0007\",\"cost\":0.01}]},\"plays\":[]}", &sr));
+    T(sr.f.bytes == 1024 && sr.f.class_a == 10 && sr.f.class_b == 40 && sr.f.account_reads == 40 &&
+      sr.f.account_writes == 7 && sr.f.account_bytes == 4005 && sr.f.worker_requests == 79500 &&
+      sr.f.rekodr_requests == 79000);
+    T(sr.seen_age == 60000 && sr.bill_age == -1 && sr.paid == 0 && !strcmp(sr.stop, "charged") &&
+      fabs(sr.amount - 0.031) < 1e-9 && !strcmp(sr.items, "R2 Storage $0.02, Bad? $0.01"));
+    T(r2_parse_status("{\"api\":[1],\"stop\":null,\"paid\":-1,\"plays\":[{\"k\":\"rekodr/a/clip.mp4\",\"m\":12,"
+                      "\"t\":3,\"d\":4}]}", &sr));
+    T(!sr.stop[0] && !sr.items[0] && sr.paid == -1 && sr.f.account_reads == -1 && sr.f.bytes == -1);
+    {
+        char pk[R2_KEY_MAX];
+        i64 pc[3];
+        const char *pl = "{\"plays\":[{\"k\":\"rekodr/a/clip.mp4\",\"m\":12,\"t\":3,\"d\":4}]}";
+        T(r2_status_play(pl, 0, pk, sizeof pk, pc) && !strcmp(pk, "rekodr/a/clip.mp4") && pc[0] == 12 && pc[1] == 3 &&
+          pc[2] == 4 && !r2_status_play(pl, 1, pk, sizeof pk, pc));
+    }
+    T(!r2_parse_status("", &sr) && !r2_parse_status("{\"keys\":[]}", &sr));
+    // Workers Paid in the subscriptions (a deploy reads them): a workers rate plan that isn't free
     T(!r2_parse_workers_paid("{\"result\":[{\"rate_plan\":{\"id\":\"teams_free\"}},"
                              "{\"rate_plan\":{\"id\":\"r2_paid\"}},"
                              "{\"rate_plan\":{\"id\":\"free\",\"scope\":\"zone\"}}],\"success\":true}"));
@@ -843,27 +758,6 @@ TEST(test_r2)
                             "{\"rate_plan\":{\"id\":\"workers_paid\"}}]}"));
     T(!r2_parse_workers_paid("{\"result\":[{\"rate_plan\":{\"id\":\"workers_free\"}}]}"));
     T(!r2_parse_workers_paid("{\"result\":[],\"success\":true}"));
-    T(!r2_parse_usage("{\"data\":null,\"errors\":[{\"message\":\"not authorized\"}]}", &f));
-    // The account's reads: Class B requests to every bucket
-    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"account\":["
-                     "{\"sum\":{\"requests\":900},\"dimensions\":{\"actionType\":\"GetObject\"}},"
-                     "{\"sum\":{\"requests\":100},\"dimensions\":{\"actionType\":\"HeadObject\"}},"
-                     "{\"sum\":{\"requests\":7},\"dimensions\":{\"actionType\":\"PutObject\"}}]}]}}}",
-                     &f));
-    T(f.account_reads == 1000 && f.class_b == 0);
-    // No "total" in the answer: the account's storage isn't known
-    T(f.account_bytes == -1);
-    // The account's storage: each bucket's newest count (rows come newest first), added up
-    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[{\"max\":{\"payloadSize\":1000,\"metadataSize\":0}}],"
-                     "\"ops\":[],\"total\":["
-                     "{\"max\":{\"payloadSize\":1000,\"metadataSize\":0},\"dimensions\":{\"bucketName\":\"rekodr\"}},"
-                     "{\"max\":{\"payloadSize\":3000,\"metadataSize\":5},\"dimensions\":{\"bucketName\":\"music\"}},"
-                     "{\"max\":{\"payloadSize\":900,\"metadataSize\":0},\"dimensions\":{\"bucketName\":\"rekodr\"}},"
-                     "{\"max\":{\"payloadSize\":2000,\"metadataSize\":0},\"dimensions\":{\"bucketName\":\"music\"}}]}]}}}",
-                     &f));
-    T(f.bytes == 1000 && f.account_bytes == 4005);
-    T(r2_parse_usage("{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"total\":[]}]}}}", &f));
-    T(f.account_bytes == 0);
     // The cap in force uses the other buckets from the last answer: 4005 - 1000 of them here
     {
         R2Fetched keep_f = g_r2.fetched;
@@ -901,34 +795,6 @@ TEST(test_r2)
         g_r2.fetched = keep_f;
         g_r2.usage_us = keep_us;
     }
-    T(r2_op_class("UploadPart") == 'A' && r2_op_class("HeadObject") == 'B' && r2_op_class("DeleteObject") == 0);
-    char q[4096];
-    r2_usage_query("acc1", "rekodr", "2026-11-01T00:00:00Z", "2026-11-21T10:00:00Z", "2026-11-20T23:00:00Z",
-                   "2026-11-20T10:00:00Z", "2026-11-21T00:00:00Z", q, sizeof q);
-    // every Worker's requests since the UTC day began, by Worker
-    T(strstr(q, "workers:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:$utcDay,datetime_leq:$endDate})"
-                "{sum{requests} dimensions{scriptName}}") && strstr(q, "\"utcDay\":\"2026-11-21T00:00:00Z\""));
-    T(strstr(q, "objectName") && strstr(q, "\"get\":\"GetObject\"") && strstr(q, "\"dayStart\":\"2026-11-20T23:00:00Z\""));
-    T(strstr(q, "\"since\":\"2026-11-20T10:00:00Z\"") && strstr(q, "day:r2Op") &&
-      strstr(q, "account:r2OperationsAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate})"));
-    T(strstr(q, "\"accountTag\":\"acc1\"") && strstr(q, "\"bucketName\":\"rekodr\"") &&
-      strstr(q, "r2OperationsAdaptiveGroups") && strstr(q, "\"startDate\":\"2026-11-01T00:00:00Z\""));
-    // Cloudflare orders only by a field the query asks for
-    T(strstr(q, "orderBy:[datetime_DESC]){max{payloadSize metadataSize} dimensions{datetime}}"));
-    // The account's storage: every bucket, newest first, by bucket
-    T(strstr(q, "total:r2StorageAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate},"
-                "orderBy:[datetime_DESC]){max{payloadSize metadataSize} dimensions{datetime bucketName}}"));
-
-    // Plays per file
-    const char *pl = "{\"data\":{\"viewer\":{\"accounts\":[{\"month\":[{\"sum\":{\"requests\":12},\"dimensions\":"
-                     "{\"objectName\":\"rekodr/a/x.mp4\"}},{\"sum\":{\"requests\":3},\"dimensions\":{\"objectName\":"
-                     "\"b.mp4\"}}],\"today\":[{\"sum\":{\"requests\":4},\"dimensions\":{\"objectName\":\"b.mp4\"}}]}]}}}";
-    static char pk[4][R2_KEY_MAX];
-    i64 pc[4];
-    T(r2_parse_plays(pl, "month", pk, pc, 4) == 2 && !strcmp(pk[0], "rekodr/a/x.mp4") && pc[0] == 12 && pc[1] == 3);
-    T(r2_parse_plays(pl, "today", pk, pc, 4) == 1 && !strcmp(pk[0], "b.mp4") && pc[0] == 4);
-    T(r2_parse_plays(pl, "month", pk, pc, 1) == 1);
-
     // A month's cost past the free allowances
     T(r2_month_cost(5 * R2_GB, 100, 100) == 0);
     T(fabs(r2_month_cost(20 * R2_GB, 3000000, 20000000) - (0.15 + 9.0 + 3.6)) < 1e-9);
@@ -979,39 +845,25 @@ TEST(test_r2)
     T(!strcmp(o.error, "invalid_grant"));
 }
 
-// The cost guards: Billable Usage with a cent of R2 charges stops links, and without them lets them go. A usage read
-// never changes the Worker or its address: a Worker that doesn't count for the account's plan waits for a sign-in.
-static i32 g_guard_calls, g_guard_ia, g_guard_dels; // g_guard_ia: 0 Standard, 1 the bucket IA, 2 an IA rule, -1 404
-static u32 g_guard_status;
-static char g_guard_body[128], g_guard_bill[512], g_guard_del[200];
+// The cost guards come from the Worker's /_status: a stop on a charge says what was billed, Resume posts and reads
+// again, a Worker that doesn't count for the account's plan waits for a sign-in, and a key the Worker doesn't take
+// marks the bucket for a new sign-in. With the sign-in, the bucket's storage class and rules are read once a day:
+// Infrequent Access stops links.
+static i32 g_guard_ia, g_guard_code, g_guard_posts; // g_guard_ia: 0 Standard, 1 the bucket IA, 2 an IA rule, -1 404
+static char g_guard_status[1024];
 TEST(test_r2_cost_guard)
 {
     R2Task t = {};
     t.kind = R2_T_USAGE;
     str_set(t.conf.account, "0123abcd");
     str_set(t.conf.bucket, "clips");
-    str_set(t.token, "test-token");
+    str_set(t.conf.public_url, "https://rekodr.guard.workers.dev");
+    str_set(t.conf.secret, "k");
     r2_api_fake = [](const char *method, const char *where, const char *body, char *resp, i32 cap) -> u32 {
-        if (strstr(where, "/workers/scripts/rekodr/subdomain") && !strcmp(method, "POST")) {
-            g_guard_calls++;
-            str_set(g_guard_body, body ? body : "");
-            snprintf(resp, cap, g_guard_status == 200 ? "{\"success\":true}" :
-                     "{\"success\":false,\"errors\":[{\"code\":10013,\"message\":\"busy\"}]}");
-            return g_guard_status;
-        }
-        if (strstr(where, "/graphql"))
-            return snprintf(resp, cap, "{\"data\":{\"viewer\":{\"accounts\":[{\"storage\":[],\"ops\":[],\"workers\":["
-                            "{\"sum\":{\"requests\":80000},\"dimensions\":{\"scriptName\":\"rekodr\"}}]}]}}}"), 200;
-        if (strstr(where, "/billable-usage?from=")) return snprintf(resp, cap, "%s", g_guard_bill), 200;
-        if (strstr(where, "/subscriptions"))
-            return snprintf(resp, cap, "{\"result\":[{\"rate_plan\":{\"id\":\"workers_paid\"}}]}"), 200;
-        if (strstr(where, "/workers/domains?service=rekodr"))
-            return snprintf(resp, cap, "{\"result\":[{\"id\":\"d1\",\"hostname\":\"clips.example\",\"service\":"
-                            "\"rekodr\"},{\"id\":\"d2\",\"hostname\":\"shop.example\",\"service\":\"shop\"}]}"), 200;
-        if (strstr(where, "/workers/domains/") && !strcmp(method, "DELETE")) {
-            g_guard_dels++;
-            str_set(g_guard_del, strstr(where, "/workers/domains/"));
-            return snprintf(resp, cap, "{\"success\":true}"), 200;
+        if (starts_with(where, "rekodr.guard.workers.dev/_status")) {
+            if (!strcmp(method, "POST") && (g_guard_posts++, !body || strcmp(body, "{\"resume\":true}"))) return 404;
+            resp[0] = 0;
+            return g_guard_code == 200 ? (snprintf(resp, cap, "%s", g_guard_status), 200u) : (u32)g_guard_code;
         }
         if (g_guard_ia >= 0 && strstr(where, "/r2/buckets/clips/lifecycle"))
             return snprintf(resp, cap, "{\"result\":{\"rules\":[%s]}}", g_guard_ia == 2 ?
@@ -1024,45 +876,57 @@ TEST(test_r2_cost_guard)
         snprintf(resp, cap, "{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"no route\"}]}");
         return 404;
     };
-    bool keep_charged = g_r2.charged, keep_paid = g_r2.workers_paid, keep_ia = g_r2.ia;
-    i64 keep_billing = g_r2.billing_us;
+    bool keep_paid = g_r2.workers_paid, keep_ia = g_r2.ia;
+    i64 keep_billing = g_r2.billing_us, keep_usage = g_r2.usage_us, keep_ia_us = g_r2.ia_us;
     R2Fetched keep_fetched = g_r2.fetched;
     u8 keep_wjobs = g_r2.wjobs;
-    i32 keep_budget = g_r2.budget_day;
-    i64 keep_rs = g_r2.reads_start, keep_ws = g_r2.writes_start;
+    char keep_access[2048];
+    str_set(keep_access, g_r2.access);
+    i64 keep_until = g_r2.access_until_us;
 
-    // A usage read: Rekodr's Worker's requests are read, a cent of R2 charges stops links, and a Worker deployed with
-    // its day count on an account with Workers Paid waits for a sign-in to deploy again
+    // A stop on a charge: what was billed, for what; the Worker counts for the free plan, the account has Workers
+    // Paid, so a deploy waits for a sign-in
     r2_count_mark(t.conf, true);
-    g_guard_calls = g_guard_dels = 0;
-    g_guard_status = 200;
+    g_guard_code = 200;
+    g_guard_posts = 0;
     g_r2.wjobs = 0;
-    g_r2.budget_day = 0;
-    g_r2.charged = false;
-    g_r2.billing_us = 0;
-    str_set(g_guard_bill, "{\"result\":[{\"ServiceFamilyName\":\"R2\",\"BilledCost\":0.00375},"
-                          "{\"ServiceFamilyName\":\"R2\",\"EffectiveCost\":0.00625}],\"success\":true}");
+    g_r2.stop_why[0] = 0;
+    str_set(g_guard_status, "{\"api\":[1],\"stored\":1000,\"writes\":12,\"reads\":5000,\"accountWrites\":40,"
+            "\"accountBytes\":3000,\"requests\":80500,\"rekodrRequests\":80000,\"seenAge\":60000,\"billAge\":3600000,"
+            "\"paid\":1,\"stop\":{\"why\":\"charged\",\"amount\":0.03,\"items\":[{\"what\":\"R2 Storage\",\"cost\":"
+            "0.02},{\"what\":\"Workers\",\"cost\":0.01}]},\"plays\":[]}");
     r2_run_usage(t);
-    T(g_guard_calls == 0 && g_guard_dels == 0 && g_r2.fetched.rekodr_requests == 80000);
-    T(g_r2.charged && g_r2.billing_us && g_r2.workers_paid && g_r2.wjobs == R2_WJ_RECOUNT);
-    // the day's first read is where today's shares start
-    T(g_r2.budget_day == r2_utc_day(now_us()) && g_r2.reads_start == g_r2.fetched.account_reads &&
-      g_r2.writes_start == g_r2.fetched.account_writes);
-    // Billing is read once a day: charges gone from it change nothing until then
-    str_set(g_guard_bill, "{\"result\":[],\"success\":true}");
+    T(g_r2.fetched.rekodr_requests == 80000 && g_r2.fetched.account_reads == 5000 && g_r2.fetched.bytes == 1000);
+    T(!strcmp(g_r2.stop_why, "charged") && fabs(g_r2.stop_amount - 0.03) < 1e-9 &&
+      !strcmp(g_r2.stop_items, "R2 Storage $0.02, Workers $0.01"));
+    T(g_r2.usage_us && g_r2.billing_us && g_r2.workers_paid && g_r2.wjobs == R2_WJ_RECOUNT);
+    AcquireSRWLockShared(&g_r2.lock);
+    T(r2_stopped_locked("charged") && !r2_stopped_locked("reads"));
+    ReleaseSRWLockShared(&g_r2.lock);
+    // Resume: posted, and the answer read as the status
+    str_set(g_guard_status, "{\"api\":[1],\"stored\":1000,\"reads\":5000,\"seenAge\":0,\"billAge\":0,\"paid\":1,"
+            "\"stop\":null,\"plays\":[]}");
+    t.kind = R2_T_UNSTOP;
     r2_run_usage(t);
-    T(g_r2.charged && g_guard_calls == 0);
-    g_r2.billing_us = 0;
+    T(g_guard_posts == 1 && !g_r2.stop_why[0] && !g_r2.stop_items[0]);
+    t.kind = R2_T_USAGE;
+    // A key the Worker doesn't take: the bucket waits for a new sign-in
+    g_guard_code = 404;
     r2_run_usage(t);
-    T(!g_r2.charged);
+    T(r2_lost("0123abcd", "clips"));
+    r2_found_again();
+    g_guard_code = 200;
 
-    // The bucket's storage class and rules are read again with the billing: Infrequent Access stops links until it
-    // goes; an answer that can't be read changes nothing
+    // With the sign-in, the bucket's storage class and rules: Infrequent Access stops links until it goes; an
+    // answer that can't be read changes nothing
+    str_set(g_r2.access, "signin-access");
+    g_r2.access_until_us = now_us() + 3600ll * 1000000;
+    t.oauth = true;
     g_r2.ia = false;
     const i32 classes[] = {1, 2, -1, 0};
     for (i32 ia : classes) {
         g_guard_ia = ia;
-        g_r2.billing_us = 0;
+        g_r2.ia_us = 0;
         r2_run_usage(t);
         T(g_r2.ia == (ia != 0));
     }
@@ -1070,15 +934,16 @@ TEST(test_r2_cost_guard)
     r2_api_fake = 0;
     DeleteFileW(path_join(g_app.paths.config_dir, L"count.txt").s);
     g_r2.wjobs = keep_wjobs;
-    g_r2.budget_day = keep_budget;
-    g_r2.reads_start = keep_rs;
-    g_r2.writes_start = keep_ws;
-    g_r2.charged = keep_charged;
+    g_r2.stop_why[0] = 0;
     g_r2.workers_paid = keep_paid;
     g_r2.ia = keep_ia;
+    g_r2.ia_us = keep_ia_us;
     g_guard_ia = 0;
     g_r2.billing_us = keep_billing;
+    g_r2.usage_us = keep_usage;
     g_r2.fetched = keep_fetched;
+    str_set(g_r2.access, keep_access);
+    g_r2.access_until_us = keep_until;
 }
 
 // Reinstall Worker (r2_reinstall_clear, r2_reinstall_domains): a Worker on Worker API 1's tag is deployed over and

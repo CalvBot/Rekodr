@@ -20,9 +20,10 @@ static const wchar_t CF_DASH_HOST[] = L"dash.cloudflare.com";
 static const i64 CF_SIGNIN_WAIT_US = 10ll * 60 * 1000000; // how long the browser has to come back
 static const i64 CF_SIGNIN_HINT_US = 60ll * 1000000;       // when the wait says Cloudflare's page may show an error
 
-// Permission groups (looked up by name, the id if that fails). Rekodr's own token, the one it keeps, only reads the
-// account's analytics and billing (the read guard and the charge stop): it can't change Workers or alerts and has
-// no right in R2. The budget alert is set and deleted with a token made for that step alone (r2_alert_token).
+// Permission groups (looked up by name, the id if that fails). The Worker's cron token (CF_READ, r2_worker_watch)
+// only reads the account's analytics and billing (its usage watch and charge stop): it can't change Workers or
+// alerts and has no right in R2. No PC keeps it. The budget alert is set and deleted with a token made for that
+// step alone (r2_alert_token).
 static const struct { const char *name, *id; } CF_PERM_ACCOUNT[] = {
     {"Account Analytics Read", "b89a480218d04ceb98b4fe57ca29dc1f"},
     {"Billing Read", "7cf72faf220841aabcfdfab81c43c4f6"},
@@ -34,22 +35,6 @@ static const struct { const char *name, *id; } CF_PERM_ALERT[] = {
 
 // R2's error codes in Cloudflare's answers
 enum { CF_NO_SUCH_BUCKET = 10006, CF_BUCKET_EXISTS = 10073, CF_R2_OFF = 10042 };
-
-// The request classes Cloudflare bills R2 operations by: 'A', 'B', or 0 for free ones.
-static char r2_op_class(const char *action)
-{
-    static const char *A[] = {"ListBuckets", "PutBucket", "ListObjects", "PutObject", "CopyObject",
-                              "CompleteMultipartUpload", "CreateMultipartUpload", "LifecycleStorageTierTransition",
-                              "ListMultipartUploads", "UploadPart", "UploadPartCopy", "ListParts",
-                              "PutBucketEncryption", "PutBucketCors", "PutBucketLifecycleConfiguration"};
-    static const char *B[] = {"HeadBucket", "HeadObject", "GetObject", "UsageSummary", "GetBucketEncryption",
-                              "GetBucketLocation", "GetBucketCors", "GetBucketLifecycleConfiguration"};
-    for (const char *a : A)
-        if (!strcmp(action, a)) return 'A';
-    for (const char *b : B)
-        if (!strcmp(action, b)) return 'B';
-    return 0;
-}
 
 // Dollars for a month with this much stored and these requests, past the free allowances.
 static f64 r2_month_cost(i64 bytes, i64 class_a, i64 class_b)
@@ -76,16 +61,6 @@ static i32 r2_cf_error(const char *resp, char *msg, i32 cap)
     i64 len = (i64)strlen(resp);
     json_path(resp, len, "errors[0].message", msg, cap);
     return json_path(resp, len, "errors[0].code", code, sizeof code) ? atoi(code) : 0;
-}
-
-// Whether Cloudflare's API turned the bucket's key away: 401, or 403 with "Authentication error" (code 10000), which
-// a deleted or expired key, or one without the permission asked for, gets.
-static bool r2_api_rejected(u32 status, const char *resp)
-{
-    if (status == 401) return true;
-    if (status != 403) return false;
-    char msg[200];
-    return r2_cf_error(resp, msg, sizeof msg) == 10000 || !strcmp(msg, "Authentication error");
 }
 
 // /user/tokens/verify or /accounts/<id>/tokens/verify: the token's id, while it's active.
@@ -177,31 +152,6 @@ static void r2_alert_body(char *out, i32 cap, const char *email)
              R2_ALERT_NAME, R2_ALERT_DESC, esc);
 }
 
-// R2 charges that stop links: a cent, summed over the window read (smaller charges don't stop them)
-static constexpr f64 R2_CHARGE_STOP = 0.01;
-
-// The R2 charges in Cloudflare's Billable Usage rows, in dollars: each R2 row's BilledCost (its EffectiveCost when
-// it has none), summed.
-static f64 r2_parse_charges(const char *resp)
-{
-    i64 len = (i64)strlen(resp);
-    char path[64], v[64];
-    f64 sum = 0;
-    for (i32 i = 0; i < 100000; i++) {
-        snprintf(path, sizeof path, "result[%d].ServiceFamilyName", i);
-        if (!json_path(resp, len, path, v, sizeof v)) break;
-        if (strcmp(v, "R2")) continue;
-        snprintf(path, sizeof path, "result[%d].BilledCost", i);
-        bool billed = json_path(resp, len, path, v, sizeof v);
-        snprintf(path, sizeof path, "result[%d].EffectiveCost", i);
-        if (billed || json_path(resp, len, path, v, sizeof v)) sum += atof(v);
-    }
-    return sum;
-}
-
-// Whether the charges stop links; a hair under a cent counts, for the sum's rounding.
-static bool r2_charges_stop(f64 dollars) { return dollars >= R2_CHARGE_STOP - 1e-9; }
-
 // A token just made: its id and value.
 static bool r2_parse_new_token(const char *resp, char *id, i32 id_cap, char *value, i32 value_cap)
 {
@@ -248,119 +198,72 @@ static bool r2_parse_oauth(const char *resp, R2OAuth *o)
     return json_path(resp, len, "access_token", o->access, sizeof o->access);
 }
 
-// The GraphQL answer to r2_usage_query: what the bucket holds (its last count this month), the requests by class,
-// and what the whole account holds: each bucket's newest count, added up.
-static bool r2_parse_usage(const char *resp, R2Fetched *out)
+// The Worker's /_status (clips/worker.js statusOf), read into `out`: what the bucket holds and the Worker's writes
+// this month, and from its cron's read the account's reads, writes, storage and Workers requests; how old that read
+// and its billing read are (ms, -1 none), why it stops sharing (`stop`, "" it doesn't) with the amount billed and
+// what for, and its Workers plan (1 paid, 0 free, -1 not known). False when it isn't the Worker's answer.
+struct R2StatusRead {
+    R2Fetched f;
+    i64  seen_age, bill_age;
+    char stop[16];
+    f64  amount;
+    char items[200];
+    i32  paid;
+};
+static bool r2_parse_status(const char *resp, R2StatusRead *out)
 {
     i64 len = (i64)strlen(resp);
-    char v[32], action[64];
+    char v[64];
     *out = {};
-    const char *acc = "data.viewer.accounts[0].";
-    char path[96];
-    snprintf(path, sizeof path, "%sstorage[0].max.payloadSize", acc);
-    bool any = json_path(resp, len, path, v, sizeof v);
-    out->bytes = any ? _atoi64(v) : 0;
-    snprintf(path, sizeof path, "%sstorage[0].max.metadataSize", acc);
-    if (json_path(resp, len, path, v, sizeof v)) out->bytes += _atoi64(v);
-    bool has_ops = false;
-    for (i32 i = 0; i < 1000; i++) {
-        snprintf(path, sizeof path, "%sops[%d].dimensions.actionType", acc, i);
-        if (!json_path(resp, len, path, action, sizeof action)) break;
-        snprintf(path, sizeof path, "%sops[%d].sum.requests", acc, i);
-        i64 n = json_path(resp, len, path, v, sizeof v) ? _atoi64(v) : 0;
-        char cls = r2_op_class(action);
-        if (cls == 'A') out->class_a += n;
-        else if (cls == 'B') out->class_b += n;
-        has_ops = true;
+    auto num = [&](const char *path, i64 none) -> i64 {
+        return json_path(resp, len, path, v, sizeof v) ? _atoi64(v) : none;
+    };
+    if (num("api[0]", -1) < 0) return false;
+    R2Fetched &f = out->f;
+    f.bytes = num("stored", -1);
+    f.class_a = num("writes", -1);
+    f.account_reads = f.class_b = num("reads", -1);
+    f.account_writes = num("accountWrites", -1);
+    f.account_bytes = num("accountBytes", -1);
+    f.worker_requests = num("requests", -1);
+    f.rekodr_requests = num("rekodrRequests", -1);
+    out->seen_age = num("seenAge", -1);
+    out->bill_age = num("billAge", -1);
+    out->paid = (i32)num("paid", -1);
+    json_path(resp, len, "stop.why", out->stop, sizeof out->stop);
+    if (out->stop[0] && json_path(resp, len, "stop.amount", v, sizeof v)) out->amount = atof(v);
+    i32 n = 0;
+    for (i32 i = 0; out->stop[0] && i < 8; i++) {
+        char path[48], what[64];
+        snprintf(path, sizeof path, "stop.items[%d].what", i);
+        if (!json_path(resp, len, path, what, sizeof what)) break;
+        snprintf(path, sizeof path, "stop.items[%d].cost", i);
+        f64 cost = json_path(resp, len, path, v, sizeof v) ? atof(v) : 0;
+        for (char *p = what; *p; p++)
+            if (*p < 32 || *p > 126) *p = '?';
+        n += snprintf(out->items + n, sizeof out->items - n, "%s%s $%.2f", n ? ", " : "", what, cost);
+        if (n >= (i32)sizeof out->items) {
+            out->items[sizeof out->items - 1] = 0;
+            break;
+        }
     }
-    for (i32 i = 0; i < 1000; i++) {
-        snprintf(path, sizeof path, "%saccount[%d].dimensions.actionType", acc, i);
-        if (!json_path(resp, len, path, action, sizeof action)) break;
-        snprintf(path, sizeof path, "%saccount[%d].sum.requests", acc, i);
-        if (!json_path(resp, len, path, v, sizeof v)) continue;
-        char cls = r2_op_class(action);
-        if (cls == 'B') out->account_reads += _atoi64(v);
-        else if (cls == 'A') out->account_writes += _atoi64(v);
-    }
-    out->account_bytes = strstr(resp, "\"total\":[") ? 0 : -1;
-    static char seen[64][64];
-    i32 buckets = 0;
-    char name[64];
-    for (i32 i = 0; out->account_bytes >= 0 && i < 1000; i++) {
-        snprintf(path, sizeof path, "%stotal[%d].dimensions.bucketName", acc, i);
-        if (!json_path(resp, len, path, name, sizeof name)) break;
-        bool dup = false;
-        for (i32 k = 0; k < buckets && !dup; k++) dup = !strcmp(seen[k], name);
-        if (dup) continue; // an older count of a bucket already added: rows come newest first
-        if (buckets == (i32)COUNT(seen)) break;
-        str_set(seen[buckets++], name);
-        snprintf(path, sizeof path, "%stotal[%d].max.payloadSize", acc, i);
-        if (json_path(resp, len, path, v, sizeof v)) out->account_bytes += _atoi64(v);
-        snprintf(path, sizeof path, "%stotal[%d].max.metadataSize", acc, i);
-        if (json_path(resp, len, path, v, sizeof v)) out->account_bytes += _atoi64(v);
-    }
-    // The Workers' requests this UTC day, by Worker
-    out->worker_requests = out->rekodr_requests = strstr(resp, "\"workers\":[") ? 0 : -1;
-    for (i32 i = 0; out->worker_requests >= 0 && i < 1000; i++) {
-        snprintf(path, sizeof path, "%sworkers[%d].sum.requests", acc, i);
-        if (!json_path(resp, len, path, v, sizeof v)) break;
-        i64 n = _atoi64(v);
-        out->worker_requests += n;
-        snprintf(path, sizeof path, "%sworkers[%d].dimensions.scriptName", acc, i);
-        if (json_path(resp, len, path, name, sizeof name) && !strcmp(name, R2_WORKER_NAME)) out->rekodr_requests += n;
-    }
-    // An empty month has empty lists; an error has no data at all
-    return any || has_ops || strstr(resp, "\"storage\":[]") != 0;
+    return true;
 }
 
-// The GraphQL request for a bucket from `start` to `end` (ISO 8601, UTC): its storage, its requests by type, the
-// GET requests for each file (plays) over that time, since `day` (local midnight, in UTC) and since `since` (24
-// hours ago), the requests by type to every bucket of the account, every bucket's storage newest first, and each
-// Worker's requests since `utc_day` (the UTC day's start).
-static void r2_usage_query(const char *account, const char *bucket, const char *start, const char *end,
-                           const char *day, const char *since, const char *utc_day, char *out, i32 cap)
-{
-    snprintf(out, cap,
-             "{\"query\":\"query($accountTag:string!,$bucketName:string,$startDate:Time,$endDate:Time,$dayStart:Time,"
-             "$since:Time,$utcDay:Time,$get:string){viewer{accounts(filter:{accountTag:$accountTag}){"
-             "storage:r2StorageAdaptiveGroups(limit:1,filter:{datetime_geq:$startDate,datetime_leq:$endDate,"
-             "bucketName:$bucketName},orderBy:[datetime_DESC]){max{payloadSize metadataSize} dimensions{datetime}} "
-             "ops:r2OperationsAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate,"
-             "bucketName:$bucketName}){sum{requests} dimensions{actionType}} "
-             "month:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:$startDate,datetime_leq:$endDate,"
-             "bucketName:$bucketName,actionType:$get}){sum{requests} dimensions{objectName}} "
-             "today:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:$dayStart,datetime_leq:$endDate,"
-             "bucketName:$bucketName,actionType:$get}){sum{requests} dimensions{objectName}} "
-             "day:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:$since,datetime_leq:$endDate,"
-             "bucketName:$bucketName,actionType:$get}){sum{requests} dimensions{objectName}} "
-             "account:r2OperationsAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate})"
-             "{sum{requests} dimensions{actionType}} "
-             "total:r2StorageAdaptiveGroups(limit:1000,filter:{datetime_geq:$startDate,datetime_leq:$endDate},"
-             "orderBy:[datetime_DESC]){max{payloadSize metadataSize} dimensions{datetime bucketName}} "
-             "workers:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:$utcDay,datetime_leq:$endDate})"
-             "{sum{requests} dimensions{scriptName}}}}}\","
-             "\"variables\":{\"accountTag\":\"%s\",\"bucketName\":\"%s\",\"startDate\":\"%s\",\"endDate\":\"%s\","
-             "\"dayStart\":\"%s\",\"since\":\"%s\",\"utcDay\":\"%s\",\"get\":\"GetObject\"}}",
-             account, bucket, start, end, day, since, utc_day);
-}
-
-// One list of per-file plays in the usage answer ("month", "today" or "day"): each file's name and count. Returns how
-// many.
-static i32 r2_parse_plays(const char *resp, const char *list, char (*keys)[R2_KEY_MAX], i64 *counts, i32 max)
+// The plays in a /_status answer: the i-th file's name (rekodr/<id>/...) and its GET requests this month, this UTC
+// day and in the last 24 hours. False past the last.
+static bool r2_status_play(const char *resp, i32 i, char *key, i32 cap, i64 counts[3])
 {
     i64 len = (i64)strlen(resp);
-    char path[96], v[32];
-    i32 n = 0;
-    for (i32 i = 0; n < max && i < 10000; i++) {
-        snprintf(path, sizeof path, "data.viewer.accounts[0].%s[%d].dimensions.objectName", list, i);
-        char key[256];
-        if (!json_path(resp, len, path, key, sizeof key)) break;
-        if (strlen(key) >= R2_KEY_MAX) continue;
-        snprintf(path, sizeof path, "data.viewer.accounts[0].%s[%d].sum.requests", list, i);
-        str_set(keys[n], key);
-        counts[n++] = json_path(resp, len, path, v, sizeof v) ? _atoi64(v) : 0;
+    char path[48], v[32];
+    snprintf(path, sizeof path, "plays[%d].k", i);
+    if (!json_path(resp, len, path, key, cap)) return false;
+    static const char *n[] = {"m", "t", "d"};
+    for (i32 k = 0; k < 3; k++) {
+        snprintf(path, sizeof path, "plays[%d].%s", i, n[k]);
+        counts[k] = json_path(resp, len, path, v, sizeof v) ? _atoi64(v) : 0;
     }
-    return n;
+    return true;
 }
 
 // PKCE's S256 challenge for a verifier.
@@ -733,17 +636,30 @@ static u32 r2_worker_put(const R2Conf &c, const char *token, const R2WorkerPart 
 // the account's Worker list couldn't be read and that was refused, the upload is tried again as a Worker that has
 // them. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
 // take it. Blocking: any thread but the UI's; it takes no lock.
+// Gives the clip pages' Worker its cron's read-only token `cron` (the secret CF_READ) and its schedule, every 5
+// minutes (clips/worker.js watch), with `token`, the sign-in's. False when Cloudflare refuses either.
+static const char R2_WATCH_CRON[] = "*/5 * * * *";
+static bool r2_worker_watch(const R2Conf &c, const char *token, const char *cron)
+{
+    static char body[1024], esc[512], resp[4096];
+    char path[256];
+    json_escape(cron, esc, sizeof esc);
+    snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/secrets", c.account, R2_WORKER_NAME);
+    snprintf(body, sizeof body, "{\"name\":\"CF_READ\",\"text\":\"%s\",\"type\":\"secret_text\"}", esc);
+    u32 s = r2_cf("PUT", path, token, body, resp, sizeof resp);
+    SecureZeroMemory(body, sizeof body);
+    SecureZeroMemory(esc, sizeof esc);
+    if (!r2_ok(s)) return false;
+    snprintf(path, sizeof path, "/accounts/%s/workers/scripts/%s/schedules", c.account, R2_WORKER_NAME);
+    snprintf(body, sizeof body, "[{\"cron\":\"%s\"}]", R2_WATCH_CRON);
+    return r2_ok(r2_cf("PUT", path, token, body, resp, sizeof resp));
+}
+
 static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
                              i32 why_cap)
 {
     static thread_local char resp[16384];
-    i32 plan = r2_workers_plan(c, token);
-    if (plan < 0) {
-        static thread_local char own[256];
-        if (r2_token_get(own, sizeof own)) plan = r2_workers_plan(c, own);
-        SecureZeroMemory(own, sizeof own);
-    }
-    bool count = plan == 0;
+    bool count = r2_workers_plan(c, token) == 0;
     char tag[64];
     bool known = r2_worker_tag(c, token, tag, sizeof tag);
     u32 s = r2_worker_put(c, token, parts, n, keys, count, tag, resp, sizeof resp);

@@ -360,21 +360,20 @@ TEST(test_share_cancel)
     g_net = {};
     g_r2_lock_wait_ms = keep_wait;
 
-    // Near the month's reads: a link the cap paused isn't brought back, by hand or by sharing it again
+    // While the Worker stops sharing near the month's reads, a paused link isn't brought back, by hand or by sharing
+    // it again; nor while it stops for a charge
     i64 keep_billing = g_r2.billing_us;
     g_r2.usage_us = g_r2.billing_us = now_us();
     g_r2.fetched = {};
-    g_r2.fetched.account_reads = 9000000;
+    str_set(g_r2.stop_why, "reads");
     old_link();
     g_r2.shares[0].paused = 3;
     r2_resume("rekodr/old/clip.mp4");
     T(!g_r2.shares[0].moving && g_r2.shares[0].paused == 3 && g_net.n == 0);
-    // Nor while Cloudflare's billing shows R2 charges of a cent or more, with the reads far from the cap
-    g_r2.fetched.account_reads = 0;
-    g_r2.charged = true;
+    str_set(g_r2.stop_why, "charged");
     r2_resume("rekodr/old/clip.mp4");
     T(!g_r2.shares[0].moving && g_r2.shares[0].paused == 3 && g_net.n == 0);
-    g_r2.charged = false;
+    g_r2.stop_why[0] = 0;
 
     // A pause leaves the file where it is and puts its mark beside it; a resume deletes the mark. Nothing is copied.
     g_r2.fetched.account_reads = 0;

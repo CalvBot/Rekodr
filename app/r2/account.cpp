@@ -302,7 +302,7 @@ static void r2_oauth_keep(const R2OAuth &o)
 {
     str_set(g_r2.access, o.access);
     g_r2.access_until_us = now_us() + (o.expires_in > 0 ? o.expires_in : 3600) * 1000000;
-    if (o.refresh[0]) r2_token_store(o.refresh, true); // they're used once: keep each new one at once
+    if (o.refresh[0]) r2_token_store(o.refresh); // they're used once: keep each new one at once
 }
 
 static bool r2_oauth_refresh(const char *refresh, R2OAuth *o)
@@ -326,11 +326,11 @@ static bool r2_oauth_access(char *out, i32 cap)
     out[0] = 0;
     if (!g_r2.access[0] || now_us() > g_r2.access_until_us - 60ll * 1000000) {
         char refresh[1024];
-        if (!r2_token_get(refresh, sizeof refresh, true)) return false;
+        if (!r2_token_get(refresh, sizeof refresh)) return false;
         static R2OAuth o;
         bool ok = r2_oauth_refresh(refresh, &o);
         if (ok) r2_oauth_keep(o);
-        else if (!strcmp(o.error, "invalid_grant")) r2_token_store("", true);
+        else if (!strcmp(o.error, "invalid_grant")) r2_token_store("");
         SecureZeroMemory(refresh, sizeof refresh);
         SecureZeroMemory(&o, sizeof o);
         if (!ok) return false;
@@ -907,8 +907,8 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         return false;
     }
 
-    // Rekodr's own token, made new at each sign-in (the one before goes): rights on the account, none in R2. Its
-    // SHA-256 is the upload key the Worker takes.
+    // The Worker's cron token, made new at each setup (the one before goes): it reads the account's analytics and
+    // billing, no more, and goes to the Worker as a secret (r2_worker_watch), never kept here.
     r2_set_status(R2_SETUP_BUSY, "Making " APP_NAME "'s keys...");
     if (t.conf.access[0]) {
         snprintf(path, sizeof path, "/user/tokens/%s", t.conf.access);
@@ -936,13 +936,16 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
         return false;
     }
     SecureZeroMemory(resp, sizeof resp);
-    r2_token_store(token);
     *fresh = true;
     str_set(c->access, token_id);
     r2_key_renew();
     R2Reinstall re = {};
     if (t.reinstall && !r2_reinstall_clear(*c, bearer, &re)) return false;
     bool ok = r2_worker_setup(c, bearer);
+    if (ok && !r2_worker_watch(*c, bearer, token)) {
+        r2_set_status(R2_SETUP_FAILED, "Couldn't give the clip pages their usage watch: try again");
+        ok = false;
+    }
     if (ok && re.deleted) r2_reinstall_domains(*c, bearer, re);
     return ok;
 }
@@ -1120,8 +1123,8 @@ static void r2_run_setup(const R2Task &t, const char *bearer)
         ReleaseSRWLockExclusive(&g_r2.lock);
     } else if (refused) {
         char refresh[1024];
-        if (r2_token_get(refresh, sizeof refresh, true)) r2_revoke(refresh, "");
-        r2_token_store("", true);
+        if (r2_token_get(refresh, sizeof refresh)) r2_revoke(refresh, "");
+        r2_token_store("");
         SecureZeroMemory(refresh, sizeof refresh);
     }
     SecureZeroMemory(token, sizeof token);

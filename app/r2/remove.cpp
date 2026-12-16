@@ -486,7 +486,7 @@ static bool r2_run_remove(const R2Task &t)
     ok = ok && !g_r2.stop;
     if (ok) {
         char refresh[1024];
-        if (r2_token_get(refresh, sizeof refresh, true)) r2_revoke(refresh, "");
+        if (r2_token_get(refresh, sizeof refresh)) r2_revoke(refresh, "");
         SecureZeroMemory(refresh, sizeof refresh);
         DeleteFileW(r2_removing_file().s);
         DeleteFileW(r2_made_file().s);

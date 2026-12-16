@@ -11628,7 +11628,7 @@ TEST(test_r2_join)
     // No sign-in: no join
     g_r2.access[0] = 0;
     g_r2.access_until_us = 0;
-    if (!r2_token_get(got, sizeof got, true)) T(r2_join(&c) == 401);
+    if (!r2_token_get(got, sizeof got)) T(r2_join(&c) == 401);
     r2_api_fake = 0;
     str_set(g_r2.access, keep_access);
     g_r2.access_until_us = keep_until;

@@ -47,22 +47,18 @@ static bool r2_cred_put(const wchar_t *what, const char *s)
     return CredWriteW(&cred, 0) != 0;
 }
 
-static bool r2_token_get(char *out, i32 cap, bool signin = false)
-{
-    return r2_cred_get(signin ? L"r2-signin" : L"r2", out, cap);
-}
+// The sign-in's refresh token
+static bool r2_token_get(char *out, i32 cap) { return r2_cred_get(L"r2-signin", out, cap); }
 
-// Stores the token; "" removes it.
-static void r2_token_store(const char *s, bool signin = false)
+// Stores the sign-in's refresh token; "" removes it.
+static void r2_token_store(const char *s)
 {
-    i8 &cache = signin ? g_r2.signed_in : g_r2.has_token;
     if (g_r2_stub) {
-        cache = s && s[0] ? 1 : -1;
+        g_r2.signed_in = s && s[0] ? 1 : -1;
         return;
     }
-    if (!r2_cred_put(signin ? L"r2-signin" : L"r2", s))
-        log_line("r2: couldn't store the %s (%d)", signin ? "sign-in" : "API token", (int)GetLastError());
-    else cache = s && s[0] ? 1 : -1;
+    if (!r2_cred_put(L"r2-signin", s)) log_line("r2: couldn't store the sign-in (%d)", (int)GetLastError());
+    else g_r2.signed_in = s && s[0] ? 1 : -1;
 }
 
 // This PC's upload key; "" removes it.
@@ -87,22 +83,12 @@ static bool r2_has_key()
     return g_r2.has_key > 0;
 }
 
-static bool r2_has_token()
-{
-    if (!g_r2.has_token) {
-        char s[256];
-        g_r2.has_token = r2_token_get(s, sizeof s) ? 1 : -1;
-        SecureZeroMemory(s, sizeof s);
-    }
-    return g_r2.has_token > 0;
-}
-
 // Signed in with Cloudflare (a refresh token is kept).
 static bool r2_signed_in()
 {
     if (!g_r2.signed_in) {
         char s[1024];
-        g_r2.signed_in = r2_token_get(s, sizeof s, true) ? 1 : -1;
+        g_r2.signed_in = r2_token_get(s, sizeof s) ? 1 : -1;
         SecureZeroMemory(s, sizeof s);
     }
     return g_r2.signed_in > 0;
@@ -111,7 +97,7 @@ static bool r2_signed_in()
 static bool r2_ready()
 {
     const Config &c = g_app.config;
-    return c.r2_account[0] && c.r2_bucket[0] && c.r2_public_url[0] && (r2_has_token() || r2_has_key());
+    return c.r2_account[0] && c.r2_bucket[0] && c.r2_public_url[0] && r2_has_key();
 }
 
 // The bucket has been set up: Share's rule sends links there.

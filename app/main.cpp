@@ -100,7 +100,7 @@ static bool show_cloudflare_demo(char *)
     i64 now = now_us();
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
-    g_r2.signed_in = g_r2.has_token = 1;
+    g_r2.signed_in = g_r2.has_key = 1;
     g_r2.usage_us = g_r2.usage_asked_us = now;
     g_r2.fetched = {};
     g_r2.fetched.bytes = 3580000000;
