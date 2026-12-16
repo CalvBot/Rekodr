@@ -404,6 +404,7 @@ static bool icon_take(AppIcon *slot)
     if (slot->job != ICON_JOB_DONE) return slot->job != 0;
     if (slot->px) {
         slot->tinted = icon_tint_of(slot->px, slot->pw, slot->ph, slot->tint);
+        slot->tint_key = 0; // a new icon in a slot used before: its colours are made again
         slot->srv = gpu_texture(slot->px, slot->pw, slot->ph);
         HeapFree(GetProcessHeap(), 0, slot->px);
         slot->px = 0;
