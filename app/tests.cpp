@@ -15267,7 +15267,7 @@ TEST(test_edit_xml)
     T(xml_balanced(text));
     T(strstr(text, "<name>rekodr test &amp; co</name>"));
     T(strstr(text, "<timebase>60</timebase><ntsc>TRUE</ntsc>"));       // 59.94 is NTSC 60
-    T(strstr(text, "<duration>479</duration>"));                      // 8 s at 59.94 fps
+    T(strstr(text, "<duration>479</duration><in>0</in><out>479</out>")); // 8 s at 59.94 fps, In and Out round it
     T(strstr(text, "<in>60</in><out>539</out>"));
     T(strstr(text, "<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>"));
     T(strstr(text, "%20%26%20co.mp4</pathurl>"));                     // the space and & escaped in the URL
@@ -15361,7 +15361,7 @@ TEST(test_edit_xml)
     if (f) fclose(f);
     text[n] = 0;
     drop_exports(xml);
-    T(xml_balanced(text) && nv == 2 && nm == 2 && ng == 2);
+    T(xml_balanced(text) && nv == 2 && nm == 2 && ng == 2 && !strstr(text, "<in>0</in><out>")); // no In and Out
     char want_s[96];
     f64 rate = 60000.0 / 1001;
     i64 ms = (i64)(mic.start * rate + 0.5), mi = (i64)(mic.from * rate + 0.5), mo = (i64)(mic.to * rate + 0.5);

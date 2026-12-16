@@ -2773,8 +2773,9 @@ static bool export_path(const LibItem &item, const Path &path, const wchar_t *ex
 // Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
 // its cut; a fade dissolves to or from black (end-black, start-black). The zoom is Basic Motion's scale and center,
 // a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are the sequence's,
-// with Apple's <color>; each sound clip has its kind's label. Premiere numbers a file's audio by slot, each track
-// taking as many slots as the widest one has channels: with any stereo track, track t is slot 2t + 1.
+// with Apple's <color>; each sound clip has its kind's label. A Simple edit's trim is also the sequence's In and Out.
+// Premiere numbers a file's audio by slot, each track taking as many slots as the widest one has channels: with any
+// stereo track, track t is slot 2t + 1.
 static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
 {
     static ExportSeq s;
@@ -2817,6 +2818,7 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\">\n<sequence id=\"sequence-1\">\n<name>", f);
     xml_text(f, item.name);
     fprintf(f, "</name>\n<duration>%lld</duration>", s.seq_len);
+    if (!s.adv && e.piece_count) fprintf(f, "<in>0</in><out>%lld</out>", s.seq_len); // a Simple trim: its In and Out
     xml_rate(f, fps, ntsc);
     fputs("<timecode>", f);
     xml_rate(f, fps, ntsc);
