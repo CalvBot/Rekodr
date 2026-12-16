@@ -923,6 +923,8 @@ static bool process_facts(const char *exe, char *cmdline, i32 cmd_cap, char *tit
 }
 
 static bool mc_game_dir(const char *cmd, const char *found, char *out, i32 cap); // mcpack.cpp
+static bool mc_pack_icon(const char *cmd, const char *found, Path *out); // mcpack.cpp
+static void gamedb_pack_seen(const char *name, const char *cmd, const char *found);
 static bool mc_running_dir(u64 started, char *out, i32 cap);                     // mcpack.cpp
 
 // The game folder of process `pid`, a java whose command line `cmd` starts Minecraft but names no folder (Sodium on
@@ -1621,6 +1623,7 @@ static bool gamedb_name_app(AppInfo *a)
         if (pack[0]) {
             g = {};
             str_set(g.name, pack);
+            gamedb_pack_seen(pack, cmd, found);
         }
     }
     const char *old = a->desc.s;
@@ -2295,6 +2298,86 @@ static void game_set_custom(const char *name, bool custom)
     if (change) log_line("games: %s is %s", name, custom ? "a custom game" : "not a custom game");
 }
 
+// Minecraft's modpacks: the names a running Minecraft was named as (gamedb_name_app), so their art can fall back to
+// Minecraft's. <local>\gamedb\packs.txt holds one a line; a pack's icon from its launcher (mc_pack_icon) is kept as
+// art\pack-<hash of its name's letters>.png, by its name, so it stays whatever the service calls it later. Any thread.
+static struct {
+    SRWLOCK lock;
+    char    names[128][128];
+    i32     count;
+    bool    loaded;
+    u64     iconed[128]; // the packs whose icon was looked for this run, by the hash of their letters
+    i32     iconed_count;
+} g_packs = {SRWLOCK_INIT};
+
+static Path gamedb_packs_file() { return path_join(gamedb_dir(), L"packs.txt"); }
+
+static void packs_load_locked()
+{
+    if (g_packs.loaded || !g_app.paths.local_dir.s[0]) return;
+    g_packs.loaded = true;
+    FILE *f = _wfopen(gamedb_packs_file().s, L"rb");
+    if (!f) return;
+    char line[160];
+    while (fgets(line, sizeof line, f) && g_packs.count < COUNT(g_packs.names)) {
+        char *t = trim(line);
+        if (*t) str_set(g_packs.names[g_packs.count++], t);
+    }
+    fclose(f);
+}
+
+// Where a pack's own icon is kept, by its name; false for a name with fewer than 2 letters
+static bool gamedb_pack_icon_file(const char *name, Path *out)
+{
+    char letters[128];
+    i32 n = gdb_letters(name, letters, sizeof letters);
+    if (n < 2) return false;
+    wchar_t file[64];
+    swprintf(file, COUNT(file), L"art\\pack-%016llx.png", (unsigned long long)fnv64(letters, n));
+    *out = path_join(gamedb_dir(), file);
+    return true;
+}
+
+static bool gamedb_is_pack(const char *name)
+{
+    if (!name[0]) return false;
+    AcquireSRWLockExclusive(&g_packs.lock);
+    packs_load_locked();
+    bool found = false;
+    for (i32 i = 0; i < g_packs.count && !found; i++) found = !_stricmp(g_packs.names[i], name);
+    ReleaseSRWLockExclusive(&g_packs.lock);
+    return found;
+}
+
+// A running Minecraft was named as the modpack `name`: it is kept as one, and its launcher's icon for it, once a
+// run, copied beside the art. Main thread.
+static void gamedb_pack_seen(const char *name, const char *cmd, const char *found)
+{
+    char letters[128];
+    i32 n = gdb_letters(name, letters, sizeof letters);
+    if (n < 2) return;
+    u64 h = fnv64(letters, n);
+    AcquireSRWLockExclusive(&g_packs.lock);
+    packs_load_locked();
+    bool listed = false, iconed = false;
+    for (i32 i = 0; i < g_packs.count && !listed; i++) listed = !_stricmp(g_packs.names[i], name);
+    for (i32 i = 0; i < g_packs.iconed_count && !iconed; i++) iconed = g_packs.iconed[i] == h;
+    if (!listed && g_packs.count < COUNT(g_packs.names)) {
+        str_set(g_packs.names[g_packs.count++], name);
+        FILE *f = _wfopen(gamedb_packs_file().s, L"ab");
+        if (f) {
+            fprintf(f, "%s\r\n", name);
+            fclose(f);
+        }
+        log_line("games: %s is a Minecraft modpack", name);
+    }
+    if (!iconed && g_packs.iconed_count < COUNT(g_packs.iconed)) g_packs.iconed[g_packs.iconed_count++] = h;
+    ReleaseSRWLockExclusive(&g_packs.lock);
+    Path from = {}, to = {};
+    if (iconed || !cmd[0] || !mc_pack_icon(cmd, found, &from) || !gamedb_pack_icon_file(name, &to)) return;
+    if (CopyFileW(from.s, to.s, FALSE)) log_line("games: %s has its launcher's icon", name);
+}
+
 // A game by its name, for its art. With the service on: by the service's key for it (gamedb_key_for). With it
 // off: Discord's list's entry. Else one made up from the name, whose art a search finds. None for a custom game.
 static bool gamedb_for_art(const char *name, GameInfo *out)
@@ -2341,6 +2424,27 @@ static i32 gamedb_want_at(const char *id, GameArt kind)
     return -1;
 }
 
+// The games kept as having no pictures ("{}") that were asked about again this run. Each is asked again once a run,
+// however lately it was asked, so a game the service has learned of since gets its art without waiting a day.
+// With `mark`, `id` is being asked now. True if it was asked this run. Any thread.
+static struct { SRWLOCK lock; char ids[256][48]; i32 count; } g_art_retried = {SRWLOCK_INIT};
+static bool art_retried(const char *id, bool mark)
+{
+    AcquireSRWLockExclusive(&g_art_retried.lock);
+    bool found = false;
+    for (i32 i = 0; i < g_art_retried.count && !found; i++) found = !strcmp(g_art_retried.ids[i], id);
+    if (!found && mark && g_art_retried.count < COUNT(g_art_retried.ids))
+        str_set(g_art_retried.ids[g_art_retried.count++], id);
+    ReleaseSRWLockExclusive(&g_art_retried.lock);
+    return found;
+}
+
+// Whether where a game's pictures are says it has none, and wasn't asked again this run (art_retried)
+static bool art_none_unretried(const char *id, const WIN32_FILE_ATTRIBUTE_DATA &fj)
+{
+    return !fj.nFileSizeHigh && fj.nFileSizeLow == 2 && !art_retried(id, false);
+}
+
 // Whether a game's picture is settled: its .url file was written since where its pictures are was last asked
 // about, and that was lately.
 static bool art_settled(const char *id, GameArt kind)
@@ -2349,12 +2453,13 @@ static bool art_settled(const char *id, GameArt kind)
     if (!GetFileAttributesExW(gamedb_art_file(id, kind, L".url").s, GetFileExInfoStandard, &fu) ||
         !GetFileAttributesExW(gamedb_art_json(id).s, GetFileExInfoStandard, &fj))
         return false;
-    return CompareFileTime(&fu.ftLastWriteTime, &fj.ftLastWriteTime) >= 0 && !file_older_than(fj, art_json_days() * 24 * 3600);
+    return CompareFileTime(&fu.ftLastWriteTime, &fj.ftLastWriteTime) >= 0 &&
+           !file_older_than(fj, art_json_days() * 24 * 3600) && !art_none_unretried(id, fj);
 }
 
 // Where a game's icon or hero is: true if there is a picture. One not settled (art_settled) is asked for; while
 // it comes, one there from before is shown, and with none there *coming is set.
-static bool gamedb_art(const GameInfo &g, GameArt kind, Path *out, bool *coming = 0)
+static bool gamedb_art_own(const GameInfo &g, GameArt kind, Path *out, bool *coming)
 {
     if (coming) *coming = false;
     const char *hash = kind == ART_ICON ? g.icon : g.cover;
@@ -2381,6 +2486,25 @@ static bool gamedb_art(const GameInfo &g, GameArt kind, Path *out, bool *coming 
     ReleaseSRWLockExclusive(&g_gamedb.lock);
     SetEvent(g_gamedb.wake);
     if (coming) *coming = !have;
+    return have;
+}
+
+// gamedb_art_own, for any game. A Minecraft modpack (gamedb_is_pack) shows its launcher's icon before any other, and
+// one with no picture of its own, once that is settled, Minecraft's.
+static bool gamedb_art(const GameInfo &g, GameArt kind, Path *out, bool *coming = 0)
+{
+    if (coming) *coming = false;
+    bool pack = gamedb_is_pack(g.name);
+    if (pack && kind == ART_ICON && gamedb_pack_icon_file(g.name, out) &&
+        GetFileAttributesW(out->s) != INVALID_FILE_ATTRIBUTES)
+        return true;
+    bool wait = false;
+    if (gamedb_art_own(g, kind, out, &wait)) return true;
+    if (coming) *coming = wait;
+    GameInfo m;
+    if (!pack || wait || !gamedb_for_art("Minecraft", &m)) return false;
+    bool have = gamedb_art_own(m, kind, out, &wait);
+    if (coming) *coming = wait;
     return have;
 }
 
@@ -2418,11 +2542,13 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
     Path file = gamedb_art_json(id);
     WIN32_FILE_ATTRIBUTE_DATA fa;
     bool there = GetFileAttributesExW(file.s, GetFileExInfoStandard, &fa) != 0;
-    if (there && !file_older_than(fa, art_json_days() * 24 * 3600)) return true;
+    bool none = there && art_none_unretried(id, fa);
+    if (there && !none && !file_older_than(fa, art_json_days() * 24 * 3600)) return true;
     if (!g_gamedb.online) return there;
     char *body = 0;
     i64 len = 0;
     if (!g_gamedb.service[0]) {
+        if (none) art_retried(id, true);
         bool ok = g_gamedb.sgdb_key[0] ? sgdb_art_json(steam, name, &body, &len) : (body = _strdup("{}")) != 0;
         if (ok && body && !g_gamedb.sgdb_key[0]) len = 2;
         if (ok) write_whole(file, body, len);
@@ -2433,6 +2559,7 @@ static bool art_json_fetch(const char *id, const char *key, const char *name, u3
         *paced = true;
         return there;
     }
+    if (none) art_retried(id, true);
     char k[48];
     snprintf(k, sizeof k, "%s", key);
     if (!k[0]) {

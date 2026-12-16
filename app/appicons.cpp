@@ -954,9 +954,44 @@ static ID3D11ShaderResourceView *game_icon(const char *name)
     return slot->srv;
 }
 
+// A name's initials: the first letter of its first two words ("GregTech New Horizons" is GN), capitals
+static void game_initials(const char *name, char out[16])
+{
+    i32 n = 0, words = 0;
+    bool start = true;
+    for (const char *c = name; *c && words < 2;) {
+        unsigned int ch = 0;
+        i32 len = ImTextCharFromUtf8(&ch, c, 0);
+        if (len <= 0) break;
+        bool letter = ch >= 0x80 || isalnum((u8)*c);
+        if (letter && start) {
+            for (i32 k = 0; k < len && n < 14; k++) out[n++] = len == 1 ? (char)toupper((u8)c[k]) : c[k];
+            words++;
+        }
+        start = !letter;
+        c += len;
+    }
+    out[n] = 0;
+}
+
+// The tile of a game with no icon: its initials, dim, on the plain tile, in the `size` square at `a`
+static void game_initials_tile(ImDrawList *dl, const char *name, ImVec2 a, f32 size, f32 round)
+{
+    a = ImVec2(floorf(a.x), floorf(a.y));
+    dl->AddRectFilled(a, ImVec2(a.x + size, a.y + size), col32(COL_HOVER), round);
+    char ini[16];
+    game_initials(name, ini);
+    if (!ini[0]) return;
+    f32 fs = floorf(size * (strlen(ini) > 1 && (u8)ini[0] < 0x80 && (u8)ini[1] < 0x80 ? 0.42f : 0.5f));
+    ImVec2 ts = g_font_bold->CalcTextSizeA(fs, FLT_MAX, 0, ini);
+    ImVec2 at(floorf(a.x + (size - ts.x) / 2), floorf(a.y + (size - ts.y) / 2));
+    dl->AddText(g_font_bold, fs, at, col32(COL_DIM), ini);
+}
+
 // A game's icon in the `size` square at `a` (game_icon's), else a tile: with the monitor for Desktop, a controller
-// for a custom game or, for no game, `none_glyph` when given. The tile also holds the place of an icon still coming,
-// so a row never moves when it arrives. `ask` false gives only an icon already loaded, for rows drawn while typing.
+// for a custom game, a game's initials (game_initials_tile) or, for no game, `none_glyph` when given. The tile also
+// holds the place of an icon still coming, so a row never moves when it arrives. `ask` false gives only an icon
+// already loaded, for rows drawn while typing.
 static void game_icon_tile(ImDrawList *dl, const char *name, ImVec2 a, f32 size, f32 round, bool ask = true,
                            const char *none_glyph = 0)
 {
@@ -967,8 +1002,12 @@ static void game_icon_tile(ImDrawList *dl, const char *name, ImVec2 a, f32 size,
         dl->AddImageRounded((ImTextureID)icon, a, z, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, round);
         return;
     }
-    dl->AddRectFilled(a, z, col32(COL_HOVER), round);
     const char *glyph = !name[0] ? none_glyph : !strcmp(name, GAME_DESKTOP) ? ICON_MONITOR : game_is_custom(name) ? ICON_GAME : 0;
+    if (!glyph && name[0] && !game_is_none(name)) {
+        game_initials_tile(dl, name, a, size, round);
+        return;
+    }
+    dl->AddRectFilled(a, z, col32(COL_HOVER), round);
     if (!glyph) return;
     f32 fs = floorf(size * 0.6f);
     ImVec2 gs = g_font_icon->CalcTextSizeA(fs, FLT_MAX, 0, glyph);

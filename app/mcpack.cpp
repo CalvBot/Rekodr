@@ -508,6 +508,44 @@ static bool mc_running_dir(u64 started, char *out, i32 cap)
     return mc_newest_log(dirs, n, started, out, cap);
 }
 
+// A running modpack's icon, as its launcher shows it: Prism's and MultiMC's instance.cfg names it (iconKey), a file
+// of that name in the launcher's icons folder (beside its instances folder). Prism's own built-in icons aren't files
+// and give none, and nor does any other launcher. False when there is none.
+static bool mc_pack_icon(const char *cmd, const char *found, Path *out)
+{
+    char dir[MAX_PATH * 2];
+    if (!mc_game_dir(cmd, found, dir, sizeof dir)) return false;
+    // A folder's parent, without trailing slashes; false at the top
+    auto parent = [](Path *p) {
+        size_t n = wcslen(p->s);
+        while (n > 3 && (p->s[n - 1] == L'\\' || p->s[n - 1] == L'/')) p->s[--n] = 0;
+        wchar_t *cut = wcsrchr(p->s, L'\\'), *cut2 = wcsrchr(p->s, L'/');
+        if (cut2 > cut) cut = cut2;
+        if (!cut) return false;
+        *cut = 0;
+        return true;
+    };
+    Path inst = {};
+    utf8_to_wide(dir, inst.s, MAX_PATH);
+    if (!parent(&inst)) return false; // the game's folder is in its instance's
+    i64 len = 0;
+    char *t = mc_read(inst, L"instance.cfg", &len), key[128] = "";
+    if (!t) return false;
+    bool named = ini_get(t, "iconKey", key, sizeof key) && key[0];
+    free(t);
+    if (!named || strpbrk(key, "\\/:")) return false;
+    Path root = inst;
+    if (!parent(&root) || !parent(&root)) return false; // the instance is in instances, in the launcher's folder
+    static const wchar_t *const exts[] = {L".png", L".jpg", L".jpeg", L".ico"};
+    for (const wchar_t *ext : exts) {
+        wchar_t name[160];
+        swprintf(name, COUNT(name), L"icons\\%hs%s", key, ext);
+        *out = path_join(root, name);
+        if (GetFileAttributesW(out->s) != INVALID_FILE_ATTRIBUTES) return true;
+    }
+    return false;
+}
+
 // What the game's folder and the record by it say. False if there is no folder.
 static bool mc_read_record(const char *game_dir, McClues *c)
 {

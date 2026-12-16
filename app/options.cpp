@@ -1647,7 +1647,7 @@ static void apps_rename_popup()
         ImVec2 i0(r0.x + dp(8), floorf(r0.y + (rh - dp(2) - is) / 2));
         ID3D11ShaderResourceView *icon = game_db_icon(names[i], settled);
         if (icon) dl->AddImageRounded((ImTextureID)icon, i0, ImVec2(i0.x + is, i0.y + is), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, dp(6));
-        else dl->AddRectFilled(i0, ImVec2(i0.x + is, i0.y + is), col32(COL_HOVER), dp(6));
+        else game_initials_tile(dl, names[i], i0, is, dp(6));
         f32 right = r0.x + w - dp(10);
         if (years[i]) {
             char y[8];

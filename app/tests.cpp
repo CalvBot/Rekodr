@@ -8792,6 +8792,20 @@ TEST(test_fonts)
     T(strlen(l) == 4 && !memcmp(l, game, 4));
     ui_first_letter("", l);
     T(!l[0]);
+    // A game with no icon shows its initials
+    {
+        char ini[16];
+        game_initials("GregTech New Horizons", ini);
+        T(!strcmp(ini, "GN"));
+        game_initials("overwatch", ini);
+        T(!strcmp(ini, "O"));
+        game_initials("  -the (last) of us", ini);
+        T(!strcmp(ini, "TL"));
+        game_initials(mir, ini); // a word in Cyrillic: its whole first letter
+        T(strlen(ini) == 2 && !memcmp(ini, mir, 2));
+        game_initials("", ini);
+        T(!ini[0]);
+    }
     ImGui::DestroyContext(ctx);
 }
 
@@ -11400,6 +11414,72 @@ TEST(test_mcpack)
         T(!strcmp(g_gamedb.service, ART_SERVICE_HOST) && !strcmp(g_gamedb.service_key, ART_SERVICE_KEY));
         str_set(g_gamedb.service_key, keep_key);
         str_set(g_gamedb.service, keep);
+    }
+
+    // A modpack's launcher icon (Prism's iconKey, a file in the launcher's icons folder), kept as the pack's when a
+    // running Minecraft is named as it; a pack's name is kept in packs.txt
+    {
+        Path launcher = path_join(root, L"launcher"), insts = path_join(launcher, L"instances");
+        Path inst = path_join(insts, L"gt"), game = path_join(inst, L"minecraft");
+        Path icons = path_join(launcher, L"icons");
+        CreateDirectoryW(launcher.s, 0);
+        CreateDirectoryW(insts.s, 0);
+        CreateDirectoryW(inst.s, 0);
+        CreateDirectoryW(game.s, 0);
+        CreateDirectoryW(icons.s, 0);
+        CreateDirectoryW(path_join(root, L"gamedb\\art").s, 0);
+        put_file(path_join(icons, L"gt_icon.png"), "icon");
+        char gdir[MAX_PATH * 2], pcmd[MAX_PATH * 3];
+        wide_to_utf8(game.s, gdir, sizeof gdir);
+        snprintf(pcmd, sizeof pcmd, "javaw.exe -Xmx4G net.minecraft.client.main.Main --gameDir %s --version 1.7.10",
+                 gdir);
+        Path icon = {};
+        put_file(path_join(inst, L"instance.cfg"), "name=Mine\r\n");
+        T(!mc_pack_icon(pcmd, "", &icon)); // no iconKey
+        put_file(path_join(inst, L"instance.cfg"), "iconKey=../gt_icon\r\n");
+        T(!mc_pack_icon(pcmd, "", &icon)); // a key that isn't a plain name
+        put_file(path_join(inst, L"instance.cfg"), "iconKey=default\r\n");
+        T(!mc_pack_icon(pcmd, "", &icon)); // one of Prism's own icons: not a file
+        put_file(path_join(inst, L"instance.cfg"), "name=Mine\r\niconKey=gt_icon\r\n");
+        T(mc_pack_icon(pcmd, "", &icon) && !_wcsicmp(icon.s, path_join(icons, L"gt_icon.png").s));
+        T(!mc_pack_icon("javaw.exe -jar other.jar", "", &icon));
+
+        g_packs.count = g_packs.iconed_count = 0;
+        g_packs.loaded = false;
+        T(!gamedb_is_pack("GT Test Pack"));
+        gamedb_pack_seen("GT Test Pack", pcmd, "");
+        gamedb_pack_seen("GT Test Pack", pcmd, ""); // again: listed once
+        Path kept = {};
+        T(gamedb_is_pack("GT Test Pack") && gamedb_is_pack("gt test pack") && !gamedb_is_pack("Minecraft"));
+        T(gamedb_pack_icon_file("GT Test Pack", &kept) && GetFileAttributesW(kept.s) != INVALID_FILE_ATTRIBUTES);
+        char *listed = read_file(path_join(root, L"gamedb\\packs.txt").s, 0);
+        T(listed && !strcmp(listed, "GT Test Pack\r\n"));
+        free(listed);
+        g_packs.count = g_packs.iconed_count = 0; // read back from packs.txt
+        g_packs.loaded = false;
+        T(gamedb_is_pack("GT Test Pack"));
+        GameInfo gi = {};
+        str_set(gi.name, "GT Test Pack");
+        Path art = {};
+        bool coming = true;
+        T(gamedb_art(gi, ART_ICON, &art, &coming) && !coming && !_wcsicmp(art.s, kept.s)); // its own icon first
+        gamedb_pack_seen("No Icon Pack", "", "");
+        T(gamedb_is_pack("No Icon Pack") && gamedb_pack_icon_file("No Icon Pack", &kept) &&
+          GetFileAttributesW(kept.s) == INVALID_FILE_ATTRIBUTES);
+        g_packs.count = g_packs.iconed_count = 0;
+        g_packs.loaded = false;
+    }
+
+    // A game kept as having no pictures ("{}") is asked about again once a run
+    {
+        i32 keep_retried = g_art_retried.count;
+        WIN32_FILE_ATTRIBUTE_DATA fa = {};
+        fa.nFileSizeLow = 2;
+        T(art_none_unretried("ntestnone", fa));
+        T(!art_retried("ntestnone", true) && art_retried("ntestnone", false) && !art_none_unretried("ntestnone", fa));
+        fa.nFileSizeLow = 300;
+        T(!art_none_unretried("ntestother", fa));
+        g_art_retried.count = keep_retried;
     }
 
     g_app.paths.local_dir = keep_local;

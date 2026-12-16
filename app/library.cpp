@@ -2400,12 +2400,7 @@ static bool lib_game_item(const char *game, const char *label, i32 count, bool a
     if (icon) {
         dl->AddImageRounded((ImTextureID)icon, i0, i1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, kit_px(5));
     } else if (game) {
-        dl->AddRectFilled(i0, i1, col32(COL_HOVER), kit_px(5));
-        char letter[8];
-        ui_first_letter(game, letter);
-        ImVec2 ls = g_font_bold->CalcTextSizeA(g_font_bold->FontSize, FLT_MAX, 0, letter);
-        dl->AddText(g_font_bold, g_font_bold->FontSize, ImVec2(floorf(i0.x + (is - ls.x) / 2), floorf(i0.y + (is - ls.y) / 2)),
-                    col32(COL_DIM), letter);
+        game_initials_tile(dl, game, i0, is, kit_px(5));
     } else {
         ImGui::PushFont(g_font_icon);
         const char *ic = glyph ? glyph : ICON_APPS;
@@ -2684,7 +2679,7 @@ static const GamePickRow *lib_game_pick(const char *id, const char *current, con
             ImVec2 gs = ImGui::CalcTextSize(glyph);
             dl->AddText(ImVec2(floorf(i0.x + (is - gs.x) / 2), floorf(i0.y + (is - gs.y) / 2)), col32(COL_DIM), glyph);
             ImGui::PopFont();
-        } else dl->AddRectFilled(i0, ImVec2(i0.x + is, i0.y + is), col32(COL_HOVER), kit_px(5));
+        } else game_initials_tile(dl, r.name, i0, is, kit_px(5));
         char note[16] = "", label[96];
         if (r.kind == PICK_LIBRARY && lib_rows) str_set(note, "In the library");
         else if (r.year) snprintf(note, sizeof note, "%d", r.year);
@@ -5392,6 +5387,7 @@ static void lib_card_game_icon(const LibItem &it, ImVec2 p, f32 isz)
     const char *glyph = custom ? ICON_GAME : desktop ? ICON_MONITOR : ICON_VIDEO;
     if (icon) dl->AddImageRounded((ImTextureID)icon, p, ImVec2(p.x + isz, p.y + isz), ImVec2(0, 0), ImVec2(1, 1),
                                   IM_COL32_WHITE, kit_px(3));
+    else if (it.info.game[0] && !no_game && !custom) game_initials_tile(dl, it.info.game, p, isz, kit_px(3));
     else {
         dl->AddRectFilled(p, ImVec2(p.x + isz, p.y + isz), col32(COL_PANEL), kit_px(3));
         ImGui::PushFont(g_font_icon);
@@ -6674,6 +6670,7 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
     if (!icon && s->exe[0]) icon = app_icon(s->exe);
     if (icon) dl->AddImageRounded((ImTextureID)icon, ImVec2(a.x, y), ImVec2(a.x + isz, y + isz), ImVec2(0, 0), ImVec2(1, 1),
                                   IM_COL32_WHITE, kit_px(3));
+    else if (s->name[0] && !game_is_none(s->name)) game_initials_tile(dl, s->name, ImVec2(a.x, y), isz, kit_px(3));
     else {
         dl->AddRectFilled(ImVec2(a.x, y), ImVec2(a.x + isz, y + isz), col32(COL_PANEL), kit_px(3));
         ImGui::PushFont(g_font_icon);
