@@ -15,10 +15,11 @@
 // COUNT; the app binds it only there, as each count is a request); past DAY_CAP in a day, the Worker answers them
 // with a short "resting" reply until the next UTC day and doesn't read the bucket. The one other thing stored is
 // Discord's fetches of a clip in its first WATCH seconds (noteDiscord), which the app reads back and deletes.
+// The app writes the bucket only through this Worker (/_s3/, at the end), which keeps it under the free tier.
 
 import PLAYER from './player.txt';
 
-const WORKER_VERSION = '1.2.2';     // this code's version (x.y.z, as the update feed's), for /_check
+const WORKER_VERSION = '1.3.0';     // this code's version (x.y.z, as the update feed's), for /_check
 const FORMAT = 1;                   // page.json's format: this one and the one before are read in full, others as
                                     // a plain page with the video and its title
 const DATA_HOLD = 120;              // seconds a page's data is kept, so a renamed or paused clip's page shows it soon
@@ -52,9 +53,10 @@ const bucketHost = env => `${env.ACCOUNT}.r2.cloudflarestorage.com`;
 
 export default {
   async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/_s3/')) return (await resting(env)) ? rest(request) : s3(request, env, url);
     if (request.method !== 'GET' && request.method !== 'HEAD')
       return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
-    const url = new URL(request.url);
     const cache = url.hostname.endsWith('.workers.dev') ? null : caches.default;
     if (url.pathname === '/_check')
       return reply(request, new Response(JSON.stringify({ rekodr: 'clips', version: WORKER_VERSION,
@@ -458,4 +460,362 @@ function pageHtml(d, base) {
     o += `<p style="opacity:.7;text-align:center">A smaller copy: the full clip ${d.coming ? 'is still uploading'
          : "didn't finish uploading"}.</p>\n`;
   return o + '</body></html>\n';
+}
+
+// The app's way into the bucket. The Worker is the only thing that writes it: the app holds no bucket key, only
+// its upload key, and sends each change here as /_s3/<key> with that key as a bearer (Authorization: Bearer
+// <key>, compared with the secret UPLOAD_KEY). The requests are the few S3 calls the app makes, answered in S3's
+// shapes: GET ?list-type=2 lists the bucket, GET ?uploads= its unfinished uploads, GET/PUT/DELETE a file, POST
+// ?uploads= starts an upload in parts (with x-rekodr-size, the file's whole size), PUT ?partNumber=&uploadId=
+// sends a part, POST ?uploadId= finishes one and DELETE ?uploadId= drops it. Every file is written as Standard
+// storage, the only class with R2's free tier. Only keys under rekodr/ and the app's upload lock are reachable.
+// A request without the key, or any other, gets an empty 404, like any unknown address.
+//
+// Each write first asks the Gate (a Durable Object, bound as GATE) for room. The Gate keeps what the bucket holds
+// (listed whole when it doesn't know, and again each UTC day), the unfinished uploads with the size each was
+// started with, the day's bytes in and the month's write calls, and says no to a write that would take the bucket
+// past CAP_BYTES (set by the app from what the account's other buckets hold, never above HARD_CAP), the day past
+// DAY_BYTES, or the month past WRITES_CAP. Room is taken before the bytes are sent, so two uploads at once can't
+// together pass the cap, and a part can't carry more than its upload was started with.
+
+const HARD_CAP = 9.9e9;             // bytes: R2's free 10 GB (taken as 10^9, the smaller reading), less 0.1 GB for
+                                    // object metadata and anything written since the Gate last listed the bucket
+const DAY_BYTES = 50e9;             // bytes sent in a UTC day
+const WRITES_CAP = 900000;          // write calls (R2's Class A) in a UTC month: 90% of the free million
+const PART_MAX = 96 * 1048576;      // the largest part or single file: under Workers' 100 MB request body
+const STALE = 6 * 3600 * 1000;      // ms after which an unfinished upload is dropped and its room given back
+const LOCK_KEY = '.rekodr-lock';
+const S3_PATH = /^\/_s3\/((?:rekodr\/(?!.*\.\.)[A-Za-z0-9._\/-]{1,200})|\.rekodr-lock)?$/;
+
+const xml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const s3err = (status, code) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code>` +
+                                              '</Error>', { status, headers: { 'Content-Type': 'application/xml' } });
+const XML = body => new Response('<?xml version="1.0" encoding="UTF-8"?>' + body,
+                                 { headers: { 'Content-Type': 'application/xml' } });
+
+// Whether `request` carries the upload key: compared as SHA-256 digests, so the time taken says nothing of it.
+async function signed(request, env) {
+  const got = /^Bearer (\S{32,128})$/.exec(request.headers.get('Authorization') || '');
+  if (!got || !env.UPLOAD_KEY) return false;
+  const [a, b] = await Promise.all([got[1], env.UPLOAD_KEY].map(s => crypto.subtle.digest('SHA-256', te.encode(s))));
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  let d = 0;
+  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
+  return d === 0;
+}
+
+// Asks the Gate: `op` and its fields; answers its JSON ({ ok } or { ok: false, why }).
+async function gate(env, op, fields) {
+  const r = await env.GATE.get(env.GATE.idFromName('gate')).fetch('https://gate/', {
+    method: 'POST', body: JSON.stringify({ op, ...fields }) });
+  return r.json();
+}
+
+// Why the Gate said no, as an S3 error the app shows (r2_why).
+const refused = g => s3err(g.why === 'busy' ? 503 : 507, { room: 'RekodrBucketFull', day: 'RekodrDayFull',
+                                                           writes: 'RekodrWritesFull', size: 'RekodrTooBig',
+                                                           busy: 'SlowDown' }[g.why] || 'RekodrRefused');
+
+const httpMeta = request => {
+  const m = {};
+  const type = request.headers.get('Content-Type'), disp = request.headers.get('Content-Disposition');
+  if (type) m.contentType = type;
+  if (disp) m.contentDisposition = disp;
+  return m;
+};
+
+async function s3(request, env, url) {
+  const m = S3_PATH.exec(url.pathname);
+  if (!m || !env.GATE || !(await signed(request, env))) return new Response(null, { status: 404 });
+  const key = m[1] || '', q = url.searchParams, method = request.method;
+  if (!key) {
+    if (method === 'GET' && q.get('list-type') === '2') return list(env, q.get('continuation-token') || '');
+    if (method === 'GET' && q.has('uploads')) return uploads(env);
+    return new Response(null, { status: 404 });
+  }
+  const id = q.get('uploadId');
+  if (method === 'GET' && !id) {
+    const g = await gate(env, 'read', {});
+    if (!g.ok) return refused(g);
+    const obj = await env.BUCKET.get(key);
+    if (!obj) return s3err(404, 'NoSuchKey');
+    return new Response(obj.body, { headers: { 'Content-Length': String(obj.size), ETag: obj.httpEtag,
+                                               'Content-Type': 'application/octet-stream' } });
+  }
+  if (method === 'DELETE' && !id) {
+    const g = await gate(env, 'delete', { key });
+    if (!g.ok) return refused(g);
+    return new Response(null, { status: 204 });
+  }
+  if (method === 'DELETE') {
+    await gate(env, 'abort', { key, id });
+    return new Response(null, { status: 204 });
+  }
+  if (method === 'PUT' && !id) return putFile(request, env, key);
+  if (method === 'POST' && q.has('uploads')) {
+    const size = Number(request.headers.get('x-rekodr-size'));
+    if (!Number.isSafeInteger(size) || size <= 0) return s3err(400, 'RekodrNoSize');
+    const g = await gate(env, 'start', { key, size, http: httpMeta(request) });
+    if (!g.ok) return refused(g);
+    return XML(`<InitiateMultipartUploadResult><Key>${xml(key)}</Key><UploadId>${xml(g.id)}</UploadId>` +
+               '</InitiateMultipartUploadResult>');
+  }
+  if (method === 'PUT' && q.has('partNumber')) {
+    const part = Number(q.get('partNumber')), n = Number(request.headers.get('Content-Length'));
+    if (!Number.isInteger(part) || part < 1 || part > 10000) return s3err(400, 'InvalidArgument');
+    if (!Number.isSafeInteger(n) || n <= 0 || n > PART_MAX || !request.body) return s3err(400, 'RekodrTooBig');
+    const g = await gate(env, 'part', { key, id, part, n });
+    if (!g.ok) return refused(g);
+    let done;
+    try {
+      done = await env.BUCKET.resumeMultipartUpload(key, id).uploadPart(part, counted(request.body, n));
+    } catch {
+      await gate(env, 'part-failed', { key, id, part });
+      return s3err(500, 'InternalError');
+    }
+    return new Response(null, { headers: { ETag: `"${done.etag}"` } });
+  }
+  if (method === 'POST' && id) {
+    const text = await request.text();
+    if (text.length > 1e6) return s3err(400, 'MalformedXML');
+    const PART = /<Part>\s*<PartNumber>(\d+)<\/PartNumber>\s*<ETag>"?([^<"]*)"?<\/ETag>\s*<\/Part>/g;
+    const parts = [...text.matchAll(PART)]
+      .map(p => ({ partNumber: Number(p[1]), etag: p[2] }));
+    const g = await gate(env, 'finish', { key, id, parts: parts.map(p => p.partNumber) });
+    if (!g.ok) return refused(g);
+    try {
+      const obj = await env.BUCKET.resumeMultipartUpload(key, id).complete(parts);
+      await gate(env, 'finished', { key, id, size: obj.size });
+    } catch {
+      await gate(env, 'finished', { key, id, size: -1 });
+      return s3err(400, 'InvalidPart');
+    }
+    return XML(`<CompleteMultipartUploadResult><Key>${xml(key)}</Key></CompleteMultipartUploadResult>`);
+  }
+  return new Response(null, { status: 404 });
+}
+
+// A body that must be exactly `n` bytes: more or fewer fails the stream, so the part isn't stored.
+function counted(body, n) {
+  let seen = 0;
+  return body.pipeThrough(new TransformStream({
+    transform(chunk, c) {
+      seen += chunk.byteLength;
+      if (seen > n) c.error(new Error('too long'));
+      else c.enqueue(chunk);
+    },
+    flush(c) {
+      if (seen !== n) c.error(new Error('too short'));
+    },
+  }));
+}
+
+// A whole file at `key`, with its Content-Length; If-None-Match: * and If-Match: <etag> as S3 takes them (the
+// upload lock).
+async function putFile(request, env, key) {
+  const n = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(n) || n < 0 || n > PART_MAX) return s3err(400, 'RekodrTooBig');
+  const g = await gate(env, 'put', { key, n });
+  if (!g.ok) return refused(g);
+  const opts = { storageClass: 'Standard', httpMetadata: httpMeta(request) };
+  const cond = new Headers();
+  for (const h of ['If-None-Match', 'If-Match']) if (request.headers.has(h)) cond.set(h, request.headers.get(h));
+  if ([...cond.keys()].length) opts.onlyIf = cond;
+  let obj = null;
+  try {
+    obj = await env.BUCKET.put(key, n ? counted(request.body, n) : '', opts);
+  } catch {
+    obj = undefined;
+  }
+  await gate(env, 'put-done', { key, rid: g.rid, size: obj ? obj.size : -1 });
+  if (obj === undefined) return s3err(500, 'InternalError');
+  if (!obj || !('etag' in obj)) return s3err(412, 'PreconditionFailed');
+  return new Response(null, { headers: { ETag: `"${obj.etag}"` } });
+}
+
+// One page of the bucket's files as ListObjectsV2 answers it.
+async function list(env, cursor) {
+  const g = await gate(env, 'list', {});
+  if (!g.ok) return refused(g);
+  const r = await env.BUCKET.list({ limit: 1000, cursor: cursor || undefined });
+  let o = '<ListBucketResult>';
+  for (const obj of r.objects)
+    o += `<Contents><Key>${xml(obj.key)}</Key><Size>${obj.size}</Size>` +
+         `<LastModified>${obj.uploaded.toISOString()}</LastModified></Contents>`;
+  o += `<IsTruncated>${r.truncated}</IsTruncated>`;
+  if (r.truncated) o += `<NextContinuationToken>${xml(r.cursor)}</NextContinuationToken>`;
+  return XML(o + '</ListBucketResult>');
+}
+
+// The unfinished uploads, as ListMultipartUploads answers them, from the Gate (the binding can't list them).
+async function uploads(env) {
+  const g = await gate(env, 'uploads', {});
+  let o = '<ListMultipartUploadsResult>';
+  for (const u of g.uploads || [])
+    o += `<Upload><Key>${xml(u.key)}</Key><UploadId>${xml(u.id)}</UploadId>` +
+         `<Initiated>${new Date(u.at).toISOString()}</Initiated></Upload>`;
+  return XML(o + '<IsTruncated>false</IsTruncated></ListMultipartUploadsResult>');
+}
+
+// The bucket's room, one object for the account: every write asks it first. Its state is saved after each change.
+export class Gate {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.s = null;
+    this.rid = 0;
+    this.held = new Map(); // room held for a whole file being written: rid -> { key, n, old }
+  }
+
+  cap() {
+    const c = Number(this.env.CAP_BYTES);
+    return Number.isFinite(c) && c > 0 ? Math.min(c, HARD_CAP) : 0;
+  }
+
+  async load() {
+    if (!this.s) this.s = (await this.state.storage.get('s')) ||
+                          { stored: -1, listed: '', open: {}, day: '', dayBytes: 0, month: '', writes: 0 };
+    const now = new Date().toISOString();
+    if (this.s.day !== now.slice(0, 10)) Object.assign(this.s, { day: now.slice(0, 10), dayBytes: 0 });
+    if (this.s.month !== now.slice(0, 7)) Object.assign(this.s, { month: now.slice(0, 7), writes: 0 });
+    for (const [id, u] of Object.entries(this.s.open))
+      if (Date.now() - u.at > STALE) {
+        delete this.s.open[id];
+        this.writes(1);
+        try { await this.env.BUCKET.resumeMultipartUpload(u.key, id).abort(); } catch {}
+      }
+    if (this.s.listed !== this.s.day || this.s.stored < 0) await this.relist();
+  }
+
+  // What the bucket holds, listed whole (each page a write call).
+  async relist() {
+    let total = 0, cursor;
+    do {
+      const r = await this.env.BUCKET.list({ limit: 1000, cursor });
+      this.writes(1);
+      for (const o of r.objects) total += o.size;
+      cursor = r.truncated ? r.cursor : undefined;
+    } while (cursor);
+    this.s.stored = total;
+    this.s.listed = this.s.day;
+  }
+
+  save() { return this.state.storage.put('s', this.s); }
+
+  writes(n) { this.s.writes += n; }
+
+  // Bytes the bucket holds or has promised: its files, the unfinished uploads' sizes and the files being written.
+  used() {
+    let n = this.s.stored;
+    for (const u of Object.values(this.s.open)) n += u.size;
+    for (const h of this.held.values()) n += h.n;
+    return n;
+  }
+
+  // Why `n` more bytes (in `calls` write calls) can't go in, replacing `old`; '' when they can.
+  why(n, old, calls) {
+    if (this.s.writes + calls > WRITES_CAP) return 'writes';
+    if (this.s.dayBytes + n > DAY_BYTES) return 'day';
+    if (this.used() - old + n > this.cap()) return 'room';
+    return '';
+  }
+
+  async fetch(request) {
+    const a = await request.json();
+    const out = await this.state.blockConcurrencyWhile(() => this.run(a));
+    return new Response(JSON.stringify(out));
+  }
+
+  async run(a) {
+    await this.load();
+    const s = this.s, B = this.env.BUCKET;
+    let out = { ok: true };
+    switch (a.op) {
+      case 'read': case 'list':
+        if (a.op === 'list') this.writes(1);
+        if (s.writes > WRITES_CAP) out = { ok: false, why: 'writes' };
+        break;
+      case 'uploads':
+        out = { ok: true, uploads: Object.entries(s.open).map(([id, u]) => ({ id, key: u.key, at: u.at })) };
+        break;
+      case 'put': {
+        const old = (await B.head(a.key))?.size || 0;
+        const why = this.why(a.n, old, 1);
+        if (why) return { ok: false, why };
+        const rid = ++this.rid;
+        this.held.set(rid, { key: a.key, n: a.n, old });
+        this.writes(1);
+        s.dayBytes += a.n;
+        out = { ok: true, rid };
+        break;
+      }
+      case 'put-done': {
+        const h = this.held.get(a.rid);
+        if (!h) break;
+        this.held.delete(a.rid);
+        if (a.size >= 0) s.stored += a.size - h.old;
+        break;
+      }
+      case 'delete': {
+        const old = await B.head(a.key);
+        await B.delete(a.key);
+        if (old) s.stored -= old.size;
+        break;
+      }
+      case 'start': {
+        if (a.size > 10000 * PART_MAX) return { ok: false, why: 'size' };
+        const old = (await B.head(a.key))?.size || 0;
+        const why = this.why(a.size, old, Math.ceil(a.size / PART_MAX) + 2);
+        if (why) return { ok: false, why };
+        const u = await B.createMultipartUpload(a.key, { storageClass: 'Standard', httpMetadata: a.http });
+        this.writes(1);
+        s.open[u.uploadId] = { key: a.key, size: a.size, old, at: Date.now(), parts: {} };
+        out = { ok: true, id: u.uploadId };
+        break;
+      }
+      case 'part': {
+        const u = s.open[a.id];
+        if (!u || u.key !== a.key) return { ok: false, why: 'size' };
+        const sent = Object.entries(u.parts).reduce((t, [p, n]) => t + (Number(p) === a.part ? 0 : n), 0);
+        if (sent + a.n > u.size) return { ok: false, why: 'size' };
+        if (s.writes + 1 > WRITES_CAP) return { ok: false, why: 'writes' };
+        if (s.dayBytes + a.n > DAY_BYTES) return { ok: false, why: 'day' };
+        u.parts[a.part] = a.n;
+        this.writes(1);
+        s.dayBytes += a.n;
+        break;
+      }
+      case 'part-failed': {
+        const u = s.open[a.id];
+        if (u) delete u.parts[a.part];
+        break;
+      }
+      case 'finish': {
+        const u = s.open[a.id];
+        if (!u || u.key !== a.key) return { ok: false, why: 'size' };
+        if (s.writes + 1 > WRITES_CAP) return { ok: false, why: 'writes' };
+        this.writes(1);
+        break;
+      }
+      case 'finished': {
+        const u = s.open[a.id];
+        if (!u) break;
+        delete s.open[a.id];
+        if (a.size >= 0) s.stored += a.size - u.old;
+        else try { await B.resumeMultipartUpload(u.key, a.id).abort(); } catch {}
+        break;
+      }
+      case 'abort': {
+        const u = s.open[a.id];
+        if (!u || u.key !== a.key) break;
+        delete s.open[a.id];
+        try { await B.resumeMultipartUpload(u.key, a.id).abort(); } catch {}
+        break;
+      }
+      default:
+        return { ok: false, why: 'busy' };
+    }
+    await this.save();
+    return out;
+  }
 }
