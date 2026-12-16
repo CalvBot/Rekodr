@@ -14596,8 +14596,8 @@ TEST(test_row_themes)
 
 // An icon's own colour (icon_tint_of): an orange icon is orange; grey, or colour on under 8% of what shows, is none;
 // transparent pixels and a dark outline don't count; with a second strong hue the first still leads, and of two
-// about as strong the more vivid wins. Orange and yellow bars are drawn stronger, blue ones not. The trial is off by
-// default.
+// about as strong the more vivid wins. Orange and yellow bars are drawn stronger, blue ones not. An app without a
+// colour is a neutral grey, the same grey each time, a little lighter or darker than another's.
 TEST(test_icon_tint)
 {
     enum { N = 16 * 16 };
@@ -14619,10 +14619,9 @@ TEST(test_icon_tint)
     for (i32 i = 0; i < N; i++) px[i] = i < 120 ? 0xffff6a1au : 0xff5a78a8u; // vivid orange, more muted blue
     T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0xff6a1a)) < 6);
     T(tl_warm_lift(0xff8800) > 1.5f && tl_warm_lift(0x2060ff) == 1 && tl_warm_lift(0x808080) == 1);
-
-    static Config c;
-    config_defaults(&c, g_app.paths);
-    T(!c.icon_colours);
+    u32 g1 = tl_app_grey("first.exe"), g2 = tl_app_grey("second.exe"), g3 = tl_app_grey("third.exe");
+    auto grey = [](u32 c) { return (c >> 16 & 255) == (c >> 8 & 255) && (c >> 8 & 255) == (c & 255); };
+    T(grey(g1) && grey(g2) && grey(g3) && g1 == tl_app_grey("first.exe") && (g1 != g2 || g2 != g3));
 }
 
 TEST(test_setup_name)

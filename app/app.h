@@ -374,7 +374,6 @@ struct Config {
     bool timeline_rows_by_time; // the save panel lists its saves newest in the timeline first, not newest saved
     bool timeline_rows_in_view; // the save panel lists only the saves whose footage is in the timeline's view
     bool timeline_colours; // the Timeline's video row shows the footage's colours rather than frames
-    bool icon_colours;     // a trial: the top Game row and the Front window layer in each app's icon colour (off)
     char timeline_mic[128]; // the mic the Timeline plays: "" the main mic with its sound, "raw" the main mic as
                             // recorded, else an added input's endpoint id (tl_mic_pick)
     bool render_edits;   // an edited clip's file in Clips is its edit rendered, the original in Source (on)

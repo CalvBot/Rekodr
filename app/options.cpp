@@ -6420,12 +6420,6 @@ static void opt_row_colours()
                 options_apply(0);
             }
         }
-    // A trial: the top Game row and the Front window layer in each app's icon colour
-    if (opt_row_toggle("Game and app colours from icons", "A trial: the top Game row and the Front window layer",
-                       "##iconcol", &c.icon_colours)) {
-        log_line("options: icon colours %s", c.icon_colours ? "on" : "off");
-        options_apply(0);
-    }
 }
 
 // The monitor map's height, fixed so nothing moves whatever the monitors are

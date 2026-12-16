@@ -1343,7 +1343,6 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "timeline_rows_by_time")) boolean(&c->timeline_rows_by_time);
     else if (!strcmp(key, "timeline_rows_in_view")) boolean(&c->timeline_rows_in_view);
     else if (!strcmp(key, "timeline_colours")) boolean(&c->timeline_colours);
-    else if (!strcmp(key, "icon_colours")) boolean(&c->icon_colours);
     else if (!strcmp(key, "voice_mono")) boolean(&c->voice_mono);
     else if (!strcmp(key, "cam_on")) boolean(&c->cam_on);
     else if (!strcmp(key, "cam_device")) str_set(c->cam_device.s, value);
@@ -1623,7 +1622,6 @@ static bool config_save(const Config &c, const Paths &paths)
     boolean("timeline_rows_by_time", c.timeline_rows_by_time);
     boolean("timeline_rows_in_view", c.timeline_rows_in_view);
     boolean("timeline_colours", c.timeline_colours);
-    boolean("icon_colours", c.icon_colours);
     fprintf(f, "popup_monitor = %d\npopup_corner = %s\n", c.popup_monitor, corner_name(c.popup_corner));
     fprintf(f, "popup_monitor_game = %d\npopup_corner_game = %s\n", c.popup_monitor_game,
             corner_name(c.popup_corner_game));
