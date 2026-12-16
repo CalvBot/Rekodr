@@ -1,7 +1,7 @@
-# Puts the FFmpeg bundle (ffmpeg\build.ps1) in app\deps\ffmpeg: include\, lib\ and bin\. The zip is the one pinned
-# below, checked against its sha256. It comes from REKODR_FFMPEG_ZIP if set, else from the download cache
-# (%LOCALAPPDATA%\rekodr-build), else from its GitHub release into that cache. Nothing is fetched while deps\ffmpeg
-# already holds the pinned bundle.
+# Puts the FFmpeg bundle in app\deps\ffmpeg: include\, lib\ and bin\. The bundle is built in CalvBot/rekodr-deps.
+# The zip is the one pinned below, checked against its sha256. It comes from REKODR_FFMPEG_ZIP if set, else from the
+# download cache (%LOCALAPPDATA%\rekodr-build), else from its GitHub release into that cache. Nothing is fetched while
+# deps\ffmpeg already holds the pinned bundle.
 $ErrorActionPreference = 'Stop'
 $Tag = 'ffmpeg-n9.1-r1'
 $Sha256 = '94bbca05e64ca53f2a30efa9634caf2568dbf118ad95b648e0644fe74f6408a0'

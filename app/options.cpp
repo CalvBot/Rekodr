@@ -7868,8 +7868,8 @@ static void opt_general_about(Config &c)
         else update_stop();
         options_apply(0);
     }
-    // FFmpeg's notice: its libraries come with Rekodr (ffmpeg\build.ps1), under the GPL; Source opens the release with
-    // their licences and the source of every library built in
+    // FFmpeg's notice: its libraries come with Rekodr (built in CalvBot/rekodr-deps), under the GPL; Source opens the
+    // release with their licences and the source of every library built in
     f32 src_w = text_w(g_font, "Source") + dp(32);
     char ffname[64];
     snprintf(ffname, sizeof ffname, "FFmpeg %s", av_version_info());

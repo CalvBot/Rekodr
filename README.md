@@ -61,7 +61,7 @@ app\test.bat            # builds app\build\tests.exe and runs the tests
 its update signature to `dist\`; it needs the maintainer's release key.
 
 Rekodr records and saves with FFmpeg's libraries, as DLLs beside the exe. The build fetches the pinned bundle
-(`app\ffmpeg-fetch.ps1`, built by `ffmpeg\build.ps1`) into `app\deps\ffmpeg`. Some tests also run an ffmpeg.exe from
+(`app\ffmpeg-fetch.ps1`, built in CalvBot/rekodr-deps) into `app\deps\ffmpeg`. Some tests also run an ffmpeg.exe from
 the PATH or winget to make their footage, and are skipped without one.
 
 The whole program is one translation unit, `app\rekodr.cpp`, which includes every other file in `app\`. Dear ImGui
