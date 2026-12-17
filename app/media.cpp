@@ -37,8 +37,9 @@ struct MediaOut {
     char tag[8];        // a codec tag ("hvc1"), or empty
     f32  key_secs;      // video: a keyframe at least this often, from the stream's frame rate (60 when unknown);
                         // 0 = the encoder's own interval
-    i32  fps;           // video: the frame rate the encoder is told, which its stream header carries; 0 = the graph's.
-                        // A copy's timestamps are put on its frames (time base 1/fps); 0 = the input's time base
+    i32  fps;           // video: the frame rate the encoder is told, which its stream header carries, and its time
+                        // base (1/fps), for a graph whose every frame is on that rate; 0 = the graph's rate and time
+                        // base. A copy's timestamps are put on its frames (1/fps); 0 = the input's time base
 };
 
 struct MediaJob {
@@ -201,6 +202,7 @@ struct MediaOStream {
     i64           last_dts;   // in the stream's own time base, for keeping it rising
     i64           copy_offset; // a copy: added to its input packets, in the input stream's time base
     AVRational    frames;     // a video copy put on its frames (MediaOut.fps): 1/fps, else 0/0
+    i64           last_frame; // its last packet's decode time in frames
 };
 
 struct MediaInput {
@@ -944,10 +946,11 @@ static bool media_open_encoder(MediaGraph *g, MediaGOut *go)
         e->pix_fmt = (AVPixelFormat)av_buffersink_get_format(s);
         e->sample_aspect_ratio = av_buffersink_get_sample_aspect_ratio(s);
         e->framerate = o.fps > 0 ? AVRational{o.fps, 1} : av_buffersink_get_frame_rate(s);
-        // Counted in frames when the rate is known, so every frame lasts the same: the graph's microseconds (or a
-        // file's milliseconds) would make a 120 fps video's frames 8 and 9 ms by turns, which editors read as a
-        // variable frame rate
-        if (e->framerate.num > 0 && e->framerate.den > 0) e->time_base = av_inv_q(e->framerate);
+        // Counted in frames when the job gives the rate its graph keeps, so every frame lasts the same: the graph's
+        // microseconds (or a file's milliseconds) would make a 120 fps video's frames 8 and 9 ms by turns, which
+        // editors read as a variable frame rate. A graph with no such rate keeps its own time base, so each frame
+        // keeps its real time.
+        if (o.fps > 0) e->time_base = AVRational{1, o.fps};
         e->color_range = av_buffersink_get_color_range(s);
         e->colorspace = av_buffersink_get_colorspace(s);
         // Primaries and transfer from the first video read, which the graph doesn't change: MP4 writes its colours
@@ -1176,7 +1179,7 @@ static bool media_drain_sinks(MediaGraph *g, bool request)
             AVRational tb = av_buffersink_get_time_base(go->sink);
             AVFrame *f = g->frame;
             if (f->pts != AV_NOPTS_VALUE) {
-                // On the encoder's frames; two frames closer than one (a source faster than the rate) stay apart
+                // On the encoder's frames (with MediaOut.fps); two that land on one stay one frame apart
                 f->pts = av_rescale_q(f->pts, tb, go->enc->time_base);
                 if (go->last_pts != AV_NOPTS_VALUE && f->pts <= go->last_pts) f->pts = go->last_pts + 1;
                 go->last_pts = f->pts;
@@ -1399,6 +1402,7 @@ static bool media_setup_outputs(MediaRun *r, char *graph_inputs)
         bool on_frames = o.fps > 0 && ist->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
         os.st->time_base = on_frames ? AVRational{1, o.fps} : ist->time_base;
         os.frames = on_frames ? AVRational{1, o.fps} : AVRational{0, 0};
+        os.last_frame = AV_NOPTS_VALUE;
         os.src_tb = ist->time_base;
         os.copy_offset = av_rescale_q(r->in[in].offset_us, AV_TIME_BASE_Q, ist->time_base);
         if (on_frames) os.st->avg_frame_rate = AVRational{o.fps, 1};
@@ -1469,6 +1473,15 @@ static bool media_write(MediaRun *r, i32 i, AVPacket *p, i64 *out_us)
     if (o.frames.den) {
         av_packet_rescale_ts(p, o.src_tb, o.frames);
         if (p->duration <= 0) p->duration = 1;
+        // Two packets on one frame (footage faster than the rate given): the later moves a whole frame on
+        if (p->dts != AV_NOPTS_VALUE) {
+            if (o.last_frame != AV_NOPTS_VALUE && p->dts <= o.last_frame) {
+                i64 by = o.last_frame + 1 - p->dts;
+                p->dts += by;
+                if (p->pts != AV_NOPTS_VALUE) p->pts += by;
+            }
+            o.last_frame = p->dts;
+        }
         av_packet_rescale_ts(p, o.frames, o.st->time_base);
     } else av_packet_rescale_ts(p, o.src_tb, o.st->time_base);
     p->stream_index = i;

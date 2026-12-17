@@ -1342,13 +1342,17 @@ static i32 save_cam(SaveWork *w, const Path &work, i64 total_us)
     return 1;
 }
 
-// The frame rate of the footage in segments [first, end): its runs' highest (a join's rate, and one that runs of a
-// lower rate dividing it fit), else the setting's
+// The frame rate every frame of segments [first, end) is on: their runs' one rate, as each run's anchor says it was
+// recorded. 0 when a run doesn't say or two differ, and the footage then keeps the times it has.
 static i32 save_fps(const SaveWork *w, i32 first, i32 end)
 {
     i32 fps = 0;
-    for (i32 i = first; i < end; i++) fps = ImMax(fps, w->buf.runs[w->buf.segs[i].run].fps);
-    return fps > 0 ? fps : w->cfg.rec_fps;
+    for (i32 i = first; i < end; i++) {
+        i32 f = w->buf.runs[w->buf.segs[i].run].fps;
+        if (f <= 0 || (fps && f != fps)) return 0;
+        fps = f;
+    }
+    return fps;
 }
 
 // Footage whose stream header changes inside the save (the codec, the size, or the parameter sets) can't be joined
@@ -1835,7 +1839,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         else if (enc) edit_encoder(o, w->cfg.vendor, 0);
         else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
         // The video as recorded (copied, or cut on the frame) is put back on its frames: the buffer's segments keep
-        // milliseconds. A Share's copy gets its own rate from its graph.
+        // milliseconds. A Share's copy, whose graph changes no rate, keeps its frames' times.
         if (!copy) o->fps = save_fps(w, first, end);
         if (cam) {
             snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
@@ -3769,6 +3773,10 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         if (reencode) {
             vo = media_add_output(&mj, j.end_card > 0 ? "vend" : fit_w ? "vfit" : pic, false);
             edit_encoder(vo, vendor, sized ? video_kbps : fit_kbps, sized && (j.fast || (share && limit > 0)));
+            // An Advanced edit's graph puts every frame on the clip's rate (adv_graph): counted in frames when
+            // that rate is whole
+            f64 af = m.fps > 1 ? m.fps : 30;
+            if (adv && fabs(af - floor(af + 0.5)) < 0.001) vo->fps = (i32)floor(af + 0.5);
         } else {
             vo = media_add_output(&mj, "0:v:0", true);
         }

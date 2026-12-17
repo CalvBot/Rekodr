@@ -2426,7 +2426,8 @@ TEST(test_frame_grid)
         T(even && fabs(step - 1.0 / fps) < 1e-9);
         if (!even) log_line("test_frame_grid: the copy at %d fps isn't even (step %.6f)", fps, step);
 
-        // An edit: encoded again from the graph's microseconds
+        // An edit whose graph keeps the rate (an Advanced edit's fps filter), encoded again from the graph's
+        // microseconds with that rate given
         media_job_reset(&j);
         media_add_input(&j, seg, false);
         char graph[96];
@@ -2435,6 +2436,7 @@ TEST(test_frame_grid)
         o = media_add_output(&j, "v", false);
         str_set(o->encoder, "libx264");
         str_set(o->opts, "preset=ultrafast");
+        o->fps = fps;
         j.out_path = edit;
         str_set(j.out_format, "mp4");
         j.total_us = 1000000;
@@ -2443,6 +2445,37 @@ TEST(test_frame_grid)
         T(even && fabs(step - 1.0 / fps) < 1e-9);
         if (!even) log_line("test_frame_grid: the edit at %d fps isn't even (step %.6f)", fps, step);
     }
+
+    // With no rate given, footage faster than its stream says (half at 60 fps, then half at 120, as a Share's copy
+    // across a change of setting has it) keeps each frame's time: the picture lasts as long as the sound would, 2 s,
+    // not drifting later frame by frame
+    Path mixed = path_join(root, L"mixed.mkv"), share = path_join(root, L"share.mp4");
+    media_job_reset(&j);
+    str_set(media_add_input(&j, Path{L"testsrc2=size=64x64:rate=60:duration=1"}, false)->format, "lavfi");
+    str_set(media_add_input(&j, Path{L"testsrc2=size=64x64:rate=120:duration=1"}, false)->format, "lavfi");
+    j.graph = "[0:v][1:v]concat=n=2:v=1,format=yuv420p[v]";
+    MediaOut *mo = media_add_output(&j, "v", false);
+    str_set(mo->encoder, "libx264");
+    str_set(mo->opts, "preset=ultrafast bf=0");
+    j.out_path = mixed;
+    str_set(j.out_format, "matroska");
+    j.total_us = 2000000;
+    T(media_run(&j) == 0);
+    media_job_reset(&j);
+    media_add_input(&j, mixed, false);
+    j.graph = "[0:v]format=yuv420p[v]";
+    mo = media_add_output(&j, "v", false);
+    str_set(mo->encoder, "libx264");
+    str_set(mo->opts, "preset=ultrafast bf=0");
+    j.out_path = share;
+    str_set(j.out_format, "mp4");
+    j.total_us = 2000000;
+    T(media_run(&j) == 0);
+    static MediaProbe mp;
+    char perr[256];
+    T(media_probe(share, &mp, perr, sizeof perr) && mp.duration > 1.95 && mp.duration < 2.05);
+    DeleteFileW(mixed.s);
+    DeleteFileW(share.s);
     DeleteFileW(seg.s);
     DeleteFileW(copy.s);
     DeleteFileW(edit.s);
