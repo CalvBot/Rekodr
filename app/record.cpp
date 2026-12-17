@@ -1451,8 +1451,9 @@ static void sup_end(bool ask)
 }
 
 // Ends a recorder running without a main (the uninstaller's, once main has gone): asked to quit over its pipe, and
-// ended if it hasn't gone in 12 s. True when none is left; false when one still runs, or another main has it.
-static bool rec_end_left()
+// ended if it hasn't gone in 12 s. Only one run from `exe` or its folder: every copy shares the pipe's name, so one
+// from another install is left alone. True when none is left; false when one still runs, or isn't this install's.
+static bool rec_end_left(const Path &exe)
 {
     wchar_t name[64];
     rec_pipe_name(name, COUNT(name));
@@ -1460,7 +1461,24 @@ static bool rec_end_left()
     if (h == INVALID_HANDLE_VALUE) return GetLastError() != ERROR_PIPE_BUSY;
     ULONG pid = 0;
     GetNamedPipeServerProcessId(h, &pid);
-    HANDLE proc = pid ? OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid) : 0;
+    Path image = {};
+    DWORD image_len = COUNT(image.s);
+    if (HANDLE q = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : 0) {
+        if (!QueryFullProcessImageNameW(q, 0, image.s, &image_len)) image.s[0] = 0;
+        CloseHandle(q);
+    }
+    Path dir = exe;
+    if (wchar_t *slash = wcsrchr(dir.s, L'\\')) *slash = 0;
+    char image8[MAX_PATH * 3], dir8[MAX_PATH * 3];
+    wide_to_utf8(image.s, image8, sizeof image8);
+    wide_to_utf8(dir.s, dir8, sizeof dir8);
+    if (!image.s[0] || (_wcsicmp(image.s, exe.s) && !path_under(image8, dir8))) {
+        CloseHandle(h);
+        log_line("recorder: one runs from another install (pid %lu, %ls): left alone", pid,
+                 image.s[0] ? image.s : L"unknown");
+        return false;
+    }
+    HANDLE proc = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid);
     DWORD wrote = 0;
     WriteFile(h, "quit\n", 5, &wrote, 0);
     bool gone = proc && WaitForSingleObject(proc, 12000) == WAIT_OBJECT_0;

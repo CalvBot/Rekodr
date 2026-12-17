@@ -17704,7 +17704,8 @@ TEST(test_recorder_crash)
 }
 
 // Quitting just as a recorder is started (the stop comes right after the spawn) ends that recorder too, and one left
-// running without a main is asked to quit over its pipe by rec_end_left, as the uninstaller does
+// running without a main is asked to quit over its pipe by rec_end_left, as the uninstaller does. One serving the
+// pipe from another install's exe is neither written to nor ended.
 TEST(test_recorder_stop_while_starting)
 {
     Path ffmpeg = {};
@@ -17747,12 +17748,24 @@ TEST(test_recorder_stop_while_starting)
     rec_pipe_name(name, COUNT(name));
     u64 until = GetTickCount64() + 15000;
     while (!WaitNamedPipeW(name, 100) && GetTickCount64() < until) Sleep(50);
+    Path self = {};
+    GetModuleFileNameW(0, self.s, MAX_PATH);
     u64 asked = GetTickCount64();
-    T(rec_end_left());
+    T(rec_end_left(self));
     T(GetTickCount64() - asked < 12000); // it quit when asked, not ended after the wait
     T(left && WaitForSingleObject(left, 0) == WAIT_OBJECT_0);
-    T(rec_end_left()); // none left
+    T(rec_end_left(self)); // none left
     if (left) CloseHandle(left);
+
+    // This process serves the pipe, as another install's recorder would: it gets nothing and lives on
+    HANDLE other = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, 0);
+    T(other != INVALID_HANDLE_VALUE);
+    Path elsewhere = {};
+    wcscpy_s(elsewhere.s, L"C:\\Elsewhere\\Rekodr\\rekodr.exe");
+    T(!rec_end_left(elsewhere));
+    DWORD waiting = 1;
+    T(!PeekNamedPipe(other, 0, 0, 0, &waiting, 0) && GetLastError() == ERROR_BROKEN_PIPE); // it hung up, unwritten
+    CloseHandle(other);
 
     g_sup = {};
     g_rec.detected = false;

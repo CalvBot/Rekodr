@@ -238,7 +238,7 @@ static bool setup_extract(const wchar_t *setup, const wchar_t *dest, char *err, 
 
 static void install_delete_now(const wchar_t *dir);
 static i64 install_dir_bytes(const Path &dir);
-static bool rec_end_left(); // record.cpp
+static bool rec_end_left(const Path &exe); // record.cpp
 
 // What an uninstall couldn't delete (install_delete_now, the exe): the first few, and how many in all
 static Path g_install_left[3];
@@ -433,13 +433,13 @@ static bool install_shortcut(const InstallPlace &p)
 }
 
 // Asks a running Rekodr (the one whose message window has this class) to quit, and waits up to 30 s for it to go:
-// it ends its recorder first, which can take 20 s. Then a recorder left running without a main is ended too. False
-// if either still runs.
-static bool install_quit_running(const wchar_t *msg_class, ULONG_PTR copydata_command)
+// it ends its recorder first, which can take 20 s. Then a recorder from `exe`'s install left running without a main
+// is ended too. False if either still runs.
+static bool install_quit_running(const wchar_t *msg_class, ULONG_PTR copydata_command, const Path &exe)
 {
     if (test_without_home()) return false;
     HWND other = FindWindowExW(HWND_MESSAGE, 0, msg_class, 0);
-    if (!other) return rec_end_left();
+    if (!other) return rec_end_left(exe);
     DWORD pid = 0;
     GetWindowThreadProcessId(other, &pid);
     HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
@@ -451,7 +451,7 @@ static bool install_quit_running(const wchar_t *msg_class, ULONG_PTR copydata_co
     bool gone = !proc || WaitForSingleObject(proc, 30000) == WAIT_OBJECT_0;
     if (proc) CloseHandle(proc);
     log_line("install: asked the running Rekodr (pid %lu) to quit: %s", pid, gone ? "it has" : "it's still running");
-    return gone && rec_end_left();
+    return gone && rec_end_left(exe);
 }
 
 // Puts `from` in place of `to`, which may be a running exe: Windows lets a running exe be renamed, so the old one
@@ -934,7 +934,7 @@ static void install_do(void *ctx)
 {
     InstallJob &j = *(InstallJob *)ctx;
     const InstallPlace &p = *j.p;
-    if (!install_quit_running(j.msg_class, j.copydata_command)) {
+    if (!install_quit_running(j.msg_class, j.copydata_command, p.exe)) {
         j.error = APP_NAME " is still running. Quit it from its tray icon and run the installer again.";
         return;
     }
@@ -1041,7 +1041,10 @@ static void install_delete_tree(const Path &dir)
         do {
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
             Path p = path_join(dir, fd.cFileName);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
+            // A link's attributes are its target's to keep
+            DWORD fa = fd.dwFileAttributes;
+            if ((fa & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_READONLY)
+                SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
                 if (DeleteFileW(p.s))
                     InterlockedExchangeAdd64(&g_install_deleted, ((i64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow);
@@ -1065,7 +1068,8 @@ static void install_delete_now(const wchar_t *dir)
     }
     Path p = {};
     wcscpy_s(p.s, dir);
-    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
+    if ((a & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_READONLY)
+        SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
     if (!(a & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(p.s);
     else if (a & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(p.s);
     else install_delete_tree(p);
@@ -1335,7 +1339,9 @@ static void settings_reset(const Paths &paths, const Config &c, bool uninstall, 
 static i32 settings_reset_run(const wchar_t *msg_class, ULONG_PTR copydata_command)
 {
     bool was_running = FindWindowExW(HWND_MESSAGE, 0, msg_class, 0) != 0;
-    if (!install_quit_running(msg_class, copydata_command)) {
+    Path self = {};
+    GetModuleFileNameW(0, self.s, MAX_PATH);
+    if (!install_quit_running(msg_class, copydata_command, self)) {
         log_line("settings: not reset: Rekodr is still running");
         return 1;
     }
@@ -1496,7 +1502,7 @@ static void uninstall_do(void *ctx)
 {
     UninstallJob &j = *(UninstallJob *)ctx;
     const InstallPlace &p = *j.p;
-    if (!install_quit_running(j.msg_class, j.copydata_command)) {
+    if (!install_quit_running(j.msg_class, j.copydata_command, p.exe)) {
         j.running = true;
         return;
     }
@@ -1525,7 +1531,7 @@ static void uninstall_do(void *ctx)
 // The done page's text when something couldn't be deleted: what, at most three of them, and how many more
 static void install_left_text(char *out, i32 cap)
 {
-    i32 len = snprintf(out, cap, "These couldn't be deleted, as something still has them open:");
+    i32 len = snprintf(out, cap, "These couldn't be deleted:");
     i32 shown = g_install_left_n < COUNT(g_install_left) ? g_install_left_n : COUNT(g_install_left);
     for (i32 i = 0; i < shown && len < cap; i++) {
         char path[MAX_PATH * 3];
