@@ -4,7 +4,7 @@
 # release into that cache. Nothing is fetched while deps\deepfilter already holds the pinned bundle.
 $ErrorActionPreference = 'Stop'
 $Tag = 'deepfilter-v0.5.6-r1'
-$Sha256 = '911b6a8492561e5adde045f9a8b17c787b457da45c313e8225f9f63354158cdb'
+$Sha256 = '5f2c8f626e6cc59af4d8fc43bb2e004cc231371a4ec311155ac66ce7e78c6956'
 
 $dest = Join-Path $PSScriptRoot 'deps\deepfilter'
 $stamp = Join-Path $dest 'bundle.sha256'
