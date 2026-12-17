@@ -4718,19 +4718,20 @@ static bool lib_rename_apply()
         LibItem renamed = lib.target;
         str_set(renamed.name, t);
         Path from = lib_item_path(lib.target), to = lib_item_path(renamed);
-        if (path_exists(to.s) || path_exists(lib_playable_path(renamed).s))
-            str_set(lib.rename_error, "There's already a file with that name");
+        // The rendered copy, the edit, the render note, the layers and the waveform go with it. If one of them
+        // can't, those moved go back and so does the clip, so its files never have two names.
+        Path copy = lib.target.rendered ? lib_playable_path(lib.target) : Path{};
+        Path pairs[][2] = {{from, to},
+                           {copy, lib_playable_path(renamed)},
+                           {lib_edit_path(lib.target), lib_edit_path(renamed)},
+                           {lib_render_note_path(lib.target), lib_render_note_path(renamed)},
+                           {lib_layers_path(lib.target), lib_layers_path(renamed)},
+                           {lib_wave_path(lib.target), lib_wave_path(renamed)}};
+        bool taken = false;
+        for (auto &p : pairs) taken |= p[1].s[0] && path_exists(p[1].s);
+        if (taken) str_set(lib.rename_error, "There's already a file with that name");
         else {
-            // The rendered copy, the edit, the render note, the layers and the waveform go with it. If one of them
-            // can't, those moved go back and so does the clip, so its files never have two names.
-            Path copy = lib.target.rendered ? lib_playable_path(lib.target) : Path{};
-            Path pairs[][2] = {{from, to},
-                               {copy, lib_playable_path(renamed)},
-                               {lib_edit_path(lib.target), lib_edit_path(renamed)},
-                               {lib_render_note_path(lib.target), lib_render_note_path(renamed)},
-                               {lib_layers_path(lib.target), lib_layers_path(renamed)},
-                               {lib_wave_path(lib.target), lib_wave_path(renamed)}};
-            // The player lets go of the clip or its copy and opens it again under its new name, where it was
+            // The player lets go of the clip or its copy and opens it again where the file is, where it was
             Path was = lib.player.path;
             i32 played = -1;
             for (i32 i = 0; i < 2 && lib.player.open; i++)
@@ -4740,31 +4741,41 @@ static bool lib_rename_apply()
             if (played >= 0) library_close_player();
             if (lib.hover.open && (!wcscmp(lib.hover.path.s, from.s) || !wcscmp(lib.hover.path.s, copy.s)))
                 player_close(&lib.hover);
-            bool moved[COUNT(pairs)] = {}, ok = true;
-            DWORD err = 0;
+            bool moved[COUNT(pairs)] = {}, ok = true, stuck = false; // stuck: one couldn't go back
+            DWORD err = 0, back_err = 0;
+            i32 failed = -1; // the pair that couldn't move
             for (i32 i = 0; i < COUNT(pairs) && ok; i++)
-                if (pairs[i][0].s[0] && (i == 0 || path_exists(pairs[i][0].s)))
-                    ok = moved[i] = lib_move_held(pairs[i][0], pairs[i][1], &err);
+                if (pairs[i][0].s[0] && (i == 0 || path_exists(pairs[i][0].s)) &&
+                    !(moved[i] = lib_move_held(pairs[i][0], pairs[i][1], &err)))
+                    ok = false, failed = i;
             if (!ok)
                 for (i32 i = COUNT(pairs) - 1; i >= 0; i--)
-                    if (moved[i] && !MoveFileW(pairs[i][1].s, pairs[i][0].s))
-                        log_line("library: rename: couldn't move a file back (error %lu)", GetLastError());
+                    if (moved[i] && lib_move_held(pairs[i][1], pairs[i][0], &back_err)) moved[i] = false;
+                    else if (moved[i]) {
+                        stuck = true;
+                        log_line("library: rename: couldn't move a file back (error %lu)", back_err);
+                    }
+            bool clip_new = moved[0]; // where the clip is now: renamed, or still under its old name
             if (played >= 0) {
-                lib.playing = ok ? renamed : lib.target;
+                lib.playing = clip_new ? renamed : lib.target;
                 lib.player.id = 0;
-                player_open(&lib.player, ok ? pairs[played][1] : pairs[played][0], at, playing);
+                player_open(&lib.player, pairs[played][moved[played] ? 1 : 0], at, playing);
             }
-            if (ok) {
+            if (clip_new) {
                 r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
                 saved_renamed(from.s, to.s);
-                lib_message(false, "Renamed to %s", t);
                 lib_item_renamed(lib.target, t);
                 library_rescan();
+            }
+            if (ok) {
+                lib_message(false, "Renamed to %s", t);
                 return true;
             }
-            const char *why = moved[0] ? "Couldn't rename its edit or copy (error %d)" // the clip had moved
-                                       : "Couldn't rename it (error %d). Is it open somewhere?";
-            snprintf(lib.rename_error, sizeof lib.rename_error, why, (int)err);
+            const char *why = stuck ? "Some of its files kept the new name: %s"
+                              : failed > 0 ? "Couldn't rename its edit or copy (error %d)"
+                                           : "Couldn't rename it (error %d). Is it open somewhere?";
+            if (stuck) snprintf(lib.rename_error, sizeof lib.rename_error, why, t);
+            else snprintf(lib.rename_error, sizeof lib.rename_error, why, (int)err);
         }
     }
     log_line("library: rename refused: %s", lib.rename_error);
@@ -4808,31 +4819,35 @@ static FILEOP_FLAGS lib_undo_flag()
 }
 
 // Sends `files` (n, empty ones left out) to the Recycle Bin with `flags`; 0 when they went, else SHFileOperation's
-// answer. As with a rename, the scrub workers let go first and a delete refused is tried again for 2 s, on the files
-// still there, with no box until the last try.
+// answer. As with a rename, the scrub workers let go first, and for up to 2 s it waits until each file can be opened
+// to be deleted. Then it is one SHFileOperation with `flags` as given, so its boxes (one too big for the Recycle Bin
+// is deleted for good only when asked) are as they always are.
 static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
 {
-    LibPathList list;
-    int r = 0;
     for (i32 i = 0; i < 40; i++) {
         scrub_links_let_go();
-        bool any = false;
-        for (i32 k = 0; k < n; k++) {
-            if (files[k].s[0] && !path_exists(files[k].s)) files[k].s[0] = 0;
-            any |= files[k].s[0] != 0;
+        bool unheld = true;
+        for (i32 k = 0; k < n && unheld; k++) {
+            if (!files[k].s[0]) continue;
+            HANDLE h = CreateFileW(files[k].s, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                                   OPEN_EXISTING, 0, 0);
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+            else unheld = GetLastError() != ERROR_SHARING_VIOLATION && GetLastError() != ERROR_ACCESS_DENIED;
         }
-        if (!any) return 0;
-        SHFILEOPSTRUCTW op = {};
-        op.hwnd = hwnd;
-        op.wFunc = FO_DELETE;
-        op.pFrom = lib_path_list(files, n, &list);
-        op.fFlags = flags | (i < 39 ? FOF_NOERRORUI : 0);
-        r = SHFileOperationW(&op);
-        if (op.fAnyOperationsAborted) return r ? r : -1; // cancelled
-        if (r == 0) return 0;
+        if (unheld) break;
         Sleep(50);
     }
-    return r;
+    for (i32 k = 0; k < n; k++)
+        if (files[k].s[0] && !path_exists(files[k].s)) files[k].s[0] = 0;
+    LibPathList list;
+    SHFILEOPSTRUCTW op = {};
+    op.hwnd = hwnd;
+    op.wFunc = FO_DELETE;
+    op.pFrom = lib_path_list(files, n, &list);
+    op.fFlags = flags;
+    if (!op.pFrom[0]) return 0;
+    int r = SHFileOperationW(&op);
+    return r ? r : op.fAnyOperationsAborted ? -1 : 0;
 }
 
 // Sends a clip or session to the Recycle Bin, with its rendered copy and edit if there are any; true when it
