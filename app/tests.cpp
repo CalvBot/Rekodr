@@ -12593,9 +12593,22 @@ static bool remove_tree(const Path &dir)
     }
 }
 
-// Deletes what earlier test runs left in %TEMP% when they were stopped midway: every rekodr-test* whose name ends
-// in the id of a process that is gone
-static void remove_old_test_files()
+// The process id in a test file's name: its first part between dashes that is all digits ("rekodr-test-scrub-<pid>",
+// "rekodr-test-capture-<pid>-<n>", "rekodr-test-pvclip-<pid>-60.mkv"); 0 when it has none
+static DWORD test_file_pid(const wchar_t *name)
+{
+    for (const wchar_t *p = wcschr(name, L'-'); p; p = wcschr(p + 1, L'-')) {
+        const wchar_t *q = p + 1;
+        while (iswdigit(*q)) q++;
+        if (q > p + 1 && (!*q || *q == L'-' || *q == L'.')) return (DWORD)wcstoul(p + 1, 0, 10);
+    }
+    return 0;
+}
+
+// Deletes the rekodr-test* files and folders in %TEMP% named with a process id: with `own`, this run's (at its end,
+// whatever its tests left), else those of runs whose process is gone (stopped midway). Each one it can't delete is
+// printed; returns how many.
+static i32 remove_test_files(bool own)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -12603,22 +12616,28 @@ static void remove_old_test_files()
     swprintf(pattern.s, MAX_PATH, L"%srekodr-test*", temp);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pattern.s, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    i32 left = 0;
     do {
-        const wchar_t *dash = wcsrchr(fd.cFileName, L'-');
-        DWORD pid = (DWORD)wcstoul(dash + 1, 0, 10);
-        if (!pid || pid == GetCurrentProcessId()) continue;
-        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (p) {
-            CloseHandle(p);
-            continue;
+        DWORD pid = test_file_pid(fd.cFileName);
+        if (!pid || (pid == GetCurrentProcessId()) != own) continue;
+        if (!own) {
+            HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (p) {
+                CloseHandle(p);
+                continue;
+            }
         }
         Path old = {};
         swprintf(old.s, MAX_PATH, L"%s%s", temp, fd.cFileName);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(old);
-        else DeleteFileW(old.s);
+        bool gone = fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? remove_tree(old) : DeleteFileW(old.s) != 0;
+        if (!gone) {
+            printf("left in %%TEMP%%, can't be deleted: %ls\n", fd.cFileName);
+            left++;
+        }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+    return left;
 }
 
 // The service's public files (static_lookup): an exe's name and file number, each kind of entry, and what a
@@ -20238,7 +20257,7 @@ int main()
     InitializeSRWLock(&g_events.lock);
     // and the recorder, for test_recorder_crash
     if (!strncmp(command, "record", 6)) return record_main(command + 6);
-    remove_old_test_files();
+    remove_test_files(false);
     test_real_folders_guarded();
     char only[1024] = {};
     GetEnvironmentVariableA("REKODR_TESTS", only, sizeof only);
@@ -20263,6 +20282,7 @@ int main()
         remove_tree(own);
         test_home_creds_end(own_home);
     }
+    g_failed += remove_test_files(true);
     if (g_skipped) printf("%d tests skipped\n", g_skipped);
     static const char *const kinds[] = {"local", "hardware"};
     for (const char *kind : kinds) {
