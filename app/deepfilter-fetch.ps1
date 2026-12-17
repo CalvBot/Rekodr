@@ -3,8 +3,8 @@
 # REKODR_DEEPFILTER_ZIP if set, else from the download cache (%LOCALAPPDATA%\rekodr-build), else from its GitHub
 # release into that cache. Nothing is fetched while deps\deepfilter already holds the pinned bundle.
 $ErrorActionPreference = 'Stop'
-$Tag = 'deepfilter-v0.5.6-r1'
-$Sha256 = '5f2c8f626e6cc59af4d8fc43bb2e004cc231371a4ec311155ac66ce7e78c6956'
+$Tag = 'deepfilter-v0.5.6-r2'
+$Sha256 = '1ecc2f36c7b88d5cda82f938425c871ab817e46c4de63233ced45f74fafd179c'
 
 $dest = Join-Path $PSScriptRoot 'deps\deepfilter'
 $stamp = Join-Path $dest 'bundle.sha256'
