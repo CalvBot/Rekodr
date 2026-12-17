@@ -812,7 +812,8 @@ static bool lib_dir_answered(const Path &dir)
 
 // Once a run, after a scan that saw every folder: the cache's files of keys no card has go (a clip deleted outside
 // the app, or before its pictures were dropped with it). A card's keys: its own, and its original's and playable
-// copy's (the previews'). Not when the list is empty or full, as it may be missing files that are there.
+// copy's (the previews'). Not when the list is empty or full, as it may be missing files that are there. The probe
+// and preview of a video the editor opened from outside the library go too; they are made again when it's opened.
 static void lib_cache_sweep_once(const LibItem *items, i32 n, const Path &cache, const Path &save_dir,
                                  const Path *watch, i32 watch_count, u64 since)
 {
