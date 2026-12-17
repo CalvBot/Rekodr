@@ -34,7 +34,7 @@ What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps
 - use: saves made with a hotkey or from Rekodr's window, editor opens, Shares as files or links, your Max size setting, the usual clip length as a range, and the buffer's length.
 Never names, paths, window titles, games' or clips' names, accounts or links. Your settings when they change, at most weekly: values only, and for folders, keys and hotkeys only whether you changed them. No paths or files.
 
-With sharing set up, the same switch sends one report when Cloudflare charges your account or one of Rekodr's limits stops sharing: what was charged and for what, your clip pages' counters, limits and last decisions, and Rekodr's sharing log lines from the 15 minutes before. Your bucket, links, clip names, files, keys and IP addresses are taken out, and the account id goes only as a scrambled code that can't be turned back into it. At most once per stop, two a day and eight a month. Options > Cloudflare says whether one was sent. It is kept 30 days, then deleted.
+With sharing set up, the same switch sends one report when Cloudflare charges your account or one of Rekodr's limits stops sharing: what was charged and for what, your clip pages' counters, limits and last decisions, and Rekodr's sharing log lines from the 15 minutes before. Your bucket, links, clip names, files, keys and IP addresses are taken out, and the account id goes only as a scrambled code that can't be turned back into it. At most once per stop, two a day and eight a month. Options > Integrations > Cloudflare says whether one was sent. It is kept 30 days, then deleted.
 
 Where it goes: Rekodr's service.
 
@@ -64,7 +64,7 @@ How to turn it on or off: it is off until you turn it on, in Options > General >
 
 ## Your Cloudflare account
 
-Sharing by link with your own Cloudflare account (Options > Sharing) works inside that account:
+Sharing by link with your own Cloudflare account (Options > Integrations > Storage > Cloudflare) works inside that account:
 
 - Signing in puts a bucket for your clips and a Worker named rekodr on the account. The Worker is code from Rekodr that shows your clip pages. Rekodr deploys it with the key it makes at sign-in and keeps it up to date.
 - Rekodr reads the account's storage, request and charge counts and its Workers plan from Cloudflare, to keep your sharing inside the free tier and stop links if a charge appears.

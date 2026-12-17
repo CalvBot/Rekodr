@@ -1300,8 +1300,8 @@ static bool r2_join_signin(const R2Task &t, const char *access)
             return true;
         }
         if (s == 507) {
-            r2_set_status(R2_SETUP_FAILED, "This account has %d PCs sharing already: drop one in Options > Cloudflare "
-                          "on another PC", R2_PCS_MAX);
+            r2_set_status(R2_SETUP_FAILED, "This account has %d PCs sharing already: drop one in Options > "
+                          "Integrations > Cloudflare on another PC", R2_PCS_MAX);
             return true;
         }
     }

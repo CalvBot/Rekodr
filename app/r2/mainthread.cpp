@@ -658,7 +658,7 @@ static void r2_on_event(const Event &e)
         if (e.b == R2_QUIET_START) toast_notice(title, "R2 detected, setting up Cloudflare sharing", false);
         else if (e.b == R2_QUIET_DONE) toast_notice(title, "Cloudflare sharing is set up and ready", false);
         else if (e.b == R2_QUIET_NAME_REFUSED)
-            toast_notice("Couldn't use your link name", "Pick it again in Options > Cloudflare", true);
+            toast_notice("Couldn't use your link name", "Pick it again in Options > Integrations > Cloudflare", true);
         else {
             R2Status st = r2_status();
             toast_notice_action("Couldn't set up Cloudflare sharing", st.text, true, st.fix[0] ? "Open Workers" : 0,

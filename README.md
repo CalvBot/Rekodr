@@ -38,8 +38,8 @@ version crashes in its first minute, it goes back to the one before. Uninstall i
 It needs Windows 10 or 11. FFmpeg's libraries (GPL) come with it.
 
 ## Clean reinstall
-**Options > General > Reset all settings** clears the settings, the app list, saved keys and caches. If Rekodr
-was running, it starts again at its first-run setup. Clips, sessions, footage, the replay buffer and your privacy
+**Options > General > Startup > Reset all settings** clears the settings, the app list, saved keys and caches. If
+Rekodr was running, it starts again at its first-run setup. Clips, sessions, footage, the replay buffer and your privacy
 choices (Send crash reports, Send usage stats) stay.
 
 To start from nothing, uninstall Rekodr and tick **Also remove my settings**. That clears the same things, the
@@ -48,8 +48,8 @@ footage. It deletes the replay buffer and old buffer folders unless you tick **K
 `rekodr-setup.exe` again.
 
 On Cloudflare, both only drop this PC's upload key: your bucket, its clips and the clip pages' Worker stay there.
-**Options > Integrations > Sharing > Advanced > Remove Rekodr from Cloudflare** removes them; do it before a reset
-or uninstall.
+**Options > Integrations > Storage > Cloudflare > Advanced > Remove Rekodr from Cloudflare** removes them; do it
+before a reset or uninstall.
 
 ## Building
 You need:

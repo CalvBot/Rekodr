@@ -598,7 +598,8 @@ static void install_done_text(const bool keep[PARTS], bool cloudflare, char *out
     i32 len = (i32)strlen(out);
     snprintf(out + len, cap - len, " Your clips, sessions and footage are kept. Installing " APP_NAME " again picks up "
              "what was kept.%s", cloudflare ? " Your shared links keep working. To remove everything from Cloudflare, "
-                                              "use Options > Cloudflare > Remove before uninstalling." : "");
+                                              "use Options > Integrations > Cloudflare > Advanced > Remove before "
+                                              "uninstalling." : "");
 }
 
 static void install_size_text(const InstallView &v, i32 part, char *out, i32 cap)

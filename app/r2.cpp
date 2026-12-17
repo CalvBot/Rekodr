@@ -449,7 +449,8 @@ static const char *r2_refuses(bool keys, bool capped, bool fresh, bool billed, b
 {
     if (!keys) return "Your Cloudflare keys can't be read: set up again in Options";
     if (lost) return R2_SIGN_IN_AGAIN;
-    if (charged) return "Sharing is stopped: Cloudflare billed a new charge. Resume it in Options > Cloudflare";
+    if (charged)
+        return "Sharing is stopped: Cloudflare billed a new charge. Resume it in Options > Integrations > Cloudflare";
     if (ia) return R2_IA_STOP;
     if (!billed) return "Links wait until your clip pages have read your Cloudflare billing: if this stays, set up "
                         "again in Options";

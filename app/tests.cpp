@@ -16649,7 +16649,7 @@ TEST(test_uninstall_parts)
                  APP_NAME " again picks up what was kept."));
     install_done_text(all, true, t, sizeof t);
     T(strstr(t, " again picks up what was kept. Your shared links keep working. To remove everything from "
-                "Cloudflare, use Options > Cloudflare > Remove before uninstalling.") != 0);
+                "Cloudflare, use Options > Integrations > Cloudflare > Advanced > Remove before uninstalling.") != 0);
     install_done_text(none, false, t, sizeof t);
     T(strstr(t, "Your settings and replay buffer are deleted. Your clips, sessions and footage are kept.") == t);
     static InstallView v;
