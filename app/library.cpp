@@ -4706,9 +4706,28 @@ static bool lib_rename_apply()
         if (path_exists(to.s) || path_exists(lib_playable_path(renamed).s))
             str_set(lib.rename_error, "There's already a file with that name");
         else {
-            if (lib.player.open && !wcscmp(lib.player.path.s, from.s)) library_close_player();
+            // The player lets go of the file and opens it again under its new name, where it was. Its engine closes
+            // the file on a pool thread (play_free_later), and a scrub worker keeps the last file it read open, so
+            // the workers let go too and a move refused as in use is tried again for 2 s.
+            bool reopen = lib.player.open && !wcscmp(lib.player.path.s, from.s), playing = !lib.player.paused;
+            f64 at = lib.player.pos;
+            if (reopen) library_close_player();
             if (lib.hover.open && !wcscmp(lib.hover.path.s, from.s)) player_close(&lib.hover);
-            if (MoveFileW(from.s, to.s)) {
+            bool moved = false;
+            DWORD err = 0;
+            for (i32 i = 0; i < 100; i++) {
+                scrub_links_let_go();
+                if ((moved = MoveFileW(from.s, to.s)) != false) break;
+                err = GetLastError();
+                if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
+                Sleep(20);
+            }
+            if (reopen) {
+                lib.playing = moved ? renamed : lib.target;
+                lib.player.id = 0;
+                player_open(&lib.player, moved ? to : from, at, playing);
+            }
+            if (moved) {
                 // The rendered copy, the edit, the render note, the layers and the waveform go with it.
                 Path copy = lib.target.rendered ? lib_playable_path(lib.target) : Path{};
                 Path pairs[][2] = {{copy, lib_playable_path(renamed)},
@@ -4726,7 +4745,7 @@ static bool lib_rename_apply()
                 return true;
             }
             snprintf(lib.rename_error, sizeof lib.rename_error, "Couldn't rename it (error %d). Is it open somewhere?",
-                     (int)GetLastError());
+                     (int)err);
         }
     }
     log_line("library: rename refused: %s", lib.rename_error);
@@ -5777,7 +5796,6 @@ static bool lib_track_row(i32 t, const char *title, TrackKind kind, bool ticked,
 static bool lib_player_title(f32 tx, f32 ty, f32 tw)
 {
     Library &lib = g_app.library;
-    Player &p = lib.player;
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImGui::PushFont(g_font_big);
     char shown[300];
@@ -5801,25 +5819,21 @@ static bool lib_player_title(f32 tx, f32 ty, f32 tw)
             lib.rename_key = 0;
             g_lib_title_edit = false;
         } else if (enter || left) {
-            LibItem was = lib.playing;
-            f64 at = p.pos;
-            bool playing = !p.paused;
             bool display = lib.rename_display_name;
             if (lib_rename_apply()) {
                 lib.rename_key = 0;
                 g_lib_title_edit = false;
                 if (display) str_set(lib.playing.display_name, lib.rename_buf);
-                else if (!lib.playing.key) { // renamed: the file moved, so the player opens it again where it was
-                    str_set(was.name, trim(lib.rename_buf));
-                    lib.playing = was;
-                    lib.player.id = 0;
-                    player_open(&lib.player, lib_item_path(was), at, playing);
-                }
-            } else lib.rename_focus = true;
+            } else {
+                lib.rename_focus = true;
+                g_lib_title_edit = true; // a refused rename keeps the title open for another try
+                lib.rename_key = lib.playing.key;
+            }
         }
     } else {
         text_clipped(dl, ImVec2(tx, ty), tw, col32(COL_TEXT), shown);
         f32 nw = ImMin(ImGui::CalcTextSize(shown).x, tw);
+        uit_target("player title", ImVec2(tx, ty), ImVec2(tx + nw, ty + g_font_big->FontSize));
         if (ImGui::IsMouseHoveringRect(ImVec2(tx, ty), ImVec2(tx + nw, ty + g_font_big->FontSize)) &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             dev_click("library", "player rename");

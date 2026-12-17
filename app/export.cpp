@@ -331,6 +331,21 @@ static void scrub_link_close(ScrubLink *l)
     proc_close(&l->proc);
 }
 
+// Ends every scrub worker not answering an ask, so none holds a file open that is about to be renamed; each starts
+// again on its next ask.
+static void scrub_links_let_go()
+{
+    AcquireSRWLockShared(&g_scrub_links.lock);
+    for (i32 i = 0; i < g_scrub_links.n; i++) {
+        ScrubLink *l = g_scrub_links.links[i];
+        if (TryAcquireSRWLockExclusive(&l->lock)) {
+            scrub_link_close(l);
+            ReleaseSRWLockExclusive(&l->lock);
+        }
+    }
+    ReleaseSRWLockShared(&g_scrub_links.lock);
+}
+
 static DWORD WINAPI scrub_janitor(void *)
 {
     for (;;) {

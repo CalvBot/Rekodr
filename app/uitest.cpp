@@ -1208,6 +1208,20 @@ static bool uit_editor_ready()
     return g_app.ui.screen == SCREEN_EDITOR && p.loaded && p.frame_ready;
 }
 static bool uit_menu_open() { return uit_find("Rename") != 0; }
+static bool uit_card_renamed()
+{
+    const Library &lib = g_app.library;
+    for (i32 i = 0; i < lib.item_count; i++)
+        if (!strcmp(lib.items[i].name, "uitest rename")) return true;
+    return false;
+}
+static bool uit_card_playing() { return g_app.library.player.open; }
+// Renamed in the player's title: it plays on, the file under its new name
+static bool uit_title_renamed()
+{
+    const Library &lib = g_app.library;
+    return lib.player.open && !strcmp(lib.playing.name, "uitest title") && wcsstr(lib.player.path.s, L"uitest title");
+}
 
 // The window this much bigger or smaller, timed as `name`; it keeps its place and never takes focus
 static void uit_resize(i32 dw, i32 dh, const char *name)
@@ -1285,8 +1299,15 @@ static const UitStep UIT_MENUS[] = {
     uit_rclick("card 0"), uit_settle(),
     uit_click("Rename", "Library: Rename starts"), uit_settle(),
     uit_type("uitest rename\n", "Library: a name typed and kept"), uit_settle(),
+    uit_wait(uit_card_renamed, "a renamed card takes its new name", 5000),
     uit_rclick("game 1", "Library: a game's menu"), uit_settle(),
     uit_key(ImGuiKey_Escape), uit_settle(),
+    uit_click("card 0"),
+    uit_wait(uit_card_playing, "a click on a card plays it", 20000),
+    uit_settle(),
+    uit_dclick("player title"), uit_settle(),
+    uit_type("uitest title\n", "Library: the player's title renamed"), uit_settle(),
+    uit_wait(uit_title_renamed, "a clip renamed in the player plays on under its new name", 5000),
     {UIT_END},
 };
 
