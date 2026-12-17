@@ -1,6 +1,6 @@
 // Charge reports: when the player's Cloudflare account is charged (the clip pages' Worker stops sharing at the
-// first cent) or a cap stops sharing, one report goes to the service's /v1/crash as kind "charge", while "Send crash
-// reports" is on. It carries the Worker's /_status (what was charged, its counters and caps, why it paused and the
+// first cent) or a cap stops sharing, one report goes to the service's /v1/crash as kind "charge", while "Send usage
+// stats" is on. It carries the Worker's /_status (what was charged, its counters and caps, why it paused and the
 // Gate's last decisions) and the app's r2: and share log lines from CHARGE_BEFORE_S before the event to the send,
 // all through scrub_text. The account goes only as a salted hash. Each event is sent once, and at most
 // CHARGE_A_DAY a day and CHARGE_A_MONTH a month; <local_dir>\charge.txt keeps the salt and what was sent.
@@ -269,7 +269,7 @@ static DWORD WINAPI charge_thread(void *arg)
 }
 
 // The main thread, after the Worker stopped sharing (R2_EV_USAGE): sends the kept /_status as a charge report when
-// "Send crash reports" may send and charge_may allows it. Dropped otherwise.
+// "Send usage stats" may send and charge_may allows it. Dropped otherwise.
 static void charge_event()
 {
     AcquireSRWLockExclusive(&g_charge.lock);
@@ -280,7 +280,7 @@ static void charge_event()
     str_set(why, g_charge.why);
     ReleaseSRWLockExclusive(&g_charge.lock);
     const Config &c = g_app.config;
-    if (!status || is_test_copy() || !c.setup_done || !c.send_crashes || !c.game_lookup || !g_gamedb.service[0] ||
+    if (!status || is_test_copy() || !c.setup_done || !c.send_stats || !c.game_lookup || !g_gamedb.service[0] ||
         InterlockedCompareExchange(&g_charge.busy, 1, 0)) {
         free(status);
         return;
@@ -338,5 +338,5 @@ static void charge_said(char *out, i32 cap)
     bool sent = g_charge.said_id[0] && g_charge.said_at == g_charge.at;
     if (sent) snprintf(out, cap, "A report went to " APP_NAME " (ID %s)", g_charge.said_id);
     ReleaseSRWLockShared(&g_charge.lock);
-    if (!sent && !g_app.config.send_crashes) snprintf(out, cap, "No report was sent: crash reports are off");
+    if (!sent && !g_app.config.send_stats) snprintf(out, cap, "No report was sent: usage stats are off");
 }

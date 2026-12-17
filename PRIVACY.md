@@ -39,6 +39,8 @@ What is sent: once a day, Rekodr's version, your Windows build, the encoder, fps
 - use: saves made with a hotkey or from Rekodr's window, editor opens, Shares as files or links, your Max size setting, the usual clip length as a range, and the buffer's length.
 Never names, paths, window titles, games' or clips' names, accounts or links. Your settings when they change, at most weekly: values only, and for folders, keys and hotkeys only whether you changed them. No paths or files.
 
+With sharing set up, the same switch sends one report when Cloudflare charges your account or one of Rekodr's limits stops sharing: what was charged and for what, your clip pages' counters, limits and last decisions, and Rekodr's sharing log lines from the 15 minutes before. Your bucket, links, clip names, files, keys and IP addresses are taken out, and the account id goes only as a scrambled code that can't be turned back into it. At most once per stop, two a day and eight a month. Options > Cloudflare says whether one was sent. It is kept 30 days, then deleted.
+
 Where it goes: Rekodr's service.
 
 How long it is kept: each report is added into totals per day (settings per week) and is not kept by itself, so no row is one person's. The day's totals are deleted after 90 days. The "how Rekodr runs" part is kept as one row per report, with no address, account or id that ties it to you or to your other reports, and deleted after 90 days. The per-game totals of play time and clips for each day, and the weekly settings totals, are kept.
@@ -48,8 +50,6 @@ How to turn it off: No thanks on the setup's "Help development?" page, or Option
 ## Send crash reports
 
 What is sent: after a crash or freeze, the next start sends where it stopped, the error code, how long Rekodr had run, its version, your Windows build and the log's last lines, without your folder names, window titles or links. Account ids are taken out too. A small memory dump of the moment goes with it: the call stacks, without the folders programs run from. At most one report a day.
-
-With sharing set up, the same switch sends one report when Cloudflare charges your account or one of Rekodr's limits stops sharing: what was charged and for what, your clip pages' counters, limits and last decisions, and Rekodr's sharing log lines from the 15 minutes before. Your bucket, links, clip names, files, keys and IP addresses are taken out, and the account id goes only as a scrambled code that can't be turned back into it. At most once per stop, two a day and eight a month. Options > Cloudflare says whether one was sent.
 
 Where it goes: Rekodr's service.
 
