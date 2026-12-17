@@ -2109,6 +2109,18 @@ struct LibDeleteJob {
 };
 static LibDeleteJob *g_lib_delete_job; // the one running
 
+// The cards a delete took, drawn dimmed (lib_card): all of them while it runs, then those that went until the scan
+// after it drops them. Those that couldn't go show as before at once.
+static u64 g_lib_dim[LIB_MAX_ITEMS];
+static i32 g_lib_dim_count;
+
+static bool lib_dimmed(u64 key)
+{
+    for (i32 i = 0; i < g_lib_dim_count; i++)
+        if (g_lib_dim[i] == key) return true;
+    return false;
+}
+
 static void lib_delete_job_free(LibDeleteJob *job)
 {
     free(job->files);
@@ -2131,6 +2143,7 @@ static void library_on_event(const Event &e)
             if (!lib.items[i].dir) g_lib_folder_bytes += lib.items[i].size + lib.items[i].render_size;
         bool running = g_lib.scan_running || g_lib.scan_queued;
         ReleaseSRWLockShared(&g_lib.lock);
+        if (!lib.deleting && !running) g_lib_dim_count = 0; // those that went are out of the list now
         lib.scanned = true;
         lib.scanning = running;
         lib_refilter();
@@ -2143,8 +2156,12 @@ static void library_on_event(const Event &e)
         lib.deleting = false;
         if (LibDeleteJob *job = g_lib_delete_job) { // the share copies and links of those that went go too
             g_lib_delete_job = 0;
+            g_lib_dim_count = 0;
             for (i32 i = 0; i < job->count; i++)
-                if (job->went[i]) share_clip_delete(job->keys[i]);
+                if (job->went[i]) {
+                    share_clip_delete(job->keys[i]);
+                    g_lib_dim[g_lib_dim_count++] = job->keys[i];
+                }
             lib_delete_job_free(job);
         }
         if (gone == all) lib_message(false, "%d %s went to the Recycle Bin", gone, lib_noun(gone));
@@ -5325,7 +5342,8 @@ static bool lib_items_delete(const i32 *idx, i32 n)
         lib_item_cache_keys(it, job->cache_keys + LIB_ITEM_KEYS * i);
     }
     log_line("library: deleting %d %s", n, lib_noun(n));
-    lib_message(false, "Deleting %d %s...", n, lib_noun(n));
+    memcpy(g_lib_dim, job->keys, n * sizeof *g_lib_dim);
+    g_lib_dim_count = n;
     lib.deleting = true;
     g_lib_delete_job = job;
     HANDLE t = CreateThread(0, 0, lib_delete_thread, job, 0, 0);
@@ -5335,6 +5353,7 @@ static bool lib_items_delete(const i32 *idx, i32 n)
     }
     lib.deleting = false;
     g_lib_delete_job = 0;
+    g_lib_dim_count = 0;
     lib_delete_job_free(job);
     lib_message(true, "Couldn't delete them");
     return false;
@@ -5898,6 +5917,8 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     ImVec2 p0, p1;
     bool pick = lib_card_line(it, tx, y, tw, picking, over, &p0, &p1);
     if (lib_shares(it)) lib_card_share_menu(it, s0, s1); // a session's slot stays empty
+    if (lib_dimmed(it.key)) // being deleted: the page's colour over the card, picture and caption
+        dl->AddRectFilled(t0, ImVec2(t1.x, t1.y + meta_h), col32(COL_BG, 0.6f));
     if (clicked) {
         ImVec2 c = io.MouseClickedPos[0];
         bool on_box = c.x >= b0.x - kit_px(4) && c.x < b1.x + kit_px(4) && c.y >= b0.y - kit_px(4) && c.y < b1.y + kit_px(4);
