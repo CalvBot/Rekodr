@@ -844,6 +844,7 @@ static const UitStep UIT_HEAD_DRAG[] = {
 // the playhead is dragged on the video row from the footage before the gap across it
 static void tl_play_toggle();
 static void tl_play_stop();
+static bool tl_no_video(const BufferIdx &b, i64 t);
 static i64 g_uit_gap_a, g_uit_gap_z;
 static void uit_gap_start()
 {
@@ -867,12 +868,23 @@ static bool uit_gap_through()
     const Timeline &tl = g_app.timeline;
     return tl.playing && tl.playhead_us > g_uit_gap_z + 2000000;
 }
+static u32 g_uit_gap_frames;
+static void uit_gap_mark() { g_uit_gap_frames = g_uit_seen_last.player_frames; }
+static bool uit_gap_pictures()
+{
+    const BufferIdx &b = *g_app.timeline.idx;
+    return g_uit_seen_last.preview == 2 && g_uit_seen_last.player_frames > g_uit_gap_frames + 10 &&
+           !tl_no_video(b, g_app.timeline.playhead_us);
+}
 static void uit_gap_pause() { tl_play_stop(); }
+static bool uit_gap_still() { return g_uit_seen_last.preview == 1 && g_uit_seen_last.frame_key; }
 static const UitStep UIT_GAP_PLAY[] = {
     uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_gap_start),
     uit_wait(uit_gap_found, "a gap of 2 to 30 s", 1000), uit_settle(2000), uit_do(uit_gap_play),
-    uit_wait(uit_gap_through, "Play went on through the gap into the footage after it", 45000), uit_do(uit_gap_pause),
-    uit_settle(1500), uit_drag("Video row", 320, 0, 240), uit_settle(2000), {UIT_END},
+    uit_wait(uit_gap_through, "Play went on through the gap into the footage after it", 45000), uit_do(uit_gap_mark),
+    uit_wait(uit_gap_pictures, "the footage after the gap plays with its picture", 3000), uit_do(uit_gap_pause),
+    uit_settle(1500), uit_wait(uit_gap_still, "paused there, its still frame shows", 3000),
+    uit_drag("Video row", 320, 0, 240), uit_settle(2000), {UIT_END},
 };
 
 // Tooltips, each held for a shot (uitest.ps1 -Shots): on the Timeline with an In and Out set ("tip-<target>"), and
