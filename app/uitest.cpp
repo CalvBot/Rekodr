@@ -631,7 +631,13 @@ static void uit_play_place()
     tl.view_span_us = 5 * 60 * 1000000LL;
     tl.view_end_us = tl.idx->newest_us + 10 * 1000000LL;
 }
-static bool uit_parked() { return g_app.timeline.parked_us == g_app.timeline.playhead_us; }
+static bool play_ready(Play *p); // play.cpp
+// Parked at the playhead: the Timeline's Play is there, its picture and sound in
+static bool uit_parked()
+{
+    const Timeline &tl = g_app.timeline;
+    return tl.parked_us == tl.playhead_us && tl.eng && play_ready(tl.eng);
+}
 static bool uit_timeline_ready() { return g_app.timeline.idx && g_app.timeline.idx->seg_count > 0; }
 static void uit_play_report() { uit_measure_report("Play"); }
 // While playing, the playhead moved 20 s on, as a click there does: Play goes on from there

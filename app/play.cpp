@@ -1537,6 +1537,7 @@ static void play_seek(Play *p, i64 t, bool carry = true)
     AcquireSRWLockExclusive(&p->lock);
     u32 old = p->gen;
     p->gen++;
+    p->q_n = 0; // pictures queued before the seek never show: their slots go back to the decoder at once
     play_carry(p, carry ? old : 0, t);
     p->seek_t = (f64)t;
     p->seek_S = p->written;
@@ -1683,6 +1684,20 @@ static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_
     }
     *w = s.w, *h = s.h;
     return s.ui_srv;
+}
+
+// Whether a parked Play is ready to start at once: the picture at its seek is decoded and every lane's sound is in
+// for the output's first buffer
+static bool play_ready(Play *p)
+{
+    AcquireSRWLockShared(&p->lock);
+    bool pic = !p->list.vn || p->v_end_gen == p->gen || p->cur_gen == p->gen;
+    for (i32 i = 0; i < p->q_n && !pic; i++) pic = p->slots[p->q[i]].gen == p->gen;
+    bool snd = true;
+    for (i32 i = 0; i < p->lane_n; i++) snd = snd && p->lanes[i].ready - p->written >= PLAY_DEV_FRAMES;
+    bool on = p->gen && pic && (snd || p->end_S != INT64_MAX);
+    ReleaseSRWLockShared(&p->lock);
+    return on;
 }
 
 // Pictures shown so far
