@@ -248,7 +248,7 @@ static i32 share_host_choices(const MediaInfo &m, const EditRecord *edit, ShareH
 // <local_dir>\made-shares.tsv, a line per Share, "<hash>\t<library key>\t<made, us>\t<source>\t<file path or link>",
 // where source is share_source_hash. Files older than share_keep_days are dropped, and links once r2_url_state
 // says they're gone. A file whose clip was deleted but that couldn't be deleted yet (in use) stays listed under
-// SHARE_MADE_GONE, and share_made_load tries again. Kept in memory once read.
+// SHARE_MADE_GONE, its time the delete's, and share_made_load tries again. Kept in memory once read.
 
 struct ShareMade {
     u64  hash;
@@ -337,6 +337,21 @@ static bool share_made_shared(i32 i)
     return false;
 }
 
+// Tries again to delete the file of a deleted clip's entry `i` (SHARE_MADE_GONE). True when the entry can go: the
+// file went or was gone, or the path is another copy's now: another entry gives it, or it was written after the
+// delete (a new copy made under that name, its entry maybe not listed yet).
+static bool share_made_gone_try(i32 i)
+{
+    const ShareMade &m = g_made.items[i];
+    if (share_made_shared(i)) return true;
+    wchar_t p[MAX_PATH];
+    utf8_to_wide(m.what, p, MAX_PATH);
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (!GetFileAttributesExW(p, GetFileExInfoStandard, &fa)) return true;
+    if (filetime_to_us(fa.ftLastWriteTime) > m.made_us) return true;
+    return share_made_delete_file(m.what);
+}
+
 // Makes room for one more at the 256 cap: the one least lately made or given out goes, and its file with it when no
 // other entry gives it.
 static void share_made_room()
@@ -383,7 +398,7 @@ static void share_made_load()
     for (i32 i = g_made.count - 1; i >= 0; i--) {
         const ShareMade &m = g_made.items[i];
         if (m.lib_key == SHARE_MADE_GONE) {
-            if (again && (share_made_shared(i) || share_made_delete_file(m.what))) share_made_drop(i), dropped = true;
+            if (again && share_made_gone_try(i)) share_made_drop(i), dropped = true;
         } else if (share_is_link(m.what) ? r2_url_state(m.what) == R2_URL_GONE : m.made_us < oldest) {
             share_made_drop(i), dropped = true;
         }
@@ -1396,6 +1411,9 @@ static void share_clip_delete(u64 lib_key)
         log_line("share: a share copy is in use; deleting it again later (%d)", (int)GetLastError());
         m.lib_key = SHARE_MADE_GONE; // never given out again (share_made_find), tried again by share_made_load
         m.hash = 0;
+        FILETIME ft; // on the files' clock: a file written after this is another copy's (share_made_gone_try)
+        GetSystemTimeAsFileTime(&ft);
+        m.made_us = filetime_to_us(ft);
         g_made.gen++;
     }
     if (changed) share_made_save();

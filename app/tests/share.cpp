@@ -1171,6 +1171,24 @@ TEST(test_share_copy_delete)
     share_made_load();
     T(g_made.count == COUNT(g_made.items) - 1 && GetFileAttributesW(e.s) != INVALID_FILE_ATTRIBUTES);
 
+    // A new copy made under a deleted clip's held copy's name, before its own entry is listed, stays
+    g_made = {};
+    g_made.loaded = true;
+    FILE *af = _wfopen(a.s, L"wb");
+    if (af) fputs("x", af), fclose(af);
+    share_made_add(900, 8, 7, u8[0]);
+    busy = CreateFileW(a.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    share_clip_delete(8);
+    T(g_made.count == 1 && g_made.items[0].lib_key == SHARE_MADE_GONE);
+    CloseHandle(busy);
+    DeleteFileW(a.s);
+    Sleep(20);
+    af = _wfopen(a.s, L"wb");
+    if (af) fputs("new", af), fclose(af);
+    g_made.tried_us = 0;
+    share_made_add(901, 9, 7, u8[0]);
+    T(GetFileAttributesW(a.s) != INVALID_FILE_ATTRIBUTES && g_made.count == 1 && g_made.items[0].hash == 901);
+
     g_made = {};
     g_r2.loaded = keep_loaded;
     g_r2.count = keep_count;
