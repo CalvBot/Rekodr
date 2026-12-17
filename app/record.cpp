@@ -1062,6 +1062,7 @@ struct Supervisor {
     volatile i64 flush_us;  // a save waits for the video up to this time: the recorder is asked to write it now
     volatile LONG config_serial; // bumped when config.ini changes (recorder_config_changed): the recorder reads it
     volatile LONG keys_off;      // Options is taking a hotkey's keys: the recorder drops the hotkeys meanwhile
+    void (*spawned)();           // tests: called just after a recorder is started
 };
 static Supervisor g_sup;
 
@@ -1449,6 +1450,30 @@ static void sup_end(bool ask)
     link_close(&g_sup.link);
 }
 
+// Ends a recorder running without a main (the uninstaller's, once main has gone): asked to quit over its pipe, and
+// ended if it hasn't gone in 12 s. True when none is left; false when one still runs, or another main has it.
+static bool rec_end_left()
+{
+    wchar_t name[64];
+    rec_pipe_name(name, COUNT(name));
+    HANDLE h = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() != ERROR_PIPE_BUSY;
+    ULONG pid = 0;
+    GetNamedPipeServerProcessId(h, &pid);
+    HANDLE proc = pid ? OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid) : 0;
+    DWORD wrote = 0;
+    WriteFile(h, "quit\n", 5, &wrote, 0);
+    bool gone = proc && WaitForSingleObject(proc, 12000) == WAIT_OBJECT_0;
+    if (proc && !gone) {
+        TerminateProcess(proc, 1);
+        gone = WaitForSingleObject(proc, 5000) == WAIT_OBJECT_0;
+    }
+    CloseHandle(h);
+    if (proc) CloseHandle(proc);
+    log_line("recorder: one ran without a main (pid %lu): %s", pid, gone ? "ended" : "still running");
+    return gone;
+}
+
 // Whether `run` was being written lately: its folder or its list.csv changed in the last 30 s.
 static bool sup_run_lively(const Path &buffer, const char *run)
 {
@@ -1520,11 +1545,17 @@ static DWORD WINAPI sup_thread(void *)
                 continue;
             }
             started = true;
+            if (g_sup.spawned) g_sup.spawned();
             u64 until = GetTickCount64() + 10000;
             while (!sup_connect() && !sup_stopping() && GetTickCount64() < until &&
                    WaitForSingleObject(g_sup.process, 50) == WAIT_TIMEOUT) {}
             if (!g_sup.link.h) {
-                if (sup_stopping()) break;
+                if (sup_stopping()) {
+                    // Quitting as it was starting: it ends too, so no recorder is left running without a main
+                    TerminateProcess(g_sup.process, 1);
+                    WaitForSingleObject(g_sup.process, 5000);
+                    break;
+                }
                 DWORD code = 0;
                 GetExitCodeProcess(g_sup.process, &code);
                 char why[64];

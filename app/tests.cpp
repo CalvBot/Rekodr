@@ -17703,6 +17703,72 @@ TEST(test_recorder_crash)
     SHFileOperationW(&op);
 }
 
+// Quitting just as a recorder is started (the stop comes right after the spawn) ends that recorder too, and one left
+// running without a main is asked to quit over its pipe by rec_end_left, as the uninstaller does
+TEST(test_recorder_stop_while_starting)
+{
+    Path ffmpeg = {};
+    if (!test_ffmpeg(&ffmpeg)) {
+        test_skip("test_recorder_stop_while_starting", "no ffmpeg");
+        return;
+    }
+    wchar_t temp[MAX_PATH], home[MAX_PATH], old_home[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(home, MAX_PATH, L"%srekodr-test-recstop-%u", temp, GetCurrentProcessId());
+    bool had_home = GetEnvironmentVariableW(L"REKODR_HOME", old_home, MAX_PATH) > 0;
+    SetEnvironmentVariableW(L"REKODR_HOME", home);
+    static Paths saved_paths;
+    static Config saved_config;
+    saved_paths = g_app.paths;
+    saved_config = g_app.config;
+    paths_init(&g_app.paths);
+    config_defaults(&g_app.config, g_app.paths);
+    g_app.config.fps = 30;
+    str_set(g_app.config.codec.s, "h264");
+    str_set(g_app.config.encoder.s, "cpu");
+    SHCreateDirectoryExW(0, g_app.config.buffer_dir.s, 0);
+    g_rec.detected = true;
+    for (i32 c = 0; c < CODEC_COUNT; c++) g_rec.works[c] = (u8)(1 << VENDOR_CPU);
+
+    g_sup.test_source = true;
+    g_sup.spawned = [] { SetEvent(g_sup.stop); };
+    recorder_start();
+    T(WaitForSingleObject(g_sup.thread, 20000) == WAIT_OBJECT_0);
+    T(g_sup.process && WaitForSingleObject(g_sup.process, 0) == WAIT_OBJECT_0);
+    CloseHandle(g_sup.thread);
+    CloseHandle(g_sup.stop);
+    if (g_sup.process) CloseHandle(g_sup.process);
+
+    g_sup = {};
+    g_sup.test_source = true;
+    T(sup_spawn());
+    HANDLE left = g_sup.process;
+    wchar_t name[64];
+    rec_pipe_name(name, COUNT(name));
+    u64 until = GetTickCount64() + 15000;
+    while (!WaitNamedPipeW(name, 100) && GetTickCount64() < until) Sleep(50);
+    u64 asked = GetTickCount64();
+    T(rec_end_left());
+    T(GetTickCount64() - asked < 12000); // it quit when asked, not ended after the wait
+    T(left && WaitForSingleObject(left, 0) == WAIT_OBJECT_0);
+    T(rec_end_left()); // none left
+    if (left) CloseHandle(left);
+
+    g_sup = {};
+    g_rec.detected = false;
+    g_app.paths = saved_paths;
+    g_app.config = saved_config;
+    test_home_creds_end(home);
+    SetEnvironmentVariableW(L"REKODR_HOME", had_home ? old_home : 0);
+    SHFILEOPSTRUCTW op = {};
+    wchar_t dbl[MAX_PATH + 1] = {};
+    wcscpy_s(dbl, home);
+    op.wFunc = FO_DELETE;
+    op.pFrom = dbl;
+    op.fFlags = FOF_NO_UI;
+    SHFileOperationW(&op);
+}
+
 TEST(test_update_release)
 {
     BCRYPT_ALG_HANDLE alg = 0;

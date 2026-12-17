@@ -238,6 +238,16 @@ static bool setup_extract(const wchar_t *setup, const wchar_t *dest, char *err, 
 
 static void install_delete_now(const wchar_t *dir);
 static i64 install_dir_bytes(const Path &dir);
+static bool rec_end_left(); // record.cpp
+
+// What an uninstall couldn't delete (install_delete_now, the exe): the first few, and how many in all
+static Path g_install_left[3];
+static i32  g_install_left_n;
+static void install_left_add(const wchar_t *path)
+{
+    if (g_install_left_n < COUNT(g_install_left)) wcscpy_s(g_install_left[g_install_left_n].s, path);
+    g_install_left_n++;
+}
 
 // Whether `name` is a version folder's name: digits with dots between ("0.3.1"), or one being unpacked (".part").
 static bool setup_version_name(const wchar_t *name, bool *part)
@@ -422,13 +432,14 @@ static bool install_shortcut(const InstallPlace &p)
     return ok;
 }
 
-// Asks a running Rekodr (the one whose message window has this class) to quit, and waits up to 10 s for it to
-// go. False if it's still running.
+// Asks a running Rekodr (the one whose message window has this class) to quit, and waits up to 30 s for it to go:
+// it ends its recorder first, which can take 20 s. Then a recorder left running without a main is ended too. False
+// if either still runs.
 static bool install_quit_running(const wchar_t *msg_class, ULONG_PTR copydata_command)
 {
     if (test_without_home()) return false;
     HWND other = FindWindowExW(HWND_MESSAGE, 0, msg_class, 0);
-    if (!other) return true;
+    if (!other) return rec_end_left();
     DWORD pid = 0;
     GetWindowThreadProcessId(other, &pid);
     HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
@@ -437,10 +448,10 @@ static bool install_quit_running(const wchar_t *msg_class, ULONG_PTR copydata_co
     DWORD_PTR result = 0;
     // wp: this process's id, for its log
     SendMessageTimeoutW(other, WM_COPYDATA, GetCurrentProcessId(), (LPARAM)&cd, SMTO_ABORTIFHUNG, 5000, &result);
-    bool gone = !proc || WaitForSingleObject(proc, 10000) == WAIT_OBJECT_0;
+    bool gone = !proc || WaitForSingleObject(proc, 30000) == WAIT_OBJECT_0;
     if (proc) CloseHandle(proc);
     log_line("install: asked the running Rekodr (pid %lu) to quit: %s", pid, gone ? "it has" : "it's still running");
-    return gone;
+    return gone && rec_end_left();
 }
 
 // Puts `from` in place of `to`, which may be a running exe: Windows lets a running exe be renamed, so the old one
@@ -1049,6 +1060,7 @@ static void install_delete_now(const wchar_t *dir)
     if (a == INVALID_FILE_ATTRIBUTES) return;
     if (const char *why = install_never_delete(dir)) {
         log_line("install: %ls not deleted: %s", dir, why);
+        install_left_add(dir);
         return;
     }
     Path p = {};
@@ -1057,7 +1069,9 @@ static void install_delete_now(const wchar_t *dir)
     if (!(a & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(p.s);
     else if (a & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(p.s);
     else install_delete_tree(p);
-    log_line("install: %ls deleted%s", dir, GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES ? " (not all)" : "");
+    bool left = GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES;
+    log_line("install: %ls deleted%s", dir, left ? " (not all)" : "");
+    if (left) install_left_add(dir);
 }
 
 // The size of a folder and everything in it, in bytes; 0 when there is none.
@@ -1486,6 +1500,7 @@ static void uninstall_do(void *ctx)
         j.running = true;
         return;
     }
+    g_install_left_n = 0;
     DeleteFileW(p.shortcut.s);
     install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", 0);
     install_reg_drop_apps(p);
@@ -1502,9 +1517,24 @@ static void uninstall_do(void *ctx)
     DeleteFileW(p.old_exe.s);
     setup_versions_tidy(p.dir.s, "", false);
     if (!j.self_installed) {
-        DeleteFileW(p.exe.s);
+        if (!DeleteFileW(p.exe.s) && GetFileAttributesW(p.exe.s) != INVALID_FILE_ATTRIBUTES) install_left_add(p.exe.s);
         RemoveDirectoryW(p.dir.s);
     }
+}
+
+// The done page's text when something couldn't be deleted: what, at most three of them, and how many more
+static void install_left_text(char *out, i32 cap)
+{
+    i32 len = snprintf(out, cap, "These couldn't be deleted, as something still has them open:");
+    i32 shown = g_install_left_n < COUNT(g_install_left) ? g_install_left_n : COUNT(g_install_left);
+    for (i32 i = 0; i < shown && len < cap; i++) {
+        char path[MAX_PATH * 3];
+        wide_to_utf8(g_install_left[i].s, path, sizeof path);
+        len += snprintf(out + len, cap - len, "%s %s", i ? "," : "", path);
+    }
+    if (g_install_left_n > shown && len < cap)
+        len += snprintf(out + len, cap - len, " and %d more", g_install_left_n - shown);
+    if (len < cap) snprintf(out + len, cap - len, ". Restart Windows, then delete them.");
 }
 
 struct InstallSizing { const InstallItem *items; i32 n; Path buffer; const Path *old; i32 old_n; InstallView *v; };
@@ -1578,8 +1608,13 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
         return 1;
     }
     char done[512];
-    install_done_text(v.keep, c.r2_account[0] != 0, done, sizeof done);
-    install_say(win, v, p, APP_NAME " is uninstalled", done);
+    if (g_install_left_n) {
+        install_left_text(done, sizeof done);
+        install_say(win, v, p, APP_NAME " is uninstalled, but not all of it", done);
+    } else {
+        install_done_text(v.keep, c.r2_account[0] != 0, done, sizeof done);
+        install_say(win, v, p, APP_NAME " is uninstalled", done);
+    }
     if (j.self_installed) install_delete_self(p);
     return 0;
 }
