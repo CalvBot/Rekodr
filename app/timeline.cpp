@@ -1858,7 +1858,7 @@ static void tl_play_relist(i64 at)
         }
         if (tl.eng && was) {
             play_seek(tl.eng, at);
-            play_run(tl.eng, true);
+            play_run(tl.eng, true, true);
             tl.playing = true;
         }
     }
@@ -2097,7 +2097,7 @@ static void tl_play_sound_changed()
         tl_play_relist(at);
         if (tl.eng && was) {
             play_seek(tl.eng, at);
-            play_run(tl.eng, true);
+            play_run(tl.eng, true, true);
             tl.playing = true;
             tl.play_set_us = tl.playhead_us = at;
         }

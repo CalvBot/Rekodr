@@ -88,17 +88,18 @@ static bool sound_own_check(const Path &file, char *why, size_t why_size)
 static SRWLOCK g_sound_lock = SRWLOCK_INIT;
 static u8 *g_sound_own;
 
-// Whether a sound may be heard: not from a silent test copy (test_silent), which logs the sound instead
-static bool sound_heard(const char *what)
+// Whether a sound may be heard: in a test copy only one the user asked for just now (`user` and sound_by_user);
+// the rest are logged instead
+static bool sound_heard(const char *what, bool user = false)
 {
-    if (!test_silent()) return true;
+    if (!is_test_copy() || (user && sound_by_user())) return true;
     log_line("sounds: test copy, not played: %s", what);
     return false;
 }
 
-// Plays a library sound, or `own` for SOUND_OWN; `wait` returns once it has played. False when nothing played: the
-// file can't be played, or this is a silent test copy.
-static bool sound_play_pick(u8 sound, const Path &own, bool wait = false)
+// Plays a library sound, or `own` for SOUND_OWN; `wait` returns once it has played. `user`: the user picked it to
+// hear it (Options). False when nothing played: the file can't be played, or a test copy didn't let it (sound_heard).
+static bool sound_play_pick(u8 sound, const Path &own, bool wait = false, bool user = false)
 {
     DWORD how = SND_MEMORY | SND_NODEFAULT | (wait ? SND_SYNC : SND_ASYNC);
     if (sound == SOUND_OWN) {
@@ -113,7 +114,7 @@ static bool sound_play_pick(u8 sound, const Path &own, bool wait = false)
         }
         char what[300];
         snprintf(what, sizeof what, "own sound %ls", own.s);
-        if (!sound_heard(what)) {
+        if (!sound_heard(what, user)) {
             free(wav);
             return false;
         }
@@ -125,7 +126,7 @@ static bool sound_play_pick(u8 sound, const Path &own, bool wait = false)
         ReleaseSRWLockExclusive(&g_sound_lock);
         return true;
     }
-    if (sound >= SOUND_COUNT || !sound_heard(SOUND_LIBRARY[sound].key)) return false;
+    if (sound >= SOUND_COUNT || !sound_heard(SOUND_LIBRARY[sound].key, user)) return false;
     HRSRC res = FindResourceW(0, MAKEINTRESOURCEW(SOUND_RES + sound), MAKEINTRESOURCEW(10)); // RT_RCDATA
     HGLOBAL mem = res ? LoadResource(0, res) : 0;
     void *wav = mem ? LockResource(mem) : 0;

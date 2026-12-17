@@ -13,7 +13,8 @@
 //   The graph runs on across files and gaps (silence is fed for those), so effects that listen over seconds carry on.
 // - the output: the lanes summed with their gains (eased over PLAY_RAMP), limited as saves limit the Mix, into the
 //   default sound device (WASAPI, shared), whose clock is the play clock. With no device, or in a silent test copy
-//   (test_silent), a timer stands in.
+//   (test_silent), a timer stands in. A test copy with REKODR_SOUND=1 writes silence unless the user started Play
+//   and its window is in front.
 // The list's time at each output sample is kept as anchors: a jump or a gap in the video lane starts a new one.
 // A picture shows once the clock has reached its time (play_picture); late ones are passed over, so the sound never
 // waits for the picture.
@@ -323,6 +324,7 @@ struct Play {
     f64          seek_t;
     i64          seek_S;
     bool         running;
+    bool         audible; // a test copy's Play is heard only when the user started it (sound_by_user)
     PlayAnchor   anchors[PLAY_ANCHORS];
     i32          anchor_n;
     i64          end_S;   // the list ended at this sample; INT64_MAX until it has
@@ -1346,7 +1348,8 @@ static DWORD WINAPI play_out_thread(void *arg)
                 o.fake_written += room;
             } else if (SUCCEEDED(o.rc->GetBuffer((UINT32)room, &data))) {
                 play_mix(p, (f32 *)data, (i32)room);
-                o.rc->ReleaseBuffer((UINT32)room, 0);
+                bool heard = !is_test_copy() || (p->audible && sound_in_front());
+                o.rc->ReleaseBuffer((UINT32)room, heard ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
             }
             pad += (u32)room;
         }
@@ -1548,10 +1551,14 @@ static void play_seek(Play *p, i64 t, bool carry = true)
     SetEvent(p->f_wake);
 }
 
-static void play_run(Play *p, bool on)
+// Play runs or stops. A test copy's Play is heard when the user started it (sound_by_user), or with `resume` when
+// the Play it goes on from was; its window in front too (play_out_thread).
+static bool g_play_audible;
+static void play_run(Play *p, bool on, bool resume = false)
 {
     AcquireSRWLockExclusive(&p->lock);
     p->running = on;
+    if (on) p->audible = g_play_audible = resume ? g_play_audible : sound_by_user();
     ReleaseSRWLockExclusive(&p->lock);
 }
 

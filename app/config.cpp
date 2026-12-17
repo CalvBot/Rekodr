@@ -7,12 +7,39 @@
 // A test copy (REKODR_HOME) leaves the hotkeys and Windows' Run list to the real Rekodr.
 static bool is_test_copy() { return test_home_hash() != 0; }
 
-// A test copy makes no sound unless REKODR_SOUND=1: no event or picked sound, no mic test playback, no sound device
-// for Play, no alert sound from a message box, and nothing opened in another program but a folder.
-static bool test_silent()
+// A test copy makes no sound of its own: no event or picked sound, no mic test playback, no sound device for Play, no
+// alert sound from a message box, and nothing opened in another program but a folder. With REKODR_SOUND=1 (the dev
+// window) it plays only what the user starts there (sound_by_user); event sounds stay off.
+static bool sound_switch()
 {
     char want[4];
-    return is_test_copy() && !(GetEnvironmentVariableA("REKODR_SOUND", want, sizeof want) == 1 && want[0] == '1');
+    return GetEnvironmentVariableA("REKODR_SOUND", want, sizeof want) == 1 && want[0] == '1';
+}
+
+static bool test_silent() { return is_test_copy() && !sound_switch(); }
+
+// A driven test (uitest) is running: no input counts as the user's
+static volatile bool g_driven;
+
+// Whether this process's window is the one in front
+static bool sound_in_front()
+{
+    HWND w = GetForegroundWindow();
+    DWORD pid = 0;
+    if (w) GetWindowThreadProcessId(w, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+// Whether a sound starting now comes from the user's own input: always in the real Rekodr. In a test copy only with
+// REKODR_SOUND=1, its window in front, input in the last SOUND_INPUT_MS and no driven test running, so nothing a
+// script or a test does there is heard.
+static const DWORD SOUND_INPUT_MS = 1500;
+static bool sound_by_user()
+{
+    if (!is_test_copy()) return true;
+    if (!sound_switch() || g_driven || !sound_in_front()) return false;
+    LASTINPUTINFO li = {sizeof li};
+    return GetLastInputInfo(&li) && GetTickCount() - li.dwTime < SOUND_INPUT_MS;
 }
 
 // A test copy run off screen (REKODR_MONITOR=off) shows nothing on the monitors: its window, toasts and installer
@@ -33,8 +60,9 @@ static RECT off_screen_area()
     return {x, y, x + 2560, y + 1440};
 }
 
-// ShellExecute's "open", but an off-screen test copy only logs it and answers as if it opened, and a silent one
-// (test_silent) opens only folders: a player, a browser or an editor could make a sound
+// ShellExecute's "open", but an off-screen test copy only logs it and answers as if it opened, and any other test
+// copy opens only folders unless the user asked just now (sound_by_user): a player, a browser or an editor could
+// make a sound
 static INT_PTR shell_execute(const wchar_t *file, const wchar_t *args, const wchar_t *dir, int show)
 {
     if (off_screen()) {
@@ -42,7 +70,7 @@ static INT_PTR shell_execute(const wchar_t *file, const wchar_t *args, const wch
         return 33;
     }
     DWORD attr = GetFileAttributesW(file);
-    if (test_silent() && (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))) {
+    if (!sound_by_user() && (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))) {
         log_line("test copy, silent: not opening %ls", file);
         return 33;
     }

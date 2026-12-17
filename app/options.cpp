@@ -1221,7 +1221,7 @@ static void opt_sounds_card(Config &c)
         opt_row_end();
         ImGui::PopID();
 
-        if (play) sound_play_pick(p.sound, p.own);
+        if (play) sound_play_pick(p.sound, p.own, false, true);
         if (changed) {
             log_line("options: %s sound %s %s", SOUND_EVENTS[e].key, p.on ? "on" : "off", sound_key(p.sound));
             options_apply(0);

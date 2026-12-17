@@ -1713,7 +1713,7 @@ static void uit_start(const char *name)
     for (const auto &s : UIT_SCRIPTS) {
         if (strcmp(s.name, name)) continue;
         g_uit = {};
-        g_uit.on = true;
+        g_uit.on = g_driven = true;
         str_set(g_uit.script, name);
         g_uit.steps = s.steps;
         g_uit.step_ms = GetTickCount64();
@@ -1906,7 +1906,7 @@ static void uit_frame()
         break;
     case UIT_END:
         log_line("uitest: done %s: %d ok, %d failed", g_uit.script, g_uit.ok, g_uit.failed);
-        g_uit.on = false;
+        g_uit.on = g_driven = false;
         break;
     }
 }

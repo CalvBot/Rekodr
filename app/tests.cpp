@@ -4146,11 +4146,28 @@ TEST(test_watch_scan)
         Path gone = {};
         swprintf(gone.s, MAX_PATH, L"%srekodr-test-gone-%u.mp4", temp, GetCurrentProcessId());
         T(test_silent() && shell_execute(gone.s, 0, 0, SW_SHOWNORMAL) == 33);
-        // REKODR_SOUND=1 lets it make sound
+        // REKODR_SOUND=1 (the dev window): only a sound the user starts there is heard, never an event's, and not
+        // from a process whose window isn't in front (this one has none) or while a driven test runs
         SetEnvironmentVariableA("REKODR_SOUND", "1");
-        T(!test_silent() && sound_heard("x"));
+        T(!test_silent() && !sound_heard("x") && !sound_in_front() && !sound_by_user() && !sound_heard("x", true));
+        T(!sound_play_pick(0, own, true, true));
+        g_driven = true;
+        T(!sound_by_user());
+        g_driven = false;
+        { // a Play not started by the user is silent; one going on from a heard Play stays heard
+            static Play pl;
+            InitializeSRWLock(&pl.lock);
+            play_run(&pl, true);
+            T(pl.running && !pl.audible);
+            g_play_audible = true;
+            play_run(&pl, true, true);
+            T(pl.audible);
+            play_run(&pl, true);
+            T(!pl.audible && !g_play_audible);
+            play_run(&pl, false);
+        }
         SetEnvironmentVariableA("REKODR_SOUND", 0);
-        T(test_silent());
+        T(test_silent() && !sound_by_user());
     }
 
     wchar_t temp[MAX_PATH];
