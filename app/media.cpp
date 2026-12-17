@@ -1812,6 +1812,15 @@ struct ScrubShot {
     bool gpu; // decoded on the GPU
 };
 
+// How far a kept picture is from `at`, in seconds: 0 if it's the frame showing then. A frame's time comes from its
+// pts and can sit a hair past the time asked for; one within SCRUB_SAME of `at` is the frame at it, as the decoders
+// take it when they walk to `at`.
+static const f64 SCRUB_SAME = 0.0005;
+static f64 scrub_shot_off(const ScrubShot &k, f64 at)
+{
+    return at + SCRUB_SAME < k.t ? k.t - at : at < k.end ? 0 : at - k.t;
+}
+
 struct ScrubState {
     ScrubDec     dec[SCRUB_DECODERS];
     ScrubShot    shot[SCRUB_SHOTS];
@@ -2160,7 +2169,7 @@ static const ScrubShot *scrub_frame(ScrubState *s, const ScrubAsk &a, ScrubAnswe
     f64 off = 1e9;
     for (ScrubShot &k : s->shot) {
         if (!k.px || k.file != file || k.max_w != a.max_w || k.max_h != a.max_h) continue;
-        f64 o = a.at < k.t ? k.t - a.at : a.at < k.end ? 0 : a.at - k.t;
+        f64 o = scrub_shot_off(k, a.at);
         if (o < off && (o == 0 || o <= a.near_s)) hit = &k, off = o;
     }
     if (hit) {
@@ -2614,7 +2623,7 @@ static ScrubShot *spool_hit(const ScrubAsk &a)
     f64 off = 1e9;
     for (ScrubShot &k : g_spool.shot) {
         if (!k.px || k.file != g_spool.file_key || k.max_w != a.max_w || k.max_h != a.max_h) continue;
-        f64 o = a.at < k.t ? k.t - a.at : a.at < k.end ? 0 : a.at - k.t;
+        f64 o = scrub_shot_off(k, a.at);
         if (o < off && (o == 0 || o <= a.near_s)) hit = &k, off = o;
     }
     return hit;

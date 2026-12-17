@@ -3501,6 +3501,19 @@ TEST(test_play_av1)
     remove_tree(root);
 }
 
+// A kept picture is the frame at a time when it shows then, its own time from its pts rounding a hair past it too:
+// an exact ask at 115 s finds the frame kept as 115.00002 s (from a fast drag's walk), as the decoder took it
+TEST(test_scrub_shot_off)
+{
+    ScrubShot k = {};
+    k.t = 115.00002, k.end = 115.01669;
+    T(scrub_shot_off(k, 115.0) == 0 && scrub_shot_off(k, 115.01) == 0);
+    T(fabs(scrub_shot_off(k, 114.99) - 0.01002) < 1e-9); // before it: the frame before is the one
+    T(fabs(scrub_shot_off(k, 115.02) - 0.01998) < 1e-9); // past its end
+    k.t = 115.0, k.end = 115.001;                         // a checkpoint, its end unknown
+    T(scrub_shot_off(k, 115.0) == 0 && scrub_shot_off(k, 115.0005) == 0 && scrub_shot_off(k, 115.002) > 0);
+}
+
 // dev_scrub_light: only while a game runs; then every pool ask goes to the first decoder and the others' are dropped
 TEST(test_scrub_light)
 {
