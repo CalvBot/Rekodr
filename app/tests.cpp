@@ -2348,6 +2348,107 @@ TEST(test_media_colours)
     T(fabsf(o[1] - a[1]) < 1);
 }
 
+// Whether every video frame of `file` lasts the same: its packets' times, in order, one step apart, and each packet
+// that step long. The step in seconds goes to `*step`.
+static bool frames_even(const Path &file, f64 *step)
+{
+    char u8[MAX_PATH * 3];
+    wide_to_utf8(file.s, u8, sizeof u8);
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, u8, 0, 0) < 0) return false;
+    bool ok = avformat_find_stream_info(f, 0) >= 0;
+    i32 vs = ok ? av_find_best_stream(f, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0) : -1;
+    static i64 pts[4096];
+    i32 n = 0;
+    i64 dur = -1;
+    AVPacket *p = av_packet_alloc();
+    while (vs >= 0 && p && av_read_frame(f, p) >= 0) {
+        if (p->stream_index == vs && n < (i32)COUNT(pts)) {
+            pts[n++] = p->pts;
+            if (dur < 0) dur = p->duration;
+            ok &= p->duration == dur;
+        }
+        av_packet_unref(p);
+    }
+    av_packet_free(&p);
+    ok &= vs >= 0 && n > 10 && dur > 0;
+    for (i32 i = 1; i < n; i++) // in time order: the packets come in decode order
+        for (i32 k = i; k > 0 && pts[k - 1] > pts[k]; k--) {
+            i64 t = pts[k];
+            pts[k] = pts[k - 1], pts[k - 1] = t;
+        }
+    for (i32 i = 1; ok && i < n; i++) ok &= pts[i] - pts[i - 1] == dur;
+    *step = vs >= 0 && dur > 0 ? dur * av_q2d(f->streams[vs]->time_base) : 0;
+    avformat_close_input(&f);
+    return ok;
+}
+
+// Frames last the same at every frame rate the recorder offers: footage recorded at 1/fps into a Matroska segment
+// (which keeps milliseconds), then copied into an MP4 as a save does (MediaOut.fps), or encoded again as an edit is
+// (its graph's microseconds), comes out one frame a step
+TEST(test_frame_grid)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-frames-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    Path seg = path_join(root, L"v_00000.mkv"), copy = path_join(root, L"copy.mp4");
+    Path edit = path_join(root, L"edit.mp4");
+    static const i32 rates[] = {30, 60, 120, 144, 165};
+    static MediaJob j;
+    for (i32 fps : rates) {
+        wchar_t src[96];
+        swprintf(src, COUNT(src), L"testsrc2=size=64x64:rate=%d:duration=1", fps);
+        media_job_reset(&j);
+        str_set(media_add_input(&j, Path{}, false)->format, "lavfi");
+        wcscpy_s(j.in[0].path.s, MAX_PATH, src);
+        j.graph = "[0:v]format=yuv420p[v]";
+        MediaOut *o = media_add_output(&j, "v", false);
+        str_set(o->encoder, "libx264");
+        str_set(o->opts, "preset=ultrafast bf=0");
+        j.out_path = seg;
+        str_set(j.out_format, "matroska");
+        j.total_us = 1000000;
+        T(media_run(&j) == 0);
+
+        // A save: the segment copied, put on its frames
+        media_job_reset(&j);
+        media_add_input(&j, seg, false);
+        o = media_add_output(&j, "0:v", true);
+        o->fps = fps;
+        j.out_path = copy;
+        str_set(j.out_format, "mp4");
+        j.total_us = 1000000;
+        T(media_run(&j) == 0);
+        f64 step = 0;
+        bool even = frames_even(copy, &step);
+        T(even && fabs(step - 1.0 / fps) < 1e-9);
+        if (!even) log_line("test_frame_grid: the copy at %d fps isn't even (step %.6f)", fps, step);
+
+        // An edit: encoded again from the graph's microseconds
+        media_job_reset(&j);
+        media_add_input(&j, seg, false);
+        char graph[96];
+        snprintf(graph, sizeof graph, "[0:v]format=yuv420p,fps=%d,settb=AVTB[v]", fps);
+        j.graph = graph;
+        o = media_add_output(&j, "v", false);
+        str_set(o->encoder, "libx264");
+        str_set(o->opts, "preset=ultrafast");
+        j.out_path = edit;
+        str_set(j.out_format, "mp4");
+        j.total_us = 1000000;
+        T(media_run(&j) == 0);
+        even = frames_even(edit, &step);
+        T(even && fabs(step - 1.0 / fps) < 1e-9);
+        if (!even) log_line("test_frame_grid: the edit at %d fps isn't even (step %.6f)", fps, step);
+    }
+    DeleteFileW(seg.s);
+    DeleteFileW(copy.s);
+    DeleteFileW(edit.s);
+    RemoveDirectoryW(root.s);
+}
+
 TEST(test_media)
 {
     wchar_t temp[MAX_PATH];

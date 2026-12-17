@@ -37,7 +37,8 @@ struct MediaOut {
     char tag[8];        // a codec tag ("hvc1"), or empty
     f32  key_secs;      // video: a keyframe at least this often, from the stream's frame rate (60 when unknown);
                         // 0 = the encoder's own interval
-    i32  fps;           // video: the frame rate the encoder is told, which its stream header carries; 0 = the graph's
+    i32  fps;           // video: the frame rate the encoder is told, which its stream header carries; 0 = the graph's.
+                        // A copy's timestamps are put on its frames (time base 1/fps); 0 = the input's time base
 };
 
 struct MediaJob {
@@ -199,6 +200,7 @@ struct MediaOStream {
     bool          started;    // a copy: its first keyframe has gone through
     i64           last_dts;   // in the stream's own time base, for keeping it rising
     i64           copy_offset; // a copy: added to its input packets, in the input stream's time base
+    AVRational    frames;     // a video copy put on its frames (MediaOut.fps): 1/fps, else 0/0
 };
 
 struct MediaInput {
@@ -462,6 +464,7 @@ struct MediaGOut {
     i32                head, count;
     bool               ended; // no more frames: the encoder flushes and stops
     AVPacket          *pkt;
+    i64                last_pts; // the encoder's last frame's, in its time base
 };
 
 static DWORD WINAPI media_encoder_thread(void *arg);
@@ -941,6 +944,10 @@ static bool media_open_encoder(MediaGraph *g, MediaGOut *go)
         e->pix_fmt = (AVPixelFormat)av_buffersink_get_format(s);
         e->sample_aspect_ratio = av_buffersink_get_sample_aspect_ratio(s);
         e->framerate = o.fps > 0 ? AVRational{o.fps, 1} : av_buffersink_get_frame_rate(s);
+        // Counted in frames when the rate is known, so every frame lasts the same: the graph's microseconds (or a
+        // file's milliseconds) would make a 120 fps video's frames 8 and 9 ms by turns, which editors read as a
+        // variable frame rate
+        if (e->framerate.num > 0 && e->framerate.den > 0) e->time_base = av_inv_q(e->framerate);
         e->color_range = av_buffersink_get_color_range(s);
         e->colorspace = av_buffersink_get_colorspace(s);
         // Primaries and transfer from the first video read, which the graph doesn't change: MP4 writes its colours
@@ -1168,7 +1175,12 @@ static bool media_drain_sinks(MediaGraph *g, bool request)
             // The sink's time base is the graph's; the encoder counts in its own
             AVRational tb = av_buffersink_get_time_base(go->sink);
             AVFrame *f = g->frame;
-            if (f->pts != AV_NOPTS_VALUE) f->pts = av_rescale_q(f->pts, tb, go->enc->time_base);
+            if (f->pts != AV_NOPTS_VALUE) {
+                // On the encoder's frames; two frames closer than one (a source faster than the rate) stay apart
+                f->pts = av_rescale_q(f->pts, tb, go->enc->time_base);
+                if (go->last_pts != AV_NOPTS_VALUE && f->pts <= go->last_pts) f->pts = go->last_pts + 1;
+                go->last_pts = f->pts;
+            }
             if (f->duration) f->duration = av_rescale_q(f->duration, tb, go->enc->time_base);
             f->time_base = go->enc->time_base;
             if (!media_encode(g, go, f)) return false;
@@ -1381,10 +1393,16 @@ static bool media_setup_outputs(MediaRun *r, char *graph_inputs)
         AVStream *ist = r->in[in].fmt->streams[s];
         if (avcodec_parameters_copy(os.st->codecpar, ist->codecpar) < 0) { media_fail(r, "out of memory"); return false; }
         os.st->codecpar->codec_tag = o.tag[0] ? media_tag(o.tag) : 0;
-        os.st->time_base = ist->time_base;
+        // A video copy with its frame rate given is put on its frames: the buffer's Matroska segments keep
+        // milliseconds, which leave a 120 fps video's frames 8 and 9 ms by turns, and an MP4 then reads as a
+        // variable frame rate. Each timestamp rounds to the frame it is, exactly below 1000 fps.
+        bool on_frames = o.fps > 0 && ist->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
+        os.st->time_base = on_frames ? AVRational{1, o.fps} : ist->time_base;
+        os.frames = on_frames ? AVRational{1, o.fps} : AVRational{0, 0};
         os.src_tb = ist->time_base;
         os.copy_offset = av_rescale_q(r->in[in].offset_us, AV_TIME_BASE_Q, ist->time_base);
-        if (ist->avg_frame_rate.num) os.st->avg_frame_rate = ist->avg_frame_rate;
+        if (on_frames) os.st->avg_frame_rate = AVRational{o.fps, 1};
+        else if (ist->avg_frame_rate.num) os.st->avg_frame_rate = ist->avg_frame_rate;
         MediaInput &mi = r->in[in];
         mi.copies[mi.copy_count] = i;
         mi.copy_src[mi.copy_count++] = s;
@@ -1447,7 +1465,12 @@ static bool media_write(MediaRun *r, i32 i, AVPacket *p, i64 *out_us)
 {
     MediaOStream &o = r->os[i];
     if (p->dts == AV_NOPTS_VALUE) p->dts = p->pts;
-    av_packet_rescale_ts(p, o.src_tb, o.st->time_base);
+    // Through its frames first: the muxer may count in a time base of its own (an MP4's 1/15360 for 120 fps)
+    if (o.frames.den) {
+        av_packet_rescale_ts(p, o.src_tb, o.frames);
+        if (p->duration <= 0) p->duration = 1;
+        av_packet_rescale_ts(p, o.frames, o.st->time_base);
+    } else av_packet_rescale_ts(p, o.src_tb, o.st->time_base);
     p->stream_index = i;
     if (p->dts != AV_NOPTS_VALUE) {
         if (o.last_dts != AV_NOPTS_VALUE && p->dts <= o.last_dts) {
@@ -1500,6 +1523,7 @@ static i32 media_run(MediaJob *j)
             if (j->out[i].copy) continue;
             if (!graph) { media_fail(r, "output %s needs a filter graph", j->out[i].src); break; }
             r->os[i].producer = g->producer;
+            g->gout[g->gout_count].last_pts = AV_NOPTS_VALUE;
             g->gout[g->gout_count++].out = i;
         }
         if (graph) media_graph_streams(r, g, graph_inputs);

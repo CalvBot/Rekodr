@@ -1342,6 +1342,15 @@ static i32 save_cam(SaveWork *w, const Path &work, i64 total_us)
     return 1;
 }
 
+// The frame rate of the footage in segments [first, end): its runs' highest (a join's rate, and one that runs of a
+// lower rate dividing it fit), else the setting's
+static i32 save_fps(const SaveWork *w, i32 first, i32 end)
+{
+    i32 fps = 0;
+    for (i32 i = first; i < end; i++) fps = ImMax(fps, w->buf.runs[w->buf.segs[i].run].fps);
+    return fps > 0 ? fps : w->cfg.rec_fps;
+}
+
 // Footage whose stream header changes inside the save (the codec, the size, or the parameter sets) can't be joined
 // as recorded: FFmpeg's concat reads every segment as the first one's stream. Such a save's video is first made one
 // H.264 stream, <work>\join.mkv: each stretch of one header fitted into the largest size (black bars where its shape
@@ -1825,6 +1834,9 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             edit_encoder(o, plan.vendor, plan.video_kbps, req.edit.fast || (req.kind == SAVE_SHARE && plan.limit > 0));
         else if (enc) edit_encoder(o, w->cfg.vendor, 0);
         else if (!strcmp(w->cfg.codec, "hevc")) str_set(o->tag, "hvc1"); // so Apple and browser players take it
+        // The video as recorded (copied, or cut on the frame) is put back on its frames: the buffer's segments keep
+        // milliseconds. A Share's copy gets its own rate from its graph.
+        if (!copy) o->fps = save_fps(w, first, end);
         if (cam) {
             snprintf(spec, sizeof spec, "%d:v", j.in_count - 1);
             str_set(media_add_output(&j, spec, true)->title, CAM_STREAM_TITLE);
