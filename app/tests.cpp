@@ -23,8 +23,8 @@ static i32 g_failed, g_checked;
 
 // A test: TEST(test_name) { ... } in place of a function. main runs them in the order they are defined, the files
 // tests.cpp includes counted where their #include is; with REKODR_TESTS set ("test_a,test_b"), only those.
-static void (*g_tests[256])();
-static const char *g_test_names[256];
+static void (*g_tests[512])();
+static const char *g_test_names[COUNT(g_tests)];
 static i32 g_test_count;
 struct TestAdd {
     TestAdd(void (*fn)(), const char *name)
