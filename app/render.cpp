@@ -327,10 +327,17 @@ static void render_tick()
     }
     if (r.made.s[0]) {
         if (!r.item.rendered && render_editor_on(r.item)) return;
-        else if (render_swap(r.item, r.made)) {
+        // A scrub worker keeps a big file it read open: on the first refusal they let go and it's tried again
+        bool swapped = render_swap(r.item, r.made);
+        if (!swapped && !r.swap_tries) {
+            scrub_links_let_go();
+            swapped = render_swap(r.item, r.made);
+        }
+        if (swapped) {
             render_finish();
             return;
-        } else ++r.swap_tries;
+        }
+        ++r.swap_tries;
         if (r.swap_tries >= 300) { // five minutes of it held open somewhere
             DeleteFileW(r.made.s);
             r.made = {};

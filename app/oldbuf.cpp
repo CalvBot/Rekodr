@@ -16,6 +16,7 @@ struct OldBuffer {
     i64          drive_total; // its drive's size, 0 = not known
     bool         deleted;     // deleted while the list was shown
     bool         in_use;      // made the buffer while the list was shown
+    i32          left;        // files its last delete left, held open by another program
 };
 
 static struct {
@@ -167,7 +168,7 @@ static bool ob_delete_one(const wchar_t *rel, i64 size, void *)
 {
     Path p = bm_in(g_ob.items[g_ob.del_item].dir, rel);
     if (DeleteFileW(p.s)) InterlockedAdd64(&g_ob.del_done, size);
-    else InterlockedIncrement(&g_ob.del_failed);
+    else if (delete_left_it()) InterlockedIncrement(&g_ob.del_failed);
     return true;
 }
 
@@ -184,7 +185,13 @@ static DWORD WINAPI ob_delete_main(void *)
     const Path dir = g_ob.items[g_ob.del_item].dir;
     g_ob.del_refused = ob_never_delete(dir);
     if (g_ob.del_refused) return 0;
-    bm_walk(dir, ob_delete_one, 0);
+    for (i32 tries = 0; tries < 5; tries++) { // a file held open is tried again for 8 s
+        if (tries) Sleep(2000);
+        scrub_links_let_go(); // a scrub worker keeps a big file it read open
+        g_ob.del_failed = 0;
+        bm_walk(dir, ob_delete_one, 0);
+        if (!g_ob.del_failed) break;
+    }
     bm_prune_root(dir);
     return 0;
 }
@@ -237,7 +244,8 @@ static bool ob_use(i32 i)
     return g_ob.items[i].in_use;
 }
 
-// Main thread, once a second and while the rows are drawn: a finished delete drops the folder's sessions.
+// Main thread, once a second and while the rows are drawn: a finished delete drops the folder's sessions. One that
+// left files held open keeps the row, its sessions and its place in buffers.txt, to be deleted again.
 static void ob_tick()
 {
     if (g_ob.del_thread) ui_wake(2); // the row follows the delete
@@ -252,10 +260,15 @@ static void ob_tick()
         log_line("buffer: old buffer %s not deleted: %s", a, g_ob.del_refused);
         return;
     }
+    bytes_text(g_ob.del_done, size, sizeof size);
+    o.left = g_ob.del_failed;
+    if (o.left) {
+        log_line("buffer: old buffer %s: %s freed, %d files held open stay", a, size, o.left);
+        if (o.bytes >= g_ob.del_done) o.bytes -= g_ob.del_done;
+        return;
+    }
     o.deleted = true;
     i32 lost = sessions_drop_in(o.dir);
     bm_known_remove(o.dir);
-    bytes_text(g_ob.del_done, size, sizeof size);
-    log_line("buffer: old buffer %s deleted, %s freed, %d unsaved sessions gone%s", a, size, lost,
-             g_ob.del_failed ? "; some files couldn't be deleted" : "");
+    log_line("buffer: old buffer %s deleted, %s freed, %d unsaved sessions gone", a, size, lost);
 }

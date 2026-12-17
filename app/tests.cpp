@@ -1804,8 +1804,52 @@ TEST(test_erase)
         if (GetFileAttributesExW(path_join(stream, L"a_00000.mka").s, GetFileExInfoStandard, &a)) before0 = a.nFileSizeLow;
         if (GetFileAttributesExW(path_join(stream, L"a_00001.mka").s, GetFileExInfoStandard, &a)) before1 = a.nFileSizeLow;
     }
-    T(erase_pass(j, b, done, &done_n, &videos, &open));
-    T(!open && videos == 2 && done_n == 1 && !strcmp(done[0].name, "a_00001.mka"));
+    // Held open: segment 6, a big one, by a scrub worker that read a frame of it (it lets go when the pass begins),
+    // and sound segment 1 by a reader that doesn't share deleting, as another program would (it stays until let go)
+    {
+        static MediaJob mj;
+        media_job_reset(&mj);
+        str_set(media_add_input(&mj, Path{L"testsrc2=size=160x90:rate=30:duration=2"}, false)->format, "lavfi");
+        mj.graph = "[0:v]format=yuv420p[v]";
+        MediaOut *o = media_add_output(&mj, "v", false);
+        str_set(o->encoder, "libx264");
+        str_set(o->opts, "preset=ultrafast");
+        mj.out_path = path_join(run, L"v_00006.mkv");
+        str_set(mj.out_format, "matroska");
+        T(export_media(&mj, 0) == 0);
+        // Past SCRUB_WHOLE_BYTES, so the worker keeps the file open rather than reading it whole
+        FILE *f = _wfopen(mj.out_path.s, L"ab");
+        static u8 pad[1 << 20];
+        for (i32 k = 0; f && k < 33; k++) fwrite(pad, 1, sizeof pad, f);
+        if (f) fclose(f);
+    }
+    static ScrubLink held;
+    ScrubAsk sa = {};
+    ScrubAnswer ans;
+    u8 *px = 0;
+    sa.file = path_join(run, L"v_00006.mkv");
+    sa.at = 1.0;
+    sa.max_w = sa.max_h = 80;
+    T(scrub_ask(&held, sa, &ans, &px) && px && held.proc.process);
+    free(px);
+    T(!DeleteFileW(sa.file.s) && GetLastError() == ERROR_SHARING_VIOLATION);
+    HANDLE reader = CreateFileW(path_join(stream, L"a_00001.mka").s, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                0, OPEN_EXISTING, 0, 0);
+    T(reader != INVALID_HANDLE_VALUE);
+    i32 left = 0;
+    T(erase_pass(j, b, done, &done_n, &videos, &open, &left));
+    T(!held.proc.process && videos == 2 && left == 1 && done_n == 1 && !done[0].placed);
+    T(path_exists(path_join(stream, L"erase-a_00001.mka.tmp").s));
+    {
+        WIN32_FILE_ATTRIBUTE_DATA a = {};
+        T(GetFileAttributesExW(path_join(stream, L"a_00001.mka").s, GetFileExInfoStandard, &a) &&
+          a.nFileSizeLow == before1);
+    }
+    CloseHandle(reader);
+    // Let go: the silenced copy takes its place on the next pass
+    T(erase_pass(j, b, done, &done_n, &videos, &open, &left));
+    T(!open && left == 0 && done_n == 1 && done[0].placed && !strcmp(done[0].name, "a_00001.mka"));
+    T(!path_exists(path_join(stream, L"erase-a_00001.mka.tmp").s));
     T(!path_exists(path_join(run, L"v_00006.mkv").s) && !path_exists(path_join(run, L"v_00007.mkv").s));
     T(path_exists(path_join(run, L"v_00005.mkv").s) && path_exists(path_join(run, L"v_00008.mkv").s));
     T(!path_exists(path_join(posters, pname).s));
@@ -1845,7 +1889,7 @@ TEST(test_erase)
         wave_chunk_shut(&wc);
     }
     // Again: nothing more to do
-    T(!erase_pass(j, b, done, &done_n, &videos, &open) && done_n == 1);
+    T(!erase_pass(j, b, done, &done_n, &videos, &open, &left) && done_n == 1 && left == 0);
     buffer_idx_free(b);
     free(b);
     free(done);

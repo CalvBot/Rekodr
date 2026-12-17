@@ -38,6 +38,7 @@ struct BufMove {
     char          note[200];   // shown on the Buffer row until the next pick
     HANDLE        thread;
     u32           hold;        // the hold's number while this move holds the writers
+    i32           left;        // BM_DELETE: old files a pass couldn't delete, held open
 };
 static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, 0};
 
@@ -379,7 +380,9 @@ static bool bm_copy_one(const wchar_t *rel, i64 size, void *ctx)
 static bool bm_delete_one(const wchar_t *rel, i64 size, void *ctx)
 {
     BufMove *m = (BufMove *)ctx;
-    if (bm_size_of(bm_in(m->to, rel).s) >= size && DeleteFileW(bm_in(m->from, rel).s)) InterlockedAdd64(&m->done, size);
+    if (bm_size_of(bm_in(m->to, rel).s) < size) return true;
+    if (DeleteFileW(bm_in(m->from, rel).s)) InterlockedAdd64(&m->done, size);
+    else if (delete_left_it()) m->left++;
     return true;
 }
 
@@ -440,6 +443,7 @@ static DWORD WINAPI bm_rename_thread(void *arg)
         bm_fail(m, BM_RES_FAILED, "recording didn't stop for the move");
         return 0;
     }
+    scrub_links_let_go(); // a scrub worker keeps a big file it read open, which stops a folder's rename
     SHCreateDirectoryExW(0, m->to.s, 0);
     i32 moved = 0;
     bool ok = true;
@@ -505,7 +509,14 @@ static DWORD WINAPI bm_delete_thread(void *arg)
 {
     BufMove *m = (BufMove *)arg;
     m->done = 0;
-    bm_walk(m->from, bm_delete_one, m);
+    for (i32 tries = 0; tries < 5; tries++) { // a file held open is tried again for 8 s
+        if (tries) Sleep(2000);
+        scrub_links_let_go(); // a scrub worker keeps a big file it read open
+        m->left = 0;
+        bm_walk(m->from, bm_delete_one, m);
+        if (!m->left) break;
+    }
+    if (m->left) log_line("buffer: %d old files are held open and stay in %ls", m->left, m->from.s);
     bm_prune_root(m->from);
     InterlockedExchange(&m->result, BM_RES_OK);
     return 0;

@@ -21,7 +21,8 @@ enum TimelineEventKind : i64 {
     TL_EV_WAVES,   // waveform chunks were built for streams that had none (g_tl_wavew.built)
 };
 
-enum { TL_ERASE_NONE, TL_ERASE_RUNNING, TL_ERASE_DONE, TL_ERASE_FAILED }; // Timeline::erase_step
+// Timeline::erase_step; LEFT: the job ended with files still there, held open by another program
+enum { TL_ERASE_NONE, TL_ERASE_RUNNING, TL_ERASE_DONE, TL_ERASE_FAILED, TL_ERASE_LEFT };
 
 enum { TL_FRAME_W = 640, TL_FRAME_H = 360, TL_FRAME_BYTES = TL_FRAME_W * TL_FRAME_H * 4 };
 
@@ -5478,7 +5479,7 @@ static void timeline_on_erase(const Event &e)
         g_tl_sums[i].read_tick = 0;
     }
     if (tl.idx) tl_ask_index();
-    if (e.b && tl.erase_step == TL_ERASE_RUNNING) tl.erase_step = TL_ERASE_DONE;
+    if (e.b && tl.erase_step == TL_ERASE_RUNNING) tl.erase_step = e.a ? TL_ERASE_LEFT : TL_ERASE_DONE;
     ui_wake(2);
 }
 
@@ -8196,6 +8197,9 @@ static void screen_timeline()
         } else if (tl.erase_step != TL_ERASE_NONE) {
             if (tl.erase_step == TL_ERASE_RUNNING) str_set(status, "Deleting footage...");
             else if (tl.erase_step == TL_ERASE_DONE) str_set(status, "Footage deleted"), icon = ICON_CHECK, ink = COL_OK;
+            else if (tl.erase_step == TL_ERASE_LEFT)
+                str_set(status, "Some of it is still there: another program has it open. Close it and delete again"),
+                    icon = ICON_WARNING, ink = COL_RED;
             else str_set(status, "Too many deletes waiting; try again"), icon = ICON_WARNING, ink = COL_RED;
         } else if (tl.note[0]) {
             str_set(status, tl.note);

@@ -6239,6 +6239,10 @@ static void opt_old_buffer_row(i32 i)
         if (unsaved) snprintf(sub, sizeof sub, "Save deletes it and %d unsaved session%s", unsaved, unsaved == 1 ? "" : "s");
         else str_set(sub, "Save deletes it");
         sub_col = COL_RED;
+    } else if (o.left) {
+        snprintf(sub, sizeof sub, "%d file%s still here, open in another program: close it and delete again", o.left,
+                 o.left == 1 ? "" : "s");
+        sub_col = COL_RED;
     } else str_set(sub, "Old buffer");
 
     f32 cw = opt_wide_w(), fh = ImGui::GetFrameHeight(), gap = dp(8), save_w = dp(72), text_w = dp(64), chip_w = dp(48);
