@@ -17098,6 +17098,16 @@ TEST(test_p2p_share)
     T(p2p_share_sent(&s) == files[0].size);
     T(p.got == files[0].size && !memcmp(p.data, want, (size_t)files[0].size));
 
+    // The page's line to the signaller drops: its open channel stays; one that left before connecting is freed
+    p2p_share_heard(&s, "{\"t\":\"left\",\"r\":1}");
+    p2p_share_step(&s);
+    T(s.rx[0] && s.sending == 1);
+    p2p_share_heard(&s, "{\"t\":\"join\",\"r\":2}");
+    p2p_share_heard(&s, "{\"t\":\"left\",\"r\":2}");
+    p2p_share_step(&s);
+    p2p_share_step(&s);
+    T(s.rx[0] && !s.rx[1] && s.sending == 1);
+
     // The page goes: the app frees its connection
     p2p_free(page);
     t0 = GetTickCount64();

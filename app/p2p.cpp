@@ -593,7 +593,7 @@ static void p2p_pin_hash(const u8 salt[16], const char *pin, char out[65])
 //   app: {"t":"offer","r":R,"sdp":"..."}
 //   sig: {"t":"answer","r":R,"sdp":"..."}
 //   both: {"t":"cand","r":R,"cand":"...","mid":"..."}
-//   sig: {"t":"left","r":R}                    its page went away
+//   sig: {"t":"left","r":R}                    its page's line to the signaller closed
 //   app: {"t":"stop"}                          Stop sharing: the link ends
 // A link ends for good only on "over"; a refused line (an empty 404) is tried again later.
 // "make" comes first, and again each time the connection to the signaller is made anew (p2p_share_hello); "pin" is
@@ -854,8 +854,8 @@ static void p2p_share_handle(P2pShare *s, const char *text)
         char cand[512], mid[64];
         if (p2p_json_text(text, "cand", cand, sizeof cand) && p2p_json_text(text, "mid", mid, sizeof mid))
             p2p_remote_candidate(x->peer, cand, mid);
-    } else if (!strcmp(t, "left")) {
-        InterlockedExchange(&x->gone, 1);
+    } else if (!strcmp(t, "left")) { // its page's line to the signaller closed: an open channel goes on until it closes
+        if (!x->peer->dc || !rtcIsOpen(x->peer->dc)) InterlockedExchange(&x->gone, 1);
     }
 }
 
