@@ -4,6 +4,12 @@
 3. Play a game for 5 minutes, then save a clip. It plays, its colours match the game, and the game didn't stutter.
 4. Drag through the Timeline and through the clip in the editor. The picture follows with no black or green frames.
 5. Save a plain clip, a trimmed one and one with a layer. Each plays in the Library and in a browser.
-6. Share a clip. It plays in Discord with the right colours.
+6. Set up sharing in Options > Integrations > Storage, then share a clip. Its link plays in Discord with the right
+   colours.
 7. Record once in HEVC. AV1 is greyed out unless your graphics can record it.
 8. Laptops with two GPUs: say which monitor you record, and Rekodr's choice in Windows' Graphics settings.
+
+## Testing 0.4 on any PC
+1. Scrub the Timeline, set In and Out, press Play, and save. The clip matches what you picked.
+2. Share a clip twice, then delete one in the Library. Its link stops playing.
+3. Uninstall. Nothing of Rekodr is left running, and the done page lists anything that stayed.

@@ -7,10 +7,12 @@ Lines above the first version line are not shown.
 Rekodr keeps recording on its own if its window closes or crashes, and Games only never records the desktop
 A new Timeline: instant scrubbing, Play straight from the buffer, exact In and Out, and waveforms for every track
 Solo or mute each sound track, and Mic Steady keeps your voice at one loudness
+Mic Clean removes background noise with DeepFilterNet
 Timeline colour themes, with each app shown in its own icon's colour
 AV1 recording, opt-in, and AMD graphics cards record H.264 on the GPU
 Monitors on any graphics card can be recorded, and an encoder that fails hands over to the next
 Clips can be kept at 1080p, 720p or 480p, and exact clips save faster
+Change the buffer folder while recording and the footage moves with it; old buffer folders can be saved or deleted
 Clip pages on your own free Cloudflare account: your own link name, links as long as you like
 Your PC keeps no Cloudflare key: uploads go through your own clip pages, and several PCs can share one account
 Sharing stays in Cloudflare's free tier, stops if Cloudflare ever bills you, and with usage stats on tells us why
@@ -26,6 +28,8 @@ Fixed saved clips reading as a variable frame rate in video editors
 Fixed a click at the start of shared clips
 Fixed leftovers after a crash or a full disk, and nothing is recorded before setup is finished
 Fixed recording restarting when the screen locks
+Fixed a deleted clip's link that could still play, and deleting footage now says when a file couldn't be deleted
+Fixed the uninstaller leaving the recorder running, and it now lists anything it couldn't delete
 # 0.3.1
 Recording works when another ffmpeg is installed on the PC
 No recording gaps from mouse use on a still desktop
