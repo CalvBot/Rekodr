@@ -17095,6 +17095,8 @@ TEST(test_recorder_crash)
         if (left_n == sizeof(u32) + sizeof(PendingSave)) ((PendingSave *)(left + sizeof(u32)))->tries = 1;
         put_back();
         T(saves_retry() == 0 && g_app.saving.next_id == before && !path_exists(pend.s) && !g_pending_count);
+        T(!strncmp(g_pending_gave_up, "Couldn't save the clip from ", 28) &&
+          strstr(g_pending_gave_up, ". It's still in the Timeline."));
         free(left);
     }
 

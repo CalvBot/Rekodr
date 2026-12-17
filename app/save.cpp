@@ -3997,6 +3997,7 @@ struct PendingSave {
 static PendingSave g_pending[32];
 static i32         g_pending_count;
 static u8          g_pending_tries; // what the save being queued again had (saves_retry)
+static char        g_pending_gave_up[160]; // the toast's line for the clips given up at the last start
 
 static Path pending_file() { return path_join(g_app.paths.local_dir, L"pending-saves.bin"); }
 
@@ -4179,11 +4180,15 @@ static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, c
     return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, stem, game_exe);
 }
 
+static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
+
 // At the start, once the work folders saves left are gone: the clip saves Rekodr stopped in (pending_load) are
-// queued again, each with what it was asked as. One whose file is there was finished, and one already made again
-// before is given up. How many were queued.
+// queued again, each with what it was asked as, and listed as tried once before it starts. One whose file is
+// there was finished. One already tried (Rekodr stopped in the retry too) is given up with a toast; its footage
+// stays in the buffer. How many were queued.
 static i32 saves_retry()
 {
+    g_pending_gave_up[0] = 0;
     static PendingSave left[COUNT(g_pending)];
     i32 n = 0;
     for (i32 i = 0; i < g_pending_count;) {
@@ -4193,7 +4198,8 @@ static i32 saves_retry()
     }
     if (!n) return 0;
     pending_write();
-    i32 queued = 0;
+    i32 queued = 0, gave_up = 0;
+    char first_hm[16] = {};
     for (i32 i = 0; i < n; i++) {
         const PendingSave &p = left[i];
         char hm[16];
@@ -4207,6 +4213,7 @@ static i32 saves_retry()
         }
         if (p.tries) {
             log_line("save: the clip from %s was cut short again when Rekodr stopped; given up", hm);
+            if (!gave_up++) str_set(first_hm, hm);
             continue;
         }
         g_pending_tries = (u8)(p.tries + 1);
@@ -4216,6 +4223,13 @@ static i32 saves_retry()
         if (id) queued++;
         log_line("save %u: the clip from %s, cut short when Rekodr stopped, is made again", id, hm);
     }
+    if (gave_up == 1)
+        snprintf(g_pending_gave_up, sizeof g_pending_gave_up,
+                 "Couldn't save the clip from %s. It's still in the Timeline.", first_hm);
+    else if (gave_up)
+        snprintf(g_pending_gave_up, sizeof g_pending_gave_up,
+                 "Couldn't save %d clips from %s on. They're still in the Timeline.", gave_up, first_hm);
+    if (gave_up) toast_notice("Clip not saved", g_pending_gave_up, true);
     return queued;
 }
 
