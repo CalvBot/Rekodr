@@ -303,6 +303,24 @@ static R2Job r2_job(u32 id)
 // what is already in the bucket with its page and picture, a custom uploader's file at its DeletionURL. An
 // uploader's upload stopped mid-way leaves nothing; one that finished with no DeletionURL stays there, only no
 // longer given out.
+static void r2_cancel(u32 id);
+
+// Stops every link of the library item `lib_key` still being made or uploaded (r2_cancel): a clip deleted meanwhile
+// never gets a link afterwards
+static void r2_cancel_clip(u64 lib_key)
+{
+    if (!lib_key) return;
+    u32 ids[COUNT(g_r2.jobs)];
+    i32 n = 0;
+    AcquireSRWLockShared(&g_r2.lock);
+    for (i32 i = 0; i < COUNT(g_r2.jobs); i++)
+        if (g_r2.jobs[i].id && g_r2.jobs[i].state < R2_DONE && g_r2.work[i].lib_key == lib_key)
+            ids[n++] = g_r2.jobs[i].id;
+    ReleaseSRWLockShared(&g_r2.lock);
+    for (i32 i = 0; i < n; i++) r2_cancel(ids[i]);
+    if (n) log_line("r2: %d links of a deleted clip stopped", n);
+}
+
 static void r2_cancel(u32 id)
 {
     for (i32 i = 0; i < COUNT(g_r2.jobs); i++) {
@@ -636,6 +654,13 @@ static void r2_on_event(const Event &e)
         r2_removed_here();
         return;
     }
+    if (e.a == R2_EV_UNDELETED) {
+        toast_notice("A link isn't deleted yet",
+                     "Its clip couldn't be deleted from your Cloudflare bucket. " APP_NAME
+                     " keeps trying until it goes.",
+                     true);
+        return;
+    }
     if (e.a == R2_EV_WJOB) {
         bool signing;
         u8 jobs = r2_wjobs(&signing) & (u8)~R2_WJ_RENAME; // the address window speaks for a rename
@@ -786,6 +811,8 @@ static void r2_auto_pause()
 // (the cleanup task) so links whose file went from it outside Rekodr stop counting as live. A link that has expired
 // starts the cleanup within the minute, then not again for 10 minutes if it's still there (its delete failed).
 // A link made R2_DISCORD_AFTER_S ago has what the Worker noted of Discord's fetches read back (R2_T_DISCORD).
+static void r2_deletes_again(i64 now);
+
 static void r2_tick()
 {
     static i64 next, next_check, next_expiry;
@@ -800,6 +827,7 @@ static void r2_tick()
     if (now < next) return;
     next = now + 60ll * 1000000;
     if (!r2_ready()) return;
+    r2_deletes_again(now);
     r2_usage();
     static bool worker_asked;
     if (!worker_asked) {
@@ -1329,7 +1357,8 @@ static i32 r2_history(R2Share *out, i32 max)
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_load_locked();
     i32 n = 0;
-    for (i32 i = g_r2.count - 1; i >= 0 && n < max; i--) out[n++] = g_r2.shares[i];
+    for (i32 i = g_r2.count - 1; i >= 0 && n < max; i--)
+        if (!g_r2.shares[i].deleting) out[n++] = g_r2.shares[i];
     ReleaseSRWLockExclusive(&g_r2.lock);
     return n;
 }
@@ -1344,14 +1373,47 @@ static u32 r2_history_gen()
 }
 
 // Drops a share from the history, deleting it from the bucket first when it's there. An uploader's copy stays
-// there.
+// there. It's hidden at once and listed in links-deleting.txt until its files have gone: one that can't be deleted
+// now (no network, signed out, a full queue) is tried again by r2_tick.
 static void r2_delete(const char *key)
 {
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    i32 i = r2_find_locked(key);
+    bool listed = i >= 0 && g_r2.shares[i].deleting;
+    if (i >= 0) {
+        g_r2.shares[i].deleting = true;
+        g_r2.shares[i].delete_next_us = now_us() + R2_DELETE_AGAIN_US;
+        g_r2.gen++;
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    if (i >= 0 && !listed) r2_deleting_note(key, true);
     R2Task t = {};
     t.kind = R2_T_DELETE;
     str_set(t.key, key);
-    r2_conf(&t.conf);
-    if (!r2_queue(t)) log_line("r2: too many tasks waiting; %s not deleted", key);
+    r2_conf(&t.conf); // without R2 set up its delete fails, and it's tried again once R2 is (r2_tick)
+    if (!r2_queue(t)) log_line("r2: too many tasks waiting; %s deleted later", key);
+}
+
+// Shares asked to be deleted whose files didn't all go (r2_run_delete): each is tried again once its wait is over
+static void r2_deletes_again(i64 now)
+{
+    static char keys[R2_MAX_SHARES][R2_KEY_MAX];
+    i32 n = 0;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    for (i32 i = 0; i < g_r2.count; i++) {
+        R2Share &s = g_r2.shares[i];
+        if (!s.deleting || now < s.delete_next_us) continue;
+        s.delete_next_us = now + R2_DELETE_AGAIN_US; // r2_run_delete sets the wait after a failure
+        str_set(keys[n++], s.key);
+    }
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    for (i32 i = 0; i < n; i++) {
+        R2Task t = {};
+        t.kind = R2_T_DELETE;
+        str_set(t.key, keys[i]);
+        if (!r2_conf(&t.conf) || !r2_queue(t)) break;
+    }
 }
 
 // What the links take up and cost. With R2 set up, Cloudflare's own figures for this month are fetched at most

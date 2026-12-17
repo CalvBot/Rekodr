@@ -65,6 +65,7 @@ enum R2SetupState : u8 {
 };
 
 enum { R2_MAX_SHARES = 1024, R2_KEY_MAX = 48 };
+static const i64 R2_DELETE_AGAIN_US = 600ll * 1000000; // a delete under way isn't queued again for this long
 
 struct R2Job {
     u32     id; // 0 = no such job
@@ -118,6 +119,10 @@ struct R2Share {
     // Not kept in the history:
     bool coming;      // the clip is still uploading (r2_upload_first): its page plays the small copy
     bool moving;      // a pause or resume is running
+    bool deleting;    // asked to be deleted, its files not all out of the bucket yet (links-deleting.txt): hidden
+                      // from the history, and tried again (r2_tick) until they've gone
+    u8   delete_tries;   // failed tries to delete it so far
+    i64  delete_next_us; // when to try again
     i64  plays_today, plays_month, plays_24h; // GET requests for the file (local day, this month, the last 24
                                               // hours), -1 until fetched
     i64  views_month; // GET requests for the link's page this month: one per visit; -1 until fetched or with no page
@@ -170,9 +175,10 @@ static const i64 R2_SINGLE_MAX = 64ll << 20;  // larger files go up in parts (th
 
 enum R2EventKind : u8 { R2_EV_PROBED, R2_EV_JOB, R2_EV_STATUS, R2_EV_SETUP, R2_EV_HISTORY, R2_EV_USAGE,
                          R2_EV_REMOVED, R2_EV_ADDRESS, R2_EV_QUIET, R2_EV_WJOB,
-                         R2_EV_SIGNIN };
+                         R2_EV_SIGNIN, R2_EV_UNDELETED };
 // R2_EV_USAGE's id: 1 when the Worker has just stopped sharing (a toast says why)
 // R2_EV_SIGNIN: the join sign-in found no Worker to join; a full sign-in follows (id: its budget alert)
+// R2_EV_UNDELETED: a link's files couldn't all be deleted from the bucket; it's tried again (r2_run_delete)
 // R2_EV_QUIET's id: what a background setup did; NAME_TAKEN, the name picked in setup was taken and another was used
 enum { R2_QUIET_START, R2_QUIET_DONE, R2_QUIET_FAILED, R2_QUIET_NAME_REFUSED };
 

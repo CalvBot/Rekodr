@@ -375,27 +375,27 @@ static bool r2_make_thumb(const Path &file, const Path &jpg, i32 *w, i32 *h)
 }
 
 // Deletes what a share has in the bucket: the file at `key`, its small copy beside it with `social`, with a page
-// the picture beside it and the page's data, and with `paused` its pause mark (r2_paused_key). Only the file's
-// delete decides; the rest are tried once.
+// the picture beside it and the page's data, and with `paused` its pause mark (r2_paused_key). Each is tried; true
+// only when all of them have gone (one not there counts as gone), so a share is deleted again until nothing is left.
 static bool r2_delete_share(const R2Conf &c, const char *key, bool page, bool social, bool paused = false)
 {
-    if (!r2_delete_object(c, key)) return false;
+    bool ok = r2_delete_object(c, key);
     char k[R2_KEY_MAX];
     if (social) {
         r2_social_key(key, k);
-        r2_delete_object(c, k);
+        ok = r2_delete_object(c, k) && ok;
     }
     if (page) {
         r2_thumb_key(key, k);
-        r2_delete_object(c, k);
+        ok = r2_delete_object(c, k) && ok;
         r2_data_key(key, k);
-        r2_delete_object(c, k);
+        ok = r2_delete_object(c, k) && ok;
     }
     if (paused) {
         r2_paused_key(key, k);
-        r2_delete_object(c, k);
+        ok = r2_delete_object(c, k) && ok;
     }
-    return true;
+    return ok;
 }
 
 // Clears the shares at `plan` (indexes, under the lock when it was made) from the bucket, keeping their entries so

@@ -964,3 +964,115 @@ TEST(test_share_links_rebase)
     str_set(g_app.config.r2_public_url, keep_url);
     g_app.paths = keep;
 }
+
+// A link's delete: each of its files is tried, and the link is gone only once all of them have. One that didn't all
+// go stays hidden from the history, listed in links-deleting.txt to be tried again, through a restart too. A clip
+// deleted while a link of it is being made has that job stopped, so its link never goes out (r2_cancel_clip).
+static struct {
+    const char *fail; // a DELETE whose key holds this answers 500
+    i32         deletes;
+} g_delf;
+
+static u32 del_fake(const char *method, const char *where, const char *, const char *, R2Progress *, char *resp,
+                    i32 cap, char *etag, i32 etag_cap)
+{
+    if (cap) resp[0] = 0;
+    if (etag_cap) etag[0] = 0;
+    if (strcmp(method, "DELETE")) return 500;
+    g_delf.deletes++;
+    return g_delf.fail && strstr(where, g_delf.fail) ? 500 : 204;
+}
+
+TEST(test_r2_delete_pending)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    swprintf(g_app.paths.config_dir.s, MAX_PATH, L"%srekodr-tests-deleting-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.config_dir.s, 0);
+    g_app.paths.local_dir = g_app.paths.config_dir;
+    static R2Share keep_shares[R2_MAX_SHARES];
+    memcpy(keep_shares, g_r2.shares, sizeof keep_shares);
+    i32 keep_count = g_r2.count;
+    bool keep_loaded = g_r2.loaded;
+    g_r2.loaded = true;
+    g_r2.count = 1;
+    R2Share &s = g_r2.shares[0];
+    s = {};
+    str_set(s.key, "rekodr/a/clip.mp4");
+    s.host = HOST_R2;
+    s.version = 1;
+    s.uploaded_us = now_us();
+    s.page_w = 1280, s.page_h = 720;
+    s.social = 1;
+    s.social_w = 640, s.social_h = 360;
+    s.lib_key = 7;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_save_locked();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_net_fake = del_fake;
+    R2Task t = {};
+    t.kind = R2_T_DELETE;
+    str_set(t.key, "rekodr/a/clip.mp4");
+    t.conf = {"acct", "key", "secret", "bucket", "https://clips.example"};
+    static R2Share list[4];
+    static char keys[4][R2_KEY_MAX];
+
+    // The small copy won't go: the clip, the picture and the page data are each tried, and the link stays, hidden
+    g_delf = {};
+    g_delf.fail = "social";
+    r2_run_delete(t);
+    T(g_delf.deletes == 4);
+    T(g_r2.count == 1 && g_r2.shares[0].deleting && g_r2.shares[0].delete_tries == 1);
+    T(g_r2.shares[0].delete_next_us > now_us());
+    T(r2_history(list, COUNT(list)) == 0);
+    T(r2_keys_list(r2_deleting_file(), keys, 4) == 1 && !strcmp(keys[0], "rekodr/a/clip.mp4"));
+
+    // A restart reads it as still to delete
+    g_r2.loaded = false;
+    g_r2.count = 0;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    T(g_r2.count == 1 && g_r2.shares[0].deleting);
+
+    // Tried again with the bucket answering: everything goes, the entry and the list with it
+    g_delf = {};
+    r2_run_delete(t);
+    T(g_delf.deletes == 4);
+    T(g_r2.count == 0);
+    T(r2_keys_list(r2_deleting_file(), keys, 4) == 0);
+    T(GetFileAttributesW(r2_deleting_file().s) == INVALID_FILE_ATTRIBUTES);
+
+    // A listed key whose entry has gone comes off the list at the next load
+    r2_deleting_note("rekodr/z/clip.mp4", true);
+    g_r2.loaded = false;
+    AcquireSRWLockExclusive(&g_r2.lock);
+    r2_load_locked();
+    ReleaseSRWLockExclusive(&g_r2.lock);
+    T(r2_keys_list(r2_deleting_file(), keys, 4) == 0);
+
+    // A clip deleted while a link of it is being made: the job is stopped and its link isn't kept
+    i32 slot = r2_new_job();
+    T(slot >= 0);
+    u32 id = g_r2.jobs[slot].id;
+    g_r2.jobs[slot].state = R2_UPLOADING;
+    g_r2.work[slot].lib_key = 7;
+    r2_cancel_clip(8); // another clip's: nothing
+    T(!g_r2.cancel[slot]);
+    r2_cancel_clip(7);
+    T(g_r2.cancel[slot] == 1);
+    T(!r2_job_end(id, true, "https://clips.example/b", "", "rekodr/b/clip.mp4"));
+    T(r2_job(id).state == R2_FAILED);
+    g_r2.jobs[slot] = {};
+    g_r2.work[slot] = {};
+    g_r2.cancel[slot] = 0;
+
+    r2_net_fake = 0;
+    DeleteFileW(r2_history_file().s);
+    T(test_dir_removed(g_app.paths.config_dir)); // nothing else was left in it
+    memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
+    g_r2.count = keep_count;
+    g_r2.loaded = keep_loaded;
+    g_app.paths = keep;
+}

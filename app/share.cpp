@@ -1334,10 +1334,14 @@ static i32 share_clip_delete_preview(u64 lib_key, char *cant, i32 cap)
     return n;
 }
 
-// Deletes the clip's share files and links (share_clip_delete_preview). The clip itself is the caller's.
+// Deletes the clip's share files and links (share_clip_delete_preview). Shares of it still under way stop first, so
+// none puts a link out after (r2_cancel_clip). The clip itself is the caller's.
 static void share_clip_delete(u64 lib_key)
 {
     if (!lib_key) return;
+    for (ShareJob &j : g_share.jobs)
+        if (j.v.id && j.lib_key == lib_key && j.v.state < SHARE_DONE) share_cancel(j.v.id);
+    r2_cancel_clip(lib_key);
     share_made_load();
     bool changed = false;
     for (i32 i = g_made.count - 1; i >= 0; i--) {

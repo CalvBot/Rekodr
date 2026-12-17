@@ -98,11 +98,23 @@ static i32 r2_history_read(const Path &file, R2Share *out, i32 max)
 static Path r2_history_file() { return path_join(g_app.paths.config_dir, L"shares.tsv"); }
 
 // Under the lock.
+static Path r2_deleting_file();
+static i32 r2_keys_list(const Path &file, char (*keys)[R2_KEY_MAX], i32 max);
+static i32 r2_find_locked(const char *key);
+static void r2_deleting_note(const char *key, bool add);
+
 static void r2_load_locked()
 {
     if (g_r2.loaded) return;
     g_r2.loaded = true;
     g_r2.count = r2_history_read(r2_history_file(), g_r2.shares, R2_MAX_SHARES);
+    static char keys[R2_MAX_SHARES][R2_KEY_MAX];
+    i32 n = r2_keys_list(r2_deleting_file(), keys, R2_MAX_SHARES);
+    for (i32 k = 0; k < n; k++) {
+        i32 i = r2_find_locked(keys[k]);
+        if (i >= 0) g_r2.shares[i].deleting = true; // tried again at the next r2_tick
+        else r2_deleting_note(keys[k], false); // its entry went as it was deleted
+    }
 }
 
 static void r2_save_locked()
@@ -147,19 +159,23 @@ static i32 r2_find_locked(const char *key)
     return -1;
 }
 
-// Links whose clip is still to go up after their small copy and page (r2_upload_first): <config_dir>\links-coming.txt,
-// one key a line. A key still listed at the start was cut off by a crash or a kill (tl_coming_poll).
-static SRWLOCK g_r2_coming_lock = SRWLOCK_INIT;
+// Lists of keys in the settings folder, one key a line:
+// - links-coming.txt: links whose clip is still to go up after their small copy and page (r2_upload_first). A key
+//   still listed at the start was cut off by a crash or a kill (tl_coming_poll).
+// - links-deleting.txt: links asked to be deleted whose files aren't all out of the bucket yet (r2_delete). Their
+//   entries stay in shares.tsv, hidden, and r2_tick tries again until every file has gone.
+static SRWLOCK g_r2_keys_lock = SRWLOCK_INIT;
 
 static Path r2_coming_file() { return path_join(g_app.paths.config_dir, L"links-coming.txt"); }
+static Path r2_deleting_file() { return path_join(g_app.paths.config_dir, L"links-deleting.txt"); }
 
-// The keys listed, at most `max`; returns how many.
-static i32 r2_coming_list(char (*keys)[R2_KEY_MAX], i32 max)
+// The keys `file` lists, at most `max`; returns how many.
+static i32 r2_keys_list(const Path &file, char (*keys)[R2_KEY_MAX], i32 max)
 {
-    AcquireSRWLockShared(&g_r2_coming_lock);
+    AcquireSRWLockShared(&g_r2_keys_lock);
     i64 len = 0;
-    char *text = read_file(r2_coming_file().s, &len);
-    ReleaseSRWLockShared(&g_r2_coming_lock);
+    char *text = read_file(file.s, &len);
+    ReleaseSRWLockShared(&g_r2_keys_lock);
     i32 n = 0;
     for (char *line = text, *next; line && *line && n < max; line = next) {
         next = strchr(line, '\n');
@@ -172,13 +188,12 @@ static i32 r2_coming_list(char (*keys)[R2_KEY_MAX], i32 max)
     return n;
 }
 
-// Lists `key` (add) or takes it off; the file goes when nothing is left in it.
-static void r2_coming_note(const char *key, bool add)
+// Lists `key` in `file` (add) or takes it off; the file goes when nothing is left in it.
+static void r2_keys_note(const Path &file, const char *key, bool add)
 {
     if (!key || !key[0]) return;
     static char keys[R2_MAX_SHARES][R2_KEY_MAX];
-    AcquireSRWLockExclusive(&g_r2_coming_lock);
-    Path file = r2_coming_file();
+    AcquireSRWLockExclusive(&g_r2_keys_lock);
     i64 len = 0;
     char *text = read_file(file.s, &len);
     i32 n = 0;
@@ -208,12 +223,16 @@ static void r2_coming_note(const char *key, bool add)
             if (f && fclose(f)) ok = false;
             if (!ok || !MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) {
                 DeleteFileW(tmp.s);
-                log_line("r2: couldn't note %s in links-coming.txt", key);
+                log_line("r2: couldn't note %s in %ls", key, wcsrchr(file.s, L'\\') + 1);
             }
         }
     }
-    ReleaseSRWLockExclusive(&g_r2_coming_lock);
+    ReleaseSRWLockExclusive(&g_r2_keys_lock);
 }
+
+static i32 r2_coming_list(char (*keys)[R2_KEY_MAX], i32 max) { return r2_keys_list(r2_coming_file(), keys, max); }
+static void r2_coming_note(const char *key, bool add) { r2_keys_note(r2_coming_file(), key, add); }
+static void r2_deleting_note(const char *key, bool add) { r2_keys_note(r2_deleting_file(), key, add); }
 
 // The share a name in the bucket belongs to: its file, its pause mark (r2_paused_key), and with a page, the page and
 // picture.

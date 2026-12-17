@@ -1976,6 +1976,24 @@ static void library_window_shown(bool shown)
 static u64 g_lib_folder_bytes;
 static void bytes_text(i64 bytes, char *out, i32 cap); // options.cpp
 
+// The selection's delete (lib_items_delete) under way: each video's files go on a thread of their own; on
+// LIB_EV_DELETED the share copies and links of those that went go too, and the job is freed.
+struct LibDeleteJob {
+    Path *files; // LIB_ITEM_FILES a video: lib_item_files, empty paths after
+    u64  *keys;  // each video's library key
+    bool *went;  // each video's files went (set by lib_delete_thread)
+    i32   count; // videos
+};
+static LibDeleteJob *g_lib_delete_job; // the one running
+
+static void lib_delete_job_free(LibDeleteJob *job)
+{
+    free(job->files);
+    free(job->keys);
+    free(job->went);
+    free(job);
+}
+
 static void library_on_event(const Event &e)
 {
     Library &lib = g_app.library;
@@ -1999,6 +2017,12 @@ static void library_on_event(const Event &e)
     case LIB_EV_DELETED: {
         i32 all = (i32)(e.b >> 32), gone = (i32)(e.b & 0xffffffff);
         lib.deleting = false;
+        if (LibDeleteJob *job = g_lib_delete_job) { // the share copies and links of those that went go too
+            g_lib_delete_job = 0;
+            for (i32 i = 0; i < job->count; i++)
+                if (job->went[i]) share_clip_delete(job->keys[i]);
+            lib_delete_job_free(job);
+        }
         if (gone == all) lib_message(false, "%d %s went to the Recycle Bin", gone, lib_noun(gone));
         else lib_message(true, "%d of %d %s couldn't be deleted", all - gone, all, lib_noun(all));
         library_rescan();
@@ -5080,11 +5104,7 @@ static void lib_sel_set_game(const GamePickRow &r)
 }
 
 // Deleting the selection: each file (and its edit) goes to the Recycle Bin on a thread of its own, then the grid
-// is scanned again once.
-struct LibDeleteJob {
-    Path *files; // LIB_ITEM_FILES a video: lib_item_files, empty paths after
-    i32   count; // videos
-};
+// is scanned again once (LibDeleteJob).
 
 static DWORD WINAPI lib_delete_thread(void *arg)
 {
@@ -5094,7 +5114,8 @@ static DWORD WINAPI lib_delete_thread(void *arg)
     for (i32 i = 0; i < job->count; i++) {
         int r = lib_recycle_files(job->files + LIB_ITEM_FILES * i, LIB_ITEM_FILES, 0,
                                   lib_undo_flag() | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
-        if (r == 0) gone++;
+        job->went[i] = r == 0;
+        if (job->went[i]) gone++;
         else log_line("library: a file didn't go to the Recycle Bin (%d)", r);
     }
     CoUninitialize();
@@ -5102,8 +5123,6 @@ static DWORD WINAPI lib_delete_thread(void *arg)
     e.kind = EV_LIBRARY;
     e.a = LIB_EV_DELETED;
     e.b = ((i64)job->count << 32) | gone;
-    free(job->files);
-    free(job);
     event_post(e);
     return 0;
 }
@@ -5115,6 +5134,8 @@ static bool lib_items_delete(const i32 *idx, i32 n)
     if (n == 0 || lib.deleting) return false;
     LibDeleteJob *job = (LibDeleteJob *)calloc(1, sizeof *job);
     job->files = (Path *)calloc(LIB_ITEM_FILES * n, sizeof(Path));
+    job->keys = (u64 *)calloc(n, sizeof(u64));
+    job->went = (bool *)calloc(n, sizeof(bool));
     job->count = n;
     player_close(&lib.hover);
     for (i32 i = 0; i < n; i++) {
@@ -5122,19 +5143,20 @@ static bool lib_items_delete(const i32 *idx, i32 n)
         Path *files = job->files + LIB_ITEM_FILES * i;
         for (i32 k = 0, count = lib_item_files(it, files); k < count; k++)
             if (lib.player.open && !wcscmp(lib.player.path.s, files[k].s)) library_close_player();
-        share_clip_delete(it.key); // its share copies and links
+        job->keys[i] = it.key; // its share copies and links go once it has (LIB_EV_DELETED)
     }
     log_line("library: deleting %d %s", n, lib_noun(n));
     lib_message(false, "Deleting %d %s...", n, lib_noun(n));
     lib.deleting = true;
+    g_lib_delete_job = job;
     HANDLE t = CreateThread(0, 0, lib_delete_thread, job, 0, 0);
     if (t) {
         CloseHandle(t);
         return true;
     }
     lib.deleting = false;
-    free(job->files);
-    free(job);
+    g_lib_delete_job = 0;
+    lib_delete_job_free(job);
     lib_message(true, "Couldn't delete them");
     return false;
 }

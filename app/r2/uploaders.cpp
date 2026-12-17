@@ -430,6 +430,8 @@ static void r2_run_uploader(const R2Task &t)
     r2_post(R2_EV_HISTORY, 0);
 }
 
+// Deletes a share: its files from the bucket, then its entry. One whose files don't all go stays listed in
+// links-deleting.txt, hidden, and is tried again later (r2_tick); its first failure is said (R2_EV_UNDELETED).
 static void r2_run_delete(const R2Task &t)
 {
     if (t.undo[0]) up_get(t.undo);
@@ -439,10 +441,25 @@ static void r2_run_delete(const R2Task &t)
     bool remote = i >= 0 && r2_in_bucket(g_r2.shares[i]);
     bool page = i >= 0 && g_r2.shares[i].page_w > 0, social = i >= 0 && g_r2.shares[i].social == 1;
     bool paused = i >= 0 && g_r2.shares[i].paused != 0;
+    bool listed = i >= 0 && g_r2.shares[i].deleting;
+    if (i >= 0) g_r2.shares[i].deleting = true;
     ReleaseSRWLockExclusive(&g_r2.lock);
     if (i < 0) return;
+    if (!listed) r2_deleting_note(t.key, true);
     if (remote && !r2_delete_share(t.conf, t.key, page, social, paused)) {
-        event_post_text(EV_LOG, "Couldn't delete the clip from the bucket");
+        static const i64 wait_s[] = {60, 300, 900, 3600};
+        bool first = false;
+        AcquireSRWLockExclusive(&g_r2.lock);
+        i = r2_find_locked(t.key);
+        if (i >= 0) {
+            R2Share &s = g_r2.shares[i];
+            first = !s.delete_tries;
+            if (s.delete_tries < 255) s.delete_tries++;
+            s.delete_next_us = now_us() + wait_s[ImMin((i32)s.delete_tries, (i32)COUNT(wait_s)) - 1] * 1000000;
+        }
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        log_line("r2: %s not all deleted from the bucket; tried again later", t.key);
+        if (first) r2_post(R2_EV_UNDELETED, 0);
         return;
     }
     AcquireSRWLockExclusive(&g_r2.lock);
@@ -450,5 +467,6 @@ static void r2_run_delete(const R2Task &t)
     if (i >= 0) r2_drop_locked(i);
     r2_save_locked();
     ReleaseSRWLockExclusive(&g_r2.lock);
+    r2_deleting_note(t.key, false);
     r2_post(R2_EV_HISTORY, 0);
 }
