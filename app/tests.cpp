@@ -8337,6 +8337,8 @@ TEST(test_session_change_game)
         T(session_save(r) && g_save_q.count == 2 && !g_save_q.items[1].game_exe[0]);
     }
     g_save_q.count = 0;
+    g_pending_count = 0; // its clips were never made: not left to be made again
+    pending_write();
     g_save_q.thread = 0;
     g_app.saving = keep_saving;
     memset(&ss, 0, sizeof ss);
@@ -8367,6 +8369,8 @@ TEST(test_save_lanes)
     save_cancel(copy);
     T(g_share_q.count == 1 && g_save_q.count == 2 && save_view(copy)->state == SAVE_CANCELLED);
     g_save_q.count = g_share_q.count = 0;
+    g_pending_count = 0; // its clips were never made: not left to be made again
+    pending_write();
     g_save_q.thread = g_share_q.thread = 0;
     g_app.saving = keep_saving;
 }
@@ -17015,6 +17019,61 @@ TEST(test_recorder_crash)
                 printf("test_recorder_crash: audio %d runs %.3f-%.3f s, the video %.3f-%.3f s\n", i, as[i][0], as[i][1],
                        vs[0], vs[1]);
         }
+    }
+
+    // Rekodr killed mid-save: pending-saves.bin as the save left it while running (taken then, put back after),
+    // and the clip it was making gone. At the next start the clip is made again, with its name, under the same
+    // file name; the list is empty after. Cut short a second time, it's given up.
+    {
+        Path pend = pending_file();
+        T(!g_pending_count && !path_exists(pend.s)); // the save above, done, isn't listed
+        u32 again = save_range(killed_us - 2000000, again_us + 1500000, SAVE_CLIP, "crash kill");
+        T(again != 0 && path_exists(pend.s));
+        if (again) save_view(again)->quiet = true;
+        T(pump(30000, [&] { SaveJobView *w = save_view(again); return w && w->state >= SAVE_RUNNING; }));
+        char *left = 0;
+        size_t left_n = 0;
+        {
+            FILE *r = _wfopen(pend.s, L"rb");
+            if (r) {
+                fseek(r, 0, SEEK_END);
+                left_n = (size_t)ftell(r);
+                fseek(r, 0, SEEK_SET);
+                left = (char *)malloc(left_n);
+                if (left && fread(left, 1, left_n, r) != left_n) left_n = 0;
+                fclose(r);
+            }
+        }
+        T(left && left_n == sizeof(u32) + sizeof(PendingSave));
+        T(pump(60000, [&] { SaveJobView *w = save_view(again); return w && w->state >= SAVE_DONE; }));
+        SaveJobView *w = save_view(again);
+        T(w && w->state == SAVE_DONE && !path_exists(pend.s));
+        Path made = {};
+        if (w) utf8_to_wide(w->path, made.s, MAX_PATH);
+        T(made.s[0] && DeleteFileW(made.s));
+        auto put_back = [&] {
+            FILE *o = _wfopen(pend.s, L"wb");
+            if (o) fwrite(left, 1, left_n, o), fclose(o);
+        };
+        put_back();
+        T(saves_retry() == 1);
+        u32 retried = g_app.saving.next_id;
+        SaveJobView *rv = save_view(retried);
+        T(rv && rv->kind == SAVE_CLIP && rv->from_us == killed_us - 2000000 && !strcmp(rv->name, "crash kill"));
+        if (rv) rv->quiet = true;
+        T(path_exists(pend.s)); // listed again while it's made, now as tried once
+        T(pump(60000, [&] { SaveJobView *x = save_view(retried); return x && x->state >= SAVE_DONE; }));
+        rv = save_view(retried);
+        Path remade = {};
+        if (rv) utf8_to_wide(rv->path, remade.s, MAX_PATH);
+        T(rv && rv->state == SAVE_DONE && !_wcsicmp(made.s, remade.s));
+        T(path_exists(made.s) && !path_exists(pend.s));
+        // Tried once and cut short again: given up
+        if (left_n == sizeof(u32) + sizeof(PendingSave)) ((PendingSave *)(left + sizeof(u32)))->tries = 1;
+        put_back();
+        u32 before = g_app.saving.next_id;
+        T(saves_retry() == 0 && g_app.saving.next_id == before && !path_exists(pend.s));
+        free(left);
     }
 
     // A recorder that hangs (suspended here) is ended after 5 s and a new one records

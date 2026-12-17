@@ -1486,7 +1486,9 @@ static void timeline_tick()
         }
     }
     if (!started || (shown && !was_shown)) adv_cam_sweep();
+    static bool retried;
     if (!work_swept) work_swept = save_sweep_work();
+    if (work_swept && !retried) retried = true, saves_retry(); // then the clips a crash cut short are made again
     started = true;
     was_shown = shown;
     if (!tl_visible()) {

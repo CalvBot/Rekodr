@@ -3980,6 +3980,53 @@ static bool save_job_held(u32 id)
 
 static void save_cancel(u32 id);
 
+// The clip saves of the buffer queued or running, in <local_dir>\pending-saves.bin from when each is queued until it
+// ends (the size of a PendingSave, then the records). Main's thread only. A save still listed at the next start was
+// cut short when Rekodr stopped, and saves_retry makes it again, once: one cut short again is given up, as it may be
+// what stops Rekodr.
+struct PendingSave {
+    u32       id;    // the job's, in this run
+    u8        tries; // starts it was already cut short in
+    i64       from_us, to_us;
+    char      name[256], stem[256], game_exe[64];
+    Path      buffer_dir;
+    ClipAudio audio;
+    bool      exact;
+};
+static PendingSave g_pending[32];
+static i32         g_pending_count;
+static u8          g_pending_tries; // what the save being queued again had (saves_retry)
+
+static Path pending_file() { return path_join(g_app.paths.local_dir, L"pending-saves.bin"); }
+
+static void pending_write()
+{
+    Path f = pending_file(), tmp = path_join(g_app.paths.local_dir, L"pending-saves.bin.tmp");
+    if (!g_pending_count) {
+        DeleteFileW(f.s);
+        return;
+    }
+    FILE *o = _wfopen(tmp.s, L"wb");
+    u32 size = sizeof(PendingSave);
+    bool ok = o && fwrite(&size, sizeof size, 1, o) == 1 &&
+              fwrite(g_pending, sizeof g_pending[0], g_pending_count, o) == (size_t)g_pending_count;
+    if (o && fclose(o)) ok = false;
+    if (!ok || !MoveFileExW(tmp.s, f.s, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp.s);
+        log_line("save: couldn't note the saves under way (%d)", (int)GetLastError());
+    }
+}
+
+static void pending_drop(u32 id)
+{
+    for (i32 i = 0; i < g_pending_count; i++) {
+        if (g_pending[i].id != id) continue;
+        g_pending[i] = g_pending[--g_pending_count];
+        pending_write();
+        return;
+    }
+}
+
 // Queues a save of the wall-clock range [from_us, to_us]: a clip into Clips\<year>, or a session into
 // Sessions\<year>. An empty `name` names it after the game played most. It reads `buffer`, a session's footage
 // folder, or by default the recorder's buffer folder. Its sound is `audio`, by default Options' Clip audio. Returns the
@@ -4040,6 +4087,16 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     }
     if (game_exe) str_set(r->game_exe, game_exe);
     if (edit) r->edit = *edit;
+    if (kind == SAVE_CLIP && g_pending_count < COUNT(g_pending)) {
+        PendingSave &p = g_pending[g_pending_count++];
+        p = {};
+        p.id = r->id, p.tries = g_pending_tries, p.from_us = from_us, p.to_us = to_us;
+        str_set(p.name, r->name);
+        str_set(p.stem, r->stem);
+        str_set(p.game_exe, r->game_exe);
+        p.buffer_dir = r->buffer_dir, p.audio = r->audio, p.exact = exact;
+        pending_write();
+    }
     SaveSettings *s = &q.settings;
     s->save_dir = c.save_dir;
     s->work_dir = g_app.paths.local_dir;
@@ -4092,6 +4149,41 @@ static u32 save_range(i64 from_us, i64 to_us, SaveKind kind, const char *name, c
         return 0;
     }
     return save_queue(kind, from_us, to_us, name, 0, buffer, audio, exact, stem, game_exe);
+}
+
+// At the start, once the work folders saves left are gone: the clip saves Rekodr stopped in (pending-saves.bin) are
+// queued again, each with what it was asked as; one already made again before is given up. How many were queued.
+static i32 saves_retry()
+{
+    Path f = pending_file();
+    FILE *in = _wfopen(f.s, L"rb");
+    if (!in) return 0;
+    static PendingSave left[COUNT(g_pending)];
+    u32 size = 0;
+    i32 n = 0;
+    if (fread(&size, sizeof size, 1, in) == 1 && size == sizeof(PendingSave))
+        n = (i32)fread(left, sizeof left[0], COUNT(left), in);
+    else log_line("save: pending-saves.bin isn't this build's; the saves in it aren't made again");
+    fclose(in);
+    DeleteFileW(f.s);
+    i32 queued = 0;
+    for (i32 i = 0; i < n; i++) {
+        const PendingSave &p = left[i];
+        char hm[16];
+        SYSTEMTIME t = local_time(p.from_us);
+        fmt_hm(t, hm, sizeof hm, true);
+        if (p.tries) {
+            log_line("save: the clip from %s was cut short again when Rekodr stopped; given up", hm);
+            continue;
+        }
+        g_pending_tries = (u8)(p.tries + 1);
+        u32 id = save_range(p.from_us, p.to_us, SAVE_CLIP, p.name, &p.buffer_dir, &p.audio, p.exact,
+                            p.stem[0] ? p.stem : 0, p.game_exe[0] ? p.game_exe : 0);
+        g_pending_tries = 0;
+        if (id) queued++;
+        log_line("save %u: the clip from %s, cut short when Rekodr stopped, is made again", id, hm);
+    }
+    return queued;
 }
 
 // Queues a Share's (SAVE_SHARE) or a link's (SAVE_LINK) copy of [from_us, to_us] of the buffer (the recorder's, or
@@ -4612,6 +4704,7 @@ static void save_on_event(const Event &e)
 {
     u32 id = (u32)(e.b & 0xffffffff);
     i64 value = e.b >> 32;
+    if (e.a >= SAVE_EV_DONE) pending_drop(id); // ended, one way or another: not to be made again
     SaveJobView *v = save_view(id);
     if (!v) return;
     if (v->kind == SAVE_RENDER && e.a >= SAVE_EV_DONE) {
