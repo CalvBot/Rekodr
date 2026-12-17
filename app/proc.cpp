@@ -330,27 +330,29 @@ static u32 process_parent(u32 pid)
 
 // ShellExecute's "open" on a thread of its own, so a click never waits on Explorer or the shell, which can take
 // seconds. `make_dir` makes the folder `file` first. A failure is logged.
-struct ShellOpen { wchar_t file[MAX_PATH * 2], args[MAX_PATH * 2]; bool make_dir; };
+struct ShellOpen { wchar_t file[MAX_PATH * 2], args[MAX_PATH * 2]; bool make_dir, asked; };
 
 static DWORD WINAPI shell_open_thread(void *arg)
 {
     ShellOpen *o = (ShellOpen *)arg;
     CoInitializeEx(0, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (o->make_dir) CreateDirectoryW(o->file, 0);
-    INT_PTR r = shell_execute(o->file, o->args[0] ? o->args : 0, 0, SW_SHOWNORMAL);
+    INT_PTR r = shell_execute(o->file, o->args[0] ? o->args : 0, 0, SW_SHOWNORMAL, o->asked);
     if (r <= 32) log_line("couldn't open %ls (%d)", o->file, (int)r);
     CoUninitialize();
     free(o);
     return 0;
 }
 
-static void shell_open(const wchar_t *file, const wchar_t *args = 0, bool make_dir = false)
+// `asked`: it goes on with something the user started (shell_execute)
+static void shell_open(const wchar_t *file, const wchar_t *args = 0, bool make_dir = false, bool asked = false)
 {
     ShellOpen *o = (ShellOpen *)calloc(1, sizeof(ShellOpen));
     if (!o) return;
     wcsncpy_s(o->file, file, _TRUNCATE);
     if (args) wcsncpy_s(o->args, args, _TRUNCATE);
     o->make_dir = make_dir;
+    o->asked = asked;
     HANDLE t = CreateThread(0, 0, shell_open_thread, o, 0, 0);
     if (t) CloseHandle(t);
     else free(o);

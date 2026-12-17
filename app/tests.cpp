@@ -4365,6 +4365,13 @@ TEST(test_watch_scan)
         Path gone = {};
         swprintf(gone.s, MAX_PATH, L"%srekodr-test-gone-%u.mp4", temp, GetCurrentProcessId());
         T(test_silent() && shell_execute(gone.s, 0, 0, SW_SHOWNORMAL) == 33);
+        { // off screen, not even what the user asked for opens (a sign-in's page)
+            char was[16] = {};
+            bool had = GetEnvironmentVariableA("REKODR_MONITOR", was, sizeof was) > 0;
+            SetEnvironmentVariableA("REKODR_MONITOR", "off");
+            T(shell_execute(L"https://dash.cloudflare.com/oauth2/auth", 0, 0, SW_SHOWNORMAL, true) == 33);
+            SetEnvironmentVariableA("REKODR_MONITOR", had ? was : 0);
+        }
         // REKODR_SOUND=1 (the dev window): only a sound the user starts there is heard, never an event's, and not
         // from a process whose window isn't in front (this one has none) or while a driven test runs
         SetEnvironmentVariableA("REKODR_SOUND", "1");

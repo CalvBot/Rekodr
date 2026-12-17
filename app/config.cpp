@@ -61,16 +61,17 @@ static RECT off_screen_area()
 }
 
 // ShellExecute's "open", but an off-screen test copy only logs it and answers as if it opened, and any other test
-// copy opens only folders unless the user asked just now (sound_by_user): a player, a browser or an editor could
-// make a sound
-static INT_PTR shell_execute(const wchar_t *file, const wchar_t *args, const wchar_t *dir, int show)
+// copy opens only folders unless the user asked: just now (sound_by_user), or `asked` for an open that goes on
+// with something the user started (a Cloudflare sign-in's pages): a player, a browser or an editor could make a
+// sound
+static INT_PTR shell_execute(const wchar_t *file, const wchar_t *args, const wchar_t *dir, int show, bool asked = false)
 {
     if (off_screen()) {
         log_line("off screen: not opening %ls", file);
         return 33;
     }
     DWORD attr = GetFileAttributesW(file);
-    if (!sound_by_user() && (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))) {
+    if (!asked && !sound_by_user() && (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))) {
         log_line("test copy, silent: not opening %ls", file);
         return 33;
     }

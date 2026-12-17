@@ -33,7 +33,6 @@
 #include <windns.h>
 #pragma comment(lib, "dnsapi.lib")
 
-static void open_url(const char *url); // setup.cpp
 static void evi_key_of_marker(const char *detail, char *out, i32 cap); // evicons.cpp
 static i32 evi_svg(const char *key, char *out, i32 cap);                // evicons.cpp
 static bool evi_key_at(i32 i, char *out, i32 cap);                    // evicons.cpp

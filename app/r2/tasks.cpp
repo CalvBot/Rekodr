@@ -613,9 +613,14 @@ static DWORD WINAPI r2_signin_thread(void *)
         WSACleanup();
         return 0;
     }
-    // Opened here, not on the UI thread, so the waiting state shows at once
+    // Opened here, not on the UI thread, so the waiting state shows at once. Every sign-in is one the user started
+    // (a button, or the full sign-in a join's goes on to), so a test copy opens its page even when the click was a
+    // while ago
     CoInitializeEx(0, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    open_url(g_r2.signin.url);
+    wchar_t url[COUNT(g_r2.signin.url)];
+    utf8_to_wide(g_r2.signin.url, url, COUNT(url));
+    shell_open(url, 0, false, true);
+    log_line("opened %s", g_r2.signin.url);
     CoUninitialize();
     i64 start = now_us(), deadline = start + CF_SIGNIN_WAIT_US;
     bool hinted = false;
