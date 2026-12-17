@@ -631,6 +631,7 @@ struct P2pShare {
     bool         closing; // the link is ending: no receiver joins any more
     volatile LONG made;   // the signaller answered this connection's make: what is sent now reaches it
     volatile LONG over;   // the link is over: it expired or was stopped (the signaller said "over")
+    bool         stop_said; // stop went out on this connection (p2p_share_say_stop); a new "made" clears it
     bool         over_pins; // and it said why: too many wrong PINs
 };
 
@@ -750,19 +751,21 @@ static void p2p_share_code(P2pShare *s, char *out, i32 cap)
 static void p2p_share_hello(P2pShare *s)
 {
     InterlockedExchange(&s->made, 0);
-    if (!s->make) return;
-    char code[40], owner[65];
-    p2p_share_code(s, code, sizeof code);
-    u8 d[32];
-    if (code[0]) memcpy(d, s->link.owner, 32);
-    else sha256(s->link.owner, 32, d);
-    hex_of(d, 32, owner);
-    SecureZeroMemory(d, sizeof d);
-    size_t cap = strlen(s->make) + 128;
-    char *msg = (char *)malloc(cap);
-    if (msg) snprintf(msg, cap, "{\"t\":\"make\",\"%s\":\"%s\",%s", code[0] ? "secret" : "owner", owner, s->make);
-    SecureZeroMemory(owner, sizeof owner);
     AcquireSRWLockExclusive(&s->lock);
+    char *msg = 0;
+    if (s->make) {
+        char owner[65];
+        u8 d[32];
+        bool code = s->link.code[0] != 0;
+        if (code) memcpy(d, s->link.owner, 32);
+        else sha256(s->link.owner, 32, d);
+        hex_of(d, 32, owner);
+        SecureZeroMemory(d, sizeof d);
+        size_t cap = strlen(s->make) + 128;
+        msg = (char *)malloc(cap);
+        if (msg) snprintf(msg, cap, "{\"t\":\"make\",\"%s\":\"%s\",%s", code ? "secret" : "owner", owner, s->make);
+        SecureZeroMemory(owner, sizeof owner);
+    }
     for (i32 i = 0; i < s->in_count; i++) free(s->in[i]);
     s->in_count = 0;
     char **q = s->out;
@@ -789,13 +792,14 @@ static void p2p_share_handle(P2pShare *s, const char *text)
     if (!strcmp(t, "made")) {
         char code[40];
         char e[24];
-        if (p2p_json_text(text, "code", code, sizeof code)) {
-            AcquireSRWLockExclusive(&s->lock); // the line reads it (p2p_share_code)
-            str_set(s->link.code, code);
-            ReleaseSRWLockExclusive(&s->lock);
-        }
-        s->link.expires = json_field(text, "expires", e, sizeof e) ? _atoi64(e) : 0;
+        bool got = p2p_json_text(text, "code", code, sizeof code);
+        i64 expires = json_field(text, "expires", e, sizeof e) ? _atoi64(e) : 0;
+        AcquireSRWLockExclusive(&s->lock); // the line and the window read them (p2p_share_code)
+        if (got) str_set(s->link.code, code);
+        s->link.expires = expires;
+        ReleaseSRWLockExclusive(&s->lock);
         s->bad = 0;
+        s->stop_said = false;
         InterlockedExchange(&s->made, 1);
         return;
     }
@@ -902,20 +906,35 @@ static i64 p2p_share_sent(const P2pShare *s)
     return n;
 }
 
-// Stop sharing: tells the signaller the link ends and closes every connection
-static void p2p_share_stop(P2pShare *s)
+// Stop sharing: closes every connection and tells the signaller the link ends. The signaller answers "over" (and
+// ignores stop on a connection whose make it hasn't answered), so the caller says it again on each new connection
+// until then. The share stays as it is for its line; p2p_share_free after the line ended.
+static void p2p_share_say_stop(P2pShare *s)
+{
+    s->closing = true;
+    for (i32 i = 0; i < P2P_RECEIVERS_MAX; i++)
+        if (s->rx[i]) p2p_rx_free(s->rx[i]), s->rx[i] = 0;
+    AcquireSRWLockExclusive(&s->lock);
+    for (i32 i = 0; i < s->out_count; i++) free(s->out[i]); // signalling for connections now closed
+    s->out_count = 0;
+    ReleaseSRWLockExclusive(&s->lock);
+    s->stop_said = true;
+    if (s->signal) s->signal(s->ctx, "{\"t\":\"stop\"}");
+}
+
+// Frees what the share holds and forgets its link; its line has ended (p2p_line_end), or it never had one
+static void p2p_share_free(P2pShare *s)
 {
     for (i32 i = 0; i < P2P_RECEIVERS_MAX; i++)
         if (s->rx[i]) p2p_rx_free(s->rx[i]), s->rx[i] = 0;
     AcquireSRWLockExclusive(&s->lock);
     for (i32 i = 0; i < s->in_count; i++) free(s->in[i]);
-    for (i32 i = 0; i < s->out_count; i++) free(s->out[i]); // signalling for connections now closed
+    for (i32 i = 0; i < s->out_count; i++) free(s->out[i]);
     s->in_count = s->out_count = 0;
-    ReleaseSRWLockExclusive(&s->lock);
-    if (s->signal) s->signal(s->ctx, "{\"t\":\"stop\"}");
     SecureZeroMemory(&s->link, sizeof s->link);
     free(s->make);
     s->make = 0;
+    ReleaseSRWLockExclusive(&s->lock);
 }
 
 // --- How strict this PC's network is ---------------------------------------------------------------------------------
@@ -1204,7 +1223,7 @@ static void p2p_line_tick(P2pLine *l)
     p2p_line_say(l, "ping");
 }
 
-// Closes the line; the share says nothing more after this. A share that stops says so (p2p_share_stop) before.
+// Closes the line; the share says nothing more after this. A share that stops says so (p2p_share_say_stop) before.
 static void p2p_line_end(P2pLine *l)
 {
     InterlockedExchange(&l->stop, 1);

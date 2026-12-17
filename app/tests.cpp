@@ -17116,8 +17116,12 @@ TEST(test_p2p_share)
     g.locked = false;
     g.expires = _time64(0) - 1;
     T(!strcmp(test_sig_from_page(&g, msg), "expired"));
-    p2p_share_stop(&s);
-    T(g.stopped && !s.link.code[0]);
+    p2p_share_say_stop(&s);
+    T(g.stopped && s.closing && s.stop_said && s.link.code[0]);
+    p2p_share_handle(&s, "{\"t\":\"made\"}"); // a new connection's made: raw_thread says stop again on it
+    T(!s.stop_said);
+    p2p_share_free(&s);
+    T(!s.link.code[0] && !s.make);
 
     for (i32 i = 0; i < g.page_count; i++) free(g.page[i]);
     for (i32 i = 0; i < p.n; i++) free(p.q[i].text);
@@ -17287,7 +17291,7 @@ TEST(test_p2p_line)
     t0 = GetTickCount64();
     while (!g.pings && GetTickCount64() - t0 < 5000) Sleep(10);
     T(g.pings == 1);
-    p2p_share_stop(&s);
+    p2p_share_say_stop(&s);
     t0 = GetTickCount64();
     while (!g.stops && GetTickCount64() - t0 < 5000) Sleep(10);
     T(g.stops == 1);
@@ -17296,6 +17300,7 @@ TEST(test_p2p_line)
     WaitForSingleObject(l.thread, 5000);
     T(s.over && g.connections == 2); // over: the line doesn't come back
     p2p_line_end(&l);
+    p2p_share_free(&s);
     closesocket(g.listen);
     WaitForSingleObject(th, 5000);
     CloseHandle(th);
@@ -17482,7 +17487,7 @@ TEST(test_raw_footage)
     raw_file_deleted(paths[3].s);
     T(g_raw.items[3].ending == RAW_END_DELETED && !g_raw.items[0].ending);
     for (RawShare &r : g_raw.items) // what raw_thread does once each line is up
-        if (r.ending) raw_end_locked(r, false, r.ending);
+        if (r.ending) raw_end_locked(r, r.ending);
     T(g_raw.ended_count == 3 && g_raw.items[0].state == RAW_LIVE && !g_raw.items[1].id);
     T(g_raw.ended[0].why == RAW_END_DELETED && !strcmp(g_raw.ended[0].name, "deleted.mp4"));
     raw_view_publish_locked();

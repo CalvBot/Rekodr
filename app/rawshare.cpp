@@ -83,8 +83,10 @@ struct RawShare {
     bool     line_on;
     i32      done_logged; // downloads the log has been told of
     RawEnd   ending;      // its footage went: the link ends, at the signaller too, once it answered the make
-    bool     stopping;    // the player stopped it: the signaller hears stop once it answered the make
+    bool     stopping;    // the player stopped it: the signaller hears stop on each connection until it says over
     bool     closing;     // raw_thread is closing its line without g_raw.lock: nothing else touches it
+    i64      sent;        // bytes sent, receivers that downloaded it and those downloading now, as raw_thread last
+    i32      done, sending; // saw them: the receivers are its own (the window reads these)
 };
 enum { RAW_REFUSED_MAX = 5 }; // makes refused in a row on coming back to a link before it ends
 
@@ -155,9 +157,15 @@ static void raw_save_locked()
     size_t cap = RAW_MAX * 8192 + RAW_ENDED_MAX * 1200 + 64, n = 0;
     char *text = (char *)calloc(1, cap);
     if (!text) return;
-    for (const RawShare &r : g_raw.items) {
-        if (r.state < RAW_OPENING || r.state > RAW_LIVE || r.closing || !r.share.link.code[0]) continue;
+    for (RawShare &r : g_raw.items) {
+        if (r.state < RAW_OPENING || r.state > RAW_LIVE || r.closing) continue;
         const P2pLink &l = r.share.link;
+        char code[40];
+        AcquireSRWLockShared(&r.share.lock); // the code and expiry come in while raw_thread steps it
+        str_set(code, l.code);
+        i64 expires = l.expires;
+        ReleaseSRWLockShared(&r.share.lock);
+        if (!code[0]) continue;
         char salt[33], owner[65], end[8], cert[1100], key[600], files[P2P_FILES_MAX * 800] = "";
         hex_of(l.salt, 16, salt);
         hex_of(l.owner, 32, owner);
@@ -172,7 +180,7 @@ static void raw_save_locked()
             k += snprintf(files + k, sizeof files - k, "%s%s|%s|%lld", i ? "*" : "", path, r.files[i].name,
                           r.files[i].size);
         }
-        n += snprintf(text + n, cap - n, "%s\t%lld\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", l.code, l.expires,
+        n += snprintf(text + n, cap - n, "%s\t%lld\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", code, expires,
                       l.days, l.pin[0] ? l.pin : "-", salt, owner, end, r.name, files, cert, key);
         SecureZeroMemory(owner, sizeof owner);
     }
@@ -205,7 +213,7 @@ static void raw_save_locked()
     free(text);
 }
 
-static void raw_end_locked(RawShare &r, bool tell, RawEnd why);
+static void raw_end_locked(RawShare &r, RawEnd why);
 
 // Reads the links kept, as live shares whose lines open once the thread runs; the caller holds g_raw.lock
 static void raw_load_locked()
@@ -291,7 +299,7 @@ static void raw_load_locked()
         // one that expired while Rekodr was closed is kept as ended; one that can't be read is dropped
         bool told = r->stopping || r->ending; // still to tell the signaller: its line comes back for that
         if (r->file_count && l.expires && l.expires <= now)
-            raw_end_locked(*r, false, told ? r->ending : RAW_END_EXPIRED);
+            raw_end_locked(*r, told ? r->ending : RAW_END_EXPIRED);
         else if (r->file_count && p2p_cert_load(&l.cert)) r->state = RAW_OPENING;
         else SecureZeroMemory(r, sizeof *r);
     }
@@ -351,12 +359,14 @@ static void raw_view_publish_locked()
             x.save_progress = sv ? sv->progress : 0;
         }
         if (r.state >= RAW_OPENING && r.state <= RAW_LIVE) {
+            AcquireSRWLockShared(&r.share.lock); // the code and expiry come in while raw_thread steps it
             p2p_link_url(r.share.link, x.url, sizeof x.url);
-            str_set(x.pin, r.share.link.pin);
             x.expires = r.share.link.expires;
-            x.sent = p2p_share_sent(&r.share);
-            x.done = r.share.done;
-            x.sending = r.share.sending;
+            ReleaseSRWLockShared(&r.share.lock);
+            str_set(x.pin, r.share.link.pin);
+            x.sent = r.sent;
+            x.done = r.done;
+            x.sending = r.sending;
             x.unreached = r.state == RAW_OPENING && r.opening_ms && GetTickCount64() - r.opening_ms > 15000;
         }
         if (r.ending) { // ended already for the player, while the signaller is still to hear it
@@ -383,8 +393,8 @@ static void raw_view_publish_locked()
 }
 
 // Ends a share's link and frees its slot, keeping it as ended with `why` unless the player stopped it (none); the
-// caller holds g_raw.lock
-static void raw_end_locked(RawShare &r, bool tell, RawEnd why)
+// caller holds g_raw.lock, and its line has ended
+static void raw_end_locked(RawShare &r, RawEnd why)
 {
     if (why != RAW_END_NONE && r.file_count) {
         i32 keep = ImMin(g_raw.ended_count, (i32)RAW_ENDED_MAX - 1);
@@ -399,11 +409,7 @@ static void raw_end_locked(RawShare &r, bool tell, RawEnd why)
         e.at = _time64(0);
         log_line("raw: link %u ended: %s", r.id, raw_end_text(why, true));
     }
-    if (tell && r.line_on) p2p_share_stop(&r.share); // says stop while the line is still there
-    if (r.line_on) p2p_line_end(&r.line);
-    for (i32 i = 0; i < P2P_RECEIVERS_MAX; i++)
-        if (r.share.rx[i]) p2p_rx_free(r.share.rx[i]), r.share.rx[i] = 0;
-    free(r.share.make);
+    p2p_share_free(&r.share);
     SecureZeroMemory(&r, sizeof r);
     g_raw.dirty = true;
 }
@@ -413,7 +419,6 @@ static bool raw_stun();
 // A link raw_thread ends: its line closes without g_raw.lock, as that waits on the line's thread
 struct RawEnding {
     RawShare *r;
-    bool      tell; // it says stop first
     RawEnd    why;
 };
 
@@ -423,18 +428,20 @@ static DWORD WINAPI raw_thread(void *)
         bool busy = false;
         RawEnding ends[RAW_MAX];
         i32 end_count = 0;
-        auto end = [&](RawShare &r, bool tell, RawEnd why) {
+        auto end = [&](RawShare &r, RawEnd why) {
             r.closing = true;
-            ends[end_count++] = {&r, tell, why};
+            ends[end_count++] = {&r, why};
         };
-        AcquireSRWLockExclusive(&g_raw.lock);
+        RawShare *steps[RAW_MAX];
+        i32 step_count = 0;
         i64 sent_total = 0;
         bool sending = false;
+        AcquireSRWLockExclusive(&g_raw.lock);
         for (RawShare &r : g_raw.items) {
             if (r.closing) continue;
             bool told = r.stopping || r.ending; // the player is done with it; only the signaller is still to hear
             if (told && !r.share.link.code[0]) { // the signaller never gave it a code: nothing there to stop
-                end(r, false, r.stopping ? RAW_END_NONE : r.ending);
+                end(r, r.stopping ? RAW_END_NONE : r.ending);
                 continue;
             }
             if (r.state == RAW_OPENING && !r.line_on) {
@@ -452,14 +459,29 @@ static DWORD WINAPI raw_thread(void *)
                     r.state = RAW_FAILED;
                 }
             }
-            if (!r.line_on) continue;
-            if (told) { // nobody gets its footage any more, from now: not even those already downloading
+            if (r.line_on) steps[step_count++] = &r;
+        }
+        ReleaseSRWLockExclusive(&g_raw.lock);
+        // The sending, without g_raw.lock: it reads the footage and talks to the receivers, and the window must
+        // never wait on that. What the main thread does to these shares meanwhile is set flags only.
+        for (i32 k = 0; k < step_count; k++) {
+            RawShare &r = *steps[k];
+            if (r.stopping || r.ending) { // nobody gets its footage any more, from now: not even those downloading
                 r.share.closing = true;
                 for (i32 i = 0; i < P2P_RECEIVERS_MAX; i++)
                     if (r.share.rx[i]) p2p_rx_free(r.share.rx[i]), r.share.rx[i] = 0;
+                if (r.share.made && !r.share.stop_said) p2p_share_say_stop(&r.share); // again until it says over
             }
             p2p_share_step(&r.share);
             p2p_line_tick(&r.line);
+        }
+        AcquireSRWLockExclusive(&g_raw.lock);
+        for (i32 k = 0; k < step_count; k++) {
+            RawShare &r = *steps[k];
+            bool told = r.stopping || r.ending;
+            r.sent = p2p_share_sent(&r.share); // for the window, which can't read the receivers
+            r.done = r.share.done;
+            r.sending = r.share.sending;
             if (r.state == RAW_OPENING && r.share.made && !told) { // the signaller has it: kept ones too
                 r.state = RAW_LIVE;
                 g_raw.dirty = true;
@@ -476,40 +498,35 @@ static DWORD WINAPI raw_thread(void *)
             }
             if (r.share.bad && r.state == RAW_OPENING && !r.share.link.code[0]) {
                 log_line("raw: the signaller refused link %u", r.id);
-                end(r, false, RAW_END_NONE);
+                end(r, RAW_END_NONE);
                 continue;
             }
             if (r.share.bad >= RAW_REFUSED_MAX) { // coming back: the next lines try, a few times
                 log_line("raw: the signaller refused coming back to link %u %d times", r.id, r.share.bad);
-                end(r, false, told ? (r.stopping ? RAW_END_NONE : r.ending) : RAW_END_OVER);
-                continue;
-            }
-            if (told && r.share.made) { // once the signaller is there, it hears stop
-                end(r, true, r.stopping ? RAW_END_NONE : r.ending);
+                end(r, told ? (r.stopping ? RAW_END_NONE : r.ending) : RAW_END_OVER);
                 continue;
             }
             bool expired = r.share.link.expires && _time64(0) >= r.share.link.expires;
             if (r.share.over || expired) {
                 log_line("raw: link %u is over", r.id);
                 RawEnd why = expired ? RAW_END_EXPIRED : r.share.over_pins ? RAW_END_PINS : RAW_END_OVER;
-                end(r, false, told ? (r.stopping ? RAW_END_NONE : r.ending) : why);
+                end(r, told ? (r.stopping ? RAW_END_NONE : r.ending) : why);
                 continue;
             }
-            sent_total += p2p_share_sent(&r.share);
-            if (r.share.sending) sending = busy = true;
+            sent_total += r.sent;
+            if (r.sending) sending = busy = true;
         }
         p2p_rate_set(&g_raw.rate, raw_rate_now(sent_total, sending));
         raw_view_publish_locked();
         ReleaseSRWLockExclusive(&g_raw.lock);
         for (i32 i = 0; i < end_count; i++) {
             RawShare &r = *ends[i].r;
-            if (ends[i].tell && r.line_on) p2p_share_stop(&r.share); // says stop while the line is still there
             if (r.line_on) p2p_line_end(&r.line);
             r.line_on = false;
         }
         if (end_count) {
             AcquireSRWLockExclusive(&g_raw.lock);
-            for (i32 i = 0; i < end_count; i++) raw_end_locked(*ends[i].r, false, ends[i].why);
+            for (i32 i = 0; i < end_count; i++) raw_end_locked(*ends[i].r, ends[i].why);
             raw_view_publish_locked();
             ReleaseSRWLockExclusive(&g_raw.lock);
         }
@@ -609,7 +626,7 @@ static void raw_share_stop(u32 id)
                 r.stopping = true;
                 g_raw.dirty = true;
             } else {
-                raw_end_locked(r, false, RAW_END_NONE);
+                raw_end_locked(r, RAW_END_NONE);
             }
         }
     raw_view_publish_locked();
