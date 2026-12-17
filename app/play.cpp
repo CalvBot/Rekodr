@@ -1537,8 +1537,13 @@ static void play_seek(Play *p, i64 t, bool carry = true)
     AcquireSRWLockExclusive(&p->lock);
     u32 old = p->gen;
     p->gen++;
-    p->q_n = 0; // pictures queued before the seek never show: their slots go back to the decoder at once
     play_carry(p, carry ? old : 0, t);
+    // Pictures still queued from before the seek (not carried) never show: their slots go back to the decoder now,
+    // as nothing takes them off the queue while paused
+    i32 kept = 0;
+    for (i32 i = 0; i < p->q_n; i++)
+        if (p->slots[p->q[i]].gen == p->gen) p->q[kept++] = p->q[i];
+    p->q_n = kept;
     p->seek_t = (f64)t;
     p->seek_S = p->written;
     p->base_S = p->clock_S = p->written;
