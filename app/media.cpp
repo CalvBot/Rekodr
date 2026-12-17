@@ -1015,6 +1015,7 @@ static bool media_build_graph(MediaGraph *g)
         return false;
     }
     bool ok = mic_df_link(g->graph, ins, outs, &g->df), df_in;
+    if (!ok) media_fail(r, "the mic's Clean (DeepFilterNet) couldn't be linked into the graph");
     i32 n = 0, df_k;
     for (AVFilterInOut *p = ins; p && ok; p = p->next, n++) {
         if (mic_df_label(p->name, &df_in, &df_k)) continue;

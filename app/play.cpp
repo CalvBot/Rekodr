@@ -272,6 +272,7 @@ struct PlayLane {
     AVFilterGraph   *graph;     // the mic's effects
     AVFilterContext *src, *sink;
     MicDfSet         df;        // Clean's DeepFilterNet step, kept from graph to graph
+    bool             ended;     // the graph has been given its end (the list's)
     i64              in_k, S0;  // samples given the graph; the output sample of its first
     // Shared
     f32             *ring;      // PLAY_RING stereo frames, by output sample
@@ -808,7 +809,7 @@ static bool play_lane_graph(PlayLane *L, const MicSound *fx, f64 rate, i64 S0)
         log_line("play: the lane's graph can't run (%s); the lane plays without it", spec);
         play_lane_graph_free(L);
     }
-    L->in_k = 0, L->S0 = S0;
+    L->in_k = 0, L->S0 = S0, L->ended = false;
     return ok;
 }
 
@@ -1124,6 +1125,7 @@ static DWORD WINAPI play_feed_thread(void *arg)
             n_in = (i32)llround((play_time_at(p, fed + n) - t) / PLAY_US);
             n_in = n_in < 1 ? 1 : n_in > B_IN ? B_IN : n_in;
         }
+        i64 end_S = p->end_S;
         ReleaseSRWLockExclusive(&p->lock);
         if (!need) {
             WaitForSingleObject(p->f_wake, 5);
@@ -1139,6 +1141,9 @@ static DWORD WINAPI play_feed_thread(void *arg)
                 play_ring_put(L, fed, buf, n);
                 continue;
             }
+            // At the list's end the graph is ended, so what it still holds (Clean's last 30 ms) comes out
+            bool last = end_S != INT64_MAX && fed + n >= end_S;
+            if (L->ended) last = false;
             av_frame_unref(in);
             in->format = AV_SAMPLE_FMT_FLT, in->sample_rate = PLAY_RATE, in->nb_samples = n_in;
             av_channel_layout_default(&in->ch_layout, 2);
@@ -1146,8 +1151,14 @@ static DWORD WINAPI play_feed_thread(void *arg)
             L->in_k += n_in;
             if (av_frame_get_buffer(in, 0) < 0) continue;
             memcpy(in->data[0], buf, sizeof(f32) * 2 * n_in);
-            av_buffersrc_add_frame(L->src, in);
-            mic_df_pump(&L->df, true);
+            if (!L->ended) av_buffersrc_add_frame(L->src, in);
+            if (last) {
+                av_buffersrc_add_frame(L->src, 0);
+                L->ended = true;
+                while (mic_df_pump(&L->df, true)) {}
+            } else {
+                mic_df_pump(&L->df, true);
+            }
             AVRational tb = av_buffersink_get_time_base(L->sink);
             i64 top = L->S0;
             AcquireSRWLockShared(&p->lock);

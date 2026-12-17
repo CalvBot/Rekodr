@@ -1416,14 +1416,16 @@ TEST(test_r2_thumb)
     DeleteFileW(clip.s);
 }
 
-// A stream's sound as the recorder writes it: an ffmpeg lavfi source's samples through AudioEnc into `stream`.
-static bool test_audio_stream(const Path &ffmpeg, const char *src, const Path &stream)
+// A stream's sound as the recorder writes it: an ffmpeg lavfi source's samples (or, with !lavfi, a file's) through
+// AudioEnc into `stream`.
+static bool test_audio_stream(const Path &ffmpeg, const char *src, const Path &stream, bool lavfi = true)
 {
     Path raw = path_join(stream, L"src.f32");
     wchar_t args[2048] = {};
     static const char *const head[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i"};
     static const char *const tail[] = {"-ac", "2", "-ar", "48000", "-f", "f32le"};
-    arg_list(args, COUNT(args), head, COUNT(head));
+    if (lavfi) arg_list(args, COUNT(args), head, COUNT(head));
+    else arg_list(args, COUNT(args), head, 5), arg_list(args, COUNT(args), head + 7, 1);
     cmd_arg8(args, COUNT(args), src);
     arg_list(args, COUNT(args), tail, COUNT(tail));
     cmd_arg(args, COUNT(args), raw.s);
@@ -3250,6 +3252,29 @@ static bool play_test_run(const Path &ffmpeg, const Path &run, i32 w, i32 h, i32
     return proc_run(ffmpeg.s, args, 120000, 0, 0) == 0;
 }
 
+// A stand-in DeepFilterNet: a pure delay line of TEST_DF_DELAY samples
+static const i32 TEST_DF_DELAY = 1440;
+static f32 g_test_df_line[TEST_DF_DELAY];
+static i32 g_test_df_at;
+static void *test_df_create(f32)
+{
+    memset(g_test_df_line, 0, sizeof g_test_df_line);
+    g_test_df_at = 0;
+    return g_test_df_line;
+}
+static size_t test_df_frame(const void *) { return MIC_DF_FRAME; }
+static size_t test_df_delay(const void *) { return TEST_DF_DELAY; }
+static i32 test_df_process(void *, const f32 *in, f32 *out)
+{
+    for (i32 i = 0; i < MIC_DF_FRAME; i++) {
+        out[i] = g_test_df_line[g_test_df_at];
+        g_test_df_line[g_test_df_at] = in[i];
+        g_test_df_at = (g_test_df_at + 1) % TEST_DF_DELAY;
+    }
+    return 0;
+}
+static void test_df_free(void *) {}
+
 struct PlayTestRun {
     i32 frames, repeats, skips, jumps; // pictures shown; shown twice in a row, frames passed over, gaps jumped
     i32 steps;                        // 60ths of a second played before it ended
@@ -3257,10 +3282,12 @@ struct PlayTestRun {
     i32 breaks;                       // samples where the tone breaks (jumps further than it moves)
     i32 quiet_blocks;                 // 60ths of a second with no tone in them
     bool ended;
+    i32 kept;                         // samples of the left channel put in `keep`
 };
 
-// Plays `l` from `from` to its end on the tests' clock, a 60th of a second at a time
-static PlayTestRun play_test_play(const PlayList &l, i64 from)
+// Plays `l` from `from` to its end on the tests' clock, a 60th of a second at a time; its left channel into `keep`
+// (up to `keep_cap` samples) when given
+static PlayTestRun play_test_play(const PlayList &l, i64 from, f32 *keep = 0, i32 keep_cap = 0)
 {
     PlayTestRun r = {};
     Play *p = play_open(l, 0, true);
@@ -3295,6 +3322,7 @@ static PlayTestRun play_test_play(const PlayList &l, i64 from)
             if (fabsf(x) > peak) peak = fabsf(x);
             if (step && fabs((f64)x - prev) > 0.03) r.breaks++;
             prev = x;
+            if (keep && r.kept < keep_cap) keep[r.kept++] = x;
         }
         if (step && peak < 0.05f) r.quiet_blocks++;
     }
@@ -3369,14 +3397,20 @@ TEST(test_play_engine)
     }
 
     // The tone as a mic with every effect on: Steady's levelling holds seconds back, and the lane still plays the
-    // tone through to the end
+    // tone through to the end. DeepFilterNet takes a steady tone out as noise, so Clean's step is the stand-in here
+    // (a delay line, test_mic_df_step); speech through the real one is test_play_clean_speech.
     {
         static PlayList m;
         play_list_buffer(&m, *b, root, b->oldest_us, b->newest_us);
         m.lanes[0].fx = true;
         m.lanes[0].sound = {};
         m.lanes[0].sound.clean = m.lanes[0].sound.steady = m.lanes[0].sound.comp = true;
+        rdf_ready();
+        auto keep = g_rdf;
+        g_rdf.ok = true, g_rdf.create = test_df_create, g_rdf.frame = test_df_frame, g_rdf.delay = test_df_delay;
+        g_rdf.process = test_df_process, g_rdf.free = test_df_free;
         PlayTestRun fx = play_test_play(m, b->oldest_us);
+        g_rdf = keep;
         printf("play, the tone through the mic's effects: %d frames, ended %d, %d quiet blocks\n", fx.frames, fx.ended,
                fx.quiet_blocks);
         T(fx.ended && fx.frames >= 16 * 60 - 2 && fx.quiet_blocks < 60); // the levelling eases in over its first second
@@ -3457,6 +3491,67 @@ TEST(test_play_engine)
     buffer_idx_free(b);
     free(b);
     g_app.config.dev_scrub_copies = keep_copies;
+    remove_tree(root);
+}
+
+// Speech through Timeline Play with Clean on (DeepFilterNet itself): it comes through, in time with the same Play
+// without Clean. The speech is a mono 48 kHz recording REKODR_TEST_SPEECH names, kept out of the repo for its
+// licence; without it the test is skipped.
+TEST(test_play_clean_speech)
+{
+    Path ffmpeg;
+    char speech[MAX_PATH];
+    if (!GetEnvironmentVariableA("REKODR_TEST_SPEECH", speech, sizeof speech) || !test_ffmpeg(&ffmpeg)) {
+        test_skip("test_play_clean_speech", "no REKODR_TEST_SPEECH (a speech recording) or no ffmpeg.exe");
+        return;
+    }
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-speech-%u", temp, GetCurrentProcessId());
+    const i64 t0 = 1767268800000000ll;
+    char a1[32], meta[160];
+    snprintf(a1, sizeof a1, "%lld", t0);
+    Path run = path_join(path_join(root, L"video"), L"20260101_120000_000");
+    Path stream = path_join(path_join(root, L"audio"), L"s1_mic_0");
+    T(play_test_run(ffmpeg, run, 960, 540, 10, a1));
+    SHCreateDirectoryExW(0, stream.s, 0);
+    snprintf(meta, sizeof meta, "{\"kind\":\"mic\",\"exe\":\"mic\",\"pid\":0,\"start_us\":%lld}", t0);
+    FILE *f = _wfopen(path_join(stream, L"meta.json").s, L"wb");
+    if (f) fputs(meta, f), fclose(f);
+    T(test_audio_stream(ffmpeg, speech, stream, false));
+    BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
+    T(buffer_read(root, b) && b->stream_count == 1);
+    static PlayList l;
+    play_list_buffer(&l, *b, root, b->oldest_us, b->newest_us);
+    static const i32 CAP = 48000 * 12;
+    static f32 dry[CAP], wet[CAP];
+    l.lanes[0].fx = false;
+    PlayTestRun r0 = play_test_play(l, b->oldest_us, dry, CAP);
+    l.lanes[0].fx = true;
+    l.lanes[0].sound = {};
+    l.lanes[0].sound.clean = true;
+    T(rdf_ready());
+    PlayTestRun r1 = play_test_play(l, b->oldest_us, wet, CAP);
+    i32 n = r0.kept < r1.kept ? r0.kept : r1.kept;
+    f64 e0 = 0, e1 = 0;
+    for (i32 i = 0; i < n; i++) e0 += (f64)dry[i] * dry[i], e1 += (f64)wet[i] * wet[i];
+    // The lag that lines Clean's sound up with the dry one best, within 50 ms
+    i32 best = 0;
+    f64 best_c = -1;
+    for (i32 lag = -2400; lag <= 2400; lag++) {
+        f64 c = 0;
+        for (i32 i = 2400; i < n - 2400; i += 3) c += (f64)dry[i] * wet[i + lag];
+        if (c > best_c) best_c = c, best = lag;
+    }
+    printf("play, speech through Clean: %d samples, %.0f%% of its energy, %d samples from the dry sound\n", n,
+           e0 > 0 ? 100 * e1 / e0 : 0, best);
+    T(r0.ended && r1.ended && n > 48000 * 8);
+    T(e0 > 0 && e1 > e0 / 4); // the voice comes through
+    T(abs(best) <= 2);        // in time (the 80 Hz cut shifts it by a sample)
+    play_list_free(&l);
+    buffer_idx_free(b);
+    free(b);
     remove_tree(root);
 }
 
@@ -9445,29 +9540,6 @@ static i32 test_df_graph(const char *spec, const f32 *in, i32 n, f32 *out, i32 c
     mic_df_free(&set);
     return ok ? got : -1;
 }
-
-// A stand-in DeepFilterNet: a pure delay line of TEST_DF_DELAY samples
-static const i32 TEST_DF_DELAY = 1440;
-static f32 g_test_df_line[TEST_DF_DELAY];
-static i32 g_test_df_at;
-static void *test_df_create(f32)
-{
-    memset(g_test_df_line, 0, sizeof g_test_df_line);
-    g_test_df_at = 0;
-    return g_test_df_line;
-}
-static size_t test_df_frame(const void *) { return MIC_DF_FRAME; }
-static size_t test_df_delay(const void *) { return TEST_DF_DELAY; }
-static i32 test_df_process(void *, const f32 *in, f32 *out)
-{
-    for (i32 i = 0; i < MIC_DF_FRAME; i++) {
-        out[i] = g_test_df_line[g_test_df_at];
-        g_test_df_line[g_test_df_at] = in[i];
-        g_test_df_at = (g_test_df_at + 1) % TEST_DF_DELAY;
-    }
-    return 0;
-}
-static void test_df_free(void *) {}
 
 TEST(test_mic_df_step)
 {
