@@ -13198,6 +13198,36 @@ TEST(test_chapters)
     T(!strcmp(out, ";FFMETADATA1\n"
                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=Game\n"
                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=2000\nEND=7000\ntitle=Late\n"));
+    // The same as XMP markers, for Premiere: in ms, without the lead, names escaped
+    static char xmp[4096];
+    Chapter two[2] = {{3000000, "Kill & <run>"}, {10000000, "Round"}};
+    T(chapters_text(pieces, 2, 7000000, two, 2, "Game", out, sizeof out, xmp, sizeof xmp) == 3);
+    T(strstr(xmp, "<xmpDM:frameRate>f1000</xmpDM:frameRate>") && !strstr(xmp, ">Game<"));
+    T(strstr(xmp, "<xmpDM:startTime>2000</xmpDM:startTime><xmpDM:duration>0</xmpDM:duration>"
+                  "<xmpDM:name>Kill &amp; &lt;run&gt;</xmpDM:name>"));
+    T(strstr(xmp, "<xmpDM:startTime>5000</xmpDM:startTime>") && strstr(xmp, "<?xpacket end=\"w\"?>"));
+    T(chapters_text(pieces, 2, 7000000, two, 2, "Game", out, sizeof out, xmp, 64) == 3 && !xmp[0]); // too small: none
+    // xmp_append: XMP's uuid box after what's there
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path mp4 = {}, xf = {};
+    swprintf(mp4.s, MAX_PATH, L"%srekodr-test-xmp-%u.mp4", temp, GetCurrentProcessId());
+    swprintf(xf.s, MAX_PATH, L"%srekodr-test-xmp-%u.xmp", temp, GetCurrentProcessId());
+    FILE *f = _wfopen(mp4.s, L"wb");
+    fwrite("12345678", 1, 8, f);
+    fclose(f);
+    f = _wfopen(xf.s, L"wb");
+    fwrite("<x/>", 1, 4, f);
+    fclose(f);
+    xmp_append(mp4, xf, 0);
+    u8 got[64] = {};
+    f = _wfopen(mp4.s, L"rb");
+    size_t n = fread(got, 1, sizeof got, f);
+    fclose(f);
+    T(n == 8 + 8 + 16 + 4 && got[11] == 28 && !memcmp(got + 12, "uuid", 4) && !memcmp(got + 16, XMP_UUID, 16) &&
+      !memcmp(got + 32, "<x/>", 4));
+    DeleteFileW(mp4.s);
+    DeleteFileW(xf.s);
 }
 
 // Games the list doesn't know: their folder, the store id their launcher left, and what goes to the art service

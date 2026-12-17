@@ -1291,6 +1291,7 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "test_record")) boolean(&c->test_record);
     else if (!strcmp(key, "dev_scrub_copies")) boolean(&c->dev_scrub_copies), c->dev_scrub_copies &= SCRUB_BENCH_BUILD;
     else if (!strcmp(key, "dev_scrub_light")) boolean(&c->dev_scrub_light);
+    else if (!strcmp(key, "dev_xmp_markers")) boolean(&c->dev_xmp_markers);
     else if (!strcmp(key, "auto_update")) boolean(&c->auto_update);
     else if (!strcmp(key, "tooltips")) boolean(&c->tooltips);
     else if (!strcmp(key, "start_with_windows")) boolean(&c->start_with_windows);
@@ -1592,6 +1593,7 @@ static void config_write(const Config &c, FILE *f)
     if (c.test_record) boolean("test_record", c.test_record);
     if (c.dev_scrub_copies) boolean("dev_scrub_copies", c.dev_scrub_copies);
     if (c.dev_scrub_light) boolean("dev_scrub_light", c.dev_scrub_light);
+    if (c.dev_xmp_markers) boolean("dev_xmp_markers", c.dev_xmp_markers);
     boolean("auto_update", c.auto_update);
     boolean("tooltips", c.tooltips);
     boolean("start_with_windows", c.start_with_windows);

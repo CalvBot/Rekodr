@@ -47,6 +47,7 @@ struct SaveSettings {
     i32     rec_fps;    // its frame rate, for a run whose anchor.txt doesn't say
     bool    voice_mono;
     bool    mic_raw;
+    bool    dev_xmp_markers; // Config.dev_xmp_markers
     char    primary_mic[128]; // Config.primary_mic
     InputDevice inputs[16];
     i32     input_count;
@@ -425,11 +426,43 @@ static void save_layers(const SaveWork *w, i64 from, i64 to, const Path &video)
     layer_set_free(&set);
 }
 
+// The same markers as XMP (an xpacket), which Premiere reads where it reads no MP4 chapters: one xmpDM marker each at
+// its millisecond (frameRate f1000), without the lead. False when it doesn't fit.
+static bool xmp_markers_text(const Chapter *ch, const i64 *at, const i32 *kept, i32 m, char *out, i32 cap)
+{
+    i32 len = snprintf(out, cap,
+                       "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+                       "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                       "<rdf:Description rdf:about=\"\" xmlns:xmpDM=\"http://ns.adobe.com/xmp/1.0/DynamicMedia/\">"
+                       "<xmpDM:Tracks><rdf:Bag>"
+                       "<rdf:li rdf:parseType=\"Resource\"><xmpDM:trackName>Markers</xmpDM:trackName>"
+                       "<xmpDM:trackType>Comment</xmpDM:trackType><xmpDM:frameRate>f1000</xmpDM:frameRate>"
+                       "<xmpDM:markers><rdf:Seq>");
+    for (i32 i = 0; i < m && len < cap; i++) {
+        if (kept[i] < 0) continue;
+        len += snprintf(out + len, cap - len,
+                        "<rdf:li rdf:parseType=\"Resource\"><xmpDM:startTime>%lld</xmpDM:startTime>"
+                        "<xmpDM:duration>0</xmpDM:duration><xmpDM:name>", at[i] / 1000);
+        for (const char *p = ch[kept[i]].title; *p && len + 8 < cap; p++) {
+            const char *e = *p == '&' ? "&amp;" : *p == '<' ? "&lt;" : *p == '>' ? "&gt;" : *p == '"' ? "&quot;" : 0;
+            if (e) len += snprintf(out + len, cap - len, "%s", e);
+            else if (*p == '\r' || *p == '\n') out[len++] = ' ';
+            else out[len++] = *p;
+        }
+        if (len < cap) len += snprintf(out + len, cap - len, "</xmpDM:name></rdf:li>");
+    }
+    if (len < cap)
+        len += snprintf(out + len, cap - len, "</rdf:Seq></xmpDM:markers></rdf:li></rdf:Bag></xmpDM:Tracks>"
+                        "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>");
+    return len < cap;
+}
+
 // The chapters as an ffmetadata file, each running to the next one (the last to the end). Chapters in a gap and
 // ones on the same millisecond as the one before are left out. MP4 players start the first chapter at 0, so when
-// the first is later, a chapter titled `lead` comes before it. Returns how many were written; 0 = none.
+// the first is later, a chapter titled `lead` comes before it. With `xmp`, the same markers go there as XMP
+// (xmp_markers_text), "" when they don't fit. Returns how many chapters were written; 0 = none.
 static i32 chapters_text(const Piece *pieces, i32 piece_count, i64 total_us, Chapter *ch, i32 n, const char *lead,
-                         char *out, i32 cap)
+                         char *out, i32 cap, char *xmp = 0, i32 xmp_cap = 0)
 {
     for (i32 i = 1; i < n; i++) { // oldest first
         Chapter c = ch[i];
@@ -464,7 +497,36 @@ static i32 chapters_text(const Piece *pieces, i32 piece_count, i64 total_us, Cha
         if (len + 1 < cap) out[len++] = '\n';
         out[len < cap ? len : cap - 1] = 0;
     }
+    if (xmp && !xmp_markers_text(ch, at, kept, m, xmp, xmp_cap)) xmp[0] = 0;
     return len < cap ? m : 0;
+}
+
+// XMP's box in an MP4: a top-level uuid box with this id, after the media data
+static const u8 XMP_UUID[16] = {0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8,
+                                0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac};
+
+// Appends the XMP in `xmp_file` (markers.xmp, written with the chapters) to the finished MP4 as XMP's uuid box
+// (dev_xmp_markers). Nothing when there's no such file.
+static void xmp_append(const Path &mp4, const Path &xmp_file, u32 id)
+{
+    enum { CAP = 1 << 17 };
+    FILE *f = _wfopen(xmp_file.s, L"rb");
+    if (!f) return;
+    char *xmp = (char *)malloc(CAP);
+    size_t n = xmp ? fread(xmp, 1, CAP, f) : 0;
+    fclose(f);
+    FILE *o = n && n < CAP ? _wfopen(mp4.s, L"ab") : 0;
+    if (!o) {
+        free(xmp);
+        return;
+    }
+    u32 size = (u32)(8 + sizeof XMP_UUID + n);
+    u8 head[8] = {(u8)(size >> 24), (u8)(size >> 16), (u8)(size >> 8), (u8)size, 'u', 'u', 'i', 'd'};
+    bool ok = fwrite(head, 1, 8, o) == 8 && fwrite(XMP_UUID, 1, sizeof XMP_UUID, o) == sizeof XMP_UUID &&
+              fwrite(xmp, 1, n, o) == n;
+    ok = fclose(o) == 0 && ok;
+    free(xmp);
+    log_line("save %u: its markers as XMP%s", id, ok ? "" : ": couldn't write them");
 }
 
 // The wall-clock span of a stream's remaining segments; the end is INT64_MAX while it's still recording.
@@ -971,6 +1033,7 @@ static void remove_work_files(const Path &dir, i32 streams)
 {
     DeleteFileW(path_join(dir, L"video.txt").s);
     DeleteFileW(path_join(dir, L"chapters.txt").s);
+    DeleteFileW(path_join(dir, L"markers.xmp").s);
     for (i32 i = 0; i < streams; i++) DeleteFileW(work_file(dir, L"audio%d.txt", i).s);
     DeleteFileW(path_join(dir, L"cam.mkv").s);
     for (i32 i = 0; i < CAM_SAVE_GROUPS; i++) DeleteFileW(work_file(dir, L"cam%d.txt", i).s);
@@ -1661,13 +1724,19 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             prev = e.exe;
         }
     }
+    char *xmp = w->cfg.dev_xmp_markers ? (char *)malloc(1 << 17) : 0;
     chapter_count = chapters_text(w->pieces, w->piece_count, total_us, chapters, chapter_count, game, chapter_meta,
-                                  sizeof w->chapter_meta);
+                                  sizeof w->chapter_meta, xmp, xmp ? 1 << 17 : 0);
     if (chapter_count) {
         f = _wfopen(path_join(work, L"chapters.txt").s, L"wb");
         if (f) { fwrite(chapter_meta, 1, strlen(chapter_meta), f); fclose(f); }
         else chapter_count = 0;
     }
+    if (chapter_count && xmp && xmp[0] && (f = _wfopen(path_join(work, L"markers.xmp").s, L"wb")) != 0) {
+        fwrite(xmp, 1, strlen(xmp), f);
+        fclose(f);
+    }
+    free(xmp);
 
     // The webcam goes beside the game as a second video stream, made first in a pass of its own (not in a copy).
     i32 cam = copy ? 0 : save_cam(w, work, total_us);
@@ -1813,6 +1882,8 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
     }
     u64 t_ran = GetTickCount64();
     i64 result;
+    if (code == 0 && chapter_count && w->cfg.dev_xmp_markers)
+        xmp_append(part_path, path_join(work, L"markers.xmp"), req.id);
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
         snprintf(out, out_cap, "%s", final8);
         result = SAVE_EV_DONE;
@@ -3345,7 +3416,7 @@ static bool edit_layers(const SaveWork *w, const EditJob &j, const EditPiece *pc
 // each game starts) and the markers that came after it was saved (its layers file), each where it lands in the
 // output; ones cut out go. `p`: the source's probe, or 0. How many were written; 0 = none.
 static i32 edit_chapters(const SaveWork *w, const EditJob &j, const MediaProbe *p, const LayerSpan *spans, i32 n_spans,
-                         f64 dur, const Path &file)
+                         f64 dur, const Path &file, const Path &xmp_file)
 {
     static Chapter ch[256];
     i32 n = 0;
@@ -3379,12 +3450,18 @@ static i32 edit_chapters(const SaveWork *w, const EditJob &j, const MediaProbe *
     if (!kept) return 0;
     i64 total = (i64)llround(dur * 1e6);
     Piece whole = {0, total, 0};
-    static char meta[1 << 17];
-    i32 written = chapters_text(&whole, 1, total, ch, kept, lead[0] ? lead : "Start", meta, sizeof meta);
+    static char meta[1 << 17], xmp[1 << 17];
+    bool with_xmp = w->cfg.dev_xmp_markers;
+    i32 written = chapters_text(&whole, 1, total, ch, kept, lead[0] ? lead : "Start", meta, sizeof meta,
+                                with_xmp ? xmp : 0, with_xmp ? sizeof xmp : 0);
     FILE *f = written ? _wfopen(file.s, L"wb") : 0;
     if (!f) return 0;
     fwrite(meta, 1, strlen(meta), f);
     fclose(f);
+    if (with_xmp && xmp[0] && (f = _wfopen(xmp_file.s, L"wb")) != 0) {
+        fwrite(xmp, 1, strlen(xmp), f);
+        fclose(f);
+    }
     return written;
 }
 
@@ -3538,10 +3615,10 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     SHCreateDirectoryExW(0, work.s, 0);
     Path ass = path_join(work, L"layers.ass");
     // Every marker goes into the output's chapters, from chapters.txt in the work folder
-    Path chapters = path_join(work, L"chapters.txt");
+    Path chapters = path_join(work, L"chapters.txt"), xmp_file = path_join(work, L"markers.xmp");
     static LayerSpan chapter_spans[EDIT_MAX_ITEMS + EDIT_MAX_PIECES];
     i32 chapter_count = edit_chapters(w, j, probed ? &sp : 0, chapter_spans, edit_spans(j, pc, np, chapter_spans), dur,
-                                      chapters);
+                                      chapters, xmp_file);
     char ass_arg[MAX_PATH * 3] = {};
     if (lay) {
         FILE *f = filter_path(ass, ass_arg, sizeof ass_arg) ? _wfopen(ass.s, L"wb") : 0;
@@ -3550,6 +3627,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         if (!f) {
             snprintf(out, out_cap, "couldn't write the layers for the picture");
             DeleteFileW(chapters.s);
+            DeleteFileW(xmp_file.s);
             RemoveDirectoryW(work.s);
             return SAVE_EV_FAILED;
         }
@@ -3660,6 +3738,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
             snprintf(out, out_cap, "the zoom or colour has too many keyframes");
             DeleteFileW(ass.s);
             DeleteFileW(chapters.s);
+            DeleteFileW(xmp_file.s);
             RemoveDirectoryW(work.s);
             return SAVE_EV_FAILED;
         }
@@ -3776,6 +3855,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
         }
     }
     i64 result;
+    if (code == 0 && chapter_count && w->cfg.dev_xmp_markers) xmp_append(part_path, xmp_file, req.id);
     if (code == 0 && MoveFileExW(part_path.s, final_path.s, 0)) {
         snprintf(out, out_cap, "%s", final8);
         result = SAVE_EV_DONE;
@@ -3801,6 +3881,7 @@ static i64 edit_run(SaveWork *w, char *out, i32 out_cap)
     }
     DeleteFileW(ass.s);
     DeleteFileW(chapters.s);
+    DeleteFileW(xmp_file.s);
     RemoveDirectoryW(work.s);
     return result;
 }
@@ -3947,6 +4028,7 @@ static u32 save_queue(SaveKind kind, i64 from_us, i64 to_us, const char *name, c
     str_set(s->codec, c.codec.s);
     s->voice_mono = c.voice_mono;
     s->mic_raw = c.mic_raw;
+    s->dev_xmp_markers = c.dev_xmp_markers;
     str_set(s->primary_mic, c.primary_mic);
     memcpy(s->inputs, c.inputs, sizeof s->inputs);
     s->input_count = c.input_count;
