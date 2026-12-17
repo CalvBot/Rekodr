@@ -149,7 +149,7 @@ static void scan_tree(const Path &root, bool video, const wchar_t *current_run, 
             continue;
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
         scan_dir(root, fd, video, current_run, cam);
-    } while (FindNextFileW(h, &fd));
+    } while (!rec_stopping() && FindNextFileW(h, &fd));
     FindClose(h);
 }
 
@@ -220,6 +220,7 @@ static void prune_pass()
     wchar_t cam_run[64];
     webcam_run(cam_run, COUNT(cam_run));
     scan_tree(path_join(s.buffer_dir, L"cam"), true, cam_run, true);
+    if (rec_stopping()) return; // a quit doesn't wait for a pass: the next start does the rest
     qsort(g_prune.files, g_prune.file_count, sizeof(PruneFile), file_cmp);
 
     i64 now = now_us();
@@ -241,7 +242,7 @@ static void prune_pass()
     i64 need = have_free && floor > (i64)free_bytes.QuadPart ? floor - (i64)free_bytes.QuadPart : 0;
 
     i64 freed = 0, freed_for_space = 0;
-    for (i32 i = 0; i < g_prune.file_count; i++) {
+    for (i32 i = 0; i < g_prune.file_count && !rec_stopping(); i++) {
         PruneFile *f = &g_prune.files[i];
         if (f->end_us > keep_after) break;
         PruneDir *d = &g_prune.dirs[f->dir];
@@ -268,6 +269,7 @@ static void prune_pass()
                  freed_for_space / 1e9);
     }
     g_prune.freeing = freed_for_space > 0;
+    if (rec_stopping()) return;
 
     // Folders with no media left whose list hasn't changed for 5 minutes are finished.
     for (i32 i = 0; i < g_prune.dir_count; i++) {

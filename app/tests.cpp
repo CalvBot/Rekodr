@@ -1008,6 +1008,14 @@ TEST(test_prune_pass)
     wcscpy_s(g_rec.run, L"run2");
     ReleaseSRWLockExclusive(&g_rec.lock);
 
+    // Quitting: a pass stops at once and deletes nothing, leaving it all for the next start
+    HANDLE keep_stop = g_rec.stop, stopped = CreateEventW(0, TRUE, TRUE, 0);
+    g_rec.stop = stopped;
+    prune_pass();
+    g_rec.stop = keep_stop;
+    CloseHandle(stopped);
+    T(there(run1, L"v_00000.mkv") && there(mic, L"a_00059.mka"));
+    T(GetFileAttributesW(run3.s) != INVALID_FILE_ATTRIBUTES);
     // By length: an hour
     prune_pass();
     T(!there(run1, L"v_00000.mkv") && !there(run1, L"v_00001.mkv") && !there(run1, L"v_00010.mkv"));

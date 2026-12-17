@@ -1020,21 +1020,38 @@ static int record_main(const char *args)
     }
 
     log_line("recorder: quitting");
+    u64 qt = GetTickCount64(), q0 = qt;
+    auto step = [&](const char *what) {
+        u64 now = GetTickCount64();
+        if (now - qt >= 200) log_line("recorder: %s took %llu ms to stop", what, now - qt);
+        qt = now;
+    };
     audio_stop(); // first, so no stream starts while the rest stops
+    step("audio");
     SetEvent(g_rec.stop);
     if (g_rec.recorder_thread && WaitForSingleObject(g_rec.recorder_thread, 10000) != WAIT_OBJECT_0)
         log_line("recorder: thread didn't stop in time");
+    step("recording");
     if (g_rec.prune_thread) WaitForSingleObject(g_rec.prune_thread, 5000);
+    step("pruner");
     cam_worker_stop();
+    step("webcam");
     save_stop();
+    step("saves");
     pipe_stop();
     WaitForSingleObject(pipe, 2000);
     WaitForSingleObject(beat, 2000);
+    step("pipe");
     if (!is_test_copy()) hotkeys_clear(g_app.msg_hwnd);
     busy_stop();
+    step("busy");
     automarks_stop();
+    step("automarks");
     achievements_stop();
+    step("achievements");
     layers_close_held(now_us());
+    step("layers");
+    log_line("recorder: stopped in %llu ms", GetTickCount64() - q0);
     log_flush();
     ReleaseMutex(single);
     return 0;

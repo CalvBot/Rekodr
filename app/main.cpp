@@ -1072,18 +1072,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     live_save(true);
     play_volume_flush(true);
     log_line("main: quitting");
-    library_stop();
-    automarks_stop();
-    webcam_stop();
-    sessions_stop();
-    workerupd_stop();
-    gamedb_stop();
-    r2_stop();
-    update_stop();
-    backup_stop();
-    telemetry_stop();
-    recorder_stop();
-    save_stop();
+    // Each part's stop, timed: the log names any that held the quit up
+    struct { const char *name; void (*stop)(); } parts[] = {
+        {"library", library_stop},     {"automarks", automarks_stop}, {"webcam", webcam_stop},
+        {"sessions", sessions_stop},   {"workerupd", workerupd_stop}, {"gamedb", gamedb_stop},
+        {"r2", r2_stop},               {"update", update_stop},       {"backup", backup_stop},
+        {"telemetry", telemetry_stop}, {"recorder", recorder_stop},   {"save", save_stop},
+    };
+    u64 quit_t0 = GetTickCount64();
+    for (auto &part : parts) {
+        u64 t0 = GetTickCount64();
+        part.stop();
+        u64 took = GetTickCount64() - t0;
+        if (took >= 200) log_line("main: %s took %llu ms to stop", part.name, took);
+    }
+    log_line("main: stopped in %llu ms", GetTickCount64() - quit_t0);
     tray_remove(g_app.msg_hwnd);
     ReleaseMutex(single);
     return 0;

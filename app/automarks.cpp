@@ -1829,6 +1829,8 @@ static struct {
     char wt_me[64];                  // the War Thunder name typed in Options (the apply thread sets it)
     bool wt_running;
     i64 wt_next;
+    bool lol_running;                // League's game, looked for every 5 s
+    i64 lol_look;
     HsSeen hs;
     AmTail hs_tail;
     wchar_t hs_dir[MAX_PATH];        // Hearthstone's install; "" when it isn't installed (the apply thread sets it)
@@ -1987,9 +1989,21 @@ static bool am_local_get(HINTERNET session, u16 port, bool secure, const wchar_t
     return ok;
 }
 
-// Once a second while League's API answers, every 3 s while it doesn't (no match).
+// Once a second while League's API answers, every 3 s while it doesn't (no match). Only while League's game runs
+// (looked for every 5 s): asking a port nothing serves takes WinHTTP 2 s, which would hold the worker up.
 static void am_lol_poll(HINTERNET session)
 {
+    i64 now = now_us();
+    if (now >= g_am.lol_look) {
+        static char cmd[4096];
+        char title[8];
+        g_am.lol_running = process_facts("League of Legends.exe", cmd, sizeof cmd, title, sizeof title);
+        g_am.lol_look = now + 5000000;
+    }
+    if (!g_am.lol_running) {
+        g_am.lol = {};
+        return;
+    }
     static char buf[512 * 1024];
     i32 len = 0;
     if (!g_am.lol.me[0]) {
@@ -2302,7 +2316,7 @@ static DWORD WINAPI am_thread(void *)
         }
         if (!g_am.events[AMG_CS2]) g_am.cs2 = {};
         if (!g_am.events[AMG_DOTA2]) g_am.dota = {};
-        if (!g_am.events[AMG_LOL]) g_am.lol = {};
+        if (!g_am.events[AMG_LOL]) g_am.lol = {}, g_am.lol_running = false, g_am.lol_look = 0;
         if (!g_am.events[AMG_MINECRAFT]) g_am.mc = {}, g_am.mc_tail = {}, g_am.mc_log[0] = 0;
         for (i32 i = 0; i < 2; i++)
             if (!g_am.events[i ? AMG_POE2 : AMG_POE]) g_am.poe[i] = {}, g_am.poe_tail[i] = {};
@@ -2362,6 +2376,7 @@ static DWORD WINAPI am_thread(void *)
         } else {
             WaitForSingleObject(g_am.wake, (DWORD)wait_ms);
         }
+        if (g_am.stop) break;
         if (g_am.events[AMG_WAR_THUNDER] && session && now_us() >= wt_next) {
             am_wt_poll(session);
             wt_next = now_us() + 1000000;
