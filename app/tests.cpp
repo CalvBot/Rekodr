@@ -11795,6 +11795,34 @@ TEST(test_r2_join_signin)
     r2_set_status(R2_SETUP_IDLE, "");
 }
 
+TEST(test_r2_keyless)
+{
+    Config &c = g_app.config;
+    static Config keep;
+    keep = c;
+    str_set(c.r2_account, "acct1");
+    str_set(c.r2_bucket, "clips");
+    str_set(c.r2_public_url, "https://rekodr.player.workers.dev");
+    r2_set_status(R2_SETUP_IDLE, "");
+    // Set up with a full sign-in, no upload key: Sign in again, and links say why
+    r2_key_store("");
+    r2_token_store("refresh");
+    T(r2_keyless() && r2_status().state == R2_SETUP_LOST && !strcmp(r2_status().text, R2_KEYLESS));
+    T(r2_bucket_refuses() == R2_KEYLESS);
+    r2_key_store("k");
+    T(!r2_keyless() && r2_status().state != R2_SETUP_LOST);
+    // A PC that joined keeps no sign-in: it isn't one
+    r2_key_store("");
+    r2_token_store("");
+    T(!r2_keyless());
+    // Setup: an API token kept under r2 goes
+    char got[72];
+    T(r2_cred_put(L"r2", "old-token") && r2_cred_get(L"r2", got, sizeof got));
+    r2_cred_tidy();
+    T(!r2_cred_get(L"r2", got, sizeof got));
+    c = keep;
+}
+
 TEST(test_r2_address)
 {
     T(r2_subdomain_valid("my-clips") && r2_subdomain_valid("a") && r2_subdomain_valid("x1-2"));

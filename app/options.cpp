@@ -4779,7 +4779,7 @@ static void r2_account_button(const char *where, const char *sign_in, f32 w, boo
         snprintf(label, sizeof label, "%s##r2main", logo ? "" : words);
         if (kit_button(label, KIT_PRIMARY, ImVec2(w, 0))) {
             dev_click(where, "r2 sign in");
-            r2_sign_in(true);
+            r2_keyless_sign_in();
         }
         if (logo) r2_button_logo(words);
     } else if (setup) { // idle: a setup stopped at its name window (r2_address_drop), the button as before it

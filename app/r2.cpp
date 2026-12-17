@@ -48,7 +48,8 @@ static R2Usage r2_usage();
 
 enum R2State : u8 { R2_QUEUED, R2_PREPARING, R2_UPLOADING, R2_DONE, R2_FAILED };
 // R2_SETUP_NO_TOKEN_SCOPE: signed in, but without API Tokens Write; the text says to turn it on and sign in again.
-// R2_SETUP_LOST: Cloudflare turned the bucket's key away, or the bucket is gone (r2_lose): sign in again.
+// R2_SETUP_LOST: Cloudflare turned the bucket's key away, or the bucket is gone (r2_lose), or this PC has no key
+// (r2_keyless): sign in again.
 // R2_SETUP_R2_OFF: the account hasn't turned R2 on; while setup's Sharing page shows it (r2_off_watch), R2 is checked
 // every few seconds and the same sign-in carries on once it's on.
 enum R2SetupState : u8 {
@@ -433,6 +434,7 @@ static f64 r2_cost_for(i64 bytes)
 // (`today`), or the key was turned away or the bucket is gone (`lost`, r2_lose). 0 when it can. Such a link fails
 // with the reason; it never goes to an uploader instead.
 static const char R2_SIGN_IN_AGAIN[] = "Sign in to Cloudflare again in Options: Rekodr's key or bucket stopped working";
+static const char R2_KEYLESS[] = "Sign in to Cloudflare again: this PC has no key for your clip pages";
 static const char R2_IA_STOP[] =
     "Links are stopped: your bucket stores or moves files as Infrequent Access, which has no free tier. Change that "
     "in Cloudflare";

@@ -1,10 +1,10 @@
 // Links, included by rekodr.cpp after r2.cpp, which says how they work.
 
 // ---------------------------------------------------------------------------------------------------------------
-// The API token, the sign-in's refresh token and this PC's upload key, in Windows' Credential Manager. A test copy
-// (REKODR_HOME) keeps its own. The API token is the one Rekodr made at sign-in; it reads the account's analytics and
-// billing and can't write to R2. Its id is settings' r2_access_key. The upload key is the one the clip pages'
-// Worker gave this PC when it joined (r2_join); the Worker keeps only its SHA-256.
+// The sign-in's refresh token and this PC's upload key, in Windows' Credential Manager. A test copy (REKODR_HOME)
+// keeps its own. The API token Rekodr makes at setup reads the account's analytics and billing and can't write to R2;
+// it goes to the Worker and is never kept here, only its id, settings' r2_access_key. The upload key is the one the
+// clip pages' Worker gave this PC when it joined (r2_join); the Worker keeps only its SHA-256.
 
 static void r2_cred_target(wchar_t *out, i32 cap, const wchar_t *what)
 {
@@ -46,6 +46,9 @@ static bool r2_cred_put(const wchar_t *what, const char *s)
     cred.UserName = (wchar_t *)L"rekodr";
     return CredWriteW(&cred, 0) != 0;
 }
+
+// Setup: an API token kept under `r2` has no use on this PC and goes.
+static void r2_cred_tidy() { r2_cred_put(L"r2", ""); }
 
 // The sign-in's refresh token
 static bool r2_token_get(char *out, i32 cap) { return r2_cred_get(L"r2-signin", out, cap); }
@@ -106,6 +109,10 @@ static bool r2_set_up()
     const Config &c = g_app.config;
     return c.r2_account[0] && (c.r2_access_key[0] || c.r2_public_url[0]);
 }
+
+// Set up here with a full sign-in, but with no upload key: setup runs again with a full sign-in, which gives the PC
+// its key (r2_keyless_sign_in). Options' button reads Sign in again (R2_SETUP_LOST) and links say R2_KEYLESS.
+static bool r2_keyless() { return r2_set_up() && r2_signed_in() && !r2_has_key(); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Rekodr's space.

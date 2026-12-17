@@ -3,9 +3,12 @@
 // ---------------------------------------------------------------------------------------------------------------
 // Main thread
 
+static void r2_keyless_sign_in();
+
 // r2_refuses with the keys and reads as they are now.
 static const char *r2_bucket_refuses()
 {
+    if (r2_keyless()) return R2_KEYLESS;
     R2Conf c;
     bool keys = r2_conf(&c);
     SecureZeroMemory(&c, sizeof c);
@@ -49,6 +52,9 @@ static u32 r2_fail_now(i32 slot, const char *error)
 {
     u32 id = g_r2.jobs[slot].id;
     r2_job_end(id, false, "", error);
+    if (error == R2_KEYLESS)
+        toast_notice_do("Sign in to Cloudflare again", "This PC has no key for your clip pages", true, "Sign in",
+                        r2_keyless_sign_in, "Later");
     return id;
 }
 
@@ -839,8 +845,11 @@ static R2Status r2_status()
     AcquireSRWLockShared(&g_r2.lock);
     R2Status s = g_r2.status;
     ReleaseSRWLockShared(&g_r2.lock);
-    if ((s.state == R2_SETUP_IDLE || s.state == R2_SETUP_OK) &&
-        r2_lost(g_app.config.r2_account, g_app.config.r2_bucket)) {
+    if ((s.state == R2_SETUP_IDLE || s.state == R2_SETUP_OK) && r2_keyless()) {
+        s.state = R2_SETUP_LOST;
+        str_set(s.text, R2_KEYLESS);
+    } else if ((s.state == R2_SETUP_IDLE || s.state == R2_SETUP_OK) &&
+               r2_lost(g_app.config.r2_account, g_app.config.r2_bucket)) {
         s.state = R2_SETUP_LOST;
         str_set(s.text, "Sign in to Cloudflare again: Rekodr's key or bucket stopped working");
     }
@@ -1058,6 +1067,14 @@ static void r2_sign_in(bool alert, u8 wjobs, bool reinstall, bool full)
              wjobs ? " for the clip pages' Worker" : reinstall ? " to reinstall the Worker" :
              g_r2.signin.task.join ? " to join" : "");
     g_r2.signin.thread = thread_start(r2_signin_thread, 0);
+}
+
+// Sets up again for a PC set up with no key (r2_keyless): one full sign-in, with no join first, as a PC that joined
+// keeps no sign-in. Options' Sign in again and the failed link's toast.
+static void r2_keyless_sign_in()
+{
+    if (r2_keyless()) r2_sign_in(true, 0, false, true);
+    else r2_sign_in(true);
 }
 
 // Signs in for the Worker's changes waiting (r2_wjob_ask): the toast's and the top bar's Sign in. Not while a

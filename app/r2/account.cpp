@@ -942,6 +942,7 @@ static bool r2_setup_steps(const R2Task &t, const char *bearer, R2Conf *c, char 
     *fresh = true;
     str_set(c->access, token_id);
     r2_key_renew();
+    r2_cred_tidy();
     R2Reinstall re = {};
     if (t.reinstall && !r2_reinstall_clear(*c, bearer, &re)) return false;
     bool ok = r2_worker_setup(c, bearer);
