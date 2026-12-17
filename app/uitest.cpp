@@ -529,8 +529,8 @@ static void uit_fast_report() { uit_scrub_report("a fast drag (4 minutes in 2 s)
 static void uit_slow_report() { uit_scrub_report("a slow drag (10 s in 4 s)", 4000); }
 static void uit_click_report() { uit_scrub_report("a click part way into a segment", 0); }
 static void uit_sharp_report() { uit_scrub_report("a click with a big preview", 0); }
-// F9 flips the Timeline's source (dev builds): it reads the scrub copies, then the full recording again, and a
-// frame shows each time
+// F9 flips the Timeline's source (the scrub benchmark's build): it reads the scrub copies, then the full recording
+// again, and a frame shows each time
 static bool g_uit_source_was;
 static void uit_source_note() { g_uit_source_was = scrub_copies_shown(); }
 static bool uit_source_flipped() { return scrub_copies_shown() != g_uit_source_was && g_uit_seen_last.frame_key; }
@@ -709,6 +709,20 @@ static const UitStep UIT_SCRUB[] = {
     uit_scrub_drag("Video row", 0, 90.3, 90.3),
     {UIT_WAIT, 0, uit_scrub_sharp, "the full-resolution frame shows after a click", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_sharp_report},
+    {UIT_CLICK, "Play"},
+    {UIT_DO, 0, 0, 0, 0, uit_measure_start},
+    {UIT_WAIT, 0, uit_measure_done, "Play after scrubbing was measured", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_scrub_play_report},
+    {UIT_END},
+};
+
+// F9 flips the Timeline's source to the scrub copies and back, a frame showing each time. The scrub benchmark's
+// build only, as F9 is there alone (uit_start).
+static const UitStep UIT_SCRUB_SOURCE[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_scrub_view},
+    uit_scrub_drag("Video row", 0, 100.7, 100.7),
+    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_source_note},
     uit_key(ImGuiKey_F9),
     {UIT_WAIT, 0, uit_source_flipped, "F9 switched the Timeline's source and a frame shows", 5000},
@@ -717,10 +731,6 @@ static const UitStep UIT_SCRUB[] = {
     uit_key(ImGuiKey_F9),
     {UIT_WAIT, 0, uit_source_flipped, "F9 switched it back and a frame shows", 5000},
     {UIT_DO, 0, 0, 0, 0, uit_source_report},
-    {UIT_CLICK, "Play"},
-    {UIT_DO, 0, 0, 0, 0, uit_measure_start},
-    {UIT_WAIT, 0, uit_measure_done, "Play after scrubbing was measured", 30000},
-    {UIT_DO, 0, 0, 0, 0, uit_scrub_play_report},
     {UIT_END},
 };
 
@@ -1736,6 +1746,7 @@ static const struct {
     {"mic-menu", UIT_MIC_MENU},
     {"play", UIT_PLAY},
     {"scrub", UIT_SCRUB},
+    {"scrub-source", UIT_SCRUB_SOURCE},
     {"live-waves", UIT_LIVE_WAVES},
     {"bands", UIT_BANDS},
     {"zoom-keys", UIT_ZOOM_KEYS},
@@ -1767,6 +1778,11 @@ static void uit_start(const char *name)
     if (!is_test_copy()) return;
     for (const auto &s : UIT_SCRIPTS) {
         if (strcmp(s.name, name)) continue;
+        if ((s.steps == UIT_SCRUB_SOURCE || s.steps == UIT_SHOTS) && !SCRUB_BENCH_BUILD) {
+            log_line("uitest: no script %s in this build: it presses F9, which only the scrub benchmark's build has",
+                     name);
+            return;
+        }
         g_uit = {};
         g_uit.on = g_driven = true;
         str_set(g_uit.script, name);
