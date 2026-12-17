@@ -711,7 +711,7 @@ static struct {
     SRWLOCK lock;
     HANDLE thread;
     i64 next;
-    i64 seen_us; // when the game was last seen running, or the first pass (the thread sets it)
+    i64 seen_us; // when the game was last seen running, or a pass after a start or a settings change; 0: due now
     // Set by eftkills_apply on the main thread; the thread takes a copy as it starts.
     wchar_t eft_dir[MAX_PATH];
     Path buffer_dir, local_dir;
@@ -845,17 +845,29 @@ static void ek_logs(const wchar_t *dir, u32 events, EkRaid *raids, i32 rcap, i32
     }
 }
 
+// Whether a pass is due. The logs only change while the game runs, and every raid is read by EK_GIVE_UP after its
+// end: one is due while it runs and for that long after, and as long after Rekodr starts or its settings change.
+static bool ek_due()
+{
+    AcquireSRWLockShared(&g_ek.lock);
+    bool fresh = !g_ek.seen_us;
+    ReleaseSRWLockShared(&g_ek.lock);
+    static char cmd[4096];
+    char title[8];
+    bool running = !fresh && process_facts("EscapeFromTarkov.exe", cmd, sizeof cmd, title, sizeof title);
+    i64 now = now_us();
+    AcquireSRWLockExclusive(&g_ek.lock);
+    if (running || !g_ek.seen_us) g_ek.seen_us = now;
+    bool due = now - g_ek.seen_us <= EK_GIVE_UP + EK_EVERY;
+    ReleaseSRWLockExclusive(&g_ek.lock);
+    return due;
+}
+
 static DWORD WINAPI ek_thread(void *arg)
 {
     EkJob *j = (EkJob *)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-    // The logs only change while the game runs, and every raid is read by EK_GIVE_UP after its end: a pass is due
-    // while it runs and for that long after, or after Rekodr starts.
-    static char cmd[4096];
-    char title[8];
-    i64 at = now_us();
-    if (!g_ek.seen_us || process_facts("EscapeFromTarkov.exe", cmd, sizeof cmd, title, sizeof title)) g_ek.seen_us = at;
-    if (at - g_ek.seen_us > EK_GIVE_UP + EK_EVERY) {
+    if (!ek_due()) {
         free(j);
         return 0;
     }
@@ -966,5 +978,6 @@ static void eftkills_apply(const wchar_t *eft_dir)
     g_ek.buffer_dir = g_app.config.buffer_dir;
     g_ek.local_dir = g_app.paths.local_dir;
     str_set(g_ek.lang, lang);
+    g_ek.seen_us = 0; // markers switched on or the game found: a pass is due now, and for EK_GIVE_UP
     ReleaseSRWLockExclusive(&g_ek.lock);
 }

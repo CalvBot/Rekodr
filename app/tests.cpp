@@ -13463,6 +13463,24 @@ TEST(test_eft_kills)
     free(frame);
 }
 
+// Tarkov's pass is due while the game runs and for EK_GIVE_UP after, and as long after a start or a settings change
+TEST(test_ek_due)
+{
+    static char cmd[4096];
+    char title[8];
+    bool tarkov = process_facts("EscapeFromTarkov.exe", cmd, sizeof cmd, title, sizeof title);
+    i64 keep = g_ek.seen_us;
+    wchar_t keep_dir[MAX_PATH];
+    wcscpy_s(keep_dir, g_ek.eft_dir);
+    g_ek.seen_us = now_us() - 3600000000ll; // last seen an hour ago
+    T(ek_due() == tarkov);                  // with the game closed, the pass returns before reading
+    g_ek.seen_us = 0;                       // a start
+    T(ek_due() && g_ek.seen_us && ek_due());
+    g_ek.seen_us = now_us() - 3600000000ll;
+    eftkills_apply(keep_dir); // a settings change opens the window at once
+    T(!g_ek.seen_us && ek_due());
+    g_ek.seen_us = keep;
+}
 
 // A picture with several frames loads its largest: an .ico storing 16x16 (red) before 64x64 (green) gives the 64x64.
 TEST(test_wic_largest_frame)
