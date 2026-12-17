@@ -4,12 +4,7 @@ Rekodr records and keeps your clips on your own PC. Your videos, their names, yo
 
 ## While recording is off
 
-Recording is off when you turn it off (the switch at the top of the window, or the tray's Stop recording), and in
-Games only (Options > Recording > What is recorded) while no game is in front. While it is off, Rekodr keeps and
-sends nothing about what you do. It writes nothing about which app or window is in front or what is running: no
-timeline lines, sessions, new apps in Options, markers or play time, and no log line that names an app. No games
-are looked up. It still notices the game in front, in memory only, to use that game's own settings. When recording
-comes back on, it starts fresh from that moment.
+Recording is off when you turn it off (the switch at the top of the window, or the tray's Stop recording), and in Games only (Options > Recording > What is recorded) while no game is in front. While it is off, Rekodr keeps and sends nothing about what you do. It writes nothing about which app or window is in front or what is running: no timeline lines, sessions, new apps in Options, markers or play time, and no log line that names an app. No games are looked up. It still notices the game in front, in memory only, to use that game's own settings. When recording comes back on, it starts fresh from that moment.
 
 ## What is sent
 
@@ -59,30 +54,21 @@ How to turn it off: Keep them here on the setup's "Help development?" page, or O
 
 ## Report clip page update failures
 
-What is sent: when an update to your clip pages fails its checks and is put back, the update's version, the version
-put back, Rekodr's version, which check failed and its HTTP status. No clips, links, bucket or account names.
+What is sent: when an update to your clip pages fails its checks and is put back, the update's version, the version put back, Rekodr's version, which check failed and its HTTP status. No clips, links, bucket or account names.
 
 Where it goes: Rekodr's service.
 
-How long it is kept: your IP address isn't kept. A hash of your network (the first three parts of the address) is
-kept with the report, so that failures can be counted per network and a bad update stopped. Reports are deleted after
-30 days.
+How long it is kept: your IP address isn't kept. A hash of your network (the first three parts of the address) is kept with the report, so that failures can be counted per network and a bad update stopped. Reports are deleted after 30 days.
 
-How to turn it on or off: it is off until you turn it on, in Options > General > Privacy > "Report clip page update
-failures".
+How to turn it on or off: it is off until you turn it on, in Options > General > Privacy > "Report clip page update failures".
 
 ## Your Cloudflare account
 
 Sharing by link with your own Cloudflare account (Options > Sharing) works inside that account:
 
-- Signing in puts a bucket for your clips and a Worker named rekodr on the account. The Worker is code from Rekodr
-  that shows your clip pages. Rekodr deploys it with the key it makes at sign-in and keeps it up to date.
-- Rekodr reads the account's storage, request and charge counts and its Workers plan from Cloudflare, to keep your
-  sharing inside the free tier and stop links if a charge appears.
-- Rekodr asks its service for the newest clip page code 2 minutes after start and every 4 hours. With "Clip page
-  updates" on Automatic it installs it; on Only with app updates it shows a notice when there is a fix. Either way
-  it installs only code whose Rekodr signature checks out. The request says nothing about your account. With the
-  service off, nothing is asked.
+- Signing in puts a bucket for your clips and a Worker named rekodr on the account. The Worker is code from Rekodr that shows your clip pages. Rekodr deploys it with the key it makes at sign-in and keeps it up to date.
+- Rekodr reads the account's storage, request and charge counts and its Workers plan from Cloudflare, to keep your sharing inside the free tier and stop links if a charge appears.
+- Rekodr asks its service for the newest clip page code 2 minutes after start and every 4 hours. With "Clip page updates" on Automatic it installs it; on Only with app updates it shows a notice when there is a fix. Either way it installs only code whose Rekodr signature checks out. The request says nothing about your account. With the service off, nothing is asked.
 - Your bucket, its key and these counts go only between your PC and Cloudflare.
 
 ## Only when you ask
@@ -91,11 +77,7 @@ Sharing by link with your own Cloudflare account (Options > Sharing) works insid
 - Every report Rekodr sends (a crash report, feedback, a game art report) carries a short ID such as 0.4.0-7F3K2Q. Rekodr shows it when the report is sent and lists the last few in Options > General > Troubleshooting > Recent reports. Give it when you ask for help, so the report can be found; it says nothing about you.
 - A help code (Options > General > Troubleshooting > Help code) sends a snapshot of your setup when you press Get code: Rekodr's version, your settings, graphics cards, drivers, encoders, monitors, the recording's state, mics and audio outputs, how your Cloudflare sharing stands and the log's last 200 lines. Keys, account ids, links, link names, clip titles, file names, addresses and your Windows user name are taken out first, and What's included under it shows the exact text. It is kept under its ID for 30 days, then deleted. The Setup code beside it is your settings as one line that you copy and paste yourself; it isn't sent anywhere.
 - Sharing a clip by link uploads it to the host you set up, such as your own Cloudflare R2 bucket.
-- A link to your Cloudflare bucket plays through a small Worker that Rekodr puts on your own Cloudflare account, on
-  your workers.dev address or your own domain. Rekodr's service isn't part of it and doesn't see which clips are
-  shared or watched. A clip you pause or remove stops playing at once; its page can show for up to 2 minutes more.
-  For 10 minutes after a clip uploads, the Worker notes in your bucket when Discord fetches its page and files and
-  whether they were there yet; Rekodr reads that into its own log on your PC, then deletes it.
+- A link to your Cloudflare bucket plays through a small Worker that Rekodr puts on your own Cloudflare account, on your workers.dev address or your own domain. Rekodr's service isn't part of it and doesn't see which clips are shared or watched. A clip you pause or remove stops playing at once; its page can show for up to 2 minutes more. For 10 minutes after a clip uploads, the Worker notes in your bucket when Discord fetches its page and files and whether they were there yet; Rekodr reads that into its own log on your PC, then deletes it.
 - Updates: with "Update by itself" on, Rekodr asks GitHub for the newest release, once in a while. Options > General > About turns it off.
 - Steam achievement markers ask Steam how rare an achievement is, by the game's id only. Options > Auto markers turns them off.
 
