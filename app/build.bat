@@ -40,5 +40,6 @@ git rev-parse --git-dir >nul 2>&1 && (pwsh -NoProfile -ExecutionPolicy Bypass -F
 rc /nologo /fo build\rekodr.res rekodr.rc || exit /b 1
 cl %FLAGS% rekodr.cpp %VENDOR% build\rekodr.res /Fobuild\ /Fdbuild\ /Febuild\rekodr.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /INCREMENTAL:NO /PDBALTPATH:%%_PDB%% %LIBS% || exit /b 1
 xcopy /d /y /q "%REKODR_FFMPEG%\bin\*.dll" build\ >nul || (echo error: couldn't copy the FFmpeg DLLs into build& exit /b 1)
+xcopy /d /y /q "%REKODR_DEEPFILTER%\bin\rekodr_df.dll" build\ >nul || (echo error: no rekodr_df.dll in build& exit /b 1)
 if "%1"=="release" pwsh -NoProfile -ExecutionPolicy Bypass -File pack.ps1 || exit /b 1
 if "%1"=="release" pwsh -NoProfile -ExecutionPolicy Bypass -File release.ps1 || exit /b 1

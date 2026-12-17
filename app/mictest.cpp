@@ -65,7 +65,7 @@ static bool mic_test_wav_write(const wchar_t *path, const f32 *frames, i32 n)
 // After from Before: the sound's filters, in an export worker.
 static bool mic_test_render(const Path &before, const MicSound &s, const Path &after)
 {
-    char chain[512], graph[600];
+    char chain[1024], graph[1100];
     mic_chain(s, chain, sizeof chain);
     snprintf(graph, sizeof graph, "[0:a]%s[a]", chain);
     static MediaJob j;

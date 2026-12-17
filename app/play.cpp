@@ -271,6 +271,7 @@ struct PlayLane {
     i64              dry_at, dry_until; // the open clip at dry_at ran dry: not read again before dry_until
     AVFilterGraph   *graph;     // the mic's effects
     AVFilterContext *src, *sink;
+    MicDfSet         df;        // Clean's DeepFilterNet step, kept from graph to graph
     i64              in_k, S0;  // samples given the graph; the output sample of its first
     // Shared
     f32             *ring;      // PLAY_RING stereo frames, by output sample
@@ -770,9 +771,10 @@ static void play_lane_close(PlayLane *L)
     L->eof = false;
 }
 
-static void play_lane_graph_free(PlayLane *L)
+static void play_lane_graph_free(PlayLane *L, bool keep = true)
 {
     avfilter_graph_free(&L->graph);
+    mic_df_free(&L->df, keep);
     L->src = L->sink = 0;
 }
 
@@ -797,7 +799,8 @@ static bool play_lane_graph(PlayLane *L, const MicSound *fx, f64 rate, i64 S0)
     if (ok) {
         outs->name = av_strdup("in"), outs->filter_ctx = L->src, outs->pad_idx = 0, outs->next = 0;
         ins->name = av_strdup("out"), ins->filter_ctx = L->sink, ins->pad_idx = 0, ins->next = 0;
-        ok = avfilter_graph_parse_ptr(L->graph, spec, &ins, &outs, 0) >= 0 && avfilter_graph_config(L->graph, 0) >= 0;
+        ok = avfilter_graph_parse_ptr(L->graph, spec, &ins, &outs, 0) >= 0 &&
+             mic_df_link(L->graph, ins, outs, &L->df) && avfilter_graph_config(L->graph, 0) >= 0;
     }
     avfilter_inout_free(&ins);
     avfilter_inout_free(&outs);
@@ -1144,6 +1147,7 @@ static DWORD WINAPI play_feed_thread(void *arg)
             if (av_frame_get_buffer(in, 0) < 0) continue;
             memcpy(in->data[0], buf, sizeof(f32) * 2 * n_in);
             av_buffersrc_add_frame(L->src, in);
+            mic_df_pump(&L->df, true);
             AVRational tb = av_buffersink_get_time_base(L->sink);
             i64 top = L->S0;
             AcquireSRWLockShared(&p->lock);
@@ -1475,7 +1479,7 @@ static void play_free(Play *p)
     for (i32 i = 0; i < p->lane_n; i++) {
         PlayLane *L = &p->lanes[i];
         play_lane_close(L);
-        play_lane_graph_free(L);
+        play_lane_graph_free(L, false);
         av_packet_free(&L->pkt);
         av_frame_free(&L->fr);
         free(L->pcm);

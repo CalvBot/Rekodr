@@ -1,5 +1,6 @@
 rem What build.bat and test.bat share, called from app\ inside their setlocal: Visual Studio's compiler, the flags
-rem and libraries both use (FLAGS, LIBS) and FFmpeg (REKODR_FFMPEG, its headers, import libraries and tag).
+rem and libraries both use (FLAGS, LIBS), FFmpeg (REKODR_FFMPEG, its headers, import libraries and tag) and
+rem DeepFilterNet (REKODR_DEEPFILTER).
 if not exist build mkdir build
 
 rem Find Visual Studio's compiler unless it's already set up.
@@ -28,4 +29,12 @@ rem The bundle's release tag (BUILD.txt's first word), for the About page's link
 for /f "usebackq tokens=1 delims=:" %%t in ("%REKODR_FFMPEG%\BUILD.txt") do if not defined FFMPEG_TAG set "FFMPEG_TAG=%%t"
 set FLAGS=%FLAGS% /DFFMPEG_TAG=\"%FFMPEG_TAG%\"
 set LIBS=%LIBS% /LIBPATH:"%REKODR_FFMPEG%\lib" avcodec.lib avformat.lib avfilter.lib avutil.lib swscale.lib swresample.lib avdevice.lib
+
+rem DeepFilterNet's rekodr_df.dll (the mic's Clean, loaded when first used): the pinned bundle unpacked in
+rem deps\deepfilter by deepfilter-fetch.ps1, or the unpacked bundle REKODR_DEEPFILTER names. It goes next to the exe.
+if not "%REKODR_DEEPFILTER%"=="" goto have_deepfilter
+pwsh -NoProfile -ExecutionPolicy Bypass -File deepfilter-fetch.ps1 || exit /b 1
+set "REKODR_DEEPFILTER=%CD%\deps\deepfilter"
+:have_deepfilter
+if not exist "%REKODR_DEEPFILTER%\bin\rekodr_df.dll" (echo error: no DeepFilterNet in %REKODR_DEEPFILTER%& exit /b 1)
 exit /b 0

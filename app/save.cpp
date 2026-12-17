@@ -760,7 +760,7 @@ static void make_graph(SaveWork *w, i64 total_us, bool mix_only)
         }
         if (processed) {
             char chain[1024];
-            mic_chain(sound, chain, sizeof chain);
+            mic_chain(sound, chain, sizeof chain, t);
             i32 takers = 1 + raw + mix_raw; // its sound, its raw track, the Mix
             if (takers == 1) graph_add(w, "[u%d]%s[t%d];\n", t, chain, t);
             else {

@@ -487,6 +487,7 @@ struct MediaGraph {
     bool               stop;  // the graph is done: the readers stop
     HANDLE             readers[MEDIA_MAX_IN];
     i32                reader_count;
+    MicDfSet           df; // the mic's DeepFilterNet steps (micfx.cpp)
 };
 
 static MediaGIn *media_gin(MediaGraph *g, i32 in, i32 stream)
@@ -1000,7 +1001,7 @@ static bool media_open_encoder(MediaGraph *g, MediaGOut *go)
 }
 
 // Builds the graph from its text: each unlinked input fed from the stream its label names, each unlinked output
-// to the encoder of the job's output with that label.
+// to the encoder of the job's output with that label; Clean's DeepFilterNet steps to their own ends (mic_df_link).
 static bool media_build_graph(MediaGraph *g)
 {
     MediaRun *r = g->r;
@@ -1013,9 +1014,10 @@ static bool media_build_graph(MediaGraph *g)
         media_fail(r, "the filter graph: %s", media_err(e, b));
         return false;
     }
-    bool ok = true;
-    i32 n = 0;
+    bool ok = mic_df_link(g->graph, ins, outs, &g->df), df_in;
+    i32 n = 0, df_k;
     for (AVFilterInOut *p = ins; p && ok; p = p->next, n++) {
+        if (mic_df_label(p->name, &df_in, &df_k)) continue;
         i32 in = 0, stream = 0;
         MediaGIn *gi = p->name && media_stream_spec(r, p->name, &in, &stream) ? media_gin(g, in, stream) : 0;
         if (!gi) {
@@ -1029,6 +1031,7 @@ static bool media_build_graph(MediaGraph *g)
         }
     }
     for (AVFilterInOut *p = outs; p && ok; p = p->next) {
+        if (mic_df_label(p->name, &df_in, &df_k)) continue;
         MediaGOut *go = 0;
         for (i32 i = 0; i < g->gout_count; i++)
             if (p->name && !strcmp(r->job->out[g->gout[i].out].src, p->name)) go = &g->gout[i];
@@ -1160,6 +1163,9 @@ static bool media_encode(MediaGraph *g, MediaGOut *go, AVFrame *f)
 // Every frame the sinks hold, encoded. `request` pulls through the graph (at its end), else only what's there.
 static bool media_drain_sinks(MediaGraph *g, bool request)
 {
+    // DeepFilterNet's steps first: at the end, each pulled through to its end, as the outputs wait on them
+    if (request) while (mic_df_pump(&g->df, true)) {}
+    else mic_df_pump(&g->df, false);
     for (i32 i = 0; i < g->gout_count; i++) {
         MediaGOut *go = &g->gout[i];
         while (!go->done) {
@@ -1291,6 +1297,7 @@ static DWORD WINAPI media_graph_thread(void *arg)
     }
     for (i32 i = 0; i < g->gout_count; i++) avcodec_free_context(&g->gout[i].enc);
     avfilter_graph_free(&g->graph);
+    mic_df_free(&g->df);
     av_frame_free(&g->frame);
     t_media_run = 0;
     return 0;

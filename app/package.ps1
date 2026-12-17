@@ -1,4 +1,5 @@
-# Writes dist\rekodr-<version>.msix, the Store package: the built exe, FFmpeg's DLLs, the Stream Deck plugin, the logos
+# Writes dist\rekodr-<version>.msix, the Store package: the built exe, FFmpeg's DLLs, rekodr_df.dll with
+# DeepFilterNet's licences (deepfilter\), the Stream Deck plugin, the logos
 # drawn from assets\icons\rekodr.png, and store\AppxManifest.xml with its version filled. The Store signs the package; -Cert signs it with a .pfx for
 # sideloading in a test VM, which needs the manifest's Publisher as its subject.
 param([string]$Build = "$PSScriptRoot\build",
@@ -23,6 +24,10 @@ try {
     $dlls = @(Get-ChildItem "$ffmpeg\bin" -Filter *.dll)
     if (-not $dlls) { throw "no FFmpeg DLLs in $ffmpeg\bin" }
     $dlls | Copy-Item -Destination $layout
+    $df = if ($env:REKODR_DEEPFILTER) { $env:REKODR_DEEPFILTER } else { "$PSScriptRoot\deps\deepfilter" }
+    Copy-Item "$df\bin\rekodr_df.dll" $layout
+    New-Item -ItemType Directory -Force "$layout\deepfilter" | Out-Null
+    Copy-Item -Recurse "$df\licences", "$df\crates.txt", "$df\BUILD.txt" "$layout\deepfilter"
     New-Item -ItemType Directory -Force "$layout\streamdeck" | Out-Null
     Copy-Item -Recurse "$PSScriptRoot\..\streamdeck\dev.calvbot.rekodr.sdPlugin" "$layout\streamdeck"
 

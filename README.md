@@ -103,3 +103,5 @@ Releases are built by GitHub Actions from this repository ([release.yml](.github
 ## Licence
 Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). Dear ImGui (MIT),
 zstd (BSD) and the Onest typeface (SIL OFL 1.1) are included under their own licences, which are kept beside them.
+DeepFilterNet (MIT or Apache-2.0), which cleans the mic, and the Rust crates built into it come with their licences in
+the install's `deepfilter\` folder.

@@ -9221,7 +9221,7 @@ TEST(test_mic_tracks)
     T(!strcmp(w->tracks[0].device, "{dev}.{default}"));
     T(w->stream_track[0] == 0 && w->stream_track[1] == 2);
     make_graph(w, 10000000, false);
-    T(strstr(w->graph, "[u0]asplit=2[v0][r0];\n[v0]highpass=f=80,afftdn=") != 0);
+    T(strstr(w->graph, "[u0]asplit=2[v0][r0];\n[v0]highpass=f=80,") != 0 && strstr(w->graph, "[dfin0];[dfout0]") != 0);
     T(strstr(w->graph, "[r0]pan=mono|c0=0.5*c0+0.5*c1[o1]") != 0);
     T(strstr(w->graph, "[m0][m2]amix=inputs=2:") != 0 && strstr(w->graph, "[m1]") == 0);
     make_graph(w, 10000000, true); // a preview: the Mix only, nothing left unused
@@ -9231,7 +9231,7 @@ TEST(test_mic_tracks)
     make_tracks(w);
     T(w->track_count == 2 && w->stream_track[1] == 1);
     make_graph(w, 10000000, false);
-    T(strstr(w->graph, "[u0]highpass=f=80,afftdn=") != 0 && strstr(w->graph, "[r0]") == 0);
+    T(strstr(w->graph, "[u0]highpass=f=80,") != 0 && strstr(w->graph, "[r0]") == 0);
 
     // Its device's sound left plain: nothing done, no raw track
     w->cfg.mic_raw = true;
@@ -9241,7 +9241,7 @@ TEST(test_mic_tracks)
     make_tracks(w);
     T(w->track_count == 2);
     make_graph(w, 10000000, false);
-    T(strstr(w->graph, "afftdn") == 0 && strstr(w->graph, "[u0]") == 0);
+    T(strstr(w->graph, "[dfin") == 0 && strstr(w->graph, "[u0]") == 0);
 
     // Another input with an EQ: its own track, processed, with its raw track after it, in no Mix while the default
     // input is the main mic
@@ -9288,7 +9288,7 @@ TEST(test_mic_tracks)
     make_tracks(w);
     T(w->track_count == 2 && !w->tracks[1].raw);
     make_graph(w, 10000000, false);
-    T(strstr(w->graph, "afftdn") == 0);
+    T(strstr(w->graph, "[dfin") == 0);
     w->buf = {};
 
     static MediaInfo m;
@@ -9356,7 +9356,7 @@ TEST(test_clip_audio)
     w->req.audio.mic_raw = true;
     make_tracks(w);
     make_graph(w, 10000000, false);
-    T(strstr(w->graph, "[u0]asplit=2[v0][m0];\n[v0]highpass=f=80,afftdn=") != 0);
+    T(strstr(w->graph, "[u0]asplit=2[v0][m0];\n[v0]highpass=f=80,") != 0);
     T(strstr(w->graph, "[t0]anull[o0]") != 0 && strstr(w->graph, "[m0][m2]amix=inputs=2:") != 0);
     // ... and beside its raw track (Mic 0, its raw 1, RODE 2, its raw 3, app 4)
     w->cfg.mic_raw = true;
@@ -9389,14 +9389,137 @@ TEST(test_clip_audio)
 }
 
 // A mic's sound as filters, its presets, and the curve the panel draws.
+// Runs n stereo samples `in` (48 kHz float, interleaved) through graph text `spec` (from [in] to [out]) with its
+// DeepFilterNet steps, in frames of 1000 samples. Returns the stereo samples that came out into `out` (up to cap),
+// the first one's pts in *first.
+static i32 test_df_graph(const char *spec, const f32 *in, i32 n, f32 *out, i32 cap, i64 *first)
+{
+    AVFilterGraph *g = avfilter_graph_alloc();
+    AVFilterContext *src = 0, *sink = 0;
+    MicDfSet set = {};
+    AVFilterInOut *outs = avfilter_inout_alloc(), *ins = avfilter_inout_alloc();
+    bool ok = g && outs && ins &&
+              avfilter_graph_create_filter(&src, avfilter_get_by_name("abuffer"), "in",
+                                           "time_base=1/48000:sample_rate=48000:sample_fmt=flt:channel_layout=stereo",
+                                           0, g) >= 0 &&
+              avfilter_graph_create_filter(&sink, avfilter_get_by_name("abuffersink"), "out", 0, 0, g) >= 0;
+    if (ok) {
+        outs->name = av_strdup("in"), outs->filter_ctx = src, outs->pad_idx = 0, outs->next = 0;
+        ins->name = av_strdup("out"), ins->filter_ctx = sink, ins->pad_idx = 0, ins->next = 0;
+        ok = avfilter_graph_parse_ptr(g, spec, &ins, &outs, 0) >= 0 && mic_df_link(g, ins, outs, &set) &&
+             avfilter_graph_config(g, 0) >= 0;
+    }
+    avfilter_inout_free(&ins);
+    avfilter_inout_free(&outs);
+    i32 got = 0;
+    *first = -1;
+    AVFrame *f = av_frame_alloc();
+    auto drain = [&](bool request) {
+        while (av_buffersink_get_frame_flags(sink, f, request ? 0 : AV_BUFFERSINK_FLAG_NO_REQUEST) >= 0) {
+            if (*first < 0) *first = f->pts;
+            i32 k = f->nb_samples < cap - got ? f->nb_samples : cap - got;
+            memcpy(out + got * 2, f->data[0], sizeof(f32) * 2 * k);
+            got += k;
+            av_frame_unref(f);
+        }
+    };
+    for (i32 at = 0; ok && at < n; at += 1000) {
+        AVFrame *x = av_frame_alloc();
+        x->format = AV_SAMPLE_FMT_FLT, x->sample_rate = 48000, x->nb_samples = n - at < 1000 ? n - at : 1000;
+        av_channel_layout_default(&x->ch_layout, 2);
+        x->pts = at;
+        av_frame_get_buffer(x, 0);
+        memcpy(x->data[0], in + at * 2, sizeof(f32) * 2 * x->nb_samples);
+        av_buffersrc_add_frame(src, x);
+        av_frame_free(&x);
+        mic_df_pump(&set, true);
+        drain(true);
+    }
+    if (ok) {
+        av_buffersrc_add_frame(src, 0);
+        while (mic_df_pump(&set, true)) {}
+        drain(true);
+    }
+    av_frame_free(&f);
+    avfilter_graph_free(&g);
+    mic_df_free(&set);
+    return ok ? got : -1;
+}
+
+// A stand-in DeepFilterNet: a pure delay line of TEST_DF_DELAY samples
+static const i32 TEST_DF_DELAY = 1440;
+static f32 g_test_df_line[TEST_DF_DELAY];
+static i32 g_test_df_at;
+static void *test_df_create(f32)
+{
+    memset(g_test_df_line, 0, sizeof g_test_df_line);
+    g_test_df_at = 0;
+    return g_test_df_line;
+}
+static size_t test_df_frame(const void *) { return MIC_DF_FRAME; }
+static size_t test_df_delay(const void *) { return TEST_DF_DELAY; }
+static i32 test_df_process(void *, const f32 *in, f32 *out)
+{
+    for (i32 i = 0; i < MIC_DF_FRAME; i++) {
+        out[i] = g_test_df_line[g_test_df_at];
+        g_test_df_line[g_test_df_at] = in[i];
+        g_test_df_at = (g_test_df_at + 1) % TEST_DF_DELAY;
+    }
+    return 0;
+}
+static void test_df_free(void *) {}
+
+TEST(test_mic_df_step)
+{
+    static const char STEP[] = "pan=mono|c0=0.5*c0+0.5*c1[dfin0];[dfout0]pan=stereo|c0=c0|c1=c0";
+    static const i32 N = 48000 + 123; // not a whole number of frames
+    static f32 in[N * 2], out[(N + 4800) * 2];
+    u32 seed = 7;
+    for (i32 i = 0; i < N; i++) {
+        seed = seed * 1664525 + 1013904223;
+        in[i * 2] = in[i * 2 + 1] = ((i32)(seed >> 9) - (1 << 22)) / (f32)(1 << 22) * 0.5f;
+    }
+    i64 first;
+    // Its delay is taken out: what comes out is the input, sample for sample, all of it and no more
+    bool real = rdf_ready();
+    auto keep = g_rdf;
+    g_rdf.ok = true, g_rdf.create = test_df_create, g_rdf.frame = test_df_frame, g_rdf.delay = test_df_delay;
+    g_rdf.process = test_df_process, g_rdf.free = test_df_free;
+    i32 got = test_df_graph(STEP, in, N, out, N + 4800, &first);
+    g_rdf = keep;
+    T(got == N && first == 0);
+    i32 same = 0;
+    for (i32 i = 0; i < got * 2; i++) same += out[i] == in[i];
+    T(same == N * 2);
+    // Two steps in one graph, each its own
+    got = test_df_graph("asplit=2[a][b];[a]pan=mono|c0=c0[dfin1];[dfout1]pan=stereo|c0=c0|c1=c0[x];"
+                        "[b]pan=mono|c0=c0[dfin2];[dfout2]pan=stereo|c0=c0|c1=c0[y];[x][y]amix=inputs=2",
+                        in, N, out, N + 4800, &first);
+    T(got == N);
+    // One end alone is refused
+    T(test_df_graph("pan=mono|c0=c0[dfin0];anullsrc=r=48000:cl=stereo,atrim=duration=1", in, N, out, N + 4800,
+                    &first) == -1);
+    // The real one, from rekodr_df.dll beside the tests: white noise is taken down a long way, and all of it comes out
+    T(real);
+    if (real) {
+        got = test_df_graph(STEP, in, N, out, N + 4800, &first);
+        T(got == N && first == 0);
+        f64 e_in = 0, e_out = 0;
+        for (i32 i = N; i < N * 2; i++) e_in += in[i] * in[i], e_out += out[i] * out[i];
+        T(e_out < e_in / 100); // over 20 dB down
+    }
+}
+
 TEST(test_mic_chain)
 {
-    char chain[512];
+    char chain[1024];
     MicSound s = mic_sound_default("x");
-    mic_chain(s, chain, sizeof chain);
-    char want[512];
-    snprintf(want, sizeof want, "%s,%s,%s", MIC_CLEAN, MIC_LEVEL, MIC_LIMIT);
+    mic_chain(s, chain, sizeof chain, 3);
+    char want[1024], clean[512];
+    snprintf(clean, sizeof clean, MIC_CLEAN, 3, 3);
+    snprintf(want, sizeof want, "%s,%s,%s", clean, MIC_LEVEL, MIC_LIMIT);
     T(!strcmp(chain, want));
+    T(strstr(chain, "[dfin3];[dfout3]") != 0);
     T(mic_preset_of(s) == 0 && !mic_sound_plain(s));
     // Steady with a gain and the compressor: the gain moves the level it holds, the limiter is last
     s.clean = false, s.gain_db = -3, s.comp = true;

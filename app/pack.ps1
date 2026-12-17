@@ -1,12 +1,14 @@
 # Writes the setup, dist\rekodr-setup.exe: the built rekodr.exe with its payload appended: FFmpeg's DLLs, with its
-# licences and source pointer in ffmpeg\, and the Stream Deck plugin (streamdeck\dev.calvbot.rekodr.sdPlugin). The
+# licences and source pointer in ffmpeg\, rekodr_df.dll (DeepFilterNet) with its licences in deepfilter\, and the
+# Stream Deck plugin (streamdeck\dev.calvbot.rekodr.sdPlugin). The
 # format is in install.cpp ("The setup's payload"); each file is compressed with LZMS through Windows' Compression
 # API, as rekodr.exe unpacks it.
 # A release signs the setup after this (release.yml), then release.ps1 signs it for the update check.
 param([string]$Build = "$PSScriptRoot\build", [string]$Ffmpeg = $env:REKODR_FFMPEG,
-      [string]$Out = "$PSScriptRoot\..\dist\rekodr-setup.exe")
+      [string]$DeepFilter = $env:REKODR_DEEPFILTER, [string]$Out = "$PSScriptRoot\..\dist\rekodr-setup.exe")
 $ErrorActionPreference = "Stop"
 if (-not $Ffmpeg) { $Ffmpeg = "$PSScriptRoot\deps\ffmpeg" }
+if (-not $DeepFilter) { $DeepFilter = "$PSScriptRoot\deps\deepfilter" }
 
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
@@ -51,6 +53,13 @@ $files += @{ Name = "ffmpeg\SOURCE.txt"; Data = [Text.Encoding]::ASCII.GetBytes(
     "$release/download/$tag/$tag-sources.zip"
     "The release it comes from, with the FFmpeg bundle itself: $release/tag/$tag"
 ) -join "`r`n") + "`r`n") }
+
+# DeepFilterNet's DLL beside FFmpeg's; the licences of it and of every crate built in, with their list, in deepfilter\
+$files += @{ Name = "rekodr_df.dll"; Path = Join-Path $DeepFilter "bin\rekodr_df.dll" }
+$files += @(Get-ChildItem (Join-Path $DeepFilter "licences") -File | ForEach-Object {
+    @{ Name = "deepfilter\licences\" + $_.Name; Path = $_.FullName } })
+$files += @{ Name = "deepfilter\crates.txt"; Path = Join-Path $DeepFilter "crates.txt" }
+$files += @{ Name = "deepfilter\BUILD.txt"; Path = Join-Path $DeepFilter "BUILD.txt" }
 
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
 $tmp = "$Out.part"
