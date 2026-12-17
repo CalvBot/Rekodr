@@ -12493,33 +12493,12 @@ TEST(test_r2_remove)
     g_app.paths = keep;
 }
 
-// One pass of remove_tree: whatever can be deleted now
-static void remove_tree_once(const Path &dir)
-{
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileExW(path_join(dir, L"*").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0,
-                                FIND_FIRST_EX_LARGE_FETCH);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-            Path p = path_join(dir, fd.cFileName);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(p.s);
-            else if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(p.s);
-            else remove_tree_once(p);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    RemoveDirectoryW(dir.s);
-}
-
-// Deletes a folder and everything in it, file by file (SHFileOperationW takes about 0.3 s a call, and half a minute
-// for tens of thousands of files). A link inside is removed, not followed. A file an export worker still has open
-// goes once it lets go: tried again for up to 5 s. True when the folder is gone.
+// Deletes a folder and everything in it (install_delete_tree). A file an export worker still has open goes once it
+// lets go: tried again for up to 5 s. True when the folder is gone.
 static bool remove_tree(const Path &dir)
 {
     for (i32 tries = 0;; tries++) {
-        remove_tree_once(dir);
+        install_delete_tree(dir);
         if (GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) return true;
         if (tries == 100) return false;
         Sleep(50);
@@ -16496,6 +16475,48 @@ static bool file_is(const Path &p, const void *data, i64 size)
     bool same = n == size && !memcmp(got, data, (size_t)size);
     free(got);
     return same;
+}
+
+// Uninstall's delete takes a whole tree, read-only files too, and counts the bytes for its bar; a link inside goes
+// without what it points to, and a single file goes too.
+TEST(test_install_delete_tree)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {}, out = {}, lone = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-deltree-%lu", temp, GetCurrentProcessId());
+    swprintf(out.s, MAX_PATH, L"%srekodr-test-deltree-out-%lu", temp, GetCurrentProcessId());
+    swprintf(lone.s, MAX_PATH, L"%srekodr-test-deltree-file-%lu", temp, GetCurrentProcessId());
+    Path sub = path_join(dir, L"run01"), deep = path_join(sub, L"v"), ro = path_join(dir, L"ro.txt");
+    T(CreateDirectoryW(dir.s, 0) && CreateDirectoryW(sub.s, 0) && CreateDirectoryW(deep.s, 0));
+    T(CreateDirectoryW(out.s, 0));
+    static u8 data[1000];
+    FILE *f = _wfopen(path_join(deep, L"seg.mkv").s, L"wb");
+    fwrite(data, 1, sizeof data, f);
+    fclose(f);
+    f = _wfopen(ro.s, L"wb");
+    fwrite(data, 1, 10, f);
+    fclose(f);
+    SetFileAttributesW(ro.s, FILE_ATTRIBUTE_READONLY);
+    Path kept = path_join(out, L"keep.txt");
+    f = _wfopen(kept.s, L"wb");
+    fwrite(data, 1, 7, f);
+    fclose(f);
+    bool linked = CreateSymbolicLinkW(path_join(dir, L"link").s, out.s,
+                                      SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0;
+    f = _wfopen(lone.s, L"wb");
+    fwrite(data, 1, 3, f);
+    fclose(f);
+
+    i64 before = g_install_deleted;
+    install_delete_now(dir.s);
+    T(GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES);
+    T(g_install_deleted - before == 1010);
+    if (linked) T(GetFileAttributesW(kept.s) != INVALID_FILE_ATTRIBUTES);
+    install_delete_now(lone.s);
+    T(GetFileAttributesW(lone.s) == INVALID_FILE_ATTRIBUTES);
+    install_delete_now(out.s);
+    T(GetFileAttributesW(out.s) == INVALID_FILE_ATTRIBUTES);
 }
 
 // The setup's payload unpacks into a version folder: big files compressed, small ones stored, subfolders made; a

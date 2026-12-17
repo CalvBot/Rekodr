@@ -546,6 +546,7 @@ struct InstallView {
     i32 answer;              // 1 go, -1 cancel or closed
 };
 static struct { HWND hwnd; bool closed; } g_install_win;
+static volatile LONG64 g_install_deleted; // bytes an uninstall has deleted so far, for its bar
 static const i32 INSTALL_WIN_W = 600, INSTALL_WIN_H = 460, INSTALL_WIN_H_INSTALL = 380, INSTALL_WIN_H_SHORT = 300;
 
 // "a", "a and b", "a, b and c"
@@ -694,13 +695,26 @@ static void install_page(InstallView &v)
                          x1 - x0, h);
     }
     if (v.page == IPAGE_ASK && v.install) install_folder_row(v, x0, x1, y);
-    if (v.page == IPAGE_BUSY) { // a bar with a stretch of the accent going across it
-        f32 bh = dp(4), seg = (x1 - x0) * 0.3f;
-        f32 t = (f32)fmod(ImGui::GetTime(), 1.4) / 1.4f, sx = x0 - seg + (x1 - x0 + seg) * t;
+    if (v.page == IPAGE_BUSY) {
+        // Uninstall's bar fills as the bytes it deletes go; one it can't measure has a stretch of the accent going
+        // across it
+        i64 total = 0;
+        if (v.uninstall && v.sized)
+            for (i32 i = 0; i < PARTS; i++)
+                if (!v.keep[i]) total += v.bytes[i];
+        f32 bh = dp(4);
         dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + bh), col32(COL_PANEL2), bh / 2);
-        dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + bh), true);
-        dl->AddRectFilled(ImVec2(sx, y), ImVec2(sx + seg, y + bh), col32(COL_ACCENT), bh / 2);
-        dl->PopClipRect();
+        if (total > 0) {
+            f32 f = (f32)((f64)g_install_deleted / (f64)total);
+            f = f < 0.02f ? 0.02f : f > 1 ? 1 : f;
+            dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * f, y + bh), col32(COL_ACCENT), bh / 2);
+        } else {
+            f32 seg = (x1 - x0) * 0.3f;
+            f32 t = (f32)fmod(ImGui::GetTime(), 1.4) / 1.4f, sx = x0 - seg + (x1 - x0 + seg) * t;
+            dl->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + bh), true);
+            dl->AddRectFilled(ImVec2(sx, y), ImVec2(sx + seg, y + bh), col32(COL_ACCENT), bh / 2);
+            dl->PopClipRect();
+        }
     }
     bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
@@ -1006,22 +1020,44 @@ static const char *install_never_delete(const wchar_t *dir)
     return 0;
 }
 
-// Deletes a folder and everything in it outright.
+// Deletes a folder and everything in it, file by file, as far as it can. A link inside is removed, not followed.
+static void install_delete_tree(const Path &dir)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(path_join(dir, L"*").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0,
+                                FIND_FIRST_EX_LARGE_FETCH);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            Path p = path_join(dir, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                if (DeleteFileW(p.s))
+                    InterlockedExchangeAdd64(&g_install_deleted, ((i64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow);
+            } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(p.s);
+            else install_delete_tree(p);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(dir.s);
+}
+
+// Deletes a file, or a folder and everything in it, outright.
 static void install_delete_now(const wchar_t *dir)
 {
-    if (!dir[0] || GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES) return;
+    DWORD a = dir[0] ? GetFileAttributesW(dir) : INVALID_FILE_ATTRIBUTES;
+    if (a == INVALID_FILE_ATTRIBUTES) return;
     if (const char *why = install_never_delete(dir)) {
         log_line("install: %ls not deleted: %s", dir, why);
         return;
     }
-    wchar_t from[MAX_PATH + 2] = {};
-    wcscpy_s(from, MAX_PATH, dir); // double 0 at the end
-    SHFILEOPSTRUCTW op = {};
-    op.wFunc = FO_DELETE;
-    op.pFrom = from;
-    op.fFlags = FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-    i32 r = SHFileOperationW(&op);
-    log_line("install: %ls deleted%s", dir, r ? " (failed)" : "");
+    Path p = {};
+    wcscpy_s(p.s, dir);
+    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(p.s);
+    else if (a & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(p.s);
+    else install_delete_tree(p);
+    log_line("install: %ls deleted%s", dir, GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES ? " (not all)" : "");
 }
 
 // The size of a folder and everything in it, in bytes; 0 when there is none.
@@ -1326,9 +1362,9 @@ static i64 install_old_bytes(const Path *dirs, i32 n)
     return sum;
 }
 
-static bool install_old_delete_one(const wchar_t *rel, i64, void *dir)
+static bool install_old_delete_one(const wchar_t *rel, i64 bytes, void *dir)
 {
-    DeleteFileW(bm_in(*(const Path *)dir, rel).s);
+    if (DeleteFileW(bm_in(*(const Path *)dir, rel).s)) InterlockedExchangeAdd64(&g_install_deleted, bytes);
     return true;
 }
 
