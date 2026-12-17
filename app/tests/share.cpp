@@ -1102,3 +1102,65 @@ TEST(test_r2_delete_pending)
     g_r2.loaded = keep_loaded;
     g_app.paths = keep;
 }
+
+// A share copy deleted with its clip while in use stays listed, out of reach, and goes once it's free; the made
+// list at its cap deletes the file it drops, unless another entry gives the same file.
+TEST(test_share_copy_delete)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Paths keep = g_app.paths;
+    f32 keep_days = g_app.config.share_keep_days;
+    g_app.config.share_keep_days = 7;
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-copydel-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    bool keep_loaded = g_r2.loaded;
+    i32 keep_count = g_r2.count;
+    g_r2.loaded = true;
+    g_r2.count = 0;
+    g_made = {};
+    g_made.loaded = true;
+    Path a = path_join(g_app.paths.local_dir, L"a.mp4"), b = path_join(g_app.paths.local_dir, L"b.mp4");
+    Path c = path_join(g_app.paths.local_dir, L"c.mp4"), e = path_join(g_app.paths.local_dir, L"e.mp4");
+    const Path *files[] = {&a, &b, &c, &e};
+    char u8[4][MAX_PATH * 3];
+    for (i32 i = 0; i < 4; i++) {
+        FILE *f = _wfopen(files[i]->s, L"wb");
+        if (f) fputs("x", f), fclose(f);
+        wide_to_utf8(files[i]->s, u8[i], sizeof u8[i]);
+    }
+    share_made_add(1, 5, 7, u8[0]);
+    share_made_add(2, 5, 7, u8[1]);
+    HANDLE busy = CreateFileW(b.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    T(busy != INVALID_HANDLE_VALUE);
+    share_clip_delete(5);
+    T(GetFileAttributesW(a.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(b.s) != INVALID_FILE_ATTRIBUTES);
+    T(g_made.count == 1 && g_made.items[0].lib_key == SHARE_MADE_GONE && !g_made.items[0].hash);
+    char out[MAX_PATH * 3];
+    T(!share_made_find(2, out, sizeof out));
+    g_made = {}; // read back, as at a start
+    share_made_load();
+    T(g_made.count == 1 && g_made.items[0].lib_key == SHARE_MADE_GONE);
+    CloseHandle(busy);
+    share_made_load(); // tried just now: waits SHARE_MADE_AGAIN_US
+    T(g_made.count == 1 && GetFileAttributesW(b.s) != INVALID_FILE_ATTRIBUTES);
+    g_made.tried_us -= SHARE_MADE_AGAIN_US;
+    share_made_load();
+    T(g_made.count == 0 && GetFileAttributesW(b.s) == INVALID_FILE_ATTRIBUTES);
+
+    share_made_add(3, 6, 7, u8[2]);
+    share_made_add(4, 6, 7, u8[3]);
+    for (i32 i = 2; i < COUNT(g_made.items); i++) share_made_add(10 + i, 6, 7, u8[3]);
+    T(g_made.count == COUNT(g_made.items) && GetFileAttributesW(c.s) != INVALID_FILE_ATTRIBUTES);
+    share_made_add(500, 6, 7, u8[3]); // c's entry drops at the cap, and its file goes
+    T(g_made.count == COUNT(g_made.items) && GetFileAttributesW(c.s) == INVALID_FILE_ATTRIBUTES);
+    share_made_add(501, 6, 7, u8[0]); // an e entry drops; the others give e, so it stays
+    T(GetFileAttributesW(e.s) != INVALID_FILE_ATTRIBUTES);
+
+    g_made = {};
+    g_r2.loaded = keep_loaded;
+    g_r2.count = keep_count;
+    remove_tree(g_app.paths.local_dir);
+    g_app.paths = keep;
+    g_app.config.share_keep_days = keep_days;
+}
