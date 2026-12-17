@@ -467,8 +467,9 @@ struct R2WorkerPart {
 // CAP_BYTES (Rekodr's space, r2_space, which the Worker never lets the bucket pass), the Gate (the Durable Object
 // class Gate, which every write asks first) as GATE, and with `count` its day count (the class DayCount) as COUNT.
 // With `keys`, no secrets; without, the secrets on it stay. `tag` is the Worker's
-// migration tag on the account: any but R2_WORKER_TAG, and the upload makes both classes (a Worker with another tag
-// is refused by Cloudflare: Reinstall Worker deletes it first). Returns the length, 0 if it didn't fit.
+// migration tag on the account ("" none). Any but R2_WORKER_TAG, and the upload moves it on from that tag to
+// R2_WORKER_TAG, making the classes it hasn't: earlier builds' "v1" made DayCount's, "v2" DayCount's and Gate's, and
+// none or any other tag is taken as neither. Returns the length, 0 if it didn't fit.
 static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool count, const char *tag, i64 cap_bytes,
                           char *out, i32 cap)
 {
@@ -486,9 +487,13 @@ static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool cou
         if (keys) n += snprintf(out + n, cap - n, "]");
         else n += snprintf(out + n, cap - n, "],\"keep_bindings\":[\"secret_text\"]");
     }
-    if (n > 0 && n < cap && strcmp(tag, R2_WORKER_TAG))
-        n += snprintf(out + n, cap - n, ",\"migrations\":{\"new_tag\":\"%s\","
-                      "\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}", R2_WORKER_TAG);
+    if (n > 0 && n < cap && strcmp(tag, R2_WORKER_TAG)) {
+        bool plain = tag[0] && strspn(tag, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") ==
+                                   strlen(tag); // what can go in the JSON as it is
+        const char *make = !strcmp(tag, "v1") ? "\"Gate\"" : !strcmp(tag, "v2") ? "" : "\"DayCount\",\"Gate\"";
+        n += snprintf(out + n, cap - n, ",\"migrations\":{%s%s%s\"new_tag\":\"%s\",\"new_sqlite_classes\":[%s]}",
+                      plain ? "\"old_tag\":\"" : "", plain ? tag : "", plain ? "\"," : "", R2_WORKER_TAG, make);
+    }
     if (n > 0 && n < cap) n += snprintf(out + n, cap - n, "}");
     return n > 0 && n < cap ? n : 0;
 }
@@ -654,9 +659,9 @@ static bool r2_worker_watch(const R2Conf &c, const char *token, const char *cron
 // (r2_worker_bundled) or another; it must export DayCount and Gate. The Gate is bound on every plan; the day count
 // only on Workers' free plan (r2_workers_plan, read with `token`): there,
 // going past its free requests costs nothing, where on Workers Paid each count would be a billed request; a plan
-// that can't be read counts as paid. A Worker without R2_WORKER_TAG (r2_worker_tag) gets both classes made; when
-// the account's Worker list couldn't be read and that was refused, the upload is tried again as a Worker that has
-// them. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
+// that can't be read counts as paid. A Worker without R2_WORKER_TAG (r2_worker_tag) is moved on to it
+// (r2_worker_meta); when the account's Worker list couldn't be read and that was refused, the upload is tried again
+// as a Worker that has it. Which way it went is noted (r2_count_deployed). False with `why` when Cloudflare didn't
 // take it. Blocking: any thread but the UI's; it takes no lock.
 static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerPart *parts, i32 n, bool keys, char *why,
                              i32 why_cap)

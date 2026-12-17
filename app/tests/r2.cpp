@@ -63,6 +63,15 @@ TEST(test_r2)
           strstr(meta, "\"migrations\":{\"new_tag\":\"api1\",\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}}"));
         T(r2_worker_meta(wc, "worker.js", false, true, "api1", 1, meta, sizeof meta) > 0 &&
           !strstr(meta, "migrations"));
+        // an earlier build's tag is moved on from, making only the classes it hadn't: v1 had DayCount's, v2 both
+        T(r2_worker_meta(wc, "worker.js", false, true, "v1", 1, meta, sizeof meta) > 0 &&
+          strstr(meta, "\"migrations\":{\"old_tag\":\"v1\",\"new_tag\":\"api1\",\"new_sqlite_classes\":[\"Gate\"]}}"));
+        T(r2_worker_meta(wc, "worker.js", false, true, "v2", 1, meta, sizeof meta) > 0 &&
+          strstr(meta, "\"migrations\":{\"old_tag\":\"v2\",\"new_tag\":\"api1\",\"new_sqlite_classes\":[]}}"));
+        T(r2_worker_meta(wc, "worker.js", false, true, "t9", 1, meta, sizeof meta) > 0 &&
+          strstr(meta, "{\"old_tag\":\"t9\",\"new_tag\":\"api1\",\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}}"));
+        T(r2_worker_meta(wc, "worker.js", false, true, "a\"b", 1, meta, sizeof meta) > 0 && !strstr(meta, "old_tag") &&
+          !strstr(meta, "a\"b"));
         // the Worker's migration tag in the account's list; none, or no Worker
         char tag[64];
         T(r2_parse_worker_tag("{\"result\":[{\"id\":\"site\",\"migration_tag\":\"x\"},{\"id\":\"rekodr\","
