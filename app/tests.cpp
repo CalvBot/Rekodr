@@ -16570,6 +16570,1017 @@ TEST(test_icon_tint)
     T(g1 == g2 && (g1 >> 16 & 255) == (g1 & 255) && (g1 >> 8 & 255) == (g1 & 255));
 }
 
+// Two connections in this process, joined by a queue standing in for the signalling: the offer, the answer and the
+// candidates go across, the channel opens, and 4 MiB in 64 KiB messages arrive whole, in order, with backpressure.
+// Host candidates only: nothing leaves this PC.
+struct TestP2pSignal { P2pPeer *to; char type[16]; char *text; char mid[16]; };
+struct TestP2p {
+    SRWLOCK        lock;
+    TestP2pSignal  q[256];
+    i32            n;
+    P2pPeer       *a, *b;
+    volatile LONG  open_a, open_b, closed;
+    volatile LONG  drained;
+    i64            got;
+    u64            hash;
+    bool           in_order;
+};
+static void test_p2p_push(TestP2p *t, P2pPeer *from, const char *type, const char *text, const char *mid)
+{
+    AcquireSRWLockExclusive(&t->lock);
+    if (t->n < COUNT(t->q)) {
+        TestP2pSignal &s = t->q[t->n++];
+        s.to = from == t->b ? t->a : t->b; // a can speak before p2p_new has returned it: b is made first
+        str_set(s.type, type);
+        s.text = _strdup(text);
+        str_set(s.mid, mid ? mid : "");
+    }
+    ReleaseSRWLockExclusive(&t->lock);
+}
+
+TEST(test_p2p_loopback)
+{
+    static TestP2p t;
+    t = {};
+    InitializeSRWLock(&t.lock);
+    t.in_order = true;
+    t.hash = 1469598103934665603ull;
+    P2pHooks h = {};
+    h.ctx = &t;
+    h.description = [](void *c, P2pPeer *p, const char *type, const char *sdp) {
+        test_p2p_push((TestP2p *)c, p, type, sdp, 0);
+    };
+    h.candidate = [](void *c, P2pPeer *p, const char *cand, const char *mid) {
+        test_p2p_push((TestP2p *)c, p, "candidate", cand, mid);
+    };
+    h.open = [](void *c, P2pPeer *p) {
+        TestP2p *x = (TestP2p *)c;
+        InterlockedExchange(p == x->a ? &x->open_a : &x->open_b, 1);
+    };
+    h.message = [](void *c, P2pPeer *, const u8 *d, i32 n) { // on b: count, check, and hash what arrives
+        TestP2p *x = (TestP2p *)c;
+        if (n <= 0) return;
+        for (i32 i = 0; i < n; i++) {
+            if (d[i] != (u8)((x->got + i) * 7)) x->in_order = false;
+            x->hash = (x->hash ^ d[i]) * 1099511628211ull;
+        }
+        x->got += n;
+    };
+    h.drained = [](void *c, P2pPeer *) { InterlockedExchange(&((TestP2p *)c)->drained, 1); };
+    h.closed = [](void *c, P2pPeer *) { InterlockedExchange(&((TestP2p *)c)->closed, 1); };
+    static P2pCert cert;
+    T(p2p_cert_make(&cert) && strstr(cert.cert, "BEGIN CERTIFICATE") && strstr(cert.key, "PRIVATE KEY"));
+    char line[128] = "a=fingerprint:sha-256 ";
+    p2p_cert_fingerprint(cert, line + strlen(line));
+    bool shown = false;
+    t.b = p2p_new(h, 0, false);
+    t.a = p2p_new(h, "file", false, &cert);
+    T(t.a && t.b);
+    if (!t.a || !t.b) {
+        p2p_free(t.a);
+        p2p_free(t.b);
+        return;
+    }
+    const i64 total = 4ll << 20;
+    static u8 chunk[P2P_MESSAGE];
+    u64 want = 1469598103934665603ull;
+    i64 sent = 0;
+    u64 t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 20000 && !t.closed && t.got < total) {
+        // The signalling, on this thread
+        AcquireSRWLockExclusive(&t.lock);
+        static TestP2pSignal q[256];
+        i32 n = t.n;
+        memcpy(q, t.q, n * sizeof *q);
+        t.n = 0;
+        ReleaseSRWLockExclusive(&t.lock);
+        for (i32 i = 0; i < n; i++) {
+            if (!strcmp(q[i].type, "offer") && strstr(q[i].text, line)) shown = true;
+            if (!strcmp(q[i].type, "candidate")) p2p_remote_candidate(q[i].to, q[i].text, q[i].mid);
+            else p2p_remote(q[i].to, q[i].type, q[i].text);
+            free(q[i].text);
+        }
+        // The bytes, while the channel isn't holding too many
+        while (t.open_a && sent < total && p2p_waiting(t.a) < P2P_MESSAGE * 16) {
+            for (i32 i = 0; i < P2P_MESSAGE; i++) {
+                chunk[i] = (u8)((sent + i) * 7);
+                want = (want ^ chunk[i]) * 1099511628211ull;
+            }
+            if (!p2p_send(t.a, chunk, P2P_MESSAGE)) break;
+            sent += P2P_MESSAGE;
+        }
+        Sleep(1);
+    }
+    T(t.open_a && t.open_b && shown); // the offer shows the fingerprint of the certificate made for it
+    T(sent == total && t.got == total && t.in_order && t.hash == want);
+    T(!t.closed);
+    p2p_free(t.a);
+    p2p_free(t.b);
+    for (i32 i = 0; i < t.n; i++) free(t.q[i].text);
+}
+
+// The receiver's side of test_p2p_files, as a browser would do it: bytes go where the latest "from" put them,
+// the text messages wait for the test's thread
+struct TestP2pRecv {
+    SRWLOCK lock;
+    char   *texts[64];
+    i32     text_count;
+    u8     *data[2];
+    i64     size[2];
+    i32     file;
+    i64     pos, taken; // where the next bytes go; bytes taken since the last credit
+};
+
+// Two files over the data channel, one of 3.5 blocks and an empty one: every byte arrives in place, every block's
+// SHA-256 matches, a block the receiver turns down is sent again from its start, and credit holds the sender back.
+TEST(test_p2p_files)
+{
+    i64 keep_block = g_p2p_block;
+    g_p2p_block = 1 << 20;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-p2p-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    static P2pFile files[2];
+    files[0] = {path_join(root, L"one.mp4"), "one.mp4", (7ll << 20) / 2};
+    files[1] = {path_join(root, L"two.csv"), "two.csv", 0};
+    static u8 *want;
+    want = (u8 *)malloc((size_t)files[0].size);
+    u32 r = 12345;
+    for (i64 i = 0; i < files[0].size; i++) want[i] = (u8)((r = r * 1103515245 + 12345) >> 16);
+    for (i32 i = 0; i < 2; i++) {
+        FILE *f = _wfopen(files[i].path.s, L"wb");
+        if (f) { fwrite(want, 1, (size_t)files[i].size, f); fclose(f); }
+    }
+    static TestP2p t;
+    t = {};
+    InitializeSRWLock(&t.lock);
+    static TestP2pRecv v;
+    v = {};
+    InitializeSRWLock(&v.lock);
+    v.data[0] = (u8 *)calloc(1, (size_t)files[0].size);
+    v.size[0] = files[0].size;
+    static P2pSend x;
+    T(p2p_send_init(&x, 0, files, 2));
+    P2pHooks h = {};
+    h.ctx = &t;
+    h.description = [](void *c, P2pPeer *p, const char *type, const char *sdp) {
+        test_p2p_push((TestP2p *)c, p, type, sdp, 0);
+    };
+    h.candidate = [](void *c, P2pPeer *p, const char *cand, const char *mid) {
+        test_p2p_push((TestP2p *)c, p, "candidate", cand, mid);
+    };
+    h.open = [](void *c, P2pPeer *p) {
+        TestP2p *z = (TestP2p *)c;
+        InterlockedExchange(p == z->a ? &z->open_a : &z->open_b, 1);
+    };
+    h.message = [](void *c, P2pPeer *p, const u8 *d, i32 n) {
+        TestP2p *z = (TestP2p *)c;
+        if (p == z->a) { // the sender hears the receiver
+            if (n < 0) p2p_send_control(&x, (const char *)d);
+            return;
+        }
+        AcquireSRWLockExclusive(&v.lock);
+        if (n >= 0) {
+            if (v.file >= 0 && v.file < 2 && v.pos + n <= v.size[v.file]) memcpy(v.data[v.file] + v.pos, d, n);
+            else z->in_order = false;
+            v.pos += n;
+            v.taken += n;
+        } else {
+            char f[8], at[24];
+            if (strstr((const char *)d, "\"from\"") && json_field((const char *)d, "file", f, sizeof f) &&
+                json_field((const char *)d, "at", at, sizeof at))
+                v.file = atoi(f), v.pos = _atoi64(at);
+            else if (v.text_count < COUNT(v.texts))
+                v.texts[v.text_count++] = _strdup((const char *)d);
+        }
+        ReleaseSRWLockExclusive(&v.lock);
+    };
+    h.drained = [](void *c, P2pPeer *) { InterlockedExchange(&((TestP2p *)c)->drained, 1); };
+    h.closed = [](void *c, P2pPeer *) { InterlockedExchange(&((TestP2p *)c)->closed, 1); };
+    t.in_order = true;
+    t.b = p2p_new(h, 0, false);
+    t.a = p2p_new(h, "files", false);
+    x.peer = t.a;
+    T(t.a && t.b);
+    bool listed = false, turned_down = false, done = false, hashes_ok = true, ended[2] = {};
+    i32 blocks = 0;
+    i64 most_ahead = 0;
+    const i64 credit = 256 << 10;
+    u64 t0 = GetTickCount64();
+    while (t.a && t.b && GetTickCount64() - t0 < 30000 && !t.closed && !done) {
+        AcquireSRWLockExclusive(&t.lock);
+        static TestP2pSignal q[256];
+        i32 n = t.n;
+        memcpy(q, t.q, n * sizeof *q);
+        t.n = 0;
+        ReleaseSRWLockExclusive(&t.lock);
+        for (i32 i = 0; i < n; i++) {
+            if (!strcmp(q[i].type, "candidate")) p2p_remote_candidate(q[i].to, q[i].text, q[i].mid);
+            else p2p_remote(q[i].to, q[i].type, q[i].text);
+            free(q[i].text);
+        }
+        if (t.open_a && !p2p_send_step(&x)) break;
+        AcquireSRWLockExclusive(&v.lock);
+        static char *texts[64];
+        i32 tn = v.text_count;
+        memcpy(texts, v.texts, tn * sizeof *texts);
+        v.text_count = 0;
+        i64 taken = v.taken;
+        most_ahead = ImMax(most_ahead, v.taken);
+        if (taken >= credit / 2) v.taken = 0;
+        ReleaseSRWLockExclusive(&v.lock);
+        char msg[96];
+        if (taken >= credit / 2) { // written away: as much credit again
+            snprintf(msg, sizeof msg, "{\"t\":\"credit\",\"n\":%lld}", taken);
+            p2p_send_text(t.b, msg);
+        }
+        for (i32 i = 0; i < tn; i++) {
+            char ty[16], f[8], at[24], hex[72];
+            json_field(texts[i], "t", ty, sizeof ty);
+            if (!strcmp(ty, "files")) {
+                listed = strstr(texts[i], "\"one.mp4\"") && strstr(texts[i], "\"two.csv\"");
+                snprintf(msg, sizeof msg, "{\"t\":\"get\",\"file\":0,\"from\":0,\"credit\":%lld}", credit);
+                p2p_send_text(t.b, msg);
+            } else if (!strcmp(ty, "block") && json_field(texts[i], "file", f, sizeof f) &&
+                       json_field(texts[i], "at", at, sizeof at) && json_field(texts[i], "sha256", hex, sizeof hex)) {
+                i64 k = _atoi64(at), a = k * g_p2p_block, z = ImMin(a + g_p2p_block, files[0].size);
+                u8 d[32];
+                char mine[65];
+                sha256(v.data[0] + a, (size_t)(z - a), d);
+                for (i32 j = 0; j < 32; j++) snprintf(mine + 2 * j, 3, "%02x", d[j]);
+                blocks++;
+                if (k == 1 && !turned_down) { // as if it didn't match: block 1 again
+                    turned_down = true;
+                    snprintf(msg, sizeof msg, "{\"t\":\"get\",\"file\":0,\"from\":%lld,\"credit\":%lld}", a, credit);
+                    p2p_send_text(t.b, msg);
+                } else if (strcmp(mine, hex)) {
+                    hashes_ok = false;
+                }
+            } else if (!strcmp(ty, "end") && json_field(texts[i], "file", f, sizeof f)) {
+                i32 fi = atoi(f);
+                if (fi >= 0 && fi < 2) ended[fi] = true;
+                if (fi == 0) {
+                    snprintf(msg, sizeof msg, "{\"t\":\"get\",\"file\":1,\"from\":0,\"credit\":%lld}", credit);
+                    p2p_send_text(t.b, msg);
+                } else {
+                    done = true;
+                }
+            }
+            free(texts[i]);
+        }
+        Sleep(1);
+    }
+    T(t.open_a && t.open_b && listed && done && ended[0] && ended[1]);
+    T(t.in_order && hashes_ok && turned_down && blocks == 5);
+    T(!memcmp(v.data[0], want, (size_t)files[0].size));
+    // Block 1 went again, with what had gone of block 2 before the get came; never past what the credit allowed
+    printf("test_p2p_files: sent %lld of %lld, most ahead %lld\n", x.sent, files[0].size, most_ahead);
+    T(x.sent >= files[0].size + g_p2p_block && x.sent <= files[0].size + g_p2p_block + 2 * credit);
+    T(most_ahead <= 2 * credit);
+    p2p_free(t.a);
+    p2p_free(t.b);
+    p2p_send_free(&x);
+    for (i32 i = 0; i < t.n; i++) free(t.q[i].text);
+    for (i32 i = 0; i < v.text_count; i++) free(v.texts[i]);
+    free(v.data[0]);
+    free(want);
+    for (i32 i = 0; i < 2; i++) DeleteFileW(files[i].path.s);
+    RemoveDirectoryW(root.s);
+    g_p2p_block = keep_block;
+}
+
+// The signaller's part, as rekodr-api's Durable Object for one link does it, in the same process: what the app made,
+// the PIN tries, and what goes to the one receiving page (r 1). Calls come from the test's thread only.
+struct TestSig {
+    P2pShare *share;
+    char      code[40], salt[40], pin[72];
+    i64       expires;                      // 0 for Forever
+    i32       days, makes;                  // the make's days; make messages heard
+    bool      made, stopped, joined, early; // early: something reached the page before the PIN matched
+    i32       tries;                        // wrong PINs in a row
+    bool      locked;                       // 5 wrong: the link takes no PIN for 15 minutes
+    char     *page[256];                    // for the page, in order
+    i32       page_count;
+};
+
+static void test_sig_from_app(void *c, const char *text)
+{
+    TestSig *g = (TestSig *)c;
+    char t[16];
+    if (!json_field(text, "t", t, sizeof t)) return;
+    if (!strcmp(t, "make")) { // the service makes the code: 32 base64url characters, and the expiry the first time
+        char e[24];
+        g->days = json_field(text, "days", e, sizeof e) ? atoi(e) : -1;
+        g->made = !strstr(text, "\"code\"") && !strstr(text, "\"expires\"") && g->days >= 0 &&
+                  p2p_json_text(text, "salt", g->salt, sizeof g->salt) &&
+                  p2p_json_text(text, "pin", g->pin, sizeof g->pin) && strstr(text, "\"one.mp4\"");
+        if (!g->makes++) g->expires = g->days ? _time64(0) + (i64)g->days * 86400 : 0;
+        str_set(g->code, "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+        char made[128];
+        snprintf(made, sizeof made, "{\"t\":\"made\",\"code\":\"%s\",\"expires\":%lld}", g->code, g->expires);
+        if (g->made) p2p_share_heard(g->share, made);
+    } else if (!strcmp(t, "stop")) {
+        g->stopped = true;
+    } else if (g->page_count < COUNT(g->page)) { // offer and cand: to the page
+        if (!g->joined) g->early = true;
+        g->page[g->page_count++] = _strdup(text);
+    }
+}
+
+// The page's own message to the signaller: {"t":"pin","pin":"..."} (or "start" without one), "answer", "cand".
+// Returns the signaller's answer to a PIN: "ok", "wrong", "locked" or "expired".
+static const char *test_sig_from_page(TestSig *g, const char *text)
+{
+    char t[16], pin[16] = "";
+    json_field(text, "t", t, sizeof t);
+    if (!strcmp(t, "pin") || !strcmp(t, "start")) {
+        if (g->expires && _time64(0) >= g->expires) return "expired";
+        if (g->locked) return "locked";
+        if (g->pin[0]) {
+            u8 salt[16];
+            for (i32 i = 0; i < 16; i++) {
+                char two[3] = {g->salt[2 * i], g->salt[2 * i + 1], 0};
+                salt[i] = (u8)strtol(two, 0, 16);
+            }
+            char hash[65];
+            p2p_json_text(text, "pin", pin, sizeof pin);
+            p2p_pin_hash(salt, pin, hash);
+            if (strcmp(hash, g->pin)) {
+                if (++g->tries >= 5) g->locked = true;
+                return g->locked ? "locked" : "wrong";
+            }
+        }
+        g->tries = 0;
+        g->joined = true;
+        p2p_share_heard(g->share, "{\"t\":\"join\",\"r\":1}");
+        return "ok";
+    }
+    if (!g->joined) return "wrong";
+    char *msg = (char *)malloc(strlen(text) + 16); // the same with r: the app's number for the page
+    sprintf(msg, "{\"r\":1,%s", text + 1);
+    p2p_share_heard(g->share, msg);
+    free(msg);
+    return "ok";
+}
+
+// The receiving page: a connection that answers, the bytes of file 0 in one buffer, the text messages queued
+struct TestPage {
+    SRWLOCK       lock;
+    TestP2pSignal q[256]; // the page's answer and candidates, for the signaller
+    i32           n;
+    char         *texts[64];
+    i32           text_count;
+    u8           *data;
+    i64           size, got;
+    volatile LONG open;
+};
+
+// One share from the start: the link, wrong PINs, the right one, a connection that shows the link's certificate,
+// a file over it, the page leaving, then 5 wrong PINs locking the link and an expired link refusing even the right one
+TEST(test_p2p_share)
+{
+    i64 keep_block = g_p2p_block;
+    g_p2p_block = 1 << 20;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-p2p-share-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, root.s, 0);
+    static P2pFile files[1];
+    files[0] = {path_join(root, L"one.mp4"), "one.mp4", (3ll << 20) / 2};
+    static u8 *want;
+    want = (u8 *)malloc((size_t)files[0].size);
+    u32 rnd = 777;
+    for (i64 i = 0; i < files[0].size; i++) want[i] = (u8)((rnd = rnd * 1103515245 + 12345) >> 16);
+    FILE *f = _wfopen(files[0].path.s, L"wb");
+    if (f) { fwrite(want, 1, (size_t)files[0].size, f); fclose(f); }
+
+    static TestSig g;
+    g = {};
+    static P2pShare s;
+    g.share = &s;
+    T(p2p_share_start(&s, files, 1, true, 7, false, &g, test_sig_from_app));
+    p2p_share_hello(&s);
+    char url[160];
+    p2p_link_url(s.link, url, sizeof url);
+    T(!url[0]); // no link before the signaller gives the code
+    p2p_share_step(&s); // make goes out; made comes back
+    p2p_share_step(&s); // made is heard
+    p2p_link_url(s.link, url, sizeof url);
+    const char *hash = strchr(url, '#');
+    T(!strncmp(url, P2P_PAGE, strlen(P2P_PAGE)) && hash && hash - url == (i64)strlen(P2P_PAGE) + 32 &&
+      strlen(hash + 1) == 43 && !strcmp(s.link.code, g.code));
+    T(strlen(s.link.pin) == 6 && strspn(s.link.pin, "0123456789") == 6);
+    T(g.made && g.makes == 1 && strlen(g.pin) == 64 && !strstr(g.pin, s.link.pin) && s.made);
+    p2p_share_hello(&s); // a new connection to the signaller: make again, the same link
+    T(!s.made); // until it answers on this connection
+    p2p_share_step(&s);
+    p2p_share_step(&s);
+    T(g.makes == 2 && g.made && !strcmp(s.link.code, g.code) && !s.bad);
+    p2p_share_heard(&s, "{\"t\":\"bad\"}");
+    p2p_share_step(&s);
+    T(s.bad && !s.over);
+    s.bad = false;
+    i64 days = (g.expires - _time64(0) + 60) / 86400;
+    T(g.days == 7 && days == 7 && s.link.expires == g.expires); // the expiry is the signaller's
+
+    // Wrong PINs tell the page nothing and the app nothing
+    char msg[96], other[8];
+    snprintf(other, sizeof other, "%06d", (atoi(s.link.pin) + 1) % 1000000);
+    snprintf(msg, sizeof msg, "{\"t\":\"pin\",\"pin\":\"%s\"}", other);
+    for (i32 i = 0; i < 4; i++) T(!strcmp(test_sig_from_page(&g, msg), "wrong"));
+    p2p_share_step(&s);
+    T(g.page_count == 0 && !s.rx[0]);
+    snprintf(msg, sizeof msg, "{\"t\":\"pin\",\"pin\":\"%s\"}", s.link.pin);
+    T(!strcmp(test_sig_from_page(&g, msg), "ok"));
+
+    static TestPage p;
+    p = {};
+    InitializeSRWLock(&p.lock);
+    p.size = files[0].size;
+    p.data = (u8 *)calloc(1, (size_t)p.size);
+    P2pHooks h = {};
+    h.ctx = &p;
+    h.description = [](void *c, P2pPeer *, const char *type, const char *sdp) {
+        TestPage *z = (TestPage *)c;
+        AcquireSRWLockExclusive(&z->lock);
+        if (z->n < COUNT(z->q)) str_set(z->q[z->n].type, type), z->q[z->n++].text = _strdup(sdp);
+        ReleaseSRWLockExclusive(&z->lock);
+    };
+    h.candidate = [](void *c, P2pPeer *, const char *cand, const char *mid) {
+        TestPage *z = (TestPage *)c;
+        AcquireSRWLockExclusive(&z->lock);
+        if (z->n < COUNT(z->q)) {
+            str_set(z->q[z->n].type, "cand");
+            str_set(z->q[z->n].mid, mid ? mid : "");
+            z->q[z->n++].text = _strdup(cand);
+        }
+        ReleaseSRWLockExclusive(&z->lock);
+    };
+    h.open = [](void *c, P2pPeer *) { InterlockedExchange(&((TestPage *)c)->open, 1); };
+    h.message = [](void *c, P2pPeer *, const u8 *d, i32 n) {
+        TestPage *z = (TestPage *)c;
+        AcquireSRWLockExclusive(&z->lock);
+        if (n >= 0) {
+            if (z->got + n <= z->size) memcpy(z->data + z->got, d, n);
+            z->got += n;
+        } else if (z->text_count < COUNT(z->texts)) {
+            z->texts[z->text_count++] = _strdup((const char *)d);
+        }
+        ReleaseSRWLockExclusive(&z->lock);
+    };
+    P2pPeer *page = p2p_new(h, 0, false);
+    T(page != 0);
+    bool fingerprint_ok = false, listed = false, ended = false;
+    u64 t0 = GetTickCount64();
+    while (page && GetTickCount64() - t0 < 20000 && !ended) {
+        p2p_share_step(&s);
+        for (i32 i = 0; i < g.page_count; i++) { // what the app sent the page through the signaller
+            char t[16], mid[64];
+            json_field(g.page[i], "t", t, sizeof t);
+            char *text = (char *)malloc(strlen(g.page[i]) + 1);
+            if (!strcmp(t, "offer") && p2p_json_text(g.page[i], "sdp", text, (i32)strlen(g.page[i]) + 1)) {
+                // The page's check: the offer's fingerprint, as base64url, is the one after the link's #
+                const char *fp = strstr(text, "a=fingerprint:sha-256 ");
+                u8 raw[32] = {};
+                for (i32 k = 0; fp && k < 32; k++) raw[k] = (u8)strtol(fp + 22 + 3 * k, 0, 16);
+                char b64[48];
+                base64(raw, 32, b64, true);
+                fingerprint_ok = fp && !strcmp(b64, hash + 1);
+                p2p_remote(page, "offer", text);
+            } else if (!strcmp(t, "cand") && p2p_json_text(g.page[i], "cand", text, (i32)strlen(g.page[i]) + 1) &&
+                       p2p_json_text(g.page[i], "mid", mid, sizeof mid)) {
+                p2p_remote_candidate(page, text, mid);
+            }
+            free(text);
+            free(g.page[i]);
+        }
+        g.page_count = 0;
+        AcquireSRWLockExclusive(&p.lock);
+        static TestP2pSignal q[256];
+        i32 n = p.n;
+        memcpy(q, p.q, n * sizeof *q);
+        p.n = 0;
+        static char *texts[64];
+        i32 tn = p.text_count;
+        memcpy(texts, p.texts, tn * sizeof *texts);
+        p.text_count = 0;
+        ReleaseSRWLockExclusive(&p.lock);
+        for (i32 i = 0; i < n; i++) { // the page's answer and candidates, through the signaller
+            size_t cap = strlen(q[i].text) * 6 + 128;
+            char *esc = (char *)malloc(cap), *m = (char *)malloc(cap + 64);
+            json_escape(q[i].text, esc, (i32)cap);
+            if (!strcmp(q[i].type, "answer")) snprintf(m, cap + 64, "{\"t\":\"answer\",\"sdp\":\"%s\"}", esc);
+            else snprintf(m, cap + 64, "{\"t\":\"cand\",\"cand\":\"%s\",\"mid\":\"%s\"}", esc, q[i].mid);
+            test_sig_from_page(&g, m);
+            free(esc);
+            free(m);
+            free(q[i].text);
+        }
+        for (i32 i = 0; i < tn; i++) {
+            char t[16];
+            json_field(texts[i], "t", t, sizeof t);
+            if (!strcmp(t, "files")) {
+                listed = strstr(texts[i], "\"one.mp4\"") != 0;
+                snprintf(msg, sizeof msg, "{\"t\":\"get\",\"file\":0,\"from\":0,\"credit\":%lld}", files[0].size);
+                p2p_send_text(page, msg);
+            } else if (!strcmp(t, "end")) {
+                ended = true;
+            }
+            free(texts[i]);
+        }
+        Sleep(1);
+    }
+    p2p_share_step(&s);
+    T(fingerprint_ok && !g.early && p.open && listed && ended && s.sending == 1 && s.done == 1);
+    T(p2p_share_sent(&s) == files[0].size);
+    T(p.got == files[0].size && !memcmp(p.data, want, (size_t)files[0].size));
+
+    // The page goes: the app frees its connection
+    p2p_free(page);
+    t0 = GetTickCount64();
+    while (s.sending && GetTickCount64() - t0 < 10000) {
+        p2p_share_step(&s);
+        Sleep(5);
+    }
+    T(s.sending == 0 && !s.rx[0]);
+
+    // 5 wrong PINs lock the link, even against the right one after
+    snprintf(msg, sizeof msg, "{\"t\":\"pin\",\"pin\":\"%s\"}", other);
+    for (i32 i = 0; i < 4; i++) test_sig_from_page(&g, msg);
+    T(!strcmp(test_sig_from_page(&g, msg), "locked"));
+    snprintf(msg, sizeof msg, "{\"t\":\"pin\",\"pin\":\"%s\"}", s.link.pin);
+    T(!strcmp(test_sig_from_page(&g, msg), "locked"));
+    g.locked = false;
+    g.expires = _time64(0) - 1;
+    T(!strcmp(test_sig_from_page(&g, msg), "expired"));
+    p2p_share_stop(&s);
+    T(g.stopped && !s.link.code[0]);
+
+    for (i32 i = 0; i < g.page_count; i++) free(g.page[i]);
+    for (i32 i = 0; i < p.n; i++) free(p.q[i].text);
+    for (i32 i = 0; i < p.text_count; i++) free(p.texts[i]);
+    free(p.data);
+    free(want);
+    DeleteFileW(files[0].path.s);
+    RemoveDirectoryW(root.s);
+    g_p2p_block = keep_block;
+}
+
+// A WebSocket signaller on 127.0.0.1 for test_p2p_line, one connection at a time: it checks each upgrade's path and
+// signature, answers make with made, ping with pong, and after its first connection's make drops the line, so the
+// app has to come back with ?code=.
+struct TestLineSig {
+    SOCKET        listen;
+    u16           port;
+    char          paths[4][96]; // each connection's path
+    volatile LONG connections, makes, pings, bad_sig, stops;
+};
+
+static bool test_ws_read(SOCKET c, u8 *buf, i32 n)
+{
+    for (i32 got = 0; got < n;) {
+        i32 k = recv(c, (char *)buf + got, n - got, 0);
+        if (k <= 0) return false;
+        got += k;
+    }
+    return true;
+}
+
+static void test_ws_text(SOCKET c, const char *text)
+{
+    u8 f[256];
+    i32 n = (i32)strlen(text);
+    f[0] = 0x81, f[1] = (u8)n; // a text frame, short, from a server: not masked
+    memcpy(f + 2, text, n);
+    send(c, (const char *)f, n + 2, 0);
+}
+
+static DWORD WINAPI test_line_sig_thread(void *ctx)
+{
+    TestLineSig *g = (TestLineSig *)ctx;
+    for (;;) {
+        SOCKET c = accept(g->listen, 0, 0);
+        if (c == INVALID_SOCKET) return 0;
+        LONG k = InterlockedIncrement(&g->connections) - 1;
+        char req[4096] = "";
+        i32 n = 0;
+        while (n < (i32)sizeof req - 1 && !strstr(req, "\r\n\r\n")) {
+            i32 got = recv(c, req + n, (i32)sizeof req - 1 - n, 0);
+            if (got <= 0) break;
+            n += got;
+            req[n] = 0;
+        }
+        char path[96] = "", sig[128] = "", key[64] = "";
+        sscanf(req, "GET %95s", path);
+        if (k < 4) str_set(g->paths[k], path);
+        const char *h = strstr(req, "x-signature: ");
+        if (h) sscanf(h + 13, "%127s", sig);
+        h = strstr(req, "Sec-WebSocket-Key: ");
+        if (h) sscanf(h + 19, "%63s", key);
+        char want[128];
+        art_service_sign("line-key", path, _atoi64(sig), want, sizeof want);
+        if (strcmp(sig, want)) {
+            InterlockedIncrement(&g->bad_sig);
+            closesocket(c);
+            continue;
+        }
+        char both[128];
+        snprintf(both, sizeof both, "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
+        u8 sha[20] = {};
+        BCRYPT_ALG_HANDLE alg;
+        if (!BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA1_ALGORITHM, 0, 0)) {
+            BCryptHash(alg, 0, 0, (u8 *)both, (ULONG)strlen(both), sha, 20);
+            BCryptCloseAlgorithmProvider(alg, 0);
+        }
+        char accept_key[40], head[256];
+        base64(sha, 20, accept_key);
+        i32 hn = snprintf(head, sizeof head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                          "Connection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept_key);
+        send(c, head, hn, 0);
+        for (;;) { // the app's frames: masked text, close
+            u8 f[2], mask[4];
+            if (!test_ws_read(c, f, 2)) break;
+            i64 len = f[1] & 0x7f;
+            if (len == 126) {
+                u8 e[2];
+                if (!test_ws_read(c, e, 2)) break;
+                len = (e[0] << 8) | e[1];
+            } else if (len == 127) {
+                break;
+            }
+            if (!test_ws_read(c, mask, 4) || len > 60000) break;
+            static char msg[60001];
+            if (!test_ws_read(c, (u8 *)msg, (i32)len)) break;
+            for (i64 i = 0; i < len; i++) msg[i] ^= mask[i & 3];
+            msg[len] = 0;
+            if ((f[0] & 0x0f) == 8) break;
+            char t[16];
+            if (!strcmp(msg, "ping")) {
+                InterlockedIncrement(&g->pings);
+                test_ws_text(c, "pong");
+            } else if (json_field(msg, "t", t, sizeof t) && !strcmp(t, "make")) {
+                InterlockedIncrement(&g->makes);
+                test_ws_text(c, "{\"t\":\"made\",\"code\":\"AbCdEfGhIjKlMnOpQrStUvWxYz012-_9\"}");
+                if (k == 0) break; // the first line drops after its make
+            } else if (json_field(msg, "t", t, sizeof t) && !strcmp(t, "stop")) {
+                InterlockedIncrement(&g->stops);
+                test_ws_text(c, "{\"t\":\"over\"}");
+                break;
+            }
+        }
+        closesocket(c);
+    }
+}
+
+// The line to the signaller: signed, a make on each connection, the code from made, back with ?code= after a drop,
+// a ping answered, and stop heard before it closes
+TEST(test_p2p_line)
+{
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    static TestLineSig g;
+    g = {};
+    g.listen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int al = sizeof a;
+    T(!bind(g.listen, (sockaddr *)&a, sizeof a) && !listen(g.listen, 4) && !getsockname(g.listen, (sockaddr *)&a, &al));
+    g.port = ntohs(a.sin_port);
+    HANDLE th = CreateThread(0, 0, test_line_sig_thread, &g, 0, 0);
+
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    static P2pFile files[1];
+    files[0] = {{}, "one.mp4", 1000};
+    swprintf(files[0].path.s, MAX_PATH, L"%srekodr-test-p2p-line.mp4", temp);
+    static P2pShare s;
+    static P2pLine l;
+    T(p2p_share_start(&s, files, 1, true, 7, false, 0, 0));
+    char host[64];
+    snprintf(host, sizeof host, "http://127.0.0.1:%u", g.port);
+    T(p2p_line_start(&l, &s, host, "line-key"));
+    u64 t0 = GetTickCount64();
+    while ((g.makes < 2 || !s.link.code[0]) && GetTickCount64() - t0 < 15000) {
+        p2p_share_step(&s);
+        Sleep(10);
+    }
+    if (g.makes != 2) printf("test_p2p_line: %d connections, %d makes, %d bad signatures, paths \"%s\" \"%s\"\n",
+                             (int)g.connections, (int)g.makes, (int)g.bad_sig, g.paths[0], g.paths[1]);
+    T(g.makes == 2 && !g.bad_sig && !strcmp(s.link.code, "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9"));
+    T(!strcmp(g.paths[0], "/v1/p2p") && !strcmp(g.paths[1], "/v1/p2p?code=AbCdEfGhIjKlMnOpQrStUvWxYz012-_9"));
+    l.pinged = GetTickCount64() - 31000;
+    p2p_line_tick(&l);
+    t0 = GetTickCount64();
+    while (!g.pings && GetTickCount64() - t0 < 5000) Sleep(10);
+    T(g.pings == 1);
+    p2p_share_stop(&s);
+    t0 = GetTickCount64();
+    while (!g.stops && GetTickCount64() - t0 < 5000) Sleep(10);
+    T(g.stops == 1);
+    t0 = GetTickCount64();
+    while (!s.over && GetTickCount64() - t0 < 5000) Sleep(10);
+    WaitForSingleObject(l.thread, 5000);
+    T(s.over && g.connections == 2); // over: the line doesn't come back
+    p2p_line_end(&l);
+    closesocket(g.listen);
+    WaitForSingleObject(th, 5000);
+    CloseHandle(th);
+
+    // A service that takes the connection and never answers: ending the line doesn't wait out the timeouts
+    SOCKET mute = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    a.sin_port = 0;
+    T(!bind(mute, (sockaddr *)&a, sizeof a) && !listen(mute, 4) && !getsockname(mute, (sockaddr *)&a, &al));
+    snprintf(host, sizeof host, "http://127.0.0.1:%u", ntohs(a.sin_port));
+    static P2pShare s2;
+    T(p2p_share_start(&s2, files, 1, true, 7, false, 0, 0));
+    T(p2p_line_start(&l, &s2, host, "line-key"));
+    Sleep(1000); // its request is sent and waits for an answer
+    t0 = GetTickCount64();
+    p2p_line_end(&l);
+    T(GetTickCount64() - t0 < 3000);
+    closesocket(mute);
+    free(s2.make);
+    WSACleanup();
+}
+
+// The upload limit: nothing held back without one; with one, a quarter second's worth (at least 256 KiB) at once,
+// then about per_s a second
+TEST(test_p2p_rate)
+{
+    T(p2p_rate_take(0, 1 << 20));
+    P2pRate r = {};
+    T(p2p_rate_take(&r, 1 << 20));
+    p2p_rate_set(&r, 4ll << 20); // 4 MiB/s: holds 1 MiB
+    r.tokens = 0;
+    r.at_ms = GetTickCount64();
+    T(!p2p_rate_take(&r, 64 << 10));
+    Sleep(100); // about 400 KiB comes in
+    i64 got = 0;
+    while (p2p_rate_take(&r, 16 << 10)) got += 16 << 10;
+    T(got >= 300 << 10 && got <= 700 << 10);
+    r.at_ms = GetTickCount64() - 10000; // a long wait fills it only to its size
+    got = 0;
+    while (p2p_rate_take(&r, 16 << 10)) got += 16 << 10;
+    T(got >= 1000 << 10 && got <= 1100 << 10);
+    p2p_rate_set(&r, 0);
+    T(p2p_rate_take(&r, 64 << 20));
+}
+
+static bool memmem_find(const char *hay, size_t n, const char *needle)
+{
+    size_t k = strlen(needle);
+    for (size_t i = 0; k && i + k <= n; i++)
+        if (!memcmp(hay + i, needle, k)) return true;
+    return false;
+}
+
+// Raw file links kept across a restart: written encrypted for this user, read back the same (the code, PIN, salt,
+// expiry and days, the certificate with its fingerprint, the files), a Forever one too; one that expired comes back
+// as ended, "expired", and ended links are kept with why
+TEST(test_raw_store)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path keep_local = g_app.paths.local_dir, dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-raw-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, dir.s, 0);
+    g_app.paths.local_dir = dir;
+    static RawShares keep;
+    keep = g_raw;
+    g_raw = {};
+    InitializeSRWLock(&g_raw.lock);
+    InitializeSRWLock(&g_raw.view_lock);
+    RawShare &a = g_raw.items[0];
+    a.id = 1;
+    a.state = RAW_LIVE;
+    str_set(a.name, "Game 2026-12-16.mp4");
+    a.file_count = 1;
+    a.files[0].size = 12345;
+    str_set(a.files[0].name, "Game 2026-12-16.mp4");
+    swprintf(a.files[0].path.s, MAX_PATH, L"%ls\\Game 2026-12-16.mp4", dir.s);
+    T(p2p_link_make(&a.share.link, true, 7));
+    str_set(a.share.link.code, "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+    a.share.link.expires = _time64(0) + 7 * 86400;
+    RawShare &b = g_raw.items[1]; // expired by the next start: comes back as ended
+    b = a;
+    b.id = 2;
+    str_set(b.name, "Expired.mp4");
+    str_set(b.share.link.code, "ZZCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+    b.share.link.expires = _time64(0) + 2;
+    RawShare &c = g_raw.items[2]; // Forever, without a PIN
+    c = a;
+    c.id = 3;
+    str_set(c.name, "Forever.mp4");
+    T(p2p_link_make(&c.share.link, false, 0));
+    str_set(c.share.link.code, "YYCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+    static RawShare want;
+    want = a;
+    raw_save_locked();
+    FILE *f = _wfopen(raw_store_path().s, L"rb");
+    char head[4096] = {};
+    size_t n = f ? fread(head, 1, sizeof head - 1, f) : 0;
+    if (f) fclose(f);
+    T(n > 100 && !memmem_find(head, n, want.share.link.pin) && !memmem_find(head, n, "PRIVATE KEY"));
+    for (RawShare &x : g_raw.items) x = {};
+    Sleep(2100);
+    raw_load_locked();
+    RawShare &r = g_raw.items[0];
+    T(r.state == RAW_OPENING && !strcmp(r.share.link.code, want.share.link.code));
+    T(!strcmp(r.share.link.pin, want.share.link.pin) && r.share.link.expires == want.share.link.expires && r.pin);
+    T(r.share.link.days == 7 && r.days == 7);
+    RawShare &fv = g_raw.items[1];
+    T(fv.state == RAW_OPENING && !strcmp(fv.name, "Forever.mp4") && !fv.share.link.expires && !fv.share.link.days &&
+      !fv.pin && !g_raw.items[2].id);
+    T(g_raw.ended_count == 1 && g_raw.ended[0].why == RAW_END_EXPIRED && !strcmp(g_raw.ended[0].name, "Expired.mp4") &&
+      !wcscmp(g_raw.ended[0].path.s, want.files[0].path.s) && g_raw.ended[0].at >= _time64(0) - 5);
+    T(!memcmp(r.share.link.salt, want.share.link.salt, 16) &&
+      !memcmp(r.share.link.cert.sha256, want.share.link.cert.sha256, 32));
+    T(!strcmp(r.share.link.cert.key, want.share.link.cert.key) && !strcmp(r.name, want.name));
+    T(r.file_count == 1 && r.files[0].size == 12345 && !wcscmp(r.files[0].path.s, want.files[0].path.s) &&
+      !strcmp(r.files[0].name, want.files[0].name) && r.size == 12345);
+    g_raw.items[0] = {};
+    g_raw.items[1] = {};
+    raw_save_locked(); // the ended link alone is kept
+    g_raw.ended_count = 0;
+    raw_load_locked();
+    T(g_raw.ended_count == 1 && g_raw.ended[0].why == RAW_END_EXPIRED && !strcmp(g_raw.ended[0].name, "Expired.mp4"));
+    raw_share_forget(g_raw.ended[0].id); // Clear
+    T(g_raw.ended_count == 0);
+    raw_save_locked(); // nothing live or ended: the file goes
+    T(GetFileAttributesW(raw_store_path().s) == INVALID_FILE_ATTRIBUTES);
+    g_raw = keep;
+    g_app.paths.local_dir = keep_local;
+    RemoveDirectoryW(dir.s);
+}
+
+// A raw file link's footage: one a different size ends "footage changed", one missing "footage moved or deleted",
+// one the Library deletes "footage deleted"; the others go on. The Share menu and the card read why
+// (raw_ended_for), until a new link of the same file is made.
+TEST(test_raw_footage)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-raw-footage-%u", temp, GetCurrentProcessId());
+    SHCreateDirectoryExW(0, dir.s, 0);
+    static RawShares keep;
+    keep = g_raw;
+    g_raw = {};
+    InitializeSRWLock(&g_raw.lock);
+    InitializeSRWLock(&g_raw.view_lock);
+    g_raw.thread = (HANDLE)1; // as if running, for raw_file_deleted and raw_ended_for
+    const wchar_t *names[4] = {L"same.mp4", L"changed.mp4", L"gone.mp4", L"deleted.mp4"};
+    Path paths[4];
+    for (i32 i = 0; i < 4; i++) {
+        paths[i] = path_join(dir, names[i]);
+        FILE *f = _wfopen(paths[i].s, L"wb");
+        if (f) { fwrite("0123456789", 1, 10, f); fclose(f); }
+        RawShare &r = g_raw.items[i];
+        r.id = 10 + i;
+        r.state = RAW_LIVE;
+        r.file_count = 1;
+        r.files[0].path = paths[i];
+        r.files[0].size = 10;
+        wide_to_utf8(names[i], r.name, sizeof r.name);
+    }
+    FILE *f = _wfopen(paths[1].s, L"ab");
+    if (f) { fwrite("more", 1, 4, f); fclose(f); }
+    DeleteFileW(paths[2].s);
+    raw_check_files_locked(0);
+    T(!g_raw.items[0].ending && g_raw.items[1].ending == RAW_END_CHANGED && g_raw.items[2].ending == RAW_END_GONE &&
+      !g_raw.items[3].ending);
+    raw_file_deleted(paths[3].s);
+    T(g_raw.items[3].ending == RAW_END_DELETED && !g_raw.items[0].ending);
+    for (RawShare &r : g_raw.items) // what raw_thread does once each line is up
+        if (r.ending) raw_end_locked(r, false, r.ending);
+    T(g_raw.ended_count == 3 && g_raw.items[0].state == RAW_LIVE && !g_raw.items[1].id);
+    T(g_raw.ended[0].why == RAW_END_DELETED && !strcmp(g_raw.ended[0].name, "deleted.mp4"));
+    raw_view_publish_locked();
+    T(raw_ended_for(paths[1].s) == RAW_END_CHANGED && raw_ended_for(paths[2].s) == RAW_END_GONE &&
+      raw_ended_for(paths[3].s) == RAW_END_DELETED && !raw_ended_for(paths[0].s));
+    T(!strcmp(raw_end_text(RAW_END_CHANGED, true), "footage changed"));
+    RawShare &again = g_raw.items[1]; // a new link of the changed file
+    again = g_raw.items[0];
+    again.id = 20;
+    again.files[0].path = paths[1];
+    raw_view_publish_locked();
+    T(!raw_ended_for(paths[1].s));
+    g_raw.thread = 0;
+    g_raw = keep;
+    for (i32 i = 0; i < 4; i++) DeleteFileW(paths[i].s);
+    RemoveDirectoryW(dir.s);
+}
+
+// A STUN server on 127.0.0.1 for test_p2p_nat: answers each binding request with `ip`:`port` as what it saw, or with
+// another transaction id when `wrong`, until `stop`
+struct TestStun {
+    SOCKET        sock;
+    u16           at;   // its own port
+    u8            ip[4];
+    u16           port;
+    bool          wrong;
+    volatile LONG stop, asked;
+};
+
+static DWORD WINAPI test_stun_run(void *arg)
+{
+    TestStun *s = (TestStun *)arg;
+    while (!s->stop) {
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(s->sock, &rd);
+        timeval tv = {0, 20 * 1000};
+        if (select(0, &rd, 0, 0, &tv) <= 0) continue;
+        u8 q[64];
+        sockaddr_in from;
+        int fl = sizeof from;
+        i32 k = recvfrom(s->sock, (char *)q, sizeof q, 0, (sockaddr *)&from, &fl);
+        if (k < 20 || q[0] != 0 || q[1] != 1) continue;
+        InterlockedIncrement(&s->asked);
+        u8 r[32] = {0x01, 0x01, 0, 12};
+        memcpy(r + 4, q + 4, 16);
+        if (s->wrong) r[19] ^= 1;
+        u8 *a = r + 20;
+        a[0] = 0, a[1] = 0x20, a[2] = 0, a[3] = 8, a[4] = 0, a[5] = 1;
+        u16 xp = s->port ^ 0x2112;
+        a[6] = (u8)(xp >> 8), a[7] = (u8)xp;
+        for (i32 i = 0; i < 4; i++) a[8 + i] = s->ip[i] ^ r[4 + i];
+        sendto(s->sock, (const char *)r, 32, 0, (sockaddr *)&from, fl);
+    }
+    return 0;
+}
+
+static void test_stun_open(TestStun *s)
+{
+    s->sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bind(s->sock, (sockaddr *)&a, sizeof a);
+    int al = sizeof a;
+    getsockname(s->sock, (sockaddr *)&a, &al);
+    s->at = ntohs(a.sin_port);
+}
+
+// The kind of NAT from what two STUN servers saw: the same, different, one answering (the other with a wrong
+// transaction id, which doesn't count), none. And an IPv6 XOR-MAPPED-ADDRESS read back.
+TEST(test_p2p_nat)
+{
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    static TestStun st[2];
+    HANDLE th[2];
+    for (i32 i = 0; i < 2; i++) {
+        st[i] = {};
+        test_stun_open(&st[i]);
+        u8 ip[4] = {203, 0, 113, 5};
+        memcpy(st[i].ip, ip, 4);
+        st[i].port = 40000;
+        th[i] = CreateThread(0, 0, test_stun_run, &st[i], 0, 0);
+    }
+    char a[40], b[40];
+    snprintf(a, sizeof a, "stun:127.0.0.1:%u", st[0].at);
+    snprintf(b, sizeof b, "127.0.0.1:%u", st[1].at);
+    const char *servers[2] = {a, b};
+    char seen[2][64];
+    T(p2p_nat_check(servers, 2, 2000, seen) == P2P_NAT_EASY);
+    T(!strcmp(seen[0], "203.0.113.5:40000") && !strcmp(seen[1], "203.0.113.5:40000"));
+    st[1].port = 40001;
+    T(p2p_nat_check(servers, 2, 2000, seen) == P2P_NAT_STRICT);
+    T(!strcmp(seen[1], "203.0.113.5:40001"));
+    st[1].wrong = true;
+    LONG asked = st[1].asked;
+    u64 t0 = GetTickCount64();
+    T(p2p_nat_check(servers, 2, 1200, seen) == P2P_NAT_UNKNOWN && !seen[1][0]);
+    T(GetTickCount64() - t0 >= 1200 && st[1].asked - asked >= 2); // asked again while it gave no answer
+    for (i32 i = 0; i < 2; i++) {
+        InterlockedExchange(&st[i].stop, 1);
+        WaitForSingleObject(th[i], 5000);
+        CloseHandle(th[i]);
+        closesocket(st[i].sock);
+    }
+    T(p2p_nat_check(servers, 2, 600) == P2P_NAT_BLOCKED); // their ports closed: nobody answers
+
+    // [2001:db8::7]:5000 the way a server writes it: XOR with the cookie and the transaction id
+    u8 id[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, m[44] = {0x01, 0x01, 0, 24, 0x21, 0x12, 0xA4, 0x42};
+    memcpy(m + 8, id, 12);
+    u8 ip6[16] = {0x20, 0x01, 0x0d, 0xb8};
+    ip6[15] = 7;
+    u8 *v = m + 20;
+    v[0] = 0, v[1] = 0x20, v[2] = 0, v[3] = 20, v[4] = 0, v[5] = 2;
+    v[6] = (u8)((5000 ^ 0x2112) >> 8), v[7] = (u8)(5000 ^ 0x2112);
+    for (i32 i = 0; i < 16; i++) v[8 + i] = ip6[i] ^ m[4 + i];
+    char out[64];
+    T(p2p_stun_mapped(m, 44, id, out, sizeof out) && !strcmp(out, "[2001:db8::7]:5000"));
+    id[0] ^= 1;
+    T(!p2p_stun_mapped(m, 44, id, out, sizeof out));
+    WSACleanup();
+}
+
 TEST(test_setup_name)
 {
     T(install_is_setup_name(L"C:\\Users\\me\\Downloads\\rekodr-setup.exe"));

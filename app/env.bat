@@ -16,6 +16,8 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul
 
 set FLAGS=/nologo /std:c++20 /utf-8 /W4 /wd4100 /wd4505 /GR- /EHs-c- /D_HAS_EXCEPTIONS=0 /Zi /FS
 set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib d3d11.lib dxgi.lib dwmapi.lib dbghelp.lib imm32.lib mmdevapi.lib windowscodecs.lib oleaut32.lib winhttp.lib bcrypt.lib shcore.lib
+rem crypt32: Share raw file keeps its links encrypted for the user (CryptProtectData)
+set LIBS=%LIBS% crypt32.lib
 
 rem FFmpeg's headers, import libraries and DLLs: the pinned bundle unpacked in deps\ffmpeg by ffmpeg-fetch.ps1, or
 rem the unpacked bundle REKODR_FFMPEG names. The DLLs go next to the exe.
@@ -37,4 +39,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File deepfilter-fetch.ps1 || exit /b 1
 set "REKODR_DEEPFILTER=%CD%\deps\deepfilter"
 :have_deepfilter
 if not exist "%REKODR_DEEPFILTER%\bin\rekodr_df.dll" (echo error: no DeepFilterNet in %REKODR_DEEPFILTER%& exit /b 1)
+rem libdatachannel and its Mbed TLS (rtc-build.ps1), static: Share raw file's direct connections
+pwsh -NoProfile -ExecutionPolicy Bypass -File rtc-build.ps1 || exit /b 1
+set FLAGS=%FLAGS% /I"%CD%\deps\rtc\include" /DRTC_STATIC
+set LIBS=%LIBS% /LIBPATH:"%CD%\deps\rtc\lib" datachannel.lib juice.lib usrsctp.lib mbedtls.lib mbedx509.lib mbedcrypto.lib everest.lib p256m.lib
 exit /b 0

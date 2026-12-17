@@ -4405,6 +4405,32 @@ static f32 share_menu_original_edit(ImVec2 o, f32 y, f32 W, const wchar_t *origi
     return y;
 }
 
+// Share raw file: the file as it is on disk, straight from this PC (rawui.cpp). Greyed with no file, or where no
+// service is set (a test copy). When the file's last raw file link ended, a line under it says why.
+static f32 share_menu_raw(ImVec2 o, f32 y, f32 W, const wchar_t *original)
+{
+    y += kit_px(4);
+    ImGui::SetCursorScreenPos(ImVec2(o.x, y));
+    bool on = original && raw_can_share();
+    if (kit_button(ICON_UPLOAD "  Share raw file", KIT_SECONDARY, ImVec2(W, 0), on)) {
+        raw_ui_open_file(original);
+        ImGui::CloseCurrentPopup();
+    }
+    kit_tip(on ? "A link to the file as it is, from this PC" : "Needs Rekodr's service");
+    y += ImGui::GetFrameHeight();
+    RawEnd why = raw_ended_for(original);
+    if (why) {
+        char line[96];
+        snprintf(line, sizeof line, "Raw file link ended: %s", raw_end_text(why, true));
+        ImGui::PushFont(g_font_small);
+        y += kit_px(4);
+        text_clipped(ImGui::GetWindowDrawList(), ImVec2(o.x, y), W, col32(COL_WARN), line);
+        y += g_font_small->FontSize;
+        ImGui::PopFont();
+    }
+    return y;
+}
+
 // The Share menu, the same wherever it opens (a card's Share, the player's, the editor's and the Timeline's arrow),
 // drawn inside the caller's popup:
 // - Share: what one click does, "Recommended: Your bucket" (or File) over its size; while a Share runs the line is its
@@ -4413,6 +4439,7 @@ static f32 share_menu_original_edit(ImVec2 o, f32 y, f32 W, const wchar_t *origi
 // - Link to: a row per host with the clip's size against the host's cap ("35 MB of 10 GB" over a bar); greyed when
 //   it can't.
 // - Original (shows `original` in its folder; greyed with none) and Edit (greyed unless `can_edit`).
+// - Share raw file (rawui.cpp), for `original`.
 // Its size follows only the clip: whether it has a link and how many hosts. Returns SHARE_MENU_SHARE for the
 // one-click Share, SHARE_MENU_HOST for a host (its name in `pick`), SHARE_MENU_EDIT for Edit, SHARE_MENU_CANCEL
 // for Cancel.
@@ -4426,6 +4453,7 @@ static i32 share_menu_body(const ShareDecision &d, const MediaInfo &m, const Edi
     y = share_menu_link(o, y, W, link_key);
     y = share_menu_hosts(o, y, W, d, m, edit, st, pick, &result);
     y = share_menu_original_edit(o, y, W, original, can_edit, &result);
+    y = share_menu_raw(o, y, W, original);
     ImGui::SetCursorScreenPos(ImVec2(o.x, y));
     ImGui::Dummy(ImVec2(W, 0));
     return result;
@@ -4736,6 +4764,8 @@ static void lib_item_menu(LibRenameFn *rename_start = 0)
         if (lib_shares(it)) {
                 if (kit_menu_item(ICON_LINK, "Copy link")) lib_share_item(it, SHARE_LINK);
         }
+        if (it.kind == LIB_SESSIONS && raw_can_share() && kit_menu_item(ICON_UPLOAD, "Share raw file"))
+            raw_ui_open_file(lib_item_path(it).s);
         if (kit_menu_item(ICON_FOLDER, "Show in folder")) show_in_folder(path.s);
         ImGui::Separator();
         if (kit_menu_item(ICON_NEW_FOLDER, "Add to a folder")) folders = true;
@@ -5013,12 +5043,15 @@ static bool lib_recycle(const LibItem &it)
     player_close(&lib.hover);
     for (i32 i = 0; i < count; i++)
         if (lib.player.open && !wcscmp(lib.player.path.s, files[i].s)) library_close_player();
+    Path went[LIB_ITEM_FILES]; // lib_recycle_files empties those already gone
+    memcpy(went, files, sizeof went);
     int r = lib_recycle_files(files, count, g_app.ui.hwnd,
                               lib_undo_flag() | FOF_NOCONFIRMATION | FOF_SILENT | // off screen: no box if it can't go
                                   (off_screen() ? FOF_NOERRORUI : FOF_WANTNUKEWARNING));
     bool ok = r == 0;
     log_line("library: %s %s the Recycle Bin (%d)", it.name, ok ? "went to" : "didn't go to", r);
     if (!ok) return false;
+    for (i32 i = 0; i < count; i++) raw_file_deleted(went[i].s); // its raw file links end
     share_clip_delete(it.key); // its share copies and links
     for (i32 i = 0; i < key_count; i++) lib_cache_drop(lib_cache_dir(), keys[i]);
     return true;
@@ -5243,6 +5276,8 @@ static DWORD WINAPI lib_delete_thread(void *arg)
     CoInitializeEx(0, COINIT_APARTMENTTHREADED);
     i32 gone = 0;
     for (i32 i = 0; i < job->count; i++) {
+        Path went[LIB_ITEM_FILES]; // lib_recycle_files empties those already gone
+        memcpy(went, job->files + LIB_ITEM_FILES * i, sizeof went);
         int r = lib_recycle_files(job->files + LIB_ITEM_FILES * i, LIB_ITEM_FILES, 0,
                                   lib_undo_flag() | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
         job->went[i] = r == 0;
@@ -5251,6 +5286,8 @@ static DWORD WINAPI lib_delete_thread(void *arg)
             continue;
         }
         gone++;
+        for (const Path &p : went)
+            if (p.s[0]) raw_file_deleted(p.s); // its raw file links end
         for (i32 k = 0; k < LIB_ITEM_KEYS; k++)
             if (u64 key = job->cache_keys[LIB_ITEM_KEYS * i + k]) lib_cache_drop(job->cache, key);
     }
@@ -5701,6 +5738,17 @@ static bool lib_card_line(const LibItem &it, f32 tx, f32 y, f32 tw, bool picking
         dl->AddText(g_font_icon, gsz, ImVec2(floorf(tx + tw - gs.x), floorf(y + (gsz - gs.y) / 2 + kit_px(1))), col32(COL_DIM),
                     ICON_COMMENT);
         line_w = tw - gs.x - kit_px(8);
+    }
+    RawEnd raw_why = err ? RAW_END_NONE : raw_ended_for(lib_item_path(it).s);
+    if (raw_why) { // its raw file link ended: an amber mark left of the note, and why under the mouse
+        f32 gsz = g_font_small->FontSize;
+        ImVec2 gs = g_font_icon->CalcTextSizeA(gsz, FLT_MAX, 0, ICON_UPLOAD);
+        ImVec2 g0(floorf(tx + line_w - gs.x), floorf(y + (gsz - gs.y) / 2 + kit_px(1)));
+        dl->AddText(g_font_icon, gsz, g0, col32(COL_WARN), ICON_UPLOAD);
+        char tip[96];
+        snprintf(tip, sizeof tip, "Raw file link ended: %s", raw_end_text(raw_why, true));
+        if (over) kit_tip_rect(g0, ImVec2(g0.x + gs.x, g0.y + gsz), tip);
+        line_w -= gs.x + kit_px(8);
     }
     // A video with no game says "Pick a game" in its place, and a click on those words opens the game picker
     bool pick = !err && !it.display_name[0] && !renaming && !picking && !strcmp(it.info.game, GAME_NOT_OURS);
@@ -6879,12 +6927,14 @@ static void lib_unsaved_tile(u32 id, ImVec2 a, f32 w, f32 thumb_h, bool ask)
         ImGui::PopID();
         return;
     }
-    // A right click: Change game, which files it, and what is saved from it, under another game
+    // A right click: Change game, which files it, and what is saved from it, under another game; Share raw file,
+    // which saves it first
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !saved && !saving) ImGui::OpenPopup("unsaved_menu");
     bool pick_game = false;
     kit_popup_style_push(6);
     if (ImGui::BeginPopup("unsaved_menu")) {
         if (kit_menu_item(ICON_GAME, "Change game")) pick_game = true;
+        if (raw_can_share() && kit_menu_item(ICON_UPLOAD, "Share raw file")) raw_ui_open_session(s->id);
         ImGui::EndPopup();
     }
     kit_popup_style_pop();

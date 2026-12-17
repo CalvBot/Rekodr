@@ -584,6 +584,44 @@ static const Command COMMANDS[] = {
          bool ok = streamdeck_install(msg, sizeof msg);
          log_line("streamdeck-install: %s%s", ok ? "" : "failed: ", msg);
      }},
+    // A test copy only: raw-share <days> <pin 0|1> <file> makes a raw file link without the window, and logs its
+    // address and PIN; raw-stop stops every link. For the end-to-end runs against a local service.
+    {"raw-share", true,
+     [](const char *, char *arg) { // "<days> <pin 0|1> <path>"
+         if (!is_test_copy()) return;
+         i32 days = 30, pin = 1, used = 0;
+         sscanf(arg, "%d %d %n", &days, &pin, &used);
+         wchar_t path[MAX_PATH];
+         utf8_to_wide(arg + used, path, MAX_PATH);
+         u32 id = raw_can_share() ? raw_share_new(path, 0, pin != 0, days) : 0;
+         log_line("raw: test share %u of %s (%d days, %s)", id, arg + used, days, pin ? "PIN" : "no PIN");
+     }},
+    {"raw-stop", false,
+     [](const char *, char *) {
+         if (!is_test_copy()) return;
+         static RawView v[RAW_VIEWS_MAX];
+         i32 n = raw_views(v, RAW_VIEWS_MAX);
+         for (i32 i = 0; i < n; i++)
+             if (v[i].state != RAW_ENDED) raw_share_stop(v[i].id);
+     }},
+    // lib-scan reads the Library; lib-delete deletes the card of <path> as its Delete does
+    {"lib-scan", false,
+     [](const char *, char *) {
+         if (is_test_copy()) library_rescan();
+     }},
+    {"lib-delete", true,
+     [](const char *, char *arg) {
+         if (!is_test_copy()) return;
+         wchar_t path[MAX_PATH];
+         utf8_to_wide(arg, path, MAX_PATH);
+         Library &lib = g_app.library;
+         for (i32 i = 0; i < lib.item_count; i++)
+             if (!_wcsicmp(lib_item_path(lib.items[i]).s, path)) {
+                 log_line("library: test delete of %s: %s", arg, lib_items_delete(&i, 1) ? "started" : "refused");
+                 return;
+             }
+         log_line("library: test delete of %s: not in the Library", arg);
+     }},
     {"quit", false,
      [](const char *, char *) {
          log_line("main: told to quit");
@@ -683,6 +721,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             backup_tick();
             r2_tick();
             toast_share_watch();
+            raw_tick();
             telemetry_tick();
             render_tick();
             webcam_tick();
@@ -1075,9 +1114,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     // Each part's stop, timed: the log names any that held the quit up
     struct { const char *name; void (*stop)(); } parts[] = {
         {"library", library_stop},     {"automarks", automarks_stop}, {"webcam", webcam_stop},
-        {"sessions", sessions_stop},   {"workerupd", workerupd_stop}, {"gamedb", gamedb_stop},
-        {"r2", r2_stop},               {"update", update_stop},       {"backup", backup_stop},
-        {"telemetry", telemetry_stop}, {"recorder", recorder_stop},   {"save", save_stop},
+        {"sessions", sessions_stop},   {"workerupd", workerupd_stop}, {"raw", raw_quit},
+        {"gamedb", gamedb_stop},       {"r2", r2_stop},               {"update", update_stop},
+        {"backup", backup_stop},       {"telemetry", telemetry_stop}, {"recorder", recorder_stop},
+        {"save", save_stop},
     };
     u64 quit_t0 = GetTickCount64();
     for (auto &part : parts) {

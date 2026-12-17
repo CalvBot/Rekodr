@@ -2424,6 +2424,63 @@ static void ed_caption(const char *label)
     ImGui::PopFont();
 }
 
+// Recent shares' Raw files: each raw file link (rawshare.cpp) with its downloads and time left, Copy link and Stop
+// sharing. One being made says what step it's on; one that ended says why, with Clear.
+static void ed_raw_shares(const RawView *v, i32 n, f32 w)
+{
+    const ImGuiStyle &st = ImGui::GetStyle();
+    f32 fh = ImGui::GetFrameHeight(), gap = kit_px(2);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImGui::Dummy(ImVec2(1, kit_px(8)));
+    ImVec2 h = ImGui::GetCursorScreenPos();
+    ImGui::PushFont(g_font_small);
+    ImVec2 ts = ImGui::CalcTextSize("RAW FILES");
+    dl->AddText(ImVec2(h.x, floorf(h.y + (fh - ts.y) / 2)), col32(COL_FAINT), "RAW FILES");
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(w, fh));
+    i64 now = _time64(0);
+    for (i32 i = 0; i < n; i++) {
+        const RawView &x = v[i];
+        ImGui::PushID((int)x.id);
+        ImVec2 at = ImGui::GetCursorScreenPos();
+        char line[96];
+        bool ended = x.state == RAW_ENDED;
+        if (ended) str_set(line, raw_end_text(x.why, true));
+        else if (x.state != RAW_LIVE) str_set(line, x.state == RAW_SAVING ? "saving" : "making the link");
+        else {
+            i64 left = x.expires - now;
+            char when[24];
+            if (!x.expires) str_set(when, "no end date");
+            else if (left < 3600) snprintf(when, sizeof when, "%lldm left", ImMax(left / 60, 1ll));
+            else if (left < 2 * 86400) snprintf(when, sizeof when, "%lldh left", left / 3600);
+            else snprintf(when, sizeof when, "%lldd left", left / 86400);
+            if (x.sending) snprintf(line, sizeof line, "sending - %s", when);
+            else snprintf(line, sizeof line, "%d download%s - %s", x.done, x.done == 1 ? "" : "s", when);
+        }
+        f32 text_w = w - 2 * fh - gap - kit_px(12);
+        ImVec2 ls = ImGui::CalcTextSize(line);
+        f32 ry = floorf(at.y + (fh - ls.y) / 2);
+        text_clipped(dl, ImVec2(at.x, ry), text_w - ls.x - kit_px(8), col32(COL_TEXT), x.name);
+        dl->AddText(ImVec2(at.x + text_w - ls.x, ry), col32(ended ? COL_WARN : COL_DIM), line);
+        ImGui::SetCursorScreenPos(ImVec2(at.x + w - 2 * fh - gap, at.y));
+        kit_next_tip("Copy the link");
+        if (kit_icon_button(ICON_COPY, "##rawcopy", KIT_GHOST, !ended && x.url[0] != 0)) {
+            ImGui::SetClipboardText(x.url);
+            str_set(g_app.editor.result, x.pin[0] ? "Link copied. Send the PIN with it."
+                                                  : "Link copied, ready to paste.");
+            g_app.editor.result_error = false;
+        }
+        ImGui::SameLine(0, gap);
+        kit_next_tip(ended ? "Clear" : "Stop sharing");
+        if (kit_icon_button(ICON_CLOSE, "##rawstop", KIT_GHOST)) {
+            if (ended) raw_share_forget(x.id);
+            else raw_share_stop(x.id);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + fh + st.ItemSpacing.y));
+        ImGui::PopID();
+    }
+}
+
 #include "adv_editor.cpp"
 
 // The edit as files other editors open as an editable timeline, both written from the same sequence (ExportSeq):
@@ -3649,9 +3706,15 @@ static void ed_share_tab(f32 w)
     }
     ImGui::Dummy(ImVec2(1, kit_px(4)));
 
-    // Recent shares, as many to a page as fit: name, age and size, then the file's actions
+    // Recent shares, as many to a page as fit: name, age and size, then the file's actions. Raw file links, when
+    // there are any, go under them (ed_raw_shares) and take their room first.
     f32 row_step = fh + st.ItemSpacing.y;
-    i32 rows = (i32)((ImGui::GetContentRegionAvail().y - row_step - kit_px(4)) / row_step);
+    static RawView raws[RAW_VIEWS_MAX];
+    i32 raw_n = 0, ended_n = 0, made = raw_views(raws, RAW_VIEWS_MAX);
+    for (i32 i = 0; i < made; i++) // the live ones, then the 3 that ended last
+        if (raws[i].state != RAW_FAILED && (raws[i].state != RAW_ENDED || ended_n++ < 3)) raws[raw_n++] = raws[i];
+    f32 raw_h = raw_n ? row_step * (raw_n + 1) + kit_px(8) : 0;
+    i32 rows = (i32)((ImGui::GetContentRegionAvail().y - raw_h - row_step - kit_px(4)) / row_step);
     rows = rows < 1 ? 1 : rows > 8 ? 8 : rows;
     if (ed.share_page * rows >= ed.share_count && ed.share_page > 0) ed.share_page = (ed.share_count - 1) / rows;
     i32 pages = ed.share_count ? (ed.share_count + rows - 1) / rows : 1;
@@ -3693,6 +3756,7 @@ static void ed_share_tab(f32 w)
         }
         ImGui::PopID();
     }
+    if (raw_n) ed_raw_shares(raws, raw_n, w);
 }
 
 // Where Left or Right goes from `at` on the axis: the nearest key on a lane shown, end of the trim or start of a

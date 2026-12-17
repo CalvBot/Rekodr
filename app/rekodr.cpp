@@ -21,6 +21,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <wincred.h>
+#include <dpapi.h>
 #include <compressapi.h>
 #pragma comment(lib, "cabinet.lib")
 #include <tlhelp32.h>
@@ -135,6 +136,7 @@ void imgui_debug_print(const char *fmt, ...)
 #include "busy.cpp"
 #include "erase.cpp"
 #include "r2.cpp"
+#include "p2p.cpp"
 #include "r2/pages.cpp"
 #include "r2/s3.cpp"
 #include "r2/history.cpp"
@@ -146,6 +148,7 @@ void imgui_debug_print(const char *fmt, ...)
 #include "r2/tasks.cpp"
 #include "r2/mainthread.cpp"
 #include "share.cpp"
+#include "rawshare.cpp"
 #include "hotkeys.cpp"
 #include "tray.cpp"
 #include "backup.cpp"

@@ -5274,6 +5274,29 @@ static void options_sharing()
         opt_row_end();
     }
 
+    // Share raw file's upload limit: Auto, the steps and none, as chips across the control column
+    {
+        i32 n = (i32)COUNT(RAW_UPLOAD_STEPS) + 2;
+        f32 cw = opt_wide_w(), gap = dp(6), chip_w = floorf((cw - (n - 1) * gap) / n);
+        opt_row_begin("Raw file upload", "How fast Share raw file sends. Auto stays under your connection's speed, "
+                      "and halves while a game records", cw);
+        f32 x = g_row.x1 - cw, y = opt_row_frame_y();
+        for (i32 i = 0; i < n; i++) {
+            i32 v = i == 0 ? 0 : i == n - 1 ? -1 : RAW_UPLOAD_STEPS[i - 1];
+            char label[32];
+            if (i == 0) str_set(label, "Auto##rawup");
+            else if (i == n - 1) str_set(label, "No limit##rawup");
+            else snprintf(label, sizeof label, "%d Mbps##rawup%d", v, i);
+            ImGui::SetCursorScreenPos(ImVec2(x + i * (chip_w + gap), y));
+            if (kit_chip(label, c.raw_upload == v, 0, chip_w)) {
+                c.raw_upload = v;
+                log_line("options: raw file upload %d", v);
+                options_apply(0);
+            }
+        }
+        opt_row_end();
+    }
+
     opt_quality_table();
     opt_min_quality_row();
 

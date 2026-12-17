@@ -448,6 +448,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->session_gap_min = 5;
     c->session_min_length_min = 15;
     c->share_keep_days = 7;
+    c->raw_upload = 0;
     c->folder_warn_gb = 500;
     c->share_max_mb = 20;
     c->social_copy_mb = 200;
@@ -1315,6 +1316,8 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "session_gap_min")) real(&c->session_gap_min);
     else if (!strcmp(key, "session_min_length_min")) real(&c->session_min_length_min);
     else if (!strcmp(key, "share_keep_days")) real(&c->share_keep_days);
+    else if (!strcmp(key, "raw_warned")) boolean(&c->raw_warned);
+    else if (!strcmp(key, "raw_upload")) c->raw_upload = atoi(value);
     else if (!strcmp(key, "folder_warn_gb")) real(&c->folder_warn_gb);
     else if (!strcmp(key, "wave_ms")) c->wave_ms = atoi(value);
     else if (!strcmp(key, "game_lookup")) c->game_lookup = atoi(value) != 0;
@@ -1670,6 +1673,8 @@ static void config_write(const Config &c, FILE *f)
     fprintf(f, "folder_warn_gb = %g\n", c.folder_warn_gb);
     fprintf(f, "game_lookup = %d\n", c.game_lookup ? 1 : 0);
     boolean("steam_type_check", c.steam_type_check);
+    boolean("raw_warned", c.raw_warned);
+    fprintf(f, "raw_upload = %d\n", c.raw_upload);
     boolean("timeline_pin", c.timeline_pin);
     boolean("send_stats", c.send_stats);
     boolean("send_crashes", c.send_crashes);

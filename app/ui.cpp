@@ -2334,6 +2334,7 @@ static bool gpu_texture_bgra(i32 w, i32 h, ID3D11Texture2D **tex, ID3D11ShaderRe
 #include "oldbuf.cpp"
 #include "streamdeck.cpp"
 #include "options.cpp"
+#include "rawui.cpp"
 #include "setup.cpp"
 #include "livestate.cpp"
 
@@ -3552,6 +3553,7 @@ static void ui_frame()
     }
     g_tl_backslash = 0; // a \ press the screen didn't take (it returned early) doesn't wait for a later one
     share_too_big_draw(); // library.cpp: Share's ways out for a clip too big for a file, under its Share button
+    raw_window();         // rawui.cpp: Share raw file
     library_hover_end_frame(); // the Library cards' preview stops once no card has the mouse
     ImGui::EndChild();
     help_window();
