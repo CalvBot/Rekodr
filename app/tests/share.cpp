@@ -1156,6 +1156,20 @@ TEST(test_share_copy_delete)
     T(g_made.count == COUNT(g_made.items) && GetFileAttributesW(c.s) == INVALID_FILE_ATTRIBUTES);
     share_made_add(501, 6, 7, u8[0]); // an e entry drops; the others give e, so it stays
     T(GetFileAttributesW(e.s) != INVALID_FILE_ATTRIBUTES);
+    // A copy given out again moves last, so the cap takes another
+    FILE *cf = _wfopen(c.s, L"wb");
+    if (cf) fputs("x", cf), fclose(cf);
+    g_made.items[0].hash = 7777;
+    str_set(g_made.items[0].what, u8[2]);
+    T(share_made_find(7777, out, sizeof out) && g_made.items[g_made.count - 1].hash == 7777);
+    share_made_add(502, 6, 7, u8[3]);
+    T(GetFileAttributesW(c.s) != INVALID_FILE_ATTRIBUTES && g_made.items[g_made.count - 2].hash == 7777);
+    // A deleted clip's copy whose name another entry gives now is dropped, the file left to that entry
+    g_made.items[0].lib_key = SHARE_MADE_GONE;
+    g_made.items[0].hash = 0;
+    g_made.tried_us = 0;
+    share_made_load();
+    T(g_made.count == COUNT(g_made.items) - 1 && GetFileAttributesW(e.s) != INVALID_FILE_ATTRIBUTES);
 
     g_made = {};
     g_r2.loaded = keep_loaded;

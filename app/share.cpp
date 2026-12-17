@@ -258,7 +258,7 @@ struct ShareMade {
     char what[MAX_PATH * 3];
 };
 static struct {
-    ShareMade items[256]; // oldest first
+    ShareMade items[256]; // least lately made or given out first
     i32       count;
     bool      loaded;
     u32       gen;        // changes with the list
@@ -329,14 +329,21 @@ static bool share_made_delete_file(const char *what)
     return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
 }
 
-// Makes room for one more at the 256 cap: the oldest goes, and its file with it when no other entry gives it.
+// Whether an entry other than `i` gives the same file or link.
+static bool share_made_shared(i32 i)
+{
+    for (i32 k = 0; k < g_made.count; k++)
+        if (k != i && !strcmp(g_made.items[k].what, g_made.items[i].what)) return true;
+    return false;
+}
+
+// Makes room for one more at the 256 cap: the one least lately made or given out goes, and its file with it when no
+// other entry gives it.
 static void share_made_room()
 {
     if (g_made.count < COUNT(g_made.items)) return;
     const char *what = g_made.items[0].what;
-    bool shared = share_is_link(what);
-    for (i32 i = 1; i < g_made.count && !shared; i++) shared = !strcmp(g_made.items[i].what, what);
-    if (!shared && !share_made_delete_file(what))
+    if (!share_is_link(what) && !share_made_shared(0) && !share_made_delete_file(what))
         log_line("share: couldn't delete a share copy (%d)", (int)GetLastError());
     share_made_drop(0);
 }
@@ -376,7 +383,7 @@ static void share_made_load()
     for (i32 i = g_made.count - 1; i >= 0; i--) {
         const ShareMade &m = g_made.items[i];
         if (m.lib_key == SHARE_MADE_GONE) {
-            if (again && share_made_delete_file(m.what)) share_made_drop(i), dropped = true;
+            if (again && (share_made_shared(i) || share_made_delete_file(m.what))) share_made_drop(i), dropped = true;
         } else if (share_is_link(m.what) ? r2_url_state(m.what) == R2_URL_GONE : m.made_us < oldest) {
             share_made_drop(i), dropped = true;
         }
@@ -412,7 +419,7 @@ static bool share_made_there(const char *what)
 }
 
 // The file or link made before for `hash`, still there. Its time moves up to now, so it's kept share_keep_days from
-// today.
+// today, and it moves to the list's end, last for share_made_room.
 static bool share_made_find(u64 hash, char *out, i32 cap)
 {
     share_made_load();
@@ -433,7 +440,9 @@ static bool share_made_find(u64 hash, char *out, i32 cap)
                 CloseHandle(fh);
             }
         }
-        g_made.gen++;
+        ShareMade used = m;
+        share_made_drop(i);
+        g_made.items[g_made.count++] = used;
         share_made_save();
         return true;
     }
