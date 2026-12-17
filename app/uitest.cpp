@@ -1311,6 +1311,31 @@ static const UitStep UIT_MENUS[] = {
     {UIT_END},
 };
 
+// Deleting a card's clip, from a fresh Library and just after it played: it needs two clips
+static i32 g_uit_cards;
+static void uit_cards_mark() { g_uit_cards = g_app.library.item_count; }
+static bool uit_card_gone() { return g_app.library.item_count == g_uit_cards - 1 && !g_app.library.deleting; }
+static const UitStep UIT_DELETE[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_do(uit_cards_mark),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Delete..."), uit_settle(),
+    uit_click("Delete"), uit_settle(),
+    uit_wait(uit_card_gone, "a card's Delete takes its clip away", 10000),
+    uit_do(uit_cards_mark),
+    uit_click("card 0"),
+    uit_wait(uit_card_playing, "a click on a card plays it", 20000),
+    uit_settle(1000),
+    uit_click("back"), uit_settle(),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Delete..."), uit_settle(),
+    uit_click("Delete"), uit_settle(),
+    uit_wait(uit_card_gone, "a clip just played deletes too", 10000),
+    {UIT_END},
+};
+
 static const UitStep UIT_EDITOR[] = {
     uit_do(uit_show_library),
     uit_wait(uit_library_ready, "the Library shows its cards", 20000),
@@ -1775,6 +1800,7 @@ static const struct {
     {"library", UIT_LIBRARY},
     {"lib-player", UIT_LIB_PLAYER},
     {"menus", UIT_MENUS},
+    {"delete", UIT_DELETE},
     {"editor", UIT_EDITOR},
     {"save-panel", UIT_SAVE_PANEL},
     {"options", UIT_OPTIONS},

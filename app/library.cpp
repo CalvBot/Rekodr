@@ -4681,8 +4681,23 @@ static void lib_item_renamed(const LibItem &it, const char *name)
     lib_refilter();
 }
 
+// Moves `from` to `to`. A scrub worker keeps the last file it read open and the player's engine closes its file on a
+// pool thread (play_free_later), so the workers let go first and a move refused as in use is tried again for 2 s.
+// False with *err when it can't be moved.
+static bool lib_move_held(const Path &from, const Path &to, DWORD *err)
+{
+    for (i32 i = 0; i < 100; i++) {
+        scrub_links_let_go();
+        if (MoveFileW(from.s, to.s)) return true;
+        *err = GetLastError();
+        if (*err != ERROR_SHARING_VIOLATION && *err != ERROR_ACCESS_DENIED) return false;
+        Sleep(20);
+    }
+    return false;
+}
+
 // Renames lib.target to what's in lib.rename_buf, with its edit. True when done (renamed, or the name didn't
-// change); false with lib.rename_error set when it can't be.
+// change); false with lib.rename_error set when it can't be: then every file keeps its old name.
 static bool lib_rename_apply()
 {
     Library &lib = g_app.library;
@@ -4706,37 +4721,40 @@ static bool lib_rename_apply()
         if (path_exists(to.s) || path_exists(lib_playable_path(renamed).s))
             str_set(lib.rename_error, "There's already a file with that name");
         else {
-            // The player lets go of the file and opens it again under its new name, where it was. Its engine closes
-            // the file on a pool thread (play_free_later), and a scrub worker keeps the last file it read open, so
-            // the workers let go too and a move refused as in use is tried again for 2 s.
-            bool reopen = lib.player.open && !wcscmp(lib.player.path.s, from.s), playing = !lib.player.paused;
+            // The rendered copy, the edit, the render note, the layers and the waveform go with it. If one of them
+            // can't, those moved go back and so does the clip, so its files never have two names.
+            Path copy = lib.target.rendered ? lib_playable_path(lib.target) : Path{};
+            Path pairs[][2] = {{from, to},
+                               {copy, lib_playable_path(renamed)},
+                               {lib_edit_path(lib.target), lib_edit_path(renamed)},
+                               {lib_render_note_path(lib.target), lib_render_note_path(renamed)},
+                               {lib_layers_path(lib.target), lib_layers_path(renamed)},
+                               {lib_wave_path(lib.target), lib_wave_path(renamed)}};
+            // The player lets go of the clip or its copy and opens it again under its new name, where it was
+            Path was = lib.player.path;
+            i32 played = -1;
+            for (i32 i = 0; i < 2 && lib.player.open; i++)
+                if (pairs[i][0].s[0] && !wcscmp(was.s, pairs[i][0].s)) played = i;
+            bool playing = !lib.player.paused;
             f64 at = lib.player.pos;
-            if (reopen) library_close_player();
-            if (lib.hover.open && !wcscmp(lib.hover.path.s, from.s)) player_close(&lib.hover);
-            bool moved = false;
+            if (played >= 0) library_close_player();
+            if (lib.hover.open && (!wcscmp(lib.hover.path.s, from.s) || !wcscmp(lib.hover.path.s, copy.s)))
+                player_close(&lib.hover);
+            bool moved[COUNT(pairs)] = {}, ok = true;
             DWORD err = 0;
-            for (i32 i = 0; i < 100; i++) {
-                scrub_links_let_go();
-                if ((moved = MoveFileW(from.s, to.s)) != false) break;
-                err = GetLastError();
-                if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
-                Sleep(20);
-            }
-            if (reopen) {
-                lib.playing = moved ? renamed : lib.target;
+            for (i32 i = 0; i < COUNT(pairs) && ok; i++)
+                if (pairs[i][0].s[0] && (i == 0 || path_exists(pairs[i][0].s)))
+                    ok = moved[i] = lib_move_held(pairs[i][0], pairs[i][1], &err);
+            if (!ok)
+                for (i32 i = COUNT(pairs) - 1; i >= 0; i--)
+                    if (moved[i] && !MoveFileW(pairs[i][1].s, pairs[i][0].s))
+                        log_line("library: rename: couldn't move a file back (error %lu)", GetLastError());
+            if (played >= 0) {
+                lib.playing = ok ? renamed : lib.target;
                 lib.player.id = 0;
-                player_open(&lib.player, moved ? to : from, at, playing);
+                player_open(&lib.player, ok ? pairs[played][1] : pairs[played][0], at, playing);
             }
-            if (moved) {
-                // The rendered copy, the edit, the render note, the layers and the waveform go with it.
-                Path copy = lib.target.rendered ? lib_playable_path(lib.target) : Path{};
-                Path pairs[][2] = {{copy, lib_playable_path(renamed)},
-                                   {lib_edit_path(lib.target), lib_edit_path(renamed)},
-                                   {lib_render_note_path(lib.target), lib_render_note_path(renamed)},
-                                   {lib_layers_path(lib.target), lib_layers_path(renamed)},
-                                   {lib_wave_path(lib.target), lib_wave_path(renamed)}};
-                for (auto &p : pairs)
-                    if (p[0].s[0] && path_exists(p[0].s)) MoveFileW(p[0].s, p[1].s);
+            if (ok) {
                 r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
                 saved_renamed(from.s, to.s);
                 lib_message(false, "Renamed to %s", t);
@@ -4744,8 +4762,9 @@ static bool lib_rename_apply()
                 library_rescan();
                 return true;
             }
-            snprintf(lib.rename_error, sizeof lib.rename_error, "Couldn't rename it (error %d). Is it open somewhere?",
-                     (int)err);
+            const char *why = moved[0] ? "Couldn't rename its edit or copy (error %d)" // the clip had moved
+                                       : "Couldn't rename it (error %d). Is it open somewhere?";
+            snprintf(lib.rename_error, sizeof lib.rename_error, why, (int)err);
         }
     }
     log_line("library: rename refused: %s", lib.rename_error);
@@ -4782,6 +4801,40 @@ static const wchar_t *lib_path_list(const Path *paths, i32 n, LibPathList *out)
     return list;
 }
 
+// A test copy deletes its files outright: they were made for the test, and the Recycle Bin is the PC's own.
+static FILEOP_FLAGS lib_undo_flag()
+{
+    return is_test_copy() && GetEnvironmentVariableW(L"REKODR_TEST", 0, 0) ? 0 : FOF_ALLOWUNDO;
+}
+
+// Sends `files` (n, empty ones left out) to the Recycle Bin with `flags`; 0 when they went, else SHFileOperation's
+// answer. As with a rename, the scrub workers let go first and a delete refused is tried again for 2 s, on the files
+// still there, with no box until the last try.
+static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
+{
+    LibPathList list;
+    int r = 0;
+    for (i32 i = 0; i < 40; i++) {
+        scrub_links_let_go();
+        bool any = false;
+        for (i32 k = 0; k < n; k++) {
+            if (files[k].s[0] && !path_exists(files[k].s)) files[k].s[0] = 0;
+            any |= files[k].s[0] != 0;
+        }
+        if (!any) return 0;
+        SHFILEOPSTRUCTW op = {};
+        op.hwnd = hwnd;
+        op.wFunc = FO_DELETE;
+        op.pFrom = lib_path_list(files, n, &list);
+        op.fFlags = flags | (i < 39 ? FOF_NOERRORUI : 0);
+        r = SHFileOperationW(&op);
+        if (op.fAnyOperationsAborted) return r ? r : -1; // cancelled
+        if (r == 0) return 0;
+        Sleep(50);
+    }
+    return r;
+}
+
 // Sends a clip or session to the Recycle Bin, with its rendered copy and edit if there are any; true when it
 // went. The player lets go of it first.
 static bool lib_recycle(const LibItem &it)
@@ -4789,18 +4842,13 @@ static bool lib_recycle(const LibItem &it)
     Library &lib = g_app.library;
     Path files[LIB_ITEM_FILES];
     i32 count = lib_item_files(it, files);
+    player_close(&lib.hover);
     for (i32 i = 0; i < count; i++)
         if (lib.player.open && !wcscmp(lib.player.path.s, files[i].s)) library_close_player();
-    static LibPathList list;
-    const wchar_t *from = lib_path_list(files, count, &list);
-    SHFILEOPSTRUCTW op = {};
-    op.hwnd = g_app.ui.hwnd;
-    op.wFunc = FO_DELETE;
-    op.pFrom = from;
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | // off screen: no box if it can't be recycled
-                (off_screen() ? FOF_NOERRORUI : FOF_WANTNUKEWARNING);
-    int r = SHFileOperationW(&op);
-    bool ok = r == 0 && !op.fAnyOperationsAborted;
+    int r = lib_recycle_files(files, count, g_app.ui.hwnd,
+                              lib_undo_flag() | FOF_NOCONFIRMATION | FOF_SILENT | // off screen: no box if it can't go
+                                  (off_screen() ? FOF_NOERRORUI : FOF_WANTNUKEWARNING));
+    bool ok = r == 0;
     log_line("library: %s %s the Recycle Bin (%d)", it.name, ok ? "went to" : "didn't go to", r);
     if (ok) share_clip_delete(it.key); // its share copies and links
     return ok;
@@ -5029,14 +5077,9 @@ static DWORD WINAPI lib_delete_thread(void *arg)
     CoInitializeEx(0, COINIT_APARTMENTTHREADED);
     i32 gone = 0;
     for (i32 i = 0; i < job->count; i++) {
-        static LibPathList list; // this thread's own: one delete runs at a time
-        const wchar_t *from = lib_path_list(job->files + LIB_ITEM_FILES * i, LIB_ITEM_FILES, &list);
-        SHFILEOPSTRUCTW op = {};
-        op.wFunc = FO_DELETE;
-        op.pFrom = from;
-        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
-        int r = SHFileOperationW(&op);
-        if (r == 0 && !op.fAnyOperationsAborted) gone++;
+        int r = lib_recycle_files(job->files + LIB_ITEM_FILES * i, LIB_ITEM_FILES, 0,
+                                  lib_undo_flag() | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
+        if (r == 0) gone++;
         else log_line("library: a file didn't go to the Recycle Bin (%d)", r);
     }
     CoUninitialize();

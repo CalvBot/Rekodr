@@ -2161,6 +2161,7 @@ static bool kit_dialog_button(const char *label, u32 fill, u32 hover, u32 ink, f
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(hover, 0.8f));
     ImGui::PushStyleColor(ImGuiCol_Text, rgb(ink));
     bool hit = ImGui::Button(label, ImVec2(w, kit_px(34)));
+    uit_item(label);
     ImGui::PopStyleColor(4);
     if (hit) dev_click("button", label);
     return hit;
