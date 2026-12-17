@@ -40,6 +40,7 @@ enum RawEnd : u8 {
     RAW_END_DELETED, // its footage was deleted from the Library
     RAW_END_GONE,    // its footage isn't where it was
     RAW_END_CHANGED, // its footage is a different size
+    RAW_END_PINS,    // the signaller ended it after too many wrong PINs
 };
 
 // What the player sees of why, in full and short (Recent shares' rows)
@@ -50,6 +51,7 @@ static const char *raw_end_text(RawEnd why, bool brief)
     case RAW_END_DELETED: return brief ? "footage deleted" : "Its footage was deleted";
     case RAW_END_GONE: return brief ? "footage moved or deleted" : "Its footage was moved or deleted";
     case RAW_END_CHANGED: return brief ? "footage changed" : "Its footage changed";
+    case RAW_END_PINS: return brief ? "too many wrong PINs" : "Too many wrong PINs were tried";
     default: return brief ? "ended" : "Rekodr's service ended it";
     }
 }
@@ -83,8 +85,8 @@ struct RawShare {
     RawEnd   ending;      // its footage went: the link ends, at the signaller too, once it answered the make
     bool     stopping;    // the player stopped it: the signaller hears stop once it answered the make
     bool     closing;     // raw_thread is closing its line without g_raw.lock: nothing else touches it
-    bool     refused;     // the signaller refused coming back to it (logged once)
 };
+enum { RAW_REFUSED_MAX = 5 }; // makes refused in a row on coming back to a link before it ends
 
 // What the window shows of a share, copied out by the thread so drawing never waits on it
 struct RawView {
@@ -477,9 +479,10 @@ static DWORD WINAPI raw_thread(void *)
                 end(r, false, RAW_END_NONE);
                 continue;
             }
-            if (r.share.bad && !r.refused) { // coming back to a link: a refusal never ends it; the next line tries
-                r.refused = true;
-                log_line("raw: the signaller refused coming back to link %u", r.id);
+            if (r.share.bad >= RAW_REFUSED_MAX) { // coming back: the next lines try, a few times
+                log_line("raw: the signaller refused coming back to link %u %d times", r.id, r.share.bad);
+                end(r, false, told ? (r.stopping ? RAW_END_NONE : r.ending) : RAW_END_OVER);
+                continue;
             }
             if (told && r.share.made) { // once the signaller is there, it hears stop
                 end(r, true, r.stopping ? RAW_END_NONE : r.ending);
@@ -488,7 +491,8 @@ static DWORD WINAPI raw_thread(void *)
             bool expired = r.share.link.expires && _time64(0) >= r.share.link.expires;
             if (r.share.over || expired) {
                 log_line("raw: link %u is over", r.id);
-                end(r, false, told ? (r.stopping ? RAW_END_NONE : r.ending) : expired ? RAW_END_EXPIRED : RAW_END_OVER);
+                RawEnd why = expired ? RAW_END_EXPIRED : r.share.over_pins ? RAW_END_PINS : RAW_END_OVER;
+                end(r, false, told ? (r.stopping ? RAW_END_NONE : r.ending) : why);
                 continue;
             }
             sent_total += p2p_share_sent(&r.share);

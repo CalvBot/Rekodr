@@ -585,8 +585,10 @@ static void p2p_pin_hash(const u8 salt[16], const char *pin, char out[65])
 //        the owner bytes themselves, which the signaller checks against the first make's before it takes the line.
 //        A make again changes nothing of the link.
 //   sig: {"t":"made","code":"...","expires":E} the link's code and when it ends (Unix seconds, 0 for Forever: a make
-//                                              again keeps the first); {"t":"bad"} when the make wasn't taken
-//   sig: {"t":"over"}                          the link expired or was stopped: it can't be made again
+//                                              again keeps the first); {"t":"bad"} when the make wasn't taken,
+//                                              {"t":"busy"} when this line wasn't (it closes; the next one tries)
+//   sig: {"t":"over"}                          the link expired or was stopped, or the signaller doesn't know it:
+//                                              it can't be made again; "why":"pins" when too many wrong PINs ended it
 //   sig: {"t":"join","r":R}                    receiver R pressed Download and gave the PIN: send it an offer
 //   app: {"t":"offer","r":R,"sdp":"..."}
 //   sig: {"t":"answer","r":R,"sdp":"..."}
@@ -625,10 +627,11 @@ struct P2pShare {
     i64          sent;    // bytes sent to receivers that have gone, for the speed (p2p_share_sent)
     i32          done;    // receivers that got every file to its end
     char        *make;    // the make message after its owner field, for each new connection to the signaller
-    bool         bad;     // the signaller refused the make message
+    i32          bad;     // the signaller refused the make message: how many times since it last took one
     bool         closing; // the link is ending: no receiver joins any more
     volatile LONG made;   // the signaller answered this connection's make: what is sent now reaches it
     volatile LONG over;   // the link is over: it expired or was stopped (the signaller said "over")
+    bool         over_pins; // and it said why: too many wrong PINs
 };
 
 static void p2p_queue(P2pShare *s, bool out, char *text)
@@ -792,14 +795,17 @@ static void p2p_share_handle(P2pShare *s, const char *text)
             ReleaseSRWLockExclusive(&s->lock);
         }
         s->link.expires = json_field(text, "expires", e, sizeof e) ? _atoi64(e) : 0;
+        s->bad = 0;
         InterlockedExchange(&s->made, 1);
         return;
     }
-    if (!strcmp(t, "bad")) {
-        s->bad = true;
+    if (!strcmp(t, "bad")) { // "busy" (another line was taken first) needs nothing: the line comes back by itself
+        s->bad++;
         return;
     }
     if (!strcmp(t, "over")) {
+        char why[16];
+        s->over_pins = json_field(text, "why", why, sizeof why) && !strcmp(why, "pins");
         InterlockedExchange(&s->over, 1);
         return;
     }
@@ -1142,7 +1148,6 @@ static DWORD WINAPI p2p_line_thread(void *ctx)
                 break;
             }
             InterlockedIncrement(&l->up);
-            wait_s = 2;
             p2p_share_hello(l->share);
             DWORD got = 0;
             for (;;) { // a message at a time, its fragments joined; one longer than the buffer is dropped
@@ -1165,6 +1170,7 @@ static DWORD WINAPI p2p_line_thread(void *ctx)
             if (mine) WinHttpCloseHandle(mine);
             WinHttpCloseHandle(session);
             if (!l->stop) log_line("p2p: the line to the signaller dropped");
+            if (l->share->made) wait_s = 2; // it was taken: a drop comes back soon; a refused one waits longer
         }
         for (i32 i = 0; i < wait_s * 10 && !l->stop; i++) Sleep(100);
         wait_s = ImMin(wait_s * 2, 60);

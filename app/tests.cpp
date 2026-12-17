@@ -17489,6 +17489,21 @@ TEST(test_raw_footage)
     T(raw_ended_for(paths[1].s) == RAW_END_CHANGED && raw_ended_for(paths[2].s) == RAW_END_GONE &&
       raw_ended_for(paths[3].s) == RAW_END_DELETED && !raw_ended_for(paths[0].s));
     T(!strcmp(raw_end_text(RAW_END_CHANGED, true), "footage changed"));
+    { // the signaller's "over" says why when wrong PINs ended it
+        static P2pShare s;
+        s = {};
+        InitializeSRWLock(&s.lock);
+        p2p_share_handle(&s, "{\"t\":\"over\",\"why\":\"pins\"}");
+        T(s.over && s.over_pins && !strcmp(raw_end_text(RAW_END_PINS, true), "too many wrong PINs"));
+        p2p_share_handle(&s, "{\"t\":\"over\"}");
+        T(s.over && !s.over_pins);
+        p2p_share_handle(&s, "{\"t\":\"bad\"}"); // refusals count until a make is taken; busy is nothing
+        p2p_share_handle(&s, "{\"t\":\"busy\"}");
+        p2p_share_handle(&s, "{\"t\":\"bad\"}");
+        T(s.bad == 2);
+        p2p_share_handle(&s, "{\"t\":\"made\",\"code\":\"AbCd\",\"expires\":0}");
+        T(!s.bad && s.made);
+    }
     RawShare &again = g_raw.items[1]; // a new link of the changed file
     again = g_raw.items[0];
     again.id = 20;
