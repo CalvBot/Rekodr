@@ -348,7 +348,7 @@ struct Config {
     bool test_record;    // a test copy (REKODR_HOME) records video only with this on (off); sound never
     bool dev_scrub_copies; // dev, off: the scrub copies are shown, not the full recording (scrub_copies_shown)
     bool dev_scrub_light;  // dev, off: while a game runs, scrubbing is lighter on the GPU (scrub_light)
-    bool dev_xmp_markers;  // dev, off: saves also carry their markers as XMP, which Premiere reads (xmp_append)
+    bool dev_xmp_markers;  // dev, on: saves also carry their markers as XMP, which Premiere reads (xmp_append)
     bool auto_update;    // fetch and verify new versions (update.cpp); the top bar then offers the restart
     char sgdb_key[72];   // the player's own SteamGridDB key, for art the art service doesn't hand out; settings.txt only
     Str64 art_service;   // host of the art service gamedb.cpp asks for the art Discord and Steam don't have; "" = none

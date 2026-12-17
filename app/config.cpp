@@ -458,6 +458,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->share_link_page = true;
     str_set(c->timeline_show, "Clips|Sessions");
     c->front_window = true;
+    c->dev_xmp_markers = true;
     c->busy_step_ms = 250;
     c->record_mode = RECORD_ALL;
     c->share_link_hours = 0;
@@ -1683,7 +1684,7 @@ static void config_write(const Config &c, FILE *f)
     if (c.test_record) boolean("test_record", c.test_record);
     if (c.dev_scrub_copies) boolean("dev_scrub_copies", c.dev_scrub_copies);
     if (c.dev_scrub_light) boolean("dev_scrub_light", c.dev_scrub_light);
-    if (c.dev_xmp_markers) boolean("dev_xmp_markers", c.dev_xmp_markers);
+    if (!c.dev_xmp_markers) boolean("dev_xmp_markers", c.dev_xmp_markers);
     boolean("auto_update", c.auto_update);
     boolean("tooltips", c.tooltips);
     boolean("start_with_windows", c.start_with_windows);

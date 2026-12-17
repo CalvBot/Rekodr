@@ -9944,6 +9944,8 @@ TEST(test_settings_round_trip)
     static Config a, b;
     T(!config_load(&b, paths)); // no file yet
     config_defaults(&a, paths);
+    T(a.dev_xmp_markers); // saves carry their markers as XMP unless it's turned off, which is kept
+    a.dev_xmp_markers = false;
     a.bitrate_mbps = 42.5f;
     a.fps = 120;
     a.buffer_by_size = true;
@@ -10011,6 +10013,7 @@ TEST(test_settings_round_trip)
     T(config_save(a, paths));
     T(config_load(&b, paths));
     T(!wcscmp(b.buffer_dir.s, L"G:\\usb buffer") && !b.buffer_want.s[0] && b.buffer_size_own);
+    T(!b.dev_xmp_markers);
     a.buffer_dir = b.buffer_dir, a.buffer_want = {};
     T(b.rust_binds == a.rust_binds);
     // Open with: a picked editor, and the added exes packed together in their order
