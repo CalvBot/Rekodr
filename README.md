@@ -19,7 +19,8 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 - **Editor.** Quick cuts, or an advanced editor with tracks. Edits never change the original. Another video editor
   can open a clip with the edit, or take the edit as XML with its markers.
 - **Share.** One click gives a file sized to fit, or a link to a clip page on your own free Cloudflare account,
-  or to a ShareX uploader.
+  or to a ShareX uploader. Share raw file sends a clip or session as it is, straight from your PC to another
+  player, with a PIN.
 - **Auto markers.** Kills and other moments in Counter-Strike 2, Dota 2, League of Legends, Rocket League and more
   are marked as they happen.
 - **Clean mic.** Clean cuts low rumble from your voice, then DeepFilterNet removes the background noise.

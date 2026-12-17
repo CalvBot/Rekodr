@@ -17,6 +17,7 @@ Clip pages on your own free Cloudflare account: your own link name, links as lon
 Your PC keeps no Cloudflare key: uploads go through your own clip pages, and several PCs can share one account
 Sharing stays in Cloudflare's free tier, stops if Cloudflare ever bills you, and with usage stats on tells us why
 One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
+Share raw file: a clip or session as it is, straight from your PC to another player, with a PIN
 Open with another editor: it gets the original file and your edit, with nothing to render
 Export an edit as XML that other video editors import, with its markers
 The editor, Library player and Timeline share their play keys and one volume
