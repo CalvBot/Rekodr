@@ -390,6 +390,35 @@ TEST(test_test_copy_local_service)
 
 static bool remove_tree(const Path &dir);
 
+// A modal call on the main thread (a shell box, a file picker, the tray's menu) reads as waiting to the watchdog, not
+// as stuck, and the state before it comes back; on another thread it changes nothing.
+TEST(test_diag_modal)
+{
+    DWORD main_tid = g_diag.main_tid;
+    LONG waiting = g_diag.waiting;
+    g_diag.main_tid = GetCurrentThreadId();
+    g_diag.waiting = 0;
+    {
+        DiagModal modal;
+        T(g_diag.waiting == 1);
+        {
+            DiagModal inner;
+            T(g_diag.waiting == 1);
+        }
+        T(g_diag.waiting == 1);
+    }
+    T(g_diag.waiting == 0);
+    HANDLE t = CreateThread(0, 0, [](void *) -> DWORD {
+        DiagModal modal;
+        return (DWORD)g_diag.waiting;
+    }, 0, 0, 0);
+    DWORD seen = 1;
+    T(t && WaitForSingleObject(t, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(t, &seen) && seen == 0);
+    if (t) CloseHandle(t);
+    g_diag.main_tid = main_tid;
+    g_diag.waiting = waiting;
+}
+
 // Only the newest few dumps and report pairs are kept: older ones, and a report's .dmp twin, are deleted
 TEST(test_diag_keep_newest)
 {

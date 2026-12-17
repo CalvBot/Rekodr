@@ -83,7 +83,11 @@ static void tray_menu(HWND hwnd, char *command, i32 command_size)
     POINT pt;
     GetCursorPos(&pt);
     SetForegroundWindow(hwnd); // so the menu closes when clicking elsewhere
-    u32 cmd = (u32)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, 0);
+    u32 cmd;
+    {
+        DiagModal modal;
+        cmd = (u32)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, 0);
+    }
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 

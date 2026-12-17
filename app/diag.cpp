@@ -6,6 +6,7 @@ struct Diag {
     SRWLOCK        sym_lock;   // dbghelp is single threaded
     bool           sym_ready;
     HANDLE         main_thread;
+    DWORD          main_tid;
     volatile i64   beat_ms;    // when the main thread last got round its loop or handled a message
     volatile LONG  waiting;    // 1 while the main thread sleeps in GetMessage: idle, not stuck
     // A copy of a suspended thread's stack, so it can be walked after the thread runs on (walking it while
@@ -42,11 +43,32 @@ static LRESULT CALLBACK diag_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return r;
 }
 
+// Around a call that runs a modal loop on the main thread (a shell box, a file picker, a menu): it waits on the
+// player, so the watchdog leaves it alone. Messages our windows get meanwhile still count as work (diag_wndproc).
+// On another thread it does nothing.
+struct DiagModal {
+    LONG was;
+    bool main;
+    DiagModal() : was(g_diag.waiting), main(g_diag.main_tid && GetCurrentThreadId() == g_diag.main_tid)
+    {
+        if (!main) return;
+        diag_beat();
+        g_diag.waiting = 1;
+    }
+    ~DiagModal()
+    {
+        if (!main) return;
+        diag_beat();
+        g_diag.waiting = was;
+    }
+};
+
 static void diag_init()
 {
     InitializeSRWLock(&g_diag.sym_lock);
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_diag.main_thread,
                     THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
+    g_diag.main_tid = GetCurrentThreadId();
     diag_beat();
     // Symbols from rekodr.pdb next to the exe (build.bat writes it there), loaded the first time a stack is walked.
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES | SYMOPT_FAIL_CRITICAL_ERRORS);

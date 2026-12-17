@@ -363,6 +363,7 @@ static i32 install_box(const InstallPlace &p, const char *text, UINT flags)
     }
     wchar_t w[1024];
     utf8_to_wide(text, w, COUNT(w));
+    DiagModal modal;
     return MessageBoxW(0, w, L"" APP_NAME, flags | MB_SETFOREGROUND);
 }
 
@@ -535,6 +536,7 @@ static void install_cleanup()
 static bool install_is_test_safe(const InstallPlace &p)
 {
     if (!p.test || is_test_copy()) return true;
+    DiagModal modal;
     MessageBoxW(0, L"REKODR_INSTALL_DIR is set without REKODR_HOME. A test install needs both, so that it "
                    L"leaves the real " APP_NAME " and its files alone.", L"" APP_NAME, MB_ICONERROR);
     return false;

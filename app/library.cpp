@@ -4870,7 +4870,13 @@ static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
     op.pFrom = lib_path_list(files, n, &list);
     op.fFlags = flags;
     if (!op.pFrom[0]) return 0;
-    int r = SHFileOperationW(&op);
+    int r;
+    if (flags & FOF_NOERRORUI) {
+        r = SHFileOperationW(&op);
+    } else { // on screen the shell may ask (too big for the Recycle Bin): waiting on the player, not stuck
+        DiagModal modal;
+        r = SHFileOperationW(&op);
+    }
     return r ? r : op.fAnyOperationsAborted ? -1 : 0;
 }
 

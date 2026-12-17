@@ -3450,6 +3450,7 @@ static bool pick_file(const Path &start, Path *out, const wchar_t *kind, const w
     HRESULT shown;
     {
         FRAME_PART("file dialog"); // open until the player picks: the frame waits, the window doesn't hang
+        DiagModal modal;
         shown = d->Show(g_app.ui.hwnd);
     }
     if (SUCCEEDED(shown)) {
@@ -6097,6 +6098,7 @@ static bool pick_folder(const Path &start, Path *out, HWND owner)
     HRESULT shown;
     {
         FRAME_PART("folder dialog");
+        DiagModal modal;
         shown = d->Show(owner ? owner : g_app.ui.hwnd);
     }
     if (SUCCEEDED(shown)) {
