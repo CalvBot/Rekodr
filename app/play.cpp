@@ -1281,6 +1281,14 @@ static bool play_out_open(PlayOut *o)
     return ok;
 }
 
+// Whether the picture at the current seek is decoded (or there is none to wait for); under the lock
+static bool play_pic_ready_locked(const Play *p)
+{
+    bool pic = !p->list.vn || p->v_end_gen == p->gen || p->cur_gen == p->gen;
+    for (i32 i = 0; i < p->q_n && !pic; i++) pic = p->slots[p->q[i]].gen == p->gen;
+    return pic;
+}
+
 static DWORD WINAPI play_out_thread(void *arg)
 {
     Play *p = (Play *)arg;
@@ -1306,8 +1314,7 @@ static DWORD WINAPI play_out_thread(void *arg)
         for (i32 i = 0; i < p->lane_n; i++) ready = ImMin(ready, p->lanes[i].ready);
         if (p->end_S != INT64_MAX) ready = INT64_MAX;
         // The clock starts once the picture there is decoded too, so a seek's sound doesn't run on ahead of it
-        bool pic = !p->list.vn || p->v_end_gen == p->gen || p->cur_gen == p->gen;
-        for (i32 i = 0; i < p->q_n && !pic; i++) pic = p->slots[p->q[i]].gen == p->gen;
+        bool pic = play_pic_ready_locked(p);
         i64 written = p->written;
         ReleaseSRWLockExclusive(&p->lock);
         if (!gen) continue;
@@ -1696,8 +1703,7 @@ static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_
 static bool play_ready(Play *p)
 {
     AcquireSRWLockShared(&p->lock);
-    bool pic = !p->list.vn || p->v_end_gen == p->gen || p->cur_gen == p->gen;
-    for (i32 i = 0; i < p->q_n && !pic; i++) pic = p->slots[p->q[i]].gen == p->gen;
+    bool pic = play_pic_ready_locked(p);
     bool snd = true;
     for (i32 i = 0; i < p->lane_n; i++) snd = snd && p->lanes[i].ready - p->written >= PLAY_DEV_FRAMES;
     bool on = p->gen && pic && (snd || p->end_S != INT64_MAX);
