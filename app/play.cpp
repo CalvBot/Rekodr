@@ -12,7 +12,8 @@
 //   effects where it has them, then 48 kHz stereo float) into the lane's ring, PLAY_LEAD ahead of what is heard.
 //   The graph runs on across files and gaps (silence is fed for those), so effects that listen over seconds carry on.
 // - the output: the lanes summed with their gains (eased over PLAY_RAMP), limited as saves limit the Mix, into the
-//   default sound device (WASAPI, shared), whose clock is the play clock. With no device, a timer stands in.
+//   default sound device (WASAPI, shared), whose clock is the play clock. With no device, or in a silent test copy
+//   (test_silent), a timer stands in.
 // The list's time at each output sample is kept as anchors: a jump or a gap in the video lane starts a new one.
 // A picture shows once the clock has reached its time (play_picture); late ones are passed over, so the sound never
 // waits for the picture.
@@ -1275,12 +1276,6 @@ static bool play_out_open(PlayOut *o)
     if (dev) dev->Release();
     if (en) en->Release();
     if (!ok) play_out_close(o);
-    // A test copy plays silent: the device and its clock are used, but nothing is heard (its own session's volume)
-    ISimpleAudioVolume *vol = 0;
-    if (ok && is_test_copy() && SUCCEEDED(o->ac->GetService(IID_PPV_ARGS(&vol)))) {
-        vol->SetMasterVolume(0, 0);
-        vol->Release();
-    }
     return ok;
 }
 
@@ -1289,9 +1284,10 @@ static DWORD WINAPI play_out_thread(void *arg)
     Play *p = (Play *)arg;
     CoInitializeEx(0, COINIT_MULTITHREADED);
     PlayOut &o = p->out;
-    // A list with no sound keeps its time by a timer, with no device opened for it
-    bool dev = p->lane_n && play_out_open(&o);
-    if (!dev && p->lane_n) log_line("play: no sound device; a timer keeps the time");
+    // A list with no sound, or a silent test copy's (test_silent), keeps its time by a timer, with no device opened
+    bool silent = test_silent(), dev = p->lane_n && !silent && play_out_open(&o);
+    if (!dev && p->lane_n)
+        log_line("play: %s; a timer keeps the time", silent ? "test copy, silent" : "no sound device");
     f32 *buf = (f32 *)malloc(sizeof(f32) * 2 * PLAY_RATE);
     u32 gen = 0;
     while (!p->quit && buf) {

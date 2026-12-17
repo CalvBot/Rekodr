@@ -7,6 +7,14 @@
 // A test copy (REKODR_HOME) leaves the hotkeys and Windows' Run list to the real Rekodr.
 static bool is_test_copy() { return test_home_hash() != 0; }
 
+// A test copy makes no sound unless REKODR_SOUND=1: no event or picked sound, no mic test playback, no sound device
+// for Play, no alert sound from a message box, and nothing opened in another program but a folder.
+static bool test_silent()
+{
+    char want[4];
+    return is_test_copy() && !(GetEnvironmentVariableA("REKODR_SOUND", want, sizeof want) == 1 && want[0] == '1');
+}
+
 // A test copy run off screen (REKODR_MONITOR=off) shows nothing on the monitors: its window, toasts and installer
 // window go past every monitor (off_screen_area), it asks nothing in a message box, it has no tray icon, and what it
 // would open in another program (Explorer, a browser, a player or editor, a file picker) is logged, not opened.
@@ -25,11 +33,17 @@ static RECT off_screen_area()
     return {x, y, x + 2560, y + 1440};
 }
 
-// ShellExecute's "open", but an off-screen test copy only logs it and answers as if it opened
+// ShellExecute's "open", but an off-screen test copy only logs it and answers as if it opened, and a silent one
+// (test_silent) opens only folders: a player, a browser or an editor could make a sound
 static INT_PTR shell_execute(const wchar_t *file, const wchar_t *args, const wchar_t *dir, int show)
 {
     if (off_screen()) {
         log_line("off screen: not opening %ls", file);
+        return 33;
+    }
+    DWORD attr = GetFileAttributesW(file);
+    if (test_silent() && (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))) {
+        log_line("test copy, silent: not opening %ls", file);
         return 33;
     }
     return (INT_PTR)ShellExecuteW(0, L"open", file, args, dir, show);

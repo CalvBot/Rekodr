@@ -88,20 +88,34 @@ static bool sound_own_check(const Path &file, char *why, size_t why_size)
 static SRWLOCK g_sound_lock = SRWLOCK_INIT;
 static u8 *g_sound_own;
 
-// Plays a library sound, or `own` for SOUND_OWN; `wait` returns once it has played. Nothing when the file can't be
-// played.
-static void sound_play_pick(u8 sound, const Path &own, bool wait = false)
+// Whether a sound may be heard: not from a silent test copy (test_silent), which logs the sound instead
+static bool sound_heard(const char *what)
+{
+    if (!test_silent()) return true;
+    log_line("sounds: test copy, not played: %s", what);
+    return false;
+}
+
+// Plays a library sound, or `own` for SOUND_OWN; `wait` returns once it has played. False when nothing played: the
+// file can't be played, or this is a silent test copy.
+static bool sound_play_pick(u8 sound, const Path &own, bool wait = false)
 {
     DWORD how = SND_MEMORY | SND_NODEFAULT | (wait ? SND_SYNC : SND_ASYNC);
     if (sound == SOUND_OWN) {
-        if (!own.s[0]) return;
+        if (!own.s[0]) return false;
         u32 len;
         f64 secs;
         char why[96];
         u8 *wav = sound_own_load(own, &len, &secs, why, sizeof why);
         if (!wav) {
             log_line("sounds: own sound not played: %s", why);
-            return;
+            return false;
+        }
+        char what[300];
+        snprintf(what, sizeof what, "own sound %ls", own.s);
+        if (!sound_heard(what)) {
+            free(wav);
+            return false;
         }
         AcquireSRWLockExclusive(&g_sound_lock);
         PlaySoundW(0, 0, 0); // stops the one playing before its memory goes
@@ -109,13 +123,13 @@ static void sound_play_pick(u8 sound, const Path &own, bool wait = false)
         g_sound_own = wav;
         PlaySoundW((LPCWSTR)wav, 0, how);
         ReleaseSRWLockExclusive(&g_sound_lock);
-        return;
+        return true;
     }
-    if (sound >= SOUND_COUNT) return;
+    if (sound >= SOUND_COUNT || !sound_heard(SOUND_LIBRARY[sound].key)) return false;
     HRSRC res = FindResourceW(0, MAKEINTRESOURCEW(SOUND_RES + sound), MAKEINTRESOURCEW(10)); // RT_RCDATA
     HGLOBAL mem = res ? LoadResource(0, res) : 0;
     void *wav = mem ? LockResource(mem) : 0;
-    if (wav) PlaySoundW((LPCWSTR)wav, 0, how);
+    return wav && PlaySoundW((LPCWSTR)wav, 0, how);
 }
 
 // An event happened: its sound, when its switch is on.

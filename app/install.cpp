@@ -347,6 +347,10 @@ static i32 install_box(const InstallPlace &p, const char *text, UINT flags)
         UINT kind = flags & MB_TYPEMASK;
         return kind == MB_OK ? IDOK : kind == MB_YESNO ? IDNO : IDCANCEL;
     }
+    if (test_silent()) { // a box's icon plays its alert sound
+        log_line("install: test copy, silent: \"%s\" asked with no icon", text);
+        flags &= ~MB_ICONMASK;
+    }
     wchar_t w[1024];
     utf8_to_wide(text, w, COUNT(w));
     return MessageBoxW(0, w, L"" APP_NAME, flags | MB_SETFOREGROUND);

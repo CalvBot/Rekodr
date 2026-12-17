@@ -3997,6 +3997,26 @@ TEST(test_watch_scan)
         memcpy(&data, wav + 40, 4), memcpy(&riff, wav + 4, 4);
         T(data == 80000 && riff == len - 8);
         T(!sound_wav_cut(wav + 1, 40, &len, &secs));
+        // A test copy plays no sound: a library sound and this own one, both waited on, return at once unplayed
+        wchar_t temp[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        Path own = {};
+        swprintf(own.s, MAX_PATH, L"%srekodr-test-own-%u.wav", temp, GetCurrentProcessId());
+        FILE *f = _wfopen(own.s, L"wb");
+        if (f) fwrite(wav, 1, len, f), fclose(f);
+        u64 t0 = GetTickCount64();
+        T(is_test_copy() && !sound_play_pick(0, own, true) && !sound_play_pick(SOUND_OWN, own, true));
+        T(GetTickCount64() - t0 < 500 && !sound_heard("mic test Before"));
+        DeleteFileW(own.s);
+        // Nor does it open a file in another program (this one isn't there, so a missed gate fails to open it)
+        Path gone = {};
+        swprintf(gone.s, MAX_PATH, L"%srekodr-test-gone-%u.mp4", temp, GetCurrentProcessId());
+        T(test_silent() && shell_execute(gone.s, 0, 0, SW_SHOWNORMAL) == 33);
+        // REKODR_SOUND=1 lets it make sound
+        SetEnvironmentVariableA("REKODR_SOUND", "1");
+        T(!test_silent() && sound_heard("x"));
+        SetEnvironmentVariableA("REKODR_SOUND", 0);
+        T(test_silent());
     }
 
     wchar_t temp[MAX_PATH];

@@ -161,6 +161,7 @@ static DWORD WINAPI mic_test_play_thread(void *arg)
     MicTestPlay p = *(MicTestPlay *)&arg;
     for (i32 k = p.from; k <= p.to && !t.play_stop; k++) {
         t.playing = k;
+        if (!sound_heard(k ? "mic test After" : "mic test Before")) continue;
         PlaySoundW(k ? t.after.s : t.before.s, 0, SND_FILENAME | SND_SYNC | SND_NODEFAULT);
     }
     t.playing = -1;
