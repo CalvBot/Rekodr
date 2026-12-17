@@ -711,6 +711,7 @@ static struct {
     SRWLOCK lock;
     HANDLE thread;
     i64 next;
+    i64 seen_us; // when the game was last seen running, or the first pass (the thread sets it)
     // Set by eftkills_apply on the main thread; the thread takes a copy as it starts.
     wchar_t eft_dir[MAX_PATH];
     Path buffer_dir, local_dir;
@@ -848,6 +849,16 @@ static DWORD WINAPI ek_thread(void *arg)
 {
     EkJob *j = (EkJob *)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    // The logs only change while the game runs, and every raid is read by EK_GIVE_UP after its end: a pass is due
+    // while it runs and for that long after, or after Rekodr starts.
+    static char cmd[4096];
+    char title[8];
+    i64 at = now_us();
+    if (!g_ek.seen_us || process_facts("EscapeFromTarkov.exe", cmd, sizeof cmd, title, sizeof title)) g_ek.seen_us = at;
+    if (at - g_ek.seen_us > EK_GIVE_UP + EK_EVERY) {
+        free(j);
+        return 0;
+    }
     CoInitializeEx(0, COINIT_MULTITHREADED);
     static EkRaid raids[256];
     static EkLogMark marks[2048];

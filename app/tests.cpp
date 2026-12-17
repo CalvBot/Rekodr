@@ -15019,6 +15019,14 @@ TEST(test_fn_replay)
     T(poll() == 2 && poll() == 0);
     g_rp.loaded = false; // a restart: replays.tsv says it was read
     T(poll() == 0);
+    // The log is read again when it changes: another player's login, so a new replay isn't theirs
+    swprintf(file, MAX_PATH, L"%s\\FortniteGame.log", logs);
+    // Z's: not a player in the replay
+    const char *other = "LogOnline: Successfully logged in user. UserId=[5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A]\n\n";
+    put(file, other, strlen(other), 0);
+    swprintf(file, MAX_PATH, L"%s\\next.replay", demos);
+    put(file, f.b, f.n, 3600000000ll);
+    T(poll() == 0 && !strcmp(g_rp.fn_owner, "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"));
     g_am.events[AMG_FORTNITE] = 0;
     g_rp = {};
     g_app.paths.local_dir = keep;

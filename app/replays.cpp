@@ -472,6 +472,8 @@ static struct {
     wchar_t fn_dir[MAX_PATH]; // Fortnite's Demos folder; "" while off or not installed (the apply thread sets it)
     wchar_t r6_dir[MAX_PATH]; // Siege's MatchReplay folder; the same
     bool loaded;
+    char fn_owner[40];        // the player in Fortnite's log, read again only when the log changes
+    i64 fn_log_written, fn_log_size;
     SeenEntry seen[REPLAYS_SEEN_MAX];
     i32 seen_count;
     i64 next;
@@ -576,13 +578,21 @@ static void replays_poll()
     WIN32_FIND_DATAW fd = {};
     wchar_t pat[MAX_PATH], path[MAX_PATH];
     if (fn) {
-        char owner[40] = "";
         wchar_t log[MAX_PATH];
         swprintf(log, MAX_PATH, L"%s\\..\\Logs\\FortniteGame.log", g_rp.fn_dir);
-        if (char *text = read_file(log, 0)) {
-            fn_log_owner(text, owner);
-            free(text);
+        WIN32_FILE_ATTRIBUTE_DATA la;
+        i64 written = 0, size = 0;
+        if (GetFileAttributesExW(log, GetFileExInfoStandard, &la))
+            written = filetime_to_us(la.ftLastWriteTime), size = ((i64)la.nFileSizeHigh << 32) | la.nFileSizeLow;
+        if (written != g_rp.fn_log_written || size != g_rp.fn_log_size) {
+            g_rp.fn_owner[0] = 0;
+            if (char *text = read_file(log, 0)) {
+                fn_log_owner(text, g_rp.fn_owner);
+                free(text);
+            }
+            g_rp.fn_log_written = written, g_rp.fn_log_size = size;
         }
+        const char *owner = g_rp.fn_owner;
         swprintf(pat, MAX_PATH, L"%s\\*.replay", g_rp.fn_dir);
         HANDLE h = owner[0] ? FindFirstFileW(pat, &fd) : INVALID_HANDLE_VALUE;
         if (h != INVALID_HANDLE_VALUE) {
