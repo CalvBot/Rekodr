@@ -75,7 +75,7 @@ struct AppIcon {
     bool tinted;       // icon_tint_of found its colour: its OKLab hue as a unit vector in tint, and its chroma
     f32  tint[3];
     bool tint_made;    // tint_rgb is made (tl_app_colour)
-    u32  tint_rgb[2];  // its bar's colour on the Game row and on the Front window layer (TlAppRow)
+    u32  tint_rgb;     // its bar's colour on the Game row and the Front window layer
 };
 static AppIcon g_app_icons[192];
 static i32 g_app_icon_count;

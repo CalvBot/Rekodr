@@ -15712,9 +15712,9 @@ TEST(test_row_themes)
 
 // An icon's own colour (icon_tint_of): an orange icon is orange; a grey one, or a fleck of colour on white, has too
 // little chroma (a grey bar); transparent pixels and a dark outline don't count, so orange in a dark outline is as
-// orange as without it. Bars: every hue at its row's OKLab lightness, the Front window layer's above the Game row's,
-// the hue kept, the chroma held in its range (a bright blurple still well coloured), and an icon of too little
-// chroma a neutral grey at the same lightness.
+// orange as without it. Bars: every hue at the one OKLab lightness of the Game row and Front window bars, the hue
+// kept, the chroma held in its range (a bright blurple still well coloured), and an icon of too little chroma a
+// neutral grey at the same lightness.
 TEST(test_icon_tint)
 {
     enum { N = 16 * 16 };
@@ -15734,27 +15734,24 @@ TEST(test_icon_tint)
     T(icon_tint_of(px, 16, 16, t) && fabs(hue() - rgb_hue(0x2060ff)) < 3);
     for (i32 i = 0; i < N; i++) px[i] = 0xff101010u; // all dark: nothing counts
     T(!icon_tint_of(px, 16, 16, t));
-    T(TL_APP_L[TL_APP_FRONT] > TL_APP_L[TL_APP_GAME]);
     const u32 icons[] = {0xff8800, 0xffcc00, 0x2060ff, 0x5865f2, 0x20c040, 0xe02060, 0xa0a0a0};
     for (u32 c : icons) {
         f64 lab[3];
         rgb_oklab(c, lab);
         f64 ch = sqrt(lab[1] * lab[1] + lab[2] * lab[2]);
         f32 tint[3] = {(f32)(lab[1] / ch), (f32)(lab[2] / ch), (f32)ch};
-        for (i32 r = 0; r < 2; r++) {
-            u32 bar = tl_app_tint_rgb(tint, (TlAppRow)r);
-            f64 b[3];
-            rgb_oklab(bar, b);
-            f64 bc = sqrt(b[1] * b[1] + b[2] * b[2]), dh = fabs(rgb_hue(bar) - rgb_hue(c));
-            if (dh > 180) dh = 360 - dh;
-            T(fabs(b[0] - TL_APP_L[r]) < 0.01 && bc <= TL_APP_CHROMA_MAX + 0.005);
-            if (ch < TL_APP_GREY_BELOW) T(bc < 0.005);
-            else T(dh < 4 && bc >= TL_APP_CHROMA_MIN - 0.005);
-            if (c == 0x5865f2) T(bc >= 0.12); // reads as blurple, not a dark violet
-        }
+        u32 bar = tl_app_tint_rgb(tint);
+        f64 b[3];
+        rgb_oklab(bar, b);
+        f64 bc = sqrt(b[1] * b[1] + b[2] * b[2]), dh = fabs(rgb_hue(bar) - rgb_hue(c));
+        if (dh > 180) dh = 360 - dh;
+        T(fabs(b[0] - TL_APP_L) < 0.01 && bc <= TL_APP_CHROMA_MAX + 0.005);
+        if (ch < TL_APP_GREY_BELOW) T(bc < 0.005);
+        else T(dh < 4 && bc >= TL_APP_CHROMA_MIN - 0.005);
+        if (c == 0x5865f2) T(bc >= 0.12); // reads as blurple, not a dark violet
     }
     f32 dull[3] = {1, 0, 0.02f};
-    u32 g1 = tl_app_tint_rgb(dull, TL_APP_GAME), g2 = tl_app_tint_rgb(0, TL_APP_GAME);
+    u32 g1 = tl_app_tint_rgb(dull), g2 = tl_app_tint_rgb(0);
     T(g1 == g2 && (g1 >> 16 & 255) == (g1 & 255) && (g1 >> 8 & 255) == (g1 & 255));
 }
 

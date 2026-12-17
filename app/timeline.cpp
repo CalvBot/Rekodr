@@ -5693,12 +5693,11 @@ static i32 tl_data_runs(const Layer &l, const TlCanvas &c, i64 open_end, i64 col
                              col_us, out, cap);
 }
 
-// An app's bar, solid, in its icon's colour. Every app on a row sits at the row's OKLab lightness, the Front window
-// layer's a little above the Game row's and both well under the waveforms'; each keeps its icon's hue, its chroma
-// held between TL_APP_CHROMA_MIN and _MAX so a vivid icon still reads as its colour and none glows. An icon with
-// less chroma than TL_APP_GREY_BELOW, or none, gives a neutral grey at the same lightness.
-enum TlAppRow { TL_APP_GAME, TL_APP_FRONT };
-static const f64 TL_APP_L[2] = {0.42, 0.54};
+// An app's bar, solid, in its icon's colour. Every app's bar on the Game row and the Front window layer sits at one
+// OKLab lightness, well under the waveforms'; each keeps its icon's hue, its chroma held between TL_APP_CHROMA_MIN
+// and _MAX so a vivid icon still reads as its colour and none glows. An icon with less chroma than
+// TL_APP_GREY_BELOW, or none, gives a neutral grey at the same lightness.
+static const f64 TL_APP_L = 0.54;
 static const f64 TL_APP_CHROMA_MIN = 0.07, TL_APP_CHROMA_MAX = 0.15, TL_APP_GREY_BELOW = 0.035;
 static const f64 TL_APP_HOVER_L = 0.05; // a hovered Front window block, this much lighter
 
@@ -5713,11 +5712,11 @@ static u32 tl_app_rgb(f64 L, f64 a, f64 b, f64 ch)
     return v << 16 | v << 8 | v;
 }
 
-// The bar colour on `row` for an icon's colour (icon_tint_of's tint: hue, then chroma; none for a grey icon)
-static u32 tl_app_tint_rgb(const f32 *tint, TlAppRow row)
+// The bar colour for an icon's colour (icon_tint_of's tint: hue, then chroma; none for a grey icon)
+static u32 tl_app_tint_rgb(const f32 *tint)
 {
-    if (!tint || tint[2] < TL_APP_GREY_BELOW) return tl_app_rgb(TL_APP_L[row], 0, 0, 0);
-    return tl_app_rgb(TL_APP_L[row], tint[0], tint[1], ImClamp((f64)tint[2], TL_APP_CHROMA_MIN, TL_APP_CHROMA_MAX));
+    if (!tint || tint[2] < TL_APP_GREY_BELOW) return tl_app_rgb(TL_APP_L, 0, 0, 0);
+    return tl_app_rgb(TL_APP_L, tint[0], tint[1], ImClamp((f64)tint[2], TL_APP_CHROMA_MIN, TL_APP_CHROMA_MAX));
 }
 
 // An app's colour, from its icon: the top Game row's and the Front window layer's bars
@@ -5743,11 +5742,11 @@ static void tl_icon_shadow(ImDrawList *dl, ImVec2 ia, f32 isz, u32 rgb, f32 s)
     }
 }
 
-// An app's bar colour on `row` from its icon's colour (icon_tint_of), or a grey while its icon is grey, none or not
-// in yet. The colours are made once per icon and kept in its slot. The icon is the games database's for `name`, else
+// An app's bar colour from its icon's colour (icon_tint_of), or a grey while its icon is grey, none or not in yet.
+// The colour is made once per icon and kept in its slot. The icon is the games database's for `name`, else
 // the exe's own; with `ask_db` false only a database icon already loaded is used, so nothing is fetched for an app
 // that isn't a game.
-static TlAppColour tl_app_colour(const char *name, const char *exe, TlAppRow row, bool ask_db = true)
+static TlAppColour tl_app_colour(const char *name, const char *exe, bool ask_db = true)
 {
     TlAppColour o = {};
     AppIcon *slot = 0;
@@ -5755,14 +5754,14 @@ static TlAppColour tl_app_colour(const char *name, const char *exe, TlAppRow row
     if (!o.icon && exe && exe[0]) o.icon = app_icon(exe, &slot);
     if (slot && slot->tinted && slot->tint[2] >= TL_APP_GREY_BELOW) {
         if (!slot->tint_made) {
-            for (i32 r = 0; r < 2; r++) slot->tint_rgb[r] = tl_app_tint_rgb(slot->tint, (TlAppRow)r);
+            slot->tint_rgb = tl_app_tint_rgb(slot->tint);
             slot->tint_made = true;
         }
-        o.rgb = slot->tint_rgb[row];
+        o.rgb = slot->tint_rgb;
         o.own = true;
         return o;
     }
-    o.rgb = tl_app_tint_rgb(0, row);
+    o.rgb = tl_app_tint_rgb(0);
     return o;
 }
 
@@ -5821,7 +5820,7 @@ static i32 tl_draw_runs(const TlCanvas &c, const LayerRun *runs, i32 n, f32 y, f
         u32 rgb = row_named(row, runs[i].label);
         f32 alpha = hit == i ? 1.0f : 0.85f;
         if (apps) {
-            TlAppColour ac = tl_app_colour(runs[i].label, tl_name_exe(runs[i].label), TL_APP_FRONT, false);
+            TlAppColour ac = tl_app_colour(runs[i].label, tl_name_exe(runs[i].label), false);
             rgb = hit == i ? tl_app_lighter(ac.rgb, TL_APP_HOVER_L) : ac.rgb, alpha = 1;
         }
         tl_span(c, runs[i].a, runs[i].z, y, h, col32(rgb, alpha));
@@ -7572,7 +7571,7 @@ static void screen_timeline()
             if (!e.exe[0] || end < c.start || e.us > view_end) continue;
             char name[64];
             audio_display_name(g_app.config, e.exe, name, sizeof name);
-            TlAppColour ac = tl_app_colour(name, e.exe, TL_APP_GAME);
+            TlAppColour ac = tl_app_colour(name, e.exe);
             ID3D11ShaderResourceView *icon = ac.icon;
             ImU32 gc = col32(ac.rgb);
             // Each block drawn (the game's time with footage) carries its own label, kept inside it
