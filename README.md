@@ -16,10 +16,12 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 - **Every app's sound on its own track.** Game, voice chat and music stay separate, to mix or mute later.
 - **Clips and sessions.** Alt+F6 (or a Stream Deck key) saves the last stretch as a clip, and whole game
   sessions are kept to look back through.
-- **Editor.** Quick cuts, or an advanced editor with tracks. Edits never change the original.
-- **Share.** One click gives a file sized to fit, or a link to your own Cloudflare R2 bucket (played through
-  Rekodr's cache) or a ShareX uploader.
-- **Auto markers.** Kills and other moments in Counter-Strike 2 and League of Legends are marked as they happen.
+- **Editor.** Quick cuts, or an advanced editor with tracks. Edits never change the original. Another video editor
+  can open a clip with the edit, or take the edit as XML with its markers.
+- **Share.** One click gives a file sized to fit, or a link to a clip page on your own free Cloudflare account,
+  or to a ShareX uploader.
+- **Auto markers.** Kills and other moments in Counter-Strike 2, Dota 2, League of Legends, Rocket League and more
+  are marked as they happen.
 - **Free.** Every feature, for everyone.
 
 Game names and art come from Rekodr's own service. With it turned off, names come from Discord's public list of
@@ -44,8 +46,9 @@ privacy choices too, and also removes the Stream Deck plugin. The uninstaller ne
 footage. It deletes the replay buffer and old buffer folders unless you tick **Keep the replay buffer**. Then run
 `rekodr-setup.exe` again.
 
-Neither touches Cloudflare: your bucket, its clips, Rekodr's key and the clip pages' Worker stay there. **Options >
-Integrations > Sharing > Remove Rekodr from Cloudflare** removes them; do it before a reset or uninstall.
+On Cloudflare, both only drop this PC's upload key: your bucket, its clips and the clip pages' Worker stay there.
+**Options > Integrations > Sharing > Advanced > Remove Rekodr from Cloudflare** removes them; do it before a reset
+or uninstall.
 
 ## Building
 You need:

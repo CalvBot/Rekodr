@@ -2723,7 +2723,8 @@ static void help_window()
             {"[Shift]+click a game", "Add that part to the selection; again takes it out"},
             {"Drag the selection's band or ends", "Move them; the playhead follows"},
             {"[Shift]+drag an end", "Catch where sound, video, a game or a save starts or ends"},
-            {"[Space]", "Play or pause; with a start and end, from the start to the end"},
+            {"[Space]", "Play or pause"},
+            {"[Shift]+[Space] or [Shift]+click Play", "Play the start to the end"},
             {"[,] / [.]", "Step one frame"},
             {"[Esc]", "Clear the start and end"},
             {"Mouse wheel", "Pan earlier or later"},
@@ -2762,7 +2763,10 @@ static void help_window()
             {"Your bucket", "Your own Cloudflare storage: links you can pause and delete"},
             {"Space", "Your bucket uses what's free of Cloudflare's free 10 GB, never paid space. Past it the oldest links go first. Right-click a clip on the bar to delete its link"},
             {"Reads", "Each play of a bucket link counts. 10 million a month are free"},
-            {"Reads limit", "Near it, bucket links pause until the 1st"},
+            {"Free tier", "Near the month's free reads or writes, or past today's share of them, links pause"},
+            {"A charge", "If Cloudflare ever bills the account, links stop until you resume them in Options"},
+            {"Sign in", "Once on each PC: it joins your clip pages, or sets them up"},
+            {"PCs sharing", "Every PC sharing to the account is listed in Options; drop one there"},
             {"Your servers", "Upload servers of your own, added from a .sxcu file"},
         };
         static const HelpRow popups[] = {
