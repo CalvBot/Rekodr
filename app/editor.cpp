@@ -216,7 +216,7 @@ static void edit_write(const Path &file, const EditRecord &e)
         edit_write_layers(f, e);
         if (e.height) fprintf(f, "height = %d\n", e.height);
         fclose(f);
-        MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING);
+        if (!MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp.s);
         return;
     }
     fprintf(f, "# Rekodr edit: pieces kept in the order they play (from to, seconds; then f fade or x crossfade and\n"
@@ -247,11 +247,12 @@ static void edit_write(const Path &file, const EditRecord &e)
     edit_write_layers(f, e);
     if (e.height) fprintf(f, "height = %d\n", e.height);
     fclose(f);
-    MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING);
+    if (!MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp.s);
 }
 
-// Each <name>.edit.txt in the Data folder `data` rewritten as <name>.rkdr, and the old file deleted. The library
-// runs it before each scan, so everything that looks for an edit finds the .rkdr. How many were rewritten.
+// Each <name>.edit.txt in the Data folder `data` rewritten as <name>.rkdr, and the old file deleted once the .rkdr
+// is there (or the edit was empty). One that couldn't be written stays, for the next try. The library runs it before
+// each scan, so everything that looks for an edit finds the .rkdr. How many old files went.
 static i32 edit_files_migrate(const Path &data)
 {
     WIN32_FIND_DATAW fd;
@@ -263,11 +264,14 @@ static i32 edit_files_migrate(const Path &data)
         Path old = path_join(data, fd.cFileName), to = old;
         wcscpy(to.s + wcslen(to.s) - 9, L".rkdr"); // over ".edit.txt"
         static EditRecord e;
-        if (!path_exists(to.s)) {
+        bool done = path_is_file(to.s);
+        if (!done) {
             edit_parse(old, &e, true);
             edit_write(to, e);
+            done = edit_is_default(e) || path_is_file(to.s);
         }
-        if (DeleteFileW(old.s)) n++;
+        if (!done) log_line("editor: couldn't rewrite an edit file as .rkdr: it stays for the next try");
+        else if (DeleteFileW(old.s)) n++;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
     if (n) log_line("editor: %d edit files are .rkdr now", n);

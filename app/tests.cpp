@@ -4744,7 +4744,8 @@ TEST(test_setup_code)
 
 // Edit files: an edit is written as <name>.rkdr whose first line is "rkdr 1"; a file without that line reads as no
 // edit. Each old <name>.edit.txt in the Data folder becomes a .rkdr once, the old file deleted: its edit kept, one with
-// nothing in it gone, and a .rkdr already there left as it is.
+// nothing in it gone, and a .rkdr already there left as it is. One whose .rkdr can't be written (a folder in its way)
+// stays, and goes on a later run once it can.
 TEST(test_edit_rkdr)
 {
     wchar_t temp[MAX_PATH];
@@ -4787,7 +4788,21 @@ TEST(test_edit_rkdr)
     put(L"Empty.edit.txt", "# Rekodr edit\n");
     put(L"Both.edit.txt", "height = 1080\n");
     edit_write(path_join(data, L"Both.rkdr"), e);
-    T(edit_files_migrate(data) == 4);
+    put(L"Stuck.edit.txt", "piece = 2.000 3.000\n");
+    put(L"Stuck empty.edit.txt", "# Rekodr edit\n");
+    Path stuck = path_join(data, L"Stuck.rkdr"), stuck_empty = path_join(data, L"Stuck empty.rkdr");
+    CreateDirectoryW(stuck.s, 0); // the write fails: a folder has its name
+    CreateDirectoryW(stuck_empty.s, 0);
+    T(edit_files_migrate(data) == 5);
+    T(path_exists(path_join(data, L"Stuck.edit.txt").s) && !path_exists(path_join(data, L"Stuck empty.edit.txt").s));
+    T(!path_exists(path_join(data, L"Stuck.rkdr.tmp").s)); // no half-written file left
+    T(edit_files_migrate(data) == 0); // still in the way: still kept
+    T(path_exists(path_join(data, L"Stuck.edit.txt").s));
+    RemoveDirectoryW(stuck.s);
+    RemoveDirectoryW(stuck_empty.s);
+    T(edit_files_migrate(data) == 1 && !path_exists(path_join(data, L"Stuck.edit.txt").s));
+    edit_read(stuck, &r);
+    T(r.piece_count == 1 && r.pieces[0].from == 2);
     T(!path_exists(path_join(data, L"Clip A.edit.txt").s) && !path_exists(path_join(data, L"Empty.edit.txt").s) &&
       !path_exists(path_join(data, L"Other.0123456789abcdef.edit.txt").s) &&
       !path_exists(path_join(data, L"Both.edit.txt").s));
@@ -4802,6 +4817,7 @@ TEST(test_edit_rkdr)
     edit_read(path_join(data, L"Both.rkdr"), &r);
     T(r.height == 720); // the .rkdr there stays
     T(edit_files_migrate(data) == 0);
+    DeleteFileW(stuck.s);
 
     // The library's paths follow: the edit, and the render note and waveform beside it
     LibItem it = {};
