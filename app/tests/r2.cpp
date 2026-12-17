@@ -67,7 +67,7 @@ TEST(test_r2)
         T(r2_worker_meta(wc, "worker.js", false, true, "v1", 1, meta, sizeof meta) > 0 &&
           strstr(meta, "\"migrations\":{\"old_tag\":\"v1\",\"new_tag\":\"api1\",\"new_sqlite_classes\":[\"Gate\"]}}"));
         T(r2_worker_meta(wc, "worker.js", false, true, "v2", 1, meta, sizeof meta) > 0 &&
-          strstr(meta, "\"migrations\":{\"old_tag\":\"v2\",\"new_tag\":\"api1\",\"new_sqlite_classes\":[]}}"));
+          strstr(meta, "\"migrations\":{\"old_tag\":\"v2\",\"new_tag\":\"api1\"}}"));
         T(r2_worker_meta(wc, "worker.js", false, true, "t9", 1, meta, sizeof meta) > 0 &&
           strstr(meta, "{\"old_tag\":\"t9\",\"new_tag\":\"api1\",\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]}}"));
         T(r2_worker_meta(wc, "worker.js", false, true, "a\"b", 1, meta, sizeof meta) > 0 && !strstr(meta, "old_tag") &&

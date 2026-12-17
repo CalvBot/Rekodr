@@ -490,9 +490,11 @@ static i32 r2_worker_meta(const R2Conf &c, const char *main, bool keys, bool cou
     if (n > 0 && n < cap && strcmp(tag, R2_WORKER_TAG)) {
         bool plain = tag[0] && strspn(tag, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") ==
                                    strlen(tag); // what can go in the JSON as it is
-        const char *make = !strcmp(tag, "v1") ? "\"Gate\"" : !strcmp(tag, "v2") ? "" : "\"DayCount\",\"Gate\"";
-        n += snprintf(out + n, cap - n, ",\"migrations\":{%s%s%s\"new_tag\":\"%s\",\"new_sqlite_classes\":[%s]}",
-                      plain ? "\"old_tag\":\"" : "", plain ? tag : "", plain ? "\"," : "", R2_WORKER_TAG, make);
+        // what's left to make; with nothing (v2) the step only moves the tag
+        const char *make = !strcmp(tag, "v1") ? ",\"new_sqlite_classes\":[\"Gate\"]" : !strcmp(tag, "v2") ? "" :
+                           ",\"new_sqlite_classes\":[\"DayCount\",\"Gate\"]";
+        n += snprintf(out + n, cap - n, ",\"migrations\":{%s%s%s\"new_tag\":\"%s\"%s}", plain ? "\"old_tag\":\"" : "",
+                      plain ? tag : "", plain ? "\"," : "", R2_WORKER_TAG, make);
     }
     if (n > 0 && n < cap) n += snprintf(out + n, cap - n, "}");
     return n > 0 && n < cap ? n : 0;
