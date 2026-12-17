@@ -517,9 +517,13 @@ static void install_forget_old_name()
         log_line("install: Windows' cached name for this exe was \"%ls\": deleted, so it shows " APP_NAME, cached);
 }
 
-// At start: the copy moved aside by an install or update, if it has gone by now.
+static void install_old_ffmpeg_delete(const Path &local_dir);
+
+// At start: the copy moved aside by an install or update, if it has gone by now, and an FFmpeg download Rekodr no
+// longer uses.
 static void install_cleanup()
 {
+    install_old_ffmpeg_delete(g_app.paths.local_dir);
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(0, exe, MAX_PATH);
     InstallPlace p = install_place();
@@ -1077,6 +1081,20 @@ static void install_delete_now(const wchar_t *dir)
     bool left = GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES;
     log_line("install: %ls deleted%s", dir, left ? " (not all)" : "");
     if (left) install_left_add(dir);
+}
+
+// local_dir\ffmpeg, an FFmpeg Rekodr downloaded for itself: it comes with its own now, so the folder is deleted. Only
+// that folder: a link in its place is removed, not followed, and so is any link inside it.
+static void install_old_ffmpeg_delete(const Path &local_dir)
+{
+    if (!local_dir.s[0]) return;
+    Path dir = path_join(local_dir, L"ffmpeg");
+    DWORD a = GetFileAttributesW(dir.s);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return;
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(dir.s);
+    else install_delete_tree(dir);
+    bool left = GetFileAttributesW(dir.s) != INVALID_FILE_ATTRIBUTES;
+    log_line("install: the old FFmpeg download %ls deleted%s", dir.s, left ? " (not all)" : "");
 }
 
 // The size of a folder and everything in it, in bytes; 0 when there is none.

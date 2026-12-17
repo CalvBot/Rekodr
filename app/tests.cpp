@@ -16582,6 +16582,41 @@ TEST(test_install_old_buffer_left)
     install_delete_now(dir.s);
 }
 
+// At start the old FFmpeg download in local_dir\ffmpeg goes, and only it: the rest of local_dir stays, and a link in
+// it or in its place is removed without what it points to
+TEST(test_install_old_ffmpeg_delete)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path local = {}, out = {};
+    swprintf(local.s, MAX_PATH, L"%srekodr-test-oldff-%lu", temp, GetCurrentProcessId());
+    swprintf(out.s, MAX_PATH, L"%srekodr-test-oldff-out-%lu", temp, GetCurrentProcessId());
+    Path ff = path_join(local, L"ffmpeg"), bin = path_join(path_join(ff, L"ffmpeg-8.1.1-full_build-shared"), L"bin");
+    T(SHCreateDirectoryExW(0, bin.s, 0) == ERROR_SUCCESS && CreateDirectoryW(out.s, 0));
+    auto put = [](const Path &p) {
+        FILE *f = _wfopen(p.s, L"wb");
+        fputs("x", f);
+        fclose(f);
+    };
+    Path exe = path_join(bin, L"ffmpeg.exe"), mine = path_join(local, L"saved.tsv"), kept = path_join(out, L"keep.txt");
+    put(exe), put(mine), put(kept);
+    const DWORD link = SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    bool linked = CreateSymbolicLinkW(path_join(ff, L"out").s, out.s, link) != 0;
+
+    install_old_ffmpeg_delete(local);
+    T(GetFileAttributesW(ff.s) == INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(mine.s) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(kept.s) != INVALID_FILE_ATTRIBUTES);
+    install_old_ffmpeg_delete(local); // none: nothing happens
+
+    // A link where the folder was: the link goes, what it points to stays
+    if (linked && CreateSymbolicLinkW(ff.s, out.s, link)) {
+        install_old_ffmpeg_delete(local);
+        T(GetFileAttributesW(ff.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(kept.s) != INVALID_FILE_ATTRIBUTES);
+    }
+    install_delete_now(local.s);
+    install_delete_now(out.s);
+}
+
 // The setup's payload unpacks into a version folder: big files compressed, small ones stored, subfolders made; a
 // setup without one, a damaged one or a name leaving the folder unpacks nothing. Version folders are tidied.
 TEST(test_setup_payload)
