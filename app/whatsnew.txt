@@ -4,6 +4,7 @@ Only new features and bug fixes, in short broad lines; small touches don't go in
 Lines above the first version line are not shown.
 
 # 0.4.0
+A new first-run setup: your clip key, the drive for your footage and how you share, on a few plain pages
 Rekodr keeps recording on its own if its window closes or crashes, and Games only never records the desktop
 A new Timeline: instant scrubbing, Play straight from the buffer, exact In and Out, and waveforms for every track
 Solo or mute each sound track, and Mic Steady keeps your voice at one loudness
