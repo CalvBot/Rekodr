@@ -18264,7 +18264,31 @@ TEST(test_telemetry_waits_for_setup)
     telemetry_tick();
     T(g_tel.loaded == loaded);
     T(g_tel.settings_busy == 0 && g_tel.stats_busy == 0);
-    T(!g_tel.settings_thread && !g_tel.stats_thread);
+    T(!g_tel.settings_thread && !g_tel.stats_thread && !g_crash.thread && !g_crash.busy);
+    g_app.config = saved;
+    str_set(g_gamedb.service, service);
+}
+
+// Crash reports are off until the player turns them on: a fresh setup's defaults have them off, so the setup's switch
+// starts off (Reset all settings keeps the choice made, in kept.txt). With the setup answered and them left off, a
+// report waiting is not sent.
+TEST(test_crash_reports_off)
+{
+    static Config d;
+    config_defaults(&d, g_app.paths);
+    T(!d.send_crashes);
+    Config saved = g_app.config;
+    char service[sizeof g_gamedb.service];
+    str_set(service, g_gamedb.service);
+    g_app.config = d;
+    g_app.config.setup_done = true;
+    str_set(g_gamedb.service, "127.0.0.1:9"); // a closed local port: a mistake here sends nothing anywhere
+    i64 keep_try = g_crash.next_try, keep_sent = g_crash.sent;
+    bool keep_loaded = g_crash.loaded;
+    g_crash.loaded = true, g_crash.next_try = 0, g_crash.sent = 0;
+    crash_tick(tel_unix_now());
+    T(!g_crash.thread && !g_crash.busy && g_crash.next_try == 0); // turned back before it looks for a report
+    g_crash.loaded = keep_loaded, g_crash.next_try = keep_try, g_crash.sent = keep_sent;
     g_app.config = saved;
     str_set(g_gamedb.service, service);
 }

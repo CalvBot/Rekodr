@@ -480,7 +480,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->tooltips = true;
     c->start_with_windows = true;
     c->send_stats = true; // on, the setup asks
-    c->send_crashes = true;
+    c->send_crashes = false; // off until the player turns it on (the setup's Development page, or Options)
     c->steam_type_check = true;
     c->timeline_pin = true;
     str_set(c->art_service.s, ART_SERVICE_HOST);

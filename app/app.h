@@ -342,7 +342,7 @@ struct Config {
     bool steam_type_check; // a Steam app the service says Steam's store calls software is an App, even in a Game
                            // folder (gamedb_name_app)
     bool send_stats;     // a daily usage report to the service (telemetry.cpp); on unless the player says no
-    bool send_crashes;   // after a crash or hang, the next start sends its report (diag.cpp, telemetry.cpp)
+    bool send_crashes;   // after a crash or hang, the next start sends its report (diag.cpp, telemetry.cpp) (off)
     bool worker_reports; // a clip pages' Worker update that fails its checks is reported (workerupd.cpp); off
     i32  clip_updates;   // CLIP_UPDATES_AUTO or CLIP_UPDATES_WITH_APP: how the clip pages' Worker is updated
     bool test_record;    // a test copy (REKODR_HOME) records video only with this on (off); sound never
