@@ -2055,15 +2055,18 @@ static bool library_set_display_name(u64 key, const char *text, const char *name
     return true;
 }
 
+// What an action did, in the log. A failure (`error`) also shows in the pager row, until the next action succeeds;
+// a success only clears it.
 static void lib_message(bool error, const char *fmt, ...)
 {
     Library &lib = g_app.library;
+    char text[sizeof lib.message];
     va_list args;
     va_start(args, fmt);
-    vsnprintf(lib.message, sizeof lib.message, fmt, args);
+    vsnprintf(text, sizeof text, fmt, args);
     va_end(args);
-    lib.message_error = error;
-    log_line("library: %s", lib.message);
+    str_set(lib.message, error ? text : "");
+    log_line("library: %s", text);
 }
 
 static bool g_lib_title_edit; // the player's title is being renamed in place (lib.rename_key is the clip's)
@@ -7811,7 +7814,7 @@ static void lib_footer(ImVec2 g0, f32 grid_h, f32 full_w, f32 fh)
         dl->AddText(ImVec2(wx + gs.x + kit_px(6), ty), col32(hot ? COL_WHITE : COL_WARN), warn);
         msg_end = wx - kit_px(16);
     }
-    text_clipped(dl, ImVec2(msg_x, ty), msg_end - msg_x, col32(lib.message_error ? 0xff8a92 : COL_DIM), lib.message);
+    text_clipped(dl, ImVec2(msg_x, ty), msg_end - msg_x, col32(0xff8a92), lib.message);
     ImGui::SetCursorScreenPos(ImVec2(f0.x, f0.y + fh));
 }
 

@@ -1120,8 +1120,7 @@ struct Library {
     u64      rename_key;           // the card whose name is being edited in place (its key), 0 = none
     bool     rename_focus;         // give the name field the keyboard next frame
     bool     rename_display_name;  // the field edits the card's display name, not its file name
-    char     message[256];         // the last result, shown in the pager row ("Copied", "Couldn't rename ...")
-    bool     message_error;
+    char     message[256];         // what last failed, shown in the pager row until something succeeds
     Player   player;
     LibItem  playing;              // the item the player shows
     // The muted preview that plays in a card the mouse has rested on.

@@ -11639,6 +11639,15 @@ TEST(test_share_ready_edit)
 // isn't renamed
 TEST(test_lib_names)
 {
+    { // the pager row shows only a failure, until the next action succeeds; a success is in the log alone
+        Library &lib = g_app.library;
+        lib_message(false, "Renamed to %s", "x");
+        T(!lib.message[0]);
+        lib_message(true, "Couldn't delete %s", "x");
+        T(!strcmp(lib.message, "Couldn't delete x"));
+        lib_message(false, "%s went to the Recycle Bin", "y");
+        T(!lib.message[0]);
+    }
     Library &lib = g_app.library;
     i32 count = g_name_count;
     NameNote note = g_names[0];
