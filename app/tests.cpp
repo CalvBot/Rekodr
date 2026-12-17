@@ -17021,16 +17021,22 @@ TEST(test_recorder_crash)
         }
     }
 
-    // Rekodr killed mid-save: pending-saves.bin as the save left it while running (taken then, put back after),
-    // and the clip it was making gone. At the next start the clip is made again, with its name, under the same
-    // file name; the list is empty after. Cut short a second time, it's given up.
+    // Rekodr killed mid-save: pending-saves.bin as the save left it while running (taken once it named its file,
+    // put back after), and the clip it was making gone. At the next start the list is taken in before anything
+    // queues, so a clip saved before the retry leaves it listed; then the clip is made again, with its name, under
+    // the same file name, and the list is empty after. One whose file is there (the stop came after the rename) isn't
+    // made again, and one cut short a second time is given up.
     {
         Path pend = pending_file();
         T(!g_pending_count && !path_exists(pend.s)); // the save above, done, isn't listed
         u32 again = save_range(killed_us - 2000000, again_us + 1500000, SAVE_CLIP, "crash kill");
         T(again != 0 && path_exists(pend.s));
         if (again) save_view(again)->quiet = true;
-        T(pump(30000, [&] { SaveJobView *w = save_view(again); return w && w->state >= SAVE_RUNNING; }));
+        T(pump(30000, [&] { SaveJobView *w = save_view(again); return w && w->path[0]; }));
+        auto file_size = [&]() -> i64 {
+            WIN32_FILE_ATTRIBUTE_DATA a;
+            return GetFileAttributesExW(pend.s, GetFileExInfoStandard, &a) ? (i64)a.nFileSizeLow : -1;
+        };
         char *left = 0;
         size_t left_n = 0;
         {
@@ -17054,8 +17060,20 @@ TEST(test_recorder_crash)
         auto put_back = [&] {
             FILE *o = _wfopen(pend.s, L"wb");
             if (o) fwrite(left, 1, left_n, o), fclose(o);
+            pending_load();
         };
         put_back();
+        T(g_pending_count == 1 && g_pending[0].id == 0 && file_size() == (i64)left_n);
+        // A clip saved before the retry: both listed while it's made, the left one still after
+        u32 early = save_range(killed_us - 2000000, again_us + 1500000, SAVE_CLIP, "crash early");
+        if (early) save_view(early)->quiet = true;
+        T(early && file_size() == (i64)(sizeof(u32) + 2 * sizeof(PendingSave)));
+        T(pump(60000, [&] { SaveJobView *x = save_view(early); return x && x->state >= SAVE_DONE; }));
+        T(file_size() == (i64)left_n);
+        SaveJobView *ev = save_view(early);
+        Path early_file = {};
+        if (ev) utf8_to_wide(ev->path, early_file.s, MAX_PATH);
+        T(ev && ev->state == SAVE_DONE && early_file.s[0] && DeleteFileW(early_file.s));
         T(saves_retry() == 1);
         u32 retried = g_app.saving.next_id;
         SaveJobView *rv = save_view(retried);
@@ -17068,11 +17086,15 @@ TEST(test_recorder_crash)
         if (rv) utf8_to_wide(rv->path, remade.s, MAX_PATH);
         T(rv && rv->state == SAVE_DONE && !_wcsicmp(made.s, remade.s));
         T(path_exists(made.s) && !path_exists(pend.s));
-        // Tried once and cut short again: given up
-        if (left_n == sizeof(u32) + sizeof(PendingSave)) ((PendingSave *)(left + sizeof(u32)))->tries = 1;
+        // Stopped after the rename, before it was told done: its file is there, so it isn't made again (no "(2)")
         put_back();
         u32 before = g_app.saving.next_id;
-        T(saves_retry() == 0 && g_app.saving.next_id == before && !path_exists(pend.s));
+        T(saves_retry() == 0 && g_app.saving.next_id == before && !path_exists(pend.s) && !g_pending_count);
+        // Tried once and cut short again: given up (its file deleted once the after-save readers let go of it)
+        T(pump(10000, [&] { return DeleteFileW(made.s) != 0; }));
+        if (left_n == sizeof(u32) + sizeof(PendingSave)) ((PendingSave *)(left + sizeof(u32)))->tries = 1;
+        put_back();
+        T(saves_retry() == 0 && g_app.saving.next_id == before && !path_exists(pend.s) && !g_pending_count);
         free(left);
     }
 
