@@ -516,11 +516,16 @@ static bool opt_section(const char *text, const char *link = 0)
 // (unless `line` is false: the empty rows that keep a paged list's size).
 struct OptRow { f32 x0, x1, y, h; };
 static OptRow g_row;
-static const char *g_row_warn; // opt_warn: the next row's dim line, in amber
+static const char *g_row_warn;      // opt_warn: the next row's dim line, in amber
+static const char *g_row_warn_path; // and a folder after it, cut in the middle so its end shows
 
 // The next row's dim line is this reason, in amber with a warning mark (a setting more than this PC keeps up
-// with). Only for rows that have a dim line, so the row keeps its height. "" or 0 = none.
-static void opt_warn(const char *why) { g_row_warn = why && why[0] ? why : 0; }
+// with). Only for rows that have a dim line, so the row keeps its height. "" or 0 = none. A `path` follows it.
+static void opt_warn(const char *why, const char *path = 0)
+{
+    g_row_warn = why && why[0] ? why : 0;
+    g_row_warn_path = g_row_warn && path && path[0] ? path : 0;
+}
 
 // The next row's dim line is shown whole, wrapped, and the row grows by its extra lines. For the few rows whose
 // words must all be read (what Privacy sends); every other row is one line cut short with "...".
@@ -530,11 +535,11 @@ static void opt_wrap() { g_row_wrap = true; }
 static void opt_row_begin(const char *name, const char *sub, f32 control_w, f32 h = 0, bool line = true)
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    const char *warn = sub ? g_row_warn : 0;
+    const char *warn = sub ? g_row_warn : 0, *warn_path = warn ? g_row_warn_path : 0;
     bool wrap = sub && g_row_wrap && !warn;
-    g_row_warn = 0;
+    g_row_warn = g_row_warn_path = 0;
     g_row_wrap = false;
-    char warn_line[128];
+    char warn_line[256];
     if (warn) {
         snprintf(warn_line, sizeof warn_line, ICON_WARNING "  %s", warn);
         sub = warn_line;
@@ -566,6 +571,10 @@ static void opt_row_begin(const char *name, const char *sub, f32 control_w, f32 
         opt_text_at(dl, g_font, ImVec2(nx, ty), COL_TEXT, name, max_x);
         if (wrap) dl->AddText(g_font_small, sh, ImVec2(nx, ty + nh + gap), col32(COL_DIM), sub, 0, wrap_w);
         else if (sub) opt_text_at(dl, g_font_small, ImVec2(nx, ty + nh + gap), warn ? COL_WARN : COL_DIM, sub, max_x);
+        if (warn_path) {
+            f32 px = nx + g_font_small->CalcTextSizeA(sh, FLT_MAX, 0, sub).x + dp(4);
+            if (px < max_x) opt_text_mid(dl, g_font_small, ImVec2(px, ty + nh + gap), COL_WARN, warn_path, max_x);
+        }
     }
     ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - control_w, g_row.y + floorf((g_row.h - ImGui::GetFrameHeight()) / 2)));
 }
@@ -6180,7 +6189,7 @@ static void opt_buffer_row(Config &c)
     else if (ph == BM_DELETE) snprintf(sub, sizeof sub, "Moved. Removing the old copy");
     else if (g_bm.note[0]) warn = g_bm.note;
     else snprintf(sub, sizeof sub, "The last hours of video and audio");
-    if (warn) opt_warn(warn);
+    if (warn) opt_warn(warn, g_bm.note_dir);
     opt_row_begin("Buffer folder", warn ? warn : sub, control_w);
 
     ImVec2 at = ImGui::GetCursorScreenPos();
@@ -6240,7 +6249,7 @@ static void opt_old_buffer_row(i32 i)
         else str_set(sub, "Save deletes it");
         sub_col = COL_RED;
     } else if (o.left) {
-        snprintf(sub, sizeof sub, "%d file%s still here, open in another program: close it and delete again", o.left,
+        snprintf(sub, sizeof sub, "%d file%s couldn't be deleted. Delete again to try once more", o.left,
                  o.left == 1 ? "" : "s");
         sub_col = COL_RED;
     } else str_set(sub, "Old buffer");

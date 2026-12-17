@@ -16,7 +16,7 @@ struct OldBuffer {
     i64          drive_total; // its drive's size, 0 = not known
     bool         deleted;     // deleted while the list was shown
     bool         in_use;      // made the buffer while the list was shown
-    i32          left;        // files its last delete left, held open by another program
+    i32          left;        // files its last delete couldn't delete
 };
 
 static struct {
@@ -244,6 +244,12 @@ static bool ob_use(i32 i)
     return g_ob.items[i].in_use;
 }
 
+// For uitest's oldbuf-held: the first old buffer's delete ended with files left, its row kept
+static bool ob_first_left_shown()
+{
+    return !g_ob.del_thread && g_ob.count && g_ob.items[0].left && !g_ob.items[0].deleted;
+}
+
 // Main thread, once a second and while the rows are drawn: a finished delete drops the folder's sessions. One that
 // left files held open keeps the row, its sessions and its place in buffers.txt, to be deleted again.
 static void ob_tick()
@@ -263,8 +269,8 @@ static void ob_tick()
     bytes_text(g_ob.del_done, size, sizeof size);
     o.left = g_ob.del_failed;
     if (o.left) {
-        log_line("buffer: old buffer %s: %s freed, %d files held open stay", a, size, o.left);
-        if (o.bytes >= g_ob.del_done) o.bytes -= g_ob.del_done;
+        log_line("buffer: old buffer %s: %s freed, %d files couldn't be deleted", a, size, o.left);
+        o.bytes = o.bytes >= g_ob.del_done ? o.bytes - g_ob.del_done : 0;
         return;
     }
     o.deleted = true;

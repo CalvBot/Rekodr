@@ -38,7 +38,8 @@ struct BufMove {
     char          note[200];   // shown on the Buffer row until the next pick
     HANDLE        thread;
     u32           hold;        // the hold's number while this move holds the writers
-    i32           left;        // BM_DELETE: old files a pass couldn't delete, held open
+    i32           left;        // BM_DELETE: old files a pass couldn't delete
+    char          note_dir[MAX_PATH * 3]; // the folder the note names, after it, cut in the middle to fit
 };
 static BufMove g_bm = {BM_IDLE, {}, {}, 0, 0, -1, false, 0, 0, "", "", 0, 0};
 
@@ -516,7 +517,7 @@ static DWORD WINAPI bm_delete_thread(void *arg)
         bm_walk(m->from, bm_delete_one, m);
         if (!m->left) break;
     }
-    if (m->left) log_line("buffer: %d old files are held open and stay in %ls", m->left, m->from.s);
+    if (m->left) log_line("buffer: %d old files couldn't be deleted and stay in %ls", m->left, m->from.s);
     bm_prune_root(m->from);
     InterlockedExchange(&m->result, BM_RES_OK);
     return 0;
@@ -579,6 +580,7 @@ static void bm_pick(const Path &to)
     Config &c = g_app.config;
     if (bm_busy() || !_wcsicmp(to.s, c.buffer_dir.s)) return;
     g_bm.note[0] = 0;
+    g_bm.note_dir[0] = 0;
     BmPickKind kind = bm_pick_kind(c.buffer_dir, c.buffer_want.s[0] != 0, to);
     if (kind != BM_PICK_MOVE) {
         g_bm.phase = BM_IDLE;
@@ -716,6 +718,11 @@ static void bm_tick()
         break;
     case BM_DELETE:
         DeleteFileW(bm_state_file().s);
+        if (g_bm.left) { // the Buffer row says what stayed behind, in amber, and where
+            snprintf(g_bm.note, sizeof g_bm.note, "Moved. %d old file%s couldn't be deleted, in", g_bm.left,
+                     g_bm.left == 1 ? "" : "s");
+            wide_to_utf8(g_bm.from.s, g_bm.note_dir, sizeof g_bm.note_dir);
+        }
         g_bm.phase = BM_IDLE;
         break;
     default: g_bm.phase = BM_IDLE; break;

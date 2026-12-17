@@ -1336,6 +1336,34 @@ static const UitStep UIT_DELETE[] = {
     {UIT_END},
 };
 
+// A delete that leaves files held open by another program (uitest.ps1 holds them): the Timeline's erase of a
+// stretch says some of it couldn't be deleted, never Footage deleted, and an old buffer's row stays with what's left.
+static bool tl_erase_left_now();     // timeline.cpp
+static bool tl_erase_running_now();  // timeline.cpp
+static bool tl_erase_old_there();    // timeline.cpp
+static void tl_erase_ask_old();      // timeline.cpp
+static bool ob_first_left_shown();   // oldbuf.cpp
+static bool uit_erase_ended() { return !tl_erase_running_now(); }
+static bool uit_delete_asks() { return uit_find("Delete for good") != 0; }
+static const UitStep UIT_ERASE_HELD[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000),
+    uit_wait(tl_erase_old_there, "the buffer holds footage 2 minutes old", 1000),
+    uit_do(tl_erase_ask_old), uit_settle(),
+    uit_wait(uit_delete_asks, "Delete footage asks", 5000),
+    uit_click("Delete for good"), uit_settle(),
+    uit_wait(uit_erase_ended, "the erase ends", 40000),
+    uit_wait(tl_erase_left_now, "held footage: some of it couldn't be deleted, not Footage deleted", 1000),
+    uit_settle(1000),
+    {UIT_END},
+};
+static const UitStep UIT_OLDBUF_HELD[] = {
+    uit_wait(uit_delete_asks, "the old buffer's Delete asks", 30000),
+    uit_click("Delete for good"), uit_settle(),
+    uit_wait(ob_first_left_shown, "an old buffer with a held file keeps its row, with what's left", 30000),
+    uit_settle(1000),
+    {UIT_END},
+};
+
 static const UitStep UIT_EDITOR[] = {
     uit_do(uit_show_library),
     uit_wait(uit_library_ready, "the Library shows its cards", 20000),
@@ -1804,6 +1832,8 @@ static const struct {
     {"editor", UIT_EDITOR},
     {"save-panel", UIT_SAVE_PANEL},
     {"options", UIT_OPTIONS},
+    {"erase-held", UIT_ERASE_HELD},
+    {"oldbuf-held", UIT_OLDBUF_HELD},
     {"edit-scrub", UIT_EDIT_SCRUB},
     {"repeat", UIT_REPEAT},
     {"shots", UIT_SHOTS},

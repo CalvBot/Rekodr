@@ -93,7 +93,7 @@ static void erase_peaks(const EraseJob &j, const Path &dir, const AudioStreamInf
     for (i64 n = a < 0 ? 0 : a; n <= z; n++) wave_chunk_zero(wave_chunk_path(dir, n), j.from_us, j.to_us);
 }
 
-// After a DeleteFileW that failed: the file is still there (held open), not gone already
+// After a DeleteFileW that failed: the file is still there (held open, read-only or denied), not gone already
 static bool delete_left_it()
 {
     DWORD e = GetLastError();
@@ -227,7 +227,7 @@ static DWORD WINAPI erase_thread(void *)
                 DeleteFileW(tmp.s);
             }
         }
-        log_line("erase: %lld s of footage deleted, %d video segments and %d sound segments; %d files held open stay",
+        log_line("erase: %lld s of footage deleted, %d video segments and %d sound segments; %d files not deleted",
                  (j.to_us - j.from_us) / 1000000, videos, done_n, left);
         Event e = {};
         e.kind = EV_ERASE;

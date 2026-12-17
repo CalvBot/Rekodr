@@ -1707,6 +1707,25 @@ static void tl_length(i64 us, char *out, i32 cap);
 static void tl_clock_tenths(i64 us, char *out, i32 cap);
 static void tl_length_tenths(i64 us, char *out, i32 cap);
 
+// For uitest's erase-held: the erase ended with files left, its status; one running; and the confirm asked over
+// 20 s of footage from 120 s to 100 s before the newest (past the erase's live stretch), once the buffer reaches back
+// that far
+static i64 tl_newest_frame();
+static bool tl_erase_left_now() { return g_app.timeline.erase_step == TL_ERASE_LEFT; }
+static bool tl_erase_running_now() { return g_app.timeline.erase_step == TL_ERASE_RUNNING; }
+static bool tl_erase_old_there()
+{
+    const BufferIdx &b = *g_app.timeline.idx;
+    return b.seg_count && b.segs[0].start_us <= tl_newest_frame() - 120000000;
+}
+static void tl_erase_ask_old()
+{
+    Timeline &tl = g_app.timeline;
+    tl.sel_out = tl_newest_frame() - 100000000;
+    tl.sel_in = tl.sel_out - 20000000;
+    tl.erase_ask = true;
+}
+
 // Delete footage: a confirm over the window naming the selection, which shows red behind it. Delete for good hands
 // it to erase.cpp; until then nothing is touched.
 static void tl_erase_dialog()
@@ -8198,7 +8217,7 @@ static void screen_timeline()
             if (tl.erase_step == TL_ERASE_RUNNING) str_set(status, "Deleting footage...");
             else if (tl.erase_step == TL_ERASE_DONE) str_set(status, "Footage deleted"), icon = ICON_CHECK, ink = COL_OK;
             else if (tl.erase_step == TL_ERASE_LEFT)
-                str_set(status, "Some of it is still there: another program has it open. Close it and delete again"),
+                str_set(status, "Some of it couldn't be deleted. Delete again to try once more"),
                     icon = ICON_WARNING, ink = COL_RED;
             else str_set(status, "Too many deletes waiting; try again"), icon = ICON_WARNING, ink = COL_RED;
         } else if (tl.note[0]) {
