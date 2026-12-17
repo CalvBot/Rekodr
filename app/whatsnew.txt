@@ -3,6 +3,28 @@ Newest version first: a "# <version>" line, then one line per change. ASCII only
 Only new features and bug fixes, in short broad lines; small touches don't go in.
 Lines above the first version line are not shown.
 
+# 0.4.0
+Rekodr keeps recording on its own if its window closes or crashes, and Games only never records the desktop
+A new Timeline: instant scrubbing, Play straight from the buffer, exact In and Out, and waveforms for every track
+Solo or mute each sound track, and Mic Steady keeps your voice at one loudness
+Timeline colour themes, with each app shown in its own icon's colour
+AV1 recording, opt-in, and AMD graphics cards record H.264 on the GPU
+Monitors on any graphics card can be recorded, and an encoder that fails hands over to the next
+Clips can be kept at 1080p, 720p or 480p, and exact clips save faster
+Clip pages on your own free Cloudflare account: your own link name, links as long as you like
+Sharing stays in Cloudflare's free tier, and stops if Cloudflare ever bills you
+One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
+Open with another editor: it gets the original file and your edit, with nothing to render
+Export an edit as XML that other video editors import, with its markers
+The editor, Library player and Timeline share their play keys and one volume
+Options: General first, a Storage page, Start with Windows and Reset all settings
+Getting help: copy a setup code or send a help code, and every report has an ID to quote
+Fixed saves of footage that changes size or format part way
+Fixed clips lost when Rekodr closed while saving them
+Fixed saved clips reading as a variable frame rate in video editors
+Fixed a click at the start of shared clips
+Fixed leftovers after a crash or a full disk, and nothing is recorded before setup is finished
+Fixed recording restarting when the screen locks
 # 0.3.1
 Recording works when another ffmpeg is installed on the PC
 No recording gaps from mouse use on a still desktop
