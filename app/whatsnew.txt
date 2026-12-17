@@ -12,7 +12,8 @@ AV1 recording, opt-in, and AMD graphics cards record H.264 on the GPU
 Monitors on any graphics card can be recorded, and an encoder that fails hands over to the next
 Clips can be kept at 1080p, 720p or 480p, and exact clips save faster
 Clip pages on your own free Cloudflare account: your own link name, links as long as you like
-Sharing stays in Cloudflare's free tier, and stops if Cloudflare ever bills you
+Your PC keeps no Cloudflare key: uploads go through your own clip pages, and several PCs can share one account
+Sharing stays in Cloudflare's free tier, stops if Cloudflare ever bills you, and with usage stats on tells us why
 One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
 Open with another editor: it gets the original file and your edit, with nothing to render
 Export an edit as XML that other video editors import, with its markers
