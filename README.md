@@ -22,6 +22,7 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
   or to a ShareX uploader.
 - **Auto markers.** Kills and other moments in Counter-Strike 2, Dota 2, League of Legends, Rocket League and more
   are marked as they happen.
+- **Clean mic.** Clean cuts low rumble from your voice, then DeepFilterNet removes the background noise.
 - **Free.** Every feature, for everyone.
 
 Game names and art come from Rekodr's own service. With it turned off, names come from Discord's public list of
@@ -100,8 +101,8 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 - Approvers: Calvin
 
 Releases are built by GitHub Actions from this repository ([release.yml](.github/workflows/release.yml)), from a
-`v*` tag. Only those builds are signed, and each signing is approved by hand. The privacy policy is
-[PRIVACY.md](PRIVACY.md).
+`v*` tag. Only those builds may be signed, each signing approved by hand; releases aren't signed yet.
+The privacy policy is [PRIVACY.md](PRIVACY.md).
 
 ## Licence
 Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). Dear ImGui (MIT),
