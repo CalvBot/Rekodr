@@ -16247,6 +16247,7 @@ TEST(test_uninstall_parts)
 // A settings reset (Options' Reset all settings, uninstall's Also remove my settings) deletes the settings, sign-ins
 // and caches, and keeps the library: sessions.txt as it was, every session's buffer folder with its footage, and the
 // files of names, games, folders, markers, comments and shares. Here the buffer is inside the settings folder.
+// Options' reset keeps the privacy choices in kept.txt, which the next first run takes; uninstall's deletes it.
 TEST(test_settings_reset)
 {
     wchar_t temp[MAX_PATH];
@@ -16301,8 +16302,20 @@ TEST(test_settings_reset)
     T(listed(path_join(paths.config_dir, L"settings.txt")) && listed(plugins) && listed(thumbs) && listed(paths.share_dir));
     T(!listed(sessions) && !listed(path_join(paths.config_dir, L"games.txt")) && !listed(layers));
 
+    c.send_stats = false, c.send_crashes = true;
     settings_reset(paths, c, false, install_delete_now);
     auto here = [](const Path &p) { return GetFileAttributesW(p.s) != INVALID_FILE_ATTRIBUTES; };
+    Path kept = path_join(paths.config_dir, L"kept.txt");
+    T(here(kept));
+    n = settings_items(paths, items, INSTALL_ITEMS);
+    T(listed(kept)); // uninstall's reset deletes it
+    static Config back;
+    back = c; // not = {}: a second Config made on the stack overflows it
+    back.send_stats = true, back.send_crashes = false;
+    T(config_kept_read(&back, paths, false) && !back.send_stats && back.send_crashes && here(kept));
+    back.send_stats = true, back.send_crashes = false;
+    T(config_kept_read(&back, paths, true) && !back.send_stats && back.send_crashes && !here(kept));
+    T(!config_kept_read(&back, paths, true));
     for (const wchar_t *f : CLEARED) T(!here(path_join(paths.config_dir, f)));
     T(!here(plugins) && !here(thumbs) && !here(paths.share_dir) && !here(path_join(paths.local_dir, L"rust-binds.txt")));
     for (const wchar_t *f : KEPT) T(here(path_join(paths.config_dir, f)));

@@ -857,11 +857,14 @@ static bool config_buffer_size_for_drive(Config *c, const Path &dir)
     return true;
 }
 
-// The first settings, when there's no settings.txt yet: the defaults, the buffer sized to the free space on its
-// drive, and the installed FIRST_APPS sorted. The caller saves them.
+static bool config_kept_read(Config *c, const Paths &paths, bool take);
+
+// The first settings, when there's no settings.txt yet: the defaults with the privacy choices a reset kept, the
+// buffer sized to the free space on its drive, and the installed FIRST_APPS sorted. The caller saves them.
 static void config_first_run(Config *c, const Paths &paths)
 {
     config_defaults(c, paths);
+    config_kept_read(c, paths, true);
     config_buffer_size_for_drive(c, c->buffer_dir);
     config_first_apps(c, first_app_installed);
 }
@@ -1565,6 +1568,45 @@ static bool config_load(Config *c, const Paths &paths)
     fclose(f);
     if (c->desktop_bitrate_mbps < 0) c->desktop_bitrate_mbps = c->bitrate_mbps;
     for (i32 i = 0; i < c->app_count; i++) exe_description(c->apps[i].path, c->apps[i].desc.s, sizeof c->apps[i].desc.s);
+    return true;
+}
+
+// The privacy choices (the setup's Help development page) aren't settings, so Reset all settings keeps them:
+// settings_reset (install.cpp) writes them to kept.txt in the settings folder, and the first run after it takes them
+// from there. Uninstall's Also remove my settings deletes kept.txt with the rest.
+static const char *const KEPT_KEYS[] = {"send_stats", "send_crashes"};
+
+static Path config_kept_path(const Paths &paths)
+{
+    return path_join(paths.config_dir, L"kept.txt");
+}
+
+static bool config_kept_write(const Config &c, const Paths &paths)
+{
+    FILE *f = _wfopen(config_kept_path(paths).s, L"wb");
+    if (!f) return false;
+    fprintf(f, "send_stats = %s\nsend_crashes = %s\n", c.send_stats ? "true" : "false",
+            c.send_crashes ? "true" : "false");
+    return fclose(f) == 0;
+}
+
+// Sets c's privacy choices from kept.txt, if there is one, and with `take` deletes it. Returns whether there was.
+static bool config_kept_read(Config *c, const Paths &paths, bool take)
+{
+    Path p = config_kept_path(paths);
+    FILE *f = _wfopen(p.s, L"rb");
+    if (!f) return false;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *key = trim(line), *value = trim(eq + 1);
+        for (const char *k : KEPT_KEYS)
+            if (!strcmp(key, k)) config_set(c, key, value);
+    }
+    fclose(f);
+    if (take) DeleteFileW(p.s);
     return true;
 }
 

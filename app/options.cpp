@@ -6933,9 +6933,9 @@ static bool g_opt_show_reset;   // "show reset-settings": General's Startup with
 
 static bool install_start(const wchar_t *exe, const wchar_t *args, DWORD *pid); // install.cpp
 
-// Reset all settings' confirm: what is cleared and what is kept, side by side. Reset starts rekodr.exe
-// reset-settings (install.cpp), which quits this Rekodr, resets the settings and starts it again at its first-run
-// setup.
+// Reset all settings' confirm: what is cleared and what is kept (the privacy choices too), side by side. Reset
+// starts rekodr.exe reset-settings (install.cpp), which quits this Rekodr, resets the settings and starts it again at
+// its first-run setup.
 static void opt_reset_popup()
 {
     ImGui::SetNextWindowSize(ImVec2(kit_px(600), 0));
@@ -6957,21 +6957,23 @@ static void opt_reset_popup()
         {ICON_VIDEO, "Clips", "With names, games and markers"},
         {ICON_LIBRARY, "Sessions", "With their footage"},
         {ICON_FOLDER, "Folders", "Buffer, save and backup"},
+        {ICON_VIEW, "Privacy choices", "Crash reports and usage stats"},
     };
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 a = ImGui::GetCursorScreenPos();
     f32 w = ImGui::GetContentRegionAvail().x, gap = dp(12), cw = (w - gap) / 2, isz = dp(18), rh = dp(46);
     f32 pad = dp(14), head = g_font_small->FontSize + dp(10);
-    f32 ch = pad + head + rh * COUNT(CLEARED) + pad - dp(6);
+    f32 ch = pad + head + rh * COUNT(KEPT) + pad - dp(6);
     for (i32 col = 0; col < 2; col++) {
         const Row *rows = col ? KEPT : CLEARED;
+        i32 rows_n = col ? COUNT(KEPT) : COUNT(CLEARED);
         u32 tint = col ? COL_OK : COL_WARN;
         f32 x0 = a.x + col * (cw + gap), x1 = x0 + cw, y = a.y + pad;
         dl->AddRectFilled(ImVec2(x0, a.y), ImVec2(x1, a.y + ch), col32(COL_PANEL), dp(12));
         dl->AddRectFilled(ImVec2(x0, a.y), ImVec2(x0 + dp(4), a.y + ch), col32(tint), dp(12), ImDrawFlags_RoundCornersLeft);
         opt_text_at(dl, g_font_small, ImVec2(x0 + pad, y), tint, col ? "KEPT" : "CLEARED", x1);
         y += head;
-        for (i32 i = 0; i < 3; i++) {
+        for (i32 i = 0; i < rows_n; i++) {
             const Row &r = rows[i];
             f32 th = g_font_bold->FontSize + dp(2) + g_font_small->FontSize, ty = floorf(y + (rh - th) / 2);
             dl->AddText(g_font_icon, isz, ImVec2(x0 + pad, floorf(y + (rh - isz) / 2)), col32(tint), r.icon);

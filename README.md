@@ -36,11 +36,13 @@ It needs Windows 10 or 11. FFmpeg's libraries (GPL) come with it.
 
 ## Clean reinstall
 **Options > General > Reset all settings** clears the settings, the app list, saved keys and caches. If Rekodr
-was running, it starts again at its first-run setup. Clips, sessions, footage and the replay buffer stay.
+was running, it starts again at its first-run setup. Clips, sessions, footage, the replay buffer and your privacy
+choices (Send crash reports, Send usage stats) stay.
 
-To start from nothing, uninstall Rekodr and tick **Also remove my settings**. That clears the same things and also
-removes the Stream Deck plugin. The uninstaller never deletes clips, sessions or footage. It deletes the replay
-buffer and old buffer folders unless you tick **Keep the replay buffer**. Then run `rekodr-setup.exe` again.
+To start from nothing, uninstall Rekodr and tick **Also remove my settings**. That clears the same things, the
+privacy choices too, and also removes the Stream Deck plugin. The uninstaller never deletes clips, sessions or
+footage. It deletes the replay buffer and old buffer folders unless you tick **Keep the replay buffer**. Then run
+`rekodr-setup.exe` again.
 
 Neither touches Cloudflare: your bucket, its clips, Rekodr's key and the clip pages' Worker stay there. **Options >
 Integrations > Sharing > Remove Rekodr from Cloudflare** removes them; do it before a reset or uninstall.
