@@ -16655,9 +16655,9 @@ TEST(test_install_old_buffer_left)
     install_delete_now(dir.s);
 }
 
-// At start the old FFmpeg download in local_dir\ffmpeg goes, and only it: the rest of local_dir stays, and a link in
-// it or in its place is removed without what it points to
-TEST(test_install_old_ffmpeg_delete)
+// At start the old FFmpeg download in local_dir\ffmpeg, the old FFmpeg logs and config_dir\player.txt go, and only
+// they: the rest stays, and a link in the folder or in its place is removed without what it points to
+TEST(test_install_old_files_delete)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -16672,18 +16672,22 @@ TEST(test_install_old_ffmpeg_delete)
         fclose(f);
     };
     Path exe = path_join(bin, L"ffmpeg.exe"), mine = path_join(local, L"saved.tsv"), kept = path_join(out, L"keep.txt");
+    Path logs[3] = {path_join(local, L"ffmpeg-video.log"), path_join(local, L"ffmpeg-cam.log"),
+                    path_join(out, L"player.txt")};
     put(exe), put(mine), put(kept);
+    for (const Path &l : logs) put(l);
     const DWORD link = SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
     bool linked = CreateSymbolicLinkW(path_join(ff, L"out").s, out.s, link) != 0;
 
-    install_old_ffmpeg_delete(local);
+    install_old_files_delete(local, out);
     T(GetFileAttributesW(ff.s) == INVALID_FILE_ATTRIBUTES);
+    for (const Path &l : logs) T(GetFileAttributesW(l.s) == INVALID_FILE_ATTRIBUTES);
     T(GetFileAttributesW(mine.s) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(kept.s) != INVALID_FILE_ATTRIBUTES);
-    install_old_ffmpeg_delete(local); // none: nothing happens
+    install_old_files_delete(local, out); // none: nothing happens
 
     // A link where the folder was: the link goes, what it points to stays
     if (linked && CreateSymbolicLinkW(ff.s, out.s, link)) {
-        install_old_ffmpeg_delete(local);
+        install_old_files_delete(local, out);
         T(GetFileAttributesW(ff.s) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(kept.s) != INVALID_FILE_ATTRIBUTES);
     }
     install_delete_now(local.s);

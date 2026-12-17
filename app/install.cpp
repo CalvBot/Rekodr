@@ -518,13 +518,13 @@ static void install_forget_old_name()
         log_line("install: Windows' cached name for this exe was \"%ls\": deleted, so it shows " APP_NAME, cached);
 }
 
-static void install_old_ffmpeg_delete(const Path &local_dir);
+static void install_old_files_delete(const Path &local_dir, const Path &config_dir);
 
-// At start: the copy moved aside by an install or update, if it has gone by now, and an FFmpeg download Rekodr no
-// longer uses.
+// At start: the copy moved aside by an install or update, if it has gone by now, and the files of older versions
+// that nothing reads (install_old_files_delete).
 static void install_cleanup()
 {
-    install_old_ffmpeg_delete(g_app.paths.local_dir);
+    install_old_files_delete(g_app.paths.local_dir, g_app.paths.config_dir);
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(0, exe, MAX_PATH);
     InstallPlace p = install_place();
@@ -1085,10 +1085,16 @@ static void install_delete_now(const wchar_t *dir)
     if (left) install_left_add(dir);
 }
 
-// local_dir\ffmpeg, an FFmpeg Rekodr downloaded for itself: it comes with its own now, so the folder is deleted. Only
-// that folder: a link in its place is removed, not followed, and so is any link inside it.
-static void install_old_ffmpeg_delete(const Path &local_dir)
+// What older versions left that nothing reads, deleted: local_dir\ffmpeg, an FFmpeg Rekodr downloaded for itself (it
+// comes with its own), the FFmpeg logs local_dir\ffmpeg-video.log and ffmpeg-cam.log, and config_dir\player.txt.
+// Only those: a link in the folder's place is removed, not followed, and so is any link inside it.
+static void install_old_files_delete(const Path &local_dir, const Path &config_dir)
 {
+    if (local_dir.s[0]) {
+        DeleteFileW(path_join(local_dir, L"ffmpeg-video.log").s);
+        DeleteFileW(path_join(local_dir, L"ffmpeg-cam.log").s);
+    }
+    if (config_dir.s[0]) DeleteFileW(path_join(config_dir, L"player.txt").s);
     if (!local_dir.s[0]) return;
     Path dir = path_join(local_dir, L"ffmpeg");
     DWORD a = GetFileAttributesW(dir.s);
@@ -1263,7 +1269,7 @@ static void install_delete_parts(const InstallItem *items, i32 n, const bool kee
 // it was. Options' reset keeps the privacy choices (Send usage stats, Send crash reports) in kept.txt
 // (config_kept_write); uninstall's doesn't. It deletes:
 //   - every file and folder in the settings folder but the library's (install_library_file): settings.txt (with
-//     the first-run state), player.txt, the app list (custom_games.txt), Plugins, the bucket and Worker notes
+//     the first-run state), the app list (custom_games.txt), Plugins, the bucket and Worker notes
 //   - the caches in the local folder (SETTINGS_CACHES) and the temp copies
 //   - the saved sign-ins: Cloudflare's is revoked first and the PC's upload key dropped at the clip pages' Worker,
 //     then they, the bucket's token and the service key leave Credential Manager
