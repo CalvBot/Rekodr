@@ -1196,8 +1196,11 @@ TEST(test_r2_retitle)
 static Path g_test_ffmpeg;
 
 // A test that can't run here says so and is counted; with REKODR_NO_SKIP set (the release build) any skip fails
-// the run.
+// the run, except one that needs what the release build's machine doesn't have (test_skip_env): those are listed by
+// name at the end.
 static i32 g_skipped;
+static const char *g_skipped_env[32][2]; // test, kind
+static i32 g_skipped_env_n;
 // Removes the empty folder `dir`. A file deleted from it that another program (a virus scanner, the search indexer)
 // still had open is only gone once it lets go, so this waits up to 2 s for the folder to empty.
 static bool test_dir_removed(const Path &dir)
@@ -1213,6 +1216,17 @@ static void test_skip(const char *test, const char *why)
 {
     printf("%s: %s, skipped\n", test, why);
     g_skipped++;
+}
+
+// A test that needs what a generic build machine doesn't have: kind "local", a file a developer points it at (a long
+// recording, a speech sample), or "hardware", a GPU, NVENC or an AV1 encoder. Its skip never fails a run.
+static void test_skip_env(const char *test, const char *kind, const char *why)
+{
+    printf("%s: %s, skipped (needs %s)\n", test, why, kind);
+    if (g_skipped_env_n < COUNT(g_skipped_env)) {
+        g_skipped_env[g_skipped_env_n][0] = test;
+        g_skipped_env[g_skipped_env_n++][1] = kind;
+    }
 }
 
 static bool test_ffmpeg(Path *out)
@@ -1813,7 +1827,7 @@ TEST(test_save_av1)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg) || !capture_probe(VENDOR_NVENC, "av1")) {
-        test_skip("test_save_av1", "no AV1 recording here");
+        test_skip_env("test_save_av1", "hardware", "no AV1 recording here");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -1944,7 +1958,7 @@ TEST(test_save_av1_edges)
 {
     Path ffmpeg = {};
     if (!test_ffmpeg(&ffmpeg) || !capture_probe(VENDOR_NVENC, "av1")) {
-        test_skip("test_save_av1_edges", "no AV1 recording here");
+        test_skip_env("test_save_av1_edges", "hardware", "no AV1 recording here");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -3158,7 +3172,7 @@ TEST(test_av1_gpu_decode)
     T(cpu && strcmp(cpu->name, "av1"));
     AVBufferRef *dev = 0;
     if (av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) < 0) {
-        test_skip("test_av1_gpu_decode", "no D3D11 device");
+        test_skip_env("test_av1_gpu_decode", "hardware", "no D3D11 device");
         return;
     }
     T(!strcmp(media_decoder(AV_CODEC_ID_H264, dev)->name, "h264"));
@@ -3169,7 +3183,7 @@ TEST(test_av1_gpu_decode)
     av_buffer_unref(&dev);
     Path ffmpeg;
     if (!records || !test_ffmpeg(&ffmpeg)) {
-        test_skip("test_av1_gpu_decode", "no AV1 recording here");
+        test_skip_env("test_av1_gpu_decode", "hardware", "no AV1 recording here");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -3622,7 +3636,7 @@ TEST(test_play_av1)
 {
     Path ffmpeg;
     if (!test_ffmpeg(&ffmpeg) || !capture_probe(VENDOR_NVENC, "av1")) {
-        test_skip("test_play_av1", "no AV1 recording here");
+        test_skip_env("test_play_av1", "hardware", "no AV1 recording here");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -3965,7 +3979,7 @@ TEST(test_player_scrub_bench)
 {
     wchar_t env[MAX_PATH];
     if (!GetEnvironmentVariableW(L"REKODR_SCRUB_FILE", env, MAX_PATH)) {
-        test_skip("test_player_scrub_bench", "no REKODR_SCRUB_FILE");
+        test_skip_env("test_player_scrub_bench", "local", "no REKODR_SCRUB_FILE");
         return;
     }
     timeBeginPeriod(1);
@@ -6110,7 +6124,7 @@ static bool pv_test_pixel(const Path &file, i32 *y, i32 *cb, i32 *cr, i32 *range
 TEST(test_preview_colours)
 {
     if (!capture_probe(VENDOR_NVENC, "h264")) {
-        test_skip("test_preview_colours", "no NVENC");
+        test_skip_env("test_preview_colours", "hardware", "no NVENC");
         return;
     }
     media_init();
@@ -8074,7 +8088,7 @@ TEST(test_gpu_fallbacks_forced)
 {
     media_init();
     if (!capture_probe(VENDOR_NVENC, "h264")) {
-        test_skip("test_gpu_fallbacks_forced", "no NVENC");
+        test_skip_env("test_gpu_fallbacks_forced", "hardware", "no NVENC");
         return;
     }
     wchar_t temp[MAX_PATH];
@@ -8171,7 +8185,7 @@ TEST(test_gpu_second_adapter)
         factory->Release();
     }
     if (found < 0) {
-        test_skip("test_gpu_second_adapter", "no second GPU of another vendor");
+        test_skip_env("test_gpu_second_adapter", "hardware", "no second GPU of another vendor");
         return;
     }
     wchar_t temp[MAX_PATH], env[32];
@@ -18650,6 +18664,16 @@ int main()
         test_home_creds_end(own_home);
     }
     if (g_skipped) printf("%d tests skipped\n", g_skipped);
+    static const char *const kinds[] = {"local", "hardware"};
+    for (const char *kind : kinds) {
+        i32 n = 0;
+        for (i32 i = 0; i < g_skipped_env_n; i++) n += !strcmp(g_skipped_env[i][1], kind);
+        if (!n) continue;
+        printf("%d tests skipped that need %s:", n, kind);
+        for (i32 i = 0; i < g_skipped_env_n; i++)
+            if (!strcmp(g_skipped_env[i][1], kind)) printf(" %s", g_skipped_env[i][0]);
+        printf("\n");
+    }
     if (g_skipped && GetEnvironmentVariableW(L"REKODR_NO_SKIP", 0, 0)) {
         printf("REKODR_NO_SKIP: a skipped test fails this run\n");
         g_failed += g_skipped;

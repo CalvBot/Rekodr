@@ -54,7 +54,7 @@ jobs:
         run: app\build.bat
 
       # The fixtures run ffmpeg.exe, a test tool the FFmpeg bundle (DLLs only) doesn't have; a skipped test
-      # fails here
+      # fails here, except one that needs a local file or hardware this machine lacks (tests.cpp test_skip_env)
       - name: ffmpeg.exe for the tests
         shell: pwsh
         run: choco install ffmpeg -y --no-progress
