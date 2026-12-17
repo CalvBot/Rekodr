@@ -30,8 +30,11 @@ static bool r2_history_write(const Path &file, const R2Share *s, i32 n)
                 s[i].preview, s[i].expires_us);
         r2_tsv_field(f, s[i].marks, true);
     }
-    bool ok = fclose(f) == 0;
-    return ok && MoveFileExW(part.s, file.s, MOVEFILE_REPLACE_EXISTING);
+    if (fclose(f)) {
+        DeleteFileW(part.s);
+        return false;
+    }
+    return replace_file(part.s, file.s);
 }
 
 static i32 r2_history_read(const Path &file, R2Share *out, i32 max)

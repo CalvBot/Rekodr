@@ -302,8 +302,9 @@ static void share_made_save()
         const ShareMade &m = g_made.items[i];
         fprintf(f, "%016llx\t%016llx\t%lld\t%016llx\t%s\n", m.hash, m.lib_key, m.made_us, m.source, m.what);
     }
-    fclose(f);
-    MoveFileExW(tmp.s, p.s, MOVEFILE_REPLACE_EXISTING);
+    bool ok = fclose(f) == 0;
+    if (!ok) DeleteFileW(tmp.s);
+    if (!ok || !replace_file(tmp.s, p.s)) log_line("share: couldn't write made-shares.tsv (%d)", (int)GetLastError());
 }
 
 static void share_made_drop(i32 i)

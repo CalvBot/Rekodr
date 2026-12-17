@@ -1198,6 +1198,17 @@ static Path g_test_ffmpeg;
 // A test that can't run here says so and is counted; with REKODR_NO_SKIP set (the release build) any skip fails
 // the run.
 static i32 g_skipped;
+// Removes the empty folder `dir`. A file deleted from it that another program (a virus scanner, the search indexer)
+// still had open is only gone once it lets go, so this waits up to 2 s for the folder to empty.
+static bool test_dir_removed(const Path &dir)
+{
+    for (i32 i = 0; i < 100; i++) {
+        if (RemoveDirectoryW(dir.s) || GetLastError() == ERROR_FILE_NOT_FOUND) return true;
+        Sleep(20);
+    }
+    return false;
+}
+
 static void test_skip(const char *test, const char *why)
 {
     printf("%s: %s, skipped\n", test, why);

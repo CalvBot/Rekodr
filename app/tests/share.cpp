@@ -402,8 +402,7 @@ TEST(test_share_cancel)
     RemoveDirectoryW(dir.s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s); // the Shares' times
-    RemoveDirectoryW(g_app.paths.config_dir.s);
-    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    T(test_dir_removed(g_app.paths.config_dir)); // nothing else was left in it
     g_r2.count = 0;
     g_r2.loaded = false;
     g_app.paths = keep;
@@ -660,8 +659,7 @@ TEST(test_share_link_update)
     g_net = {};
     DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s); // the Shares' times
-    RemoveDirectoryW(g_app.paths.config_dir.s);
-    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    T(test_dir_removed(g_app.paths.config_dir)); // nothing else was left in it
     memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
     g_r2.count = keep_count;
     g_r2.loaded = keep_loaded;
@@ -763,8 +761,7 @@ TEST(test_share_link_coming)
     g_r2.discord_count = 0;
     DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s);
-    RemoveDirectoryW(g_app.paths.config_dir.s);
-    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    T(test_dir_removed(g_app.paths.config_dir)); // nothing else was left in it
     memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
     g_r2.count = keep_count;
     g_r2.loaded = keep_loaded;
@@ -852,8 +849,7 @@ TEST(test_share_class_stop)
     DeleteFileW(file.s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"shares.tsv").s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"perf.txt").s);
-    RemoveDirectoryW(g_app.paths.config_dir.s);
-    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    T(test_dir_removed(g_app.paths.config_dir)); // nothing else was left in it
     g_r2.count = 0;
     g_r2.loaded = false;
     g_app.paths = keep;
@@ -960,8 +956,7 @@ TEST(test_share_links_rebase)
     DeleteFileW(share_made_path().s);
     DeleteFileW(r2_history_file().s);
     DeleteFileW(path_join(g_app.paths.config_dir, L"settings.txt").s);
-    RemoveDirectoryW(g_app.paths.config_dir.s);
-    T(GetFileAttributesW(g_app.paths.config_dir.s) == INVALID_FILE_ATTRIBUTES); // nothing else was left in it
+    T(test_dir_removed(g_app.paths.config_dir)); // nothing else was left in it
     memcpy(g_r2.shares, keep_shares, sizeof keep_shares);
     g_r2.count = keep_count;
     g_r2.loaded = keep_loaded;

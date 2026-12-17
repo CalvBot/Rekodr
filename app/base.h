@@ -444,6 +444,21 @@ static bool write_whole_file(const wchar_t *path, const char *text)
     return ok && written == strlen(text);
 }
 
+// Moves the finished `from` over `to`. A `to` another program holds open for a moment (a virus scanner or the
+// search indexer reading a file just written) is tried again for up to half a second. If it still can't, `from` is
+// deleted and the old `to` stays.
+static bool replace_file(const wchar_t *from, const wchar_t *to)
+{
+    for (i32 i = 0;; i++) {
+        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return true;
+        DWORD e = GetLastError();
+        if (i == 20 || (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION)) break;
+        Sleep(25);
+    }
+    DeleteFileW(from);
+    return false;
+}
+
 static const char *const MONTH_NAMES[] = {"January", "February", "March", "April", "May", "June", "July", "August",
                                           "September", "October", "November", "December"};
 static const char *month_name(i32 month) { return MONTH_NAMES[(month + 11) % 12]; } // 1 = January; "%.3s" for Jan
