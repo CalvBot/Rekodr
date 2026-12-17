@@ -16553,6 +16553,35 @@ TEST(test_install_delete_tree)
     T(GetFileAttributesW(out.s) == INVALID_FILE_ATTRIBUTES);
 }
 
+// An old buffer's files are deleted, and the folder goes on the done page's list when one of them can't be
+TEST(test_install_old_buffer_left)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-oldbuf-%lu", temp, GetCurrentProcessId());
+    Path run = path_join(path_join(dir, L"video"), L"run01"), seg = path_join(run, L"v_00000.mkv");
+    T(SHCreateDirectoryExW(0, run.s, 0) == ERROR_SUCCESS);
+    static const wchar_t *const names[] = {L"v_00000.mkv", L"v_00001.mkv", L"list.csv"};
+    for (const wchar_t *name : names) {
+        FILE *f = _wfopen(path_join(run, name).s, L"wb");
+        fputs("x", f);
+        fclose(f);
+    }
+    HANDLE held = CreateFileW(seg.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0); // no delete
+    T(held != INVALID_HANDLE_VALUE);
+    g_install_left_n = 0;
+    install_old_buffers_delete(&dir, 1);
+    T(g_install_left_n == 1 && !_wcsicmp(g_install_left[0].s, dir.s));
+    T(GetFileAttributesW(seg.s) != INVALID_FILE_ATTRIBUTES);
+    T(GetFileAttributesW(path_join(run, L"v_00001.mkv").s) == INVALID_FILE_ATTRIBUTES);
+    CloseHandle(held);
+    g_install_left_n = 0;
+    install_old_buffers_delete(&dir, 1); // nothing held: all of it goes, and nothing is listed
+    T(g_install_left_n == 0 && GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES);
+    install_delete_now(dir.s);
+}
+
 // The setup's payload unpacks into a version folder: big files compressed, small ones stored, subfolders made; a
 // setup without one, a damaged one or a name leaving the folder unpacks nothing. Version folders are tidied.
 TEST(test_setup_payload)

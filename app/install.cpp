@@ -240,7 +240,7 @@ static void install_delete_now(const wchar_t *dir);
 static i64 install_dir_bytes(const Path &dir);
 static bool rec_end_left(const Path &exe); // record.cpp
 
-// What an uninstall couldn't delete (install_delete_now, the exe): the first few, and how many in all
+// What an uninstall couldn't delete (install_delete_now, old buffers, the exe): the first few, and how many in all
 static Path g_install_left[3];
 static i32  g_install_left_n;
 static void install_left_add(const wchar_t *path)
@@ -1383,23 +1383,33 @@ static i64 install_old_bytes(const Path *dirs, i32 n)
     return sum;
 }
 
-static bool install_old_delete_one(const wchar_t *rel, i64 bytes, void *dir)
+struct InstallOldDelete { const Path *dir; i32 left; };
+static bool install_old_delete_one(const wchar_t *rel, i64 bytes, void *ctx)
 {
-    if (DeleteFileW(bm_in(*(const Path *)dir, rel).s)) InterlockedExchangeAdd64(&g_install_deleted, bytes);
+    InstallOldDelete &d = *(InstallOldDelete *)ctx;
+    Path p = bm_in(*d.dir, rel);
+    if (DeleteFileW(p.s)) InterlockedExchangeAdd64(&g_install_deleted, bytes);
+    else if (GetFileAttributesW(p.s) != INVALID_FILE_ATTRIBUTES) d.left++;
     return true;
 }
 
-// Deletes the buffer's own files in each folder, then the folder when nothing else is left in it.
+// Deletes the buffer's own files in each folder, then the folder when nothing else is left in it. A folder with
+// some of them left goes on the done page's list.
 static void install_old_buffers_delete(const Path *dirs, i32 n)
 {
     for (i32 i = 0; i < n; i++) {
         if (const char *why = ob_never_delete(dirs[i])) {
             log_line("install: old buffer %ls not deleted: %s", dirs[i].s, why);
+            install_left_add(dirs[i].s);
             continue;
         }
-        bm_walk(dirs[i], install_old_delete_one, (void *)&dirs[i]);
+        InstallOldDelete d = {&dirs[i], 0};
+        bm_walk(dirs[i], install_old_delete_one, &d);
         bm_prune_root(dirs[i]);
-        log_line("install: old buffer %ls deleted", dirs[i].s);
+        if (d.left) {
+            log_line("install: old buffer %ls deleted, but %d files couldn't be", dirs[i].s, d.left);
+            install_left_add(dirs[i].s);
+        } else log_line("install: old buffer %ls deleted", dirs[i].s);
     }
 }
 
