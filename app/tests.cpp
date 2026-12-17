@@ -3502,7 +3502,8 @@ TEST(test_play_clean_speech)
     Path ffmpeg;
     char speech[MAX_PATH];
     if (!GetEnvironmentVariableA("REKODR_TEST_SPEECH", speech, sizeof speech) || !test_ffmpeg(&ffmpeg)) {
-        test_skip("test_play_clean_speech", "no REKODR_TEST_SPEECH (a speech recording) or no ffmpeg.exe");
+        test_skip_env("test_play_clean_speech", "local",
+                      "no REKODR_TEST_SPEECH (a speech recording) or no ffmpeg.exe");
         return;
     }
     wchar_t temp[MAX_PATH];
