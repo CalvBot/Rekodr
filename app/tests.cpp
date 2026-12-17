@@ -14779,7 +14779,37 @@ TEST(test_cam_layer)
     if (f) fputs("duration = 5.000\nwidth = 1920\nheight = 1080\nfps = 30.000\ntagged = \n", f), fclose(f);
     T(!lib_cache_read(cache, 7, &cm, tagged, sizeof tagged));
     DeleteFileW(cf.s);
-    RemoveDirectoryW(cache.s);
+
+    // A deleted clip's cached files go together (lib_cache_drop); the sweep takes those of keys no card has, other
+    // than files written since it started, and leaves other names alone
+    auto touch = [&](u64 key, const wchar_t *ext, i64 age_s) {
+        Path p = ext ? lib_cache_file(cache, key, ext) : path_join(cache, L"w2-0123456789abcdef.bin");
+        HANDLE h = CreateFileW(p.s, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        u64 t = (((u64)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - (u64)age_s * 10000000;
+        ft.dwHighDateTime = (DWORD)(t >> 32), ft.dwLowDateTime = (DWORD)t;
+        SetFileTime(h, 0, 0, &ft);
+        CloseHandle(h);
+        return p;
+    };
+    const wchar_t *exts[] = {L".txt", L".card.jpg", L".jpg", L".jpg.failed", L".preview.mp4"};
+    for (const wchar_t *e : exts) touch(0x11, e, 60), touch(0x22, e, 60);
+    T(lib_cache_drop(cache, 0x11) == 5 && !path_exists(lib_cache_file(cache, 0x11, L".preview.mp4").s));
+    T(path_exists(lib_cache_file(cache, 0x22, L".card.jpg").s));
+    touch(0x33, L".txt", 60);
+    Path fresh = touch(0x44, L".preview.mp4", 0), wave = touch(0, 0, 60);
+    FILETIME since;
+    GetSystemTimeAsFileTime(&since);
+    u64 since_t = (((u64)since.dwHighDateTime << 32) | since.dwLowDateTime) - 5ull * 10000000;
+    u64 keep[] = {0x10, 0x22};
+    T(lib_cache_sweep(cache, keep, 2, since_t) == 1); // 0x33's probe; 0x44's preview is newer than the sweep
+    T(path_exists(lib_cache_file(cache, 0x22, L".txt").s) && path_exists(fresh.s) && path_exists(wave.s));
+    T(!path_exists(lib_cache_file(cache, 0x33, L".txt").s));
+    lib_cache_drop(cache, 0x22);
+    lib_cache_drop(cache, 0x44);
+    DeleteFileW(wave.s);
+    T(RemoveDirectoryW(cache.s));
 }
 
 static const Layer *test_layer_named(const LayerSet &set, const char *name)

@@ -70,11 +70,71 @@ struct LibShared {
 static LibShared g_lib;
 static LibItem   g_scan_items[LIB_MAX_ITEMS]; // the scan's own list (one scan runs at a time)
 
+// The library's cache: probes, card pictures, strips and previews (c-<key>.*), session posters (posters\)
+static Path lib_cache_dir() { return path_join(g_app.paths.local_dir, L"thumbs"); }
+
 static Path lib_cache_file(const Path &cache, u64 key, const wchar_t *ext)
 {
     wchar_t name[64];
     swprintf(name, COUNT(name), L"c-%016llx%s", key, ext);
     return path_join(cache, name);
+}
+
+static int lib_u64_cmp(const void *a, const void *b)
+{
+    u64 x = *(const u64 *)a, y = *(const u64 *)b;
+    return x < y ? -1 : x > y;
+}
+
+// A key from a file's size and time, as the scan makes it before lib_key_unique mixes in a name
+static u64 lib_size_time_key(u64 size, i64 mtime_us)
+{
+    return fnv64(&mtime_us, sizeof mtime_us, fnv64(&size, sizeof size));
+}
+
+// The key of the file at `path` from its size and time (lib_file_key); 0 when it can't be read
+static u64 lib_file_key_w(const wchar_t *path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fa)) return 0;
+    return lib_size_time_key(((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow, filetime_to_us(fa.ftLastWriteTime));
+}
+
+// The cache's files of one key (c-<key>.*): its probe, card picture, strip, preview, marks and leftovers. Returns
+// how many went.
+static i32 lib_cache_drop(const Path &cache, u64 key)
+{
+    wchar_t pat[32];
+    swprintf(pat, COUNT(pat), L"c-%016llx.*", key);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(cache, pat).s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    i32 n = 0;
+    do n += DeleteFileW(path_join(cache, fd.cFileName).s) != 0;
+    while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
+
+// Deletes the cache's files (c-<key>.*) whose key isn't in `keep` (sorted), other than those written at or after
+// `since` (a FILETIME's 100 ns ticks): a clip saved while the keys were gathered has them. Returns how many went.
+static i32 lib_cache_sweep(const Path &cache, const u64 *keep, i32 n, u64 since)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(cache, L"c-*").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    i32 gone = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        wchar_t *end = 0;
+        u64 key = wcstoull(fd.cFileName + 2, &end, 16);
+        if (end != fd.cFileName + 18 || *end != L'.') continue;
+        u64 t = ((u64)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        if (t >= since || bsearch(&key, keep, n, sizeof key, lib_u64_cmp)) continue;
+        gone += DeleteFileW(path_join(cache, fd.cFileName).s) != 0;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return gone;
 }
 
 static void game_from_name(const char *tmpl, const char *name, char *out, i32 cap);
@@ -728,8 +788,7 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
                 FileTimeToSystemTime(&local, &st);
                 it->year = (i16)st.wYear;
                 it->when_us = lib_name_us(names.clips, it->name, it->mtime_us);
-                u64 k = fnv64(&it->size, sizeof it->size);
-                it->key = lib_key_unique(seen, fnv64(&it->mtime_us, sizeof it->mtime_us, k), it->name);
+                it->key = lib_key_unique(seen, lib_size_time_key(it->size, it->mtime_us), it->name);
                 char tagged[64];
                 it->probed = lib_cache_read(cache, it->key, &it->info, tagged, sizeof tagged);
                 *by_hand += lib_set_game(it, it->probed ? tagged : "", names);
@@ -742,11 +801,46 @@ static void lib_scan_watched(const Path &save_dir, const Path &buffer_dir, const
 
 static i32 edit_files_migrate(const Path &data); // editor.cpp
 
+// Whether a folder the library lists from was read in full: it's there, or it's gone from a drive that is (a drive
+// or share that isn't there may come back with its files).
+static bool lib_dir_answered(const Path &dir)
+{
+    if (path_exists(dir.s)) return true;
+    wchar_t root[MAX_PATH];
+    return GetVolumePathNameW(dir.s, root, COUNT(root)) && path_exists(root);
+}
+
+// Once a run, after a scan that saw every folder: the cache's files of keys no card has go (a clip deleted outside
+// the app, or before its pictures were dropped with it). A card's keys: its own, and its original's and playable
+// copy's (the previews'). Not when the list is empty or full, as it may be missing files that are there.
+static void lib_cache_sweep_once(const LibItem *items, i32 n, const Path &cache, const Path &save_dir,
+                                 const Path *watch, i32 watch_count, u64 since)
+{
+    static bool swept;
+    if (swept || n == 0 || n == LIB_MAX_ITEMS || !lib_dir_answered(save_dir)) return;
+    for (i32 w = 0; w < watch_count; w++)
+        if (!lib_dir_answered(watch[w])) return;
+    swept = true;
+    static u64 keep[LIB_MAX_ITEMS * 3];
+    i32 kn = 0;
+    for (i32 i = 0; i < n; i++) {
+        const LibItem &it = items[i];
+        keep[kn++] = it.key;
+        keep[kn++] = lib_size_time_key(it.size, it.mtime_us);
+        if (it.rendered) keep[kn++] = lib_file_key_w(lib_playable_file(save_dir, it).s);
+    }
+    qsort(keep, kn, sizeof keep[0], lib_u64_cmp);
+    i32 gone = lib_cache_sweep(cache, keep, kn, since);
+    if (gone) log_line("library: %d cached files of clips no longer here went", gone);
+}
+
 static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &names,
                      const Path &buffer_dir, const Path *watch, i32 watch_count)
 {
     LibItem *items = g_scan_items;
     i32 n = 0, by_hand = 0;
+    FILETIME scan_start;
+    GetSystemTimeAsFileTime(&scan_start);
     static u64 seen[LIB_MAX_ITEMS * 2];
     memset(seen, 0, sizeof seen);
     lib_overrides_load();
@@ -797,8 +891,7 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
                     }
                     it->when_us = lib_name_us(it->kind == LIB_SESSIONS ? names.sessions : names.clips, it->name,
                                               it->mtime_us);
-                    u64 k = fnv64(&it->size, sizeof it->size);
-                    it->key = lib_key_unique(seen, fnv64(&it->mtime_us, sizeof it->mtime_us, k), it->name);
+                    it->key = lib_key_unique(seen, lib_size_time_key(it->size, it->mtime_us), it->name);
                     char tagged[64];
                     it->probed = lib_cache_read(cache, it->key, &it->info, tagged, sizeof tagged);
                     by_hand += lib_set_game(it, it->probed ? tagged : "", names);
@@ -812,6 +905,8 @@ static void lib_scan(const Path &save_dir, const Path &cache, const LibNames &na
     lib_scan_watched(save_dir, buffer_dir, watch, watch_count, cache, items, &n, seen, names, &by_hand);
     qsort(items, n, sizeof items[0], lib_item_newer);
     lib_publish(items, n);
+    lib_cache_sweep_once(items, n, cache, save_dir, watch, watch_count,
+                         ((u64)scan_start.dwHighDateTime << 32) | scan_start.dwLowDateTime);
     if (g_game_override_count) DEV_LOG("library: games.txt names %d files, %d of them here", g_game_override_count, by_hand);
 
     // Files not seen before: probe them, LIB_PROBERS at once, newest first, showing them as they come.
@@ -1234,7 +1329,7 @@ static void lib_push(const LibTask &t, bool front)
 static void library_rescan()
 {
     lib_init();
-    Path cache = path_join(g_app.paths.local_dir, L"thumbs");
+    Path cache = lib_cache_dir();
     SHCreateDirectoryExW(0, path_join(cache, L"posters").s, 0);
     AcquireSRWLockExclusive(&g_lib.lock);
     bool queued = g_lib.scan_queued;
@@ -1327,6 +1422,28 @@ static i32 lib_item_files(const LibItem &it, Path *out)
                    lib_layers_path(it), lib_wave_path(it)};
     for (const Path &p : more)
         if (p.s[0] && path_exists(p.s)) out[n++] = p;
+    return n;
+}
+
+enum { LIB_ITEM_KEYS = 3 };
+
+// The keys of a card's files in the cache (lib_cache_drop): its own, and its original's and playable copy's (the
+// previews'), read before the files go. One another listed card also goes by is left out. Returns how many.
+static i32 lib_item_cache_keys(const LibItem &it, u64 *out)
+{
+    const Library &lib = g_app.library;
+    u64 keys[LIB_ITEM_KEYS] = {it.key, lib_file_key_w(lib_item_path(it).s),
+                               it.rendered ? lib_file_key_w(lib_playable_path(it).s) : 0};
+    i32 n = 0;
+    for (u64 k : keys) {
+        bool keep = !k;
+        for (i32 i = 0; i < n && !keep; i++) keep = out[i] == k;
+        for (i32 i = 0; i < lib.item_count && !keep; i++) {
+            const LibItem &o = lib.items[i];
+            keep = o.key != it.key && (o.key == k || lib_size_time_key(o.size, o.mtime_us) == k);
+        }
+        if (!keep) out[n++] = k;
+    }
     return n;
 }
 
@@ -1982,7 +2099,9 @@ struct LibDeleteJob {
     Path *files; // LIB_ITEM_FILES a video: lib_item_files, empty paths after
     u64  *keys;  // each video's library key
     bool *went;  // each video's files went (set by lib_delete_thread)
+    u64  *cache_keys; // LIB_ITEM_KEYS a video: lib_item_cache_keys, 0 after
     i32   count; // videos
+    Path  cache;
 };
 static LibDeleteJob *g_lib_delete_job; // the one running
 
@@ -1991,6 +2110,7 @@ static void lib_delete_job_free(LibDeleteJob *job)
     free(job->files);
     free(job->keys);
     free(job->went);
+    free(job->cache_keys);
     free(job);
 }
 
@@ -4887,6 +5007,8 @@ static bool lib_recycle(const LibItem &it)
     Library &lib = g_app.library;
     Path files[LIB_ITEM_FILES];
     i32 count = lib_item_files(it, files);
+    u64 keys[LIB_ITEM_KEYS];
+    i32 key_count = lib_item_cache_keys(it, keys);
     player_close(&lib.hover);
     for (i32 i = 0; i < count; i++)
         if (lib.player.open && !wcscmp(lib.player.path.s, files[i].s)) library_close_player();
@@ -4895,8 +5017,10 @@ static bool lib_recycle(const LibItem &it)
                                   (off_screen() ? FOF_NOERRORUI : FOF_WANTNUKEWARNING));
     bool ok = r == 0;
     log_line("library: %s %s the Recycle Bin (%d)", it.name, ok ? "went to" : "didn't go to", r);
-    if (ok) share_clip_delete(it.key); // its share copies and links
-    return ok;
+    if (!ok) return false;
+    share_clip_delete(it.key); // its share copies and links
+    for (i32 i = 0; i < key_count; i++) lib_cache_drop(lib_cache_dir(), keys[i]);
+    return true;
 }
 
 static void delete_modal()
@@ -5121,8 +5245,13 @@ static DWORD WINAPI lib_delete_thread(void *arg)
         int r = lib_recycle_files(job->files + LIB_ITEM_FILES * i, LIB_ITEM_FILES, 0,
                                   lib_undo_flag() | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
         job->went[i] = r == 0;
-        if (job->went[i]) gone++;
-        else log_line("library: a file didn't go to the Recycle Bin (%d)", r);
+        if (!job->went[i]) {
+            log_line("library: a file didn't go to the Recycle Bin (%d)", r);
+            continue;
+        }
+        gone++;
+        for (i32 k = 0; k < LIB_ITEM_KEYS; k++)
+            if (u64 key = job->cache_keys[LIB_ITEM_KEYS * i + k]) lib_cache_drop(job->cache, key);
     }
     CoUninitialize();
     Event e = {};
@@ -5142,7 +5271,9 @@ static bool lib_items_delete(const i32 *idx, i32 n)
     job->files = (Path *)calloc(LIB_ITEM_FILES * n, sizeof(Path));
     job->keys = (u64 *)calloc(n, sizeof(u64));
     job->went = (bool *)calloc(n, sizeof(bool));
+    job->cache_keys = (u64 *)calloc(LIB_ITEM_KEYS * n, sizeof(u64));
     job->count = n;
+    job->cache = lib_cache_dir();
     player_close(&lib.hover);
     for (i32 i = 0; i < n; i++) {
         const LibItem &it = lib.items[idx[i]];
@@ -5150,6 +5281,7 @@ static bool lib_items_delete(const i32 *idx, i32 n)
         for (i32 k = 0, count = lib_item_files(it, files); k < count; k++)
             if (lib.player.open && !wcscmp(lib.player.path.s, files[k].s)) library_close_player();
         job->keys[i] = it.key; // its share copies and links go once it has (LIB_EV_DELETED)
+        lib_item_cache_keys(it, job->cache_keys + LIB_ITEM_KEYS * i);
     }
     log_line("library: deleting %d %s", n, lib_noun(n));
     lib_message(false, "Deleting %d %s...", n, lib_noun(n));
@@ -5192,11 +5324,7 @@ static u64 lib_file_key(const char *path)
 {
     wchar_t w[MAX_PATH * 2];
     utf8_to_wide(path, w, COUNT(w));
-    WIN32_FILE_ATTRIBUTE_DATA fa = {};
-    if (!GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) return 0;
-    u64 size = ((u64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
-    i64 mtime_us = filetime_to_us(fa.ftLastWriteTime);
-    return fnv64(&mtime_us, sizeof mtime_us, fnv64(&size, sizeof size));
+    return lib_file_key_w(w);
 }
 
 // The selection's Delete dialog: "Delete 3 clips?" over the first names.
@@ -6520,19 +6648,12 @@ static u64           g_poster_disk[1024]; // the keys of the files there, sorted
 static i32           g_poster_disk_n = -1; // -1 = not listed yet
 static u64           g_poster_swept;       // GetTickCount64 of the last sweep
 
-static Path lib_poster_cache() { return path_join(g_app.paths.local_dir, L"thumbs"); }
-
-static int lib_u64_cmp(const void *a, const void *b)
-{
-    u64 x = *(const u64 *)a, y = *(const u64 *)b;
-    return x < y ? -1 : x > y;
-}
 
 static void lib_poster_disk_list()
 {
     if (g_poster_disk_n >= 0) return;
     g_poster_disk_n = 0;
-    Path pattern = path_join(path_join(lib_poster_cache(), L"posters"), L"p-*.jpg");
+    Path pattern = path_join(path_join(lib_cache_dir(), L"posters"), L"p-*.jpg");
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pattern.s, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -6659,7 +6780,7 @@ static void lib_posters_sweep()
         p = {};
     }
     lib_poster_disk_list();
-    Path cache = lib_poster_cache();
+    Path cache = lib_cache_dir();
     i32 w = 0, gone = 0;
     for (i32 i = 0; i < g_poster_disk_n; i++) {
         u64 key = g_poster_disk[i];

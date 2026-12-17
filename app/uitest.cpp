@@ -1312,9 +1312,45 @@ static const UitStep UIT_MENUS[] = {
 };
 
 // Deleting a card's clip, from a fresh Library and just after it played: it needs two clips
-static i32 g_uit_cards;
-static void uit_cards_mark() { g_uit_cards = g_app.library.item_count; }
+static i32 g_uit_cards, g_uit_cached;
+
+// The files in the library's cache (thumbs\c-<key>.*), and whether each is of a listed card (its key, or its file's
+// size and time)
+static i32 uit_cached(bool *all_listed)
+{
+    const Library &lib = g_app.library;
+    Path dir = path_join(g_app.paths.local_dir, L"thumbs");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(dir, L"c-*").s, &fd);
+    i32 n = 0;
+    *all_listed = true;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        u64 key = wcstoull(fd.cFileName + 2, 0, 16);
+        bool listed = false;
+        for (i32 i = 0; i < lib.item_count && !listed; i++) {
+            const LibItem &it = lib.items[i];
+            listed = it.key == key ||
+                     fnv64(&it.mtime_us, sizeof it.mtime_us, fnv64(&it.size, sizeof it.size)) == key;
+        }
+        *all_listed &= listed;
+        n++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
+static void uit_cards_mark()
+{
+    bool all;
+    g_uit_cards = g_app.library.item_count;
+    g_uit_cached = uit_cached(&all);
+}
 static bool uit_card_gone() { return g_app.library.item_count == g_uit_cards - 1 && !g_app.library.deleting; }
+static bool uit_cache_gone()
+{
+    bool all;
+    return uit_cached(&all) < g_uit_cached && all;
+}
 static const UitStep UIT_DELETE[] = {
     uit_do(uit_show_library),
     uit_wait(uit_library_ready, "the Library shows its cards", 20000),
@@ -1324,6 +1360,7 @@ static const UitStep UIT_DELETE[] = {
     uit_click("Delete..."), uit_settle(),
     uit_click("Delete"), uit_settle(),
     uit_wait(uit_card_gone, "a card's Delete takes its clip away", 10000),
+    uit_wait(uit_cache_gone, "its pictures in the cache go with it", 5000),
     uit_do(uit_cards_mark),
     uit_click("card 0"),
     uit_wait(uit_card_playing, "a click on a card plays it", 20000),
@@ -1333,6 +1370,7 @@ static const UitStep UIT_DELETE[] = {
     uit_click("Delete..."), uit_settle(),
     uit_click("Delete"), uit_settle(),
     uit_wait(uit_card_gone, "a clip just played deletes too", 10000),
+    uit_wait(uit_cache_gone, "the played clip's pictures in the cache go with it", 5000),
     {UIT_END},
 };
 
