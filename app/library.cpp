@@ -1074,8 +1074,9 @@ static bool lib_dark(const u32 *px, i32 w, i32 h, i32 stride)
 }
 
 // A card's picture while its file has no strip yet: one frame, at the strip's frame `poster` or the next of them
-// that isn't near black, 320 wide, read straight from the file by `link`'s scrub worker (a fraction of a second,
-// where a strip takes seconds) and kept as <key>.card.jpg. The strip itself is made when something needs it
+// that isn't near black (a loading screen at the start), else the middle one, 320 wide, read straight from the file
+// by `link`'s scrub worker (a fraction of a second a frame, where a strip takes seconds) and kept as
+// <key>.card.jpg. A clip that doesn't start dark reads one frame. The strip itself is made when something needs it
 // (hover-scrub, the editors).
 static u32 *lib_card_frame(IWICImagingFactory *wic, ScrubLink *link, const LibTask &t, const Path &cache, i32 *w,
                            i32 *h)
@@ -1083,8 +1084,9 @@ static u32 *lib_card_frame(IWICImagingFactory *wic, ScrubLink *link, const LibTa
     Path card = lib_cache_file(cache, t.key, L".card.jpg");
     if (path_exists(card.s)) return wic_load(wic, card.s, w, h);
     if (t.duration <= 0) return 0;
-    u32 *px = 0;
-    for (i32 k = 0; k < 4; k++) {
+    u32 *px = 0, *mid = 0; // mid: the middle frame, kept for a file dark all through
+    i32 mw = 0, mh = 0;
+    for (i32 k = 0; k < LIB_STRIP_FRAMES; k++) {
         i32 f = (t.poster + k) % LIB_STRIP_FRAMES;
         ScrubAsk a = {};
         a.file = t.path;
@@ -1100,7 +1102,7 @@ static u32 *lib_card_frame(IWICImagingFactory *wic, ScrubLink *link, const LibTa
             free(got);
             break;
         }
-        if (px) HeapFree(GetProcessHeap(), 0, px);
+        if (px && px != mid) HeapFree(GetProcessHeap(), 0, px);
         size_t n = (size_t)ans.w * ans.h * 4;
         px = (u32 *)HeapAlloc(GetProcessHeap(), 0, n);
         if (px) memcpy(px, got, n);
@@ -1108,6 +1110,22 @@ static u32 *lib_card_frame(IWICImagingFactory *wic, ScrubLink *link, const LibTa
         *w = ans.w;
         *h = ans.h;
         if (!px || !lib_dark(px, *w, *h, *w)) break;
+        if (f == LIB_STRIP_FRAMES / 2 || !mid) {
+            if (mid) HeapFree(GetProcessHeap(), 0, mid);
+            mid = px;
+            mw = *w;
+            mh = *h;
+        }
+    }
+    if (mid && mid != px) { // dark all through, or a frame couldn't be read: the middle frame (else the first seen)
+        bool bright = px && !lib_dark(px, *w, *h, *w);
+        if (bright) HeapFree(GetProcessHeap(), 0, mid);
+        else {
+            if (px) HeapFree(GetProcessHeap(), 0, px);
+            px = mid;
+            *w = mw;
+            *h = mh;
+        }
     }
     if (px) {
         Path tmp = {};
@@ -1172,10 +1190,11 @@ static void lib_picture(IWICImagingFactory *wic, ScrubLink *link, const LibTask 
         r.h = h;
     } else {
         // The poster: one frame of the strip, the asked-for one or the next that isn't near black (a fade in, a
-        // loading screen), so a card never shows an empty picture when the file has something to show.
+        // loading screen), so a card never shows an empty picture when the file has something to show; the middle
+        // one when all are dark.
         i32 fw = w / LIB_STRIP_FRAMES;
         if (fw <= 0) fw = w;
-        i32 frames = w / fw, pick = t.poster < frames ? t.poster : 0;
+        i32 frames = w / fw, pick = frames / 2;
         for (i32 k = 0; k < frames; k++) {
             i32 f = (t.poster + k) % frames;
             if (!lib_dark(px + f * fw, fw, h, w)) {

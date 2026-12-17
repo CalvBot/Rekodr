@@ -3068,6 +3068,37 @@ TEST(test_export_media)
             T(cp && cw == 160 && ch == 90 && !lib_dark(cp, cw, ch, cw) && path_exists(card.s));
             if (cp) HeapFree(GetProcessHeap(), 0, cp);
         }
+        // A clip black for its first two thirds (a loading screen) shows its first frame after the black; one black
+        // all through shows its middle frame
+        for (i32 dark_s = 2; dark_s <= 3; dark_s++) {
+            // a name each: the scrub worker keeps a file it read open
+            Path dark = path_join(root, dark_s < 3 ? L"dark-start.mp4" : L"dark.mp4");
+            Path black = {};
+            swprintf(black.s, MAX_PATH, L"color=black:size=160x90:rate=30:duration=%d", dark_s);
+            media_job_reset(&j);
+            str_set(media_add_input(&j, black, false)->format, "lavfi");
+            if (dark_s < 3)
+                str_set(media_add_input(&j, Path{L"testsrc2=size=160x90:rate=30:duration=1"}, false)->format, "lavfi");
+            j.graph = dark_s < 3 ? "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p[v]" : "[0:v]format=yuv420p[v]";
+            o = media_add_output(&j, "v", false);
+            str_set(o->encoder, "libx264");
+            str_set(o->opts, "preset=ultrafast g=30");
+            j.out_path = dark;
+            str_set(j.out_format, "mp4");
+            j.total_us = 3000000;
+            T(export_media(&j, EXPORT_QUEUE) == 0);
+            LibTask dt = lt;
+            dt.key = 0x9abc + dark_s;
+            dt.path = dark;
+            dt.duration = 3;
+            dt.poster = 0;
+            i32 cw = 0, ch = 0;
+            u32 *cp = wic ? lib_card_frame(wic, &link, dt, root, &cw, &ch) : 0;
+            T(cp && cw == 160 && ch == 90 && lib_dark(cp, cw, ch, cw) == (dark_s == 3));
+            if (cp) HeapFree(GetProcessHeap(), 0, cp);
+            DeleteFileW(lib_cache_file(root, dt.key, L".card.jpg").s);
+            DeleteFileW(dark.s);
+        }
         lt.path = path_join(root, L"none.mp4");
         lt.key = 0x5678;
         i32 cw = 0, ch = 0;
