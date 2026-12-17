@@ -15298,12 +15298,12 @@ TEST(test_edit_xml)
     i32 want[MEDIA_MAX_TRACKS];
     T(tracks == 2 && ed_tracks(m, want, MEDIA_MAX_TRACKS) == 2);      // Mic and the game; the Mix left out
     T(disabled == 1);                                                  // the muted Mic
-    // Two slots per track: Mix 1-2, Mic 3, the game 5-6 as one two-channel clip from slot 5
+    // Each clip's sourcetrack is its stream in the file: Mix 1, Mic 2, the game 3 as one two-channel clip
     T(strstr(text, "<track premiereTrackType=\"Mono\">") && strstr(text, "<track premiereTrackType=\"Stereo\">"));
-    T(strstr(text, "<trackindex>3</trackindex></sourcetrack>") &&
-      strstr(text, "<trackindex>5</trackindex></sourcetrack>"));
-    T(!strstr(text, "<trackindex>4</trackindex></sourcetrack>") &&
-      !strstr(text, "<trackindex>6</trackindex></sourcetrack>"));
+    T(strstr(text, "<trackindex>2</trackindex></sourcetrack>") &&
+      strstr(text, "<trackindex>3</trackindex></sourcetrack>"));
+    T(!strstr(text, "<trackindex>1</trackindex></sourcetrack>") &&
+      !strstr(text, "<trackindex>4</trackindex></sourcetrack>"));
     T(strstr(text, "premiereChannelType=\"mono\"") && strstr(text, "premiereChannelType=\"stereo\""));
     T(strstr(text, "<linkclipref>clipitem-3</linkclipref>") && !strstr(text, "clipitem-4")); // the piece's clips linked
     T(strstr(text, "<channelcount>1</channelcount><layout>mono</layout>") &&
@@ -15406,7 +15406,8 @@ TEST(test_export_marks)
     str_set(ed.item.name, "Raid");
     MediaInfo &m = ed.item.info;
     m.duration = 40, m.width = 1920, m.height = 1080, m.fps = 60, m.track_count = 3;
-    str_set(m.tracks[0], "Mix"), str_set(m.tracks[1], "Mic"), str_set(m.tracks[2], "Escape from Tarkov (game)");
+    str_set(m.tracks[0], "Mix"), str_set(m.tracks[1], "Mic"), str_set(m.tracks[2], "Escape from Tarkov");
+    str_set(m.kinds, "xmg");
     m.channels[0] = 2, m.channels[1] = 1, m.channels[2] = 2;
     EditRecord &e = ed.edit;
     e.mode = EDIT_ADVANCED;

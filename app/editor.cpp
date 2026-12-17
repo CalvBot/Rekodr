@@ -2496,13 +2496,10 @@ static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
 // the nearest of the label colours an FCP 7 XML names
 static void track_look(const MediaInfo &m, i32 t, char *name, i32 cap, u32 *rgb, const char **label)
 {
-    const char *title = m.tracks[t];
-    TrackKind kind = ed_track_kind(title, t);
+    TrackKind kind = ed_track_kind(m, t);
     *rgb = kind_rgb(kind);
     *label = kind == KIND_MIC ? "Rose" : kind == KIND_GAME ? "Forest" : kind == KIND_CHAT ? "Violet" : "Cerulean";
-    size_t n = strlen(title);
-    if (n > 7 && (!strcmp(title + n - 7, " (game)") || !strcmp(title + n - 7, " (chat)"))) n -= 7;
-    snprintf(name, cap, "%.*s", (int)n, title);
+    snprintf(name, cap, "%s", m.tracks[t]);
 }
 
 static void xml_text(FILE *f, const char *s)
@@ -2774,8 +2771,7 @@ static bool export_path(const LibItem &item, const Path &path, const wchar_t *ex
 // its cut; a fade dissolves to or from black (end-black, start-black). The zoom is Basic Motion's scale and center,
 // a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are the sequence's,
 // with Apple's <color>; each sound clip has its kind's label. A Simple edit's trim is also the sequence's In and Out.
-// Premiere numbers a file's audio by slot, each track taking as many slots as the widest one has channels: with any
-// stereo track, track t is slot 2t + 1.
+// A sound clip's sourcetrack is the number of its stream among the file's <audio> entries, one per recorded track.
 static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
 {
     static ExportSeq s;
@@ -2845,12 +2841,11 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     fprintf(f, "<width>%d</width><height>%d</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format>\n",
             m.width, m.height);
 
-    // Clip ids: the picture's first, then each sound track's in turn (base); slots as Premiere numbers them
+    // Clip ids: the picture's first, then each sound track's in turn (base)
     auto chans = [&](i32 t) { return m.channels[t] == 1 ? 1 : 2; };
-    i32 base[MEDIA_MAX_TRACKS + 1], slots = 1;
+    i32 base[MEDIA_MAX_TRACKS + 1];
     base[0] = 1 + s.nc[0];
     for (i32 ti = 0; ti < s.nt; ti++) base[ti + 1] = base[ti] + s.nc[1 + s.tracks[ti]];
-    for (i32 t = 0; t < m.track_count; t++) slots = ImMax(slots, chans(t));
     // The links of a clip: every clip of its group, itself too, when there are others
     auto links = [&](const XmlClip &c) {
         i32 g = xs_group(s, c), n = 0;
@@ -2962,7 +2957,7 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
             bool on = !e.muted[t] && !e.muted[EDIT_MASTER];
             clip_head(base[ti] + k, c, on, n == 2 ? "stereo" : "mono", name, label);
             fprintf(f, "<sourcetrack><mediatype>audio</mediatype><trackindex>%d</trackindex></sourcetrack>\n",
-                    slots * t + 1);
+                    t + 1);
             links(c);
             fputs("<filter><effect><name>Audio Levels</name><effectid>audiolevels</effectid><effectcategory>audiolevels"
                   "</effectcategory><effecttype>audiolevels</effecttype><mediatype>audio</mediatype>\n<parameter>"
@@ -3099,7 +3094,7 @@ static bool edit_export_fcpxml(const LibItem &item, const Path &path, const Edit
         u32 rgb;
         const char *label;
         track_look(m, t, name, sizeof name, &rgb, &label);
-        TrackKind kind = ed_track_kind(m.tracks[t], t);
+        TrackKind kind = ed_track_kind(m, t);
         const char *main_role = kind == KIND_MIC || kind == KIND_CHAT ? "dialogue"
                                 : kind == KIND_GAME                   ? "effects"
                                                                       : "music";
