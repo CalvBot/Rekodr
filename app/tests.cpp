@@ -15214,12 +15214,12 @@ TEST(test_xml_keys)
     T(xml_keys(&none, 1, 0, 3, 10, out, 16) == 2);
 }
 
-// Deletes an export's XML and the FCPXML beside it
+// Deletes an export's XML and the OTIO beside it
 static void drop_exports(const Path &xml)
 {
     DeleteFileW(xml.s);
     Path p = xml;
-    wcscpy_s(wcsrchr(p.s, L'.'), 8, L".fcpxml");
+    wcscpy_s(wcsrchr(p.s, L'.'), 8, L".otio");
     DeleteFileW(p.s);
 }
 
@@ -15389,9 +15389,9 @@ TEST(test_edit_xml)
     for (i32 k = 0; k < EDITOR_KINDS; k++) T(strcmp(EDITOR_KIND[k].name, "Premiere Pro"));
 }
 
-// The export's markers, links, keys and FCPXML, on an Advanced edit of a clip with a mono Mic and a stereo game:
+// The export's markers, links, keys and OTIO, on an Advanced edit of a clip with a mono Mic and a stereo game:
 // the layers file's markers (each colour) and Spans stretch (ranged) on the sequence, the picture and the sound of
-// one link linked, eased keys with handles; the FCPXML with the same clips on lanes, keys and markers
+// one link linked, eased keys with handles; the OTIO with the same tracks, clips and coloured markers
 TEST(test_export_marks)
 {
     Editor &ed = g_app.editor;
@@ -15440,8 +15440,8 @@ TEST(test_export_marks)
     T(nm == 3 && marks[0].len == 24 && !strcmp(marks[0].name, "Raid: Customs") && marks[1].colour == 1 &&
       marks[2].colour == 4 && marks[2].at == 16);
 
-    Path xml = {}, fx = {};
-    T(ed_export_xml(&xml));
+    Path xml = {}, otio = {};
+    T(ed_export_xml(&xml) && ed_export_otio(&otio));
     static char text[1 << 20];
     auto slurp = [&](const Path &p) {
         FILE *r = _wfopen(p.s, L"rb");
@@ -15464,18 +15464,38 @@ TEST(test_export_marks)
     T(strstr(text, "<when>360</when><value>1.0000</value><interpolation><name>FCPLinear</name></interpolation>"));
     T(strstr(text, "<when>720</when><value>0.3000</value><interpolation><name>FCPCurve</name></interpolation>"));
     T(strstr(text, "<name>Escape from Tarkov</name>") && strstr(text, "<label2>Forest</label2>"));
-    // The FCPXML beside it
-    fx = xml;
-    wcscpy_s(wcsrchr(fx.s, L'.'), 8, L".fcpxml");
-    T(slurp(fx) && xml_balanced(text) && strstr(text, "<fcpxml version=\"1.10\">"));
-    T(strstr(text, "frameDuration=\"1/60s\"") && strstr(text, "audioSources=\"3\" audioChannels=\"5\""));
-    T(strstr(text, "lane=\"1\" offset=\"0/60s\" start=\"240/60s\" duration=\"1800/60s\""));
-    T(strstr(text, "name=\"Mic\" srcEnable=\"audio\" audioRole=\"dialogue.Mic\"") && strstr(text, "srcCh=\"3\""));
-    T(strstr(text, "audioRole=\"effects.Escape from Tarkov\"") && strstr(text, "srcCh=\"4, 5\""));
-    T(strstr(text, "<keyframe time=\"720/60s\" value=\"-10.46dB\" interp=\"ease\"/>"));
-    T(strstr(text, "<keyframe time=\"360/60s\" value=\"0.00dB\" interp=\"linear\"/>"));
-    T(strstr(text, "<marker start=\"120/60s\" duration=\"1440/60s\" value=\"Raid: Customs\"/>"));
-    T(strstr(text, "<marker start=\"720/60s\" duration=\"1/60s\" value=\"Kill\"/>"));
+    // The OTIO beside it: braces and brackets balanced, the picture then Mic and the game as tracks, each clip 4-34 s
+    // of the whole file by a plain file:/// URL, the markers with their colours and the Spans one with its length
+    T(slurp(otio) && strstr(text, "\"OTIO_SCHEMA\": \"Timeline.1\", \"name\": \"Raid\""));
+    i32 depth = 0, low = 0;
+    for (const char *p = text; *p; p++) {
+        if (*p == '"')
+            for (p++; *p && *p != '"'; p++) p += *p == '\\' && p[1];
+        else depth += (*p == '{' || *p == '[') - (*p == '}' || *p == ']'), low = ImMin(low, depth);
+    }
+    T(depth == 0 && low == 0);
+    const char *vid = strstr(text, "\"name\": \"Video\", \"kind\": \"Video\"");
+    const char *mic = strstr(text, "\"name\": \"Mic\", \"kind\": \"Audio\"");
+    const char *game = strstr(text, "\"name\": \"Escape from Tarkov\", \"kind\": \"Audio\"");
+    T(vid && mic && game && vid < mic && mic < game && !strstr(text, "\"name\": \"Mix\""));
+    T(strstr(text, "\"name\": \"Raid.mp4\""));
+    T(strstr(text, "\"source_range\": {\"OTIO_SCHEMA\": \"TimeRange.1\", \"start_time\": {\"OTIO_SCHEMA\": "
+                   "\"RationalTime.1\", \"rate\": 60.000000, \"value\": 240}, \"duration\": {\"OTIO_SCHEMA\": "
+                   "\"RationalTime.1\", \"rate\": 60.000000, \"value\": 1800}}"));
+    char want[MAX_PATH * 3 + 32], p8[MAX_PATH * 3];
+    wide_to_utf8(ed.path.s, p8, sizeof p8);
+    for (char *p = p8; *p; p++)
+        if (*p == '\\') *p = '/';
+    snprintf(want, sizeof want, "\"target_url\": \"file:///%s\"", p8);
+    T(strstr(text, want) && !strstr(text, "%20"));
+    T(strstr(text, "\"name\": \"Raid: Customs\", \"metadata\": {}, \"comment\": \"\", \"color\": \"WHITE\""));
+    T(strstr(text, "\"name\": \"Shot\", \"metadata\": {}, \"comment\": \"\", \"color\": \"RED\""));
+    T(strstr(text, "\"name\": \"Kill\", \"metadata\": {}, \"comment\": \"\", \"color\": \"GREEN\", "
+                   "\"marked_range\": {\"OTIO_SCHEMA\": \"TimeRange.1\", \"start_time\": {\"OTIO_SCHEMA\": "
+                   "\"RationalTime.1\", \"rate\": 60.000000, \"value\": 720}, \"duration\": {\"OTIO_SCHEMA\": "
+                   "\"RationalTime.1\", \"rate\": 60.000000, \"value\": 0}}"));
+    T(strstr(text, "\"value\": 120}, \"duration\": {\"OTIO_SCHEMA\": \"RationalTime.1\", \"rate\": 60.000000, "
+                   "\"value\": 1440}}"));
     drop_exports(xml);
     DeleteFileW(layers.s);
     RemoveDirectoryW(save_data_dir(save_dir).s);

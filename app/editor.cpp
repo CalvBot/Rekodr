@@ -2428,7 +2428,7 @@ static void ed_caption(const char *label)
 
 // The edit as files other editors open as an editable timeline, both written from the same sequence (ExportSeq):
 // a Final Cut Pro 7 XML (xmeml, <video name>.xml), which Premiere Pro and DaVinci Resolve import (Export XML, and
-// Open in for Resolve), and an FCPXML (<video name>.fcpxml), which Resolve imports.
+// Open in for Resolve), and an OpenTimelineIO timeline (<video name>.otio), which both import too.
 // The rate is the file's: a whole timebase, marked NTSC when the file runs at timebase * 1000/1001 (59.94 is 60),
 // frames counted at the file's real rate. The sequence starts at 00:00:00:00 and mixes to stereo.
 // A Simple edit is its pieces one after another, each a clip on every track; an Advanced edit is its items, each a
@@ -2984,169 +2984,152 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     return ok;
 }
 
-// A time in an FCPXML: frames as a rational number of seconds
-static void fcpx_time(FILE *f, const ExportSeq &s, i64 frames)
+// A JSON string: quoted, with quotes, backslashes and control characters escaped
+static void json_text(FILE *f, const char *s)
 {
-    if (s.ntsc) fprintf(f, "%lld/%ds", frames * 1001, s.fps * 1000);
-    else fprintf(f, "%lld/%ds", frames, s.fps);
+    fputc('"', f);
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\') fprintf(f, "\\%c", *s);
+        else if ((u8)*s < 0x20) fprintf(f, "\\u%04x", (u8)*s);
+        else fputc(*s, f);
+    }
+    fputc('"', f);
 }
 
-// Writes <video name>.fcpxml next to the video: the same sequence as an FCPXML 1.10 project. Its spine is one gap
-// the sequence long, holding the markers (a ranged one with its duration; FCPXML has no marker colours) and every
-// clip as a connected clip at its place: the picture on lane 1, each sound track on a lane of its own below (-1,
-// -2, ...) with its track's channels and its kind as its role. The zoom is adjust-transform's scale and position, a
-// volume adjust-volume's amount in dB; keys are eased ("ease") or straight ("linear") as the XML's are.
-static bool edit_export_fcpxml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
+// OTIO's marker colour for one of MARKER_COLOURS: its name in capitals, and a marker with none white
+static const char *otio_colour(u8 colour)
+{
+    static const char *const names[] = {"WHITE", "RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"};
+    static_assert(COUNT(names) == COUNT(MARKER_COLOURS), "a name for each marker colour");
+    return names[colour < COUNT(names) ? colour : 0];
+}
+
+// Writes <video name>.otio next to the video: the same sequence as an OpenTimelineIO timeline (JSON). Its stack has
+// the markers (a ranged one with its length, each with its colour), the picture's track, then each sound track, a
+// gap before each clip that starts later than the last ended, and a dissolve over each crossfade. Every clip refers
+// to the whole video by a file:/// URL with the path as it is (spaces left as they are, as Resolve wants them). OTIO
+// has no keys, so the zoom and the volume aren't carried; a muted track's clips are turned off.
+static bool edit_export_otio(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
 {
     static ExportSeq s;
     export_seq(&s, item, path, e, duration);
     const MediaInfo &m = item.info;
-    if (!export_path(item, path, L".fcpxml", out)) return false;
+    if (!export_path(item, path, L".otio", out)) return false;
     FILE *f = _wfopen(out->s, L"wb");
     if (!f) return false;
-    char src[MAX_PATH * 3], file_name[MAX_PATH * 3];
+    char src[MAX_PATH * 3], url[MAX_PATH * 3 + 8], stem[MAX_PATH * 3];
     wide_to_utf8(path.s, src, sizeof src);
+    snprintf(url, sizeof url, "file:///%s", src);
+    for (char *p = url; *p; p++)
+        if (*p == '\\') *p = '/';
     const char *slash = strrchr(src, '\\');
-    str_set(file_name, slash ? slash + 1 : src);
-    auto chans = [&](i32 t) { return m.channels[t] == 1 ? 1 : 2; };
-    i32 all_chans = 0;
-    for (i32 t = 0; t < m.track_count; t++) all_chans += chans(t);
-    static XmlKey xk[600];
-    auto when = [&](const char *attr, i64 frames) {
-        fprintf(f, " %s=\"", attr);
-        fcpx_time(f, s, frames);
-        fputc('"', f);
+    str_set(stem, slash ? slash + 1 : src);
+    if (strrchr(stem, '.')) *strrchr(stem, '.') = 0;
+    auto rt = [&](i64 frames) {
+        fprintf(f, "{\"OTIO_SCHEMA\": \"RationalTime.1\", \"rate\": %.6f, \"value\": %lld}", s.rate, frames);
     };
-
-    fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.10\">\n<resources>\n", f);
-    fputs("<format id=\"r1\"", f);
-    when("frameDuration", 1);
-    fprintf(f, " width=\"%d\" height=\"%d\"/>\n", m.width, m.height);
-    fputs("<asset id=\"r2\" name=\"", f);
-    xml_text(f, file_name);
-    fputs("\" start=\"0s\"", f);
-    when("duration", xs_fr(s, m.duration));
-    fprintf(f, " hasVideo=\"1\" format=\"r1\" hasAudio=\"1\" audioSources=\"%d\" audioChannels=\"%d\""
-               " audioRate=\"48000\">\n<media-rep kind=\"original-media\" src=\"", m.track_count, all_chans);
-    xml_pathurl(f, src, false);
-    fputs("\"/>\n</asset>\n</resources>\n<library>\n<event name=\"Rekodr\">\n<project name=\"", f);
-    xml_text(f, item.name);
-    fputs("\">\n<sequence format=\"r1\"", f);
-    when("duration", s.seq_len);
-    fputs(" tcStart=\"0s\" tcFormat=\"NDF\" audioLayout=\"stereo\" audioRate=\"48k\">\n<spine>\n"
-          "<gap name=\"Gap\" offset=\"0s\" start=\"0s\"", f);
-    when("duration", s.seq_len);
-    fputs(">\n", f);
-    // A clip's keys of one parameter: `value` writes a key's value
-    auto keys = [&](const char *param, i32 na, auto value) {
-        fprintf(f, "<param name=\"%s\"><keyframeAnimation>\n", param);
-        for (i32 q = 0; q < na; q++) {
-            fputs("<keyframe", f);
-            when("time", xs_fr(s, xk[q].t));
-            fputs(" value=\"", f);
-            value(xk[q].t);
-            fprintf(f, "\" interp=\"%s\"/>\n", xk[q].curve ? "ease" : "linear");
-        }
-        fputs("</keyframeAnimation></param>\n", f);
+    auto range = [&](i64 start, i64 len) {
+        fputs("{\"OTIO_SCHEMA\": \"TimeRange.1\", \"start_time\": ", f);
+        rt(start);
+        fputs(", \"duration\": ", f);
+        rt(len);
+        fputc('}', f);
     };
-    auto clip_head = [&](const XmlClip &c, i32 lane, const char *name, const char *enable, const char *role) {
-        fprintf(f, "<asset-clip ref=\"r2\" lane=\"%d\"", lane);
-        when("offset", c.start);
-        when("start", c.in);
-        when("duration", c.end - c.start);
-        fputs(" name=\"", f);
-        xml_text(f, name);
-        fprintf(f, "\" srcEnable=\"%s\"", enable);
-        if (role) {
-            fputs(" audioRole=\"", f);
-            xml_text(f, role);
-            fputc('"', f);
-        }
-        fputs(" tcFormat=\"NDF\">\n", f);
-    };
-
-    for (i32 k = 0; k < s.nc[0]; k++) {
-        const XmlClip &c = s.clips[0][k];
-        clip_head(c, 1, file_name, "video", 0);
-        if (xs_zoomed(s, c)) {
-            i32 na = xs_zoom_keys(s, c, xk, COUNT(xk));
-            fputs("<adjust-transform>\n", f);
-            keys("position", na, [&](f64 t) {
-                f64 z, x, y, cx, cy;
-                xs_zoom(s, c, t, &z, &x, &y);
-                xs_motion(z, x, y, &cx, &cy);
-                fprintf(f, "%.4f %.4f", cx * 100 * m.width / m.height, -cy * 100); // in percent of the height
-            });
-            keys("scale", na, [&](f64 t) {
-                f64 z, x, y;
-                xs_zoom(s, c, t, &z, &x, &y);
-                fprintf(f, "%.4f %.4f", z, z);
-            });
-            fputs("</adjust-transform>\n", f);
-        }
-        fputs("</asset-clip>\n", f);
-    }
-    i32 first_ch[MEDIA_MAX_TRACKS], ch = 1;
-    for (i32 t = 0; t < m.track_count; t++) first_ch[t] = ch, ch += chans(t);
-    for (i32 ti = 0; ti < s.nt; ti++) {
-        i32 t = s.tracks[ti];
-        char name[128], role[160];
-        u32 rgb;
-        const char *label;
-        track_look(m, t, name, sizeof name, &rgb, &label);
-        TrackKind kind = ed_track_kind(m, t);
-        const char *main_role = kind == KIND_MIC || kind == KIND_CHAT ? "dialogue"
-                                : kind == KIND_GAME                   ? "effects"
-                                                                      : "music";
-        snprintf(role, sizeof role, "%s.%s", main_role, name);
-        bool on = !e.muted[t] && !e.muted[EDIT_MASTER];
-        for (i32 k = 0; k < s.nc[1 + t]; k++) {
-            const XmlClip &c = s.clips[1 + t][k];
-            clip_head(c, -1 - ti, name, "audio", role);
-            fputs("<audio-channel-source srcCh=\"", f);
-            for (i32 q = 0; q < chans(t); q++) fprintf(f, "%s%d", q ? ", " : "", first_ch[t] + q);
-            fputs("\" role=\"", f);
-            xml_text(f, role);
-            fprintf(f, "\"%s/>\n", on ? "" : " enabled=\"0\"");
-            fputs("<adjust-volume", f);
-            f64 v0 = xs_level(s, c, t, c.from);
-            fprintf(f, " amount=\"%.2fdB\">\n", v0 > 1e-5 ? 20 * log10(v0) : -96.0);
-            if (xs_levelled(s, c, t)) {
-                i32 na = xs_level_keys(s, c, t, xk, COUNT(xk));
-                keys("amount", na, [&](f64 at) {
-                    f64 v = xs_level(s, c, t, at);
-                    fprintf(f, "%.2fdB", v > 1e-5 ? 20 * log10(v) : -96.0);
-                });
+    // A track and its clips, all called `name` (the picture's track "Video")
+    auto track = [&](const char *name, const char *kind, const XmlClip *cs, i32 n, bool on) {
+        bool video = !strcmp(kind, "Video");
+        if (!video) fputs(",\n", f);
+        fputs("{\"OTIO_SCHEMA\": \"Track.1\", \"name\": ", f);
+        json_text(f, video ? "Video" : name);
+        fprintf(f, ", \"kind\": \"%s\", \"metadata\": {}, \"source_range\": null, \"effects\": [], \"markers\": [], "
+                   "\"enabled\": true, \"children\": [",
+                kind);
+        i64 at = 0;
+        for (i32 k = 0; k < n; k++) {
+            const XmlClip &c = cs[k];
+            if (k) fputs(", ", f);
+            if (c.start > at) {
+                fputs("\n {\"OTIO_SCHEMA\": \"Gap.1\", \"name\": \"\", \"metadata\": {}, \"effects\": [], "
+                      "\"markers\": [], \"enabled\": true, \"source_range\": ", f);
+                range(0, c.start - at);
+                fputs("}, ", f);
+            } else if (k && c.cross_half > 0) {
+                fputs("\n {\"OTIO_SCHEMA\": \"Transition.1\", \"name\": \"\", \"metadata\": {}, "
+                      "\"transition_type\": \"SMPTE_Dissolve\", \"in_offset\": ", f);
+                rt(c.cross_half);
+                fputs(", \"out_offset\": ", f);
+                rt(c.cross_half);
+                fputs("}, ", f);
             }
-            fputs("</adjust-volume>\n</asset-clip>\n", f);
+            fputs("\n {\"OTIO_SCHEMA\": \"Clip.2\", \"name\": ", f);
+            json_text(f, name);
+            fputs(", \"metadata\": {}, \"effects\": [], \"markers\": [], \"enabled\": ", f);
+            fputs(on ? "true" : "false", f);
+            fputs(", \"source_range\": ", f);
+            range(c.in, c.out - c.in);
+            fputs(", \"active_media_reference_key\": \"DEFAULT_MEDIA\", \"media_references\": {\"DEFAULT_MEDIA\": "
+                  "{\"OTIO_SCHEMA\": \"ExternalReference.1\", \"name\": ", f);
+            json_text(f, stem);
+            fputs(", \"metadata\": {}, \"available_range\": ", f);
+            range(0, xs_fr(s, m.duration));
+            fputs(", \"target_url\": ", f);
+            json_text(f, url);
+            fputs("}}}", f);
+            at = c.end;
         }
-    }
+        fputs("]}", f);
+    };
+
+    fputs("{\"OTIO_SCHEMA\": \"Timeline.1\", \"name\": ", f);
+    json_text(f, stem);
+    fputs(", \"metadata\": {}, \"global_start_time\": ", f);
+    rt(0);
+    fputs(",\n\"tracks\": {\"OTIO_SCHEMA\": \"Stack.1\", \"name\": \"tracks\", \"metadata\": {}, "
+          "\"source_range\": null, \"effects\": [], \"enabled\": true, \"markers\": [", f);
+    bool first = true;
     for (i32 i = 0; i < s.nm; i++) {
         const ClipMark &mk = s.marks[i];
         i64 a = xs_seq_at(s, mk.at);
         if (a < 0) continue;
-        i64 z = mk.len > 0 ? xs_seq_at(s, mk.at + mk.len) : a + 1;
-        if (z <= a) z = mk.len > 0 ? s.seq_len : a + 1;
-        fputs("<marker", f);
-        when("start", a);
-        when("duration", z - a);
-        fputs(" value=\"", f);
-        xml_text(f, mk.name);
-        fputs("\"/>\n", f);
+        i64 z = mk.len > 0 ? xs_seq_at(s, mk.at + mk.len) : a;
+        if (z < a) z = mk.len > 0 ? s.seq_len : a;
+        fputs(first ? "\n " : ",\n ", f);
+        first = false;
+        fputs("{\"OTIO_SCHEMA\": \"Marker.2\", \"name\": ", f);
+        json_text(f, mk.name);
+        fprintf(f, ", \"metadata\": {}, \"comment\": \"\", \"color\": \"%s\", \"marked_range\": ",
+                otio_colour(mk.colour));
+        range(a, z - a);
+        fputc('}', f);
     }
-    fputs("</gap>\n</spine>\n</sequence>\n</project>\n</event>\n</library>\n</fcpxml>\n", f);
+    fputs("],\n\"children\": [\n", f);
+    track(slash ? slash + 1 : src, "Video", s.clips[0], s.nc[0], true);
+    for (i32 ti = 0; ti < s.nt; ti++) {
+        i32 t = s.tracks[ti];
+        char name[128];
+        u32 rgb;
+        const char *label;
+        track_look(m, t, name, sizeof name, &rgb, &label);
+        track(name, "Audio", s.clips[1 + t], s.nc[1 + t], !e.muted[t] && !e.muted[EDIT_MASTER]);
+    }
+    fputs("]}}\n", f);
     bool ok = !ferror(f);
     fclose(f);
     return ok;
 }
 
-// The editor's edit as XML and FCPXML, side by side (edit_export_xml, edit_export_fcpxml); `out` is the XML
+// The editor's edit as the FCP 7 XML (edit_export_xml)
 static bool ed_export_xml(Path *out)
 {
     Editor &ed = g_app.editor;
-    Path fcpxml;
-    return edit_export_xml(ed.item, ed.path, ed.edit, ed_duration(), out) &&
-           edit_export_fcpxml(ed.item, ed.path, ed.edit, ed_duration(), &fcpxml);
+    return edit_export_xml(ed.item, ed.path, ed.edit, ed_duration(), out);
+}
+
+// The editor's edit as OTIO (edit_export_otio)
+static bool ed_export_otio(Path *out)
+{
+    Editor &ed = g_app.editor;
+    return edit_export_otio(ed.item, ed.path, ed.edit, ed_duration(), out);
 }
 
 // Export XML: writes the edit's XML (next to the video, or in Data for another app's clip) and shows it selected in
@@ -3414,6 +3397,7 @@ static void ed_edit_tab(f32 w)
     f32 sq = kit_px(40);
     i32 per_row = ImMax(1, (i32)((w + sp) / (sq + sp)));
     if (ed_xml_tile(sq)) ed_export_xml_show();
+    // TODO: an Export OTIO entry, if one is wanted, calls ed_export_otio here
     for (i32 i = 0; i < nw; i++) {
         if ((i + 1) % per_row) ImGui::SameLine(0, sp);
         if (!open_with_button(i, sq)) continue;

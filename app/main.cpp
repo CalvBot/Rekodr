@@ -529,18 +529,19 @@ static const Command COMMANDS[] = {
          if (!is_test_copy()) log_line("toast-png: only in a test copy");
          else if (!toast_png(w)) log_line("toast-png: no toast open, or %s couldn't be written", trim(arg));
      }},
-    // export-xml: the editor's clip's edit as XML beside the clip (edit_export_xml), in a test copy only; the log
-    // gets the file
+    // export-xml: the editor's clip's edit as XML and OTIO beside the clip (edit_export_xml, edit_export_otio), in a
+    // test copy only; the log gets the files
     {"export-xml", false,
      [](const char *, char *) {
-         Path xml = {};
-         char where[MAX_PATH * 3];
+         Path xml = {}, otio = {};
+         char where[MAX_PATH * 3], where2[MAX_PATH * 3];
          if (!is_test_copy()) log_line("export-xml: only in a test copy");
          else if (!g_app.editor.open) log_line("export-xml: no clip in the editor");
-         else if (!ed_export_xml(&xml)) log_line("export-xml: couldn't be written");
+         else if (!ed_export_xml(&xml) || !ed_export_otio(&otio)) log_line("export-xml: couldn't be written");
          else {
              wide_to_utf8(xml.s, where, sizeof where);
-             log_line("export-xml: %s", where);
+             wide_to_utf8(otio.s, where2, sizeof where2);
+             log_line("export-xml: %s and %s", where, where2);
          }
      }},
     // uitest <script>: a scripted UI test, in a test copy only (uitest.cpp)
