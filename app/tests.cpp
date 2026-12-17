@@ -17136,6 +17136,7 @@ struct TestLineSig {
     SOCKET        listen;
     u16           port;
     char          paths[4][96]; // each connection's path
+    char          owner[2][80]; // the first connection's make's owner, the second's secret
     volatile LONG connections, makes, pings, bad_sig, stops;
 };
 
@@ -17223,6 +17224,7 @@ static DWORD WINAPI test_line_sig_thread(void *ctx)
                 test_ws_text(c, "pong");
             } else if (json_field(msg, "t", t, sizeof t) && !strcmp(t, "make")) {
                 InterlockedIncrement(&g->makes);
+                if (k < 2) json_field(msg, k ? "secret" : "owner", g->owner[k], sizeof g->owner[k]);
                 test_ws_text(c, "{\"t\":\"made\",\"code\":\"AbCdEfGhIjKlMnOpQrStUvWxYz012-_9\"}");
                 if (k == 0) break; // the first line drops after its make
             } else if (json_field(msg, "t", t, sizeof t) && !strcmp(t, "stop")) {
@@ -17272,6 +17274,14 @@ TEST(test_p2p_line)
                              (int)g.connections, (int)g.makes, (int)g.bad_sig, g.paths[0], g.paths[1]);
     T(g.makes == 2 && !g.bad_sig && !strcmp(s.link.code, "AbCdEfGhIjKlMnOpQrStUvWxYz012-_9"));
     T(!strcmp(g.paths[0], "/v1/p2p") && !strcmp(g.paths[1], "/v1/p2p?code=AbCdEfGhIjKlMnOpQrStUvWxYz012-_9"));
+    { // the first make gives the owner's hash, coming back gives the owner itself
+        u8 secret[32], d[32];
+        char hash[65];
+        T(strlen(g.owner[1]) == 64 && unhex(g.owner[1], secret, 32));
+        sha256(secret, 32, d);
+        hex_of(d, 32, hash);
+        T(!strcmp(hash, g.owner[0]) && !memcmp(secret, s.link.owner, 32));
+    }
     l.pinged = GetTickCount64() - 31000;
     p2p_line_tick(&l);
     t0 = GetTickCount64();
@@ -17282,7 +17292,7 @@ TEST(test_p2p_line)
     while (!g.stops && GetTickCount64() - t0 < 5000) Sleep(10);
     T(g.stops == 1);
     t0 = GetTickCount64();
-    while (!s.over && GetTickCount64() - t0 < 5000) Sleep(10);
+    while (!s.over && GetTickCount64() - t0 < 5000) p2p_share_step(&s), Sleep(10); // "over" is heard
     WaitForSingleObject(l.thread, 5000);
     T(s.over && g.connections == 2); // over: the line doesn't come back
     p2p_line_end(&l);
@@ -17377,6 +17387,18 @@ TEST(test_raw_store)
     str_set(c.name, "Forever.mp4");
     T(p2p_link_make(&c.share.link, false, 0));
     str_set(c.share.link.code, "YYCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+    RawShare &d = g_raw.items[3]; // still reaching for the signaller, and stopped: kept until it hears stop
+    d = a;
+    d.id = 4;
+    d.state = RAW_OPENING;
+    d.stopping = true;
+    str_set(d.name, "Stopped.mp4");
+    str_set(d.share.link.code, "XXCdEfGhIjKlMnOpQrStUvWxYz012-_9");
+    RawShare &e = g_raw.items[4]; // made, but the signaller never gave a code: nothing to keep
+    e = a;
+    e.id = 5;
+    e.state = RAW_OPENING;
+    e.share.link.code[0] = 0;
     static RawShare want;
     want = a;
     raw_save_locked();
@@ -17394,7 +17416,10 @@ TEST(test_raw_store)
     T(r.share.link.days == 7 && r.days == 7);
     RawShare &fv = g_raw.items[1];
     T(fv.state == RAW_OPENING && !strcmp(fv.name, "Forever.mp4") && !fv.share.link.expires && !fv.share.link.days &&
-      !fv.pin && !g_raw.items[2].id);
+      !fv.pin && !fv.stopping);
+    RawShare &st = g_raw.items[2];
+    T(st.state == RAW_OPENING && st.stopping && !strcmp(st.share.link.code, "XXCdEfGhIjKlMnOpQrStUvWxYz012-_9"));
+    T(!g_raw.items[3].id && !memcmp(r.share.link.owner, want.share.link.owner, 32));
     T(g_raw.ended_count == 1 && g_raw.ended[0].why == RAW_END_EXPIRED && !strcmp(g_raw.ended[0].name, "Expired.mp4") &&
       !wcscmp(g_raw.ended[0].path.s, want.files[0].path.s) && g_raw.ended[0].at >= _time64(0) - 5);
     T(!memcmp(r.share.link.salt, want.share.link.salt, 16) &&
@@ -17404,6 +17429,7 @@ TEST(test_raw_store)
       !strcmp(r.files[0].name, want.files[0].name) && r.size == 12345);
     g_raw.items[0] = {};
     g_raw.items[1] = {};
+    g_raw.items[2] = {};
     raw_save_locked(); // the ended link alone is kept
     g_raw.ended_count = 0;
     raw_load_locked();
@@ -17528,6 +17554,31 @@ static void test_stun_open(TestStun *s)
 
 // The kind of NAT from what two STUN servers saw: the same, different, one answering (the other with a wrong
 // transaction id, which doesn't count), none. And an IPv6 XOR-MAPPED-ADDRESS read back.
+// Only IPv4 goes out or is tried: ours as a private or loopback host or what STUN saw, theirs as IPv4, and the SDP's
+// own candidate lines alike
+TEST(test_p2p_candidates)
+{
+    T(p2p_candidate_ok("candidate:1 1 UDP 2122317823 192.168.0.20 50000 typ host", true));
+    T(p2p_candidate_ok("a=candidate:1 1 UDP 2122317823 10.0.0.5 50000 typ host", true));
+    T(p2p_candidate_ok("candidate:1 1 UDP 2122317823 172.20.1.1 50000 typ host", true));
+    T(p2p_candidate_ok("candidate:2 1 UDP 1686052607 203.0.113.7 61000 typ srflx raddr 0.0.0.0 rport 0", true));
+    T(!p2p_candidate_ok("candidate:1 1 UDP 2122317823 203.0.113.7 50000 typ host", true)); // a public host address
+    T(!p2p_candidate_ok("candidate:1 1 UDP 2122317823 172.32.0.1 50000 typ host", true));
+    T(!p2p_candidate_ok("candidate:3 1 UDP 2122317823 2001:db8::1 50000 typ host", true));
+    T(!p2p_candidate_ok("candidate:4 1 UDP 1686052607 2001:db8::1 61000 typ srflx raddr :: rport 0", true));
+    T(!p2p_candidate_ok("candidate:5 1 UDP 16777215 198.51.100.2 3478 typ relay", true));
+    T(!p2p_candidate_ok("", true));
+    T(p2p_candidate_ok("candidate:1 1 udp 2122260223 203.0.113.9 50000 typ host", false)); // theirs: any IPv4
+    T(!p2p_candidate_ok("candidate:1 1 udp 2122260223 2001:db8::9 50000 typ host", false));
+    T(!p2p_candidate_ok("candidate:1 1 udp 2122260223 4b1c3e1a-1111.local 50000 typ host", false));
+    const char *sdp = "v=0\r\na=mid:0\r\na=candidate:1 1 UDP 2122317823 192.168.0.20 50000 typ host\r\n"
+                      "a=candidate:3 1 UDP 2122317823 2001:db8::1 50000 typ host\r\na=end-of-candidates\r\n";
+    char *f = p2p_sdp_filter(sdp, true);
+    T(f && strstr(f, "192.168.0.20") && !strstr(f, "2001:db8") && strstr(f, "a=mid:0\r\n") &&
+      strstr(f, "a=end-of-candidates\r\n"));
+    free(f);
+}
+
 TEST(test_p2p_nat)
 {
     WSADATA wsa;

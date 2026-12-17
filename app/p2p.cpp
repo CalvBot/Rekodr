@@ -105,16 +105,55 @@ struct P2pPeer {
     volatile LONG closed;
 };
 
+// Which ICE candidates go out and come in, so no address but IPv4 ever reaches the other side: ours only as a
+// private or loopback IPv4 host, or the IPv4 a STUN server saw; theirs only as IPv4. An IPv6 address (a VPN on IPv4
+// only would leave the PC's own one open) is never sent, and none of theirs is tried, which would show ours.
+// `cand` is "candidate:<foundation> <component> <proto> <priority> <address> <port> typ <type> ...", with or
+// without "a=" before it.
+static bool p2p_candidate_ok(const char *cand, bool ours)
+{
+    if (!strncmp(cand, "a=", 2)) cand += 2;
+    char addr[64] = "", type[16] = "";
+    if (sscanf(cand, "candidate:%*s %*s %*s %*s %63s %*s typ %15s", addr, type) != 2) return false;
+    u32 a, b, c, d;
+    char end;
+    if (sscanf(addr, "%u.%u.%u.%u%c", &a, &b, &c, &d, &end) != 4 || a > 255 || b > 255 || c > 255 || d > 255)
+        return false;
+    if (!ours) return true;
+    if (!strcmp(type, "srflx") || !strcmp(type, "prflx")) return true;
+    if (strcmp(type, "host")) return false;
+    return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+}
+
+// `sdp` without the candidate lines p2p_candidate_ok refuses; free it after
+static char *p2p_sdp_filter(const char *sdp, bool ours)
+{
+    size_t len = strlen(sdp);
+    char *out = (char *)malloc(len + 1);
+    if (!out) return 0;
+    size_t n = 0;
+    for (const char *line = sdp; *line;) {
+        const char *eol = strchr(line, '\n');
+        size_t k = eol ? (size_t)(eol - line) + 1 : strlen(line);
+        if (strncmp(line, "a=candidate:", 12) || p2p_candidate_ok(line, ours)) memcpy(out + n, line, k), n += k;
+        line += k;
+    }
+    out[n] = 0;
+    return out;
+}
+
 static void RTC_API p2p_on_description(int, const char *sdp, const char *type, void *ptr)
 {
     P2pPeer *p = (P2pPeer *)ptr;
-    if (p->hooks.description) p->hooks.description(p->hooks.ctx, p, type, sdp);
+    char *ours = p2p_sdp_filter(sdp, true);
+    if (ours && p->hooks.description) p->hooks.description(p->hooks.ctx, p, type, ours);
+    free(ours);
 }
 
 static void RTC_API p2p_on_candidate(int, const char *cand, const char *mid, void *ptr)
 {
     P2pPeer *p = (P2pPeer *)ptr;
-    if (p->hooks.candidate) p->hooks.candidate(p->hooks.ctx, p, cand, mid);
+    if (p->hooks.candidate && p2p_candidate_ok(cand, true)) p->hooks.candidate(p->hooks.ctx, p, cand, mid);
 }
 
 static void p2p_end(P2pPeer *p)
@@ -212,13 +251,16 @@ static P2pPeer *p2p_new(const P2pHooks &hooks, const char *label, bool stun, con
 // The other side's offer or answer
 static bool p2p_remote(P2pPeer *p, const char *type, const char *sdp)
 {
-    return rtcSetRemoteDescription(p->pc, sdp, type) >= 0;
+    char *theirs = p2p_sdp_filter(sdp, false);
+    bool ok = theirs && rtcSetRemoteDescription(p->pc, theirs, type) >= 0;
+    free(theirs);
+    return ok;
 }
 
 // One of the other side's ICE candidates
 static bool p2p_remote_candidate(P2pPeer *p, const char *cand, const char *mid)
 {
-    return rtcAddRemoteCandidate(p->pc, cand, mid) >= 0;
+    return p2p_candidate_ok(cand, false) && rtcAddRemoteCandidate(p->pc, cand, mid) >= 0;
 }
 
 // Sends one binary message of at most P2P_MESSAGE bytes. False when the channel isn't open.
@@ -490,6 +532,8 @@ struct P2pLink {
     u8      salt[16]; // for the PIN's hash
     i32     days;     // one of P2P_DAYS
     i64     expires;  // Unix seconds, as the signaller gave it; 0 for Forever, or before it answered
+    u8      owner[32]; // this PC's proof that the link is its own: the first make gives its SHA-256, and coming
+                       // back to the link gives it whole
     P2pCert cert;
 };
 
@@ -506,6 +550,7 @@ static bool p2p_link_make(P2pLink *l, bool pin, i32 days)
         snprintf(l->pin, sizeof l->pin, "%06u", r % 1000000);
     }
     l->days = days;
+    p2p_random(0, l->owner, sizeof l->owner);
     return p2p_cert_make(&l->cert);
 }
 
@@ -535,7 +580,10 @@ static void p2p_pin_hash(const u8 salt[16], const char *pin, char out[65])
 
 // --- A share: its link, its signalling and a connection for each receiver ---------------------------------------
 // What this PC and the signaller (the Durable Object for the link's code) say, one JSON object a message:
-//   app: {"t":"make","days":D,"salt":"<hex>","pin":"<hex>","files":[{"name":"...","size":N},...]}
+//   app: {"t":"make","owner":"<hex>","days":D,"salt":"<hex>","pin":"<hex>","files":[{"name":"...","size":N},...]}
+//        on a new link, "owner" the SHA-256 of P2pLink::owner; coming back to one (?code=), "secret" in its place:
+//        the owner bytes themselves, which the signaller checks against the first make's before it takes the line.
+//        A make again changes nothing of the link.
 //   sig: {"t":"made","code":"...","expires":E} the link's code and when it ends (Unix seconds, 0 for Forever: a make
 //                                              again keeps the first); {"t":"bad"} when the make wasn't taken
 //   sig: {"t":"over"}                          the link expired or was stopped: it can't be made again
@@ -545,6 +593,7 @@ static void p2p_pin_hash(const u8 salt[16], const char *pin, char out[65])
 //   both: {"t":"cand","r":R,"cand":"...","mid":"..."}
 //   sig: {"t":"left","r":R}                    its page went away
 //   app: {"t":"stop"}                          Stop sharing: the link ends
+// A link ends for good only on "over"; a refused line (an empty 404) is tried again later.
 // "make" comes first, and again each time the connection to the signaller is made anew (p2p_share_hello); "pin" is
 // p2p_pin_hash's, "" without a PIN. The signaller checks what a receiver types against it and says nothing about this
 // PC to a receiver before it matches.
@@ -575,10 +624,11 @@ struct P2pShare {
     P2pRate     *rate;    // the upload limit its receivers share, 0 for none
     i64          sent;    // bytes sent to receivers that have gone, for the speed (p2p_share_sent)
     i32          done;    // receivers that got every file to its end
-    char        *make;    // the make message, for each new connection to the signaller
+    char        *make;    // the make message after its owner field, for each new connection to the signaller
     bool         bad;     // the signaller refused the make message
+    bool         closing; // the link is ending: no receiver joins any more
     volatile LONG made;   // the signaller answered this connection's make: what is sent now reaches it
-    volatile LONG over;   // the link is over: it expired or was stopped (the signaller said "over", or 404)
+    volatile LONG over;   // the link is over: it expired or was stopped (the signaller said "over")
 };
 
 static void p2p_queue(P2pShare *s, bool out, char *text)
@@ -662,7 +712,7 @@ static bool p2p_share_on(P2pShare *s, const P2pLink &link, const P2pFile *files,
     size_t cap = P2P_FILES_MAX * 600 + 256;
     char *msg = (char *)malloc(cap);
     if (!msg) return false;
-    i32 k = snprintf(msg, cap, "{\"t\":\"make\",\"days\":%d,\"salt\":\"%s\",\"pin\":\"%s\",\"files\":[",
+    i32 k = snprintf(msg, cap, "\"days\":%d,\"salt\":\"%s\",\"pin\":\"%s\",\"files\":[",
                      s->link.days, salt, hash);
     for (i32 i = 0; i < n; i++) {
         char esc[520];
@@ -684,11 +734,38 @@ static bool p2p_share_start(P2pShare *s, const P2pFile *files, i32 n, bool pin, 
     return ok;
 }
 
-// A connection to the signaller was made: it hears the make message, first and after every new connection
+// The link's code, "" before the signaller gave it; any thread
+static void p2p_share_code(P2pShare *s, char *out, i32 cap)
+{
+    AcquireSRWLockShared(&s->lock);
+    snprintf(out, cap, "%s", s->link.code);
+    ReleaseSRWLockShared(&s->lock);
+}
+
+// A connection to the signaller was made: it hears the make message, first and after every new connection. What
+// the connection before said and wasn't handled yet is dropped, so its "made" doesn't count for this one.
 static void p2p_share_hello(P2pShare *s)
 {
     InterlockedExchange(&s->made, 0);
-    if (s->make) p2p_queue(s, true, _strdup(s->make));
+    if (!s->make) return;
+    char code[40], owner[65];
+    p2p_share_code(s, code, sizeof code);
+    u8 d[32];
+    if (code[0]) memcpy(d, s->link.owner, 32);
+    else sha256(s->link.owner, 32, d);
+    hex_of(d, 32, owner);
+    SecureZeroMemory(d, sizeof d);
+    size_t cap = strlen(s->make) + 128;
+    char *msg = (char *)malloc(cap);
+    if (msg) snprintf(msg, cap, "{\"t\":\"make\",\"%s\":\"%s\",%s", code[0] ? "secret" : "owner", owner, s->make);
+    SecureZeroMemory(owner, sizeof owner);
+    AcquireSRWLockExclusive(&s->lock);
+    for (i32 i = 0; i < s->in_count; i++) free(s->in[i]);
+    s->in_count = 0;
+    char **q = s->out;
+    if (msg && s->out_count < P2P_QUEUE) q[s->out_count++] = msg, msg = 0;
+    ReleaseSRWLockExclusive(&s->lock);
+    free(msg);
 }
 
 // A message from the signaller, from any thread
@@ -709,7 +786,11 @@ static void p2p_share_handle(P2pShare *s, const char *text)
     if (!strcmp(t, "made")) {
         char code[40];
         char e[24];
-        if (p2p_json_text(text, "code", code, sizeof code)) str_set(s->link.code, code);
+        if (p2p_json_text(text, "code", code, sizeof code)) {
+            AcquireSRWLockExclusive(&s->lock); // the line reads it (p2p_share_code)
+            str_set(s->link.code, code);
+            ReleaseSRWLockExclusive(&s->lock);
+        }
         s->link.expires = json_field(text, "expires", e, sizeof e) ? _atoi64(e) : 0;
         InterlockedExchange(&s->made, 1);
         return;
@@ -729,7 +810,7 @@ static void p2p_share_handle(P2pShare *s, const char *text)
         i32 slot = -1;
         for (i32 i = 0; i < P2P_RECEIVERS_MAX && slot < 0; i++)
             if (!s->rx[i]) slot = i;
-        if (x || slot < 0) return; // already connecting, or as many receivers as there can be
+        if (x || slot < 0 || s->closing) return; // already connecting, as many as there can be, or ending
         x = (P2pReceiver *)calloc(1, sizeof *x);
         if (!x) return;
         x->share = s;
@@ -993,8 +1074,9 @@ static void p2p_line_say(void *ctx, const char *text)
 // Opens the WebSocket; 0 when it couldn't (no answer, or anything but the upgrade)
 static HINTERNET p2p_line_open(P2pLine *l, HINTERNET *session_out)
 {
-    char path[96];
-    if (l->share->link.code[0]) snprintf(path, sizeof path, "/v1/p2p?code=%s", l->share->link.code);
+    char path[96], code[40];
+    p2p_share_code(l->share, code, sizeof code);
+    if (code[0]) snprintf(path, sizeof path, "/v1/p2p?code=%s", code);
     else str_set(path, "/v1/p2p");
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
@@ -1025,7 +1107,6 @@ static HINTERNET p2p_line_open(P2pLine *l, HINTERNET *session_out)
             status == 101)
             ws = WinHttpWebSocketCompleteUpgrade(req, 0);
         if (!ws) log_line("p2p: the signaller didn't take the line (status %u, error %d)", status, (int)GetLastError());
-        if (status == 404 && l->share->link.code[0]) InterlockedExchange(&l->share->over, 1); // a link it doesn't know
     }
     AcquireSRWLockExclusive(&l->lock);
     bool cut = stopped || (req && !l->opening); // p2p_line_end closed the request already
@@ -1052,8 +1133,14 @@ static DWORD WINAPI p2p_line_thread(void *ctx)
         HINTERNET session = 0, ws = p2p_line_open(l, &session);
         if (ws) {
             AcquireSRWLockExclusive(&l->lock);
-            l->ws = ws;
+            bool stopped = l->stop != 0; // p2p_line_end ran after the request was done: it found nothing to close
+            if (!stopped) l->ws = ws;
             ReleaseSRWLockExclusive(&l->lock);
+            if (stopped) {
+                WinHttpCloseHandle(ws);
+                WinHttpCloseHandle(session);
+                break;
+            }
             InterlockedIncrement(&l->up);
             wait_s = 2;
             p2p_share_hello(l->share);
@@ -1067,7 +1154,6 @@ static DWORD WINAPI p2p_line_thread(void *ctx)
                 if (type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE && got < 65535) continue;
                 if (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
                     buf[got] = 0;
-                    if (strstr(buf, "\"over\"")) InterlockedExchange(&l->share->over, 1);
                     if (strcmp(buf, "pong")) p2p_share_heard(l->share, buf);
                 }
                 got = 0;
