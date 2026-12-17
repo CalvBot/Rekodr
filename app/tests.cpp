@@ -3227,6 +3227,7 @@ static bool play_test_run(const Path &ffmpeg, const Path &run, i32 w, i32 h, i32
 
 struct PlayTestRun {
     i32 frames, repeats, skips, jumps; // pictures shown; shown twice in a row, frames passed over, gaps jumped
+    i32 steps;                        // 60ths of a second played before it ended
     f64 worst_av_ms;                  // the picture's furthest from the sound
     i32 breaks;                       // samples where the tone breaks (jumps further than it moves)
     i32 quiet_blocks;                 // 60ths of a second with no tone in them
@@ -3251,6 +3252,7 @@ static PlayTestRun play_test_play(const PlayList &l, i64 from)
             r.ended = true;
             break;
         }
+        r.steps = step + 1;
         i64 t = play_test_shown(p);
         if (t >= 0) {
             f64 av = fabs((f64)(pos - t)) / 1000;
@@ -3325,6 +3327,21 @@ TEST(test_play_engine)
     T(r.worst_av_ms < 20);
     T(r.quiet_blocks == 0);
     T(r.breaks <= 1); // the gap's jump in the tone
+
+    // Its gaps played, as the Timeline plays the buffer: the clock runs on through the 3 s with no video in real time
+    // (the tone with it), then into the second run, and it ends at the list's end
+    {
+        static PlayList g;
+        play_list_buffer(&g, *b, root, b->oldest_us, b->newest_us);
+        g.gaps = true;
+        g.end_us = b->newest_us;
+        PlayTestRun gr = play_test_play(g, b->oldest_us);
+        printf("play through the gap: %d steps (60ths), %d frames, %d quiet blocks, ended %d\n", gr.steps, gr.frames,
+               gr.quiet_blocks, gr.ended);
+        T(gr.ended && gr.steps >= 19 * 60 - 3 && gr.steps <= 19 * 60 + 30 && gr.frames >= 16 * 60 - 2);
+        T(r.steps < 17 * 60 && gr.quiet_blocks == 0);
+        play_list_free(&g);
+    }
 
     // The tone as a mic with every effect on: Steady's levelling holds seconds back, and the lane still plays the
     // tone through to the end
@@ -6614,7 +6631,7 @@ TEST(test_timeline_time_box)
     T(!tl_edit_apply(t0, now) && tl.sel_out == t0 + 200 * TL_SEC); // at In, which is now the footage's start
     T(tl_edit_apply(now + 50 * TL_SEC, now) && tl.sel_out == now); // after it: its end
     g_tl_edit.what = TL_EDIT_PLAY;
-    T(tl_edit_apply(now + 60 * TL_SEC, now) && tl.playhead_us == tl_on_footage(b, now) && tl.playhead_us == now - 1);
+    T(tl_edit_apply(now + 60 * TL_SEC, now) && tl.playhead_us == now); // after it: its end
     T(tl_edit_apply(t0 + 60 * TL_SEC, now) && tl.playhead_us == t0 + 60 * TL_SEC);
     T(!tl.follow && tl.view_end_us - tl.view_span_us <= tl.playhead_us && tl.playhead_us <= tl.view_end_us);
     // On footage, a typed time lands on the nearest frame of the run there, at that run's own frame rate whatever
@@ -7095,8 +7112,8 @@ TEST(test_timeline_ease)
     T(!tl_ease_view(&end, &span, 160 * M, 30 * M, 0.3, W));
 }
 
-// Play skips a short gap without video (a capture restart) but not a long one, such as audio recorded while the
-// video capture failed: there it says no video was recorded instead of jumping to footage hours later.
+// The playhead goes anywhere up to now, gaps and the stretches before and after the footage too, and Play starts
+// where it's asked, there too (black and silence until the footage); tl_no_video says where no video was recorded.
 TEST(test_play_gap)
 {
     static BufferIdx b;
@@ -7110,12 +7127,15 @@ TEST(test_play_gap)
     b.oldest_us = segs[0].start_us, b.newest_us = segs[2].end_us;
     BufferIdx *before = g_app.timeline.idx;
     g_app.timeline.idx = &b;
-    T(tl_video_near(t0 + TL_SEC));
-    T(tl_video_near(t0 + 5 * TL_SEC));
-    T(!tl_video_near(t0 + 100 * TL_SEC));
-    T(tl_video_near(t0 + 3590 * TL_SEC));
-    T(tl_play_from(t0 - 10 * TL_SEC) == t0);
-    T(tl_play_from(t0 - 7200 * TL_SEC) == t0 - 7200 * TL_SEC && !tl_video_near(t0 - 7200 * TL_SEC));
+    T(!tl_no_video(b, t0 + TL_SEC) && !tl_no_video(b, t0 + 2 * TL_SEC + 20000));
+    T(tl_no_video(b, t0 + 5 * TL_SEC) && tl_no_video(b, t0 + 100 * TL_SEC) && tl_no_video(b, t0 - TL_SEC));
+    T(tl_no_video(b, t0 + 3700 * TL_SEC) && !tl_no_video(b, t0 + 3601 * TL_SEC));
+    T(tl_play_from(t0 - 10 * TL_SEC) == t0 - 10 * TL_SEC && tl_play_from(t0 + 100 * TL_SEC) == t0 + 100 * TL_SEC);
+    T(tl_play_from(t0 + 3602 * TL_SEC) == t0 + 3572 * TL_SEC); // at the end: 30 s back
+    T(tl_on_footage(b, t0 - 10 * TL_SEC) == t0 - 10 * TL_SEC);
+    T(tl_on_footage(b, t0 + 100 * TL_SEC) == t0 + 100 * TL_SEC);
+    i64 later = tl_on_footage(b, now_us() + 60 * TL_SEC); // never past now
+    T(later < now_us() && later > now_us() - TL_SEC);
     // A save while a Share saves would take over the Share's job
     Timeline &tl = g_app.timeline;
     i64 in = tl.sel_in, out = tl.sel_out;

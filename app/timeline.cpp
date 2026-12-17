@@ -1762,22 +1762,20 @@ static bool tl_stream_fx(const Timeline &tl, i32 s);
 static const i64 TL_PLAY_BACK = 60 * TL_SEC, TL_PLAY_SPAN = 30 * 60 * TL_SEC;
 static const u64 TL_PLAY_REST_MS = 120; // a playhead left still this long is parked at
 
-// True when there's video at `at` or within a short gap after it (a capture restart). Play never jumps across a
-// longer stretch without video, such as audio recorded while video capture failed.
-static const i64 TL_PLAY_GAP = 30 * TL_SEC;
-static bool tl_video_near(i64 at)
+// True when no video was recorded at `t`: in a gap between runs, or before or after the footage. Segments of one run
+// a few milliseconds apart count as one (PLAY_GAP_US).
+static bool tl_no_video(const BufferIdx &b, i64 t)
 {
-    const BufferIdx &b = *g_app.timeline.idx;
-    i32 first = tl_seg_after(b, at);
-    return first < b.seg_count && b.segs[first].start_us - at <= TL_PLAY_GAP;
+    i32 i = tl_seg_after(b, t - PLAY_GAP_US);
+    return i >= b.seg_count || b.segs[i].start_us > t + PLAY_GAP_US;
 }
 
-// Where Play asked at `at` starts: at the live edge, 30 s back; just before the oldest footage, at it.
+// Where Play asked at `at` starts: at the live edge, 30 s back. Anywhere else it starts where it's asked, and
+// stretches with no video play as black and silence (tl_play_list).
 static i64 tl_play_from(i64 at)
 {
     const BufferIdx &b = *g_app.timeline.idx;
-    if (at >= b.newest_us - TL_SEC) at = b.newest_us - 30 * TL_SEC;
-    return at < b.oldest_us && b.oldest_us - at <= TL_PLAY_GAP ? b.oldest_us : at;
+    return at >= b.newest_us - TL_SEC ? b.newest_us - 30 * TL_SEC : at;
 }
 
 // Where Play from `at` stops: Out while playing In to Out from inside them, else wherever the footage ends. Play
@@ -1798,6 +1796,8 @@ static void tl_play_list(PlayList *l, i64 from, i64 to)
     const BufferIdx &b = *tl.idx;
     const Config &c = g_app.config;
     i32 left_out = play_list_buffer(l, b, tl.idx_dir, from, to);
+    l->gaps = true; // the clock runs on through gaps, in real time
+    l->end_us = to < b.newest_us ? to : b.newest_us;
     if (left_out) log_line("timeline: %d sound streams have sound here past Play's %d lanes; they go unheard", left_out,
                            l->lane_n);
     for (i32 k = 0; k < l->lane_n; k++) {
@@ -1924,10 +1924,6 @@ static void tl_play_start(i64 at, bool range = false)
     tl.play_error[0] = 0;
     if (!b.seg_count) return;
     i64 from = tl_play_from(at);
-    if (!tl_video_near(from)) {
-        str_set(tl.play_error, "No video was recorded here");
-        return;
-    }
     if (!tl.eng || tl.parked_us != at) tl_play_park(from, at);
     if (!tl.eng) {
         str_set(tl.play_error, "Couldn't start the preview");
@@ -2268,9 +2264,7 @@ static void tl_play_update()
         return;
     }
     if (tl.playhead_us && tl.parked_us != tl.playhead_us && ms - tl.rest_since >= TL_PLAY_REST_MS) {
-        i64 from = tl_play_from(tl.playhead_us);
-        if (tl_video_near(from)) tl_play_park(from, tl.playhead_us);
-        else tl.parked_us = tl.playhead_us;
+        tl_play_park(tl_play_from(tl.playhead_us), tl.playhead_us);
     }
 }
 
@@ -2634,13 +2628,13 @@ static i64 tl_clock_us(const KitClock &c, i64 base, i64 lo, i64 hi)
     return best;
 }
 
-// A time kept on the footage, for the playhead: a click on the tracks and Go to time alike. The footage still being
-// recorded (tl_live_footage) counts, up to now, where the capture's newest picture shows.
-static i64 tl_on_footage(const BufferIdx &b, i64 t)
+// A time for the playhead, from a click or drag on the tracks, Go to time or a frame step: anywhere up to now, gaps
+// and the stretches before and after the footage too (the preview is black there). On the footage still being
+// recorded (tl_live_footage) the capture's newest picture shows.
+static i64 tl_on_footage(const BufferIdx &, i64 t)
 {
-    i64 now = now_us(), from;
-    if (t >= b.newest_us && tl_live_footage(b, now, &from)) return t < now ? t : now - 1;
-    return t >= b.newest_us ? b.newest_us - 1 : t < b.oldest_us ? b.oldest_us : t;
+    i64 now = now_us();
+    return t < now ? t : now - 1;
 }
 
 static i64 tl_on_frame(i64 t);
@@ -6574,7 +6568,8 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         !playing_view && !eng_pic && on_live && !pl.open && b.seg_count ? tl_live_picture(&lw, &lh) : 0;
     if (eng_pic) {
         ground(p0, p1);
-        dl->AddImage((ImTextureID)(intptr_t)eng_pic, p0, p1, uv0, uv1);
+        // Played through a stretch with no video: black (the picture shown last waits for the next footage)
+        if (!tl_no_video(b, play_pos(tl.eng))) dl->AddImage((ImTextureID)(intptr_t)eng_pic, p0, p1, uv0, uv1);
         g_uit_seen.preview = 2;
         g_uit_seen.player_frames = play_frames(tl.eng);
         g_uit_seen.av_us = tl.playing ? play_pos(tl.eng) - play_shown_t(tl.eng) : 0;
@@ -6624,14 +6619,11 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         g_uit_seen.dimmed = busy_play;
         g_uit_seen.frame_key = frame ? frame->key : 0;
         g_uit_seen.want_key = want_key;
-        char when[16], msg[200] = "";
+        char msg[200] = "";
         if (pl.error[0]) str_set(msg, "This stretch couldn't be played");
         else if (!b.seg_count) str_set(msg, "No footage");
-        else if (busy_play) msg[0] = 0;
-        else if (!want_key) {
-            tl_clock(want_t, true, when, sizeof when);
-            snprintf(msg, sizeof msg, "Nothing recorded at %s", when);
-        } else if (want_key == tl.failed_key) str_set(msg, "No frame here");
+        else if (busy_play || !want_key) msg[0] = 0; // nothing recorded at the playhead: plain black
+        else if (want_key == tl.failed_key) str_set(msg, "No frame here");
         else if (!frame) str_set(msg, "Loading...");
         if (msg[0] && !frame) {
             ImVec2 sz = ImGui::CalcTextSize(msg);

@@ -63,8 +63,8 @@ struct PlayList {
     i32         an, acap;
     PlayLaneDef lanes[PLAY_LANES];
     i32         lane_n;
-    bool        gaps; // its gaps play (an edit's sequence): the clock runs on over them; it ends at its last clip's
-                      // end
+    bool        gaps;   // its gaps play (an edit's sequence, the Timeline's buffer): the clock runs on over them
+    i64         end_us; // where a list whose gaps play ends; 0: at its last clip's end
 };
 
 static void play_list_free(PlayList *l)
@@ -317,7 +317,7 @@ struct Play {
     HANDLE       v_wake, f_wake;
     volatile i32 quit;
     bool         manual; // no output thread: play_test_pull takes the sound, and the clock is what it took
-    f64          end_t;  // the list's end, for a list with no picture
+    f64          end_t;  // the list's end, for a list with no picture or whose gaps play
     f64          rate;   // the speed: list time played in a second (under the lock; changed by a seek)
     // Where it plays, under the lock
     u32          gen;    // counts seeks; 0 until the first
@@ -1388,7 +1388,7 @@ static DWORD WINAPI play_out_thread(void *arg)
 
 static void play_show(Play *p);
 
-// Where a list with no picture, or whose gaps play, ends: its last clip's end (under the lock)
+// Where a list with no picture, or whose gaps play, ends: its end_us, else its last clip's end (under the lock)
 static void play_end_t(Play *p)
 {
     const PlayList &l = p->list;
@@ -1397,6 +1397,7 @@ static void play_end_t(Play *p)
         if (l.aclips[i].end_us < INT64_MAX / 8 && l.aclips[i].end_us > p->end_t) p->end_t = (f64)l.aclips[i].end_us;
     for (i32 i = 0; l.gaps && i < l.vn; i++)
         if (l.vclips[i].end_us > p->end_t) p->end_t = (f64)l.vclips[i].end_us;
+    if (l.gaps && l.end_us) p->end_t = (f64)l.end_us;
 }
 
 // A Play of `l`, its picture opened on `ui` (the window's device; 0: none shown). Parked nowhere until play_seek.
@@ -1602,6 +1603,7 @@ static void play_set_list(Play *p, const PlayList &l)
         play_list_free(&p->list);
         p->list = copy;
         p->list_serial++;
+        play_end_t(p);
         copy = {};
     }
     ReleaseSRWLockExclusive(&p->lock);

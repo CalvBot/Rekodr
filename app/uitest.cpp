@@ -839,6 +839,42 @@ static const UitStep UIT_HEAD_DRAG[] = {
     uit_scrub_drag("Video row", 6000, 55, 10), uit_settle(1000), {UIT_END},
 };
 
+// "gap-play", for a recording of the playhead in a gap: 60 s in view around the newest gap of 2 to 30 s between runs,
+// the playhead 3 s before it; Play runs through the gap (black and silent) into the footage after it and pauses, then
+// the playhead is dragged on the video row from the footage before the gap across it
+static void tl_play_toggle();
+static void tl_play_stop();
+static i64 g_uit_gap_a, g_uit_gap_z;
+static void uit_gap_start()
+{
+    Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    g_uit_gap_a = g_uit_gap_z = 0;
+    for (i32 i = b.seg_count - 1; i > 0 && !g_uit_gap_a; i--) {
+        i64 d = b.segs[i].start_us - b.segs[i - 1].end_us;
+        if (d >= 2000000 && d <= 30000000) g_uit_gap_a = b.segs[i - 1].end_us, g_uit_gap_z = b.segs[i].start_us;
+    }
+    if (!g_uit_gap_a) return;
+    tl.follow = false;
+    tl.view_span_us = 60 * 1000000LL;
+    tl.view_end_us = g_uit_gap_a - 4 * 1000000LL + tl.view_span_us / 2; // the video row's middle 4 s before the gap
+    tl.playhead_us = g_uit_gap_a - 3 * 1000000LL;
+}
+static bool uit_gap_found() { return g_uit_gap_a != 0; }
+static void uit_gap_play() { tl_play_toggle(); }
+static bool uit_gap_through()
+{
+    const Timeline &tl = g_app.timeline;
+    return tl.playing && tl.playhead_us > g_uit_gap_z + 2000000;
+}
+static void uit_gap_pause() { tl_play_stop(); }
+static const UitStep UIT_GAP_PLAY[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_gap_start),
+    uit_wait(uit_gap_found, "a gap of 2 to 30 s", 1000), uit_settle(2000), uit_do(uit_gap_play),
+    uit_wait(uit_gap_through, "Play went on through the gap into the footage after it", 45000), uit_do(uit_gap_pause),
+    uit_settle(1500), uit_drag("Video row", 320, 0, 240), uit_settle(2000), {UIT_END},
+};
+
 // Tooltips, each held for a shot (uitest.ps1 -Shots): on the Timeline with an In and Out set ("tip-<target>"), and
 // in the editor on its 2-minute clip ("edit-tip-<target>"; edit-tip-split in Advanced)
 static void uit_select();
@@ -1702,6 +1738,7 @@ static const struct {
     {"frame-step", UIT_FRAME_STEP},
     {"redraw", UIT_REDRAW},
     {"head-in", UIT_HEAD}, {"head-out", UIT_HEAD}, {"head-mid", UIT_HEAD}, {"head-drag", UIT_HEAD_DRAG},
+    {"gap-play", UIT_GAP_PLAY},
     {"tip-fit", UIT_TIP_FIT}, {"tip-in", UIT_TIP_IN}, {"tip-clear", UIT_TIP_CLEAR},
     {"edit-tip-play", UIT_TIP_ED_PLAY}, {"edit-tip-zoom", UIT_TIP_ED_ZOOM}, {"edit-tip-split", UIT_TIP_ED_SPLIT},
 };
