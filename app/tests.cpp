@@ -15392,6 +15392,40 @@ TEST(test_edit_xml)
 // The export's markers, links, keys and OTIO, on an Advanced edit of a clip with a mono Mic and a stereo game:
 // the layers file's markers (each colour) and Spans stretch (ranged) on the sequence, the picture and the sound of
 // one link linked, eased keys with handles; the OTIO with the same tracks, clips and coloured markers
+// A ranged marker's end on the sequence (xs_seq_end), on two pieces at 60 fps, 0-10 s and 20-30 s of the video one
+// after the other: inside a piece it ends where it is; on the first piece's cut, or in the stretch cut out after it,
+// it ends at that cut; past the last piece at the sequence's end. And a control character in a name, which XML
+// doesn't allow, goes in as a space
+TEST(test_export_marker_ends)
+{
+    static ExportSeq s;
+    s = {};
+    s.rate = 60, s.nc[0] = 2;
+    s.clips[0][0] = {0, 600, 0, 600, 0, 0, 0, 0, 10, 0};
+    s.clips[0][1] = {600, 1200, 1200, 1800, 0, 0, 0, 20, 30, 1};
+    s.seq_len = 1200;
+    T(xs_seq_end(s, 8, 120) == 480);   // 2-8 s, all in the first piece
+    T(xs_seq_end(s, 10, 120) == 600);  // ends on the cut
+    T(xs_seq_end(s, 15, 120) == 600);  // ends in the stretch cut out
+    T(xs_seq_end(s, 25, 120) == 900);  // runs on into the second piece
+    T(xs_seq_end(s, 35, 120) == 1200); // past the end
+    T(xs_seq_end(s, 15, 700) == 700);  // never before its start
+    wchar_t tmp[MAX_PATH], name[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    swprintf(name, MAX_PATH, L"%srekodr test xml text %u.txt", tmp, GetCurrentProcessId());
+    FILE *f = _wfopen(name, L"w+b");
+    T(f);
+    if (f) {
+        xml_text(f, "a\x01" "b\tc<d");
+        char got[32] = {};
+        rewind(f);
+        fread(got, 1, sizeof got - 1, f);
+        fclose(f);
+        T(!strcmp(got, "a b\tc&lt;d"));
+    }
+    DeleteFileW(name);
+}
+
 TEST(test_export_marks)
 {
     Editor &ed = g_app.editor;
@@ -15408,7 +15442,7 @@ TEST(test_export_marks)
     m.duration = 40, m.width = 1920, m.height = 1080, m.fps = 60, m.track_count = 3;
     str_set(m.tracks[0], "Mix"), str_set(m.tracks[1], "Mic"), str_set(m.tracks[2], "Escape from Tarkov");
     str_set(m.kinds, "xmg");
-    m.channels[0] = 2, m.channels[1] = 1, m.channels[2] = 2;
+    m.channels[0] = 6, m.channels[1] = 1, m.channels[2] = 2; // a 5.1 Mix
     EditRecord &e = ed.edit;
     e.mode = EDIT_ADVANCED;
     e.items[0] = {0, 4, 34, 0, 0, 0, 1, 1, 0};
@@ -15464,6 +15498,9 @@ TEST(test_export_marks)
     T(strstr(text, "<when>360</when><value>1.0000</value><interpolation><name>FCPLinear</name></interpolation>"));
     T(strstr(text, "<when>720</when><value>0.3000</value><interpolation><name>FCPCurve</name></interpolation>"));
     T(strstr(text, "<name>Escape from Tarkov</name>") && strstr(text, "<label2>Forest</label2>"));
+    // The file's streams with their own channel counts: the 5.1 Mix with six
+    T(strstr(text, "<channelcount>6</channelcount></audio><audio>") &&
+      strstr(text, "<channelcount>1</channelcount><layout>mono</layout>"));
     // The OTIO beside it: braces and brackets balanced, the picture then Mic and the game as tracks, each clip 4-34 s
     // of the whole file by a plain file:/// URL, the markers with their colours and the Spans one with its length
     T(slurp(otio) && strstr(text, "\"OTIO_SCHEMA\": \"Timeline.1\", \"name\": \"Raid\""));

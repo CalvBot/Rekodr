@@ -2509,6 +2509,7 @@ static void xml_text(FILE *f, const char *s)
         else if (*s == '<') fputs("&lt;", f);
         else if (*s == '>') fputs("&gt;", f);
         else if (*s == '"') fputs("&quot;", f);
+        else if ((u8)*s < 0x20 && *s != '\t' && *s != '\n' && *s != '\r') fputc(' ', f); // not allowed in XML
         else fputc(*s, f);
     }
 }
@@ -2697,6 +2698,19 @@ static i64 xs_seq_at(const ExportSeq &s, f64 t)
     return -1;
 }
 
+// Where a ranged marker that starts at sequence frame `a` ends on the sequence: at its end `t` in the video, or, when
+// the edit cuts that moment out, where the last of the picture's clips before it stops playing the marker's stretch
+// (one ending on a cut ends there, not at the sequence's end). Never before `a`.
+static i64 xs_seq_end(const ExportSeq &s, f64 t, i64 a)
+{
+    i64 z = a;
+    for (i32 k = 0; k < s.nc[0]; k++) {
+        const XmlClip &c = s.clips[0][k];
+        if (c.from < t && c.end > a) z = ImMax(z, c.start + xs_fr(s, ImMin(t, c.to)) - c.in);
+    }
+    return z;
+}
+
 // Whether a clip has keys of its own for the zoom, or for track t's volume
 static bool xs_zoomed(const ExportSeq &s, const XmlClip &c)
 {
@@ -2824,8 +2838,7 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
         const ClipMark &mk = s.marks[i];
         i64 a = xs_seq_at(s, mk.at);
         if (a < 0) continue;
-        i64 z = mk.len > 0 ? xs_seq_at(s, mk.at + mk.len) : -1;
-        if (mk.len > 0 && z < 0) z = s.seq_len;
+        i64 z = mk.len > 0 ? xs_seq_end(s, mk.at + mk.len, a) : -1;
         fputs("<marker><name>", f);
         xml_text(f, mk.name);
         fprintf(f, "</name><comment></comment><in>%lld</in><out>%lld</out>", a, z);
@@ -2891,10 +2904,14 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
         fprintf(f, "<duration>%lld</duration>\n<media><video><samplecharacteristics>", file_len);
         xml_rate(f, fps, ntsc);
         fprintf(f, "<width>%d</width><height>%d</height></samplecharacteristics></video>", m.width, m.height);
-        for (i32 t = 0; t < m.track_count; t++)
+        // Each stream with as many channels as it has (a track with more is written as a stereo clip of it)
+        for (i32 t = 0; t < m.track_count; t++) {
+            i32 n = m.channels[t] > 0 ? m.channels[t] : 2;
             fprintf(f, "<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate>"
-                    "</samplecharacteristics><channelcount>%d</channelcount><layout>%s</layout></audio>", chans(t),
-                    chans(t) == 2 ? "stereo" : "mono");
+                    "</samplecharacteristics><channelcount>%d</channelcount>", n);
+            if (n <= 2) fprintf(f, "<layout>%s</layout>", n == 2 ? "stereo" : "mono");
+            fputs("</audio>", f);
+        }
         fputs("</media></file>\n", f);
     };
 
@@ -3091,8 +3108,7 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
         const ClipMark &mk = s.marks[i];
         i64 a = xs_seq_at(s, mk.at);
         if (a < 0) continue;
-        i64 z = mk.len > 0 ? xs_seq_at(s, mk.at + mk.len) : a;
-        if (z < a) z = mk.len > 0 ? s.seq_len : a;
+        i64 z = mk.len > 0 ? xs_seq_end(s, mk.at + mk.len, a) : a;
         fputs(first ? "\n " : ",\n ", f);
         first = false;
         fputs("{\"OTIO_SCHEMA\": \"Marker.2\", \"name\": ", f);
