@@ -270,12 +270,16 @@ static void r2_replace_locked(const char *key)
     if (i >= 0) r2_drop_locked(i);
 }
 
-// A full history makes room for one more: the oldest entry whose link no longer plays, else the oldest.
+// A full history makes room for one more: the oldest entry whose link no longer plays, else the oldest not being
+// deleted (its delete is still to be tried again).
 static void r2_room_locked()
 {
     if (g_r2.count < R2_MAX_SHARES) return;
-    i32 drop = 0;
-    for (i32 i = 0; i < g_r2.count; i++)
-        if (!r2_share_live(g_r2.shares[i]) && !r2_in_bucket(g_r2.shares[i])) { drop = i; break; }
-    r2_drop_locked(drop);
+    i32 drop = -1, oldest = -1;
+    for (i32 i = 0; i < g_r2.count && drop < 0; i++) {
+        const R2Share &s = g_r2.shares[i];
+        if (!r2_share_live(s) && !r2_in_bucket(s)) drop = i;
+        else if (oldest < 0 && !s.deleting) oldest = i;
+    }
+    r2_drop_locked(drop >= 0 ? drop : oldest >= 0 ? oldest : 0);
 }

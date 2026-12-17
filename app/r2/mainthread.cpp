@@ -176,7 +176,8 @@ static u32 r2_share_file(const wchar_t *path, const char *title, const char *gam
         r2_load_locked();
         i32 found = -1;
         for (i32 i = g_r2.count - 1; i >= 0 && found < 0; i--)
-            if (g_r2.shares[i].lib_key == lib_key && r2_share_on(g_r2.shares[i], hosts)) found = i;
+            if (g_r2.shares[i].lib_key == lib_key && !g_r2.shares[i].deleting && r2_share_on(g_r2.shares[i], hosts))
+                found = i;
         char url[512] = "", resume[R2_KEY_MAX] = "";
         if (found >= 0 && r2_share_live(g_r2.shares[found])) {
             str_set(url, g_r2.shares[found].url);
@@ -359,7 +360,9 @@ static R2UrlState r2_url_state(const char *url)
     for (i32 i = 0; i < g_r2.count; i++) {
         const R2Share &s = g_r2.shares[i];
         if (strcmp(s.url, url)) continue;
-        st = r2_share_live(s, now) ? R2_URL_LIVE : s.paused && !s.removed ? R2_URL_PAUSED : R2_URL_GONE;
+        st = r2_share_live(s, now)                     ? R2_URL_LIVE
+             : s.paused && !s.removed && !s.deleting ? R2_URL_PAUSED
+                                                     : R2_URL_GONE;
     }
     ReleaseSRWLockExclusive(&g_r2.lock);
     return st;

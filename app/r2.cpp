@@ -473,11 +473,11 @@ static bool r2_in_bucket(const R2Share &s) { return s.host == HOST_R2 && !s.remo
 // Whether an R2 link has reached its end (expires_us) at `now`.
 static bool r2_expired(const R2Share &s, i64 now) { return s.host == HOST_R2 && s.expires_us && now >= s.expires_us; }
 
-// The link still plays: not removed, paused or expired. Rekodr can't see what an uploader keeps, so an uploader link
-// counts as playing only for share_keep_days after it went up.
+// The link still plays: not removed, paused, expired or being deleted. Rekodr can't see what an uploader keeps, so an
+// uploader link counts as playing only for share_keep_days after it went up.
 static bool r2_share_live(const R2Share &s, i64 now)
 {
-    if (s.removed || s.paused || r2_expired(s, now)) return false;
+    if (s.removed || s.paused || s.deleting || r2_expired(s, now)) return false;
     return s.host == HOST_R2 || now - s.uploaded_us < (i64)(g_app.config.share_keep_days * 86400.0 * 1e6);
 }
 static bool r2_share_live(const R2Share &s) { return r2_share_live(s, now_us()); }
@@ -506,10 +506,10 @@ static const char R2_WORKER_NAME[] = "rekodr"; // the clip pages' Worker (r2_wor
 // What the automatic pause does to a share: 0 nothing, -1 resume, 2 pause for its reads in the last 24 hours past
 // `rate` (0 = no limit), 3 pause while the bucket is `capped` (on Infrequent Access). A link paused for its rate
 // comes back the next day, one paused for the bucket when it's Standard again. One resumed by hand keeps playing for
-// the rest of that day unless the bucket is capped; a link paused by hand stays paused.
+// the rest of that day unless the bucket is capped; a link paused by hand stays paused, and one being deleted is left.
 static i32 r2_auto_action(const R2Share &s, i32 rate, bool capped, i64 today)
 {
-    if (s.host != HOST_R2 || s.removed || s.moving || s.paused == 1) return 0;
+    if (s.host != HOST_R2 || s.removed || s.deleting || s.moving || s.paused == 1) return 0;
     if (s.paused == 3) return capped ? 0 : -1;
     if (s.paused == 2) return r2_day(s.pause_us) != today && !capped ? -1 : 0;
     if (capped) return 3;

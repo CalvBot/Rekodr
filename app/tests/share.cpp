@@ -1007,6 +1007,7 @@ TEST(test_r2_delete_pending)
     s.social = 1;
     s.social_w = 640, s.social_h = 360;
     s.lib_key = 7;
+    str_set(s.url, "https://clips.example/a");
     AcquireSRWLockExclusive(&g_r2.lock);
     r2_save_locked();
     ReleaseSRWLockExclusive(&g_r2.lock);
@@ -1027,6 +1028,31 @@ TEST(test_r2_delete_pending)
     T(g_r2.shares[0].delete_next_us > now_us());
     T(r2_history(list, COUNT(list)) == 0);
     T(r2_keys_list(r2_deleting_file(), keys, 4) == 1 && !strcmp(keys[0], "rekodr/a/clip.mp4"));
+    // and it's never given out again, nor brought back by the automatic pause, nor dropped first for room
+    char key[R2_KEY_MAX];
+    T(!r2_playing_link(7, key, sizeof key) && r2_url_state("https://clips.example/a") == R2_URL_GONE);
+    g_r2.shares[0].paused = 2;
+    T(r2_url_state("https://clips.example/a") == R2_URL_GONE && !r2_auto_action(g_r2.shares[0], 0, false, 0));
+    g_r2.shares[0].paused = 0;
+    T(!r2_auto_action(g_r2.shares[0], 0, true, 0));
+    {
+        static R2Share keep_all[R2_MAX_SHARES];
+        memcpy(keep_all, g_r2.shares, sizeof keep_all);
+        for (i32 i = 1; i < R2_MAX_SHARES; i++) {
+            g_r2.shares[i] = {};
+            snprintf(g_r2.shares[i].key, sizeof g_r2.shares[i].key, "rekodr/f%d/clip.mp4", i);
+            g_r2.shares[i].host = HOST_R2;
+            g_r2.shares[i].uploaded_us = now_us();
+        }
+        g_r2.count = R2_MAX_SHARES;
+        AcquireSRWLockExclusive(&g_r2.lock);
+        r2_room_locked();
+        ReleaseSRWLockExclusive(&g_r2.lock);
+        T(g_r2.count == R2_MAX_SHARES - 1 && g_r2.shares[0].deleting);
+        T(!strcmp(g_r2.shares[1].key, "rekodr/f2/clip.mp4"));
+        memcpy(g_r2.shares, keep_all, sizeof keep_all);
+        g_r2.count = 1;
+    }
 
     // A restart reads it as still to delete
     g_r2.loaded = false;
