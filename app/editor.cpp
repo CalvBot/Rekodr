@@ -2917,8 +2917,11 @@ static void xs_motion(f64 z, f64 x, f64 y, f64 *cx, f64 *cy)
 // Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
 // its cut; a fade dissolves to or from black (end-black, start-black). The zoom is Basic Motion's scale and center,
 // a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are the sequence's,
-// with Apple's <color>; each sound clip has its kind's label. A Simple edit's trim is also the sequence's In and Out.
-// A sound clip's sourcetrack is the number of its stream among the file's <audio> entries, one per recorded track.
+// with Apple's <color>. A Simple edit's trim is also the sequence's In and Out.
+// The sound is laid out as Resolve writes it, the one form both Resolve and Premiere bring in online: the file has one
+// <audio> with every stream's channels and a <timecode> (without it Resolve finds no file for the sound), each sound
+// clip is named after the file, and its sourcetrack is its stream's number. So the tracks carry no names, labels or
+// stereo marks here; the OTIO has them.
 static bool edit_export_xml(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
 {
     static ExportSeq s;
@@ -2988,7 +2991,6 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
             m.width, m.height);
 
     // Clip ids: the picture's first, then each sound track's in turn (base)
-    auto chans = [&](i32 t) { return m.channels[t] == 1 ? 1 : 2; };
     i32 base[MEDIA_MAX_TRACKS + 1];
     base[0] = 1 + s.nc[0];
     for (i32 ti = 0; ti < s.nt; ti++) base[ti + 1] = base[ti] + s.nc[1 + s.tracks[ti]];
@@ -3014,15 +3016,12 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     };
     // The file is written in full in the first clip, then referred to by its id
     bool file_done = false;
-    auto clip_head = [&](i32 id, const XmlClip &c, bool enabled, const char *channel_type, const char *name,
-                         const char *label) {
-        fprintf(f, "<clipitem id=\"clipitem-%d\"%s%s%s>\n<name>", id, channel_type ? " premiereChannelType=\"" : "",
-                channel_type ? channel_type : "", channel_type ? "\"" : "");
-        xml_text(f, name);
+    auto clip_head = [&](i32 id, const XmlClip &c, bool enabled) {
+        fprintf(f, "<clipitem id=\"clipitem-%d\">\n<name>", id);
+        xml_text(f, file_name);
         fprintf(f, "</name><enabled>%s</enabled><duration>%lld</duration>", enabled ? "TRUE" : "FALSE", file_len);
         xml_rate(f, fps, ntsc);
         fprintf(f, "<start>%lld</start><end>%lld</end><in>%lld</in><out>%lld</out>\n", c.start, c.end, c.in, c.out);
-        if (label) fprintf(f, "<labels><label2>%s</label2></labels>\n", label);
         if (file_done) {
             fputs("<file id=\"file-1\"/>\n", f);
             return;
@@ -3034,20 +3033,16 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
         char url[MAX_PATH * 9];
         media_url(src, MU_FCP7, url, sizeof url);
         fputs(url, f);
-        fputs("</pathurl>", f);
+        fputs("</pathurl><timecode><string>00:00:00:00</string><displayformat>NDF</displayformat>", f);
+        xml_rate(f, fps, ntsc);
+        fputs("</timecode>", f);
         xml_rate(f, fps, ntsc);
         fprintf(f, "<duration>%lld</duration>\n<media><video><samplecharacteristics>", file_len);
         xml_rate(f, fps, ntsc);
         fprintf(f, "<width>%d</width><height>%d</height></samplecharacteristics></video>", m.width, m.height);
-        // Each stream with as many channels as it has (a track with more is written as a stereo clip of it)
-        for (i32 t = 0; t < m.track_count; t++) {
-            i32 n = m.channels[t] > 0 ? m.channels[t] : 2;
-            fprintf(f, "<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate>"
-                    "</samplecharacteristics><channelcount>%d</channelcount>", n);
-            if (n <= 2) fprintf(f, "<layout>%s</layout>", n == 2 ? "stereo" : "mono");
-            fputs("</audio>", f);
-        }
-        fputs("</media></file>\n", f);
+        i32 all = 0;
+        for (i32 t = 0; t < m.track_count; t++) all += m.channels[t] > 0 ? m.channels[t] : 2;
+        fprintf(f, "<audio><channelcount>%d</channelcount></audio></media></file>\n", all);
     };
 
     // The video
@@ -3055,7 +3050,7 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     for (i32 k = 0; k < s.nc[0]; k++) {
         const XmlClip &c = s.clips[0][k];
         trans_before(s.clips[0], s.nc[0], k, false);
-        clip_head(1 + k, c, true, 0, file_name, 0);
+        clip_head(1 + k, c, true);
         links(c);
         if (xs_zoomed(s, c)) {
             // Scale in percent; Center moves the picture's middle, in fractions of the frame from the middle
@@ -3095,19 +3090,15 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
 
     // The audio: each recorded track a track of its own, from the same file
     for (i32 ti = 0; ti < s.nt; ti++) {
-        i32 t = s.tracks[ti], n = chans(t);
+        i32 t = s.tracks[ti];
         const XmlClip *cs = s.clips[1 + t];
         i32 ncs = s.nc[1 + t];
-        char name[128];
-        u32 rgb;
-        const char *label;
-        track_look(m, t, name, sizeof name, &rgb, &label);
-        fprintf(f, "<track premiereTrackType=\"%s\">\n", n == 2 ? "Stereo" : "Mono");
+        fputs("<track>\n", f);
         for (i32 k = 0; k < ncs; k++) {
             const XmlClip &c = cs[k];
             trans_before(cs, ncs, k, true);
             bool on = !e.muted[t] && !e.muted[EDIT_MASTER];
-            clip_head(base[ti] + k, c, on, n == 2 ? "stereo" : "mono", name, label);
+            clip_head(base[ti] + k, c, on);
             fprintf(f, "<sourcetrack><mediatype>audio</mediatype><trackindex>%d</trackindex></sourcetrack>\n",
                     t + 1);
             links(c);

@@ -17112,19 +17112,15 @@ TEST(test_edit_xml)
     i32 want[MEDIA_MAX_TRACKS];
     T(tracks == 2 && ed_tracks(m, want, MEDIA_MAX_TRACKS) == 2);      // Mic and the game; the Mix left out
     T(disabled == 1);                                                  // the muted Mic
-    // Each clip's sourcetrack is its stream in the file: Mix 1, Mic 2, the game 3 as one two-channel clip
-    T(strstr(text, "<track premiereTrackType=\"Mono\">") && strstr(text, "<track premiereTrackType=\"Stereo\">"));
+    // Each clip's sourcetrack is its stream in the file: Mix 1, Mic 2, the game 3
     T(strstr(text, "<trackindex>2</trackindex></sourcetrack>") &&
       strstr(text, "<trackindex>3</trackindex></sourcetrack>"));
     T(!strstr(text, "<trackindex>1</trackindex></sourcetrack>") &&
       !strstr(text, "<trackindex>4</trackindex></sourcetrack>"));
-    T(strstr(text, "premiereChannelType=\"mono\"") && strstr(text, "premiereChannelType=\"stereo\""));
     T(strstr(text, "<linkclipref>clipitem-3</linkclipref>") && !strstr(text, "clipitem-4")); // the piece's clips linked
-    T(strstr(text, "<channelcount>1</channelcount><layout>mono</layout>") &&
-      strstr(text, "<channelcount>2</channelcount><layout>stereo</layout>"));
-    // Each sound clip is named as its row and labelled as its kind
-    T(strstr(text, "<name>Mic</name>") && strstr(text, "<name>Overwatch</name>") &&
-      strstr(text, "<label2>Rose</label2>") && strstr(text, "<label2>Forest</label2>"));
+    // The file's one <audio> has the five channels of its three streams; every clip is named after the file
+    T(strstr(text, "<audio><channelcount>5</channelcount></audio>") && !strstr(text, "<layout>"));
+    T(!strstr(text, "<name>Mic</name>") && !strstr(text, "<label2>") && !strstr(text, "premiere"));
 
     // Two pieces, the second first: each a clipitem one after the other on every track.
     e.pieces[0] = {6, 8};
@@ -17311,10 +17307,13 @@ TEST(test_export_marks)
                    "<outbez><horiz>120.000</horiz><vert>0</vert></outbez>"));
     T(strstr(text, "<when>360</when><value>1.0000</value><interpolation><name>FCPLinear</name></interpolation>"));
     T(strstr(text, "<when>720</when><value>0.3000</value><interpolation><name>FCPCurve</name></interpolation>"));
-    T(strstr(text, "<name>Escape from Tarkov</name>") && strstr(text, "<label2>Forest</label2>"));
-    // The file's streams with their own channel counts: the 5.1 Mix with six
-    T(strstr(text, "<channelcount>6</channelcount></audio><audio>") &&
-      strstr(text, "<channelcount>1</channelcount><layout>mono</layout>"));
+    // The sound as Resolve lays it out: one <audio> with all nine channels (the 5.1 Mix, the Mic, the game), a timecode
+    // in the file, each sound clip named after the file with its stream's number, no track names or labels
+    T(strstr(text, "<audio><channelcount>9</channelcount></audio></media></file>") &&
+      strstr(text, "</pathurl><timecode><string>00:00:00:00</string><displayformat>NDF</displayformat><rate>"));
+    T(strstr(text, "<clipitem id=\"clipitem-3\">\n<name>Raid.mp4</name>") &&
+      strstr(text, "<sourcetrack><mediatype>audio</mediatype><trackindex>3</trackindex></sourcetrack>"));
+    T(!strstr(text, "premiere") && !strstr(text, "<label2>") && !strstr(text, "<name>Escape from Tarkov</name>"));
     // The OTIO: braces and brackets balanced, the picture then Mic and the game as tracks, each clip 4-34 s
     // of the whole file by a plain file:/// URL, the markers with their colours and the Spans one with its length
     T(slurp(otio) && strstr(text, "\"OTIO_SCHEMA\": \"Timeline.1\", \"name\": \"Raid\""));
