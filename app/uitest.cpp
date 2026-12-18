@@ -2145,10 +2145,12 @@ static void uit_em_whole()
 static void ed_marks_as_game();     // editor.cpp
 static const char *ed_pill_text(); // editor.cpp
 static f32  mark_icon_r(f32 s);    // timeline.cpp
+static f32  kit_px(f32 v);         // ui.cpp
 static void uit_em_game_check()
 {
     f32 want = 2 * mark_icon_r(kit_px(1));
-    for (const char *name : {"Kill", "Objective"}) {
+    static const char *const NAMES[] = {"Kill", "Objective"};
+    for (const char *name : NAMES) {
         char target[48], what[160];
         snprintf(target, sizeof target, "Editor marker %s", name);
         const UitTarget *m = uit_find(target);

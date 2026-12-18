@@ -8751,15 +8751,15 @@ TEST(test_live_picture)
 
 // Pin active: only the lanes with sound get a place, in lane order; the quiet ones are hidden (-1). With none
 // loud nothing shows; with all loud (Pin active off) every lane keeps its own place.
-TEST(test_tl_pin_order)
+TEST(test_wa_pin_order)
 {
     i8 pos[5];
     bool loud[5] = {false, true, false, true, false};
-    T(tl_pin_order(loud, 5, pos) == 2);
+    T(wa_pin_order(loud, 5, pos) == 2);
     T(pos[1] == 0 && pos[3] == 1 && pos[0] == -1 && pos[2] == -1 && pos[4] == -1);
     bool none[5] = {}, all[5] = {true, true, true, true, true};
-    T(tl_pin_order(none, 5, pos) == 0 && pos[0] == -1 && pos[4] == -1);
-    T(tl_pin_order(all, 5, pos) == 5 && pos[0] == 0 && pos[2] == 2 && pos[4] == 4);
+    T(wa_pin_order(none, 5, pos) == 0 && pos[0] == -1 && pos[4] == -1);
+    T(wa_pin_order(all, 5, pos) == 5 && pos[0] == 0 && pos[2] == 2 && pos[4] == 4);
 }
 
 // A save that Play took the status line from shows while it runs and when it fails, never its "Saved" again
@@ -14789,20 +14789,20 @@ TEST(test_marker_spans)
 // Crowded markers on the ruler: one icon a crowd, a kill's before a death's before any other, the first of equals
 TEST(test_marker_crowds)
 {
-    Marker m[8] = {};
     const char *details[8] = {"event=quest", "event=death", "event=kill;weapon=MPX", "event=kill;weapon=MPX", "",
                               "event=raid_end;span_end=raid", "", ""};
-    for (i32 i = 0; i < 8; i++) str_set(m[i].detail, details[i]);
+    i32 rank[8];
+    for (i32 i = 0; i < 8; i++) rank[i] = tl_mark_rank(details[i]);
     f32 x[8] = {0, 5, 9, 12, 100, 200, 300, 305};
     i16 lead[8];
-    tl_marker_crowds(m, 8, x, 17, lead);
+    tl_marker_crowds(rank, 8, x, 17, lead);
     T(lead[0] == 2 && lead[1] == 2 && lead[2] == 2 && lead[3] == 2); // the first kill leads the crowd
     T(lead[4] == 4 && lead[5] == 5);                                  // alone, each shows itself
     T(lead[6] == -1 && lead[7] == -1);                                // a crowd of the player's own: diamonds
-    str_set(m[2].detail, "event=round"), str_set(m[3].detail, "event=round");
-    tl_marker_crowds(m, 4, x, 17, lead);
+    rank[2] = rank[3] = tl_mark_rank("event=round");
+    tl_marker_crowds(rank, 4, x, 17, lead);
     T(lead[0] == 1 && lead[3] == 1); // no kill: the death
-    tl_marker_crowds(m, 4, x, 3, lead);
+    tl_marker_crowds(rank, 4, x, 3, lead);
     T(lead[0] == 0 && lead[1] == 1 && lead[2] == 2 && lead[3] == 3); // zoomed in, they split
     T(tl_mark_rank("event=multi") == 3 && tl_mark_rank("event=death") == 2 && tl_mark_rank("event=quest") == 1 && tl_mark_rank("") == 0);
 }
