@@ -14980,8 +14980,13 @@ TEST(test_chapters)
                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=2000\nEND=7000\ntitle=Late\n"));
     // The same as XMP markers, for Premiere: in ms, without the lead, names escaped
     static char xmp[4096];
-    Chapter two[2] = {{3000000, "Kill & <run>"}, {10000000, "Round"}};
+    Chapter two[2] = {{3000000, "Kill & <run>", 1}, {10000000, "Round"}}; // a red one and one with no colour
     T(chapters_text(pieces, 2, 7000000, two, 2, "Game", out, sizeof out, xmp, sizeof xmp) == 3);
+    // The red as Premiere writes a marker's colour: its pproColor in a cue point parameter; none for no colour
+    T(strstr(xmp, "<xmpDM:name>Kill &amp; &lt;run&gt;</xmpDM:name><xmpDM:cuePointParams><rdf:Seq><rdf:li "
+                  "rdf:parseType=\"Resource\"><xmpDM:key>keywordExtDVAv1_deca2d27-2be3-4c05-b564-7899e477f89b"
+                  "</xmpDM:key><xmpDM:value>{&quot;color&quot;:4283384816}</xmpDM:value>"));
+    T(strstr(xmp, "<xmpDM:name>Round</xmpDM:name></rdf:li>"));
     T(strstr(xmp, "<xmpDM:frameRate>f1000</xmpDM:frameRate>") && !strstr(xmp, ">Game<"));
     T(strstr(xmp, "<xmpDM:startTime>2000</xmpDM:startTime><xmpDM:duration>0</xmpDM:duration>"
                   "<xmpDM:name>Kill &amp; &lt;run&gt;</xmpDM:name>"));

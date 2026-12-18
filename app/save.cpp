@@ -104,7 +104,7 @@ static volatile LONG g_save_held;  // and it is held for the share lane
 // Worker side. A lane's worker keeps its data in its own SaveWork; the rest are plain statics of g_save_q's worker.
 
 // A chapter of a saved file: a marker, or (in a session) where a game starts
-struct Chapter { i64 t_us; char title[256]; }; // t_us is wall clock
+struct Chapter { i64 t_us; char title[256]; u8 colour; }; // t_us is wall clock; colour: MARKER_COLOURS, 0 = none
 
 struct Track {
     char title[128];
@@ -427,7 +427,8 @@ static void save_layers(const SaveWork *w, i64 from, i64 to, const Path &video)
 }
 
 // The same markers as XMP (an xpacket), which Premiere reads where it reads no MP4 chapters: one xmpDM marker each at
-// its millisecond (frameRate f1000), without the lead. False when it doesn't fit.
+// its millisecond (frameRate f1000), without the lead. A coloured one carries the colour as Premiere writes it: a
+// cue point parameter holding {"color":N}, N its pproColor (0xAABBGGRR as a number). False when it doesn't fit.
 static bool xmp_markers_text(const Chapter *ch, const i64 *at, const i32 *kept, i32 m, char *out, i32 cap)
 {
     i32 len = snprintf(out, cap,
@@ -449,7 +450,17 @@ static bool xmp_markers_text(const Chapter *ch, const i64 *at, const i32 *kept, 
             else if (*p == '\r' || *p == '\n') out[len++] = ' ';
             else out[len++] = *p;
         }
-        if (len < cap) len += snprintf(out + len, cap - len, "</xmpDM:name></rdf:li>");
+        if (len < cap) len += snprintf(out + len, cap - len, "</xmpDM:name>");
+        u8 colour = ch[kept[i]].colour;
+        if (colour && colour < COUNT(MARKER_COLOURS) && len < cap) {
+            u32 rgb = MARKER_COLOURS[colour].rgb;
+            len += snprintf(out + len, cap - len,
+                            "<xmpDM:cuePointParams><rdf:Seq><rdf:li rdf:parseType=\"Resource\"><xmpDM:key>"
+                            "keywordExtDVAv1_deca2d27-2be3-4c05-b564-7899e477f89b</xmpDM:key><xmpDM:value>"
+                            "{&quot;color&quot;:%u}</xmpDM:value></rdf:li></rdf:Seq></xmpDM:cuePointParams>",
+                            0xff000000u | (rgb & 255) << 16 | (rgb & 0xff00) | (rgb >> 16 & 255));
+        }
+        if (len < cap) len += snprintf(out + len, cap - len, "</rdf:li>");
     }
     if (len < cap)
         len += snprintf(out + len, cap - len, "</rdf:Seq></xmpDM:markers></rdf:li></rdf:Bag></xmpDM:Tracks>"
@@ -1727,6 +1738,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
         for (i32 i = 0; i < mark_count; i++) {
             if (marker_local(marks[i].detail)) continue;
             chapters[chapter_count].t_us = marks[i].t_us;
+            chapters[chapter_count].colour = marks[i].colour;
             str_set(chapters[chapter_count++].title, marks[i].note[0] ? marks[i].note : "Marker");
         }
         const char *prev = "";
@@ -1736,6 +1748,7 @@ static i64 save_run(SaveWork *w, char *out, i32 out_cap)
             if (e.us >= clip_end) break;
             if (e.exe[0] && strcmp(e.exe, prev) && !ends_before) {
                 chapters[chapter_count].t_us = e.us > clip_start ? e.us : clip_start;
+                chapters[chapter_count].colour = 0;
                 display_name(w->cfg, e.exe, chapters[chapter_count].title, sizeof chapters[0].title);
                 chapter_count++;
             }
@@ -3448,7 +3461,8 @@ static i32 edit_chapters(const SaveWork *w, const EditJob &j, const MediaProbe *
             const char *title = p->chapters[c].title;
             if (!title[0] || start < 0) continue;
             if (start < 0.0005) str_set(lead, title); // the lead-in before the first marker
-            else if (n < COUNT(ch)) ch[n].t_us = (i64)llround(start * 1e6), str_set(ch[n++].title, title);
+            else if (n < COUNT(ch)) // chapters keep no colour
+                ch[n].t_us = (i64)llround(start * 1e6), ch[n].colour = 0, str_set(ch[n++].title, title);
         }
     size_t root = wcslen(w->cfg.save_dir.s);
     if (root && !_wcsnicmp(j.src.s, w->cfg.save_dir.s, root) && j.src.s[root] == L'\\') {
@@ -3456,7 +3470,8 @@ static i32 edit_chapters(const SaveWork *w, const EditJob &j, const MediaProbe *
         i32 nl = layers_marks_read(layers_video_path(w->cfg.save_dir, j.src), late, COUNT(late));
         for (i32 i = 0; i < nl && n < COUNT(ch); i++)
             if (!marker_local(late[i].detail))
-                ch[n].t_us = late[i].t_us, str_set(ch[n++].title, late[i].note[0] ? late[i].note : "Marker");
+                ch[n].t_us = late[i].t_us, ch[n].colour = late[i].colour,
+                str_set(ch[n++].title, late[i].note[0] ? late[i].note : "Marker");
     }
     i32 kept = 0;
     for (i32 i = 0; i < n; i++) {
