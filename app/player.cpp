@@ -309,6 +309,16 @@ static struct {
     bool               rest, px_rest; // the ask is, and the answer was, a full-resolution frame at rest
     f64                px_at;         // the time the answer was asked for
     i32                w, h;
+    // The seek bar's hover picture: asked for after the ask above, in a slot of its own
+    bool               hover_want;
+    ScrubAsk           hover_ask;
+    u8                 hover_id;
+    u32                hover_gen;
+    u8                *hover_px; // the answer, from malloc; 0 with none
+    u8                 hover_px_id;
+    u32                hover_px_gen;
+    f64                hover_px_at;
+    i32                hover_w, hover_h;
 } g_pscrub;
 
 static DWORD WINAPI pscrub_thread(void *)
@@ -316,12 +326,14 @@ static DWORD WINAPI pscrub_thread(void *)
     static ScrubAsk a;
     for (;;) {
         AcquireSRWLockExclusive(&g_pscrub.lock);
-        while (!g_pscrub.want) SleepConditionVariableSRW(&g_pscrub.wake, &g_pscrub.lock, INFINITE, 0);
-        a = g_pscrub.ask;
+        while (!g_pscrub.want && !g_pscrub.hover_want)
+            SleepConditionVariableSRW(&g_pscrub.wake, &g_pscrub.lock, INFINITE, 0);
+        bool hover = !g_pscrub.want; // a scrub or a picture at rest first
+        a = hover ? g_pscrub.hover_ask : g_pscrub.ask;
         bool rest = g_pscrub.rest;
-        u8 id = g_pscrub.id;
-        u32 gen = g_pscrub.gen;
-        g_pscrub.want = false;
+        u8 id = hover ? g_pscrub.hover_id : g_pscrub.id;
+        u32 gen = hover ? g_pscrub.hover_gen : g_pscrub.gen;
+        (hover ? g_pscrub.hover_want : g_pscrub.want) = false;
         ReleaseSRWLockExclusive(&g_pscrub.lock);
 
         ScrubAnswer ans;
@@ -329,6 +341,19 @@ static DWORD WINAPI pscrub_thread(void *)
         f64 t0 = scrub_ms();
         if (!scrub_ask(&g_scrub, a, &ans, &px)) {
             DEV_LOG("player %d: no scrub picture at %.3f s: %s", id, a.at, ans.err);
+            continue;
+        }
+        if (hover) {
+            AcquireSRWLockExclusive(&g_pscrub.lock);
+            free(g_pscrub.hover_px);
+            g_pscrub.hover_px = px;
+            g_pscrub.hover_px_id = id;
+            g_pscrub.hover_px_gen = gen;
+            g_pscrub.hover_px_at = a.at;
+            g_pscrub.hover_w = ans.w;
+            g_pscrub.hover_h = ans.h;
+            ReleaseSRWLockExclusive(&g_pscrub.lock);
+            lib_wake_post();
             continue;
         }
         g_pscrub_ask_ms += scrub_ms() - t0;
@@ -511,6 +536,76 @@ static void pscrub_free(Player *p)
     p->scrub = 0;
 }
 
+// The seek bar's hover picture: a small frame of the moment under the mouse, from the same scrub worker. The newest
+// one in stays on show while the next is on its way. One player's at a time.
+static const i32 PHOVER_W = 384, PHOVER_H = 216;
+static struct {
+    PlayerScrub pic;    // its texture
+    u8          id;     // the player it's from
+    u32         gen;
+    bool        shown;  // it holds a picture of that player's file
+    f64         at;     // the time it shows
+    f64         asked;  // the time last asked for, -1 for none
+} g_phover = {{}, 0, 0, false, 0, -1};
+
+// The hover picture for time `t` of `p`'s file: asks for it unless it was just asked for, and returns the newest one
+// in (with the time it shows in *at), or 0 with none yet.
+static ID3D11ShaderResourceView *player_hover_picture(Player *p, f64 t, f64 *at)
+{
+    if (g_phover.id != p->id || g_phover.gen != p->gen) {
+        g_phover.id = p->id;
+        g_phover.gen = p->gen;
+        g_phover.shown = false;
+        g_phover.asked = -1;
+    }
+    AcquireSRWLockExclusive(&g_pscrub.lock);
+    u8 *px = 0;
+    i32 w = g_pscrub.hover_w, h = g_pscrub.hover_h;
+    f64 px_at = g_pscrub.hover_px_at;
+    if (g_pscrub.hover_px && g_pscrub.hover_px_id == p->id && g_pscrub.hover_px_gen == p->gen) {
+        px = g_pscrub.hover_px;
+        g_pscrub.hover_px = 0;
+    }
+    if (fabs(t - g_phover.asked) > PSCRUB_NEAR / 2) {
+        ScrubAsk a = {};
+        a.file = p->path;
+        a.at = t;
+        a.near_s = PSCRUB_NEAR;
+        a.max_w = PHOVER_W;
+        a.max_h = PHOVER_H;
+        a.hw = 1;
+        a.pool = !scrub_copies_shown();
+        g_pscrub.hover_ask = a;
+        g_pscrub.hover_id = p->id;
+        g_pscrub.hover_gen = p->gen;
+        g_pscrub.hover_want = true;
+        g_phover.asked = t;
+        WakeConditionVariable(&g_pscrub.wake);
+        if (!g_pscrub.thread) g_pscrub.thread = thread_start(pscrub_thread, 0);
+    }
+    ReleaseSRWLockExclusive(&g_pscrub.lock);
+    if (px) {
+        if (pscrub_put(&g_phover.pic, px, w, h)) {
+            g_phover.shown = true;
+            g_phover.at = px_at;
+        }
+        free(px);
+    }
+    *at = g_phover.at;
+    return g_phover.shown ? g_phover.pic.srv : 0;
+}
+
+// The hover picture's texture goes with the player it's from
+static void player_hover_free(Player *p)
+{
+    if (g_phover.id != p->id) return;
+    gpu_release(g_phover.pic.srv);
+    gpu_release(g_phover.pic.tex);
+    g_phover.pic = {};
+    g_phover.shown = false;
+    g_phover.asked = -1;
+}
+
 // The picture on show: the scrub's, a held step back, or the engine's; 0 with none yet.
 static ID3D11ShaderResourceView *player_picture(const Player &p)
 {
@@ -644,6 +739,7 @@ static void player_close(Player *p)
 {
     step_free(p);
     pscrub_free(p);
+    player_hover_free(p);
     player_probe_let_go(p);
     if (!p->open) return;
     play_free_later(p->eng);
@@ -1121,8 +1217,9 @@ static void fmt_time(f64 s, char *out, i32 cap, bool tenths = false)
 
 // A seek bar: a thin track, the played part in the accent, a knob at the playhead; track and knob grow under the
 // mouse. Dragging scrubs (approximate seeks while held, exact when let go). `inset`: how far in from the ends the
-// line runs (default: room for the knob). Returns true while held.
-static bool scrub_bar(const char *id, Player *p, f32 width, f32 height, f32 inset = -1)
+// line runs (default: room for the knob). `hover_t`, if given: the time under the mouse while it's over the bar and
+// not held, else -1. Returns true while held.
+static bool scrub_bar(const char *id, Player *p, f32 width, f32 height, f32 inset = -1, f64 *hover_t = 0)
 {
     ImVec2 a = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton(id, ImVec2(width, height));
@@ -1131,6 +1228,10 @@ static bool scrub_bar(const char *id, Player *p, f32 width, f32 height, f32 inse
     f32 pad = inset >= 0 ? inset : kit_px(7); // how far in the line starts; by default the knob stays inside the item
     f32 x0 = a.x + pad, x1 = a.x + width - pad, len = x1 - x0 > 1 ? x1 - x0 : 1;
     f64 dur = p->duration;
+    if (hover_t) {
+        f32 x = ImGui::GetIO().MousePos.x - x0;
+        *hover_t = !held && ImGui::IsItemHovered() && dur > 0 ? (x < 0 ? 0 : x > len ? len : x) / len * dur : -1;
+    }
     if (held && dur > 0) {
         f32 x = ImGui::GetIO().MousePos.x - x0;
         f64 t = (x < 0 ? 0 : x > len ? len : x) / len * dur;

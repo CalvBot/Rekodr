@@ -6271,6 +6271,56 @@ static bool lib_player_actions(ImVec2 h0, f32 full_w, f32 fh, f32 head_h, f32 ac
     return edit;
 }
 
+// The player's previous and next arrows: shown while the mouse moves over the picture, faded out once it has been
+// still this long (s), over LIB_NAV_FADE_S
+static const f64 LIB_NAV_IDLE_S = 2, LIB_NAV_FADE_S = 0.3;
+static i64 g_lib_nav_moved_us; // now_us() when the mouse last moved over the picture
+
+// The arrows' opacity this frame, 0 to 1; asks for the frames the fade needs. `over`: the mouse is over the picture.
+static f32 lib_nav_alpha(bool over)
+{
+    i64 now = now_us();
+    ImVec2 d = ImGui::GetIO().MouseDelta;
+    if (over && (d.x != 0 || d.y != 0)) g_lib_nav_moved_us = now;
+    if (!g_lib_nav_moved_us) return 0;
+    f64 still = (now - g_lib_nav_moved_us) / 1e6;
+    if (still < LIB_NAV_IDLE_S) { // the next frame comes when the fade starts
+        i64 due = g_lib_nav_moved_us + (i64)(LIB_NAV_IDLE_S * 1e6);
+        if (!g_app.ui.frame_due || due < g_app.ui.frame_due) g_app.ui.frame_due = due;
+        return 1;
+    }
+    if (still >= LIB_NAV_IDLE_S + LIB_NAV_FADE_S) return 0;
+    ui_wake(2);
+    return (f32)(1 - (still - LIB_NAV_IDLE_S) / LIB_NAV_FADE_S);
+}
+
+// The seek bar's hover picture: the moment under the mouse (`t`), small, over the bar's `bar` top edge at that
+// point and inside the bar's ends (x0 to x0 + w), with its time on it.
+static void lib_seek_preview(Player &p, f64 t, f32 x0, f32 w, f32 bar)
+{
+    if (t < 0 || !(p.duration > 0)) return;
+    f64 shown_at = 0;
+    ID3D11ShaderResourceView *pic = player_hover_picture(&p, t, &shown_at);
+    f32 aspect = p.width && p.height ? (f32)p.width / (f32)p.height : 16.f / 9.f;
+    f32 tw = kit_px(192), th = floorf(tw / aspect);
+    if (th > kit_px(192)) th = kit_px(192), tw = floorf(th * aspect);
+    f32 x = floorf(x0 + (f32)(t / p.duration) * w - tw / 2);
+    x = x < x0 ? x0 : x > x0 + w - tw ? x0 + w - tw : x;
+    ImVec2 ta(x, floorf(bar - kit_px(6) - th)), tz(x + tw, ta.y + th);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    f32 round = kit_px(6);
+    dl->AddRectFilled(ta, tz, IM_COL32(0, 0, 0, 255), round);
+    if (pic) dl->AddImageRounded((ImTextureID)(intptr_t)pic, ta, tz, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, round);
+    dl->AddRect(ta, tz, col32(COL_HOVER), round);
+    char tm[32];
+    fmt_time(t, tm, sizeof tm);
+    badge(dl, ImVec2(ta.x + kit_px(6), tz.y - kit_px(6)), false, true, tm);
+    g_uit_seen.hover = true;
+    g_uit_seen.hover_t = t;
+    g_uit_seen.hover_at = pic ? shown_at : -1;
+    uit_target("seek preview", ta, tz);
+}
+
 // The picture in `area` at `pos`, as big as fits, on black. A click plays or pauses; the wheel zooms round the
 // mouse, and a drag pans what's zoomed; a right-click has Copy frame.
 static void lib_player_picture(ImVec2 pos, ImVec2 area)
@@ -6289,9 +6339,12 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
     }
     f32 pw = b.x - a.x, ph = b.y - a.y;
     // Previous and next: a tall strip down each side of the area, before the picture's own button so it takes the
-    // clicks there; the middle plays and pauses. Only where there is one to go to.
-    i32 to_clip[2] = {lib_playing_next(-1), lib_playing_next(1)};
-    f32 strip_w = floorf(area.x * 0.15f);
+    // clicks there; the middle plays and pauses. Only where there is one to go to, and not while zoomed in (the
+    // whole picture is the zoom's). Their arrows sit near the area's left and right edges.
+    bool zoomed = g_lib_view_z > 1 || g_lib_shown_z > 1;
+    i32 to_clip[2] = {zoomed ? -1 : lib_playing_next(-1), zoomed ? -1 : lib_playing_next(1)};
+    f32 nav_r = kit_px(22), nav_in = kit_px(16) + nav_r; // an arrow's radius, and its middle in from the edge
+    f32 strip_w = fmaxf(floorf(area.x * 0.15f), nav_in + nav_r + kit_px(8));
     i32 side_hot = -1, side_click = -1;
     bool side_held = false;
     for (i32 side = 0; side < 2; side++) {
@@ -6345,14 +6398,22 @@ static void lib_player_picture(ImVec2 pos, ImVec2 area)
     f32 vhs = 0.5f / g_lib_shown_z;
     ImVec2 uv0(g_lib_shown_cx - vhs, g_lib_shown_cy - vhs), uv1(g_lib_shown_cx + vhs, g_lib_shown_cy + vhs);
     player_draw(p, a, b, uv0, uv1);
-    // The arrows: modest, faint at rest, clearer over their strip, at the middle of the area's sides
+    // The arrows: modest, faint, clearer over their strip, half way down near the area's edges. They show while
+    // the mouse moves over the player and fade out once it has been still for LIB_NAV_IDLE_S.
+    f32 nav_a = lib_nav_alpha(over_pic);
     for (i32 side = 0; side < 2; side++) {
         if (to_clip[side] < 0) continue;
-        f32 r = kit_px(22), cx = side ? pos.x + area.x - strip_w / 2 : pos.x + strip_w / 2, cy = pos.y + area.y / 2;
+        f32 cx = side ? pos.x + area.x - nav_in : pos.x + nav_in, cy = pos.y + area.y / 2;
         bool hot = side_hot == side;
-        dl->AddCircleFilled(ImVec2(cx, cy), r, IM_COL32(0, 0, 0, hot ? 150 : 70));
-        kit_icon_at(dl, ImVec2(cx, cy), IM_COL32(255, 255, 255, hot ? 235 : 90), side ? ICON_RIGHT : ICON_LEFT);
+        uit_target(side ? "next arrow" : "prev arrow", ImVec2(cx - nav_r, cy - nav_r), ImVec2(cx + nav_r, cy + nav_r));
+        if (nav_a <= 0) continue;
+        dl->AddCircleFilled(ImVec2(cx, cy), nav_r, IM_COL32(0, 0, 0, (int)((hot ? 150 : 70) * nav_a)));
+        kit_icon_at(dl, ImVec2(cx, cy), IM_COL32(255, 255, 255, (int)((hot ? 235 : 90) * nav_a)),
+                    side ? ICON_RIGHT : ICON_LEFT);
     }
+    uit_target("picture area", pos, ImVec2(pos.x + area.x, pos.y + area.y));
+    g_uit_seen.nav_alpha = to_clip[0] >= 0 || to_clip[1] >= 0 ? nav_a : 0;
+    g_uit_seen.zoomed = zoomed;
     if (side_click >= 0) lib_play_next(side_click ? 1 : -1);
     if (g_lib_frame_ask && p.frame_ready) {
         g_lib_frame_ask = false;
@@ -6548,9 +6609,12 @@ static void lib_player_view()
     ImVec2 r0(pos.x, pos.y + area.y + ctl_gap);
     f32 y = r0.y;
     bool step_rate = lib_player_controls(r0, fh);
-    // The seek bar, edge to edge under the controls
+    // The seek bar, edge to edge under the controls, with the moment under the mouse over it; a click jumps there
     ImGui::SetCursorScreenPos(ImVec2(pos.x, y + fh + seek_gap));
-    scrub_bar("##seek", &p, full_w, seek_h, 0);
+    f64 hover_t = -1;
+    scrub_bar("##seek", &p, full_w, seek_h, 0, &hover_t);
+    uit_item("##seek");
+    lib_seek_preview(p, hover_t, pos.x, full_w, y + fh + seek_gap);
     lib_player_sound(r0.x, y, full_w, fh);
     if (lib_player_keys(step_rate)) close = true;
     if (close) library_close_player();

@@ -89,6 +89,11 @@ struct UitSeen {
     void *card_srv;    // the card's picture drawn
     u32 card_frames;   // the card's video: frames shown since it opened
     f64 card_pos;      // and where it is, seconds
+    f32 nav_alpha;     // the Library player's previous and next arrows: how much they show, 0 to 1
+    bool zoomed;       // the Library player's picture is zoomed in
+    bool hover;        // the Library player's seek bar shows the moment under the mouse
+    f64 hover_t;       // and that moment, s
+    f64 hover_at;      // the time of the picture it shows, -1 with none yet
 };
 static UitSeen g_uit_seen, g_uit_seen_last;
 static f64     g_tl_sharp_ms_sum; // the Timeline's full-resolution frames at rest: their time, summed
@@ -2014,6 +2019,64 @@ static const UitStep UIT_CARD_PLAY[] = {
     uit_wait(uit_card_scrub, "the mouse moved across the card", 5000),
     uit_do(uit_card_scrubbed_start),
     uit_wait(uit_card_held, "held 5 s after moving across the card", 8000),
+// The Library player's arrows and seek bar, on the middle card so both arrows show: the arrows near the area's
+// edges while the mouse moves, gone after 2 s still and back when it moves, gone while zoomed in; hovering the seek
+// bar shows that moment, and a click there jumps to it. Each state held 2 s for shots.
+static f64 g_uit_seek_t;
+static bool uit_nav_shown() { return g_uit_seen_last.nav_alpha >= 1; }
+static bool uit_nav_hidden() { return g_uit_seen_last.nav_alpha <= 0 && !g_uit_seen_last.zoomed; }
+static bool uit_nav_zoomed() { return g_uit_seen_last.nav_alpha <= 0 && g_uit_seen_last.zoomed; }
+static bool uit_nav_edges()
+{
+    const UitTarget *l = uit_find("prev arrow"), *r = uit_find("next arrow"), *pic = uit_find("picture area");
+    if (!l || !r || !pic) return false;
+    f32 w = pic->z.x - pic->a.x, lc = (l->a.x + l->z.x) / 2, rc = (r->a.x + r->z.x) / 2;
+    return w > 0 && lc > pic->a.x && lc - pic->a.x < w * 0.05f && rc < pic->z.x && pic->z.x - rc < w * 0.05f;
+}
+static bool uit_seek_preview()
+{
+    const UitSeen &s = g_uit_seen_last;
+    f64 dur = g_app.library.player.duration;
+    return s.hover && s.hover_at >= 0 && fabs(s.hover_at - s.hover_t) < 0.15 && fabs(s.hover_t - dur / 2) < dur * 0.01;
+}
+static void uit_seek_mark() { g_uit_seek_t = g_uit_seen_last.hover_t; }
+static void uit_nudge() { ImGui::GetIO().AddMousePosEvent(g_uit.at.x + 40, g_uit.at.y + 20); } // the mouse moves on
+static bool uit_seek_landed()
+{
+    const Player &p = g_app.library.player;
+    return !p.scrubbing && !p.seeking && fabs(p.pos - g_uit_seek_t) < 0.1;
+}
+static const UitStep UIT_LIB_SEEK_NAV[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_click("card 1"),
+    uit_wait(uit_lp_open, "a click on a card plays it", 20000),
+    uit_click("video"),
+    uit_wait(uit_lp_paused, "a click in the middle pauses", 3000),
+    uit_wheel("prev arrow", 0, 1, 0),
+    uit_wait(uit_nav_shown, "the arrows show when the mouse moves over the picture", 1000),
+    uit_wait(uit_nav_edges, "the arrows sit near the left and right edges", 1000),
+    uit_wait(uit_held, "held with the arrows showing", 5000),
+    uit_wait(uit_nav_hidden, "the arrows fade out with the mouse still", 3000),
+    uit_wait(uit_held, "held with the arrows gone", 5000),
+    uit_wheel("video", 0, 1, 0),
+    uit_wait(uit_nav_shown, "and show again as soon as it moves", 1000),
+    uit_wheel("video", 1, 3, 0),
+    uit_wait(uit_nav_zoomed, "the arrows hide while zoomed in", 2000),
+    uit_do(uit_nudge), uit_settle(300),
+    uit_wait(uit_nav_zoomed, "and stay hidden as the mouse moves", 1000),
+    uit_wait(uit_held, "held zoomed", 5000),
+    uit_rclick("video"), uit_settle(500),
+    uit_click("Reset zoom"),
+    uit_wait(uit_lp_zoom_landed, "Reset zoom lands on the whole picture", 2000),
+    uit_wheel("seek", 0, 1, 0),
+    uit_wait(uit_seek_preview, "the seek bar shows the moment under the mouse", 5000),
+    uit_wait(uit_held, "held with the seek bar's preview", 5000),
+    uit_do(uit_seek_mark),
+    uit_click("seek"),
+    uit_wait(uit_seek_landed, "a click on the seek bar jumps there", 5000),
+    uit_wait(uit_held, "held after the jump", 5000),
     {UIT_END},
 };
 
@@ -2038,6 +2101,7 @@ static const struct {
     {"pages", UIT_PAGES},
     {"library", UIT_LIBRARY},
     {"lib-player", UIT_LIB_PLAYER},
+    {"lib-seek-nav", UIT_LIB_SEEK_NAV},
     {"menus", UIT_MENUS},
     {"delete", UIT_DELETE},
     {"editor", UIT_EDITOR},
