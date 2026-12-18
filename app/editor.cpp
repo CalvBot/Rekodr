@@ -716,6 +716,7 @@ struct ClipMark {
     u8   icon, rank;
     i64  t_us;
     char detail[256];
+    bool in_xmp; // the MP4 carries it as XMP too, which Premiere shows on the clip itself
 };
 
 static i32 clip_marks(const Path &video, ClipMark *out, i32 cap);
@@ -2704,7 +2705,8 @@ static void ed_raw_shares(const RawView *v, i32 n, f32 w)
 // times count frames from the start of the file, which is referred to whole, so a clip can be trimmed out past its
 // in and out. The clips of one piece, or of one Advanced link, are linked.
 // Each sound track is one track of its own, a stereo one a single two-channel clip, named as its Timeline row is and
-// coloured as its kind (track_look). The clip's markers (clip_marks) are the sequence's, a ranged one with its length.
+// coloured as its kind (track_look). The clip's markers (clip_marks) are on each video clip they fall in, at their
+// frame of the file, a ranged one with its length.
 
 // The markers an MP4 carries as chapters: each chapter but the clip's own at 0 (its title, chapters_text's lead), as
 // a moment in the first colour, since chapters keep no colour. A marker at the very start is taken for that one. Read
@@ -2723,17 +2725,17 @@ static i32 chapter_marks(const Path &video, ClipMark *out, i32 cap)
 }
 
 // A clip's markers in the video's time, in order: the buffer's markers in it and those added after it was saved,
-// placed by its layers file's pieces, and the stretches of its Spans layers (the Front window's left out) as ranged
-// markers. Markers kept on this PC only are left out. With none of those (no layers file, or the buffer's markers
-// gone by), the ones its MP4 carries as chapters (chapter_marks). How many.
+// placed by its layers file's pieces, the stretches of its Spans layers (the Front window's left out) as ranged
+// markers, and the markers its MP4 was saved with (its chapters: all that's left of them once the buffer has moved
+// past), one on the same millisecond as another kept once. Markers kept on this PC only are left out. Those the
+// MP4's XMP carries too are marked in_xmp. How many.
 static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
 {
     Path file = layers_video_path(g_app.config.save_dir, video);
     static Piece pieces[512];
     static Marker marks[1024];
     i32 np = 0, nm = 0, n = 0;
-    if (!layers_file_marks(file, pieces, COUNT(pieces), &np, marks, COUNT(marks), &nm))
-        return chapter_marks(video, out, cap);
+    bool layered = layers_file_marks(file, pieces, COUNT(pieces), &np, marks, COUNT(marks), &nm);
     for (i32 p = 0; p < np && nm < COUNT(marks); p++)
         nm += markers_in(pieces[p].start_us, pieces[p].end_us, marks + nm, COUNT(marks) - nm);
     for (i32 i = 0; i < nm && n < cap; i++) {
@@ -2750,7 +2752,7 @@ static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
         str_set(m.detail, marks[i].detail);
     }
     static LayerSet set;
-    if (layers_read(file, &set)) {
+    if (layered && layers_read(file, &set)) {
         for (i32 k = 0; k < set.count; k++) {
             const Layer &l = set.layers[k];
             if (l.kind != LAYER_SPANS || !strcmp(l.name, "Front window")) continue;
@@ -2764,7 +2766,19 @@ static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
         }
         layer_set_free(&set);
     }
-    if (!n) return chapter_marks(video, out, cap);
+    auto same_ms = [](f64 a, f64 b) { return fabs(a - b) < 0.0015; };
+    static ClipMark ch[256];
+    i32 nc = chapter_marks(video, ch, COUNT(ch));
+    for (i32 i = 0; i < nc && n < cap; i++) {
+        bool had = false;
+        for (i32 j = 0; j < n && !had; j++) had = out[j].len == 0 && same_ms(out[j].at, ch[i].at);
+        if (!had) out[n++] = ch[i];
+    }
+    static i64 xmp[256];
+    i32 nx = xmp_marker_ms(video, xmp, COUNT(xmp));
+    for (i32 i = 0; i < n; i++)
+        for (i32 k = 0; k < nx && !out[i].in_xmp; k++)
+            out[i].in_xmp = out[i].len == 0 && same_ms(out[i].at, xmp[k] / 1e3);
     for (i32 i = 1; i < n; i++)
         for (i32 j = i; j > 0 && out[j - 1].at > out[j].at; j--) {
             ClipMark m = out[j];
@@ -2957,27 +2971,19 @@ static i32 xs_group(const ExportSeq &s, const XmlClip &c)
     return it.link ? it.link : 0x10000 + it.id;
 }
 
-// Where a moment of the video is on the sequence, in frames: in the first picture clip that plays it; -1 if none does
-static i64 xs_seq_at(const ExportSeq &s, f64 t)
+// A marker on a picture clip, in the file's frames, as the markers go on the footage and move with its trims: its
+// first frame and its end (a moment's end is its first frame), the part of a ranged one the clip plays. False when
+// the clip doesn't play it.
+static bool xs_mark_on(const ExportSeq &s, const ClipMark &mk, const XmlClip &c, i64 *a, i64 *z)
 {
-    for (i32 k = 0; k < s.nc[0]; k++) {
-        const XmlClip &c = s.clips[0][k];
-        if (t >= c.from && t < c.to) return c.start + xs_fr(s, t) - c.in;
+    *a = xs_fr(s, mk.at);
+    if (mk.len <= 0) {
+        *z = *a;
+        return *a >= c.in && *a < c.out;
     }
-    return -1;
-}
-
-// Where a ranged marker that starts at sequence frame `a` ends on the sequence: at its end `t` in the video, or, when
-// the edit cuts that moment out, where the last of the picture's clips before it stops playing the marker's stretch
-// (one ending on a cut ends there, not at the sequence's end). Never before `a`.
-static i64 xs_seq_end(const ExportSeq &s, f64 t, i64 a)
-{
-    i64 z = a;
-    for (i32 k = 0; k < s.nc[0]; k++) {
-        const XmlClip &c = s.clips[0][k];
-        if (c.from < t && c.end > a) z = ImMax(z, c.start + xs_fr(s, ImMin(t, c.to)) - c.in);
-    }
-    return z;
+    *z = ImMin(xs_fr(s, mk.at + mk.len), c.out);
+    *a = ImMax(*a, c.in);
+    return *z > *a;
 }
 
 // Whether a clip has keys of its own for the zoom, or for track t's volume
@@ -3035,8 +3041,9 @@ static void xs_motion(f64 z, f64 x, f64 y, f64 *cx, f64 *cy)
 // Writes <video name>.xml in the video's Projects folder (project_export_path): the FCP 7 XML.
 // Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
 // its cut; a fade dissolves to or from black (end-black, start-black). The zoom is Basic Motion's scale and center,
-// a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are the sequence's,
-// with Apple's <color>. A Simple edit's trim is also the sequence's In and Out.
+// a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are on the video
+// clips, with Apple's <color>, all but those the MP4's XMP carries, which Premiere shows on the clip already.
+// A Simple edit's trim is also the sequence's In and Out.
 // The sound is laid out as Resolve writes it, the one form both Resolve and Premiere bring in online: the file has one
 // <audio> with every stream's channels and a <timecode> (without it Resolve finds no file for the sound), each sound
 // clip is named after the file, and its sourcetrack is its stream's number. So the tracks carry no names, labels or
@@ -3088,22 +3095,6 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     fputs("<timecode>", f);
     xml_rate(f, fps, ntsc);
     fputs("<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>\n", f);
-    // The markers: a moment's out is -1
-    for (i32 i = 0; i < s.nm; i++) {
-        const ClipMark &mk = s.marks[i];
-        i64 a = xs_seq_at(s, mk.at);
-        if (a < 0) continue;
-        i64 z = mk.len > 0 ? xs_seq_end(s, mk.at + mk.len, a) : -1;
-        fputs("<marker><name>", f);
-        xml_text(f, mk.name);
-        fprintf(f, "</name><comment></comment><in>%lld</in><out>%lld</out>", a, z);
-        if (mk.colour) {
-            u32 rgb = MARKER_COLOURS[mk.colour].rgb;
-            fprintf(f, "<color><red>%u</red><green>%u</green><blue>%u</blue><alpha>255</alpha></color>",
-                    (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
-        }
-        fputs("</marker>\n", f);
-    }
     fputs("<media>\n<video>\n<format><samplecharacteristics>", f);
     xml_rate(f, fps, ntsc);
     fprintf(f, "<width>%d</width><height>%d</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics></format>\n",
@@ -3171,6 +3162,22 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
         trans_before(s.clips[0], s.nc[0], k, false);
         clip_head(1 + k, c, true);
         links(c);
+        // Its markers (xs_mark_on), a moment's out -1. Those the MP4's XMP carries are left to it: Premiere shows
+        // them on the clip already.
+        for (i32 i = 0; i < s.nm; i++) {
+            const ClipMark &mk = s.marks[i];
+            i64 a, z;
+            if (mk.in_xmp || !xs_mark_on(s, mk, c, &a, &z)) continue;
+            fputs("<marker><name>", f);
+            xml_text(f, mk.name);
+            fprintf(f, "</name><comment></comment><in>%lld</in><out>%lld</out>", a, mk.len > 0 ? z : -1);
+            if (mk.colour) {
+                u32 rgb = MARKER_COLOURS[mk.colour].rgb;
+                fprintf(f, "<color><red>%u</red><green>%u</green><blue>%u</blue><alpha>255</alpha></color>",
+                        (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+            }
+            fputs("</marker>\n", f);
+        }
         if (xs_zoomed(s, c)) {
             // Scale in percent; Center moves the picture's middle, in fractions of the frame from the middle
             i32 na = xs_zoom_keys(s, c, xk, COUNT(xk));
@@ -3267,9 +3274,10 @@ static const char *otio_colour(u8 colour)
 }
 
 // Writes <video name>.otio in the video's Projects folder: the same sequence as an OpenTimelineIO timeline (JSON). Its
-// stack has the markers (a ranged one with its length, each with its colour), the picture's track, then each sound
-// track, a gap before each clip that starts later than the last ended, and a dissolve over each crossfade. Every clip
-// refers to the whole video by a file:/// URL with the path as it is (spaces left as they are, as Resolve wants them).
+// stack has the picture's track, its clips with the markers in them (a ranged one with its length, each with its
+// colour), then each sound track, a gap before each clip that starts later than the last ended, and a dissolve
+// over each crossfade. Every clip refers to the whole video by a file:/// URL with the path as it is (spaces left
+// as they are, as Resolve wants them).
 // OTIO has no keys, so the zoom and the volume aren't carried; a muted track's clips are turned off.
 static bool edit_export_otio(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
 {
@@ -3331,7 +3339,22 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
                     fprintf(f, "%s{\"Source Channel ID\": %d, \"Source Track ID\": %d}", ch ? ", " : "", ch, stream);
                 fputs("]}", f);
             }
-            fputs("}, \"effects\": [], \"markers\": [], \"enabled\": ", f);
+            fputs("}, \"effects\": [], \"markers\": [", f);
+            // The picture's clips carry the markers (xs_mark_on), all of them: Resolve reads no XMP
+            for (i32 i = 0, first = 1; video && i < s.nm; i++) {
+                const ClipMark &mk = s.marks[i];
+                i64 a, z;
+                if (!xs_mark_on(s, mk, c, &a, &z)) continue;
+                fputs(first ? "\n  " : ",\n  ", f);
+                first = 0;
+                fputs("{\"OTIO_SCHEMA\": \"Marker.2\", \"name\": ", f);
+                json_text(f, mk.name);
+                fprintf(f, ", \"metadata\": {}, \"comment\": \"\", \"color\": \"%s\", \"marked_range\": ",
+                        otio_colour(mk.colour));
+                range(a, z - a);
+                fputc('}', f);
+            }
+            fputs("], \"enabled\": ", f);
             fputs(on ? "true" : "false", f);
             fputs(", \"source_range\": ", f);
             range(c.in, c.out - c.in);
@@ -3353,23 +3376,7 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
     fputs(", \"metadata\": {}, \"global_start_time\": ", f);
     rt(0);
     fputs(",\n\"tracks\": {\"OTIO_SCHEMA\": \"Stack.1\", \"name\": \"tracks\", \"metadata\": {}, "
-          "\"source_range\": null, \"effects\": [], \"enabled\": true, \"markers\": [", f);
-    bool first = true;
-    for (i32 i = 0; i < s.nm; i++) {
-        const ClipMark &mk = s.marks[i];
-        i64 a = xs_seq_at(s, mk.at);
-        if (a < 0) continue;
-        i64 z = mk.len > 0 ? xs_seq_end(s, mk.at + mk.len, a) : a;
-        fputs(first ? "\n " : ",\n ", f);
-        first = false;
-        fputs("{\"OTIO_SCHEMA\": \"Marker.2\", \"name\": ", f);
-        json_text(f, mk.name);
-        fprintf(f, ", \"metadata\": {}, \"comment\": \"\", \"color\": \"%s\", \"marked_range\": ",
-                otio_colour(mk.colour));
-        range(a, z - a);
-        fputc('}', f);
-    }
-    fputs("],\n\"children\": [\n", f);
+          "\"source_range\": null, \"effects\": [], \"enabled\": true, \"markers\": [],\n\"children\": [\n", f);
     track(slash ? slash + 1 : src, "Video", s.clips[0], s.nc[0], true, 0, 0);
     for (i32 ti = 0; ti < s.nt; ti++) {
         i32 t = s.tracks[ti];

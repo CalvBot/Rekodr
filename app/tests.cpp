@@ -3286,6 +3286,33 @@ TEST(test_export_media)
     ClipMark cm[4];
     T(clip_marks(clip, cm, COUNT(cm)) == 1 && fabs(cm[0].at - 1.5) < 0.01 && cm[0].len == 0 && cm[0].colour == 0 &&
       !strcmp(cm[0].name, "Kill"));
+    // With a layers file whose buffer has moved past the clip (its piece in 2000), the chapter still comes in, with a
+    // marker added after the save; one added on the chapter's millisecond is that marker, kept once with its colour
+    {
+        Path keep_save = g_app.config.save_dir;
+        g_app.config.save_dir = root;
+        Path lf = layers_video_path(root, clip);
+        SHCreateDirectoryExW(0, save_data_dir(root).s, 0);
+        const i64 A = 946684800000000;
+        FILE *l = _wfopen(lf.s, L"wb");
+        T(l);
+        if (l) {
+            fprintf(l, "piece = %lld %lld 0\nmark = %lld 2 Late\n", A, A + 3000000, A + 2500000);
+            fclose(l);
+        }
+        T(clip_marks(clip, cm, COUNT(cm)) == 2 && !strcmp(cm[0].name, "Kill") && fabs(cm[0].at - 1.5) < 0.01 &&
+          !strcmp(cm[1].name, "Late") && cm[1].colour == 2);
+        l = _wfopen(lf.s, L"ab");
+        if (l) {
+            fprintf(l, "mark = %lld 4 Kill\n", A + 1500000);
+            fclose(l);
+        }
+        T(clip_marks(clip, cm, COUNT(cm)) == 2 && !strcmp(cm[0].name, "Kill") && cm[0].colour == 4 &&
+          !strcmp(cm[1].name, "Late"));
+        DeleteFileW(lf.s);
+        RemoveDirectoryW(save_data_dir(root).s);
+        g_app.config.save_dir = keep_save;
+    }
     T(!export_probe(path_join(root, L"none.mp4"), &p, err, sizeof err) && err[0]);
     // Frames from one scrub worker: a file it can't read fails that ask only
     static ScrubLink link;
@@ -17537,12 +17564,12 @@ TEST(test_edit_xml)
 }
 
 // The export's markers, links, keys and OTIO, on an Advanced edit of a clip with a mono Mic and a stereo game:
-// the layers file's markers (each colour) and Spans stretch (ranged) on the sequence, the picture and the sound of
-// one link linked, eased keys with handles; the OTIO with the same tracks, clips and coloured markers
-// A ranged marker's end on the sequence (xs_seq_end), on two pieces at 60 fps, 0-10 s and 20-30 s of the video one
-// after the other: inside a piece it ends where it is; on the first piece's cut, or in the stretch cut out after it,
-// it ends at that cut; past the last piece at the sequence's end. And a control character in a name, which XML
-// doesn't allow, goes in as a space
+// the layers file's markers (each colour) and Spans stretch (ranged) on the picture's clip, the picture and the
+// sound of one link linked, eased keys with handles; the OTIO with the same tracks, clips and coloured markers
+// A marker on the picture's clips (xs_mark_on), two pieces at 60 fps, 0-10 s and 20-30 s of the video one after the
+// other: a moment on the clip that plays it, in the file's frames, on none when cut out or on a cut's end; a ranged
+// one on each clip with the part that clip plays. And a control character in a name, which XML doesn't allow, goes in
+// as a space
 TEST(test_export_marker_ends)
 {
     static ExportSeq s;
@@ -17551,12 +17578,20 @@ TEST(test_export_marker_ends)
     s.clips[0][0] = {0, 600, 0, 600, 0, 0, 0, 0, 10, 0};
     s.clips[0][1] = {600, 1200, 1200, 1800, 0, 0, 0, 20, 30, 1};
     s.seq_len = 1200;
-    T(xs_seq_end(s, 8, 120) == 480);   // 2-8 s, all in the first piece
-    T(xs_seq_end(s, 10, 120) == 600);  // ends on the cut
-    T(xs_seq_end(s, 15, 120) == 600);  // ends in the stretch cut out
-    T(xs_seq_end(s, 25, 120) == 900);  // runs on into the second piece
-    T(xs_seq_end(s, 35, 120) == 1200); // past the end
-    T(xs_seq_end(s, 15, 700) == 700);  // never before its start
+    const XmlClip &c0 = s.clips[0][0], &c1 = s.clips[0][1];
+    ClipMark mk = {};
+    i64 a, z;
+    mk.at = 5;
+    T(xs_mark_on(s, mk, c0, &a, &z) && a == 300 && z == 300 && !xs_mark_on(s, mk, c1, &a, &z));
+    mk.at = 15; // cut out
+    T(!xs_mark_on(s, mk, c0, &a, &z) && !xs_mark_on(s, mk, c1, &a, &z));
+    mk.at = 10; // the first piece's end, which it doesn't play
+    T(!xs_mark_on(s, mk, c0, &a, &z) && !xs_mark_on(s, mk, c1, &a, &z));
+    mk.at = 8, mk.len = 17; // 8-25 s: the end of the first piece and the start of the second
+    T(xs_mark_on(s, mk, c0, &a, &z) && a == 480 && z == 600);
+    T(xs_mark_on(s, mk, c1, &a, &z) && a == 1200 && z == 1500);
+    mk.at = 12, mk.len = 6; // all in the stretch cut out
+    T(!xs_mark_on(s, mk, c0, &a, &z) && !xs_mark_on(s, mk, c1, &a, &z));
     wchar_t tmp[MAX_PATH], name[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     swprintf(name, MAX_PATH, L"%srekodr test xml text %u.txt", tmp, GetCurrentProcessId());
@@ -17631,12 +17666,17 @@ TEST(test_export_marks)
         text[n] = 0;
         return n;
     };
-    // The XML: markers on the sequence (the clip starts 4 s in), the ranged one with its out, colours as RGB
+    // The XML: the markers on the picture's clip, in the file's frames (the clip plays 4-34 s of it), none on the
+    // sequence; the ranged one with its out, colours as RGB
     T(slurp(xml) && xml_balanced(text));
-    T(strstr(text, "<marker><name>Raid: Customs</name><comment></comment><in>120</in><out>1560</out></marker>"));
-    T(strstr(text, "<name>Shot</name><comment></comment><in>300</in><out>-1</out><color><red>240</red><green>67</green>"
+    const char *item1 = strstr(text, "<clipitem id=\"clipitem-1\">");
+    const char *item2 = strstr(text, "<clipitem id=\"clipitem-2\">");
+    const char *raid = strstr(text, "<marker><name>Raid: Customs</name><comment></comment><in>360</in><out>1800</out>"
+                                    "</marker>");
+    T(item1 && item2 && raid && item1 < raid && raid < item2 && strstr(text, "<marker>") > item1);
+    T(strstr(text, "<name>Shot</name><comment></comment><in>540</in><out>-1</out><color><red>240</red><green>67</green>"
                    "<blue>79</blue><alpha>255</alpha></color>"));
-    T(strstr(text, "<in>720</in><out>-1</out><color><red>63</red>"));
+    T(strstr(text, "<in>960</in><out>-1</out><color><red>63</red>"));
     // The three items linked; the eased zoom has handles, the volume straight from 6 s then eased from 12 s
     T(strstr(text, "<linkclipref>clipitem-1</linkclipref><mediatype>video</mediatype>") &&
       strstr(text, "<linkclipref>clipitem-3</linkclipref><mediatype>audio</mediatype><trackindex>2</trackindex>"));
@@ -17681,14 +17721,41 @@ TEST(test_export_marks)
         if (*p == '\\') *p = '/';
     snprintf(want, sizeof want, "\"target_url\": \"file:///%s\"", p8);
     T(strstr(text, want) && !strstr(text, "%20"));
+    // The markers on the picture's clip, in the file's frames, none on the timeline's stack
+    const char *mk0 = strstr(text, "\"OTIO_SCHEMA\": \"Marker.2\"");
+    T(strstr(text, "\"enabled\": true, \"markers\": [],\n\"children\"") && mk0 && vid < mk0 && mk0 < mic);
     T(strstr(text, "\"name\": \"Raid: Customs\", \"metadata\": {}, \"comment\": \"\", \"color\": \"WHITE\""));
     T(strstr(text, "\"name\": \"Shot\", \"metadata\": {}, \"comment\": \"\", \"color\": \"RED\""));
     T(strstr(text, "\"name\": \"Kill\", \"metadata\": {}, \"comment\": \"\", \"color\": \"GREEN\", "
                    "\"marked_range\": {\"OTIO_SCHEMA\": \"TimeRange.1\", \"start_time\": {\"OTIO_SCHEMA\": "
-                   "\"RationalTime.1\", \"rate\": 60.000000, \"value\": 720}, \"duration\": {\"OTIO_SCHEMA\": "
+                   "\"RationalTime.1\", \"rate\": 60.000000, \"value\": 960}, \"duration\": {\"OTIO_SCHEMA\": "
                    "\"RationalTime.1\", \"rate\": 60.000000, \"value\": 0}}"));
-    T(strstr(text, "\"value\": 120}, \"duration\": {\"OTIO_SCHEMA\": \"RationalTime.1\", \"rate\": 60.000000, "
+    T(strstr(text, "\"value\": 360}, \"duration\": {\"OTIO_SCHEMA\": \"RationalTime.1\", \"rate\": 60.000000, "
                    "\"value\": 1440}}"));
+
+    // The MP4 carrying Shot in its XMP (a file of only that box here): the XML leaves Shot to it, as Premiere shows
+    // it from there, and keeps Kill and the Spans one; the OTIO keeps all three, as Resolve reads no XMP
+    FILE *mp4 = _wfopen(ed.path.s, L"wb");
+    T(mp4);
+    if (mp4) {
+        const char *x = "<x:xmpmeta><xmpDM:markers><rdf:Seq><rdf:li rdf:parseType=\"Resource\">"
+                        "<xmpDM:startTime>9000</xmpDM:startTime><xmpDM:name>Shot</xmpDM:name></rdf:li></rdf:Seq>"
+                        "</xmpDM:markers></x:xmpmeta>";
+        u32 size = (u32)(8 + sizeof XMP_UUID + strlen(x));
+        u8 head[8] = {0, 0, 0, 16, 'f', 't', 'y', 'p'}, box[8] = {(u8)(size >> 24), (u8)(size >> 16), (u8)(size >> 8),
+                                                                    (u8)size, 'u', 'u', 'i', 'd'};
+        fwrite(head, 1, 8, mp4), fwrite("isom\0\0\0\0", 1, 8, mp4);
+        fwrite(box, 1, 8, mp4), fwrite(XMP_UUID, 1, sizeof XMP_UUID, mp4), fwrite(x, 1, strlen(x), mp4);
+        fclose(mp4);
+    }
+    i64 xms[4];
+    T(xmp_marker_ms(ed.path, xms, 4) == 1 && xms[0] == 9000);
+    nm = clip_marks(ed.path, marks, 8);
+    T(nm == 3 && !marks[0].in_xmp && marks[1].in_xmp && !strcmp(marks[1].name, "Shot") && !marks[2].in_xmp);
+    T(ed_export_xml(&xml) && slurp(xml) && !strstr(text, "<name>Shot</name>") && strstr(text, "<name>Kill</name>") &&
+      strstr(text, "<name>Raid: Customs</name>"));
+    T(ed_export_otio(&otio) && slurp(otio) && strstr(text, "\"name\": \"Shot\"") && strstr(text, "\"name\": \"Kill\""));
+    DeleteFileW(ed.path.s);
     drop_exports(xml);
     DeleteFileW(layers.s);
     RemoveDirectoryW(save_data_dir(save_dir).s);

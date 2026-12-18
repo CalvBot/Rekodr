@@ -561,6 +561,50 @@ static void xmp_append(const Path &mp4, const Path &xmp_file, u32 id)
     log_line("save %u: its markers as XMP%s", id, ok ? "" : ": couldn't write them");
 }
 
+// The times of the markers in an MP4's XMP (xmp_markers_text's, in milliseconds) into ms, up to cap: the ones
+// Premiere shows as the clip's own. How many; 0 when it carries no XMP.
+static i32 xmp_marker_ms(const Path &mp4, i64 *ms, i32 cap)
+{
+    FILE *f = _wfopen(mp4.s, L"rb");
+    if (!f) return 0;
+    i32 n = 0;
+    u8 h[8];
+    while (fread(h, 1, 8, f) == 8) { // the top-level boxes
+        u64 size = (u64)h[0] << 24 | (u64)h[1] << 16 | (u64)h[2] << 8 | h[3];
+        u64 head = 8;
+        if (size == 1) { // a 64-bit size
+            u8 b[8];
+            if (fread(b, 1, 8, f) != 8) break;
+            size = 0;
+            for (u8 x : b) size = size << 8 | x;
+            head = 16;
+        }
+        if (size < head) break; // 0: to the end of the file, and no XMP after it
+        u64 body = size - head;
+        if (!memcmp(h + 4, "uuid", 4) && body > sizeof XMP_UUID && body <= (1 << 20)) {
+            u8 id[sizeof XMP_UUID];
+            if (fread(id, 1, sizeof id, f) != sizeof id) break;
+            body -= sizeof id;
+            if (!memcmp(id, XMP_UUID, sizeof id)) {
+                char *x = (char *)malloc(body + 1);
+                size_t got = x ? fread(x, 1, body, f) : 0;
+                if (x) {
+                    x[got] = 0;
+                    for (const char *p = x; n < cap && (p = strstr(p, "<xmpDM:startTime>")) != 0;) {
+                        p += 17;
+                        ms[n++] = _strtoi64(p, 0, 10);
+                    }
+                    free(x);
+                }
+                break;
+            }
+        }
+        if (_fseeki64(f, (i64)body, SEEK_CUR)) break;
+    }
+    fclose(f);
+    return n;
+}
+
 // The wall-clock span of a stream's remaining segments; the end is INT64_MAX while it's still recording.
 // Where the first sample of a stream's segment plays, from the stream's start, given where list.csv says the
 // segment starts (its first packet, to the ms): that packet's place, less the priming the encoder put first.
