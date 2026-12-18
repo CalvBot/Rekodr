@@ -891,13 +891,24 @@ static void restart_after_crash()
     }
 }
 
-// The window's graphics device was lost (gpu_check): this copy quits and starts a new one, which makes its own, as
-// after an update; the recorder stops and starts with it. A copy that loses its device within a minute of such a
-// start carries on without a picture rather than going round again.
+// Whether a copy may take itself over again (main_gpu_lost, main_hang_restart): not when it was itself started that
+// way (`restarted`) less than `window_ms` ago, so a copy that fails the same way every time doesn't go round for ever.
+static bool main_restart_allowed(bool restarted, u64 started_ms, u64 now_ms, u64 window_ms)
+{
+    return !restarted || now_ms - started_ms >= window_ms;
+}
+
+static const u64 MAIN_GPU_AGAIN_MS = 60 * 1000;       // a new device lost again within this: no second restart
+static const u64 MAIN_HANG_AGAIN_MS = 10 * 60 * 1000; // stuck again within this: no second restart
+
+// The window's graphics device was lost (gpu_check): this copy quits and starts a new one, which makes its own.
+// The recorder isn't stopped: it records on without a main, as through a hang restart, and the new copy connects to
+// it, so a driver reset in a game keeps the buffer. A copy that loses its device within a minute of such a start
+// carries on without a picture rather than going round again.
 static void main_gpu_lost()
 {
     if (!g_gpu.lost || g_app.quitting || g_gpu_restart) return;
-    if (g_after_gpu && GetTickCount64() - g_started_ms < 60000) {
+    if (!main_restart_allowed(g_after_gpu, g_started_ms, GetTickCount64(), MAIN_GPU_AGAIN_MS)) {
         static bool said;
         if (!said) log_line("main: not restarting for a new graphics device: this copy started for one a moment ago");
         said = true;
@@ -910,26 +921,46 @@ static void main_gpu_lost()
 }
 
 // Starts a new copy to take over from this one: `why` is gpu (main_gpu_lost) or hang (main_hang_restart). It waits
-// for this one to end (REKODR_RESTARTED, "<pid> <why>"), and opens its window if this one's was open. Logs nothing
-// itself: a stuck main may hold the log's lock. 0 if it didn't start.
+// for this one to end (REKODR_RESTARTED, "<pid> <why>"), and opens its window if this one's was open. Calls
+// CreateProcessW itself and logs nothing (the watchdog runs it while main may hold the log's lock). 0 if it didn't
+// start.
 static DWORD main_restart_start(const wchar_t *why)
 {
-    wchar_t exe[MAX_PATH], from[48];
+    wchar_t exe[MAX_PATH], from[48], cmd[MAX_PATH + 16], dir[MAX_PATH];
     GetModuleFileNameW(0, exe, MAX_PATH);
+    wcscpy_s(dir, exe);
+    if (wchar_t *slash = wcsrchr(dir, L'\\')) *slash = 0;
+    swprintf(cmd, COUNT(cmd), L"\"%s\"%s", exe, g_app.ui.shown ? L" open" : L"");
     swprintf(from, COUNT(from), L"%lu %s", GetCurrentProcessId(), why);
     SetEnvironmentVariableW(L"REKODR_RESTARTED", from);
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
     DWORD started = 0;
-    if (!install_start(exe, g_app.ui.shown ? L"open" : L"", &started)) started = 0;
+    if (CreateProcessW(exe, cmd, 0, 0, FALSE, 0, 0, dir, &si, &pi)) {
+        AllowSetForegroundWindow(pi.dwProcessId);
+        started = pi.dwProcessId;
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
     SetEnvironmentVariableW(L"REKODR_RESTARTED", 0);
     return started;
 }
 
 // The watchdog's answer to a main thread stuck for 5 minutes (g_diag_restart), on its thread: a new copy, then this
-// one ends. The recorder goes on recording without a main, and the new copy connects to it.
+// one ends. The recorder goes on recording without a main, and the new copy connects to it. A copy that was itself
+// started this way less than 10 minutes ago stays as it is. Nothing here logs: the 15 s dump has said where main was.
 static void main_hang_restart()
 {
+    if (!main_restart_allowed(g_after_hang, g_started_ms, GetTickCount64(), MAIN_HANG_AGAIN_MS)) return;
     main_restart_start(L"hang");
     TerminateProcess(GetCurrentProcess(), 4);
+}
+
+// Quitting stops the recorder, except for a restart for a new graphics device (main_gpu_lost): the new copy takes it
+// over as it runs.
+static void main_recorder_stop()
+{
+    if (!g_gpu_restart) recorder_stop();
 }
 
 // The last word of a main that ends without "main: quitting". ExitProcess, called from anywhere (exit(), a library),
@@ -1256,7 +1287,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         {"library", library_stop},     {"automarks", automarks_stop}, {"webcam", webcam_stop},
         {"sessions", sessions_stop},   {"workerupd", workerupd_stop}, {"raw", raw_quit},
         {"gamedb", gamedb_stop},       {"r2", r2_stop},               {"update", update_stop},
-        {"backup", backup_stop},       {"telemetry", telemetry_stop}, {"recorder", recorder_stop},
+        {"backup", backup_stop},       {"telemetry", telemetry_stop}, {"recorder", main_recorder_stop},
         {"save", save_stop},
     };
     u64 quit_t0 = GetTickCount64();
@@ -1270,6 +1301,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     tray_remove(g_app.msg_hwnd);
     ReleaseMutex(single);
     if (g_gpu_restart) {
+        CloseHandle(single); // the mutex is gone before the new copy looks for it, however long this one takes to end
         DWORD started = main_restart_start(L"gpu");
         if (started) log_line("main: started again (pid %lu)", started);
         else log_line("main: couldn't start again");

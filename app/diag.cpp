@@ -463,11 +463,8 @@ static DWORD WINAPI diag_watchdog(void *)
             log_line("dump: %ls", dump.s);
             diag_report(0, L"hang");
         } break;
-        case DIAG_RESTART:
-            if (!g_diag_restart) break;
-            log_line("still stuck after %lld ms, now at:", age);
-            diag_log_thread_stack(g_diag.main_thread);
-            g_diag_restart();
+        case DIAG_RESTART: // no log line or stack walk first: they take locks a stuck main may hold
+            if (g_diag_restart) g_diag_restart();
             break;
         case DIAG_BACK:
             log_line("the main thread is responding again (stuck for %lld ms)", g_diag.beat_ms - w.since);

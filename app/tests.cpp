@@ -562,6 +562,18 @@ TEST(test_diag_watch_step)
     T(a > 0 && diag_ms() - a < 1000);
 }
 
+// A copy that took itself over (a lost graphics device, a stuck main) may do so again only once it has run for the
+// window; a copy started normally always may.
+TEST(test_main_restart_allowed)
+{
+    T(main_restart_allowed(false, 1000, 1000, MAIN_HANG_AGAIN_MS));
+    T(!main_restart_allowed(true, 1000, 1000 + 5 * 60 * 1000, MAIN_HANG_AGAIN_MS)); // stuck again at its start
+    T(main_restart_allowed(true, 1000, 1000 + MAIN_HANG_AGAIN_MS, MAIN_HANG_AGAIN_MS));
+    T(!main_restart_allowed(true, 0, MAIN_GPU_AGAIN_MS - 1, MAIN_GPU_AGAIN_MS));
+    T(main_restart_allowed(true, 0, MAIN_GPU_AGAIN_MS, MAIN_GPU_AGAIN_MS));
+    T(MAIN_HANG_AGAIN_MS > (u64)DIAG_RESTART_MS); // a copy stuck from its start never restarts twice
+}
+
 // Only the newest few dumps and report pairs are kept: older ones, and a report's .dmp twin, are deleted
 TEST(test_diag_keep_newest)
 {
