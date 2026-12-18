@@ -1,8 +1,8 @@
 // Library: the saved clips and sessions, found under <save_dir>\{Clips,Sessions}\<year>, and the player.
 //
 // Two worker threads do the slow parts: the scan (listing the folders, probing files not seen before) and the
-// thumbnails (ffmpeg makes a strip of 24 frames per file, cached under local_dir\thumbs, decoded with WIC), and the
-// unsaved sessions' posters (one frame of the buffer each, cached under thumbs\posters). They
+// thumbnails (ffmpeg makes a strip of 24 frames per file, kept in the cache's Thumbnails, decoded with WIC), and the
+// unsaved sessions' posters (one frame of the buffer each, kept in Thumbnails\posters). They
 // share only LibShared below, under its lock, and post EV_LIBRARY events; the main thread copies their results
 // into g_app.library and turns pixels into textures. The cache is keyed by a file's size and time, so a rename
 // keeps its thumbnail.
@@ -71,7 +71,7 @@ static LibShared g_lib;
 static LibItem   g_scan_items[LIB_MAX_ITEMS]; // the scan's own list (one scan runs at a time)
 
 // The library's cache: probes, card pictures, strips and previews (c-<key>.*), session posters (posters\)
-static Path lib_cache_dir() { return path_join(g_app.paths.local_dir, L"thumbs"); }
+static Path lib_cache_dir() { return cache_path(CACHE_THUMBS); }
 
 static Path lib_cache_file(const Path &cache, u64 key, const wchar_t *ext)
 {
@@ -1478,7 +1478,7 @@ static u32 *lib_card_frame(IWICImagingFactory *wic, ScrubLink *link, const LibTa
     return px;
 }
 
-// An unsaved session's poster on disk: thumbs\posters\p-<its buffer segment's start, hex>.jpg
+// An unsaved session's poster on disk: Thumbnails\posters\p-<its buffer segment's start, hex>.jpg
 static Path lib_poster_file(const Path &cache, u64 key)
 {
     wchar_t name[64];
@@ -1513,6 +1513,7 @@ static void lib_picture(IWICImagingFactory *wic, ScrubLink *link, const LibTask 
     u32 *px = 0;
     if (!r.strip && !path_exists(jpg.s)) {
         px = wic ? lib_card_frame(wic, link, t, cache, &w, &h) : 0;
+        if (px) cache_touch(lib_cache_file(cache, t.key, L".card.jpg"));
         r.pixels = px;
         r.w = w;
         r.h = h;
@@ -1521,6 +1522,7 @@ static void lib_picture(IWICImagingFactory *wic, ScrubLink *link, const LibTask 
         return;
     }
     if (lib_make_strip(t.path, t.duration, jpg) && wic) px = wic_load(wic, jpg.s, &w, &h);
+    if (px) cache_touch(jpg); // shown: the cache's trim keeps it longest
     if (!px) {
         r.failed = true;
         lib_add_result(r);
@@ -1747,10 +1749,12 @@ static Path lib_render_note_path(const LibItem &it)
     return p;
 }
 
-// Where an item's waveform is kept (wave.cpp): <save_dir>\Data\<name>.wave, beside its edit
+// Where an item's waveform is kept (wave.cpp): the cache's Waveforms\<name>.wave, named as its edit is
 static Path lib_wave_path(const LibItem &it)
 {
-    Path p = lib_edit_path(it);
+    Path edit = lib_edit_path(it);
+    const wchar_t *base = wcsrchr(edit.s, L'\\');
+    Path p = path_join(cache_path(CACHE_WAVES), base ? base + 1 : edit.s);
     wcscpy(wcsrchr(p.s, L'.'), L".wave"); // over ".rkdr"
     return p;
 }
@@ -2581,6 +2585,31 @@ static void lib_delete_job_free(LibDeleteJob *job)
     free(job);
 }
 
+// The cache's unused sweep (cache.cpp), once the library has been read and the games list is there: the art and
+// lookups of every game with clips or sessions are kept.
+static void lib_unused_sweep()
+{
+    const Library &lib = g_app.library;
+    AcquireSRWLockShared(&g_gamedb.lock);
+    bool loaded = g_gamedb.index != 0;
+    ReleaseSRWLockShared(&g_gamedb.lock);
+    if (!lib.scanned || lib.scanning || !loaded) return;
+    static char keep[LIB_MAX_ITEMS][48];
+    static char names[LIB_MAX_ITEMS][64];
+    i32 n = 0, named = 0;
+    for (i32 i = 0; i < lib.item_count; i++) {
+        const char *g = lib.items[i].info.game;
+        if (!g[0] || !strcmp(g, GAME_DESKTOP) || !strcmp(g, GAME_NOT_OURS)) continue;
+        bool seen = false;
+        for (i32 k = 0; k < named && !seen; k++) seen = !strcmp(names[k], g);
+        if (seen) continue;
+        str_set(names[named++], g);
+        GameInfo info;
+        if (gamedb_for_art(g, &info) && info.id[0]) str_set(keep[n++], info.id);
+    }
+    cache_sweep(keep, n);
+}
+
 static void library_on_event(const Event &e)
 {
     Library &lib = g_app.library;
@@ -2599,6 +2628,7 @@ static void library_on_event(const Event &e)
         lib.scanning = running;
         if (lib.folders_loaded) lib_notes_apply(false);
         lib_refilter();
+        lib_unused_sweep();
         break;
     }
     case LIB_EV_RESULTS: lib_take_results(); break;
@@ -7360,7 +7390,7 @@ static i32 tl_seg_at(const BufferIdx &b, i64 t);    // timeline.cpp
 static i32 tl_seg_after(const BufferIdx &b, i64 t); // timeline.cpp
 
 // Each unsaved session's poster: the first frame of the buffer segment at its middle. The library's workers read it
-// once into thumbs\posters (lib_poster_read), named by the segment's start, so after a relaunch it comes
+// once into Thumbnails\posters (lib_poster_read), named by the segment's start, so after a relaunch it comes
 // from the file without the buffer's index or ffmpeg. The textures of the ones shown lately are kept here. While
 // Clips is shown, the first ones are read ahead, so Sessions has them at once. A poster goes, its file too, once no
 // unsaved session shows it: its session saved, or its footage pruned from the buffer.
@@ -7398,6 +7428,14 @@ static bool lib_poster_on_disk(u64 key)
 {
     lib_poster_disk_list();
     return bsearch(&key, g_poster_disk, g_poster_disk_n, sizeof key, lib_u64_cmp) != 0;
+}
+
+// The cache was cleared or moved (cache.cpp): the posters are listed again, and the thumbnails made again as
+// they're shown.
+static void library_cache_cleared()
+{
+    g_poster_disk_n = -1;
+    library_rescan();
 }
 
 static void lib_poster_disk_add(u64 key)

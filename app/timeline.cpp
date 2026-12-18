@@ -386,7 +386,7 @@ static void tl_make_rows()
 }
 
 static void tl_runs_take(const BufferIdx &b);
-static void tl_colours_take(const BufferIdx &b, const Path &dir);
+static void tl_colours_take(const BufferIdx &b);
 static void tl_col_bg_tick(bool strip_shown);
 static void tl_peak_sums_take(const BufferIdx &b);
 static void tl_drawn_free();
@@ -411,7 +411,7 @@ static void tl_take_index(i64 ms)
                  ms, fresh->seg_count, fresh->run_count, fresh->stream_count, fresh->activity_count);
     }
     tl_runs_take(*fresh);
-    tl_colours_take(*fresh, dir);
+    tl_colours_take(*fresh);
     tl_peak_sums_take(*fresh);
     tl.idx = fresh;
     tl.loaded = true;
@@ -1762,7 +1762,7 @@ static void tl_erase_dialog()
                         0, 0, false, ICON_DELETE "  Delete for good", KIT_DANGER);
     bool close = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape) || !has_sel;
     if (b == 1 && has_sel) {
-        Path posters = path_join(path_join(g_app.paths.local_dir, L"thumbs"), L"posters");
+        Path posters = path_join(cache_path(CACHE_THUMBS), L"posters");
         tl_play_stop();
         tl_play_close(); // it reads this footage
         if (erase_start(g_app.config.buffer_dir, posters, tl.sel_in, tl.sel_out)) {
@@ -3170,8 +3170,9 @@ static void tl_runs_take(const BufferIdx &b)
 
 // ---------------------------------------------------------------------------------------------------------------
 // The video row's colour strip: each segment's most prominent colour (its first keyframe's, media_colour), drawn as a
-// gradient on the time grid. Colours are kept in colours.bin in each run's folder: TL_COL_FILE, then 8 bytes a segment
-// by its number (v_00012.mkv's at 100), so they go with the run and each is read once. A file made by another pick
+// gradient on the time grid. Colours are kept in the cache's Timeline colours, a file a run, <run>.bin (tl_col_bin):
+// TL_COL_FILE, then 8 bytes a segment by its number (v_00012.mkv's at 100), so each is read once; a run's file goes
+// once the run is gone from the buffer. A file made by another pick
 // is emptied the first time it's read, so its run is read again once. While the strip is drawn, EXPORT_COLOURS_MAX
 // segments at a time that have none yet are read: those in view first, oldest first, then the rest of the buffer from
 // the newest back, by two idle export workers side by side. Each colour is taken as it comes. Those that come in for
@@ -3179,10 +3180,10 @@ static void tl_runs_take(const BufferIdx &b)
 // (tl_col_bg_*) reads the colours of the segments the recorder finishes, so the strip is ready when the Timeline opens.
 
 static const u32 TL_COL_NONE = EXPORT_COLOUR_NONE; // a segment with no picture to give: kept, so not asked again
-static const u32 TL_COL_FILE = 0x434c0005;  // colours.bin's first 4 bytes: how its colours were read (media_colours)
+static const u32 TL_COL_FILE = 0x434c0005;  // a colours file's first 4 bytes: how its colours were read (media_colours)
 
 struct TlColRun {
-    Path dir;      // the run's folder
+    Path bin;      // the run's colours file (tl_col_bin)
     u32 (*c)[2];   // by segment number: its prominent colour (0 not read yet, TL_COL_NONE, else 0xff000000 |
     i32  n;        // 0xRRGGBB) and its average
 };
@@ -3291,14 +3292,23 @@ static bool      g_tl_col_taken[EXPORT_COLOURS_MAX]; // answers taken so far
 static u64       g_tl_col_asked_ms;          // when the batch was asked for
 static u64       g_tl_col_wait_until;        // after a worker that failed
 
-// A segment's colours into colours.bin at `bin` by its number, unless it couldn't be read now (0): that one is asked
-// for again when Rekodr next starts. tl_col_write: the strip's answer `i`.
+// A segment's colours into its run's colours file `bin` by its number, unless it couldn't be read now (0): that one is
+// asked for again when Rekodr next starts. tl_col_write: the strip's answer `i`.
 static void tl_col_put(const Path &bin, i32 num, u32 c, u32 avg)
 {
     if (!c) return;
     u32 both[2] = {c, avg};
-    HANDLE h = CreateFileW(bin.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
-                           OPEN_ALWAYS, 0, 0);
+    auto open = [&] {
+        return CreateFileW(bin.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_ALWAYS,
+                           0, 0);
+    };
+    HANDLE h = open();
+    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PATH_NOT_FOUND) { // the cache was cleared or moved
+        Path dir = bin;
+        if (wchar_t *slash = wcsrchr(dir.s, L'\\')) *slash = 0;
+        SHCreateDirectoryExW(0, dir.s, 0);
+        h = open();
+    }
     if (h != INVALID_HANDLE_VALUE) {
         DWORD wrote;
         if (GetLastError() != ERROR_ALREADY_EXISTS) WriteFile(h, &TL_COL_FILE, 4, &wrote, 0); // made here
@@ -3317,7 +3327,7 @@ static void tl_col_write(i32 i, u32 c, u32 avg)
     tl_col_put(bin, num, c, avg);
 }
 
-// Each answer as the worker gives it: written to colours.bin (tl_col_write), then handed to main
+// Each answer as the worker gives it: written to its run's file (tl_col_write), then handed to main
 static void tl_col_answer(i32 i, u32 c, u32 avg, void *)
 {
     tl_col_write(i, c, avg);
@@ -3381,11 +3391,19 @@ static DWORD WINAPI tl_col_thread(void *)
     }
 }
 
-// The colours.bin of the run at `dir` (emptied when another pick made it), by segment number: put in r->c and r->n
-static void tl_col_read(const Path &dir, TlColRun *r)
+// A run's colours file: Timeline colours\<run>.bin. Any thread.
+static Path tl_col_bin(const wchar_t *run)
+{
+    wchar_t name[80];
+    swprintf(name, COUNT(name), L"%s.bin", run);
+    return path_join(cache_path(CACHE_COLOURS), name);
+}
+
+// A run's colours file `bin` (emptied when another pick made it), by segment number: put in r->c and r->n
+static void tl_col_read(const Path &bin, TlColRun *r)
 {
     r->c = 0, r->n = 0;
-    HANDLE h = CreateFileW(path_join(dir, L"colours.bin").s, GENERIC_READ | GENERIC_WRITE,
+    HANDLE h = CreateFileW(bin.s, GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
     if (h == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER size = {};
@@ -3408,29 +3426,29 @@ static void tl_col_read(const Path &dir, TlColRun *r)
     CloseHandle(h);
 }
 
-// The run at `dir`, its colours.bin read the first time
-static i32 tl_col_run(const Path &dir)
+// The run whose colours file is `bin`, read the first time
+static i32 tl_col_run(const Path &bin)
 {
     for (i32 i = 0; i < g_tl_col_run_n; i++)
-        if (!_wcsicmp(g_tl_col_runs[i].dir.s, dir.s)) return i;
+        if (!_wcsicmp(g_tl_col_runs[i].bin.s, bin.s)) return i;
     TlColRun *grown = (TlColRun *)realloc(g_tl_col_runs, sizeof *grown * (g_tl_col_run_n + 1));
     if (!grown) return -1;
     g_tl_col_runs = grown;
     TlColRun &r = g_tl_col_runs[g_tl_col_run_n];
     r = {};
-    r.dir = dir;
-    tl_col_read(dir, &r);
+    r.bin = bin;
+    tl_col_read(bin, &r);
     return g_tl_col_run_n++;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // The background fill: while the strip isn't on screen, a thread of its own reads the colours of the buffer's
 // finished segments that have none yet, so the strip is ready when the Timeline opens. Every TL_COL_BG_MS it looks
-// through the video runs' list.csv and colours.bin (a run found complete is passed over until its list.csv grows)
+// through the video runs' list.csv and colours files (a run found complete is passed over until its list.csv grows)
 // and reads up to TL_COL_BG_MAX of them, the newest first, in one idle export worker (as the strip's), each into
-// colours.bin as it comes. While some are left it goes on after TL_COL_BG_MORE_MS, or after four times as long as
-// the batch took if that's longer, so a long buffer never takes more than a fifth of a core. The strip's own reading
-// waits while it works, and the strip reads the runs' colours.bin again after it wrote to them.
+// its run's colours file as it comes. While some are left it goes on after TL_COL_BG_MORE_MS, or after four times as
+// long as the batch took if that's longer, so a long buffer never takes more than a fifth of a core. The strip's own reading
+// waits while it works, and the strip reads the runs' colours files again after it wrote to them.
 static const u64 TL_COL_BG_MS = 20000, TL_COL_BG_MORE_MS = 2000, TL_COL_BG_FIRST_MS = 10000;
 enum { TL_COL_BG_MAX = 16, TL_COL_BG_RUNS = 256 };
 
@@ -3494,7 +3512,8 @@ static DWORD WINAPI tl_col_bg_thread(void *)
             for (i32 d = 0; d < done_n && !known; d++) known = !wcscmp(done[d].name, runs[r]) && done[d].list == list;
             if (known) continue;
             TlColRun have = {};
-            tl_col_read(dir, &have);
+            Path bin = tl_col_bin(runs[r]);
+            tl_col_read(bin, &have);
             i32 nl = list_read(dir, lines, cap), left = 0;
             u64 run_key = fnv64(runs[r], wcslen(runs[r]) * sizeof(wchar_t));
             for (i32 i = nl - 1; i >= 0; i--) { // the newest first
@@ -3510,7 +3529,7 @@ static DWORD WINAPI tl_col_bg_thread(void *)
                 }
                 wchar_t name[32];
                 utf8_to_wide(lines[i].name, name, COUNT(name));
-                files[n] = path_join(dir, name), bins[n] = path_join(dir, L"colours.bin");
+                files[n] = path_join(dir, name), bins[n] = bin;
                 keys[n] = run_key ^ (u64)num, nums[n++] = num, left++;
             }
             free(have.c);
@@ -3595,9 +3614,33 @@ static void tl_col_set(TlColRun &r, i32 num, u32 c, u32 avg)
     r.c[num][0] = c, r.c[num][1] = avg;
 }
 
-// Fills g_tl_seg_col and g_tl_seg_avg for `b`, read from `dir`
-static void tl_colours_take(const BufferIdx &b, const Path &dir)
+// Deletes the colours files of runs no longer in the buffer `b`, when its runs have changed
+static void tl_col_sweep(const BufferIdx &b)
 {
+    static i32 swept_runs = -1;
+    if (!b.run_count || b.run_count == swept_runs) return;
+    swept_runs = b.run_count;
+    Path dir = cache_path(CACHE_COLOURS);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(dir, L"*.bin").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    i32 gone = 0;
+    do {
+        char name[MAX_PATH * 3];
+        wide_to_utf8(fd.cFileName, name, sizeof name);
+        name[strlen(name) - 4] = 0; // the run, without ".bin"
+        bool live = false;
+        for (i32 k = 0; k < b.run_count && !live; k++) live = !strcmp(b.runs[k].name, name);
+        if (!live && DeleteFileW(path_join(dir, fd.cFileName).s)) gone++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (gone) DEV_LOG("timeline: %d runs' colours went with their footage", gone);
+}
+
+// Fills g_tl_seg_col and g_tl_seg_avg for `b`
+static void tl_colours_take(const BufferIdx &b)
+{
+    tl_col_sweep(b);
     LONG wrote = g_tl_colbg.wrote;
     if (wrote != g_tl_col_bg_seen && !g_tl_col_asked_n) { // the background fill wrote to the runs: read again
         for (i32 i = 0; i < g_tl_col_run_n; i++) free(g_tl_col_runs[i].c);
@@ -3619,7 +3662,7 @@ static void tl_colours_take(const BufferIdx &b, const Path &dir)
         const VideoRun &run = b.runs[k];
         wchar_t name[64];
         utf8_to_wide(run.name, name, COUNT(name));
-        i32 ri = run.seg_count ? tl_col_run(path_join(path_join(dir, L"video"), name)) : -1;
+        i32 ri = run.seg_count ? tl_col_run(tl_col_bin(name)) : -1;
         for (i32 i = run.first_seg; i < run.first_seg + run.seg_count && i < b.seg_count; i++) {
             const char *d = b.segs[i].name;
             while (*d && (*d < '0' || *d > '9')) d++;
@@ -3636,7 +3679,7 @@ static void tl_colours_want(const TlCanvas &c)
     Timeline &tl = g_app.timeline;
     if (!tl.idx || !g_tl_seg_col || tl_col_bg_working()) return; // the strip waits for the background fill
     const BufferIdx &b = *tl.idx;
-    if (!g_tl_col_asked_n && g_tl_colbg.wrote != g_tl_col_bg_seen) tl_colours_take(b, tl.idx_dir);
+    if (!g_tl_col_asked_n && g_tl_colbg.wrote != g_tl_col_bg_seen) tl_colours_take(b);
     if (g_tl_col_asked_n) {
         AcquireSRWLockExclusive(&g_tl.lock);
         bool done = g_tl_colw.done, ok = g_tl_colw.ok;
@@ -3668,7 +3711,7 @@ static void tl_colours_want(const TlCanvas &c)
                 took ? g_tl_col_asked_n * 1000.0 / took : 0.0);
         g_tl_col_asked_n = 0;
         if (!ok) g_tl_col_wait_until = GetTickCount64() + 10000;
-        tl_colours_take(b, tl.idx_dir);
+        tl_colours_take(b);
     }
     if (GetTickCount64() < g_tl_col_wait_until) return;
     i32 pick[EXPORT_COLOURS_MAX], n = 0;
@@ -3686,10 +3729,9 @@ static void tl_colours_want(const TlCanvas &c)
         g_tl_col_pick[k] = pick[k];
         wchar_t name[64];
         utf8_to_wide(b.runs[seg.run].name, name, COUNT(name));
-        Path dir = path_join(path_join(tl.idx_dir, L"video"), name);
-        g_tl_colw.bins[k] = path_join(dir, L"colours.bin");
+        g_tl_colw.bins[k] = tl_col_bin(name);
         g_tl_colw.num[k] = g_tl_seg_num[pick[k]];
-        g_tl_col_asked[k] = tl_col_run(dir);
+        g_tl_col_asked[k] = tl_col_run(g_tl_colw.bins[k]);
         g_tl_col_asked_us[k] = seg.start_us;
         g_tl_col_asked_end[k] = seg.end_us;
         g_tl_seg_col[pick[k]] = TL_COL_NONE; // asked: not again until it's back

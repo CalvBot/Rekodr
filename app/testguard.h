@@ -3,7 +3,7 @@
 // with the calls that led to it, and counted as a failed check. The real folders are found once at the start
 // (tg_init), before tests.exe makes its own home:
 //   - %APPDATA%\Rekodr, %LOCALAPPDATA%\Rekodr, %LOCALAPPDATA%\Programs\Rekodr, %TEMP%\Rekodr, <Videos>\Rekodr
-//   - the buffer_dir and save_dir in the real settings.txt, and every folder in the real buffers.txt
+//   - the buffer_dir, save_dir and cache_dir in the real settings.txt, and every folder in the real buffers.txt
 //   - <drive>:\Rekodr on every fixed or removable drive
 // Reading is never refused. FFmpeg's own writes and child processes are outside it.
 
@@ -87,9 +87,9 @@ static void tg_init()
     wchar_t *roaming = 0, *local = 0;
     SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, 0, &roaming);
     SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, 0, &local);
-    const char *keys[] = {"buffer_dir", "save_dir"};
+    const char *keys[] = {"buffer_dir", "save_dir", "cache_dir"};
     swprintf(p, MAX_PATH, L"%s\\Rekodr\\settings.txt", roaming ? roaming : L"");
-    if (roaming) tg_add_from_file(p, keys, 2);
+    if (roaming) tg_add_from_file(p, keys, 3);
     swprintf(p, MAX_PATH, L"%s\\Rekodr\\buffers.txt", local ? local : L"");
     if (local) tg_add_from_file(p, 0, 0);
     CoTaskMemFree(roaming);

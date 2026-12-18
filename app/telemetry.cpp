@@ -507,7 +507,7 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
                  wcscmp(c.sounds[i].own.s, d.sounds[i].own.s);
     flag("save_dir_changed", _wcsicmp(c.save_dir.s, d.save_dir.s) != 0);
     flag("buffer_dir_changed", _wcsicmp(c.buffer_dir.s, d.buffer_dir.s) != 0);
-    flag("play_dir_changed", _wcsicmp(c.play_dir.s, d.play_dir.s) != 0);
+    flag("cache_dir_changed", _wcsicmp(c.cache_dir.s, d.cache_dir.s) != 0);
     flag("backup_dir_set", c.backup_dir.s[0] != 0);
     flag("discord_dir_changed", _wcsicmp(c.discord_dir.s, d.discord_dir.s) != 0);
     flag("watch_dirs_changed", watch);

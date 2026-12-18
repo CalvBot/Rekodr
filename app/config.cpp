@@ -254,7 +254,6 @@ static void paths_init(Paths *p)
     p->local_dir = local_dir_from_env();
     if (GetEnvironmentVariableW(L"REKODR_HOME", home, MAX_PATH) && home[0]) {
         swprintf(p->config_dir.s, MAX_PATH, L"%s\\config", home);
-        swprintf(p->share_dir.s, MAX_PATH, L"%s\\share", home);
         swprintf(p->link_dir.s, MAX_PATH, L"%s\\link", home);
     } else {
         test_home_needed();
@@ -264,7 +263,6 @@ static void paths_init(Paths *p)
         CoTaskMemFree(roaming);
         wchar_t temp[MAX_PATH];
         GetTempPathW(MAX_PATH, temp); // ends in a backslash
-        swprintf(p->share_dir.s, MAX_PATH, L"%s" APP_NAME L"\\share", temp);
         swprintf(p->link_dir.s, MAX_PATH, L"%s" APP_NAME L"\\link", temp);
     }
     p->settings = path_join(p->config_dir, L"settings.txt");
@@ -425,7 +423,7 @@ static void config_defaults(Config *c, const Paths &paths)
     *c = {};
     c->save_dir = config_default_save_dir();
     c->buffer_dir = config_buffer_in(c->save_dir, paths);
-    c->play_dir = paths.local_dir;
+    c->cache_dir = path_join(paths.local_dir, L"cache");
     c->watch_count = watch_found(c->watch_dirs, 0, WATCH_MAX);
     const KNOWNFOLDERID *discord_in[] = {&FOLDERID_Videos, &FOLDERID_Documents};
     for (const KNOWNFOLDERID *id : discord_in) {
@@ -1210,7 +1208,7 @@ static void config_set(Config *c, const char *key, char *value)
 
     if (!strcmp(key, "save_dir")) path(&c->save_dir);
     else if (!strcmp(key, "buffer_dir")) path(&c->buffer_dir);
-    else if (!strcmp(key, "play_dir")) path(&c->play_dir);
+    else if (!strcmp(key, "cache_dir")) path(&c->cache_dir);
     else if (!strcmp(key, "projects_dir")) path(&c->projects_dir);
     else if (!strcmp(key, "discord_dir")) {
         path(&c->discord_dir);
@@ -1646,7 +1644,7 @@ static void config_write(const Config &c, FILE *f)
     fprintf(f, "# " APP_NAME " settings. Options writes this file; it's safe to edit while " APP_NAME " is closed.\n\n");
     path("save_dir", c.save_dir);
     path("buffer_dir", c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir);
-    path("play_dir", c.play_dir);
+    path("cache_dir", c.cache_dir);
     if (c.projects_dir.s[0]) path("projects_dir", c.projects_dir);
     boolean("backup_on", c.backup_on);
     path("backup_dir", c.backup_dir);

@@ -33,7 +33,7 @@ struct McClues {
 
 // A jar's fingerprints: its SHA-1, and CurseForge's fingerprint (MurmurHash2, seed 1, over its bytes without 9, 10,
 // 13 and 32), the two the mod sites look files up by. Each jar is read once, on a worker, and its fingerprints are
-// kept in <local_dir>\gamedb\modhash.tsv by a hash of its path, its size and its time, so the file holds no path:
+// kept in the cache's Game lookups\modhash.tsv by a hash of its path, its size and its time, so the file holds no path:
 // "<key> <size> <time> <sha1> <fp>" a line, sha1 "-" for a jar that couldn't be read.
 struct McHash {
     u64 key, size, time;
@@ -123,7 +123,7 @@ static void mc_hash_load()
 {
     if (g_mch.loaded) return;
     g_mch.loaded = true;
-    if (!g_app.paths.local_dir.s[0]) return;
+    if (!g_app.config.cache_dir.s[0]) return;
     FILE *f = _wfopen(mc_hash_path().s, L"rb");
     if (!f) return;
     char line[200], sha1[48];
@@ -144,7 +144,7 @@ static void mc_hash_load()
 static DWORD WINAPI mc_hash_thread(void *)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    if (g_app.paths.local_dir.s[0]) SHCreateDirectoryExW(0, gamedb_dir().s, 0);
+    if (g_app.config.cache_dir.s[0]) SHCreateDirectoryExW(0, gamedb_dir().s, 0);
     for (;;) {
         AcquireSRWLockExclusive(&g_mch.lock);
         if (!g_mch.todo_count) {
@@ -162,7 +162,7 @@ static DWORD WINAPI mc_hash_thread(void *)
         g_mch.have[g_mch.count++] = h;
         g_mch.todo[0] = g_mch.todo[--g_mch.todo_count];
         ReleaseSRWLockExclusive(&g_mch.lock);
-        if (g_app.paths.local_dir.s[0]) {
+        if (g_app.config.cache_dir.s[0]) {
             FILE *f = _wfopen(mc_hash_path().s, full ? L"wb" : L"ab");
             if (f) {
                 fprintf(f, "%016llx %llu %llu %s %u\n", (unsigned long long)h.key, (unsigned long long)h.size,

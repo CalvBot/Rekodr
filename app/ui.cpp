@@ -2824,6 +2824,10 @@ static void help_window()
             {"PCs sharing", "Every PC sharing to the account is listed in Options; drop one there"},
             {"Your servers", "Upload servers of your own, added from a .sxcu file"},
         };
+        static const HelpRow folders[] = {
+            {"Cache folder", "Thumbnails, waveforms, Timeline colours and game art. Safe to delete: Rekodr makes them again"},
+            {"Data folder", "In the save folder: edits, layers and render notes. Keep it with the clips"},
+        };
         static const HelpRow popups[] = {
             {"Popups", "Click a monitor, then a corner: where they show"},
             {"Other place in games", "A monitor and corner of their own while a game is in front"},
@@ -2888,6 +2892,7 @@ static void help_window()
             {"EDITOR", editor, COUNT(editor)},
             {"SHARING", sharing, COUNT(sharing)},
             {"POPUPS", popups, COUNT(popups)},
+            {"FOLDERS", folders, COUNT(folders)},
         };
         i32 n = COUNT(all), col_of[COUNT(all)], total = 0;
         for (i32 i = 0; i < n; i++) total += all[i].count ? all[i].count + 3 : 0; // a heading is about three rows

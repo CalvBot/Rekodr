@@ -275,7 +275,7 @@ struct Config {
     Path buffer_dir;   // the rolling buffer, the folder in use (config_buffer_follow)
     Path buffer_want;  // the Buffer folder setting while its drive is missing; empty while buffer_dir is it
     Path projects_dir; // exports for other editors (projects.cpp); "" = <save_dir>\Projects
-    Path play_dir;     // the Advanced editor's webcam copies (cam-*.mp4); the local folder unless moved elsewhere
+    Path cache_dir;    // the cache folder (cache.cpp): <local>\cache unless moved elsewhere
     bool backup_on;       // keep a copy of clips in backup_dir (backup.cpp)
     Path backup_dir;      // another drive or a NAS folder; "" = none chosen
     bool backup_sessions; // sessions too, not only clips
@@ -403,7 +403,7 @@ struct Config {
                            // by its id ("classic")
     f32 folder_warn_gb;  // the Library warns once its clips and sessions hold more than this; 0 = never. Nothing
                          // is deleted (500)
-    f32 share_keep_days; // share copies older than this are cleared from %TEMP%\Rekodr\share (7)
+    f32 share_keep_days; // share copies older than this are cleared from the cache's Share copies (7)
     i32 wave_ms;         // Waveform detail: a waveform value's span in ms, one of WAVE_MS_CHOICES (1)
 
     bool tooltips;     // hovering a control shows what it does and its key (asked in the first-run setup)
@@ -459,8 +459,8 @@ struct Config {
 };
 
 // The save folder: <save_dir>\Clips\<year> (with Source\ in it for rendered clips' originals),
-// <save_dir>\Sessions\<year>, and <save_dir>\Data for edits, layers, render notes, session records and Rendering.
-// The year is the year the footage starts in.
+// <save_dir>\Sessions\<year>, and <save_dir>\Data for edits, layers, render notes, session records and Rendering:
+// only what can't be made again. The year is the year the footage starts in.
 static inline Path save_clips_dir(const Path &root, i32 year)
 { Path p; swprintf(p.s, MAX_PATH, L"%s\\Clips\\%d", root.s, year); return p; }
 static inline Path save_source_dir(const Path &root, i32 year)
@@ -468,6 +468,16 @@ static inline Path save_source_dir(const Path &root, i32 year)
 static inline Path save_sessions_dir(const Path &root, i32 year)
 { Path p; swprintf(p.s, MAX_PATH, L"%s\\Sessions\\%d", root.s, year); return p; }
 static inline Path save_data_dir(const Path &root) { return path_join(root, L"Data"); }
+
+// The cache folder's kinds, a folder each, named for what's in it (cache.cpp)
+enum CacheKind {
+    CACHE_THUMBS, CACHE_WAVES, CACHE_COLOURS, CACHE_ART, CACHE_LOOKUPS, CACHE_WEBCAM, CACHE_UPDATES, CACHE_SHARES,
+    CACHE_KINDS
+};
+static const wchar_t *const CACHE_NAMES[CACHE_KINDS] = {
+    L"Thumbnails", L"Waveforms", L"Timeline colours", L"Game art", L"Game lookups", L"Webcam copies", L"Updates",
+    L"Share copies"};
+static inline Path cache_kind_dir(const Path &cache, CacheKind k) { return path_join(cache, CACHE_NAMES[k]); }
 
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -983,9 +993,8 @@ struct Saving {
 
 struct Paths {
     Path config_dir; // %APPDATA%\Rekodr (or %REKODR_HOME%\config)
-    Path local_dir;  // %LOCALAPPDATA%\Rekodr (or %REKODR_HOME%\local): log, thumbnail cache
+    Path local_dir;  // %LOCALAPPDATA%\Rekodr (or %REKODR_HOME%\local): logs, state, the cache unless moved
     Path settings;   // config_dir\settings.txt
-    Path share_dir;  // %TEMP%\Rekodr\share
     Path link_dir;   // %TEMP%\Rekodr\link: copies made for a link, until they're uploaded
 };
 

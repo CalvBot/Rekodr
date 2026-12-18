@@ -7,8 +7,9 @@
 // It's measured in chunks of WAVE_CHUNK slices (10 s at 1 ms): the part on screen first, then outwards from it, by a
 // few export workers at once, each reading a run of up to 30 chunks of every track (each to mono at 8 kHz, padded so a
 // short one doesn't end the others, merged one track per channel, raw 16-bit samples on its stdout). So a long
-// session's waveform pops in where you're looking rather than from the start. The measure is kept with the clip, in
-// Data\<name>.wave (lib_wave_path): it lives as long as the clip, and goes, or is renamed, with it.
+// session's waveform pops in where you're looking rather than from the start. The measure is kept in the cache's
+// Waveforms\<name>.wave (lib_wave_path): it goes, or is renamed, with the clip, and goes on its own once it hasn't been
+// opened for CACHE_UNUSED_DAYS (cache.cpp).
 //
 // A saved clip or session is measured once its save finishes (wave_after_save): one file at a time, in save order,
 // by one export worker at idle priority, so the editor finds it ready. A file being measured is measured once: the
@@ -415,12 +416,16 @@ static DWORD WINAPI wave_worker(void *arg)
 static DWORD WINAPI wave_thread(void *arg)
 {
     WaveData *w = (WaveData *)arg;
+    cache_touch(w->file); // opened: kept another CACHE_UNUSED_DAYS (cache.cpp)
     if (!(w->flags & WAVE_AGAIN) && wave_load(w)) {
         InterlockedExchange(&w->state, 1);
         ui_wake();
         wave_release(w);
         return 0;
     }
+    Path dir = w->file;
+    if (wchar_t *slash = wcsrchr(dir.s, L'\\')) *slash = 0;
+    SHCreateDirectoryExW(0, dir.s, 0);
     if (!wave_clear(w)) {
         log_line("waveform: couldn't make %ls (error %lu)", w->file.s, GetLastError());
         InterlockedExchange(&w->state, 2);
@@ -622,7 +627,8 @@ static DWORD WINAPI wave_queue_thread(void *)
     }
 }
 
-// A clip or session (`path`, UTF-8) was saved: measure its waveform into Data\<name>.wave, after the ones before it.
+// A clip or session (`path`, UTF-8) was saved: measure its waveform into the cache's Waveforms\<name>.wave, after the
+// ones before it.
 static void wave_after_save(const char *path)
 {
     if (!g_app.config.save_dir.s[0]) return;
@@ -632,7 +638,7 @@ static void wave_after_save(const char *path)
     swprintf(stem, COUNT(stem), L"%s", name ? name + 1 : src);
     if (wchar_t *dot = wcsrchr(stem, L'.')) *dot = 0;
     Path file = {};
-    swprintf(file.s, MAX_PATH, L"%s\\%s.wave", save_data_dir(g_app.config.save_dir).s, stem);
+    swprintf(file.s, MAX_PATH, L"%s\\%s.wave", cache_path(CACHE_WAVES).s, stem);
     AcquireSRWLockExclusive(&g_wave_queue.lock);
     bool start = false;
     if (g_wave_queue.count < COUNT(g_wave_queue.src)) {
@@ -704,44 +710,4 @@ static bool wave_peak(WaveData *w, i32 lane, f64 t0, f64 t1, f32 *out)
     f32 v = m / 255.f;
     *out = v * v;
     return true;
-}
-
-// The audio previews in thumbs (w*.bin): how many, and their size.
-static void wave_cache_stats(i32 *files, u64 *bytes)
-{
-    *files = 0;
-    *bytes = 0;
-    Path pat = path_join(path_join(g_app.paths.local_dir, L"thumbs"), L"w*.bin");
-    WIN32_FIND_DATAW fd;
-    HANDLE f = FindFirstFileW(pat.s, &fd);
-    if (f == INVALID_HANDLE_VALUE) return;
-    do {
-        (*files)++;
-        *bytes += ((u64)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-    } while (FindNextFileW(f, &fd));
-    FindClose(f);
-}
-
-// Cached waveforms not opened in this long are deleted when the editor opens a file
-static const f64 WAVE_KEEP_DAYS = 30;
-
-// Deletes the audio previews in thumbs not used in `days` (all of them when days <= 0). Returns how many went.
-static i32 wave_cache_clear(f64 days)
-{
-    Path dir = path_join(g_app.paths.local_dir, L"thumbs");
-    Path pat = path_join(dir, L"w*.bin");
-    FILETIME now_ft;
-    GetSystemTimeAsFileTime(&now_ft);
-    u64 now = ((u64)now_ft.dwHighDateTime << 32) | now_ft.dwLowDateTime;
-    WIN32_FIND_DATAW fd;
-    HANDLE f = FindFirstFileW(pat.s, &fd);
-    if (f == INVALID_HANDLE_VALUE) return 0;
-    i32 n = 0;
-    do {
-        u64 t = ((u64)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
-        if (days > 0 && now - t < (u64)(days * 864000000000.0)) continue;
-        if (DeleteFileW(path_join(dir, fd.cFileName).s)) n++;
-    } while (FindNextFileW(f, &fd));
-    FindClose(f);
-    return n;
 }

@@ -1020,7 +1020,7 @@ static u32 share_start(ShareKind kind, const wchar_t *path, const MediaInfo &m, 
         wcsncpy(e.src.s, path, MAX_PATH - 1);
         e.info = m;
         if (edit) e.edit = *edit;
-        e.out_dir = g_app.paths.share_dir;
+        e.out_dir = cache_path(CACHE_SHARES);
         str_set(e.stem, j.name);
         clean_name(e.stem);
         if (!e.stem[0]) str_set(e.stem, "clip");
@@ -1121,7 +1121,7 @@ static u32 share_start_range(i64 from, i64 to, const Path &buffer, const MediaIn
     static EditJob e;
     e = {};
     if (edit) e.edit = *edit;
-    e.out_dir = link ? g_app.paths.link_dir : g_app.paths.share_dir;
+    e.out_dir = link ? g_app.paths.link_dir : cache_path(CACHE_SHARES);
     e.aim_bytes = a.aim;
     e.limit_bytes = a.limit;
     e.quiet = true;

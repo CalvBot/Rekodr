@@ -1816,8 +1816,8 @@ static const UitStep UIT_MIC_MENU[] = {
     {UIT_END},
 };
 // The colour strip of footage the copy recorded with the Timeline closed, on the newest 2 minutes: it shows at once,
-// its colours read by the background fill (uitest.ps1 colours-bg checks colours.bin before and the strip's own
-// reading after)
+// its colours read by the background fill (uitest.ps1 colours-bg checks its run's colours file before and the
+// strip's own reading after)
 static const UitStep UIT_COLOURS_BG[] = {
     {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
     {UIT_DO, 0, 0, 0, 0, uit_view_close},
@@ -1992,12 +1992,12 @@ static const UitStep UIT_MENUS[] = {
 // Deleting a card's clip, from a fresh Library and just after it played: it needs two clips
 static i32 g_uit_cards, g_uit_cached;
 
-// The files in the library's cache (thumbs\c-<key>.*), and whether each is of a listed card (its key, or its file's
+// The files in the library's cache (Thumbnails\c-<key>.*), and whether each is of a listed card (its key, or its file's
 // size and time)
 static i32 uit_cached(bool *all_listed)
 {
     const Library &lib = g_app.library;
-    Path dir = path_join(g_app.paths.local_dir, L"thumbs");
+    Path dir = cache_path(CACHE_THUMBS);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(path_join(dir, L"c-*").s, &fd);
     i32 n = 0;

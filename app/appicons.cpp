@@ -499,7 +499,7 @@ static ID3D11ShaderResourceView *game_db_cover(const char *name, i32 *w, i32 *h,
 
 // Box art picked by hand for the cards of Options > Auto markers, Steam achievements too: SteamGridDB grids
 // (600 x 900), the main one first, then two backups taken in turn when the one before can't be had. Fetched from
-// SteamGridDB's own address by a worker thread, once a start, into gamedb\art\grid-<file>; one fetched before is used
+// SteamGridDB's own address by a worker thread, once a start, into Game art\grid-<file>; one fetched before is used
 // as it is.
 struct FixedCover { const char *game; const char *grid[3]; };
 static const FixedCover g_fixed_covers[] = {
@@ -535,8 +535,8 @@ static struct {
 static Path fixed_cover_file(const char *grid)
 {
     wchar_t name[96];
-    swprintf(name, COUNT(name), L"art\\grid-%hs", grid);
-    return path_join(gamedb_dir(), name);
+    swprintf(name, COUNT(name), L"grid-%hs", grid);
+    return path_join(gamedb_art_dir(), name);
 }
 
 static DWORD WINAPI fixed_covers_worker(void *)
@@ -594,7 +594,7 @@ static ID3D11ShaderResourceView *game_fixed_cover(const char *name, i32 *w, i32 
 // parts reach black and white. Stretched over the window, drawing it smooths between the texels. Its colour, shrunk
 // and blurred the same, is kept beside it for the toasts, which show some of it (g_art_look.toast_colour); the window
 // is grey. A worker thread makes one for every game whose art is there, at start and as art arrives, the Library's
-// games first, and keeps it in local_dir\arttex\<game id>.grey, so a later start only reads it back.
+// games first, and keeps it in the cache's Game art\Grey\<game id>.grey, so a later start only reads it back.
 struct ArtLook {
     i32 w;          // texels across
     f32 blur;       // Gaussian sigma, in texels
@@ -630,8 +630,10 @@ static struct {
     u64     games_hash; // of the Library's games last asked for
     bool    dirty;      // the games list or art changed: ask again
     bool    sweep;      // under the lock: the worker is to look through every game's art
-    Path    art_dir, cache_dir;
 } g_art_worker;
+
+// Where the grey pictures are kept: Game art\Grey
+static Path art_grey_dir() { return path_join(gamedb_art_dir(), L"Grey"); }
 
 // The look's key, kept in each cached file: a file made with another look is made again.
 static u32 art_look_key() { return (u32)g_art_look.w * 1000u + (u32)(g_art_look.blur * 100.0f + 0.5f); }
@@ -746,14 +748,14 @@ static bool art_grey_cached(IWICImagingFactory *wic, const Path &art, const Path
 
 static DWORD WINAPI art_worker(void *)
 {
-    gamedb_dirs_make();
-    CreateDirectoryW(g_art_worker.cache_dir.s, 0);
     CoInitializeEx(0, COINIT_MULTITHREADED);
     IWICImagingFactory *wic = 0;
     CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
     static u8 pic[ART_PLANES * ART_W_MAX * ART_H_MAX];
     for (;;) {
         WaitForSingleObject(g_art_worker.wake, INFINITE);
+        gamedb_dirs_make();
+        CreateDirectoryW(art_grey_dir().s, 0);
         for (;;) {
             AcquireSRWLockExclusive(&g_art_worker.lock);
             ArtTexture *t = 0;
@@ -784,7 +786,8 @@ static DWORD WINAPI art_worker(void *)
         ReleaseSRWLockExclusive(&g_art_worker.lock);
         if (!sweep) continue;
         WIN32_FIND_DATAW fd;
-        HANDLE find = FindFirstFileW(path_join(g_art_worker.art_dir, L"*-art.jpg").s, &fd);
+        Path art_dir = gamedb_art_dir(), grey_dir = art_grey_dir();
+        HANDLE find = FindFirstFileW(path_join(art_dir, L"*-art.jpg").s, &fd);
         for (BOOL more = find != INVALID_HANDLE_VALUE; more; more = FindNextFileW(find, &fd)) {
             if (!fd.nFileSizeLow && !fd.nFileSizeHigh) continue; // none to be had
             wchar_t name[MAX_PATH];
@@ -792,7 +795,7 @@ static DWORD WINAPI art_worker(void *)
             *wcsstr(name, L"-art.jpg") = 0;
             wcscat_s(name, L".grey");
             i32 w = 0, h = 0;
-            art_grey_cached(wic, path_join(g_art_worker.art_dir, fd.cFileName), path_join(g_art_worker.cache_dir, name),
+            art_grey_cached(wic, path_join(art_dir, fd.cFileName), path_join(grey_dir, name),
                             pic, &w, &h);
         }
         if (find != INVALID_HANDLE_VALUE) FindClose(find);
@@ -803,8 +806,6 @@ static DWORD WINAPI art_worker(void *)
 static void art_worker_wake(bool sweep)
 {
     if (!g_art_worker.thread) {
-        g_art_worker.art_dir = path_join(gamedb_dir(), L"art");
-        g_art_worker.cache_dir = path_join(g_app.paths.local_dir, L"arttex");
         g_art_worker.wake = CreateEventW(0, FALSE, FALSE, 0);
         g_art_worker.thread = CreateThread(0, 0, art_worker, 0, 0, 0);
     }
@@ -816,12 +817,12 @@ static void art_worker_wake(bool sweep)
     SetEvent(g_art_worker.wake);
 }
 
-// Where a game's grey picture is kept: local_dir\arttex\<game id>.grey
+// Where a game's grey picture is kept: Game art\Grey\<game id>.grey
 static Path art_cache_path(const GameInfo &g)
 {
     wchar_t file[64];
     swprintf(file, COUNT(file), L"%hs.grey", g.id);
-    return path_join(path_join(g_app.paths.local_dir, L"arttex"), file);
+    return path_join(art_grey_dir(), file);
 }
 
 // A game's picture, the window's with its colour, for drawing without the GPU (the toasts): the worker's cached file
@@ -1002,6 +1003,8 @@ static void game_icon_tile(ImDrawList *dl, const char *name, ImVec2 a, f32 size,
 static void library_rescan(); // library.cpp
 
 // The games list has loaded, art has arrived, a modpack has been named or a search answered. Main thread.
+static void lib_unused_sweep(); // library.cpp
+
 static void gamedb_on_event(const Event &e)
 {
     if (e.a == GAMEDB_ART_TEXTURE || e.a == GAMEDB_FIXED_COVER || e.a == GAMEDB_FOUND) {
@@ -1019,6 +1022,7 @@ static void gamedb_on_event(const Event &e)
             bool other = false;
             for (i32 i = 0; i < lib.item_count && !other; i++) other = !strcmp(lib.items[i].info.game, GAME_NOT_OURS);
             if (other) library_rescan();
+            lib_unused_sweep();
         }
         if (changed) {
             config_save(c, g_app.paths);

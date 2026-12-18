@@ -79,8 +79,12 @@ Other programs on the same PC can send these commands over the named pipe `\\.\p
 state and each save's result back. [docs/SCRIPTING.md](docs/SCRIPTING.md) explains how.
 
 ## Files
-Settings are in `%APPDATA%\Rekodr`. The log, crash dumps and the game art cache are in `%LOCALAPPDATA%\Rekodr`.
-Clips and sessions are saved in `<Videos>\Rekodr` unless Options says otherwise.
+Settings are kept in `%APPDATA%\Rekodr`, and the log and crash dumps in `%LOCALAPPDATA%\Rekodr`. Clips and
+sessions are saved in `<Videos>\Rekodr` unless Options says otherwise.
+
+The cache folder, `%LOCALAPPDATA%\Rekodr\cache` unless Options moves it, holds what Rekodr can make again:
+thumbnails, waveforms, Timeline colours, game art and lookups, webcam copies, a downloaded update and Share's
+small copies. It is safe to delete; **Options > Storage > Cache** clears it too.
 
 ## Privacy
 Rekodr sends only what its Privacy switches allow, and the setup asks about each one. [PRIVACY.md](PRIVACY.md) says

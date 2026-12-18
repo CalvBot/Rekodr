@@ -116,7 +116,7 @@ Keep a whole session from start to finish.
     size, default 20) Share makes a file at the recommended size; when *Lower quality to fit* (`share_min_quality`,
     a percent from 50 to 100, default 67, 100 = off) of it fits the max, a file squeezed to the max; further over,
     a link. Every file is a new H.264 copy with the edit applied and one stereo mix, in
-    `%TEMP%\Rekodr\share\` and on the clipboard, ready to paste; share copies never go in the Clips folder. The
+    the cache's `Share copies` and on the clipboard, ready to paste; share copies never go in the Clips folder. The
     original is the untouched clip, shown in its folder. A file or link made for the same clip, edit and settings
     is given again at once (`made-shares.tsv` in the local folder); a new edit or new settings make a new one.
     Share files are kept 7 days from their last use (`share_keep_days`). Deleting a clip deletes its share files and
@@ -182,8 +182,8 @@ Everything Rekodr saves goes under one folder (setting, default `<Videos>\Rekodr
 <Videos>\Rekodr\Data\                                       everything that isn't video
 <buffer>\                                                      the rolling buffer (format below)
 %APPDATA%\Rekodr\config                                      settings
-%LOCALAPPDATA%\Rekodr\                                       log, thumbnail cache
-%TEMP%\Rekodr\share\                                         share copies
+%LOCALAPPDATA%\Rekodr\                                       log, crash dumps
+%LOCALAPPDATA%\Rekodr\cache\                                 the cache: what Rekodr can make again (setting)
 ```
 
 `Data` holds one small text file per clip or session, named after the video, for every year:
@@ -397,7 +397,7 @@ One window with a header (status, pause, Help, links to Discord, GitHub and Ko-f
 - **Games database** (`gamedb.cpp`): which exe is which game, its proper name, its icon and cover. Nothing is
   shipped; Rekodr fetches Discord's public list of detectable games (about 25,000, with each game's exe names,
   the folders they sit in, and the command line that tells apart an exe several games share, such as `javaw.exe`)
-  and keeps it under `%LOCALAPPDATA%\Rekodr\gamedb`, fetching it again after a week. Icons come from Discord's
+  and keeps it in the cache's `Game lookups`, fetching it again after a week. Icons come from Discord's
   image server and covers from Steam's, each the first time something shows it. A known game is named properly and,
   if it hasn't been sorted, becomes a Game. An app the list can't place is named by hand: naming an app in
   Options searches the list as you type.

@@ -645,13 +645,13 @@ static void ed_save_record()
     ed.dirty = false;
 }
 
-// Recent shares: the share folder's files, last shared first. Copies not shared for share_keep_days are cleared;
+// Recent shares: the cache's Share copies, last shared first. Copies not shared for share_keep_days are cleared;
 // copying one again counts as sharing it (ed_share_touch).
 static void editor_refresh_shares()
 {
     Editor &ed = g_app.editor;
     ed.share_count = 0;
-    const Path &dir = g_app.paths.share_dir;
+    Path dir = cache_path(CACHE_SHARES);
     i64 keep_us = (i64)(g_app.config.share_keep_days * 86400.0 * 1e6), now = now_us();
     WIN32_FIND_DATAW f;
     HANDLE h = FindFirstFileW(path_join(dir, L"*.mp4").s, &f);
@@ -684,15 +684,11 @@ static void editor_refresh_shares()
 // A share copy copied again was shared just now: its time is moved up, so it stays share_keep_days from today.
 static void ed_share_touch(const wchar_t *path)
 {
-    const Path &dir = g_app.paths.share_dir;
+    Path dir = cache_path(CACHE_SHARES), file = {};
     size_t n = wcslen(dir.s);
     if (_wcsnicmp(path, dir.s, n) || path[n] != L'\\') return;
-    HANDLE h = CreateFileW(path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
-    if (h == INVALID_HANDLE_VALUE) return;
-    FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
-    SetFileTime(h, 0, 0, &ft);
-    CloseHandle(h);
+    swprintf(file.s, MAX_PATH, L"%s", path);
+    cache_touch(file);
     editor_refresh_shares();
 }
 
@@ -828,10 +824,6 @@ static void editor_open(const LibItem &item)
     editor_refresh_shares();
     // The waveforms of the tracks the timeline shows, read from the clip's .wave or measured into it in the background.
     wave_close(&ed.wave);
-    {
-        i32 gone = wave_cache_clear(WAVE_KEEP_DAYS);
-        if (gone) log_line("editor: deleted %d audio previews not opened in %g days", gone, WAVE_KEEP_DAYS);
-    }
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 n = ed_tracks(item.info, tracks, MEDIA_MAX_TRACKS);
     ed.wave = wave_open(ed.path, lib_wave_path(item), item.info.duration, item.info.track_count, tracks, n,
@@ -3845,7 +3837,7 @@ static void ed_share_tab(f32 w)
             dl->AddText(ImVec2(at.x + text_w - ls.x, ry), col32(COL_DIM), line);
             wchar_t name[200];
             utf8_to_wide(f.name, name, COUNT(name));
-            Path pth = path_join(g_app.paths.share_dir, name);
+            Path pth = path_join(cache_path(CACHE_SHARES), name);
             char u[MAX_PATH * 2];
             wide_to_utf8(pth.s, u, sizeof u);
             ed_file_actions(u, at.x + w, at.y);

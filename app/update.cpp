@@ -1,5 +1,5 @@
 // Updating itself. A background thread asks GitHub for the newest release a minute after start and then once a day.
-// When it is a newer version, the thread downloads that setup into local_dir\update, checking its size and SHA-256,
+// When it is a newer version, the thread downloads that setup into the cache's Updates, checking its size and SHA-256,
 // and unpacks its payload into its version folder beside this exe (install.cpp). The update is then ready:
 // update_status() gives its version, and update_apply() swaps the setup in as rekodr.exe and restarts.
 //
@@ -236,6 +236,10 @@ static Path update_beside(const wchar_t *name)
     return p;
 }
 
+// The version that crashed here after an update, which isn't fetched again: <local>\update-skip.txt, outside the
+// cache so clearing it doesn't bring that version back
+static Path update_skip_file() { return path_join(g_app.paths.local_dir, L"update-skip.txt"); }
+
 // One check, and the download when there's a newer version. True when an update is ready.
 static bool update_check_once()
 {
@@ -262,9 +266,9 @@ static bool update_check_once()
         InterlockedExchange(&g_update.state, UPDATE_IDLE);
         return false;
     }
-    Path dir = path_join(g_app.paths.local_dir, L"update"), part = {}, exe = {};
+    Path dir = cache_path(CACHE_UPDATES), part = {}, exe = {};
     char skip[32] = {};
-    if (FILE *f = _wfopen(path_join(dir, L"skip.txt").s, L"r")) {
+    if (FILE *f = _wfopen(update_skip_file().s, L"r")) {
         if (!fgets(skip, sizeof skip, f)) skip[0] = 0;
         fclose(f);
     }
@@ -314,6 +318,9 @@ static bool update_check_once()
     log_line("update: %s is ready (%ls)", m.version, exe.s);
     return true;
 }
+
+// The update that's ready to swap in, which Clear cache leaves; empty when there's none.
+static Path update_ready_file() { return g_update.state == UPDATE_READY ? g_update.exe : Path{}; }
 
 static DWORD WINAPI update_thread(void *)
 {
@@ -412,11 +419,10 @@ static void update_wait_for_old()
     g_update_started_ms = GetTickCount64();
 }
 
-// The downloads in <local_dir>\update that are done with: a setup of this version or an older one
-// (rekodr-<version>.exe), and a .part an interrupted download left. A newer setup and skip.txt stay.
-static void update_downloads_tidy(const Path &local_dir, const char *version)
+// The downloads in `dir` (the cache's Updates) that are done with: a setup of this version or an older one
+// (rekodr-<version>.exe), and a .part an interrupted download left. A newer setup and other files stay.
+static void update_downloads_tidy(const Path &dir, const char *version)
 {
-    Path dir = path_join(local_dir, L"update");
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(path_join(dir, L"rekodr-*").s, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -438,7 +444,7 @@ static void update_downloads_tidy(const Path &local_dir, const char *version)
 // minute, so update_rollback can put it back.
 static void update_cleanup()
 {
-    update_downloads_tidy(g_app.paths.local_dir, REKODR_VERSION);
+    update_downloads_tidy(cache_path(CACHE_UPDATES), REKODR_VERSION);
     if (!g_update_started_ms) {
         install_cleanup();
         return;
@@ -448,7 +454,7 @@ static void update_cleanup()
 }
 
 // From the crash handler. A copy an update started that crashes within its first minute puts the exe it replaced
-// back, and writes its own version to update\skip.txt so checks pass it by. True when the old exe is back.
+// back, and writes its own version to update-skip.txt so checks pass it by. True when the old exe is back.
 static bool update_rollback()
 {
     if (!g_update_started_ms || GetTickCount64() - g_update_started_ms >= UPDATE_TRIAL_MS) return false;
@@ -458,9 +464,7 @@ static bool update_rollback()
     if (GetFileAttributesW(old.s) == INVALID_FILE_ATTRIBUTES) return false;
     if (!install_swap(old.s, self, bad.s, true)) return false;
     MoveFileExW(bad.s, old.s, MOVEFILE_REPLACE_EXISTING); // the next start deletes it
-    Path dir = path_join(g_app.paths.local_dir, L"update");
-    SHCreateDirectoryExW(0, dir.s, 0);
-    Path skip = path_join(dir, L"skip.txt");
+    Path skip = update_skip_file();
     if (FILE *f = file_new(skip)) {
         fprintf(f, "%s\n", REKODR_VERSION);
         file_new_done(f, skip);

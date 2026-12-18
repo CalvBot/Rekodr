@@ -1228,17 +1228,24 @@ static bool install_is_log(const wchar_t *name)
     return n > 4 && !_wcsicmp(name + n - 4, L".log");
 }
 
-// The temp copies' folder: %TEMP%\Rekodr, which holds the share and link folders; in a test copy only those two.
-static i32 install_temp_dirs(const Paths &paths, Path out[2])
+// The temp copies' folder: %TEMP%\Rekodr, which holds the link folder; in a test copy only that.
+static Path install_temp_dir(const Paths &paths)
 {
-    if (is_test_copy()) {
-        out[0] = paths.share_dir;
-        out[1] = paths.link_dir;
-        return 2;
-    }
-    out[0] = paths.share_dir;
-    if (wchar_t *slash = wcsrchr(out[0].s, L'\\')) *slash = 0;
-    return 1;
+    Path p = paths.link_dir;
+    if (is_test_copy()) return p;
+    if (wchar_t *slash = wcsrchr(p.s, L'\\')) *slash = 0;
+    return p;
+}
+
+// The cache's kind folders when the cache is somewhere of its own; none when it's in the local folder, which goes
+// whole with the rest of it.
+static i32 install_cache_dirs(const Paths &paths, const Config &c, Path out[CACHE_KINDS])
+{
+    Path parent = c.cache_dir;
+    if (wchar_t *slash = wcsrchr(parent.s, L'\\')) *slash = 0;
+    if (!c.cache_dir.s[0] || !_wcsicmp(parent.s, paths.local_dir.s)) return 0;
+    for (i32 k = 0; k < CACHE_KINDS; k++) out[k] = cache_kind_dir(c.cache_dir, (CacheKind)k);
+    return CACHE_KINDS;
 }
 
 // Everything uninstall may delete, each with its part: the buffer and its layers (buffer), each file and folder in
@@ -1254,9 +1261,10 @@ static i32 install_items(const Paths &paths, const Config &c, InstallItem *out, 
     add(c.buffer_dir, PART_BUFFER);
     add(layers, PART_BUFFER);
     for (i32 pass = 0; pass < 2; pass++) { // the logs in the second
-        if (pass == 1) { // the temp copies before the logs too
-            Path temps[2];
-            for (i32 i = 0, k = install_temp_dirs(paths, temps); i < k; i++) add(temps[i], PART_CACHE);
+        if (pass == 1) { // the temp copies and a cache of its own before the logs too
+            add(install_temp_dir(paths), PART_CACHE);
+            Path caches[CACHE_KINDS];
+            for (i32 i = 0, k = install_cache_dirs(paths, c, caches); i < k; i++) add(caches[i], PART_CACHE);
         }
         for (i32 top = 0; top < 2; top++) {
             const Path &dir = top ? paths.local_dir : paths.config_dir;
@@ -1333,22 +1341,21 @@ static void install_delete_parts(const InstallItem *items, i32 n, const bool kee
 // (config_kept_write); uninstall's doesn't. It deletes:
 //   - every file and folder in the settings folder but the library's (install_library_file): settings.txt (with
 //     the first-run state), the app list (custom_games.txt), Plugins, the bucket and Worker notes
-//   - the caches in the local folder (SETTINGS_CACHES) and the temp copies
+//   - the cache (cache.cpp), the reports and game notes in the local folder (SETTINGS_CACHES), and the temp copies
 //   - the saved sign-ins: Cloudflare's is revoked first and the PC's upload key dropped at the clip pages' Worker,
 //     then they, the bucket's token and the service key leave Credential Manager
 //   - for uninstall, the Stream Deck plugin
 // Never the library's files, the buffer wherever it is, its layers, the save folder or the backup folder.
 
-static const wchar_t *const SETTINGS_CACHES[] = {L"gamedb",  L"thumbs",    L"arttex",       L"update",
-                                                 L"reports", L"crash.txt", L"gsi-dump.txt", L"rust-binds.txt"};
+static const wchar_t *const SETTINGS_CACHES[] = {L"reports", L"crash.txt", L"gsi-dump.txt", L"rust-binds.txt"};
 
 // What a reset from Options leaves, though an uninstall deletes it: the links still to be deleted from the bucket
-// (config_dir), so they are once Cloudflare is signed in again, and the update that crashed here (update\skip.txt),
-// so it isn't fetched again.
-static const wchar_t RESET_KEEPS_LINKS[] = L"links-deleting.txt", RESET_KEEPS_UPDATE[] = L"skip.txt";
+// (config_dir), so they are once Cloudflare is signed in again, and the update that crashed here
+// (<local>\update-skip.txt), so it isn't fetched again.
+static const wchar_t RESET_KEEPS_LINKS[] = L"links-deleting.txt", RESET_KEEPS_UPDATE[] = L"update-skip.txt";
 
 // The files and folders settings_reset deletes; `uninstall` adds what a reset from Options keeps.
-static i32 settings_items(const Paths &paths, Path *out, i32 cap, bool uninstall)
+static i32 settings_items(const Paths &paths, const Config &c, Path *out, i32 cap, bool uninstall)
 {
     i32 n = 0;
     WIN32_FIND_DATAW fd;
@@ -1361,24 +1368,12 @@ static i32 settings_items(const Paths &paths, Path *out, i32 cap, bool uninstall
         } while (FindNextFileW(f, &fd));
         FindClose(f);
     }
-    const Path *temps[] = {&paths.share_dir, &paths.link_dir};
-    for (const wchar_t *name : SETTINGS_CACHES) {
-        Path p = path_join(paths.local_dir, name);
-        if (uninstall || wcscmp(name, L"update")) {
-            if (n < cap) out[n++] = p;
-            continue;
-        }
-        f = FindFirstFileW(path_join(p, L"*").s, &fd); // the update folder but its skip.txt
-        if (f == INVALID_HANDLE_VALUE) continue;
-        do {
-            const wchar_t *file = fd.cFileName;
-            if (!wcscmp(file, L".") || !wcscmp(file, L"..") || !_wcsicmp(file, RESET_KEEPS_UPDATE)) continue;
-            if (n < cap) out[n++] = path_join(p, fd.cFileName);
-        } while (FindNextFileW(f, &fd));
-        FindClose(f);
-    }
-    for (const Path *t : temps)
-        if (n < cap) out[n++] = *t;
+    for (const wchar_t *name : SETTINGS_CACHES)
+        if (n < cap) out[n++] = path_join(paths.local_dir, name);
+    if (uninstall && n < cap) out[n++] = path_join(paths.local_dir, RESET_KEEPS_UPDATE);
+    for (i32 k = 0; k < CACHE_KINDS; k++)
+        if (n < cap && c.cache_dir.s[0]) out[n++] = cache_kind_dir(c.cache_dir, (CacheKind)k);
+    if (n < cap) out[n++] = paths.link_dir;
     return n;
 }
 
@@ -1430,7 +1425,7 @@ static void settings_streamdeck_remove(void (*del)(const wchar_t *))
 static void settings_delete(const Paths &paths, const Config &c, bool uninstall, void (*del)(const wchar_t *))
 {
     static Path items[INSTALL_ITEMS];
-    i32 n = settings_items(paths, items, INSTALL_ITEMS, uninstall);
+    i32 n = settings_items(paths, c, items, INSTALL_ITEMS, uninstall);
     for (i32 i = 0; i < n; i++) install_remove_but(items[i], c.buffer_dir, del);
 }
 

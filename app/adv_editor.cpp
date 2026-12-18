@@ -410,9 +410,9 @@ static f64 adv_next_stop(f64 at, i32 dir)
 // its items. Items are selected with a click (with what's linked to them; Alt for the one alone, Ctrl or Shift to
 // add), moved by their body and trimmed by their edges, linked ones together (Shift catches the playhead and other
 // items' edges). The ruler and empty rows move the playhead; a right click opens an item's menu.
-// The webcam layer. Its stream is copied out of the clip into a file of its own (play_dir\cam-<key>.mp4) for an
-// engine of its own, which plays the cam item under the playhead as the picture's engine plays the picture's. The
-// copy's thread and the editor each hold a reference, and whichever lets go last frees it; the file is deleted by the
+// The webcam layer. Its stream is copied out of the clip into a file of its own (the cache's Webcam
+// copies\cam-<key>.mp4) for an engine of its own, which plays the cam item under the playhead as the picture's
+// engine plays the picture's. The copy's thread and the editor each hold a reference, and whichever lets go last frees it; the file is deleted by the
 // thread when the editor let go while it was copying, else by the editor.
 enum : LONG { CAM_COPYING, CAM_COPIED, CAM_COPY_FAILED, CAM_COPY_DROPPED };
 struct CamCopy {
@@ -458,10 +458,11 @@ static void adv_cam_start()
     ed.cam_copy = c;
     c->refs = 1;
     c->src = ed.path;
-    SHCreateDirectoryExW(0, g_app.config.play_dir.s, 0);
+    Path dir = cache_path(CACHE_WEBCAM);
+    SHCreateDirectoryExW(0, dir.s, 0);
     wchar_t name[64];
     swprintf(name, COUNT(name), L"cam-%016llx.mp4", (unsigned long long)ed.item.key);
-    c->dst = path_join(g_app.config.play_dir, name);
+    c->dst = path_join(dir, name);
     c->refs = 2;
     HANDLE th = thread_start(cam_copy_thread, c);
     if (!th) {
@@ -484,10 +485,10 @@ static void adv_cam_close()
     cam_copy_release(c);
 }
 
-// Deletes webcam copies left in the playback cache by a quit or a crash, except the open clip's
+// Deletes webcam copies left by a quit or a crash, except the open clip's
 static void adv_cam_sweep()
 {
-    const Path &dir = g_app.config.play_dir;
+    Path dir = cache_path(CACHE_WEBCAM);
     const CamCopy *open = g_app.editor.cam_copy;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(path_join(dir, L"cam-*").s, &fd);

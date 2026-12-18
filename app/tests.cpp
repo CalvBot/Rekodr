@@ -6591,22 +6591,22 @@ TEST(test_state_text)
     T(state_place_pick(big, true, left, &r) && r.left == -1280 && r.top == 240 && r.right == 0 && r.bottom == 1040);
 }
 
-// At start, update\ keeps only a setup newer than this version, and skip.txt
+// At start, the cache's Updates keeps only a setup newer than this version, and other files
 TEST(test_update_downloads_tidy)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
     Path local = {};
     swprintf(local.s, MAX_PATH, L"%srekodr-tests-updates-%lu", temp, GetCurrentProcessId());
-    Path dir = path_join(local, L"update");
+    Path dir = path_join(local, CACHE_NAMES[CACHE_UPDATES]);
     SHCreateDirectoryExW(0, dir.s, 0);
     const wchar_t *files[] = {L"rekodr-0.3.0.exe", L"rekodr-0.4.0.exe", L"rekodr-0.5.0.exe.part", L"rekodr-0.5.0.exe",
-                              L"skip.txt"};
+                              L"notes.txt"};
     for (const wchar_t *n : files) {
         FILE *f = _wfopen(path_join(dir, n).s, L"wb");
         if (f) fclose(f);
     }
-    update_downloads_tidy(local, "0.4.0");
+    update_downloads_tidy(dir, "0.4.0");
     T(!path_exists(path_join(dir, files[0]).s) && !path_exists(path_join(dir, files[1]).s) &&
       !path_exists(path_join(dir, files[2]).s));
     T(path_is_file(path_join(dir, files[3]).s) && path_is_file(path_join(dir, files[4]).s));
@@ -11449,8 +11449,8 @@ TEST(test_lanes)
 // The colour row's fill: colours that come in show as one run from where the fill stands, in time order. One that came
 // in further on waits until the fill reaches it, the fill waits at a segment still being read, and crosses a stretch
 // that has none at once.
-// colours.bin: a file made by another pick is emptied when first read; one of this pick's keeps its colours and the
-// segments that gave none, so neither is read again
+// A run's colours file: one made by another pick is emptied when first read; one of this pick's keeps its colours and
+// the segments that gave none, so neither is read again
 TEST(test_colour_file)
 {
     wchar_t temp[MAX_PATH];
@@ -11458,35 +11458,34 @@ TEST(test_colour_file)
     Path root = {};
     swprintf(root.s, MAX_PATH, L"%srekodr-test-colours-%u", temp, GetCurrentProcessId());
     SHCreateDirectoryExW(0, root.s, 0);
-    Path old_dir = path_join(root, L"old"), new_dir = path_join(root, L"new");
-    CreateDirectoryW(old_dir.s, 0), CreateDirectoryW(new_dir.s, 0);
+    Path old_bin = path_join(root, L"old.bin"), new_bin = path_join(root, L"new.bin");
     {
         u32 old_file[3] = {0x434c0004u, 0xff445566u, 0xff778899u}; // another pick's stamp
-        FILE *f = _wfopen(path_join(old_dir, L"colours.bin").s, L"wb");
+        FILE *f = _wfopen(old_bin.s, L"wb");
         fwrite(old_file, 4, 3, f);
         fclose(f);
         u32 new_file[7] = {TL_COL_FILE, 0xff102030u, 0xff405060u, TL_COL_NONE, 0, 0x00abcdefu, 0x00123456u};
-        f = _wfopen(path_join(new_dir, L"colours.bin").s, L"wb");
+        f = _wfopen(new_bin.s, L"wb");
         fwrite(new_file, 4, 7, f);
         fclose(f);
     }
     i32 keep_n = g_tl_col_run_n;
-    i32 o = tl_col_run(old_dir), n = tl_col_run(new_dir);
+    i32 o = tl_col_run(old_bin), n = tl_col_run(new_bin);
     T(o >= 0 && g_tl_col_runs[o].n == 0);
     u32 stamp[2] = {};
-    FILE *f = _wfopen(path_join(old_dir, L"colours.bin").s, L"rb");
+    FILE *f = _wfopen(old_bin.s, L"rb");
     T(f && fread(stamp, 4, 2, f) == 1 && stamp[0] == TL_COL_FILE);
     if (f) fclose(f);
     T(n >= 0 && g_tl_col_runs[n].n == 3 && g_tl_col_runs[n].c[0][0] == 0xff102030u &&
       g_tl_col_runs[n].c[0][1] == 0xff405060u && g_tl_col_runs[n].c[1][0] == TL_COL_NONE &&
       g_tl_col_runs[n].c[2][0] == 0 && g_tl_col_runs[n].c[2][1] == 0);
     // An answer that couldn't be read now isn't kept; one with no picture to give is
-    g_tl_colw.bins[0] = g_tl_colw.bins[1] = path_join(new_dir, L"colours.bin");
+    g_tl_colw.bins[0] = g_tl_colw.bins[1] = new_bin;
     g_tl_colw.num[0] = 5, g_tl_colw.num[1] = 6;
     tl_col_write(0, 0, 0);
     tl_col_write(1, TL_COL_NONE, 0);
     u32 back[15] = {};
-    f = _wfopen(path_join(new_dir, L"colours.bin").s, L"rb");
+    f = _wfopen(new_bin.s, L"rb");
     size_t nb = f ? fread(back, 4, 15, f) : 0;
     if (f) fclose(f);
     T(nb == 15 && back[1 + 5 * 2] == 0 && back[1 + 6 * 2] == TL_COL_NONE);
@@ -13598,11 +13597,12 @@ TEST(test_static_tier)
     T(static_name("Pok\303\211mon.exe", name, sizeof name) == 0x934 && !strcmp(name, "pok\303\251mon.exe"));
     T(static_name("", name, sizeof name) == -1 && static_name(" -_", name, sizeof name) == -1);
 
-    Path keep = g_app.paths.local_dir;
+    Path keep = g_app.config.cache_dir;
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
-    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-static-%lu", temp, GetCurrentProcessId());
-    CreateDirectoryW(g_app.paths.local_dir.s, 0);
+    swprintf(g_app.config.cache_dir.s, MAX_PATH, L"%srekodr-tests-static-%lu", temp, GetCurrentProcessId());
+    CreateDirectoryW(g_app.config.cache_dir.s, 0);
+    InterlockedIncrement(&g_cache.gen); // a cache folder of its own: its folders are made
     gamedb_dirs_make();
     // Each name's file holds its entry; written here for the names the checks ask about
     static const char *const entries[][2] = {
@@ -13649,8 +13649,9 @@ TEST(test_static_tier)
         write_whole(static_file(shard, L".json"), "{}", 2);
         T(static_lookup("endlesssky.exe", &ans) == STATIC_LOOKUP);
     }
-    remove_tree(g_app.paths.local_dir);
-    g_app.paths.local_dir = keep;
+    remove_tree(g_app.config.cache_dir);
+    g_app.config.cache_dir = keep;
+    InterlockedIncrement(&g_cache.gen);
 
     // A search's icons, only from a picture host; a picked game's key finds its icon
     {
@@ -13739,9 +13740,9 @@ TEST(test_mcpack)
         T(mc_sha1(big, sizeof big, sha1) && !strcmp(sha1, "7a3be0f28aed60500de9decf232c4bafde228736"));
         T(mc_cf_fingerprint(big, sizeof big) == 3306085026u);
     }
-    Path keep_local = g_app.paths.local_dir;
-    g_app.paths.local_dir = root;
-    CreateDirectoryW(path_join(root, L"gamedb").s, 0);
+    Path keep_cache = g_app.config.cache_dir;
+    g_app.config.cache_dir = root;
+    CreateDirectoryW(cache_kind_dir(root, CACHE_LOOKUPS).s, 0);
     Path prism = path_join(root, L"prism"), pgame = path_join(prism, L".minecraft"), pmods = path_join(pgame, L"mods");
     CreateDirectoryW(prism.s, 0);
     CreateDirectoryW(pgame.s, 0);
@@ -13788,7 +13789,7 @@ TEST(test_mcpack)
     T(!strstr(body, "My Own") && !strstr(body, "rekodr-test-mcpack"));
     {   // Kept by a hash of the path, never the path; a changed jar is read again
         char kept[2048] = "";
-        FILE *f = _wfopen(path_join(path_join(root, L"gamedb"), L"modhash.tsv").s, L"rb");
+        FILE *f = _wfopen(path_join(cache_kind_dir(root, CACHE_LOOKUPS), L"modhash.tsv").s, L"rb");
         if (f) {
             kept[fread(kept, 1, sizeof kept - 1, f)] = 0;
             fclose(f);
@@ -13966,6 +13967,8 @@ TEST(test_mcpack)
     // A modpack's launcher icon (Prism's iconKey, a file in the launcher's icons folder), kept as the pack's when a
     // running Minecraft is named as it; a pack's name is kept in packs.txt
     {
+        Path keep_local = g_app.paths.local_dir; // packs.txt
+        g_app.paths.local_dir = root;
         Path launcher = path_join(root, L"launcher"), insts = path_join(launcher, L"instances");
         Path inst = path_join(insts, L"gt"), game = path_join(inst, L"minecraft");
         Path icons = path_join(launcher, L"icons");
@@ -13974,7 +13977,7 @@ TEST(test_mcpack)
         CreateDirectoryW(inst.s, 0);
         CreateDirectoryW(game.s, 0);
         CreateDirectoryW(icons.s, 0);
-        CreateDirectoryW(path_join(root, L"gamedb\\art").s, 0);
+        CreateDirectoryW(cache_kind_dir(root, CACHE_ART).s, 0);
         put_file(path_join(icons, L"gt_icon.png"), "icon");
         char gdir[MAX_PATH * 2], pcmd[MAX_PATH * 3];
         wide_to_utf8(game.s, gdir, sizeof gdir);
@@ -13999,7 +14002,7 @@ TEST(test_mcpack)
         Path kept = {};
         T(gamedb_is_pack("GT Test Pack") && gamedb_is_pack("gt test pack") && !gamedb_is_pack("Minecraft"));
         T(gamedb_pack_icon_file("GT Test Pack", &kept) && GetFileAttributesW(kept.s) != INVALID_FILE_ATTRIBUTES);
-        char *listed = read_file(path_join(root, L"gamedb\\packs.txt").s, 0);
+        char *listed = read_file(path_join(root, L"packs.txt").s, 0);
         T(listed && !strcmp(listed, "GT Test Pack\r\n"));
         free(listed);
         g_packs.count = g_packs.iconed_count = 0; // read back from packs.txt
@@ -14015,6 +14018,7 @@ TEST(test_mcpack)
           GetFileAttributesW(kept.s) == INVALID_FILE_ATTRIBUTES);
         g_packs.count = g_packs.iconed_count = 0;
         g_packs.loaded = false;
+        g_app.paths.local_dir = keep_local;
     }
 
     // A game kept as having no pictures ("{}") is asked about again once a run
@@ -14033,7 +14037,7 @@ TEST(test_mcpack)
         g_art_retried.count = keep_retried;
     }
 
-    g_app.paths.local_dir = keep_local;
+g_app.config.cache_dir = keep_cache;
     remove_tree(root);
     T(GetFileAttributesW(root.s) == INVALID_FILE_ATTRIBUTES);
 }
@@ -15260,7 +15264,7 @@ TEST(test_storeids)
         Path picked = gamedb_picked_file();
         DeleteFileW(picked.s);
         g_picked.loaded = false;
-        SHCreateDirectoryExW(0, path_join(gamedb_dir(), L"art").s, 0); // made once a run, and an earlier test may have cleared it
+        SHCreateDirectoryExW(0, gamedb_art_dir().s, 0); // made once a run, and an earlier test may have cleared it
         GameInfo g;
         Path by_key = gamedb_art_json("s9123");
         T(write_whole(by_key, "{}", 2));
@@ -19100,12 +19104,12 @@ TEST(test_uninstall_parts)
     paths = {};
     paths.config_dir = path_join(root, L"config");
     paths.local_dir = path_join(root, L"local");
-    paths.share_dir = path_join(root, L"share");
     paths.link_dir = path_join(root, L"link");
     c.save_dir = path_join(root, L"save");
     c.buffer_dir = path_join(paths.local_dir, L"buffer");
     Path clips = path_join(c.save_dir, L"Clips"), year = path_join(clips, L"2026"), data = save_data_dir(c.save_dir);
-    Path thumbs = path_join(paths.local_dir, L"thumbs"), layers = path_join(paths.local_dir, L"layers");
+    Path thumbs = path_join(paths.local_dir, L"cache"), layers = path_join(paths.local_dir, L"layers");
+    c.cache_dir = thumbs; // in the local folder, so it goes whole with the rest
     const Path *dirs[] = {&root, &paths.config_dir, &paths.local_dir, &c.save_dir, &clips, &year, &data, &thumbs, &layers, &c.buffer_dir};
     for (const Path *d : dirs) CreateDirectoryW(d->s, 0);
     Path settings = path_join(paths.config_dir, L"settings.txt"), comments = path_join(paths.config_dir, L"comments.txt");
@@ -19213,15 +19217,15 @@ TEST(test_settings_reset)
     c = {};
     paths.config_dir = path_join(root, L"config");
     paths.local_dir = path_join(root, L"local");
-    paths.share_dir = path_join(root, L"share");
     paths.link_dir = path_join(root, L"link");
     c.save_dir = path_join(root, L"save");
     c.buffer_dir = path_join(paths.config_dir, L"buffer");
+    c.cache_dir = path_join(root, L"cache"); // a cache folder of its own
     Path old_buffer = path_join(root, L"old-buffer"), clips = path_join(c.save_dir, L"Clips\\2026");
-    Path plugins = path_join(paths.config_dir, L"Plugins"), thumbs = path_join(paths.local_dir, L"thumbs");
-    Path layers = path_join(paths.local_dir, L"layers");
-    const Path *dirs[] = {&root, &paths.config_dir, &paths.local_dir, &paths.share_dir, &c.buffer_dir, &old_buffer,
-                          &plugins, &thumbs, &layers};
+    Path plugins = path_join(paths.config_dir, L"Plugins"), thumbs = cache_kind_dir(c.cache_dir, CACHE_THUMBS);
+    Path layers = path_join(paths.local_dir, L"layers"), shares = cache_kind_dir(c.cache_dir, CACHE_SHARES);
+    const Path *dirs[] = {&root, &paths.config_dir, &paths.local_dir, &c.cache_dir, &c.buffer_dir, &old_buffer,
+                          &plugins, &thumbs, &shares, &layers};
     for (const Path *d : dirs) CreateDirectoryW(d->s, 0);
     SHCreateDirectoryExW(0, path_join(c.buffer_dir, L"video\\r").s, 0);
     SHCreateDirectoryExW(0, path_join(old_buffer, L"video\\r").s, 0);
@@ -19247,30 +19251,32 @@ TEST(test_settings_reset)
     put_file(path_join(thumbs, L"a.jpg"), "gone");
     put_file(path_join(layers, L"a.tsv"), "kept");
     put_file(path_join(paths.local_dir, L"rust-binds.txt"), "gone");
-    put_file(path_join(paths.share_dir, L"a.mp4"), "gone");
-    Path links = path_join(paths.config_dir, L"links-deleting.txt"), update = path_join(paths.local_dir, L"update");
-    CreateDirectoryW(update.s, 0);
+    put_file(path_join(shares, L"a.mp4"), "gone");
+    put_file(path_join(c.cache_dir, L"mine.txt"), "kept"); // the cache folder's own files aren't Rekodr's kinds
+    Path links = path_join(paths.config_dir, L"links-deleting.txt");
+    Path skip = path_join(paths.local_dir, L"update-skip.txt");
+    Path updates = cache_kind_dir(c.cache_dir, CACHE_UPDATES);
+    CreateDirectoryW(updates.s, 0);
     put_file(links, "kept");
-    put_file(path_join(update, L"skip.txt"), "kept");
-    put_file(path_join(update, L"rekodr.part"), "gone");
+    put_file(skip, "kept");
+    put_file(path_join(updates, L"rekodr.part"), "gone");
 
     static Path items[INSTALL_ITEMS];
-    i32 n = settings_items(paths, items, INSTALL_ITEMS, false);
+    i32 n = settings_items(paths, c, items, INSTALL_ITEMS, false);
     auto listed = [&](const Path &p) { return was_in(items, n, p); };
-    T(listed(path_join(paths.config_dir, L"settings.txt")) && listed(plugins) && listed(thumbs) && listed(paths.share_dir));
+    T(listed(path_join(paths.config_dir, L"settings.txt")) && listed(plugins) && listed(thumbs) && listed(shares));
     T(!listed(sessions) && !listed(path_join(paths.config_dir, L"games.txt")) && !listed(layers));
     // A reset from Options keeps the links still to be deleted and the crashed update's mark; an uninstall doesn't
-    T(!listed(links) && !listed(update) && listed(path_join(update, L"rekodr.part")));
-    T(!listed(path_join(update, L"skip.txt")));
-    n = settings_items(paths, items, INSTALL_ITEMS, true);
-    T(listed(links) && listed(update));
+    T(!listed(links) && !listed(skip) && listed(updates));
+    n = settings_items(paths, c, items, INSTALL_ITEMS, true);
+    T(listed(links) && listed(skip));
 
     c.send_stats = false, c.send_crashes = true;
     settings_reset(paths, c, false, install_delete_now);
     auto here = [](const Path &p) { return GetFileAttributesW(p.s) != INVALID_FILE_ATTRIBUTES; };
     Path kept = path_join(paths.config_dir, L"kept.txt");
     T(here(kept));
-    n = settings_items(paths, items, INSTALL_ITEMS, true);
+    n = settings_items(paths, c, items, INSTALL_ITEMS, true);
     T(listed(kept)); // uninstall's reset deletes it
     static Config back;
     back = c; // not = {}: a second Config made on the stack overflows it
@@ -19280,8 +19286,8 @@ TEST(test_settings_reset)
     T(config_kept_read(&back, paths, true) && !back.send_stats && back.send_crashes && !here(kept));
     T(!config_kept_read(&back, paths, true));
     for (const wchar_t *f : CLEARED) T(!here(path_join(paths.config_dir, f)));
-    T(!here(plugins) && !here(thumbs) && !here(paths.share_dir) && !here(path_join(paths.local_dir, L"rust-binds.txt")));
-    T(here(links) && here(path_join(update, L"skip.txt")) && !here(path_join(update, L"rekodr.part")));
+    T(!here(plugins) && !here(thumbs) && !here(shares) && !here(path_join(paths.local_dir, L"rust-binds.txt")));
+    T(here(links) && here(skip) && !here(updates) && here(path_join(c.cache_dir, L"mine.txt")));
     for (const wchar_t *f : KEPT) T(here(path_join(paths.config_dir, f)));
     for (const wchar_t *f : LOCAL_KEPT) T(here(path_join(paths.local_dir, f)));
     char now[sizeof sessions_text] = "";
@@ -21518,8 +21524,8 @@ static void test_real_folders_guarded()
 {
     T(g_tg_root_count >= 5);
     T(is_test_copy() && !tg_real(local_dir_from_env().s));
-    const Path *ours[] = {&g_app.paths.config_dir, &g_app.paths.local_dir, &g_app.paths.share_dir,
-                          &g_app.paths.link_dir,   &g_app.paths.settings,  &g_app.config.buffer_dir,
+    const Path *ours[] = {&g_app.paths.config_dir, &g_app.paths.local_dir,   &g_app.config.cache_dir,
+                          &g_app.paths.link_dir,   &g_app.paths.settings,    &g_app.config.buffer_dir,
                           &g_app.config.save_dir};
     for (const Path *p : ours) T(!tg_real(p->s));
     wchar_t *local = 0;

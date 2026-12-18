@@ -17,12 +17,12 @@ static const i32 SETUP_CODE_FITS = 2000; // one Discord message
 // The settings in the order the payload numbers them: config_write's, one entry per key. Kept in step with
 // config_write by test_setup_code.
 static const char *const SETUP_KEYS[] = {
-    "save_dir", "buffer_dir", "play_dir", "backup_on", "backup_dir", "backup_sessions", "clip_names", "session_names",
+    "save_dir", "buffer_dir", "cache_dir", "backup_on", "backup_dir", "backup_sessions", "clip_names", "session_names",
     "buffer_by_size", "buffer_size_own", "buffer_hours", "buffer_gb", "min_free_gb", "watch", "discord_dir",
     "record_mode", "output_idx", "fps", "height", "codec", "encoder", "bitrate_mbps", "desktop_bitrate_mbps",
     "draw_mouse", "scrub_cache_mb", "capture", "window_capture", "preset", "rate_control", "cq",
     "peak_factor", "spatial_aq", "encoder_args", "resolve", "open_with_vegas", "open_with_capcut", "open_with_added",
-    "open_with_xml", "mic", "session_gap_min", "session_min_length_min", "share_keep_days", "wave_keep_days",
+    "open_with_xml", "mic", "session_gap_min", "session_min_length_min", "share_keep_days",
     "wave_ms", "folder_warn_gb", "game_lookup", "steam_type_check", "raw_warned", "raw_upload", "raw_share",
     "timeline_pin", "send_stats", "send_crashes",
     "worker_reports", "clip_updates", "test_record", "dev_scrub_light", "dev_xmp_markers",

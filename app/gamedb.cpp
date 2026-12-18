@@ -7,17 +7,17 @@
 // come from Discord's public list of the games it can detect (about 25,000, each with its exe names, the folders
 // they sit in and, for an exe many programs share, the command line that tells them apart), and art from
 // SteamGridDB with the player's own key ("sgdb_key"), else Discord's image server. Discord's list is also what is
-// used when the service can't be asked. All of it is kept under <local>\gamedb:
+// used when the service can't be asked. All of it is kept in the cache (cache.cpp), in Game lookups:
 //   detectable.json   Discord's list as fetched, again after a day
 //   games.tsv         the same, one game a line, which is what is loaded:
 //                     id, name, icon, cover, Steam id, other names (|), exes (|; "!" first marks a launcher,
 //                     ">" a shared exe; the command line it needs follows a \x1f)
 //   lookups\<hash>.json   the service's answer to a lookup (its ETag "v" in it), asked again after a day
-//   art\<id>-art.json     where a game's pictures are: the service's answer (a lookup's or /v1/art's), or with the
-//                         service off, what SteamGridDB has. Asked again after a day (a week with it off)
-//   art\<id>-icon.png, art\<id>-art.jpg   the pictures, each with a .url file beside it naming the address it came
-//                         from ("none" = there is none); one whose address isn't the art file's any more is fetched
-//                         again
+// and in Game art:
+//   <id>-art.json     where a game's pictures are: the service's answer (a lookup's or /v1/art's), or with the
+//                     service off, what SteamGridDB has. Asked again after a day (a week with it off)
+//   <id>-icon.png, <id>-art.jpg   the pictures, each with a .url file beside it naming the address it came from
+//                     ("none" = there is none); one whose address isn't the art file's any more is fetched again
 // A game's id is its file name there: the service's key for it (":" made "_"), Discord's id with the service off,
 // or "n" and a hash of its name's letters for one known only by its name.
 // One worker thread does the fetching and the loading. The index is never changed once built, only replaced, and
@@ -116,34 +116,37 @@ static i32 gdb_letters(const char *in, char *out, i32 cap)
     return n;
 }
 
-static Path gamedb_dir() { return path_join(g_app.paths.local_dir, L"gamedb"); }
+static Path gamedb_dir() { return cache_path(CACHE_LOOKUPS); }
+static Path gamedb_art_dir() { return cache_path(CACHE_ART); }
 
-// Makes gamedb's folders, once. Workers only: a new folder can wait seconds on a virus scan.
+// Makes gamedb's folders, again after the cache is cleared or moved. Workers only: a new folder can wait seconds on
+// a virus scan.
 static void gamedb_dirs_make()
 {
-    static volatile LONG made;
-    if (made) return;
+    static volatile LONG made = -1;
+    LONG gen = g_cache.gen;
+    if (made == gen) return;
     Path d = gamedb_dir();
-    SHCreateDirectoryExW(0, path_join(d, L"art").s, 0);
+    SHCreateDirectoryExW(0, gamedb_art_dir().s, 0);
     SHCreateDirectoryExW(0, path_join(d, L"lookups").s, 0);
     SHCreateDirectoryExW(0, path_join(d, L"g").s, 0);
-    InterlockedExchange(&made, 1);
+    InterlockedExchange(&made, gen);
 }
 
 // A game's picture, or with `ext` the file beside it (".url").
 static Path gamedb_art_file(const char *id, GameArt kind, const wchar_t *ext = L"")
 {
     wchar_t name[128];
-    swprintf(name, COUNT(name), L"art\\%hs-%s%s", id, kind == ART_ICON ? L"icon.png" : L"art.jpg", ext);
-    return path_join(gamedb_dir(), name);
+    swprintf(name, COUNT(name), L"%hs-%s%s", id, kind == ART_ICON ? L"icon.png" : L"art.jpg", ext);
+    return path_join(gamedb_art_dir(), name);
 }
 
 // Where the addresses of a game's pictures are kept.
 static Path gamedb_art_json(const char *id)
 {
     wchar_t name[128];
-    swprintf(name, COUNT(name), L"art\\%hs-art.json", id);
-    return path_join(gamedb_dir(), name);
+    swprintf(name, COUNT(name), L"%hs-art.json", id);
+    return path_join(gamedb_art_dir(), name);
 }
 
 // A service key as a file name: "p:modrinth:abc" -> "p_modrinth_abc". Anything but letters, digits and - is _.
@@ -2390,8 +2393,9 @@ static void game_set_custom(const char *name, bool custom)
 }
 
 // Minecraft's modpacks: the names a running Minecraft was named as (gamedb_name_app), so their art can fall back to
-// Minecraft's. <local>\gamedb\packs.txt holds one a line; a pack's icon from its launcher (mc_pack_icon) is kept as
-// art\pack-<hash of its name's letters>.png, by its name, so it stays whatever the service calls it later. Any thread.
+// Minecraft's. <local>\packs.txt holds one a line, outside the cache as it can't be made again; a pack's icon from its
+// launcher (mc_pack_icon) is kept in the cache's Game art as pack-<hash of its name's letters>.png, by its name, so it
+// stays whatever the service calls it later. Any thread.
 static struct {
     SRWLOCK lock;
     char    names[128][128];
@@ -2401,7 +2405,7 @@ static struct {
     i32     iconed_count;
 } g_packs = {SRWLOCK_INIT};
 
-static Path gamedb_packs_file() { return path_join(gamedb_dir(), L"packs.txt"); }
+static Path gamedb_packs_file() { return path_join(g_app.paths.local_dir, L"packs.txt"); }
 
 static void packs_load_locked()
 {
@@ -2424,8 +2428,8 @@ static bool gamedb_pack_icon_file(const char *name, Path *out)
     i32 n = gdb_letters(name, letters, sizeof letters);
     if (n < 2) return false;
     wchar_t file[64];
-    swprintf(file, COUNT(file), L"art\\pack-%016llx.png", (unsigned long long)fnv64(letters, n));
-    *out = path_join(gamedb_dir(), file);
+    swprintf(file, COUNT(file), L"pack-%016llx.png", (unsigned long long)fnv64(letters, n));
+    *out = path_join(gamedb_art_dir(), file);
     return true;
 }
 
@@ -2466,7 +2470,9 @@ static void gamedb_pack_seen(const char *name, const char *cmd, const char *foun
     ReleaseSRWLockExclusive(&g_packs.lock);
     Path from = {}, to = {};
     if (iconed || !cmd[0] || !mc_pack_icon(cmd, found, &from) || !gamedb_pack_icon_file(name, &to)) return;
-    if (CopyFileW(from.s, to.s, FALSE)) log_line("games: %s has its launcher's icon", name);
+    if (!CopyFileW(from.s, to.s, FALSE)) return;
+    cache_touch(to); // the copy has the launcher's date; the unused sweep goes by when it was copied
+    log_line("games: %s has its launcher's icon", name);
 }
 
 // A game by its name, for its art. With the service on: by the service's key for it (gamedb_key_for). With it
@@ -2941,6 +2947,52 @@ static void lookups_load()
         free(text);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+}
+
+// The cache's unused sweep (cache.cpp): game art, lookups and public files written before `older_than` (a FILETIME)
+// are deleted, but never the art or lookup of a game whose art id is in `keep`. Returns how many went. Any thread.
+static i32 gamedb_sweep(const char (*keep)[48], i32 n, u64 older_than)
+{
+    auto kept = [&](const char *id) {
+        for (i32 i = 0; i < n; i++)
+            if (!strcmp(keep[i], id)) return true;
+        return false;
+    };
+    i32 gone = 0;
+    // Game art: <id>-icon.png, <id>-art.jpg, <id>-art.json, each picture's .url, grid-* covers, pack-* icons,
+    // Grey\<id>.grey
+    cache_walk(gamedb_art_dir(), [&](const Path &p, const WIN32_FIND_DATAW &fd) {
+        if (cache_ft(fd.ftLastWriteTime) >= older_than) return;
+        char name[MAX_PATH * 3];
+        wide_to_utf8(fd.cFileName, name, sizeof name);
+        static const char *const ends[] = {"-icon.png.url", "-art.jpg.url", "-icon.png", "-art.jpg", "-art.json",
+                                           ".grey"};
+        size_t len = strlen(name);
+        for (const char *end : ends) {
+            size_t el = strlen(end);
+            if (len > el && !_stricmp(name + len - el, end)) {
+                name[len - el] = 0;
+                break;
+            }
+        }
+        if (!kept(name) && DeleteFileW(p.s)) gone++;
+    });
+    // Lookups: kept for a game whose answer names one of `keep`
+    cache_walk(path_join(gamedb_dir(), L"lookups"), [&](const Path &p, const WIN32_FIND_DATAW &fd) {
+        if (cache_ft(fd.ftLastWriteTime) >= older_than) return;
+        i64 len = 0;
+        char *text = fd.nFileSizeLow < 256 * 1024 && !fd.nFileSizeHigh ? read_file(p.s, &len) : 0;
+        LookAnswer ans;
+        char id[48] = "";
+        if (text && lookup_parse(text, len, &ans) && ans.key[0]) key_file_id(ans.key, id, sizeof id);
+        free(text);
+        if (!(id[0] && kept(id)) && DeleteFileW(p.s)) gone++;
+    });
+    // The public files, fetched again when asked for
+    cache_walk(path_join(gamedb_dir(), L"g"), [&](const Path &p, const WIN32_FIND_DATAW &fd) {
+        if (cache_ft(fd.ftLastWriteTime) < older_than && DeleteFileW(p.s)) gone++;
+    });
+    return gone;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

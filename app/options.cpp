@@ -1780,6 +1780,18 @@ static Path buffer_folder_in(const Path &picked)
     return path_join(app_folder_in(p), L"buffer");
 }
 
+// Where the cache goes when the player picks or types `picked`: a cache folder in Rekodr's folder there (D:\ gives
+// D:\Rekodr\cache), or the folder itself when it's named cache.
+static Path cache_folder_in(const Path &picked)
+{
+    Path p = picked;
+    size_t n = wcslen(p.s);
+    while (n > 3 && (p.s[n - 1] == L'\\' || p.s[n - 1] == L'/')) p.s[--n] = 0;
+    const wchar_t *slash = wcsrchr(p.s, L'\\');
+    if (!_wcsicmp(slash ? slash + 1 : p.s, L"cache")) return p;
+    return path_join(app_folder_in(p), L"cache");
+}
+
 // Editing a folder rule's path, where a * can stand for one folder of any name (VoiceStreams\*\clips-off).
 static void folder_edit_popup()
 {
@@ -2736,7 +2748,7 @@ static void mic_sound_popup()
         f32 tw = dp(110), cw = dp(96), fh2 = ImGui::GetFrameHeight();
         bool busy = st == MT_RECORDING || st == MT_RENDERING;
         if (kit_button(ICON_MIC "  Test", KIT_SECONDARY, ImVec2(tw, 0), !busy)) {
-            mic_test_start(p.id, s, is_test_copy(), g_app.paths.share_dir);
+            mic_test_start(p.id, s, is_test_copy(), cache_path(CACHE_SHARES));
         }
         ImDrawList *dl = ImGui::GetWindowDrawList();
         f32 bx = a.x + tw + dp(12), bw = w - tw - dp(12) - 2 * cw - dp(20), bh = dp(8), by = floorf(a.y + (fh2 - bh) / 2);
@@ -6185,6 +6197,52 @@ static bool opt_row_folder(const char *name, const char *sub, const char *id, Pa
     return changed;
 }
 
+// The cache (cache.cpp): its folder, like the other folders, and a row with what it holds, Clear cache and Open
+// folder. It's counted when the rows come into view and after a clear or a move, not every frame; what a clear freed
+// shows until the rows are next scrolled to.
+static void opt_cache_rows(Config &c)
+{
+    static i32 seen_frame;
+    static bool clearing;
+    i32 frame = ImGui::GetFrameCount();
+    if (!seen_frame || frame - seen_frame > 1) {
+        InterlockedExchange64(&g_cache.freed, -1);
+        cache_count();
+    }
+    seen_frame = frame;
+    Path old = c.cache_dir;
+    if (opt_row_folder("Cache folder", "Thumbnails, waveforms, Timeline colours and game art, made again when needed",
+                       "cache", &c.cache_dir, cache_folder_in)) {
+        options_apply(0);
+        cache_moved(old);
+    }
+    bool busy = g_cache.busy != 0;
+    if (!busy) clearing = false;
+    i64 bytes = g_cache.bytes, freed = g_cache.freed;
+    char size[32], sub[160];
+    if (clearing) str_set(sub, "Clearing");
+    else if (freed >= 0) {
+        bytes_text(freed, size, sizeof size);
+        snprintf(sub, sizeof sub, "Freed %s%s", size, g_cache.left ? "; files in use stay" : "");
+    } else if (bytes < 0) str_set(sub, "Counting");
+    else {
+        bytes_text(bytes, size, sizeof size);
+        snprintf(sub, sizeof sub, "Holds %s. Safe to delete: it fills again as it's used", size);
+    }
+    f32 bw = text_w(g_font, "Clear cache") + dp(32), ow = text_w(g_font, "Open folder") + dp(32);
+    opt_row_begin("Cache", sub, bw + dp(8) + ow);
+    if (kit_button("Clear cache##cacheclear", KIT_SECONDARY, ImVec2(bw, 0), !busy && bytes != 0) && cache_clear()) {
+        clearing = true;
+        log_line("options: clearing the cache");
+    }
+    ImGui::SameLine(0, dp(8));
+    if (kit_button("Open folder##cachedir", KIT_SECONDARY, ImVec2(ow, 0))) {
+        SHCreateDirectoryExW(0, c.cache_dir.s, 0);
+        opt_open_dir(c.cache_dir);
+    }
+    opt_row_end();
+}
+
 // The Buffer folder row (bufmove.cpp). Its height never changes: the dim line says what's going on and the controls
 // swap in place. A new folder's move shows its progress there, with a button that stops a copy.
 static void opt_buffer_row(Config &c)
@@ -7287,9 +7345,7 @@ static void opt_storage_folders(Config &c)
     }
     opt_buffer_row(c);
     opt_old_buffer_rows();
-    if (opt_row_folder("Playback cache", "Where the editor keeps its webcam copies; a fast drive starts sooner",
-                       "play", &c.play_dir, app_folder_in))
-        options_apply(0);
+    opt_cache_rows(c);
     opt_watch_rows(c);
     {
         char held[32], sub[160];
