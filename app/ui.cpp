@@ -13,6 +13,7 @@ struct Gpu {
     IDXGISwapChain1        *swapchain;
     ID3D11RenderTargetView *target;
     u32                     width, height;
+    bool                    lost; // the device is gone (gpu_check): main quits and starts a new copy
 };
 
 static Gpu g_gpu;
@@ -267,12 +268,43 @@ static void ui_wake(i32 frames = 3)
 
 #include "uitest.cpp"
 
+// The window's device is lost when the graphics driver resets (some do on waking from sleep), when the GPU hangs
+// or goes: nothing drawn on it shows again, and every picture made on it is gone. It's noticed here from what a call
+// on it returned, and once a second (gpu_watch). A new device would need every texture made again, so main quits
+// and starts a new copy instead (main_gpu_lost). False when `hr` isn't a lost device.
+static bool gpu_check(HRESULT hr, const char *what)
+{
+    if (hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET && hr != DXGI_ERROR_DEVICE_HUNG &&
+        hr != DXGI_ERROR_DRIVER_INTERNAL_ERROR)
+        return false;
+    if (!g_gpu.lost) {
+        HRESULT why = g_gpu.device ? g_gpu.device->GetDeviceRemovedReason() : hr;
+        log_line("ui: the window's graphics device was lost (%s: 0x%08x, why 0x%08x)", what, (u32)hr, (u32)why);
+        g_gpu.lost = true;
+    }
+    return true;
+}
+
+static void gpu_watch()
+{
+    if (g_gpu.device && !g_gpu.lost) gpu_check(g_gpu.device->GetDeviceRemovedReason(), "checked");
+}
+
 static void gpu_create_target()
 {
     ID3D11Texture2D *back = 0;
-    g_gpu.swapchain->GetBuffer(0, IID_PPV_ARGS(&back));
-    g_gpu.device->CreateRenderTargetView(back, 0, &g_gpu.target);
+    HRESULT hr = g_gpu.swapchain->GetBuffer(0, IID_PPV_ARGS(&back));
+    if (FAILED(hr) || !back) { // a lost device; no target, so nothing is drawn until main starts again
+        if (!gpu_check(hr, "GetBuffer")) log_line("ui: the window's back buffer couldn't be had (0x%08x)", (u32)hr);
+        return;
+    }
+    hr = g_gpu.device->CreateRenderTargetView(back, 0, &g_gpu.target);
     back->Release();
+    if (FAILED(hr)) {
+        g_gpu.target = 0;
+        if (!gpu_check(hr, "CreateRenderTargetView"))
+            log_line("ui: the window's target couldn't be made (0x%08x)", (u32)hr);
+    }
 }
 
 static bool gpu_init(HWND hwnd)
@@ -325,7 +357,9 @@ static void gpu_resize(u32 w, u32 h)
     if (!g_gpu.swapchain || w == 0 || h == 0 || (w == g_gpu.width && h == g_gpu.height)) return;
     if (g_gpu.target) g_gpu.target->Release();
     g_gpu.target = 0;
-    g_gpu.swapchain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+    HRESULT hr = g_gpu.swapchain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
+    if (FAILED(hr) && !gpu_check(hr, "ResizeBuffers")) log_line("ui: the window's buffers couldn't take %ux%u (0x%08x)",
+                                                                   w, h, (u32)hr);
     gpu_create_target();
     g_gpu.width = w;
     g_gpu.height = h;
@@ -3597,16 +3631,18 @@ rendered:
         uit_rendered();
         const ImVec4 bg = rgb(COL_BG);
         const f32 clear[4] = {bg.x, bg.y, bg.z, 1};
-        g_gpu.context->OMSetRenderTargets(1, &g_gpu.target, 0);
-        g_gpu.context->ClearRenderTargetView(g_gpu.target, clear);
-        play_render_begin();
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        play_render_end();
+        if (g_gpu.target) { // none while the device is lost
+            g_gpu.context->OMSetRenderTargets(1, &g_gpu.target, 0);
+            g_gpu.context->ClearRenderTargetView(g_gpu.target, clear);
+            play_render_begin();
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            play_render_end();
+        }
         uit_drawn();
     }
     {
         FRAME_PART("present");
-        g_gpu.swapchain->Present(1, 0);
+        if (g_gpu.target) gpu_check(g_gpu.swapchain->Present(1, 0), "Present");
         uit_presented();
         gpu_release_done();
     }

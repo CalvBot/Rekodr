@@ -771,6 +771,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TIMER_TICK) {
             wake_log_tick();
+            gpu_watch();
             static ClockWatch clock_watch;
             clock_catch_up(&clock_watch);
             buffer_follow_tick();
@@ -848,6 +849,8 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static u64  g_started_ms;
 static bool g_after_crash; // this copy was started by a crashing one
+static bool g_after_gpu;   // and by one whose graphics device was lost (main_gpu_lost)
+static bool g_gpu_restart; // this copy quits to start a new one with a new device
 
 static void restart_after_crash()
 {
@@ -873,6 +876,39 @@ static void restart_after_crash()
     } else {
         log_line("main: couldn't restart Rekodr (%lu)", GetLastError());
     }
+}
+
+// The window's graphics device was lost (gpu_check): this copy quits and starts a new one, which makes its own, as
+// after an update; the recorder stops and starts with it. A copy that loses its device within a minute of such a
+// start carries on without a picture rather than going round again.
+static void main_gpu_lost()
+{
+    if (!g_gpu.lost || g_app.quitting || g_gpu_restart) return;
+    if (g_after_gpu && GetTickCount64() - g_started_ms < 60000) {
+        static bool said;
+        if (!said) log_line("main: not restarting for a new graphics device: this copy started for one a moment ago");
+        said = true;
+        return;
+    }
+    log_line("main: restarting Rekodr for a new graphics device");
+    g_gpu_restart = true;
+    g_app.quitting = true;
+    PostQuitMessage(0);
+}
+
+// Starts the new copy for main_gpu_lost, once this one has stopped and let go of the single-instance mutex. It waits
+// for this one to end (REKODR_AFTER_GPU), and opens its window if this one's was open.
+static void main_gpu_restart_start()
+{
+    wchar_t exe[MAX_PATH], pid[16];
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    swprintf(pid, COUNT(pid), L"%lu", GetCurrentProcessId());
+    SetEnvironmentVariableW(L"REKODR_AFTER_GPU", pid);
+    DWORD started = 0;
+    if (install_start(exe, g_app.ui.shown ? L"open" : L"", &started))
+        log_line("main: started again (pid %lu)", started);
+    SetEnvironmentVariableW(L"REKODR_AFTER_GPU", 0);
+    log_flush();
 }
 
 // The last word of a main that ends without "main: quitting". ExitProcess, called from anywhere (exit(), a library),
@@ -985,6 +1021,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             CloseHandle(old);
         }
     }
+    // Started by a copy whose graphics device was lost (main_gpu_lost): the same wait
+    if (GetEnvironmentVariableW(L"REKODR_AFTER_GPU", after, COUNT(after)) && after[0]) {
+        g_after_gpu = true;
+        SetEnvironmentVariableW(L"REKODR_AFTER_GPU", 0);
+        HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(after, 0, 10));
+        if (old) {
+            WaitForSingleObject(old, 10000);
+            CloseHandle(old);
+        }
+    }
 
     // One Rekodr per user (per REKODR_HOME in development, so a test copy can run next to the real one)
     wchar_t mutex_name[MAX_PATH + 32] = L"Local\\rekodr.native";
@@ -1071,7 +1117,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         GetModuleFileNameW(0, exe, MAX_PATH);
         log_line("main: starting: %ls, built %s %s, pid %lu%s%s", exe, __DATE__, __TIME__,
                  GetCurrentProcessId(), g_dev ? ", development log on" : "",
-                 g_after_crash ? ", restarted after a crash" : "");
+                 g_after_crash ? ", restarted after a crash"
+                 : g_after_gpu ? ", restarted for a new graphics device"
+                               : "");
     }
     update_cleanup(); // the copy an install or update moved aside
     parts_sweep();    // what a crash left half-written
@@ -1150,6 +1198,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        main_gpu_lost();
         if (g_app.quitting) break;
         due = ui.frame_due && now_us() >= ui.frame_due;
         if (ui.shown && (ui.frames_left > 0 || ui.animating || due)) {
@@ -1192,5 +1241,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     log_line("main: stopped in %llu ms", GetTickCount64() - quit_t0);
     tray_remove(g_app.msg_hwnd);
     ReleaseMutex(single);
+    if (g_gpu_restart) main_gpu_restart_start();
     return 0;
 }
