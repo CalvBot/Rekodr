@@ -5883,6 +5883,32 @@ TEST(test_track_is_app)
     T(!lib_track_is_app("sam", p) && !lib_track_is_app("", p));
 }
 
+// A Rekodr clip without kinds= in its comment: the kinds from its titles, the chat and game ends off the names, the
+// raw mic's kept. A clip with kinds=, and a file that isn't laid out as Rekodr's (Mix, then Mic), stay as they are.
+TEST(test_titled_kinds)
+{
+    MediaInfo m = {};
+    const char *old[] = {"Mix", "Mic", "Mic (raw)", "sam (chat)", "Overwatch (game)", "Brave Browser"};
+    for (const char *t : old) str_set(m.tracks[m.track_count++], t);
+    lib_titled_kinds(&m);
+    T(!strcmp(m.kinds, "xmrcga") && !strcmp(m.tracks[2], "Mic (raw)"));
+    T(!strcmp(m.tracks[3], "sam") && !strcmp(m.tracks[4], "Overwatch") && !strcmp(m.tracks[5], "Brave Browser"));
+    T(ed_track_kind(m, 1) == KIND_MIC && ed_track_kind(m, 3) == KIND_CHAT && ed_track_kind(m, 4) == KIND_GAME);
+    T(track_is_spare(m, 2) && !track_is_spare(m, 1));
+    MediaInfo again = m;
+    lib_titled_kinds(&again); // as its cache is read: the same
+    T(!memcmp(&again, &m, sizeof m));
+    m = {};
+    str_set(m.tracks[m.track_count++], "Mix"), str_set(m.tracks[m.track_count++], "Mic");
+    str_set(m.tracks[m.track_count++], "sam (chat)"), str_set(m.kinds, "xma");
+    lib_titled_kinds(&m);
+    T(!strcmp(m.kinds, "xma") && !strcmp(m.tracks[2], "sam (chat)"));
+    m = {};
+    str_set(m.tracks[m.track_count++], "Track 1"), str_set(m.tracks[m.track_count++], "sam (chat)");
+    lib_titled_kinds(&m);
+    T(!m.kinds[0] && !strcmp(m.tracks[1], "sam (chat)"));
+}
+
 
 static void put_file(const Path &p, const char *text);
 

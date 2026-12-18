@@ -170,6 +170,30 @@ static void lib_discord_tracks(MediaInfo *m)
     m->kinds[m->track_count] = 0;
 }
 
+// A Rekodr clip whose comment has no kinds= says them in its track titles: the Mix, then "Mic", a mic as recorded
+// "<mic> (raw)", "<name> (chat)" and "<name> (game)". Its kinds come from those, and the " (chat)" and " (game)"
+// ends come off the names, so it lists as a clip with kinds= does.
+static void lib_titled_kinds(MediaInfo *m)
+{
+    if (m->kinds[0] || !edit_has_mix(*m) || strcmp(m->tracks[1], "Mic")) return;
+    static const struct { const char *end; char kind; bool cut; } ENDS[] = {
+        {" (chat)", 'c', true}, {" (game)", 'g', true}, {MIC_RAW_SUFFIX, 'r', false}};
+    m->kinds[0] = 'x';
+    for (i32 t = 1; t < m->track_count; t++) {
+        char *title = m->tracks[t];
+        size_t n = strlen(title);
+        m->kinds[t] = !strcmp(title, "Mic") ? 'm' : 'a';
+        for (const auto &e : ENDS) {
+            size_t k = strlen(e.end);
+            if (n <= k || strcmp(title + n - k, e.end)) continue;
+            m->kinds[t] = e.kind;
+            if (e.cut) title[n - k] = 0;
+            break;
+        }
+    }
+    m->kinds[m->track_count] = 0;
+}
+
 // The probe cache: key = value lines next to the strip.
 static bool lib_cache_read(const Path &cache, u64 key, MediaInfo *m, char *tagged, i32 tagged_cap)
 {
@@ -201,6 +225,7 @@ static bool lib_cache_read(const Path &cache, u64 key, MediaInfo *m, char *tagge
     }
     fclose(f);
     if (!(ok && cam && !bad && m->duration > 0)) return false;
+    lib_titled_kinds(m);
     lib_discord_tracks(m);
     return true;
 }
@@ -249,6 +274,7 @@ static bool lib_probe_info(const MediaProbe &p, MediaInfo *m, char *tagged, i32 
         while (n < MEDIA_MAX_TRACKS && k[n] >= 'a' && k[n] <= 'z') n++;
         if (n == m->track_count) snprintf(m->kinds, sizeof m->kinds, "%.*s", n, k); // else it isn't this file's
     }
+    if (starts_with(p.comment, "rekodr")) lib_titled_kinds(m);
     lib_discord_tracks(m);
     return m->duration > 0;
 }
