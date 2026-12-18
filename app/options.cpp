@@ -5274,7 +5274,14 @@ static void options_sharing()
         opt_row_end();
     }
 
-    // Share raw file's upload limit: Auto, the steps and none, as chips across the control column
+    // Share raw file's own switch, apart from game detection: the service only introduces the two PCs
+    if (opt_row_toggle("Share raw file", "Sends " APP_NAME "'s service only a link code and the PIN check, and once the PIN is right both PCs' connection details. The clip goes PC to PC",
+                       "##rawshare", &c.raw_share)) {
+        log_line("options: share raw file %s", c.raw_share ? "on" : "off");
+        options_apply(0);
+    }
+    // Share raw file's upload limit: Auto, the steps and none, as chips across the control column; greyed with it off
+    ImGui::BeginDisabled(!c.raw_share);
     {
         i32 n = (i32)COUNT(RAW_UPLOAD_STEPS) + 2;
         f32 cw = opt_wide_w(), gap = dp(6), chip_w = floorf((cw - (n - 1) * gap) / n);
@@ -5296,6 +5303,7 @@ static void options_sharing()
         }
         opt_row_end();
     }
+    ImGui::EndDisabled();
 
     opt_quality_table();
     opt_min_quality_row();

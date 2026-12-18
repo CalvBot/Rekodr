@@ -17542,6 +17542,45 @@ static bool memmem_find(const char *hay, size_t n, const char *needle)
     return false;
 }
 
+// Share raw file has its own switch, off in the defaults: links can be made only with it on, whether game detection
+// (art_service) is on or off, and never with it off. A test copy keeps no service for either, local hosts aside.
+TEST(test_raw_share_switch)
+{
+    static Config d;
+    config_defaults(&d, g_app.paths);
+    T(!d.raw_share);
+    Config saved = g_app.config;
+    char host[sizeof g_gamedb.raw_service], key[sizeof g_gamedb.raw_service_key];
+    char art[sizeof g_gamedb.service], art_key[sizeof g_gamedb.service_key];
+    str_set(host, g_gamedb.raw_service);
+    str_set(key, g_gamedb.raw_service_key);
+    str_set(art, g_gamedb.service);
+    str_set(art_key, g_gamedb.service_key);
+    gamedb_set_service(""); // detection off: the raw service would be Rekodr's own, which a test copy never uses
+    T(!g_gamedb.service[0] && !g_gamedb.raw_service[0] && !g_gamedb.raw_service_key[0]);
+    gamedb_set_service(ART_SERVICE_HOST);
+    T(!g_gamedb.service[0] && !g_gamedb.raw_service[0]);
+    str_set(g_gamedb.raw_service, "127.0.0.1:9"); // a closed local port: nothing here is sent anywhere
+    str_set(g_gamedb.raw_service_key, "test-key");
+    Config &c = g_app.config;
+    for (i32 detect = 0; detect < 2; detect++) {
+        str_set(c.art_service.s, detect ? ART_SERVICE_HOST : "");
+        g_gamedb.service[0] = 0;
+        c.raw_share = true;
+        T(raw_can_share());
+        c.raw_share = false;
+        T(!raw_can_share());
+    }
+    c.raw_share = true;
+    g_gamedb.raw_service[0] = 0; // no service: no links, switch or not
+    T(!raw_can_share());
+    g_app.config = saved;
+    str_set(g_gamedb.raw_service_key, key);
+    str_set(g_gamedb.raw_service, host);
+    str_set(g_gamedb.service_key, art_key);
+    str_set(g_gamedb.service, art);
+}
+
 // Raw file links kept across a restart: written encrypted for this user, read back the same (the code, PIN, salt,
 // expiry and days, the certificate with its fingerprint, the files), a Forever one too; one that expired comes back
 // as ended, "expired", and ended links are kept with why

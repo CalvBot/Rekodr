@@ -4443,8 +4443,9 @@ static f32 share_menu_original_edit(ImVec2 o, f32 y, f32 W, const wchar_t *origi
     return y;
 }
 
-// Share raw file: the file as it is on disk, straight from this PC (rawui.cpp). Greyed with no file, or where no
-// service is set (a test copy). When the file's last raw file link ended, a line under it says why.
+// Share raw file: the file as it is on disk, straight from this PC (rawui.cpp). Greyed with no file, with its switch
+// off in Options, or where no service is set (a test copy). When the file's last raw file link ended, a line under it
+// says why.
 static f32 share_menu_raw(ImVec2 o, f32 y, f32 W, const wchar_t *original)
 {
     y += kit_px(4);
@@ -4454,7 +4455,9 @@ static f32 share_menu_raw(ImVec2 o, f32 y, f32 W, const wchar_t *original)
         raw_ui_open_file(original);
         ImGui::CloseCurrentPopup();
     }
-    kit_tip(on ? "A link to the file as it is, from this PC" : "Needs Rekodr's service");
+    kit_tip(on                       ? "A link to the file as it is, from this PC"
+            : !g_app.config.raw_share ? "Turn on Share raw file in Options"
+                                      : "Needs Rekodr's service");
     y += ImGui::GetFrameHeight();
     RawEnd why = raw_ended_for(original);
     if (why) {

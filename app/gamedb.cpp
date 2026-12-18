@@ -75,6 +75,9 @@ struct GameDbShared {
     bool       online;      // may fetch
     char       service[128]; // the service's host; "" = don't ask it
     char       service_key[72]; // what requests to it are signed with (gamedb_set_service)
+    // Where Share raw file asks for links and the PIN check (rawshare.cpp): the service above, or Rekodr's own host
+    // with game detection off (gamedb_set_service). Used only with Config.raw_share on.
+    char       raw_service[128], raw_service_key[72];
     char       sgdb_key[72]; // the player's own SteamGridDB key; "" = none
     // Art asked for, not fetched yet, newest first. `paced`: it needs the service, which has been asked enough for
     // now. `quiet`: a picture is there, and only whether it is still the one to show is looked at.
@@ -3145,31 +3148,40 @@ static bool service_host_local(const char *host)
            (n == 5 && !strncmp(h, "[::1]", 5));
 }
 
-// Points the lookups and reports at another service host, or at none with "", while they run, signed with the key
-// service_key_for picks; a host with no key to sign with counts as none. A test copy only ever uses a service on
-// this PC, whatever its settings say. Workers read the host without a lock, so the key and the host are written in
-// behind an empty first byte and the first byte goes in last.
-static void gamedb_set_service(const char *want)
+// Sets one host and key pair: `want`, or none with "", signed with the key service_key_for picks; a host with no key
+// to sign with counts as none. A test copy only ever uses a service on this PC, whatever its settings say. Workers
+// read the host without a lock, so the key and the host are written in behind an empty first byte and the first byte
+// goes in last.
+static void service_set(char (&service)[128], char (&service_key)[72], const char *want, const char *own)
 {
     if (want[0] && is_test_copy() && !service_host_local(want)) {
         log_line("service: a test copy never uses %s, only a service on this PC", want);
         want = "";
     }
-    char own[72];
-    service_key_get(own, sizeof own);
     const char *key = service_key_for(want, own);
     const char *host = key[0] ? want : "";
-    bool same = !strcmp(g_gamedb.service, host) && !strcmp(g_gamedb.service_key, key);
+    bool same = !strcmp(service, host) && !strcmp(service_key, key);
     if (!same) {
-        g_gamedb.service[0] = 0;
+        service[0] = 0;
         MemoryBarrier();
-        str_set(g_gamedb.service_key, key);
+        str_set(service_key, key);
     }
-    SecureZeroMemory(own, sizeof own);
     if (same || !host[0]) return;
-    snprintf(g_gamedb.service + 1, sizeof g_gamedb.service - 1, "%s", host + 1);
+    snprintf(service + 1, sizeof service - 1, "%s", host + 1);
     MemoryBarrier();
-    g_gamedb.service[0] = host[0];
+    service[0] = host[0];
+}
+
+// Points the lookups and reports at another service host, or at none with "" (game detection off), while they run.
+// Share raw file keeps a service either way: the same host, or Rekodr's own with detection off, as it sends nothing
+// about games.
+static void gamedb_set_service(const char *want)
+{
+    char own[72];
+    service_key_get(own, sizeof own);
+    service_set(g_gamedb.service, g_gamedb.service_key, want, own);
+    service_set(g_gamedb.raw_service, g_gamedb.raw_service_key, want[0] ? want : ART_SERVICE_HOST, own);
+    SecureZeroMemory(own, sizeof own);
 }
 
 static void gamedb_start(bool online)

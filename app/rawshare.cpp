@@ -452,7 +452,7 @@ static DWORD WINAPI raw_thread(void *)
                     SecureZeroMemory(&link, sizeof link);
                 }
                 r.share.rate = &g_raw.rate;
-                if (r.share.make && p2p_line_start(&r.line, &r.share, g_gamedb.service, g_gamedb.service_key))
+                if (r.share.make && p2p_line_start(&r.line, &r.share, g_gamedb.raw_service, g_gamedb.raw_service_key))
                     r.line_on = true;
                 else {
                     str_set(r.error, "The link couldn't be made");
@@ -541,7 +541,7 @@ static DWORD WINAPI raw_thread(void *)
 static bool raw_stun()
 {
     wchar_t host[128];
-    utf8_to_wide(g_gamedb.service, host, COUNT(host));
+    utf8_to_wide(g_gamedb.raw_service, host, COUNT(host));
     return !(is_test_copy() && loopback_port(host));
 }
 
@@ -582,8 +582,12 @@ static void raw_start()
     g_raw.thread = CreateThread(0, 0, raw_thread, 0, 0, 0);
 }
 
-// Whether a raw file link can be made at all: the service is set (test copies have none)
-static bool raw_can_share() { return g_gamedb.service[0] && g_gamedb.service_key[0]; }
+// Whether a raw file link can be made at all: Share raw file's own switch is on and its service is set (test copies
+// have none). Game detection's switch plays no part.
+static bool raw_can_share()
+{
+    return g_app.config.raw_share && g_gamedb.raw_service[0] && g_gamedb.raw_service_key[0];
+}
 
 // A new share of `path` (a saved file), or of the session whose save job is `save_job` (path then comes from it),
 // lasting `days` (0 Forever). Returns its id, 0 when there's no room.

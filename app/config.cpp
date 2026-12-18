@@ -482,6 +482,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->start_with_windows = true;
     c->send_stats = true; // on, the setup asks
     c->send_crashes = false; // off until the player turns it on (the setup's Development page, or Options)
+    c->raw_share = false; // off until the player turns it on (the setup's detection page, or Options)
     c->steam_type_check = true;
     c->timeline_pin = true;
     str_set(c->art_service.s, ART_SERVICE_HOST);
@@ -1319,6 +1320,7 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "session_min_length_min")) real(&c->session_min_length_min);
     else if (!strcmp(key, "share_keep_days")) real(&c->share_keep_days);
     else if (!strcmp(key, "raw_warned")) boolean(&c->raw_warned);
+    else if (!strcmp(key, "raw_share")) boolean(&c->raw_share);
     else if (!strcmp(key, "raw_upload")) c->raw_upload = atoi(value);
     else if (!strcmp(key, "folder_warn_gb")) real(&c->folder_warn_gb);
     else if (!strcmp(key, "wave_ms")) c->wave_ms = atoi(value);
@@ -1678,6 +1680,7 @@ static void config_write(const Config &c, FILE *f)
     boolean("steam_type_check", c.steam_type_check);
     boolean("raw_warned", c.raw_warned);
     fprintf(f, "raw_upload = %d\n", c.raw_upload);
+    boolean("raw_share", c.raw_share);
     boolean("timeline_pin", c.timeline_pin);
     boolean("send_stats", c.send_stats);
     boolean("send_crashes", c.send_crashes);

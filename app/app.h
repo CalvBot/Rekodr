@@ -395,6 +395,7 @@ struct Config {
     i32  share_link_hours; // how long a new bucket link lasts, in hours: 0 forever (0), else 1 to LINK_HOURS_MAX;
                            // the last length picked in the Share menu
     i32  share_height;    // the Share menu's Share size: 0 Source, else 1080, 720 or 480; the last picked (0)
+    bool raw_share;       // Share raw file: links through Rekodr's service, with or without game detection (off)
     bool raw_warned;      // Share raw file's IP warning was OKed, so it doesn't show again (false)
     i32  raw_upload;      // Share raw file's upload limit in Mbps: 0 Auto, -1 none, else one of RAW_UPLOAD_STEPS (0)
     u8   embed_style;      // the look of a link's card, an index of the styles in r2/pages.cpp (embed_style_id); saved

@@ -1,6 +1,7 @@
 // The first-run setup: a few short pages on a first start, over the library, while recording already runs on the
-// defaults. They show the clip key and ask about tooltips, the save folder, game detection, usage stats and
-// sharing. Each answer changes the setting at once; picking one of the last page's two cards marks it finished.
+// defaults. They show the clip key and ask about tooltips, the save folder, game detection and Share raw file, usage
+// stats and sharing. Each answer changes the setting at once; picking one of the last page's two cards marks it
+// finished.
 // Options > General runs it again.
 
 enum { SETUP_BEG_RESOURCE = 10, SETUP_EXAMPLE_RESOURCE = 11 };
@@ -152,10 +153,10 @@ static void setup_finish(const char *how)
     options_apply(0);
     recording_begin();
     log_line("setup %s: online names (Discord's list) %s, game detection %s, own key %s, usage stats %s, "
-             "crash reports %s, tooltips %s, cloudflare %s",
+             "crash reports %s, share raw file %s, tooltips %s, cloudflare %s",
              how, c.game_lookup ? "on" : "off", c.art_service.s[0] ? c.art_service.s : "off",
              c.sgdb_key[0] ? "set" : "none", c.send_stats ? "on" : "off", c.send_crashes ? "on" : "off",
-             c.tooltips ? "on" : "off", r2_set_up() ? "set up" : "none");
+             c.raw_share ? "on" : "off", c.tooltips ? "on" : "off", r2_set_up() ? "set up" : "none");
 }
 
 // The clip key: the first hotkey that saves, by its place in c.hotkeys; -1 with none.
@@ -207,13 +208,16 @@ static f32 setup_page_head(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *ti
     return ImGui::GetCursorScreenPos().y + dp(20);
 }
 
-// A card with a bold name and a switch at its right end. Returns true when the switch is turned.
-static bool setup_toggle_row(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *name, const char *id, bool *v)
+// A card with a bold name, a dim line under it when `sub` is given, and a switch at its right end. Returns true when
+// the switch is turned.
+static bool setup_toggle_row(ImDrawList *dl, f32 x0, f32 x1, f32 y, const char *name, const char *id, bool *v,
+                             const char *sub = 0)
 {
-    f32 rh = dp(64), tw = kit_px(36);
+    f32 rh = dp(64), tw = kit_px(36), tx = x1 - tw - dp(40);
     dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + rh), col32(COL_PANEL), dp(12));
-    opt_text_at(dl, g_font_bold, ImVec2(x0 + dp(20), floorf(y + (rh - g_font_bold->FontSize) / 2)), COL_TEXT, name,
-                x1 - tw - dp(40));
+    f32 bh = g_font_bold->FontSize, sh = sub ? dp(4) + g_font_small->FontSize : 0, ty = floorf(y + (rh - bh - sh) / 2);
+    opt_text_at(dl, g_font_bold, ImVec2(x0 + dp(20), ty), COL_TEXT, name, tx);
+    if (sub) opt_text_at(dl, g_font_small, ImVec2(x0 + dp(20), ty + bh + dp(4)), COL_DIM, sub, tx);
     ImGui::SetCursorScreenPos(ImVec2(x1 - dp(20) - tw, floorf(y + (rh - ImGui::GetFrameHeight()) / 2)));
     return kit_toggle(id, v);
 }
@@ -816,7 +820,9 @@ static f32 setup_detection_own_key(f32 x0, f32 x1, f32 y)
 // Game detection: whether Rekodr's service is asked about the player's games (art_service) and told the games the
 // player picks (gamedb_pick). No turns it off, so nothing about a game goes to the service; games are then named from
 // Discord's game list and the names the player types, and art can come from the player's own SteamGridDB key. With
-// No, a line under the pictures says so. The answer cards are shorter than the other pages' (pair_h less 16).
+// No, a line under the pictures says so. The answer cards are shorter than the other pages' (pair_h less 16). A line
+// under them says what detection sends. Under it, Share raw file's own switch (raw_share), which uses the service
+// whatever the answer, with a line saying what it sends.
 static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
@@ -838,12 +844,17 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
         log_line("setup: game detection %s", yes ? "on" : "off");
         options_apply(0);
     }
-    f32 ey = y + pair_h + dp(14);
-    if (!c.game_lookup) { // Options' switch holds this one off; the page can't turn it back on
-        static const char note[] = "Look up games online is off in Options, so this is too.";
-        opt_text_at(dl, g_font_small, ImVec2(x0, y + pair_h + dp(10)), COL_DIM, note, x1);
-        ey += g_font_small->FontSize + dp(10);
+    // What detection sends; with Options' switch holding it off (the page can't turn it back on), that instead
+    const char *line = c.game_lookup ? "Sends each game's exe and folder names and store id, never a path."
+                                     : "Look up games online is off in Options, so this is too.";
+    opt_text_at(dl, g_font_small, ImVec2(x0, y + pair_h + dp(10)), COL_DIM, line, x1);
+    f32 ey = y + pair_h + dp(10) + g_font_small->FontSize + dp(16);
+    if (setup_toggle_row(dl, x0, x1, ey, "Share raw file", "##setuprawshare", &c.raw_share,
+                         "Sends a link code, the PIN check and both PCs' addresses. The clip goes PC to PC.")) {
+        log_line("setup: share raw file %s", c.raw_share ? "on" : "off");
+        options_apply(0);
     }
+    ey += dp(64) + dp(24);
     ey = setup_detection_example(dl, x0, x1, ey);
     if (!c.game_lookup) return;
     if (on) return;

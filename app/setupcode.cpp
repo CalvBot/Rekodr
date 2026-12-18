@@ -25,8 +25,8 @@ static const char *const SETUP_KEYS[] = {
     "draw_mouse", "scrub_copy", "scrub_cache_mb", "capture", "window_capture", "preset", "rate_control", "cq",
     "peak_factor", "spatial_aq", "encoder_args", "resolve", "open_with_vegas", "open_with_capcut", "open_with_added",
     "open_with_xml", "mic", "session_gap_min", "session_min_length_min", "share_keep_days", "wave_keep_days",
-    "wave_ms", "folder_warn_gb", "game_lookup", "steam_type_check", "raw_warned", "raw_upload", "timeline_pin",
-    "send_stats", "send_crashes",
+    "wave_ms", "folder_warn_gb", "game_lookup", "steam_type_check", "raw_warned", "raw_upload", "raw_share",
+    "timeline_pin", "send_stats", "send_crashes",
     "worker_reports", "clip_updates", "test_record", "dev_scrub_copies", "dev_scrub_light", "dev_xmp_markers",
     "auto_update", "tooltips",
     "start_with_windows", "seen_version", "flat_look", "setup_done", "setup_page", "sgdb_key", "art_service",
@@ -654,16 +654,16 @@ static bool setup_code_read(const char *code, const Config &d, char *out, i32 ca
 }
 
 // A code's settings as a test copy's settings.txt, into out: its values that carry no mark (<user>, <set> and the
-// like) but the folders, and its apps; the service, stats, crash reports, the mic, the webcam, sounds, updates,
-// backup and Start with Windows off, and the setup done. False if it isn't a code or doesn't fit.
+// like) but the folders, and its apps; the service, stats, crash reports, Share raw file, the mic, the webcam, sounds,
+// updates, backup and Start with Windows off, and the setup done. False if it isn't a code or doesn't fit.
 static bool setup_code_settings(const char *code, char *out, i32 cap)
 {
     static SetupCode sc;
     if (!setup_code_parse(code, &sc)) return false;
     i32 w = snprintf(out, cap, "# from a setup code (%s)\n", sc.version);
     static const char *const forced[] = {"art_service", "send_stats", "send_crashes", "worker_reports", "mic",
-                                         "setup_done", "game_lookup", "cam_on", "auto_update", "start_with_windows",
-                                         "test_record", "backup_on"};
+                                         "raw_share", "setup_done", "game_lookup", "cam_on", "auto_update",
+                                         "start_with_windows", "test_record", "backup_on"};
     for (i32 i = 0; i < sc.count && w < cap; i++) {
         const char *key = SETUP_KEYS[sc.index[i]];
         // Folders stay the test copy's own, in its home: a copy never writes where the player's Rekodr does
@@ -698,7 +698,8 @@ static bool setup_code_settings(const char *code, char *out, i32 cap)
     }
     if (w < cap)
         w += snprintf(out + w, cap - w, "art_service =\ngame_lookup = 0\nsend_stats = false\nsend_crashes = false\n"
-                                        "worker_reports = false\nmic = false\ncam_on = false\nauto_update = false\n"
+                                        "worker_reports = false\nmic = false\nraw_share = false\ncam_on = false\n"
+                                        "auto_update = false\n"
                                         "start_with_windows = false\nbackup_on = false\nwatch = none\n"
                                         "setup_done = true\n");
     for (i32 e = 0; e < SOUND_EVENT_COUNT && w < cap; e++) // silent
