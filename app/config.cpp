@@ -119,13 +119,29 @@ static bool test_sound()
            GetEnvironmentVariableW(L"REKODR_TEST_SOUND", v, COUNT(v)) == 1 && v[0] == L'1';
 }
 
-// With REKODR_TEST_SOUND_PID=<pid> too, that copy records the sound of that one process only: no other app and no
-// mic, so a live test hears only a player it started. 0 when it isn't set.
-static u32 test_sound_pid()
+// With REKODR_TEST_SOUND_PID=<pid>[,<pid>...] too, that copy records the sound of those processes only: no other app
+// and no mic, so a live test hears only the players it started. Returns how many there are (at most `cap`, in
+// `pids`), 0 when it isn't set.
+static i32 test_sound_pids(u32 *pids, i32 cap)
 {
-    wchar_t v[16] = {};
+    wchar_t v[128] = {};
     if (!test_sound() || !GetEnvironmentVariableW(L"REKODR_TEST_SOUND_PID", v, COUNT(v))) return 0;
-    return (u32)wcstoul(v, 0, 10);
+    i32 n = 0;
+    for (wchar_t *p = v; *p && n < cap;) {
+        wchar_t *end;
+        u32 pid = (u32)wcstoul(p, &end, 10);
+        if (end == p) break;
+        if (pid) pids[n++] = pid;
+        p = *end == L',' ? end + 1 : end;
+    }
+    return n;
+}
+
+static bool pid_listed(const u32 *pids, i32 n, u32 pid)
+{
+    for (i32 i = 0; i < n; i++)
+        if (pids[i] == pid) return true;
+    return false;
 }
 
 // A test copy started with REKODR_HOME, REKODR_TEST and REKODR_TEST_GPU acts as if parts of its GPUs were missing,

@@ -325,12 +325,14 @@ TEST(test_capture_allowed)
         T(audio_client_open(dev, 0, &client) == E_ACCESSDENIED && !client);
         dev->Release();
     }
-    // Started to record sound, but held to one process: no other process and no mic
+    // Started to record sound, but held to a few processes: no other process and no mic
     SetEnvironmentVariableW(L"REKODR_TEST_SOUND", L"1");
-    wchar_t only[16];
-    swprintf(only, COUNT(only), L"%lu", GetCurrentProcessId() + 4);
+    wchar_t only[32];
+    u32 pids[4];
+    swprintf(only, COUNT(only), L"%lu,%lu", GetCurrentProcessId() + 4, GetCurrentProcessId() + 8);
     SetEnvironmentVariableW(L"REKODR_TEST_SOUND_PID", only);
-    T(test_sound() && test_sound_pid() == GetCurrentProcessId() + 4);
+    T(test_sound() && test_sound_pids(pids, COUNT(pids)) == 2 && pids[0] == GetCurrentProcessId() + 4 &&
+      pids[1] == GetCurrentProcessId() + 8);
     T(audio_client_open(0, GetCurrentProcessId(), &client) == E_ACCESSDENIED && !client);
     if (en && SUCCEEDED(en->GetDefaultAudioEndpoint(eCapture, eConsole, &dev))) {
         T(audio_client_open(dev, 0, &client) == E_ACCESSDENIED && !client);
@@ -338,7 +340,7 @@ TEST(test_capture_allowed)
     }
     SetEnvironmentVariableW(L"REKODR_TEST_SOUND_PID", 0);
     SetEnvironmentVariableW(L"REKODR_TEST_SOUND", 0);
-    T(!test_sound_pid());
+    T(!test_sound_pids(pids, COUNT(pids)));
     if (en) en->Release();
     T(g_audio_clients == opened);
     // and video only from the test picture: never the screen, a window or a camera, whatever its flags

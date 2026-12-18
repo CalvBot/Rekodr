@@ -30,6 +30,7 @@ enum RecEvent : i64 {
     REC_STARTED,      // b: vendor, + 0x100 when an encoder gave way; text: "<encoder>|<run>|<wgc or dxgi>|<the
                       // monitor's GPU, plus 1 when not the first, else 0>|<the encoder setting>"
     REC_STOPPED,      // the capture ended
+    REC_FRAME0,       // b: the run's first frame (wall clock, us), as soon as it came; text: the run folder
     REC_ERROR,        // text: what's wrong; empty when healthy again
     REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes>"
     REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
@@ -1467,6 +1468,7 @@ static bool cap_run(Capture *c, CapRun *r)
     if (!cap_pull(c, r)) return false;
     if (c->stop) return true; // a frame that came after the stop was asked for isn't written: nor is the run
     r->anchor_us = c->anchor_us = cap_anchor(c->run_dir, s.fps);
+    SetEvent(g_rec.wake); // the recorder's loop tells main the first frame at once (REC_FRAME0)
     if (!cap_encoder(c, r, s.encoder, &s.opts, s.fps, true, r->frame) || !cap_open_file(c, r)) return false;
     i64 break_at = test_gpu_encoder_breaks(s.encoder) ? s.fps : -1; // REKODR_TEST_GPU's "<encoder>-run"
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
@@ -2354,7 +2356,7 @@ static DWORD WINAPI recorder_thread(void *)
         i64 window_changes = 0;
 
         u64 started = GetTickCount64();
-        bool announced = false;
+        bool announced = false, told_frame0 = false;
         bool frozen = false, idle = false, renewed = false;
         // A renewal asked of the capture (cap->renew), and when; the nudge window runs until it's done
         u64 renew_asked = 0, renew_done = 0;
@@ -2635,6 +2637,14 @@ static DWORD WINAPI recorder_thread(void *)
                                  s.game_exe.s);
                     }
                 }
+            }
+            // The run's first frame, told at once (REC_STARTED waits 4 s for the capture to prove healthy): the
+            // Timeline draws the footage from it as it is recorded
+            if (!told_frame0 && cap->anchor_us) {
+                char run8[64];
+                wide_to_utf8(run, run8, sizeof run8);
+                rec_post(REC_FRAME0, cap->anchor_us, run8);
+                told_frame0 = true;
             }
             rec_sleep(200, true);
         }

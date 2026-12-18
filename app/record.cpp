@@ -1756,6 +1756,7 @@ static void recorder_set_paused(bool paused)
 {
     if (g_app.recorder.paused != paused) log_line(paused ? "paused" : "resumed");
     g_app.recorder.paused = paused;
+    if (paused) g_app.recorder.frame0_us = 0;
     AcquireSRWLockExclusive(&g_rec.lock);
     g_rec.paused = paused;
     ReleaseSRWLockExclusive(&g_rec.lock);
@@ -1834,8 +1835,10 @@ static void recorder_on_event(const Event &e)
         gpu_report_started(text, r.wgc ? "wgc" : "dxgi", bar3 ? atoi(bar3) : 0, bar4 ? bar4 : "", (e.b & 0x100) != 0);
         break;
     }
+    case REC_FRAME0: r.frame0_us = e.b; break;
     case REC_STOPPED:
         r.recording = false;
+        r.frame0_us = 0;
         r.encoder_used.s[0] = 0;
         r.run.s[0] = 0;
         break;

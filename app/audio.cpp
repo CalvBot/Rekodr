@@ -622,14 +622,15 @@ static HRESULT activate_process_loopback_now(u32 pid, IAudioClient **out)
 // Every audio capture client is opened here: an app's or Discord's sound (process loopback, `pid`) or a mic or other
 // input (`dev`), for recording or the mic test. A test copy (REKODR_HOME) opens none, whatever its settings say:
 // trying a copy never records the PC's sound or anyone's voice. One started to record sound may be held to a
-// single process (test_sound_pid).
+// few processes (test_sound_pids).
 static volatile LONG g_audio_clients; // opened since start
 static HRESULT audio_client_open(IMMDevice *dev, u32 pid, IAudioClient **out)
 {
     *out = 0;
     if (is_test_copy() && !test_sound()) return E_ACCESSDENIED;
-    u32 only = test_sound_pid();
-    if (only && (dev || pid != only)) return E_ACCESSDENIED;
+    u32 only[8];
+    i32 held = test_sound_pids(only, COUNT(only));
+    if (held && (dev || !pid_listed(only, held, pid))) return E_ACCESSDENIED;
     HRESULT hr = dev ? dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, 0, (void **)out)
                      : activate_process_loopback_now(pid, out);
     if (SUCCEEDED(hr)) InterlockedIncrement(&g_audio_clients);
@@ -1215,17 +1216,19 @@ static void audio_tick_streams()
 
     u32 playing[256];
     i32 playing_count = audio_playing_pids(playing, COUNT(playing));
-    u32 own_pid = GetCurrentProcessId(), only = test_sound_pid();
+    u32 own_pid = GetCurrentProcessId(), only[8];
+    i32 held = test_sound_pids(only, COUNT(only));
     for (i32 i = 0; i < playing_count; i++) {
         u32 pid = playing[i];
         if (pid == 0 || pid == own_pid) continue; // 0 is "system sounds"
         const AudioProc *p = procs_find(g_aw.procs, pid);
         if (!p || !p->exe.s[0]) continue;
         // Rekodr's own processes never: its window plays clips back. Nor ffmpeg's tools, ffplay playing a file. A test
-        // copy held to one process hears only that one, even one named rekodr-*: so a running Rekodr never records the
-        // test's player.
+        // copy held to a few processes hears only those, even ones named rekodr-*: so a running Rekodr never records
+        // the test's players.
         u32 root = procs_root_of(g_aw.procs, pid);
-        if (only ? root != only : starts_with(p->exe.s, "rekodr") || exe_is_ffmpeg_tool(p->exe.s)) continue;
+        if (held ? !pid_listed(only, held, root) : starts_with(p->exe.s, "rekodr") || exe_is_ffmpeg_tool(p->exe.s))
+            continue;
         AudioWorker *running = 0;
         for (i32 k = 0; k < COUNT(g_aw.workers) && !running; k++) {
             AudioWorker *w = &g_aw.workers[k];

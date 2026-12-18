@@ -2407,14 +2407,16 @@ static i64 tl_max_span(const BufferIdx &b, i64 now)
 // The footage still being recorded past the index's newest segment: from that segment's end (`from`) to now. The
 // segment being written and the next index read only add it in 2 s steps, so while the recorder records and the
 // newest segment ended under TL_LIVE_SLACK ago, the Timeline draws the footage up to now, the capture's newest
-// picture standing in for its frames (livepic.cpp). False otherwise, and for another folder's footage.
+// picture standing in for its frames (livepic.cpp). A run that just started draws from its first frame on, before
+// its first segment is listed. False otherwise, and for another folder's footage.
 static const i64 TL_LIVE_SLACK = 8 * TL_SEC;
 static bool tl_live_footage(const BufferIdx &b, i64 now, i64 *from)
 {
     const Recorder &r = g_app.recorder;
-    if (!r.recording || r.paused || !b.seg_count || g_app.timeline.folder.s[0]) return false;
-    i64 end = b.segs[b.seg_count - 1].end_us;
-    if (now <= end || now - end > TL_LIVE_SLACK) return false;
+    if (!(r.recording || r.frame0_us) || r.paused || g_app.timeline.folder.s[0]) return false;
+    i64 end = b.seg_count ? b.segs[b.seg_count - 1].end_us : 0;
+    if (r.frame0_us && end < r.frame0_us) end = r.frame0_us; // none of the run's segments is listed yet
+    if (!end || now <= end || now - end > TL_LIVE_SLACK) return false;
     *from = end;
     return true;
 }
@@ -6212,6 +6214,70 @@ static const i32 TL_LANES = 4;
 static const f32 TL_PIN_LEVEL = 0.02f; // the loudest peak a lane needs in the view to have sound
 static i8 g_tl_pin_pos[64];
 
+// The lanes' places and height as drawn, easing to the layout's (g_tl_pin_pos, the lane height) over about
+// 3 * TL_LANE_EASE_S: a lane that comes in opens in its place while the lanes below it move down by as much, on the
+// same curve, so none overlap and none jumps; one that goes leaves the rest to move up. `open`: how much of a lane's
+// height shows, from its top. Each lane's state goes with its name (`key`), so a row that comes in between others
+// moves the ones after it in the list without their places jumping.
+static const f32 TL_LANE_EASE_S = 0.05f;
+static struct {
+    f32  place[64], open[64], h;
+    bool on[64];
+    char key[64][64];
+    i32  frame, lanes;
+    bool summed;
+} g_tl_lane;
+
+// Each frame once the layout is known: the places drawn take a step toward it. A Timeline just shown, another lane
+// grouping and a height picked with Shift+wheel take theirs at once. key(k): lane k's name, the same while it stays.
+template <typename Key> static void tl_lanes_ease(i32 lanes, bool summed, f32 line_h, bool at_once, Key key)
+{
+    auto &e = g_tl_lane;
+    if (lanes > COUNT(e.place)) lanes = COUNT(e.place);
+    at_once |= e.frame != ImGui::GetFrameCount() - 1 || e.summed != summed;
+    bool same = !at_once && e.lanes == lanes;
+    for (i32 i = 0; same && i < lanes; i++) same = !strcmp(e.key[i], key(i));
+    if (!same) { // the lanes came, went or moved in the list: each takes the state it had under its name
+        static f32 place[64], open[64];
+        static bool on[64];
+        for (i32 i = 0; i < lanes; i++) {
+            on[i] = false;
+            for (i32 j = 0; !at_once && j < e.lanes; j++)
+                if (!strcmp(e.key[j], key(i))) {
+                    place[i] = e.place[j], open[i] = e.open[j], on[i] = e.on[j];
+                    break;
+                }
+        }
+        for (i32 i = 0; i < lanes; i++) {
+            e.place[i] = place[i], e.open[i] = open[i], e.on[i] = on[i];
+            str_set(e.key[i], key(i));
+        }
+    }
+    e.frame = ImGui::GetFrameCount(), e.lanes = lanes, e.summed = summed;
+    f32 k = at_once ? 1 : 1 - expf(-ImGui::GetIO().DeltaTime / TL_LANE_EASE_S);
+    bool moving = false;
+    auto step = [&](f32 *v, f32 to, f32 close) {
+        *v += (to - *v) * k;
+        if (fabsf(to - *v) < close) *v = to;
+        else moving = true;
+    };
+    step(&e.h, line_h, 0.5f);
+    for (i32 i = 0; i < lanes; i++) {
+        if (g_tl_pin_pos[i] < 0) {
+            e.on[i] = false;
+            continue;
+        }
+        if (!e.on[i]) { // a lane given a place opens there
+            e.on[i] = true;
+            e.place[i] = g_tl_pin_pos[i];
+            e.open[i] = at_once ? 1.f : 0.f;
+        }
+        step(&e.place[i], g_tl_pin_pos[i], 0.01f);
+        step(&e.open[i], 1, 0.01f);
+    }
+    if (moving) ui_wake(2);
+}
+
 // The lanes' places: each lane with sound (`loud[k]`) in lane order, the rest hidden (-1). Returns how many show.
 static i32 tl_pin_order(const bool *loud, i32 lanes, i8 *pos)
 {
@@ -7123,7 +7189,9 @@ static void screen_timeline()
     if (cfg.timeline_lane > 0) line_h = ImClamp(floorf(cfg.timeline_lane * s), lane_least, lane_most);
     bool over_lanes = ImGui::IsWindowHovered() && io.MousePos.y >= y_snd && io.MousePos.y < y_bottom &&
                       io.MousePos.x >= origin.x && io.MousePos.x < c.x1;
+    bool resized = false;
     if (over_lanes && io.MouseWheel != 0 && io.KeyShift && !io.KeyAlt) {
+        resized = true;
         f32 old_h = line_h;
         line_h = ImClamp(floorf(line_h + (io.MouseWheel > 0 ? 4 : -4) * s), lane_least, lane_most);
         cfg.timeline_lane = (i32)(line_h / s + 0.5f);
@@ -7137,6 +7205,11 @@ static void screen_timeline()
     if (tl.lane_scroll > scroll_most) tl.lane_scroll = scroll_most;
     if (tl.lane_scroll < 0) tl.lane_scroll = 0;
     f32 y_lanes = y_snd - tl.lane_scroll; // where the first place is (lane k is in place g_tl_pin_pos[k])
+    tl_lanes_ease(lanes, summed, line_h, resized,
+                  [&](i32 k) { return summed ? KIND_LOOK[k].name : (const char *)tl.rows[k].exe; });
+    // Lane k as drawn: its top, its full height, and how much of it shows from the top
+    auto lane_top = [&](i32 k) { return y_lanes + g_tl_lane.place[k] * g_tl_lane.h; };
+    auto lane_shows = [&](i32 k) { return g_tl_lane.h * g_tl_lane.open[k]; };
     // Summed, lane k is the kind k (KIND_MIC to KIND_APP); otherwise row k
     auto lane_icon = [&](i32 k) { return KIND_LOOK[summed ? k : tl.rows[k].kind].icon; };
     auto lane_name = [&](i32 k) { return summed ? KIND_LOOK[k].name : (const char *)tl.rows[k].name; };
@@ -7594,8 +7667,10 @@ static void screen_timeline()
     dl->PushClipRect(ImVec2(origin.x, y_snd), ImVec2(c.x0, y_bottom), true);
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
-        f32 y = y_lanes + g_tl_pin_pos[k] * line_h;
-        if (y + line_h < y_snd || y > y_bottom) continue;
+        f32 y = lane_top(k), lh = g_tl_lane.h, shows = lane_shows(k);
+        if (y + shows < y_snd || y > y_bottom || shows < 1) continue;
+        dl->PushClipRect(ImVec2(origin.x, ImMax(y, y_snd)), ImVec2(c.x0, ImMin(y + shows, y_bottom)), true);
+        uit_lane_top(lane_name(k), y, tl.lane_scroll);
         // An app's lane shows its icon (a game its art from the games database, a Discord person their picture);
         // a person without one shows a person, the mic, the sums and other apps the kind's symbol
         ID3D11ShaderResourceView *srv = 0;
@@ -7608,20 +7683,20 @@ static void screen_timeline()
         }
         bool quiet = !tl_lane_heard(k, summed);
         bool mic = summed ? k == KIND_MIC : tl.rows[k].kind == KIND_MIC;
-        f32 isz = floorf(ImMin(16 * s, line_h - 4 * s));
+        f32 isz = floorf(ImMin(16 * s, lh - 4 * s));
         if (srv) {
-            ImVec2 ia(icon_x(isz), floorf(y + (line_h - isz) / 2));
+            ImVec2 ia(icon_x(isz), floorf(y + (lh - isz) / 2));
             dl->AddImage((ImTextureID)srv, ia, ImVec2(ia.x + isz, ia.y + isz), ImVec2(0, 0), ImVec2(1, 1),
                          col32(0xffffff, quiet ? 0.3f : 1));
         } else {
             ImGui::PushFont(g_font_small);
             f32 sh = ImGui::GetTextLineHeight();
-            dl->AddText(ImVec2(icon_x(ImGui::CalcTextSize(sym).x), floorf(y + (line_h - sh) / 2)),
+            dl->AddText(ImVec2(icon_x(ImGui::CalcTextSize(sym).x), floorf(y + (lh - sh) / 2)),
                         col32(COL_FAINT, quiet ? 0.5f : 1), sym);
             ImGui::PopFont();
         }
         // At the names' right edge, on the mic's lane, which mic plays
-        f32 csz = floorf(ImMin(20 * s, line_h - 2 * s)), cy = floorf(y + (line_h - csz) / 2);
+        f32 csz = floorf(ImMin(20 * s, lh - 2 * s)), cy = floorf(y + (lh - csz) / 2);
         f32 ctl_w = narrow || !mic ? 0 : csz + 4 * s, text_w = name_w - 22 * s - ctl_w;
         // The mic's lane says which mic plays when it isn't the main one with its sound
         char mic_name[160];
@@ -7640,9 +7715,9 @@ static void screen_timeline()
         f32 nw = 0;
         if (!narrow) {
             ImGui::PushFont(g_font_small);
-            f32 nh = ImGui::GetTextLineHeight(), ny = floorf(y + (line_h - nh) / 2);
+            f32 nh = ImGui::GetTextLineHeight(), ny = floorf(y + (lh - nh) / 2);
             nw = ImMin(ImGui::CalcTextSize(name).x, text_w);
-            dl->PushClipRect(ImVec2(origin.x, ImMax(y, y_snd)), ImVec2(c.x0, ImMin(y + line_h, y_bottom)), true);
+            dl->PushClipRect(ImVec2(origin.x, ImMax(y, y_snd)), ImVec2(c.x0, ImMin(y + shows, y_bottom)), true);
             text_clipped(dl, ImVec2(tx + 22 * s, ny), text_w, col32(quiet ? COL_FAINT : COL_DIM), name);
             dl->PopClipRect();
             ImGui::PopFont();
@@ -7650,7 +7725,7 @@ static void screen_timeline()
         // A click on the icon and name (narrow, the icon's place) mutes the lane while the timeline plays, or turns
         // it back on. Alt+click solos it or takes its solo off, so several can be soloed; Alt+double-click takes
         // every solo off. A right-click on the mic's picks which mic plays.
-        f32 by0 = ImMax(y, y_snd), by1 = ImMin(y + line_h, y_bottom), bw = 22 * s + ImMax(nw, 0.0f);
+        f32 by0 = ImMax(y, y_snd), by1 = ImMin(y + shows, y_bottom), bw = 22 * s + ImMax(nw, 0.0f);
         f32 bx = narrow ? origin.x + 8 * s : tx;
         if (narrow) bw = label_w - 20 * s;
         if (by1 - by0 >= 1 && tl.drag == TL_DRAG_NONE) {
@@ -7687,6 +7762,7 @@ static void screen_timeline()
             if (mic) tl_mic_menu();
             ImGui::PopID();
         }
+        dl->PopClipRect();
     }
     dl->PopClipRect();
     if (scroll_most > 0) { // where the scrolled lanes are: a thin thumb at the names' left edge
@@ -7743,16 +7819,16 @@ static void screen_timeline()
     dl->PushClipRect(ImVec2(c.x0 - 6 * s, y_snd - 4 * s), ImVec2(c.x1 + 6 * s, y_bottom), true);
     for (i32 i = 0; i < span_count;) {
         i32 k = spans[i].k;
-        f32 y = y_lanes + g_tl_pin_pos[k] * line_h;
+        f32 y = lane_top(k), shows = lane_shows(k);
         while (i < span_count && spans[i].k == k) {
             i64 a = spans[i].a, z = spans[i].z;
             for (i++; i < span_count && spans[i].k == k && tl_x(c, spans[i].a) - tl_x(c, z) < 1; i++)
                 z = ImMax(z, spans[i].z);
             f32 xa = ImMax(tl_x(c, a), c.x0), xb = ImMin(tl_x(c, z), c.x1);
-            if (xb - xa < 1) continue;
-            dl->AddRectFilled(ImVec2(xa, y + lane_in), ImVec2(xb, y + line_h - lane_in),
+            if (xb - xa < 1 || shows - 2 * lane_in < 1) continue;
+            dl->AddRectFilled(ImVec2(xa, y + lane_in), ImVec2(xb, y + shows - lane_in),
                               col32(lane_col(k), ROW_GROUND_ALPHA),
-                              ImMin(lane_r, (line_h - 2 * lane_in) / 2));
+                              ImMin(lane_r, (shows - 2 * lane_in) / 2));
         }
     }
     dl->PopClipRect();
@@ -8068,7 +8144,7 @@ static void screen_timeline()
     // columns it covers, so the waveform stays inside the bars.
     for (i32 i = 0; i < span_count;) {
         i32 k = spans[i].k;
-        f32 y = y_lanes + g_tl_pin_pos[k] * line_h + bar_in, h = line_h - 2 * bar_in;
+        f32 y = lane_top(k) + bar_in, h = ImMax(lane_shows(k) - 2 * bar_in, 0.f);
         ImU32 col = col32(lane_col(k), ROW_BODY_ALPHA);
         auto cover = [&](i64 ta, i64 tz) {
             f32 xa = ImMax(tl_x(c, ta), c.x0), xb = ImMin(tl_x(c, tz), c.x1);
@@ -8102,8 +8178,8 @@ static void screen_timeline()
     g_tl_wave_now = now;
     for (i32 k = 0; k < lanes; k++) {
         if (g_tl_pin_pos[k] < 0) continue;
-        f32 floor_y = y_lanes + (g_tl_pin_pos[k] + 1) * line_h - lane_in - 1 * s, most = line_h - 2 * lane_in - 2 * s;
-        if (floor_y < y_snd || floor_y - most > y_bottom) continue;
+        f32 floor_y = lane_top(k) + lane_shows(k) - lane_in - 1 * s, most = lane_shows(k) - 2 * lane_in - 2 * s;
+        if (most < 1 || floor_y < y_snd || floor_y - most > y_bottom) continue;
         // The row's colour itself, the brightest of its tones
         ImU32 col = col32(lane_col(k), ROW_WAVE_ALPHA);
         // The line on top of the stretch being written: the rising part, or 24 px zoomed out, fading back

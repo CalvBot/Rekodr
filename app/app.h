@@ -521,6 +521,7 @@ struct Recorder {
     bool   wgc;                // capturing with Windows Graphics Capture (else Desktop Duplication)
     Str64  run;                // the run folder being written, "20261115_210654_504"
     i64    recording_since_us;
+    i64    frame0_us;          // the run's first frame (wall clock) as soon as it came, before `recording`; 0 = none
     Str256 last_error;         // why it isn't recording; empty while healthy
     Str256 strain;             // recording, but the PC can't keep up (with a tip); empty while it can
     Str256 cpu_fallback;       // an encoder gave way this run (kept failing, or forced and failed its test): why, and

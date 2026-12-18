@@ -1357,7 +1357,9 @@ static const UitStep UIT_LIVE[] = {
 // move on to its last, and the longest stretch that came in at once (a lane, or a new stretch in it, that came in
 // already that long). A lane is growing at the live edge, and checked, once it moved on UIT_LANE_GROWS times and
 // came within a second of now; one that ended (a copied stream, an app gone quiet) isn't. The longest gap between
-// frames and the times the sound lanes were laid out again (each moves every lane) are logged too.
+// frames and the times the sound lanes were laid out again are logged too, with the most a sound lane's name moved
+// in one frame (the lanes not scrolled): a new lane moves those below it, which must ease, never jump. live-start
+// measures the same for 20 s from a Record after a pause, and when each lane first drew the new run.
 static const u64 UIT_LANES_MS = 60000;
 static const i32 UIT_LANE_GROWS = 3;
 struct UitLaneStat {
@@ -1369,7 +1371,13 @@ struct UitLaneStat {
 };
 static struct {
     bool on;
-    u64  t0;
+    u64  t0, ms;    // measured from t0 (GetTickCount64) for ms
+    i64  record_us; // live-start: when Record was pressed (wall clock), else 0
+    i64  first[48]; // live-start: when each lane (stat) first drew the new run, 0 = not yet
+    struct { char name[40]; f32 y; } top[48], was_top[48]; // the sound lanes' names' tops, this frame and the last
+    i32  top_n, was_n;
+    f32  scroll, was_scroll, step; // the lanes' scroll; the most a lane moved in one frame
+    char step_name[40];
     i32  frames, n, lane_n, shown, relaid;
     f32  line_h;
     i64  now, was, gap; // the frame being drawn: its now; the frame before's; the longest gap between them
@@ -1378,6 +1386,16 @@ static struct {
 } g_uit_ll;
 
 static bool uit_lanes_on() { return g_uit_ll.on; }
+
+// Sound lane `name`'s name drawn with its top at y, the lanes scrolled by `scroll`
+static void uit_lane_top(const char *name, f32 y, f32 scroll)
+{
+    auto &m = g_uit_ll;
+    if (!m.on || m.top_n == (i32)COUNT(m.top)) return;
+    str_set(m.top[m.top_n].name, name);
+    m.top[m.top_n++].y = y;
+    m.scroll = scroll;
+}
 
 // The frame being drawn: its now, and how many sound lanes show at what height
 static void uit_lanes_frame(i64 now, i32 shown, f32 line_h)
@@ -1420,9 +1438,11 @@ static void uit_ll_frame()
             if (m.n == (i32)COUNT(m.stat)) continue;
             m.stat[m.n] = {};
             str_set(m.stat[m.n].name, l.name);
+            m.first[m.n] = 0;
             m.n++;
         }
         UitLaneStat &s = m.stat[k];
+        if (m.record_us && !m.first[k] && l.z > m.record_us && l.a >= m.record_us - 1000000) m.first[k] = m.now;
         i64 lag = m.now - l.z;
         if (lag < 1000000) s.reached = true;
         if (s.frames && l.z > s.z) {
@@ -1439,6 +1459,14 @@ static void uit_ll_frame()
     }
     m.was = m.now;
     m.lane_n = 0;
+    for (i32 i = 0; i < m.top_n && m.scroll == m.was_scroll; i++)
+        for (i32 j = 0; j < m.was_n; j++)
+            if (!strcmp(m.top[i].name, m.was_top[j].name) && fabsf(m.top[i].y - m.was_top[j].y) > m.step) {
+                m.step = fabsf(m.top[i].y - m.was_top[j].y);
+                str_set(m.step_name, m.top[i].name);
+            }
+    memcpy(m.was_top, m.top, sizeof m.top);
+    m.was_n = m.top_n, m.top_n = 0, m.was_scroll = m.scroll;
 }
 
 static void uit_ll_start()
@@ -1446,14 +1474,24 @@ static void uit_ll_start()
     g_uit_ll = {};
     g_uit_ll.on = true;
     g_uit_ll.t0 = GetTickCount64();
+    g_uit_ll.ms = UIT_LANES_MS;
 }
-static bool uit_ll_done() { return GetTickCount64() - g_uit_ll.t0 >= UIT_LANES_MS; }
+static bool uit_ll_done() { return GetTickCount64() - g_uit_ll.t0 >= g_uit_ll.ms; }
 static void uit_ll_report()
 {
     auto &m = g_uit_ll;
     m.on = false;
     log_line("uitest: live lanes: %d frames in %llu ms, the longest gap between them %lld ms, %d lanes, the sound "
-             "lanes laid out again %d times", m.frames, UIT_LANES_MS, m.gap / 1000, m.n, m.relaid);
+             "lanes laid out again %d times, a lane moved %.1f px at most in one frame (%s; lanes %.0f px high)",
+             m.frames, m.ms, m.gap / 1000, m.n, m.relaid, m.step, m.step_name[0] ? m.step_name : "none", m.line_h);
+    char moved[160];
+    snprintf(moved, sizeof moved,
+             "the lanes ease when laid out again: none moved over half a lane in a frame (%.1f px)", m.step);
+    if (m.relaid) uit_check(m.step <= m.line_h / 2, moved);
+    for (i32 k = 0; m.record_us && k < m.n; k++)
+        if (m.first[k])
+            log_line("uitest: lane %s: the new run drawn %lld ms after Record", m.stat[k].name,
+                     (m.first[k] - m.record_us) / 1000);
     char line[200];
     for (i32 k = 0; k < m.n; k++) {
         const UitLaneStat &s = m.stat[k];
@@ -1477,6 +1515,42 @@ static bool uit_ll_ready()
     const BufferIdx *b = g_app.timeline.idx;
     return uit_recording() && b->segs[b->seg_count - 1].end_us > now_us() - 8 * 1000000LL;
 }
+// live-start: Record pressed after a pause, the lanes measured for 20 s from the press. The Video row must show the
+// new run within 2 s of the press (its first frame comes about 0.3 s in), growing from there
+static void command_pause(const char *cmd, char *); // main.cpp
+static void uit_ls_pause() { command_pause("pause", 0); }
+static bool uit_ls_paused() { return g_app.recorder.paused && !g_app.recorder.recording && !g_app.recorder.frame0_us; }
+static void uit_ls_record()
+{
+    uit_ll_start();
+    g_uit_ll.ms = 20000;
+    g_uit_ll.record_us = now_us();
+    command_pause("resume", 0);
+}
+static void uit_ls_report()
+{
+    uit_ll_report();
+    const auto &m = g_uit_ll;
+    i64 video = 0;
+    for (i32 k = 0; k < m.n; k++)
+        if (!strcmp(m.stat[k].name, "Video")) video = m.first[k];
+    char line[120];
+    snprintf(line, sizeof line, "the Video row shows the new run within 2 s of Record (%lld ms)",
+             video ? (video - m.record_us) / 1000 : -1);
+    uit_check(video && video - m.record_us <= 2000000, line);
+}
+static const UitStep UIT_LIVE_START[] = {
+    {UIT_WAIT, 0, uit_ll_ready, "the test copy records and the Timeline has its footage up to now", 40000},
+    {UIT_DO, 0, 0, 0, 0, uit_live_on},
+    {UIT_DO, 0, 0, 0, 0, uit_ls_pause},
+    {UIT_WAIT, 0, uit_ls_paused, "the recording paused", 15000},
+    {UIT_SETTLE, 0, 0, 0, 3000},
+    {UIT_DO, 0, 0, 0, 0, uit_ls_record},
+    {UIT_WAIT, 0, uit_ll_done, "20 s from Record were measured", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_ls_report},
+    {UIT_END},
+};
+
 static const UitStep UIT_LIVE_LANES[] = {
     {UIT_WAIT, 0, uit_ll_ready, "the test copy records and the Timeline has its footage up to now", 40000},
     {UIT_DO, 0, 0, 0, 0, uit_live_on},
@@ -2975,6 +3049,7 @@ static const struct {
     {"scrub-source", UIT_SCRUB_SOURCE},
     {"live-waves", UIT_LIVE_WAVES},
     {"live-lanes", UIT_LIVE_LANES},
+    {"live-start", UIT_LIVE_START},
     {"bands", UIT_BANDS},
     {"zoom-keys", UIT_ZOOM_KEYS},
     {"pages", UIT_PAGES},
