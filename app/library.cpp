@@ -6118,7 +6118,8 @@ static ID3D11ShaderResourceView *lib_track_icon(const char *title, TrackKind kin
     return s.exe[0] ? app_icon(s.exe, 0, s.path) : 0;
 }
 
-// A row of the sound menu: a tick box, the track's icon and its name. True when clicked; the menu stays open.
+// A row of the sound menu: a tick box, the track's icon and its name, and a thin bar down the row's left edge in its
+// kind's colour (kind_rgb, the Timeline's row colours). True when clicked; the menu stays open.
 static bool lib_track_row(i32 t, const char *title, TrackKind kind, bool ticked, f32 w)
 {
     f32 h = kit_px(34), box = kit_px(16), is = kit_px(20);
@@ -6141,6 +6142,9 @@ static bool lib_track_row(i32 t, const char *title, TrackKind kind, bool ticked,
         dl->AddRect(b0, b1, col32(hot ? COL_DIM : COL_FAINT), kit_px(4), 0, kit_px(1.5f));
     }
     f32 ix = b1.x + kit_px(12), iy = floorf(a.y + (h - is) / 2);
+    u32 kc = col32(kind_rgb(kind));
+    dl->AddRectFilled(ImVec2(a.x + kit_px(2), a.y + kit_px(6)), ImVec2(a.x + kit_px(5), a.y + h - kit_px(6)), kc,
+                      kit_px(1.5f));
     if (ID3D11ShaderResourceView *srv = lib_track_icon(title, kind)) {
         dl->AddImageRounded((ImTextureID)srv, ImVec2(ix, iy), ImVec2(ix + is, iy + is), ImVec2(0, 0), ImVec2(1, 1),
                             IM_COL32_WHITE, kit_px(4));
@@ -6148,7 +6152,7 @@ static bool lib_track_row(i32 t, const char *title, TrackKind kind, bool ticked,
         const char *g = KIND_LOOK[kind].icon;
         ImVec2 gs = g_font_icon->CalcTextSizeA(g_font_icon->FontSize, FLT_MAX, 0, g);
         dl->AddText(g_font_icon, g_font_icon->FontSize, ImVec2(floorf(ix + (is - gs.x) / 2), floorf(a.y + (h - gs.y) / 2)),
-                    col32(kind_rgb(kind)), g);
+                    kc, g);
     }
     f32 tx = ix + is + kit_px(10);
     text_clipped(dl, ImVec2(tx, floorf(a.y + (h - ImGui::GetTextLineHeight()) / 2)), a.x + w - kit_px(10) - tx,
