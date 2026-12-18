@@ -12585,6 +12585,24 @@ TEST(test_lib_side_files)
     lib_note_snaps_free(g_lib_notes.list, g_lib_notes.count);
     g_lib_notes = {};
     g_game_override_count = g_name_count = 0;
+    // The Delete box and a folder deleted with its clips (lib_recycle) take a clip's notes along as well
+    LibItem clip = {};
+    str_set(clip.name, "Clip 1");
+    str_set(clip.ext, ".mp4");
+    clip.year = 2026;
+    clip.kind = LIB_CLIPS;
+    clip.key = 0x1234;
+    Path video = lib_item_path(clip), video_dir = video;
+    *wcsrchr(video_dir.s, L'\\') = 0;
+    SHCreateDirectoryExW(0, video_dir.s, 0);
+    put_file(video, "video");
+    lib_comment_put(0x1234, "Clip 1.mp4", "gone");
+    lib_tags_put(0x1234, "Clip 1.mp4", "gone");
+    lib_comment_put(0x5678, "b", "stays");
+    bool undo = false;
+    T(lib_recycle(clip, &undo) && !path_exists(video.s));
+    T(!lib_comment(0x1234)[0] && !lib_tags(0x1234)[0] && !strcmp(lib_comment(0x5678), "stays"));
+    lib_comment_put(0x5678, "", "");
     DeleteFileW(games.s);
     DeleteFileW(fb.s);
     DeleteFileW(path_join(data, L"b.wave").s);

@@ -5607,6 +5607,7 @@ static bool lib_recycle(const LibItem &it, bool *undo, Path *sent = 0, i32 *sent
     }
     for (i32 i = 0; i < count; i++) raw_file_deleted(went[i].s); // its raw file links end
     share_clip_delete(it.key); // its share copies and links
+    lib_notes_drop(&it.key, 1);
     for (i32 i = 0; i < key_count; i++) lib_cache_drop(lib_cache_dir(), keys[i]);
     return true;
 }
