@@ -5091,9 +5091,128 @@ TEST(test_crash_reports)
     g_app.paths.local_dir = saved;
 }
 
-// Setup codes: deflate and its reading round-trip; SETUP_KEYS follows config_write; a code carries the changed
-// settings (secrets as <set>, the user name as <user>), the games and the state, reads back with each default and
-// the out-of-range ones marked, and loads into a test copy's settings without the marked ones or the service.
+// Reading a setup code back, as tools/codeview.py does, for the tests: the app only makes them.
+struct BitIn {
+    const u8 *p;
+    i32 n, at; // at: bits read
+    bool bad;
+};
+static u32 bits_get(BitIn *b, i32 n)
+{
+    u32 v = 0;
+    for (i32 i = 0; i < n; i++) {
+        if (b->at >> 3 >= b->n) {
+            b->bad = true;
+            return 0;
+        }
+        v |= (u32)((b->p[b->at >> 3] >> (b->at & 7)) & 1) << i;
+        b->at++;
+    }
+    return v;
+}
+// A fixed code's symbol, read first bit first
+static i32 inflate_sym(BitIn *b)
+{
+    u32 c = 0;
+    for (i32 i = 0; i < 7; i++) c = c << 1 | bits_get(b, 1);
+    if (c <= 23) return 256 + (i32)c;
+    c = c << 1 | bits_get(b, 1);
+    if (c >= 0x30 && c <= 0xbf) return (i32)c - 0x30;
+    if (c >= 0xc0 && c <= 0xc7) return 280 + (i32)c - 0xc0;
+    c = c << 1 | bits_get(b, 1);
+    return c >= 0x190 && c <= 0x1ff ? 144 + (i32)c - 0x190 : -1;
+}
+// A deflate stream of fixed or stored blocks into out; its length, -1 if it isn't one or doesn't fit.
+static i32 setup_inflate(const u8 *in, i32 n, u8 *out, i32 cap)
+{
+    BitIn b = {in, n};
+    i32 k = 0;
+    for (bool last = false; !last;) {
+        last = bits_get(&b, 1);
+        u32 type = bits_get(&b, 2);
+        if (b.bad) return -1;
+        if (type == 0) {
+            b.at = (b.at + 7) & ~7;
+            u32 len = bits_get(&b, 16), nlen = bits_get(&b, 16);
+            if (b.bad || (len ^ 0xffff) != nlen || k + (i32)len > cap || (b.at >> 3) + (i32)len > n) return -1;
+            memcpy(out + k, in + (b.at >> 3), len);
+            k += (i32)len;
+            b.at += (i32)len * 8;
+            continue;
+        }
+        if (type != 1) return -1;
+        for (;;) {
+            i32 s = inflate_sym(&b);
+            if (s < 0 || b.bad) return -1;
+            if (s < 256) {
+                if (k >= cap) return -1;
+                out[k++] = (u8)s;
+                continue;
+            }
+            if (s == 256) break;
+            s -= 257;
+            if (s > 28) return -1;
+            i32 len = DEFLATE_LEN_BASE[s] + (i32)bits_get(&b, DEFLATE_LEN_EXTRA[s]);
+            u32 dc = 0;
+            for (i32 i = 0; i < 5; i++) dc = dc << 1 | bits_get(&b, 1);
+            if (dc > 29) return -1;
+            i32 dist = DEFLATE_DIST_BASE[dc] + (i32)bits_get(&b, DEFLATE_DIST_EXTRA[dc]);
+            if (b.bad || dist > k || k + len > cap) return -1;
+            for (i32 i = 0; i < len; i++, k++) out[k] = out[k - dist];
+        }
+    }
+    return k;
+}
+
+// A code as text: "key = value" for each setting (a value on several lines joined by |), then its text lines.
+// False if it isn't a code this version made.
+static bool test_code_text(const char *code, char *out, i32 cap)
+{
+    char version[24];
+    setup_code_version(version, sizeof version);
+    size_t vl = strlen(version);
+    if (strncmp(code, version, vl) || code[vl] != '-') return false;
+    static char b64[96 * 1024];
+    i32 bn = 0;
+    for (const char *s = code + vl + 1; *s && bn < (i32)sizeof b64 - 4; s++)
+        b64[bn++] = *s == '-' ? '+' : *s == '_' ? '/' : *s;
+    while (bn % 4) b64[bn++] = '=';
+    char *z = 0;
+    i32 zn = 0;
+    if (!unbase64(b64, bn, sizeof b64, &z, &zn)) return false;
+    static u8 raw[256 * 1024];
+    i32 n = setup_inflate((const u8 *)z, zn, raw, sizeof raw - 1);
+    free(z);
+    if (n < 2 || raw[0] != SETUP_SCHEMA) return false;
+    raw[n] = 0;
+    auto varint = [&](i32 *at) {
+        u32 v = 0;
+        for (i32 shift = 0; *at < n && shift < 35; shift += 7) {
+            u8 c = raw[(*at)++];
+            v |= (u32)(c & 0x7f) << shift;
+            if (!(c & 0x80)) return v;
+        }
+        return 0xffffffffu;
+    };
+    i32 at = 1, w = 0;
+    out[0] = 0;
+    for (;;) {
+        u32 idx = varint(&at);
+        if (!idx) break;
+        u32 len = varint(&at);
+        if (idx > COUNT(SETUP_KEYS) || len > (u32)(n - at)) return false;
+        w += snprintf(out + w, cap - w, "%s = ", SETUP_KEYS[idx - 1]);
+        for (u32 q = 0; q < len && w < cap - 2; q++) out[w++] = raw[at + q] == '\n' ? '|' : (char)raw[at + q];
+        out[w++] = '\n';
+        out[w] = 0;
+        at += (i32)len;
+    }
+    snprintf(out + w, cap - w, "%s", (const char *)raw + at);
+    return true;
+}
+
+// Setup codes: deflate round-trips; SETUP_KEYS follows config_write; a code carries the changed settings (the names
+// as <set>, the user name as <user>), the games and the state, and none of the keys, tokens or accounts.
 TEST(test_setup_code)
 {
     static u8 raw[70000], z[80000], back[70000];
@@ -5103,7 +5222,6 @@ TEST(test_setup_code)
         i32 zn = setup_deflate(raw, len, z, sizeof z);
         T(zn > 0 && setup_inflate(z, zn, back, sizeof back) == len && !memcmp(raw, back, len));
     }
-    T(setup_inflate((const u8 *)"\xff\xff", 2, back, sizeof back) < 0);
     // The keys, in config_write's order
     static Config d, c;
     config_defaults(&d, g_app.paths);
@@ -5148,8 +5266,13 @@ TEST(test_setup_code)
     c.fps = 120;
     c.cq = 60; // past Options' 51
     wcscpy_s(c.save_dir.s, L"C:\\Users\\Someone\\Videos\\Clips");
+    // Every secret setting set, to a value that would show if any of it went in
     strcpy_s(c.sgdb_key, "abcdef0123456789abcdef0123456789");
+    strcpy_s(c.r2_account, "0123456789abcdef0123456789abcdef");
+    strcpy_s(c.r2_access_key, "AKIDSETUPTEST0123456789");
     strcpy_s(c.r2_bucket, "rekodr-someone");
+    strcpy_s(c.r2_public_url, "https://clips.example-player.net");
+    strcpy_s(c.wt_name, "SomeoneInTanks");
     str_set(c.clip_names, "{game} {hh}-{mm}");
     c.app_count = 0;
     AppInfo &g = c.apps[c.app_count++];
@@ -5172,31 +5295,26 @@ TEST(test_setup_code)
     T(n > 0 && n == (i32)strlen(code) && !strncmp(code, version, strlen(version)) && code[strlen(version)] == '-');
     T(n < SETUP_CODE_FITS);
     for (const char *p = code + strlen(version) + 1; *p; p++) T(isalnum((u8)*p) || *p == '-' || *p == '_');
-    T(setup_code_read(code, d, out, sizeof out));
-    T(strstr(out, " fps = 120 (default "));
-    T(strstr(out, "!cq = 60 (out of range: Options allows 0 to 51"));
-    T(strstr(out, " sgdb_key = <set> (default )"));
-    T(strstr(out, " r2_bucket = <set>"));
-    T(strstr(out, " save_dir = C:\\Users\\<user>\\Videos\\Clips"));
-    T(strstr(out, " clip_names = {game} {hh}-{mm}"));
-    T(strstr(out, " app: cs2.exe|game|ask|0|144|") && !strstr(out, "notepad.exe") && strstr(out, " apps known: 2"));
-    T(strstr(out, " gpu GPU 0: NVIDIA Test") && strstr(out, " monitor 0 1920x1080 144 Hz, recorded"));
-    T(!strstr(out, "Someone") && !strstr(out, "abcdef0123") && !strstr(out, "rekodr-someone"));
-    T(!strstr(out, " fps = 30") && !strstr(out, " tooltips =")); // what's at its default isn't in it
-    // A conflict: an encoder for a GPU the code doesn't list
-    c.cq = d.cq;
-    str_set(c.encoder.s, "h264_amf");
-    T(setup_code_make(c, d, "gpu GPU 0: NVIDIA Test\n", k, code, sizeof code) &&
-      setup_code_read(code, d, out, sizeof out) &&
-      strstr(out, "!encoder h264_amf needs an AMD GPU"));
-    // Loaded into a test copy
-    static char st[32 * 1024];
-    T(setup_code_settings(code, st, sizeof st));
-    T(strstr(st, "\nfps = 120\n") && strstr(st, "\nclip_names = {game} {hh}-{mm}\n") && !strstr(st, "<"));
-    T(strstr(st, "\napp = cs2.exe | cs2.exe | game | ask | 0 | 144 |"));
-    T(strstr(st, "\nart_service =\n") && strstr(st, "\nsend_stats = false\n") && strstr(st, "\nsetup_done = true\n"));
-    T(!strstr(st, "save_dir") && strstr(st, "\nwatch = none\n") && strstr(st, "\nsound_clip_saved = off\n") &&
-      strstr(st, "\ncam_on = false\n"));
+    T(test_code_text(code, out, sizeof out));
+    T(strstr(out, "\nfps = 120\n") && strstr(out, "\ncq = 60\n"));
+    const char *first = "save_dir = C:\\Users\\<user>\\Videos\\Clips\n"; // SETUP_KEYS' first
+    T(!strncmp(out, first, strlen(first)));
+    T(strstr(out, "\nclip_names = {game} {hh}-{mm}\n") && strstr(out, "\nwar_thunder_name = <set>\n"));
+    T(strstr(out, "\na cs2.exe|game|ask|0|144|") && !strstr(out, "notepad.exe") && strstr(out, "\nn 2\n"));
+    T(strstr(out, "\ns gpu GPU 0: NVIDIA Test") && strstr(out, "\ns monitor 0 1920x1080 144 Hz, recorded\n"));
+    T(!strstr(out, "\nfps = 30\n") && !strstr(out, "tooltips =")); // what's at its default isn't in it
+    // No secret setting at all, not even as set, nor any of their values
+    for (const char *key : SETUP_SECRET) {
+        char line[64];
+        snprintf(line, sizeof line, "%s =", key);
+        T(!strstr(out, line));
+    }
+    T(!strstr(out, "Someone") && !strstr(out, "abcdef0123") && !strstr(out, "0123456789abcdef"));
+    T(!strstr(out, "AKIDSETUPTEST") && !strstr(out, "rekodr-someone") && !strstr(out, "example-player"));
+    // Any key, token, secret, password or account is one by its name, a plugin's too
+    T(setup_secret("plugin_api_key") && setup_secret("upload_token") && setup_secret("owner_secret") &&
+      setup_secret("refresh_token") && setup_secret("smtp_password") && setup_secret("other_account"));
+    T(!setup_secret("hotkey") && !setup_secret("hotkeys") && !setup_secret("fps") && !setup_secret("art_service"));
     // Copied: a test copy writes the file, in a folder of the test's home here, and leaves the clipboard alone
     Path keep_config = g_app.paths.config_dir;
     wchar_t home[MAX_PATH] = {};
@@ -5209,7 +5327,7 @@ TEST(test_setup_code)
     DeleteFileW(setup_code_file().s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     g_app.paths.config_dir = keep_config;
-    T(!setup_code_read("0.4.0-notacode!", d, out, sizeof out) && !setup_code_read("nothing", d, out, sizeof out));
+    T(!test_code_text("0.4.0-notacode!", out, sizeof out) && !test_code_text("nothing", out, sizeof out));
     // The length of a real setup's code: REKODR_SETUP_SAMPLE names a copy of a settings.txt (only read)
     wchar_t sample[MAX_PATH];
     if (GetEnvironmentVariableW(L"REKODR_SETUP_SAMPLE", sample, MAX_PATH)) {
@@ -5225,7 +5343,7 @@ TEST(test_setup_code)
                                      "11994 MB, 3 monitors\nencoders H.264, HEVC, AV1 (NVENC)\n",
                                      rk, code, sizeof code);
             printf("setup code: a real setup's code is %d characters\n%s\n", rn, code);
-            setup_code_read(code, d, out, sizeof out);
+            test_code_text(code, out, sizeof out);
             printf("setup code read:\n%s", out);
         }
     }
@@ -5469,7 +5587,8 @@ TEST(test_help_snapshot)
     static ScrubKnown k0;
     T(strstr(out, "Rekodr " REKODR_VERSION) && strstr(out, "\n[setup code]\n" REKODR_VERSION));
     T(strstr(out, "\nshare: uploaded C:\\Users\\<user>\\Videos\\Clips\\<file>.mp4 to <url> from <ip> key <name>\n"));
-    T(strstr(out, "\nfps = 120\n") && strstr(out, "\nsgdb_key = <set>\n"));
+    T(strstr(out, "\nfps = 120\n") && !strstr(out, "\nsgdb_key =") && !strstr(out, "\nr2_account =") &&
+      !strstr(out, "\nr2_access_key =") && !strstr(out, "\nr2_public_url ="));
     char hk[64];
     scrub_text("Ctrl+Shift+F10 | save 30s", k0, hk, sizeof hk);
     T(!strcmp(hk, "Ctrl+Shift+F10 | save 30s"));

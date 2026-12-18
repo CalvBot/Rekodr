@@ -4,8 +4,8 @@
 // through the scrubber (scrub.cpp), so it has no keys, tokens, signed links, link names, clip titles, file names,
 // addresses or the Windows user name:
 //   the version line: the app, its build and the clip page Worker
-//   the setup code (setupcode.cpp), which a dev build reads back and loads into a test copy
-//   every setting, the ones SETUP_SECRET lists as <set>
+//   the setup code (setupcode.cpp), which tools/codeview.py reads
+//   every setting but the keys and accounts (setup_secret), the names SETUP_NAMES lists as <set>
 //   GPUs, drivers, encoders, monitors, the buffer and recording (setup_state_text)
 //   mics and audio outputs, a name before 's taken out
 //   Cloudflare's state, and what stopped links if anything did
@@ -91,9 +91,11 @@ static i32 help_snapshot(const Config &c, const char *log_text, char *out, i32 c
     for (const char *s = text ? text : ""; *s;) {
         i32 len = (i32)strcspn(s, "\n");
         const char *eq = (const char *)memchr(s, '=', len);
-        if (s[0] != '#' && eq && eq > s + 1 && eq[-1] == ' ') {
-            char key[80], raw[2048], val[2048];
+        char key[80] = "";
+        if (s[0] != '#' && eq && eq > s + 1 && eq[-1] == ' ')
             snprintf(key, sizeof key, "%.*s", (i32)(eq - 1 - s), s);
+        if (key[0] && !setup_secret(key)) {
+            char raw[2048], val[2048];
             const char *v = eq + 1 + (eq[1] == ' ');
             snprintf(raw, sizeof raw, "%.*s", (i32)(s + len - v), v);
             setup_value(key, raw, k, val, sizeof val);

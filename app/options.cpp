@@ -7630,64 +7630,6 @@ static void sysinfo_text(char *out, i32 cap)
              r.cpu_fallback.s[0] ? " (the GPU encoder failed, so the CPU's)" : "");
 }
 
-// Dev builds: a setup code pasted from Discord, or a help snapshot (help.cpp) with one in it, read back
-// (setup_code_read), each line with its flag: '!' lines (out of range, in conflict, another version) in amber. Load into a test copy starts one with its settings
-// (setup_code_load). A test copy reads the code from setup_code_file, never the clipboard.
-static char g_code_out[64 * 1024], g_code_note[MAX_PATH + 64];
-static char *g_code_in;
-static bool g_code_open;
-
-static void opt_code_paste()
-{
-    free(g_code_in);
-    g_code_in = 0;
-    if (is_test_copy()) g_code_in = read_file(setup_code_file().s, 0);
-    else if (const char *t = ImGui::GetClipboardText()) g_code_in = _strdup(t);
-    if (char *in = g_code_in ? strstr(g_code_in, "\n[setup code]\n") : 0) // a help snapshot: the code in it
-        memmove(g_code_in, in + 14, strlen(in + 14) + 1);
-    static Config d;
-    config_defaults(&d, g_app.paths);
-    if (!g_code_in || !setup_code_read(g_code_in, d, g_code_out, sizeof g_code_out))
-        snprintf(g_code_out, sizeof g_code_out, "!That isn't a setup code\n");
-    g_code_note[0] = 0;
-    g_code_open = true;
-}
-
-static void opt_code_dialog()
-{
-    if (g_code_open) ImGui::OpenPopup("Setup code");
-    g_code_open = false;
-    if (!kit_dialog_begin("Setup code")) return;
-    f32 w = kit_px(720);
-    ImGui::BeginChild("##codelines", ImVec2(w, kit_px(420)));
-    ImGui::PushTextWrapPos(w - kit_px(16));
-    for (const char *s = g_code_out; *s;) {
-        i32 len = (i32)strcspn(s, "\n");
-        bool warn = s[0] == '!';
-        ImGui::PushStyleColor(ImGuiCol_Text, rgb(warn ? COL_WARN : COL_TEXT));
-        ImGui::TextWrapped("%.*s", len > 0 ? len - 1 : 0, s + 1);
-        ImGui::PopStyleColor();
-        s += len + (s[len] == '\n');
-    }
-    ImGui::PopTextWrapPos();
-    ImGui::EndChild();
-    ImGui::PushStyleColor(ImGuiCol_Text, rgb(COL_DIM));
-    ImGui::TextUnformatted(g_code_note[0] ? g_code_note : " ");
-    ImGui::PopStyleColor();
-    bool can_load = g_code_in && g_code_out[0] != '!';
-    ImGui::BeginDisabled(!can_load);
-    i32 r = kit_dialog_buttons("Load into a test copy", KIT_PRIMARY);
-    ImGui::EndDisabled();
-    if (r > 0) {
-        dev_click("setup code", "load");
-        wchar_t home[MAX_PATH];
-        bool ok = setup_code_load(g_code_in, home, MAX_PATH);
-        snprintf(g_code_note, sizeof g_code_note, ok ? "A test copy started in %ls" : "It didn't start (%ls)", home);
-    }
-    if (r < 0 || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
-    kit_dialog_end();
-}
-
 static void clipboard_text(const char *text); // toast.cpp
 
 // The reports sent lately (report_recent): the newest three, each its kind and day, its ID and Copy. The row keeps
@@ -7894,17 +7836,7 @@ static void opt_general_troubleshooting(Config &c)
     }
     opt_row_end();
     opt_recent_reports();
-    if (!UPDATE_RELEASE_BUILD) {
-        f32 pw = text_w(g_font, "Paste") + dp(32);
-        opt_row_begin("Read a setup code", "Dev builds: a pasted code, each setting against its default", pw);
-        if (kit_button("Paste##readcode", KIT_SECONDARY, ImVec2(pw, 0))) {
-            dev_click("setup code", "read");
-            opt_code_paste();
-        }
-        opt_row_end();
-    }
     opt_card_end();
-    opt_code_dialog();
     opt_help_dialog();
 }
 

@@ -7,11 +7,9 @@
 //   text lines: "x <key> = <value>" a setting SETUP_KEYS doesn't list (a plugin's), "a <exe>|<category>|<session
 //   mode>|<bitrate>|<fps>|<rate control>|<cq>|<preset>|<height>|<window>|<clip saved>|<mic>|<save height>" a known
 //   game or an app with settings of its own, "n <count>" how many apps are known, "s <name> <value>" the state
-// Every value goes through scrub_text; the keys, names and accounts SETUP_SECRET lists only say <set>. ASCII only.
-// tools/codeview.py reads one too, with SETUP_KEYS from this file.
-//
-// A dev build reads one back (setup_code_read): each setting with its default, marked when it is out of range or
-// conflicts with another, the apps and the state; and writes its settings into a new test copy (setup_code_load).
+// The keys, tokens and accounts (setup_secret) aren't in it at all, not even as set; the names SETUP_NAMES lists
+// only say <set>; every other value goes through scrub_text. ASCII only. tools/codeview.py reads one, with SETUP_KEYS
+// from this file; the app only makes them.
 
 static const u8 SETUP_SCHEMA = 1;
 static const i32 SETUP_CODE_FITS = 2000; // one Discord message
@@ -54,18 +52,13 @@ static const char *const SETUP_KEYS[] = {
     "busy_step_ms", "timeline_show", "front_window", "plugins_off", "auto_marks_open", "editor_top", "editor_side",
     "editor_lane", "editor_zoom_view", "hotkeys", "hotkey"};
 
-// Settings whose value names the player, an account, a key or a device (a headset can carry a name): sent as
-// <set> when not empty.
-static const char *const SETUP_SECRET[] = {"sgdb_key", "r2_account", "r2_access_key", "r2_bucket", "r2_public_url",
-                                           "link_uploaders", "war_thunder_name", "encoder_args",
-                                           "cam_device", "primary_mic", "timeline_mic", "mic_device"};
+// Settings whose value is a key or names the player's Cloudflare account or bucket: never in a code or a help
+// snapshot (setup_secret also takes any key, token, secret or password by its name).
+static const char *const SETUP_SECRET[] = {"sgdb_key", "r2_account", "r2_access_key", "r2_bucket", "r2_public_url"};
 
-// What Options lets the player pick for the number settings; the decoder marks a value outside it.
-static const struct SetupRange { const char *key; f64 lo, hi; } SETUP_RANGES[] = {
-    {"fps", 1, 240}, {"buffer_hours", 0.1, 24 * 14}, {"buffer_gb", 1, 100000}, {"bitrate_mbps", 1, 300},
-    {"desktop_bitrate_mbps", 1, 300}, {"cq", 0, 51}, {"peak_factor", 1, 4}, {"min_free_gb", 0, 100000},
-    {"session_gap_min", 0.5, 600}, {"session_min_length_min", 0, 1440}, {"folder_warn_gb", 0, 100000},
-    {"share_keep_days", 0.1, 365}, {"wave_keep_days", 0, 3650}, {"share_min_quality", 50, 100}};
+// Settings whose value names the player or a device (a headset can carry a name): sent as <set> when not empty.
+static const char *const SETUP_NAMES[] = {"link_uploaders", "war_thunder_name", "encoder_args", "cam_device",
+                                          "primary_mic", "timeline_mic", "mic_device"};
 
 // "0.4.0", "0.4.0d" for a dev build: what report IDs start with.
 static void setup_code_version(char *out, i32 cap)
@@ -74,8 +67,7 @@ static void setup_code_version(char *out, i32 cap)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Raw deflate (RFC 1951): one block with the fixed codes, matches found through hash chains; and the reading of
-// such a block, or a stored one. Enough for a code this file made.
+// Raw deflate (RFC 1951): one block with the fixed codes, matches found through hash chains.
 
 struct BitOut {
     u8 *p;
@@ -169,78 +161,6 @@ static i32 setup_deflate(const u8 *in, i32 n, u8 *out, i32 cap)
     return o.full ? 0 : o.n;
 }
 
-struct BitIn {
-    const u8 *p;
-    i32 n, at; // at: bits read
-    bool bad;
-};
-static u32 bits_get(BitIn *b, i32 n)
-{
-    u32 v = 0;
-    for (i32 i = 0; i < n; i++) {
-        if (b->at >> 3 >= b->n) {
-            b->bad = true;
-            return 0;
-        }
-        v |= (u32)((b->p[b->at >> 3] >> (b->at & 7)) & 1) << i;
-        b->at++;
-    }
-    return v;
-}
-// A fixed code's symbol, read first bit first
-static i32 inflate_sym(BitIn *b)
-{
-    u32 c = 0;
-    for (i32 i = 0; i < 7; i++) c = c << 1 | bits_get(b, 1);
-    if (c <= 23) return 256 + (i32)c;
-    c = c << 1 | bits_get(b, 1);
-    if (c >= 0x30 && c <= 0xbf) return (i32)c - 0x30;
-    if (c >= 0xc0 && c <= 0xc7) return 280 + (i32)c - 0xc0;
-    c = c << 1 | bits_get(b, 1);
-    return c >= 0x190 && c <= 0x1ff ? 144 + (i32)c - 0x190 : -1;
-}
-// A deflate stream of fixed or stored blocks into out; its length, -1 if it isn't one or doesn't fit.
-static i32 setup_inflate(const u8 *in, i32 n, u8 *out, i32 cap)
-{
-    BitIn b = {in, n};
-    i32 k = 0;
-    for (bool last = false; !last;) {
-        last = bits_get(&b, 1);
-        u32 type = bits_get(&b, 2);
-        if (b.bad) return -1;
-        if (type == 0) {
-            b.at = (b.at + 7) & ~7;
-            u32 len = bits_get(&b, 16), nlen = bits_get(&b, 16);
-            if (b.bad || (len ^ 0xffff) != nlen || k + (i32)len > cap || (b.at >> 3) + (i32)len > n) return -1;
-            memcpy(out + k, in + (b.at >> 3), len);
-            k += (i32)len;
-            b.at += (i32)len * 8;
-            continue;
-        }
-        if (type != 1) return -1;
-        for (;;) {
-            i32 s = inflate_sym(&b);
-            if (s < 0 || b.bad) return -1;
-            if (s < 256) {
-                if (k >= cap) return -1;
-                out[k++] = (u8)s;
-                continue;
-            }
-            if (s == 256) break;
-            s -= 257;
-            if (s > 28) return -1;
-            i32 len = DEFLATE_LEN_BASE[s] + (i32)bits_get(&b, DEFLATE_LEN_EXTRA[s]);
-            u32 dc = 0;
-            for (i32 i = 0; i < 5; i++) dc = dc << 1 | bits_get(&b, 1);
-            if (dc > 29) return -1;
-            i32 dist = DEFLATE_DIST_BASE[dc] + (i32)bits_get(&b, DEFLATE_DIST_EXTRA[dc]);
-            if (b.bad || dist > k || k + len > cap) return -1;
-            for (i32 i = 0; i < len; i++, k++) out[k] = out[k - dist];
-        }
-    }
-    return k;
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The settings as text
 
@@ -285,17 +205,29 @@ static bool setup_value_of(const char *text, const char *key, char *out, i32 cap
     return found;
 }
 
+// A setting left out of codes and help snapshots: SETUP_SECRET's, and any whose name ends in _key or _account or
+// has token, secret or password in it.
 static bool setup_secret(const char *key)
 {
     for (const char *k : SETUP_SECRET)
         if (!strcmp(k, key)) return true;
+    size_t n = strlen(key);
+    auto ends = [&](const char *e) { return n >= strlen(e) && !strcmp(key + n - strlen(e), e); };
+    return ends("_key") || ends("_account") || strstr(key, "token") || strstr(key, "secret") || strstr(key, "password");
+}
+
+static bool setup_name(const char *key)
+{
+    for (const char *k : SETUP_NAMES)
+        if (!strcmp(k, key)) return true;
     return false;
 }
 
-// A value as the code carries it: <set> for a secret one, else scrubbed line by line; ASCII only.
+// A value as the code carries it (never a secret one's: setup_secret): <set> for a name, else scrubbed line by
+// line; ASCII only.
 static void setup_value(const char *key, const char *raw, const ScrubKnown &k, char *out, i32 cap)
 {
-    if (setup_secret(key)) {
+    if (setup_name(key)) {
         snprintf(out, cap, "%s", raw[0] ? "<set>" : "");
         return;
     }
@@ -321,22 +253,6 @@ static void varint_put(BitOut *o, u32 v)
     for (; v >= 0x80; v >>= 7) bits_put(o, (v & 0x7f) | 0x80, 8);
     bits_put(o, v, 8);
 }
-static u32 varint_get(const u8 *b, i32 n, i32 *at, bool *bad)
-{
-    u32 v = 0;
-    for (i32 shift = 0; shift < 35; shift += 7) {
-        if (*at >= n) {
-            *bad = true;
-            return 0;
-        }
-        u8 c = b[(*at)++];
-        v |= (u32)(c & 0x7f) << shift;
-        if (!(c & 0x80)) return v;
-    }
-    *bad = true;
-    return 0;
-}
-
 static bool setup_known_key(const char *key)
 {
     for (const char *k : SETUP_KEYS)
@@ -364,6 +280,7 @@ static i32 setup_code_make(const Config &c, const Config &d, const char *state, 
     BitOut o = {bin, bin_cap};
     bits_put(&o, SETUP_SCHEMA, 8);
     for (i32 i = 0; i < (i32)COUNT(SETUP_KEYS); i++) {
+        if (setup_secret(SETUP_KEYS[i])) continue;
         bool has = setup_value_of(text, SETUP_KEYS[i], raw, sizeof raw);
         bool dhas = setup_value_of(dtext, SETUP_KEYS[i], draw, sizeof draw);
         if (!has || (dhas && !strcmp(raw, draw))) continue; // one not written isn't in use (setup_page once done)
@@ -391,7 +308,7 @@ static i32 setup_code_make(const Config &c, const Config &d, const char *state, 
                 memcpy(key, s, kl);
                 key[kl] = 0;
                 bool word = strspn(key, "abcdefghijklmnopqrstuvwxyz0123456789_") == (size_t)kl;
-                if (!setup_known_key(key) && !setup_not_setting(key) && word) {
+                if (!setup_known_key(key) && !setup_not_setting(key) && !setup_secret(key) && word) {
                     setup_value_of(text, key, raw, sizeof raw);
                     bool dhas = setup_value_of(dtext, key, draw, sizeof draw);
                     bool first = true;
@@ -458,302 +375,6 @@ static i32 setup_code_make(const Config &c, const Config &d, const char *state, 
     }
     free(z);
     return len;
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Reading a code (dev builds)
-
-struct SetupCode {
-    char version[24];
-    i32  schema;
-    i32  count;           // settings in it
-    i32  index[256];      // each one's place in SETUP_KEYS
-    char *value[256];     // and its value, in `text`
-    char *lines;          // the text section
-    u8   buf[256 * 1024];
-};
-
-static i32 b64url_value(char c)
-{
-    if (c == '-') return 62;
-    if (c == '_') return 63;
-    i32 v = base64_value(c);
-    return v < 62 ? v : -1;
-}
-
-// A pasted code into sc (big: keep it static). False if it isn't one.
-static bool setup_code_parse(const char *code, SetupCode *sc)
-{
-    memset(sc, 0, offsetof(SetupCode, buf));
-    while (*code == ' ' || *code == '`' || *code == '\r' || *code == '\n') code++;
-    const char *dash = strchr(code, '-');
-    if (!dash || dash - code >= (i32)sizeof sc->version) return false;
-    snprintf(sc->version, sizeof sc->version, "%.*s", (i32)(dash - code), code);
-    static u8 z[96 * 1024];
-    i32 zn = 0;
-    u32 acc = 0;
-    i32 bits = 0;
-    for (const char *s = dash + 1; *s && *s != ' ' && *s != '`' && *s != '\r' && *s != '\n'; s++) {
-        i32 v = b64url_value(*s);
-        if (v < 0 || zn >= (i32)sizeof z) return false;
-        acc = acc << 6 | (u32)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            z[zn++] = (u8)(acc >> bits);
-        }
-    }
-    i32 n = setup_inflate(z, zn, sc->buf, sizeof sc->buf - 1);
-    if (n < 2) return false;
-    sc->buf[n] = 0;
-    sc->schema = sc->buf[0];
-    if (sc->schema != SETUP_SCHEMA) return false;
-    i32 at = 1;
-    bool bad = false;
-    static char values[256 * 1024];
-    i32 vw = 0;
-    for (;;) {
-        u32 idx = varint_get(sc->buf, n, &at, &bad);
-        if (bad) return false;
-        if (!idx) break;
-        u32 len = varint_get(sc->buf, n, &at, &bad);
-        if (bad || idx > COUNT(SETUP_KEYS) || at + (i32)len > n || sc->count >= (i32)COUNT(sc->index) ||
-            vw + (i32)len + 1 > (i32)sizeof values)
-            return false;
-        sc->index[sc->count] = (i32)idx - 1;
-        sc->value[sc->count++] = values + vw;
-        memcpy(values + vw, sc->buf + at, len);
-        values[vw + len] = 0;
-        vw += (i32)len + 1;
-        at += (i32)len;
-    }
-    sc->lines = (char *)sc->buf + at;
-    return true;
-}
-
-// What a value reads as in this version: set into a copy of the defaults and written back. "" if it couldn't be
-// read back.
-static void setup_read_back(const Config &d, const char *key, const char *value, char *out, i32 cap)
-{
-    static Config t;
-    t = d;
-    static char v[32 * 1024], line[32 * 1024];
-    out[0] = 0;
-    for (const char *s = value; *s;) {
-        i32 len = (i32)strcspn(s, "\n");
-        snprintf(v, sizeof v, "%.*s", len, s);
-        config_set(&t, key, v);
-        s += len + (s[len] == '\n');
-    }
-    char *text = config_text(t);
-    if (text && setup_value_of(text, key, line, sizeof line)) snprintf(out, cap, "%s", line);
-    free(text);
-}
-
-// A state line's value ("s <name> <value>"); "" if there is none.
-static const char *setup_state(const SetupCode &sc, const char *name, char *out, i32 cap)
-{
-    out[0] = 0;
-    i32 nl = (i32)strlen(name);
-    for (const char *s = sc.lines; *s;) {
-        i32 len = (i32)strcspn(s, "\n");
-        if (s[0] == 's' && s[1] == ' ' && !strncmp(s + 2, name, nl) && s[2 + nl] == ' ')
-            snprintf(out, cap, "%.*s", len - 3 - nl, s + 3 + nl);
-        s += len + (s[len] == '\n');
-    }
-    return out;
-}
-
-// A read code as lines for the decoder: each starts with a flag, ' ' plain or '!' out of range or in conflict, then
-// the text. Version, settings with their defaults, the other settings, the apps, the state. False if it isn't a code.
-static bool setup_code_read(const char *code, const Config &d, char *out, i32 cap)
-{
-    static SetupCode sc;
-    if (!setup_code_parse(code, &sc)) return false;
-    char *dtext = config_text(d);
-    if (!dtext) return false;
-    i32 w = 0;
-    auto add = [&](char flag, const char *fmt, ...) {
-        if (w >= cap - 2) return;
-        out[w++] = flag;
-        va_list a;
-        va_start(a, fmt);
-        i32 n = vsnprintf(out + w, cap - w - 1, fmt, a);
-        va_end(a);
-        w += n < 0 ? 0 : n >= cap - w - 1 ? cap - w - 2 : n;
-        out[w++] = '\n';
-        out[w] = 0;
-    };
-    char here[24];
-    setup_code_version(here, sizeof here);
-    bool other = strcmp(here, sc.version) != 0;
-    add(other ? '!' : ' ', "Version %s%s%s", sc.version, other ? ", read with " : "", other ? here : "");
-    add(' ', "Settings not at their default: %d", sc.count);
-    static char def[32 * 1024], back[32 * 1024], shown[32 * 1024];
-    auto one_line = [](const char *v, char *o, i32 c) {
-        snprintf(o, c, "%s", v);
-        for (char *p = o; *p; p++)
-            if (*p == '\n' || *p == '\x1f') *p = '|';
-    };
-    bool stats = false, lookup = true;
-    char encoder[64] = "";
-    for (i32 i = 0; i < sc.count; i++) {
-        const char *key = SETUP_KEYS[sc.index[i]], *v = sc.value[i];
-        setup_value_of(dtext, key, def, sizeof def);
-        bool marked = strchr(v, '<') != 0;
-        bool off = false;
-        if (!marked) {
-            setup_read_back(d, key, v, back, sizeof back);
-            off = strcmp(back, v) != 0;
-        }
-        one_line(v, shown, sizeof shown);
-        char dshown[256];
-        one_line(def, dshown, sizeof dshown);
-        const SetupRange *range = 0;
-        for (const SetupRange &r : SETUP_RANGES)
-            if (!strcmp(r.key, key) && (atof(v) < r.lo || atof(v) > r.hi)) range = &r;
-        if (off) add('!', "%s = %s (reads as %s; default %s)", key, shown, back, dshown);
-        else if (range) add('!', "%s = %s (out of range: Options allows %g to %g; default %s)", key, shown, range->lo,
-                            range->hi, dshown);
-        else add(' ', "%s = %s (default %s)", key, shown, dshown);
-        if (!strcmp(key, "send_stats")) stats = !strcmp(v, "true");
-        if (!strcmp(key, "game_lookup")) lookup = strcmp(v, "0") != 0;
-        if (!strcmp(key, "encoder")) snprintf(encoder, sizeof encoder, "%s", v);
-    }
-    // Conflicts, each setting as the code has it or else its default
-    auto in_code = [&](const char *key) {
-        for (i32 i = 0; i < sc.count; i++)
-            if (!strcmp(SETUP_KEYS[sc.index[i]], key)) return true;
-        return false;
-    };
-    if (!in_code("send_stats")) stats = setup_value_of(dtext, "send_stats", def, sizeof def) && !strcmp(def, "true");
-    if (!in_code("game_lookup")) lookup = !setup_value_of(dtext, "game_lookup", def, sizeof def) || strcmp(def, "0");
-    if (!in_code("encoder") && setup_value_of(dtext, "encoder", def, sizeof def))
-        snprintf(encoder, sizeof encoder, "%s", def);
-    if (stats && !lookup) add('!', "send_stats is on but game_lookup is off: no usage stats are sent");
-    char gpu[1024];
-    setup_state(sc, "gpu", gpu, sizeof gpu);
-    static const struct { const char *enc, *vendor; } fams[] = {{"nvenc", "NVIDIA"}, {"amf", "AMD"}, {"qsv", "Intel"}};
-    for (auto &f : fams)
-        if (strstr(encoder, f.enc) && gpu[0] && !strstr(gpu, f.vendor))
-            add('!', "encoder %s needs an %s GPU, and none is listed", encoder, f.vendor);
-    free(dtext);
-    // The rest of the text section
-    for (const char *s = sc.lines; *s;) {
-        i32 len = (i32)strcspn(s, "\n");
-        snprintf(shown, sizeof shown, "%.*s", len, s);
-        for (char *p = shown; *p; p++)
-            if (*p == '\x1f') *p = '|';
-        if (shown[0] == 'x') add(' ', "other: %s", shown + 2);
-        else if (shown[0] == 'a') add(' ', "app: %s", shown + 2);
-        else if (shown[0] == 'n') add(' ', "apps known: %s", shown + 2);
-        else if (shown[0] == 's') add(' ', "%s", shown + 2);
-        s += len + (s[len] == '\n');
-    }
-    return true;
-}
-
-// A code's settings as a test copy's settings.txt, into out: its values that carry no mark (<user>, <set> and the
-// like) but the folders, and its apps; the service, stats, crash reports, Share raw file, the mic, the webcam, sounds,
-// updates, backup and Start with Windows off, and the setup done. False if it isn't a code or doesn't fit.
-static bool setup_code_settings(const char *code, char *out, i32 cap)
-{
-    static SetupCode sc;
-    if (!setup_code_parse(code, &sc)) return false;
-    i32 w = snprintf(out, cap, "# from a setup code (%s)\n", sc.version);
-    static const char *const forced[] = {"art_service", "send_stats", "send_crashes", "worker_reports", "mic",
-                                         "raw_share", "setup_done", "game_lookup", "cam_on", "auto_update",
-                                         "start_with_windows", "test_record", "backup_on"};
-    for (i32 i = 0; i < sc.count && w < cap; i++) {
-        const char *key = SETUP_KEYS[sc.index[i]];
-        // Folders stay the test copy's own, in its home: a copy never writes where the player's Rekodr does
-        size_t kl = strlen(key);
-        bool skip = strchr(sc.value[i], '<') != 0 || !strncmp(key, "sound_", 6) || !strcmp(key, "watch") ||
-                    (kl > 4 && !strcmp(key + kl - 4, "_dir"));
-        for (const char *f : forced) skip |= !strcmp(f, key);
-        if (skip) continue;
-        for (const char *s = sc.value[i]; *s && w < cap;) {
-            i32 len = (i32)strcspn(s, "\n");
-            w += snprintf(out + w, cap - w, "%s = %.*s\n", key, len, s);
-            s += len + (s[len] == '\n');
-        }
-    }
-    for (const char *s = sc.lines; *s && w < cap;) {
-        i32 len = (i32)strcspn(s, "\n");
-        if (s[0] == 'a' && !memchr(s, '<', len)) { // exe|category|... -> app = exe | name | category | ...
-            char f[13][72] = {};
-            i32 n = 0;
-            for (const char *p = s + 2; p < s + len && n < 13;) {
-                i32 l = (i32)strcspn(p, "|\n");
-                if (p + l > s + len) l = (i32)(s + len - p);
-                snprintf(f[n++], sizeof f[0], "%.*s", l, p);
-                p += l + 1;
-            }
-            if (n == 13)
-                w += snprintf(out + w, cap - w,
-                              "app = %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |  | %s | %s | %s | %s\n", f[0],
-                              f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12]);
-        }
-        s += len + (s[len] == '\n');
-    }
-    if (w < cap)
-        w += snprintf(out + w, cap - w, "art_service =\ngame_lookup = 0\nsend_stats = false\nsend_crashes = false\n"
-                                        "worker_reports = false\nmic = false\nraw_share = false\ncam_on = false\n"
-                                        "auto_update = false\n"
-                                        "start_with_windows = false\nbackup_on = false\nwatch = none\n"
-                                        "setup_done = true\n");
-    for (i32 e = 0; e < SOUND_EVENT_COUNT && w < cap; e++) // silent
-        w += snprintf(out + w, cap - w, "sound_%s = off\n", SOUND_EVENTS[e].key);
-    return w < cap;
-}
-
-// A new test copy with a code's settings (setup_code_settings): its home %TEMP%\rekodr-code-<time>, and this exe
-// started there with REKODR_HOME and REKODR_TEST in its own environment, never this process's. The home's path into
-// home; false if the code can't be read or the copy didn't start.
-static bool setup_code_load(const char *code, wchar_t *home, i32 cap)
-{
-    static char text[64 * 1024];
-    if (!setup_code_settings(code, text, sizeof text)) return false;
-    wchar_t temp[MAX_PATH];
-    GetTempPathW(MAX_PATH, temp);
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    swprintf(home, cap, L"%srekodr-code-%02d%02d%02d", temp, t.wHour, t.wMinute, t.wSecond);
-    Path dir = {};
-    swprintf(dir.s, COUNT(dir.s), L"%s\\config", home);
-    SHCreateDirectoryExW(0, dir.s, 0);
-    FILE *f = _wfopen(path_join(dir, L"settings.txt").s, L"wb");
-    if (!f) return false;
-    bool ok = fputs(text, f) >= 0;
-    if (fclose(f) != 0 || !ok) return false;
-    // This environment without any REKODR_HOME or REKODR_TEST, then the copy's
-    wchar_t *mine = GetEnvironmentStringsW();
-    size_t n = 0;
-    for (const wchar_t *e = mine; *e; e += wcslen(e) + 1) n += wcslen(e) + 1;
-    wchar_t *env = (wchar_t *)malloc((n + 2 * MAX_PATH + 64) * sizeof(wchar_t));
-    size_t w = 0;
-    for (const wchar_t *e = mine; *e; e += wcslen(e) + 1) {
-        if (!_wcsnicmp(e, L"REKODR_HOME=", 12) || !_wcsnicmp(e, L"REKODR_TEST=", 12)) continue;
-        wcscpy(env + w, e);
-        w += wcslen(e) + 1;
-    }
-    FreeEnvironmentStringsW(mine);
-    w += swprintf(env + w, 2 * MAX_PATH, L"REKODR_HOME=%s", home) + 1;
-    w += swprintf(env + w, 32, L"REKODR_TEST=1") + 1;
-    env[w] = 0;
-    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 4];
-    GetModuleFileNameW(0, exe, MAX_PATH);
-    swprintf(cmd, COUNT(cmd), L"\"%s\"", exe);
-    STARTUPINFOW si = {sizeof si};
-    PROCESS_INFORMATION pi = {};
-    ok = CreateProcessW(exe, cmd, 0, 0, FALSE, CREATE_UNICODE_ENVIRONMENT, env, 0, &si, &pi) != 0;
-    free(env);
-    if (ok) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    log_line("setup code: loaded into a test copy at %ls%s", home, ok ? "" : ", which didn't start");
-    return ok;
 }
 
 // The state a setup code carries, as "<name> <value>" lines: each GPU with its driver and what it encodes (g_sysinfo,
