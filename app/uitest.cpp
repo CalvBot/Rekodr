@@ -1209,6 +1209,24 @@ static const UitStep UIT_COLOURS_BG[] = {
     uit_settle(2000),
     {UIT_END},
 };
+// The Video menu's Colour brightness: it's there under Colours, and a drag to the right brightens the strip and is
+// kept in the settings; the menu is left open for the screenshot
+static bool uit_bright_shown() { return uit_find("Colour brightness") != 0; }
+static f32 g_uit_bright_was;
+static void uit_bright_note() { g_uit_bright_was = g_app.config.timeline_col_bright; }
+static bool uit_bright_up() { return g_app.config.timeline_col_bright > g_uit_bright_was + 0.1f; }
+static const UitStep UIT_COLOUR_BRIGHT[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows", 60000},
+    {UIT_RCLICK, "Video"},
+    {UIT_WAIT, 0, uit_bright_shown, "the Video menu has Colour brightness", 3000},
+    {UIT_DO, 0, 0, 0, 0, uit_bright_note},
+    uit_drag("Colour brightness", 40, 0, 10),
+    {UIT_WAIT, 0, uit_bright_up, "a drag to the right raises Colour brightness", 3000},
+    uit_settle(1500),
+    {UIT_END},
+};
 static const UitStep UIT_VIDEO_STYLE_KEPT[] = {
     {UIT_WAIT, 0, uit_colours_kept, "Colours is still picked after a restart", 3000},
     {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows after a restart", 60000},
@@ -2360,6 +2378,7 @@ static const struct {
     {"live-edge", UIT_LIVE},
     {"video-row", UIT_VIDEO_ROW},
     {"colours-bg", UIT_COLOURS_BG},
+    {"colour-bright", UIT_COLOUR_BRIGHT},
     {"waves", UIT_WAVES},
     {"solo", UIT_SOLO},
     {"mic-menu", UIT_MIC_MENU},

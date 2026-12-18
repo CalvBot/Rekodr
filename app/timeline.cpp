@@ -471,6 +471,20 @@ struct TlLook {
 };
 static TlLook g_tl_look;
 
+// The look of the colours at brightness `b` (the Video menu's Colour brightness, 0 to 2): at 1 `base` as it is.
+// Below 1 the middle tones are lifted less, down to not at all at 0, while the floors stay; above 1 they're lifted
+// more and the floors rise, up to a lift from 0.10 higher and 0.08 more luma at 2.
+static MediaColLook tl_col_look_bright(const MediaColLook &base, f32 b)
+{
+    MediaColLook l = base;
+    b = ImClamp(b, 0.f, 2.f);
+    l.bright = powf(base.bright, b);
+    f32 up = ImMax(0.f, b - 1);
+    l.dark_lift = base.dark_lift + 0.10f * up;
+    l.luma_floor = base.luma_floor + 0.08f * up;
+    return l;
+}
+
 // The recorder's live picture (livepic.cpp), w x h; asking for it is what makes the recorder copy frames, so the
 // Timeline asks only while it's live and on screen. 0 when none came in the last second.
 // The live picture's colours over the last seconds, for the colour strip's newest part: eased (a 0.4 s time
@@ -3811,6 +3825,7 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
     i32 ns = (i32)((end - t0) / sp) + 1;
     if (ns > SAMPLES) ns = SAMPLES;
     const TlLook &look = g_tl_look;
+    MediaColLook col_look = tl_col_look_bright(look.col, g_app.config.timeline_col_bright);
     i64 reach = (i64)(look.blur_s * TL_SEC) + sp / 2;
     i32 seg0 = tl_seg_after(b, t0 - reach);
     for (i32 k = 0; k < ns; k++) {
@@ -3840,7 +3855,7 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
         if (has[k]) {
             f32 p3[3], a3[3], o3[3];
             for (i32 ch = 0; ch < 3; ch++) p3[ch] = (f32)(pr[ch] / w), a3[ch] = (f32)(av[ch] / w);
-            media_col_look(p3, a3, look.col, o3);
+            media_col_look(p3, a3, col_look, o3);
             col[k] = IM_COL32((i32)(o3[0] + 0.5f), (i32)(o3[1] + 0.5f), (i32)(o3[2] + 0.5f), 255);
         }
     }
@@ -6360,6 +6375,37 @@ static void tl_rows_items()
     }
 }
 
+// The Video menu's Colour brightness: a slider across the menu under its name and value, applied to the strip as
+// it's dragged and saved when let go; a double-click sets it back to 100%. Greyed while the row shows thumbnails.
+static void tl_col_bright_slider()
+{
+    Config &cfg = g_app.config;
+    kit_menu_separator();
+    f32 w = kit_px(216), pad = kit_px(10), lh = ImGui::GetTextLineHeight(), sh = kit_px(24);
+    ImVec2 a = ImGui::GetCursorScreenPos();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    u32 ink = cfg.timeline_colours ? COL_TEXT : COL_DIM;
+    dl->AddText(ImVec2(a.x + pad, a.y + kit_px(4)), col32(ink), "Colour brightness");
+    char pct[16];
+    snprintf(pct, sizeof pct, "%d%%", (i32)(cfg.timeline_col_bright * 100 + 0.5f));
+    dl->AddText(ImVec2(a.x + w - pad - ImGui::CalcTextSize(pct).x, a.y + kit_px(4)), col32(COL_DIM), pct);
+    ImGui::Dummy(ImVec2(w, lh + kit_px(6)));
+    ImGui::SetCursorScreenPos(ImVec2(a.x + pad, ImGui::GetCursorScreenPos().y));
+    ImVec2 s0 = ImGui::GetCursorScreenPos();
+    static f32 at_grab; // its value when the drag began
+    f32 v = cfg.timeline_col_bright;
+    bool moved = kit_slider("##colbright", &v, 0.f, 2.f, w - 2 * pad, sh, 1.f, cfg.timeline_colours);
+    if (ImGui::IsItemActivated()) at_grab = cfg.timeline_col_bright;
+    bool let_go = ImGui::IsItemDeactivated();
+    uit_target("Colour brightness", s0, ImVec2(s0.x + w - 2 * pad, s0.y + sh));
+    bool reset = cfg.timeline_colours && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+    if (moved || reset) cfg.timeline_col_bright = reset ? 1.f : v;
+    if (reset || (let_go && cfg.timeline_col_bright != at_grab)) {
+        config_save(cfg, g_app.paths);
+        log_line("timeline: colour brightness %.2f", cfg.timeline_col_bright);
+    }
+}
+
 static void tl_menus()
 {
     Timeline &tl = g_app.timeline;
@@ -6379,6 +6425,7 @@ static void tl_menus()
     if (ImGui::BeginPopup("##videomenu")) {
         if (kit_menu_item(cfg.timeline_colours ? "" : ICON_CHECK, "Thumbnails")) tl_video_style(false);
         if (kit_menu_item(cfg.timeline_colours ? ICON_CHECK : "", "Colours")) tl_video_style(true);
+        tl_col_bright_slider();
         ImGui::EndPopup();
     }
     kit_popup_style_pop();

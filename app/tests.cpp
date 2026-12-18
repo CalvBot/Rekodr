@@ -9995,6 +9995,44 @@ TEST(test_tl_video_style)
     RemoveDirectoryW(paths.config_dir.s);
 }
 
+// The Video menu's Colour brightness: kept in the settings, held to 0 to 2 when read, 1 a new install's; at 1 the
+// look is the default, lower lifts less and higher more, and the floors never drop below the default's
+TEST(test_tl_col_bright)
+{
+    static Paths paths;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(paths.config_dir.s, MAX_PATH, L"%srekodr-tests-cb-%lu", temp, GetCurrentProcessId());
+    paths.local_dir = paths.config_dir;
+    paths.settings = path_join(paths.config_dir, L"settings.txt");
+    CreateDirectoryW(paths.config_dir.s, 0);
+    static Config c, back;
+    config_defaults(&c, paths);
+    T(c.timeline_col_bright == 1);
+    c.timeline_col_bright = 1.35f;
+    T(config_save(c, paths) && config_load(&back, paths) && fabsf(back.timeline_col_bright - 1.35f) < 1e-4f);
+    static const char *const BAD[] = {"5", "-1"};
+    for (const char *bad : BAD) {
+        FILE *f = _wfopen(paths.settings.s, L"ab");
+        if (f) fprintf(f, "timeline_colour_brightness = %s\n", bad), fclose(f);
+        T(config_load(&back, paths) && back.timeline_col_bright == (bad[0] == '-' ? 0.f : 2.f));
+    }
+    DeleteFileW(paths.settings.s);
+    RemoveDirectoryW(paths.config_dir.s);
+
+    const MediaColLook &base = g_tl_look.col;
+    MediaColLook one = tl_col_look_bright(base, 1), lo = tl_col_look_bright(base, 0), hi = tl_col_look_bright(base, 2);
+    T(!memcmp(&one, &base, sizeof base));
+    T(lo.bright == 1 && lo.dark_lift == base.dark_lift && lo.luma_floor == base.luma_floor);
+    T(hi.bright < base.bright && hi.dark_lift > base.dark_lift && hi.luma_floor > base.luma_floor);
+    f32 mid[3] = {120, 90, 70}, o[3], prev = -1;
+    for (f32 b = 0; b <= 2.001f; b += 0.25f) { // brighter all the way up
+        media_col_look(mid, mid, tl_col_look_bright(base, b), o);
+        T(o[0] > prev);
+        prev = o[0];
+    }
+}
+
 // What is saved comes back the same.
 TEST(test_settings_round_trip)
 {
