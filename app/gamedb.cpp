@@ -1895,7 +1895,8 @@ static bool art_pick_url(const char *json, i64 len, GameArt kind, char *url, i32
     return false;
 }
 
-// Whether a file's first bytes are a picture's: PNG, JPEG, GIF or WebP.
+// Whether a file is a picture by its first bytes: PNG, JPEG, GIF, WebP, or an icon (.ico, as SteamGridDB gives many
+// icons), which WIC reads as it does the others
 static bool is_image_file(const Path &file)
 {
     u8 b[12] = {};
@@ -1904,7 +1905,8 @@ static bool is_image_file(const Path &file)
     if (f) fclose(f);
     return (n >= 8 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8)) || (n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) ||
            (n >= 6 && (!memcmp(b, "GIF87a", 6) || !memcmp(b, "GIF89a", 6))) ||
-           (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4));
+           (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)) ||
+           (n >= 6 && !memcmp(b, "\0\0\1\0", 4) && (b[4] || b[5]));
 }
 
 // A picture fetched to a file, from an address image_url_ok allows. Returns the status (0 = not asked, or no

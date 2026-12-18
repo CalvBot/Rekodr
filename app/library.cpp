@@ -2896,6 +2896,9 @@ static const GamePickRow *lib_game_pick(const char *id, const char *current, con
             picked = r;
             got = &picked;
         }
+        char row_name[48];
+        snprintf(row_name, sizeof row_name, "row %s", r.name);
+        uit_target(row_name, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         if (moved && ImGui::IsItemHovered()) lit = i;
         ImGui::PopID();
         // The icon: the game's, else a glyph (a controller for a custom game, the monitor for Desktop) or a tile
@@ -5973,6 +5976,7 @@ static void lib_card(const LibItem &it, ImVec2 a, f32 w, f32 thumb_h, f32 day_h,
     ImGui::PopFont();
     ImVec2 p0, p1;
     bool pick = lib_card_line(it, tx, y, tw, picking, over, &p0, &p1);
+    if (pick) uit_target("Pick a game", p0, p1);
     if (lib_shares(it)) lib_card_share_menu(it, s0, s1); // a session's slot stays empty
     if (lib_dimmed(it.key)) // being deleted: the page's colour over the card, picture and caption
         dl->AddRectFilled(t0, ImVec2(t1.x, t1.y + meta_h), col32(COL_BG, 0.6f));

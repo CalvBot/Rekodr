@@ -2204,6 +2204,57 @@ static const UitStep UIT_SHARE_LOGS_CLOSE[] = {
     uit_wait(uit_share_shut, "Share logs: Close shuts it for good", 5000),
     {UIT_END},
 };
+// A game picked by hand from the Library's picker, as a player does: a clip with no game, "Pick a game" on its card,
+// GregTech New Horizons typed, and the art service's GregTech: New Horizons clicked. The clip is filed under it, and
+// its icon arrives (the art service's /v1/art for that key, then the picture): how long it took is logged.
+#define UIT_GP_GAME "GregTech: New Horizons"
+static u64 g_uit_gp_at;
+static bool uit_gp_card() { return uit_find("Pick a game") != 0; }
+static bool uit_gp_found() { return uit_find("row " UIT_GP_GAME) != 0; }
+static bool uit_gp_filed()
+{
+    const Library &lib = g_app.library;
+    for (i32 i = 0; i < lib.item_count; i++)
+        if (!strcmp(lib.items[i].info.game, UIT_GP_GAME)) return true;
+    return false;
+}
+static void uit_gp_mark() { g_uit_gp_at = GetTickCount64(); }
+static bool uit_gp_icon()
+{
+    GameInfo g;
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    return gamedb_for_art(UIT_GP_GAME, &g) &&
+           GetFileAttributesExW(gamedb_art_file(g.id, ART_ICON).s, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0;
+}
+static void uit_gp_say()
+{
+    GameInfo g = {};
+    gamedb_for_art(UIT_GP_GAME, &g);
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    GetFileAttributesExW(gamedb_art_file(g.id, ART_ICON).s, GetFileExInfoStandard, &fa);
+    i64 len = 0;
+    char *json = read_file(gamedb_art_json(g.id).s, &len), url[512] = "", from[16] = "";
+    if (json) art_pick_url(json, len, ART_ICON, url, sizeof url, from, sizeof from);
+    free(json);
+    log_line("uitest: %s is key %s; its icon (%s, from %s) came %llu ms after the pick, %lu bytes", UIT_GP_GAME,
+             g.key[0] ? g.key : "none", url[0] ? url : "no address", from[0] ? from : "nowhere",
+             (unsigned long long)(GetTickCount64() - g_uit_gp_at), fa.nFileSizeLow);
+}
+static const UitStep UIT_GAME_PICK[] = {
+    uit_wait(uit_gp_card, "the Library shows a clip with no game", 30000),
+    uit_click("Pick a game", "Library: Pick a game"),
+    uit_settle(800),
+    uit_type("GregTech New Horizons", "picker: the name typed"),
+    uit_wait(uit_gp_found, "the search found " UIT_GP_GAME, 15000),
+    uit_settle(500),
+    uit_do(uit_gp_mark),
+    uit_click("row " UIT_GP_GAME, "picker: " UIT_GP_GAME " picked"),
+    uit_wait(uit_gp_filed, "the clip is filed under " UIT_GP_GAME, 5000),
+    uit_wait(uit_gp_icon, UIT_GP_GAME " has its icon", 30000),
+    uit_do(uit_gp_say),
+    uit_settle(2000),
+    {UIT_END},
+};
 
 // Repeat scrubbing, measured: drags of 2 s back and forth over the same stretch of the 5-minute view, 5 passes each,
 // over 5, 15, 30 and 60 s stretches not visited before (the first pass is fresh ground), then clicks on fresh
@@ -3262,6 +3313,7 @@ static const struct {
     const UitStep *steps;
 } UIT_SCRIPTS[] = {
     {"card-play", UIT_CARD_PLAY},
+    {"game-pick", UIT_GAME_PICK},
     {"video-style", UIT_VIDEO_STYLE},
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
     {"live-edge", UIT_LIVE},

@@ -11783,14 +11783,16 @@ TEST(test_gamedb)
         Path pic = dir;
         wcscat(pic.s, L"\\pic.bin");
         static const char png[] = "\x89PNG\r\n\x1a\n....", jpg[] = "\xff\330\xff\340", gif[] = "GIF89a..",
-                          webp[] = "RIFF....WEBPVP8 ", html[] = "<html><body>";
-        const char *const good[] = {png, jpg, gif, webp};
-        const i64 good_len[] = {sizeof png - 1, sizeof jpg - 1, sizeof gif - 1, sizeof webp - 1};
-        for (i32 i = 0; i < 4; i++) {
+                          webp[] = "RIFF....WEBPVP8 ", ico[] = "\0\0\1\0\1\0\x10\x10", html[] = "<html><body>";
+        const char *const good[] = {png, jpg, gif, webp, ico};
+        const i64 good_len[] = {sizeof png - 1, sizeof jpg - 1, sizeof gif - 1, sizeof webp - 1, sizeof ico - 1};
+        for (i32 i = 0; i < 5; i++) {
             write_whole(pic, good[i], good_len[i]);
             T(is_image_file(pic));
         }
         write_whole(pic, html, sizeof html - 1);
+        T(!is_image_file(pic));
+        write_whole(pic, "\0\0\1\0\0\0", 6); // an icon with no pictures in it
         T(!is_image_file(pic));
         write_whole(pic, "", 0);
         T(!is_image_file(pic));
