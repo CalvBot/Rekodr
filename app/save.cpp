@@ -994,8 +994,9 @@ static i32 save_media(SaveWork *w, char *error, i32 error_cap)
 // Encoder settings for H.264 on `vendor`: a target bitrate for Share, else a constant quality for Keep (below).
 static void edit_encoder(MediaOut *o, u8 vendor, i32 kbps, bool fast = false);
 
-// Deletes the work folders (save-<number>) left by saves cut short by a crash or a restart. Only while no save is
-// queued or running, as the folder could be its own; false when one is, to be tried again later.
+// Deletes the work folders (save-<number>, and edit-<number> of an edit's render) left by saves cut short by a crash
+// or a restart. Only while no save is queued or running, as the folder could be its own; false when one is, to be
+// tried again later.
 static bool save_sweep_work()
 {
     bool busy = false;
@@ -1006,26 +1007,30 @@ static bool save_sweep_work()
     }
     if (busy) return false;
     const Path &local = g_app.paths.local_dir;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(path_join(local, L"save-*").s, &fd);
-    if (h == INVALID_HANDLE_VALUE) return true;
-    do {
-        const wchar_t *n = fd.cFileName + 5;
-        bool digits = *n != 0;
-        for (const wchar_t *c = n; *c; c++) digits &= *c >= L'0' && *c <= L'9';
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !digits) continue;
-        Path dir = path_join(local, fd.cFileName);
-        WIN32_FIND_DATAW in;
-        HANDLE hi = FindFirstFileW(path_join(dir, L"*").s, &in);
-        if (hi != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(in.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(path_join(dir, in.cFileName).s);
-            } while (FindNextFileW(hi, &in));
-            FindClose(hi);
-        }
-        if (RemoveDirectoryW(dir.s)) log_line("save: deleted the work folder %ls, left by a save cut short", fd.cFileName);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+    static const wchar_t *const kinds[] = {L"save-*", L"edit-*"};
+    for (const wchar_t *kind : kinds) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(path_join(local, kind).s, &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            const wchar_t *n = fd.cFileName + 5;
+            bool digits = *n != 0;
+            for (const wchar_t *c = n; *c; c++) digits &= *c >= L'0' && *c <= L'9';
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !digits) continue;
+            Path dir = path_join(local, fd.cFileName);
+            WIN32_FIND_DATAW in;
+            HANDLE hi = FindFirstFileW(path_join(dir, L"*").s, &in);
+            if (hi != INVALID_HANDLE_VALUE) {
+                do {
+                    if (!(in.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW(path_join(dir, in.cFileName).s);
+                } while (FindNextFileW(hi, &in));
+                FindClose(hi);
+            }
+            if (RemoveDirectoryW(dir.s))
+                log_line("save: deleted the work folder %ls, left by a save cut short", fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
     return true;
 }
 

@@ -6397,6 +6397,35 @@ TEST(test_log_queue)
     DeleteFileW(path);
 }
 
+// The work folders a crash leaves (save-<n>, edit-<n>) go at the next start with what's in them; other folders and
+// files stay
+TEST(test_save_sweep_work)
+{
+    static Paths keep;
+    keep = g_app.paths;
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(g_app.paths.local_dir.s, MAX_PATH, L"%srekodr-tests-sweep-%lu", temp, GetCurrentProcessId());
+    const Path &local = g_app.paths.local_dir;
+    const wchar_t *dirs[] = {L"save-3", L"edit-4", L"edit-x"};
+    for (const wchar_t *d : dirs) {
+        Path dir = path_join(local, d);
+        SHCreateDirectoryExW(0, dir.s, 0);
+        FILE *f = _wfopen(path_join(dir, L"chapters.txt").s, L"wb");
+        if (f) fclose(f);
+    }
+    FILE *f = _wfopen(path_join(local, L"edit-5").s, L"wb");
+    if (f) fclose(f);
+    T(save_sweep_work());
+    T(!path_exists(path_join(local, L"save-3").s) && !path_exists(path_join(local, L"edit-4").s));
+    T(path_is_file(path_join(local, L"edit-x\\chapters.txt").s) && path_is_file(path_join(local, L"edit-5").s));
+    DeleteFileW(path_join(local, L"edit-x\\chapters.txt").s);
+    RemoveDirectoryW(path_join(local, L"edit-x").s);
+    DeleteFileW(path_join(local, L"edit-5").s);
+    T(RemoveDirectoryW(local.s));
+    g_app.paths = keep;
+}
+
 // gaps.tsv keeps only the gaps that end in the buffer, the oldest footage at 2000
 TEST(test_prune_gaps)
 {
