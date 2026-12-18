@@ -772,6 +772,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TIMER_TICK) {
             wake_log_tick();
+            clock_catch_up();
             buffer_follow_tick();
             layers_pickup();
             markers_pickup();

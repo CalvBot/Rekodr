@@ -436,6 +436,7 @@ static DWORD WINAPI cam_thread(void *)
     char running_dev[CAM_NAME] = "";
     Path running_buffer = {};
     wchar_t run[64] = L"";
+    i64 run_zero = 0; // the clock when the run started (clock_moved)
     u64 retry_at = 0;
     for (;;) {
         CamWant w;
@@ -456,7 +457,10 @@ static DWORD WINAPI cam_thread(void *)
 
         if (running) {
             bool exited = r.ended != 0;
-            if (exited || !want_open || want_record != running_record || strcmp(dev, running_dev) ||
+            // The clock caught up after a sleep or a pause: the run's frames are on the old one, so a new run starts
+            bool moved = running_record && clock_moved(run_zero);
+            if (moved) log_line("webcam: the clock moved (a sleep or a pause): a new run");
+            if (exited || moved || !want_open || want_record != running_record || strcmp(dev, running_dev) ||
                 (want_record && wcscmp(w.buffer_dir.s, running_buffer.s))) {
                 char last[256];
                 str_set(last, r.error);
@@ -482,6 +486,7 @@ static DWORD WINAPI cam_thread(void *)
                 running_record = want_record;
                 str_set(running_dev, dev);
                 running_buffer = w.buffer_dir;
+                run_zero = clock_zero_us();
             } else {
                 retry_at = now + 10000;
             }

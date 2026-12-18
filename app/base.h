@@ -333,8 +333,8 @@ static void test_home_needed()
 // process of a home (main, recorder, export workers) shares the anchor through a named mapping, so their times agree
 // to the microsecond and never step when the system clock is set. The first process of a home sets it; the recorder
 // sets a new one at the start of each recording run (clock_anchor), which keeps QPC's drift from the system clock to
-// one run's length. A QPC timestamp from a device (an audio packet, a captured frame) maps onto it with
-// clock_from_qpc.
+// one run's length, and one is set again when a sleep or a pause left the clock behind (clock_catch_up). A QPC
+// timestamp from a device (an audio packet, a captured frame) maps onto it with clock_from_qpc.
 
 struct ClockAnchor {
     volatile LONG64 seq; // odd while the anchor is being written
@@ -361,12 +361,16 @@ static i64 clock_qpc()
     return q.QuadPart;
 }
 
-// Takes a new anchor: QPC on either side of the system clock read, so the pair is within a microsecond or two.
+// Takes a new anchor: QPC on either side of the system clock read, so the pair is within a microsecond or two. One
+// writer at a time, across processes: it holds the anchor by turning seq odd.
 static void clock_set(ClockAnchor *a)
 {
+    for (;;) {
+        LONG64 seq = a->seq;
+        if (!(seq & 1) && InterlockedCompareExchange64(&a->seq, seq + 1, seq) == seq) break;
+        YieldProcessor();
+    }
     i64 before = clock_qpc(), wall = system_us(), after = clock_qpc();
-    InterlockedIncrement64(&a->seq);
-    MemoryBarrier();
     a->qpc = before + (after - before) / 2;
     a->wall_us = wall;
     MemoryBarrier();
@@ -426,6 +430,26 @@ static i64 clock_anchor()
     InitOnceExecuteOnce(&g_clock_once, clock_start, 0, 0);
     clock_set(g_clock);
     return g_clock->wall_us;
+}
+
+// Where the clock puts QPC's zero, in microseconds since 1970: what places a run's frames. A run whose clock has
+// moved by more than CLOCK_MOVED_US since it started (clock_catch_up) has its frames on the old clock: it ends, and a
+// new one starts.
+static const i64 CLOCK_MOVED_US = 2000000;
+static i64  clock_zero_us() { return clock_from_qpc(0); }
+static bool clock_moved(i64 zero_us) { return llabs(clock_zero_us() - zero_us) > CLOCK_MOVED_US; }
+
+// QPC can stand still while the system clock goes on (a paused virtual machine, some sleeps), leaving the clock that
+// far behind. Once it's more than CLOCK_MOVED_US behind, a new anchor puts it right; only forward, so setting the
+// system clock back never sends it back. Main calls it each second and the recorder each pass. Returns how far it
+// moved, 0 if it didn't.
+static i64 clock_catch_up()
+{
+    i64 behind = system_us() - now_us();
+    if (behind <= CLOCK_MOVED_US) return 0;
+    clock_set(g_clock);
+    log_line("clock: %.1f s behind the system clock (a sleep or a pause): set again", behind / 1e6);
+    return behind;
 }
 
 // Reads a whole file (up to 64 MB) into memory from malloc, zero-terminated; free() it. Other programs may be

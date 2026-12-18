@@ -38,6 +38,7 @@
 static const i64 AUDIO_LINGER_US = 30000000; // a stream closes once its app has been quiet this long
 static const i64 AUDIO_GAP_US    = 20000;    // pad gaps longer than this with silence...
 static const i64 AUDIO_LATE_US   = 40000;    // ...and trim audio arriving later than this, keeping the stream on time
+static const i64 AUDIO_JUMP_US   = 5000000;  // a gap longer than this (a sleep, the clock catching up) ends the file
 
 enum AudioEventKind : u8 {
     AE_NONE,
@@ -452,10 +453,16 @@ static bool writer_place(AudioWriter *w, const u8 *bytes, u32 n, i64 t_us)
     return writer_write(w, bytes, n);
 }
 
+// Whether a packet at `t_us` comes after a jump (a sleep, the clock catching up) rather than a quiet stretch:
+// writer_idle keeps a quiet stream within a fraction of a second of now. Hours of silence aren't padded in: the
+// file ends, and the next packet starts a new one.
+static bool writer_jumped(const AudioWriter *w, i64 t_us) { return t_us - writer_expected_us(w) > AUDIO_JUMP_US; }
+
 // Nothing arrived for a while (the app is quiet): fill with silence up to shortly before now.
 static bool writer_idle(AudioWriter *w)
 {
     i64 behind = now_us() - 150000 - writer_expected_us(w);
+    if (behind > AUDIO_JUMP_US) return true; // the capture loop ends the file (writer_jumped)
     if (behind > 300000) return writer_silence(w, behind * AUDIO_RATE / 1000000);
     return true;
 }
@@ -859,6 +866,11 @@ static CaptureEnd audio_capture(AudioWorker *w, u8 *packet)
             i64 t_us = qpc > 0 && !(buf_flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)
                            ? qpc_to_wall_us(qpc)
                            : now_us() - (i64)(bytes / AUDIO_FRAME_BYTES) * 1000000 / AUDIO_RATE;
+            if (writer.open && writer_jumped(&writer, t_us)) {
+                log_line("%s: the audio jumped %.1f s ahead (a sleep, or the clock catching up): a new file", w->exe.s,
+                         (t_us - writer_expected_us(&writer)) / 1e6);
+                writer_finish(&writer, w->exe.s);
+            }
             if (!writer.open) {
                 what = "starting the encoder";
                 hr = E_FAIL;

@@ -1320,6 +1320,52 @@ TEST(test_clock)
     CloseHandle(m);
 }
 
+// Moves the home's anchor by `us`, as a pause of the machine (QPC standing still) leaves it
+static void clock_shift(i64 us)
+{
+    for (;;) {
+        LONG64 seq = g_clock->seq;
+        if (!(seq & 1) && InterlockedCompareExchange64(&g_clock->seq, seq + 1, seq) == seq) break;
+    }
+    g_clock->wall_us += us;
+    InterlockedIncrement64(&g_clock->seq);
+}
+
+// A pause leaves the clock behind the system clock: clock_catch_up puts it right, forward only, and a run started
+// before it sees the clock moved. A small lag, or a clock ahead, is left alone. An audio writer takes the jump as
+// the end of its file, not as silence to pad.
+TEST(test_clock_catch_up)
+{
+    clock_anchor();
+    i64 zero = clock_zero_us();
+    T(clock_catch_up() == 0 && !clock_moved(zero));
+
+    clock_shift(-30000000); // a 30 s pause
+    T(clock_moved(zero));
+    i64 behind = system_us() - now_us();
+    T(behind > 29900000 && behind < 30100000);
+    i64 moved = clock_catch_up();
+    T(moved > 29900000 && moved < 30100000);
+    T(llabs(now_us() - system_us()) < 20000);
+    T(llabs(clock_zero_us() - zero) < 20000); // back where it was before the pause
+    T(clock_catch_up() == 0);
+
+    zero = clock_zero_us();
+    clock_shift(-1000000); // 1 s: within QPC's drift, left alone
+    T(clock_catch_up() == 0 && !clock_moved(zero));
+    clock_shift(30000000); // ahead of the system clock (it was set back): never goes back
+    T(clock_catch_up() == 0 && clock_moved(zero));
+    clock_anchor();
+    T(llabs(now_us() - system_us()) < 20000);
+
+    AudioWriter w = {};
+    w.start_us = 1000000000;
+    w.frames = AUDIO_RATE * 10; // 10 s written
+    T(!writer_jumped(&w, w.start_us + 10000000 + 20000));
+    T(!writer_jumped(&w, w.start_us + 14000000));
+    T(writer_jumped(&w, w.start_us + 10000000 + AUDIO_JUMP_US + 1000));
+}
+
 // ffmpeg.exe's arguments, for the fixtures that run it
 static void arg_list(wchar_t *a, i32 cap, const char *const *args, i32 n)
 {

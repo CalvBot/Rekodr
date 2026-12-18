@@ -2312,6 +2312,7 @@ static DWORD WINAPI recorder_thread(void *)
 
         // A new run, and a new anchor for the shared clock, which stamps the run's anchor.txt
         clock_anchor();
+        i64 run_zero = clock_zero_us();
         wchar_t run[64];
         run_name(run, COUNT(run));
         Path video_dir = path_join(s.buffer_dir, L"video");
@@ -2482,6 +2483,12 @@ static DWORD WINAPI recorder_thread(void *)
             }
             // The monitor stands in for a game's window only while that window is in front
             if (front_only && rec_window_plan(front_only, bad_hwnd) != WIN_FRONT) restart = true;
+            // The clock caught up after a sleep or a pause: this run's frames are on the old one, so a new run starts
+            clock_catch_up();
+            if (clock_moved(run_zero)) {
+                log_line("recorder: the clock moved (a sleep or a pause): a new run");
+                restart = true;
+            }
             if (rec_stopping() || now.paused || restart) {
                 capture_stop(cap, nudge);
                 break;
