@@ -2426,9 +2426,35 @@ static void test_look(const u8 *px, i32 n, u8 bgr[3])
     u8 prom[3], avg[3];
     media_colours(px, n, prom, avg);
     f32 p[3], a[3], o[3];
-    for (i32 k = 0; k < 3; k++) p[k] = prom[k], a[k] = avg[k];
-    media_col_look(p, a, g_tl_look.prominent, g_tl_look.sat_lift, g_tl_look.dark_lift, o);
-    for (i32 k = 0; k < 3; k++) bgr[k] = (u8)(o[k] + 0.5f);
+    for (i32 k = 0; k < 3; k++) p[k] = prom[2 - k], a[k] = avg[2 - k]; // red, green, blue
+    media_col_look(p, a, g_tl_look.col, o);
+    for (i32 k = 0; k < 3; k++) bgr[k] = (u8)(o[2 - k] + 0.5f);
+}
+
+// The look's floor: a dark, muted colour comes out lighter and more saturated than it went in, with its hue (the
+// channels' order) kept and its luma at least the floor, or as near as full brightness gets; grey stays grey; a
+// bright vivid colour is barely changed
+TEST(test_col_look_floor)
+{
+    const MediaColLook &look = g_tl_look.col;
+    auto luma = [](const f32 c[3]) { return (0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]) / 255.f; };
+    const f32 dark[][3] = {{40, 30, 25}, {20, 25, 45}, {30, 40, 30}, {10, 10, 60}, {50, 20, 20}};
+    for (auto &d : dark) {
+        f32 o[3], s0, v0, s1, v1;
+        media_col_look(d, d, look, o);
+        media_sat_val(d, &s0, &v0);
+        media_sat_val(o, &s1, &v1);
+        T((luma(o) >= look.luma_floor - 0.01f || v1 > 0.99f) && v1 > v0 && s1 >= ImMin(s0, look.sat_floor) - 0.01f);
+        for (i32 a = 0; a < 3; a++)
+            for (i32 b = 0; b < 3; b++)
+                if (d[a] > d[b]) T(o[a] >= o[b]);
+    }
+    f32 grey[3] = {20, 20, 20}, o[3];
+    media_col_look(grey, grey, look, o);
+    T(o[0] == o[1] && o[1] == o[2] && luma(o) >= look.luma_floor - 0.01f);
+    f32 vivid[3] = {240, 60, 30};
+    media_col_look(vivid, vivid, look, o);
+    T(o[0] >= 240 && fabsf(o[1] - 60) < 25 && o[2] < 60);
 }
 
 TEST(test_media_colours)
@@ -2458,7 +2484,7 @@ TEST(test_media_colours)
     media_colours(px, 100, prom, avg);
     T(avg[1] == (u8)((40 * 200 + 60 * 110) / 100.0 + 0.5) && prom[1] > avg[1]);
     f32 p[3] = {prom[0], prom[1], prom[2]}, a[3] = {avg[0], avg[1], avg[2]}, o[3];
-    media_col_look(p, a, 0, 1, 0, o);
+    media_col_look(p, a, MediaColLook{0, 1, 0, 1, 0, 0}, o);
     T(fabsf(o[1] - a[1]) < 1);
 }
 

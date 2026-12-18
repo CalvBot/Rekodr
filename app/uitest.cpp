@@ -1199,6 +1199,16 @@ static const UitStep UIT_MIC_MENU[] = {
     {UIT_WAIT, 0, uit_mic_menu_open, "the mic's menu lists With effects and Raw", 3000},
     {UIT_END},
 };
+// The colour strip of footage the copy recorded with the Timeline closed, on the newest 2 minutes: it shows at once,
+// its colours read by the background fill (uitest.ps1 colours-bg checks colours.bin before and the strip's own
+// reading after)
+static const UitStep UIT_COLOURS_BG[] = {
+    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
+    {UIT_DO, 0, 0, 0, 0, uit_view_close},
+    {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows at once", 3000},
+    uit_settle(2000),
+    {UIT_END},
+};
 static const UitStep UIT_VIDEO_STYLE_KEPT[] = {
     {UIT_WAIT, 0, uit_colours_kept, "Colours is still picked after a restart", 3000},
     {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows after a restart", 60000},
@@ -2349,6 +2359,7 @@ static const struct {
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
     {"live-edge", UIT_LIVE},
     {"video-row", UIT_VIDEO_ROW},
+    {"colours-bg", UIT_COLOURS_BG},
     {"waves", UIT_WAVES},
     {"solo", UIT_SOLO},
     {"mic-menu", UIT_MIC_MENU},

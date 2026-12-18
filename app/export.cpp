@@ -277,9 +277,10 @@ static const i32 EXPORT_COLOURS_MAX = 64;
 static const u32 EXPORT_COLOUR_NONE = 0x01000000;
 
 // The colours of `n` files (EXPORT_COLOURS), each as it's read to `each` and into out: its prominent colour
-// (0xff000000 | 0xRRGGBB, EXPORT_COLOUR_NONE or 0) and its average (0xff000000 | 0xRRGGBB, or 0).
+// (0xff000000 | 0xRRGGBB, EXPORT_COLOUR_NONE or 0) and its average (0xff000000 | 0xRRGGBB, or 0). `cpu_ms` (when
+// given) gets the CPU time the worker took, its start included.
 static bool export_colours(const Path *files, i32 n, u32 (*out)[2],
-                           void (*each)(i32 i, u32 prom, u32 avg, void *ctx) = 0, void *ctx = 0)
+                           void (*each)(i32 i, u32 prom, u32 avg, void *ctx) = 0, void *ctx = 0, f64 *cpu_ms = 0)
 {
     memset(out, 0, sizeof(u32) * 2 * n);
     Proc p;
@@ -297,6 +298,12 @@ static bool export_colours(const Path *files, i32 n, u32 (*out)[2],
         if (each) each(got, out[got][0], out[got][1], ctx);
     }
     if (proc_wait(&p, 1000) < 0) proc_kill(&p);
+    FILETIME made, ended, kernel, user;
+    if (cpu_ms && GetProcessTimes(p.process, &made, &ended, &kernel, &user)) {
+        ULARGE_INTEGER k = {{kernel.dwLowDateTime, kernel.dwHighDateTime}};
+        ULARGE_INTEGER u = {{user.dwLowDateTime, user.dwHighDateTime}};
+        *cpu_ms = (k.QuadPart + u.QuadPart) / 1e4;
+    }
     proc_close(&p);
     return got == n;
 }

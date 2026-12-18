@@ -2806,8 +2806,8 @@ static void media_sat_val(const f32 c[3], f32 *sat, f32 *val)
 // average of them all. The most prominent: saturated colours count for more, each pixel going in one of 8x8x8 colour
 // boxes, weighted 0.02 plus its chroma squared (chroma: max - min channel, 0 to 1), so a grey or dark pixel counts
 // for next to nothing beside a vivid one. Of the four boxes leading by their weight with their neighbours' (down to a
-// quarter of the first's), the most saturated wins, and its pixels' weighted mean is taken. They're mixed and lifted
-// as they're drawn (media_col_look).
+// quarter of the first's), the most saturated wins, and its pixels' weighted mean is taken. They're kept as they are,
+// and mixed and lifted as they're drawn (media_col_look).
 static void media_colours(const u8 *px, i32 n, u8 prom[3], u8 avg[3])
 {
     enum { Q = 8 };
@@ -2858,21 +2858,35 @@ static void media_colours(const u8 *px, i32 n, u8 prom[3], u8 avg[3])
     for (i32 k = 0; k < 3; k++) prom[k] = best < 0 ? 0 : (u8)ImClamp(sum[best][k] / w[best] + 0.5f, 0.f, 255.f);
 }
 
-// The colour drawn from a picture's prominent and average colours (media_colours; any channel order, out in the
-// same): `prominent` of the first mixed with the rest of the second, its saturation times `sat_lift` (up to full)
-// and its brightness lifted from `dark_lift` up, so a dark game doesn't go grey.
-static void media_col_look(const f32 prom[3], const f32 avg[3], f32 prominent, f32 sat_lift, f32 dark_lift,
-                           f32 out[3])
+// How a picture's colours are drawn (media_col_look)
+struct MediaColLook {
+    f32 prominent;  // the prominent colour's share in its mix with the plain average, 0 to 1
+    f32 sat_lift;   // the mix's saturation times this (up to full), 1 to 2
+    f32 sat_floor;  // a colour with a hue at least this saturated (eased in over the greyest, so grey stays grey)
+    f32 bright;     // its brightness (0 to 1) to this power: below 1 lifts the middle and dark tones
+    f32 dark_lift;  // and then lifted from this up, so a dark game doesn't go grey, 0 to 0.5
+    f32 luma_floor; // and raised, hue and saturation kept, until it's at least this light (Rec. 709 luma, 0 to 1)
+                    // or at full brightness
+};
+
+// The colour drawn from a picture's prominent and average colours (media_colours; red, green and blue, out in the
+// same): `prominent` of the first mixed with the rest of the second, then lifted by `look`'s saturation and
+// brightness, its hue kept.
+static void media_col_look(const f32 prom[3], const f32 avg[3], const MediaColLook &look, f32 out[3])
 {
-    for (i32 k = 0; k < 3; k++) out[k] = prominent * prom[k] + (1 - prominent) * avg[k];
+    for (i32 k = 0; k < 3; k++) out[k] = look.prominent * prom[k] + (1 - look.prominent) * avg[k];
     f32 sat, val;
     media_sat_val(out, &sat, &val);
-    f32 hi = val * 255.f, nsat = ImMin(1.f, sat * sat_lift), nhi = 255.f * (dark_lift + (1 - dark_lift) * val);
+    f32 hi = val * 255.f, nsat = ImMin(1.f, ImMax(sat * look.sat_lift, look.sat_floor * ImMin(1.f, sat / 0.15f)));
+    f32 nval = look.dark_lift + (1 - look.dark_lift) * powf(val, look.bright);
+    f32 nf[3];
     for (i32 k = 0; k < 3; k++) {
         f32 f = hi > 0 ? out[k] / hi : 0; // the channel against the brightest: 1 - sat for the lowest
-        f32 nf = 1 - (1 - f) * (sat > 0 ? nsat / sat : 0);
-        out[k] = ImClamp(nhi * ImClamp(nf, 0.f, 1.f), 0.f, 255.f);
+        nf[k] = ImClamp(1 - (1 - f) * (sat > 0 ? nsat / sat : 0), 0.f, 1.f);
     }
+    f32 luma = nval * (0.2126f * nf[0] + 0.7152f * nf[1] + 0.0722f * nf[2]);
+    if (luma > 0 && luma < look.luma_floor) nval = ImMin(1.f, nval * look.luma_floor / luma);
+    for (i32 k = 0; k < 3; k++) out[k] = ImClamp(255.f * nval * nf[k], 0.f, 255.f);
 }
 
 // The colours of a file's first picture, for the Timeline's colour strip: its first keyframe decoded on one thread
