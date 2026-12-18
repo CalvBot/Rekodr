@@ -6293,6 +6293,24 @@ static const char *tl_detail_label(const char *key)
     return key;
 }
 
+// A sound lane's colour `c` when it doesn't play (muted, or another lane is soloed): grey, dimmer. The editors' tracks
+// take it too.
+static u32 tl_lane_grey(u32 c)
+{
+    u32 l = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10 * 6 / 10;
+    return (l << 16) | (l << 8) | l;
+}
+
+// A sound lane's ground under what was recorded, from xa to xb on the lane at y showing `shows` of its height: the
+// lane's colour `rgb`, faint (ROW_GROUND_ALPHA), rounded, 1 px in from the lane's edges. The editors' tracks too.
+static void tl_lane_ground(ImDrawList *dl, f32 xa, f32 xb, f32 y, f32 shows, u32 rgb, f32 s)
+{
+    f32 lane_in = ImMax(floorf(1 * s), 1.0f), lane_r = 6 * s;
+    if (xb - xa < 1 || shows - 2 * lane_in < 1) return;
+    dl->AddRectFilled(ImVec2(xa, y + lane_in), ImVec2(xb, y + shows - lane_in), col32(rgb, ROW_GROUND_ALPHA),
+                      ImMin(lane_r, (shows - 2 * lane_in) / 2));
+}
+
 // The sound lanes: a lane for each app, or every app of a kind summed into one of four (the quick clip timeline
 // always, the main one in Simple).
 static const i32 TL_LANES = 4;
@@ -7216,9 +7234,7 @@ static void screen_timeline()
     auto lane_name = [&](i32 k) { return summed ? KIND_LOOK[k].name : (const char *)tl.rows[k].name; };
     auto lane_col = [&](i32 k) { // a lane that doesn't play (muted, or another is soloed) in grey, dimmer
         u32 c = kind_rgb(summed ? k : tl.rows[k].kind);
-        if (tl_lane_heard(k, summed)) return c;
-        u32 l = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10 * 6 / 10;
-        return (l << 16) | (l << 8) | l;
+        return tl_lane_heard(k, summed) ? c : tl_lane_grey(c);
     };
     f32 lane_in = ImMax(floorf(1 * s), 1.0f), bar_in = lane_in; // rows 2 px apart
 
@@ -7827,11 +7843,7 @@ static void screen_timeline()
             i64 a = spans[i].a, z = spans[i].z;
             for (i++; i < span_count && spans[i].k == k && tl_x(c, spans[i].a) - tl_x(c, z) < 1; i++)
                 z = ImMax(z, spans[i].z);
-            f32 xa = ImMax(tl_x(c, a), c.x0), xb = ImMin(tl_x(c, z), c.x1);
-            if (xb - xa < 1 || shows - 2 * lane_in < 1) continue;
-            dl->AddRectFilled(ImVec2(xa, y + lane_in), ImVec2(xb, y + shows - lane_in),
-                              col32(lane_col(k), ROW_GROUND_ALPHA),
-                              ImMin(lane_r, (shows - 2 * lane_in) / 2));
+            tl_lane_ground(dl, ImMax(tl_x(c, a), c.x0), ImMin(tl_x(c, z), c.x1), y, shows, lane_col(k), s);
         }
     }
     dl->PopClipRect();

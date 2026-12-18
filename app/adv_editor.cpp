@@ -1006,10 +1006,12 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
         bool muted = t >= 0 && e.muted[t];
         const char *name = t >= 0 ? ed.item.info.tracks[t] : r ? "Webcam" : "Picture";
         u32 kind_col = t >= 0 ? kind_rgb(ed_track_kind(ed.item.info, t)) : r ? 0xb48cff : 0x6aa7ff;
+        // a sound track not heard (muted, or another soloed) in grey, as on the Timeline
+        if (t >= 0 && (muted || (ed.solo >= 0 && ed.solo != t))) kind_col = tl_lane_grey(kind_col);
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(bx0 - gap, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersLeft);
         dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersRight);
         ed_bands(dl, bx0, bx1 - round, from, span, y0, y1);
-        dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_col, muted ? 70 : 220), round,
+        dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_col, 220), round,
                           ImDrawFlags_RoundCornersLeft);
         ImGui::PushID(r);
         f32 gx = o.x + kit_px(6), by = floorf((y0 + y1 - fh) / 2), nx = gx;
@@ -1048,7 +1050,12 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
             if (x1 < bx0 || x0 > bx1) continue;
             ImVec2 a(x0, y0 + kit_px(2)), b(x1, y1 - kit_px(2));
             bool sel = adv_selected(it.id), hot = idx[k] == hover_item && !ed.adv_drag;
-            dl->AddRectFilled(a, b, ed_rgba(kind_col, sel ? 70 : 44), kit_px(4));
+            if (t >= 0) { // a sound item: the Timeline's ground and recorded body in the track's colour
+                tl_lane_ground(dl, x0, x1, y0, y1 - y0, kind_col, kit_px(1));
+                dl->AddRectFilled(a, b, col32(kind_col, sel ? ROW_BODY_ALPHA * 1.5f : ROW_BODY_ALPHA), kit_px(4));
+            } else {
+                dl->AddRectFilled(a, b, ed_rgba(kind_col, sel ? 70 : 44), kit_px(4));
+            }
             f32 cx0 = ImMax(x0, bx0), cx1 = ImMin(x1, bx1);
             dl->PushClipRect(a, b, true);
             if (!r && lib_want_strip(ed.item) && lib.strip_frames > 0) {
@@ -1076,7 +1083,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
                     f32 en = pk * g / 2, hh = sqrtf(en < 1 ? en : 1) * reach;
                     if (hh >= 0.5f)
                         dl->AddRectFilled(ImVec2(x, b.y - hh), ImVec2(x + step, b.y),
-                                          ed_rgba(kind_col, muted ? 40 : 150));
+                                          col32(kind_col, ROW_WAVE_ALPHA));
                 }
             }
             if (t >= 0) { // the volume, as the render moves it

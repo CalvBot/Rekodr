@@ -728,6 +728,9 @@ static void mark_draw(ImDrawList *dl, f32 x, f32 base, u8 icon, u32 rgb, i32 sta
 static void mark_band(ImDrawList *dl, f32 xa, f32 xb, f32 base, u32 rgb, f32 s);
 static i32  tl_mark_rank(const char *detail);
 static void tl_marker_crowds(const i32 *ranks, i32 n, const f32 *x, f32 room, i16 *lead);
+// timeline.cpp: a lane's colour when it doesn't play, and its ground, as the Timeline's sound lanes have them
+static u32  tl_lane_grey(u32 c);
+static void tl_lane_ground(ImDrawList *dl, f32 xa, f32 xb, f32 y, f32 shows, u32 rgb, f32 s);
 // timeline.cpp: the alternating bands behind its tracks, which the editors draw behind theirs (ed_bands)
 static void tl_draw_bands(ImDrawList *dl, f32 x0, f32 x1, i64 start, f64 px_per_us, i64 off, f32 y0, f32 y1, f32 s);
 
@@ -2396,10 +2399,17 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(bx0 - gap, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersLeft);
         dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersRight);
         ed_bands(dl, bx0, bx1 - round, from, span, y0, y1);
+        // A track's colour is its kind's, grey when it isn't heard (muted, or another soloed) as on the Timeline
+        bool heard = !muted && (s == EDIT_MASTER || ed.solo < 0 || ed.solo == s);
         u32 kind_col = s >= 0 ? kind_rgb(ed_track_kind(ed.item.info, s)) : 0;
-        if (s >= 0) // the kind of track, as a strip down the gutter's left edge
-            dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_col, muted ? 70 : 220), round,
+        if (s >= 0 && !heard) kind_col = tl_lane_grey(kind_col);
+        if (s >= 0) { // the kind of track, as a strip down the gutter's left edge, and the Timeline's ground
+            dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_col, 220), round,
                               ImDrawFlags_RoundCornersLeft);
+            dl->PushClipRect(ImVec2(bx0, y0), ImVec2(bx1, y1), true);
+            tl_lane_ground(dl, xu_of(0), xu_of(alen), y0, y1 - y0, kind_col, kit_px(1));
+            dl->PopClipRect();
+        }
 
         ImGui::PushID(l);
         f32 gx = o.x + kit_px(6), by = floorf((y0 + y1 - fh) / 2);
@@ -2489,7 +2499,9 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
                 f32 g = (f32)vol_heard(ed.edit, s, tm), e = pk * g / 2;
                 f32 hh = sqrtf(e < 1 ? e : 1) * reach;
                 if (hh < 0.5f) continue;
-                u32 col = ed_rgba(kind_col, s == EDIT_MASTER ? (kept ? 64 : 24) : (kept ? 110 : 34));
+                // the Timeline's wave in the track's colour; trimmed off, as faint as its recorded body
+                f32 wa = s == EDIT_MASTER ? (kept ? 0.25f : 0.1f) : kept ? ROW_WAVE_ALPHA : ROW_BODY_ALPHA;
+                u32 col = col32(kind_col, wa);
                 dl->AddRectFilled(ImVec2(x, y1 - hh), ImVec2(x + step, y1), col);
             }
         }
