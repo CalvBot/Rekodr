@@ -1346,6 +1346,7 @@ static void ed_play_range()
     f64 a = ed_in(), z = ed_out();
     if (p.pos < a || p.pos >= z - 0.02) player_seek(&p, a);
     ed.range_to = z;
+    p.pulse_us = now_us();
     player_play(&p);
     log_line("editor: plays the in to the out");
 }
@@ -2487,7 +2488,10 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
     }
     play_u = ed_play_u();
     f32 px = xu_of(play_u);
-    if (px >= bx0 - 1 && px <= bx1 + 1) wa_draw_playhead(dl, px, video_y, lanes_y1);
+    if (px >= bx0 - 1 && px <= bx1 + 1) { // Play's glow around it first, as on the Timeline
+        wa_draw_playhead_pulse(dl, px, video_y, lanes_y1, play_pulse(ed.player.pulse_us));
+        wa_draw_playhead(dl, px, video_y, lanes_y1);
+    }
     f64 pill_u = -1;
     if (idle) pill_u = u_of(mx);
     else if (ed.lane_drag == ED_DRAG_IN || ed.lane_drag == ED_DRAG_RANGE) pill_u = ed_in();

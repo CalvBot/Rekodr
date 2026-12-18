@@ -27,6 +27,7 @@ static void adv_toggle()
     Editor &ed = g_app.editor;
     if (!ed.adv_playing && ed.adv_u >= adv_len(ed.edit) - 0.05) adv_seek(0);
     ed.adv_playing = !ed.adv_playing;
+    if (ed.adv_playing) ed.player.pulse_us = now_us(); // the playhead's glow (play_pulse)
     ui_wake();
 }
 
@@ -1208,7 +1209,10 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
     // The playhead, and the time under the mouse (or at the playhead while it's dragged) on the ruler
     dl->PushClipRect(ImVec2(bx0 - kit_px(6), ruler_y), ImVec2(bx1 + kit_px(6), rows_y1), true);
     f32 px = xu(ed.adv_u);
-    if (px >= bx0 - 1 && px <= bx1 + 1) wa_draw_playhead(dl, px, video_y, rows_y1);
+    if (px >= bx0 - 1 && px <= bx1 + 1) { // Play's glow around it first, as on the Timeline
+        wa_draw_playhead_pulse(dl, px, video_y, rows_y1, play_pulse(ed.player.pulse_us));
+        wa_draw_playhead(dl, px, video_y, rows_y1);
+    }
     bool idle = lanes_hot && !ed.adv_drag;
     f64 pill_u = idle ? u_of(mx) : ed.adv_drag == ADV_DRAG_SEEK ? ed.adv_u : -1;
     if (pill_u >= 0) {

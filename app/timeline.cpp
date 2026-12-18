@@ -8293,10 +8293,9 @@ static void screen_timeline()
     i64 play = tl.shown_play;
     if (play) {
         // The glow around the line and around the head (wa_draw_playhead's shapes)
-        f32 px = tl_x(c, play), lw = wa_line_w(), left = wa_line_left(px, lw), mid = left + lw / 2;
-        f32 pulse = play_pulse(tl.play_pulse_us), hw = floorf(5 * s) + lw / 2, body = floorf(y_tracks - 3 * s) - floorf(4 * s);
-        play_pulse_draw(dl, ImVec2(left, y_tracks), ImVec2(left + lw, y_bottom), lw / 2, pulse);
-        play_pulse_draw(dl, ImVec2(mid - hw, body - floorf(7 * s)), ImVec2(mid + hw, body), floorf(2 * s), pulse);
+        f32 px = tl_x(c, play), lw = wa_line_w(), mid = wa_line_left(px, lw) + lw / 2;
+        f32 pulse = play_pulse(tl.play_pulse_us);
+        wa_draw_playhead_pulse(dl, px, y_tracks, y_bottom, pulse);
         g_uit_seen.pulse = pulse, g_uit_seen.pulse_at = ImVec2(mid, y_tracks), g_uit_seen.pulse_r = lw / 2;
         wa_draw_playhead(dl, px, y_tracks, y_bottom, tl.playhead_us ? COL_ACCENT : COL_RED);
     }

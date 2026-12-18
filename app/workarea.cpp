@@ -91,6 +91,16 @@ static void wa_draw_inout(ImDrawList *dl, f32 xa, f32 xb, f32 y_ruler, f32 y_tra
 // The playhead: a line down from y_tracks with a head over it, a tab coming to a point on the line; in the accent, or
 // red while the Timeline is live. Everything sits on whole pixels: the line one pixel wide (two from 175% scale), in
 // the pixel column under x, and the head centred on it, so it stays sharp and doesn't shimmer as it moves.
+// Play's glow (play_pulse_draw, `pulse` from play_pulse) around the playhead wa_draw_playhead draws with the same
+// x, y_tracks and y_bottom: around its line and around its head. Drawn before it, under it.
+static void wa_draw_playhead_pulse(ImDrawList *dl, f32 x, f32 y_tracks, f32 y_bottom, f32 pulse)
+{
+    f32 s = kit_px(1), lw = wa_line_w(), left = wa_line_left(x, lw), mid = left + lw / 2;
+    f32 hw = floorf(5 * s) + lw / 2, body = floorf(y_tracks - 3 * s) - floorf(4 * s);
+    play_pulse_draw(dl, ImVec2(left, y_tracks), ImVec2(left + lw, y_bottom), lw / 2, pulse);
+    play_pulse_draw(dl, ImVec2(mid - hw, body - floorf(7 * s)), ImVec2(mid + hw, body), floorf(2 * s), pulse);
+}
+
 static void wa_draw_playhead(ImDrawList *dl, f32 x, f32 y_tracks, f32 y_bottom, u32 rgb = COL_ACCENT)
 {
     f32 s = kit_px(1);
