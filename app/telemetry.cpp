@@ -501,10 +501,9 @@ static void tel_settings_json(const Config &c, const Config &d, char *out, i32 c
         hotkey = strcmp(a.keys.s, b.keys.s) || strcmp(a.action.s, b.action.s) || strcmp(a.hold.s, b.hold.s) ||
                  strcmp(a.game.s, b.game.s);
     }
-    bool sounds = false;
+    bool sounds = c.custom_sounds != d.custom_sounds;
     for (i32 i = 0; i < SOUND_EVENT_COUNT && !sounds; i++)
-        sounds = c.sounds[i].on != d.sounds[i].on || c.sounds[i].sound != d.sounds[i].sound ||
-                 wcscmp(c.sounds[i].own.s, d.sounds[i].own.s);
+        sounds = c.sounds[i].on != d.sounds[i].on || wcscmp(c.sounds[i].own.s, d.sounds[i].own.s);
     flag("save_dir_changed", _wcsicmp(c.save_dir.s, d.save_dir.s) != 0);
     flag("buffer_dir_changed", _wcsicmp(c.buffer_dir.s, d.buffer_dir.s) != 0);
     flag("cache_dir_changed", _wcsicmp(c.cache_dir.s, d.cache_dir.s) != 0);

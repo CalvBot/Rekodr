@@ -4649,6 +4649,97 @@ TEST(test_save_overlap)
     T(remove_tree(root));
 }
 
+// A .wav of `samples` 16-bit mono samples at 8 kHz, a quiet tone. False if it couldn't be written.
+static bool test_wav_write(const Path &file, u32 samples)
+{
+    u32 data = samples * 2, v;
+    u8 head[44];
+    memcpy(head, "RIFF", 4), v = 36 + data, memcpy(head + 4, &v, 4), memcpy(head + 8, "WAVEfmt ", 8);
+    v = 16, memcpy(head + 16, &v, 4);
+    u16 fmt[2] = {1, 1};
+    memcpy(head + 20, fmt, 4);
+    v = 8000, memcpy(head + 24, &v, 4), v = 16000, memcpy(head + 28, &v, 4);
+    fmt[0] = 2, fmt[1] = 16;
+    memcpy(head + 32, fmt, 4), memcpy(head + 36, "data", 4), memcpy(head + 40, &data, 4);
+    FILE *f = _wfopen(file.s, L"wb");
+    if (!f) return false;
+    fwrite(head, 1, sizeof head, f);
+    for (u32 i = 0; i < samples; i++) {
+        i16 x = (i16)(3000 * sin(i * 0.3));
+        fwrite(&x, 2, 1, f);
+    }
+    return fclose(f) == 0;
+}
+
+// Sounds: each event has Rekodr's sound and it decodes; Custom sound effects plays an event's upload in its place,
+// Rekodr's where it has none, and off keeps the uploads; settings read back; an own sound is checked (.wav/.mp3/.ogg,
+// 2 MB, 5 s) and copied.
+TEST(test_sounds)
+{
+    for (i32 e = 0; e < SOUND_EVENT_COUNT; e++) { // each decodes to a short sound
+        u32 n = 0, len = 0;
+        f64 secs = 0;
+        const u8 *mp3 = sound_res((SoundEvent)e, &n);
+        T(mp3 != 0);
+        if (!mp3) continue;
+        u8 *wav = sound_decode(mp3, n, &len, &secs);
+        T(wav && secs > 0.2 && secs < SOUND_OWN_MAX_S && len == 44 + (u32)(secs * SOUND_RATE + 0.5) * 4);
+        free(wav);
+    }
+
+    // A new setup plays Rekodr's sounds, every event on; with Custom sound effects on an upload plays in its place
+    static Config c;
+    config_defaults(&c, g_app.paths);
+    T(!c.custom_sounds);
+    for (i32 e = 0; e < SOUND_EVENT_COUNT; e++) T(c.sounds[e].on && !sound_own_for(c, (SoundEvent)e).s[0]);
+    c.sounds[SOUND_FAILED].own = path_join(g_app.paths.local_dir, L"sounds\\failed\\a.ogg");
+    T(!sound_own_for(c, SOUND_FAILED).s[0]); // off: kept, not played
+    c.custom_sounds = true;
+    T(!wcscmp(sound_own_for(c, SOUND_FAILED).s, c.sounds[SOUND_FAILED].own.s) && !sound_own_for(c, SOUND_MARKER).s[0]);
+
+    // Settings: each event's switch and upload
+    T(sound_setting(&c, "sound_marker", "off") && !c.sounds[SOUND_MARKER].on);
+    T(sound_setting(&c, "sound_marker", "on") && c.sounds[SOUND_MARKER].on);
+    T(sound_setting(&c, "sound_failed_file", "C:\\x\\a.ogg") && !wcscmp(c.sounds[SOUND_FAILED].own.s, L"C:\\x\\a.ogg"));
+    T(!sound_setting(&c, "sound_nothing", "on") && !sound_setting(&c, "sounds", "on"));
+
+    // Own sounds: a .wav, .mp3 or .ogg of up to 2 MB and 5 s
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-sounds-%u", temp, GetCurrentProcessId());
+    T(CreateDirectoryW(root.s, 0));
+    char why[96] = "";
+    Path ok = path_join(root, L"ok.wav"), longer = path_join(root, L"long.wav"), big = path_join(root, L"big.wav");
+    Path text = path_join(root, L"notes.txt"), junk = path_join(root, L"junk.mp3");
+    T(test_wav_write(ok, 8000 * 2) && sound_own_check(ok, why, sizeof why)); // 2 s
+    T(test_wav_write(longer, 8000 * 6) && !sound_own_check(longer, why, sizeof why) && strstr(why, "Too long"));
+    T(test_wav_write(big, 1100 * 1024) && !sound_own_check(big, why, sizeof why) && strstr(why, "Too big"));
+    T(test_wav_write(text, 8000) && !sound_own_check(text, why, sizeof why) && strstr(why, ".wav, .mp3 or .ogg"));
+    T(write_whole_file(junk.s, "not a sound at all") && !sound_own_check(junk, why, sizeof why) &&
+      strstr(why, "No sound"));
+    { // Rekodr's .mp3 written out is an own sound as it is
+        u32 n = 0;
+        const u8 *mp3 = sound_res(SOUND_MARKER, &n);
+        Path f = path_join(root, L"marker.MP3");
+        FILE *o = _wfopen(f.s, L"wb");
+        T(mp3 && o && fwrite(mp3, 1, n, o) == n);
+        if (o) fclose(o);
+        T(sound_own_check(f, why, sizeof why));
+    }
+    { // copied into <local_dir>\sounds\<event>, its name kept, replacing the one there
+        Path was = g_app.paths.local_dir, copy = {};
+        g_app.paths.local_dir = path_join(root, L"local");
+        T(sound_own_copy(longer, SOUND_FAILED, &copy) && sound_own_copy(ok, SOUND_FAILED, &copy));
+        Path want = path_join(path_join(path_join(g_app.paths.local_dir, L"sounds"), L"failed"), L"ok.wav");
+        T(!wcscmp(copy.s, want.s) && GetFileAttributesW(copy.s) != INVALID_FILE_ATTRIBUTES);
+        Path gone = path_join(path_join(path_join(g_app.paths.local_dir, L"sounds"), L"failed"), L"long.wav");
+        T(GetFileAttributesW(gone.s) == INVALID_FILE_ATTRIBUTES);
+        g_app.paths.local_dir = was;
+    }
+    T(remove_tree(root));
+}
+
 // Other apps' folders: a watched folder's videos and those a folder down are listed, the game named by that folder,
 // and Rekodr's own save folder inside it isn't listed twice.
 TEST(test_watch_scan)
@@ -4667,34 +4758,15 @@ TEST(test_watch_scan)
         T(!wcscmp(path_join(root, L"OBS").s, L"D:\\OBS") && !wcscmp(path_join(dir, L"OBS").s, L"D:\\Videos\\OBS"));
     }
     T(display_hz(59) == 60 && display_hz(119) == 120 && display_hz(144) == 144 && display_hz(60) == 60);
-    { // an own sound: 12 s of 8 kHz 8-bit mono, cut to its first 10 s
-        static u8 wav[44 + 96000];
-        u32 v;
-        memcpy(wav, "RIFF", 4), v = sizeof wav - 8, memcpy(wav + 4, &v, 4), memcpy(wav + 8, "WAVEfmt ", 8);
-        v = 16, memcpy(wav + 16, &v, 4);
-        u16 fmt[2] = {1, 1};
-        memcpy(wav + 20, fmt, 4);
-        v = 8000, memcpy(wav + 24, &v, 4), memcpy(wav + 28, &v, 4);
-        fmt[0] = 1, fmt[1] = 8;
-        memcpy(wav + 32, fmt, 4), memcpy(wav + 36, "data", 4);
-        v = 96000, memcpy(wav + 40, &v, 4);
-        u32 len = 0, data, riff;
-        f64 secs = 0;
-        T(sound_wav_cut(wav, sizeof wav, &len, &secs) && secs == 12.0 && len == 44 + 80000);
-        memcpy(&data, wav + 40, 4), memcpy(&riff, wav + 4, 4);
-        T(data == 80000 && riff == len - 8);
-        T(!sound_wav_cut(wav + 1, 40, &len, &secs));
-        // A test copy plays no sound: a library sound and this own one, both waited on, return at once unplayed
+    { // A test copy plays no sound: Rekodr's and an own one, both waited on, return at once unplayed
         wchar_t temp[MAX_PATH];
         GetTempPathW(MAX_PATH, temp);
         Path own = {};
         swprintf(own.s, MAX_PATH, L"%srekodr-test-own-%u.wav", temp, GetCurrentProcessId());
-        FILE *f = _wfopen(own.s, L"wb");
-        if (f) fwrite(wav, 1, len, f), fclose(f);
+        T(test_wav_write(own, 8000));
         u64 t0 = GetTickCount64();
-        T(is_test_copy() && !sound_play_pick(0, own, true) && !sound_play_pick(SOUND_OWN, own, true));
+        T(is_test_copy() && !sound_play(SOUND_MARKER, {}, true) && !sound_play(SOUND_MARKER, own, true));
         T(GetTickCount64() - t0 < 500 && !sound_heard("mic test Before"));
-        DeleteFileW(own.s);
         // Nor does it open a file in another program (this one isn't there, so a missed gate fails to open it)
         Path gone = {};
         swprintf(gone.s, MAX_PATH, L"%srekodr-test-gone-%u.mp4", temp, GetCurrentProcessId());
@@ -4710,7 +4782,7 @@ TEST(test_watch_scan)
         // from a process whose window isn't in front (this one has none) or while a driven test runs
         SetEnvironmentVariableA("REKODR_SOUND", "1");
         T(!test_silent() && !sound_heard("x") && !sound_in_front() && !sound_by_user() && !sound_heard("x", true));
-        T(!sound_play_pick(0, own, true, true));
+        T(!sound_play(SOUND_MARKER, {}, true, true));
         g_driven = true;
         T(!sound_by_user());
         g_driven = false;
@@ -4728,6 +4800,7 @@ TEST(test_watch_scan)
         }
         SetEnvironmentVariableA("REKODR_SOUND", 0);
         T(test_silent() && !sound_by_user());
+        DeleteFileW(own.s);
     }
 
     wchar_t temp[MAX_PATH];

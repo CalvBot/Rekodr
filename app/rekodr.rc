@@ -23,29 +23,14 @@
 // ui_load_fonts.
 33 RCDATA "fonts/marks.ttf"
 
-// The sound library (app.h SOUND_LIBRARY, in the same order from SOUND_RES): each event's own sound, then the others
-// to pick from. All are made from chime.wav with ffmpeg.
-40 RCDATA "../assets/sounds/clip-saved.wav"
-41 RCDATA "../assets/sounds/share-ready.wav"
-42 RCDATA "../assets/sounds/marker.wav"
-43 RCDATA "../assets/sounds/recording-on.wav"
-44 RCDATA "../assets/sounds/recording-off.wav"
-45 RCDATA "../assets/sounds/session-saved.wav"
-46 RCDATA "../assets/sounds/failed.wav"
-47 RCDATA "../assets/sounds/chime.wav"
-48 RCDATA "../assets/sounds/high.wav"
-49 RCDATA "../assets/sounds/low.wav"
-50 RCDATA "../assets/sounds/echo.wav"
-51 RCDATA "../assets/sounds/soft.wav"
-52 RCDATA "../assets/sounds/tick.wav"
-53 RCDATA "../assets/sounds/arpeggio.wav"
-54 RCDATA "../assets/sounds/chord.wav"
-55 RCDATA "../assets/sounds/double.wav"
-56 RCDATA "../assets/sounds/reverse.wav"
-57 RCDATA "../assets/sounds/shimmer.wav"
-58 RCDATA "../assets/sounds/retro.wav"
-59 RCDATA "../assets/sounds/flutter.wav"
-60 RCDATA "../assets/sounds/deep.wav"
+// Rekodr's sounds (sounds.cpp), one an event, named <EVENT>
+CLIP_SAVED RCDATA "../assets/sounds/clip-saved.mp3"
+SHARE_READY RCDATA "../assets/sounds/share-ready.mp3"
+MARKER RCDATA "../assets/sounds/marker.mp3"
+RECORDING_ON RCDATA "../assets/sounds/recording-on.mp3"
+RECORDING_OFF RCDATA "../assets/sounds/recording-off.mp3"
+SESSION_SAVED RCDATA "../assets/sounds/session-saved.mp3"
+FAILED RCDATA "../assets/sounds/failed.mp3"
 
 // The release notes What's new shows (ui.cpp news_window).
 70 RCDATA "whatsnew.txt"

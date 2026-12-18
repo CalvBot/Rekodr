@@ -1128,22 +1128,31 @@ static bool toast_clip_chips(const char *id, i32 first, ToastClip *v)
     return true;
 }
 
-// Sounds: a row per event, right to left: its switch, a folder chip for the player's own .wav, the sound picked from
-// the library (each event's own marked "default"), and play. Picking a sound or a file plays it. A row that is off
-// keeps its controls where they are, dimmed. A file that can't be an own sound is refused, its reason beside the
-// event's name until another sound is picked.
+// Sounds: the Custom sound effects tick, then a row per event, right to left: its switch, with the tick on its
+// uploaded sound (Remove, Upload and the file's name, or "Rekodr's sound" when it has none), and play. Off, every
+// event plays Rekodr's sound and the uploads are kept for next time. An upload plays as it's picked. A row that is
+// off keeps its controls where they are, dimmed. A file that can't be an own sound is refused, its reason beside
+// the event's name until another is picked.
 static bool pick_file(const Path &start, Path *out, const wchar_t *kind, const wchar_t *spec); // below
 static void opt_sounds_card(Config &c)
 {
     opt_section("SOUNDS");
     opt_card_begin();
-    const char *names[SOUND_COUNT];
-    for (i32 i = 0; i < SOUND_COUNT; i++) names[i] = SOUND_LIBRARY[i].label;
-    f32 h = ImGui::GetFrameHeight(), gap = dp(8), combo_w = dp(180), toggle_w = dp(36);
-    f32 popup_w = opt_combo_popup_w(names, 0, SOUND_COUNT) + dp(32) + text_w(g_font, "default");
-    f32 control_w = h + gap + combo_w + gap + h + gap + toggle_w;
+    opt_find("Custom sound effects");
+    opt_row_begin(0, 0, 0);
+    f32 check_h = ImMax(kit_px(20), ImGui::GetTextLineHeight());
+    ImGui::SetCursorScreenPos(ImVec2(g_row.x0, floorf(g_row.y + (g_row.h - check_h) / 2)));
+    if (kit_dialog_check("Custom sound effects", &c.custom_sounds, true)) {
+        log_line("options: custom sound effects %s", c.custom_sounds ? "on" : "off");
+        options_apply(0);
+    }
+    opt_row_end();
+    f32 h = ImGui::GetFrameHeight(), gap = dp(8), name_w = dp(180), toggle_w = dp(36);
+    f32 control_w = h + gap + toggle_w;
+    if (c.custom_sounds) control_w += name_w + gap + h + gap + h + gap;
     static char refused[SOUND_EVENT_COUNT][96];
-    for (i32 e = 0; e < SOUND_EVENT_COUNT; e++) {
+    for (i32 ei = 0; ei < SOUND_EVENT_COUNT; ei++) {
+        SoundEvent e = (SoundEvent)ei;
         SoundPick &p = c.sounds[e];
         bool changed = false, play = false;
         ImGui::PushID(SOUND_EVENTS[e].key); // a name, not e: the page's other rows push numbers
@@ -1157,41 +1166,40 @@ static void opt_sounds_card(Config &c)
         }
         f32 x = ImGui::GetCursorScreenPos().x, y = ImGui::GetCursorScreenPos().y;
         if (!p.on) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.45f);
-
         if (kit_icon_button(ICON_PLAY, "##play")) play = true;
-
-        ImGui::SetCursorScreenPos(ImVec2(x + h + gap, y));
-        char own_name[MAX_PATH * 3] = "Own sound";
-        if (p.own.s[0]) {
-            const wchar_t *slash = wcsrchr(p.own.s, L'\\');
-            wide_to_utf8(slash ? slash + 1 : p.own.s, own_name, sizeof own_name);
-        }
-        const char *shown = p.sound == SOUND_OWN ? own_name : p.sound < SOUND_COUNT ? names[p.sound] : "";
-        if (opt_combo_begin("##sound", shown, combo_w, popup_w)) {
-            for (i32 i = 0; i < SOUND_COUNT; i++)
-                if (opt_combo_item(names[i], i == e ? "default" : 0, p.sound == i) && p.sound != i) {
-                    p.sound = (u8)i;
-                    changed = play = true;
-                    refused[e][0] = 0;
-                }
-            opt_combo_end();
-        }
-
-        ImGui::SetCursorScreenPos(ImVec2(x + h + gap + combo_w + gap, y));
-        if (kit_icon_button(ICON_FOLDER, "##own", KIT_GHOST, true, p.sound == SOUND_OWN)) {
-            Path file;
-            if (pick_file(p.own, &file, L"Sounds", L"*.wav")) {
-                if (sound_own_check(file, refused[e], sizeof refused[e])) {
-                    p.own = file;
-                    p.sound = SOUND_OWN;
-                    changed = play = true;
-                    refused[e][0] = 0;
-                } else {
-                    log_line("options: %s own sound refused: %s", SOUND_EVENTS[e].key, refused[e]);
+        if (c.custom_sounds) {
+            f32 nx = x + h + gap;
+            char own_name[MAX_PATH * 3] = "";
+            if (p.own.s[0]) {
+                const wchar_t *slash = wcsrchr(p.own.s, L'\\');
+                wide_to_utf8(slash ? slash + 1 : p.own.s, own_name, sizeof own_name);
+            }
+            opt_text_at(ImGui::GetWindowDrawList(), g_font, ImVec2(nx, opt_row_text_y(g_font)),
+                        own_name[0] ? COL_TEXT : COL_DIM, own_name[0] ? own_name : "Rekodr's sound", nx + name_w);
+            ImGui::SetCursorScreenPos(ImVec2(nx + name_w + gap, y));
+            if (kit_icon_button(ICON_UPLOAD, "##upload")) {
+                Path file, copy;
+                if (pick_file({}, &file, L"Sounds", L"*.wav;*.mp3;*.ogg")) {
+                    if (!sound_own_check(file, refused[e], sizeof refused[e])) {
+                        log_line("options: %s own sound refused: %s", SOUND_EVENTS[e].key, refused[e]);
+                    } else if (!sound_own_copy(file, e, &copy)) {
+                        snprintf(refused[e], sizeof refused[e], "Couldn't be copied");
+                        log_line("options: %s own sound not copied (%lu)", SOUND_EVENTS[e].key, GetLastError());
+                    } else {
+                        p.own = copy;
+                        changed = play = true;
+                        refused[e][0] = 0;
+                    }
                 }
             }
+            ImGui::SetCursorScreenPos(ImVec2(nx + name_w + gap + h + gap, y));
+            if (kit_icon_button(ICON_CLOSE, "##remove", KIT_GHOST, p.own.s[0] != 0)) {
+                DeleteFileW(p.own.s);
+                p.own = {};
+                changed = play = true;
+                refused[e][0] = 0;
+            }
         }
-
         if (!p.on) ImGui::PopStyleVar();
         ImGui::SetCursorScreenPos(ImVec2(g_row.x1 - toggle_w, y));
         if (kit_toggle("##on", &p.on)) {
@@ -1201,9 +1209,10 @@ static void opt_sounds_card(Config &c)
         opt_row_end();
         ImGui::PopID();
 
-        if (play) sound_play_pick(p.sound, p.own, false, true);
+        if (play) sound_play(e, sound_own_for(c, e), false, true);
         if (changed) {
-            log_line("options: %s sound %s %s", SOUND_EVENTS[e].key, p.on ? "on" : "off", sound_key(p.sound));
+            log_line("options: %s sound %s, %s", SOUND_EVENTS[e].key, p.on ? "on" : "off",
+                     p.own.s[0] ? "uploaded" : "Rekodr's");
             options_apply(0);
         }
     }
@@ -7136,6 +7145,7 @@ static void opt_watch_rows(Config &c)
 
 static bool g_opt_show_folders; // "show folders": Storage scrolled to its Folders
 static bool g_opt_show_row_colours; // "show timeline-colours": General scrolled to Look's Theme row
+static bool g_opt_show_sounds;      // "show sounds": General scrolled to Sounds
 static bool g_opt_show_startup; // "show startup": General scrolled to its Startup
 static bool g_opt_show_reset;   // "show reset-settings": General's Startup with Reset all settings' confirm open
 
@@ -7306,6 +7316,10 @@ static void opt_general_look(Config &c)
     }
     opt_row_colours();
     opt_card_end();
+    if (g_opt_show_sounds) { // "show sounds": scrolled to here, once
+        ImGui::SetScrollHereY(0);
+        g_opt_show_sounds = false;
+    }
     opt_sounds_card(c);
 }
 

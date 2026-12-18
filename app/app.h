@@ -25,9 +25,8 @@ enum SessionMode : u8 {
     SESSION_NEVER,  // not detected
 };
 
-// Sounds: each event Rekodr has a sound for plays one from the sound library (assets/sounds, RCDATA SOUND_RES +
-// its index) or the player's own .wav, when its switch is on. The first SOUND_EVENT_COUNT sounds of the library are
-// the events' own, in the same order; the rest are there to pick from.
+// Sounds: each event Rekodr has a sound for plays Rekodr's own sound for it (sounds.cpp), when its switch is on. With
+// Custom sound effects on, an event with an uploaded sound plays that instead.
 enum SoundEvent : u8 {
     SOUND_CLIP_SAVED,
     SOUND_SHARE_READY,   // a shared file or link is on the clipboard
@@ -40,22 +39,12 @@ enum SoundEvent : u8 {
 };
 
 struct SoundInfo {
-    const char *key;   // the file name in assets/sounds, and the name in settings.txt
+    const char *key;   // the name in settings.txt
     const char *label;
 };
 
-static const i32 SOUND_RES = 40;
-static const SoundInfo SOUND_LIBRARY[] = {
-    {"clip-saved", "Clip saved"}, {"share-ready", "Share ready"}, {"marker", "Marker"},
-    {"recording-on", "Recording on"}, {"recording-off", "Recording off"}, {"session-saved", "Session saved"},
-    {"failed", "Failed"}, {"chime", "Chime"}, {"high", "High"}, {"low", "Low"}, {"echo", "Echo"}, {"soft", "Soft"},
-    {"tick", "Tick"}, {"arpeggio", "Arpeggio"}, {"chord", "Chord"}, {"double", "Double"}, {"reverse", "Reverse"},
-    {"shimmer", "Shimmer"}, {"retro", "Retro"}, {"flutter", "Flutter"}, {"deep", "Deep"},
-};
-static const i32 SOUND_COUNT = (i32)(sizeof SOUND_LIBRARY / sizeof SOUND_LIBRARY[0]);
-static const u8 SOUND_OWN = 0xff; // SoundPick.sound: the player's own file
-
-// The events' names in settings.txt ("sound_<key>") and in Options.
+// The events' names in settings.txt ("sound_<key>") and in Options. Upper case, the key is its sound's resource
+// name (rekodr.rc).
 static const SoundInfo SOUND_EVENTS[SOUND_EVENT_COUNT] = {
     {"clip_saved", "Clip saved"}, {"share_ready", "Share ready"}, {"marker", "Marker"},
     {"recording_on", "Recording on"}, {"recording_off", "Recording off"}, {"session_saved", "Session saved"},
@@ -64,8 +53,7 @@ static const SoundInfo SOUND_EVENTS[SOUND_EVENT_COUNT] = {
 
 struct SoundPick {
     bool on;
-    u8   sound; // an index in SOUND_LIBRARY, or SOUND_OWN
-    Path own;   // SOUND_OWN's .wav
+    Path own; // the player's uploaded sound, a copy in <local_dir>\sounds\<event>; "" = Rekodr's
 };
 
 // How "Clip saved" shows over a game: the whole popup, the small one (no buttons, gone sooner) or none (the clip is
@@ -300,7 +288,8 @@ struct Config {
     i32   popup_monitor_game; // and while a game is in front: an output index, POPUP_RECORDED or POPUP_AS_NORMAL
     PopupCorner popup_corner_game; // unless popup_monitor_game is POPUP_AS_NORMAL
     ToastClip toast_clip; // Clip saved over a game, unless the game has its own (FULL, SMALL or OFF)
-    SoundPick sounds[SOUND_EVENT_COUNT]; // what each event plays (sounds.cpp)
+    bool      custom_sounds; // uploaded sounds play in place of Rekodr's; off keeps them for next time
+    SoundPick sounds[SOUND_EVENT_COUNT]; // each event's switch and uploaded sound
     RecordMode record_mode;
     i32   fps;        // never above the monitor's refresh rate
     i32   height;     // output height (1080...); 0 = the monitor's own. Never above the monitor's

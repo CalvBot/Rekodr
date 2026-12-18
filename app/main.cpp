@@ -370,6 +370,16 @@ static const ShowPage SHOW_PAGES[] = {
          g_opt_show_row_colours = true;
          return true;
      }},
+    // General, scrolled to Sounds
+    {"sounds", true,
+     [](char *arg) {
+         ui_show(SCREEN_OPTIONS);
+         g_app.options.tab = OPT_GENERAL;
+         g_app.options.find[0] = 0;
+         (void)arg;
+         g_opt_show_sounds = true;
+         return true;
+     }},
     // old-buffer[-delete|-use]: Folders, the first old buffer's Delete as a draft, or its confirm
     {"old-buffer", true,
      [](char *arg) {
@@ -1124,8 +1134,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             }
             paths_init(&g_app.paths);
             config_load(&g_app.config, g_app.paths);
-            const SoundPick &p = g_app.config.sounds[SOUND_FAILED];
-            if (p.on) sound_play_pick(p.sound, p.own, true);
+            sound_event(SOUND_FAILED, true);
         }
         CloseHandle(single);
         return 1;

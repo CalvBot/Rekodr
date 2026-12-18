@@ -442,7 +442,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->popup_monitor = POPUP_RECORDED;
     c->popup_monitor_game = POPUP_AS_NORMAL;
     c->toast_clip = TOAST_CLIP_FULL;
-    for (i32 i = 0; i < SOUND_EVENT_COUNT; i++) c->sounds[i] = {true, (u8)i};
+    for (i32 i = 0; i < SOUND_EVENT_COUNT; i++) c->sounds[i] = {true};
     c->buffer_gb = 100;
     c->min_free_gb = 50;
     c->fps = 60;
@@ -599,10 +599,7 @@ static ToastClip toast_clip_parse(const char *s)
                                  : TOAST_CLIP_DEFAULT;
 }
 
-// A sound's name in settings.txt: its library key, or "own".
-static const char *sound_key(u8 sound) { return sound < SOUND_COUNT ? SOUND_LIBRARY[sound].key : "own"; }
-
-// "sound_<event> = on|off <sound>" and "sound_<event>_file = <path>". False when `key` isn't one of them.
+// "sound_<event> = on|off" and "sound_<event>_file = <path>". False when `key` isn't one of them.
 static bool sound_setting(Config *c, const char *key, const char *value)
 {
     if (strncmp(key, "sound_", 6)) return false;
@@ -616,12 +613,7 @@ static bool sound_setting(Config *c, const char *key, const char *value)
             return true;
         }
         if (key[n]) continue;
-        p.on = strncmp(value, "off", 3) != 0;
-        const char *name = strchr(value, ' ');
-        name = name ? name + 1 : "";
-        if (!strcmp(name, "own")) p.sound = SOUND_OWN;
-        for (i32 i = 0; i < SOUND_COUNT; i++)
-            if (!strcmp(name, SOUND_LIBRARY[i].key)) p.sound = (u8)i;
+        p.on = strcmp(value, "off") != 0;
         return true;
     }
     return false;
@@ -1286,6 +1278,7 @@ static void config_set(Config *c, const char *key, char *value)
         c->toast_clip = toast_clip_parse(value);
         if (c->toast_clip == TOAST_CLIP_DEFAULT) c->toast_clip = TOAST_CLIP_FULL;
     }
+    else if (!strcmp(key, "custom_sounds")) boolean(&c->custom_sounds);
     else if (sound_setting(c, key, value)) {}
     else if (!strcmp(key, "fps")) c->fps = atoi(value);
     else if (!strcmp(key, "height")) c->height = atoi(value);
@@ -1759,9 +1752,10 @@ static void config_write(const Config &c, FILE *f)
     fprintf(f, "popup_monitor_game = %d\npopup_corner_game = %s\n", c.popup_monitor_game,
             corner_name(c.popup_corner_game));
     fprintf(f, "toast_clip = %s\n", toast_clip_name(c.toast_clip));
+    boolean("custom_sounds", c.custom_sounds);
     for (i32 e = 0; e < SOUND_EVENT_COUNT; e++) {
         const SoundPick &p = c.sounds[e];
-        fprintf(f, "sound_%s = %s %s\n", SOUND_EVENTS[e].key, p.on ? "on" : "off", sound_key(p.sound));
+        fprintf(f, "sound_%s = %s\n", SOUND_EVENTS[e].key, p.on ? "on" : "off");
         if (p.own.s[0]) {
             char k[64];
             snprintf(k, sizeof k, "sound_%s_file", SOUND_EVENTS[e].key);
