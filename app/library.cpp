@@ -6049,20 +6049,31 @@ static i32 lib_sound_plan(bool has_mix, i32 tracks, u32 mask, i32 *out)
     return has_mix && all ? -1 : n;
 }
 
-// A saved track's picture: a game's art, else the icon of the app it was saved from (found by the name it was
-// saved under), a Discord person's being Discord's. 0 when there's none, for the kind's symbol.
+// Whether a saved track's title is app `a`'s: the name it is shown by, the one Options gives it, its File
+// description, its exe's name without ".exe", or a VoiceStreams person's name. Any case, as a name may have been
+// typed or described otherwise when the clip was saved.
+static bool lib_track_is_app(const char *title, const AppInfo &a)
+{
+    char dn[128], stem[64], who[64];
+    display_name_of(&a, a.exe.s, dn, sizeof dn);
+    snprintf(stem, sizeof stem, "%s", a.exe.s);
+    size_t n = strlen(stem);
+    if (n > 4 && !_stricmp(stem + n - 4, ".exe")) stem[n - 4] = 0;
+    return !_stricmp(dn, title) || (a.name.s[0] && !_stricmp(a.name.s, title)) ||
+           (a.desc.s[0] && !_stricmp(a.desc.s, title)) || !_stricmp(stem, title) ||
+           (voicestreams_name(a.exe.s, who, sizeof who) && !_stricmp(who, title));
+}
+
+// A saved track's picture: a game's art, else the icon of the app it was saved from (lib_track_is_app), a Discord
+// person's being their picture (their VoiceStreams exe's icon). 0 when there's none, for the kind's symbol.
 static ID3D11ShaderResourceView *lib_track_icon(const char *title, TrackKind kind)
 {
     if (kind == KIND_MIC || kind == KIND_MIX) return 0;
     if (kind == KIND_GAME)
         if (ID3D11ShaderResourceView *srv = game_db_icon(title)) return srv;
     const Config &c = g_app.config;
-    for (i32 i = 0; i < c.app_count; i++) {
-        char dn[128];
-        display_name_of(&c.apps[i], c.apps[i].exe.s, dn, sizeof dn);
-        if (strcmp(dn, title)) continue;
-        return app_icon(c.apps[i].exe.s);
-    }
+    for (i32 i = 0; i < c.app_count; i++)
+        if (lib_track_is_app(title, c.apps[i])) return app_icon(c.apps[i].exe.s);
     return 0;
 }
 

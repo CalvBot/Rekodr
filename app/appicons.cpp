@@ -59,8 +59,8 @@ static void reveal_file(const Path &path)
 
 // ---------------------------------------------------------------------------------------------------------------
 // App icons: the exe's own icon, found where "Open file location" finds the exe (a running copy, or lifelog's
-// record). They are looked up on the icon worker; an app with none found gets a letter tile until Options is
-// entered again.
+// record), else where Rekodr last heard the app from (AppInfo.path). They are looked up on the icon worker; an app
+// with none found gets a letter tile until Options is entered again.
 
 struct AppIcon {
     char exe[64]; // or a game's name
@@ -272,7 +272,7 @@ static ID3D11ShaderResourceView *image_file_texture(const Path &file, i32 *out_w
 // main thread makes the texture the next time the slot is drawn (icon_take). Slots never move or go away.
 enum { GAMEDB_ART_TEXTURE = 4 }; // gamedb_on_event: a game's art texture, or an icon's pixels, has been made
 enum IconJobKind : u8 {
-    ICON_JOB_APP = 1, // key: an exe
+    ICON_JOB_APP = 1, // key: an exe; file: where Rekodr last heard it from, for when it's found nowhere else
     ICON_JOB_GAME,    // key: a game's name; exes: the apps Rekodr knows by it, else Windows' installed programs
     ICON_JOB_FILE,    // file, halved down to max_side
     ICON_JOB_DONE,    // AppIcon::job: the pixels are waiting
@@ -311,6 +311,7 @@ static DWORD WINAPI icon_worker(void *)
         Path p = {};
         if (j.kind == ICON_JOB_APP) {
             if (app_find_path(j.key, &p)) px = app_icon_pixels(p);
+            else if (j.file.s[0] && GetFileAttributesW(j.file.s) != INVALID_FILE_ATTRIBUTES) px = app_icon_pixels(j.file);
         } else if (j.kind == ICON_JOB_GAME) {
             for (i32 i = 0; i < j.exe_count && !p.s[0]; i++)
                 if (!app_find_path(j.exes[i], &p)) p.s[0] = 0;
@@ -408,6 +409,9 @@ static ID3D11ShaderResourceView *app_icon(const char *exe, AppIcon **slot_out = 
     j.slot = slot;
     j.kind = ICON_JOB_APP;
     str_set(j.key, exe);
+    const Config &c = g_app.config;
+    for (i32 i = 0; i < c.app_count; i++)
+        if (!strcmp(c.apps[i].exe.s, exe)) utf8_to_wide(c.apps[i].path, j.file.s, MAX_PATH);
     slot->tried = icon_ask(j);
     return slot->srv;
 }

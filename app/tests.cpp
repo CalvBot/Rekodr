@@ -5699,6 +5699,19 @@ TEST(test_discord_clip_tracks)
     g_voicestreams_dir[0] = 0;
 }
 
+// A saved track finds its app (for its icon) by any name the app went by when it was saved
+TEST(test_track_is_app)
+{
+    AppInfo a = {};
+    str_set(a.exe.s, "brave.exe"), str_set(a.name.s, "Brave"), str_set(a.desc.s, "Brave Browser");
+    T(lib_track_is_app("Brave", a) && lib_track_is_app("Brave Browser", a) && lib_track_is_app("brave", a));
+    T(!lib_track_is_app("Brave Beta", a) && !lib_track_is_app("Firefox", a));
+    AppInfo p = {};
+    str_set(p.exe.s, "discord-test_user-111111111111111111.exe");
+    T(lib_track_is_app("test_user", p) && lib_track_is_app("Discord-test_user-111111111111111111", p));
+    T(!lib_track_is_app("sam", p) && !lib_track_is_app("", p));
+}
+
 
 static void put_file(const Path &p, const char *text);
 
