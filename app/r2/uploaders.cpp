@@ -369,12 +369,13 @@ static void r2_run_uploader(const R2Task &t)
                 if (r2_ok(status) || !r2_retry_wait(job, attempt, u.name, status)) break;
             }
             char link[512];
+            // The answer is the server's own text: it is a link, and its deletion address is fetched, only when it
+            // is an https:// address (https_url)
             if (status >= 200 && status < 300 && uploader_result(u.result, resp, link, sizeof link) &&
-                starts_with(link, "http") && !strpbrk(link, " \r\n<\"")) {
+                https_url(link)) {
                 str_set(url, link);
                 snprintf(used_name, sizeof used_name, "%s", nm);
-                if (!u.deletion[0] || !uploader_result(u.deletion, resp, undo, sizeof undo) ||
-                    !starts_with(undo, "http") || strpbrk(undo, " \r\n<\""))
+                if (!u.deletion[0] || !uploader_result(u.deletion, resp, undo, sizeof undo) || !https_url(undo))
                     undo[0] = 0;
             } else if (!status) snprintf(why, sizeof why, "Couldn't reach %s", u.name);
             else if (status >= 200 && status < 300) snprintf(why, sizeof why, "%s answered without a link", u.name);

@@ -449,28 +449,29 @@ static bool r2_rm_keys(const R2Conf &c, const char *bearer)
 
 static const char R2_RM_SIGN_IN[] = "Sign in to Cloudflare again, then Remove again: it needs Rekodr's key";
 
-// Runs the removal from the step removing.txt holds. Any thread; the uninstall runs it on its own.
+// Runs the removal from the step removing.txt holds. Any thread; the uninstall runs it on its own. It works with
+// the sign-in (its access token) and Rekodr's key for the bucket. Before a step that needs the key, the sign-in is
+// asked for the key by its id (c.access): a key that isn't the signed-in user's, or isn't active, stops the removal
+// with nothing touched, and a new sign-in makes a new key.
 static bool r2_run_remove(const R2Task &t)
 {
     bool save = false, marked = false;
     i32 from = r2_removing_step(&save, &marked);
     if (from < 0) return r2_rm_fail("There's nothing to remove");
     R2Conf c = t.conf;
-    char token[256];
     static char bearer[2048];
-    str_set(token, t.token);
     r2_key_get(c.secret, sizeof c.secret);
-    bool ok = true;
     r2_rm_at((u8)from, 0, 0);
     log_line("r2: removing from Cloudflare from step %d (account %s, bucket %s)", from, c.account, c.bucket);
-    if (from < R2_RM_KEYS) {
-        char resp[2048], id[72];
-        u32 s = token[0] ? r2_cf("GET", "/user/tokens/verify", token, 0, resp, sizeof resp) : 401;
-        if (s == 401 || s == 403 || (r2_ok(s) && (!r2_parse_verify(resp, id, sizeof id) || strcmp(id, c.access))))
-            ok = r2_rm_fail(R2_RM_SIGN_IN);
+    bool ok = r2_oauth_access(bearer, sizeof bearer) || r2_rm_fail(R2_RM_SIGN_IN);
+    if (ok && from < R2_RM_KEYS) {
+        char path[128], resp[2048], id[72];
+        snprintf(path, sizeof path, "/user/tokens/%s", c.access);
+        u32 s = c.access[0] ? r2_cf("GET", path, bearer, 0, resp, sizeof resp) : 404;
+        bool mine = r2_ok(s) && r2_parse_verify(resp, id, sizeof id) && !strcmp(id, c.access);
+        if (s == 401 || s == 403 || s == 404 || (r2_ok(s) && !mine)) ok = r2_rm_fail(R2_RM_SIGN_IN);
         else if (!r2_ok(s)) ok = r2_rm_stop(s, resp, "checking Rekodr's key");
     }
-    if (ok && !r2_oauth_access(bearer, sizeof bearer)) ok = r2_rm_fail(R2_RM_SIGN_IN);
     for (i32 step = from; ok && step < R2_RM_STEPS && !g_r2.stop; step++) {
         r2_removing_mark(step, save, marked);
         r2_rm_at((u8)step, 0, 0);
@@ -496,7 +497,6 @@ static bool r2_run_remove(const R2Task &t)
         log_line("r2: removed from Cloudflare");
         r2_post(R2_EV_REMOVED, 0);
     }
-    SecureZeroMemory(token, sizeof token);
     SecureZeroMemory(bearer, sizeof bearer);
     SecureZeroMemory(&c, sizeof c);
     return ok;

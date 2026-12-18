@@ -184,6 +184,33 @@ static bool starts_with(const char *s, const char *prefix)
     return strncmp(s, prefix, strlen(prefix)) == 0;
 }
 
+// Whether `s` is a web address for a browser: https://, a host name (letters, digits, dots and hyphens) or an
+// [IPv6 address], an optional port, then nothing or a path, query or fragment, with no space, control character,
+// quote, angle bracket or backslash anywhere. Text another machine sent is kept or opened as a link only when it is
+// one: anything else handed to Windows to open could name a file or a program.
+static bool https_url(const char *s)
+{
+    if (_strnicmp(s, "https://", 8)) return false;
+    const char *host = s + 8, *p = host;
+    if (*p == '[') {
+        for (p++; isxdigit((unsigned char)*p) || *p == ':' || *p == '.'; p++) {}
+        if (*p != ']' || p - host < 3) return false;
+        p++;
+    } else {
+        while (isalnum((unsigned char)*p) || *p == '-' || *p == '.') p++;
+        if (p == host) return false;
+    }
+    if (*p == ':') {
+        const char *port = ++p;
+        while (isdigit((unsigned char)*p)) p++;
+        if (p == port || p - port > 5) return false;
+    }
+    if (*p && *p != '/' && *p != '?' && *p != '#') return false;
+    for (; *p; p++)
+        if ((unsigned char)*p <= ' ' || *p == 0x7f || strchr("\"<>\\", *p)) return false;
+    return true;
+}
+
 static void utf8_to_wide(const char *src, wchar_t *dst, int dst_count)
 {
     int n = MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, dst_count);

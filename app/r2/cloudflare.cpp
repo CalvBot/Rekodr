@@ -66,7 +66,7 @@ static i32 r2_cf_error(const char *resp, char *msg, i32 cap)
     return json_path(resp, len, "errors[0].code", code, sizeof code) ? atoi(code) : 0;
 }
 
-// /user/tokens/verify or /accounts/<id>/tokens/verify: the token's id, while it's active.
+// /user/tokens/verify, /accounts/<id>/tokens/verify or /user/tokens/<id>: the token's id, while it's active.
 static bool r2_parse_verify(const char *resp, char *id, i32 cap)
 {
     char status[32];

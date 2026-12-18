@@ -8,8 +8,14 @@ enum { SETUP_BEG_RESOURCE = 10, SETUP_EXAMPLE_RESOURCE = 11 };
 // The begging picture (assets/images/setup-beg.jpg): 15 frames of 240 x 230, 5 across and 3 down, at 10 a second.
 static const i32 BEG_COLS = 5, BEG_ROWS = 3, BEG_FRAMES = 15, BEG_FPS = 10;
 
+// Opens a web address in the browser. Only an https:// address (https_url) is handed to Windows to open: a link an
+// upload server sent, or one kept from it, never opens a file or starts a program.
 static void open_url(const char *url)
 {
+    if (!https_url(url)) {
+        log_line("not opened: not an https:// address");
+        return;
+    }
     wchar_t w[512];
     utf8_to_wide(url, w, COUNT(w));
     shell_open(w);

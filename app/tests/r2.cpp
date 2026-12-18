@@ -380,6 +380,18 @@ TEST(test_r2)
     T(!uploader_result("{json:files[2].url}", ans, link, sizeof link));
     T(uploader_result("", "  https://h/x.mp4\n", link, sizeof link) && !strcmp(link, "https://h/x.mp4"));
     T(uploader_result("https://h/{response}", "abc\n", link, sizeof link) && !strcmp(link, "https://h/abc"));
+    // What a server answers is a link only as an https:// address with a host: nothing Windows could open as a file
+    // or a program, and nothing with a space, quote, bracket, backslash or line end in it
+    T(https_url("https://h/x.mp4") && https_url("HTTPS://clips.example.com") && https_url("https://h:8443/a?b=c#d"));
+    T(https_url("https://[2001:db8::1]:8443/x") && https_url("https://xn--bcher-kva.example/%C3%BC?q=a%20b"));
+    T(!https_url("") && !https_url("https://") && !https_url("https:///x") && !https_url("https:/h/x"));
+    T(!https_url("http://h/x.mp4") && !https_url("httpx") && !https_url("http") && !https_url("ftp://h/x"));
+    T(!https_url("https-clip.exe") && !https_url("https\\..\\..\\evil.exe") && !https_url("file:///C:/x.exe"));
+    T(!https_url("C:\\Windows\\System32\\calc.exe") && !https_url("\\\\host\\share\\x.exe"));
+    T(!https_url("https://h/a b") && !https_url("https://h/a\"b") && !https_url("https://h/<x>"));
+    T(!https_url("https://h/a\nb") && !https_url("https://h\\x") && !https_url("https://h/a\\b"));
+    T(!https_url("https://user:pw@h/x") && !https_url("https://h:/x") && !https_url("https://h:123456/x"));
+    T(!https_url("https://[::1/x") && !https_url(" https://h/x") && !https_url("https://h x/"));
     T(json_path("[{\"link\":\"q\"}]", 15, "[0].link", link, sizeof link) && !strcmp(link, "q"));
 
     // History file round trip, a tab in a title made a space

@@ -12555,6 +12555,7 @@ static struct {
     const char *fail;  // a request whose path holds this answers 500, 0 = none
     bool bound;        // the Worker is bound to the bucket
     bool worker_gone, bucket_gone;
+    bool key_off;      // Rekodr's key is there but turned off
     char rules[512];   // the last lifecycle PUT's body
 } g_rmf;
 
@@ -12606,8 +12607,9 @@ static u32 rm_api_fake(const char *method, const char *where, const char *body, 
     resp[0] = 0;
     if (g_rmf.fail && strstr(path, g_rmf.fail)) return 500;
     auto is = [&](const char *m, const char *p) { return !strcmp(method, m) && !strcmp(path, p); };
-    if (is("GET", "/user/tokens/verify")) {
-        snprintf(resp, cap, "{\"result\":{\"id\":\"key\",\"status\":\"active\"},\"success\":true}");
+    if (is("GET", "/user/tokens/key")) { // the sign-in asked for Rekodr's key by its id
+        snprintf(resp, cap, "{\"result\":{\"id\":\"key\",\"name\":\"Rekodr (bucket)\",\"status\":\"%s\"},"
+                 "\"success\":true}", g_rmf.key_off ? "disabled" : "active");
     } else if (is("GET", "/accounts/acct/workers/scripts/rekodr/settings")) {
         if (g_rmf.worker_gone) return 404;
         snprintf(resp, cap, "{\"result\":{\"bindings\":[{\"type\":\"r2_bucket\",\"name\":\"BUCKET\",\"bucket_name\":"
@@ -13247,8 +13249,7 @@ TEST(test_r2_remove)
     g_r2.loaded = true;
     R2Task t = {};
     t.kind = R2_T_REMOVE;
-    t.conf = {"acct", "key", "", "bucket", "https://clips.example"};
-    str_set(t.token, "token");
+    t.conf = {"acct", "key", "", "bucket", "https://clips.example"}; // as r2_setup_task makes it: no token in it
     t.file = path_join(g_app.paths.config_dir, L"Cloudflare");
     auto bucket = [](const char *k0, const char *k1 = 0, const char *k2 = 0, const char *k3 = 0, const char *k4 = 0) {
         g_rmf = {};
@@ -13280,6 +13281,9 @@ TEST(test_r2_remove)
     start(true);
     T(r2_run_remove(t) && g_r2.removal.state == R2_RM_DONE && !g_r2.removal.left[0]);
     T(g_rmf.n == 0 && g_rmf.worker_gone && g_rmf.bucket_gone);
+    // The key is checked through the sign-in, by its id; no token of the key's own is used or needed
+    T(rm_calls("GET /user/tokens/key") == 1 && !rm_calls("GET /user/tokens/verify"));
+    T(!strcmp(g_rmf.log[0], "GET /user/tokens/key"));
     T(rm_calls("DELETE /accounts/acct/workers/domains/d1") == 1);
     T(!rm_calls("DELETE /accounts/acct/workers/domains/d2"));
     T(rm_calls("DELETE /accounts/acct/alerting/v3/policies/a1") == 1);
@@ -13364,6 +13368,26 @@ TEST(test_r2_remove)
     T(!r2_run_remove(t) && g_r2.removal.state == R2_RM_STOPPED && !strcmp(g_r2.removal.why, R2_RM_SIGN_IN));
     T(g_rmf.n == 2 && g_rmf.calls == 1);
     t.conf.access[0] = 'k';
+    // So does a key turned off, a setup with no key at all, and a removal with no sign-in
+    bucket(R2_MARKER_KEY, "rekodr/c/clip.mp4");
+    g_rmf.key_off = true;
+    start(false);
+    T(!r2_run_remove(t) && !strcmp(g_r2.removal.why, R2_RM_SIGN_IN) && g_rmf.n == 2 && g_rmf.calls == 1);
+    bucket(R2_MARKER_KEY, "rekodr/c/clip.mp4");
+    t.conf.access[0] = 0;
+    start(false);
+    T(!r2_run_remove(t) && !strcmp(g_r2.removal.why, R2_RM_SIGN_IN) && g_rmf.n == 2 && g_rmf.calls == 0);
+    t.conf.access[0] = 'k';
+    g_r2.access[0] = 0; // the sign-in is gone, and the test home holds no refresh token
+    start(false);
+    T(!r2_run_remove(t) && !strcmp(g_r2.removal.why, R2_RM_SIGN_IN) && g_rmf.n == 2 && g_rmf.calls == 0);
+    str_set(g_r2.access, "bearer");
+    // Stopped at the keys step: the key may be gone already, so it isn't asked for again
+    bucket(R2_MARKER_KEY);
+    g_r2.removal = {};
+    g_r2.removal_read = true;
+    r2_removing_mark(R2_RM_KEYS, false, false);
+    T(r2_run_remove(t) && g_r2.removal.state == R2_RM_DONE && !rm_calls("GET /user/tokens/key"));
 
     // Sign out (the sign-out command, Options' Sign out) with no refresh token: the access token deletes the key
     {
