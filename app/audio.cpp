@@ -1221,10 +1221,11 @@ static void audio_tick_streams()
         if (pid == 0 || pid == own_pid) continue; // 0 is "system sounds"
         const AudioProc *p = procs_find(g_aw.procs, pid);
         if (!p || !p->exe.s[0]) continue;
-        // Rekodr's own processes never: its window plays clips back. Nor ffmpeg's tools, ffplay playing a file.
-        if (starts_with(p->exe.s, "rekodr") || exe_is_ffmpeg_tool(p->exe.s)) continue;
+        // Rekodr's own processes never: its window plays clips back. Nor ffmpeg's tools, ffplay playing a file. A test
+        // copy held to one process hears only that one, even one named rekodr-*: so a running Rekodr never records the
+        // test's player.
         u32 root = procs_root_of(g_aw.procs, pid);
-        if (only && root != only) continue; // a test copy held to one process hears no other
+        if (only ? root != only : starts_with(p->exe.s, "rekodr") || exe_is_ffmpeg_tool(p->exe.s)) continue;
         AudioWorker *running = 0;
         for (i32 k = 0; k < COUNT(g_aw.workers) && !running; k++) {
             AudioWorker *w = &g_aw.workers[k];
