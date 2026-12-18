@@ -12573,6 +12573,56 @@ TEST(test_lib_side_files)
     footage(items[1], false);
     DeleteFileW(fcopy.s);
     footage(items[0], false);
+    // Two cards of one name in different years: the one Data\ace.rkdr matches keeps it, the other gets its own
+    static LibItem same[2];
+    same[0] = items[0];
+    str_set(same[0].name, "ace");
+    same[0].year = 2025;
+    same[0].key = 0xa1;
+    same[1] = same[0];
+    same[1].year = 2026;
+    same[1].key = 0xa2;
+    footage(same[0], true);
+    footage(same[1], true);
+    lib_notes_scan(g_app.config.save_dir, same, 2, 0);
+    Path ace = path_join(data, L"ace.rkdr");
+    T(!same[0].own_name && same[1].own_name && wcscmp(lib_edit_path(same[1]).s, ace.s));
+    clipfile_read(ace, &c);
+    T(c.there && c.match == 0xa1);
+    Path ace2 = lib_edit_path(same[1]);
+    clipfile_read(ace2, &c);
+    T(c.there && c.match == 0xa2);
+    static LibItem swapped[2]; // listed the other way round: each keeps its own file
+    swapped[0] = same[1];
+    swapped[1] = same[0];
+    lib_notes_scan(g_app.config.save_dir, swapped, 2, 0);
+    T(swapped[0].own_name && !swapped[1].own_name && !wcscmp(lib_edit_path(swapped[0]).s, ace2.s));
+    clipfile_read(ace, &c);
+    T(c.match == 0xa1);
+    clipfile_read(ace2, &c);
+    T(c.match == 0xa2);
+    footage(same[1], false);
+    DeleteFileW(ace2.s);
+    // A clip's file that is there but can't be read is never written over, and a note from the old lists waits for
+    // the next scan rather than going
+    Path old_names = path_join(g_app.paths.config_dir, L"names.txt");
+    put_file(old_names, "a1 | Held name | ace\r\n");
+    HANDLE held = CreateFileW(ace.s, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0); // shared with no one: unreadable
+    T(held != INVALID_HANDLE_VALUE);
+    v = "x";
+    T(!clipfile_set(ace, "tags", &v, 1));
+    lib_notes_scan(g_app.config.save_dir, same, 1, 0);
+    text = read_file(old_names.s, 0);
+    T(text && strstr(text, "Held name"));
+    free(text);
+    CloseHandle(held);
+    clipfile_read(ace, &c);
+    T(c.there && c.match == 0xa1 && !c.tags[0]);
+    lib_notes_scan(g_app.config.save_dir, same, 1, 0);
+    clipfile_read(ace, &c);
+    T(!path_exists(old_names.s) && !strcmp(c.name, "Held name"));
+    footage(same[0], false);
+    DeleteFileW(ace.s);
     // Favourites in both places: Data's keeps its own and takes the settings folder's lines it hasn't
     Path fav = path_join(g_app.paths.config_dir, L"favourites.txt"), fav_to = path_join(data, L"favourites.txt");
     put_file(fav, "games | Rust\r\nclips | Best\r\n");
@@ -12638,6 +12688,23 @@ TEST(test_recycle_said)
     T(!strcmp(lib_recycle_said(0, false, true), "was deleted: its drive has no Recycle Bin"));
     T(!strcmp(lib_recycle_said(0, false, false), "was deleted (a test copy deletes outright)"));
     T(!strcmp(lib_recycle_said(2, false, true), "didn't go to the Recycle Bin"));
+    // Several cards: Ctrl+Z is offered only when all went, else it says how many did
+    char said[96];
+    lib_bin_text(3, 3, "clips", said, sizeof said);
+    T(!strcmp(said, "3 clips went to the Recycle Bin"));
+    lib_bin_text(3, 0, "clips", said, sizeof said);
+    T(!strcmp(said, "3 clips deleted"));
+    lib_bin_text(3, 2, "clips", said, sizeof said);
+    T(!strcmp(said, "2 of 3 clips went to the Recycle Bin"));
+    // A side file's name over ".rkdr": a name too long for it is left out, never written past the end
+    Path p = {};
+    wcscpy_s(p.s, L"C:\\x\\a.rkdr");
+    T(lib_ext_swap(&p, L".render.txt") && !wcscmp(p.s, L"C:\\x\\a.render.txt"));
+    for (i32 i = 0; i < MAX_PATH - 6; i++) p.s[i] = L'a';
+    wcscpy_s(p.s + MAX_PATH - 6, 6, L".rkdr");
+    T(!lib_ext_swap(&p, L".render.txt") && !p.s[0]);
+    wcscpy_s(p.s, L"no dot");
+    T(!lib_ext_swap(&p, L".wave") && !p.s[0]);
 }
 
 TEST(test_recycle_restore)
@@ -15414,6 +15481,15 @@ TEST(test_storeids)
         T(path_exists(by_key.s));
         char *text = read_file(picked.s, 0);
         T(text && !strcmp(text, "gregtechnewhorizonstest\ts9123\r\n"));
+        free(text);
+        // Picked from a new search with another key: the new key replaces the one kept
+        AcquireSRWLockExclusive(&g_gamedb.lock);
+        gamedb_named_put_locked("GregTech: New Horizons Test", "s9124");
+        ReleaseSRWLockExclusive(&g_gamedb.lock);
+        gamedb_game_picked("GregTech: New Horizons Test");
+        T(gamedb_key_for("gregtech new horizons test", key, sizeof key) && !strcmp(key, "s9124"));
+        text = read_file(picked.s, 0);
+        T(text && !strcmp(text, "gregtechnewhorizonstest\ts9124\r\n"));
         free(text);
         // A name with no key keeps nothing
         gamedb_game_picked("No Key Here Test");

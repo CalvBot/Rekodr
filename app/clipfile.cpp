@@ -65,12 +65,21 @@ static bool clipfile_part(const char *text, bool notes, char *out, i32 cap)
     return true;
 }
 
-// The note lines of the file (as clipfile_part), "" when it has none or isn't there
+// Whether `file` isn't there, as against there but not readable (held by another program, no access)
+static bool clipfile_missing(const Path &file)
+{
+    if (GetFileAttributesW(file.s) != INVALID_FILE_ATTRIBUTES) return false;
+    DWORD e = GetLastError();
+    return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+}
+
+// The note lines of the file (as clipfile_part), "" when it has none or isn't there. False when they don't fit, or
+// the file is there but couldn't be read: a write then would drop what it holds.
 static bool clipfile_read_part(const Path &file, bool notes, char *out, i32 cap)
 {
     out[0] = 0;
     char *text = read_file(file.s, 0);
-    if (!text) return true;
+    if (!text) return clipfile_missing(file);
     bool ok = clipfile_part(text, notes, out, cap);
     free(text);
     return ok;

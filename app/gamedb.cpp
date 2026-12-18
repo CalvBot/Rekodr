@@ -1285,16 +1285,24 @@ static void picked_put(const char *name, const char *key)
 // The service's key for a game's name: the key kept when the player picked it (picked.tsv), else what its lookups
 // and searches said, else Discord's id for a game in its list. The player's pick goes first: an old lookup by the
 // same name may have given another key.
+// The key this run's lookups and searches gave for a game's letters, else false
+static bool gamedb_named_key(const char *letters, char *key, i32 cap)
+{
+    key[0] = 0;
+    AcquireSRWLockShared(&g_gamedb.lock);
+    for (i32 i = 0; i < COUNT(g_gamedb.named) && !key[0]; i++)
+        if (!strcmp(g_gamedb.named[i].letters, letters)) snprintf(key, cap, "%s", g_gamedb.named[i].key);
+    ReleaseSRWLockShared(&g_gamedb.lock);
+    return key[0] != 0;
+}
+
 static bool gamedb_key_for(const char *name, char *key, i32 cap)
 {
     char letters[128];
     key[0] = 0;
     if (gdb_letters(name, letters, sizeof letters) < 1) return false;
     if (picked_key(letters, key, cap)) return true;
-    AcquireSRWLockShared(&g_gamedb.lock);
-    for (i32 i = 0; i < COUNT(g_gamedb.named) && !key[0]; i++)
-        if (!strcmp(g_gamedb.named[i].letters, letters)) snprintf(key, cap, "%s", g_gamedb.named[i].key);
-    ReleaseSRWLockShared(&g_gamedb.lock);
+    gamedb_named_key(letters, key, cap);
     GameInfo g;
     if (!key[0] && gamedb_by_name(name, &g)) snprintf(key, cap, "%s", g.key);
     return key[0] != 0;
@@ -2510,8 +2518,11 @@ static bool gamedb_for_art(const char *name, GameInfo *out)
 // art_json_days later. Main thread.
 static void gamedb_game_picked(const char *name)
 {
-    char key[48];
-    if (gamedb_key_for(name, key, sizeof key)) picked_put(name, key);
+    // The search the pick came from has the newest key: a pick from a new search replaces the one kept
+    char key[48], letters[128];
+    if (gdb_letters(name, letters, sizeof letters) > 0 &&
+        (gamedb_named_key(letters, key, sizeof key) || gamedb_key_for(name, key, sizeof key)))
+        picked_put(name, key);
     GameInfo g;
     if (!gamedb_for_art(name, &g)) return;
     Path json = gamedb_art_json(g.id);

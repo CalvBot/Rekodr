@@ -659,11 +659,12 @@ static void lib_old_lists_move(const LibItem &it, const Path &f, const char *bas
     for (i32 li = 0; li < COUNT(g_old_lists); li++) {
         LibOldList &l = g_old_lists[li];
         const char *values[CLIP_MAX_FOLDERS];
+        i32 lines[CLIP_MAX_FOLDERS];
         i32 n = 0;
         for (i32 i = 0; i < l.count && n < COUNT(values); i++) {
             LibOldLine &x = l.lines[i];
             if (x.key != it.key) continue;
-            x.moved = true;
+            lines[n] = i;
             // games and names: key | value | file; comments and tags: key | file | value; folders: key | view |
             // folder | file, kept as "clips | <folder>"
             if (li == 4) {
@@ -675,7 +676,9 @@ static void lib_old_lists_move(const LibItem &it, const Path &f, const char *bas
                 n++;
             } else values[n++] = li < 2 ? x.a : trim(x.b);
         }
-        if (n) clipfile_set(f, FIELDS[li], values, li == 4 ? n : 1, base);
+        // A line stays in its old list until its clip's file has it: a write that fails leaves it for the next scan
+        if (n && clipfile_set(f, FIELDS[li], values, li == 4 ? n : 1, base))
+            for (i32 k = 0; k < n; k++) l.lines[lines[k]].moved = true;
     }
 }
 
@@ -759,6 +762,20 @@ static void lib_strays_read(const Path &data)
     FindClose(h);
 }
 
+// `p` with what follows its last '.' replaced by `ext` (".wave" over ".rkdr"). False, and `p` empty, when it has no
+// '.' or the new name wouldn't fit.
+static bool lib_ext_swap(Path *p, const wchar_t *ext)
+{
+    wchar_t *dot = wcsrchr(p->s, L'.');
+    size_t at = dot ? (size_t)(dot - p->s) : 0;
+    if (!dot || at + wcslen(ext) >= COUNT(p->s)) {
+        p->s[0] = 0;
+        return false;
+    }
+    wcscpy_s(dot, COUNT(p->s) - at, ext);
+    return true;
+}
+
 // The files beside a clip file that go by its name (render note, layers, waveform, session record), moved from the
 // name of `from` to that of `to`, or (`to` 0) put back from the Recycle Bin with it
 static void lib_note_siblings_move(const Path &from, const Path *to)
@@ -766,8 +783,7 @@ static void lib_note_siblings_move(const Path &from, const Path *to)
     static const wchar_t *const EXTS[] = {L".render.txt", L".layers.txt", L".wave", L".session.txt"};
     for (const wchar_t *ext : EXTS) {
         Path a = from, b = to ? *to : from;
-        wcscpy(wcsrchr(a.s, L'.'), ext); // over ".rkdr"
-        wcscpy(wcsrchr(b.s, L'.'), ext);
+        if (!lib_ext_swap(&a, ext) || !lib_ext_swap(&b, ext)) continue; // a name too long for it
         if (!to) recycle_restore(a.s, 0);
         else if (path_exists(a.s) && !path_exists(b.s)) MoveFileW(a.s, b.s);
     }
@@ -775,7 +791,39 @@ static void lib_note_siblings_move(const Path &from, const Path *to)
 
 // The cards' notes from their files (see above), and the UI thread's new set. `writes`: g_lib_note_writes when the
 // scan began.
-static void lib_notes_scan(const Path &save_dir, const LibItem *items, i32 n, LONG writes)
+// Cards of one name in the save folder (Clips\2025\ace.mp4 and Clips\2026\ace.mp4) can't share Data\ace.rkdr: the
+// card that file's match names keeps it, else the first listed, and the others go by their path (own_name)
+static void lib_name_clashes(LibItem *items, i32 n)
+{
+    struct NameAt { u64 h; i32 i; };
+    NameAt *at = (NameAt *)malloc((n ? n : 1) * sizeof *at);
+    if (!at) return;
+    i32 m = 0;
+    for (i32 i = 0; i < n; i++) {
+        items[i].own_name = false;
+        if (items[i].dir) continue;
+        wchar_t name[256];
+        utf8_to_wide(items[i].name, name, COUNT(name));
+        at[m++] = {lib_name_hash(name), i};
+    }
+    qsort(at, m, sizeof *at, [](const void *a, const void *b) {
+        const NameAt &x = *(const NameAt *)a, &y = *(const NameAt *)b;
+        return x.h != y.h ? (x.h < y.h ? -1 : 1) : x.i - y.i;
+    });
+    static ClipNotes c;
+    for (i32 a = 0, b; a < m; a = b) {
+        for (b = a + 1; b < m && at[b].h == at[a].h;) b++;
+        if (b - a < 2) continue;
+        i32 owner = at[a].i;
+        clipfile_read(lib_edit_path(items[owner]), &c);
+        for (i32 k = a; k < b && c.there; k++)
+            if (items[at[k].i].key == c.match) owner = at[k].i;
+        for (i32 k = a; k < b; k++) items[at[k].i].own_name = at[k].i != owner;
+    }
+    free(at);
+}
+
+static void lib_notes_scan(const Path &save_dir, LibItem *items, i32 n, LONG writes)
 {
     g_game_override_count = g_name_count = 0;
     g_lib_strays_read = false;
@@ -784,6 +832,7 @@ static void lib_notes_scan(const Path &save_dir, const LibItem *items, i32 n, LO
     Path data = save_data_dir(save_dir);
     LibNoteSnap *snaps = (LibNoteSnap *)calloc(n ? n : 1, sizeof *snaps);
     i32 sn = 0, made = 0, found = 0, restored = 0;
+    lib_name_clashes(items, n);
     g_lib_owned = (u64 *)realloc(g_lib_owned, (n ? n : 1) * sizeof *g_lib_owned);
     g_lib_owned_count = 0;
     for (i32 i = 0; i < n; i++)
@@ -1730,7 +1779,7 @@ static Path lib_edit_path(const LibItem &it)
     wchar_t name[256];
     utf8_to_wide(it.name, name, COUNT(name));
     Path data = save_data_dir(g_app.config.save_dir);
-    if (!it.dir) {
+    if (!it.dir && !it.own_name) {
         swprintf(p.s, MAX_PATH, L"%s\\%s.rkdr", data.s, name);
         return p;
     }
@@ -1745,7 +1794,7 @@ static Path lib_edit_path(const LibItem &it)
 static Path lib_render_note_path(const LibItem &it)
 {
     Path p = lib_edit_path(it);
-    wcscpy(wcsrchr(p.s, L'.'), L".render.txt"); // over ".rkdr"
+    lib_ext_swap(&p, L".render.txt"); // empty when it wouldn't fit
     return p;
 }
 
@@ -1755,7 +1804,7 @@ static Path lib_wave_path(const LibItem &it)
     Path edit = lib_edit_path(it);
     const wchar_t *base = wcsrchr(edit.s, L'\\');
     Path p = path_join(cache_path(CACHE_WAVES), base ? base + 1 : edit.s);
-    wcscpy(wcsrchr(p.s, L'.'), L".wave"); // over ".rkdr"
+    lib_ext_swap(&p, L".wave"); // over ".rkdr"; empty when it wouldn't fit
     return p;
 }
 
@@ -2506,6 +2555,8 @@ static void toast_notice(const char *title, const char *text, bool failed); // t
 static FILEOP_FLAGS lib_undo_flag();
 
 // A delete went through: a short toast with what went, and how to bring it back when Ctrl+Z can (`undo`)
+static void lib_bin_text(i32 gone, i32 in_bin, const char *noun, char *out, i32 cap);
+
 static void lib_deleted(const char *what, bool undo)
 {
     lib_message(false, "deleted: %s", what);
@@ -2637,6 +2688,7 @@ static void library_on_event(const Event &e)
         i32 all = (i32)(e.b >> 32), gone = (i32)(e.b & 0xffffffff);
         lib.deleting = false;
         bool undo = false;
+        i32 in_bin = 0;
         if (LibDeleteJob *job = g_lib_delete_job) { // the share copies, links and notes of those that went go too
             g_lib_delete_job = 0;
             g_lib_dim_count = 0;
@@ -2646,18 +2698,23 @@ static void library_on_event(const Event &e)
                 if (job->went[i]) {
                     share_clip_delete(job->keys[i]);
                     g_lib_dim[g_lib_dim_count++] = job->keys[i];
+                    const Path *first = 0; // each card's first file says whether its files are in the bin
                     for (i32 k = 0; k < LIB_ITEM_FILES; k++)
-                        if (job->files[LIB_ITEM_FILES * i + k].s[0]) sent[sent_n++] = job->files[LIB_ITEM_FILES * i + k];
+                        if (job->files[LIB_ITEM_FILES * i + k].s[0]) {
+                            if (!first) first = &job->files[LIB_ITEM_FILES * i + k];
+                            sent[sent_n++] = job->files[LIB_ITEM_FILES * i + k];
+                        }
+                    in_bin += lib_undo_flag() && first && recycle_went(first->s, job->started_us);
                 }
-            undo = g_lib_dim_count && lib_undo_flag() && sent_n && recycle_went(sent[0].s, job->started_us);
+            undo = g_lib_dim_count && in_bin == g_lib_dim_count;
             if (undo) recycle_undo_push(sent, sent_n, g_lib_dim_count, job->started_us);
             free(sent);
             lib_notes_drop(g_lib_dim, g_lib_dim_count);
             lib_delete_job_free(job);
         }
         if (gone == all) {
-            char what[64];
-            snprintf(what, sizeof what, "%d %s %s", gone, lib_noun(gone), undo ? "went to the Recycle Bin" : "deleted");
+            char what[96];
+            lib_bin_text(gone, in_bin, lib_noun(gone), what, sizeof what);
             lib_deleted(what, undo);
         }
         else lib_message(true, "%d of %d %s couldn't be deleted", all - gone, all, lib_noun(all));
@@ -5564,6 +5621,14 @@ static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
     return r ? r : op.fAnyOperationsAborted ? -1 : 0;
 }
 
+// What a delete of `gone` cards says, `in_bin` of them in the Recycle Bin: Ctrl+Z is offered only when all are
+static void lib_bin_text(i32 gone, i32 in_bin, const char *noun, char *out, i32 cap)
+{
+    if (in_bin == gone) snprintf(out, cap, "%d %s went to the Recycle Bin", gone, noun);
+    else if (!in_bin) snprintf(out, cap, "%d %s deleted", gone, noun);
+    else snprintf(out, cap, "%d of %d %s went to the Recycle Bin", in_bin, gone, noun);
+}
+
 // What the log says a card's delete did: SHFileOperation's answer `r`, whether its files are in the Recycle Bin, and
 // whether they were sent there (a test copy deletes outright)
 static const char *lib_recycle_said(int r, bool in_bin, bool to_bin)
@@ -5574,7 +5639,8 @@ static const char *lib_recycle_said(int r, bool in_bin, bool to_bin)
 }
 
 // Sends a card's files to the Recycle Bin. *undo: they are there, and an undo entry was pushed, unless `sent` is
-// given: then the files sent are added to it (*sent_n) and the caller pushes one entry for all.
+// given: then the files sent are added to it (*sent_n), *undo says only whether they are there, and the caller
+// pushes one entry for all.
 static bool lib_recycle(const LibItem &it, bool *undo, Path *sent = 0, i32 *sent_n = 0)
 {
     Library &lib = g_app.library;
@@ -5598,13 +5664,11 @@ static bool lib_recycle(const LibItem &it, bool *undo, Path *sent = 0, i32 *sent
     bool in_bin = r == 0 && lib_undo_flag() && first && recycle_went(first, when);
     log_line("library: %s %s (%d)", it.name, lib_recycle_said(r, in_bin, lib_undo_flag() != 0), r);
     if (r) return false;
+    *undo = in_bin;
     if (sent) {
         for (i32 i = 0; i < count; i++)
             if (files[i].s[0]) sent[(*sent_n)++] = files[i];
-    } else {
-        *undo = in_bin;
-        if (*undo) recycle_undo_push(files, count, 1, when);
-    }
+    } else if (in_bin) recycle_undo_push(files, count, 1, when);
     for (i32 i = 0; i < count; i++) raw_file_deleted(went[i].s); // its raw file links end
     share_clip_delete(it.key); // its share copies and links
     lib_notes_drop(&it.key, 1);
@@ -8075,23 +8139,24 @@ static void lib_folder_list(f32 w, bool collapsed)
         bool go = with_items && count > 0;
         if (b == 1) {
             if (go) {
-                // One undo entry for them all, checked against the bin once
-                i32 gone = 0, sent_n = 0;
-                bool undo = false;
+                // One undo entry for them all, offered when every card's files are in the bin
+                i32 gone = 0, sent_n = 0, in_bin = 0;
                 Path *sent = (Path *)malloc((size_t)count * LIB_ITEM_FILES * sizeof(Path));
                 i64 when = now_us();
                 for (i32 k = 0; k < lib.item_count && sent; k++) {
                     LibItem it = lib.items[k];
+                    bool there = false;
                     if (it.kind == lib.view && (lib_folder_mask(it.key) & bit) && gone < count &&
-                        lib_recycle(it, &undo, sent, &sent_n))
-                        gone++;
+                        lib_recycle(it, &there, sent, &sent_n))
+                        gone++, in_bin += there;
                 }
-                undo = gone && lib_undo_flag() && sent_n && recycle_went(sent[0].s, when);
+                bool undo = gone && in_bin == gone;
                 if (undo) recycle_undo_push(sent, sent_n, gone, when);
                 free(sent);
                 if (gone == count) {
-                    char what[128];
-                    snprintf(what, sizeof what, "%s and %d %s", lib.folders[fi].name, gone, noun);
+                    char what[160], bin[96];
+                    lib_bin_text(gone, in_bin, noun, bin, sizeof bin);
+                    snprintf(what, sizeof what, "%s and %s", lib.folders[fi].name, bin);
                     lib_deleted(what, undo);
                 }
                 else lib_message(true, "%d of %d %s couldn't be deleted", count - gone, count, noun);

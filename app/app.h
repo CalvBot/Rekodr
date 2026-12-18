@@ -1044,6 +1044,8 @@ struct LibItem {
     u64       render_size; // the rendered copy's size, 0 = there's none in Clips yet
     u8        dir;         // 0 = in the save folder; else in another app's folder, g_lib_dirs[dir - 1] (year is
                            // then only the year of its time)
+    bool      own_name;    // its clip file goes by its path, as a watched clip's does: another card of the same name
+                           // has Data\<name>.rkdr (lib_name_clashes)
     MediaInfo info;
     char      display_name[128]; // typed by hand (names.txt); shown in place of its file name
 };

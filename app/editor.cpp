@@ -190,7 +190,7 @@ static void edit_write_body(const Path &file, const EditRecord &e)
 {
     static char notes[64 * 1024];
     if (!clipfile_read_part(file, true, notes, sizeof notes)) {
-        log_line("editor: the clip's notes are too long to keep: the edit isn't written");
+        log_line("editor: the clip's file couldn't be read, or its notes are too long to keep: the edit isn't written");
         return;
     }
     if (edit_is_default(e)) { // nothing to remember but the notes
