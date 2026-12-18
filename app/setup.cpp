@@ -672,6 +672,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
             typing = true;
             typing_frames = 0;
         }
+        uit_item("Setup folder box");
         bool hot = ImGui::IsItemHovered();
         if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
         ImGuiStyle &st = ImGui::GetStyle();

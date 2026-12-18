@@ -6154,7 +6154,9 @@ static bool opt_folder_controls(const char *name, const char *id, Path *p, Path 
     wide_to_utf8(p->s, cur, sizeof cur);
     bool changed = false;
     ImGui::PushID(id);
-    if (opt_text("##path", cur, field_w, 0, 0, text, sizeof text) && trim(text)[0]) {
+    bool typed_in = opt_text("##path", cur, field_w, 0, 0, text, sizeof text);
+    uit_item(name, " box");
+    if (typed_in && trim(text)[0]) {
         Path typed = {};
         utf8_to_wide(trim(text), typed.s, MAX_PATH);
         if (fit) typed = fit(typed);

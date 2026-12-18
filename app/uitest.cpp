@@ -1325,6 +1325,93 @@ static const UitStep UIT_VIEWBAR_LEFT[] = {
     {UIT_END},
 };
 
+// Storage, as a new player sets it: the first-run setup's folder page given <home>\store-a (a folder on another
+// drive, say), then Options > Storage's Buffer folder given <home>\store-b\Rekodr. Rekodr makes one Rekodr folder in
+// store-a with the buffer in it, then puts the buffer in store-b\Rekodr\buffer; the footage goes along each time and
+// the Timeline shows it. Every folder made under both is logged ("uitest: folder ...").
+static void show_page(char *arg); // main.cpp
+static char g_uit_store_a[MAX_PATH * 3], g_uit_store_b[MAX_PATH * 3];
+static Path g_uit_store_home;
+static void uit_store_show(const char *page)
+{
+    char arg[32];
+    str_set(arg, page);
+    show_page(arg);
+}
+static void uit_store_start()
+{
+    GetEnvironmentVariableW(L"REKODR_HOME", g_uit_store_home.s, MAX_PATH);
+    char home[MAX_PATH * 3];
+    wide_to_utf8(g_uit_store_home.s, home, sizeof home);
+    snprintf(g_uit_store_a, sizeof g_uit_store_a, "%s\\store-a\n", home);
+    snprintf(g_uit_store_b, sizeof g_uit_store_b, "%s\\store-b\\Rekodr\n", home);
+    // One made-up drive card, C:, where the copy's folder already is: a click on it changes nothing, and no click
+    // can land on a real drive's card
+    uit_store_show("setup-folder-drives-1");
+}
+static bool uit_store_at(const wchar_t *save, const wchar_t *buffer)
+{
+    const Config &c = g_app.config;
+    if (save && _wcsicmp(c.save_dir.s, path_join(g_uit_store_home, save).s)) return false;
+    return !bm_busy() && !_wcsicmp(c.buffer_dir.s, path_join(g_uit_store_home, buffer).s);
+}
+static bool uit_store_a_set() { return uit_store_at(L"store-a\\Rekodr", L"store-a\\Rekodr\\buffer"); }
+static bool uit_store_b_set() { return uit_store_at(0, L"store-b\\Rekodr\\buffer"); }
+static void uit_store_timeline() { uit_store_show("timeline"); }
+// What the copy has now, in the log
+static void uit_store_say()
+{
+    char save[MAX_PATH * 3], buf[MAX_PATH * 3];
+    wide_to_utf8(g_app.config.save_dir.s, save, sizeof save);
+    wide_to_utf8(g_app.config.buffer_dir.s, buf, sizeof buf);
+    log_line("uitest: save folder %s, buffer %s, setup %s, a move %s", save, buf, g_app.ui.setup_open ? "open" : "shut",
+             bm_busy() ? "running" : "idle");
+}
+static void uit_store_options() { uit_store_show("storage"); }
+static bool uit_store_footage()
+{
+    const Timeline &tl = g_app.timeline;
+    return tl.idx && tl.idx->seg_count > 0 && bm_has_buffer(g_app.config.buffer_dir);
+}
+// The folders under `dir`, three deep, each logged by its path under the test home
+static void uit_store_list(const Path &dir, i32 depth)
+{
+    WIN32_FIND_DATAW f;
+    HANDLE h = FindFirstFileW(path_join(dir, L"*").s, &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L".."))
+            continue;
+        Path sub = path_join(dir, f.cFileName);
+        char rel[MAX_PATH * 3];
+        wide_to_utf8(sub.s + wcslen(g_uit_store_home.s) + 1, rel, sizeof rel);
+        log_line("uitest: folder %s", rel);
+        if (depth > 1) uit_store_list(sub, depth - 1);
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+}
+static void uit_store_report()
+{
+    Path a = path_join(g_uit_store_home, L"store-a"), b = path_join(g_uit_store_home, L"store-b");
+    uit_store_list(a, 3);
+    uit_store_list(b, 3);
+    Path old = path_join(g_uit_store_home, L"store-a\\Rekodr\\buffer");
+    uit_check(!bm_has_buffer(old), "no footage was left behind in store-a's buffer");
+}
+static const UitStep UIT_STORAGE[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_store_start),
+    uit_wait(uit_held, "the setup's folder page is up", 5000), uit_do(uit_store_say), uit_click("Setup folder box"), uit_settle(500), uit_key(ImGuiKey_A, 0, true),
+    {UIT_TYPE, 0, 0, 0, 0, 0, 0, 0, 0, g_uit_store_a}, uit_settle(500), uit_do(uit_store_say),
+    uit_wait(uit_store_a_set, "setup: the save folder and the buffer went into store-a\\Rekodr", 60000),
+    uit_do(uit_store_timeline), uit_wait(uit_store_footage, "the Timeline shows the footage after the setup", 20000),
+    uit_do(uit_store_options), uit_wait(uit_held, "Options > Storage is up", 5000), uit_click("Buffer folder box"), uit_settle(500),
+    uit_key(ImGuiKey_A, 0, true), {UIT_TYPE, 0, 0, 0, 0, 0, 0, 0, 0, g_uit_store_b},
+    uit_settle(500), uit_do(uit_store_say),
+    uit_wait(uit_store_b_set, "Options: the buffer went into store-b\\Rekodr\\buffer", 60000), uit_settle(1500),
+    uit_do(uit_store_timeline), uit_wait(uit_store_footage, "the Timeline shows the footage after the move", 20000),
+    uit_do(uit_store_report), uit_settle(1000), {UIT_END},
+};
+
 // The view on the newest 2 minutes, where the video row shows frames
 static void uit_view_close()
 {
@@ -3131,6 +3218,7 @@ static const struct {
     {"gap-play", UIT_GAP_PLAY},
     {"viewbar-ends", UIT_VIEWBAR_ENDS},
     {"viewbar-left", UIT_VIEWBAR_LEFT},
+    {"storage", UIT_STORAGE},
     {"tip-fit", UIT_TIP_FIT}, {"tip-in", UIT_TIP_IN}, {"tip-clear", UIT_TIP_CLEAR},
     {"edit-tip-play", UIT_TIP_ED_PLAY}, {"edit-tip-zoom", UIT_TIP_ED_ZOOM}, {"edit-tip-split", UIT_TIP_ED_SPLIT},
 };
