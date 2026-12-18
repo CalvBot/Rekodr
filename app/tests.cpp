@@ -17024,13 +17024,17 @@ TEST(test_xml_keys)
     T(xml_keys(&none, 1, 0, 3, 10, out, 16) == 2);
 }
 
-// Deletes an export's XML and the OTIO beside it
+// Deletes an export's XML and the OTIO beside it, then its Projects folder and Projects when they're empty
 static void drop_exports(const Path &xml)
 {
     DeleteFileW(xml.s);
     Path p = xml;
     wcscpy_s(wcsrchr(p.s, L'.'), 8, L".otio");
     DeleteFileW(p.s);
+    for (i32 i = 0; i < 2; i++) {
+        *wcsrchr(p.s, L'\\') = 0;
+        RemoveDirectoryW(p.s);
+    }
 }
 
 TEST(test_edit_xml)
