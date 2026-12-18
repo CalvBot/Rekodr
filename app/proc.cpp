@@ -164,9 +164,12 @@ static i32 proc_wait(Proc *p, u32 ms)
     return (i32)code;
 }
 
+// Ends the child and waits for it to be gone, so the files it had open are let go before the caller goes on.
 static void proc_kill(Proc *p)
 {
-    if (p->process) TerminateProcess(p->process, 1);
+    if (!p->process) return;
+    TerminateProcess(p->process, 1);
+    WaitForSingleObject(p->process, 5000);
 }
 
 // Closes every handle. The child keeps running if it hasn't exited (the job still ends it when Rekodr exits).

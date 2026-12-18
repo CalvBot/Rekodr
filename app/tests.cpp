@@ -3214,7 +3214,16 @@ TEST(test_export_media)
     DeleteFileW(copy.s);
     DeleteFileW(clip.s);
     DeleteFileW(meta.s);
-    T(RemoveDirectoryW(root.s));
+    bool gone = RemoveDirectoryW(root.s);
+    if (!gone) { // names what is still there: a file some process still holds stays until it lets go
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(path_join(root, L"*").s, &fd);
+        for (BOOL more = h != INVALID_HANDLE_VALUE; more; more = FindNextFileW(h, &fd))
+            if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L".."))
+                printf("export media: left in the test folder: %ls\n", fd.cFileName);
+        if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    }
+    T(gone);
 }
 
 // Timeline scrubbing, measured. The playhead is dragged as the preview pane sees it: each tick, 240 a second so a
