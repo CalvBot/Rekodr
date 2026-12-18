@@ -84,6 +84,8 @@ static bool recycle_find(const Path &bin, const wchar_t *original, i64 since_us,
     if (h == INVALID_HANDLE_VALUE) return false;
     bool found = false;
     do {
+        // A $I file is written as its file goes: one older than `since_us` (less 5 s, for the clocks) isn't opened
+        if (since_us && filetime_to_us(fd.ftLastWriteTime) < since_us - 5000000) continue;
         RecycleItem it;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY || !recycle_read_info(bin, fd.cFileName, &it)) continue;
         if (_wcsicmp(it.original.s, original) || it.deleted_us < since_us) continue;

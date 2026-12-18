@@ -796,7 +796,8 @@ static void lib_notes_scan(const Path &save_dir, const LibItem *items, i32 n, LO
         clipfile_base(it.key, media, it.probed ? &it.info : 0, base, sizeof base);
         clipfile_read(f, &c);
         // A clip deleted since the scan listed it has no file to make: its own is in the Recycle Bin, for Ctrl+Z
-        if (!c.there && !it.dir && path_exists(lib_item_path(it).s)) {
+        bool footage = path_exists(lib_item_path(it).s);
+        if (!c.there && !it.dir && footage) {
             if (!g_lib_strays_read) lib_strays_read(data);
             for (i32 s = 0; s < g_lib_stray_count && !c.there; s++) {
                 LibStray &x = g_lib_strays[s];
@@ -814,7 +815,7 @@ static void lib_notes_scan(const Path &save_dir, const LibItem *items, i32 n, LO
             }
             else if (!c.there && clipfile_make(f, base)) made++;
         }
-        lib_old_lists_move(it, f, base);
+        if (footage) lib_old_lists_move(it, f, base);
         clipfile_read(f, &c);
         if (c.there && !c.match) { // an edit made before the notes were kept here: its match and media go in
             char line[32];
@@ -5526,7 +5527,9 @@ static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
 
 // Sends a clip or session to the Recycle Bin, with its rendered copy and edit if there are any; true when it
 // went. The player lets go of it first.
-static bool lib_recycle(const LibItem &it, bool *undo)
+// Sends a card's files to the Recycle Bin. *undo: they are there, and an undo entry was pushed, unless `sent` is
+// given: then the files sent are added to it (*sent_n) and the caller pushes one entry for all.
+static bool lib_recycle(const LibItem &it, bool *undo, Path *sent = 0, i32 *sent_n = 0)
 {
     Library &lib = g_app.library;
     Path files[LIB_ITEM_FILES];
@@ -5546,11 +5549,16 @@ static bool lib_recycle(const LibItem &it, bool *undo)
     log_line("library: %s %s the Recycle Bin (%d)", it.name, ok ? "went to" : "didn't go to", r);
     if (!ok) return false;
     // A drive with no Recycle Bin (a network share, some USB drives) deletes for good: no Ctrl+Z then
-    const wchar_t *sent = 0; // lib_recycle_files left only those it sent
-    for (i32 i = 0; i < count && !sent; i++)
-        if (files[i].s[0]) sent = files[i].s;
-    *undo = lib_undo_flag() && sent && recycle_went(sent, when);
-    if (*undo) recycle_undo_push(files, count, 1, when);
+    if (sent) {
+        for (i32 i = 0; i < count; i++)
+            if (files[i].s[0]) sent[(*sent_n)++] = files[i];
+    } else {
+        const wchar_t *first = 0; // lib_recycle_files left only those it sent
+        for (i32 i = 0; i < count && !first; i++)
+            if (files[i].s[0]) first = files[i].s;
+        *undo = lib_undo_flag() && first && recycle_went(first, when);
+        if (*undo) recycle_undo_push(files, count, 1, when);
+    }
     for (i32 i = 0; i < count; i++) raw_file_deleted(went[i].s); // its raw file links end
     share_clip_delete(it.key); // its share copies and links
     for (i32 i = 0; i < key_count; i++) lib_cache_drop(lib_cache_dir(), keys[i]);
@@ -8012,13 +8020,25 @@ static void lib_folder_list(f32 w, bool collapsed)
         bool go = with_items && count > 0;
         if (b == 1) {
             if (go) {
-                i32 gone = 0;
+                // One undo entry for them all, checked against the bin once
+                i32 gone = 0, sent_n = 0;
                 bool undo = false;
-                for (i32 k = 0; k < lib.item_count; k++) {
+                Path *sent = (Path *)malloc((size_t)count * LIB_ITEM_FILES * sizeof(Path));
+                i64 when = now_us();
+                for (i32 k = 0; k < lib.item_count && sent; k++) {
                     LibItem it = lib.items[k];
-                    if (it.kind == lib.view && (lib_folder_mask(it.key) & bit) && lib_recycle(it, &undo)) gone++;
+                    if (it.kind == lib.view && (lib_folder_mask(it.key) & bit) && gone < count &&
+                        lib_recycle(it, &undo, sent, &sent_n))
+                        gone++;
                 }
-                if (gone == count) lib_message(false, "%s and %d %s went to the Recycle Bin", lib.folders[fi].name, gone, noun);
+                undo = gone && lib_undo_flag() && sent_n && recycle_went(sent[0].s, when);
+                if (undo) recycle_undo_push(sent, sent_n, gone, when);
+                free(sent);
+                if (gone == count) {
+                    char what[128];
+                    snprintf(what, sizeof what, "%s and %d %s", lib.folders[fi].name, gone, noun);
+                    lib_deleted(what, undo);
+                }
                 else lib_message(true, "%d of %d %s couldn't be deleted", count - gone, count, noun);
                 library_rescan();
             }
