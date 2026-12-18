@@ -15,3 +15,8 @@
 3. Uninstall. Nothing of Rekodr is left running, and the done page lists anything that stayed.
 4. Right-click a session > Share raw file, and open its link on another PC or phone. With the PIN it downloads,
    and Stop ends the link.
+5. Delete a clip in the Library, then press Ctrl+Z. It comes back with its name, notes and folders.
+6. Move the window to another monitor, maximise it and quit. Rekodr opens there again, maximised.
+7. In the editor's Edit tab, open the Export drop-down and export an edit as OTIO and as FCP7 XML. Open the OTIO in
+   DaVinci Resolve and the XML in Premiere. The video, every sound track and the markers come in.
+8. Put the PC to sleep with Rekodr's window open, then wake it. The window still responds, and a clip saves.

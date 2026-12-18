@@ -20,16 +20,25 @@ Sharing stays in Cloudflare's free tier, stops if Cloudflare ever bills you, and
 One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
 Share raw file: a clip or session as it is, straight from your PC to another player, with a PIN
 Open with another editor: it gets the original file and your edit, with nothing to render
-Export an edit for DaVinci Resolve (OTIO) or Premiere Pro (XML), with its markers
+Export an edit as FCP7 XML (Premiere) or OTIO (Resolve), with its sound tracks and markers
+Saved clips carry their markers in a form Premiere reads
+Ctrl+Z in the Library brings back what you just deleted, with its name, notes and folders
+Rekodr opens where you left it, on the same monitor
 The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
 Getting help: copy a setup code or share your logs as a code, and every report has an ID to quote
+Crash reports are sent only if you turn them on
+Safer by default: Rekodr deletes only its own buffer files, only your Windows account can control it, and upload links are checked
 Fixed saves of footage that changes size or format part way
 Fixed clips lost when Rekodr closed while saving them
 Fixed saved clips reading as a variable frame rate in video editors
 Fixed a click at the start of shared clips
 Fixed leftovers after a crash or a full disk, and nothing is recorded before setup is finished
 Fixed recording restarting when the screen locks
+Fixed Rekodr freezing after the PC wakes from sleep
+Fixed games picked from a search losing their pictures after a restart
+Fixed an install or update failing when Rekodr started part way through
+Fixed Remove from Cloudflare not removing anything
 Fixed a deleted clip's link that could still play, and deleting footage now says when a file couldn't be deleted
 Fixed the uninstaller leaving the recorder running, and it now lists anything it couldn't delete
 # 0.3.1

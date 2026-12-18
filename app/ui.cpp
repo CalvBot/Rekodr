@@ -2704,6 +2704,7 @@ static void help_window()
             {"[Ctrl]+wheel", "Bigger or smaller cards"},
             {"Point at a thumbnail", "Scrub through it; click to play from there"},
             {"Right-click a card", "Edit, rename, delete and more"},
+            {"[Ctrl]+[Z]", "Bring back the last delete from the Recycle Bin"},
             {"Right-click a session", "Share raw file: straight from this PC to another player, with a PIN"},
             {"[F2]", "Rename the card under the mouse"},
             {"Drag a card onto a folder", "Add it (or all the selected ones) to the folder"},
