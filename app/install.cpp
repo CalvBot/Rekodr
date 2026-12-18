@@ -1,6 +1,6 @@
 // Installing and uninstalling, done by rekodr.exe itself in a small window of its own. It installs per user, with
 // no admin rights:
-//   rekodr-setup.exe (or rekodr.exe install)
+//   rekodr-setup.exe, under any name (or rekodr.exe install)
 //       asks once, with the folder it goes in (%LOCALAPPDATA%\Programs\Rekodr at first, or where Rekodr is
 //       installed already; the player can type or pick another), quits a Rekodr that's running, unpacks its payload
 //       into <folder>\<version> and copies this exe there as rekodr.exe (see "The setup's payload" below), adds the
@@ -1670,21 +1670,24 @@ static i32 install_uninstall(const wchar_t *msg_class, ULONG_PTR copydata_comman
     return 0;
 }
 
-// The setup exe is rekodr.exe named rekodr-setup.exe. A browser's second download of it, "rekodr-setup (1).exe", is
-// one too.
-static bool install_is_setup_name(const wchar_t *path)
+// Whether `exe` is a setup: it carries the payload and isn't `installed`, the installed rekodr.exe, which carries it
+// too. Its name doesn't matter, so a renamed download ("Rekodr Setup.exe") installs as well.
+static bool install_is_setup(const wchar_t *exe, const wchar_t *installed)
 {
-    static const wchar_t SETUP[] = L"rekodr-setup";
-    const wchar_t *name = wcsrchr(path, L'\\');
-    name = name ? name + 1 : path;
-    return !_wcsnicmp(name, SETUP, COUNT(SETUP) - 1);
+    if (!_wcsicmp(exe, installed)) return false;
+    HANDLE f = CreateFileW(exe, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    i64 start = 0, bytes = 0;
+    bool setup = setup_payload(f, &start, &bytes);
+    CloseHandle(f);
+    return setup;
 }
 
 static bool install_is_setup_exe()
 {
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(0, self, MAX_PATH);
-    return install_is_setup_name(self);
+    return install_is_setup(self, install_place().exe.s);
 }
 
 // For main: runs "install", "uninstall" (and the setup exe with no command) and "reset-settings". True if it was one

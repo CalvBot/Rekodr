@@ -17978,15 +17978,6 @@ TEST(test_p2p_nat)
     WSACleanup();
 }
 
-TEST(test_setup_name)
-{
-    T(install_is_setup_name(L"C:\\Users\\me\\Downloads\\rekodr-setup.exe"));
-    T(install_is_setup_name(L"rekodr-setup.exe") && install_is_setup_name(L"D:\\Rekodr-Setup (1).exe"));
-    T(!install_is_setup_name(L"C:\\Users\\me\\AppData\\Local\\Programs\\Rekodr\\rekodr.exe"));
-    T(!install_is_setup_name(L"C:\\rekodr-setup\\rekodr.exe") && !install_is_setup_name(L"C:\\x\\rekodr.old.exe"));
-    T(!install_is_setup_name(L"C:\\Users\\me\\AppData\\Local\\Rekodr\\update\\rekodr-0.3.0.exe"));
-}
-
 // A payload file as pack.ps1 writes it: compressed with LZMS when that's smaller, else stored
 static void payload_add(FILE *f, const char *name, const void *data, i64 size)
 {
@@ -18229,6 +18220,12 @@ TEST(test_setup_payload)
     i64 s = 0, n = 0;
     T(setup_payload(h, &s, &n) && s == 22);
     CloseHandle(h);
+    // A setup is told by its payload, under any name, unless it is the installed exe
+    Path renamed = path_join(dir, L"Rekodr Setup.exe");
+    T(CopyFileW(setup.s, renamed.s, FALSE));
+    T(install_is_setup(renamed.s, L"C:\\x\\Programs\\Rekodr\\rekodr.exe"));
+    T(!install_is_setup(renamed.s, renamed.s) && !install_is_setup(bare.s, L"C:\\x\\rekodr.exe"));
+    DeleteFileW(renamed.s);
 
     char err[512] = {};
     bool unpacked = setup_unpack(setup.s, dir.s, "0.4.0", err, sizeof err);

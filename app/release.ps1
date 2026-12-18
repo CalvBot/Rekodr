@@ -1,5 +1,5 @@
 # `build release` runs this after pack.ps1. It takes dist\rekodr-setup.exe (pack.ps1's setup, signed by then in a
-# release: run by that name it installs, and an installed copy updates itself from it) and writes
+# release: run, it installs, and an installed copy updates itself from it) and writes
 # rekodr-<version>.pdb (for reading crash dumps from that version) and rekodr-sig.txt, the update signature for the
 # release notes:
 #   <!-- rekodr-sig <hex> -->
