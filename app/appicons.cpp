@@ -390,8 +390,9 @@ static bool icon_take(AppIcon *slot)
     return false;
 }
 
-// *slot_out: the icon's slot, while it has a texture
-static ID3D11ShaderResourceView *app_icon(const char *exe, AppIcon **slot_out = 0)
+// *slot_out: the icon's slot, while it has a texture. `where`: the exe's path (UTF-8) when the caller knows it and
+// the settings don't, for when it's found nowhere else.
+static ID3D11ShaderResourceView *app_icon(const char *exe, AppIcon **slot_out = 0, const char *where = 0)
 {
     if (slot_out) *slot_out = 0;
     AppIcon *slot = 0;
@@ -412,6 +413,7 @@ static ID3D11ShaderResourceView *app_icon(const char *exe, AppIcon **slot_out = 
     const Config &c = g_app.config;
     for (i32 i = 0; i < c.app_count; i++)
         if (!strcmp(c.apps[i].exe.s, exe)) utf8_to_wide(c.apps[i].path, j.file.s, MAX_PATH);
+    if (!j.file.s[0] && where) utf8_to_wide(where, j.file.s, MAX_PATH);
     slot->tried = icon_ask(j);
     return slot->srv;
 }

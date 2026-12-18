@@ -6065,8 +6065,9 @@ static bool lib_track_is_app(const char *title, const AppInfo &a)
            (voicestreams_name(a.exe.s, who, sizeof who) && !_stricmp(who, title));
 }
 
-// A saved track's picture: a game's art, else the icon of the app it was saved from (lib_track_is_app), a Discord
-// person's being their picture (their VoiceStreams exe's icon). 0 when there's none, for the kind's symbol.
+// A saved track's picture: a game's art, else the icon of the app it was saved from (lib_track_is_app, else a
+// VoiceStreams person's exe by their name), a Discord person's being their picture (their VoiceStreams exe's icon).
+// 0 when there's none, for the kind's symbol.
 static ID3D11ShaderResourceView *lib_track_icon(const char *title, TrackKind kind)
 {
     if (kind == KIND_MIC || kind == KIND_MIX) return 0;
@@ -6075,7 +6076,17 @@ static ID3D11ShaderResourceView *lib_track_icon(const char *title, TrackKind kin
     const Config &c = g_app.config;
     for (i32 i = 0; i < c.app_count; i++)
         if (lib_track_is_app(title, c.apps[i])) return app_icon(c.apps[i].exe.s);
-    return 0;
+    // No app in the settings by that name: a Discord person VoiceStreams has an exe for, looked for once a name
+    if (kind == KIND_GAME) return 0;
+    static struct { char title[32], exe[96], path[MAX_PATH * 3]; } seen[32];
+    static i32 seen_count;
+    for (i32 i = 0; i < seen_count; i++)
+        if (!strcmp(seen[i].title, title)) return seen[i].exe[0] ? app_icon(seen[i].exe, 0, seen[i].path) : 0;
+    if (seen_count == COUNT(seen)) return 0;
+    auto &s = seen[seen_count++];
+    snprintf(s.title, sizeof s.title, "%s", title);
+    if (!voicestreams_exe_named(title, s.exe, sizeof s.exe, s.path, sizeof s.path)) s.exe[0] = 0;
+    return s.exe[0] ? app_icon(s.exe, 0, s.path) : 0;
 }
 
 // A row of the sound menu: a tick box, the track's icon and its name. True when clicked; the menu stays open.

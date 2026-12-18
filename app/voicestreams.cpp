@@ -38,13 +38,11 @@ static bool voicestreams_name(const char *exe, char *out, i32 cap)
     snprintf(out, cap, "%s", name[0] ? name : id);
     return true;
 }
-// The name of Discord user `id` (digits) as VoiceStreams knows it: the File description of the plugin's exe for them
-// (their username as typed), else the username in its name. False when the plugin has no exe for them (it isn't
-// installed, or they were never in a call with it), and the caller shows the id. Any thread.
-static bool voicestreams_user_name(const char *id, char *out, i32 cap)
+// Calls each(exe, path, name, id) for every exe of VoiceStreams' (clips-on, then clips-off) with its full path
+// (UTF-8) and the username and user id in its name, until one returns true. Whether one did.
+template <typename F> static bool voicestreams_each(F each)
 {
-    out[0] = 0;
-    if (!VOICESTREAMS_ON || !id[0]) return false;
+    if (!VOICESTREAMS_ON) return false;
     wchar_t dir[MAX_PATH];
     if (g_voicestreams_dir[0]) wcscpy_s(dir, g_voicestreams_dir);
     else {
@@ -64,15 +62,46 @@ static bool voicestreams_user_name(const char *id, char *out, i32 cap)
         do {
             char exe[MAX_PATH], name[64], who[24];
             wide_to_utf8(f.cFileName, exe, sizeof exe);
-            if (!voicestreams_person(exe, name, sizeof name, who, sizeof who) || strcmp(who, id)) continue;
+            if (!voicestreams_person(exe, name, sizeof name, who, sizeof who)) continue;
             char path[MAX_PATH * 3];
             snprintf(path, sizeof path, "%ls\\%ls\\%s", dir, sub, exe);
-            exe_description(path, out, cap);
-            if (!out[0]) snprintf(out, cap, "%s", name);
-            found = out[0] != 0;
+            found = each(exe, path, name, who);
         } while (!found && FindNextFileW(h, &f));
         FindClose(h);
         if (found) return true;
     }
     return false;
+}
+
+// The name of Discord user `id` (digits) as VoiceStreams knows it: the File description of the plugin's exe for them
+// (their username as typed), else the username in its name. False when the plugin has no exe for them (it isn't
+// installed, or they were never in a call with it), and the caller shows the id. Any thread.
+static bool voicestreams_user_name(const char *id, char *out, i32 cap)
+{
+    out[0] = 0;
+    if (!id[0]) return false;
+    return voicestreams_each([&](const char *, const char *path, const char *name, const char *who) {
+        if (strcmp(who, id)) return false;
+        exe_description(path, out, cap);
+        if (!out[0]) snprintf(out, cap, "%s", name);
+        return out[0] != 0;
+    });
+}
+
+// The VoiceStreams exe of the Discord user named `who` (the username in the exe's name or its File description, any
+// case): its file name in `exe` and its full path in `path` (UTF-8). False when the plugin has none for them. Any
+// thread.
+static bool voicestreams_exe_named(const char *who, char *exe, i32 exe_cap, char *path, i32 path_cap)
+{
+    if (!who[0]) return false;
+    return voicestreams_each([&](const char *e, const char *p, const char *name, const char *) {
+        if (_stricmp(name, who)) {
+            char desc[64];
+            exe_description(p, desc, sizeof desc);
+            if (_stricmp(desc, who)) return false;
+        }
+        snprintf(exe, exe_cap, "%s", e);
+        snprintf(path, path_cap, "%s", p);
+        return true;
+    });
 }
