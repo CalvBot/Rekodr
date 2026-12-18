@@ -1196,9 +1196,10 @@ static void gamedb_named_put_locked(const char *name, const char *key)
     str_set(k.key, key);
 }
 
-// Games the player picked by hand, with the service's key for each, by their letters: gamedb\picked.tsv, a line
+// Games the player picked by hand, with the service's key for each, by their letters: <local>\picked.tsv, a line
 // "letters<TAB>key" each, newest last. A search's keys are known only for that run, so this is how a picked game's
-// art is still asked for by its key after a restart, rather than looked for again by its name. Any thread.
+// art is still asked for by its key after a restart, rather than looked for again by its name. It is beside the
+// gamedb folder, not in it: that folder is a cache that can be cleared, and a pick can't be made again. Any thread.
 static struct {
     SRWLOCK lock;
     struct { char letters[128], key[48]; } list[256];
@@ -1206,7 +1207,7 @@ static struct {
     bool    loaded;
 } g_picked = {SRWLOCK_INIT};
 
-static Path gamedb_picked_file() { return path_join(gamedb_dir(), L"picked.tsv"); }
+static Path gamedb_picked_file() { return path_join(g_app.paths.local_dir, L"picked.tsv"); }
 
 static void picked_load_locked()
 {
@@ -1269,7 +1270,6 @@ static void picked_put(const char *name, const char *key)
         }
         str_set(g_picked.list[g_picked.count].letters, letters);
         str_set(g_picked.list[g_picked.count++].key, key);
-        gamedb_dirs_make();
         FILE *f = file_new(gamedb_picked_file());
         if (f) {
             for (i32 i = 0; i < g_picked.count; i++) fprintf(f, "%s\t%s\r\n", g_picked.list[i].letters, g_picked.list[i].key);
@@ -1279,18 +1279,19 @@ static void picked_put(const char *name, const char *key)
     ReleaseSRWLockExclusive(&g_picked.lock);
 }
 
-// The service's key for a game's name: what its lookups and searches said this run, else the key kept when the
-// player picked it (picked.tsv), else Discord's id for a game in its list.
+// The service's key for a game's name: the key kept when the player picked it (picked.tsv), else what its lookups
+// and searches said, else Discord's id for a game in its list. The player's pick goes first: an old lookup by the
+// same name may have given another key.
 static bool gamedb_key_for(const char *name, char *key, i32 cap)
 {
     char letters[128];
     key[0] = 0;
     if (gdb_letters(name, letters, sizeof letters) < 1) return false;
+    if (picked_key(letters, key, cap)) return true;
     AcquireSRWLockShared(&g_gamedb.lock);
     for (i32 i = 0; i < COUNT(g_gamedb.named) && !key[0]; i++)
         if (!strcmp(g_gamedb.named[i].letters, letters)) snprintf(key, cap, "%s", g_gamedb.named[i].key);
     ReleaseSRWLockShared(&g_gamedb.lock);
-    if (!key[0]) picked_key(letters, key, cap);
     GameInfo g;
     if (!key[0] && gamedb_by_name(name, &g)) snprintf(key, cap, "%s", g.key);
     return key[0] != 0;

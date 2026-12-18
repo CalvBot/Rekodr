@@ -18955,6 +18955,7 @@ TEST(test_uninstall_parts)
     T(!install_scripted(p));
 
     T(install_library_file(L"sessions.txt") && install_library_file(L"markers.tsv.bak2") && install_library_file(L"names.txt"));
+    T(install_library_file(L"picked.tsv"));
     T(install_library_file(L"games.txt") && install_library_file(L"folders.txt"));
     T(!install_library_file(L"settings.txt") && !install_library_file(L"markers.tsvx") && !install_library_file(L"stats.txt"));
     T(!install_library_file(L"custom_games.txt") && !install_library_file(L"player.txt"));

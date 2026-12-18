@@ -1205,13 +1205,13 @@ static Config &install_player_config(Paths *paths)
 }
 
 // Files in the settings and local folders that are the library's: lists of what clips and sessions there are, and
-// what was put on them (names, games, folders, markers, comments, shares). Like the footage, neither uninstall nor
-// a settings reset deletes them.
+// what was put on them (names, games and the games picked by hand, folders, markers, comments, shares). Like the
+// footage, neither uninstall nor a settings reset deletes them.
 static bool install_library_file(const wchar_t *name)
 {
     static const wchar_t *const FILES[] = {L"sessions.txt", L"markers.tsv",  L"saved.tsv",      L"made-shares.tsv",
                                            L"shares.tsv",   L"comments.txt", L"favourites.txt", L"tags.txt",
-                                           L"names.txt",    L"games.txt",    L"folders.txt"};
+                                           L"names.txt",    L"games.txt",    L"folders.txt",    L"picked.tsv"};
     for (const wchar_t *f : FILES) {
         size_t n = wcslen(f);
         if (!_wcsnicmp(name, f, n) && (!name[n] || name[n] == L'.')) return true; // markers.tsv.bak1 too
