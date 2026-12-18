@@ -2913,24 +2913,7 @@ static void xs_motion(f64 z, f64 x, f64 y, f64 *cx, f64 *cy)
     *cx = (0.5 - (ox + (ox + w)) / 2) * sc, *cy = (0.5 - (oy + (oy + w)) / 2) * sc;
 }
 
-// Where an export of the video goes: beside it with extension `ext`, or for another app's clip, whose folder is left
-// alone, in Rekodr's Data folder. False if the name has no extension to swap.
-static bool export_path(const LibItem &item, const Path &path, const wchar_t *ext, Path *out)
-{
-    *out = path;
-    if (item.dir) {
-        Path data = save_data_dir(g_app.config.save_dir);
-        CreateDirectoryW(data.s, 0);
-        const wchar_t *base = wcsrchr(path.s, L'\\');
-        *out = path_join(data, base ? base + 1 : path.s);
-    }
-    wchar_t *dot = wcsrchr(out->s, L'.');
-    if (!dot || dot < wcsrchr(out->s, L'\\')) return false;
-    wcscpy_s(dot, MAX_PATH - (dot - out->s), ext);
-    return true;
-}
-
-// Writes <video name>.xml next to the video: the FCP 7 XML.
+// Writes <video name>.xml in the video's Projects folder (project_export_path): the FCP 7 XML.
 // Transitions are transitionitems on each track: a crossfade a Cross Dissolve (Cross Fade on the sound) centred on
 // its cut; a fade dissolves to or from black (end-black, start-black). The zoom is Basic Motion's scale and center,
 // a volume Audio Levels' level; eased keys are FCPCurve with flat handles (xml_interp). Markers are the sequence's,
@@ -2943,7 +2926,7 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
     const MediaInfo &m = item.info;
     i32 fps = s.fps;
     bool ntsc = s.ntsc;
-    if (!export_path(item, path, L".xml", out)) return false;
+    if (!project_export_path(item, path, L".xml", out)) return false;
     FILE *f = _wfopen(out->s, L"wb");
     if (!f) return false;
     char src[MAX_PATH * 3], file_name[MAX_PATH * 3];
@@ -3173,17 +3156,17 @@ static const char *otio_colour(u8 colour)
     return names[colour < COUNT(names) ? colour : 0];
 }
 
-// Writes <video name>.otio next to the video: the same sequence as an OpenTimelineIO timeline (JSON). Its stack has
-// the markers (a ranged one with its length, each with its colour), the picture's track, then each sound track, a
-// gap before each clip that starts later than the last ended, and a dissolve over each crossfade. Every clip refers
-// to the whole video by a file:/// URL with the path as it is (spaces left as they are, as Resolve wants them). OTIO
-// has no keys, so the zoom and the volume aren't carried; a muted track's clips are turned off.
+// Writes <video name>.otio in the video's Projects folder: the same sequence as an OpenTimelineIO timeline (JSON). Its
+// stack has the markers (a ranged one with its length, each with its colour), the picture's track, then each sound
+// track, a gap before each clip that starts later than the last ended, and a dissolve over each crossfade. Every clip
+// refers to the whole video by a file:/// URL with the path as it is (spaces left as they are, as Resolve wants them).
+// OTIO has no keys, so the zoom and the volume aren't carried; a muted track's clips are turned off.
 static bool edit_export_otio(const LibItem &item, const Path &path, const EditRecord &e, f64 duration, Path *out)
 {
     static ExportSeq s;
     export_seq(&s, item, path, e, duration);
     const MediaInfo &m = item.info;
-    if (!export_path(item, path, L".otio", out)) return false;
+    if (!project_export_path(item, path, L".otio", out)) return false;
     FILE *f = _wfopen(out->s, L"wb");
     if (!f) return false;
     char src[MAX_PATH * 3], url[MAX_PATH * 3 + 8], stem[MAX_PATH * 3];
@@ -3298,8 +3281,8 @@ static bool ed_export_otio(Path *out)
     return edit_export_otio(ed.item, ed.path, ed.edit, ed_duration(), out);
 }
 
-// Export XML: writes the edit's XML (next to the video, or in Data for another app's clip) and shows it selected in
-// Explorer. False with the result saying so when it can't be written.
+// Export XML: writes the edit's XML into the video's Projects folder and shows it selected in Explorer. False with the
+// result saying so when it can't be written.
 static bool ed_xml_out(Path *xml, const char **name)
 {
     Editor &ed = g_app.editor;

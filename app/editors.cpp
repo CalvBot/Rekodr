@@ -1,6 +1,6 @@
 // Open with: video editors a clip opens in the way Explorer's Open with opens it, the editor started with the
 // video as its one argument. Nothing is ever rendered for it: the editor gets the original file, and a clip with an
-// edit gets the edit as an FCP7 XML beside it (edit_export_xml), the original referred to whole: an editor the player
+// edit gets the edit as an FCP7 XML (edit_export_xml), the original referred to whole: an editor the player
 // added and set to take the XML is started with the XML, VEGAS Pro starts with the file and the XML is shown in Explorer
 // for File > Import.
 // The editors in EDITORS are found where they install, unless
