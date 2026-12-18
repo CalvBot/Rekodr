@@ -40,10 +40,10 @@ static void options_apply(u32 what)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Start with Windows: a "Rekodr" value under HKCU\...\Run. The choice is the start_with_windows setting (on by
-// default), so an uninstall that keeps the settings keeps it: each start of the installed exe sets or deletes the Run
-// value to match (startup_at_start). Windows' own switch for it (StartupApproved, Task Manager's Disabled) is left
-// alone, so it still wins. A test copy leaves the Run value alone and keeps the switch in g_startup_test_on.
+// Start with Windows: a "Rekodr" value under HKCU\...\Run, and nothing else keeps the choice. A new install sets it
+// (on by default) and the setup and Options turn it on or off. Windows' own switch for it (StartupApproved, Task
+// Manager's Disabled) is left alone, so it still wins. A test copy leaves the Run value alone and keeps the switch in
+// g_startup_test_on.
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -97,20 +97,6 @@ static void startup_set(bool on)
     else log_line("start with Windows: updating the Run key failed (%d)", (int)r);
 }
 
-// At each start: the installed exe's Run value follows start_with_windows. A copy run from anywhere else is left
-// alone.
-static void startup_at_start(const Config &c, bool self_installed)
-{
-    if (self_installed && startup_on() != c.start_with_windows) startup_set(c.start_with_windows);
-}
-
-// The player's choice, from the first-run setup or Options: kept in the settings and applied now
-static void startup_choose(bool on)
-{
-    g_app.config.start_with_windows = on;
-    config_save(g_app.config, g_app.paths);
-    startup_set(on);
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Monitors on every GPU, in monitors_each's order (the first GPU's first), with the names Display settings shows.
@@ -7556,7 +7542,7 @@ static void opt_general_startup()
     opt_card_begin();
     ImGui::BeginDisabled(locked);
     if (opt_row_toggle("Start with Windows", runs, "##startup", &on)) {
-        startup_choose(on);
+        startup_set(on);
         read_frame = 0; // read it again
     }
     ImGui::EndDisabled();

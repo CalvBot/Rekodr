@@ -27,7 +27,7 @@ static const char *const SETUP_KEYS[] = {
     "timeline_pin", "send_stats", "send_crashes",
     "worker_reports", "clip_updates", "test_record", "dev_scrub_copies", "dev_scrub_light", "dev_xmp_markers",
     "auto_update", "tooltips",
-    "start_with_windows", "seen_version", "flat_look", "setup_done", "setup_page", "sgdb_key", "art_service",
+    "seen_version", "flat_look", "setup_done", "setup_page", "sgdb_key", "art_service",
     "r2_account", "r2_access_key", "r2_bucket", "r2_public_url", "r2_read_cap", "r2_read_rate", "link_uploaders",
     "share_max_mb", "share_min_quality", "social_copy_mb", "share_kbps_360_30", "share_kbps_360_60",
     "share_kbps_480_30", "share_kbps_480_60", "share_kbps_720_30", "share_kbps_720_60", "share_kbps_1080_30",

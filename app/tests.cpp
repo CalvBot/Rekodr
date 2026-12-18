@@ -10459,7 +10459,6 @@ TEST(test_settings_round_trip)
     str_set(a.session_names, "{game} session {MM}-{DD}");
     a.timeline_live = false; // on by default
     a.timeline_colours = false; // on by default
-    a.start_with_windows = false; // on by default
     a.setup_done = false;
     a.setup_page = 3; // a setup left on its fourth page
     a.scrub_copy = true; // off by default
@@ -10679,7 +10678,6 @@ TEST(test_settings_round_trip)
         T(strstr(spec.graph, "gfxcapture=hwnd=1234:") && strstr(spec.graph, ":width=2560:height=1440:resize_mode=scale_aspect"));
     }
     T(b.clock_24h == a.clock_24h);
-    T(!b.start_with_windows);
     T(!b.setup_done && b.setup_page == 3);
     { // once the setup is done, its page isn't kept
         static Config d, e;
@@ -17060,30 +17058,6 @@ TEST(test_settings_search)
     const char *hotkey[] = {0, 0, "Recording on / off", 0};
     T(opt_search_match("recording", hotkey, 4));
     T(!opt_search_match("save", hotkey, 4));
-}
-
-// Only the setup's file name installs: an installed or updated copy is rekodr.exe and starts as the program
-// Each start of the installed exe sets Start with Windows from the setting, also with the setup done (a reinstall
-// over settings an uninstall kept); it's on in new settings. A copy that isn't installed is left as it is.
-TEST(test_startup_at_start)
-{
-    bool was = g_startup_test_on;
-    static Config c;
-    static Paths paths;
-    c = Config{};
-    config_defaults(&c, paths);
-    T(c.start_with_windows);
-    c.setup_done = true;
-    g_startup_test_on = false;
-    startup_at_start(c, true);
-    T(g_startup_test_on);
-    c.start_with_windows = false;
-    startup_at_start(c, true);
-    T(!g_startup_test_on);
-    c.start_with_windows = true;
-    startup_at_start(c, false);
-    T(!g_startup_test_on);
-    g_startup_test_on = was;
 }
 
 // The Timeline's themes: each sets its four colours and is known by them again; the defaults are Softened's, one

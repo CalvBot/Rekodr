@@ -979,6 +979,9 @@ static void install_do(void *ctx)
     wchar_t run[MAX_PATH + 8], uninstall[MAX_PATH + 16];
     swprintf(run, COUNT(run), L"\"%s\"", p.exe.s);
     swprintf(uninstall, COUNT(uninstall), L"\"%s\" uninstall", p.exe.s);
+    wchar_t had[MAX_PATH + 16]; // a new install (no Apps entry yet) starts with Windows; the setup asks
+    if (!install_reg_get(p, INSTALL_APPS_KEY, L"UninstallString", had, COUNT(had)))
+        ok &= install_reg_set(p, INSTALL_RUN_KEY, L"rekodr", run);
     if (j.moved_from.s[0]) { // the copy in the old folder: its exe, its version folders, the folder if that empties it
         DeleteFileW(path_join(j.moved_from, L"rekodr.exe").s);
         DeleteFileW(path_join(j.moved_from, L"rekodr.old.exe").s);
