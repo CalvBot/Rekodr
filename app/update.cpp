@@ -454,9 +454,11 @@ static void update_cleanup()
 }
 
 // `version` as the one checks pass by: in <local>\update-skip.txt, and in <local>\update\skip.txt, where an older
-// exe an update's rollback puts back reads it
+// exe an update's rollback puts back reads it. The old caches' done file goes, so the next good version that starts
+// deletes them again (an older exe may have made them anew).
 static void update_skip_write(const Path &local, const char *version)
 {
+    DeleteFileW(path_join(local, CACHE_OLD_DONE).s);
     Path old_dir = path_join(local, L"update");
     SHCreateDirectoryExW(0, old_dir.s, 0);
     Path skips[] = {path_join(local, L"update-skip.txt"), path_join(old_dir, L"skip.txt")};

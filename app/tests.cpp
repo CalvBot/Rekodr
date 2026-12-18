@@ -6684,12 +6684,13 @@ TEST(test_cache_old_delete)
     const wchar_t *gone[] = {L"local\\thumbs\\c-1.jpg", L"local\\thumbs\\posters\\p-1.jpg",
                              L"local\\gamedb\\lookups\\a.json", L"local\\arttex\\a.png", L"local\\update\\a.exe",
                              L"local\\cam-1.mp4", L"local\\preview-1.mp4", L"play\\cam-2.mp4",
-                             L"play\\preview-2.mp4.part", L"share\\a.mp4", L"Data\\Clip.wave",
+                             L"play\\preview-22.mp4", L"share\\a.mp4", L"Data\\Clip.wave",
                              L"buffer\\video\\r1\\colours.bin"};
     const wchar_t *kept[] = {L"local\\sessions.txt", L"local\\cache\\Thumbnails\\c-2.jpg", L"local\\cam.txt",
                              L"local\\update\\skip.txt", L"play\\mine.mp4", L"Data\\Clip.rkdr",
                              L"Data\\Clip.layers.txt", L"buffer\\video\\r1\\v_00000.mkv",
-                             L"buffer\\video\\r1\\list.csv", L"buffer\\video\\mine\\colours.bin"};
+                             L"buffer\\video\\r1\\list.csv", L"buffer\\video\\mine\\colours.bin",
+                             L"play\\preview-2.mp4.part", L"play\\preview-me.mp4", L"local\\preview-.mp4"};
     for (const wchar_t *f : gone) put_file(path_join(root, f), "x");
     for (const wchar_t *f : kept) put_file(path_join(root, f), "x");
     put_file(path_join(o.local, L"gamedb\\packs.txt"), "GT Test Pack\r\n");
@@ -6713,8 +6714,10 @@ TEST(test_cache_old_delete)
     T(!wcscmp(cache_old_play_dir(settings).s, L"D:\\Play here"));
     put_file(settings, "fps = 60\r\n");
     T(!cache_old_play_dir(settings).s[0]);
-    // An update's rollback writes the version to pass by where this exe and an older one read it
+    // An update's rollback writes the version to pass by where this exe and an older one read it, and the old caches
+    // go again at the next start
     update_skip_write(o.local, "9.9.9");
+    T(!path_exists(path_join(o.local, CACHE_OLD_DONE).s) && cache_old_due(o.local, false));
     char got[32] = {};
     FILE *f = _wfopen(path_join(o.local, L"update\\skip.txt").s, L"rb");
     if (f) got[fread(got, 1, sizeof got - 1, f)] = 0, fclose(f);

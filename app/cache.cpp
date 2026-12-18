@@ -257,6 +257,7 @@ static bool cache_is_picture(const wchar_t *name)
 
 static void cache_trim_pictures()
 {
+    if (!cache_is_ours(cache_root(), g_app.paths.local_dir)) return; // never a folder of the player's
     if (InterlockedCompareExchange(&g_cache.trimming, 1, 0)) return;
     CacheFile *files = 0;
     i32 n = 0, cap = 0;
@@ -314,9 +315,11 @@ static DWORD WINAPI cache_sweep_thread(void *arg)
     return 0;
 }
 
-// Main thread, once a run. `keep`: the art ids of the games with clips or sessions.
+// Main thread, once a run, and only in a cache folder Rekodr made. `keep`: the art ids of the games with clips or
+// sessions.
 static void cache_sweep(const char (*keep)[48], i32 n)
 {
+    if (!cache_is_ours(cache_root(), g_app.paths.local_dir)) return;
     if (InterlockedExchange(&g_cache.swept, 1)) return;
     CacheSweep *s = (CacheSweep *)calloc(1, sizeof(CacheSweep) + (n > 0 ? n : 1) * 48);
     if (!s) return;
@@ -330,10 +333,11 @@ static void cache_sweep(const char (*keep)[48], i32 n)
 // ---------------------------------------------------------------------------------------------------------------
 // The caches older versions kept elsewhere, deleted once by a thread of their own so the cache folder is the only
 // one: <local>\thumbs, gamedb, arttex and update (but update\skip.txt, which an older exe put back by an update's
-// rollback reads), the webcam copies (cam-*.mp4) and Play files (preview-*) in <local> and in the Playback cache
-// folder older versions had (the settings' play_dir), %TEMP%\Rekodr\share, the Data folder's *.wave and the
-// colours.bin of each buffer run Rekodr made (run_dir_is_ours). No video, edit, layer or session file is touched.
-// It runs once (CACHE_OLD_DONE in the local folder), never in a test copy. gamedb\packs.txt, which can't be made
+// rollback reads), the webcam copies (cam-*.mp4) and Play files (preview-<digits>.mp4) in <local> and in the
+// Playback cache folder older versions had (the settings' play_dir), %TEMP%\Rekodr\share, the Data folder's *.wave
+// and the colours.bin of each buffer run Rekodr made (run_dir_is_ours). No video, edit, layer or session file is
+// touched. It runs once (CACHE_OLD_DONE in the local folder, which an update's rollback deletes), never in a test
+// copy. gamedb\packs.txt, which can't be made
 // again, moves to <local>\packs.txt first, on the main thread, before anything reads it.
 struct CacheOld {
     Path local, data, buffer, share, play;
@@ -371,7 +375,12 @@ static i32 cache_old_delete(const CacheOld &o)
     };
     auto play = [&](const Path &dir) {
         each(dir, L"cam-*.mp4", false, del);
-        each(dir, L"preview-*", false, del);
+        each(dir, L"preview-*.mp4", false, [&](const Path &p, const WIN32_FIND_DATAW &fd) {
+            const wchar_t *s = fd.cFileName + 8; // past "preview-"
+            bool digits = iswdigit(*s) != 0;
+            while (iswdigit(*s)) s++;
+            if (digits && !_wcsicmp(s, L".mp4")) del(p, fd);
+        });
     };
     if (path_is_full(o.local)) {
         static const wchar_t *const OLD_TREES[] = {L"thumbs", L"gamedb", L"arttex", L"update"};
