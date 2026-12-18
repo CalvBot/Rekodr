@@ -3433,7 +3433,6 @@ static void options_recording()
 static void open_url(const char *url); // setup.cpp
 static void update_start(); // update.cpp
 static void update_stop();  // update.cpp
-static const char OPT_SGDB_KEY_URL[] = "https://www.steamgriddb.com/profile/preferences/api";
 
 // A file of one type ("Programs", "*.exe"), starting in start's folder. False when none was picked.
 static bool pick_file(const Path &start, Path *out, const wchar_t *kind, const wchar_t *spec)

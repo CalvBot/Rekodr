@@ -719,8 +719,7 @@ static void setup_page_folder(ImDrawList *dl, f32 x0, f32 x1, f32 y)
 }
 
 // What the service changes: the same clip with the game's icon and name, and without, where the game isn't known
-// and the clip has only the exe's name; while No is picked, what the player does by hand under it, and a box for
-// their own SteamGridDB key.
+// and the clip has only the exe's name; while No is picked, what the player does by hand under it.
 static const char SETUP_EXAMPLE_GAME[] = "Counter-Strike 2", SETUP_EXAMPLE_EXE[] = "cs2.exe";
 
 // The play button over a video, as Discord draws it: a dark see-through disc on the picture t0-t1's middle, sized
@@ -795,34 +794,11 @@ static f32 setup_detection_example(ImDrawList *dl, f32 x0, f32 x1, f32 y)
     return y + sh + dp(8) + card_h;
 }
 
-// The player's own SteamGridDB key, for art the service would have found: a card with the key's box and Get a key.
-// Returns the y under it.
-static f32 setup_detection_own_key(f32 x0, f32 x1, f32 y)
-{
-    Config &c = g_app.config;
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    f32 pad = dp(16), fh = ImGui::GetFrameHeight(), h = pad + fh + pad;
-    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + h), col32(COL_PANEL), dp(12));
-    f32 bw = text_w(g_font, "Get a key") + dp(36);
-    ImGui::SetCursorScreenPos(ImVec2(x0 + pad, y + pad));
-    char key[sizeof c.sgdb_key];
-    if (opt_text("##setupsgdbkey", c.sgdb_key, x1 - x0 - 2 * pad - bw - dp(12), ImGuiInputTextFlags_Password,
-                 "Paste your SteamGridDB key", key, sizeof key)) {
-        str_set(c.sgdb_key, trim(key));
-        log_line("setup: own SteamGridDB key %s", c.sgdb_key[0] ? "set" : "cleared");
-        options_apply(0);
-    }
-    ImGui::SetCursorScreenPos(ImVec2(x1 - pad - bw, y + pad));
-    if (kit_button("Get a key##setupsgdb", KIT_SECONDARY, ImVec2(bw, 0))) open_url(OPT_SGDB_KEY_URL);
-    return y + h;
-}
-
 // Game detection: whether Rekodr's service is asked about the player's games (art_service) and told the games the
 // player picks (gamedb_pick). No turns it off, so nothing about a game goes to the service; games are then named from
-// Discord's game list and the names the player types, and art can come from the player's own SteamGridDB key. With
-// No, a line under the pictures says so. The answer cards are shorter than the other pages' (pair_h less 16). A line
-// under them says what detection sends. Under it, Share raw file's own switch (raw_share), which uses the service
-// whatever the answer, with a line saying what it sends.
+// Discord's game list and the names the player types. With No, a line under the pictures says so. The answer cards
+// are shorter than the other pages' (pair_h less 16). A line under them says what detection sends. Under it, Share raw
+// file's own switch (raw_share), which uses the service whatever the answer, with a line saying what it sends.
 static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair_h)
 {
     Config &c = g_app.config;
@@ -858,9 +834,8 @@ static void setup_page_detection(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 pair
     ey = setup_detection_example(dl, x0, x1, ey);
     if (!c.game_lookup) return;
     if (on) return;
-    ey = setup_detection_own_key(x0, x1, ey + dp(16));
     opt_text_at(dl, g_font_small, ImVec2(x0, ey + dp(16)), COL_DIM,
-                "Uses Discord's game list to name your games, and your own SteamGridDB key to get their art.", x1);
+                "Uses Discord's game list and the names you type to name your games.", x1);
 }
 
 // Help development: the daily report and the settings one (the same switch as Options' Send usage stats, in plainer
