@@ -125,8 +125,8 @@ static bool link_send(RecLink *l, const char *line)
     return ok;
 }
 
-// The next line, without its newline. 1: a line; 0: none within `ms`; -1: the other end has gone.
-static i32 link_line(RecLink *l, char *out, i32 cap, u32 ms)
+// The next line, without its newline. 1: a line; 0: none within `ms`, or `stop` set; -1: the other end has gone.
+static i32 link_line(RecLink *l, char *out, i32 cap, u32 ms, HANDLE stop = 0)
 {
     for (;;) {
         char *nl = (char *)memchr(l->buf, '\n', l->n);
@@ -149,7 +149,8 @@ static i32 link_line(RecLink *l, char *out, i32 cap, u32 ms)
             if (!ReadFile(l->h, l->chunk, want, 0, &l->rov) && GetLastError() != ERROR_IO_PENDING) return -1;
             l->reading = true;
         }
-        if (WaitForSingleObject(l->rd_ev, ms) != WAIT_OBJECT_0) return 0;
+        HANDLE evs[2] = {l->rd_ev, stop};
+        if (WaitForMultipleObjects(stop ? 2 : 1, evs, FALSE, ms) != WAIT_OBJECT_0) return 0;
         DWORD got = 0;
         l->reading = false;
         if (!GetOverlappedResult(l->h, &l->rov, &got, FALSE) && GetLastError() != ERROR_MORE_DATA) return -1;
@@ -1649,7 +1650,7 @@ static DWORD WINAPI sup_thread(void *)
         const char *why = 0;
         char why_text[64];
         for (;;) {
-            i32 r = link_line(&g_sup.link, line, sizeof line, 250);
+            i32 r = link_line(&g_sup.link, line, sizeof line, 250, g_sup.stop); // a quit doesn't wait out the 250 ms
             if (r < 0) {
                 DWORD code = STILL_ACTIVE;
                 if (g_sup.process && WaitForSingleObject(g_sup.process, 2000) == WAIT_OBJECT_0)

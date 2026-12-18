@@ -1809,6 +1809,7 @@ static void eft_log_paths(const wchar_t *dir, wchar_t out[][MAX_PATH])
 static struct {
     HANDLE thread;
     HANDLE wake;                     // set to stop or to look at the switches again
+    volatile LONG wake_port;         // the worker's loopback UDP wake socket while it waits in select(); 0: none
     volatile bool stop;
     volatile bool gsi_on;            // a GSI game is on: the listener runs
     volatile u32 events[AMG_COUNT];  // AmEvent bits each game marks; 0 while off
@@ -2274,11 +2275,46 @@ static void am_gsi_state(AmState st)
             InterlockedExchange(&g_am.state[AM_GSI[i].game], st);
 }
 
+// Wakes the worker: its event, and a byte to its wake socket, as select() doesn't see the event
+static void am_wake()
+{
+    if (g_am.wake) SetEvent(g_am.wake);
+    u16 port = (u16)g_am.wake_port;
+    if (!port) return;
+    SOCKET u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (u == INVALID_SOCKET) return;
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    char b = 0;
+    sendto(u, &b, 1, 0, (sockaddr *)&a, sizeof a);
+    closesocket(u);
+}
+
+// The wake socket: UDP on a free loopback port, so am_wake reaches the worker inside select()
+static SOCKET am_wake_socket()
+{
+    SOCKET u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    i32 len = sizeof a;
+    if (u == INVALID_SOCKET || bind(u, (sockaddr *)&a, sizeof a) || getsockname(u, (sockaddr *)&a, &len)) {
+        if (u != INVALID_SOCKET) closesocket(u);
+        log_line("markers: no wake socket (error %d); a quit may wait up to a second for the worker",
+                 WSAGetLastError());
+        return INVALID_SOCKET;
+    }
+    InterlockedExchange(&g_am.wake_port, ntohs(a.sin_port));
+    return u;
+}
+
 static DWORD WINAPI am_thread(void *)
 {
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
-    SOCKET ls = INVALID_SOCKET, f1 = INVALID_SOCKET, rl = INVALID_SOCKET;
+    SOCKET ls = INVALID_SOCKET, f1 = INVALID_SOCKET, rl = INVALID_SOCKET, wk = INVALID_SOCKET;
     i64 f1_next = 0, rl_next = 0;
     HINTERNET session = WinHttpOpen(L"rekodr", WINHTTP_ACCESS_TYPE_NO_PROXY, 0, 0, 0);
     i64 lol_next = 0, gsi_retry = 0, logs_next = 0, wt_next = 0;
@@ -2341,13 +2377,20 @@ static DWORD WINAPI am_thread(void *)
         am_f1_socket(&f1, &f1_next);
         am_rl_socket(&rl, &rl_next);
         if (ls != INVALID_SOCKET || f1 != INVALID_SOCKET || rl != INVALID_SOCKET) {
+            if (wk == INVALID_SOCKET) wk = am_wake_socket();
             fd_set fds;
             FD_ZERO(&fds);
+            if (wk != INVALID_SOCKET) FD_SET(wk, &fds);
             if (ls != INVALID_SOCKET) FD_SET(ls, &fds);
             if (f1 != INVALID_SOCKET) FD_SET(f1, &fds);
             if (rl != INVALID_SOCKET) FD_SET(rl, &fds);
             timeval tv = {(long)(wait_ms / 1000), (long)(wait_ms % 1000) * 1000};
+            if (g_am.stop) break; // a stop that came before the wake socket was there
             if (select(0, &fds, 0, 0, &tv) > 0) {
+                if (wk != INVALID_SOCKET && FD_ISSET(wk, &fds)) {
+                    char b[16];
+                    recv(wk, b, sizeof b, 0);
+                }
                 if (ls != INVALID_SOCKET && FD_ISSET(ls, &fds)) {
                     SOCKET c = accept(ls, 0, 0);
                     if (c != INVALID_SOCKET) am_gsi_client(c);
@@ -2391,6 +2434,8 @@ static DWORD WINAPI am_thread(void *)
             logs_next = now_us() + 1000000;
         }
     }
+    InterlockedExchange(&g_am.wake_port, 0);
+    if (wk != INVALID_SOCKET) closesocket(wk);
     if (ls != INVALID_SOCKET) closesocket(ls);
     if (f1 != INVALID_SOCKET) closesocket(f1);
     if (rl != INVALID_SOCKET) closesocket(rl);
@@ -2553,7 +2598,7 @@ static void automarks_apply_now()
         g_am.wake = CreateEventW(0, FALSE, FALSE, 0);
         g_am.thread = CreateThread(0, 0, am_thread, 0, 0, 0);
     }
-    if (g_am.wake) SetEvent(g_am.wake);
+    am_wake();
 }
 
 static struct {
@@ -2606,7 +2651,7 @@ static void automarks_stop()
     }
     if (!g_am.thread) return;
     g_am.stop = true;
-    SetEvent(g_am.wake);
+    am_wake();
     // A worker still in a request after 5 s keeps its event: it waits on it again once the request ends
     if (WaitForSingleObject(g_am.thread, 5000) == WAIT_OBJECT_0) CloseHandle(g_am.wake);
     CloseHandle(g_am.thread);
