@@ -1113,6 +1113,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
         dl->PopClipRect();
         if (r) ImGui::PopClipRect();
     }
+    ed_mark_clicks(mark_hot, mark_u, adv_seek);
 
     // The key lanes: the gutter (for the colour, which value it shows; a key at the playhead, added or deleted; the
     // name and the value there), then the value's line through each picture item.

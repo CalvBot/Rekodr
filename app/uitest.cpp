@@ -2116,8 +2116,8 @@ static const UitStep UIT_OLDBUF_HELD[] = {
 // Kill is gone and Objective stays at 3.5 s; as two pieces, 3 s to the end then 0 to 2 s, Objective is at 0.5 s and
 // Kill after the first piece; in Advanced, on the picture items where each item's part of the file is. Each
 // arrangement holds for a shot, with the mouse on a marker ("uitest: hold <what>"). Made a game's markers (a kill, an
-// objective), each is its event's icon at the Timeline's size, and the one under the mouse puts its name after the
-// time on the ruler, as the Timeline does.
+// objective), each is its event's icon at the Timeline's size, the one under the mouse puts its name after the time
+// on the ruler, and a click on one puts the playhead on it, as the Timeline does.
 static f64  ed_duration();                // editor.cpp
 static void ed_set_trim(f64 a, f64 z);    // editor.cpp
 static void uit_ed_mark_at(const char *name, f64 u, bool shown)
@@ -2162,6 +2162,13 @@ static void uit_em_pill_kill()
 {
     log_line("uitest: the ruler's pill says \"%s\"", ed_pill_text());
     uit_check(strstr(ed_pill_text(), "   Kill") != 0, "with the mouse on Kill the ruler says its time and its name");
+}
+static f64  ed_play_u(); // editor.cpp
+static void uit_em_click_check()
+{
+    f64 u = ed_play_u();
+    log_line("uitest: after a click on Objective the playhead is at %.3f s", u);
+    uit_check(fabs(u - 3.5) < 0.05, "a click on Objective puts the playhead on it, 3.5 s");
 }
 static void uit_em_trim() { ed_set_trim(2.0, ed_duration()); }
 static void uit_em_trimmed()
@@ -2214,6 +2221,7 @@ static const UitStep UIT_EDITOR_MARKS[] = {
     uit_do(uit_em_whole),
     uit_do(ed_marks_as_game), uit_settle(), uit_do(uit_em_game_check), uit_do(uit_em_whole),
     uit_wheel("Editor marker Kill", 0, 1, 0), uit_settle(1500), uit_do(uit_em_pill_kill),
+    uit_click("Editor marker Objective"), uit_settle(1500), uit_do(uit_em_click_check),
     uit_do(uit_em_trim), uit_settle(), uit_do(uit_em_trimmed),
     uit_do(uit_em_swap), uit_settle(), uit_do(uit_em_swapped),
     uit_wheel("Editor marker Kill", 0, 1, 0), uit_settle(1500), uit_do(uit_em_hold_simple),

@@ -706,12 +706,15 @@ static void ed_update_link()
 
 // A marker as an export carries it: where it is in the video and how long it runs (0 for a moment), its colour (an
 // index into MARKER_COLOURS), its name, and as the Timeline draws it, its icon (an EvIcon, 0 for a plain diamond) and
-// how much it matters in a crowd (tl_mark_rank)
+// how much it matters in a crowd (tl_mark_rank). One from the buffer also keeps when it was (t_us, 0 for a chapter
+// or a span) and its detail, for its note.
 struct ClipMark {
     f64  at, len;
     u8   colour;
     char name[256];
     u8   icon, rank;
+    i64  t_us;
+    char detail[256];
 };
 
 static i32 clip_marks(const Path &video, ClipMark *out, i32 cap);
@@ -737,12 +740,14 @@ static void ed_bands(ImDrawList *dl, f32 x0, f32 x1, f64 from, f64 span, f32 y0,
 // The open clip's markers (clip_marks), read when it opens: both timelines show them on the footage's blocks
 static ClipMark g_ed_marks[256];
 static i32      g_ed_mark_n;
+static i32      g_ed_mark_pick = -1; // the one clicked last, outlined as the Timeline's picked marker is
 
 // The open clip's markers on one block of its footage, the file's `from` to `to`, drawn from x `xa` (axis time `ua`)
 // at `pps` pixels a second between y0 and y1. Each marker inside the block is drawn at its moment as the Timeline's
 // ruler draws it (mark_draw), crowds and all, standing at the top of the block on a plate so it shows over any
-// picture; a ranged one has its band (mark_band). One trimmed out of the block isn't drawn. The one the mouse is on
-// (mx, my, when `over`), as near as on the Timeline, is hot: its line goes down the block, and its index and axis
+// picture; a ranged one has its band (mark_band), and the one clicked last is picked (g_ed_mark_pick). One trimmed
+// out of the block isn't drawn. The one the mouse is on (mx, my, when `over`), in the band the icons stand in and as
+// near as on the Timeline, is hot: its line goes down the block, and its index and axis
 // time go in *hot and *hot_u, left as they are when none is. A uitest finds each as "Editor marker <its name>".
 static void ed_marks_block(ImDrawList *dl, f64 from, f64 to, f32 xa, f64 ua, f64 pps, f32 y0, f32 y1, f32 mx, f32 my,
                            bool over, i32 *hot, f64 *hot_u)
@@ -770,7 +775,7 @@ static void ed_marks_block(ImDrawList *dl, f64 from, f64 to, f32 xa, f64 ua, f64
     for (i32 k = 0; k < n; k++)
         if (lead[k] >= 0) crowd[lead[k]]++;
     i32 here = -1;
-    if (over && my >= y0 && my < y1) {
+    if (over && my >= y0 && my < ImMin(base + 2 * s, y1)) { // on the band the icons stand in, as on the ruler
         f32 best = 8 * s;
         for (i32 k = 0; k < n; k++) {
             if (lead[k] >= 0 && lead[k] != k) continue; // a crowd is hit at its icon
@@ -790,7 +795,8 @@ static void ed_marks_block(ImDrawList *dl, f64 from, f64 to, f32 xa, f64 ua, f64
         u32 rgb = rgb_of(mk);
         u8 icon = lead[k] == k ? mk.icon : 0;
         if (k == here) dl->AddLine(ImVec2(xs[k], base), ImVec2(xs[k], y1), col32(rgb, 0.8f), s);
-        mark_draw(dl, xs[k], base, icon, rgb, icon ? ImClamp(crowd[k] - 1, 0, 2) : 0, k == here, false, true, s);
+        bool picked = idx[k] == g_ed_mark_pick;
+        mark_draw(dl, xs[k], base, icon, rgb, icon ? ImClamp(crowd[k] - 1, 0, 2) : 0, k == here, picked, true, s);
     }
     if (here >= 0) *hot = idx[here], *hot_u = ua + (g_ed_marks[idx[here]].at - from);
 }
@@ -806,6 +812,33 @@ static void ed_marks_as_game()
         m.icon = evi_marker_icon(detail), m.rank = (u8)tl_mark_rank(detail);
         m.colour = AM_EVENT_COLOURS[kill ? 0 : 5];
     }
+}
+
+// A click on the marker the mouse is on (ed_marks_block's hot, at axis time u) puts the playhead there with `seek`
+// and picks it, as on the Timeline; a right click on one from the buffer opens its note, the Timeline's own
+// (tl_marker_note). Called every frame, after the markers are drawn, for the note to show.
+static void tl_marker_note(const Marker &m, ImVec2 *show_at, f32 s, f32 fh); // timeline.cpp
+static void ed_mark_clicks(i32 hot, f64 u, void (*seek)(f64))
+{
+    static Marker open;
+    static ImVec2 show_at; // (0, 0): at the mouse
+    ImGuiIO &io = ImGui::GetIO();
+    f32 still = kit_px(3);
+    if (hot >= 0 && hot < g_ed_mark_n && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+        io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < still * still) {
+        seek(u);
+        g_ed_mark_pick = hot;
+        log_line("editor: playhead to marker %s", g_ed_marks[hot].name);
+    }
+    if (hot >= 0 && hot < g_ed_mark_n && g_ed_marks[hot].t_us && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        const ClipMark &mk = g_ed_marks[hot];
+        open = {};
+        open.t_us = mk.t_us, open.colour = mk.colour;
+        str_set(open.note, mk.name);
+        str_set(open.detail, mk.detail);
+        ImGui::OpenPopup("##marknote");
+    }
+    tl_marker_note(open, &show_at, kit_px(1), ImGui::GetFrameHeight());
 }
 
 // The time pill on an editor's ruler: the time `u` on the axis, and with a marker hot (ed_marks_block), its name after
@@ -840,6 +873,7 @@ static void editor_open(const LibItem &item)
     ed.item = item;
     ed.path = lib_item_path(item);
     g_ed_mark_n = clip_marks(ed.path, g_ed_marks, COUNT(g_ed_marks));
+    g_ed_mark_pick = -1;
     edit_read(lib_edit_path(item), &ed.edit);
     ed.at_open = ed.edit;
     ed.dirty = false;
@@ -2485,6 +2519,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
             ed_marks_block(dl, ed_in(), ed_out(), xu_of(ed_in()), ed_in(), pps, video_y, y1, mx, my, over, &mark_hot,
                            &mark_u);
         dl->PopClipRect();
+        ed_mark_clicks(mark_hot, mark_u, ed_seek_u);
     }
     play_u = ed_play_u();
     f32 px = xu_of(play_u);
@@ -2643,6 +2678,8 @@ static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
         str_set(m.name, marks[i].note[0] ? marks[i].note : "Marker");
         m.icon = evi_marker_icon(marks[i].detail);
         m.rank = (u8)tl_mark_rank(marks[i].detail);
+        m.t_us = marks[i].t_us;
+        str_set(m.detail, marks[i].detail);
     }
     static LayerSet set;
     if (layers_read(file, &set)) {
