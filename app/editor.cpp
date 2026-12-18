@@ -2545,18 +2545,17 @@ static void ed_raw_shares(const RawView *v, i32 n, f32 w)
 // coloured as its kind (track_look). The clip's markers (clip_marks) are the sequence's, a ranged one with its length.
 
 // The markers an MP4 carries as chapters: each chapter but the clip's own at 0 (its title, chapters_text's lead), as
-// a moment in the first colour, since chapters keep no colour. A marker at the very start is taken for that one.
+// a moment in the first colour, since chapters keep no colour. A marker at the very start is taken for that one. Read
+// from the file's header only (media_chapters), as the editor opens on the main thread.
 static i32 chapter_marks(const Path &video, ClipMark *out, i32 cap)
 {
-    static MediaProbe p;
-    char err[256];
-    if (!media_probe(video, &p, err, sizeof err)) return 0;
-    i32 n = 0;
-    for (i32 i = 0; i < p.chapter_count && n < cap; i++) {
-        if (i == 0 && p.chapters[i].start <= 0) continue;
+    static MediaChapter ch[MEDIA_PROBE_CHAPTERS];
+    i32 nc = media_chapters(video, ch, COUNT(ch)), n = 0;
+    for (i32 i = 0; i < nc && n < cap; i++) {
+        if (i == 0 && ch[i].start <= 0) continue;
         ClipMark &m = out[n++];
-        m = {p.chapters[i].start, 0, 0};
-        str_set(m.name, p.chapters[i].title[0] ? p.chapters[i].title : "Marker");
+        m = {ch[i].start, 0, 0};
+        str_set(m.name, ch[i].title[0] ? ch[i].title : "Marker");
     }
     return n;
 }

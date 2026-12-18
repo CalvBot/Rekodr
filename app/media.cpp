@@ -1714,16 +1714,18 @@ struct MediaStreamInfo {
     bool cover;       // an attached picture
 };
 
+struct MediaChapter {
+    f64  start; // seconds
+    char title[128];
+};
+
 struct MediaProbe {
     f64             duration; // seconds
     i64             bit_rate;
     MediaStreamInfo streams[MEDIA_PROBE_STREAMS];
     i32             stream_count;
-    struct {
-        f64  start; // seconds
-        char title[128];
-    } chapters[MEDIA_PROBE_CHAPTERS];
-    i32 chapter_count;
+    MediaChapter    chapters[MEDIA_PROBE_CHAPTERS];
+    i32             chapter_count;
     char            title[256], genre[128], comment[1024], description[1024];
 };
 
@@ -1731,6 +1733,33 @@ static void media_tag_copy(const AVDictionary *d, const char *key, char *out, i3
 {
     const AVDictionaryEntry *e = av_dict_get(d, key, 0, 0);
     snprintf(out, cap, "%s", e ? e->value : "");
+}
+
+// The chapters of an opened file into `out`, up to `cap`. How many.
+static i32 media_chapters_of(const AVFormatContext *f, MediaChapter *out, i32 cap)
+{
+    i32 n = 0;
+    for (u32 i = 0; i < f->nb_chapters && n < cap; i++) {
+        const AVChapter *c = f->chapters[i];
+        out[n].start = c->start * av_q2d(c->time_base);
+        media_tag_copy(c->metadata, "title", out[n].title, sizeof out[n].title);
+        n++;
+    }
+    return n;
+}
+
+// A file's chapters from its header alone: no stream is probed and no frame decoded, so it's quick enough for the
+// main thread. How many went into `out`; 0 when the file can't be read.
+static i32 media_chapters(const Path &path, MediaChapter *out, i32 cap)
+{
+    media_init();
+    char p[MAX_PATH * 3];
+    wide_to_utf8(path.s, p, sizeof p);
+    AVFormatContext *f = 0;
+    if (avformat_open_input(&f, p, 0, 0) < 0) return 0;
+    i32 n = media_chapters_of(f, out, cap);
+    avformat_close_input(&f);
+    return n;
 }
 
 // False if the file isn't media FFmpeg can read; `err` says why.
@@ -1756,12 +1785,7 @@ static bool media_probe(const Path &path, MediaProbe *out, char *err, i32 err_ca
     }
     out->duration = f->duration != AV_NOPTS_VALUE ? f->duration / 1e6 : 0;
     out->bit_rate = f->bit_rate;
-    for (u32 i = 0; i < f->nb_chapters && out->chapter_count < MEDIA_PROBE_CHAPTERS; i++) {
-        const AVChapter *c = f->chapters[i];
-        auto &o = out->chapters[out->chapter_count++];
-        o.start = c->start * av_q2d(c->time_base);
-        media_tag_copy(c->metadata, "title", o.title, sizeof o.title);
-    }
+    out->chapter_count = media_chapters_of(f, out->chapters, MEDIA_PROBE_CHAPTERS);
     media_tag_copy(f->metadata, "title", out->title, sizeof out->title);
     media_tag_copy(f->metadata, "genre", out->genre, sizeof out->genre);
     media_tag_copy(f->metadata, "comment", out->comment, sizeof out->comment);
