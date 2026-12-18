@@ -1599,7 +1599,7 @@ static void key_shape(ImDrawList *dl, ImVec2 c, f32 r, u8 ease, u32 col)
 
 enum {
     ED_DRAG_NONE, ED_DRAG_IN, ED_DRAG_OUT, ED_DRAG_RANGE, ED_DRAG_NEW, ED_DRAG_MENU, ED_DRAG_SEEK, ED_DRAG_KEYS,
-    ED_DRAG_LEVEL, ED_DRAG_STRETCH, ED_DRAG_PAN, ED_DRAG_BAR, ED_DRAG_BAR_IN, ED_DRAG_BAR_OUT
+    ED_DRAG_LEVEL, ED_DRAG_STRETCH, ED_DRAG_PAN, ED_DRAG_BAR
 };
 
 // The selected keys moved by the drag so far (dt on the axis), from where they were when it began. The grabbed key
@@ -1814,68 +1814,29 @@ static void ed_view_input(bool over, bool idle, f32 bx0, f32 bx1, f32 area0, f32
     ed.lane_scroll = ed.lane_scroll < 0 ? 0 : ed.lane_scroll > max_scroll ? max_scroll : ed.lane_scroll;
 }
 
-// An editor's view bar: the whole axis, with a window on the work area (the part shown). Drag the window to pan,
-// either end to zoom (with `shift_zoom`, Shift zooms around the playhead, which keeps its place on screen), beside
-// it to bring it there; double-click shows everything. `mark_a`..`mark_z`: the stretch the bar marks (the clip kept).
+// An editor's view bar: the whole axis, with a window on the work area (the part shown), as the Timeline's
+// (wa_view_bar). With `shift_zoom`, Shift on an end zooms around the playhead. `mark_a`..`mark_z`: the stretch the
+// bar marks (the clip kept).
 static void ed_view_bar(const char *id, ImDrawList *dl, f32 bx0, f32 bx1, f32 bar_y, f32 bar_h, f64 play_u,
                         f64 mark_a, f64 mark_z, bool shift_zoom)
 {
     Editor &ed = g_app.editor;
-    ImGuiIO &io = ImGui::GetIO();
-    f32 mx = io.MousePos.x, bw = bx1 - bx0;
-    f64 alen = ed_axis_len();
-    ImGui::SetCursorScreenPos(ImVec2(bx0, bar_y - kit_px(4)));
-    ImGui::InvisibleButton(id, ImVec2(bw, bar_h + kit_px(8)));
-    auto bx = [&](f64 t) { return bx0 + (f32)(t / alen) * bw; };
-    f32 tx0 = bx(ed.view_from), tx1 = bx(ed.view_from + ed.view_span), grip = wa_grab();
-    static f64 held_from, held_to, held_play;
-    if (ImGui::IsItemActivated()) {
-        ed.drag_mx = mx;
-        held_from = ed.view_from;
-        held_to = ed.view_from + ed.view_span;
-        held_play = play_u;
-        if (fabsf(mx - tx0) <= grip && mx < (tx0 + tx1) / 2) {
-            ed.lane_drag = ED_DRAG_BAR_IN;
-            ed.drag_t = ed.view_from + ed.view_span;
-        } else if (fabsf(mx - tx1) <= grip) {
-            ed.lane_drag = ED_DRAG_BAR_OUT;
-            ed.drag_t = ed.view_from;
-        } else {
-            if (mx < tx0 || mx > tx1) {
-                ed.view_from = (mx - bx0) / bw * alen - ed.view_span / 2;
-                ed_view_clamp();
-            }
-            ed.lane_drag = ED_DRAG_BAR;
-            ed.drag_t = ed.view_from;
-        }
-    }
-    if (ImGui::IsItemActive()) {
-        f64 bt = (f64)(mx - bx0) / bw * alen;
-        bt = bt < 0 ? 0 : bt > alen ? alen : bt;
-        f64 a, z;
-        bool end = ed.lane_drag == ED_DRAG_BAR_IN || ed.lane_drag == ED_DRAG_BAR_OUT;
-        if (ed.lane_drag == ED_DRAG_BAR) ed.view_from = ed.drag_t + (mx - ed.drag_mx) / bw * alen;
-        else if (end && shift_zoom && io.KeyShift &&
-                 wa_scale(held_play, held_from, held_to, ed.lane_drag == ED_DRAG_BAR_IN, bt, 0, alen, 0.5, &a, &z)) {
-            ed.view_from = a;
-            ed.view_span = z - a;
-        } else if (ed.lane_drag == ED_DRAG_BAR_IN && bt < ed.drag_t) {
-            ed.view_from = bt;
-            ed.view_span = ed.drag_t - bt;
-        } else if (ed.lane_drag == ED_DRAG_BAR_OUT && bt > ed.drag_t) {
-            ed.view_span = bt - ed.drag_t;
-        }
+    static WaBarHold hold;
+    f64 alen = ed_axis_len(), from = ed.view_from, to = ed.view_from + ed.view_span;
+    WaBarIo io = wa_view_bar(id, &hold, bx0, bx1, bar_y, bar_h, 0, alen, alen < 0.5 ? alen : 0.5, play_u, shift_zoom,
+                             &from, &to);
+    if (io.moved) {
+        ed.view_from = from;
+        ed.view_span = to - from;
         ed_view_clamp();
-    } else if (ImGui::IsItemDeactivated()) {
-        ed.lane_drag = ED_DRAG_NONE;
     }
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    ed.lane_drag = ImGui::IsItemActive() ? ED_DRAG_BAR : ed.lane_drag == ED_DRAG_BAR ? ED_DRAG_NONE : ed.lane_drag;
+    if (io.all) {
         ed.view_from = 0;
         ed.view_span = alen;
     }
-    bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
-    if (hot && (fabsf(mx - tx0) <= grip || fabsf(mx - tx1) <= grip)) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    wa_draw_viewbar(dl, bx0, bx1, bar_y, bx(ed.view_from), bx(ed.view_from + ed.view_span), hot, bx(mark_a),
+    auto bx = [&](f64 t) { return bx0 + (f32)(t / alen) * (bx1 - bx0); };
+    wa_draw_viewbar(dl, bx0, bx1, bar_y, bx(ed.view_from), bx(ed.view_from + ed.view_span), io.hot, bx(mark_a),
                     bx(mark_z), bx(play_u));
 }
 

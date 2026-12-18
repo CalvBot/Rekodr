@@ -8082,30 +8082,30 @@ TEST(test_timeline_ease)
     T(!tl_ease_view(&end, &span, 160 * M, 30 * M, 0.3, W));
 }
 
-// The zoom bar's drags: an end dragged past the bar's ends stops at them, the end not held stays where it is, the
-// window dragged past either end stops there whole, and a view is never under TL_MIN_SPAN
+// A view bar's drags (the Timeline's and both editors'): an end dragged past the bar's ends stops at them, the end
+// not held stays where it is, the window dragged past either end stops there whole, and a view is never under the
+// least asked for
 TEST(test_bar_drag)
 {
-    const i64 S = TL_SEC, lo = 1000 * S, hi = 1600 * S;
-    i64 end = 1500 * S, span = 60 * S;
-    tl_bar_drag(1, lo - 3000 * S, lo, hi, span, &end, &span);
-    T(end == 1500 * S && span == 500 * S);
-    end = 1500 * S, span = 60 * S;
-    tl_bar_drag(2, hi + 3000 * S, lo, hi, span, &end, &span);
-    T(end == hi && span == 160 * S);
-    end = 1500 * S, span = 60 * S;
-    tl_bar_drag(1, 1499 * S, lo, hi, span, &end, &span);
-    T(end == 1500 * S && span == TL_MIN_SPAN);
-    end = 1500 * S, span = 60 * S;
-    tl_bar_drag(2, 1441 * S, lo, hi, span, &end, &span);
-    T(end == 1440 * S + TL_MIN_SPAN && span == TL_MIN_SPAN);
-    end = 1500 * S, span = 60 * S;
-    tl_bar_drag(3, hi + 100 * S, lo, hi, 60 * S, &end, &span);
-    T(end == hi && span == 60 * S);
-    tl_bar_drag(3, lo - 100 * S, lo, hi, 60 * S, &end, &span);
-    T(end == lo + 60 * S && span == 60 * S);
-    tl_bar_drag(3, 1200 * S, lo, hi, 60 * S, &end, &span);
-    T(end == 1260 * S);
+    const f64 S = (f64)TL_SEC, lo = 1000 * S, hi = 1600 * S, least = (f64)TL_MIN_SPAN;
+    f64 from = 1440 * S, to = 1500 * S;
+    wa_bar_drag(1, lo - 3000 * S, lo, hi, least, 60 * S, &from, &to);
+    T(from == lo && to == 1500 * S);
+    from = 1440 * S, to = 1500 * S;
+    wa_bar_drag(2, hi + 3000 * S, lo, hi, least, 60 * S, &from, &to);
+    T(from == 1440 * S && to == hi);
+    from = 1440 * S, to = 1500 * S;
+    wa_bar_drag(1, 1499 * S, lo, hi, least, 60 * S, &from, &to);
+    T(to == 1500 * S && from == 1500 * S - least);
+    from = 1440 * S, to = 1500 * S;
+    wa_bar_drag(2, 1441 * S, lo, hi, least, 60 * S, &from, &to);
+    T(from == 1440 * S && to == 1440 * S + least);
+    wa_bar_drag(3, hi + 100 * S, lo, hi, least, 60 * S, &from, &to);
+    T(from == hi - 60 * S && to == hi);
+    wa_bar_drag(3, lo - 100 * S, lo, hi, least, 60 * S, &from, &to);
+    T(from == lo && to == lo + 60 * S);
+    wa_bar_drag(3, 1200 * S, lo, hi, least, 60 * S, &from, &to);
+    T(from == 1200 * S && to == 1260 * S);
 }
 
 // The playhead goes anywhere up to now, gaps and the stretches before and after the footage too, and Play starts

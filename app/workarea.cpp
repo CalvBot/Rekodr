@@ -123,3 +123,89 @@ static bool wa_scale(f64 p, f64 in0, f64 out0, bool in, f64 t, f64 lo, f64 hi, f
     *out_to = p + z * f;
     return true;
 }
+
+// A drag on a view bar to t: grab 1 moves the view's start, 2 its end, 3 the whole view (grab_span long). The view
+// stays between lo and hi, so neither end goes past the bar, an end that isn't held stays where it is, and the view
+// is at least `least` long.
+static void wa_bar_drag(i32 grab, f64 t, f64 lo, f64 hi, f64 least, f64 grab_span, f64 *from, f64 *to)
+{
+    if (grab == 1) {
+        if (t < lo) t = lo;
+        if (t > *to - least) t = *to - least;
+        *from = t;
+    } else if (grab == 2) {
+        if (t > hi) t = hi;
+        if (t < *from + least) t = *from + least;
+        *to = t;
+    } else {
+        if (t + grab_span > hi) t = hi - grab_span;
+        if (t < lo) t = lo;
+        *from = t;
+        *to = t + grab_span;
+    }
+}
+
+// What a view bar keeps from its press for the drag
+struct WaBarHold { i32 grab; f64 off, from, to, play, lo, hi; };
+
+// What a view bar did this frame: hot (under the mouse or held), pressed, moved the view, double-clicked
+struct WaBarIo { bool hot, pressed, moved, all; };
+
+// A view bar's input over x0..x1 at y, h tall: the axis lo..hi, with a window on the view *from..*to as drawn. Drag
+// the window to pan, either end to zoom (with `shift_zoom`, Shift scales the view around `play`, which keeps its
+// place on screen), beside it to bring it there and hold it. While it's dragged lo and hi stay as they were at the
+// press (wa_bar_drag). A double-click asks for everything (`all`); the caller shows it. *from and *to change only
+// when `moved`; the caller keeps the view in its own limits after. Draw it with wa_draw_viewbar.
+static WaBarIo wa_view_bar(const char *id, WaBarHold *hold, f32 x0, f32 x1, f32 y, f32 h, f64 lo, f64 hi, f64 least,
+                           f64 play, bool shift_zoom, f64 *from, f64 *to)
+{
+    WaBarIo io = {};
+    ImGuiIO &g = ImGui::GetIO();
+    f32 s = kit_px(1), bw = x1 - x0, mx = g.MousePos.x;
+    ImGui::SetCursorScreenPos(ImVec2(x0, y - 4 * s));
+    ImGui::InvisibleButton(id, ImVec2(bw, h + 8 * s));
+    bool active = ImGui::IsItemActive();
+    io.hot = ImGui::IsItemHovered() || active;
+    if (active && hold->grab) lo = hold->lo, hi = hold->hi; // still for the whole drag
+    f64 whole = hi - lo;
+    if (bw <= 0 || whole <= 0) return io;
+    auto bx = [&](f64 t) { return x0 + (f32)((t - lo) / whole * bw); };
+    auto bt = [&](f32 x) { return lo + (f64)(x - x0) / bw * whole; };
+    // The window as drawn: on the bar, at least wide enough for its two grips
+    f32 wa = ImClamp(bx(*from), x0, x1), wb = ImClamp(bx(*to), x0, x1);
+    if (wb - wa < 14 * s) {
+        f32 m = ImClamp((wa + wb) / 2, x0 + 7 * s, x1 - 7 * s);
+        wa = m - 7 * s;
+        wb = m + 7 * s;
+    }
+    i32 over = fabsf(mx - wa) <= 7 * s && mx < (wa + wb) / 2 ? 1
+               : fabsf(mx - wb) <= 7 * s                  ? 2
+               : mx > wa && mx < wb                       ? 3
+                                                          : 0;
+    if (ImGui::IsItemActivated()) {
+        io.pressed = true;
+        *hold = {over, 0, *from, *to, play, lo, hi};
+        if (!over) { // beside the window: it comes here and is held
+            f64 span = *to - *from;
+            wa_bar_drag(3, bt(mx) - span / 2, lo, hi, least, span, from, to);
+            hold->grab = 3;
+            hold->from = *from, hold->to = *to;
+            io.moved = true;
+        }
+        hold->off = bt(mx) - (hold->grab == 2 ? *to : *from);
+    } else if (active && hold->grab && ImGui::IsMousePosValid()) {
+        f64 t = bt(mx) - hold->off, a, z;
+        if ((hold->grab == 1 || hold->grab == 2) && shift_zoom && g.KeyShift &&
+            wa_scale(hold->play, hold->from, hold->to, hold->grab == 1, t, lo, hi, least, &a, &z)) {
+            *from = a, *to = z;
+        } else {
+            wa_bar_drag(hold->grab, t, lo, hi, least, hold->to - hold->from, from, to);
+        }
+        io.moved = true;
+    }
+    if (ImGui::IsItemDeactivated()) hold->grab = 0;
+    io.all = io.hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+    if ((io.hot && !active && (over == 1 || over == 2)) || (active && (hold->grab == 1 || hold->grab == 2)))
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    return io;
+}

@@ -6719,111 +6719,45 @@ static void tl_menus()
     kit_popup_style_pop();
 }
 
-// The zoom bar at y (h tall) over the bars c.x0..c.x1: the whole buffer, with a window on the part shown. Drag the
-// window to pan, either end to zoom (with Shift around the playhead), beside it to bring it there; double-click
-// shows everything. Changes the view; `c` is as it was before.
 // What tl_zoom_bar leaves for tl_zoom_bar_draw: the frame, the bar's place, the times at its ends, and whether it's hot
 struct TlBarDraw { i32 frame; f32 x0, w, y; i64 lo; f64 whole; bool hot; };
 static TlBarDraw g_tl_bar;
 
-// A drag on the zoom bar to time t: grab 1 moves the view's start, 2 its end, 3 the whole view (grab_span long). The
-// view stays between lo and hi, the bar's ends while it's dragged, so neither end goes past the bar, and an end
-// that isn't held stays where it is. At least TL_MIN_SPAN long.
-static void tl_bar_drag(i32 grab, i64 t, i64 lo, i64 hi, i64 grab_span, i64 *end, i64 *span)
-{
-    i64 start = *end - *span;
-    if (grab == 1) {
-        if (t < lo) t = lo;
-        if (t > *end - TL_MIN_SPAN) t = *end - TL_MIN_SPAN;
-        *span = *end - t;
-    } else if (grab == 2) {
-        if (t > hi) t = hi;
-        if (t < start + TL_MIN_SPAN) t = start + TL_MIN_SPAN;
-        *end = t;
-        *span = t - start;
-    } else {
-        if (t + grab_span > hi) t = hi - grab_span;
-        if (t < lo) t = lo;
-        *end = t + grab_span;
-    }
-}
-
+// The zoom bar at y (h tall) over the bars c.x0..c.x1: the whole buffer, with a window on the part shown. Drag the
+// window to pan, either end to zoom (with Shift around the playhead), beside it to bring it there; double-click
+// shows everything (wa_view_bar). Changes the view; `c` is as it was before.
 static void tl_zoom_bar(const TlCanvas &c, f32 y_zoom, f32 zoom_bar_h, i64 now)
 {
     Timeline &tl = g_app.timeline;
     const BufferIdx &b = *tl.idx;
-    ImGuiIO &io = ImGui::GetIO();
     f32 s = g_dpi_scale;
-    static i32 grab;              // 1 the left end, 2 the right end, 3 the window
-    static i64 grab_off, grab_span, held_lo, held_hi, grab_start, grab_end, grab_play;
+    static WaBarHold hold;
     i64 lo = (b.oldest_us ? b.oldest_us : now - TL_DAY) - c.span / 30, hi = now + c.span / 30;
     if (c.start < lo) lo = c.start;
     if (c.start + c.span > hi) hi = c.start + c.span;
-    f32 bx0 = c.x0, bw = c.x1 - c.x0;
-    ImGui::SetCursorScreenPos(ImVec2(bx0, y_zoom - 4 * s));
-    ImGui::InvisibleButton("##zoombar", ImVec2(bw, zoom_bar_h + 8 * s));
-    bool active = ImGui::IsItemActive(), hot = ImGui::IsItemHovered() || active;
-    if (active && grab) { lo = held_lo; hi = held_hi; } // still for the whole drag
-    f64 whole = (f64)(hi - lo);
-    auto bx = [&](i64 t) { return bx0 + (f32)((f64)(t - lo) / whole * bw); };
-    auto bt = [&](f32 x) { return lo + (i64)((f64)(x - bx0) / bw * whole); };
-    // The window is drawn at least wide enough for its two grips
-    auto window = [&](f32 *wa, f32 *wb) {
-        *wa = bx(tl.shown_end - tl.shown_span);
-        *wb = bx(tl.shown_end);
-        if (*wb - *wa < 14 * s) {
-            f32 m = (*wa + *wb) / 2;
-            *wa = m - 7 * s;
-            *wb = m + 7 * s;
-        }
-    };
-    f32 wa, wb, mx = io.MousePos.x;
-    window(&wa, &wb);
-    uit_target("View bar start", ImVec2(wa, y_zoom), ImVec2(wa + 4 * s, y_zoom + zoom_bar_h));
-    uit_target("View bar end", ImVec2(wb - 4 * s, y_zoom), ImVec2(wb, y_zoom + zoom_bar_h));
-    i32 over = fabsf(mx - wa) <= 7 * s && mx < (wa + wb) / 2 ? 1
-               : fabsf(mx - wb) <= 7 * s                  ? 2
-               : mx > wa && mx < wb                       ? 3
-                                                          : 0;
-    if (ImGui::IsItemActivated()) {
-        held_lo = lo;
-        held_hi = hi;
-        grab = over;
+    f64 from = (f64)(tl.shown_end - tl.shown_span), to = (f64)tl.shown_end;
+    WaBarIo io = wa_view_bar("##zoombar", &hold, c.x0, c.x1, y_zoom, zoom_bar_h, (f64)lo, (f64)hi,
+                             (f64)TL_MIN_SPAN, (f64)tl_playhead(), true, &from, &to);
+    if (ImGui::IsItemActive() && hold.grab) lo = (i64)hold.lo, hi = (i64)hold.hi;
+    if (io.pressed) {
         tl_view_hold();
-        grab_span = tl.view_span_us;
-        grab_start = tl.view_end_us - tl.view_span_us;
-        grab_end = tl.view_end_us;
-        grab_play = tl_playhead();
         tl.follow = false;
-        if (!grab) { // beside the window: it comes here and is held
-            tl.view_end_us = bt(mx) + grab_span / 2;
-            tl_clamp_view(now);
-            tl_view_snap();
-            grab = 3;
-        }
-        grab_off = bt(mx) - (grab == 2 ? tl.view_end_us : tl.view_end_us - tl.view_span_us);
     }
-    if (active && grab && ImGui::IsMousePosValid()) {
-        i64 t = bt(mx) - grab_off;
-        f64 a, z;
-        // Shift on an end: the work area scales around the playhead, which keeps its place on screen
-        if ((grab == 1 || grab == 2) && io.KeyShift &&
-            wa_scale((f64)grab_play, (f64)grab_start, (f64)grab_end, grab == 1, (f64)t, (f64)held_lo, (f64)held_hi,
-                     (f64)TL_MIN_SPAN, &a, &z)) {
-            tl.view_end_us = (i64)z;
-            tl.view_span_us = (i64)z - (i64)a;
-        } else {
-            tl_bar_drag(grab, t, held_lo, held_hi, grab_span, &tl.view_end_us, &tl.view_span_us);
-        }
+    if (io.moved) {
+        tl.view_end_us = (i64)to;
+        tl.view_span_us = (i64)to - (i64)from;
         tl.follow = false;
         tl_clamp_view(now);
         tl_view_snap();
     }
-    if (ImGui::IsItemDeactivated()) grab = 0;
-    if (hot && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) tl_zoom_all(b, now);
-    if ((hot && !active && (over == 1 || over == 2)) || (active && (grab == 1 || grab == 2)))
-        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    g_tl_bar = {ImGui::GetFrameCount(), bx0, bw, y_zoom, lo, whole, hot};
+    if (io.all) tl_zoom_all(b, now);
+    f64 whole = (f64)(hi - lo);
+    f32 bw = c.x1 - c.x0;
+    auto bx = [&](i64 t) { return c.x0 + (f32)((f64)(t - lo) / whole * bw); };
+    f32 wa = bx(tl.shown_end - tl.shown_span), wb = bx(tl.shown_end);
+    uit_target("View bar start", ImVec2(wa, y_zoom), ImVec2(wa + 4 * s, y_zoom + zoom_bar_h));
+    uit_target("View bar end", ImVec2(wb - 4 * s, y_zoom), ImVec2(wb, y_zoom + zoom_bar_h));
+    g_tl_bar = {ImGui::GetFrameCount(), c.x0, bw, y_zoom, lo, whole, io.hot};
 }
 
 // The work area bar, drawn once the playhead and the in and out have this frame's mouse
