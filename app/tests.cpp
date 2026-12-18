@@ -20167,6 +20167,18 @@ TEST(test_update_signed)
     T(update_compare("1.2", "1.2.0") == 0);
     T(update_compare("0.9.1", "1.0.0") == -1);
     T(update_compare("1.0.0", "1.0.0") == 0);
+    T(update_compare("0.5.0-beta.2", "0.5.0-beta.1") == 1);
+    T(update_compare("0.5.0-beta.10", "0.5.0-beta.9") == 1);
+    T(update_compare("0.5.0", "0.5.0-beta.2") == 1);
+    T(update_compare("0.5.0-rc.1", "0.5.0") == -1);
+    T(update_compare("0.5.0-rc.1", "0.5.0-beta.3") == 1);
+    T(update_compare("0.5.0-beta", "0.5.0-beta.1") == -1);
+    T(update_compare("0.5.0-1", "0.5.0-beta") == -1);
+    T(update_compare("0.5.0-beta.1", "0.4.9") == 1);
+    T(update_compare("0.5.0-beta.1", "0.5.0-beta.1") == 0);
+    T(update_compare("0.5.0+abc", "0.5.0") == 0);
+    T(update_compare("0.5", "0.5.0-beta.1") == 1);
+    T(update_compare("0.5.0-1", "0.5.0.1") == -1);
 
     wchar_t old[160];
     DWORD had = GetEnvironmentVariableW(L"REKODR_UPDATE_KEY", old, COUNT(old));

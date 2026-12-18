@@ -65,17 +65,41 @@ static bool update_fail(const char *fmt, ...)
     return false;
 }
 
-// "0.12.3" against "0.9.0": -1, 0 or 1, part by part
+// "0.12.3" against "0.9.0": -1, 0 or 1, number by number. A pre-release ("0.5.0-beta.2") comes before its release
+// and is ordered by its parts after the '-', a number below a word, each number by its value, a word by its letters,
+// a shorter one first when the rest is the same. Anything from a '+' on is left out.
 static i32 update_compare(const char *a, const char *b)
 {
-    while (*a || *b) {
-        long x = strtol(a, (char **)&a, 10), y = strtol(b, (char **)&b, 10);
+    while ((*a && *a != '-' && *a != '+') || (*b && *b != '-' && *b != '+')) {
+        // a side already at its '-' counts as 0 here, never as a minus sign
+        long x = isdigit((u8)*a) ? strtol(a, (char **)&a, 10) : 0, y = isdigit((u8)*b) ? strtol(b, (char **)&b, 10) : 0;
         if (x != y) return x < y ? -1 : 1;
         if (*a == '.') a++;
         if (*b == '.') b++;
-        if ((*a && !isdigit((u8)*a)) || (*b && !isdigit((u8)*b))) break;
+        if ((*a && !isdigit((u8)*a) && *a != '-' && *a != '+') || (*b && !isdigit((u8)*b) && *b != '-' && *b != '+'))
+            break;
     }
-    return 0;
+    bool pa = *a == '-', pb = *b == '-';
+    if (pa != pb) return pa ? -1 : 1;
+    if (!pa) return 0;
+    a++, b++;
+    for (;;) {
+        bool ea = !*a || *a == '+', eb = !*b || *b == '+';
+        if (ea || eb) return ea && eb ? 0 : ea ? -1 : 1;
+        size_t la = strcspn(a, ".+"), lb = strcspn(b, ".+");
+        bool na = la && strspn(a, "0123456789") >= la, nb = lb && strspn(b, "0123456789") >= lb;
+        if (na != nb) return na ? -1 : 1;
+        if (na) {
+            long long x = _strtoi64(a, 0, 10), y = _strtoi64(b, 0, 10);
+            if (x != y) return x < y ? -1 : 1;
+        } else {
+            i32 c = strncmp(a, b, la < lb ? la : lb);
+            if (c) return c < 0 ? -1 : 1;
+            if (la != lb) return la < lb ? -1 : 1;
+        }
+        a += la + (a[la] == '.');
+        b += lb + (b[lb] == '.');
+    }
 }
 
 static bool update_test_copy_override(const wchar_t *name, wchar_t *out, i32 cap)
