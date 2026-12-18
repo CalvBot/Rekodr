@@ -12018,6 +12018,20 @@ TEST(test_r2_warm)
     T(g_r2.status.state == R2_SETUP_FAILED && !g_r2.warm.running);
     r2_warm_mark(false);
     T(GetFileAttributesW(mark.s) == INVALID_FILE_ATTRIBUTES && !g_r2.warm.until_us && !g_r2.warm.next_us);
+    // A 500 from the bucket on the test file is tried again, 3 s on, and the setup goes on to the Worker's address
+    static i32 puts;
+    puts = 0;
+    r2_net_fake = [](const char *method, const char *, const char *, const char *, R2Progress *, char *resp, i32 cap,
+                     char *, i32) -> u32 {
+        if (cap) resp[0] = 0;
+        if (!strcmp(method, "PUT")) return ++puts == 1 ? 500 : 200;
+        return strcmp(method, "DELETE") ? 200 : 204;
+    };
+    g_r2.warm = {};
+    g_r2.status.state = R2_SETUP_BUSY;
+    r2_run_probe(c, false);
+    T(puts == 2 && g_r2.status.state == R2_SETUP_STARTING);
+    r2_warm_mark(false);
 
     r2_net_fake = 0;
     g_r2.warm = {};

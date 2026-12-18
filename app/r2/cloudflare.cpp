@@ -669,7 +669,8 @@ static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerP
                              i32 why_cap)
 {
     static thread_local char resp[16384];
-    bool count = r2_workers_plan(c, token) == 0;
+    i32 plan = r2_workers_plan(c, token);
+    bool count = plan == 0;
     char tag[64];
     bool known = r2_worker_tag(c, token, tag, sizeof tag);
     u32 s = r2_worker_put(c, token, parts, n, keys, count, tag, resp, sizeof resp);
@@ -678,7 +679,8 @@ static bool r2_worker_deploy(const R2Conf &c, const char *token, const R2WorkerP
     why[0] = 0;
     if (r2_ok(s)) {
         r2_count_mark(c, count);
-        if (!count) log_line("r2: the Worker went up without its day count: the account isn't on Workers' free plan");
+        if (plan > 0) log_line("r2: the Worker went up without its day count: the account is on Workers Paid");
+        else if (plan < 0) log_line("r2: the Worker went up without its day count: the account's plan couldn't be read");
         return true;
     }
     char msg[200] = "";

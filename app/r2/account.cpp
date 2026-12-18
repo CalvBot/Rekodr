@@ -240,10 +240,13 @@ static void r2_run_probe(const R2Conf &conf, bool fresh)
     snprintf(body, sizeof body, "rekodr %s", key);
     char name[64];
     snprintf(name, sizeof name, "rekodr/test-%s.txt", key);
+    // Tried again 3 s apart: a 5xx from the bucket (R2 can answer 500 InternalError just after a key is made), and
+    // 401 or 403 while fresh keys aren't active yet
     u32 status = 0;
-    for (i32 tries = fresh ? 10 : 1; tries > 0 && !g_r2.stop; tries--) {
+    for (i32 tries = fresh ? 10 : 3; tries > 0 && !g_r2.stop; tries--) {
         status = r2_send(c, "PUT", name, "", R2Body{body, 0, 0, (i64)strlen(body)}, "text/plain", resp, sizeof resp);
-        if (status != 401 && status != 403) break;
+        bool again = status >= 500 || (fresh && (status == 401 || status == 403));
+        if (!again) break;
         if (tries > 1 && !wait_unless(&g_r2.stop, 3000)) break;
     }
     if (!r2_ok(status)) {
