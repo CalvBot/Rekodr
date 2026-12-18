@@ -142,10 +142,11 @@ try {
         if ($bad) { exit 1 }
 
         # No names of programs Rekodr's ideas came from, or of the tools that helped write it: the check and its list
-        # are in the maintainers' private rekodr-dev repo, REKODR_DEV or rekodr-dev next to the main checkout. With
-        # it, this git worktree (only this one: its own config, not the shared one) is also pointed at its hooks, so
-        # commits and pushes are checked the same way. Without it, it is skipped.
-        $dev = $env:REKODR_DEV
+        # are in the maintainers' private rekodr-dev repo, REKODR_DEV_DIR or rekodr-dev next to the main checkout.
+        # With it, this git worktree (only this one: its own config, not the shared one) is also pointed at its hooks,
+        # so commits and pushes are checked the same way. Without it, it is skipped. (REKODR_DEV=1 is something else:
+        # the app's detailed log.)
+        $dev = $env:REKODR_DEV_DIR
         $common = git rev-parse --path-format=absolute --git-common-dir 2>$null
         $inGit = -not $LASTEXITCODE
         if (-not $dev -and $inGit) { $dev = Join-Path $common '..\..\rekodr-dev' }
