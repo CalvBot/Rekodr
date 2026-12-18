@@ -6664,8 +6664,9 @@ TEST(test_state_text)
     T(state_place_pick(big, true, left, &r) && r.left == -1280 && r.top == 240 && r.right == 0 && r.bottom == 1040);
 }
 
-// At start the caches older versions kept outside the cache folder go, and nothing else: video, edits, layers,
-// sessions and buffer footage stay, and gamedb\packs.txt moves to the local folder
+// Once, at start, the caches older versions kept outside the cache folder go, and nothing else: video, edits, layers,
+// sessions, buffer footage, a run folder Rekodr didn't make and update\skip.txt stay, and gamedb\packs.txt moves to
+// the local folder first
 TEST(test_cache_old_delete)
 {
     wchar_t temp[MAX_PATH];
@@ -6674,30 +6675,99 @@ TEST(test_cache_old_delete)
     swprintf(root.s, MAX_PATH, L"%srekodr-tests-cacheold-%lu", temp, GetCurrentProcessId());
     CacheOld o = {};
     o.local = path_join(root, L"local"), o.data = path_join(root, L"Data"), o.buffer = path_join(root, L"buffer");
-    o.share = path_join(root, L"share");
-    Path run = path_join(o.buffer, L"video\\r1");
-    const Path *dirs[] = {&o.local, &o.data, &o.share, &run};
+    o.share = path_join(root, L"share"), o.play = path_join(root, L"play");
+    Path run = path_join(o.buffer, L"video\\r1"), mine = path_join(o.buffer, L"video\\mine");
+    const Path *dirs[] = {&o.local, &o.data, &o.share, &o.play, &run, &mine};
     for (const Path *d : dirs) SHCreateDirectoryExW(0, d->s, 0);
     const wchar_t *subs[] = {L"thumbs\\posters", L"gamedb\\lookups", L"arttex", L"update", L"cache\\Thumbnails"};
     for (const wchar_t *s : subs) SHCreateDirectoryExW(0, path_join(o.local, s).s, 0);
     const wchar_t *gone[] = {L"local\\thumbs\\c-1.jpg", L"local\\thumbs\\posters\\p-1.jpg",
-                             L"local\\gamedb\\lookups\\a.json", L"local\\arttex\\a.png", L"local\\update\\skip.txt",
-                             L"local\\cam-1.mp4", L"share\\a.mp4", L"Data\\Clip.wave",
+                             L"local\\gamedb\\lookups\\a.json", L"local\\arttex\\a.png", L"local\\update\\a.exe",
+                             L"local\\cam-1.mp4", L"local\\preview-1.mp4", L"play\\cam-2.mp4",
+                             L"play\\preview-2.mp4.part", L"share\\a.mp4", L"Data\\Clip.wave",
                              L"buffer\\video\\r1\\colours.bin"};
     const wchar_t *kept[] = {L"local\\sessions.txt", L"local\\cache\\Thumbnails\\c-2.jpg", L"local\\cam.txt",
-                             L"Data\\Clip.rkdr", L"Data\\Clip.layers.txt", L"buffer\\video\\r1\\v_00000.mkv",
-                             L"buffer\\video\\r1\\list.csv"};
+                             L"local\\update\\skip.txt", L"play\\mine.mp4", L"Data\\Clip.rkdr",
+                             L"Data\\Clip.layers.txt", L"buffer\\video\\r1\\v_00000.mkv",
+                             L"buffer\\video\\r1\\list.csv", L"buffer\\video\\mine\\colours.bin"};
     for (const wchar_t *f : gone) put_file(path_join(root, f), "x");
     for (const wchar_t *f : kept) put_file(path_join(root, f), "x");
     put_file(path_join(o.local, L"gamedb\\packs.txt"), "GT Test Pack\r\n");
+    cache_old_packs(o.local);
+    T(path_is_file(path_join(o.local, L"packs.txt").s));
     T(cache_old_delete(o) == (i32)COUNT(gone));
     for (const wchar_t *f : gone) T(!path_exists(path_join(root, f).s));
     for (const wchar_t *f : kept) T(path_is_file(path_join(root, f).s));
-    static const wchar_t *const TREES[] = {L"thumbs", L"gamedb", L"arttex", L"update", L"share"};
+    static const wchar_t *const TREES[] = {L"thumbs", L"gamedb", L"arttex", L"share"};
     for (const wchar_t *d : TREES)
         T(!path_exists(path_join(wcscmp(d, L"share") ? o.local : root, d).s));
     T(path_is_file(path_join(o.local, L"packs.txt").s));
     T(cache_old_delete(o) == 0); // once gone, nothing more
+    // It runs once, and never in a test copy
+    T(cache_old_due(o.local, false) && !cache_old_due(o.local, true) && !cache_old_due(Path{}, false));
+    put_file(path_join(o.local, CACHE_OLD_DONE), "");
+    T(!cache_old_due(o.local, false));
+    // The Playback cache folder an older version's settings name
+    Path settings = path_join(root, L"settings.txt");
+    put_file(settings, "save_dir = D:\\Clips\r\nplay_dir = D:\\Play here\r\nfps = 60\r\n");
+    T(!wcscmp(cache_old_play_dir(settings).s, L"D:\\Play here"));
+    put_file(settings, "fps = 60\r\n");
+    T(!cache_old_play_dir(settings).s[0]);
+    // An update's rollback writes the version to pass by where this exe and an older one read it
+    update_skip_write(o.local, "9.9.9");
+    char got[32] = {};
+    FILE *f = _wfopen(path_join(o.local, L"update\\skip.txt").s, L"rb");
+    if (f) got[fread(got, 1, sizeof got - 1, f)] = 0, fclose(f);
+    T(!strcmp(got, "9.9.9\n"));
+    f = _wfopen(path_join(o.local, L"update-skip.txt").s, L"rb");
+    got[0] = 0;
+    if (f) got[fread(got, 1, sizeof got - 1, f)] = 0, fclose(f);
+    T(!strcmp(got, "9.9.9\n"));
+    install_delete_now(root.s);
+    T(!path_exists(root.s));
+}
+
+// Only a full path is a cache folder, and only one Rekodr made (or the default) has its kinds emptied; a clear leaves
+// Share copies from the last hour
+TEST(test_cache_ours)
+{
+    static const wchar_t *const BAD[] = {L"", L"cache", L"\\cache", L"C:cache", L"\\\\"};
+    for (const wchar_t *b : BAD) {
+        Path p = {};
+        wcscpy_s(p.s, b);
+        T(!path_is_full(p) && !cache_kind_dir(p, CACHE_UPDATES).s[0] && !cache_is_ours(p, p));
+    }
+    Path full = {}, share = {};
+    wcscpy_s(full.s, L"D:\\Cache"), wcscpy_s(share.s, L"\\\\nas\\cache");
+    T(path_is_full(full) && path_is_full(share));
+    T(!wcscmp(cache_kind_dir(full, CACHE_UPDATES).s, L"D:\\Cache\\Updates"));
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-cacheours-%lu", temp, GetCurrentProcessId());
+    Path local = path_join(root, L"local"), made = path_join(root, L"made"), theirs = path_join(root, L"theirs");
+    SHCreateDirectoryExW(0, local.s, 0);
+    T(cache_is_ours(cache_default_dir(local), local)); // the default is Rekodr's, mark or not
+    T(cache_mark(made, local) && path_is_file(path_join(made, CACHE_MARK).s)); // not there: made, and marked
+    SHCreateDirectoryExW(0, cache_kind_dir(theirs, CACHE_THUMBS).s, 0);
+    put_file(path_join(theirs, L"notes.txt"), "mine");
+    put_file(path_join(cache_kind_dir(theirs, CACHE_THUMBS), L"photo.jpg"), "mine");
+    T(!cache_mark(theirs, local) && !path_exists(path_join(theirs, CACHE_MARK).s)); // a folder with files: not ours
+    // A clear in a folder of Rekodr's: Share copies from the last hour stay
+    Path old_copy = path_join(cache_kind_dir(made, CACHE_SHARES), L"old.mp4");
+    Path new_copy = path_join(cache_kind_dir(made, CACHE_SHARES), L"new.mp4");
+    Path thumb = path_join(cache_kind_dir(made, CACHE_THUMBS), L"c-1.jpg");
+    SHCreateDirectoryExW(0, cache_kind_dir(made, CACHE_SHARES).s, 0);
+    SHCreateDirectoryExW(0, cache_kind_dir(made, CACHE_THUMBS).s, 0);
+    put_file(old_copy, "x"), put_file(new_copy, "x"), put_file(thumb, "x");
+    HANDLE h = CreateFileW(old_copy.s, FILE_WRITE_ATTRIBUTES, 0, 0, OPEN_EXISTING, 0, 0);
+    u64 two_hours = cache_now_ft() - 2 * CACHE_SHARE_KEEP_FT;
+    FILETIME ft = {(DWORD)two_hours, (DWORD)(two_hours >> 32)};
+    if (h != INVALID_HANDLE_VALUE) SetFileTime(h, 0, 0, &ft), CloseHandle(h);
+    i32 left = 0;
+    cache_empty(made, &left, {}, true);
+    T(!path_exists(old_copy.s) && path_is_file(new_copy.s) && !path_exists(thumb.s) && left == 0);
+    T(path_is_file(path_join(made, CACHE_MARK).s)); // the mark stays through a clear
     install_delete_now(root.s);
     T(!path_exists(root.s));
 }
@@ -10855,6 +10925,15 @@ TEST(test_settings_round_trip)
         // The version whose notes were seen comes back
         str_set(none.seen_version, "0.3.1");
         T(config_save(none, paths) && config_load(&back, paths) && !strcmp(back.seen_version, "0.3.1"));
+        // An empty or relative cache folder comes back as the default, never a drive's root
+        static const wchar_t *const BAD_CACHES[] = {L"", L"cache", L"\\cache", L"C:cache"};
+        for (const wchar_t *bad : BAD_CACHES) {
+            wcscpy_s(none.cache_dir.s, bad);
+            T(config_save(none, paths) && config_load(&back, paths) &&
+              !wcscmp(back.cache_dir.s, cache_default_dir(paths.local_dir).s));
+        }
+        wcscpy_s(none.cache_dir.s, L"D:\\Cache");
+        T(config_save(none, paths) && config_load(&back, paths) && !wcscmp(back.cache_dir.s, L"D:\\Cache"));
         T(config_save(a, paths));
     }
     T(b.app_count == 2 && b.toast_clip == TOAST_CLIP_SMALL);
@@ -12543,14 +12622,13 @@ TEST(test_lib_side_files)
     free(text);
 
     // Footage renamed outside Rekodr: its file and the ones beside it follow, found by the footage's key
-    put_file(path_join(data, L"a.wave"), "w");
     footage(items[0], false);
     str_set(items[0].name, "b");
     footage(items[0], true);
     lib_notes_scan(g_app.config.save_dir, items, 1, 0);
     Path fb = path_join(data, L"b.rkdr");
     clipfile_read(fb, &c);
-    T(c.there && !strcmp(c.game, "Game") && !path_exists(f.s) && path_exists(path_join(data, L"b.wave").s));
+    T(c.there && !strcmp(c.game, "Game") && !path_exists(f.s));
     T(!strcmp(c.media, "- | a.mp4")); // not probed yet: the media line follows once it is
     items[0].probed = true;
     items[0].info.track_count = 2;
@@ -12569,7 +12647,7 @@ TEST(test_lib_side_files)
     T(c.there && !strcmp(c.game, "Game"));
     Path fcopy = path_join(data, L"a - Copy.rkdr");
     clipfile_read(fcopy, &c);
-    T(c.there && !c.game[0] && path_exists(path_join(data, L"b.wave").s));
+    T(c.there && !c.game[0]);
     footage(items[1], false);
     DeleteFileW(fcopy.s);
     footage(items[0], false);
@@ -19432,6 +19510,7 @@ TEST(test_settings_reset)
     const Path *dirs[] = {&root, &paths.config_dir, &paths.local_dir, &c.cache_dir, &c.buffer_dir, &old_buffer,
                           &plugins, &thumbs, &shares, &layers};
     for (const Path *d : dirs) CreateDirectoryW(d->s, 0);
+    put_file(path_join(c.cache_dir, CACHE_MARK), ""); // a cache folder Rekodr made
     SHCreateDirectoryExW(0, path_join(c.buffer_dir, L"video\\r").s, 0);
     SHCreateDirectoryExW(0, path_join(old_buffer, L"video\\r").s, 0);
     SHCreateDirectoryExW(0, clips.s, 0);
@@ -19467,6 +19546,16 @@ TEST(test_settings_reset)
     put_file(path_join(updates, L"rekodr.part"), "gone");
 
     static Path items[INSTALL_ITEMS];
+    {
+        // A cache folder Rekodr didn't make: its folders of the kinds' names aren't listed
+        static Config other;
+        other = c;
+        other.cache_dir = root;
+        i32 m = settings_items(paths, other, items, INSTALL_ITEMS, true);
+        bool any = false;
+        for (i32 i = 0; i < m; i++) any |= !_wcsicmp(items[i].s, cache_kind_dir(root, CACHE_THUMBS).s);
+        T(m > 0 && !any);
+    }
     i32 n = settings_items(paths, c, items, INSTALL_ITEMS, false);
     auto listed = [&](const Path &p) { return was_in(items, n, p); };
     T(listed(path_join(paths.config_dir, L"settings.txt")) && listed(plugins) && listed(thumbs) && listed(shares));

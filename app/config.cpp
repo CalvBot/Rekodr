@@ -423,7 +423,7 @@ static void config_defaults(Config *c, const Paths &paths)
     *c = {};
     c->save_dir = config_default_save_dir();
     c->buffer_dir = config_buffer_in(c->save_dir, paths);
-    c->cache_dir = path_join(paths.local_dir, L"cache");
+    c->cache_dir = cache_default_dir(paths.local_dir);
     c->watch_count = watch_found(c->watch_dirs, 0, WATCH_MAX);
     const KNOWNFOLDERID *discord_in[] = {&FOLDERID_Videos, &FOLDERID_Documents};
     for (const KNOWNFOLDERID *id : discord_in) {
@@ -1583,6 +1583,8 @@ static bool config_load(Config *c, const Paths &paths)
     }
     fclose(f);
     if (c->desktop_bitrate_mbps < 0) c->desktop_bitrate_mbps = c->bitrate_mbps;
+    // An empty or relative cache folder would put the cache under a drive's root: the default instead
+    if (!path_is_full(c->cache_dir)) c->cache_dir = cache_default_dir(paths.local_dir);
     for (i32 i = 0; i < c->app_count; i++) exe_description(c->apps[i].path, c->apps[i].desc.s, sizeof c->apps[i].desc.s);
     return true;
 }

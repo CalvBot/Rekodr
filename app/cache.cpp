@@ -13,7 +13,8 @@
 // next time they're shown. Waveforms, game art and lookups not used in CACHE_UNUSED_DAYS go, but never the art or
 // lookup of a game with clips or sessions. A file's last use is its last write time, which cache_touch moves up when
 // it's read.
-// Clear cache empties every kind's folder in a worker; files open at the time (a clip in the editor) stay.
+// Clear cache empties every kind's folder in a worker; files open at the time (a clip in the editor) and Share copies
+// from the last hour stay. Kinds are emptied only in a cache folder Rekodr made (cache_mark).
 
 static const u64 CACHE_PICTURES_CAP = 2ull << 30;
 static const f64 CACHE_UNUSED_DAYS  = 90;
@@ -30,7 +31,40 @@ static struct {
     volatile LONG   left;     // files the last clear couldn't delete (in use)
 } g_cache = {0, 0, 0, 0, -1, -1, 0};
 
-static Path cache_path(CacheKind k) { return cache_kind_dir(g_app.config.cache_dir, k); }
+// The cache folder in use: the setting when it's a full path, else the default (config_load puts that back, but a
+// command that runs before it, update-check, still gets a folder of its own and never a drive's root).
+static Path cache_root()
+{
+    if (path_is_full(g_app.config.cache_dir)) return g_app.config.cache_dir;
+    return path_is_full(g_app.paths.local_dir) ? cache_default_dir(g_app.paths.local_dir) : Path{};
+}
+static Path cache_path(CacheKind k) { return cache_kind_dir(cache_root(), k); }
+
+// The cache folder is made, with CACHE_MARK in it, when it isn't there or is empty: a folder Rekodr made. A folder
+// that already holds other files gets no mark, so Rekodr never empties kinds there. True when it's ours.
+static bool cache_mark(const Path &cache, const Path &local)
+{
+    if (!path_is_full(cache)) return false;
+    bool empty = true;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(cache, L"*").s, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do empty = !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..");
+        while (empty && FindNextFileW(h, &fd));
+        FindClose(h);
+    } else SHCreateDirectoryExW(0, cache.s, 0);
+    Path mark = path_join(cache, CACHE_MARK);
+    if (empty && !path_exists(mark.s))
+        if (FILE *f = _wfopen(mark.s, L"wb")) {
+            fputs("Rekodr's cache: everything in this folder is made again when needed.\r\n", f);
+            fclose(f);
+        }
+    return cache_is_ours(cache, local);
+}
+
+// Files in the Share copies folder younger than this stay through a clear: a copy just pasted somewhere or still
+// uploading is still needed.
+static const u64 CACHE_SHARE_KEEP_FT = 36000000000ull; // an hour
 
 // A cache file was used now: its last write time is moved up, so the trims keep it longest.
 static void cache_touch(const Path &file)
@@ -86,15 +120,19 @@ static u64 cache_bytes(const Path &cache)
     return bytes;
 }
 
-// Empties every kind's folder in `cache` but `keep`. Returns the bytes freed; *left: the files that couldn't go.
-static u64 cache_empty(const Path &cache, i32 *left, const Path &keep = {})
+// Empties every kind's folder in `cache` but `keep` and, with `share_young`, Share copies younger than
+// CACHE_SHARE_KEEP_FT. Returns the bytes freed; *left: the files that couldn't go. Callers check cache_is_ours.
+static u64 cache_empty(const Path &cache, i32 *left, const Path &keep = {}, bool share_young = false)
 {
-    u64 freed = 0;
+    u64 freed = 0, young = cache_now_ft() - CACHE_SHARE_KEEP_FT;
     *left = 0;
     for (i32 k = 0; k < CACHE_KINDS; k++) {
         Path dir = cache_kind_dir(cache, (CacheKind)k);
+        if (!dir.s[0]) continue;
+        bool shares = share_young && k == CACHE_SHARES;
         cache_walk(dir, [&](const Path &p, const WIN32_FIND_DATAW &fd) {
             if (keep.s[0] && !_wcsicmp(p.s, keep.s)) return;
+            if (shares && cache_ft(fd.ftLastWriteTime) > young) return;
             SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
             if (DeleteFileW(p.s)) freed += cache_fd_bytes(fd);
             else (*left)++;
@@ -111,6 +149,7 @@ struct CacheJob {
     i32  what;       // CACHE_EV_*
     Path cache, old; // old: a cache folder left behind by a move, emptied first
     Path keep;       // an update ready to swap in stays
+    Path local;      // the local folder, whose cache folder is Rekodr's (cache_is_ours)
 };
 
 static DWORD WINAPI cache_job_thread(void *arg)
@@ -118,15 +157,22 @@ static DWORD WINAPI cache_job_thread(void *arg)
     CacheJob *j = (CacheJob *)arg;
     i32 left = 0;
     if (j->old.s[0]) {
-        u64 freed = cache_empty(j->old, &left, j->keep);
-        RemoveDirectoryW(j->old.s);
         char old8[MAX_PATH * 3];
         wide_to_utf8(j->old.s, old8, sizeof old8);
-        log_line("cache: emptied the old cache folder %s (%llu bytes, %d files in use stayed)", old8,
-                 (unsigned long long)freed, left);
+        if (cache_is_ours(j->old, j->local)) {
+            u64 freed = cache_empty(j->old, &left, j->keep);
+            DeleteFileW(path_join(j->old, CACHE_MARK).s);
+            RemoveDirectoryW(j->old.s);
+            log_line("cache: emptied the old cache folder %s (%llu bytes, %d files in use stayed)", old8,
+                     (unsigned long long)freed, left);
+        } else log_line("cache: the old cache folder %s isn't one Rekodr made, so it stays", old8);
     }
-    if (j->what == CACHE_EV_CLEARED) {
-        u64 freed = cache_empty(j->cache, &left, j->keep);
+    if (j->what == CACHE_EV_MOVED) cache_mark(j->cache, j->local);
+    if (j->what == CACHE_EV_CLEARED && !cache_is_ours(j->cache, j->local)) {
+        InterlockedExchange64(&g_cache.freed, 0);
+        log_line("cache: not cleared: the cache folder isn't one Rekodr made");
+    } else if (j->what == CACHE_EV_CLEARED) {
+        u64 freed = cache_empty(j->cache, &left, j->keep, true);
         InterlockedIncrement(&g_cache.gen);
         InterlockedExchange64(&g_cache.freed, (LONG64)freed);
         InterlockedExchange(&g_cache.left, left);
@@ -147,13 +193,16 @@ static Path update_ready_file(); // update.cpp
 // Starts a job unless one is running. Main thread.
 static bool cache_job(i32 what, const Path &old = {})
 {
+    Path cache = cache_root();
+    if (!cache.s[0]) return false;
     if (InterlockedCompareExchange(&g_cache.busy, 1, 0)) return false;
     CacheJob *j = (CacheJob *)calloc(1, sizeof *j);
     HANDLE th = 0;
     if (j) {
         j->what = what;
-        j->cache = g_app.config.cache_dir;
-        j->old = old;
+        j->cache = cache;
+        j->old = path_is_full(old) ? old : Path{};
+        j->local = g_app.paths.local_dir;
         j->keep = update_ready_file();
         th = thread_start(cache_job_thread, j);
     }
@@ -172,7 +221,7 @@ static bool cache_clear() { return cache_job(CACHE_EV_CLEARED); }
 // The Cache folder setting changed from `old`: the old folder's kinds are emptied, and the new one counted.
 static void cache_moved(const Path &old)
 {
-    if (!_wcsicmp(old.s, g_app.config.cache_dir.s)) return;
+    if (!path_is_full(g_app.config.cache_dir) || !_wcsicmp(old.s, g_app.config.cache_dir.s)) return;
     InterlockedIncrement(&g_cache.gen);
     if (!cache_job(CACHE_EV_MOVED, old)) log_line("cache: moved while busy; the old folder stays");
 }
@@ -279,18 +328,27 @@ static void cache_sweep(const char (*keep)[48], i32 n)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The caches older versions kept elsewhere, deleted at start by a thread of their own so the cache folder is the only
-// one: <local>\thumbs, gamedb, arttex and update, <local>\cam-*.mp4 (webcam copies), %TEMP%\Rekodr\share, the Data
-// folder's *.wave and each buffer run's colours.bin. gamedb\packs.txt, which can't be made again, moves to
-// <local>\packs.txt first. No video, edit, layer or session file is touched. Once they're gone this finds nothing.
+// The caches older versions kept elsewhere, deleted once by a thread of their own so the cache folder is the only
+// one: <local>\thumbs, gamedb, arttex and update (but update\skip.txt, which an older exe put back by an update's
+// rollback reads), the webcam copies (cam-*.mp4) and Play files (preview-*) in <local> and in the Playback cache
+// folder older versions had (the settings' play_dir), %TEMP%\Rekodr\share, the Data folder's *.wave and the
+// colours.bin of each buffer run Rekodr made (run_dir_is_ours). No video, edit, layer or session file is touched.
+// It runs once (CACHE_OLD_DONE in the local folder), never in a test copy. gamedb\packs.txt, which can't be made
+// again, moves to <local>\packs.txt first, on the main thread, before anything reads it.
 struct CacheOld {
-    Path local, data, buffer, share;
+    Path local, data, buffer, share, play;
 };
+
+static const wchar_t CACHE_OLD_DONE[] = L"old-caches-gone.txt";
+
+static bool run_dir_is_ours(const Path &dir, bool video); // buflist.cpp
 
 static i32 cache_old_delete(const CacheOld &o)
 {
     i32 gone = 0;
+    Path skip = o.local.s[0] ? path_join(o.local, L"update\\skip.txt") : Path{};
     auto del = [&](const Path &p, const WIN32_FIND_DATAW &) {
+        if (skip.s[0] && !_wcsicmp(p.s, skip.s)) return;
         SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
         gone += DeleteFileW(p.s) != 0;
     };
@@ -311,37 +369,79 @@ static i32 cache_old_delete(const CacheOld &o)
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     };
-    if (o.local.s[0]) {
-        Path gamedb = path_join(o.local, L"gamedb");
-        MoveFileExW(path_join(gamedb, L"packs.txt").s, path_join(o.local, L"packs.txt").s, 0); // never over one
+    auto play = [&](const Path &dir) {
+        each(dir, L"cam-*.mp4", false, del);
+        each(dir, L"preview-*", false, del);
+    };
+    if (path_is_full(o.local)) {
         static const wchar_t *const OLD_TREES[] = {L"thumbs", L"gamedb", L"arttex", L"update"};
         for (const wchar_t *d : OLD_TREES) tree(path_join(o.local, d));
-        each(o.local, L"cam-*.mp4", false, del);
+        play(o.local);
     }
-    tree(o.share);
-    if (o.data.s[0]) each(o.data, L"*.wave", false, del);
-    if (o.buffer.s[0])
+    if (path_is_full(o.play) && _wcsicmp(o.play.s, o.local.s)) play(o.play);
+    if (path_is_full(o.share)) tree(o.share);
+    if (path_is_full(o.data)) each(o.data, L"*.wave", false, del);
+    if (path_is_full(o.buffer))
         each(path_join(o.buffer, L"video"), L"*", true, [&](const Path &run, const WIN32_FIND_DATAW &) {
-            gone += DeleteFileW(path_join(run, L"colours.bin").s) != 0;
+            if (run_dir_is_ours(run, true)) gone += DeleteFileW(path_join(run, L"colours.bin").s) != 0;
         });
     return gone;
+}
+
+// gamedb\packs.txt to <local>\packs.txt, never over one: the one file of the old caches that can't be made again
+static void cache_old_packs(const Path &local)
+{
+    if (!path_is_full(local)) return;
+    MoveFileExW(path_join(local, L"gamedb\\packs.txt").s, path_join(local, L"packs.txt").s, 0);
+}
+
+// The Playback cache folder older versions had: the settings' play_dir, read once here; empty when there's none.
+static Path cache_old_play_dir(const Path &settings)
+{
+    Path out = {};
+    FILE *f = _wfopen(settings.s, L"rb");
+    if (!f) return out;
+    char line[1024];
+    while (fgets(line, sizeof line, f)) {
+        char *s = trim(line), *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = 0;
+        if (strcmp(trim(s), "play_dir")) continue;
+        utf8_to_wide(trim(eq + 1), out.s, MAX_PATH);
+        break;
+    }
+    fclose(f);
+    return out;
 }
 
 static DWORD WINAPI cache_old_thread(void *arg)
 {
     CacheOld *o = (CacheOld *)arg;
     if (i32 gone = cache_old_delete(*o)) log_line("cache: %d files of the caches kept elsewhere before went", gone);
+    Path done = path_join(o->local, CACHE_OLD_DONE);
+    if (FILE *f = _wfopen(done.s, L"wb")) fclose(f);
     free(o);
     return 0;
 }
 
-// Main thread, at start
+// Whether the old caches are still to go: never in a test copy, and once
+static bool cache_old_due(const Path &local, bool test_copy)
+{
+    return !test_copy && path_is_full(local) && !path_exists(path_join(local, CACHE_OLD_DONE).s);
+}
+
+// Main thread, at start, before the settings are first saved again (they still hold an older version's play_dir).
+// The cache folder is marked as Rekodr's when it's new, then the old caches go once.
 static void cache_old_start()
 {
+    cache_mark(cache_root(), g_app.paths.local_dir);
+    if (!cache_old_due(g_app.paths.local_dir, is_test_copy())) return;
+    cache_old_packs(g_app.paths.local_dir);
     CacheOld *o = (CacheOld *)calloc(1, sizeof(CacheOld));
     if (!o) return;
     o->local = g_app.paths.local_dir;
     o->buffer = g_app.config.buffer_dir;
+    o->play = cache_old_play_dir(g_app.paths.settings);
     if (g_app.config.save_dir.s[0]) o->data = save_data_dir(g_app.config.save_dir);
     if (g_app.paths.link_dir.s[0]) { // %TEMP%\Rekodr\share, beside link
         o->share = g_app.paths.link_dir;

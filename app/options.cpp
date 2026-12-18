@@ -6225,14 +6225,16 @@ static void opt_cache_rows(Config &c)
         options_apply(0);
         cache_moved(old);
     }
-    bool busy = g_cache.busy != 0;
+    bool busy = g_cache.busy != 0, ours = cache_is_ours(cache_root(), g_app.paths.local_dir);
     if (!busy) clearing = false;
     i64 bytes = g_cache.bytes, freed = g_cache.freed;
     char size[32], sub[160];
     if (clearing) str_set(sub, "Clearing");
+    else if (!ours) str_set(sub, "Rekodr didn't make this folder, so it doesn't clear it");
     else if (freed >= 0) {
         bytes_text(freed, size, sizeof size);
-        snprintf(sub, sizeof sub, "Freed %s%s", size, g_cache.left ? "; files in use stay" : "");
+        snprintf(sub, sizeof sub, "Freed %s. Share copies from the last hour%s stay", size,
+                 g_cache.left ? " and files in use" : "");
     } else if (bytes < 0) str_set(sub, "Counting");
     else {
         bytes_text(bytes, size, sizeof size);
@@ -6240,7 +6242,8 @@ static void opt_cache_rows(Config &c)
     }
     f32 bw = text_w(g_font, "Clear cache") + dp(32), ow = text_w(g_font, "Open folder") + dp(32);
     opt_row_begin("Cache", sub, bw + dp(8) + ow);
-    if (kit_button("Clear cache##cacheclear", KIT_SECONDARY, ImVec2(bw, 0), !busy && bytes != 0) && cache_clear()) {
+    if (kit_button("Clear cache##cacheclear", KIT_SECONDARY, ImVec2(bw, 0), !busy && ours && bytes != 0) &&
+        cache_clear()) {
         clearing = true;
         log_line("options: clearing the cache");
     }

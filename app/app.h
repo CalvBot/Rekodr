@@ -466,7 +466,30 @@ enum CacheKind {
 static const wchar_t *const CACHE_NAMES[CACHE_KINDS] = {
     L"Thumbnails", L"Waveforms", L"Timeline colours", L"Game art", L"Game lookups", L"Webcam copies", L"Updates",
     L"Share copies"};
-static inline Path cache_kind_dir(const Path &cache, CacheKind k) { return path_join(cache, CACHE_NAMES[k]); }
+// A full path: a drive's (C:\...) or a share's (\\server\...). Only such a cache folder is used: an empty or
+// relative one would put the kinds under a drive's root or the working folder.
+static inline bool path_is_full(const Path &p)
+{
+    const wchar_t *s = p.s;
+    return (iswalpha(s[0]) && s[1] == L':' && s[2] == L'\\') || (s[0] == L'\\' && s[1] == L'\\' && s[2]);
+}
+// A kind's folder in `cache`; empty when `cache` isn't a full path.
+static inline Path cache_kind_dir(const Path &cache, CacheKind k)
+{
+    return path_is_full(cache) ? path_join(cache, CACHE_NAMES[k]) : Path{};
+}
+static inline Path cache_default_dir(const Path &local) { return path_join(local, L"cache"); }
+// The file Rekodr writes in a cache folder it made (cache_mark). Kinds are emptied, moved or deleted only in a folder
+// that has it, or in the default one in the local folder, so a cache folder pointed at a folder of the player's (a
+// drive, Documents) never has its own folders of those names emptied.
+static const wchar_t CACHE_MARK[] = L"rekodr-cache.txt";
+static inline bool cache_is_ours(const Path &cache, const Path &local)
+{
+    if (!path_is_full(cache)) return false;
+    if (path_is_full(local) && !_wcsicmp(cache.s, cache_default_dir(local).s)) return true;
+    DWORD a = GetFileAttributesW(path_join(cache, CACHE_MARK).s);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
 
 
 // ---------------------------------------------------------------------------------------------------------------

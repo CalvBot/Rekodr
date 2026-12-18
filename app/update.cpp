@@ -453,8 +453,22 @@ static void update_cleanup()
     if (t) CloseHandle(t);
 }
 
+// `version` as the one checks pass by: in <local>\update-skip.txt, and in <local>\update\skip.txt, where an older
+// exe an update's rollback puts back reads it
+static void update_skip_write(const Path &local, const char *version)
+{
+    Path old_dir = path_join(local, L"update");
+    SHCreateDirectoryExW(0, old_dir.s, 0);
+    Path skips[] = {path_join(local, L"update-skip.txt"), path_join(old_dir, L"skip.txt")};
+    for (const Path &skip : skips)
+        if (FILE *f = file_new(skip)) {
+            fprintf(f, "%s\n", version);
+            file_new_done(f, skip);
+        }
+}
+
 // From the crash handler. A copy an update started that crashes within its first minute puts the exe it replaced
-// back, and writes its own version to update-skip.txt so checks pass it by. True when the old exe is back.
+// back, and writes its own version where checks pass it by (update_skip_write). True when the old exe is back.
 static bool update_rollback()
 {
     if (!g_update_started_ms || GetTickCount64() - g_update_started_ms >= UPDATE_TRIAL_MS) return false;
@@ -464,11 +478,7 @@ static bool update_rollback()
     if (GetFileAttributesW(old.s) == INVALID_FILE_ATTRIBUTES) return false;
     if (!install_swap(old.s, self, bad.s, true)) return false;
     MoveFileExW(bad.s, old.s, MOVEFILE_REPLACE_EXISTING); // the next start deletes it
-    Path skip = update_skip_file();
-    if (FILE *f = file_new(skip)) {
-        fprintf(f, "%s\n", REKODR_VERSION);
-        file_new_done(f, skip);
-    }
+    update_skip_write(g_app.paths.local_dir, REKODR_VERSION);
     log_line("update: %s crashed in its first minute; the exe it replaced is back", REKODR_VERSION);
     return true;
 }
@@ -478,6 +488,7 @@ static bool update_command(const char *command, i32 *code)
 {
     if (!starts_with(command, "update-check")) return false;
     paths_init(&g_app.paths);
+    config_load(&g_app.config, g_app.paths); // the cache folder the download goes in
     bool ok = update_check_once();
     if (ok && strstr(command, "apply")) ok = update_apply(!is_test_copy());
     log_line("update-check: %s", ok ? "ready" : g_update.error[0] ? g_update.error : "nothing newer");

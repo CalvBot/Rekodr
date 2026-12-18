@@ -1166,6 +1166,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         g_app.config.setup_done = false;
         config_save(g_app.config, g_app.paths);
     }
+    cache_old_start(); // the caches older versions kept outside the cache folder, before the settings are saved again
     if (store_folders_update(&g_app.config)) config_save(g_app.config, g_app.paths);
     config_buffer_follow(&g_app.config, config_default_buffer_dir(g_app.paths), buffer_drive_present);
     bm_known_add(g_app.config.buffer_want.s[0] ? g_app.config.buffer_want : g_app.config.buffer_dir);
@@ -1190,7 +1191,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                                 : "");
     }
     update_cleanup(); // the copy an install or update moved aside
-    cache_old_start(); // the caches older versions kept outside the cache folder
     parts_sweep();    // what a crash left half-written
     pending_load();   // the clip saves it cut short, made again once the work folders are swept
     install_forget_old_name();

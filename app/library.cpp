@@ -776,11 +776,11 @@ static bool lib_ext_swap(Path *p, const wchar_t *ext)
     return true;
 }
 
-// The files beside a clip file that go by its name (render note, layers, waveform, session record), moved from the
+// The files beside a clip file that go by its name (render note, layers, session record), moved from the
 // name of `from` to that of `to`, or (`to` 0) put back from the Recycle Bin with it
 static void lib_note_siblings_move(const Path &from, const Path *to)
 {
-    static const wchar_t *const EXTS[] = {L".render.txt", L".layers.txt", L".wave", L".session.txt"};
+    static const wchar_t *const EXTS[] = {L".render.txt", L".layers.txt", L".session.txt"};
     for (const wchar_t *ext : EXTS) {
         Path a = from, b = to ? *to : from;
         if (!lib_ext_swap(&a, ext) || !lib_ext_swap(&b, ext)) continue; // a name too long for it
@@ -1836,16 +1836,16 @@ static Path lib_session_record_path(const LibItem &it)
     return p;
 }
 
-enum { LIB_ITEM_FILES = 7 };
+enum { LIB_ITEM_FILES = 6 };
 
-// A card's files that are there: its original, its rendered copy, its edit, its render note, its layers, its
-// waveform and a session's record. Returns how many.
+// A card's files that are there: its original, its rendered copy, its edit, its render note, its layers and a
+// session's record (its waveform is in the cache, which isn't sent to the bin). Returns how many.
 static i32 lib_item_files(const LibItem &it, Path *out)
 {
     i32 n = 0;
     out[n++] = lib_item_path(it);
     Path more[] = {it.rendered ? lib_playable_path(it) : Path{}, lib_edit_path(it), lib_render_note_path(it),
-                   lib_layers_path(it), lib_wave_path(it), lib_session_record_path(it)};
+                   lib_layers_path(it), lib_session_record_path(it)};
     for (const Path &p : more)
         if (p.s[0] && path_exists(p.s)) out[n++] = p;
     return n;

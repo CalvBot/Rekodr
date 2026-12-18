@@ -1237,15 +1237,16 @@ static Path install_temp_dir(const Paths &paths)
     return p;
 }
 
-// The cache's kind folders when the cache is somewhere of its own; none when it's in the local folder, which goes
-// whole with the rest of it.
-static i32 install_cache_dirs(const Paths &paths, const Config &c, Path out[CACHE_KINDS])
+// The cache's kind folders and its mark when the cache is a folder of its own Rekodr made (cache_is_ours); none when
+// it's in the local folder, which goes whole with the rest of it.
+static i32 install_cache_dirs(const Paths &paths, const Config &c, Path out[CACHE_KINDS + 1])
 {
     Path parent = c.cache_dir;
     if (wchar_t *slash = wcsrchr(parent.s, L'\\')) *slash = 0;
-    if (!c.cache_dir.s[0] || !_wcsicmp(parent.s, paths.local_dir.s)) return 0;
+    if (!cache_is_ours(c.cache_dir, paths.local_dir) || !_wcsicmp(parent.s, paths.local_dir.s)) return 0;
     for (i32 k = 0; k < CACHE_KINDS; k++) out[k] = cache_kind_dir(c.cache_dir, (CacheKind)k);
-    return CACHE_KINDS;
+    out[CACHE_KINDS] = path_join(c.cache_dir, CACHE_MARK);
+    return CACHE_KINDS + 1;
 }
 
 // Everything uninstall may delete, each with its part: the buffer and its layers (buffer), each file and folder in
@@ -1263,7 +1264,7 @@ static i32 install_items(const Paths &paths, const Config &c, InstallItem *out, 
     for (i32 pass = 0; pass < 2; pass++) { // the logs in the second
         if (pass == 1) { // the temp copies and a cache of its own before the logs too
             add(install_temp_dir(paths), PART_CACHE);
-            Path caches[CACHE_KINDS];
+            Path caches[CACHE_KINDS + 1];
             for (i32 i = 0, k = install_cache_dirs(paths, c, caches); i < k; i++) add(caches[i], PART_CACHE);
         }
         for (i32 top = 0; top < 2; top++) {
@@ -1371,8 +1372,9 @@ static i32 settings_items(const Paths &paths, const Config &c, Path *out, i32 ca
     for (const wchar_t *name : SETTINGS_CACHES)
         if (n < cap) out[n++] = path_join(paths.local_dir, name);
     if (uninstall && n < cap) out[n++] = path_join(paths.local_dir, RESET_KEEPS_UPDATE);
+    bool cache_ours = cache_is_ours(c.cache_dir, paths.local_dir); // never a folder of the player's (cache_mark)
     for (i32 k = 0; k < CACHE_KINDS; k++)
-        if (n < cap && c.cache_dir.s[0]) out[n++] = cache_kind_dir(c.cache_dir, (CacheKind)k);
+        if (n < cap && cache_ours) out[n++] = cache_kind_dir(c.cache_dir, (CacheKind)k);
     if (n < cap) out[n++] = paths.link_dir;
     return n;
 }
