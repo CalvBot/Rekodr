@@ -156,7 +156,9 @@ try {
                 Run git config extensions.worktreeConfig true
                 Run git config --worktree core.hooksPath (($dev -replace '\\', '/') + '/tools/hooks')
             }
-            Run pwsh -NoProfile -ExecutionPolicy Bypass -File "$dev\tools\check-names.ps1"
+            # stdin closed: run from a shell that isn't a console, it would otherwise wait on this one's
+            $null | pwsh -NoProfile -ExecutionPolicy Bypass -File "$dev\tools\check-names.ps1"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
         } else {
             Write-Host 'names check skipped: no rekodr-dev checkout'
         }
