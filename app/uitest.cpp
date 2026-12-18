@@ -1276,6 +1276,55 @@ static const UitStep UIT_ZOOM_KEYS[] = {
     {UIT_END},
 };
 
+// The view bar's ends dragged far past the bar's own ends, on a minute of the view a minute back: the window drawn
+// never goes past the bar (g_uit_vb_over, the most it went past in pixels), and the end not held stays where it was
+static f32 g_uit_vb_over;
+static i64 g_uit_vb_end, g_uit_vb_start;
+static void tl_view_snap(); // timeline.cpp
+static void uit_vb_start()
+{
+    Timeline &tl = g_app.timeline;
+    i64 newest = tl.idx->segs[tl.idx->seg_count - 1].end_us;
+    tl.follow = false;
+    tl.playhead_us = newest - 90 * 1000000LL;
+    tl.view_span_us = 60 * 1000000LL;
+    tl.view_end_us = newest - 60 * 1000000LL;
+    tl_view_snap(); // shown there at once, not eased to: a drag starts from the view drawn
+}
+static void uit_vb_mark()
+{
+    const Timeline &tl = g_app.timeline;
+    g_uit_vb_over = 0;
+    g_uit_vb_end = tl.view_end_us;
+    g_uit_vb_start = tl.view_end_us - tl.view_span_us;
+}
+static void uit_vb_check(const char *grip, bool start_held)
+{
+    const Timeline &tl = g_app.timeline;
+    char what[160];
+    log_line("uitest: the view bar's window went %.1f px past the bar; the view is %.1f s, ending %.1f s after "
+             "it did", g_uit_vb_over, tl.view_span_us / 1e6, (tl.view_end_us - g_uit_vb_end) / 1e6);
+    snprintf(what, sizeof what, "the %s grip dragged past the bar's end kept the window on the bar", grip);
+    uit_check(g_uit_vb_over <= 1, what);
+    snprintf(what, sizeof what, "dragging the %s grip left the other end where it was", grip);
+    uit_check(start_held ? tl.view_end_us == g_uit_vb_end : tl.view_end_us - tl.view_span_us == g_uit_vb_start, what);
+}
+static void uit_vb_check_start() { uit_vb_check("left", true); }
+static void uit_vb_check_end() { uit_vb_check("right", false); }
+static const UitStep UIT_VIEWBAR_ENDS[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_vb_start), uit_settle(1500),
+    uit_do(uit_vb_mark), uit_drag("View bar start", -3000, 0, 40), uit_settle(1500), uit_do(uit_vb_check_start),
+    uit_do(uit_vb_start), uit_settle(1500),
+    uit_do(uit_vb_mark), uit_drag("View bar end", 3000, 0, 40), uit_settle(1500), uit_do(uit_vb_check_end),
+    {UIT_END},
+};
+// For a shot: the left grip dragged far past the bar's start and let go there
+static const UitStep UIT_VIEWBAR_LEFT[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000), uit_do(uit_vb_start), uit_settle(1500),
+    uit_do(uit_vb_mark), uit_drag("View bar start", -3000, 0, 40), uit_settle(1500), uit_do(uit_vb_check_start),
+    {UIT_END},
+};
+
 // The view on the newest 2 minutes, where the video row shows frames
 static void uit_view_close()
 {
@@ -3080,6 +3129,8 @@ static const struct {
     {"redraw", UIT_REDRAW},
     {"head-in", UIT_HEAD}, {"head-out", UIT_HEAD}, {"head-mid", UIT_HEAD}, {"head-drag", UIT_HEAD_DRAG},
     {"gap-play", UIT_GAP_PLAY},
+    {"viewbar-ends", UIT_VIEWBAR_ENDS},
+    {"viewbar-left", UIT_VIEWBAR_LEFT},
     {"tip-fit", UIT_TIP_FIT}, {"tip-in", UIT_TIP_IN}, {"tip-clear", UIT_TIP_CLEAR},
     {"edit-tip-play", UIT_TIP_ED_PLAY}, {"edit-tip-zoom", UIT_TIP_ED_ZOOM}, {"edit-tip-split", UIT_TIP_ED_SPLIT},
 };

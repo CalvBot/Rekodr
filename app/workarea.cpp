@@ -30,8 +30,9 @@ static f32 wa_line_w() { return kit_px(1) >= 1.75f ? 2.0f : 1.0f; }
 // The first pixel column of a line w wide drawn on x; the playhead and the in and out all sit by it
 static f32 wa_line_left(f32 x, f32 w) { return floorf(x - (w - 1) / 2); }
 
-// The work area bar: the whole, with the window on the work area (grips at its ends), the in and out faintly (sa >= sz
-// for none) and the playhead. The bar's, the window's and the in and out's edges are on whole pixels.
+// The work area bar: the whole, with the window on the work area (grips at its ends, never past the bar's), the in
+// and out faintly (sa >= sz for none) and the playhead. The bar's, the window's and the in and out's edges are on
+// whole pixels.
 static void wa_draw_viewbar(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 wa, f32 wb, bool hot, f32 sa, f32 sz, f32 px)
 {
     f32 s = kit_px(1), h = wa_viewbar_h(), r = h / 2;
@@ -43,8 +44,10 @@ static void wa_draw_viewbar(ImDrawList *dl, f32 x0, f32 x1, f32 y, f32 wa, f32 w
         sz = floorf(ImClamp(sz, x0, x1));
         dl->AddRectFilled(ImVec2(sa, y), ImVec2(ImMax(sz, sa + 1 * s), y1), col32(COL_WHITE, 0.3f));
     }
-    if (wb - wa < 14 * s) { // wide enough for its two grips
-        f32 m = (wa + wb) / 2;
+    // The window stays on the bar, wide enough for its two grips
+    wa = ImClamp(wa, x0, x1), wb = ImClamp(wb, x0, x1);
+    if (wb - wa < 14 * s) {
+        f32 m = ImClamp((wa + wb) / 2, x0 + 7 * s, x1 - 7 * s);
         wa = m - 7 * s;
         wb = m + 7 * s;
     }

@@ -6633,6 +6633,28 @@ static void tl_menus()
 struct TlBarDraw { i32 frame; f32 x0, w, y; i64 lo; f64 whole; bool hot; };
 static TlBarDraw g_tl_bar;
 
+// A drag on the zoom bar to time t: grab 1 moves the view's start, 2 its end, 3 the whole view (grab_span long). The
+// view stays between lo and hi, the bar's ends while it's dragged, so neither end goes past the bar, and an end
+// that isn't held stays where it is. At least TL_MIN_SPAN long.
+static void tl_bar_drag(i32 grab, i64 t, i64 lo, i64 hi, i64 grab_span, i64 *end, i64 *span)
+{
+    i64 start = *end - *span;
+    if (grab == 1) {
+        if (t < lo) t = lo;
+        if (t > *end - TL_MIN_SPAN) t = *end - TL_MIN_SPAN;
+        *span = *end - t;
+    } else if (grab == 2) {
+        if (t > hi) t = hi;
+        if (t < start + TL_MIN_SPAN) t = start + TL_MIN_SPAN;
+        *end = t;
+        *span = t - start;
+    } else {
+        if (t + grab_span > hi) t = hi - grab_span;
+        if (t < lo) t = lo;
+        *end = t + grab_span;
+    }
+}
+
 static void tl_zoom_bar(const TlCanvas &c, f32 y_zoom, f32 zoom_bar_h, i64 now)
 {
     Timeline &tl = g_app.timeline;
@@ -6664,6 +6686,8 @@ static void tl_zoom_bar(const TlCanvas &c, f32 y_zoom, f32 zoom_bar_h, i64 now)
     };
     f32 wa, wb, mx = io.MousePos.x;
     window(&wa, &wb);
+    uit_target("View bar start", ImVec2(wa, y_zoom), ImVec2(wa + 4 * s, y_zoom + zoom_bar_h));
+    uit_target("View bar end", ImVec2(wb - 4 * s, y_zoom), ImVec2(wb, y_zoom + zoom_bar_h));
     i32 over = fabsf(mx - wa) <= 7 * s && mx < (wa + wb) / 2 ? 1
                : fabsf(mx - wb) <= 7 * s                  ? 2
                : mx > wa && mx < wb                       ? 3
@@ -6687,7 +6711,7 @@ static void tl_zoom_bar(const TlCanvas &c, f32 y_zoom, f32 zoom_bar_h, i64 now)
         grab_off = bt(mx) - (grab == 2 ? tl.view_end_us : tl.view_end_us - tl.view_span_us);
     }
     if (active && grab && ImGui::IsMousePosValid()) {
-        i64 t = bt(mx) - grab_off, end = tl.view_end_us, start = end - tl.view_span_us;
+        i64 t = bt(mx) - grab_off;
         f64 a, z;
         // Shift on an end: the work area scales around the playhead, which keeps its place on screen
         if ((grab == 1 || grab == 2) && io.KeyShift &&
@@ -6695,15 +6719,8 @@ static void tl_zoom_bar(const TlCanvas &c, f32 y_zoom, f32 zoom_bar_h, i64 now)
                      (f64)TL_MIN_SPAN, &a, &z)) {
             tl.view_end_us = (i64)z;
             tl.view_span_us = (i64)z - (i64)a;
-        } else if (grab == 1) {
-            if (t > end - TL_MIN_SPAN) t = end - TL_MIN_SPAN;
-            tl.view_span_us = end - t;
-        } else if (grab == 2) {
-            if (t < start + TL_MIN_SPAN) t = start + TL_MIN_SPAN;
-            tl.view_end_us = t;
-            tl.view_span_us = t - start;
         } else {
-            tl.view_end_us = t + grab_span;
+            tl_bar_drag(grab, t, held_lo, held_hi, grab_span, &tl.view_end_us, &tl.view_span_us);
         }
         tl.follow = false;
         tl_clamp_view(now);
@@ -6724,6 +6741,10 @@ static void tl_zoom_bar_draw(ImDrawList *dl)
     if (d.frame != ImGui::GetFrameCount()) return;
     auto bx = [&](i64 t) { return d.x0 + (f32)((f64)(t - d.lo) / d.whole * d.w); };
     bool has_sel = tl.sel_in && tl.sel_out > tl.sel_in;
+    if (g_uit.on) {
+        f32 over = fmaxf(d.x0 - bx(tl.shown_end - tl.shown_span), bx(tl.shown_end) - (d.x0 + d.w));
+        if (over > g_uit_vb_over) g_uit_vb_over = over;
+    }
     wa_draw_viewbar(dl, d.x0, d.x0 + d.w, d.y, bx(tl.shown_end - tl.shown_span), bx(tl.shown_end), d.hot,
                     has_sel ? bx(tl.sel_in) : 0, has_sel ? bx(tl.sel_out) : 0, bx(tl.shown_play));
 }
