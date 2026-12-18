@@ -1506,9 +1506,10 @@ static void install_old_buffers_delete(const Path *dirs, i32 n)
     }
 }
 
-// The folders left empty: Clips, Sessions, the save folder, the settings and local folders.
+// The folders left empty: Clips, Sessions, Projects, the save folder, the settings and local folders.
 static void install_tidy(const Paths &paths, const Config &c)
 {
+    RemoveDirectoryW(c.projects_dir.s[0] ? c.projects_dir.s : path_join(c.save_dir, L"Projects").s);
     RemoveDirectoryW(path_join(c.save_dir, L"Clips").s);
     RemoveDirectoryW(path_join(c.save_dir, L"Sessions").s);
     RemoveDirectoryW(c.save_dir.s);

@@ -1755,6 +1755,16 @@ static Path app_folder_in(const Path &picked)
     return path_join(p, L"" APP_NAME);
 }
 
+// The Projects folder for a folder the player picks or types: the folder itself, or a Projects folder in a drive's
+// root (D:\ gives D:\Projects)
+static Path projects_folder_in(const Path &picked)
+{
+    Path p = picked;
+    size_t n = wcslen(p.s);
+    while (n > 3 && (p.s[n - 1] == L'\\' || p.s[n - 1] == L'/')) p.s[--n] = 0;
+    return n <= 3 ? path_join(p, L"Projects") : p;
+}
+
 // Where the buffer goes when the player picks or types `picked`: a buffer folder in Rekodr's folder there (D:\ gives
 // D:\Rekodr\buffer), or the folder itself when it's named buffer or already holds one.
 static Path buffer_folder_in(const Path &picked)
@@ -7268,6 +7278,13 @@ static void opt_storage_folders(Config &c)
     opt_card_begin();
     if (opt_row_folder("Save folder", "Clips and sessions, in a folder per year", "save", &c.save_dir, app_folder_in))
         options_apply(0);
+    Path projects = projects_root(), was = projects;
+    if (opt_row_folder("Projects folder", "Exports for other editors, a folder for each video", "projects", &projects,
+                       projects_folder_in)) {
+        projects_move(was, projects);
+        c.projects_dir = projects;
+        options_apply(0);
+    }
     opt_buffer_row(c);
     opt_old_buffer_rows();
     if (opt_row_folder("Playback cache", "Where the editor keeps its webcam copies; a fast drive starts sooner",

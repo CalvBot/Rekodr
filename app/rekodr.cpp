@@ -114,6 +114,7 @@ void imgui_debug_print(const char *fmt, ...)
 #include "proc.cpp"
 #include "perf.cpp"
 #include "media.cpp"
+#include "projects.cpp"
 #include "export.cpp"
 #include "gamedb.cpp"
 #include "mcpack.cpp"

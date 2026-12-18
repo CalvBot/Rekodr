@@ -5048,6 +5048,7 @@ static bool lib_rename_apply()
             if (clip_new) {
                 r2_retitle(from.s, to.s, lib.target.display_name[0] ? lib.target.display_name : t);
                 saved_renamed(from.s, to.s);
+                projects_media_moved(from, to);
                 if (lib.target.kind == LIB_SESSIONS) {
                     char old_file[300], new_file[300];
                     snprintf(old_file, sizeof old_file, "%s%s", lib.target.name, lib.target.ext);

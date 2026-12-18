@@ -130,6 +130,93 @@ TEST(test_media_url)
     T(!strcmp(u, "file:///C:/Clips/a%20"));
 }
 
+// Exports go to Projects\<video name>, one folder per video; a move of the footage rewrites every export's path to it
+// in all three forms and renames its folder; moving the Projects folder takes its subfolders along unchanged
+TEST(test_projects)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {}, keep = g_app.config.projects_dir;
+    swprintf(root.s, MAX_PATH, L"%srekodr-test-projects-%u", temp, GetCurrentProcessId());
+    CreateDirectoryW(root.s, 0);
+    g_app.config.projects_dir = path_join(root, L"Projects");
+    LibItem item = {};
+    Path media = path_join(root, L"Clips\\2026\\a b&c\x00e9.mp4"), other = path_join(root, L"Other\\a b&c\x00e9.mp4");
+    char m8[MAX_PATH * 3], url[3][MAX_PATH * 9], text[4096];
+    wide_to_utf8(media.s, m8, sizeof m8);
+    const MediaUrl kinds[] = {MU_FCP7, MU_FCPXML, MU_OTIO};
+    for (i32 i = 0; i < 3; i++) media_url(m8, kinds[i], url[i], sizeof url[i]);
+    Path xml, fcpxml, otio, again, second;
+    T(project_export_path(item, media, L".xml", &xml));
+    T(!wcscmp(xml.s, path_join(root, L"Projects\\a b&c\x00e9\\a b&c\x00e9.xml").s));
+    snprintf(text, sizeof text, "<file><pathurl>%s</pathurl></file><pathurl>%s.bak</pathurl>", url[0], url[0]);
+    T(write_whole_file(xml.s, text));
+    T(project_export_path(item, media, L".fcpxml", &fcpxml));
+    snprintf(text, sizeof text, "<media-rep kind=\"original-media\" src=\"%s\"/>", url[1]);
+    T(write_whole_file(fcpxml.s, text));
+    T(project_export_path(item, media, L".otio", &otio));
+    snprintf(text, sizeof text, "{\"target_url\": \"%s\"}", url[2]);
+    T(write_whole_file(otio.s, text));
+    // The same video's next export goes to its folder; another video of the same name gets one of its own
+    T(project_export_path(item, media, L".xml", &again) && !wcscmp(again.s, xml.s));
+    T(project_export_path(item, other, L".xml", &second));
+    T(!wcscmp(second.s, path_join(root, L"Projects\\a b&c\x00e9 (2)\\a b&c\x00e9 (2).xml").s));
+    char o8[MAX_PATH * 3], ourl[MAX_PATH * 9];
+    wide_to_utf8(other.s, o8, sizeof o8);
+    media_url(o8, MU_FCP7, ourl, sizeof ourl);
+    char second_text[MAX_PATH * 9 + 32];
+    snprintf(second_text, sizeof second_text, "<pathurl>%s</pathurl>", ourl);
+    T(write_whole_file(second.s, second_text));
+    // A rename: all three point at the new name, in a folder of the new name; the .bak and the other video don't move
+    Path renamed = path_join(root, L"Clips\\2026\\Clutch.mp4");
+    T(projects_media_moved(media, renamed) == 3);
+    Path dir = path_join(root, L"Projects\\Clutch");
+    T(path_exists(path_join(dir, L"Clutch.xml").s) && path_exists(path_join(dir, L"Clutch.fcpxml").s) &&
+      path_exists(path_join(dir, L"Clutch.otio").s) && !path_exists(xml.s));
+    char *t = read_file(path_join(dir, L"Clutch.xml").s, 0);
+    T(t && strstr(t, "/Clips/2026/Clutch.mp4</pathurl></file>") && strstr(t, "a%20b%26c%C3%A9.mp4.bak</pathurl>"));
+    free(t);
+    t = read_file(path_join(dir, L"Clutch.fcpxml").s, 0);
+    T(t && strstr(t, "file:///") && strstr(t, "/Clips/2026/Clutch.mp4\"/>") && !strstr(t, "a%20b"));
+    free(t);
+    t = read_file(path_join(dir, L"Clutch.otio").s, 0);
+    T(t && strstr(t, "/Clips/2026/Clutch.mp4\"}") && !strstr(t, "a b&c"));
+    free(t);
+    t = read_file(second.s, 0);
+    T(t && !strcmp(t, second_text));
+    free(t);
+    // The original to Source for a render: the paths follow, the folder keeps its name
+    Path source = path_join(root, L"Clips\\2026\\Source\\Clutch.mp4");
+    T(projects_media_moved(renamed, source) == 3 && path_exists(path_join(dir, L"Clutch.xml").s));
+    t = read_file(path_join(dir, L"Clutch.otio").s, 0);
+    T(t && strstr(t, "/Clips/2026/Source/Clutch.mp4\"}"));
+    free(t);
+    // Case doesn't matter in a Windows path
+    char *moved = project_text_moved("<pathurl>file://localhost/C:/CLIPS/x.mp4</pathurl>", "C:\\Clips\\x.mp4",
+                                     "C:\\Clips\\y.mp4", MU_FCP7);
+    T(moved && !strcmp(moved, "<pathurl>file://localhost/C:/Clips/y.mp4</pathurl>"));
+    free(moved);
+    T(!project_text_moved("<pathurl>file://localhost/C:/Clips/x.mp4.bak</pathurl>", "C:\\Clips\\x.mp4", "C:\\y.mp4",
+                              MU_FCP7));
+    // Each export in its own form: an OTIO path of a plain name, the same as FCPXML's, gets no %20 in a new one
+    moved = project_text_moved("\"file:///C:/x.mp4\"", "C:\\x.mp4", "C:\\a b.mp4", MU_OTIO);
+    T(moved && !strcmp(moved, "\"file:///C:/a b.mp4\""));
+    free(moved);
+    // Moving the Projects folder: the subfolders go, the exports in them unchanged
+    Path moved_to = path_join(root, L"Elsewhere");
+    T(projects_move(g_app.config.projects_dir, moved_to) == 0);
+    T(path_exists(path_join(moved_to, L"Clutch\\Clutch.otio").s) &&
+      path_exists(path_join(moved_to, L"a b&c\x00e9 (2)\\a b&c\x00e9 (2).xml").s) &&
+      !path_exists(g_app.config.projects_dir.s));
+    project_dirs(moved_to, [](const Path &d, const wchar_t *) {
+        project_files(d, [](const Path &f) { DeleteFileW(f.s); });
+        RemoveDirectoryW(d.s);
+    });
+    RemoveDirectoryW(moved_to.s);
+    T(RemoveDirectoryW(root.s));
+    g_app.config.projects_dir = keep;
+}
+
 // The game picker's rows, and which picks are custom games or may be told to the art service
 TEST(test_game_pick)
 {

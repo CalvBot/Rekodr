@@ -274,6 +274,7 @@ struct Config {
     Path save_dir;     // <Videos>\Rekodr, holding Clips, Sessions and Data (save_clips_dir and the rest)
     Path buffer_dir;   // the rolling buffer, the folder in use (config_buffer_follow)
     Path buffer_want;  // the Buffer folder setting while its drive is missing; empty while buffer_dir is it
+    Path projects_dir; // exports for other editors (projects.cpp); "" = <save_dir>\Projects
     Path play_dir;     // the Advanced editor's webcam copies (cam-*.mp4); the local folder unless moved elsewhere
     bool backup_on;       // keep a copy of clips in backup_dir (backup.cpp)
     Path backup_dir;      // another drive or a NAS folder; "" = none chosen

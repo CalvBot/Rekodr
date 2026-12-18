@@ -174,6 +174,7 @@ static bool render_restore(const LibItem &it)
         return false;
     }
     DeleteFileW(lib_render_note_path(it).s);
+    projects_media_moved(src, clip);
     log_line("render: %s is its original again", it.name);
     return true;
 }
@@ -204,6 +205,7 @@ static bool render_swap(const LibItem &it, const Path &made)
     } else if (path_exists(clip.s)) ok = MoveFileExW(made.s, clip.s, MOVEFILE_REPLACE_EXISTING) != 0;
     else ok = MoveFileExW(made.s, clip.s, 0) != 0;
     if (!ok) log_line("render: couldn't put %s's render in place (%d)", it.name, (int)GetLastError());
+    else if (!it.rendered) projects_media_moved(clip, src); // exports go on pointing at the original
     return ok;
 }
 

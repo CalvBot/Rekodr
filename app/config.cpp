@@ -1211,6 +1211,7 @@ static void config_set(Config *c, const char *key, char *value)
     if (!strcmp(key, "save_dir")) path(&c->save_dir);
     else if (!strcmp(key, "buffer_dir")) path(&c->buffer_dir);
     else if (!strcmp(key, "play_dir")) path(&c->play_dir);
+    else if (!strcmp(key, "projects_dir")) path(&c->projects_dir);
     else if (!strcmp(key, "discord_dir")) {
         path(&c->discord_dir);
         watch_tidy(c->discord_dir.s);
@@ -1648,6 +1649,7 @@ static void config_write(const Config &c, FILE *f)
     path("save_dir", c.save_dir);
     path("buffer_dir", c.buffer_want.s[0] ? c.buffer_want : c.buffer_dir);
     path("play_dir", c.play_dir);
+    if (c.projects_dir.s[0]) path("projects_dir", c.projects_dir);
     boolean("backup_on", c.backup_on);
     path("backup_dir", c.backup_dir);
     boolean("backup_sessions", c.backup_sessions);
