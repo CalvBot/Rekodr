@@ -83,6 +83,12 @@ struct UitSeen {
     i64 live_play;     // its playhead as drawn while live (no playhead put), 0 otherwise
     i64 drawn_at;      // now_us() when the Timeline drew
     u32 sharp;         // the Timeline's preview shows its full-resolution frame at rest: its width; 0 the small one
+    bool card_over;    // a Library card has the mouse
+    bool card_live;    // and shows its video playing
+    ImVec2 card_a, card_z; // that card's picture
+    void *card_srv;    // the card's picture drawn
+    u32 card_frames;   // the card's video: frames shown since it opened
+    f64 card_pos;      // and where it is, seconds
 };
 static UitSeen g_uit_seen, g_uit_seen_last;
 static f64     g_tl_sharp_ms_sum; // the Timeline's full-resolution frames at rest: their time, summed
@@ -1845,10 +1851,177 @@ static const UitStep UIT_LIB_PLAYER[] = {
     {UIT_END},
 };
 
+// A Library card's video with the mouse resting on it: held 5 s, then the mouse moved across the card (hover
+// scrubbing) and held 5 s again. Each frame drawn, the middle of the card's picture is read back from the window's
+// back buffer and counted black or not, with the video's frames and time. The card plays within 2 s, no frame is
+// black once its picture has shown, and its frames keep coming.
+static const i64 UIT_CARD_HOLD_US = 5000000, UIT_CARD_STILL_US = 250000;
+static const i32 UIT_CARD_PROBE = 16; // the square read back, pixels
+static struct {
+    bool        on;
+    const char *name;
+    i64         t0, first_t, new_t, longest_still; // now_us: the hold's start, its first picture, its last new frame
+    i32         draws, live, black, black_after;   // frames drawn; with the video; black; black after the first picture
+    i32         gone;                              // frames without the video once its first picture showed
+    i32         unheld; // frames whose picture drawn wasn't the one held from the decoder (play_render_begin)
+    u32         frames0, frames;                   // the video's frames shown at its first picture, and now
+    f64         pos0, pos;
+    ID3D11Texture2D *stage;
+} g_uit_card;
+static i32 g_uit_card_scrub_f;
+
+// The middle of the card's picture as drawn this frame: black (every channel at most 12) or not
+static bool uit_card_black(const UitSeen &s)
+{
+    ID3D11Resource *back = 0;
+    g_gpu.target->GetResource(&back);
+    ID3D11Texture2D *bt = 0;
+    back->QueryInterface(IID_PPV_ARGS(&bt));
+    D3D11_TEXTURE2D_DESC d;
+    bt->GetDesc(&d);
+    bt->Release();
+    if (!g_uit_card.stage) {
+        D3D11_TEXTURE2D_DESC sd = d;
+        sd.Width = sd.Height = UIT_CARD_PROBE;
+        sd.MipLevels = sd.ArraySize = 1;
+        sd.SampleDesc = {1, 0};
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.BindFlags = sd.MiscFlags = 0;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        g_gpu.device->CreateTexture2D(&sd, 0, &g_uit_card.stage);
+    }
+    i32 x = (i32)((s.card_a.x + s.card_z.x) / 2) - UIT_CARD_PROBE / 2;
+    i32 y = (i32)((s.card_a.y + s.card_z.y) / 2) - UIT_CARD_PROBE / 2;
+    x = ImClamp(x, 0, (i32)d.Width - UIT_CARD_PROBE), y = ImClamp(y, 0, (i32)d.Height - UIT_CARD_PROBE);
+    D3D11_BOX box = {(UINT)x, (UINT)y, 0, (UINT)(x + UIT_CARD_PROBE), (UINT)(y + UIT_CARD_PROBE), 1};
+    bool black = false;
+    if (g_uit_card.stage) {
+        g_gpu.context->CopySubresourceRegion(g_uit_card.stage, 0, 0, 0, 0, back, 0, &box);
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(g_gpu.context->Map(g_uit_card.stage, 0, D3D11_MAP_READ, 0, &m))) {
+            u8 most = 0;
+            for (i32 r = 0; r < UIT_CARD_PROBE; r++) {
+                const u8 *px = (const u8 *)m.pData + r * m.RowPitch;
+                for (i32 c = 0; c < UIT_CARD_PROBE * 4; c++)
+                    if (c % 4 != 3 && px[c] > most) most = px[c];
+            }
+            g_gpu.context->Unmap(g_uit_card.stage, 0);
+            black = most <= 12;
+        }
+    }
+    back->Release();
+    return black;
+}
+
+// After the window's drawing, before Present: the card's picture this frame, while a hold is measured
+static void uit_drawn()
+{
+    if (!g_uit.on || !g_uit_card.on) return;
+    g_uit_card.draws++;
+    const UitSeen &s = g_uit_seen;
+    if (s.card_over && !s.card_live && g_uit_card.first_t) g_uit_card.gone++;
+    if (!s.card_live) return;
+    i64 now = now_us();
+    g_uit_card.live++;
+    if (s.card_srv != (void *)g_app.library.hover.srv) g_uit_card.unheld++;
+    if (uit_card_black(s)) {
+        g_uit_card.black++;
+        if (g_uit_card.first_t) g_uit_card.black_after++;
+    } else if (!g_uit_card.first_t) {
+        g_uit_card.first_t = g_uit_card.new_t = now;
+        g_uit_card.frames0 = g_uit_card.frames = s.card_frames;
+        g_uit_card.pos0 = s.card_pos;
+    }
+    if (!g_uit_card.first_t) return;
+    if (s.card_frames != g_uit_card.frames) {
+        g_uit_card.longest_still = ImMax(g_uit_card.longest_still, now - g_uit_card.new_t);
+        g_uit_card.new_t = now;
+        g_uit_card.frames = s.card_frames;
+    }
+    g_uit_card.pos = s.card_pos;
+}
+
+static void uit_card_start(const char *name)
+{
+    g_uit_card = {};
+    g_uit_card.on = true;
+    g_uit_card.name = name;
+    g_uit_card.t0 = now_us();
+}
+static void uit_card_rest_start() { uit_card_start("resting"); }
+static void uit_card_scrubbed_start() { uit_card_start("after moving across"); }
+
+// A hold, the window drawing only the frames the app asks for; at its end, its numbers and checks
+static bool uit_card_held()
+{
+    i64 now = now_us(), end = g_uit_card.t0 + UIT_CARD_HOLD_US;
+    if (now < end) {
+        g_uit_free_due = end;
+        return false;
+    }
+    g_uit_free_due = 0;
+    g_uit_card.on = false;
+    gpu_release(g_uit_card.stage);
+    g_uit_card.stage = 0;
+    const auto &c = g_uit_card;
+    if (c.first_t) {
+        i64 still = ImMax(c.longest_still, now - c.new_t);
+        f64 s = (now - c.first_t) / 1e6;
+        log_line("uitest: card play %s: first picture %.0f ms after the mouse rested, %d frames drawn, %d with the "
+                 "video, %d black (%d after the first picture), %d without the video after it, %d not held from the decoder, %u video frames in %.1f s (%.1f a second), longest "
+                 "still %.0f ms, its time %.2f to %.2f s",
+                 c.name, (c.first_t - c.t0) / 1000.0, c.draws, c.live, c.black, c.black_after, c.gone, c.unheld, c.frames - c.frames0, s,
+                 (c.frames - c.frames0) / ImMax(s, 0.001), still / 1000.0, c.pos0, c.pos);
+        char what[128];
+        snprintf(what, sizeof what, "card play %s: the video shows within 2 s", c.name);
+        uit_check(c.first_t - c.t0 < 2000000, what);
+        snprintf(what, sizeof what, "card play %s: no black frame or drop-out once its picture shows", c.name);
+        uit_check(c.black_after == 0 && c.gone == 0, what);
+        snprintf(what, sizeof what, "card play %s: each picture drawn is the one held from its decoder", c.name);
+        uit_check(c.unheld == 0, what);
+        snprintf(what, sizeof what, "card play %s: its frames keep coming (none held over 250 ms)", c.name);
+        uit_check(still <= UIT_CARD_STILL_US && c.frames - c.frames0 >= 30 && c.pos > c.pos0 + 1, what);
+    } else {
+        log_line("uitest: card play %s: no picture: %d frames drawn, %d with the video, %d black", c.name, c.draws,
+                 c.live, c.black);
+        char what[128];
+        snprintf(what, sizeof what, "card play %s: the video shows within 2 s", c.name);
+        uit_check(false, what);
+    }
+    return true;
+}
+
+// The mouse across card 0, from a fifth of its width to seven tenths, over a second (60 frames)
+static bool uit_card_scrub()
+{
+    const UitTarget *t = uit_find("card 0");
+    if (!t) return false;
+    f32 k = g_uit_card_scrub_f++ / 60.f;
+    f32 x = t->a.x + (t->z.x - t->a.x) * (0.2f + 0.5f * ImMin(k, 1.f));
+    ImGui::GetIO().AddMousePosEvent(floorf(x), floorf((t->a.y + t->z.y) / 2));
+    if (k < 1) return false;
+    g_uit_card_scrub_f = 0;
+    return true;
+}
+
+static const UitStep UIT_CARD_PLAY[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_wheel("card 0", 0, 1, 0),
+    uit_do(uit_card_rest_start),
+    uit_wait(uit_card_held, "held 5 s with the mouse resting on a card", 8000),
+    uit_wait(uit_card_scrub, "the mouse moved across the card", 5000),
+    uit_do(uit_card_scrubbed_start),
+    uit_wait(uit_card_held, "held 5 s after moving across the card", 8000),
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
 } UIT_SCRIPTS[] = {
+    {"card-play", UIT_CARD_PLAY},
     {"video-style", UIT_VIDEO_STYLE},
     {"video-style-kept", UIT_VIDEO_STYLE_KEPT},
     {"live-edge", UIT_LIVE},

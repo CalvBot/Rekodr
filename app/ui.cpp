@@ -3584,6 +3584,7 @@ rendered:
         play_render_begin();
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         play_render_end();
+        uit_drawn();
     }
     {
         FRAME_PART("present");

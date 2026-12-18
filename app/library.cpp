@@ -2702,7 +2702,7 @@ static void lib_play_next(i32 dir)
 static void lib_rename_start(const LibItem &it, bool display_name = false);
 static void lib_folder_rename_start(i32 i);
 
-// After the screen is drawn: the card preview gets its next frame, and stops once no card has the mouse.
+// After the screen is drawn: the card preview stops once no card has the mouse.
 static void library_hover_end_frame()
 {
     Library &lib = g_app.library;
@@ -2710,7 +2710,6 @@ static void library_hover_end_frame()
         lib.hover_key = 0;
         player_close(&lib.hover);
     }
-    if (lib.hover.open) player_update(&lib.hover);
 }
 
 static char g_game_pick_typed[64]; // what the picker opens with
@@ -5565,11 +5564,20 @@ static void lib_card_picture(const LibItem &it, ImVec2 t0, ImVec2 t1, LibThumb *
                 player_open(&hp, lib_item_path(it), frac * it.info.duration, true, false);
             } else ui_wake(2);
         }
+        // Its next frame before it's drawn: the picture drawn is then the one held from its decoder while the window
+        // draws (play_render_begin), not one the decoder may already be writing the next frame into
+        if (hp.open) player_update(&hp);
         live = hp.open && hp.loaded && hp.frame_ready && hp.srv && !hp.paused && !hp.seeking;
+        g_uit_seen.card_over = true;
     }
     bool scrub = over && !live && lib_want_strip(it);
     if (live) {
         dl->AddImageRounded((ImTextureID)(intptr_t)hp.srv, t0, t1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, round);
+        g_uit_seen.card_live = true;
+        g_uit_seen.card_a = t0, g_uit_seen.card_z = t1;
+        g_uit_seen.card_srv = hp.srv;
+        g_uit_seen.card_frames = hp.frames;
+        g_uit_seen.card_pos = hp.pos;
     } else if (scrub) {
         i32 f = (i32)(frac * lib.strip_frames);
         f32 u0 = (f32)f / lib.strip_frames, u1 = (f32)(f + 1) / lib.strip_frames;
