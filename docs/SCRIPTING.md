@@ -9,32 +9,11 @@ plugin and lifelog's voice commands use the pipe.
 rekodr.exe save 30s
 ```
 
-If Rekodr is running, the command goes to it and `rekodr.exe` exits at once. If it isn't running, Rekodr starts and
-then runs the command. If only its recorder is running (the window's process crashed), `save` still goes to the
-recorder and is saved.
+If Rekodr is running, the command goes to it and `rekodr.exe` exits at once. Only `rekodr.exe` alone or
+`rekodr.exe open` starts Rekodr when it isn't running. If only its recorder is running (the window's process
+crashed), `save` still goes to the recorder and is saved.
 
-## Commands
-
-| Command | What it does |
-|---|---|
-| `save [<length>]` | Saves the last `<length>` as a clip: `30s`, `2m`, `1h`, or plain seconds. 30 s if left out. |
-| `save <from> <to>` | Saves an exact stretch as a clip. Times are Unix seconds and may have a fraction. |
-| `session <from> <to>` | Saves an exact stretch as a session. |
-| `session-save <id>` | Saves an unsaved session, as its Save button does. Its id is in the log. |
-| `pause`, `resume`, `toggle` | Stops or starts recording. |
-| `mark [<colour>] [<note>]` | Puts a marker at this moment. Colours: red, orange, yellow, green, blue, purple. |
-| `mark ask` | Puts a marker and asks for its colour and note. |
-| `link [<host>] <path>` | Shares a file as a link: to `bucket` or a named uploader, or wherever Share would send it. |
-| `open` | Shows the Library. |
-| `timeline` | Shows the timeline. |
-| `quick` | Shows the timeline with the last 30 s picked. |
-| `options` | Shows Options. |
-| `show <page>` | Shows a page: `clips`, `sessions`, `player`, `timeline`, `help`, or an Options tab (`apps`, `recording`, `hotkeys`, `integrations`, `auto-markers`, `general`). |
-| `edit <path>` | Opens a saved file in the editor. |
-| `folder` | Opens this year's clips folder. |
-| `dev [off]` | Turns the detailed log on or off. |
-| `sign-out` | Signs out of Cloudflare, as Options' Sign out does: deletes Rekodr's key there, ends the sign-in and forgets the account on this PC. |
-| `quit` | Quits Rekodr. |
+The commands are listed in the [README](../README.md#commands).
 
 ## The pipe
 

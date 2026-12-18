@@ -12,87 +12,91 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 [<img src="https://discord.com/api/guilds/1575899783829262406/widget.png?style=shield" alt="Discord">](https://discord.gg/Usjkpcv2tK)
 
 ## What it does
-- **Hours of replay.** Because the buffer is kept on disk rather than in memory, it holds hours, not minutes.
-- **Every app's sound on its own track.** Game, voice chat and music stay separate, to mix or mute later.
-- **Clips and sessions.** Alt+F6 (or a Stream Deck key) saves the last stretch as a clip, and whole game
-  sessions are kept to look back through.
-- **Editor.** Quick cuts, or an advanced editor with tracks. Edits never change the original. Another video editor
-  can open a clip with the edit, or take the edit as XML with its markers.
-- **Share.** One click gives a file sized to fit, or a link to a clip page on your own free Cloudflare account,
-  or to a ShareX uploader. Share raw file sends a clip or session as it is, straight from your PC to another
-  player, with a PIN.
-- **Auto markers.** Kills and other moments in Counter-Strike 2, Dota 2, League of Legends, Rocket League and more
-  are marked as they happen.
-- **Clean mic.** Clean cuts low rumble from your voice, then DeepFilterNet removes the background noise.
+- **Hours of replay.** The buffer is kept on disk, so it holds hours, not minutes.
+- **Each app's sound on its own track.** Game, voice chat and music stay separate.
+- **Clips and sessions.** Alt+F6 saves the last 30 seconds as a clip. Each time you play a game, the whole session is kept to look
+  back through.
+- **Editor.** Quick cuts, or an advanced editor with tracks. The original is never changed.
+- **Share.** A file sized to fit, a link on your own free Cloudflare account or a ShareX uploader, or the raw file
+  straight from your PC with a PIN.
+- **Auto markers.** Kills and other moments in Counter-Strike 2, Dota 2, League of Legends, Rocket League and more.
+- **Clean mic.** Background noise is taken out of your voice with DeepFilterNet.
 - **Free.** Every feature, for everyone.
 
-Game names and art come from Rekodr's own service. With it turned off, names come from Discord's public list of
-games and art from SteamGridDB with your own key.
-
 ## Install
-Run `rekodr-setup.exe`. It installs for your Windows account only, with no admin prompt, and starts with
-Windows. The installer isn't signed yet, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
+Run `rekodr-setup.exe`. It installs for your Windows account only, with no admin prompt, and starts with Windows.
+The installer isn't signed yet, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
 
-Rekodr updates itself. It checks each new version's signature and asks before restarting into it, and if a new
-version crashes in its first minute, it goes back to the one before. Uninstall it from Windows Settings > Apps.
+Rekodr updates itself. If a new version crashes in its first minute, it goes back to the one before. It needs
+Windows 10 or 11.
 
-It needs Windows 10 or 11. FFmpeg's libraries (GPL) come with it.
+To start again from nothing, uninstall it from Windows Settings > Apps and tick **Also remove my settings**. Clips
+and sessions are never deleted. Your Cloudflare bucket and clip pages stay; remove them first with **Options >
+Integrations > Storage > Cloudflare > Advanced > Remove Rekodr from Cloudflare**.
 
-## Clean reinstall
-**Options > General > Startup > Reset all settings** clears the settings, the app list, saved keys and caches. If
-Rekodr was running, it starts again at its first-run setup. Clips, sessions, footage, the replay buffer and your privacy
-choices (Send crash reports, Send usage stats) stay.
+## Stream Deck
+**Options > Integrations > Stream Deck > Install keys** adds three keys to Stream Deck:
 
-To start from nothing, uninstall Rekodr and tick **Also remove my settings**. That clears the same things, the
-privacy choices too, and also removes the Stream Deck plugin. The uninstaller never deletes clips, sessions or
-footage. It deletes the replay buffer and old buffer folders unless you tick **Keep the replay buffer**. Then run
-`rekodr-setup.exe` again.
+| Key | Press | Setting |
+|---|---|---|
+| Save clip | Saves the last stretch of the buffer. The key shows SAVING, then a tick or a cross. | Length: `30s`, `2m`, `1h` |
+| Recording | Pauses or resumes recording. The key shows REC and how much the buffer holds, or PAUSED, SLOW PC, BACKUP FAILED or NO VIDEO. | |
+| Open Rekodr | Opens the window. | Screen: Clips, Timeline or Options |
 
-On Cloudflare, both only drop this PC's upload key: your bucket, its clips and the clip pages' Worker stay there.
-**Options > Integrations > Storage > Cloudflare > Advanced > Remove Rekodr from Cloudflare** removes them; do it
-before a reset or uninstall.
+While Rekodr isn't running the keys show OFFLINE, and a press starts it.
 
-## Building
-You need:
-- Windows 10 or 11, x64
-- Visual Studio 2022, Community or the Build Tools alone, with the C++ desktop workload: the MSVC v143 x64/x86
-  build tools and a Windows 11 SDK (Rekodr is built with 10.0.26100)
+## Commands
+`rekodr.exe <command>` sends a command to the running Rekodr. `rekodr.exe` alone, or `rekodr.exe open`, also
+starts it when it isn't running; other commands need it running. Hotkeys (Options > Hotkeys) and the Stream Deck
+keys use the same commands.
 
-Nothing else: no CMake, no package manager. Dear ImGui and the Zstandard decoder are vendored in `app\vendor`. From any prompt:
-```
-app\build.bat           # optimised build: app\build\rekodr.exe
-app\build.bat debug     # debug build, same place
-app\test.bat            # builds app\build\tests.exe and runs the tests
-```
-`build.bat` finds Visual Studio by itself with vswhere. `build.bat release` also writes the installer and
-its update signature to `dist\`; it needs the maintainer's release key.
+| Command | What it does |
+|---|---|
+| `save [<length>]` | Saves the last `<length>` as a clip: `30s`, `2m`, `1h`, or seconds. 30 s if left out. |
+| `save <from> <to>` | Saves an exact stretch as a clip. Times are Unix seconds. |
+| `session <from> <to>` | Saves an exact stretch as a session. |
+| `session-save <id>` | Saves an unsaved session. Its id is in the log. |
+| `pause`, `resume`, `toggle` | Stops, starts or switches recording. |
+| `mark [<colour>] [<note>]` | Puts a marker at this moment. Colours: red, orange, yellow, green, blue, purple. |
+| `mark ask` | Puts a marker and asks for its colour and note. |
+| `share <path>` | Shares a file as the Share button would. |
+| `link [<host>] <path>` | Shares a file as a link: to `bucket` (your Cloudflare bucket), to an uploader by name, or where Share would send it. |
+| `open` | Shows the clips. |
+| `timeline` | Shows the timeline. |
+| `quick` | Shows the timeline with the last 30 s picked. |
+| `options` | Shows Options. |
+| `show <page>` | Shows a page: `clips`, `sessions`, `player`, `timeline`, `help`, or an Options tab (`apps`, `recording`, `hotkeys`, `integrations`, `auto-markers`, `general`). |
+| `edit <path>` | Opens a file in the editor. |
+| `open-in <name>` | Opens the editor's clip in another video editor, by the start of its name. |
+| `folder` | Opens this year's clips folder. |
+| `streamdeck-install` | Installs the Stream Deck keys. |
+| `gsi-dump` | For ten minutes, keeps the game data that auto markers read, in `gsi-dump.txt`. |
+| `dev [off]` | Turns the detailed log on or off. |
+| `sign-out` | Signs out of Cloudflare and deletes the upload key Rekodr made there. |
+| `quit` | Quits Rekodr. |
 
-Rekodr records and saves with FFmpeg's libraries, as DLLs beside the exe. The build fetches the pinned bundle
-(`app\ffmpeg-fetch.ps1`, built in CalvBot/rekodr-deps) into `app\deps\ffmpeg`. Some tests also run an ffmpeg.exe from
-the PATH or winget to make their footage, and are skipped without one.
-
-The whole program is one translation unit, `app\rekodr.cpp`, which includes every other file in `app\`. Dear ImGui
-and Zstandard are built apart, once, into `vendor.obj` (`app\vendor.cpp`), which builds keep until a vendor file or
-build script changes. With `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps everything under
-that folder, which is handy for trying a build next to the installed one. [docs/SPEC.md](docs/SPEC.md) describes
-what Rekodr does and how it is built.
-
-## Commands and Stream Deck
-`rekodr.exe <command>` passes a command (`save 30s`, `mark`, `toggle`, `open`, `quit`) to the running copy.
-Programs on the same PC can send the same commands over a named pipe.
-[docs/SCRIPTING.md](docs/SCRIPTING.md) lists them.
-
-`streamdeck\dev.calvbot.rekodr.sdPlugin` is a Stream Deck plugin with keys that save a clip, turn recording on
-and off, and open the window. `node streamdeck\pack.mjs` builds it.
+Other programs on the same PC can send these commands over the named pipe `\\.\pipe\rekodr` and get Rekodr's
+state and each save's result back. [docs/SCRIPTING.md](docs/SCRIPTING.md) explains how.
 
 ## Files
-Settings are kept in `%APPDATA%\Rekodr`. The log, crash dumps and the game art cache are in
-`%LOCALAPPDATA%\Rekodr`. Clips and sessions are saved in `<Videos>\Rekodr` unless Options says otherwise.
+Settings are in `%APPDATA%\Rekodr`. The log, crash dumps and the game art cache are in `%LOCALAPPDATA%\Rekodr`.
+Clips and sessions are saved in `<Videos>\Rekodr` unless Options says otherwise.
 
 ## Privacy
-Rekodr sends only what its Privacy switches allow, and the setup asks about each of them.
-[PRIVACY.md](PRIVACY.md) says what is sent, where, how long it is kept and how to turn it off. The setup shows the same
-text.
+Rekodr sends only what its Privacy switches allow, and the setup asks about each one. [PRIVACY.md](PRIVACY.md) says
+what is sent, where, how long it is kept and how to turn it off.
+
+## Building
+You need Windows 10 or 11 (x64) and Visual Studio 2022 (Community or the Build Tools) with the C++ desktop
+workload and a Windows 11 SDK. Nothing else: Dear ImGui and Zstandard are in `app\vendor`, and the build fetches
+FFmpeg's libraries.
+```
+app\build.bat           # app\build\rekodr.exe
+app\build.bat debug     # debug build
+app\test.bat            # builds and runs the tests
+```
+With `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps everything in that folder.
+`node streamdeck\pack.mjs` builds the Stream Deck plugin. [docs/SPEC.md](docs/SPEC.md) describes how Rekodr works.
 
 ## Code signing policy
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
@@ -106,7 +110,6 @@ Releases are built by GitHub Actions from this repository ([release.yml](.github
 The privacy policy is [PRIVACY.md](PRIVACY.md).
 
 ## Licence
-Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). Dear ImGui (MIT),
-zstd (BSD) and the Onest typeface (SIL OFL 1.1) are included under their own licences, which are kept beside them.
-DeepFilterNet (MIT or Apache-2.0), which cleans the mic, and the Rust crates built into it come with their licences in
-the install's `deepfilter\` folder.
+Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). FFmpeg's libraries
+(GPL), Dear ImGui (MIT), zstd (BSD), the Onest typeface (SIL OFL 1.1) and DeepFilterNet (MIT or Apache-2.0) come
+with their own licences, kept beside them.
