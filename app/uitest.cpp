@@ -1950,7 +1950,7 @@ static bool uit_card_black(const UitSeen &s)
 }
 
 // After the window's drawing, before Present: the card's picture this frame, while a hold is measured
-static void uit_drawn()
+static void uit_drawn_card()
 {
     if (!g_uit.on || !g_uit_card.on) return;
     g_uit_card.draws++;
@@ -2050,6 +2050,9 @@ static const UitStep UIT_CARD_PLAY[] = {
     uit_wait(uit_card_scrub, "the mouse moved across the card", 5000),
     uit_do(uit_card_scrubbed_start),
     uit_wait(uit_card_held, "held 5 s after moving across the card", 8000),
+    {UIT_END},
+};
+
 // The Library player's arrows and seek bar, on the middle card so both arrows show: the arrows near the area's
 // edges while the mouse moves, gone after 2 s still and back when it moves, gone while zoomed in; hovering the seek
 // bar shows that moment, and a click there jumps to it. Each state held 2 s for shots.
@@ -2108,6 +2111,9 @@ static const UitStep UIT_LIB_SEEK_NAV[] = {
     uit_click("seek"),
     uit_wait(uit_seek_landed, "a click on the seek bar jumps there", 5000),
     uit_wait(uit_held, "held after the jump", 5000),
+    {UIT_END},
+};
+
 // Play's glow (play_pulse) on the Timeline's playhead and the Library player's knob, read back from what's drawn.
 // The frame before Space is the baseline; from the press, every frame for UIT_PULSE_US is read around the playhead
 // or knob (g_uit_seen.pulse_at): glow pixels are the baseline's tinted toward the accent, in a band beside
@@ -2237,8 +2243,8 @@ static i32 uit_pulse_count(const u32 *cur, const i32 cc[2], const u32 *base, con
     return count;
 }
 
-// After each frame is drawn, before it's shown
-static void uit_drawn()
+// After each frame is drawn, before it's shown: Play's glow
+static void uit_drawn_pulse()
 {
     if (!g_uit.on || !g_uit_pulse.stage || g_uit_pulse.stage == 4 || g_uit_seen.pulse_r <= 0) return;
     if (g_uit_pulse.stage == 1) {
@@ -2267,6 +2273,13 @@ static void uit_drawn()
     char name[16];
     snprintf(name, sizeof name, "%03d", g_uit_pulse.ms[i]);
     uit_pulse_png(name, g_uit_pulse.cur);
+}
+
+// After the window's drawing, before Present
+static void uit_drawn()
+{
+    uit_drawn_card();
+    uit_drawn_pulse();
 }
 
 static void uit_pulse_arm(const char *where, bool knob)
