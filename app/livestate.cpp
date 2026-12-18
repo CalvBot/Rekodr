@@ -1,4 +1,4 @@
-// The dev window's state (app\live.ps1). With REKODR_LIVE set, a test copy (REKODR_HOME) writes what's on screen to
+// The dev window's state (live.ps1). With REKODR_LIVE set, a test copy (REKODR_HOME) writes what's on screen to
 // <home>\local\live.txt as it changes and when it quits, and opens the same way from it, so a copy restarted on a new
 // build is where the last one was: the window's place and size, the screen, Options' tab and lists, the Library's
 // filters, scroll and player, the Timeline's view, In, Out, playhead and muted rows, the editor's file, view and

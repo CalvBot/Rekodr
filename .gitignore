@@ -1,11 +1,7 @@
 /app/build
 /streamdeck/build
 /dist
-/plans
-/ASSISTANT.md
 /.vscode
-/dev
 /app/deps
 /build
 *.pdb
-research/

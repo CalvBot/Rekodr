@@ -8,8 +8,8 @@
 //   mode>|<bitrate>|<fps>|<rate control>|<cq>|<preset>|<height>|<window>|<clip saved>|<mic>|<save height>" a known
 //   game or an app with settings of its own, "n <count>" how many apps are known, "s <name> <value>" the state
 // The keys, tokens and accounts (setup_secret) aren't in it at all, not even as set; the names SETUP_NAMES lists
-// only say <set>; every other value goes through scrub_text. ASCII only. tools/codeview.py reads one, with SETUP_KEYS
-// from this file; the app only makes them.
+// only say <set>; every other value goes through scrub_text. ASCII only. codeview.py (in rekodr-dev) reads
+// one, with SETUP_KEYS from this file; the app only makes them.
 
 static const u8 SETUP_SCHEMA = 1;
 static const i32 SETUP_CODE_FITS = 2000; // one Discord message

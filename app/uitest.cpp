@@ -1,8 +1,8 @@
 // Scripted UI tests, in a test copy (REKODR_HOME) only. `rekodr.exe uitest <script>` runs a script in the running
 // copy: it moves and clicks the copy's own mouse through ImGui's input queue (the real mouse and keyboard are never
 // used, and the window needn't have focus), waits for what should follow, and logs each check as
-// "uitest: ok <what>" or "uitest: FAIL <what>", then "uitest: done <script>: <n> ok, <m> failed". uitest.ps1 starts a
-// copy over a copy of the buffer, runs the scripts and reads the log.
+// "uitest: ok <what>" or "uitest: FAIL <what>", then "uitest: done <script>: <n> ok, <m> failed". uitest.ps1
+// (in rekodr-dev) starts a copy over a copy of the buffer, runs the scripts and reads the log.
 //
 // The drawing code names what a script clicks (uit_target, uit_item: the kit's buttons, switches, pills and menu
 // items by their labels, the list rows by their names, the Library's cards as "card 0", "card 1"... in the order

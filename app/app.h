@@ -496,7 +496,7 @@ struct Ui {
     i64    frame_due;   // now_us() when a playing video's next frame is due: draw then; 0 = none
 };
 
-// livestate.cpp: the dev window (app\live.ps1, REKODR_LIVE) opens where the last one was
+// livestate.cpp: the dev window (live.ps1 in rekodr-dev, REKODR_LIVE) opens where the last one was
 static void live_load();
 static bool live_main();
 static void live_place(const RECT &work, i32 *x, i32 *y, i32 *w, i32 *h);

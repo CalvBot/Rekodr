@@ -744,7 +744,8 @@ static bool rightmost_monitor(RECT *work, HMONITOR *mon)
 }
 
 // The work area of the main monitor, the one games run on: the fastest (highest refresh rate), then Windows' primary,
-// then the largest. Windows' primary isn't always the gaming monitor. looklib.ps1's [LookScreen]::Main picks the same.
+// then the largest. Windows' primary isn't always the gaming monitor. [LookScreen]::Main in rekodr-dev's looklib.ps1
+// picks the same.
 static bool main_monitor(RECT *work, HMONITOR *mon)
 {
     struct Best { RECT work; HMONITOR mon; u64 score; } best = {{}, 0, 0};
