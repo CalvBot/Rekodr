@@ -197,7 +197,7 @@ static bool r2_rm_save(const R2Conf &c, const Path &dir)
         }
         u32 s = r2_send(c, "GET", w[i].key, "", R2Body{}, 0, 0, 0, 0, 0, 0, 0, f);
         CloseHandle(f);
-        if (r2_ok(s) && MoveFileExW(part.s, to.s, MOVEFILE_REPLACE_EXISTING)) continue;
+        if (r2_ok(s) && replace_file(part.s, to.s)) continue;
         DeleteFileW(part.s);
         if (s != 404) ok = r2_rm_stop(s, 0, "saving the clips"); // 404: gone from the bucket, nothing to save
     }

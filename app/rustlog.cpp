@@ -479,7 +479,7 @@ static bool rust_cfg_write(const wchar_t *path, const char *text)
     size_t n = strlen(text);
     bool ok = fwrite(text, 1, n, f) == n;
     ok &= fclose(f) == 0;
-    ok = ok && MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING);
+    ok = ok && replace_file(tmp, path);
     if (!ok) DeleteFileW(tmp);
     return ok;
 }

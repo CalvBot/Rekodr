@@ -848,7 +848,7 @@ static void parts_note(const Path &part, bool add)
         out[n] = 0;
         Path tmp = path_join(g_app.paths.local_dir, L"parts.txt.tmp");
         if (!n) DeleteFileW(list.s);
-        else if (!write_whole_file(tmp.s, out) || !MoveFileExW(tmp.s, list.s, MOVEFILE_REPLACE_EXISTING)) {
+        else if (!write_whole_file(tmp.s, out) || !replace_file(tmp.s, list.s)) {
             DeleteFileW(tmp.s);
             log_line("save: couldn't note %s in parts.txt", p8);
         }
@@ -4013,7 +4013,7 @@ static void pending_write()
     bool ok = o && fwrite(&size, sizeof size, 1, o) == 1 &&
               fwrite(g_pending, sizeof g_pending[0], g_pending_count, o) == (size_t)g_pending_count;
     if (o && fclose(o)) ok = false;
-    if (!ok || !MoveFileExW(tmp.s, f.s, MOVEFILE_REPLACE_EXISTING)) {
+    if (!ok || !replace_file(tmp.s, f.s)) {
         DeleteFileW(tmp.s);
         log_line("save: couldn't note the saves under way (%d)", (int)GetLastError());
     }

@@ -233,7 +233,7 @@ static u32 http_get(const wchar_t *host, const wchar_t *path, const wchar_t *hea
     bool ok = answer == 200;
     if (got.f) fclose(got.f);
     if (file) {
-        if (ok) ok = MoveFileExW(part.s, file->s, MOVEFILE_REPLACE_EXISTING) != 0;
+        if (ok) ok = replace_file(part.s, file->s);
         else DeleteFileW(part.s);
     }
     if (body && ok) {
@@ -458,7 +458,7 @@ static i32 gamedb_convert(const Path &json, const Path &tsv)
     free(text);
     bool ok = out && !ferror(out);
     if (out) fclose(out);
-    if (ok && count > 1000) MoveFileExW(part.s, tsv.s, MOVEFILE_REPLACE_EXISTING); // fewer isn't the list
+    if (ok && count > 1000) replace_file(part.s, tsv.s); // fewer isn't the list
     else DeleteFileW(part.s);
     return ok ? count : 0;
 }
@@ -1922,7 +1922,7 @@ static u32 http_get_url(const char *url, const Path &out)
     wcsncat(got.s, L".new", MAX_PATH - wcslen(got.s) - 1);
     u32 status = http_get(whost, wpath, L"", &got);
     if (status == 200 && !is_image_file(got)) status = 415;
-    if (status != 200 || !MoveFileExW(got.s, out.s, MOVEFILE_REPLACE_EXISTING)) {
+    if (status != 200 || !replace_file(got.s, out.s)) {
         DeleteFileW(got.s);
         return status == 200 ? 0 : status;
     }
@@ -1947,7 +1947,7 @@ static bool write_whole(const Path &file, const char *text, i64 len)
     if (!f) return false;
     bool ok = fwrite(text, 1, (size_t)len, f) == (size_t)len;
     ok &= fclose(f) == 0;
-    if (ok) ok = MoveFileExW(part.s, file.s, MOVEFILE_REPLACE_EXISTING) != 0;
+    if (ok) ok = replace_file(part.s, file.s);
     if (!ok) DeleteFileW(part.s);
     return ok;
 }

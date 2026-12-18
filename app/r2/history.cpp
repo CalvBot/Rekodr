@@ -221,7 +221,7 @@ static void r2_keys_note(const Path &file, const char *key, bool add)
             bool ok = f != 0;
             for (i32 i = 0; f && i < n; i++) ok = fprintf(f, "%s\n", keys[i]) > 0 && ok;
             if (f && fclose(f)) ok = false;
-            if (!ok || !MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) {
+            if (!ok || !replace_file(tmp.s, file.s)) {
                 DeleteFileW(tmp.s);
                 log_line("r2: couldn't note %s in %ls", key, wcsrchr(file.s, L'\\') + 1);
             }

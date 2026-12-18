@@ -166,7 +166,7 @@ static void session_write_record(Session *s)
     fprintf(f, "footage_start_us = %lld\nfootage_end_us = %lld\n", (long long)foot_from, (long long)foot_to);
     fprintf(f, "video = %s\n", s->video);
     if (s->display_name[0]) fprintf(f, "display_name = %s\n", s->display_name);
-    bool ok = fclose(f) == 0 && MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING);
+    bool ok = fclose(f) == 0 && replace_file(tmp.s, file.s);
     if (!ok) {
         log_line("session %u: couldn't write its record %s (%d)", s->id, rel, (int)GetLastError());
         return;
@@ -589,7 +589,7 @@ static DWORD WINAPI sessions_writer_main(void *)
             FILE *f = _wfopen(tmp.s, L"wb");
             bool ok = f && fwrite(text, 1, len, f) == (size_t)len;
             if (f) ok = fclose(f) == 0 && ok;
-            ok = ok && MoveFileExW(tmp.s, g_ses_writer.file.s, MOVEFILE_REPLACE_EXISTING);
+            ok = ok && replace_file(tmp.s, g_ses_writer.file.s);
             if (!ok) log_line("sessions: couldn't save sessions.txt (%d)", (int)GetLastError());
             free(text);
         }

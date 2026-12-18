@@ -18139,6 +18139,58 @@ TEST(test_install_old_files_delete)
     install_delete_now(out.s);
 }
 
+// A save over a file another program holds open for a moment (a virus scanner reading it) waits for it and lands;
+// one held past the wait fails, leaves the old file as it was and no .tmp behind.
+TEST(test_replace_held)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-held-%lu", temp, GetCurrentProcessId());
+    install_delete_now(dir.s);
+    CreateDirectoryW(dir.s, 0);
+    Path file = path_join(dir, L"games.txt");
+    put_file(file, "old\n");
+    auto hold = [&]() { return CreateFileW(file.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0); };
+
+    // Let go after 150 ms: the save waits for it
+    HANDLE h = hold();
+    T(h != INVALID_HANDLE_VALUE);
+    HANDLE th = CreateThread(0, 0, [](void *p) -> DWORD {
+        Sleep(150);
+        CloseHandle((HANDLE)p);
+        return 0;
+    }, h, 0, 0);
+    T(write_whole(file, "new\n", 4));
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    T(file_is(file, "new\n", 4));
+
+    // Held throughout: false with the move's error, the old file kept, the .tmp gone
+    h = hold();
+    Path tmp = file_new_tmp(file);
+    put_file(tmp, "newer\n");
+    T(!replace_file(tmp.s, file.s));
+    DWORD e = GetLastError();
+    T(e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION);
+    T(GetFileAttributesW(tmp.s) == INVALID_FILE_ATTRIBUTES);
+    T(file_is(file, "new\n", 4));
+
+    // A link list noted while held keeps what it listed
+    Path keys = path_join(dir, L"links-coming.txt");
+    put_file(keys, "a1\n");
+    CloseHandle(h);
+    file = keys;
+    h = hold();
+    r2_keys_note(keys, "b2", true);
+    CloseHandle(h);
+    static char got[4][R2_KEY_MAX];
+    T(r2_keys_list(keys, got, 4) == 1 && !strcmp(got[0], "a1"));
+    r2_keys_note(keys, "b2", true);
+    T(r2_keys_list(keys, got, 4) == 2 && !strcmp(got[1], "b2"));
+    install_delete_now(dir.s);
+}
+
 // The setup's payload unpacks into a version folder: big files compressed, small ones stored, subfolders made; a
 // setup without one, a damaged one or a name leaving the folder unpacks nothing. Version folders are tidied.
 TEST(test_setup_payload)
@@ -18179,14 +18231,18 @@ TEST(test_setup_payload)
     CloseHandle(h);
 
     char err[512] = {};
-    T(setup_unpack(setup.s, dir.s, "0.4.0", err, sizeof err));
+    bool unpacked = setup_unpack(setup.s, dir.s, "0.4.0", err, sizeof err);
+    if (!unpacked) printf("setup_unpack: %s\n", err);
+    T(unpacked);
     Path v = path_join(dir, L"0.4.0");
     T(file_is(path_join(v, L"avcodec-63.dll"), big, sizeof big));
     T(file_is(path_join(v, L"streamdeck\\dev.calvbot.rekodr.sdPlugin\\manifest.json"), json, sizeof json - 1));
     T(GetFileAttributesW(path_join(dir, L"0.4.0.part").s) == INVALID_FILE_ATTRIBUTES);
     // Again over the same version: replaced, not added to
     put_file(path_join(v, L"stale.txt"), "x");
-    T(setup_unpack(setup.s, dir.s, "0.4.0", err, sizeof err));
+    unpacked = setup_unpack(setup.s, dir.s, "0.4.0", err, sizeof err);
+    if (!unpacked) printf("setup_unpack: %s\n", err);
+    T(unpacked);
     T(GetFileAttributesW(path_join(v, L"stale.txt").s) == INVALID_FILE_ATTRIBUTES);
 
     T(!setup_unpack(bare.s, dir.s, "0.4.1", err, sizeof err) && strstr(err, "no FFmpeg"));

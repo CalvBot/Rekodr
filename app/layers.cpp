@@ -262,7 +262,7 @@ static void layer_write_file(const LayerWrite &w)
     if (!f) { log_line("layers: couldn't write %s (%d)", w.name, (int)GetLastError()); return; }
     fwrite(w.text, 1, w.len, f);
     fclose(f);
-    if (w.how == LW_REPLACE && !MoveFileExW(tmp.s, w.file.s, MOVEFILE_REPLACE_EXISTING))
+    if (w.how == LW_REPLACE && !replace_file(tmp.s, w.file.s))
         log_line("layers: couldn't replace %s (%d)", w.name, (int)GetLastError());
 }
 
@@ -917,7 +917,7 @@ static bool layers_write(const Path &file, const LayerSet &set, const Piece *pie
         }
     }
     fclose(f);
-    return MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING) != 0;
+    return replace_file(tmp.s, file.s);
 }
 
 // A layers file as it is written: its samples on the wall clock, into a set of their own (layer_set_free), and its

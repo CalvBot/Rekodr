@@ -86,7 +86,7 @@ static void bm_known_write(const Path *dirs, i32 n)
         wide_to_utf8(dirs[i].s, a, sizeof a);
         fprintf(f, "%s\n", a);
     }
-    if (fclose(f) == 0) MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING);
+    if (fclose(f) == 0) replace_file(tmp.s, file.s);
 }
 
 static void bm_known_add(const Path &dir)
@@ -390,7 +390,7 @@ static bool bm_copy_one(const wchar_t *rel, i64 size, void *ctx)
     BOOL ok = CopyFileExW(src.s, part.s, bm_progress, &last, (BOOL *)&c->m->cancel, 0);
     DWORD err = ok ? 0 : GetLastError();
     if (ok && bm_size_of(src.s) == bm_size_of(part.s)) {
-        if (MoveFileExW(part.s, dst.s, MOVEFILE_REPLACE_EXISTING)) return true;
+        if (replace_file(part.s, dst.s)) return true;
         err = GetLastError();
         ok = false;
     }

@@ -243,6 +243,23 @@ static Path file_new_tmp(const Path &path)
     return tmp;
 }
 
+// Moves the finished `from` over `to`. A `to` another program holds open for a moment (a virus scanner or the
+// search indexer reading a file just written) is tried again for up to half a second. If it still can't, `from` is
+// deleted and the old `to` stays, with the move's error left for GetLastError.
+static bool replace_file(const wchar_t *from, const wchar_t *to)
+{
+    DWORD e = 0;
+    for (i32 i = 0;; i++) {
+        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return true;
+        e = GetLastError();
+        if (i == 20 || (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION)) break;
+        Sleep(25);
+    }
+    DeleteFileW(from);
+    SetLastError(e);
+    return false;
+}
+
 static FILE *file_new(const Path &path)
 {
     FILE *f = _wfopen(file_new_tmp(path).s, L"wb");
@@ -253,7 +270,7 @@ static FILE *file_new(const Path &path)
 static bool file_new_done(FILE *f, const Path &path)
 {
     Path tmp = file_new_tmp(path);
-    bool ok = fclose(f) == 0 && MoveFileExW(tmp.s, path.s, MOVEFILE_REPLACE_EXISTING);
+    bool ok = fclose(f) == 0 && replace_file(tmp.s, path.s);
     if (!ok) {
         log_line("couldn't save %ls (%d)", wcsrchr(path.s, L'\\') ? wcsrchr(path.s, L'\\') + 1 : path.s, (int)GetLastError());
         DeleteFileW(tmp.s);
@@ -444,20 +461,6 @@ static bool write_whole_file(const wchar_t *path, const char *text)
     return ok && written == strlen(text);
 }
 
-// Moves the finished `from` over `to`. A `to` another program holds open for a moment (a virus scanner or the
-// search indexer reading a file just written) is tried again for up to half a second. If it still can't, `from` is
-// deleted and the old `to` stays.
-static bool replace_file(const wchar_t *from, const wchar_t *to)
-{
-    for (i32 i = 0;; i++) {
-        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return true;
-        DWORD e = GetLastError();
-        if (i == 20 || (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION)) break;
-        Sleep(25);
-    }
-    DeleteFileW(from);
-    return false;
-}
 
 static const char *const MONTH_NAMES[] = {"January", "February", "March", "April", "May", "June", "July", "August",
                                           "September", "October", "November", "December"};

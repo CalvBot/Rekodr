@@ -732,7 +732,7 @@ static void art_grey_write(const Path &cache, const u8 *pic, i32 w, i32 h)
     ArtFileHead head = {ART_MAGIC, art_look_key(), (u16)w, (u16)h};
     bool ok = fwrite(&head, sizeof head, 1, f) == 1 && fwrite(pic, (size_t)ART_PLANES * w * h, 1, f) == 1;
     ok &= fclose(f) == 0;
-    if (!ok || !MoveFileExW(tmp.s, cache.s, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp.s);
+    if (!ok || !replace_file(tmp.s, cache.s)) DeleteFileW(tmp.s);
 }
 
 // The picture for an art file: the cached one, else made from the art and cached. Worker thread.

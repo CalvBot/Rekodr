@@ -1642,7 +1642,7 @@ static void cap_list_dead_tail(const Path &video_dir, const wchar_t *new_run)
         if (had && out[had - 1] != '\n') out[had++] = '\n';
         snprintf(out + had, 128, "%s,%.6f,%.6f\n", n8, start, end);
         Path tmp = path_join(run_dir, L"list.csv.tmp");
-        if (write_whole_file(tmp.s, out) && MoveFileExW(tmp.s, list.s, MOVEFILE_REPLACE_EXISTING))
+        if (write_whole_file(tmp.s, out) && replace_file(tmp.s, list.s))
             log_line("recorder: %ls\\%s, left unlisted by a crash, listed: %.3f to %.3f s", newest, n8, start, end);
         else
             DeleteFileW(tmp.s);
@@ -1676,7 +1676,7 @@ static bool cap_drop_one_frame_tail(const Path &run_dir)
         DWORD written = 0;
         bool ok = f != INVALID_HANDLE_VALUE && WriteFile(f, text, (DWORD)at, &written, 0) && written == at;
         if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-        if (ok && MoveFileExW(tmp.s, list.s, MOVEFILE_REPLACE_EXISTING)) {
+        if (ok && replace_file(tmp.s, list.s)) {
             wchar_t wname[64];
             utf8_to_wide(last.name, wname, COUNT(wname));
             DeleteFileW(path_join(run_dir, wname).s);

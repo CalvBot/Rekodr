@@ -570,7 +570,7 @@ static bool pv_file_close(PvFile *f, bool keep)
     avio_closep(&f->oc->pb);
     avformat_free_context(f->oc);
     f->oc = 0;
-    ok = ok && MoveFileExW(f->part.s, f->final_path.s, MOVEFILE_REPLACE_EXISTING);
+    ok = ok && replace_file(f->part.s, f->final_path.s);
     if (!ok) DeleteFileW(f->part.s);
     return ok;
 }

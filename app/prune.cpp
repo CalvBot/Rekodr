@@ -193,7 +193,7 @@ static void prune_activity(const RecSettings &s, i64 oldest_us, const wchar_t *n
             DWORD n = (DWORD)(text + size - keep);
             BOOL ok = WriteFile(f, keep, n, &written, 0) && written == n;
             CloseHandle(f);
-            if (!ok || !MoveFileExW(tmp.s, path.s, MOVEFILE_REPLACE_EXISTING)) {
+            if (!ok || !replace_file(tmp.s, path.s)) {
                 log_line("prune: couldn't rewrite %ls (%d)", name, (int)GetLastError());
                 DeleteFileW(tmp.s);
             }

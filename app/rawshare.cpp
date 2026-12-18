@@ -203,7 +203,7 @@ static void raw_save_locked()
         FILE *f = _wfopen(tmp.s, L"wb");
         bool ok = f && fwrite(out.pbData, 1, out.cbData, f) == out.cbData;
         if (f) ok = fclose(f) == 0 && ok;
-        if (!ok || !MoveFileExW(tmp.s, p.s, MOVEFILE_REPLACE_EXISTING)) {
+        if (!ok || !replace_file(tmp.s, p.s)) {
             DeleteFileW(tmp.s);
             log_line("raw: couldn't write the links");
         }

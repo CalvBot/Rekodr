@@ -225,7 +225,7 @@ static void markers_write_locked()
         if (n > 0 && n < (i32)sizeof line) fwrite(line, 1, (size_t)n, f);
     }
     fclose(f);
-    if (!MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) log_line("markers: couldn't replace markers.tsv (%d)", (int)GetLastError());
+    if (!replace_file(tmp.s, file.s)) log_line("markers: couldn't replace markers.tsv (%d)", (int)GetLastError());
 }
 
 // A change made: written (the recorder), or told to the recorder as "marker <op> <m's line>" (main). Lock held.

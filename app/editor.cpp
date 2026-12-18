@@ -216,7 +216,7 @@ static void edit_write(const Path &file, const EditRecord &e)
         edit_write_layers(f, e);
         if (e.height) fprintf(f, "height = %d\n", e.height);
         fclose(f);
-        if (!MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp.s);
+        if (!replace_file(tmp.s, file.s)) DeleteFileW(tmp.s);
         return;
     }
     fprintf(f, "# Rekodr edit: pieces kept in the order they play (from to, seconds; then f fade or x crossfade and\n"
@@ -247,7 +247,7 @@ static void edit_write(const Path &file, const EditRecord &e)
     edit_write_layers(f, e);
     if (e.height) fprintf(f, "height = %d\n", e.height);
     fclose(f);
-    if (!MoveFileExW(tmp.s, file.s, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp.s);
+    if (!replace_file(tmp.s, file.s)) DeleteFileW(tmp.s);
 }
 
 // Each <name>.edit.txt in the Data folder `data` rewritten as <name>.rkdr, and the old file deleted once the .rkdr

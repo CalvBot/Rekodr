@@ -1833,7 +1833,7 @@ static bool config_save(const Config &c, const Paths &paths)
     }
     config_write(c, f);
     bool ok = fclose(f) == 0;
-    ok = ok && MoveFileExW(tmp.s, paths.settings.s, MOVEFILE_REPLACE_EXISTING);
+    ok = ok && replace_file(tmp.s, paths.settings.s);
     if (!ok) log_line("couldn't save settings (%d)", (int)GetLastError());
     return ok;
 }

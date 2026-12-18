@@ -361,7 +361,7 @@ static bool r2_make_thumb(const Path &file, const Path &jpg, i32 *w, i32 *h)
         i64 size = export_jpeg(file, at, 2000000, false, scale, 3, 30000, tried) &&
                            GetFileAttributesExW(tried.s, GetFileExInfoStandard, &fa)
                        ? ((i64)fa.nFileSizeHigh << 32) | fa.nFileSizeLow : -1;
-        if (size > best && MoveFileExW(tried.s, jpg.s, MOVEFILE_REPLACE_EXISTING)) best = size;
+        if (size > best && replace_file(tried.s, jpg.s)) best = size;
         DeleteFileW(tried.s);
         if (m.duration <= 0) break; // one frame there is
     }

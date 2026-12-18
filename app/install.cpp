@@ -288,6 +288,7 @@ static void setup_versions_tidy(const wchar_t *dir, const char *keep, bool older
 }
 
 // Unpacks `setup`'s payload into dir\<version>: into dir\<version>.part first, then renamed over what was there.
+// A virus scanner reading a file just unpacked holds the folder's rename up; it is tried again for up to 2 seconds.
 static bool setup_unpack(const wchar_t *setup, const wchar_t *dir, const char *version, char *err, i32 cap)
 {
     Path to = {}, part = {};
@@ -303,8 +304,15 @@ static bool setup_unpack(const wchar_t *setup, const wchar_t *dir, const char *v
         return false;
     }
     install_delete_now(to.s);
-    if (!MoveFileExW(part.s, to.s, 0)) {
-        snprintf(err, cap, "couldn't put %ls in place (%lu)", to.s, GetLastError());
+    DWORD e = 0;
+    for (i32 i = 0; !MoveFileExW(part.s, to.s, 0); i++) {
+        e = GetLastError();
+        if (i == 40 || (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION)) break;
+        e = 0;
+        Sleep(50);
+    }
+    if (e) {
+        snprintf(err, cap, "couldn't put %ls in place (%lu)", to.s, e);
         install_delete_now(part.s);
         return false;
     }

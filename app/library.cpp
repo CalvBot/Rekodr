@@ -215,7 +215,7 @@ static void lib_cache_write(const Path &cache, u64 key, const MediaInfo &m, cons
     for (i32 t = 0; t < m.track_count; t++) fprintf(f, "track = %d %s\n", m.channels[t], m.tracks[t]);
     fprintf(f, "kinds = %s\ncam = %d %d\n", m.kinds, m.cam_w, m.cam_h);
     fclose(f);
-    MoveFileExW(tmp.s, final_path.s, MOVEFILE_REPLACE_EXISTING);
+    replace_file(tmp.s, final_path.s);
 }
 
 // A probe's view as the library keeps it: length, size, frame rate, the audio track titles, the webcam's size and
@@ -1038,7 +1038,7 @@ static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
     // seconds in all. Reading the whole of an hours-long session would take minutes.
     if (duration > 180) {
         bool ok = export_strip(src, (i64)(duration * 1e6), LIB_STRIP_FRAMES, 320, 10000000, 120000, tmp) &&
-                  MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING);
+                  replace_file(tmp.s, jpg.s);
         DeleteFileW(tmp.s);
         if (!ok && path_exists(jpg.s)) return true;
         if (!ok) lib_mark_failed(failed);
@@ -1050,7 +1050,7 @@ static bool lib_make_strip(const Path &src, f64 duration, const Path &jpg)
     // Keyframes only is much faster on long files; some files have too few, so it's retried without.
     for (i32 attempt = duration > 12 ? 0 : 1; attempt < 2; attempt++) {
         if (export_jpeg(src, MEDIA_NONE, 0, attempt == 0, vf, 6, 120000, tmp) &&
-            MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING))
+            replace_file(tmp.s, jpg.s))
             return true;
         DeleteFileW(tmp.s);
     }
@@ -1130,7 +1130,7 @@ static u32 *lib_card_frame(IWICImagingFactory *wic, ScrubLink *link, const LibTa
     if (px) {
         Path tmp = {};
         swprintf(tmp.s, MAX_PATH, L"%s.%lu.tmp.jpg", card.s, GetCurrentThreadId());
-        if (!(wic_save_jpeg(wic, px, *w, *h, 0.85f, tmp.s) && MoveFileExW(tmp.s, card.s, MOVEFILE_REPLACE_EXISTING)))
+        if (!(wic_save_jpeg(wic, px, *w, *h, 0.85f, tmp.s) && replace_file(tmp.s, card.s)))
             DeleteFileW(tmp.s);
     }
     return px;
@@ -1225,7 +1225,7 @@ static void lib_poster_read(IWICImagingFactory *wic, const LibTask &t, const Pat
         Path tmp = {};
         swprintf(tmp.s, MAX_PATH, L"%s.%lu.tmp.jpg", jpg.s, GetCurrentThreadId());
         if (!(export_jpeg(t.path, MEDIA_NONE, 2000000, false, "scale=320:-2:flags=bilinear", 6, 30000, tmp) &&
-              MoveFileExW(tmp.s, jpg.s, MOVEFILE_REPLACE_EXISTING)))
+              replace_file(tmp.s, jpg.s)))
             DeleteFileW(tmp.s);
     }
     i32 w = 0, h = 0;
