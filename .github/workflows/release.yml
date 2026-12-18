@@ -40,11 +40,11 @@ jobs:
           if ("v$v" -ne $env:TAG) { throw "tag $env:TAG but version.h says $v" }
 
       - name: Build
-        shell: cmd
+        shell: pwsh
         env:
           REKODR_SERVICE_KEY: ${{ secrets.REKODR_SERVICE_KEY }}
           REKODR_RELEASE: "1"
-        run: app\build.bat
+        run: app\build.ps1
 
       # The fixtures run ffmpeg.exe, a test tool the FFmpeg bundle (DLLs only) doesn't have; a skipped test
       # fails here, except one that needs a local file or hardware this machine lacks (tests.cpp test_skip_env)
@@ -53,10 +53,10 @@ jobs:
         run: choco install ffmpeg -y --no-progress
 
       - name: Tests
-        shell: cmd
+        shell: pwsh
         env:
           REKODR_NO_SKIP: "1"
-        run: app\test.bat
+        run: app\test.ps1
 
       - name: Setup
         shell: pwsh

@@ -1,4 +1,4 @@
-// rekodr: the whole program, built as one translation unit; build.bat links it with vendor.obj (vendor.cpp).
+// rekodr: the whole program, built as one translation unit; build.ps1 links it with vendor.obj (vendor.cpp).
 // See docs/SPEC.md for what it does and how it's put together.
 
 #define WIN32_LEAN_AND_MEAN
@@ -45,7 +45,7 @@
 #include <signal.h>
 
 // Dear ImGui and Zstandard's decoder (v1.5.6, for Rainbow Six Siege's match replays in replays.cpp) are built
-// apart, by vendor.bat into vendor.obj; Rekodr's hooks into ImGui are in vendor/imgui/imconfig.h.
+// apart, by build.ps1 into vendor.obj; Rekodr's hooks into ImGui are in vendor/imgui/imconfig.h.
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "vendor/imgui/imgui.h"
 #include "vendor/imgui/imgui_internal.h"

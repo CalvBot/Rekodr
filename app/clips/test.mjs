@@ -1,4 +1,4 @@
-// Tests for the clip pages' Worker (worker.js) against a made-up bucket, run by test.bat with Node.js. Prints
+// Tests for the clip pages' Worker (worker.js) against a made-up bucket, run by test.ps1 with Node.js. Prints
 // "N worker checks, M failed" and exits 1 if any failed.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

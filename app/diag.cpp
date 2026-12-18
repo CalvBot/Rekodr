@@ -72,7 +72,7 @@ static void diag_init()
                     THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
     g_diag.main_tid = GetCurrentThreadId();
     diag_beat();
-    // Symbols from rekodr.pdb next to the exe (build.bat writes it there), loaded the first time a stack is walked.
+    // Symbols from rekodr.pdb next to the exe (build.ps1 writes it there), loaded the first time a stack is walked.
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES | SYMOPT_FAIL_CRITICAL_ERRORS);
     wchar_t dir[MAX_PATH];
     GetModuleFileNameW(0, dir, MAX_PATH);

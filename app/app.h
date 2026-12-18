@@ -1463,7 +1463,7 @@ struct App {
 };
 
 static App g_app;
-// The scrub benchmark's build (build.bat with REKODR_SCRUB_BENCH=1) has the Timeline's Decoders | Scrub copies switch,
+// The scrub benchmark's build (build.ps1 with REKODR_SCRUB_BENCH=1) has the Timeline's Decoders | Scrub copies switch,
 // its F9 key and its readout of how scrubbing went. Every other build scrubs with the decoder pool.
 #ifdef REKODR_SCRUB_BENCH
 static const bool SCRUB_BENCH_BUILD = true;

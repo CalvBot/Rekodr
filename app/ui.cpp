@@ -146,7 +146,7 @@ static f32 g_dpi_scale = 1;
 #define ICON_LIBRARY  "\xEE\xA3\xB1" // E8F1
 #define ICON_TIMELINE "\xEE\xA0\x9C" // E81C history
 #define ICON_SETTINGS "\xEE\x9C\x93" // E713
-// Brand marks from Rekodr's own marks.ttf (fonts\marks.py), merged into the icon fonts
+// Brand marks from Rekodr's own marks.ttf (fonts\marks.mjs), merged into the icon fonts
 #define ICON_MARK_DISCORD "\xEE\x80\x80" // E000
 #define ICON_MARK_GITHUB  "\xEE\x80\x81" // E001
 #define ICON_MARK_KOFI    "\xEE\x80\x82" // E002

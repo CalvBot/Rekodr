@@ -1,5 +1,5 @@
-// Dear ImGui and Zstandard's decoder (v1.5.6, build/single_file_libs), compiled apart from rekodr.cpp: vendor.bat
-// builds this into a vendor.obj kept between builds, remade only when a vendor file or a build script changes.
+// Dear ImGui and Zstandard's decoder (v1.5.6, build/single_file_libs), compiled apart from rekodr.cpp: build.ps1
+// builds this into a vendor.obj kept between builds, remade only when a vendor file or build.ps1 changes.
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX

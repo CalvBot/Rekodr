@@ -42,15 +42,13 @@ started again after 1, 4 and 16 seconds, then left off until Rekodr starts again
 
 ## Example
 
-[examples/log-markers](examples/log-markers) marks kills, deaths and wins for a game that writes
-them to a log file:
+A plugin that marks kills, deaths and wins for a game that writes them to a log file:
 
 ```
 name   = My game
-exe    = logmarks.exe
+exe    = mygame-marks.exe
 game   = mygame.exe
 events = kill death win
 ```
 
 Its program reads new lines of the log and prints `e kill`, `e death` or `e win Victory` for the ones it knows.
-Build it with `cl /O2 logmarks.c` and put `logmarks.exe` next to `plugin.txt`.

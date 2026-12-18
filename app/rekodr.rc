@@ -19,7 +19,7 @@
 31 RCDATA "fonts/Onest-SemiBold.ttf"
 32 RCDATA "fonts/Onest-Bold.ttf"
 
-// The top bar's brand marks and Rekodr's logo as glyphs (fonts\marks.py), merged into the icon fonts by
+// The top bar's brand marks and Rekodr's logo as glyphs (fonts\marks.mjs), merged into the icon fonts by
 // ui_load_fonts.
 33 RCDATA "fonts/marks.ttf"
 

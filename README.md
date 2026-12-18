@@ -89,11 +89,11 @@ what is sent, where, how long it is kept and how to turn it off.
 ## Building
 You need Windows 10 or 11 (x64) and Visual Studio 2022 (Community or the Build Tools) with the C++ desktop
 workload and a Windows 11 SDK. Nothing else: Dear ImGui and Zstandard are in `app\vendor`, and the build fetches
-FFmpeg's libraries.
+FFmpeg's libraries. From PowerShell 7:
 ```
-app\build.bat           # app\build\rekodr.exe
-app\build.bat debug     # debug build
-app\test.bat            # builds and runs the tests
+app\build.ps1           # app\build\rekodr.exe
+app\build.ps1 debug     # debug build
+app\test.ps1            # builds and runs the tests
 ```
 With `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps everything in that folder.
 `node streamdeck\pack.mjs` builds the Stream Deck plugin. [docs/SPEC.md](docs/SPEC.md) describes how Rekodr works.

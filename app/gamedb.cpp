@@ -1687,7 +1687,7 @@ static void gamedb_new_run(AppInfo *a)
 // "v" is the answer's ETag: asked again with If-None-Match, an answer that hasn't changed is a 304. A picture's
 // address changes whenever the picture does.
 
-// The signing key comes from the build: REKODR_SERVICE_KEY (build.bat reads it from the environment or
+// The signing key comes from the build: REKODR_SERVICE_KEY (build.ps1 reads it from the environment or
 // ~\.secrets\rekodr-service-key).
 #ifndef REKODR_SERVICE_KEY
 #error REKODR_SERVICE_KEY is not defined

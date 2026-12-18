@@ -3,7 +3,7 @@
 #define REKODR_VERSION_NUM 0, 3, 1, 0
 #define REKODR_VERSION "0.3.1"
 #ifndef REKODR_COMMIT
-#define REKODR_COMMIT "" // build.bat passes the short commit; a build without git has none
+#define REKODR_COMMIT "" // build.ps1 passes the short commit; a build without git has none
 #endif
 
 // The name people read: the window, the tray, toasts, Options, setup, the installer's questions, its Apps entry and

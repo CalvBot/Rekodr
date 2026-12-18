@@ -1,4 +1,4 @@
-// Tests for the parts of Rekodr that are plain logic: parsing, folder rules, the settings file. `test.bat` builds
+// Tests for the parts of Rekodr that are plain logic: parsing, folder rules, the settings file. `test.ps1` builds
 // this into build\tests.exe and runs it; it exits with the number of failures.
 //
 // It is the whole program (rekodr.cpp) with its entry point renamed, so every function can be called as it is.
@@ -16087,13 +16087,6 @@ TEST(test_plugins)
         "exe = x.exe\ngame = c:\\x.exe\nevents = kill\n",
     };
     for (const char *b : bad_events) T(!plugin_manifest_parse("x", b, &p) && p.why[0]);
-    // The sample plugin in docs reads
-    {
-        char *sample = read_file(test_repo_file(L"docs\\examples\\log-markers\\plugin.txt").s, 0);
-        T(sample && plugin_manifest_parse("log-markers", sample, &p) && !strcmp(p.game, "mygame.exe") &&
-          p.events == (AM_KILL | AM_DEATH | AM_WIN));
-        free(sample);
-    }
 
     // Event lines: a marker each, with the event's colour and note, or the plugin's note; @-<ms> moves it back
     {
