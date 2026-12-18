@@ -490,7 +490,7 @@ static void config_defaults(Config *c, const Paths &paths)
     c->clip_audio = CLIP_AUDIO_DEFAULT;
     c->timeline_live = true;
     c->timeline_colours = true;
-    c->timeline_col_bright = 1;
+    c->timeline_col_bright = c->timeline_col_vivid = c->timeline_col_dark = c->timeline_col_blend = 1;
     c->play_volume = 1;
     c->clock_24h = true;
     c->accent = ACCENT_DEFAULT;
@@ -1421,7 +1421,10 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "timeline_rows_by_time")) boolean(&c->timeline_rows_by_time);
     else if (!strcmp(key, "timeline_rows_in_view")) boolean(&c->timeline_rows_in_view);
     else if (!strcmp(key, "timeline_colours")) boolean(&c->timeline_colours);
-    else if (!strcmp(key, "timeline_colour_brightness")) c->timeline_col_bright = ImClamp((f32)atof(value), 0.f, 2.f);
+    else if (!strcmp(key, "timeline_colour_brightness")) c->timeline_col_bright = ImClamp((f32)atof(value), 0.f, 3.f);
+    else if (!strcmp(key, "timeline_colour_vividness")) c->timeline_col_vivid = ImClamp((f32)atof(value), 0.f, 3.f);
+    else if (!strcmp(key, "timeline_colour_darkest")) c->timeline_col_dark = ImClamp((f32)atof(value), 0.f, 3.f);
+    else if (!strcmp(key, "timeline_colour_blend")) c->timeline_col_blend = ImClamp((f32)atof(value), 0.f, 3.f);
     else if (!strcmp(key, "voice_mono")) boolean(&c->voice_mono);
     else if (!strcmp(key, "cam_on")) boolean(&c->cam_on);
     else if (!strcmp(key, "cam_device")) str_set(c->cam_device.s, value);
@@ -1739,7 +1742,9 @@ static void config_write(const Config &c, FILE *f)
     boolean("timeline_rows_by_time", c.timeline_rows_by_time);
     boolean("timeline_rows_in_view", c.timeline_rows_in_view);
     boolean("timeline_colours", c.timeline_colours);
-    fprintf(f, "timeline_colour_brightness = %g\n", c.timeline_col_bright);
+    fprintf(f, "timeline_colour_brightness = %g\ntimeline_colour_vividness = %g\n", c.timeline_col_bright,
+            c.timeline_col_vivid);
+    fprintf(f, "timeline_colour_darkest = %g\ntimeline_colour_blend = %g\n", c.timeline_col_dark, c.timeline_col_blend);
     fprintf(f, "popup_monitor = %d\npopup_corner = %s\n", c.popup_monitor, corner_name(c.popup_corner));
     fprintf(f, "popup_monitor_game = %d\npopup_corner_game = %s\n", c.popup_monitor_game,
             corner_name(c.popup_corner_game));

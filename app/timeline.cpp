@@ -471,17 +471,20 @@ struct TlLook {
 };
 static TlLook g_tl_look;
 
-// The look of the colours at brightness `b` (the Video menu's Colour brightness, 0 to 2): at 1 `base` as it is.
-// Below 1 the middle tones are lifted less, down to not at all at 0, while the floors stay; above 1 they're lifted
-// more and the floors rise, up to a lift from 0.10 higher and 0.08 more luma at 2.
-static MediaColLook tl_col_look_bright(const MediaColLook &base, f32 b)
+// The look of the colours as the Video menu's sliders set it, each 0 to 3 with 1 `base` as it is. Brightness lifts
+// the middle and dark tones (base.bright to its power: none at 0, more above 1). Vividness scales the saturation's
+// lift and floor (grey at 0). Darkest allowed scales the dark lift and the light floor, so very dark scenes stay a
+// colour (black allowed at 0).
+static MediaColLook tl_col_look(const MediaColLook &base, f32 bright, f32 vivid, f32 dark)
 {
     MediaColLook l = base;
-    b = ImClamp(b, 0.f, 2.f);
-    l.bright = powf(base.bright, b);
-    f32 up = ImMax(0.f, b - 1);
-    l.dark_lift = base.dark_lift + 0.10f * up;
-    l.luma_floor = base.luma_floor + 0.08f * up;
+    l.bright = powf(base.bright, ImClamp(bright, 0.f, 3.f));
+    vivid = ImClamp(vivid, 0.f, 3.f);
+    l.sat_lift = base.sat_lift * vivid;
+    l.sat_floor = ImMin(1.f, base.sat_floor * vivid);
+    dark = ImClamp(dark, 0.f, 3.f);
+    l.dark_lift = ImMin(0.5f, base.dark_lift * dark);
+    l.luma_floor = ImMin(1.f, base.luma_floor * dark);
     return l;
 }
 
@@ -3884,8 +3887,10 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
     i32 ns = (i32)((end - t0) / sp) + 1;
     if (ns > SAMPLES) ns = SAMPLES;
     const TlLook &look = g_tl_look;
-    MediaColLook col_look = tl_col_look_bright(look.col, g_app.config.timeline_col_bright);
-    i64 reach = (i64)(look.blur_s * TL_SEC) + sp / 2;
+    const Config &cfg = g_app.config;
+    MediaColLook col_look =
+        tl_col_look(look.col, cfg.timeline_col_bright, cfg.timeline_col_vivid, cfg.timeline_col_dark);
+    i64 reach = (i64)(look.blur_s * ImClamp(cfg.timeline_col_blend, 0.f, 3.f) * TL_SEC) + sp / 2; // Blend
     i32 seg0 = tl_seg_after(b, t0 - reach);
     for (i32 k = 0; k < ns; k++) {
         i64 t = t0 + k * sp, wa = t - reach, wz = t + reach;
@@ -6447,34 +6452,38 @@ static void tl_rows_items()
     }
 }
 
-// The Video menu's Colour brightness: a slider across the menu under its name and value, applied to the strip as
-// it's dragged and saved when let go; a double-click sets it back to 100%. Greyed while the row shows thumbnails.
-static void tl_col_bright_slider()
+// One of the Video menu's colour sliders: its name and value (100% the default look) over a slider across the menu
+// from 0% to 300%, applied to the strip as it's dragged and saved when let go; a double-click sets it back to 100%.
+// Greyed while the row shows thumbnails.
+static void tl_col_slider(const char *name, f32 *value)
 {
     Config &cfg = g_app.config;
-    kit_menu_separator();
-    f32 w = kit_px(216), pad = kit_px(10), lh = ImGui::GetTextLineHeight(), sh = kit_px(24);
+    f32 w = kit_px(300), pad = kit_px(10), lh = ImGui::GetTextLineHeight(), sh = kit_px(24);
     ImVec2 a = ImGui::GetCursorScreenPos();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     u32 ink = cfg.timeline_colours ? COL_TEXT : COL_DIM;
-    dl->AddText(ImVec2(a.x + pad, a.y + kit_px(4)), col32(ink), "Colour brightness");
+    dl->AddText(ImVec2(a.x + pad, a.y + kit_px(4)), col32(ink), name);
     char pct[16];
-    snprintf(pct, sizeof pct, "%d%%", (i32)(cfg.timeline_col_bright * 100 + 0.5f));
-    dl->AddText(ImVec2(a.x + w - pad - ImGui::CalcTextSize(pct).x, a.y + kit_px(4)), col32(COL_DIM), pct);
+    snprintf(pct, sizeof pct, "%d%%", (i32)(*value * 100 + 0.5f));
+    dl->AddText(ImVec2(a.x + w - pad - ImGui::CalcTextSize(pct).x, a.y + kit_px(4)), col32(ink), pct);
     ImGui::Dummy(ImVec2(w, lh + kit_px(6)));
     ImGui::SetCursorScreenPos(ImVec2(a.x + pad, ImGui::GetCursorScreenPos().y));
     ImVec2 s0 = ImGui::GetCursorScreenPos();
     static f32 at_grab; // its value when the drag began
-    f32 v = cfg.timeline_col_bright;
-    bool moved = kit_slider("##colbright", &v, 0.f, 2.f, w - 2 * pad, sh, 1.f, cfg.timeline_colours);
-    if (ImGui::IsItemActivated()) at_grab = cfg.timeline_col_bright;
+    f32 v = *value;
+    ImGui::PushID(name);
+    bool moved = kit_slider("##colour", &v, 0.f, 3.f, w - 2 * pad, sh, 1.f, cfg.timeline_colours);
+    ImGui::PopID();
+    if (ImGui::IsItemActivated()) at_grab = *value;
     bool let_go = ImGui::IsItemDeactivated();
-    uit_target("Colour brightness", s0, ImVec2(s0.x + w - 2 * pad, s0.y + sh));
+    uit_target(name, s0, ImVec2(s0.x + w - 2 * pad, s0.y + sh));
     bool reset = cfg.timeline_colours && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-    if (moved || reset) cfg.timeline_col_bright = reset ? 1.f : v;
-    if (reset || (let_go && cfg.timeline_col_bright != at_grab)) {
+    if (moved || reset) *value = reset ? 1.f : v;
+    if (reset || (let_go && *value != at_grab)) {
         config_save(cfg, g_app.paths);
-        log_line("timeline: colour brightness %.2f", cfg.timeline_col_bright);
+        log_line("timeline: colours: brightness %d%%, vividness %d%%, darkest allowed %d%%, blend %d%%",
+                 (i32)(cfg.timeline_col_bright * 100 + 0.5f), (i32)(cfg.timeline_col_vivid * 100 + 0.5f),
+                 (i32)(cfg.timeline_col_dark * 100 + 0.5f), (i32)(cfg.timeline_col_blend * 100 + 0.5f));
     }
 }
 
@@ -6497,7 +6506,11 @@ static void tl_menus()
     if (ImGui::BeginPopup("##videomenu")) {
         if (kit_menu_item(cfg.timeline_colours ? "" : ICON_CHECK, "Thumbnails")) tl_video_style(false);
         if (kit_menu_item(cfg.timeline_colours ? ICON_CHECK : "", "Colours")) tl_video_style(true);
-        tl_col_bright_slider();
+        kit_menu_separator();
+        tl_col_slider("Brightness", &cfg.timeline_col_bright);
+        tl_col_slider("Vividness", &cfg.timeline_col_vivid);
+        tl_col_slider("Darkest allowed", &cfg.timeline_col_dark);
+        tl_col_slider("Blend", &cfg.timeline_col_blend);
         ImGui::EndPopup();
     }
     kit_popup_style_pop();

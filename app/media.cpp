@@ -2861,7 +2861,7 @@ static void media_colours(const u8 *px, i32 n, u8 prom[3], u8 avg[3])
 // How a picture's colours are drawn (media_col_look)
 struct MediaColLook {
     f32 prominent;  // the prominent colour's share in its mix with the plain average, 0 to 1
-    f32 sat_lift;   // the mix's saturation times this (up to full), 1 to 2
+    f32 sat_lift;   // the mix's saturation times this (up to full), 0 to 4
     f32 sat_floor;  // a colour with a hue at least this saturated (eased in over the greyest, so grey stays grey)
     f32 bright;     // its brightness (0 to 1) to this power: below 1 lifts the middle and dark tones
     f32 dark_lift;  // and then lifted from this up, so a dark game doesn't go grey, 0 to 0.5

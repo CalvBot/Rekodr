@@ -10106,9 +10106,10 @@ TEST(test_tl_video_style)
     RemoveDirectoryW(paths.config_dir.s);
 }
 
-// The Video menu's Colour brightness: kept in the settings, held to 0 to 2 when read, 1 a new install's; at 1 the
-// look is the default, lower lifts less and higher more, and the floors never drop below the default's
-TEST(test_tl_col_bright)
+// The Video menu's colour sliders: each kept in the settings, held to 0 to 3 when read, 1 a new install's; all at 1
+// the look is the default. Brightness lifts more as it goes up, Vividness at 0 is grey and Darkest allowed at 0 has
+// no floor.
+TEST(test_tl_col_look)
 {
     static Paths paths;
     wchar_t temp[MAX_PATH];
@@ -10119,29 +10120,48 @@ TEST(test_tl_col_bright)
     CreateDirectoryW(paths.config_dir.s, 0);
     static Config c, back;
     config_defaults(&c, paths);
-    T(c.timeline_col_bright == 1);
-    c.timeline_col_bright = 1.35f;
-    T(config_save(c, paths) && config_load(&back, paths) && fabsf(back.timeline_col_bright - 1.35f) < 1e-4f);
+    T(c.timeline_col_bright == 1 && c.timeline_col_vivid == 1 && c.timeline_col_dark == 1 && c.timeline_col_blend == 1);
+    c.timeline_col_bright = 1.35f, c.timeline_col_vivid = 0.5f, c.timeline_col_dark = 2.25f, c.timeline_col_blend = 3;
+    T(config_save(c, paths) && config_load(&back, paths) && fabsf(back.timeline_col_bright - 1.35f) < 1e-4f &&
+      fabsf(back.timeline_col_vivid - 0.5f) < 1e-4f && fabsf(back.timeline_col_dark - 2.25f) < 1e-4f &&
+      back.timeline_col_blend == 3);
     static const char *const BAD[] = {"5", "-1"};
     for (const char *bad : BAD) {
         FILE *f = _wfopen(paths.settings.s, L"ab");
-        if (f) fprintf(f, "timeline_colour_brightness = %s\n", bad), fclose(f);
-        T(config_load(&back, paths) && back.timeline_col_bright == (bad[0] == '-' ? 0.f : 2.f));
+        if (f) {
+            fprintf(f, "timeline_colour_brightness = %s\ntimeline_colour_vividness = %s\n", bad, bad);
+            fprintf(f, "timeline_colour_darkest = %s\ntimeline_colour_blend = %s\n", bad, bad);
+            fclose(f);
+        }
+        f32 want = bad[0] == '-' ? 0.f : 3.f;
+        T(config_load(&back, paths) && back.timeline_col_bright == want && back.timeline_col_vivid == want &&
+          back.timeline_col_dark == want && back.timeline_col_blend == want);
     }
     DeleteFileW(paths.settings.s);
     RemoveDirectoryW(paths.config_dir.s);
 
     const MediaColLook &base = g_tl_look.col;
-    MediaColLook one = tl_col_look_bright(base, 1), lo = tl_col_look_bright(base, 0), hi = tl_col_look_bright(base, 2);
+    MediaColLook one = tl_col_look(base, 1, 1, 1);
     T(!memcmp(&one, &base, sizeof base));
-    T(lo.bright == 1 && lo.dark_lift == base.dark_lift && lo.luma_floor == base.luma_floor);
-    T(hi.bright < base.bright && hi.dark_lift > base.dark_lift && hi.luma_floor > base.luma_floor);
     f32 mid[3] = {120, 90, 70}, o[3], prev = -1;
-    for (f32 b = 0; b <= 2.001f; b += 0.25f) { // brighter all the way up
-        media_col_look(mid, mid, tl_col_look_bright(base, b), o);
+    for (f32 b = 0; b <= 3.001f; b += 0.25f) { // brighter all the way up
+        media_col_look(mid, mid, tl_col_look(base, b, 1, 1), o);
         T(o[0] > prev);
         prev = o[0];
     }
+    media_col_look(mid, mid, tl_col_look(base, 1, 0, 1), o);
+    T(fabsf(o[0] - o[1]) < 1 && fabsf(o[1] - o[2]) < 1); // grey
+    f32 vivid[3];
+    media_col_look(mid, mid, tl_col_look(base, 1, 2, 1), vivid);
+    media_col_look(mid, mid, one, o);
+    T(vivid[0] - vivid[2] > o[0] - o[2]); // further apart
+    MediaColLook black = tl_col_look(base, 1, 1, 0), light = tl_col_look(base, 1, 1, 2);
+    T(black.dark_lift == 0 && black.luma_floor == 0);
+    T(light.dark_lift > base.dark_lift && light.luma_floor > base.luma_floor);
+    f32 dark[3] = {4, 3, 2}, d0[3], d2[3];
+    media_col_look(dark, dark, black, d0);
+    media_col_look(dark, dark, light, d2);
+    T(d2[0] > d0[0] + 20);
 }
 
 // What is saved comes back the same.

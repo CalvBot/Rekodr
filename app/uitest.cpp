@@ -1346,9 +1346,12 @@ static const UitStep UIT_COLOURS_BG[] = {
     uit_settle(2000),
     {UIT_END},
 };
-// The Video menu's Colour brightness: it's there under Colours, and a drag to the right brightens the strip and is
-// kept in the settings; the menu is left open for the screenshot
-static bool uit_bright_shown() { return uit_find("Colour brightness") != 0; }
+// The Video menu's colour sliders: all four are there under Colours, and a drag to the right on Brightness brightens
+// the strip and is kept in the settings; the menu is left open for the screenshot
+static bool uit_bright_shown()
+{
+    return uit_find("Brightness") && uit_find("Vividness") && uit_find("Darkest allowed") && uit_find("Blend");
+}
 static f32 g_uit_bright_was;
 static void uit_bright_note() { g_uit_bright_was = g_app.config.timeline_col_bright; }
 static bool uit_bright_up() { return g_app.config.timeline_col_bright > g_uit_bright_was + 0.1f; }
@@ -1357,10 +1360,10 @@ static const UitStep UIT_COLOUR_BRIGHT[] = {
     {UIT_DO, 0, 0, 0, 0, uit_view_close},
     {UIT_WAIT, 0, uit_colours_shown, "the colour strip shows", 60000},
     {UIT_RCLICK, "Video"},
-    {UIT_WAIT, 0, uit_bright_shown, "the Video menu has Colour brightness", 3000},
+    {UIT_WAIT, 0, uit_bright_shown, "the Video menu has its four colour sliders", 3000},
     {UIT_DO, 0, 0, 0, 0, uit_bright_note},
-    uit_drag("Colour brightness", 40, 0, 10),
-    {UIT_WAIT, 0, uit_bright_up, "a drag to the right raises Colour brightness", 3000},
+    uit_drag("Brightness", 40, 0, 10),
+    {UIT_WAIT, 0, uit_bright_up, "a drag to the right raises Brightness", 3000},
     uit_settle(1500),
     {UIT_END},
 };
