@@ -12456,6 +12456,15 @@ TEST(test_lib_side_files)
 // The Recycle Bin, made up in a folder of the test's own: a file comes back to where it was from its $R file, its $I
 // file goes; only the newest one from that place that went after the delete began; a clip's file only for its own
 // footage; nothing over a file that's there again. The undo list keeps the newest 10 deletes.
+// The log says a delete went to the Recycle Bin only when its files are there: a drive with none deletes for good
+TEST(test_recycle_said)
+{
+    T(!strcmp(lib_recycle_said(0, true, true), "went to the Recycle Bin"));
+    T(!strcmp(lib_recycle_said(0, false, true), "was deleted: its drive has no Recycle Bin"));
+    T(!strcmp(lib_recycle_said(0, false, false), "was deleted (a test copy deletes outright)"));
+    T(!strcmp(lib_recycle_said(2, false, true), "didn't go to the Recycle Bin"));
+}
+
 TEST(test_recycle_restore)
 {
     wchar_t temp[MAX_PATH];

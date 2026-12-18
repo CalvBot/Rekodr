@@ -5534,8 +5534,15 @@ static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
     return r ? r : op.fAnyOperationsAborted ? -1 : 0;
 }
 
-// Sends a clip or session to the Recycle Bin, with its rendered copy and edit if there are any; true when it
-// went. The player lets go of it first.
+// What the log says a card's delete did: SHFileOperation's answer `r`, whether its files are in the Recycle Bin, and
+// whether they were sent there (a test copy deletes outright)
+static const char *lib_recycle_said(int r, bool in_bin, bool to_bin)
+{
+    if (r) return "didn't go to the Recycle Bin";
+    if (in_bin) return "went to the Recycle Bin";
+    return to_bin ? "was deleted: its drive has no Recycle Bin" : "was deleted (a test copy deletes outright)";
+}
+
 // Sends a card's files to the Recycle Bin. *undo: they are there, and an undo entry was pushed, unless `sent` is
 // given: then the files sent are added to it (*sent_n) and the caller pushes one entry for all.
 static bool lib_recycle(const LibItem &it, bool *undo, Path *sent = 0, i32 *sent_n = 0)
@@ -5554,18 +5561,18 @@ static bool lib_recycle(const LibItem &it, bool *undo, Path *sent = 0, i32 *sent
     int r = lib_recycle_files(files, count, g_app.ui.hwnd,
                               lib_undo_flag() | FOF_NOCONFIRMATION | FOF_SILENT | // off screen: no box if it can't go
                                   (off_screen() ? FOF_NOERRORUI : FOF_WANTNUKEWARNING));
-    bool ok = r == 0;
-    log_line("library: %s %s the Recycle Bin (%d)", it.name, ok ? "went to" : "didn't go to", r);
-    if (!ok) return false;
     // A drive with no Recycle Bin (a network share, some USB drives) deletes for good: no Ctrl+Z then
+    const wchar_t *first = 0; // lib_recycle_files left only those it sent
+    for (i32 i = 0; i < count && !first; i++)
+        if (files[i].s[0]) first = files[i].s;
+    bool in_bin = r == 0 && lib_undo_flag() && first && recycle_went(first, when);
+    log_line("library: %s %s (%d)", it.name, lib_recycle_said(r, in_bin, lib_undo_flag() != 0), r);
+    if (r) return false;
     if (sent) {
         for (i32 i = 0; i < count; i++)
             if (files[i].s[0]) sent[(*sent_n)++] = files[i];
     } else {
-        const wchar_t *first = 0; // lib_recycle_files left only those it sent
-        for (i32 i = 0; i < count && !first; i++)
-            if (files[i].s[0]) first = files[i].s;
-        *undo = lib_undo_flag() && first && recycle_went(first, when);
+        *undo = in_bin;
         if (*undo) recycle_undo_push(files, count, 1, when);
     }
     for (i32 i = 0; i < count; i++) raw_file_deleted(went[i].s); // its raw file links end
