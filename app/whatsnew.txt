@@ -20,7 +20,7 @@ Sharing stays in Cloudflare's free tier, stops if Cloudflare ever bills you, and
 One Share button everywhere, its progress on the clip's own bar, and the page plays as soon as it's up
 Share raw file: a clip or session as it is, straight from your PC to another player, with a PIN
 Open with another editor: it gets the original file and your edit, with nothing to render
-Export an edit as XML that other video editors import, with its markers
+Export an edit for DaVinci Resolve (OTIO) or Premiere Pro (XML), with its markers
 The editor, Library player and Timeline share their play keys and one volume
 Options: General first, a Storage page, Start with Windows and Reset all settings
 Getting help: copy a setup code or share your logs as a code, and every report has an ID to quote

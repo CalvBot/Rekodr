@@ -3271,51 +3271,58 @@ static bool ed_export_otio(Path *out)
     return edit_export_otio(ed.item, ed.path, ed.edit, ed_duration(), out);
 }
 
-// Export XML: writes the edit's XML into the video's Projects folder and shows it selected in Explorer. False with the
+// The formats Export writes, each recommended for the editors whose import of it was tried and works: OTIO for
+// DaVinci Resolve (every sound track named, in mono or stereo, and markers in their colours), the FCP 7 XML for
+// Premiere Pro (which maps OTIO's every sound track to one stream).
+enum ExportFormat { EXPORT_OTIO, EXPORT_FCP7, EXPORT_FORMATS };
+
+// Export: writes the edit as `fmt` into the video's Projects folder and shows it selected in Explorer. False with the
 // result saying so when it can't be written.
-static bool ed_xml_out(Path *xml, const char **name)
+static bool ed_export_out(ExportFormat fmt, Path *file, const char **name)
 {
     Editor &ed = g_app.editor;
     ed_save_record();
-    if (!ed_export_xml(xml)) {
-        str_set(ed.result, "Couldn't write the XML");
+    if (!(fmt == EXPORT_OTIO ? ed_export_otio(file) : ed_export_xml(file))) {
+        str_set(ed.result, fmt == EXPORT_OTIO ? "Couldn't write the OTIO" : "Couldn't write the XML");
         ed.result_error = true;
         return false;
     }
     static char x8[MAX_PATH * 3];
-    wide_to_utf8(xml->s, x8, sizeof x8);
+    wide_to_utf8(file->s, x8, sizeof x8);
     *name = strrchr(x8, '\\') ? strrchr(x8, '\\') + 1 : x8;
     ed.result_path[0] = ed.result_url[0] = 0;
     log_line("editor: wrote %s", x8);
-    reveal_file(*xml);
+    reveal_file(*file);
     return true;
 }
 
-static void ed_export_xml_show()
+static void ed_export_show(ExportFormat fmt)
 {
     Editor &ed = g_app.editor;
-    Path xml;
+    Path file;
     const char *name;
-    if (!ed_xml_out(&xml, &name)) return;
-    snprintf(ed.result, sizeof ed.result, "Saved %s. Import it in Premiere Pro or DaVinci Resolve.", name);
+    if (!ed_export_out(fmt, &file, &name)) return;
+    snprintf(ed.result, sizeof ed.result, "Saved %s. Import it in %s.", name,
+             fmt == EXPORT_OTIO ? "DaVinci Resolve: File > Import > Timeline" : "Premiere Pro: File > Import");
     ed.result_error = false;
 }
 
-// Open in for DaVinci Resolve, which takes the XML (OpenWith.resolve): not on its command line, so it starts bare and the
-// XML is shown in Explorer, with where to import it.
+// Open in for an editor that takes an export rather than the clip: DaVinci Resolve gets the OTIO, an editor the
+// player set to take the XML gets that. Neither takes it on its command line, so it starts bare and the file is
+// shown in Explorer, with where to import it.
 static void ed_open_in(i32 i)
 {
     Editor &ed = g_app.editor;
     const OpenWith &o = g_open_with[i];
     Path xml;
     const char *name;
-    if (!ed_xml_out(&xml, &name)) return;
+    if (!ed_export_out(o.resolve ? EXPORT_OTIO : EXPORT_FCP7, &xml, &name)) return;
     if (shell_execute(o.exe.s, 0, 0, SW_SHOWNORMAL) <= 32) {
         snprintf(ed.result, sizeof ed.result, "Saved %s, but %s didn't start", name, o.name);
         ed.result_error = true;
         return;
     }
-    log_line("editor: started %s for the XML", o.name);
+    log_line("editor: started %s for %s", o.name, name);
     snprintf(ed.result, sizeof ed.result, "Saved %s. In %s: File > Import > Timeline, then pick it.", name, o.name);
     ed.result_error = false;
 }
@@ -3475,18 +3482,20 @@ static void ed_simple_panel(f32 w)
 
 static bool g_ed_show_open_in; // "show open-in": the Edit tab scrolled to OPEN IN
 
-// Export XML's square, the size of an editor's: a page icon over "XML".
-static bool ed_xml_tile(f32 size)
+// Export's square, the size of an editor's: a page icon over "Export". A click opens its formats under it, each row
+// with the icons of the editors it's for and, under the mouse, what it carries (kit_tip, so the Tooltips switch
+// decides). A row writes that file (ed_export_show).
+static void ed_export_tile(f32 size)
 {
     ImVec2 a = ImGui::GetCursorScreenPos();
-    bool clicked = ImGui::InvisibleButton("##xml", ImVec2(size, size));
-    kit_tip("Export XML for Premiere Pro or DaVinci Resolve");
+    bool clicked = ImGui::InvisibleButton("##export", ImVec2(size, size));
+    kit_tip("Export the edit for another editor");
     bool hot = ImGui::IsItemHovered(), held = hot && ImGui::IsItemActive();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(a, ImVec2(a.x + size, a.y + size), col32(hot ? COL_HOVER : COL_PANEL2, held ? 0.8f : 1), kit_px(6));
     ImGui::PushFont(g_font_small);
     f32 lh = ImGui::GetTextLineHeight();
-    ImVec2 ls = ImGui::CalcTextSize("XML");
+    ImVec2 ls = ImGui::CalcTextSize("Export");
     ImGui::PopFont();
     ImGui::PushFont(g_font_icon);
     ImVec2 is = ImGui::CalcTextSize(ICON_FILE);
@@ -3494,9 +3503,40 @@ static bool ed_xml_tile(f32 size)
     f32 top = floorf(a.y + (size - is.y - lh) / 2);
     dl->AddText(g_font_icon, g_font_icon->FontSize, ImVec2(floorf(a.x + (size - is.x) / 2), top), col32(COL_TEXT), ICON_FILE);
     dl->AddText(g_font_small, g_font_small->FontSize, ImVec2(floorf(a.x + (size - ls.x) / 2), top + is.y), col32(COL_DIM),
-                "XML");
-    if (clicked) dev_click("button", "Export XML");
-    return clicked;
+                "Export");
+    if (clicked) {
+        dev_click("button", "Export");
+        ImGui::OpenPopup("export_menu");
+    }
+    struct Row {
+        ExportFormat fmt;
+        const char  *label, *tip;
+        i32          editor; // ExportEditor
+    };
+    static const Row rows[] = {
+        {EXPORT_OTIO, "OTIO", "For DaVinci Resolve: the cut, every sound track by name in mono or stereo, and the "
+                              "markers in their colours. No zoom or volume changes.", EXPORT_FOR_RESOLVE},
+        {EXPORT_FCP7, "FCP 7 XML", "For Premiere Pro: the cut, zoom and volume changes, and the markers. Premiere may "
+                                   "put sound tracks on the wrong channels for now: check them after the import.",
+         EXPORT_FOR_PREMIERE},
+    };
+    static_assert(COUNT(rows) == EXPORT_FORMATS, "a row for each format");
+    kit_menu_under(a, ImVec2(a.x + size, a.y + size), "export_menu");
+    kit_popup_style_push(6);
+    if (ImGui::BeginPopup("export_menu")) {
+        f32 w = kit_px(216), isz = kit_px(18);
+        kit_menu_caption("EXPORT AS", w);
+        for (const Row &r : rows) {
+            bool pick = kit_menu_item(ICON_FILE, r.label, false, w);
+            kit_tip(r.tip);
+            ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+            export_editor_draw(ImGui::GetWindowDrawList(), r.editor,
+                               ImVec2(floorf(r1.x - kit_px(8) - isz), floorf((r0.y + r1.y - isz) / 2)), isz);
+            if (pick) ed_export_show(r.fmt);
+        }
+        ImGui::EndPopup();
+    }
+    kit_popup_style_pop();
 }
 
 static void ed_edit_tab(f32 w)
@@ -3525,7 +3565,7 @@ static void ed_edit_tab(f32 w)
     if (kit_button(ICON_RIGHT "  Redo", KIT_GHOST, ImVec2(bw, 0), ed.redo_count > 0)) ed_undo(true);
     ImGui::Dummy(ImVec2(1, kit_px(8)));
 
-    // Export XML first, then the video editors found, each as its icon: Resolve gets the edit as XML, the rest the
+    // Export first, then the video editors found, each as its icon: Resolve gets the edit as OTIO, the rest the
     // clip (editors.cpp)
     ed_caption("OPEN IN");
     if (g_ed_show_open_in) { // `show open-in`
@@ -3535,8 +3575,7 @@ static void ed_edit_tab(f32 w)
     i32 nw = open_with_count();
     f32 sq = kit_px(40);
     i32 per_row = ImMax(1, (i32)((w + sp) / (sq + sp)));
-    if (ed_xml_tile(sq)) ed_export_xml_show();
-    // TODO: an Export OTIO entry, if one is wanted, calls ed_export_otio here
+    ed_export_tile(sq);
     for (i32 i = 0; i < nw; i++) {
         if ((i + 1) % per_row) ImGui::SameLine(0, sp);
         if (!open_with_button(i, sq)) continue;

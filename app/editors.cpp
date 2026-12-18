@@ -6,7 +6,7 @@
 // The editors in EDITORS are found where they install, unless
 // the player picked the exe in Options; exes the player added open the same way. Each is shown with its exe's own
 // icon, and only the ones found are listed. DaVinci Resolve is listed first when it's found. It takes no file on
-// its command line: from the editor it gets the edit's XML instead (ed_open_in), and the Library leaves it out.
+// its command line: from the editor it gets the edit as OTIO instead (ed_open_in), and the Library leaves it out.
 // CapCut ignores a file on its command line too: it is started bare, and the clip is shown selected in Explorer
 // to drag in.
 
@@ -200,6 +200,38 @@ static bool editor_exe(Path *out)
     if (!GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH)) return false;
     swprintf(out->s, COUNT(out->s), L"%s\\Blackmagic Design\\DaVinci Resolve\\Resolve.exe", pf);
     return path_is_file(out->s);
+}
+
+// The editors Export's formats are for (ed_export_tile), each drawn as its exe's icon once it's found where it
+// installs, else as a short name (R, Pr). Looked for once, the first time the menu opens.
+enum ExportEditor { EXPORT_FOR_RESOLVE, EXPORT_FOR_PREMIERE, EXPORT_EDITORS };
+
+static void export_editor_draw(ImDrawList *dl, i32 which, ImVec2 at, f32 size)
+{
+    static const EditorKind premiere = {"Premiere Pro", L"Adobe Premiere Pro", L"Adobe Premiere Pro.exe",
+                                        L"%ProgramFiles%\\Adobe\\Adobe Premiere Pro *", false};
+    static ID3D11ShaderResourceView *icons[EXPORT_EDITORS];
+    static bool tried[EXPORT_EDITORS];
+    if (which < 0 || which >= EXPORT_EDITORS) return;
+    if (!tried[which]) {
+        tried[which] = true;
+        Path exe;
+        bool found = which == EXPORT_FOR_RESOLVE ? editor_exe(&exe)
+                                                 : editor_app_path(premiere, &exe) || editor_listed(premiere, &exe) ||
+                                                       editor_in_dir(premiere, &exe);
+        if (found) icons[which] = app_icon_load(exe);
+    }
+    if (icons[which]) {
+        dl->AddImage((ImTextureID)(intptr_t)icons[which], at, ImVec2(at.x + size, at.y + size));
+        return;
+    }
+    const char *letter = which == EXPORT_FOR_RESOLVE ? "R" : "Pr";
+    dl->AddRectFilled(at, ImVec2(at.x + size, at.y + size), col32(COL_PANEL2), kit_px(4));
+    ImGui::PushFont(g_font_small);
+    ImVec2 ls = ImGui::CalcTextSize(letter);
+    ImGui::PopFont();
+    ImVec2 lp(floorf(at.x + (size - ls.x) / 2), floorf(at.y + (size - ls.y) / 2));
+    dl->AddText(g_font_small, g_font_small->FontSize, lp, col32(COL_TEXT), letter);
 }
 
 // Looks for them all again: at start, and when Options is opened or changes one.
