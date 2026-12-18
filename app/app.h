@@ -1485,6 +1485,8 @@ static inline bool scrub_light() { return g_app.config.dev_scrub_light && g_app.
 
 // activity.tsv is appended by the audio watcher and rewritten by the pruner, on different threads; both hold this.
 static SRWLOCK g_activity_lock = SRWLOCK_INIT;
+// gaps.tsv is appended by the recorder's supervisor and rewritten by the pruner, on different threads; both hold this.
+static SRWLOCK g_gaps_lock = SRWLOCK_INIT;
 
 // Markers (markers.cpp): moments marked in the buffer, each with an optional colour and note
 

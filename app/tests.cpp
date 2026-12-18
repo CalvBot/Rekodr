@@ -6502,7 +6502,8 @@ TEST(test_save_sweep_work)
     g_app.paths = keep;
 }
 
-// gaps.tsv keeps only the gaps that end in the buffer, the oldest footage at 2000
+// gaps.tsv keeps only the gaps that end in the buffer, the oldest footage at 2000, and a line it can't read; past
+// PRUNE_GAPS_MAX the oldest lines go
 TEST(test_prune_gaps)
 {
     wchar_t temp[MAX_PATH];
@@ -6521,6 +6522,28 @@ TEST(test_prune_gaps)
     prune_gaps(dir, 2000); // nothing more to drop: left as it is
     text = read_file(gaps.s, 0);
     T(text && !strcmp(text, "1500\t2500\tstopped\n3000\t3100\tcrashed\n"));
+    free(text);
+    f = _wfopen(gaps.s, L"wb");
+    fputs("odd line\n100\t900\tcrashed\n3000\tx\tcrashed\n3000\t3100\tcrashed", f);
+    fclose(f);
+    prune_gaps(dir, 2000);
+    text = read_file(gaps.s, 0);
+    T(text && !strcmp(text, "odd line\n3000\tx\tcrashed\n3000\t3100\tcrashed\n"));
+    free(text);
+    // Lines 8 + 1 + 8 + 1 + 7 + 1 = 26 bytes each, numbered in the from column: more than PRUNE_GAPS_MAX of them
+    i32 lines = PRUNE_GAPS_MAX / 26 + 100;
+    f = _wfopen(gaps.s, L"wb");
+    for (i32 i = 0; i < lines; i++) fprintf(f, "%08d\t%08d\tcrashed\n", i, 10000000 + i);
+    fclose(f);
+    prune_gaps(dir, 2000);
+    text = read_file(gaps.s, 0);
+    i32 kept_n = 0;
+    for (char *p = text; p && *p; p++) kept_n += *p == '\n';
+    T(text && strlen(text) <= (size_t)PRUNE_GAPS_MAX && kept_n == PRUNE_GAPS_MAX / 26);
+    char last[64];
+    snprintf(last, sizeof last, "%08d\t%08d\tcrashed\n", lines - 1, 10000000 + lines - 1);
+    T(text && strlen(text) >= strlen(last) && !strcmp(text + strlen(text) - strlen(last), last));
+    T(text && atoi(text) == lines - kept_n); // the oldest went
     free(text);
     DeleteFileW(gaps.s);
     T(RemoveDirectoryW(dir.s));

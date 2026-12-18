@@ -203,34 +203,65 @@ static void prune_activity(const RecSettings &s, i64 oldest_us, const wchar_t *n
     ReleaseSRWLockExclusive(&g_activity_lock);
 }
 
+// Whether a gaps.tsv line ends before `oldest_us`. A line whose end can't be read is kept.
+static bool prune_gap_old(const char *line, const char *next, i64 oldest_us)
+{
+    const char *tab = (const char *)memchr(line, '\t', next - line);
+    if (!tab) return false;
+    char *end;
+    i64 to = _strtoi64(tab + 1, &end, 10);
+    return end > tab + 1 && end <= next && (*end == '\t' || *end == '\n' || *end == '\r') && to < oldest_us;
+}
+
 // Drops the lines of <buffer>\gaps.tsv ("from_us<TAB>to_us<TAB>why") for gaps that end before the buffer's oldest
-// footage, so it holds only gaps the buffer still has. Rewritten only when a line goes.
+// footage, so it holds only gaps the buffer still has; past PRUNE_GAPS_MAX bytes, the oldest of the rest go too.
+// Rewritten only when a line goes. Holds g_gaps_lock, so a gap the supervisor adds meanwhile isn't lost.
+static const i32 PRUNE_GAPS_MAX = 256 * 1024;
 static void prune_gaps(const Path &buffer_dir, i64 oldest_us)
 {
     Path path = path_join(buffer_dir, L"gaps.tsv");
+    AcquireSRWLockExclusive(&g_gaps_lock);
     char *text = read_file(path.s, 0);
-    if (!text) return;
-    static char kept[256 * 1024];
+    if (!text) {
+        ReleaseSRWLockExclusive(&g_gaps_lock);
+        return;
+    }
+    // The bytes the lines kept by age take (each with its newline), and so how many of the oldest must go
+    i64 total = 0;
+    for (char *line = text; *line;) {
+        char *nl = strchr(line, '\n'), *next = nl ? nl + 1 : line + strlen(line);
+        if (!prune_gap_old(line, next, oldest_us)) total += (next - line) + !nl;
+        line = next;
+    }
+    i64 over = total > PRUNE_GAPS_MAX ? total - PRUNE_GAPS_MAX : 0;
+    static char kept[PRUNE_GAPS_MAX];
     i32 n = 0, gone = 0;
     for (char *line = text; *line;) {
-        char *next = strchr(line, '\n');
-        next = next ? next + 1 : line + strlen(line);
-        char *tab = strchr(line, '\t');
-        i64 to = tab && tab < next ? _strtoi64(tab + 1, 0, 10) : 0;
-        if (to < oldest_us || n + (next - line) > (i64)sizeof kept) {
+        char *nl = strchr(line, '\n'), *next = nl ? nl + 1 : line + strlen(line);
+        i64 len = (next - line) + !nl;
+        if (prune_gap_old(line, next, oldest_us)) {
+            gone++;
+        } else if (over > 0) {
+            over -= len;
             gone++;
         } else {
             memcpy(kept + n, line, next - line);
             n += (i32)(next - line);
+            if (!nl) kept[n++] = '\n';
         }
         line = next;
     }
     free(text);
-    if (!gone) return;
-    FILE *f = file_new(path);
-    if (!f) return;
-    fwrite(kept, 1, n, f);
-    if (file_new_done(f, path)) log_line("prune: %d gaps older than the buffer dropped from gaps.tsv", gone);
+    bool done = false;
+    if (gone) {
+        FILE *f = file_new(path);
+        if (f) {
+            fwrite(kept, 1, n, f);
+            done = file_new_done(f, path);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_gaps_lock);
+    if (done) log_line("prune: %d old gaps dropped from gaps.tsv", gone);
 }
 
 static void prune_pass()
