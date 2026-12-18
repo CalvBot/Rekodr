@@ -19835,6 +19835,16 @@ TEST(test_buffer_readme)
     T(size == (i64)sizeof BM_README - 1 && !bm_has_buffer(dir));
     bm_readme_write(dir); // there already: left as it is
     T(bm_size_of(bm_readme(dir).s) == size);
+    DeleteFileW(bm_readme(dir).s);
+    bm_readme_keep(dir); // kept from another thread: it comes back by itself
+    u64 t0 = GetTickCount64();
+    while (GetFileAttributesW(bm_readme(dir).s) == INVALID_FILE_ATTRIBUTES && GetTickCount64() - t0 < 5000) Sleep(20);
+    T(bm_size_of(bm_readme(dir).s) == size);
+    bm_readme_keep(Path{}); // none kept while the buffer moves
+    Sleep(1200);
+    DeleteFileW(bm_readme(dir).s);
+    Sleep(1200);
+    T(GetFileAttributesW(bm_readme(dir).s) == INVALID_FILE_ATTRIBUTES);
     CreateDirectoryW(path_join(dir, L"audio").s, 0);
     T(bm_has_buffer(dir));
     bm_prune_root(dir);

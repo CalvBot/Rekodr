@@ -282,6 +282,37 @@ static void bm_readme_write(const Path &dir)
     CloseHandle(h);
 }
 
+// The buffer folder's README.txt is kept on its own thread, checked once a second: the buffer can be on a drive slow
+// to answer (a network share, a disk waking from sleep), and the window must never wait on it.
+static struct {
+    SRWLOCK lock; // dir
+    Path    dir;  // the folder to keep a README in, "" none (while the buffer moves)
+    HANDLE  thread, wake;
+} g_bm_readme;
+
+static DWORD WINAPI bm_readme_thread(void *)
+{
+    for (;;) {
+        AcquireSRWLockShared(&g_bm_readme.lock);
+        Path dir = g_bm_readme.dir;
+        ReleaseSRWLockShared(&g_bm_readme.lock);
+        bm_readme_write(dir);
+        WaitForSingleObject(g_bm_readme.wake, 1000);
+    }
+}
+
+// Keeps a README in `dir` ("" none) from now on, on bm_readme_thread; never touches the disk itself
+static void bm_readme_keep(const Path &dir)
+{
+    if (!g_bm_readme.wake) g_bm_readme.wake = CreateEventW(0, FALSE, FALSE, 0);
+    AcquireSRWLockExclusive(&g_bm_readme.lock);
+    bool changed = wcscmp(g_bm_readme.dir.s, dir.s) != 0;
+    g_bm_readme.dir = dir;
+    ReleaseSRWLockExclusive(&g_bm_readme.lock);
+    if (!g_bm_readme.thread) g_bm_readme.thread = CreateThread(0, 0, bm_readme_thread, 0, 0, 0);
+    else if (changed) SetEvent(g_bm_readme.wake);
+}
+
 // Removes the buffer's empty item folders in root, then root itself when nothing else is left in it (its README.txt
 // goes once none of the buffer's items are left).
 static void bm_prune_root(const Path &root)
@@ -664,8 +695,8 @@ static void bm_start()
 // Once a second and whenever the Buffer row is drawn: a thread that ended moves the move on.
 static void bm_tick()
 {
+    bm_readme_keep(bm_busy() ? Path{} : g_app.config.buffer_dir); // not mid-move: the old folder's goes as it empties
     if (bm_busy()) ui_wake(2); // the bar follows the copy
-    else bm_readme_write(g_app.config.buffer_dir); // not mid-move: the old folder's goes as it empties
     if (!g_bm.thread || WaitForSingleObject(g_bm.thread, 0) != WAIT_OBJECT_0) return;
     CloseHandle(g_bm.thread);
     g_bm.thread = 0;
