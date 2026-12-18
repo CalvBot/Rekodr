@@ -850,6 +850,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 static u64  g_started_ms;
 static bool g_after_crash; // this copy was started by a crashing one
 static bool g_after_gpu;   // and by one whose graphics device was lost (main_gpu_lost)
+static bool g_after_hang;  // and by one whose main thread was stuck (main_hang_restart)
 static bool g_gpu_restart; // this copy quits to start a new one with a new device
 
 static void restart_after_crash()
@@ -896,19 +897,27 @@ static void main_gpu_lost()
     PostQuitMessage(0);
 }
 
-// Starts the new copy for main_gpu_lost, once this one has stopped and let go of the single-instance mutex. It waits
-// for this one to end (REKODR_AFTER_GPU), and opens its window if this one's was open.
-static void main_gpu_restart_start()
+// Starts a new copy to take over from this one: `why` is gpu (main_gpu_lost) or hang (main_hang_restart). It waits
+// for this one to end (REKODR_RESTARTED, "<pid> <why>"), and opens its window if this one's was open. Logs nothing
+// itself: a stuck main may hold the log's lock. 0 if it didn't start.
+static DWORD main_restart_start(const wchar_t *why)
 {
-    wchar_t exe[MAX_PATH], pid[16];
+    wchar_t exe[MAX_PATH], from[48];
     GetModuleFileNameW(0, exe, MAX_PATH);
-    swprintf(pid, COUNT(pid), L"%lu", GetCurrentProcessId());
-    SetEnvironmentVariableW(L"REKODR_AFTER_GPU", pid);
+    swprintf(from, COUNT(from), L"%lu %s", GetCurrentProcessId(), why);
+    SetEnvironmentVariableW(L"REKODR_RESTARTED", from);
     DWORD started = 0;
-    if (install_start(exe, g_app.ui.shown ? L"open" : L"", &started))
-        log_line("main: started again (pid %lu)", started);
-    SetEnvironmentVariableW(L"REKODR_AFTER_GPU", 0);
-    log_flush();
+    if (!install_start(exe, g_app.ui.shown ? L"open" : L"", &started)) started = 0;
+    SetEnvironmentVariableW(L"REKODR_RESTARTED", 0);
+    return started;
+}
+
+// The watchdog's answer to a main thread stuck for 5 minutes (g_diag_restart), on its thread: a new copy, then this
+// one ends. The recorder goes on recording without a main, and the new copy connects to it.
+static void main_hang_restart()
+{
+    main_restart_start(L"hang");
+    TerminateProcess(GetCurrentProcess(), 4);
 }
 
 // The last word of a main that ends without "main: quitting". ExitProcess, called from anywhere (exit(), a library),
@@ -1021,11 +1030,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             CloseHandle(old);
         }
     }
-    // Started by a copy whose graphics device was lost (main_gpu_lost): the same wait
-    if (GetEnvironmentVariableW(L"REKODR_AFTER_GPU", after, COUNT(after)) && after[0]) {
-        g_after_gpu = true;
-        SetEnvironmentVariableW(L"REKODR_AFTER_GPU", 0);
-        HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(after, 0, 10));
+    // Started by a copy that took itself over (main_restart_start): the same wait
+    wchar_t restarted[48] = {};
+    if (GetEnvironmentVariableW(L"REKODR_RESTARTED", restarted, COUNT(restarted)) && restarted[0]) {
+        SetEnvironmentVariableW(L"REKODR_RESTARTED", 0);
+        wchar_t *why = 0;
+        DWORD pid = wcstoul(restarted, &why, 10);
+        while (why && *why == L' ') why++;
+        g_after_gpu = why && !wcscmp(why, L"gpu");
+        g_after_hang = why && !wcscmp(why, L"hang");
+        HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, pid);
         if (old) {
             WaitForSingleObject(old, 10000);
             CloseHandle(old);
@@ -1118,13 +1132,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         log_line("main: starting: %ls, built %s %s, pid %lu%s%s", exe, __DATE__, __TIME__,
                  GetCurrentProcessId(), g_dev ? ", development log on" : "",
                  g_after_crash ? ", restarted after a crash"
-                 : g_after_gpu ? ", restarted for a new graphics device"
-                               : "");
+                 : g_after_gpu  ? ", restarted for a new graphics device"
+                 : g_after_hang ? ", restarted after it was stuck for 5 minutes"
+                                : "");
     }
     update_cleanup(); // the copy an install or update moved aside
     parts_sweep();    // what a crash left half-written
     pending_load();   // the clip saves it cut short, made again once the work folders are swept
     install_forget_old_name();
+    g_diag_restart = main_hang_restart;
     diag_watchdog_start();
     backup_init();
 
@@ -1241,6 +1257,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     log_line("main: stopped in %llu ms", GetTickCount64() - quit_t0);
     tray_remove(g_app.msg_hwnd);
     ReleaseMutex(single);
-    if (g_gpu_restart) main_gpu_restart_start();
+    if (g_gpu_restart) {
+        DWORD started = main_restart_start(L"gpu");
+        if (started) log_line("main: started again (pid %lu)", started);
+        else log_line("main: couldn't start again");
+        log_flush();
+    }
     return 0;
 }

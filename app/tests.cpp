@@ -532,6 +532,36 @@ TEST(test_diag_modal)
     g_diag.waiting = waiting;
 }
 
+// The watchdog's steps: a busy main thread is logged after 1 s, dumped after 15 s and restarted after 5 minutes, each
+// once a stretch; an idle one never is, however long; and one that comes round again starts afresh.
+TEST(test_diag_watch_step)
+{
+    DiagWatch w = {};
+    T(diag_watch_step(&w, 1000, 0, false) == DIAG_NONE);
+    T(diag_watch_step(&w, DIAG_RESTART_MS * 3, 0, true) == DIAG_NONE); // idle in GetMessage
+    T(diag_watch_step(&w, 1500, 0, false) == DIAG_STUCK);
+    T(w.since == 0);
+    T(diag_watch_step(&w, 2000, 0, false) == DIAG_NONE);
+    T(diag_watch_step(&w, 15500, 0, false) == DIAG_DUMP);
+    T(diag_watch_step(&w, 16000, 0, false) == DIAG_NONE);
+    T(diag_watch_step(&w, DIAG_RESTART_MS, 0, false) == DIAG_NONE);
+    T(diag_watch_step(&w, DIAG_RESTART_MS + 500, 0, false) == DIAG_RESTART);
+    T(diag_watch_step(&w, DIAG_RESTART_MS + 1000, 0, false) == DIAG_NONE);
+    T(diag_watch_step(&w, DIAG_RESTART_MS + 1500, DIAG_RESTART_MS + 1400, false) == DIAG_BACK);
+    // Stuck again: logged, dumped and restarted again
+    i64 b = 400000;
+    T(diag_watch_step(&w, b + 1500, b, false) == DIAG_STUCK);
+    T(w.since == b && !w.dumped && !w.restarted);
+    T(diag_watch_step(&w, b + DIAG_RESTART_MS + 1, b, false) == DIAG_DUMP);
+    T(diag_watch_step(&w, b + DIAG_RESTART_MS + 2, b, false) == DIAG_RESTART);
+    // Going idle ends the stretch, and idle is never stuck
+    T(diag_watch_step(&w, b + DIAG_RESTART_MS + 3, b, true) == DIAG_BACK);
+    T(diag_watch_step(&w, b + DIAG_RESTART_MS * 2, b, true) == DIAG_NONE);
+    // Asleep isn't stuck: the watchdog's clock leaves it out
+    i64 a = diag_ms();
+    T(a > 0 && diag_ms() - a < 1000);
+}
+
 // Only the newest few dumps and report pairs are kept: older ones, and a report's .dmp twin, are deleted
 TEST(test_diag_keep_newest)
 {

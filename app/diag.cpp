@@ -9,7 +9,7 @@ struct Diag {
     bool           sym_ready;
     HANDLE         main_thread;
     DWORD          main_tid;
-    volatile i64   beat_ms;    // when the main thread last got round its loop or handled a message
+    volatile i64   beat_ms;    // when the main thread last got round its loop or handled a message (diag_ms)
     volatile LONG  waiting;    // 1 while the main thread sleeps in GetMessage: idle, not stuck
     // A copy of a suspended thread's stack, so it can be walked after the thread runs on (walking it while
     // suspended could deadlock on a lock it holds: the heap's, the log's, dbghelp's).
@@ -29,7 +29,20 @@ static bool dev_env()
     return test_home_hash() != 0;
 }
 
-static void diag_beat() { g_diag.beat_ms = (i64)GetTickCount64(); }
+// Milliseconds that don't count time asleep: a main thread that was busy as the PC went to sleep isn't stuck for
+// the hours it slept
+static i64 diag_ms()
+{
+    ULONGLONG t = 0;
+    QueryUnbiasedInterruptTime(&t); // 100 ns
+    return (i64)(t / 10000);
+}
+
+static void diag_beat() { g_diag.beat_ms = diag_ms(); }
+
+// Main sets this: what the watchdog does with a main thread stuck for DIAG_RESTART_MS (a new copy, then this one
+// ends). The recorder role leaves it 0: its supervisor in main ends a recorder that stops responding.
+static void (*g_diag_restart)();
 
 // Every window procedure runs inside this. A message handled there is work even when it arrives while the main
 // loop sleeps in GetMessage (a sent message, a modal loop's timer), so it counts as busy until it returns.
@@ -394,33 +407,71 @@ static void diag_log_thread_stack(HANDLE thread)
     else log_line("  (couldn't read its registers: %lu)", GetLastError());
 }
 
-// The watchdog: if the main thread hasn't come round for 1 s while not idle, log where it is; at 15 s write a dump.
-// A second already reads as a freeze, and the stack walk is cheap.
+// The watchdog: if the main thread hasn't come round for 1 s while not idle, log where it is; at 15 s write a dump;
+// at 5 minutes have main start a new copy and end this one (g_diag_restart). A second already reads as a freeze, and
+// the stack walk is cheap. Recording goes on through a restart: the recorder is its own process, and the new main
+// connects to it.
+static const i64 DIAG_RESTART_MS = 5 * 60 * 1000;
+enum DiagStep { DIAG_NONE, DIAG_STUCK, DIAG_DUMP, DIAG_RESTART, DIAG_BACK };
+struct DiagWatch {
+    bool stuck, dumped, restarted;
+    i64  since; // the beat it got stuck after
+};
+
+// One look of the watchdog at `now`, with the main thread's last beat and whether it's idle: what to do.
+static i32 diag_watch_step(DiagWatch *w, i64 now, i64 beat, bool waiting)
+{
+    i64 age = now - beat;
+    bool busy = !waiting && age > 1000;
+    if (busy && !w->stuck) {
+        *w = {};
+        w->stuck = true;
+        w->since = beat;
+        return DIAG_STUCK;
+    }
+    if (busy && !w->dumped && age > 15000) {
+        w->dumped = true;
+        return DIAG_DUMP;
+    }
+    if (busy && !w->restarted && age > DIAG_RESTART_MS) {
+        w->restarted = true;
+        return DIAG_RESTART;
+    }
+    if (!busy && w->stuck) {
+        w->stuck = false;
+        return DIAG_BACK;
+    }
+    return DIAG_NONE;
+}
+
 static DWORD WINAPI diag_watchdog(void *)
 {
-    bool stuck = false, dumped = false;
-    i64 since = 0;
+    DiagWatch w = {};
     for (;;) {
         Sleep(500);
         if (g_app.quitting) return 0;
-        i64 now = (i64)GetTickCount64(), age = now - g_diag.beat_ms;
-        bool busy = !g_diag.waiting && age > 1000;
-        if (busy && !stuck) {
-            stuck = true;
-            dumped = false;
-            since = g_diag.beat_ms;
+        i64 beat = g_diag.beat_ms, age = diag_ms() - beat;
+        switch (diag_watch_step(&w, diag_ms(), beat, g_diag.waiting != 0)) {
+        case DIAG_STUCK:
             log_line("the main thread hasn't responded for %lld ms; it is at:", age);
             diag_log_thread_stack(g_diag.main_thread);
-        } else if (busy && !dumped && age > 15000) {
-            dumped = true;
+            break;
+        case DIAG_DUMP: {
             log_line("still stuck after %lld ms, now at:", age);
             diag_log_thread_stack(g_diag.main_thread);
             Path dump = diag_dump(0, L"hang");
             log_line("dump: %ls", dump.s);
             diag_report(0, L"hang");
-        } else if (!busy && stuck) {
-            stuck = false;
-            log_line("the main thread is responding again (stuck for %lld ms)", g_diag.beat_ms - since);
+        } break;
+        case DIAG_RESTART:
+            if (!g_diag_restart) break;
+            log_line("still stuck after %lld ms, now at:", age);
+            diag_log_thread_stack(g_diag.main_thread);
+            g_diag_restart();
+            break;
+        case DIAG_BACK:
+            log_line("the main thread is responding again (stuck for %lld ms)", g_diag.beat_ms - w.since);
+            break;
         }
     }
 }
