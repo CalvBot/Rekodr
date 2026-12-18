@@ -6319,80 +6319,8 @@ static const i32 TL_LANES = 4;
 // Communication, Apps); the rest have no lane and no name. Any lane counts: the mic, a game, an app, a voice. Made
 // every frame from the view alone (In and Out don't count, nor the view moving to show them: tl_pin_range), so
 // lanes come and go at once as the view zooms or scrolls. pos[k]: lane k's place, -1 = hidden.
-static const f32 TL_PIN_LEVEL = 0.02f; // the loudest peak a lane needs in the view to have sound
 static i8 g_tl_pin_pos[64];
-
-// The lanes' places and height as drawn, easing to the layout's (g_tl_pin_pos, the lane height) over about
-// 3 * TL_LANE_EASE_S: a lane that comes in opens in its place while the lanes below it move down by as much, on the
-// same curve, so none overlap and none jumps; one that goes leaves the rest to move up. `open`: how much of a lane's
-// height shows, from its top. Each lane's state goes with its name (`key`), so a row that comes in between others
-// moves the ones after it in the list without their places jumping.
-static const f32 TL_LANE_EASE_S = 0.05f;
-static struct {
-    f32  place[64], open[64], h;
-    bool on[64];
-    char key[64][64];
-    i32  frame, lanes;
-    bool summed;
-} g_tl_lane;
-
-// Each frame once the layout is known: the places drawn take a step toward it. A Timeline just shown, another lane
-// grouping and a height picked with Shift+wheel take theirs at once. key(k): lane k's name, the same while it stays.
-template <typename Key> static void tl_lanes_ease(i32 lanes, bool summed, f32 line_h, bool at_once, Key key)
-{
-    auto &e = g_tl_lane;
-    if (lanes > COUNT(e.place)) lanes = COUNT(e.place);
-    at_once |= e.frame != ImGui::GetFrameCount() - 1 || e.summed != summed;
-    bool same = !at_once && e.lanes == lanes;
-    for (i32 i = 0; same && i < lanes; i++) same = !strcmp(e.key[i], key(i));
-    if (!same) { // the lanes came, went or moved in the list: each takes the state it had under its name
-        static f32 place[64], open[64];
-        static bool on[64];
-        for (i32 i = 0; i < lanes; i++) {
-            on[i] = false;
-            for (i32 j = 0; !at_once && j < e.lanes; j++)
-                if (!strcmp(e.key[j], key(i))) {
-                    place[i] = e.place[j], open[i] = e.open[j], on[i] = e.on[j];
-                    break;
-                }
-        }
-        for (i32 i = 0; i < lanes; i++) {
-            e.place[i] = place[i], e.open[i] = open[i], e.on[i] = on[i];
-            str_set(e.key[i], key(i));
-        }
-    }
-    e.frame = ImGui::GetFrameCount(), e.lanes = lanes, e.summed = summed;
-    f32 k = at_once ? 1 : 1 - expf(-ImGui::GetIO().DeltaTime / TL_LANE_EASE_S);
-    bool moving = false;
-    auto step = [&](f32 *v, f32 to, f32 close) {
-        *v += (to - *v) * k;
-        if (fabsf(to - *v) < close) *v = to;
-        else moving = true;
-    };
-    step(&e.h, line_h, 0.5f);
-    for (i32 i = 0; i < lanes; i++) {
-        if (g_tl_pin_pos[i] < 0) {
-            e.on[i] = false;
-            continue;
-        }
-        if (!e.on[i]) { // a lane given a place opens there
-            e.on[i] = true;
-            e.place[i] = g_tl_pin_pos[i];
-            e.open[i] = at_once ? 1.f : 0.f;
-        }
-        step(&e.place[i], g_tl_pin_pos[i], 0.01f);
-        step(&e.open[i], 1, 0.01f);
-    }
-    if (moving) ui_wake(2);
-}
-
-// The lanes' places: each lane with sound (`loud[k]`) in lane order, the rest hidden (-1). Returns how many show.
-static i32 tl_pin_order(const bool *loud, i32 lanes, i8 *pos)
-{
-    i32 n = 0;
-    for (i32 k = 0; k < lanes; k++) pos[k] = loud[k] ? (i8)n++ : (i8)-1;
-    return n;
-}
+static WaLanes g_tl_lane; // the lanes as drawn (wa_lanes_ease)
 
 // Each frame, before the lanes are laid out: which lanes have sound from a to z (all of them with Pin active off).
 // A stream whose summary isn't read yet counts as having sound until it is. Returns how many lanes show.
@@ -6412,9 +6340,9 @@ static i32 tl_pin_update(const BufferIdx &b, const i8 *row_lane, i32 lanes, i64 
         i64 st_end = last.open ? now : last.end_us;
         if (st_end < a || info.start_us > z) continue;
         const TlPeakSum *sum = tl_peak_sum(st, last.open);
-        loud[k] = !sum || !sum->count || tl_peak_sum_in(*sum, info.start_us, a, z) >= TL_PIN_LEVEL;
+        loud[k] = !sum || !sum->count || tl_peak_sum_in(*sum, info.start_us, a, z) >= WA_PIN_LEVEL;
     }
-    return tl_pin_order(loud, lanes, g_tl_pin_pos);
+    return wa_pin_order(loud, lanes, g_tl_pin_pos);
 }
 
 // A crowd's list (markers[0..n), opened at `pos`): each marker with its icon, time and note. A click on one puts the
@@ -7224,7 +7152,7 @@ static void screen_timeline()
     if (tl.lane_scroll > scroll_most) tl.lane_scroll = scroll_most;
     if (tl.lane_scroll < 0) tl.lane_scroll = 0;
     f32 y_lanes = y_snd - tl.lane_scroll; // where the first place is (lane k is in place g_tl_pin_pos[k])
-    tl_lanes_ease(lanes, summed, line_h, resized,
+    wa_lanes_ease(g_tl_lane, g_tl_pin_pos, lanes, summed, line_h, resized,
                   [&](i32 k) { return summed ? KIND_LOOK[k].name : (const char *)tl.rows[k].exe; });
     // Lane k as drawn: its top, its full height, and how much of it shows from the top
     auto lane_top = [&](i32 k) { return y_lanes + g_tl_lane.place[k] * g_tl_lane.h; };

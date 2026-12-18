@@ -245,3 +245,80 @@ static bool wa_key(WaKey act)
             return true;
     return false;
 }
+
+// Pin active (timeline_pin): only the sound lanes with sound in the view show, in their own order; the rest have no
+// lane and no name. On the Timeline and in the Simple editor.
+static const f32 WA_PIN_LEVEL = 0.02f; // the loudest peak a lane needs in the view to have sound
+
+// The lanes' places: each lane with sound (`loud[k]`) in lane order, the rest hidden (-1). Returns how many show.
+static i32 wa_pin_order(const bool *loud, i32 lanes, i8 *pos)
+{
+    i32 n = 0;
+    for (i32 k = 0; k < lanes; k++) pos[k] = loud[k] ? (i8)n++ : (i8)-1;
+    return n;
+}
+
+// Sound lanes' places and height as drawn, easing to the layout's (pos, from wa_pin_order, and the lane height) over
+// about 3 * WA_LANE_EASE_S: a lane that comes in opens in its place while the lanes below it move down by as much,
+// on the same curve, so none overlap and none jumps; one that goes leaves the rest to move up. `open`: how much of a
+// lane's height shows, from its top. Each lane's state goes with its name (`key`), so a row that comes in between
+// others moves the ones after it in the list without their places jumping. The Timeline and the Simple editor each
+// keep their own.
+static const f32 WA_LANE_EASE_S = 0.05f;
+struct WaLanes {
+    f32  place[64], open[64], h;
+    bool on[64];
+    char key[64][64];
+    i32  frame, lanes;
+    bool summed;
+};
+
+// Each frame once the layout is known: the places drawn take a step toward it. Lanes just shown, another grouping
+// (`summed`) and a height picked with Shift+wheel take theirs at once. key(k): lane k's name, the same while it stays.
+template <typename Key>
+static void wa_lanes_ease(WaLanes &e, const i8 *pos, i32 lanes, bool summed, f32 line_h, bool at_once, Key key)
+{
+    if (lanes > COUNT(e.place)) lanes = COUNT(e.place);
+    at_once |= e.frame != ImGui::GetFrameCount() - 1 || e.summed != summed;
+    bool same = !at_once && e.lanes == lanes;
+    for (i32 i = 0; same && i < lanes; i++) same = !strcmp(e.key[i], key(i));
+    if (!same) { // the lanes came, went or moved in the list: each takes the state it had under its name
+        static f32 place[64], open[64];
+        static bool on[64];
+        for (i32 i = 0; i < lanes; i++) {
+            on[i] = false;
+            for (i32 j = 0; !at_once && j < e.lanes; j++)
+                if (!strcmp(e.key[j], key(i))) {
+                    place[i] = e.place[j], open[i] = e.open[j], on[i] = e.on[j];
+                    break;
+                }
+        }
+        for (i32 i = 0; i < lanes; i++) {
+            e.place[i] = place[i], e.open[i] = open[i], e.on[i] = on[i];
+            str_set(e.key[i], key(i));
+        }
+    }
+    e.frame = ImGui::GetFrameCount(), e.lanes = lanes, e.summed = summed;
+    f32 k = at_once ? 1 : 1 - expf(-ImGui::GetIO().DeltaTime / WA_LANE_EASE_S);
+    bool moving = false;
+    auto step = [&](f32 *v, f32 to, f32 close) {
+        *v += (to - *v) * k;
+        if (fabsf(to - *v) < close) *v = to;
+        else moving = true;
+    };
+    step(&e.h, line_h, 0.5f);
+    for (i32 i = 0; i < lanes; i++) {
+        if (pos[i] < 0) {
+            e.on[i] = false;
+            continue;
+        }
+        if (!e.on[i]) { // a lane given a place opens there
+            e.on[i] = true;
+            e.place[i] = pos[i];
+            e.open[i] = at_once ? 1.f : 0.f;
+        }
+        step(&e.place[i], pos[i], 0.01f);
+        step(&e.open[i], 1, 0.01f);
+    }
+    if (moving) ui_wake(2);
+}

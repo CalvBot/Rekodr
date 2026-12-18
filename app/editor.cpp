@@ -728,6 +728,7 @@ static void mark_draw(ImDrawList *dl, f32 x, f32 base, u8 icon, u32 rgb, i32 sta
 static void mark_band(ImDrawList *dl, f32 xa, f32 xb, f32 base, u32 rgb, f32 s);
 static i32  tl_mark_rank(const char *detail);
 static void tl_marker_crowds(const i32 *ranks, i32 n, const f32 *x, f32 room, i16 *lead);
+static void tl_pin_flip(); // timeline.cpp: Pin active on or off, for the Timeline and the Simple editor
 // timeline.cpp: a lane's colour when it doesn't play, and its ground, as the Timeline's sound lanes have them
 static u32  tl_lane_grey(u32 c);
 static void tl_lane_ground(ImDrawList *dl, f32 xa, f32 xb, f32 y, f32 shows, u32 rgb, f32 s);
@@ -1982,10 +1983,32 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
 
     i32 tracks[MEDIA_MAX_TRACKS];
     i32 nt = ed_tracks(ed.item.info, tracks, MEDIA_MAX_TRACKS);
+    // Pin active, the Timeline's switch (wa_pin_order): only the sound tracks with sound in the view have a lane, in
+    // their order; one not measured yet counts as having sound. The lanes come and go easing (wa_lanes_ease).
+    static WaLanes lanes_drawn;
+    static i8 pin_pos[MEDIA_MAX_TRACKS];
+    i32 shown = 0;
+    {
+        bool loud[MEDIA_MAX_TRACKS];
+        f32 px = kit_px(8);
+        for (i32 i = 0; i < nt; i++) {
+            loud[i] = !g_app.config.timeline_pin || !ed.wave;
+            for (f32 x = bx0; x < bx1 && !loud[i]; x += px) {
+                f64 t0 = t_of(x), t1 = t_of(x + px);
+                f32 pk = 0;
+                loud[i] = !wave_peak(ed.wave, i, ImMin(t0, t1), ImMax(t0, t1), &pk) || pk >= WA_PIN_LEVEL;
+            }
+        }
+        shown = wa_pin_order(loud, nt, pin_pos);
+        static char keys[MEDIA_MAX_TRACKS][8]; // a track's lane goes with its number
+        for (i32 i = 0; i < nt; i++) snprintf(keys[i], sizeof keys[i], "%d", tracks[i]);
+        wa_lanes_ease(lanes_drawn, pin_pos, nt, false, lane_h + gap, false,
+                      [&](i32 k) { return (const char *)keys[k]; });
+    }
     f32 bar_y = o.y, ruler_y = bar_y + bar_h + kit_px(6), video_y = ruler_y + ruler_h;
     f32 zoom_y = video_y + video_h + gap, color_y = zoom_y + lane_h + gap, mix_y = color_y + lane_h + gap;
     f32 area0 = nt ? mix_y + lane_h + gap : mix_y;
-    f32 content = nt * (lane_h + gap);
+    f32 content = shown * (lane_h + gap);
     f32 area1 = o.y + h;
     if (area1 > area0 + content) area1 = area0 + content;
     if (area1 < area0) area1 = area0;
@@ -2202,9 +2225,11 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
     ed.color_pick = ed.color_pick < 0 || ed.color_pick >= EDIT_COLORS ? 0 : ed.color_pick;
     rows[nr++] = {ED_COLOR + ed.color_pick, -1, -1, color_y, color_y + lane_h, false, COLOR_NAMES[ed.color_pick]};
     if (nt) rows[nr++] = {1 + EDIT_MASTER, -1, EDIT_MASTER, mix_y, mix_y + lane_h, false, "Mix"};
-    for (i32 i = 0; i < nt; i++) {
-        f32 ry = area0 + i * (lane_h + gap) - ed.lane_scroll;
-        rows[nr++] = {1 + tracks[i], i, tracks[i], ry, ry + lane_h, true, ed.item.info.tracks[tracks[i]]};
+    for (i32 i = 0; i < nt; i++) { // each in its place as drawn (wa_lanes_ease), as much of it as has opened
+        if (pin_pos[i] < 0) continue;
+        f32 ry = area0 + lanes_drawn.place[i] * lanes_drawn.h - ed.lane_scroll;
+        rows[nr++] = {1 + tracks[i], i, tracks[i], ry, ry + lane_h * lanes_drawn.open[i], true,
+                      ed.item.info.tracks[tracks[i]]};
     }
 
     auto row_at = [&](f32 y) -> i32 {
@@ -4204,7 +4229,7 @@ static void screen_editor()
     fmt_time(dur, t1, sizeof t1, true); // the file's length holds the place in either mode, so nothing moves
     x += ImGui::CalcTextSize(t1).x + kit_px(18);
     ImGui::PopFont();
-    f32 x_clear = r0.x + main_w - pad - fh, zoom_r = x + fh * 2 + kit_px(2);
+    f32 x_clear = r0.x + main_w - pad - fh, zoom_r = x + fh * 3 + kit_px(4);
     bool zoom_fits = zoom_r + kit_px(6) <= x_clear;
     if (zoom_fits) {
         ImGui::SetCursorScreenPos(ImVec2(x, y));
@@ -4217,6 +4242,11 @@ static void screen_editor()
                      "\nZoom around the mouse\nZoom around the playhead",
                      "+\n\\\nCtrl+\\\nShift+\\\nAlt+Wheel\nAlt+Shift+Wheel");
         if (kit_icon_button(ICON_ZOOM_IN, "##view_in", KIT_GHOST, ed.view_span > 0.51)) ed_view_zoom_mid(0.5);
+        // Pin active, the Timeline's own switch: in Simple only the tracks with sound in the view have a lane
+        ImGui::SameLine(0, kit_px(2));
+        bool pin = g_app.config.timeline_pin;
+        kit_next_tip(pin ? "Pin active: only tracks with sound here" : "Pin active: off");
+        if (kit_icon_button(ICON_PIN, "##pin", KIT_GHOST, !adv_on(), pin)) tl_pin_flip();
     }
     {
         bool lit = ed.edit.piece_count > 0 && !adv_on();
