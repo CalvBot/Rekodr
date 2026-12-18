@@ -24,6 +24,7 @@ static void adv_toggle();
 static void adv_apply_volumes();
 static void adv_resync();
 static void adv_cam_close();
+static bool adv_selected(u16 id);
 
 static bool edit_is_default(const EditRecord &e)
 {
@@ -1555,8 +1556,9 @@ static void ed_glide_step(f32 dt, bool land = false)
 }
 
 // The \ key: the whole clip, and pressed again the view it left, as it was. Ctrl+\: the in and out with a margin, as
-// the Timeline's, and pressed again back the same way; nothing with no in and out, or with several pieces or in
-// Advanced, which have none. Any other zoom or pan in between forgets that view, so the next press zooms again.
+// the Timeline's, and pressed again back the same way; in Advanced the selected items. Nothing with no in and out
+// (several pieces) or nothing selected. Any other zoom or pan in between forgets that view, so the next press zooms
+// again.
 // Shift+\: ED_CLOSE_S around the playhead, as close as the Timeline's. Each glides there.
 static const f64 ED_CLOSE_S = 15;
 
@@ -1586,13 +1588,25 @@ static void ed_zoom_key(i32 k)
         return;
     }
     if (k == 3) {
-        if (adv_on() || ed.edit.piece_count != 1) {
-            log_line("editor: zoom key: Ctrl+\\ with no in and out");
+        // In to out; in Advanced, the selected items
+        f64 a = 1e300, z = -1e300;
+        if (adv_on()) {
+            for (i32 i = 0; i < ed.edit.item_count; i++) {
+                const EditItem &it = ed.edit.items[i];
+                if (!adv_selected(it.id)) continue;
+                a = fmin(a, it.start);
+                z = fmax(z, it.start + (it.to - it.from));
+            }
+        } else if (ed.edit.piece_count == 1) {
+            a = ed_in(), z = ed_out();
+        }
+        if (z <= a) {
+            log_line("editor: zoom key: Ctrl+\\ with %s", adv_on() ? "no item selected" : "no in and out");
             return;
         }
-        f64 a = ed_in(), z = ed_out(), w = (z - a) * 100 / 84; // 8% of the view free before In and after Out
+        f64 w = (z - a) * 100 / 84; // 8% of the view free before In and after Out
         ed_view_go(a - (w - (z - a)) / 2, w);
-        log_line("editor: zoom key: in to out");
+        log_line("editor: zoom key: %s", adv_on() ? "the selected items" : "in to out");
     } else {
         ed_view_go(0, ed_axis_len());
         log_line("editor: zoom key: the whole clip");
@@ -4298,12 +4312,12 @@ static void screen_editor()
     } else if (keys_free) {
         bool ctrl = io.KeyCtrl;
         joined = ed_joined();
-        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-            if (io.KeyShift) ed_play_range();
-            else ed_toggle();
-        }
-        if (!joined && !ctrl && ImGui::IsKeyPressed(ImGuiKey_I, false) && p.pos < ed_out() - 0.2) ed_set_trim(p.pos, ed_out());
-        if (!joined && !ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false) && p.pos > ed_in() + 0.2) ed_set_trim(ed_in(), p.pos);
+        if (wa_key(WA_KEY_PLAY_RANGE)) ed_play_range();
+        if (wa_key(WA_KEY_PLAY)) ed_toggle();
+        if (!joined && wa_key(WA_KEY_IN) && p.pos < ed_out() - 0.2) ed_set_trim(p.pos, ed_out());
+        if (!joined && wa_key(WA_KEY_OUT) && p.pos > ed_in() + 0.2) ed_set_trim(ed_in(), p.pos);
+        if (wa_key(WA_KEY_MUTE)) play_mute_toggle();
+        if (wa_key(WA_KEY_HOME)) ed_seek_u(0);
         if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) ed_add_key(p.pos);
         if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) {
             if (ed_sel_count()) ed_delete_selected();

@@ -219,3 +219,29 @@ static WaBarIo wa_view_bar(const char *id, WaBarHold *hold, f32 x0, f32 x1, f32 
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     return io;
 }
+
+// The keys the Timeline and both editors share, each one's job the same in all three: In (I or Q), Out (O or E),
+// Play (Space), Play In to Out (Shift+Space), Mute (M) and Home. None of them with Ctrl. The \ zoom keys come in
+// through g_tl_backslash.
+enum WaKey { WA_KEY_IN, WA_KEY_OUT, WA_KEY_PLAY, WA_KEY_PLAY_RANGE, WA_KEY_MUTE, WA_KEY_HOME };
+struct WaKeyDef {
+    ImGuiKey key;
+    i32      shift; // 0 either way, 1 without Shift, 2 with it
+    WaKey    act;
+};
+static const WaKeyDef WA_KEYS[] = {
+    {ImGuiKey_I, 0, WA_KEY_IN},       {ImGuiKey_Q, 0, WA_KEY_IN},           {ImGuiKey_O, 0, WA_KEY_OUT},
+    {ImGuiKey_E, 0, WA_KEY_OUT},      {ImGuiKey_Space, 1, WA_KEY_PLAY},     {ImGuiKey_Space, 2, WA_KEY_PLAY_RANGE},
+    {ImGuiKey_M, 0, WA_KEY_MUTE},     {ImGuiKey_Home, 0, WA_KEY_HOME},
+};
+
+// Whether a key for `act` was pressed this frame (WA_KEYS)
+static bool wa_key(WaKey act)
+{
+    ImGuiIO &io = ImGui::GetIO();
+    if (io.KeyCtrl) return false;
+    for (const WaKeyDef &k : WA_KEYS)
+        if (k.act == act && (!k.shift || (k.shift == 2) == io.KeyShift) && ImGui::IsKeyPressed(k.key, false))
+            return true;
+    return false;
+}

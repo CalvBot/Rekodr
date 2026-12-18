@@ -3043,8 +3043,8 @@ static void tl_keys(i64 now)
     i64 step = io.KeyShift ? 10 * TL_SEC : TL_SEC;
     if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) tl_move_selection(-step);
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) tl_move_selection(step);
-    if (ImGui::IsKeyPressed(ImGuiKey_I, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false)) tl_set_edge(true, tl_playhead());
-    if (ImGui::IsKeyPressed(ImGuiKey_O, false) || ImGui::IsKeyPressed(ImGuiKey_E, false)) tl_set_edge(false, tl_playhead());
+    if (wa_key(WA_KEY_IN)) tl_set_edge(true, tl_playhead());
+    if (wa_key(WA_KEY_OUT)) tl_set_edge(false, tl_playhead());
     if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
         tl_clip_act(TL_ACT_SAVE);
     bool has_sel = tl.sel_in && tl.sel_out > tl.sel_in;
@@ -3056,17 +3056,15 @@ static void tl_keys(i64 now)
         } else tl_quick_done();
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && tl_erase_ok()) tl.erase_ask = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) { // Shift: In to Out
-        if (io.KeyShift) tl_play_range(now);
-        else tl_play_toggle();
-    }
+    if (wa_key(WA_KEY_PLAY_RANGE)) tl_play_range(now);
+    if (wa_key(WA_KEY_PLAY)) tl_play_toggle();
     if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Comma)) tl_frame_step(-1);
     if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Period)) tl_frame_step(1);
     i64 centre = tl.view_end_us - tl.view_span_us / 2;
     if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) tl_zoom(0.5, centre, now);
     if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) tl_zoom(2, centre, now);
-    if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) tl_live_set(tl.playhead_us != 0, now);
-    if (ImGui::IsKeyPressed(ImGuiKey_M, false)) tl_mute_toggle();
+    if (wa_key(WA_KEY_HOME)) tl_live_set(tl.playhead_us != 0, now);
+    if (wa_key(WA_KEY_MUTE)) tl_mute_toggle();
     if (backslash == 1 || backslash == 3) tl_fit_toggle(*tl.idx, now, backslash);
     if (backslash == 2) tl_zoom_playhead(tl_playhead(), now);
 }

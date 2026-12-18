@@ -1401,7 +1401,9 @@ static void adv_keys(bool *back)
     Player &p = ed.player;
     ImGuiIO &io = ImGui::GetIO();
     bool ctrl = io.KeyCtrl;
-    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) adv_toggle();
+    if (wa_key(WA_KEY_PLAY) || wa_key(WA_KEY_PLAY_RANGE)) adv_toggle(); // no in and out here: Shift+Space is Space
+    if (wa_key(WA_KEY_MUTE)) play_mute_toggle();
+    if (wa_key(WA_KEY_HOME)) adv_seek(0);
     if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) adv_split(ed.adv_u);
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false)) {
         if (adv_key_ok()) adv_delete_key();
