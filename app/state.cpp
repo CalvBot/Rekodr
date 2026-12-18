@@ -113,7 +113,7 @@ static void state_save(bool now)
         // place is in workspace coordinates: the main monitor's work area starts at 0,0
         MONITORINFOEXA mi = {};
         mi.cbSize = sizeof mi;
-        RECT r;
+        RECT r = {};
         WINDOWPLACEMENT wp = {sizeof wp};
         bool max = IsZoomed(hwnd) != 0;
         bool place = max ? GetWindowPlacement(hwnd, &wp) != 0 : GetWindowRect(hwnd, &r) != 0;
