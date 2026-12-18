@@ -559,14 +559,14 @@ static const Command COMMANDS[] = {
          if (GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) dir = g_app.config.save_dir;
          shell_execute(dir.s, 0, 0, SW_SHOWNORMAL);
      }},
-    // the detailed log on (`dev`) or off (`dev off`), kept in the settings
+    // the development log on (`dev`) or off (`dev off`): dev_log in the settings
     {"dev", false,
      [](const char *, char *arg) {
          bool on = strcmp(arg, "off") != 0;
          g_app.config.dev_log = on;
          g_dev = on || dev_env();
          config_save(g_app.config, g_app.paths);
-         log_line("main: detailed log %s", g_dev ? "on" : "off");
+         log_line("main: development log %s", g_dev ? "on" : "off");
          ui_wake();
      }},
     {"show", false, [](const char *, char *arg) { show_page(arg); }},
@@ -639,7 +639,7 @@ static void run_command(const char *text, const char *from)
     if (arg) *arg++ = 0;
     else arg = cmd + strlen(cmd);
     arg = trim(arg);
-    log_line("main: command \"%s\" (%s)", text, from);
+    DEV_LOG("main: command \"%s\" (%s)", text, from);
     const Command *c = 0;
     for (const Command &k : COMMANDS)
         if (!strcmp(cmd, k.name) && (*arg || !k.needs_arg)) {
@@ -1006,7 +1006,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(0, exe, MAX_PATH);
         log_line("main: starting: %ls, built %s %s, pid %lu%s%s", exe, __DATE__, __TIME__,
-                 GetCurrentProcessId(), g_dev ? ", detailed log on" : "", g_after_crash ? ", restarted after a crash" : "");
+                 GetCurrentProcessId(), g_dev ? ", development log on" : "",
+                 g_after_crash ? ", restarted after a crash" : "");
     }
     update_cleanup(); // the copy an install or update moved aside
     parts_sweep();    // what a crash left half-written
@@ -1096,12 +1097,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 first_drawn = true;
                 if (t0 + took - g_started_ms < 60000) perf_sample(PERF_START, (i64)(t0 + took - g_started_ms));
             }
-            if (took > 200) {
-                char parts[600];
-                frame_parts_text(parts, sizeof parts);
-                log_line("main: slow frame: %llu ms on screen %d; since the last frame: %s", took, (int)ui.screen,
-                         parts);
-            } else if (took > 100) DEV_LOG("main: slow frame: %llu ms", took);
+            frame_time_log(took, (i32)ui.screen);
             frame_parts_reset();
             if (ui.frames_left > 0) ui.frames_left--;
         }

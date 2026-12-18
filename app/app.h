@@ -414,7 +414,7 @@ struct Config {
                        // recorded until it is
     i32  setup_page;   // the setup's page it was left at, where it opens again while it isn't done (0)
     char seen_version[16]; // the newest version whose What's new the player has seen (Help > What's new)
-    bool dev_log;      // the detailed log (dev mode, see base.h)
+    bool dev_log;      // the development log (dev mode, see base.h); only settings.txt sets it
 
     // Look
     u32 row_colour[ROW_COLOURS]; // the Timeline's rows, 0xRRGGBB (RowColour)

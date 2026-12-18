@@ -215,8 +215,8 @@ static void step_landed(Player *p)
         s->failed_at = f->at;
         log_line("player %d: no frames before %.3f s: %s", p->id, f->at, f->err);
     } else if (f->gen == p->gen) {
-        log_line("player %d: %d frames of %dx%d before %.3f s in %llu ms", p->id, g.n, g.w, g.h, f->at,
-                 GetTickCount64() - f->started_ms);
+        DEV_LOG("player %d: %d frames of %dx%d before %.3f s in %llu ms", p->id, g.n, g.w, g.h, f->at,
+                GetTickCount64() - f->started_ms);
         const MediaFrames &c = s->c[0];
         f64 dt = step_dt(*s), last = g.t[g.n - 1], was = s->shown >= 0 ? step_t(*s, s->shown) : -1;
         bool joins = c.n && c.w == g.w && c.h == g.h && last >= c.t[0] - 1.5 * dt && last <= c.t[c.n - 1] + 0.5 * dt;

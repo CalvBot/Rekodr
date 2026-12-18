@@ -1,5 +1,5 @@
 // Diagnostics: stack traces in the log for crashes and hangs, a watchdog that notices a stuck main thread, and the
-// minidumps both write. Dev mode (the detailed log) is in base.h; what it logs is spread through the code as
+// minidumps both write. Dev mode (the development log) is in base.h; what it logs is spread through the code as
 // DEV_LOG and dev_click (ui.cpp).
 
 #include <psapi.h>
@@ -21,7 +21,7 @@ static Diag g_diag;
 // "record-" in the recorder role, "export-" in an export worker: its dumps and reports are named so
 static const wchar_t *g_diag_role = L"";
 
-// The detailed log whatever the setting: REKODR_DEV=1, or a test copy (REKODR_HOME) unless REKODR_DEV=0.
+// The development log whatever the setting: REKODR_DEV=1, or a test copy (REKODR_HOME) unless REKODR_DEV=0.
 static bool dev_env()
 {
     wchar_t v[8] = {};
@@ -486,7 +486,18 @@ static void frame_parts_text(char *out, i32 cap)
     if (!n) snprintf(out, cap, "none of the timed parts");
 }
 
-// Soak samples, in the detailed log only: every SOAK_MS one line with main's and the recorder's memory (working set
+// A frame that took `took` ms on screen `screen`: over 200 ms in the normal log with where its time went, over 100 ms
+// in the development log.
+static void frame_time_log(u64 took, i32 screen)
+{
+    if (took > 200) {
+        char parts[600];
+        frame_parts_text(parts, sizeof parts);
+        log_line("main: slow frame: %llu ms on screen %d; since the last frame: %s", took, screen, parts);
+    } else if (took > 100) DEV_LOG("main: slow frame: %llu ms", took);
+}
+
+// Soak samples, in the development log only: every SOAK_MS one line with main's and the recorder's memory (working set
 // and private bytes), the CPU time each used since the previous line (since it started, for the first line or a new
 // recorder), their handle and thread counts, then the buffer's size and the free space on its drive. Days of normal
 // use then show slow drift. The numbers are read on a pool thread; the buffer's are the ones the recorder reports
@@ -505,7 +516,7 @@ struct SoakProc {
 };
 
 struct Soak {
-    u64          asked_ms;     // when the last sample was asked for; 0 = the detailed log was off
+    u64          asked_ms;     // when the last sample was asked for; 0 = the development log was off
     volatile LONG busy;        // a sample is being taken
     DWORD        pid[2];       // main, recorder: the pids of the previous line
     u64          cpu[2];       // and their CPU time then
@@ -592,7 +603,7 @@ static DWORD WINAPI soak_work(void *)
     return 0;
 }
 
-// Main's once-a-second tick: a sample every SOAK_MS while the detailed log is on, the first SOAK_MS after it is.
+// Main's once-a-second tick: a sample every SOAK_MS while the development log is on, the first SOAK_MS after it is.
 static void soak_tick()
 {
     if (!g_dev) {

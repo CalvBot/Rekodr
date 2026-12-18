@@ -12,7 +12,7 @@
 
 static void editor_open(const LibItem &item); // editor.cpp
 
-// Detailed log: how long after a switch between Clips and Sessions every card and tile on screen has its picture.
+// Development log: how long after a switch between Clips and Sessions every card and tile on screen has its picture.
 static i64 g_lib_switch_us;
 static i32 g_lib_missing; // pictures on screen still missing this frame
 static i64 g_lib_first_us; // the first frame drawn after the switch

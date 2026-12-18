@@ -20618,6 +20618,52 @@ TEST(test_soak_line)
     T(soak_read(GetCurrentProcess(), &self) && self.working && self.priv && self.cpu && self.handles);
 }
 
+// The two logs: with dev mode off only the normal log's lines are written (a slow frame over 0.2 s, an unknown
+// command); with it on the development log's too (the command itself, a click, a frame over 0.1 s, the soak sample
+// asked for).
+TEST(test_log_split)
+{
+    wchar_t temp[MAX_PATH], path[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(path, MAX_PATH, L"%srekodr-tests-logsplit-%lu.log", temp, GetCurrentProcessId());
+    bool keep_dev = g_dev;
+    Soak keep_soak = g_soak;
+    auto run = [&](bool dev, char *text, i32 cap) {
+        DeleteFileW(path);
+        wcscpy_s(g_log_path, path);
+        g_dev = dev;
+        g_soak.asked_ms = 0;
+        g_soak.busy = 1; // no sample is taken, only asked for
+        run_command("no-such-command", "the tests");
+        dev_click("logsplit", "Button##logsplit");
+        frame_time_log(250, 1);
+        frame_time_log(150, 1);
+        soak_tick();
+        bool asked = g_soak.asked_ms != 0;
+        log_flush();
+        g_log_path[0] = 0;
+        text[0] = 0;
+        if (char *t = read_file(path, 0)) {
+            snprintf(text, cap, "%s", t);
+            free(t);
+        }
+        return asked;
+    };
+    static char off[16384], on[16384];
+    bool asked_off = run(false, off, sizeof off), asked_on = run(true, on, sizeof on);
+    g_dev = keep_dev;
+    g_soak = keep_soak;
+    DeleteFileW(path);
+    // Normal log, dev mode or not
+    T(strstr(off, "main: unknown command \"no-such-command\"") && strstr(on, "main: unknown command"));
+    T(strstr(off, "main: slow frame: 250 ms on screen 1; since the last frame: ") && strstr(on, "slow frame: 250 ms"));
+    // Development log only
+    T(!strstr(off, "main: command \"no-such-command\" (the tests)") && strstr(on, "main: command \"no-such-command\""));
+    T(!strstr(off, "logsplit") && strstr(on, "logsplit"));
+    T(!strstr(off, "slow frame: 150 ms") && strstr(on, "main: slow frame: 150 ms"));
+    T(!asked_off && asked_on);
+}
+
 static void test_real_folders_guarded()
 {
     T(g_tg_root_count >= 5);

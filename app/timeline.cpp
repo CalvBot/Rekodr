@@ -3557,8 +3557,8 @@ static DWORD WINAPI tl_col_bg_thread(void *)
         }
         u64 took = GetTickCount64() - t0;
         if (n)
-            log_line("timeline: %d of %d colours read in the background in %llu ms, %.0f ms of CPU", read, n, took,
-                     cpu_ms);
+            DEV_LOG("timeline: %d of %d colours read in the background in %llu ms, %.0f ms of CPU", read, n, took,
+                    cpu_ms);
         AcquireSRWLockExclusive(&g_tl.lock);
         g_tl_colbg.busy = false;
         g_tl_colbg.more = more && read;
@@ -3685,8 +3685,8 @@ static void tl_colours_want(const TlCanvas &c)
         }
         if (!done) return;
         u64 took = GetTickCount64() - g_tl_col_asked_ms;
-        log_line("timeline: %d colours in %llu ms (%.1f a second)", g_tl_col_asked_n, took,
-                 took ? g_tl_col_asked_n * 1000.0 / took : 0.0);
+        DEV_LOG("timeline: %d colours in %llu ms (%.1f a second)", g_tl_col_asked_n, took,
+                took ? g_tl_col_asked_n * 1000.0 / took : 0.0);
         g_tl_col_asked_n = 0;
         if (!ok) g_tl_col_wait_until = GetTickCount64() + 10000;
         tl_colours_take(b, tl.idx_dir);

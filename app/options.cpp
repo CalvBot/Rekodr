@@ -7781,12 +7781,6 @@ static void opt_general_troubleshooting(Config &c)
         sysinfo_start();
     }
     opt_row_end();
-    if (opt_row_toggle("Detailed log", "Every click, key, screen and event, for finding what went wrong",
-                       "##devlog", &c.dev_log)) {
-        g_dev = c.dev_log || dev_env();
-        log_line("detailed log %s", g_dev ? "on" : "off");
-        options_apply(0);
-    }
     f32 bw = text_w(g_font, "Show the log") + dp(32);
     opt_row_begin("Log and crash dumps", "rekodr-native.log, record.log and export.log, and the dumps after a crash", bw);
     if (kit_button("Show the log##showlog", KIT_SECONDARY, ImVec2(bw, 0))) {

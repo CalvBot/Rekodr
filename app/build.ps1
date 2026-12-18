@@ -145,7 +145,7 @@ try {
         # are in the maintainers' private rekodr-dev repo, REKODR_DEV_DIR or rekodr-dev next to the main checkout.
         # With it, this git worktree (only this one: its own config, not the shared one) is also pointed at its hooks,
         # so commits and pushes are checked the same way. Without it, it is skipped. (REKODR_DEV=1 is something else:
-        # the app's detailed log.)
+        # the app's development log.)
         $dev = $env:REKODR_DEV_DIR
         $common = git rev-parse --path-format=absolute --git-common-dir 2>$null
         $inGit = -not $LASTEXITCODE

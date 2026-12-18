@@ -86,8 +86,12 @@ static BOOL CALLBACK log_start(INIT_ONCE *, void *, void **)
     return TRUE;
 }
 
-// Dev mode: a detailed log (every click, key, screen change, command and event) for finding what led up to a
-// problem. On with Options > General > Detailed log, `rekodr.exe dev`, or REKODR_DEV=1, and in every test copy
+// Two logs in one file. log_line is the normal log, for everyone: errors, crashes, hangs, recorder restarts, each
+// save and share and how it ended, settings changes, sign-ins, setup answers, start, quit, updates, the buffer moving
+// or the disk filling, the Timeline's first read of the buffer and frames slower than 0.2 s. DEV_LOG is the
+// development log, written only in dev mode: the Timeline's re-reads and colour timings, scrub and full-picture
+// timings, art lookups, pipe messages, every click, key and focus change, and the 5-minute resource line. Dev mode is
+// on with dev_log = true in settings.txt (`rekodr.exe dev` sets it), REKODR_DEV=1, and in every test copy
 // (REKODR_HOME) unless REKODR_DEV=0.
 static volatile bool g_dev;
 #define DEV_LOG(...) do { if (g_dev) log_line(__VA_ARGS__); } while (0)
