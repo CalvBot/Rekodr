@@ -165,7 +165,6 @@ static void session_write_record(Session *s)
     fprintf(f, "start_us = %lld\nend_us = %lld\n", (long long)s->start_us, (long long)s->end_us);
     fprintf(f, "footage_start_us = %lld\nfootage_end_us = %lld\n", (long long)foot_from, (long long)foot_to);
     fprintf(f, "video = %s\n", s->video);
-    if (s->display_name[0]) fprintf(f, "display_name = %s\n", s->display_name);
     bool ok = fclose(f) == 0 && replace_file(tmp.s, file.s);
     if (!ok) {
         log_line("session %u: couldn't write its record %s (%d)", s->id, rel, (int)GetLastError());
@@ -222,7 +221,8 @@ static void sessions_check_saves()
             str_set(s->video, base ? base + 1 : v->path);
             session_write_record(s);
             log_line("session %u (%s): saved", s->id, s->name);
-            // Its display name goes with the file, keyed as the Library keys it (its size and time).
+            // Its display name goes with the file, keyed as the Library keys it (its size and time): names.txt is its
+            // home from now on, so the session lets it go.
             wchar_t wp[MAX_PATH];
             WIN32_FILE_ATTRIBUTE_DATA fa;
             utf8_to_wide(v->path, wp, COUNT(wp));
@@ -232,7 +232,8 @@ static void sessions_check_saves()
                 char stem[256];
                 str_set(stem, s->video);
                 if (char *dot = strrchr(stem, '.')) *dot = 0;
-                library_set_display_name(fnv64(&mt, sizeof mt, fnv64(&size, sizeof size)), s->display_name, stem, wp);
+                u64 key = fnv64(&mt, sizeof mt, fnv64(&size, sizeof size));
+                if (library_set_display_name(key, s->display_name, stem, wp)) s->display_name[0] = 0;
             }
         } else {
             s->state = SES_NOT_SAVED;

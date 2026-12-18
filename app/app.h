@@ -1368,7 +1368,7 @@ struct Session {
     u32          job;              // the save job while SAVING
     char         video[256];       // the saved file's name once SAVED
     char         record[256];      // its record under save_dir, "Data\<name>.session.txt"; empty = none
-    char         display_name[128]; // typed by hand; shown as its title, the name and times kept under it
+    char         display_name[128]; // typed by hand before it's saved; once saved it's the Library's (names.txt)
     bool         seen;             // its row was drawn on the Sessions page, or Review was pressed on its toast
                                    // (session_seen); until then it counts as new (sessions_unseen_count)
     bool         picked;           // its game was changed by hand (Change game); detection doesn't rename it
