@@ -1327,8 +1327,13 @@ static void install_delete_parts(const InstallItem *items, i32 n, const bool kee
 static const wchar_t *const SETTINGS_CACHES[] = {L"gamedb",  L"thumbs",    L"arttex",       L"update",
                                                  L"reports", L"crash.txt", L"gsi-dump.txt", L"rust-binds.txt"};
 
-// The files and folders settings_reset deletes.
-static i32 settings_items(const Paths &paths, Path *out, i32 cap)
+// What a reset from Options leaves, though an uninstall deletes it: the links still to be deleted from the bucket
+// (config_dir), so they are once Cloudflare is signed in again, and the update that crashed here (update\skip.txt),
+// so it isn't fetched again.
+static const wchar_t RESET_KEEPS_LINKS[] = L"links-deleting.txt", RESET_KEEPS_UPDATE[] = L"skip.txt";
+
+// The files and folders settings_reset deletes; `uninstall` adds what a reset from Options keeps.
+static i32 settings_items(const Paths &paths, Path *out, i32 cap, bool uninstall)
 {
     i32 n = 0;
     WIN32_FIND_DATAW fd;
@@ -1336,13 +1341,27 @@ static i32 settings_items(const Paths &paths, Path *out, i32 cap)
     if (f != INVALID_HANDLE_VALUE) {
         do {
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") || install_library_file(fd.cFileName)) continue;
+            if (!uninstall && !_wcsicmp(fd.cFileName, RESET_KEEPS_LINKS)) continue;
             if (n < cap) out[n++] = path_join(paths.config_dir, fd.cFileName);
         } while (FindNextFileW(f, &fd));
         FindClose(f);
     }
     const Path *temps[] = {&paths.share_dir, &paths.link_dir};
-    for (const wchar_t *name : SETTINGS_CACHES)
-        if (n < cap) out[n++] = path_join(paths.local_dir, name);
+    for (const wchar_t *name : SETTINGS_CACHES) {
+        Path p = path_join(paths.local_dir, name);
+        if (uninstall || wcscmp(name, L"update")) {
+            if (n < cap) out[n++] = p;
+            continue;
+        }
+        f = FindFirstFileW(path_join(p, L"*").s, &fd); // the update folder but its skip.txt
+        if (f == INVALID_HANDLE_VALUE) continue;
+        do {
+            const wchar_t *file = fd.cFileName;
+            if (!wcscmp(file, L".") || !wcscmp(file, L"..") || !_wcsicmp(file, RESET_KEEPS_UPDATE)) continue;
+            if (n < cap) out[n++] = path_join(p, fd.cFileName);
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
     for (const Path *t : temps)
         if (n < cap) out[n++] = *t;
     return n;
@@ -1393,10 +1412,10 @@ static void settings_streamdeck_remove(void (*del)(const wchar_t *))
 }
 
 // Deletes the settings with `del`, a buffer inside their folders aside.
-static void settings_delete(const Paths &paths, const Config &c, void (*del)(const wchar_t *))
+static void settings_delete(const Paths &paths, const Config &c, bool uninstall, void (*del)(const wchar_t *))
 {
     static Path items[INSTALL_ITEMS];
-    i32 n = settings_items(paths, items, INSTALL_ITEMS);
+    i32 n = settings_items(paths, items, INSTALL_ITEMS, uninstall);
     for (i32 i = 0; i < n; i++) install_remove_but(items[i], c.buffer_dir, del);
 }
 
@@ -1404,7 +1423,7 @@ static void settings_reset(const Paths &paths, const Config &c, bool uninstall, 
 {
     log_line("settings: reset%s", uninstall ? " by uninstall" : "");
     settings_sign_out(c);
-    settings_delete(paths, c, del);
+    settings_delete(paths, c, uninstall, del);
     if (uninstall) settings_streamdeck_remove(del);
     else if (!config_kept_write(c, paths)) log_line("settings: the privacy choices could not be kept");
 }

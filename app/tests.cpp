@@ -18966,19 +18966,29 @@ TEST(test_settings_reset)
     put_file(path_join(layers, L"a.tsv"), "kept");
     put_file(path_join(paths.local_dir, L"rust-binds.txt"), "gone");
     put_file(path_join(paths.share_dir, L"a.mp4"), "gone");
+    Path links = path_join(paths.config_dir, L"links-deleting.txt"), update = path_join(paths.local_dir, L"update");
+    CreateDirectoryW(update.s, 0);
+    put_file(links, "kept");
+    put_file(path_join(update, L"skip.txt"), "kept");
+    put_file(path_join(update, L"rekodr.part"), "gone");
 
     static Path items[INSTALL_ITEMS];
-    i32 n = settings_items(paths, items, INSTALL_ITEMS);
+    i32 n = settings_items(paths, items, INSTALL_ITEMS, false);
     auto listed = [&](const Path &p) { return was_in(items, n, p); };
     T(listed(path_join(paths.config_dir, L"settings.txt")) && listed(plugins) && listed(thumbs) && listed(paths.share_dir));
     T(!listed(sessions) && !listed(path_join(paths.config_dir, L"games.txt")) && !listed(layers));
+    // A reset from Options keeps the links still to be deleted and the crashed update's mark; an uninstall doesn't
+    T(!listed(links) && !listed(update) && listed(path_join(update, L"rekodr.part")));
+    T(!listed(path_join(update, L"skip.txt")));
+    n = settings_items(paths, items, INSTALL_ITEMS, true);
+    T(listed(links) && listed(update));
 
     c.send_stats = false, c.send_crashes = true;
     settings_reset(paths, c, false, install_delete_now);
     auto here = [](const Path &p) { return GetFileAttributesW(p.s) != INVALID_FILE_ATTRIBUTES; };
     Path kept = path_join(paths.config_dir, L"kept.txt");
     T(here(kept));
-    n = settings_items(paths, items, INSTALL_ITEMS);
+    n = settings_items(paths, items, INSTALL_ITEMS, true);
     T(listed(kept)); // uninstall's reset deletes it
     static Config back;
     back = c; // not = {}: a second Config made on the stack overflows it
@@ -18989,6 +18999,7 @@ TEST(test_settings_reset)
     T(!config_kept_read(&back, paths, true));
     for (const wchar_t *f : CLEARED) T(!here(path_join(paths.config_dir, f)));
     T(!here(plugins) && !here(thumbs) && !here(paths.share_dir) && !here(path_join(paths.local_dir, L"rust-binds.txt")));
+    T(here(links) && here(path_join(update, L"skip.txt")) && !here(path_join(update, L"rekodr.part")));
     for (const wchar_t *f : KEPT) T(here(path_join(paths.config_dir, f)));
     for (const wchar_t *f : LOCAL_KEPT) T(here(path_join(paths.local_dir, f)));
     char now[sizeof sessions_text] = "";
