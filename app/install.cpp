@@ -261,9 +261,26 @@ static bool setup_version_name(const wchar_t *name, bool *part)
     return true;
 }
 
+// While dir\<version>.part is being unpacked, dir\<version>.part.lock is held open beside it: deleted on close, so a
+// setup that crashed leaves none. The lock is outside the folder, which can't be renamed with a file in it open.
+static HANDLE setup_part_lock(const wchar_t *part)
+{
+    Path lock = {};
+    swprintf(lock.s, MAX_PATH, L"%s.lock", part);
+    return CreateFileW(lock.s, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, CREATE_ALWAYS,
+                       FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, 0);
+}
+
+static bool setup_part_locked(const wchar_t *part)
+{
+    Path lock = {};
+    swprintf(lock.s, MAX_PATH, L"%s.lock", part);
+    return GetFileAttributesW(lock.s) != INVALID_FILE_ATTRIBUTES;
+}
+
 // Deletes the version folders in `dir` other than `keep`'s: all of them (an install, an uninstall with keep ""), or
 // only older ones (at start: an update ready to swap in, or the one an update rolled back from, stays until a newer
-// copy starts). Half-unpacked ones always go.
+// copy starts). Half-unpacked ones go too, except one a setup or an update is unpacking now (setup_part_lock).
 static void setup_versions_tidy(const wchar_t *dir, const char *keep, bool older_only)
 {
     WIN32_FIND_DATAW fd;
@@ -282,6 +299,10 @@ static void setup_versions_tidy(const wchar_t *dir, const char *keep, bool older
         if (!go) continue;
         Path p = {};
         swprintf(p.s, MAX_PATH, L"%s\\%s", dir, fd.cFileName);
+        if (part && setup_part_locked(p.s)) {
+            log_line("install: %ls is being unpacked: left alone", p.s);
+            continue;
+        }
         install_delete_now(p.s);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -295,12 +316,16 @@ static bool setup_unpack(const wchar_t *setup, const wchar_t *dir, const char *v
     swprintf(to.s, MAX_PATH, L"%s\\%hs", dir, version);
     swprintf(part.s, MAX_PATH, L"%s.part", to.s);
     install_delete_now(part.s);
+    HANDLE lock = setup_part_lock(part.s); // a Rekodr starting meanwhile leaves the folder alone (setup_versions_tidy)
+    if (lock == INVALID_HANDLE_VALUE) log_line("install: no lock beside %ls (%lu)", part.s, GetLastError());
     if (!CreateDirectoryW(part.s, 0)) {
         snprintf(err, cap, "couldn't make %ls (%lu)", part.s, GetLastError());
+        if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
         return false;
     }
     if (!setup_extract(setup, part.s, err, cap)) {
         install_delete_now(part.s);
+        if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
         return false;
     }
     install_delete_now(to.s);
@@ -311,9 +336,10 @@ static bool setup_unpack(const wchar_t *setup, const wchar_t *dir, const char *v
         e = 0;
         Sleep(50);
     }
+    if (e) install_delete_now(part.s);
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
     if (e) {
         snprintf(err, cap, "couldn't put %ls in place (%lu)", to.s, e);
-        install_delete_now(part.s);
         return false;
     }
     log_line("install: unpacked %ls into %ls", setup, to.s);

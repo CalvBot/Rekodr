@@ -18718,6 +18718,22 @@ TEST(test_setup_payload)
     setup_versions_tidy(dir.s, "", false);
     T(GetFileAttributesW(path_join(dir, L"0.4.0").s) == INVALID_FILE_ATTRIBUTES);
     T(GetFileAttributesW(path_join(dir, L"keep-me").s) != INVALID_FILE_ATTRIBUTES);
+    // One being unpacked now (its lock held) stays, at start and at an install; its lock goes when it's closed
+    Path busy = path_join(dir, L"0.6.0.part"), busy_lock = path_join(dir, L"0.6.0.part.lock");
+    HANDLE lock = setup_part_lock(busy.s);
+    T(lock != INVALID_HANDLE_VALUE);
+    CreateDirectoryW(busy.s, 0);
+    T(write_whole_file(path_join(busy, L"rekodr_df.dll").s, "half"));
+    setup_versions_tidy(dir.s, "0.4.0", true);
+    setup_versions_tidy(dir.s, "0.4.0", false);
+    T(GetFileAttributesW(path_join(busy, L"rekodr_df.dll").s) != INVALID_FILE_ATTRIBUTES);
+    CloseHandle(lock);
+    T(GetFileAttributesW(busy_lock.s) == INVALID_FILE_ATTRIBUTES);
+    setup_versions_tidy(dir.s, "0.4.0", true);
+    T(GetFileAttributesW(busy.s) == INVALID_FILE_ATTRIBUTES);
+    // and an unpack leaves no lock behind
+    T(setup_unpack(setup.s, dir.s, "0.4.4", err, sizeof err));
+    T(GetFileAttributesW(path_join(dir, L"0.4.4.part.lock").s) == INVALID_FILE_ATTRIBUTES);
     install_delete_now(dir.s);
 }
 
