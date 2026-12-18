@@ -247,7 +247,10 @@ controller glyph, and no art is looked up for it or vote sent. Enter picks the r
   drive, the buffer moves with it, to a hidden `buffer` folder in the save folder, and is sized for that drive's
   free space as on a first start, unless the player set its size in Options. The Buffer folder setting in
   Options sets it anywhere: a folder picked or typed there gets a `Rekodr\buffer` folder inside it, unless it is
-  named `buffer` or already holds a buffer. Whenever the folder changes, the footage moves with it, with its
+  named `buffer` or already holds a buffer and has nothing else in it. Only what Rekodr made in the buffer folder
+  is ever moved, pruned or deleted (by an old buffer's Delete, or uninstall): its logs, and the run folders in
+  `video`, `audio` and `cam` that have a segment, an `anchor.txt` or a `meta.json` of Rekodr's. Anything else in
+  the folder stays. Whenever the folder changes, the footage moves with it, with its
   progress on the Buffer folder row: renamed at once on the same drive; on another drive copied while recording
   goes on, then switched in a pause of a moment, and only then deleted from the old folder. A drive without room
   for the footage and 2 GB more keeps the buffer where it was. The timeline shows the footage all along. While its

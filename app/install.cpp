@@ -1286,28 +1286,43 @@ static i64 install_path_bytes(const Path &path)
     return (i64)fa.nFileSizeHigh << 32 | fa.nFileSizeLow;
 }
 
-// The size of each part. A buffer kept inside another part's folder counts only for the buffer.
+static i64 install_old_bytes(const Path *dirs, i32 n);
+static void install_old_buffers_delete(const Path *dirs, i32 n);
+
+// The size of each part. The buffer counts for its own files only (bm_walk), and one kept inside another part's
+// folder counts only for the buffer.
 static void install_sizes(const InstallItem *items, i32 n, const Path &buffer, i64 out[PARTS])
 {
-    i64 buffer_bytes = install_path_bytes(buffer);
+    i64 buffer_bytes = install_old_bytes(&buffer, 1);
     for (i32 i = 0; i < PARTS; i++) out[i] = 0;
     for (i32 i = 0; i < n; i++) {
-        i64 b = install_path_bytes(items[i].path);
+        bool is_buffer = items[i].part == PART_BUFFER && !_wcsicmp(items[i].path.s, buffer.s);
+        i64 b = is_buffer ? buffer_bytes : install_path_bytes(items[i].path);
         if (items[i].part != PART_BUFFER && buffer.s[0] && path_within(buffer.s, items[i].path.s)) b -= buffer_bytes;
         out[items[i].part] += b > 0 ? b : 0;
     }
 }
 
-// Deletes the caches, and the buffer unless it's kept, with `del`; the settings go with settings_reset. A kept buffer
-// inside a cache folder stays where it is.
+// Deletes the buffer folder's own files (install_old_buffers_delete): the folder may be one the player keeps other
+// things in, so it is never deleted as a tree.
+static void install_buffer_delete_now(const wchar_t *dir)
+{
+    Path p = {};
+    wcscpy_s(p.s, dir);
+    install_old_buffers_delete(&p, 1);
+}
+
+// Deletes the caches with `del`, and the buffer folder with `del_buffer` unless it's kept; the settings go with
+// settings_reset. A kept buffer inside a cache folder stays where it is.
 static void install_delete_parts(const InstallItem *items, i32 n, const bool keep[PARTS], const Path &buffer,
-                                 void (*del)(const wchar_t *))
+                                 void (*del)(const wchar_t *), void (*del_buffer)(const wchar_t *))
 {
     Path spare = keep[PART_BUFFER] ? buffer : Path{};
     for (i32 i = 0; i < n; i++) {
         const InstallItem &it = items[i];
         if (it.part == PART_SETTINGS || (it.part == PART_BUFFER && keep[PART_BUFFER])) continue;
-        install_remove_but(it.path, spare, del);
+        if (it.part == PART_BUFFER && !_wcsicmp(it.path.s, buffer.s)) del_buffer(it.path.s);
+        else install_remove_but(it.path, spare, del);
     }
 }
 
@@ -1486,13 +1501,14 @@ static bool install_old_delete_one(const wchar_t *rel, i64 bytes, void *ctx)
     return true;
 }
 
-// Deletes the buffer's own files in each folder, then the folder when nothing else is left in it. A folder with
-// some of them left goes on the done page's list.
+// Deletes the buffer's own files in each folder (bm_walk), then the folder when nothing else is left in it. A
+// folder with some of them left goes on the done page's list. What the player keeps in such a folder stays.
 static void install_old_buffers_delete(const Path *dirs, i32 n)
 {
     for (i32 i = 0; i < n; i++) {
+        if (!dirs[i].s[0] || GetFileAttributesW(dirs[i].s) == INVALID_FILE_ATTRIBUTES) continue;
         if (const char *why = ob_never_delete(dirs[i])) {
-            log_line("install: old buffer %ls not deleted: %s", dirs[i].s, why);
+            log_line("install: buffer %ls not deleted: %s", dirs[i].s, why);
             install_left_add(dirs[i].s);
             continue;
         }
@@ -1500,9 +1516,9 @@ static void install_old_buffers_delete(const Path *dirs, i32 n)
         bm_walk(dirs[i], install_old_delete_one, &d);
         bm_prune_root(dirs[i]);
         if (d.left) {
-            log_line("install: old buffer %ls deleted, but %d files couldn't be", dirs[i].s, d.left);
+            log_line("install: buffer %ls deleted, but %d files couldn't be", dirs[i].s, d.left);
             install_left_add(dirs[i].s);
-        } else log_line("install: old buffer %ls deleted", dirs[i].s);
+        } else log_line("install: buffer %ls deleted", dirs[i].s);
     }
 }
 
@@ -1622,7 +1638,7 @@ static void uninstall_do(void *ctx)
     if (!j.keep[PART_SETTINGS]) settings_reset(*j.paths, *j.c, true, install_delete_now);
     if (!j.keep[PART_BUFFER]) install_old_buffers_delete(j.old, j.old_n);
     install_log_stop(); // the log is a cache too
-    install_delete_parts(j.items, j.n, j.keep, j.c->buffer_dir, install_delete_now);
+    install_delete_parts(j.items, j.n, j.keep, j.c->buffer_dir, install_delete_now, install_buffer_delete_now);
     install_delete_logs(*j.paths, install_delete_now);
     install_tidy(*j.paths, *j.c);
     DeleteFileW(p.old_exe.s);

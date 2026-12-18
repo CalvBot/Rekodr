@@ -1117,6 +1117,7 @@ TEST(test_run_two_games)
 
 // prune_pass on a buffer placed on the wall clock: past the length limit the oldest go, listed or settled and
 // unlisted, but never the newest minute or an unlisted file of the run being written; a finished folder goes whole.
+// A folder in video or audio that isn't a run folder keeps every file.
 // By size it takes the oldest until the buffer fits; short on free space it takes footage of any age.
 TEST(test_prune_pass)
 {
@@ -1127,7 +1128,8 @@ TEST(test_prune_pass)
     Path video = path_join(root, L"video"), audio = path_join(root, L"audio");
     Path run1 = path_join(video, L"run1"), run2 = path_join(video, L"run2"), run3 = path_join(video, L"run3");
     Path mic = path_join(audio, L"s1");
-    Path dirs[] = {run1, run2, run3, mic};
+    Path holiday = path_join(video, L"Holiday 2019"), album = path_join(audio, L"Album"), bare = path_join(video, L"bare");
+    Path dirs[] = {run1, run2, run3, mic, holiday, album, bare};
     for (const Path &d : dirs) SHCreateDirectoryExW(0, d.s, 0);
     i64 now = now_us(), hour = 3600ll * 1000000;
     auto put = [](const Path &p, const char *text) {
@@ -1180,6 +1182,25 @@ TEST(test_prune_pass)
     put_at(mic, L"a_00002.mka", ten, 0);
     put_at(mic, L"w_00000.wave", ten, 0);
     put_at(mic, L"w_00001.wave", ten, 0);
+    // Folders that aren't Rekodr's, untouched for 2 hours: the player's files, and an empty one
+    auto age_dir = [](const Path &dir, i64 age_s) {
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        ULARGE_INTEGER u = {{ft.dwLowDateTime, ft.dwHighDateTime}};
+        u.QuadPart -= (u64)age_s * 10000000;
+        ft = {u.LowPart, u.HighPart};
+        HANDLE h = CreateFileW(dir.s, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, 0);
+        SetFileTime(h, 0, 0, &ft);
+        CloseHandle(h);
+    };
+    put_at(holiday, L"beach.mp4", ten, 7200);
+    put_at(holiday, L"list.csv", "mine\n", 7200);
+    put_at(album, L"track.flac", ten, 7200);
+    put_at(album, L"meta.json", "{\"artist\":\"x\"}", 7200);
+    age_dir(holiday, 7200);
+    age_dir(album, 7200);
+    age_dir(bare, 7200);
 
     AcquireSRWLockExclusive(&g_rec.lock);
     RecSettings keep = g_rec.settings;
@@ -1206,6 +1227,9 @@ TEST(test_prune_pass)
     T(there(run1, L"v_00011.mkv") && there(run1, L"x_00001.mkv") && there(run1, L"list.csv"));
     T(there(run2, L"v_00000.mkv") && there(run2, L"v_00001.mkv"));
     T(GetFileAttributesW(run3.s) == INVALID_FILE_ATTRIBUTES);
+    // What isn't a run folder keeps its files however old; an empty folder goes
+    T(there(holiday, L"beach.mp4") && there(holiday, L"list.csv") && there(album, L"track.flac") && there(album, L"meta.json"));
+    T(GetFileAttributesW(bare.s) == INVALID_FILE_ATTRIBUTES);
     T(!there(mic, L"a_00059.mka") && there(mic, L"a_00001.mka") && there(mic, L"a_00002.mka"));
     T(!there(mic, L"w_00000.wave") && there(mic, L"w_00001.wave")); // its waveform chunk went with its last segment
     T(!g_prune.freeing);
@@ -19040,7 +19064,10 @@ TEST(test_uninstall_parts)
     Path settings = path_join(paths.config_dir, L"settings.txt"), comments = path_join(paths.config_dir, L"comments.txt");
     Path sessions = path_join(paths.local_dir, L"sessions.txt"), markers = path_join(paths.local_dir, L"markers.tsv");
     Path log = path_join(paths.local_dir, L"rekodr-native.log"), thumb = path_join(thumbs, L"a.jpg");
-    Path chunk = path_join(c.buffer_dir, L"0001.ts"), layer = path_join(layers, L"a.tsv");
+    Path run = path_join(path_join(c.buffer_dir, L"video"), L"run1");
+    SHCreateDirectoryExW(0, run.s, 0);
+    Path chunk = path_join(run, L"v_00001.mkv"), layer = path_join(layers, L"a.tsv");
+    put_file(path_join(c.buffer_dir, L"mine.txt"), "1234"); // the player's, in the buffer folder: in no part
     Path clip = path_join(year, L"a.mp4"), other = path_join(clips, L"mine.txt"), datum = path_join(data, L"a.txt");
     put_file(settings, "123");
     put_file(comments, "12");
@@ -19073,15 +19100,15 @@ TEST(test_uninstall_parts)
     T(bytes[PART_CACHE] == 5 + 6);
 
     g_now_n = 0;
-    install_delete_parts(items, n, all, c.buffer_dir, record_now); // keep all: the caches go
+    install_delete_parts(items, n, all, c.buffer_dir, record_now, record_now); // keep all: the caches go
     T(g_now_n == 2 && was_now(thumbs) && was_now(log));
     g_now_n = 0;
-    install_delete_parts(items, n, none, c.buffer_dir, record_now);
+    install_delete_parts(items, n, none, c.buffer_dir, record_now, record_now);
     T(was_now(c.buffer_dir) && was_now(layers) && was_now(thumbs));
     T(!was_now(settings)); // settings_reset's
     T(!was_now(comments) && !was_now(year) && !was_now(data) && !was_now(sessions) && !was_now(other));
     g_now_n = 0;
-    install_delete_parts(items, n, buffer_only, c.buffer_dir, record_now);
+    install_delete_parts(items, n, buffer_only, c.buffer_dir, record_now, record_now);
     T(!was_now(c.buffer_dir) && !was_now(layers) && was_now(thumbs));
 
     // The logs as they are once logging stops, a log begun after the list was made too; nothing else
@@ -19102,7 +19129,7 @@ TEST(test_uninstall_parts)
     install_remove_but(thumbs, Path{}, record_now);
     T(g_now_n == 1 && was_now(thumbs));
     RemoveDirectoryW(inner.s);
-    T(install_dir_bytes(c.buffer_dir) == 10 && install_dir_bytes(path_join(root, L"none")) == 0);
+    T(install_dir_bytes(c.buffer_dir) == 14 && install_dir_bytes(path_join(root, L"none")) == 0);
 
     // A test copy deletes only its own folders; a buffer some Rekodr records into stays, alone or in its folder
     T(install_never_delete(L"E:\\Rekodr\\buffer") && install_never_delete(L"C:\\Users\\me\\AppData\\Local\\Rekodr"));
@@ -20396,15 +20423,24 @@ TEST(test_app_folder)
     T(in(L"\\\\nas\\clips", L"\\\\nas\\clips\\Rekodr"));
 }
 
-// Picking the buffer's folder: a Rekodr\buffer folder inside it, unless it is a buffer folder already
+// Picking the buffer's folder: a Rekodr\buffer folder inside it, unless it is a buffer folder already with nothing
+// else in it. A folder that only looks like one (a Video folder of the player's own), or one with other things
+// beside the footage, is never the buffer itself.
 TEST(test_buffer_folder)
 {
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
     Path root = {};
     swprintf(root.s, MAX_PATH, L"%srekodr-test-bufpick-%u", temp, GetCurrentProcessId());
-    Path old = path_join(root, L"Old");
-    SHCreateDirectoryExW(0, path_join(old, L"video").s, 0);
+    remove_tree(root);
+    Path old = path_join(root, L"Old"), media = path_join(root, L"Media"), mixed = path_join(root, L"Mixed");
+    Path named = path_join(root, L"buffer"), empty = path_join(root, L"Empty");
+    auto put = [](const Path &dir, const wchar_t *rel, const char *text) {
+        Path p = bm_in(dir, rel), parent = p;
+        *wcsrchr(parent.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, parent.s, 0);
+        put_file(p, text);
+    };
     auto in = [](const wchar_t *picked, const wchar_t *want) {
         Path p = {};
         wcscpy_s(p.s, picked);
@@ -20414,11 +20450,89 @@ TEST(test_buffer_folder)
     T(in(L"D:\\Videos\\", L"D:\\Videos\\Rekodr\\buffer"));
     T(in(L"D:\\Rekodr", L"D:\\Rekodr\\buffer"));
     T(in(L"D:\\Stuff\\Buffer\\", L"D:\\Stuff\\Buffer"));
+    // An old buffer: a run with its anchor, an audio stream, the logs and the README
+    put(old, L"video\\20260101_120000_000\\anchor.txt", "1700000000000000 60");
+    put(old, L"audio\\20260101_120000_000_mic_0\\meta.json", "{\"kind\":\"mic\",\"start_us\":1700000000000000}");
+    put(old, L"activity.tsv", "1\tx\n");
+    put(old, L"activity.tsv.tmp", "1");
+    put(old, L"README.txt", "x");
+    SHCreateDirectoryExW(0, bm_in(old, L"video\\20260101_130000_000").s, 0); // a run that never wrote a file
+    T(bm_has_buffer(old) && bm_only_buffer(old) && !bm_has_buffer(root));
     T(!wcscmp(buffer_folder_in(old).s, old.s));
-    T(bm_has_buffer(old) && !bm_has_buffer(root));
-    RemoveDirectoryW(path_join(old, L"video").s);
-    RemoveDirectoryW(old.s);
-    RemoveDirectoryW(root.s);
+    // The player's own folders named like the buffer's: no footage, and not the buffer
+    put(media, L"Video\\Holiday 2019\\beach.mp4", "0123456789");
+    put(media, L"Audio\\Album\\meta.json", "{\"artist\":\"x\"}");
+    put(media, L"Audio\\Album\\list.csv", "a,b\n");
+    T(!bm_has_buffer(media) && !bm_only_buffer(media) && !bm_runs_only(media));
+    T(!wcscmp(buffer_folder_in(media).s, bm_in(media, L"Rekodr\\buffer").s));
+    T(!run_dir_is_ours(bm_in(media, L"Video\\Holiday 2019"), true) && !run_dir_is_ours(bm_in(media, L"Audio\\Album"), false));
+    // Footage with something else beside it, in the folder or among the runs: the buffer goes in a folder of its own
+    put(mixed, L"video\\r\\v_00000.mkv", "0123456789");
+    T(bm_has_buffer(mixed) && bm_only_buffer(mixed) && !wcscmp(buffer_folder_in(mixed).s, mixed.s));
+    put(mixed, L"video\\Holiday\\beach.mp4", "0123456789");
+    T(bm_has_buffer(mixed) && !bm_only_buffer(mixed));
+    T(!wcscmp(buffer_folder_in(mixed).s, bm_in(mixed, L"Rekodr\\buffer").s));
+    remove_tree(bm_in(mixed, L"video\\Holiday"));
+    put(mixed, L"notes.txt", "mine");
+    T(!bm_only_buffer(mixed) && bm_runs_only(mixed));
+    T(!wcscmp(buffer_folder_in(mixed).s, bm_in(mixed, L"Rekodr\\buffer").s));
+    // A folder named buffer is the buffer only while nothing else is in it
+    CreateDirectoryW(named.s, 0);
+    CreateDirectoryW(empty.s, 0);
+    T(bm_only_buffer(named) && !wcscmp(buffer_folder_in(named).s, named.s));
+    T(bm_only_buffer(empty) && !wcscmp(buffer_folder_in(empty).s, bm_in(empty, L"Rekodr\\buffer").s));
+    put(named, L"thesis.docx", "mine");
+    T(!wcscmp(buffer_folder_in(named).s, bm_in(named, L"Rekodr\\buffer").s));
+    // A segment's name, with or without an anchor, makes a run folder; other names don't
+    T(run_dir_is_ours(bm_in(mixed, L"video\\r"), true) && !run_dir_is_ours(bm_in(mixed, L"video\\r"), false));
+    put(mixed, L"video\\x\\v_.mkv", "1");
+    put(mixed, L"video\\x\\v_12.mkv.bak", "1");
+    put(mixed, L"video\\x\\anchor.txt", "notes");
+    T(!run_dir_is_ours(bm_in(mixed, L"video\\x"), true));
+    put(mixed, L"video\\x\\p_00003.mkv", "1");
+    T(run_dir_is_ours(bm_in(mixed, L"video\\x"), true));
+    remove_tree(root);
+}
+
+// Deleting a buffer's files (an old buffer's row, uninstall) and moving it take only what Rekodr made: the player's
+// own folders inside video and audio, and files beside them, stay as they are.
+TEST(test_buffer_only_ours)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path dir = {};
+    swprintf(dir.s, MAX_PATH, L"%srekodr-test-bufours-%u", temp, GetCurrentProcessId());
+    remove_tree(dir);
+    auto put = [&](const wchar_t *rel, const char *text) {
+        Path p = bm_in(dir, rel), parent = p;
+        *wcsrchr(parent.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, parent.s, 0);
+        put_file(p, text);
+    };
+    auto size = [&](const wchar_t *rel) { return bm_size_of(bm_in(dir, rel).s); };
+    put(L"video\\run1\\v_00000.mkv", "0123456789");
+    put(L"video\\run1\\list.csv", "v_00000.mkv,0,2\n");
+    put(L"audio\\s_mic_0\\a_00000.mka", "01234");
+    put(L"gaps.tsv", "1");
+    put(L"video\\Holiday 2019\\beach.mp4", "0123456789");
+    put(L"video\\Holiday 2019\\list.csv", "mine\n");
+    put(L"video\\loose.mp4", "012");
+    put(L"audio\\Album\\track.flac", "0123");
+    put(L"notes.txt", "mine");
+    i64 sum = 0;
+    bm_walk(dir, ob_count_one, &sum);
+    T(sum == 10 + 16 + 5 + 1);
+    T(install_old_bytes(&dir, 1) == sum && bm_has_buffer(dir) && !bm_runs_only(dir));
+    g_install_left_n = 0;
+    install_buffer_delete_now(dir.s);
+    T(g_install_left_n == 0 && !bm_has_buffer(dir));
+    T(size(L"video\\run1\\v_00000.mkv") == -1 && size(L"audio\\s_mic_0\\a_00000.mka") == -1 && size(L"gaps.tsv") == -1);
+    T(GetFileAttributesW(bm_in(dir, L"video\\run1").s) == INVALID_FILE_ATTRIBUTES);
+    T(size(L"video\\Holiday 2019\\beach.mp4") == 10 && size(L"video\\Holiday 2019\\list.csv") == 5);
+    T(size(L"video\\loose.mp4") == 3 && size(L"audio\\Album\\track.flac") == 4 && size(L"notes.txt") == 4);
+    install_buffer_delete_now(bm_in(dir, L"not-there").s); // a folder that isn't there: nothing to do or to list
+    T(g_install_left_n == 0);
+    remove_tree(dir);
 }
 
 // Old buffers: buffers.txt remembers every folder the buffer has been in. The scan lists folders that hold footage
@@ -20604,7 +20718,7 @@ TEST(test_buffer_readme)
     Sleep(1200);
     T(GetFileAttributesW(bm_readme(dir).s) == INVALID_FILE_ATTRIBUTES);
     CreateDirectoryW(path_join(dir, L"audio").s, 0);
-    T(bm_has_buffer(dir));
+    T(!bm_has_buffer(dir)); // an empty audio folder is no footage
     bm_prune_root(dir);
     T(GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES);
 }

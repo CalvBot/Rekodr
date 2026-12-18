@@ -1,20 +1,31 @@
 // bufmove.cpp: moving the buffer to another folder (the Buffer folder setting, and the first-run setup).
 //
 // A new folder always gets the footage, with its progress on the Buffer row (opt_buffer_row in options.cpp). Only
-// the buffer's own things move (BM_ITEMS). On the same drive the recording, the webcam and the audio writers stop
-// for a moment (the hold), the items are renamed into the new folder and the setting switches. Elsewhere, or when
-// a rename fails, the footage is copied while recording goes on into the old folder, file by file and checked by
-// size, each folder's list.csv last; then a brief hold copies what changed meanwhile, the setting switches, and
-// only then are the old files with a checked copy deleted. A file is copied under a .part name and renamed when
-// whole, so a copy cut off by closing or a crash is never taken for a finished one. A drive without room for the
-// footage and 2 GB more keeps the buffer where it is. The timeline reads the folder in the setting, so it shows the
-// footage in the old folder until the switch and in the new one after it.
+// the buffer's own things move: its logs, and in video, audio and cam the run folders Rekodr made (run_dir_is_ours).
+// Anything else in the folder, or in those three, stays where it is. On the same drive the recording, the webcam
+// and the audio writers stop for a moment (the hold), the items are renamed into the new folder and the setting
+// switches. Elsewhere, or when a rename fails or would take something that isn't Rekodr's along, the footage is
+// copied while recording goes on into the old folder, file by file and checked by size, each folder's list.csv
+// last; then a brief hold copies what changed meanwhile, the setting switches, and only then are the old files
+// with a checked copy deleted. A file is copied under a .part name and renamed when whole, so a copy cut off by
+// closing or a crash is never taken for a finished one. A drive without room for the footage and 2 GB more keeps
+// the buffer where it is. The timeline reads the folder in the setting, so it shows the footage in the old folder
+// until the switch and in the new one after it.
 //
 // buffer-move.txt in the local folder names the move while it runs. A Rekodr closed mid-copy carries on at the next
 // start; one closed after the switch deletes the old copies then. The old files stay until the switch is saved.
 
 static const wchar_t *const BM_ITEMS[] = {L"video",     L"audio",    L"cam",         L"activity.tsv",
                                           L"focus.tsv", L"gaps.tsv", L"gaps.pending"};
+// The items that are folders of run folders
+static const wchar_t *const BM_RUN_ITEMS[] = {L"video", L"audio", L"cam"};
+
+static bool bm_run_item(const wchar_t *item)
+{
+    for (const wchar_t *r : BM_RUN_ITEMS)
+        if (!_wcsicmp(item, r)) return true;
+    return false;
+}
 
 enum BmPhase : LONG {
     BM_IDLE,
@@ -166,16 +177,49 @@ static bool bm_walk_dir(const Path &root, const wchar_t *rel, BmFileFn fn, void 
     return true;
 }
 
-// Every file of the buffer's items in root, as "video\run\v_00001.mkv" and the like.
+// Calls `each` for every folder in root\item (video, audio or cam) with whether it is a run folder Rekodr made, and
+// for every file there with `file` set. Stops when `each` returns false; returns false then. A link is never followed.
+typedef bool (*BmRunFn)(const wchar_t *item, const WIN32_FIND_DATAW &fd, bool file, bool ours, void *ctx);
+
+static bool bm_each_run(const Path &root, const wchar_t *item, BmRunFn each, void *ctx)
+{
+    Path top = path_join(root, item);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(path_join(top, L"*").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return true;
+    bool go = true, video = _wcsicmp(item, L"audio") != 0;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        bool file = (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) !=
+                    FILE_ATTRIBUTE_DIRECTORY;
+        go = each(item, fd, file, !file && run_dir_is_ours(path_join(top, fd.cFileName), video), ctx);
+    } while (go && FindNextFileW(h, &fd));
+    FindClose(h);
+    return go;
+}
+
+// Every file of the buffer's in root, as "video\run\v_00001.mkv" and the like: its logs, and what is in the run
+// folders Rekodr made.
 static bool bm_walk(const Path &root, BmFileFn fn, void *ctx)
 {
+    struct Walk { const Path *root; BmFileFn fn; void *ctx; } w = {&root, fn, ctx};
     for (const wchar_t *item : BM_ITEMS) {
         Path p = path_join(root, item);
         WIN32_FILE_ATTRIBUTE_DATA a;
         if (!GetFileAttributesExW(p.s, GetFileExInfoStandard, &a)) continue;
-        bool go = (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                      ? bm_walk_dir(root, item, fn, ctx)
-                      : fn(item, ((i64)a.nFileSizeHigh << 32) | a.nFileSizeLow, ctx);
+        bool go = true;
+        if (!(a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (!bm_run_item(item)) go = fn(item, ((i64)a.nFileSizeHigh << 32) | a.nFileSizeLow, ctx);
+        } else if (bm_run_item(item) && !(a.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            BmRunFn run = [](const wchar_t *top, const WIN32_FIND_DATAW &fd, bool, bool ours, void *c) {
+                Walk &walk = *(Walk *)c;
+                if (!ours) return true;
+                wchar_t rel[MAX_PATH];
+                swprintf(rel, MAX_PATH, L"%s\\%s", top, fd.cFileName);
+                return bm_walk_dir(*walk.root, rel, walk.fn, walk.ctx);
+            };
+            go = bm_each_run(root, item, run, &w);
+        }
         if (!go) return false;
     }
     return true;
@@ -196,12 +240,62 @@ static Path bm_in(const Path &root, const wchar_t *rel)
     return p;
 }
 
-// Whether a folder holds any of the buffer's items
+// Whether a folder holds a buffer's footage or logs
 static bool bm_has_buffer(const Path &dir)
 {
-    for (const wchar_t *item : BM_ITEMS)
-        if (GetFileAttributesW(path_join(dir, item).s) != INVALID_FILE_ATTRIBUTES) return true;
-    return false;
+    return !bm_walk(dir, [](const wchar_t *, i64, void *) { return false; }, 0);
+}
+
+static bool bm_dir_empty(const Path &dir)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(path_join(dir, L"*").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return true;
+    bool empty = true;
+    do {
+        empty = !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..");
+    } while (empty && FindNextFileW(h, &fd));
+    FindClose(h);
+    return empty;
+}
+
+// Whether video, audio and cam in `dir` hold only run folders Rekodr made and empty folders
+static bool bm_runs_only(const Path &dir)
+{
+    for (const wchar_t *item : BM_RUN_ITEMS) {
+        DWORD a = GetFileAttributesW(path_join(dir, item).s);
+        if (a == INVALID_FILE_ATTRIBUTES) continue;
+        if ((a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) return false;
+        Path top = path_join(dir, item);
+        BmRunFn ours_or_empty = [](const wchar_t *, const WIN32_FIND_DATAW &fd, bool file, bool ours, void *c) {
+            return !file && (ours || bm_dir_empty(path_join(*(const Path *)c, fd.cFileName)));
+        };
+        bool only = bm_each_run(dir, item, ours_or_empty, &top);
+        if (!only) return false;
+    }
+    return true;
+}
+
+// Whether everything in `dir` is a buffer's: its items, their .tmp files and its README.txt, with only Rekodr's run
+// folders in video, audio and cam. So is a folder that is empty or not there. Only such a folder is recorded into
+// as it is when the player picks it (buffer_folder_in in options.cpp).
+static bool bm_only_buffer(const Path &dir)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(path_join(dir, L"*").s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return true;
+    bool only = true;
+    do {
+        const wchar_t *name = fd.cFileName;
+        if (!wcscmp(name, L".") || !wcscmp(name, L"..")) continue;
+        only = !_wcsicmp(name, L"README.txt");
+        for (const wchar_t *item : BM_ITEMS) {
+            size_t n = wcslen(item);
+            if (!_wcsnicmp(name, item, n) && (!name[n] || !_wcsicmp(name + n, L".tmp"))) only = true;
+        }
+    } while (only && FindNextFileW(h, &fd));
+    FindClose(h);
+    return only && bm_runs_only(dir);
 }
 
 // Whether a Rekodr is recording into `dir` now, whichever one: the newest segment of one of its runs (video, audio or
@@ -467,7 +561,8 @@ static DWORD WINAPI bm_sizing_thread(void *arg)
 }
 
 // Same drive: the items renamed into the new folder in the hold. One that can't move (a file still open, or the new
-// folder already has one of that name) puts back what moved, and the footage is copied as for another drive.
+// folder already has one of that name) puts back what moved, and the footage is copied as for another drive. So is
+// footage whose video, audio or cam folder holds something that isn't Rekodr's: a rename would take that along.
 static DWORD WINAPI bm_rename_thread(void *arg)
 {
     BufMove *m = (BufMove *)arg;
@@ -479,8 +574,9 @@ static DWORD WINAPI bm_rename_thread(void *arg)
     scrub_links_let_go(); // a scrub worker keeps a big file it read open, which stops a folder's rename
     SHCreateDirectoryExW(0, m->to.s, 0);
     i32 moved = 0;
-    bool ok = true;
-    for (const wchar_t *item : BM_ITEMS) {
+    bool ok = bm_runs_only(m->from); // a folder with something else in it is copied run by run
+    for (i32 i = 0; ok && i < COUNT(BM_ITEMS); i++) {
+        const wchar_t *item = BM_ITEMS[i];
         Path a = path_join(m->from, item), b = path_join(m->to, item);
         if (GetFileAttributesW(a.s) == INVALID_FILE_ATTRIBUTES) {
             moved++;

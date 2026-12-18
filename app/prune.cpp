@@ -4,12 +4,14 @@
 // Every finished file in the buffer, video and audio alike, is placed on the wall clock by its end time; the
 // oldest go first. A file is finished when it's in its folder's list.csv, or, for files never listed
 // (it died mid-segment), when it hasn't been written to for 5 minutes. The newest minute is never touched.
+// Only run folders Rekodr made are read (run_dir_is_ours): a file in any other folder of the buffer stays.
 
 struct PruneDir {
     wchar_t name[128];
     bool    video;    // v_*.mkv with anchor.txt: the screen's, or the webcam's (cam)
     bool    cam;
     bool    current;  // the run being written
+    bool    ours;     // a run folder Rekodr made (run_dir_is_ours): the only kind whose files are deleted
     i64     idle_us;  // when list.csv (or the folder) last changed
     i32     media;    // media files in it
     i32     deleted;
@@ -104,6 +106,8 @@ static void scan_dir(const Path &parent, const WIN32_FIND_DATAW &fd, bool video,
     d->idle_us = filetime_to_us(fd.ftLastWriteTime);
 
     Path dir = path_join(parent, fd.cFileName);
+    d->ours = run_dir_is_ours(dir, video);
+    if (!d->ours) return;
     i64 origin = dir_origin(dir, video);
     g_prune.list_count = list_read(dir, g_prune.list, g_prune.list_cap);
     Path list = path_join(dir, L"list.csv");
@@ -332,14 +336,15 @@ static void prune_pass()
     g_prune.freeing = freed_for_space > 0;
     if (rec_stopping()) return;
 
-    // Folders with no media left whose list hasn't changed for 5 minutes are finished.
+    // Run folders with no media left whose list hasn't changed for 5 minutes are finished, and go with what's left
+    // in them. A folder that isn't a run folder goes only when it's empty: nothing in it is deleted.
     for (i32 i = 0; i < g_prune.dir_count; i++) {
         PruneDir *d = &g_prune.dirs[i];
         if (d->current || d->media - d->deleted > 0 || d->idle_us > settled) continue;
         Path dir = prune_dir_path(s, *d);
         Path pattern = path_join(dir, L"*");
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW(pattern.s, &fd);
+        WIN32_FIND_DATAW fd = {};
+        HANDLE h = d->ours ? FindFirstFileW(pattern.s, &fd) : INVALID_HANDLE_VALUE;
         if (h != INVALID_HANDLE_VALUE) {
             do {
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;

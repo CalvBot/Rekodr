@@ -1767,14 +1767,16 @@ static Path projects_folder_in(const Path &picked)
 }
 
 // Where the buffer goes when the player picks or types `picked`: a buffer folder in Rekodr's folder there (D:\ gives
-// D:\Rekodr\buffer), or the folder itself when it's named buffer or already holds one.
+// D:\Rekodr\buffer), or the folder itself when it's named buffer or already holds one and has nothing else in it
+// (bm_only_buffer). A folder with other things in it is never the buffer itself.
 static Path buffer_folder_in(const Path &picked)
 {
     Path p = picked;
     size_t n = wcslen(p.s);
     while (n > 3 && (p.s[n - 1] == L'\\' || p.s[n - 1] == L'/')) p.s[--n] = 0;
     const wchar_t *slash = wcsrchr(p.s, L'\\');
-    if (!_wcsicmp(slash ? slash + 1 : p.s, L"buffer") || bm_has_buffer(p)) return p;
+    bool named = !_wcsicmp(slash ? slash + 1 : p.s, L"buffer");
+    if ((named || bm_has_buffer(p)) && bm_only_buffer(p)) return p;
     return path_join(app_folder_in(p), L"buffer");
 }
 

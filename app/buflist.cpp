@@ -127,3 +127,35 @@ static i64 run_anchor(const Path &dir, i32 *fps = 0)
     }
     return us;
 }
+
+// Whether `dir` is a run folder Rekodr made, in the buffer's video or cam folder (`video`) or its audio folder: it
+// has an anchor.txt with a time in it, a meta.json with a start_us, or a segment (v_<n>.mkv, p_<n>.mkv, a_<n>.mka).
+// What is in any other folder is never counted, moved or deleted with the buffer.
+static bool run_dir_is_ours(const Path &dir, bool video)
+{
+    if (video) {
+        if (run_anchor(dir) > 0) return true;
+    } else if (char *text = read_file(path_join(dir, L"meta.json").s, 0)) {
+        bool meta = strstr(text, "\"start_us\"") != 0;
+        free(text);
+        if (meta) return true;
+    }
+    const wchar_t *const patterns[] = {video ? L"v_*.mkv" : L"a_*.mka", video ? L"p_*.mkv" : 0};
+    for (const wchar_t *pattern : patterns) {
+        if (!pattern) continue;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileExW(path_join(dir, pattern).s, FindExInfoBasic, &fd, FindExSearchNameMatch, 0, 0);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        bool found = false;
+        do {
+            const wchar_t *p = fd.cFileName + 2;
+            bool digits = iswdigit(*p) != 0;
+            while (iswdigit(*p)) p++;
+            bool file = !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+            found = file && digits && !_wcsicmp(p, video ? L".mkv" : L".mka");
+        } while (!found && FindNextFileW(h, &fd));
+        FindClose(h);
+        if (found) return true;
+    }
+    return false;
+}
