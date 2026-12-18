@@ -87,8 +87,9 @@ static void state_place(i32 *x, i32 *y, i32 *w, i32 *h)
     bool found = state_monitor_work(s.monitor, &work);
     bool test = is_test_copy();
     if (!state_place_pick(s, found, work, &r)) {
-        log_line("state: the window was on %s, which %s: it opens on the main monitor%s", s.monitor,
-                 found ? "it is off now" : "is gone", test ? " (a test copy keeps its own place)" : "");
+        log_line("state: the window was on %s, %s: it opens on the main monitor%s", s.monitor,
+                 found ? "but the window is off it now" : "which is gone",
+                 test ? " (a test copy keeps its own place)" : "");
         return;
     }
     log_line("state: the window opens where it was, on %s at %ld,%ld %ldx%ld%s%s", s.monitor, r.left, r.top,
@@ -108,17 +109,22 @@ static void state_save(bool now)
     if (!g_state.file.s[0]) g_state.file = path_join(g_app.paths.local_dir, L"state.txt");
     HWND hwnd = g_app.ui.hwnd;
     if (hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd) && !off_screen()) {
-        // Maximised, it keeps the place it had before, with the monitor it is maximised on
+        // Maximised, it keeps the place it goes back to, which Windows moves with it to another monitor. That
+        // place is in workspace coordinates: the main monitor's work area starts at 0,0
         MONITORINFOEXA mi = {};
         mi.cbSize = sizeof mi;
-        // (or, maximised since the start, the place it would go back to)
         RECT r;
         WINDOWPLACEMENT wp = {sizeof wp};
         bool max = IsZoomed(hwnd) != 0;
-        bool place = max ? g_state.win.w <= 0 && GetWindowPlacement(hwnd, &wp) : GetWindowRect(hwnd, &r) != 0;
-        if (max && place) r = wp.rcNormalPosition;
-        if (GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) && (place || g_state.win.w > 0)) {
-            if (place) g_state.win = {r.left, r.top, r.right - r.left, r.bottom - r.top};
+        bool place = max ? GetWindowPlacement(hwnd, &wp) != 0 : GetWindowRect(hwnd, &r) != 0;
+        if (max && place) {
+            MONITORINFO main = {sizeof main};
+            r = wp.rcNormalPosition;
+            if (GetMonitorInfoA(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &main))
+                OffsetRect(&r, main.rcWork.left - main.rcMonitor.left, main.rcWork.top - main.rcMonitor.top);
+        }
+        if (place && GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+            g_state.win = {r.left, r.top, r.right - r.left, r.bottom - r.top};
             g_state.win.max = max;
             str_set(g_state.win.monitor, mi.szDevice);
         }
