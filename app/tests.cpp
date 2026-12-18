@@ -20373,6 +20373,23 @@ TEST(test_disk_full_text)
     T(rec_free_bytes(Path{L"C:\\Windows"}) > 0);
 }
 
+TEST(test_soak_line)
+{
+    SoakProc p[2] = {};
+    p[0] = {1234, 412ull << 20, 380ull << 20, 0, 123000000, 1500, 45};
+    char line[512];
+    soak_text(p, 45210000000, -1, line, sizeof line);
+    T(!strcmp(line, "soak: main 412 MB working, 380 MB private, 12.3 s CPU, 1500 handles, 45 threads; recorder not "
+                    "running; buffer 45.21 GB, free space unknown"));
+    p[1] = {99, 300ull << 20, 290ull << 20, 0, 5000000, 400, 30};
+    soak_text(p, 0, 120300000000, line, sizeof line);
+    T(strstr(line, "; recorder 300 MB working, 290 MB private, 0.5 s CPU, 400 handles, 30 threads; buffer 0.00 GB, "
+                   "120.30 GB free"));
+    // This process's own numbers can be read
+    SoakProc self = {};
+    T(soak_read(GetCurrentProcess(), &self) && self.working && self.priv && self.cpu && self.handles);
+}
+
 static void test_real_folders_guarded()
 {
     T(g_tg_root_count >= 5);

@@ -1442,6 +1442,9 @@ static bool sup_spawn()
     return true;
 }
 
+// The recorder's pid, 0 while none is running; for the soak samples (diag.cpp)
+static DWORD recorder_pid() { return g_sup.process ? g_sup.pid : 0; }
+
 static bool sup_connect()
 {
     wchar_t name[64];

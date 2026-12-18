@@ -2,6 +2,8 @@
 // minidumps both write. Dev mode (the detailed log) is in base.h; what it logs is spread through the code as
 // DEV_LOG and dev_click (ui.cpp).
 
+#include <psapi.h>
+
 struct Diag {
     SRWLOCK        sym_lock;   // dbghelp is single threaded
     bool           sym_ready;
@@ -482,4 +484,126 @@ static void frame_parts_text(char *out, i32 cap)
                  sorted[i].ticks * 1000.0 / f.QuadPart, sorted[i].calls);
     }
     if (!n) snprintf(out, cap, "none of the timed parts");
+}
+
+// Soak samples, in the detailed log only: every SOAK_MS one line with main's and the recorder's memory (working set
+// and private bytes), the CPU time each used since the previous line (since it started, for the first line or a new
+// recorder), their handle and thread counts, then the buffer's size and the free space on its drive. Days of normal
+// use then show slow drift. The numbers are read on a pool thread; the buffer's are the ones the recorder reports
+// every 30 s (REC_BUFFER).
+static const u64 SOAK_MS = 5 * 60 * 1000;
+static DWORD recorder_pid(); // record.cpp
+
+struct SoakProc {
+    DWORD pid;          // 0 = not running
+    u64   working;      // bytes
+    u64   priv;         // bytes
+    u64   cpu;          // 100 ns units, kernel and user, since the process started
+    u64   cpu_since;    // 100 ns units since the previous line
+    u32   handles;
+    u32   threads;
+};
+
+struct Soak {
+    u64          asked_ms;     // when the last sample was asked for; 0 = the detailed log was off
+    volatile LONG busy;        // a sample is being taken
+    DWORD        pid[2];       // main, recorder: the pids of the previous line
+    u64          cpu[2];       // and their CPU time then
+    DWORD        rec_pid;      // what this sample reads, set before it is queued
+    i64          buffer_bytes, free_bytes;
+};
+static Soak g_soak;
+
+// The soak line for main and the recorder: "soak: main 412 MB working, 380 MB private, 12.3 s CPU, 1234 handles,
+// 45 threads; recorder ...; buffer 45.21 GB, 120.30 GB free".
+static void soak_text(const SoakProc p[2], i64 buffer_bytes, i64 free_bytes, char *out, size_t cap)
+{
+    static const char *const names[] = {"main", "recorder"};
+    i32 len = snprintf(out, cap, "soak:");
+    for (i32 i = 0; i < 2 && len > 0 && (size_t)len < cap; i++) {
+        if (!p[i].pid) len += snprintf(out + len, cap - len, " %s not running;", names[i]);
+        else
+            len += snprintf(out + len, cap - len, " %s %llu MB working, %llu MB private, %.1f s CPU, %u handles, %u threads;",
+                            names[i], (unsigned long long)(p[i].working >> 20), (unsigned long long)(p[i].priv >> 20),
+                            p[i].cpu_since / 1e7, p[i].handles, p[i].threads);
+    }
+    if (len <= 0 || (size_t)len >= cap) return;
+    if (free_bytes >= 0)
+        snprintf(out + len, cap - len, " buffer %.2f GB, %.2f GB free", buffer_bytes / 1e9, free_bytes / 1e9);
+    else snprintf(out + len, cap - len, " buffer %.2f GB, free space unknown", buffer_bytes / 1e9);
+}
+
+// One process's numbers; false when it can't be opened (gone, or a pid now used by another program: the thread
+// count's snapshot checks the name).
+static bool soak_read(HANDLE h, SoakProc *p)
+{
+    PROCESS_MEMORY_COUNTERS_EX m = {sizeof m};
+    if (!K32GetProcessMemoryInfo(h, (PROCESS_MEMORY_COUNTERS *)&m, sizeof m)) return false;
+    p->working = m.WorkingSetSize;
+    p->priv = m.PrivateUsage;
+    FILETIME c, e, k, u;
+    if (GetProcessTimes(h, &c, &e, &k, &u))
+        p->cpu = ((u64)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((u64)u.dwHighDateTime << 32 | u.dwLowDateTime);
+    DWORD n = 0;
+    if (GetProcessHandleCount(h, &n)) p->handles = n;
+    return true;
+}
+
+static DWORD WINAPI soak_work(void *)
+{
+    SoakProc p[2] = {};
+    p[0].pid = GetCurrentProcessId();
+    soak_read(GetCurrentProcess(), &p[0]);
+    if (g_soak.rec_pid) {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, g_soak.rec_pid);
+        if (h && soak_read(h, &p[1])) p[1].pid = g_soak.rec_pid;
+        if (h) CloseHandle(h);
+    }
+    // Thread counts, from the process list; the recorder is the same exe as main
+    wchar_t self[MAX_PATH];
+    DWORD self_len = GetModuleFileNameW(0, self, MAX_PATH);
+    const wchar_t *self_name = self_len ? wcsrchr(self, L'\\') : 0;
+    self_name = self_name ? self_name + 1 : self;
+    bool rec_seen = false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe = {sizeof pe};
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+            if (pe.th32ProcessID == p[0].pid) p[0].threads = pe.cntThreads;
+            else if (p[1].pid && pe.th32ProcessID == p[1].pid && !_wcsicmp(pe.szExeFile, self_name)) {
+                p[1].threads = pe.cntThreads;
+                rec_seen = true;
+            }
+        }
+        CloseHandle(snap);
+        if (!rec_seen) p[1] = {};
+    }
+    for (i32 i = 0; i < 2; i++) {
+        p[i].cpu_since = p[i].pid && p[i].pid == g_soak.pid[i] && p[i].cpu >= g_soak.cpu[i] ? p[i].cpu - g_soak.cpu[i] : p[i].cpu;
+        g_soak.pid[i] = p[i].pid;
+        g_soak.cpu[i] = p[i].cpu;
+    }
+    char line[512];
+    soak_text(p, g_soak.buffer_bytes, g_soak.free_bytes, line, sizeof line);
+    log_line("%s", line);
+    InterlockedExchange(&g_soak.busy, 0);
+    return 0;
+}
+
+// Main's once-a-second tick: a sample every SOAK_MS while the detailed log is on, the first SOAK_MS after it is.
+static void soak_tick()
+{
+    if (!g_dev) {
+        g_soak.asked_ms = 0;
+        return;
+    }
+    u64 now = GetTickCount64();
+    if (!g_soak.asked_ms) g_soak.asked_ms = now;
+    if (now - g_soak.asked_ms < SOAK_MS || g_soak.busy) return;
+    g_soak.asked_ms = now;
+    g_soak.rec_pid = recorder_pid();
+    g_soak.buffer_bytes = g_app.recorder.buffer_bytes;
+    g_soak.free_bytes = g_app.recorder.free_bytes;
+    InterlockedExchange(&g_soak.busy, 1);
+    if (!QueueUserWorkItem(soak_work, 0, WT_EXECUTEDEFAULT)) InterlockedExchange(&g_soak.busy, 0);
 }

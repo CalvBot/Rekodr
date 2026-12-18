@@ -725,6 +725,7 @@ static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             telemetry_tick();
             render_tick();
             webcam_tick();
+            soak_tick();
             pipe_publish();
         }
         return 0;
