@@ -2154,7 +2154,8 @@ static bool track_is_spare(const MediaInfo &m, i32 t)
 static void comment_with_kinds(const char *comment, const char *kinds, const char *ids, char *out, i32 cap)
 {
     snprintf(out, cap, "%s", comment);
-    for (const char *part : {"; kinds=", "; ids="})
+    static const char *const parts[] = {"; kinds=", "; ids="};
+    for (const char *part : parts)
         if (char *k = strstr(out, part)) {
             const char *rest = strchr(k + 2, ';');
             memmove(k, rest ? rest : k + strlen(k), strlen(rest ? rest : k + strlen(k)) + 1);
