@@ -736,8 +736,8 @@ static void lib_strays_read(const Path &data)
     static ClipNotes c;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        u64 h = lib_name_hash(fd.cFileName);
-        if (bsearch(&h, g_lib_owned, g_lib_owned_count, sizeof h, [](const void *a, const void *b) {
+        u64 key = lib_name_hash(fd.cFileName);
+        if (bsearch(&key, g_lib_owned, g_lib_owned_count, sizeof key, [](const void *a, const void *b) {
                 u64 x = *(const u64 *)a, y = *(const u64 *)b;
                 return x < y ? -1 : x > y;
             }))
