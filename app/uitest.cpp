@@ -3363,6 +3363,94 @@ static const UitStep UIT_ERASE[] = {
     {UIT_END},
 };
 
+// Clear cache (Options > Storage > Cache) on a clip the Library and the editor have shown: the cache empties, and the
+// Library's thumbnails, the Timeline's colours and the editor's waveform are made again as each is shown
+static i32 g_uit_cache_had[CACHE_KINDS];
+static i32 uit_cache_n(CacheKind k)
+{
+    i32 n = 0;
+    WIN32_FIND_DATAW f;
+    HANDLE h = FindFirstFileW(path_join(cache_path(k), L"*").s, &f);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do n += !(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    while (FindNextFileW(h, &f));
+    FindClose(h);
+    return n;
+}
+static void uit_cache_say(const char *when)
+{
+    char line[256];
+    i32 at = snprintf(line, sizeof line, "uitest: cache %s:", when);
+    for (i32 k = 0; k < CACHE_KINDS && at < (i32)sizeof line; k++)
+        at += snprintf(line + at, sizeof line - at, " %ls %d", CACHE_NAMES[k], uit_cache_n((CacheKind)k));
+    log_line("%s", line);
+    static const CacheKind LISTED[] = {CACHE_THUMBS, CACHE_COLOURS};
+    for (CacheKind k : LISTED) {
+        WIN32_FIND_DATAW f;
+        HANDLE h = FindFirstFileW(path_join(cache_path(k), L"*").s, &f);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do
+            if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                log_line("uitest:   %ls\\%ls %lu", CACHE_NAMES[k], f.cFileName, f.nFileSizeLow);
+        while (FindNextFileW(h, &f));
+        FindClose(h);
+    }
+}
+static void uit_cache_start()
+{
+    for (auto &s : g_app.config.sounds) s.on = false; // a test copy never sounds
+    g_app.config.timeline_colours = true;
+}
+static void uit_cache_timeline() { uit_store_show("timeline"); }
+static void uit_cache_before()
+{
+    uit_cache_say("before");
+    for (i32 k = 0; k < CACHE_KINDS; k++) g_uit_cache_had[k] = uit_cache_n((CacheKind)k);
+    uit_check(g_uit_cache_had[CACHE_THUMBS] > 0, "the Library made the clip's thumbnail in the cache");
+    uit_check(g_uit_cache_had[CACHE_COLOURS] > 0, "the Timeline made its colours in the cache");
+}
+static void uit_cache_options() { uit_store_show("storage"); }
+static LONG g_uit_cache_gen;
+static void uit_cache_click() { g_uit_cache_gen = g_cache.gen; }
+static bool uit_cache_done() { return !g_cache.busy && g_cache.gen != g_uit_cache_gen; }
+// Every file but those in use (which Clear cache leaves, and says so) is gone. The Timeline's background fill may
+// have written its run's colours again by now, so they aren't counted.
+static void uit_cache_cleared()
+{
+    uit_cache_say("cleared");
+    i32 n = 0;
+    for (i32 k = 0; k < CACHE_KINDS; k++) n += k == CACHE_COLOURS ? 0 : uit_cache_n((CacheKind)k);
+    char line[160];
+    snprintf(line, sizeof line, "Clear cache leaves only the files in use (%d left, %d in use, %lld bytes freed)", n,
+             (int)g_cache.left, (long long)g_cache.freed);
+    uit_check(g_cache.freed > 0 && n <= g_cache.left, line);
+}
+// The Library reads its clips again; a picture it has on show stays in memory and goes to the cache when next made
+static bool uit_cache_thumbs() { return uit_cache_n(CACHE_THUMBS) > 0; }
+static bool uit_cache_colours() { return uit_cache_n(CACHE_COLOURS) > 0; }
+static bool uit_cache_waves() { return !g_uit_cache_had[CACHE_WAVES] || uit_cache_n(CACHE_WAVES) > 0; }
+static void uit_cache_after() { uit_cache_say("after"); }
+static const UitStep UIT_EDIT_CACHE[] = {
+    uit_do(uit_cache_start),
+    {UIT_WAIT, 0, uit_edit_scrub_ready, "the editor has the clip open", 30000}, uit_settle(3000),
+    uit_do(uit_cache_timeline), uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000),
+    uit_wait(uit_cache_colours, "the Timeline's colours are made", 60000),
+    uit_do(uit_show_library), uit_wait(uit_library_ready, "the Library shows its cards", 20000), uit_settle(2000),
+    uit_do(uit_cache_before),
+    uit_do(uit_cache_options), uit_settle(2000),
+    uit_do(uit_cache_click), uit_click("Clear cache", "Options: Clear cache"),
+    uit_wait(uit_cache_done, "Clear cache finishes", 30000), uit_do(uit_cache_cleared),
+    uit_do(uit_show_library), uit_wait(uit_library_ready, "the Library shows its cards again", 20000),
+    uit_wait(uit_cache_thumbs, "the Library reads its clips again into the cache", 30000),
+    uit_do(uit_cache_timeline), uit_wait(uit_cache_colours, "the Timeline makes its colours again", 60000),
+    uit_do(uit_show_library), uit_wait(uit_library_ready, "back on the Library", 20000), uit_settle(1000),
+    uit_rclick("card 0"), uit_settle(), uit_click("Edit"),
+    uit_wait(uit_editor_ready, "the editor opens the clip again", 15000), uit_settle(3000),
+    uit_wait(uit_cache_waves, "the editor makes its waveform again, if it made one before", 20000),
+    uit_do(uit_cache_after), uit_click("back"), uit_settle(1000),
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -3407,6 +3495,7 @@ static const struct {
     {"erase-held", UIT_ERASE_HELD},
     {"oldbuf-held", UIT_OLDBUF_HELD},
     {"edit-scrub", UIT_EDIT_SCRUB},
+    {"edit-cache", UIT_EDIT_CACHE},
     {"repeat", UIT_REPEAT},
     {"video-hover", UIT_VIDEO_HOVER},
     {"rows-menu", UIT_ROWS_MENU},
