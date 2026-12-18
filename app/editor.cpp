@@ -3185,8 +3185,9 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
         rt(len);
         fputc('}', f);
     };
-    // A track and its clips, all called `name` (the picture's track "Video")
-    auto track = [&](const char *name, const char *kind, const XmlClip *cs, i32 n, bool on) {
+    // A track and its clips, all called `name` (the picture's track "Video"). A sound track's clips name their stream
+    // (`stream`, 1 the Mix) and each of its `chans` channels, as Resolve's own OTIO does, so it comes in mono or stereo
+    auto track = [&](const char *name, const char *kind, const XmlClip *cs, i32 n, bool on, i32 stream, i32 chans) {
         bool video = !strcmp(kind, "Video");
         if (!video) fputs(",\n", f);
         fputs("{\"OTIO_SCHEMA\": \"Track.1\", \"name\": ", f);
@@ -3213,7 +3214,14 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
             }
             fputs("\n {\"OTIO_SCHEMA\": \"Clip.2\", \"name\": ", f);
             json_text(f, name);
-            fputs(", \"metadata\": {}, \"effects\": [], \"markers\": [], \"enabled\": ", f);
+            fputs(", \"metadata\": {", f);
+            if (stream > 0) {
+                fputs("\"Resolve_OTIO\": {\"Channels\": [", f);
+                for (i32 ch = 0; ch < chans; ch++)
+                    fprintf(f, "%s{\"Source Channel ID\": %d, \"Source Track ID\": %d}", ch ? ", " : "", ch, stream);
+                fputs("]}", f);
+            }
+            fputs("}, \"effects\": [], \"markers\": [], \"enabled\": ", f);
             fputs(on ? "true" : "false", f);
             fputs(", \"source_range\": ", f);
             range(c.in, c.out - c.in);
@@ -3252,14 +3260,15 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
         fputc('}', f);
     }
     fputs("],\n\"children\": [\n", f);
-    track(slash ? slash + 1 : src, "Video", s.clips[0], s.nc[0], true);
+    track(slash ? slash + 1 : src, "Video", s.clips[0], s.nc[0], true, 0, 0);
     for (i32 ti = 0; ti < s.nt; ti++) {
         i32 t = s.tracks[ti];
         char name[128];
         u32 rgb;
         const char *label;
         track_look(m, t, name, sizeof name, &rgb, &label);
-        track(name, "Audio", s.clips[1 + t], s.nc[1 + t], !e.muted[t] && !e.muted[EDIT_MASTER]);
+        track(name, "Audio", s.clips[1 + t], s.nc[1 + t], !e.muted[t] && !e.muted[EDIT_MASTER], t + 1,
+              m.channels[t] ? m.channels[t] : 2);
     }
     fputs("]}}\n", f);
     bool ok = !ferror(f);

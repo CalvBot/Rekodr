@@ -17315,7 +17315,7 @@ TEST(test_export_marks)
     // The file's streams with their own channel counts: the 5.1 Mix with six
     T(strstr(text, "<channelcount>6</channelcount></audio><audio>") &&
       strstr(text, "<channelcount>1</channelcount><layout>mono</layout>"));
-    // The OTIO beside it: braces and brackets balanced, the picture then Mic and the game as tracks, each clip 4-34 s
+    // The OTIO: braces and brackets balanced, the picture then Mic and the game as tracks, each clip 4-34 s
     // of the whole file by a plain file:/// URL, the markers with their colours and the Spans one with its length
     T(slurp(otio) && strstr(text, "\"OTIO_SCHEMA\": \"Timeline.1\", \"name\": \"Raid\""));
     i32 depth = 0, low = 0;
@@ -17329,6 +17329,12 @@ TEST(test_export_marks)
     const char *mic = strstr(text, "\"name\": \"Mic\", \"kind\": \"Audio\"");
     const char *game = strstr(text, "\"name\": \"Escape from Tarkov\", \"kind\": \"Audio\"");
     T(vid && mic && game && vid < mic && mic < game && !strstr(text, "\"name\": \"Mix\""));
+    // Each sound clip names its stream and channels for Resolve: the mono Mic stream 2, the stereo game stream 3
+    T(strstr(text, "\"name\": \"Mic\", \"metadata\": {\"Resolve_OTIO\": {\"Channels\": [{\"Source Channel ID\": 0, "
+                   "\"Source Track ID\": 2}]}}"));
+    T(strstr(text, "{\"Channels\": [{\"Source Channel ID\": 0, \"Source Track ID\": 3}, {\"Source Channel ID\": 1, "
+                   "\"Source Track ID\": 3}]}}"));
+    T(strstr(text, "\"name\": \"Raid.mp4\", \"metadata\": {}, \"effects\""));
     T(strstr(text, "\"name\": \"Raid.mp4\""));
     T(strstr(text, "\"source_range\": {\"OTIO_SCHEMA\": \"TimeRange.1\", \"start_time\": {\"OTIO_SCHEMA\": "
                    "\"RationalTime.1\", \"rate\": 60.000000, \"value\": 240}, \"duration\": {\"OTIO_SCHEMA\": "
