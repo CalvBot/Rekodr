@@ -6591,6 +6591,44 @@ TEST(test_state_text)
     T(state_place_pick(big, true, left, &r) && r.left == -1280 && r.top == 240 && r.right == 0 && r.bottom == 1040);
 }
 
+// At start the caches older versions kept outside the cache folder go, and nothing else: video, edits, layers,
+// sessions and buffer footage stay, and gamedb\packs.txt moves to the local folder
+TEST(test_cache_old_delete)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path root = {};
+    swprintf(root.s, MAX_PATH, L"%srekodr-tests-cacheold-%lu", temp, GetCurrentProcessId());
+    CacheOld o = {};
+    o.local = path_join(root, L"local"), o.data = path_join(root, L"Data"), o.buffer = path_join(root, L"buffer");
+    o.share = path_join(root, L"share");
+    Path run = path_join(o.buffer, L"video\\r1");
+    const Path *dirs[] = {&o.local, &o.data, &o.share, &run};
+    for (const Path *d : dirs) SHCreateDirectoryExW(0, d->s, 0);
+    const wchar_t *subs[] = {L"thumbs\\posters", L"gamedb\\lookups", L"arttex", L"update", L"cache\\Thumbnails"};
+    for (const wchar_t *s : subs) SHCreateDirectoryExW(0, path_join(o.local, s).s, 0);
+    const wchar_t *gone[] = {L"local\\thumbs\\c-1.jpg", L"local\\thumbs\\posters\\p-1.jpg",
+                             L"local\\gamedb\\lookups\\a.json", L"local\\arttex\\a.png", L"local\\update\\skip.txt",
+                             L"local\\cam-1.mp4", L"share\\a.mp4", L"Data\\Clip.wave",
+                             L"buffer\\video\\r1\\colours.bin"};
+    const wchar_t *kept[] = {L"local\\sessions.txt", L"local\\cache\\Thumbnails\\c-2.jpg", L"local\\cam.txt",
+                             L"Data\\Clip.rkdr", L"Data\\Clip.layers.txt", L"buffer\\video\\r1\\v_00000.mkv",
+                             L"buffer\\video\\r1\\list.csv"};
+    for (const wchar_t *f : gone) put_file(path_join(root, f), "x");
+    for (const wchar_t *f : kept) put_file(path_join(root, f), "x");
+    put_file(path_join(o.local, L"gamedb\\packs.txt"), "GT Test Pack\r\n");
+    T(cache_old_delete(o) == (i32)COUNT(gone));
+    for (const wchar_t *f : gone) T(!path_exists(path_join(root, f).s));
+    for (const wchar_t *f : kept) T(path_is_file(path_join(root, f).s));
+    static const wchar_t *const TREES[] = {L"thumbs", L"gamedb", L"arttex", L"update", L"share"};
+    for (const wchar_t *d : TREES)
+        T(!path_exists(path_join(wcscmp(d, L"share") ? o.local : root, d).s));
+    T(path_is_file(path_join(o.local, L"packs.txt").s));
+    T(cache_old_delete(o) == 0); // once gone, nothing more
+    install_delete_now(root.s);
+    T(!path_exists(root.s));
+}
+
 // At start, the cache's Updates keeps only a setup newer than this version, and other files
 TEST(test_update_downloads_tidy)
 {

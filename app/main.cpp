@@ -1181,6 +1181,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                                 : "");
     }
     update_cleanup(); // the copy an install or update moved aside
+    cache_old_start(); // the caches older versions kept outside the cache folder
     parts_sweep();    // what a crash left half-written
     pending_load();   // the clip saves it cut short, made again once the work folders are swept
     install_forget_old_name();

@@ -277,3 +277,78 @@ static void cache_sweep(const char (*keep)[48], i32 n)
     if (th) CloseHandle(th);
     else free(s);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The caches older versions kept elsewhere, deleted at start by a thread of their own so the cache folder is the only
+// one: <local>\thumbs, gamedb, arttex and update, <local>\cam-*.mp4 (webcam copies), %TEMP%\Rekodr\share, the Data
+// folder's *.wave and each buffer run's colours.bin. gamedb\packs.txt, which can't be made again, moves to
+// <local>\packs.txt first. No video, edit, layer or session file is touched. Once they're gone this finds nothing.
+struct CacheOld {
+    Path local, data, buffer, share;
+};
+
+static i32 cache_old_delete(const CacheOld &o)
+{
+    i32 gone = 0;
+    auto del = [&](const Path &p, const WIN32_FIND_DATAW &) {
+        SetFileAttributesW(p.s, FILE_ATTRIBUTE_NORMAL);
+        gone += DeleteFileW(p.s) != 0;
+    };
+    auto tree = [&](const Path &dir) {
+        if (!dir.s[0] || GetFileAttributesW(dir.s) == INVALID_FILE_ATTRIBUTES) return;
+        cache_walk(dir, del, true);
+        RemoveDirectoryW(dir.s);
+    };
+    auto each = [&](const Path &dir, const wchar_t *pattern, bool folders, auto &&fn) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(path_join(dir, pattern).s, &fd);
+        if (h == INVALID_HANDLE_VALUE) return;
+        do {
+            bool folder = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (folder != folders || fd.cFileName[0] == L'.' || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                continue;
+            fn(path_join(dir, fd.cFileName), fd);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    };
+    if (o.local.s[0]) {
+        Path gamedb = path_join(o.local, L"gamedb");
+        MoveFileExW(path_join(gamedb, L"packs.txt").s, path_join(o.local, L"packs.txt").s, 0); // never over one
+        static const wchar_t *const OLD_TREES[] = {L"thumbs", L"gamedb", L"arttex", L"update"};
+        for (const wchar_t *d : OLD_TREES) tree(path_join(o.local, d));
+        each(o.local, L"cam-*.mp4", false, del);
+    }
+    tree(o.share);
+    if (o.data.s[0]) each(o.data, L"*.wave", false, del);
+    if (o.buffer.s[0])
+        each(path_join(o.buffer, L"video"), L"*", true, [&](const Path &run, const WIN32_FIND_DATAW &) {
+            gone += DeleteFileW(path_join(run, L"colours.bin").s) != 0;
+        });
+    return gone;
+}
+
+static DWORD WINAPI cache_old_thread(void *arg)
+{
+    CacheOld *o = (CacheOld *)arg;
+    if (i32 gone = cache_old_delete(*o)) log_line("cache: %d files of the caches kept elsewhere before went", gone);
+    free(o);
+    return 0;
+}
+
+// Main thread, at start
+static void cache_old_start()
+{
+    CacheOld *o = (CacheOld *)calloc(1, sizeof(CacheOld));
+    if (!o) return;
+    o->local = g_app.paths.local_dir;
+    o->buffer = g_app.config.buffer_dir;
+    if (g_app.config.save_dir.s[0]) o->data = save_data_dir(g_app.config.save_dir);
+    if (g_app.paths.link_dir.s[0]) { // %TEMP%\Rekodr\share, beside link
+        o->share = g_app.paths.link_dir;
+        if (wchar_t *slash = wcsrchr(o->share.s, L'\\')) wcscpy(slash + 1, L"share");
+        else o->share = {};
+    }
+    HANDLE th = thread_start(cache_old_thread, o);
+    if (th) CloseHandle(th);
+    else free(o);
+}
