@@ -797,8 +797,8 @@ static void ui_window_title(wchar_t *out, i32 cap, bool release, const char *com
     else swprintf(out, cap, L"%hs %hs dev%hs%hs", APP_NAME, REKODR_VERSION, commit[0] ? " " : "", commit);
 }
 
-static void state_place(RECT work, i32 *x, i32 *y, i32 *w, i32 *h); // state.cpp
-static bool state_open_max();                                         // state.cpp
+static void state_place(i32 *x, i32 *y, i32 *w, i32 *h); // state.cpp
+static bool state_open_max();                           // state.cpp
 
 static bool ui_init()
 {
@@ -831,7 +831,7 @@ static bool ui_init()
         scale = dx / 96.f;
     i32 w = ImMin((i32)(1280 * scale), (i32)(work.right - work.left)), h = ImMin((i32)(800 * scale), (i32)(work.bottom - work.top));
     i32 x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
-    state_place(work, &x, &y, &w, &h);
+    state_place(&x, &y, &w, &h);
     live_place(work, &x, &y, &w, &h);
     if (off_screen()) x = off_screen_area().left, y = off_screen_area().top;
     wchar_t title[64];

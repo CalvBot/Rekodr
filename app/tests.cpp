@@ -6517,38 +6517,31 @@ TEST(test_log_queue)
     DeleteFileW(path);
 }
 
-// state.txt: the window, a step-down for the recording settings it was for, and the pace windows with their games,
-// oldest first, come back as they were; a step-down for other settings, or a bad line, is left out
+// state.txt: the window and its monitor come back as they were; a line cut short is left out. The window goes back
+// on its monitor when that is there and holds the window's middle, kept inside its work area; else the default place.
 TEST(test_state_text)
 {
-    static QualityPace keep[COUNT(g_pace)];
-    memcpy(keep, g_pace, sizeof g_pace);
-    i32 keep_count = g_pace_count, keep_next = g_pace_next;
-    g_pace_count = g_pace_next = 0;
-    quality_pace("a.exe", "10000|9900|594|0");
-    quality_pace("b.exe", "10000|10000|500|100");
-    static char text[sizeof g_state.last];
-    StateWindow w = {-1910, 20, 1280, 800, true}, got;
-    LONG step;
-    state_text(w, SUP_STEP_ENCODER, 77, text, sizeof text);
-    T(strstr(text, "window = -1910 20 1280 800 1\n") && strstr(text, "stepdown = 2 000000000000004d\n") &&
-      strstr(text, "pace = 10000|9900|594|0|a.exe\npace = 10000|10000|500|100|b.exe\n"));
-    static char copy[sizeof text];
+    char text[sizeof g_state.last], copy[sizeof g_state.last];
+    StateWindow w = {-1910, 20, 1280, 800, true, "\\\\.\\DISPLAY2"}, got;
+    state_text(w, text, sizeof text);
+    T(strstr(text, "window = -1910 20 1280 800 1 \\\\.\\DISPLAY2\n") && !strstr(text, "stepdown") &&
+      !strstr(text, "pace"));
     str_set(copy, text);
-    state_parse(copy, 77, &got, &step);
-    T(got.x == -1910 && got.y == 20 && got.w == 1280 && got.h == 800 && got.max && step == SUP_STEP_ENCODER);
-    T(g_pace_count == 2 && !strcmp(g_pace[0].game, "a.exe") && !strcmp(g_pace[1].game, "b.exe") &&
-      g_pace[1].drops == 100 && g_pace[1].video_ms == 10000);
-    str_set(copy, text);
-    state_parse(copy, 78, &got, &step); // the settings changed while closed
-    T(step == 0 && got.w == 1280 && g_pace_count == 2);
-    str_set(copy, "window = 1 2\nstepdown = 9 4d\npace = x\n");
-    state_parse(copy, 77, &got, &step);
-    T(got.w == 0 && step == 0 && g_pace_count == 0);
-    state_text({}, 0, 77, text, sizeof text);
-    T(!strstr(text, "window") && !strstr(text, "stepdown") && !strstr(text, "pace"));
-    memcpy(g_pace, keep, sizeof g_pace);
-    g_pace_count = keep_count, g_pace_next = keep_next;
+    state_parse(copy, &got);
+    T(got.x == -1910 && got.y == 20 && got.w == 1280 && got.h == 800 && got.max &&
+      !strcmp(got.monitor, "\\\\.\\DISPLAY2"));
+    str_set(copy, "window = 1 2 3 4 0\n"); // no monitor
+    state_parse(copy, &got);
+    T(got.w == 0);
+    state_text({}, text, sizeof text);
+    T(!strstr(text, "window"));
+
+    RECT left = {-1920, 0, 0, 1040}, r;
+    T(state_place_pick(w, true, left, &r) && r.left == -1910 && r.top == 20 && r.right == -630 && r.bottom == 820);
+    T(!state_place_pick(w, false, left, &r));                    // the monitor is gone
+    T(!state_place_pick(w, true, {0, 0, 1920, 1040}, &r));       // another monitor has its name: the middle is off it
+    StateWindow big = {-1000, 500, 1280, 800, false, "\\\\.\\DISPLAY2"};
+    T(state_place_pick(big, true, left, &r) && r.left == -1280 && r.top == 240 && r.right == 0 && r.bottom == 1040);
 }
 
 // At start, update\ keeps only a setup newer than this version, and skip.txt
@@ -19312,7 +19305,8 @@ TEST(test_crash_reports_off)
 // a test picture, nothing on screen captured. This process is main: it starts tests.exe as the recorder, kills it in
 // the middle of a segment, and checks that the next one records within 3 s, that gaps.tsv has the gap and that a
 // save across the kill decodes to its end. The sound's side waits for the audio to move into the recorder.
-// Three deaths of the recorder within 2 minutes step the recording down a level; a settings change ends it
+// Three deaths of the recorder within 2 minutes step the recording down a level; a settings change ends it. Main
+// shows the step-down and a capture fallback by the capture setting until then (the toast, once a run, is left out).
 TEST(test_recorder_stepdown)
 {
     g_sup = {};
@@ -19331,6 +19325,20 @@ TEST(test_recorder_stepdown)
     T(g_sup.stepdown == 0);
     T(sup_died("ended", 0) == 30000 && g_sup.stepdown == SUP_STEP_DXGI);
     T(stepped().capture == CAPTURE_DXGI);
+    Recorder &r = g_app.recorder;
+    Str256 keep_cap = r.capture_fallback;
+    g_sup.told_fallback = true;
+    Event e;
+    while (event_take(&e))
+        if (e.kind == EV_RECORDER && e.a == REC_STEPDOWN) recorder_on_event(e);
+    T(strstr(r.stepdown.s, "Desktop Duplication until a restart or a settings change"));
+    e = {EV_RECORDER, REC_CAPTURE_FALLBACK, 0, "Graphics Capture didn't start: recording with Desktop Duplication"};
+    recorder_on_event(e);
+    T(strstr(r.capture_fallback.s, "didn't start"));
+    e.text[0] = 0;
+    recorder_on_event(e);
+    T(!r.capture_fallback.s[0]);
+    r.capture_fallback = keep_cap;
     T(sup_died("ended", 0) == 120000 && g_sup.stepdown == SUP_STEP_DXGI); // the count starts again after a step
     sup_died("ended", 0);
     sup_died("ended", 0);
@@ -19339,8 +19347,7 @@ TEST(test_recorder_stepdown)
     // A recorder that ran calmly starts the backoff over
     T(sup_died("ended", SUP_CALM_MS) == 1000);
     recorder_stepdown_reset();
-    T(g_sup.stepdown == 0 && stepped().capture == CAPTURE_AUTO);
-    Event e;
+    T(g_sup.stepdown == 0 && stepped().capture == CAPTURE_AUTO && !r.stepdown.s[0]);
     while (event_take(&e)) {}
     g_sup = {};
     g_rec.settings = {};

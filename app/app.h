@@ -528,6 +528,9 @@ struct Recorder {
     Str256 cpu_fallback;       // an encoder gave way this run (kept failing, or forced and failed its test): why, and
                                // the one used now; shown by the encoder setting until a run starts as set again
     bool   cpu_chip;           // the top-bar chip for it, until the player opens or dismisses it
+    Str256 capture_fallback;   // Automatic capture moved to Desktop Duplication this run: why; empty = it didn't
+    Str256 stepdown;           // the recorder kept dying, so it records with safer settings until a restart or a
+                               // settings change: what it uses; empty = as set
     bool   encoders_known;     // the test encodes have finished
     u8     encoders_ok[CODEC_COUNT]; // per codec (h264, hevc, av1): a bit per Vendor whose test encode worked
     i64    oldest_us;          // the oldest buffered video, 0 = none (updated by the pruner every 30 s)

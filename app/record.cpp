@@ -233,12 +233,13 @@ static RecRole g_rr;
 #define WM_APP_KEYS      (WM_APP + 5) // main said "keys": the hotkeys are taken or dropped
 
 // A state event as main should hear it when it connects: the encoders found, recording (or not), what's wrong, the
-// strain, the CPU fallback and the buffer's size.
+// strain, the CPU and capture fallbacks and the buffer's size.
 static void rr_keep_state(const Event &e)
 {
     AcquireSRWLockExclusive(&g_rr.state_lock);
     switch (e.a) {
-    case REC_DETECTED: case REC_ERROR: case REC_STRAIN: case REC_CPU_FALLBACK: case REC_BUFFER: case REC_STARTED:
+    case REC_DETECTED: case REC_ERROR: case REC_STRAIN: case REC_CPU_FALLBACK: case REC_CAPTURE_FALLBACK:
+    case REC_BUFFER: case REC_STARTED:
         g_rr.state[e.a] = e;
         g_rr.has[e.a] = true;
         break;
@@ -1072,7 +1073,7 @@ struct Supervisor {
     volatile LONG captures; // it runs a capture (bufmove waits for its hold)
     bool     test_source;   // start it with --test-source (tests)
     volatile LONG stepdown; // SUP_STEP_*, 0 = as set
-    bool     told_stepdown; // the toast was shown
+    bool     told_fallback; // the toast for a step-down or a fallback was shown (once a run)
     u64      deaths[3];     // GetTickCount64 of the latest deaths, for the step-down
     i32      in_a_row;      // deaths without a calm run between them, for the backoff
     i64      gap_from_us;   // a recorder died while recording: video stops here, until a newer run records
@@ -1562,10 +1563,12 @@ static u32 sup_died(const char *why, u64 lived)
     g_sup.deaths[COUNT(g_sup.deaths) - 1] = now;
     LONG step = InterlockedCompareExchange(&g_sup.stepdown, 0, 0);
     if (g_sup.deaths[0] && now - g_sup.deaths[0] < SUP_CALM_MS && step < SUP_STEP_CPU) {
-        static const char *steps[] = {"", "Desktop Duplication", "the other GPU encoder", "the CPU encoder"};
+        static const char *steps[] = {"the settings as set", "Desktop Duplication", "the other GPU encoder",
+                                      "the CPU encoder"};
         InterlockedExchange(&g_sup.stepdown, ++step);
         memset(g_sup.deaths, 0, sizeof g_sup.deaths);
-        log_line("recorder: died 3 times in 2 minutes: recording with %s until the settings change", steps[step]);
+        log_line("recorder: died 3 times in 2 minutes recording with %s: recording with %s until Rekodr restarts or "
+                 "the settings change", steps[step - 1], steps[step]);
         sup_post(REC_STEPDOWN, step, steps[step]);
     }
     log_line("recorder: %s; starting it again in %u s", why, wait / 1000);
@@ -1798,10 +1801,19 @@ static void recorder_stepdown_reset()
 {
     if (InterlockedExchange(&g_sup.stepdown, 0)) log_line("recorder: recording settings changed: the step-down ends");
     memset(g_sup.deaths, 0, sizeof g_sup.deaths);
+    g_app.recorder.stepdown.s[0] = 0;
 }
 
 static void toast_notice(const char *title, const char *line, bool failed); // toast.cpp
 static i64  sessions_layers_from(i64 oldest);                               // sessions.cpp
+
+// A step-down or a fallback: a toast the first time in a run, as well as the warning in Options > Recording
+static void recorder_fallback_toast(const char *line)
+{
+    if (g_sup.told_fallback) return;
+    g_sup.told_fallback = true;
+    toast_notice("Recording switched to a backup", line, true);
+}
 
 static void recorder_on_event(const Event &e)
 {
@@ -1859,6 +1871,11 @@ static void recorder_on_event(const Event &e)
         str_set(r.cpu_fallback.s, e.text[0] ? e.text : "no reason given");
         r.cpu_chip = true;
         gpu_report_fallback(r.cpu_fallback.s);
+        recorder_fallback_toast("The encoder set in Options failed: see Options > Recording");
+        break;
+    case REC_CAPTURE_FALLBACK:
+        str_set(r.capture_fallback.s, e.text);
+        if (e.text[0]) recorder_fallback_toast(e.text);
         break;
     case REC_PACE:
         quality_pace(g_app.audio.game.s, e.text);
@@ -1870,12 +1887,14 @@ static void recorder_on_event(const Event &e)
         sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);
         r.buffer_known = true;
         break;
-    case REC_STEPDOWN:
-        if (!g_sup.told_stepdown) {
-            g_sup.told_stepdown = true;
-            toast_notice("Recording had trouble", "Using safer settings for now", true);
-        }
+    case REC_STEPDOWN: {
+        snprintf(r.stepdown.s, sizeof r.stepdown.s, "Recording kept stopping, so it uses %s until a restart or a "
+                 "settings change", e.text);
+        char line[128];
+        snprintf(line, sizeof line, "Recording kept stopping: now with %s", e.text);
+        recorder_fallback_toast(line);
         break;
+    }
     default: break;
     }
 }

@@ -3160,6 +3160,8 @@ static void options_recording()
         if (sel == 0 && rec.recording) snprintf(cap_preview, sizeof cap_preview, "Automatic - %s", used);
         else snprintf(cap_preview, sizeof cap_preview, "%s", items[sel]);
         snprintf(sub, sizeof sub, "%s", rec.recording ? (rec.wgc ? "Recording with Graphics Capture" : "Recording with Desktop Duplication") : "How the screen is read");
+        // The set method failed this run and a backup records: in amber, until a restart or a settings change
+        opt_warn(rec.stepdown.s[0] ? rec.stepdown.s : rec.capture_fallback.s);
         if (opt_row_combo("Capture method", sub, "##capture", items, notes, COUNT(items), &sel, wide, 0, cap_preview)) {
             str_set(c.capture.s, keys[sel]);
             log_line("options: capture %s", c.capture.s);

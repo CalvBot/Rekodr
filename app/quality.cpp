@@ -19,7 +19,7 @@ struct QualityHw {
 };
 
 // What the recorder measured while a game was played, one 10 s window each (recorder.cpp REC_PACE), with the game
-// (its exe). The newest windows are kept, across starts too (state.cpp). A frame is lost when ffmpeg drops it or when
+// (its exe). The newest windows are kept, for this run only. A frame is lost when ffmpeg drops it or when
 // the video falls behind real time.
 struct QualityPace { i64 wall_ms, video_ms, frames, drops; char game[64]; };
 static QualityPace g_pace[256];

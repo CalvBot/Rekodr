@@ -37,6 +37,8 @@ enum RecEvent : i64 {
     REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops" (quality.cpp)
     REC_CPU_FALLBACK, // text: an encoder gave way (it kept failing, or the forced one failed its test): why, and
                       // the one used now
+    REC_CAPTURE_FALLBACK, // text: Automatic capture moved to Desktop Duplication (Graphics Capture didn't start twice,
+                          // or froze twice): why; empty when it is back on Graphics Capture or the setting changed
     REC_STEPDOWN,     // main's own: the recorder kept dying, so it records with safer settings; text: which
 };
 
@@ -2328,6 +2330,7 @@ static DWORD WINAPI recorder_thread(void *)
         }
 
         if (s.capture != last_capture) {
+            if (last_capture >= 0 && wgc_fails >= 2) rec_post(REC_CAPTURE_FALLBACK, 0, "");
             last_capture = s.capture;
             wgc_fails = 0;
             dxgi_fails = 0;
@@ -2607,6 +2610,8 @@ static DWORD WINAPI recorder_thread(void *)
                         dxgi_fails = 0;
                         log_line("recorder: video frozen again while a game is played: switching to Desktop "
                                  "Duplication");
+                        rec_post(REC_CAPTURE_FALLBACK, 0, "Graphics Capture froze twice: recording with Desktop "
+                                 "Duplication");
                     } else {
                         log_line("recorder: video frozen: the game's picture kept changing but no new frame came for "
                                  "10 s; restarting the capture");
@@ -2681,6 +2686,7 @@ static DWORD WINAPI recorder_thread(void *)
                 dxgi_fails = 0;
                 log_line("recorder: Windows Graphics Capture didn't start twice (%s): using Desktop Duplication",
                          rec_why(*cap));
+                rec_post(REC_CAPTURE_FALLBACK, 0, "Graphics Capture didn't start: recording with Desktop Duplication");
             }
         } else if (wgc && announced && !frozen) {
             wgc_fails = 0;
@@ -2690,6 +2696,7 @@ static DWORD WINAPI recorder_thread(void *)
                 last_frozen = 0;
                 log_line("recorder: Desktop Duplication didn't start twice (%s): back to Windows Graphics Capture",
                          rec_why(*cap));
+                rec_post(REC_CAPTURE_FALLBACK, 0, "");
             }
         } else if (!wgc && announced) {
             dxgi_fails = 0;
