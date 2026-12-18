@@ -195,6 +195,8 @@ static void uit_rendered()
 }
 
 static void uit_scrub_presented(i64 now);
+static void uit_ff_presented(i64 now);
+static void uit_ff_press();
 
 // The editor's scrub asks answered so far (player.cpp adds to them), their round trips and the worker's parts
 static ScrubTimes g_pscrub_took;
@@ -209,6 +211,7 @@ static void uit_presented()
     if (!g_uit.on) return;
     i64 now = clock_qpc();
     uit_scrub_presented(now);
+    uit_ff_presented(now);
     if (g_uit_time.on && g_uit_time.in_t) {
         if (g_uit_time.first_t < 0) g_uit_time.first_t = now;
         if (g_uit_time.change_t < 0) g_uit_time.change_t = now;
@@ -410,6 +413,228 @@ static void uit_measure_report(const char *what)
                  g_uit_play.there_ms);
         uit_check(g_uit_play.there_ms && g_uit_play.there_ms <= 1000, line);
     }
+}
+
+// Play's first pictures on screen, each timed from the press that started Play (the click's release, as it goes in)
+// to the vertical blank that first showed it: DXGI's frame statistics for the window name the newest Present shown
+// and its blank, and a thread of their own reads them every half millisecond while a press is timed (frames come
+// only when a picture is due, too seldom to see each one). The first blank showing that Present or a later one is
+// the picture's. Two pictures: Play's first, and the first one after it (the picture moving). The Timeline's first is the frame at the playhead the still
+// already showed, so its moving one is when Play is seen to start; the Library's player goes on from where it was
+// paused, so its first is a new frame. Each round's times are logged and kept for uit_ff_summary.
+static u32 play_frames(Play *p); // play.cpp
+static const i32 UIT_FF_MAX = 16;
+static struct {
+    bool armed, on, lib;
+    i64  in_t;             // QPC: the press
+    u32  base, first_n;    // the pictures counted before the press; at Play's first picture
+    i64  pic_t, new_t;     // QPC after the Present that drew them
+    u32  pic_id, new_id;   // that Present's number
+    i64  pic_scr, new_scr; // QPC of the blank that showed them, 0 not known yet
+    bool pic_exact, new_exact; // that blank is the one Windows said showed that very Present
+    i32  n;                // rounds kept
+    f64  pic_ms[UIT_FF_MAX], new_ms[UIT_FF_MAX];
+    i32  exact_n;          // rounds whose two blanks were both exact
+} g_uit_ff;
+
+// The blanks read on their thread: each Present Windows said it showed, in order, with its blank's QPC
+static struct {
+    SRWLOCK       lock;
+    HANDLE        thread;
+    volatile LONG stop;
+    u32           id[256];
+    i64           qpc[256];
+    i32           n;
+} g_uit_blanks;
+
+static DWORD WINAPI uit_blanks_thread(void *)
+{
+    HANDLE timer = CreateWaitableTimerExW(0, 0, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    u32 last = 0;
+    while (!g_uit_blanks.stop) {
+        DXGI_FRAME_STATISTICS st;
+        if (SUCCEEDED(g_gpu.swapchain->GetFrameStatistics(&st)) && st.PresentCount && st.PresentCount != last) {
+            last = st.PresentCount;
+            AcquireSRWLockExclusive(&g_uit_blanks.lock);
+            if (g_uit_blanks.n < COUNT(g_uit_blanks.id)) {
+                g_uit_blanks.id[g_uit_blanks.n] = st.PresentCount;
+                g_uit_blanks.qpc[g_uit_blanks.n++] = st.SyncQPCTime.QuadPart;
+            }
+            ReleaseSRWLockExclusive(&g_uit_blanks.lock);
+        }
+        LARGE_INTEGER at;
+        at.QuadPart = -5000; // 0.5 ms
+        if (timer && SetWaitableTimerEx(timer, &at, 0, 0, 0, 0, 0)) WaitForSingleObject(timer, 5);
+        else Sleep(1);
+    }
+    if (timer) CloseHandle(timer);
+    return 0;
+}
+
+static void uit_blanks_stop()
+{
+    if (!g_uit_blanks.thread) return;
+    InterlockedExchange(&g_uit_blanks.stop, 1);
+    WaitForSingleObject(g_uit_blanks.thread, 1000);
+    CloseHandle(g_uit_blanks.thread);
+    g_uit_blanks.thread = 0;
+}
+
+static void uit_blanks_start()
+{
+    uit_blanks_stop();
+    g_uit_blanks.n = 0;
+    g_uit_blanks.stop = 0;
+    if (g_gpu.swapchain) g_uit_blanks.thread = CreateThread(0, 0, uit_blanks_thread, 0, 0, 0);
+}
+
+// The blank that first showed Present `id` or a later one, 0 not yet; `exact`: it was that very Present
+static i64 uit_blank_of(u32 id, bool *exact)
+{
+    i64 q = 0;
+    AcquireSRWLockShared(&g_uit_blanks.lock);
+    for (i32 i = 0; i < g_uit_blanks.n && !q; i++)
+        if (g_uit_blanks.id[i] >= id) q = g_uit_blanks.qpc[i], *exact = g_uit_blanks.id[i] == id;
+    ReleaseSRWLockShared(&g_uit_blanks.lock);
+    return q;
+}
+
+// The playing pictures counted so far: the Timeline's preview while it shows Play's picture, the Library's player
+static u32 uit_ff_count(const UitSeen &s)
+{
+    if (g_uit_ff.lib) return s.picture < (1ull << 32) ? (u32)s.picture : 0;
+    return s.preview == 2 ? s.player_frames : 0;
+}
+static u32 uit_ff_source_count()
+{
+    if (g_uit_ff.lib) return g_app.library.player.frames;
+    return g_app.timeline.eng ? play_frames(g_app.timeline.eng) : 0;
+}
+
+// The next click (its release) is a Play press to time, on the Timeline's preview or the Library's player
+static void uit_ff_arm(bool lib)
+{
+    i32 n = g_uit_ff.n, exact = g_uit_ff.exact_n;
+    f64 pic[UIT_FF_MAX], nw[UIT_FF_MAX];
+    memcpy(pic, g_uit_ff.pic_ms, sizeof pic);
+    memcpy(nw, g_uit_ff.new_ms, sizeof nw);
+    g_uit_ff = {};
+    g_uit_ff.n = n, g_uit_ff.exact_n = exact;
+    memcpy(g_uit_ff.pic_ms, pic, sizeof pic);
+    memcpy(g_uit_ff.new_ms, nw, sizeof nw);
+    g_uit_ff.armed = true;
+    g_uit_ff.lib = lib;
+}
+static void uit_ff_arm_tl() { uit_ff_arm(false); }
+static void uit_ff_arm_lib() { uit_ff_arm(true); }
+
+static void uit_ff_press()
+{
+    if (!g_uit_ff.armed) return;
+    g_uit_ff.armed = false;
+    g_uit_ff.on = true;
+    g_uit_ff.in_t = clock_qpc();
+    g_uit_ff.base = ImMax(uit_ff_source_count(), uit_ff_count(g_uit_seen_last));
+    uit_blanks_start();
+}
+
+// The blanks that showed the two Presents, once Windows has said
+static void uit_ff_blanks()
+{
+    if (!g_uit_ff.on) return;
+    if (g_uit_ff.pic_id && !g_uit_ff.pic_scr) g_uit_ff.pic_scr = uit_blank_of(g_uit_ff.pic_id, &g_uit_ff.pic_exact);
+    if (g_uit_ff.new_id && !g_uit_ff.new_scr) g_uit_ff.new_scr = uit_blank_of(g_uit_ff.new_id, &g_uit_ff.new_exact);
+}
+
+// After Present: whether this frame drew Play's first picture or the one after it
+static void uit_ff_presented(i64 now)
+{
+    if (!g_uit_ff.on) return;
+    uit_ff_blanks();
+    u32 c = uit_ff_count(g_uit_seen);
+    UINT id = 0;
+    g_gpu.swapchain->GetLastPresentCount(&id);
+    if (!g_uit_ff.pic_t) {
+        if (c > g_uit_ff.base) g_uit_ff.pic_t = now, g_uit_ff.pic_id = id, g_uit_ff.first_n = c;
+    } else if (!g_uit_ff.new_t && c > g_uit_ff.first_n) {
+        g_uit_ff.new_t = now, g_uit_ff.new_id = id;
+    }
+}
+
+// Both pictures shown and their blanks known (or not said within 300 ms of the second Present)
+static bool uit_ff_done()
+{
+    uit_ff_blanks();
+    if (!g_uit_ff.new_t) return false;
+    return (g_uit_ff.pic_scr && g_uit_ff.new_scr) || uit_ms(clock_qpc() - g_uit_ff.new_t) > 300;
+}
+
+// One round's line: each picture on screen (and its Present) after the press
+static void uit_ff_round(const char *what)
+{
+    uit_ff_blanks();
+    uit_blanks_stop();
+    g_uit_ff.on = false;
+    char line[200];
+    if (!g_uit_ff.new_t) {
+        snprintf(line, sizeof line, "%s: Play's pictures show (%s)", what,
+                 g_uit_ff.pic_t ? "only the first did" : "none did");
+        uit_check(false, line);
+        return;
+    }
+    // Windows not saying: the time after Present, which is sooner than the screen
+    i64 ps = g_uit_ff.pic_scr ? g_uit_ff.pic_scr : g_uit_ff.pic_t, ns = g_uit_ff.new_scr ? g_uit_ff.new_scr : g_uit_ff.new_t;
+    f64 pic = uit_ms(ps - g_uit_ff.in_t), nw = uit_ms(ns - g_uit_ff.in_t);
+    log_line("uitest: time %s: first picture on screen %.1f ms (presented %.1f ms, %s), the next %.1f ms "
+             "(presented %.1f ms, %s)",
+             what, pic, uit_ms(g_uit_ff.pic_t - g_uit_ff.in_t),
+             !g_uit_ff.pic_scr ? "blank unknown" : g_uit_ff.pic_exact ? "its blank" : "with the Present after it",
+             nw, uit_ms(g_uit_ff.new_t - g_uit_ff.in_t),
+             !g_uit_ff.new_scr ? "blank unknown" : g_uit_ff.new_exact ? "its blank" : "with the Present after it");
+    // What Windows said it showed after the press: each Present's number and its blank, ms after the press
+    char shown[400];
+    i32 w = snprintf(shown, sizeof shown, "uitest: %s: Presents %u and %u; shown:", what, g_uit_ff.pic_id,
+                     g_uit_ff.new_id);
+    for (i32 i = 0; i < g_uit_blanks.n && i < 16 && w < (i32)sizeof shown - 24; i++)
+        w += snprintf(shown + w, sizeof shown - w, " %u at %.1f", g_uit_blanks.id[i],
+                      uit_ms(g_uit_blanks.qpc[i] - g_uit_ff.in_t));
+    log_line("%s", shown);
+    if (g_uit_ff.n < UIT_FF_MAX) {
+        g_uit_ff.pic_ms[g_uit_ff.n] = pic, g_uit_ff.new_ms[g_uit_ff.n] = nw, g_uit_ff.n++;
+        if (g_uit_ff.pic_exact && g_uit_ff.new_exact) g_uit_ff.exact_n++;
+    }
+}
+
+static f64 uit_ff_median(f64 *v, i32 n)
+{
+    for (i32 i = 1; i < n; i++) // sorted, smallest first
+        for (i32 j = i; j > 0 && v[j - 1] > v[j]; j--) {
+            f64 t = v[j];
+            v[j] = v[j - 1], v[j - 1] = t;
+        }
+    return n ? (n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2) : 0;
+}
+
+// The rounds' median and worst, checked against the limits (ms) for the first picture and the moving one
+static void uit_ff_summary(const char *what, f64 pic_max, f64 new_max)
+{
+    i32 n = g_uit_ff.n;
+    f64 pic[UIT_FF_MAX], nw[UIT_FF_MAX];
+    memcpy(pic, g_uit_ff.pic_ms, sizeof pic);
+    memcpy(nw, g_uit_ff.new_ms, sizeof nw);
+    f64 pm = uit_ff_median(pic, n), nm = uit_ff_median(nw, n);
+    f64 pw = n ? pic[n - 1] : 0, ww = n ? nw[n - 1] : 0;
+    log_line("uitest: time %s, %d rounds (%d with both Presents shown themselves): first picture median %.1f ms, worst %.1f ms; "
+             "moving median %.1f ms, worst %.1f ms",
+             what, n, g_uit_ff.exact_n, pm, pw, nm, ww);
+    char line[160];
+    snprintf(line, sizeof line, "%s: %d rounds timed", what, n);
+    uit_check(n >= 3, line);
+    snprintf(line, sizeof line, "%s: first picture on screen within %.0f ms every time (worst %.1f)", what, pic_max, pw);
+    uit_check(n && pw <= pic_max, line);
+    snprintf(line, sizeof line, "%s: moving on screen within %.0f ms every time (worst %.1f)", what, new_max, ww);
+    uit_check(n && ww <= new_max, line);
+    g_uit_ff = {};
 }
 
 // A playhead drag or click on the Timeline, measured from the press: the still frames shown while the mouse was
@@ -2521,6 +2746,159 @@ static const UitStep UIT_PULSE_PLAYER[] = {
     {UIT_END},
 };
 
+// play-first: the Timeline's Play pressed 5 times, each from a playhead parked at a new place, timed from the click to
+// its pictures on screen (uit_ff_round)
+static void uit_ff_tl_place()
+{
+    Timeline &tl = g_app.timeline;
+    tl_play_stop();
+    uit_play_place();
+    tl.playhead_us = tl.idx->newest_us - (60 + 13 * g_uit_ff.n) * 1000000LL;
+}
+static void uit_ff_tl_round() { uit_ff_round("Timeline Play"); }
+static void uit_ff_tl_summary() { uit_ff_summary("Timeline Play", 50, 100); }
+#define UIT_FF_TL_ROUND                                                                                                \
+    uit_do(uit_ff_tl_place), uit_wait(uit_parked, "Play is parked at the playhead", 5000), uit_settle(500),           \
+        uit_do(uit_ff_arm_tl), uit_click("Play"), uit_wait(uit_ff_done, "Play's pictures show", 5000),                 \
+        uit_do(uit_ff_tl_round), uit_wait(uit_held, "held playing", 5000)
+static const UitStep UIT_PLAY_FIRST[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000),
+    UIT_FF_TL_ROUND, UIT_FF_TL_ROUND, UIT_FF_TL_ROUND, UIT_FF_TL_ROUND, UIT_FF_TL_ROUND,
+    uit_do(uit_ff_tl_summary), uit_do(tl_play_stop),
+    {UIT_END},
+};
+
+// lib-play: a card's click to its clip on screen, then the Library player's Play 5 times, each after 2 s paused, timed
+// from the click in the middle of the picture to its pictures on screen
+static void uit_ff_open_report()
+{
+    uit_ff_round("Library: a card's click, its clip");
+    g_uit_ff.n = g_uit_ff.exact_n = 0; // the rounds are Play's own
+}
+static void uit_ff_lib_round() { uit_ff_round("Library Play"); }
+static void uit_ff_lib_summary() { uit_ff_summary("Library Play", 50, 100); }
+#define UIT_FF_LIB_ROUND                                                                                               \
+    uit_click("video"), uit_wait(uit_lp_paused, "a click in the middle pauses", 3000),                                \
+        uit_wait(uit_held, "held paused", 5000), uit_do(uit_ff_arm_lib), uit_click("video"),                          \
+        uit_wait(uit_ff_done, "Play's pictures show", 5000), uit_do(uit_ff_lib_round),                                 \
+        uit_wait(uit_held, "held playing", 5000)
+static const UitStep UIT_LIB_PLAY[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_do(uit_ff_arm_lib), uit_click("card 0"),
+    uit_wait(uit_ff_done, "a click on a card shows its clip playing", 20000),
+    uit_do(uit_ff_open_report),
+    uit_wait(uit_held, "held playing", 5000),
+    UIT_FF_LIB_ROUND, UIT_FF_LIB_ROUND, UIT_FF_LIB_ROUND, UIT_FF_LIB_ROUND, UIT_FF_LIB_ROUND,
+    uit_do(uit_ff_lib_summary),
+    {UIT_END},
+};
+
+// quit: the copy records for 5 s, then Quit as the tray menu's does it. The press's time (system time, in 100 ns
+// since 1601) is logged with the script's end; uitest.ps1 times the copy's processes' exits from it.
+static void run_command(const char *text, const char *from); // main.cpp
+static bool uit_rec_5s() { return uit_waited(5); }
+static void uit_quit()
+{
+    FILETIME ft;
+    GetSystemTimePreciseAsFileTime(&ft);
+    log_line("uitest: quit pressed at %llu", ((u64)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
+    log_line("uitest: done %s: %d ok, %d failed", g_uit.script, g_uit.ok, g_uit.failed);
+    g_uit.on = g_driven = false;
+    log_flush();
+    run_command("quit", "tray menu");
+}
+static const UitStep UIT_QUIT[] = {
+    uit_wait(uit_recording, "the copy records", 30000),
+    uit_wait(uit_rec_5s, "recording for 5 s", 10000),
+    uit_do(uit_quit),
+    {UIT_END},
+};
+
+// erase: the copy records its test picture until its buffer reaches back 75 s, then the stretch from 60 s to 40 s
+// before the newest frame is scrubbed over, marked with I and O, and deleted for good with Delete. Every video segment
+// it touched is gone from the disk, and the status says Footage deleted. The files are logged ("uitest: erase file"),
+// and uitest.ps1 looks for them again once the copy has quit.
+static Path tl_seg_file(const BufferIdx &b, const Path &dir, const VideoSeg &seg); // timeline.cpp
+static bool tl_erase_done_now();                                                  // timeline.cpp
+static i64 tl_newest_frame();                                                     // timeline.cpp
+static const i32 UIT_ERASE_FILES = 64;
+static Path g_uit_erase_files[UIT_ERASE_FILES];
+static i32 g_uit_erase_n;
+static bool uit_erase_room()
+{
+    const BufferIdx *b = g_app.timeline.idx;
+    return b && b->seg_count && b->segs[0].start_us <= tl_newest_frame() - 75000000;
+}
+static void uit_erase_view()
+{
+    Timeline &tl = g_app.timeline;
+    tl.follow = false;
+    tl.view_span_us = 120 * 1000000LL;
+    tl.view_end_us = tl.idx->newest_us + 5 * 1000000LL;
+}
+static bool uit_erase_marked()
+{
+    const Timeline &tl = g_app.timeline;
+    i64 len = tl.sel_out - tl.sel_in;
+    return tl.sel_in && len >= 15000000 && len <= 25000000;
+}
+static void uit_erase_note()
+{
+    const Timeline &tl = g_app.timeline;
+    const BufferIdx &b = *tl.idx;
+    g_uit_erase_n = 0;
+    i32 there = 0;
+    for (i32 i = 0; i < b.seg_count && g_uit_erase_n < UIT_ERASE_FILES; i++) {
+        const VideoSeg &v = b.segs[i];
+        if (v.end_us <= tl.sel_in || v.start_us >= tl.sel_out) continue;
+        Path &f = g_uit_erase_files[g_uit_erase_n++];
+        f = tl_seg_file(b, tl.idx_dir, v);
+        char u[MAX_PATH * 3];
+        wide_to_utf8(f.s, u, sizeof u);
+        log_line("uitest: erase file %s", u);
+        there += GetFileAttributesW(f.s) != INVALID_FILE_ATTRIBUTES;
+    }
+    char line[96];
+    snprintf(line, sizeof line, "the stretch's %d video segments are on the disk before the delete (%d)",
+             g_uit_erase_n, there);
+    uit_check(g_uit_erase_n >= 8 && there == g_uit_erase_n, line);
+}
+static void uit_erase_check()
+{
+    i32 left = 0;
+    for (i32 i = 0; i < g_uit_erase_n; i++) {
+        if (GetFileAttributesW(g_uit_erase_files[i].s) == INVALID_FILE_ATTRIBUTES) continue;
+        char u[MAX_PATH * 3];
+        wide_to_utf8(g_uit_erase_files[i].s, u, sizeof u);
+        log_line("uitest: still on the disk: %s", u);
+        left++;
+    }
+    char line[96];
+    snprintf(line, sizeof line, "every one of the %d segments is gone from the disk (%d left)", g_uit_erase_n, left);
+    uit_check(g_uit_erase_n && !left, line);
+}
+static const UitStep UIT_ERASE[] = {
+    uit_wait(uit_recording, "the copy records", 30000),
+    uit_wait(uit_erase_room, "the buffer reaches back 75 s", 120000),
+    uit_do(uit_erase_view), uit_settle(1000),
+    uit_scrub_drag("Video row", 4000, 65, 35),
+    uit_wait(uit_held, "held after scrubbing over the stretch", 5000),
+    uit_scrub_drag("Video row", 0, 60, 60), uit_settle(500), uit_key(ImGuiKey_I), uit_settle(500),
+    uit_scrub_drag("Video row", 0, 40, 40), uit_settle(500), uit_key(ImGuiKey_O), uit_settle(500),
+    uit_wait(uit_erase_marked, "I and O mark about 20 s", 2000),
+    uit_do(uit_erase_note),
+    uit_key(ImGuiKey_Delete), uit_settle(500),
+    uit_wait(uit_delete_asks, "Delete asks", 5000),
+    uit_click("Delete for good"), uit_settle(),
+    uit_wait(uit_erase_ended, "the erase ends", 40000),
+    uit_wait(tl_erase_done_now, "the status says Footage deleted", 1000),
+    uit_do(uit_erase_check),
+    uit_settle(1000),
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -2548,6 +2926,10 @@ static const struct {
     {"lib-seek-nav", UIT_LIB_SEEK_NAV},
     {"pulse-timeline", UIT_PULSE_TIMELINE},
     {"pulse-player", UIT_PULSE_PLAYER},
+    {"lib-play", UIT_LIB_PLAY},
+    {"play-first", UIT_PLAY_FIRST},
+    {"quit", UIT_QUIT},
+    {"erase", UIT_ERASE},
     {"menus", UIT_MENUS},
     {"delete", UIT_DELETE},
     {"editor", UIT_EDITOR},
@@ -2607,7 +2989,7 @@ static void uit_input(const UitStep &s)
     case UIT_DCLICK:
         if (f == 0) io.AddMousePosEvent(g_uit.at.x, g_uit.at.y);
         else io.AddMouseButtonEvent(g_uit.button, f % 2 == 1);
-        if (f == (s.op == UIT_RCLICK ? 1 : s.op == UIT_DCLICK ? 3 : 2)) uit_time_start(s.what);
+        if (f == (s.op == UIT_RCLICK ? 1 : s.op == UIT_DCLICK ? 3 : 2)) uit_time_start(s.what), uit_ff_press();
         break;
     case UIT_DRAG:
         if (f == 0) io.AddMousePosEvent(g_uit.at.x, g_uit.at.y);
@@ -2674,7 +3056,8 @@ static void uit_frame()
     // second at least for the wait
     if (g_uit_free_due && g_uit.steps[g_uit.step].op == UIT_WAIT) {
         if (!g_app.ui.frame_due || g_uit_free_due < g_app.ui.frame_due) g_app.ui.frame_due = g_uit_free_due;
-    } else if ((g_uit_play.on || g_uit_live.on || g_uit_ll.on) && g_uit.steps[g_uit.step].op == UIT_WAIT) {
+    } else if ((g_uit_play.on || g_uit_live.on || g_uit_ll.on || g_uit_ff.on) &&
+               g_uit.steps[g_uit.step].op == UIT_WAIT) {
         i64 due = now_us() + (g_uit_live.on || g_uit_ll.on ? 1000000 : 50000);
         if (!g_app.ui.frame_due || due < g_app.ui.frame_due) g_app.ui.frame_due = due;
     } else ui_wake(2);

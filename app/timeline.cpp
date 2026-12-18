@@ -1726,12 +1726,13 @@ static void tl_length(i64 us, char *out, i32 cap);
 static void tl_clock_tenths(i64 us, char *out, i32 cap);
 static void tl_length_tenths(i64 us, char *out, i32 cap);
 
-// For uitest's erase-held: the erase ended with files left, its status; one running; and the confirm asked over
-// 20 s of footage from 120 s to 100 s before the newest (past the erase's live stretch), once the buffer reaches back
-// that far
+// For uitest's erase-held and erase: the erase ended with files left, its status; one running; one done with all of
+// it gone; and the confirm asked over 20 s of footage from 120 s to 100 s before the newest (past the erase's live
+// stretch), once the buffer reaches back that far
 static i64 tl_newest_frame();
 static bool tl_erase_left_now() { return g_app.timeline.erase_step == TL_ERASE_LEFT; }
 static bool tl_erase_running_now() { return g_app.timeline.erase_step == TL_ERASE_RUNNING; }
+static bool tl_erase_done_now() { return g_app.timeline.erase_step == TL_ERASE_DONE; }
 static bool tl_erase_old_there()
 {
     const BufferIdx &b = *g_app.timeline.idx;
@@ -6968,6 +6969,10 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
     if (SCRUB_BENCH_BUILD) tl_source_switch(dl, p0, b, play);
 }
 
+// Play's button as drawn last frame, for a click on it to act before the preview draws
+static ImGuiID g_tl_play_id;
+static ImRect  g_tl_play_rect;
+
 static void screen_timeline()
 {
     Timeline &tl = g_app.timeline;
@@ -8291,6 +8296,16 @@ static void screen_timeline()
     // half the width. Past that the preview's area takes the rest, the picture centred in it, and the gap between
     // them is centred under the splitter's bar.
     f32 pv_w = tl_preview_area_w(avail.x, top_h, gap, 260 * s);
+    // A click on Play let go this frame (the button held, and let go over it, as it was drawn last frame) starts Play
+    // before the preview draws, so its first picture is in this frame and not the next; the button doesn't act on it
+    // again
+    bool play_early = g_tl_play_id && ImGui::GetActiveID() == g_tl_play_id && !kit_closed_here(g_tl_play_id) &&
+                      ImGui::IsMouseReleased(ImGuiMouseButton_Left) && g_tl_play_rect.Contains(io.MousePos);
+    if (play_early) {
+        dev_click("button", "##play");
+        if (io.KeyShift) tl_play_range(now);
+        else tl_play_toggle();
+    }
     tl_preview(dl, top, ImVec2(pv_w, avail.y), top_h, play);
     f32 pic_w = ImMin(top_h * (f32)TL_FRAME_W / (f32)TL_FRAME_H, pv_w);
     f32 pv_h = floorf(pic_w * (f32)TL_FRAME_H / (f32)TL_FRAME_W), pv_y = top.y + floorf((top_h - pv_h) / 2);
@@ -8312,10 +8327,12 @@ static void screen_timeline()
         ImGui::SetCursorScreenPos(ImVec2(x, ty));
         if (active) kit_next_tip("Pause", "Space");
         else kit_next_tip("Play\nPlay In to Out", "Space\nShift+Space or Shift+Click");
-        if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0)) {
+        if (kit_icon_button(active ? ICON_PAUSE : ICON_PLAY, "##play", KIT_PRIMARY, b.seg_count > 0) && !play_early) {
             if (ImGui::GetIO().KeyShift) tl_play_range(now);
             else tl_play_toggle();
         }
+        g_tl_play_id = ImGui::GetItemID();
+        g_tl_play_rect = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         uit_target("Play", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         x += fh + 12 * s;
         // A time in the bar (the playhead's, In, Out), showing `shown`: a click turns it into a box to type a time in,
