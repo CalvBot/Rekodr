@@ -391,15 +391,23 @@ static DWORD WINAPI rr_pipe_thread(void *)
     wchar_t name[64];
     rec_pipe_name(name, COUNT(name));
     HANDLE connected = CreateEventW(0, TRUE, FALSE, 0);
-    while (WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
+    // Only this account may open the pipe (pipe_security_make), and one another program made under the name is
+    // never joined: it is tried again each second until the name is free.
+    static PipeSecurity sec;
+    bool secured = pipe_security_make(&sec), said = false;
+    if (!secured)
+        log_line("recorder: couldn't make its pipe's access list (%lu): main can't connect", GetLastError());
+    while (secured && WaitForSingleObject(g_rr.stop, 0) != WAIT_OBJECT_0) {
         HANDLE h = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
-                                    65536, 65536, 0, 0);
+                                    65536, 65536, 0, &sec.sa);
         if (h == INVALID_HANDLE_VALUE) {
-            log_line("recorder: couldn't create %ls (%lu)", name, GetLastError());
+            if (!said) log_line("recorder: couldn't create %ls (%lu)", name, GetLastError());
+            said = true;
             if (WaitForSingleObject(g_rr.stop, 1000) == WAIT_OBJECT_0) break;
             continue;
         }
+        said = false;
         OVERLAPPED ov = {};
         ov.hEvent = connected;
         ResetEvent(connected);
@@ -1454,7 +1462,7 @@ static bool sup_connect()
 {
     wchar_t name[64];
     rec_pipe_name(name, COUNT(name));
-    HANDLE h = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
+    HANDLE h = pipe_open(name, GENERIC_READ | GENERIC_WRITE, FILE_FLAG_OVERLAPPED);
     if (h == INVALID_HANDLE_VALUE) return false;
     g_sup.link.h = h;
     g_sup.link.n = 0;
@@ -1482,7 +1490,7 @@ static bool rec_end_left(const Path &exe)
 {
     wchar_t name[64];
     rec_pipe_name(name, COUNT(name));
-    HANDLE h = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    HANDLE h = pipe_open(name, GENERIC_READ | GENERIC_WRITE, 0);
     if (h == INVALID_HANDLE_VALUE) return GetLastError() != ERROR_PIPE_BUSY;
     ULONG pid = 0;
     GetNamedPipeServerProcessId(h, &pid);

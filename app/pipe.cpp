@@ -1,15 +1,18 @@
 // The pipe: a local two-way connection for programs that drive Rekodr and show its state, such as the Stream
 // Deck plugin (streamdeck\). It is a named pipe, \\.\pipe\rekodr, so nothing listens on a network port and only
-// programs on this PC can reach it.
+// programs on this PC can reach it, and of those only ones run by the account Rekodr runs as: the pipe's access
+// list names that account alone (pipe_security_make), and so does the recorder's pipe (record.cpp). Rekodr never
+// joins a pipe another program made under either name (FILE_FLAG_FIRST_PIPE_INSTANCE), and as a client it uses one
+// only when its server runs as this account (pipe_open).
 //
 // A client sends commands, one per line, the same ones `rekodr.exe <command>` takes ("save 30s", "toggle",
 // "open"), plus "hello <name>" to say what it is (Options > Integrations shows who is connected) and "save <from> <to>", an exact stretch in Unix seconds (with an optional fraction) that lifelog's voice
 // commands use. Rekodr sends lines of JSON:
 //   {"type":"state","paused":false,"recording":true,"game":"Overwatch","oldest_us":...,"saving":0,"error":"",
-//    "strain":false,"backup":"ok","accent":"#00897b","exe":"C:\\...\\rekodr.exe"}
+//    "strain":false,"backup":"ok","accent":"#00897b"}
 //       when a client connects and whenever any of it changes. oldest_us is the oldest footage in the buffer
 //       (0 = none), so a client can show how much the buffer holds; accent is the app's accent colour, for keys
-//       drawn to match; exe is this rekodr.exe, so a client can start it while Rekodr isn't running.
+//       drawn to match. No line names a program to run: a client finds rekodr.exe by itself.
 //   {"type":"saved","ok":true,"kind":"clip","file":"C:\\...\\Overwatch 2026-11-16 21-04-10.mp4",
 //    "from_us":...,"to_us":...,"trimmed":false}
 //   {"type":"saved","ok":false,"kind":"clip","error":"..."}
@@ -87,26 +90,28 @@ static void pipe_state_resend()
 
 static const char *backup_state_name(); // backup.cpp
 
-// Sends the state if it has changed since it was last sent: main's, once a second and after every command and
-// event; the recorder's own while main is down. strain: the PC can't keep up while recording; backup: off, waiting,
-// running, ok or failed.
-static void pipe_publish()
+// The state line. strain: the PC can't keep up while recording; backup: off, waiting, running, ok or failed.
+static void pipe_state_line(char *line, i32 cap)
 {
     const Recorder &r = g_app.recorder;
-    char name[128] = "", game[256], error[600], exe[MAX_PATH * 3], exe_json[MAX_PATH * 6], line[2048];
-    wchar_t self[MAX_PATH];
-    GetModuleFileNameW(0, self, MAX_PATH);
-    WideCharToMultiByte(CP_UTF8, 0, self, -1, exe, sizeof exe, 0, 0);
-    json_escape(exe, exe_json, sizeof exe_json);
+    char name[128] = "", game[256], error[600];
     if (g_app.audio.game.s[0]) audio_display_name(g_app.config, g_app.audio.game.s, name, sizeof name);
     json_escape(name, game, sizeof game);
     json_escape(r.last_error.s, error, sizeof error);
-    snprintf(line, sizeof line,
+    snprintf(line, cap,
              "{\"type\":\"state\",\"paused\":%s,\"recording\":%s,\"game\":\"%s\",\"oldest_us\":%lld,\"saving\":%d,"
-             "\"error\":\"%s\",\"strain\":%s,\"backup\":\"%s\",\"accent\":\"#%06x\",\"exe\":\"%s\"}\n",
+             "\"error\":\"%s\",\"strain\":%s,\"backup\":\"%s\",\"accent\":\"#%06x\"}\n",
              r.paused ? "true" : "false", r.recording ? "true" : "false", game, r.oldest_us,
              g_app.saving.jobs_running, error, r.strain.s[0] && r.recording ? "true" : "false", backup_state_name(),
-             g_app.config.accent & 0xffffff, exe_json);
+             g_app.config.accent & 0xffffff);
+}
+
+// Sends the state if it has changed since it was last sent: main's, once a second and after every command and
+// event; the recorder's own while main is down.
+static void pipe_publish()
+{
+    char line[2048];
+    pipe_state_line(line, sizeof line);
     pipe_send(line);
 }
 
@@ -206,19 +211,106 @@ static DWORD WINAPI pipe_client_thread(void *arg)
     return 0;
 }
 
+// The access list of Rekodr's pipes: the account this process runs as may open them and add instances, and no
+// other account may do either. The pointers in it are to itself, so it is made in place and never copied.
+struct PipeSecurity {
+    SECURITY_ATTRIBUTES sa;
+    SECURITY_DESCRIPTOR sd;
+    union { TOKEN_USER user; u8 user_bytes[128]; };
+    union { ACL acl; u8 acl_bytes[256]; };
+};
+
+// The account `process` runs as, into `out` (`cap` bytes: a TOKEN_USER and the SID it points at)
+static bool process_user(HANDLE process, TOKEN_USER *out, DWORD cap)
+{
+    HANDLE token = 0;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return false;
+    DWORD n = 0;
+    bool ok = GetTokenInformation(token, TokenUser, out, cap, &n) != 0;
+    CloseHandle(token);
+    return ok;
+}
+
+static bool pipe_security_make(PipeSecurity *s)
+{
+    memset(s, 0, sizeof *s);
+    if (!process_user(GetCurrentProcess(), &s->user, sizeof s->user_bytes)) return false;
+    if (!InitializeAcl(&s->acl, sizeof s->acl_bytes, ACL_REVISION) ||
+        !AddAccessAllowedAce(&s->acl, ACL_REVISION, GENERIC_ALL, s->user.User.Sid) ||
+        !InitializeSecurityDescriptor(&s->sd, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorDacl(&s->sd, TRUE, &s->acl, FALSE))
+        return false;
+    s->sa.nLength = sizeof s->sa;
+    s->sa.lpSecurityDescriptor = &s->sd;
+    return true;
+}
+
+// Whether process `pid` runs as the account this one does. One that can't be asked doesn't.
+static bool process_is_mine(DWORD pid)
+{
+    union { TOKEN_USER user; u8 bytes[128]; } theirs, mine;
+    HANDLE p = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : 0;
+    if (!p) return false;
+    bool same = process_user(p, &theirs.user, sizeof theirs.bytes) &&
+                process_user(GetCurrentProcess(), &mine.user, sizeof mine.bytes) &&
+                EqualSid(theirs.user.User.Sid, mine.user.User.Sid);
+    CloseHandle(p);
+    return same;
+}
+
+// Opens one of Rekodr's pipes as a client, only when the program serving it runs as this account. A pipe another
+// account made under the name is closed again, with nothing written to it or read from it, and the error is
+// ERROR_ACCESS_DENIED. The server learns who the client is and can't act as it (SECURITY_IDENTIFICATION).
+static HANDLE pipe_open(const wchar_t *name, DWORD access, DWORD flags)
+{
+    flags |= SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
+    HANDLE h = CreateFileW(name, access, 0, 0, OPEN_EXISTING, flags, 0);
+    if (h == INVALID_HANDLE_VALUE) return h;
+    ULONG pid = 0;
+    if (GetNamedPipeServerProcessId(h, &pid) && process_is_mine(pid)) return h;
+    CloseHandle(h);
+    static volatile LONG64 said_at; // the callers try again every moment: one line a minute
+    LONG64 now = (LONG64)GetTickCount64(), last = said_at;
+    if ((!last || now - last > 60000) && InterlockedCompareExchange64(&said_at, now, last) == last)
+        log_line("pipe: %ls is served by another account (pid %lu): not used", name, pid);
+    SetLastError(ERROR_ACCESS_DENIED);
+    return INVALID_HANDLE_VALUE;
+}
+
+static HANDLE pipe_instance(SECURITY_ATTRIBUTES *sa, bool first)
+{
+    return CreateNamedPipeW(g_pipe.name,
+                            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                            PIPE_UNLIMITED_INSTANCES, 8192, 8192, 0, sa);
+}
+
+// Each client gets an instance of the pipe. With none of Rekodr's open, the one made must be the pipe's first, so a
+// pipe another program made under the name is never joined: it is tried again each second until the name is free.
+// The next instance is made while the last is still open, so the pipe always has one of Rekodr's.
 static DWORD WINAPI pipe_accept_thread(void *)
 {
+    static PipeSecurity sec;
+    if (!pipe_security_make(&sec)) {
+        log_line("pipe: couldn't make its access list (%lu); Stream Deck keys won't show Rekodr's state",
+                 GetLastError());
+        return 0;
+    }
     OVERLAPPED ov = {};
     ov.hEvent = CreateEventW(0, TRUE, FALSE, 0);
+    HANDLE h = INVALID_HANDLE_VALUE;
+    bool said = false;
     for (;;) {
-        HANDLE h = CreateNamedPipeW(g_pipe.name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                    PIPE_UNLIMITED_INSTANCES, 8192, 8192, 0, 0);
+        if (h == INVALID_HANDLE_VALUE) h = pipe_instance(&sec.sa, true);
         if (h == INVALID_HANDLE_VALUE) {
-            log_line("pipe: couldn't create %ls (%lu); Stream Deck keys won't show Rekodr's state", g_pipe.name,
-                     GetLastError());
-            break;
+            if (!said)
+                log_line("pipe: couldn't create %ls (%lu); Stream Deck keys won't show Rekodr's state until it can",
+                         g_pipe.name, GetLastError());
+            said = true;
+            if (WaitForSingleObject(g_pipe.stop, 1000) == WAIT_OBJECT_0) break;
+            continue;
         }
+        said = false;
         ResetEvent(ov.hEvent);
         bool connected = ConnectNamedPipe(h, &ov) != 0;
         if (!connected) {
@@ -230,10 +322,12 @@ static DWORD WINAPI pipe_accept_thread(void *)
                 connected = WaitForMultipleObjects(2, wait, FALSE, INFINITE) == WAIT_OBJECT_0;
             }
         }
+        bool stopping = !connected && WaitForSingleObject(g_pipe.stop, 0) == WAIT_OBJECT_0;
+        HANDLE next = stopping ? INVALID_HANDLE_VALUE : pipe_instance(&sec.sa, false);
         if (!connected) { // quitting, or the client had already gone
-            bool stopping = WaitForSingleObject(g_pipe.stop, 0) == WAIT_OBJECT_0;
             CancelIoEx(h, &ov);
             CloseHandle(h);
+            h = next;
             if (stopping) break;
             continue;
         }
@@ -249,11 +343,14 @@ static DWORD WINAPI pipe_accept_thread(void *)
         if (slot < 0) {
             log_line("pipe: too many clients; one was turned away");
             CloseHandle(h);
+            h = next;
             continue;
         }
         DEV_LOG("pipe: a client connected");
         CloseHandle(thread_start(pipe_client_thread, (void *)(intptr_t)slot));
+        h = next;
     }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     CloseHandle(ov.hEvent);
     return 0;
 }
@@ -294,9 +391,9 @@ static bool pipe_tell(const char *command)
     if (test_without_home()) return false;
     wchar_t name[64];
     pipe_name(name, COUNT(name));
-    HANDLE h = CreateFileW(name, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    HANDLE h = pipe_open(name, GENERIC_WRITE, 0);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(name, 1000))
-        h = CreateFileW(name, GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+        h = pipe_open(name, GENERIC_WRITE, 0);
     if (h == INVALID_HANDLE_VALUE) return false;
     char line[1024];
     i32 len = snprintf(line, sizeof line, "%s\n", command);

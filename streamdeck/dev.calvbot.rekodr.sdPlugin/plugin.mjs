@@ -21,7 +21,6 @@ const send = o => sd.readyState === 1 && sd.send(JSON.stringify(o));
 const log = msg => send({ event: "logMessage", payload: { message: "[rekodr] " + msg } });
 sd.onopen = () => {
   send({ event: REGISTER, uuid: UUID });
-  send({ event: "getGlobalSettings", context: UUID });
   rekodr.connect();
 };
 sd.onclose = () => process.exit(0);
@@ -30,12 +29,12 @@ sd.onmessage = m => {
 };
 
 // ---------- Rekodr ----------
-// The exe to start when Rekodr isn't running, the first that exists of: REKODR_EXE; the exe Rekodr last said
-// it runs from (its state line's exe, kept in Stream Deck's global settings); the installed Rekodr (its Apps
-// entry); and, for a plugin folder linked into the Rekodr repo, the build two folders up.
+// The exe to start when Rekodr isn't running, the first that exists of: REKODR_EXE; the installed Rekodr (its
+// Apps entry); and, for a plugin folder linked into the Rekodr repo, the build two folders up. Never a path that
+// came over the pipe: whatever answers on the pipe's name can't choose the program a key starts.
 function exePath() {
   if (process.env.REKODR_EXE) return process.env.REKODR_EXE;
-  const places = [rekodr.exe, installedExe()];
+  const places = [installedExe()];
   let dir = import.meta.dirname;
   try { dir = fs.realpathSync(dir); } catch {}
   places.push(path.resolve(dir, "..", "..", "app", "build", "rekodr.exe"));
@@ -53,8 +52,8 @@ function installedExe() {
 
 const rekodr = {
   // waiting: Save keys whose save hasn't finished. accent: the app's accent colour, kept while Rekodr is away
-  // exe: where Rekodr runs from. starting: a key started Rekodr and it hasn't connected yet
-  pipe: null, connected: false, state: null, buffer: "", waiting: [], accent: C.accent, exe: "", starting: false,
+  // starting: a key started Rekodr and it hasn't connected yet
+  pipe: null, connected: false, state: null, buffer: "", waiting: [], accent: C.accent, starting: false,
   connect() {
     clearTimeout(this.retry);
     // REKODR_PIPE: a test copy's pipe (\\.\pipe\rekodr-test-<hash of its home>), for testing the plugin
@@ -94,10 +93,6 @@ const rekodr = {
     if (m.type === "state") {
       this.state = m;
       if (/^#[0-9a-f]{6}$/i.test(m.accent)) this.accent = m.accent;
-      if (m.exe && m.exe !== this.exe) {
-        this.exe = m.exe;
-        send({ event: "setGlobalSettings", context: UUID, payload: { exe: m.exe } });
-      }
       renderAll();
     }
     else if (m.type === "saved" && m.kind === "clip") {
@@ -152,7 +147,6 @@ function onEvent(e) {
     case "willDisappear": if (k) { k.gone = true; keys.delete(e.context); } break;
     case "didReceiveSettings": if (k) { k.settings = { ...k.defaults(), ...e.payload.settings }; k.render(); } break;
     case "keyDown": k?.down(); break;
-    case "didReceiveGlobalSettings": if (!rekodr.exe && e.payload?.settings?.exe) rekodr.exe = e.payload.settings.exe; break;
     case "getConfigurationContext": configurationContext(e); break;
     case "invokeMethod": invokeMethod(e); break;
   }

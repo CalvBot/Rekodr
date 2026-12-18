@@ -335,7 +335,10 @@ commands to main; while main is down it runs the saves itself, and the other com
 Programs that also show Rekodr's state use the named pipe `\\.\pipe\rekodr` (`app/pipe.cpp`): the same commands
 go in, a line each, and Rekodr sends back its state (recording, paused, the game, how far back the buffer goes)
 and the result of each save as lines of JSON. The Stream Deck plugin in `streamdeck/` uses it. A pipe is local to
-the PC, so this is not a network API.
+the PC, so this is not a network API. Both this pipe and the recorder's can be opened only by programs run by
+the Windows account Rekodr runs as. Rekodr never joins a pipe another program made under either name, and as a
+client it uses one only when the program serving it runs as the same account. No line on the pipe names a program
+to run: the Stream Deck plugin starts the installed Rekodr, found by its Apps entry.
 
 `save <from> <to>` saves an exact stretch, given as two Unix times in seconds with an optional fraction, so a
 program that asks late (lifelog's voice commands) still gets the moment it meant. One number is still a length. An

@@ -20494,6 +20494,54 @@ TEST(test_buffer_folder)
     remove_tree(root);
 }
 
+// Rekodr's pipes: their access list names the account Rekodr runs as and no other, the first instance must be the
+// pipe's first, and a client uses a pipe only when its server runs as this account. The state line names no
+// program for a client to run.
+TEST(test_pipe_own_account)
+{
+    static PipeSecurity sec;
+    T(pipe_security_make(&sec));
+    union { TOKEN_USER user; u8 bytes[128]; } me;
+    T(process_user(GetCurrentProcess(), &me.user, sizeof me.bytes));
+    auto only_me = [&](PSECURITY_DESCRIPTOR sd) {
+        BOOL present = FALSE, defaulted = TRUE;
+        PACL acl = 0;
+        ACCESS_ALLOWED_ACE *ace = 0;
+        return GetSecurityDescriptorDacl(sd, &present, &acl, &defaulted) && present && acl && acl->AceCount == 1 &&
+               GetAce(acl, 0, (void **)&ace) && ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+               EqualSid((PSID)&ace->SidStart, me.user.User.Sid);
+    };
+    T(only_me(&sec.sd) && sec.sa.lpSecurityDescriptor == &sec.sd && !sec.sa.bInheritHandle);
+    T(process_is_mine(GetCurrentProcessId()) && !process_is_mine(0));
+    T(!process_is_mine(4)); // Windows' System process
+
+    wchar_t name[64];
+    swprintf(name, COUNT(name), L"\\\\.\\pipe\\rekodr-test-own-%lu", GetCurrentProcessId());
+    DWORD open = PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE;
+    DWORD type = PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    HANDLE first = CreateNamedPipeW(name, open, type, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, &sec.sa);
+    T(first != INVALID_HANDLE_VALUE);
+    // The pipe as made has that access list: this account, alone
+    static u8 made[1024];
+    DWORD made_n = 0;
+    T(GetKernelObjectSecurity(first, DACL_SECURITY_INFORMATION, made, sizeof made, &made_n) && only_me(made));
+    // A pipe that is there already is never joined
+    HANDLE second = CreateNamedPipeW(name, open, type, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, &sec.sa);
+    T(second == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED);
+    // A client opens a pipe this account serves, and none that isn't there
+    HANDLE client = pipe_open(name, GENERIC_READ | GENERIC_WRITE, 0);
+    T(client != INVALID_HANDLE_VALUE);
+    if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
+    CloseHandle(first);
+    T(pipe_open(name, GENERIC_WRITE, 0) == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND);
+    // One another account serves (Windows' service manager's) is closed again, unused
+    T(pipe_open(L"\\\\.\\pipe\\ntsvcs", GENERIC_READ | GENERIC_WRITE, 0) == INVALID_HANDLE_VALUE);
+
+    char line[2048];
+    pipe_state_line(line, sizeof line);
+    T(!strncmp(line, "{\"type\":\"state\"", 15) && strstr(line, "\"accent\"") && !strstr(line, "\"exe\""));
+}
+
 // Deleting a buffer's files (an old buffer's row, uninstall) and moving it take only what Rekodr made: the player's
 // own folders inside video and audio, and files beside them, stay as they are.
 TEST(test_buffer_only_ours)
