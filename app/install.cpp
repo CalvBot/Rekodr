@@ -955,7 +955,18 @@ static void install_do(void *ctx)
     }
     SHCreateDirectoryExW(0, p.dir.s, 0);
     char why[512];
-    if (!setup_unpack(j.self, p.dir.s, REKODR_VERSION, why, sizeof why)) {
+    bool unpacked = setup_unpack(j.self, p.dir.s, REKODR_VERSION, why, sizeof why);
+    if (!unpacked) {
+        // A Rekodr that started meanwhile (Start with Windows at sign-in, a click on the shortcut) holds the version
+        // folder: it's asked to quit, and the unpack is tried once more
+        log_line("install: %s; trying again after quitting a Rekodr that started meanwhile", why);
+        if (!install_quit_running(j.msg_class, j.copydata_command, p.exe)) {
+            j.error = APP_NAME " is still running. Quit it from its tray icon and run the installer again.";
+            return;
+        }
+        unpacked = setup_unpack(j.self, p.dir.s, REKODR_VERSION, why, sizeof why);
+    }
+    if (!unpacked) {
         log_line("install: %s", why);
         j.error = APP_NAME "'s files couldn't be unpacked into its folder. The log says why.";
         return;
