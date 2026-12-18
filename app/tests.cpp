@@ -12612,6 +12612,19 @@ TEST(test_lib_side_files)
     str_set(items[0].ext, ".mp4");
     items[0].year = 2026;
     items[0].key = 0x1234;
+    // The footage, which a clip's file is made for only while it is there (a clip deleted since the scan listed it
+    // has its file in the Recycle Bin)
+    auto footage = [&](const LibItem &it, bool there) {
+        Path p = lib_item_path(it);
+        if (!there) return (void)DeleteFileW(p.s);
+        Path dir = p;
+        *wcsrchr(dir.s, L'\\') = 0;
+        SHCreateDirectoryExW(0, dir.s, 0);
+        put_file(p, "v");
+    };
+    lib_notes_scan(g_app.config.save_dir, items, 1, 0);
+    T(!path_exists(f.s));
+    footage(items[0], true);
     lib_notes_scan(g_app.config.save_dir, items, 1, 0);
     clipfile_read(f, &c);
     T(c.there && c.match == 0x1234 && !strcmp(c.media, "- | a.mp4") && !strcmp(c.game, "Game") &&
@@ -12629,7 +12642,9 @@ TEST(test_lib_side_files)
 
     // Footage renamed outside Rekodr: its file and the ones beside it follow, found by the footage's key
     put_file(path_join(data, L"a.wave"), "w");
+    footage(items[0], false);
     str_set(items[0].name, "b");
+    footage(items[0], true);
     lib_notes_scan(g_app.config.save_dir, items, 1, 0);
     Path fb = path_join(data, L"b.rkdr");
     clipfile_read(fb, &c);
@@ -12641,6 +12656,30 @@ TEST(test_lib_side_files)
     lib_notes_scan(g_app.config.save_dir, items, 1, 0);
     clipfile_read(fb, &c);
     T(!strcmp(c.media, "0,1a | b.mp4"));
+    // A copy of the footage (same size and time, so the same key) listed before it doesn't take its file: it gets
+    // one of its own
+    items[1] = items[0];
+    str_set(items[1].name, "a - Copy");
+    footage(items[1], true);
+    LibItem both[2] = {items[1], items[0]};
+    lib_notes_scan(g_app.config.save_dir, both, 2, 0);
+    clipfile_read(fb, &c);
+    T(c.there && !strcmp(c.game, "Game"));
+    Path fcopy = path_join(data, L"a - Copy.rkdr");
+    clipfile_read(fcopy, &c);
+    T(c.there && !c.game[0] && path_exists(path_join(data, L"b.wave").s));
+    footage(items[1], false);
+    DeleteFileW(fcopy.s);
+    footage(items[0], false);
+    // Favourites in both places: Data's keeps its own and takes the settings folder's lines it hasn't
+    Path fav = path_join(g_app.paths.config_dir, L"favourites.txt"), fav_to = path_join(data, L"favourites.txt");
+    put_file(fav, "games | Rust\r\nclips | Best\r\n");
+    put_file(fav_to, "clips | Best\r\ngames | Rust 2");
+    lib_lists_to_data(g_app.config.save_dir);
+    text = read_file(fav_to.s, 0);
+    T(text && !strcmp(text, "clips | Best\r\ngames | Rust 2\r\ngames | Rust\r\n") && !path_exists(fav.s));
+    free(text);
+    DeleteFileW(fav_to.s);
     lib_note_snaps_free(g_lib_notes.list, g_lib_notes.count);
     g_lib_notes = {};
     g_game_override_count = g_name_count = 0;
@@ -12648,8 +12687,7 @@ TEST(test_lib_side_files)
     DeleteFileW(fb.s);
     DeleteFileW(path_join(data, L"b.wave").s);
     DeleteFileW(path_join(data, L"folders.txt").s);
-    RemoveDirectoryW(data.s);
-    RemoveDirectoryW(g_app.config.save_dir.s);
+    install_delete_now(g_app.config.save_dir.s); // Data and the footage's year folders
     g_app.config.save_dir = keep_save;
     // custom_games.txt the same way: written whole, and a write that can't finish leaves the old one
     Path custom = path_join(g_app.paths.config_dir, L"custom_games.txt");

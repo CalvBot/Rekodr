@@ -566,7 +566,31 @@ static void lib_lists_to_data(const Path &save_dir)
     Path fav = path_join(g_app.paths.config_dir, L"favourites.txt"), fav_to = path_join(data, L"favourites.txt");
     if (path_exists(fav.s)) {
         SHCreateDirectoryExW(0, data.s, 0);
-        if (path_exists(fav_to.s) || MoveFileExW(fav.s, fav_to.s, MOVEFILE_COPY_ALLOWED)) DeleteFileW(fav.s);
+        if (!path_exists(fav_to.s)) {
+            if (MoveFileExW(fav.s, fav_to.s, MOVEFILE_COPY_ALLOWED)) DeleteFileW(fav.s);
+        } else if (char *old = read_file(fav.s, 0)) { // both: Data's, with the settings folder's lines it hasn't
+            char *have = read_file(fav_to.s, 0);
+            bool ok = false;
+            if (have) {
+                auto has = [&](const char *line) {
+                    size_t n = strlen(line);
+                    for (const char *at = strstr(have, line); at; at = strstr(at + 1, line))
+                        if ((at == have || at[-1] == '\n') && (!at[n] || at[n] == '\r' || at[n] == '\n')) return true;
+                    return false;
+                };
+                if (FILE *f = file_new(fav_to)) {
+                    size_t hl = strlen(have);
+                    fputs(have, f);
+                    if (hl && have[hl - 1] != '\n') fputs("\r\n", f);
+                    for (char *line = strtok(old, "\r\n"); line; line = strtok(0, "\r\n"))
+                        if (!has(line)) fprintf(f, "%s\r\n", line);
+                    ok = file_new_done(f, fav_to);
+                }
+                free(have);
+            }
+            free(old);
+            if (ok) DeleteFileW(fav.s);
+        }
     }
     Path fo = path_join(g_app.paths.config_dir, L"folders.txt"), fo_to = path_join(data, L"folders.txt");
     if (!path_exists(fo_to.s))
@@ -676,7 +700,7 @@ static void lib_old_lists_done()
 }
 
 // The clip files in Data with the key each says, for a clip whose file isn't at its name: read once a scan, when
-// first wanted
+// first wanted. Only those no listed clip goes by: a copy of a clip has the same key, and must not take its file.
 struct LibStray {
     u64  match;
     Path file;
@@ -685,6 +709,21 @@ struct LibStray {
 static LibStray *g_lib_strays;
 static i32       g_lib_stray_count;
 static bool      g_lib_strays_read;
+
+// A file name's hash for g_lib_owned, case left out
+static u64 lib_name_hash(const wchar_t *path)
+{
+    const wchar_t *name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    u64 h = fnv64("", 0);
+    for (; *name; name++) {
+        wchar_t c = towlower(*name);
+        h = fnv64(&c, sizeof c, h);
+    }
+    return h;
+}
+static u64 *g_lib_owned; // the names of the listed clips' files this scan, sorted
+static i32  g_lib_owned_count;
 
 static void lib_strays_read(const Path &data)
 {
@@ -697,6 +736,12 @@ static void lib_strays_read(const Path &data)
     static ClipNotes c;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        u64 h = lib_name_hash(fd.cFileName);
+        if (bsearch(&h, g_lib_owned, g_lib_owned_count, sizeof h, [](const void *a, const void *b) {
+                u64 x = *(const u64 *)a, y = *(const u64 *)b;
+                return x < y ? -1 : x > y;
+            }))
+            continue;
         Path f = path_join(data, fd.cFileName);
         clipfile_read(f, &c);
         if (!c.match) continue;
@@ -734,6 +779,14 @@ static void lib_notes_scan(const Path &save_dir, const LibItem *items, i32 n, LO
     Path data = save_data_dir(save_dir);
     LibNoteSnap *snaps = (LibNoteSnap *)calloc(n ? n : 1, sizeof *snaps);
     i32 sn = 0, made = 0, found = 0, restored = 0;
+    g_lib_owned = (u64 *)realloc(g_lib_owned, (n ? n : 1) * sizeof *g_lib_owned);
+    g_lib_owned_count = 0;
+    for (i32 i = 0; i < n; i++)
+        if (!items[i].dir) g_lib_owned[g_lib_owned_count++] = lib_name_hash(lib_edit_path(items[i]).s);
+    qsort(g_lib_owned, g_lib_owned_count, sizeof *g_lib_owned, [](const void *a, const void *b) {
+        u64 x = *(const u64 *)a, y = *(const u64 *)b;
+        return x < y ? -1 : x > y;
+    });
     static ClipNotes c;
     for (i32 i = 0; i < n; i++) {
         const LibItem &it = items[i];
@@ -742,7 +795,8 @@ static void lib_notes_scan(const Path &save_dir, const LibItem *items, i32 n, LO
         lib_media_name(it, media, sizeof media);
         clipfile_base(it.key, media, it.probed ? &it.info : 0, base, sizeof base);
         clipfile_read(f, &c);
-        if (!c.there && !it.dir) {
+        // A clip deleted since the scan listed it has no file to make: its own is in the Recycle Bin, for Ctrl+Z
+        if (!c.there && !it.dir && path_exists(lib_item_path(it).s)) {
             if (!g_lib_strays_read) lib_strays_read(data);
             for (i32 s = 0; s < g_lib_stray_count && !c.there; s++) {
                 LibStray &x = g_lib_strays[s];
@@ -2441,11 +2495,11 @@ static void lib_message(bool error, const char *fmt, ...)
 static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
 static FILEOP_FLAGS lib_undo_flag();
 
-// A delete went through: a short toast with what went, and how to bring it back when Ctrl+Z can
-static void lib_deleted(const char *what)
+// A delete went through: a short toast with what went, and how to bring it back when Ctrl+Z can (`undo`)
+static void lib_deleted(const char *what, bool undo)
 {
     lib_message(false, "deleted: %s", what);
-    toast_notice(lib_undo_flag() ? "Deleted, Ctrl+Z to undo" : "Deleted", what, false);
+    toast_notice(undo ? "Deleted, Ctrl+Z to undo" : "Deleted", what, false);
 }
 
 static bool g_lib_title_edit; // the player's title is being renamed in place (lib.rename_key is the clip's)
@@ -2546,6 +2600,7 @@ static void library_on_event(const Event &e)
     case LIB_EV_DELETED: {
         i32 all = (i32)(e.b >> 32), gone = (i32)(e.b & 0xffffffff);
         lib.deleting = false;
+        bool undo = false;
         if (LibDeleteJob *job = g_lib_delete_job) { // the share copies, links and notes of those that went go too
             g_lib_delete_job = 0;
             g_lib_dim_count = 0;
@@ -2558,15 +2613,16 @@ static void library_on_event(const Event &e)
                     for (i32 k = 0; k < LIB_ITEM_FILES; k++)
                         if (job->files[LIB_ITEM_FILES * i + k].s[0]) sent[sent_n++] = job->files[LIB_ITEM_FILES * i + k];
                 }
-            if (g_lib_dim_count && lib_undo_flag()) recycle_undo_push(sent, sent_n, g_lib_dim_count, job->started_us);
+            undo = g_lib_dim_count && lib_undo_flag() && sent_n && recycle_went(sent[0].s, job->started_us);
+            if (undo) recycle_undo_push(sent, sent_n, g_lib_dim_count, job->started_us);
             free(sent);
             lib_notes_drop(g_lib_dim, g_lib_dim_count);
             lib_delete_job_free(job);
         }
         if (gone == all) {
             char what[64];
-            snprintf(what, sizeof what, "%d %s went to the Recycle Bin", gone, lib_noun(gone));
-            lib_deleted(what);
+            snprintf(what, sizeof what, "%d %s %s", gone, lib_noun(gone), undo ? "went to the Recycle Bin" : "deleted");
+            lib_deleted(what, undo);
         }
         else lib_message(true, "%d of %d %s couldn't be deleted", all - gone, all, lib_noun(all));
         library_rescan();
@@ -5470,7 +5526,7 @@ static int lib_recycle_files(Path *files, i32 n, HWND hwnd, FILEOP_FLAGS flags)
 
 // Sends a clip or session to the Recycle Bin, with its rendered copy and edit if there are any; true when it
 // went. The player lets go of it first.
-static bool lib_recycle(const LibItem &it)
+static bool lib_recycle(const LibItem &it, bool *undo)
 {
     Library &lib = g_app.library;
     Path files[LIB_ITEM_FILES];
@@ -5489,7 +5545,12 @@ static bool lib_recycle(const LibItem &it)
     bool ok = r == 0;
     log_line("library: %s %s the Recycle Bin (%d)", it.name, ok ? "went to" : "didn't go to", r);
     if (!ok) return false;
-    if (lib_undo_flag()) recycle_undo_push(files, count, 1, when);
+    // A drive with no Recycle Bin (a network share, some USB drives) deletes for good: no Ctrl+Z then
+    const wchar_t *sent = 0; // lib_recycle_files left only those it sent
+    for (i32 i = 0; i < count && !sent; i++)
+        if (files[i].s[0]) sent = files[i].s;
+    *undo = lib_undo_flag() && sent && recycle_went(sent, when);
+    if (*undo) recycle_undo_push(files, count, 1, when);
     for (i32 i = 0; i < count; i++) raw_file_deleted(went[i].s); // its raw file links end
     share_clip_delete(it.key); // its share copies and links
     for (i32 i = 0; i < key_count; i++) lib_cache_drop(lib_cache_dir(), keys[i]);
@@ -5517,7 +5578,8 @@ static void delete_modal()
     i32 b = kit_confirm("Delete?", lib.target.name, note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete", KIT_DANGER);
     bool cancel = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
     if (b == 1) {
-        if (lib_recycle(lib.target)) lib_deleted(lib.target.name);
+        bool undo = false;
+        if (lib_recycle(lib.target, &undo)) lib_deleted(lib.target.name, undo);
         else lib_message(true, "Couldn't delete %s", lib.target.name);
         library_rescan();
         cancel = true;
@@ -7951,9 +8013,10 @@ static void lib_folder_list(f32 w, bool collapsed)
         if (b == 1) {
             if (go) {
                 i32 gone = 0;
+                bool undo = false;
                 for (i32 k = 0; k < lib.item_count; k++) {
                     LibItem it = lib.items[k];
-                    if (it.kind == lib.view && (lib_folder_mask(it.key) & bit) && lib_recycle(it)) gone++;
+                    if (it.kind == lib.view && (lib_folder_mask(it.key) & bit) && lib_recycle(it, &undo)) gone++;
                 }
                 if (gone == count) lib_message(false, "%s and %d %s went to the Recycle Bin", lib.folders[fi].name, gone, noun);
                 else lib_message(true, "%d of %d %s couldn't be deleted", count - gone, count, noun);

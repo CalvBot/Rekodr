@@ -94,6 +94,15 @@ static bool recycle_find(const Path &bin, const wchar_t *original, i64 since_us,
     return found;
 }
 
+// Whether the file that was at `original` is in its drive's Recycle Bin, gone at `since_us` (less 5 s) or later: a
+// drive without one deletes for good
+static bool recycle_went(const wchar_t *original, i64 since_us)
+{
+    Path bin = recycle_bin_dir(original);
+    RecycleItem it;
+    return bin.s[0] && recycle_find(bin, original, since_us - 5000000, &it);
+}
+
 // Puts the bin's newest file from `original` (gone at `since_us` or later) back there, unless something is there
 // now, or (`match` not 0) it is a clip's file for other footage (clipfile.cpp). True when it's back.
 static bool recycle_restore_from(const Path &bin, const wchar_t *original, i64 since_us, u64 match = 0)
