@@ -350,13 +350,23 @@ static void test_home_needed()
 // sets a new one at the start of each recording run (clock_anchor), which keeps QPC's drift from the system clock to
 // one run's length, and one is set again when a sleep or a pause left the clock behind (clock_catch_up). A QPC
 // timestamp from a device (an audio packet, a captured frame) maps onto it with clock_from_qpc.
+//
+// The mapping holds two anchors and which one is in use. A setter writes the other one and then switches to it, so a
+// reader never waits on a setter, and one that dies halfway leaves the one in use as it was. Setters take turns under
+// a named mutex, which Windows hands on when its holder dies. Each anchor's seq is odd while it's written: a reader
+// that finds it odd or changed (two switches while it read) reads again.
 
-struct ClockAnchor {
-    volatile LONG64 seq; // odd while the anchor is being written
+struct ClockSlot {
+    volatile LONG64 seq;
     i64 qpc, wall_us;
+};
+struct ClockAnchor {
+    volatile LONG in_use; // 0 or 1
+    ClockSlot slot[2];
 };
 static ClockAnchor *g_clock;
 static ClockAnchor  g_clock_local; // when the mapping can't be made
+static HANDLE       g_clock_mutex; // the setters' turn; 0 for the local anchor
 static i64          g_clock_freq;
 static INIT_ONCE    g_clock_once = INIT_ONCE_STATIC_INIT;
 
@@ -376,20 +386,23 @@ static i64 clock_qpc()
     return q.QuadPart;
 }
 
-// Takes a new anchor: QPC on either side of the system clock read, so the pair is within a microsecond or two. One
-// writer at a time, across processes: it holds the anchor by turning seq odd.
-static void clock_set(ClockAnchor *a)
+// Writes the anchor not in use, moved by `shift_us` from now (0 but in the tests), and switches to it: QPC on either
+// side of the system clock read, so the pair is within a microsecond or two. Returns the new anchor's time.
+static i64 clock_set(ClockAnchor *a, i64 shift_us = 0)
 {
-    for (;;) {
-        LONG64 seq = a->seq;
-        if (!(seq & 1) && InterlockedCompareExchange64(&a->seq, seq + 1, seq) == seq) break;
-        YieldProcessor();
-    }
-    i64 before = clock_qpc(), wall = system_us(), after = clock_qpc();
-    a->qpc = before + (after - before) / 2;
-    a->wall_us = wall;
-    MemoryBarrier();
-    InterlockedIncrement64(&a->seq);
+    // WAIT_ABANDONED: its holder died, the turn is ours
+    if (g_clock_mutex) WaitForSingleObject(g_clock_mutex, INFINITE);
+    LONG next = a->in_use ^ 1;
+    ClockSlot &s = a->slot[next];
+    LONG64 seq = s.seq | 1; // odd from here (a setter that died here left it odd already)
+    InterlockedExchange64(&s.seq, seq);
+    i64 before = clock_qpc(), wall = system_us() + shift_us, after = clock_qpc();
+    s.qpc = before + (after - before) / 2;
+    s.wall_us = wall;
+    InterlockedExchange64(&s.seq, seq + 1);
+    InterlockedExchange(&a->in_use, next);
+    if (g_clock_mutex) ReleaseMutex(g_clock_mutex);
+    return wall;
 }
 
 static BOOL CALLBACK clock_start(INIT_ONCE *, void *, void **)
@@ -397,12 +410,16 @@ static BOOL CALLBACK clock_start(INIT_ONCE *, void *, void **)
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     g_clock_freq = f.QuadPart;
-    wchar_t name[64] = L"Local\\rekodr.clock";
-    if (u32 h = test_home_hash()) swprintf(name, 64, L"Local\\rekodr.clock.%08x", h);
+    wchar_t name[64] = L"Local\\rekodr.clock", lock[64] = L"Local\\rekodr.clock.lock";
+    if (u32 h = test_home_hash()) {
+        swprintf(name, 64, L"Local\\rekodr.clock.%08x", h);
+        swprintf(lock, 64, L"Local\\rekodr.clock.lock.%08x", h);
+    }
     // Kept open for the process's life: the anchor lasts while any process of the home runs
     HANDLE m = CreateFileMappingW(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(ClockAnchor), name);
     bool made = m && GetLastError() != ERROR_ALREADY_EXISTS;
     g_clock = m ? (ClockAnchor *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ClockAnchor)) : 0;
+    if (g_clock) g_clock_mutex = CreateMutexW(0, FALSE, lock);
     if (!g_clock) {
         g_clock = &g_clock_local;
         made = true;
@@ -410,25 +427,35 @@ static BOOL CALLBACK clock_start(INIT_ONCE *, void *, void **)
     if (made) {
         clock_set(g_clock);
     } else {
-        // Another process is making it: wait for its first anchor
-        for (i32 i = 0; i < 1000 && (g_clock->seq == 0 || (g_clock->seq & 1)); i++) Sleep(1);
-        if (g_clock->seq == 0) clock_set(g_clock);
+        // Another process is making it: wait for its first anchor, and set one if none comes
+        auto set = [] { return g_clock->slot[0].seq | g_clock->slot[1].seq; };
+        for (i32 i = 0; i < 1000 && !set(); i++) Sleep(1);
+        if (!set()) clock_set(g_clock);
     }
     return TRUE;
+}
+
+// The anchor in use: its QPC reading and its time
+static void clock_read(i64 *q0, i64 *wall)
+{
+    for (;;) {
+        const ClockSlot &s = g_clock->slot[g_clock->in_use];
+        LONG64 seq = s.seq;
+        MemoryBarrier();
+        *q0 = s.qpc;
+        *wall = s.wall_us;
+        MemoryBarrier();
+        if (!(seq & 1) && s.seq == seq) return;
+        YieldProcessor();
+    }
 }
 
 // The wall-clock time of a QPC reading, in microseconds since 1970 (UTC).
 static i64 clock_from_qpc(i64 qpc)
 {
     InitOnceExecuteOnce(&g_clock_once, clock_start, 0, 0);
-    i64 seq, q0, wall;
-    do {
-        while ((seq = g_clock->seq) & 1) YieldProcessor();
-        MemoryBarrier();
-        q0 = g_clock->qpc;
-        wall = g_clock->wall_us;
-        MemoryBarrier();
-    } while (g_clock->seq != seq);
+    i64 q0, wall;
+    clock_read(&q0, &wall);
     i64 d = qpc - q0, whole = d / g_clock_freq, rest = d % g_clock_freq;
     return wall + whole * 1000000 + rest * 1000000 / g_clock_freq;
 }
@@ -443,8 +470,7 @@ static i64 now_us()
 static i64 clock_anchor()
 {
     InitOnceExecuteOnce(&g_clock_once, clock_start, 0, 0);
-    clock_set(g_clock);
-    return g_clock->wall_us;
+    return clock_set(g_clock);
 }
 
 // Where the clock puts QPC's zero, in microseconds since 1970: what places a run's frames. A run whose clock has
@@ -454,17 +480,28 @@ static const i64 CLOCK_MOVED_US = 2000000;
 static i64  clock_zero_us() { return clock_from_qpc(0); }
 static bool clock_moved(i64 zero_us) { return llabs(clock_zero_us() - zero_us) > CLOCK_MOVED_US; }
 
+// The clock and the system clock as one caller last saw them (clock_catch_up)
+struct ClockWatch {
+    i64 now_us, system_us;
+};
+
 // QPC can stand still while the system clock goes on (a paused virtual machine, some sleeps), leaving the clock that
-// far behind. Once it's more than CLOCK_MOVED_US behind, a new anchor puts it right; only forward, so setting the
-// system clock back never sends it back. Main calls it each second and the recorder each pass. Returns how far it
+// far behind. A pause shows as the clock falling more than CLOCK_MOVED_US behind the system clock between two looks
+// (`w`, the caller's last), and a new anchor puts it right. QPC's slow drift, a few seconds a day, never falls that
+// far between looks: each run's anchor takes it up (clock_anchor), so a run's picture and sound stay on one clock. The
+// system clock set back sends nothing back. Main calls it each second and the recorder each pass. Returns how far it
 // moved, 0 if it didn't.
-static i64 clock_catch_up()
+static i64 clock_catch_up(ClockWatch *w)
 {
-    i64 behind = system_us() - now_us();
-    if (behind <= CLOCK_MOVED_US) return 0;
-    clock_set(g_clock);
-    log_line("clock: %.1f s behind the system clock (a sleep or a pause): set again", behind / 1e6);
-    return behind;
+    i64 now = now_us(), sys = system_us();
+    i64 fell = w->now_us ? (sys - w->system_us) - (now - w->now_us) : 0;
+    w->now_us = now;
+    w->system_us = sys;
+    if (fell <= CLOCK_MOVED_US) return 0;
+    clock_anchor();
+    w->now_us = now_us();
+    log_line("clock: %.1f s behind the system clock (a sleep or a pause): set again", fell / 1e6);
+    return fell;
 }
 
 // Reads a whole file (up to 64 MB) into memory from malloc, zero-terminated; free() it. Other programs may be

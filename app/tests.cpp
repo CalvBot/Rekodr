@@ -1313,50 +1313,65 @@ TEST(test_clock)
     T(m != 0);
     if (!m) return;
     const ClockAnchor *shared = (const ClockAnchor *)MapViewOfFile(m, FILE_MAP_READ, 0, 0, sizeof(ClockAnchor));
-    T(shared && shared->seq > 0 && !(shared->seq & 1));
+    T(shared && (shared->slot[shared->in_use].seq & 1) == 0 && shared->slot[shared->in_use].seq > 0);
     if (shared) {
-        i64 seq = shared->seq, at = clock_anchor();
-        T(shared->seq == seq + 2 && shared->wall_us == at && llabs(at - system_us()) < 20000);
+        LONG was = shared->in_use;
+        i64 at = clock_anchor();
+        const ClockSlot &s = shared->slot[shared->in_use];
+        T(shared->in_use == (was ^ 1) && !(s.seq & 1) && s.wall_us == at && llabs(at - system_us()) < 20000);
         UnmapViewOfFile(shared);
     }
     CloseHandle(m);
+
+    // A setter that died halfway: the anchor it was writing left odd, its turn abandoned. Readers go on with the one
+    // in use, and the next setter takes the turn and the anchor.
+    i64 q0 = 0, wall0 = 0;
+    clock_read(&q0, &wall0);
+    LONG used = g_clock->in_use;
+    g_clock->slot[used ^ 1].seq |= 1;
+    HANDLE dies = CreateThread(0, 0, [](void *) -> DWORD { return WaitForSingleObject(g_clock_mutex, 5000); }, 0, 0, 0);
+    T(dies && WaitForSingleObject(dies, 5000) == WAIT_OBJECT_0);
+    if (dies) CloseHandle(dies);
+    i64 q1 = 0, wall1 = 0;
+    clock_read(&q1, &wall1);
+    T(q1 == q0 && wall1 == wall0);
+    T(llabs(clock_anchor() - system_us()) < 20000 && g_clock->in_use == (used ^ 1));
+    T(!(g_clock->slot[g_clock->in_use].seq & 1));
 }
 
-// Moves the home's anchor by `us`, as a pause of the machine (QPC standing still) leaves it
-static void clock_shift(i64 us)
-{
-    for (;;) {
-        LONG64 seq = g_clock->seq;
-        if (!(seq & 1) && InterlockedCompareExchange64(&g_clock->seq, seq + 1, seq) == seq) break;
-    }
-    g_clock->wall_us += us;
-    InterlockedIncrement64(&g_clock->seq);
-}
-
-// A pause leaves the clock behind the system clock: clock_catch_up puts it right, forward only, and a run started
-// before it sees the clock moved. A small lag, or a clock ahead, is left alone. An audio writer takes the jump as
-// the end of its file, not as silence to pad.
+// A pause leaves the clock behind the system clock by its length at once: clock_catch_up puts it right, and a run
+// started before it sees the clock moved. QPC's drift, however far it adds up between looks a second apart, a 1 s
+// step, or a clock ahead (the system clock set back) are left alone. An audio writer takes the jump as the end of
+// its file, not as silence to pad.
 TEST(test_clock_catch_up)
 {
+    ClockWatch cw = {};
     clock_anchor();
     i64 zero = clock_zero_us();
-    T(clock_catch_up() == 0 && !clock_moved(zero));
+    T(clock_catch_up(&cw) == 0 && clock_catch_up(&cw) == 0 && !clock_moved(zero));
 
-    clock_shift(-30000000); // a 30 s pause
+    clock_set(g_clock, -30000000); // a 30 s pause
     T(clock_moved(zero));
     i64 behind = system_us() - now_us();
     T(behind > 29900000 && behind < 30100000);
-    i64 moved = clock_catch_up();
+    i64 moved = clock_catch_up(&cw);
     T(moved > 29900000 && moved < 30100000);
     T(llabs(now_us() - system_us()) < 20000);
     T(llabs(clock_zero_us() - zero) < 20000); // back where it was before the pause
-    T(clock_catch_up() == 0);
+    T(clock_catch_up(&cw) == 0);
 
     zero = clock_zero_us();
-    clock_shift(-1000000); // 1 s: within QPC's drift, left alone
-    T(clock_catch_up() == 0 && !clock_moved(zero));
-    clock_shift(30000000); // ahead of the system clock (it was set back): never goes back
-    T(clock_catch_up() == 0 && clock_moved(zero));
+    for (i32 i = 1; i <= 6; i++) { // drift: 0.5 s between looks, 3 s in all
+        clock_set(g_clock, -500000LL * i);
+        T(clock_catch_up(&cw) == 0);
+    }
+    T(clock_moved(zero) && system_us() - now_us() > 2900000);
+    clock_anchor();
+    clock_catch_up(&cw);
+    clock_set(g_clock, -1000000); // a 1 s step
+    T(clock_catch_up(&cw) == 0);
+    clock_set(g_clock, 30000000); // ahead
+    T(clock_catch_up(&cw) == 0);
     clock_anchor();
     T(llabs(now_us() - system_us()) < 20000);
 
