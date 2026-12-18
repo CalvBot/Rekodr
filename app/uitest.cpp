@@ -1094,6 +1094,137 @@ static const UitStep UIT_LIVE[] = {
     {UIT_END},
 };
 
+// Every lane at the live edge, measured for UIT_LANES_MS: the Timeline names each lane as it draws it (uit_lane: the
+// Video row and its colours, the Game row, Saved, each data row, each sound lane's bars and its waveform) with its
+// newest stretch drawn, start and end. Per lane, from one frame to the next: how often its end moved on (and back),
+// its biggest jump (how much further it moved on than the clock did), how far its end trailed now from its first
+// move on to its last, and the longest stretch that came in at once (a lane, or a new stretch in it, that came in
+// already that long). A lane is growing at the live edge, and checked, once it moved on UIT_LANE_GROWS times and
+// came within a second of now; one that ended (a copied stream, an app gone quiet) isn't. The longest gap between
+// frames and the times the sound lanes were laid out again (each moves every lane) are logged too.
+static const u64 UIT_LANES_MS = 60000;
+static const i32 UIT_LANE_GROWS = 3;
+struct UitLaneStat {
+    char name[40];
+    i32  frames, moves, back; // frames drawn, its end moved on in, moved back in
+    i64  jump, lag, pend;     // biggest jump, most behind now, behind now since its last move on
+    i64  came, z;             // the longest stretch that came in at once; its end in the frame before
+    bool reached;             // came within a second of now
+};
+static struct {
+    bool on;
+    u64  t0;
+    i32  frames, n, lane_n, shown, relaid;
+    f32  line_h;
+    i64  now, was, gap; // the frame being drawn: its now; the frame before's; the longest gap between them
+    struct { char name[40]; i64 a, z; } lane[48]; // and its lanes' newest stretches
+    UitLaneStat stat[48];
+} g_uit_ll;
+
+static bool uit_lanes_on() { return g_uit_ll.on; }
+
+// The frame being drawn: its now, and how many sound lanes show at what height
+static void uit_lanes_frame(i64 now, i32 shown, f32 line_h)
+{
+    if (!g_uit_ll.on) return;
+    g_uit_ll.now = now;
+    if (g_uit_ll.frames && (shown != g_uit_ll.shown || line_h != g_uit_ll.line_h)) g_uit_ll.relaid++;
+    g_uit_ll.shown = shown, g_uit_ll.line_h = line_h;
+}
+
+// Lane `name` drew a stretch from a to z this frame
+static void uit_lane(const char *name, i64 a, i64 z)
+{
+    if (!g_uit_ll.on || z <= a) return;
+    for (i32 i = 0; i < g_uit_ll.lane_n; i++) {
+        auto &l = g_uit_ll.lane[i];
+        if (strcmp(l.name, name)) continue;
+        if (z > l.z) l.a = a, l.z = z;
+        return;
+    }
+    if (g_uit_ll.lane_n == (i32)COUNT(g_uit_ll.lane)) return;
+    auto &l = g_uit_ll.lane[g_uit_ll.lane_n++];
+    str_set(l.name, name);
+    l.a = a, l.z = z;
+}
+
+// At the start of a frame: the frame before's lanes, measured
+static void uit_ll_frame()
+{
+    auto &m = g_uit_ll;
+    if (!m.on || !m.lane_n) return;
+    m.frames++;
+    i64 clock = m.was ? m.now - m.was : 0;
+    m.gap = ImMax(m.gap, clock);
+    for (i32 i = 0; i < m.lane_n; i++) {
+        const auto &l = m.lane[i];
+        i32 k = 0;
+        while (k < m.n && strcmp(m.stat[k].name, l.name)) k++;
+        if (k == m.n) {
+            if (m.n == (i32)COUNT(m.stat)) continue;
+            m.stat[m.n] = {};
+            str_set(m.stat[m.n].name, l.name);
+            m.n++;
+        }
+        UitLaneStat &s = m.stat[k];
+        i64 lag = m.now - l.z;
+        if (lag < 1000000) s.reached = true;
+        if (s.frames && l.z > s.z) {
+            s.moves++;
+            if (l.a > s.z) s.came = ImMax(s.came, l.z - l.a); // a new stretch
+            else s.jump = ImMax(s.jump, l.z - s.z - clock);
+            s.lag = ImMax(ImMax(s.lag, s.pend), lag);
+            s.pend = 0;
+        } else if (s.moves) s.pend = ImMax(s.pend, lag);
+        if (!s.frames && m.frames > 1) s.came = ImMax(s.came, l.z - l.a); // a lane that came in
+        if (s.frames && l.z < s.z) s.back++;
+        s.frames++;
+        s.z = l.z;
+    }
+    m.was = m.now;
+    m.lane_n = 0;
+}
+
+static void uit_ll_start()
+{
+    g_uit_ll = {};
+    g_uit_ll.on = true;
+    g_uit_ll.t0 = GetTickCount64();
+}
+static bool uit_ll_done() { return GetTickCount64() - g_uit_ll.t0 >= UIT_LANES_MS; }
+static void uit_ll_report()
+{
+    auto &m = g_uit_ll;
+    m.on = false;
+    log_line("uitest: live lanes: %d frames in %llu ms, the longest gap between them %lld ms, %d lanes, the sound "
+             "lanes laid out again %d times", m.frames, UIT_LANES_MS, m.gap / 1000, m.n, m.relaid);
+    char line[200];
+    for (i32 k = 0; k < m.n; k++) {
+        const UitLaneStat &s = m.stat[k];
+        bool growing = s.moves >= UIT_LANE_GROWS && s.reached;
+        log_line("uitest: lane %s: drawn in %d frames, moved on in %d and back in %d, biggest jump %lld ms, trails now "
+                 "by %lld ms at most, %lld ms came in at once%s", s.name, s.frames, s.moves, s.back, s.jump / 1000,
+                 s.lag / 1000, s.came / 1000, growing ? "" : " (not growing at the live edge)");
+        if (!growing) continue;
+        snprintf(line, sizeof line, "lane %s grows with the clock, jumps of 50 ms at most (%lld)", s.name, s.jump / 1000);
+        uit_check(s.jump <= 50000, line);
+        snprintf(line, sizeof line, "lane %s reaches now, within 250 ms (%lld)", s.name, s.lag / 1000);
+        uit_check(s.lag <= 250000, line);
+        snprintf(line, sizeof line, "lane %s has no stretch come in at once over 250 ms (%lld)", s.name, s.came / 1000);
+        uit_check(s.came <= 250000, line);
+    }
+    uit_check(m.frames > 0 && m.n > 0, "the Timeline drew its lanes while recording");
+}
+static const UitStep UIT_LIVE_LANES[] = {
+    {UIT_WAIT, 0, uit_recording, "the test copy records and the Timeline has its footage", 30000},
+    {UIT_DO, 0, 0, 0, 0, uit_live_on},
+    {UIT_SETTLE, 0, 0, 0, 3000},
+    {UIT_DO, 0, 0, 0, 0, uit_ll_start},
+    {UIT_WAIT, 0, uit_ll_done, "a minute of every lane at Live was measured", 70000},
+    {UIT_DO, 0, 0, 0, 0, uit_ll_report},
+    {UIT_END},
+};
+
 // The video row's style menu: each pick shows, and the last (colours) is kept for uitest video-style-kept
 static bool uit_colours_shown() { return g_app.config.timeline_colours && g_uit_seen_last.colour_steps > 0; }
 static bool uit_thumbs_shown() { return !g_app.config.timeline_colours && g_uit_seen_last.thumbs > 0; }
@@ -2399,6 +2530,7 @@ static const struct {
     {"scrub", UIT_SCRUB},
     {"scrub-source", UIT_SCRUB_SOURCE},
     {"live-waves", UIT_LIVE_WAVES},
+    {"live-lanes", UIT_LIVE_LANES},
     {"bands", UIT_BANDS},
     {"zoom-keys", UIT_ZOOM_KEYS},
     {"pages", UIT_PAGES},
@@ -2525,6 +2657,7 @@ static void uit_frame()
     uit_measure_frame();
     uit_live_frame();
     uit_lw_frame();
+    uit_ll_frame();
     uit_scrub_frame();
     // While Play is measured the window draws as it would without a script (a playing video draws at its own
     // frames), and at least every 50 ms for the script's waits
@@ -2532,8 +2665,8 @@ static void uit_frame()
     // second at least for the wait
     if (g_uit_free_due && g_uit.steps[g_uit.step].op == UIT_WAIT) {
         if (!g_app.ui.frame_due || g_uit_free_due < g_app.ui.frame_due) g_app.ui.frame_due = g_uit_free_due;
-    } else if ((g_uit_play.on || g_uit_live.on) && g_uit.steps[g_uit.step].op == UIT_WAIT) {
-        i64 due = now_us() + (g_uit_live.on ? 1000000 : 50000);
+    } else if ((g_uit_play.on || g_uit_live.on || g_uit_ll.on) && g_uit.steps[g_uit.step].op == UIT_WAIT) {
+        i64 due = now_us() + (g_uit_live.on || g_uit_ll.on ? 1000000 : 50000);
         if (!g_app.ui.frame_due || due < g_app.ui.frame_due) g_app.ui.frame_due = due;
     } else ui_wake(2);
     ImGui::GetIO().ConfigInputTextCursorBlink = false; // a blinking caret never settles

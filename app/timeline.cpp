@@ -2415,6 +2415,65 @@ static bool tl_live_footage(const BufferIdx &b, i64 now, i64 *from)
     return true;
 }
 
+// Whether stream `st` of the index is one being recorded now: the newest of its app's (or the mic's) streams, while
+// the recorder records into this buffer and has that app's stream (or the mic) open (Audio.streams). Its newest
+// stretch then reaches now, between a segment listed as done and the next one being listed too.
+static bool tl_stream_live(const BufferIdx &b, i32 st, i64 now)
+{
+    if (!g_app.recorder.recording || g_app.recorder.paused || g_app.timeline.folder.s[0]) return false;
+    const AudioStreamInfo &info = b.streams[st];
+    if (!info.seg_count) return false;
+    const AudioSeg &last = b.audio_segs[info.first_seg + info.seg_count - 1];
+    if (!last.open && now - last.end_us > 12 * TL_SEC) return false;
+    bool open = false;
+    for (i32 i = 0; i < g_app.audio.stream_count && !open; i++) {
+        const AudioLive &l = g_app.audio.streams[i];
+        open = (l.kind == AUDIO_MIC) == info.mic && (info.mic || !strcmp(l.exe.s, info.exe));
+    }
+    for (i32 k = 0; open && k < b.stream_count; k++)
+        if (b.streams[k].mic == info.mic && (info.mic || !strcmp(b.streams[k].exe, info.exe)) &&
+            b.streams[k].start_us > info.start_us)
+            return false;
+    return open;
+}
+
+// While something being recorded isn't in the index yet (a stream that just opened, the game just started), the
+// index is read again every TL_CATCH_MS instead of every few seconds, for up to TL_CATCH_FOR_MS: its lane and band
+// come in with the least already recorded.
+static const u64 TL_CATCH_MS = 150, TL_CATCH_FOR_MS = 5000;
+static bool tl_index_lacks(const BufferIdx &b, i64 now)
+{
+    const Audio &a = g_app.audio;
+    if (!g_app.recorder.recording || g_app.timeline.folder.s[0]) return false;
+    for (i32 i = 0; i < a.stream_count; i++) {
+        const AudioLive &l = a.streams[i];
+        bool found = false;
+        for (i32 st = 0; st < b.stream_count && !found; st++) {
+            const AudioStreamInfo &info = b.streams[st];
+            if ((l.kind == AUDIO_MIC) != info.mic || (!info.mic && strcmp(l.exe.s, info.exe)) || !info.seg_count)
+                continue;
+            const AudioSeg &last = b.audio_segs[info.first_seg + info.seg_count - 1];
+            found = last.open || now - last.end_us < 2 * TL_SEC;
+        }
+        if (!found) return true;
+    }
+    const char *played = b.activity_count ? b.activity[b.activity_count - 1].exe : "";
+    return _stricmp(played, a.game.s) != 0;
+}
+static void tl_index_catch_up(const BufferIdx &b, i64 now)
+{
+    static u64 lacks_since, asked;
+    u64 ms = GetTickCount64();
+    if (!tl_index_lacks(b, now)) {
+        lacks_since = 0;
+        return;
+    }
+    if (!lacks_since) lacks_since = ms;
+    if (ms - lacks_since > TL_CATCH_FOR_MS || ms - asked < TL_CATCH_MS) return;
+    asked = ms;
+    tl_ask_index();
+}
+
 // Keeps the view within the buffer. A view following now keeps its right edge there. Going live starts following,
 // and while live, so does a pan or zoom that reaches the now edge; never when not live.
 static void tl_clamp_view(i64 now)
@@ -3899,6 +3958,7 @@ static void tl_draw_colours(const TlCanvas &c, f32 y, f32 h, i64 now)
             for (i32 k = 0; k <= hn; k++) {
                 i64 to = k < hn ? ha[k] : z;
                 if (to > from) {
+                    uit_lane("Video colours", from, to);
                     f32 cx0 = from == a ? floorf(tl_x(c, from)) : roundf(tl_x(c, from));
                     f32 cx1 = to == z ? ceilf(tl_x(c, to)) : roundf(tl_x(c, to));
                     dl->PushClipRect(ImVec2(cx0, y), ImVec2(cx1, y + h), true);
@@ -5800,7 +5860,9 @@ static u32 tl_value_colour(f64 f)
 }
 
 // A Value's line in the band [y, y + h). Returns the value under `mouse_x` in `*hover` (NAN when none there).
-static void tl_draw_value(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, f64 *hover)
+// `open_end`: now while recording into this buffer (the line stops there), else 0.
+static void tl_draw_value(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, i64 open_end,
+                          f64 *hover)
 {
     *hover = NAN;
     if (!l.count) return;
@@ -5818,7 +5880,8 @@ static void tl_draw_value(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s
         while (i < l.count && l.s[i].t_us < a) i++;
         for (i32 j = i; j < l.count && l.s[j].t_us < z; j++)
             if (isnan(most) || l.s[j].value > most) most = (f32)l.s[j].value;
-        if (isnan(most) && i > 0 && a - l.s[i - 1].t_us < held) most = (f32)l.s[i - 1].value;
+        if (isnan(most) && i > 0 && a - l.s[i - 1].t_us < held && (!open_end || a < open_end))
+            most = (f32)l.s[i - 1].value;
         col_v[k] = most;
     }
     auto vy = [&](f64 v) { return y + h - 2 * s - (f32)ImClamp((v - lo) / (hi - lo), 0.0, 1.0) * (h - 4 * s); };
@@ -5832,6 +5895,7 @@ static void tl_draw_value(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s
         for (i32 q = 0; q < ns && !spike; q++) spike = t >= spikes[q].a - (i64)(wstep / c.px_per_us) && t <= spikes[q].z;
         c.dl->AddLine(ImVec2(xa, vy(col_v[k - 1])), ImVec2(xb, vy(col_v[k])),
                       col32(tl_value_colour((col_v[k] - lo) / (hi - lo))), (spike ? 3 : 1.5f) * s);
+        uit_lane(l.name, tl_t(c, xa), t);
     }
     // A dot at each spike's peak; dots closer than 8 px are one, at the higher
     f32 last_x = -1e9f, last_v = 0;
@@ -5872,16 +5936,24 @@ static u32 tl_busy_colour(f64 v)
 
 // The Activity layer as a bar filling the band, each column its samples' average over it (busy_mean): zoomed in, a
 // sample spans columns and each shows it; zoomed out, a column evens out the many it holds. A column with no sample
-// in it (not recorded then) is left empty. Returns the value under `mouse_x` in `*hover` (NAN when none there).
-static void tl_draw_busy(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, f64 *hover)
+// in it (not recorded then) is left empty. While recording (`open_end` is now, else 0), the newest sample reaches on
+// to now until the next comes. Returns the value under `mouse_x` in `*hover` (NAN when none there).
+static void tl_draw_busy(const TlCanvas &c, const Layer &l, f32 y, f32 h, f32 s, f32 mouse_x, i64 open_end,
+                         f64 *hover)
 {
     *hover = NAN;
     f32 wstep = floorf(2 * s) > 1 ? floorf(2 * s) : 1, in = h > 12 * s ? 2 * s : 1 * s;
+    i64 last_end = l.count ? busy_sample_end(l.s, l.count, l.count - 1) : 0;
+    bool reach = open_end && l.count && open_end > last_end && open_end - last_end <= BUSY_SAMPLE_MAX_US;
     i32 i = 0;
     for (f32 x = c.x0; x < c.x1; x += wstep) {
-        f64 v = busy_mean(l.s, l.count, &i, tl_t(c, x), tl_t(c, x + wstep));
+        i64 xa = tl_t(c, x);
+        f64 v = busy_mean(l.s, l.count, &i, xa, tl_t(c, x + wstep));
+        if (isnan(v) && reach && xa >= last_end && xa < open_end) v = l.s[l.count - 1].value;
         if (isnan(v)) continue;
         c.dl->AddRectFilled(ImVec2(x, y + in), ImVec2(ImMin(x + wstep, c.x1), y + h - in), col32(tl_busy_colour(v)));
+        uit_lane(BUSY_LABEL, xa, reach && xa < open_end && tl_t(c, x + wstep) > open_end ? open_end
+                                                                                        : tl_t(c, ImMin(x + wstep, c.x1)));
         if (mouse_x >= x && mouse_x < x + wstep) *hover = v;
     }
 }
@@ -7606,6 +7678,8 @@ static void screen_timeline()
     }
 
     // --- The bars -------------------------------------------------------------------------------------------------
+    uit_lanes_frame(now, shown, line_h);
+    tl_index_catch_up(b, now);
     dl->PushClipRect(ImVec2(c.x0 - 6 * s, origin.y), ImVec2(c.x1 + 6 * s, card_z.y), true);
     f32 lane_r = 6 * s;
     dl->AddRectFilled(ImVec2(c.x0, y_saved), ImVec2(c.x1, y_saved + saved_h), col32(TL_COL_LANE), 3 * s);
@@ -7627,9 +7701,11 @@ static void screen_timeline()
         i32 k = row_lane[tl.stream_row[st]];
         if (st >= g_tl_snd_streams) break;
         if (k >= lanes || g_tl_pin_pos[k] < 0) continue;
+        bool live = tl_stream_live(b, st, now);
         for (i32 j = g_tl_snd_first[st]; j < g_tl_snd_first[st + 1]; j++) {
             const TlSpan &r = g_tl_snd[j];
             i64 e = tl_snd_end(r, now);
+            if (live && j + 1 == g_tl_snd_first[st + 1] && now - r.z < 12 * TL_SEC) e = ImMax(e, now);
             if (e < c.start || r.a > view_end) continue;
             if (span_count == spans_cap) {
                 i32 cap = spans_cap ? spans_cap * 2 : 4096;
@@ -7730,7 +7806,7 @@ static void screen_timeline()
         i64 live_from = 0;
         bool live = tl_live_footage(b, now, &live_from) && live_from < view_end;
         if (live) tl_run_add(c, &run, live_from, now, y, h, col);
-        if (run.a) tl_span(c, run.a, run.z, y, h, col);
+        if (run.a) tl_span(c, run.a, run.z, y, h, col), uit_lane("Video", run.a, run.z);
         g_uit_seen.foot_end = live ? now : g_tl_foot_count ? g_tl_foot[g_tl_foot_count - 1].z : 0;
         g_uit_seen.live_play = tl.playhead_us ? 0 : tl.shown_play;
         g_uit_seen.drawn_at = now;
@@ -7795,6 +7871,8 @@ static void screen_timeline()
     // with its icon on a soft shadow, and its name. Bands may overlap.
     {
         f32 y = y_game + 1 * s, h = game_h - 2 * s, isz = floorf(ImMin(16 * s, h - 2 * s));
+        i64 live_from = 0;
+        bool live = tl_live_footage(b, now, &live_from); // the footage still being recorded counts too
         ImGui::PushFont(g_font_small);
         for (i32 i = 0; i < b.activity_count; i++) {
             const ActivityEntry &e = b.activity[i];
@@ -7828,7 +7906,12 @@ static void screen_timeline()
                 TlRun drawn = tl_run_add(c, &gr, sa, sz, y, h, gc);
                 if (drawn.a) label(drawn);
             }
-            if (gr.a) tl_span(c, gr.a, gr.z, y, h, gc), label(gr);
+            i64 la = ImMax(live_from, e.us), lz = ImMin(now, end);
+            if (live && lz > la && la < view_end) {
+                TlRun drawn = tl_run_add(c, &gr, la, lz, y, h, gc);
+                if (drawn.a) label(drawn);
+            }
+            if (gr.a) tl_span(c, gr.a, gr.z, y, h, gc), label(gr), uit_lane("Game", gr.a, gr.z);
         }
         ImGui::PopFont();
     }
@@ -7843,14 +7926,16 @@ static void screen_timeline()
         f32 mouse_x = k == data_hit && bar_hovered ? io.MousePos.x : -1e9f;
         if (l->kind == LAYER_VALUE) {
             f64 v;
-            if (!strcmp(l->name, BUSY_LAYER)) tl_draw_busy(c, *l, y, h, s, mouse_x, &v);
-            else tl_draw_value(c, *l, y, h, s, mouse_x, &v);
+            i64 open_end = g_app.recorder.recording && !tl.folder.s[0] ? now : 0;
+            if (!strcmp(l->name, BUSY_LAYER)) tl_draw_busy(c, *l, y, h, s, mouse_x, open_end, &v);
+            else tl_draw_value(c, *l, y, h, s, mouse_x, open_end, &v);
             if (!isnan(v)) snprintf(data_pin, sizeof data_pin, "%s  %.0f %s", head.label, v, head.unit);
         } else {
             static LayerRun runs[TL_RUNS_MAX];
             i32 n = tl_data_runs(*l, c, now, tl_col_us(c), runs, COUNT(runs));
             i32 hit = tl_draw_runs(c, runs, n, y, h, s, mouse_x, l->kind == LAYER_TEXT ? ROW_TEXT : ROW_DATA,
                                    !strcmp(l->name, "Front window"));
+            for (i32 q = 0; q < n; q++) uit_lane(head.label, runs[q].a, runs[q].z);
             if (hit >= 0) {
                 char len[32];
                 tl_length(runs[hit].z - runs[hit].a, len, sizeof len);
@@ -7867,6 +7952,7 @@ static void screen_timeline()
         bool hot = i == saved_hit && bar_hovered;
         ImU32 col = v.session ? col32(COL_ACCENT, hot ? 0.75f : 0.4f) : col32(hot ? COL_ACCENT_HOVER : COL_ACCENT, 0.95f);
         tl_span(c, v.a, v.z, y_saved + 1 * s, saved_h - 2 * s, col);
+        uit_lane("Saved", v.a, v.z);
     }
 
     // Sound: when each app had a stream open, faintly, and over it the loudest of the lane's apps at each moment
@@ -7891,7 +7977,8 @@ static void screen_timeline()
         const AudioStreamInfo &info = b.streams[st];
         if (!info.seg_count) continue;
         const AudioSeg &last = b.audio_segs[info.first_seg + info.seg_count - 1];
-        i64 st_end = last.open ? now - TL_WAVE_LIVE_US : last.end_us;
+        bool open = last.open || tl_stream_live(b, st, now); // still being written
+        i64 st_end = open ? ImMax(now - TL_WAVE_LIVE_US, last.end_us) : last.end_us;
         if (st_end < c.start || info.start_us > view_end) continue;
         // Only the columns the stream is in
         i32 i0 = (i32)ImClamp((tl_x(c, info.start_us) - c.x0) / wstep, 0.f, (f32)columns);
@@ -7900,15 +7987,15 @@ static void screen_timeline()
         if (k >= lanes || g_tl_pin_pos[k] < 0) continue;
         // A chunk just built grows in from the lane's floor
         bool growing = tl_wave_growing(info.dir);
-        if (last.open && st_end > lane_edge[k]) lane_edge[k] = st_end;
+        if (open && st_end > lane_edge[k]) lane_edge[k] = st_end;
         auto grow = [&](i64 t) {
             f32 g = growing ? tl_wave_grow(info.dir, (i32)((t - info.start_us) / WAVE_BUF_CHUNK_US)) : 1.0f;
-            return last.open ? g * tl_wave_rise(st_end, t) : g;
+            return open ? g * tl_wave_rise(st_end, t) : g;
         };
         // A wide view reads the stream's summary, a close one its peaks, a closer one a finer level of its chunks
         f64 col_us = (f64)wstep / c.px_per_us;
         if (col_us > 2 * TL_PEAK_COARSE * TL_PEAK_US) {
-            const TlPeakSum *sum = tl_peak_sum(st, last.open);
+            const TlPeakSum *sum = tl_peak_sum(st, open);
             if (!sum || !sum->count) continue;
             for (i32 i = i0; i < i1; i++) {
                 f32 x = c.x0 + i * wstep;
@@ -7916,7 +8003,7 @@ static void screen_timeline()
                 if (v > lane_peak[k][i]) lane_peak[k][i] = v;
             }
         } else if (col_us >= 2 * TL_PEAK_US) {
-            const TlPeaks *pk = tl_peaks(info, last.open);
+            const TlPeaks *pk = tl_peaks(info, open);
             if (!pk->count) continue;
             for (i32 i = i0; i < i1; i++) {
                 f32 x = c.x0 + i * wstep;
@@ -7927,8 +8014,8 @@ static void screen_timeline()
             // The level with a value or two a column; the peaks show while it's read
             i32 level = 0;
             for (f64 span = col_us / 1000.0; span >= 2 && level + 1 < TL_PEAK_LEVEL; span /= 2) level++;
-            const TlPeaks *pk = tl_peaks(info, last.open);
-            i64 open_chunk = last.open ? (st_end - info.start_us) / WAVE_BUF_CHUNK_US : -1;
+            const TlPeaks *pk = tl_peaks(info, open);
+            i64 open_chunk = open ? (st_end - info.start_us) / WAVE_BUF_CHUNK_US : -1;
             const TlFine *f = 0;
             i64 fk = -1;
             for (i32 i = i0; i < i1; i++) {
@@ -7985,6 +8072,11 @@ static void screen_timeline()
         if (run.a) {
             tl_span(c, run.a, run.z, y, h, col);
             cover(run.a, run.z);
+            if (uit_lanes_on()) {
+                char name[80];
+                snprintf(name, sizeof name, "Sound %s", lane_name(k));
+                uit_lane(name, run.a, run.z);
+            }
         }
     }
     // The waveform stands on the lane's floor
@@ -8012,6 +8104,11 @@ static void screen_timeline()
                                   col32(COL_TEXT, 0.6f * (1 - ImMax(back, 0.f) / line_w)));
             g_uit_seen.wave_cols++;
             g_tl_wave_end = ImMax(g_tl_wave_end, tl_t(c, cv[1]));
+            if (uit_lanes_on()) {
+                char name[80];
+                snprintf(name, sizeof name, "Wave %s", lane_name(k));
+                uit_lane(name, tl_t(c, cv[0]), tl_t(c, cv[1]));
+            }
         }
     }
 
