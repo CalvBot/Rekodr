@@ -3,7 +3,9 @@
 # libdatachannel is built for data channels only (NO_MEDIA, NO_WEBSOCKET) and Mbed TLS with DTLS-SRTP on, which
 # libdatachannel's DTLS needs. libdatachannel's C API is given two fields, rtcConfiguration's certificatePem and
 # keyPem, so a connection can use a certificate Rekodr made (its C++ API takes them already). Sources and build
-# files are kept in %LOCALAPPDATA%\rekodr-build\rtc. Nothing is built while deps\rtc already holds this pair.
+# files are kept in %LOCALAPPDATA%\rekodr-build\rtc. Source paths the libraries log (__FILE__) are cut to below that
+# folder (/d1trimfile), so no build machine's user folder ends up in rekodr.exe. Nothing is built while deps\rtc
+# already holds this pair, built this way.
 # Needs git and CMake with Visual Studio.
 $ErrorActionPreference = 'Stop'
 $Sources = @(
@@ -12,7 +14,7 @@ $Sources = @(
     @{ Name = 'mbedtls'; Url = 'https://github.com/Mbed-TLS/mbedtls.git'; Tag = 'v3.6.8';
        Commit = '82e69999f91126589a28b70dd75b69fbcabe2711' }
 )
-$want = (($Sources | ForEach-Object { "$($_.Name) $($_.Commit)" }) + 'certificate pem') -join "`n"
+$want = (($Sources | ForEach-Object { "$($_.Name) $($_.Commit)" }) + 'certificate pem' + 'trimmed paths') -join "`n"
 
 $dest = Join-Path $PSScriptRoot 'deps\rtc'
 $stamp = Join-Path $dest 'built.txt'
@@ -55,8 +57,9 @@ Edit-Source (Join-Path $work 'libdatachannel\src\capi.cpp') `
 
 $out = Join-Path $work 'out'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+$trim = "/d1trimfile:$work"
 $common = @('-A', 'x64', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
-            "-DCMAKE_INSTALL_PREFIX=$out")
+            "-DCMAKE_INSTALL_PREFIX=$out", "-DCMAKE_C_FLAGS_INIT=$trim", "-DCMAKE_CXX_FLAGS_INIT=$trim")
 function Build-One($name, $flags) {
     $b = Join-Path $work "build-$name"
     if (Test-Path $b) { Remove-Item -Recurse -Force $b }

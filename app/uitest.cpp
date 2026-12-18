@@ -2332,7 +2332,8 @@ static const UitStep UIT_OPTIONS[] = {
 };
 
 // Share logs (sharelogs.cpp), against a test service on this PC: the window shows the text, with no Windows user
-// name in it; Send gives a code back; Copy copies it (a test copy writes no clipboard).
+// name in it and the profile folder as <folder of profiles>\<user>\; Send gives a code back; Copy copies it (a test
+// copy writes no clipboard). The blanked path is made from USERPROFILE, so the exe holds no profile path.
 static bool uit_share_ready() { return g_logs.state == SL_READY && g_logs.text; }
 static bool uit_share_clean()
 {
@@ -2340,11 +2341,13 @@ static bool uit_share_clean()
     GetEnvironmentVariableA("USERPROFILE", profile, sizeof profile);
     const char *user = strrchr(profile, '\\');
     if (!g_logs.text || !user || strlen(user + 1) < 3) return false;
-    char *low = _strdup(g_logs.text), name[MAX_PATH];
+    char *low = _strdup(g_logs.text), name[MAX_PATH], blanked[MAX_PATH + 8];
     str_set(name, user + 1);
+    snprintf(blanked, sizeof blanked, "%.*s<user>\\", (int)(user + 1 - profile), profile);
     _strlwr_s(low, strlen(low) + 1);
     _strlwr_s(name);
-    bool clean = !strstr(low, name) && strstr(low, "c:\\users\\<user>\\");
+    _strlwr_s(blanked);
+    bool clean = !strstr(low, name) && strstr(low, blanked);
     free(low);
     return clean;
 }
@@ -2352,7 +2355,7 @@ static bool uit_share_sent() { return g_logs.state == SL_SENT && report_id_valid
 static const UitStep UIT_SHARE_LOGS[] = {
     uit_do(share_logs_start),
     uit_wait(uit_share_ready, "Share logs: the text is shown", 30000),
-    uit_wait(uit_share_clean, "Share logs: the Windows user name is blanked, C:\\Users\\<user>\\", 1000),
+    uit_wait(uit_share_clean, "Share logs: the Windows user name is blanked as <user> in the profile path", 1000),
     uit_settle(1500),
     uit_click("Send", "Share logs: Send"),
     uit_wait(uit_share_sent, "Share logs: the service gave a code", 30000),
