@@ -1196,7 +1196,91 @@ static void gamedb_named_put_locked(const char *name, const char *key)
     str_set(k.key, key);
 }
 
-// The service's key for a game's name: what its lookups and searches said, else Discord's id for a game in its list.
+// Games the player picked by hand, with the service's key for each, by their letters: gamedb\picked.tsv, a line
+// "letters<TAB>key" each, newest last. A search's keys are known only for that run, so this is how a picked game's
+// art is still asked for by its key after a restart, rather than looked for again by its name. Any thread.
+static struct {
+    SRWLOCK lock;
+    struct { char letters[128], key[48]; } list[256];
+    i32     count;
+    bool    loaded;
+} g_picked = {SRWLOCK_INIT};
+
+static Path gamedb_picked_file() { return path_join(gamedb_dir(), L"picked.tsv"); }
+
+static void picked_load_locked()
+{
+    if (g_picked.loaded) return;
+    g_picked.loaded = true;
+    g_picked.count = 0;
+    char *text = read_file(gamedb_picked_file().s, 0);
+    for (char *line = text; line && *line && g_picked.count < COUNT(g_picked.list);) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char *tab = strchr(line, '\t');
+        if (tab) {
+            *tab = 0;
+            char *key = trim(tab + 1);
+            if (*line && *key) {
+                str_set(g_picked.list[g_picked.count].letters, line);
+                str_set(g_picked.list[g_picked.count++].key, key);
+            }
+        }
+        line = next;
+    }
+    free(text);
+}
+
+// The key kept for a picked game's letters, else false
+static bool picked_key(const char *letters, char *key, i32 cap)
+{
+    AcquireSRWLockExclusive(&g_picked.lock);
+    picked_load_locked();
+    bool found = false;
+    for (i32 i = g_picked.count - 1; i >= 0 && !found; i--)
+        if (!strcmp(g_picked.list[i].letters, letters)) {
+            snprintf(key, cap, "%s", g_picked.list[i].key);
+            found = true;
+        }
+    ReleaseSRWLockExclusive(&g_picked.lock);
+    return found;
+}
+
+// Keeps `key` for a picked game's name (the newest pick of a name wins; the oldest goes when the list is full)
+static void picked_put(const char *name, const char *key)
+{
+    char letters[128];
+    if (!key[0] || gdb_letters(name, letters, sizeof letters) < 1) return;
+    AcquireSRWLockExclusive(&g_picked.lock);
+    picked_load_locked();
+    bool same = false;
+    for (i32 i = 0; i < g_picked.count; i++)
+        if (!strcmp(g_picked.list[i].letters, letters)) {
+            same = !strcmp(g_picked.list[i].key, key) && i == g_picked.count - 1;
+            if (same) break;
+            memmove(&g_picked.list[i], &g_picked.list[i + 1], (g_picked.count - i - 1) * sizeof g_picked.list[0]);
+            g_picked.count--;
+            break;
+        }
+    if (!same) {
+        if (g_picked.count == COUNT(g_picked.list)) {
+            memmove(&g_picked.list[0], &g_picked.list[1], (g_picked.count - 1) * sizeof g_picked.list[0]);
+            g_picked.count--;
+        }
+        str_set(g_picked.list[g_picked.count].letters, letters);
+        str_set(g_picked.list[g_picked.count++].key, key);
+        gamedb_dirs_make();
+        FILE *f = file_new(gamedb_picked_file());
+        if (f) {
+            for (i32 i = 0; i < g_picked.count; i++) fprintf(f, "%s\t%s\r\n", g_picked.list[i].letters, g_picked.list[i].key);
+            file_new_done(f, gamedb_picked_file());
+        }
+    }
+    ReleaseSRWLockExclusive(&g_picked.lock);
+}
+
+// The service's key for a game's name: what its lookups and searches said this run, else the key kept when the
+// player picked it (picked.tsv), else Discord's id for a game in its list.
 static bool gamedb_key_for(const char *name, char *key, i32 cap)
 {
     char letters[128];
@@ -1206,6 +1290,7 @@ static bool gamedb_key_for(const char *name, char *key, i32 cap)
     for (i32 i = 0; i < COUNT(g_gamedb.named) && !key[0]; i++)
         if (!strcmp(g_gamedb.named[i].letters, letters)) snprintf(key, cap, "%s", g_gamedb.named[i].key);
     ReleaseSRWLockShared(&g_gamedb.lock);
+    if (!key[0]) picked_key(letters, key, cap);
     GameInfo g;
     if (!key[0] && gamedb_by_name(name, &g)) snprintf(key, cap, "%s", g.key);
     return key[0] != 0;
@@ -2411,6 +2496,22 @@ static bool gamedb_for_art(const char *name, GameInfo *out)
     snprintf(out->id, sizeof out->id, "n%016llx", (unsigned long long)fnv64(letters, n));
     str_set(out->name, name);
     return true;
+}
+
+// The player picked the game `name` by hand (from the games list or a search): its key is kept (picked_put), and an
+// answer kept from before that said it has no pictures is dropped, so they are asked for now rather than up to
+// art_json_days later. Main thread.
+static void gamedb_game_picked(const char *name)
+{
+    char key[48];
+    if (gamedb_key_for(name, key, sizeof key)) picked_put(name, key);
+    GameInfo g;
+    if (!gamedb_for_art(name, &g)) return;
+    Path json = gamedb_art_json(g.id);
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (GetFileAttributesExW(json.s, GetFileExInfoStandard, &fa) && !fa.nFileSizeHigh && fa.nFileSizeLow <= 2 &&
+        DeleteFileW(json.s))
+        log_line("games: %s was picked: its pictures are asked for again", name);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

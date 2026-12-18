@@ -15119,6 +15119,53 @@ TEST(test_storeids)
         g_app.config = saved;
     }
 
+    // A game picked by hand from a search keeps the key the search gave, in picked.tsv: after a restart (the
+    // search's keys gone) its art is still asked for by that key. An answer kept from before that said it has no
+    // pictures is dropped at the pick, so they are asked for now; one with pictures stays.
+    {
+        char service[128];
+        str_set(service, g_gamedb.service);
+        str_set(g_gamedb.service, "test.invalid");
+        static decltype(g_gamedb.named) named_keep;
+        memcpy(named_keep, g_gamedb.named, sizeof named_keep);
+        i32 named_next = g_gamedb.named_next;
+        Path picked = gamedb_picked_file();
+        DeleteFileW(picked.s);
+        g_picked.loaded = false;
+        gamedb_dirs_make();
+        GameInfo g;
+        Path by_key = gamedb_art_json("s9123");
+        T(write_whole(by_key, "{}", 2));
+        AcquireSRWLockExclusive(&g_gamedb.lock);
+        gamedb_named_put_locked("GregTech: New Horizons Test", "s9123"); // the search's answer
+        ReleaseSRWLockExclusive(&g_gamedb.lock);
+        gamedb_game_picked("GregTech: New Horizons Test");
+        T(!path_exists(by_key.s));
+        // A restart: this run's keys are gone, the kept one isn't
+        memset(g_gamedb.named, 0, sizeof g_gamedb.named);
+        g_picked.loaded = false;
+        char key[48];
+        T(gamedb_key_for("gregtech new horizons test", key, sizeof key) && !strcmp(key, "s9123"));
+        T(gamedb_for_art("GregTech: New Horizons Test", &g) && !strcmp(g.key, "s9123") && g.id[0] != 'n');
+        // Picked again: one line still; an answer with pictures isn't dropped
+        T(write_whole(by_key, "{\"key\":\"s9123\"}", 15));
+        gamedb_game_picked("GregTech: New Horizons Test");
+        T(path_exists(by_key.s));
+        char *text = read_file(picked.s, 0);
+        T(text && !strcmp(text, "gregtechnewhorizonstest\ts9123\r\n"));
+        free(text);
+        // A name with no key keeps nothing
+        gamedb_game_picked("No Key Here Test");
+        g_picked.loaded = false;
+        T(!gamedb_key_for("No Key Here Test", key, sizeof key));
+        DeleteFileW(by_key.s);
+        DeleteFileW(picked.s);
+        g_picked.loaded = false;
+        memcpy(g_gamedb.named, named_keep, sizeof named_keep);
+        g_gamedb.named_next = named_next;
+        str_set(g_gamedb.service, service);
+    }
+
     Path w = {};
     utf8_to_wide(root, w.s, MAX_PATH);
     for (wchar_t *c = w.s; *c; c++)

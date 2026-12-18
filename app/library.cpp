@@ -3224,11 +3224,15 @@ static bool game_pick_known(const GamePickRow &r)
            (r.kind == PICK_LIBRARY && !game_is_none(r.name) && !game_is_custom(r.name));
 }
 
-// A pick has been filed: one typed is a custom game from now on, and one from the games list or the art service isn't.
+// A pick has been filed: one typed is a custom game from now on, and one from the games list or the art service isn't
+// (and keeps its key, gamedb_game_picked).
 static void game_pick_filed(const GamePickRow &r)
 {
     if (r.kind == PICK_TYPED) game_set_custom(r.name, true);
-    else if (r.kind == PICK_LIST || r.kind == PICK_ONLINE) game_set_custom(r.name, false);
+    else if (r.kind == PICK_LIST || r.kind == PICK_ONLINE) {
+        game_set_custom(r.name, false);
+        gamedb_game_picked(r.name);
+    }
 }
 
 // "Change game": a search box over the games (game_pick_rows). The library's games and the games list answer each

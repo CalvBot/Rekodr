@@ -1674,6 +1674,7 @@ static void apps_rename_popup()
         if (picked) { // a game from the list, not a typed name: the app is that game
             if (app_category(g_app.config, a) != CAT_GAME) app_set_category(&a, CAT_GAME);
             gamedb_pick(a, was, a.name.s);
+            gamedb_game_picked(a.name.s);
         }
         sessions_game_renamed(a.exe.s, false);
         options_apply(APPLY_AUDIO);
