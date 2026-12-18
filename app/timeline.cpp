@@ -7705,7 +7705,7 @@ static void screen_timeline()
         for (i32 j = g_tl_snd_first[st]; j < g_tl_snd_first[st + 1]; j++) {
             const TlSpan &r = g_tl_snd[j];
             i64 e = tl_snd_end(r, now);
-            if (live && j + 1 == g_tl_snd_first[st + 1] && now - r.z < 12 * TL_SEC) e = ImMax(e, now);
+            if (live && j + 1 == g_tl_snd_first[st + 1]) e = ImMax(e, now); // past an open segment's 12 s too
             if (e < c.start || r.a > view_end) continue;
             if (span_count == spans_cap) {
                 i32 cap = spans_cap ? spans_cap * 2 : 4096;

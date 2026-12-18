@@ -1215,8 +1215,14 @@ static void uit_ll_report()
     }
     uit_check(m.frames > 0 && m.n > 0, "the Timeline drew its lanes while recording");
 }
+// The copy records and the Timeline draws its own footage up to now (not only the copied buffer's)
+static bool uit_ll_ready()
+{
+    const BufferIdx *b = g_app.timeline.idx;
+    return uit_recording() && b->segs[b->seg_count - 1].end_us > now_us() - 8 * 1000000LL;
+}
 static const UitStep UIT_LIVE_LANES[] = {
-    {UIT_WAIT, 0, uit_recording, "the test copy records and the Timeline has its footage", 30000},
+    {UIT_WAIT, 0, uit_ll_ready, "the test copy records and the Timeline has its footage up to now", 40000},
     {UIT_DO, 0, 0, 0, 0, uit_live_on},
     {UIT_SETTLE, 0, 0, 0, 3000},
     {UIT_DO, 0, 0, 0, 0, uit_ll_start},
