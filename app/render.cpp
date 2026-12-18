@@ -181,8 +181,8 @@ static bool render_restore(const LibItem &it)
 }
 
 // Swaps a finished render in for the clip: the original into Source in the same step if it's still in Clips.
-// False when it couldn't (the file's open somewhere): it's tried again.
-static bool render_swap(const LibItem &it, const Path &made)
+// False when it couldn't (the file's open somewhere), with the move's own error in *err: it's tried again.
+static bool render_swap(const LibItem &it, const Path &made, DWORD *err)
 {
     Path clip = lib_playable_path(it);
     LibItem orig = it;
@@ -195,18 +195,22 @@ static bool render_swap(const LibItem &it, const Path &made)
         SHCreateDirectoryExW(0, dir.s, 0);
         if (path_exists(src.s)) {
             log_line("render: %s has an original in Source already; left as it is", it.name);
+            *err = ERROR_ALREADY_EXISTS;
             return false;
         }
         ok = ReplaceFileW(clip.s, made.s, src.s, REPLACEFILE_IGNORE_MERGE_ERRORS, 0, 0) != 0;
+        *err = ok ? 0 : GetLastError();
         // The original went to Source but the render couldn't take its place: in it goes now, or the original back
         if (!ok && GetLastError() == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 && !path_exists(clip.s) &&
             !MoveFileExW(made.s, clip.s, 0))
             MoveFileExW(src.s, clip.s, 0);
         ok = ok || (path_exists(clip.s) && path_exists(src.s) && !path_exists(made.s));
-    } else if (path_exists(clip.s)) ok = MoveFileExW(made.s, clip.s, MOVEFILE_REPLACE_EXISTING) != 0;
-    else ok = MoveFileExW(made.s, clip.s, 0) != 0;
-    if (!ok) log_line("render: couldn't put %s's render in place (%d)", it.name, (int)GetLastError());
-    else if (!it.rendered) projects_media_moved(clip, src); // exports go on pointing at the original
+    } else {
+        ok = MoveFileExW(made.s, clip.s, path_exists(clip.s) ? MOVEFILE_REPLACE_EXISTING : 0) != 0;
+        *err = ok ? 0 : GetLastError();
+    }
+    if (ok) *err = 0;
+    if (ok && !it.rendered) projects_media_moved(clip, src); // exports go on pointing at the original
     return ok;
 }
 
@@ -256,6 +260,26 @@ static void render_finish()
     library_rescan();
 }
 
+// Swaps the finished render in (render_swap) and finishes it. A scrub worker keeps a big file it read open: on a
+// render's first refusal they let go and it's tried again at once. That refusal is logged with its error.
+static bool render_swap_in()
+{
+    RenderState &r = g_render;
+    DWORD err = 0;
+    bool swapped = render_swap(r.item, r.made, &err);
+    if (!swapped && !r.swap_tries) {
+        scrub_links_let_go();
+        swapped = render_swap(r.item, r.made, &err);
+        if (!swapped) log_line("render: couldn't put %s's render in place (%d); trying again", r.item.name, (int)err);
+    }
+    if (swapped) {
+        render_finish();
+        return true;
+    }
+    ++r.swap_tries;
+    return false;
+}
+
 // The editor is on the clip (it plays the original, which a first render's swap moves).
 static bool render_editor_on(const LibItem &it) { return g_app.editor.open && g_app.editor.item.key == it.key; }
 
@@ -268,7 +292,7 @@ static void render_on_save(u32 id, i64 what, const char *text)
     if (what == SAVE_EV_DONE) {
         utf8_to_wide(text, r.made.s, MAX_PATH);
         r.swap_tries = 0;
-        if (!(!r.item.rendered && render_editor_on(r.item)) && render_swap(r.item, r.made)) render_finish();
+        if (!(!r.item.rendered && render_editor_on(r.item))) render_swap_in();
     } else if (what == SAVE_EV_FAILED) {
         auto &f = r.failed[r.failed_at++ % COUNT(r.failed)];
         f.key = r.item.key;
@@ -476,17 +500,7 @@ static void render_tick()
     }
     if (r.made.s[0]) {
         if (!r.item.rendered && render_editor_on(r.item)) return;
-        // A scrub worker keeps a big file it read open: on the first refusal they let go and it's tried again
-        bool swapped = render_swap(r.item, r.made);
-        if (!swapped && !r.swap_tries) {
-            scrub_links_let_go();
-            swapped = render_swap(r.item, r.made);
-        }
-        if (swapped) {
-            render_finish();
-            return;
-        }
-        ++r.swap_tries;
+        if (render_swap_in()) return;
         if (r.swap_tries >= 300) { // five minutes of it held open somewhere
             DeleteFileW(r.made.s);
             r.made = {};

@@ -11262,16 +11262,25 @@ TEST(test_render)
     Path made = path_join(render_dir(), L"Clip 1.mp4");
     put(clip, "original");
     put(made, "render 1");
-    T(render_swap(it, made));
+    DWORD err = 0;
+    // The clip open somewhere without delete sharing: nothing moves, and the error is the move's, not a later look's
+    HANDLE held = CreateFileW(clip.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    T(held != INVALID_HANDLE_VALUE);
+    T(!render_swap(it, made, &err) && err && err != ERROR_FILE_NOT_FOUND);
+    CloseHandle(held);
+    T(text(clip, got, sizeof got) && !strcmp(got, "original"));
+    T(text(made, got, sizeof got) && !strcmp(got, "render 1"));
+    T(!path_exists(orig.s));
+    T(render_swap(it, made, &err) && !err);
     T(text(clip, got, sizeof got) && !strcmp(got, "render 1"));
     T(text(orig, got, sizeof got) && !strcmp(got, "original"));
     T(!path_exists(made.s));
     put(made, "render 2"); // the edit changed: the render is replaced, the original stays
-    T(render_swap(done, made));
+    T(render_swap(done, made, &err) && !err);
     T(text(clip, got, sizeof got) && !strcmp(got, "render 2"));
     T(text(orig, got, sizeof got) && !strcmp(got, "original"));
     put(made, "render 3");
-    T(!render_swap(it, made)); // as if not rendered while an original is in Source: left alone
+    T(!render_swap(it, made, &err)); // as if not rendered while an original is in Source: left alone
     T(text(orig, got, sizeof got) && !strcmp(got, "original"));
     DeleteFileW(made.s);
 
