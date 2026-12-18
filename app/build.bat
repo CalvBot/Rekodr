@@ -33,16 +33,18 @@ rem text, and are allowed.
 powershell -NoProfile -Command "$bad = 0; Get-ChildItem *.cpp,*.h,*.rc,*.bat,tests\*.cpp,r2\*.cpp | ForEach-Object { $n = 0; foreach ($l in [IO.File]::ReadAllLines($_.FullName, [Text.Encoding]::GetEncoding(28591))) { $n++; if ($l -match '[^\x00-\x7F]' -or $l -match '\\x([cd][0-9a-f]|e[0-9a-d]|f[0-4])') { Write-Host ('{0}({1}): error: non-ASCII text: {2}' -f $_.Name, $n, $l.Trim()); $bad++ } } }; exit [int]($bad -gt 0)" || exit /b 1
 
 rem No names of programs Rekodr's ideas came from, or of the tools that helped write it: the check and its list are in
-rem the maintainers' private rekodr-dev repo, REKODR_DEV or rekodr-dev next to the main checkout. With it, a git
-rem checkout is also pointed at its hooks, so commits and pushes are checked the same way. Without it, it is skipped.
+rem the maintainers' private rekodr-dev repo, REKODR_DEV or rekodr-dev next to the main checkout. With it, this git
+rem worktree (only this one: its own config, not the shared one) is also pointed at its hooks, so commits and pushes
+rem are checked the same way. Without it, it is skipped.
 set DEV=%REKODR_DEV%
-if not defined DEV for /f "delims=" %%d in ('git rev-parse --path-format=absolute --git-common-dir 2^>nul') do set "DEV=%%d\..\..\rekodr-dev"
+if not defined DEV for /f "delims=" %%d in ('git rev-parse --path-format^=absolute --git-common-dir 2^>nul') do set "DEV=%%d\..\..\rekodr-dev"
 if defined DEV for %%d in ("%DEV%") do set "DEV=%%~fd"
 if defined DEV if exist "%DEV%\tools\check-names.ps1" goto names
 echo names check skipped: no rekodr-dev checkout
 goto names_done
 :names
-git rev-parse --git-dir >nul 2>&1 && git config core.hooksPath "%DEV:\=/%/tools/hooks"
+git rev-parse --git-dir >nul 2>&1 && git config extensions.worktreeConfig true
+git rev-parse --git-dir >nul 2>&1 && git config --worktree core.hooksPath "%DEV:\=/%/tools/hooks"
 pwsh -NoProfile -ExecutionPolicy Bypass -File "%DEV%\tools\check-names.ps1" <nul || exit /b 1
 :names_done
 
