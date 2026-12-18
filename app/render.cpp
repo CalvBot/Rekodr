@@ -21,6 +21,8 @@
 
 static const i64 RENDER_SETTLE_US = 30ll * 1000000;
 static const u64 RENDER_EVERY_MS = 10000; // how often the clips are looked over
+// A finished render that can't go in is tried once a second; every this many tries the scrub workers let go first
+static const i32 RENDER_LET_GO_EVERY = 30;
 
 struct RenderNote {
     i64 edit_mtime_us; // the edit file's time when the render was made or last found the same
@@ -261,13 +263,14 @@ static void render_finish()
 }
 
 // Swaps the finished render in (render_swap) and finishes it. A scrub worker keeps a big file it read open: on a
-// render's first refusal they let go and it's tried again at once. That refusal is logged with its error.
+// render's first refusal, and every RENDER_LET_GO_EVERY after it (a clip being scrubbed opens it again), they let go
+// and it's tried again at once. Each of those refusals is logged with its error.
 static bool render_swap_in()
 {
     RenderState &r = g_render;
     DWORD err = 0;
     bool swapped = render_swap(r.item, r.made, &err);
-    if (!swapped && !r.swap_tries) {
+    if (!swapped && r.swap_tries % RENDER_LET_GO_EVERY == 0) {
         scrub_links_let_go();
         swapped = render_swap(r.item, r.made, &err);
         if (!swapped) log_line("render: couldn't put %s's render in place (%d); trying again", r.item.name, (int)err);

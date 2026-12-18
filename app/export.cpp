@@ -340,10 +340,13 @@ static void scrub_link_close(ScrubLink *l)
     proc_close(&l->proc);
 }
 
+static u32 g_scrub_let_gos; // how many times scrub_links_let_go has run
+
 // Ends every scrub worker not answering an ask, so none holds a file open that is about to be renamed; each starts
 // again on its next ask.
 static void scrub_links_let_go()
 {
+    g_scrub_let_gos++;
     AcquireSRWLockShared(&g_scrub_links.lock);
     for (i32 i = 0; i < g_scrub_links.n; i++) {
         ScrubLink *l = g_scrub_links.links[i];

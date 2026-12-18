@@ -11279,6 +11279,28 @@ TEST(test_render)
     T(render_swap(done, made, &err) && !err);
     T(text(clip, got, sizeof got) && !strcmp(got, "render 2"));
     T(text(orig, got, sizeof got) && !strcmp(got, "original"));
+    // Held open all along (a clip being scrubbed opens it again each time the workers let go): the scrub workers
+    // let go on the first try and every RENDER_LET_GO_EVERY after it, until the render is given up after 300
+    {
+        put(made, "render 3");
+        HANDLE again = CreateFileW(clip.s, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        T(again != INVALID_HANDLE_VALUE);
+        g_render.item = done;
+        g_render.made = made;
+        g_render.swap_tries = 0;
+        u32 let_gos = g_scrub_let_gos;
+        i32 ticks = 0;
+        while (g_render.made.s[0] && ticks < 400) {
+            render_tick();
+            ticks++;
+            if (ticks == 31) T(g_scrub_let_gos - let_gos == 2);
+        }
+        T(ticks == 300 && g_scrub_let_gos - let_gos == 300 / RENDER_LET_GO_EVERY && !path_exists(made.s));
+        CloseHandle(again);
+        T(text(clip, got, sizeof got) && !strcmp(got, "render 2"));
+        g_render.item = {};
+        g_render.swap_tries = 0;
+    }
     put(made, "render 3");
     T(!render_swap(it, made, &err)); // as if not rendered while an original is in Source: left alone
     T(text(orig, got, sizeof got) && !strcmp(got, "original"));
