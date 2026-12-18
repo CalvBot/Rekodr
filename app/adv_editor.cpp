@@ -994,8 +994,8 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
     }
 
     // The rows: the gutter (the track's name, and Mute and Solo for sound) and the items.
-    i32 mark_hot = -1; // the clip's marker under the mouse on a picture item (ed_marks_block)
-    f32 mark_hot_x = 0;
+    i32 mark_hot = -1; // the clip's marker under the mouse on a picture item (ed_marks_block), and its time
+    f64 mark_u = 0;
     for (i32 r = 0; r < nrows; r++) {
         f32 y0, y1;
         row_y(r, &y0, &y1);
@@ -1097,7 +1097,9 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
                 dl->AddRectFilledMultiColor(ImVec2(fx, a.y), b, clear, dark, dark, clear);
             }
             // the clip's markers on the picture's items, where each item's part of the file is
-            if (!r) ed_marks_block(dl, it.from, it.to, x0, bw / span, a.y, b.y, mx, my, over, &mark_hot, &mark_hot_x);
+            if (!r)
+                ed_marks_block(dl, it.from, it.to, x0, it.start, bw / span, a.y, b.y, mx, my, over, &mark_hot,
+                               &mark_u);
             dl->PopClipRect();
             if (fd[k].cross > 0) {
                 f32 c0 = xu(it.start - fd[k].cross / 2), c1 = xu(it.start + fd[k].cross / 2);
@@ -1108,11 +1110,6 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
         }
         dl->PopClipRect();
         if (r) ImGui::PopClipRect();
-    }
-    if (mark_hot >= 0) {
-        f32 py0, py1;
-        row_y(0, &py0, &py1);
-        ed_mark_name(dl, mark_hot, mark_hot_x, py0 + kit_px(2), bx0, bx1);
     }
 
     // The key lanes: the gutter (for the colour, which value it shows; a key at the playhead, added or deleted; the
@@ -1216,11 +1213,8 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
     if (pill_u >= 0) {
         f32 x = xu(pill_u);
         if (idle) dl->AddLine(ImVec2(x, video_y), ImVec2(x, rows_y1), col32(COL_TEXT, 0.3f));
-        char when[32];
-        fmt_time(pill_u, when, sizeof when, true);
-        ImGui::PushFont(g_font_small);
-        wa_pill(dl, x, ruler_y + kit_px(2), bx0, bx1, when, col32(COL_HOVER), col32(COL_TEXT));
-        ImGui::PopFont();
+        if (idle && mark_hot >= 0) ed_time_pill(dl, mark_u, mark_hot, xu(mark_u), ruler_y + kit_px(2), bx0, bx1);
+        else ed_time_pill(dl, pill_u, -1, x, ruler_y + kit_px(2), bx0, bx1);
     }
     dl->PopClipRect();
 }

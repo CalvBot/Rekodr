@@ -6159,22 +6159,66 @@ static i32 tl_mark_rank(const char *detail)
     return !strcmp(v, "kill") || !strcmp(v, "multi") || !strcmp(v, "headshot") ? 3 : !strcmp(v, "death") ? 2 : 1;
 }
 
-// Crowds of markers on the ruler: neighbours closer than `room` (x: each marker's place) are one crowd. lead[i] is
-// the marker i's crowd shows: the one that matters most (tl_mark_rank, the first of equals), i itself when it stands
-// alone, or -1 when no marker in its crowd has an event icon.
-static void tl_marker_crowds(const Marker *m, i32 n, const f32 *x, f32 room, i16 *lead)
+// Crowds of markers on the ruler: neighbours closer than `room` (x: each marker's place, rank: its tl_mark_rank) are
+// one crowd. lead[i] is the marker i's crowd shows: the one that matters most (the first of equals), i itself when
+// it stands alone, or -1 when no marker in its crowd has an event icon.
+static void tl_marker_crowds(const i32 *ranks, i32 n, const f32 *x, f32 room, i16 *lead)
 {
     for (i32 a = 0; a < n;) {
         i32 z = a + 1;
         while (z < n && x[z] - x[z - 1] < room) z++;
         i32 best = a, rank = -1;
         for (i32 i = a; i < z; i++) {
-            i32 r = tl_mark_rank(m[i].detail);
+            i32 r = ranks[i];
             if (r > rank) rank = r, best = i;
         }
         for (i32 i = a; i < z; i++) lead[i] = (i16)(z - a == 1 ? a : rank > 0 ? best : -1);
         a = z;
     }
+}
+
+// The size of a marker's icon (its radius), how far apart crowded markers must be for an icon each, and how far each
+// outline of a crowd's stack sits up and to the right of the one before, at scale s
+static f32 mark_icon_r(f32 s) { return 7 * s; }
+static f32 mark_room(f32 s) { return 2 * mark_icon_r(s) + 3 * s; }
+static f32 mark_stack_off(f32 s) { return 2 * s; }
+
+// A marker as the Timeline's ruler draws it, standing on y `base` at x: with an event icon (an EvIcon, `stack` the
+// outlines of its crowd behind it, up to 2), the icon in its colour on a tint when hot or picked; without, a diamond,
+// bigger when hot or picked. A picked one is outlined. `plate` puts the panel's colour behind it, for one drawn over
+// a picture. The editors draw a clip's markers on its footage with this too.
+static void mark_draw(ImDrawList *dl, f32 x, f32 base, u8 icon, u32 rgb, i32 stack, bool hot, bool picked, bool plate,
+                      f32 s)
+{
+    if (icon) {
+        f32 r = mark_icon_r(s), cy = base - r - 1 * s, off = mark_stack_off(s);
+        for (i32 k = stack; k >= 1; k--) {
+            ImVec2 o(x + k * off, cy - k * off), h(r + 1 * s, r + 1 * s);
+            dl->AddRectFilled(o - h, o + h, col32(COL_PANEL), 3 * s);
+            dl->AddRect(o - h, o + h, col32(rgb, k == 1 ? 0.75f : 0.45f), 3 * s, 0, 1.2f * s);
+        }
+        ImVec2 c(x, cy), h(r + 1 * s, r + 1 * s);
+        ImVec2 lit_a(x - r - 2 * s, cy - r - 2 * s), lit_z(x + r + 2 * s, cy + r + 1 * s); // the tint, the outline
+        if (stack || plate) dl->AddRectFilled(c - h, c + h, col32(COL_PANEL), 3 * s);
+        if (hot || picked) dl->AddRectFilled(lit_a, lit_z, col32(rgb, 0.2f), 3 * s);
+        evi_draw(dl, (EvIcon)icon, c, 2 * r, col32(rgb), col32(COL_PANEL));
+        if (picked) dl->AddRect(lit_a, lit_z, col32(COL_TEXT), 3 * s, 0, 1.5f * s);
+        return;
+    }
+    f32 r = (hot || picked ? 5.5f : 4.5f) * s, cy = base - r - 1 * s;
+    ImVec2 c(x, cy), h(r + 1 * s, r + 1 * s);
+    if (plate) dl->AddRectFilled(c - h, c + h, col32(COL_PANEL), 3 * s);
+    ImVec2 d[4] = {ImVec2(x, cy - r), ImVec2(x + r, cy), ImVec2(x, cy + r), ImVec2(x - r, cy)};
+    dl->AddConvexPolyFilled(d, 4, col32(rgb));
+    if (picked) dl->AddPolyline(d, 4, col32(COL_TEXT), ImDrawFlags_Closed, 1.5f * s);
+}
+
+// A span's band between paired markers, from xa to xb, in its start's colour, on the line markers standing on `base`
+// have their diamonds on
+static void mark_band(ImDrawList *dl, f32 xa, f32 xb, f32 base, u32 rgb, f32 s)
+{
+    f32 r = 4.5f * s, cy = base - r - 1 * s;
+    if (xb - xa >= 1) dl->AddRectFilled(ImVec2(xa, cy - r), ImVec2(xb, cy + r), col32(rgb, 0.3f), r);
 }
 
 // Where a span that starts at a paired marker ends. The start's detail says span=<kind>, its end's span_end=<kind>
@@ -7273,12 +7317,14 @@ static void screen_timeline()
     i32 mark_hit = -1;
     // Crowds (tl_marker_crowds): markers too close for an icon each show as their lead's icon on a small stack, one
     // outline behind it for two markers and two for more. A click on a crowd lists its markers.
-    const f32 icon_r = 7 * s, icon_room = 2 * icon_r + 3 * s, stack_off = 2 * s;
+    const f32 icon_r = mark_icon_r(s), stack_off = mark_stack_off(s);
     static i16 mark_lead[COUNT(marks)], mark_crowd[COUNT(marks)]; // mark_crowd: at a crowd's lead, its size
     {
         static f32 xs[COUNT(marks)];
-        for (i32 i = 0; i < mark_count; i++) xs[i] = tl_x(c, marks[i].t_us), mark_crowd[i] = 0;
-        tl_marker_crowds(marks, mark_count, xs, icon_room, mark_lead);
+        static i32 ranks[COUNT(marks)];
+        for (i32 i = 0; i < mark_count; i++)
+            xs[i] = tl_x(c, marks[i].t_us), ranks[i] = tl_mark_rank(marks[i].detail), mark_crowd[i] = 0;
+        tl_marker_crowds(ranks, mark_count, xs, mark_room(s), mark_lead);
         for (i32 i = 0; i < mark_count; i++)
             if (mark_lead[i] >= 0) mark_crowd[mark_lead[i]]++;
     }
@@ -8250,7 +8296,6 @@ static void screen_timeline()
     {
         static Marker around[1024], after[256];
         i32 nn = markers_in(c.start - TL_SPAN_MAX_US, view_end, around, COUNT(around));
-        f32 r = 4.5f * s, cy = y_ruler + ruler_h - r - 1 * s;
         for (i32 i = 0; i < nn; i++) {
             char kind[32];
             if (!marker_detail_get(around[i].detail, "span", kind, sizeof kind) || !kind[0]) continue;
@@ -8259,8 +8304,7 @@ static void screen_timeline()
             if (!tl_marker_span(around[i], after, later, b.activity, b.activity_count, now, &z)) continue;
             if (z < c.start || a > view_end) continue;
             u32 rgb = MARKER_COLOURS[around[i].colour < COUNT(MARKER_COLOURS) ? around[i].colour : 0].rgb;
-            f32 xa = ImMax(tl_x(c, a), c.x0), xb = ImMin(tl_x(c, z), c.x1);
-            if (xb - xa >= 1) dl->AddRectFilled(ImVec2(xa, cy - r), ImVec2(xb, cy + r), col32(rgb, 0.3f), r);
+            mark_band(dl, ImMax(tl_x(c, a), c.x0), ImMin(tl_x(c, z), c.x1), y_ruler + ruler_h, rgb, s);
         }
     }
 
@@ -8274,23 +8318,7 @@ static void screen_timeline()
         u32 rgb = MARKER_COLOURS[marks[i].colour < COUNT(MARKER_COLOURS) ? marks[i].colour : 0].rgb;
         bool picked = marks[i].t_us == tl.marker_pick, hot = i == mark_hit;
         if (hot) dl->AddLine(ImVec2(x, y_tracks), ImVec2(x, y_bottom), col32(rgb, 0.8f), 1 * s);
-        if (mark_icon[i]) {
-            f32 cy = y_ruler + ruler_h - icon_r - 1 * s, r = icon_r;
-            for (i32 k = stack_of(i); k >= 1; k--) {
-                ImVec2 o(x + k * stack_off, cy - k * stack_off), h(r + 1 * s, r + 1 * s);
-                dl->AddRectFilled(o - h, o + h, col32(COL_PANEL), 3 * s);
-                dl->AddRect(o - h, o + h, col32(rgb, k == 1 ? 0.75f : 0.45f), 3 * s, 0, 1.2f * s);
-            }
-            if (stack_of(i)) dl->AddRectFilled(ImVec2(x - r - 1 * s, cy - r - 1 * s), ImVec2(x + r + 1 * s, cy + r + 1 * s), col32(COL_PANEL), 3 * s);
-            if (hot || picked) dl->AddRectFilled(ImVec2(x - r - 2 * s, cy - r - 2 * s), ImVec2(x + r + 2 * s, cy + r + 1 * s), col32(rgb, 0.2f), 3 * s);
-            evi_draw(dl, mark_icon[i], ImVec2(x, cy), 2 * r, col32(rgb), col32(COL_PANEL));
-            if (picked) dl->AddRect(ImVec2(x - r - 2 * s, cy - r - 2 * s), ImVec2(x + r + 2 * s, cy + r + 1 * s), col32(COL_TEXT), 3 * s, 0, 1.5f * s);
-            continue;
-        }
-        f32 r = (hot || picked ? 5.5f : 4.5f) * s, cy = y_ruler + ruler_h - r - 1 * s;
-        ImVec2 d[4] = {ImVec2(x, cy - r), ImVec2(x + r, cy), ImVec2(x, cy + r), ImVec2(x - r, cy)};
-        dl->AddConvexPolyFilled(d, 4, col32(rgb));
-        if (picked) dl->AddPolyline(d, 4, col32(COL_TEXT), ImDrawFlags_Closed, 1.5f * s);
+        mark_draw(dl, x, y_ruler + ruler_h, mark_icon[i], rgb, mark_icon[i] ? stack_of(i) : 0, hot, picked, false, s);
     }
 
     // Soft edges: the rows fade into the card at a side with more footage past it (none at the buffer's start, none

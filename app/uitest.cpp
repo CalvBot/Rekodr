@@ -2115,7 +2115,9 @@ static const UitStep UIT_OLDBUF_HELD[] = {
 // 3.5 s): each drawn at its moment within its block, on the axis where that block puts it. Trimmed to start at 2 s,
 // Kill is gone and Objective stays at 3.5 s; as two pieces, 3 s to the end then 0 to 2 s, Objective is at 0.5 s and
 // Kill after the first piece; in Advanced, on the picture items where each item's part of the file is. Each
-// arrangement holds for a shot, with the mouse on a marker ("uitest: hold <what>").
+// arrangement holds for a shot, with the mouse on a marker ("uitest: hold <what>"). Made a game's markers (a kill, an
+// objective), each is its event's icon at the Timeline's size, and the one under the mouse puts its name after the
+// time on the ruler, as the Timeline does.
 static f64  ed_duration();                // editor.cpp
 static void ed_set_trim(f64 a, f64 z);    // editor.cpp
 static void uit_ed_mark_at(const char *name, f64 u, bool shown)
@@ -2139,6 +2141,27 @@ static void uit_em_whole()
 {
     uit_ed_mark_at("Kill", 1.5, true);
     uit_ed_mark_at("Objective", 3.5, true);
+}
+static void ed_marks_as_game();     // editor.cpp
+static const char *ed_pill_text(); // editor.cpp
+static f32  mark_icon_r(f32 s);    // timeline.cpp
+static void uit_em_game_check()
+{
+    f32 want = 2 * mark_icon_r(kit_px(1));
+    for (const char *name : {"Kill", "Objective"}) {
+        char target[48], what[160];
+        snprintf(target, sizeof target, "Editor marker %s", name);
+        const UitTarget *m = uit_find(target);
+        f32 w = m ? m->z.x - m->a.x : -1;
+        log_line("uitest: marker %s drawn %.1f px across, the Timeline's icons %.1f", name, w, want);
+        snprintf(what, sizeof what, "%s is its event's icon at the Timeline's size", name);
+        uit_check(m && fabsf(w - want) <= 0.5f, what);
+    }
+}
+static void uit_em_pill_kill()
+{
+    log_line("uitest: the ruler's pill says \"%s\"", ed_pill_text());
+    uit_check(strstr(ed_pill_text(), "   Kill") != 0, "with the mouse on Kill the ruler says its time and its name");
 }
 static void uit_em_trim() { ed_set_trim(2.0, ed_duration()); }
 static void uit_em_trimmed()
@@ -2189,6 +2212,8 @@ static const UitStep UIT_EDITOR_MARKS[] = {
     uit_click("Edit"), uit_settle(),
     uit_wait(uit_editor_ready, "the editor shows the clip", 15000), uit_settle(),
     uit_do(uit_em_whole),
+    uit_do(ed_marks_as_game), uit_settle(), uit_do(uit_em_game_check), uit_do(uit_em_whole),
+    uit_wheel("Editor marker Kill", 0, 1, 0), uit_settle(1500), uit_do(uit_em_pill_kill),
     uit_do(uit_em_trim), uit_settle(), uit_do(uit_em_trimmed),
     uit_do(uit_em_swap), uit_settle(), uit_do(uit_em_swapped),
     uit_wheel("Editor marker Kill", 0, 1, 0), uit_settle(1500), uit_do(uit_em_hold_simple),

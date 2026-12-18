@@ -705,78 +705,114 @@ static void ed_update_link()
 }
 
 // A marker as an export carries it: where it is in the video and how long it runs (0 for a moment), its colour (an
-// index into MARKER_COLOURS), its name, and its icon as the Timeline draws it (an EvIcon, 0 for a plain diamond)
+// index into MARKER_COLOURS), its name, and as the Timeline draws it, its icon (an EvIcon, 0 for a plain diamond) and
+// how much it matters in a crowd (tl_mark_rank)
 struct ClipMark {
     f64  at, len;
     u8   colour;
     char name[256];
-    u8   icon;
+    u8   icon, rank;
 };
 
 static i32 clip_marks(const Path &video, ClipMark *out, i32 cap);
-static u8   evi_marker_icon(const char *detail);                                         // evicons.cpp
-static void evi_draw_icon(ImDrawList *dl, u8 icon, ImVec2 c, f32 size, ImU32 col, ImU32 hole); // evicons.cpp
+static u8   evi_marker_icon(const char *detail); // evicons.cpp
+// timeline.cpp: a marker as its ruler draws it, and its crowds
+static f32  mark_icon_r(f32 s);
+static f32  mark_room(f32 s);
+static void mark_draw(ImDrawList *dl, f32 x, f32 base, u8 icon, u32 rgb, i32 stack, bool hot, bool picked, bool plate,
+                      f32 s);
+static void mark_band(ImDrawList *dl, f32 xa, f32 xb, f32 base, u32 rgb, f32 s);
+static i32  tl_mark_rank(const char *detail);
+static void tl_marker_crowds(const i32 *ranks, i32 n, const f32 *x, f32 room, i16 *lead);
 // The open clip's markers (clip_marks), read when it opens: both timelines show them on the footage's blocks
 static ClipMark g_ed_marks[256];
 static i32      g_ed_mark_n;
 
-// The open clip's markers on one block of its footage, the file's `from` to `to`, drawn from x `xa` at `pps` pixels
-// a second between y0 and y1. Each marker inside the block sits at its moment: a line down the block in its colour
-// and, at the top on a dark plate, its event's icon (a diamond when it has none); a ranged one also has a see-through
-// band at the top over the part of it in the block. A marker outside the block, trimmed out, isn't drawn. The one
-// under the mouse (mx, my, when `over`) is drawn bigger and goes in *hot and *hot_x; they're left as they are when
-// none is. A uitest finds each one drawn as "Editor marker <its name>".
-static void ed_marks_block(ImDrawList *dl, f64 from, f64 to, f32 xa, f64 pps, f32 y0, f32 y1, f32 mx, f32 my,
-                           bool over, i32 *hot, f32 *hot_x)
+// The open clip's markers on one block of its footage, the file's `from` to `to`, drawn from x `xa` (axis time `ua`)
+// at `pps` pixels a second between y0 and y1. Each marker inside the block is drawn at its moment as the Timeline's
+// ruler draws it (mark_draw), crowds and all, standing at the top of the block on a plate so it shows over any
+// picture; a ranged one has its band (mark_band). One trimmed out of the block isn't drawn. The one the mouse is on
+// (mx, my, when `over`), as near as on the Timeline, is hot: its line goes down the block, and its index and axis
+// time go in *hot and *hot_u, left as they are when none is. A uitest finds each as "Editor marker <its name>".
+static void ed_marks_block(ImDrawList *dl, f64 from, f64 to, f32 xa, f64 ua, f64 pps, f32 y0, f32 y1, f32 mx, f32 my,
+                           bool over, i32 *hot, f64 *hot_u)
 {
-    f32 r0 = kit_px(4.5f), cy = y0 + r0 + kit_px(3);
+    f32 s = kit_px(1), base = y0 + 2 * mark_icon_r(s) + 3 * s;
     auto x_at = [&](f64 t) { return floorf(xa + (f32)((t - from) * pps)) + 0.5f; };
     auto rgb_of = [](const ClipMark &m) { return MARKER_COLOURS[m.colour < COUNT(MARKER_COLOURS) ? m.colour : 0].rgb; };
     for (i32 i = 0; i < g_ed_mark_n; i++) {
         const ClipMark &mk = g_ed_marks[i];
         f64 a = ImMax(mk.at, from), z = ImMin(mk.at + mk.len, to);
-        if (mk.len > 0 && z > a && x_at(z) - x_at(a) >= 1)
-            dl->AddRectFilled(ImVec2(x_at(a), cy - r0), ImVec2(x_at(z), cy + r0), col32(rgb_of(mk), 0.3f), r0);
+        if (mk.len > 0 && z > a) mark_band(dl, x_at(a), x_at(z), base, rgb_of(mk), s);
     }
-    i32 here = -1;
-    for (i32 i = 0; i < g_ed_mark_n; i++) {
-        f64 t = g_ed_marks[i].at;
-        if (t < from || t > to) continue;
-        if (over && my >= y0 && my < y1 && fabsf(mx - x_at(t)) <= r0 + kit_px(2)) here = i;
-    }
+    // those in the block, in order (clip_marks sorts them), and their crowds as the Timeline makes them
+    static i32 idx[COUNT(g_ed_marks)], ranks[COUNT(g_ed_marks)];
+    static f32 xs[COUNT(g_ed_marks)];
+    static i16 lead[COUNT(g_ed_marks)], crowd[COUNT(g_ed_marks)];
+    i32 n = 0;
     for (i32 i = 0; i < g_ed_mark_n; i++) {
         const ClipMark &mk = g_ed_marks[i];
         if (mk.at < from || mk.at > to) continue;
-        u32 rgb = rgb_of(mk);
-        f32 x = x_at(mk.at), r = i == here ? kit_px(5.5f) : r0;
-        dl->AddLine(ImVec2(x, cy), ImVec2(x, y1), col32(rgb, i == here ? 0.9f : 0.55f), kit_px(1));
-        // on a dark plate, so it shows over any picture
-        f32 b = r + kit_px(2);
-        dl->AddRectFilled(ImVec2(x - b, cy - b), ImVec2(x + b, cy + b), col32(COL_PANEL, 0.9f), kit_px(3));
-        if (mk.icon) {
-            evi_draw_icon(dl, mk.icon, ImVec2(x, cy), 2 * r, col32(rgb), col32(COL_PANEL));
-        } else {
-            ImVec2 d[4] = {ImVec2(x, cy - r), ImVec2(x + r, cy), ImVec2(x, cy + r), ImVec2(x - r, cy)};
-            dl->AddConvexPolyFilled(d, 4, col32(rgb));
-        }
-        if (g_uit.on) {
-            char name[48];
-            snprintf(name, sizeof name, "Editor marker %s", mk.name);
-            uit_target(name, ImVec2(x - r, cy - r), ImVec2(x + r, cy + r));
+        idx[n] = i, xs[n] = x_at(mk.at), ranks[n] = mk.rank, crowd[n] = 0;
+        n++;
+    }
+    tl_marker_crowds(ranks, n, xs, mark_room(s), lead);
+    for (i32 k = 0; k < n; k++)
+        if (lead[k] >= 0) crowd[lead[k]]++;
+    i32 here = -1;
+    if (over && my >= y0 && my < y1) {
+        f32 best = 8 * s;
+        for (i32 k = 0; k < n; k++) {
+            if (lead[k] >= 0 && lead[k] != k) continue; // a crowd is hit at its icon
+            f32 d = fabsf(mx - xs[k]);
+            if (d <= best) best = d, here = k;
         }
     }
-    if (here >= 0) *hot = here, *hot_x = x_at(g_ed_marks[here].at);
+    for (i32 k = 0; k < n; k++) {
+        const ClipMark &mk = g_ed_marks[idx[k]];
+        if (g_uit.on) { // its own shape: the icon, or the diamond
+            char name[48];
+            f32 r = mk.icon ? mark_icon_r(s) : 4.5f * s;
+            snprintf(name, sizeof name, "Editor marker %s", mk.name);
+            uit_target(name, ImVec2(xs[k] - r, base - 1 * s - 2 * r), ImVec2(xs[k] + r, base - 1 * s));
+        }
+        if (lead[k] >= 0 && lead[k] != k) continue; // shown by its crowd's lead
+        u32 rgb = rgb_of(mk);
+        u8 icon = lead[k] == k ? mk.icon : 0;
+        if (k == here) dl->AddLine(ImVec2(xs[k], base), ImVec2(xs[k], y1), col32(rgb, 0.8f), s);
+        mark_draw(dl, xs[k], base, icon, rgb, icon ? ImClamp(crowd[k] - 1, 0, 2) : 0, k == here, false, true, s);
+    }
+    if (here >= 0) *hot = idx[here], *hot_u = ua + (g_ed_marks[idx[here]].at - from);
 }
 
-// The name of the marker under the mouse (ed_marks_block's *hot), in a pill in its colour under its icon on a block
-// that starts at y0, kept between lo and hi
-static void ed_mark_name(ImDrawList *dl, i32 hot, f32 x, f32 y0, f32 lo, f32 hi)
+// For uitest editor-marks: the open clip's markers made a game's, Kill a kill and the rest objectives, in their
+// events' colours
+static void ed_marks_as_game()
 {
-    if (hot < 0 || hot >= g_ed_mark_n) return;
-    const ClipMark &mk = g_ed_marks[hot];
-    u32 rgb = MARKER_COLOURS[mk.colour < COUNT(MARKER_COLOURS) ? mk.colour : 0].rgb;
+    for (i32 i = 0; i < g_ed_mark_n; i++) {
+        ClipMark &m = g_ed_marks[i];
+        bool kill = !strcmp(m.name, "Kill");
+        const char *detail = kill ? "event=kill" : "event=objective";
+        m.icon = evi_marker_icon(detail), m.rank = (u8)tl_mark_rank(detail);
+        m.colour = AM_EVENT_COLOURS[kill ? 0 : 5];
+    }
+}
+
+// The time pill on an editor's ruler: the time `u` on the axis, and with a marker hot (ed_marks_block), its name after
+// it, as the Timeline's ruler shows it. A uitest reads the last one (ed_pill_text).
+static char g_ed_pill[300];
+static const char *ed_pill_text() { return g_ed_pill; }
+static void ed_time_pill(ImDrawList *dl, f64 u, i32 mark, f32 x, f32 y, f32 lo, f32 hi)
+{
+    char when[300];
+    fmt_time(u, when, sizeof when, true);
+    if (mark >= 0 && mark < g_ed_mark_n) {
+        size_t l = strlen(when);
+        snprintf(when + l, sizeof when - l, "   %s", g_ed_marks[mark].name);
+    }
+    if (g_uit.on) str_set(g_ed_pill, when);
     ImGui::PushFont(g_font_small);
-    wa_pill(dl, x, y0 + kit_px(16), lo, hi, mk.name, col32(rgb, 0.9f), col32(0x000000));
+    wa_pill(dl, x, y, lo, hi, when, col32(COL_HOVER), col32(COL_TEXT));
     ImGui::PopFont();
 }
 
@@ -2442,18 +2478,20 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
     }
     // The clip's markers on its footage (ed_marks_block): on the in to the out, or on each joined piece where its
     // part of the file is, so they move with a trim or a move and one trimmed out isn't shown
+    i32 mark_hot = -1;
+    f64 mark_u = 0;
     {
-        i32 hot = -1;
-        f32 hot_x = 0, y1 = video_y + video_h;
+        f32 y1 = video_y + video_h;
         f64 pps = bw / span;
         dl->PushClipRect(ImVec2(bx0, video_y), ImVec2(bx1, y1), true);
         if (joined)
             for (i32 i = 0; i < np; i++)
-                ed_marks_block(dl, pc[i].from, pc[i].to, xu_of(pstart[i]), pps, video_y, y1, mx, my, over, &hot,
-                               &hot_x);
-        else ed_marks_block(dl, ed_in(), ed_out(), xu_of(ed_in()), pps, video_y, y1, mx, my, over, &hot, &hot_x);
+                ed_marks_block(dl, pc[i].from, pc[i].to, xu_of(pstart[i]), pstart[i], pps, video_y, y1, mx, my, over,
+                               &mark_hot, &mark_u);
+        else
+            ed_marks_block(dl, ed_in(), ed_out(), xu_of(ed_in()), ed_in(), pps, video_y, y1, mx, my, over, &mark_hot,
+                           &mark_u);
         dl->PopClipRect();
-        ed_mark_name(dl, hot, hot_x, video_y, bx0, bx1);
     }
     play_u = ed_play_u();
     f32 px = xu_of(play_u);
@@ -2467,11 +2505,8 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
     if (pill_u >= 0) {
         f32 x = xu_of(pill_u);
         if (idle) dl->AddLine(ImVec2(x, video_y), ImVec2(x, lanes_y1), col32(COL_TEXT, 0.3f));
-        char when[32];
-        fmt_time(pill_u, when, sizeof when, true);
-        ImGui::PushFont(g_font_small);
-        wa_pill(dl, x, ruler_y + kit_px(2), bx0, bx1, when, col32(COL_HOVER), col32(COL_TEXT));
-        ImGui::PopFont();
+        if (idle && mark_hot >= 0) ed_time_pill(dl, mark_u, mark_hot, xu_of(mark_u), ruler_y + kit_px(2), bx0, bx1);
+        else ed_time_pill(dl, pill_u, -1, x, ruler_y + kit_px(2), bx0, bx1);
     }
     dl->PopClipRect();
 }
@@ -2611,6 +2646,7 @@ static i32 clip_marks(const Path &video, ClipMark *out, i32 cap)
         m = {t / 1e6, 0, marks[i].colour};
         str_set(m.name, marks[i].note[0] ? marks[i].note : "Marker");
         m.icon = evi_marker_icon(marks[i].detail);
+        m.rank = (u8)tl_mark_rank(marks[i].detail);
     }
     static LayerSet set;
     if (layers_read(file, &set)) {
