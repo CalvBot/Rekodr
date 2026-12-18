@@ -2232,6 +2232,56 @@ static const UitStep UIT_EDITOR_MARKS[] = {
     {UIT_END},
 };
 
+// The editors closer to the Timeline (0705), on any clip: a zoom eases there over frames, a step at a time, as the
+// Timeline's view does, and lands where it was sent; Play glows around the playhead. Holds 8 s in Simple and in
+// Advanced for shots of the bands, the lane colours and the markers ("uitest: hold <what>").
+static void ed_view_zoom_mid(f64 factor); // editor.cpp
+static void ed_toggle();                  // editor.cpp
+static f32  play_pulse(i64 since_us);     // player.cpp
+static f64  g_uit_el_from, g_uit_el_to;
+static void uit_el_zoom()
+{
+    g_uit_el_from = g_app.editor.view_span;
+    ed_view_zoom_mid(0.5);
+    g_uit_el_to = g_uit_el_from * 0.5;
+    log_line("uitest: zoom in from a %.3f s view to %.3f s", g_uit_el_from, g_uit_el_to);
+}
+static void uit_el_zoom_step()
+{
+    f64 v = g_app.editor.view_span;
+    log_line("uitest: a frame later the view is %.3f s", v);
+    uit_check(v < g_uit_el_from - 1e-6 && v > g_uit_el_to + 1e-6, "a zoom eases: a frame later it's on its way");
+}
+static void uit_el_zoom_landed()
+{
+    f64 v = g_app.editor.view_span;
+    log_line("uitest: settled, the view is %.3f s", v);
+    uit_check(fabs(v - g_uit_el_to) < 1e-6, "the zoom lands where it was sent");
+}
+static void uit_el_pulse()
+{
+    f32 t = play_pulse(g_app.editor.player.pulse_us);
+    log_line("uitest: Play's glow %.2f of the way through", t);
+    uit_check(t >= 0 && t < 1, "Play glows around the playhead");
+}
+static void uit_el_hold_simple() { uit_em_hold("Simple, its bands and track colours"); }
+static void uit_el_hold_adv() { uit_em_hold("Advanced, its bands and track colours"); }
+static const UitStep UIT_EDITOR_LOOK[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Edit"), uit_settle(),
+    uit_wait(uit_editor_ready, "the editor shows the clip", 15000), uit_settle(),
+    uit_do(uit_el_zoom), uit_do(uit_el_zoom_step), uit_settle(1000), uit_do(uit_el_zoom_landed),
+    uit_do(ed_toggle), uit_do(uit_el_pulse), uit_settle(500), uit_do(ed_toggle), uit_settle(),
+    uit_do(uit_el_hold_simple), uit_wait(uit_em_held, "the hold for the Simple shot ends", 20000),
+    uit_do(uit_em_adv), uit_settle(),
+    uit_do(uit_el_zoom), uit_do(uit_el_zoom_step), uit_settle(1000), uit_do(uit_el_zoom_landed),
+    uit_do(uit_el_hold_adv), uit_wait(uit_em_held, "the hold for the Advanced shot ends", 20000),
+    {UIT_END},
+};
+
 static const UitStep UIT_EDITOR[] = {
     uit_do(uit_show_library),
     uit_wait(uit_library_ready, "the Library shows its cards", 20000),
@@ -3554,6 +3604,7 @@ static const struct {
     {"delete-undo", UIT_DELETE_UNDO},
     {"editor", UIT_EDITOR},
     {"editor-marks", UIT_EDITOR_MARKS},
+    {"editor-look", UIT_EDITOR_LOOK},
     {"save-panel", UIT_SAVE_PANEL},
     {"options", UIT_OPTIONS},
     {"share-logs", UIT_SHARE_LOGS},
