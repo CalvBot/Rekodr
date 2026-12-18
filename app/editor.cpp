@@ -724,6 +724,16 @@ static void mark_draw(ImDrawList *dl, f32 x, f32 base, u8 icon, u32 rgb, i32 sta
 static void mark_band(ImDrawList *dl, f32 xa, f32 xb, f32 base, u32 rgb, f32 s);
 static i32  tl_mark_rank(const char *detail);
 static void tl_marker_crowds(const i32 *ranks, i32 n, const f32 *x, f32 room, i16 *lead);
+// timeline.cpp: the alternating bands behind its tracks, which the editors draw behind theirs (ed_bands)
+static void tl_draw_bands(ImDrawList *dl, f32 x0, f32 x1, i64 start, f64 px_per_us, i64 off, f32 y0, f32 y1, f32 s);
+
+// The Timeline's bands behind an editor's track from y0 to y1, x0 to x1 showing the axis from `from` for `span`
+// seconds, stepping on the clip's own time
+static void ed_bands(ImDrawList *dl, f32 x0, f32 x1, f64 from, f64 span, f32 y0, f32 y1)
+{
+    if (span <= 0 || x1 <= x0) return;
+    tl_draw_bands(dl, x0, x1, (i64)(from * 1e6), (f64)(x1 - x0) / (span * 1e6), 0, y0, y1, kit_px(1));
+}
 // The open clip's markers (clip_marks), read when it opens: both timelines show them on the footage's blocks
 static ClipMark g_ed_marks[256];
 static i32      g_ed_mark_n;
@@ -2299,6 +2309,7 @@ static void ed_timeline(ImVec2 o, f32 w, f32 h)
         bool muted = s >= 0 && ed.edit.muted[s];
         dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(bx0 - gap, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersLeft);
         dl->AddRectFilled(ImVec2(bx0, y0), ImVec2(bx1, y1), col32(COL_PANEL), round, ImDrawFlags_RoundCornersRight);
+        ed_bands(dl, bx0, bx1 - round, from, span, y0, y1);
         u32 kind_col = s >= 0 ? kind_rgb(ed_track_kind(ed.item.info, s)) : 0;
         if (s >= 0) // the kind of track, as a strip down the gutter's left edge
             dl->AddRectFilled(ImVec2(o.x, y0), ImVec2(o.x + kit_px(3), y1), ed_rgba(kind_col, muted ? 70 : 220), round,
