@@ -5837,9 +5837,9 @@ TEST(test_discord_clip_tracks)
     T(voicestreams_user_name("111111111111111111", name, sizeof name) && !strcmp(name, "test_user"));
     T(!voicestreams_user_name("222222222222222222", name, sizeof name) && !name[0]);
     char found[96], where[MAX_PATH * 3];
-    T(voicestreams_exe_named("Test_user", found, sizeof found, where, sizeof where));
+    T(voicestreams_exe_named("Test_User", found, sizeof found, where, sizeof where));
     T(!strcmp(found, "discord-test_user-111111111111111111.exe") && strstr(where, "\\clips-on\\discord-test_user-"));
-    T(!voicestreams_exe_named("sam", found, sizeof found, where, sizeof where));
+    T(!voicestreams_exe_named("test", found, sizeof found, where, sizeof where));
 
     MediaInfo m = {};
     const char *raw[] = {"0:all", "111111111111111111:voice", "222222222222222222:voice", "0:application",
