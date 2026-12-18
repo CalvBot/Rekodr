@@ -2676,18 +2676,6 @@ static void xml_text(FILE *f, const char *s)
     }
 }
 
-// file://localhost/C:/Clips/a%20b.mp4, or file:///C:/... with `host` 0
-static void xml_pathurl(FILE *f, const char *path, bool host = true)
-{
-    fputs(host ? "file://localhost/" : "file:///", f);
-    for (const u8 *p = (const u8 *)path; *p; p++) {
-        u8 c = *p == '\\' ? '/' : *p;
-        bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("/-_.~:", c);
-        if (plain) fputc(c, f);
-        else fprintf(f, "%%%02X", c);
-    }
-}
-
 // A key of a curve as the XML has it: when, and whether the move from it to the next is eased (FCPCurve) or straight
 // (FCPLinear)
 struct XmlKey {
@@ -3060,7 +3048,9 @@ static bool edit_export_xml(const LibItem &item, const Path &path, const EditRec
         fputs("<file id=\"file-1\"><name>", f);
         xml_text(f, file_name);
         fputs("</name><pathurl>", f);
-        xml_pathurl(f, src);
+        char url[MAX_PATH * 9];
+        media_url(src, MU_FCP7, url, sizeof url);
+        fputs(url, f);
         fputs("</pathurl>", f);
         xml_rate(f, fps, ntsc);
         fprintf(f, "<duration>%lld</duration>\n<media><video><samplecharacteristics>", file_len);
@@ -3198,9 +3188,7 @@ static bool edit_export_otio(const LibItem &item, const Path &path, const EditRe
     if (!f) return false;
     char src[MAX_PATH * 3], url[MAX_PATH * 3 + 8], stem[MAX_PATH * 3];
     wide_to_utf8(path.s, src, sizeof src);
-    snprintf(url, sizeof url, "file:///%s", src);
-    for (char *p = url; *p; p++)
-        if (*p == '\\') *p = '/';
+    media_url(src, MU_OTIO, url, sizeof url);
     const char *slash = strrchr(src, '\\');
     str_set(stem, slash ? slash + 1 : src);
     if (strrchr(stem, '.')) *strrchr(stem, '.') = 0;

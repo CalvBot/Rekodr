@@ -115,6 +115,21 @@ TEST(test_window_title)
     T(!wcscmp(t, L"" APP_NAME L" " REKODR_VERSION L" dev"));
 }
 
+// Each export's media URL form, which the Projects rewrite matches as written
+TEST(test_media_url)
+{
+    char u[256];
+    const char *p = "C:\\Clips\\a b&c\xc3\xa9.mp4";
+    media_url(p, MU_FCP7, u, sizeof u);
+    T(!strcmp(u, "file://localhost/C:/Clips/a%20b%26c%C3%A9.mp4"));
+    media_url(p, MU_FCPXML, u, sizeof u);
+    T(!strcmp(u, "file:///C:/Clips/a%20b%26c%C3%A9.mp4"));
+    media_url(p, MU_OTIO, u, sizeof u);
+    T(!strcmp(u, "file:///C:/Clips/a b&c\xc3\xa9.mp4"));
+    media_url(p, MU_FCPXML, u, 22);
+    T(!strcmp(u, "file:///C:/Clips/a%20"));
+}
+
 // The game picker's rows, and which picks are custom games or may be told to the art service
 TEST(test_game_pick)
 {

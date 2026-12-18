@@ -10,6 +10,39 @@
 //   - the calling thread writes their packets to the file in time order.
 // So a save's video copy and its sound mix run side by side, and the save takes about as long as the slower one.
 
+// How an exported edit (editor.cpp) names its media, and how the Projects folder's rewrite finds it again
+enum MediaUrl {
+    MU_FCP7,   // file://localhost/C:/Clips/a%20b.mp4
+    MU_FCPXML, // file:///C:/Clips/a%20b.mp4
+    MU_OTIO,   // file:///C:/Clips/a b.mp4: slashes swapped, nothing encoded, as Resolve wants it
+};
+
+// `path` (UTF-8, \ or /) as a URL of kind `kind` in `out`. Percent-encoding writes upper-case hex. Cut short to fit
+// `cap`.
+static void media_url(const char *path, MediaUrl kind, char *out, i32 cap)
+{
+    const char *head = kind == MU_FCP7 ? "file://localhost/" : "file:///";
+    i32 n = 0;
+    auto put = [&](char c) {
+        if (n < cap - 1) out[n++] = c;
+    };
+    for (const char *h = head; *h; h++) put(*h);
+    for (const u8 *p = (const u8 *)path; *p; p++) {
+        u8 c = *p == '\\' ? '/' : *p;
+        bool plain = kind == MU_OTIO || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                     strchr("/-_.~:", c);
+        if (plain) {
+            put((char)c);
+            continue;
+        }
+        if (n + 3 >= cap) break;
+        put('%');
+        put("0123456789ABCDEF"[c >> 4]);
+        put("0123456789ABCDEF"[c & 15]);
+    }
+    if (cap > 0) out[n] = 0;
+}
+
 static const i64 MEDIA_NONE = INT64_MIN;
 static const i32 MEDIA_MAX_IN = 160, MEDIA_MAX_OUT = 140;
 
