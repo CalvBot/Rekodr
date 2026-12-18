@@ -3674,18 +3674,34 @@ struct PlayTestRun {
 };
 
 // Plays `l` from `from` to its end on the tests' clock, a 60th of a second at a time; its left channel into `keep`
-// (up to `keep_cap` samples) when given
-static PlayTestRun play_test_play(const PlayList &l, i64 from, f32 *keep = 0, i32 keep_cap = 0)
+// (up to `keep_cap` samples) when given. With `wobble_ms` it draws when the next picture is due instead, as the window
+// wakes for it, and each reading of the clock is off its line by up to that much either way, in a pattern that
+// repeats every 7 draws, as a sound device's readings are.
+static PlayTestRun play_test_play(const PlayList &l, i64 from, f32 *keep = 0, i32 keep_cap = 0, f64 wobble_ms = 0)
 {
     PlayTestRun r = {};
     Play *p = play_open(l, 0, true);
     if (!p) return r;
     play_seek(p, from);
-    static f32 pcm[800 * 2];
+    static f32 pcm[1600 * 2];
     i64 last = -1;
     f32 prev = 0;
     for (i32 step = 0; step < 60 * 120; step++) {
-        play_test_pull(p, pcm, 800);
+        i32 n = 800;
+        if (wobble_ms) { // up to the next picture's time
+            AcquireSRWLockShared(&p->lock);
+            if (p->q_n && p->slots[p->q[0]].gen == p->gen) {
+                f64 ahead = ((f64)p->slots[p->q[0]].t - play_time_at(p, p->written - PLAY_LOOK)) / p->rate;
+                n = ImClamp((i32)ceil(ahead / PLAY_US), 1, 1600);
+            }
+            ReleaseSRWLockShared(&p->lock);
+        }
+        play_test_pull(p, pcm, n);
+        if (wobble_ms) {
+            AcquireSRWLockExclusive(&p->lock);
+            p->clock_S += (i64)((step % 7 - 3) / 3.0 * wobble_ms * PLAY_RATE / 1000);
+            ReleaseSRWLockExclusive(&p->lock);
+        }
         bool ended = false;
         i64 pos = play_pos(p, &ended);
         if (ended) {
@@ -3705,7 +3721,7 @@ static PlayTestRun play_test_play(const PlayList &l, i64 from, f32 *keep = 0, i3
         }
         // The tone: no break, no hole (the first block holds the limiter's lookahead)
         f32 peak = 0;
-        for (i32 i = 0; i < 800; i++) {
+        for (i32 i = 0; i < n; i++) {
             f32 x = pcm[i * 2];
             if (fabsf(x) > peak) peak = fabsf(x);
             if (step && fabs((f64)x - prev) > 0.03) r.breaks++;
@@ -3759,6 +3775,13 @@ TEST(test_play_engine)
     T(r.worst_av_ms < 20);
     T(r.quiet_blocks == 0);
     T(r.breaks <= 1); // the gap's jump in the tone
+
+    // Drawn when each picture is due, with the clock's readings off its line by up to 3 ms either way: still every
+    // picture once, none skipped, and none repeated but the last, which stays up until the list ends
+    PlayTestRun wob = play_test_play(l, b->oldest_us, 0, 0, 3);
+    printf("play, the clock off by up to 3 ms: %d frames, %d repeats, %d skipped\n", wob.frames, wob.repeats,
+           wob.skips);
+    T(wob.ended && wob.frames >= 16 * 60 - 2 && wob.repeats <= 1 && wob.skips == 0);
 
     // Its gaps played, as the Timeline plays the buffer: the clock runs on through the 3 s with no video in real time
     // (the tone with it), then into the second run, and it ends at the list's end

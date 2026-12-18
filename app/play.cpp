@@ -312,6 +312,19 @@ struct PlayLimiter {
 
 struct PlayVideo; // the picture thread's own
 
+// The development log's line a second while playing (play_stats_draw): draws, pictures shown and passed over, how
+// many draws each picture stayed for, how late or early it came on, and how far the sound clock's readings strayed
+// from the line its last reading set. Under the Play's lock.
+struct PlayStats {
+    i64 since;             // the second's start (100 ns QPC units); 0: none yet
+    u32 draws, shown, passed;
+    u32 stay[4];           // pictures shown for 1, 2, 3, 4 or more draws
+    u32 run;               // draws the current picture has been shown for
+    f64 late_us, early_us; // the most a picture came on after its time, and before it
+    u32 reads;
+    f64 off_us;            // the most a clock reading was off the line from the one before
+};
+
 struct Play {
     SRWLOCK      lock;
     PlayList     list;
@@ -352,6 +365,7 @@ struct Play {
     u8             carry;              // how the picture thread goes on after seek carry_gen: 1 from the frames kept,
     u32            carry_gen;          // 2 decoding on to it with no seek; 0 a seek in the file
     u32            shown_n; // pictures shown, counted
+    PlayStats      stats;
     // The sound
     PlayLane       lanes[PLAY_LANES];
     i32            lane_n;
@@ -1398,6 +1412,12 @@ static DWORD WINAPI play_out_thread(void *arg)
             if (o.started) pos += (at - o.fake_qpc) * PLAY_RATE / 10000000;
         }
         AcquireSRWLockExclusive(&p->lock);
+        if (p->gen == gen && g_dev && p->clock_runs && o.started) {
+            f64 off = fabs((f64)(p->base_S + pos - PLAY_LOOK - p->clock_S) -
+                           (f64)(at - p->clock_at) * PLAY_RATE / 10000000) * PLAY_US;
+            p->stats.reads++;
+            if (off > p->stats.off_us) p->stats.off_us = off;
+        }
         if (p->gen == gen) {
             p->clock_S = p->base_S + pos - PLAY_LOOK;
             p->clock_at = at, p->clock_runs = o.started;
@@ -1697,21 +1717,53 @@ static f64 play_lead_locked(const Play *p)
     return left > 0 ? p->lead_us * left : 0;
 }
 
+// One draw while playing, into the second's stats (under the lock): `took` pictures came off the queue, the last of
+// them shown at list time `t` with the clock at `pos`. Fills `line` when a second is up.
+static void play_stats_draw(Play *p, i32 took, f64 t, f64 pos, char *line, i32 cap)
+{
+    PlayStats &st = p->stats;
+    i64 now = play_qpc100();
+    if (!st.since) st.since = now;
+    st.draws++;
+    if (took) {
+        if (st.run) st.stay[ImMin(st.run, 4u) - 1]++;
+        st.run = 1;
+        st.shown++;
+        st.passed += took - 1;
+        f64 d = (pos - t) / p->rate;
+        if (d > st.late_us) st.late_us = d;
+        if (-d > st.early_us) st.early_us = -d;
+    } else if (st.run) st.run++;
+    if (now - st.since < 10000000) return;
+    snprintf(line, cap, "play: in 1 s %u draws, %u pictures shown, %u passed over; shown for 1/2/3/4+ draws "
+             "%u/%u/%u/%u; on up to %.1f ms late, %.1f ms early; %u clock readings, off the line by up to %.2f ms",
+             st.draws, st.shown, st.passed, st.stay[0], st.stay[1], st.stay[2], st.stay[3], st.late_us / 1000,
+             st.early_us / 1000, st.reads, st.off_us / 1000);
+    u32 run = st.run;
+    st = {};
+    st.since = now, st.run = run;
+}
+
 static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_us = 0, bool keep = false)
 {
+    char line[320] = "";
     AcquireSRWLockExclusive(&p->lock);
     i64 S = play_heard(p);
     f64 pos = play_time_at(p, S) + play_lead_locked(p);
     bool moved = false;
+    i32 took = 0;
+    f64 took_t = 0;
     while (p->q_n) {
         PlaySlot &s = p->slots[p->q[0]];
         bool take = s.gen != p->gen ? false : s.t <= pos + PLAY_PICK_US || p->cur < 0 || p->cur_gen != p->gen;
         if (s.gen == p->gen && !take) break;
-        if (take) p->cur = p->q[0], p->cur_gen = s.gen, p->shown_n++;
+        if (take) p->cur = p->q[0], p->cur_gen = s.gen, p->shown_n++, took++, took_t = (f64)s.t;
         memmove(p->q, p->q + 1, sizeof(i32) * (p->q_n - 1));
         p->q_n--;
         moved = true;
     }
+    if (g_dev && p->running) play_stats_draw(p, took, took_t, pos, line, sizeof line);
+    else p->stats = {};
     if (due_us) *due_us = 0;
     if (due_us && p->running) { // the next picture's time; with none decoded yet, soon again
         f64 ahead = p->q_n ? (p->slots[p->q[0]].t - PLAY_PICK_US / 2 - pos) / p->rate : 5000;
@@ -1719,6 +1771,7 @@ static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_
     }
     i32 c = p->cur_gen == p->gen || keep ? p->cur : -1; // a picture from before a seek shows only if kept
     ReleaseSRWLockExclusive(&p->lock);
+    if (line[0]) log_line("%s", line);
     if (moved) SetEvent(p->v_wake);
     if (c < 0 || !p->ui1) return 0;
     PlaySlot &s = p->slots[c];
