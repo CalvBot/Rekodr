@@ -25,7 +25,7 @@ Rekodr is in beta: things may change between versions. Bugs, ideas and clips go 
 
 ## Install
 Run `rekodr-setup.exe`. It installs for your Windows account only, with no admin prompt, and starts with Windows.
-The installer isn't signed yet, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
+The installer isn't signed, so Windows SmartScreen may warn: click **More info**, then **Run anyway**.
 
 Rekodr updates itself. If a new version crashes in its first minute, it goes back to the one before. It needs
 Windows 10 or 11.
@@ -97,17 +97,6 @@ app\test.bat            # builds and runs the tests
 ```
 With `REKODR_HOME` set to a folder, Rekodr runs as a separate copy that keeps everything in that folder.
 `node streamdeck\pack.mjs` builds the Stream Deck plugin. [docs/SPEC.md](docs/SPEC.md) describes how Rekodr works.
-
-## Code signing policy
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
-
-- Committers and reviewers: Calvin
-- Approvers: Calvin
-
-Releases are built by GitHub Actions from this repository ([release.yml](.github/workflows/release.yml)), from a
-`v*` tag. Only those builds may be signed, each signing approved by hand; releases aren't signed yet.
-The privacy policy is [PRIVACY.md](PRIVACY.md).
 
 ## Licence
 Rekodr is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). FFmpeg's libraries

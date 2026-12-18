@@ -40,12 +40,10 @@ static void options_apply(u32 what)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Start with Windows: a "Rekodr" value under HKCU\...\Run, or the package's startup task when packaged (package.cpp).
-// The choice is the start_with_windows setting (on by default), so an uninstall that keeps the settings keeps it:
-// each start of the installed exe sets or deletes the Run value to match (startup_at_start). A package's task is
-// turned on at the first-run setup and is Windows' after that. Windows' own switch for the Run value
-// (StartupApproved, Task Manager's Disabled) is left alone, so it still wins. A test copy leaves the Run value and
-// the task alone and keeps the switch in g_startup_test_on.
+// Start with Windows: a "Rekodr" value under HKCU\...\Run. The choice is the start_with_windows setting (on by
+// default), so an uninstall that keeps the settings keeps it: each start of the installed exe sets or deletes the Run
+// value to match (startup_at_start). Windows' own switch for it (StartupApproved, Task Manager's Disabled) is left
+// alone, so it still wins. A test copy leaves the Run value alone and keeps the switch in g_startup_test_on.
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -66,14 +64,10 @@ static bool startup_read(wchar_t *out, i32 cap)
 
 static bool g_startup_test_on = true;
 
-// Whether this exe is the Run value, or the startup task is on.
+// Whether this exe is the Run value
 static bool startup_on()
 {
     if (is_test_copy()) return g_startup_test_on;
-    if (app_packaged()) {
-        i32 s = pkg_startup();
-        return s == PKG_STARTUP_ON || s == PKG_STARTUP_ON_BY_POLICY;
-    }
     wchar_t now[MAX_PATH + 8], cmd[MAX_PATH + 8];
     startup_command(cmd, COUNT(cmd));
     return startup_read(now, COUNT(now)) && !_wcsicmp(now, cmd);
@@ -87,11 +81,6 @@ static void startup_set(bool on)
         g_startup_test_on = on;
         log_line("start with Windows %s; a test copy leaves the Run key alone (it would %s HKCU\\%ls\\rekodr%s%ls)",
                  on ? "on" : "off", on ? "set" : "delete", RUN_KEY, on ? " = " : "", on ? cmd : L"");
-        return;
-    }
-    if (app_packaged()) {
-        i32 s = pkg_startup(true, on);
-        log_line("start with Windows %s: the startup task is %d", on ? "on" : "off", s);
         return;
     }
     HKEY key = 0;
@@ -108,15 +97,11 @@ static void startup_set(bool on)
     else log_line("start with Windows: updating the Run key failed (%d)", (int)r);
 }
 
-// At each start: the installed exe's Run value follows start_with_windows; a package's task is turned on at the
-// first-run setup (a new install, or after Reset all settings). A copy run from anywhere else is left alone.
-static void startup_at_start(const Config &c, bool self_installed, bool packaged)
+// At each start: the installed exe's Run value follows start_with_windows. A copy run from anywhere else is left
+// alone.
+static void startup_at_start(const Config &c, bool self_installed)
 {
-    if (packaged) {
-        if (!c.setup_done) startup_set(true);
-    } else if (self_installed && startup_on() != c.start_with_windows) {
-        startup_set(c.start_with_windows);
-    }
+    if (self_installed && startup_on() != c.start_with_windows) startup_set(c.start_with_windows);
 }
 
 // The player's choice, from the first-run setup or Options: kept in the settings and applied now
@@ -7547,41 +7532,25 @@ static void opt_general_startup()
         g_opt_show_startup = false;
     }
     opt_section("STARTUP");
-    // The Run value, or the startup task's state when packaged, is read when this section comes into view and after
-    // the switch is turned, not every frame.
+    // The Run value is read when this section comes into view and after the switch is turned, not every frame.
     static wchar_t now_value[MAX_PATH + 8];
     static bool set;
-    static i32 task;
     static i32 read_frame;
-    bool packaged = app_packaged() && !is_test_copy();
     wchar_t cmd[MAX_PATH + 8];
     i32 frame_now = ImGui::GetFrameCount();
-    if (!read_frame || frame_now - read_frame > 1) {
-        if (packaged) task = pkg_startup();
-        else set = startup_read(now_value, COUNT(now_value));
-    }
+    if (!read_frame || frame_now - read_frame > 1) set = startup_read(now_value, COUNT(now_value));
     read_frame = frame_now;
     startup_command(cmd, COUNT(cmd));
     if (!g_app.options.startup_logged) {
-        if (packaged) log_line("start with Windows: the startup task is %d", task);
-        else log_line("start with Windows: the Run value is %ls; on, it would be %ls", set ? now_value : L"not set", cmd);
+        log_line("start with Windows: the Run value is %ls; on, it would be %ls", set ? now_value : L"not set", cmd);
         g_app.options.startup_logged = true;
     }
     char u[MAX_PATH * 3];
     wide_to_utf8(now_value, u, sizeof u);
     const char *runs = !set ? "Nothing runs at sign-in now" : !_wcsicmp(now_value, cmd) ? "This " APP_NAME " runs at sign-in" : u;
-    // On is this exe in the Run list (the installer puts it there), or the startup task on; nothing else keeps it.
+    // On is this exe in the Run list (the installer puts it there); nothing else keeps it.
     bool on = set && !_wcsicmp(now_value, cmd), locked = is_test_copy();
     if (is_test_copy()) runs = "Test copy: the Run list is left alone";
-    else if (packaged) {
-        on = task == PKG_STARTUP_ON || task == PKG_STARTUP_ON_BY_POLICY;
-        // turned off in Windows' Startup apps, or by policy: only Windows can turn it on again
-        locked = task == PKG_STARTUP_OFF_BY_USER || task >= PKG_STARTUP_OFF_BY_POLICY || task == PKG_STARTUP_UNKNOWN;
-        runs = task == PKG_STARTUP_OFF_BY_USER ? "Turned off in Windows' Startup apps. Turn it on there"
-               : task >= PKG_STARTUP_OFF_BY_POLICY ? "Set by your organisation"
-               : task == PKG_STARTUP_UNKNOWN ? "Windows didn't say"
-               : on ? APP_NAME " runs at sign-in" : "Nothing runs at sign-in now";
-    }
     opt_card_begin();
     ImGui::BeginDisabled(locked);
     if (opt_row_toggle("Start with Windows", runs, "##startup", &on)) {
@@ -7945,8 +7914,8 @@ static void opt_general_about(Config &c)
     opt_row_begin(APP_NAME " " REKODR_VERSION,
                   UPDATE_RELEASE_BUILD ? "Built " __DATE__ : "Dev build, " __DATE__ ". It doesn't update itself", 0);
     opt_row_end();
-    // a package is updated by Windows, a dev build not at all
-    if (!app_packaged() && UPDATE_RELEASE_BUILD && opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
+    // a dev build isn't updated
+    if (UPDATE_RELEASE_BUILD && opt_row_toggle("Update by itself", "Fetches new versions and checks they're signed. You choose when to restart",
                                           "##autoupdate", &c.auto_update)) {
         log_line("options: update by itself %s", c.auto_update ? "on" : "off");
         if (c.auto_update) update_start();

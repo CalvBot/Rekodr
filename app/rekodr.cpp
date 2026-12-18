@@ -30,8 +30,6 @@
 #include <windows.media.ocr.h>
 #include <windows.graphics.imaging.h>
 #include <windows.globalization.h>
-#include <windows.applicationmodel.h>
-#include <appmodel.h>
 #include <memorybuffer.h>
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -108,7 +106,6 @@ void imgui_debug_print(const char *fmt, ...)
 #include "http.cpp"
 #include "keep.cpp"
 #include "config.cpp"
-#include "package.cpp"
 #include "micfx.cpp"
 #include "sounds.cpp"
 #include "diag.cpp"

@@ -9460,14 +9460,6 @@ TEST(test_news)
     T(news_parse(notes, (i32)strlen(notes), "", l, 2) == 2);
 }
 
-// Not packaged (tests.exe is a plain exe): the startup task can't be asked, and that is told without a wait
-TEST(test_package)
-{
-    T(!app_packaged());
-    u64 t0 = GetTickCount64();
-    T(pkg_startup() == PKG_STARTUP_UNKNOWN && GetTickCount64() - t0 < 9000);
-}
-
 // The quality warning: what's too much for the encoder, the monitor or the disk, and what keeps up
 // The picture watch: a first sample is no change, a repeated one neither, a new one is
 TEST(test_screen_watch)
@@ -16756,8 +16748,7 @@ TEST(test_settings_search)
 
 // Only the setup's file name installs: an installed or updated copy is rekodr.exe and starts as the program
 // Each start of the installed exe sets Start with Windows from the setting, also with the setup done (a reinstall
-// over settings an uninstall kept); it's on in new settings. A package's is turned on at the first-run setup only,
-// and a copy that isn't installed is left as it is.
+// over settings an uninstall kept); it's on in new settings. A copy that isn't installed is left as it is.
 TEST(test_startup_at_start)
 {
     bool was = g_startup_test_on;
@@ -16768,19 +16759,14 @@ TEST(test_startup_at_start)
     T(c.start_with_windows);
     c.setup_done = true;
     g_startup_test_on = false;
-    startup_at_start(c, true, false);
+    startup_at_start(c, true);
     T(g_startup_test_on);
     c.start_with_windows = false;
-    startup_at_start(c, true, false);
+    startup_at_start(c, true);
     T(!g_startup_test_on);
     c.start_with_windows = true;
-    startup_at_start(c, false, false);
+    startup_at_start(c, false);
     T(!g_startup_test_on);
-    startup_at_start(c, false, true); // a package with its setup done: Windows' to say
-    T(!g_startup_test_on);
-    c.setup_done = false;
-    startup_at_start(c, false, true);
-    T(g_startup_test_on);
     g_startup_test_on = was;
 }
 

@@ -82,7 +82,7 @@ static bool install_is_self()
 // and, per version, a folder named after it (Programs\Rekodr\0.3.1\) with those files: an install or an update
 // unpacks the payload there and puts the whole setup in place as rekodr.exe, so the exe's path (the Run value, the
 // Start menu shortcut, the Apps entry) never changes. The exe loads FFmpeg (delay-loaded) and rekodr_df.dll from its
-// version's folder, or from beside it when there is none (app\build, a package).
+// version's folder, or from beside it when there is none (app\build).
 //
 // The payload, little-endian, after the image:
 //   per file: u32 name bytes, the name (relative, \ or /), u64 size, u64 stored bytes, then the stored bytes:
@@ -1680,13 +1680,9 @@ static bool install_is_setup_exe()
 }
 
 // For main: runs "install", "uninstall" (and the setup exe with no command) and "reset-settings". True if it was one
-// of them, and `*code` is then the exit code. Packaged, install and uninstall are Windows' and are refused.
+// of them, and `*code` is then the exit code.
 static bool install_command(const char *command, const wchar_t *msg_class, ULONG_PTR copydata_command, i32 *code)
 {
-    if (app_packaged() && (!strcmp(command, "install") || !strcmp(command, "uninstall"))) {
-        *code = 1;
-        return true;
-    }
     bool setup = !command[0] && install_is_setup_exe();
     bool reset = !strcmp(command, "reset-settings");
     if (setup || reset || !strcmp(command, "install") || !strcmp(command, "uninstall")) {

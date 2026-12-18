@@ -126,8 +126,8 @@ static Path streamdeck_plugin_dest()
     return p;
 }
 
-// The plugin that comes with rekodr: streamdeck\ in the exe's version folder (installed), next to the exe (a
-// package), or in the source tree (app\build\rekodr.exe).
+// The plugin that comes with rekodr: streamdeck\ in the exe's version folder (installed), next to the exe, or in the
+// source tree (app\build\rekodr.exe).
 static bool streamdeck_plugin_source(Path *out)
 {
     wchar_t exe[MAX_PATH];
