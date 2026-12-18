@@ -1383,10 +1383,10 @@ static void sup_gap_keep(const Path &buffer)
         DeleteFileW(p.s);
         return;
     }
-    FILE *f = _wfopen(p.s, L"wb");
+    FILE *f = file_new(p);
     if (!f) return;
     fprintf(f, "%lld\t%s\t%s\n", (long long)g_sup.gap_from_us, g_sup.gap_after, g_sup.gap_why);
-    fclose(f);
+    file_new_done(f, p);
 }
 
 static void sup_gap_load()

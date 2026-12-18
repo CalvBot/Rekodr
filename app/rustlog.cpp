@@ -459,11 +459,11 @@ static void rust_ours_save()
         DeleteFileW(p.s);
         return;
     }
-    FILE *f = _wfopen(p.s, L"wb");
+    FILE *f = file_new(p);
     if (!f) return;
     for (i32 i = 0; i < RUST_BIND_COUNT; i++)
         if (g_rust_ours & (1u << i)) fprintf(f, "%s\n", RUST_BIND_WORDS[i]);
-    fclose(f);
+    file_new_done(f, p);
 }
 
 // Whether RustClient.exe runs.

@@ -112,13 +112,14 @@ static void bm_known_remove(const Path &dir)
 
 static void bm_state_write(const Path &from, const Path &to)
 {
-    FILE *f = _wfopen(bm_state_file().s, L"wb");
+    Path file = bm_state_file();
+    FILE *f = file_new(file);
     if (!f) return;
     char a[MAX_PATH * 3], b[MAX_PATH * 3];
     wide_to_utf8(from.s, a, sizeof a);
     wide_to_utf8(to.s, b, sizeof b);
     fprintf(f, "%s\n%s\n", a, b);
-    fclose(f);
+    file_new_done(f, file);
 }
 
 static bool bm_state_read(Path *from, Path *to)

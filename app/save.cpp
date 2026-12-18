@@ -4583,17 +4583,15 @@ static const i64 SAVED_KEEP_US = 30LL * 86400 * 1000000;
 static void saved_write_all()
 {
     const Saving &sv = g_app.saving;
-    FILE *f = _wfopen(path_join(g_app.paths.local_dir, L"saved.tsv").s, L"wb");
-    if (!f) {
-        log_line("saving: couldn't write saved.tsv (%d)", errno);
-        return;
-    }
+    Path file = path_join(g_app.paths.local_dir, L"saved.tsv");
+    FILE *f = file_new(file);
+    if (!f) return;
     for (i32 i = 0; i < sv.saved_count; i++) {
         const SavedRange &r = sv.saved[i];
         fprintf(f, "%lld\t%lld\t%s\t%s\n", (long long)r.from_us, (long long)r.to_us,
                 r.kind == SAVE_SESSION ? "session" : "clip", r.path);
     }
-    fclose(f);
+    file_new_done(f, file);
 }
 
 static void saved_load()

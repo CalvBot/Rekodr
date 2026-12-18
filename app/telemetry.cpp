@@ -146,11 +146,12 @@ static void report_recent_add(const char *id, const char *kind, bool toast = tru
     str_set(r.kind, kind);
     r.at = tel_unix_now();
     g_reports.count = n + 1;
-    if (FILE *f = _wfopen(report_recent_file().s, L"wb")) {
+    Path file = report_recent_file();
+    if (FILE *f = file_new(file)) {
         for (i32 i = 0; i < g_reports.count; i++)
             fprintf(f, "%s\t%s\t%lld\n", g_reports.items[i].id, g_reports.items[i].kind,
                     (long long)g_reports.items[i].at);
-        fclose(f);
+        file_new_done(f, file);
     }
     if (toast) {
         str_set(g_reports.toast, id);
@@ -243,7 +244,7 @@ static Path tel_file() { return path_join(g_app.paths.local_dir, L"stats.txt"); 
 static void tel_save()
 {
     Path p = tel_file();
-    FILE *f = _wfopen(p.s, L"wb");
+    FILE *f = file_new(p);
     if (!f) return;
     const StatCounts &c = g_tel.counts;
     fprintf(f, "sent = %lld\nclips = %d\nsaves = %d\nshares = %d\nlinks = %d\nstrain = %d\n", g_tel.sent, c.clips,
@@ -252,7 +253,7 @@ static void tel_save()
             (unsigned long long)g_tel.settings_hash);
     for (i32 i = 0; i < g_tel.game_count; i++)
         fprintf(f, "game = %s %d %d\n", g_tel.games[i].key, g_tel.games[i].secs, g_tel.games[i].clips);
-    fclose(f);
+    file_new_done(f, p);
 }
 
 static void tel_load()
@@ -823,9 +824,10 @@ static void crash_tick(i64 now)
         g_crash.thread = 0;
         if (busy == 2) {
             g_crash.sent = now;
-            if (FILE *f = _wfopen(crash_file().s, L"wb")) {
+            Path file = crash_file();
+            if (FILE *f = file_new(file)) {
                 fprintf(f, "sent = %lld\n", (long long)now);
-                fclose(f);
+                file_new_done(f, file);
             }
         } else g_crash.next_try = now + 3600;
         InterlockedExchange(&g_crash.busy, 0);

@@ -90,7 +90,7 @@ static i64 perf_unix_now()
 static void perf_save_locked()
 {
     Path p = perf_file();
-    FILE *f = _wfopen(p.s, L"wb");
+    FILE *f = file_new(p);
     if (!f) return;
     const PerfState &s = g_perf.s;
     fprintf(f, "reports_since = %lld\n", s.reports_since);
@@ -101,7 +101,7 @@ static void perf_save_locked()
         for (i32 i = 0; i < s.n[k]; i++) fprintf(f, " %d", s.v[k][i]);
         fprintf(f, "\n");
     }
-    fclose(f);
+    file_new_done(f, p);
 }
 
 static void perf_load_locked()

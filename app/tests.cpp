@@ -7174,6 +7174,15 @@ TEST(test_capmem)
     capmem_load(&l, file);
     T(l.n == 2 && !strcmp(l.e[0].exe.s, "game.exe") && !strcmp(l.e[0].build, "26200") && l.e[0].tried == 10 &&
       !strcmp(l.e[1].exe.s, "b.exe") && l.e[1].tried == 5000);
+    // a save that can't finish leaves the old file
+    CreateDirectoryW(file_new_tmp(file).s, 0);
+    static CapMem more;
+    more = m;
+    capmem_bad(&more, "c.exe", "26100", 6000);
+    capmem_save(more, file);
+    capmem_load(&l, file);
+    T(l.n == 2);
+    RemoveDirectoryW(file_new_tmp(file).s);
     DeleteFileW(file.s);
     capmem_load(&l, file);
     T(l.n == 0); // no file: nothing listed
@@ -12129,6 +12138,21 @@ TEST(test_lib_side_files)
     lib_tags_put(0x1234, "", "");
     DeleteFileW(comments.s);
     DeleteFileW(tags.s);
+    // custom_games.txt the same way: written whole, and a write that can't finish leaves the old one
+    Path custom = path_join(g_app.paths.config_dir, L"custom_games.txt");
+    game_set_custom("Rekodr Test Game", true);
+    char *text = read_file(custom.s, 0);
+    T(text && strstr(text, "Rekodr Test Game\r\n"));
+    T(GetFileAttributesW(file_new_tmp(custom).s) == INVALID_FILE_ATTRIBUTES);
+    free(text);
+    CreateDirectoryW(file_new_tmp(custom).s, 0);
+    game_set_custom("Rekodr Test Game", false);
+    text = read_file(custom.s, 0);
+    T(text && strstr(text, "Rekodr Test Game\r\n"));
+    free(text);
+    RemoveDirectoryW(file_new_tmp(custom).s);
+    T(!game_is_custom("Rekodr Test Game"));
+    DeleteFileW(custom.s);
     RemoveDirectoryW(g_app.paths.config_dir.s);
     g_app.paths = keep;
 }

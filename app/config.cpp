@@ -1611,11 +1611,12 @@ static Path config_kept_path(const Paths &paths)
 
 static bool config_kept_write(const Config &c, const Paths &paths)
 {
-    FILE *f = _wfopen(config_kept_path(paths).s, L"wb");
+    Path file = config_kept_path(paths);
+    FILE *f = file_new(file);
     if (!f) return false;
     fprintf(f, "send_stats = %s\nsend_crashes = %s\n", c.send_stats ? "true" : "false",
             c.send_crashes ? "true" : "false");
-    return fclose(f) == 0;
+    return file_new_done(f, file);
 }
 
 // Sets c's privacy choices from kept.txt, if there is one, and with `take` deletes it. Returns whether there was.

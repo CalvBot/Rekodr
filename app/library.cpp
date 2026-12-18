@@ -2054,7 +2054,7 @@ static bool lib_keyed_write(const wchar_t *file, const u64 *keys, const char *co
         fclose(f);
     }
     old[n] = 0;
-    FILE *f = _wfopen(path.s, L"wb");
+    FILE *f = file_new(path);
     if (!f) {
         lib_message(true, "Couldn't save that for %s", n_keys == 1 ? names[0] : "them");
         return false;
@@ -2071,9 +2071,10 @@ static bool lib_keyed_write(const wchar_t *file, const u64 *keys, const char *co
     }
     if (*t)
         for (i32 i = 0; i < n_keys; i++) fprintf(f, "%llx | %s | %s\r\n", (unsigned long long)keys[i], t, names[i]);
-    fclose(f);
+    bool ok = file_new_done(f, path);
+    if (!ok) lib_message(true, "Couldn't save that for %s", n_keys == 1 ? names[0] : "them");
     library_rescan();
-    return true;
+    return ok;
 }
 
 // Gives a clip or session a game by hand.

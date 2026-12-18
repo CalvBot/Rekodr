@@ -413,9 +413,10 @@ static bool update_rollback()
     MoveFileExW(bad.s, old.s, MOVEFILE_REPLACE_EXISTING); // the next start deletes it
     Path dir = path_join(g_app.paths.local_dir, L"update");
     SHCreateDirectoryExW(0, dir.s, 0);
-    if (FILE *f = _wfopen(path_join(dir, L"skip.txt").s, L"w")) {
+    Path skip = path_join(dir, L"skip.txt");
+    if (FILE *f = file_new(skip)) {
         fprintf(f, "%s\n", REKODR_VERSION);
-        fclose(f);
+        file_new_done(f, skip);
     }
     log_line("update: %s crashed in its first minute; the exe it replaced is back", REKODR_VERSION);
     return true;

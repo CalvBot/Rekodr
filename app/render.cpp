@@ -125,10 +125,10 @@ static bool render_note_read(const LibItem &it, RenderNote *n)
 static void render_note_write(const LibItem &it, const RenderNote &n)
 {
     Path p = lib_render_note_path(it);
-    FILE *f = _wfopen(p.s, L"wb");
+    FILE *f = file_new(p);
     if (!f) return;
     fprintf(f, "edit_time = %lld\nedit_hash = %llx\n", n.edit_mtime_us, n.edit_hash);
-    fclose(f);
+    file_new_done(f, p);
 }
 
 // The edit file's time and the hash of its bytes; false when there's none.

@@ -197,10 +197,11 @@ static void charge_file_read(ChargeFile *f)
 }
 static void charge_file_write(const ChargeFile &f)
 {
-    if (FILE *fp = _wfopen(charge_file().s, L"wb")) {
+    Path file = charge_file();
+    if (FILE *fp = file_new(file)) {
         fprintf(fp, "salt = %s\n", f.salt);
         for (i32 i = 0; i < f.n; i++) fprintf(fp, "sent = %lld %lld\n", f.stops[i], f.sent[i]);
-        fclose(fp);
+        file_new_done(fp, file);
     }
 }
 

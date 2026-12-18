@@ -118,10 +118,10 @@ static void seen_push(SeenEntry *s, i32 *n, i32 max, u64 key, i64 t_us)
 
 static void seen_write(const Path &file, const SeenEntry *s, i32 n)
 {
-    FILE *f = _wfopen(file.s, L"wb");
+    FILE *f = file_new(file);
     if (!f) return;
     for (i32 i = 0; i < n; i++) fprintf(f, "%016llx\t%lld\n", s[i].key, s[i].t_us);
-    fclose(f);
+    file_new_done(f, file);
 }
 
 // A marker at `t` (microseconds) to the recorder's thread, for the games read after the fact (replays, Rust, Tarkov).
@@ -1491,9 +1491,9 @@ static bool am_tf2_cfg(const wchar_t *tf, bool on)
     for (i32 i = 0; i < n; i++) empty &= out[i] == ' ' || out[i] == '\t' || out[i] == '\r' || out[i] == '\n';
     if (empty) {
         DeleteFileW(cfg.s);
-    } else if (FILE *f = _wfopen(cfg.s, L"wb")) {
+    } else if (FILE *f = file_new(cfg)) {
         fwrite(out, 1, n, f);
-        fclose(f);
+        file_new_done(f, cfg);
     }
     log_line("markers: Team Fortress 2's autoexec.cfg %s%s", on ? "has Rekodr's line" : "no longer has Rekodr's line", am_where());
     return true;
@@ -1590,10 +1590,9 @@ static u16 am_rl_cfg(const wchar_t *dir, bool on)
         if (on || ours) {
             i32 n = rl_ini(text ? text : "", on, out, sizeof out);
             if (!(text && n == size && !memcmp(text, out, n)) && (text || on)) {
-                if (FILE *f = _wfopen(files[i].s, L"wb")) {
+                if (FILE *f = file_new(files[i])) {
                     fwrite(out, 1, n, f);
-                    fclose(f);
-                    changed = true;
+                    changed = file_new_done(f, files[i]) || changed;
                 }
             }
             if (i == nf - 1) port = rl_port(out);
@@ -1677,7 +1676,7 @@ static void am_hs_cfg(bool on)
         bool empty = true;
         for (i32 i = 0; i < n; i++) empty &= out[i] == ' ' || out[i] == '\t' || out[i] == '\r' || out[i] == '\n';
         if (empty) DeleteFileW(cfg.s);
-        else if (FILE *f = _wfopen(cfg.s, L"wb")) fwrite(out, 1, n, f), fclose(f);
+        else if (FILE *f = file_new(cfg)) fwrite(out, 1, n, f), file_new_done(f, cfg);
     }
     if (on && !same && !ours) {
         if (FILE *f = _wfopen(flag.s, L"wb")) fclose(f);
@@ -2496,13 +2495,13 @@ static bool am_gsi_cfg(const AmGsi &g, bool on)
         fclose(f);
     }
     if (old_n == (size_t)n && !memcmp(old, text, (size_t)n)) return true;
-    FILE *f = _wfopen(cfg.s, L"wb");
+    FILE *f = file_new(cfg);
     if (!f) {
         log_line("markers: couldn't write %s's cfg file (%d)", name, (int)GetLastError());
         return true;
     }
     fwrite(text, 1, (size_t)n, f);
-    fclose(f);
+    if (!file_new_done(f, cfg)) return true;
     log_line("markers: %s's cfg file written; the game reads it when it starts%s", name, am_where());
     return true;
 }

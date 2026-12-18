@@ -301,7 +301,7 @@ static i64 backup_ledger_read(BackupList *l, i64 now)
 static void backup_ledger_write(const BackupList &l)
 {
     Path file = path_join(g_backup.to, BACKUP_LEDGER);
-    FILE *f = _wfopen(file.s, L"wb");
+    FILE *f = file_new(file);
     if (!f) {
         backup_fail("%ls couldn't be written (%d)", BACKUP_LEDGER, (int)GetLastError());
         return;
@@ -313,7 +313,7 @@ static void backup_ledger_write(const BackupList &l)
         wide_to_utf8(e.rel, rel, sizeof rel);
         fprintf(f, "%lld %s\n", (long long)e.gone_since, rel);
     }
-    fclose(f);
+    if (!file_new_done(f, file)) backup_fail("%ls couldn't be written (%d)", BACKUP_LEDGER, (int)GetLastError());
 }
 
 // The free space where the backup folder is, or would be made

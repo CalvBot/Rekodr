@@ -752,12 +752,13 @@ static void ek_done_load(const Path &local_dir, EkDone *d)
 static void ek_done_write(const Path &local_dir, EkDone *d)
 {
     i64 old = now_us() - EK_KEEP;
-    FILE *f = _wfopen(path_join(local_dir, L"eftkills.tsv").s, L"wb");
+    Path file = path_join(local_dir, L"eftkills.tsv");
+    FILE *f = file_new(file);
     if (!f) return;
     fprintf(f, "marks\t%lld\n", d->marks_us);
     for (i32 i = 0; i < d->raid_count; i++)
         if (d->raids[i] >= old) fprintf(f, "raid\t%lld\n", d->raids[i]);
-    fclose(f);
+    file_new_done(f, file);
 }
 
 static bool ek_done_has(const EkDone &d, i64 spawn)

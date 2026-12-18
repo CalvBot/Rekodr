@@ -2290,10 +2290,10 @@ static void game_set_custom(const char *name, bool custom)
             g_custom_games.count--;
         }
         if (g_app.paths.config_dir.s[0]) {
-            FILE *f = _wfopen(path_join(g_app.paths.config_dir, L"custom_games.txt").s, L"wb");
-            if (f) {
+            Path file = path_join(g_app.paths.config_dir, L"custom_games.txt");
+            if (FILE *f = file_new(file)) {
                 for (i32 i = 0; i < g_custom_games.count; i++) fprintf(f, "%s\r\n", g_custom_games.names[i]);
-                fclose(f);
+                file_new_done(f, file);
             }
         }
     }
