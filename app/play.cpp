@@ -16,8 +16,8 @@
 //   (test_silent), a timer stands in. A test copy with REKODR_SOUND=1 writes silence unless the user started Play
 //   and its window is in front.
 // The list's time at each output sample is kept as anchors: a jump or a gap in the video lane starts a new one.
-// A picture shows once the clock has reached its time (play_picture); late ones are passed over, so the sound never
-// waits for the picture.
+// A picture shows once the clock is within PLAY_PICK_US of its time (play_picture); late ones are passed over,
+// so the sound never waits for the picture.
 //
 // Stopped, a Play parks at the playhead: the frames there and after decoded, each lane's next sound decoded, the
 // device open. Play then only starts the clock, and wakes the output at once. Its next picture shows straight away:
@@ -35,6 +35,11 @@ static const i32 PLAY_RAMP = PLAY_RATE / 100; // a gain change eases over 10 ms
 static const i64 PLAY_GAP_US = 50000;        // video clips further apart than this are a gap, skipped
 static const f64 PLAY_LEAD_MAX_US = 50000;   // Play's next picture is shown early by at most this
 static const f64 PLAY_LEAD_EASE_US = 250000; // and the picture's lead eases back to none over this
+// A picture is taken once the clock is this close to its time, and the window is woken half of it before its time.
+// The window then draws in the middle of the span where the picture is taken, not on its edge: the clock it reads
+// moves in the sound device's steps, and a draw on the edge that just missed the picture would show the one before
+// for another refresh and then skip ahead.
+static const f64 PLAY_PICK_US = 4000;
 
 // ---------------------------------------------------------------------------------------------------------------
 // The play list
@@ -1700,7 +1705,7 @@ static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_
     bool moved = false;
     while (p->q_n) {
         PlaySlot &s = p->slots[p->q[0]];
-        bool take = s.gen != p->gen ? false : s.t <= pos + 500 || p->cur < 0 || p->cur_gen != p->gen;
+        bool take = s.gen != p->gen ? false : s.t <= pos + PLAY_PICK_US || p->cur < 0 || p->cur_gen != p->gen;
         if (s.gen == p->gen && !take) break;
         if (take) p->cur = p->q[0], p->cur_gen = s.gen, p->shown_n++;
         memmove(p->q, p->q + 1, sizeof(i32) * (p->q_n - 1));
@@ -1709,7 +1714,7 @@ static ID3D11ShaderResourceView *play_picture(Play *p, i32 *w, i32 *h, i64 *due_
     }
     if (due_us) *due_us = 0;
     if (due_us && p->running) { // the next picture's time; with none decoded yet, soon again
-        f64 ahead = p->q_n ? (p->slots[p->q[0]].t - pos) / p->rate : 5000;
+        f64 ahead = p->q_n ? (p->slots[p->q[0]].t - PLAY_PICK_US / 2 - pos) / p->rate : 5000;
         *due_us = now_us() + (ahead > 0 ? (i64)ahead : 0);
     }
     i32 c = p->cur_gen == p->gen || keep ? p->cur : -1; // a picture from before a seek shows only if kept
@@ -1830,7 +1835,7 @@ static i64 play_test_shown(Play *p)
         f64 pos = play_time_at(p, play_heard(p));
         bool ok = p->v_end_gen == p->gen;
         for (i32 i = 0; i < p->q_n && !ok; i++)
-            ok = p->slots[p->q[i]].gen == p->gen && p->slots[p->q[i]].t > pos + 500;
+            ok = p->slots[p->q[i]].gen == p->gen && p->slots[p->q[i]].t > pos + PLAY_PICK_US;
         ok = ok || (p->q_n == PLAY_SLOTS - (p->cur >= 0));
         ReleaseSRWLockShared(&p->lock);
         if (ok) break;
