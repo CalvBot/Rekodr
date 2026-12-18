@@ -6397,6 +6397,31 @@ TEST(test_log_queue)
     DeleteFileW(path);
 }
 
+// A log that grows past LOG_ROLL_BYTES while running becomes <name>.old.log, and the next line starts a new one
+TEST(test_log_roll)
+{
+    wchar_t temp[MAX_PATH], path[MAX_PATH], old[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    swprintf(path, MAX_PATH, L"%srekodr-tests-roll-%lu.log", temp, GetCurrentProcessId());
+    swprintf(old, MAX_PATH, L"%srekodr-tests-roll-%lu.old.log", temp, GetCurrentProcessId());
+    DeleteFileW(old);
+    FILE *f = _wfopen(path, L"wb");
+    static char junk[1 << 20];
+    memset(junk, 'x', sizeof junk);
+    for (i32 i = 0; f && i <= LOG_ROLL_BYTES / (i64)sizeof junk; i++) fwrite(junk, 1, sizeof junk, f);
+    if (f) fclose(f);
+    wcscpy_s(g_log_path, path);
+    log_line("past the limit");
+    log_flush();
+    T(bm_size_of(old) > LOG_ROLL_BYTES && !path_is_file(path));
+    log_line("a new log");
+    log_flush();
+    g_log_path[0] = 0;
+    T(bm_size_of(path) > 0 && bm_size_of(path) < 1000);
+    DeleteFileW(path);
+    DeleteFileW(old);
+}
+
 // A setting changed reaches the normal log with its new value, a hotkey taken away as removed; every secret
 // (setup_secret) only as changed or removed, never its value; the first save (no file before) and a save that
 // changes nothing log nothing

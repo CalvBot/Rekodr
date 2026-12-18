@@ -31,6 +31,22 @@ static char               g_log_queue[512 * 1024];
 static int                g_log_queued;
 static int                g_log_lost; // lines that didn't fit while the disk was stalled
 static INIT_ONCE          g_log_once = INIT_ONCE_STATIC_INIT;
+static const i64          LOG_ROLL_BYTES = 10 << 20; // a log past this starts again (log_roll)
+
+// A log past LOG_ROLL_BYTES becomes <name>.old.log, in place of the one before, and the next line starts a new
+// <name>.log. The size is read again here, so when several processes share the file (export.log) only the first
+// moves it.
+static void log_roll()
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(g_log_path, GetFileExInfoStandard, &fa)) return;
+    if (((i64)fa.nFileSizeHigh << 32 | fa.nFileSizeLow) <= LOG_ROLL_BYTES) return;
+    wchar_t old[MAX_PATH];
+    size_t n = wcslen(g_log_path);
+    if (n < 4 || _wcsicmp(g_log_path + n - 4, L".log")) return;
+    swprintf(old, MAX_PATH, L"%.*s.old.log", (int)(n - 4), g_log_path);
+    MoveFileExW(g_log_path, old, MOVEFILE_REPLACE_EXISTING);
+}
 
 // Takes the queue and appends it to the file (dropped while there's no file yet). Must hold g_log_file_lock.
 static void log_write_queued()
@@ -49,7 +65,10 @@ static void log_write_queued()
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD written;
     WriteFile(f, batch, (DWORD)n, &written, 0);
+    LARGE_INTEGER size;
+    bool big = GetFileSizeEx(f, &size) && size.QuadPart > LOG_ROLL_BYTES;
     CloseHandle(f);
+    if (big) log_roll();
 }
 
 static DWORD WINAPI log_thread(void *)
@@ -223,18 +242,14 @@ static bool wait_unless(volatile LONG *stop, u32 ms)
     return !*stop;
 }
 
-// Logs to dir\<name>.log from here on. Past 10 MB it starts again; the previous one is kept as <name>.old.log.
+// Logs to dir\<name>.log from here on. Past LOG_ROLL_BYTES it starts again, at start and while running; the
+// previous one is kept as <name>.old.log (log_roll).
 static void log_open(const Path &dir, const wchar_t *name)
 {
     wchar_t file[64];
     swprintf(file, COUNT(file), L"%s.log", name);
-    Path log = path_join(dir, file);
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExW(log.s, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 10u << 20)) {
-        swprintf(file, COUNT(file), L"%s.old.log", name);
-        MoveFileExW(log.s, path_join(dir, file).s, MOVEFILE_REPLACE_EXISTING);
-    }
-    wcscpy_s(g_log_path, log.s);
+    wcscpy_s(g_log_path, path_join(dir, file).s);
+    log_roll();
 }
 
 // A whole file written so that a crash or a full disk never leaves it half done: file_new opens <path>.tmp, and
