@@ -172,6 +172,15 @@ static const char *const EVI_SHAPES[EVI_COUNT] = {
 
 // Draws `icon` centred on `c`, `size` across (14 * the UI's scale keeps edges on whole pixels), in `col`; `hole` is
 // the colour behind it.
+static void evi_draw(ImDrawList *dl, EvIcon icon, ImVec2 c, f32 size, ImU32 col, ImU32 hole);
+
+// evi_of_marker and evi_draw with the icon as a byte, for the editor (before this file): a clip's markers keep theirs
+static u8 evi_marker_icon(const char *detail) { return (u8)evi_of_marker(detail); }
+static void evi_draw_icon(ImDrawList *dl, u8 icon, ImVec2 c, f32 size, ImU32 col, ImU32 hole)
+{
+    evi_draw(dl, (EvIcon)icon, c, size, col, hole);
+}
+
 static void evi_draw(ImDrawList *dl, EvIcon icon, ImVec2 c, f32 size, ImU32 col, ImU32 hole)
 {
     if (icon <= EVI_NONE || icon >= EVI_COUNT) return;

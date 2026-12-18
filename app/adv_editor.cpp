@@ -704,6 +704,7 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
     ed_view_bar("##adv_view", dl, bx0, bx1, bar_y, bar_h, play_u, 0, slen, true);
     from = ed.view_from;
     span = ed.view_span;
+    uit_target("Editor axis", ImVec2(bx0, video_y), ImVec2(bx1, video_y + video_h), from, from + span);
 
     // Where each row is: row 0 the picture (track 0), then the webcam's when there is one (nc rows, EDIT_CAM_TRACK),
     // then one for each of `tracks` (sound track t is track 1 + t).
@@ -992,6 +993,8 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
     }
 
     // The rows: the gutter (the track's name, and Mute and Solo for sound) and the items.
+    i32 mark_hot = -1; // the clip's marker under the mouse on a picture item (ed_marks_block)
+    f32 mark_hot_x = 0;
     for (i32 r = 0; r < nrows; r++) {
         f32 y0, y1;
         row_y(r, &y0, &y1);
@@ -1092,6 +1095,8 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
                 f32 fx = xu(item_end(it) - fd[k].out);
                 dl->AddRectFilledMultiColor(ImVec2(fx, a.y), b, clear, dark, dark, clear);
             }
+            // the clip's markers on the picture's items, where each item's part of the file is
+            if (!r) ed_marks_block(dl, it.from, it.to, x0, bw / span, a.y, b.y, mx, my, over, &mark_hot, &mark_hot_x);
             dl->PopClipRect();
             if (fd[k].cross > 0) {
                 f32 c0 = xu(it.start - fd[k].cross / 2), c1 = xu(it.start + fd[k].cross / 2);
@@ -1102,6 +1107,11 @@ static void adv_timeline(ImVec2 o, f32 w, f32 h)
         }
         dl->PopClipRect();
         if (r) ImGui::PopClipRect();
+    }
+    if (mark_hot >= 0) {
+        f32 py0, py1;
+        row_y(0, &py0, &py1);
+        ed_mark_name(dl, mark_hot, mark_hot_x, py0 + kit_px(2), bx0, bx1);
     }
 
     // The key lanes: the gutter (for the colour, which value it shows; a key at the playhead, added or deleted; the

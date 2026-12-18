@@ -2119,6 +2119,94 @@ static const UitStep UIT_OLDBUF_HELD[] = {
     {UIT_END},
 };
 
+// The editor's markers on the footage (0688), on a clip whose markers are its chapters (Kill at 1.5 s, Objective at
+// 3.5 s): each drawn at its moment within its block, on the axis where that block puts it. Trimmed to start at 2 s,
+// Kill is gone and Objective stays at 3.5 s; as two pieces, 3 s to the end then 0 to 2 s, Objective is at 0.5 s and
+// Kill after the first piece; in Advanced, on the picture items where each item's part of the file is. Each
+// arrangement holds for a shot, with the mouse on a marker ("uitest: hold <what>").
+static f64  ed_duration();                // editor.cpp
+static void ed_set_trim(f64 a, f64 z);    // editor.cpp
+static void uit_ed_mark_at(const char *name, f64 u, bool shown)
+{
+    char target[48], what[160];
+    snprintf(target, sizeof target, "Editor marker %s", name);
+    const UitTarget *m = uit_find(target), *axis = uit_find("Editor axis");
+    if (!shown) {
+        snprintf(what, sizeof what, "%s, trimmed out, isn't drawn", name);
+        uit_check(!m, what);
+        return;
+    }
+    f32 x = m ? (m->a.x + m->z.x) / 2 : -1, want = -1;
+    if (axis && axis->t_z > axis->t_a)
+        want = axis->a.x + (f32)((u - axis->t_a) / (axis->t_z - axis->t_a)) * (axis->z.x - axis->a.x);
+    log_line("uitest: marker %s drawn at x %.1f, its moment on the axis (%.2f s) at x %.1f", name, x, u, want);
+    snprintf(what, sizeof what, "%s is drawn on the footage at its moment, %.2f s on the axis", name, u);
+    uit_check(m && axis && fabsf(x - floorf(want) - 0.5f) <= 1.5f, what);
+}
+static void uit_em_whole()
+{
+    uit_ed_mark_at("Kill", 1.5, true);
+    uit_ed_mark_at("Objective", 3.5, true);
+}
+static void uit_em_trim() { ed_set_trim(2.0, ed_duration()); }
+static void uit_em_trimmed()
+{
+    uit_ed_mark_at("Kill", 0, false);
+    uit_ed_mark_at("Objective", 3.5, true);
+}
+static void uit_em_swap()
+{
+    f64 dur = ed_duration();
+    EditPiece p[2] = {{3.0, dur}, {0, 2.0}};
+    pieces_store(&g_app.editor.edit, p, 2, dur);
+    g_app.editor.dirty = true;
+}
+static void uit_em_swapped()
+{
+    uit_ed_mark_at("Objective", 0.5, true);
+    uit_ed_mark_at("Kill", ed_duration() - 3.0 + 1.5, true);
+}
+static void uit_em_adv() { adv_set_mode(true, true); }
+static void uit_em_adv_check()
+{
+    const EditRecord &e = g_app.editor.edit;
+    static const struct { const char *name; f64 t; } marks[] = {{"Kill", 1.5}, {"Objective", 3.5}};
+    for (const auto &mk : marks) {
+        f64 u = -1;
+        for (i32 i = 0; i < e.item_count && u < 0; i++)
+            if (e.items[i].track == 0 && mk.t >= e.items[i].from && mk.t <= e.items[i].to)
+                u = e.items[i].start + (mk.t - e.items[i].from);
+        uit_ed_mark_at(mk.name, u, u >= 0);
+    }
+}
+// A hold for a shot: logged, then 8 s with the mouse where it is (a settle ends as soon as nothing changes)
+static u64  g_uit_em_until;
+static void uit_em_hold(const char *what)
+{
+    log_line("uitest: hold %s", what);
+    g_uit_em_until = GetTickCount64() + 8000;
+}
+static bool uit_em_held() { return GetTickCount64() >= g_uit_em_until; }
+static void uit_em_hold_simple() { uit_em_hold("Simple, two pieces swapped, the mouse on Kill"); }
+static void uit_em_hold_adv() { uit_em_hold("Advanced, the mouse on Objective"); }
+static const UitStep UIT_EDITOR_MARKS[] = {
+    uit_do(uit_show_library),
+    uit_wait(uit_library_ready, "the Library shows its cards", 20000),
+    uit_settle(),
+    uit_rclick("card 0"), uit_settle(),
+    uit_click("Edit"), uit_settle(),
+    uit_wait(uit_editor_ready, "the editor shows the clip", 15000), uit_settle(),
+    uit_do(uit_em_whole),
+    uit_do(uit_em_trim), uit_settle(), uit_do(uit_em_trimmed),
+    uit_do(uit_em_swap), uit_settle(), uit_do(uit_em_swapped),
+    uit_wheel("Editor marker Kill", 0, 1, 0), uit_settle(1500), uit_do(uit_em_hold_simple),
+    uit_wait(uit_em_held, "the hold for the Simple shot ends", 20000),
+    uit_do(uit_em_adv), uit_settle(), uit_do(uit_em_adv_check),
+    uit_wheel("Editor marker Objective", 0, 1, 0), uit_settle(1500), uit_do(uit_em_hold_adv),
+    uit_wait(uit_em_held, "the hold for the Advanced shot ends", 20000),
+    {UIT_END},
+};
+
 static const UitStep UIT_EDITOR[] = {
     uit_do(uit_show_library),
     uit_wait(uit_library_ready, "the Library shows its cards", 20000),
@@ -3344,6 +3432,7 @@ static const struct {
     {"menus", UIT_MENUS},
     {"delete", UIT_DELETE},
     {"editor", UIT_EDITOR},
+    {"editor-marks", UIT_EDITOR_MARKS},
     {"save-panel", UIT_SAVE_PANEL},
     {"options", UIT_OPTIONS},
     {"share-logs", UIT_SHARE_LOGS},
