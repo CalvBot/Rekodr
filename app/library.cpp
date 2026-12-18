@@ -2438,6 +2438,16 @@ static void lib_message(bool error, const char *fmt, ...)
     log_line("library: %s", text);
 }
 
+static void toast_notice(const char *title, const char *text, bool failed); // toast.cpp
+static FILEOP_FLAGS lib_undo_flag();
+
+// A delete went through: a short toast with what went, and how to bring it back when Ctrl+Z can
+static void lib_deleted(const char *what)
+{
+    lib_message(false, "deleted: %s", what);
+    toast_notice(lib_undo_flag() ? "Deleted, Ctrl+Z to undo" : "Deleted", what, false);
+}
+
 static bool g_lib_title_edit; // the player's title is being renamed in place (lib.rename_key is the clip's)
 
 static void library_close_player()
@@ -2553,8 +2563,11 @@ static void library_on_event(const Event &e)
             lib_notes_drop(g_lib_dim, g_lib_dim_count);
             lib_delete_job_free(job);
         }
-        if (gone == all) lib_message(false, "%d %s went to the Recycle Bin, Ctrl+Z brings %s back", gone, lib_noun(gone),
-                                     gone == 1 ? "it" : "them");
+        if (gone == all) {
+            char what[64];
+            snprintf(what, sizeof what, "%d %s went to the Recycle Bin", gone, lib_noun(gone));
+            lib_deleted(what);
+        }
         else lib_message(true, "%d of %d %s couldn't be deleted", all - gone, all, lib_noun(all));
         library_rescan();
         break;
@@ -5504,7 +5517,7 @@ static void delete_modal()
     i32 b = kit_confirm("Delete?", lib.target.name, note[0] ? note : 0, 0, 0, false, ICON_DELETE "  Delete", KIT_DANGER);
     bool cancel = b == -1 || ImGui::IsKeyPressed(ImGuiKey_Escape);
     if (b == 1) {
-        if (lib_recycle(lib.target)) lib_message(false, "%s went to the Recycle Bin, Ctrl+Z brings it back", lib.target.name);
+        if (lib_recycle(lib.target)) lib_deleted(lib.target.name);
         else lib_message(true, "Couldn't delete %s", lib.target.name);
         library_rescan();
         cancel = true;
