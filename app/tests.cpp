@@ -6397,6 +6397,31 @@ TEST(test_log_queue)
     DeleteFileW(path);
 }
 
+// At start, update\ keeps only a setup newer than this version, and skip.txt
+TEST(test_update_downloads_tidy)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    Path local = {};
+    swprintf(local.s, MAX_PATH, L"%srekodr-tests-updates-%lu", temp, GetCurrentProcessId());
+    Path dir = path_join(local, L"update");
+    SHCreateDirectoryExW(0, dir.s, 0);
+    const wchar_t *files[] = {L"rekodr-0.3.0.exe", L"rekodr-0.4.0.exe", L"rekodr-0.5.0.exe.part", L"rekodr-0.5.0.exe",
+                              L"skip.txt"};
+    for (const wchar_t *n : files) {
+        FILE *f = _wfopen(path_join(dir, n).s, L"wb");
+        if (f) fclose(f);
+    }
+    update_downloads_tidy(local, "0.4.0");
+    T(!path_exists(path_join(dir, files[0]).s) && !path_exists(path_join(dir, files[1]).s) &&
+      !path_exists(path_join(dir, files[2]).s));
+    T(path_is_file(path_join(dir, files[3]).s) && path_is_file(path_join(dir, files[4]).s));
+    DeleteFileW(path_join(dir, files[3]).s);
+    DeleteFileW(path_join(dir, files[4]).s);
+    RemoveDirectoryW(dir.s);
+    T(RemoveDirectoryW(local.s));
+}
+
 // The work folders a crash leaves (save-<n>, edit-<n>) go at the next start with what's in them; other folders and
 // files stay
 TEST(test_save_sweep_work)

@@ -388,10 +388,33 @@ static void update_wait_for_old()
     g_update_started_ms = GetTickCount64();
 }
 
+// The downloads in <local_dir>\update that are done with: a setup of this version or an older one
+// (rekodr-<version>.exe), and a .part an interrupted download left. A newer setup and skip.txt stay.
+static void update_downloads_tidy(const Path &local_dir, const char *version)
+{
+    Path dir = path_join(local_dir, L"update");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(path_join(dir, L"rekodr-*").s, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char name[MAX_PATH * 3];
+        wide_to_utf8(fd.cFileName, name, sizeof name);
+        size_t n = strlen(name);
+        bool part = n > 5 && !_stricmp(name + n - 5, ".part");
+        bool exe = n > 11 && !_stricmp(name + n - 4, ".exe");
+        if (exe) name[n - 4] = 0;
+        if (!part && !(exe && update_compare(name + 7, version) <= 0)) continue;
+        if (DeleteFileW(path_join(dir, fd.cFileName).s)) log_line("update: deleted the old download %ls", fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 // From main at start, in place of install_cleanup: a copy an update started keeps rekodr.old.exe for its first
 // minute, so update_rollback can put it back.
 static void update_cleanup()
 {
+    update_downloads_tidy(g_app.paths.local_dir, REKODR_VERSION);
     if (!g_update_started_ms) {
         install_cleanup();
         return;
