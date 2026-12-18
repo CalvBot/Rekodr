@@ -20493,6 +20493,9 @@ TEST(test_soak_line)
     soak_text(p, 0, 120300000000, line, sizeof line);
     T(strstr(line, "; recorder 300 MB working, 290 MB private, 0.5 s CPU, 400 handles, 30 threads; buffer 0.00 GB, "
                    "120.30 GB free"));
+    // Before the recorder's first report
+    soak_text(p, -1, -1, line, sizeof line);
+    T(strstr(line, "30 threads; buffer unknown") && !strstr(line, "GB"));
     // This process's own numbers can be read
     SoakProc self = {};
     T(soak_read(GetCurrentProcess(), &self) && self.working && self.priv && self.cpu && self.handles);

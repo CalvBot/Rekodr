@@ -1861,6 +1861,7 @@ static void recorder_on_event(const Event &e)
         r.oldest_us = e.b;
         layers_prune(sessions_layers_from(e.b)); // main's copy; the recorder prunes the files
         sscanf_s(e.text, "%lld %lld", &r.buffer_bytes, &r.free_bytes);
+        r.buffer_known = true;
         break;
     case REC_STEPDOWN:
         if (!g_sup.told_stepdown) {

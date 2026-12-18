@@ -529,6 +529,7 @@ struct Recorder {
     i64    oldest_us;          // the oldest buffered video, 0 = none (updated by the pruner every 30 s)
     i64    buffer_bytes;       // footage in the buffer, video and audio
     i64    free_bytes;         // free space on the buffer's drive, -1 = unknown
+    bool   buffer_known;       // the recorder has reported buffer_bytes and free_bytes
 };
 
 // audio.cpp: one stream per app playing sound, plus the mic, and the game being played.

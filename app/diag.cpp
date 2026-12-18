@@ -510,12 +510,13 @@ struct Soak {
     DWORD        pid[2];       // main, recorder: the pids of the previous line
     u64          cpu[2];       // and their CPU time then
     DWORD        rec_pid;      // what this sample reads, set before it is queued
-    i64          buffer_bytes, free_bytes;
+    i64          buffer_bytes, free_bytes; // -1 = unknown
 };
 static Soak g_soak;
 
 // The soak line for main and the recorder: "soak: main 412 MB working, 380 MB private, 12.3 s CPU, 1234 handles,
-// 45 threads; recorder ...; buffer 45.21 GB, 120.30 GB free".
+// 45 threads; recorder ...; buffer 45.21 GB, 120.30 GB free". A buffer_bytes under 0 (the recorder hasn't reported
+// yet) is "buffer unknown".
 static void soak_text(const SoakProc p[2], i64 buffer_bytes, i64 free_bytes, char *out, size_t cap)
 {
     static const char *const names[] = {"main", "recorder"};
@@ -528,7 +529,8 @@ static void soak_text(const SoakProc p[2], i64 buffer_bytes, i64 free_bytes, cha
                             p[i].cpu_since / 1e7, p[i].handles, p[i].threads);
     }
     if (len <= 0 || (size_t)len >= cap) return;
-    if (free_bytes >= 0)
+    if (buffer_bytes < 0) snprintf(out + len, cap - len, " buffer unknown");
+    else if (free_bytes >= 0)
         snprintf(out + len, cap - len, " buffer %.2f GB, %.2f GB free", buffer_bytes / 1e9, free_bytes / 1e9);
     else snprintf(out + len, cap - len, " buffer %.2f GB, free space unknown", buffer_bytes / 1e9);
 }
@@ -602,8 +604,8 @@ static void soak_tick()
     if (now - g_soak.asked_ms < SOAK_MS || g_soak.busy) return;
     g_soak.asked_ms = now;
     g_soak.rec_pid = recorder_pid();
-    g_soak.buffer_bytes = g_app.recorder.buffer_bytes;
-    g_soak.free_bytes = g_app.recorder.free_bytes;
+    g_soak.buffer_bytes = g_app.recorder.buffer_known ? g_app.recorder.buffer_bytes : -1;
+    g_soak.free_bytes = g_app.recorder.buffer_known ? g_app.recorder.free_bytes : -1;
     InterlockedExchange(&g_soak.busy, 1);
     if (!QueueUserWorkItem(soak_work, 0, WT_EXECUTEDEFAULT)) InterlockedExchange(&g_soak.busy, 0);
 }
