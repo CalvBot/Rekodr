@@ -75,7 +75,7 @@ static void gpu_report_fallback(const char *why)
     g_gpur.gave_way = g_gpur.armed = true;
 }
 
-// REC_PACE: a 10 s window of play, "wall_ms|video_ms|frames|drops"
+// REC_PACE: a 10 s window of play, "wall_ms|video_ms|frames|drops|late"
 static void gpu_report_pace(const char *text)
 {
     if (g_gpur.done || !g_gpur.started || GetTickCount64() - g_gpur.started > GPU_REPORT_WAIT_MS) return;

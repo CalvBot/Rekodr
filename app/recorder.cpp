@@ -34,7 +34,7 @@ enum RecEvent : i64 {
     REC_ERROR,        // text: what's wrong; empty when healthy again
     REC_BUFFER,       // b: oldest buffered video (us, 0 = none); text: "<buffer bytes> <free bytes>"
     REC_STRAIN,       // text: the encoder can't keep up, with a tip; empty when it can again
-    REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops" (quality.cpp)
+    REC_PACE,         // text: a 10 s window while a game is played, "wall_ms|video_ms|frames|drops|late" (quality.cpp)
     REC_CPU_FALLBACK, // text: an encoder gave way (it kept failing, or the forced one failed its test): why, and
                       // the one used now
     REC_CAPTURE_FALLBACK, // text: Automatic capture moved to Desktop Duplication (Graphics Capture didn't start twice,
@@ -1014,6 +1014,9 @@ struct Capture {
     // which after a still stretch takes seconds
     volatile i64  pulled;
     volatile i64  drops;        // frames the capture gave that the frame rate had no room for
+    // Repeats written for slots that passed while the capture thread was still at work on the frame before: frames
+    // the screen may have had that the recorder had no time to take, the only frames it loses itself
+    volatile i64  late;
     volatile i64  out_us;       // how much video has been written
     volatile i64  anchor_us;    // the shared clock's time of frame 0, once the first frame came
     i32           output_idx;   // the monitor recorded (monitor_mode's index); -1 for a window or a test picture
@@ -1078,7 +1081,7 @@ struct CapRun {
     f64              enc_ms;    // time spent encoding the master since the last report, and its frames
     i64              enc_frames;
     u64              report_tick;
-    i64              report_drops;
+    i64              report_drops, report_late;
 };
 
 static void cap_run_free(CapRun *r)
@@ -1403,10 +1406,12 @@ static void cap_report(Capture *c, CapRun *r)
     i32 load = gpu_encoder_load();
     char gpu[32] = "";
     if (load >= 0) snprintf(gpu, sizeof gpu, ", GPU encoder %d%% busy", load);
-    log_line("recorder: the last minute: master %lld frames, %.2f ms each, %lld dropped%s", r->enc_frames,
-             r->enc_frames ? r->enc_ms / r->enc_frames : 0.0, c->drops - r->report_drops, gpu);
+    log_line("recorder: the last minute: master %lld frames, %.2f ms each, %lld dropped, %lld late%s", r->enc_frames,
+             r->enc_frames ? r->enc_ms / r->enc_frames : 0.0, c->drops - r->report_drops, c->late - r->report_late,
+             gpu);
     r->report_tick = now;
     r->report_drops = c->drops;
+    r->report_late = c->late;
     r->enc_ms = 0;
     r->enc_frames = 0;
 }
@@ -1455,18 +1460,28 @@ static bool cap_run(Capture *c, CapRun *r)
     i64 break_at = test_gpu_encoder_breaks(s.encoder) ? s.fps : -1; // REKODR_TEST_GPU's "<encoder>-run"
     AVRational tb = av_buffersink_get_time_base(r->sink), rate = {1, s.fps};
     i64 first = r->frame->pts, base = 0, last_slot = -1;
+    i64 got_us = 0, pull_us = 0; // when this frame came, and when the thread went for the next one (0: rebuilt)
     for (;;) {
         InterlockedIncrement64(&c->pulled);
+        // The thread's work on the frame before: its own encode, not the repeats written ahead of it
+        i64 busy_us = got_us && pull_us > got_us ? pull_us - got_us : 0;
+        got_us = now_us();
+        pull_us = 0;
         livepic_put(r->frame); // the Timeline's live picture, while it asks
         i64 slot = base + av_rescale_q_rnd(r->frame->pts - first, tb, rate, AV_ROUND_NEAR_INF);
         if (slot <= last_slot) {
             c->drops++;
         } else {
+            if (slot - last_slot > 1 && r->last->buf[0]) {
+                i64 gap = slot - last_slot - 1, busy = busy_us * s.fps / 1000000;
+                c->late += busy < gap ? busy : gap;
+            }
             for (i64 at = last_slot + 1; at < slot && r->last->buf[0]; at++) {
                 if (!cap_put(c, r, r->last, at)) return false;
                 c->frames++;
                 c->dups++;
             }
+            got_us = now_us(); // the repeats' own writing isn't the next frame's wait
             r->frame->duration = 1;
             if (!cap_put(c, r, r->frame, slot)) return false;
             av_frame_unref(r->last);
@@ -1510,6 +1525,7 @@ static bool cap_run(Capture *c, CapRun *r)
             InterlockedExchange(&c->change, 0);
         }
         if (graph) continue;
+        pull_us = now_us();
         if (cap_pull(c, r)) {
             if (c->stop) return true; // (as above): a stop's nudge, or the screen after a pause
             continue;
@@ -2356,7 +2372,7 @@ static DWORD WINAPI recorder_thread(void *)
         // The first change ScreenWatch saw since the last segment: a still screen that changes gets 10 s to write
         // the segment holding the change (and the repeats before it) before the capture counts as stalled
         u64 change_since = 0, first_change = 0;
-        i64 window_frames = 0, window_dups = 0, window_drops = 0, window_out = 0;
+        i64 window_frames = 0, window_dups = 0, window_drops = 0, window_late = 0, window_out = 0;
         // Strain: while a game is played, video should be written as fast as time passes. Three 10 s windows
         // in a row under 92% of real time means the encoder is behind; three good ones clear it.
         i32 slow_windows = 0, good_windows = 0;
@@ -2547,19 +2563,21 @@ static DWORD WINAPI recorder_thread(void *)
             // that stays the same gets no new frames either, and that is a still picture, so it keeps being recorded.
             u64 tick = GetTickCount64();
             if (tick - window_tick >= 10000) {
-                i64 f = cap->frames, d = cap->dups, dr = cap->drops, o = cap->out_us;
+                i64 f = cap->frames, d = cap->dups, dr = cap->drops, lt = cap->late, o = cap->out_us;
                 bool lost = f - window_frames <= d - window_dups && watch.changes - window_changes >= 6;
                 window_changes = watch.changes;
                 f64 pace = window_out && o > window_out ? (f64)(o - window_out) / ((f64)(tick - window_tick) * 1000) : 0;
                 if (announced && now.s.game && pace > 0) {
                     // The window for the quality warning (quality.cpp)
                     char window[96];
-                    snprintf(window, sizeof window, "%lld|%lld|%lld|%lld", (long long)(tick - window_tick),
-                             (long long)((o - window_out) / 1000), (long long)(f - window_frames), (long long)(dr - window_drops));
+                    snprintf(window, sizeof window, "%lld|%lld|%lld|%lld|%lld", (long long)(tick - window_tick),
+                             (long long)((o - window_out) / 1000), (long long)(f - window_frames),
+                             (long long)(dr - window_drops), (long long)(lt - window_late));
                     rec_post(REC_PACE, 0, window);
                 }
                 window_out = o;
                 window_drops = dr;
+                window_late = lt;
                 if (announced && now.s.game && pace > 0) {
                     if (pace < 0.92) { slow_windows++; good_windows = 0; }
                     else { good_windows++; slow_windows = 0; }

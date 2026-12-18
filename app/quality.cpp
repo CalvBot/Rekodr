@@ -19,19 +19,23 @@ struct QualityHw {
 };
 
 // What the recorder measured while a game was played, one 10 s window each (recorder.cpp REC_PACE), with the game
-// (its exe). The newest windows are kept, for this run only. A frame is lost when ffmpeg drops it or when
-// the video falls behind real time.
-struct QualityPace { i64 wall_ms, video_ms, frames, drops; char game[64]; };
+// (its exe). The newest windows are kept, for this run only. A frame is lost only when its slot passed while the
+// capture thread was still at work on the frame before (late). Frames dropped for coming twice in one slot,
+// repeats while the picture stood still or the game drew fewer frames, and video behind real time after a still
+// stretch or a restart lose nothing.
+struct QualityPace { i64 wall_ms, video_ms, frames, drops, late; char game[64]; };
 static QualityPace g_pace[256];
 static i32 g_pace_count, g_pace_next;
 static const i64 QUALITY_SPAN_MS = 10 * 60 * 1000; // the play the warning looks at
 static const i32 QUALITY_LOST_PCT = 3; // shown from this many percent lost
 
-// A window from the recorder while `game` was played: "wall_ms|video_ms|frames|drops".
+// A window from the recorder while `game` was played: "wall_ms|video_ms|frames|drops|late".
 static void quality_pace(const char *game, const char *text)
 {
     QualityPace p = {};
-    if (sscanf(text, "%lld|%lld|%lld|%lld", &p.wall_ms, &p.video_ms, &p.frames, &p.drops) != 4 || p.wall_ms <= 0) return;
+    if (sscanf(text, "%lld|%lld|%lld|%lld|%lld", &p.wall_ms, &p.video_ms, &p.frames, &p.drops, &p.late) != 5 ||
+        p.wall_ms <= 0)
+        return;
     str_set(p.game, game);
     g_pace[g_pace_next] = p;
     g_pace_next = (g_pace_next + 1) % COUNT(g_pace);
@@ -44,19 +48,16 @@ static i32 quality_lost()
     if (!g_pace_count) return -1;
     i32 newest = (g_pace_next + COUNT(g_pace) - 1) % COUNT(g_pace);
     const char *game = g_pace[newest].game;
-    i64 wall = 0, video = 0, frames = 0, drops = 0;
+    i64 wall = 0, frames = 0, late = 0;
     for (i32 k = 0; k < g_pace_count && wall < QUALITY_SPAN_MS; k++) {
         const QualityPace &p = g_pace[(newest - k + COUNT(g_pace)) % COUNT(g_pace)];
         if (strcmp(p.game, game)) continue;
         wall += p.wall_ms;
-        video += p.video_ms;
         frames += p.frames;
-        drops += p.drops;
+        late += p.late;
     }
     if (wall < 60000) return -1;
-    f64 behind = video < wall ? 1 - (f64)video / wall : 0;
-    f64 dropped = frames + drops > 0 ? (f64)drops / (frames + drops) : 0;
-    return (i32)(fmax(behind, dropped) * 100 + 0.5);
+    return frames > 0 ? (i32)((f64)late / frames * 100 + 0.5) : 0;
 }
 
 struct QualityWarn { char why[Q_COUNT][96]; };

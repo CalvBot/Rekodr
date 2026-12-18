@@ -9827,26 +9827,28 @@ TEST(test_quality)
     quality_check(c, hw, &w);
     T(!w.why[Q_RES][0] && !w.why[Q_FPS][0]);
 
-    // Measured: under a minute of play says nothing; then lag or drops, whichever lost more, from the last 10 min of
-    // play of the game played last
+    // Measured: under a minute of play says nothing; then the late slots' share of the frames written, from the
+    // last 10 min of play of the game played last
     g_pace_count = g_pace_next = 0;
     T(quality_lost() == -1);
-    quality_pace("a.exe", "10000|9900|594|0");
+    quality_pace("a.exe", "10000|9900|600|0|6");
     T(quality_lost() == -1);
-    for (i32 i = 1; i < 6; i++) quality_pace("a.exe", "10000|9900|594|0");
+    for (i32 i = 1; i < 6; i++) quality_pace("a.exe", "10000|9900|600|0|6");
     T(quality_lost() == 1);
-    quality_pace("a.exe", "10000|10000|500|100"); // 100 dropped: 2.4% of all frames, more than the lag
-    T(quality_lost() == 2);
-    quality_pace("b.exe", "10000|10000|600|0"); // another game: its own play, under a minute of it
+    // Frames dropped for sharing a slot, and video behind real time after a still stretch, lose nothing
+    quality_pace("a.exe", "10000|5000|300|250|0");
+    T(quality_lost() == 1);
+    quality_pace("b.exe", "10000|10000|600|0|0"); // another game: its own play, under a minute of it
     T(quality_lost() == -1);
-    for (i32 i = 0; i < 5; i++) quality_pace("b.exe", "10000|10000|600|0");
+    for (i32 i = 0; i < 5; i++) quality_pace("b.exe", "10000|10000|600|0|0");
     T(quality_lost() == 0);
     quality_pace("a.exe", "bad");
+    quality_pace("a.exe", "10000|9900|600|0"); // no late count: left out
     T(g_pace_count == 13);
-    for (i32 i = 0; i < 60; i++) quality_pace("a.exe", "10000|10000|600|0"); // 10 min of play without loss
-    quality_pace("a.exe", "10000|9000|540|0"); // still 10 min looked at: the oldest window is left out
+    for (i32 i = 0; i < 60; i++) quality_pace("a.exe", "10000|10000|600|0|0"); // 10 min of play without loss
+    quality_pace("a.exe", "10000|10000|600|0|60"); // still 10 min looked at: the oldest window is left out
     T(quality_lost() == 0);
-    for (i32 i = 0; i < 300; i++) quality_pace("a.exe", "10000|9000|540|0"); // the ring keeps the newest
+    for (i32 i = 0; i < 300; i++) quality_pace("a.exe", "10000|10000|600|0|60"); // the ring keeps the newest
     T(g_pace_count == COUNT(g_pace) && quality_lost() == 10);
     hw.lost_pct = 10;
     c.fps = 60;
