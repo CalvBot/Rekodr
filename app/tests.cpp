@@ -12679,6 +12679,18 @@ TEST(test_lib_side_files)
     T(c.match == 0xa1);
     clipfile_read(ace2, &c);
     T(c.match == 0xa2);
+    // The owner's footage deleted outside Rekodr: the other card, alone now, keeps its own file and never takes
+    // ace.rkdr with the dead clip's notes
+    footage(same[0], false);
+    static LibItem alone[1];
+    alone[0] = same[1];
+    lib_notes_scan(g_app.config.save_dir, alone, 1, 0);
+    T(alone[0].own_name && !wcscmp(lib_edit_path(alone[0]).s, ace2.s));
+    clipfile_read(ace, &c);
+    T(c.there && c.match == 0xa1);
+    clipfile_read(ace2, &c);
+    T(c.there && c.match == 0xa2);
+    footage(same[0], true);
     footage(same[1], false);
     DeleteFileW(ace2.s);
     // A clip's file that is there but can't be read is never written over, and a note from the old lists waits for

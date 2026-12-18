@@ -792,7 +792,9 @@ static void lib_note_siblings_move(const Path &from, const Path *to)
 // The cards' notes from their files (see above), and the UI thread's new set. `writes`: g_lib_note_writes when the
 // scan began.
 // Cards of one name in the save folder (Clips\2025\ace.mp4 and Clips\2026\ace.mp4) can't share Data\ace.rkdr: the
-// card that file's match names keeps it, else the first listed, and the others go by their path (own_name)
+// card that file's match names keeps it, else the first listed, and the others go by their path (own_name).
+// A card keeps its own <name>.<hash>.rkdr when Data\<name>.rkdr is another clip's (one of a pair whose footage went
+// outside Rekodr), so it never takes the dead clip's notes and edit.
 static void lib_name_clashes(LibItem *items, i32 n)
 {
     struct NameAt { u64 h; i32 i; };
@@ -810,15 +812,25 @@ static void lib_name_clashes(LibItem *items, i32 n)
         const NameAt &x = *(const NameAt *)a, &y = *(const NameAt *)b;
         return x.h != y.h ? (x.h < y.h ? -1 : 1) : x.i - y.i;
     });
-    static ClipNotes c;
+    static ClipNotes c, own;
     for (i32 a = 0, b; a < m; a = b) {
         for (b = a + 1; b < m && at[b].h == at[a].h;) b++;
-        if (b - a < 2) continue;
         i32 owner = at[a].i;
-        clipfile_read(lib_edit_path(items[owner]), &c);
-        for (i32 k = a; k < b && c.there; k++)
-            if (items[at[k].i].key == c.match) owner = at[k].i;
-        for (i32 k = a; k < b; k++) items[at[k].i].own_name = at[k].i != owner;
+        if (b - a > 1) {
+            clipfile_read(lib_edit_path(items[owner]), &c);
+            for (i32 k = a; k < b && c.there; k++)
+                if (items[at[k].i].key == c.match) owner = at[k].i;
+            for (i32 k = a; k < b; k++) items[at[k].i].own_name = at[k].i != owner;
+        }
+        LibItem &o = items[owner];
+        o.own_name = true;
+        Path mine = lib_edit_path(o);
+        o.own_name = false;
+        if (!path_exists(mine.s)) continue; // the usual case: one stat, no read
+        clipfile_read(lib_edit_path(o), &c);
+        if (!c.there || !c.match || c.match == o.key) continue;
+        clipfile_read(mine, &own);
+        o.own_name = own.there && own.match == o.key;
     }
     free(at);
 }
