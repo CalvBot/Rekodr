@@ -3451,6 +3451,39 @@ static const UitStep UIT_EDIT_CACHE[] = {
     {UIT_END},
 };
 
+// Options' sounds card with every sound off: Rekodr's own sounds at first, with no upload rows; the Custom sound
+// effects tick brings them in (each saying Rekodr's sound) and takes them out again, keeping nothing it shouldn't
+static void uit_snd_start()
+{
+    for (auto &s : g_app.config.sounds) s.on = false, s.own = {}; // a test copy never sounds
+    g_app.config.custom_sounds = false;
+    uit_store_show("sounds");
+}
+static bool uit_snd_builtin()
+{
+    return !g_app.config.custom_sounds && uit_find("Custom sound effects") && !uit_find("upload");
+}
+static bool uit_snd_custom() { return g_app.config.custom_sounds && uit_find("upload") && uit_find("remove"); }
+static void uit_snd_quiet()
+{
+    bool any = false;
+    for (const auto &s : g_app.config.sounds) any |= s.on;
+    uit_check(!any, "every sound stayed off");
+}
+static const UitStep UIT_SOUNDS[] = {
+    uit_wait(uit_timeline_ready, "the Timeline's footage is read", 20000),
+    uit_do(uit_snd_start), uit_settle(2000),
+    uit_wait(uit_snd_builtin, "Sounds: Rekodr's own, no upload rows", 5000),
+    uit_click("Custom sound effects", "Sounds: tick Custom sound effects"), uit_settle(),
+    uit_wait(uit_snd_custom, "Sounds: ticked, each sound has its upload and remove", 5000),
+    uit_click("Custom sound effects", "Sounds: untick"), uit_settle(),
+    uit_wait(uit_snd_builtin, "Sounds: unticked, the upload rows are gone", 5000),
+    uit_click("Custom sound effects"), uit_settle(),
+    uit_wait(uit_snd_custom, "Sounds: ticked again for the shot", 5000),
+    uit_do(uit_snd_quiet), uit_settle(1000),
+    {UIT_END},
+};
+
 static const struct {
     const char    *name;
     const UitStep *steps;
@@ -3508,6 +3541,7 @@ static const struct {
     {"viewbar-ends", UIT_VIEWBAR_ENDS},
     {"viewbar-left", UIT_VIEWBAR_LEFT},
     {"storage", UIT_STORAGE},
+    {"sounds", UIT_SOUNDS},
     {"tip-fit", UIT_TIP_FIT}, {"tip-in", UIT_TIP_IN}, {"tip-clear", UIT_TIP_CLEAR},
     {"edit-tip-play", UIT_TIP_ED_PLAY}, {"edit-tip-zoom", UIT_TIP_ED_ZOOM}, {"edit-tip-split", UIT_TIP_ED_SPLIT},
 };

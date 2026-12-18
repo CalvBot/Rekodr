@@ -2289,6 +2289,7 @@ static bool kit_dialog_check(const char *label, bool *v, bool enabled)
     ImVec2 a = ImGui::GetCursorScreenPos();
     if (!enabled) ImGui::BeginDisabled();
     bool hit = ImGui::InvisibleButton(label, ImVec2(box + gap + ImGui::CalcTextSize(label).x, h)) && enabled;
+    uit_item(label);
     if (!enabled) ImGui::EndDisabled();
     bool hot = enabled && ImGui::IsItemHovered();
     if (hit) {
