@@ -708,11 +708,70 @@ static void buffer_follow_tick()
     recorder_config_changed();
 }
 
+// Sleep and wake, the display going off and on, and the session's lock, each a line in the log, so a freeze after
+// sleep can be lined up with them. The message window hears no broadcasts, so it asks for these itself. A tick that
+// comes more than 6 s late, or a system clock that jumps, is logged too: some sleeps (a paused virtual machine) send
+// nothing. The log's own times run on QPC from the start, so that line also says how far they are behind the clock.
+static u64 g_wake_tick_ms;
+static i64 g_wake_wall_us;
+
+static void wake_log_init(HWND hwnd)
+{
+    if (!RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE))
+        log_line("main: sleep and wake won't be logged (%lu)", GetLastError());
+    if (!RegisterPowerSettingNotification(hwnd, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE))
+        log_line("main: the display going off won't be logged (%lu)", GetLastError());
+    if (!WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION))
+        log_line("main: the session's lock won't be logged (%lu)", GetLastError());
+    g_wake_tick_ms = GetTickCount64();
+    g_wake_wall_us = system_us();
+}
+
+static void wake_log_power(WPARAM wp, LPARAM lp)
+{
+    if (wp == PBT_APMSUSPEND) log_line("power: going to sleep");
+    else if (wp == PBT_APMRESUMEAUTOMATIC) log_line("power: woke up");
+    else if (wp == PBT_APMRESUMESUSPEND) log_line("power: woke up, the player is back");
+    else if (wp == PBT_POWERSETTINGCHANGE) {
+        const POWERBROADCAST_SETTING *s = (const POWERBROADCAST_SETTING *)lp;
+        if (!s || !IsEqualGUID(s->PowerSetting, GUID_CONSOLE_DISPLAY_STATE) || s->DataLength < sizeof(DWORD)) return;
+        DWORD v = *(const DWORD *)s->Data;
+        log_line("power: the display is %s", v == 0 ? "off" : v == 2 ? "dimmed" : "on");
+    }
+}
+
+static void wake_log_session(WPARAM wp)
+{
+    const char *what = wp == WTS_SESSION_LOCK      ? "locked"
+                       : wp == WTS_SESSION_UNLOCK  ? "unlocked"
+                       : wp == WTS_CONSOLE_CONNECT ? "back on this screen"
+                       : wp == WTS_CONSOLE_DISCONNECT ? "off this screen"
+                       : wp == WTS_REMOTE_CONNECT     ? "connected remotely"
+                       : wp == WTS_REMOTE_DISCONNECT  ? "no longer connected remotely"
+                                                      : 0;
+    if (what) log_line("session: %s", what);
+}
+
+static void wake_log_tick()
+{
+    u64 tick = GetTickCount64();
+    i64 wall = system_us();
+    double late_s = (tick - g_wake_tick_ms) / 1000.0, wall_s = (wall - g_wake_wall_us) / 1e6;
+    if (late_s > 6 || wall_s > 6 || wall_s < -1)
+        log_line("main: the once-a-second tick came %.1f s after the last; the clock moved %.1f s; the log's times are "
+                 "%.1f s behind it", late_s, wall_s, (wall - now_us()) / 1e6);
+    g_wake_tick_ms = tick;
+    g_wake_wall_us = wall;
+}
+
 static LRESULT msg_wndproc_body(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_POWERBROADCAST: wake_log_power(wp, lp); return TRUE;
+    case WM_WTSSESSION_CHANGE: wake_log_session(wp); return 0;
     case WM_TIMER:
         if (wp == TIMER_TICK) {
+            wake_log_tick();
             buffer_follow_tick();
             layers_pickup();
             markers_pickup();
@@ -1029,6 +1088,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     if (!ui_init()) log_line("main: the window couldn't be created; Rekodr keeps recording without it");
     tray_init(g_app.msg_hwnd);
+    wake_log_init(g_app.msg_hwnd);
     SetTimer(g_app.msg_hwnd, TIMER_TICK, 1000, 0);
     // Games only starts waiting; the recorder's watcher finds the game in front within 2 s and says (keep.cpp)
     keep_set(KEEP_WAITING, g_app.config.record_mode == RECORD_GAMES);

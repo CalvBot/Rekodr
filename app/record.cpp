@@ -785,6 +785,8 @@ static void rr_tick()
 // before it can still be turned down by another program.
 static LRESULT rr_power_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND) log_line("recorder: going to sleep");
+    if (msg == WM_POWERBROADCAST && wp == PBT_APMRESUMEAUTOMATIC) log_line("recorder: woke up");
     if ((msg == WM_POWERBROADCAST && wp == PBT_APMSUSPEND) || (msg == WM_ENDSESSION && wp))
         layers_close_held(now_us());
     return DefWindowProcW(hwnd, msg, wp, lp);

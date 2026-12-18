@@ -25,6 +25,8 @@
 #include <compressapi.h>
 #pragma comment(lib, "cabinet.lib")
 #include <tlhelp32.h>
+#include <wtsapi32.h>
+#pragma comment(lib, "wtsapi32.lib")
 #include <setupapi.h>
 #include <shellscalingapi.h>
 #include <windows.media.ocr.h>
