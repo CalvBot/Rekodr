@@ -2393,6 +2393,28 @@ static f32 tl_band_weights(f64 px_per_us, f32 s, f32 gone_px, f32 full_px, f32 w
     return left;
 }
 
+// The bands behind a view from x0 to x1 showing `start` on at `px_per_us`, between y0 and y1, `off` added to the
+// times they step on (the Timeline's local time; 0 for a clip's own): every other step a faint band, its tier the
+// finest wide enough, crossfading to the next as they narrow; past the top tier one even tint of half their
+// strength. The editors draw theirs with this too.
+static void tl_draw_bands(ImDrawList *dl, f32 x0, f32 x1, i64 start, f64 px_per_us, i64 off, f32 y0, f32 y1, f32 s)
+{
+    const f32 band_a = g_tl_look.band;
+    i64 end = start + (i64)((f64)(x1 - x0) / px_per_us);
+    auto x_of = [&](i64 t) { return x0 + (f32)((f64)(t - start) * px_per_us); };
+    f32 bw[TL_BAND_TIER_N];
+    f32 even = tl_band_weights(px_per_us, s, g_tl_look.band_gone_px, g_tl_look.band_full_px, bw);
+    if (even > 0) dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col32(0xffffff, band_a / 2 * even));
+    for (i32 i = 0; i < TL_BAND_TIER_N; i++) {
+        i64 bs = TL_BAND_TIERS[i];
+        for (i64 t = ((start + off) / bs) * bs - off; bw[i] > 0 && t < end; t += bs) {
+            if (!tl_band_on(t, bs, off)) continue;
+            f32 xa = ImMax(floorf(x_of(t)), x0), xb = ImMin(floorf(x_of(t + bs)), x1);
+            if (xb > xa) dl->AddRectFilled(ImVec2(xa, y0), ImVec2(xb, y1), col32(0xffffff, band_a * bw[i]));
+        }
+    }
+}
+
 static i64 tl_max_span(const BufferIdx &b, i64 now)
 {
     i64 have = b.oldest_us ? now - b.oldest_us : 0;
@@ -2838,18 +2860,24 @@ static bool tl_ease_view(i64 *end, i64 *span, i64 to_end, i64 to_span, f64 k, f6
     return true;
 }
 
-// After this frame's input: the view and the playhead as drawn ease toward the real ones, a fast ease-out (about
-// 75 ms to 95%). Wheel ticks move the real view, so they stack. A view following now moves with it, unless it just
-// started following or its span changed. The playhead doesn't ease while it plays or a drag moves it. `w`: the
-// bars' width in pixels.
+// How far this frame's step of an ease goes (tl_ease_view's k): a fast ease-out, about 75 ms to 95%. The editors'
+// views ease with it too.
+static f64 tl_ease_k()
+{
+    const f64 TAU = 0.025;
+    f32 dt = ImGui::GetIO().DeltaTime;
+    if (dt > 1 / 50.f) dt = 1 / 50.f; // the first frame after a quiet wait eases from where it was
+    return 1 - exp(-(f64)dt / TAU);
+}
+
+// After this frame's input: the view and the playhead as drawn step toward the real ones (tl_ease_k). Wheel ticks
+// move the real view, so they stack. A view following now moves with it, unless it just started following or its
+// span changed. The playhead doesn't ease while it plays or a drag moves it. `w`: the bars' width in pixels.
 static void tl_ease(f32 w)
 {
     Timeline &tl = g_app.timeline;
-    const f64 TAU = 0.025;
     tl.shown_frame = ImGui::GetFrameCount();
-    f32 dt = ImGui::GetIO().DeltaTime;
-    if (dt > 1 / 50.f) dt = 1 / 50.f; // the first frame after a quiet wait eases from where it was
-    f64 k = 1 - exp(-(f64)dt / TAU);
+    f64 k = tl_ease_k();
     if (tl.follow && tl.shown_last_follow && tl.view_span_us == tl.shown_last_span)
         tl.shown_end += tl.view_end_us - tl.shown_last_end;
     tl.shown_last_end = tl.view_end_us;
@@ -7894,20 +7922,7 @@ static void screen_timeline()
         i64 off = tl_utc_offset(now);
         ImGui::PushFont(g_font_small);
         f32 sh = ImGui::GetTextLineHeight();
-        const f32 band_a = g_tl_look.band;
-        f32 bw[TL_BAND_TIER_N];
-        f32 even = tl_band_weights(c.px_per_us, s, g_tl_look.band_gone_px, g_tl_look.band_full_px, bw);
-        if (even > 0)
-            dl->AddRectFilled(ImVec2(c.x0, y_tracks), ImVec2(c.x1, y_bottom), col32(0xffffff, band_a / 2 * even));
-        for (i32 i = 0; i < TL_BAND_TIER_N; i++) {
-            i64 bs = TL_BAND_TIERS[i];
-            for (i64 t = ((c.start + off) / bs) * bs - off; bw[i] > 0 && t < view_end; t += bs) {
-                if (!tl_band_on(t, bs, off)) continue;
-                f32 xa = ImMax(floorf(tl_x(c, t)), c.x0), xb = ImMin(floorf(tl_x(c, t + bs)), c.x1);
-                if (xb > xa)
-                    dl->AddRectFilled(ImVec2(xa, y_tracks), ImVec2(xb, y_bottom), col32(0xffffff, band_a * bw[i]));
-            }
-        }
+        tl_draw_bands(dl, c.x0, c.x1, c.start, c.px_per_us, off, y_tracks, y_bottom, s);
         f32 pill_x = pill_t ? tl_x(c, pill_t) : -1e9f, pill_half = ImGui::CalcTextSize(g_app.config.clock_24h ? "00:00:00" : "00:00:00 pm").x / 2 + 10 * s;
         for (i64 t = ((c.start + off) / step + 1) * step - off; t < view_end; t += step) {
             f32 x = floorf(tl_x(c, t)) + 0.5f;
