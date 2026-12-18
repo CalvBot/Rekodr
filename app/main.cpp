@@ -679,7 +679,6 @@ static void handle_event(const Event &e)
     case EV_LIBRARY: library_on_event(e); break;
     case EV_TIMELINE: timeline_on_event(e); break;
     case EV_ERASE: timeline_on_erase(e); break;
-    case EV_PREVIEW: preview_on_event(e); break;
     case EV_MARKER: { // text: the note, and a tab and the detail when it has one
         char note[sizeof e.text];
         str_set(note, e.text);

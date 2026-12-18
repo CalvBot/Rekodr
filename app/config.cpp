@@ -150,7 +150,7 @@ static bool pid_listed(const u32 *pids, i32 n, u32 pid)
 //   nvenc-run, amf-run, qsv-run   that encoder passes its test encode, then fails each recording a second in
 //   gpudecode             nothing decodes on the GPU: every decoder gives frames in memory
 //   av1decode             no GPU decodes AV1
-//   adapter=N             FFmpeg's D3D11 work (test encodes, recording, decoding, previews) runs on DXGI adapter N
+//   adapter=N             FFmpeg's D3D11 work (test encodes, recording, decoding) runs on DXGI adapter N
 // With it set, the test picture goes to a GPU encoder as the screen does, as a texture. Nothing else turns it on.
 // `what` "" asks whether it's set at all; a `value` takes the number after "=".
 static bool test_gpu(const char *what, i32 *value = 0)
@@ -1295,7 +1295,6 @@ static void config_set(Config *c, const char *key, char *value)
     else if (!strcmp(key, "encoder")) str_set(c->encoder.s, value);
     else if (!strcmp(key, "bitrate_mbps")) real(&c->bitrate_mbps);
     else if (!strcmp(key, "draw_mouse")) boolean(&c->draw_mouse);
-    else if (!strcmp(key, "scrub_copy")) boolean(&c->scrub_copy);
     else if (!strcmp(key, "scrub_cache_mb")) {
         u32 v = (u32)atoi(value);
         for (u32 m : SCRUB_CACHE_MB)
@@ -1358,7 +1357,6 @@ static void config_set_rest(Config *c, const char *key, char *value)
     else if (!strcmp(key, "worker_reports")) boolean(&c->worker_reports);
     else if (!strcmp(key, "clip_updates")) c->clip_updates = !strcmp(value, "app") ? 1 : 0;
     else if (!strcmp(key, "test_record")) boolean(&c->test_record);
-    else if (!strcmp(key, "dev_scrub_copies")) boolean(&c->dev_scrub_copies), c->dev_scrub_copies &= SCRUB_BENCH_BUILD;
     else if (!strcmp(key, "dev_scrub_light")) boolean(&c->dev_scrub_light);
     else if (!strcmp(key, "dev_xmp_markers")) boolean(&c->dev_xmp_markers);
     else if (!strcmp(key, "auto_update")) boolean(&c->auto_update);
@@ -1667,7 +1665,6 @@ static void config_write(const Config &c, FILE *f)
                "desktop_bitrate_mbps = %g\n",
             c.output_idx, c.fps, c.height, c.codec.s, c.encoder.s, c.bitrate_mbps, c.desktop_bitrate_mbps);
     boolean("draw_mouse", c.draw_mouse);
-    boolean("scrub_copy", c.scrub_copy);
     fprintf(f, "scrub_cache_mb = %u\n", c.scrub_cache_mb);
     fprintf(f, "capture = %s\n", c.capture.s);
     boolean("window_capture", c.window_capture);
@@ -1707,7 +1704,6 @@ static void config_write(const Config &c, FILE *f)
     boolean("worker_reports", c.worker_reports);
     fprintf(f, "clip_updates = %s\n", c.clip_updates == 1 ? "app" : "auto");
     if (c.test_record) boolean("test_record", c.test_record);
-    if (c.dev_scrub_copies) boolean("dev_scrub_copies", c.dev_scrub_copies);
     if (c.dev_scrub_light) boolean("dev_scrub_light", c.dev_scrub_light);
     if (!c.dev_xmp_markers) boolean("dev_xmp_markers", c.dev_xmp_markers);
     boolean("auto_update", c.auto_update);

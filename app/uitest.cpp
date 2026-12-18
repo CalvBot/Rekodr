@@ -202,8 +202,6 @@ static void uit_ff_press();
 static ScrubTimes g_pscrub_took;
 static i32        g_pscrub_took_n;
 static f64        g_pscrub_ask_ms;
-static f64        g_prest_ms_sum; // the players' full-resolution frames at rest (prest_update): their time, summed
-static i32        g_prest_n;
 
 // After Present: when it was shown, and how long since the frame before
 static void uit_presented()
@@ -746,15 +744,6 @@ static void uit_scrub_report(const char *what, i32 drag_ms)
                  g_pscrub_took.decode / n, g_pscrub_took.decoded / n, g_pscrub_took.down / n,
                  g_pscrub_took.scale / n);
     }
-    if (g_uit_scrub.player && g_prest_n) {
-        log_line("uitest: %s: the full-resolution frame at rest %d times, %.0f ms after coming to rest on average",
-                 what, g_prest_n, g_prest_ms_sum / g_prest_n);
-        snprintf(line, sizeof line, "%s: the full-resolution frame at rest within 1000 ms (%.0f)", what,
-                 g_prest_ms_sum / g_prest_n);
-        uit_check(g_prest_ms_sum / g_prest_n <= 1000, line);
-    }
-    g_prest_ms_sum = 0;
-    g_prest_n = 0;
     g_pscrub_took = {};
     g_pscrub_took_n = 0;
     g_pscrub_ask_ms = 0;
@@ -799,16 +788,6 @@ static void uit_fast_report() { uit_scrub_report("a fast drag (4 minutes in 2 s)
 static void uit_slow_report() { uit_scrub_report("a slow drag (10 s in 4 s)", 4000); }
 static void uit_click_report() { uit_scrub_report("a click part way into a segment", 0); }
 static void uit_sharp_report() { uit_scrub_report("a click with a big preview", 0); }
-// F9 flips the Timeline's source (the scrub benchmark's build): it reads the scrub copies, then the full recording
-// again, and a frame shows each time
-static bool g_uit_source_was;
-static void uit_source_note() { g_uit_source_was = scrub_copies_shown(); }
-static bool uit_source_flipped() { return scrub_copies_shown() != g_uit_source_was && g_uit_seen_last.frame_key; }
-static void uit_source_report()
-{
-    log_line("uitest: F9: scrubbing from %s, the frame %lld", scrub_copies_shown() ? "the scrub copies" : "decoders",
-             g_uit_seen_last.frame_key);
-}
 static void uit_scrub_grow();
 
 // The editor on a clip of 2 minutes or more (uitest.ps1 makes one), loaded
@@ -983,24 +962,6 @@ static const UitStep UIT_SCRUB[] = {
     {UIT_DO, 0, 0, 0, 0, uit_measure_start},
     {UIT_WAIT, 0, uit_measure_done, "Play after scrubbing was measured", 30000},
     {UIT_DO, 0, 0, 0, 0, uit_scrub_play_report},
-    {UIT_END},
-};
-
-// F9 flips the Timeline's source to the scrub copies and back, a frame showing each time. The scrub benchmark's
-// build only, as F9 is there alone (uit_start).
-static const UitStep UIT_SCRUB_SOURCE[] = {
-    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
-    {UIT_DO, 0, 0, 0, 0, uit_scrub_view},
-    uit_scrub_drag("Video row", 0, 100.7, 100.7),
-    {UIT_WAIT, 0, uit_scrub_exact, "the exact frame shows after a click", 5000},
-    {UIT_DO, 0, 0, 0, 0, uit_source_note},
-    uit_key(ImGuiKey_F9),
-    {UIT_WAIT, 0, uit_source_flipped, "F9 switched the Timeline's source and a frame shows", 5000},
-    {UIT_DO, 0, 0, 0, 0, uit_source_report},
-    {UIT_DO, 0, 0, 0, 0, uit_source_note},
-    uit_key(ImGuiKey_F9),
-    {UIT_WAIT, 0, uit_source_flipped, "F9 switched it back and a frame shows", 5000},
-    {UIT_DO, 0, 0, 0, 0, uit_source_report},
     {UIT_END},
 };
 
@@ -2616,8 +2577,7 @@ static const UitStep UIT_REDRAW[] = {
     {UIT_END},
 };
 
-// For shots and clips of the Timeline's source switch: each side held 2 s around a slow drag, then Options >
-// Recording, where the Frame cache row shows
+// Held 2 s, for a shot or a clip
 static f64 g_uit_hold_at;
 static bool uit_held()
 {
@@ -2627,30 +2587,6 @@ static bool uit_held()
     g_uit_hold_at = 0;
     return true;
 }
-static const UitStep UIT_SHOTS[] = {
-    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline's footage is read", 20000},
-    {UIT_DO, 0, 0, 0, 0, uit_scrub_grow},
-    {UIT_WAIT, 0, uit_timeline_ready, "the Timeline drew at the new size", 5000},
-    uit_scrub_drag("Video row", 3000, 150, 140),
-    {UIT_WAIT, 0, uit_held, "held at rest", 5000},
-    {UIT_DO, 0, 0, 0, 0, uit_source_note},
-    uit_key(ImGuiKey_F9),
-    {UIT_WAIT, 0, uit_source_flipped, "F9 switched to the scrub copies", 5000},
-    {UIT_WAIT, 0, uit_held, "held on the scrub copies", 5000},
-    uit_scrub_drag("Video row", 3000, 120, 110),
-    {UIT_WAIT, 0, uit_held, "held at rest", 5000},
-    {UIT_DO, 0, 0, 0, 0, uit_source_note},
-    uit_key(ImGuiKey_F9),
-    {UIT_WAIT, 0, uit_source_flipped, "F9 switched back to decoders", 5000},
-    {UIT_WAIT, 0, uit_held, "held on decoders", 5000},
-    uit_scrub_drag("Video row", 3000, 80, 70),
-    {UIT_WAIT, 0, uit_held, "held at rest", 5000},
-    uit_click("Options", "page -> Options"), uit_settle(),
-    uit_click("Recording", "Options: Recording"), uit_settle(),
-    {UIT_WAIT, 0, uit_held, "held on Options", 5000},
-    {UIT_END},
-};
-
 // For shots of the rows menu with Activity not recorded: open, the mouse on the greyed Activity (its tooltip), held
 // 2 s; rows-menu-options then clicks it and ends while Options' Activity row is still lit (a third of a second in)
 static bool uit_activity_off() { return !g_app.config.input_busy; }
@@ -3444,7 +3380,6 @@ static const struct {
     {"mic-menu", UIT_MIC_MENU},
     {"play", UIT_PLAY},
     {"scrub", UIT_SCRUB},
-    {"scrub-source", UIT_SCRUB_SOURCE},
     {"live-waves", UIT_LIVE_WAVES},
     {"live-lanes", UIT_LIVE_LANES},
     {"live-start", UIT_LIVE_START},
@@ -3473,7 +3408,6 @@ static const struct {
     {"oldbuf-held", UIT_OLDBUF_HELD},
     {"edit-scrub", UIT_EDIT_SCRUB},
     {"repeat", UIT_REPEAT},
-    {"shots", UIT_SHOTS},
     {"video-hover", UIT_VIDEO_HOVER},
     {"rows-menu", UIT_ROWS_MENU},
     {"rows-menu-options", UIT_ROWS_MENU_OPTIONS},
@@ -3495,11 +3429,6 @@ static void uit_start(const char *name)
     if (!is_test_copy()) return;
     for (const auto &s : UIT_SCRIPTS) {
         if (strcmp(s.name, name)) continue;
-        if ((s.steps == UIT_SCRUB_SOURCE || s.steps == UIT_SHOTS) && !SCRUB_BENCH_BUILD) {
-            log_line("uitest: no script %s in this build: it presses F9, which only the scrub benchmark's build has",
-                     name);
-            return;
-        }
         g_uit = {};
         g_uit.on = g_driven = true;
         str_set(g_uit.script, name);

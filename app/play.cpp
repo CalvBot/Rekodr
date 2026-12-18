@@ -4,8 +4,8 @@
 // A play list has one video lane and up to PLAY_LANES audio lanes, each a run of clips: stretches of files placed on
 // the list's time (the wall clock, for the buffer). A Play plays one with three threads of its own:
 // - the picture: one decoder reads the video lane's files in turn, going on with the same decoder while the files are
-//   coded alike (one run's segments are) and opening the next file's own where they aren't (a preview copy beside a
-//   master, another codec, a new run). It decodes on a D3D11 device of its own, so it never holds the window's;
+//   coded alike (one run's segments are) and opening the next file's own where they aren't (another codec, a new
+//   run). It decodes on a D3D11 device of its own, so it never holds the window's;
 //   each frame is turned to BGRA by the video processor into a texture the window's device opens too (a shared
 //   texture with a keyed mutex), a ring of PLAY_SLOTS of them ahead of the playhead.
 // - the sound's feed: each audio lane's files are decoded in turn through a filter graph of its own (the mic's
@@ -168,10 +168,9 @@ static i32 play_clip_at(const PlayClip *clips, i32 n, i64 t)
     return lo;
 }
 
-// The buffer's footage from `from` to `to` as a play list: the video segments (their preview copies where there are
-// some, as the Timeline shows), and a lane at gain 1 for each audio stream with sound in that stretch, up to PLAY_LANES
-// of them in the buffer's order, its segments where their first samples play. Returns how many more had sound and got
-// no lane.
+// The buffer's footage from `from` to `to` as a play list: the video segments, and a lane at gain 1 for each audio
+// stream with sound in that stretch, up to PLAY_LANES of them in the buffer's order, its segments where their first
+// samples play. Returns how many more had sound and got no lane.
 static i32 play_list_buffer(PlayList *l, const BufferIdx &b, const Path &buffer_dir, i64 from, i64 to)
 {
     play_list_free(l);
@@ -184,14 +183,7 @@ static i32 play_list_buffer(PlayList *l, const BufferIdx &b, const Path &buffer_
         for (i32 i = run.first_seg; i < run.first_seg + run.seg_count; i++) {
             const VideoSeg &s = b.segs[i];
             if (s.end_us <= from || s.start_us >= to) continue;
-            wchar_t wname[20];
-            utf8_to_wide(s.name, wname, 20);
-            bool pv = false;
-            preview_for(path_join(l->dirs[dir], wname), &pv);
-            char name[24];
-            str_set(name, s.name);
-            if (pv) name[0] = 'p';
-            play_list_video(l, dir, name, s.start_us, s.end_us);
+            play_list_video(l, dir, s.name, s.start_us, s.end_us);
         }
     }
     // The runs' segments come run after run; the lane wants them in time order

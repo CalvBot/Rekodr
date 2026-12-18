@@ -3119,11 +3119,6 @@ static void options_recording()
         log_line("options: mouse %s", c.draw_mouse ? "shown" : "hidden");
         options_apply(APPLY_RECORDER);
     }
-    if (opt_row_toggle("Record a scrub copy", "About 26% more disk space; faster scrubbing on slower graphics cards",
-                       "##scrubcopy", &c.scrub_copy)) {
-        log_line("options: scrub copy %s", c.scrub_copy ? "on" : "off");
-        options_apply(APPLY_RECORDER);
-    }
     {
         // The decoder pool's frame cache: frames scrubbed past stay, so going back over them is instant. The hint
         // counts frames at the Timeline's size (TL_FRAME_BYTES).
@@ -7601,7 +7596,7 @@ static void sysinfo_text(char *out, i32 cap)
                      UPDATE_RELEASE_BUILD ? "" : " dev build", commit[0] ? " " : "", commit,
                      os.dwMajorVersion, os.dwMinorVersion, os.dwBuildNumber, g_sysinfo.gpus);
     if (n < 0 || n >= cap) return;
-    snprintf(out + n, cap - n, "Records, decodes and makes previews on GPU %d\nEncoders that passed at start: %s\n%s%s%s\n",
+    snprintf(out + n, cap - n, "Records and decodes on GPU %d\nEncoders that passed at start: %s\n%s%s%s\n",
              adapter, works, r.recording ? "Recording with " : "Not recording", r.recording ? r.encoder_used.s : "",
              r.cpu_fallback.s[0] ? " (the GPU encoder failed, so the CPU's)" : "");
 }

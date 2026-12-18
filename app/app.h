@@ -309,7 +309,6 @@ struct Config {
     f32   bitrate_mbps;         // while a game is played (each game can have its own)
     f32   desktop_bitrate_mbps; // while no game is
     bool  draw_mouse;
-    bool  scrub_copy; // the buffer's segments get a light preview copy each (p_NNNNN.mkv) for smooth scrubbing
     u32   scrub_cache_mb; // the decoder pool's frame cache, one of SCRUB_CACHE_MB
     Str64 capture;    // "auto" | "wgc" (Windows Graphics Capture) | "dxgi" (Desktop Duplication)
     bool  window_capture; // record the window of the game last in front, not the whole monitor; a game's own
@@ -347,7 +346,6 @@ struct Config {
     bool worker_reports; // a clip pages' Worker update that fails its checks is reported (workerupd.cpp); off
     i32  clip_updates;   // CLIP_UPDATES_AUTO or CLIP_UPDATES_WITH_APP: how the clip pages' Worker is updated
     bool test_record;    // a test copy (REKODR_HOME) records video only with this on (off); sound never
-    bool dev_scrub_copies; // dev, off: the scrub copies are shown, not the full recording (scrub_copies_shown)
     bool dev_scrub_light;  // dev, off: while a game runs, scrubbing is lighter on the GPU (scrub_light)
     bool dev_xmp_markers;  // dev, on: saves also carry their markers as XMP, which Premiere reads (xmp_append)
     bool auto_update;    // fetch and verify new versions (update.cpp); the top bar then offers the restart
@@ -999,10 +997,6 @@ struct Paths {
 struct Player {
     bool              open;
     Path              path;
-    Path              full; // the full-resolution file when `path` is a lighter copy of it: at rest its frame shows
-    mutable i32       view_w, view_h; // the size the whole picture was last drawn at, in pixels (player_draw)
-    f64               rest_pos, rest_since; // where it was last still, and since when (ImGui time)
-    bool              rest_asked;           // the full-resolution frame there was asked for
     // Which player (0 library, 1 editor, 2 timeline, 3 card preview, 4 the editor's webcam)
     u8                id;
     u32               gen; // bumped on every open, so answers about a closed file are dropped
@@ -1166,7 +1160,6 @@ struct Editor {                 // editor.cpp: trim, zoom, track volumes, Keep a
     i32        aim_key;
     f64        aim_mx, aim_my, aim_kx, aim_ky;
     bool       tracks_ready;    // the player's sound is set up for this file (Advanced: its per-track engines)
-    bool       preview_built;   // the clip's preview copy was just built: the player moves onto it once paused
     char       pending[MAX_PATH * 3]; // a file to open once the library's scan has it (Timeline's "Save and edit")
     u64        pending_since;   // GetTickCount64 when it was asked for
     u32        pending_job;     // a save whose file opens once it's written (Edit on a Timeline row still saving)
@@ -1286,14 +1279,6 @@ struct Timeline {
     i32           sharp_ask_w, sharp_ask_h;
     i64           pv_rest_t;  // the playhead's last time in the preview, and since when it's been there (s, scrub_ms)
     f64           pv_rest_since;
-    // The dev readout by the source switch: the drag under way or the last one, and the last full-resolution frame
-    f64           drag_since;   // ImGui time the drag began, 0 when not dragging
-    f64           drag_last_at; // and when it last showed a new frame
-    i32           drag_frames;  // new frames shown during it
-    i64           drag_last_key;
-    f32           drag_fps[2];  // the last drag's new frames a second on each source (decoders, scrub copies), 0 none
-    f64           sharp_from;   // scrub_ms when the playhead came to rest or the source switched
-    i32           sharp_ms;     // from then to the full-resolution frame, 0 none yet
     // The save panel: its tab (0 Clip, 1 Session) and each tab's name box, which follows the name template until
     // something is typed in it
     u8            save_tab;
@@ -1473,18 +1458,6 @@ struct App {
 };
 
 static App g_app;
-// The scrub benchmark's build (build.ps1 with REKODR_SCRUB_BENCH=1) has the Timeline's Decoders | Scrub copies switch,
-// its F9 key and its readout of how scrubbing went. Every other build scrubs with the decoder pool.
-#ifdef REKODR_SCRUB_BENCH
-static const bool SCRUB_BENCH_BUILD = true;
-#else
-static const bool SCRUB_BENCH_BUILD = false;
-#endif
-// Whether the Timeline, the editor and Play show the preview copies (buffer segments' scrub copies, clips' preview
-// copies) where they're there: the benchmark build's switch (dev_scrub_copies, read only in that build). Otherwise
-// they show the full recording and scrub it with the decoder pool (spool_frame). Recording the copies (scrub_copy)
-// doesn't change which.
-static inline bool scrub_copies_shown() { return g_app.config.dev_scrub_copies; }
 // With dev_scrub_light, while a game runs (played or not in front): the decoder pool decodes on one decoder
 // (ScrubAsk.light) and the Timeline shows no full-resolution frame at rest, so the game keeps more of the GPU.
 static inline bool scrub_light() { return g_app.config.dev_scrub_light && g_app.audio.game.s[0]; }

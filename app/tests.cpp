@@ -3400,8 +3400,8 @@ TEST(test_export_media)
 // fast screen's rate is reached, asks for the frame at the playhead as the preview pane does (tl_preview_want),
 // takes what the preview worker answered (as tl_take_preview does, with no texture) and picks the frame shown
 // (tl_frame_pick). The footage is REKODR_SCRUB_DIR when set (a buffer folder: a read-only copy of real footage),
-// else generated 1280x720 60 fps segments of 2 s, a keyframe each, as the recorder makes them, with their preview
-// copies. Measured from the masters (the decoder pool), then from the preview copies where there are any.
+// else generated 1280x720 60 fps segments of 2 s, a keyframe each, as the recorder makes them. Measured with exact
+// frames all along, then as the preview asks (the decoder pool).
 
 static void scrub_take()
 {
@@ -3546,14 +3546,14 @@ TEST(test_av1_gpu_decode)
     DeleteFileW(file.s);
 }
 
-// Play from made footage, on the tests' clock: a run of 1080p segments (masters on the GPU, two with their 540p
-// preview copies, so the picture goes master, copy, master), a 3 s gap, then a run of 540p segments, and a tone
+// Play from made footage, on the tests' clock: a run of 1080p segments (decoded on the GPU), a 3 s gap, then a run of
+// 540p segments, and a tone
 // across both in the recorder's 10 s sound segments. Every frame shows once and in turn, the gap is skipped, the
 // tone runs on unbroken across the sound's segments, and the picture stays with the sound. Then a segment of
 // garbage and a cut-short one: the rest still plays to the end.
 
 // A run of `secs` of footage at w x h, 60 fps, 2 s segments, encoded with `enc` (libx264, or a GPU's encoder at its
-// fastest preset), and its 540p preview copies when it's taller than that
+// fastest preset)
 static bool play_test_run(const Path &ffmpeg, const Path &run, i32 w, i32 h, i32 secs, const char *anchor,
                           const char *enc = "libx264")
 {
@@ -3571,15 +3571,6 @@ static bool play_test_run(const Path &ffmpeg, const Path &run, i32 w, i32 h, i32
     arg_list(args, COUNT(args), vid, COUNT(vid));
     cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
     cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
-    if (proc_run(ffmpeg.s, args, 120000, 0, 0) != 0) return false;
-    if (h <= 540) return true;
-    const char *const pre[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", src, "-vf",
-                               "scale=-2:540", "-c:v", "libx264", "-preset", "ultrafast", "-g", "6", "-bf", "0",
-                               "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2", "-segment_format",
-                               "matroska", "-reset_timestamps", "0"};
-    args[0] = 0;
-    arg_list(args, COUNT(args), pre, COUNT(pre));
-    cmd_arg(args, COUNT(args), path_join(run, L"p_%05d.mkv").s);
     return proc_run(ffmpeg.s, args, 120000, 0, 0) == 0;
 }
 
@@ -3681,27 +3672,18 @@ TEST(test_play_engine)
     Path stream = path_join(path_join(root, L"audio"), L"s1_app_0");
     T(play_test_run(ffmpeg, run1, 1920, 1080, 12, a1));
     T(play_test_run(ffmpeg, run2, 960, 540, 4, a2));
-    for (i32 k = 0; k < 6; k++) { // preview copies for segments 2 and 3 only
-        if (k == 2 || k == 3) continue;
-        wchar_t name[32];
-        swprintf(name, 32, L"p_%05d.mkv", k);
-        DeleteFileW(path_join(run1, name).s);
-    }
     SHCreateDirectoryExW(0, stream.s, 0);
     snprintf(meta, sizeof meta, "{\"kind\":\"app\",\"exe\":\"tone.exe\",\"pid\":1,\"start_us\":%lld}", t0);
     FILE *f = _wfopen(path_join(stream, L"meta.json").s, L"wb");
     if (f) fputs(meta, f), fclose(f);
     T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=20:sample_rate=48000", stream));
 
-    bool keep_copies = g_app.config.dev_scrub_copies;
-    g_app.config.dev_scrub_copies = true; // the preview copies where there are any
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     T(buffer_read(root, b) && b->seg_count == 8 && b->stream_count == 1);
     static PlayList l;
     play_list_buffer(&l, *b, root, b->oldest_us, b->newest_us);
     printf("play list: %d video clips, %d lanes, %d sound clips\n", l.vn, l.lane_n, l.an);
     T(l.vn == 8 && l.lane_n == 1 && l.an >= 2);
-    T(l.vn == 8 && l.names[l.vclips[2].name] == 'p' && l.names[l.vclips[0].name] == 'v');
     PlayTestRun r = play_test_play(l, b->oldest_us);
     printf("play: %d frames, %d repeats, %d skipped, %d gaps jumped; picture at most %.1f ms from the sound; "
            "%d breaks in the tone, %d quiet blocks\n",
@@ -3842,7 +3824,6 @@ TEST(test_play_engine)
     play_list_free(&l);
     buffer_idx_free(b);
     free(b);
-    g_app.config.dev_scrub_copies = keep_copies;
     remove_tree(root);
 }
 
@@ -4097,18 +4078,11 @@ TEST(test_play_av1)
     Path run = path_join(path_join(root, L"video"), L"20260101_120000_000");
     Path stream = path_join(path_join(root, L"audio"), L"s1_app_0");
     T(play_test_run(ffmpeg, run, 1920, 1080, 8, a1, "av1_nvenc"));
-    for (i32 k = 0; k < 4; k++) { // the masters alone
-        wchar_t name[32];
-        swprintf(name, 32, L"p_%05d.mkv", k);
-        DeleteFileW(path_join(run, name).s);
-    }
     SHCreateDirectoryExW(0, stream.s, 0);
     snprintf(meta, sizeof meta, "{\"kind\":\"app\",\"exe\":\"tone.exe\",\"pid\":1,\"start_us\":%lld}", t0);
     FILE *f = _wfopen(path_join(stream, L"meta.json").s, L"wb");
     if (f) fputs(meta, f), fclose(f);
     T(test_audio_stream(ffmpeg, "sine=frequency=440:duration=10:sample_rate=48000", stream));
-    bool keep_copies = g_app.config.dev_scrub_copies;
-    g_app.config.dev_scrub_copies = true; // the preview copies where there are any
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     T(buffer_read(root, b) && b->seg_count == 4);
     static PlayList l;
@@ -4121,7 +4095,6 @@ TEST(test_play_av1)
     play_list_free(&l);
     buffer_idx_free(b);
     free(b);
-    g_app.config.dev_scrub_copies = keep_copies;
     remove_tree(root);
 }
 
@@ -4222,15 +4195,6 @@ TEST(test_timeline_scrub)
         cmd_arg(args, COUNT(args), path_join(run, L"list.csv").s);
         cmd_arg(args, COUNT(args), path_join(run, L"v_%05d.mkv").s);
         T(proc_run(ffmpeg.s, args, 120000, 0, 0) == 0);
-        // Their preview copies, cut at the same frames: 540p, a keyframe every 6 frames
-        static const char *const pre[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
-                                          "testsrc2=size=1280x720:rate=60:duration=40", "-vf", "scale=-2:540",
-                                          "-c:v", "libx264", "-preset", "ultrafast", "-g", "6", "-bf", "0",
-                                          "-pix_fmt", "yuv420p", "-f", "segment", "-segment_time", "2",
-                                          "-segment_format", "matroska", "-reset_timestamps", "0"};
-        arg_list(args, COUNT(args), pre, COUNT(pre));
-        cmd_arg(args, COUNT(args), path_join(run, L"p_%05d.mkv").s);
-        T(proc_run(ffmpeg.s, args, 120000, 0, 0) == 0);
     }
     BufferIdx *b = (BufferIdx *)calloc(1, sizeof(BufferIdx));
     T(buffer_read(dir, b) && b->seg_count >= 20);
@@ -4240,15 +4204,12 @@ TEST(test_timeline_scrub)
         i32 last = 0;
         while (last + 1 < b->seg_count && b->segs[last + 1].run == s0.run && last < 60) last++;
         i64 a = s0.start_us + TL_SEC / 2, z = b->segs[last].end_us - TL_SEC / 2;
-        // From the masters, exact frames all along and as the preview asks; then from the preview copies
-        const char *const names[] = {"masters, exact frames all along:", "masters, as the preview asks:",
-                                     "preview copies:"};
-        bool previews = path_exists(preview_path(tl_seg_file(*b, dir, s0)).s);
-        ScrubDrag fast[3] = {}, slow[3] = {};
+        // Exact frames all along, then as the preview asks
+        const char *const names[] = {"exact frames all along:", "as the preview asks:"};
+        ScrubDrag fast[2] = {}, slow[2] = {};
         f64 click_ms[2] = {-1, -1};
         printf("scrub (%s footage, %d segments):\n", real ? "real" : "generated", b->seg_count);
-        for (i32 k = 0; k < (previews ? 3 : 2); k++) {
-            g_app.config.dev_scrub_copies = k == 2;
+        for (i32 k = 0; k < 2; k++) {
             g_tl_frames_gpu = g_tl_frames_cpu = 0;
             fast[k] = scrub_drag(*b, dir, a, z, 2000, k == 1);
             slow[k] = scrub_drag(*b, dir, a, a + 8 * TL_SEC, 4000, k == 1);
@@ -4283,10 +4244,7 @@ TEST(test_timeline_scrub)
                    click_ms[k - 1], nc, nc ? click[0] : -1, nc ? click[nc - 1] : -1);
             T(nc > 0 && click[0] >= 0);
         }
-        g_app.config.dev_scrub_copies = false;
         T(slow[1].fps > 0); // keyframes show while dragging
-        T(real || previews);
-        if (previews) T(fast[2].fps > fast[0].fps); // a fast drag shows more from the preview copies
     }
     scrub_reset();
     free(b);
@@ -6786,58 +6744,6 @@ TEST(test_capture_failure_lines)
 // when asked, it closes and lists its last segment. On the CPU encoder, and on each GPU encoder this PC has, its
 // frames uploaded to the GPU as a screen capture's are (so the renewed capture's frames are copied into the
 // encoder's own). The encoders' captures run side by side, each in its own run folder.
-// What a test reads from a preview (or its master): the video stream's shape and colours, its first time, its frames
-// and the longest run between keyframes; its audio streams' titles.
-struct PvProbe {
-    i32  w, h, frames, max_key_gap, audio;
-    bool yuv420, bt709, limited, key_first;
-    f64  first_s;
-    char titles[4][64];
-};
-
-static bool pv_test_probe(const Path &file, PvProbe *q)
-{
-    *q = {};
-    char u8[MAX_PATH * 3];
-    wide_to_utf8(file.s, u8, sizeof u8);
-    AVFormatContext *in = 0;
-    if (avformat_open_input(&in, u8, 0, 0) < 0) return false;
-    bool ok = avformat_find_stream_info(in, 0) >= 0;
-    i32 vs = ok ? av_find_best_stream(in, AVMEDIA_TYPE_VIDEO, -1, -1, 0, 0) : -1;
-    if (vs >= 0) {
-        const AVCodecParameters *c = in->streams[vs]->codecpar;
-        q->w = c->width, q->h = c->height;
-        q->yuv420 = c->format == AV_PIX_FMT_YUV420P;
-        q->bt709 = c->color_space == AVCOL_SPC_BT709;
-        q->limited = c->color_range == AVCOL_RANGE_MPEG;
-        for (u32 i = 0; i < in->nb_streams; i++) {
-            if (in->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
-            const AVDictionaryEntry *t = av_dict_get(in->streams[i]->metadata, "title", 0, 0);
-            if (!t) t = av_dict_get(in->streams[i]->metadata, "handler_name", 0, 0);
-            if (q->audio < 4) snprintf(q->titles[q->audio], sizeof q->titles[0], "%s", t ? t->value : "");
-            q->audio++;
-        }
-        AVPacket *pkt = av_packet_alloc();
-        i32 since_key = 0;
-        while (pkt && av_read_frame(in, pkt) >= 0) {
-            if (pkt->stream_index == vs) {
-                bool key = (pkt->flags & AV_PKT_FLAG_KEY) != 0;
-                if (!q->frames) {
-                    q->key_first = key;
-                    q->first_s = pkt->pts * av_q2d(in->streams[vs]->time_base);
-                }
-                since_key = key ? 1 : since_key + 1;
-                if (since_key > q->max_key_gap) q->max_key_gap = since_key;
-                q->frames++;
-            }
-            av_packet_unref(pkt);
-        }
-        av_packet_free(&pkt);
-    }
-    avformat_close_input(&in);
-    return ok && vs >= 0;
-}
-
 TEST(test_capture_run)
 {
     wchar_t temp[MAX_PATH];
@@ -6954,23 +6860,6 @@ TEST(test_capture_run)
         char err[256];
         T(media_probe(path_join(run_dir[v], L"v_00000.mkv"), &p, err, sizeof err) && p.stream_count == 1 &&
           !strcmp(p.streams[0].codec, "h264") && p.streams[0].width == 1280 && fabs(p.duration - 2) < 0.1);
-        // Each segment has its preview, renamed into place: 960x540 4:2:0, BT.709 limited range, the master's first
-        // time and frames, a keyframe first and every 0.1 s (3 frames at 30 fps)
-        for (i32 n = 0; n < listed; n++) {
-            wchar_t vn[32], pn[32];
-            swprintf(vn, COUNT(vn), L"v_%05d.mkv", n);
-            swprintf(pn, COUNT(pn), L"p_%05d.mkv", n);
-            PvProbe mq, pq;
-            T(pv_test_probe(path_join(run_dir[v], vn), &mq) && pv_test_probe(path_join(run_dir[v], pn), &pq));
-            T(pq.w == 960 && pq.h == 540 && pq.yuv420 && pq.bt709 && pq.limited && pq.audio == 0);
-            T(pq.key_first && pq.max_key_gap <= 3);
-            T(pq.frames == mq.frames && fabs(pq.first_s - mq.first_s) < 0.002);
-        }
-        {
-            wchar_t pn[32];
-            swprintf(pn, COUNT(pn), L"p_%05d.mkv.part", listed - 1);
-            T(GetFileAttributesW(path_join(run_dir[v], pn).s) == INVALID_FILE_ATTRIBUTES);
-        }
         capture_release(c);
         Path pattern = path_join(run_dir[v], L"*");
         WIN32_FIND_DATAW fd;
@@ -7025,104 +6914,6 @@ static bool pv_test_pixel(const Path &file, i32 *y, i32 *cb, i32 *cr, i32 *range
     return ok;
 }
 
-// The previews' colours. A BGRA picture of one colour on the GPU, as a capture hands it over, becomes BT.709 limited
-// range in the buffer's preview. NVENC's own master of it is 4:2:0 BT.601 at limited range; a clip preview made from
-// that master comes out the same as the buffer's.
-TEST(test_preview_colours)
-{
-    if (!capture_probe(VENDOR_NVENC, "h264")) {
-        test_skip_env("test_preview_colours", "hardware", "no NVENC");
-        return;
-    }
-    media_init();
-    const i32 R = 200, G = 100, B = 50, W = 1280, H = 720;
-    f64 yl = 0.2126 * R + 0.7152 * G + 0.0722 * B;
-    i32 want_y = (i32)lround(16 + 219 * yl / 255), want_cb = (i32)lround(128 + 224 * (B - yl) / 1.8556 / 255),
-        want_cr = (i32)lround(128 + 224 * (R - yl) / 1.5748 / 255);
-    f64 ys = 0.299 * R + 0.587 * G + 0.114 * B;
-    i32 sd_y = (i32)lround(16 + 219 * ys / 255), sd_cb = (i32)lround(128 + 224 * (B - ys) / 1.772 / 255),
-        sd_cr = (i32)lround(128 + 224 * (R - ys) / 1.402 / 255);
-    wchar_t temp[MAX_PATH];
-    GetTempPathW(MAX_PATH, temp);
-    AVBufferRef *dev = 0;
-    T(av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_D3D11VA, 0, 0, 0) >= 0);
-    AVFrame *sw = av_frame_alloc();
-    sw->format = AV_PIX_FMT_BGRA, sw->width = W, sw->height = H;
-    T(av_frame_get_buffer(sw, 0) >= 0);
-    for (i32 y = 0; y < H; y++)
-        for (i32 x = 0; x < W; x++) {
-            u8 *px = sw->data[0] + y * sw->linesize[0] + x * 4;
-            px[0] = B, px[1] = G, px[2] = R, px[3] = 255;
-        }
-    static const UINT binds[2] = {D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0};
-    for (i32 b = 0; b < 2; b++) {
-        AVBufferRef *pool = av_hwframe_ctx_alloc(dev);
-        AVHWFramesContext *fc = (AVHWFramesContext *)pool->data;
-        fc->format = AV_PIX_FMT_D3D11, fc->sw_format = AV_PIX_FMT_BGRA, fc->width = W, fc->height = H;
-        ((AVD3D11VAFramesContext *)fc->hwctx)->BindFlags = binds[b];
-        T(av_hwframe_ctx_init(pool) >= 0);
-        Path run = {};
-        swprintf(run.s, MAX_PATH, L"%srekodr-test-pvcolour-%u-%d", temp, GetCurrentProcessId(), b);
-        SHCreateDirectoryExW(0, run.s, 0);
-        // The master, as cap_encoder opens it (cap_colours)
-        const AVCodec *nv = avcodec_find_encoder_by_name("h264_nvenc");
-        AVCodecContext *m = avcodec_alloc_context3(nv);
-        m->width = W, m->height = H, m->pix_fmt = AV_PIX_FMT_D3D11, m->hw_frames_ctx = av_buffer_ref(pool);
-        m->time_base = {1, 30}, m->framerate = {30, 1}, m->max_b_frames = 0;
-        m->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-        m->color_range = AVCOL_RANGE_MPEG, m->colorspace = AVCOL_SPC_BT470BG;
-        m->color_primaries = AVCOL_PRI_BT709, m->color_trc = AVCOL_TRC_IEC61966_2_1;
-        T(avcodec_open2(m, nv, 0) >= 0);
-        PvFile mf;
-        T(pv_file_open(&mf, path_join(run, L"master.mkv"), "matroska", m));
-        PvCapture pc = {};
-        AVPacket *pkt = av_packet_alloc();
-        for (i64 slot = 0; slot < 10; slot++) {
-            AVFrame *hf = av_frame_alloc();
-            T(av_hwframe_get_buffer(pool, hf, 0) >= 0 && av_hwframe_transfer_data(hf, sw, 0) >= 0);
-            hf->colorspace = AVCOL_SPC_RGB, hf->color_range = AVCOL_RANGE_JPEG;
-            hf->pts = slot;
-            T(avcodec_send_frame(m, hf) >= 0);
-            pv_cap_put(&pc, run, 30, 60, "h264_nvenc", hf, slot);
-            av_frame_free(&hf);
-            while (avcodec_receive_packet(m, pkt) >= 0) {
-                T(pv_file_write(&mf, pkt, m->time_base));
-                av_packet_unref(pkt);
-            }
-        }
-        avcodec_send_frame(m, 0);
-        while (avcodec_receive_packet(m, pkt) >= 0) {
-            T(pv_file_write(&mf, pkt, m->time_base));
-            av_packet_unref(pkt);
-        }
-        av_packet_free(&pkt);
-        T(pv_file_close(&mf, true));
-        avcodec_free_context(&m);
-        T(pc.on && !pc.off);
-        pv_cap_end(&pc);
-        i32 y = 0, cb = 0, cr = 0;
-        T(pv_test_pixel(path_join(run, L"p_00000.mkv"), &y, &cb, &cr));
-        printf("test_preview_colours: binds %u: buffer preview %d %d %d (want %d %d %d)\n", binds[b], y, cb, cr,
-               want_y, want_cb, want_cr);
-        T(abs(y - want_y) <= 3 && abs(cb - want_cb) <= 3 && abs(cr - want_cr) <= 3);
-        T(pv_test_pixel(path_join(run, L"master.mkv"), &y, &cb, &cr));
-        printf("test_preview_colours: master %d %d %d (BT.601 limited range: %d %d %d)\n", y, cb, cr, sd_y, sd_cb,
-               sd_cr);
-        T(abs(y - sd_y) <= 3 && abs(cb - sd_cb) <= 3 && abs(cr - sd_cr) <= 3);
-        T(pv_build_file(path_join(run, L"master.mkv"), path_join(run, L"clip.mp4")));
-        T(pv_test_pixel(path_join(run, L"clip.mp4"), &y, &cb, &cr));
-        printf("test_preview_colours: clip preview %d %d %d\n", y, cb, cr);
-        T(abs(y - want_y) <= 3 && abs(cb - want_cb) <= 3 && abs(cr - want_cr) <= 3);
-        static const wchar_t *const made[] = {L"p_00000.mkv", L"master.mkv", L"clip.mp4"};
-        for (const wchar_t *n : made) DeleteFileW(path_join(run, n).s);
-        T(RemoveDirectoryW(run.s));
-        av_buffer_unref(&pool);
-    }
-    av_frame_free(&sw);
-    av_buffer_unref(&dev);
-}
-
-// Y, Cb, Cr of an sRGB colour in BT.709 (hd) or BT.601, at full or limited range.
 static void test_yuv_of(i32 r, i32 g, i32 b, bool hd, bool full, i32 *y, i32 *cb, i32 *cr)
 {
     f64 kr = hd ? 0.2126 : 0.299, kb = hd ? 0.0722 : 0.114;
@@ -7152,19 +6943,33 @@ static bool test_colour_master(const char *encoder, const char *filter, i32 adap
              "setparams=range=pc:colorspace=gbr:color_primaries=bt709:color_trc=iec61966-2-1,hwupload%s",
              size, filter);
     ok = ok && cap_graph(&c, &r, graph, true) && cap_pull(&c, &r) && cap_encoder(&c, &r, encoder, 0, 30, true, r.frame);
-    PvFile out = {};
-    ok = ok && pv_file_open(&out, file, "matroska", r.enc);
+    char u8[MAX_PATH * 3];
+    wide_to_utf8(file.s, u8, sizeof u8);
+    AVFormatContext *oc = 0;
+    AVStream *st = 0;
+    ok = ok && avformat_alloc_output_context2(&oc, 0, "matroska", u8) >= 0 && (st = avformat_new_stream(oc, 0)) &&
+         avcodec_parameters_from_context(st->codecpar, r.enc) >= 0;
+    if (ok) st->time_base = r.enc->time_base;
+    ok = ok && avio_open(&oc->pb, u8, AVIO_FLAG_WRITE) >= 0 && avformat_write_header(oc, 0) >= 0;
+    auto put = [&]() {
+        av_packet_rescale_ts(r.pkt, r.enc->time_base, st->time_base);
+        r.pkt->stream_index = 0;
+        return av_interleaved_write_frame(oc, r.pkt) >= 0;
+    };
     for (i64 n = 0; ok; n++) {
         r.frame->pts = n;
         AVFrame *f = cap_nv12(&r, r.frame); // as cap_encode gives it
         ok = f && avcodec_send_frame(r.enc, f) >= 0;
         av_frame_unref(r.frame);
-        while (ok && avcodec_receive_packet(r.enc, r.pkt) >= 0) ok = pv_file_write(&out, r.pkt, r.enc->time_base);
+        while (ok && avcodec_receive_packet(r.enc, r.pkt) >= 0) ok = put();
         if (ok && !cap_pull(&c, &r)) break;
     }
     ok = ok && r.closed && avcodec_send_frame(r.enc, 0) >= 0;
-    while (ok && avcodec_receive_packet(r.enc, r.pkt) >= 0) ok = pv_file_write(&out, r.pkt, r.enc->time_base);
-    ok = pv_file_close(&out, ok) && ok;
+    while (ok && avcodec_receive_packet(r.enc, r.pkt) >= 0) ok = put();
+    ok = ok && av_write_trailer(oc) >= 0;
+    if (oc && oc->pb) avio_closep(&oc->pb);
+    avformat_free_context(oc);
+    if (!ok) DeleteFileW(file.s);
     cap_run_free(&r);
     t_media_lines = 0;
     return ok;
@@ -7297,48 +7102,6 @@ TEST(test_master_colours)
     T(made >= 2);
 }
 
-// A clip's preview: 540 lines at the clip's frame rate up to 60, its timing, and its audio streams copied as they are
-// with their titles.
-TEST(test_preview_clip)
-{
-    Path ffmpeg = {};
-    if (!test_ffmpeg(&ffmpeg)) {
-        test_skip("test_preview_clip", "no ffmpeg");
-        return;
-    }
-    wchar_t temp[MAX_PATH];
-    GetTempPathW(MAX_PATH, temp);
-    static const struct { const char *rate; i32 secs, want; } cases[] = {{"60", 3, 180}, {"120", 2, 120}};
-    for (const auto &k : cases) {
-        Path clip = {}, out = {};
-        swprintf(clip.s, MAX_PATH, L"%srekodr-test-pvclip-%u-%hs.mkv", temp, GetCurrentProcessId(), k.rate);
-        swprintf(out.s, MAX_PATH, L"%s.preview.mp4", clip.s);
-        char src[96], secs[8];
-        snprintf(src, sizeof src, "testsrc2=size=1280x720:rate=%s:duration=%d", k.rate, k.secs);
-        snprintf(secs, sizeof secs, "%d", k.secs);
-        const char *gen[] = {"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", src, "-f",
-                             "lavfi", "-i", "sine=f=440", "-f", "lavfi", "-i", "sine=f=880", "-map", "0", "-map", "1",
-                             "-map", "2", "-t", secs, "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2",
-                             "-pix_fmt", "yuv420p", "-c:a", "aac", "-metadata:s:a:0", "title=Game",
-                             "-metadata:s:a:1", "title=Mic"};
-        wchar_t args[2048] = {};
-        arg_list(args, COUNT(args), gen, COUNT(gen));
-        cmd_arg(args, COUNT(args), clip.s);
-        T(proc_run(ffmpeg.s, args, 60000, 0, 0) == 0);
-        T(pv_build_file(clip, out));
-        PvProbe cq, pq;
-        T(pv_test_probe(clip, &cq) && pv_test_probe(out, &pq));
-        T(pq.w == 960 && pq.h == 540 && pq.yuv420 && pq.bt709 && pq.limited && pq.key_first);
-        T(pq.max_key_gap <= 6 && abs(pq.frames - k.want) <= 2 && fabs(pq.first_s - cq.first_s) < 0.002);
-        T(pq.audio == 2 && !strcmp(pq.titles[0], "Game") && !strcmp(pq.titles[1], "Mic"));
-        Path part = {};
-        swprintf(part.s, MAX_PATH, L"%s.part", out.s);
-        T(GetFileAttributesW(part.s) == INVALID_FILE_ATTRIBUTES);
-        DeleteFileW(clip.s);
-        DeleteFileW(out.s);
-    }
-}
-
 // A capture that isn't a window's and ends by itself (a monitor's capture item closing) is built again in place: the
 // run goes on with no gap, every segment 2 s. The test picture ends every 1.5 s here, as a closing item would.
 TEST(test_capture_closed)
@@ -7435,55 +7198,6 @@ TEST(test_capture_one_frame_tail)
 
 // A capture stopped before its first frame writes nothing, and its run folder goes: the picture here starts 1 s in,
 // and the stop is asked for at once.
-// The scrub copy switch: off from the start, a run writes its segments and no preview copies; turned off during a
-// run, the segments finished before keep theirs and none come after
-TEST(test_capture_scrub_copy)
-{
-    wchar_t temp[MAX_PATH];
-    GetTempPathW(MAX_PATH, temp);
-    RecSettings rs = {};
-    rs.test_source = true;
-    rs.fps = 30;
-    rs.bitrate_mbps = 4;
-    rs.peak_factor = 2;
-    str_set(rs.codec.s, "h264");
-    str_set(rs.preset.s, "p1");
-    str_set(rs.rate_control.s, "vbr");
-    static CapSpec spec;
-    capture_spec(&spec, VENDOR_CPU, rs, false);
-    snprintf(spec.graph, sizeof spec.graph, "testsrc2=size=320x240:rate=30,realtime,format=yuv420p");
-    auto has = [](const Path &dir, const wchar_t *fmt, i32 n) {
-        wchar_t name[32];
-        swprintf(name, COUNT(name), fmt, n);
-        return GetFileAttributesW(path_join(dir, name).s) != INVALID_FILE_ATTRIBUTES;
-    };
-    for (i32 pass = 0; pass < 2; pass++) { // 0: off from the start, 1: on, then off after the first segments
-        Path run_dir = {};
-        swprintf(run_dir.s, MAX_PATH, L"%srekodr-test-scrub-%u-%d", temp, GetCurrentProcessId(), pass);
-        SHCreateDirectoryExW(0, run_dir.s, 0);
-        Capture *c = capture_start(spec, run_dir, -1, 0, pass == 1);
-        T(c != 0);
-        if (!c) continue;
-        u64 t0 = GetTickCount64();
-        if (pass == 1) {
-            while (capture_code(c) < 0 && c->out_us < 4300000 && GetTickCount64() - t0 < 20000) Sleep(20);
-            InterlockedExchange(&c->no_scrub, 1);
-        }
-        while (capture_code(c) < 0 && c->out_us < 8500000 && GetTickCount64() - t0 < 30000) Sleep(20);
-        capture_stop(c, 0, true, 5000);
-        T(capture_code(c) == 0);
-        T(has(run_dir, L"v_%05d.mkv", 0) && has(run_dir, L"v_%05d.mkv", 3));
-        if (pass == 0) {
-            for (i32 n = 0; n < 6; n++) T(!has(run_dir, L"p_%05d.mkv", n) && !has(run_dir, L"p_%05d.mkv.part", n));
-        } else {
-            T(has(run_dir, L"p_%05d.mkv", 0) && has(run_dir, L"p_%05d.mkv", 1)); // finished before it was turned off
-            for (i32 n = 3; n < 6; n++) T(!has(run_dir, L"p_%05d.mkv", n) && !has(run_dir, L"p_%05d.mkv.part", n));
-        }
-        capture_release(c);
-        remove_tree(run_dir);
-    }
-}
-
 TEST(test_capture_stop_first)
 {
     wchar_t temp[MAX_PATH];
@@ -8994,17 +8708,6 @@ static bool test_gpu_master(const Path &file, const char *size)
     return test_colour_master("libx264", filter, -1, file, size);
 }
 
-// A clip preview of `master` is made, and shows (200, 100, 50) in BT.709 at limited range.
-static void test_gpu_preview_true(const Path &master, const Path &preview, const char *what)
-{
-    i32 y = 0, cb = 0, cr = 0, wy, wcb, wcr;
-    test_yuv_of(200, 100, 50, true, false, &wy, &wcb, &wcr);
-    T(pv_build_file(master, preview) && pv_test_pixel(preview, &y, &cb, &cr));
-    printf("test_gpu: %s: clip preview %d %d %d (want %d %d %d)\n", what, y, cb, cr, wy, wcb, wcr);
-    T(abs(y - wy) <= 3 && abs(cb - wcb) <= 3 && abs(cr - wcr) <= 3);
-    DeleteFileW(preview.s);
-}
-
 // The first frame the scrub decodes of `file` (asked to decode on the GPU), and whether it's a D3D11 texture
 static bool test_gpu_scrub_frame(const Path &file, bool *gpu)
 {
@@ -9022,8 +8725,7 @@ static bool test_gpu_scrub_frame(const Path &file, bool *gpu)
 }
 
 // Each GPU fallback, forced through REKODR_TEST_GPU on a PC whose GPU has it all. A missing NVENC fails its test
-// encode, so the detection and recording pick the next that works; a clip preview of frames decoded on a GPU whose
-// encoders don't open copies them to libx264, in the right colours; with no GPU decoding the scrub gets frames in
+// encode, so the detection and recording pick the next that works; with no GPU decoding the scrub gets frames in
 // memory and AV1 isn't offered; with no AV1 decoding AV1 goes to dav1d and isn't offered either; an encoder that
 // fails a second into each recording fails it with an error after frames were written, which counts towards the CPU.
 TEST(test_gpu_fallbacks_forced)
@@ -9035,9 +8737,8 @@ TEST(test_gpu_fallbacks_forced)
     }
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
-    Path master = {}, preview = {};
+    Path master = {};
     swprintf(master.s, MAX_PATH, L"%srekodr-test-gpufb-%u.mkv", temp, GetCurrentProcessId());
-    swprintf(preview.s, MAX_PATH, L"%srekodr-test-gpufb-%u.mp4", temp, GetCurrentProcessId());
     T(test_gpu_master(master, "1920x1080"));
     bool gpu = false;
     T(test_gpu_scrub_frame(master, &gpu) && gpu); // decoded on the GPU when nothing is forced
@@ -9051,13 +8752,11 @@ TEST(test_gpu_fallbacks_forced)
         T(!(j.works & (1 << VENDOR_NVENC)) && (j.works & (1 << VENDOR_CPU)));
         i32 v = pick_vendor(rs, j.works);
         T(v >= 0 && v != VENDOR_NVENC);
-        test_gpu_preview_true(master, preview, "no NVENC");
     }
     {
         TestGpuEnv e(L"gpudecode");
         T(test_gpu_scrub_frame(master, &gpu) && !gpu);
         T(!capture_probe(VENDOR_NVENC, "av1"));
-        test_gpu_preview_true(master, preview, "no GPU decoding");
     }
     {
         TestGpuEnv e(L"av1decode");
@@ -9085,7 +8784,7 @@ TEST(test_gpu_fallbacks_forced)
         static CapSpec spec;
         capture_spec(&spec, VENDOR_NVENC, rs, false);
         T(strstr(spec.graph, ",hwupload") && !strcmp(spec.encoder, "h264_nvenc")); // the test picture as a texture
-        Capture *c = capture_start(spec, run, -1, 0, false);
+        Capture *c = capture_start(spec, run);
         T(c != 0);
         u64 t0 = GetTickCount64();
         while (c && capture_code(c) < 0 && GetTickCount64() - t0 < 15000) Sleep(50);
@@ -9101,9 +8800,9 @@ TEST(test_gpu_fallbacks_forced)
     }
 }
 
-// A GPU other than the first: with REKODR_TEST_GPU adapter=N Rekodr's test encodes, the scrub's decoding and clip
-// previews run on it. Here an AMD or Intel GPU next to the first: its own encoder passes HEVC's test encode (AMF or
-// Quick Sync), it decodes the scrub's H.264, and a clip preview made on it has the right colours.
+// A GPU other than the first: with REKODR_TEST_GPU adapter=N Rekodr's test encodes and the scrub's decoding run on
+// it. Here an AMD or Intel GPU next to the first: its own encoder passes HEVC's test encode (AMF or Quick Sync), and it
+// decodes the scrub's H.264.
 TEST(test_gpu_second_adapter)
 {
     media_init();
@@ -9132,9 +8831,8 @@ TEST(test_gpu_second_adapter)
     }
     wchar_t temp[MAX_PATH], env[32];
     GetTempPathW(MAX_PATH, temp);
-    Path master = {}, preview = {};
+    Path master = {};
     swprintf(master.s, MAX_PATH, L"%srekodr-test-gpu2-%u.mkv", temp, GetCurrentProcessId());
-    swprintf(preview.s, MAX_PATH, L"%srekodr-test-gpu2-%u.mp4", temp, GetCurrentProcessId());
     T(test_gpu_master(master, "1920x1080"));
     swprintf(env, COUNT(env), L"adapter=%d", found);
     {
@@ -9146,7 +8844,6 @@ TEST(test_gpu_second_adapter)
         T(hevc && !capture_probe(family == VENDOR_NVENC ? VENDOR_AMF : VENDOR_NVENC, "hevc"));
         bool gpu = false;
         T(test_gpu_scrub_frame(master, &gpu) && gpu);
-        test_gpu_preview_true(master, preview, name);
     }
     DeleteFileW(master.s);
 }
@@ -10774,7 +10471,6 @@ TEST(test_settings_round_trip)
     a.timeline_colours = false; // on by default
     a.setup_done = false;
     a.setup_page = 3; // a setup left on its fourth page
-    a.scrub_copy = true; // off by default
     a.scrub_cache_mb = 1024;
     a.voice_mono = false;        // the default is on
     a.accent = 0x0a1b2c;         // a colour with leading zeros
@@ -10845,6 +10541,12 @@ TEST(test_settings_round_trip)
         char empty[] = "";
         config_set(&e, "r2_bucket", empty);
         T(!strcmp(e.r2_bucket, "rekodr"));
+        // A scrub_copy line left from an older settings file changes nothing
+        static Config was;
+        was = e;
+        char on[] = "true";
+        config_set(&e, "scrub_copy", on);
+        T(!memcmp(&was, &e, sizeof e));
         // The accent: six hex digits, taken as their hue; anything else keeps the default
         T(e.accent == ACCENT_DEFAULT && accent_lock(ACCENT_DEFAULT) == ACCENT_DEFAULT && accent_at_step(0) == ACCENT_DEFAULT);
         bool steady = true, same_light = true;
@@ -11002,7 +10704,6 @@ TEST(test_settings_round_trip)
     T(!strcmp(b.clip_names, a.clip_names) && !strcmp(b.session_names, a.session_names));
     T(!b.timeline_live);
     T(!b.timeline_colours);
-    T(b.scrub_copy);
     T(b.scrub_cache_mb == 1024);
     T(!b.voice_mono);
     T(b.timeline_top == 0.4f);
@@ -20262,8 +19963,8 @@ TEST(test_recorder_crash)
     // its ffmpeg runs on until the recorder is ended, so the video can reach past the moment it hung
     T(from < to && to > hung_us + 5000000 && !strcmp(why, "stopped responding"));
 
-    // Each save above started the after-save readers (its waveform and its preview), which read the clip and write
-    // into this home: they finish before the home goes
+    // Each save above started its waveform's measure, which reads the clip and writes into this home: it finishes
+    // before the home goes
     T(pump(120000, [] { return !after_save_busy(); }));
     recorder_stop();
     T(WaitForSingleObject(g_sup.process, 0) == WAIT_OBJECT_0);

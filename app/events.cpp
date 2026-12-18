@@ -18,7 +18,6 @@ enum EventKind : u8 {
     EV_ERASE,   // erase.cpp: footage was deleted from the buffer (b = 1: the stretch is done)
     EV_MARKER,  // replays.cpp: a marker from a game's replay (a = when, b = colour, text = note [tab detail])
     EV_AUTOMARKS, // automarks.cpp: the switches were applied; Options shows each game's state again
-    EV_PREVIEW,   // preview.cpp: a file's preview was built (a: PREVIEW_BUILT) or couldn't be (text: the file)
 };
 
 // Where an EV_COMMAND came from, for the log. Main gets CMD_FROM_WINDOW (its own window's controls) and

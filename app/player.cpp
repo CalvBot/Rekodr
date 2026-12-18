@@ -288,9 +288,6 @@ struct PlayerScrub {
     f64                       settle_since;
     u32                       pictures; // scrub pictures shown so far
     bool                      exact;    // the one shown is the frame at the playhead (asked for on letting go)
-    bool                      rest;     // the one shown is the full-resolution frame at rest (prest_update)
-    bool                      rest_wait; // and it's been asked for, at rest_t
-    f64                       rest_t;
 };
 
 // The thread that asks for the players' scrub pictures, the newest ask first; answers wait for player_update.
@@ -306,7 +303,6 @@ static struct {
     u8                 px_id;
     u32                px_gen;
     bool               px_exact;
-    bool               rest, px_rest; // the ask is, and the answer was, a full-resolution frame at rest
     f64                px_at;         // the time the answer was asked for
     i32                w, h;
     // The seek bar's hover picture: asked for after the ask above, in a slot of its own
@@ -328,9 +324,8 @@ static DWORD WINAPI pscrub_thread(void *)
         AcquireSRWLockExclusive(&g_pscrub.lock);
         while (!g_pscrub.want && !g_pscrub.hover_want)
             SleepConditionVariableSRW(&g_pscrub.wake, &g_pscrub.lock, INFINITE, 0);
-        bool hover = !g_pscrub.want; // a scrub or a picture at rest first
+        bool hover = !g_pscrub.want; // a scrub first
         a = hover ? g_pscrub.hover_ask : g_pscrub.ask;
-        bool rest = g_pscrub.rest;
         u8 id = hover ? g_pscrub.hover_id : g_pscrub.id;
         u32 gen = hover ? g_pscrub.hover_gen : g_pscrub.gen;
         (hover ? g_pscrub.hover_want : g_pscrub.want) = false;
@@ -369,7 +364,6 @@ static DWORD WINAPI pscrub_thread(void *)
         g_pscrub.px_id = id;
         g_pscrub.px_gen = gen;
         g_pscrub.px_exact = a.near_s == 0;
-        g_pscrub.px_rest = rest;
         g_pscrub.px_at = a.at;
         g_pscrub.w = ans.w;
         g_pscrub.h = ans.h;
@@ -385,8 +379,6 @@ static void pscrub_want(Player *p, f64 t, bool exact)
     if (!p->scrub) return;
     p->scrub->active = true;
     p->scrub->settling = false;
-    if (p->scrub->rest) p->scrub->rest = p->scrub->shown = false;
-    p->scrub->rest_wait = false;
     ScrubAsk a = {};
     a.file = p->path;
     a.at = t;
@@ -394,10 +386,9 @@ static void pscrub_want(Player *p, f64 t, bool exact)
     a.max_w = PSCRUB_W;
     a.max_h = PSCRUB_H;
     a.hw = 1;
-    a.pool = !scrub_copies_shown();
+    a.pool = true;
     AcquireSRWLockExclusive(&g_pscrub.lock);
     g_pscrub.ask = a;
-    g_pscrub.rest = false;
     g_pscrub.id = p->id;
     g_pscrub.gen = p->gen;
     g_pscrub.want = true;
@@ -421,77 +412,6 @@ static bool pscrub_put(PlayerScrub *s, const u8 *px, i32 w, i32 h)
     return true;
 }
 
-// At rest: a player showing a lighter copy (`full` set), paused and still for PREST_S, shows the same frame from the
-// full-resolution file at the size it's drawn, in place of the engine's, until it moves or plays. One that comes
-// back after it moved is dropped.
-static const f64 PREST_S = 0.15;
-
-static void prest_update(Player *p)
-{
-    if (!p->full.s[0] || !p->eng) return;
-    f64 now = ImGui::GetTime();
-    bool still = p->loaded && p->frame_ready && p->paused && !p->scrubbing && !p->seeking &&
-                 play_settled(p->eng);
-    PlayerScrub *s = p->scrub;
-    if (!still || fabs(p->pos - p->rest_pos) > 0.0005) {
-        p->rest_pos = p->pos;
-        p->rest_since = now;
-        p->rest_asked = false;
-        if (s && s->rest) s->rest = s->shown = false; // never a stale one
-        if (s) s->rest_wait = false;
-        return;
-    }
-    if (s && s->rest_wait) {
-        AcquireSRWLockExclusive(&g_pscrub.lock);
-        u8 *px = 0;
-        i32 w = g_pscrub.w, h = g_pscrub.h;
-        if (g_pscrub.px && g_pscrub.px_rest && g_pscrub.px_id == p->id && g_pscrub.px_gen == p->gen &&
-            fabs(g_pscrub.px_at - s->rest_t) < 0.0005) {
-            px = g_pscrub.px;
-            g_pscrub.px = 0;
-        }
-        ReleaseSRWLockExclusive(&g_pscrub.lock);
-        if (px) {
-            s->rest_wait = false;
-            if (pscrub_put(s, px, w, h)) {
-                s->shown = s->rest = s->exact = true;
-                s->pictures++;
-                g_prest_ms_sum += (now - p->rest_since - PREST_S) * 1000;
-                g_prest_n++;
-                DEV_LOG("player %d: full-resolution frame %dx%d at rest", p->id, w, h);
-                ui_wake();
-            }
-            free(px);
-        }
-        return;
-    }
-    if (p->rest_asked || (s && s->active)) return;
-    if (now - p->rest_since < PREST_S) {
-        ui_wake(1); // it comes to rest with nothing else happening
-        return;
-    }
-    if (!s) s = p->scrub = (PlayerScrub *)calloc(1, sizeof *p->scrub);
-    if (!s) return;
-    p->rest_asked = true;
-    s->rest_wait = true;
-    s->rest_t = p->pos;
-    ScrubAsk a = {};
-    a.file = p->full;
-    a.at = p->pos;
-    a.max_w = p->view_w > 0 ? ImMin(p->view_w, 3840) : 1920;
-    a.max_h = p->view_h > 0 ? ImMin(p->view_h, 2160) : 1080;
-    a.hw = 1;
-    AcquireSRWLockExclusive(&g_pscrub.lock);
-    g_pscrub.ask = a;
-    g_pscrub.rest = true;
-    g_pscrub.id = p->id;
-    g_pscrub.gen = p->gen;
-    g_pscrub.want = true;
-    WakeConditionVariable(&g_pscrub.wake);
-    if (!g_pscrub.thread) g_pscrub.thread = thread_start(pscrub_thread, 0);
-    ReleaseSRWLockExclusive(&g_pscrub.lock);
-}
-
 // Each frame: shows a picture that's back, and once let go, hands back to the engine when its frame is in.
 static void pscrub_update(Player *p, bool engine_frame)
 {
@@ -501,7 +421,7 @@ static void pscrub_update(Player *p, bool engine_frame)
     u8 *px = 0;
     i32 w = g_pscrub.w, h = g_pscrub.h;
     bool exact = g_pscrub.px_exact;
-    if (g_pscrub.px && !g_pscrub.px_rest && g_pscrub.px_id == p->id && g_pscrub.px_gen == p->gen) {
+    if (g_pscrub.px && g_pscrub.px_id == p->id && g_pscrub.px_gen == p->gen) {
         px = g_pscrub.px;
         g_pscrub.px = 0;
     }
@@ -574,7 +494,7 @@ static ID3D11ShaderResourceView *player_hover_picture(Player *p, f64 t, f64 *at)
         a.max_w = PHOVER_W;
         a.max_h = PHOVER_H;
         a.hw = 1;
-        a.pool = !scrub_copies_shown();
+        a.pool = true;
         g_pscrub.hover_ask = a;
         g_pscrub.hover_id = p->id;
         g_pscrub.hover_gen = p->gen;
@@ -1012,25 +932,6 @@ static void player_sequence(Player *p, const EditItem *items, i32 item_n)
     p->seeking = true;
 }
 
-// Plays `path`, a file with the same timing and tracks as the one playing (a clip's preview copy), from where it is,
-// on the same engine. A sequence is listed again on it by the editor's next adv_update.
-static void player_switch(Player *p, const Path &path)
-{
-    if (!p->eng) return;
-    PlayList l = {};
-    player_list_file(&l, path, p->duration, p->width > 0, p->sound ? p->audio_count : 0, p->gain);
-    bool ok = play_relist(p->eng, l);
-    play_list_free(&l);
-    if (!ok) return;
-    step_free(p); // frames of the other file
-    p->path = path;
-    p->seq = false;
-    p->seeking = true;
-    char p8[MAX_PATH * 3];
-    wide_to_utf8(path.s, p8, sizeof p8);
-    DEV_LOG("player %d: on %s", p->id, p8);
-}
-
 // To sequence time u (seconds)
 static void player_seq_seek(Player *p, f64 u)
 {
@@ -1076,7 +977,6 @@ static void player_update(Player *p)
         }
         p->frames = play_frames(p->eng);
         pscrub_update(p, settled && pic);
-        prest_update(p);
         bool waits = step_update(p) || (p->scrub && p->scrub->active);
         bool busy = p->seeking || !p->frame_ready || waits;
         // Playing, the window draws when the next picture is due (ui.frame_due) instead of every vsync
@@ -1113,10 +1013,6 @@ static void player_draw(const Player &p, ImVec2 a, ImVec2 b, ImVec2 uv0 = ImVec2
         bool scrub = p.scrub && p.scrub->shown && pic == p.scrub->srv;
         g_uit_seen.picture = scrub ? (1ull << 32) + p.scrub->pictures : p.frames;
         g_uit_seen.settled = scrub ? p.scrub->exact && !p.scrubbing : !p.seeking && !(p.scrub && p.scrub->active);
-    }
-    if (uv1.x > uv0.x && uv1.y > uv0.y) { // the size the whole picture is drawn at
-        p.view_w = (i32)((b.x - a.x) / (uv1.x - uv0.x));
-        p.view_h = (i32)((b.y - a.y) / (uv1.y - uv0.y));
     }
     if (p.step && uv1.x > uv0.x && uv1.y > uv0.y) { // for its frames
         p.step->view_w = (i32)((b.x - a.x) / (uv1.x - uv0.x));

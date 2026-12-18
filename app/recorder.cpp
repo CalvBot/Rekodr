@@ -43,6 +43,7 @@ enum RecEvent : i64 {
 };
 
 static void quality_pace(const char *game, const char *text);
+static i64 qpc_100ns(); // audio.cpp
 
 static i32 codec_index(const char *codec)
 {
@@ -186,7 +187,6 @@ struct RecSettings {
     Str64 encoder;
     f32   bitrate_mbps;
     bool  draw_mouse;
-    bool  scrub_copy;    // each segment gets its preview copy (preview.cpp)
     // The encoder settings in effect
     Str64 preset;
     Str64 rate_control;
@@ -432,7 +432,6 @@ static RecSettings rec_settings_from(const Config &c, const char *game, u64 wind
     s.buffer_gb = c.buffer_gb;
     s.min_free_gb = c.min_free_gb;
     s.output_idx = c.output_idx;
-    s.scrub_copy = c.scrub_copy;
     s.fps = c.fps > 0 ? c.fps : 60;
     s.codec = c.codec;
     s.encoder = c.encoder;
@@ -815,7 +814,7 @@ static void detect_summary(const u8 *works, char *out, i32 cap)
 }
 
 // Logs which GPUs decode AV1, each by its DXGI index ("0 NVIDIA GeForce RTX 4070 Ti yes, 1 AMD Radeon(TM) no").
-// Recording, the scrub and previews all run on the first GPU (adapter 0), so only its test decode decides; the
+// Recording and the scrub both run on the first GPU (adapter 0), so only its test decode decides; the
 // others are listed to show what a second GPU could do.
 static void detect_log_gpus_av1()
 {
@@ -1007,7 +1006,6 @@ struct Capture {
     // picture size stay.
     CapSpec       next;
     volatile LONG change;
-    volatile LONG no_scrub; // 1: the segments get no preview copies (RecSettings.scrub_copy off), read each frame
     volatile i64  renewals;     // captures built again in place
     volatile i64  segment_tick; // GetTickCount64 when a segment began (a keyframe was written)
     volatile i64  frame_tick;   // GetTickCount64 when the last frame was encoded
@@ -1071,7 +1069,6 @@ struct CapRun {
     i64              anchor_us; // the shared clock's time of frame 0
     bool             swap;      // the change's encoder waits for the next segment (cap_put)
     bool             closed;    // the capture ended: its window closed, or its monitor's capture item did
-    PvCapture        pv;        // the segments' previews (preview.cpp)
     // AMF's H.264 fails on BGRA textures (AMF error 18 at every size): for it each frame is turned into NV12 on the
     // GPU first, by the video processor (preview.cpp's scaler), into a pool of the encoder's own
     PvScaler         nv12;
@@ -1406,14 +1403,12 @@ static void cap_report(Capture *c, CapRun *r)
     i32 load = gpu_encoder_load();
     char gpu[32] = "";
     if (load >= 0) snprintf(gpu, sizeof gpu, ", GPU encoder %d%% busy", load);
-    log_line("recorder: the last minute: master %lld frames, %.2f ms each, %lld dropped; preview %lld frames, %.2f ms "
-             "each, %lld failed%s",
-             r->enc_frames, r->enc_frames ? r->enc_ms / r->enc_frames : 0.0, c->drops - r->report_drops,
-             r->pv.ms_frames, r->pv.ms_frames ? r->pv.ms / r->pv.ms_frames : 0.0, r->pv.failed, gpu);
+    log_line("recorder: the last minute: master %lld frames, %.2f ms each, %lld dropped%s", r->enc_frames,
+             r->enc_frames ? r->enc_ms / r->enc_frames : 0.0, c->drops - r->report_drops, gpu);
     r->report_tick = now;
     r->report_drops = c->drops;
-    r->enc_ms = r->pv.ms = 0;
-    r->enc_frames = r->pv.ms_frames = r->pv.failed = 0;
+    r->enc_ms = 0;
+    r->enc_frames = 0;
 }
 
 // Frame `f` into slot `slot`. A change's encoder (r->swap) takes over at the first slot of a segment, a keyframe
@@ -1440,18 +1435,6 @@ static bool cap_put(Capture *c, CapRun *r, AVFrame *f, i64 slot)
     if (!cap_encode(c, r, f)) return false;
     r->enc_ms += (qpc_100ns() - t0) / 1e4;
     r->enc_frames++;
-    // The segments' preview copies, while they're on: turned off, what the preview's encoder holds is written and
-    // the segment it cut short loses its copy (the Timeline shows its master); turned on again, they start with
-    // the next segment
-    i64 seg_slots = (i64)c->spec.fps * SEGMENT_SECS;
-    if (!c->no_scrub) {
-        if (r->pv.on || slot % seg_slots == 0)
-            pv_cap_put(&r->pv, c->run_dir, c->spec.fps, seg_slots, c->spec.encoder, f, slot);
-    } else if (r->pv.on) {
-        pv_cap_end(&r->pv);
-        pv_delete(c->run_dir, (i32)(slot / seg_slots));
-        r->pv = {};
-    }
     cap_report(c, r);
     return true;
 }
@@ -1715,14 +1698,12 @@ static DWORD WINAPI capture_thread(void *arg)
     if (r.header) {
         // What the encoder still holds, then the last segment closed and listed
         if (ok) ok = cap_encode(c, &r, 0);
-        pv_cap_end(&r.pv);
         int e = av_write_trailer(r.oc);
         if (ok && e < 0) ok = cap_fail(c, "closing the segment", e);
         if (e >= 0 && cap_drop_one_frame_tail(c->run_dir)) cap_remove_run(c->run_dir);
     } else {
         cap_remove_run(c->run_dir); // stopped or failed before its first frame was written
     }
-    pv_cap_end(&r.pv); // a run that failed before its segments
     cap_run_free(&r);
     t_media_lines = 0;
     c->code = ok ? 0 : 1;
@@ -1732,12 +1713,10 @@ static DWORD WINAPI capture_thread(void *arg)
 }
 
 // A capture of `spec` into `run_dir`, on a thread of its own. 0 if it couldn't start.
-static Capture *capture_start(const CapSpec &spec, const Path &run_dir, i32 output_idx = -1, u64 hmonitor = 0,
-                              bool scrub_copy = true)
+static Capture *capture_start(const CapSpec &spec, const Path &run_dir, i32 output_idx = -1, u64 hmonitor = 0)
 {
     Capture *c = new Capture();
     c->spec = spec;
-    c->no_scrub = !scrub_copy;
     c->run_dir = run_dir;
     c->output_idx = output_idx;
     c->hmonitor = (i64)hmonitor;
@@ -1833,7 +1812,7 @@ static void capture_stop(Capture *c, HMONITOR nudge, bool quiet = false, u32 pat
     }
 }
 
-// Whether `pkt`, the test encode's frame from `enc`, decodes on the GPU behind `dev` as the scrub and previews decode
+// Whether `pkt`, the test encode's frame from `enc`, decodes on the GPU behind `dev` as the scrub and players decode
 // it (media_decoder): AV1 is offered only where it plays back on the GPU too.
 static bool probe_gpu_decodes(AVBufferRef *dev, const AVCodecContext *enc, const AVPacket *pkt)
 {
@@ -2342,8 +2321,7 @@ static DWORD WINAPI recorder_thread(void *)
         bool wgc = use_wgc(s);
         capture_spec(&spec, vendor, s, wgc);
         bool on_monitor = wgc && !s.hwnd;
-        Capture *cap = capture_start(spec, run_dir, on_monitor ? s.output_idx : -1, on_monitor ? s.hmonitor : 0,
-                                     s.scrub_copy);
+        Capture *cap = capture_start(spec, run_dir, on_monitor ? s.output_idx : -1, on_monitor ? s.hmonitor : 0);
         if (!cap) {
             fail("the video capture couldn't start");
             rec_sleep(backoff, true);
@@ -2413,7 +2391,6 @@ static DWORD WINAPI recorder_thread(void *)
                 if (!ns.hwnd && ns.output_idx == s.output_idx) ns.hmonitor = s.hmonitor; // checked when it started
                 bool nwgc = use_wgc(ns);
                 if (v2 >= 0) capture_spec(&spec_now, v2, ns, nwgc);
-                InterlockedExchange(&cap->no_scrub, !ns.scrub_copy); // taken by the capture at its next frame
                 // What the run can't go on through. Anything else (another window, the mouse, the encoder's options)
                 // is taken in place; a new window of another size can't be, and ends the run there.
                 const char *why = np == WIN_NONE ? "the game's window can't be recorded now"

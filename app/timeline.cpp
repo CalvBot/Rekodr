@@ -164,7 +164,7 @@ static bool tl_extract(const TlPreviewReq &r, u8 *px, ScrubLink *link, bool hw)
     // the decoder pool to a new file for
     bool key = !r.exact && r.near_s == 0;
     a.hw = hw && !key;
-    a.pool = !scrub_copies_shown() && !key;
+    a.pool = !key;
     ScrubAnswer ans;
     u8 *f = 0;
     f64 t0 = scrub_ms();
@@ -699,7 +699,6 @@ static void tl_take_sharp()
             gpu_release(tl.sharp.srv);
             tl.sharp = {key, srv, 0};
             tl.sharp_w = w, tl.sharp_h = h;
-            tl.sharp_ms = (i32)(scrub_ms() - tl.sharp_from);
             g_tl_sharp_ms_sum += ms;
             g_tl_sharp_n++;
             DEV_LOG("timeline: full-resolution frame %dx%d in %.0f ms", w, h, ms);
@@ -779,21 +778,18 @@ static const BufferIdx *tl_index_of(const Path &dir)
 static const i64 TL_EXACT_US = 1000000 / 60;
 
 // Asks for the frame at `t` in `b`, the index of `dir`, unless it's cached or already asked for. Returns its key, 0
-// if there's no footage there. A segment with a preview copy is read from it, and always exactly: its keyframes are
-// close together.
+// if there's no footage there.
 static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exact)
 {
     Timeline &tl = g_app.timeline;
     i32 s = tl_seg_at(b, t);
     if (s < 0) return 0;
     const VideoSeg &seg = b.segs[s];
-    bool preview = false;
-    Path file = preview_for(tl_seg_file(b, dir, seg), &preview);
-    exact |= preview;
+    Path file = tl_seg_file(b, dir, seg);
     // From the full recording a drag within one segment asks the decoder pool for the nearest picture it has ready
     // to `t`, and it goes on decoding toward `t` meanwhile; a drag across segments shows each one's keyframe
     static i32 last_seg = -1;
-    bool nearest = !exact && !scrub_copies_shown() && s == last_seg;
+    bool nearest = !exact && s == last_seg;
     last_seg = s;
     i64 shown_t = exact || nearest ? t / TL_EXACT_US * TL_EXACT_US : seg.start_us;
     if (shown_t < seg.start_us) shown_t = seg.start_us;
@@ -805,7 +801,7 @@ static i64 tl_want_frame_in(const BufferIdx &b, const Path &dir, i64 t, bool exa
     }
     if (key == tl.pending_key || key == tl.failed_key) return key;
     // Dragged across segments of the full recording, the keyframes come from the batch workers (tl_drag_ahead)
-    if (!exact && !nearest && !scrub_copies_shown() && tl.drag == TL_DRAG_SEEK && tl.dragged) return key;
+    if (!exact && !nearest && tl.drag == TL_DRAG_SEEK && tl.dragged) return key;
 
     AcquireSRWLockExclusive(&g_tl.lock);
     g_tl.req.key = key;
@@ -1471,7 +1467,7 @@ static void timeline_keyframes(const i64 *ts, i32 n)
         TlPreviewReq &r = g_tl.batch_q[g_tl.batch_n++];
         r = {};
         r.key = keys[i];
-        r.file = preview_for(tl_seg_file(b, tl.idx_dir, b.segs[segs[i]])); // the same first frame, quicker read
+        r.file = tl_seg_file(b, tl.idx_dir, b.segs[segs[i]]);
         g_tl_batch_asked[g_tl_batch_asked_n++] = keys[i];
         added++;
     }
@@ -3001,21 +2997,6 @@ static void tl_frame_step(i32 dir)
     }
 }
 
-// The benchmark build: which source the Timeline reads, the full recording with the decoder pool or the scrub copies
-// (scrub_copies_shown). It only changes what's read: no copy is made or waited for. The Timeline and the players'
-// scrubbing switch at once; the editor's picture when a clip is opened again.
-static void tl_source_set(bool copies)
-{
-    Timeline &tl = g_app.timeline;
-    g_app.config.dev_scrub_copies = copies;
-    config_save(g_app.config, g_app.paths);
-    tl_frames_drop();
-    tl.sharp_ms = 0;
-    tl.sharp_from = scrub_ms();
-    log_line("timeline: scrubbing from %s", copies ? "the scrub copies" : "the full recording (decoders)");
-    ui_wake();
-}
-
 static void tl_keys(i64 now)
 {
     Timeline &tl = g_app.timeline;
@@ -3032,7 +3013,6 @@ static void tl_keys(i64 now)
     ImGuiID owner = ImGui::GetID("timeline keys");
     for (ImGuiKey k : owned) ImGui::SetKeyOwner(k, owner);
 
-    if (SCRUB_BENCH_BUILD && ImGui::IsKeyPressed(ImGuiKey_F9, false)) tl_source_set(!scrub_copies_shown());
     i64 step = io.KeyShift ? 10 * TL_SEC : TL_SEC;
     if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) tl_move_selection(-step);
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) tl_move_selection(step);
@@ -3194,10 +3174,9 @@ static void tl_runs_take(const BufferIdx &b)
 // by its number (v_00012.mkv's at 100), so they go with the run and each is read once. A file made by another pick
 // is emptied the first time it's read, so its run is read again once. While the strip is drawn, EXPORT_COLOURS_MAX
 // segments at a time that have none yet are read: those in view first, oldest first, then the rest of the buffer from
-// the newest back, by two idle export workers side by side; each from its scrub copy where it has one (a quarter of
-// the pixels to decode). Each colour is taken as it comes. Those that come in for footage in view show
-// only as one continuous fill (tl_fill_*). While the strip isn't on screen, the background fill (tl_col_bg_*) reads
-// the colours of the segments the recorder finishes, so the strip is ready when the Timeline opens.
+// the newest back, by two idle export workers side by side. Each colour is taken as it comes. Those that come in for
+// footage in view show only as one continuous fill (tl_fill_*). While the strip isn't on screen, the background fill
+// (tl_col_bg_*) reads the colours of the segments the recorder finishes, so the strip is ready when the Timeline opens.
 
 static const u32 TL_COL_NONE = EXPORT_COLOUR_NONE; // a segment with no picture to give: kept, so not asked again
 static const u32 TL_COL_FILE = 0x434c0005;  // colours.bin's first 4 bytes: how its colours were read (media_colours)
@@ -3531,7 +3510,7 @@ static DWORD WINAPI tl_col_bg_thread(void *)
                 }
                 wchar_t name[32];
                 utf8_to_wide(lines[i].name, name, COUNT(name));
-                files[n] = preview_for(path_join(dir, name)), bins[n] = path_join(dir, L"colours.bin");
+                files[n] = path_join(dir, name), bins[n] = path_join(dir, L"colours.bin");
                 keys[n] = run_key ^ (u64)num, nums[n++] = num, left++;
             }
             free(have.c);
@@ -3703,7 +3682,7 @@ static void tl_colours_want(const TlCanvas &c)
     AcquireSRWLockExclusive(&g_tl.lock);
     for (i32 k = 0; k < n; k++) {
         const VideoSeg &seg = b.segs[pick[k]];
-        g_tl_colw.files[k] = preview_for(tl_seg_file(b, tl.idx_dir, seg)); // its scrub copy where it has one
+        g_tl_colw.files[k] = tl_seg_file(b, tl.idx_dir, seg);
         g_tl_col_pick[k] = pick[k];
         wchar_t name[64];
         utf8_to_wide(b.runs[seg.run].name, name, COUNT(name));
@@ -6884,40 +6863,6 @@ static void tl_drag_ahead(const BufferIdx &b, i64 t)
     timeline_keyframes(ts, n);
 }
 
-// The benchmark build: the source switch over the preview's top left (F9 flips it too), with how scrubbing went
-// on the source shown: new frames a second in the drag under way or the last one, and the time from coming to rest
-// (or the switch) to the full-resolution frame. On the scrub copies, footage with none says so (the full recording
-// shows there).
-static void tl_source_switch(ImDrawList *dl, ImVec2 p0, const BufferIdx &b, i64 play)
-{
-    Timeline &tl = g_app.timeline;
-    f32 s = g_dpi_scale;
-    static const char *const labels[] = {"Decoders", "Scrub copies"};
-    i32 sel = scrub_copies_shown() ? 1 : 0;
-    ImVec2 at(p0.x + 8 * s, p0.y + 8 * s);
-    ImGui::SetCursorScreenPos(at);
-    if (kit_segmented("##scrubsource", labels, 2, &sel)) tl_source_set(sel == 1);
-    char line[96];
-    f32 fps = tl.drag_fps[sel];
-    i32 n = fps > 0 ? snprintf(line, sizeof line, "%.0f fps", fps) : snprintf(line, sizeof line, "no drag yet");
-    if (tl.sharp_ms > 0) n += snprintf(line + n, sizeof line - n, ", sharp in %d ms", tl.sharp_ms);
-    if (sel == 1 && b.seg_count && play) { // the segment at the playhead has a copy? Looked up once per segment
-        static i32 seg = -2;
-        static bool has;
-        i32 at_seg = tl_seg_at(b, play);
-        if (at_seg != seg) {
-            seg = at_seg;
-            has = at_seg >= 0 && path_exists(preview_path(tl_seg_file(b, tl.idx_dir, b.segs[at_seg])).s);
-        }
-        if (at_seg >= 0 && !has) snprintf(line + n, sizeof line - n, ", no scrub copy here");
-    }
-    ImVec2 ts = ImGui::CalcTextSize(line);
-    ImVec2 t0(at.x, at.y + ImGui::GetFrameHeight() + 4 * s);
-    dl->AddRectFilled(ImVec2(t0.x - 4 * s, t0.y - 2 * s), ImVec2(t0.x + ts.x + 4 * s, t0.y + ts.y + 2 * s),
-                      col32(0x000000, 0.6f), 4 * s);
-    dl->AddText(t0, col32(COL_TEXT), line);
-}
-
 // The preview, top left, top_h tall in an area avail.x wide: the video playing, or the still frame at the playhead
 // `play`, or the live picture.
 static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 play)
@@ -7015,10 +6960,10 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         bool busy_play = pl.open || g_app.ui.game_front; // a game in front: the frame shown stays, nothing is asked
         i64 want_t = play;
         if (want_t != tl.pv_rest_t)
-            tl.pv_rest_t = want_t, tl.pv_rest_since = scrub_ms() / 1000, tl.sharp_from = scrub_ms();
+            tl.pv_rest_t = want_t, tl.pv_rest_since = scrub_ms() / 1000;
         bool resting = !tl_dragging() || scrub_ms() / 1000 - tl.pv_rest_since >= TL_REST_S;
         if (!resting) ui_wake(1); // held still, it comes to rest without the mouse moving
-        if (tl_dragging() && !scrub_copies_shown() && b.seg_count && !busy_play) tl_drag_ahead(b, want_t);
+        if (tl_dragging() && b.seg_count && !busy_play) tl_drag_ahead(b, want_t);
         i64 want_key = b.seg_count && want_t && !busy_play ? tl_preview_want(b, tl.idx_dir, want_t) : 0;
         TimelineFrame *frame = tl_frame_pick(want_key, want_t, busy_play);
         if ((want_key & 1) && resting && !g_app.ui.game_front)
@@ -7026,15 +6971,6 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         bool sharp = resting && (want_key & 1) && tl.sharp.srv && tl.sharp.key == want_key;
         ground(p0, p1);
         if (frame || sharp) dl->AddImage((ImTextureID)(intptr_t)(sharp ? tl.sharp.srv : frame->srv), p0, p1, uv0, uv1);
-        if (tl_dragging()) { // new frames shown while dragging, for the dev readout
-            f64 now = ImGui::GetTime();
-            if (!tl.drag_since) tl.drag_since = tl.drag_last_at = now, tl.drag_frames = 0, tl.drag_last_key = 0;
-            if (frame && frame->key != tl.drag_last_key)
-                tl.drag_frames++, tl.drag_last_key = frame->key, tl.drag_last_at = now;
-            f64 d = tl.drag_last_at - tl.drag_since; // to its last new frame: a hold before letting go doesn't count
-            if (d > 0.25 && tl.drag_frames > 1)
-                tl.drag_fps[scrub_copies_shown()] = (f32)((tl.drag_frames - 1) / d);
-        } else tl.drag_since = 0;
         g_uit_seen.sharp = sharp ? (u32)tl.sharp_w : 0;
         if (frame) g_uit_seen.preview = 1;
         g_uit_seen.dimmed = busy_play;
@@ -7053,7 +6989,6 @@ static void tl_preview(ImDrawList *dl, ImVec2 top, ImVec2 avail, f32 top_h, i64 
         }
         if (busy_play) dl->AddRectFilled(p0, p1, col32(0x000000, 0.45f));
     }
-    if (SCRUB_BENCH_BUILD) tl_source_switch(dl, p0, b, play);
 }
 
 // Play's button as drawn last frame, for a click on it to act before the preview draws

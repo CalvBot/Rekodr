@@ -115,8 +115,6 @@ try {
         $flags += "/DREKODR_SERVICE_KEY=`"$key`""
         # release.yml sets REKODR_RELEASE=1: only that build updates itself. Every other build is a dev build.
         if ($env:REKODR_RELEASE -eq '1') { $flags += '/DREKODR_RELEASE' }
-        # REKODR_SCRUB_BENCH=1: the scrub benchmark's build, with the Timeline's scrub source switch (app.h).
-        if ($env:REKODR_SCRUB_BENCH -eq '1') { $flags += '/DREKODR_SCRUB_BENCH' }
         # The short commit, which a dev build's window title names (ui_window_title); empty when git can't say.
         $commit = git rev-parse --short HEAD 2>$null
         if ($LASTEXITCODE) { $commit = '' }

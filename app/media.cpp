@@ -530,7 +530,7 @@ static MediaGIn *media_gin(MediaGraph *g, i32 in, i32 stream)
     return 0;
 }
 
-// A D3D11 device for FFmpeg on the first GPU (DXGI adapter 0), where Rekodr records, decodes and makes previews; on
+// A D3D11 device for FFmpeg on the first GPU (DXGI adapter 0), where Rekodr records and decodes; on
 // adapter N with a test copy's REKODR_TEST_GPU adapter=N.
 static int gpu_device_new(AVBufferRef **dev)
 {
@@ -1885,7 +1885,7 @@ struct ScrubAnswer {
     char       err[256];
 };
 
-// A file being read. A short one (a buffer segment, a preview copy) is read whole when it opens, its video packets
+// A file being read. A short one (a buffer segment) is read whole when it opens, its video packets
 // kept, so a seek is picking the keyframe before a time; a longer one is read as it's decoded, seeking in the file.
 struct ScrubDec {
     Path             path;
@@ -2022,7 +2022,7 @@ static bool scrub_open(ScrubState *s, ScrubDec *d, const Path &path, bool hw, ch
     d->path = path;
     d->open = true;
     int e = avformat_open_input(&d->f, p, 0, 0);
-    // A small file of video alone (a buffer segment, its preview copy) is read whole, so it needs no probing (which
+    // A small file of video alone (a buffer segment) is read whole, so it needs no probing (which
     // decodes a frame: ~30 ms at 1440p) when its header says how its video is coded, as Matroska's does; its time
     // starts at its first packet's. A file with sound is probed: its start allows for the sound encoder's priming.
     i64 size = e < 0 ? 0 : avio_size(d->f->pb);
@@ -2052,7 +2052,7 @@ static bool scrub_open(ScrubState *s, ScrubDec *d, const Path &path, bool hw, ch
     d->tb = av_q2d(st->time_base);
     d->start_s = d->f->start_time != AV_NOPTS_VALUE ? d->f->start_time / 1e6 : 0;
     d->fresh = true;
-    // A preview copy (540 lines) decodes quicker on the CPU than on the GPU, frame by frame: slices on every core,
+    // A picture of 720 lines or fewer decodes quicker on the CPU than on the GPU, frame by frame: slices on every core,
     // no frames held back as frame threading does.
     bool lite = par->height <= 720;
     if (lite) hw = false;
@@ -2327,7 +2327,7 @@ static const ScrubShot *scrub_frame(ScrubState *s, const ScrubAsk &a, ScrubAnswe
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// For asks with `pool` (the full recording is shown, not its scrub copy) or with REKODR_SCRUB_POOL set. A pool of
+// For asks with `pool` or with REKODR_SCRUB_POOL set. A pool of
 // decoders, each on a thread of its own with its own place in the file. An ask goes to the decoder that gets there soonest: one already behind it with
 // no keyframe between, else an idle one (it seeks), else the one given work longest ago. Each decoder keeps the
 // keyframe it seeks to and a checkpoint every SCRUB_CHECKPOINT on its way. While dragging (near_s > 0) the answer is

@@ -460,33 +460,8 @@ static f64 ed_duration()
     return ed.player.duration > 0 ? ed.player.duration : ed.item.info.duration;
 }
 
-// The file the editor's player shows: the clip's preview copy once there is one (asked to be built when there
-// isn't), else the clip
-static Path ed_shown()
-{
-    Path out;
-    bool preview = scrub_copies_shown() && preview_clip(g_app.editor.path, true, &out);
-    log_line("editor: showing %s", preview ? "the clip's preview copy" : "the clip itself");
-    return preview ? out : g_app.editor.path;
-}
-
-// Opens the editor's player on what it shows at `at`; showing the preview copy, it shows the clip's own frame at
-// rest (prest_update)
-static void ed_player_open(Player *p, f64 at)
-{
-    Path shown = ed_shown();
-    player_open(p, shown, at, false);
-    if (_wcsicmp(shown.s, g_app.editor.path.s)) p->full = g_app.editor.path;
-}
-
-// EV_PREVIEW: the preview copy of `media` (UTF-8) was built
-static void editor_preview_built(const char *media)
-{
-    Editor &ed = g_app.editor;
-    wchar_t w[MAX_PATH * 2];
-    utf8_to_wide(media, w, COUNT(w));
-    if (ed.open && !_wcsicmp(w, ed.path.s) && scrub_copies_shown()) ed.preview_built = true;
-}
+// Opens the editor's player on the clip at `at`
+static void ed_player_open(Player *p, f64 at) { player_open(p, g_app.editor.path, at, false); }
 
 // The trim in and out: the first piece's start and end.
 static f64 ed_in()
@@ -849,7 +824,6 @@ static void editor_open(const LibItem &item)
     ed.range_to = 0;
     str_set(ed.out_name, ed.item.name);
     ed.player.id = 1;
-    ed.preview_built = false;
     ed_player_open(&ed.player, ed_in());
     editor_refresh_shares();
     // The waveforms of the tracks the timeline shows, read from the clip's .wave or measured into it in the background.
@@ -3898,11 +3872,6 @@ static void screen_editor()
         p.id = 1;
         ed.tracks_ready = false;
         ed_player_open(&p, ed_in());
-    }
-    if (ed.preview_built && p.loaded && p.paused && !p.scrubbing && !p.seeking) {
-        ed.preview_built = false;
-        player_switch(&p, ed_shown()); // onto the preview copy, where it was
-        if (_wcsicmp(p.path.s, ed.path.s)) p.full = ed.path;
     }
     // Simple plays the file; Advanced its sequence, made on the next adv_update
     if (p.loaded && !ed.tracks_ready) {
