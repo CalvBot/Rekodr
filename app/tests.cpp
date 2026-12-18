@@ -10680,6 +10680,22 @@ TEST(test_render)
     T(render_restore(done)); // nothing left to put back
     T(lib_item_files(it, files) == 2); // the clip and its edit
 
+    // The look over the clips (on its thread in the app): an edit to render, the same with rendering off, and a
+    // render with its edit gone, to put back
+    {
+        static EditRecord e;
+        e = {};
+        e.fade_in = 1;
+        edit_write(lib_edit_path(it), e);
+        static RenderFound found[2];
+        LibItem both[2] = {it, done};
+        T(render_look(both, 1, true, found) == 1 && found[0].item == 0 && found[0].need == RENDER_MAKE &&
+          found[0].mtime > 0 && found[0].hash);
+        T(render_look(both, 1, false, found) == 0);
+        DeleteFileW(lib_edit_path(it).s);
+        T(render_look(both + 1, 1, true, found) == 1 && found[0].item == 0 && found[0].need == RENDER_RESTORE);
+    }
+
     DeleteFileW(clip.s);
     DeleteFileW(lib_edit_path(it).s);
     RemoveDirectoryW(source.s);

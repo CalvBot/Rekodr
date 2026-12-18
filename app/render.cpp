@@ -309,8 +309,154 @@ static void render_clean_leftovers()
     FindClose(h);
 }
 
+// The look over the clips reads every clip's edit file and render note in the save folder's Data: on a worker
+// thread, so a slow or sleeping drive never holds up the window. The main thread hands it the clips (a copy) and
+// later acts on what it found: starting a render (reading that one edit), putting an original back, or noting one
+// that waits.
+enum : LONG { RENDER_LOOK_IDLE, RENDER_LOOK_ASKED, RENDER_LOOK_DONE };
+struct RenderFound {
+    i32        item; // in the clips looked at
+    RenderNeed need; // RENDER_RESTORE or RENDER_MAKE
+    i64        mtime; // RENDER_MAKE: the edit file's time and bytes
+    u64        hash;
+};
+static struct {
+    volatile LONG state;  // RENDER_LOOK_*: the worker has the lists while ASKED, the main thread otherwise
+    HANDLE        thread, wake;
+    u64           asked_ms;
+    bool          all;     // render_edits as it was asked
+    bool          clean;   // leftovers in Data\Rendering cleared first
+    LibItem       *items;  // the clips to look at, newest first
+    i32           item_count;
+    RenderFound   *found;
+    i32           found_count;
+} g_render_look;
+
+// Looks over `items` as render_tick asks: each clip that needs its original put back or a render made, newest first,
+// into `found`. A render note whose edit was only written again, the same bytes, gets the new time.
+static i32 render_look(const LibItem *items, i32 n, bool all, RenderFound *found)
+{
+    i32 count = 0;
+    for (i32 i = 0; i < n; i++) {
+        const LibItem &it = items[i];
+        i64 mtime = 0;
+        bool has_edit = render_edit_stamp(it, &mtime, 0);
+        // A smaller picture is made with playable copies off too: the player asked for a smaller file
+        bool on = all, read = false;
+        EditRecord rec;
+        if (has_edit && !all) {
+            edit_read(lib_edit_path(it), &rec);
+            read = true;
+            on = edit_shrinks(rec, it.info);
+        }
+        RenderNote note = {};
+        bool noted = it.rendered && render_note_read(it, &note);
+        RenderNeed need;
+        u64 hash = 0;
+        if (has_edit && on && !(noted && note.edit_mtime_us == mtime)) {
+            // The edit's time moved: it may be the same edit written again, or reset to nothing
+            if (!read) edit_read(lib_edit_path(it), &rec);
+            has_edit = edit_makes_copy(rec, it.info) && render_edit_stamp(it, &mtime, &hash);
+            if (has_edit && noted && note.edit_hash == hash) {
+                note.edit_mtime_us = mtime;
+                render_note_write(it, note);
+            }
+            need = render_need(on, it.rendered, has_edit, noted && note.edit_hash == hash);
+        } else {
+            need = render_need(on, it.rendered, has_edit, true) == RENDER_RESTORE ? RENDER_RESTORE : RENDER_NOTHING;
+        }
+        if (need == RENDER_NOTHING) continue;
+        found[count++] = {i, need, mtime, hash};
+    }
+    return count;
+}
+
+static DWORD WINAPI render_look_thread(void *)
+{
+    for (;;) {
+        WaitForSingleObject(g_render_look.wake, INFINITE);
+        if (g_render_look.state != RENDER_LOOK_ASKED) continue;
+        if (g_render_look.clean) render_clean_leftovers();
+        g_render_look.found_count =
+            render_look(g_render_look.items, g_render_look.item_count, g_render_look.all, g_render_look.found);
+        InterlockedExchange(&g_render_look.state, RENDER_LOOK_DONE);
+    }
+}
+
+// Hands the library's clips to the look (render_look_thread): our own clips in the save folder, probed
+static void render_look_ask()
+{
+    if (!g_render_look.items) {
+        g_render_look.items = (LibItem *)malloc(LIB_MAX_ITEMS * sizeof(LibItem));
+        g_render_look.found = (RenderFound *)malloc(LIB_MAX_ITEMS * sizeof(RenderFound));
+        g_render_look.wake = CreateEventW(0, FALSE, FALSE, 0);
+        if (!g_render_look.items || !g_render_look.found || !g_render_look.wake) return;
+        g_render_look.thread = CreateThread(0, 0, render_look_thread, 0, 0, 0);
+    }
+    if (!g_render_look.thread) return;
+    const Library &lib = g_app.library;
+    i32 n = 0;
+    for (i32 i = 0; i < lib.item_count && n < LIB_MAX_ITEMS; i++) {
+        const LibItem &it = lib.items[i];
+        if (it.kind != LIB_CLIPS || it.dir || _stricmp(it.ext, ".mp4") || !it.probed) continue; // not another app's
+        g_render_look.items[n++] = it;
+    }
+    g_render_look.item_count = n;
+    g_render_look.asked_ms = GetTickCount64();
+    g_render_look.all = g_app.config.render_edits;
+    g_render_look.clean = !g_render.cleaned;
+    g_render.cleaned = true;
+    InterlockedExchange(&g_render_look.state, RENDER_LOOK_ASKED);
+    SetEvent(g_render_look.wake);
+}
+
+// The clip `key` in the library now, as it was when the look was asked (the same file, rendered or not); 0 if it
+// changed or went meanwhile
+static const LibItem *render_look_still(const LibItem &was)
+{
+    const Library &lib = g_app.library;
+    for (i32 i = 0; i < lib.item_count; i++)
+        if (lib.items[i].key == was.key)
+            return lib.items[i].rendered == was.rendered && !strcmp(lib.items[i].name, was.name) ? &lib.items[i] : 0;
+    return 0;
+}
+
+// Acts on the look's findings: puts originals back, starts the newest render that may start, and notes the rest as
+// waiting (render_waiting). Findings from before render_edits changed, or kept past a render's swap, go unused.
+static void render_look_act(bool game)
+{
+    RenderState &r = g_render;
+    u64 age_ms = GetTickCount64() - g_render_look.asked_ms;
+    if (g_render_look.all != g_app.config.render_edits || age_ms > 2 * RENDER_EVERY_MS) {
+        r.next_ms = 0;
+        return;
+    }
+    bool busy = game || g_app.saving.jobs_running > 0, started = false;
+    i64 now = now_us();
+    r.waiting_count = 0;
+    for (i32 i = 0; i < g_render_look.found_count; i++) {
+        const RenderFound &f = g_render_look.found[i];
+        const LibItem *it = render_look_still(g_render_look.items[f.item]);
+        if (!it) continue;
+        if (f.need == RENDER_RESTORE) {
+            if (render_restore(*it)) library_rescan();
+            continue;
+        }
+        if (render_failed_before(it->key, f.hash)) continue;
+        if (!started && !busy && render_settled(render_editor_on(*it), it->rendered, f.mtime, now)) {
+            static EditRecord rec;
+            edit_read(lib_edit_path(*it), &rec);
+            if (render_start(*it, rec, f.mtime, f.hash)) {
+                started = true;
+                continue;
+            }
+        }
+        r.waiting[r.waiting_count++] = it->key;
+    }
+}
+
 // Once a second on the main thread: stops a render when a game is played, swaps in a finished one, and every
-// RENDER_EVERY_MS looks over the clips for one to render or put back.
+// RENDER_EVERY_MS has the clips looked over (render_look_thread) for one to render or put back.
 static void render_tick()
 {
     RenderState &r = g_render;
@@ -344,54 +490,14 @@ static void render_tick()
         }
         return;
     }
+    // The look's findings, once it's done: acted on for the clips still in the library as they were
+    if (InterlockedCompareExchange(&g_render_look.state, RENDER_LOOK_IDLE, RENDER_LOOK_DONE) == RENDER_LOOK_DONE) {
+        render_look_act(game);
+        return;
+    }
     u64 now_ms = GetTickCount64();
-    if (now_ms < r.next_ms || g_app.library.scanning) return;
+    if (now_ms < r.next_ms || g_app.library.scanning || g_render_look.state != RENDER_LOOK_IDLE) return;
     r.next_ms = now_ms + RENDER_EVERY_MS;
     if (!g_app.config.save_dir.s[0]) return;
-    if (!r.cleaned) {
-        render_clean_leftovers();
-        r.cleaned = true;
-    }
-    bool all = g_app.config.render_edits, busy = game || g_app.saving.jobs_running > 0;
-    i64 now = now_us();
-    const Library &lib = g_app.library;
-    bool started = false;
-    r.waiting_count = 0;
-    for (i32 i = 0; i < lib.item_count; i++) { // newest first, the first that may be rendered is
-        const LibItem &it = lib.items[i];
-        if (it.kind != LIB_CLIPS || it.dir || _stricmp(it.ext, ".mp4") || !it.probed) continue; // not another app's
-        i64 mtime = 0;
-        bool has_edit = render_edit_stamp(it, &mtime, 0);
-        // A smaller picture is made with playable copies off too: the player asked for a smaller file
-        bool on = all, read = false;
-        EditRecord rec;
-        if (has_edit && !all) {
-            edit_read(lib_edit_path(it), &rec);
-            read = true;
-            on = edit_shrinks(rec, it.info);
-        }
-        RenderNote note = {};
-        bool noted = it.rendered && render_note_read(it, &note);
-        if (has_edit && on && !(noted && note.edit_mtime_us == mtime)) {
-            // The edit's time moved: it may be the same edit written again, or reset to nothing
-            u64 hash = 0;
-            if (!read) edit_read(lib_edit_path(it), &rec);
-            has_edit = edit_makes_copy(rec, it.info) && render_edit_stamp(it, &mtime, &hash);
-            if (has_edit && noted && note.edit_hash == hash) {
-                note.edit_mtime_us = mtime;
-                render_note_write(it, note);
-            }
-            RenderNeed need = render_need(on, it.rendered, has_edit, noted && note.edit_hash == hash);
-            if (need == RENDER_RESTORE && render_restore(it)) library_rescan();
-            if (need != RENDER_MAKE || render_failed_before(it.key, hash)) continue;
-            if (!started && !busy && render_settled(render_editor_on(it), it.rendered, mtime, now) &&
-                render_start(it, rec, mtime, hash)) {
-                started = true;
-                continue;
-            }
-            r.waiting[r.waiting_count++] = it.key;
-            continue;
-        }
-        if (render_need(on, it.rendered, has_edit, true) == RENDER_RESTORE && render_restore(it)) library_rescan();
-    }
+    render_look_ask();
 }
